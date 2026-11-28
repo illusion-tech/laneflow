@@ -44,6 +44,7 @@ use crate::kernel::tables::{
     distance_to_occurrence_start, for_each_occupancy_interval, remaining_to_route_end,
 };
 use crate::kernel::units::{ceil_mm, floor_mm, floor_um, round_mm, round_um};
+use crate::kernel::vehicle_store::MotionPosition;
 use crate::{
     ParkingArrivalObservation, ParkingBinding, ParkingReservation, StepError, StepOutcome,
     TickInput, VehicleState, VehicleStatus,
@@ -428,6 +429,7 @@ impl MotionInputs {
     fn preserve_handoff_clearance(
         &mut self,
         distance_mm: u32,
+        selected_path: bool,
         dt: u64,
         delta_s: f32,
     ) -> Option<()> {
@@ -438,15 +440,25 @@ impl MotionInputs {
             let next = quantize_mm(safe_quantize, speed)?;
             let float_travel = (si_speed(self.speed_mm_s) + speed) * 0.5 * delta_s;
             let float_um = quantize_um(safe_quantize, float_travel)?;
-            let trapezoid_um = (u64::from(self.speed_mm_s) + u64::from(next)) * dt / 2;
+            let twice_travel_um = (u64::from(self.speed_mm_s) + u64::from(next)).checked_mul(dt)?;
             let stop = super::handoff::braking::service_stop_distance_um(
                 next,
                 dt,
                 self.comfort_decel,
                 self.min_gap_mm,
             )?;
+            if selected_path {
+                // 下一拍拍初独立重算剩余轨迹下界（毫米向下取整）和所需停车距离
+                // （毫米向上取整）。本拍占用的行程和下拍所需空间须分别取整。
+                let travel_um = float_um.max(twice_travel_um.div_ceil(2));
+                let travel_mm =
+                    super::handoff::braking::stop_from_cursor_mm(Some(travel_um), self.carry_um)?;
+                return Some(
+                    travel_mm.saturating_add(stop.div_ceil(1000)) <= u64::from(distance_mm),
+                );
+            }
             Some(
-                stop.checked_add(float_um.max(trapezoid_um))
+                stop.checked_add(float_um.max(twice_travel_um / 2))
                     .and_then(|total| total.checked_add(u64::from(self.carry_um)))
                     .is_some_and(|total| total <= budget_um),
             )
@@ -2257,6 +2269,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             false,
             basis,
             None,
+            None,
         )
     }
 
@@ -2509,6 +2522,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             false,
             None,
             basis_output,
+            None,
         )?;
         Some(MotionPreview {
             next: next.into(),
@@ -2732,6 +2746,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             Some(&mut bounds),
             Some(leader),
             leader_constraint_only,
+            None,
             None,
             None,
         )
@@ -4518,7 +4533,22 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let leader_gap = leader.map(|(gap, _)| gap);
         let leader_speed_mm_s = leader.map_or(0, |(_, speed)| speed);
-        let route_end = remaining_to_route_end(hop.remaining_to_end?, position.progress_mm);
+        let selected_handoff = self.selected_handoff(state.handle());
+        let (route_end, reservation_distance) = match selected_handoff {
+            Some((record, plan)) => {
+                super::handoff::selected_motion_distances(self, compiled, record, plan).ok()?
+            }
+            None => (
+                remaining_to_route_end(hop.remaining_to_end?, position.progress_mm),
+                super::handoff::execution::reservation_distance(
+                    self.handoff_reservations(),
+                    compiled,
+                    Some(state.handle()),
+                    cursor,
+                    position.progress_mm,
+                ),
+            ),
+        };
         let reach = MotionReach::from_tick(state.speed_mm_s(), profile.max_accel(), delta_s);
         // #1272：停止目标速度归约的查询范围是制动前视窗（距离比较前毫米向上
         // 取整），本拍位移上界只保留给位置截断类裁剪（hard_room 许可读取）。
@@ -4578,13 +4608,6 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                     *i as usize + 1,
                 )
             });
-        let reservation_distance = super::handoff::execution::reservation_distance(
-            self.committed.handoffs.iter().chain(self.handoff_grants),
-            compiled,
-            Some(state.handle()),
-            cursor,
-            position.progress_mm,
-        );
         let handoff_traffic_stop = reservation_distance
             .map(|distance| BoundedDistance::Finite(distance.saturating_sub(profile.min_gap_mm())));
         for gate_stop in [gate_stop, handoff_stop, handoff_traffic_stop]
@@ -4619,9 +4642,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             edges,
             lengths,
             speed_limits,
-            cursor,
-            position.progress_mm,
+            position,
             delta_s,
+            selected_handoff.is_some(),
         )?;
         let edge_remaining_mm = edge_length_mm.saturating_sub(position.progress_mm);
         // 到不了本边尽头时，许可读数不会收紧这一次 hard_room。真正跨边仍在 apply_travel_mm 里检查。
@@ -4664,6 +4687,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         if let Some(distance) = reservation_distance {
             inputs.preserve_handoff_clearance(
                 distance,
+                selected_handoff.is_some(),
                 self.binding.config.fixed_delta_time_ms(),
                 delta_s,
             )?;
@@ -4685,6 +4709,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         leader_constraint_only: bool,
         basis_override: Option<MotionBasis>,
         basis_output: Option<&mut Option<MotionBasis>>,
+        before_route_walk: Option<&mut (u32, u64)>,
     ) -> Option<VehicleState> {
         #[cfg(test)]
         MOTION_CALCULATIONS.set(MOTION_CALCULATIONS.get() + 1);
@@ -4794,6 +4819,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             }
             state.speed_mm_s = exhausted_speed(quantize_mm(safe_quantize, next_speed_m), false)
                 .min(inputs.current_limit_mm_s);
+            if let Some(budget) = before_route_walk {
+                *budget = (state.speed_mm_s, 0);
+            }
             state.carry_um = 0;
             let arrived = parking
                 .is_some_and(|(reservation, _)| self.parking_arrived_for(state, reservation));
@@ -4850,10 +4878,21 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }
         let travel_mm = travel_mm_for_bounds;
         let exhausted = exhausted_for_bounds;
+        let initial_carry_um = state.carry_um;
         if exhausted {
             state.carry_um = 0;
         } else {
             state.carry_um = u16::try_from(um % 1_000).ok()?;
+        }
+        if let Some(budget) = before_route_walk {
+            let speed = if exhausted {
+                exhausted_speed(commit_speed, arrives)
+            } else {
+                commit_speed?
+            };
+            let travel_um = (u64::from(travel_mm) * 1000 + u64::from(state.carry_um))
+                .saturating_sub(u64::from(initial_carry_um));
+            *budget = (speed.min(inputs.current_limit_mm_s), travel_um);
         }
         self.apply_route_travel_mm(
             &mut state,
@@ -5568,6 +5607,38 @@ impl MotionTaskView<'_> {
 }
 
 impl crate::kernel::phase::StepWorkspace<'_> {
+    /// 普通游标已触及终点时，按相同 P5 约束取回路线行走与生命周期归零前的运动预算。
+    /// 只对仍须沿真实曲线裁决的完成提案重算，各物理行无需常驻额外运动列。
+    pub(super) fn handoff_motion_at_ordinary_end(
+        &self,
+        state: VehicleState,
+        grants: &super::handoff::execution::HandoffGrants,
+    ) -> Result<(u32, u64), StepError> {
+        let world = super::phase::StepReadView {
+            handoff_grants: Some(grants),
+            ..self.read_view()
+        };
+        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1000.;
+        let mut budget = (0, 0);
+        world
+            .calculate_active_vehicle_motion(
+                state,
+                delta_s,
+                self.waiting_stop_for(&state)?,
+                self.motion_conflict_stop_for(&state, delta_s)?,
+                self.committed.parking.binding(state.handle),
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                Some(&mut budget),
+            )
+            .ok_or(StepError::NonFiniteMotion)?;
+        Ok(budget)
+    }
+
     /// 从给定前杠游标读取 P5 使用的同一份 Waiting/Conflict 资源裁决。
     pub(crate) fn motion_conflict_stop_for(
         &self,
@@ -5662,7 +5733,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         // 与 read_view 相同的字段级只读投影：持有 committed/derived 借用期间
         // 仍可独占 workspace 字段完成发现、槽位写入与规范消费。
         let read = crate::kernel::phase::StepReadView {
-            handoff_grants: &grants.records,
+            handoff_grants: Some(&grants),
             binding: self.binding,
             committed: &self.committed,
             derived: &self.derived,
@@ -6595,14 +6666,16 @@ fn speed_limit_path_envelope_from(
     edges: &[LaneEdgeOrdinal],
     lengths: &[u32],
     speed_limits: &[u32],
-    mut index: usize,
-    mut progress_mm: u32,
+    position: MotionPosition,
     delta_s: f32,
+    selected_handoff: bool,
 ) -> Option<f32> {
     if delta_s <= 0.0 {
         return None;
     }
     let mut remaining_t = delta_s;
+    let mut index = position.route_edge_index as usize;
+    let mut progress_mm = position.progress_mm;
     let mut total = 0.0;
     let mut current = Some(first);
     loop {
@@ -6623,7 +6696,9 @@ fn speed_limit_path_envelope_from(
             break;
         }
         let cap = limit * remaining_t;
-        if cap <= leftover {
+        // 已选轨迹单独提供真实终点距离。普通边链读尽后继续遵守末边限速，
+        // 曲线和清尾当拍可达的所有下游边还会在横移求证中逐边限速。
+        if cap <= leftover || (selected_handoff && index + 1 == edges.len()) {
             total += cap;
             break;
         }
@@ -7070,6 +7145,87 @@ mod motion_reuse_tests {
     }
 
     #[test]
+    fn projected_target_beyond_the_ordinary_cursor_retains_speed_and_travel_at_completion() {
+        let (world, _, handle) = crate::kernel::occupancy::tests::zero_progress_merge_fixture();
+        let mut state = world.vehicle(handle).unwrap();
+        state.progress_mm = 11_980;
+        state.carry_um = 234;
+        let view = world.state.read_view();
+        let mut basis = None;
+        let dt = 0.016;
+        view.preview_active_vehicle_with_basis_output(
+            state,
+            dt,
+            None,
+            None,
+            None,
+            Some(&mut basis),
+        )
+        .unwrap();
+        let mut basis = basis.unwrap();
+        // 普通游标还差 20 mm 到边末，已选路径的前杠离真正停止点还有 2 m。
+        basis.inputs.route_end = BoundedDistance::Finite(2_000);
+        let traffic = view.binding.revision.traffic();
+        let compiled = view.compiled_route(state.route).unwrap();
+        let edges = &compiled.edges;
+        let lengths = traffic.lane_lengths_millimetres();
+        let limits = traffic.lane_speed_limits_millimetres_per_second();
+        let endpoint = edges[state.route_edge_index as usize].index();
+        let position = MotionPosition::from(&state);
+        let first = (lengths[endpoint], limits[endpoint]);
+        let projected = |selected| {
+            speed_limit_path_envelope_from(first, edges, lengths, limits, position, dt, selected)
+                .unwrap()
+        };
+        assert_eq!(projected(false), basis.inputs.envelope_m);
+        basis.inputs.envelope_m = projected(true);
+        assert!(basis.inputs.envelope_m > 0.15);
+        let mut budget = (0, 0);
+        let ordinary = view
+            .calculate_active_vehicle_motion(
+                state,
+                dt,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                Some(basis),
+                None,
+                Some(&mut budget),
+            )
+            .unwrap();
+        assert_eq!(ordinary.status, VehicleStatus::Completed);
+        assert_eq!(ordinary.speed_mm_s, 0);
+        assert!(budget.0 > 0);
+        assert!((60_000..=66_000).contains(&budget.1));
+        // 前边仅余 20 mm，再续行到 1 m/s 的末边，两种行驶方式都受低速边约束。
+        let mut lower_limits = limits.to_vec();
+        lower_limits[endpoint] = 1_000;
+        let prior = edges[0].index();
+        let before_cut = MotionPosition {
+            route_edge_index: 0,
+            progress_mm: lengths[prior] - 20,
+            carry_um: 0,
+        };
+        for selected in [false, true] {
+            let room = speed_limit_path_envelope_from(
+                (lengths[prior], limits[prior]),
+                edges,
+                lengths,
+                &lower_limits,
+                before_cut,
+                dt,
+                selected,
+            )
+            .unwrap();
+            assert_eq!(round_mm(f64::from(room)), Some(34));
+        }
+    }
+
+    #[test]
     fn motion_bounds_preserve_integer_exhaustion_float_clamps_and_hop_barriers() {
         let world = crate::kernel::waiting::tests::multi_gate_world(1);
         let next = world.vehicle(world.state.derived.active_order[0]).unwrap();
@@ -7254,12 +7410,11 @@ mod preview {
         }
     }
 
-    #[test]
-    fn a_protection_with_less_than_half_a_ticks_travel_uses_the_ordinary_stop() {
-        let mut inputs = MotionInputs {
-            speed_mm_s: 1_000,
-            desired_mm_s: 1_000,
-            current_limit_mm_s: 1_000,
+    fn protection_motion_inputs(speed: u32, room_mm: u32) -> MotionInputs {
+        MotionInputs {
+            speed_mm_s: speed,
+            desired_mm_s: speed,
+            current_limit_mm_s: speed,
             speed_drop_first: 0,
             min_gap_mm: 2_000,
             time_headway: 1.,
@@ -7270,15 +7425,36 @@ mod preview {
             leader_speed_mm_s: 0,
             carry_um: 0,
             route_end: BoundedDistance::Finite(100_000),
-            movement_stop: Some(BoundedDistance::Finite(40)),
+            movement_stop: Some(BoundedDistance::Finite(room_mm)),
             parking: None,
             edge_length_mm: 100_000,
             permitted_for_hard_room: true,
             envelope_m: 1.,
             proposal: None,
-        };
+        }
+    }
+
+    #[test]
+    fn selected_path_reserves_whole_millimetres_for_both_motion_and_next_tick_braking() {
+        for (distance, expected_speed) in [(2_551, 1_000), (2_552, 1_001)] {
+            let mut inputs = protection_motion_inputs(1_001, distance - 2_000);
+            inputs
+                .preserve_handoff_clearance(distance, true, 100, 0.1)
+                .unwrap();
+            let (_, speed) = inputs.raw_proposal(0.1).unwrap();
+            // 维持 1,001 mm/s 本拍需 100.1 mm，下一拍需 2,450.701 mm。
+            // 保住两项整数界的最小距离为 101 + 2,451 mm。
+            assert_eq!(quantize_mm(false, speed).unwrap(), expected_speed);
+        }
+    }
+
+    #[test]
+    fn a_protection_with_less_than_half_a_ticks_travel_uses_the_ordinary_stop() {
+        let mut inputs = protection_motion_inputs(1_000, 40);
         // 100 ms 内全拍梯形减到零也需要 50 mm；当前位置距扣除最小间距的硬边界仅 40 mm。
-        inputs.preserve_handoff_clearance(2_040, 100, 0.1).unwrap();
+        inputs
+            .preserve_handoff_clearance(2_040, false, 100, 0.1)
+            .unwrap();
         let limits = inputs.limits(0, None, None, false);
         assert_eq!(limits.hard_room_mm, 40);
         assert_eq!(limits.exhausted_speed_cap(&inputs, 0.1), 600);

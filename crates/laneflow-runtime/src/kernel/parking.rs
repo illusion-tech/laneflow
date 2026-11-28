@@ -2350,8 +2350,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         arrivals: &mut Vec<ParkingArrivalObservation>,
     ) -> Result<(), crate::StepError> {
         arrivals.clear();
-        for index in 0..updates.active_len() {
-            let (_, next) = updates.get(index, &self.committed.vehicles);
+        for (_, next) in updates.iter(&self.committed.vehicles) {
             let Some(ParkingBinding::Reserved(r)) = self.committed.parking.binding(next.handle)
             else {
                 continue;
@@ -2624,6 +2623,45 @@ mod tests {
             }
         };
         (world, vehicle, target)
+    }
+
+    #[test]
+    fn rebuilding_arrivals_visits_the_reserved_row_after_an_ordinary_completion() {
+        let (mut world, first, target) = binding_reuse_world(true);
+        let mut first = world.vehicle(first).unwrap();
+        let arriving = world
+            .spawn_vehicle(crate::VehicleSpawnInput::new(
+                first.profile,
+                first.route,
+                0,
+                6_000,
+                0,
+            ))
+            .unwrap();
+        world.reserve_parking(arriving, target).unwrap();
+        let mut arriving = world.vehicle(arriving).unwrap();
+        let view = world.state.read_view();
+        first.progress_mm = view.binding.revision.traffic().lane_lengths_millimetres()[0];
+        first.status = VehicleStatus::Completed;
+        arriving.progress_mm = 20_000;
+        let updates = crate::kernel::motion_updates::MotionUpdates::from_states(
+            &[
+                (first.handle.index() as usize, first),
+                (arriving.handle.index() as usize, arriving),
+            ],
+            &view.committed.vehicles,
+        );
+        assert_eq!((updates.len(), updates.active_len()), (2, 1));
+        let mut arrivals = Vec::new();
+        view.rebuild_parking_arrivals(&updates, &mut arrivals)
+            .unwrap();
+        assert_eq!(
+            arrivals,
+            [ParkingArrivalObservation {
+                vehicle: arriving.handle,
+                target: target.target()
+            }]
+        );
     }
 
     #[test]

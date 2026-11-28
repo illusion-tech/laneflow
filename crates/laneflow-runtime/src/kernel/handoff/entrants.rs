@@ -1,8 +1,10 @@
 //! 从已提交的车身和实际行驶路径，证明外部横移候选两侧的潜在进入者能否停车。
 mod active;
-use active::ActiveApproach;
+use active::{ActiveApproach, PathDistance};
 use laneflow_static_contract::LaneEdgeOrdinal;
-use laneflow_static_network::{BoundedDistance, StationAddress, StationCandidates};
+use laneflow_static_network::{
+    BoundedDistance, SharedNetworkRevision, StationAddress, StationCandidates,
+};
 use thiserror::Error;
 
 use super::braking::{service_stop_distance_um, stop_from_cursor_mm};
@@ -267,7 +269,15 @@ impl<'a> Approach<'a> {
     ) -> Result<Option<RouteHandoffEntrant>, RouteHandoffEntrantError> {
         work.charge(1)?;
         match active {
-            Some(path) => path.at(self, address, work),
+            Some(path) => match path.distance_to(self.route, address, work)? {
+                Some(PathDistance::Occupied) => Ok(Some(RouteHandoffEntrant {
+                    vehicle: self.vehicle.handle,
+                    distance_mm: 0,
+                    reason: RouteHandoffEntrantReason::Occupied,
+                })),
+                Some(PathDistance::Ahead(mm)) => self.braking_blocker(mm, work),
+                None => Ok(None),
+            },
             None => self.ordinary_at(address, work),
         }
     }
@@ -301,6 +311,73 @@ pub(super) fn check_entrants(
     check_other_entrants(state.read_view(), sides, work_limit, None, &[], None)
 }
 
+fn protection_address(revision: &SharedNetworkRevision, p: &HandoffProtection) -> StationAddress {
+    let length = revision.traffic().lane_lengths_millimetres()[p.edge.index()];
+    // 源、目标扫过在车道末端包含物理切点。下游保护始终按半开区间计。
+    let hi = if p.role != 4 && p.end_mm == length {
+        length
+    } else {
+        p.end_mm - 1
+    };
+    StationAddress {
+        edge: p.edge,
+        progress_mm: [p.start_mm, hi],
+    }
+}
+
+/// 用同一条已选轨迹计算到路线终点和他车保护的距离，包含清尾后的目标路线续行。
+pub(in crate::kernel) fn selected_motion_distances<'a>(
+    state: StepReadView<'a>,
+    route: &'a CompiledRoute,
+    record: &ActiveRouteHandoff,
+    prepared: Option<&PreparedRouteHandoff>,
+) -> Result<(BoundedDistance, Option<u32>), RouteHandoffEntrantError> {
+    let mut work = Work {
+        used: 0,
+        limit: u32::MAX,
+    };
+    let vehicle = state
+        .vehicle_state(record.vehicle)
+        .ok_or_else(|| work.invariant())?;
+    let selected = record
+        .selected_path(state, route, vehicle, prepared)
+        .ok_or_else(|| work.invariant())?;
+    let route_end = selected
+        .route_end_distance(route)
+        .ok_or_else(|| work.invariant())?;
+    let mut protections = state
+        .handoff_reservations()
+        .filter(|h| h.vehicle != record.vehicle)
+        .flat_map(|h| &h.protections)
+        .filter(|p| matches!(p.role, 1 | 2 | 4))
+        .peekable();
+    if protections.peek().is_none() {
+        return Ok((route_end, None));
+    }
+    let path = ActiveApproach::from_path(
+        selected,
+        record,
+        vehicle,
+        prepared.is_some(),
+        None,
+        &mut work,
+    )?;
+    let mut nearest: Option<u32> = None;
+    for p in protections {
+        work.charge(1)?;
+        let address = protection_address(&state.binding.revision, p);
+        let distance = match path.distance_to(route, address, &mut work)? {
+            Some(PathDistance::Occupied | PathDistance::Ahead(0)) => {
+                return Ok((route_end, Some(0)));
+            }
+            Some(PathDistance::Ahead(mm)) => u32::try_from(mm).unwrap_or(u32::MAX),
+            None => continue,
+        };
+        nearest = Some(nearest.map_or(distance, |old| old.min(distance)));
+    }
+    Ok((route_end, nearest))
+}
+
 pub(super) fn selected_entrant_blocks<'p>(
     state: StepReadView<'_>,
     record: &ActiveRouteHandoff,
@@ -323,17 +400,7 @@ pub(super) fn selected_entrant_blocks<'p>(
     let approach = Approach::new(state, vehicle, &work)?;
     let selected = ActiveApproach::new(state, record, Some(prepared), &approach, &mut work)?;
     for p in protections {
-        let length = state.binding.revision.traffic().lane_lengths_millimetres()[p.edge.index()];
-        // 源、目标扫过在车道末端包含物理切点。下游保护始终按半开区间计。
-        let hi = if p.role != 4 && p.end_mm == length {
-            length
-        } else {
-            p.end_mm - 1
-        };
-        let address = StationAddress {
-            edge: p.edge,
-            progress_mm: [p.start_mm, hi],
-        };
+        let address = protection_address(&state.binding.revision, p);
         if approach.at(Some(&selected), address, &mut work)?.is_some() {
             return Ok(true);
         }
@@ -352,6 +419,10 @@ pub(super) fn check_other_entrants(
     let mut work = Work {
         used: 0,
         limit: work_limit,
+    };
+    let state = StepReadView {
+        handoff_grants: prior,
+        ..state
     };
     let mut side_blockers = [None; 2];
     for &handle in &state.committed.live_order {
@@ -373,17 +444,8 @@ pub(super) fn check_other_entrants(
             continue;
         }
         let approach = Approach::new(state, v, &work)?;
-        let records = &state.committed.handoffs;
-        let record = records
-            .binary_search_by_key(&handle.index(), |h| h.vehicle.index())
-            .ok()
-            .map(|i| (&records[i], None))
-            .or_else(|| {
-                prior?
-                    .selected(handle)
-                    .map(|(record, plan)| (record, Some(plan)))
-            });
-        let active = record
+        let active = state
+            .selected_handoff(handle)
             .map(|(r, p)| ActiveApproach::new(state, r, p, &approach, &mut work))
             .transpose()?;
         for (blocker, side) in side_blockers.iter_mut().zip(sides) {

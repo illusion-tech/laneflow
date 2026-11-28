@@ -2,7 +2,7 @@
 
 use laneflow_static_contract::{CanonicalFrameOrdinal, LaneEdgeOrdinal, NetworkRevisionId};
 use laneflow_static_network::{
-    SharedNetworkRevision, StationAddress, StationCandidates,
+    BoundedDistance, SharedNetworkRevision, StationAddress, StationCandidates,
     vehicle::{
         BodyEnvelope, GeometryWorkLimits, HandoffFootprint, HandoffLaneSide, HandoffQuery,
         HandoffStationRange, HandoffTravelTarget, HandoffWindow, PoseBounds,
@@ -92,6 +92,7 @@ pub(crate) struct PreparedRouteHandoff {
     window: HandoffWindow,
     body: BodyEnvelope,
     runs: [std::ops::Range<usize>; 2],
+    terminal_front: (u32, u32),
     plan: RouteHandoffSpeedPlan,
 }
 
@@ -111,6 +112,7 @@ impl PreparedRouteHandoff {
         let preview = route.preview(record.source_index, trial).ok()?;
         let plan = preview.speed_plan(trial, config, dt).ok()?;
         let p = preview.trajectory?;
+        let terminal_front = p.terminal_front(trial.limits.sweep)?.2;
         Some(Self {
             vehicle: vehicle.handle,
             route: vehicle.route,
@@ -119,6 +121,7 @@ impl PreparedRouteHandoff {
             window: p.window,
             body: p.body,
             runs: p.cursor_runs.map(CursorRun::indices),
+            terminal_front,
             plan,
         })
     }
@@ -226,15 +229,36 @@ impl TrafficWorld {
     }
 }
 
+/// 已选曲线余长下界与车尾清空后开始普通续行的前杠游标。
+pub(super) struct SelectedPath<'a> {
+    pub(super) path: LocatedTrajectory<'a>,
+    pub(super) remaining_mm: u64,
+    pub(super) terminal_front: (u32, u32),
+}
+
+impl SelectedPath<'_> {
+    pub(super) fn route_end_distance(&self, route: &CompiledRoute) -> Option<BoundedDistance> {
+        let (cursor, progress) = self.terminal_front;
+        let tail = crate::kernel::tables::remaining_to_route_end(
+            *route.remaining_to_end.get(cursor as usize)?,
+            progress,
+        );
+        Some(
+            u32::try_from(self.remaining_mm)
+                .map_or(BoundedDistance::BeyondFinite, |mm| tail.add_u32(mm)),
+        )
+    }
+}
+
 impl ActiveRouteHandoff {
-    /// 已选轨迹及其已证行程下界。冷恢复和拍间缓存使用同一套准入与限速计划。
-    pub(super) fn entrant_path<'a>(
+    /// 冷恢复和同拍授权从相同的准备计划取得续行起点。
+    pub(super) fn selected_path<'a>(
         &self,
         world: StepReadView<'a>,
         route: &'a CompiledRoute,
         vehicle: VehicleState,
         selected: Option<&PreparedRouteHandoff>,
-    ) -> Option<(LocatedTrajectory<'a>, u64)> {
+    ) -> Option<SelectedPath<'a>> {
         let binding = route.handoff_binding(&world.binding.revision)?;
         let rebuilt;
         let prepared = match selected.or_else(|| {
@@ -255,8 +279,17 @@ impl ActiveRouteHandoff {
                 &rebuilt
             }
         };
-        Some((prepared.located(binding)?, prepared.plan.length_lower_um))
+        Some(SelectedPath {
+            path: prepared.located(binding)?,
+            remaining_mm: prepared
+                .plan
+                .length_lower_um
+                .saturating_sub(self.rear_travel_um)
+                / 1000,
+            terminal_front: prepared.terminal_front,
+        })
     }
+
     /// 停车命令须从本次横移可恢复普通行驶的前杠位置抵达入口。
     pub(in crate::kernel) fn parking_entry_reachable(
         &self,
@@ -471,7 +504,32 @@ fn overlap(left: &HandoffProtection, right: &HandoffProtection) -> bool {
     left.edge == right.edge && left.start_mm < right.end_mm && right.start_mm < left.end_mm
 }
 
-impl StepReadView<'_> {
+impl<'a> StepReadView<'a> {
+    pub(in crate::kernel) fn handoff_reservations(
+        self,
+    ) -> impl Iterator<Item = &'a ActiveRouteHandoff> {
+        self.committed.handoffs.iter().chain(
+            self.handoff_grants
+                .into_iter()
+                .flat_map(|grants| &grants.records),
+        )
+    }
+
+    /// 同拍新获准的车辆仍在普通入口；已有预约的车辆从已提交行程取样。
+    pub(in crate::kernel) fn selected_handoff(
+        self,
+        vehicle: VehicleHandle,
+    ) -> Option<(&'a ActiveRouteHandoff, Option<&'a PreparedRouteHandoff>)> {
+        let records = &self.committed.handoffs;
+        if let Ok(index) = records.binary_search_by_key(&vehicle.index(), |r| r.vehicle.index()) {
+            let record = &records[index];
+            return (record.vehicle == vehicle).then_some((record, None));
+        }
+        self.handoff_grants?
+            .selected(vehicle)
+            .map(|(record, plan)| (record, Some(plan)))
+    }
+
     fn handoff_tick_travel_mm(self, trial: &RouteHandoffTrial) -> u64 {
         let speed = super::clearance_plan::admitted_speed_mm_s(trial.speed_m_s);
         let travel_um = u64::from(speed) * self.binding.config.fixed_delta_time_ms();
@@ -896,7 +954,8 @@ impl StepWorkspace<'_> {
         let mut finished = false;
         let mut parking_arrival_changed = false;
         for existing in [true, false] {
-            for index in 0..updates.active_len() {
+            // 暂存行仍按拍初顺序排列；任意位置的普通完成提案都可能由本次横移改写。
+            for index in 0..updates.len() {
                 let (_, ordinary) = updates.get(index, &self.committed.vehicles);
                 let handle = ordinary.handle;
                 let candidate = if existing {
@@ -947,6 +1006,36 @@ impl StepWorkspace<'_> {
         result.sort_unstable_by_key(|h| (h.vehicle.index(), h.source_index));
         plans.sort_unstable_by_key(|p| p.vehicle.index());
         Ok(!result.is_empty() || finished)
+    }
+
+    /// 正常游标提供普通提交预算。普通路线先结束时，要取回生命周期裁决前的数值提案。
+    pub(super) fn ordinary_handoff_budget(
+        &self,
+        vehicle: VehicleState,
+        ordinary: VehicleState,
+        route: &CompiledRoute,
+        grants: &HandoffGrants,
+    ) -> Result<Option<(u32, u64)>, StepError> {
+        if ordinary.status == VehicleStatus::Completed {
+            return self
+                .handoff_motion_at_ordinary_end(vehicle, grants)
+                .map(Some);
+        }
+        let distance = crate::kernel::tables::distance_to_occurrence_progress(
+            &route.occurrence_segments,
+            &route.occurrence_offsets,
+            &route.segment_totals,
+            vehicle.route_edge_index as usize,
+            vehicle.progress_mm,
+            ordinary.route_edge_index as usize,
+            ordinary.progress_mm,
+        );
+        let Some(BoundedDistance::Finite(mm)) = distance else {
+            return Ok(None);
+        };
+        let travel_um = (u64::from(mm) * 1000 + u64::from(ordinary.carry_um))
+            .saturating_sub(u64::from(vehicle.carry_um));
+        Ok(Some((ordinary.speed_mm_s, travel_um)))
     }
 
     fn advance_handoff(
@@ -1039,13 +1128,18 @@ impl StepWorkspace<'_> {
                     .lane_speed_limits_millimetres_per_second()[p.edge.index()],
             );
         }
-        let mut proposed = ordinary.speed_mm_s.min(cap);
-        if ordinary.status != VehicleStatus::Active
+        if ordinary.status == VehicleStatus::Parked
             || vehicle.maneuver_traversal != ordinary.maneuver_traversal
             || vehicle.waiting_membership != ordinary.waiting_membership
         {
             return Ok(None);
         }
+        let Some((ordinary_speed, ordinary_um)) =
+            self.ordinary_handoff_budget(vehicle, ordinary, route, grants)?
+        else {
+            return Ok(None);
+        };
+        let mut proposed = ordinary_speed.min(cap);
         if !stop_lines_allow(
             world,
             binding,
@@ -1108,27 +1202,12 @@ impl StepWorkspace<'_> {
                 proposed = proposed.min(vehicle.speed_mm_s.saturating_sub(drop));
             }
         }
-        let ordinary_mm = crate::kernel::tables::distance_to_occurrence_progress(
-            &route.occurrence_segments,
-            &route.occurrence_offsets,
-            &route.segment_totals,
-            vehicle.route_edge_index as usize,
-            vehicle.progress_mm,
-            ordinary.route_edge_index as usize,
-            ordinary.progress_mm,
-        );
-        let Some(laneflow_static_network::BoundedDistance::Finite(ordinary_mm)) = ordinary_mm
-        else {
-            return Ok(None);
-        };
-        let ordinary_um = (u64::from(ordinary_mm) * 1000 + u64::from(ordinary.carry_um))
-            .saturating_sub(u64::from(vehicle.carry_um));
         let Ok((next_speed, travel, may_finish)) = plan.motion_from_proven_position(
             candidate.rear_travel_um,
             vehicle.speed_mm_s,
             proposed,
             ordinary_um,
-            existing && proposed == ordinary.speed_mm_s,
+            existing && proposed == ordinary_speed,
         ) else {
             return Ok(None);
         };
