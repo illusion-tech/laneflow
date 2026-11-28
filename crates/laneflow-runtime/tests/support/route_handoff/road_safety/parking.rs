@@ -181,9 +181,10 @@ fn target_parking_before_handoff_release_is_rejected_in_both_orders() {
 }
 
 #[test]
-fn terminal_tick_with_a_near_parking_entry_stops_once_at_that_entry() {
+fn terminal_parking_arrival_is_emitted_once_when_an_earlier_vehicle_completes() {
     let mut scene = Scene::at_interval(1, 1000);
     let tick = laneflow_runtime::TickInput::new(1000);
+    let straight = scene.straight(2, 325_000, 10_000);
     let change = scene.changer(0, "car", 83_750, 10_000);
     let request = scene.request(&change);
     scene
@@ -193,12 +194,20 @@ fn terminal_tick_with_a_near_parking_entry_stops_once_at_that_entry() {
     scene.world.step(tick).unwrap();
     scene.world.step(tick).unwrap();
     assert!(scene.held(change.vehicle));
+    assert_eq!(
+        scene.world.vehicle(straight).unwrap().status(),
+        laneflow_runtime::VehicleStatus::Active
+    );
     let target = ReserveParkingTarget::ExplicitSpace {
         space: scene.space_at(1, 113_800),
         entry_route_occurrence: 2,
     };
     scene.world.reserve_parking(change.vehicle, target).unwrap();
     let released = scene.world.step(tick).unwrap();
+    assert_eq!(
+        scene.world.vehicle(straight).unwrap().status(),
+        laneflow_runtime::VehicleStatus::Completed
+    );
     let v = scene.world.vehicle(change.vehicle).unwrap();
     assert!(
         !scene.held(change.vehicle),

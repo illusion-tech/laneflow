@@ -94,6 +94,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ordinary_completed_proposal_keeps_the_motion_budget_before_cursor_completion() {
+        let (mut world, _, handle) = crate::kernel::occupancy::tests::zero_progress_merge_fixture();
+        let mut state = world.vehicle(handle).unwrap();
+        let phase = world.state.step_workspace();
+        let route = phase.compiled_route(state.route).unwrap();
+        state.progress_mm = 11_980;
+        state.carry_um = 234;
+        let ordinary = phase
+            .read_view()
+            .advance_active_vehicle_with_waiting_stop(state, 0.016, None, None)
+            .unwrap();
+        assert_eq!(ordinary.status, VehicleStatus::Completed);
+        assert_eq!(ordinary.speed_mm_s, 0);
+        let (speed, travel) = phase
+            .ordinary_handoff_budget(state, ordinary, route, &Default::default())
+            .unwrap()
+            .unwrap();
+        // 真实停车点也在当前边末端，纵向预算保留到位零速和剩余行程。
+        assert_eq!(speed, 0);
+        assert_eq!(travel, 20_000 - 234);
+    }
+
+    #[test]
     fn exact_remainder_at_a_cut_uses_the_successor_only_if_permitted() {
         let (mut world, follower, _) =
             crate::kernel::occupancy::tests::zero_progress_merge_fixture();

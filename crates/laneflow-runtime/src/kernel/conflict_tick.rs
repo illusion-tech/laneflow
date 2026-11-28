@@ -1697,7 +1697,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     ) -> Result<bool, StepError> {
         let view = ConflictTaskView {
             read: crate::kernel::phase::StepReadView {
-                handoff_grants: &[],
+                handoff_grants: None,
                 binding: self.binding,
                 committed: &self.committed,
                 derived: &self.derived,
@@ -3333,7 +3333,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             .ok_or(StepError::ConflictInvariantViolation)?;
         let view = ConflictTaskView {
             read: crate::kernel::phase::StepReadView {
-                handoff_grants: &[],
+                handoff_grants: None,
                 binding: self.binding,
                 committed: &self.committed,
                 derived: &self.derived,
@@ -3474,7 +3474,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         // 共用领域段：F4 之前的前置计划检查与分发任务同一实现。
         let view = ConflictTaskView {
             read: crate::kernel::phase::StepReadView {
-                handoff_grants: &[],
+                handoff_grants: None,
                 binding: self.binding,
                 committed: &self.committed,
                 derived: &self.derived,
@@ -3801,7 +3801,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         update_sequence: u32,
     ) -> Result<(), StepError> {
         let read = crate::kernel::phase::StepReadView {
-            handoff_grants: &[],
+            handoff_grants: None,
             binding: self.binding,
             committed: &self.committed,
             derived: &self.derived,
@@ -4076,7 +4076,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         {
             let view = FinalizeView {
                 read: crate::kernel::phase::StepReadView {
-                    handoff_grants: &[],
+                    handoff_grants: None,
                     binding: self.binding,
                     committed: &self.committed,
                     derived: &self.derived,
@@ -4205,7 +4205,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         range: ConflictPassageRange,
     ) -> Result<bool, StepError> {
         let read = crate::kernel::phase::StepReadView {
-            handoff_grants: &[],
+            handoff_grants: None,
             binding: self.binding,
             committed: &self.committed,
             derived: &self.derived,
@@ -5602,7 +5602,7 @@ mod tests {
                 let step = world.state.step_workspace();
                 let view = ConflictTaskView {
                     read: crate::kernel::phase::StepReadView {
-                        handoff_grants: &[],
+                        handoff_grants: None,
                         binding: step.binding,
                         committed: &step.committed,
                         derived: &step.derived,

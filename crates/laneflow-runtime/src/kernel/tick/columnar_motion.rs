@@ -1613,7 +1613,7 @@ mod tests {
                         .map(|handle| world.vehicle(*handle))
                         .collect();
                     let read = crate::kernel::phase::StepReadView {
-                        handoff_grants: &[],
+                        handoff_grants: None,
                         binding: &world.state.binding,
                         committed: &world.state.committed,
                         derived: &world.state.derived,

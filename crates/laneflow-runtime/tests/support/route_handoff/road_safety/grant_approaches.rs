@@ -96,3 +96,43 @@ fn new_target_approach_can_stop_before_an_already_held_handoff() {
         );
     }
 }
+
+#[test]
+fn granted_follower_brakes_on_its_selected_path_from_the_first_tick_and_replays() {
+    let mut scene = Scene::at_interval(1, 1_000);
+    let leader = scene.changer(2, "car", 112_000, 1_000);
+    let mut front = scene.request(&leader);
+    front.speed_m_s = 1.;
+    scene
+        .world
+        .step_with_route_handoffs(TICK, &[front])
+        .unwrap();
+    for _ in 2..=12 {
+        scene.world.step(TICK).unwrap();
+        scene.world.capture_snapshot().unwrap();
+    }
+    let follower = scene.changer(0, "car", 83_750, 10_000);
+    let rear = follower_request(&scene, &follower);
+    scene.world.step_with_route_handoffs(TICK, &[rear]).unwrap();
+    assert!(scene.held(leader.vehicle));
+    assert!(scene.held(follower.vehicle));
+    assert!(scene.world.vehicle(follower.vehicle).unwrap().speed_mm_s() < 10_000);
+    // 第 13 拍两个保护都已提交。以 4 个工作线程冷恢复，只由存档重建已选轨迹。
+    let mut replay = restore(&scene, NonZeroU32::new(4).unwrap());
+    for tick in 14..=80 {
+        scene.world.step(TICK).unwrap();
+        replay.step(TICK).unwrap();
+        assert_eq!(
+            encode_lfrs(&scene.world.capture_snapshot().unwrap()),
+            encode_lfrs(&replay.capture_snapshot().unwrap()),
+            "tick {tick}"
+        );
+        if !scene.held(follower.vehicle) && !scene.held(leader.vehicle) {
+            for v in [follower.vehicle, leader.vehicle] {
+                assert_eq!(scene.world.vehicle(v).unwrap().route_edge_index(), 2);
+            }
+            return;
+        }
+    }
+    panic!("两辆车应完成已获准的换道");
+}

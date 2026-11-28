@@ -5,6 +5,7 @@ mod binding;
 pub(in crate::kernel) mod braking;
 mod continuation;
 mod entrants;
+pub(in crate::kernel) use entrants::selected_motion_distances;
 pub(crate) mod execution;
 mod observation;
 pub use observation::{CommittedHandoffGeometry, HandoffGeometryReadError};

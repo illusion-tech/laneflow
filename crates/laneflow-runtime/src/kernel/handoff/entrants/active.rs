@@ -1,17 +1,16 @@
-use super::{
-    Approach, RouteHandoffEntrant, RouteHandoffEntrantError, RouteHandoffEntrantReason, Work,
-    adjacent_occurrences, distance_mm,
-};
+use super::{Approach, RouteHandoffEntrantError, Work, adjacent_occurrences, distance_mm};
+use crate::VehicleState;
 use crate::kernel::{
     handoff::{
         LocatedTrajectory,
         execution::{
-            ActiveRouteHandoff, PreparedRouteHandoff, committed_position, matches_entry,
-            position_on, remaining_sweep, swept,
+            ActiveRouteHandoff, PreparedRouteHandoff, SelectedPath, committed_position,
+            matches_entry, position_on, remaining_sweep, swept,
         },
         sample::LocatedSample,
     },
     phase::StepReadView,
+    tables::CompiledRoute,
 };
 use laneflow_static_network::{
     BoundedDistance, SharedNetworkRevision, StationAddress, StationCandidates,
@@ -26,8 +25,14 @@ pub(super) struct ActiveApproach<'a> {
     remaining_sweep: [Option<StationCandidates>; 2],
     travel_um: u64,
     remaining_mm: u64,
+    horizon_mm: Option<u64>,
     terminal_front: Option<(u32, u32)>,
     limits: GeometryWorkLimits,
+}
+
+pub(super) enum PathDistance {
+    Occupied,
+    Ahead(u64),
 }
 
 // 同一编制车道的前驱末端和后继零点位于同一个物理切点。
@@ -58,21 +63,39 @@ impl<'a> ActiveApproach<'a> {
             return Err(work.invariant());
         }
         work.charge(1)?;
-        let (path, length_lower_um) = record
-            .entrant_path(world, approach.route, approach.vehicle, selected)
+        let selected_path = record
+            .selected_path(world, approach.route, approach.vehicle, selected)
             .ok_or_else(|| work.invariant())?;
+        Self::from_path(
+            selected_path,
+            record,
+            approach.vehicle,
+            selected.is_some(),
+            approach.required_mm,
+            work,
+        )
+    }
+
+    pub(super) fn from_path(
+        selected_path: SelectedPath<'a>,
+        record: &ActiveRouteHandoff,
+        vehicle: VehicleState,
+        at_entry: bool,
+        horizon_mm: Option<u64>,
+        work: &mut Work,
+    ) -> Result<Self, RouteHandoffEntrantError> {
+        let path = selected_path.path;
         let limits = GeometryWorkLimits {
             tracks: record.tracks,
             sweep: record.sweep,
         };
         work.charge(1)?;
-        let (current, _, front) =
-            position_on(&path, record.rear_travel_um, limits, selected.is_none())
-                .ok_or_else(|| work.invariant())?;
-        let matches = if selected.is_some() {
-            record.rear_travel_um == 0 && matches_entry(approach.vehicle, &current)
+        let (current, _, front) = position_on(&path, record.rear_travel_um, limits, !at_entry)
+            .ok_or_else(|| work.invariant())?;
+        let matches = if at_entry {
+            record.rear_travel_um == 0 && matches_entry(vehicle, &current)
         } else {
-            committed_position(approach.vehicle, &current, front)
+            committed_position(vehicle, &current, front)
         };
         if !matches {
             return Err(work.invariant());
@@ -80,14 +103,10 @@ impl<'a> ActiveApproach<'a> {
         work.charge(1)?;
         let remaining_sweep =
             remaining_sweep(&path, current.rear, limits.sweep).ok_or_else(|| work.invariant())?;
-        let remaining_mm = length_lower_um.saturating_sub(record.rear_travel_um) / 1000;
-        let terminal_front = if approach.required_mm.is_none_or(|stop| stop > remaining_mm) {
+        let remaining_mm = selected_path.remaining_mm;
+        let terminal_front = if horizon_mm.is_none_or(|stop| stop > remaining_mm) {
             work.charge(1)?;
-            Some(
-                path.terminal_front(limits.sweep)
-                    .ok_or_else(|| work.invariant())?
-                    .2,
-            )
+            Some(selected_path.terminal_front)
         } else {
             None
         };
@@ -97,6 +116,7 @@ impl<'a> ActiveApproach<'a> {
             remaining_sweep,
             travel_um: record.rear_travel_um,
             remaining_mm,
+            horizon_mm,
             terminal_front,
             limits,
         })
@@ -150,12 +170,12 @@ impl<'a> ActiveApproach<'a> {
             .any(|a| touches(self.path.revision, a, address))
     }
 
-    pub(super) fn at(
+    pub(super) fn distance_to(
         &self,
-        approach: &Approach<'_>,
+        route: &CompiledRoute,
         address: StationAddress,
         work: &mut Work,
-    ) -> Result<Option<RouteHandoffEntrant>, RouteHandoffEntrantError> {
+    ) -> Result<Option<PathDistance>, RouteHandoffEntrantError> {
         if self
             .current
             .footprint
@@ -165,16 +185,12 @@ impl<'a> ActiveApproach<'a> {
             .flat_map(|s| s.enclosure.addresses())
             .any(|a| touches(self.path.revision, a, address))
         {
-            return Ok(Some(RouteHandoffEntrant {
-                vehicle: approach.vehicle.handle,
-                distance_mm: 0,
-                reason: RouteHandoffEntrantReason::Occupied,
-            }));
+            return Ok(Some(PathDistance::Occupied));
         }
         if self.swept_touches(&self.remaining_sweep, address) {
-            let mut high = approach
-                .required_mm
-                .unwrap_or(u64::MAX)
+            let mut high = self
+                .horizon_mm
+                .unwrap_or(self.remaining_mm)
                 .min(self.remaining_mm);
             let mut low = 0;
             if high != 0 && self.prefix_clear(high, address, work)? {
@@ -189,14 +205,13 @@ impl<'a> ActiveApproach<'a> {
                     }
                 }
             }
-            return approach.braking_blocker(low, work);
+            return Ok(Some(PathDistance::Ahead(low)));
         }
         let Some(front) = self.terminal_front else {
             return Ok(None);
         };
         // 终点以后的前杠沿目标普通边前进，到下一次尚未获准的横移为止。
         let [lo, hi] = address.progress_mm;
-        let route = approach.route;
         let (index, entry) =
             if route.edges[front.0 as usize] == address.edge && (lo..=hi).contains(&front.1) {
                 (front.0, front.1)
@@ -218,18 +233,12 @@ impl<'a> ActiveApproach<'a> {
         {
             return Ok(None);
         }
-        match distance_mm(route, front, (index, entry), work)? {
-            BoundedDistance::Finite(mm) => {
-                approach.braking_blocker(self.remaining_mm.saturating_add(u64::from(mm)), work)
-            }
-            BoundedDistance::BeyondFinite
-                if approach
-                    .required_mm
-                    .is_some_and(|stop| stop <= u64::from(u32::MAX) + 1) =>
-            {
-                Ok(None)
-            }
-            BoundedDistance::BeyondFinite => Err(work.invariant()),
-        }
+        let suffix_mm = match distance_mm(route, front, (index, entry), work)? {
+            BoundedDistance::Finite(mm) => u64::from(mm),
+            BoundedDistance::BeyondFinite => u64::from(u32::MAX) + 1,
+        };
+        Ok(Some(PathDistance::Ahead(
+            self.remaining_mm.saturating_add(suffix_mm),
+        )))
     }
 }

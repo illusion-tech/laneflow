@@ -12,9 +12,10 @@ const ROAD: u64 = 350_000;
 pub(super) const TICK: TickInput = TickInput::new(100);
 
 fn network(
-    cuts_m: [&[u32]; 3],
+    cuts_m: [&[f64]; 3],
     length_m: u32,
     car_length_m: f64,
+    speed_limits: [f64; 3],
     spaces: &[(&str, usize, f64)],
     cache: &OnceLock<Arc<SharedNetworkRevision>>,
 ) -> Arc<SharedNetworkRevision> {
@@ -96,7 +97,7 @@ fn network(
             .unwrap()
             .with_boundary_extents(boundaries),
         ));
-        for ((name, limit), cuts) in names.into_iter().zip([10., 13.9, 10.]).zip(cuts_m) {
+        for ((name, limit), cuts) in names.into_iter().zip(speed_limits).zip(cuts_m) {
             let mut keys = vec![format!("{name}-up")];
             keys.extend((1..cuts.len()).map(|i| format!("{name}-part-{i}")));
             keys.push(name.to_owned());
@@ -120,7 +121,7 @@ fn network(
                     section.clone(),
                 )
                 .unwrap()
-                .with_edge_chain(chain, cuts.iter().map(|&m| f64::from(m)).collect())
+                .with_edge_chain(chain, cuts.to_vec())
                 .unwrap()
                 .with_wheel_support(Some(true)),
             ));
@@ -133,7 +134,7 @@ fn network(
         for &(space, lane, station) in spaces {
             let anchor = ParkingLaneAnchor::try_new(
                 LaneEdgeReference::local(names[lane]).unwrap(),
-                station - f64::from(*cuts_m[lane].last().unwrap()),
+                station - cuts_m[lane].last().unwrap(),
             )
             .unwrap();
             add(D::ParkingSpace(
@@ -159,7 +160,16 @@ fn network(
                 VehicleProfileInput::try_new(
                     key,
                     ParticipantClassReference::local("motor").unwrap(),
-                    IidmVehicleProfileInput::try_new(length, 13.9, gap, 1.2, 2., 4.5, 9.).unwrap(),
+                    IidmVehicleProfileInput::try_new(
+                        length,
+                        speed_limits[1],
+                        gap,
+                        1.2,
+                        2.,
+                        4.5,
+                        9.,
+                    )
+                    .unwrap(),
                     RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
                         wheelbase_m: wheelbase,
                         track_width_m: 1.6,
@@ -225,9 +235,10 @@ impl Scene {
             ("target-exit-tail-clear", 1, 125.364),
         ];
         let revision = network(
-            cuts_m.each_ref().map(std::slice::from_ref),
+            cuts_m.map(f64::from).each_ref().map(std::slice::from_ref),
             350,
             4.5,
+            [10., 13.9, 10.],
             &spaces,
             cache,
         );
@@ -236,7 +247,27 @@ impl Scene {
 
     pub(super) fn split_middle_lane() -> Self {
         static REVISION: OnceLock<Arc<SharedNetworkRevision>> = OnceLock::new();
-        let revision = network([&[148], &[10, 150], &[24]], 200, 4.15, &[], &REVISION);
+        let revision = network(
+            [&[148.], &[10., 150.], &[24.]],
+            200,
+            4.15,
+            [10., 13.9, 10.],
+            &[],
+            &REVISION,
+        );
+        Self::install(1, 1_000, revision)
+    }
+
+    pub(super) fn fast_finite_target() -> Self {
+        static REVISION: OnceLock<Arc<SharedNetworkRevision>> = OnceLock::new();
+        let revision = network(
+            [&[40.], &[40., 166.131], &[40.]],
+            350,
+            4.5,
+            [30.; 3],
+            &[],
+            &REVISION,
+        );
         Self::install(1, 1_000, revision)
     }
 
@@ -311,12 +342,18 @@ impl Scene {
     ) -> Change {
         let profile = conflict_profile(&self.revision, profile_key);
         let mut edges = vec![self.lanes[lane][0], self.lanes[lane][1], self.lanes[1][1]];
+        let lengths = self.revision.traffic().lane_lengths_millimetres();
+        let window_end = (self.cut(lane) + lengths[self.lanes[lane][1].index()])
+            .min(self.cut(1) + lengths[self.lanes[1][1].index()]);
         let occurrence = RouteHandoffOccurrence {
             revision: self.revision.network_revision(),
             source_index: 1,
             owner: BoundaryOwner::Section(RoadSectionOrdinal::from_raw(0)),
             left_index: u32::from(lane == 2),
-            stations_mm: [u64::from(self.cut(lane).max(self.cut(1))) + 1, ROAD - 1],
+            stations_mm: [
+                u64::from(self.cut(lane).max(self.cut(1))) + 1,
+                u64::from(window_end) - 1,
+            ],
         };
         let mut occurrences = vec![occurrence];
         if returns_to_source {
