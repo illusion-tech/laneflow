@@ -31,10 +31,11 @@ use laneflow_compiler::{
 };
 use laneflow_format::{check_canonical_network_input, FormatLimits};
 use laneflow_runtime::{
-    BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
+    encode_lfrs, BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
     RouteHandoffEntrantError, RouteHandoffEntrantReason, RouteHandoffOccurrence,
     RouteHandoffPreview, RouteHandoffTrial, RouteHandoffTrialError, RouteRegisterInput,
-    TrafficWorld, VehicleSpawnInput, WorldId, WorldInstallInput, WorldPolicySelection,
+    TrafficWorld, VehicleSpawnInput, WorldBinding, WorldId, WorldInstallInput,
+    WorldPolicySelection,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, RightOfWayPolicySetId, RoadSectionOrdinal, VehicleProfileId,
@@ -83,7 +84,9 @@ const SPEEDS_M_S: [f64; 4] = [1., 0.5, 5., 13.];
 const TRAVEL_ENDS_MM: [u64; 4] = [0, 500, 2_000, 8_000];
 const TOLERANCES_MM: [u32; 4] = [1, 5, 20, 100];
 const ENTRANT_LIMITS: [u32; 4] = [u32::MAX, 256, 8, 0];
-const GEOMETRY_LIMITS: [u32; 4] = [u32::MAX, 4_096, 64, 1];
+/// 前四档保留原有取值；中间档落在扫过、交接与两侧准入已用之后、停止线不够的区间，
+/// 用于检查失败路径的累计工作。
+const GEOMETRY_LIMITS: [u32; 8] = [u32::MAX, 4_096, 64, 1, 256, 512, 1_024, 2_048];
 /// 接缝输入的后轴起点比首边切点再往下游 2 毫米。
 /// Fine2Cm 下外扩圆整不再扫到前驱；再多 1 毫米则后继起点离开 0。
 const SEAM_REAR_PAST_CUT_MM: u64 = 2;
@@ -628,7 +631,7 @@ fn query(data: &[u8]) -> Query {
         travel_end_mm: TRAVEL_ENDS_MM[usize::from(r.byte()) % 4],
         tolerance_mm: TOLERANCES_MM[usize::from(r.byte()) % 4],
         entrant_limit: ENTRANT_LIMITS[usize::from(r.byte()) % 4],
-        geometry_limit: GEOMETRY_LIMITS[usize::from(r.byte()) % 4],
+        geometry_limit: GEOMETRY_LIMITS[usize::from(r.byte()) % 8],
         inset: r.byte(),
         progress_byte: r.byte(),
     }
@@ -973,10 +976,14 @@ fn within_budget(values: [u32; 4], cap: u32) -> bool {
         .is_some_and(|sum| sum <= cap)
 }
 
+/// 试算前后须逐字节相同的已提交状态：完整快照编码覆盖车辆进度、速度、路线内容与
+/// 路线表，世界绑定覆盖代际与命令／事件游标。
+#[derive(Debug, PartialEq)]
 struct Observed {
     command: u64,
     event: u64,
-    routes: usize,
+    binding: WorldBinding,
+    snapshot: Result<Vec<u8>, String>,
     vehicles: usize,
 }
 
@@ -984,7 +991,11 @@ fn observed(world: &TrafficWorld) -> Observed {
     Observed {
         command: world.command_cursor(),
         event: world.event_cursor(),
-        routes: world.live_routes().count(),
+        binding: world.world_binding(),
+        snapshot: world
+            .capture_snapshot()
+            .map(|snapshot| encode_lfrs(&snapshot))
+            .map_err(|error| error.to_string()),
         vehicles: world.live_vehicles().len(),
     }
 }
@@ -1077,6 +1088,36 @@ fn assert_preview(
         }
         Err(_) => {}
     }
+}
+
+/// 停止线失败只报告本段工作；补上之前已完成阶段的用量后，合计仍须在扫过预算内。
+/// 停止线之前的扫过、交接和两侧准入都已在原预算内完成，按固定顺序计数，
+/// 以标准上限重跑得到的这几段工作与原试算相同。重跑若仍停在停止线，前段用量
+/// 无从读取，本项不作判断。
+fn assert_stop_line_cumulative(
+    world: &TrafficWorld,
+    prepared: &Attempt,
+    first: &Result<PreviewDigest, RouteHandoffTrialError>,
+) {
+    let Err(RouteHandoffTrialError::StopLineUnproven { work, .. }) = first else {
+        return;
+    };
+    let (_, sweep) = caps(prepared.trial.limits);
+    let mut wide = prepared.trial;
+    wide.limits.sweep = SWEEP_WORK_LIMIT;
+    let Ok(full) = digest(world.preview_route_handoff(&prepared.binding, &wide)) else {
+        return;
+    };
+    assert!(
+        within_budget(
+            [full.sweep_work, full.work, full.side_access_work, *work],
+            sweep
+        ),
+        "stop-line failure over budget: earlier {} + {} + {}, stop line {work}, cap {sweep}",
+        full.sweep_work,
+        full.work,
+        full.side_access_work
+    );
 }
 
 fn assert_consistent(
@@ -1244,6 +1285,7 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
         .map(|window| window.1.window().stations_mm)
         .unwrap_or(prepared.trial.station_window_mm);
     assert_preview(&first, &prepared.trial, occurrence);
+    assert_stop_line_cumulative(&world, &prepared, &first);
     let approaches = world.preview_route_handoff_approaches(
         &prepared.binding,
         prepared.trial_source(),
@@ -1267,11 +1309,7 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
         Err(error) => assert_approach_error(error, &prepared.trial, query.entrant_limit),
     }
     let after = observed(&world);
-    assert_eq!(
-        (before.command, before.event, before.routes, before.vehicles),
-        (after.command, after.event, after.routes, after.vehicles),
-        "handoff trial changed committed world state"
-    );
+    assert_eq!(before, after, "handoff trial changed committed world state");
     let mut kind = kind_of(&approaches);
     if approaches
         .as_ref()
