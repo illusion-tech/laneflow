@@ -1,4 +1,16 @@
+#[cfg(test)]
 use super::*;
+use laneflow_static_contract::WaitingZoneOrdinal;
+
+use super::model::{
+    ManeuverTraversalPhase, ManeuverTraversalState, WaitingBindingError, WaitingMembership,
+    WaitingQueueEnds, WaitingQueueLink, WaitingZoneMember,
+};
+use super::{
+    WaitingTraversalInput, first_gate_hop, front_at_hop_boundary, maneuver_index_at_hop,
+    post_step_physical_rank, waiting_front_distance_mm, waiting_membership_cursor_valid,
+};
+use crate::{RouteHandle, VehicleHandle};
 
 impl crate::kernel::state::WorldState {
     pub(crate) fn validate_waiting_parking_anchor(

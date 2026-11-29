@@ -1,4 +1,25 @@
+#[cfg(test)]
 use super::*;
+use laneflow_static_contract::WaitingZoneOrdinal;
+
+use super::injection::preview_dispatch_fuse_forced;
+use super::model::{
+    WaitingAdmissionClaim, WaitingDecision, WaitingDecisionOutcome, WaitingMembership,
+    WaitingNoGrantReason, WaitingProjectionReason, WaitingRouteAnchor, WaitingStopConstraint,
+    WaitingVehiclePlan,
+};
+use super::preview::{
+    PREVIEW_MAX_PARTS, PREVIEW_PARALLEL_CONSUME_ROWS, prepare_waiting_previews_dispatched,
+    prepare_waiting_previews_fused,
+};
+use super::{
+    NON_ENTRY_MAX_PARTS, NON_ENTRY_PARALLEL_ROWS, NonEntryGateAnchor, NonEntryPart, NonEntryStatus,
+    front_at_hop_boundary, front_strictly_upstream, next_crossed_waiting, non_entry_gate_anchors,
+    non_entry_gate_outcome, post_step_physical_rank, reserve_waiting_exact,
+    waiting_plan_for_preview,
+};
+use crate::kernel::tables::distance_to_occurrence_start;
+use crate::{TrafficTransitionEvent, TrafficTransitionKind};
 
 impl crate::kernel::phase::StepWorkspace<'_> {
     pub(crate) fn prepare_waiting_step(

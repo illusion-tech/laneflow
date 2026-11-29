@@ -1,3 +1,50 @@
+use std::mem::size_of;
+use std::sync::Arc;
+use std::time::Instant;
+
+use laneflow_compiler::{
+    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, JunctionInput,
+    JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput, ManeuverGateReference,
+    ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
+    ParticipantClassInput, ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance,
+    SignalControlInput, SourceModuleHeader, SourceModuleHeaderInput, StopLineInput,
+    StopLineReference, SyntheticModuleBuilder, VehicleProfileInput, WaitingZoneInput,
+    derive_canonical_stable_id_v1, emit_portable_candidate,
+};
+use laneflow_format::{FormatLimits, check_canonical_network_input, check_post_emission_bundle};
+use laneflow_static_contract::{
+    EntityKind, LaneEdgeId, ManeuverPathOrdinal, VehicleProfileOrdinal,
+};
+use laneflow_static_network::{
+    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+    build_shared_network_revision,
+};
+
+use super::*;
+use crate::admin::migration_journal::{
+    JournalRecord, VEHICLE_DELTA_BYTES, VehicleDelta, waiting_zone_delta_stream,
+};
+use crate::kernel::tick::{
+    MotionPathCounts, drop_motion_slot_at, fail_motion_arrival_reserve, fail_motion_slot_reserve,
+    force_motion_dispatch, inject_motion_nonfinite, last_motion_dispatch_stats, motion_cache_use,
+    motion_diagnostic_counts, motion_path_counts,
+};
+use crate::{
+    CommittedNetworkSource, CutoverPreflightLimits, LfcaOriginBinding, MigrationPolicyKind,
+    NetworkRevisionCutoverDescriptor, PublishedLfcaReference, RouteRegisterInput,
+    SnapshotRestoreError, SnapshotRestoreLimits, TickInput, TrafficWorld, VehicleSpawnInput,
+    WorldConfig, deterministic_state_digest, encode_lfrs, restore_lfrs,
+};
+
+#[path = "waiting/semantics.rs"]
+mod semantics;
+
+#[path = "waiting/dispatch.rs"]
+mod dispatch;
+
+#[path = "waiting/conflict_dispatch.rs"]
+mod conflict_dispatch;
+
 #[test]
 fn non_entry_outputs_discover_once_and_generate_only_present_anchors() {
     let mut world = multi_gate_world(2);
@@ -316,39 +363,6 @@ fn held_waiting_entry_at_post_gate_zero_is_not_a_new_resource_barrier() {
             .is_some()
     );
 }
-
-use std::mem::size_of;
-use std::sync::Arc;
-use std::time::Instant;
-
-use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, JunctionInput,
-    JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput, ManeuverGateReference,
-    ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
-    ParticipantClassInput, ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance,
-    SignalControlInput, SourceModuleHeader, SourceModuleHeaderInput, StopLineInput,
-    StopLineReference, SyntheticModuleBuilder, VehicleProfileInput, WaitingZoneInput,
-    derive_canonical_stable_id_v1, emit_portable_candidate,
-};
-use laneflow_format::{FormatLimits, check_canonical_network_input, check_post_emission_bundle};
-use laneflow_static_contract::{
-    EntityKind, LaneEdgeId, ManeuverPathOrdinal, VehicleProfileOrdinal,
-};
-use laneflow_static_network::{
-    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
-    build_shared_network_revision,
-};
-
-use super::*;
-use crate::admin::migration_journal::{
-    JournalRecord, VEHICLE_DELTA_BYTES, VehicleDelta, waiting_zone_delta_stream,
-};
-use crate::{
-    CommittedNetworkSource, CutoverPreflightLimits, LfcaOriginBinding, MigrationPolicyKind,
-    NetworkRevisionCutoverDescriptor, PublishedLfcaReference, RouteRegisterInput,
-    SnapshotRestoreError, SnapshotRestoreLimits, TickInput, TrafficWorld, VehicleSpawnInput,
-    WorldConfig, deterministic_state_digest, encode_lfrs, restore_lfrs,
-};
 
 const FULL_SPATIAL: &[u8] = include_bytes!(
     "../../../../laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfca"
@@ -1300,12 +1314,6 @@ fn assert_public_outputs_match(left: &TrafficWorld, right: &TrafficWorld) {
     );
 }
 
-use crate::kernel::tick::{
-    MotionPathCounts, drop_motion_slot_at, fail_motion_arrival_reserve, fail_motion_slot_reserve,
-    force_motion_dispatch, inject_motion_nonfinite, last_motion_dispatch_stats, motion_cache_use,
-    motion_diagnostic_counts, motion_path_counts,
-};
-
 /// 逐 tick 公开对拍记录：digest、Waiting/Conflict 决策、统一事件、
 /// 结局（含停车到达观察）。
 fn motion_tick_record(world: &TrafficWorld, outcome: &crate::StepOutcome) -> String {
@@ -1422,12 +1430,3 @@ fn parking_route_world(
         .unwrap();
     (world, route, space, entry_progress)
 }
-
-#[path = "waiting/semantics.rs"]
-mod semantics;
-
-#[path = "waiting/dispatch.rs"]
-mod dispatch;
-
-#[path = "waiting/conflict_dispatch.rs"]
-mod conflict_dispatch;

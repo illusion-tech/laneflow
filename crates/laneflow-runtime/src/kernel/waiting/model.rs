@@ -1,4 +1,6 @@
-use super::*;
+use laneflow_static_contract::WaitingZoneOrdinal;
+
+use crate::{RouteHandle, VehicleHandle};
 
 /// 车辆在一个 stateful maneuver occurrence 中的已提交阶段。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
