@@ -100,6 +100,9 @@ pub fn build(surface: &LaneFlowRoadSurface<'_>) -> Option<DisplayGeometry> {
                 }
             }
             BoundaryPayload::Curb { ends_mm, .. } => {
+                if to <= from {
+                    continue;
+                }
                 let mut previous: Option<[Vec3; 4]> = None;
                 for s in stations(surface, from, to) {
                     let frame = surface.sample(s)?;

@@ -53,8 +53,12 @@ impl<'a> LaneFlowRoadSurface<'a> {
         corridor: RoadCorridorOrdinal,
     ) -> Option<Self> {
         let map = root.station_mapping();
+        let length_mm = map.corridor_domain(corridor)?.length_mm();
+        let spans = map.surface_spans(corridor);
         if revision != root.network_revision()
-            || map.surface_spans(corridor).first()?.frame != frame
+            || length_mm == 0
+            || spans.is_empty()
+            || spans.iter().any(|span| span.frame != frame)
         {
             return None;
         }
@@ -62,7 +66,7 @@ impl<'a> LaneFlowRoadSurface<'a> {
             root,
             corridor,
             frame,
-            length_mm: map.corridor_domain(corridor)?.length_mm(),
+            length_mm,
         })
     }
 
@@ -155,16 +159,12 @@ impl<'a> LaneFlowRoadSurface<'a> {
             return None;
         }
         let extents = self.root.station_mapping().boundary_extents();
-        let key = (
-            extent.owner,
-            extent.left_index,
-            extent.kind,
-            extent.local_key(),
-        );
-        let index = extents
-            .binary_search_by(|e| (e.owner, e.left_index, e.kind, e.local_key()).cmp(&key))
-            .ok()?;
-        if !std::ptr::eq(&extents[index], extent) {
+        // 按地址定位候选元素，再核对引用归属，无须按边界内容排序或扫描。
+        let offset = std::ptr::from_ref(extent)
+            .addr()
+            .checked_sub(extents.as_ptr().addr())?;
+        let candidate = extents.get(offset / size_of::<BoundaryExtent>())?;
+        if !std::ptr::eq(candidate, extent) {
             return None;
         }
         let rel = self.root.traffic().relations();
