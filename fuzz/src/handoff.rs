@@ -625,39 +625,62 @@ fn query(data: &[u8]) -> Query {
     }
 }
 
-fn place(
-    overlap: [u64; 2],
-    domain: u64,
-    near_end: bool,
-    inset: u8,
-) -> Option<([u64; 2], [u64; 2])> {
+struct Placement {
+    /// 整车投影窗口。覆盖走廊，供车身伸出后轴后仍能求投影。
+    station_window: [u64; 2],
+    /// 允许前保险杠交接的窗口，必须落在两条边的共同站位内。
+    occurrence: [u64; 2],
+    rear: [u64; 2],
+}
+
+/// 后轴取走廊内部的缓变横移；预期过缝落在该行程的中段。
+fn rear_and_band(domain: u64) -> Option<([u64; 2], [u64; 2])> {
     if domain < 3 {
         return None;
     }
-    // 车身伸出后轴。后轴停在走廊端点时绑定返回 Unavailable，两端留出车身余量。
     let margin = (domain / 5).clamp(1_000, 8_000);
-    let span = overlap[1].checked_sub(overlap[0])?;
-    let cut = (span / 4).min(u64::from(inset).saturating_mul(100));
-    let mut window = if span > cut.saturating_mul(2).saturating_add(1) {
-        [overlap[0] + cut, overlap[1] - cut]
-    } else {
-        overlap
-    };
-    if near_end {
-        let lo = window[1].saturating_sub(2_000).max(window[0]);
-        if lo < window[1] {
-            window = [lo, window[1]];
-        }
-    }
-    if window[0] >= window[1] || window[1] > domain {
+    let rear = [margin.max(1), domain.saturating_sub(margin)];
+    if rear[0] + 2_000 >= rear[1] {
         return None;
     }
-    // 后轴停在窗口高站以内，避免把试算轨迹直接压到切点上。
-    let rear = [
-        window[0].saturating_sub(6_000).max(margin).max(1),
-        window[1].saturating_sub(1).min(domain - margin),
-    ];
-    (rear[0] < rear[1]).then_some((window, rear))
+    let span = rear[1] - rear[0];
+    Some((rear, [rear[0] + span / 4, rear[1] - span / 4]))
+}
+
+/// 过缝窗口取预期中段，再收进两条边的共同站位。投影窗口保持整条走廊。
+fn place(overlap: [u64; 2], domain: u64, near_end: bool, inset: u8) -> Option<Placement> {
+    let (rear, mut band) = rear_and_band(domain)?;
+    let shrink = ((band[1] - band[0]) / 4).min(u64::from(inset).saturating_mul(100));
+    if band[1] > band[0] + shrink.saturating_mul(2) + 1 {
+        band = [band[0] + shrink, band[1] - shrink];
+    }
+    if near_end {
+        let lo = overlap[1]
+            .saturating_sub(2_000)
+            .max(overlap[0])
+            .max(band[0]);
+        let hi = overlap[1].min(band[1].max(lo + 1));
+        if lo < hi {
+            band = [lo, hi];
+        }
+    }
+    let lo = band[0].max(overlap[0]);
+    let hi = band[1].min(overlap[1]);
+    if lo >= hi {
+        return None;
+    }
+    Some(Placement {
+        station_window: [0, domain],
+        occurrence: [lo, hi],
+        rear,
+    })
+}
+
+fn covers_crossing(overlap: [u64; 2], domain: u64) -> bool {
+    let Some((_, band)) = rear_and_band(domain) else {
+        return false;
+    };
+    overlap[0] <= band[0] && overlap[1] >= band[1]
 }
 
 struct Lanes {
@@ -729,7 +752,19 @@ fn attempt(
         query.source_index % lanes.source.len(),
         query.target_index % lanes.target.len(),
     );
-    order.sort_by_key(|pair| usize::from(*pair != prefer));
+    order.sort_by_key(|&(source, target)| {
+        let overlap = edge_span(&world.revision(), lanes.source[source])
+            .zip(edge_span(&world.revision(), lanes.target[target]));
+        let covers = overlap.is_some_and(|(left, right)| {
+            let lo = left[0].max(right[0]);
+            let hi = left[1].min(right[1]);
+            lo < hi && covers_crossing([lo, hi], lanes.domain_mm)
+        });
+        (
+            usize::from(!covers),
+            usize::from((source, target) != prefer),
+        )
+    });
     let limits = GeometryWorkLimits {
         tracks: GeometryWorkLimits::STANDARD
             .tracks
@@ -748,8 +783,7 @@ fn attempt(
         else {
             continue;
         };
-        let Some((window, rear)) = place(overlap, lanes.domain_mm, query.near_end, query.inset)
-        else {
+        let Some(placement) = place(overlap, lanes.domain_mm, query.near_end, query.inset) else {
             continue;
         };
         let mut edges = Vec::with_capacity(source_index + 2);
@@ -760,7 +794,7 @@ fn attempt(
             source_index: u32::try_from(source_index).ok()?,
             owner: BoundaryOwner::Section(lanes.section),
             left_index: 0,
-            stations_mm: window,
+            stations_mm: placement.occurrence,
         };
         let Ok(binding) = world.bind_route_handoff(&RouteRegisterInput::new(edges), occurrence)
         else {
@@ -768,8 +802,8 @@ fn attempt(
         };
         let trial = RouteHandoffTrial {
             profile,
-            station_window_mm: window,
-            rear_stations_mm: rear,
+            station_window_mm: placement.station_window,
+            rear_stations_mm: placement.rear,
             speed_m_s: query.speed_m_s,
             limits,
         };
@@ -821,6 +855,33 @@ struct PreviewDigest {
     stop_line_work: u32,
     tracks_work: u32,
     sweep_work: u32,
+}
+
+/// 扫过同时含前一边的闭端和后一边的零点，并且进入者因此报告零距离占用。
+fn cross_edge_occupied(approaches: &RouteHandoffApproaches, world: &TrafficWorld) -> bool {
+    let lengths = world.traffic().lane_lengths_millimetres();
+    let traffic = world.traffic();
+    let occupied = approaches
+        .entrants
+        .side_blockers
+        .iter()
+        .flatten()
+        .any(|blocker| {
+            blocker.distance_mm == 0 && blocker.reason == RouteHandoffEntrantReason::Occupied
+        });
+    occupied
+        && approaches.swept_sides.iter().flatten().any(|side| {
+            let addresses: Vec<_> = side.addresses().collect();
+            addresses.iter().any(|end| {
+                let length = lengths.get(end.edge.index()).copied().unwrap_or(0);
+                end.progress_mm[1] == length
+                    && traffic.successors(end.edge).is_some_and(|next| {
+                        addresses
+                            .iter()
+                            .any(|start| next.contains(&start.edge) && start.progress_mm[0] == 0)
+                    })
+            })
+        })
 }
 
 fn digest(
@@ -1114,6 +1175,12 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
         "handoff trial changed committed world state"
     );
     let mut kind = kind_of(&approaches);
+    if approaches
+        .as_ref()
+        .is_ok_and(|approaches| cross_edge_occupied(approaches, &world))
+    {
+        kind = "Located/occupied-seam".to_string();
+    }
     if approaches.is_ok() {
         let source_edge = prepared
             .binding
@@ -1145,7 +1212,6 @@ impl Attempt {
             .unwrap_or(0)
     }
 }
-
 /// 一次路线交接 fuzz 输入。拒绝的编制不触发断言。
 pub fn check_route_handoff(data: &[u8]) {
     let _ = evaluate(data);
@@ -1190,10 +1256,14 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     occupied.resize(NETWORK_BYTES + 10, 0);
     occupied[NETWORK_BYTES + 9] = 57;
     let mut seam = straight.clone();
-    // 只切源车道。车头在首边末端，后一边从零点开始。
+    // 两侧都在 10 米切开。交接用切点之后的长边，车头停在首边末端，也就是后一边的零点。
     seam[0] = SPAWN | SEAM;
     seam[22] = 1;
-    seam[23] = 192;
+    seam[23] = 64;
+    seam[25] = 1;
+    seam[26] = 64;
+    seam[NETWORK_BYTES] = 1;
+    seam[NETWORK_BYTES + 1] = 1;
     vec![
         ("route_handoff", "straight", straight),
         ("route_handoff", "spiral", spiral),
@@ -1214,11 +1284,11 @@ mod tests {
         let expected = [
             ("straight", "Located/clear"),
             ("spiral", "unlocated:geometry-rejected"),
-            ("short", "unlocated:geometry-rejected"),
+            ("short", "Located/clear"),
             ("curb", "Located/clear"),
             ("stop", "Located/clear|stop"),
             ("occupied", "Located/occupied"),
-            ("seam", "unlocated:geometry-rejected"),
+            ("seam", "Located/occupied-seam"),
         ];
         let seeds = seeds();
         assert_eq!(seeds.len(), expected.len());
