@@ -939,6 +939,15 @@ impl crate::kernel::state::WorldState {
         let occupancy_evidence =
             super::execution_evidence::stage(super::execution_evidence::Stage::Occupancy);
         self.rebuild_occupancy_index_with(execution)?;
+        self.derived
+            .conflict
+            .ensure_downstream_index(&self.committed.conflict)
+            .map_err(|error| match error {
+                super::conflict::ConflictAcquireError::ScratchAllocFailed => {
+                    StepError::ConflictScratchAllocFailed
+                }
+                _ => StepError::ConflictInvariantViolation,
+            })?;
         #[cfg(test)]
         drop(occupancy_timer);
         #[cfg(feature = "execution-evidence")]
