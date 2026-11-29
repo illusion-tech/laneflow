@@ -111,7 +111,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     /// 0，或索引缺行时，仍走完整查询。`cursor_row` 键已核对时从中读游
     /// 标处最近屏障，与从编译路线读取相同。
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn resource_stop_at(
+    pub(in crate::kernel) fn resource_stop_at(
         self,
         state: impl crate::kernel::vehicle_store::MotionRead,
         delta_s: f32,
@@ -120,6 +120,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         cursor_row: Option<&MotionCursorRow>,
         overlay: ResourceStopOverlay,
         conflict_read: crate::kernel::conflict::ConflictRead<'_>,
+        staged: crate::kernel::conflict_tick::StagedPassages<'_>,
     ) -> Result<Option<ResourceBarrier>, StepError> {
         let position = state.position();
         // F2' 复审修（合同 §3.1.1）：查询窗用制动前视窗——已知阻塞的停止
@@ -229,6 +230,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                                     hop,
                                     conflict_read,
                                     occupied,
+                                    staged,
                                 )?,
                                 None => occupied,
                             });
@@ -506,6 +508,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 None,
                 ResourceStopOverlay::default(),
                 self.conflict_read(),
+                crate::kernel::conflict_tick::StagedPassages::default(),
             )?
             .and_then(|barrier| barrier.stop)
             .map(|stop| ResourceBarrier {

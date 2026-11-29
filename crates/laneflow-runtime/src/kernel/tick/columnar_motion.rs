@@ -1280,6 +1280,7 @@ pub(super) fn prepare(
         waiting_plans: &workspace.waiting_plans,
         waiting_plan_by_vehicle: &workspace.waiting_plan_by_vehicle,
         conflict_motion_by_vehicle: &workspace.conflict_motion_by_vehicle,
+        conflict_grants: &workspace.conflict_grants,
         conflict_next_eligibility: &workspace.conflict_next_eligibility,
         conflict_staged: &workspace.conflict,
         motion_cache: &workspace.motion_cache,
@@ -1628,6 +1629,7 @@ mod tests {
                             .workspace
                             .conflict_motion_by_vehicle,
                         conflict_staged: &world.state.workspace.conflict,
+                        conflict_grants: &world.state.workspace.conflict_grants,
                         conflict_next_eligibility: &world.state.workspace.conflict_next_eligibility,
                         motion_cache: &world.state.workspace.motion_cache,
                         motion_previews: &world.state.workspace.motion_previews,
