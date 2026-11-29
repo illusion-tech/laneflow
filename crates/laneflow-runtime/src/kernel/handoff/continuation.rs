@@ -30,8 +30,8 @@ impl StepWorkspace<'_> {
             world
                 .parking_stop_distance(
                     route,
-                    &endpoint,
-                    endpoint.route_edge_index as usize,
+                    endpoint.route,
+                    (endpoint.route_edge_index as usize, endpoint.progress_mm),
                     self.committed.parking.binding(endpoint.handle),
                 )
                 .ok_or(StepError::ParkingInvariantViolation)?

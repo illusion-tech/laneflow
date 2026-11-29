@@ -5,6 +5,83 @@ use laneflow_runtime::{
 };
 
 #[test]
+fn prebooked_target_preserves_braking_room_during_handoff() {
+    let mut scene = Scene::fast_parking_target();
+    let change = scene.changer(0, "car", 83_750, 30_000);
+    let mut request = scene.request(&change);
+    request.rear_stations_mm = [80_000, 155_000];
+    request.speed_m_s = 30.;
+    let tick = laneflow_runtime::TickInput::new(1_000);
+    scene
+        .world
+        .reserve_parking(
+            change.vehicle,
+            ReserveParkingTarget::ExplicitSpace {
+                space: scene.space_at(1, 166_131),
+                entry_route_occurrence: 2,
+            },
+        )
+        .unwrap();
+    let first = scene
+        .world
+        .step_with_route_handoffs(tick, &[request])
+        .unwrap();
+    assert!(first.parking_arrivals().is_empty());
+    assert!(scene.held(change.vehicle));
+    assert_eq!(
+        scene
+            .world
+            .vehicle(change.vehicle)
+            .unwrap()
+            .route_edge_index(),
+        1
+    );
+    let mut replay = super::restore(&scene, std::num::NonZeroU32::new(4).unwrap());
+    let mut arrivals = 0;
+    let mut previous_speed = 30_000;
+    for index in 1..=20 {
+        let vehicle = scene.world.vehicle(change.vehicle).unwrap();
+        let speed = u64::from(vehicle.speed_mm_s());
+        let bytes = encode_lfrs(&scene.world.capture_snapshot().unwrap());
+        let snapshot =
+            crate::snapshot_wire::size_prefixed_root_as_runtime_snapshot(&bytes).unwrap();
+        let room = match snapshot.vehicles().get(0).handoffs().iter().next() {
+            // 对 (75t, 3.5t³(10−15t+6t²)) 取 4096 段弦长和，向下取整到存档行程单位。
+            Some(active) => {
+                75_116_502 + (166_131 - 158_750) * 1000 - active.motion().rear_travel_um()
+            }
+            None => {
+                u64::from(166_131 - super::CUT - vehicle.progress_mm()) * 1000
+                    - u64::from(vehicle.carry_um())
+            }
+        };
+        assert!(
+            speed * speed <= 18 * room,
+            "tick {index}: speed {speed}, room {room}"
+        );
+        assert!(previous_speed <= speed + 9_000);
+        previous_speed = speed;
+        if index == 2 {
+            assert!(speed < 30_000);
+        }
+        let step = scene.world.step(tick).unwrap();
+        let resumed = replay.step(tick).unwrap();
+        assert_eq!(step.parking_arrivals(), resumed.parking_arrivals());
+        for arrival in step.parking_arrivals() {
+            assert_eq!(arrival.vehicle, change.vehicle);
+            arrivals += 1;
+        }
+        assert_eq!(
+            encode_lfrs(&scene.world.capture_snapshot().unwrap()),
+            encode_lfrs(&replay.capture_snapshot().unwrap())
+        );
+    }
+    assert_eq!(arrivals, 1);
+    assert_eq!(scene.front(change.vehicle), 166_131);
+    assert_eq!(scene.world.vehicle(change.vehicle).unwrap().speed_mm_s(), 0);
+}
+
+#[test]
 fn reserved_source_entry_keeps_priority_over_handoff() {
     let mut scene = Scene::new(1);
     let change = scene.changer(0, "car", 83_750, 10_000);
@@ -215,9 +292,19 @@ fn terminal_parking_arrival_is_emitted_once_when_an_earlier_vehicle_completes() 
         scene.front(change.vehicle),
         v.speed_mm_s()
     );
-    assert_eq!((scene.front(change.vehicle), v.speed_mm_s()), (113_800, 0));
-    assert_eq!(released.parking_arrivals().len(), 1);
-    assert_eq!(released.parking_arrivals()[0].vehicle, change.vehicle);
+    // 清尾的保守余程可能让前杠提前数毫米停稳，到达观察必须等到实际入口。
+    let mut arrival_step = released;
+    for _ in 0..8 {
+        if !arrival_step.parking_arrivals().is_empty() {
+            break;
+        }
+        assert!(scene.world.vehicle(change.vehicle).unwrap().progress_mm() < 113_800 - super::CUT);
+        arrival_step = scene.world.step(tick).unwrap();
+    }
+    assert_eq!(scene.front(change.vehicle), 113_800);
+    assert_eq!(scene.world.vehicle(change.vehicle).unwrap().speed_mm_s(), 0);
+    assert_eq!(arrival_step.parking_arrivals().len(), 1);
+    assert_eq!(arrival_step.parking_arrivals()[0].vehicle, change.vehicle);
     assert!(
         scene
             .world

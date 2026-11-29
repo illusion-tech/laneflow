@@ -243,10 +243,12 @@ impl SelectedPath<'_> {
             *route.remaining_to_end.get(cursor as usize)?,
             progress,
         );
-        Some(
-            u32::try_from(self.remaining_mm)
-                .map_or(BoundedDistance::BeyondFinite, |mm| tail.add_u32(mm)),
-        )
+        Some(self.distance_with_suffix(tail))
+    }
+
+    pub(super) fn distance_with_suffix(&self, tail: BoundedDistance) -> BoundedDistance {
+        u32::try_from(self.remaining_mm)
+            .map_or(BoundedDistance::BeyondFinite, |mm| tail.add_u32(mm))
     }
 }
 
