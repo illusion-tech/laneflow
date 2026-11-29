@@ -196,7 +196,13 @@ impl super::LocatedTrajectory<'_> {
         let mut travel_work = 0;
         let mut footprint_work = 0;
         let mut run = || {
-            let travel = path.revision.handoff_travel_after_motion(
+            let travel_at = if reserved {
+                laneflow_static_network::SharedNetworkRevision::reserved_handoff_travel_after_motion
+            } else {
+                laneflow_static_network::SharedNetworkRevision::handoff_travel_after_motion
+            };
+            let travel = travel_at(
+                path.revision,
                 &path.query,
                 path.window,
                 distance_mm,

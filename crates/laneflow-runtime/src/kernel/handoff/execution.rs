@@ -93,6 +93,7 @@ pub(crate) struct PreparedRouteHandoff {
     body: BodyEnvelope,
     runs: [std::ops::Range<usize>; 2],
     terminal_front: (u32, u32),
+    clearance_um: u64,
     plan: RouteHandoffSpeedPlan,
 }
 
@@ -114,6 +115,7 @@ impl PreparedRouteHandoff {
         let p = preview.trajectory?;
         let terminal_front = p.terminal_front(trial.limits.sweep)?.2;
         Some(Self {
+            clearance_um: clearance_motion_um(&p, trial.limits.tracks)?,
             vehicle: vehicle.handle,
             route: vehicle.route,
             acquired_tick: record.acquired_tick,
@@ -160,6 +162,23 @@ impl PreparedRouteHandoff {
 
 /// 提交态的前杠定位和退出候选时的余程按一毫米求界。
 const COMMITTED_TRAVEL_TOLERANCE_MM: u64 = 1;
+
+fn clearance_motion_um(path: &LocatedTrajectory<'_>, work: u32) -> Option<u64> {
+    let (mm, carry) = path
+        .revision
+        .handoff_travel(
+            &path.query,
+            path.window,
+            HandoffTravelTarget::RearStationMm(path.query.rear_stations_mm[1]),
+            COMMITTED_TRAVEL_TOLERANCE_MM,
+            work,
+        )
+        .bounds
+        .ok()?
+        .distance
+        .clearance_motion();
+    Some(mm * 1000 + u64::from(carry))
+}
 
 struct HandoffMovement {
     vehicle: VehicleState,
@@ -233,6 +252,7 @@ impl TrafficWorld {
 pub(super) struct SelectedPath<'a> {
     pub(super) path: LocatedTrajectory<'a>,
     pub(super) remaining_mm: u64,
+    pub(super) clearance_remaining_mm: u64,
     pub(super) terminal_front: (u32, u32),
 }
 
@@ -283,6 +303,10 @@ impl ActiveRouteHandoff {
         };
         Some(SelectedPath {
             path: prepared.located(binding)?,
+            clearance_remaining_mm: prepared
+                .clearance_um
+                .saturating_sub(self.rear_travel_um)
+                .div_ceil(1000),
             remaining_mm: prepared
                 .plan
                 .length_lower_um
@@ -981,8 +1005,10 @@ impl StepWorkspace<'_> {
                         if let Some(crate::ParkingBinding::Reserved(r)) =
                             world.committed.parking.binding(handle)
                         {
+                            let arrived = world.parking_arrived_for(movement.vehicle, r);
                             parking_arrival_changed |= world.parking_arrived_for(ordinary, r)
-                                != world.parking_arrived_for(movement.vehicle, r);
+                                != (movement.cleared && arrived)
+                                || existing && movement.cleared && arrived;
                         }
                         updates.set_handoff_motion(
                             index,
@@ -1004,7 +1030,7 @@ impl StepWorkspace<'_> {
             }
         }
         if parking_arrival_changed {
-            world.rebuild_parking_arrivals(updates, parking_arrivals)?;
+            world.rebuild_parking_arrivals(updates, parking_arrivals, result)?;
         }
         result.sort_unstable_by_key(|h| (h.vehicle.index(), h.source_index));
         plans.sort_unstable_by_key(|p| p.vehicle.index());
@@ -1205,7 +1231,7 @@ impl StepWorkspace<'_> {
                 proposed = proposed.min(vehicle.speed_mm_s.saturating_sub(drop));
             }
         }
-        let Ok((next_speed, travel, may_finish)) = plan.motion_from_proven_position(
+        let Ok((next_speed, travel, _)) = plan.motion_from_proven_position(
             candidate.rear_travel_um,
             vehicle.speed_mm_s,
             proposed,
@@ -1213,6 +1239,45 @@ impl StepWorkspace<'_> {
             existing && proposed == ordinary_speed,
         ) else {
             return Ok(None);
+        };
+        // 普通步进的硬空间以整毫米向外取整。对已选曲线按真实积分余量核验
+        // 本拍行程及可停车的末速，使最后一拍能在曲线上界与入口处停稳。
+        let parking = world
+            .parking_stop_distance(
+                route,
+                vehicle.route,
+                (
+                    prepared.terminal_front.0 as usize,
+                    prepared.terminal_front.1,
+                ),
+                self.committed.parking.binding(vehicle.handle),
+            )
+            .ok_or(StepError::ParkingInvariantViolation)?;
+        let (next_speed, travel) = if let Some((_, BoundedDistance::Finite(suffix))) = parking {
+            let room = prepared
+                .clearance_um
+                .saturating_sub(candidate.rear_travel_um)
+                + u64::from(suffix) * 1000;
+            let hold = laneflow_motion_kernel::hold_parking_motion(
+                &laneflow_motion_kernel::HoldState {
+                    speed_mm_s: vehicle.speed_mm_s,
+                    carry_um: 0,
+                    feasible_follower_room_um: laneflow_motion_kernel::NO_FOLLOWER_ROOM,
+                    comfort_decel: profile.comfort_decel(),
+                    emergency_decel: profile.emergency_decel(),
+                    delta_ms: dt,
+                },
+                room,
+                next_speed,
+                travel,
+            );
+            match hold {
+                Some(h) if h.travel_um <= ordinary_um => (h.speed_mm_s, h.travel_um),
+                Some(_) => return Ok(None),
+                None => (next_speed, travel),
+            }
+        } else {
+            (next_speed, travel)
         };
         if travel == 0 && !existing {
             return Ok(None);
@@ -1223,11 +1288,7 @@ impl StepWorkspace<'_> {
             .ok_or(StepError::HandoffUnproven)?;
         let mut moved = vehicle;
         moved.speed_mm_s = next_speed;
-        let terminal = if may_finish {
-            terminal_remainder(&path, total, trial.limits.tracks)
-        } else {
-            None
-        };
+        let terminal = total.checked_sub(prepared.clearance_um);
         let (front_index, front_mm, carry_um, next_foot, next_rear) = if let Some(min_remainder) =
             terminal
         {
@@ -1331,26 +1392,6 @@ impl StepWorkspace<'_> {
     }
 }
 
-fn terminal_remainder(path: &LocatedTrajectory<'_>, total_um: u64, work: u32) -> Option<u64> {
-    let end = HandoffTravelTarget::RearStationMm(path.query.rear_stations_mm[1]);
-    let distance = path
-        .revision
-        .handoff_travel(
-            &path.query,
-            path.window,
-            end,
-            COMMITTED_TRAVEL_TOLERANCE_MM,
-            work,
-        )
-        .bounds
-        .ok()?
-        .distance;
-    // 先证明已跨完整段，再保守分配续行；整毫米及积分余数一起进入下一拍。
-    let [(mm, carry), _] =
-        distance.remaining_after_motion(total_um / 1000, (total_um % 1000) as u16)?;
-    Some(mm * 1000 + u64::from(carry))
-}
-
 impl crate::kernel::state::WorldState {
     /// 冷恢复在候选世界完成登记后重建每项几何、游标和组合保护。
     pub(crate) fn validate_restored_handoffs(&self) -> bool {
@@ -1384,6 +1425,11 @@ impl crate::kernel::state::WorldState {
                         return None;
                     }
                     let path = preview.trajectory.as_ref()?;
+                    if record.rear_travel_um >= plan.length_lower_um
+                        && record.rear_travel_um >= clearance_motion_um(path, trial.limits.tracks)?
+                    {
+                        return None;
+                    }
                     if !path.preserves_parking(read, vehicle.handle, trial.limits.sweep) {
                         return None;
                     }

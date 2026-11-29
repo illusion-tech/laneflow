@@ -284,6 +284,75 @@ impl Scene {
         Self::install(1, 1_000, revision)
     }
 
+    pub(super) fn endpoint_parking(dt: u64) -> (Self, u32, u64) {
+        use laneflow_static_network::vehicle::{
+            AxleDimensions, BodyEnvelope, HandoffQuery, HandoffStationRange,
+        };
+        let mut reference = Self::new(1);
+        let change = reference.changer(0, "car", 83_750, 10_000);
+        let request = reference.request(&change);
+        let binding = change.binding.boundary_at(request.source_index).unwrap();
+        let query = HandoffQuery {
+            revision: binding.revision(),
+            frame: binding.frame(),
+            corridor: binding.corridor(),
+            station_window_mm: request.station_window_mm,
+            rear_stations_mm: request.rear_stations_mm,
+            axles: AxleDimensions {
+                wheelbase_m: 2.65,
+                half_track_m: 0.8,
+                reference_height_m: 0.55,
+            },
+        };
+        let body = BodyEnvelope {
+            rear_overhang_m: 0.75,
+            front_from_rear_m: 3.75,
+            half_width_m: 0.95,
+            heights_m: [0., 1.5],
+        };
+        let distance = reference
+            .revision
+            .handoff_travel(
+                &query,
+                binding.window(),
+                laneflow_static_network::vehicle::HandoffTravelTarget::RearStationMm(
+                    request.rear_stations_mm[1],
+                ),
+                1,
+                request.limits.tracks,
+            )
+            .bounds
+            .unwrap()
+            .distance;
+        let (mm, carry) = distance.clearance_motion();
+        let upper = mm * 1000 + u64::from(carry);
+        let endpoint = reference
+            .revision
+            .handoff_footprint(
+                &query,
+                binding.window(),
+                body,
+                HandoffStationRange::from_millimetres([request.rear_stations_mm[1]; 2]).unwrap(),
+                request.limits.sweep,
+            )
+            .footprint
+            .unwrap();
+        let mut addresses = endpoint.front.addresses();
+        let address = addresses.next().unwrap();
+        assert_eq!(address.edge, reference.lanes[1][1]);
+        assert!(addresses.next().is_none());
+        let station = CUT + address.progress_mm[0];
+        let revision = network(
+            [&[40.]; 3],
+            350,
+            4.5,
+            [10., 13.9, 10.],
+            &[("endpoint", 1, f64::from(station) / 1000.)],
+            &OnceLock::new(),
+        );
+        (Self::install(1, dt, revision), station, upper)
+    }
+
     fn install(workers: u32, dt: u64, revision: Arc<SharedNetworkRevision>) -> Self {
         let rel = revision.traffic().relations();
         let section = rel.section_lanes(RoadSectionOrdinal::from_raw(0)).unwrap();

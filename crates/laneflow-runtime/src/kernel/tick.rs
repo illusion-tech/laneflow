@@ -318,6 +318,7 @@ struct MotionInputs {
     carry_um: u16,
     route_end: BoundedDistance,
     movement_stop: Option<BoundedDistance>,
+    parking_brake: Option<BoundedDistance>,
     parking: Option<(ParkingReservation, BoundedDistance)>,
     edge_length_mm: u32,
     permitted_for_hard_room: bool,
@@ -534,6 +535,11 @@ impl MotionInputs {
                 self.permitted_for_hard_room,
             )
         };
+        if let Some(brake) = self.parking_brake
+            && stop.is_none_or(|s| stop_is_nearer_or_equal(brake, s))
+        {
+            stop = Some(brake);
+        }
         MotionLimits {
             stop,
             barrier: barrier.map(|b| b.distance),
@@ -4534,7 +4540,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let leader_gap = leader.map(|(gap, _)| gap);
         let leader_speed_mm_s = leader.map_or(0, |(_, speed)| speed);
         let selected_handoff = self.selected_handoff(state.handle());
-        let (route_end, parking, reservation_distance) = match selected_handoff {
+        let (route_end, parking, parking_brake, reservation_distance) = match selected_handoff {
             Some((record, plan)) => {
                 let distances = super::handoff::selected_motion_distances(
                     self,
@@ -4544,7 +4550,12 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                     parking_binding,
                 )
                 .ok()?;
-                (distances.route_end, distances.parking, distances.protection)
+                (
+                    distances.route_end,
+                    distances.parking,
+                    distances.parking_brake,
+                    distances.protection,
+                )
             }
             None => (
                 remaining_to_route_end(hop.remaining_to_end?, position.progress_mm),
@@ -4554,6 +4565,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                     (cursor, position.progress_mm),
                     parking_binding,
                 )?,
+                None,
                 super::handoff::execution::reservation_distance(
                     self.handoff_reservations(),
                     compiled,
@@ -4691,6 +4703,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             carry_um: position.carry_um,
             route_end,
             movement_stop,
+            parking_brake,
             parking,
             edge_length_mm,
             permitted_for_hard_room,
@@ -7437,6 +7450,7 @@ mod preview {
             leader_speed_mm_s: 0,
             carry_um: 0,
             route_end: BoundedDistance::Finite(100_000),
+            parking_brake: None,
             movement_stop: Some(BoundedDistance::Finite(room_mm)),
             parking: None,
             edge_length_mm: 100_000,
@@ -7518,6 +7532,7 @@ mod preview {
             leader_speed_mm_s: 0,
             carry_um: 0,
             route_end: BoundedDistance::Finite(75_266),
+            parking_brake: None,
             movement_stop: None,
             parking: None,
             edge_length_mm: 74_266,

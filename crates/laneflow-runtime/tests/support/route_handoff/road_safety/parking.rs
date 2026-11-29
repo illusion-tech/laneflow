@@ -5,6 +5,110 @@ use laneflow_runtime::{
 };
 
 #[test]
+fn parking_at_the_certified_terminal_front_releases_then_parks() {
+    for dt in [100, 4] {
+        endpoint_parking(dt);
+    }
+}
+
+fn endpoint_parking(dt: u64) {
+    let tick = laneflow_runtime::TickInput::new(dt);
+    let (mut scene, station, upper) = Scene::endpoint_parking(dt);
+    assert_eq!(station, 113_748);
+    let change = scene.changer(0, "car", 83_750, 10_000);
+    let space = scene.space_at(1, station);
+    scene
+        .world
+        .reserve_parking(
+            change.vehicle,
+            ReserveParkingTarget::ExplicitSpace {
+                space,
+                entry_route_occurrence: 2,
+            },
+        )
+        .unwrap();
+    let req = scene.request(&change);
+    let lower = scene
+        .world
+        .preview_route_handoff_speed_plan(
+            &change.binding,
+            req.source_index,
+            &scene.trial(&change, &req),
+            scene.world.config().handoff_driving().unwrap(),
+        )
+        .unwrap()
+        .length_lower_mm()
+        * 1000;
+    scene.world.step_with_route_handoffs(tick, &[req]).unwrap();
+    assert!(scene.held(change.vehicle));
+    let mut replay = super::restore(&scene, std::num::NonZeroU32::new(4).unwrap());
+    let mut restored_inside = false;
+    for _ in 0..(20_000 / dt) {
+        let before = scene.world.vehicle(change.vehicle).unwrap().speed_mm_s();
+        if !restored_inside
+            && scene
+                .world
+                .vehicle_route_handoffs(change.vehicle)
+                .next()
+                .is_some_and(|h| h.rear_travel_mm * 1000 >= lower)
+        {
+            let bytes = encode_lfrs(&scene.world.capture_snapshot().unwrap());
+            let snapshot =
+                crate::snapshot_wire::size_prefixed_root_as_runtime_snapshot(&bytes).unwrap();
+            let rear = snapshot
+                .vehicles()
+                .get(0)
+                .handoffs()
+                .get(0)
+                .motion()
+                .rear_travel_um();
+            assert!((lower..upper).contains(&rear));
+            replay = super::restore(&scene, std::num::NonZeroU32::new(4).unwrap());
+            restored_inside = true;
+        }
+        let step = scene.world.step(tick).unwrap();
+        let speed = scene.world.vehicle(change.vehicle).unwrap().speed_mm_s();
+        assert_eq!(
+            scene
+                .world
+                .parking_arrived(change.vehicle, ParkingTarget::ExplicitSpace(space)),
+            !step.parking_arrivals().is_empty()
+        );
+        assert!(u64::from(speed.saturating_sub(before)) <= 2 * dt);
+        assert!(
+            u64::from(before.saturating_sub(speed)) <= 9 * dt,
+            "speed {before} -> {speed} at {dt} ms"
+        );
+        let resumed = replay.step(tick).unwrap();
+        assert_eq!(step.parking_arrivals(), resumed.parking_arrivals());
+        assert_eq!(
+            encode_lfrs(&scene.world.capture_snapshot().unwrap()),
+            encode_lfrs(&replay.capture_snapshot().unwrap())
+        );
+        if !step.parking_arrivals().is_empty() {
+            assert!(dt != 4 || restored_inside);
+            assert_eq!(step.parking_arrivals().len(), 1);
+            assert!(!scene.held(change.vehicle));
+            assert_eq!(scene.front(change.vehicle), station);
+            assert_eq!(scene.world.vehicle(change.vehicle).unwrap().speed_mm_s(), 0);
+            scene
+                .world
+                .park_vehicle(change.vehicle, ParkingTarget::ExplicitSpace(space))
+                .unwrap();
+            replay
+                .park_vehicle(change.vehicle, ParkingTarget::ExplicitSpace(space))
+                .unwrap();
+            return;
+        }
+    }
+    panic!(
+        "停车入口 {station} mm，前杠 {} mm，预约 {:?}",
+        scene.front(change.vehicle),
+        scene.world.vehicle_route_handoffs(change.vehicle).next()
+    );
+}
+
+#[test]
 fn prebooked_target_preserves_braking_room_during_handoff() {
     let mut scene = Scene::fast_parking_target();
     let change = scene.changer(0, "car", 83_750, 30_000);
