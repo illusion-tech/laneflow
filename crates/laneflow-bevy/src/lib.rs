@@ -5,6 +5,7 @@ mod error;
 mod lifecycle;
 mod observation;
 mod plugin;
+mod road_surface;
 mod session;
 
 pub use error::LaneFlowAdapterError;
@@ -18,6 +19,7 @@ pub use observation::{
 pub use plugin::{
     LaneFlowFixed, LaneFlowFixedSet, LaneFlowOuterFrame, LaneFlowOuterFrameSet, LaneFlowPlugin,
 };
+pub use road_surface::{LaneFlowRoadSurface, RoadStrip, RoadSurfacePoint};
 pub use session::{
     LaneFlowCommittedPoseBatch, LaneFlowConsumptionContext, LaneFlowCutoverRecord,
     LaneFlowFrameReport, LaneFlowSession, LaneFlowSessionConfig, LaneFlowTargetSpatial,

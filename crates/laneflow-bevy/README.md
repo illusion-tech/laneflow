@@ -30,6 +30,12 @@ fn install(app: &mut App, world: TrafficWorld, spatial: Option<SpatialSession>) 
 
 可视示例从 `quickstart` 开始。无窗口交通从 `laneflow-runtime` 的 `headless` 示例开始。
 
+`cargo run -p laneflow-bevy --features native-example --example road_cross_section`
+显示带坡弯道上的车道路幅、规则线、护栏和路缘。可在命令末尾附加
+`-- <LFCA 路径> [走廊序号 [框架序号]]`。未指定走廊时选择首个有完整路面的走廊。
+应用可用 `LaneFlowRoadSurface::bind` 绑定同修订的规范框架，按局部毫米站位取样；
+输出点在规范框架内以米表示，支持无 Spatial 折线的修订。
+
 ## 主要约束与限制
 
 - `LaneFlowFixed` 按 session 的累积时间运行零次或多次 `TrafficWorld::step`。`LaneFlowFixedSet::{Lifecycle, Step, Observe}` 是每个固定步里的公共阶段。

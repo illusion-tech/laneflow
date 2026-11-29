@@ -162,6 +162,32 @@ impl<'a> Patch<'a> {
     }
 }
 
+impl crate::SharedStationMapping {
+    /// 在完整路面上读取指定截面的参考线位置（米）和递增站位的水平单位切向（x、z）。
+    /// 表现采样取已发布五次曲线的中心值；碰撞和轮迹求证仍使用完整误差包络。
+    #[must_use]
+    pub fn surface_frame_at(
+        &self,
+        corridor: laneflow_static_contract::RoadCorridorOrdinal,
+        frame: laneflow_static_contract::CanonicalFrameOrdinal,
+        station_mm: u64,
+    ) -> Option<([f64; 3], [f64; 2])> {
+        let spans = self.surface_spans(corridor);
+        let row = spans.get(spans.partition_point(|row| row.stations_mm[1].0 < station_mm))?;
+        if row.frame != frame || station_mm < row.stations_mm[0].0 {
+            return None;
+        }
+        let patch = Patch::new(row);
+        let t = patch.parameter(station_mm.checked_mul(super::NM_PER_MM)?);
+        let middle = |v: Interval| v.lo.midpoint(v.hi);
+        let center = patch.derivative(t, 0).map(middle);
+        let [x, _, z] = patch.derivative(t, 1).map(middle);
+        let norm = x.hypot(z);
+        (center.iter().all(|v| v.is_finite()) && norm.is_finite() && norm > 0.)
+            .then(|| (center, [x / norm, z / norm]))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Projection {
     pub station: Interval,

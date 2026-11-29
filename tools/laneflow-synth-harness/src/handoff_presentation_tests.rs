@@ -370,6 +370,97 @@ fn assert_downstream_events(
 }
 
 #[test]
+fn render_cadence_and_wheel_lod_preserve_the_committed_handoff_and_occupancy() {
+    // 同一 33 ms 固定步分别跨一帧和三帧。远景只取前杠姿态，近景从同拍姿态放置四轮。
+    for frame_ms in [11, 33] {
+        let (mut headless, request) = first_changer();
+        let (mut app, owner, route) = restore_host(&headless);
+        app.world_mut()
+            .resource_mut::<LaneFlowSession>()
+            .set_next_route_handoffs(vec![RouteHandoffRequest {
+                vehicle: owner,
+                route,
+                ..request
+            }]);
+        let mut batch = LaneFlowCommittedPoseBatch::new();
+        let mut selected = LaneFlowCommittedPoseBatch::new();
+        let mut fixed_ticks = 0;
+        let mut seen = [false; 3];
+        for frame in 0..(307 * 33 / frame_ms) {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(frame_ms));
+            app.update();
+            let mut session = app.world_mut().resource_mut::<LaneFlowSession>();
+            assert!(session.last_error().is_none());
+            let expected_tick = (frame + 1) * frame_ms / 33;
+            if expected_tick != fixed_ticks {
+                let requests = if fixed_ticks == 0 {
+                    std::slice::from_ref(&request)
+                } else {
+                    &[]
+                };
+                let outcome = headless
+                    .step_with_route_handoffs(TickInput::new(33), requests)
+                    .unwrap();
+                assert_eq!(session.frame_step_results(), std::slice::from_ref(&outcome));
+                fixed_ticks = expected_tick;
+            } else {
+                assert!(session.frame_step_results().is_empty());
+            }
+            assert_eq!(session.world().tick_index(), fixed_ticks);
+            let lod = (frame % 3) as usize;
+            seen[lod] = true;
+            match lod {
+                0 => {} // 关闭本帧表现。
+                1 => {
+                    let context = session.consumption_context();
+                    session
+                        .extract_selected_committed_pose_batch(
+                            context,
+                            &[owner],
+                            FramePlacementToken::new(frame),
+                            &mut selected,
+                        )
+                        .unwrap();
+                    assert_eq!(selected.tick(), fixed_ticks);
+                    assert_eq!(selected.vehicles(), &[owner]);
+                    assert_eq!(
+                        selected.handoffs().first().map(|(_, h)| h.front_occurrence),
+                        headless
+                            .committed_handoff_geometry(request.vehicle)
+                            .unwrap()
+                            .map(|h| h.front_occurrence)
+                    );
+                }
+                _ => {
+                    extract(
+                        &mut session,
+                        owner,
+                        &headless,
+                        request.vehicle,
+                        &mut batch,
+                        &mut selected,
+                    );
+                }
+            }
+            assert_eq!(
+                deterministic_state_digest(&session.world().capture_snapshot().unwrap()).unwrap(),
+                deterministic_state_digest(&headless.capture_snapshot().unwrap()).unwrap()
+            );
+        }
+        assert_eq!(fixed_ticks, 307);
+        assert_eq!(seen, [true; 3]);
+        assert!(
+            headless
+                .vehicle_route_handoffs(request.vehicle)
+                .next()
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn committed_host_pose_and_wheels_stay_continuous_through_front_handoff_and_tail_clearance() {
     let (mut headless, request) = first_changer();
     let (mut app, mut owner, route) = restore_host(&headless);
