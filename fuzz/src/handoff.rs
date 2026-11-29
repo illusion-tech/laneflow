@@ -3,7 +3,7 @@
 //!
 //! 后者先做逐出现试算（含源侧停止线），再按连续扫过核对已提交车辆。
 //! 编制、编译、安装、绑定或生成失败的输入直接结束，不作为发现。
-//! 字节不足时读零，长度都不按输入分配。同一进程缓存最近 32 条已编译道路。
+//! 字节不足时读零，长度都不按输入分配。同一进程缓存最近 32 条编制结果，失败也保留。
 //!
 //! 断言依据：
 //!
@@ -13,7 +13,7 @@
 //! - 工作计数不超过所给预算且不相加溢出：横断面几何 §6.2；路线边下标与距离
 //!   溢出保持为 `BeyondFinite` 或结构化错误：`route-system` D4；占用距离
 //!   禁止 `u32` 回绕：`vehicle-following` 占用坐标。
-//! - 已定位交接的过缝站位落在声明窗口内，且与 approaches 复用的同一次试算一致：
+//! - 已定位交接的过缝站位落在出现窗口内，且与 approaches 复用的同一次试算一致：
 //!   `route-system` 交接试算段。
 //! - `Occupied` 的距离为 0；`CannotStop` 在声明了所需距离时，报告距离严格更小：
 //!   `route-system` 进入者段（含前驱末端与后继零点的接缝）。
@@ -32,9 +32,9 @@ use laneflow_compiler::{
 use laneflow_format::{check_canonical_network_input, FormatLimits};
 use laneflow_runtime::{
     BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
-    RouteHandoffEntrantReason, RouteHandoffOccurrence, RouteHandoffPreview, RouteHandoffTrial,
-    RouteHandoffTrialError, RouteRegisterInput, TrafficWorld, VehicleSpawnInput, WorldId,
-    WorldInstallInput, WorldPolicySelection,
+    RouteHandoffEntrantError, RouteHandoffEntrantReason, RouteHandoffOccurrence,
+    RouteHandoffPreview, RouteHandoffTrial, RouteHandoffTrialError, RouteRegisterInput,
+    TrafficWorld, VehicleSpawnInput, WorldId, WorldInstallInput, WorldPolicySelection,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, RightOfWayPolicySetId, RoadSectionOrdinal, VehicleProfileId,
@@ -301,7 +301,7 @@ struct Built {
     network: Arc<SharedNetworkRevision>,
 }
 
-type Cache = Mutex<HashMap<[u8; NETWORK_BYTES], Option<Arc<Built>>>>;
+type Cache = Mutex<HashMap<[u8; NETWORK_BYTES], Result<Arc<Built>, String>>>;
 
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
@@ -488,7 +488,8 @@ fn build(spec: &[u8]) -> Result<Built, String> {
                     wheelbase_m: 2.60,
                     track_width_m: 1.60,
                     reference_height_m: 0.55,
-                    rear_overhang_m: 0.75,
+                    // 接缝输入后悬为 0，车身不向切点上游伸出。外扩圆整仍可能在前驱留下闭端。
+                    rear_overhang_m: if flags & SEAM != 0 { 0. } else { 0.75 },
                     width_m: 1.90,
                     bottom_height_m: 0.,
                     top_height_m: 1.50,
@@ -548,7 +549,7 @@ fn build(spec: &[u8]) -> Result<Built, String> {
     Ok(Built { network })
 }
 
-fn built(spec: &[u8; NETWORK_BYTES]) -> Option<Arc<Built>> {
+fn built(spec: &[u8; NETWORK_BYTES]) -> Result<Arc<Built>, String> {
     let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
     if let Some(found) = cache.get(spec) {
         return found.clone();
@@ -556,7 +557,7 @@ fn built(spec: &[u8; NETWORK_BYTES]) -> Option<Arc<Built>> {
     if cache.len() >= CACHE_CAPACITY {
         cache.clear();
     }
-    let value = build(spec).ok().map(Arc::new);
+    let value = build(spec).map(Arc::new);
     cache.insert(*spec, value.clone());
     value
 }
@@ -857,10 +858,32 @@ struct PreviewDigest {
     sweep_work: u32,
 }
 
-/// 扫过同时含前一边的闭端和后一边的零点，并且进入者因此报告零距离占用。
+/// 车头恰在当前边末端，扫过的后一边从零点开始，占用距离为 0。
+/// 前驱闭端因外扩圆整仍可能含这个端点；同边区间若把车头包进内部，则不算这条接缝。
 fn cross_edge_occupied(approaches: &RouteHandoffApproaches, world: &TrafficWorld) -> bool {
-    let lengths = world.traffic().lane_lengths_millimetres();
-    let traffic = world.traffic();
+    let Some(state) = world
+        .live_vehicles()
+        .first()
+        .copied()
+        .and_then(|handle| world.vehicle(handle))
+    else {
+        return false;
+    };
+    let Some(edges) = world.route_edges(state.route()) else {
+        return false;
+    };
+    let Some(&edge) = edges.get(state.route_edge_index() as usize) else {
+        return false;
+    };
+    let length = world
+        .traffic()
+        .lane_lengths_millimetres()
+        .get(edge.index())
+        .copied()
+        .unwrap_or(0);
+    if length == 0 || state.progress_mm() != length {
+        return false;
+    }
     let occupied = approaches
         .entrants
         .side_blockers
@@ -869,19 +892,29 @@ fn cross_edge_occupied(approaches: &RouteHandoffApproaches, world: &TrafficWorld
         .any(|blocker| {
             blocker.distance_mm == 0 && blocker.reason == RouteHandoffEntrantReason::Occupied
         });
-    occupied
-        && approaches.swept_sides.iter().flatten().any(|side| {
-            let addresses: Vec<_> = side.addresses().collect();
-            addresses.iter().any(|end| {
-                let length = lengths.get(end.edge.index()).copied().unwrap_or(0);
-                end.progress_mm[1] == length
-                    && traffic.successors(end.edge).is_some_and(|next| {
-                        addresses
-                            .iter()
-                            .any(|start| next.contains(&start.edge) && start.progress_mm[0] == 0)
-                    })
-            })
-        })
+    if !occupied {
+        return false;
+    }
+    let successors = world.traffic().successors(edge);
+    let mut successor_zero = false;
+    let mut interior = false;
+    for side in approaches.swept_sides.iter().flatten() {
+        for address in side.addresses() {
+            if successors.is_some_and(|next| next.contains(&address.edge))
+                && address.progress_mm[0] == 0
+            {
+                successor_zero = true;
+            }
+            let progress = state.progress_mm();
+            if address.edge == edge
+                && address.progress_mm[0] < progress
+                && progress < address.progress_mm[1]
+            {
+                interior = true;
+            }
+        }
+    }
+    successor_zero && !interior
 }
 
 fn digest(
@@ -983,6 +1016,7 @@ fn kind_of(result: &Result<RouteHandoffApproaches, RouteHandoffApproachError>) -
 fn assert_preview(
     digest: &Result<PreviewDigest, RouteHandoffTrialError>,
     trial: &RouteHandoffTrial,
+    occurrence: [u64; 2],
 ) {
     let (tracks, sweep) = caps(trial.limits);
     match digest {
@@ -1005,12 +1039,12 @@ fn assert_preview(
                 "sweep budget exceeded or wrapped: {preview:?} cap {sweep}"
             );
             if let HandoffOutcome::Located { stations_mm, .. } = preview.outcome {
-                let [lo, hi] = trial.station_window_mm;
+                let [lo, hi] = occurrence;
                 assert!(
                     stations_mm[0] >= lo
                         && stations_mm[1] <= hi
                         && stations_mm[0] <= stations_mm[1],
-                    "located stations {stations_mm:?} outside window [{lo}, {hi}]"
+                    "located stations {stations_mm:?} outside occurrence [{lo}, {hi}]"
                 );
                 assert_eq!(
                     preview.side_access_work, 2,
@@ -1039,6 +1073,10 @@ fn assert_consistent(
             assert_eq!(preview, approaches, "repeated trial changed its error");
         }
         (Ok(preview), Err(RouteHandoffApproachError::Unlocated(outcome))) => {
+            assert!(
+                !matches!(outcome, HandoffOutcome::Located { .. }),
+                "unlocated result carried a located crossing"
+            );
             assert_eq!(preview.outcome, *outcome, "unlocated outcome drifted");
         }
         (Ok(preview), Err(_)) => assert!(
@@ -1106,10 +1144,36 @@ fn assert_approaches(
     }
 }
 
+fn assert_approach_error(
+    error: &RouteHandoffApproachError,
+    trial: &RouteHandoffTrial,
+    entrant_limit: u32,
+) {
+    let (tracks, sweep) = caps(trial.limits);
+    match error {
+        RouteHandoffApproachError::Travel { work, .. } => {
+            assert!(*work <= tracks, "travel work {work} exceeds {tracks}");
+        }
+        RouteHandoffApproachError::Sweep { work, .. } => {
+            assert!(*work <= sweep, "sweep work {work} exceeds {sweep}");
+        }
+        RouteHandoffApproachError::Entrants(entrant) => {
+            let work = match entrant {
+                RouteHandoffEntrantError::Budget { work }
+                | RouteHandoffEntrantError::Invariant { work } => *work,
+            };
+            assert!(
+                work <= entrant_limit,
+                "entrant work {work} exceeds {entrant_limit}"
+            );
+        }
+        _ => {}
+    }
+}
+
 fn evaluate(data: &[u8]) -> Result<String, String> {
     let spec = prefix(data);
-    let built =
-        built(&spec).ok_or_else(|| build(&spec).err().unwrap_or_else(|| "compile".into()))?;
+    let built = built(&spec)?;
     let flags = spec[0];
     let (profile_id, profile_ordinal) = profile(&built.network).ok_or("profile")?;
     let lanes = lanes(&built.network).ok_or("lanes")?;
@@ -1141,7 +1205,13 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
     let first = digest(world.preview_route_handoff(&prepared.binding, &prepared.trial));
     let second = digest(world.preview_route_handoff(&prepared.binding, &prepared.trial));
     assert_eq!(first, second, "repeated handoff trial changed");
-    assert_preview(&first, &prepared.trial);
+    let occurrence = prepared
+        .binding
+        .windows()
+        .first()
+        .map(|window| window.1.window().stations_mm)
+        .unwrap_or(prepared.trial.station_window_mm);
+    assert_preview(&first, &prepared.trial, occurrence);
     let approaches = world.preview_route_handoff_approaches(
         &prepared.binding,
         prepared.trial_source(),
@@ -1160,13 +1230,9 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
     );
     assert_eq!(approaches, repeated, "repeated approach check changed");
     assert_consistent(&first, &approaches);
-    if let Ok(approaches) = &approaches {
-        assert_approaches(
-            approaches,
-            &prepared.trial,
-            query.entrant_limit,
-            before.vehicles,
-        );
+    match &approaches {
+        Ok(item) => assert_approaches(item, &prepared.trial, query.entrant_limit, before.vehicles),
+        Err(error) => assert_approach_error(error, &prepared.trial, query.entrant_limit),
     }
     let after = observed(&world);
     assert_eq!(
@@ -1196,7 +1262,11 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
                     .preceding_lane_edge(edge)
                     .is_some_and(|previous| relations.stop_line_for_edge(previous).is_some())
         });
-        if saw_stop {
+        let stop_work = first
+            .as_ref()
+            .map(|preview| preview.stop_line_work)
+            .unwrap_or(0);
+        if saw_stop && stop_work > 0 {
             kind.push_str("|stop");
         }
     }
@@ -1245,23 +1315,22 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     curb[28] = 0;
     curb[29] = 2;
     let mut stop = straight.clone();
-    // 源车道在约 2 米处切开，停止线在短边末端。交接用其后的长边，几何与直线种子接近。
+    // 源车道在约 38 米切开，停止线在这条长边的末端。交接窗口在切点之前。
     stop[0] = STOP_LINE;
     stop[22] = 1;
-    stop[23] = 13;
-    stop[NETWORK_BYTES] = 1;
+    stop[23] = 243;
     let mut occupied = straight.clone();
     // 车头约在 9 米，落入直线种子源侧扫过的进度区间。
     occupied[0] = SPAWN;
     occupied.resize(NETWORK_BYTES + 10, 0);
     occupied[NETWORK_BYTES + 9] = 57;
     let mut seam = straight.clone();
-    // 两侧都在 10 米切开。交接用切点之后的长边，车头停在首边末端，也就是后一边的零点。
+    // 40 米走廊上字节 52 约在 8.125 米，贴近后轴行程起点。交接用其后的长边，车头停在首边末端。
     seam[0] = SPAWN | SEAM;
     seam[22] = 1;
-    seam[23] = 64;
+    seam[23] = 52;
     seam[25] = 1;
-    seam[26] = 64;
+    seam[26] = 52;
     seam[NETWORK_BYTES] = 1;
     seam[NETWORK_BYTES + 1] = 1;
     vec![
@@ -1274,7 +1343,6 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("route_handoff", "seam", seam),
     ]
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
