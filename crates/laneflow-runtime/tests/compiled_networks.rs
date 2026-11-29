@@ -4,6 +4,8 @@ mod test_policy;
 #[path = "support/route_handoff.rs"]
 mod route_handoff;
 
+#[path = "support/platoon_admission.rs"]
+mod platoon_admission;
 #[path = "support/three_car_platoon.rs"]
 mod three_car_platoon;
 
@@ -515,6 +517,21 @@ fn shared_downstream_road_editing_module() -> lfre::RoadEditingSourceModule {
 fn shared_downstream_road_editing_module_with_cross(
     cross_exit: bool,
 ) -> lfre::RoadEditingSourceModule {
+    shared_downstream_module(if cross_exit {
+        SharedExitLayout::Crossing
+    } else {
+        SharedExitLayout::Merge
+    })
+}
+
+enum SharedExitLayout {
+    Merge,
+    Crossing,
+    Platoon,
+}
+
+fn shared_downstream_module(layout: SharedExitLayout) -> lfre::RoadEditingSourceModule {
+    let cross_exit = !matches!(layout, SharedExitLayout::Merge);
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = lfre::RoadEditingModuleHeader::try_new(
         "city/runtime-conflict",
@@ -783,6 +800,11 @@ fn shared_downstream_road_editing_module_with_cross(
         ),
         ("exit-b", exit_zone, exit_path, (1, 1.4), (1, 4.4)),
     ] {
+        let path = if matches!(layout, SharedExitLayout::Platoon) && stream_key == "approach-b" {
+            cross_path.as_ref().expect("competing stream path").clone()
+        } else {
+            path
+        };
         module
             .add_declaration(lfre::RoadEditingDeclaration::ParticipantStream(
                 lfre::ParticipantStreamInput::try_new(
@@ -1036,6 +1058,7 @@ fn conflict_road_editing_module_with_shape(
 
 #[derive(Clone, Copy, Default)]
 struct ConflictPolicyFixture {
+    fork_after_exit: bool,
     loop_east: bool,
     deny: bool,
     yielding: bool,
@@ -1073,6 +1096,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
     policy_fixture: ConflictPolicyFixture,
 ) -> lfre::RoadEditingSourceModule {
     let ConflictPolicyFixture {
+        fork_after_exit,
         loop_east,
         deny,
         yielding,
@@ -1231,10 +1255,30 @@ fn conflict_road_editing_module_with_shape_and_speed(
         };
         let successors = if (multiplicity || loop_east) && edge == "west-exit" {
             vec![lfre::LaneEdgeReference::local("east-entry").expect("loop successor")]
+        } else if fork_after_exit && edge == "west-exit" {
+            ["continue", "branch"]
+                .map(|k| lfre::LaneEdgeReference::local(k).unwrap())
+                .to_vec()
         } else {
             Vec::new()
         };
         add_road_editing_approach(&mut module, edge, geometry, successors);
+    }
+    if fork_after_exit {
+        for (edge, z) in [("continue", 0.), ("branch", 5.)] {
+            let x = span + exit_span;
+            let point = |dx, offset| lfre::RoadEditingPoint3::try_new(x + dx, 0., offset).unwrap();
+            let curve = lfre::RoadEditingCurveProgram::try_new(
+                point(0., 0.),
+                vec![lfre::RoadEditingCurveSegment::cubic_bezier(
+                    point(40., 0.),
+                    point(90., z),
+                    point(130., z),
+                )],
+            )
+            .unwrap();
+            add_road_editing_approach(&mut module, edge, curve, vec![]);
+        }
     }
     for (edge, start, end) in [
         ("east-internal", (0.0, 0.0), (span, 0.0)),

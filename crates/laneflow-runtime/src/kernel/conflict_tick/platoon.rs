@@ -18,8 +18,6 @@ mod tests;
 
 #[derive(Default)]
 pub(super) struct PlatoonScratch {
-    /// 候选在首位，随后按物理顺序向链首推进。
-    members: Vec<(VehicleHandle, ConflictPassageRange)>,
     pub(super) owners: Vec<VehicleHandle>,
     pub(super) claims: Vec<crate::DownstreamInterval>,
 }
@@ -27,8 +25,7 @@ pub(super) struct PlatoonScratch {
 impl PlatoonScratch {
     #[cfg(any(test, feature = "execution-evidence"))]
     pub(super) fn retained_logical_bytes(&self) -> usize {
-        self.members.capacity() * size_of::<(VehicleHandle, ConflictPassageRange)>()
-            + self.owners.capacity() * size_of::<VehicleHandle>()
+        self.owners.capacity() * size_of::<VehicleHandle>()
             + self.claims.capacity() * size_of::<crate::DownstreamInterval>()
     }
 }
@@ -135,7 +132,6 @@ impl StepWorkspace<'_> {
         cells: &[ConflictPassageAddress],
         scratch: &mut PlatoonScratch,
     ) -> Result<Option<DownstreamRoutePoint>, StepError> {
-        scratch.members.clear();
         scratch.owners.clear();
         scratch.claims.clear();
         let Some(range) = candidate.passage_range else {
@@ -143,13 +139,9 @@ impl StepWorkspace<'_> {
         };
         let read = self.read_view();
         let conflict = self.conflict_read();
-        let mut state = self
+        let state = read
             .vehicle_state(candidate.vehicle)
             .ok_or(StepError::ConflictInvariantViolation)?;
-        let mut member_range = range;
-        let Some(mut front) = storage_plan(read, range, state.length_mm)? else {
-            return Ok(None);
-        };
         let source = read
             .compiled_route(range.route())
             .ok_or(StepError::ConflictInvariantViolation)?;
@@ -162,50 +154,139 @@ impl StepWorkspace<'_> {
             motion_cache: &self.workspace.motion_cache,
             motion_previews: &self.workspace.motion_previews,
         };
+        let Some(front) = read.stack_target(
+            state,
+            range,
+            conflict,
+            |member| self.granted_passages(member),
+            |state, hop, target| view.downstream_hard_bounds_allow(state, hop, target),
+            |owner| {
+                reserve(&mut scratch.owners, 1)?;
+                scratch.owners.push(owner);
+                Ok(())
+            },
+        )?
+        else {
+            return Ok(None);
+        };
+        scratch.owners.sort_unstable_by_key(|owner| owner.index());
+        if !conflict.matches_platoon(&scratch.owners, cells) {
+            return Ok(None);
+        }
+        reserve(&mut scratch.claims, front.raw_interval_capacity())?;
+        crate::kernel::conflict::derive_downstream_claims_from_plan(
+            &source.edges,
+            lengths,
+            front.plan,
+            &mut scratch.claims,
+        )
+        .map_err(|_| StepError::ConflictInvariantViolation)?;
+        Ok(Some(front.target()))
+    }
+}
+
+impl StepReadView<'_> {
+    /// 沿直接前车逐车累加车长和后随间距。前视只读已提交预约；仲裁还能读取本拍暂存预约。
+    fn stack_target(
+        self,
+        mut state: VehicleState,
+        range: ConflictPassageRange,
+        conflict: crate::kernel::conflict::ConflictRead<'_>,
+        member_range_for: impl Fn(VehicleHandle) -> Option<ConflictPassageRange>,
+        bounds: impl Fn(VehicleState, u32, DownstreamRoutePoint) -> Result<(), DownstreamEvalError>,
+        mut visit: impl FnMut(VehicleHandle) -> Result<(), StepError>,
+    ) -> Result<Option<crate::kernel::world::ReservationDownstreamClaimPlan>, StepError> {
+        let read = self;
+        let invariant = StepError::ConflictInvariantViolation;
+        let source = read.compiled_route(range.route()).ok_or(invariant)?;
+        let gate = range.admission_gate_hop();
+        let occurrences = covered(source, gate).ok_or(invariant)?;
+        let lengths = read.binding.revision.traffic().lane_lengths_millimetres();
+        let Some(mut front) = storage_plan(read, range, state.length_mm)? else {
+            return Ok(None);
+        };
         let mut target = front.target();
-        loop {
+        let mut member_range = range;
+        let first = occurrences.first().ok_or(invariant)?;
+        let owners = conflict.zone_owner_count(first.zone);
+        if owners == 0
+            || occurrences
+                .iter()
+                .any(|row| conflict.zone_owner_count(row.zone) != owners)
+        {
+            return Ok(None);
+        }
+        let candidate = state;
+        let mut different_routes = false;
+        for count in 0..=owners {
+            let member_gate = member_range.admission_gate_hop();
+            different_routes |= state.route != range.route() || member_gate != gate;
+            let local = target.rebase(gate, member_gate).ok_or(invariant)?;
+            match bounds(state, member_gate, local) {
+                Ok(()) => {}
+                Err(DownstreamEvalError::NoGrant) => return Ok(None),
+                Err(DownstreamEvalError::Invariant) => return Err(invariant),
+            }
             let profile = read
                 .binding
                 .revision
                 .traffic()
                 .relations()
                 .vehicle_profile(state.profile)
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            let member_gate = member_range.admission_gate_hop();
-            let local = target
-                .rebase(range.admission_gate_hop(), member_gate)
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            match view.downstream_hard_bounds_allow(state, member_gate, local) {
-                Ok(()) => {}
-                Err(DownstreamEvalError::NoGrant) => return Ok(None),
-                Err(DownstreamEvalError::Invariant) => {
-                    return Err(StepError::ConflictInvariantViolation);
-                }
-            }
-            reserve(&mut scratch.members, 1)?;
-            scratch.members.push((state.handle, member_range));
-            let Some(contact) = direct_leader(read, state) else {
-                break;
-            };
-            if !conflict.holds_ordinary_coverage(contact.vehicle, cells) {
-                if !leader_has_storage(read, state, local, contact, profile.min_gap_mm()) {
+                .ok_or(invariant)?;
+            let leader = direct_leader(read, state);
+            if count == owners {
+                if leader.is_some_and(|contact| {
+                    conflict.holds_ordinary_occurrences(contact.vehicle, occurrences)
+                        || !leader_has_storage(read, state, local, contact, profile.min_gap_mm())
+                }) {
                     return Ok(None);
                 }
-                break;
+                // 目标确定后只比较所需区间。同路线同门的常见路径无需第二次遍历。
+                if different_routes {
+                    let used = (target.route_edge_index() - gate) as usize
+                        + usize::from(target.progress_mm() != 0);
+                    let required = source
+                        .edges
+                        .get(gate as usize..gate as usize + used)
+                        .ok_or(invariant)?;
+                    let mut previous = candidate;
+                    for _ in 0..owners {
+                        let contact = direct_leader(read, previous).ok_or(invariant)?;
+                        let member = member_range_for(contact.vehicle).ok_or(invariant)?;
+                        let route = read.compiled_route(member.route()).ok_or(invariant)?;
+                        let start = member.admission_gate_hop() as usize;
+                        if route.edges.get(start..).and_then(|edges| edges.get(..used))
+                            != Some(required)
+                        {
+                            return Ok(None);
+                        }
+                        previous = read.vehicle_state(contact.vehicle).ok_or(invariant)?;
+                    }
+                }
+                let next = source.gate_hops.partition_point(|hop| *hop <= gate);
+                let Ok(plan) = front.plan.with_authorized_target(
+                    &source.edges,
+                    lengths,
+                    source.gate_hops.get(next).copied(),
+                    target,
+                ) else {
+                    return Ok(None);
+                };
+                front.plan = plan;
+                return Ok(Some(front));
             }
-            if scratch
-                .members
-                .iter()
-                .any(|(owner, _)| *owner == contact.vehicle)
-            {
+            let Some(contact) = leader.filter(|contact| {
+                conflict.holds_ordinary_occurrences(contact.vehicle, occurrences)
+            }) else {
                 return Ok(None);
-            }
-            state = self
-                .vehicle_state(contact.vehicle)
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            member_range = self
-                .granted_passages(contact.vehicle)
-                .ok_or(StepError::ConflictInvariantViolation)?;
+            };
+            visit(contact.vehicle)?;
+            let Some(next_range) = member_range_for(contact.vehicle) else {
+                return Ok(None);
+            };
+            member_range = next_range;
+            state = read.vehicle_state(contact.vehicle).ok_or(invariant)?;
             let Some(delta) = state.length_mm.checked_add(profile.min_gap_mm()) else {
                 return Ok(None);
             };
@@ -217,65 +298,10 @@ impl StepWorkspace<'_> {
             ) {
                 Ok(next) => target = next,
                 Err(ConflictAcquireError::NoGrant(_)) => return Ok(None),
-                Err(_) => return Err(StepError::ConflictInvariantViolation),
+                Err(_) => return Err(invariant),
             }
         }
-        if scratch.members.len() < 2 {
-            return Ok(None);
-        }
-        reserve(&mut scratch.owners, scratch.members.len() - 1)?;
-        for &(member, member_range) in &scratch.members[1..] {
-            let compiled = read
-                .compiled_route(member_range.route())
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            let local = target
-                .rebase(
-                    range.admission_gate_hop(),
-                    member_range.admission_gate_hop(),
-                )
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            let prefix = |gate: u32, end: DownstreamRoutePoint| {
-                gate as usize..end.route_edge_index() as usize + usize::from(end.progress_mm() != 0)
-            };
-            if source
-                .edges
-                .get(prefix(range.admission_gate_hop(), target))
-                .is_none_or(|edges| {
-                    compiled
-                        .edges
-                        .get(prefix(member_range.admission_gate_hop(), local))
-                        != Some(edges)
-                })
-            {
-                return Ok(None);
-            }
-            scratch.owners.push(member);
-        }
-        scratch.owners.sort_unstable_by_key(|owner| owner.index());
-        if !conflict.matches_platoon(&scratch.owners, cells) {
-            return Ok(None);
-        }
-        let next = source
-            .gate_hops
-            .partition_point(|hop| *hop <= range.admission_gate_hop());
-        let Ok(plan) = front.plan.with_authorized_target(
-            &source.edges,
-            lengths,
-            source.gate_hops.get(next).copied(),
-            target,
-        ) else {
-            return Ok(None);
-        };
-        front.plan = plan;
-        reserve(&mut scratch.claims, front.raw_interval_capacity())?;
-        crate::kernel::conflict::derive_downstream_claims_from_plan(
-            &source.edges,
-            lengths,
-            plan,
-            &mut scratch.claims,
-        )
-        .map_err(|_| StepError::ConflictInvariantViolation)?;
-        Ok(Some(target))
+        Ok(None)
     }
 }
 
@@ -290,7 +316,68 @@ fn covered(
 }
 
 impl StepReadView<'_> {
-    /// 在制动窗中只把真实的跨流截断作为持续阻塞；当前车能否获授仍交给 P4。
+    pub(crate) fn conflict_storage_blocks_approach(
+        self,
+        state: VehicleState,
+        hop: u32,
+        conflict: crate::kernel::conflict::ConflictRead<'_>,
+        occupied: bool,
+    ) -> Result<bool, StepError> {
+        if occupied && self.ordinary_platoon_truncation(state, hop, conflict)? != Some(false) {
+            return Ok(true);
+        }
+        let invariant = StepError::ConflictInvariantViolation;
+        let route = self.compiled_route(state.route).ok_or(invariant)?;
+        let rows = route
+            .conflict_gate_ranges
+            .get(hop as usize)
+            .ok_or(invariant)?;
+        let first = route.conflicts.get(rows.start as usize).ok_or(invariant)?;
+        let range =
+            ConflictPassageRange::new(state.route, first.maneuver_index, hop, rows.start, rows.len)
+                .ok_or(invariant)?;
+        let plan = if occupied {
+            self.stack_target(
+                state,
+                range,
+                conflict,
+                |car| conflict.reservation(car).map(|r| r.passage_range()),
+                |state, gate, target| self.committed_downstream_bounds_allow(state, gate, target),
+                |_| Ok(()),
+            )?
+        } else {
+            storage_plan(self, range, state.length_mm)?
+        };
+        let Some(plan) = plan else {
+            // 车队缺少叠放空间是已知阻塞。普通来向这里只核验相交的物理预约。
+            return Ok(occupied);
+        };
+        let occurrences = covered(route, hop).ok_or(invariant)?;
+        let gap = self
+            .binding
+            .revision
+            .traffic()
+            .relations()
+            .vehicle_profile(state.profile)
+            .ok_or(invariant)?
+            .min_gap_mm();
+        let mut blocked = false;
+        crate::kernel::conflict::visit_downstream_intervals(
+            &route.edges,
+            self.binding.revision.traffic().lane_lengths_millimetres(),
+            plan.plan,
+            |interval| {
+                blocked = blocked
+                    || conflict.downstream_conflicts_except(interval, gap, |car| {
+                        car == state.handle
+                            || (occupied && conflict.holds_ordinary_occurrences(car, occurrences))
+                    });
+            },
+        )
+        .map_err(|_| invariant)?;
+        Ok(blocked)
+    }
+    /// 返回同键直接前车的跨流截断事实；空间证明及最终授予分别由调用方核验。
     pub(crate) fn ordinary_platoon_truncation(
         self,
         state: VehicleState,

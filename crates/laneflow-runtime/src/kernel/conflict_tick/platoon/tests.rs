@@ -341,3 +341,38 @@ fn eligible_competing_stream_truncates_only_a_follower_that_can_still_stop() {
                     ))
     );
 }
+
+#[test]
+fn external_rear_one_carry_unit_below_stacked_storage_denies_the_crossing() {
+    for (front_mm, carry_um, fits) in [(12_500, 0, true), (12_499, 999, false)] {
+        let (mut world, leader, follower) = at_follow_request(3);
+        // 此路口 clearance 是内部边 8 m，内部边长 13 m。两车各长 4.5 m，
+        // 后车间距 2 m，故链首所需位置是出口 6 m。链外车尾须至少在 8 m。
+        let route = world.vehicle(leader).unwrap().route();
+        let exit = *world.route_edges(route).unwrap().last().unwrap();
+        let exit_only = world
+            .register_route(crate::RouteRegisterInput::new(vec![exit]))
+            .unwrap();
+        let third = world.live_vehicles()[2];
+        world.despawn_vehicle(third).unwrap();
+        let profile = world.vehicle(leader).unwrap().profile();
+        let external = world
+            .spawn_vehicle(crate::VehicleSpawnInput::new(
+                profile, exit_only, 0, front_mm, 0,
+            ))
+            .unwrap();
+        world
+            .state
+            .committed
+            .vehicles
+            .slot_mut(external.index() as usize)
+            .state
+            .as_mut()
+            .unwrap()
+            .carry_um = carry_um;
+        world.state.invalidate_occupancy_source();
+        world.step(crate::TickInput::new(4)).unwrap();
+        assert!(world.conflict_reservation(leader).is_some());
+        assert_eq!(world.conflict_reservation(follower).is_some(), fits);
+    }
+}

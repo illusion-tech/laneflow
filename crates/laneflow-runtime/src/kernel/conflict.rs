@@ -1163,6 +1163,33 @@ pub(crate) fn derive_downstream_claims_from_plan(
         return Err(ConflictAcquireError::Capacity);
     }
     output.clear();
+    visit_downstream_intervals(route_edges, edge_lengths_mm, plan, |interval| {
+        output.push(interval)
+    })?;
+    output.sort_unstable();
+    let mut write_index = 0;
+    for read_index in 0..output.len() {
+        let interval = output[read_index];
+        if write_index != 0
+            && output[write_index - 1].edge == interval.edge
+            && interval.start_mm <= output[write_index - 1].end_mm
+        {
+            output[write_index - 1].end_mm = output[write_index - 1].end_mm.max(interval.end_mm);
+        } else {
+            output[write_index] = interval;
+            write_index += 1;
+        }
+    }
+    output.truncate(write_index);
+    Ok(())
+}
+
+pub(super) fn visit_downstream_intervals(
+    route_edges: &[LaneEdgeOrdinal],
+    edge_lengths_mm: &[u32],
+    plan: DownstreamClaimPlan,
+    mut visit: impl FnMut(DownstreamInterval),
+) -> Result<(), ConflictAcquireError> {
     let gate_crossed_side = plan.gate_crossed_side;
     let target = plan.target;
     let start_index = usize::try_from(gate_crossed_side.route_edge_index)
@@ -1190,24 +1217,9 @@ pub(crate) fn derive_downstream_claims_from_plan(
             return Err(ConflictAcquireError::InvalidBundle);
         }
         if let Some(interval) = DownstreamInterval::new(edge, start, end) {
-            output.push(interval);
+            visit(interval);
         }
     }
-    output.sort_unstable();
-    let mut write_index = 0;
-    for read_index in 0..output.len() {
-        let interval = output[read_index];
-        if write_index != 0
-            && output[write_index - 1].edge == interval.edge
-            && interval.start_mm <= output[write_index - 1].end_mm
-        {
-            output[write_index - 1].end_mm = output[write_index - 1].end_mm.max(interval.end_mm);
-        } else {
-            output[write_index] = interval;
-            write_index += 1;
-        }
-    }
-    output.truncate(write_index);
     Ok(())
 }
 
@@ -2593,12 +2605,25 @@ impl<'a> ConflictRead<'a> {
         }
     }
 
-    /// 已提交的下游声明是否挡住这段车身。索引还没建好时按会挡住处理。
+    pub(super) fn has_downstream_claims(self) -> bool {
+        !self.committed.committed_downstream.is_empty() || !self.staged_downstream().is_empty()
+    }
+
+    /// 已提交的下游声明是否挡住这段车身。索引未就绪时读取物理账本。
     pub(crate) fn committed_downstream_conflicts(
         self,
         interval: DownstreamInterval,
         owner: VehicleHandle,
         gap_mm: u32,
+    ) -> bool {
+        self.committed_downstream_conflicts_except(interval, gap_mm, |held| held == owner)
+    }
+
+    fn committed_downstream_conflicts_except(
+        self,
+        interval: DownstreamInterval,
+        gap_mm: u32,
+        exempt: impl Fn(VehicleHandle) -> bool,
     ) -> bool {
         if self.committed.committed_downstream.is_empty() {
             return false;
@@ -2607,10 +2632,10 @@ impl<'a> ConflictRead<'a> {
             return self
                 .derived
                 .downstream_index
-                .conflicts(interval, owner, gap_mm);
+                .conflicts_except(interval, gap_mm, exempt);
         }
         self.committed.committed_downstream.iter().any(|claim| {
-            claim.owner != owner
+            !exempt(claim.owner)
                 && intervals_conflict(interval, gap_mm, claim.interval, claim.follower_min_gap_mm)
         })
     }
@@ -2622,11 +2647,20 @@ impl<'a> ConflictRead<'a> {
         owner: VehicleHandle,
         gap_mm: u32,
     ) -> bool {
-        self.committed_downstream_conflicts(interval, owner, gap_mm)
+        self.downstream_conflicts_except(interval, gap_mm, |held| held == owner)
+    }
+
+    pub(super) fn downstream_conflicts_except(
+        self,
+        interval: DownstreamInterval,
+        gap_mm: u32,
+        exempt: impl Fn(VehicleHandle) -> bool,
+    ) -> bool {
+        self.committed_downstream_conflicts_except(interval, gap_mm, &exempt)
             || self.workspace.is_some_and(|workspace| {
                 workspace
                     .staged_downstream_index
-                    .conflicts(interval, owner, gap_mm)
+                    .conflicts_except(interval, gap_mm, exempt)
             })
     }
 
@@ -3646,19 +3680,23 @@ impl<'a> ConflictRead<'a> {
             && members
                 .iter()
                 .all(|owner| self.holds_ordinary_coverage(*owner, cells))
-            && cells.iter().all(|cell| {
-                let zone = self.zone_index(cell.zone());
-                let committed = self
-                    .committed
-                    .cells
-                    .get(zone)
-                    .map_or(0, |cell| cell.zone_committed_owners.count);
-                let staged = self
-                    .cell_workspace()
-                    .get(zone)
-                    .map_or(0, |cell| cell.zone_staged_owners.count);
-                u64::from(committed) + u64::from(staged) == members.len() as u64
-            })
+            && cells
+                .iter()
+                .all(|cell| self.zone_owner_count(cell.zone()) == members.len() as u64)
+    }
+
+    pub(super) fn zone_owner_count(self, zone: ConflictZoneOrdinal) -> u64 {
+        let zone = self.zone_index(zone);
+        let committed = self
+            .committed
+            .cells
+            .get(zone)
+            .map_or(0, |cell| cell.zone_committed_owners.count);
+        let staged = self
+            .cell_workspace()
+            .get(zone)
+            .map_or(0, |cell| cell.zone_staged_owners.count);
+        u64::from(committed) + u64::from(staged)
     }
 
     /// 测试专用：统计三个分区保留的逻辑字节总数。

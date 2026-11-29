@@ -7369,17 +7369,6 @@ impl ConflictTaskView<'_> {
         gate_hop: u32,
         target: DownstreamRoutePoint,
     ) -> Result<(), DownstreamEvalError> {
-        let compiled = self
-            .read
-            .compiled_route(state.route)
-            .ok_or(DownstreamEvalError::Invariant)?;
-        let next = compiled.gate_hops.partition_point(|hop| *hop <= gate_hop);
-        if let Some(&next_gate) = compiled.gate_hops.get(next) {
-            let boundary = gate_boundary(next_gate).map_err(|_| DownstreamEvalError::Invariant)?;
-            if target > boundary {
-                return Err(DownstreamEvalError::NoGrant);
-            }
-        }
         if let Some(waiting) = self
             .waiting_stop_for(&state)
             .map_err(|_| DownstreamEvalError::Invariant)?
@@ -7391,13 +7380,34 @@ impl ConflictTaskView<'_> {
                 return Err(DownstreamEvalError::NoGrant);
             }
         }
+        self.read
+            .committed_downstream_bounds_allow(state, gate_hop, target)
+    }
+}
+
+impl crate::kernel::phase::StepReadView<'_> {
+    fn committed_downstream_bounds_allow(
+        self,
+        state: VehicleState,
+        gate_hop: u32,
+        target: DownstreamRoutePoint,
+    ) -> Result<(), DownstreamEvalError> {
+        let compiled = self
+            .compiled_route(state.route)
+            .ok_or(DownstreamEvalError::Invariant)?;
+        let next = compiled.gate_hops.partition_point(|hop| *hop <= gate_hop);
+        if let Some(&next_gate) = compiled.gate_hops.get(next)
+            && target > gate_boundary(next_gate).map_err(|_| DownstreamEvalError::Invariant)?
+        {
+            return Err(DownstreamEvalError::NoGrant);
+        }
         if let Some(ParkingBinding::Reserved(reservation)) =
-            self.read.committed.parking.binding(state.handle)
+            self.committed.parking.binding(state.handle)
         {
             if reservation.route() != state.route {
                 return Err(DownstreamEvalError::Invariant);
             }
-            let Some((_, progress_mm)) = self.read.reservation_anchor(reservation) else {
+            let Some((_, progress_mm)) = self.reservation_anchor(reservation) else {
                 return Err(DownstreamEvalError::Invariant);
             };
             let Some(parking) = crate::DownstreamRoutePoint::new(
@@ -7413,7 +7423,9 @@ impl ConflictTaskView<'_> {
         }
         Ok(())
     }
+}
 
+impl ConflictTaskView<'_> {
     /// 共用领域段（#706 R3-3a）：downstream 区间填充（F4 之后）——路线
     /// 重取、derive 与容量复核。claims 为调用方缓冲（融合 = workspace
     /// downstream 工作区，分发 = 任务暂存）。
