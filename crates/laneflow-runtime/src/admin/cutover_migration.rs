@@ -2437,6 +2437,7 @@ pub(crate) fn assert_committed_logical_state_equal(left: &WorldState, right: &Wo
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod parking_conflict_rebind;
     use crate::TrafficWorld;
     use laneflow_compiler::{
         CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
@@ -2619,6 +2620,22 @@ pub(crate) mod tests {
         change_stable_passage_exit: bool,
         long_approaches: bool,
         yielding: bool,
+    ) -> lfre::RoadEditingSourceModule {
+        conflict_cutover_module_with(
+            insert_preceding_passage,
+            change_stable_passage_exit,
+            long_approaches,
+            yielding,
+            |_| {},
+        )
+    }
+
+    fn conflict_cutover_module_with(
+        insert_preceding_passage: bool,
+        change_stable_passage_exit: bool,
+        long_approaches: bool,
+        yielding: bool,
+        extend: impl FnOnce(&mut lfre::RoadEditingSourceModuleBuilder<'_>),
     ) -> lfre::RoadEditingSourceModule {
         let limits = if long_approaches {
             CompileProfile::single_network_1m_stable_entities()
@@ -3021,6 +3038,7 @@ pub(crate) mod tests {
                 .expect("right-of-way policy"),
             ))
             .expect("add right-of-way policy");
+        extend(&mut module);
         module.finish().expect("Road Editing module")
     }
 
@@ -3729,6 +3747,26 @@ pub(crate) mod tests {
         Vec<u8>,
         SemanticDiffOriginBinding,
     ) {
+        compile_conflict_modules(
+            conflict_cutover_test_module(false, false, false, false),
+            conflict_cutover_test_module(
+                target_insert_preceding_passage,
+                target_change_stable_passage_exit,
+                false,
+                false,
+            ),
+        )
+    }
+
+    fn compile_conflict_modules(
+        base_module: lfre::RoadEditingSourceModule,
+        target_module: lfre::RoadEditingSourceModule,
+    ) -> (
+        Arc<SharedNetworkRevision>,
+        Arc<SharedNetworkRevision>,
+        Vec<u8>,
+        SemanticDiffOriginBinding,
+    ) {
         let compile = |module| {
             let limits = CompileProfile::single_network_10k_stable_entities();
             let source = lfre::RoadEditingSourceWriter::new(&limits)
@@ -3756,13 +3794,8 @@ pub(crate) mod tests {
                     )
                 })
         };
-        let base_output = compile(conflict_cutover_test_module(false, false, false, false));
-        let target_output = compile(conflict_cutover_test_module(
-            target_insert_preceding_passage,
-            target_change_stable_passage_exit,
-            false,
-            false,
-        ));
+        let base_output = compile(base_module);
+        let target_output = compile(target_module);
         let provenance = PortableEmissionProvenance::try_new("runtime-live-conflict-cutover-v1")
             .expect("portable provenance");
         let base_candidate = emit_portable_candidate(
@@ -3821,11 +3854,9 @@ pub(crate) mod tests {
         (base, target, semantic_diff, binding)
     }
 
-    fn live_conflict_cutover_world(
-        revision: Arc<SharedNetworkRevision>,
-    ) -> (TrafficWorld, VehicleHandle) {
+    fn install_conflict_revision(revision: Arc<SharedNetworkRevision>) -> TrafficWorld {
         let origin = *revision.canonical_origin();
-        let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        TrafficWorld::install(crate::WorldInstallInput {
             revision: Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 4,
@@ -3848,7 +3879,13 @@ pub(crate) mod tests {
                     .expect("fixture policy"),
             }),
         })
-        .expect("install live Conflict world");
+        .expect("install live Conflict world")
+    }
+
+    fn live_conflict_cutover_world(
+        revision: Arc<SharedNetworkRevision>,
+    ) -> (TrafficWorld, VehicleHandle) {
+        let mut world = install_conflict_revision(Arc::clone(&revision));
         let stream = revision
             .conflict()
             .participant_stream(ParticipantStreamOrdinal::from_raw(0))
