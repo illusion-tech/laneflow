@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-adapter-api"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-11-29"
 summary = "定义引擎适配器与运行时、空间层的接口边界。"
 scope = "交通运行时（Traffic Runtime）、Spatial 与引擎适配器（Engine Adapter）之间的只读位姿与生命周期契约；具体 Bevy 0.20 specialization 见 bevy-reference-adapter.md"
 applicability = "#applicability"
@@ -75,7 +75,7 @@ related = ["adr-0001", "adr-0012", "adr-0013", "adr-0015", "adr-0016", "adr-0020
 任意位置换道期间，适配器从同一提交拍读取车体参考点、三轴、路线出现和交接阶段。
 前杠地面锚点与后轴姿态使用同一修订、规范坐标框架与所属路面。宿主在此基础上可计算
 轮胎接触、悬架和最终车轮变换。开关车轮表现时，交通提交、预约与事件须逐拍一致。
-宿主的路幅与边界查询以及最终轮位表现由 #1527 跟踪。[车体参考姿态][traffic-reference-pose]
+Bevy 的 `LaneFlowRoadSurface` 绑定共享路网修订、规范框架和完整开放的走廊。宿主按走廊局部毫米站位读取参考线位置、水平切向、车道与设施带两侧的偏移，并可在命名区间内取得接缝位置。路面曲线与横向宽度均来自同一修订，车道图的独立切边不改变显示宽度。宿主用有限护栏的锚点、水平切向、段长、半径和高度生成实体，用路缘两端的宽高生成沿弯道的实体。修订切换后从当前根重新绑定。[车体参考姿态][traffic-reference-pose]
 
 [traffic-reference-pose]: cross-section-stationing-and-lateral-geometry.md#traffic-reference-pose
 

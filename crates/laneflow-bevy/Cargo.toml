@@ -37,6 +37,7 @@ bevy_time = { version = "0.20", default-features = false, features = ["std"] }
 bevy_transform = { version = "0.20", default-features = false, features = ["bevy-support", "std"] }
 laneflow-runtime = { version = "0.0.0", path = "../laneflow-runtime" }
 laneflow-spatial = { version = "0.0.0", path = "../laneflow-spatial" }
+laneflow-static-contract = { version = "0.0.0", path = "../laneflow-static-contract" }
 laneflow-static-network = { version = "0.0.0", path = "../laneflow-static-network" }
 
 [dev-dependencies]
@@ -45,11 +46,14 @@ laneflow-compiler = { version = "0.0.0", path = "../laneflow-compiler" }
 laneflow-format = { version = "0.0.0", path = "../laneflow-format" }
 laneflow-junction-generator = { version = "0.0.0", path = "../../tools/laneflow-junction-generator" }
 laneflow-scenario = { version = "0.0.0", path = "../laneflow-scenario" }
-laneflow-static-contract = { version = "0.0.0", path = "../laneflow-static-contract" }
 laneflow-static-network = { version = "0.0.0", path = "../laneflow-static-network" }
 sha2 = { version = "0.11", default-features = false }
 stats_alloc = "=0.1.10"
 toml = "1.1.3"
+
+[[example]]
+name = "road_cross_section"
+required-features = ["native-example"]
 
 [[example]]
 name = "quickstart"
