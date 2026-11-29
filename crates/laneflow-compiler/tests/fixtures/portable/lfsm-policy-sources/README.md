@@ -14,5 +14,5 @@ RoadEditing canvas 使用显式空字符串，Text、canvas 缺失/非空及 65,
 来源绑定和发布描述符由 `compiler::policy_tests` 验证；本样例不授予 Runtime 安装权限，
 不包含日期或历法选择。
 
-设置进程环境变量 `DUMP_PORTABLE=1` 后运行 compiler 测试
-`policy_source_fixture_matches_frozen_wire` 可重建；环境变量只用于测试制品生成。
+从仓库根运行 `cargo run --locked -p xtask -- format-derived --write` 可重建；
+`bindings.txt` 与 fixture 从同一次生产 writer 结果同步。

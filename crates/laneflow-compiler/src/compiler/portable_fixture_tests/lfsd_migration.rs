@@ -371,21 +371,17 @@ fn portable_migration_pair_matches_frozen_exact_bytes() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         base.canonical_artifact().bytes(),
         MIGRATION_BASE,
-        "lfsd-migration/base.lfca（DUMP_PORTABLE 重生成）"
+        "lfsd-migration/base.lfca（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         target.canonical_artifact().bytes(),
         MIGRATION_TARGET,
-        "lfsd-migration/target.lfca（DUMP_PORTABLE 重生成）"
+        "lfsd-migration/target.lfca（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         target.semantic_diff().bytes(),
         MIGRATION_LFSD,
-        "lfsd-migration/expected.lfsd（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(
-        target.semantic_diff().object_key(),
-        "sha256/ef41e3355632fae6511d46928cbaf0b8fceaed0901598acd1fa826831bf92522"
+        "lfsd-migration/expected.lfsd（format-derived --write 重生成）"
     );
     assert_ne!(base.network_revision(), target.network_revision());
 
@@ -393,21 +389,17 @@ fn portable_migration_pair_matches_frozen_exact_bytes() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         obase.canonical_artifact().bytes(),
         ORACLE_BASE,
-        "lfsd-migration/oracle-base.lfca（DUMP_PORTABLE 重生成）"
+        "lfsd-migration/oracle-base.lfca（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         otarget.canonical_artifact().bytes(),
         ORACLE_TARGET,
-        "lfsd-migration/oracle-target.lfca（DUMP_PORTABLE 重生成）"
+        "lfsd-migration/oracle-target.lfca（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         otarget.semantic_diff().bytes(),
         ORACLE_LFSD,
-        "lfsd-migration/oracle-expected.lfsd（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(
-        otarget.semantic_diff().object_key(),
-        "sha256/86e6ca70df9e080f9388b58088903282a47c9f626ca1f842fef7d273ab30488e"
+        "lfsd-migration/oracle-expected.lfsd（format-derived --write 重生成）"
     );
     assert_ne!(obase.network_revision(), otarget.network_revision());
 
@@ -417,21 +409,17 @@ fn portable_migration_pair_matches_frozen_exact_bytes() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         pbase.canonical_artifact().bytes(),
         PROFILE_BASE,
-        "lfsd-migration/profile-base.lfca（DUMP_PORTABLE 重生成）"
+        "lfsd-migration/profile-base.lfca（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         ptarget.canonical_artifact().bytes(),
         PROFILE_TARGET,
-        "lfsd-migration/profile-target.lfca（DUMP_PORTABLE 重生成）"
+        "lfsd-migration/profile-target.lfca（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         ptarget.semantic_diff().bytes(),
         PROFILE_LFSD,
-        "lfsd-migration/profile-expected.lfsd（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(
-        ptarget.semantic_diff().object_key(),
-        "sha256/a61c7cabe95c09fbfad9c0ff5f654f28b48eacd099a2238cfba2b05992fa627b"
+        "lfsd-migration/profile-expected.lfsd（format-derived --write 重生成）"
     );
     assert_ne!(pbase.network_revision(), ptarget.network_revision());
 }
@@ -508,7 +496,7 @@ fn portable_migration_pair_carries_expected_semantics() {
 }
 
 #[test]
-fn dump_portable_migration_when_requested() {
+fn regenerate_format_derived_migration_when_requested() {
     if std::env::var_os("DUMP_PORTABLE").is_none() {
         return;
     }
@@ -549,36 +537,6 @@ fn dump_portable_migration_when_requested() {
     std::fs::write(
         dir.join("profile-expected.lfsd"),
         ptarget.semantic_diff().bytes(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("bindings.txt"),
-        format!(
-            "migration_base_len={}\nmigration_base_key={}\nmigration_target_len={}\n\
-             migration_target_key={}\nmigration_lfsd_len={}\nmigration_lfsd_key={}\n\
-             oracle_base_len={}\noracle_base_key={}\noracle_target_len={}\n\
-             oracle_target_key={}\noracle_lfsd_len={}\noracle_lfsd_key={}\n\
-             drift_base_len={}\ndrift_base_key={}\ndrift_target_len={}\n\
-             drift_target_key={}\ndrift_lfsd_len={}\ndrift_lfsd_key={}\n",
-            base.canonical_artifact().bytes().len(),
-            base.canonical_artifact().object_key(),
-            target.canonical_artifact().bytes().len(),
-            target.canonical_artifact().object_key(),
-            target.semantic_diff().bytes().len(),
-            target.semantic_diff().object_key(),
-            obase.canonical_artifact().bytes().len(),
-            obase.canonical_artifact().object_key(),
-            otarget.canonical_artifact().bytes().len(),
-            otarget.canonical_artifact().object_key(),
-            otarget.semantic_diff().bytes().len(),
-            otarget.semantic_diff().object_key(),
-            pbase.canonical_artifact().bytes().len(),
-            pbase.canonical_artifact().object_key(),
-            ptarget.canonical_artifact().bytes().len(),
-            ptarget.canonical_artifact().object_key(),
-            ptarget.semantic_diff().bytes().len(),
-            ptarget.semantic_diff().object_key(),
-        ),
     )
     .unwrap();
 }

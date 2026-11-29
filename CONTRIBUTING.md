@@ -173,6 +173,18 @@ CI 的 workspace 测试使用 cargo-nextest，doctest 单独运行；精确命�
 
 PR 中必须记录实际运行的检查。无法运行时，应说明原因和风险。
 
+线格式或编译输出升级时，格式派生值统一使用：
+
+```powershell
+cargo run --locked -p xtask -- format-derived --write
+cargo run --locked -p xtask -- format-derived --check
+```
+
+`--write` 经现有生产 writer 重建可移植 fixture 与运行时固定窗口摘要，随后
+统一更新每目录 `bindings.txt` 与 wire 生成物 SHA-256 钉版；`--check`
+不写文件，并一次报告 fixture、运行时摘要、bindings 与源码钉版的全部过期项。
+Schema Codegen 的固定 flatc clean-regeneration 仍单独运行，不由此命令替代。
+
 ### 8.1 本地调试与构建产物体积（#802）
 
 根 `Cargo.toml` 的 `dev` 档（`test` 档继承它）只生成行表级调试信息，依赖不生成调试信息，并关闭 `incremental`。后果是：panic 栈与 dhat 栈仍有文件名与行号，但调试器看不到局部变量与类型。需要变量级调试时使用 `debugging` 档。构建普通目标：

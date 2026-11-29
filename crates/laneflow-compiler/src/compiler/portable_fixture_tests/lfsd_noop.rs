@@ -27,30 +27,19 @@ fn portable_full_spatial_noop_diff_matches_frozen_exact_bytes() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         candidate.canonical_artifact().bytes(),
         FULL_SPATIAL_EXPECTED_LFCA,
-        "lfca-full-spatial/expected.lfca（DUMP_PORTABLE 重生成）"
+        "lfca-full-spatial/expected.lfca（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         candidate.source_map().bytes(),
         FULL_SPATIAL_EXPECTED_LFSM,
-        "lfca-full-spatial/expected.lfsm（DUMP_PORTABLE 重生成）"
+        "lfca-full-spatial/expected.lfsm（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         candidate.semantic_diff().bytes(),
         EXPECTED_LFSD,
-        "lfsd-noop/expected.lfsd（DUMP_PORTABLE 重生成）"
+        "lfsd-noop/expected.lfsd（format-derived --write 重生成）"
     );
-    assert_eq!(
-        candidate.semantic_diff().byte_length(),
-        exact_byte_length(713)
-    );
-    assert_eq!(
-        candidate.semantic_diff().object_key(),
-        "sha256/d2d3b773a42a8e6c7cbdfaf1d047ff4373bf91654adc4e8464685475f020e707"
-    );
-    assert_eq!(
-        candidate.network_revision(),
-        network_revision(FULL_SPATIAL_NETWORK_REVISION)
-    );
+    assert_eq!(candidate.network_revision(), full_spatial_frozen_revision());
 
     let diff = laneflow_format::preflight_object_values(
         EXPECTED_LFSD,
@@ -73,7 +62,7 @@ fn portable_full_spatial_noop_diff_matches_frozen_exact_bytes() {
     for tag in [3, 7] {
         assert_eq!(
             binding.field_by_tag(tag).unwrap().value_bytes(),
-            FULL_SPATIAL_NETWORK_REVISION
+            full_spatial_frozen_revision().as_digest().as_bytes()
         );
     }
     let artifact_digest = candidate.canonical_artifact().digest();
@@ -86,7 +75,8 @@ fn portable_full_spatial_noop_diff_matches_frozen_exact_bytes() {
     for tag in [5, 9] {
         assert!(matches!(
             binding.field_by_tag(tag).unwrap().value().unwrap(),
-            laneflow_format::RegistryCheckedFieldValue::U64(30_616)
+            laneflow_format::RegistryCheckedFieldValue::U64(length)
+                if length == u64::try_from(FULL_SPATIAL_EXPECTED_LFCA.len()).unwrap()
         ));
     }
     for section_ordinal in 1..8 {
@@ -102,7 +92,7 @@ fn portable_full_spatial_noop_diff_matches_frozen_exact_bytes() {
 }
 
 #[test]
-fn dump_portable_noop_when_requested() {
+fn regenerate_format_derived_noop_when_requested() {
     if std::env::var_os("DUMP_PORTABLE").is_none() {
         return;
     }
@@ -111,14 +101,4 @@ fn dump_portable_noop_when_requested() {
     std::fs::create_dir_all(&dir).unwrap();
     let candidate = candidate();
     std::fs::write(dir.join("expected.lfsd"), candidate.semantic_diff().bytes()).unwrap();
-    std::fs::write(
-        dir.join("bindings.txt"),
-        format!(
-            "len={}\nkey={}\nlfca_len={}\n",
-            candidate.semantic_diff().bytes().len(),
-            candidate.semantic_diff().object_key(),
-            candidate.canonical_artifact().bytes().len(),
-        ),
-    )
-    .unwrap();
 }

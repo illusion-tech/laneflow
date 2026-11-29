@@ -150,33 +150,8 @@ fn portable_change_set_diff_matches_frozen_exact_bytes() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         target.semantic_diff().bytes(),
         EXPECTED_LFSD,
-        "lfsd-change-set/expected.lfsd（DUMP_PORTABLE 重生成）"
+        "lfsd-change-set/expected.lfsd（format-derived --write 重生成）"
     );
-    assert_eq!(
-        target.semantic_diff().byte_length(),
-        exact_byte_length(3_039)
-    );
-    assert_eq!(
-        target.semantic_diff().object_key(),
-        "sha256/7d1b50cbc43f3e6f2ee39d5540aebae1eb4ce9303c0b4a07190556894cbd6b26"
-    );
-    assert_eq!(
-        base.canonical_artifact().object_key(),
-        "sha256/d8552bc444d5ebd9c59e6b589d68234747d246604f3aca0ede2b7b0acb8b2a57"
-    );
-    assert_eq!(
-        base.canonical_artifact().byte_length(),
-        exact_byte_length(3_572)
-    );
-    assert_eq!(
-        target.canonical_artifact().object_key(),
-        "sha256/cf3eb5d84f05fb489a9328183ce20af1f7a94042f47e5fe9f4604a4a4089a1fa"
-    );
-    assert_eq!(
-        target.canonical_artifact().byte_length(),
-        exact_byte_length(4_778)
-    );
-
     let diff = laneflow_format::preflight_object_values(
         EXPECTED_LFSD,
         laneflow_static_contract::PortableObjectKind::SemanticDiff,
@@ -200,7 +175,8 @@ fn portable_change_set_diff_matches_frozen_exact_bytes() {
     );
     assert!(matches!(
         binding.field_by_tag(5).unwrap().value().unwrap(),
-        laneflow_format::RegistryCheckedFieldValue::U64(3_572)
+        laneflow_format::RegistryCheckedFieldValue::U64(length)
+            if length == base.canonical_artifact().byte_length().get()
     ));
     assert_eq!(
         binding.field_by_tag(7).unwrap().value_bytes(),
@@ -212,7 +188,8 @@ fn portable_change_set_diff_matches_frozen_exact_bytes() {
     );
     assert!(matches!(
         binding.field_by_tag(9).unwrap().value().unwrap(),
-        laneflow_format::RegistryCheckedFieldValue::U64(4_778)
+        laneflow_format::RegistryCheckedFieldValue::U64(length)
+            if length == target.canonical_artifact().byte_length().get()
     ));
 
     let entity_changes = diff.section(1).unwrap().table(0).unwrap();
@@ -322,26 +299,13 @@ fn portable_change_set_diff_matches_frozen_exact_bytes() {
 }
 
 #[test]
-fn dump_portable_change_set_when_requested() {
+fn regenerate_format_derived_change_set_when_requested() {
     if std::env::var_os("DUMP_PORTABLE").is_none() {
         return;
     }
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/portable/lfsd-change-set");
     std::fs::create_dir_all(&dir).unwrap();
-    let (base, target) = candidate();
+    let (_, target) = candidate();
     std::fs::write(dir.join("expected.lfsd"), target.semantic_diff().bytes()).unwrap();
-    std::fs::write(
-        dir.join("bindings.txt"),
-        format!(
-            "lfsd_len={}\nlfsd_key={}\nbase_len={}\nbase_key={}\ntarget_len={}\ntarget_key={}\n",
-            target.semantic_diff().bytes().len(),
-            target.semantic_diff().object_key(),
-            base.canonical_artifact().bytes().len(),
-            base.canonical_artifact().object_key(),
-            target.canonical_artifact().bytes().len(),
-            target.canonical_artifact().object_key(),
-        ),
-    )
-    .unwrap();
 }

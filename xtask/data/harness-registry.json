@@ -131,6 +131,16 @@
       ]
     },
     {
+      "id": "github/copilot/web",
+      "display_name": "GitHub Copilot on GitHub.com",
+      "sources": [
+        {
+          "url": "https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github",
+          "checked_at": "2026-11-29"
+        }
+      ]
+    },
+    {
       "id": "moonshotai/kimi-code/cli",
       "display_name": "Kimi Code CLI",
       "sources": [
@@ -372,6 +382,18 @@
       "input": "DeepSeek Harness Web",
       "candidates": [
         "deepseek/harness/web"
+      ]
+    },
+    {
+      "input": "GitHub Copilot",
+      "candidates": [
+        "github/copilot/web"
+      ]
+    },
+    {
+      "input": "GitHub Copilot on GitHub.com",
+      "candidates": [
+        "github/copilot/web"
       ]
     },
     {

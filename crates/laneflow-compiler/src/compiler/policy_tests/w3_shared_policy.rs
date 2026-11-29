@@ -331,7 +331,7 @@ fn output(permuted: bool, signals: bool, overflow: bool) -> CompilationOutput {
 }
 
 #[test]
-fn shared_policy_fixture_closes_and_is_declaration_order_invariant() {
+fn regenerate_format_derived_shared_policy_fixture() {
     let mut expected = None;
     for permuted in [false, true] {
         let output = output(permuted, false, false);
@@ -420,14 +420,14 @@ fn shared_policy_fixture_closes_and_is_declaration_order_invariant() {
                 include_bytes!(
                     "../../../tests/fixtures/portable/lfca-world-policies/expected.lfca"
                 ),
-                "lfca-world-policies/expected.lfca（DUMP_W3_POLICY 重生成）"
+                "lfca-world-policies/expected.lfca（format-derived --write 重生成）"
             );
         }
     }
 }
 
 #[test]
-fn world_policy_boundary_fixtures_are_reproducible() {
+fn regenerate_format_derived_world_policy_fixture() {
     for (name, signals, overflow) in [("signal", true, false), ("overflow", false, true)] {
         let candidate = emit_portable_candidate(
             &output(false, signals, overflow),
@@ -454,7 +454,7 @@ fn world_policy_boundary_fixtures_are_reproducible() {
             laneflow_artifact_inspect::assert_portable_object_matches!(
                 candidate.canonical_artifact().bytes(),
                 expected,
-                &format!("lfca-world-policies/{name}.lfca（DUMP_W3_POLICY 重生成）")
+                &format!("lfca-world-policies/{name}.lfca（format-derived --write 重生成）")
             );
         }
     }

@@ -393,6 +393,12 @@ gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
   merge_group 由 `Detect codegen path changes` job 按累计 diff 判定同口径路径，
   纯文档合并组不拉起 Windows runner 与 crosslang 构建；检测失败时失败关闭——
   照常全跑（#1363）。非必查。
+
+  线格式或编译输出升级后的派生值由
+  `cargo run --locked -p xtask -- format-derived --check` 统一只读复核；
+  `--write` 经同一生产 writer 重建 portable fixture 与运行时固定窗口摘要，
+  并同步各 fixture 的 `bindings.txt`、wire 生成物 SHA-256 源码钉版。
+  该命令不替代上述固定 flatc clean-regeneration。
 - `PR verification plan` 按 PR 合并快照与 base 的完整差异生成计划（#1464），
   在 Actions summary 记录逐文件归类、受影响包、任务与回退原因。`Rust checks`、
   Evidence、Placement 与 Urban 四个 required job 核对计划与实际工作步骤的结果，

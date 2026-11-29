@@ -366,7 +366,7 @@ fn artifact_diff_rejects_dangling_policy_in_both_roots() {
 }
 
 #[test]
-fn policy_reference_fixture_matches_frozen_bytes() {
+fn regenerate_format_derived_policy_reference_fixture() {
     let mut object = fixture();
     let revision = network_revision(&raw_bytes(&object), FormatLimits::HARD).unwrap();
     set_lfca_network_revision(&mut object, revision).unwrap();
@@ -376,15 +376,6 @@ fn policy_reference_fixture_matches_frozen_bytes() {
     if std::env::var_os("DUMP_PORTABLE").is_some() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("expected.lfca"), &bytes).unwrap();
-        std::fs::write(
-            dir.join("bindings.txt"),
-            format!(
-                "length={}\nkey={}\n",
-                bytes.len(),
-                object_key(sha256(&bytes))
-            ),
-        )
-        .unwrap();
         return;
     }
     let expected =
@@ -392,12 +383,7 @@ fn policy_reference_fixture_matches_frozen_bytes() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         bytes.as_ref(),
         expected,
-        "lfca-policy-references/expected.lfca（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(bytes.len(), 32_282);
-    assert_eq!(
-        object_key(sha256(&bytes)).as_ref(),
-        "sha256/d7a791ecdc656695dc4b930bdaf6d4fe6283d79e5c4392fb87c1cedd114595f0"
+        "lfca-policy-references/expected.lfca（format-derived --write 重生成）"
     );
     laneflow_format::check_canonical_network_input(bytes.as_ref(), FormatLimits::HARD).unwrap();
     check(&object, u64::MAX).unwrap();

@@ -358,7 +358,7 @@ fn compare_generated_rust(checked: &Path, regenerated: &Path) -> Result<(), Stri
     Ok(())
 }
 
-fn canonical_generated_source(bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn canonical_generated_source(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut canonical = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
