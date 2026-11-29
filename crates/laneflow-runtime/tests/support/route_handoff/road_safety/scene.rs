@@ -271,6 +271,19 @@ impl Scene {
         Self::install(1, 1_000, revision)
     }
 
+    pub(super) fn fast_parking_target() -> Self {
+        static REVISION: OnceLock<Arc<SharedNetworkRevision>> = OnceLock::new();
+        let revision = network(
+            [&[40.]; 3],
+            350,
+            4.5,
+            [30.; 3],
+            &[("target", 1, 166.131)],
+            &REVISION,
+        );
+        Self::install(1, 1_000, revision)
+    }
+
     fn install(workers: u32, dt: u64, revision: Arc<SharedNetworkRevision>) -> Self {
         let rel = revision.traffic().relations();
         let section = rel.section_lanes(RoadSectionOrdinal::from_raw(0)).unwrap();

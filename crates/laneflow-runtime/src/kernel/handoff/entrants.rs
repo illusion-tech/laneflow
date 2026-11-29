@@ -325,13 +325,20 @@ fn protection_address(revision: &SharedNetworkRevision, p: &HandoffProtection) -
     }
 }
 
-/// 用同一条已选轨迹计算到路线终点和他车保护的距离，包含清尾后的目标路线续行。
+pub(in crate::kernel) struct SelectedMotionDistances {
+    pub(in crate::kernel) route_end: BoundedDistance,
+    pub(in crate::kernel) parking: Option<(crate::ParkingReservation, BoundedDistance)>,
+    pub(in crate::kernel) protection: Option<u32>,
+}
+
+/// 沿已选轨迹计算到终点、停车入口和他车保护的距离。
 pub(in crate::kernel) fn selected_motion_distances<'a>(
     state: StepReadView<'a>,
     route: &'a CompiledRoute,
     record: &ActiveRouteHandoff,
     prepared: Option<&PreparedRouteHandoff>,
-) -> Result<(BoundedDistance, Option<u32>), RouteHandoffEntrantError> {
+    parking_binding: Option<crate::ParkingBinding>,
+) -> Result<SelectedMotionDistances, RouteHandoffEntrantError> {
     let mut work = Work {
         used: 0,
         limit: u32::MAX,
@@ -345,6 +352,21 @@ pub(in crate::kernel) fn selected_motion_distances<'a>(
     let route_end = selected
         .route_end_distance(route)
         .ok_or_else(|| work.invariant())?;
+    let (cursor, progress) = selected.terminal_front;
+    let parking = state
+        .parking_stop_distance(
+            route,
+            vehicle.route,
+            (cursor as usize, progress),
+            parking_binding,
+        )
+        .ok_or_else(|| work.invariant())?
+        .map(|(reservation, suffix)| (reservation, selected.distance_with_suffix(suffix)));
+    let distances = |protection| SelectedMotionDistances {
+        route_end,
+        parking,
+        protection,
+    };
     let mut protections = state
         .handoff_reservations()
         .filter(|h| h.vehicle != record.vehicle)
@@ -352,7 +374,7 @@ pub(in crate::kernel) fn selected_motion_distances<'a>(
         .filter(|p| matches!(p.role, 1 | 2 | 4))
         .peekable();
     if protections.peek().is_none() {
-        return Ok((route_end, None));
+        return Ok(distances(None));
     }
     let path = ActiveApproach::from_path(
         selected,
@@ -368,14 +390,14 @@ pub(in crate::kernel) fn selected_motion_distances<'a>(
         let address = protection_address(&state.binding.revision, p);
         let distance = match path.distance_to(route, address, &mut work)? {
             Some(PathDistance::Occupied | PathDistance::Ahead(0)) => {
-                return Ok((route_end, Some(0)));
+                return Ok(distances(Some(0)));
             }
             Some(PathDistance::Ahead(mm)) => u32::try_from(mm).unwrap_or(u32::MAX),
             None => continue,
         };
         nearest = Some(nearest.map_or(distance, |old| old.min(distance)));
     }
-    Ok((route_end, nearest))
+    Ok(distances(nearest))
 }
 
 pub(super) fn selected_entrant_blocks<'p>(

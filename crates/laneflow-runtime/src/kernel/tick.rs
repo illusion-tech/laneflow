@@ -4534,12 +4534,26 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let leader_gap = leader.map(|(gap, _)| gap);
         let leader_speed_mm_s = leader.map_or(0, |(_, speed)| speed);
         let selected_handoff = self.selected_handoff(state.handle());
-        let (route_end, reservation_distance) = match selected_handoff {
+        let (route_end, parking, reservation_distance) = match selected_handoff {
             Some((record, plan)) => {
-                super::handoff::selected_motion_distances(self, compiled, record, plan).ok()?
+                let distances = super::handoff::selected_motion_distances(
+                    self,
+                    compiled,
+                    record,
+                    plan,
+                    parking_binding,
+                )
+                .ok()?;
+                (distances.route_end, distances.parking, distances.protection)
             }
             None => (
                 remaining_to_route_end(hop.remaining_to_end?, position.progress_mm),
+                self.parking_stop_distance(
+                    compiled,
+                    state.route(),
+                    (cursor, position.progress_mm),
+                    parking_binding,
+                )?,
                 super::handoff::execution::reservation_distance(
                     self.handoff_reservations(),
                     compiled,
@@ -4570,7 +4584,6 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         } else {
             self.signal_stop_distance(compiled, state, cursor, window)
         };
-        let parking = self.parking_stop_distance(compiled, state, cursor, parking_binding)?;
         let parking_stop = parking.map(|(_, distance)| distance);
         let selected_stop = select_movement_stop(signal_stop, parking_stop, route_end);
         let mut movement_stop = (!matches!(selected_stop.attribution, StopAttribution::RouteEnd))
@@ -4969,14 +4982,14 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     pub(crate) fn parking_stop_distance(
         self,
         compiled: &CompiledRoute,
-        state: impl crate::kernel::vehicle_store::MotionRead,
-        cursor: usize,
+        route: crate::RouteHandle,
+        front: (usize, u32),
         parking_binding: Option<ParkingBinding>,
     ) -> Option<Option<(ParkingReservation, BoundedDistance)>> {
         let Some(ParkingBinding::Reserved(reservation)) = parking_binding else {
             return Some(None);
         };
-        if reservation.route() != state.route() {
+        if reservation.route() != route {
             return None;
         }
         let (edge, progress_mm) = self.reservation_anchor(reservation)?;
@@ -4984,13 +4997,12 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         if compiled.edges.get(entry_index).copied()? != edge {
             return None;
         }
-        let position = state.position();
         let distance = distance_to_occurrence_progress(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
             &compiled.segment_totals,
-            cursor,
-            position.progress_mm,
+            front.0,
+            front.1,
             entry_index,
             progress_mm,
         )?;
