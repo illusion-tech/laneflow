@@ -553,7 +553,9 @@ impl crate::kernel::state::WorldState {
         }
         self.ensure_current_occupancy()
             .map_err(|_| FreshAdmissionFailure::OccupancyAlloc)?;
-        self.ensure_spawn_downstream_index()
+        self.derived
+            .conflict
+            .ensure_downstream_index(&self.committed.conflict)
             .map_err(|_| FreshAdmissionFailure::OccupancyAlloc)?;
         self.ensure_spawn_contenders()?;
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
@@ -621,18 +623,6 @@ impl crate::kernel::state::WorldState {
         );
         // 即使车型允许零间距，前杠触及入口也已经占用该毫米。
         room_mm == 0 || required.is_none_or(|um| um > u64::from(room_mm) * 1_000)
-    }
-
-    /// 索引脏时只在这一批的第一次生成补齐，后面的车走已经建好的树。
-    fn ensure_spawn_downstream_index(
-        &mut self,
-    ) -> Result<(), crate::kernel::conflict::ConflictAcquireError> {
-        crate::kernel::conflict::ConflictWrite::new(
-            &mut self.committed.conflict,
-            &mut self.derived.conflict,
-            &mut self.workspace.conflict,
-        )
-        .ensure_downstream_index()
     }
 
     /// 已有车这一拍够得到的冲突区。世代或序号对不上就整份重数。

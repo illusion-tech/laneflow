@@ -2024,6 +2024,27 @@ pub(crate) struct ConflictDerivedIndexes {
     vehicle_capacity: usize,
 }
 
+impl ConflictDerivedIndexes {
+    /// 在首批只读消费者之前同步已提交下游预约的派生索引。
+    pub(crate) fn ensure_downstream_index(
+        &mut self,
+        committed: &ConflictCommittedState,
+    ) -> Result<(), ConflictAcquireError> {
+        if !self.downstream_index_dirty {
+            return Ok(());
+        }
+        self.downstream_index.clear();
+        self.downstream_index
+            .reserve(committed.committed_downstream.len())?;
+        for claim in &committed.committed_downstream {
+            self.downstream_index
+                .insert(claim.interval, claim.owner, claim.follower_min_gap_mm);
+        }
+        self.downstream_index_dirty = false;
+        Ok(())
+    }
+}
+
 #[cfg(any(test, feature = "execution-evidence"))]
 impl ConflictDerivedIndexes {
     /// 测试专用：统计派生索引保留的逻辑字节数。
@@ -2070,6 +2091,18 @@ pub(crate) struct ConflictWorkspace {
 pub(crate) struct ConflictSerialCheckpoint(u64);
 
 impl ConflictWorkspace {
+    /// 已删除部分暂存行；保留者数量不超过原节点容量。
+    fn reindex_retained_downstream(&mut self) {
+        self.staged_downstream_index.clear();
+        for claim in &self.staged_downstream {
+            self.staged_downstream_index.insert(
+                claim.interval,
+                claim.owner,
+                claim.follower_min_gap_mm,
+            );
+        }
+    }
+
     pub(crate) fn serial_checkpoint(&self) -> ConflictSerialCheckpoint {
         ConflictSerialCheckpoint(self.next_serial)
     }
@@ -2635,6 +2668,8 @@ impl<'a> ConflictRead<'a> {
                 .conflicts_except(interval, gap_mm, exempt);
         }
         self.committed.committed_downstream.iter().any(|claim| {
+            #[cfg(test)]
+            count_conflict_work(|work| work.downstream_interval_visits += 1);
             !exempt(claim.owner)
                 && intervals_conflict(interval, gap_mm, claim.interval, claim.follower_min_gap_mm)
         })
@@ -4029,7 +4064,7 @@ impl<'world> ConflictWrite<'world> {
             }
             self.workspace.scratch_cell_indices.push(index);
         }
-        self.ensure_downstream_index()?;
+        self.derived.ensure_downstream_index(self.committed)?;
         if bundle.downstream.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(ConflictAcquireError::InvalidBundle);
         }
@@ -4289,7 +4324,6 @@ impl<'world> ConflictWrite<'world> {
         authority.staged_grant_index = previous.staged_grant_index;
         self.replace_owner(preflight.authority_index, authority);
         self.workspace.staged_grants[previous.staged_grant_index].consumed = true;
-        self.derived.downstream_index_dirty = true;
         Ok(ConflictCrossingCommit {
             reservation,
             waiting_admission: grant.waiting_zone,
@@ -4392,7 +4426,11 @@ impl<'world> ConflictWrite<'world> {
             #[cfg(test)]
             count_conflict_work(|work| work.commit_resource_visits += 1);
         }
-        self.workspace.staged_downstream.truncate(write);
+        if write < self.workspace.staged_downstream.len() {
+            self.workspace.staged_downstream.truncate(write);
+            self.workspace.reindex_retained_downstream();
+            self.derived.downstream_index_dirty = true;
+        }
         for authority in &mut self.workspace.staged_owners {
             authority.pending_commit = false;
         }
@@ -4426,7 +4464,6 @@ impl<'world> ConflictWrite<'world> {
         self.workspace.staged_owners.clear();
         self.workspace.staged_owner_count = 0;
         self.workspace.staged_downstream_index.clear();
-        self.derived.downstream_index_dirty = true;
     }
 
     /// 把 owner 已预约的 cell 标记为占用；状态不符时返回 `false`。
@@ -4490,7 +4527,6 @@ impl<'world> ConflictWrite<'world> {
         }
         self.clear_owner_cells(authority, None);
         self.remove_owner_authority(authority);
-        self.derived.downstream_index_dirty = true;
         Some(ConflictClearOutcome::ReservationReleased)
     }
 
@@ -4560,7 +4596,10 @@ impl<'world> ConflictWrite<'world> {
             #[cfg(test)]
             count_conflict_work(|work| work.commit_resource_visits += 1);
         }
-        self.committed.committed_downstream.truncate(write);
+        if write < self.committed.committed_downstream.len() {
+            self.committed.committed_downstream.truncate(write);
+            self.derived.downstream_index_dirty = true;
+        }
     }
 
     /// 释放车辆持有的全部 staged 与 committed 冲突裁决权，并为未清 cell 补记清空时间。
@@ -4573,9 +4612,13 @@ impl<'world> ConflictWrite<'world> {
         self.workspace
             .staged_cells
             .retain(|(_, current, _)| *current != owner);
+        let staged_before = self.workspace.staged_downstream.len();
         self.workspace
             .staged_downstream
             .retain(|claim| claim.owner != owner);
+        if self.workspace.staged_downstream.len() != staged_before {
+            self.workspace.reindex_retained_downstream();
+        }
         self.workspace
             .staged_grants
             .retain(|grant| grant.owner != owner);
@@ -4604,7 +4647,6 @@ impl<'world> ConflictWrite<'world> {
             }
         }
         self.finish_releases();
-        self.derived.downstream_index_dirty = true;
     }
 
     /// journal replacement 保留独立 lag delta 的正本，不伪造 clear。
@@ -4628,7 +4670,6 @@ impl<'world> ConflictWrite<'world> {
             self.clear_owner_cells(index, None);
             self.remove_owner_authority(index);
             self.finish_releases();
-            self.derived.downstream_index_dirty = true;
         }
         Ok(())
     }
@@ -4689,40 +4730,6 @@ impl<'world> ConflictWrite<'world> {
         }
         #[cfg(test)]
         count_conflict_work(|work| work.owner_record_moves += 1);
-    }
-
-    pub(crate) fn ensure_downstream_index(&mut self) -> Result<(), ConflictAcquireError> {
-        if !self.derived.downstream_index_dirty {
-            return Ok(());
-        }
-        self.derived.downstream_index.clear();
-        self.workspace.staged_downstream_index.clear();
-        let total = self
-            .committed
-            .committed_downstream
-            .len()
-            .checked_add(self.workspace.staged_downstream.len())
-            .ok_or(ConflictAcquireError::Capacity)?;
-        self.derived.downstream_index.reserve(total)?;
-        self.workspace
-            .staged_downstream_index
-            .reserve(self.workspace.staged_downstream.len())?;
-        for claim in &self.committed.committed_downstream {
-            self.derived.downstream_index.insert(
-                claim.interval,
-                claim.owner,
-                claim.follower_min_gap_mm,
-            );
-        }
-        for claim in &self.workspace.staged_downstream {
-            self.workspace.staged_downstream_index.insert(
-                claim.interval,
-                claim.owner,
-                claim.follower_min_gap_mm,
-            );
-        }
-        self.derived.downstream_index_dirty = false;
-        Ok(())
     }
 
     fn ensure_cells(&mut self) -> Result<(), ConflictAcquireError> {
@@ -6731,6 +6738,88 @@ mod tests {
                     .err(),
                 Some(expected)
             );
+        }
+    }
+
+    #[test]
+    fn step_prepares_downstream_index_without_a_new_grant() {
+        use crate::admin::cutover_migration::tests::{
+            conflict_scale_revision, conflict_scale_world_with_identity,
+        };
+        let mut world =
+            conflict_scale_world_with_identity(conflict_scale_revision(), 1, 1, 1_511_622);
+        let car = world.live_vehicles()[0];
+        world.step(crate::TickInput::new(4)).unwrap();
+        let held = world.conflict_reservation(car).unwrap();
+        assert!(
+            !world
+                .state
+                .committed
+                .conflict
+                .committed_downstream
+                .is_empty()
+        );
+        assert!(world.state.derived.conflict.downstream_index_dirty);
+        world.step(crate::TickInput::new(4)).unwrap();
+        assert_eq!(world.conflict_reservation(car), Some(held));
+        assert!(!world.state.derived.conflict.downstream_index_dirty);
+    }
+
+    #[test]
+    fn unrelated_approach_queries_keep_the_prepared_index_after_staged_cleanup() {
+        for count in [16_u32, 256] {
+            let cells: Vec<_> = (0..count).map(|i| address(i, i, 0)).collect();
+            let mut arbiter = ConflictArbiter::new(cells.clone(), count as usize).unwrap();
+            let interval =
+                |edge| DownstreamInterval::new(LaneEdgeOrdinal::from_raw(edge), 0, 10).unwrap();
+            for (i, cell) in (0..count).zip(cells) {
+                let grant = arbiter
+                    .try_acquire(
+                        1,
+                        GrantResourceBundle {
+                            owner: vehicle(i),
+                            follower_min_gap_mm: 2,
+                            cells: &[cell],
+                            downstream: &[interval(i)],
+                            waiting_entitlement: None,
+                        },
+                    )
+                    .unwrap();
+                arbiter
+                    .commit_crossing(
+                        grant,
+                        passage_range(0, i, 0, i, 1),
+                        cell,
+                        DownstreamRoutePoint::new(0, 10, 0).unwrap(),
+                    )
+                    .unwrap();
+            }
+            arbiter.expire_unconsumed_grants();
+            let query = |arbiter: &ConflictArbiter, approaches: u32| {
+                reset_conflict_work_counts();
+                for i in 0..approaches {
+                    assert!(!arbiter.read().downstream_conflicts_except(
+                        interval(count + i),
+                        2,
+                        |_| false
+                    ));
+                }
+                conflict_work_counts().downstream_interval_visits
+            };
+            // 冷索引回退逐条核验；把它也计入同一个访问预算。
+            assert_eq!(query(&arbiter, 1), count as usize);
+            arbiter
+                .derived
+                .ensure_downstream_index(&arbiter.committed)
+                .unwrap();
+            arbiter.write().discard_staged();
+            for n in [8, 64] {
+                let visits = query(&arbiter, n);
+                assert!(
+                    visits > 0 && visits <= (n * (count.ilog2() + 2)) as usize,
+                    "claims={count}, queries={n}, visits={visits}"
+                );
+            }
         }
     }
 
