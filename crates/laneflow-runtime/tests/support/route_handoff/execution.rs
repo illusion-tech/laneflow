@@ -416,6 +416,50 @@ fn reserved_dual_side_front_keeps_its_source_cursor_until_the_target_is_proven()
 }
 
 #[test]
+fn held_front_crosses_an_intermediate_longitudinal_cut_and_replays() {
+    let (mut world, mut request, config) = drive_at_interval(2_887, 1_000);
+    request.speed_m_s = 2.887000001;
+    let tick = TickInput::new(1_000);
+    world.step_with_route_handoffs(tick, &[request]).unwrap();
+    world.step(tick).unwrap();
+    world.step(tick).unwrap();
+    assert_eq!(
+        world
+            .vehicle_route_handoffs(request.vehicle)
+            .next()
+            .unwrap()
+            .rear_travel_mm,
+        8_661
+    );
+    let mut replay = restore_lfrs(
+        &encode_lfrs(&world.capture_snapshot().unwrap()),
+        world.revision(),
+        world.committed_source().clone(),
+        config,
+        world.execution_config(),
+        SnapshotRestoreLimits::new(4 << 20, 4096),
+    )
+    .unwrap()
+    .into_world();
+    for _ in 0..30 {
+        world.step(tick).unwrap();
+        replay.step(tick).unwrap();
+        assert_eq!(
+            encode_lfrs(&world.capture_snapshot().unwrap()),
+            encode_lfrs(&replay.capture_snapshot().unwrap())
+        );
+        if world
+            .vehicle_route_handoffs(request.vehicle)
+            .next()
+            .is_none()
+        {
+            return;
+        }
+    }
+    panic!("换道应在通过纵向切点后清尾");
+}
+
+#[test]
 fn four_millisecond_ticks_accumulate_low_speed_travel_across_a_millimetre() {
     let (mut world, mut request, config) = drive_at_interval(100, 4);
     request.speed_m_s = 0.1;

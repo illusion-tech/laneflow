@@ -221,18 +221,36 @@ impl super::LocatedTrajectory<'_> {
             );
             footprint_work = used;
             let (footprint, pose) = geometry.map_err(RouteHandoffSampleError::Footprint)?;
-            let edge = {
-                let mut front = footprint.front.addresses();
-                match (front.next(), front.next()) {
-                    (Some(address), None) => address.edge,
-                    _ => return Err(RouteHandoffSampleError::AmbiguousFront),
-                }
-            };
             let leg = match footprint.front_side {
                 HandoffLaneSide::Source => path.cursor_runs[0],
                 HandoffLaneSide::Target => path.cursor_runs[1],
             };
-            let front_occurrence = leg.resolve(edge)?;
+            let front_occurrence = {
+                let mut front = footprint.front.addresses();
+                let first = front
+                    .next()
+                    .ok_or(RouteHandoffSampleError::AmbiguousFront)?;
+                let front_occurrence = leg.resolve(first.edge)?;
+                if let Some(next) = front.next() {
+                    // 持有预约时按已证的有向下界提交前杠，车身与扫过仍保留两边。
+                    if !reserved
+                        || front.next().is_some()
+                        || path
+                            .revision
+                            .station_mapping()
+                            .preceding_lane_edge(next.edge)
+                            != Some(first.edge)
+                        || leg.resolve(next.edge)? != front_occurrence + 1
+                        || first.progress_mm[1]
+                            != path.revision.traffic().lane_lengths_millimetres()
+                                [first.edge.index()]
+                        || next.progress_mm[0] != 0
+                    {
+                        return Err(RouteHandoffSampleError::AmbiguousFront);
+                    }
+                }
+                front_occurrence
+            };
             Ok((
                 LocatedSample {
                     rear,
