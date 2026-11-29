@@ -79,7 +79,7 @@ jobs:
   prepare:
     name: Prepare Input fuzz
     needs: changes
-    # #1363：纯文档合并组不拉起七路 campaign。只有检测 job 明确判 false 才跳过
+    # #1363：纯文档合并组不拉起八路 campaign。只有检测 job 明确判 false 才跳过
     # （job 级跳过、不分配 runner）；检测失败或输出缺失时失败关闭——照常全跑，
     # 不静默跳过。PR 路径命中即触发、workflow_dispatch 恒全量，均不受此门影响。
     if: &fuzz-path-gate ${{ !cancelled() && needs.changes.outputs.fuzz != 'false' }}
@@ -176,7 +176,7 @@ jobs:
         working-directory: ${{ env.FUZZ_RELEASE_DIR }}
         run: >-
           sha256sum lfre_arbitrary_bytes lfre_writer_differential portable_arbitrary_bytes
-          portable_bundle_mutation lfrs_restore cutover_inputs vehicle_geometry > metadata/binaries.sha256
+          portable_bundle_mutation lfrs_restore cutover_inputs vehicle_geometry route_handoff > metadata/binaries.sha256
 
       - name: Publish shared ASan targets
         id: build-artifact
@@ -192,6 +192,7 @@ jobs:
             ${{ env.FUZZ_RELEASE_DIR }}/lfrs_restore
             ${{ env.FUZZ_RELEASE_DIR }}/cutover_inputs
             ${{ env.FUZZ_RELEASE_DIR }}/vehicle_geometry
+            ${{ env.FUZZ_RELEASE_DIR }}/route_handoff
           compression-level: 1
           if-no-files-found: error
           retention-days: 90
@@ -214,6 +215,7 @@ jobs:
           - lfrs_restore
           - cutover_inputs
           - vehicle_geometry
+          - route_handoff
     env:
       # 每个 target 的有界运行秒数，保持 PR 反馈在分钟级。
       FUZZ_MAX_TOTAL_TIME: ${{ inputs.duration_seconds || '300' }}

@@ -19,6 +19,7 @@ const TARGETS: &[&str] = &[
     "lfrs_restore",
     "cutover_inputs",
     "vehicle_geometry",
+    "route_handoff",
 ];
 const PREPARED_DIR: &str = "fuzz/target/prepared-campaigns";
 const PREPARED_ASAN_DIR: &str = "fuzz/target/prepared-asan";
