@@ -635,12 +635,13 @@ fn deferred_front_is_reserved(
     let Some(target) = foot.possible_target_front else {
         return true;
     };
-    let Some(source) = foot.front.addresses().next() else {
+    if foot.front.addresses().next().is_none() {
         return false;
-    };
-    [source, target]
-        .into_iter()
-        .zip([1, 2])
+    }
+    foot.front
+        .addresses()
+        .map(|source| (source, 1))
+        .chain(std::iter::once((target, 2)))
         .all(|(address, role)| {
             half_open(revision, address, role).is_some_and(|p| {
                 protections.iter().any(|held| {
