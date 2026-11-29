@@ -64,3 +64,9 @@ name = "vehicle_geometry"
 path = "fuzz_targets/vehicle_geometry.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "route_handoff"
+path = "fuzz_targets/route_handoff.rs"
+test = false
+doc = false

@@ -1,0 +1,1231 @@
+//! #1612 的路线交接试算：有界整数编制一条两车道道路，安装 `TrafficWorld`，
+//! 再走生产入口 `preview_route_handoff` 与 `preview_route_handoff_approaches`。
+//!
+//! 后者先做逐出现试算（含源侧停止线），再按连续扫过核对已提交车辆。
+//! 编制、编译、安装、绑定或生成失败的输入直接结束，不作为发现。
+//! 字节不足时读零，长度都不按输入分配。同一进程缓存最近 32 条已编译道路。
+//!
+//! 断言依据：
+//!
+//! - 同一修订、候选与预算的裁决和工作计数一致：横断面几何 §6.2。
+//!   试算不改命令游标、路线表和已提交车辆：`route-system` 交接试算与
+//!   `preview_route_handoff_approaches` 段。
+//! - 工作计数不超过所给预算且不相加溢出：横断面几何 §6.2；路线边下标与距离
+//!   溢出保持为 `BeyondFinite` 或结构化错误：`route-system` D4；占用距离
+//!   禁止 `u32` 回绕：`vehicle-following` 占用坐标。
+//! - 已定位交接的过缝站位落在声明窗口内，且与 approaches 复用的同一次试算一致：
+//!   `route-system` 交接试算段。
+//! - `Occupied` 的距离为 0；`CannotStop` 在声明了所需距离时，报告距离严格更小：
+//!   `route-system` 进入者段（含前驱末端与后继零点的接缝）。
+
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use laneflow_compiler::road_editing::*;
+use laneflow_compiler::{
+    derive_canonical_stable_id_v1, emit_portable_candidate, CompilationUnitBuilder, CompileProfile,
+    Compiler, GateInterpretation, GateProhibition, GeometryAccuracyProfile,
+    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance, RegulationIdentity,
+    RigidTwoAxleGeometryInput, RoadVehicleGeometryInput,
+};
+use laneflow_format::{check_canonical_network_input, FormatLimits};
+use laneflow_runtime::{
+    BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
+    RouteHandoffEntrantReason, RouteHandoffOccurrence, RouteHandoffPreview, RouteHandoffTrial,
+    RouteHandoffTrialError, RouteRegisterInput, TrafficWorld, VehicleSpawnInput, WorldId,
+    WorldInstallInput, WorldPolicySelection,
+};
+use laneflow_static_contract::{
+    EntityKind, LaneEdgeOrdinal, RightOfWayPolicySetId, RoadSectionOrdinal, VehicleProfileId,
+    VehicleProfileOrdinal,
+};
+use laneflow_static_network::vehicle::{
+    GeometryWorkLimits, HandoffOutcome, SWEEP_WORK_LIMIT, TRACK_WORK_LIMIT,
+};
+use laneflow_static_network::{
+    build_shared_network_revision, BoundaryOwner, SharedNetworkBuildLimits,
+    SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
+};
+
+use crate::snapshot;
+
+/// 道路与车型字节数。其后的字节只描述这次试算，不改变已编译道路。
+const NETWORK_BYTES: usize = 33;
+/// 同一进程内缓存的已编译道路数。满后整体清空。
+const CACHE_CAPACITY: usize = 32;
+const NAMESPACE: &str = "fuzz";
+
+const STOP_LINE: u8 = 4;
+const SPAWN: u8 = 8;
+const CURB: u8 = 16;
+const SEAM: u8 = 32;
+const FORCE_CLOTHOID: u8 = 64;
+const FORCE_ARC: u8 = 128;
+
+const SEGMENT_LENGTHS_M: [f64; 8] = [8., 12., 16., 20., 24., 32., 40., 4.];
+const RADII_M: [f64; 8] = [5., 8., 12., 19. / 6., 35., 80., 3., 200.];
+const END_CURVATURES: [f64; 8] = [
+    1. / 80.,
+    -1. / 80.,
+    1. / 35.,
+    -1. / 35.,
+    1. / 12.,
+    -1. / 12.,
+    1. / 5.,
+    1. / 8.,
+];
+const GRADES: [f64; 5] = [0., 0., 0.03, -0.03, 0.02];
+const WIDTHS_M: [f64; 8] = [3.5, 3., 2.5, 4., 5., 2.8, 6., 3.2];
+const CUT_GAPS_M: [f64; 8] = [0.001, 0.002, 0.01, 0.05, 0.5, 2., 5., 10.];
+const CURB_EDGES_M: [[f64; 2]; 4] = [[0., -0.15], [0.15, 0.], [0.5, -0.5], [0., -0.001]];
+const SPEEDS_M_S: [f64; 4] = [1., 0.5, 5., 13.];
+const TRAVEL_ENDS_MM: [u64; 4] = [0, 500, 2_000, 8_000];
+const TOLERANCES_MM: [u32; 4] = [1, 5, 20, 100];
+const ENTRANT_LIMITS: [u32; 4] = [u32::MAX, 256, 8, 0];
+const GEOMETRY_LIMITS: [u32; 4] = [u32::MAX, 4_096, 64, 1];
+
+struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, at: 0 }
+    }
+
+    fn byte(&mut self) -> u8 {
+        let value = self.data.get(self.at).copied().unwrap_or(0);
+        self.at += 1;
+        value
+    }
+}
+
+trait Why<T> {
+    fn why(self) -> Result<T, String>;
+}
+
+impl<T, E: std::fmt::Debug> Why<T> for Result<T, E> {
+    #[track_caller]
+    fn why(self) -> Result<T, String> {
+        let line = std::panic::Location::caller().line();
+        self.map_err(|error| {
+            let text = format!("{error:?}");
+            let text = text
+                .find("code:")
+                .map(|index| text[index..].to_string())
+                .unwrap_or(text);
+            let text: String = text.chars().take(280).collect();
+            format!("handoff.rs:{line}: {text}")
+        })
+    }
+}
+
+impl<T> Why<T> for Option<T> {
+    #[track_caller]
+    fn why(self) -> Result<T, String> {
+        let line = std::panic::Location::caller().line();
+        self.ok_or_else(|| format!("handoff.rs:{line}: rejected"))
+    }
+}
+
+fn p(x: f64, z: f64, y: f64) -> Option<RoadEditingPoint3> {
+    RoadEditingPoint3::try_new(x, y, z).ok()
+}
+
+fn curve(r: &mut Reader<'_>, flags: u8) -> Result<(RoadEditingCurveProgram, f64), String> {
+    let count = 1 + usize::from(r.byte() % 3);
+    let mut slots = [[0_u8; 5]; 3];
+    for slot in &mut slots {
+        for byte in slot.iter_mut() {
+            *byte = r.byte();
+        }
+    }
+    let mut segments = Vec::with_capacity(count);
+    let mut total = 0.;
+    let mut curvature = 0.;
+    let mut first_line = false;
+    for (index, slot) in slots.iter().take(count).enumerate() {
+        let length = SEGMENT_LENGTHS_M[usize::from(slot[1]) % 8] + f64::from(slot[2] >> 3) * 0.01;
+        let parameter = slot[3];
+        let grade = GRADES[usize::from(slot[4]) % 5];
+        let class = if index == 1 && flags & FORCE_CLOTHOID != 0 {
+            2
+        } else if index == 0 && flags & FORCE_ARC != 0 {
+            1
+        } else {
+            slot[0] % 3
+        };
+        let smooth = slot[0] & 0x80 == 0;
+        let segment = match class {
+            0 if index == 0 => {
+                first_line = true;
+                curvature = 0.;
+                RoadEditingCurveSegment::line(p(0., length, grade * length).why()?)
+            }
+            0 | 1 => {
+                let radius = RADII_M[usize::from(parameter) % 8]
+                    * if parameter & 0x80 == 0 { 1. } else { -1. };
+                let continuous = index > 0 && curvature == 1. / radius;
+                curvature = 1. / radius;
+                RoadEditingCurveSegment::circular_arc(length, radius, grade)
+                    .why()?
+                    .with_smooth_entry(smooth && continuous)
+            }
+            _ => {
+                let start = curvature;
+                let mut end = END_CURVATURES[usize::from(parameter) % 8];
+                if end == start {
+                    end = END_CURVATURES[(usize::from(parameter) + 1) % 8];
+                }
+                curvature = end;
+                RoadEditingCurveSegment::clothoid(length, start, end, grade)
+                    .why()?
+                    .with_smooth_entry(smooth && index > 0)
+            }
+        };
+        total += length;
+        segments.push(segment);
+    }
+    let program = RoadEditingCurveProgram::try_new_with_tangent(
+        p(0., 0., 0.).why()?,
+        segments,
+        (!first_line).then_some([0., 1.]),
+    )
+    .why()?;
+    Ok((program, total))
+}
+
+fn lane_reference(key: &str) -> Option<AuthoringLaneReference> {
+    AuthoringLaneReference::owner_scoped(vec!["road".into(), "section".into()], key).ok()
+}
+
+fn cuts(r: &mut Reader<'_>, total: f64) -> Vec<f64> {
+    let count = usize::from(r.byte() % 3);
+    let pos = r.byte();
+    let gap = CUT_GAPS_M[usize::from(r.byte()) % 8];
+    if count == 0 || total <= 0.002 {
+        return Vec::new();
+    }
+    let first = if pos == 0 {
+        0.001
+    } else {
+        (total * f64::from(pos) / 256.).clamp(0.001, total - 0.001)
+    };
+    let mut stations = vec![first];
+    if count >= 2 {
+        let second = first + gap;
+        if second < total {
+            stations.push(second);
+        }
+    }
+    stations
+}
+
+fn add_stop(
+    module: &mut RoadEditingSourceModuleBuilder,
+    entry: &str,
+    exit: &str,
+) -> Result<(), String> {
+    use RoadEditingDeclaration as D;
+    let edge = |key: &str| LaneEdgeReference::local(key).why();
+    let junction = JunctionReference::local(entry).why()?;
+    // 路径所有者是路口下的流向；流向键与出口道键相同，和手写样例一致。
+    let movement = MovementReference::owner_scoped(vec![entry.into()], exit).why()?;
+    let path =
+        ManeuverPathReference::owner_scoped(vec![entry.into(), exit.into()], "path").why()?;
+    let gate = ManeuverGateReference::owner_scoped(
+        vec![entry.into(), exit.into(), "path".into()],
+        "entry",
+    )
+    .why()?;
+    module
+        .add_declaration(D::Junction(
+            JunctionInput::try_new(entry, vec![edge(entry)?, edge(exit)?], vec![]).why()?,
+        ))
+        .why()?;
+    module
+        .add_declaration(D::StopLine(
+            StopLineInput::try_new(entry, edge(entry)?).why()?,
+        ))
+        .why()?;
+    for declaration in [
+        D::Movement(MovementInput::try_new(exit, junction, entry, exit).why()?),
+        D::ManeuverPath(
+            ManeuverPathInput::try_new("path", movement, edge(entry)?, vec![], edge(exit)?)
+                .why()?,
+        ),
+        D::ManeuverGate(
+            ManeuverGateInput::try_new(
+                "entry",
+                path,
+                0,
+                StopLineReference::local(entry).why()?,
+                RoadEditingSignalControl::None,
+            )
+            .why()?,
+        ),
+    ] {
+        module.add_declaration(declaration).why()?;
+    }
+    let rule = PolicyGateRuleInput::try_new(
+        exit,
+        gate,
+        None,
+        GateInterpretation::Uncontrolled,
+        GateProhibition::None,
+        vec![],
+    )
+    .why()?;
+    module
+        .add_declaration(D::RightOfWayPolicySet(
+            RightOfWayPolicySetInput::try_new(
+                "policy",
+                RegulationIdentity::try_new("engineering", "fuzz-1")
+                    .why()?
+                    .with_source("repository:handoff-fuzz")
+                    .why()?,
+                vec![],
+                vec![],
+                vec![],
+                vec![rule],
+            )
+            .why()?,
+        ))
+        .why()?;
+    Ok(())
+}
+
+struct Built {
+    network: Arc<SharedNetworkRevision>,
+}
+
+type Cache = Mutex<HashMap<[u8; NETWORK_BYTES], Option<Arc<Built>>>>;
+
+fn cache() -> &'static Cache {
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn prefix(data: &[u8]) -> [u8; NETWORK_BYTES] {
+    std::array::from_fn(|index| data.get(index).copied().unwrap_or(0))
+}
+
+fn build(spec: &[u8]) -> Result<Built, String> {
+    let mut r = Reader::new(spec);
+    let flags = r.byte();
+    let accuracy = if flags & 1 == 0 {
+        GeometryAccuracyProfile::Fine2Cm
+    } else {
+        GeometryAccuracyProfile::Balanced5Cm
+    };
+    let direction = if flags & 2 == 0 {
+        GeometryDirectionProfile::Smooth1Deg
+    } else {
+        GeometryDirectionProfile::Balanced2Deg
+    };
+    let (program, total) = curve(&mut r, flags)?;
+    let widths: [[f64; 2]; 2] = std::array::from_fn(|_| {
+        [
+            WIDTHS_M[usize::from(r.byte()) % 8],
+            WIDTHS_M[usize::from(r.byte()) % 8],
+        ]
+    });
+    let min_gap = if r.byte() & 1 == 0 { 0. } else { 2. };
+    let source_cuts = cuts(&mut r, total);
+    let target_cuts = cuts(&mut r, total);
+    let curb = [r.byte(), r.byte(), r.byte(), r.byte(), r.byte()];
+    let _layout = (curb[2], curb[3], curb[4]);
+    if r.at != NETWORK_BYTES {
+        return Err(format!("handoff network layout drifted to {}", r.at));
+    }
+
+    let limits = CompileProfile::single_network_10k_stable_entities();
+    let header = RoadEditingModuleHeader::try_new(
+        NAMESPACE,
+        "handoff",
+        vec![],
+        RoadEditingProvenance::direct("handoff fuzz").why()?,
+    )
+    .why()?;
+    let mut module =
+        RoadEditingSourceModuleBuilder::new(header, accuracy, direction, &limits).why()?;
+    module
+        .add_alignment(
+            RoadAlignmentInput::try_new(
+                "road",
+                CanonicalFrameReference::local("frame").why()?,
+                program,
+            )
+            .why()?,
+        )
+        .why()?;
+    use RoadEditingDeclaration as D;
+    module
+        .add_declaration(D::CanonicalFrame(
+            CanonicalFrameInput::try_new("frame").why()?,
+        ))
+        .why()?;
+    let corridor = RoadCorridorReference::local("road").why()?;
+    let section = RoadSectionReference::owner_scoped(vec!["road".into()], "section").why()?;
+    let lanes = [
+        lane_reference("inner").why()?,
+        lane_reference("outer").why()?,
+    ];
+    let mut extents = Vec::with_capacity(2);
+    extents.push(BoundaryExtentInput {
+        left: BoundaryMemberInput::AuthoringLane(lanes[0].clone()),
+        right: BoundaryMemberInput::AuthoringLane(lanes[1].clone()),
+        kind: BoundaryExtentKind::Rule,
+        local_key: "mark".into(),
+        low: BoundaryStation::CorridorEndpoint,
+        high: BoundaryStation::CorridorEndpoint,
+        payload: Some(BoundaryPayloadInput::CrossingRule {
+            directions: 3,
+            effect: 1,
+        }),
+        canvas_selection: None,
+    });
+    if flags & CURB != 0 && total > 2. {
+        let end = |edges: [f64; 2]| CurbEndInput {
+            left_offset_meters: edges[0],
+            right_offset_meters: edges[1],
+            bottom_height_meters: 0.,
+            top_height_meters: 0.15,
+        };
+        extents.push(BoundaryExtentInput {
+            left: BoundaryMemberInput::AuthoringLane(lanes[0].clone()),
+            right: BoundaryMemberInput::AuthoringLane(lanes[1].clone()),
+            kind: BoundaryExtentKind::Obstacle,
+            local_key: "curb".into(),
+            low: BoundaryStation::Fixed(1.),
+            high: BoundaryStation::Fixed(total - 1.),
+            payload: Some(BoundaryPayloadInput::Curb {
+                low: end(CURB_EDGES_M[usize::from(curb[0]) % 4]),
+                high: end(CURB_EDGES_M[usize::from(curb[1]) % 4]),
+                parameter_error_meters: 0.01,
+            }),
+            canvas_selection: None,
+        });
+    }
+    module
+        .add_declaration(D::RoadCorridor(
+            RoadCorridorInput::try_new(
+                "road",
+                RoadAlignmentReference::try_new("road").why()?,
+                0.,
+                RoadEditingStationEnd::AlignmentEnd,
+                section.clone(),
+                lanes[0].clone(),
+                vec![RoadEditingCorridorElement::RoadSection(section.clone())],
+            )
+            .why()?
+            .with_cross_section(CrossSectionCoverage::Complete, vec![]),
+        ))
+        .why()?;
+    module
+        .add_declaration(D::RoadSection(
+            RoadSectionInput::try_new("section", "motorLane", lanes.to_vec(), corridor)
+                .why()?
+                .with_boundary_extents(extents),
+        ))
+        .why()?;
+    let mut source_keys = Vec::new();
+    for (name, lane_cuts, width) in [
+        ("inner", &source_cuts, widths[0]),
+        ("outer", &target_cuts, widths[1]),
+    ] {
+        let keys: Vec<String> = (0..=lane_cuts.len())
+            .map(|i| format!("{name}-{i}"))
+            .collect();
+        let edges = keys
+            .iter()
+            .map(|key| LaneEdgeReference::local(key).ok())
+            .collect::<Option<Vec<_>>>()
+            .why()?;
+        for (index, key) in keys.iter().enumerate() {
+            let next = edges.get(index + 1).cloned().into_iter().collect();
+            module
+                .add_declaration(D::LaneEdge(
+                    LaneEdgeInput::try_new(key, 10., next, None).why()?,
+                ))
+                .why()?;
+        }
+        module
+            .add_declaration(D::AuthoringLane(
+                AuthoringLaneInput::try_new(
+                    name,
+                    edges[0].clone(),
+                    RoadEditingLaneDirection::Forward,
+                    LinearWidthProfile::try_new(width[0], width[1]).why()?,
+                    None,
+                    section.clone(),
+                )
+                .why()?
+                .with_edge_chain(edges, lane_cuts.clone())
+                .why()?
+                .with_wheel_support(Some(true)),
+            ))
+            .why()?;
+        if name == "inner" {
+            source_keys = keys;
+        }
+    }
+    let class = ParticipantClassReference::local("car").why()?;
+    module
+        .add_declaration(D::ParticipantClass(
+            ParticipantClassInput::try_new("car").why()?,
+        ))
+        .why()?;
+    module
+        .add_declaration(D::VehicleProfile(
+            VehicleProfileInput::try_new(
+                "car",
+                class,
+                IidmVehicleProfileInput::try_new(4.15, 13., min_gap, 1.2, 2., 3., 7.).why()?,
+                RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
+                    wheelbase_m: 2.60,
+                    track_width_m: 1.60,
+                    reference_height_m: 0.55,
+                    rear_overhang_m: 0.75,
+                    width_m: 1.90,
+                    bottom_height_m: 0.,
+                    top_height_m: 1.50,
+                    max_steering_angle_rad: 0.6,
+                    max_steering_rate_rad_s: 0.6,
+                }),
+            )
+            .why()?,
+        ))
+        .why()?;
+    if flags & STOP_LINE != 0 && source_keys.len() >= 2 {
+        add_stop(&mut module, &source_keys[0], &source_keys[1])?;
+    }
+    let source = RoadEditingSourceWriter::new(&limits)
+        .write(module.finish().why()?)
+        .why()?;
+    let mut unit = CompilationUnitBuilder::new(limits);
+    unit.add_road_editing_module(
+        RoadEditingModuleInput::try_new("handoff", source.as_bytes(), None).why()?,
+    )
+    .why()?;
+    let output = Compiler::new()
+        .compile(unit.build().why()?)
+        .map_err(|bundle| {
+            bundle
+                .diagnostics()
+                .iter()
+                .take(4)
+                .map(|diagnostic| {
+                    let payload: String = format!("{:?}", diagnostic.payload())
+                        .chars()
+                        .take(180)
+                        .collect();
+                    format!("{:?}: {payload}", diagnostic.code())
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })?;
+    let candidate = emit_portable_candidate(
+        &output,
+        &PortableEmissionProvenance::try_new("laneflow-fuzz-handoff").why()?,
+        FormatLimits::HARD,
+        PortableDiffBase::Genesis,
+    )
+    .why()?;
+    let checked =
+        check_canonical_network_input(candidate.canonical_artifact().bytes(), FormatLimits::HARD)
+            .why()?;
+    let network = build_shared_network_revision(
+        checked,
+        SharedNetworkBuildOptions::new(
+            SpatialBuildOption::Omit,
+            SharedNetworkBuildLimits::new(64 << 20, 16 << 20),
+        ),
+    )
+    .why()?;
+    Ok(Built { network })
+}
+
+fn built(spec: &[u8; NETWORK_BYTES]) -> Option<Arc<Built>> {
+    let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(found) = cache.get(spec) {
+        return found.clone();
+    }
+    if cache.len() >= CACHE_CAPACITY {
+        cache.clear();
+    }
+    let value = build(spec).ok().map(Arc::new);
+    cache.insert(*spec, value.clone());
+    value
+}
+
+fn profile(network: &SharedNetworkRevision) -> Option<(VehicleProfileId, VehicleProfileOrdinal)> {
+    let raw = derive_canonical_stable_id_v1(EntityKind::VehicleProfile, NAMESPACE, "car").ok()?;
+    let id = VehicleProfileId::from_untyped(raw);
+    let ordinal = network.identity().ordinal(id)?;
+    Some((id, ordinal))
+}
+
+fn policy(network: &SharedNetworkRevision) -> Option<WorldPolicySelection> {
+    let raw =
+        derive_canonical_stable_id_v1(EntityKind::RightOfWayPolicySet, NAMESPACE, "policy").ok()?;
+    let id = RightOfWayPolicySetId::from_untyped(raw);
+    if network.identity().ordinal(id).is_some() {
+        return Some(WorldPolicySelection::Pinned(PolicyPin { policy: id }));
+    }
+    let counts = network.traffic().entity_counts();
+    [
+        EntityKind::ManeuverGate,
+        EntityKind::ConflictZone,
+        EntityKind::ParticipantStream,
+    ]
+    .into_iter()
+    .all(|kind| counts.count(kind) == 0)
+    .then_some(WorldPolicySelection::NotRequired)
+}
+
+fn edge_span(network: &SharedNetworkRevision, edge: LaneEdgeOrdinal) -> Option<[u64; 2]> {
+    let mapping = network.station_mapping();
+    let end = mapping.edge_end_station_mm(edge)?;
+    let start = mapping
+        .preceding_lane_edge(edge)
+        .and_then(|previous| mapping.edge_end_station_mm(previous))
+        .unwrap_or(0);
+    (start < end).then_some([start, end])
+}
+
+struct Query {
+    source_index: usize,
+    target_index: usize,
+    near_end: bool,
+    speed_m_s: f64,
+    travel_end_mm: u64,
+    tolerance_mm: u32,
+    entrant_limit: u32,
+    geometry_limit: u32,
+    inset: u8,
+    progress_byte: u8,
+}
+
+fn query(data: &[u8]) -> Query {
+    let mut r = Reader::new(data.get(NETWORK_BYTES..).unwrap_or(&[]));
+    Query {
+        source_index: usize::from(r.byte()),
+        target_index: usize::from(r.byte()),
+        near_end: r.byte() & 1 != 0,
+        speed_m_s: SPEEDS_M_S[usize::from(r.byte()) % 4],
+        travel_end_mm: TRAVEL_ENDS_MM[usize::from(r.byte()) % 4],
+        tolerance_mm: TOLERANCES_MM[usize::from(r.byte()) % 4],
+        entrant_limit: ENTRANT_LIMITS[usize::from(r.byte()) % 4],
+        geometry_limit: GEOMETRY_LIMITS[usize::from(r.byte()) % 4],
+        inset: r.byte(),
+        progress_byte: r.byte(),
+    }
+}
+
+fn place(
+    overlap: [u64; 2],
+    domain: u64,
+    near_end: bool,
+    inset: u8,
+) -> Option<([u64; 2], [u64; 2])> {
+    if domain < 3 {
+        return None;
+    }
+    // 车身伸出后轴。后轴停在走廊端点时绑定返回 Unavailable，两端留出车身余量。
+    let margin = (domain / 5).clamp(1_000, 8_000);
+    let span = overlap[1].checked_sub(overlap[0])?;
+    let cut = (span / 4).min(u64::from(inset).saturating_mul(100));
+    let mut window = if span > cut.saturating_mul(2).saturating_add(1) {
+        [overlap[0] + cut, overlap[1] - cut]
+    } else {
+        overlap
+    };
+    if near_end {
+        let lo = window[1].saturating_sub(2_000).max(window[0]);
+        if lo < window[1] {
+            window = [lo, window[1]];
+        }
+    }
+    if window[0] >= window[1] || window[1] > domain {
+        return None;
+    }
+    // 后轴停在窗口高站以内，避免把试算轨迹直接压到切点上。
+    let rear = [
+        window[0].saturating_sub(6_000).max(margin).max(1),
+        window[1].saturating_sub(1).min(domain - margin),
+    ];
+    (rear[0] < rear[1]).then_some((window, rear))
+}
+
+struct Lanes {
+    section: RoadSectionOrdinal,
+    source: Vec<LaneEdgeOrdinal>,
+    target: Vec<LaneEdgeOrdinal>,
+    domain_mm: u64,
+}
+
+fn lanes(network: &SharedNetworkRevision) -> Option<Lanes> {
+    let relations = network.traffic().relations();
+    let sections = network
+        .traffic()
+        .entity_counts()
+        .count(EntityKind::RoadSection);
+    let section = (0..sections)
+        .map(RoadSectionOrdinal::from_raw)
+        .find(|section| {
+            relations
+                .section_lanes(*section)
+                .is_some_and(|lanes| lanes.len() == 2)
+        })?;
+    let pair = relations.section_lanes(section)?;
+    let source = relations.authoring_edge_chain(pair[0])?.to_vec();
+    let target = relations.authoring_edge_chain(pair[1])?.to_vec();
+    let corridor = relations.section_corridor(section)?;
+    let domain_mm = network
+        .station_mapping()
+        .corridor_domain(corridor)?
+        .length_mm();
+    let linked = |edges: &[LaneEdgeOrdinal]| {
+        edges.windows(2).all(|window| {
+            network
+                .traffic()
+                .successors(window[0])
+                .is_some_and(|next| next.contains(&window[1]))
+        })
+    };
+    if source.is_empty() || target.is_empty() || !linked(&source) || !linked(&target) {
+        return None;
+    }
+    Some(Lanes {
+        section,
+        source,
+        target,
+        domain_mm,
+    })
+}
+
+struct Attempt {
+    binding: BoundRouteHandoff,
+    trial: RouteHandoffTrial,
+    travel: RangeInclusive<u64>,
+}
+
+fn attempt(
+    world: &TrafficWorld,
+    lanes: &Lanes,
+    profile: VehicleProfileId,
+    query: &Query,
+) -> Option<Attempt> {
+    let mut order = Vec::with_capacity(lanes.source.len() * lanes.target.len());
+    for source in 0..lanes.source.len() {
+        for target in 0..lanes.target.len() {
+            order.push((source, target));
+        }
+    }
+    let prefer = (
+        query.source_index % lanes.source.len(),
+        query.target_index % lanes.target.len(),
+    );
+    order.sort_by_key(|pair| usize::from(*pair != prefer));
+    let limits = GeometryWorkLimits {
+        tracks: GeometryWorkLimits::STANDARD
+            .tracks
+            .min(query.geometry_limit),
+        sweep: GeometryWorkLimits::STANDARD.sweep.min(query.geometry_limit),
+    };
+    for (source_index, target_index) in order {
+        let revision = world.revision();
+        let Some(overlap) = edge_span(&revision, lanes.source[source_index])
+            .zip(edge_span(&revision, lanes.target[target_index]))
+            .and_then(|(source, target)| {
+                let lo = source[0].max(target[0]);
+                let hi = source[1].min(target[1]);
+                (lo < hi).then_some([lo, hi])
+            })
+        else {
+            continue;
+        };
+        let Some((window, rear)) = place(overlap, lanes.domain_mm, query.near_end, query.inset)
+        else {
+            continue;
+        };
+        let mut edges = Vec::with_capacity(source_index + 2);
+        edges.extend_from_slice(&lanes.source[..=source_index]);
+        edges.push(lanes.target[target_index]);
+        let occurrence = RouteHandoffOccurrence {
+            revision: world.revision().network_revision(),
+            source_index: u32::try_from(source_index).ok()?,
+            owner: BoundaryOwner::Section(lanes.section),
+            left_index: 0,
+            stations_mm: window,
+        };
+        let Ok(binding) = world.bind_route_handoff(&RouteRegisterInput::new(edges), occurrence)
+        else {
+            continue;
+        };
+        let trial = RouteHandoffTrial {
+            profile,
+            station_window_mm: window,
+            rear_stations_mm: rear,
+            speed_m_s: query.speed_m_s,
+            limits,
+        };
+        return Some(Attempt {
+            binding,
+            trial,
+            travel: 0..=query.travel_end_mm,
+        });
+    }
+    None
+}
+
+fn spawn(
+    world: &mut TrafficWorld,
+    lanes: &Lanes,
+    profile: VehicleProfileOrdinal,
+    seam: bool,
+    progress_byte: u8,
+) -> bool {
+    let Ok(route) = world.register_route(RouteRegisterInput::new(lanes.source.clone())) else {
+        return false;
+    };
+    let length = world
+        .traffic()
+        .lane_lengths_millimetres()
+        .get(lanes.source[0].index())
+        .copied()
+        .unwrap_or(0);
+    if length == 0 {
+        return false;
+    }
+    let progress = if seam {
+        length
+    } else if progress_byte == 0 {
+        length / 2
+    } else {
+        u32::try_from(u64::from(length) * u64::from(progress_byte) / 255).unwrap_or(length)
+    };
+    world
+        .spawn_vehicle(VehicleSpawnInput::new(profile, route, 0, progress, 0))
+        .is_ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreviewDigest {
+    outcome: HandoffOutcome,
+    work: u32,
+    side_access_work: u32,
+    stop_line_work: u32,
+    tracks_work: u32,
+    sweep_work: u32,
+}
+
+fn digest(
+    result: Result<RouteHandoffPreview<'_>, RouteHandoffTrialError>,
+) -> Result<PreviewDigest, RouteHandoffTrialError> {
+    let preview = result?;
+    Ok(PreviewDigest {
+        outcome: preview.report.outcome,
+        work: preview.report.work,
+        side_access_work: preview.side_access_work,
+        stop_line_work: preview.stop_line_work,
+        tracks_work: preview
+            .report
+            .geometry
+            .map(|geometry| geometry.tracks.work)
+            .unwrap_or(0),
+        sweep_work: preview
+            .report
+            .geometry
+            .map(|geometry| geometry.sweep.work)
+            .unwrap_or(0),
+    })
+}
+
+fn caps(limits: GeometryWorkLimits) -> (u32, u32) {
+    (
+        limits.tracks.min(TRACK_WORK_LIMIT),
+        limits.sweep.min(SWEEP_WORK_LIMIT),
+    )
+}
+
+fn within_budget(values: [u32; 4], cap: u32) -> bool {
+    values
+        .into_iter()
+        .try_fold(0_u32, |sum, value| sum.checked_add(value))
+        .is_some_and(|sum| sum <= cap)
+}
+
+struct Observed {
+    command: u64,
+    event: u64,
+    routes: usize,
+    vehicles: usize,
+}
+
+fn observed(world: &TrafficWorld) -> Observed {
+    Observed {
+        command: world.command_cursor(),
+        event: world.event_cursor(),
+        routes: world.live_routes().count(),
+        vehicles: world.live_vehicles().len(),
+    }
+}
+
+fn kind_of(result: &Result<RouteHandoffApproaches, RouteHandoffApproachError>) -> String {
+    match result {
+        Ok(approaches) => {
+            let blockers = approaches.entrants.side_blockers;
+            let occupied = blockers
+                .iter()
+                .flatten()
+                .any(|item| item.reason == RouteHandoffEntrantReason::Occupied);
+            let cannot_stop = blockers
+                .iter()
+                .flatten()
+                .any(|item| matches!(item.reason, RouteHandoffEntrantReason::CannotStop { .. }));
+            if occupied {
+                "Located/occupied".to_string()
+            } else if cannot_stop {
+                "Located/cannot-stop".to_string()
+            } else {
+                "Located/clear".to_string()
+            }
+        }
+        Err(RouteHandoffApproachError::Trial(RouteHandoffTrialError::StopLineUnproven {
+            ..
+        })) => "trial:stop-line".to_string(),
+        Err(RouteHandoffApproachError::Trial(RouteHandoffTrialError::SideAccessUnproven {
+            ..
+        })) => "trial:side-access".to_string(),
+        Err(RouteHandoffApproachError::Trial(error)) => format!("trial:{error:?}"),
+        Err(RouteHandoffApproachError::Unlocated(HandoffOutcome::OutsideWindow { .. })) => {
+            "unlocated:outside-window".to_string()
+        }
+        Err(RouteHandoffApproachError::Unlocated(HandoffOutcome::GeometryRejected)) => {
+            "unlocated:geometry-rejected".to_string()
+        }
+        Err(RouteHandoffApproachError::Unlocated(HandoffOutcome::Unproven { reason, .. })) => {
+            format!("unlocated:{reason:?}")
+        }
+        Err(RouteHandoffApproachError::Unlocated(_)) => "unlocated:located".to_string(),
+        Err(RouteHandoffApproachError::InvalidTravelRange) => "invalid-travel".to_string(),
+        Err(RouteHandoffApproachError::Travel { reason, .. }) => format!("travel:{reason:?}"),
+        Err(RouteHandoffApproachError::Sweep { reason, .. }) => format!("sweep:{reason:?}"),
+        Err(RouteHandoffApproachError::Entrants(error)) => format!("entrants:{error:?}"),
+    }
+}
+
+fn assert_preview(
+    digest: &Result<PreviewDigest, RouteHandoffTrialError>,
+    trial: &RouteHandoffTrial,
+) {
+    let (tracks, sweep) = caps(trial.limits);
+    match digest {
+        Ok(preview) => {
+            assert!(
+                preview.tracks_work <= tracks,
+                "track work {} exceeds {tracks}",
+                preview.tracks_work
+            );
+            assert!(
+                within_budget(
+                    [
+                        preview.sweep_work,
+                        preview.work,
+                        preview.side_access_work,
+                        preview.stop_line_work,
+                    ],
+                    sweep,
+                ),
+                "sweep budget exceeded or wrapped: {preview:?} cap {sweep}"
+            );
+            if let HandoffOutcome::Located { stations_mm, .. } = preview.outcome {
+                let [lo, hi] = trial.station_window_mm;
+                assert!(
+                    stations_mm[0] >= lo
+                        && stations_mm[1] <= hi
+                        && stations_mm[0] <= stations_mm[1],
+                    "located stations {stations_mm:?} outside window [{lo}, {hi}]"
+                );
+                assert_eq!(
+                    preview.side_access_work, 2,
+                    "located handoff skipped a side"
+                );
+            }
+        }
+        Err(RouteHandoffTrialError::StopLineUnproven { work, .. }) => {
+            assert!(*work <= sweep, "stop-line work {work} exceeds {sweep}");
+        }
+        Err(_) => {}
+    }
+}
+
+fn assert_consistent(
+    preview: &Result<PreviewDigest, RouteHandoffTrialError>,
+    approaches: &Result<RouteHandoffApproaches, RouteHandoffApproachError>,
+) {
+    match (preview, approaches) {
+        (Ok(preview), Ok(_)) => assert!(
+            matches!(preview.outcome, HandoffOutcome::Located { .. }),
+            "approaches returned a sweep without a located trial: {:?}",
+            preview.outcome
+        ),
+        (Err(preview), Err(RouteHandoffApproachError::Trial(approaches))) => {
+            assert_eq!(preview, approaches, "repeated trial changed its error");
+        }
+        (Ok(preview), Err(RouteHandoffApproachError::Unlocated(outcome))) => {
+            assert_eq!(preview.outcome, *outcome, "unlocated outcome drifted");
+        }
+        (Ok(preview), Err(_)) => assert!(
+            matches!(preview.outcome, HandoffOutcome::Located { .. }),
+            "later approach error without a located trial: {:?}",
+            preview.outcome
+        ),
+        (Err(error), other) => panic!("approaches diverged from trial {error:?}: {other:?}"),
+    }
+}
+
+fn assert_approaches(
+    approaches: &RouteHandoffApproaches,
+    trial: &RouteHandoffTrial,
+    entrant_limit: u32,
+    vehicles: usize,
+) {
+    let (tracks, sweep) = caps(trial.limits);
+    assert!(
+        approaches.travel_work > 0 && approaches.travel_work <= tracks,
+        "travel lookup did no bounded work: {} cap {tracks}",
+        approaches.travel_work
+    );
+    assert!(
+        approaches.sweep_work <= sweep,
+        "sweep work {} exceeds {sweep}",
+        approaches.sweep_work
+    );
+    assert!(
+        approaches.entrants.work <= entrant_limit,
+        "entrant work {} exceeds {entrant_limit}",
+        approaches.entrants.work
+    );
+    let touched = approaches
+        .swept_sides
+        .iter()
+        .flatten()
+        .any(|side| side.addresses().next().is_some());
+    if vehicles > 0 && touched {
+        assert!(
+            approaches.entrants.work > 0,
+            "committed vehicle was not visited"
+        );
+    }
+    for blocker in approaches.entrants.side_blockers.into_iter().flatten() {
+        match blocker.reason {
+            RouteHandoffEntrantReason::Occupied => {
+                assert_eq!(
+                    blocker.distance_mm, 0,
+                    "occupied entrant has a positive distance"
+                );
+            }
+            RouteHandoffEntrantReason::CannotStop {
+                required_mm: Some(required),
+                ..
+            } => assert!(
+                u64::from(blocker.distance_mm) < required,
+                "cannot-stop distance {} is not inside {required}",
+                blocker.distance_mm
+            ),
+            RouteHandoffEntrantReason::CannotStop {
+                required_mm: None, ..
+            } => {}
+        }
+    }
+}
+
+fn evaluate(data: &[u8]) -> Result<String, String> {
+    let spec = prefix(data);
+    let built =
+        built(&spec).ok_or_else(|| build(&spec).err().unwrap_or_else(|| "compile".into()))?;
+    let flags = spec[0];
+    let (profile_id, profile_ordinal) = profile(&built.network).ok_or("profile")?;
+    let lanes = lanes(&built.network).ok_or("lanes")?;
+    let policy = policy(&built.network).ok_or("policy")?;
+    let mut world = TrafficWorld::install(WorldInstallInput {
+        revision: Arc::clone(&built.network),
+        config: snapshot::config(),
+        execution: snapshot::execution(),
+        source: snapshot::published(&built.network),
+        world_id: WorldId::new(1_612),
+        policy_selection: policy,
+    })
+    .map_err(|error| format!("install:{error}"))?;
+    let query = query(data);
+    if flags & SPAWN != 0
+        && !spawn(
+            &mut world,
+            &lanes,
+            profile_ordinal,
+            flags & SEAM != 0,
+            query.progress_byte,
+        )
+    {
+        return Err("spawn".into());
+    }
+    let prepared = attempt(&world, &lanes, profile_id, &query).ok_or("bind")?;
+    let tolerance = std::num::NonZeroU32::new(query.tolerance_mm).ok_or("tolerance")?;
+    let before = observed(&world);
+    let first = digest(world.preview_route_handoff(&prepared.binding, &prepared.trial));
+    let second = digest(world.preview_route_handoff(&prepared.binding, &prepared.trial));
+    assert_eq!(first, second, "repeated handoff trial changed");
+    assert_preview(&first, &prepared.trial);
+    let approaches = world.preview_route_handoff_approaches(
+        &prepared.binding,
+        prepared.trial_source(),
+        &prepared.trial,
+        prepared.travel.clone(),
+        tolerance,
+        query.entrant_limit,
+    );
+    let repeated = world.preview_route_handoff_approaches(
+        &prepared.binding,
+        prepared.trial_source(),
+        &prepared.trial,
+        prepared.travel,
+        tolerance,
+        query.entrant_limit,
+    );
+    assert_eq!(approaches, repeated, "repeated approach check changed");
+    assert_consistent(&first, &approaches);
+    if let Ok(approaches) = &approaches {
+        assert_approaches(
+            approaches,
+            &prepared.trial,
+            query.entrant_limit,
+            before.vehicles,
+        );
+    }
+    let after = observed(&world);
+    assert_eq!(
+        (before.command, before.event, before.routes, before.vehicles),
+        (after.command, after.event, after.routes, after.vehicles),
+        "handoff trial changed committed world state"
+    );
+    let mut kind = kind_of(&approaches);
+    if approaches.is_ok() {
+        let source_edge = prepared
+            .binding
+            .windows()
+            .first()
+            .map(|window| window.1.window().edges[0]);
+        let revision = world.revision();
+        let relations = revision.traffic().relations();
+        let saw_stop = source_edge.is_some_and(|edge| {
+            relations.stop_line_for_edge(edge).is_some()
+                || revision
+                    .station_mapping()
+                    .preceding_lane_edge(edge)
+                    .is_some_and(|previous| relations.stop_line_for_edge(previous).is_some())
+        });
+        if saw_stop {
+            kind.push_str("|stop");
+        }
+    }
+    Ok(kind)
+}
+
+impl Attempt {
+    fn trial_source(&self) -> u32 {
+        self.binding
+            .windows()
+            .first()
+            .map(|window| window.0)
+            .unwrap_or(0)
+    }
+}
+
+/// 一次路线交接 fuzz 输入。拒绝的编制不触发断言。
+pub fn check_route_handoff(data: &[u8]) {
+    let _ = evaluate(data);
+}
+
+/// 已登记种子必须进入生产试算。编制失败时 panic，不能静默变成拒绝语料。
+#[cfg(test)]
+pub(crate) fn assert_seed_reaches(bytes: &[u8]) {
+    evaluate(bytes).unwrap_or_else(|reason| panic!("seed rejected: {reason}"));
+}
+
+pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let mut straight = vec![0; NETWORK_BYTES + 9];
+    // 40 米直线，单边全走廊交接。
+    straight[3] = 6;
+    let mut spiral = straight.clone();
+    // 16 米直线、24 米回旋线（终点曲率 1/80）与半径 35 米的圆弧。
+    spiral[1] = 2;
+    spiral[2..17].copy_from_slice(&[0, 2, 0, 0, 0, 2, 4, 0, 0, 0, 1, 2, 0, 4, 0]);
+    let mut short = straight.clone();
+    // 10 米处再切 0.5 米。更短的切开会被规范折线判为退化段而在编制阶段拒绝。
+    short[22] = 2;
+    short[23] = 64;
+    short[24] = 4;
+    short[25] = 2;
+    short[26] = 64;
+    short[27] = 4;
+    let mut curb = straight.clone();
+    // 两端偏移不同的路缘，覆盖分界线中段。
+    curb[0] = CURB;
+    curb[28] = 0;
+    curb[29] = 2;
+    let mut stop = straight.clone();
+    // 源车道在约 2 米处切开，停止线在短边末端。交接用其后的长边，几何与直线种子接近。
+    stop[0] = STOP_LINE;
+    stop[22] = 1;
+    stop[23] = 13;
+    stop[NETWORK_BYTES] = 1;
+    let mut occupied = straight.clone();
+    // 车头约在 9 米，落入直线种子源侧扫过的进度区间。
+    occupied[0] = SPAWN;
+    occupied.resize(NETWORK_BYTES + 10, 0);
+    occupied[NETWORK_BYTES + 9] = 57;
+    let mut seam = straight.clone();
+    // 只切源车道。车头在首边末端，后一边从零点开始。
+    seam[0] = SPAWN | SEAM;
+    seam[22] = 1;
+    seam[23] = 192;
+    vec![
+        ("route_handoff", "straight", straight),
+        ("route_handoff", "spiral", spiral),
+        ("route_handoff", "short", short),
+        ("route_handoff", "curb", curb),
+        ("route_handoff", "stop", stop),
+        ("route_handoff", "occupied", occupied),
+        ("route_handoff", "seam", seam),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeds_reach_their_intended_outcomes() {
+        let expected = [
+            ("straight", "Located/clear"),
+            ("spiral", "unlocated:geometry-rejected"),
+            ("short", "unlocated:geometry-rejected"),
+            ("curb", "Located/clear"),
+            ("stop", "Located/clear|stop"),
+            ("occupied", "Located/occupied"),
+            ("seam", "unlocated:geometry-rejected"),
+        ];
+        let seeds = seeds();
+        assert_eq!(seeds.len(), expected.len());
+        for ((_, name, bytes), (want_name, want)) in seeds.iter().zip(expected) {
+            assert_eq!(*name, want_name);
+            let kind = evaluate(bytes).unwrap_or_else(|reason| panic!("{name}: {reason}"));
+            assert_eq!(kind, want, "seed {name}");
+        }
+    }
+}

@@ -1,8 +1,9 @@
-//! #536 的有界安全输入与 #1612 的车身几何 harness；仅供 fuzz 与种子验证，不属于产品 API。
+//! #536 的有界安全输入与 #1612 的几何 harness；仅供 fuzz 与种子验证，不属于产品 API。
 #![forbid(unsafe_code)]
 
 mod cutover;
 mod geometry;
+mod handoff;
 mod portable;
 mod snapshot;
 
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 pub use cutover::check_cutover;
 pub use geometry::check_vehicle_geometry;
+pub use handoff::check_route_handoff;
 pub use portable::{check_portable_bytes, check_portable_mutation};
 pub use snapshot::check_snapshot;
 
@@ -26,6 +28,7 @@ pub fn corpus_seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     seeds.extend(snapshot::seeds());
     seeds.extend(cutover::seeds());
     seeds.extend(geometry::seeds());
+    seeds.extend(handoff::seeds());
     seeds.push(("lfre_writer_differential", "identity", vec![0; 4]));
     seeds.push((
         "lfre_arbitrary_bytes",
@@ -83,6 +86,7 @@ mod tests {
                 "lfrs_restore" => check_snapshot(&bytes),
                 "cutover_inputs" => check_cutover(&bytes),
                 "vehicle_geometry" => geometry::assert_seed_reaches_query(&bytes),
+                "route_handoff" => handoff::assert_seed_reaches(&bytes),
                 "lfre_arbitrary_bytes" | "lfre_writer_differential" => {}
                 _ => panic!("unregistered target"),
             }
