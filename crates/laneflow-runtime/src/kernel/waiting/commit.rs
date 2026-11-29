@@ -1,4 +1,7 @@
+use super::model::{WaitingMembership, WaitingQueueLink, WaitingZoneMember};
+#[cfg(test)]
 use super::*;
+use crate::VehicleHandle;
 
 impl crate::kernel::phase::CommittedStateMut<'_> {
     pub(crate) fn commit_waiting_removals(

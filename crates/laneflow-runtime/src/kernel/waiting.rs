@@ -1,8 +1,10 @@
-use crate::{TrafficTransitionEvent, TrafficTransitionKind};
+#[cfg(test)]
+use crate::{TrafficTransitionEvent, TrafficTransitionKind, VehicleHandle};
+#[cfg(test)]
 use laneflow_static_contract::WaitingZoneOrdinal;
 
+use crate::RouteHandle;
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
-use crate::{RouteHandle, VehicleHandle};
 use laneflow_static_network::BoundedDistance;
 
 /// Waiting 遍历只消费位置、车型和成员关系，不读取速度/车长或其它运动列。
@@ -95,10 +97,15 @@ mod step;
 
 #[cfg(test)]
 pub(crate) use self::injection::*;
-#[cfg(not(test))]
-use self::injection::*;
-pub use self::model::*;
-use self::preview::*;
+pub use self::model::{
+    ManeuverTraversalPhase, ManeuverTraversalState, WaitingDecision, WaitingDecisionOutcome,
+    WaitingMembership, WaitingMembershipReleaseRecord, WaitingNoGrantReason,
+    WaitingProjectionReason, WaitingRouteAnchor, WaitingZoneMember, WaitingZoneSnapshot,
+};
+pub(crate) use self::model::{
+    WaitingAdmissionClaim, WaitingBindingError, WaitingQueueEnds, WaitingQueueLink,
+    WaitingStopConstraint, WaitingVehiclePlan, WaitingZoneState,
+};
 use super::{conflict_tick, motion_updates, vehicle_store};
 #[cfg(test)]
 use super::{route_query_research, sparse_cost_research};

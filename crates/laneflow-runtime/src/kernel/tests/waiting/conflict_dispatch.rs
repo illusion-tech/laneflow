@@ -1,14 +1,4 @@
 use super::*;
-
-// ------------------------------------------------------------------
-// #706 增量 D：P3 候选求值真实分发（多段报告 + 协调器保序规范消费 +
-// F1/F2/F3b/F4 真实预留原位）。逐车计算在冻结三腿视图上按串行同序
-// 求值；协调器按 live×gate 发现序消费（checkpoint-map §5）。
-// fixture：multi_gate（16 候选位置，空区间 Waiting 门）覆盖 None/Staged/
-// 纯 Waiting 与首错矩阵；conflict_scale（单车到达真冲突区，cells/
-// downstream 非空 Computed 候选）覆盖 F1/F2/F3b/F4 与同车段序。
-// ------------------------------------------------------------------
-
 use crate::admin::cutover_migration::tests::{
     conflict_scale_revision, conflict_scale_world, conflict_scale_world_with_identity,
 };
@@ -21,6 +11,15 @@ use crate::kernel::conflict_tick::{
     force_conflict_fuse, inject_conflict_invariant_downstream, inject_conflict_nonfinite,
     last_conflict_dispatch_stats,
 };
+
+// ------------------------------------------------------------------
+// #706 增量 D：P3 候选求值真实分发（多段报告 + 协调器保序规范消费 +
+// F1/F2/F3b/F4 真实预留原位）。逐车计算在冻结三腿视图上按串行同序
+// 求值；协调器按 live×gate 发现序消费（checkpoint-map §5）。
+// fixture：multi_gate（16 候选位置，空区间 Waiting 门）覆盖 None/Staged/
+// 纯 Waiting 与首错矩阵；conflict_scale（单车到达真冲突区，cells/
+// downstream 非空 Computed 候选）覆盖 F1/F2/F3b/F4 与同车段序。
+// ------------------------------------------------------------------
 
 /// P3 工作区语义池字节级记录：候选（含 cells/downstream 区间偏移）、
 /// 两个全池与 eligibility/motion plan 表。私有暂存容量、输入表与槽位
