@@ -925,7 +925,7 @@ fn policy_source_limits_and_foreign_document_fail_without_partial_state() {
 }
 
 #[test]
-fn policy_source_fixture_matches_frozen_wire() {
+fn regenerate_format_derived_policy_source_fixture() {
     let fixture = fixture(true, Some(""), 2);
     fixture.check(&fixture.map).unwrap();
     let map = bytes(&fixture.map);
@@ -939,16 +939,11 @@ fn policy_source_fixture_matches_frozen_wire() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         map.as_ref(),
         include_bytes!("../../../tests/fixtures/portable/lfsm-policy-sources/expected.lfsm"),
-        "lfsm-policy-sources/expected.lfsm（DUMP_PORTABLE 重生成）"
+        "lfsm-policy-sources/expected.lfsm（format-derived --write 重生成）"
     );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         fixture.artifact.bytes(),
         include_bytes!("../../../tests/fixtures/portable/lfsm-policy-sources/expected.lfca"),
-        "lfsm-policy-sources/expected.lfca（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(map.len(), 55_043);
-    assert_eq!(
-        object_key(sha256(&map)).as_ref(),
-        "sha256/c2649279ab0a479f0edd58287c95dc660b761769008ea60393737d9eb0d27bf4"
+        "lfsm-policy-sources/expected.lfca（format-derived --write 重生成）"
     );
 }

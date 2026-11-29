@@ -1,2 +1,1 @@
-len=800
-key=sha256/fbe4b3e9005b1c990a6cfa8e0cb0d7cc96c4822734c1ab7bf7bcb50edfdeef8f
+expected.lfcp.hex length=800 sha256=fbe4b3e9005b1c990a6cfa8e0cb0d7cc96c4822734c1ab7bf7bcb50edfdeef8f

@@ -1,16 +1,8 @@
 use super::*;
 
-use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
-
 const MIN_HEADLESS_BUILD_ID: &str = "laneflow-fixture-298-min-headless-v1";
 const VARIANT_BUILD_ID: &str = "laneflow-fixture-298-variants-v1";
 const VARIANT_ALTERNATE_BUILD_ID: &str = "laneflow-fixture-298-variants-v2";
-const MIN_HEADLESS_REVISION: [u8; 32] = [
-    0x52, 0xba, 0xc8, 0x85, 0x4d, 0x1c, 0x12, 0xff, 0x6a, 0x0c, 0x04, 0x65, 0xf1, 0x7d, 0x68, 0x19,
-    0xbb, 0x39, 0x7d, 0x6a, 0x3a, 0x36, 0xfc, 0x53, 0xa2, 0x5e, 0x3f, 0xb7, 0x05, 0x17, 0xe2, 0x87,
-];
-
 const MIN_HEADLESS_EXPECTED: &[u8] =
     include_bytes!("../../../tests/fixtures/portable/lfca-variants/min-headless.lfca");
 const PROVENANCE_BASE_EXPECTED: &[u8] =
@@ -25,28 +17,6 @@ const SIGNED_ZERO_EXPECTED: &[u8] =
     include_bytes!("../../../tests/fixtures/portable/lfca-variants/signed-zero.lfca");
 const CLAIM_MISMATCH_EXPECTED: &[u8] =
     include_bytes!("../../../tests/fixtures/portable/lfca-variants/claim-mismatch.lfca");
-
-const MIN_HEADLESS_LENGTH: u64 = 1_271;
-const MIN_HEADLESS_KEY: &str =
-    "sha256/2d9e6c139f0d278283f54b542e3f434dc7ce868c5ef67bebee3fab5a3f4cef35";
-const PROVENANCE_BASE_LENGTH: u64 = 1_267;
-const PROVENANCE_BASE_KEY: &str =
-    "sha256/15e07b43dd032dcbdfee90ff5403d9ec540a913a08817a7e29e91e6ff6549b72";
-const PROVENANCE_SOURCE_LENGTH: u64 = 1_267;
-const PROVENANCE_SOURCE_KEY: &str =
-    "sha256/11e03cebf9b86b4f9b0403f553d263392b66539965e3970a0d30226b2e2f867e";
-const PROVENANCE_BUILD_LENGTH: u64 = 1_267;
-const PROVENANCE_BUILD_KEY: &str =
-    "sha256/f9f59a4e735ee227b131423aca39da43c841f55cd828c380d888254b7f6ea9b3";
-const REORDER_EQUIVALENT_LENGTH: u64 = 3_329;
-const REORDER_EQUIVALENT_KEY: &str =
-    "sha256/645a07a984c664a404b9b55eaf7af56a466a114c043bf2d524a1c296f8bc4ba3";
-const SIGNED_ZERO_LENGTH: u64 = 2_599;
-const SIGNED_ZERO_KEY: &str =
-    "sha256/67f57205e050cd501130f46964a5ce3e567af81aa6ade5a91cb05f127bb01965";
-const CLAIM_MISMATCH_LENGTH: u64 = 1_271;
-const CLAIM_MISMATCH_KEY: &str =
-    "sha256/67f73f13d3e494439311132ce83e8ff0bd8aa40f8ac2e8269fa7bcdc70adaca6";
 
 fn emit(output: &CompilationOutput, build_id: &str) -> crate::PortablePublicationCandidate {
     let provenance = crate::PortableEmissionProvenance::try_new(build_id).unwrap();
@@ -231,8 +201,6 @@ fn first_lane_edge_point_x(bytes: &[u8]) -> &[u8] {
 fn assert_exact_candidate(
     candidate: &crate::PortablePublicationCandidate,
     expected: &[u8],
-    expected_length: u64,
-    expected_key: &str,
     fixture: &str,
 ) {
     laneflow_artifact_inspect::assert_portable_object_matches!(
@@ -240,23 +208,6 @@ fn assert_exact_candidate(
         expected,
         fixture
     );
-    assert_eq!(
-        candidate.canonical_artifact().byte_length(),
-        exact_byte_length(expected_length)
-    );
-    assert_eq!(candidate.canonical_artifact().object_key(), expected_key);
-}
-
-fn digest(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
-}
-
-fn digest_hex(bytes: &[u8]) -> String {
-    let mut value = String::with_capacity(64);
-    for byte in digest(bytes) {
-        write!(&mut value, "{byte:02x}").unwrap();
-    }
-    value
 }
 
 #[test]
@@ -265,37 +216,14 @@ fn portable_min_headless_matches_g1_anchor_and_frozen_exact_bytes() {
     assert_exact_candidate(
         &candidate,
         MIN_HEADLESS_EXPECTED,
-        MIN_HEADLESS_LENGTH,
-        MIN_HEADLESS_KEY,
-        "lfca-variants/min-headless.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/min-headless.lfca（format-derived --write 重生成）",
     );
     assert_eq!(
         candidate.network_revision(),
-        network_revision(MIN_HEADLESS_REVISION)
+        network_revision(claim_bytes(MIN_HEADLESS_EXPECTED).try_into().unwrap())
     );
 
     let view = artifact_view(MIN_HEADLESS_EXPECTED);
-    let first_section_offset =
-        field_offset(MIN_HEADLESS_EXPECTED, view.section(0).unwrap().bytes());
-    assert_eq!(first_section_offset, 0x00f8);
-    let expected_lengths = [204, 16, 16, 16, 146, 148];
-    let expected_digests = [
-        "51e25294cc514ced0fa3ac21c7f6e428bb51c5ad30bdab63f663f4854f181016",
-        "dfa9925a2db09a0a641cc3908a1b4c47b32dcf958247f428e5306b871a524276",
-        "dfa9925a2db09a0a641cc3908a1b4c47b32dcf958247f428e5306b871a524276",
-        "dfa9925a2db09a0a641cc3908a1b4c47b32dcf958247f428e5306b871a524276",
-        "9177e786da481ef65111262d38e857431dd9db7cf6bdae03a778698d9e9f5d95",
-        "e1807294856d5e781d1ca97d8a385e44a7347f42ece47d496fadb8b5f90475a6",
-    ];
-    for (ordinal, (length, expected_digest)) in expected_lengths
-        .into_iter()
-        .zip(expected_digests)
-        .enumerate()
-    {
-        let section = view.section(u32::try_from(ordinal).unwrap()).unwrap();
-        assert_eq!(section.bytes().len(), length);
-        assert_eq!(digest_hex(section.bytes()), expected_digest);
-    }
     assert_eq!(view.section(2).unwrap().table_count(), 24);
     assert_eq!(view.section(3).unwrap().table_count(), 5);
     assert_eq!(view.section(4).unwrap().table_count(), 4);
@@ -318,25 +246,20 @@ fn portable_provenance_only_variants_preserve_revision_and_fix_distinct_bytes() 
     assert_exact_candidate(
         &base,
         PROVENANCE_BASE_EXPECTED,
-        PROVENANCE_BASE_LENGTH,
-        PROVENANCE_BASE_KEY,
-        "lfca-variants/provenance-base.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/provenance-base.lfca（format-derived --write 重生成）",
     );
     assert_exact_candidate(
         &source,
         PROVENANCE_SOURCE_EXPECTED,
-        PROVENANCE_SOURCE_LENGTH,
-        PROVENANCE_SOURCE_KEY,
-        "lfca-variants/provenance-source.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/provenance-source.lfca（format-derived --write 重生成）",
     );
     assert_exact_candidate(
         &build,
         PROVENANCE_BUILD_EXPECTED,
-        PROVENANCE_BUILD_LENGTH,
-        PROVENANCE_BUILD_KEY,
-        "lfca-variants/provenance-build.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/provenance-build.lfca（format-derived --write 重生成）",
     );
-    let expected_revision = network_revision(MIN_HEADLESS_REVISION);
+    let expected_revision =
+        network_revision(claim_bytes(MIN_HEADLESS_EXPECTED).try_into().unwrap());
     assert_eq!(base.network_revision(), expected_revision);
     assert_eq!(source.network_revision(), expected_revision);
     assert_eq!(build.network_revision(), expected_revision);
@@ -410,16 +333,12 @@ fn portable_reorder_equivalent_inputs_match_one_frozen_artifact() {
     assert_exact_candidate(
         &forward,
         REORDER_EQUIVALENT_EXPECTED,
-        REORDER_EQUIVALENT_LENGTH,
-        REORDER_EQUIVALENT_KEY,
-        "lfca-variants/reorder-equivalent.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/reorder-equivalent.lfca（format-derived --write 重生成）",
     );
     assert_exact_candidate(
         &reverse,
         REORDER_EQUIVALENT_EXPECTED,
-        REORDER_EQUIVALENT_LENGTH,
-        REORDER_EQUIVALENT_KEY,
-        "lfca-variants/reorder-equivalent.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/reorder-equivalent.lfca（format-derived --write 重生成）",
     );
     assert_eq!(forward.network_revision(), reverse.network_revision());
     assert_eq!(forward.source_map(), reverse.source_map());
@@ -433,16 +352,12 @@ fn portable_signed_zero_input_matches_positive_zero_and_wire_negative_zero_fails
     assert_exact_candidate(
         &negative,
         SIGNED_ZERO_EXPECTED,
-        SIGNED_ZERO_LENGTH,
-        SIGNED_ZERO_KEY,
-        "lfca-variants/signed-zero.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/signed-zero.lfca（format-derived --write 重生成）",
     );
     assert_exact_candidate(
         &positive,
         SIGNED_ZERO_EXPECTED,
-        SIGNED_ZERO_LENGTH,
-        SIGNED_ZERO_KEY,
-        "lfca-variants/signed-zero.lfca（DUMP_PORTABLE 重生成）",
+        "lfca-variants/signed-zero.lfca（format-derived --write 重生成）",
     );
     assert_eq!(
         first_lane_edge_point_x(SIGNED_ZERO_EXPECTED),
@@ -478,15 +393,13 @@ fn portable_claim_mismatch_is_structurally_valid_but_not_the_frozen_revision() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         claim_mismatch_bytes(candidate.canonical_artifact().bytes()).as_ref(),
         CLAIM_MISMATCH_EXPECTED,
-        "lfca-variants/claim-mismatch.lfca（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(CLAIM_MISMATCH_EXPECTED.len() as u64, CLAIM_MISMATCH_LENGTH);
-    assert_eq!(
-        format!("sha256/{}", digest_hex(CLAIM_MISMATCH_EXPECTED)),
-        CLAIM_MISMATCH_KEY
+        "lfca-variants/claim-mismatch.lfca（format-derived --write 重生成）"
     );
     let mismatch = artifact_view(CLAIM_MISMATCH_EXPECTED);
-    assert_ne!(claim_bytes(CLAIM_MISMATCH_EXPECTED), MIN_HEADLESS_REVISION);
+    assert_ne!(
+        claim_bytes(CLAIM_MISMATCH_EXPECTED),
+        claim_bytes(MIN_HEADLESS_EXPECTED)
+    );
     let canonical = artifact_view(MIN_HEADLESS_EXPECTED);
     for ordinal in 0..7 {
         assert_eq!(
@@ -504,7 +417,7 @@ pub(super) fn min_headless_portable_fixture_candidate() -> crate::PortablePublic
 }
 
 #[test]
-fn dump_portable_variants_when_requested() {
+fn regenerate_format_derived_variants_when_requested() {
     if std::env::var_os("DUMP_PORTABLE").is_none() {
         return;
     }
@@ -513,29 +426,10 @@ fn dump_portable_variants_when_requested() {
     std::fs::create_dir_all(&dir).unwrap();
     let write_lfca = |name: &str, bytes: &[u8]| {
         std::fs::write(dir.join(name), bytes).unwrap();
-        format!(
-            "{name} len={} key=sha256/{}\n",
-            bytes.len(),
-            digest_hex(bytes)
-        )
     };
     let min = min_headless_portable_fixture_candidate();
-    let mut report = write_lfca("min-headless.lfca", min.canonical_artifact().bytes());
-    report.push_str("min-headless revision=");
-    for byte in min.network_revision().into_digest().into_bytes() {
-        write!(&mut report, "{byte:02x}").unwrap();
-    }
-    report.push('\n');
-    let view = artifact_view(min.canonical_artifact().bytes());
-    for ordinal in [0, 1, 2, 3, 4, 5, 8] {
-        let section = view.section(ordinal).unwrap();
-        report.push_str(&format!(
-            "min-headless section{ordinal} len={} digest={}\n",
-            section.bytes().len(),
-            digest_hex(section.bytes())
-        ));
-    }
-    report.push_str(&write_lfca(
+    write_lfca("min-headless.lfca", min.canonical_artifact().bytes());
+    write_lfca(
         "provenance-base.lfca",
         emit(
             &provenance_output("portable-provenance-a.document"),
@@ -543,8 +437,8 @@ fn dump_portable_variants_when_requested() {
         )
         .canonical_artifact()
         .bytes(),
-    ));
-    report.push_str(&write_lfca(
+    );
+    write_lfca(
         "provenance-source.lfca",
         emit(
             &provenance_output("portable-provenance-b.document"),
@@ -552,8 +446,8 @@ fn dump_portable_variants_when_requested() {
         )
         .canonical_artifact()
         .bytes(),
-    ));
-    report.push_str(&write_lfca(
+    );
+    write_lfca(
         "provenance-build.lfca",
         emit(
             &provenance_output("portable-provenance-a.document"),
@@ -561,20 +455,19 @@ fn dump_portable_variants_when_requested() {
         )
         .canonical_artifact()
         .bytes(),
-    ));
-    report.push_str(&write_lfca(
+    );
+    write_lfca(
         "reorder-equivalent.lfca",
         emit(&reorder_output(false), VARIANT_BUILD_ID)
             .canonical_artifact()
             .bytes(),
-    ));
-    report.push_str(&write_lfca(
+    );
+    write_lfca(
         "signed-zero.lfca",
         emit(&signed_zero_output(0.0), VARIANT_BUILD_ID)
             .canonical_artifact()
             .bytes(),
-    ));
+    );
     let mismatch = claim_mismatch_bytes(min.canonical_artifact().bytes());
-    report.push_str(&write_lfca("claim-mismatch.lfca", &mismatch));
-    std::fs::write(dir.join("bindings.txt"), report).unwrap();
+    write_lfca("claim-mismatch.lfca", &mismatch);
 }

@@ -539,7 +539,7 @@ limit.consumer_policy()),
 }
 
 #[test]
-fn policy_diff_fixed_bytes_cover_all_four_complete_member_values() {
+fn regenerate_format_derived_policy_members_fixture() {
     let base = root(&fixture());
     let target = root(&changed_fixture());
     let diff = generate(&base, &target);
@@ -551,26 +551,12 @@ fn policy_diff_fixed_bytes_cover_all_four_complete_member_values() {
         std::fs::write(dir.join("base.lfca"), &base).unwrap();
         std::fs::write(dir.join("target.lfca"), &target).unwrap();
         std::fs::write(dir.join("expected.lfsd"), &bytes).unwrap();
-        std::fs::write(
-            dir.join("bindings.txt"),
-            format!(
-                "length={}\nkey={}\n",
-                bytes.len(),
-                object_key(sha256(&bytes))
-            ),
-        )
-        .unwrap();
         return;
     }
     laneflow_artifact_inspect::assert_portable_object_matches!(
         bytes.as_ref(),
         include_bytes!("../../../../../tests/fixtures/portable/lfsd-policy-members/expected.lfsd"),
-        "lfsd-policy-members/expected.lfsd（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(bytes.len(), 2_306);
-    assert_eq!(
-        object_key(sha256(&bytes)).as_ref(),
-        "sha256/e9e43b09403ee2e6ef8d4b936c9394fba55663ebc44d73298a49ab8a18512cc9"
+        "lfsd-policy-members/expected.lfsd（format-derived --write 重生成）"
     );
     verify(&base, &target, &diff).unwrap();
 }

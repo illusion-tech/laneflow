@@ -1062,7 +1062,7 @@ fn check_wire_lib_rs_pins(repository_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 生成 .rs 钉版：逐字节读入两个 wire family 的生成物并比对 sha256 常量。
+/// 生成 .rs 钉版：把换行规范化为 LF 后，读入两个 wire family 的生成物并比对 sha256 常量。
 /// 生成物是 clean-regeneration 的对象，但本审计不依赖 CI 时再生成一次——
 /// 常量即钉版；flatc 升级等合法再生成必须在同一 PR 更新常量，diff 随评审可见。
 fn check_generated_rs_pins(repository_root: &Path) -> Result<(), String> {
@@ -1080,7 +1080,8 @@ fn check_generated_rs_pins(repository_root: &Path) -> Result<(), String> {
         let generated_path = repository_root.join(family.checked_rust_path);
         let bytes = fs::read(&generated_path)
             .map_err(|error| format!("无法读取 `{}`: {error}", generated_path.display()))?;
-        let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        let canonical = schema_codegen::canonical_generated_source(&bytes)?;
+        let digest: [u8; 32] = sha2::Sha256::digest(&canonical).into();
         let mut actual = String::with_capacity(64);
         for byte in digest {
             use std::fmt::Write;

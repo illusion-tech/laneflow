@@ -5,7 +5,7 @@ use laneflow_format::{
     PostEmissionCheckError, RegistryCheckedObjectView, check_post_emission_bundle,
     preflight_object_values,
 };
-use laneflow_static_contract::{ExactByteLength, PortableObjectKind};
+use laneflow_static_contract::PortableObjectKind;
 
 use super::*;
 use crate::compiler::portable_fixture_tests;
@@ -482,7 +482,7 @@ fn checker_does_not_treat_complete_bundle_as_staged_chunk_scratch() {
 }
 
 #[test]
-fn lfcp_v2_exact_bytes_are_deterministic() {
+fn regenerate_format_derived_lfcp_fixture() {
     let candidate = portable_fixture_tests::full_spatial_portable_fixture_candidate();
     let checked = checked_bundle(&candidate);
     let provenance = PortablePublicationProvenance::new(
@@ -502,11 +502,6 @@ fn lfcp_v2_exact_bytes_are_deterministic() {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         std::fs::write(dir.join("expected.lfcp.hex"), format!("{hex}\n")).unwrap();
-        std::fs::write(
-            dir.join("bindings.txt"),
-            format!("len={}\nkey={}\n", first.bytes().len(), first.object_key()),
-        )
-        .unwrap();
         return;
     }
     let expected_hex =
@@ -528,12 +523,7 @@ fn lfcp_v2_exact_bytes_are_deterministic() {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         first.bytes(),
         &expected,
-        "lfcp-min-bindings/expected.lfcp.hex（DUMP_PORTABLE 重生成）"
-    );
-    assert_eq!(first.byte_length(), ExactByteLength::new(800));
-    assert_eq!(
-        first.object_key(),
-        "sha256/fbe4b3e9005b1c990a6cfa8e0cb0d7cc96c4822734c1ab7bf7bcb50edfdeef8f"
+        "lfcp-min-bindings/expected.lfcp.hex（format-derived --write 重生成）"
     );
     assert_eq!(first.bytes(), second.bytes());
     assert_eq!(first.digest(), second.digest());

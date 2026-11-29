@@ -763,13 +763,29 @@ const FULL_SPATIAL_EXPECTED_LFSM: &[u8] =
     include_bytes!("../../tests/fixtures/portable/lfca-full-spatial/expected.lfsm");
 const FULL_SPATIAL_EXPECTED_LFSD: &[u8] =
     include_bytes!("../../tests/fixtures/portable/lfca-full-spatial/expected.lfsd");
-const FULL_SPATIAL_NETWORK_REVISION: [u8; 32] = [
-    0x56, 0xbb, 0x12, 0xeb, 0xc9, 0x3f, 0x1f, 0xa7, 0x02, 0x12, 0x15, 0xb8, 0x9d, 0xaf, 0x6c, 0xf1,
-    0x41, 0x6e, 0x9b, 0x2d, 0xa5, 0x26, 0xa4, 0x82, 0xc9, 0x1f, 0x28, 0xa4, 0xe5, 0xfe, 0x8d, 0xaa,
-];
+fn full_spatial_frozen_revision() -> laneflow_static_contract::NetworkRevisionId {
+    let checked = laneflow_format::preflight_object_values(
+        FULL_SPATIAL_EXPECTED_LFCA,
+        laneflow_static_contract::PortableObjectKind::CanonicalArtifact,
+        laneflow_format::FormatLimits::HARD,
+    )
+    .unwrap();
+    let revision = checked
+        .registry_view()
+        .section(7)
+        .unwrap()
+        .table(0)
+        .unwrap()
+        .row(0)
+        .unwrap()
+        .field_by_tag(1)
+        .unwrap()
+        .value_bytes();
+    network_revision(revision.try_into().unwrap())
+}
 
 #[test]
-fn dump_portable_full_spatial_when_requested() {
+fn regenerate_format_derived_full_spatial_when_requested() {
     if std::env::var_os("DUMP_PORTABLE").is_none() {
         return;
     }
@@ -784,21 +800,6 @@ fn dump_portable_full_spatial_when_requested() {
     .unwrap();
     std::fs::write(dir.join("expected.lfsm"), candidate.source_map().bytes()).unwrap();
     std::fs::write(dir.join("expected.lfsd"), candidate.semantic_diff().bytes()).unwrap();
-    let revision = candidate.network_revision().into_digest().into_bytes();
-    std::fs::write(
-        dir.join("bindings.txt"),
-        format!(
-            "lfca {}\nlfsm {}\nlfsd {}\nrevision {}\n",
-            candidate.canonical_artifact().object_key(),
-            candidate.source_map().object_key(),
-            candidate.semantic_diff().object_key(),
-            revision
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-        ),
-    )
-    .unwrap();
 }
 
 #[test]
@@ -813,22 +814,7 @@ fn portable_full_spatial_candidate_matches_frozen_exact_bytes() {
         candidate.semantic_diff().bytes(),
         FULL_SPATIAL_EXPECTED_LFSD,
     );
-    assert_eq!(
-        candidate.canonical_artifact().object_key(),
-        "sha256/ef202f7d73c04bea5ed84e26147966120be01d9024cf861252b91075610fb7e0"
-    );
-    assert_eq!(
-        candidate.source_map().object_key(),
-        "sha256/999c9efe2ce351ab03e40f3c66272fa86ce5e4e1ef52a079d373206df67799a8"
-    );
-    assert_eq!(
-        candidate.semantic_diff().object_key(),
-        "sha256/9037a4fb40e199547b4931899357add1810d7d346fc67cb2cc3a8770e5998afd"
-    );
-    assert_eq!(
-        candidate.network_revision(),
-        network_revision(FULL_SPATIAL_NETWORK_REVISION)
-    );
+    assert_eq!(candidate.network_revision(), full_spatial_frozen_revision());
 
     let artifact = laneflow_format::preflight_object_values(
         FULL_SPATIAL_EXPECTED_LFCA,
@@ -1143,7 +1129,7 @@ fn runtime_fixture_policy() -> SyntheticModule {
 }
 
 #[test]
-fn runtime_full_spatial_policy_fixture_is_reproducible() {
+fn regenerate_format_derived_full_spatial_policy_fixture() {
     let output = Compiler::new()
         .compile(full_spatial_portable_fixture_unit_with_policy(true))
         .unwrap();
@@ -1169,17 +1155,17 @@ fn runtime_full_spatial_policy_fixture_is_reproducible() {
         laneflow_artifact_inspect::assert_portable_object_matches!(
             bytes,
             &std::fs::read(&path).unwrap(),
-            "lfca-world-policies/full-spatial.lfca（DUMP_W3_POLICY 重生成）"
+            "lfca-world-policies/full-spatial.lfca（format-derived --write 重生成）"
         );
         laneflow_artifact_inspect::assert_portable_object_matches!(
             candidate.source_map().bytes(),
             &std::fs::read(path.with_extension("lfsm")).unwrap(),
-            "lfca-world-policies/full-spatial.lfsm（DUMP_W3_POLICY 重生成）"
+            "lfca-world-policies/full-spatial.lfsm（format-derived --write 重生成）"
         );
         laneflow_artifact_inspect::assert_portable_object_matches!(
             candidate.semantic_diff().bytes(),
             &std::fs::read(path.with_extension("lfsd")).unwrap(),
-            "lfca-world-policies/full-spatial.lfsd（DUMP_W3_POLICY 重生成）"
+            "lfca-world-policies/full-spatial.lfsd（format-derived --write 重生成）"
         );
     }
 }
@@ -1189,7 +1175,7 @@ fn assert_full_spatial_lfca(actual: &[u8], expected: &[u8]) {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         actual,
         expected,
-        "lfca-full-spatial/expected.lfca（DUMP_PORTABLE 重生成）"
+        "lfca-full-spatial/expected.lfca（format-derived --write 重生成）"
     );
 }
 
@@ -1198,7 +1184,7 @@ fn assert_full_spatial_lfsm(actual: &[u8], expected: &[u8]) {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         actual,
         expected,
-        "lfca-full-spatial/expected.lfsm（DUMP_PORTABLE 重生成）"
+        "lfca-full-spatial/expected.lfsm（format-derived --write 重生成）"
     );
 }
 
@@ -1207,7 +1193,7 @@ fn assert_full_spatial_lfsd(actual: &[u8], expected: &[u8]) {
     laneflow_artifact_inspect::assert_portable_object_matches!(
         actual,
         expected,
-        "lfca-full-spatial/expected.lfsd（DUMP_PORTABLE 重生成）"
+        "lfca-full-spatial/expected.lfsd（format-derived --write 重生成）"
     );
 }
 

@@ -67,7 +67,7 @@ pub fn assert_portable_object_matches(actual: &[u8], expected: &[u8], context: &
 /// laneflow_artifact_inspect::assert_portable_object_matches!(
 ///     actual,
 ///     expected,
-///     "lfca-variants/min-headless.lfca（DUMP_PORTABLE 流程重生成）"
+///     "lfca-variants/min-headless.lfca（format-derived --write 重生成）"
 /// );
 /// ```
 #[macro_export]

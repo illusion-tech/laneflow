@@ -10,6 +10,5 @@
 字段值包含同名 evidence/gap、跨实体稳定引用集合和完整 `u64` 间隙范围。
 测试同时构造悬空 owner/目标、跨 owner key、重复及乱序集合、来源继承和跨 chunk 反例。
 
-可在进程环境设置 `DUMP_PORTABLE=1` 后运行
-`cargo test --locked -p laneflow-compiler --lib policy_reference_fixture_matches_frozen_bytes`
-重建，再取消该环境变量运行测试。更新固定锚点前须独立复核字段登记、摘要和引用顺序。
+从仓库根运行 `cargo run --locked -p xtask -- format-derived --write` 可重建。
+更新固定锚点前须独立复核字段登记、摘要和引用顺序。
