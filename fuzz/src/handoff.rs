@@ -84,6 +84,9 @@ const TRAVEL_ENDS_MM: [u64; 4] = [0, 500, 2_000, 8_000];
 const TOLERANCES_MM: [u32; 4] = [1, 5, 20, 100];
 const ENTRANT_LIMITS: [u32; 4] = [u32::MAX, 256, 8, 0];
 const GEOMETRY_LIMITS: [u32; 4] = [u32::MAX, 4_096, 64, 1];
+/// 接缝输入的后轴起点比首边切点再往下游 2 毫米。
+/// Fine2Cm 下外扩圆整不再扫到前驱；再多 1 毫米则后继起点离开 0。
+const SEAM_REAR_PAST_CUT_MM: u64 = 2;
 
 struct Reader<'a> {
     data: &'a [u8],
@@ -333,8 +336,13 @@ fn build(spec: &[u8]) -> Result<Built, String> {
         ]
     });
     let min_gap = if r.byte() & 1 == 0 { 0. } else { 2. };
-    let source_cuts = cuts(&mut r, total);
-    let target_cuts = cuts(&mut r, total);
+    let mut source_cuts = cuts(&mut r, total);
+    let mut target_cuts = cuts(&mut r, total);
+    // 接缝输入固定切在 8 米。后轴起点再往下游偏，扫过才只落在后继零点。
+    if flags & SEAM != 0 {
+        source_cuts = vec![8.];
+        target_cuts = vec![8.];
+    }
     let curb = [r.byte(), r.byte(), r.byte(), r.byte(), r.byte()];
     let _layout = (curb[2], curb[3], curb[4]);
     if r.at != NETWORK_BYTES {
@@ -742,6 +750,7 @@ fn attempt(
     lanes: &Lanes,
     profile: VehicleProfileId,
     query: &Query,
+    seam: bool,
 ) -> Option<Attempt> {
     let mut order = Vec::with_capacity(lanes.source.len() * lanes.target.len());
     for source in 0..lanes.source.len() {
@@ -784,9 +793,20 @@ fn attempt(
         else {
             continue;
         };
-        let Some(placement) = place(overlap, lanes.domain_mm, query.near_end, query.inset) else {
+        let Some(mut placement) = place(overlap, lanes.domain_mm, query.near_end, query.inset)
+        else {
             continue;
         };
+        if seam {
+            let cut = revision
+                .station_mapping()
+                .edge_end_station_mm(lanes.source[0])?;
+            let start = cut.saturating_add(SEAM_REAR_PAST_CUT_MM);
+            if start >= placement.rear[1] {
+                continue;
+            }
+            placement.rear[0] = start;
+        }
         let mut edges = Vec::with_capacity(source_index + 2);
         edges.extend_from_slice(&lanes.source[..=source_index]);
         edges.push(lanes.target[target_index]);
@@ -858,8 +878,8 @@ struct PreviewDigest {
     sweep_work: u32,
 }
 
-/// 车头恰在当前边末端，扫过的后一边从零点开始，占用距离为 0。
-/// 前驱闭端因外扩圆整仍可能含这个端点；同边区间若把车头包进内部，则不算这条接缝。
+/// 车头恰在当前边末端，后继扫过从零点开始，占用距离为 0。
+/// 任一含车头的同边闭区间都足以单独给出占用，这种情况不算跨边特判。
 fn cross_edge_occupied(approaches: &RouteHandoffApproaches, world: &TrafficWorld) -> bool {
     let Some(state) = world
         .live_vehicles()
@@ -897,7 +917,7 @@ fn cross_edge_occupied(approaches: &RouteHandoffApproaches, world: &TrafficWorld
     }
     let successors = world.traffic().successors(edge);
     let mut successor_zero = false;
-    let mut interior = false;
+    let mut same_edge = false;
     for side in approaches.swept_sides.iter().flatten() {
         for address in side.addresses() {
             if successors.is_some_and(|next| next.contains(&address.edge))
@@ -907,14 +927,14 @@ fn cross_edge_occupied(approaches: &RouteHandoffApproaches, world: &TrafficWorld
             }
             let progress = state.progress_mm();
             if address.edge == edge
-                && address.progress_mm[0] < progress
-                && progress < address.progress_mm[1]
+                && address.progress_mm[0] <= progress
+                && progress <= address.progress_mm[1]
             {
-                interior = true;
+                same_edge = true;
             }
         }
     }
-    successor_zero && !interior
+    successor_zero && !same_edge
 }
 
 fn digest(
@@ -1079,11 +1099,23 @@ fn assert_consistent(
             );
             assert_eq!(preview.outcome, *outcome, "unlocated outcome drifted");
         }
-        (Ok(preview), Err(_)) => assert!(
-            matches!(preview.outcome, HandoffOutcome::Located { .. }),
-            "later approach error without a located trial: {:?}",
-            preview.outcome
-        ),
+        (Ok(preview), Err(error)) => {
+            assert!(
+                matches!(preview.outcome, HandoffOutcome::Located { .. }),
+                "later approach error without a located trial: {:?}",
+                preview.outcome
+            );
+            assert!(
+                matches!(
+                    error,
+                    RouteHandoffApproachError::InvalidTravelRange
+                        | RouteHandoffApproachError::Travel { .. }
+                        | RouteHandoffApproachError::Sweep { .. }
+                        | RouteHandoffApproachError::Entrants(_)
+                ),
+                "located trial paired with a repeated trial error: {error:?}"
+            );
+        }
         (Err(error), other) => panic!("approaches diverged from trial {error:?}: {other:?}"),
     }
 }
@@ -1199,7 +1231,7 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
     {
         return Err("spawn".into());
     }
-    let prepared = attempt(&world, &lanes, profile_id, &query).ok_or("bind")?;
+    let prepared = attempt(&world, &lanes, profile_id, &query, flags & SEAM != 0).ok_or("bind")?;
     let tolerance = std::num::NonZeroU32::new(query.tolerance_mm).ok_or("tolerance")?;
     let before = observed(&world);
     let first = digest(world.preview_route_handoff(&prepared.binding, &prepared.trial));
@@ -1325,12 +1357,8 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     occupied.resize(NETWORK_BYTES + 10, 0);
     occupied[NETWORK_BYTES + 9] = 57;
     let mut seam = straight.clone();
-    // 40 米走廊上字节 52 约在 8.125 米，贴近后轴行程起点。交接用其后的长边，车头停在首边末端。
+    // SEAM 把两侧都切在 8 米。后轴起点再往下游偏，车头停在首边末端。
     seam[0] = SPAWN | SEAM;
-    seam[22] = 1;
-    seam[23] = 52;
-    seam[25] = 1;
-    seam[26] = 52;
     seam[NETWORK_BYTES] = 1;
     seam[NETWORK_BYTES + 1] = 1;
     vec![
@@ -1365,5 +1393,49 @@ mod tests {
             let kind = evaluate(bytes).unwrap_or_else(|reason| panic!("{name}: {reason}"));
             assert_eq!(kind, want, "seed {name}");
         }
+    }
+
+    fn located_digest() -> PreviewDigest {
+        let address = laneflow_static_network::StationAddress {
+            edge: LaneEdgeOrdinal::from_raw(0),
+            progress_mm: [0, 1],
+        };
+        PreviewDigest {
+            outcome: HandoffOutcome::Located {
+                stations_mm: [14_000, 14_001],
+                trace_range_mm: [0, 1],
+                addresses: [address, address],
+            },
+            work: 1,
+            side_access_work: 2,
+            stop_line_work: 0,
+            tracks_work: 1,
+            sweep_work: 1,
+        }
+    }
+
+    #[test]
+    fn located_trial_rejects_a_repeated_trial_error() {
+        let digest = located_digest();
+        let error = RouteHandoffApproachError::Trial(RouteHandoffTrialError::StopLineUnproven {
+            edge: LaneEdgeOrdinal::from_raw(0),
+            reason: None,
+            work: 1,
+        });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_consistent(&Ok(digest), &Err(error));
+        }));
+        assert!(
+            result.is_err(),
+            "located trial accepted a repeated trial error"
+        );
+    }
+
+    #[test]
+    fn located_trial_accepts_a_later_travel_error() {
+        assert_consistent(
+            &Ok(located_digest()),
+            &Err(RouteHandoffApproachError::InvalidTravelRange),
+        );
     }
 }
