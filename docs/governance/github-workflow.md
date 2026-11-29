@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-11-27"
+revised_date = "2026-11-29"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -370,7 +370,7 @@ gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
   以满足原生 `code_scanning` 规则（仅 `pull_request` 事件，不构成扫描证据），
   检测失败时失败关闭；main push、每周调度与手工 dispatch 恒全量
   （#1283、#1293、#1298、#1302）。事实源见 `security-scanning.md`。
-- `Fuzz`：六路 Input fuzz 有界 campaign（nightly 与 cargo-fuzz 0.13.2 钉版，PR
+- `Fuzz`：七路 Input fuzz 有界 campaign（nightly 与 cargo-fuzz 0.13.2 钉版，PR
   默认 300 秒、`workflow_dispatch` 可选 1800）。PR 是否触发由 workflow 级
   `pull_request.paths` 决定（九个 wire / format / compiler / static / runtime 相关
   crate、`schemas/road-editing/`、`schemas/runtime-snapshot/`、`fuzz/**` 与本
@@ -379,13 +379,13 @@ gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
   检测失败或输出缺失时失败关闭——照常全跑，不静默跳过；`workflow_dispatch`
   恒全量（#1363）。非必查。
   两个共用 job 并行准备。一个执行一次全目标 AddressSanitizer 构建，另一个执行
-  harness 自测、全目标 Clippy、种子生成及启动器构建。两者均成功后，六路任务
+  harness 自测、全目标 Clippy、种子生成及启动器构建。两者均成功后，七路任务
   按制品 ID 下载该次运行的构建和输入，核对源码、锁文件、工具链、二进制摘要
   和初始语料，再独立执行各自的目标并发布语料、日志与回执。
   PR 与合并组的 CI 计划 job 同时发布 Fuzz 选测对照。首批核对注册表中登记的
   Cargo 测试目标和私有模块，Fuzz 的字面量嵌入及已登记的跨包输入优先计入范围。
   报告逐文件记录候选范围和原因，读取失败或缺少输入依据时记录全量回退。
-  六路任务由现行 Fuzz 路径门调度。
+  七路任务由现行 Fuzz 路径门调度。
 - `Schema Codegen`：钉版 flatc 的 Ubuntu / Windows 精确代码生成与 unsafe 边界
   检查、生成 Rust 绑定编译，以及 Cross-language LFRE writer fixtures 字节对拍。
   PR 与 main push 是否触发由 workflow 级 `paths` 决定（schemas、两个 wire crate、

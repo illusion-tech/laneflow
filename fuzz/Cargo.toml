@@ -58,3 +58,9 @@ name = "cutover_inputs"
 path = "fuzz_targets/cutover_inputs.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "vehicle_geometry"
+path = "fuzz_targets/vehicle_geometry.rs"
+test = false
+doc = false

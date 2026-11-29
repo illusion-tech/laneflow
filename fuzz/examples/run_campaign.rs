@@ -18,6 +18,7 @@ const TARGETS: &[&str] = &[
     "portable_bundle_mutation",
     "lfrs_restore",
     "cutover_inputs",
+    "vehicle_geometry",
 ];
 const PREPARED_DIR: &str = "fuzz/target/prepared-campaigns";
 const PREPARED_ASAN_DIR: &str = "fuzz/target/prepared-asan";
