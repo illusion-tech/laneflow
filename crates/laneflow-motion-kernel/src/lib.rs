@@ -7,7 +7,8 @@ mod projection;
 mod x86;
 pub use hold::{
     HOLD_TARGETS, HoldCommit, HoldKind, HoldState, NO_FOLLOWER_ROOM, NO_HOLD_TARGET,
-    braking_distance_to_speed_um, delta_ms, hold_stop_feasibility, stop_distance_um,
+    braking_distance_to_speed_um, delta_ms, hold_parking_motion, hold_stop_feasibility,
+    stop_distance_um,
 };
 pub use projection::{
     BoundaryInput, BoundaryOutput, LimitInput, LimitOutput, max_next_speed_for_decel,

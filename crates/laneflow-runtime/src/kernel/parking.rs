@@ -1205,6 +1205,11 @@ impl crate::kernel::state::WorldState {
         reservation: ParkingReservation,
     ) -> bool {
         self.read_view().parking_arrived_for(state, reservation)
+            && !self
+                .committed
+                .handoffs
+                .iter()
+                .any(|h| h.vehicle == state.handle)
     }
 
     /// 是否已按 exact occurrence/progress/zero-motion 提交 arrival。
@@ -2348,6 +2353,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         self,
         updates: &super::motion_updates::MotionUpdates,
         arrivals: &mut Vec<ParkingArrivalObservation>,
+        next_handoffs: &[super::handoff::execution::ActiveRouteHandoff],
     ) -> Result<(), crate::StepError> {
         arrivals.clear();
         for (_, next) in updates.iter(&self.committed.vehicles) {
@@ -2358,7 +2364,15 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             let previous = self
                 .vehicle_state(next.handle)
                 .ok_or(crate::StepError::ParkingInvariantViolation)?;
-            if self.parking_arrived_for(next, r) && !self.parking_arrived_for(previous, r) {
+            if self.parking_arrived_for(next, r)
+                && !next_handoffs.iter().any(|h| h.vehicle == next.handle)
+                && (!self.parking_arrived_for(previous, r)
+                    || self
+                        .committed
+                        .handoffs
+                        .iter()
+                        .any(|h| h.vehicle == next.handle))
+            {
                 super::tick::push_parking_arrival(
                     arrivals,
                     ParkingArrivalObservation {
@@ -2653,7 +2667,7 @@ mod tests {
         );
         assert_eq!((updates.len(), updates.active_len()), (2, 1));
         let mut arrivals = Vec::new();
-        view.rebuild_parking_arrivals(&updates, &mut arrivals)
+        view.rebuild_parking_arrivals(&updates, &mut arrivals, &[])
             .unwrap();
         assert_eq!(
             arrivals,

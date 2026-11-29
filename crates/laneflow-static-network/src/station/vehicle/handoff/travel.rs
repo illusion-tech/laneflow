@@ -84,6 +84,13 @@ impl HandoffDistanceBounds {
         self.0.map(|x| x / NM_PER_MM)
     }
 
+    /// 达到连续行程上界所需的首个积分位置，表示为整毫米及千分之一毫米余数。
+    #[must_use]
+    pub fn clearance_motion(self) -> (u64, u16) {
+        let units = self.0[1].div_ceil(1000);
+        (units / 1000, (units % 1000) as u16)
+    }
+
     /// 积分位置已达到行程上界时给出余程的下、上界。每端为整毫米和千分之一毫米余数。
     #[must_use]
     pub fn remaining_after_motion(self, whole_mm: u64, carry: u16) -> Option<[(u64, u16); 2]> {
@@ -295,6 +302,7 @@ impl Travel {
 enum Target {
     Station(u64),
     Distance(u64),
+    ReservedMotion(u64),
 }
 
 impl SharedNetworkRevision {
@@ -391,6 +399,25 @@ impl SharedNetworkRevision {
         self.travel(q, window, target, tolerance_mm, work_limit)
     }
 
+    /// 预约仍持有时，反求限于曲线末端的后轴位置。若真实行程可能已耗尽，
+    /// 位置界同时覆盖曲线内的可能解和末端。已证走完整条曲线时返回末端，
+    /// 输出行程限于曲线本身。预约是否释放由调用方的整段清尾上界裁决。
+    #[must_use]
+    pub fn reserved_handoff_travel_after_motion(
+        &self,
+        q: &HandoffQuery,
+        window: HandoffWindow,
+        whole_mm: u64,
+        carry: u16,
+        tolerance_mm: u64,
+        work_limit: u32,
+    ) -> HandoffTravelReport {
+        let target = motion_distance(whole_mm, carry)
+            .ok_or(Failure::InvalidInput)
+            .map(Target::ReservedMotion);
+        self.travel(q, window, target, tolerance_mm, work_limit)
+    }
+
     fn travel(
         &self,
         q: &HandoffQuery,
@@ -409,7 +436,9 @@ impl SharedNetworkRevision {
                     (start.abs_diff(s), None)
                 }
                 Target::Station(_) => return Err(Failure::InvalidInput),
-                Target::Distance(d) => (start.abs_diff(end), Some(I::meters(d))),
+                Target::Distance(d) | Target::ReservedMotion(d) => {
+                    (start.abs_diff(end), Some(I::meters(d)))
+                }
             };
             if tolerance_nm == 0 {
                 return Err(Failure::InvalidInput);
@@ -418,7 +447,7 @@ impl SharedNetworkRevision {
             let query = bound.query(q);
             let c = Candidate::bind(self, &query, &mut work)?;
             let first = rear(&c, 0, &mut work)?;
-            if length == 0 || target == Target::Distance(0) {
+            if length == 0 || matches!(target, Target::Distance(0) | Target::ReservedMotion(0)) {
                 return Ok(HandoffTravelBounds {
                     rear: HandoffStationRange([start; 2]),
                     distance: HandoffDistanceBounds([0; 2]),
@@ -449,8 +478,23 @@ impl SharedNetworkRevision {
                         distance: HandoffDistanceBounds(distance_nm),
                     })
                 }
-                Target::Distance(d) => {
-                    if !reached {
+                Target::Distance(d) | Target::ReservedMotion(d) => {
+                    let mut distance = [d; 2];
+                    if !reached && matches!(target, Target::ReservedMotion(_)) {
+                        let [low, high] = walk.distance_nm()?;
+                        if d > high {
+                            walk.offsets = Some([length; 2]);
+                            distance = [low, high];
+                        } else if (low..=high).contains(&d)
+                            && let Some([lo, _]) = walk.offsets
+                            && length - lo <= tolerance_nm
+                        {
+                            walk.offsets = Some([lo, length]);
+                            distance = [low, d];
+                        } else {
+                            return Err(Failure::TravelResolution);
+                        }
+                    } else if !reached {
                         return Err(if walk.offsets.is_some() {
                             Failure::TravelResolution
                         } else {
@@ -465,7 +509,7 @@ impl SharedNetworkRevision {
                     };
                     Ok(HandoffTravelBounds {
                         rear: HandoffStationRange(stations),
-                        distance: HandoffDistanceBounds([d; 2]),
+                        distance: HandoffDistanceBounds(distance),
                     })
                 }
             }

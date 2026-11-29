@@ -223,6 +223,37 @@ pub fn hold_stop_feasibility(
     regular_speed_mm_s: u32,
     regular_travel_um: u64,
 ) -> Option<HoldCommit> {
+    let targets = targets.map(|mm| {
+        if mm == NO_HOLD_TARGET {
+            u64::MAX
+        } else {
+            u64::from(mm) * 1000
+        }
+    });
+    hold_with_distances(state, targets, regular_speed_mm_s, regular_travel_um)
+}
+
+/// 核验已选轨迹上到停车入口的精确剩余积分预算。预算已经扣除拍初累计行程。
+#[must_use]
+pub fn hold_parking_motion(
+    state: &HoldState,
+    remaining_um: u64,
+    speed_mm_s: u32,
+    travel_um: u64,
+) -> Option<HoldCommit> {
+    let state = HoldState {
+        carry_um: 0,
+        ..*state
+    };
+    hold_with_distances(&state, [remaining_um, u64::MAX], speed_mm_s, travel_um)
+}
+
+fn hold_with_distances(
+    state: &HoldState,
+    targets: [u64; HOLD_TARGETS],
+    regular_speed_mm_s: u32,
+    regular_travel_um: u64,
+) -> Option<HoldCommit> {
     if state.delta_ms == 0
         || !(state.comfort_decel.is_finite() && state.comfort_decel > 0.0)
         || !(state.emergency_decel.is_finite() && state.emergency_decel > 0.0)
@@ -235,11 +266,11 @@ pub fn hold_stop_feasibility(
     let mut obligations = [None; HOLD_TARGETS + 1];
     let mut carry = state.carry_um;
     let mut strict = state.comfort_decel;
-    for (slot, &distance_mm) in obligations.iter_mut().zip(targets.iter()) {
-        if distance_mm == NO_HOLD_TARGET
-            || distance_mm == 0
+    for (slot, &distance_um) in obligations.iter_mut().zip(targets.iter()) {
+        if distance_um == u64::MAX
+            || distance_um == 0
             || clearly_clear(
-                u64::from(distance_mm) * 1_000,
+                distance_um,
                 state,
                 regular_speed_mm_s,
                 regular_travel_um,
@@ -248,7 +279,6 @@ pub fn hold_stop_feasibility(
         {
             continue;
         }
-        let distance_um = u64::from(distance_mm) * 1_000;
         let (comfort_stop, emergency_stop) = *stops.get_or_insert_with(|| {
             (
                 stop_distance_um(speed, state.comfort_decel),

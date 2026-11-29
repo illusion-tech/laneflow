@@ -328,6 +328,7 @@ fn protection_address(revision: &SharedNetworkRevision, p: &HandoffProtection) -
 pub(in crate::kernel) struct SelectedMotionDistances {
     pub(in crate::kernel) route_end: BoundedDistance,
     pub(in crate::kernel) parking: Option<(crate::ParkingReservation, BoundedDistance)>,
+    pub(in crate::kernel) parking_brake: Option<BoundedDistance>,
     pub(in crate::kernel) protection: Option<u32>,
 }
 
@@ -360,10 +361,21 @@ pub(in crate::kernel) fn selected_motion_distances<'a>(
             (cursor as usize, progress),
             parking_binding,
         )
-        .ok_or_else(|| work.invariant())?
-        .map(|(reservation, suffix)| (reservation, selected.distance_with_suffix(suffix)));
+        .ok_or_else(|| work.invariant())?;
+    let parking_brake = parking.and_then(|(_, suffix)| {
+        let lower = selected.distance_with_suffix(suffix);
+        (!matches!(lower, BoundedDistance::Finite(0))).then_some(lower)
+    });
+    let parking = parking.map(|(reservation, suffix)| {
+        (
+            reservation,
+            u32::try_from(selected.clearance_remaining_mm)
+                .map_or(BoundedDistance::BeyondFinite, |mm| suffix.add_u32(mm)),
+        )
+    });
     let distances = |protection| SelectedMotionDistances {
         route_end,
+        parking_brake,
         parking,
         protection,
     };
