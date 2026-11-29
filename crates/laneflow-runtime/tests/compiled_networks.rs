@@ -4,6 +4,9 @@ mod test_policy;
 #[path = "support/route_handoff.rs"]
 mod route_handoff;
 
+#[path = "support/three_car_platoon.rs"]
+mod three_car_platoon;
+
 #[cfg(feature = "placement-fixtures")]
 #[path = "support/conflict_review.rs"]
 mod conflict_review;
@@ -5137,7 +5140,6 @@ fn candidate_admission_calls_for(revision: &Arc<SharedNetworkRevision>, existing
     laneflow_runtime::candidate_admission_calls()
 }
 
-#[cfg(feature = "placement-fixtures")]
 fn register_first_stream(world: &mut TrafficWorld) -> RouteHandle {
     let revision = world.revision();
     let stream = revision
