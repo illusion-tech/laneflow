@@ -10,8 +10,11 @@
 //!    带未检范围返回时预算恰已用完（§6.2）。
 //! 3. 恰好在限额内完成可用：以实际工作数为预算得到同一结果；全程已证的结论在少一项
 //!    预算时只能返回预算耗尽的未证（§6.2）。
-//! 4. 全程已证覆盖或无接触时，同一轨迹上的任一子段或单个姿态都不得被证实越出路幅、
-//!    转向不可行、接触实体或触犯禁跨规则（§5 的三类结论互斥，§6.1）。
+//! 4. 全程已证覆盖或无接触时，已做对照的子段不得被证实越出路幅、转向不可行、接触实体
+//!    或触犯禁跨规则（§5 的三类结论互斥，§6.1）。世界直线按同一朝向截取，允许零长度
+//!    单姿态。等偏移走廊只截取正长度站位，单姿态用沿原轨迹的 1 毫米子段，以保留曲率
+//!    与转向；生产入口拒绝起止站位相同的走廊。两端偏移不同的横移不截短、也不重算横移
+//!    曲线，因此整段跳过。参照查询返回 `InvalidInput` 或 `Binding` 时 harness 失败。
 //! 5. 直线候选的车体参考姿态包络包含后轴中点的实际水平位置（§4.2 第 4 步）。
 
 use std::collections::HashMap;
@@ -55,7 +58,7 @@ const END_CURVATURES: [f64; 8] = [
     1. / 5.,
 ];
 const GRADES: [f64; 5] = [0., 0., 0.03, -0.03, 40. / 399.];
-const WIDTHS_M: [f64; 8] = [2.5, 3., 3.5, 19. / 6., 4., 5., 8., 3.5];
+const WIDTHS_M: [f64; 8] = [2.5, 3., 3.5, 19. / 6., 4., 5., 8., 2.];
 const CUT_GAPS_M: [f64; 8] = [0.001, 0.002, 0.01, 0.05, 0.5, 2., 5., 10.];
 const RAIL_OFFSETS_M: [f64; 8] = [0., 0.5, -0.5, 1.75, -1.75, 0.95, -0.95, 3.5];
 const RAIL_LENGTHS_M: [f64; 4] = [0.5, 2., 5., 10.];
@@ -216,7 +219,9 @@ fn extents(r: &mut Reader<'_>, total: f64) -> Option<Vec<BoundaryExtentInput>> {
                 let high = match low {
                     BoundaryStation::CorridorEndpoint => BoundaryStation::CorridorEndpoint,
                     BoundaryStation::Fixed(s) => {
-                        BoundaryStation::Fixed((s + total * f64::from(span) / 256.).min(total))
+                        // 零宽度会被预检拒绝。至少占一个采样档，并截在走廊终点内。
+                        let delta = total * f64::from(span.max(1)) / 256.;
+                        BoundaryStation::Fixed((s + delta).min(total))
                     }
                 };
                 let payload = BoundaryPayloadInput::CrossingRule {
@@ -245,7 +250,8 @@ fn extents(r: &mut Reader<'_>, total: f64) -> Option<Vec<BoundaryExtentInput>> {
                     BoundaryExtentKind::Obstacle,
                     payload,
                     BoundaryStation::Fixed(start),
-                    BoundaryStation::Fixed(start + length),
+                    // 端点必须落在走廊里程内；轴线长度仍按原表，不随端点截断。
+                    BoundaryStation::Fixed((start + length).min(total)),
                 )
             }
             _ => {
@@ -333,10 +339,13 @@ fn build(spec: &[u8]) -> Result<Built, String> {
         let count = r.byte() % 3;
         let first = total * f64::from(r.byte().max(1)) / 256.;
         let gap = r.pick(&CUT_GAPS_M);
+        let second = first + gap;
         match count {
             0 => Vec::new(),
             1 => vec![first],
-            _ => vec![first, first + gap],
+            // 切点必须严格落在走廊内部；放不下第二刀时只保留第一刀。
+            _ if second < total => vec![first, second],
+            _ => vec![first],
         }
     });
     r.at = 28;
@@ -562,14 +571,27 @@ fn case<'n>(
         }
         _ => {
             let [lo, hi] = interior(domain_mm);
-            let start_mm = lo + ((hi - lo) as f64 * at) as u64;
-            // 走廊候选至少 1 毫米：零长度只对直线候选有定义。
+            // 起止站位相同的走廊在绑定阶段被拒绝，几何求解不会开始。
+            if lo >= hi {
+                return None;
+            }
+            let mut start_mm = lo + ((hi - lo) as f64 * at) as u64;
             let span = span.max(1);
-            let end_mm = if kind & 2 == 0 {
-                start_mm.saturating_add(span).min(hi)
-            } else {
+            let reverse = kind & 2 != 0;
+            // 正向贴着高站、反向贴着低站时，朝端外的行程会被端点夹成零长度。
+            if reverse && start_mm <= lo {
+                start_mm = lo + 1;
+            } else if !reverse && start_mm >= hi {
+                start_mm = hi - 1;
+            }
+            let end_mm = if reverse {
                 start_mm.saturating_sub(span).max(lo)
+            } else {
+                start_mm.saturating_add(span).min(hi)
             };
+            if start_mm == end_mm {
+                return None;
+            }
             let from = offset(r, built.road, half_width);
             let to = match r.byte() % 3 {
                 0 => from,
@@ -683,7 +705,7 @@ fn assert_well_formed(report: &GeometryReport<'_>, budgets: GeometryWorkLimits, 
         }
     }
     match sweep.outcome {
-        SweepOutcome::Clear(_) => {
+        SweepOutcome::Clear(clearance) => {
             assert_eq!(
                 sweep.covered_prefix_mm, length,
                 "clear sweep with gap: {sweep:?}"
@@ -692,6 +714,12 @@ fn assert_well_formed(report: &GeometryReport<'_>, budgets: GeometryWorkLimits, 
                 sweep.unchecked_mm.is_none(),
                 "clear sweep left unchecked: {sweep:?}"
             );
+            if let Some(clearance) = clearance {
+                assert!(
+                    within(clearance.range_mm(), length),
+                    "clearance range outside candidate: {sweep:?}"
+                );
+            }
         }
         SweepOutcome::Contact { at_mm, .. } | SweepOutcome::Denied { at_mm, .. } => {
             assert!(
@@ -767,7 +795,47 @@ fn assert_exact_budgets(case: &Case<'_>, full: &GeometryReport<'_>) {
     }
 }
 
-/// 同一轨迹上的子段：直线按同一朝向平移起点，等偏移走廊按站位截取。
+/// 两端偏移相同，且不随候选起止截面变化。这种走廊可以按站位截取而不改变轨迹。
+fn constant_offset(trace: CorridorTrace) -> bool {
+    trace.from_m == trace.to_m && trace.from_m[0] == trace.from_m[1]
+}
+
+/// 走廊上的单姿态没有合法的零长度入口。沿原轨迹取 1 毫米，曲率与转向保持不变。
+fn corridor_pose(at: u64, length: u64) -> [u64; 2] {
+    if at >= length {
+        [length - 1, length]
+    } else {
+        [at, at + 1]
+    }
+}
+
+/// 对照区间：采样子段、该采样点、起点与终点。
+///
+/// 世界直线保留零长度单姿态。等偏移走廊把点位扩成 1 毫米原轨迹。横移，或起止
+/// 截面偏移不同的候选，返回 `None`：缩短后重算横移曲线会改变原轨迹。
+fn reference_ranges(trace: RearAxleTrace, samples: [f64; 2], length: u64) -> Option<[[u64; 2]; 4]> {
+    let corridor = match trace {
+        RearAxleTrace::Line(_) => false,
+        RearAxleTrace::Corridor(c) if constant_offset(c) && length > 0 => true,
+        RearAxleTrace::Corridor(_) => return None,
+    };
+    let at = |unit: f64| (length as f64 * unit) as u64;
+    let [x, y] = samples.map(at);
+    let mut span = [x.min(y), x.max(y)];
+    let pose = |p: u64| {
+        if corridor {
+            corridor_pose(p, length)
+        } else {
+            [p, p]
+        }
+    };
+    if corridor && span[0] == span[1] {
+        span = pose(span[0]);
+    }
+    Some([span, pose(x), pose(0), pose(length)])
+}
+
+/// 同一轨迹上的子段。直线按同一朝向平移起点；等偏移走廊按站位截取正长度区间。
 fn sub_trace(trace: RearAxleTrace, [a, b]: [u64; 2]) -> Option<RearAxleTrace> {
     match trace {
         RearAxleTrace::Line(line) => {
@@ -780,7 +848,7 @@ fn sub_trace(trace: RearAxleTrace, [a, b]: [u64; 2]) -> Option<RearAxleTrace> {
                 length_mm: b - a,
             }))
         }
-        RearAxleTrace::Corridor(c) if c.from_m == c.to_m && c.from_m[0] == c.from_m[1] => {
+        RearAxleTrace::Corridor(c) if constant_offset(c) && a < b => {
             let [s0, s1] = c.stations_mm;
             let at = |d: u64| if s0 <= s1 { s0 + d } else { s0 - d };
             Some(RearAxleTrace::Corridor(CorridorTrace {
@@ -792,23 +860,43 @@ fn sub_trace(trace: RearAxleTrace, [a, b]: [u64; 2]) -> Option<RearAxleTrace> {
     }
 }
 
+fn rejected_before_geometry(report: &GeometryReport<'_>) -> bool {
+    let bad = |reason| matches!(reason, Failure::InvalidInput | Failure::Binding);
+    matches!(report.tracks.outcome, TrackOutcome::Unproven { reason, .. } if bad(reason))
+        || matches!(report.sweep.outcome, SweepOutcome::Unproven { reason, .. } if bad(reason))
+}
+
 fn assert_sub_queries_agree(case: &Case<'_>, full: &GeometryReport<'_>, length: u64) {
     let covered = matches!(full.tracks.outcome, TrackOutcome::Covered(_));
     let clear = matches!(full.sweep.outcome, SweepOutcome::Clear(_));
     if !covered && !clear {
         return;
     }
-    let [x, y] = case.samples.map(|u| (length as f64 * u) as u64);
-    let ranges = [[x.min(y), x.max(y)], [x, x], [0, 0], [length, length]];
+    let Some(ranges) = reference_ranges(case.query.trace, case.samples, length) else {
+        assert!(
+            matches!(case.query.trace, RearAxleTrace::Corridor(c) if !constant_offset(c)),
+            "reference ranges missing for {:?}",
+            case.query.trace
+        );
+        return;
+    };
     for range in ranges {
         let Some(trace) = sub_trace(case.query.trace, range) else {
-            return;
+            panic!("reference range {range:?} is not on {:?}", case.query.trace);
         };
         let query = TrackQuery {
             trace,
             ..case.query
         };
         let part = geometry(case, &query, GeometryWorkLimits::STANDARD);
+        assert!(
+            !rejected_before_geometry(&part),
+            "reference {range:?} rejected before geometry: {part:?} (full {full:?})"
+        );
+        assert!(
+            part.tracks.work > 0 && part.sweep.work > 0,
+            "reference {range:?} did no geometry work: {part:?}"
+        );
         if covered {
             assert!(
                 !matches!(
@@ -891,10 +979,14 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     // 道路：字节 0 精度档，1 段数，2 起每段 5 字节（种类、长度档、长度微调、参数、纵坡），
     // 17 起车道宽度、支承与切边，28 起三条边界各 6 字节。查询从第 46 字节开始：
     // 车型 4 字节、转向 3 字节、候选种类、行程档、起点位置，其后为偏移或朝向。
+    // 等偏移走廊在偏移选择器为 0 时，第 14、15 查询字节是子段采样。
     let mut straight = vec![0; NETWORK_BYTES + 24];
-    // 40 米直线上沿参考车道中心前进 5 米。
+    // 40 米直线上沿参考车道中心前进 5 米。子段采样约在 1/4 与 3/4，
+    // 使等偏移对照含一段实际生效的非零子段，而不是四个零长度点。
     straight[3] = 7;
     straight[NETWORK_BYTES + 8] = 4;
+    straight[NETWORK_BYTES + 14] = 64;
+    straight[NETWORK_BYTES + 15] = 191;
     let mut spiral = straight.clone();
     // 16 米直线、24 米回旋线（曲率 0 → 1/80）与半径 80 米的圆弧，候选走到尽头。
     spiral[1] = 2;
@@ -908,9 +1000,11 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     railed[28..40].copy_from_slice(&[1, 0, 0, 2, 0, 0, 2, 100, 1, 1, 0, 0]);
     let mut shift = railed.clone();
     // 同一道路上从参考车道中心换到外侧车道中心，行程取到可用范围尽头。
+    // 第 15 查询字节在换道时是偏移比例，不是子段采样，保持为零。
     shift[NETWORK_BYTES + 8] = 7;
     shift[NETWORK_BYTES + 13] = 1;
     shift[NETWORK_BYTES + 14] = 1;
+    shift[NETWORK_BYTES + 15] = 0;
     let mut line = straight.clone();
     // 首段直线上的世界直线候选。
     line[NETWORK_BYTES + 7] = 1;
@@ -989,5 +1083,149 @@ mod tests {
             assert_eq!(*name, want_name);
             assert_eq!(outcome_kinds(bytes).as_deref(), Ok(want), "seed {name}");
         }
+    }
+
+    fn lanes(built: &Built) -> &[laneflow_static_contract::AuthoringLaneOrdinal] {
+        let relations = built.network.traffic().relations();
+        RoadCorridorOrdinal::try_from_usize(0)
+            .ok()
+            .and_then(|c| relations.corridor_reference_section(c))
+            .and_then(|s| relations.section_lanes(s))
+            .expect("lanes")
+    }
+
+    /// 直走廊与曲线走廊的点查询必须沿原走廊进入几何求解，种子子段长度大于 1 毫米。
+    #[test]
+    fn corridor_reference_queries_enter_geometry() {
+        for name in ["straight", "spiral", "railed"] {
+            let bytes = seeds()
+                .into_iter()
+                .find(|(_, seed, _)| *seed == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .2;
+            let spec: [u8; NETWORK_BYTES] =
+                std::array::from_fn(|i| bytes.get(i).copied().unwrap_or(0));
+            let built = build(&spec).unwrap_or_else(|reason| panic!("{name}: {reason}"));
+            let mut reader = Reader::new(bytes.get(NETWORK_BYTES..).unwrap_or(&[]));
+            let case = case(&built, lanes(&built), &mut reader).unwrap_or_else(|| panic!("{name}"));
+            let RearAxleTrace::Corridor(origin) = case.query.trace else {
+                panic!("{name} is not a corridor");
+            };
+            assert!(constant_offset(origin), "{name} changed lanes");
+            let length = length_mm(case.query.trace);
+            let ranges = reference_ranges(case.query.trace, case.samples, length)
+                .unwrap_or_else(|| panic!("{name} has no reference ranges"));
+            assert!(
+                ranges[0][1] - ranges[0][0] > 1,
+                "{name} subsegment {:?} is not a positive interior span",
+                ranges[0]
+            );
+            assert!(
+                ranges[1..].iter().any(|range| range[1] - range[0] == 1),
+                "{name} has no 1 mm pose on the original corridor: {ranges:?}"
+            );
+            for range in ranges {
+                let trace = sub_trace(case.query.trace, range)
+                    .unwrap_or_else(|| panic!("{name} {range:?}"));
+                let RearAxleTrace::Corridor(c) = trace else {
+                    panic!("{name} pose replaced the corridor with a line");
+                };
+                assert_ne!(c.stations_mm[0], c.stations_mm[1], "{name} {range:?}");
+                assert_eq!(c.from_m, origin.from_m);
+                assert_eq!(c.to_m, origin.to_m);
+                let query = TrackQuery {
+                    trace,
+                    ..case.query
+                };
+                let part = geometry(&case, &query, GeometryWorkLimits::STANDARD);
+                assert!(
+                    !rejected_before_geometry(&part) && part.tracks.work > 0 && part.sweep.work > 0,
+                    "{name} {range:?} did not enter geometry: {part:?}"
+                );
+            }
+        }
+    }
+
+    /// 贴着可用区间端点朝外时，走廊候选仍有正长度，不会在绑定阶段被拒绝。
+    #[test]
+    fn corridor_endpoints_keep_a_positive_length() {
+        let straight = seeds()
+            .into_iter()
+            .find(|(_, name, _)| *name == "straight")
+            .expect("straight")
+            .2;
+        let spec: [u8; NETWORK_BYTES] = std::array::from_fn(|i| straight[i]);
+        let built = build(&spec).expect("straight road");
+        let lanes = lanes(&built);
+        // 种类、行程档、起点字节。行程 0 经生成器抬到至少 1 毫米。
+        let samples = [
+            ("forward end", 0_u8, 0_u8, 255_u8),
+            ("reverse start", 2, 0, 0),
+            ("flush forward end", 8, 0, 255),
+            ("flush reverse start", 10, 0, 0),
+            ("interior", 0, 4, 128),
+        ];
+        for (name, kind, span, at) in samples {
+            let mut query = [0_u8; 16];
+            query[7] = kind;
+            query[8] = span;
+            query[9] = at;
+            let mut reader = Reader::new(&query);
+            let case = case(&built, lanes, &mut reader).unwrap_or_else(|| panic!("{name}"));
+            let RearAxleTrace::Corridor(c) = case.query.trace else {
+                panic!("{name} is not a corridor");
+            };
+            let length = c.stations_mm[0].abs_diff(c.stations_mm[1]);
+            assert!(length >= 1, "{name} length {length}");
+            if name == "interior" {
+                assert!(length > 1, "{name} length {length}");
+            }
+            let report = geometry(&case, &case.query, GeometryWorkLimits::STANDARD);
+            assert!(
+                !matches!(
+                    report.tracks.outcome,
+                    TrackOutcome::Unproven {
+                        reason: Failure::InvalidInput,
+                        ..
+                    }
+                ),
+                "{name}: {:?}",
+                report.tracks
+            );
+        }
+    }
+
+    /// 零宽度规则和越出走廊的护栏端点被收进里程域，且不会把整条直道编制拒绝。
+    #[test]
+    fn boundary_samples_stay_inside_the_straight_corridor() {
+        let straight = seeds()
+            .into_iter()
+            .find(|(_, name, _)| *name == "straight")
+            .expect("straight")
+            .2;
+        let mut spec = [0_u8; NETWORK_BYTES];
+        spec.copy_from_slice(&straight[..NETWORK_BYTES]);
+        let total = 40.;
+        // 贴近终点的零宽度规则，以及轴线长于剩余里程的护栏。
+        spec[28..40].copy_from_slice(&[1, 255, 0, 0, 0, 0, 2, 255, 3, 0, 0, 0]);
+        let authored = extents(&mut Reader::new(&spec[28..]), total).expect("extents");
+        assert_eq!(authored.len(), 2);
+        for extent in &authored {
+            let (BoundaryStation::Fixed(low), BoundaryStation::Fixed(high)) =
+                (extent.low, extent.high)
+            else {
+                panic!("expected fixed stations");
+            };
+            assert!(
+                low < high && high <= total + 1e-9,
+                "{} spans [{low}, {high}] on {total}",
+                extent.local_key
+            );
+        }
+        // 第二切点落在走廊终点之外；生成器应丢掉它而不是让编制失败。
+        spec[20] = 2;
+        spec[21] = 255;
+        spec[22] = 7;
+        build(&spec).unwrap_or_else(|reason| panic!("straight corridor rejected: {reason}"));
     }
 }
