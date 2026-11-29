@@ -316,6 +316,20 @@ impl<T> Why<T> for Option<T> {
     }
 }
 
+/// 一条车道的内部切点。第二切点必须严格落在走廊内部，否则只保留第一刀。
+fn lane_cuts(r: &mut Reader<'_>, total: f64) -> Vec<f64> {
+    let count = r.byte() % 3;
+    let first = total * f64::from(r.byte().max(1)) / 256.;
+    let gap = r.pick(&CUT_GAPS_M);
+    let second = first + gap;
+    match count {
+        0 => Vec::new(),
+        1 => vec![first],
+        _ if second < total => vec![first, second],
+        _ => vec![first],
+    }
+}
+
 /// 按固定 46 字节编制一条两车道完整横断面道路；任一编制、编译或建图拒绝都返回所在源码行及原因。
 fn build(spec: &[u8]) -> Result<Built, String> {
     let mut r = Reader::new(spec);
@@ -335,19 +349,7 @@ fn build(spec: &[u8]) -> Result<Built, String> {
     r.at = 17;
     let widths: [[f64; 2]; 2] = std::array::from_fn(|_| [r.pick(&WIDTHS_M), r.pick(&WIDTHS_M)]);
     let support = r.byte();
-    let cuts: [Vec<f64>; 2] = std::array::from_fn(|_| {
-        let count = r.byte() % 3;
-        let first = total * f64::from(r.byte().max(1)) / 256.;
-        let gap = r.pick(&CUT_GAPS_M);
-        let second = first + gap;
-        match count {
-            0 => Vec::new(),
-            1 => vec![first],
-            // 切点必须严格落在走廊内部；放不下第二刀时只保留第一刀。
-            _ if second < total => vec![first, second],
-            _ => vec![first],
-        }
-    });
+    let cuts: [Vec<f64>; 2] = std::array::from_fn(|_| lane_cuts(&mut r, total));
     r.at = 28;
     let extents = extents(&mut r, total).why()?;
 
@@ -1222,10 +1224,22 @@ mod tests {
                 extent.local_key
             );
         }
-        // 第二切点落在走廊终点之外；生成器应丢掉它而不是让编制失败。
-        spec[20] = 2;
-        spec[21] = 255;
-        spec[22] = 7;
+        // 字节 17 到 20 是四档宽度，21 是支承。22、23、24 才是内侧车道的切点数、第一切和间隙档。
+        spec[22..25].copy_from_slice(&[2, 255, 7]);
+        let mut cuts_reader = Reader::new(&spec);
+        cuts_reader.at = 22;
+        let cuts = lane_cuts(&mut cuts_reader, total);
+        let first = total * f64::from(255_u8) / 256.;
+        let second = first + CUT_GAPS_M[7];
+        assert!(
+            second >= total,
+            "fixture second cut {second} is inside {total}"
+        );
+        assert_eq!(
+            cuts,
+            vec![first],
+            "out-of-range second cut was kept: {cuts:?}"
+        );
         build(&spec).unwrap_or_else(|reason| panic!("straight corridor rejected: {reason}"));
     }
 }
