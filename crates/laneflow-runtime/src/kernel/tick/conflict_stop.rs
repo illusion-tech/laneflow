@@ -222,12 +222,15 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                             conflict_read.cells_unavailable(state.handle(), &[entry.address()])
                         });
                     let blocked = overlay.conflict_denied_hop == Some(hop)
-                        || (occupied
+                        || ((occupied || conflict_read.has_downstream_claims())
                             && match self.vehicle_state(state.handle()) {
-                                Some(vehicle) => self
-                                    .ordinary_platoon_truncation(vehicle, hop, conflict_read)?
-                                    .unwrap_or(true),
-                                None => true,
+                                Some(vehicle) => self.conflict_storage_blocks_approach(
+                                    vehicle,
+                                    hop,
+                                    conflict_read,
+                                    occupied,
+                                )?,
+                                None => occupied,
                             });
                     if blocked {
                         conflict_stop = Some((hop, distance));
