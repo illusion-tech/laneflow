@@ -1,6 +1,6 @@
-#[path = "../examples/support/cross_section_geometry.rs"]
+#[path = "cross_section_geometry.rs"]
 mod geometry;
-#[path = "../examples/support/cross_section_scene.rs"]
+#[path = "cross_section_scene.rs"]
 mod scene;
 
 use bevy_math::Vec3;
