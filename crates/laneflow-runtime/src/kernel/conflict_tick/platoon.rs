@@ -105,24 +105,6 @@ impl StepWorkspace<'_> {
         }
         Ok(reason)
     }
-    fn granted_passages(&self, vehicle: VehicleHandle) -> Option<ConflictPassageRange> {
-        if let Some(committed) = self.conflict_read().reservation(vehicle) {
-            return Some(committed.passage_range());
-        }
-        let grant = self
-            .workspace
-            .conflict_motion_by_vehicle
-            .get(vehicle.index() as usize)?
-            .as_ref()?
-            .grant_index?;
-        let staged = self
-            .workspace
-            .conflict_grants
-            .get(grant.get() as usize - 1)?;
-        (staged.vehicle == vehicle)
-            .then(|| staged.passage_range())
-            .flatten()
-    }
 
     /// 只在一份普通 coverage 已被持有时进入此路径。每一跳从占用索引取得物理
     /// 直接前车，遇到链外车辆即结束。成员身份在取得资源前再与账本逐项核验。
@@ -158,7 +140,10 @@ impl StepWorkspace<'_> {
             state,
             range,
             conflict,
-            |member| self.granted_passages(member),
+            super::StagedPassages {
+                motion: &self.workspace.conflict_motion_by_vehicle,
+                grants: &self.workspace.conflict_grants,
+            },
             |state, hop, target| view.downstream_hard_bounds_allow(state, hop, target),
             |owner| {
                 reserve(&mut scratch.owners, 1)?;
@@ -186,17 +171,23 @@ impl StepWorkspace<'_> {
 }
 
 impl StepReadView<'_> {
-    /// 沿直接前车逐车累加车长和后随间距。前视只读已提交预约；仲裁还能读取本拍暂存预约。
+    /// 沿直接前车逐车累加车长和后随间距，按当前阶段可见的授予确定每个成员的通行段。
     fn stack_target(
         self,
         mut state: VehicleState,
         range: ConflictPassageRange,
         conflict: crate::kernel::conflict::ConflictRead<'_>,
-        member_range_for: impl Fn(VehicleHandle) -> Option<ConflictPassageRange>,
+        staged: super::StagedPassages<'_>,
         bounds: impl Fn(VehicleState, u32, DownstreamRoutePoint) -> Result<(), DownstreamEvalError>,
         mut visit: impl FnMut(VehicleHandle) -> Result<(), StepError>,
     ) -> Result<Option<crate::kernel::world::ReservationDownstreamClaimPlan>, StepError> {
         let read = self;
+        let member_range_for = |car| {
+            conflict
+                .reservation(car)
+                .map(|r| r.passage_range())
+                .or_else(|| staged.range_for(car))
+        };
         let invariant = StepError::ConflictInvariantViolation;
         let source = read.compiled_route(range.route()).ok_or(invariant)?;
         let gate = range.admission_gate_hop();
@@ -316,12 +307,13 @@ fn covered(
 }
 
 impl StepReadView<'_> {
-    pub(crate) fn conflict_storage_blocks_approach(
+    pub(in crate::kernel) fn conflict_storage_blocks_approach(
         self,
         state: VehicleState,
         hop: u32,
         conflict: crate::kernel::conflict::ConflictRead<'_>,
         occupied: bool,
+        staged: super::StagedPassages<'_>,
     ) -> Result<bool, StepError> {
         if occupied && self.ordinary_platoon_truncation(state, hop, conflict)? != Some(false) {
             return Ok(true);
@@ -341,7 +333,7 @@ impl StepReadView<'_> {
                 state,
                 range,
                 conflict,
-                |car| conflict.reservation(car).map(|r| r.passage_range()),
+                staged,
                 |state, gate, target| self.committed_downstream_bounds_allow(state, gate, target),
                 |_| Ok(()),
             )?

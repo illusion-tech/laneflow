@@ -756,6 +756,7 @@ pub(super) struct MotionTaskView<'a> {
     pub(super) waiting_plan_by_vehicle: &'a [Option<std::num::NonZeroU32>],
     pub(super) conflict_motion_by_vehicle:
         &'a [Option<crate::kernel::conflict_tick::ConflictMotionPlan>],
+    pub(super) conflict_grants: &'a [crate::kernel::conflict_tick::PreparedConflictGrant],
     pub(super) conflict_next_eligibility: &'a [Option<crate::ConflictEligibilityState>],
     pub(super) conflict_staged: &'a crate::kernel::conflict::ConflictWorkspace,
     pub(super) motion_cache: &'a [MotionCacheEntry],
@@ -876,6 +877,10 @@ impl MotionTaskView<'_> {
                 &self.read.derived.conflict,
                 self.conflict_staged,
             ),
+            crate::kernel::conflict_tick::StagedPassages {
+                motion: self.conflict_motion_by_vehicle,
+                grants: self.conflict_grants,
+            },
         )
     }
 

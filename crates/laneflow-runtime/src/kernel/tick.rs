@@ -1257,6 +1257,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             waiting_plans: &self.workspace.waiting_plans,
             waiting_plan_by_vehicle: &self.workspace.waiting_plan_by_vehicle,
             conflict_motion_by_vehicle: &self.workspace.conflict_motion_by_vehicle,
+            conflict_grants: &self.workspace.conflict_grants,
             conflict_staged: &self.workspace.conflict,
             conflict_next_eligibility: &self.workspace.conflict_next_eligibility,
             motion_cache: &self.workspace.motion_cache,

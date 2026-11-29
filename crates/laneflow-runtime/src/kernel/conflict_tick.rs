@@ -77,6 +77,7 @@ pub(super) fn application_stop_barrier(
             None,
             overlay,
             conflict_read,
+            StagedPassages::default(),
         )?
         .and_then(|barrier| barrier.stop)
         .map(|stop| super::tick::ResourceBarrier {
@@ -741,6 +742,27 @@ pub(crate) struct PreparedConflictGrant {
 impl PreparedConflictGrant {
     pub(crate) fn passage_range(&self) -> Option<ConflictPassageRange> {
         self.reservation.map(|(range, _)| range)
+    }
+}
+
+/// P4 已签发的通行段只读视图。仲裁前使用空视图，P5 借用冻结的同一组记录。
+#[derive(Clone, Copy, Default)]
+pub(super) struct StagedPassages<'a> {
+    pub(super) motion: &'a [Option<ConflictMotionPlan>],
+    pub(super) grants: &'a [PreparedConflictGrant],
+}
+
+impl StagedPassages<'_> {
+    fn range_for(self, vehicle: VehicleHandle) -> Option<ConflictPassageRange> {
+        let index = self
+            .motion
+            .get(vehicle.index() as usize)?
+            .as_ref()?
+            .grant_index?;
+        let grant = self.grants.get(index.get() as usize - 1)?;
+        (grant.vehicle == vehicle)
+            .then(|| grant.passage_range())
+            .flatten()
     }
 }
 

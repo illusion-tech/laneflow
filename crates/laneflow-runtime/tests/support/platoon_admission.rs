@@ -20,8 +20,15 @@ fn extend_route(world: &mut TrafficWorld, base: RouteHandle, key: &str) -> Route
 }
 
 fn scene(fixture: ConflictPolicyFixture) -> (TrafficWorld, [RouteHandle; 2]) {
+    scene_with_conflict(fixture, true)
+}
+
+fn scene_with_conflict(
+    fixture: ConflictPolicyFixture,
+    conflict: bool,
+) -> (TrafficWorld, [RouteHandle; 2]) {
     let revision = compile_road_editing_revision(
-        conflict_road_editing_module_with_shape_and_speed(2, false, true, false, 13., fixture),
+        conflict_road_editing_module_with_shape_and_speed(2, false, conflict, false, 13., fixture),
     );
     let mut world = install_fixture(
         revision.clone(),
@@ -65,6 +72,32 @@ fn spawn(
 
 fn step(world: &mut TrafficWorld) {
     world.step(TickInput::new(100)).unwrap();
+}
+
+#[test]
+fn staged_leader_grant_preserves_followers_motion_before_it_reaches_the_gate() {
+    let run = |conflict| {
+        let (mut world, [route, _]) = scene_with_conflict(
+            ConflictPolicyFixture {
+                short_vehicle: true,
+                close_internal_m: 240.,
+                clearance: Some((1, 180.)),
+                ..Default::default()
+            },
+            conflict,
+        );
+        let leader = spawn(&mut world, route, "dot", 12_900, 13_000);
+        let follower = spawn(&mut world, route, "dot", 8_500, 4_000);
+        assert!(world.conflict_reservation(leader).is_none());
+        step(&mut world);
+        assert_eq!(world.vehicle(leader).unwrap().route_edge_index(), 1);
+        assert_eq!(world.conflict_reservation(leader).is_some(), conflict);
+        assert!(world.conflict_reservation(follower).is_none());
+        let state = world.vehicle(follower).unwrap();
+        assert_eq!(state.route_edge_index(), 0);
+        (state.progress_mm(), state.carry_um(), state.speed_mm_s())
+    };
+    assert_eq!(run(true), run(false));
 }
 
 #[test]
