@@ -80,6 +80,10 @@ name = "revision_cutover"
 required-features = ["native-example"]
 
 [[test]]
+name = "road_cross_section"
+path = "examples/support/road_cross_section.rs"
+
+[[test]]
 name = "quickstart_smoke"
 path = "examples/support/quickstart_smoke.rs"
 
