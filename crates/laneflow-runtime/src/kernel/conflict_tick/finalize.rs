@@ -1,0 +1,985 @@
+use super::decision::{
+    ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, EvaluatedGate, GateMotion,
+    application_stop_barrier, committed_occupied_marks, evaluate_gate_hop, sort_staged_decisions,
+};
+use super::platoon;
+use super::schedule::{
+    ConflictMotionPlan, FINALIZE_MAX_PARTS, FINALIZE_PARALLEL_ROWS, FinalizePart, FinalizeView,
+    PreparedConflictGrant, free_gate_decisions, passage_transitions, plan_resource_row,
+    reservation_passage_total,
+};
+use super::{map_acquire_error, reserve};
+use crate::kernel::conflict::{GrantResourceBundle, WaitingAdmissionEntitlement};
+use crate::{
+    ConflictPassageRange, ManeuverTraversalPhase, ManeuverTraversalState, StepError, VehicleHandle,
+    VehicleState, VehicleStatus,
+};
+use laneflow_static_network::BoundedDistance;
+
+impl crate::kernel::phase::StepWorkspace<'_> {
+    /// 按证明时长重建 approach frontier。已发布近门名单时只重走失效车辆。
+    pub(crate) fn rebuild_conflict_frontier(
+        &mut self,
+        execution: Option<&crate::kernel::execution::ExecutionResources>,
+    ) -> Result<(), StepError> {
+        // 没有任何 gap profile 时不存在 lead frontier 查询；静态 Conflict cell
+        // 仍可能被 protected/uncontrolled 或空 yield coverage 使用。
+        crate::kernel::entry_frontier::rebuild(self, execution)
+    }
+
+    /// 求值单车在前视窗内到达的各 Gate，生成候选或记录无资源决定。
+    pub(crate) fn evaluate_vehicle_gates(
+        &mut self,
+        state: VehicleState,
+        update_sequence: u32,
+        active_index: usize,
+        delta_s: f32,
+        tick: u64,
+    ) -> Result<(), StepError> {
+        let compiled =
+            crate::kernel::tables::compiled_route_for_handle(&self.committed.routes, state.route)
+                .ok_or(StepError::ConflictInvariantViolation)?;
+        // Route cursor 将上一条边终点规范化为下一条边零点；该位置仍然位于
+        // admission Gate boundary，不能因此跳过上一 hop 的正式仲裁。
+        let first_possible_hop = if state.progress_mm == 0 && state.carry_um == 0 {
+            state.route_edge_index.saturating_sub(1)
+        } else {
+            state.route_edge_index
+        };
+        let first_gate = compiled.gate_hops.partition_point({
+            #[cfg(test)]
+            super::route_query_research::note_search("conflict_tick:1482");
+            |hop| *hop < first_possible_hop
+        });
+        let Some(first_hop) = compiled.gate_hops.get(first_gate).copied() else {
+            return Ok(());
+        };
+        let profile = self
+            .binding
+            .revision
+            .traffic()
+            .relations()
+            .vehicle_profile(state.profile)
+            .ok_or(StepError::ConflictInvariantViolation)?;
+        let cached = self
+            .workspace
+            .motion_cache
+            .get(active_index)
+            .copied()
+            .filter(|entry| entry.vehicle == state.handle);
+        let horizon = match cached.and_then(|entry| entry.horizon) {
+            Some(horizon) => horizon,
+            None => crate::kernel::tick::leader_query_horizon(state.speed_mm_s, profile, delta_s)
+                .ok_or(StepError::NonFiniteMotion)?,
+        };
+        let distance = crate::kernel::tables::distance_to_occurrence_start(
+            &compiled.occurrence_segments,
+            &compiled.occurrence_offsets,
+            &compiled.segment_totals,
+            state.route_edge_index as usize,
+            state.progress_mm,
+            first_hop as usize + 1,
+        )
+        .ok_or(StepError::ConflictInvariantViolation)?;
+        let _gate_count = compiled.gate_hops.len();
+        if let Some(entry) = self
+            .workspace
+            .motion_cache
+            .get_mut(active_index)
+            .filter(|entry| entry.vehicle == state.handle)
+        {
+            entry.horizon = Some(horizon);
+        }
+        if !matches!(distance, BoundedDistance::Finite(mm) if mm <= horizon.front_query_mm) {
+            return Ok(());
+        }
+        let waiting_plan = self
+            .workspace
+            .waiting_plan_by_vehicle
+            .get(state.handle.index() as usize)
+            .copied()
+            .flatten()
+            .and_then(|index| {
+                self.workspace
+                    .waiting_plans
+                    .get(index.get() as usize - 1)
+                    .copied()
+            });
+        let waiting_stop = self.waiting_stop_for(&state)?;
+        // R6-1 复审修：拍初已知资源停止目标进申请预览（合同 §3.1.1——申请
+        // 预览仅排除本次待申请资源自身的停止目标，其他资源的停止义务仍
+        // 有效；本拍不可达的车不得挤占本可通行车辆的 staged claim）。缓
+        // 存的 P2 全量版直接复用；最近停止目标恰在本次待申请门上时，循环
+        // 内按门排除重算一版。
+        let tick_stop = application_stop_barrier(
+            self.read_view(),
+            &state,
+            delta_s,
+            compiled,
+            profile,
+            crate::kernel::conflict::ConflictRead::new(
+                &self.committed.conflict,
+                &self.derived.conflict,
+                &self.workspace.conflict,
+            ),
+            crate::kernel::tick::ResourceStopOverlay::default(),
+        )?;
+        let tick_stop_hop = tick_stop.as_ref().map(|barrier| barrier.constraint.hop);
+        let mut basis = None;
+        let motion = cached
+            .and_then(|entry| entry.preview(&self.workspace.motion_previews))
+            .and_then(|preview| preview.with_waiting_stop(waiting_stop))
+            .or_else(|| {
+                self.read_view().preview_active_vehicle_with_basis_output(
+                    state,
+                    delta_s,
+                    waiting_stop,
+                    tick_stop,
+                    Some(horizon),
+                    Some(&mut basis),
+                )
+            })
+            .ok_or(StepError::NonFiniteMotion)?;
+        let preview = motion.next;
+        let mut gate_motion: Option<crate::kernel::tick::MotionPreview> = None;
+        let mut gate_basis = None;
+        if let Some(entry) = self
+            .workspace
+            .motion_cache
+            .get_mut(active_index)
+            .filter(|entry| entry.vehicle == state.handle)
+        {
+            entry.set_preview(&mut self.workspace.motion_previews, motion);
+            if let Some(basis) = basis {
+                entry.basis_index = crate::kernel::tick::store_motion_payload(
+                    &mut self.workspace.motion_bases,
+                    basis,
+                );
+            }
+        }
+        let dispatch_start = compiled
+            .gate_hops
+            .partition_point(|hop| *hop < first_possible_hop);
+        for &gate_hop in &compiled.gate_hops[dispatch_start..] {
+            if self
+                .read_view()
+                .conflict_reservation(state.handle)
+                .is_some()
+            {
+                break;
+            }
+            let gate_edge = compiled.edges[gate_hop as usize];
+            let gate_progress =
+                self.binding.revision.traffic().lane_lengths_millimetres()[gate_edge.index()];
+            // R6-1：reaches 判定用「排除本门自身停止目标」的预览（合同
+            // §3.1.1——本门若获批其停止目标即解除；门上的申请-拒绝流
+            // 程保留）。最近停止目标不在本门时排除不改变结果，直接用
+            // 全量版。全车每拍至多重算一版（最近停止目标唯一）。
+            if tick_stop_hop == Some(gate_hop) && gate_motion.is_none() {
+                let barrier = application_stop_barrier(
+                    self.read_view(),
+                    &state,
+                    delta_s,
+                    compiled,
+                    profile,
+                    crate::kernel::conflict::ConflictRead::new(
+                        &self.committed.conflict,
+                        &self.derived.conflict,
+                        &self.workspace.conflict,
+                    ),
+                    super::tick::ResourceStopOverlay {
+                        exclude_stop_hop: Some(gate_hop),
+                        ..Default::default()
+                    },
+                )?;
+                gate_motion = Some(
+                    self.read_view()
+                        .preview_active_vehicle_with_basis_output(
+                            state,
+                            delta_s,
+                            waiting_stop,
+                            barrier,
+                            Some(horizon),
+                            Some(&mut gate_basis),
+                        )
+                        .ok_or(StepError::NonFiniteMotion)?,
+                );
+            }
+            let preview = if tick_stop_hop == Some(gate_hop) {
+                gate_motion
+                    .as_ref()
+                    .expect("excluded preview computed above")
+                    .next
+            } else {
+                preview
+            };
+            let reaches_gate = preview.route_edge_index > gate_hop
+                || (preview.route_edge_index == gate_hop && preview.progress_mm == gate_progress)
+                || (state.route_edge_index == gate_hop && state.progress_mm == gate_progress);
+            if !reaches_gate {
+                break;
+            }
+            let waiting_index = compiled.waiting.partition_point({
+                #[cfg(test)]
+                super::route_query_research::note_search("conflict_tick:1572");
+                |entry| entry.entry_hop < gate_hop
+            });
+            let waiting = compiled
+                .waiting
+                .get(waiting_index)
+                .copied()
+                .filter(|entry| entry.entry_hop == gate_hop);
+            if waiting.is_some_and(|entry| {
+                state.waiting_membership.is_some_and(|member| {
+                    member.waiting_zone == entry.zone && member.release_hop == entry.release_hop
+                })
+            }) {
+                continue;
+            }
+            // 共用领域段：单 hop Gate 决定求值与分发任务同一实现。
+            let gate = evaluate_gate_hop(
+                self.read_view(),
+                state,
+                compiled,
+                gate_hop,
+                waiting,
+                waiting_plan,
+            )?;
+            if let Some(outcome) = gate.outcome {
+                if waiting.is_none() && gate.range.len == 0 {
+                    // 无资源决定按最终运动范围输出，避免前方资源拒绝后仍报告未到达的 Gate。
+                    if outcome == ConflictDecisionOutcome::NotRequired {
+                        continue;
+                    }
+                    return Ok(());
+                }
+                reserve(&mut self.workspace.conflict_staged_decisions, 1)?;
+                self.workspace
+                    .conflict_staged_decisions
+                    .push(ConflictDecision {
+                        vehicle: state.handle,
+                        vehicle_update_sequence: update_sequence,
+                        anchor: gate.anchor,
+                        passage: gate.passage,
+                        outcome,
+                    });
+                return Ok(());
+            }
+            return self.prepare_resource_candidate(
+                state,
+                update_sequence,
+                tick,
+                EvaluatedGate {
+                    anchor: gate.anchor,
+                    passage: gate.passage,
+                    range: gate.range,
+                    kind: gate.kind.expect("outcome=None ⇒ Candidate"),
+                    waiting_zone: gate.waiting_zone,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// 按稳定顺序仲裁候选：授予组合资源并暂存本拍决定。
+    #[cfg(test)]
+    pub(crate) fn acquire_conflict_candidates(&mut self, tick: u64) -> Result<(), StepError> {
+        self.acquire_conflict_candidates_with(tick, None)
+    }
+
+    pub(super) fn acquire_conflict_candidates_with(
+        &mut self,
+        tick: u64,
+        execution: Option<&crate::kernel::execution::ExecutionResources>,
+    ) -> Result<(), StepError> {
+        let mut scratch = core::mem::take(&mut self.workspace.conflict_schedule.platoon);
+        let result = self.acquire_conflict_candidates_inner(tick, execution, &mut scratch);
+        self.workspace.conflict_schedule.platoon = scratch;
+        result
+    }
+
+    pub(super) fn acquire_conflict_candidates_inner(
+        &mut self,
+        tick: u64,
+        execution: Option<&crate::kernel::execution::ExecutionResources>,
+        scratch: &mut platoon::PlatoonScratch,
+    ) -> Result<(), StepError> {
+        self.workspace.conflict_schedule.prepare(
+            &self.workspace.conflict_candidates,
+            &self.workspace.waiting_plan_by_vehicle,
+        )?;
+        self.prepare_waiting_dependencies(true)?;
+        let marks = committed_occupied_marks(
+            self.conflict_read(),
+            &self.workspace.conflict_candidates,
+            &self.workspace.conflict_candidate_cells,
+            execution,
+        );
+        #[cfg(test)]
+        crate::kernel::conflict::count_conflict_work(|counts| {
+            counts.candidates += self.workspace.conflict_candidates.len();
+        });
+        while let Some(index) = self
+            .workspace
+            .conflict_schedule
+            .next(&self.workspace.conflict_candidates)
+        {
+            let candidate = self.workspace.conflict_candidates[index];
+            let entitlement = candidate
+                .waiting_zone
+                .map(|zone| WaitingAdmissionEntitlement::new(candidate.vehicle, zone, tick));
+            let cycle_clear = if entitlement.is_some() {
+                let plan = self.workspace.waiting_plan_by_vehicle
+                    [candidate.vehicle.index() as usize]
+                    .ok_or(StepError::WaitingInvariantViolation)?
+                    .get() as usize
+                    - 1;
+                self.workspace.waiting_dependencies.stage(plan)?
+            } else {
+                true
+            };
+            // 本拍此前接受的候选也参与最高优先级 Occupied 判定。
+            // yield target 与申请 passage 共用 zone，zone 摘要覆盖两者。
+            let occupied = cycle_clear && {
+                let cells = &self.workspace.conflict_candidate_cells
+                    [candidate.cells_start..candidate.cells_end];
+                match &marks {
+                    Some(marks) => {
+                        marks[index] != 0
+                            || self
+                                .conflict_read()
+                                .cells_staged_unavailable(candidate.vehicle, cells)
+                    }
+                    None => self
+                        .conflict_read()
+                        .cells_unavailable(candidate.vehicle, cells),
+                }
+            };
+            let cells = &self.workspace.conflict_candidate_cells
+                [candidate.cells_start..candidate.cells_end];
+            let truncation = if occupied {
+                let state = self
+                    .vehicle_state(candidate.vehicle)
+                    .ok_or(StepError::ConflictInvariantViolation)?;
+                self.read_view().ordinary_platoon_truncation(
+                    state,
+                    candidate.anchor.hop,
+                    self.conflict_read(),
+                )?
+            } else {
+                None
+            };
+            let shared_target = if truncation == Some(false) {
+                self.platoon_storage(candidate, cells, scratch)?
+            } else {
+                None
+            };
+            let claims = if shared_target.is_some() {
+                scratch.claims.as_slice()
+            } else {
+                &self.workspace.conflict_candidate_downstream
+                    [candidate.downstream_start..candidate.downstream_end]
+            };
+            let reason = if !cycle_clear {
+                Some(ConflictNoGrantReason::WaitingCycle)
+            } else if truncation == Some(true) {
+                Some(ConflictNoGrantReason::PlatoonTruncated)
+            } else if shared_target.is_some() {
+                self.platoon_admission_reason(candidate, cells)?
+            } else if truncation == Some(false) {
+                Some(ConflictNoGrantReason::DownstreamStorageBoundary)
+            } else if occupied {
+                Some(ConflictNoGrantReason::ConflictOccupied)
+            } else {
+                candidate.preflight_no_grant
+            };
+            let reason = if reason.is_none()
+                && self.downstream_hits_active_handoff(
+                    candidate.vehicle,
+                    candidate.follower_min_gap_mm,
+                    claims,
+                )? {
+                Some(ConflictNoGrantReason::DownstreamClaimConflict)
+            } else {
+                reason
+            };
+            let outcome = if let Some(reason) = reason {
+                self.workspace.waiting_dependencies.rollback();
+                ConflictDecisionOutcome::NoGrant(reason)
+            } else {
+                let reservation = match (
+                    candidate.passage_range,
+                    shared_target.or(candidate.downstream_target),
+                ) {
+                    (Some(range), Some(target)) => Some((range, target)),
+                    (None, None) => None,
+                    _ => return Err(StepError::ConflictInvariantViolation),
+                };
+                let result = self
+                    .committed
+                    .prepare_conflict(&mut self.derived, &mut self.workspace.conflict)
+                    .try_acquire_with_platoon(
+                        tick,
+                        GrantResourceBundle {
+                            owner: candidate.vehicle,
+                            follower_min_gap_mm: candidate.follower_min_gap_mm,
+                            cells: &self.workspace.conflict_candidate_cells
+                                [candidate.cells_start..candidate.cells_end],
+                            downstream: claims,
+                            waiting_entitlement: entitlement,
+                        },
+                        if shared_target.is_some() {
+                            &scratch.owners
+                        } else {
+                            &[]
+                        },
+                    );
+                match result {
+                    Ok(grant) => {
+                        self.workspace
+                            .conflict_table_writes
+                            .motion
+                            .note(candidate.vehicle.index() as usize);
+                        self.workspace.conflict_motion_by_vehicle
+                            [candidate.vehicle.index() as usize] = Some(ConflictMotionPlan {
+                            gate_hop: candidate.anchor.hop,
+                            outcome: ConflictDecisionOutcome::Granted,
+                            grant_index: std::num::NonZeroU32::new(
+                                u32::try_from(self.workspace.conflict_grants.len())
+                                    .map_err(|_| StepError::ConflictInvariantViolation)?
+                                    + 1,
+                            ),
+                        });
+                        self.activate_waiting_claim(candidate.vehicle, candidate.anchor.hop)?;
+                        if entitlement.is_some() {
+                            self.workspace.waiting_dependencies.accept();
+                        }
+                        self.workspace.conflict_grants.push(PreparedConflictGrant {
+                            vehicle: candidate.vehicle,
+                            gate_hop: candidate.anchor.hop,
+                            reservation,
+                            grant,
+                        });
+                        ConflictDecisionOutcome::Granted
+                    }
+                    Err(error) => {
+                        self.workspace.waiting_dependencies.rollback();
+                        ConflictDecisionOutcome::NoGrant(map_acquire_error(error)?)
+                    }
+                }
+            };
+            self.workspace.conflict_motion_by_vehicle[candidate.vehicle.index() as usize]
+                .as_mut()
+                .expect("candidate has motion slot")
+                .outcome = outcome;
+            self.workspace
+                .conflict_staged_decisions
+                .push(ConflictDecision {
+                    vehicle: candidate.vehicle,
+                    vehicle_update_sequence: candidate.vehicle_update_sequence,
+                    anchor: candidate.anchor,
+                    passage: candidate.passage,
+                    outcome,
+                });
+        }
+        Ok(())
+    }
+
+    pub(super) fn downstream_hits_active_handoff(
+        &self,
+        owner: VehicleHandle,
+        gap: u32,
+        claims: &[crate::DownstreamInterval],
+    ) -> Result<bool, StepError> {
+        if claims.is_empty() {
+            return Ok(false);
+        }
+        for active in &self.committed.handoffs {
+            if active.vehicle == owner {
+                continue;
+            }
+            let state = self
+                .vehicle_state(active.vehicle)
+                .ok_or(StepError::ConflictInvariantViolation)?;
+            let profile = self
+                .binding
+                .revision
+                .traffic()
+                .relations()
+                .vehicle_profile(state.profile)
+                .ok_or(StepError::ConflictInvariantViolation)?;
+            for protection in &active.protections {
+                let interval = crate::DownstreamInterval::new(
+                    protection.edge,
+                    protection.start_mm,
+                    protection.end_mm,
+                )
+                .ok_or(StepError::ConflictInvariantViolation)?;
+                if claims.iter().any(|claim| {
+                    crate::kernel::conflict::intervals_conflict(
+                        *claim,
+                        gap,
+                        interval,
+                        profile.min_gap_mm(),
+                    )
+                }) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// 资源仲裁完成后，以最终可达范围输出无资源 Gate 决定；同样覆盖本拍已有 reservation 的车辆。
+    #[cfg(test)]
+    pub(crate) fn stage_resource_free_gate_decisions(
+        &mut self,
+        next: &VehicleState,
+        update_sequence: u32,
+    ) -> Result<(), StepError> {
+        let previous = self
+            .vehicle_state(next.handle)
+            .ok_or(StepError::ConflictInvariantViolation)?;
+        self.stage_resource_free_gate_fields(
+            GateMotion {
+                handle: next.handle,
+                route: next.route,
+                profile: next.profile,
+                previous: (&previous).into(),
+                next: next.into(),
+            },
+            update_sequence,
+        )
+    }
+
+    pub(super) fn stage_resource_free_gate_fields(
+        &mut self,
+        fields: GateMotion,
+        update_sequence: u32,
+    ) -> Result<(), StepError> {
+        let read = crate::kernel::phase::StepReadView {
+            handoff_grants: None,
+            binding: self.binding,
+            committed: &self.committed,
+            derived: &self.derived,
+            contender_frontier: None,
+        };
+        let decisions = &mut self.workspace.conflict_staged_decisions;
+        free_gate_decisions(read, fields, update_sequence, |decision| {
+            reserve(decisions, 1)?;
+            decisions.push(decision);
+            Ok(())
+        })
+    }
+
+    /// 在 mutation boundary 前验证并定稿本拍 Conflict 提交计划。
+    #[cfg(test)]
+    pub(crate) fn finalize_conflict_step(
+        &mut self,
+        updates: &mut super::motion_updates::MotionUpdates,
+    ) -> Result<(), StepError> {
+        self.finalize_conflict_step_with(updates, None)
+    }
+
+    /// 同 [`Self::finalize_conflict_step`]；多线程时资源行先并行只读规划，再按行序落账。
+    pub(crate) fn finalize_conflict_step_with(
+        &mut self,
+        updates: &mut super::motion_updates::MotionUpdates,
+        execution: Option<&crate::kernel::execution::ExecutionResources>,
+    ) -> Result<(), StepError> {
+        self.workspace.conflict_passage_transitions.clear();
+        self.workspace.conflict_changed_owners.clear();
+        let grant_passages: usize = self
+            .workspace
+            .conflict_grants
+            .iter()
+            .filter_map(PreparedConflictGrant::passage_range)
+            .map(|range| range.passage_count() as usize)
+            .sum();
+        let parallel = execution.filter(|resources| {
+            resources.coordinator_parallel()
+                && updates.resource_rows().len() >= FINALIZE_PARALLEL_ROWS
+        });
+        // 多线程时资源行 reservation 区间在规划段内顺带求和，规划只读、无副作用，
+        // 落账前再预留，结果与先预留后规划相同。
+        if parallel.is_none() {
+            let reservation_passages =
+                reservation_passage_total(self.read_view(), updates, updates.resource_rows());
+            self.reserve_finalize_outputs(grant_passages + reservation_passages)?;
+        }
+
+        // live_order 同时包含 parked/completed；双游标合并两份有序列表，保留正式更新序号。
+        match parallel {
+            Some(resources) => {
+                self.finalize_resource_rows_parallel(updates, resources, grant_passages)?
+            }
+            None => {
+                let mut update_sequence = 0;
+                for resource_index in 0..updates.resource_rows().len() {
+                    let index = updates.resource_rows()[resource_index];
+                    let row = updates.row(index, &self.committed.vehicles);
+                    let handle = row.source.handle();
+                    let position = row.position();
+                    let waiting = super::waiting::WaitingTraversalInput {
+                        route: row.source.route(),
+                        profile: row.source.profile(),
+                        position,
+                        status: row.status(),
+                        waiting_membership: row.control().waiting,
+                    };
+                    let fields = GateMotion {
+                        handle,
+                        route: waiting.route,
+                        profile: waiting.profile,
+                        previous: row.source.position(),
+                        next: position,
+                    };
+                    while self.committed.live_order.get(update_sequence) != Some(&handle) {
+                        update_sequence += 1;
+                        if update_sequence >= self.committed.live_order.len() {
+                            return Err(StepError::ConflictInvariantViolation);
+                        }
+                    }
+                    self.stage_resource_free_gate_fields(
+                        fields,
+                        u32::try_from(update_sequence)
+                            .map_err(|_| StepError::ConflictInvariantViolation)?,
+                    )?;
+                    #[cfg(test)]
+                    crate::kernel::conflict::count_conflict_work(|counts| {
+                        counts.vehicle_grant_lookups += 1
+                    });
+                    let grant_index = self.workspace.conflict_motion_by_vehicle
+                        [handle.index() as usize]
+                        .and_then(|plan| plan.grant_index)
+                        .map(|index| index.get() as usize - 1);
+                    let crossed = grant_index.is_some_and(|index| {
+                        position.route_edge_index > self.workspace.conflict_grants[index].gate_hop
+                    });
+                    if crossed {
+                        self.workspace.conflict_next_eligibility[handle.index() as usize] = None;
+                    }
+                    let range = grant_index
+                        .filter(|_| crossed)
+                        .and_then(|index| self.workspace.conflict_grants[index].passage_range())
+                        .or_else(|| {
+                            self.conflict_reservation(handle)
+                                .map(|reservation| reservation.passage_range())
+                        });
+                    let all_clear = match range {
+                        Some(range) => {
+                            let next = updates.row(index, &self.committed.vehicles).state();
+                            self.stage_passage_transitions(next, range)?
+                        }
+                        None => true,
+                    };
+                    let maneuver = if all_clear {
+                        self.read_view()
+                            .derive_waiting_traversal_input(waiting, true)?
+                    } else {
+                        Some(ManeuverTraversalState {
+                            route: waiting.route,
+                            maneuver_occurrence_index: range
+                                .expect("uncleared coverage")
+                                .maneuver_occurrence_index(),
+                            phase: ManeuverTraversalPhase::Clearing {
+                                admission_gate_hop: range
+                                    .expect("uncleared coverage")
+                                    .admission_gate_hop(),
+                            },
+                        })
+                    };
+                    if (!all_clear && waiting.waiting_membership.is_some())
+                        || (waiting.status != VehicleStatus::Active
+                            && (maneuver.is_some() || waiting.waiting_membership.is_some()))
+                    {
+                        return Err(StepError::ConflictInvariantViolation);
+                    }
+                    let slot = handle.index() as usize;
+                    if let Some(eligibility) = self.workspace.conflict_next_eligibility[slot] {
+                        let mut next = updates.row(index, &self.committed.vehicles).state();
+                        next.maneuver_traversal = maneuver;
+                        if !self.conflict_eligibility_valid_with_signals(
+                            &next,
+                            eligibility,
+                            &self.workspace.next_signal_aspects,
+                        ) {
+                            self.workspace.conflict_next_eligibility[slot] = None;
+                        }
+                    }
+                    updates.set_control(
+                        index,
+                        waiting.status,
+                        maneuver,
+                        waiting.waiting_membership,
+                        &self.committed.vehicles,
+                    )?;
+                }
+
+                // 在 mutation boundary 前验证完整提交计划；失败仍只丢弃 tick-local staging。
+            }
+        }
+
+        for prepared in &self.workspace.conflict_grants {
+            #[cfg(test)]
+            crate::kernel::conflict::count_conflict_work(|counts| counts.grant_update_lookups += 1);
+            let index = self.workspace.next_state_by_vehicle[prepared.vehicle.index() as usize]
+                .checked_sub(1)
+                .ok_or(StepError::ConflictInvariantViolation)? as usize;
+            let next = updates
+                .try_get(index, &self.committed.vehicles)
+                .map(|(_, next)| next)
+                .filter(|next| next.handle == prepared.vehicle)
+                .ok_or(StepError::ConflictInvariantViolation)?;
+            if next.route_edge_index <= prepared.gate_hop {
+                continue;
+            }
+            match prepared.reservation {
+                Some((range, target)) => self
+                    .conflict_read()
+                    .validate_gate_crossing(&prepared.grant, range, target)
+                    .map_err(|_| StepError::ConflictInvariantViolation)?,
+                None => self
+                    .conflict_read()
+                    .validate_pure_waiting_grant(&prepared.grant)
+                    .map_err(|_| StepError::ConflictInvariantViolation)?,
+            }
+        }
+        for transition in self.workspace.conflict_passage_transitions.iter().copied() {
+            if !self
+                .conflict_read()
+                .passage_transition_valid_after_staged_commits(
+                    transition.vehicle,
+                    transition.address,
+                    transition.enter,
+                    transition.clear,
+                )
+            {
+                return Err(StepError::ConflictInvariantViolation);
+            }
+        }
+
+        #[cfg(test)]
+        let sparse_sort =
+            super::sparse_cost_research::begin(4, self.workspace.conflict_staged_decisions.len());
+        sort_staged_decisions(
+            &mut self.workspace.conflict_staged_decisions,
+            &mut self.workspace.conflict_candidate_order,
+        );
+        #[cfg(test)]
+        drop(sparse_sort);
+
+        Ok(())
+    }
+
+    /// 预留本拍通行区间转移（及日志开启时的变更 owner）所需容量。
+    pub(super) fn reserve_finalize_outputs(
+        &mut self,
+        transition_capacity: usize,
+    ) -> Result<(), StepError> {
+        reserve(
+            &mut self.workspace.conflict_passage_transitions,
+            transition_capacity,
+        )?;
+        if self.journal_armed {
+            reserve(
+                &mut self.workspace.conflict_changed_owners,
+                transition_capacity
+                    .checked_add(self.workspace.conflict_grants.len())
+                    .ok_or(StepError::ConflictInvariantViolation)?,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 按车辆新位置暂存冲突通行段的进入/清空转移；返回是否全部清空。
+    /// 资源行收尾的并行版本：各段只读规划连续资源行（Gate 定稿决定、通行区间转移、
+    /// 机动穿越状态与资格是否失效），协调器再按资源行顺序落账：推进 live 序号、
+    /// 补写决定的更新序号、追加转移、清除失效资格并写控制记录。规划只读拍初
+    /// 已提交状态与本拍暂存，彼此不依赖；落账顺序与串行循环一致，首错取最早的行。
+    pub(super) fn finalize_resource_rows_parallel(
+        &mut self,
+        updates: &mut super::motion_updates::MotionUpdates,
+        resources: &crate::kernel::execution::ExecutionResources,
+        grant_passages: usize,
+    ) -> Result<(), StepError> {
+        let rows = updates.resource_rows().len();
+        let mut guard = resources
+            .finalize_parts()
+            .expect("private coordinator buffer");
+        let wanted = resources
+            .dispatch_threads()
+            .saturating_mul(4)
+            .min(FINALIZE_MAX_PARTS)
+            .min(rows)
+            .max(1);
+        let present = guard.len();
+        if present < wanted {
+            guard
+                .try_reserve(wanted - present)
+                .map_err(|_| StepError::ConflictScratchAllocFailed)?;
+            guard.resize_with(wanted, FinalizePart::default);
+        }
+        let span = rows.div_ceil(wanted).max(1);
+        // 段内决定与转移通常每行至多一两条；按段长预留，稳态各拍不再增长。
+        for part in guard.iter_mut().take(wanted) {
+            part.rows.clear();
+            part.decisions.clear();
+            part.transitions.clear();
+            part.reservation_passages = 0;
+            part.rows
+                .try_reserve(span)
+                .and_then(|()| part.decisions.try_reserve(span))
+                .and_then(|()| part.transitions.try_reserve(span))
+                .map_err(|_| StepError::ConflictScratchAllocFailed)?;
+        }
+        {
+            let view = FinalizeView {
+                read: crate::kernel::phase::StepReadView {
+                    handoff_grants: None,
+                    binding: self.binding,
+                    committed: &self.committed,
+                    derived: &self.derived,
+                    contender_frontier: None,
+                },
+                conflict: crate::kernel::conflict::ConflictRead::new(
+                    &self.committed.conflict,
+                    &self.derived.conflict,
+                    &self.workspace.conflict,
+                ),
+                grants: &self.workspace.conflict_grants,
+                motion_by_vehicle: &self.workspace.conflict_motion_by_vehicle,
+                next_eligibility: &self.workspace.conflict_next_eligibility,
+                signals: &self.workspace.next_signal_aspects,
+                updates: &*updates,
+            };
+            let view = &view;
+            resources.for_each_part(&mut guard[..wanted], 1, |part, output| {
+                let part_output = &mut output[0];
+                let start = (part * span).min(rows);
+                let end = (start + span).min(rows);
+                part_output.reservation_passages = reservation_passage_total(
+                    view.read,
+                    view.updates,
+                    &view.updates.resource_rows()[start..end],
+                );
+                for resource_index in start..end {
+                    let index = view.updates.resource_rows()[resource_index];
+                    let plan = plan_resource_row(
+                        view,
+                        index,
+                        &mut part_output.decisions,
+                        &mut part_output.transitions,
+                    );
+                    let failed = plan.error.is_some();
+                    part_output.rows.push(plan);
+                    if failed {
+                        break;
+                    }
+                }
+            });
+        }
+        let reservation_passages: usize = guard
+            .iter()
+            .take(wanted)
+            .map(|part| part.reservation_passages)
+            .sum();
+        self.reserve_finalize_outputs(grant_passages + reservation_passages)?;
+        let mut update_sequence = 0;
+        for part in guard.iter().take(wanted) {
+            let mut decisions_start = 0;
+            let mut transitions_start = 0;
+            for plan in &part.rows {
+                // 句柄在 live 序中唯一：查到的序号不早于当前游标时就是前移查找
+                // 会停下的位置，否则前移查找必然走到末尾失败。
+                match plan.sequence {
+                    Some(Some(rank)) if rank as usize >= update_sequence => {
+                        update_sequence = rank as usize;
+                    }
+                    Some(_) => return Err(StepError::ConflictInvariantViolation),
+                    None => {
+                        while self.committed.live_order.get(update_sequence) != Some(&plan.handle) {
+                            update_sequence += 1;
+                            if update_sequence >= self.committed.live_order.len() {
+                                return Err(StepError::ConflictInvariantViolation);
+                            }
+                        }
+                    }
+                }
+                let sequence = u32::try_from(update_sequence)
+                    .map_err(|_| StepError::ConflictInvariantViolation)?;
+                if let Some(error) = plan.error {
+                    return Err(error);
+                }
+                #[cfg(test)]
+                crate::kernel::conflict::count_conflict_work(|counts| {
+                    counts.vehicle_grant_lookups += 1
+                });
+                let decisions = &part.decisions[decisions_start..plan.decisions_end];
+                reserve(
+                    &mut self.workspace.conflict_staged_decisions,
+                    decisions.len(),
+                )?;
+                for decision in decisions {
+                    let mut decision = *decision;
+                    decision.vehicle_update_sequence = sequence;
+                    self.workspace.conflict_staged_decisions.push(decision);
+                }
+                let transitions = &part.transitions[transitions_start..plan.transitions_end];
+                reserve(
+                    &mut self.workspace.conflict_passage_transitions,
+                    transitions.len(),
+                )?;
+                self.workspace
+                    .conflict_passage_transitions
+                    .extend_from_slice(transitions);
+                decisions_start = plan.decisions_end;
+                transitions_start = plan.transitions_end;
+                if plan.clear_eligibility {
+                    self.workspace.conflict_next_eligibility[plan.handle.index() as usize] = None;
+                }
+                match plan.control_changed {
+                    Some(changed) => updates.set_control_changed(
+                        plan.index,
+                        plan.status,
+                        plan.maneuver,
+                        plan.waiting_membership,
+                        changed,
+                    )?,
+                    None => updates.set_control(
+                        plan.index,
+                        plan.status,
+                        plan.maneuver,
+                        plan.waiting_membership,
+                        &self.committed.vehicles,
+                    )?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stage_passage_transitions(
+        &mut self,
+        next: VehicleState,
+        range: ConflictPassageRange,
+    ) -> Result<bool, StepError> {
+        let read = crate::kernel::phase::StepReadView {
+            handoff_grants: None,
+            binding: self.binding,
+            committed: &self.committed,
+            derived: &self.derived,
+            contender_frontier: None,
+        };
+        let conflict = crate::kernel::conflict::ConflictRead::new(
+            &self.committed.conflict,
+            &self.derived.conflict,
+            &self.workspace.conflict,
+        );
+        let transitions = &mut self.workspace.conflict_passage_transitions;
+        passage_transitions(read, conflict, next, range, |transition| {
+            transitions.push(transition);
+            Ok(())
+        })
+    }
+}
