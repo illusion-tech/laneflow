@@ -52,6 +52,7 @@ const ROAD_10K_16: RoadWindowBaseline = RoadWindowBaseline {
     expected_digest: ROAD_10K_16_DIGEST,
 };
 const ROAD_10K_16_DIGEST: &str = "ed2b6bad629c949363eefd954950306a84e7dbbf7fc405e3f6d201e740b43730";
+#[cfg(feature = "placement-fixtures")]
 const STATE_DIGEST: &str = "d705252b005aba2101b037151e282fad5b2234c8fec968c42beea8304dd75ed0";
 
 #[test]

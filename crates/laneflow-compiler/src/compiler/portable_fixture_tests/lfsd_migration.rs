@@ -496,12 +496,11 @@ fn portable_migration_pair_carries_expected_semantics() {
 }
 
 #[test]
-fn regenerate_format_derived_migration_when_requested() {
-    if std::env::var_os("DUMP_PORTABLE").is_none() {
+fn dump_portable_migration_when_requested() {
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_none() {
         return;
     }
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/portable/lfsd-migration");
+    let dir = format_derived_fixture_directory("lfsd-migration");
     std::fs::create_dir_all(&dir).unwrap();
     let (base, target) = migration_pair();
     std::fs::write(dir.join("base.lfca"), base.canonical_artifact().bytes()).unwrap();

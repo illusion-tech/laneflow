@@ -539,20 +539,31 @@ limit.consumer_policy()),
 }
 
 #[test]
-fn regenerate_format_derived_policy_members_fixture() {
+fn policy_diff_fixed_bytes_cover_all_four_complete_member_values() {
     let base = root(&fixture());
     let target = root(&changed_fixture());
     let diff = generate(&base, &target);
     let bytes = raw_bytes(&diff);
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/portable/lfsd-policy-members");
-    if std::env::var_os("DUMP_PORTABLE").is_some() {
+    let dir = crate::compiler::portable_fixture_tests::format_derived_fixture_directory(
+        "lfsd-policy-members",
+    );
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("base.lfca"), &base).unwrap();
         std::fs::write(dir.join("target.lfca"), &target).unwrap();
         std::fs::write(dir.join("expected.lfsd"), &bytes).unwrap();
         return;
     }
+    laneflow_artifact_inspect::assert_portable_object_matches!(
+        base.as_ref(),
+        include_bytes!("../../../../../tests/fixtures/portable/lfsd-policy-members/base.lfca"),
+        "lfsd-policy-members/base.lfca（format-derived --write 重生成）"
+    );
+    laneflow_artifact_inspect::assert_portable_object_matches!(
+        target.as_ref(),
+        include_bytes!("../../../../../tests/fixtures/portable/lfsd-policy-members/target.lfca"),
+        "lfsd-policy-members/target.lfca（format-derived --write 重生成）"
+    );
     laneflow_artifact_inspect::assert_portable_object_matches!(
         bytes.as_ref(),
         include_bytes!("../../../../../tests/fixtures/portable/lfsd-policy-members/expected.lfsd"),

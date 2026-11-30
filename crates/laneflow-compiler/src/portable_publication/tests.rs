@@ -482,7 +482,7 @@ fn checker_does_not_treat_complete_bundle_as_staged_chunk_scratch() {
 }
 
 #[test]
-fn regenerate_format_derived_lfcp_fixture() {
+fn lfcp_v2_exact_bytes_are_deterministic() {
     let candidate = portable_fixture_tests::full_spatial_portable_fixture_candidate();
     let checked = checked_bundle(&candidate);
     let provenance = PortablePublicationProvenance::new(
@@ -493,9 +493,11 @@ fn regenerate_format_derived_lfcp_fixture() {
     );
     let first = build_lfcp(&checked, &provenance, FormatLimits::HARD).unwrap();
     let second = build_lfcp(&checked, &provenance, FormatLimits::HARD).unwrap();
-    if std::env::var_os("DUMP_PORTABLE").is_some() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/portable/lfcp-min-bindings");
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
+        let dir = crate::compiler::portable_fixture_tests::format_derived_fixture_directory(
+            "lfcp-min-bindings",
+        );
+        std::fs::create_dir_all(&dir).unwrap();
         let hex = first
             .bytes()
             .iter()

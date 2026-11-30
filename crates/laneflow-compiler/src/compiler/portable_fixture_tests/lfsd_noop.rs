@@ -78,12 +78,11 @@ fn portable_full_spatial_noop_diff_matches_frozen_exact_bytes() {
 }
 
 #[test]
-fn regenerate_format_derived_noop_when_requested() {
-    if std::env::var_os("DUMP_PORTABLE").is_none() {
+fn dump_portable_noop_when_requested() {
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_none() {
         return;
     }
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/portable/lfsd-noop");
+    let dir = format_derived_fixture_directory("lfsd-noop");
     std::fs::create_dir_all(&dir).unwrap();
     let candidate = candidate_from_current_source();
     std::fs::write(dir.join("expected.lfsd"), candidate.semantic_diff().bytes()).unwrap();

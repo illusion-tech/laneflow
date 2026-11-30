@@ -299,12 +299,11 @@ fn portable_change_set_diff_matches_frozen_exact_bytes() {
 }
 
 #[test]
-fn regenerate_format_derived_change_set_when_requested() {
-    if std::env::var_os("DUMP_PORTABLE").is_none() {
+fn dump_portable_change_set_when_requested() {
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_none() {
         return;
     }
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/portable/lfsd-change-set");
+    let dir = format_derived_fixture_directory("lfsd-change-set");
     std::fs::create_dir_all(&dir).unwrap();
     let (_, target) = candidate();
     std::fs::write(dir.join("expected.lfsd"), target.semantic_diff().bytes()).unwrap();

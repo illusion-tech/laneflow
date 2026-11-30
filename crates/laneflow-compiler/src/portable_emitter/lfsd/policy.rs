@@ -155,4 +155,4 @@ fn checked_utf8<'a>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

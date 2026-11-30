@@ -1,8 +1,6 @@
 use super::*;
 mod diff;
 
-const FULL_LFCA: &[u8] =
-    include_bytes!("../../../../tests/fixtures/portable/lfca-full-spatial/expected.lfca");
 const MISMATCH: PortableEmissionError = PortableEmissionError::DiffBaseSemanticMismatch;
 
 fn own_row(input: RegistryCheckedRowView<'_>) -> OwnedRow {
@@ -55,8 +53,16 @@ fn evidence_keys(keys: &[&str]) -> OwnedValue {
 }
 
 fn fixture() -> OwnedObject {
+    fixture_from(
+        crate::compiler::portable_fixture_tests::full_spatial_portable_fixture_candidate()
+            .canonical_artifact()
+            .bytes(),
+    )
+}
+
+pub(crate) fn fixture_from(full_lfca: &[u8]) -> OwnedObject {
     let input = preflight_object_values(
-        FULL_LFCA,
+        full_lfca,
         PortableObjectKind::CanonicalArtifact,
         FormatLimits::HARD,
     )
@@ -158,6 +164,13 @@ fn fixture() -> OwnedObject {
     ])]
     .into();
     object
+}
+
+pub(crate) fn policy_reference_fixture_bytes() -> Box<[u8]> {
+    let mut object = fixture();
+    let revision = network_revision(&raw_bytes(&object), FormatLimits::HARD).unwrap();
+    set_lfca_network_revision(&mut object, revision).unwrap();
+    raw_bytes(&object)
 }
 
 fn raw_bytes(object: &OwnedObject) -> Box<[u8]> {
@@ -366,14 +379,15 @@ fn artifact_diff_rejects_dangling_policy_in_both_roots() {
 }
 
 #[test]
-fn regenerate_format_derived_policy_reference_fixture() {
+fn policy_reference_fixture_matches_frozen_bytes() {
     let mut object = fixture();
     let revision = network_revision(&raw_bytes(&object), FormatLimits::HARD).unwrap();
     set_lfca_network_revision(&mut object, revision).unwrap();
     let bytes = raw_bytes(&object);
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/portable/lfca-policy-references");
-    if std::env::var_os("DUMP_PORTABLE").is_some() {
+    let dir = crate::compiler::portable_fixture_tests::format_derived_fixture_directory(
+        "lfca-policy-references",
+    );
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("expected.lfca"), &bytes).unwrap();
         return;

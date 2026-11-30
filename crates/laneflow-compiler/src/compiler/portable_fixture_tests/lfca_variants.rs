@@ -417,12 +417,11 @@ pub(super) fn min_headless_portable_fixture_candidate() -> crate::PortablePublic
 }
 
 #[test]
-fn regenerate_format_derived_variants_when_requested() {
-    if std::env::var_os("DUMP_PORTABLE").is_none() {
+fn dump_portable_variants_when_requested() {
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_none() {
         return;
     }
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/portable/lfca-variants");
+    let dir = format_derived_fixture_directory("lfca-variants");
     std::fs::create_dir_all(&dir).unwrap();
     let write_lfca = |name: &str, bytes: &[u8]| {
         std::fs::write(dir.join(name), bytes).unwrap();
