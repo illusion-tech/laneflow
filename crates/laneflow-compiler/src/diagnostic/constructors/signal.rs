@@ -5,6 +5,30 @@ use super::super::violation::{AccessCapability, AccessPlane, AccessRegulationFie
 use crate::SourceLocation;
 use laneflow_static_contract::EntityKind;
 
+/// 一条准入规则所声明法规来源的规则键、法域与版本。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AccessRegulationSource<'a> {
+    /// 声明该法规来源的准入规则稳定键。
+    pub(crate) rule_key: &'a str,
+    /// 法规来源的法域。
+    pub(crate) jurisdiction: &'a str,
+    /// 法规来源的版本。
+    pub(crate) version: &'a str,
+}
+
+/// 准入规则裁决的完整冲突键：准入平面、目标实体与参与者类别。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AccessRuleConflictKey<'a> {
+    /// 规则所在的准入平面。
+    pub(crate) plane: AccessPlane,
+    /// 目标实体类别。
+    pub(crate) target_kind: EntityKind,
+    /// 目标实体稳定键。
+    pub(crate) target_key: &'a str,
+    /// 参与者类别稳定键。
+    pub(crate) participant_class_key: &'a str,
+}
+
 impl Diagnostic {
     /// 构造信号控制器没有任何信号组成员的诊断。
     pub(crate) fn empty_signal_controller_groups(
@@ -152,7 +176,6 @@ impl Diagnostic {
     }
 
     /// 构造相位重复定义同一信号组状态的诊断。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn duplicate_signal_phase_group(
         controller_key: &str,
         phase_key: &str,
@@ -331,40 +354,31 @@ impl Diagnostic {
     }
 
     /// 构造同一编译单元中法规来源法域或版本不一致的诊断。
-    #[expect(clippy::too_many_arguments, reason = "诊断必须保留两份完整法规来源")]
     pub(crate) fn access_regulation_mismatch(
-        first_rule_key: &str,
-        first_jurisdiction: &str,
-        first_version: &str,
-        second_rule_key: &str,
-        second_jurisdiction: &str,
-        second_version: &str,
+        first: AccessRegulationSource<'_>,
+        second: AccessRegulationSource<'_>,
         primary_span: impl Into<SourceLocation>,
         related_span: impl Into<SourceLocation>,
     ) -> Self {
         Self::error_with_context(
             DiagnosticCode::AccessRegulationMismatch,
             DiagnosticPayload::AccessRegulationMismatch {
-                first_rule_key: first_rule_key.into(),
-                first_jurisdiction: first_jurisdiction.into(),
-                first_version: first_version.into(),
-                second_rule_key: second_rule_key.into(),
-                second_jurisdiction: second_jurisdiction.into(),
-                second_version: second_version.into(),
+                first_rule_key: first.rule_key.into(),
+                first_jurisdiction: first.jurisdiction.into(),
+                first_version: first.version.into(),
+                second_rule_key: second.rule_key.into(),
+                second_jurisdiction: second.jurisdiction.into(),
+                second_version: second.version.into(),
             },
             Some(primary_span),
             vec![related_span.into()].into_boxed_slice(),
-            Some(second_rule_key.into()),
+            Some(second.rule_key.into()),
         )
     }
 
     /// 构造规范裁决后仍存在效果相反且完全并列的准入规则的诊断。
-    #[expect(clippy::too_many_arguments, reason = "诊断必须保留完整裁决冲突键")]
     pub(crate) fn access_rule_ambiguity(
-        plane: AccessPlane,
-        target_kind: EntityKind,
-        target_key: &str,
-        participant_class_key: &str,
+        conflict: AccessRuleConflictKey<'_>,
         first_rule_key: &str,
         second_rule_key: &str,
         primary_span: impl Into<SourceLocation>,
@@ -373,10 +387,10 @@ impl Diagnostic {
         Self::error_with_context(
             DiagnosticCode::AccessRuleAmbiguity,
             DiagnosticPayload::AccessRuleAmbiguity {
-                plane,
-                target_kind,
-                target_key: target_key.into(),
-                participant_class_key: participant_class_key.into(),
+                plane: conflict.plane,
+                target_kind: conflict.target_kind,
+                target_key: conflict.target_key.into(),
+                participant_class_key: conflict.participant_class_key.into(),
                 first_rule_key: first_rule_key.into(),
                 second_rule_key: second_rule_key.into(),
             },

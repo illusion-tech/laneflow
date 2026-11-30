@@ -9,7 +9,7 @@ use laneflow_static_contract::{
 
 use crate::arena::{ArenaKeyOverflow, TableRange, TypedArena};
 use crate::declaration::TypedAstDeclaration;
-use crate::diagnostic::DiagnosticCollector;
+use crate::diagnostic::{DiagnosticCollector, ParkingAnchorProgress};
 use crate::identity::{IdentityFieldInput, IdentityRegistry};
 use crate::module::ResolvedSourceLocation;
 use crate::{CompilationUnit, Diagnostic, DiagnosticBundle, ParkingAnchorRole, SourceLocation};
@@ -549,10 +549,12 @@ fn diagnose_parking_anchors_against_emitted_length<'a>(
                     &space.stable_key,
                     role,
                     &edge.stable_key,
-                    f64::from(progress_mm) / 1_000.0,
-                    f64::from(length_mm) / 1_000.0,
-                    min_progress_mm,
-                    max_progress_mm,
+                    ParkingAnchorProgress {
+                        progress_meters: f64::from(progress_mm) / 1_000.0,
+                        edge_length_meters: f64::from(length_mm) / 1_000.0,
+                        min_progress_mm,
+                        max_progress_mm,
+                    },
                     anchor.progress_source_span.clone(),
                 );
                 diagnostic.set_canonical_module_order(space.module.raw());
@@ -582,10 +584,12 @@ fn diagnose_parking_anchors_against_emitted_length<'a>(
                         &facility.stable_key,
                         role,
                         &edge.stable_key,
-                        f64::from(anchor.progress_mm) / 1_000.0,
-                        f64::from(edge.length_mm) / 1_000.0,
-                        min_progress_mm,
-                        max_progress_mm,
+                        ParkingAnchorProgress {
+                            progress_meters: f64::from(anchor.progress_mm) / 1_000.0,
+                            edge_length_meters: f64::from(edge.length_mm) / 1_000.0,
+                            min_progress_mm,
+                            max_progress_mm,
+                        },
                         anchor.progress_source_span.clone(),
                     );
                     diagnostic.set_canonical_module_order(facility.module.raw());

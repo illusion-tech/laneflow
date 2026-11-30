@@ -21,6 +21,9 @@ mod source;
 mod violation;
 
 pub use self::code::DiagnosticCode;
+pub(crate) use self::constructors::{
+    AccessRegulationSource, AccessRuleConflictKey, ParkingAnchorProgress,
+};
 pub(crate) use self::display::ScalarViolationDisplay;
 pub use self::payload::DiagnosticPayload;
 pub use self::source::{SourcePosition, SourceSpan};
