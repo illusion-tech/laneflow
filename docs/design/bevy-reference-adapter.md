@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-bevy-reference-adapter"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-03"
+revised_date = "2026-11-30"
 summary = "定义 Bevy 参考适配器的接入与生命周期。"
 scope = "Bevy 0.20 Reference Adapter、headless 集成验证、可选调试可视化与最小 native example"
 applicability = "#applicability"
@@ -91,7 +91,10 @@ Bevy 拥有 outer frame 与宿主 schedule。LaneFlow 不修改宿主全局 `Tim
 5. 达到上限后保留 backlog；不得静默丢弃 simulation time。
 6. 每次 Runtime step 成功提交后，才允许读取 snapshot/events 并构造 presentation 输入。
 
-相同初始状态、输入和总 elapsed time 在不同 outer-frame 分块下必须产生相同 Runtime tick/state。presentation 提交仍受每个 outer frame 最多一次批量 extraction/apply 的限制。
+相同初始状态、输入和总 elapsed time 在不同 outer-frame 分块下必须产生相同 Runtime tick/state。
+同一 outer frame 至多一次提交 Transform；若固定表现选择跨多个 canonical frame，
+宿主可逐 frame 执行按需提取并共同暂存，全部校验后只执行一次 ECS apply。提取分组
+不得按 frame 重选 logical rank，也不承诺公共 placement 跨 frame 迁移协议。
 
 #169 的具体 Bevy 映射为：
 
