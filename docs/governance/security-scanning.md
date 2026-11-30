@@ -65,36 +65,35 @@ setup identity。冻结配置为：
 - `actions/checkout` 与 `github/codeql-action` 使用完整 commit SHA pin，并由 Dependabot
   GitHub Actions updates 跟踪；更新后仍须完成安全与 Merge Group 验证。
 - `github/codeql-action` 是只在 GitHub-hosted CI runner 执行的工具依赖，不进入 LaneFlow runtime、
-  library 或发布分发物。#1316 于 2026-11-09 核验当前 pin
-  `33d7b85da1a04171e211befe2c739303b9a4c066`（`v4.39.3`；`init`、`analyze` 与 `upload-sarif`
+  library 或发布分发物。#1627 于 2026-11-30 核验当前 pin
+  `915412ff23e8b7659517e607487dbeae018f2934`（`v4.39.5`；`init`、`analyze` 与 `upload-sarif`
   必须同版本，三行同钉该 commit；`upload-sarif` 行自 #1302 起用于 skip 分支上传）：official
-  repository 的 annotated tag `v4.39.3`（tag object
-  `f3bbb05694c2f74569081c28664c0866d64dec21`）peel 至该 commit，来源为
+  repository 的 annotated tag `v4.39.5`（tag object
+  `e274593ecfcbcdc39c8f034978d84614cebcb71d`）peel 至该 commit，来源为
   [GitHub 官方仓库][codeql-action]，该 revision 的
   [许可证为 MIT][codeql-license]。
   当日 upstream advisory 核验：
   [GHSA-vqf5-2xx6-9wfm][codeql-advisory-vqf5]
-  公布受影响范围为 `>= 2.26.11, < 3.0.0` 与 `>= 3.26.11, <= 3.28.2`，不包含 `v4.39.3`，repo
+  公布受影响范围为 `>= 2.26.11, < 3.0.0` 与 `>= 3.26.11, <= 3.28.2`，不包含 `v4.39.5`，repo
   advisory 索引无新增条目；
   [GHSA-g36v-2xff-pv5m][codeql-advisory-g36v]
   当日未出现在全局 advisory API 索引（返回 404，未按零覆盖解释），维持 repository advisory
   公布的受影响范围（`CodeQL runner < codeql-bundle-20210304`，止于旧 CodeQL runner），同样不包含
-  `v4.39.3`。当日仓库侧三类开放告警（code scanning、Dependabot、secret scanning）均为 0，
-  Dependabot security updates 为 enabled。
-  `4.39.1 → 4.39.3` 为两次 patch 升级：`v4.39.2` 将默认 CodeQL bundle 升至 2.27.4、移除未启用的
-  TRAP cache cleanup，并预告 CodeQL ≤ 2.22.3 将于下一 minor 失去支持（本仓库从未设置
-  `CODEQL_ACTION_CLEANUP_TRAP_CACHES`，使用 action 自带默认 bundle ≥ 2.27.4，不受影响）；
-  `v4.39.3` 修复 diff-informed 告警过滤对含空格、特殊字符或非 ASCII 路径的误删。无 breaking
-  change；最低 CodeQL bundle 2.20.7 的要求已由 `v4.39.0` 引入，本仓库 advanced setup 不受影响；
-  不改变 `none` build mode 与 Ubuntu x64 runner 的适用性。这是
-  有日期的 upstream metadata 审计，不等于永久零漏洞；pin 更新仍须重新核验来源、许可证、advisory
-  与分发边界。
-  前序 pin 只保留为历史审计，不再表示当前 pin：#1077 于 2026-10-26 核验的
+  `v4.39.5`。当日仓库侧三类开放告警（code scanning、Dependabot、secret scanning）均为 0，
+  Dependabot security updates、secret scanning 与 push protection 均为 enabled，default setup
+  为 `not-configured`。
+  `4.39.3 → 4.39.5` 为两次 patch 升级：`v4.39.4` 将默认 CodeQL bundle 升至 2.27.5，`v4.39.5`
+  升至 2.27.6，其余为 action 自身 CI 与 PR 检查的维护性改动，对本仓库的 `init`、`analyze` 与
+  `upload-sarif` 用法无影响。无 breaking change；最低 CodeQL bundle 2.20.7 的要求已由
+  `v4.39.0` 引入，本仓库 advanced setup 不受影响；不改变 `none` build mode 与 Ubuntu x64
+  runner 的适用性。这是有日期的 upstream metadata 审计，不等于永久零漏洞；pin 更新仍须重新
+  核验来源、许可证、advisory 与分发边界。
+  前序 pin 只保留为历史审计，不再表示当前 pin：#1316 于 2026-11-09 核验的
+  `33d7b85da1a04171e211befe2c739303b9a4c066`（`v4.39.3`）、#1077 于 2026-10-26 核验的
   `9b3254085494b55a0f7c4c2b3d2d52cc712ce370`（`v4.39.1`）、#989 于 2026-10-21 核验的
-  `6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee`（`v4.39.0`）、#891 于 2026-10-12 核验的
-  `24c54180a607b1449ed407dd24f251e4e9147c8d`（`v4.38.3`）；更早的 #784（`v4.38.2`，2026-09-29）、
-  #737（`v4.38.1`，2026-09-21）、#660（`v4.38.0`，2026-09-14）、#553（`v4.37.9`，2026-09-01）与
-  #485（`v4.37.8`，2026-08-24）的核验记录见各自 Issue。
+  `6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee`（`v4.39.0`）；更早的 #891（`v4.38.3`，2026-10-12）、
+  #784（`v4.38.2`，2026-09-29）、#737（`v4.38.1`，2026-09-21）、#660（`v4.38.0`，2026-09-14）、
+  #553（`v4.37.9`，2026-09-01）与 #485（`v4.37.8`，2026-08-24）的核验记录见各自 Issue。
 - `main` ruleset 的原生 `code_scanning` rule 继续约束普通 PR：分析未配置、仍在运行或发现
   `high` / `critical` security alert 时阻断合并。原生规则要求的“结果存在”由 skip 分支
   上传的不含告警 SARIF 满足（#1302）：该上传不是扫描证据、不能替代包含适用源代码的
@@ -250,7 +249,7 @@ GitHub API 版本或返回结构变化时，应在验证脚本或命令中固定
 - 结束本次治理工作前必须复核文档与 GitHub 实际设置一致，并确认未留下临时权限、临时 workflow 或未跟踪告警。
 
 [codeql-action]: https://github.com/github/codeql-action
-[codeql-license]: https://github.com/github/codeql-action/blob/33d7b85da1a04171e211befe2c739303b9a4c066/LICENSE
+[codeql-license]: https://github.com/github/codeql-action/blob/915412ff23e8b7659517e607487dbeae018f2934/LICENSE
 [codeql-advisory-vqf5]: https://github.com/github/codeql-action/security/advisories/GHSA-vqf5-2xx6-9wfm
 [codeql-advisory-g36v]: https://github.com/github/codeql-action/security/advisories/GHSA-g36v-2xff-pv5m
 [merge-protection]: https://docs.github.com/en/code-security/concepts/code-scanning/merge-protection
