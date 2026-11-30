@@ -48,16 +48,20 @@ pub const WORLD_ID: u64 = 303;
 const NAMESPACE: &str = "city/routing-g2-linear-v1";
 const SOURCE_DOCUMENT: &str = "routing-g2-linear-v1.document";
 const DYNAMIC_COST_SNAPSHOT_DIGEST_DOMAIN: &[u8] = b"laneflow:dynamic-cost-snapshot:v1\0";
-const WORKLOAD_MANIFEST: &str = concat!(
+/// 编制输入：生成线性路网所需的参数与种子。其摘要写入来源参数摘要，因此只含
+/// 编制输入，不含编译配置档、世界配置等运行选择。
+const SOURCE_INPUT_MANIFEST: &str = concat!(
     "workloadId=LF-ROUTING-G2-LINEAR-v1\n",
     "seed=303\n",
-    "compilerLimits=p100-initial-v1\n",
-    "sharedNetworkSpatial=omit\n",
-    "sharedNetworkRetainedLimitBytes=134217728\n",
-    "sharedNetworkScratchLimitBytes=67108864\n",
     "topology=4096-edge-directed-linear-chain\n",
     "edgeLengthMm=100000\n",
     "speedLimitMmPerSecond=13900\n",
+);
+/// 运行 manifest 中编译配置档之后的运行选择：共享路网构建、世界配置、观测与候选协议。
+const RUN_MANIFEST_SELECTIONS: &str = concat!(
+    "sharedNetworkSpatial=omit\n",
+    "sharedNetworkRetainedLimitBytes=134217728\n",
+    "sharedNetworkScratchLimitBytes=67108864\n",
     "vehicleCount=0\n",
     "worldConfig=vehicle:0,route:1,occurrence:4096,worker:1,deltaMs:4\n",
     "warmupTicks=64\n",
@@ -68,6 +72,12 @@ const WORKLOAD_MANIFEST: &str = concat!(
     "candidateEdgeCounts=1,128,4096\n",
     "lifecycle=register-then-remove\n",
 );
+
+/// 运行 manifest：编制输入、成功编译实际采用的配置档与其余运行选择。配置档从编译
+/// 结果读取，不在 fixture 中另行声明，避免记录与实际配置不一致。
+pub fn workload_manifest(compile_profile_id: &str) -> String {
+    format!("{SOURCE_INPUT_MANIFEST}compileProfile={compile_profile_id}\n{RUN_MANIFEST_SELECTIONS}")
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReceiverLimits {
@@ -104,6 +114,8 @@ pub struct RoutingEvidenceFixture {
     pub artifact_digest: Sha256Digest,
     pub network_revision: NetworkRevisionId,
     pub lfca_exact_bytes: u64,
+    /// 成功编译实际采用的具名配置档身份。
+    pub compile_profile_id: &'static str,
     pub workload_manifest_digest: Sha256Digest,
     pub state_digest: Sha256Digest,
 }
@@ -116,7 +128,7 @@ impl RoutingEvidenceFixture {
 }
 
 pub fn build_fixture() -> RoutingEvidenceFixture {
-    let (revision, stable_route) = build_linear_revision();
+    let (revision, stable_route, compile_profile_id) = build_linear_revision();
     let origin = *revision.canonical_origin();
     let source = CommittedNetworkSource::Published {
         reference: PublishedLfcaReference::new(
@@ -194,7 +206,8 @@ pub fn build_fixture() -> RoutingEvidenceFixture {
         artifact_digest: origin.canonical_artifact_digest(),
         network_revision: origin.network_revision(),
         lfca_exact_bytes: origin.canonical_artifact_byte_length().get(),
-        workload_manifest_digest: domain_digest(WORKLOAD_MANIFEST.as_bytes()),
+        compile_profile_id,
+        workload_manifest_digest: domain_digest(workload_manifest(compile_profile_id).as_bytes()),
         state_digest: committed_state_digest(&world),
         world,
         observation_session,
@@ -280,15 +293,15 @@ pub fn dynamic_cost_snapshot_digest(
     Sha256Digest::from_bytes(hasher.finalize().into())
 }
 
-fn build_linear_revision() -> (Arc<SharedNetworkRevision>, Vec<StableId128>) {
+fn build_linear_revision() -> (Arc<SharedNetworkRevision>, Vec<StableId128>, &'static str) {
     let limits = CompileProfile::single_network_10k_stable_entities();
-    let workload_manifest_digest = domain_digest(WORKLOAD_MANIFEST.as_bytes());
+    let source_input_digest = domain_digest(SOURCE_INPUT_MANIFEST.as_bytes());
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
             authoring_namespace_id: NAMESPACE,
             source_document_key: SOURCE_DOCUMENT,
             generator_build_id: WORKLOAD_ID,
-            parameters_and_inputs_digest: workload_manifest_digest.into_bytes(),
+            parameters_and_inputs_digest: source_input_digest.into_bytes(),
             frontend_options_digest: [0; 32],
             random_seed: Some(WORKLOAD_SEED),
             provenance: "repository:laneflow",
@@ -328,6 +341,7 @@ fn build_linear_revision() -> (Arc<SharedNetworkRevision>, Vec<StableId128>) {
     let output = Compiler::new()
         .compile(unit.build().expect("compilation unit"))
         .expect("compile linear workload");
+    let compile_profile_id = output.compile_profile_id();
     let candidate = emit_portable_candidate(
         &output,
         &PortableEmissionProvenance::try_new(WORKLOAD_ID).expect("portable provenance"),
@@ -373,7 +387,7 @@ fn build_linear_revision() -> (Arc<SharedNetworkRevision>, Vec<StableId128>) {
             raw
         })
         .collect();
-    (revision, stable_route)
+    (revision, stable_route, compile_profile_id)
 }
 
 fn cost_payload(batch: &CommittedTrafficObservationBatch) -> Vec<u8> {

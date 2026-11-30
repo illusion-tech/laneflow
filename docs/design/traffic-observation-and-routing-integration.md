@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-observation-and-routing-integration"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-11-30"
 summary = "定义交通观测、动态成本与宿主候选路线接入。"
 scope = "宿主按车型静态选路、已提交交通观测的 full/delta/partition 导出、动态成本绑定、候选路线注册、过期语义、#302 切换/快照交互与独立性能验收"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/303", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1532", "https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/303", "https://github.com/illusion-tech/laneflow/issues/1288", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1532", "https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540"]
 related = ["adr-0020", "adr-0021", "adr-0029", "adr-0033", "design-cross-section-stationing-and-lateral-geometry", "design-shared-static-network", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot"]
 +++
 
@@ -558,6 +558,19 @@ allocator 工作。
 该不可变 PR 证据与 source commit 配对，闭合 §7 的首轮具名描述性测量；真实 snapshot
 restore/replay 消费仍由 #512 后续集成验证，不能由本 case 替代。
 
+上述身份与数字只绑定首轮 source commit 与当时的输入，不随现行实现改写。首轮
+workload manifest 记录的编译配置 `p100-initial-v1` 及其暂存上限已按 ADR 0035 退役。
+现行入口（[#1288][issue-1288]）改用 `LF-COMP-SINGLE-NETWORK-10K-STABLE-ENTITIES`，
+并分开两类摘要：来源参数摘要只覆盖编制输入（工作负载、种子、拓扑、边长与限速）；
+运行 manifest 另外记录成功编译实际采用的配置档与其余运行选择，配置档从编译结果
+读取。现行入口的 `NetworkRevisionId`、制品摘要与 manifest 摘要按实际运行结果登记
+在 #1288，不替换首轮记录。恢复可运行只验证入口贯通，不构成新的正式测量；新的
+正式数字只在按 §7 协议完成测量后登记。
+
+常规测试 `routing_g2_fixture` 在默认测试流程中复用完整的 4,096 边 fixture，覆盖编译、
+发射后检查、共享修订构建、世界安装、全量观测、成本接收与候选注册移除。两个证据
+入口仍默认 ignored，以 release 独立进程手动运行。
+
 ### 7.2 `LF-ROUTING-CANDIDATE-LFSYNTH-v1` 首轮确定性证据（#1267）
 
 本节历史表格中的 L1 使用固定过渡边。动态交接 L1 的候选携带物理窗口，工作负载与本节及 §7.3 的历次 L1 数字分别核验。
@@ -795,6 +808,7 @@ cutover/restore/replay 在重复边与 occurrence capacity max/max+1 上同义�
 [conflict-occurrence]: traffic-runtime-conflict-occurrence.md
 [performance-baseline]: core-runtime-performance-baseline.md
 [pull-521-comment]: https://github.com/illusion-tech/laneflow/pull/521#issuecomment-5449994930
+[issue-1288]: https://github.com/illusion-tech/laneflow/issues/1288
 [issue-1279-record]: https://github.com/illusion-tech/laneflow/issues/1279#issuecomment-6676712976
 [issue-1337-ab]: https://github.com/illusion-tech/laneflow/issues/1337#issuecomment-7048846420
 [issue-1337-routes]: https://github.com/illusion-tech/laneflow/issues/1337#issuecomment-7049534712
