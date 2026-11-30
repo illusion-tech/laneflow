@@ -1437,13 +1437,14 @@ mod tests {
         let a = LaneEdgeOrdinal::from_raw(0);
         let b = LaneEdgeOrdinal::from_raw(1);
         let mut variants = Vec::new();
-        for end_mm in [2000, 3000] {
+        // F 在 B 的 48 m。每车长 4.5 m，后随最小间距 2 m。
+        for end_mm in [2_500, 9_000, 15_500] {
             let mut intervals = Vec::new();
             let start = crate::DownstreamRoutePoint::new(0, 0, 0).unwrap();
             let end = crate::DownstreamRoutePoint::new(2, end_mm, 0).unwrap();
             crate::kernel::conflict::derive_downstream_claims(
                 &[a, b, a],
-                &[10000, 10000],
+                &[100_000, 50_000],
                 start,
                 end,
                 &mut intervals,
@@ -1457,8 +1458,10 @@ mod tests {
             row.downstream_end = RelativeDownstreamEnd::from_point(0, end).unwrap();
             variants.push((intervals, canonical_state_preimage(&snapshot).unwrap()));
         }
-        assert_eq!(variants[0].0, variants[1].0);
-        assert_ne!(variants[0].1, variants[1].1);
+        for pair in variants.windows(2) {
+            assert_eq!(pair[0].0, pair[1].0);
+            assert_ne!(pair[0].1, pair[1].1);
+        }
     }
 
     #[test]
