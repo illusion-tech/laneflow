@@ -1,4 +1,5 @@
 use super::budget::{GeometryCompilationError, GeometryScratchBudget};
+use super::curves::OffsetCurveInput;
 use super::{MAX_SOURCE_JOIN_GAP_METERS, ReferenceStationRow};
 use crate::declaration::{
     AuthoringCurveProgramDeclaration, AuthoringCurveSegmentDeclaration,
@@ -13,19 +14,22 @@ use crate::road_editing::geometry::{
 };
 use crate::{GeometryAccuracyProfile, GeometryDirectionProfile};
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn walk_offset_program<'a>(
-    program: &'a AuthoringCurveProgramDeclaration,
-    station_rows: &[ReferenceStationRow],
-    corridor_start_meters: f64,
-    corridor_end_meters: f64,
-    width_domain: [f64; 2],
-    offset_start_meters: f64,
-    offset_end_meters: f64,
+    input: OffsetCurveInput<'a>,
     accuracy: GeometryAccuracyProfile,
     direction: GeometryDirectionProfile,
     sink: &mut impl CanonicalPointSink,
 ) -> Result<(), NumericFreezeError> {
+    let OffsetCurveInput {
+        program,
+        reference,
+        corridor_start_meters,
+        corridor_end_meters,
+        width_domain,
+        offset_start_meters,
+        offset_end_meters,
+    } = input;
+    let station_rows: &[ReferenceStationRow] = &reference.station_rows;
     let mut row_index = 0_usize;
     let mut start = point3(program.start, CurvePointRole::Start)?;
     let mut emitted_endpoint = None;
@@ -240,7 +244,7 @@ pub(super) fn prepare_program(
     program: &mut AuthoringCurveProgramDeclaration,
     scratch: &mut GeometryScratchBudget,
 ) -> Result<(), GeometryCompilationError> {
-    use super::native_curve::{
+    use crate::road_editing::native_curve::{
         Block, HorizontalHeading, Law, NativeCurve, Scalar, Vector, exact_point, norm, unit,
     };
     if !program.segments.iter().any(|s| {
@@ -282,7 +286,7 @@ pub(super) fn prepare_program(
                         HorizontalHeading::from_derivative(d).map_err(located)?
                     }
                 };
-                let work_bytes = super::native_curve::preparation_stack_bytes();
+                let work_bytes = crate::road_editing::native_curve::preparation_stack_bytes();
                 scratch.reserve_bytes(work_bytes)?;
                 let curve = NativeCurve::new(law, start, heading, count).map_err(located)?;
                 scratch.release_bytes(work_bytes);
@@ -572,7 +576,7 @@ impl ApproximationPointSink for StationRowSink<'_> {
                     NumericFreezeKind::DegenerateCanonicalSegment,
                 ));
             }
-            use super::native_curve::Scalar;
+            use crate::road_editing::native_curve::Scalar;
             let s = Scalar::exact;
             // 旧段的来源站位按原有 binary64 弦累计定义；有原生段后继续传递累计不确定量。
             if self.station_error_meters != 0.0
@@ -634,11 +638,13 @@ pub(super) struct ChordTarget<'a> {
     pub(super) key: &'a str,
     pub(super) owners: &'a [std::sync::Arc<str>],
     pub(super) backward: bool,
-    pub(super) observe: &'a mut super::native_bounds::Observer<'a>,
+    pub(super) observe: &'a mut crate::road_editing::native_bounds::Observer<'a>,
 }
 #[cfg(test)]
 impl<'a> ChordTarget<'a> {
-    pub(super) fn silent(observe: &'a mut super::native_bounds::Observer<'a>) -> Self {
+    pub(super) fn silent(
+        observe: &'a mut crate::road_editing::native_bounds::Observer<'a>,
+    ) -> Self {
         Self {
             kind: laneflow_static_contract::EntityKind::LaneEdge,
             publish: false,
@@ -651,7 +657,7 @@ impl<'a> ChordTarget<'a> {
 }
 pub(super) struct ExactPointSink<'a> {
     pub(super) mapping_length: Option<f64>,
-    pub(super) chords: Option<Vec<super::station_proof::Chord>>,
+    pub(super) chords: Option<Vec<crate::road_editing::station_proof::Chord>>,
     pub(super) target: ChordTarget<'a>,
     pub(super) points: Vec<CanonicalPoint3F32Input>,
     pub(super) expected_points: usize,
@@ -753,7 +759,7 @@ impl ApproximationPointSink for ExactPointSink<'_> {
     }
     fn mapping_chord(
         &mut self,
-        chord: super::station_proof::Chord,
+        chord: crate::road_editing::station_proof::Chord,
     ) -> Result<(), NumericFreezeError> {
         let chords = self.chords.as_mut().expect("only collecting mapped edges");
         if chords.len() >= self.expected_points - 1 {
@@ -766,13 +772,13 @@ impl ApproximationPointSink for ExactPointSink<'_> {
         &mut self,
         parameters: [f64; 2],
         points: [ApproximationPoint; 2],
-        bounds: super::NativeChordBounds,
+        bounds: crate::road_editing::NativeChordBounds,
     ) {
         let active = self
             .active_source
             .as_ref()
             .expect("source begins before its first chord");
-        (self.target.observe)(super::NativeChord {
+        (self.target.observe)(crate::road_editing::NativeChord {
             target_kind: self.target.kind,
             target_key: self.target.key,
             target_owners: self.target.owners,
