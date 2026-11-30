@@ -50,7 +50,8 @@ W1/W3/W4 使用真实 `LaneFlowSession`、同根 `SpatialSession`、
 每帧步进结束后按已提交位姿来源的 canonical frame 保序分组；同一 frame 的
 selected 句柄至多调用一次 `extract_selected_committed_pose_batch`，W1/W3/W4
 通常为单批，跨 background 与编辑 frame 的 L1 可以为多批。分组只读取固定选择，
-不得按 frame 重选 logical rank。
+不得按 frame 重选 logical rank；各组复用一个宿主 pose batch，逐批 stage 后不保留
+每个 frame 的完整输出缓冲。
 宿主对每批检查 context、canonical frame、placement token、句柄/Entity 映射与有限
 Transform，全部批次共同暂存后只提交一次 ECS Transform；任一批失败保留所有旧
 Transform，并使本 round 失败。

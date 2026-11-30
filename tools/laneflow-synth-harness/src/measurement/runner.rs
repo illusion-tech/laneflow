@@ -888,7 +888,9 @@ pub fn guardrail(input: &Path, output: &Path) -> Result<Value, Error> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::presentation::transform_from_pose;
     use super::*;
+    use laneflow_bevy::LaneFlowCommittedPoseBatch;
     use laneflow_synth_generator::{Bundle, Identity, Provenance, generate};
 
     fn bundle_fixture(case: Case, dt: u32) -> Bundle {
@@ -922,6 +924,29 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(Duration::from_millis(millis));
         app.update();
+    }
+
+    fn selected_transform(
+        app: &mut App,
+        vehicle: laneflow_runtime::VehicleHandle,
+        token: u64,
+        output: &mut LaneFlowCommittedPoseBatch,
+    ) -> Transform {
+        app.world_mut().resource_scope(
+            |_ecs, mut session: bevy_ecs::world::Mut<LaneFlowSession>| {
+                let context = session.consumption_context();
+                session
+                    .extract_selected_committed_pose_batch(
+                        context,
+                        &[vehicle],
+                        FramePlacementToken::new(token),
+                        output,
+                    )
+                    .unwrap();
+            },
+        );
+        assert_eq!(output.vehicles(), &[vehicle]);
+        transform_from_pose(output.batch().records()[0].pose())
     }
 
     #[test]
@@ -1020,11 +1045,28 @@ mod tests {
         let mut app = create_app(sample, &plan, selected, driver).unwrap();
         let target_entity = app.world().resource::<Driver>().entities[target_rank].unwrap();
         let background_entity = app.world().resource::<Driver>().entities[background_rank].unwrap();
+        assert!(
+            app.world()
+                .resource::<Presentation>()
+                .selected
+                .iter()
+                .position(|&rank| rank == background_rank)
+                < app
+                    .world()
+                    .resource::<Presentation>()
+                    .selected
+                    .iter()
+                    .position(|&rank| rank == target_rank)
+        );
         let mut saw_front_handoff = false;
         let mut saw_tail_clear = false;
         let mut saw_release = false;
-        let mut moved = false;
-        let initial = *app.world().get::<Transform>(target_entity).unwrap();
+        let mut changed_after_front = false;
+        let mut changed_after_tail_clear = false;
+        let mut changed_after_release = false;
+        let mut first_applied = None;
+        let mut last_applied = None;
+        let mut expected = LaneFlowCommittedPoseBatch::new();
         for tick in 1..=1_100 {
             update_after(&mut app, 33);
             let application = app
@@ -1035,17 +1077,23 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let presentation = app.world().resource::<Presentation>();
-            assert!(presentation.contains_source(target_handle));
             assert_eq!(application.sourced, application.applied);
             assert_eq!(application.applied, 100);
+            assert_eq!(application.batches, 2);
             let transform = *app.world().get::<Transform>(target_entity).unwrap();
+            assert_eq!(
+                transform,
+                selected_transform(&mut app, target_handle, 10_000 + tick, &mut expected)
+            );
             assert!(
                 transform.translation.is_finite()
                     && transform.rotation.is_finite()
                     && transform.scale.is_finite()
             );
-            moved |= transform != initial;
+            if first_applied.is_none() {
+                first_applied = Some(transform);
+            }
+            last_applied = Some(transform);
             let geometry = app
                 .world()
                 .resource::<LaneFlowSession>()
@@ -1055,19 +1103,33 @@ mod tests {
             if let Some(geometry) = geometry {
                 saw_front_handoff |= geometry.front_handed_off;
                 saw_tail_clear |= geometry.footprint.sides[0].is_none();
+                if geometry.front_handed_off {
+                    changed_after_front |= transform != first_applied.unwrap();
+                }
+                if geometry.footprint.sides[0].is_none() {
+                    changed_after_tail_clear |= transform != first_applied.unwrap();
+                }
             } else if saw_tail_clear {
                 saw_release = true;
+                changed_after_release = transform != first_applied.unwrap();
                 break;
             }
         }
-        assert!(moved);
         assert!(saw_front_handoff);
         assert!(saw_tail_clear);
         assert!(saw_release);
+        assert!(changed_after_front);
+        assert!(changed_after_tail_clear);
+        assert!(changed_after_release);
         let background_before = *app.world().get::<Transform>(background_entity).unwrap();
         app.world_mut()
             .entity_mut(target_entity)
             .remove::<Transform>();
+        update_after(&mut app, 33);
+        let background_handle = app.world().resource::<Driver>().handles[background_rank];
+        let background_expected =
+            selected_transform(&mut app, background_handle, 20_000, &mut expected);
+        assert_ne!(background_expected, background_before);
         assert!(
             app.world_mut()
                 .resource_scope(
@@ -1081,14 +1143,28 @@ mod tests {
             *app.world().get::<Transform>(background_entity).unwrap(),
             background_before
         );
-        app.world_mut().entity_mut(target_entity).insert(initial);
         app.world_mut()
+            .entity_mut(target_entity)
+            .insert(last_applied.unwrap());
+        let retry = app
+            .world_mut()
             .resource_scope(
                 |ecs, mut presentation: bevy_ecs::world::Mut<Presentation>| {
                     presentation.apply(ecs, FramePlacementToken::new(2_001))
                 },
             )
             .unwrap();
+        assert_eq!(retry.batches, 2);
+        assert_eq!(retry.applied, 100);
+        assert_eq!(
+            *app.world().get::<Transform>(background_entity).unwrap(),
+            background_expected
+        );
+        let target_expected = selected_transform(&mut app, target_handle, 20_002, &mut expected);
+        assert_eq!(
+            *app.world().get::<Transform>(target_entity).unwrap(),
+            target_expected
+        );
     }
 
     #[test]
@@ -1350,6 +1426,7 @@ mod tests {
             super::super::presentation::ApplyReport {
                 sourced: 9_999,
                 applied: 9_999,
+                batches: 1,
             }
         );
         assert_eq!(app.world().resource::<Presentation>().selected, selected);
@@ -1376,6 +1453,7 @@ mod tests {
             super::super::presentation::ApplyReport {
                 sourced: 10_000,
                 applied: 10_000,
+                batches: 1,
             }
         );
         assert_eq!(app.world().resource::<Presentation>().selected, selected);

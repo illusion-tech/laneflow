@@ -2,9 +2,10 @@ use bevy_ecs::{entity::Entity, resource::Resource, world::World};
 use bevy_math::Vec3;
 use bevy_transform::components::Transform;
 use laneflow_bevy::{LaneFlowCommittedPoseBatch, LaneFlowSession};
-use laneflow_runtime::{PoseSource, VehicleHandle};
-use laneflow_spatial::FramePlacementToken;
-use laneflow_static_contract::CanonicalFrameOrdinal;
+use laneflow_runtime::{PoseSource, TrafficWorld, VehicleHandle};
+use laneflow_spatial::{CanonicalPoseF32, FramePlacementToken};
+use laneflow_static_contract::{CanonicalFrameOrdinal, NetworkRevisionId};
+use laneflow_static_network::SharedNetworkRevision;
 use serde_json::{Value, json};
 
 use crate::{Error, failure, require};
@@ -15,18 +16,19 @@ use super::driver::Driver;
 pub(super) struct ApplyReport {
     pub sourced: usize,
     pub applied: usize,
+    pub batches: usize,
 }
 
 struct FrameGroup {
     frame: CanonicalFrameOrdinal,
     handles: Vec<VehicleHandle>,
-    poses: LaneFlowCommittedPoseBatch,
 }
 
 #[derive(Resource)]
 pub(super) struct Presentation {
     pub selected: Vec<usize>,
     groups: Vec<FrameGroup>,
+    poses: LaneFlowCommittedPoseBatch,
     staged: Vec<(Entity, Transform)>,
     pub high_water: usize,
 }
@@ -37,6 +39,7 @@ impl Presentation {
             staged: Vec::with_capacity(selected.len()),
             selected,
             groups: Vec::new(),
+            poses: LaneFlowCommittedPoseBatch::new(),
             high_water: 0,
         }
     }
@@ -49,52 +52,59 @@ impl Presentation {
         for group in &mut self.groups {
             group.handles.clear();
         }
-        let driver = ecs.resource::<Driver>();
-        let session = ecs.resource::<LaneFlowSession>();
-        for &rank in &self.selected {
-            let handle = driver
-                .handles
-                .get(rank)
-                .copied()
-                .ok_or_else(|| failure("presentation selection rank", rank))?;
-            let Some(frame) = committed_source_frame(session, handle)? else {
-                continue;
-            };
-            let index = match self.groups.iter().position(|group| group.frame == frame) {
-                Some(index) => index,
-                None => {
-                    self.groups.push(FrameGroup {
-                        frame,
-                        handles: Vec::new(),
-                        poses: LaneFlowCommittedPoseBatch::new(),
-                    });
-                    self.groups.len() - 1
-                }
-            };
-            self.groups[index].handles.push(handle);
+        let revision = ecs.resource::<LaneFlowSession>().world().revision();
+        {
+            let driver = ecs.resource::<Driver>();
+            let session = ecs.resource::<LaneFlowSession>();
+            let world = session.world();
+            for &rank in &self.selected {
+                let handle = driver
+                    .handles
+                    .get(rank)
+                    .copied()
+                    .ok_or_else(|| failure("presentation selection rank", rank))?;
+                let Some(frame) = committed_source_frame(world, &revision, handle)? else {
+                    continue;
+                };
+                let index = match self.groups.iter().position(|group| group.frame == frame) {
+                    Some(index) => index,
+                    None => {
+                        self.groups.push(FrameGroup {
+                            frame,
+                            handles: Vec::new(),
+                        });
+                        self.groups.len() - 1
+                    }
+                };
+                self.groups[index].handles.push(handle);
+            }
         }
         let mut sourced = 0;
+        let mut batches = 0;
         self.staged.clear();
         for index in 0..self.groups.len() {
             if self.groups[index].handles.is_empty() {
                 continue;
             }
+            batches += 1;
+            let frame = self.groups[index].frame;
             {
-                let group = &mut self.groups[index];
+                let handles = &self.groups[index].handles;
                 let mut session = ecs.resource_mut::<LaneFlowSession>();
                 let context = session.consumption_context();
                 session
-                    .extract_selected_committed_pose_batch(
-                        context,
-                        &group.handles,
-                        token,
-                        &mut group.poses,
-                    )
+                    .extract_selected_committed_pose_batch(context, handles, token, &mut self.poses)
                     .map_err(|e| failure("selected pose extraction", e))?;
-                sourced += group.poses.vehicles().len();
+                sourced += self.poses.vehicles().len();
             }
-            let group = &self.groups[index];
-            Self::stage(&mut self.staged, ecs, token, group.frame, &group.poses)?;
+            Self::stage(
+                &mut self.staged,
+                ecs,
+                token,
+                frame,
+                revision.network_revision(),
+                &self.poses,
+            )?;
         }
         // 独占 ECS 借用期间，预检后的 Entity/Transform 不会变化。
         for &(entity, transform) in &self.staged {
@@ -105,14 +115,8 @@ impl Presentation {
         Ok(ApplyReport {
             sourced,
             applied: self.staged.len(),
+            batches,
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn contains_source(&self, handle: VehicleHandle) -> bool {
-        self.groups
-            .iter()
-            .any(|group| !group.handles.is_empty() && group.poses.vehicles().contains(&handle))
     }
 
     fn stage(
@@ -120,6 +124,7 @@ impl Presentation {
         ecs: &World,
         token: FramePlacementToken,
         frame: CanonicalFrameOrdinal,
+        network_revision: NetworkRevisionId,
         poses: &LaneFlowCommittedPoseBatch,
     ) -> Result<(), Error> {
         let session = ecs.resource::<LaneFlowSession>();
@@ -128,8 +133,7 @@ impl Presentation {
             session.consumption_context_is_current(poses.context())
                 && poses.tick() == session.world().tick_index()
                 && poses.batch().placement_token() == token
-                && poses.batch().network_revision()
-                    == Some(session.world().revision().network_revision())
+                && poses.batch().network_revision() == Some(network_revision)
                 && poses.batch().canonical_frame() == Some(frame)
                 && poses.vehicles().len() == poses.batch().records().len(),
             || "表现批次上下文不符".into(),
@@ -154,14 +158,7 @@ impl Presentation {
                 driver.entities[rank] == Some(entity) && ecs.get::<Transform>(entity).is_some(),
                 || "Entity/Transform 映射失效".into(),
             )?;
-            let pose = record.pose();
-            let p = pose.position();
-            let t = pose.tangent();
-            let u = pose.up();
-            let transform = Transform::from_xyz(p.x(), p.y(), p.z()).looking_to(
-                Vec3::new(t.x(), t.y(), t.z()),
-                Vec3::new(u.x(), u.y(), u.z()),
-            );
+            let transform = transform_from_pose(record.pose());
             require(
                 transform.translation.is_finite()
                     && transform.rotation.is_finite()
@@ -187,11 +184,21 @@ impl Presentation {
     }
 }
 
+pub(super) fn transform_from_pose(pose: CanonicalPoseF32) -> Transform {
+    let p = pose.position();
+    let t = pose.tangent();
+    let u = pose.up();
+    Transform::from_xyz(p.x(), p.y(), p.z()).looking_to(
+        Vec3::new(t.x(), t.y(), t.z()),
+        Vec3::new(u.x(), u.y(), u.z()),
+    )
+}
+
 fn committed_source_frame(
-    session: &LaneFlowSession,
+    world: &TrafficWorld,
+    revision: &SharedNetworkRevision,
     handle: VehicleHandle,
 ) -> Result<Option<CanonicalFrameOrdinal>, Error> {
-    let world = session.world();
     let Some(source) = world
         .committed_pose_source(handle)
         .map_err(|error| failure("pose source frame", error))?
@@ -201,8 +208,7 @@ fn committed_source_frame(
     let edge = match source {
         PoseSource::Lane { edge, .. } => edge,
         PoseSource::Parking { space } => {
-            world
-                .revision()
+            revision
                 .traffic()
                 .relations()
                 .parking_space_entry(space)
@@ -210,8 +216,7 @@ fn committed_source_frame(
                 .0
         }
     };
-    world
-        .revision()
+    revision
         .spatial()
         .and_then(|spatial| spatial.lane_pose())
         .and_then(|network| network.lane_geometry(edge))
