@@ -16,6 +16,21 @@ use crate::road_editing::geometry::{
 use crate::{GeometryAccuracyProfile, GeometryDirectionProfile};
 use laneflow_static_contract::{MAX_LANE_EDGE_LENGTH_MM, MIN_LANE_EDGE_LENGTH_MM};
 
+/// 一条横向偏移曲线的来源程序、对齐参考、走廊区间、宽度定义域与起止偏移。
+///
+/// 走廊区间是该曲线沿对齐参考累计里程的起止（米）；宽度定义域是起止偏移所对应的
+/// 里程区间（米），偏移在其中线性插值。
+#[derive(Clone, Copy)]
+pub(in crate::road_editing) struct OffsetCurveInput<'a> {
+    pub(in crate::road_editing) program: &'a AuthoringCurveProgramDeclaration,
+    pub(in crate::road_editing) reference: &'a CompiledAlignmentReference,
+    pub(in crate::road_editing) corridor_start_meters: f64,
+    pub(in crate::road_editing) corridor_end_meters: f64,
+    pub(in crate::road_editing) width_domain: [f64; 2],
+    pub(in crate::road_editing) offset_start_meters: f64,
+    pub(in crate::road_editing) offset_end_meters: f64,
+}
+
 /// 成员车道相对参考线的起止横向偏移（米）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::road_editing) struct MemberOffsetEndpoints {
@@ -315,41 +330,17 @@ pub(super) fn compile_measured_alignment_reference(
 
 /// 按起止偏移沿对齐参考编译一条横向偏移曲线（测试专用）。
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(in crate::road_editing) fn compile_offset_curve(
-    program: &AuthoringCurveProgramDeclaration,
-    reference: &CompiledAlignmentReference,
-    corridor_start_meters: f64,
-    corridor_end_meters: f64,
-    offset_start_meters: f64,
-    offset_end_meters: f64,
+    input: OffsetCurveInput<'_>,
     lane_direction: AuthoringLaneDirection,
     accuracy: GeometryAccuracyProfile,
     direction: GeometryDirectionProfile,
     remaining_point_limit: u64,
 ) -> Result<CompiledCurve, NumericFreezeError> {
-    let sizing = measure_offset_curve(
-        false,
-        program,
-        reference,
-        corridor_start_meters,
-        corridor_end_meters,
-        [corridor_start_meters, corridor_end_meters],
-        offset_start_meters,
-        offset_end_meters,
-        accuracy,
-        direction,
-        remaining_point_limit,
-    )?;
+    let sizing = measure_offset_curve(false, input, accuracy, direction, remaining_point_limit)?;
     compile_offset_curve_exact(
         ChordTarget::silent(&mut |_| {}),
-        program,
-        reference,
-        corridor_start_meters,
-        corridor_end_meters,
-        [corridor_start_meters, corridor_end_meters],
-        offset_start_meters,
-        offset_end_meters,
+        input,
         lane_direction,
         accuracy,
         direction,
@@ -357,20 +348,20 @@ pub(in crate::road_editing) fn compile_offset_curve(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn measure_offset_curve(
     publish: bool,
-    program: &AuthoringCurveProgramDeclaration,
-    reference: &CompiledAlignmentReference,
-    corridor_start_meters: f64,
-    corridor_end_meters: f64,
-    width_domain: [f64; 2],
-    offset_start_meters: f64,
-    offset_end_meters: f64,
+    input: OffsetCurveInput<'_>,
     accuracy: GeometryAccuracyProfile,
     direction: GeometryDirectionProfile,
     remaining_point_limit: u64,
 ) -> Result<CurveSizing, NumericFreezeError> {
+    let OffsetCurveInput {
+        program,
+        reference,
+        corridor_start_meters,
+        corridor_end_meters,
+        ..
+    } = input;
     validate_offset_domain(
         program,
         reference,
@@ -386,18 +377,7 @@ pub(super) fn measure_offset_curve(
         active_source: None,
         source_range_count: 0,
     };
-    walk_offset_program(
-        program,
-        &reference.station_rows,
-        corridor_start_meters,
-        corridor_end_meters,
-        width_domain,
-        offset_start_meters,
-        offset_end_meters,
-        accuracy,
-        direction,
-        &mut counter,
-    )?;
+    walk_offset_program(input, accuracy, direction, &mut counter)?;
     let source_range_count = counter.finish_source_range_count()?;
     Ok(CurveSizing {
         point_count: usize::try_from(counter.count)
@@ -406,21 +386,20 @@ pub(super) fn measure_offset_curve(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compile_offset_curve_exact(
     target: ChordTarget<'_>,
-    program: &AuthoringCurveProgramDeclaration,
-    reference: &CompiledAlignmentReference,
-    corridor_start_meters: f64,
-    corridor_end_meters: f64,
-    width_domain: [f64; 2],
-    offset_start_meters: f64,
-    offset_end_meters: f64,
+    input: OffsetCurveInput<'_>,
     lane_direction: AuthoringLaneDirection,
     accuracy: GeometryAccuracyProfile,
     direction: GeometryDirectionProfile,
     sizing: CurveSizing,
 ) -> Result<CompiledCurve, NumericFreezeError> {
+    let OffsetCurveInput {
+        corridor_start_meters,
+        corridor_end_meters,
+        width_domain,
+        ..
+    } = input;
     let mut collector = ExactPointSink {
         mapping_length: target
             .publish
@@ -435,18 +414,7 @@ pub(super) fn compile_offset_curve_exact(
         source_ranges: Vec::with_capacity(sizing.source_range_count),
         expected_source_ranges: sizing.source_range_count,
     };
-    walk_offset_program(
-        program,
-        &reference.station_rows,
-        corridor_start_meters,
-        corridor_end_meters,
-        width_domain,
-        offset_start_meters,
-        offset_end_meters,
-        accuracy,
-        direction,
-        &mut collector,
-    )?;
+    walk_offset_program(input, accuracy, direction, &mut collector)?;
     if collector.points.len() != collector.expected_points {
         return Err(NumericFreezeError::from(
             NumericFreezeKind::ApproximationNotConverged,
@@ -465,7 +433,7 @@ pub(super) fn compile_offset_curve_exact(
     let station = collector
         .chords
         .map(|chords| {
-            super::station_proof::finish(
+            crate::road_editing::station_proof::finish(
                 chords,
                 &collector.points,
                 width_domain,

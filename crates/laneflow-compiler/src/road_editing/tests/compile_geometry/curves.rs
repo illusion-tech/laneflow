@@ -1,5 +1,23 @@
 use super::*;
 
+/// 构造宽度定义域与走廊区间相同的横向偏移曲线输入。
+fn offset_input<'a>(
+    program: &'a AuthoringCurveProgramDeclaration,
+    reference: &'a CompiledAlignmentReference,
+    corridor: [f64; 2],
+    offset: [f64; 2],
+) -> OffsetCurveInput<'a> {
+    OffsetCurveInput {
+        program,
+        reference,
+        corridor_start_meters: corridor[0],
+        corridor_end_meters: corridor[1],
+        width_domain: corridor,
+        offset_start_meters: offset[0],
+        offset_end_meters: offset[1],
+    }
+}
+
 #[test]
 fn curve_program_retains_closed_start_segment_and_point_source_paths() {
     let limits = CompileProfile::single_network_10k_stable_entities();
@@ -753,12 +771,7 @@ fn generated_point_ranges_assign_shared_boundaries_to_the_following_segment() {
 
     let reference = compile_alignment_reference(&program, station_row_bytes(2)).unwrap();
     let backward = compile_offset_curve(
-        &program,
-        &reference,
-        0.0,
-        2.0,
-        0.0,
-        0.0,
+        offset_input(&program, &reference, [0.0, 2.0], [0.0, 0.0]),
         AuthoringLaneDirection::Backward,
         GeometryAccuracyProfile::Fine2Cm,
         GeometryDirectionProfile::Smooth1Deg,
@@ -823,13 +836,7 @@ fn clipped_offset_does_not_assign_the_final_point_to_an_unvisited_source_segment
     let reference = compile_alignment_reference(&program, station_row_bytes(3)).unwrap();
     let sizing = measure_offset_curve(
         false,
-        &program,
-        &reference,
-        0.0,
-        1.5,
-        [0.0, 1.5],
-        0.0,
-        0.0,
+        offset_input(&program, &reference, [0.0, 1.5], [0.0, 0.0]),
         GeometryAccuracyProfile::Fine2Cm,
         GeometryDirectionProfile::Smooth1Deg,
         3,
@@ -843,12 +850,7 @@ fn clipped_offset_does_not_assign_the_final_point_to_an_unvisited_source_segment
         }
     );
     let compiled = compile_offset_curve(
-        &program,
-        &reference,
-        0.0,
-        1.5,
-        0.0,
-        0.0,
+        offset_input(&program, &reference, [0.0, 1.5], [0.0, 0.0]),
         AuthoringLaneDirection::Forward,
         GeometryAccuracyProfile::Fine2Cm,
         GeometryDirectionProfile::Smooth1Deg,
@@ -902,12 +904,7 @@ fn corridor_start_at_source_boundary_keeps_the_first_point_in_a_source_range() {
     let reference = compile_alignment_reference(&program, station_row_bytes(2)).unwrap();
 
     let compiled = compile_offset_curve(
-        &program,
-        &reference,
-        1.0,
-        2.0,
-        0.0,
-        0.0,
+        offset_input(&program, &reference, [1.0, 2.0], [0.0, 0.0]),
         AuthoringLaneDirection::Forward,
         GeometryAccuracyProfile::Fine2Cm,
         GeometryDirectionProfile::Smooth1Deg,
@@ -941,12 +938,7 @@ fn offset_curve_clips_station_interval_and_reverses_backward_lane() {
     };
     let reference = compile_alignment_reference(&program, station_row_bytes(1)).unwrap();
     let forward = compile_offset_curve(
-        &program,
-        &reference,
-        2.0,
-        8.0,
-        2.0,
-        4.0,
+        offset_input(&program, &reference, [2.0, 8.0], [2.0, 4.0]),
         AuthoringLaneDirection::Forward,
         GeometryAccuracyProfile::Fine2Cm,
         GeometryDirectionProfile::Smooth1Deg,
@@ -964,12 +956,7 @@ fn offset_curve_clips_station_interval_and_reverses_backward_lane() {
     );
 
     let backward = compile_offset_curve(
-        &program,
-        &reference,
-        2.0,
-        8.0,
-        2.0,
-        4.0,
+        offset_input(&program, &reference, [2.0, 8.0], [2.0, 4.0]),
         AuthoringLaneDirection::Backward,
         GeometryAccuracyProfile::Fine2Cm,
         GeometryDirectionProfile::Smooth1Deg,
@@ -1018,12 +1005,7 @@ fn offset_source_join_welds_only_within_the_five_millimeter_gate() {
     let reference = compile_alignment_reference(&accepted, station_row_bytes(2)).unwrap();
     let station_end = reference.station_rows.last().unwrap().cumulative_end_meters;
     let offset = compile_offset_curve(
-        &accepted,
-        &reference,
-        0.0,
-        station_end,
-        1.0,
-        1.0,
+        offset_input(&accepted, &reference, [0.0, station_end], [1.0, 1.0]),
         AuthoringLaneDirection::Forward,
         GeometryAccuracyProfile::Fine2Cm,
         GeometryDirectionProfile::Smooth1Deg,
@@ -1039,16 +1021,11 @@ fn offset_source_join_welds_only_within_the_five_millimeter_gate() {
     let station_end = reference.station_rows.last().unwrap().cumulative_end_meters;
     assert_eq!(
         compile_offset_curve(
-            &rejected,
-            &reference,
-            0.0,
-            station_end,
-            1.0,
-            1.0,
+            offset_input(&rejected, &reference, [0.0, station_end], [1.0, 1.0]),
             AuthoringLaneDirection::Forward,
             GeometryAccuracyProfile::Fine2Cm,
             GeometryDirectionProfile::Smooth1Deg,
-            3,
+            3
         )
         .err(),
         Some(
@@ -1091,16 +1068,11 @@ fn corridor_start_at_source_boundary_keeps_the_preceding_offset_owner() {
 
     assert_eq!(
         compile_offset_curve(
-            &program,
-            &reference,
-            10.0,
-            20.0,
-            1.0,
-            1.0,
+            offset_input(&program, &reference, [10.0, 20.0], [1.0, 1.0]),
             AuthoringLaneDirection::Forward,
             GeometryAccuracyProfile::Fine2Cm,
             GeometryDirectionProfile::Smooth1Deg,
-            3,
+            3
         )
         .err(),
         Some(
@@ -1143,16 +1115,11 @@ fn corridor_start_at_source_boundary_checks_the_preceding_tangent() {
 
     assert_eq!(
         compile_offset_curve(
-            &program,
-            &reference,
-            10.0,
-            20.0,
-            0.0,
-            0.0,
+            offset_input(&program, &reference, [10.0, 20.0], [0.0, 0.0]),
             AuthoringLaneDirection::Forward,
             GeometryAccuracyProfile::Fine2Cm,
             GeometryDirectionProfile::Smooth1Deg,
-            3,
+            3
         )
         .err(),
         Some(

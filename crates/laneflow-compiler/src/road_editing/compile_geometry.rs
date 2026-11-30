@@ -24,7 +24,7 @@ use self::budget::{
     alignment_input_scratch_bytes, charge_points, charge_source_ranges, remaining_points,
 };
 use self::curves::{
-    closed_traffic_lane_edge_length, compile_explicit_curve_exact,
+    OffsetCurveInput, closed_traffic_lane_edge_length, compile_explicit_curve_exact,
     compile_measured_alignment_reference, compile_offset_curve_exact, measure_alignment_reference,
     measure_explicit_curve, measure_offset_curve, station_vertex_limit_from_bytes,
 };
@@ -34,7 +34,6 @@ use self::program::{ChordTarget, prepare_program};
 use self::{budget::*, program::*};
 #[cfg(test)]
 use super::geometry::{ApproximationPointSink, ApproximationVertex};
-use super::{NativeChord, NativeChordBounds, native_bounds, native_curve, station_proof};
 #[cfg(test)]
 use crate::declaration::AuthoringCurveProgramDeclaration;
 
@@ -226,9 +225,8 @@ struct PendingFacilityGeometry {
 
 /// 将全部道路对齐的编辑曲线编译为共同规范几何，并把结果写回对应声明。
 #[allow(
-    clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "the closed geometry budgets remain distinct resource dimensions at this boundary"
+    reason = "几何编译在一个函数内完成全部声明的原子写回，#1613 拆分时保留为长函数例外"
 )]
 pub(super) fn compile_authoring_geometry(
     observe: &mut super::native_bounds::Observer<'_>,
@@ -662,16 +660,19 @@ pub(super) fn compile_authoring_geometry(
                         used_points,
                         used_source_ranges,
                     )?);
+                let offset_input = OffsetCurveInput {
+                    program: &alignment.declaration.reference_line,
+                    reference: &alignment.reference,
+                    corridor_start_meters: edge_domain[0],
+                    corridor_end_meters: edge_domain[1],
+                    width_domain: corridor_domain,
+                    offset_start_meters: offset.start_meters,
+                    offset_end_meters: offset.end_meters,
+                };
                 let sizing_result = measure_offset_curve(
                     authoring.station_mapping_request.is_some()
                         && kind == laneflow_static_contract::EntityKind::LaneEdge,
-                    &alignment.declaration.reference_line,
-                    &alignment.reference,
-                    edge_domain[0],
-                    edge_domain[1],
-                    corridor_domain,
-                    offset.start_meters,
-                    offset.end_meters,
+                    offset_input,
                     accuracy,
                     direction,
                     remaining_points(geometry_point_limit, used_points)?,
@@ -738,13 +739,7 @@ pub(super) fn compile_authoring_geometry(
                         backward: lane_direction == AuthoringLaneDirection::Backward,
                         observe,
                     },
-                    &alignment.declaration.reference_line,
-                    &alignment.reference,
-                    edge_domain[0],
-                    edge_domain[1],
-                    corridor_domain,
-                    offset.start_meters,
-                    offset.end_meters,
+                    offset_input,
                     lane_direction,
                     accuracy,
                     direction,
