@@ -1462,6 +1462,7 @@ mod tests {
             assert_eq!(pair[0].0, pair[1].0);
             assert_ne!(pair[0].1, pair[1].1);
         }
+        assert_ne!(variants[0].1, variants[2].1);
     }
 
     #[test]
