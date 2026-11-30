@@ -11,7 +11,7 @@ use laneflow_static_contract::{
 
 use crate::arena::{ArenaKeyOverflow, TableRange, TypedArena};
 use crate::declaration::{OwnedAccessRuleTarget, OwnedRegulationIdentity, TypedAstDeclaration};
-use crate::diagnostic::DiagnosticCollector;
+use crate::diagnostic::{AccessRegulationSource, AccessRuleConflictKey, DiagnosticCollector};
 use crate::identity::{IdentityFieldInput, IdentityRegistry};
 use crate::{
     AccessCapability, AccessPlane, AccessRegulationField, CompilationUnit, Diagnostic,
@@ -717,12 +717,16 @@ pub(crate) fn build_access_hir(
                         || first.version.as_ref() != regulation.version.as_ref()
                     {
                         let mut diagnostic = Diagnostic::access_regulation_mismatch(
-                            &first.rule_key,
-                            &first.jurisdiction,
-                            &first.version,
-                            &source.header.stable_key,
-                            &regulation.jurisdiction,
-                            &regulation.version,
+                            AccessRegulationSource {
+                                rule_key: &first.rule_key,
+                                jurisdiction: &first.jurisdiction,
+                                version: &first.version,
+                            },
+                            AccessRegulationSource {
+                                rule_key: &source.header.stable_key,
+                                jurisdiction: &regulation.jurisdiction,
+                                version: &regulation.version,
+                            },
                             source.header.span.clone(),
                             first.source_span.clone(),
                         );
@@ -1024,10 +1028,12 @@ fn validate_access_ambiguity(
                 _ => unreachable!("access candidate target kinds are closed"),
             };
             let mut diagnostic = Diagnostic::access_rule_ambiguity(
-                first.plane,
-                first.target_kind,
-                target_key,
-                &participant_class.stable_key,
+                AccessRuleConflictKey {
+                    plane: first.plane,
+                    target_kind: first.target_kind,
+                    target_key,
+                    participant_class_key: &participant_class.stable_key,
+                },
                 &allow_rule.stable_key,
                 &deny_rule.stable_key,
                 deny_rule.source_span.clone(),

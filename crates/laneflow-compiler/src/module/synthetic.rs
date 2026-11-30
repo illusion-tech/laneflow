@@ -31,7 +31,7 @@ use crate::declaration::{
     StopLineInput, TypedAstDeclaration, VehicleProfileDeclaration, VehicleProfileInput,
     WaitingZoneDeclaration, WaitingZoneInput, closed_millimetres, facility_kind_category,
 };
-use crate::diagnostic::DiagnosticCollector;
+use crate::diagnostic::{DiagnosticCollector, ParkingAnchorProgress};
 use crate::source::external_token_violation;
 use crate::{
     CompileLimitDimension, CompileProfile, Diagnostic, DiagnosticBundle, ParkingAnchorRole,
@@ -1470,10 +1470,12 @@ impl SyntheticModuleBuilder {
                         input.parking_facility_key,
                         role,
                         anchor.lane_edge.declaration_key(),
-                        anchor.progress_meters,
-                        0.0,
-                        1,
-                        0,
+                        ParkingAnchorProgress {
+                            progress_meters: anchor.progress_meters,
+                            edge_length_meters: 0.0,
+                            min_progress_mm: 1,
+                            max_progress_mm: 0,
+                        },
                         span.clone(),
                     ))
                 })?;
@@ -3257,10 +3259,12 @@ fn admit_parking_space_scalars(
                 input.parking_space_key,
                 ParkingAnchorRole::Entry,
                 input.entry.lane_edge.declaration_key(),
-                input.entry.progress_meters,
-                0.0,
-                1,
-                0,
+                ParkingAnchorProgress {
+                    progress_meters: input.entry.progress_meters,
+                    edge_length_meters: 0.0,
+                    min_progress_mm: 1,
+                    max_progress_mm: 0,
+                },
                 span.clone(),
             ));
             None
@@ -3273,10 +3277,12 @@ fn admit_parking_space_scalars(
                 input.parking_space_key,
                 ParkingAnchorRole::Exit,
                 input.exit.lane_edge.declaration_key(),
-                input.exit.progress_meters,
-                0.0,
-                1,
-                0,
+                ParkingAnchorProgress {
+                    progress_meters: input.exit.progress_meters,
+                    edge_length_meters: 0.0,
+                    min_progress_mm: 1,
+                    max_progress_mm: 0,
+                },
                 span.clone(),
             ));
             None

@@ -8,6 +8,22 @@ use super::super::violation::{
 use crate::SourceLocation;
 use laneflow_static_contract::StableId128;
 
+/// 停车锚点进度诊断保留的来源取值与闭合毫米区间。
+///
+/// 两个米制字段保留来源原值，载荷按位记录；毫米区间是该锚点允许的闭合进度范围，
+/// 准入阶段尚未取得车道图边长度时以空区间表示。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ParkingAnchorProgress {
+    /// 锚点沿车道图边的来源进度，单位为米。
+    pub(crate) progress_meters: f64,
+    /// 所在车道图边的长度，单位为米。
+    pub(crate) edge_length_meters: f64,
+    /// 允许进度的闭合下界，单位为毫米。
+    pub(crate) min_progress_mm: u32,
+    /// 允许进度的闭合上界，单位为毫米。
+    pub(crate) max_progress_mm: u32,
+}
+
 impl Diagnostic {
     /// 构造机动路径完整边序列中相邻边没有直接连接的诊断。
     pub(crate) fn disconnected_maneuver_path(
@@ -31,7 +47,6 @@ impl Diagnostic {
     }
 
     /// 构造两条机动路径声明相同完整遍历序列的诊断。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn duplicate_maneuver_path_sequence(
         first_path_key: &str,
         duplicate_path_key: &str,
@@ -55,7 +70,6 @@ impl Diagnostic {
     }
 
     /// 构造同一内部边被不同路口排他声明的诊断。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn internal_edge_junction_conflict(
         edge_key: &str,
         first_junction_key: &str,
@@ -171,7 +185,6 @@ impl Diagnostic {
     }
 
     /// 构造机动门停止线不位于转换起始边末端的诊断。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn maneuver_gate_stop_line_mismatch(
         maneuver_gate_key: &str,
         stop_line_key: &str,
@@ -310,7 +323,6 @@ impl Diagnostic {
     }
 
     /// 构造等待区引用的入口门或释放门不属于其声明路径的诊断。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn waiting_zone_gate_path_mismatch(
         waiting_zone_key: &str,
         gate_role: WaitingZoneGateRole,
@@ -378,19 +390,19 @@ impl Diagnostic {
 
     /// 构造停车锚点不位于车道图边严格内部的诊断；覆盖停车位入口/出口锚点与停车设施
     /// 虚拟入口/出口锚点两类场景。
-    // The diagnostic preserves both source values and the closed millimetre interval; grouping
-    // them into an ad-hoc context would hide the payload contract from call sites.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn invalid_parking_anchor_progress(
         parking_space_key: &str,
         role: ParkingAnchorRole,
         lane_edge_key: &str,
-        progress_meters: f64,
-        edge_length_meters: f64,
-        min_progress_mm: u32,
-        max_progress_mm: u32,
+        progress: ParkingAnchorProgress,
         primary_span: impl Into<SourceLocation>,
     ) -> Self {
+        let ParkingAnchorProgress {
+            progress_meters,
+            edge_length_meters,
+            min_progress_mm,
+            max_progress_mm,
+        } = progress;
         Self::error_with_context(
             DiagnosticCode::InvalidParkingAnchorProgress,
             DiagnosticPayload::InvalidParkingAnchorProgress {
