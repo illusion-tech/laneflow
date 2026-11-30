@@ -935,6 +935,7 @@ fn regenerate_format_derived_policy_source_fixture() {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("expected.lfca"), fixture.artifact.bytes()).unwrap();
         std::fs::write(directory.join("expected.lfsm"), &map).unwrap();
+        return;
     }
     laneflow_artifact_inspect::assert_portable_object_matches!(
         map.as_ref(),
