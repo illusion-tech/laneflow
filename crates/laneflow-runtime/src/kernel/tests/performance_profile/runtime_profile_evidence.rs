@@ -58,7 +58,7 @@ const STATE_DIGEST: &str = "d705252b005aba2101b037151e282fad5b2234c8fec968c42bee
 #[test]
 fn road_1k_256_window_matches_frozen_digest() {
     let scene = ROAD_1K_256.scene(false);
-    let fixtures = Fixtures::new();
+    let fixtures = Fixtures::lanes_only();
     let mut harness = fixtures.world(scene);
     harness.validate();
     for _ in 0..harness.steps {
@@ -93,7 +93,7 @@ fn profile_resource_windows_preserve_active_resource_states() {
 #[cfg(feature = "placement-fixtures")]
 #[test]
 fn state_digest_matches_frozen_baseline() {
-    let fixtures = Fixtures::new();
+    let fixtures = Fixtures::lanes_only();
     let scene = Scene::Lane {
         count: 1,
         edges: 1,
@@ -114,7 +114,7 @@ fn dump_format_derived_runtime_digests_when_requested() {
     if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_none() {
         return;
     }
-    let fixtures = Fixtures::new();
+    let fixtures = Fixtures::lanes_only();
     for (name, baseline) in [
         ("ROAD_1K_256_DIGEST", ROAD_1K_256),
         ("ROAD_10K_256_DIGEST", ROAD_10K_256),

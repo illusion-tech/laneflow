@@ -2,6 +2,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -95,47 +96,41 @@ fn run_portable_checks(root: &Path, mode: Mode, failures: &mut Vec<String>) {
             return;
         }
     }
-    for stage in ["dump_portable_full_spatial_when_requested", ""] {
-        let mut command = compiler_test_command(root);
-        if !stage.is_empty() {
-            command.arg(stage);
-        }
-        command
-            .env("LANEFLOW_DUMP_FORMAT_DERIVED", "1")
-            .env_remove("DUMP_PORTABLE")
-            .env_remove("DUMP_W3_POLICY");
-        if mode == Mode::Check {
-            command.env("LANEFLOW_FORMAT_DERIVED_OUTPUT_DIR", &check_root);
-        } else {
-            command.env_remove("LANEFLOW_FORMAT_DERIVED_OUTPUT_DIR");
-        }
-        match command.output() {
-            Ok(output) if output.status.success() => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                if stage.is_empty() {
-                    let missing: Vec<_> = GENERATOR_TESTS
-                        .iter()
-                        .filter(|name| {
-                            !stdout.lines().any(|line| {
-                                line.contains(&format!("::{name} "))
-                                    && line.split_whitespace().next_back() == Some("ok")
-                            })
-                        })
-                        .copied()
-                        .collect();
-                    if !missing.is_empty() {
-                        failures.push(format!("以下登记生成器未实际执行：{}", missing.join(", ")));
-                    }
-                }
+    let mut command = compiler_test_command(root);
+    command.arg("--").args(GENERATOR_TESTS);
+    command
+        .env("LANEFLOW_DUMP_FORMAT_DERIVED", "1")
+        .env_remove("DUMP_PORTABLE")
+        .env_remove("DUMP_W3_POLICY");
+    if mode == Mode::Check {
+        command.env("LANEFLOW_FORMAT_DERIVED_OUTPUT_DIR", &check_root);
+    } else {
+        command.env_remove("LANEFLOW_FORMAT_DERIVED_OUTPUT_DIR");
+    }
+    match command.output() {
+        Ok(output) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let missing: Vec<_> = GENERATOR_TESTS
+                .iter()
+                .filter(|name| {
+                    !stdout.lines().any(|line| {
+                        line.contains(&format!("::{name} "))
+                            && line.split_whitespace().next_back() == Some("ok")
+                    })
+                })
+                .copied()
+                .collect();
+            if !missing.is_empty() {
+                failures.push(format!("以下登记生成器未实际执行：{}", missing.join(", ")));
             }
-            Ok(output) => failures.push(format!(
-                "格式 fixture 生成阶段失败（exit={}）：\n{}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            Err(error) => failures.push(format!("格式 fixture 生成阶段无法执行: {error}")),
         }
+        Ok(output) => failures.push(format!(
+            "格式 fixture 生成阶段失败（exit={}）：\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(error) => failures.push(format!("格式 fixture 生成阶段无法执行: {error}")),
     }
     if mode == Mode::Check {
         write_portable_bindings(&check_root, failures);
@@ -332,7 +327,10 @@ fn compare_portable_trees(root: &Path, generated_root: &Path, failures: &mut Vec
         .collect::<std::collections::BTreeMap<_, _>>();
     for (relative, generated) in &generated_files {
         match checked_files.get(relative) {
-            Some(checked) => match (fs::read(checked), fs::read(generated)) {
+            Some(checked) => match (
+                read_portable_object(checked),
+                read_portable_object(generated),
+            ) {
                 (Ok(actual), Ok(expected)) if actual == expected => {}
                 (Ok(actual), Ok(expected)) => failures.push(format!(
                     "`{}` 过期：actual={} expected={}",
@@ -366,6 +364,15 @@ fn portable_summary(bytes: &[u8]) -> String {
         bytes.len(),
         hex(Sha256::digest(bytes).as_slice())
     )
+}
+
+fn read_portable_object(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    if path.extension().and_then(|value| value.to_str()) == Some("hex") {
+        decode_hex(&bytes, path)
+    } else {
+        Ok(bytes)
+    }
 }
 
 fn fixture_directories(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -512,29 +519,18 @@ fn check_wire_pins(root: &Path, mode: Mode, failures: &mut Vec<String>) {
 }
 
 fn pin_value<'a>(source: &'a str, name: &str) -> Result<&'a str, String> {
-    let start = source
-        .find(&format!("const {name}: &str"))
-        .ok_or_else(|| format!("Rust 源码缺少字符串常量 `{name}`"))?;
-    let declaration_end = start
-        + source[start..]
-            .find(';')
-            .ok_or_else(|| format!("Rust 源码中 `{name}` 缺少声明结束符"))?;
-    let value_start = start
-        + source[start..]
-            .find('"')
-            .ok_or_else(|| format!("Rust 源码中 `{name}` 缺少值"))?;
-    if value_start > declaration_end {
-        return Err(format!("Rust 源码中 `{name}` 的值越过声明范围"));
-    }
-    let value_end = value_start
-        + 1
-        + source[value_start + 1..]
-            .find('"')
-            .ok_or_else(|| format!("Rust 源码中 `{name}` 缺少结束引号"))?;
-    Ok(&source[value_start + 1..value_end])
+    let range = pin_value_range(source, name)?;
+    Ok(&source[range])
 }
 
 fn replace_pin(source: &str, name: &str, digest: &str) -> Result<String, String> {
+    let range = pin_value_range(source, name)?;
+    let mut result = source.to_owned();
+    result.replace_range(range, digest);
+    Ok(result)
+}
+
+fn pin_value_range(source: &str, name: &str) -> Result<Range<usize>, String> {
     let start = source
         .find(&format!("const {name}: &str"))
         .ok_or_else(|| format!("Rust 源码缺少字符串常量 `{name}`"))?;
@@ -554,9 +550,7 @@ fn replace_pin(source: &str, name: &str, digest: &str) -> Result<String, String>
         + source[value_start + 1..]
             .find('"')
             .ok_or_else(|| format!("Rust 源码中 `{name}` 缺少结束引号"))?;
-    let mut result = source.to_owned();
-    result.replace_range(value_start + 1..value_end, digest);
-    Ok(result)
+    Ok(value_start + 1..value_end)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -569,8 +563,12 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_hex, replace_pin};
+    use super::{decode_hex, read_portable_object, replace_pin};
+    use std::fs;
     use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn decodes_hex_with_whitespace() {
@@ -587,5 +585,17 @@ mod tests {
             replace_pin(source, "FIRST", "new").unwrap(),
             "const FIRST: &str =\n    \"new\";\nconst SECOND: &str =\n    \"keep\";\n"
         );
+    }
+
+    #[test]
+    fn hex_object_reads_semantic_bytes() {
+        let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "laneflow-format-derived-{sequence}-{}.hex",
+            std::process::id()
+        ));
+        fs::write(&path, b"4c46\n4350").unwrap();
+        assert_eq!(read_portable_object(&path).unwrap(), b"LFCP");
+        fs::remove_file(path).unwrap();
     }
 }

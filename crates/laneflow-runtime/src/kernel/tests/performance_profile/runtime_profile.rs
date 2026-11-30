@@ -87,15 +87,15 @@ impl Scene {
 
 pub struct Fixtures {
     lanes: cutover::Revisions,
-    resources: Arc<SharedNetworkRevision>,
+    resources: Option<Arc<SharedNetworkRevision>>,
 }
 
 impl Fixtures {
     pub fn new() -> Self {
         let input = check_canonical_network_input(FULL_SPATIAL, FormatLimits::HARD).unwrap();
-        Self {
-            lanes: cutover::revisions(),
-            resources: build_shared_network_revision(
+        let mut fixtures = Self::lanes_only();
+        fixtures.resources = Some(
+            build_shared_network_revision(
                 input,
                 SharedNetworkBuildOptions::new(
                     SpatialBuildOption::Omit,
@@ -103,6 +103,14 @@ impl Fixtures {
                 ),
             )
             .unwrap(),
+        );
+        fixtures
+    }
+
+    pub fn lanes_only() -> Self {
+        Self {
+            lanes: cutover::revisions(),
+            resources: None,
         }
     }
 
@@ -155,6 +163,10 @@ impl Fixtures {
                 }
             }
             Scene::Waiting | Scene::Conflict => {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .expect("waiting and conflict scenes require resource fixtures");
                 let policy = RightOfWayPolicySetId::from_untyped(
                     laneflow_compiler::derive_canonical_stable_id_v1(
                         EntityKind::RightOfWayPolicySet,
@@ -164,7 +176,7 @@ impl Fixtures {
                     .unwrap(),
                 );
                 let mut world = TrafficWorld::install(WorldInstallInput {
-                    revision: Arc::clone(&self.resources),
+                    revision: Arc::clone(resources),
                     config: WorldConfig::try_new(WorldConfigInput {
                         vehicle_capacity: 8,
                         route_capacity: 4,
@@ -174,7 +186,7 @@ impl Fixtures {
                     })
                     .expect("有效的交通配置"),
                     execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-                    source: cutover::source(&self.resources),
+                    source: cutover::source(resources),
                     world_id: WorldId::new(583),
                     policy_selection: WorldPolicySelection::Pinned(PolicyPin { policy }),
                 })
@@ -183,7 +195,7 @@ impl Fixtures {
                     Scene::Waiting => vec![ManeuverPathOrdinal::from_raw(0)],
                     Scene::Conflict => [0, 1]
                         .map(|raw| {
-                            self.resources
+                            resources
                                 .conflict()
                                 .participant_stream(ParticipantStreamOrdinal::from_raw(raw))
                                 .unwrap()
@@ -193,16 +205,14 @@ impl Fixtures {
                     Scene::Lane { .. } => unreachable!(),
                 };
                 for path in paths {
-                    let edges = self
-                        .resources
+                    let edges = resources
                         .traffic()
                         .maneuvers()
                         .maneuver_path(path)
                         .unwrap()
                         .edges()
                         .to_vec();
-                    let boundary =
-                        self.resources.traffic().lane_lengths_millimetres()[edges[0].index()];
+                    let boundary = resources.traffic().lane_lengths_millimetres()[edges[0].index()];
                     let route = world
                         .register_route(RouteRegisterInput::new(edges))
                         .unwrap();
