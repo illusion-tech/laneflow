@@ -1276,7 +1276,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
             vec![lfre::LaneEdgeReference::local("east-entry").unwrap()],
         );
     }
-    if fork_after_exit {
+    if fork_after_exit || lifecycle_parking {
         for (edge, z) in [("continue", 0.), ("branch", 5.)] {
             let x = span + exit_span;
             let point = |dx, offset| lfre::RoadEditingPoint3::try_new(x + dx, 0., offset).unwrap();

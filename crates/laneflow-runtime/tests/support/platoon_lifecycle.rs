@@ -349,6 +349,10 @@ fn check_cutovers(
             world.capture_snapshot().unwrap().vehicles(),
             expected.vehicles()
         );
+        assert_eq!(
+            world.capture_snapshot().unwrap().routes(),
+            expected.routes()
+        );
         assert_eq!(rear_endpoint(world), end);
         recover(world, 4);
     }
@@ -378,9 +382,15 @@ fn a_platoon_with_individual_parking_survives_revision_cutover_after_member_rele
         check_cutovers(&mut world, target.clone(), &diff, binding);
     }
 }
+
 #[test]
 fn target_changes_to_platoon_edges_clearance_or_member_parking_reject_prepare_atomically() {
-    for (span, clearance, parking) in [(241., 5., 12_000), (240., 7., 12_000), (240., 5., 9_499)] {
+    for (connected, span, clearance, parking) in [
+        (true, 241., 5., 12_000),
+        (true, 240., 7., 12_000),
+        (true, 240., 5., 9_499),
+        (false, 240., 5., 12_000),
+    ] {
         let changed = conflict_road_editing_module_with_shape_and_speed(
             2,
             false,
@@ -388,7 +398,7 @@ fn target_changes_to_platoon_edges_clearance_or_member_parking_reject_prepare_at
             false,
             13.,
             ConflictPolicyFixture {
-                fork_after_exit: true,
+                fork_after_exit: connected,
                 lifecycle_parking: true,
                 close_internal_m: span,
                 clearance: Some((2, clearance)),
@@ -417,16 +427,22 @@ fn target_changes_to_platoon_edges_clearance_or_member_parking_reject_prepare_at
                 &CutoverPreflightLimits::new(16 << 20),
                 &CutoverTransactionLimits::default(),
             );
-            assert!(
-                matches!(result, Err(CutoverError::ConflictRevalidationFailed)),
-                "span={span} clearance={clearance} parking={parking} {:?}",
-                result.err()
+            let expected = if connected {
+                CutoverError::ConflictRevalidationFailed
+            } else {
+                CutoverError::RouteRevalidationFailed
+            };
+            assert_eq!(
+                result.err(),
+                Some(expected),
+                "connected={connected}, span={span}, clearance={clearance}, parking={parking}"
             );
             assert_eq!(published_state(&world), before);
             assert_eq!(world.revision().network_revision(), base.network_revision());
         }
     }
 }
+
 #[test]
 fn restore_rejects_endpoints_below_clearance_at_a_noncanonical_seam_or_past_the_next_gate() {
     let (mut world, [route, _]) = scene(ConflictPolicyFixture {
