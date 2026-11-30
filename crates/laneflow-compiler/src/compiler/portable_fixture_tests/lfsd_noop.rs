@@ -3,27 +3,13 @@ use super::*;
 const EXPECTED_LFSD: &[u8] =
     include_bytes!("../../../tests/fixtures/portable/lfsd-noop/expected.lfsd");
 
-fn candidate() -> crate::PortablePublicationCandidate {
-    let output = full_spatial_portable_fixture_output();
-    let provenance = full_spatial_portable_fixture_provenance();
-    let base = laneflow_format::preflight_object_values(
-        FULL_SPATIAL_EXPECTED_LFCA,
-        laneflow_static_contract::PortableObjectKind::CanonicalArtifact,
-        laneflow_format::FormatLimits::HARD,
-    )
-    .unwrap();
-    crate::emit_portable_candidate(
-        &output,
-        &provenance,
-        laneflow_format::FormatLimits::HARD,
-        crate::PortableDiffBase::Artifact(base),
-    )
-    .unwrap()
+fn candidate_from_current_source() -> crate::PortablePublicationCandidate {
+    full_spatial_portable_artifact_base_fixture_candidate()
 }
 
 #[test]
 fn portable_full_spatial_noop_diff_matches_frozen_exact_bytes() {
-    let candidate = candidate();
+    let candidate = candidate_from_current_source();
     laneflow_artifact_inspect::assert_portable_object_matches!(
         candidate.canonical_artifact().bytes(),
         FULL_SPATIAL_EXPECTED_LFCA,
@@ -99,6 +85,6 @@ fn regenerate_format_derived_noop_when_requested() {
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/portable/lfsd-noop");
     std::fs::create_dir_all(&dir).unwrap();
-    let candidate = candidate();
+    let candidate = candidate_from_current_source();
     std::fs::write(dir.join("expected.lfsd"), candidate.semantic_diff().bytes()).unwrap();
 }
