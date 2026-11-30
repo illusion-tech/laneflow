@@ -233,5 +233,7 @@ fn route_front_at_or_beyond(state: VehicleState, edge: u32, progress_mm: u32) ->
 }
 
 #[cfg(test)]
+mod permutation_tests;
+#[cfg(test)]
 #[path = "tests/conflict_tick.rs"]
 mod tests;

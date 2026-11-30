@@ -294,6 +294,8 @@ pub(super) fn sort_conflict_candidates(
     candidates: &mut [ConflictCandidate],
     order: &mut Vec<CandidateOrderKey>,
 ) {
+    #[cfg(test)]
+    super::permutation_tests::permute(candidates, true);
     order.clear();
     if u32::try_from(candidates.len()).is_err() || order.try_reserve(candidates.len()).is_err() {
         candidates
@@ -345,6 +347,8 @@ pub(super) fn sort_staged_decisions(
     decisions: &mut [ConflictDecision],
     order: &mut Vec<CandidateOrderKey>,
 ) {
+    #[cfg(test)]
+    super::permutation_tests::permute(decisions, false);
     order.clear();
     if u32::try_from(decisions.len()).is_err() || order.try_reserve(decisions.len()).is_err() {
         decisions.sort_unstable_by_key(staged_decision_key);
