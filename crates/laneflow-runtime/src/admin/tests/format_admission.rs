@@ -851,6 +851,10 @@ fn conflict_downstream_union_is_rederived_from_reservation_proof() {
     );
     for altered in [
         RelativeDownstreamEnd {
+            progress_mm: original.progress_mm - 1,
+            ..original
+        },
+        RelativeDownstreamEnd {
             relative_hop_offset: u32::MAX,
             ..original
         },

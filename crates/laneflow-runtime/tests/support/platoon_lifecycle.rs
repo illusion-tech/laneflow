@@ -71,13 +71,44 @@ fn published_state(world: &TrafficWorld) -> (Vec<u8>, u64) {
 }
 
 fn convoy(clearance: f64, size: usize) -> (TrafficWorld, Vec<VehicleHandle>) {
-    let (mut world, _) = scene(ConflictPolicyFixture {
-        fork_after_exit: true,
-        lifecycle_parking: true,
-        close_internal_m: 240.,
-        clearance: Some((2, clearance)),
-        ..Default::default()
-    });
+    let revision = compile_road_editing_revision(lifecycle_module(clearance, false));
+    convoy_on(revision, size)
+}
+
+fn lifecycle_module(clearance: f64, additional_profile: bool) -> lfre::RoadEditingSourceModule {
+    conflict_road_editing_module_with_shape_and_speed(
+        2,
+        false,
+        true,
+        false,
+        13.,
+        ConflictPolicyFixture {
+            fork_after_exit: true,
+            lifecycle_parking: true,
+            close_internal_m: 240.,
+            include_long_vehicle: additional_profile,
+            clearance: Some((2, clearance)),
+            ..Default::default()
+        },
+    )
+}
+
+fn convoy_on(
+    revision: Arc<SharedNetworkRevision>,
+    size: usize,
+) -> (TrafficWorld, Vec<VehicleHandle>) {
+    let mut world = install_fixture(
+        revision,
+        WorldConfig::try_new(WorldConfigInput {
+            vehicle_capacity: 6,
+            route_capacity: 6,
+            route_edge_occurrence_capacity: 24,
+            route_conflict_occurrence_capacity: 8,
+            fixed_delta_time_ms: 100,
+        })
+        .unwrap(),
+    )
+    .unwrap();
     let path = route(
         &mut world,
         &[
@@ -215,7 +246,9 @@ fn rear_authority_after_leader_clearance_or_removal_survives_trim_and_cold_comma
 
 #[test]
 fn middle_member_can_rebind_downstream_after_fulfilling_the_rears_obligation() {
-    let (mut world, cars) = convoy(0.5, 3);
+    let (base, target, diff, binding) =
+        compile_conflict_cutover_pair(lifecycle_module(0.5, false), lifecycle_module(0.5, true));
+    let (mut world, cars) = convoy_on(base, 3);
     let (middle, rear) = (cars[1], cars[2]);
     let fork = route(
         &mut world,
@@ -246,6 +279,7 @@ fn middle_member_can_rebind_downstream_after_fulfilling_the_rears_obligation() {
             world.rebind_parking_route(middle, change).unwrap();
             assert_eq!(world.vehicle(middle).unwrap().route(), fork);
             assert_eq!(world.conflict_reservation(rear), Some(held));
+            check_cutovers(&mut world, target.clone(), &diff, binding);
             let mut restored = recover(&world, 4);
             for _ in 0..550 {
                 step(&mut world);
@@ -261,4 +295,179 @@ fn middle_member_can_rebind_downstream_after_fulfilling_the_rears_obligation() {
         }
     }
     panic!("middle member must take the branch while the rear completes its passage");
+}
+
+fn check_cutovers(
+    world: &mut TrafficWorld,
+    target: Arc<SharedNetworkRevision>,
+    diff: &[u8],
+    binding: SemanticDiffOriginBinding,
+) {
+    let expected = world.capture_snapshot().unwrap();
+    let end = rear_endpoint(world);
+    for cross in [false, true] {
+        let base = world.revision();
+        let revision = if cross { target.clone() } else { base.clone() };
+        let descriptor = NetworkRevisionCutoverDescriptor::new(
+            LfcaOriginBinding::from_canonical_origin(*base.canonical_origin()),
+            LfcaOriginBinding::from_canonical_origin(*revision.canonical_origin()),
+            cross.then_some(binding),
+            if cross {
+                MigrationPolicyKind::CrossRevisionDirect
+            } else {
+                MigrationPolicyKind::SameRevisionRestore
+            },
+            world.world_binding(),
+        );
+        let source = published_source(&revision, "fixture://platoon-lifecycle-target");
+        let limits = CutoverPreflightLimits::new(16 << 20);
+        if cross {
+            let commit = world
+                .prepare_cross_revision_cutover(
+                    revision,
+                    source,
+                    &descriptor,
+                    diff,
+                    &limits,
+                    &CutoverTransactionLimits::default(),
+                )
+                .unwrap()
+                .commit(world)
+                .unwrap();
+            assert_eq!(commit.events.as_slice().len(), 1);
+        } else {
+            assert_eq!(
+                world
+                    .cutover_same_revision(revision, source, &descriptor, &limits)
+                    .unwrap()
+                    .as_slice()
+                    .len(),
+                1
+            );
+        }
+        assert_eq!(
+            world.capture_snapshot().unwrap().vehicles(),
+            expected.vehicles()
+        );
+        assert_eq!(rear_endpoint(world), end);
+        recover(world, 4);
+    }
+}
+
+#[test]
+fn a_platoon_with_individual_parking_survives_revision_cutover_after_member_release() {
+    let (base, target, diff, binding) =
+        compile_conflict_cutover_pair(lifecycle_module(5., false), lifecycle_module(5., true));
+    for remove_middle in [false, true] {
+        let (mut world, cars) = convoy_on(base.clone(), 3);
+        let rear = cars[2];
+        reserve_exit(&mut world, rear, 3);
+        if remove_middle {
+            world.despawn_vehicle(cars[1]).unwrap();
+        } else {
+            for _ in 0..550 {
+                step(&mut world);
+                if world.conflict_reservation(cars[0]).is_none() {
+                    break;
+                }
+            }
+            assert!(world.conflict_reservation(cars[0]).is_none());
+        }
+        assert!(world.conflict_reservation(rear).is_some());
+        assert_eq!(rear_endpoint(&world), (3, 9_500));
+        check_cutovers(&mut world, target.clone(), &diff, binding);
+    }
+}
+#[test]
+fn target_changes_to_platoon_edges_clearance_or_member_parking_reject_prepare_atomically() {
+    for (span, clearance, parking) in [(241., 5., 12_000), (240., 7., 12_000), (240., 5., 9_499)] {
+        let changed = conflict_road_editing_module_with_shape_and_speed(
+            2,
+            false,
+            true,
+            false,
+            13.,
+            ConflictPolicyFixture {
+                fork_after_exit: true,
+                lifecycle_parking: true,
+                close_internal_m: span,
+                clearance: Some((2, clearance)),
+                exit_parking_mm: Some(parking),
+                ..Default::default()
+            },
+        );
+        let (base, target, diff, binding) =
+            compile_conflict_cutover_pair(lifecycle_module(5., false), changed);
+        let (mut world, cars) = convoy_on(base.clone(), 3);
+        reserve_exit(&mut world, cars[2], 3);
+        let before = published_state(&world);
+        let descriptor = NetworkRevisionCutoverDescriptor::new(
+            LfcaOriginBinding::from_canonical_origin(*base.canonical_origin()),
+            LfcaOriginBinding::from_canonical_origin(*target.canonical_origin()),
+            Some(binding),
+            MigrationPolicyKind::CrossRevisionDirect,
+            world.world_binding(),
+        );
+        for _ in 0..2 {
+            let result = world.prepare_cross_revision_cutover(
+                target.clone(),
+                published_source(&target, "fixture://changed-platoon-target"),
+                &descriptor,
+                &diff,
+                &CutoverPreflightLimits::new(16 << 20),
+                &CutoverTransactionLimits::default(),
+            );
+            assert!(
+                matches!(result, Err(CutoverError::ConflictRevalidationFailed)),
+                "span={span} clearance={clearance} parking={parking} {:?}",
+                result.err()
+            );
+            assert_eq!(published_state(&world), before);
+            assert_eq!(world.revision().network_revision(), base.network_revision());
+        }
+    }
+}
+#[test]
+fn restore_rejects_endpoints_below_clearance_at_a_noncanonical_seam_or_past_the_next_gate() {
+    let (mut world, [route, _]) = scene(ConflictPolicyFixture {
+        close_internal_m: 240.,
+        clearance: Some((1, 180.)),
+        next_gate: true,
+        ..Default::default()
+    });
+    let car = spawn(&mut world, route, "car", 12_900, 3_000);
+    step(&mut world);
+    assert!(world.conflict_reservation(car).is_some());
+    let original = bytes(&world);
+    let root = snapshot_wire::size_prefixed_root_as_runtime_snapshot(&original).unwrap();
+    let row = root.vehicles().get(0).conflict_reservation().unwrap();
+    let end = row.downstream_end();
+    assert_eq!((end.relative_hop_offset(), end.progress_mm()), (1, 184_500));
+    let offset = wire_table_field_offset(
+        row._tab,
+        snapshot_wire::ConflictReservationBinding::VT_DOWNSTREAM_END,
+    );
+    for (hop, mm) in [(1_u32, 184_499_u32), (1, 240_000), (2, 1), (3, 0)] {
+        let mut image = original.clone();
+        image[offset..offset + 4].copy_from_slice(&hop.to_le_bytes());
+        image[offset + 4..offset + 8].copy_from_slice(&mm.to_le_bytes());
+        let restored = restore_lfrs(
+            &image,
+            world.revision(),
+            world.committed_source().clone(),
+            world.config(),
+            world.execution_config(),
+            SnapshotRestoreLimits::new(16 << 20, 4096),
+        );
+        assert!(
+            matches!(
+                restored,
+                Err(SnapshotRestoreError::InvalidConflictAuthority { .. })
+            ),
+            "hop={hop}, mm={mm}: {:?}",
+            restored.err()
+        );
+    }
+    assert_eq!(bytes(&world), original);
+    recover(&world, 4);
 }
