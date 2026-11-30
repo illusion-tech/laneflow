@@ -507,3 +507,6 @@ fn a_middle_members_parking_stop_bounds_admission_of_the_third_vehicle() {
         assert_eq!(outcome, Some(allowed));
     }
 }
+
+#[path = "platoon_lifecycle.rs"]
+mod lifecycle;
