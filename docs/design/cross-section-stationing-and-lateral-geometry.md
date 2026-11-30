@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-cross-section-stationing-and-lateral-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-11-30"
 decision_date = "2026-11-24"
 summary = "定义走廊共享里程、段级边界与整车扫过空间的几何合同。"
-scope = "#273 的共享里程、横断面、路线交接、轮迹路幅与整车净空的 G1 设计"
-issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527"]
+scope = "#273 的共享里程、横断面、路线交接、交接目标枚举、轮迹路幅与整车净空的 G1 设计"
+issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637"]
 applicability = "#applicability"
 related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-core-runtime-performance-baseline", "design-cross-section-access", "design-lane-change-minimal-contract", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-route-system", "design-shared-static-network", "design-spatial-geometry", "design-vehicle-following"]
 +++
@@ -17,7 +17,7 @@ related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-c
 <a id="applicability"></a>
 ## 1. 适用范围
 
-本设计已通过 #273 的 G1 审阅，规定已知源车道、目标车道和候选纵向范围时需要的几何输入、查询和验收。选道意图由 #237 提供。§4.1 规定在已注册路线中显式标记可横向交接的出现对，§6 给出执行准入、预算和跨层验收。让行、竞争、快速后车及清尾条件见[换道行为验收][lane-change]。共享静态路网从 LFCA 独立构建站位与边进度映射。对完整开放的走廊，共享几何查询按候选与车型参数验证轮迹路幅、转向、跨越许可和整车净空。Runtime 的路线交接试算从同一修订中读取所选车型的几何与转向限值。§4.2 定义无头交通使用的车体参考姿态。固定步进依据净空限速和两侧进入者制动条件裁决申请，宿主从同拍已提交状态提取横移姿态。[#273 设计任务][issue-273]、[已合入的 G1 设计][g1-decision]
+本设计已通过 #273 的 G1 审阅，规定已知源车道、目标车道和候选纵向范围时需要的几何输入、查询和验收。选道意图由 #237 提供。§4.1 规定在已注册路线中显式标记可横向交接的出现对，§6 给出执行准入、预算和跨层验收。让行、竞争、快速后车及清尾条件见[换道行为验收][lane-change]。共享静态路网从 LFCA 独立构建站位与边进度映射。对完整开放的走廊，共享几何查询按候选与车型参数验证轮迹路幅、转向、跨越许可和整车净空。Runtime 的路线交接试算从同一修订中读取所选车型的几何与转向限值。§4.2 定义无头交通使用的车体参考姿态，§4.3 定义宿主从一条边枚举可登记交接的查询。固定步进依据净空限速和两侧进入者制动条件裁决申请，宿主从同拍已提交状态提取横移姿态。[#273 设计任务][issue-273]、[已合入的 G1 设计][g1-decision]
 
 ## 2. 同一横断面上的位置
 
@@ -382,6 +382,37 @@ LFSM 9 将下列表行绑定到具体宽度、曲线段和规则或实体参数�
 
 宿主可在同一车体参考姿态上表现车轮上下起伏。轮胎间隙、接触力以及各引擎求出的最终轮位均由宿主解释。无头运行、开关宿主物理、切换细节层次或改变渲染帧率，应得到相同的交通观测、通行裁决及工作计数。
 
+<a id="handoff-targets"></a>
+### 4.3 从一条边枚举可登记的横向交接
+
+§4.1 要求宿主为路线中的相邻出现对给出交接窗口，`bind_handoff_window` 只验证给定的窗口。真实路网的宿主还需要知道一条边可以往哪侧交接、在哪段站位交接。这组局部规则由共享静态路网维护，与[单边合法转移查询][static-route-steps]分工相同：该查询给出沿边向下的普通后继和完整机动，本节给出换到相邻车道的交接。本节定义 [#1637][issue-1637] 待实现的 Rust 接口。何时交接、换到哪条车道仍由宿主决定，选道归属见 #237。
+
+**形状。** 建议为 `SharedNetworkRevision::handoff_targets(from: LaneEdgeOrdinal, class: Option<ParticipantClassOrdinal>)`，返回 `Result`，成功值是借用该修订的迭代器。输入序号由调用方从同一修订解析。每项是一个交接目标，含：
+
+- 源边 `from` 与一条目标边，按 `HandoffWindow::edges` 的顺序；
+- 结构边界的所有者与左成员下标，取值与 `HandoffWindow::owner`、`left_index` 相同；
+- 目标所在一侧，按源车道的行驶方向区分左右；
+- 两边的共同站位，端点与开端点语义同 `HandoffBinding::common_stations_mm`；
+- 静态允许跨越的子区间，见下文。
+
+宿主从一项取其中一段允许子区间作为窗口站位，即可构造 `HandoffWindow`，再连同路线中的源出现下标交给路线注册。
+
+**枚举范围。** 源边须属于某个区段的编制车道。候选成员对与 `lane_pair` 接受的范围一致：同一区段内左右相邻的两条车道；源车道是区段最外侧成员时，再取走廊元素表中紧邻的区段，配对面向接缝的最外侧车道。两区段之间隔着设施带等非区段元素时没有共同接缝，不配对。两车道须同属一个走廊、行驶方向相同。目标车道在源边站位域内切成多条边时，按目标边逐项返回，每项各有自己的共同站位。共同站位为空，或只剩行驶下游的一个开端点时，不返回该项。车道在源边范围内出现或结束（§2.10）只影响共同站位的端点。
+
+**跨越规则。** §3.3 规定未获许可的方向默认禁止，所以静态允许子区间决定了窗口可以落在哪里。跨越方向按参考方向确定：源车道是结构边界左侧成员时取向右，否则取向左，与行驶方向无关。允许子区间从该边界上方向相符的规则行求出：允许行的并集，减去禁止行的并集，再与共同站位相交。允许行的范围按两端误差向内收，禁止行按误差向外扩，与 `sweep` 的许可判定取同一保守方向；两条允许行共用同一锚点时在该截面相接，不留空隙。结果按走廊递增站位的 `[低, 高)` 表示，取整到毫米时向内取整，按递增站位排列。
+
+共同站位非空、但没有允许子区间的成员对仍作为一项返回，其允许子区间为空。宿主由此能区分“相邻但静态禁跨”与“没有相邻车道”。允许子区间只说明前保险杠交接处的静态规则。整车在边界上的全部接触位置、轮迹路幅、净空与交通状态仍由 Runtime 的申请准入按 §4.1 和 §6 裁决，查询结果不构成准入承诺。
+
+**车型。** `Some(class)` 先检查源边的通行资格，禁行时返回起边禁行。随后省去该类别禁行的目标边，读取已解析的 `edge_access` 裁决，仅 `AccessCell::Unconstrained` 或明确放行才保留。`None` 不做车型裁决。跨越规则不区分车型，两种模式下允许子区间相同。车身投影所及各边的准入仍由 Runtime 试算检查。
+
+**顺序与一致性。** 结果先列行驶方向左侧、再列右侧；同侧按目标边沿行驶方向的先后排列，在 Rustdoc 写明。重复调用与重新编译同一来源得到相同序列。每一项按其共同站位构造的窗口都能通过 `bind_handoff_window`；反过来，源边与任一目标边能通过绑定的每个成员对都出现在结果中。实现须以测试路网的全部边逐对对照两者。
+
+**错误。** 边或类别序号越界各自返回输入错误。底层查询越界返回的 `None` 不能解释为无约束。源车道所在走廊没有完整开放站位映射时返回映射不可用，宿主可据此区分“走廊未开放”与“没有交接目标”。不属于区段编制车道的边，包括路口内部边，成功返回空迭代器。
+
+**代价。** 查询只读取源车道所在区段的成员、必要时相邻一个区段、目标车道在源边站位域内的分段，以及该结构边界上的命名区间。命名区间在修订内按所有者与左成员排列，可二分定位。允许子区间在迭代时逐段求出，不做按次堆分配；单项工作量随该边界上的规则行数 `k` 至多按 `k²` 增长，Rustdoc 写明这一上界。查询不扫描全图，也不新增持久格式。
+
+**验收。** 测试路网覆盖：单区段多车道的左右两侧、最外侧成员只有一侧、反向车道不配对、隔设施带的区段不配对、跨相邻区段接缝、目标车道中途切边、车道在源边范围内出现或结束、允许与禁止规则交错及共用锚点、没有任何允许规则的边界。对每条边对照查询与逐对绑定的结果，并以 Runtime 的路线注册检查返回窗口可以登记。LF-SYNTH 换道生成器改用本查询求窗口，生成结果与改用前逐字节一致。
+
 ## 5. 分段余量与速度
 
 几何查询面向一条候选轨迹和指定车型，按行驶顺序给出各段整车与相关实体障碍的最小间隔证据。查询区分三种结果：
@@ -729,6 +760,8 @@ dP/ds_r = (1 − bκ)·T + aκ·B
 [following]: vehicle-following.md
 [vehicle-profile-geometry]: vehicle-following.md#road-vehicle-profile-geometry
 [issue-273]: https://github.com/illusion-tech/laneflow/issues/273
+[issue-1637]: https://github.com/illusion-tech/laneflow/issues/1637
+[static-route-steps]: shared-static-network.md#static-route-steps
 [g1-decision]: https://github.com/illusion-tech/laneflow/pull/1522
 [graded-test]: https://github.com/illusion-tech/laneflow/blob/a51a77c607abf3d91e0a2078973297f30324da03/crates/laneflow-compiler/tests/native_road_curves.rs#L444
 [road-editing-native]: road-editing-source-and-geometry-frontend.md#native-plan-curves

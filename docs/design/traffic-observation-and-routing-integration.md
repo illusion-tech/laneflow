@@ -7,7 +7,7 @@ revised_date = "2026-11-30"
 summary = "定义交通观测、动态成本与宿主候选路线接入。"
 scope = "宿主按车型静态选路、已提交交通观测的 full/delta/partition 导出、动态成本绑定、候选路线注册、过期语义、#302 切换/快照交互与独立性能验收"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/303", "https://github.com/illusion-tech/laneflow/issues/1288", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1532", "https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/303", "https://github.com/illusion-tech/laneflow/issues/1288", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1532", "https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540", "https://github.com/illusion-tech/laneflow/issues/1637"]
 related = ["adr-0020", "adr-0021", "adr-0029", "adr-0033", "design-cross-section-stationing-and-lateral-geometry", "design-shared-static-network", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot"]
 +++
 
@@ -89,7 +89,7 @@ v1 选择**宿主自有 Routing 实现 + LaneFlow 纯契约边界**：
    和完整机动规则做一次忽略车型的搜索。此时找到路才说明车型禁行，穷尽可达范围仍无路才说明拓扑不连通。
    单个起边的空迭代器只说明该处没有合法下一步。
 4. **注册和绑定。** 同一修订内的静态边序列交给 `register_route`。使用已提交观测或动态
-   成本快照的候选走 §4 的 `register_candidate_route`。宿主选定横向交接时，在边序列中相邻放入源、目标出现，附上所选物理窗口。Runtime 在注册时校验窗口、完整机动及其
+   成本快照的候选走 §4 的 `register_candidate_route`。宿主选定横向交接时，在边序列中相邻放入源、目标出现，附上所选物理窗口；可登记的交接目标与静态允许站位由[交接目标查询][handoff-targets]给出。Runtime 在注册时校验窗口、完整机动及其
    出现记录，绑定时检查实际车型、可达后缀、车身摆放及等待区存储跨度。宿主保留命令的具体错误。
    例如，已注册路线在生成时可能因车尾落在路线未包含的上游边而返回 `EntranceBody(InDomainTail)`。
    车辆长于等待区可用跨度时，绑定还可能返回 `WaitingVehicleTooLong`。
@@ -818,4 +818,5 @@ cutover/restore/replay 在重复边与 occurrence capacity max/max+1 上同义�
 [issue-1532]: https://github.com/illusion-tech/laneflow/issues/1532
 [issue-1540]: https://github.com/illusion-tech/laneflow/issues/1540
 [static-route-steps]: shared-static-network.md#static-route-steps
+[handoff-targets]: cross-section-stationing-and-lateral-geometry.md#handoff-targets
 [named-world-install]: traffic-runtime-execution-config.md#named-world-install
