@@ -1060,6 +1060,7 @@ fn conflict_road_editing_module_with_shape(
 struct ConflictPolicyFixture {
     fork_after_exit: bool,
     lifecycle_parking: bool,
+    exit_parking_mm: Option<u32>,
     loop_east: bool,
     deny: bool,
     yielding: bool,
@@ -1099,6 +1100,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
     let ConflictPolicyFixture {
         fork_after_exit,
         lifecycle_parking,
+        exit_parking_mm,
         loop_east,
         deny,
         yielding,
@@ -1716,7 +1718,11 @@ fn conflict_road_editing_module_with_shape_and_speed(
                             "west-exit"
                         })
                         .expect("parking entry edge"),
-                        if early_parking_on_internal { 3.0 } else { 12.0 },
+                        if early_parking_on_internal {
+                            3.0
+                        } else {
+                            f64::from(exit_parking_mm.unwrap_or(12_000)) / 1_000.
+                        },
                     )
                     .expect("parking entry"),
                     lfre::ParkingLaneAnchor::try_new(
