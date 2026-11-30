@@ -191,8 +191,10 @@ impl crate::kernel::state::WorldState {
         &mut self,
         updates: &mut [(usize, crate::VehicleState)],
     ) -> Result<(), crate::StepError> {
-        let mut columns =
-            super::motion_updates::MotionUpdates::from_states(updates, &self.committed.vehicles);
+        let mut columns = crate::kernel::motion_updates::MotionUpdates::from_states(
+            updates,
+            &self.committed.vehicles,
+        );
         let result = self.step_workspace().finalize_waiting_step(&mut columns);
         for (index, update) in updates.iter_mut().enumerate() {
             *update = columns.get(index, &self.committed.vehicles);
@@ -206,8 +208,10 @@ impl crate::kernel::state::WorldState {
         updates: &[(usize, crate::VehicleState)],
         tick: u64,
     ) -> Result<(), crate::StepError> {
-        let columns =
-            super::motion_updates::MotionUpdates::from_states(updates, &self.committed.vehicles);
+        let columns = crate::kernel::motion_updates::MotionUpdates::from_states(
+            updates,
+            &self.committed.vehicles,
+        );
         self.step_workspace()
             .finalize_waiting_outputs(&columns, tick, None)
     }
@@ -252,7 +256,7 @@ impl crate::kernel::state::WorldState {
             .binary_search_by_key(
                 {
                     #[cfg(test)]
-                    super::route_query_research::note_search("waiting:1069");
+                    crate::kernel::route_query_research::note_search("waiting:1069");
                     &maneuver_index
                 },
                 |waiting| {
@@ -393,7 +397,7 @@ impl crate::kernel::state::WorldState {
             // Parked / Completed 的保留 cursor 不代表一次 Waiting 进入。
             let next = compiled.waiting.partition_point({
                 #[cfg(test)]
-                super::route_query_research::note_search("waiting:1205");
+                crate::kernel::route_query_research::note_search("waiting:1205");
                 |occurrence| occurrence.release_hop < state.route_edge_index
             });
             return state.status != crate::VehicleStatus::Active
@@ -652,7 +656,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .binary_search_by_key(
                 {
                     #[cfg(test)]
-                    super::route_query_research::note_search("waiting:1449");
+                    crate::kernel::route_query_research::note_search("waiting:1449");
                     &maneuver_index
                 },
                 |waiting| waiting.maneuver_index as usize,
@@ -666,7 +670,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .ok_or(crate::StepError::WaitingInvariantViolation)?;
         let gate_index = compiled.gate_hops.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("waiting:1457");
+            crate::kernel::route_query_research::note_search("waiting:1457");
             |hop| *hop < cursor
         });
         let last_crossed = gate_index

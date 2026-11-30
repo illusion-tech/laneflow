@@ -39,8 +39,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         self.workspace.waiting_non_entry_anchors.clear();
         self.workspace.staged_transition_events.clear();
         #[cfg(test)]
-        let sparse_clear =
-            super::sparse_cost_research::begin(0, self.workspace.waiting_plan_by_vehicle.len());
+        let sparse_clear = crate::kernel::sparse_cost_research::begin(
+            0,
+            self.workspace.waiting_plan_by_vehicle.len(),
+        );
         self.workspace.waiting_plan_by_vehicle.fill(None);
         #[cfg(test)]
         drop(sparse_clear);
@@ -430,7 +432,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
 
     pub(crate) fn finalize_waiting_step(
         &mut self,
-        updates: &mut super::motion_updates::MotionUpdates,
+        updates: &mut crate::kernel::motion_updates::MotionUpdates,
     ) -> Result<(), crate::StepError> {
         self.workspace.next_state_by_vehicle.fill(0);
         for (update_index, slot) in updates.slot_indices().enumerate() {
@@ -540,7 +542,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
 
     pub(crate) fn finalize_waiting_outputs(
         &mut self,
-        updates: &super::motion_updates::MotionUpdates,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
         tick: u64,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
     ) -> Result<(), crate::StepError> {
@@ -590,7 +592,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 逐行发现非入口 Gate 锚点，再按 live 序号生成决定。
     fn stage_non_entry_serial(
         &mut self,
-        updates: &super::motion_updates::MotionUpdates,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
     ) -> Result<(), crate::StepError> {
         self.workspace.waiting_non_entry_anchors.clear();
         for &update_index in updates.resource_rows() {
@@ -680,7 +682,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 gate,
                 old.profile,
                 old.speed_mm_s,
-                super::conflict_tick::gate_hop_line_distance(compiled, &position, anchor.hop),
+                crate::kernel::conflict_tick::gate_hop_line_distance(
+                    compiled, &position, anchor.hop,
+                ),
             );
             self.workspace
                 .waiting_staged_decisions
@@ -704,7 +708,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 返回 `false`，由串行路径从 live 顺序线性合并。
     fn stage_non_entry_parallel(
         &mut self,
-        updates: &super::motion_updates::MotionUpdates,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
         resources: &crate::kernel::execution::ExecutionResources,
         parts: &mut Vec<NonEntryPart>,
     ) -> Result<bool, crate::StepError> {
@@ -777,7 +781,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         gate,
                         old.profile,
                         old.speed_mm_s,
-                        super::conflict_tick::gate_hop_line_distance(compiled, &position, hop),
+                        crate::kernel::conflict_tick::gate_hop_line_distance(
+                            compiled, &position, hop,
+                        ),
                     );
                     if out.decisions.try_reserve(1).is_err() {
                         out.status = NonEntryStatus::AllocFailed;
@@ -860,8 +866,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         self.workspace.waiting_staged_decisions.clear();
         self.workspace.staged_transition_events.clear();
         #[cfg(test)]
-        let sparse_clear =
-            super::sparse_cost_research::begin(0, self.workspace.waiting_plan_by_vehicle.len());
+        let sparse_clear = crate::kernel::sparse_cost_research::begin(
+            0,
+            self.workspace.waiting_plan_by_vehicle.len(),
+        );
         self.workspace.waiting_plan_by_vehicle.fill(None);
         #[cfg(test)]
         drop(sparse_clear);

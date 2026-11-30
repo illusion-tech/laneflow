@@ -6,7 +6,7 @@ use crate::VehicleHandle;
 impl crate::kernel::phase::CommittedStateMut<'_> {
     pub(crate) fn commit_waiting_removals(
         &mut self,
-        updates: &super::motion_updates::MotionUpdates,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
     ) {
         for update_index in updates.changed_indices() {
             let (slot, next) = updates.get(update_index, &self.committed.vehicles);
@@ -26,7 +26,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
 
     pub(crate) fn commit_waiting_additions(
         &mut self,
-        updates: &super::motion_updates::MotionUpdates,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
     ) {
         for plan_index in 0..self.workspace.waiting_plans.len() {
             let plan = self.workspace.waiting_plans[plan_index];

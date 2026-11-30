@@ -132,30 +132,61 @@ impl PreviewPartStat {
     }
 }
 
+/// P2 已完成的预览报告：发现序输入行、各槽结果、按块存放的基础与预览载荷及块大小。
+#[derive(Clone, Copy)]
+struct PreviewReports<'a> {
+    inputs: &'a [(crate::VehicleHandle, usize)],
+    slots: &'a [crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewSlot>],
+    bases: &'a [Vec<crate::kernel::tick::MotionBasis>],
+    payloads: &'a [Vec<crate::kernel::tick::MotionPreview>],
+    chunk_size: usize,
+}
+
+/// 预览规范消费回写的同拍表：运动缓存、下一状态、运动基础与运动预览。
+struct PreviewTables<'a> {
+    motion_cache: &'a mut Vec<crate::kernel::tick::MotionCacheEntry>,
+    next_states: &'a mut Vec<(usize, crate::kernel::vehicle_store::MotionValue)>,
+    motion_bases: &'a mut Vec<crate::kernel::tick::MotionBasis>,
+    motion_previews: &'a mut Vec<crate::kernel::tick::MotionPreview>,
+}
+
+/// 一辆车在本拍预览暂存中的位置：车辆、更新序号与运动缓存下标。
+#[derive(Clone, Copy)]
+struct PreviewRow {
+    vehicle: crate::VehicleHandle,
+    update_sequence: usize,
+    cache_index: usize,
+}
+
 /// P2 并行规范消费：分段找首个未完成或出错的槽并清点各段的稀疏载荷，
 /// 再并行写稠密的同拍缓存行、基础/预览载荷与 `next_states`；各段载荷按段序
 /// 前缀和定位，下标与串行逐槽按序追加相同。
 /// 结果与串行逐槽 `stage_waiting_preview` 完全相同；载荷预留失败或下标越界返回 `None`。
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn consume_waiting_previews_parallel(
     execution: &crate::kernel::execution::ExecutionResources,
-    inputs: &[(crate::VehicleHandle, usize)],
-    slots: &[crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewSlot>],
-    bases: &[Vec<crate::kernel::tick::MotionBasis>],
-    payloads: &[Vec<crate::kernel::tick::MotionPreview>],
-    chunk_size: usize,
+    reports: PreviewReports<'_>,
     cache_limit: usize,
-    motion_cache: &mut Vec<crate::kernel::tick::MotionCacheEntry>,
+    tables: PreviewTables<'_>,
     motion_cache_spare: &mut Vec<crate::kernel::tick::MotionCacheEntry>,
-    next_states: &mut Vec<(usize, super::vehicle_store::MotionValue)>,
-    motion_bases: &mut Vec<crate::kernel::tick::MotionBasis>,
-    motion_previews: &mut Vec<crate::kernel::tick::MotionPreview>,
     chunk_stats: Option<&[Option<PreviewPartStat>]>,
 ) -> Option<Result<(), crate::StepError>> {
-    use super::vehicle_store::MotionValue;
+    let PreviewReports {
+        inputs,
+        slots,
+        bases,
+        payloads,
+        chunk_size,
+    } = reports;
+    let PreviewTables {
+        motion_cache,
+        next_states,
+        motion_bases,
+        motion_previews,
+    } = tables;
     use crate::kernel::execution::DispatchSlot;
     use crate::kernel::tick::{MotionBasis, MotionCacheEntry, MotionPreview};
+    use crate::kernel::vehicle_store::MotionValue;
     let count = inputs.len().min(slots.len());
     // 分派各块已统计好且块数不超上限时按块分段，省去单独一遍统计分派。
     let precomputed = chunk_stats.filter(|stats| {
@@ -378,17 +409,19 @@ fn consume_waiting_previews_parallel(
 
 /// 规范消费一个已完成预览：按现行 staging 规则写 `motion_cache`（受
 /// `cache_limit` 容量降级约束）与 `next_states`（仅预览存在时写入）。
-#[allow(clippy::too_many_arguments)]
 fn stage_waiting_preview(
     motion_cache: &mut Vec<crate::kernel::tick::MotionCacheEntry>,
     motion_previews: &mut Vec<crate::kernel::tick::MotionPreview>,
-    next_states: &mut Vec<(usize, super::vehicle_store::MotionValue)>,
-    cache_index: usize,
+    next_states: &mut Vec<(usize, crate::kernel::vehicle_store::MotionValue)>,
+    row: PreviewRow,
     cache_limit: usize,
-    vehicle: crate::VehicleHandle,
-    update_sequence: usize,
     entry: &crate::kernel::tick::WaitingPreviewEntry,
 ) {
+    let PreviewRow {
+        vehicle,
+        update_sequence,
+        cache_index,
+    } = row;
     if cache_index < cache_limit {
         motion_cache.push(crate::kernel::tick::MotionCacheEntry {
             vehicle,
@@ -438,10 +471,12 @@ pub(super) fn prepare_waiting_previews_fused(
             &mut workspace.motion_cache,
             &mut workspace.motion_previews,
             &mut workspace.next_states,
-            cache_index,
+            PreviewRow {
+                vehicle,
+                update_sequence,
+                cache_index,
+            },
             cache_limit,
-            vehicle,
-            update_sequence,
             &entry,
         );
         cache_index += 1;
@@ -795,17 +830,21 @@ pub(super) fn prepare_waiting_previews_dispatched(
         execution.install(|| {
             consume_waiting_previews_parallel(
                 execution,
-                inputs,
-                slots,
-                bases,
-                payloads,
-                chunk_size,
+                PreviewReports {
+                    inputs,
+                    slots,
+                    bases,
+                    payloads,
+                    chunk_size,
+                },
                 cache_limit,
-                motion_cache,
+                PreviewTables {
+                    motion_cache,
+                    next_states,
+                    motion_bases,
+                    motion_previews,
+                },
                 motion_cache_spare,
-                next_states,
-                motion_bases,
-                motion_previews,
                 chunk_stats_valid.then_some(&chunk_stats[..]),
             )
         })
@@ -816,16 +855,20 @@ pub(super) fn prepare_waiting_previews_dispatched(
         result?;
     } else {
         consume_waiting_previews_serial(
-            &workspace.waiting_preview_inputs,
-            slots,
-            bases,
-            &workspace.waiting_preview_payloads,
-            chunk_size,
+            PreviewReports {
+                inputs: &workspace.waiting_preview_inputs,
+                slots,
+                bases,
+                payloads: &workspace.waiting_preview_payloads,
+                chunk_size,
+            },
             cache_limit,
-            &mut workspace.motion_cache,
-            &mut workspace.motion_previews,
-            &mut workspace.next_states,
-            &mut workspace.motion_bases,
+            PreviewTables {
+                motion_cache: &mut workspace.motion_cache,
+                next_states: &mut workspace.next_states,
+                motion_bases: &mut workspace.motion_bases,
+                motion_previews: &mut workspace.motion_previews,
+            },
         )?;
     }
     // 前缀全部成功才公开发现阶段记录的身份终止错误；更早预览错误已在上文返回。
@@ -842,19 +885,24 @@ pub(super) fn prepare_waiting_previews_dispatched(
 }
 
 /// 串行规范消费：逐槽按序暂存，首个未完成或出错的槽返回。
-#[allow(clippy::too_many_arguments)]
 fn consume_waiting_previews_serial(
-    inputs: &[(crate::VehicleHandle, usize)],
-    slots: &[crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewSlot>],
-    bases: &[Vec<crate::kernel::tick::MotionBasis>],
-    payloads: &[Vec<crate::kernel::tick::MotionPreview>],
-    chunk_size: usize,
+    reports: PreviewReports<'_>,
     cache_limit: usize,
-    motion_cache: &mut Vec<crate::kernel::tick::MotionCacheEntry>,
-    motion_previews: &mut Vec<crate::kernel::tick::MotionPreview>,
-    next_states: &mut Vec<(usize, super::vehicle_store::MotionValue)>,
-    motion_bases: &mut Vec<crate::kernel::tick::MotionBasis>,
+    tables: PreviewTables<'_>,
 ) -> Result<(), crate::StepError> {
+    let PreviewReports {
+        inputs,
+        slots,
+        bases,
+        payloads,
+        chunk_size,
+    } = reports;
+    let PreviewTables {
+        motion_cache,
+        next_states,
+        motion_bases,
+        motion_previews,
+    } = tables;
     for (cache_index, ((vehicle, update_sequence), slot)) in
         inputs.iter().zip(slots.iter()).enumerate()
     {
@@ -881,10 +929,12 @@ fn consume_waiting_previews_serial(
                     motion_cache,
                     motion_previews,
                     next_states,
-                    cache_index,
+                    PreviewRow {
+                        vehicle: *vehicle,
+                        update_sequence: *update_sequence,
+                        cache_index,
+                    },
                     cache_limit,
-                    *vehicle,
-                    *update_sequence,
                     &entry,
                 );
             }
