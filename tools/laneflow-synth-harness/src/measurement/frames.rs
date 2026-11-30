@@ -61,8 +61,8 @@ pub(super) fn inputs(plan: &Plan) -> Vec<FrameInput> {
     result
 }
 
-pub(super) fn selection(scale: u32, percent: u8) -> Vec<usize> {
-    let mut ranked: Vec<_> = (0..scale)
+pub(super) fn selection(population: u32, percent: u8) -> Vec<usize> {
+    let mut ranked: Vec<_> = (0..population)
         .map(|rank| {
             let mut key = u64::from(rank).wrapping_add(0x9e37_79b9_7f4a_7c15);
             key = (key ^ (key >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -73,7 +73,7 @@ pub(super) fn selection(scale: u32, percent: u8) -> Vec<usize> {
     ranked.sort_unstable();
     ranked
         .into_iter()
-        .take(scale as usize * usize::from(percent) / 100)
+        .take(population as usize * usize::from(percent) / 100)
         .map(|(_, rank)| rank as usize)
         .collect()
 }
@@ -126,6 +126,21 @@ mod tests {
                 7_326, 8_715, 5_644, 9_342, 558, 4_440, 4_522, 1_048, 6_426, 4_403, 3_235, 1_486
             ]
         );
+    }
+
+    #[test]
+    fn selection_uses_the_complete_population_and_floors_exactly() {
+        for population in [10_002, 10_004] {
+            let full = selection(population, 100);
+            assert_eq!(full.len(), population as usize);
+            let mut sorted = full.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..population as usize).collect::<Vec<_>>());
+            for percent in [1, 10, 50, 100] {
+                let expected = population as usize * percent / 100;
+                assert_eq!(selection(population, percent as u8), full[..expected]);
+            }
+        }
     }
 
     #[test]

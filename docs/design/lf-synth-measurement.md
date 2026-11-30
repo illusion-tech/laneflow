@@ -3,10 +3,11 @@ schema_version = 1
 id = "design-lf-synth-measurement"
 kind = "design"
 status = "accepted"
+revised_date = "2026-11-30"
 summary = "定义合成工作负载的表现选择、帧输入和计时接线。"
 scope = "LF-SYNTH-v2 宿主 harness 的固定表现选择、外层帧输入与同次运行计时。 交通输入、步进规则和产品预算仍由 core-runtime-performance-baseline.md、 lf-synth-input-bundle.md 和 lf-synth-execution.md 约束。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1165", "https://github.com/illusion-tech/laneflow/issues/1166", "https://github.com/illusion-tech/laneflow/issues/1388"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1165", "https://github.com/illusion-tech/laneflow/issues/1166", "https://github.com/illusion-tech/laneflow/issues/1325", "https://github.com/illusion-tech/laneflow/issues/1388"]
 +++
 
 # LF-SYNTH-v2 表现与测量接线
@@ -20,7 +21,8 @@ issues = ["https://github.com/illusion-tech/laneflow/issues/1165", "https://gith
 
 性能基线 §4.3 要求 W4 的 B0、B1 分别完成 Spatial extract 与 Adapter apply，
 同时禁止两拍之间插入 outer-frame input。Bevy 合同 §4/§7 则规定每个 outer frame
-最多一次表现提取和提交。这两项要求无法直接组合成两个各自完整的 integrated frame。
+最多一次表现提交；W4 只使用一个 canonical frame，因而也只有一次 Spatial 提取。
+这两项要求无法直接组合成两个各自完整的 integrated frame。
 当前语义 harness 没有 Spatial/Adapter，已有 W4 状态与重试证据不裁决这一接缝。
 
 保持生产 Adapter 的每帧一次提交合同，把 W4 明确定义为两个连续的指定外层帧。
@@ -45,9 +47,13 @@ W1/W3/W4 使用真实 `LaneFlowSession`、同根 `SpatialSession`、
 的结果和有序事件，包括同帧的中间拍。已绑定车辆必须经 typed despawn/replace
 组合事务更新映射，不能绕过 Session 的映射正本。
 
-每帧步进结束后最多一次调用 `extract_selected_committed_pose_batch`，复用缓冲。
-宿主对完整批次检查 context、placement token、句柄/Entity 映射与有限 Transform，
-全部暂存后统一提交；任一失败保留所有旧 Transform，并使本 round 失败。
+每帧步进结束后按已提交位姿来源的 canonical frame 保序分组；同一 frame 的
+selected 句柄至多调用一次 `extract_selected_committed_pose_batch`，W1/W3/W4
+通常为单批，跨 background 与编辑 frame 的 L1 可以为多批。分组只读取固定选择，
+不得按 frame 重选 logical rank。
+宿主对每批检查 context、canonical frame、placement token、句柄/Entity 映射与有限
+Transform，全部批次共同暂存后只提交一次 ECS Transform；任一批失败保留所有旧
+Transform，并使本 round 失败。
 这不恢复尚未交付的公共 placement API，不把宿主转换写入 Runtime 或 Spatial。
 
 W2 继续使用 Runtime-only 路径；不安装 Spatial/Adapter，不产生 integrated frame 数据。
