@@ -14,7 +14,7 @@ use laneflow_bevy::{
 };
 use laneflow_runtime::{ExecutionConfig, TickInput};
 use laneflow_spatial::{FramePlacementToken, SpatialSession};
-use laneflow_synth_generator::{Case, verify_directory};
+use laneflow_synth_generator::{Bundle, Case, verify_directory};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -352,7 +352,8 @@ fn run_inner(
     // 测量前环境记录由矩阵在启动子进程前生成；这里只核对并以摘要引用。
     let environment_record_sha256 = crate::host::verify_record(environment, implementation)?;
     let inputs = frames::inputs(&plan);
-    let selected = frames::selection(plan.identity.scale, percent);
+    let sample = Sample::new(&bundle, ExecutionConfig::new(NonZeroU32::MIN))?;
+    let selected = presentation_selection(&bundle, &sample, percent)?;
     let inputs_bytes = serde_json::to_vec(&inputs)?;
     let selected_bytes = serde_json::to_vec(&selected)?;
     fs::write(output.join("frame-inputs.json"), &inputs_bytes)?;
@@ -366,7 +367,6 @@ fn run_inner(
         "observation_extra_full_population_audit_inside_frame":false,"environment_record_sha256":environment_record_sha256,
         "oracle_report_sha256":hash(&fs::read(oracle_path.join("report.json"))?)});
     write_json(&output.join("manifest.json"), &manifest)?;
-    let sample = Sample::new(&bundle, ExecutionConfig::new(NonZeroU32::MIN))?;
     drop(bundle);
     let mut driver = Driver::new(&sample, &plan)?;
     driver.observe(&sample.world, None)?;
@@ -439,7 +439,7 @@ fn run_inner(
             let started = Instant::now();
             app.update();
             let presentation_started = Instant::now();
-            let applied = app.world_mut().resource_scope(
+            let application = app.world_mut().resource_scope(
                 |ecs, mut presentation: bevy_ecs::world::Mut<Presentation>| {
                     presentation.apply(ecs, FramePlacementToken::new(input.index + 1))
                 },
@@ -468,8 +468,8 @@ fn run_inner(
                 limit_reached: report.catch_up_limit_reached(),
                 lifecycle_commands: driver.lifecycle_commands,
                 selected: ecs.resource::<Presentation>().selected.len(),
-                sourced: applied,
-                applied,
+                sourced: application.sourced,
+                applied: application.applied,
                 spatial_adapter_ns,
                 integrated_ns,
                 group,
@@ -738,9 +738,14 @@ fn create_app(
     .map_err(|e| failure("Session", e))?;
     let mut app = App::new();
     for &rank in &selected {
+        let handle = driver
+            .handles
+            .get(rank)
+            .copied()
+            .ok_or_else(|| failure("presentation selection rank", rank))?;
         let entity = app.world_mut().spawn(Transform::IDENTITY).id();
         session
-            .bind_vehicle_entity(driver.handles[rank], entity)
+            .bind_vehicle_entity(handle, entity)
             .map_err(|e| failure("initial binding", e))?;
         driver.entities[rank] = Some(entity);
     }
@@ -780,6 +785,32 @@ fn create_app(
     Ok(app)
 }
 
+fn presentation_selection(
+    bundle: &Bundle,
+    sample: &Sample,
+    percent: u8,
+) -> Result<Vec<usize>, Error> {
+    let individuals = bundle
+        .manifest()
+        .counts
+        .get("individuals")
+        .copied()
+        .ok_or_else(|| failure("manifest population", "missing individuals"))?;
+    let expected = individuals as usize;
+    require(
+        sample.state.vehicles.len() == expected
+            && sample.handles.len() == expected
+            && sample
+                .state
+                .vehicles
+                .iter()
+                .enumerate()
+                .all(|(rank, vehicle)| vehicle.logical_rank as usize == rank),
+        || "表现选择总体与逻辑车辆目录不符".into(),
+    )?;
+    Ok(frames::selection(individuals, percent))
+}
+
 /// 单独执行零/一/两拍、追赶上限与两 quantum backlog 恢复序列。
 ///
 /// # Errors
@@ -798,12 +829,8 @@ pub fn guardrail(input: &Path, output: &Path) -> Result<Value, Error> {
     let mut oracle = Sample::new(&bundle, ExecutionConfig::new(NonZeroU32::MIN))?.world;
     let mut oracle_events = super::events::Recorder::new(16, plan.identity.scale);
     oracle_events.record(&oracle, &driver.ranks, &driver.routes, None)?;
-    let mut app = create_app(
-        sample,
-        &plan,
-        frames::selection(plan.identity.scale, 1),
-        driver,
-    )?;
+    let selected = presentation_selection(&bundle, &sample, 1)?;
+    let mut app = create_app(sample, &plan, selected, driver)?;
     let q = u64::from(plan.identity.fixed_delta_ms) * 1_000_000;
     let deltas = [0, q / 2, q / 2, q, 2 * q, 4 * q, 0, q / 2, q / 2];
     let expected_steps = [0, 0, 1, 1, 2, 2, 2, 0, 1];
@@ -862,17 +889,21 @@ pub fn guardrail(input: &Path, output: &Path) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use laneflow_synth_generator::{Identity, Provenance, generate};
+    use laneflow_synth_generator::{Bundle, Identity, Provenance, generate};
 
-    fn fixture(case: Case, dt: u32) -> (Sample, Plan) {
-        let bundle = generate(
+    fn bundle_fixture(case: Case, dt: u32) -> Bundle {
+        generate(
             Identity::new(10_000, case, dt).unwrap(),
             Provenance {
                 source_commit: "a".repeat(40),
                 generator_commit: "b".repeat(40),
             },
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn fixture(case: Case, dt: u32) -> (Sample, Plan) {
+        let bundle = bundle_fixture(case, dt);
         (
             Sample::new(&bundle, ExecutionConfig::new(NonZeroU32::MIN)).unwrap(),
             Plan::read(&bundle).unwrap(),
@@ -925,6 +956,139 @@ mod tests {
                 .acquired_tick,
             1
         );
+    }
+
+    #[test]
+    fn presentation_selection_binds_every_lane_changer_in_single_and_multiple_clusters() {
+        for clusters in [1, 2] {
+            let bundle = bundle_fixture(
+                Case::LaneChange(laneflow_synth_generator::LaneChangeParams {
+                    clusters,
+                    changers_per_cluster: 2,
+                }),
+                16,
+            );
+            let sample = Sample::new(&bundle, ExecutionConfig::new(NonZeroU32::MIN)).unwrap();
+            let plan = Plan::read(&bundle).unwrap();
+            let individuals = 10_000 + clusters as usize * 2;
+            let selected = presentation_selection(&bundle, &sample, 100).unwrap();
+            assert_eq!(selected.len(), individuals);
+            for rank in 10_000..individuals {
+                assert!(selected.contains(&rank));
+            }
+
+            let mut driver = Driver::new(&sample, &plan).unwrap();
+            driver.observe(&sample.world, None).unwrap();
+            let app = create_app(sample, &plan, selected, driver).unwrap();
+            let session = app.world().resource::<LaneFlowSession>();
+            let driver = app.world().resource::<Driver>();
+            for rank in 10_000..individuals {
+                let entity = driver.entities[rank].expect("lane changer binding");
+                assert_eq!(session.vehicle_entity(driver.handles[rank]), Some(entity));
+            }
+        }
+    }
+
+    #[test]
+    fn presentation_low_percent_applies_selected_lane_changer_through_dynamic_handoff() {
+        let bundle = bundle_fixture(
+            Case::LaneChange(laneflow_synth_generator::LaneChangeParams {
+                clusters: 2,
+                changers_per_cluster: 2,
+            }),
+            33,
+        );
+        let sample = Sample::new(&bundle, ExecutionConfig::new(NonZeroU32::MIN)).unwrap();
+        let plan = Plan::read(&bundle).unwrap();
+        let selected = presentation_selection(&bundle, &sample, 1).unwrap();
+        assert_eq!(selected.len(), 100);
+        let selected_lane_changers = selected
+            .iter()
+            .copied()
+            .filter(|rank| *rank >= 10_000)
+            .collect::<Vec<_>>();
+        assert_eq!(selected_lane_changers, [10_001]);
+        let target_rank = selected_lane_changers[0];
+        let background_rank = selected
+            .iter()
+            .copied()
+            .find(|rank| *rank < 10_000)
+            .unwrap();
+        let mut driver = Driver::new(&sample, &plan).unwrap();
+        driver.observe(&sample.world, None).unwrap();
+        let target_handle = driver.handles[target_rank];
+        let mut app = create_app(sample, &plan, selected, driver).unwrap();
+        let target_entity = app.world().resource::<Driver>().entities[target_rank].unwrap();
+        let background_entity = app.world().resource::<Driver>().entities[background_rank].unwrap();
+        let mut saw_front_handoff = false;
+        let mut saw_tail_clear = false;
+        let mut saw_release = false;
+        let mut moved = false;
+        let initial = *app.world().get::<Transform>(target_entity).unwrap();
+        for tick in 1..=1_100 {
+            update_after(&mut app, 33);
+            let application = app
+                .world_mut()
+                .resource_scope(
+                    |ecs, mut presentation: bevy_ecs::world::Mut<Presentation>| {
+                        presentation.apply(ecs, FramePlacementToken::new(tick))
+                    },
+                )
+                .unwrap();
+            let presentation = app.world().resource::<Presentation>();
+            assert!(presentation.contains_source(target_handle));
+            assert_eq!(application.sourced, application.applied);
+            assert_eq!(application.applied, 100);
+            let transform = *app.world().get::<Transform>(target_entity).unwrap();
+            assert!(
+                transform.translation.is_finite()
+                    && transform.rotation.is_finite()
+                    && transform.scale.is_finite()
+            );
+            moved |= transform != initial;
+            let geometry = app
+                .world()
+                .resource::<LaneFlowSession>()
+                .world()
+                .committed_handoff_geometry(target_handle)
+                .unwrap();
+            if let Some(geometry) = geometry {
+                saw_front_handoff |= geometry.front_handed_off;
+                saw_tail_clear |= geometry.footprint.sides[0].is_none();
+            } else if saw_tail_clear {
+                saw_release = true;
+                break;
+            }
+        }
+        assert!(moved);
+        assert!(saw_front_handoff);
+        assert!(saw_tail_clear);
+        assert!(saw_release);
+        let background_before = *app.world().get::<Transform>(background_entity).unwrap();
+        app.world_mut()
+            .entity_mut(target_entity)
+            .remove::<Transform>();
+        assert!(
+            app.world_mut()
+                .resource_scope(
+                    |ecs, mut presentation: bevy_ecs::world::Mut<Presentation>| {
+                        presentation.apply(ecs, FramePlacementToken::new(2_000))
+                    },
+                )
+                .is_err()
+        );
+        assert_eq!(
+            *app.world().get::<Transform>(background_entity).unwrap(),
+            background_before
+        );
+        app.world_mut().entity_mut(target_entity).insert(initial);
+        app.world_mut()
+            .resource_scope(
+                |ecs, mut presentation: bevy_ecs::world::Mut<Presentation>| {
+                    presentation.apply(ecs, FramePlacementToken::new(2_001))
+                },
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1175,13 +1339,19 @@ mod tests {
                 .vehicle_entity(completed),
             Some(entity)
         );
-        let count = app
+        let application = app
             .world_mut()
             .resource_scope(|ecs, mut p: bevy_ecs::world::Mut<Presentation>| {
                 p.apply(ecs, FramePlacementToken::new(1))
             })
             .unwrap();
-        assert_eq!(count, 9_999);
+        assert_eq!(
+            application,
+            super::super::presentation::ApplyReport {
+                sourced: 9_999,
+                applied: 9_999,
+            }
+        );
         assert_eq!(app.world().resource::<Presentation>().selected, selected);
         app.world_mut()
             .resource_mut::<Time>()
@@ -1195,13 +1365,19 @@ mod tests {
                 .vehicle_entity(replaced),
             Some(entity)
         );
-        let count = app
+        let application = app
             .world_mut()
             .resource_scope(|ecs, mut p: bevy_ecs::world::Mut<Presentation>| {
                 p.apply(ecs, FramePlacementToken::new(2))
             })
             .unwrap();
-        assert_eq!(count, 10_000);
+        assert_eq!(
+            application,
+            super::super::presentation::ApplyReport {
+                sourced: 10_000,
+                applied: 10_000,
+            }
+        );
         assert_eq!(app.world().resource::<Presentation>().selected, selected);
         app.world()
             .resource::<Driver>()
