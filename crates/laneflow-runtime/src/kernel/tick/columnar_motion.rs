@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 use super::MotionBasis;
+use super::motion::MotionQuery;
 use super::{
     BoundedDistance, MOTION_DISPATCH_MIN_ACTIVE, MotionInputs, MotionTaskView,
     ParkingArrivalObservation, ParkingBinding, StepError, VehicleState, VehicleStatus,
@@ -352,18 +353,29 @@ fn hold_slice(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-fn numerical(
-    batch: &mut Batch,
-    chunk: &mut Chunk<'_>,
-    source: &crate::kernel::vehicle_store::MotionBlock,
+/// 一个运动块在本拍各数值阶段共用的输入：来源块、块内起始行、运动内核与步长。
+#[derive(Clone, Copy)]
+struct NumericBlock<'a> {
+    source: &'a crate::kernel::vehicle_store::MotionBlock,
     offset: usize,
     kernel: laneflow_motion_kernel::Kernel,
     delta_s: f32,
+}
+
+fn numerical(
+    batch: &mut Batch,
+    chunk: &mut Chunk<'_>,
+    block: NumericBlock<'_>,
     phase: NumericPhase,
     range: std::ops::Range<usize>,
     held: &mut HoldColumn,
 ) -> laneflow_motion_kernel::Stats {
+    let NumericBlock {
+        source,
+        offset,
+        kernel,
+        delta_s,
+    } = block;
     let n = range.len();
     let offset = offset + range.start;
     let (proposal_speed, proposal_travel, out_speed, out_travel) = match phase {
@@ -478,18 +490,20 @@ fn numerical(
     stats
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_speed_limits(
     routes: &[Option<&CompiledRoute>],
     batch: &mut Batch,
     chunk: &mut Chunk<'_>,
-    source: &crate::kernel::vehicle_store::MotionBlock,
-    offset: usize,
-    kernel: laneflow_motion_kernel::Kernel,
-    delta_s: f32,
+    block: NumericBlock<'_>,
     boundary: bool,
     range: std::ops::Range<usize>,
 ) {
+    let NumericBlock {
+        source,
+        offset,
+        kernel,
+        delta_s,
+    } = block;
     for row in range.clone() {
         batch.drop_index[row] = batch.drop_first[row];
         batch.drop_active[row] = batch.enabled[row] && batch.valid[row] && batch.complex[row];
@@ -734,9 +748,11 @@ fn compute(
                         compiled,
                         profile?,
                         delta_s,
-                        parking_binding,
-                        cached.and_then(|entry| entry.horizon),
-                        None,
+                        MotionQuery {
+                            parking_binding,
+                            horizon: cached.and_then(|entry| entry.horizon),
+                            ..MotionQuery::default()
+                        },
                         cursor_row,
                     )
                 })
@@ -787,6 +803,12 @@ fn compute(
     if !batch.enabled[..n].iter().any(|&enabled| enabled) {
         return;
     }
+    let block = NumericBlock {
+        source,
+        offset,
+        kernel,
+        delta_s,
+    };
     for (range, complex) in NumericSpans::new(&batch.complex[..n]) {
         if !batch.enabled[range.clone()].iter().any(|&enabled| enabled) {
             continue;
@@ -795,10 +817,7 @@ fn compute(
             numerical(
                 &mut batch,
                 &mut chunk,
-                source,
-                offset,
-                kernel,
-                delta_s,
+                block,
                 NumericPhase::Proposal,
                 range.clone(),
                 &mut held,
@@ -813,10 +832,7 @@ fn compute(
                 &routes[..n],
                 &mut batch,
                 &mut chunk,
-                source,
-                offset,
-                kernel,
-                delta_s,
+                block,
                 false,
                 range.clone(),
             );
@@ -837,10 +853,7 @@ fn compute(
             numerical(
                 &mut batch,
                 &mut chunk,
-                source,
-                offset,
-                kernel,
-                delta_s,
+                block,
                 NumericPhase::Project,
                 range.clone(),
                 &mut held,
@@ -849,20 +862,14 @@ fn compute(
                 &routes[..n],
                 &mut batch,
                 &mut chunk,
-                source,
-                offset,
-                kernel,
-                delta_s,
+                block,
                 true,
                 range.clone(),
             );
             numerical(
                 &mut batch,
                 &mut chunk,
-                source,
-                offset,
-                kernel,
-                delta_s,
+                block,
                 NumericPhase::Quantize,
                 range.clone(),
                 &mut held,
@@ -871,10 +878,7 @@ fn compute(
             numerical(
                 &mut batch,
                 &mut chunk,
-                source,
-                offset,
-                kernel,
-                delta_s,
+                block,
                 NumericPhase::Fused,
                 range.clone(),
                 &mut held,
@@ -1646,7 +1650,13 @@ mod tests {
                             .vehicle_profile(state.profile)
                             .unwrap();
                         let inputs = read
-                            .prepare_motion_inputs(&state, compiled, profile, 0.1, None, None, None)
+                            .prepare_motion_inputs(
+                                &state,
+                                compiled,
+                                profile,
+                                0.1,
+                                MotionQuery::default(),
+                            )
                             .unwrap();
                         assert!(speed_drop_may_constrain(
                             compiled,

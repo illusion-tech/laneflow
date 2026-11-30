@@ -221,9 +221,20 @@ fn distant_speed_drop_preserves_candidate_but_near_drop_keeps_solver_rounding() 
         si_meters(route.occurrence_offsets[1]) <= upper_window,
         "rounding-sensitive drop keeps full solver"
     );
-    let near =
-        constrain_upcoming_speed_limits(65.761, candidate, 0.033, &route, 0, 0, 18.758, 20.0, 0)
-            .unwrap();
+    let near = constrain_upcoming_speed_limits(
+        65.761,
+        candidate,
+        0.033,
+        SpeedDropCursor {
+            compiled: &route,
+            cursor: 0,
+            progress_mm: 0,
+            first: 0,
+        },
+        18.758,
+        20.0,
+    )
+    .unwrap();
     assert_eq!(near.to_bits(), candidate.to_bits() - 1);
 
     // The same drop beyond twice the full-stop distance cannot bind.
@@ -237,9 +248,20 @@ fn distant_speed_drop_preserves_candidate_but_near_drop_keeps_solver_rounding() 
         si_meters(route.occurrence_offsets[1]) > upper_window,
         "distant drop outside proved window"
     );
-    let far =
-        constrain_upcoming_speed_limits(65.761, candidate, 0.033, &route, 0, 0, 18.758, 20.0, 0)
-            .unwrap();
+    let far = constrain_upcoming_speed_limits(
+        65.761,
+        candidate,
+        0.033,
+        SpeedDropCursor {
+            compiled: &route,
+            cursor: 0,
+            progress_mm: 0,
+            first: 0,
+        },
+        18.758,
+        20.0,
+    )
+    .unwrap();
     assert_eq!(far.to_bits(), candidate.to_bits());
     route.occurrence_offsets = Box::default();
     assert!(
@@ -672,18 +694,18 @@ fn follower_feasibility_uses_actual_stopping_distance() {
 
 #[test]
 fn iidm_committed_speed_rounds_f32_si() {
-    let (_, next) = iidm_step(
-        si_speed(9_639),
-        si_speed(12_516),
-        Some(5_560.0_f32 / 1_000.0),
-        si_speed(9_639),
-        2.0,
-        1.4,
-        1.8,
-        2.0,
-        4.5,
-        8.0_f32 / 1_000.0,
-    )
+    let (_, next) = iidm_step(&laneflow_motion_kernel::ProposalInput {
+        speed_m_s: si_speed(9_639),
+        desired_m_s: si_speed(12_516),
+        leader_m: Some(5_560.0_f32 / 1_000.0),
+        leader_speed_m_s: si_speed(9_639),
+        min_gap_m: 2.0,
+        time_headway: 1.4,
+        max_accel: 1.8,
+        comfort_decel: 2.0,
+        emergency_decel: 4.5,
+        delta_s: 8.0_f32 / 1_000.0,
+    })
     .unwrap();
     // IDM 加速度约 -13.3 m/s²，按 §9 夹到 -b = -2.0：9.639 - 2.0 × 0.008。
     assert_eq!(round_mm(f64::from(next)), Some(9_623));

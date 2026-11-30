@@ -38,7 +38,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let cursor = state.route_edge_index as usize;
         let gate_index = compiled.gate_hops.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:2994");
+            crate::kernel::route_query_research::note_search("tick:2994");
             |gate| (*gate as usize) < cursor
         });
         let Some(gate_hop) = compiled.gate_hops.get(gate_index).copied() else {
@@ -71,7 +71,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let first_pending = compiled.waiting.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:3025");
+            crate::kernel::route_query_research::note_search("tick:3025");
             |occurrence| occurrence.entry_hop < state.route_edge_index
         });
         let Some((occurrence_index, occurrence)) = compiled
@@ -245,7 +245,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let mut conflict_stop = None;
         let mut index = compiled.conflicts.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:3197");
+            crate::kernel::route_query_research::note_search("tick:3197");
             |entry| entry.admission_hop < first_hop
         });
         while index < compiled.conflicts.len() {

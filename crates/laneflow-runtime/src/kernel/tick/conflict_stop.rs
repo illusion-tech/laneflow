@@ -4,12 +4,13 @@ use super::kinematics::{
     MotionCursorRow, MotionReach, closer_stop, unreachable_barrier_classes,
     unreachable_barrier_classes_with, waiting_zone_unavailable,
 };
+use super::motion::{MotionOutputs, MotionQuery, MotionStops};
 #[cfg(test)]
 use super::*;
 use super::{
     AdmissionPreview, CandidateOverlay, MotionBasis, MotionBounds, MotionPreview, PlacementMotion,
-    PlacementMotionError, ResourceBarrier, ResourceStopOverlay, WaitingPreviewEntry,
-    YieldAdmission, leader_query_horizon, store_motion_payload,
+    PlacementMotionError, ResourceBarrier, ResourceStopOverlay, ResourceStopSurface,
+    WaitingPreviewEntry, YieldAdmission, leader_query_horizon, store_motion_payload,
 };
 use crate::kernel::conflict::ApproachEstimate;
 use crate::kernel::occupancy::LeaderQueryHorizon;
@@ -18,6 +19,13 @@ use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use crate::{StepError, VehicleState};
 use laneflow_static_contract::VehicleProfileOrdinal;
 use laneflow_static_network::{BoundedDistance, VehicleProfileView};
+
+/// 冲突门准入预览的目标门：所在 hop、该门首个冲突出现下标与到门距离。
+pub(super) struct ConflictHopGate {
+    pub(super) hop: u32,
+    pub(super) occurrence_index: usize,
+    pub(super) gate_distance: BoundedDistance,
+}
 
 impl<'a> crate::kernel::phase::StepReadView<'a> {
     /// 无 Waiting/Conflict 停车约束地推进一步活动车辆。
@@ -64,39 +72,36 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         self.advance_active_vehicle_with_basis(
             state,
             delta_s,
-            waiting_stop,
-            conflict_stop,
-            parking_binding,
-            horizon,
+            MotionStops {
+                waiting_stop,
+                conflict_stop,
+                ..MotionStops::default()
+            },
+            MotionQuery {
+                parking_binding,
+                horizon,
+                ..MotionQuery::default()
+            },
             None,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[cfg(test)]
     pub(super) fn advance_active_vehicle_with_basis(
         self,
         state: VehicleState,
         delta_s: f32,
-        waiting_stop: Option<crate::kernel::waiting::WaitingStopConstraint>,
-        conflict_stop: Option<ResourceBarrier>,
-        parking_binding: Option<ParkingBinding>,
-        horizon: Option<LeaderQueryHorizon>,
+        stops: MotionStops,
+        query: MotionQuery,
         basis: Option<MotionBasis>,
     ) -> Option<VehicleState> {
         self.calculate_active_vehicle_motion(
             state,
             delta_s,
-            waiting_stop,
-            conflict_stop,
-            parking_binding,
-            horizon,
-            None,
-            None,
-            false,
+            stops,
+            query,
             basis,
-            None,
-            None,
+            MotionOutputs::default(),
         )
     }
 
@@ -110,7 +115,6 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     /// 几何上界只决定能否省掉某一类搜索。给不出证明、进度和余量都为
     /// 0，或索引缺行时，仍走完整查询。`cursor_row` 键已核对时从中读游
     /// 标处最近屏障，与从编译路线读取相同。
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::kernel) fn resource_stop_at(
         self,
         state: impl crate::kernel::vehicle_store::MotionRead,
@@ -118,10 +122,13 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         compiled: &CompiledRoute,
         profile: Option<VehicleProfileView>,
         cursor_row: Option<&MotionCursorRow>,
-        overlay: ResourceStopOverlay,
-        conflict_read: crate::kernel::conflict::ConflictRead<'_>,
-        staged: crate::kernel::conflict_tick::StagedPassages<'_>,
+        surface: ResourceStopSurface<'_>,
     ) -> Result<Option<ResourceBarrier>, StepError> {
+        let ResourceStopSurface {
+            overlay,
+            conflict_read,
+            staged,
+        } = surface;
         let position = state.position();
         // F2' 复审修（合同 §3.1.1）：查询窗用制动前视窗——已知阻塞的停止
         // 目标在窗内即参与速度归约，与本拍位移无关；不可证明时退回本拍
@@ -156,7 +163,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let held_waiting_hop = state.waiting_membership().and_then(|member| {
             let index = compiled.waiting.partition_point({
                 #[cfg(test)]
-                super::route_query_research::note_search("tick:4232");
+                crate::kernel::route_query_research::note_search("tick:4232");
                 |entry| entry.release_hop < member.release_hop
             });
             compiled
@@ -198,7 +205,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             // §10.3 窗内单调行走），不再每门重做 partition_point。
             let mut index = compiled.conflicts.partition_point({
                 #[cfg(test)]
-                super::route_query_research::note_search("tick:4253");
+                crate::kernel::route_query_research::note_search("tick:4253");
                 |entry| entry.admission_hop < first_hop
             });
             while let Some(entry) = compiled.conflicts.get(index) {
@@ -261,7 +268,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             note_barrier_query(|counts| counts.waiting_entry_scans += 1);
             let waiting = compiled.waiting.partition_point({
                 #[cfg(test)]
-                super::route_query_research::note_search("tick:4273");
+                crate::kernel::route_query_research::note_search("tick:4273");
                 |entry| entry.entry_hop < first_hop
             });
             for entry in &compiled.waiting[waiting..] {
@@ -345,16 +352,22 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let next = self.calculate_active_vehicle_motion(
             state,
             delta_s,
-            waiting_stop,
-            conflict_stop,
-            self.committed.parking.binding(state.handle),
-            horizon,
-            Some(&mut bounds),
+            MotionStops {
+                waiting_stop,
+                conflict_stop,
+                ..MotionStops::default()
+            },
+            MotionQuery {
+                parking_binding: self.committed.parking.binding(state.handle),
+                horizon,
+                ..MotionQuery::default()
+            },
             None,
-            false,
-            None,
-            basis_output,
-            None,
+            MotionOutputs {
+                bounds: Some(&mut bounds),
+                basis: basis_output,
+                ..MotionOutputs::default()
+            },
         )?;
         Some(MotionPreview {
             next: next.into(),
@@ -427,7 +440,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let position = row.position();
         // 同一 C(T) 的保守原语不产生领域错误；仅缓存前缀需要这次计算。
         let gate_reachable = cache_reachability.then(|| {
-            super::conflict_tick::gate_may_be_reached_on_route(
+            crate::kernel::conflict_tick::gate_may_be_reached_on_route(
                 self,
                 compiled,
                 position,
@@ -439,7 +452,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let cursor = position.route_edge_index as usize;
         let gate_index = compiled.gate_hops.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:1788");
+            crate::kernel::route_query_research::note_search("tick:1788");
             |hop| (*hop as usize) < cursor
         });
         let Some(gate_hop) = compiled.gate_hops.get(gate_index).copied() else {
@@ -506,9 +519,11 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 compiled,
                 Some(profile),
                 None,
-                ResourceStopOverlay::default(),
-                self.conflict_read(),
-                crate::kernel::conflict_tick::StagedPassages::default(),
+                ResourceStopSurface {
+                    overlay: ResourceStopOverlay::default(),
+                    conflict_read: self.conflict_read(),
+                    staged: crate::kernel::conflict_tick::StagedPassages::default(),
+                },
             )?
             .and_then(|barrier| barrier.stop)
             .map(|stop| ResourceBarrier {
@@ -572,16 +587,21 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         self.calculate_active_vehicle_motion(
             state,
             delta_s,
+            MotionStops {
+                conflict_stop: admission_barrier,
+                leader_constraint_only,
+                ..MotionStops::default()
+            },
+            MotionQuery {
+                parking_binding: self.committed.parking.binding(state.handle),
+                leader_gap_override: Some(leader),
+                ..MotionQuery::default()
+            },
             None,
-            admission_barrier,
-            self.committed.parking.binding(state.handle),
-            None,
-            Some(&mut bounds),
-            Some(leader),
-            leader_constraint_only,
-            None,
-            None,
-            None,
+            MotionOutputs {
+                bounds: Some(&mut bounds),
+                ..MotionOutputs::default()
+            },
         )
         .ok_or(PlacementMotionError::Unprovable)?;
         let (committed_travel_mm, hard_clamped) = match bounds {
@@ -638,12 +658,12 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let mut conflict_index = compiled.conflicts.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:1942");
+            crate::kernel::route_query_research::note_search("tick:1942");
             |entry| entry.admission_hop < first_hop
         });
         let mut waiting_index = compiled.waiting.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:1945");
+            crate::kernel::route_query_research::note_search("tick:1945");
             |entry| entry.entry_hop < first_hop
         });
         let mut deferred: Option<crate::kernel::waiting::WaitingStopConstraint> = None;
@@ -707,9 +727,11 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 match self.conflict_hop_admission(
                     state,
                     compiled,
-                    hop,
-                    conflict_index,
-                    distance,
+                    ConflictHopGate {
+                        hop,
+                        occurrence_index: conflict_index,
+                        gate_distance: distance,
+                    },
                     candidate_sequence,
                     incoming,
                 ) {
@@ -770,17 +792,19 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn conflict_hop_admission(
         self,
         state: &VehicleState,
         compiled: &CompiledRoute,
-        hop: u32,
-        occurrence_index: usize,
-        gate_distance: BoundedDistance,
+        gate: ConflictHopGate,
         candidate_sequence: u32,
         incoming: &[(crate::ConflictPassageAddress, ApproachEstimate)],
     ) -> AdmissionPreview {
+        let ConflictHopGate {
+            hop,
+            occurrence_index,
+            gate_distance,
+        } = gate;
         let overlay = CandidateOverlay {
             incoming,
             obstacle: (state.handle.index() == u32::MAX).then_some(state),

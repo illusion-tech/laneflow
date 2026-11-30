@@ -9,7 +9,7 @@ use super::kinematics::{
 use super::*;
 use super::{
     MotionBasis, MotionBounds, MotionCacheEntry, MotionInputs, MotionPreview, ResourceBarrier,
-    ResourceStopOverlay, leader_query_horizon,
+    ResourceStopOverlay, ResourceStopSurface, leader_query_horizon,
 };
 use crate::kernel::occupancy::LeaderQueryHorizon;
 use crate::kernel::tables::{
@@ -19,44 +19,58 @@ use crate::kernel::tables::{
 use crate::{ParkingBinding, ParkingReservation, StepError, VehicleState, VehicleStatus};
 use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
+/// 运动输入查询的可选条件：停车绑定、前车查询范围与前车间距覆盖。
+#[derive(Clone, Copy, Default)]
+pub(super) struct MotionQuery {
+    pub(super) parking_binding: Option<ParkingBinding>,
+    pub(super) horizon: Option<LeaderQueryHorizon>,
+    pub(super) leader_gap_override: Option<Option<(i64, u32)>>,
+}
+
+/// 本拍运动的停止约束：等待停止、冲突停止，以及是否只保留跟车约束。
+#[derive(Clone, Copy, Default)]
+pub(super) struct MotionStops {
+    pub(super) waiting_stop: Option<crate::kernel::waiting::WaitingStopConstraint>,
+    pub(super) conflict_stop: Option<ResourceBarrier>,
+    pub(super) leader_constraint_only: bool,
+}
+
+/// 运动求值可选回写的位置：位移界、求值基础与路线行走前的预算。
+#[derive(Default)]
+pub(super) struct MotionOutputs<'o> {
+    pub(super) bounds: Option<&'o mut MotionBounds>,
+    pub(super) basis: Option<&'o mut Option<MotionBasis>>,
+    pub(super) before_route_walk: Option<&'o mut (u32, u64)>,
+}
+
 impl<'a> crate::kernel::phase::StepReadView<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_motion_inputs(
         self,
         state: impl crate::kernel::vehicle_store::MotionRead,
         compiled: &CompiledRoute,
         profile: VehicleProfileView,
         delta_s: f32,
-        parking_binding: Option<ParkingBinding>,
-        horizon: Option<LeaderQueryHorizon>,
-        leader_gap_override: Option<Option<(i64, u32)>>,
+        query: MotionQuery,
     ) -> Option<MotionInputs> {
-        self.prepare_motion_inputs_at(
-            state,
-            compiled,
-            profile,
-            delta_s,
-            parking_binding,
-            horizon,
-            leader_gap_override,
-            None,
-        )
+        self.prepare_motion_inputs_at(state, compiled, profile, delta_s, query, None)
     }
 
     /// 同 [`Self::prepare_motion_inputs`]；`cursor_row` 是本车所在（路线, 游标）的
     /// 物理行缓存，键已核对，结果与不给时相同。
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_motion_inputs_at(
         self,
         state: impl crate::kernel::vehicle_store::MotionRead,
         compiled: &CompiledRoute,
         profile: VehicleProfileView,
         delta_s: f32,
-        parking_binding: Option<ParkingBinding>,
-        horizon: Option<LeaderQueryHorizon>,
-        leader_gap_override: Option<Option<(i64, u32)>>,
+        query: MotionQuery,
         cursor_row: Option<&MotionCursorRow>,
     ) -> Option<MotionInputs> {
+        let MotionQuery {
+            parking_binding,
+            horizon,
+            leader_gap_override,
+        } = query;
         let position = state.position();
         let cursor_row =
             cursor_row.filter(|row| row.matches(state.route(), position.route_edge_index));
@@ -96,7 +110,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let selected_handoff = self.selected_handoff(state.handle());
         let (route_end, parking, parking_brake, reservation_distance) = match selected_handoff {
             Some((record, plan)) => {
-                let distances = super::handoff::selected_motion_distances(
+                let distances = crate::kernel::handoff::selected_motion_distances(
                     self,
                     compiled,
                     record,
@@ -120,7 +134,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                     parking_binding,
                 )?,
                 None,
-                super::handoff::execution::reservation_distance(
+                crate::kernel::handoff::execution::reservation_distance(
                     self.handoff_reservations(),
                     compiled,
                     Some(state.handle()),
@@ -275,22 +289,26 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         Some(inputs)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn calculate_active_vehicle_motion(
         self,
         mut state: VehicleState,
         delta_s: f32,
-        waiting_stop: Option<crate::kernel::waiting::WaitingStopConstraint>,
-        conflict_stop: Option<ResourceBarrier>,
-        parking_binding: Option<ParkingBinding>,
-        horizon: Option<LeaderQueryHorizon>,
-        motion_bounds: Option<&mut MotionBounds>,
-        leader_gap_override: Option<Option<(i64, u32)>>,
-        leader_constraint_only: bool,
+        stops: MotionStops,
+        query: MotionQuery,
         basis_override: Option<MotionBasis>,
-        basis_output: Option<&mut Option<MotionBasis>>,
-        before_route_walk: Option<&mut (u32, u64)>,
+        outputs: MotionOutputs<'_>,
     ) -> Option<VehicleState> {
+        let MotionStops {
+            waiting_stop,
+            conflict_stop,
+            leader_constraint_only,
+        } = stops;
+        let parking_binding = query.parking_binding;
+        let MotionOutputs {
+            bounds: motion_bounds,
+            basis: basis_output,
+            before_route_walk,
+        } = outputs;
         #[cfg(test)]
         MOTION_CALCULATIONS.set(MOTION_CALCULATIONS.get() + 1);
         let compiled = self.compiled_route(state.route)?;
@@ -306,14 +324,11 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                         .relations()
                         .vehicle_profile(state.profile)?,
                     delta_s,
-                    parking_binding,
-                    horizon,
-                    leader_gap_override,
+                    query,
                 )?,
             };
         let edges = compiled.edges.as_slice();
         let cursor = state.route_edge_index as usize;
-        let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
         let speed_limits = self
             .binding
             .revision
@@ -359,8 +374,6 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             &inputs,
             limits.stop,
             compiled,
-            lengths,
-            speed_limits,
             cursor,
             state.progress_mm,
             delta_s,
@@ -866,20 +879,22 @@ impl MotionTaskView<'_> {
             compiled,
             profile,
             cursor_row,
-            ResourceStopOverlay {
-                grant_hop,
-                conflict_denied_hop,
-                waiting_denied_hop,
-                exclude_stop_hop: None,
-            },
-            crate::kernel::conflict::ConflictRead::new(
-                &self.read.committed.conflict,
-                &self.read.derived.conflict,
-                self.conflict_staged,
-            ),
-            crate::kernel::conflict_tick::StagedPassages {
-                motion: self.conflict_motion_by_vehicle,
-                grants: self.conflict_grants,
+            ResourceStopSurface {
+                overlay: ResourceStopOverlay {
+                    grant_hop,
+                    conflict_denied_hop,
+                    waiting_denied_hop,
+                    exclude_stop_hop: None,
+                },
+                conflict_read: crate::kernel::conflict::ConflictRead::new(
+                    &self.read.committed.conflict,
+                    &self.read.derived.conflict,
+                    self.conflict_staged,
+                ),
+                staged: crate::kernel::conflict_tick::StagedPassages {
+                    motion: self.conflict_motion_by_vehicle,
+                    grants: self.conflict_grants,
+                },
             },
         )
     }
@@ -944,10 +959,16 @@ impl MotionTaskView<'_> {
                 self.read.advance_active_vehicle_with_basis(
                     *state,
                     delta_s,
-                    waiting_stop,
-                    conflict_stop,
-                    parking_binding,
-                    cached.and_then(|entry| entry.horizon),
+                    MotionStops {
+                        waiting_stop,
+                        conflict_stop,
+                        ..MotionStops::default()
+                    },
+                    MotionQuery {
+                        parking_binding,
+                        horizon: cached.and_then(|entry| entry.horizon),
+                        ..MotionQuery::default()
+                    },
                     cached
                         .and_then(|entry| entry.basis_index)
                         .and_then(|index| self.motion_bases.get(index.get() as usize - 1))
