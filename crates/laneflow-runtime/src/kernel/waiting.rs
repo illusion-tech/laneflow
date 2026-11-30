@@ -106,9 +106,6 @@ pub(crate) use self::model::{
     WaitingAdmissionClaim, WaitingBindingError, WaitingQueueEnds, WaitingQueueLink,
     WaitingStopConstraint, WaitingVehiclePlan, WaitingZoneState,
 };
-use super::{conflict_tick, motion_updates, vehicle_store};
-#[cfg(test)]
-use super::{route_query_research, sparse_cost_research};
 
 const fn waiting_membership_cursor_valid(
     route_edge_index: u32,
