@@ -207,6 +207,81 @@ fn ordinary_followers_share_before_the_leader_clears_in_a_real_step() {
 }
 
 #[test]
+fn lone_followers_physical_intervals_survive_front_clearance_or_removal_and_restore() {
+    for remove in [false, true] {
+        let (mut world, leader, follower) = at_follow_request(2);
+        for _ in 0..1_200 {
+            world.step(crate::TickInput::new(4)).unwrap();
+            if world.conflict_reservation(follower).is_some() {
+                break;
+            }
+        }
+        let acquired = world
+            .conflict_reservation(follower)
+            .unwrap()
+            .acquired_tick();
+        assert!(world.conflict_reservation(leader).is_some());
+        if remove {
+            world.despawn_vehicle(leader).unwrap();
+        } else {
+            for _ in 0..1_200 {
+                world.step(crate::TickInput::new(4)).unwrap();
+                if world.conflict_reservation(leader).is_none() {
+                    break;
+                }
+            }
+        }
+        assert!(world.conflict_reservation(leader).is_none());
+        let image = crate::encode_lfrs(&world.capture_snapshot().unwrap());
+        let restored = crate::restore_lfrs(
+            &image,
+            world.revision(),
+            world.committed_source().clone(),
+            world.config(),
+            world.execution_config(),
+            crate::SnapshotRestoreLimits::new(16 << 20, 4096),
+        )
+        .unwrap();
+        for live in [&world, restored.world()] {
+            let car = *live.live_vehicles().last().unwrap();
+            let mut slots = vec![None; live.config().vehicle_capacity() as usize];
+            let read = live.state.conflict_read();
+            assert_eq!(read.committed_reservations().len(), 1);
+            let view = read.persistence_view(&mut slots).unwrap();
+            let authority = view.authority(car).unwrap();
+            let held = authority.reservation;
+            let gate = held.admission_gate_hop();
+            let edges = live.route_edges(held.route()).unwrap();
+            // 8 m 清空点 + 两辆 4.5 m 车 + 2 m 间距；13 m 内部边后还需出口 6 m。
+            assert_eq!(
+                held.downstream_target(),
+                crate::DownstreamRoutePoint::new(gate + 2, 6_000, 0).unwrap()
+            );
+            assert_eq!((held.owner(), held.acquired_tick()), (car, acquired));
+            let mut expected = [
+                (edges[gate as usize + 1], 0, 13_000, 2_000),
+                (edges[gate as usize + 2], 0, 6_000, 2_000),
+            ];
+            expected.sort_unstable();
+            let actual: Vec<_> = authority
+                .downstream_claims()
+                .map(|claim| {
+                    let i = claim.interval;
+                    (
+                        i.edge(),
+                        i.start_mm(),
+                        i.end_mm(),
+                        claim.follower_min_gap_mm,
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected);
+            assert_eq!(crate::encode_lfrs(&live.capture_snapshot().unwrap()), image);
+        }
+    }
+}
+
+#[test]
 fn eligible_competing_stream_truncates_only_a_follower_that_can_still_stop() {
     let (mut world, _, follower) = at_follow_request(3);
     let other = world.live_vehicles()[2];

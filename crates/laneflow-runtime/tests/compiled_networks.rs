@@ -1059,6 +1059,7 @@ fn conflict_road_editing_module_with_shape(
 #[derive(Clone, Copy, Default)]
 struct ConflictPolicyFixture {
     fork_after_exit: bool,
+    lifecycle_parking: bool,
     loop_east: bool,
     deny: bool,
     yielding: bool,
@@ -1097,6 +1098,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
 ) -> lfre::RoadEditingSourceModule {
     let ConflictPolicyFixture {
         fork_after_exit,
+        lifecycle_parking,
         loop_east,
         deny,
         yielding,
@@ -1263,6 +1265,14 @@ fn conflict_road_editing_module_with_shape_and_speed(
             Vec::new()
         };
         add_road_editing_approach(&mut module, edge, geometry, successors);
+    }
+    if lifecycle_parking {
+        add_road_editing_approach(
+            &mut module,
+            "prefix",
+            road_editing_line((-26., 0.), (-13., 0.)),
+            vec![lfre::LaneEdgeReference::local("east-entry").unwrap()],
+        );
     }
     if fork_after_exit {
         for (edge, z) in [("continue", 0.), ("branch", 5.)] {
@@ -1685,10 +1695,16 @@ fn conflict_road_editing_module_with_shape_and_speed(
             .expect("add conflict zone region");
     }
     if span >= 11.0 && !late_waiting {
+        let mut facility = lfre::ParkingFacilityInput::try_new("parking").unwrap();
+        if lifecycle_parking {
+            let anchors = ["continue", "branch"].map(|key| {
+                lfre::ParkingLaneAnchor::try_new(lfre::LaneEdgeReference::local(key).unwrap(), 80.)
+                    .unwrap()
+            });
+            facility = facility.with_virtual_capacity(3, anchors.to_vec(), anchors.to_vec());
+        }
         module
-            .add_declaration(lfre::RoadEditingDeclaration::ParkingFacility(
-                lfre::ParkingFacilityInput::try_new("parking").expect("parking facility"),
-            ))
+            .add_declaration(lfre::RoadEditingDeclaration::ParkingFacility(facility))
             .expect("add parking facility")
             .add_declaration(lfre::RoadEditingDeclaration::ParkingSpace(
                 lfre::ParkingSpaceInput::try_new(

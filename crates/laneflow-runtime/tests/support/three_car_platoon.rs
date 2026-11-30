@@ -6,7 +6,7 @@ use laneflow_runtime::{
 };
 use std::num::NonZeroU32;
 
-fn recover(world: &TrafficWorld, workers: u32) -> TrafficWorld {
+pub(super) fn recover(world: &TrafficWorld, workers: u32) -> TrafficWorld {
     let captured = world.capture_snapshot().unwrap();
     assert_eq!(
         deterministic_state_digest(&captured).unwrap(),
