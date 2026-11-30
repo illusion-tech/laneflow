@@ -131,6 +131,16 @@
       ]
     },
     {
+      "id": "github/copilot/desktop",
+      "display_name": "GitHub Copilot App",
+      "sources": [
+        {
+          "url": "https://docs.github.com/en/copilot/concepts/agents/github-copilot-app",
+          "checked_at": "2026-11-30"
+        }
+      ]
+    },
+    {
       "id": "github/copilot/web",
       "display_name": "GitHub Copilot on GitHub.com",
       "sources": [
@@ -387,7 +397,14 @@
     {
       "input": "GitHub Copilot",
       "candidates": [
+        "github/copilot/desktop",
         "github/copilot/web"
+      ]
+    },
+    {
+      "input": "GitHub Copilot App",
+      "candidates": [
+        "github/copilot/desktop"
       ]
     },
     {
