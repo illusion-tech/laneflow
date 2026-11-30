@@ -29,9 +29,6 @@ pub(crate) use self::schedule::{
 pub(crate) use self::task_view::CandidateReport;
 #[cfg(test)]
 use self::{decision::*, task_view::*};
-#[cfg(test)]
-use super::{eligibility_commit_research, route_query_research, sparse_cost_research};
-use super::{motion_updates, tick, vehicle_store, waiting};
 
 use crate::admin::migration_journal::ConflictOccurrenceJournalLocator;
 use crate::kernel::conflict::ConflictAcquireError;

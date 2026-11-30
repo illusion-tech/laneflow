@@ -48,7 +48,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         };
         let first_gate = compiled.gate_hops.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("conflict_tick:1482");
+            crate::kernel::route_query_research::note_search("conflict_tick:1482");
             |hop| *hop < first_possible_hop
         });
         let Some(first_hop) = compiled.gate_hops.get(first_gate).copied() else {
@@ -187,7 +187,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         &self.derived.conflict,
                         &self.workspace.conflict,
                     ),
-                    super::tick::ResourceStopOverlay {
+                    crate::kernel::tick::ResourceStopOverlay {
                         exclude_stop_hop: Some(gate_hop),
                         ..Default::default()
                     },
@@ -221,7 +221,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             }
             let waiting_index = compiled.waiting.partition_point({
                 #[cfg(test)]
-                super::route_query_research::note_search("conflict_tick:1572");
+                crate::kernel::route_query_research::note_search("conflict_tick:1572");
                 |entry| entry.entry_hop < gate_hop
             });
             let waiting = compiled
@@ -576,7 +576,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     #[cfg(test)]
     pub(crate) fn finalize_conflict_step(
         &mut self,
-        updates: &mut super::motion_updates::MotionUpdates,
+        updates: &mut crate::kernel::motion_updates::MotionUpdates,
     ) -> Result<(), StepError> {
         self.finalize_conflict_step_with(updates, None)
     }
@@ -584,7 +584,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 同 [`Self::finalize_conflict_step`]；多线程时资源行先并行只读规划，再按行序落账。
     pub(crate) fn finalize_conflict_step_with(
         &mut self,
-        updates: &mut super::motion_updates::MotionUpdates,
+        updates: &mut crate::kernel::motion_updates::MotionUpdates,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
     ) -> Result<(), StepError> {
         self.workspace.conflict_passage_transitions.clear();
@@ -620,7 +620,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     let row = updates.row(index, &self.committed.vehicles);
                     let handle = row.source.handle();
                     let position = row.position();
-                    let waiting = super::waiting::WaitingTraversalInput {
+                    let waiting = crate::kernel::waiting::WaitingTraversalInput {
                         route: row.source.route(),
                         profile: row.source.profile(),
                         position,
@@ -760,8 +760,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         }
 
         #[cfg(test)]
-        let sparse_sort =
-            super::sparse_cost_research::begin(4, self.workspace.conflict_staged_decisions.len());
+        let sparse_sort = crate::kernel::sparse_cost_research::begin(
+            4,
+            self.workspace.conflict_staged_decisions.len(),
+        );
         sort_staged_decisions(
             &mut self.workspace.conflict_staged_decisions,
             &mut self.workspace.conflict_candidate_order,
@@ -799,7 +801,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 已提交状态与本拍暂存，彼此不依赖；落账顺序与串行循环一致，首错取最早的行。
     pub(super) fn finalize_resource_rows_parallel(
         &mut self,
-        updates: &mut super::motion_updates::MotionUpdates,
+        updates: &mut crate::kernel::motion_updates::MotionUpdates,
         resources: &crate::kernel::execution::ExecutionResources,
         grant_passages: usize,
     ) -> Result<(), StepError> {

@@ -1099,7 +1099,17 @@ fn f4_consumption_three_branch_regression() {
                 motion_previews: &step.workspace.motion_previews,
             };
             let mut scratch = CandidateScratch::default();
-            view.evaluate_candidate(state, 0, 0, 0, 0.004, 1, &mut scratch)
+            view.evaluate_candidate(
+                SequencedVehicleState {
+                    state,
+                    update_sequence: 0,
+                },
+                0,
+                0,
+                0.004,
+                1,
+                &mut scratch,
+            )
         };
         let CandidateReport::Resource {
             mut resource,
@@ -1108,7 +1118,8 @@ fn f4_consumption_three_branch_regression() {
         else {
             panic!("fixture 必须产出资源候选");
         };
-        let ResourceStage::Computed { downstream, .. } = &mut resource.stage else {
+        let ResourceStage::Computed(ComputedResourceStage { downstream, .. }) = &mut resource.stage
+        else {
             panic!("fixture 必须产出 Computed 段");
         };
         *downstream = DownstreamSegment::Obligated {
@@ -1125,7 +1136,16 @@ fn f4_consumption_three_branch_regression() {
         let mut step = world.state.step_workspace();
         reset_conflict_reserve_probe_log();
         let guard = super::fail_conflict_downstream_work_reserve(world_id);
-        let result = step.consume_candidate_resource(vehicle, 0, state, 1, resource, &scratch);
+        let result = step.consume_candidate_resource(
+            vehicle,
+            SequencedVehicleState {
+                state,
+                update_sequence: 0,
+            },
+            1,
+            resource,
+            &scratch,
+        );
         drop(guard);
         assert_eq!(
             result,
@@ -1145,7 +1165,16 @@ fn f4_consumption_three_branch_regression() {
             .expect("预填 F4 余量");
         reset_conflict_reserve_probe_log();
         let guard = super::fail_conflict_downstream_work_reserve(world_id);
-        let result = step.consume_candidate_resource(vehicle, 0, state, 1, resource, &scratch);
+        let result = step.consume_candidate_resource(
+            vehicle,
+            SequencedVehicleState {
+                state,
+                update_sequence: 0,
+            },
+            1,
+            resource,
+            &scratch,
+        );
         drop(guard);
         assert_eq!(
             result,
@@ -1163,14 +1192,24 @@ fn f4_consumption_three_branch_regression() {
     {
         let (mut world, vehicle, state, mut resource, scratch) = build(&revision, 1);
         let world_id = world.state.binding.world_id;
-        let ResourceStage::Computed { downstream, .. } = &mut resource.stage else {
+        let ResourceStage::Computed(ComputedResourceStage { downstream, .. }) = &mut resource.stage
+        else {
             panic!("fixture 必须产出 Computed 段");
         };
         *downstream = DownstreamSegment::PreFailed(DownstreamEvalError::Invariant);
         let mut step = world.state.step_workspace();
         reset_conflict_reserve_probe_log();
         let guard = super::fail_conflict_downstream_work_reserve(world_id);
-        let result = step.consume_candidate_resource(vehicle, 0, state, 1, resource, &scratch);
+        let result = step.consume_candidate_resource(
+            vehicle,
+            SequencedVehicleState {
+                state,
+                update_sequence: 0,
+            },
+            1,
+            resource,
+            &scratch,
+        );
         drop(guard);
         assert_eq!(
             result,

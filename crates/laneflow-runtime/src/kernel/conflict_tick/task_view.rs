@@ -406,16 +406,37 @@ pub(super) enum ResourceStage {
     /// 不可达错）。此时除 motion plan/eligibility 外无本车声明义务。
     CheckFailed(StepError),
     /// 1009 之后：cell/downstream 段分别求值的多段结果。
-    Computed {
-        stable_passage: crate::ConflictPassageOccurrenceLocator,
-        passage_range: ConflictPassageRange,
-        gate_kind: GateCandidateKind,
-        waiting_zone: Option<laneflow_static_contract::WaitingZoneOrdinal>,
-        priority: Option<i32>,
-        preflight_no_grant: Option<ConflictNoGrantReason>,
-        cells: CellsSegment,
-        downstream: DownstreamSegment,
-    },
+    Computed(ComputedResourceStage),
+}
+
+/// 资源候选 cell/downstream 段分别求值后的多段结果。
+#[derive(Clone)]
+pub(super) struct ComputedResourceStage {
+    pub(super) stable_passage: crate::ConflictPassageOccurrenceLocator,
+    pub(super) passage_range: ConflictPassageRange,
+    pub(super) gate_kind: GateCandidateKind,
+    pub(super) waiting_zone: Option<laneflow_static_contract::WaitingZoneOrdinal>,
+    pub(super) priority: Option<i32>,
+    pub(super) preflight_no_grant: Option<ConflictNoGrantReason>,
+    pub(super) cells: CellsSegment,
+    pub(super) downstream: DownstreamSegment,
+}
+
+/// 车辆状态及其在本拍冲突输入中的更新序号。
+#[derive(Clone, Copy)]
+pub(super) struct SequencedVehicleState {
+    pub(super) state: VehicleState,
+    pub(super) update_sequence: u32,
+}
+
+/// 逐个出现记录收集冲突字段时写入的三个累加位置。
+pub(super) struct OccurrenceFieldSink<'a> {
+    /// 本候选的冲突 cell 地址。
+    pub(super) cells: &'a mut Vec<crate::ConflictPassageAddress>,
+    /// 已见冲突流的最小优先级。
+    pub(super) priority: &'a mut Option<i32>,
+    /// 预检阶段确定的不授予原因。
+    pub(super) preflight_no_grant: &'a mut Option<ConflictNoGrantReason>,
 }
 
 #[derive(Clone)]
@@ -518,7 +539,7 @@ pub(super) fn resource_shape(
             first_claim: None,
         }),
         ResourceStage::CheckFailed(_) => None,
-        ResourceStage::Computed {
+        ResourceStage::Computed(ComputedResourceStage {
             stable_passage,
             passage_range,
             gate_kind,
@@ -527,7 +548,7 @@ pub(super) fn resource_shape(
             preflight_no_grant,
             cells,
             downstream,
-        } => {
+        }) => {
             let eligibility = resource.next_eligibility?;
             if !matches!(cells, CellsSegment::Materialized) {
                 return None;
@@ -612,7 +633,6 @@ impl ConflictTaskView<'_> {
     /// yield targets 的 preflight NoGrant 折叠。融合（sink = workspace
     /// cell 工作区）与分发（sink = 任务暂存）只有这一份生产实现；
     /// 成功前缀不回滚由调用方缓冲语义保证。
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn collect_occurrence_fields(
         self,
         state: VehicleState,
@@ -620,10 +640,13 @@ impl ConflictTaskView<'_> {
         policy: laneflow_static_network::PolicyView<'_>,
         class: laneflow_static_contract::ParticipantClassOrdinal,
         kind: GateCandidateKind,
-        cell_sink: &mut Vec<crate::ConflictPassageAddress>,
-        priority: &mut Option<i32>,
-        preflight_no_grant: &mut Option<ConflictNoGrantReason>,
+        sink: OccurrenceFieldSink<'_>,
     ) -> Result<(), StepError> {
+        let OccurrenceFieldSink {
+            cells: cell_sink,
+            priority,
+            preflight_no_grant,
+        } = sink;
         cell_sink.push(occurrence.address());
         let stream = policy
             .stream(occurrence.stream, class)
@@ -852,17 +875,19 @@ impl ConflictTaskView<'_> {
     /// StepWorkspace::evaluate_vehicle_gates + prepare_resource_candidate +
     /// prepare_candidate_downstream 的检查次序与错误变体逐行一致；
     /// 不写入任何共享状态，共享写与真实预留由协调器按原序施加。
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn evaluate_candidate(
         self,
-        state: VehicleState,
-        update_sequence: u32,
+        vehicle_state: SequencedVehicleState,
         _workload_index: usize,
         cache_index: usize,
         delta_s: f32,
         tick: u64,
         scratch: &mut CandidateScratch,
     ) -> CandidateReport {
+        let SequencedVehicleState {
+            state,
+            update_sequence,
+        } = vehicle_state;
         #[cfg(test)]
         if conflict_injection::nonfinite_injected(self.read.binding.world_id, _workload_index) {
             return CandidateReport::Failed {
@@ -963,7 +988,7 @@ impl ConflictTaskView<'_> {
             compiled,
             profile,
             self.conflict,
-            super::tick::ResourceStopOverlay::default(),
+            crate::kernel::tick::ResourceStopOverlay::default(),
         ) {
             Ok(barrier) => barrier,
             Err(error) => return failed(cache, error),
@@ -1013,7 +1038,7 @@ impl ConflictTaskView<'_> {
                     compiled,
                     profile,
                     self.conflict,
-                    super::tick::ResourceStopOverlay {
+                    crate::kernel::tick::ResourceStopOverlay {
                         exclude_stop_hop: Some(gate_hop),
                         ..Default::default()
                     },
@@ -1097,8 +1122,7 @@ impl ConflictTaskView<'_> {
                 };
             }
             return self.prepare_resource_candidate_task(
-                state,
-                update_sequence,
+                vehicle_state,
                 tick,
                 _workload_index,
                 cache,
@@ -1119,17 +1143,19 @@ impl ConflictTaskView<'_> {
     }
 
     /// prepare_resource_candidate 的任务版：多段报告（D3）。
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_resource_candidate_task(
         self,
-        state: VehicleState,
-        update_sequence: u32,
+        vehicle_state: SequencedVehicleState,
         tick: u64,
         workload_index: usize,
         cache: CacheUpdates,
         scratch: &mut CandidateScratch,
         gate: EvaluatedGate,
     ) -> CandidateReport {
+        let SequencedVehicleState {
+            state,
+            update_sequence,
+        } = vehicle_state;
         let EvaluatedGate {
             anchor,
             passage,
@@ -1278,9 +1304,11 @@ impl ConflictTaskView<'_> {
                     policy,
                     class,
                     kind,
-                    &mut *cell_work,
-                    &mut priority,
-                    &mut preflight_no_grant,
+                    OccurrenceFieldSink {
+                        cells: &mut *cell_work,
+                        priority: &mut priority,
+                        preflight_no_grant: &mut preflight_no_grant,
+                    },
                 ) {
                     cells = CellsSegment::Failed(error);
                     break 'cells;
@@ -1310,7 +1338,7 @@ impl ConflictTaskView<'_> {
                 cache,
                 motion_plan,
                 next_eligibility: Some(eligibility),
-                stage: ResourceStage::Computed {
+                stage: ResourceStage::Computed(ComputedResourceStage {
                     stable_passage,
                     passage_range,
                     gate_kind: kind,
@@ -1319,7 +1347,7 @@ impl ConflictTaskView<'_> {
                     preflight_no_grant,
                     cells,
                     downstream,
-                },
+                }),
             },
             scratch: core::mem::take(scratch),
         }

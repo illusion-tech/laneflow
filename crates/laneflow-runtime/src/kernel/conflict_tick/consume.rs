@@ -1,20 +1,15 @@
-use super::decision::{
-    ConflictCandidate, ConflictNoGrantReason, ConflictRouteAnchor, EvaluatedGate,
-};
+use super::decision::{ConflictCandidate, ConflictRouteAnchor, EvaluatedGate};
 use super::schedule::{CONSUME_MAX_PARTS, CONSUME_PARALLEL_ROWS};
 use super::task_view::{
     CacheUpdates, CandidateReport, CandidateResource, CandidateScratch, CellsSegment,
-    DownstreamEvalError, DownstreamFillError, DownstreamSegment, ResourceShape, ResourceStage,
-    resource_shape,
+    ComputedResourceStage, DownstreamEvalError, DownstreamFillError, DownstreamSegment,
+    ResourceShape, ResourceStage, SequencedVehicleState, resource_shape,
 };
 #[cfg(test)]
 use super::*;
 use super::{map_acquire_error, reserve};
 use crate::kernel::conflict::{ConflictAcquireError, ConflictCandidateOrderKey};
-use crate::{
-    ConflictPassageRange, ConflictResourceNoGrant, GateCandidateKind, StepError, VehicleHandle,
-    VehicleState,
-};
+use crate::{ConflictResourceNoGrant, StepError, VehicleHandle};
 
 impl crate::kernel::phase::StepWorkspace<'_> {
     /// 并行消费与顺序无关的部分：各报告的缓存更新（缓存行按 cache 下标独占；
@@ -506,8 +501,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let result = match &*report {
                 CandidateReport::Resource { resource, .. } => self.consume_candidate_resource(
                     vehicle,
-                    sequence,
-                    state,
+                    SequencedVehicleState {
+                        state,
+                        update_sequence: sequence,
+                    },
                     tick,
                     resource.clone(),
                     &spent,
@@ -550,9 +547,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let spent = report.take_scratch();
             let result = self.consume_conflict_candidate(
                 vehicle,
-                sequence,
                 cache_index,
-                state,
+                SequencedVehicleState {
+                    state,
+                    update_sequence: sequence,
+                },
                 report,
                 &spent,
                 tick,
@@ -571,13 +570,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 暂存不足的段由协调器以同领域原语补算，不冒充领域分配失败。
     /// 统一回收：调用方先原位取出本报告的段暂存（Resource 随行的
     /// scratch；其余变体为空暂存），消费后无论结果如何都写回槽位 Spent。
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn consume_conflict_candidate(
         &mut self,
         vehicle: VehicleHandle,
-        update_sequence: u32,
         cache_index: usize,
-        state: VehicleState,
+        vehicle_state: SequencedVehicleState,
         report: &CandidateReport,
         scratch: &CandidateScratch,
         tick: u64,
@@ -603,8 +600,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 self.apply_conflict_cache_updates(vehicle, cache_index, &resource.cache);
                 self.consume_candidate_resource(
                     vehicle,
-                    update_sequence,
-                    state,
+                    vehicle_state,
                     tick,
                     resource.clone(),
                     scratch,
@@ -619,12 +615,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     pub(super) fn consume_candidate_resource(
         &mut self,
         vehicle: VehicleHandle,
-        update_sequence: u32,
-        state: VehicleState,
+        vehicle_state: SequencedVehicleState,
         tick: u64,
         resource: CandidateResource,
         scratch: &CandidateScratch,
     ) -> Result<(), StepError> {
+        let update_sequence = vehicle_state.update_sequence;
         {
             self.workspace.conflict_motion_by_vehicle[vehicle.index() as usize] =
                 Some(resource.motion_plan);
@@ -667,30 +663,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     Ok(())
                 }
                 ResourceStage::CheckFailed(error) => Err(error),
-                ResourceStage::Computed {
-                    stable_passage,
-                    passage_range,
-                    gate_kind,
-                    waiting_zone,
-                    priority,
-                    preflight_no_grant,
-                    cells,
-                    downstream,
-                } => self.consume_computed_candidate(
+                ResourceStage::Computed(stage) => self.consume_computed_candidate(
                     vehicle,
-                    update_sequence,
-                    state,
+                    vehicle_state,
                     tick,
                     resource.next_eligibility,
                     scratch,
-                    stable_passage,
-                    passage_range,
-                    gate_kind,
-                    waiting_zone,
-                    priority,
-                    preflight_no_grant,
-                    cells,
-                    downstream,
+                    stage,
                 ),
             }
         }
@@ -699,24 +678,29 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// Computed 段消费：cells/downstream 各段按序施加真实预留与共享写；
     /// 段内失败与融合同位同序（F1 先于同车领域错误，F2 先于更晚的
     /// downstream 检查错误）。
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn consume_computed_candidate(
         &mut self,
         vehicle: VehicleHandle,
-        update_sequence: u32,
-        state: VehicleState,
+        vehicle_state: SequencedVehicleState,
         tick: u64,
         next_eligibility: Option<crate::ConflictEligibilityState>,
         scratch: &CandidateScratch,
-        stable_passage: crate::ConflictPassageOccurrenceLocator,
-        passage_range: ConflictPassageRange,
-        gate_kind: GateCandidateKind,
-        waiting_zone: Option<laneflow_static_contract::WaitingZoneOrdinal>,
-        priority: Option<i32>,
-        preflight_no_grant: Option<ConflictNoGrantReason>,
-        cells: CellsSegment,
-        downstream: DownstreamSegment,
+        stage: ComputedResourceStage,
     ) -> Result<(), StepError> {
+        let SequencedVehicleState {
+            state,
+            update_sequence,
+        } = vehicle_state;
+        let ComputedResourceStage {
+            stable_passage,
+            passage_range,
+            gate_kind,
+            waiting_zone,
+            priority,
+            preflight_no_grant,
+            cells,
+            downstream,
+        } = stage;
         let eligibility = next_eligibility.ok_or(StepError::ConflictInvariantViolation)?;
         let gate_hop = passage_range.admission_gate_hop();
         let mut preflight_no_grant = preflight_no_grant;

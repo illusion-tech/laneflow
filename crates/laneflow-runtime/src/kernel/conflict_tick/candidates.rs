@@ -7,7 +7,8 @@ use super::injection::conflict_dispatch_fuse_forced;
 use super::schedule::{CONSUME_MAX_PARTS, ConflictMotionPlan};
 use super::task_view::{
     CONFLICT_DISPATCH_MIN_ACTIVE, CONFLICT_PARALLEL_DISCOVERY_ROWS, CandidateReport,
-    CandidateScratch, ConflictTaskView, DownstreamEvalError, discover_conflict_inputs_parallel,
+    CandidateScratch, ConflictTaskView, DownstreamEvalError, OccurrenceFieldSink,
+    SequencedVehicleState, discover_conflict_inputs_parallel,
 };
 #[cfg(test)]
 use super::*;
@@ -26,7 +27,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     pub(crate) fn conflict_stop_for(
         &self,
         state: &VehicleState,
-    ) -> Result<Option<super::tick::ResourceBarrier>, StepError> {
+    ) -> Result<Option<crate::kernel::tick::ResourceBarrier>, StepError> {
         let grant_hop = self
             .workspace
             .conflict_motion_by_vehicle
@@ -50,7 +51,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let held_waiting_hop = state.waiting_membership.and_then(|member| {
             let index = compiled.waiting.partition_point({
                 #[cfg(test)]
-                super::route_query_research::note_search("conflict_tick:641");
+                crate::kernel::route_query_research::note_search("conflict_tick:641");
                 |entry| entry.release_hop < member.release_hop
             });
             compiled
@@ -68,7 +69,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let conflict = loop {
             let index = compiled.conflicts.partition_point({
                 #[cfg(test)]
-                super::route_query_research::note_search("conflict_tick:657");
+                crate::kernel::route_query_research::note_search("conflict_tick:657");
                 |entry| entry.admission_hop < minimum
             });
             let Some(entry) = compiled.conflicts.get(index) else {
@@ -84,7 +85,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         };
         let waiting = compiled.waiting.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("conflict_tick:671");
+            crate::kernel::route_query_research::note_search("conflict_tick:671");
             |entry| entry.entry_hop < first_hop
         });
         let waiting = compiled.waiting[waiting..]
@@ -106,7 +107,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         .ok_or(StepError::ConflictInvariantViolation)?;
         // 旧精确查询不带占用事实分类；按「已知阻塞」语义服务既有停止
         // 行为测试（生产分类走 MotionTaskView::conflict_stop_at）。
-        Ok(Some(super::tick::ResourceBarrier {
+        Ok(Some(crate::kernel::tick::ResourceBarrier {
             constraint: crate::kernel::waiting::WaitingStopConstraint { distance, hop },
             stop: Some(crate::kernel::waiting::WaitingStopConstraint { distance, hop }),
         }))
@@ -143,7 +144,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         self.workspace.conflict_passage_transitions.clear();
         self.workspace.conflict_staged_decisions.clear();
         #[cfg(test)]
-        let sparse_clear = super::sparse_cost_research::begin(
+        let sparse_clear = crate::kernel::sparse_cost_research::begin(
             1,
             self.workspace.conflict_motion_by_vehicle.len()
                 + self.workspace.conflict_next_eligibility.len(),
@@ -178,7 +179,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         } else {
             if !motion_sparse {
                 #[cfg(test)]
-                let _clear = super::eligibility_commit_research::begin(
+                let _clear = crate::kernel::eligibility_commit_research::begin(
                     0,
                     self.workspace.conflict_motion_by_vehicle.len(),
                 );
@@ -186,7 +187,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             }
             if !next_sparse {
                 #[cfg(test)]
-                let _clear = super::eligibility_commit_research::begin(
+                let _clear = crate::kernel::eligibility_commit_research::begin(
                     1,
                     self.workspace.conflict_next_eligibility.len(),
                 );
@@ -296,7 +297,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         )?;
         #[cfg(test)]
         let sparse_sort =
-            super::sparse_cost_research::begin(2, self.workspace.conflict_candidates.len());
+            crate::kernel::sparse_cost_research::begin(2, self.workspace.conflict_candidates.len());
         sort_conflict_candidates(
             &mut self.workspace.conflict_candidates,
             &mut self.workspace.conflict_candidate_order,
@@ -522,8 +523,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     scratch.claims.clear();
                     *slot = crate::kernel::execution::DispatchSlot::Done(Ok(view
                         .evaluate_candidate(
-                            state,
-                            sequence,
+                            SequencedVehicleState {
+                                state,
+                                update_sequence: sequence,
+                            },
                             index,
                             cache_index,
                             delta_s,
@@ -755,14 +758,16 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 policy,
                 class,
                 kind,
-                &mut self.workspace.conflict_cell_work,
-                &mut priority,
-                &mut preflight_no_grant,
+                OccurrenceFieldSink {
+                    cells: &mut self.workspace.conflict_cell_work,
+                    priority: &mut priority,
+                    preflight_no_grant: &mut preflight_no_grant,
+                },
             )?;
         }
         #[cfg(test)]
         let sparse_sort =
-            super::sparse_cost_research::begin(3, self.workspace.conflict_cell_work.len());
+            crate::kernel::sparse_cost_research::begin(3, self.workspace.conflict_cell_work.len());
         self.workspace.conflict_cell_work.sort_unstable();
         self.workspace.conflict_cell_work.dedup();
         #[cfg(test)]

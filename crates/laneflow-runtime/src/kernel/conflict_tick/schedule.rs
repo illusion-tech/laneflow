@@ -312,7 +312,7 @@ impl FinalizePart {
 /// 资源行上已提交 reservation 的通行段数之和。
 pub(super) fn reservation_passage_total(
     read: crate::kernel::phase::StepReadView<'_>,
-    updates: &super::motion_updates::MotionUpdates,
+    updates: &crate::kernel::motion_updates::MotionUpdates,
     rows: &[usize],
 ) -> usize {
     rows.iter()
@@ -350,7 +350,7 @@ pub(super) struct FinalizeView<'a> {
     pub(super) motion_by_vehicle: &'a [Option<ConflictMotionPlan>],
     pub(super) next_eligibility: &'a [Option<crate::ConflictEligibilityState>],
     pub(super) signals: &'a [laneflow_static_contract::SignalAspect],
-    pub(super) updates: &'a super::motion_updates::MotionUpdates,
+    pub(super) updates: &'a crate::kernel::motion_updates::MotionUpdates,
 }
 
 /// 与串行收尾循环逐项相同的只读规划；更新序号由落账阶段补写。
@@ -364,7 +364,7 @@ pub(super) fn plan_resource_row(
     let row = view.updates.row(index, vehicles);
     let handle = row.source.handle();
     let position = row.position();
-    let waiting = super::waiting::WaitingTraversalInput {
+    let waiting = crate::kernel::waiting::WaitingTraversalInput {
         route: row.source.route(),
         profile: row.source.profile(),
         position,
@@ -567,12 +567,12 @@ pub(super) fn free_gate_decisions(
     }
     let first = compiled.gate_hops.partition_point({
         #[cfg(test)]
-        super::route_query_research::note_search("conflict_tick:2059");
+        crate::kernel::route_query_research::note_search("conflict_tick:2059");
         |hop| *hop < first_hop
     });
     let last = compiled.gate_hops.partition_point({
         #[cfg(test)]
-        super::route_query_research::note_search("conflict_tick:2062");
+        crate::kernel::route_query_research::note_search("conflict_tick:2062");
         |hop| *hop <= next.route_edge_index
     });
     for index in first..last {
@@ -586,7 +586,7 @@ pub(super) fn free_gate_decisions(
         }
         let waiting = compiled.waiting.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("conflict_tick:2074");
+            crate::kernel::route_query_research::note_search("conflict_tick:2074");
             |entry| entry.entry_hop < hop
         });
         if compiled.conflict_gate_ranges[hop as usize].len != 0
@@ -599,7 +599,7 @@ pub(super) fn free_gate_decisions(
         }
         let maneuver = compiled.maneuvers.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("conflict_tick:2085");
+            crate::kernel::route_query_research::note_search("conflict_tick:2085");
             |entry| entry.exit_route_edge_index <= hop
         });
         compiled
