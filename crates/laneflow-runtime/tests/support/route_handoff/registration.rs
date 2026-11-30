@@ -33,7 +33,7 @@ fn candidate_binding(
     (world.open_routing_admission(model), cost)
 }
 
-fn admitted_command(
+pub(super) fn admitted_command(
     snapshot: &CapturedSnapshot,
     captured: &CapturedRoute,
 ) -> AdmittedRouteRegisterInput {

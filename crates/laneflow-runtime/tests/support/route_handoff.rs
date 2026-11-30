@@ -22,6 +22,8 @@ use std::sync::Arc;
 mod approaches;
 #[path = "route_handoff/execution.rs"]
 mod execution;
+#[path = "route_handoff/joint_persistence.rs"]
+mod joint_persistence;
 #[path = "route_handoff/multi_handoff.rs"]
 mod multi_handoff;
 #[path = "route_handoff/parallel_entrant.rs"]
