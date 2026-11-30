@@ -1,9 +1,8 @@
 use laneflow_static_network::BoundedDistance;
 
-use super::{
-    ConflictCandidate, ConflictNoGrantReason, ConflictTaskView, DownstreamEvalError, map_yield,
-    no_grant_rank, reserve,
-};
+use super::decision::{ConflictCandidate, ConflictNoGrantReason};
+use super::task_view::{ConflictTaskView, DownstreamEvalError};
+use super::{map_yield, no_grant_rank, reserve};
 use crate::kernel::conflict::ConflictAcquireError;
 use crate::kernel::occupancy::{LeaderContact, LeaderQueryHorizon};
 use crate::kernel::phase::{StepReadView, StepWorkspace};
