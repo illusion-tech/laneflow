@@ -6,7 +6,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
     /// mutation boundary：提交已验证的 grant 与冲突通行段转移。
     pub(crate) fn commit_conflict_transitions(
         &mut self,
-        updates: &super::motion_updates::MotionUpdates,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
         post_step_time_ms: u64,
     ) {
         let journal_armed = self.journal.is_some();
@@ -102,7 +102,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
     /// 提交本拍 Conflict 资格表与决定批次到已发布状态。
     pub(crate) fn commit_conflict_step(&mut self) {
         #[cfg(test)]
-        let _commit = super::eligibility_commit_research::begin(
+        let _commit = crate::kernel::eligibility_commit_research::begin(
             4,
             self.workspace.conflict_next_eligibility.len(),
         );
@@ -110,7 +110,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
         // 非空表仍逐槽提交，沿用预留容量及 P7 不新增可恢复失败的约束。
         let all_empty = {
             #[cfg(test)]
-            let _scan = super::eligibility_commit_research::begin(
+            let _scan = crate::kernel::eligibility_commit_research::begin(
                 3,
                 self.workspace.conflict_next_eligibility.len(),
             );
@@ -147,7 +147,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
             writes.committed_version = Some(self.committed.conflict_eligibility.version());
         } else {
             #[cfg(test)]
-            let _copy = super::eligibility_commit_research::begin(
+            let _copy = crate::kernel::eligibility_commit_research::begin(
                 2,
                 self.workspace.conflict_next_eligibility.len(),
             );
@@ -169,7 +169,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
     pub(crate) fn write_conflict_tick_journal(
         &self,
         journal: &mut MigrationDeltaJournal,
-        updates: &super::motion_updates::MotionUpdates,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
     ) {
         for slot in updates.slot_indices() {
             let previous = self

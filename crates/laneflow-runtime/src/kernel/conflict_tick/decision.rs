@@ -13,8 +13,8 @@ pub(super) struct GateMotion {
     pub(super) handle: VehicleHandle,
     pub(super) route: RouteHandle,
     pub(super) profile: VehicleProfileOrdinal,
-    pub(super) previous: super::vehicle_store::MotionPosition,
-    pub(super) next: super::vehicle_store::MotionPosition,
+    pub(super) previous: crate::kernel::vehicle_store::MotionPosition,
+    pub(super) next: crate::kernel::vehicle_store::MotionPosition,
 }
 
 /// 只排除本拍可证明到不了下一 Gate 的车辆；未知距离或运动域交还完整求值。
@@ -50,8 +50,8 @@ pub(in crate::kernel) fn application_stop_barrier(
     compiled: &crate::kernel::tables::CompiledRoute,
     profile: laneflow_static_network::VehicleProfileView,
     conflict_read: crate::kernel::conflict::ConflictRead<'_>,
-    overlay: super::tick::ResourceStopOverlay,
-) -> Result<Option<super::tick::ResourceBarrier>, StepError> {
+    overlay: crate::kernel::tick::ResourceStopOverlay,
+) -> Result<Option<crate::kernel::tick::ResourceBarrier>, StepError> {
     Ok(read
         .resource_stop_at(
             state,
@@ -64,7 +64,7 @@ pub(in crate::kernel) fn application_stop_barrier(
             StagedPassages::default(),
         )?
         .and_then(|barrier| barrier.stop)
-        .map(|stop| super::tick::ResourceBarrier {
+        .map(|stop| crate::kernel::tick::ResourceBarrier {
             constraint: stop,
             stop: Some(stop),
         }))
@@ -73,7 +73,7 @@ pub(in crate::kernel) fn application_stop_barrier(
 pub(in crate::kernel) fn gate_may_be_reached_on_route(
     read: crate::kernel::phase::StepReadView<'_>,
     route: &crate::kernel::tables::CompiledRoute,
-    state: super::vehicle_store::MotionPosition,
+    state: crate::kernel::vehicle_store::MotionPosition,
     speed_mm_s: u32,
     profile: VehicleProfileOrdinal,
     delta_s: f32,
@@ -91,7 +91,7 @@ pub(in crate::kernel) fn gate_may_be_reached_on_route(
         .gate_hops
         .get(route.gate_hops.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("conflict_tick:45");
+            crate::kernel::route_query_research::note_search("conflict_tick:45");
             |hop| *hop < cursor
         }))
         .copied()
@@ -440,7 +440,6 @@ pub(super) fn gate_green_column_decision(
 }
 
 /// （kind/waiting_zone 有效）。融合与分发同一实现。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_gate_hop(
     read: crate::kernel::phase::StepReadView<'_>,
     state: VehicleState,
@@ -451,7 +450,7 @@ pub(super) fn evaluate_gate_hop(
 ) -> Result<GateHopEvaluation, StepError> {
     let maneuver_index = compiled.maneuvers.partition_point({
         #[cfg(test)]
-        super::route_query_research::note_search("conflict_tick:249");
+        crate::kernel::route_query_research::note_search("conflict_tick:249");
         |entry| entry.exit_route_edge_index <= gate_hop
     });
     let range = compiled.conflict_gate_ranges[gate_hop as usize];
