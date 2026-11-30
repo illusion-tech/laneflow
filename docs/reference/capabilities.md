@@ -5,7 +5,7 @@ kind = "reference"
 status = "active"
 summary = "提供当前实现能力、条件与限制的阅读入口。"
 scope = "道路机动车特化的 TrafficWorld，以及按源码集成的宿主"
-revised_date = "2026-11-28"
+revised_date = "2026-11-30"
 applicability = "#applicability"
 +++
 
@@ -122,8 +122,8 @@ applicability = "#applicability"
 **已实现**：宿主用观测构造动态成本并生成候选，Runtime 验证后注册。固定步进里不做全图寻路。Routing 算法由宿主拥有。
 
 - **条件与边界**：成本、世界、修订和模型身份，有效窗，稳定边身份与连通性，以及路线和出现记录容量，都参与准入。横移候选按源、目标在路线中的出现顺序登记物理窗口，已准入路线在恢复与重放时保留同一窗口。摘要不授予拓扑信任。
-  过期、来自未来、模型或修订错配都会拒绝。设计 §7.1 的旧 Routing G2 fixture 仍登记为不能按该入口执行
-  （[#1288][issue-1288]），尚无关闭修复证明；注册接缝本身仍是已实现能力。
+  过期、来自未来、模型或修订错配都会拒绝。设计 §7.1 的 Routing G2 入口已改用现行编译配置档并恢复可运行
+  （[#1288][issue-1288]），常规测试持续覆盖其完整 fixture；首轮数字仍只绑定首轮提交，恢复不构成新的正式测量。
   §7.2 与 §7.3 是另外的负载和范围。城市负载的验收边界见文末。
 - **依据**：[观测与 Routing §1][routing-integration-boundary]、
   [§4][routing-integration-register]、
@@ -201,12 +201,10 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [维护者裁定与更正][issue-305-correction]、
 [#306 最终复核][issue-306-review]。
 
-下面两项只限制核查或证据的区分能力。它们是已登记、尚无关闭修复证明的限制，不构成新的复现结论，也不撤销已经绑定基线的验收：
+下面一项只限制核查的区分能力。它是已登记、尚无关闭修复证明的限制，不构成新的复现结论，也不撤销已经绑定基线的验收：
 
 - [#1318][issue-1318]：L1 核查标签尚未绑定完整输入身份。
   这个缺口限制标签能区分的输入范围。本页不据此宣称历史正式记录挂错输入，也不把 clean 标签提升成任意参数都已核查。
-- [#1323][issue-1323]：LF-SYNTH 换道事件证据里，多簇过渡资源身份可能被折成同一个常量。
-  这个缺口限制证据能否分出真实过渡身份。本页不据此宣称 Runtime 发错事件，也不否定已有的 F1、F2、F3 回执。
 
 [capabilities-commit]: https://github.com/illusion-tech/laneflow/commit/2d0c07070fbe6543f8597b0093322ab301881d5b
 [issue-1327]: https://github.com/illusion-tech/laneflow/issues/1327
@@ -295,5 +293,4 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [issue-305-correction]: https://github.com/illusion-tech/laneflow/issues/305#issuecomment-6708446002
 [issue-306-review]: https://github.com/illusion-tech/laneflow/issues/306#issuecomment-6729858464
 [issue-1318]: https://github.com/illusion-tech/laneflow/issues/1318
-[issue-1323]: https://github.com/illusion-tech/laneflow/issues/1323
 [lane-change-related]: ../design/lane-change-minimal-contract.md
