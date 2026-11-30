@@ -331,7 +331,7 @@ fn output(permuted: bool, signals: bool, overflow: bool) -> CompilationOutput {
 }
 
 #[test]
-fn regenerate_format_derived_shared_policy_fixture() {
+fn shared_policy_fixture_closes_and_is_declaration_order_invariant() {
     let mut expected = None;
     for permuted in [false, true] {
         let output = output(permuted, false, false);
@@ -409,9 +409,10 @@ fn regenerate_format_derived_shared_policy_fixture() {
                 assert!(policy.stream(stream, missing).is_none());
             }
         }
-        if !permuted && std::env::var_os("DUMP_W3_POLICY").is_some() {
-            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/portable/lfca-world-policies");
+        if !permuted && std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
+            let dir = crate::compiler::portable_fixture_tests::format_derived_fixture_directory(
+                "lfca-world-policies",
+            );
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("expected.lfca"), bytes).unwrap();
         } else if !permuted {
@@ -427,7 +428,7 @@ fn regenerate_format_derived_shared_policy_fixture() {
 }
 
 #[test]
-fn regenerate_format_derived_world_policy_fixture() {
+fn world_policy_boundary_fixtures_are_reproducible() {
     for (name, signals, overflow) in [("signal", true, false), ("overflow", false, true)] {
         let candidate = emit_portable_candidate(
             &output(false, signals, overflow),
@@ -436,9 +437,10 @@ fn regenerate_format_derived_world_policy_fixture() {
             PortableDiffBase::Genesis,
         )
         .unwrap();
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/portable/lfca-world-policies");
-        if std::env::var_os("DUMP_W3_POLICY").is_some() {
+        let dir = crate::compiler::portable_fixture_tests::format_derived_fixture_directory(
+            "lfca-world-policies",
+        );
+        if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join(format!("{name}.lfca")),

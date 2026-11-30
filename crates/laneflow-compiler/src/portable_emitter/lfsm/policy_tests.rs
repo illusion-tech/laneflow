@@ -353,7 +353,7 @@ fn fixture(road: bool, canvas: Option<&str>, evidence_count: usize) -> Fixture {
         PortableEmissionProvenance::try_new("laneflow-fixture-284-policy-source-v1").unwrap();
     let collection = source_collection_digest(&output).unwrap();
     let mut artifact = own_object(
-        include_bytes!("../../../tests/fixtures/portable/lfca-policy-references/expected.lfca"),
+        &crate::portable_emitter::lfsd::policy::tests::policy_reference_fixture_bytes(),
         PortableObjectKind::CanonicalArtifact,
     );
     let fresh = lfca::build_lfca(
@@ -925,13 +925,14 @@ fn policy_source_limits_and_foreign_document_fail_without_partial_state() {
 }
 
 #[test]
-fn regenerate_format_derived_policy_source_fixture() {
+fn policy_source_fixture_matches_frozen_wire() {
     let fixture = fixture(true, Some(""), 2);
     fixture.check(&fixture.map).unwrap();
     let map = bytes(&fixture.map);
-    if std::env::var_os("DUMP_PORTABLE").is_some() {
-        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/portable/lfsm-policy-sources");
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
+        let directory = crate::compiler::portable_fixture_tests::format_derived_fixture_directory(
+            "lfsm-policy-sources",
+        );
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("expected.lfca"), fixture.artifact.bytes()).unwrap();
         std::fs::write(directory.join("expected.lfsm"), &map).unwrap();

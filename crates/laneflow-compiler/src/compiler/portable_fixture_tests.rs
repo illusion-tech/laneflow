@@ -725,6 +725,15 @@ fn full_spatial_portable_fixture_provenance() -> crate::PortableEmissionProvenan
     crate::PortableEmissionProvenance::try_new("laneflow-fixture-298-full-spatial-v1").unwrap()
 }
 
+pub(crate) fn format_derived_fixture_directory(group: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("LANEFLOW_FORMAT_DERIVED_OUTPUT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/portable")
+        });
+    root.join(group)
+}
+
 pub(crate) fn full_spatial_portable_fixture_candidate() -> crate::PortablePublicationCandidate {
     let output = full_spatial_portable_fixture_output();
     let provenance = full_spatial_portable_fixture_provenance();
@@ -785,13 +794,12 @@ fn full_spatial_frozen_revision() -> laneflow_static_contract::NetworkRevisionId
 }
 
 #[test]
-fn regenerate_format_derived_full_spatial_when_requested() {
-    if std::env::var_os("DUMP_PORTABLE").is_none() {
+fn dump_portable_full_spatial_when_requested() {
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_none() {
         return;
     }
     let candidate = full_spatial_portable_fixture_candidate();
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/portable/lfca-full-spatial");
+    let dir = format_derived_fixture_directory("lfca-full-spatial");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("expected.lfca"),
@@ -1129,7 +1137,7 @@ fn runtime_fixture_policy() -> SyntheticModule {
 }
 
 #[test]
-fn regenerate_format_derived_full_spatial_policy_fixture() {
+fn runtime_full_spatial_policy_fixture_is_reproducible() {
     let output = Compiler::new()
         .compile(full_spatial_portable_fixture_unit_with_policy(true))
         .unwrap();
@@ -1141,9 +1149,9 @@ fn regenerate_format_derived_full_spatial_policy_fixture() {
     )
     .unwrap();
     let bytes = candidate.canonical_artifact().bytes();
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/portable/lfca-world-policies/full-spatial.lfca");
-    if std::env::var_os("DUMP_W3_POLICY").is_some() {
+    let path = format_derived_fixture_directory("lfca-world-policies").join("full-spatial.lfca");
+    if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
         std::fs::write(path.with_extension("lfsm"), candidate.source_map().bytes()).unwrap();
         std::fs::write(

@@ -3,7 +3,7 @@ pub(super) mod base;
 mod changes;
 mod entity;
 mod geometry;
-mod policy;
+pub(crate) mod policy;
 /// 路权策略局部成员变更的配对投影。
 pub(super) mod policy_change;
 mod policy_check;

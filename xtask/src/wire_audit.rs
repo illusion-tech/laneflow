@@ -249,7 +249,9 @@ fn is_hermetic_scrubbed_env_key(key: &str) -> bool {
 pub(crate) fn run() -> Result<(), String> {
     let repository_root =
         std::env::current_dir().map_err(|error| format!("无法解析仓库根目录: {error}"))?;
-    audit_repository(&repository_root)
+    audit_repository(&repository_root)?;
+    crate::format_derived::run(&["--check".to_owned()])?;
+    Ok(())
 }
 
 fn audit_repository(repository_root: &Path) -> Result<(), String> {
