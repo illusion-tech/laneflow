@@ -22,6 +22,14 @@ pub(super) fn permute<T>(rows: &mut [T], proposals: bool) {
     }
 }
 
+struct ResetOrder;
+
+impl Drop for ResetOrder {
+    fn drop(&mut self) {
+        ORDER.set((false, 0, 0));
+    }
+}
+
 #[test]
 fn competing_gate_winner_events_and_digest_survive_proposal_and_decision_permutations() {
     let run = |workers, permuted| {
@@ -85,10 +93,11 @@ fn competing_gate_winner_events_and_digest_survive_proposal_and_decision_permuta
             let (_, proposals, containers) =
                 world.execution.run(&mut world.state, |state, resources| {
                     ORDER.set((permuted, 0, 0));
+                    let _reset = ResetOrder;
                     state
                         .step(crate::TickInput::new(100), Some(resources))
                         .unwrap();
-                    ORDER.replace((false, 0, 0))
+                    ORDER.get()
                 });
             touched.0 += proposals;
             touched.1 += containers;
