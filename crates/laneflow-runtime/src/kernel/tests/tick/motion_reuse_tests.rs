@@ -244,16 +244,13 @@ fn projected_target_beyond_the_ordinary_cursor_retains_speed_and_travel_at_compl
         .calculate_active_vehicle_motion(
             state,
             dt,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
+            MotionStops::default(),
+            MotionQuery::default(),
             Some(basis),
-            None,
-            Some(&mut budget),
+            MotionOutputs {
+                before_route_walk: Some(&mut budget),
+                ..MotionOutputs::default()
+            },
         )
         .unwrap();
     assert_eq!(ordinary.status, VehicleStatus::Completed);

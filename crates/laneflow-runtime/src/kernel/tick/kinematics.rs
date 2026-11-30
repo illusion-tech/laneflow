@@ -562,7 +562,6 @@ pub(super) fn leader_gap_m(gap: Option<i64>) -> Option<f32> {
 /// #1500：按 [`si_comfort_travel`] 与运动内核同式的步骤，重算停止归约中的
 /// 各项数值并记录；只读，不参与求值。
 #[cfg(feature = "motion-trace")]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn trace_motion(
     vehicle: crate::VehicleHandle,
     path: crate::kernel::motion_trace::MotionPath,
@@ -655,13 +654,10 @@ pub(super) fn trace_motion(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn si_comfort_travel(
     basis: &MotionInputs,
     signal_stop: Option<BoundedDistance>,
     compiled: &CompiledRoute,
-    _lengths: &[u32],
-    _speed_limits: &[u32],
     cursor: usize,
     progress_mm: u32,
     delta_s: f32,
@@ -725,16 +721,19 @@ pub(super) fn si_comfort_travel(
     if !travel.is_finite() || !next_speed.is_finite() {
         return None;
     }
+    let speed_drops = SpeedDropCursor {
+        compiled,
+        cursor,
+        progress_mm,
+        first: basis.speed_drop_first,
+    };
     next_speed = constrain_upcoming_speed_limits(
         speed,
         next_speed,
         delta_s,
-        compiled,
-        cursor,
-        progress_mm,
+        speed_drops,
         basis.comfort_decel,
         basis.emergency_decel,
-        basis.speed_drop_first,
     )?;
     travel = motion_stop_aware_travel(
         speed,
@@ -752,16 +751,7 @@ pub(super) fn si_comfort_travel(
         route_end,
         envelope,
     );
-    travel = clamp_travel_to_speed_down_boundary(
-        travel,
-        speed,
-        next_speed,
-        delta_s,
-        compiled,
-        cursor,
-        progress_mm,
-        basis.speed_drop_first,
-    )?;
+    travel = clamp_travel_to_speed_down_boundary(travel, speed, next_speed, delta_s, speed_drops)?;
     Some((travel.max(0.0), next_speed.max(0.0)))
 }
 
@@ -827,31 +817,8 @@ pub(super) fn clamp_si_travel(
     travel.min(envelope).max(0.0)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn iidm_step(
-    speed: f32,
-    desired: f32,
-    leader_gap: Option<f32>,
-    leader_speed: f32,
-    min_gap_m: f32,
-    time_headway: f32,
-    accel_max: f32,
-    comfort: f32,
-    emergency: f32,
-    delta_s: f32,
-) -> Option<(f32, f32)> {
-    laneflow_motion_kernel::raw_proposal(&laneflow_motion_kernel::ProposalInput {
-        speed_m_s: speed,
-        desired_m_s: desired,
-        leader_m: leader_gap,
-        leader_speed_m_s: leader_speed,
-        min_gap_m,
-        time_headway,
-        max_accel: accel_max,
-        comfort_decel: comfort,
-        emergency_decel: emergency,
-        delta_s,
-    })
+pub(super) fn iidm_step(input: &laneflow_motion_kernel::ProposalInput) -> Option<(f32, f32)> {
+    laneflow_motion_kernel::raw_proposal(input)
 }
 
 /// `first` 为游标所在边的（边长, 限速），已由编译行取得；后续边仍按边表读取。
@@ -907,19 +874,30 @@ pub(super) fn speed_limit_path_envelope_from(
     total.is_finite().then_some(total.max(0.0))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 路线上限速下降转换的查找位置：编译路线、游标、游标边内进度与首个待查下降行。
+#[derive(Clone, Copy)]
+pub(super) struct SpeedDropCursor<'a> {
+    pub(super) compiled: &'a CompiledRoute,
+    pub(super) cursor: usize,
+    pub(super) progress_mm: u32,
+    pub(super) first: usize,
+}
+
 /// 本世界限速下降转换。不扫剩余边；限速值写在 drop 列，与共享静态路网边热列同形。
 pub(super) fn constrain_upcoming_speed_limits(
     current_speed: f32,
     mut next_speed: f32,
     delta_s: f32,
-    compiled: &CompiledRoute,
-    cursor: usize,
-    progress_mm: u32,
+    speed_drops: SpeedDropCursor<'_>,
     comfort: f32,
     emergency: f32,
-    first: usize,
 ) -> Option<f32> {
+    let SpeedDropCursor {
+        compiled,
+        cursor,
+        progress_mm,
+        first,
+    } = speed_drops;
     // Twice the candidate's full-stop distance at comfortable deceleration is a
     // conservative window even for a zero-speed target. Keep the original
     // solver inside it: merely testing feasibility at the candidate can change
@@ -1037,17 +1015,19 @@ pub(super) fn cap_next_speed_for_limit(
     .or(Some(limit.max(0.0).min(next_speed).max(0.0)))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn clamp_travel_to_speed_down_boundary(
     mut travel: f32,
     current_speed: f32,
     next_speed: f32,
     delta_s: f32,
-    compiled: &CompiledRoute,
-    cursor: usize,
-    progress_mm: u32,
-    first: usize,
+    speed_drops: SpeedDropCursor<'_>,
 ) -> Option<f32> {
+    let SpeedDropCursor {
+        compiled,
+        cursor,
+        progress_mm,
+        first,
+    } = speed_drops;
     let min_travel = 0.5 * current_speed * delta_s;
     for drop in &compiled.speed_limit_drop[first..] {
         let from = usize::try_from(drop.from_route_edge_index).ok()?;

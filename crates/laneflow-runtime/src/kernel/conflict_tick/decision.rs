@@ -59,9 +59,11 @@ pub(in crate::kernel) fn application_stop_barrier(
             compiled,
             Some(profile),
             None,
-            overlay,
-            conflict_read,
-            StagedPassages::default(),
+            crate::kernel::tick::ResourceStopSurface {
+                overlay,
+                conflict_read,
+                staged: StagedPassages::default(),
+            },
         )?
         .and_then(|barrier| barrier.stop)
         .map(|stop| crate::kernel::tick::ResourceBarrier {

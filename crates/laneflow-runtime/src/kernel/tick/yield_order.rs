@@ -50,7 +50,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let occurrence_index = compiled.conflicts.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:2231");
+            crate::kernel::route_query_research::note_search("tick:2231");
             |entry| entry.admission_hop < contender.hop
         });
         let mut index = occurrence_index;
@@ -250,7 +250,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }
         let Ok(maneuver_index) = u32::try_from(compiled.maneuvers.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:2436");
+            crate::kernel::route_query_research::note_search("tick:2436");
             |entry| entry.exit_route_edge_index <= hop
         })) else {
             return AdmissionPreview::Unprovable;
@@ -293,8 +293,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             return AdmissionPreview::Unprovable;
         };
         let mut claims = Vec::new();
-        if super::placement::admission_reserve_denied(
-            super::placement::AdmissionReserve::Downstream,
+        if crate::kernel::placement::admission_reserve_denied(
+            crate::kernel::placement::AdmissionReserve::Downstream,
         ) || claims.try_reserve(plan.raw_interval_capacity()).is_err()
         {
             return AdmissionPreview::Alloc;
@@ -406,8 +406,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let contender_count = lists
             .iter()
             .fold(0usize, |count, list| count.saturating_add(list.len()));
-        if super::placement::admission_reserve_denied(super::placement::AdmissionReserve::Order)
-            || earlier.try_reserve(contender_count).is_err()
+        if crate::kernel::placement::admission_reserve_denied(
+            crate::kernel::placement::AdmissionReserve::Order,
+        ) || earlier.try_reserve(contender_count).is_err()
         {
             return Err(AdmissionPreview::Alloc);
         }
@@ -477,8 +478,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             if intervals.is_empty() {
                 continue;
             }
-            if super::placement::admission_reserve_denied(
-                super::placement::AdmissionReserve::Downstream,
+            if crate::kernel::placement::admission_reserve_denied(
+                crate::kernel::placement::AdmissionReserve::Downstream,
             ) || staged.intervals.try_reserve(intervals.len()).is_err()
             {
                 return Err(AdmissionPreview::Alloc);
@@ -511,7 +512,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }
         let Ok(maneuver_index) = u32::try_from(compiled.maneuvers.partition_point({
             #[cfg(test)]
-            super::route_query_research::note_search("tick:2699");
+            crate::kernel::route_query_research::note_search("tick:2699");
             |entry| entry.exit_route_edge_index <= hop
         })) else {
             return Err(AdmissionPreview::Unprovable);
@@ -531,8 +532,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             Err(_) => return Err(AdmissionPreview::Unprovable),
         };
         let mut claims = Vec::new();
-        if super::placement::admission_reserve_denied(
-            super::placement::AdmissionReserve::Downstream,
+        if crate::kernel::placement::admission_reserve_denied(
+            crate::kernel::placement::AdmissionReserve::Downstream,
         ) || claims.try_reserve(plan.raw_interval_capacity()).is_err()
         {
             return Err(AdmissionPreview::Alloc);

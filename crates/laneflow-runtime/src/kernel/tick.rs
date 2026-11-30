@@ -22,10 +22,7 @@ use self::kinematics::{
     safe_room_meters, si_meters, si_speed, snapshot_leader_room_mm, speed_drop_window_upper,
     stop_is_nearer_or_equal,
 };
-use self::motion::MotionTaskView;
-#[cfg(test)]
-use super::route_query_research;
-use super::{conflict_tick, handoff, placement};
+use self::motion::{MotionOutputs, MotionQuery, MotionStops, MotionTaskView};
 #[cfg(test)]
 use crate::kernel::tables::CompiledRoute;
 #[cfg(test)]
@@ -412,6 +409,14 @@ pub(crate) struct ResourceStopOverlay {
     pub(crate) exclude_stop_hop: Option<u32>,
 }
 
+/// 资源停止查询读取的冲突面：本拍裁决叠加、Conflict 只读面与本拍已签发通行段。
+#[derive(Clone, Copy)]
+pub(in crate::kernel) struct ResourceStopSurface<'a> {
+    pub(in crate::kernel) overlay: ResourceStopOverlay,
+    pub(in crate::kernel) conflict_read: crate::kernel::conflict::ConflictRead<'a>,
+    pub(in crate::kernel) staged: crate::kernel::conflict_tick::StagedPassages<'a>,
+}
+
 impl MotionLimits {
     /// 同一耗尽边界上的前车或停车到位要求零速，其他停止源按紧急制动衰减。
     fn exhausted_speed_cap(&self, inputs: &MotionInputs, delta_s: f32) -> u32 {
@@ -596,18 +601,18 @@ impl MotionInputs {
         self.proposal.or_else(|| {
             #[cfg(test)]
             note_columnar_work(1, 1);
-            iidm_step(
-                si_speed(self.speed_mm_s),
-                si_speed(self.desired_mm_s),
-                leader_gap_m(self.leader_gap),
-                si_speed(self.leader_speed_mm_s),
-                si_meters(self.min_gap_mm),
-                self.time_headway,
-                self.max_accel,
-                self.comfort_decel,
-                self.emergency_decel,
+            iidm_step(&laneflow_motion_kernel::ProposalInput {
+                speed_m_s: si_speed(self.speed_mm_s),
+                desired_m_s: si_speed(self.desired_mm_s),
+                leader_m: leader_gap_m(self.leader_gap),
+                leader_speed_m_s: si_speed(self.leader_speed_mm_s),
+                min_gap_m: si_meters(self.min_gap_mm),
+                time_headway: self.time_headway,
+                max_accel: self.max_accel,
+                comfort_decel: self.comfort_decel,
+                emergency_decel: self.emergency_decel,
                 delta_s,
-            )
+            })
         })
     }
 }
@@ -1085,10 +1090,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             tick_index,
             time_ms,
             &mut updates,
-            requests,
-            &mut handoffs,
-            &mut handoff_plans,
-            &mut changed_handoffs,
+            HandoffStaging {
+                requests,
+                handoffs: &mut handoffs,
+                plans: &mut handoff_plans,
+                changed_handoffs: &mut changed_handoffs,
+            },
             execution,
         ) {
             Ok(arrivals) => arrivals,
@@ -1231,16 +1238,20 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             .calculate_active_vehicle_motion(
                 state,
                 delta_s,
-                self.waiting_stop_for(&state)?,
-                self.motion_conflict_stop_for(&state, delta_s)?,
-                self.committed.parking.binding(state.handle),
+                MotionStops {
+                    waiting_stop: self.waiting_stop_for(&state)?,
+                    conflict_stop: self.motion_conflict_stop_for(&state, delta_s)?,
+                    ..MotionStops::default()
+                },
+                MotionQuery {
+                    parking_binding: self.committed.parking.binding(state.handle),
+                    ..MotionQuery::default()
+                },
                 None,
-                None,
-                None,
-                false,
-                None,
-                None,
-                Some(&mut budget),
+                MotionOutputs {
+                    before_route_walk: Some(&mut budget),
+                    ..MotionOutputs::default()
+                },
             )
             .ok_or(StepError::NonFiniteMotion)?;
         Ok(budget)
@@ -1277,6 +1288,14 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     }
 }
 
+/// 本拍路线交接在车辆转换中的输入请求与回写位置。
+struct HandoffStaging<'a> {
+    requests: &'a [crate::RouteHandoffRequest],
+    handoffs: &'a mut Vec<super::handoff::execution::ActiveRouteHandoff>,
+    plans: &'a mut Vec<std::sync::Arc<super::handoff::execution::PreparedRouteHandoff>>,
+    changed_handoffs: &'a mut bool,
+}
+
 impl crate::kernel::phase::StepWorkspace<'_> {
     #[cfg(test)]
     pub(crate) fn stage_vehicle_transitions(
@@ -1292,27 +1311,31 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             tick_index,
             time_ms,
             updates,
-            &[],
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut false,
+            HandoffStaging {
+                requests: &[],
+                handoffs: &mut Vec::new(),
+                plans: &mut Vec::new(),
+                changed_handoffs: &mut false,
+            },
             execution,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn stage_vehicle_transitions_with_handoffs(
         &mut self,
         delta_s: f32,
         tick_index: u64,
         time_ms: u64,
         updates: &mut super::motion_updates::MotionUpdates,
-        requests: &[crate::RouteHandoffRequest],
-        handoffs: &mut Vec<super::handoff::execution::ActiveRouteHandoff>,
-        plans: &mut Vec<std::sync::Arc<super::handoff::execution::PreparedRouteHandoff>>,
-        changed_handoffs: &mut bool,
+        staging: HandoffStaging<'_>,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
     ) -> Result<Vec<ParkingArrivalObservation>, StepError> {
+        let HandoffStaging {
+            requests,
+            handoffs,
+            plans,
+            changed_handoffs,
+        } = staging;
         #[cfg(test)]
         let conflict_timer =
             super::performance_profile::begin(super::performance_profile::Stage::ConflictPrepare);
