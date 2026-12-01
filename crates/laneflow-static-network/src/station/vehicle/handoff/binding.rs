@@ -71,16 +71,16 @@ impl HandoffBinding {
     }
 }
 
-struct EdgeDomain {
-    lane: AuthoringLaneOrdinal,
-    corridor: RoadCorridorOrdinal,
-    increasing: bool,
-    stations_mm: [u64; 2],
-    last: bool,
+pub(super) struct EdgeDomain {
+    pub(super) lane: AuthoringLaneOrdinal,
+    pub(super) corridor: RoadCorridorOrdinal,
+    pub(super) increasing: bool,
+    pub(super) stations_mm: [u64; 2],
+    pub(super) last: bool,
 }
 
 /// 返回该边按行驶方向实际拥有的毫米站位域。内切点属于下游边，链末端属于末边。
-fn owned_stations(
+pub(super) fn owned_stations(
     mapping: &SharedStationMapping,
     ordinal: LaneEdgeOrdinal,
 ) -> Result<EdgeDomain, Failure> {

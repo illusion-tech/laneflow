@@ -12,6 +12,8 @@ use laneflow_static_network::{
 };
 #[path = "native_road_curves/handoff_binding.rs"]
 mod handoff_binding;
+#[path = "native_road_curves/handoff_targets.rs"]
+mod handoff_targets;
 #[path = "native_road_curves/handoff_travel.rs"]
 mod handoff_travel;
 #[path = "native_road_curves/vehicle.rs"]

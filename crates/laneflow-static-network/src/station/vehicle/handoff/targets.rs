@@ -1,0 +1,498 @@
+//! 从一条边枚举可登记的横向交接。候选成员对按结构枚举，再逐项交给
+//! [`SharedNetworkRevision::bind_handoff_window`] 验证，使结果与绑定规则保持一致。
+use super::binding::owned_stations;
+use super::rebind::boundary_rows;
+use super::{HandoffBinding, HandoffWindow, NM_PER_MM};
+use crate::station::vehicle::sweep::window_permission;
+use crate::{
+    AccessCell, BoundaryExtent, BoundaryOwner, BoundaryPayload, CorridorElement,
+    SharedNetworkRevision, SharedRelationClosure,
+};
+use core::ops::Bound::{self, Excluded, Included};
+use laneflow_static_contract::{
+    AccessEffect, AuthoringLaneOrdinal, LaneEdgeOrdinal, ParticipantClassOrdinal,
+};
+
+/// 交接目标相对源车道行驶方向所在的一侧。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffTargetSide {
+    /// 行驶方向左侧。
+    Left,
+    /// 行驶方向右侧。
+    Right,
+}
+
+/// [`SharedNetworkRevision::handoff_targets`] 无法给出结果的原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffTargetsError {
+    /// 边序号不属于本修订。
+    InvalidEdge,
+    /// 参与者类别序号不属于本修订。
+    InvalidClass,
+    /// 该类别在源边禁行。
+    SourceDenied,
+    /// 源车道所在走廊没有完整开放的站位映射，或没有发布动态横移所需的路面区间。
+    Unavailable,
+}
+
+/// 一条可登记的横向交接：源边、目标边、结构边界和两边的共同站位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandoffTarget<'a> {
+    binding: HandoffBinding,
+    side: HandoffTargetSide,
+    direction: u8,
+    rows: &'a [BoundaryExtent],
+}
+
+impl<'a> HandoffTarget<'a> {
+    /// 源边与目标边，顺序同 [`HandoffWindow::edges`]。
+    #[must_use]
+    pub const fn edges(&self) -> [LaneEdgeOrdinal; 2] {
+        self.binding.window().edges
+    }
+
+    /// 结构边界的所有者，取值同 [`HandoffWindow::owner`]。
+    #[must_use]
+    pub const fn owner(&self) -> BoundaryOwner {
+        self.binding.window().owner
+    }
+
+    /// 结构边界左成员在所有者有序成员表中的下标，取值同 [`HandoffWindow::left_index`]。
+    #[must_use]
+    pub const fn left_index(&self) -> u32 {
+        self.binding.window().left_index
+    }
+
+    /// 目标车道相对源车道行驶方向所在的一侧。
+    #[must_use]
+    pub const fn side(&self) -> HandoffTargetSide {
+        self.side
+    }
+
+    /// 两边的共同站位，端点与开端点语义同 [`HandoffBinding::common_stations_mm`]。
+    #[must_use]
+    pub const fn common_stations_mm(&self) -> [Bound<u64>; 2] {
+        self.binding.common_stations_mm()
+    }
+
+    /// 静态允许跨越的毫米闭区间，按递增站位逐段求出。
+    ///
+    /// 允许子区间是该边界上方向相符的允许规则行之并，减去禁止规则行之并，再与共同站位
+    /// 相交。允许行按两端误差向内收，禁止行向外扩；两条允许行共用同一锚点时相接。每段
+    /// 原样作为 [`HandoffWindow::stations_mm`] 时都能通过绑定和跨修订重绑使用的许可判定。
+    /// 只剩共同站位开端点一个毫米的段不返回。迭代不做堆分配；设该边界上的规则行数为
+    /// `k`，求出每一段的工作量至多按 `k²` 增长。
+    ///
+    /// 结果只反映前保险杠交接处的静态跨越规则，不构成申请准入的承诺。
+    #[must_use]
+    pub fn allowed_stations_mm(&self) -> HandoffAllowedStations<'a> {
+        let [lo, hi] = self.common_stations_mm();
+        let (low, open_low) = endpoint(lo);
+        let (high, open_high) = endpoint(hi);
+        HandoffAllowedStations {
+            rows: self.rows,
+            direction: self.direction,
+            common_mm: [low, high],
+            open: [open_low, open_high],
+            next_nm: low * NM_PER_MM,
+            done: false,
+        }
+    }
+
+    /// 以给定站位闭区间构造该交接的窗口。
+    #[must_use]
+    pub const fn window(&self, stations_mm: [u64; 2]) -> HandoffWindow {
+        HandoffWindow {
+            stations_mm,
+            ..self.binding.window()
+        }
+    }
+}
+
+const fn endpoint(bound: Bound<u64>) -> (u64, bool) {
+    match bound {
+        Included(v) => (v, false),
+        Excluded(v) => (v, true),
+        // 绑定只给出有界端点。
+        Bound::Unbounded => (0, true),
+    }
+}
+
+/// [`HandoffTarget::allowed_stations_mm`] 返回的惰性迭代器。
+#[derive(Clone, Debug)]
+pub struct HandoffAllowedStations<'a> {
+    rows: &'a [BoundaryExtent],
+    direction: u8,
+    common_mm: [u64; 2],
+    open: [bool; 2],
+    next_nm: u64,
+    done: bool,
+}
+
+impl HandoffAllowedStations<'_> {
+    fn rules(&self, effect: u8) -> impl Iterator<Item = &BoundaryExtent> + '_ {
+        let direction = self.direction;
+        self.rows.iter().filter(move |e| {
+            matches!(e.payload, Some(BoundaryPayload::Rule { directions, effect: f })
+                if directions & direction != 0 && f == effect)
+        })
+    }
+
+    // 允许行的范围按两端误差向内收，半开。
+    fn allow_rows(&self) -> impl Iterator<Item = (&BoundaryExtent, [u64; 2])> + '_ {
+        self.rules(1).map(|e| {
+            let [lo, hi] = e.stations_nm();
+            let [a, b] = e.errors_nm();
+            (e, [lo.saturating_add(a), hi.saturating_sub(b)])
+        })
+    }
+
+    // 禁止行的范围按两端误差向外扩，半开。
+    fn deny_rows(&self) -> impl Iterator<Item = [u64; 2]> + '_ {
+        self.rules(2).map(|e| {
+            let [lo, hi] = e.stations_nm();
+            let [a, b] = e.errors_nm();
+            [lo.saturating_sub(a), hi.saturating_add(b)]
+        })
+    }
+
+    /// 与登记该窗口后跨修订重绑检查的站位相同：共同站位的开端点按 1 纳米排除。
+    fn permitted(&self, [lo, hi]: [u64; 2]) -> bool {
+        if lo > hi {
+            return false;
+        }
+        let [low, high] = self.common_mm;
+        let lo_nm = lo * NM_PER_MM + u64::from(lo == low && self.open[0]);
+        let hi_nm = (hi * NM_PER_MM).saturating_sub(u64::from(hi == high && self.open[1]));
+        lo_nm <= hi_nm && window_permission(self.rows, [lo_nm, hi_nm], self.direction).is_ok()
+    }
+}
+
+impl Iterator for HandoffAllowedStations<'_> {
+    type Item = [u64; 2];
+
+    fn next(&mut self) -> Option<[u64; 2]> {
+        let [low, high] = self.common_mm;
+        let end_nm = high * NM_PER_MM;
+        while !self.done {
+            let from = self.next_nm;
+            // 下一个被某条允许行直接覆盖的截面。
+            let Some(start) = self
+                .allow_rows()
+                .filter_map(|(_, [lo, hi])| {
+                    let s = lo.max(from);
+                    (s < hi).then_some(s)
+                })
+                .min()
+                .filter(|s| *s <= end_nm)
+            else {
+                self.done = true;
+                break;
+            };
+            if let Some(skip) = self
+                .deny_rows()
+                .filter(|[lo, hi]| *lo <= start && start < *hi)
+                .map(|[_, hi]| hi)
+                .max()
+            {
+                self.next_nm = skip;
+                continue;
+            }
+            // 从覆盖该截面的行出发，按 sweep 的许可判定向高站位扩张允许并集。
+            let (mut reach, mut anchor) = self
+                .allow_rows()
+                .filter(|(_, [lo, hi])| *lo <= start && start < *hi)
+                .map(|(e, [_, hi])| (hi, e.stations_nm()[1]))
+                .max()
+                .unwrap_or((start, u64::MAX));
+            loop {
+                let before = reach;
+                for (e, [lo, hi]) in self.allow_rows() {
+                    if (lo <= reach || e.stations_nm()[0] == anchor) && hi > reach {
+                        reach = hi;
+                        anchor = e.stations_nm()[1];
+                    }
+                }
+                if reach == before {
+                    break;
+                }
+            }
+            let stop = self
+                .deny_rows()
+                .map(|[lo, _]| lo)
+                .filter(|lo| *lo > start)
+                .fold(reach, u64::min);
+            self.next_nm = stop;
+            let lo = start.div_ceil(NM_PER_MM).max(low);
+            let hi = ((stop - 1) / NM_PER_MM).min(high);
+            if lo > hi {
+                continue;
+            }
+            // 区间端点恰在锚点时，许可判定的外向舍入可能不接受该毫米，向内收一毫米。
+            let inner = hi.saturating_sub(1);
+            for (a, b) in [(lo, hi), (lo, inner), (lo + 1, hi), (lo + 1, inner)] {
+                if self.permitted([a, b]) {
+                    return Some([a, b]);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Neighbor {
+    owner: BoundaryOwner,
+    left_index: u32,
+    lane: AuthoringLaneOrdinal,
+    // 参考方向上的跨越方向：1 向右、2 向左。
+    direction: u8,
+    side: HandoffTargetSide,
+}
+
+/// [`SharedNetworkRevision::handoff_targets`] 返回的惰性迭代器。
+#[derive(Clone)]
+pub struct HandoffTargets<'a> {
+    network: &'a SharedNetworkRevision,
+    from: LaneEdgeOrdinal,
+    class: Option<ParticipantClassOrdinal>,
+    source_mm: [u64; 2],
+    increasing: bool,
+    length_mm: u64,
+    neighbors: [Option<Neighbor>; 2],
+    side: usize,
+    cursor: Option<(usize, usize)>,
+    last: Option<LaneEdgeOrdinal>,
+}
+
+fn passable(cell: Option<AccessCell>) -> Option<bool> {
+    Some(match cell? {
+        AccessCell::Unconstrained => true,
+        AccessCell::Decided { effect, .. } => effect == AccessEffect::Allow,
+    })
+}
+
+impl HandoffTargets<'_> {
+    /// 目标车道在源边站位域内的分段，按行驶方向。
+    fn segments(&self, lane: AuthoringLaneOrdinal) -> Option<(usize, usize)> {
+        let m = self.network.station_mapping();
+        let row = m.lanes.get(lane.index()).copied().flatten()?;
+        let start = row.spans.start() as usize;
+        let segments = row.spans.slice(&m.segments);
+        let [lo, hi] = self.source_mm;
+        let range = |s: &crate::station::Segment| {
+            let [a, b] = s.map.stations_mm();
+            [a.min(b), a.max(b)]
+        };
+        let first = if self.increasing {
+            segments.partition_point(|s| range(s)[1] < lo)
+        } else {
+            segments.partition_point(|s| range(s)[0] > hi)
+        };
+        let end = first
+            + segments[first..]
+                .iter()
+                .take_while(|s| range(s)[0] <= hi && range(s)[1] >= lo)
+                .count();
+        Some((start + first, start + end))
+    }
+}
+
+impl<'a> Iterator for HandoffTargets<'a> {
+    type Item = HandoffTarget<'a>;
+
+    fn next(&mut self) -> Option<HandoffTarget<'a>> {
+        let network = self.network;
+        let m = network.station_mapping();
+        let relations = network.traffic().relations();
+        while self.side < 2 {
+            let Some(neighbor) = self.neighbors[self.side] else {
+                self.side += 1;
+                continue;
+            };
+            let (index, end) = match self.cursor {
+                Some(c) => c,
+                None => self.segments(neighbor.lane).unwrap_or((0, 0)),
+            };
+            if index >= end {
+                self.side += 1;
+                self.cursor = None;
+                self.last = None;
+                continue;
+            }
+            self.cursor = Some((index + 1, end));
+            let edge = m.segments[index].edge;
+            if self.last == Some(edge) {
+                continue;
+            }
+            self.last = Some(edge);
+            if let Some(class) = self.class
+                && passable(relations.edge_access(edge, class)) != Some(true)
+            {
+                continue;
+            }
+            let window = HandoffWindow {
+                edges: [self.from, edge],
+                owner: neighbor.owner,
+                left_index: neighbor.left_index,
+                stations_mm: [0, self.length_mm],
+            };
+            if let Ok(binding) = network.bind_handoff_window(network.network_revision(), window) {
+                return Some(HandoffTarget {
+                    binding,
+                    side: neighbor.side,
+                    direction: neighbor.direction,
+                    rows: boundary_rows(network, window),
+                });
+            }
+        }
+        None
+    }
+}
+
+/// 源车道在参考方向左、右两侧的相邻成员。
+fn neighbors(
+    r: &SharedRelationClosure,
+    lane: AuthoringLaneOrdinal,
+) -> Option<[Option<Neighbor>; 2]> {
+    let section = r.authoring_section(lane)?;
+    let corridor = r.section_corridor(section)?;
+    let lanes = r.section_lanes(section)?;
+    let i = lanes.iter().position(|&l| l == lane)?;
+    let seam = |offset: isize| {
+        let elements = r.corridor_elements(corridor)?;
+        let p = elements
+            .iter()
+            .position(|&e| e == CorridorElement::RoadSection(section))?;
+        let q = p.checked_add_signed(offset)?;
+        let CorridorElement::RoadSection(other) = *elements.get(q)? else {
+            return None;
+        };
+        let members = r.section_lanes(other)?;
+        let lane = *if offset < 0 {
+            members.last()
+        } else {
+            members.first()
+        }?;
+        Some((BoundaryOwner::Corridor(corridor), p.min(q), lane))
+    };
+    let left = if i > 0 {
+        Some((BoundaryOwner::Section(section), i - 1, lanes[i - 1]))
+    } else {
+        seam(-1)
+    };
+    let right = if i + 1 < lanes.len() {
+        Some((BoundaryOwner::Section(section), i, lanes[i + 1]))
+    } else {
+        seam(1)
+    };
+    let build = |found: Option<(BoundaryOwner, usize, AuthoringLaneOrdinal)>, direction| {
+        let (owner, left_index, lane) = found?;
+        Some(Neighbor {
+            owner,
+            left_index: u32::try_from(left_index).ok()?,
+            lane,
+            direction,
+            side: HandoffTargetSide::Left,
+        })
+    };
+    // 源车道是边界右成员时向左跨越，否则向右，与行驶方向无关。
+    Some([build(left, 2), build(right, 1)])
+}
+
+impl SharedNetworkRevision {
+    /// 从一条车道边枚举可登记的横向交接。
+    ///
+    /// 候选为同一区段内左右相邻的车道；源车道是区段最外侧成员时，再取走廊元素表中紧邻
+    /// 区段面向接缝的最外侧车道。隔着设施带等非区段元素的区段不配对。两车道须同属一个
+    /// 走廊、行驶方向相同。目标车道在源边站位域内切成多条边时按目标边逐项返回。共同站位
+    /// 为空或只剩行驶下游开端点的目标边不返回。
+    ///
+    /// 结果先列行驶方向左侧、再列右侧；同侧按目标边沿行驶方向的先后排列。每一项按其共同
+    /// 站位构造的窗口都能通过 [`Self::bind_handoff_window`]；`class` 为 `None` 时，源边与
+    /// 任一目标边能通过绑定的每个成员对都出现在结果中。
+    ///
+    /// `Some(class)` 先检查源边的通行资格，再省去该类别禁行的目标边；仅
+    /// [`AccessCell::Unconstrained`] 或明确放行才保留。跨越规则不区分车型。
+    ///
+    /// 查询只读取源车道所在区段、必要时相邻一个区段、目标车道在源边站位域内的分段，以及
+    /// 结构边界上的命名区间，不扫描全图，迭代不做堆分配。不属于区段编制车道的边，包括
+    /// 路口内部边，成功返回空迭代器。
+    ///
+    /// # Errors
+    ///
+    /// 边或类别序号越界分别返回 [`HandoffTargetsError::InvalidEdge`]、
+    /// [`HandoffTargetsError::InvalidClass`]；该类别在源边禁行时返回
+    /// [`HandoffTargetsError::SourceDenied`]；源车道所在走廊没有完整开放站位映射或
+    /// 没有发布路面区间时返回 [`HandoffTargetsError::Unavailable`]。
+    pub fn handoff_targets(
+        &self,
+        from: LaneEdgeOrdinal,
+        class: Option<ParticipantClassOrdinal>,
+    ) -> Result<HandoffTargets<'_>, HandoffTargetsError> {
+        let traffic = self.traffic();
+        if from.index() >= traffic.lane_edge_count() as usize {
+            return Err(HandoffTargetsError::InvalidEdge);
+        }
+        let r = traffic.relations();
+        if let Some(class) = class {
+            if r.participant_class(class).is_none() {
+                return Err(HandoffTargetsError::InvalidClass);
+            }
+            match passable(r.edge_access(from, class)) {
+                None => return Err(HandoffTargetsError::InvalidClass),
+                Some(false) => return Err(HandoffTargetsError::SourceDenied),
+                Some(true) => {}
+            }
+        }
+        let mut targets = HandoffTargets {
+            network: self,
+            from,
+            class,
+            source_mm: [0, 0],
+            increasing: true,
+            length_mm: 0,
+            neighbors: [None; 2],
+            side: 2,
+            cursor: None,
+            last: None,
+        };
+        let Some(found) = r
+            .lane_edge_authoring_lane(from)
+            .and_then(|lane| Some((r.section_corridor(r.authoring_section(lane)?)?, lane)))
+        else {
+            return Ok(targets);
+        };
+        let (corridor, lane) = found;
+        let Some([left, right]) = neighbors(r, lane) else {
+            return Ok(targets);
+        };
+        let m = self.station_mapping();
+        let Some(domain) = m.corridor_domain(corridor) else {
+            return Err(HandoffTargetsError::Unavailable);
+        };
+        if m.surface_spans(corridor).is_empty() {
+            return Err(HandoffTargetsError::Unavailable);
+        }
+        let source = owned_stations(m, from).map_err(|_| HandoffTargetsError::Unavailable)?;
+        if source.corridor != corridor {
+            return Err(HandoffTargetsError::Unavailable);
+        }
+        let side = |n: Option<Neighbor>, side| n.map(|n| Neighbor { side, ..n });
+        // 逆参考方向行驶时，参考方向右侧是行驶方向左侧。
+        let [travel_left, travel_right] = if source.increasing {
+            [left, right]
+        } else {
+            [right, left]
+        };
+        targets.neighbors = [
+            side(travel_left, HandoffTargetSide::Left),
+            side(travel_right, HandoffTargetSide::Right),
+        ];
+        targets.source_mm = source.stations_mm;
+        targets.increasing = source.increasing;
+        targets.length_mm = domain.length_mm();
+        targets.side = 0;
+        Ok(targets)
+    }
+}

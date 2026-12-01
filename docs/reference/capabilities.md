@@ -5,7 +5,7 @@ kind = "reference"
 status = "active"
 summary = "提供当前实现能力、条件与限制的阅读入口。"
 scope = "道路机动车特化的 TrafficWorld，以及按源码集成的宿主"
-revised_date = "2026-11-30"
+revised_date = "2026-12-01"
 applicability = "#applicability"
 +++
 
@@ -82,7 +82,7 @@ applicability = "#applicability"
 
 ### 登记窗口内的任意位置换道
 
-调用方在路线相邻的两次有向边出现间登记走廊站位窗口，按车辆向 `step_with_route_handoffs` 提交换道申请。世界按车型、可用路幅、净空限速、两侧占用与进入者制动条件裁决，保留已提交的保护直到车尾清空。活动横移可从同一修订的快照恢复。见[路线系统][route-system]和[换道行为验收][lane-change-related]。
+调用方在路线相邻的两次有向边出现间登记走廊站位窗口，按车辆向 `step_with_route_handoffs` 提交换道申请。世界按车型、可用路幅、净空限速、两侧占用与进入者制动条件裁决，保留已提交的保护直到车尾清空。活动横移可从同一修订的快照恢复。共享静态路网的 `handoff_targets` 从一条车道边枚举可登记的交接目标与静态允许站位，见[交接目标查询][handoff-targets]。见[路线系统][route-system]和[换道行为验收][lane-change-related]。
 
 ### 快照与恢复
 
@@ -294,3 +294,4 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [issue-306-review]: https://github.com/illusion-tech/laneflow/issues/306#issuecomment-6729858464
 [issue-1318]: https://github.com/illusion-tech/laneflow/issues/1318
 [lane-change-related]: ../design/lane-change-minimal-contract.md
+[handoff-targets]: ../design/cross-section-stationing-and-lateral-geometry.md#handoff-targets

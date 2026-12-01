@@ -44,6 +44,8 @@ mod stop_line;
 mod stop_line_limits;
 #[path = "route_handoff/target_stop_line.rs"]
 mod target_stop_line;
+#[path = "route_handoff/targets.rs"]
+mod targets;
 #[path = "route_handoff/traffic.rs"]
 mod traffic;
 

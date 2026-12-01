@@ -350,7 +350,7 @@ fn editable_roads(
     publish(&output, "handoff-rebind")
 }
 
-fn checked_bundle(
+pub(super) fn checked_bundle(
     candidate: &PortablePublicationCandidate,
 ) -> laneflow_format::PostEmissionCheckedBundle<&[u8], &[u8], &[u8]> {
     laneflow_format::check_post_emission_bundle(

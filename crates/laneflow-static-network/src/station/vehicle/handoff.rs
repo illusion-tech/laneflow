@@ -19,6 +19,10 @@ pub use occupied_sweep::HandoffSweepReport;
 mod rebind;
 mod source;
 pub use source::{HandoffSourceEvidence, HandoffSourceModule};
+mod targets;
+pub use targets::{
+    HandoffAllowedStations, HandoffTarget, HandoffTargetSide, HandoffTargets, HandoffTargetsError,
+};
 mod travel;
 pub use travel::{
     HandoffDistanceBounds, HandoffStationRange, HandoffTravelBounds, HandoffTravelMarksReport,
