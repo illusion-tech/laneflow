@@ -855,6 +855,8 @@ pub(crate) struct TickWorkspace {
     pub(crate) waiting_preview_payloads: Vec<Vec<crate::kernel::tick::MotionPreview>>,
     pub(crate) next_states: Vec<(usize, super::vehicle_store::MotionValue)>,
     pub(crate) motion_next: super::motion_updates::MotionUpdates,
+    /// 横移提交缓冲与记录槽，跨拍保留容量。
+    pub(crate) handoff_buffers: super::handoff::execution::HandoffBuffers,
     pub(crate) motion_kernel: laneflow_motion_kernel::Kernel,
     /// P2 逐车独立计算的输入配对（Active 紧凑位置 -> 完整句柄 + live 序）；
     /// 协调器构建，任务只读。
@@ -1042,6 +1044,7 @@ impl TickWorkspace {
             waiting_preview_payloads,
             next_states,
             motion_next,
+            handoff_buffers,
             motion_kernel: _,
             waiting_preview_inputs,
             waiting_preview_slots,
@@ -1068,6 +1071,7 @@ impl TickWorkspace {
             + crate::kernel::state::vec_bytes(staged_transition_events)
             + crate::kernel::state::vec_bytes(next_states)
             + motion_next.retained_logical_bytes()
+            + handoff_buffers.retained_logical_bytes()
             + crate::kernel::state::vec_bytes(motion_cache)
             + crate::kernel::state::vec_bytes(motion_cache_spare)
             + crate::kernel::state::vec_bytes(motion_cursor_rows)

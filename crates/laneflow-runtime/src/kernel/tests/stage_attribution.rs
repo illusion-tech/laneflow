@@ -8,7 +8,7 @@ use std::time::Instant;
 // 仅单元测试二进制。配对墙钟同时报告分配计数；零分配稳态不触发分配器记账。
 // 未插桩生产库墙钟仍使用独立的 runtime_profile_evidence 二进制。
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+pub(crate) static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 const STAGES: usize = 4;
 

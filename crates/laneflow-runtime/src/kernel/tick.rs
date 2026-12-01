@@ -1082,8 +1082,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let serial_checkpoint = self.workspace.conflict.serial_checkpoint();
         let mut updates = std::mem::take(&mut self.workspace.motion_next);
         updates.clear();
-        let mut handoffs = Vec::new();
-        let mut handoff_plans = Vec::new();
+        // 两份提交缓冲交替使用，稳态不重新分配。
+        let mut handoffs = std::mem::take(&mut self.workspace.handoff_buffers.next);
+        let mut handoff_plans = std::mem::take(&mut self.workspace.handoff_buffers.next_plans);
+        handoffs.clear();
+        handoff_plans.clear();
         let mut changed_handoffs = false;
         let parking_arrivals = match self.stage_vehicle_transitions_with_handoffs(
             delta_s,
@@ -1112,6 +1115,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 self.workspace.clear_motion_cache();
                 updates.clear();
                 self.workspace.motion_next = updates;
+                self.workspace
+                    .handoff_buffers
+                    .recycle(handoffs, handoff_plans);
                 return Err(error);
             }
         };
@@ -1187,8 +1193,11 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
             journal.finish_tick();
         }
         *self.journal = migration_journal;
-        self.committed.handoffs = handoffs;
-        self.derived.handoff_plans = handoff_plans;
+        let retired = std::mem::replace(&mut self.committed.handoffs, handoffs);
+        let retired_plans = std::mem::replace(&mut self.derived.handoff_plans, handoff_plans);
+        self.workspace
+            .handoff_buffers
+            .recycle(retired, retired_plans);
         updates.publish(&mut self.committed.vehicles);
         self.commit_waiting_additions(&updates);
         self.commit_conflict_step();
@@ -1378,8 +1387,17 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             &mut parking_arrivals,
             updates,
         )?;
-        *changed_handoffs =
-            self.stage_handoffs(&grants, updates, handoffs, plans, &mut parking_arrivals)?;
+        let mut slots = std::mem::take(&mut self.workspace.handoff_buffers.slots);
+        let staged = self.stage_handoffs(
+            &grants,
+            updates,
+            handoffs,
+            plans,
+            &mut parking_arrivals,
+            &mut slots,
+        );
+        self.workspace.handoff_buffers.slots = slots;
+        *changed_handoffs = staged?;
         #[cfg(test)]
         drop(motion_timer);
         #[cfg(feature = "execution-evidence")]

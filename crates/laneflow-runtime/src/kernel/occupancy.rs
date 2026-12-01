@@ -549,6 +549,8 @@ pub(crate) struct OccupancyScratch {
     upstream_generation: u32,
     upstream_seen: Vec<u32>,
     upstream_distance: Vec<u32>,
+    /// 已提交横移的占用，按车辆槽位排列；每次重建覆盖。
+    handoffs: Vec<HandoffOccupancy>,
 }
 
 /// 一段连续 live 序号的占用记录与该段首错；段间按序号先后合并。
@@ -582,8 +584,10 @@ impl OccupancyScratch {
             upstream_generation: _,
             upstream_seen,
             upstream_distance,
+            handoffs,
         } = self;
-        crate::kernel::state::vec_bytes(positions)
+        crate::kernel::state::vec_bytes(handoffs)
+            + crate::kernel::state::vec_bytes(positions)
             + crate::kernel::state::vec_bytes(maneuver_upstream_offsets)
             + crate::kernel::state::vec_bytes(maneuver_upstream_sources)
             + crate::kernel::state::vec_bytes(upstream_seen)
@@ -797,6 +801,7 @@ impl OccupancyIndex {
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
+            handoffs: Vec::new(),
         };
         index.try_prepare_scratch(&mut scratch, 0)?;
         Ok((index, scratch))
@@ -818,6 +823,7 @@ impl OccupancyIndex {
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
+            handoffs: Vec::new(),
         };
         let index = Self {
             source: None,
@@ -1595,6 +1601,18 @@ fn handoff_occupancy(
     plans: &[std::sync::Arc<crate::kernel::handoff::execution::PreparedRouteHandoff>],
 ) -> Result<Vec<HandoffOccupancy>, StepError> {
     let mut handoffs = Vec::new();
+    fill_handoff_occupancy(binding, committed, plans, &mut handoffs)?;
+    Ok(handoffs)
+}
+
+/// 把已提交横移的占用写入 `handoffs`，复用其容量。
+fn fill_handoff_occupancy(
+    binding: &crate::kernel::state::WorldBindingState,
+    committed: &crate::kernel::state::CommittedWorldState,
+    plans: &[std::sync::Arc<crate::kernel::handoff::execution::PreparedRouteHandoff>],
+    handoffs: &mut Vec<HandoffOccupancy>,
+) -> Result<(), StepError> {
+    handoffs.clear();
     handoffs
         .try_reserve_exact(committed.handoffs.len())
         .map_err(|_| StepError::OccupancyAllocFailed)?;
@@ -1609,7 +1627,7 @@ fn handoff_occupancy(
             .ok_or(StepError::OccupancyIntervalIncomplete)?;
         handoffs.push((active.vehicle, sample.footprint));
     }
-    Ok(handoffs)
+    Ok(())
 }
 
 fn visit_handoff_occupancy(
@@ -2057,10 +2075,36 @@ fn place_occupancy_parallel(
     Ok(())
 }
 
+/// 横移占用表复用 `scratch` 中的缓冲，跨拍保留容量。
 fn rebuild_occupancy_index(
     binding: &crate::kernel::state::WorldBindingState,
     committed: &crate::kernel::state::CommittedWorldState,
     plans: &[std::sync::Arc<crate::kernel::handoff::execution::PreparedRouteHandoff>],
+    active_order: &[VehicleHandle],
+    occupancy: &mut OccupancyIndex,
+    scratch: &mut OccupancyScratch,
+    execution: Option<&crate::kernel::execution::ExecutionResources>,
+) -> Result<(), StepError> {
+    let mut handoffs = std::mem::take(&mut scratch.handoffs);
+    let result = fill_handoff_occupancy(binding, committed, plans, &mut handoffs).and_then(|()| {
+        rebuild_occupancy_index_from(
+            binding,
+            committed,
+            &handoffs,
+            active_order,
+            occupancy,
+            scratch,
+            execution,
+        )
+    });
+    scratch.handoffs = handoffs;
+    result
+}
+
+fn rebuild_occupancy_index_from(
+    binding: &crate::kernel::state::WorldBindingState,
+    committed: &crate::kernel::state::CommittedWorldState,
+    handoffs: &[HandoffOccupancy],
     active_order: &[VehicleHandle],
     occupancy: &mut OccupancyIndex,
     scratch: &mut OccupancyScratch,
@@ -2075,7 +2119,6 @@ fn rebuild_occupancy_index(
     #[cfg(test)]
     occupancy.reset_inspections();
     occupancy.try_prepare_scratch(scratch, bucket_count)?;
-    let handoffs = handoff_occupancy(binding, committed, plans)?;
     // 多线程时每辆车只遍历一次：分段并行收集记录，随后按段顺序计数、布局与写入。
     // 单线程保留两遍遍历，不为收集段额外保留内存。
     let execution = execution.filter(|resources| resources.coordinator_parallel());
@@ -2096,7 +2139,7 @@ fn rebuild_occupancy_index(
             active_order,
             committed,
             &binding.revision,
-            &handoffs,
+            handoffs,
             parts,
             resources,
             groups,
@@ -2123,7 +2166,7 @@ fn rebuild_occupancy_index(
         &committed.vehicles,
         &binding.revision,
         &committed.routes,
-        &handoffs,
+        handoffs,
         |record| {
             if let Some(count) = scratch.positions.get_mut(record.bucket.index()) {
                 *count += 1;
@@ -2151,7 +2194,7 @@ fn rebuild_occupancy_index(
         &committed.vehicles,
         &binding.revision,
         &committed.routes,
-        &handoffs,
+        handoffs,
         |record| occupancy.write_record(scratch, record),
     )?;
     #[cfg(test)]
@@ -4611,6 +4654,7 @@ pub(crate) mod tests {
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
+            handoffs: Vec::new(),
         };
         let pending = vec![
             OccupancyRecord {

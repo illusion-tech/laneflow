@@ -74,6 +74,81 @@ pub(crate) struct ActiveRouteHandoff {
     pub(crate) protections: Vec<HandoffProtection>,
 }
 
+impl ActiveRouteHandoff {
+    /// 复制除保护区外的全部字段；保护区由调用方写入，复用记录槽已有的容量。
+    fn assign_scalars(&mut self, source: &Self) {
+        self.vehicle = source.vehicle;
+        self.source_index = source.source_index;
+        self.trajectory_version = source.trajectory_version;
+        self.station_window_mm = source.station_window_mm;
+        self.rear_stations_mm = source.rear_stations_mm;
+        self.admitted_speed_bits = source.admitted_speed_bits;
+        self.tracks = source.tracks;
+        self.sweep = source.sweep;
+        self.rear_travel_um = source.rear_travel_um;
+        self.front_handed_off = source.front_handed_off;
+        self.acquired_tick = source.acquired_tick;
+    }
+}
+
+/// 跨拍复用的横移暂存。两份提交缓冲交替使用；上一拍提交的记录退役后留作记录槽，
+/// 续行时把新状态写入槽内，保护区沿用槽已有的容量，稳态不再逐拍分配。
+#[derive(Default)]
+pub(crate) struct HandoffBuffers {
+    /// 下一拍的提交缓冲，空而保留容量。
+    pub(crate) next: Vec<ActiveRouteHandoff>,
+    pub(crate) next_plans: Vec<Arc<PreparedRouteHandoff>>,
+    pub(crate) slots: HandoffSlots,
+}
+
+/// 续行使用的记录槽与暂存。
+#[derive(Default)]
+pub(crate) struct HandoffSlots {
+    /// 退役的记录槽。
+    pub(crate) pool: Vec<ActiveRouteHandoff>,
+    /// 本拍物理保护区的暂存。
+    pub(crate) protections: Vec<HandoffProtection>,
+}
+
+impl std::fmt::Debug for HandoffBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandoffBuffers")
+            .field("next", &self.next.capacity())
+            .field("next_plans", &self.next_plans.capacity())
+            .field("pool", &self.slots.pool.len())
+            .field("protections", &self.slots.protections.capacity())
+            .finish()
+    }
+}
+
+impl HandoffBuffers {
+    /// 退役一份提交缓冲：记录移入槽池，缓冲清空后留作下一拍使用。
+    pub(crate) fn recycle(
+        &mut self,
+        mut handoffs: Vec<ActiveRouteHandoff>,
+        mut plans: Vec<Arc<PreparedRouteHandoff>>,
+    ) {
+        self.slots.pool.append(&mut handoffs);
+        plans.clear();
+        self.next = handoffs;
+        self.next_plans = plans;
+    }
+
+    #[cfg(any(test, feature = "execution-evidence"))]
+    pub(crate) fn retained_logical_bytes(&self) -> u64 {
+        let records = |v: &Vec<ActiveRouteHandoff>| {
+            crate::kernel::state::vec_bytes(v)
+                + v.iter()
+                    .map(|r| crate::kernel::state::vec_bytes(&r.protections))
+                    .sum::<u64>()
+        };
+        records(&self.next)
+            + records(&self.slots.pool)
+            + crate::kernel::state::vec_bytes(&self.next_plans)
+            + crate::kernel::state::vec_bytes(&self.slots.protections)
+    }
+}
+
 /// 每个角色按物理边的稳定身份顺序保存规范半开区间。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HandoffProtection {
@@ -182,9 +257,15 @@ fn clearance_motion_um(path: &LocatedTrajectory<'_>, work: u32) -> Option<u64> {
 
 struct HandoffMovement {
     vehicle: VehicleState,
-    record: ActiveRouteHandoff,
     prepared: Arc<PreparedRouteHandoff>,
     cleared: bool,
+}
+
+/// 一次续行的输入记录与写回位置。`out` 是复用的记录槽，`physical` 暂存本拍物理保护区。
+struct HandoffAdvance<'a> {
+    candidate: &'a ActiveRouteHandoff,
+    out: &'a mut ActiveRouteHandoff,
+    physical: &'a mut Vec<HandoffProtection>,
 }
 
 #[derive(Default)]
@@ -571,9 +652,23 @@ fn protections(
     vehicle: VehicleState,
     tick_travel_mm: u64,
 ) -> Option<Vec<HandoffProtection>> {
+    let mut pieces = Vec::new();
+    fill_protections(route, path, sides, vehicle, tick_travel_mm, &mut pieces)?;
+    Some(pieces)
+}
+
+/// 把规范保护区写入 `pieces`，复用其容量；失败时内容无效。
+fn fill_protections(
+    route: &CompiledRoute,
+    path: &LocatedTrajectory<'_>,
+    sides: &[Option<StationCandidates>; 2],
+    vehicle: VehicleState,
+    tick_travel_mm: u64,
+    pieces: &mut Vec<HandoffProtection>,
+) -> Option<()> {
     let revision = path.revision;
     let traffic = revision.traffic();
-    let mut pieces = Vec::new();
+    pieces.clear();
     for (i, side) in sides.iter().enumerate() {
         if let Some(side) = side {
             for address in side.addresses() {
@@ -648,7 +743,7 @@ fn protections(
         used += 1;
     }
     pieces.truncate(used);
-    Some(pieces)
+    Some(())
 }
 
 fn deferred_front_is_reserved(
@@ -956,7 +1051,12 @@ impl StepWorkspace<'_> {
         result: &mut Vec<ActiveRouteHandoff>,
         plans: &mut Vec<Arc<PreparedRouteHandoff>>,
         parking_arrivals: &mut Vec<crate::ParkingArrivalObservation>,
+        slots: &mut HandoffSlots,
     ) -> Result<bool, StepError> {
+        let HandoffSlots {
+            pool,
+            protections: physical,
+        } = slots;
         if grants.records.is_empty() && self.committed.handoffs.is_empty() {
             return Ok(false);
         }
@@ -986,13 +1086,9 @@ impl StepWorkspace<'_> {
                 let (_, ordinary) = updates.get(index, &self.committed.vehicles);
                 let handle = ordinary.handle;
                 let candidate = if existing {
-                    self.committed
-                        .handoffs
-                        .iter()
-                        .find(|h| h.vehicle == handle)
-                        .cloned()
+                    self.committed.handoffs.iter().find(|h| h.vehicle == handle)
                 } else {
-                    grants.records.iter().find(|r| r.vehicle == handle).cloned()
+                    grants.records.iter().find(|r| r.vehicle == handle)
                 };
                 let Some(candidate) = candidate else {
                     continue;
@@ -1000,7 +1096,27 @@ impl StepWorkspace<'_> {
                 let vehicle = world
                     .vehicle_state(handle)
                     .ok_or(StepError::HandoffUnproven)?;
-                match self.advance_handoff(vehicle, ordinary, candidate, existing, grants)? {
+                // 记录槽复用上一拍退役的记录；槽池为空时才新建。
+                let mut slot = pool.pop().unwrap_or_else(|| candidate.clone());
+                let advanced = self.advance_handoff(
+                    vehicle,
+                    ordinary,
+                    HandoffAdvance {
+                        candidate,
+                        out: &mut slot,
+                        physical: &mut *physical,
+                    },
+                    existing,
+                    grants,
+                );
+                let advanced = match advanced {
+                    Ok(advanced) => advanced,
+                    Err(error) => {
+                        pool.push(slot);
+                        return Err(error);
+                    }
+                };
+                match advanced {
                     Some(movement) => {
                         if let Some(crate::ParkingBinding::Reserved(r)) =
                             world.committed.parking.binding(handle)
@@ -1019,13 +1135,18 @@ impl StepWorkspace<'_> {
                         )?;
                         if movement.cleared {
                             finished = true;
+                            pool.push(slot);
                         } else {
-                            result.push(movement.record);
+                            result.push(slot);
                             plans.push(movement.prepared);
                         }
                     }
-                    None if existing => return Err(StepError::HandoffUnproven),
-                    None => {}
+                    None => {
+                        pool.push(slot);
+                        if existing {
+                            return Err(StepError::HandoffUnproven);
+                        }
+                    }
                 }
             }
         }
@@ -1071,10 +1192,15 @@ impl StepWorkspace<'_> {
         &self,
         vehicle: VehicleState,
         ordinary: VehicleState,
-        mut candidate: ActiveRouteHandoff,
+        advance: HandoffAdvance<'_>,
         existing: bool,
         grants: &HandoffGrants,
     ) -> Result<Option<HandoffMovement>, StepError> {
+        let HandoffAdvance {
+            candidate,
+            out,
+            physical,
+        } = advance;
         let world = self.read_view();
         let revision = &world.binding.revision;
         let config = world
@@ -1098,11 +1224,11 @@ impl StepWorkspace<'_> {
         } else {
             &grants.plans
         };
-        let prepared = match PreparedRouteHandoff::cached(plans, &candidate, vehicle.route) {
+        let prepared = match PreparedRouteHandoff::cached(plans, candidate, vehicle.route) {
             Some(cached) => Arc::clone(cached),
             None => {
                 let Some(p) =
-                    PreparedRouteHandoff::prepare(&candidate, binding, &trial, vehicle, config, dt)
+                    PreparedRouteHandoff::prepare(candidate, binding, &trial, vehicle, config, dt)
                 else {
                     return Ok(None);
                 };
@@ -1129,9 +1255,9 @@ impl StepWorkspace<'_> {
             return Ok(None);
         };
         let tick_travel_mm = world.handoff_tick_travel_mm(&trial);
-        let Some(physical) = protections(route, &path, &full, vehicle, tick_travel_mm) else {
+        if fill_protections(route, &path, &full, vehicle, tick_travel_mm, physical).is_none() {
             return Ok(None);
-        };
+        }
         let profile = revision
             .traffic()
             .relations()
@@ -1150,7 +1276,7 @@ impl StepWorkspace<'_> {
         }
         let plan = &prepared.plan;
         let mut cap = profile.desired_speed_mm_s();
-        for p in &physical {
+        for p in physical.iter() {
             cap = cap.min(
                 revision
                     .traffic()
@@ -1342,7 +1468,7 @@ impl StepWorkspace<'_> {
             this_tick.each_ref().map(Option::as_ref),
             u32::MAX,
             Some(vehicle.handle),
-            &physical,
+            physical,
             Some(grants),
         )
         .map_err(|_| StepError::HandoffUnproven)?;
@@ -1367,25 +1493,31 @@ impl StepWorkspace<'_> {
         moved.route_edge_index = front_index;
         moved.progress_mm = front_mm;
         moved.carry_um = carry_um;
-        candidate.front_handed_off = next_foot.front_side == HandoffLaneSide::Target;
-        candidate.rear_travel_um = total;
-        candidate.protections = if terminal.is_some() {
-            physical
+        out.assign_scalars(candidate);
+        out.front_handed_off = next_foot.front_side == HandoffLaneSide::Target;
+        out.rear_travel_um = total;
+        if terminal.is_some() {
+            std::mem::swap(&mut out.protections, physical);
         } else {
             let Some(remaining) = remaining_sweep(&path, next_rear, trial.limits.sweep) else {
                 return Ok(None);
             };
-            let Some(next) = protections(route, &path, &remaining, vehicle, tick_travel_mm) else {
-                return Ok(None);
-            };
-            if !deferred_front_is_reserved(revision, &next_foot, &next) {
+            if fill_protections(
+                route,
+                &path,
+                &remaining,
+                vehicle,
+                tick_travel_mm,
+                &mut out.protections,
+            )
+            .is_none()
+                || !deferred_front_is_reserved(revision, &next_foot, &out.protections)
+            {
                 return Ok(None);
             }
-            next
-        };
+        }
         Ok(Some(HandoffMovement {
             vehicle: moved,
-            record: candidate,
             prepared,
             cleared: terminal.is_some(),
         }))
