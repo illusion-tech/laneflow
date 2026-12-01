@@ -1,24 +1,125 @@
 use super::*;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use crate::declaration::{CompiledGeometrySourceRange, TypedAstDeclaration};
+use crate::road_editing::boundary::{PublishedCrossSection, RowSource, WidthMember, WidthRow};
 use laneflow_format::{FormatErrorClass, RegistryCheckedFieldValue};
+
+fn source_resource_fixture_unit() -> CompilationUnit {
+    let mut unit = full_spatial_portable_fixture_unit_with_policy(true);
+    let mut installed_spatial = false;
+    let mut installed_policy = false;
+    let mut installed_station = false;
+    for module in &mut unit.modules {
+        for declaration in &mut module.declarations {
+            match declaration {
+                TypedAstDeclaration::FacilityBand(band) if !installed_spatial => {
+                    let geometry = band
+                        .compiled_geometry
+                        .as_mut()
+                        .expect("fixture facility geometry");
+                    geometry.source_ranges = Box::new([
+                        CompiledGeometrySourceRange {
+                            point_start: 0,
+                            point_end_exclusive: 1,
+                            source_segment_ordinal: 0,
+                            source: band.header.span.clone(),
+                        },
+                        CompiledGeometrySourceRange {
+                            point_start: 1,
+                            point_end_exclusive: 2,
+                            source_segment_ordinal: 0,
+                            source: band.header.span.clone(),
+                        },
+                    ]);
+                    installed_spatial = true;
+                }
+                TypedAstDeclaration::RightOfWayPolicySet(policy) if !installed_policy => {
+                    policy.contributing =
+                        Box::new([policy.header.span.clone(), policy.header.span.clone()]);
+                    installed_policy = true;
+                }
+                TypedAstDeclaration::RoadCorridor(corridor) if !installed_station => {
+                    corridor.cross_section = Some(Arc::new(PublishedCrossSection {
+                        widths: Box::new([WidthRow {
+                            member: WidthMember::Lane {
+                                element: 1,
+                                lane: 0,
+                            },
+                            lane: None,
+                            source: RowSource {
+                                primary: corridor.header.span.clone(),
+                                contributing: Box::new([
+                                    corridor.header.span.clone(),
+                                    corridor.header.span.clone(),
+                                ]),
+                            },
+                        }]),
+                        extents: Box::new([]),
+                        surface: Box::new([]),
+                    }));
+                    installed_station = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(installed_spatial && installed_policy && installed_station);
+    unit
+}
 
 #[test]
 fn source_map_flattening_reduces_record_control_and_nonempty_backings() {
-    let output = full_spatial_portable_fixture_output();
+    let compile = || {
+        Compiler::new()
+            .compile(source_resource_fixture_unit())
+            .unwrap()
+    };
+    let output = compile();
+    let repeated = compile();
     let stats = output.source_map_input().flattening_stats();
     eprintln!("source-map-flattening: {stats:?}");
     assert!(stats.new_spatial_record_bytes < stats.old_spatial_record_bytes);
     assert!(stats.new_policy_record_bytes < stats.old_policy_record_bytes);
     assert!(stats.new_station_record_bytes < stats.old_station_record_bytes);
-    assert_eq!(stats.new_storage_grants, 6);
-    assert!(stats.new_nonempty_backings <= 3);
-    assert!(stats.new_storage_grants <= stats.old_storage_grants);
+    assert_eq!(stats.new_nonempty_backings, 3);
+    assert!(stats.spatial_contributor_rows >= 2);
+    assert!(stats.policy_contributor_rows >= 2);
+    assert!(stats.station_contributor_rows >= 2);
+    assert!(stats.spatial_has_repeated_contributors);
+    assert!(stats.policy_has_repeated_contributors);
+    assert!(stats.station_has_repeated_contributors);
+    assert!(stats.new_storage_activity.nonzero_grants > 0);
+    assert_eq!(
+        stats.new_storage_activity.nonzero_grants,
+        stats.new_storage_activity.nonzero_allocation_attempts
+    );
+    assert_eq!(
+        stats.new_storage_activity.nonzero_allocation_attempts,
+        stats.new_storage_activity.successful_allocations
+    );
+    assert_eq!(
+        stats.new_storage_activity.granted_bytes,
+        stats.new_storage_activity.attempted_bytes
+    );
+    assert_eq!(
+        stats.new_storage_activity.attempted_bytes,
+        stats.new_storage_activity.allocated_bytes
+    );
+    assert!(stats.old_storage_request_bytes as u64 > stats.new_storage_activity.granted_bytes);
+    assert_eq!(stats.new_storage_activity.zero_length_requests, 0);
+    assert!(stats.new_storage_activity.nonzero_grants as usize <= stats.old_storage_grants);
     assert!(stats.new_nonempty_backings <= stats.old_nonempty_backings);
     assert_eq!(
         stats.payload_bytes,
         output.source_map_input().flattened_payload_bytes()
+    );
+
+    assert_eq!(
+        output.metrics().semantic_fingerprint(),
+        repeated.metrics().semantic_fingerprint()
     );
 }
 

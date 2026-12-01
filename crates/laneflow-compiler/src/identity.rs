@@ -400,11 +400,9 @@ impl IdentityRegistry {
     pub(crate) fn finish(self) -> Result<(), crate::ledger::LedgerError> {
         let Self {
             by_stable_id,
-            mut canonical_bytes,
+            canonical_bytes,
         } = self;
-        drop(by_stable_id);
-        let grant = canonical_bytes.finish()?;
-        drop(grant);
+        drop(canonical_bytes.finish(by_stable_id)?);
         Ok(())
     }
 }

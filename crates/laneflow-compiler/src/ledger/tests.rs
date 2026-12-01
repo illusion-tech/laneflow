@@ -174,7 +174,7 @@ fn payload_owner_rolls_back_partial_nested_construction() {
     assert_eq!(error, LedgerError::AllocationFailure { label: SINGLE });
     assert_eq!(attempt, 1);
     let output = payloads
-        .finish()
+        .finish(())
         .expect_err("failed nested construction restores only the attempted outer step");
     assert_eq!(
         output,
@@ -187,6 +187,86 @@ fn payload_owner_rolls_back_partial_nested_construction() {
     pass.finish(0).unwrap();
     let report = ledger.close().unwrap();
     assert_eq!(report.released, 12);
+}
+
+#[test]
+fn payload_owner_drops_storage_before_releasing_its_grant() {
+    struct DropProbe<'a> {
+        ledger: &'a Ledger,
+        expected_live: u64,
+    }
+
+    impl Drop for DropProbe<'_> {
+        fn drop(&mut self) {
+            assert_eq!(
+                self.ledger.live(),
+                self.expected_live,
+                "payload storage must still be accounted when it drops"
+            );
+        }
+    }
+
+    let payload_bytes = core::mem::size_of::<DropProbe<'_>>() as u64;
+    let ledger = Ledger::with_budget(payload_bytes);
+    let pass = ledger.admit_pass(SINGLE, Plan::of(payload_bytes)).unwrap();
+    let mut payloads = pass.payloads(payload_bytes).unwrap();
+    let storage = payloads
+        .boxed(core::iter::once(DropProbe {
+            ledger: &ledger,
+            expected_live: payload_bytes,
+        }))
+        .unwrap();
+    let owner = payloads.finish(storage).unwrap();
+    pass.finish(payload_bytes).unwrap();
+    drop(owner);
+    let report = ledger.close().unwrap();
+    assert_eq!(report.released, payload_bytes);
+
+    let planned_bytes = payload_bytes + 1;
+    let ledger = Ledger::with_budget(planned_bytes);
+    let pass = ledger.admit_pass(SINGLE, Plan::of(planned_bytes)).unwrap();
+    let mut payloads = pass.payloads(planned_bytes).unwrap();
+    let storage = payloads
+        .boxed(core::iter::once(DropProbe {
+            ledger: &ledger,
+            expected_live: payload_bytes,
+        }))
+        .unwrap();
+    let error = match payloads.finish(storage) {
+        Ok(_) => panic!("underconsumed payload plan must fail"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error,
+        LedgerError::Defect {
+            label: SINGLE,
+            defect: AccountingDefect::ShapeMismatch,
+        }
+    );
+    assert_eq!(ledger.live(), 0);
+    pass.finish(0).unwrap();
+    let report = ledger.close().unwrap();
+    assert_eq!(report.released, payload_bytes);
+}
+
+#[test]
+fn zero_length_storage_requests_do_not_grant_or_attempt_nonzero_allocation() {
+    let ledger = Ledger::with_budget(1);
+    let pass = ledger.admit_pass(SINGLE, Plan::ZERO).unwrap();
+    let empty_table = pass.vec::<u8>(0).unwrap();
+    let mut payloads = pass.payloads(0).unwrap();
+    let empty_payload = payloads.boxed(core::iter::empty::<u8>()).unwrap();
+    let payload_owner = payloads.finish(empty_payload).unwrap();
+    assert_eq!(
+        pass.controlled_allocations(),
+        ControlledAllocationStats {
+            zero_length_requests: 2,
+            ..ControlledAllocationStats::default()
+        }
+    );
+    drop((empty_table, payload_owner));
+    pass.finish(0).unwrap();
+    ledger.close().unwrap();
 }
 
 #[test]
