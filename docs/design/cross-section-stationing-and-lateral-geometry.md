@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-cross-section-stationing-and-lateral-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-30"
+revised_date = "2026-12-01"
 decision_date = "2026-11-24"
 summary = "定义走廊共享里程、段级边界与整车扫过空间的几何合同。"
 scope = "#273 的共享里程、横断面、路线交接、交接目标枚举、轮迹路幅与整车净空的 G1 设计"
-issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637", "https://github.com/illusion-tech/laneflow/issues/1645"]
 applicability = "#applicability"
 related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-core-runtime-performance-baseline", "design-cross-section-access", "design-lane-change-minimal-contract", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-route-system", "design-shared-static-network", "design-spatial-geometry", "design-vehicle-following"]
 +++
@@ -324,7 +324,7 @@ LFSM 9 将下列表行绑定到具体宽度、曲线段和规则或实体参数�
 
 两个已发布毫米锚点之间，先按无量纲比例将规范站位线性对应到其原始来源区间。两端分别对应同一来源端面，坡缝左右始终使用各自的原段。来源关于规范站位的第 k 阶导数乘以（来源段长 / 规范段长）的 k 次方，端点站位偏移计入锚点误差。表 9 的两端值、导数在站位区间内定义唯一五次 Hermite 插值 `C(s)`（米）。按单位区间求值时，一、二阶端导数分别乘区间长度及其平方。横断面位置为 `X(s,d)=C(s)+d·normalize(U×C′(s))`。计算前三阶曲面导数所需的参考线导数均可从多项式求出。五个误差依次包住来源参考线与插值的零至四阶导数之差的范数，单位依次为米及按站位求导后的相应单位，由编译器对整个闭区间证明并向上量化。所有运行时几何坐标遵循有界标准框架，证明可用向外舍入的中间量。须证明水平导数非零、有效横宽内曲面正则且截面映射单值；证据不足须细分或拒绝开放。共端点的位置须一致，光滑接续须证明切向、需要连续的曲率也一致。真实坡缝保留两侧单侧导数。查询使用同一层路面的高程及导数界构造 §4.2 的姿态，跨缝取连续位置和两侧变化率。规范弦方向的取整差进入误差界。[原生曲线与证明预算][curve-budget]、[空间几何职责][adr13]
 
-规则区间沿用 §3 的半开归属。可通行方向必须同时满足静态允许、当前交通规则及轮迹路幅条件。对于同向重叠区间，任一明确禁止即拒绝；整边界默认允许可由覆盖全域的行表示，未获许可的方向默认禁止。走廊终端按行驶续接的下游截面重验，孤立终端不授予横移。每个开放走廊的命名区间应恰有一条相符的载荷。物理范围闭合，索引按实体真实外包（含端帽、误差与车身前后悬）找候选。
+规则区间沿用 §3 的半开归属。可通行方向必须同时满足静态允许、当前交通规则及轮迹路幅条件。对于同向重叠区间，任一明确禁止即拒绝；整边界默认允许可由覆盖全域的行表示，未获许可的方向默认禁止。共享静态路网构建时，按结构边界和跨越方向把允许行合并为规范允许区间：允许行按两端误差向内收，有效范围相交、相接或共用同一锚点的行合并为最大连续区间，结果与命名区间的存储顺序无关。许可判定以规范允许区间为准：站位区间整段落在同一段内，且不与方向相符、按误差外扩的禁止行重叠时才允许。判定逐行检查禁止行、二分定位规范区间，工作量随规则行数线性增长（[#1645][issue-1645]）。走廊终端按行驶续接的下游截面重验，孤立终端不授予横移。每个开放走廊的命名区间应恰有一条相符的载荷。物理范围闭合，索引按实体真实外包（含端帽、误差与车身前后悬）找候选。
 
 形状 1 的参数依次为锚定角色 `u8`（1 低、2 高）、相对结构边界的左偏移 `i32`、水平段长和半径各 `u32`、相对锚点路面的下高和上高各 `i32`，以上长度为毫米，末尾为参数量化及编制误差向上取整的统一上界 `u32` 毫米。轴线从所选端向另一端的参考切向延伸，段长和半径须为正。形状 2 在低、高锚点各给左偏、右偏、底高、顶高四个 `i32` 毫米，末尾同为 `u32` 毫米。沿边界在站位上线性插值并随路面起伏，须验证左右次序及上高大于下高。两者均拒绝多余字节。接触须用实体内界或同一部位的见证，外包仅可用于保守分离。来源超出这两类时须诊断无法开放，禁止静默漏掉实体。
 
@@ -399,7 +399,7 @@ LFSM 9 将下列表行绑定到具体宽度、曲线段和规则或实体参数�
 
 **枚举范围。** 源边须属于某个区段的编制车道。候选成员对与 `lane_pair` 接受的范围一致：同一区段内左右相邻的两条车道；源车道是区段最外侧成员时，再取走廊元素表中紧邻的区段，配对面向接缝的最外侧车道。两区段之间隔着设施带等非区段元素时没有共同接缝，不配对。两车道须同属一个走廊、行驶方向相同。目标车道在源边站位域内切成多条边时，按目标边逐项返回，每项各有自己的共同站位。共同站位为空，或只剩行驶下游的一个开端点时，不返回该项。车道在源边范围内出现或结束（§2.10）只影响共同站位的端点。
 
-**跨越规则。** §3.3 规定未获许可的方向默认禁止，所以静态允许子区间决定了窗口可以落在哪里。跨越方向按参考方向确定：源车道是结构边界左侧成员时取向右，否则取向左，与行驶方向无关。允许子区间从该边界上方向相符的规则行求出：允许行的并集，减去禁止行的并集，再与共同站位相交。允许行的范围按两端误差向内收，禁止行按误差向外扩，与 `sweep` 的许可判定取同一保守方向；两条允许行共用同一锚点时在该截面相接，不留空隙。规则按 `[低, 高)` 归属，而 `HandoffWindow::stations_mm` 与跨修订重绑使用的 `window_permission` 都按闭区间检查每一点，所以每段允许子区间以毫米闭区间 `[lo, hi]` 返回：`lo` 取不小于允许下界的最小整毫米，`hi` 取严格小于允许上界的最大整毫米，再与共同站位的两个毫米端点相交，按递增站位排列。共同站位的开端点仍由 `bind_handoff_window` 按行驶方向排除，查询不另行收缩；只剩该开端点一个毫米、无法绑定的段不返回。每段原样作为窗口站位时，都能通过 `bind_handoff_window`，且其共同站位内每一点都通过与 `window_permission` 相同的许可判定。
+**跨越规则。** §3.3 规定未获许可的方向默认禁止，所以静态允许子区间决定了窗口可以落在哪里。跨越方向按参考方向确定：源车道是结构边界左侧成员时取向右，否则取向左，与行驶方向无关。允许子区间从该边界上方向相符的规则行求出：允许行的并集，减去禁止行的并集，再与共同站位相交。允许行的范围按两端误差向内收，禁止行按误差向外扩，与 `sweep` 的许可判定取同一保守方向；两条允许行共用同一锚点时在该截面相接，不留空隙，即 §3.3 的规范允许区间。规则按 `[低, 高)` 归属，而 `HandoffWindow::stations_mm` 与跨修订重绑使用的 `window_permission` 都按闭区间检查每一点，所以每段允许子区间以毫米闭区间 `[lo, hi]` 返回：`lo` 取不小于允许下界的最小整毫米，`hi` 取严格小于允许上界的最大整毫米，再与共同站位的两个毫米端点相交，按递增站位排列。共同站位的开端点仍由 `bind_handoff_window` 按行驶方向排除，查询不另行收缩；只剩该开端点一个毫米、无法绑定的段不返回。每段原样作为窗口站位时，都能通过 `bind_handoff_window`，且其共同站位内每一点都通过与 `window_permission` 相同的许可判定。
 
 共同站位非空、但没有允许子区间的成员对仍作为一项返回，其允许子区间为空。宿主由此能区分“相邻但静态禁跨”与“没有相邻车道”。允许子区间只说明前保险杠交接处的静态规则。整车在边界上的全部接触位置、轮迹路幅、净空与交通状态仍由 Runtime 的申请准入按 §4.1 和 §6 裁决，查询结果不构成准入承诺。
 
@@ -761,6 +761,7 @@ dP/ds_r = (1 − bκ)·T + aκ·B
 [vehicle-profile-geometry]: vehicle-following.md#road-vehicle-profile-geometry
 [issue-273]: https://github.com/illusion-tech/laneflow/issues/273
 [issue-1637]: https://github.com/illusion-tech/laneflow/issues/1637
+[issue-1645]: https://github.com/illusion-tech/laneflow/issues/1645
 [static-route-steps]: shared-static-network.md#static-route-steps
 [g1-decision]: https://github.com/illusion-tech/laneflow/pull/1522
 [graded-test]: https://github.com/illusion-tech/laneflow/blob/a51a77c607abf3d91e0a2078973297f30324da03/crates/laneflow-compiler/tests/native_road_curves.rs#L444

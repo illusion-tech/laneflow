@@ -22,6 +22,7 @@ mod cross_section;
 mod projection;
 pub mod vehicle;
 pub(crate) use build::build;
+pub(crate) use cross_section::CrossingPermit;
 pub use cross_section::{
     BoundaryExtent, BoundaryOwner, BoundaryPayload, LaneFootprint, RoadSurfaceSpan,
 };
@@ -205,6 +206,7 @@ pub struct SharedStationMapping {
     segments: Box<[Segment]>,
     bands: Box<[Band]>,
     extents: Box<[BoundaryExtent]>,
+    permits: Box<[CrossingPermit]>,
     footprints: Box<[LaneFootprint]>,
     surface: Box<[RoadSurfaceSpan]>,
 }
@@ -231,6 +233,7 @@ impl SharedStationMapping {
             + size_of_val(&*self.segments)
             + size_of_val(&*self.bands)
             + size_of_val(&*self.extents)
+            + size_of_val(&*self.permits)
             + size_of_val(&*self.footprints)
             + size_of_val(&*self.surface)) as u64
     }
@@ -270,6 +273,22 @@ impl SharedStationMapping {
     #[must_use]
     pub fn boundary_extents(&self) -> &[BoundaryExtent] {
         &self.extents
+    }
+
+    /// 同一结构边界两个跨越方向的规范允许区间，按方向、低端站位排列。
+    pub(crate) fn crossing_permits(
+        &self,
+        owner: BoundaryOwner,
+        left_index: u32,
+    ) -> &[CrossingPermit] {
+        let key = (owner, left_index);
+        let start = self
+            .permits
+            .partition_point(|p| (p.owner, p.left_index) < key);
+        let end = self
+            .permits
+            .partition_point(|p| (p.owner, p.left_index) <= key);
+        &self.permits[start..end]
     }
 
     /// 返回已开放走廊的参考线起点与局部长度。

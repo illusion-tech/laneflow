@@ -530,3 +530,80 @@ fn handoff_window_rebind_checks_exact_sources_members_and_station_reference() {
         Err(Failure::Binding)
     );
 }
+
+#[test]
+fn rebind_permission_does_not_depend_on_rule_local_key_order() {
+    // 甲、乙共用 10 米锚点，丙终点更远一毫米；只改局部键，许可结论不变。
+    let rule = |key, low: f64, high: f64| {
+        super::vehicle::extent(
+            key,
+            BoundaryStation::Fixed(low),
+            BoundaryStation::Fixed(high),
+            BoundaryPayloadInput::CrossingRule {
+                directions: 3,
+                effect: 1,
+            },
+        )
+    };
+    for keys in [["a", "b", "c"], ["b", "c", "a"]] {
+        let road = Program::try_new(p(0., 0., 0.), vec![Segment::line(p(0., 0., 50.))]).unwrap();
+        let source = save_lane_declarations(
+            road,
+            &[],
+            (
+                GeometryAccuracyProfile::Fine2Cm,
+                GeometryDirectionProfile::Smooth1Deg,
+            ),
+            [RoadEditingLaneDirection::Forward; 2],
+            CrossSectionCoverage::Complete,
+            0,
+            SectionFixture {
+                extents: vec![
+                    rule(keys[0], 0., 10.),
+                    rule(keys[1], 10., 20.),
+                    rule(keys[2], 0., 10.001),
+                ],
+                ..SectionFixture::default()
+            },
+        );
+        let candidate = publish(&compile_saved(&source).unwrap(), "rule-order");
+        let n = load_network(&candidate, SpatialBuildOption::Omit);
+        let checked = checked_bundle(&candidate);
+        let modules = [HandoffSourceModule {
+            namespace: "city",
+            document_key: "native",
+            source_bytes: source.as_bytes(),
+        }];
+        let evidence = HandoffSourceEvidence::check(&n, &checked, &modules).unwrap();
+        let r = n.traffic().relations();
+        let CorridorElement::RoadSection(section) = r
+            .corridor_elements(RoadCorridorOrdinal::from_raw(0))
+            .unwrap()[0]
+        else {
+            unreachable!()
+        };
+        let lanes = r.section_lanes(section).unwrap();
+        let edges = [0, 1].map(|i| r.authoring_edge_chain(lanes[i]).unwrap()[0]);
+        for (edges, window) in [
+            (edges, [2_000, 18_000]),
+            ([edges[1], edges[0]], [2_000, 18_000]),
+        ] {
+            let binding = n
+                .bind_handoff_window(
+                    n.network_revision(),
+                    HandoffWindow {
+                        edges,
+                        owner: BoundaryOwner::Section(section),
+                        left_index: 0,
+                        stations_mm: window,
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                n.rebind_handoff_window(&n, binding, &evidence, &evidence),
+                Ok(binding),
+                "{keys:?}"
+            );
+        }
+    }
+}

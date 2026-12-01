@@ -34,6 +34,7 @@ pub use sweep::{
 };
 
 pub use handoff::HandoffTravelMarksReport;
+pub(crate) use sweep::{PermitScratch, push_crossing_permits};
 
 /// 一条候选的姿态、轮迹与转向共享的逻辑工作上限。
 pub const TRACK_WORK_LIMIT: u32 = 4_096;

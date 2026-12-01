@@ -125,7 +125,8 @@ pub(crate) fn build(
             bytes(nc, size_of::<Option<u32>>())
         } else {
             0
-        };
+        }
+        + bytes(rules.row_count(), vehicle::PermitScratch::BYTES_PER_RULE);
     for (required, limit, structure) in [
         (
             retained,
@@ -422,6 +423,12 @@ pub(crate) fn build(
         &mut named,
         options,
     )?;
+    let permits = crossing_permits(
+        &named,
+        rules.row_count(),
+        retained,
+        options.limits().max_retained_bytes(),
+    )?;
     Ok(SharedStationMapping {
         domains: domains.into_boxed_slice(),
         lanes: lane_index.into_boxed_slice(),
@@ -429,7 +436,50 @@ pub(crate) fn build(
         segments: segments.into_boxed_slice(),
         bands: band_index.into_boxed_slice(),
         extents: named.into_boxed_slice(),
+        permits,
         footprints,
         surface,
     })
+}
+
+/// 每条结构边界按方向合并允许规则行。先计数并按精确条数核对保留限额，再分配结果。
+fn crossing_permits(
+    named: &[BoundaryExtent],
+    rules: u32,
+    retained: u64,
+    limit: u64,
+) -> Result<Box<[CrossingPermit]>, BuildError> {
+    let mut scratch = vehicle::PermitScratch::new(
+        allocate_vec(rules, STRUCTURE)?,
+        allocate_vec(rules, STRUCTURE)?,
+        allocate_vec(rules.checked_mul(2).ok_or(INVALID)?, STRUCTURE)?,
+    );
+    let mut each_group = |emit: &mut dyn FnMut(CrossingPermit)| {
+        let mut start = 0;
+        while start < named.len() {
+            let key = (named[start].owner, named[start].left_index);
+            let len = named[start..]
+                .iter()
+                .take_while(|e| (e.owner, e.left_index) == key)
+                .count();
+            vehicle::push_crossing_permits(&named[start..start + len], &mut scratch, emit);
+            start += len;
+        }
+    };
+    let mut count = 0u64;
+    each_group(&mut |_| count += 1);
+    let required = (size_of::<CrossingPermit>() as u64)
+        .checked_mul(count)
+        .and_then(|bytes| retained.checked_add(bytes))
+        .ok_or(INVALID)?;
+    if required > limit {
+        return Err(BuildError::BudgetExceeded {
+            structure: BuildStructure::RetainedOutput,
+            required,
+            limit,
+        });
+    }
+    let mut out = allocate_vec(u32::try_from(count).map_err(|_| INVALID)?, STRUCTURE)?;
+    each_group(&mut |p| out.push(p));
+    Ok(out.into_boxed_slice())
 }

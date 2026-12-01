@@ -6,6 +6,7 @@ use super::{
     Candidate, Failure, SWEEP_WORK_LIMIT, SteeringLimits, TrackQuery, TrackReport, Work,
     enclosing_mm, partition,
 };
+use crate::station::CrossingPermit;
 use crate::{
     BoundaryExtent, BoundaryOwner, BoundaryPayload, CorridorElement, SharedNetworkRevision,
 };
@@ -14,6 +15,7 @@ mod obstacle;
 mod rule;
 mod side_clearance;
 pub(super) use rule::{BodyBoundary, window_permission};
+pub(crate) use rule::{PermitScratch, push_crossing_permits};
 pub(super) use side_clearance::side_clearance_segments;
 pub use side_clearance::{SideClearanceReport, SideClearanceSegment};
 
@@ -161,6 +163,7 @@ struct Seam<'a> {
     id: BoundaryHit<'a>,
     line: BoundaryLine,
     extents: &'a [BoundaryExtent],
+    permits: &'a [CrossingPermit],
 }
 #[derive(Clone, Copy)]
 pub(super) struct BoundaryLine {
@@ -204,6 +207,7 @@ fn boundaries<'a>(
                     error_mm,
                 },
                 extents: &m.extents[lo..lo + count],
+                permits: m.crossing_permits(owner, left_index),
             },
             work,
         )
