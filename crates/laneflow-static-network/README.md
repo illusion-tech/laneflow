@@ -18,6 +18,7 @@ check_canonical_network_input → build_shared_network_revision → Arc<SharedNe
 
 ## 主要约束与限制
 
+- 宿主静态选路时调用 `revision.traffic().route_steps(from, class)`。先返回普通后继，再返回带路径序号和借用边序列的完整路口机动。`Some(class)` 按车型过滤，`None` 用于同一范围内的拓扑搜索。宿主决定搜索、成本与横向交接。
 - `SpatialBuildOption::Omit` 仍检查几何连通，但不保留 Spatial 载荷。`RetainAvailable` 在 LFCA 带有空间载荷时把它留在修订里。没有 Spatial component 时，`SpatialSession::bind` 返回 `Ok(None)`。
 - `station_mapping().in_station_range(...)` 接受走廊、从小到大排列的局部站位闭区间（毫米）和目标车道，按行驶方向给出每条候选边的进度范围（毫米）。精确内切点归下游边，末端归末边。边进度反查先以连续区间确定候选边，随后把显示范围向外取到整毫米。需要比较已知截面时可用 `station_relation` 查询该连续区间与毫米站位的关系。超出 64 个分段或八条候选边的预算时，结果标出尚未检查的范围。
 - 对已开放映射的走廊，两种 Spatial 选项均可通过 `station_mapping().facility_band_bounds(...)` 查询设施带。输入走廊局部毫米站位闭区间，单截面使用相同的两个站位。结果给出左右边界各自的有符号毫米范围，端点向外取整并计入发布的横向误差。

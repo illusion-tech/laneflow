@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-observation-and-routing-integration"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-30"
+revised_date = "2026-12-01"
 summary = "定义交通观测、动态成本与宿主候选路线接入。"
 scope = "宿主按车型静态选路、已提交交通观测的 full/delta/partition 导出、动态成本绑定、候选路线注册、过期语义、#302 切换/快照交互与独立性能验收"
 applicability = "#applicability"
@@ -70,8 +70,8 @@ v1 选择**宿主自有 Routing 实现 + LaneFlow 纯契约边界**：
 
 发车前、同一修订内的静态选路采用方案 2。LaneFlow 在共享静态路网中维护
 [单边合法转移查询][static-route-steps]，宿主在固定步进之外决定目的地、搜索算法、成本与
-同成本路线的取舍。该查询由 [#1540][issue-1540] 实现，交付前公开 API 仍提供底层后继、
-机动和准入查询。已有规划器可以继续提交自己的显式边序列。
+同成本路线的取舍。`SharedTrafficNetwork::route_steps` 提供普通后继与完整机动。
+已有规划器可以直接提交自己的显式边序列。
 
 选择这一边界的原因是 `successors` 同时包含普通后继和机动的各跳。两条机动可以共用
 首跳和出口，而只有其中一条允许货车通过。按首跳合并候选会漏掉合法机动，只逐边检查
@@ -86,8 +86,9 @@ v1 选择**宿主自有 Routing 实现 + LaneFlow 纯契约边界**：
    包括用于抵达终点的那条边。宿主把每一步返回的边追加一次，按自己的成本和同成本规则
    选择路线。验证宿主采用整数毫米总长，同长时比较有序边稳定标识的字典序。
 3. **解释无解。** 若要区分车型禁行与拓扑不连通，宿主可在带车型搜索无解后，以相同端点
-   和完整机动规则做一次忽略车型的搜索。此时找到路才说明车型禁行，穷尽可达范围仍无路才说明拓扑不连通。
-   单个起边的空迭代器只说明该处没有合法下一步。
+   和转移规则做一次忽略车型的搜索。此时找到路才说明车型禁行。仅使用 `route_steps` 时，
+   穷尽后无路表示沿普通后继与完整机动不可达。若行程允许换道，两次搜索还须纳入相应横向交接，
+   才能诊断整段行程。单个起边的空迭代器只说明该处没有合法下一步。
 4. **注册和绑定。** 同一修订内的静态边序列交给 `register_route`。使用已提交观测或动态
    成本快照的候选走 §4 的 `register_candidate_route`。宿主选定横向交接时，在边序列中相邻放入源、目标出现，附上所选物理窗口；可登记的交接目标与静态允许站位由[交接目标查询][handoff-targets]给出。Runtime 在注册时校验窗口、完整机动及其
    出现记录，绑定时检查实际车型、可达后缀、车身摆放及等待区存储跨度。宿主保留命令的具体错误。
@@ -95,7 +96,7 @@ v1 选择**宿主自有 Routing 实现 + LaneFlow 纯契约边界**：
    车辆长于等待区可用跨度时，绑定还可能返回 `WaitingVehicleTooLong`。
 
 LaneFlow 维护查询与官方接入示例，宿主维护选路策略。#1329 清点公开 API，#1327 裁定 v0.12
-Alpha 的支持范围。若 #1331 展示按起终点选路，应在薄查询交付后直接使用它。只演示注册
+Alpha 的支持范围。若 #1331 展示按起终点选路，应直接使用本查询。只演示注册
 既有路线的宿主示例可以独立交付。公开分发包、等待区车长与城市规模搜索仍需各自的验证。
 
 ## 2. 已提交交通观测
@@ -816,7 +817,6 @@ cutover/restore/replay 在重复边与 occurrence capacity max/max+1 上同义�
 [routing-candidate-admission]: https://github.com/illusion-tech/laneflow/tree/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1267-routing-candidate-admission
 [shared-identity-order]: shared-static-network.md#61-sharedidentityindex
 [issue-1532]: https://github.com/illusion-tech/laneflow/issues/1532
-[issue-1540]: https://github.com/illusion-tech/laneflow/issues/1540
 [static-route-steps]: shared-static-network.md#static-route-steps
 [handoff-targets]: cross-section-stationing-and-lateral-geometry.md#handoff-targets
 [named-world-install]: traffic-runtime-execution-config.md#named-world-install

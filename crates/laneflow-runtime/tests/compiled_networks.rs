@@ -1,8 +1,19 @@
+#[path = "support/compiled_fixture.rs"]
+mod compiled_fixture;
+#[path = "support/route_steps_fixture.rs"]
+mod route_steps_fixture;
+
+use compiled_fixture::{
+    add_standard_profiles, compile_revision, compile_revision_with_limits, iidm,
+};
+
 #[path = "support/policy.rs"]
 mod test_policy;
 
 #[path = "support/route_handoff.rs"]
 mod route_handoff;
+#[path = "support/static_route_steps.rs"]
+mod static_route_steps;
 
 #[path = "support/platoon_admission.rs"]
 mod platoon_admission;
@@ -37,9 +48,8 @@ use laneflow_compiler::{
     ParkingFacilityInput, ParkingFacilityReference, ParkingLaneAnchorInput,
     ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput, ParticipantClassReference,
     PortableDiffBase, PortableEmissionProvenance, SignalControlInput, SignalControllerInput,
-    SignalGroupInput, SignalGroupReference, SignalGroupStateInput, SignalPhaseInput,
-    SourceModuleHeader, SourceModuleHeaderInput, StopLineInput, StopLineReference,
-    SyntheticModuleBuilder, VehicleProfileInput, derive_canonical_stable_id_v1,
+    SignalGroupInput, SignalGroupReference, SignalGroupStateInput, SignalPhaseInput, StopLineInput,
+    StopLineReference, SyntheticModuleBuilder, VehicleProfileInput, derive_canonical_stable_id_v1,
     emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle, preflight_object_values};
@@ -123,88 +133,6 @@ fn wire_clear_table_field(
     let vtable = table - usize::try_from(backwards).expect("positive vtable offset");
     let entry = vtable + usize::from(field);
     bytes[entry..entry + 2].copy_from_slice(&0_u16.to_le_bytes());
-}
-
-fn iidm() -> IidmVehicleProfileInput {
-    IidmVehicleProfileInput {
-        length_meters: 4.5,
-        desired_speed_meters_per_second: 13.75,
-        min_gap_meters: 2.0,
-        time_headway_seconds: 1.4,
-        max_acceleration_meters_per_second_squared: 1.8,
-        comfortable_deceleration_meters_per_second_squared: 2.0,
-        emergency_deceleration_meters_per_second_squared: 4.5,
-    }
-}
-
-fn compile_revision(
-    configure: impl FnOnce(&mut SyntheticModuleBuilder),
-) -> Arc<SharedNetworkRevision> {
-    compile_revision_with_limits(
-        CompileProfile::single_network_10k_stable_entities(),
-        configure,
-    )
-}
-
-fn compile_revision_with_limits(
-    limits: CompileProfile,
-    configure: impl FnOnce(&mut SyntheticModuleBuilder),
-) -> Arc<SharedNetworkRevision> {
-    let header = SourceModuleHeader::new(
-        SourceModuleHeaderInput {
-            authoring_namespace_id: "city/runtime-coverage",
-            source_document_key: "runtime-coverage.document",
-            generator_build_id: "git:0123456789abcdef",
-            parameters_and_inputs_digest: [0x11; 32],
-            frontend_options_digest: [0x22; 32],
-            random_seed: Some(42),
-            provenance: "repository:laneflow",
-        },
-        &limits,
-    )
-    .expect("source header");
-    let mut module = SyntheticModuleBuilder::new(header, &limits).expect("synthetic module");
-    configure(&mut module);
-    let mut unit = CompilationUnitBuilder::new(limits);
-    unit.add_synthetic_module(module.finish().expect("finished module"))
-        .expect("compilation module");
-    let output = Compiler::new()
-        .compile(unit.build().expect("compilation unit"))
-        .unwrap_or_else(|bundle| {
-            panic!(
-                "compiled output diagnostics: {:?}",
-                bundle
-                    .diagnostics()
-                    .iter()
-                    .map(|diagnostic| (diagnostic.code(), diagnostic.payload()))
-                    .collect::<Vec<_>>()
-            )
-        });
-    let provenance = PortableEmissionProvenance::try_new("laneflow-runtime-coverage-v1")
-        .expect("portable provenance");
-    let candidate = emit_portable_candidate(
-        &output,
-        &provenance,
-        FormatLimits::HARD,
-        PortableDiffBase::Genesis,
-    )
-    .expect("portable candidate");
-    let checked = check_post_emission_bundle(
-        candidate.canonical_artifact().bytes(),
-        candidate.source_map().bytes(),
-        candidate.semantic_diff().bytes(),
-        candidate.expected_semantic_diff_base(),
-        FormatLimits::HARD,
-    )
-    .expect("post-emission checked bundle");
-    build_shared_network_revision(
-        checked.canonical_network_input(),
-        SharedNetworkBuildOptions::new(
-            SpatialBuildOption::Omit,
-            SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 16 * 1_024 * 1_024),
-        ),
-    )
-    .expect("shared network revision")
 }
 
 fn compile_road_editing_output(module: lfre::RoadEditingSourceModule) -> CompilationOutput {
@@ -2017,22 +1945,6 @@ fn register_named(world: &mut TrafficWorld, keys: &[&str]) -> RouteHandle {
     world
         .register_route(RouteRegisterInput::new(edges))
         .expect("register")
-}
-
-fn add_standard_profiles(module: &mut SyntheticModuleBuilder) {
-    module
-        .add_participant_class(ParticipantClassInput {
-            participant_class_key: "road-user",
-            extends: None,
-        })
-        .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: iidm(),
-        })
-        .expect("profile");
 }
 
 fn compile_virtual_parking_revision(virtual_capacity: u32) -> Arc<SharedNetworkRevision> {
