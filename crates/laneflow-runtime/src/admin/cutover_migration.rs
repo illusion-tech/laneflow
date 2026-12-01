@@ -620,6 +620,7 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
             waiting_preview_payloads: Vec::new(),
             next_states,
             motion_next,
+            handoff_buffers: Default::default(),
             motion_kernel: world.workspace.motion_kernel,
             waiting_preview_inputs: Vec::new(),
             waiting_preview_slots: Vec::new(),

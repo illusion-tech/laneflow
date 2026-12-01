@@ -1,4 +1,6 @@
 //! L1 同拍横移申请的故障注入。逐拍对照独立世界，保存进入拍及末态的规范快照。
+#[path = "lane_change_retry/continuation.rs"]
+mod continuation;
 #[path = "lane_change_retry/driver.rs"]
 mod driver;
 

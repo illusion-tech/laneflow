@@ -476,6 +476,7 @@ impl crate::kernel::state::WorldState {
                 waiting_preview_payloads: Vec::new(),
                 next_states,
                 motion_next,
+                handoff_buffers: Default::default(),
                 motion_kernel: install_motion_kernel(),
                 waiting_preview_inputs: Vec::new(),
                 waiting_preview_slots: Vec::new(),
