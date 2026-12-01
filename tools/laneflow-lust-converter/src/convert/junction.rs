@@ -32,7 +32,11 @@ pub fn normalize_junctions(
     network: &SumoNetwork,
     stub_weld_gate: &StubWeldGate,
 ) -> Result<NormalizedTopology> {
-    normalize_junctions_diagnosed(network, stub_weld_gate).map_err(|failure| failure.error)
+    normalize_junctions_impl(
+        network,
+        stub_weld_gate,
+        &mut NormalizationFailureKind::Unclassified,
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,12 +45,14 @@ pub(crate) enum NormalizationFailureKind {
     Unclassified,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct NormalizationFailure {
     pub kind: NormalizationFailureKind,
     pub error: Error,
 }
 
+#[cfg(test)]
 pub(super) fn normalize_junctions_diagnosed(
     network: &SumoNetwork,
     stub_weld_gate: &StubWeldGate,

@@ -10,7 +10,9 @@ publish = false
 [dependencies]
 laneflow-compiler = { version = "0.0.0", path = "../../crates/laneflow-compiler" }
 laneflow-format = { version = "0.0.0", path = "../../crates/laneflow-format" }
-laneflow-spatial = { version = "0.0.0", path = "../../crates/laneflow-spatial" }
+laneflow-runtime = { version = "0.0.0", path = "../../crates/laneflow-runtime" }
+laneflow-static-contract = { version = "0.0.0", path = "../../crates/laneflow-static-contract" }
+laneflow-static-network = { version = "0.0.0", path = "../../crates/laneflow-static-network" }
 roxmltree = "0.21.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }

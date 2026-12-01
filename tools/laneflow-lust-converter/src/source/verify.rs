@@ -828,6 +828,7 @@ mod source_table_tests {
         assert_eq!(
             config,
             LustConverterConfig {
+                delivery: crate::config::Delivery::Diagnostic,
                 source_dir: PathBuf::from("C:/tmp/lust"),
                 output_dir: PathBuf::from("C:/tmp/out"),
                 converter_commit: None,

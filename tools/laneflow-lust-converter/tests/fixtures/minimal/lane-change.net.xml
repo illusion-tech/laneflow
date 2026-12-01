@@ -1,0 +1,12 @@
+<net version="0.27">
+<location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+<edge id="A" from="X" to="J1"><lane id="A_0" index="0" speed="3" length="40" shape="6766.88,5727.52 6806.88,5727.52"/></edge>
+<edge id="B" from="J1" to="J2"><lane id="B_0" index="0" speed="3" length="120" shape="6811.88,5727.52 6931.88,5727.52"/><lane id="B_1" index="1" speed="3" length="120" shape="6811.88,5730.72 6931.88,5730.72"/></edge>
+<edge id="C" from="J2" to="Z"><lane id="C_0" index="0" speed="3" length="40" shape="6936.88,5730.72 6976.88,5730.72"/></edge>
+<edge id=":J1_0" function="internal"><lane id=":J1_0_0" index="0" speed="3" length="5" shape="6806.88,5727.52 6811.88,5727.52"/></edge>
+<edge id=":J2_0" function="internal"><lane id=":J2_0_0" index="0" speed="3" length="5" shape="6931.88,5730.72 6936.88,5730.72"/></edge>
+<junction id="X" type="dead_end" incLanes="" intLanes=""/><junction id="Z" type="dead_end" incLanes="C_0" intLanes=""/>
+<junction id="J1" type="priority" incLanes="A_0" intLanes=":J1_0_0"/><junction id="J2" type="priority" incLanes="B_0 B_1" intLanes=":J2_0_0"/>
+<connection from="A" to="B" fromLane="0" toLane="0" via=":J1_0_0"/><connection from=":J1_0" to="B" fromLane="0" toLane="0"/>
+<connection from="B" to="C" fromLane="1" toLane="0" via=":J2_0_0"/><connection from=":J2_0" to="C" fromLane="0" toLane="0"/>
+</net>

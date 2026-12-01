@@ -2,14 +2,17 @@
 
 use std::collections::HashMap;
 
+pub(crate) mod compiled;
+
 use crate::{
-    Error, Result,
-    convert::junction::NormalizedTopology,
-    convert::population::PopulationRecord,
-    output::model::{ManeuverPath, Route},
-    sumo::{SUMO_ID_PREFIX, SumoNetwork},
+    Error, Result, convert::population::PopulationRecord, output::model::Route, sumo::SumoNetwork,
+};
+#[cfg(test)]
+use crate::{
+    convert::junction::NormalizedTopology, output::model::ManeuverPath, sumo::SUMO_ID_PREFIX,
 };
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 struct HopOption {
     from_lane: u32,
@@ -37,7 +40,8 @@ pub(crate) struct RoutePopulationBundle {
     pub records: Vec<BoundPopulationRecord>,
 }
 
-/// Expand selected population road routes and dedupe identical lane sequences.
+/// 固定源严格续行基线，用于与可执行路线的换道需求作对照。
+#[cfg(test)]
 pub(crate) fn build_routes_and_bind_population(
     network: &SumoNetwork,
     topology: &NormalizedTopology,
@@ -62,6 +66,7 @@ pub(crate) fn build_routes_and_bind_population(
             routes.push(Route {
                 id: id.clone(),
                 edge_ids: lane_edge_ids,
+                handoffs: Vec::new(),
             });
             id
         };
@@ -80,6 +85,7 @@ pub(crate) fn build_routes_and_bind_population(
     Ok(RoutePopulationBundle { routes, records })
 }
 
+#[cfg(test)]
 trait RouteObserver {
     fn start_lanes(&mut self, _lanes: &[u32]) {}
     fn state(&mut self, _occurrence: usize, _lane: u32, _result: bool, _cached: bool) {}
@@ -91,10 +97,13 @@ trait RouteObserver {
     }
 }
 
+#[cfg(test)]
 struct NoopObserver;
 
+#[cfg(test)]
 impl RouteObserver for NoopObserver {}
 
+#[cfg(test)]
 fn expand_road_route(
     network: &SumoNetwork,
     lanes_by_edge: &HashMap<&str, Vec<u32>>,
@@ -110,6 +119,7 @@ fn expand_road_route(
     )
 }
 
+#[cfg(test)]
 fn expand_road_route_with_observer(
     network: &SumoNetwork,
     lanes_by_edge: &HashMap<&str, Vec<u32>>,
@@ -183,6 +193,7 @@ pub(super) fn population_route_failures(
         .collect()
 }
 
+#[cfg(test)]
 fn can_complete_with_observer(
     lanes_by_edge: &HashMap<&str, Vec<u32>>,
     hops: &HashMap<(String, String), Vec<HopOption>>,
@@ -225,6 +236,7 @@ fn can_complete_with_observer(
     result
 }
 
+#[cfg(test)]
 fn materialize_path_with_observer(
     network: &SumoNetwork,
     lanes_by_edge: &HashMap<&str, Vec<u32>>,
@@ -282,10 +294,11 @@ fn materialize_path_with_observer(
     Ok(lane_edge_ids)
 }
 
-/// 按需内部诊断；默认转换不调用，非测试构建不因入口暂未接入而删除这些实现。
-#[cfg_attr(not(test), allow(dead_code))]
+/// 历史严格续行基线的诊断对照。
+#[cfg(test)]
 pub(crate) mod diagnostics;
 
+#[cfg(test)]
 fn build_hop_index(topology: &NormalizedTopology) -> HashMap<(String, String), Vec<HopOption>> {
     let path_by_id: HashMap<&str, &ManeuverPath> = topology
         .maneuver_paths
@@ -317,6 +330,7 @@ fn build_hop_index(topology: &NormalizedTopology) -> HashMap<(String, String), V
     hops
 }
 
+#[cfg(test)]
 fn build_external_lanes_by_edge(network: &SumoNetwork) -> HashMap<&str, Vec<u32>> {
     let mut lanes_by_edge: HashMap<&str, Vec<u32>> = HashMap::new();
     for lane in &network.lanes {
@@ -335,6 +349,7 @@ fn build_external_lanes_by_edge(network: &SumoNetwork) -> HashMap<&str, Vec<u32>
     lanes_by_edge
 }
 
+#[cfg(test)]
 fn validate_known_edges(
     network: &SumoNetwork,
     road_edge_ids: &[String],
@@ -355,20 +370,39 @@ fn validate_known_edges(
     Ok(())
 }
 
-/// 诊断模式的入选集 route 边引用校验（#253 W2）：只校验存在性与非 internal，
-/// 不展开 lane 级路径（#806 实现语义缺口的既定立场不变）——K3(a) 失败域
-/// 不因转换模式而豁免，诊断清单不得静默收录引用不存在/internal 边的入选
-/// 车辆。
+/// 正式与诊断模式均先验证入选行程的道路引用，保留源顺序上的第一条错误。
 pub(crate) fn validate_population_route_edges(
     network: &SumoNetwork,
     population: &[PopulationRecord],
 ) -> Result<()> {
+    let roads: HashMap<_, _> = network
+        .edges
+        .iter()
+        .map(|edge| (edge.id.as_str(), edge.function_internal))
+        .collect();
     for record in population {
-        validate_known_edges(network, &record.road_edge_ids, &record.vehicle_id)?;
+        for id in &record.road_edge_ids {
+            match roads.get(id.as_str()) {
+                Some(false) => {}
+                Some(true) => {
+                    return Err(Error::SumoModel(format!(
+                        "DUE vehicle {:?} route references internal edge {id:?}",
+                        record.vehicle_id
+                    )));
+                }
+                None => {
+                    return Err(Error::SumoModel(format!(
+                        "DUE vehicle {:?} references unknown road edge {id:?}",
+                        record.vehicle_id
+                    )));
+                }
+            }
+        }
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn lane_laneflow_id(network: &SumoNetwork, edge_id: &str, lane_index: u32) -> Result<String> {
     network
         .lanes

@@ -1,10 +1,9 @@
 //! LuST Scenario v2.0 converter（#253）。
 //!
-//! 公开面是 CLI（`src/main.rs`）所需的最小闭包：`verify_source` / `convert`
-//! 两个入口、pinned 常量与错误类型。其余实现（拓扑转换、诊断清单、信号、
-//! population/routes、provenance 等）为 crate 私有——「library caller 可
-//! 冒名/滥用」一类问题在结构上不存在（#253 复审决议）。
+//! [`verify_source`] 核验固定源集，[`convert`] 按配置交付诊断报告或可执行制品。
+//! 工作负载宿主用 [`read_route_catalog`] 读取与已安装路网配对的路线登记输入。
 
+mod catalog;
 mod config;
 mod convert;
 mod error;
@@ -12,6 +11,7 @@ mod output;
 mod source;
 mod sumo;
 
+pub use catalog::read_route_catalog;
 pub use error::Error;
 pub(crate) use error::Result;
 pub use source::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, VerifiedSourceSet};
@@ -40,10 +40,8 @@ pub fn verify_source(source_dir: &Path) -> Result<VerifiedSourceSet> {
 /// Verify pinned source and write the deterministic artifact set plus
 /// provenance under the configured `output_dir`.
 ///
-/// CLI `convert` 固定走诊断模式（`emit_infeasibility_report: true`）：交付
-/// 不可行诊断清单、conversion report、manifest、source tar 与 provenance——
-/// **不**产出 `network.lfca` / `routes.toml` / `lust-static.tar`
-/// （`ConvertOutputPaths` 对应字段为 `None`）。
+/// 默认交付全网不可行诊断清单。`delivery = "executable"` 要求先编译完整路网，
+/// 再展开每条入选行程，成功时交付配对的 LFCA、路线目录与静态制品包。
 ///
 /// # Errors
 ///

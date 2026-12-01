@@ -70,8 +70,26 @@ pub struct SumoLane {
     pub index: u32,
     pub length: ExactDecimal,
     pub speed: ExactDecimal,
+    pub width: Option<ExactDecimal>,
+    pub passenger: PassengerAccess,
     pub shape: Vec<(ExactDecimal, ExactDecimal)>,
     pub function_internal: bool,
+}
+
+/// LuST 的六种入选车型共用 SUMO 的 passenger 类别。方向依源行驶方向。
+#[derive(Clone, Copy, Debug)]
+pub struct PassengerAccess {
+    pub allowed: bool,
+    pub change_left: Crossing,
+    pub change_right: Crossing,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Crossing {
+    Allowed,
+    PassengerDenied,
+    /// 许可限定了车型，而 LFCA 的具名跨越规则仅能按方向表达。
+    ClassRestricted,
 }
 
 impl SumoLane {

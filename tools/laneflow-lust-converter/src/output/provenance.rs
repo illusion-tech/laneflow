@@ -33,6 +33,9 @@ pub struct ReleaseAssetUrls {
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SemanticConfig {
+    /// 旧诊断配置按既有字节求摘要；可执行模式另有明确的生成语义。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::config::Delivery>,
     pub source_bundle_url: Option<String>,
     pub static_bundle_url: Option<String>,
 }
@@ -462,6 +465,7 @@ mod tests {
             SemanticConfig {
                 source_bundle_url: Some("https://example.invalid/a.tar".to_owned()),
                 static_bundle_url: None,
+                ..SemanticConfig::default()
             },
             &source_tar,
             &static_tar,

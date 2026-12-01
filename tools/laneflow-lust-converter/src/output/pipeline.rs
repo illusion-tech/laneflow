@@ -70,7 +70,7 @@ pub struct ConvertOutputPaths {
     pub routes: Option<PathBuf>,
     pub manifest: PathBuf,
     pub conversion_report: PathBuf,
-    pub infeasibility_survey: PathBuf,
+    pub infeasibility_survey: Option<PathBuf>,
     pub source_tar: PathBuf,
     /// 诊断模式不产出 static tar（static bundle 不交付），为 None。
     pub static_tar: Option<PathBuf>,
@@ -100,12 +100,12 @@ pub fn convert_with_config(
     }
     // 中断恢复先于一切可失败操作：source 验证、转换、provenance、staging
     // 任一失败都到不了 publish——上次运行在 swap 中途被杀时，在此恢复
-    // output_dir 的旧交付集。公开入口固定诊断模式（convert_verified 的
-    // options 硬编码 emit_infeasibility_report），交付名列表同源。
-    let deliverables: Vec<(&'static str, &'static str)> = deliverable_names(true)
-        .into_iter()
-        .map(|name| (name, name))
-        .collect();
+    // output_dir 的旧交付集。备份覆盖两种交付模式的受管文件。
+    let deliverables: Vec<(&'static str, &'static str)> =
+        deliverable_names(config.delivery == crate::config::Delivery::Diagnostic)
+            .into_iter()
+            .map(|name| (name, name))
+            .collect();
     // 持锁前把 output_dir 锚定到稳定绝对路径：入口 cwd 是绝对化回退的
     // 基准，避免相对 output_dir 被进程级 set_current_dir 漂移改指。
     let entry_cwd = std::env::current_dir().map_err(|source| Error::Validation {
@@ -171,14 +171,11 @@ fn convert_verified(
     let poly_xml = read_verified(verified, "scenario/lust.poly.xml")?;
     let license_md = read_verified(verified, "LICENSE.md")?;
 
-    // G1 验收重划后 converter 的交付物是确定性不可行诊断清单（network.lfca
-    // 编译另立 G1）；CLI 的 convert 因此显式走诊断模式（#253 C1）——默认
-    // fail-fast 语义不变（TopologyConvertOptions::default 仍 fail-fast，见
-    // 全网测试的 fail-fast 断言）。
+    // 两种交付均验证固定源、精确人口及来源位置。
     let options = TopologyConvertOptions {
         require_lust_location_anchors: true,
         require_lust_population_count: true,
-        emit_infeasibility_report: true,
+        emit_infeasibility_report: config.delivery == crate::config::Delivery::Diagnostic,
         ..TopologyConvertOptions::default()
     };
     // verify-source 已校验 revision + pinned digest；read_verified 在消费时
@@ -200,14 +197,9 @@ fn convert_verified(
         .topology
         .infeasibility_report
         .as_ref()
-        .expect("diagnostic mode delivers the infeasibility survey")
-        .rendered
-        .clone();
+        .map(|report| report.rendered.as_bytes());
 
-    // 输出集合按模式自洽（#253 N1；G1 §3.6「落地前 network.lfca 静态 bundle
-    // 不交付」）：诊断模式交付 survey + routes/manifest/report + source tar +
-    // provenance——不打包零字节 network.lfca、不产出 static tar，manifest /
-    // provenance 认证 survey 而非空 LFCA。fail-fast 默认路径产物逻辑不变。
+    // 清单仅索引本次实际生成的文件。
     let diagnostic = static_artifacts.topology.infeasibility_report.is_some();
     let network = parse_sumo_network_xml(&net_xml)?;
     let counts = &static_artifacts.topology.counts;
@@ -235,7 +227,7 @@ fn convert_verified(
         unclaimed_signal_arms: static_artifacts.signal_health.clone(),
         major_minor_green_collapsed: true,
         network_lfca_bytes: (!diagnostic).then(|| static_artifacts.topology.network_lfca.clone()),
-        infeasibility_survey_bytes: diagnostic.then(|| survey.clone().into_bytes()),
+        infeasibility_survey_bytes: survey.map(<[u8]>::to_vec),
         routes_toml_bytes: static_artifacts.routes_toml.clone(),
         manifest_bytes: manifest.clone(),
     })?;
@@ -313,7 +305,7 @@ fn convert_verified(
         static_tar: static_tar.as_deref(),
         network_lfca_bytes: (!diagnostic)
             .then_some(static_artifacts.topology.network_lfca.as_slice()),
-        infeasibility_survey_bytes: diagnostic.then_some(survey.as_bytes()),
+        infeasibility_survey_bytes: survey,
         routes_toml_bytes: static_artifacts.routes_toml.as_deref(),
         manifest_bytes: manifest.as_slice(),
         conversion_report_bytes: report.as_slice(),
@@ -348,7 +340,7 @@ fn convert_verified(
             conversion_report: sha256_digest(&report),
             source_tar: sha256_digest(source_tar.bytes()),
             static_tar: static_tar.as_ref().map(|tar| sha256_digest(tar)),
-            infeasibility_survey: diagnostic.then(|| sha256_digest(survey.as_bytes())),
+            infeasibility_survey: survey.map(sha256_digest),
         },
     })?;
 
@@ -374,7 +366,7 @@ fn convert_verified(
             (ROUTES_NAME, static_artifacts.routes_toml.as_deref()),
             (MANIFEST_NAME, Some(manifest.as_slice())),
             (REPORT_NAME, Some(report.as_slice())),
-            (SURVEY_NAME, Some(survey.as_bytes())),
+            (SURVEY_NAME, survey),
             (SOURCE_TAR_NAME, Some(source_tar.bytes())),
             (STATIC_TAR_NAME, static_tar.as_deref()),
             (SEMANTIC_NAME, Some(semantic.as_slice())),
@@ -451,7 +443,7 @@ fn convert_verified(
             .map(|_| config.output_dir.join(ROUTES_NAME)),
         manifest: config.output_dir.join(MANIFEST_NAME),
         conversion_report: config.output_dir.join(REPORT_NAME),
-        infeasibility_survey: config.output_dir.join(SURVEY_NAME),
+        infeasibility_survey: diagnostic.then(|| config.output_dir.join(SURVEY_NAME)),
         source_tar: config.output_dir.join(SOURCE_TAR_NAME),
         static_tar: static_tar
             .as_ref()
@@ -468,6 +460,7 @@ fn convert_verified(
 /// 比对身份）。
 fn semantic_config(config: &LustConverterConfig, diagnostic: bool) -> SemanticConfig {
     SemanticConfig {
+        delivery: (!diagnostic).then_some(crate::config::Delivery::Executable),
         source_bundle_url: config.source_bundle_url.clone(),
         static_bundle_url: if diagnostic {
             None
@@ -656,7 +649,11 @@ fn deliverable_names(diagnostic: bool) -> Vec<&'static str> {
         names.push(NETWORK_LFCA_NAME);
         names.push(ROUTES_NAME);
     }
-    names.extend([MANIFEST_NAME, REPORT_NAME, SURVEY_NAME, SOURCE_TAR_NAME]);
+    names.extend([MANIFEST_NAME, REPORT_NAME]);
+    if diagnostic {
+        names.push(SURVEY_NAME);
+    }
+    names.push(SOURCE_TAR_NAME);
     if !diagnostic {
         names.push(STATIC_TAR_NAME);
     }
@@ -853,7 +850,7 @@ fn swap_outputs(
 /// 受管文件名：交付名 ∪ 排除产物名（M2）。
 fn managed_names(staged: &[(&'static str, &'static str)]) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = staged.iter().map(|(name, _)| *name).collect();
-    for excluded in [NETWORK_LFCA_NAME, STATIC_TAR_NAME, ROUTES_NAME] {
+    for excluded in [NETWORK_LFCA_NAME, STATIC_TAR_NAME, ROUTES_NAME, SURVEY_NAME] {
         if !names.contains(&excluded) {
             names.push(excluded);
         }
@@ -1287,10 +1284,8 @@ fn resolve_converter_commit(config: &LustConverterConfig) -> Result<String> {
     Ok(head)
 }
 
-/// manifest 以 size + SHA-256 配对交付物（#253 N1）：诊断模式配对
-/// `issue253-infeasible-survey.md` / `routes.toml`（不索引不存在的
-/// network.lfca）；fail-fast 路径配对 `network.lfca` / `routes.toml`。
-fn build_manifest_toml(
+/// 清单用长度和 SHA-256 标识诊断清单，或配对可执行的 LFCA 和路线目录。
+pub(crate) fn build_manifest_toml(
     artifacts: &crate::convert::topology::StaticConversionArtifacts,
     diagnostic: bool,
 ) -> Result<Vec<u8>> {
@@ -1392,6 +1387,21 @@ mod tests {
         );
         assert!(output.join("issue253-infeasible-survey.md").exists());
         assert!(!output.join("network.lfca").exists(), "排除产物已清除");
+        std::fs::write(staging.join("network.lfca"), b"new network").unwrap();
+        let executable = &[
+            (super::NETWORK_LFCA_NAME, super::NETWORK_LFCA_NAME),
+            (MANIFEST_NAME, MANIFEST_NAME),
+        ];
+        assert!(publish_outputs(&staging, &output, executable).is_err());
+        assert_eq!(std::fs::read(output.join(SURVEY_NAME)).unwrap(), b"survey");
+        std::fs::write(staging.join("network.lfca"), b"new network").unwrap();
+        std::fs::write(staging.join(MANIFEST_NAME), b"executable").unwrap();
+        publish_outputs(&staging, &output, executable).unwrap();
+        assert!(!output.join(SURVEY_NAME).exists());
+        assert_eq!(
+            std::fs::read(output.join(super::NETWORK_LFCA_NAME)).unwrap(),
+            b"new network"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1823,6 +1833,7 @@ mod tests {
         std::fs::write(output.join(REPORT_NAME), b"crashed-report").expect("crashed");
 
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -1856,6 +1867,7 @@ mod tests {
         // 诊断模式不交付 static bundle：即便配置了 URL 也须排除在语义摘要
         // 之外（未发射资产的 URL 不得参与 configDigest）；fail-fast 模式保留。
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("unused"),
             output_dir: PathBuf::from("unused"),
             converter_commit: None,
@@ -1886,6 +1898,7 @@ mod tests {
         let guard = acquire_output_lock(&output).expect("first lock");
 
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -2399,6 +2412,7 @@ mod tests {
         std::os::unix::fs::symlink("/", &link).expect("symlink to root");
 
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("/nonexistent-lust"),
             output_dir: link.clone(),
             converter_commit: None,
@@ -2517,6 +2531,7 @@ mod tests {
         // 缺省时记录 converter 源码 checkout 的实时 HEAD——构建身份锚定
         // 源码树本身，不再依赖 config/env 透传（也就不存在忘传/传错）。
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,
@@ -2533,6 +2548,7 @@ mod tests {
         // 透传值只作一致性校验：与 checkout HEAD 不符（笔误/陈旧/伪造）
         // 即 fail-closed——provenance 不得声称与源码树无关的 commit。
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: Some("0".repeat(40)),
@@ -2554,6 +2570,7 @@ mod tests {
         // #253 Q7：公开入口先 validate config——空 output_dir 会让 join 落进
         // CWD，M2 的排除产物清除可能误删无关文件。
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::new(),
             converter_commit: None,
@@ -2572,6 +2589,7 @@ mod tests {
         // #253 Q8：config_toml_bytes 必须与生效 config 一致——provenance 的
         // config digest 对实际生效的配置求值。
         let config = crate::config::LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,

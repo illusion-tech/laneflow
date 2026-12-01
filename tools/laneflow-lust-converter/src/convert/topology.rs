@@ -12,7 +12,7 @@ use crate::{
             POPULATION_DEPART_START_SECONDS, select_population,
         },
         profiles::{convert_vehicle_profiles, select_passenger_vtypes},
-        routes::{build_routes_and_bind_population, validate_population_route_edges},
+        routes::{compiled, validate_population_route_edges},
         signals::convert_signals,
     },
     output::{
@@ -20,7 +20,7 @@ use crate::{
         geom::ReportSource,
         model::{
             Centerline, LaneEdge, LaneGraph, Parking, PopulationSelection, PopulationTableRecord,
-            Route, RoutesToml, SpatialEdge, SpatialPackage, TrafficPackage, Units, VehicleProfile,
+            RoutesToml, SpatialEdge, SpatialPackage, TrafficPackage, Units, VehicleProfile,
         },
     },
     sumo::{
@@ -63,8 +63,7 @@ impl Default for TopologyConvertOptions {
 pub struct StaticConversionArtifacts {
     /// Topology artifacts（诊断清单或编译产物）。
     pub topology: TopologyArtifacts,
-    /// DUE route catalog + population table；诊断模式（#253 L1 绕过未完成的
-    /// lane-level 展开）为 None——不产出 routes.toml。
+    /// 可执行模式交付 DUE 路线目录和人口表。诊断模式单独交付道路调查结果。
     pub routes_toml: Option<Vec<u8>>,
     pub population_record_count: usize,
     /// 选中记录的源序数（§4 契约：进转换报告，诊断模式亦不例外）。
@@ -93,7 +92,6 @@ pub(crate) fn convert_network_topology_with_tll_and_profiles(
         network,
         tll_programs,
         vehicle_profiles,
-        &[],
         options,
         report_source,
     )?;
@@ -112,22 +110,22 @@ pub(crate) fn convert_static_with_due(
     // population 选取与健康事实（精确 10,000 计数）两模式都保留。
     let population = select_population(due_vehicles, options.require_lust_population_count)?;
 
-    // #253 L1：诊断模式绕过未完成的 lane-level route 展开（`can_complete`
-    // 禁止边内换道，真实 DUE 路线存在不可展开记录——实现语义缺口，
-    // 由 §4/§3.6 的「routes.toml 实现中」边界约束）。不展开即不产
-    // routes.toml（None）；fail-fast 路径保持原语义（展开失败仍 fail-closed）。
-    // #253 W2：跳过的是展开，不是入选集校验——诊断模式仍执行 route 边引用
-    // 存在性/非 internal 校验（K3(a) 失败域不因模式而豁免）。
-    let (routes, routes_toml, population_record_count) = if options.emit_infeasibility_report {
-        validate_population_route_edges(network, &population)?;
-        (Vec::new(), None, population.len())
+    validate_population_route_edges(network, &population)?;
+    let (topology, signal_health) = convert_network_packages(
+        network,
+        tll_programs,
+        vehicle_profiles,
+        options,
+        report_source,
+    )?;
+    let (route_count, routes_toml) = if options.emit_infeasibility_report {
+        (0, None)
     } else {
-        // 归一化只在 fail-fast 的 route 展开分支需要——诊断模式的结果由
-        // convert_network_packages 内部归一化产出，此处不再重复计算。
-        let topology_norm = normalize_junctions(network, &stub_weld_gate(options, &report_source))?;
-        let bundle = build_routes_and_bind_population(network, &topology_norm, &population)?;
+        let revision = compiled::checked_revision(&topology.network_lfca)?;
+        let bundle = compiled::build(network, &revision, &population)?;
+        let count = bundle.routes.len();
         let table = RoutesToml {
-            format_version: "0.1",
+            format_version: "0.2",
             selection: PopulationSelection {
                 depart_start_seconds: POPULATION_DEPART_START_SECONDS,
                 depart_end_seconds_exclusive: POPULATION_DEPART_END_SECONDS,
@@ -138,7 +136,7 @@ pub(crate) fn convert_static_with_due(
                 selected_count: u64::try_from(bundle.records.len()).expect("count fits u64"),
                 route_catalog_count: u64::try_from(bundle.routes.len()).expect("count fits u64"),
             },
-            routes: bundle.routes.clone(),
+            routes: bundle.routes,
             records: bundle
                 .records
                 .iter()
@@ -159,24 +157,11 @@ pub(crate) fn convert_static_with_due(
                 document: "routes.toml",
                 source,
             })?;
-        (
-            bundle.routes,
-            Some(routes_toml.into_bytes()),
-            bundle.records.len(),
-        )
+        (count, Some(routes_toml.into_bytes()))
     };
 
-    let (topology, signal_health) = convert_network_packages(
-        network,
-        tll_programs,
-        vehicle_profiles,
-        &routes,
-        options,
-        report_source,
-    )?;
-
     Ok(StaticConversionArtifacts {
-        population_record_count,
+        population_record_count: population.len(),
         population_ordinals: population
             .iter()
             .map(|record| crate::convert::population::PopulationOrdinal {
@@ -185,7 +170,7 @@ pub(crate) fn convert_static_with_due(
                 source_vehicle_ordinal: record.source_vehicle_ordinal,
             })
             .collect(),
-        route_count: routes.len(),
+        route_count,
         topology,
         routes_toml,
         signal_health,
@@ -256,7 +241,6 @@ fn convert_network_packages(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
     vehicle_profiles: &[VehicleProfile],
-    routes: &[Route],
     options: &TopologyConvertOptions,
     report_source: ReportSource,
 ) -> Result<(
@@ -314,6 +298,14 @@ fn convert_network_packages(
             id: id.clone(),
             length,
             speed_limit,
+            road: (!lane.function_internal).then(|| lane.edge_id.clone()),
+            index: lane.index,
+            width: lane
+                .width
+                .map(|width| width.to_f64())
+                .transpose()?
+                .unwrap_or(crate::output::emit::SUMO_LANE_WIDTH_METERS),
+            passenger: lane.passenger,
         });
 
         let mut points = Vec::with_capacity(lane.shape.len());
@@ -352,7 +344,6 @@ fn convert_network_packages(
         junctions: topology.junctions,
         movements: topology.movements,
         maneuver_paths: topology.maneuver_paths,
-        routes: routes.to_vec(),
         vehicle_profiles: vehicle_profiles.to_vec(),
         signals,
         parking: Parking {

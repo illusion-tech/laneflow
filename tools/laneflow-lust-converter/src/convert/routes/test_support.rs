@@ -605,7 +605,7 @@ mod evidence {
 
         let fail_fast_error = gap
             .combined(&TopologyConvertOptions::default())
-            .expect_err("combined fail-fast route error");
+            .expect_err("unemittable junction geometry");
         let fail_fast_case = with_error(
             new_case(
                 "fail-fast-gap",
@@ -614,7 +614,7 @@ mod evidence {
                 "combined-fail-fast",
                 &gap_topology,
                 &gap_population,
-                "combined static conversion after rejected route expansion",
+                "junction geometry rejected before route expansion",
             ),
             fail_fast_error,
         );
@@ -958,8 +958,14 @@ mod evidence {
 
         assert_error(case("direct-gap"), NO_COMPLETE_ROUTE_ERROR);
         assert_eq!(case("direct-gap").stage, "direct-route-expansion");
-        assert_error(case("fail-fast-gap"), NO_COMPLETE_ROUTE_ERROR);
-        assert_eq!(case("fail-fast-gap").error, case("direct-gap").error);
+        assert!(
+            case("fail-fast-gap")
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("sumo::J2_0_0")
+        );
 
         let diagnostic = case("diagnostic-gap");
         assert_eq!(diagnostic.population.len(), 2);

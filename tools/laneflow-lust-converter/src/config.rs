@@ -13,6 +13,9 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LustConverterConfig {
+    /// 默认交付固定源调查。可执行模式须先通过几何编译与完整入选人口的路线校验。
+    #[serde(default)]
+    pub delivery: Delivery,
     /// Absolute or relative path to a LuST Scenario checkout root.
     pub source_dir: PathBuf,
     /// Directory that will receive static / report outputs.
@@ -28,6 +31,14 @@ pub struct LustConverterConfig {
     /// Optional GitHub Release URL for the static tar asset.
     #[serde(default)]
     pub static_bundle_url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Delivery {
+    #[default]
+    Diagnostic,
+    Executable,
 }
 
 impl LustConverterConfig {
@@ -113,6 +124,7 @@ mod tests {
         // 路径必然不等——合法转换会在交付完成后误报锚点漂移；validate 直接
         // fail-closed。
         let config = LustConverterConfig {
+            delivery: crate::config::Delivery::Diagnostic,
             source_dir: PathBuf::from("src"),
             output_dir: PathBuf::from("new/../out"),
             converter_commit: None,
@@ -132,6 +144,7 @@ mod tests {
         // 相对路径，不同 cwd 的转换各持各锁却发布进同一目录。一律拒绝。
         for output_dir in ["/", "."] {
             let config = LustConverterConfig {
+                delivery: crate::config::Delivery::Diagnostic,
                 source_dir: PathBuf::from("src"),
                 output_dir: PathBuf::from(output_dir),
                 converter_commit: None,
