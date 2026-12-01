@@ -1014,7 +1014,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
 
     let files = match (rev_range, files_path) {
-        (Some(range), None) => changed_files(range)?,
+        (Some(range), None) => changed_files(&repo_root, range)?,
         (None, Some(path)) => read_files_list(path)?,
         _ => {
             return Err(
@@ -1061,8 +1061,9 @@ fn cargo_metadata() -> Result<String, String> {
 
 /// 完整补丁集（合同 §5 输入语义）：`--name-status -z` 逐 token 解析，
 /// 重命名 / 复制的新旧两侧都参与归类。
-fn changed_files(rev_range: &str) -> Result<BTreeSet<String>, String> {
+fn changed_files(repo: &Path, rev_range: &str) -> Result<BTreeSet<String>, String> {
     let output = std::process::Command::new("git")
+        .current_dir(repo)
         .args(["diff", "--name-status", "-z", rev_range])
         .output()
         .map_err(|error| format!("ci-plan: 无法启动 git diff：{error}"))?;
@@ -1289,33 +1290,83 @@ fn append_step_outputs(outputs: &str) -> Result<(), String> {
 }
 
 fn event_plan(event_name: &str) -> Result<Plan, String> {
-    let files = event_changed_files(event_name)?;
+    let repo = repo_root()?;
+    let files = event_changed_files(event_name, &repo, &event_path()?)?;
     let workspace = Workspace::parse(&cargo_metadata()?)?;
     let registry = Registry::parse(REGISTRY_TOML)?;
-    let registry_check = check_registry(&workspace, &repo_root()?, &registry)?;
+    let registry_check = check_registry(&workspace, &repo, &registry)?;
     Ok(build_plan(&files, &workspace, &registry, registry_check))
 }
 
-fn event_changed_files(event_name: &str) -> Result<BTreeSet<String>, String> {
-    let event_path =
-        std::env::var("GITHUB_EVENT_PATH").map_err(|_| "GITHUB_EVENT_PATH 未设置".to_owned())?;
-    let payload_text = std::fs::read_to_string(&event_path)
-        .map_err(|error| format!("无法读取事件载荷 `{event_path}`：{error}"))?;
+/// 事件载荷文件（runner 提供）。
+fn event_path() -> Result<PathBuf, String> {
+    std::env::var("GITHUB_EVENT_PATH")
+        .map(PathBuf::from)
+        .map_err(|_| "GITHUB_EVENT_PATH 未设置".to_owned())
+}
+
+/// 事件的完整差异（合同 §5 输入语义）：合并快照 / 组头对其 base 提交对象的
+/// 差异。merge_group 的 base 取载荷的 `base_sha`；pull_request 的 base 取
+/// 合并快照自身的 base 父提交——载荷的 `pull_request.base.sha` 不保证跟上
+/// base 分支，滞后时差异会混进两次提交之间合入主干的变更（#1641）。
+fn event_changed_files(
+    event_name: &str,
+    repo: &Path,
+    event_path: &Path,
+) -> Result<BTreeSet<String>, String> {
+    let payload_text = std::fs::read_to_string(event_path)
+        .map_err(|error| format!("无法读取事件载荷 `{}`：{error}", event_path.display()))?;
     let payload: serde_json::Value = serde_json::from_str(&payload_text)
         .map_err(|error| format!("事件载荷不是合法 JSON：{error}"))?;
-    let base = event_base(&payload, event_name)?;
-    // 完整差异语义（合同 §5）：合并快照 / 组头对该 base 提交对象的差异。
+    let payload_base = event_base(&payload, event_name)?;
+    let base = if event_name == "pull_request" {
+        let base = snapshot_base(repo)?;
+        if base != payload_base {
+            println!(
+                "事件载荷的 base {payload_base} 与合并快照的 base {base} 不同，按快照的 base 计算差异"
+            );
+        }
+        base
+    } else {
+        payload_base
+    };
+    git_text(repo, &["fetch", "--no-tags", "origin", &base])?;
+    changed_files(repo, &format!("{base}..HEAD"))
+}
+
+/// PR 合并快照的第一父提交，即快照所合并进的 base 提交。
+///
+/// 读提交对象的原始内容：浅克隆把快照当作边界提交，修订历史里看不到它的
+/// 父提交（`HEAD^1` 取不到），`parent` 头仍在。快照不是合并提交时失败关闭——
+/// 猜不出 base 就没有计划。
+fn snapshot_base(repo: &Path) -> Result<String, String> {
+    let commit = git_text(repo, &["cat-file", "commit", "HEAD"])?;
+    let parents: Vec<&str> = commit
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("parent "))
+        .collect();
+    match parents.as_slice() {
+        [base, _, ..] if is_full_sha(base) => Ok((*base).to_owned()),
+        _ => Err("HEAD 不是 PR 合并快照，取不到差异基线".to_owned()),
+    }
+}
+
+/// 在 `repo` 里执行 git，成功返回去掉首尾空白的标准输出。
+fn git_text(repo: &Path, args: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new("git")
-        .args(["fetch", "--no-tags", "origin", &base])
+        .current_dir(repo)
+        .args(args)
         .output()
-        .map_err(|error| format!("无法启动 git fetch：{error}"))?;
+        .map_err(|error| format!("ci-plan: 无法启动 git {}：{error}", args.join(" ")))?;
     if !output.status.success() {
         return Err(format!(
-            "git fetch {base} 失败：{}",
-            String::from_utf8_lossy(&output.stderr)
+            "ci-plan: git {} 失败：{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    changed_files(&format!("{base}..HEAD"))
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 /// 组装影子 summary 的 markdown（纯函数）。代码围栏必须独立成行：
@@ -1327,7 +1378,9 @@ fn plan_markdown(title: &str, summary_text: &str, json_text: &str) -> String {
     )
 }
 
-/// 从事件载荷提取差异基线提交（纯函数）。
+/// 从事件载荷提取 base 引用（纯函数）。merge_group 的 `base_sha` 由合并队列
+/// 给出，直接用作差异基线；pull_request 的 `base.sha` 可能滞后于 base 分支，
+/// 只作对照，差异基线另取合并快照自身（见 [`event_changed_files`]）。
 fn event_base(payload: &serde_json::Value, event_name: &str) -> Result<String, String> {
     let sha = match event_name {
         "pull_request" => payload.pointer("/pull_request/base/sha"),
@@ -1339,11 +1392,14 @@ fn event_base(payload: &serde_json::Value, event_name: &str) -> Result<String, S
         }
     };
     sha.and_then(serde_json::Value::as_str)
-        .filter(|sha| {
-            matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+        .filter(|sha| is_full_sha(sha))
         .map(str::to_owned)
         .ok_or_else(|| format!("事件载荷缺少完整有效的基线提交 SHA（{event_name}）"))
+}
+
+/// 完整提交号：40 位（SHA-1）或 64 位（SHA-256）十六进制。
+fn is_full_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn shadow_failure_markdown(error: &str) -> String {
@@ -2110,6 +2166,251 @@ mod tests {
             let pr = serde_json::json!({"pull_request": {"base": {"sha": invalid}}});
             assert!(event_base(&pr, "pull_request").is_err());
         }
+    }
+
+    /// 在 `repo` 里执行 git，成功返回去掉首尾空白的标准输出（夹具搭建用）。
+    /// 钉住签名、换行与钩子，不继承宿主配置。
+    fn git(repo: &Path, hooks_dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "user.name=ci-plan-test",
+                "-c",
+                "user.email=ci-plan-test@example.invalid",
+                "-c",
+            ])
+            .arg(format!("core.hooksPath={}", hooks_dir.display()))
+            .args(args)
+            .output()
+            .expect("能启动 git");
+        assert!(
+            output.status.success(),
+            "git {args:?} 失败：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// 递归删除。
+    fn remove_tree(path: &Path) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(path)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                remove_tree(&path)?;
+                continue;
+            }
+            clear_readonly(&path)?;
+            std::fs::remove_file(&path)?;
+        }
+        std::fs::remove_dir(path)
+    }
+
+    /// git 的对象文件是只读的，Windows 上不清位就删不掉。此函数只在 Windows
+    /// 编译：清的是只读属性，不改模式位；Unix 上删除只看目录权限，文件模式不动。
+    #[cfg(windows)]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn clear_readonly(path: &Path) -> std::io::Result<()> {
+        let mut permissions = std::fs::metadata(path)?.permissions();
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            std::fs::set_permissions(path, permissions)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn clear_readonly(_path: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// 快照夹具（系统临时目录）：`origin` 是裸仓库，`work` 是只检出快照提交的
+    /// 浅克隆，形态同 PR 事件的 runner 检出。历史：main 在 X 时 `pr` 分支只改
+    /// `docs/design/a.md`（提交 H）；main 前进到 Y，改 `crates/core/src/lib.rs`；
+    /// 快照 M 把 H 合进 Y。
+    struct SnapshotFixture {
+        root: PathBuf,
+        work: PathBuf,
+        /// PR 分叉时的 main 头 X：滞后一个提交的载荷基线。
+        stale_base: String,
+        /// 快照合并进的 main 头 Y。
+        base: String,
+    }
+
+    impl SnapshotFixture {
+        const DOC: &str = "docs/design/a.md";
+        const RUST: &str = "crates/core/src/lib.rs";
+
+        fn new() -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("系统时钟不早于 Unix 纪元")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "laneflow-ci-plan-snapshot-{}-{nanos}",
+                std::process::id()
+            ));
+            let origin = root.join("origin.git");
+            let seed = root.join("seed");
+            let work = root.join("work");
+            let hooks = root.join("no-hooks");
+            std::fs::create_dir_all(&hooks).expect("建得出临时目录");
+            // git 的远端地址用正斜杠路径。
+            let git_path = |path: &Path| path.to_string_lossy().replace('\\', "/");
+            let origin_url = git_path(&origin);
+            let run = |repo: &Path, args: &[&str]| git(repo, &hooks, args);
+            let write = |path: &str, text: &str| {
+                let file = seed.join(path);
+                std::fs::create_dir_all(file.parent().expect("文件有父目录")).expect("建得出目录");
+                std::fs::write(&file, text).expect("写得出文件");
+            };
+            let commit = |message: &str| {
+                run(&seed, &["add", "."]);
+                run(&seed, &["commit", "-q", "-m", message]);
+            };
+            run(&root, &["init", "-q", "--bare", "-b", "main", &origin_url]);
+            run(
+                &origin,
+                &["config", "uploadpack.allowAnySHA1InWant", "true"],
+            );
+            run(&root, &["init", "-q", "-b", "main", &git_path(&seed)]);
+            write(Self::RUST, "pub fn core() {}\n");
+            write(Self::DOC, "base\n");
+            commit("X: base");
+            let stale_base = run(&seed, &["rev-parse", "HEAD"]);
+            run(&seed, &["checkout", "-q", "-b", "pr"]);
+            write(Self::DOC, "pr\n");
+            commit("H: docs only");
+            run(&seed, &["checkout", "-q", "main"]);
+            write(Self::RUST, "pub fn core() { changed_on_main() }\n");
+            commit("Y: rust on main");
+            let base = run(&seed, &["rev-parse", "HEAD"]);
+            run(
+                &seed,
+                &[
+                    "merge",
+                    "-q",
+                    "--no-ff",
+                    "--no-edit",
+                    "-m",
+                    "Merge H into Y",
+                    "pr",
+                ],
+            );
+            run(
+                &seed,
+                &[
+                    "push",
+                    "-q",
+                    &origin_url,
+                    "main",
+                    "pr",
+                    "HEAD:refs/heads/snapshot",
+                ],
+            );
+            run(&root, &["init", "-q", "-b", "main", &git_path(&work)]);
+            run(&work, &["remote", "add", "origin", &origin_url]);
+            run(&work, &["fetch", "-q", "--depth=1", "origin", "snapshot"]);
+            run(&work, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
+            Self {
+                root,
+                work,
+                stale_base,
+                base,
+            }
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            git(&self.work, &self.root.join("no-hooks"), args)
+        }
+
+        /// 写事件载荷并计算该事件下的完整差异。
+        fn changed(
+            &self,
+            event_name: &str,
+            payload: &serde_json::Value,
+        ) -> Result<BTreeSet<String>, String> {
+            let path = self.root.join(format!("event-{event_name}.json"));
+            std::fs::write(&path, payload.to_string()).expect("写得出事件载荷");
+            event_changed_files(event_name, &self.work, &path)
+        }
+    }
+
+    impl Drop for SnapshotFixture {
+        fn drop(&mut self) {
+            let _ = remove_tree(&self.root);
+        }
+    }
+
+    /// PR 的差异基线是合并快照自身的 base，不是载荷的 `base.sha`：载荷滞后
+    /// 一个主干提交时，差异仍只有本 PR 的文件。
+    #[test]
+    fn pull_request_diff_follows_the_snapshot_base_when_the_payload_lags() {
+        let fixture = SnapshotFixture::new();
+        // 前提：浅克隆里修订历史看不到快照的父提交（runner 的形态）。
+        assert!(
+            fixture.git(&["log", "-1", "--format=%P"]).is_empty(),
+            "夹具须是只含快照的浅克隆"
+        );
+        let payload = |base: &str| serde_json::json!({"pull_request": {"base": {"sha": base}}});
+
+        assert_eq!(
+            fixture
+                .changed("pull_request", &payload(&fixture.stale_base))
+                .unwrap(),
+            files(&[SnapshotFixture::DOC]),
+            "载荷基线滞后时不得把主干的提交算进本 PR"
+        );
+        assert_eq!(
+            fixture
+                .changed("pull_request", &payload(&fixture.base))
+                .unwrap(),
+            files(&[SnapshotFixture::DOC])
+        );
+
+        // 前提：按滞后的载荷基线做差异，确实会混进主干的提交。
+        fixture.git(&["fetch", "-q", "--no-tags", "origin", &fixture.stale_base]);
+        assert_eq!(
+            changed_files(&fixture.work, &format!("{}..HEAD", fixture.stale_base)).unwrap(),
+            files(&[SnapshotFixture::DOC, SnapshotFixture::RUST])
+        );
+    }
+
+    /// HEAD 不是合并快照时取不到 base：计划失败，不产出零任务。
+    #[test]
+    fn pull_request_diff_fails_closed_without_a_merge_snapshot() {
+        let fixture = SnapshotFixture::new();
+        // 检出 PR 自己的 head（单个父提交），形态同检出了非合并引用。
+        fixture.git(&["fetch", "-q", "--depth=1", "origin", "pr"]);
+        fixture.git(&["checkout", "-q", "--detach", "FETCH_HEAD"]);
+        let payload = serde_json::json!({"pull_request": {"base": {"sha": fixture.base}}});
+        let error = fixture
+            .changed("pull_request", &payload)
+            .expect_err("非合并提交上须失败");
+        assert!(error.contains("不是 PR 合并快照"), "{error}");
+    }
+
+    /// merge_group 的差异基线仍取载荷的 `base_sha`（合并队列给出）。
+    #[test]
+    fn merge_group_diff_keeps_the_payload_base() {
+        let fixture = SnapshotFixture::new();
+        let payload = |base: &str| serde_json::json!({"merge_group": {"base_sha": base}});
+        assert_eq!(
+            fixture
+                .changed("merge_group", &payload(&fixture.base))
+                .unwrap(),
+            files(&[SnapshotFixture::DOC])
+        );
+        assert_eq!(
+            fixture
+                .changed("merge_group", &payload(&fixture.stale_base))
+                .unwrap(),
+            files(&[SnapshotFixture::DOC, SnapshotFixture::RUST])
+        );
     }
 
     /// 影子失败块：显性、说明不阻断、携带错误原文。

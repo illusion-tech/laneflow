@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-ci-affected-verification-plan"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-26"
+revised_date = "2026-12-01"
 decision_date = "2026-11-19"
 summary = "定义按变更影响生成 CI 验证计划的合同：影响模型、变更三态归类、可靠性规则、全量时机与过渡策略。"
 scope = "CI 各项检查的执行范围选择机制；不改变检查自身的验证语义与 required check 接口。"
@@ -176,9 +176,10 @@ Cargo 图之外的输入关系集中在一个机器可校验的注册表中，�
   输出为任务集及每项的触发原因。它不执行构建、不调度任务，构建与执行
   仍由 cargo、nextest 与现有检查承担。
 - **输入语义**：PR 以 GitHub 合并快照对 base 的完整差异为准（含新增、
-  删除、重命名与移动，不看最后一个提交）；merge_group 按自身 base/head
-  重新计算，不复用任何单 PR 的计划——队列里的组合可能与单 PR 验证时
-  不同。
+  删除、重命名与移动，不看最后一个提交）。base 是快照所合并进的 base 提交，
+  取自快照自身；事件载荷里的 base 引用可能滞后于 base 分支，不作基线。
+  merge_group 按自身 base/head 重新计算，不复用任何单 PR 的计划——队列里的
+  组合可能与单 PR 验证时不同。
 - **消费**：CI 的门 job 从「输出布尔」演进为「输出计划」；各检查 job 按
   计划取本任务集（如 nextest 的 `-p` 与目标选择参数）。计划要求的任务
   集为空时显式 skip 并记录原因。
