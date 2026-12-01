@@ -417,6 +417,8 @@ pub(crate) fn freeze_source_map_in(
         ))
     })?;
     let committed = ledger.live().saturating_add(ledger.reserved());
+    #[cfg(test)]
+    let mut flattening_activity = crate::ledger::ControlledAllocationStats::default();
 
     // 真实文档序号由共同准入保留的全局唯一文档键绑定解析，同时核对该文档确实属于
     // 产生语义记录的逻辑模块。缺失键和跨模块错绑都以结构化诊断失败关闭，不能 panic
@@ -520,10 +522,17 @@ pub(crate) fn freeze_source_map_in(
     let mut participant_class_sources = pass.vec(mir.participant_classes.len())?;
     let mut vehicle_profile_sources = pass.vec(mir.vehicle_profiles.len())?;
     let mut canonical_frame_sources = pass.vec(mir.canonical_frames.len())?;
+    #[cfg(test)]
+    let spatial_records_before = pass.controlled_allocations();
     let mut spatial_relation_sources = pass.vec(
         usize::try_from(spatial_relation_count)
             .map_err(|_| output_overflow(&unit, primary_span.clone()))?,
     )?;
+    #[cfg(test)]
+    flattening_activity.add_assign(
+        pass.controlled_allocations()
+            .difference_since(spatial_records_before),
+    );
     let mut access_rule_sources = pass.vec(mir.access_rules.len())?;
     let mut access_relation_sources = pass.vec(
         usize::try_from(access_relation_count)
@@ -1261,7 +1270,14 @@ pub(crate) fn freeze_source_map_in(
     }
     drop(next_participant_stream_index_by_junction);
     let mut mir_edge_to_geometry = filled(&pass, mir.lane_edges.len(), None)?;
+    #[cfg(test)]
+    let spatial_sources_before = pass.controlled_allocations();
     let mut spatial_source_ranges = pass.vec(cap(spatial_contributing_source_count))?;
+    #[cfg(test)]
+    flattening_activity.add_assign(
+        pass.controlled_allocations()
+            .difference_since(spatial_sources_before),
+    );
     for (geometry_index, geometry) in mir.lane_edge_geometries.iter().enumerate() {
         debug_assert!(mir_edge_to_geometry[geometry.lane_edge.index()].is_none());
         mir_edge_to_geometry[geometry.lane_edge.index()] = Some(geometry_index);
@@ -1564,8 +1580,10 @@ pub(crate) fn freeze_source_map_in(
         members!(&source.stream_rules, StreamRule);
         members!(&source.gate_rules, GateRule);
     }
-    let mut policy_contributing_sources = pass.vec(policy_counts.contributing)?;
+    #[cfg(test)]
+    let policy_before = pass.controlled_allocations();
     let mut policy_payloads = pass.payloads(policy_counts.member_key_bytes)?;
+    let mut policy_contributing_sources = pass.vec(policy_counts.contributing)?;
     let policy_sources = policy::freeze_policy_sources(
         &unit,
         &policy_inputs,
@@ -1574,7 +1592,14 @@ pub(crate) fn freeze_source_map_in(
         &pass,
     )?;
     drop(policy_inputs);
-    let policy_payloads = policy_payloads.finish()?;
+    let policy_sources = policy_payloads.finish(policy_sources)?;
+    #[cfg(test)]
+    flattening_activity.add_assign(
+        pass.controlled_allocations()
+            .difference_since(policy_before),
+    );
+    #[cfg(test)]
+    let station_before = pass.controlled_allocations();
     let mut station_contributing_sources = pass.vec(contributors)?;
     let station_sources = station::freeze(
         frozen_lir,
@@ -1584,14 +1609,20 @@ pub(crate) fn freeze_source_map_in(
         &mut station_contributing_sources,
         &pass,
     )?;
+    #[cfg(test)]
+    flattening_activity.add_assign(
+        pass.controlled_allocations()
+            .difference_since(station_before),
+    );
     let (source_modules, source_documents) = unit.into_source_descriptors(&pass)?;
     let input = ValidatedSourceMapInput {
         station_sources,
         policy_sources,
+        #[cfg(test)]
+        flattening_activity,
         policy_contributing_sources: policy_contributing_sources.freeze()?,
         station_contributing_sources: station_contributing_sources.freeze()?,
         spatial_source_ranges: spatial_source_ranges.freeze()?,
-        inner_payloads: policy_payloads,
         source_modules,
         source_module_declaration_sources: source_module_declaration_sources.freeze()?,
         source_documents,

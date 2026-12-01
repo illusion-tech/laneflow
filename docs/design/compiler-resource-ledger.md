@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-compiler-resource-ledger"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-30"
+revised_date = "2026-12-01"
 summary = "定义编译、发射与公开检查共用的资源账本。"
 scope = "定义编译、发射与公开检查共用的资源账本。"
 date = "2026-11-16"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1296", "https://github.com/illusion-tech/laneflow/issues/1450"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1296", "https://github.com/illusion-tech/laneflow/issues/1450", "https://github.com/illusion-tech/laneflow/issues/1640"]
 related = ["adr-0035", "design-compiler-foundation"]
 +++
 
@@ -178,6 +178,10 @@ L + R ≤ B
   按 `ShapeMismatch` 报告；
 - payload owner 与由它创建的载荷必须移动到同一输出所有者，返回点一并转交或释放，不得
   让载荷存活时提前归还 owner。
+
+owner 不能在构造完成后被拆成独立 `OutputGrant` 重新绑定。唯一完成入口同时接收载荷
+存储并返回一个所有者；该所有者以显式 `Drop` 保证先析构存储、后归还授予。返回点转交
+时也由该所有者先转交表授予，再转交 payload 授予，任何错误出口都不能把二者拆开。
 
 该集中 owner 不授权“先扣字节、调用方另写 `with_capacity` / `collect`”的两步流程，也不能
 只在构造末尾比较总额。计划与实际分配在每个受控入口当场绑定。

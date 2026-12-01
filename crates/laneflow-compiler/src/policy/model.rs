@@ -193,7 +193,8 @@ impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
     }
     /// 策略本体之外、由各层动态数组持有的堆字节数（饱和算术）。
     ///
-    /// 不含 `PolicySet` 本体：本体随外层记录表计费；字符串载荷见 [`Self::text_bytes`]。
+    /// 不含 `PolicySet` 本体：本体随外层记录表计费；`Arc<str>` 只按原始 backing owner
+    /// 的单次拥有存储计费，跨阶段句柄浅克隆不重复计费。
     pub(crate) fn inner_bytes(&self) -> u64 {
         let mut count = 0_u64;
         count = count

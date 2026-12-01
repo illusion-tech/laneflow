@@ -201,6 +201,56 @@ pub(crate) struct LedgerReport {
     pub(crate) released: u64,
 }
 
+/// 一次受控存储入口的测试观测；只计真实 `Layout` 请求，不计分配器内部开销。
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ControlledAllocationStats {
+    pub(crate) nonzero_grants: u64,
+    pub(crate) granted_bytes: u64,
+    pub(crate) nonzero_allocation_attempts: u64,
+    pub(crate) attempted_bytes: u64,
+    pub(crate) successful_allocations: u64,
+    pub(crate) allocated_bytes: u64,
+    pub(crate) zero_length_requests: u64,
+}
+
+#[cfg(test)]
+impl ControlledAllocationStats {
+    pub(crate) fn add_assign(&mut self, other: Self) {
+        self.nonzero_grants = self.nonzero_grants.saturating_add(other.nonzero_grants);
+        self.granted_bytes = self.granted_bytes.saturating_add(other.granted_bytes);
+        self.nonzero_allocation_attempts = self
+            .nonzero_allocation_attempts
+            .saturating_add(other.nonzero_allocation_attempts);
+        self.attempted_bytes = self.attempted_bytes.saturating_add(other.attempted_bytes);
+        self.successful_allocations = self
+            .successful_allocations
+            .saturating_add(other.successful_allocations);
+        self.allocated_bytes = self.allocated_bytes.saturating_add(other.allocated_bytes);
+        self.zero_length_requests = self
+            .zero_length_requests
+            .saturating_add(other.zero_length_requests);
+    }
+
+    pub(crate) fn difference_since(self, before: Self) -> Self {
+        Self {
+            nonzero_grants: self.nonzero_grants.saturating_sub(before.nonzero_grants),
+            granted_bytes: self.granted_bytes.saturating_sub(before.granted_bytes),
+            nonzero_allocation_attempts: self
+                .nonzero_allocation_attempts
+                .saturating_sub(before.nonzero_allocation_attempts),
+            attempted_bytes: self.attempted_bytes.saturating_sub(before.attempted_bytes),
+            successful_allocations: self
+                .successful_allocations
+                .saturating_sub(before.successful_allocations),
+            allocated_bytes: self.allocated_bytes.saturating_sub(before.allocated_bytes),
+            zero_length_requests: self
+                .zero_length_requests
+                .saturating_sub(before.zero_length_requests),
+        }
+    }
+}
+
 impl LedgerReport {
     /// 返回某阶段的工作集峰值。
     pub(crate) const fn stage_peak(&self, stage: LedgerStage) -> u64 {
@@ -227,6 +277,8 @@ struct Frame {
     plan: u64,
     in_use: u64,
     carved: u64,
+    #[cfg(test)]
+    controlled_allocations: ControlledAllocationStats,
 }
 
 impl Frame {
@@ -294,6 +346,8 @@ impl State {
             plan,
             in_use: 0,
             carved: 0,
+            #[cfg(test)]
+            controlled_allocations: ControlledAllocationStats::default(),
         });
         pass
     }
@@ -323,6 +377,11 @@ impl State {
                 label,
                 defect: AccountingDefect::GrantExceedsPass,
             });
+        }
+        #[cfg(test)]
+        {
+            frame.controlled_allocations.nonzero_grants += 1;
+            frame.controlled_allocations.granted_bytes += bytes;
         }
         frame.in_use += bytes;
         self.reserved -= bytes;
@@ -549,6 +608,53 @@ impl PassBudget<'_> {
         self.label
     }
 
+    #[cfg(test)]
+    pub(crate) fn controlled_allocations(&self) -> ControlledAllocationStats {
+        let state = lock(&self.ledger.state);
+        state
+            .frame(self.account)
+            .map_or_else(ControlledAllocationStats::default, |frame| {
+                frame.controlled_allocations
+            })
+    }
+
+    #[cfg(test)]
+    fn observe_zero_length_request(&self) {
+        lock(&self.ledger.state)
+            .frame_mut(self.account)
+            .expect("zero-length request must belong to an active pass")
+            .controlled_allocations
+            .zero_length_requests += 1;
+    }
+
+    #[cfg(test)]
+    fn observe_allocation_attempt(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut state = lock(&self.ledger.state);
+        let activity = &mut state
+            .frame_mut(self.account)
+            .expect("allocation request must belong to an active pass")
+            .controlled_allocations;
+        activity.nonzero_allocation_attempts += 1;
+        activity.attempted_bytes += bytes;
+    }
+
+    #[cfg(test)]
+    fn observe_allocation_success(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut state = lock(&self.ledger.state);
+        let activity = &mut state
+            .frame_mut(self.account)
+            .expect("allocation success must belong to an active pass")
+            .controlled_allocations;
+        activity.successful_allocations += 1;
+        activity.allocated_bytes += bytes;
+    }
+
     /// 本编译遍当前在用量 `U`。
     #[cfg(test)]
     pub(crate) fn in_use(&self) -> u64 {
@@ -590,10 +696,14 @@ impl PassBudget<'_> {
             .ok_or_else(|| self.unrepresentable())?;
         let grant = self.grant(bytes)?;
         let mut items = Vec::new();
+        #[cfg(test)]
+        self.observe_allocation_attempt(bytes);
         if items.try_reserve_exact(capacity).is_err() {
             grant.rollback();
             return Err(LedgerError::AllocationFailure { label });
         }
+        #[cfg(test)]
+        self.observe_allocation_success(bytes);
         Ok(BoundedVec {
             items,
             capacity,
@@ -612,10 +722,14 @@ impl PassBudget<'_> {
         let bytes = hash_table_bytes::<K, V>(capacity).ok_or_else(|| self.unrepresentable())?;
         let grant = self.grant(bytes)?;
         let mut items = HashMap::new();
+        #[cfg(test)]
+        self.observe_allocation_attempt(bytes);
         if items.try_reserve(capacity).is_err() {
             grant.rollback();
             return Err(LedgerError::AllocationFailure { label });
         }
+        #[cfg(test)]
+        self.observe_allocation_success(bytes);
         Ok(BoundedHashMap {
             items,
             capacity,
@@ -696,6 +810,8 @@ impl PassBudget<'_> {
     /// 零字节授予不改变 `L`，不访问账本，避免空存储（如空的伴随来源列表）逐个加锁。
     fn grant(&self, bytes: u64) -> Result<Grant, LedgerError> {
         if bytes == 0 {
+            #[cfg(test)]
+            self.observe_zero_length_request();
             return Ok(Grant {
                 state: None,
                 account: Some(self.account),
@@ -812,11 +928,15 @@ impl PayloadGrant {
         let remaining_before = self.remaining;
         let (bytes, grant) = self.grant_layout::<T>(expected)?;
         let mut values = Vec::new();
+        #[cfg(test)]
+        self.observe_allocation_attempt(bytes);
         if values.try_reserve_exact(expected).is_err() {
             grant.rollback();
             self.remaining = remaining_before;
             return Err(LedgerError::AllocationFailure { label: self.label });
         }
+        #[cfg(test)]
+        self.observe_allocation_success(bytes);
         for item in items {
             if values.len() == expected {
                 drop(values);
@@ -853,6 +973,8 @@ impl PayloadGrant {
         let remaining_before = self.remaining;
         let (bytes, grant) = self.grant_layout::<T>(len).map_err(E::from)?;
         let mut values = Vec::new();
+        #[cfg(test)]
+        self.observe_allocation_attempt(bytes);
         if values.try_reserve_exact(len).is_err() {
             grant.rollback();
             self.remaining = remaining_before;
@@ -860,6 +982,8 @@ impl PayloadGrant {
                 label: self.label,
             }));
         }
+        #[cfg(test)]
+        self.observe_allocation_success(bytes);
         for item in items {
             if values.len() == len {
                 drop(values);
@@ -904,6 +1028,8 @@ impl PayloadGrant {
         let granted_before = self.granted;
         let (bytes, grant) = self.grant_layout::<T>(len).map_err(E::from)?;
         let mut values = Vec::new();
+        #[cfg(test)]
+        self.observe_allocation_attempt(bytes);
         if values.try_reserve_exact(len).is_err() {
             grant.rollback();
             self.remaining = remaining_before;
@@ -911,6 +1037,8 @@ impl PayloadGrant {
                 label: self.label,
             }));
         }
+        #[cfg(test)]
+        self.observe_allocation_success(bytes);
         let build_result = {
             let mut items = PayloadItems {
                 items: &mut values,
@@ -947,18 +1075,20 @@ impl PayloadGrant {
             .into_boxed_str())
     }
 
-    /// 构造完成：计划额度必须由实际分配全部消费，随后 owner 随输出持有。
-    pub(crate) fn finish(&mut self) -> Result<OutputGrant, LedgerError> {
+    /// 构造完成：计划额度必须由实际分配全部消费，并与由此 owner 创建的存储原子封装。
+    pub(crate) fn finish<T>(self, storage: T) -> Result<PayloadOwned<T>, LedgerError> {
+        let output = PayloadOwned::new(
+            storage,
+            self.grant
+                .map_or_else(OutputGrant::default, OutputGrant::new),
+        );
         if self.remaining != 0 {
             return Err(LedgerError::Defect {
                 label: self.label,
                 defect: AccountingDefect::ShapeMismatch,
             });
         }
-        Ok(self
-            .grant
-            .take()
-            .map_or_else(OutputGrant::default, OutputGrant::new))
+        Ok(output)
     }
 
     fn grant_layout<T>(&mut self, len: usize) -> Result<(u64, Grant), LedgerError> {
@@ -976,6 +1106,14 @@ impl PayloadGrant {
             });
         }
         if bytes == 0 {
+            #[cfg(test)]
+            {
+                lock(&self.state)
+                    .frame_mut(self.account)
+                    .expect("zero-length payload request must belong to an active pass")
+                    .controlled_allocations
+                    .zero_length_requests += 1;
+            }
             return Ok((
                 0,
                 Grant {
@@ -1040,6 +1178,159 @@ impl PayloadGrant {
         }
         self.granted = before;
     }
+
+    #[cfg(test)]
+    fn observe_allocation_attempt(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut state = lock(&self.state);
+        let activity = &mut state
+            .frame_mut(self.account)
+            .expect("payload allocation request must belong to an active pass")
+            .controlled_allocations;
+        activity.nonzero_allocation_attempts += 1;
+        activity.attempted_bytes += bytes;
+    }
+
+    #[cfg(test)]
+    fn observe_allocation_success(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut state = lock(&self.state);
+        let activity = &mut state
+            .frame_mut(self.account)
+            .expect("payload allocation success must belong to an active pass")
+            .controlled_allocations;
+        activity.successful_allocations += 1;
+        activity.allocated_bytes += bytes;
+    }
+}
+
+/// 由集中授予创建的输出存储；析构时先释放存储，随后才归还授予。
+///
+/// `PayloadGrant::finish` 是唯一构造入口，避免输出载荷与其授予被拆开后依赖局部变量
+/// 声明顺序。
+pub(crate) struct PayloadOwned<T> {
+    storage: Option<T>,
+    grant: Option<OutputGrant>,
+}
+
+impl<T> PayloadOwned<T> {
+    fn new(storage: T, grant: OutputGrant) -> Self {
+        Self {
+            storage: Some(storage),
+            grant: Some(grant),
+        }
+    }
+
+    pub(crate) fn payload_bytes(&self) -> u64 {
+        self.grant.as_ref().map_or(0, OutputGrant::bytes)
+    }
+
+    pub(crate) fn transfer_payload_to_host(&mut self) {
+        if let Some(grant) = self.grant.as_mut() {
+            grant.transfer_to_host();
+        }
+    }
+}
+
+impl<T> Drop for PayloadOwned<T> {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(grant) = self.grant.as_ref() {
+            grant.assert_live_before_storage_drop();
+        }
+        drop(self.storage.take());
+        drop(self.grant.take());
+    }
+}
+
+impl<T> Deref for PayloadOwned<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        self.storage
+            .as_ref()
+            .expect("payload storage is present while borrowed")
+    }
+}
+
+impl<T> DerefMut for PayloadOwned<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.storage
+            .as_mut()
+            .expect("payload storage is present while borrowed")
+    }
+}
+
+impl<T: PartialEq> PartialEq for PayloadOwned<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.deref() == other.deref()
+    }
+}
+
+impl<T: Eq> Eq for PayloadOwned<T> {}
+
+impl<T: Default> Default for PayloadOwned<T> {
+    fn default() -> Self {
+        Self::new(T::default(), OutputGrant::default())
+    }
+}
+
+impl<T> std::fmt::Debug for PayloadOwned<T>
+where
+    T: std::fmt::Debug,
+{
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.deref().fmt(formatter)
+    }
+}
+
+#[cfg(test)]
+impl<T> From<Vec<T>> for PayloadOwned<Frozen<T>> {
+    fn from(items: Vec<T>) -> Self {
+        Self::new(items.into(), OutputGrant::default())
+    }
+}
+
+impl<T> PayloadOwned<Frozen<T>> {
+    pub(crate) fn transfer_to_host(&mut self) {
+        self.storage
+            .as_mut()
+            .expect("payload storage is present until the owner is dropped")
+            .transfer_to_host();
+        self.transfer_payload_to_host();
+    }
+}
+
+#[cfg(test)]
+impl<T> PayloadOwned<Frozen<T>> {
+    pub(crate) fn into_vec(mut self) -> Vec<T> {
+        self.storage
+            .take()
+            .expect("payload storage is present until the owner is consumed")
+            .into_vec()
+    }
+}
+
+impl<'v, T> IntoIterator for &'v PayloadOwned<Frozen<T>> {
+    type Item = &'v T;
+    type IntoIter = std::slice::Iter<'v, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.deref().iter()
+    }
+}
+
+impl<'v, T> IntoIterator for &'v mut PayloadOwned<Frozen<T>> {
+    type Item = &'v mut T;
+    type IntoIter = std::slice::IterMut<'v, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.deref_mut().iter_mut()
+    }
 }
 
 /// 阶段输出持有的授予：随输出移动、释放时归还，返回点转交宿主。
@@ -1064,6 +1355,20 @@ impl OutputGrant {
         if let Some(grant) = self.0.take() {
             grant.transfer_to_host();
         }
+    }
+
+    #[cfg(test)]
+    fn assert_live_before_storage_drop(&self) {
+        let Some(grant) = self.0.as_ref() else {
+            return;
+        };
+        let Some(state) = grant.state.as_ref() else {
+            return;
+        };
+        assert!(
+            lock(state).live >= grant.bytes,
+            "payload storage dropped after its grant ceased to be accounted"
+        );
     }
 }
 

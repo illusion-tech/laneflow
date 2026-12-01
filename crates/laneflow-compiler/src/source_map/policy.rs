@@ -85,6 +85,14 @@ impl PolicySourceRecord {
     pub(super) const fn contributing_len(&self) -> u32 {
         self.contributing.len()
     }
+
+    #[cfg(test)]
+    pub(super) fn member_key_bytes(&self) -> usize {
+        match &self.target {
+            PolicySourceTarget::Member { key, .. } => key.len(),
+            _ => 0,
+        }
+    }
 }
 
 /// 已经过共同文档所有权检查的只读路权来源。

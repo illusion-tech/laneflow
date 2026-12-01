@@ -210,7 +210,7 @@ pub(crate) type HirParticipantStreamKey = ArenaKey<HirParticipantStreamTag>;
 /// `peak_controlled_live_bytes` 另保存资源预检已经计算的输入、查找表和暂存区共存峰值。
 #[derive(Debug, PartialEq)]
 pub(crate) struct HirUnit {
-    pub(crate) policies: crate::ledger::Frozen<HirPolicy>,
+    pub(crate) policies: crate::ledger::PayloadOwned<crate::ledger::Frozen<HirPolicy>>,
     /// 全编译单元唯一的道路几何编译档；无 RoadEditing 规范几何时为 `None`。
     pub(crate) geometry_profiles: Option<GeometryCompilationProfiles>,
     pub(crate) modules: crate::ledger::Frozen<HirModule>,
@@ -270,8 +270,6 @@ pub(crate) struct HirUnit {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) hir_record_count: u64,
     pub(crate) controlled_live_bytes: u64,
-    /// 策略记录内嵌的策略值载荷集中持有的授予；各表的授予随表持有。
-    pub(crate) policy_payloads: crate::ledger::OutputGrant,
 }
 
 impl HirUnit {
@@ -331,7 +329,7 @@ impl HirUnit {
             self.spatial_segments.granted_bytes(),
             self.access_rules.granted_bytes(),
             self.access_rule_participant_classes.granted_bytes(),
-            self.policy_payloads.bytes(),
+            self.policies.payload_bytes(),
         ]
         .into_iter()
         .fold(0, u64::saturating_add)
@@ -422,7 +420,6 @@ impl HirParts {
             access_rule_participant_classes: self.access.access_rule_participant_classes,
             hir_record_count: plan.memory.hir_record_count,
             controlled_live_bytes: plan.memory.persistent_bytes,
-            policy_payloads: Default::default(),
         })
     }
 }

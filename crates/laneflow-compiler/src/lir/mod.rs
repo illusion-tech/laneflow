@@ -10,6 +10,7 @@
 //! 语义摘要只用于验证干净编译的确定性，不能冒充后继制品摘要或路网修订摘要。
 
 use core::cmp::Ordering;
+use core::ops::{Deref, DerefMut};
 
 use laneflow_static_contract::{
     AccessEffect, AccessRuleOrdinal, AuthoringLaneOrdinal, CanonicalFrameOrdinal,
@@ -159,7 +160,7 @@ pub(crate) use spatial::{
 /// 每条边的 `ordinal` 必须等于其切片下标；全部身份字段区间和连接区间均落在本实例的
 /// 对应平面表内。`controlled_live_bytes` 只统计成功返回后由本结果持有的请求字节；
 /// `peak_controlled_live_bytes` 另保存 MIR、冻结暂存区与新输出共存时的阶段峰值。
-pub(crate) struct LirUnit {
+pub(crate) struct LirUnitStorage {
     pub(crate) policies: Frozen<LirPolicy>,
     /// `None` 使用两个零 code；道路编辑规范几何使用两个闭合的非零档位 code。
     #[cfg_attr(
@@ -229,12 +230,33 @@ pub(crate) struct LirUnit {
     pub(crate) output_bytes: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) controlled_live_bytes: u64,
-    /// 记录内嵌变长载荷（策略值、类别标识、进出口键与法规文本）集中持有的授予；各表的
-    /// 授予随表持有。
-    pub(crate) inner_payloads: crate::ledger::OutputGrant,
+}
+
+/// Canonical LIR 表与记录内嵌载荷授予的唯一输出所有者。
+pub(crate) struct LirUnit {
+    storage: crate::ledger::PayloadOwned<LirUnitStorage>,
+}
+
+impl Deref for LirUnit {
+    type Target = LirUnitStorage;
+
+    fn deref(&self) -> &Self::Target {
+        &self.storage
+    }
+}
+
+impl DerefMut for LirUnit {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.storage
+    }
 }
 
 impl LirUnit {
+    #[cfg(test)]
+    pub(crate) fn inner_payload_bytes(&self) -> u64 {
+        self.storage.payload_bytes()
+    }
+
     /// 返回点转交宿主：各表与内嵌载荷的授予逐项转交，之后不再受账本约束。
     pub(crate) fn transfer_to_host(&mut self) {
         macro_rules! transfer {
@@ -296,8 +318,8 @@ impl LirUnit {
             access_rule_participant_classes,
             identity_fields,
             identity_field_bytes,
-            inner_payloads,
         );
+        self.storage.transfer_payload_to_host();
     }
 }
 
@@ -410,6 +432,7 @@ pub(crate) fn freeze_lir_in(
     let plan = LirFreezePlan::analyze(mir);
     let pass = plan.check_limits(unit, mir, ledger)?;
     let primary_span = mir.modules.first().map(|module| module.source_span.clone());
+    let mut payloads = pass.payloads(plan.inner_payload_bytes)?;
 
     let edge_capacity =
         LirFreezePlan::capacity(plan.lane_edge_count, &unit.limits, primary_span.clone())?;
@@ -501,8 +524,6 @@ pub(crate) fn freeze_lir_in(
         })?;
     }
 
-    // 各领域拥有型内嵌载荷从共同 payload owner 逐项取得真实 Layout。
-    let mut payloads = pass.payloads(plan.inner_payload_bytes)?;
     let mut env = FreezeEnv {
         mir,
         orders: &orders,
@@ -524,7 +545,6 @@ pub(crate) fn freeze_lir_in(
     let access_rules = access::freeze_rules(&mut env, &plan.access)?;
     let policies = policy::freeze(&mut env)?;
     drop(env);
-    let inner_payloads = payloads.finish()?;
     let CrossSectionParts {
         road_corridors,
         corridor_elements,
@@ -657,68 +677,71 @@ pub(crate) fn freeze_lir_in(
         &identity_fields,
         &identity_field_bytes,
     );
+    let storage = LirUnitStorage {
+        policies: policies.freeze()?,
+        geometry_profiles,
+        lane_edges: lane_edges.freeze()?,
+        lane_edge_successors: successors.freeze()?,
+        road_corridors: road_corridors.freeze()?,
+        corridor_elements: corridor_elements.freeze()?,
+        road_sections: road_sections.freeze()?,
+        road_section_lanes: road_section_lanes.freeze()?,
+        authoring_lanes: authoring_lanes.freeze()?,
+        authoring_lane_edges: authoring_lane_edges.freeze()?,
+        lane_groups: lane_groups.freeze()?,
+        lane_group_members: lane_group_members.freeze()?,
+        facility_bands: facility_bands.freeze()?,
+        junctions: junctions.freeze()?,
+        junction_movements: junction_movements.freeze()?,
+        movements: movements.freeze()?,
+        movement_maneuver_paths: movement_maneuver_paths.freeze()?,
+        maneuver_paths: maneuver_paths.freeze()?,
+        maneuver_path_edges: maneuver_path_edges.freeze()?,
+        junction_internal_edges: junction_internal_edges.freeze()?,
+        stop_lines: stop_lines.freeze()?,
+        maneuver_gates: maneuver_gates.freeze()?,
+        waiting_zones: waiting_zones.freeze()?,
+        maneuver_path_gates: maneuver_path_gates.freeze()?,
+        maneuver_path_waiting_zones: maneuver_path_waiting_zones.freeze()?,
+        stop_line_maneuver_gates: stop_line_maneuver_gates.freeze()?,
+        signal_groups: signal_groups.freeze()?,
+        signal_controllers: signal_controllers.freeze()?,
+        signal_controller_groups: signal_controller_groups.freeze()?,
+        signal_controller_phases: signal_controller_phases.freeze()?,
+        signal_phases: signal_phases.freeze()?,
+        signal_phase_states: signal_phase_states.freeze()?,
+        signal_group_maneuver_gates: signal_group_maneuver_gates.freeze()?,
+        conflict_zones: conflict_zones.freeze()?,
+        participant_streams: participant_streams.freeze()?,
+        conflict_passages: conflict_passages.freeze()?,
+        parking_facilities: parking_facilities.freeze()?,
+        parking_spaces: parking_spaces.freeze()?,
+        parking_facility_spaces: parking_facility_spaces.freeze()?,
+        parking_facility_virtual_entries: parking_facility_virtual_entries.freeze()?,
+        parking_facility_virtual_exits: parking_facility_virtual_exits.freeze()?,
+        participant_classes: participant_classes.freeze()?,
+        vehicle_profiles: vehicle_profiles.freeze()?,
+        canonical_frames: canonical_frames.freeze()?,
+        lane_edge_geometries: lane_edge_geometries.freeze()?,
+        facility_band_geometries: facility_band_geometries.freeze()?,
+        conflict_zone_regions: conflict_zone_regions.freeze()?,
+        canonical_points: canonical_points.freeze()?,
+        conflict_region_points: conflict_region_points.freeze()?,
+        spatial_segments: spatial_segments.freeze()?,
+        access_rules: access_rules.freeze()?,
+        access_rule_participant_classes: access_rule_participant_classes.freeze()?,
+        identity_fields: identity_fields.freeze()?,
+        identity_field_bytes: identity_field_bytes.freeze()?,
+        semantic_digest,
+        lir_record_count: plan.lir_record_count,
+        output_bytes: plan.output_bytes,
+        controlled_live_bytes: plan.output_owned_bytes,
+    };
+    let lir = LirUnit {
+        storage: payloads.finish(storage)?,
+    };
     let output = LirFreezeOutput {
-        lir: LirUnit {
-            policies: policies.freeze()?,
-            geometry_profiles,
-            lane_edges: lane_edges.freeze()?,
-            lane_edge_successors: successors.freeze()?,
-            road_corridors: road_corridors.freeze()?,
-            corridor_elements: corridor_elements.freeze()?,
-            road_sections: road_sections.freeze()?,
-            road_section_lanes: road_section_lanes.freeze()?,
-            authoring_lanes: authoring_lanes.freeze()?,
-            authoring_lane_edges: authoring_lane_edges.freeze()?,
-            lane_groups: lane_groups.freeze()?,
-            lane_group_members: lane_group_members.freeze()?,
-            facility_bands: facility_bands.freeze()?,
-            junctions: junctions.freeze()?,
-            junction_movements: junction_movements.freeze()?,
-            movements: movements.freeze()?,
-            movement_maneuver_paths: movement_maneuver_paths.freeze()?,
-            maneuver_paths: maneuver_paths.freeze()?,
-            maneuver_path_edges: maneuver_path_edges.freeze()?,
-            junction_internal_edges: junction_internal_edges.freeze()?,
-            stop_lines: stop_lines.freeze()?,
-            maneuver_gates: maneuver_gates.freeze()?,
-            waiting_zones: waiting_zones.freeze()?,
-            maneuver_path_gates: maneuver_path_gates.freeze()?,
-            maneuver_path_waiting_zones: maneuver_path_waiting_zones.freeze()?,
-            stop_line_maneuver_gates: stop_line_maneuver_gates.freeze()?,
-            signal_groups: signal_groups.freeze()?,
-            signal_controllers: signal_controllers.freeze()?,
-            signal_controller_groups: signal_controller_groups.freeze()?,
-            signal_controller_phases: signal_controller_phases.freeze()?,
-            signal_phases: signal_phases.freeze()?,
-            signal_phase_states: signal_phase_states.freeze()?,
-            signal_group_maneuver_gates: signal_group_maneuver_gates.freeze()?,
-            conflict_zones: conflict_zones.freeze()?,
-            participant_streams: participant_streams.freeze()?,
-            conflict_passages: conflict_passages.freeze()?,
-            parking_facilities: parking_facilities.freeze()?,
-            parking_spaces: parking_spaces.freeze()?,
-            parking_facility_spaces: parking_facility_spaces.freeze()?,
-            parking_facility_virtual_entries: parking_facility_virtual_entries.freeze()?,
-            parking_facility_virtual_exits: parking_facility_virtual_exits.freeze()?,
-            participant_classes: participant_classes.freeze()?,
-            vehicle_profiles: vehicle_profiles.freeze()?,
-            canonical_frames: canonical_frames.freeze()?,
-            lane_edge_geometries: lane_edge_geometries.freeze()?,
-            facility_band_geometries: facility_band_geometries.freeze()?,
-            conflict_zone_regions: conflict_zone_regions.freeze()?,
-            canonical_points: canonical_points.freeze()?,
-            conflict_region_points: conflict_region_points.freeze()?,
-            spatial_segments: spatial_segments.freeze()?,
-            access_rules: access_rules.freeze()?,
-            access_rule_participant_classes: access_rule_participant_classes.freeze()?,
-            identity_fields: identity_fields.freeze()?,
-            identity_field_bytes: identity_field_bytes.freeze()?,
-            semantic_digest,
-            lir_record_count: plan.lir_record_count,
-            output_bytes: plan.output_bytes,
-            controlled_live_bytes: plan.output_owned_bytes,
-            inner_payloads,
-        },
+        lir,
         lane_edges: orders.lane_edges,
         lane_edge_successors: OwnerLocalPermutation::from_rows(lane_edge_successor_mir_rows)?,
         road_corridors: orders.road_corridors,

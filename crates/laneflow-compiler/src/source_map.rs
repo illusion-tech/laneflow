@@ -91,7 +91,7 @@ mod logical_byte_tests {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum SourceLocationRecord {
     Text {
         source_document_ordinal: SourceDocumentOrdinal,
@@ -261,7 +261,7 @@ enum SignalRelationOwnerRecord {
 /// 全局唯一，并与所属逻辑模块不可分绑定。
 pub struct ValidatedSourceMapInput {
     pub(crate) station_sources: crate::ledger::Frozen<station::StationSource>,
-    policy_sources: crate::ledger::Frozen<policy::PolicySourceRecord>,
+    policy_sources: crate::ledger::PayloadOwned<crate::ledger::Frozen<policy::PolicySourceRecord>>,
     station_contributing_sources: crate::ledger::Frozen<SourceLocationRecord>,
     policy_contributing_sources: crate::ledger::Frozen<SourceLocationRecord>,
     spatial_source_ranges: crate::ledger::Frozen<SpatialGeometrySourceRangeRecord>,
@@ -322,8 +322,8 @@ pub struct ValidatedSourceMapInput {
         crate::ledger::Frozen<StableEntitySourceRecord<AccessRuleOrdinal, AccessRuleId>>,
     access_relation_sources: crate::ledger::Frozen<AccessRelationSourceRecord>,
     junction_relation_sources: crate::ledger::Frozen<JunctionRelationSourceRecord>,
-    /// 策略来源记录成员键副本集中持有的授予；各表与嵌套表的授予随表持有。
-    inner_payloads: crate::ledger::OutputGrant,
+    #[cfg(test)]
+    flattening_activity: crate::ledger::ControlledAllocationStats,
     /// 源映射冻结完成时的已承诺字节；编译报告取自账本，此值只供测试核对。
     #[cfg_attr(not(test), allow(dead_code))]
     peak_controlled_live_bytes: u64,
@@ -342,8 +342,15 @@ pub(crate) struct SourceMapFlatteningStats {
     pub payload_bytes: usize,
     pub old_nonempty_backings: usize,
     pub new_nonempty_backings: usize,
+    pub old_storage_request_bytes: usize,
+    pub spatial_contributor_rows: usize,
+    pub policy_contributor_rows: usize,
+    pub station_contributor_rows: usize,
+    pub spatial_has_repeated_contributors: bool,
+    pub policy_has_repeated_contributors: bool,
+    pub station_has_repeated_contributors: bool,
     pub old_storage_grants: usize,
-    pub new_storage_grants: usize,
+    pub new_storage_activity: crate::ledger::ControlledAllocationStats,
 }
 
 impl ValidatedSourceMapInput {
@@ -356,6 +363,28 @@ impl ValidatedSourceMapInput {
 
     #[cfg(test)]
     pub(crate) fn flattening_stats(&self) -> SourceMapFlatteningStats {
+        let member_key_bytes = self
+            .policy_sources
+            .iter()
+            .map(policy::PolicySourceRecord::member_key_bytes)
+            .sum::<usize>();
+        let has_repeated_location = |locations: &[SourceLocationRecord]| {
+            locations.iter().enumerate().any(|(index, value)| {
+                locations[index + 1..]
+                    .iter()
+                    .any(|candidate| value == candidate)
+            })
+        };
+        let spatial_locations = self
+            .spatial_source_ranges
+            .iter()
+            .map(|range| range.source.clone())
+            .collect::<Vec<_>>();
+        let spatial_has_repeated_contributors = has_repeated_location(&spatial_locations);
+        let policy_has_repeated_contributors =
+            has_repeated_location(&self.policy_contributing_sources);
+        let station_has_repeated_contributors =
+            has_repeated_location(&self.station_contributing_sources);
         struct OldSpatialRecord {
             _owner_ordinal: CanonicalFrameOrdinal,
             _owner_stable_id: CanonicalFrameId,
@@ -413,11 +442,27 @@ impl ValidatedSourceMapInput {
             new_nonempty_backings: usize::from(!self.spatial_source_ranges.is_empty())
                 + usize::from(!self.policy_contributing_sources.is_empty())
                 + usize::from(!self.station_contributing_sources.is_empty()),
+            old_storage_request_bytes: self.spatial_relation_sources.len()
+                * core::mem::size_of::<OldSpatialRecord>()
+                + self.policy_sources.len() * core::mem::size_of::<OldPolicyRecord>()
+                + self.station_sources.len() * core::mem::size_of::<OldStationRecord>()
+                + self.spatial_source_ranges.len()
+                    * core::mem::size_of::<SpatialGeometrySourceRangeRecord>()
+                + (self.policy_contributing_sources.len()
+                    + self.station_contributing_sources.len())
+                    * core::mem::size_of::<SourceLocationRecord>()
+                + member_key_bytes,
+            spatial_contributor_rows: self.spatial_source_ranges.len(),
+            policy_contributor_rows: self.policy_contributing_sources.len(),
+            station_contributor_rows: self.station_contributing_sources.len(),
+            spatial_has_repeated_contributors,
+            policy_has_repeated_contributors,
+            station_has_repeated_contributors,
             old_storage_grants: 3
                 + old_nonempty_spatial
                 + old_nonempty_policy
                 + old_nonempty_station,
-            new_storage_grants: 6,
+            new_storage_activity: self.flattening_activity,
         }
     }
 
@@ -466,7 +511,6 @@ impl ValidatedSourceMapInput {
             station_contributing_sources,
             policy_contributing_sources,
             spatial_source_ranges,
-            inner_payloads,
         );
         self.policy_sources.transfer_to_host();
         self.station_sources.transfer_to_host();
@@ -495,18 +539,16 @@ impl ValidatedSourceMapInput {
                     _ => 0,
                 }
         });
-        let mut contributing = pass.vec(contributing_count)?;
         let mut payloads = pass.payloads(member_key_bytes)?;
-        let mut records =
+        let mut contributing = pass.vec(contributing_count)?;
+        let records =
             policy::freeze_policy_sources(unit, inputs, &mut contributing, &mut payloads, &pass)?;
-        let mut payloads = payloads.finish()?;
+        let mut records = payloads.finish(records)?;
         records.transfer_to_host();
-        payloads.transfer_to_host();
         let mut contributing = contributing.freeze()?;
         contributing.transfer_to_host();
         self.policy_sources = records;
         self.policy_contributing_sources = contributing;
-        self.inner_payloads = payloads;
         Ok(())
     }
     /// 两个正式前端共同产生的策略声明、具名成员与 Movement 方向字段受检来源。
