@@ -17,7 +17,6 @@ pub(crate) struct TrafficPackage {
     pub junctions: Vec<Junction>,
     pub movements: Vec<Movement>,
     pub maneuver_paths: Vec<ManeuverPath>,
-    pub routes: Vec<Route>,
     pub vehicle_profiles: Vec<VehicleProfile>,
     pub signals: Signals,
     pub parking: Parking,
@@ -45,6 +44,14 @@ pub(crate) struct LaneEdge {
     pub id: String,
     pub length: f64,
     pub speed_limit: f64,
+    #[serde(skip)]
+    pub road: Option<String>,
+    #[serde(skip)]
+    pub index: u32,
+    #[serde(skip)]
+    pub width: f64,
+    #[serde(skip)]
+    pub passenger: crate::sumo::net::PassengerAccess,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -73,10 +80,38 @@ pub(crate) struct ManeuverPath {
     pub exit_edge_id: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub(crate) struct Route {
     pub id: String,
     pub edge_ids: Vec<String>,
+    pub handoffs: Vec<RouteWindow>,
+}
+
+/// 工作负载目录以规范字节序的十六进制保存三个稳定身份。
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteWindow {
+    pub source_index: u32,
+    pub owner_kind: u16,
+    pub owner: String,
+    pub left_member: String,
+    pub right_member: String,
+    pub stations_mm: [u64; 2],
+}
+
+impl From<laneflow_runtime::StableRouteHandoffWindow> for RouteWindow {
+    fn from(window: laneflow_runtime::StableRouteHandoffWindow) -> Self {
+        let hex =
+            |id: laneflow_static_contract::StableId128| super::digest::hex_encode(id.as_bytes());
+        Self {
+            source_index: window.source_index,
+            owner_kind: window.owner_kind,
+            owner: hex(window.owner),
+            left_member: hex(window.left_member),
+            right_member: hex(window.right_member),
+            stations_mm: window.stations_mm,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -223,7 +258,7 @@ pub(crate) struct ManifestCounts {
     pub parking_registry_empty: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub(crate) struct ManifestFileDigest {
     pub bytes: u64,
     pub sha256: String,

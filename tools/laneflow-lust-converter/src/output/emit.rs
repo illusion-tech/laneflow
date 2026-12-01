@@ -36,7 +36,9 @@ const PROVENANCE: &str = "repository:tools/laneflow-lust-converter";
 const PARTICIPANT_CLASS_PARENT_KEY: &str = "motorVehicle";
 const PARTICIPANT_CLASS_KEY: &str = "car";
 /// SUMO default lane width; LuST net.xml does not override @width.
-const SUMO_LANE_WIDTH_METERS: f64 = 3.2;
+pub(crate) const SUMO_LANE_WIDTH_METERS: f64 = 3.2;
+
+mod corridors;
 
 /// 声明 @length 与发射量化弧长偏差的灾难天花板（米）：25。
 ///
@@ -131,7 +133,7 @@ fn compile_network_lfca_inner(
     let mut diagnostic_entries = report.as_ref().map(|_| Vec::new());
     let limits = CompileProfile::single_network_1m_stable_entities();
     let config_text = format!(
-        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-2deg\n"
+        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-2deg\nlane_crossing=verified-parallel-lanes\n"
     );
     let header = re::RoadEditingModuleHeader::try_new(
         LUST_NAMESPACE,
@@ -140,7 +142,7 @@ fn compile_network_lfca_inner(
         re::RoadEditingProvenance::generated(
             GENERATOR_BUILD_ID,
             Sha256::digest(config_text.as_bytes()).into(),
-            Sha256::digest(b"lust-road-editing-v4-balanced-5cm-2deg").into(),
+            Sha256::digest(b"lust-road-editing-v5-verified-parallel-lanes").into(),
             None,
             PROVENANCE,
         )?,
@@ -255,7 +257,7 @@ fn topology_counts(traffic: &TrafficPackage) -> TopologyCounts {
 
 /// Strip the `sumo:` prefix; internal lanes (`:J_0_0`) become `int:J_0_0` so keys
 /// start with an alphanumeric byte as the token grammar requires.
-fn edge_key(laneflow_id: &str) -> String {
+pub(crate) fn edge_key(laneflow_id: &str) -> String {
     let raw = bare(laneflow_id);
     if let Some(rest) = raw.strip_prefix(':') {
         token(&format!("int:{rest}"))
@@ -293,7 +295,7 @@ fn token(raw: &str) -> String {
 }
 
 /// `bare` + `token`: sanitize any non-edge key (junction, profile, signal, ...).
-fn id_key(laneflow_id: &str) -> String {
+pub(crate) fn id_key(laneflow_id: &str) -> String {
     token(bare(laneflow_id))
 }
 
@@ -390,6 +392,14 @@ fn add_edges(
     internal_lanes: &HashSet<String>,
 ) -> Result<()> {
     let frame = re::CanonicalFrameReference::local(LUST_FRAME_ID)?;
+    let groups = if diagnostics.is_none() {
+        let groups = corridors::parallel_groups(&traffic.lane_graph.edges, curve_by_edge, clamps)?;
+        #[cfg(test)]
+        observe::record_corridors(groups.values().filter_map(Option::as_deref));
+        groups
+    } else {
+        HashMap::new()
+    };
     let mut direct_successors = direct_successors(traffic)?;
     // 契约比对插桩（LUST_LENGTH_DEBUG）：打印声明 @length 与发射量化弧长
     // 偏差超 5mm 的车道，用于 pinned 全网实测偏差分布（容差定值依据）。
@@ -472,7 +482,25 @@ fn add_edges(
                 );
             }
         }
-        if approach_edges.contains(edge.id.as_str()) {
+        if !edge.passenger.allowed && diagnostics.is_none() {
+            builder.add_declaration(re::RoadEditingDeclaration::AccessRule(
+                re::AccessRuleInput::try_new(
+                    format!("deny-car-{key}"),
+                    re::RoadEditingAccessTarget::LaneEdge(edge_ref(&key)?),
+                    laneflow_static_contract::AccessEffect::Deny,
+                    vec![re::ParticipantClassReference::local(PARTICIPANT_CLASS_KEY)?],
+                    0,
+                )?,
+            ))?;
+        }
+        if let Some(group) = groups.get(edge.id.as_str()) {
+            if let Some(members) = group {
+                corridors::add_corridor(builder, &frame, geometry, members)?;
+            }
+            builder.add_declaration(re::RoadEditingDeclaration::LaneEdge(
+                re::LaneEdgeInput::try_new(&key, edge.speed_limit, successors, None)?,
+            ))?;
+        } else if approach_edges.contains(edge.id.as_str()) {
             let corridor_key = format!("{key}.road");
             let section =
                 re::RoadSectionReference::owner_scoped(vec![corridor_key.clone()], "section")?;
@@ -509,10 +537,7 @@ fn add_edges(
                     "lane",
                     edge_ref(&key)?,
                     re::RoadEditingLaneDirection::Forward,
-                    re::LinearWidthProfile::try_new(
-                        SUMO_LANE_WIDTH_METERS,
-                        SUMO_LANE_WIDTH_METERS,
-                    )?,
+                    re::LinearWidthProfile::try_new(edge.width, edge.width)?,
                     None,
                     section,
                 )?,
@@ -888,6 +913,7 @@ pub(crate) mod observe {
         pub(crate) movements: Vec<Movement>,
         pub(crate) edges: Vec<(String, EdgeEmission)>,
         pub(crate) inputs: Vec<EdgeInput>,
+        pub(crate) corridor_counts: Option<(usize, usize, usize)>,
     }
 
     thread_local! {
@@ -913,6 +939,24 @@ pub(crate) mod observe {
                 observation.maneuver_paths = traffic.maneuver_paths.clone();
                 observation.traffic = Some(traffic.clone());
                 observation.movements = traffic.movements.clone();
+            }
+        });
+    }
+
+    pub(super) fn record_corridors<'a>(
+        groups: impl Iterator<Item = &'a [&'a crate::output::model::LaneEdge]>,
+    ) {
+        ACTIVE.with(|slot| {
+            if let Some(observation) = slot.borrow_mut().as_mut() {
+                let mut roads = std::collections::HashSet::new();
+                let mut corridors = 0;
+                let mut boundaries = 0;
+                for group in groups {
+                    roads.insert(group[0].road.as_deref().expect("external road"));
+                    corridors += 1;
+                    boundaries += group.len() - 1;
+                }
+                observation.corridor_counts = Some((roads.len(), corridors, boundaries));
             }
         });
     }

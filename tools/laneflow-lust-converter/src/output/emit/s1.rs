@@ -97,7 +97,6 @@ fn clip_paths<'a>(traffic: &'a TrafficPackage, mut paths: HashSet<&'a str>) -> T
         .map(|m| m.junction_id.as_str())
         .collect::<HashSet<_>>();
     part.junctions.retain(|j| junctions.contains(j.id.as_str()));
-    part.routes.clear();
     part.signals
         .maneuver_gates
         .retain(|g| paths.contains(g.maneuver_path_id.as_str()));

@@ -240,6 +240,12 @@ SUMO 的 0 号车道在源行驶方向最右侧。§3.2 将东、北分别映到
 的精度与连续性要求。在成员出现、结束或几何无法覆盖的地方划清可用范围，禁止跨越
 设施带、不同道路、反向成员或跳过中间车道。[SUMO 车道编号][sumo-lanes] · [横断面设计][handoff-targets]
 
+LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺设中心线时在
+相邻车道的两个半宽之和外再加 0.10 m。固定源中，两条中心线各由两个点描述的
+689 对相邻外部车道，按第一条车道单位法向测得的两端平均间距中位数为 3.3003 m。
+该偏移解释来源坐标。将其所在范围编制为车轮可支撑的横断面仍需明确的工作负载约定。
+[LuST v2.0 发布说明][lust-v2-release] · [SUMO 0.26 宽度与偏移][sumo-026-width] · [中心线铺设][sumo-026-layout]
+
 固定来源的外部车道没有显式的 `changeLeft` 或 `changeRight`。v0.11 工作负载把
 **同道路、同向、物理相邻的可行驶机动车道**作为派生许可的候选。只在有完整站位与路面
 覆盖、已证明几何对应、该方向符合来源限制的区间生成具名跨越规则。按车型分别核对两边
@@ -447,9 +453,11 @@ source-file ordinal 与 XML vehicle ordinal 进入转换报告，但不参与唯
 > dangling-edge 验证在选取集合上进行。截断尾部候选不参与验证；排序与截断
 > 不能解释为路线质量判定，也不能用尾部候选补位。
 >
-> **实现状态。** 当前 LuST 严格展开仅沿路口连接续行，固定入选人口中 9,344 条无法
-> 展开。动态窗口的生产接入由 [#806][lust-routing-issue] 跟踪。诊断 CLI 保持原有
-> 调查报告和健康事实，固定源尚未交付带路线目录的可运行制品。[人口诊断基线][lust-population-v2-readme]
+> **实现状态。** 转换器的可执行模式从同一份 LFCA 查询完整机动和有向换道区间，
+> 编制 `routes.toml` 0.2。当前车道几何导入覆盖全长对齐且路口端切线相符的相邻平行直车道。
+> 固定源在内部连接几何编译阶段仍会中止，全城一万人口的登记与可达性验收由
+> [#806][lust-routing-issue] 跟踪。历史严格续行基线中有 9,344 条入选行程无法展开。
+> [人口诊断基线][lust-population-v2-readme]
 
 完整一万 record table、selection config 和各自 digest 是 TOPO/DEMAND 的共享输入。
 
@@ -890,6 +898,9 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [handoff-targets]: cross-section-stationing-and-lateral-geometry.md#handoff-targets
 [route-registration]: route-system.md
 [sumo-lanes]: https://sumo.dlr.de/docs/Networks/SUMO_Road_Networks.html#lanes
+[lust-v2-release]: https://github.com/lcodeca/LuSTScenario/releases/tag/v2.0
+[sumo-026-width]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/utils/common/StdDefs.h#L45-L50
+[sumo-026-layout]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/netbuild/NBEdge.cpp#L1263-L1291
 [lust-routing-issue]: https://github.com/illusion-tech/laneflow/issues/806
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [xxhash]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/xxhash.h

@@ -261,10 +261,7 @@ fn full_lust_net_topology_matches_external_lane_anchor() {
     // 来源声明（crate 内受控构造器，调用方无法自行声明已验证）。本测试单跑
     // 时此准备段照样执行：验证前置内建于主生成路径，不依赖任何其他测试。
     let prepared = prepare_verified_lust_inputs(&root).expect("prepare verified Lust inputs");
-    let net_xml = prepared.net_xml().to_owned();
-    let tll_xml = prepared.tll_xml().to_owned();
-    let vtypes_xml = prepared.vtypes_xml().to_owned();
-    let network = parse_sumo_network_xml(&net_xml).expect("parse lust.net.xml");
+    let network = parse_sumo_network_xml(prepared.net_xml()).expect("parse lust.net.xml");
     assert!(network.location.matches_lust_anchors());
     assert_eq!(network.external_edge_count(), 5_779);
     assert_eq!(network.external_lane_count(), 8_622);
@@ -363,16 +360,16 @@ fn full_lust_net_topology_matches_external_lane_anchor() {
 
     // 默认 fail-fast 行为：同一基线下确定性中止于首条不可行 lane，
     // 错误消息逐字节锁定（诊断模式不改变默认路径）。
-    let fail_fast = convert_topology_from_xml_with_tll_and_vtypes(
-        &net_xml,
-        &tll_xml,
-        &vtypes_xml,
-        &TopologyConvertOptions {
+    let (fail_fast, observed) = crate::output::emit::observe::capture(|| {
+        convert(&TopologyConvertOptions {
             require_lust_location_anchors: true,
             ..TopologyConvertOptions::default()
-        },
-    )
-    .expect_err("default mode must fail fast at the first infeasible lane");
+        })
+    });
+    let counts = observed.corridor_counts.expect("real source lane grouping");
+    eprintln!("verified parallel geometry (roads, groups, boundaries) = {counts:?}");
+    let fail_fast =
+        fail_fast.expect_err("default mode must fail fast at the first infeasible lane");
     let message = fail_fast.to_string();
     assert!(
         message.contains("sumo::-1000_2_0") && message.contains("span 2/2"),
@@ -395,7 +392,7 @@ fn full_lust_net_topology_matches_external_lane_anchor() {
     );
 }
 
-/// 真实 B0/B1 缺口：fail-fast 在路线阶段精确失败，诊断模式保留人口身份和来源顺序。
+/// 旧严格展开在 B0/B1 中断。正式入口先编译几何，诊断入口保留人口身份和来源顺序。
 #[test]
 fn diagnostic_mode_skips_route_expansion_but_keeps_population() {
     use crate::convert::routes::{
@@ -441,8 +438,8 @@ fn diagnostic_mode_skips_route_expansion_but_keeps_population() {
 
     let fail_fast = fixture
         .combined(&TopologyConvertOptions::default())
-        .expect_err("fail-fast conversion must stop at the same route error");
-    assert_eq!(error_evidence(fail_fast), direct_error);
+        .expect_err("unemittable junction must fail before route planning");
+    assert!(error_evidence(fail_fast).message.contains("sumo::J2_0_0"));
 
     let expected_ordinals = expected_ordinals(&population);
     let first = fixture
@@ -572,7 +569,13 @@ output_dir = {:?}
     let read =
         |path: &std::path::Path| -> String { fs::read_to_string(path).expect("read output") };
     // 诊断交付物：survey 字节摘要 = 固定预期（全量正本已退役，#1386）。
-    let survey = fs::read(&paths.infeasibility_survey).expect("read survey");
+    let survey = fs::read(
+        paths
+            .infeasibility_survey
+            .as_ref()
+            .expect("diagnostic survey"),
+    )
+    .expect("read survey");
     assert_eq!(
         crate::output::digest::sha256_digest(&survey),
         "sha256:7d4f8243ee23fb06199986fd8f103ff0558a23992caadbc256d1c545f21fff6c",

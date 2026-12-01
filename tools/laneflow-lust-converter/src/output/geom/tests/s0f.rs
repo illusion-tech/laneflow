@@ -1039,7 +1039,6 @@ fn fixture_observation(
     edges: Vec<(&str, EdgeEmission)>,
 ) -> EmissionObservation {
     EmissionObservation {
-        traffic: None,
         maneuver_paths: paths,
         movements: vec![Movement {
             id: "m".to_owned(),
@@ -1051,7 +1050,7 @@ fn fixture_observation(
             .into_iter()
             .map(|(id, e)| (id.to_owned(), e))
             .collect(),
-        inputs: Vec::new(),
+        ..EmissionObservation::default()
     }
 }
 

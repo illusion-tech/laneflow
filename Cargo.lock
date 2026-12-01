@@ -3223,7 +3223,9 @@ version = "0.0.0"
 dependencies = [
  "laneflow-compiler",
  "laneflow-format",
- "laneflow-spatial",
+ "laneflow-runtime",
+ "laneflow-static-contract",
+ "laneflow-static-network",
  "roxmltree",
  "serde",
  "serde_json",

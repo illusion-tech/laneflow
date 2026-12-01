@@ -6,22 +6,20 @@ LuST Scenario v2.0 source/static converter for Issue #253.
 
 ## 当前范围（A 部分）
 
-- `verify-source`：按 §2.2 对固定 commit / 文件做 size + SHA-256 fail-closed 校验。
-- `convert`：校验 source 后生成（G1 验收重划口径，诊断模式输出集合）：
-  - `issue253-infeasible-survey.md`：确定性 fail-closed 诊断清单（全网不可行
-    普查，当前交付物；验收以固定 SHA-256 摘要锁定，全量正本已随 #1386 退役，
-    追溯见退役前提交的 `evidence/lust-infeasible-survey.md`）
-  - `routes.toml`：**实现中**——DUE 展开 route catalog + 精确一万 population
-    record；车道级展开语义待修订（`can_complete` 禁止边内换道，v2 人口入选
-    10,000 中 9,344 条途径不可展开）。正常转换在展开成功后产出，诊断模式跳过路线展开
-  - `manifest.toml` / `lust-conversion-report.json`
-  - deterministic `lust-source.tar`（static bundle 与 `network.lfca` 依赖
-    「路口级 maneuver 几何合成」新设计，落地前不交付，诊断模式不产出
-    `lust-static.tar`）
-  - `lust-semantic-provenance.json` / `lust-build-provenance.json`
-  - `LICENSE.md`（upstream）、`ODbL-1.0.txt`、`NOTICE`
-- **不**交付 TOPO/DEMAND plan（#254 / #255）。
-- **不**把 LuST 大体量 source/static 提交进 Git。
+`verify-source` 按 §2.2 核验固定提交和各文件的长度与 SHA-256。`convert` 先做同样的源校验，
+再按配置交付制品。两种模式均记录精确人口、转换报告、清单、来源包、provenance 和许可文件。
+
+- 默认的 `diagnostic` 模式交付固定源的全网不可行诊断清单 `issue253-infeasible-survey.md`。
+- `executable` 模式先编译 `network.lfca`，再按入选车辆的 DUE 道路顺序查询完整路口机动与
+  允许横跨的站位区间。全部成功后交付 `routes.toml` 0.2 和 `lust-static.tar`。
+  宿主用 `read_route_catalog` 核对清单、同一 LFCA、车型和窗口后即可登记路线。
+
+当前可从同路同向、全长对齐的相邻平行直车道编制连续换道区间，前提是中心线、宽度、
+路口端切线及通行规则均相符。遇到缺少对应几何或无法表达的条件许可，必须换道的行程会报告
+车辆与道路出现位置。固定 LuST 中的 1,935 条多车道道路均未通过这项全长分组。源车道的
+历史横向布局偏移见[真实路网设计 §3.1.1][real-road-workloads]。全网转换还会在内部连接几何
+编译阶段中止，尚无可运行的全城静态包。
+TOPO 与 DEMAND 的执行计划分别由 #254 和 #255 跟踪。
 
 共享人口按 §4.1 使用 `LF-REAL-LUST-POPULATION-v2`、XXH3-64 seed 0 与原始
 UTF-8 ID 次键。转换报告为 `formatVersion=0.3`，明确携带 `population.derivationId`；
@@ -123,6 +121,8 @@ cargo test --release --locked -p laneflow-lust-converter --lib sumo::decimal::te
 ```toml
 source_dir = "E:/data/LuSTScenario"
 output_dir = "E:/data/laneflow-lust-out"
+# 默认 diagnostic 生成全网诊断清单。生成可执行路网与路线目录时启用下一行。
+# delivery = "executable"
 # converter_commit 可省略：记录值锚定 converter 源码 checkout 的实时 HEAD；
 # 显式给出（或设环境变量 LANEFLOW_CONVERTER_COMMIT）时仅作一致性校验，
 # 与 HEAD 不符即 fail-closed（防笔误/陈旧 SHA 混入 provenance）。

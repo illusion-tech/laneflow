@@ -74,7 +74,9 @@ fn run() -> Result<(), String> {
             }
             println!("  {}", outputs.manifest.display());
             println!("  {}", outputs.conversion_report.display());
-            println!("  {}", outputs.infeasibility_survey.display());
+            if let Some(path) = outputs.infeasibility_survey {
+                println!("  {}", path.display());
+            }
             println!("  {}", outputs.source_tar.display());
             if let Some(static_tar) = &outputs.static_tar {
                 println!("  {}", static_tar.display());

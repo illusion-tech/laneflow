@@ -156,6 +156,33 @@ fn parse_edge(
         let length = ExactDecimal::from_str(&required_attr(lane, "length")?)?;
         let speed = ExactDecimal::from_str(&required_attr(lane, "speed")?)?;
         let shape = parse_shape(&required_attr(lane, "shape")?)?;
+        let width = lane
+            .attribute("width")
+            .map(ExactDecimal::from_str)
+            .transpose()?;
+        let names_passenger = |classes: &str| {
+            classes
+                .split_ascii_whitespace()
+                .any(|class| matches!(class, "all" | "passenger"))
+        };
+        let passenger_allowed = lane
+            .attribute("allow")
+            .filter(|s| !s.trim().is_empty())
+            .is_none_or(names_passenger)
+            && !lane.attribute("disallow").is_some_and(names_passenger);
+        let crossing = |key| {
+            use super::net::Crossing;
+            match lane.attribute(key).map(str::trim) {
+                None | Some("" | "all") => Crossing::Allowed,
+                Some(list) if names_passenger(list) => Crossing::ClassRestricted,
+                Some(_) => Crossing::PassengerDenied,
+            }
+        };
+        let passenger = super::net::PassengerAccess {
+            allowed: passenger_allowed,
+            change_left: crossing("changeLeft"),
+            change_right: crossing("changeRight"),
+        };
         if shape.len() < 2 {
             return Err(Error::SumoModel(format!(
                 "lane {id:?} shape must contain at least two points"
@@ -167,6 +194,8 @@ fn parse_edge(
             index,
             length,
             speed,
+            width,
+            passenger,
             shape,
             function_internal,
         });

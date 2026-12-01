@@ -13,7 +13,11 @@ pub fn parse_tll_static_xml(xml: &str) -> Result<Vec<SumoTlLogic>> {
     let root = document.root_element();
     let mut logics = Vec::new();
     collect_tl_logics(root, &mut logics)?;
-    if logics.is_empty() {
+    // 无信号路网可显式提供空 additional。受控连接和内嵌控制器仍由 convert_signals 逐项对照。
+    if logics.is_empty()
+        && (root.tag_name().name() != "additional"
+            || root.children().any(|child| child.is_element()))
+    {
         return Err(Error::SumoModel(
             "tll.static.xml contains no <tlLogic> elements".to_owned(),
         ));
