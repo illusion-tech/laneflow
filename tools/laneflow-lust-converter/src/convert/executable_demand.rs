@@ -21,24 +21,79 @@ use laneflow_runtime::{
     WorldPolicySelection,
 };
 use laneflow_static_contract::{EntityKind, MAX_SPEED_MM_S, VehicleProfileId};
-use laneflow_static_network::vehicle::GeometryWorkLimits;
-use std::num::NonZeroU32;
+use laneflow_static_network::{SharedNetworkRevision, vehicle::GeometryWorkLimits};
+use std::{num::NonZeroU32, sync::Arc};
 
 const NET: &str = include_str!("../../tests/fixtures/minimal/lane-change.net.xml");
 const VTYPES: &str = include_str!("../../tests/fixtures/minimal/vtypes.add.xml");
 const TLL: &str = "<additional/>";
 const STEP: u64 = super::DEFAULT_FIXED_DELTA_MS;
 const DUE: &str = r#"<routes><vehicle id="commuter" type="passenger1" depart="28800" departPos="random"><route edges="A B C"/></vehicle></routes>"#;
+
+mod terminal;
+
 fn convert(net: &str, due: &str) -> Result<StaticConversionArtifacts> {
+    convert_with_signals(net, TLL, due)
+}
+
+fn convert_with_signals(net: &str, tll: &str, due: &str) -> Result<StaticConversionArtifacts> {
     convert_static_from_xml_with_due_and_source(
         net,
-        TLL,
+        tll,
         VTYPES,
         [due, "<routes/>", "<routes/>"],
         &TopologyConvertOptions::default(),
         ReportSource::xml_unverified(sha256_digest(net.as_bytes())),
     )
 }
+
+fn install_world(
+    revision: &Arc<SharedNetworkRevision>,
+    policy_selection: WorldPolicySelection,
+    fixed_delta_time_ms: u64,
+) -> TrafficWorld {
+    let config = WorldConfig::try_new(WorldConfigInput {
+        vehicle_capacity: 1,
+        route_capacity: 1,
+        route_edge_occurrence_capacity: 16,
+        route_conflict_occurrence_capacity: 8,
+        fixed_delta_time_ms,
+    })
+    .unwrap()
+    .with_handoff_driving(HandoffDrivingConfig {
+        curve: ClearanceSpeedCurve::try_new(vec![
+            ClearanceSpeedPoint {
+                clearance_mm: 0,
+                speed_mm_s: 1_000,
+            },
+            ClearanceSpeedPoint {
+                clearance_mm: 100,
+                speed_mm_s: MAX_SPEED_MM_S,
+            },
+        ])
+        .unwrap(),
+        max_span_mm: NonZeroU32::new(3_000).unwrap(),
+        travel_tolerance_mm: NonZeroU32::new(5).unwrap(),
+    });
+    let origin = revision.canonical_origin();
+    let reference = PublishedLfcaReference::new(
+        "local:lust-test",
+        origin.canonical_artifact_digest(),
+        origin.canonical_artifact_byte_length(),
+        revision.network_revision(),
+    )
+    .unwrap();
+    TrafficWorld::install(WorldInstallInput {
+        revision: revision.clone(),
+        config,
+        execution: ExecutionConfig::new(NonZeroU32::MIN),
+        source: CommittedNetworkSource::Published { reference },
+        world_id: WorldId::new(1),
+        policy_selection,
+    })
+    .unwrap()
+}
+
 #[test]
 fn source_demand_registers_and_drives_at_two_positions() {
     let artifacts = convert(NET, DUE).unwrap();
@@ -75,54 +130,13 @@ fn source_demand_registers_and_drives_at_two_positions() {
         .identity()
         .ordinal(VehicleProfileId::from_untyped(profile_id))
         .unwrap();
-    let config = WorldConfig::try_new(WorldConfigInput {
-        vehicle_capacity: 1,
-        route_capacity: 1,
-        route_edge_occurrence_capacity: 16,
-        route_conflict_occurrence_capacity: 8,
-        fixed_delta_time_ms: STEP,
-    })
-    .unwrap()
-    .with_handoff_driving(HandoffDrivingConfig {
-        curve: ClearanceSpeedCurve::try_new(vec![
-            ClearanceSpeedPoint {
-                clearance_mm: 0,
-                speed_mm_s: 1_000,
-            },
-            ClearanceSpeedPoint {
-                clearance_mm: 100,
-                speed_mm_s: MAX_SPEED_MM_S,
-            },
-        ])
-        .unwrap(),
-        max_span_mm: NonZeroU32::new(3_000).unwrap(),
-        travel_tolerance_mm: NonZeroU32::new(5).unwrap(),
-    });
-    let origin = revision.canonical_origin();
-    let reference = PublishedLfcaReference::new(
-        "local:lust-test",
-        origin.canonical_artifact_digest(),
-        origin.canonical_artifact_byte_length(),
-        revision.network_revision(),
-    )
-    .unwrap();
     for (trigger, span) in [
         (15_000, 25_000),
         (55_000, 25_000),
         (15_000, 35_000),
         (55_000, 35_000),
     ] {
-        let mut world = TrafficWorld::install(WorldInstallInput {
-            revision: revision.clone(),
-            config,
-            execution: ExecutionConfig::new(NonZeroU32::MIN),
-            source: CommittedNetworkSource::Published {
-                reference: reference.clone(),
-            },
-            world_id: WorldId::new(1),
-            policy_selection: WorldPolicySelection::NotRequired,
-        })
-        .unwrap();
+        let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
         let route = world.register_route(input.clone()).unwrap();
         let vehicle = world
             .spawn_vehicle(VehicleSpawnInput::new(profile, route, 0, 0, 0).with_open_entrance())

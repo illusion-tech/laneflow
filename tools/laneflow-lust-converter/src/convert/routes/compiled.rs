@@ -68,6 +68,18 @@ pub(crate) fn edge_ordinal(
     revision.identity().ordinal(LaneEdgeId::from_untyped(id))
 }
 
+/// Runtime 登记允许从带停止线的外部边继续机动或横移，完整路线须在无停止线的边结束。
+pub(crate) fn can_end_on_external_lane(
+    revision: &SharedNetworkRevision,
+    edge: LaneEdgeOrdinal,
+) -> bool {
+    revision
+        .traffic()
+        .relations()
+        .stop_line_for_edge(edge)
+        .is_none()
+}
+
 pub(crate) fn profile_class(
     revision: &SharedNetworkRevision,
     source: &str,
@@ -102,6 +114,20 @@ impl Path {
             .then_with(|| self.indices.cmp(&other.indices))
             .then_with(|| self.edges.iter().map(id).cmp(other.edges.iter().map(id)))
             .then_with(|| self.windows.cmp(&other.windows))
+    }
+
+    fn keep_best(
+        self,
+        edge: LaneEdgeOrdinal,
+        candidates: &mut HashMap<LaneEdgeOrdinal, Self>,
+        revision: &SharedNetworkRevision,
+    ) {
+        if candidates
+            .get(&edge)
+            .is_none_or(|prev| self.compare(prev, revision).is_lt())
+        {
+            candidates.insert(edge, self);
+        }
     }
 }
 
@@ -174,14 +200,14 @@ impl<'a> Network<'a> {
         if arrived.is_empty() {
             return Err(fail(0, "no permitted departure lane"));
         }
-        for (occurrence, pair) in roads.windows(2).enumerate() {
-            if !self
-                .connections
-                .contains(&(pair[0].as_str(), pair[1].as_str()))
+        for (occurrence, road) in roads.iter().enumerate() {
+            let next_road = roads.get(occurrence + 1);
+            if let Some(dest) = next_road
+                && !self.connections.contains(&(road.as_str(), dest.as_str()))
             {
                 return Err(fail(
                     occurrence,
-                    &format!("missing source connection to {:?}", pair[1]),
+                    &format!("missing source connection to {dest:?}"),
                 ));
             }
             let mut next = HashMap::<LaneEdgeOrdinal, Path>::new();
@@ -193,6 +219,11 @@ impl<'a> Network<'a> {
             let mut missing_material = false;
             let mut unrepresented_rule = false;
             while let Some((edge, earliest, path)) = work.pop_front() {
+                if next_road.is_none() && can_end_on_external_lane(self.revision, edge) {
+                    // 对这个前缀，继续横移只会增加次数。其他前缀仍可换到合法终点。
+                    path.keep_best(edge, &mut next, self.revision);
+                    continue;
+                }
                 let at = seen.entry(edge).or_default();
                 // 同到达边上，代价和可达站位都不劣的前缀可替代另一前缀。
                 if at.iter().any(|(s, p)| {
@@ -204,38 +235,35 @@ impl<'a> Network<'a> {
                     *s < earliest || path.compare(p, self.revision) == Ordering::Greater
                 });
                 at.push((earliest, path.clone()));
-                for step in self
-                    .revision
-                    .traffic()
-                    .route_steps(edge, Some(class))
-                    .map_err(|e| fail(occurrence, &e.to_string()))?
-                {
-                    let suffix = match &step {
-                        RouteStep::Ordinary(to) => std::slice::from_ref(to),
-                        RouteStep::Maneuver { append_edges, .. } => append_edges,
-                    };
-                    let Some(&exit) = suffix.last() else {
-                        continue;
-                    };
-                    let dest = self
-                        .lanes
-                        .get(&exit)
-                        .ok_or_else(|| fail(occurrence, "unknown compiled exit"))?;
-                    if dest.edge_id != pair[1] || dest.function_internal {
-                        continue;
-                    }
-                    let mut candidate = path.clone();
-                    candidate.edges.extend_from_slice(suffix);
-                    candidate.indices.push(dest.index);
-                    if next
-                        .get(&exit)
-                        .is_none_or(|prev| candidate.compare(prev, self.revision).is_lt())
+                if let Some(next_road) = next_road {
+                    for step in self
+                        .revision
+                        .traffic()
+                        .route_steps(edge, Some(class))
+                        .map_err(|e| fail(occurrence, &e.to_string()))?
                     {
-                        next.insert(exit, candidate);
+                        let suffix = match &step {
+                            RouteStep::Ordinary(to) => std::slice::from_ref(to),
+                            RouteStep::Maneuver { append_edges, .. } => append_edges,
+                        };
+                        let Some(&exit) = suffix.last() else {
+                            continue;
+                        };
+                        let dest = self
+                            .lanes
+                            .get(&exit)
+                            .ok_or_else(|| fail(occurrence, "unknown compiled exit"))?;
+                        if dest.edge_id != *next_road || dest.function_internal {
+                            continue;
+                        }
+                        let mut candidate = path.clone();
+                        candidate.edges.extend_from_slice(suffix);
+                        candidate.indices.push(dest.index);
+                        candidate.keep_best(exit, &mut next, self.revision);
                     }
                 }
                 let lane = self.lanes[&edge];
-                let road_lanes = &self.roads[pair[0].as_str()];
+                let road_lanes = &self.roads[road.as_str()];
                 if road_lanes.len() < 2 {
                     continue;
                 }
@@ -311,6 +339,8 @@ impl<'a> Network<'a> {
                     "class-specific crossing permission cannot be represented"
                 } else if missing_material {
                     "missing verified lane geometry or station mapping"
+                } else if next_road.is_none() {
+                    "no reachable destination lane without a stop line"
                 } else {
                     "no permitted transition to the next road"
                 };
