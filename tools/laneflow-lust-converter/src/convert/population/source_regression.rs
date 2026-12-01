@@ -1,5 +1,6 @@
 //! 固定源的人口选取、来源终点、历史严格续行对照与诊断交付回归。
 
+mod arrival;
 mod terminal;
 
 use std::{fs, path::PathBuf};
@@ -108,6 +109,9 @@ fn pinned_lust_population_source_regression() {
     );
     let signal_xml = read_verified(&verified, "scenario/tll.static.xml").expect("verified signals");
     terminal::check_destinations(&network, &topology, &signal_xml, &vehicles, &records);
+    let vtypes_xml = read_verified(&verified, "scenario/vtypes.add.xml").expect("verified vTypes");
+    let vtypes = crate::sumo::parse_vtypes_xml(&vtypes_xml).expect("source vehicle types");
+    arrival::check_source_stations(&network, &records, &vtypes);
     drop(topology);
     drop(network);
     drop(net_xml);

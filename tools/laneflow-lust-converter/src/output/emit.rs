@@ -210,6 +210,8 @@ fn compile_network_lfca_inner(
     }
 
     let model = builder.finish()?;
+    #[cfg(test)]
+    let model = observe::edit_captured_source(model)?;
     let buffer = re::RoadEditingSourceWriter::new(&limits).write(model)?;
     #[cfg(test)]
     observe::record_source(buffer.as_bytes());
@@ -896,6 +898,9 @@ pub(crate) mod observe {
 
     use crate::output::model::{ManeuverPath, Movement, TrafficPackage};
 
+    type SourceEdit =
+        fn(&re::RoadEditingSourceModule) -> crate::Result<re::RoadEditingSourceModule>;
+
     /// 一条车道图边的真实发射结果。
     pub(crate) enum EdgeEmission {
         Emitted(re::RoadEditingCurveProgram),
@@ -914,6 +919,7 @@ pub(crate) mod observe {
     pub(crate) struct EmissionObservation {
         pub(crate) traffic: Option<TrafficPackage>,
         pub(crate) source_module: Option<Vec<u8>>,
+        pub(crate) edit: Option<SourceEdit>,
         pub(crate) maneuver_paths: Vec<ManeuverPath>,
         pub(crate) movements: Vec<Movement>,
         pub(crate) edges: Vec<(String, EdgeEmission)>,
@@ -939,6 +945,30 @@ pub(crate) mod observe {
             },
             run,
         )
+    }
+
+    /// 只在当前测试的转换中编辑已构造的 LFRE；后续仍走正常编译与读回。
+    pub(crate) fn capture_edited_source<T>(
+        edit: SourceEdit,
+        run: impl FnOnce() -> T,
+    ) -> (T, EmissionObservation) {
+        capture_with(
+            EmissionObservation {
+                source_module: Some(Vec::new()),
+                edit: Some(edit),
+                ..Default::default()
+            },
+            run,
+        )
+    }
+
+    pub(super) fn edit_captured_source(
+        model: re::RoadEditingSourceModule,
+    ) -> crate::Result<re::RoadEditingSourceModule> {
+        match ACTIVE.with(|slot| slot.borrow().as_ref().and_then(|record| record.edit)) {
+            Some(edit) => edit(&model),
+            None => Ok(model),
+        }
     }
 
     fn capture_with<T>(

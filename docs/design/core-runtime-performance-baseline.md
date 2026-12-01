@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-core-runtime-performance-baseline"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-26"
+revised_date = "2026-12-01"
 summary = "定义运行时产品规模目标、研究包络与测量边界。"
 scope = "当前 Traffic Runtime 车辆特化、目标多执行域、 Spatial、Engine Adapter 的一万/十万产品目标、一百万研究包络，以及性能、保真度、 硬件和证据协议"
 related = ["adr-0001", "adr-0003", "adr-0021", "design-adapter-api", "design-bevy-reference-adapter", "design-real-road-workloads", "design-traffic-runtime-scale-decision-baseline", "reference-validation-matrix"]
@@ -275,8 +275,8 @@ presentation matrix 的判定角色固定如下：
 
 当前 canonical workload 使用确定性生成的匹配规模路网
 `LF-SYNTH-v2`，不以某个现实城市或部署分布为代表。LuST v2.0 的来源与共享转换
-沿用 #224 G1，双 workload 的确定性派生由 #1051 修订为 `LF-REAL-LUST-TOPO-v2` /
-`LF-REAL-LUST-DEMAND-v2`，详见
+沿用 #224 G1 和 #1051 的固定人口。引入车道内到达位置后，两个工作负载分别使用
+`LF-REAL-LUST-TOPO-v3` 和 `LF-REAL-LUST-DEMAND-v3`，详见
 [`real-road-workloads.md`][real-road-workloads]。converter、Release assets、
 harness 和结果仍待下游交付；两个 real-road workload 只承担 supplemental /
 observation 角色，不替换 `LF-SYNTH-v2`，也不能把 synthetic baseline 结果解释为
@@ -908,8 +908,8 @@ TBD 是显式停止条件，不是可以用开发机推测值填补的空白。�
   设计；`real-road-workloads.md` 是长期事实来源。其 converter、Release assets、
   harness 和结果由 #224 G4 后的 A–C 继续承载，不阻塞 `LF-SYNTH-v2` 的研究与产品
   Gate 准备。
-- `LF-REAL-LUST-TOPO-v2` 只补充真实拓扑压力，不能单独形成 Product Pass；
-  `LF-REAL-LUST-DEMAND-v2` 只形成 demand/lifecycle observation。二者都不得替换
+- `LF-REAL-LUST-TOPO-v3` 只补充真实拓扑压力，不能单独形成 Product Pass；
+  `LF-REAL-LUST-DEMAND-v3` 只形成 demand/lifecycle observation。二者都不得替换
   canonical synthetic baseline，也不得把 synthetic 结果表述为真实路网代表性证据。
 - multi-world shared-static 测量只证明静态内存复用和 ensemble 吞吐；单大型城市
   world 的并行执行必须单独报告 worker/partition 置换、barrier、边界交换、动态负载

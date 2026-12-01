@@ -11,6 +11,8 @@ use laneflow_runtime::{PolicyPin, RouteError, RouteRegisterInput, WorldPolicySel
 const JUNCTION: &str = include_str!("../../../tests/fixtures/minimal/t-junction.net.xml");
 const SIGNALS: &str = include_str!("../../../tests/fixtures/minimal/t-junction.tll.xml");
 
+mod arrival;
+
 fn assert_registration(
     data: &StaticConversionArtifacts,
     source: &observe::EmissionObservation,
