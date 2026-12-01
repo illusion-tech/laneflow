@@ -2,6 +2,7 @@ use laneflow_compiler::derive_canonical_stable_id_v1;
 use laneflow_static_contract::EntityKind;
 use serde::{Deserialize, Serialize};
 
+use crate::lane_change_window::LaneChangeWindow;
 use crate::network_lane_change::{LC_EDIT_NAMESPACE, LC_ROUTES, cluster_key};
 use crate::{Case, Error, Identity, NAMESPACE, POLICY_KEY, compile_error, key};
 
@@ -96,7 +97,7 @@ pub(crate) fn stable_id_in(
 
 pub(crate) fn initial_state(
     identity: &Identity,
-    section_ids: &[String],
+    windows: &[[LaneChangeWindow; 2]],
 ) -> Result<InitialState, Error> {
     let mut routes = Vec::new();
     let mut vehicles = Vec::new();
@@ -152,12 +153,12 @@ pub(crate) fn initial_state(
         }
     }
     if let Some(params) = identity.lane_change() {
-        if section_ids.len() != params.clusters as usize {
-            return Err(Error::Invalid("换道区段身份的数量与换道簇不一致".into()));
+        if windows.len() != params.clusters as usize {
+            return Err(Error::Invalid("换道窗口的数量与换道簇不一致".into()));
         }
-        for (cluster, section_id) in section_ids.iter().enumerate() {
+        for (cluster, cluster_windows) in windows.iter().enumerate() {
             let cluster = cluster as u32;
-            for (slot, keys) in LC_ROUTES.iter().enumerate() {
+            for (slot, (keys, window)) in LC_ROUTES.iter().zip(cluster_windows).enumerate() {
                 let speed = crate::HANDOFF_SPEED_MM_S[slot];
                 let slot = slot as u32;
                 let rank = cluster * params.changers_per_cluster + slot;
@@ -178,10 +179,10 @@ pub(crate) fn initial_state(
                         .collect::<Result<Vec<_>, Error>>()?,
                     signal_group_id: None,
                     handoff: Some(HandoffInput {
-                        section_id: section_id.clone(),
-                        left_index: slot,
+                        section_id: window.section_id.clone(),
+                        left_index: window.left_index,
                         source_index: 0,
-                        stations_mm: [20_000, 110_000],
+                        stations_mm: window.stations_mm,
                         station_window_mm: [0, 120_000],
                         rear_stations_mm: [10_000, 40_000],
                         speed_mm_s: 3_000,

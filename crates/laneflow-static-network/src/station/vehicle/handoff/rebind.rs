@@ -98,7 +98,10 @@ fn target_window(
     })
 }
 
-fn boundary_rows(network: &SharedNetworkRevision, window: HandoffWindow) -> &[BoundaryExtent] {
+pub(super) fn boundary_rows(
+    network: &SharedNetworkRevision,
+    window: HandoffWindow,
+) -> &[BoundaryExtent] {
     let rows = network.station_mapping().boundary_extents();
     let key = (window.owner, window.left_index);
     let start = rows.partition_point(|r| (r.owner, r.left_index) < key);

@@ -3,6 +3,7 @@
 mod bundle;
 mod encoding;
 pub mod handoff;
+mod lane_change_window;
 mod network;
 mod network_lane_change;
 mod plan;

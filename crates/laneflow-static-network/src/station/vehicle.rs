@@ -22,11 +22,12 @@ mod steering;
 mod surface;
 mod sweep;
 pub use handoff::{
-    HandoffBinding, HandoffBodyReport, HandoffBodySide, HandoffDistanceBounds, HandoffFootprint,
-    HandoffFootprintReport, HandoffLaneSide, HandoffOutcome, HandoffQuery, HandoffReport,
-    HandoffSideFootprint, HandoffSourceEvidence, HandoffSourceModule, HandoffStationRange,
-    HandoffSweepReport, HandoffTravelBounds, HandoffTravelReport, HandoffTravelTarget,
-    HandoffWindow,
+    HandoffAllowedStations, HandoffBinding, HandoffBodyReport, HandoffBodySide,
+    HandoffDistanceBounds, HandoffFootprint, HandoffFootprintReport, HandoffLaneSide,
+    HandoffOutcome, HandoffQuery, HandoffReport, HandoffSideFootprint, HandoffSourceEvidence,
+    HandoffSourceModule, HandoffStationRange, HandoffSweepReport, HandoffTarget, HandoffTargetSide,
+    HandoffTargets, HandoffTargetsError, HandoffTravelBounds, HandoffTravelReport,
+    HandoffTravelTarget, HandoffWindow,
 };
 pub use sweep::{
     BodyEnvelope, BoundaryHit, Clearance, GeometryReport, GeometryWorkLimits, SideClearanceReport,

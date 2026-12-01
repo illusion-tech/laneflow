@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::encoding::{canonical_json, config_bytes, digest, hex};
 use crate::state::initial_state;
-use crate::{Case, Error, Identity, network, network_lane_change, plan};
+use crate::{Case, Error, Identity, lane_change_window, network, network_lane_change, plan};
 
 /// 调用者声明的设计来源与生成实现提交，不参与交通输入摘要。
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -161,10 +161,11 @@ pub(crate) fn generate_inputs(identity: Identity, provenance: Provenance) -> Res
     } else {
         (network::compile(&identity)?, Vec::new(), cells * 416)
     };
+    let windows = lane_change_window::handoff_windows(&network_bytes, &identity, &sections)?;
     files.insert("network.lfca".into(), network_bytes);
     files.insert(
         "state.json".into(),
-        canonical_json(&initial_state(&identity, &sections)?)?,
+        canonical_json(&initial_state(&identity, &windows)?)?,
     );
     files.insert(
         "input-plan.json".into(),
