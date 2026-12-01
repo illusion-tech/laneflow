@@ -607,3 +607,71 @@ fn rebind_permission_does_not_depend_on_rule_local_key_order() {
         }
     }
 }
+
+#[test]
+fn rebind_accepts_a_long_window_over_many_reverse_keyed_chained_rules() {
+    // 200 条首尾相接的允许规则，局部键顺序与站位相反；原判定在完整重绑中耗尽扫描预算。
+    let station = |i: u32| f64::from(i) * 0.24;
+    let extents = (0..200u32)
+        .map(|i| {
+            super::vehicle::extent(
+                &format!("r{:03}", 199 - i),
+                BoundaryStation::Fixed(station(i)),
+                BoundaryStation::Fixed(station(i + 1)),
+                BoundaryPayloadInput::CrossingRule {
+                    directions: 3,
+                    effect: 1,
+                },
+            )
+        })
+        .collect();
+    let road = Program::try_new(p(0., 0., 0.), vec![Segment::line(p(0., 0., 50.))]).unwrap();
+    let source = save_lane_declarations(
+        road,
+        &[],
+        (
+            GeometryAccuracyProfile::Fine2Cm,
+            GeometryDirectionProfile::Smooth1Deg,
+        ),
+        [RoadEditingLaneDirection::Forward; 2],
+        CrossSectionCoverage::Complete,
+        0,
+        SectionFixture {
+            extents,
+            ..SectionFixture::default()
+        },
+    );
+    let candidate = publish(&compile_saved(&source).unwrap(), "chained-rules");
+    let n = load_network(&candidate, SpatialBuildOption::Omit);
+    let checked = checked_bundle(&candidate);
+    let modules = [HandoffSourceModule {
+        namespace: "city",
+        document_key: "native",
+        source_bytes: source.as_bytes(),
+    }];
+    let evidence = HandoffSourceEvidence::check(&n, &checked, &modules).unwrap();
+    let r = n.traffic().relations();
+    let CorridorElement::RoadSection(section) = r
+        .corridor_elements(RoadCorridorOrdinal::from_raw(0))
+        .unwrap()[0]
+    else {
+        unreachable!()
+    };
+    let lanes = r.section_lanes(section).unwrap();
+    let edges = [0, 1].map(|i| r.authoring_edge_chain(lanes[i]).unwrap()[0]);
+    let binding = n
+        .bind_handoff_window(
+            n.network_revision(),
+            HandoffWindow {
+                edges,
+                owner: BoundaryOwner::Section(section),
+                left_index: 0,
+                stations_mm: [100, 47_000],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        n.rebind_handoff_window(&n, binding, &evidence, &evidence),
+        Ok(binding)
+    );
+}

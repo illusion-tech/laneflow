@@ -52,12 +52,11 @@ fn permission<'a>(
     if possible_deny {
         return Ok(Permission::Unknown);
     }
-    // 规范允许区间互不相交，至多一段可能包含该站位区间。
-    work.charge()?;
-    let start = permits.partition_point(|p| p.direction < direction);
+    // 规范允许区间互不相交，至多一段可能包含该站位区间。每取一个索引节点计一次。
+    let start = partition(permits, |p| p.direction < direction, work)?;
     let own = &permits[start..];
-    let own = &own[..own.partition_point(|p| p.direction == direction)];
-    let i = own.partition_point(|p| p.stations_m[0] <= station.lo);
+    let own = &own[..partition(own, |p| p.direction == direction, work)?];
+    let i = partition(own, |p| p.stations_m[0] <= station.lo, work)?;
     Ok(if i > 0 && station.hi < own[i - 1].stations_m[1] {
         Permission::Allow
     } else {
@@ -80,7 +79,8 @@ pub(crate) struct PermitRow {
     effective: [f64; 2],
     // 已与某段允许范围连通。有效范围非空的行总是连通。
     live: bool,
-    // 连通覆盖到达的高端：非空行取有效范围高端，空行取经锚点桥接到达的位置。
+    // 连通覆盖到达的高端：非空行取有效范围高端；经锚点桥接的空行取进入覆盖的终点与
+    // 自身保守高端中的较大者。
     covered_to: f64,
 }
 
@@ -101,8 +101,10 @@ impl PermitScratch {
 /// 把同一结构边界的命名区间按两个跨越方向合并为规范允许区间，按方向、低端站位依次交给 `emit`。
 ///
 /// 允许行按两端误差向内收。两行共用同一锚点时在该截面交接，即使站位有误差也没有空隙：
-/// 按锚点站位升序，从已连通且止于该锚点的行，桥接到起于该锚点的行。结果与命名区间的
-/// 存储顺序无关，并包含旧版逐轮扩张能证明的全部区间。
+/// 按锚点站位升序，从已连通且止于该锚点的行，桥接到起于该锚点的行。共用锚点只消除这个
+/// 内部接缝的误差，桥接段止于下游行自身的保守高端；有效范围为空的行可以参与连接，但不把
+/// 它的内收低端当作已证覆盖。结果与命名区间的存储顺序无关，并包含旧版逐轮扩张能证明的
+/// 全部区间。
 pub(crate) fn push_crossing_permits(
     group: &[BoundaryExtent],
     scratch: &mut PermitScratch,
@@ -157,12 +159,12 @@ pub(crate) fn push_crossing_permits(
             if let Some(from) = from {
                 let to = rows[i..j]
                     .iter()
-                    .map(|r| r.effective[0])
+                    .map(|r| r.effective[1])
                     .fold(f64::NEG_INFINITY, f64::max);
                 for r in &mut rows[i..j] {
                     if !r.live {
                         r.live = true;
-                        r.covered_to = to;
+                        r.covered_to = from.max(r.effective[1]);
                     }
                 }
                 if from < to {
@@ -632,6 +634,35 @@ mod tests {
     }
 
     #[test]
+    fn a_bridged_empty_rule_extends_only_to_its_own_conservative_high_end() {
+        // 乙内收后为空；甲、乙共用 10 米锚点，但乙的高端 10.001 米仍有 1 毫米误差。
+        let (rows, permits) = build(vec![
+            rule("a", [0, 10_000], 1, 3, 1),
+            rule("b", [10_000, 10_001], 1, 3, 1),
+        ]);
+        assert_eq!(judge(&rows, &permits, [2_000, 9_999], 1), Verdict::Allow);
+        assert_ne!(judge(&rows, &permits, [2_000, 10_000], 1), Verdict::Allow);
+        assert_ne!(judge(&rows, &permits, [2_000, 10_001], 1), Verdict::Allow);
+        // 中间连续两条空行：内部锚点共用，只有链外两端保留误差。
+        let (rows, permits) = build(vec![
+            rule("a", [0, 10_000], 1, 3, 1),
+            rule("b", [10_000, 10_001], 1, 3, 1),
+            rule("c", [10_001, 10_002], 1, 3, 1),
+            rule("d", [10_002, 20_000], 1, 3, 1),
+        ]);
+        assert_eq!(judge(&rows, &permits, [2_000, 19_998], 1), Verdict::Allow);
+        assert_ne!(judge(&rows, &permits, [2_000, 19_999], 1), Verdict::Allow);
+        // 链尾连续两条空行：允许至 10.001 米之前，10.001 米本身不能证明。
+        let (rows, permits) = build(vec![
+            rule("a", [0, 10_000], 1, 3, 1),
+            rule("b", [10_000, 10_001], 1, 3, 1),
+            rule("c", [10_001, 10_002], 1, 3, 1),
+        ]);
+        assert_eq!(judge(&rows, &permits, [2_000, 10_000], 1), Verdict::Allow);
+        assert_ne!(judge(&rows, &permits, [2_000, 10_001], 1), Verdict::Allow);
+    }
+
+    #[test]
     fn many_chained_rules_are_judged_without_exhausting_the_work_limit() {
         // 200 条首尾相接、键序与站位相反的允许规则；原判定需约 4 万次计数。
         let rows: Vec<_> = (0..200u64)
@@ -651,13 +682,61 @@ mod tests {
             window_permission(&rows, &permits, [2_000_000, 59_000_000_000], 1),
             Ok(())
         );
+        // 逐行检查禁止行 200 次，加上规范区间索引逐节点计数；额度恰满可判，少一次即耗尽。
         let station = I::meters(2_000_000).hull(I::meters(59_000_000_000));
         let mut work = Work::new(SWEEP_WORK_LIMIT);
         assert!(matches!(
             permission(&rows, &permits, station, 1, &mut work),
             Ok(Permission::Allow)
         ));
-        assert!(work.used <= 201, "{}", work.used);
+        let used = work.used;
+        assert!((201..=210).contains(&used), "{used}");
+        assert!(matches!(
+            permission(&rows, &permits, station, 1, &mut Work::new(used)),
+            Ok(Permission::Allow)
+        ));
+        assert!(matches!(
+            permission(&rows, &permits, station, 1, &mut Work::new(used - 1)),
+            Err(Failure::WorkLimit)
+        ));
+    }
+
+    /// 与实现无关的必要条件：允许的窗口须落在原始允许并集的某个连续分量内，且离开该分量
+    /// 两端至少各自锚点的误差，并不与方向相符的禁止行（按误差外扩）重叠。单位毫米。
+    fn plausible(specs: &[(usize, [u64; 2], u32, u8, u8)], w: [u64; 2], direction: u8) -> bool {
+        let applies = |d: u8| d & direction != 0;
+        if specs.iter().any(|&(_, [lo, hi], err, d, e)| {
+            e == 2 && applies(d) && w[1] + u64::from(err) >= lo && w[0] < hi + u64::from(err)
+        }) {
+            return false;
+        }
+        let mut allow: Vec<_> = specs
+            .iter()
+            .filter(|&&(_, _, _, d, e)| e == 1 && applies(d))
+            .map(|&(_, st, err, _, _)| (st, err))
+            .collect();
+        allow.sort_by_key(|&(st, _)| st);
+        let mut components: Vec<([u64; 2], [u32; 2])> = Vec::new();
+        for ([lo, hi], err) in allow {
+            match components.last_mut() {
+                Some(([l, h], [el, e])) if lo <= *h => {
+                    // 同一低端的多行取最小误差。
+                    if lo == *l {
+                        *el = (*el).min(err);
+                    }
+                    if hi > *h {
+                        *h = hi;
+                        *e = err;
+                    } else if hi == *h {
+                        *e = (*e).min(err);
+                    }
+                }
+                _ => components.push(([lo, hi], [err, err])),
+            }
+        }
+        components
+            .iter()
+            .any(|&([lo, hi], [el, eh])| w[0] >= lo + u64::from(el) && w[1] + u64::from(eh) < hi)
     }
 
     #[test]
@@ -670,12 +749,21 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        let anchors_mm = [0, 1_000, 1_001, 2_000, 3_000, 3_500, 4_000];
-        let windows: Vec<[u64; 2]> = (0..=40)
-            .flat_map(|a| (a..=40).map(move |b| [a * 100, b * 100]))
+        let anchors_mm: [u64; 8] = [0, 1_000, 1_001, 1_002, 2_000, 3_000, 3_500, 4_000];
+        // 端点取 100 毫米格点，以及各锚点和其前后 1 毫米。
+        let mut ends: Vec<u64> = (0..=40).map(|i| i * 100).collect();
+        for &a in &anchors_mm {
+            ends.extend([a.saturating_sub(1), a, a + 1]);
+        }
+        ends.sort_unstable();
+        ends.dedup();
+        let windows: Vec<[u64; 2]> = ends
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &a)| ends[i..].iter().map(move |&b| [a, b]))
             .collect();
         let mut extended = 0;
-        for _ in 0..400 {
+        for _ in 0..2_000 {
             let count = 1 + next(5) as usize;
             let mut specs = Vec::new();
             for k in 0..count {
@@ -704,6 +792,12 @@ mod tests {
                         judge(&rows_r, &permits_r, w, direction),
                         "{specs:?} {w:?}"
                     );
+                    if v == Verdict::Allow {
+                        assert!(
+                            plausible(&specs, w, direction),
+                            "{specs:?} {w:?} {direction}"
+                        );
+                    }
                     let station = I::meters(w[0] * 1_000_000).hull(I::meters(w[1] * 1_000_000));
                     for order in [&rows, &rows_r] {
                         let old = previous(order, station, direction);

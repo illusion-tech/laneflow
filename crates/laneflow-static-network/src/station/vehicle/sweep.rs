@@ -195,6 +195,9 @@ fn boundaries<'a>(
         let k = |r: &BoundaryExtent| (r.owner, r.left_index);
         let lo = partition(&m.extents, |r| k(r) < key, work)?;
         let count = partition(&m.extents[lo..], |r| k(r) == key, work)?;
+        let pk = |p: &CrossingPermit| (p.owner, p.left_index);
+        let first = partition(&m.permits, |p| pk(p) < key, work)?;
+        let permits = partition(&m.permits[first..], |p| pk(p) == key, work)?;
         visit(
             Seam {
                 id: BoundaryHit {
@@ -207,7 +210,7 @@ fn boundaries<'a>(
                     error_mm,
                 },
                 extents: &m.extents[lo..lo + count],
-                permits: m.crossing_permits(owner, left_index),
+                permits: &m.permits[first..first + permits],
             },
             work,
         )
