@@ -529,6 +529,8 @@ pub(crate) struct OccupancyIndex {
     ahead_last: u32,
     /// 按边存放的最前记录，与前车表同时写入；`ahead_epoch` 为 0 时不可用。
     fronts: Vec<EdgeFront>,
+    /// 全部记录的最大拍初速度。首次读取时求出，记录改写时作废。
+    max_speed_mm_s: std::sync::OnceLock<u32>,
     #[cfg(test)]
     inspections: AtomicU64,
     #[cfg(test)]
@@ -756,6 +758,8 @@ impl OccupancyIndex {
             ahead_epoch: _,
             ahead_last: _,
             fronts,
+            // 内联缓存，不占堆。
+            max_speed_mm_s: _,
             #[cfg(test)]
                 inspections: _,
             #[cfg(test)]
@@ -788,6 +792,7 @@ impl OccupancyIndex {
             ahead_epoch: 0,
             ahead_last: 0,
             fronts: Vec::new(),
+            max_speed_mm_s: std::sync::OnceLock::new(),
             #[cfg(test)]
             inspections: AtomicU64::new(0),
             #[cfg(test)]
@@ -833,6 +838,7 @@ impl OccupancyIndex {
             ahead_epoch: 0,
             ahead_last: 0,
             fronts: Vec::new(),
+            max_speed_mm_s: std::sync::OnceLock::new(),
             #[cfg(test)]
             inspections: AtomicU64::new(0),
             #[cfg(test)]
@@ -1019,6 +1025,38 @@ impl OccupancyIndex {
             }
             _ => all.sort_all(),
         }
+    }
+
+    /// 本索引是否由该世代与提交序号的状态建成。
+    pub(crate) fn built_from(
+        &self,
+        generation: WorldGeneration,
+        sequence: ObservationStateSequence,
+    ) -> bool {
+        self.source == Some((generation, sequence))
+    }
+
+    /// 全部记录的最大拍初速度；没有记录时为零。
+    pub(crate) fn max_speed_mm_s(&self) -> u32 {
+        *self.max_speed_mm_s.get_or_init(|| {
+            self.buckets
+                .iter()
+                .flat_map(|bucket| bucket.records.iter())
+                .map(|record| record.speed_mm_s)
+                .max()
+                .unwrap_or(0)
+        })
+    }
+
+    /// 第 `edge` 条边上的记录，按 `(live 序号, 车辆)` 给出，一条记录一项；越界为空。
+    pub(crate) fn edge_sequenced_vehicles(
+        &self,
+        edge: LaneEdgeOrdinal,
+    ) -> impl Iterator<Item = (u32, VehicleHandle)> + '_ {
+        self.bucket(edge)
+            .into_iter()
+            .flat_map(|bucket| bucket.records.iter())
+            .map(|record| (record.update_sequence, record.vehicle))
     }
 
     /// 第 `edge` 条边上有记录的车辆，一条记录一项；越界为空。
@@ -1503,6 +1541,7 @@ impl OccupancyIndex {
     pub(crate) fn insert_reserved_records(&mut self, extra: &mut [OccupancyRecord]) {
         // 插入会改变同桶其它车的前车，批量表整体作废，留到下一次重建。
         self.ahead_epoch = 0;
+        self.max_speed_mm_s = std::sync::OnceLock::new();
         extra.sort_unstable_by_key(|record| record.bucket.index());
         for record in extra.iter() {
             self.insert_reserved_record(*record);
@@ -2111,6 +2150,7 @@ fn rebuild_occupancy_index_from(
     execution: Option<&crate::kernel::execution::ExecutionResources>,
 ) -> Result<(), StepError> {
     occupancy.ahead_epoch = 0;
+    occupancy.max_speed_mm_s = std::sync::OnceLock::new();
     #[cfg(test)]
     let count_timer = super::stage_attribution::begin(super::stage_attribution::Stage::Count);
     let bucket_count = usize::try_from(binding.revision.traffic().lane_edge_count())
