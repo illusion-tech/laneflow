@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     FileState, MetadataDoc, REGISTRY_TOML, Registry, UNPARSED_INCLUDE, Workspace,
     append_step_summary, cargo_metadata, changed_files, classify, collect_fuzz_includes,
-    event_changed_files, plan_markdown, read_files_list, repo_relative, repo_root,
+    event_changed_files, event_path, plan_markdown, read_files_list, repo_relative, repo_root,
     resolve_embed_target, walk_sources,
 };
 
@@ -241,9 +241,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let files = match args {
         [] => std::env::var("GITHUB_EVENT_NAME")
             .map_err(|_| "缺少 GITHUB_EVENT_NAME".to_owned())
-            .and_then(|event| event_changed_files(&event)),
+            .and_then(|event| event_changed_files(&event, &repo_root()?, &event_path()?)),
         [flag, path] if flag == "--files" => read_files_list(path),
-        [flag, range] if flag == "--rev-range" => changed_files(range),
+        [flag, range] if flag == "--rev-range" => changed_files(&repo_root()?, range),
         _ => return Err("ci-plan --compare-fuzz 需要事件环境、--files 或 --rev-range".to_owned()),
     };
     let comparison = files

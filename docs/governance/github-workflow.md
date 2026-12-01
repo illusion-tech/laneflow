@@ -400,8 +400,10 @@ gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
   `--write` 经同一生产 writer 重建 portable fixture 与运行时固定窗口摘要，
   并同步各 fixture 的 `bindings.txt`、wire 生成物 SHA-256 源码钉版。
   该命令不替代上述固定 flatc clean-regeneration。
-- `PR verification plan` 按 PR 合并快照与 base 的完整差异生成计划（#1464），
-  在 Actions summary 记录逐文件归类、受影响包、任务与回退原因。`Rust checks`、
+- `PR verification plan` 按 PR 合并快照对其 base 父提交的完整差异生成计划
+  （#1464）。base 取合并快照自身，不取事件载荷的 `pull_request.base.sha`：载荷
+  可能滞后于 base 分支，滞后时会把两次提交之间合入主干的变更算进本 PR（#1641）。
+  计划在 Actions summary 记录逐文件归类、受影响包、任务与回退原因。`Rust checks`、
   Evidence、Placement 与 Urban 四个 required job 核对计划与实际工作步骤的结果，
   workspace 默认测试还核对成功覆盖的包。计划计算失败时选中全部七项，
   发布失败、任务漏跑或结果不符会使对应检查失败。其余任务继续做影子对照。
