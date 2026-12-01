@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-12-01"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
@@ -220,17 +220,73 @@ fail closed 回到 #224 G1。
   ordered internal lane IDs)` 的稳定顺序。unknown/dangling `via`、cycle、跨
   Junction owner、非连通 sequence 或重复 traversal signature 都是 fatal error。
 - 所有 external ID 使用 `sumo:` namespace，不能按 ID 首字符选择性加前缀。
-- 每个道路级 source route 枚举起始道路的全部 external lane，并只保留能沿
-  connection graph 完成整个道路级 route 的 lane-level path；按完整 external
-  lane-index occurrence sequence 的 lexicographic order 选择唯一最小路径。因此先
-  选择能完成全程的最低起始 lane index，再对每个后续道路 edge 选择能完成余下
-  route 的最低 lane index；不得硬编码从 lane index 0 开始。选中
-  `ManeuverPath` 的完整 internal-edge sequence 展开到 LaneFlow Route。这样
-  registration-time compiler 必须在每个 junction occurrence 唯一匹配同一
-  ManeuverPath。无完整路径、零/多 path 匹配、incomplete/overlap、未知 edge 或
-  ambiguous normalization 都是 fatal error；不能跳过已选 record。
-- 相同 lane occurrence sequence 可归一化为同一个 route catalog entry，但 source
-  record 仍保存自己的 stable `population_rank`、profile 和 route reference。
+
+<a id="lust-route-handoffs"></a>
+#### 3.1.1 在道路级需求中登记动态换道
+
+LuST 需求指定有序的 SUMO 道路，车辆可能从一条车道驶入该道路，又从另一条车道驶出。
+转换器代表宿主按车型选择道路内的走法，保留每次道路出现。跨道路时，只能选择源
+`connection` 归一化得到、连接本次道路与下一次道路的完整机动。路口内的每次边出现
+和出口边都写入路线。每次路口穿越在登记时须唯一匹配该机动，未知边、缺段、重叠或
+多义匹配均拒绝。这沿用[宿主静态选路][host-route-steps]与[路线登记][route-registration]。
+
+**编制换道材料。** 将同一条有向外部道路上几何可共同表达的并行车道编入一个走廊。
+保留原车道身份和行驶方向，按转换后中心线在走廊横轴上的实际位置排列区段成员。
+SUMO 的 0 号车道在源行驶方向最右侧。§3.2 将东、北分别映到 +X、+Z。沿 +X
+行驶时，编译器的结构左向是 −Z，而源道路向北的一侧是 +Z。转换器须把源左右许可先
+还原为有向车道对，再由实际成员顺序确定规则方向。用源下标直接指定结构左右会镜像车道。
+用各车道中心线、长度、宽度与路口出入端核对编译后的几何和站位。固定来源缺少车道宽度时
+沿用转换器的 3.2 m 默认值，仍须用相邻中心线核验。保留 §3.2
+的精度与连续性要求。在成员出现、结束或几何无法覆盖的地方划清可用范围，禁止跨越
+设施带、不同道路、反向成员或跳过中间车道。[SUMO 车道编号][sumo-lanes] · [横断面设计][handoff-targets]
+
+固定来源的外部车道没有显式的 `changeLeft` 或 `changeRight`。v0.11 工作负载把
+**同道路、同向、物理相邻的可行驶机动车道**作为派生许可的候选。只在有完整站位与路面
+覆盖、已证明几何对应、该方向符合来源限制的区间生成具名跨越规则。按车型分别核对两边
+的准入。显式禁跨优先，方向或类别限制无法忠实表达时，该处保留缺口。每条规则可通过
+现有来源记录和局部键追溯到固定修订、原始道路与两侧车道，并可核对方向、站位及派生依据。
+该许可表达工作负载的编制选择。源路口连接、路面标线实测和派生规则的出处分别保留。
+
+**沿固定行程展开。** 枚举起始道路上允许该车型使用的所有外部车道。在同一受检修订上，
+沿道路的普通后继与完整机动取自 `route_steps`。横移取自 `handoff_targets`；
+对每个目标只采用 `allowed_stations_mm()` 返回的允许段。将当前源边与目标边相邻写入
+路线，并在源出现下标登记选中的毫米站位闭区间。只有结构邻接或共同站位时不得生成换道。
+同一道路内可连续横移，但须存在按行驶方向依次可达的交接站位。允许区间可重叠，
+不能靠倒退来完成后一次换道；后一段的可达范围受前一段到达位置约束。因此搜索保留
+道路出现下标、当前边和可达站位，回到同名道路时重新处理。进入下一条道路必须兑现
+一条完整的源机动，不能沿其他道路绕开 DUE 要求。
+
+在完整解中优先选横移次数最少者，再按外部车道下标出现序列的字典序取舍。这使零换道
+路线沿用原选择。仍相同时依次比较完整边稳定标识序列，以及按源出现下标排列的窗口
+序列（依次比较边界所有者种类、所有者、左右成员与低、高站位）。使用数值或稳定标识
+字节序，结果与来源声明、散列表遍历顺序无关。对给定道路序列与车型，分别报告已穷尽
+合法转移仍无路可达、站位或许可资料不足、输入或机动无效。正式转换保留失败
+车辆和道路出现位置，依 §4 处理入选人口。
+
+**目录与读回。** 工作负载路线目录 `routes.toml` 采用 `format_version = "0.2"`。
+其配对 `network.lfca` 由 §3.6 的 manifest 确认。每条路线保留有序 `edge_ids`，
+新增按源出现下标严格递增的 `handoffs`，零换道时为空数组。每个窗口取
+`StableRouteHandoffWindow` 的 `source_index`、`owner_kind`、`owner`、
+`left_member`、`right_member` 与 `stations_mm`。每个稳定标识按其原始 16 字节顺序
+写为 32 个小写十六进制字符。`source_index` 从零计数，指向相邻源、目标两边的第一项。
+`owner_kind` 取 1 表示走廊，取 2 表示区段。结构左右依走廊参考方向，站位为有序的
+非负整毫米闭区间。读取方先核实目录版本，再在
+配对修订解析边与成员，核对物理边界、允许站位和出现位置后通过 `register_route`
+登记。修订不符、未知成员、重复或越界下标和失效窗口都拒绝整条路线。
+目录仅当完整边序列与全部窗口都相等时复用；每条人口记录仍持有原 rank、车型和
+路线引用。应先编译并读取真实 LFCA，再求路线；诊断模式可继续独立验证人口和来源。
+
+**车辆执行。** 工作负载宿主读取已提交的车辆进度、车型和下一处登记窗口，在车辆仍可
+完成横移的位置提出 `RouteHandoffRequest`。Runtime 核验车辆几何、可用路面与当拍
+交通约束。准入后用正常步进推进前保险杠交接和车尾清空。申请未获准时保留原车道；
+仍有可用行程可在后续步进重新申请，耗尽窗口则记录车辆和路线出现位置。
+
+**验收。** 单车从 A 经 B 到 C，只能由 B 的 0 号车道驶入、由 1 号车道驶出。允许区间
+存在时，验证目录写出/读回、路线登记，并分别在区间内两个不同进度申请，核验实际交接
+与抵达。撤去许可、在目标车道禁止该车型、把两次交接站位次序倒置时，分别验证相应
+原因。另保留可直行的对照、
+重复道路、同边序列不同窗口和完整机动。城市人口逐条统计静态展开及注册，车辆运行
+另取执行证据；分类诊断和小路网抵达不能代替 §4 的完整入选人口验收。
 
 ### 3.2 Spatial geometry
 
@@ -337,15 +393,14 @@ compiler/LFCA，原因见 #253 的 G1 修订评论——#301 拆除旧 JSON sche
 - `network.lfca`（道路编辑来源经 `laneflow-compiler` 受检编译发射）：junctions、
   movements、maneuverPaths、signals（stopLines / maneuverGates / groups /
   controllers / phases）、上述 ParticipantClass/profile binding、CanonicalFrame 与
-  全部车道几何；`facilityBands`、`laneGroups`、`accessRules` 等以空表承载（路口
-  approach 派生链所需的 corridor/section/lane 声明除外），LuST v1 不伪造尚未设计的
-  横断面或准入语义。compiler 受检编译（preflight / lowering fail-closed）即产物
+  全部车道几何。允许换道的道路按 §3.1.1 提供区段、完整路面、具名跨越规则和车型准入；
+  设施带等声明须有来源依据。compiler 受检编译（preflight / lowering fail-closed）即产物
   验收，不再存在独立的 JSON Schema 校验或 Core admission 环节。路口穿越由
   ManeuverPath 独占裁决权：路径链不写 LaneEdge 后继，approach 边界边由
   alignment → corridor → section → lane 链派生；
 - `routes.toml`：DUE 展开后的 route catalog 与精确一万 population record（含
   selection config），替代旧 Traffic package 内嵌 routes 与独立 population JSON；
-  **实现中**（§3.1 边内换道语义修订前不产出，见 §4 实现状态注记）；
+  路线登记字段见 §3.1.1。固定源可运行制品的交付状态见 §4；
 - `manifest.toml`：以 size 和 SHA-256 配对 `network.lfca` / `routes.toml`，并记录
   normalization object counts 与 fixed step（16 ms）；
 - conversion report，记录 source health、normalization object counts、
@@ -392,12 +447,9 @@ source-file ordinal 与 XML vehicle ordinal 进入转换报告，但不参与唯
 > dangling-edge 验证在选取集合上进行。截断尾部候选不参与验证；排序与截断
 > 不能解释为路线质量判定，也不能用尾部候选补位。
 >
-> **实现状态（边内换道，另立 issue 跟踪）**：当前 pinned 基线上 routes 阶段
-> 整体受阻——§3.1 车道级展开（`can_complete`）禁止边内换道，而 SUMO DUE
-> route 为道路级、真实走法依赖边内换道，v2 入选人口中 9,344 条不可展开，见
-> [人口迁移与诊断基线][lust-population-v2-readme]。
-> 这是**实现语义缺口而非契约否定**：
-> §4 契约语义不变；修复落地前 CLI 不产出 `routes.toml`。
+> **实现状态。** 当前 LuST 严格展开仅沿路口连接续行，固定入选人口中 9,344 条无法
+> 展开。动态窗口的生产接入由 [#806][lust-routing-issue] 跟踪。诊断 CLI 保持原有
+> 调查报告和健康事实，固定源尚未交付带路线目录的可运行制品。[人口诊断基线][lust-population-v2-readme]
 
 完整一万 record table、selection config 和各自 digest 是 TOPO/DEMAND 的共享输入。
 
@@ -834,6 +886,11 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [example-scenarios]: example-scenarios.md
 [corridor-population]: signalized-corridor-population.md
 [lust-population-v2-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1053-lust-population-v2/README.md
+[host-route-steps]: traffic-observation-and-routing-integration.md#host-static-routing
+[handoff-targets]: cross-section-stationing-and-lateral-geometry.md#handoff-targets
+[route-registration]: route-system.md
+[sumo-lanes]: https://sumo.dlr.de/docs/Networks/SUMO_Road_Networks.html#lanes
+[lust-routing-issue]: https://github.com/illusion-tech/laneflow/issues/806
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [xxhash]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/xxhash.h
 [xxh3-review]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1029-lust-digest/xxh3-review.md
