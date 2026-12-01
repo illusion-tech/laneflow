@@ -25,11 +25,12 @@ pub(super) fn freeze(env: &mut FreezeEnv<'_>) -> Result<BoundedVec<LirPolicy>, D
             env.limits,
             env.primary_span.clone(),
         )?;
-        let mut value = record.value.map(
+        let mut value = record.value.map_granted(
+            env.payloads,
             |g| env.orders.maneuver_gates.ordinal(g),
             |s| env.orders.participant_streams.ordinal(s),
             |c| env.orders.participant_classes.ordinal(c),
-        );
+        )?;
         let class_id = |c: &ParticipantClassOrdinal| {
             let key = env
                 .orders
@@ -63,14 +64,10 @@ pub(super) fn freeze(env: &mut FreezeEnv<'_>) -> Result<BoundedVec<LirPolicy>, D
     Ok(policies)
 }
 
-/// 记录内嵌的策略载荷：各层动态数组，连同共享字符串载荷一并计量。
-///
-/// 外层 `LirPolicy` 记录由记录表授予计费，这里不再计入；输出独立存续时共享字符串
-/// 也逐项保守计，避免隐含缓存。
+/// 记录内嵌的策略载荷：仅计各层新建动态数组；共享 `Arc<str>` backing 由上游持有。
 pub(super) fn inner_bytes(mir: &MirUnit) -> u64 {
     mir.policies.iter().fold(0_u64, |n, record| {
         n.saturating_add(record.value.inner_bytes())
-            .saturating_add(record.value.text_bytes())
     })
 }
 

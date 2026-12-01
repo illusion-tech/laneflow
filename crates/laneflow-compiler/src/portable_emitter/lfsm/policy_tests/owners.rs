@@ -96,7 +96,7 @@ fn many_policy_fixture(count: u32, all_member_kinds: bool) -> Fixture {
         .iter()
         .rev()
         .map(|(target, primary)| PolicySourceInput {
-            target: target.clone(),
+            target: PolicySourceInputTarget::borrowed(target),
             owner_module: module as u32,
             primary,
             contributing: &[],

@@ -135,6 +135,77 @@ fn grant_beyond_pass_plan_is_a_defect_without_allocation() {
 }
 
 #[test]
+fn payload_owner_rejects_short_grant_at_allocation_point() {
+    let ledger = Ledger::with_budget(32);
+    let pass = ledger.admit_pass(SINGLE, Plan::of(8)).unwrap();
+    let mut payloads = pass.payloads(8).unwrap();
+    let error = payloads.boxed(0_u32..3).err().unwrap();
+    assert_eq!(
+        error,
+        LedgerError::Defect {
+            label: SINGLE,
+            defect: AccountingDefect::CapacityExceeded,
+        }
+    );
+    assert_eq!(ledger.live(), 0, "short payload request never reaches L");
+    payloads
+        .boxed(0_u16..4)
+        .expect("rejecting the larger allocation must not consume quota");
+    drop(payloads);
+    pass.finish(0).unwrap();
+    ledger.close().unwrap();
+}
+
+#[test]
+fn payload_owner_rolls_back_partial_nested_construction() {
+    let ledger = Ledger::with_budget(64);
+    let pass = ledger.admit_pass(SINGLE, Plan::of(20)).unwrap();
+    let mut payloads = pass.payloads(20).unwrap();
+    let mut attempt = 0;
+    let error = payloads
+        .try_build_boxed::<u32, LedgerError>(2, |payloads, values| {
+            values.push(1)?;
+            payloads.boxed(0_u16..2)?;
+            attempt += 1;
+            Err(LedgerError::AllocationFailure { label: SINGLE })
+        })
+        .err()
+        .unwrap();
+    assert_eq!(error, LedgerError::AllocationFailure { label: SINGLE });
+    assert_eq!(attempt, 1);
+    let output = payloads
+        .finish()
+        .expect_err("failed nested construction restores only the attempted outer step");
+    assert_eq!(
+        output,
+        LedgerError::Defect {
+            label: SINGLE,
+            defect: AccountingDefect::ShapeMismatch,
+        }
+    );
+    assert_eq!((ledger.live(), ledger.reserved()), (0, 20));
+    pass.finish(0).unwrap();
+    let report = ledger.close().unwrap();
+    assert_eq!(report.released, 12);
+}
+
+#[test]
+fn payload_owner_allocator_rejection_rolls_back_only_that_request() {
+    let ledger = Ledger::with_budget(u64::MAX);
+    let capacity = usize::try_from(isize::MAX).unwrap();
+    let bytes = capacity as u64;
+    let pass = ledger.admit_pass(SINGLE, Plan::of(bytes)).unwrap();
+    let mut payloads = pass.payloads(bytes).unwrap();
+    let error = payloads.boxed((0..capacity).map(|_| 0_u8)).err().unwrap();
+    assert_eq!(error, LedgerError::AllocationFailure { label: SINGLE });
+    assert_eq!((ledger.live(), ledger.reserved()), (0, bytes));
+    drop(payloads);
+    pass.finish(0).unwrap();
+    let report = ledger.close().unwrap();
+    assert_eq!(report.released, 0);
+}
+
+#[test]
 fn released_quota_can_be_granted_again_and_peak_is_in_use_not_total() {
     let ledger = Ledger::with_budget(512);
     let pass = ledger.admit_pass(SINGLE, Plan::of(512)).unwrap();

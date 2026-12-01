@@ -670,6 +670,20 @@ impl PassBudget<'_> {
         self.grant(bytes)
     }
 
+    /// 取得一个同生命周期拥有型载荷的集中授予 owner。
+    ///
+    /// 载荷 owner 按真实类型和长度逐次消费额度，只有 owner 可以发起这些分配。
+    pub(crate) fn payloads(&self, bytes: u64) -> Result<PayloadGrant, LedgerError> {
+        Ok(PayloadGrant {
+            state: Arc::clone(&self.ledger.state),
+            account: self.account,
+            grant: None,
+            granted: 0,
+            remaining: bytes,
+            label: self.label,
+        })
+    }
+
     /// 无法表示的请求：按宿主预算超限报告。
     fn unrepresentable(&self) -> LedgerError {
         LedgerError::BudgetExceeded {
@@ -729,6 +743,11 @@ impl Grant {
         self.settle(Outcome::RolledBack);
     }
 
+    /// 实际分配的存储在构造事务回滚时释放。
+    fn release(mut self) {
+        self.settle(Outcome::Released);
+    }
+
     /// 授予的受控请求字节。
     pub(crate) const fn bytes(&self) -> u64 {
         self.bytes
@@ -743,6 +762,283 @@ impl Grant {
 impl Drop for Grant {
     fn drop(&mut self) {
         self.settle(Outcome::Released);
+    }
+}
+
+/// 一组独立拥有型载荷的共同授予 owner。
+///
+/// owner 按实际 `Layout` 逐次消费集中额度，并负责与全部载荷相同的输出所有权与转交
+/// 生命周期。调用方不能绕过 owner 直接分配这些载荷。
+pub(crate) struct PayloadGrant {
+    state: Arc<Mutex<State>>,
+    account: PassId,
+    grant: Option<Grant>,
+    granted: u64,
+    remaining: u64,
+    label: PassLabel,
+}
+
+/// 只允许在已授予槽位内追加，不能触发重新分配的 payload 构造视图。
+pub(crate) struct PayloadItems<'a, T> {
+    items: &'a mut Vec<T>,
+    capacity: usize,
+    label: PassLabel,
+}
+
+impl<T> PayloadItems<'_, T> {
+    pub(crate) fn push(&mut self, item: T) -> Result<(), LedgerError> {
+        if self.items.len() == self.capacity {
+            return Err(LedgerError::Defect {
+                label: self.label,
+                defect: AccountingDefect::CapacityExceeded,
+            });
+        }
+        self.items.push(item);
+        Ok(())
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+impl PayloadGrant {
+    /// 以已取得额度创建定长 `Box<[T]>`；额度不足时尚未发起分配。
+    pub(crate) fn boxed<T>(
+        &mut self,
+        items: impl ExactSizeIterator<Item = T>,
+    ) -> Result<Box<[T]>, LedgerError> {
+        let expected = items.len();
+        let remaining_before = self.remaining;
+        let (bytes, grant) = self.grant_layout::<T>(expected)?;
+        let mut values = Vec::new();
+        if values.try_reserve_exact(expected).is_err() {
+            grant.rollback();
+            self.remaining = remaining_before;
+            return Err(LedgerError::AllocationFailure { label: self.label });
+        }
+        for item in items {
+            if values.len() == expected {
+                drop(values);
+                self.release_attempt(grant, remaining_before);
+                return Err(LedgerError::Defect {
+                    label: self.label,
+                    defect: AccountingDefect::ShapeMismatch,
+                });
+            }
+            values.push(item);
+        }
+        if values.len() != expected {
+            drop(values);
+            self.release_attempt(grant, remaining_before);
+            return Err(LedgerError::Defect {
+                label: self.label,
+                defect: AccountingDefect::ShapeMismatch,
+            });
+        }
+        debug_assert_eq!(grant.bytes(), bytes);
+        self.commit_grant(grant);
+        Ok(values.into_boxed_slice())
+    }
+
+    /// 逐项构造可能失败的 `Box<[T]>`；首错发生时释放本次已构造项并归还本次额度。
+    pub(crate) fn try_boxed<T, E>(
+        &mut self,
+        items: impl ExactSizeIterator<Item = Result<T, E>>,
+    ) -> Result<Box<[T]>, E>
+    where
+        E: From<LedgerError>,
+    {
+        let len = items.len();
+        let remaining_before = self.remaining;
+        let (bytes, grant) = self.grant_layout::<T>(len).map_err(E::from)?;
+        let mut values = Vec::new();
+        if values.try_reserve_exact(len).is_err() {
+            grant.rollback();
+            self.remaining = remaining_before;
+            return Err(E::from(LedgerError::AllocationFailure {
+                label: self.label,
+            }));
+        }
+        for item in items {
+            if values.len() == len {
+                drop(values);
+                self.release_attempt(grant, remaining_before);
+                return Err(E::from(LedgerError::Defect {
+                    label: self.label,
+                    defect: AccountingDefect::ShapeMismatch,
+                }));
+            }
+            match item {
+                Ok(value) => values.push(value),
+                Err(error) => {
+                    drop(values);
+                    self.release_attempt(grant, remaining_before);
+                    return Err(error);
+                }
+            }
+        }
+        if values.len() != len {
+            drop(values);
+            self.release_attempt(grant, remaining_before);
+            return Err(E::from(LedgerError::Defect {
+                label: self.label,
+                defect: AccountingDefect::ShapeMismatch,
+            }));
+        }
+        debug_assert_eq!(grant.bytes(), bytes);
+        self.commit_grant(grant);
+        Ok(values.into_boxed_slice())
+    }
+
+    /// 构造可能含有更多受控载荷的 `Box<[T]>`；任一步失败均回滚本次所有额度消费。
+    pub(crate) fn try_build_boxed<T, E>(
+        &mut self,
+        len: usize,
+        build: impl FnOnce(&mut Self, &mut PayloadItems<'_, T>) -> Result<(), E>,
+    ) -> Result<Box<[T]>, E>
+    where
+        E: From<LedgerError>,
+    {
+        let remaining_before = self.remaining;
+        let granted_before = self.granted;
+        let (bytes, grant) = self.grant_layout::<T>(len).map_err(E::from)?;
+        let mut values = Vec::new();
+        if values.try_reserve_exact(len).is_err() {
+            grant.rollback();
+            self.remaining = remaining_before;
+            return Err(E::from(LedgerError::AllocationFailure {
+                label: self.label,
+            }));
+        }
+        let build_result = {
+            let mut items = PayloadItems {
+                items: &mut values,
+                capacity: len,
+                label: self.label,
+            };
+            match build(self, &mut items) {
+                Err(error) => Err(error),
+                Ok(()) if items.len() == len => Ok(()),
+                Ok(()) => Err(E::from(LedgerError::Defect {
+                    label: self.label,
+                    defect: AccountingDefect::ShapeMismatch,
+                })),
+            }
+        };
+        if let Err(error) = build_result {
+            drop(values);
+            grant.release();
+            self.release_since(granted_before);
+            self.remaining = remaining_before;
+            return Err(error);
+        }
+        debug_assert!(bytes <= remaining_before, "payload grant underflow");
+        debug_assert_eq!(grant.bytes(), bytes);
+        self.commit_grant(grant);
+        Ok(values.into_boxed_slice())
+    }
+
+    /// 复制文本；字节额度不足时不复制且不分配。
+    pub(crate) fn boxed_str(&mut self, value: &str) -> Result<Box<str>, LedgerError> {
+        let bytes = self.boxed(value.as_bytes().iter().copied())?;
+        Ok(String::from_utf8(bytes.into_vec())
+            .expect("copied UTF-8 bytes")
+            .into_boxed_str())
+    }
+
+    /// 构造完成：计划额度必须由实际分配全部消费，随后 owner 随输出持有。
+    pub(crate) fn finish(&mut self) -> Result<OutputGrant, LedgerError> {
+        if self.remaining != 0 {
+            return Err(LedgerError::Defect {
+                label: self.label,
+                defect: AccountingDefect::ShapeMismatch,
+            });
+        }
+        Ok(self
+            .grant
+            .take()
+            .map_or_else(OutputGrant::default, OutputGrant::new))
+    }
+
+    fn grant_layout<T>(&mut self, len: usize) -> Result<(u64, Grant), LedgerError> {
+        let bytes = Layout::array::<T>(len)
+            .ok()
+            .and_then(|layout| u64::try_from(layout.size()).ok())
+            .ok_or(LedgerError::Defect {
+                label: self.label,
+                defect: AccountingDefect::ShapeMismatch,
+            })?;
+        if bytes > self.remaining {
+            return Err(LedgerError::Defect {
+                label: self.label,
+                defect: AccountingDefect::CapacityExceeded,
+            });
+        }
+        if bytes == 0 {
+            return Ok((
+                0,
+                Grant {
+                    state: None,
+                    account: Some(self.account),
+                    bytes: 0,
+                },
+            ));
+        }
+        lock(&self.state).grant(self.account, bytes)?;
+        let grant = Grant {
+            state: Some(Arc::clone(&self.state)),
+            account: Some(self.account),
+            bytes,
+        };
+        self.remaining -= bytes;
+        Ok((bytes, grant))
+    }
+
+    fn commit_grant(&mut self, mut grant: Grant) {
+        let bytes = grant.bytes();
+        if bytes == 0 {
+            return;
+        }
+        if let Some(total) = &mut self.grant {
+            debug_assert_eq!(total.account, grant.account);
+            total.bytes = total
+                .bytes
+                .checked_add(bytes)
+                .expect("payload grants fit u64");
+            grant.state.take();
+        } else {
+            self.grant = Some(grant);
+        }
+        self.granted = self
+            .granted
+            .checked_add(bytes)
+            .expect("payload grants fit u64");
+    }
+
+    fn release_attempt(&mut self, grant: Grant, remaining: u64) {
+        grant.release();
+        self.remaining = remaining;
+    }
+
+    fn release_since(&mut self, before: u64) {
+        let released = self.granted - before;
+        if released == 0 {
+            return;
+        }
+        let total = self.grant.as_mut().expect("committed payload grants exist");
+        total.bytes -= released;
+        let grant = Grant {
+            state: Some(Arc::clone(&self.state)),
+            account: Some(self.account),
+            bytes: released,
+        };
+        grant.release();
+        if total.bytes == 0 {
+            total.state.take();
+            self.grant = None;
+        }
+        self.granted = before;
     }
 }
 

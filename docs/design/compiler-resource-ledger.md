@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-compiler-resource-ledger"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-18"
+revised_date = "2026-11-30"
 summary = "定义编译、发射与公开检查共用的资源账本。"
 scope = "定义编译、发射与公开检查共用的资源账本。"
 date = "2026-11-16"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1296"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1296", "https://github.com/illusion-tech/laneflow/issues/1450"]
 related = ["adr-0035", "design-compiler-foundation"]
 +++
 
@@ -164,6 +164,36 @@ L + R ≤ B
   例如 `ImmutableObjectSource::from_boxed_bytes` 的 `Box<[u8]>` 转 `Arc<[u8]>` 会建立新的引用
   计数分配并复制载荷。
 
+多个同生命周期独立 `Box` 载荷可以由一名 **payload owner** 持有集中授予，但该 owner
+必须直接拥有全部实际分配入口：
+
+- owner 先按本编译遍计划取得载荷额度；未分配额度仍是 owner 的局部 allowance，不记入
+ 账本 `L`；
+- 每次 `Box<[T]>`、`Box<str>` 或同类拥有型分配前，owner 按真实元素类型、数量与受检
+  `Layout` 向编译遍取得真实授予；额度不足或授予超出编译遍计划时先返回内部记账缺陷，
+  不调用分配器；
+- 分配器拒绝时回滚本次额度消费；任一构造步骤失败都由共同 scope 释放已构造载荷和
+  owner 尚持有的授予；
+- 构造成功时 owner 必须消费完计划额度再转为输出存续；剩余额度是计划与实际形状不符，
+  按 `ShapeMismatch` 报告；
+- payload owner 与由它创建的载荷必须移动到同一输出所有者，返回点一并转交或释放，不得
+  让载荷存活时提前归还 owner。
+
+该集中 owner 不授权“先扣字节、调用方另写 `with_capacity` / `collect`”的两步流程，也不能
+只在构造末尾比较总额。计划与实际分配在每个受控入口当场绑定。
+
+`Arc<str>` 的背书所有权以 backing 为边界。浅克隆仅复制句柄：每个阶段新建的句柄数组按
+实际 `Layout` 取得授予，原始 backing 的授予只由首个 owner 持有，并保持到最后一个输出
+克隆转交宿主后归还或转交。阶段输入和输出同时持有同一 backing 时不重复计入文字字节。
+真正的 `Box<str>` 副本、驻留新字符串或从借用文本建立的新 `Arc` 按各自新分配计入。
+
+**受检来源投影。**空间几何范围、策略伴随来源与站位伴随来源分别以连续表和
+`TableRange<T>` 表达：空间几何范围共享一张表；策略与站位的 `SourceLocationRecord`
+可共享同一张伴随来源表。记录只保存范围，外层排序移动范围而不复制或重排底层元素。
+公开 `PolicySourceTarget` 维持拥有型 `Member { key: Box<str> }`；内部临时
+`PolicySourceInput` 只借用键，最终记录的键由 payload owner 唯一复制一次。1.0 前不保留
+借用与拥有两套公开 API，也不保留额外兼容副本。
+
 ### 3.5 计量口径
 
 账本计量**受控请求字节**：授予请求的受检 `Layout` 大小。分配器内部开销与分配器可能
@@ -263,6 +293,34 @@ context 留在准入账本（第 3.6 节）。
 
 道路编辑预检“预算充足时保留原字段首错顺序、索引无法容纳时优先返回预算诊断”的规则
 不变，预算诊断的维度由暂存维度改为 `CompilerControlledLiveBytes`。
+
+### 5.1 编译管线内嵌载荷
+
+HIR、MIR、LIR 策略值的外层记录表各自使用账本序列表；`PolicySet` 内各层动态数组由
+同阶段 payload owner 按实际 `Layout` 创建。owner 只负责本阶段新分配，`Arc` 浅克隆
+不消费文字字节。LIR 的类别标识、进出口键、准入法规文本与源映射最终成员键同样由
+本阶段 payload owner 创建；身份登记表的完整原像副本在每次成功登记前从 owner 取得。
+
+源映射冻结不按记录持有嵌套 `Frozen`。空间、策略、站位来源改为整表加范围，分别覆盖：
+
+- `SpatialRelationSourceRecord` 到 `SpatialGeometrySourceRangeRecord`；
+- `PolicySourceRecord` 到策略伴随 `SourceLocationRecord`；
+- `StationSource` 到站位伴随 `SourceLocationRecord`。
+
+扁平化不改变记录排序、来源出现次数、重复项、中心线点范围、段序号、文档所有权检查或
+消费方规范化顺序。策略与站位伴随来源可以共用一张元素表，但各自 `TableRange` 必须保留
+当前构造与首错顺序；外层记录排序只移动范围。
+
+本迁移独立于 B1/B2 道路编辑候选存储、规范几何暂存、身份编码临时缓冲和诊断构造分配。
+保留在该范围外的生产 `grant_bytes` 用途须继续逐项登记真实所有权，不得借本节授权其余
+普通分配：
+
+- `module/admission.rs`：B1 以外候选 `TypedAstModule` 载荷的已有所有权；
+- `road_editing/model.rs` 的 lane / facility band 读取结果；
+- `road_editing/model/boundary.rs` 的 boundary 读取结果；
+- `road_editing/read_curve.rs` 的曲线读取结果。
+
+上述调用仍覆盖各自已计量的返回容器与拥有载荷，不进入本 Issue 的内嵌载荷迁移。
 
 ## 6. 发射阶段计划
 

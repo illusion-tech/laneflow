@@ -581,7 +581,9 @@ pub(crate) fn build_hir_in(
     .finish(&plan)?;
     policy::bind(unit, &pass, &plan.memory.policy, &mut hir, &mut identities)?;
     // 身份登记表与全部查找表只服务本阶段；编译遍结束时只剩 HIR 各表与策略存储。
-    drop(identities);
+    identities
+        .finish()
+        .map_err(|error| ledger_error(unit, error))?;
     // HIR 计划的持久表项是计数上界；转为输出的是 HIR 各表与策略存储实际持有的授予，
     // 其余授予此时必须已全部释放。
     let output_bytes = hir.granted_bytes();

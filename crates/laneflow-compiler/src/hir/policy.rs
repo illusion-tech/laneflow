@@ -216,9 +216,9 @@ pub(super) fn bind(
     order(&mut streams);
     order(&mut classes);
     let mut policies = pass.vec(count)?;
-    // 记录内嵌的规则、证据与引用集中取得一笔授予；记录表本身逐表授予。
+    // 记录表逐表授予；各策略动态数组从共同 payload owner 逐次取得真实 Layout。
     let payload_bytes = owned.saturating_sub(policies.granted_bytes());
-    let payloads = pass.grant_bytes(payload_bytes)?;
+    let mut payloads = pass.payloads(payload_bytes)?;
     for (module_index, module) in unit.modules.iter().enumerate() {
         for (declaration_index, declaration) in module.declarations.iter().enumerate() {
             let TypedAstDeclaration::RightOfWayPolicySet(source) = declaration else {
@@ -241,51 +241,57 @@ pub(super) fn bind(
                     ),
                 ],
             )?;
-            let resolve_classes = |values: &Option<
-                Box<[OwnedEntityReference<laneflow_static_contract::ParticipantClassKind>]>,
-            >|
-             -> Result<
-                Option<Box<[HirParticipantClassKey]>>,
-                DiagnosticBundle,
-            > {
-                values
-                    .as_ref()
-                    .map(|v| v.iter().map(|v| resolve(&classes, v, source)).collect())
-                    .transpose()
-            };
-            let stream_rules = source
-                .stream_rules
-                .iter()
-                .map(|v| {
-                    Ok(StreamRule {
-                        key: Arc::clone(&v.key),
-                        stream: resolve(&streams, &v.stream, source)?,
-                        classes: resolve_classes(&v.classes)?,
-                        priority: v.priority,
-                        yield_to: v
-                            .yield_to
-                            .iter()
-                            .map(|v| resolve(&streams, v, source))
-                            .collect::<Result<_, _>>()?,
-                        gap: v.gap.clone(),
-                        evidence: v.evidence.clone(),
-                    })
-                })
-                .collect::<Result<Box<[_]>, DiagnosticBundle>>()?;
-            let gate_rules = source
-                .gate_rules
-                .iter()
-                .map(|v| {
-                    Ok(GateRule {
-                        key: Arc::clone(&v.key),
-                        gate: resolve(&gates, &v.gate, source)?,
-                        classes: resolve_classes(&v.classes)?,
-                        interpretation: v.interpretation,
-                        prohibition: v.prohibition,
-                        evidence: v.evidence.clone(),
-                    })
-                })
-                .collect::<Result<Box<[_]>, DiagnosticBundle>>()?;
+            let stream_rules = payloads.try_build_boxed(
+                source.stream_rules.len(),
+                |payloads, values| -> Result<(), DiagnosticBundle> {
+                    for v in &source.stream_rules {
+                        values.push(StreamRule {
+                            key: Arc::clone(&v.key),
+                            stream: resolve(&streams, &v.stream, source)?,
+                            classes: v
+                                .classes
+                                .as_ref()
+                                .map(|items| {
+                                    payloads.try_boxed(
+                                        items.iter().map(|v| resolve(&classes, v, source)),
+                                    )
+                                })
+                                .transpose()?,
+                            priority: v.priority,
+                            yield_to: payloads.try_boxed(
+                                v.yield_to.iter().map(|v| resolve(&streams, v, source)),
+                            )?,
+                            gap: v.gap.clone(),
+                            evidence: payloads.boxed(v.evidence.iter().cloned())?,
+                        })?;
+                    }
+                    Ok(())
+                },
+            )?;
+            let gate_rules = payloads.try_build_boxed(
+                source.gate_rules.len(),
+                |payloads, values| -> Result<(), DiagnosticBundle> {
+                    for v in &source.gate_rules {
+                        values.push(GateRule {
+                            key: Arc::clone(&v.key),
+                            gate: resolve(&gates, &v.gate, source)?,
+                            classes: v
+                                .classes
+                                .as_ref()
+                                .map(|items| {
+                                    payloads.try_boxed(
+                                        items.iter().map(|v| resolve(&classes, v, source)),
+                                    )
+                                })
+                                .transpose()?,
+                            interpretation: v.interpretation,
+                            prohibition: v.prohibition,
+                            evidence: payloads.boxed(v.evidence.iter().cloned())?,
+                        })?;
+                    }
+                    Ok(())
+                },
+            )?;
             policies.push(PolicyRecord {
                 origin: PolicyOrigin {
                     module: module_index as u32,
@@ -296,26 +302,18 @@ pub(super) fn bind(
                     namespace: Arc::clone(namespace),
                     key: Arc::clone(&source.header.stable_key),
                     regulation: source.regulation.clone(),
-                    evidence: source
-                        .evidence
-                        .iter()
-                        .map(|v| Evidence {
-                            key: Arc::clone(&v.key),
-                            locator: Arc::clone(&v.locator),
-                            description: v.description.clone(),
-                        })
-                        .collect(),
-                    gaps: source
-                        .gap_profiles
-                        .iter()
-                        .map(|v| Gap {
-                            key: Arc::clone(&v.key),
-                            parameter_version: Arc::clone(&v.parameter_version),
-                            lead_ms: v.minimum_lead_gap_ms,
-                            lag_ms: v.minimum_lag_gap_ms,
-                            clearance_ms: v.clearance_buffer_ms,
-                        })
-                        .collect(),
+                    evidence: payloads.boxed(source.evidence.iter().map(|v| Evidence {
+                        key: Arc::clone(&v.key),
+                        locator: Arc::clone(&v.locator),
+                        description: v.description.clone(),
+                    }))?,
+                    gaps: payloads.boxed(source.gap_profiles.iter().map(|v| Gap {
+                        key: Arc::clone(&v.key),
+                        parameter_version: Arc::clone(&v.parameter_version),
+                        lead_ms: v.minimum_lead_gap_ms,
+                        lag_ms: v.minimum_lag_gap_ms,
+                        clearance_ms: v.clearance_buffer_ms,
+                    }))?,
                     streams: stream_rules,
                     gates: gate_rules,
                 },
@@ -328,7 +326,7 @@ pub(super) fn bind(
     });
     drop((gates, streams, classes));
     hir.policies = policies.freeze()?;
-    hir.policy_payloads = crate::ledger::OutputGrant::new(payloads);
+    hir.policy_payloads = payloads.finish()?;
     hir.hir_record_count = total_records;
     hir.controlled_live_bytes = hir.controlled_live_bytes.saturating_add(owned);
     // 查找表已释放；策略存储转为 HIR 编译遍的输出存续。

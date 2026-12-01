@@ -113,93 +113,63 @@ impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
         }
         n
     }
-    /// 估算策略持有的字符串负载与驻留槽开销总字节数（饱和算术）。
-    pub(crate) fn text_bytes(&self) -> u64 {
-        let mut n = self.namespace.len() as u64 + self.key.len() as u64;
-        let mut add = |s: &str| {
-            n = n
-                .saturating_add(s.len() as u64)
-                .saturating_add(2 * size_of::<usize>() as u64)
-        };
-        add(&self.regulation.jurisdiction);
-        add(&self.regulation.version);
-        if let Some(s) = &self.regulation.source {
-            add(s);
-        }
-        for v in &self.evidence {
-            add(&v.key);
-            add(&v.locator);
-            if let Some(s) = &v.description {
-                add(s);
-            }
-        }
-        for v in &self.gaps {
-            add(&v.key);
-            add(&v.parameter_version);
-        }
-        for v in &self.streams {
-            add(&v.key);
-            if let Some(s) = &v.gap {
-                add(s);
-            }
-            for s in &v.evidence {
-                add(s);
-            }
-        }
-        for v in &self.gates {
-            add(&v.key);
-            for s in &v.evidence {
-                add(s);
-            }
-        }
-        n
-    }
-    /// 把 `gate`/`stream`/`class` 引用逐类映射到新类型，返回改写后的策略集。
-    pub(crate) fn map<G2, S2, C2>(
+    /// 把 `gate`/`stream`/`class` 引用逐类映射到新类型，所有新数组由共同 payload 授予创建。
+    pub(crate) fn map_granted<G2, S2, C2>(
         &self,
+        payloads: &mut crate::ledger::PayloadGrant,
         gate: impl Fn(G) -> G2,
         stream: impl Fn(S) -> S2,
         class: impl Fn(C) -> C2,
-    ) -> PolicySet<G2, S2, C2> {
-        PolicySet {
+    ) -> Result<PolicySet<G2, S2, C2>, crate::ledger::LedgerError> {
+        Ok(PolicySet {
             id: self.id,
             namespace: Arc::clone(&self.namespace),
             key: Arc::clone(&self.key),
             regulation: self.regulation.clone(),
-            evidence: self.evidence.clone(),
-            gaps: self.gaps.clone(),
-            streams: self
-                .streams
-                .iter()
-                .map(|v| StreamRule {
-                    key: Arc::clone(&v.key),
-                    stream: stream(v.stream),
-                    classes: v
-                        .classes
-                        .as_ref()
-                        .map(|v| v.iter().map(|v| class(*v)).collect()),
-                    priority: v.priority,
-                    yield_to: v.yield_to.iter().map(|v| stream(*v)).collect(),
-                    gap: v.gap.clone(),
-                    evidence: v.evidence.clone(),
-                })
-                .collect(),
-            gates: self
-                .gates
-                .iter()
-                .map(|v| GateRule {
-                    key: Arc::clone(&v.key),
-                    gate: gate(v.gate),
-                    classes: v
-                        .classes
-                        .as_ref()
-                        .map(|v| v.iter().map(|v| class(*v)).collect()),
-                    interpretation: v.interpretation,
-                    prohibition: v.prohibition,
-                    evidence: v.evidence.clone(),
-                })
-                .collect(),
-        }
+            evidence: payloads.boxed(self.evidence.iter().cloned())?,
+            gaps: payloads.boxed(self.gaps.iter().cloned())?,
+            streams: payloads.try_build_boxed(
+                self.streams.len(),
+                |payloads, values| -> Result<(), crate::ledger::LedgerError> {
+                    for v in &self.streams {
+                        values.push(StreamRule {
+                            key: Arc::clone(&v.key),
+                            stream: stream(v.stream),
+                            classes: v
+                                .classes
+                                .as_ref()
+                                .map(|v| payloads.boxed(v.iter().map(|v| class(*v))))
+                                .transpose()?,
+                            priority: v.priority,
+                            yield_to: payloads.boxed(v.yield_to.iter().map(|v| stream(*v)))?,
+                            gap: v.gap.clone(),
+                            evidence: payloads.boxed(v.evidence.iter().cloned())?,
+                        })?;
+                    }
+                    Ok(())
+                },
+            )?,
+            gates: payloads.try_build_boxed(
+                self.gates.len(),
+                |payloads, values| -> Result<(), crate::ledger::LedgerError> {
+                    for v in &self.gates {
+                        values.push(GateRule {
+                            key: Arc::clone(&v.key),
+                            gate: gate(v.gate),
+                            classes: v
+                                .classes
+                                .as_ref()
+                                .map(|v| payloads.boxed(v.iter().map(|v| class(*v))))
+                                .transpose()?,
+                            interpretation: v.interpretation,
+                            prohibition: v.prohibition,
+                            evidence: payloads.boxed(v.evidence.iter().cloned())?,
+                        })?;
+                    }
+                    Ok(())
+                },
+            )?,
+        })
     }
     /// 统计策略的记录数：声明、成员及逐条引用明细（饱和算术）。
     pub(crate) fn records(&self) -> u64 {

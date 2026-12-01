@@ -31,9 +31,43 @@ pub enum PolicySourceTarget {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PolicySourceInputTarget<'a> {
+    Declaration {
+        id: RightOfWayPolicySetId,
+        ordinal: RightOfWayPolicySetOrdinal,
+    },
+    Member {
+        owner: RightOfWayPolicySetId,
+        kind: PolicyLocalMemberKind,
+        key: &'a str,
+    },
+    MovementDirection {
+        id: MovementId,
+    },
+}
+
+impl<'a> PolicySourceInputTarget<'a> {
+    #[cfg(test)]
+    pub(crate) const fn borrowed(target: &'a PolicySourceTarget) -> Self {
+        match target {
+            PolicySourceTarget::Declaration { id, ordinal } => Self::Declaration {
+                id: *id,
+                ordinal: *ordinal,
+            },
+            PolicySourceTarget::Member { owner, kind, key } => Self::Member {
+                owner: *owner,
+                kind: *kind,
+                key,
+            },
+            PolicySourceTarget::MovementDirection { id } => Self::MovementDirection { id: *id },
+        }
+    }
+}
+
 /// 只能由编译器内部从正式来源和同次身份映射组成，不接受 LFSM 回填。
 pub(crate) struct PolicySourceInput<'a> {
-    pub target: PolicySourceTarget,
+    pub target: PolicySourceInputTarget<'a>,
     pub owner_module: u32,
     pub primary: &'a SourceLocation,
     pub contributing: &'a [SourceLocation],
@@ -43,13 +77,13 @@ pub(crate) struct PolicySourceInput<'a> {
 pub(super) struct PolicySourceRecord {
     target: PolicySourceTarget,
     primary: SourceLocationRecord,
-    contributing: crate::ledger::Frozen<SourceLocationRecord>,
+    contributing: crate::arena::TableRange<SourceLocationRecord>,
 }
 
 impl PolicySourceRecord {
-    /// 返回点转交宿主：伴随来源表的授予随记录转交。
-    pub(super) fn transfer_to_host(&mut self) {
-        self.contributing.transfer_to_host();
+    #[cfg(test)]
+    pub(super) const fn contributing_len(&self) -> u32 {
+        self.contributing.len()
     }
 }
 
@@ -78,8 +112,7 @@ impl<'a> PolicySourceView<'a> {
         &self,
     ) -> impl ExactSizeIterator<Item = SourceLocationView<'a>> + use<'a> {
         let source_map = self.source_map;
-        self.record
-            .contributing
+        source_map.policy_contributing_sources[self.record.contributing.as_usize_range()]
             .iter()
             .map(move |r| source_map.location(r))
     }
@@ -91,6 +124,8 @@ impl<'a> PolicySourceView<'a> {
 pub(super) fn freeze_policy_sources(
     unit: &CompilationUnit,
     inputs: &[PolicySourceInput<'_>],
+    contributing: &mut crate::ledger::BoundedVec<SourceLocationRecord>,
+    payloads: &mut crate::ledger::PayloadGrant,
     pass: &crate::ledger::PassBudget<'_>,
 ) -> Result<crate::ledger::Frozen<PolicySourceRecord>, DiagnosticBundle> {
     let occurrences = inputs.iter().fold(0_u64, |total, input| {
@@ -121,17 +156,34 @@ pub(super) fn freeze_policy_sources(
         let primary = unit
             .resolve_source_location_for_module(input.owner_module, input.primary)?
             .into();
-        let mut contributing = pass.vec(input.contributing.len())?;
+        let contributing_start = contributing.len();
         for location in input.contributing {
             contributing.push(
                 unit.resolve_source_location_for_module(input.owner_module, location)?
                     .into(),
             )?;
         }
+        let target = match input.target {
+            PolicySourceInputTarget::Declaration { id, ordinal } => {
+                PolicySourceTarget::Declaration { id, ordinal }
+            }
+            PolicySourceInputTarget::Member { owner, kind, key } => PolicySourceTarget::Member {
+                owner,
+                kind,
+                key: payloads.boxed_str(key)?,
+            },
+            PolicySourceInputTarget::MovementDirection { id } => {
+                PolicySourceTarget::MovementDirection { id }
+            }
+        };
         records.push(PolicySourceRecord {
-            target: input.target.clone(),
+            target,
             primary,
-            contributing: contributing.freeze()?,
+            contributing: crate::arena::TableRange::try_from_usize(
+                contributing_start,
+                contributing.len() - contributing_start,
+            )
+            .expect("source occurrence limit fits u32 table ranges"),
         })?;
     }
     records.sort_unstable_by(|a, b| a.target.cmp(&b.target));

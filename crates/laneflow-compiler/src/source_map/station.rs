@@ -24,10 +24,15 @@ pub(crate) struct StationSource {
     pub local: u32,
     pub target: StationTarget,
     primary: SourceLocationRecord,
-    contributing: crate::ledger::Frozen<SourceLocationRecord>,
+    contributing: crate::arena::TableRange<SourceLocationRecord>,
 }
 
 impl StationSource {
+    #[cfg(test)]
+    pub(crate) const fn contributing_len(&self) -> u32 {
+        self.contributing.len()
+    }
+
     pub(crate) fn primary<'a>(
         &'a self,
         map: &'a ValidatedSourceMapInput,
@@ -38,10 +43,9 @@ impl StationSource {
         &'a self,
         map: &'a ValidatedSourceMapInput,
     ) -> impl ExactSizeIterator<Item = SourceLocationView<'a>> {
-        self.contributing.iter().map(|l| map.location(l))
-    }
-    pub(super) fn transfer(&mut self) {
-        self.contributing.transfer_to_host();
+        map.station_contributing_sources[self.contributing.as_usize_range()]
+            .iter()
+            .map(|l| map.location(l))
     }
 }
 
@@ -129,6 +133,7 @@ pub(super) fn freeze(
     mir: &MirUnit,
     unit: &CompilationUnit,
     n: usize,
+    contributing: &mut crate::ledger::BoundedVec<SourceLocationRecord>,
     pass: &crate::ledger::PassBudget<'_>,
 ) -> Result<crate::ledger::Frozen<StationSource>, DiagnosticBundle> {
     let mut records = pass.vec(n)?;
@@ -140,7 +145,7 @@ pub(super) fn freeze(
                 unit.resolve_source_location_for_module(module, l)
                     .map(SourceLocationRecord::from)
             };
-            let mut contributing = pass.vec(s.contributing.len())?;
+            let contributing_start = contributing.len();
             for l in &s.contributing {
                 contributing.push(resolve(l)?)?;
             }
@@ -152,7 +157,11 @@ pub(super) fn freeze(
                 local,
                 target,
                 primary: resolve(&s.primary)?,
-                contributing: contributing.freeze()?,
+                contributing: crate::arena::TableRange::try_from_usize(
+                    contributing_start,
+                    contributing.len() - contributing_start,
+                )
+                .expect("source occurrence limit fits u32 table ranges"),
             })?;
             Ok::<_, DiagnosticBundle>(())
         })?;

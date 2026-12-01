@@ -3,7 +3,7 @@ use super::*;
 use crate::compiler::portable_fixture_tests::{
     full_spatial_portable_fixture_output, full_spatial_portable_fixture_unit,
 };
-use crate::source_map::policy::PolicySourceInput;
+use crate::source_map::policy::{PolicySourceInput, PolicySourceInputTarget};
 use crate::{PolicySourceTarget, SourceLocation, SourceSpan};
 use laneflow_static_contract::{PolicyLocalMemberKind, StableId128};
 use std::sync::Arc;
@@ -70,7 +70,7 @@ fn direction_projection_finds_many_mixed_kind_sources_and_rejects_missing_owner(
         .enumerate()
         .rev()
         .map(|(i, location)| PolicySourceInput {
-            target: PolicySourceTarget::MovementDirection {
+            target: PolicySourceInputTarget::MovementDirection {
                 id: StableId::from_untyped(id(i as u32)),
             },
             owner_module: module as u32,
@@ -79,7 +79,7 @@ fn direction_projection_finds_many_mixed_kind_sources_and_rejects_missing_owner(
         })
         .collect();
     inputs.push(PolicySourceInput {
-        target: PolicySourceTarget::Declaration {
+        target: PolicySourceInputTarget::Declaration {
             id: StableId::from_untyped(id(4096)),
             ordinal: Ordinal::from_raw(0),
         },
@@ -534,7 +534,7 @@ fn fixture(road: bool, canvas: Option<&str>, evidence_count: usize) -> Fixture {
     let inputs: Vec<_> = inputs_owned
         .iter()
         .map(|(target, primary, contributing)| PolicySourceInput {
-            target: target.clone(),
+            target: PolicySourceInputTarget::borrowed(target),
             owner_module: module_index as u32,
             primary,
             contributing,
@@ -868,7 +868,7 @@ fn policy_source_limits_and_foreign_document_fail_without_partial_state() {
             .set_test_policy_sources(
                 &unit,
                 &[PolicySourceInput {
-                    target: target.clone(),
+                    target: PolicySourceInputTarget::borrowed(&target),
                     owner_module: 0,
                     primary: &foreign,
                     contributing: &[]
@@ -897,7 +897,7 @@ fn policy_source_limits_and_foreign_document_fail_without_partial_state() {
             .set_test_policy_sources(
                 &small_unit,
                 &[PolicySourceInput {
-                    target,
+                    target: PolicySourceInputTarget::borrowed(&target),
                     owner_module: 0,
                     primary: &real,
                     contributing: &[]

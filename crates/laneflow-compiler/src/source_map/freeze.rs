@@ -374,12 +374,10 @@ pub(crate) fn freeze_source_map_in(
             .max()
             .unwrap_or(0),
     );
-    // 策略来源按来源声明逐项计数：每个输入冻结为一条记录，伴随来源随记录逐项授予，成员
-    // 键在输入与记录中各有一份，集中取得授予。
+    // 策略来源按来源声明逐项计数；输入只借用成员键，最终记录唯一复制。
     let policy_counts = PolicySourceCounts::of(&unit, mir);
-    let policy_input_scratch = Plan::ZERO
-        .array::<policy::PolicySourceInput<'_>>(policy_counts.inputs)
-        .plus(Plan::of(policy_counts.member_key_bytes));
+    let policy_input_scratch =
+        Plan::ZERO.array::<policy::PolicySourceInput<'_>>(policy_counts.inputs);
     let policy_records = Plan::ZERO
         .array::<policy::PolicySourceRecord>(policy_counts.inputs)
         .array::<SourceLocationRecord>(policy_counts.contributing)
@@ -1263,6 +1261,7 @@ pub(crate) fn freeze_source_map_in(
     }
     drop(next_participant_stream_index_by_junction);
     let mut mir_edge_to_geometry = filled(&pass, mir.lane_edges.len(), None)?;
+    let mut spatial_source_ranges = pass.vec(cap(spatial_contributing_source_count))?;
     for (geometry_index, geometry) in mir.lane_edge_geometries.iter().enumerate() {
         debug_assert!(mir_edge_to_geometry[geometry.lane_edge.index()].is_none());
         mir_edge_to_geometry[geometry.lane_edge.index()] = Some(geometry_index);
@@ -1290,9 +1289,9 @@ pub(crate) fn freeze_source_map_in(
         let geometry_point_start = geometry.points.start();
         let mir_source_ranges =
             &mir.geometry_source_ranges[geometry.source_ranges.as_usize_range()];
-        let mut source_ranges = pass.vec(mir_source_ranges.len())?;
+        let source_ranges_start = spatial_source_ranges.len();
         for range in mir_source_ranges {
-            source_ranges.push(SpatialGeometrySourceRangeRecord {
+            spatial_source_ranges.push(SpatialGeometrySourceRangeRecord {
                 point_start: range.points.start().saturating_sub(geometry_point_start),
                 point_end_exclusive: range
                     .points
@@ -1309,7 +1308,11 @@ pub(crate) fn freeze_source_map_in(
             role: SourceRelationRole::CanonicalFrameLaneEdgeGeometry,
             local_index,
             primary: location.resolve(geometry.source_module, &geometry.source_span)?,
-            source_ranges: source_ranges.freeze()?,
+            source_ranges: crate::arena::TableRange::try_from_usize(
+                source_ranges_start,
+                spatial_source_ranges.len() - source_ranges_start,
+            )
+            .expect("source occurrence limit fits u32 table ranges"),
         })?;
     }
     for mir_frame in frozen_lir
@@ -1338,9 +1341,9 @@ pub(crate) fn freeze_source_map_in(
             let geometry_point_start = geometry.points.start();
             let mir_source_ranges =
                 &mir.geometry_source_ranges[geometry.source_ranges.as_usize_range()];
-            let mut source_ranges = pass.vec(mir_source_ranges.len())?;
+            let source_ranges_start = spatial_source_ranges.len();
             for range in mir_source_ranges {
-                source_ranges.push(SpatialGeometrySourceRangeRecord {
+                spatial_source_ranges.push(SpatialGeometrySourceRangeRecord {
                     point_start: range.points.start().saturating_sub(geometry_point_start),
                     point_end_exclusive: range
                         .points
@@ -1358,7 +1361,11 @@ pub(crate) fn freeze_source_map_in(
                 local_index: u32::try_from(local_index)
                     .expect("MIR range precheck proved local index fits u32"),
                 primary: location.resolve(source_module, &geometry.source_span)?,
-                source_ranges: source_ranges.freeze()?,
+                source_ranges: crate::arena::TableRange::try_from_usize(
+                    source_ranges_start,
+                    spatial_source_ranges.len() - source_ranges_start,
+                )
+                .expect("source occurrence limit fits u32 table ranges"),
             })?;
         }
     }
@@ -1388,14 +1395,18 @@ pub(crate) fn freeze_source_map_in(
             local_index,
             primary: location.record(region.canonical_frame_source_location.clone()),
             source_ranges: {
-                let mut source_ranges = pass.vec(1)?;
-                source_ranges.push(SpatialGeometrySourceRangeRecord {
+                let source_ranges_start = spatial_source_ranges.len();
+                spatial_source_ranges.push(SpatialGeometrySourceRangeRecord {
                     point_start: 0,
                     point_end_exclusive: region.ring_xz.len(),
                     source_segment_ordinal: 0,
                     source: location.record(region.source_location.clone()),
                 })?;
-                source_ranges.freeze()?
+                crate::arena::TableRange::try_from_usize(
+                    source_ranges_start,
+                    spatial_source_ranges.len() - source_ranges_start,
+                )
+                .expect("source occurrence limit fits u32 table ranges")
             },
         })?;
     }
@@ -1503,13 +1514,11 @@ pub(crate) fn freeze_source_map_in(
         .output_bytes
         .saturating_add(source_map_fixed_logical_bytes)
         .saturating_add(location.logical_bytes());
-    // 输入的成员键在输入存续期间集中持有一笔授予。
-    let input_member_keys = pass.grant_bytes(policy_counts.member_key_bytes)?;
     let mut policy_inputs = pass.vec(policy_counts.inputs)?;
     for movement in &mir.movements {
         if let Some(source) = &movement.direction_source {
             policy_inputs.push(policy::PolicySourceInput {
-                target: PolicySourceTarget::MovementDirection {
+                target: policy::PolicySourceInputTarget::MovementDirection {
                     id: movement.stable_id,
                 },
                 owner_module: movement.module.raw(),
@@ -1526,7 +1535,7 @@ pub(crate) fn freeze_source_map_in(
         };
         debug_assert_eq!(p.value.id, frozen_lir.lir.policies[index].value.id);
         policy_inputs.push(policy::PolicySourceInput {
-            target: PolicySourceTarget::Declaration {
+            target: policy::PolicySourceInputTarget::Declaration {
                 id: p.value.id,
                 ordinal: frozen_lir.lir.policies[index].ordinal,
             },
@@ -1538,10 +1547,10 @@ pub(crate) fn freeze_source_map_in(
             ($values:expr, $kind:ident) => {
                 for member in $values {
                     policy_inputs.push(policy::PolicySourceInput {
-                        target: PolicySourceTarget::Member {
+                        target: policy::PolicySourceInputTarget::Member {
                             owner: p.value.id,
                             kind: laneflow_static_contract::PolicyLocalMemberKind::$kind,
-                            key: member.key.as_ref().into(),
+                            key: &member.key,
                         },
                         owner_module: p.origin.module,
                         primary: &member.source.primary,
@@ -1555,17 +1564,34 @@ pub(crate) fn freeze_source_map_in(
         members!(&source.stream_rules, StreamRule);
         members!(&source.gate_rules, GateRule);
     }
-    // 记录的成员键与输入的成员键各有一份；记录的授予先于复制取得，输入随后释放。
-    let record_member_keys = pass.grant_bytes(policy_counts.member_key_bytes)?;
-    let policy_sources = policy::freeze_policy_sources(&unit, &policy_inputs, &pass)?;
+    let mut policy_contributing_sources = pass.vec(policy_counts.contributing)?;
+    let mut policy_payloads = pass.payloads(policy_counts.member_key_bytes)?;
+    let policy_sources = policy::freeze_policy_sources(
+        &unit,
+        &policy_inputs,
+        &mut policy_contributing_sources,
+        &mut policy_payloads,
+        &pass,
+    )?;
     drop(policy_inputs);
-    drop(input_member_keys);
-    let station_sources = station::freeze(frozen_lir, mir, &unit, rows, &pass)?;
+    let policy_payloads = policy_payloads.finish()?;
+    let mut station_contributing_sources = pass.vec(contributors)?;
+    let station_sources = station::freeze(
+        frozen_lir,
+        mir,
+        &unit,
+        rows,
+        &mut station_contributing_sources,
+        &pass,
+    )?;
     let (source_modules, source_documents) = unit.into_source_descriptors(&pass)?;
     let input = ValidatedSourceMapInput {
         station_sources,
         policy_sources,
-        inner_payloads: crate::ledger::OutputGrant::new(record_member_keys),
+        policy_contributing_sources: policy_contributing_sources.freeze()?,
+        station_contributing_sources: station_contributing_sources.freeze()?,
+        spatial_source_ranges: spatial_source_ranges.freeze()?,
+        inner_payloads: policy_payloads,
         source_modules,
         source_module_declaration_sources: source_module_declaration_sources.freeze()?,
         source_documents,

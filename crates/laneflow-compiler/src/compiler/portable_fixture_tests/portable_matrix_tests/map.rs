@@ -5,6 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use laneflow_format::{FormatErrorClass, RegistryCheckedFieldValue};
 
 #[test]
+fn source_map_flattening_reduces_record_control_and_nonempty_backings() {
+    let output = full_spatial_portable_fixture_output();
+    let stats = output.source_map_input().flattening_stats();
+    eprintln!("source-map-flattening: {stats:?}");
+    assert!(stats.new_spatial_record_bytes < stats.old_spatial_record_bytes);
+    assert!(stats.new_policy_record_bytes < stats.old_policy_record_bytes);
+    assert!(stats.new_station_record_bytes < stats.old_station_record_bytes);
+    assert_eq!(stats.new_storage_grants, 6);
+    assert!(stats.new_nonempty_backings <= 3);
+    assert!(stats.new_storage_grants <= stats.old_storage_grants);
+    assert!(stats.new_nonempty_backings <= stats.old_nonempty_backings);
+    assert_eq!(
+        stats.payload_bytes,
+        output.source_map_input().flattened_payload_bytes()
+    );
+}
+
+#[test]
 fn map_candidate_closes_modules_documents_locations_and_source_bijections() {
     let output = full_spatial_portable_fixture_output();
     let provenance = full_spatial_portable_fixture_provenance();
