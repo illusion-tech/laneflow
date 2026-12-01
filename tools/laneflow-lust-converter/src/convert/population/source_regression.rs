@@ -1,6 +1,6 @@
-//! 当前人口选择的固定真实源回归：源验证、选取不变性、路线 fail-closed 与
-//! 输出/provenance 一致性。旧 #1029 三算法选型与 #1053 迁移 baseline 对照已随
-//! #1384 退役；本模块只对照当前生产规则与独立固定预期，不做计时。
+//! 固定源的人口选取、来源终点、历史严格续行对照与诊断交付回归。
+
+mod terminal;
 
 use std::{fs, path::PathBuf};
 
@@ -19,8 +19,7 @@ use crate::{
 
 /// 冻结记录的独立固定预期：取自 #1053 迁移证据 baseline（含数据冻结提交
 /// `564f9ac8` 的 `research/issue-1053-lust-population-v2/baseline.json`），
-/// 期望值不由当次生产结果生成。`FROZEN_ROUTE_FAILURES` 是 #806 路线展开
-/// 语义修订前的当前缺口；修复 #806 时须连同其余预期一并重登记。
+/// `FROZEN_ROUTE_FAILURES` 专指旧的严格续行算法，供可执行路线编制对照。
 const FROZEN_FIRST_SELECTED_ID: &str = "carIn47455:1";
 const FROZEN_ROUTE_FAILURES: usize = 9_344;
 const FROZEN_SELECTED_EDGE_STRINGS: usize = 375_891;
@@ -59,14 +58,14 @@ fn pinned_lust_population_source_regression() {
         .enumerate()
     {
         let xml = read_verified(&verified, file.relative_path).expect("verified DUE");
-        vehicles.extend(
-            parse_due_routes_xml_filtered(
-                &xml,
-                u8::try_from(ordinal).unwrap(),
-                is_population_candidate,
-            )
-            .expect("DUE parse"),
-        );
+        let rows = parse_due_routes_xml_filtered(
+            &xml,
+            u8::try_from(ordinal).unwrap(),
+            is_population_candidate,
+        )
+        .expect("DUE parse");
+        terminal::check_arrival_attributes(&xml, &rows);
+        vehicles.extend(rows);
     }
     recheck_source_revision(verified.source_dir()).expect("source revision after reads");
 
@@ -91,7 +90,7 @@ fn pinned_lust_population_source_regression() {
     assert_eq!(select_population(&vehicles, true).unwrap(), records);
     vehicles.reverse();
 
-    // 路线缺口 fail-closed：逐条诊断可汇总，生产批量入口遇错即拒绝。
+    // 历史严格续行对照使用源车道连接。可执行路线的展开与登记另需受检 LFCA。
     let net_xml = read_verified(&verified, "scenario/lust.net.xml").expect("verified net");
     let network = parse_sumo_network_xml(&net_xml).expect("net parse");
     let topology = normalize_junctions(
@@ -107,6 +106,8 @@ fn pinned_lust_population_source_regression() {
         crate::convert::routes::build_routes_and_bind_population(&network, &topology, &records)
             .is_err()
     );
+    let signal_xml = read_verified(&verified, "scenario/tll.static.xml").expect("verified signals");
+    terminal::check_destinations(&network, &topology, &signal_xml, &vehicles, &records);
     drop(topology);
     drop(network);
     drop(net_xml);
