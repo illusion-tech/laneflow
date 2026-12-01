@@ -350,6 +350,7 @@ pub(crate) struct SourceMapFlatteningStats {
     pub policy_has_repeated_contributors: bool,
     pub station_has_repeated_contributors: bool,
     pub old_storage_grants: usize,
+    pub old_storage_allocations: usize,
     pub new_storage_activity: crate::ledger::ControlledAllocationStats,
 }
 
@@ -368,6 +369,11 @@ impl ValidatedSourceMapInput {
             .iter()
             .map(policy::PolicySourceRecord::member_key_bytes)
             .sum::<usize>();
+        let member_key_count = self
+            .policy_sources
+            .iter()
+            .filter(|record| record.member_key_bytes() != 0)
+            .count();
         let has_repeated_location = |locations: &[SourceLocationRecord]| {
             locations.iter().enumerate().any(|(index, value)| {
                 locations[index + 1..]
@@ -451,7 +457,7 @@ impl ValidatedSourceMapInput {
                 + (self.policy_contributing_sources.len()
                     + self.station_contributing_sources.len())
                     * core::mem::size_of::<SourceLocationRecord>()
-                + member_key_bytes,
+                + member_key_bytes.saturating_mul(2),
             spatial_contributor_rows: self.spatial_source_ranges.len(),
             policy_contributor_rows: self.policy_contributing_sources.len(),
             station_contributor_rows: self.station_contributing_sources.len(),
@@ -461,7 +467,13 @@ impl ValidatedSourceMapInput {
             old_storage_grants: 3
                 + old_nonempty_spatial
                 + old_nonempty_policy
-                + old_nonempty_station,
+                + old_nonempty_station
+                + usize::from(member_key_bytes != 0).saturating_mul(2),
+            old_storage_allocations: 3
+                + old_nonempty_spatial
+                + old_nonempty_policy
+                + old_nonempty_station
+                + member_key_count.saturating_mul(2),
             new_storage_activity: self.flattening_activity,
         }
     }
