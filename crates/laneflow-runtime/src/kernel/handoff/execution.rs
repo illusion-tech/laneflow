@@ -110,6 +110,21 @@ pub(crate) struct HandoffSlots {
     pub(crate) protections: Vec<HandoffProtection>,
 }
 
+impl HandoffSlots {
+    /// 暂存前一次性预留槽池容量。每项候选至多产生一个记录槽：暂存中归还的槽与失败
+    /// 清理回收的本拍记录合计不超过 `committed + granted`；提交时另有 `committed` 条
+    /// 已提交记录退役。预留后，暂存归还、失败回收与 P7 退役都只移动元素。
+    fn reserve(&mut self, committed: usize, granted: usize) -> Result<(), StepError> {
+        let additional = committed
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(granted))
+            .ok_or(StepError::VehicleStorageAllocFailed)?;
+        self.pool
+            .try_reserve(additional)
+            .map_err(|_| StepError::VehicleStorageAllocFailed)
+    }
+}
+
 impl std::fmt::Debug for HandoffBuffers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandoffBuffers")
@@ -122,13 +137,19 @@ impl std::fmt::Debug for HandoffBuffers {
 }
 
 impl HandoffBuffers {
-    /// 退役一份提交缓冲：记录移入槽池，缓冲清空后留作下一拍使用。
+    /// 退役一份提交缓冲：记录移入槽池，缓冲清空后留作下一拍使用。槽池容量已由
+    /// [`HandoffSlots::reserve`] 在暂存前预留，这里只移动、不分配；P7 和失败清理均调用它。
     pub(crate) fn recycle(
         &mut self,
         mut handoffs: Vec<ActiveRouteHandoff>,
         mut plans: Vec<Arc<PreparedRouteHandoff>>,
     ) {
-        self.slots.pool.append(&mut handoffs);
+        let pool = &mut self.slots.pool;
+        debug_assert!(
+            pool.capacity() - pool.len() >= handoffs.len(),
+            "handoff slot pool must be reserved before commit or cleanup"
+        );
+        pool.append(&mut handoffs);
         plans.clear();
         self.next = handoffs;
         self.next_plans = plans;
@@ -1053,6 +1074,7 @@ impl StepWorkspace<'_> {
         parking_arrivals: &mut Vec<crate::ParkingArrivalObservation>,
         slots: &mut HandoffSlots,
     ) -> Result<bool, StepError> {
+        slots.reserve(self.committed.handoffs.len(), grants.records.len())?;
         let HandoffSlots {
             pool,
             protections: physical,
