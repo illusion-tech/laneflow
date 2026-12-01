@@ -16,6 +16,7 @@ mod policy;
 mod policy_build;
 mod relations;
 mod relations_build;
+mod route_steps;
 mod spatial;
 mod station;
 pub use station::vehicle;
@@ -72,6 +73,7 @@ pub use relations::{
     ParticipantClassView, SharedRelationClosure, SignalControllerView, SignalGroupView,
     SignalPhaseView, StopLineView, VehicleProfileView, WaitingZoneView,
 };
+pub use route_steps::{RouteStep, RouteStepError};
 pub use spatial::{
     CanonicalPoint, CanonicalPointXZ, ConflictZoneRegionView, FacilityGeometryView,
     LaneGeometryView, LanePoseNetwork, PoseSource, SegmentGeometry, SharedSpatialNetwork,

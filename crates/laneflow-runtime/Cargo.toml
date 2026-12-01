@@ -23,6 +23,10 @@ name = "spawn_overlap_allocation"
 harness = false
 
 [[test]]
+name = "static_route_steps_allocation"
+harness = false
+
+[[test]]
 name = "waiting_budget_evidence"
 harness = false
 

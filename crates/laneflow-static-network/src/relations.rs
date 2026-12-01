@@ -96,6 +96,21 @@ pub enum AccessCell {
     },
 }
 
+impl AccessCell {
+    /// 当前修订的有效单元在无约束或明确放行时允许通行。
+    #[must_use]
+    pub const fn permits(self) -> bool {
+        matches!(
+            self,
+            Self::Unconstrained
+                | Self::Decided {
+                    effect: AccessEffect::Allow,
+                    ..
+                }
+        )
+    }
+}
+
 /// 有界距离：Finite 侧是 `u32` 毫米。溢出是 `BeyondFinite`，禁止饱和成 `u32::MAX`。
 ///
 /// 不上 `u64`：城市一趟行程（Spatial 单 frame 约 32 km，通勤/过境几十公里）落在

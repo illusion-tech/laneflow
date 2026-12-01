@@ -1,5 +1,5 @@
 use laneflow_static_contract::{
-    AccessEffect, ConflictZoneOrdinal, LaneEdgeOrdinal, ManeuverGateOrdinal, ManeuverPathOrdinal,
+    ConflictZoneOrdinal, LaneEdgeOrdinal, ManeuverGateOrdinal, ManeuverPathOrdinal,
     ParticipantClassOrdinal, ParticipantStreamOrdinal, WaitingZoneOrdinal,
 };
 use laneflow_static_network::{
@@ -1329,18 +1329,7 @@ pub(super) fn hop_gate_at(
 }
 
 pub(super) fn access_cell_denied(cell: Option<AccessCell>) -> bool {
-    match cell {
-        Some(AccessCell::Unconstrained) => false,
-        Some(AccessCell::Decided {
-            effect: AccessEffect::Allow,
-            ..
-        }) => false,
-        Some(AccessCell::Decided {
-            effect: AccessEffect::Deny,
-            ..
-        }) => true,
-        Some(_) | None => true,
-    }
+    !cell.is_some_and(AccessCell::permits)
 }
 
 /// 检查该参与类在 `cursor` 之后的余下边与机动是否被通行规则拒绝。

@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-shared-static-network"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-01"
 summary = "定义从受检制品构建共享静态路网修订。"
 scope = "laneflow-static-network、受检 LFCA admission、共享静态路网构建、Traffic/Identity/Spatial 内存数据、Runtime 访问、宿主静态选路的合法转移查询与资源/性能验收"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540"]
@@ -246,11 +246,9 @@ memory 代价。
 <a id="static-route-steps"></a>
 ### 5.3 从一条边枚举合法转移
 
-宿主在一个修订内静态选路时，`SharedTrafficNetwork` 提供一个只读查询。
-本节定义 #1540 待实现的 Rust 接口。建议形状为
-`route_steps(from: LaneEdgeOrdinal, class: Option<ParticipantClassOrdinal>)`，
-返回 `Result`，成功值是借用该修订的迭代器。输入序号由调用方从同一修订解析。
-每项给出从当前边出口可以追加到路线的内容。
+宿主在一个修订内静态选路时，调用 `SharedTrafficNetwork::route_steps(from, class)`。
+`from` 是车道图边序号，`class` 是可选的参与者类别序号，两者均由宿主从同一修订解析。
+成功时返回借用该修订的迭代器，每个 `RouteStep` 给出从当前边出口可以追加到路线的内容。
 
 - `Ordinary(next)` 给出一条普通后继边。当前边与后继边均在路口内部以外，
   且这次转移不属于任何机动。识别机动占用的跳先于车型过滤，禁行的首跳不会成为普通后继。
@@ -264,13 +262,14 @@ memory 代价。
 仅 `AccessCell::Unconstrained` 或明确放行才可通行。禁行的候选从结果中省去。
 `None` 只略过这些车型裁决，普通后继与完整机动的划分在两种模式下相同。
 
-边或类别序号越界、从路口内部边请求独立起步，各自返回可识别的输入错误。
-底层查询越界返回的 `None` 不能解释为无约束。有效类别在当前边禁行时，查询返回起边禁行，
+边或类别序号越界分别返回 `RouteStepError::UnknownEdge`、`UnknownClass`，
+从路口内部边独立起步返回 `InternalStart`。有效类别在当前边禁行时返回 `StartDenied`，
 使宿主也能检查起终同边的行程。当前边可用且没有合法下一步时，查询成功并返回空迭代器。
 停止线可以位于途经的边上，能否把该边选作行程终点由[宿主接入约定][host-static-routing]处理。
 
 查询按需读取当前边的后继、转移候选及相关路径，复用共享切片和准入单元，每次调用无需堆分配。
-迭代顺序不表达成本或优先级。路线注册仍按调用方提交的完整边序列匹配机动出现记录，
+先按边序号递增返回普通后继，再按路径序号递增返回完整机动。车型过滤保留余项的相对顺序。
+成本与优先级由宿主决定。路线注册按调用方提交的完整边序列匹配机动出现记录，
 车辆绑定仍按实际车型和当前路线下标检查可达后缀。实现须用相同路网对照查询与 Runtime
 对边和机动的静态准入裁决。
 
