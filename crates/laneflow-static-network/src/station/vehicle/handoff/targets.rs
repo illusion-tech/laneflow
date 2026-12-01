@@ -3,6 +3,7 @@
 use super::binding::owned_stations;
 use super::rebind::boundary_rows;
 use super::{HandoffBinding, HandoffWindow, NM_PER_MM};
+use crate::station::CrossingPermit;
 use crate::station::vehicle::sweep::window_permission;
 use crate::{
     AccessCell, BoundaryExtent, BoundaryOwner, BoundaryPayload, CorridorElement,
@@ -36,12 +37,14 @@ pub enum HandoffTargetsError {
 }
 
 /// 一条可登记的横向交接：源边、目标边、结构边界和两边的共同站位。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HandoffTarget<'a> {
     binding: HandoffBinding,
     side: HandoffTargetSide,
     direction: u8,
     rows: &'a [BoundaryExtent],
+    // 该边界上两个跨越方向的规范允许区间。
+    permits: &'a [CrossingPermit],
 }
 
 impl<'a> HandoffTarget<'a> {
@@ -77,11 +80,11 @@ impl<'a> HandoffTarget<'a> {
 
     /// 静态允许跨越的毫米闭区间，按递增站位逐段求出。
     ///
-    /// 允许子区间是该边界上方向相符的允许规则行之并，减去禁止规则行之并，再与共同站位
-    /// 相交。允许行按两端误差向内收，禁止行向外扩；两条允许行共用同一锚点时相接。每段
-    /// 原样作为 [`HandoffWindow::stations_mm`] 时都能通过绑定和跨修订重绑使用的许可判定。
-    /// 只剩共同站位开端点一个毫米的段不返回。迭代不做堆分配；设该边界上的规则行数为
-    /// `k`，求出每一段的工作量至多按 `k²` 增长。
+    /// 允许子区间是该边界在跨越方向上的规范允许区间（设计 §3.3），减去方向相符、按误差
+    /// 外扩的禁止行，再与共同站位相交。规范允许区间与命名区间的存储顺序无关，共用锚点的
+    /// 允许行在该截面相接。每段原样作为 [`HandoffWindow::stations_mm`] 时都能通过绑定和
+    /// 跨修订重绑使用的许可判定。只剩共同站位开端点一个毫米的段不返回。迭代不做堆分配；
+    /// 设该边界上的规则行数为 `k`，求出每一段的工作量至多按 `k²` 增长。
     ///
     /// 结果只反映前保险杠交接处的静态跨越规则，不构成申请准入的承诺。
     #[must_use]
@@ -89,13 +92,16 @@ impl<'a> HandoffTarget<'a> {
         let [lo, hi] = self.common_stations_mm();
         let (low, open_low) = endpoint(lo);
         let (high, open_high) = endpoint(hi);
+        let direction = self.direction;
+        let start = self.permits.partition_point(|p| p.direction < direction);
+        let own = &self.permits[start..];
         HandoffAllowedStations {
             rows: self.rows,
-            direction: self.direction,
+            permits: &own[..own.partition_point(|p| p.direction == direction)],
+            direction,
             common_mm: [low, high],
             open: [open_low, open_high],
             next_nm: low * NM_PER_MM,
-            done: false,
         }
     }
 
@@ -122,38 +128,29 @@ const fn endpoint(bound: Bound<u64>) -> (u64, bool) {
 #[derive(Clone, Debug)]
 pub struct HandoffAllowedStations<'a> {
     rows: &'a [BoundaryExtent],
+    // 跨越方向上的规范允许区间，按低端站位排列。
+    permits: &'a [CrossingPermit],
     direction: u8,
     common_mm: [u64; 2],
     open: [bool; 2],
     next_nm: u64,
-    done: bool,
 }
 
 impl HandoffAllowedStations<'_> {
-    fn rules(&self, effect: u8) -> impl Iterator<Item = &BoundaryExtent> + '_ {
-        let direction = self.direction;
-        self.rows.iter().filter(move |e| {
-            matches!(e.payload, Some(BoundaryPayload::Rule { directions, effect: f })
-                if directions & direction != 0 && f == effect)
-        })
-    }
-
-    // 允许行的范围按两端误差向内收，半开。
-    fn allow_rows(&self) -> impl Iterator<Item = (&BoundaryExtent, [u64; 2])> + '_ {
-        self.rules(1).map(|e| {
-            let [lo, hi] = e.stations_nm();
-            let [a, b] = e.errors_nm();
-            (e, [lo.saturating_add(a), hi.saturating_sub(b)])
-        })
-    }
-
-    // 禁止行的范围按两端误差向外扩，半开。
+    // 方向相符的禁止行按两端误差向外扩，半开，单位纳米。
     fn deny_rows(&self) -> impl Iterator<Item = [u64; 2]> + '_ {
-        self.rules(2).map(|e| {
-            let [lo, hi] = e.stations_nm();
-            let [a, b] = e.errors_nm();
-            [lo.saturating_sub(a), hi.saturating_add(b)]
-        })
+        let direction = self.direction;
+        self.rows
+            .iter()
+            .filter(move |e| {
+                matches!(e.payload, Some(BoundaryPayload::Rule { directions, effect: 2 })
+                    if directions & direction != 0)
+            })
+            .map(|e| {
+                let [lo, hi] = e.stations_nm();
+                let [a, b] = e.errors_nm();
+                [lo.saturating_sub(a), hi.saturating_add(b)]
+            })
     }
 
     /// 与登记该窗口后跨修订重绑检查的站位相同：共同站位的开端点按 1 纳米排除。
@@ -164,8 +161,15 @@ impl HandoffAllowedStations<'_> {
         let [low, high] = self.common_mm;
         let lo_nm = lo * NM_PER_MM + u64::from(lo == low && self.open[0]);
         let hi_nm = (hi * NM_PER_MM).saturating_sub(u64::from(hi == high && self.open[1]));
-        lo_nm <= hi_nm && window_permission(self.rows, [lo_nm, hi_nm], self.direction).is_ok()
+        lo_nm <= hi_nm
+            && window_permission(self.rows, self.permits, [lo_nm, hi_nm], self.direction).is_ok()
     }
+}
+
+// 规范允许区间以米记，取其内的整纳米范围。
+fn permit_nm(p: &CrossingPermit) -> [u64; 2] {
+    let [lo, hi] = p.stations_m.map(|m| (m * 1e9).max(0.));
+    [lo.ceil() as u64, hi.floor() as u64]
 }
 
 impl Iterator for HandoffAllowedStations<'_> {
@@ -174,54 +178,34 @@ impl Iterator for HandoffAllowedStations<'_> {
     fn next(&mut self) -> Option<[u64; 2]> {
         let [low, high] = self.common_mm;
         let end_nm = high * NM_PER_MM;
-        while !self.done {
+        loop {
             let from = self.next_nm;
-            // 下一个被某条允许行直接覆盖的截面。
-            let Some(start) = self
-                .allow_rows()
-                .filter_map(|(_, [lo, hi])| {
-                    let s = lo.max(from);
-                    (s < hi).then_some(s)
-                })
-                .min()
-                .filter(|s| *s <= end_nm)
-            else {
-                self.done = true;
-                break;
-            };
-            if let Some(skip) = self
+            // 首个高端越过当前位置的规范允许区间。
+            let i = self.permits.partition_point(|p| permit_nm(p)[1] <= from);
+            let [plo, phi] = permit_nm(self.permits.get(i)?);
+            let mut start = plo.max(from);
+            if start > end_nm {
+                self.next_nm = u64::MAX;
+                return None;
+            }
+            // 越过覆盖该位置的禁止行。
+            while let Some(skip) = self
                 .deny_rows()
                 .filter(|[lo, hi]| *lo <= start && start < *hi)
                 .map(|[_, hi]| hi)
                 .max()
             {
-                self.next_nm = skip;
-                continue;
+                start = skip;
             }
-            // 从覆盖该截面的行出发，按 sweep 的许可判定向高站位扩张允许并集。
-            let (mut reach, mut anchor) = self
-                .allow_rows()
-                .filter(|(_, [lo, hi])| *lo <= start && start < *hi)
-                .map(|(e, [_, hi])| (hi, e.stations_nm()[1]))
-                .max()
-                .unwrap_or((start, u64::MAX));
-            loop {
-                let before = reach;
-                for (e, [lo, hi]) in self.allow_rows() {
-                    if (lo <= reach || e.stations_nm()[0] == anchor) && hi > reach {
-                        reach = hi;
-                        anchor = e.stations_nm()[1];
-                    }
-                }
-                if reach == before {
-                    break;
-                }
+            if start >= phi {
+                self.next_nm = start.max(phi);
+                continue;
             }
             let stop = self
                 .deny_rows()
                 .map(|[lo, _]| lo)
                 .filter(|lo| *lo > start)
-                .fold(reach, u64::min);
+                .fold(phi, u64::min);
             self.next_nm = stop;
             let lo = start.div_ceil(NM_PER_MM).max(low);
             let hi = ((stop - 1) / NM_PER_MM).min(high);
@@ -236,7 +220,6 @@ impl Iterator for HandoffAllowedStations<'_> {
                 }
             }
         }
-        None
     }
 }
 
@@ -343,6 +326,7 @@ impl<'a> Iterator for HandoffTargets<'a> {
                     side: neighbor.side,
                     direction: neighbor.direction,
                     rows: boundary_rows(network, window),
+                    permits: m.crossing_permits(window.owner, window.left_index),
                 });
             }
         }

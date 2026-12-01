@@ -102,7 +102,7 @@ fn extent(rule: &Rule, members: [BoundaryMemberInput; 2]) -> BoundaryExtentInput
     }
 }
 
-const ALIGNMENTS: [(&str, f64); 8] = [
+const ALIGNMENTS: [(&str, f64); 10] = [
     ("multi", 0.),
     ("reverse", 20.),
     ("seam", 40.),
@@ -111,6 +111,8 @@ const ALIGNMENTS: [(&str, f64); 8] = [
     ("back", 100.),
     ("split", 120.),
     ("closed", 140.),
+    ("joined", 160.),
+    ("chained", 180.),
 ];
 
 fn corridors() -> Vec<Corridor> {
@@ -237,8 +239,39 @@ fn corridors() -> Vec<Corridor> {
             vec![Section("s", vec![lane("g", F), lane("h", F)])],
         )
     };
+    // 两条允许行在 10 米共用锚点，第三条终点更远一毫米；局部键使它排在最前。
+    let fixed = BoundaryStation::Fixed;
+    let mut joined = corridor(
+        "joined",
+        "joined",
+        vec![Section("s", vec![lane("ja", F), lane("jb", F)])],
+    );
+    joined.lane_rules = vec![
+        ("s", rule(["ja", "jb"], "b", [fixed(0.), fixed(10.)], 3, 1)),
+        ("s", rule(["ja", "jb"], "c", [fixed(10.), fixed(20.)], 3, 1)),
+        (
+            "s",
+            rule(["ja", "jb"], "a", [fixed(0.), fixed(10.001)], 3, 1),
+        ),
+    ];
+    // 200 条首尾相接的允许行，局部键顺序与站位相反。
+    let mut chained = corridor(
+        "chained",
+        "chained",
+        vec![Section("s", vec![lane("ca", F), lane("cb", F)])],
+    );
+    chained.lane_rules = (0..200u16)
+        .map(|i| {
+            let key: &'static str = Box::leak(format!("r{:03}", 199 - i).into_boxed_str());
+            let station = |k: u16| fixed(f64::from(k) * 0.3);
+            (
+                "s",
+                rule(["ca", "cb"], key, [station(i), station(i + 1)], 3, 1),
+            )
+        })
+        .collect();
     vec![
-        multi, reverse, seam, band, bare, back, pre, mid, post, closed,
+        multi, reverse, seam, band, bare, back, pre, mid, post, closed, joined, chained,
     ]
 }
 
@@ -868,5 +901,48 @@ fn allowed_upper_bound_stops_before_the_first_denied_millimetre() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn allowed_stations_cover_windows_that_rebind_accepts_regardless_of_rule_layout() {
+    let f = Fixture::new();
+    let n = &f.network;
+    let revision = n.network_revision();
+    let checked = super::handoff_binding::checked_bundle(&f.candidate);
+    let modules = [HandoffSourceModule {
+        namespace: "city",
+        document_key: "native",
+        source_bytes: f.source.as_bytes(),
+    }];
+    let evidence = HandoffSourceEvidence::check(n, &checked, &modules).unwrap();
+    // 共用锚点的允许行不因冗余规则或键序被切断；规则很多时正常长度的窗口不因预算缺失。
+    for (from, to, window) in [
+        ("ja", "jb", [2_000, 18_000]),
+        ("jb", "ja", [2_000, 18_000]),
+        ("ca", "cb", [21_000, 51_000]),
+        ("cb", "ca", [1_000, 59_000]),
+    ] {
+        let target = n
+            .handoff_targets(f.edge(from), None)
+            .unwrap()
+            .find(|t| t.edges()[1] == f.edge(to))
+            .unwrap();
+        let binding = n
+            .bind_handoff_window(revision, target.window(window))
+            .unwrap();
+        assert_eq!(
+            n.rebind_handoff_window(n, binding, &evidence, &evidence),
+            Ok(binding),
+            "{from} {window:?}"
+        );
+        let allowed: Vec<_> = target.allowed_stations_mm().collect();
+        assert!(
+            allowed
+                .iter()
+                .any(|&[lo, hi]| lo <= window[0] && window[1] <= hi),
+            "{from}: {allowed:?}"
+        );
+        assert_eq!(allowed.len(), 1, "{from}: {allowed:?}");
     }
 }
