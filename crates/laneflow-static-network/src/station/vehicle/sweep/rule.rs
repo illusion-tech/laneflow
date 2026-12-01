@@ -21,13 +21,13 @@ enum Permission<'a> {
 }
 fn permission<'a>(
     extents: &'a [BoundaryExtent],
+    permits: &[CrossingPermit],
     station: I,
     direction: u8,
     work: &mut Work,
 ) -> Result<Permission<'a>, Failure> {
     let mut possible_allow = false;
     let mut possible_deny = false;
-    let mut allow = false;
     for e in extents {
         work.charge()?;
         if let Some(BoundaryPayload::Rule { directions, effect }) = e.payload
@@ -42,7 +42,6 @@ fn permission<'a>(
                     possible_deny = true;
                 } else {
                     possible_allow = true;
-                    allow |= covers(station, a);
                 }
             }
         }
@@ -53,17 +52,75 @@ fn permission<'a>(
     if possible_deny {
         return Ok(Permission::Unknown);
     }
-    if allow {
-        return Ok(Permission::Allow);
+    // 规范允许区间互不相交，至多一段可能包含该站位区间。
+    work.charge()?;
+    let start = permits.partition_point(|p| p.direction < direction);
+    let own = &permits[start..];
+    let own = &own[..own.partition_point(|p| p.direction == direction)];
+    let i = own.partition_point(|p| p.stations_m[0] <= station.lo);
+    Ok(if i > 0 && station.hi < own[i - 1].stations_m[1] {
+        Permission::Allow
+    } else {
+        Permission::Unknown
+    })
+}
+
+/// 构建允许区间所用的暂存，容量由调用方按规则行数预留。
+pub(crate) struct PermitScratch {
+    rows: Vec<PermitRow>,
+    ends: Vec<u32>,
+    segments: Vec<[f64; 2]>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PermitRow {
+    // 原始低、高锚点站位，单位纳米。
+    raw: [u64; 2],
+    // 按误差向内收后的半开范围，单位米；可能为空。
+    effective: [f64; 2],
+    // 已与某段允许范围连通。有效范围非空的行总是连通。
+    live: bool,
+    // 连通覆盖到达的高端：非空行取有效范围高端，空行取经锚点桥接到达的位置。
+    covered_to: f64,
+}
+
+impl PermitScratch {
+    /// 每条规则行至多占用的暂存字节。
+    pub(crate) const BYTES_PER_RULE: usize =
+        size_of::<PermitRow>() + size_of::<u32>() + 2 * size_of::<[f64; 2]>();
+
+    pub(crate) fn new(rows: Vec<PermitRow>, ends: Vec<u32>, segments: Vec<[f64; 2]>) -> Self {
+        Self {
+            rows,
+            ends,
+            segments,
+        }
     }
-    // 同名录中的规则按局部键排列。每轮向右扩张已经证明连续的允许并集；
-    // 两行共用同一锚点时，其半开区间在那个截面交接，即使站位有误差也没有空隙。
-    let mut reach = station.lo;
-    let mut end_anchor = None;
-    loop {
-        let previous = end_anchor;
-        for e in extents {
-            work.charge()?;
+}
+
+/// 把同一结构边界的命名区间按两个跨越方向合并为规范允许区间，按方向、低端站位依次交给 `emit`。
+///
+/// 允许行按两端误差向内收。两行共用同一锚点时在该截面交接，即使站位有误差也没有空隙：
+/// 按锚点站位升序，从已连通且止于该锚点的行，桥接到起于该锚点的行。结果与命名区间的
+/// 存储顺序无关，并包含旧版逐轮扩张能证明的全部区间。
+pub(crate) fn push_crossing_permits(
+    group: &[BoundaryExtent],
+    scratch: &mut PermitScratch,
+    emit: &mut dyn FnMut(CrossingPermit),
+) {
+    let Some(first) = group.first() else {
+        return;
+    };
+    let PermitScratch {
+        rows,
+        ends,
+        segments,
+    } = scratch;
+    for direction in [1, 2] {
+        rows.clear();
+        ends.clear();
+        segments.clear();
+        for e in group {
             if let Some(BoundaryPayload::Rule {
                 directions,
                 effect: 1,
@@ -71,17 +128,79 @@ fn permission<'a>(
                 && directions & direction != 0
             {
                 let [lo, hi] = anchors(e);
-                if (lo.hi <= reach || end_anchor == Some(e.stations_nm()[0])) && hi.lo > reach {
-                    reach = hi.lo;
-                    end_anchor = Some(e.stations_nm()[1]);
-                    if reach > station.hi {
-                        return Ok(Permission::Allow);
+                rows.push(PermitRow {
+                    raw: e.stations_nm(),
+                    effective: [lo.hi, hi.lo],
+                    live: lo.hi < hi.lo,
+                    covered_to: hi.lo,
+                });
+            }
+        }
+        rows.sort_unstable_by_key(|r| r.raw);
+        ends.extend((0..rows.len()).map(|i| i as u32));
+        ends.sort_unstable_by_key(|&i| rows[i as usize].raw[1]);
+        // 止于某锚点的行，其低端锚点更小，处理该锚点时连通性已经确定。
+        let (mut i, mut e) = (0, 0);
+        while i < rows.len() {
+            let anchor = rows[i].raw[0];
+            let j = i + rows[i..].iter().take_while(|r| r.raw[0] == anchor).count();
+            while e < ends.len() && rows[ends[e] as usize].raw[1] < anchor {
+                e += 1;
+            }
+            let from = ends[e..]
+                .iter()
+                .map(|&k| rows[k as usize])
+                .take_while(|r| r.raw[1] == anchor)
+                .filter(|r| r.live)
+                .map(|r| r.covered_to)
+                .reduce(f64::min);
+            if let Some(from) = from {
+                let to = rows[i..j]
+                    .iter()
+                    .map(|r| r.effective[0])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                for r in &mut rows[i..j] {
+                    if !r.live {
+                        r.live = true;
+                        r.covered_to = to;
+                    }
+                }
+                if from < to {
+                    segments.push([from, to]);
+                }
+            }
+            i = j;
+        }
+        segments.extend(
+            rows.iter()
+                .filter(|r| r.effective[0] < r.effective[1])
+                .map(|r| r.effective),
+        );
+        segments.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut current: Option<[f64; 2]> = None;
+        for &[lo, hi] in segments.iter() {
+            match &mut current {
+                // 半开区间首尾相接时也连续。
+                Some(c) if lo <= c[1] => c[1] = c[1].max(hi),
+                _ => {
+                    if let Some(c) = current.replace([lo, hi]) {
+                        emit(CrossingPermit {
+                            owner: first.owner,
+                            left_index: first.left_index,
+                            direction,
+                            stations_m: c,
+                        });
                     }
                 }
             }
         }
-        if end_anchor == previous {
-            return Ok(Permission::Unknown);
+        if let Some(c) = current {
+            emit(CrossingPermit {
+                owner: first.owner,
+                left_index: first.left_index,
+                direction,
+                stations_m: c,
+            });
         }
     }
 }
@@ -136,7 +255,7 @@ fn allowed<'a>(
     let mut key = None;
     for bit in [1, 2] {
         if mask & bit != 0 {
-            match permission(s.extents, station, bit, work)? {
+            match permission(s.extents, s.permits, station, bit, work)? {
                 Permission::Unknown => return Ok(Permission::Unknown),
                 Permission::Allow => any_allow = true,
                 Permission::Deny(k) => {
@@ -156,12 +275,14 @@ fn allowed<'a>(
 /// 最新修订中，已注册站位闭区间内每一点都须确实获准沿所选方向跨越。
 pub(in crate::station::vehicle) fn window_permission(
     extents: &[BoundaryExtent],
+    permits: &[CrossingPermit],
     stations: [u64; 2],
     direction: u8,
 ) -> Result<(), Failure> {
     let interval = I::meters(stations[0]).hull(I::meters(stations[1]));
     match permission(
         extents,
+        permits,
         interval,
         direction,
         &mut Work::new(SWEEP_WORK_LIMIT),
@@ -353,5 +474,249 @@ mod tests {
         assert!(!overlaps(a[1], a));
         let observation = I::point(18.).with_error(0.01);
         assert!(overlaps(observation, a) && !covers(observation, a));
+    }
+
+    use laneflow_static_contract::{RoadCorridorOrdinal, RoadSectionOrdinal};
+
+    const OWNER: BoundaryOwner = BoundaryOwner::Section(RoadSectionOrdinal::from_raw(0));
+
+    fn rule(
+        key: &str,
+        stations_mm: [u64; 2],
+        error_mm: u32,
+        directions: u8,
+        effect: u8,
+    ) -> BoundaryExtent {
+        let mut name = [0; 53];
+        name[..key.len()].copy_from_slice(key.as_bytes());
+        BoundaryExtent {
+            owner: OWNER,
+            corridor: RoadCorridorOrdinal::from_raw(0),
+            left_index: 0,
+            kind: 1,
+            stations_mm,
+            errors_mm: [error_mm; 2],
+            payload: Some(BoundaryPayload::Rule { directions, effect }),
+            name,
+            name_len: key.len() as u8,
+        }
+    }
+
+    /// 命名区间按局部键排列后求规范允许区间，与构建期相同。
+    fn build(mut rows: Vec<BoundaryExtent>) -> (Vec<BoundaryExtent>, Vec<CrossingPermit>) {
+        rows.sort_by(|a, b| a.local_key().cmp(b.local_key()));
+        let n = rows.len();
+        let mut scratch = PermitScratch::new(
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(2 * n),
+        );
+        let mut out = Vec::new();
+        push_crossing_permits(&rows, &mut scratch, &mut |p| out.push(p));
+        assert!(out.len() <= 4 * n);
+        (rows, out)
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Verdict {
+        Allow,
+        Deny,
+        Unknown,
+    }
+
+    fn judge(
+        rows: &[BoundaryExtent],
+        permits: &[CrossingPermit],
+        mm: [u64; 2],
+        direction: u8,
+    ) -> Verdict {
+        let station = I::meters(mm[0] * 1_000_000).hull(I::meters(mm[1] * 1_000_000));
+        match permission(
+            rows,
+            permits,
+            station,
+            direction,
+            &mut Work::new(SWEEP_WORK_LIMIT),
+        ) {
+            Ok(Permission::Allow) => Verdict::Allow,
+            Ok(Permission::Deny(_)) => Verdict::Deny,
+            Ok(Permission::Unknown) => Verdict::Unknown,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// 改用规范允许区间之前的逐轮扩张判定，仅作对照。
+    fn previous(extents: &[BoundaryExtent], station: I, direction: u8) -> Verdict {
+        let mut possible_allow = false;
+        let mut possible_deny = false;
+        let mut allow = false;
+        for e in extents {
+            if let Some(BoundaryPayload::Rule { directions, effect }) = e.payload
+                && directions & direction != 0
+            {
+                let a = anchors(e);
+                if overlaps(station, a) {
+                    if effect == 2 {
+                        if covers(station, a) {
+                            return Verdict::Deny;
+                        }
+                        possible_deny = true;
+                    } else {
+                        possible_allow = true;
+                        allow |= covers(station, a);
+                    }
+                }
+            }
+        }
+        if !possible_allow {
+            return Verdict::Deny;
+        }
+        if possible_deny {
+            return Verdict::Unknown;
+        }
+        if allow {
+            return Verdict::Allow;
+        }
+        let mut reach = station.lo;
+        let mut end_anchor = None;
+        loop {
+            let before = end_anchor;
+            for e in extents {
+                if let Some(BoundaryPayload::Rule {
+                    directions,
+                    effect: 1,
+                }) = e.payload
+                    && directions & direction != 0
+                {
+                    let [lo, hi] = anchors(e);
+                    if (lo.hi <= reach || end_anchor == Some(e.stations_nm()[0])) && hi.lo > reach {
+                        reach = hi.lo;
+                        end_anchor = Some(e.stations_nm()[1]);
+                        if reach > station.hi {
+                            return Verdict::Allow;
+                        }
+                    }
+                }
+            }
+            if end_anchor == before {
+                return Verdict::Unknown;
+            }
+        }
+    }
+
+    #[test]
+    fn rules_sharing_an_anchor_join_regardless_of_local_key_order() {
+        // 甲、乙共用 10 米锚点；丙终点更远一毫米，原判定按键序先选中它便丢失连接。
+        let rows = |keys: [&str; 3]| {
+            vec![
+                rule(keys[0], [0, 10_000], 1, 3, 1),
+                rule(keys[1], [10_000, 20_000], 1, 3, 1),
+                rule(keys[2], [0, 10_001], 1, 3, 1),
+            ]
+        };
+        let station = I::meters(2_000_000_000).hull(I::meters(18_000_000_000));
+        for keys in [["a", "b", "c"], ["b", "c", "a"]] {
+            let (rows, permits) = build(rows(keys));
+            assert_eq!(
+                judge(&rows, &permits, [2_000, 18_000], 1),
+                Verdict::Allow,
+                "{keys:?}"
+            );
+            assert_eq!(
+                window_permission(&rows, &permits, [2_000_000_000, 18_000_000_000], 2),
+                Ok(())
+            );
+        }
+        let (rows, _) = build(rows(["b", "c", "a"]));
+        assert_eq!(previous(&rows, station, 1), Verdict::Unknown);
+    }
+
+    #[test]
+    fn many_chained_rules_are_judged_without_exhausting_the_work_limit() {
+        // 200 条首尾相接、键序与站位相反的允许规则；原判定需约 4 万次计数。
+        let rows: Vec<_> = (0..200u64)
+            .map(|i| {
+                rule(
+                    &format!("r{:03}", 199 - i),
+                    [300 * i, 300 * (i + 1)],
+                    1,
+                    3,
+                    1,
+                )
+            })
+            .collect();
+        let (rows, permits) = build(rows);
+        assert_eq!(permits.len(), 2);
+        assert_eq!(
+            window_permission(&rows, &permits, [2_000_000, 59_000_000_000], 1),
+            Ok(())
+        );
+        let station = I::meters(2_000_000).hull(I::meters(59_000_000_000));
+        let mut work = Work::new(SWEEP_WORK_LIMIT);
+        assert!(matches!(
+            permission(&rows, &permits, station, 1, &mut work),
+            Ok(Permission::Allow)
+        ));
+        assert!(work.used <= 201, "{}", work.used);
+    }
+
+    #[test]
+    fn canonical_permits_extend_the_previous_judgement_and_ignore_storage_order() {
+        // 小规模随机规则集：允许、禁止交错，锚点取自少量共同站位。
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let anchors_mm = [0, 1_000, 1_001, 2_000, 3_000, 3_500, 4_000];
+        let windows: Vec<[u64; 2]> = (0..=40)
+            .flat_map(|a| (a..=40).map(move |b| [a * 100, b * 100]))
+            .collect();
+        let mut extended = 0;
+        for _ in 0..400 {
+            let count = 1 + next(5) as usize;
+            let mut specs = Vec::new();
+            for k in 0..count {
+                let a = next(anchors_mm.len() as u64 - 1) as usize;
+                let b = a + 1 + next((anchors_mm.len() - a - 1) as u64) as usize;
+                let effect = if next(4) == 0 { 2 } else { 1 };
+                let directions = [1, 2, 3][next(3) as usize];
+                let error = next(2) as u32;
+                specs.push((k, [anchors_mm[a], anchors_mm[b]], error, directions, effect));
+            }
+            let make = |order: &[usize]| {
+                specs
+                    .iter()
+                    .map(|&(k, st, err, d, e)| rule(&format!("k{}", order[k]), st, err, d, e))
+                    .collect::<Vec<_>>()
+            };
+            let identity: Vec<usize> = (0..count).collect();
+            let reversed: Vec<usize> = (0..count).rev().collect();
+            let (rows, permits) = build(make(&identity));
+            let (rows_r, permits_r) = build(make(&reversed));
+            for direction in [1, 2] {
+                for &w in &windows {
+                    let v = judge(&rows, &permits, w, direction);
+                    assert_eq!(
+                        v,
+                        judge(&rows_r, &permits_r, w, direction),
+                        "{specs:?} {w:?}"
+                    );
+                    let station = I::meters(w[0] * 1_000_000).hull(I::meters(w[1] * 1_000_000));
+                    for order in [&rows, &rows_r] {
+                        let old = previous(order, station, direction);
+                        match old {
+                            Verdict::Allow => assert_eq!(v, Verdict::Allow, "{specs:?} {w:?}"),
+                            Verdict::Deny => assert_eq!(v, Verdict::Deny, "{specs:?} {w:?}"),
+                            Verdict::Unknown => extended += usize::from(v == Verdict::Allow),
+                        }
+                    }
+                }
+            }
+        }
+        // 随机集合中确有原判定因键序未证、规范区间判允许的窗口。
+        assert!(extended > 0);
     }
 }

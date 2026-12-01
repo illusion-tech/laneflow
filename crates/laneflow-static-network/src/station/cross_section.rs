@@ -82,6 +82,17 @@ impl BoundaryExtent {
     }
 }
 
+/// 同一结构边界在一个跨越方向上的规范允许区间：允许规则行按两端误差向内收，
+/// 有效范围相交、相接或共用锚点的行合并后所得的最大连续区间。半开，单位米。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CrossingPermit {
+    pub(crate) owner: BoundaryOwner,
+    pub(crate) left_index: u32,
+    /// 1 向右、2 向左。
+    pub(crate) direction: u8,
+    pub(crate) stations_m: [f64; 2],
+}
+
 /// 车道的有向路幅及轮胎支承声明。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaneFootprint {

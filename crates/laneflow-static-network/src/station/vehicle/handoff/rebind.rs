@@ -134,7 +134,11 @@ fn window_open(
     }) {
         return Err(Failure::Unavailable);
     }
-    super::super::sweep::window_permission(rows, [lo, hi], direction)
+    let window = binding.window();
+    let permits = network
+        .station_mapping()
+        .crossing_permits(window.owner, window.left_index);
+    super::super::sweep::window_permission(rows, permits, [lo, hi], direction)
 }
 
 impl SharedNetworkRevision {
