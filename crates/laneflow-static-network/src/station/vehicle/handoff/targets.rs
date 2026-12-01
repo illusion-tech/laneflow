@@ -97,7 +97,8 @@ impl<'a> HandoffTarget<'a> {
         let own = &self.permits[start..];
         HandoffAllowedStations {
             rows: self.rows,
-            permits: &own[..own.partition_point(|p| p.direction == direction)],
+            permits: self.permits,
+            own: &own[..own.partition_point(|p| p.direction == direction)],
             direction,
             common_mm: [low, high],
             open: [open_low, open_high],
@@ -128,8 +129,10 @@ const fn endpoint(bound: Bound<u64>) -> (u64, bool) {
 #[derive(Clone, Debug)]
 pub struct HandoffAllowedStations<'a> {
     rows: &'a [BoundaryExtent],
-    // 跨越方向上的规范允许区间，按低端站位排列。
+    // 该边界两个跨越方向的规范允许区间；核验与跨修订重绑传入同一切片，计数一致。
     permits: &'a [CrossingPermit],
+    // 跨越方向上的规范允许区间，按低端站位排列，只用于枚举候选段。
+    own: &'a [CrossingPermit],
     direction: u8,
     common_mm: [u64; 2],
     open: [bool; 2],
@@ -181,8 +184,8 @@ impl Iterator for HandoffAllowedStations<'_> {
         loop {
             let from = self.next_nm;
             // 首个高端越过当前位置的规范允许区间。
-            let i = self.permits.partition_point(|p| permit_nm(p)[1] <= from);
-            let [plo, phi] = permit_nm(self.permits.get(i)?);
+            let i = self.own.partition_point(|p| permit_nm(p)[1] <= from);
+            let [plo, phi] = permit_nm(self.own.get(i)?);
             let mut start = plo.max(from);
             if start > end_nm {
                 self.next_nm = u64::MAX;
@@ -478,5 +481,69 @@ impl SharedNetworkRevision {
         targets.length_mm = domain.length_mm();
         targets.side = 0;
         Ok(targets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::station::vehicle::{Failure, PermitScratch, push_crossing_permits};
+    use laneflow_static_contract::{RoadCorridorOrdinal, RoadSectionOrdinal};
+
+    #[test]
+    fn returned_windows_pass_the_check_rebind_runs_at_the_work_limit() {
+        // 16,380 条覆盖全段的双向允许规则：只传单方向切片时核验恰好用满 16,384 次，
+        // 而重绑传入两个方向的完整切片，需要 16,386 次。查询不得返回重绑会拒绝的窗口。
+        let rows: Vec<_> = (0..16_380u32)
+            .map(|i| {
+                let key = format!("r{i:05}");
+                let mut name = [0; 53];
+                name[..key.len()].copy_from_slice(key.as_bytes());
+                BoundaryExtent {
+                    owner: BoundaryOwner::Section(RoadSectionOrdinal::from_raw(0)),
+                    corridor: RoadCorridorOrdinal::from_raw(0),
+                    left_index: 0,
+                    kind: 1,
+                    stations_mm: [0, 60_000],
+                    errors_mm: [1, 1],
+                    payload: Some(BoundaryPayload::Rule {
+                        directions: 3,
+                        effect: 1,
+                    }),
+                    name,
+                    name_len: key.len() as u8,
+                }
+            })
+            .collect();
+        let mut scratch = PermitScratch::new(
+            Vec::with_capacity(rows.len()),
+            Vec::with_capacity(rows.len()),
+            Vec::with_capacity(2 * rows.len()),
+        );
+        let mut permits = Vec::new();
+        push_crossing_permits(&rows, &mut scratch, &mut |p| permits.push(p));
+        assert_eq!(permits.len(), 2);
+        let own = &permits[..1];
+        let stations = HandoffAllowedStations {
+            rows: &rows,
+            permits: &permits,
+            own,
+            direction: 1,
+            common_mm: [0, 60_000],
+            open: [false, false],
+            next_nm: 0,
+        };
+        let rebind = |[lo, hi]: [u64; 2]| {
+            window_permission(&rows, &permits, [lo * NM_PER_MM, hi * NM_PER_MM], 1)
+        };
+        // 同一窗口只用单方向切片核验时通过，重绑的完整切片耗尽预算。
+        assert_eq!(
+            window_permission(&rows, own, [2 * NM_PER_MM, 59_998 * NM_PER_MM], 1),
+            Ok(())
+        );
+        assert_eq!(rebind([2, 59_998]), Err(Failure::WorkLimit));
+        for window in stations {
+            assert_eq!(rebind(window), Ok(()), "{window:?}");
+        }
     }
 }
