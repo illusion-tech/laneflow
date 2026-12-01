@@ -57,7 +57,12 @@ fn permission<'a>(
     let own = &permits[start..];
     let own = &own[..partition(own, |p| p.direction == direction, work)?];
     let i = partition(own, |p| p.stations_m[0] <= station.lo, work)?;
-    Ok(if i > 0 && station.hi < own[i - 1].stations_m[1] {
+    if i == 0 {
+        return Ok(Permission::Unknown);
+    }
+    // 读取命中的规范区间另计一次。
+    work.charge()?;
+    Ok(if station.hi < own[i - 1].stations_m[1] {
         Permission::Allow
     } else {
         Permission::Unknown
@@ -689,14 +694,32 @@ mod tests {
             permission(&rows, &permits, station, 1, &mut work),
             Ok(Permission::Allow)
         ));
+        // 200 行逐行检查；两段规范区间上按方向定位各 2 次、按站位定位 1 次；读取命中区间 1 次。
         let used = work.used;
-        assert!((201..=210).contains(&used), "{used}");
+        assert_eq!(used, 200 + 2 + 2 + 1 + 1);
         assert!(matches!(
             permission(&rows, &permits, station, 1, &mut Work::new(used)),
             Ok(Permission::Allow)
         ));
         assert!(matches!(
             permission(&rows, &permits, station, 1, &mut Work::new(used - 1)),
+            Err(Failure::WorkLimit)
+        ));
+    }
+
+    #[test]
+    fn reading_the_matched_permit_is_charged_to_the_work_limit() {
+        // 一条单向允许规则只派生一段规范区间：逐行检查 1 次，三次单元素定位各 1 次，
+        // 读取命中区间 1 次，共 5 次。
+        let (rows, permits) = build(vec![rule("a", [0, 10_000], 1, 1, 1)]);
+        assert_eq!(permits.len(), 1);
+        let station = I::meters(2_000_000_000).hull(I::meters(8_000_000_000));
+        assert!(matches!(
+            permission(&rows, &permits, station, 1, &mut Work::new(5)),
+            Ok(Permission::Allow)
+        ));
+        assert!(matches!(
+            permission(&rows, &permits, station, 1, &mut Work::new(4)),
             Err(Failure::WorkLimit)
         ));
     }
