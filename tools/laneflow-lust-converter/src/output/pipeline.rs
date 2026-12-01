@@ -981,23 +981,12 @@ fn recover_interrupted_publish(
         }
     };
     if install_interrupted {
-        // 中断于装入阶段：备份是全量旧集。但 output_dir 已含全部 staged
-        // 文件时无法区分「装入末尾崩溃」与「成功后清理失败」——fail-closed
-        // 交人工，绝不把可能成功的交付静默回滚。output 侧的元数据错误
-        // 同样不等于「缺失」：查不动即 fail-closed，不误判为不完整。
-        let mut output_complete = true;
-        for (name, _) in staged {
-            let path = output_dir.join(name);
-            match path.symlink_metadata() {
-                Ok(_) => {}
-                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                    output_complete = false;
-                    break;
-                }
-                Err(source) => return Err(Error::Io { path, source }),
-            }
-        }
-        if output_complete {
+        // 完成标记不记录交付模式。任一模式已完整落位时，无法区分装入末尾崩溃
+        // 与成功后的清理失败。即使重试切换模式，也保留现场。
+        let retry_is_diagnostic = staged.iter().any(|&(name, _)| name == SURVEY_NAME);
+        if contains_all_outputs(output_dir, staged.iter().map(|&(name, _)| name))?
+            || contains_all_outputs(output_dir, deliverable_names(!retry_is_diagnostic))?
+        {
             return Err(Error::Validation {
                 stage: "publish",
                 message: format!(
@@ -1006,13 +995,9 @@ fn recover_interrupted_publish(
                 ),
             });
         }
-        // 装入阶段中断时，无备份对应物的 staged 名字必是新装入文件。
-        let installed: Vec<&'static str> = staged
-            .iter()
-            .map(|(name, _)| *name)
-            .filter(|name| !backup.join(name).symlink_metadata().is_ok())
-            .collect();
-        restore_backup(output_dir, backup, staged, &installed).map_err(|failures| {
+        // 标记保证所有旧受管文件均已备份。恢复时检查两种模式的并集，
+        // 有备份的归还旧字节，其余仍在 output 中的受管文件均来自中断的装入。
+        restore_backup(output_dir, backup, staged, &managed_names(staged)).map_err(|failures| {
             Error::Validation {
                 stage: "publish",
                 message: format!(
@@ -1038,6 +1023,21 @@ fn recover_interrupted_publish(
         source,
     })?;
     Ok(())
+}
+
+fn contains_all_outputs(
+    output_dir: &Path,
+    names: impl IntoIterator<Item = &'static str>,
+) -> Result<bool> {
+    for name in names {
+        let path = output_dir.join(name);
+        match path.symlink_metadata() {
+            Ok(_) => {}
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => return Err(Error::Io { path, source }),
+        }
+    }
+    Ok(true)
 }
 
 /// 找 output_dir 旁的残留备份目录：`.backup-<纯数字 pid>-<name>`。
@@ -1525,6 +1525,59 @@ mod tests {
             "备份阶段未触及的旧文件不得被回滚删除"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recovery_preserves_the_previous_delivery_across_mode_changes() {
+        for interrupted_diagnostic in [false, true] {
+            for complete in [false, true] {
+                let root = std::env::temp_dir().join(format!(
+                    "lust-cross-mode-{}-{interrupted_diagnostic}-{complete}",
+                    std::process::id()
+                ));
+                let output = root.join("out");
+                let backup = backup_dir(&output);
+                std::fs::create_dir_all(&output).unwrap();
+                std::fs::create_dir_all(&backup).unwrap();
+                std::fs::write(backup.join(BACKUP_OWNER_MARKER), BACKUP_OWNER_MAGIC).unwrap();
+                std::fs::write(backup.join(BACKUP_COMPLETE_MARKER), b"").unwrap();
+                let original = super::deliverable_names(!interrupted_diagnostic);
+                for name in &original {
+                    std::fs::write(backup.join(name), b"previous").unwrap();
+                }
+                let interrupted = super::deliverable_names(interrupted_diagnostic);
+                let exclusive = if interrupted_diagnostic {
+                    SURVEY_NAME
+                } else {
+                    super::NETWORK_LFCA_NAME
+                };
+                for name in &interrupted {
+                    if complete || *name == exclusive {
+                        std::fs::write(output.join(name), b"new").unwrap();
+                    }
+                }
+                let retry: Vec<_> = original.iter().map(|&name| (name, name)).collect();
+                let result = super::recover_interrupted_publish(&output, &retry);
+                if complete {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("complete output set")
+                    );
+                    assert!(backup.join(BACKUP_OWNER_MARKER).exists());
+                    assert_eq!(std::fs::read(output.join(exclusive)).unwrap(), b"new");
+                } else {
+                    result.unwrap();
+                    assert!(!output.join(exclusive).exists());
+                    for name in &original {
+                        assert_eq!(std::fs::read(output.join(name)).unwrap(), b"previous");
+                    }
+                    assert!(!backup.exists());
+                }
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
     }
 
     #[test]
