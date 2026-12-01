@@ -110,6 +110,10 @@ fn source_map_flattening_reduces_record_control_and_nonempty_backings() {
     );
     assert!(stats.old_storage_request_bytes as u64 > stats.new_storage_activity.granted_bytes);
     assert_eq!(stats.new_storage_activity.zero_length_requests, 0);
+    assert!(stats.new_storage_activity.granted_bytes as usize <= stats.old_storage_request_bytes);
+    assert!(
+        stats.new_storage_activity.successful_allocations as usize <= stats.old_storage_allocations
+    );
     assert!(stats.new_storage_activity.nonzero_grants as usize <= stats.old_storage_grants);
     assert!(stats.new_nonempty_backings <= stats.old_nonempty_backings);
     assert_eq!(
