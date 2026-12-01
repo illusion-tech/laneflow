@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod acceptance;
 #[cfg(test)]
+mod arrival;
+#[cfg(test)]
 mod executable_demand;
 pub mod junction;
 pub mod population;

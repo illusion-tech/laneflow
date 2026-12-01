@@ -7,7 +7,7 @@ revised_date = "2026-12-01"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
@@ -16,7 +16,7 @@ related = ["design-core-runtime-performance-baseline", "design-spatial-geometry"
 <a id="applicability"></a>
 ## 适用边界与依据
 
-本文包含确定性派生与 workload v2 修订；验收范围的划分见 §3.6。
+本文冻结 v2 来源人口和 v3 到达位置、路线与工作负载契约；验收范围见 §3.6。
 
 关联文档：
 
@@ -30,9 +30,9 @@ related = ["design-core-runtime-performance-baseline", "design-spatial-geometry"
 本文是 LaneFlow 真实路网 workload 的长期设计事实来源。首个来源固定为 LuST
 Scenario v2.0，并拆成两个不能互相冒充的稳定 workload：
 
-- `LF-REAL-LUST-TOPO-v2`：真实静态拓扑、Signals、lane/connection 密度和
+- `LF-REAL-LUST-TOPO-v3`：真实静态拓扑、Signals、lane/connection 密度和
   demand-derived 长路线条件分布下的一万 active 性能补充。
-- `LF-REAL-LUST-DEMAND-v2`：固定 DUE 样本的 departure schedule、route 和自然
+- `LF-REAL-LUST-DEMAND-v3`：固定 DUE 样本的 departure schedule、route 和自然
   lifecycle observation。
 
 两个 workload 都是道路机动车特化，统一声明
@@ -260,17 +260,19 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
 同一道路内可连续横移，但须存在按行驶方向依次可达的交接站位。允许区间可重叠，
 不能靠倒退来完成后一次换道；后一段的可达范围受前一段到达位置约束。因此搜索保留
 道路出现下标、当前边和可达站位，回到同名道路时重新处理。进入下一条道路必须兑现
-一条完整的源机动，不能沿其他道路绕开 DUE 要求。完整路线须在末条道路的无停止线外部
-车道结束。若到达车道带停止线，继续按同一站位和许可规则搜索末条道路上的横移。
+一条完整的源机动，不能沿其他道路绕开 DUE 要求。完整路线须在末条道路上为本车目标
+编制的外部边出口结束，且末边无停止线。搜索可沿普通后继或合法窗口到达该边；
+每次末道路横移及其余程均须能沿行驶方向到达本车目标。终点的派生与切边见 §3.1.2。
 
-在完整解中优先选横移次数最少者，再按外部车道下标出现序列的字典序取舍。这使零换道
+在完整解中优先选横移次数最少者，再按外部车道下标出现序列的字典序取舍。同一次道路
+出现中连续经过同一源车道的多个片段，仅计一次车道下标。这使零换道
 路线沿用原选择。仍相同时依次比较完整边稳定标识序列，以及按源出现下标排列的窗口
 序列（依次比较边界所有者种类、所有者、左右成员与低、高站位）。使用数值或稳定标识
 字节序，结果与来源声明、散列表遍历顺序无关。对给定道路序列与车型，分别报告已穷尽
 合法转移仍无路可达、站位或许可资料不足、输入或机动无效。正式转换保留失败
 车辆和道路出现位置，依 §4 处理入选人口。
 
-**目录与读回。** 工作负载路线目录 `routes.toml` 采用 `format_version = "0.2"`。
+**目录与读回。** 含到达位置的工作负载路线目录采用 `format_version = "0.3"`。
 其配对 `network.lfca` 由 §3.6 的 manifest 确认。每条路线保留有序 `edge_ids`，
 新增按源出现下标严格递增的 `handoffs`，零换道时为空数组。每个窗口取
 `StableRouteHandoffWindow` 的 `source_index`、`owner_kind`、`owner`、
@@ -294,6 +296,76 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
 原因。另保留可直行的对照、
 重复道路、同边序列不同窗口和完整机动。城市人口逐条统计静态展开及注册，车辆运行
 另取执行证据；分类诊断和小路网抵达不能代替 §4 的完整入选人口验收。
+
+<a id="lust-arrival-cuts"></a>
+#### 3.1.2 在受控路口之前结束行程
+
+**来源坐标。** 固定人口的 `arrivalPos="random"` 只给出取样规则。SUMO 0.26 用末道路
+0 号车道的声明长度确定取样范围，车辆用自己在末车道上的纵向进度与该位置比较。
+LuST 工作负载按车辆原始 ID 独立派生一个可重建的位置。固定源的 `arrivalLane` 省略，
+因此保留所有准入车道作候选；同一车辆在各候选上使用同一个来源距离。其他到达属性
+取值、缺失的随机位置或无法唯一识别的 0 号车道在这份固定人口上均报来源不符。
+[SUMO 取样][sumo-026-arrival] · [车辆到达判断][sumo-026-arrived]
+
+令 `L` 为 0 号车道声明长度的正整数毫米，按精确十进制乘 1000，范围须能表示为
+`u32`。使用 §4.1 的 XXH3-64、零 seed 和默认 secret，独立用途前缀末尾是一个零字节。
+下式均取非负整数，乘积以足够宽的整数计算，位置 `p` 自道路行驶起点量起。
+
+```text
+u = XXH3_64bits_withSeed(UTF-8("LF-REAL-LUST-ARRIVAL-v1\0") || UTF-8(vehicle ID), 0)
+n = u >> 11
+K = floor(L / 202)
+j = floor(n * K / 2^53)
+p = floor((2*j + 1) * L / (2*K))
+```
+
+将长度均分成 `K` 格，在抽中的格取中点并向下取整毫米。`K = 0` 时没有可取的内点。
+规范折线的每段须长于 100 毫米，202 毫米的一格给两端各留下至少 101 毫米的来源距离。
+同一格允许多个车辆共用切点。此离散化是工作负载的取样选择，改变它须换派生标识。
+10,000 条固定行程涉及 2,501 条末道路、9,947 个不同的（道路、位置）对。若直接取
+`floor(n L / 2^53)`，53 条道路出现 67 个不超过 100 毫米的间隔（含路端）。
+按上式取点后最小来源间隔为 101 毫米，与直接取整毫米的最大差为 101 毫米。
+这些数是来源坐标上的观测。入选第 9 号记录 `h18980c1:1` 的末道路
+`--31496#1` 声明长 472,430 毫米，取点在 334,924 毫米。各候选车道仍须逐一通过实际几何编译。固定向量为
+`1` → `c126a43e916a1b0b`、`veh_000001` → `6254e021593dbce0`、
+`车辆-1` → `1e1b839f8d3fec33`。当 `L = 20000` 时依次得到 15050、7777、2323 毫米。
+
+**来源到切边。** 对准入车道，以它自己的声明长度和原始折线弧长将 `p` 映到源形状，
+再用该车道的单调位置对应关系定位到受检编制车道的走廊站位。SUMO 的几何位置同样
+按本车道的形状长度与声明长度之比换算。映射须标明来源车道、位置、最终切点，以及
+修复或量化使用的误差界。只接受能唯一定位并通过编译的内点；路口焊接、曲线重拟合、
+相邻车道的长度差、越界或误差横跨两个候选位置时不能以比例猜测结果。原始中心线与
+编制中心线重合的直段可直接核验。未证车道不能作为终点，其他可证车道仍参与搜索。
+若没有可登记路线，应区分映射材料缺失与已穷尽合法路径。源车道分别切边，无需相邻车道在同一站位分段。
+[SUMO 车道位置映射][sumo-026-lane-position] · [独立切边及切点归属][handoff-targets]
+
+先固定 §4 的人口，再按（原车道、`p`）汇集所有已证的候选内点，按行驶方向排序，
+相同锚点只切一次。每个以内部切点结束的片段使用局部键
+`arrival.<源车道 ID 的 UTF-8 小写十六进制>.<p 的无前导零十进制>`。目录中的
+`edge_ids` 给这个局部键加上 `sumo:` 前缀。链尾保留原车道键。
+所有键须满足现有标识约束且唯一。每段继承原限速、车型准入和适用路面规则。
+相邻片段以普通有向后继相连。原机动从进口车道的链尾驶出，进入出口车道的链首；
+原停止线及机动门留在进口链尾。两个不同的锚点若无法同时编译，须报告受影响的车道、
+位置及车辆，整次正式转换拒绝发布。不得为通过编译而移动位置、重抽或删除入选记录。
+
+切点截面沿用有向归属规则。途经车辆在接缝处进入下游片段；终到车辆按路线 D2 在
+上游片段的出口完成。沿每次 DUE 道路出现展开普通边链，发生换道时由同修订查各自
+实际边对和站位窗口，在最终边序列上重新计算 `source_index`。路口机动、重复经过的
+道路与沿途他车的切点均保留。只有完整边序列及全部窗口都相等的路线才可复用。
+[路线完成与登记][route-registration]
+
+**目录和验证。** `routes.toml` 0.3 的 `selection.arrival_derivation_id` 固定为
+`LF-REAL-LUST-ARRIVAL-v1`。每条人口记录附 `arrival` 表，包含来源原文车道
+`reference_lane_id`（末道路 0 号）、`lane_id`（实际终到车道），以及整数
+`reference_length_mm` 和 `position_mm`。原有道路出现、车辆、rank 与来源序号保留。
+生产转换用固定源核实道路、准入、原长度和位置映射；读回用车辆 ID 和记录长度复算
+`position_mm`，由实际终到车道及位置还原局部键，在配对 LFCA 上核对它与最后一条边
+相同，再核对无停止线、完整机动和窗口。遇到错误须指出人口记录并拒绝交付。
+
+20 米受控进口的 Rust 对照中，三辆车在同一修订上分别以各自切点为终点。途经车辆
+沿普通边链行至原 20 米停止线，南向红灯最后一拍仍静止，
+绿灯后经原机动抵达出口。两个切点仅相距 50 毫米时，编译器拒绝该来源模块。
+固定城市的全量位置映射、目录写回与逐条登记列入 #806 的生产验收。[设计任务][lust-arrival-issue]
 
 ### 3.2 Spatial geometry
 
@@ -469,7 +541,7 @@ SUMO 0.26 按末条道路第 0 条车道的长度抽取到达位置。当前 LuS
 停止线的准入车道。按当前整边表示，上述 2,196 条入选行程即使在末道路换道也
 无法合法结束。其余 7,804 条的完整路线仍须在同一 LFCA 上展开和登记。现行路线
 合同用边的出口表示到达，在车道内部结束行程需要将到达位置编制成车道图的切点。
-LuST 的具体取值与切边规则由 [#1655][lust-arrival-issue] 跟踪。
+LuST 的取值与切边规则见[受控路口之前的行程终点][lust-arrival-cuts]；当前生产转换仍使用整边终点。
 [SUMO 0.26 到达位置][sumo-026-arrival] · [路线系统 D2][route-registration]
 
 完整一万 record table、selection config 和各自 digest 是 TOPO/DEMAND 的共享输入。
@@ -542,7 +614,7 @@ ID `车辆-1` 的 UTF-8 字节为 `e8 bd a6 e8 be 86 2d 31`。
 期望值回归，不能在测试中调用待测实现重新生成期望值。实现升级须保持这些值，
 并另测候选输入置换、强制主键碰撞、Unicode/字节边界与源校验失败路径。
 
-## 5. `LF-REAL-LUST-TOPO-v2`
+## 5. `LF-REAL-LUST-TOPO-v3`
 
 ### 5.1 用途与时间协议
 
@@ -575,6 +647,7 @@ current edge remaining length / speedLimit
   + sum(all later edge lengths / their speedLimits)
 ```
 
+同一源车道的多个片段按各自覆盖的来源长度计时，每次出现只累计实际经过的部分。
 “all later edge”包含 Route 中的完整 internal-edge sequence。只有存在
 `remaining_free_flow_time_s > T_case_s` 合法位置的 record 才进入 template list；
 template 按 `population_rank` 升序。
@@ -588,11 +661,12 @@ pitch = Lmax + Gmax
 ```
 
 只有 external route edge 可以提供 tick-0 physical slot；internal edge 参与 Route、
-ManeuverPath、剩余自由流时间和 digest，但不作为初始车辆承载位置。每个 external
-physical lane edge 的候选 front-bumper progress 为
+ManeuverPath、剩余自由流时间和 digest，但不作为初始车辆承载位置。每条外部源车道
+上的候选 front-bumper progress 为
 `Lmax + k * pitch`，其中 `k = 0, 1, ...`，且
-`progress <= edgeLength - Gmax`。同一 `(edge, progress)` 只有一个 physical
-capacity slot，不能因 Route 重复经过该 edge 而复制物理容量。
+`progress <= laneLength - Gmax`。在编制车道全长上只铺设一次，再将候选位置映到
+对应的物理边与边内进度。只使用路线实际覆盖且可摆放车身的出现。不同路线和不同
+出现映到相同 `(edge, progress)` 时共同竞争一个容量位置。
 
 logical slot `i` 的唯一 `logical_rank = i`，范围精确为 `0..9999`；它使用
 `template[i mod template_count]` 的 route/profile，并把该 template record 的
@@ -636,7 +710,7 @@ hard-invariant 和 exact-only oracle 纪律，但它是 supplemental row，不�
 Product Pass/Fail。结果只能声明真实静态拓扑/控制和“从固定 DUE 样本条件化得到的
 长路线”压力。
 
-## 6. `LF-REAL-LUST-DEMAND-v2`
+## 6. `LF-REAL-LUST-DEMAND-v3`
 
 ### 6.1 Departure 与 pending authority
 
@@ -669,16 +743,21 @@ n = u >> 11
 q = n / 2^53
 ```
 
-首 route edge 的合法 front-bumper 区间为：
+沿行程起始车道的连续普通边链计算前保险杠区间。`length` 量到这次出现的出口；
+若本车提前终到，则只量到本车切点；若先要横移，则最多量到首个登记窗口沿行驶方向
+的最远可达站位。位于窗口内的出发位置须保留后续交接机会。对只因他车到达而增加的
+内部切点连续累计距离。按下式选点，再用切点归属求实际的 `route_edge_index` 和边内进度。
 
 ```text
 low  = vehicle.length
-high = edgeLength - vehicle.minimumGap
+high = length - vehicle.minimumGap
 progress = low + q * (high - low)
 ```
 
-`high < low` 或任一非有限值立即失败。input 使用 source record 的 route/profile 和
-`initialSpeed=0`。
+`high < low`、相应出现或车身摆放未证时构造失败。input 使用本车 route/profile 和
+`initialSpeed=0`。只按切后第一小段计算时，在固定源的道路长度坐标上有 176 条记录的
+起始段短于其车型长度与最小间距之和。20 米直道对照在来源 6 米处摆放 5 米车辆，前杠
+位于第二段，车尾仍在第一段。实际一万人口的发车需在编制后的路线逐条验收。
 
 本用途同属**确定性派生摘要**，由 DEMAND 构建/重建方消费；比例值不证明输入或
 状态完整性，也不要求各车辆位置分子互不相同。算法变体和默认 secret 与 §4.1
@@ -779,7 +858,7 @@ digest 和 final state。exact-only Traffic Runtime 是 oracle；本文不新增
 
 ### 7.1 XXH3 迁移与验收边界
 
-本次人口派生提升为 `LF-REAL-LUST-POPULATION-v2`，共享该人口的 TOPO 和 DEMAND
+#1051 将人口派生提升为 `LF-REAL-LUST-POPULATION-v2`，当时共享该人口的 TOPO 和 DEMAND
 分别提升为 `LF-REAL-LUST-TOPO-v2`、`LF-REAL-LUST-DEMAND-v2`。算法、原像及结果
 一起重建，不将旧人口表、旧报告或旧 plan 改标签充作 v2。旧 v1 只从历史证据查阅；
 生产不保留算法选择开关、回退分支、双算或旧格式读取兼容。历史研究中的对照算法
@@ -796,11 +875,12 @@ digest 和 final state。exact-only Traffic Runtime 是 oracle；本文不新增
    固定人口/报告摘要，检查输入置换与强制碰撞次键。使用最终前缀重测局部成本，并
    保留与完整选取的边界。新人口的 route 诊断必须真实保留；禁止改 seed、扩窗、
    跳过错误记录或补位来凑齐可运行的一万条。
-3. **TOPO/DEMAND 消费**：plan/harness 只接受对应 v2 工作负载与人口派生标识；
+3. **TOPO/DEMAND 消费**：终点切边改变 LFCA、路线及 plan 的语义摘要。两种工作负载采用
+   §1 的 v3 标识，沿用 v2 人口排序与 §6.2 的发车派生前缀，另核对 §3.1.2 的到达派生标识。
    DEMAND 以 §6.2 构造位置，覆盖 `q` 边界、`high==low`、非法区间、非有限值和
    blocked retry 原值复用。固定测试向量须核对到 `u` 与 53 位分子，不只比较浮点
    打印文本。不得把测试专用公式或未被生产调用的 helper 宣称为 DEMAND 已交付。
-4. **运行认证**：现有路线/几何语义缺口未解决时，只能验收第 1、2 项的算法和诊断部分；不产出伪造的完整 bundle/plan，不宣称新人口可运行。完整 v2 workload
+4. **运行认证**：现有路线/几何语义缺口未解决时，只能验收第 1、2 项的算法和诊断部分；不产出伪造的完整 bundle/plan，不宣称新人口可运行。完整 v3 workload
    认证须在这些既有前置条件满足后重跑 §7 的全部适用 oracle、digest 与回放检查。
 
 此设计不新建 Runtime 算法回调、公共摘要类型或工作负载专用执行路径。人口切换与
@@ -915,7 +995,10 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [sumo-026-width]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/utils/common/StdDefs.h#L45-L50
 [sumo-026-layout]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/netbuild/NBEdge.cpp#L1263-L1291
 [sumo-026-arrival]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSBaseVehicle.cpp#L312-L338
+[sumo-026-arrived]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSVehicle.cpp#L526-L531
+[sumo-026-lane-position]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSLane.h#L296-L315
 [lust-arrival-issue]: https://github.com/illusion-tech/laneflow/issues/1655
+[lust-arrival-cuts]: #lust-arrival-cuts
 [lust-routing-issue]: https://github.com/illusion-tech/laneflow/issues/806
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [xxhash]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/xxhash.h
