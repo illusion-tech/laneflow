@@ -1218,14 +1218,14 @@ fn policy_payload_grants_match_independent_storage_shape() {
     let hir = crate::hir::build_hir(&unit).unwrap();
     let mir = crate::mir::lower_to_mir(&unit, &hir).unwrap();
     assert_eq!(mir.policies.len(), 1);
-    let records = std::mem::size_of_val(&*mir.policies) as u64;
+    let records = std::mem::size_of_val(&**mir.policies) as u64;
     let inner: u64 = mir
         .policies
         .iter()
         .map(|record| policy_inner_allocation(&record.value))
         .sum();
-    assert_eq!(mir.policies.granted_bytes(), records);
-    assert_eq!(mir.policy_payloads.bytes(), inner);
+    assert_eq!(mir.policies.storage().granted_bytes(), records);
+    assert_eq!(mir.policies.payload_grant_bytes(), inner);
 
     let lir = crate::lir::freeze_lir(&unit, &mir).unwrap().into_lir();
     for policy in lir.policies.iter() {
@@ -1235,7 +1235,7 @@ fn policy_payload_grants_match_independent_storage_shape() {
         );
     }
     assert_eq!(
-        lir.policies.granted_bytes(),
+        lir.payload_storage_for_test().policies.granted_bytes(),
         std::mem::size_of_val(&*lir.policies) as u64
     );
     let owned_payloads = lir
@@ -1269,7 +1269,7 @@ fn policy_payload_grants_match_independent_storage_shape() {
             })
         }))
         .sum::<u64>();
-    assert_eq!(lir.inner_payloads.bytes(), owned_payloads);
+    assert_eq!(lir.payload_grant_bytes(), owned_payloads);
 }
 
 #[test]

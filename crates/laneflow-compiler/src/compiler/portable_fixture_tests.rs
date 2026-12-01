@@ -1178,6 +1178,167 @@ fn runtime_full_spatial_policy_fixture_is_reproducible() {
     }
 }
 
+fn full_spatial_portable_resource_fixture_unit() -> CompilationUnit {
+    let limits = fixture_profile();
+    let mut topology = policy_topology_builder(&limits);
+    topology.test_enable_complete_station_mapping();
+    let conflict_source = editing::RoadEditingSourceWriter::new(&limits)
+        .write(topology.finish().unwrap())
+        .unwrap();
+    let mut builder = CompilationUnitBuilder::new(limits);
+    builder
+        .add_synthetic_module(portable_fixture_full_spatial_module())
+        .unwrap()
+        .add_road_editing_module(
+            editing::RoadEditingModuleInput::try_new(
+                "portable-full-spatial-conflict.document",
+                conflict_source.as_bytes(),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .add_synthetic_module(resource_fixture_policy())
+        .unwrap();
+    let mut fixture = builder.build().unwrap();
+    let module = fixture
+        .modules
+        .iter_mut()
+        .find(|module| module.descriptor().authoring_namespace_id() == "city/portable-full-spatial")
+        .expect("fixture contains its spatial module");
+    let namespace: Arc<str> = module.descriptor().authoring_namespace_id().into();
+    for declaration in &mut module.declarations {
+        let TypedAstDeclaration::FacilityBand(band) = declaration else {
+            continue;
+        };
+        band.compiled_geometry = Some(CompiledFacilityBandGeometry {
+            station: None,
+            length: EdgeLength::try_new(10.0).unwrap(),
+            canonical_frame: OwnedEntityReference::<CanonicalFrameKind>::new(
+                Arc::clone(&namespace),
+                Arc::from("frame-main"),
+                band.header.span.clone(),
+            ),
+            centerline_points: [
+                CanonicalPoint3F32Input {
+                    x: 0.0,
+                    y: -2.0,
+                    z: 0.0,
+                },
+                CanonicalPoint3F32Input {
+                    x: 10.0,
+                    y: -2.0,
+                    z: 0.0,
+                },
+            ]
+            .into(),
+            source_ranges: Box::new([]),
+        });
+    }
+    fixture
+}
+
+pub(crate) fn full_spatial_portable_resource_fixture_output() -> CompilationOutput {
+    Compiler::new()
+        .compile(full_spatial_portable_resource_fixture_unit())
+        .unwrap()
+}
+
+fn resource_fixture_policy() -> SyntheticModule {
+    use crate::{
+        EntityReference, GateInterpretation, GateProhibition, OwnerQualifiedReference,
+        PolicyGateRuleInput, PolicyInputSource, PolicyStreamRuleInput, RightOfWayPolicySetInput,
+    };
+    const SPATIAL: &str = "city/portable-full-spatial";
+    const CONFLICT: &str = "city/portable-full-spatial-conflict";
+    let mut builder =
+        portable_fixture_builder("runtime-fixture-policy", "runtime-fixture-policy.document");
+    builder
+        .add_import(SPATIAL)
+        .unwrap()
+        .add_import(CONFLICT)
+        .unwrap();
+    let span = builder.policy_source_span();
+    let contributing = [span.clone(), span.clone()];
+    let source = PolicyInputSource {
+        primary: &span,
+        contributing: &contributing,
+    };
+    let streams = ["conflict-stream-a", "conflict-stream-b"].map(|key| PolicyStreamRuleInput {
+        rule_key: key,
+        stream: OwnerQualifiedReference {
+            target: EntityReference::imported(CONFLICT, key),
+            owner_keys: &["conflict-junction"],
+        },
+        participant_classes: None,
+        priority: 0,
+        yield_to_streams: &[],
+        gap_profile_key: None,
+        evidence_keys: &[],
+        source,
+    });
+    let gates = [
+        (
+            "entry",
+            SPATIAL,
+            "gate-entry",
+            &[][..],
+            GateInterpretation::ProtectedGroup,
+        ),
+        (
+            "release",
+            SPATIAL,
+            "gate-release",
+            &[][..],
+            GateInterpretation::ProtectedGroup,
+        ),
+        (
+            "a",
+            CONFLICT,
+            "admission",
+            &["conflict-junction", "conflict-movement-a", "path"][..],
+            GateInterpretation::Uncontrolled,
+        ),
+        (
+            "b",
+            CONFLICT,
+            "admission",
+            &["conflict-junction", "conflict-movement-b", "path"][..],
+            GateInterpretation::Uncontrolled,
+        ),
+    ]
+    .map(
+        |(key, namespace, gate, owners, interpretation)| PolicyGateRuleInput {
+            rule_key: key,
+            gate: OwnerQualifiedReference {
+                target: EntityReference::imported(namespace, gate),
+                owner_keys: owners,
+            },
+            participant_classes: None,
+            interpretation,
+            prohibition: GateProhibition::None,
+            evidence_keys: &[],
+            source,
+        },
+    );
+    builder
+        .add_right_of_way_policy_set(RightOfWayPolicySetInput {
+            policy_set_key: "resource-policy",
+            regulation: RegulationIdentity {
+                jurisdiction: "CN-test",
+                version: "2026-01",
+                source: Some("repository:runtime-resource-fixture"),
+            },
+            evidence: &[],
+            gap_profiles: &[],
+            stream_rules: &streams,
+            gate_rules: &gates,
+            source,
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
 #[track_caller]
 fn assert_full_spatial_lfca(actual: &[u8], expected: &[u8]) {
     laneflow_artifact_inspect::assert_portable_object_matches!(

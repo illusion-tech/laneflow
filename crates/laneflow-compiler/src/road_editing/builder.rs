@@ -606,6 +606,25 @@ impl<'limits> RoadEditingSourceModuleBuilder<'limits> {
             wire_upper_bound: self.usage.wire_upper_bound,
         })
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_enable_complete_station_mapping(&mut self) {
+        use super::CrossSectionCoverage;
+
+        for declaration in &mut self.declarations {
+            match declaration {
+                RoadEditingDeclaration::RoadCorridor(corridor) => {
+                    *corridor = corridor
+                        .clone()
+                        .with_cross_section(CrossSectionCoverage::Complete, Vec::new());
+                }
+                RoadEditingDeclaration::AuthoringLane(lane) => {
+                    *lane = lane.clone().with_wheel_support(Some(true));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn ensure_local_owner(value: &RoadEditingDeclaration) -> Result<(), DiagnosticBundle> {

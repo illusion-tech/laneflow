@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-compiler-resource-ledger"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-30"
+revised_date = "2026-12-01"
 summary = "定义编译、发射与公开检查共用的资源账本。"
 scope = "定义编译、发射与公开检查共用的资源账本。"
 date = "2026-11-16"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1296", "https://github.com/illusion-tech/laneflow/issues/1450"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1296", "https://github.com/illusion-tech/laneflow/issues/1450", "https://github.com/illusion-tech/laneflow/issues/1640"]
 related = ["adr-0035", "design-compiler-foundation"]
 +++
 
@@ -176,8 +176,9 @@ L + R ≤ B
   owner 尚持有的授予；
 - 构造成功时 owner 必须消费完计划额度再转为输出存续；剩余额度是计划与实际形状不符，
   按 `ShapeMismatch` 报告；
-- payload owner 与由它创建的载荷必须移动到同一输出所有者，返回点一并转交或释放，不得
-  让载荷存活时提前归还 owner。
+- `PayloadGrant::finish` 消费 owner，并返回同时持有实际存储与授予的 `PayloadOwned<T>`；
+  存储字段先于授予字段析构。正常完成、构造失败和 `ShapeMismatch` 都由同一析构单元
+  执行，调用方不能先取出独立 `OutputGrant` 再重排后续字段。
 
 该集中 owner 不授权“先扣字节、调用方另写 `with_capacity` / `collect`”的两步流程，也不能
 只在构造末尾比较总额。计划与实际分配在每个受控入口当场绑定。
@@ -297,7 +298,9 @@ context 留在准入账本（第 3.6 节）。
 ### 5.1 编译管线内嵌载荷
 
 HIR、MIR、LIR 策略值的外层记录表各自使用账本序列表；`PolicySet` 内各层动态数组由
-同阶段 payload owner 按实际 `Layout` 创建。owner 只负责本阶段新分配，`Arc` 浅克隆
+同阶段 payload owner 按实际 `Layout` 创建。阶段表冻结后与 payload owner 一次进入
+`PayloadOwned<T>`；LIR 同时把全部持有内嵌载荷的表纳入该 owner，防止分领域表先完成时
+拆出授予。owner 只负责本阶段新分配，`Arc` 浅克隆
 不消费文字字节。LIR 的类别标识、进出口键、准入法规文本与源映射最终成员键同样由
 本阶段 payload owner 创建；身份登记表的完整原像副本在每次成功登记前从 owner 取得。
 
@@ -395,9 +398,14 @@ HIR、MIR、LIR 策略值的外层记录表各自使用账本序列表；`Policy
   编译遍结束时无未归还授予，账本结束时满足第 3.6 节。该检查在全部现有编译器测试与
   fixture（固定测试环境）上运行。
 - **账本单元测试**：准入边界值与边界加一；两层嵌套预算；释放后同一额度再次授予；分配器
-  拒绝时授予回滚；错误返回与提前退出路径的归还；共享 backing 浅克隆与最后句柄释放；
+  拒绝时授予回滚；错误返回与提前退出路径的归还；存储析构时直接观察 grant 仍计入账本，
+  包括已构造拥有型文本后出现 `ShapeMismatch`；共享 backing 浅克隆与最后句柄释放；
   存储形态转换的共存；输出转移；`Ok` 与 `Err` 返回点的转交与报告封存；准入调用失败只
   回滚本次 candidate。
+- **源映射生产 fixture**：同一输入同时覆盖非空的空间、策略与站位伴随来源及重复项；
+  测试从源映射冻结实际入口观察受控非零授予、非零分配次数和零长度请求次数，并将最终
+  授权字节与本遍输出计划对账。零长度表请求明确记录但既不增加账本 grant，也不计非零
+  分配；连续 backing 字节从最终表 grant 读取，不用同一元素计数公式反推。
 - **预算耗尽的错误出口**：第 4 节的验收。
 - **配置档校验与资格验证**：整数与平台可表示性、可成功规模、两侧统计一致、诊断保留与差异场景矩阵按
   [编译器基础 §5.3][compiler-limits] 执行。

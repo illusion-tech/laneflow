@@ -417,6 +417,10 @@ pub(crate) fn freeze_source_map_in(
         ))
     })?;
     let committed = ledger.live().saturating_add(ledger.reserved());
+    #[cfg(test)]
+    let source_storage_before = ledger.test_storage_observation();
+    #[cfg(test)]
+    let source_live_before = ledger.live();
 
     // 真实文档序号由共同准入保留的全局唯一文档键绑定解析，同时核对该文档确实属于
     // 产生语义记录的逻辑模块。缺失键和跨模块错绑都以结构化诊断失败关闭，不能 panic
@@ -1574,7 +1578,7 @@ pub(crate) fn freeze_source_map_in(
         &pass,
     )?;
     drop(policy_inputs);
-    let policy_payloads = policy_payloads.finish()?;
+    let policy_sources = policy_payloads.finish(policy_sources)?;
     let mut station_contributing_sources = pass.vec(contributors)?;
     let station_sources = station::freeze(
         frozen_lir,
@@ -1585,13 +1589,37 @@ pub(crate) fn freeze_source_map_in(
         &pass,
     )?;
     let (source_modules, source_documents) = unit.into_source_descriptors(&pass)?;
+    let policy_contributing_sources = policy_contributing_sources.freeze()?;
+    let station_contributing_sources = station_contributing_sources.freeze()?;
+    let spatial_source_ranges = spatial_source_ranges.freeze()?;
+    #[cfg(test)]
+    let flattened_payload_grant_bytes = policy_contributing_sources
+        .granted_bytes()
+        .saturating_add(station_contributing_sources.granted_bytes())
+        .saturating_add(spatial_source_ranges.granted_bytes());
+    #[cfg(test)]
+    let source_storage_after = ledger.test_storage_observation();
+    #[cfg(test)]
+    let storage_stats = SourceMapStorageStats {
+        controlled_storage_grants: source_storage_after
+            .grants
+            .saturating_sub(source_storage_before.grants),
+        zero_length_requests: source_storage_after
+            .zero_length_requests
+            .saturating_sub(source_storage_before.zero_length_requests),
+        nonzero_allocations: source_storage_after
+            .nonzero_allocations
+            .saturating_sub(source_storage_before.nonzero_allocations),
+        planned_storage_grant_bytes: output.bytes().unwrap_or(u64::MAX),
+        final_storage_grant_bytes: ledger.live().saturating_sub(source_live_before),
+        flattened_payload_grant_bytes,
+    };
     let input = ValidatedSourceMapInput {
         station_sources,
         policy_sources,
-        policy_contributing_sources: policy_contributing_sources.freeze()?,
-        station_contributing_sources: station_contributing_sources.freeze()?,
-        spatial_source_ranges: spatial_source_ranges.freeze()?,
-        inner_payloads: policy_payloads,
+        policy_contributing_sources,
+        station_contributing_sources,
+        spatial_source_ranges,
         source_modules,
         source_module_declaration_sources: source_module_declaration_sources.freeze()?,
         source_documents,
@@ -1628,6 +1656,8 @@ pub(crate) fn freeze_source_map_in(
         access_relation_sources: access_relation_sources.freeze()?,
         junction_relation_sources: junction_relation_sources.freeze()?,
         peak_controlled_live_bytes: committed,
+        #[cfg(test)]
+        storage_stats,
     };
     // 编译遍结束：来源表、策略来源记录与描述符平坦表转为输出存续，暂存已全部释放。
     pass.finish(output.bytes().unwrap_or(u64::MAX))?;

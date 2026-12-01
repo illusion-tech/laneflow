@@ -215,10 +215,14 @@ pub(super) fn bind(
     order(&mut gates);
     order(&mut streams);
     order(&mut classes);
-    let mut policies = pass.vec(count)?;
     // 记录表逐表授予；各策略动态数组从共同 payload owner 逐次取得真实 Layout。
-    let payload_bytes = owned.saturating_sub(policies.granted_bytes());
+    let records_bytes = crate::ledger::Plan::ZERO
+        .array::<HirPolicy>(count)
+        .bytes()
+        .expect("HIR policy plan is representable");
+    let payload_bytes = owned.saturating_sub(records_bytes);
     let mut payloads = pass.payloads(payload_bytes)?;
+    let mut policies = pass.vec(count)?;
     for (module_index, module) in unit.modules.iter().enumerate() {
         for (declaration_index, declaration) in module.declarations.iter().enumerate() {
             let TypedAstDeclaration::RightOfWayPolicySet(source) = declaration else {
@@ -325,8 +329,7 @@ pub(super) fn bind(
             .then_with(|| crate::policy::compare_identity_text(&a.value.key, &b.value.key))
     });
     drop((gates, streams, classes));
-    hir.policies = policies.freeze()?;
-    hir.policy_payloads = payloads.finish()?;
+    hir.policies = payloads.finish(policies.freeze()?)?;
     hir.hir_record_count = total_records;
     hir.controlled_live_bytes = hir.controlled_live_bytes.saturating_add(owned);
     // 查找表已释放；策略存储转为 HIR 编译遍的输出存续。

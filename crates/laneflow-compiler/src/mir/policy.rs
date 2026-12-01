@@ -36,7 +36,7 @@ mod tests {
         mir.policies = policies.into();
         unit.limits = unit
             .limits
-            .with_test_policy_work_limit(single.try_into().unwrap());
+            .with_test_policy_work_limit(u32::try_from(single).unwrap());
         let error = validate(&unit, &mut mir).unwrap_err();
         assert!(matches!(
             error.diagnostics()[0].payload(),

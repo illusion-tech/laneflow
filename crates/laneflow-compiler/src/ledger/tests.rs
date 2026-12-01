@@ -174,7 +174,7 @@ fn payload_owner_rolls_back_partial_nested_construction() {
     assert_eq!(error, LedgerError::AllocationFailure { label: SINGLE });
     assert_eq!(attempt, 1);
     let output = payloads
-        .finish()
+        .finish(())
         .expect_err("failed nested construction restores only the attempted outer step");
     assert_eq!(
         output,
@@ -187,6 +187,71 @@ fn payload_owner_rolls_back_partial_nested_construction() {
     pass.finish(0).unwrap();
     let report = ledger.close().unwrap();
     assert_eq!(report.released, 12);
+}
+
+struct ObservedStorage<T> {
+    storage: T,
+    state: Arc<Mutex<State>>,
+    expected_live: u64,
+}
+
+impl<T> Drop for ObservedStorage<T> {
+    fn drop(&mut self) {
+        assert_eq!(
+            lock(&self.state).live,
+            self.expected_live,
+            "payload storage must drop before its grant is returned"
+        );
+        let _ = &self.storage;
+    }
+}
+
+#[test]
+fn payload_owner_observes_grant_while_completed_storage_drops() {
+    let ledger = Ledger::with_budget(8);
+    let pass = ledger.admit_pass(SINGLE, Plan::of(3)).unwrap();
+    let mut payloads = pass.payloads(3).unwrap();
+    let text = payloads.boxed_str("key").unwrap();
+    let storage = ObservedStorage {
+        storage: text,
+        state: Arc::clone(&ledger.state),
+        expected_live: 3,
+    };
+
+    drop(payloads.finish(storage).unwrap());
+
+    assert_eq!(ledger.live(), 0);
+    pass.finish(0).unwrap();
+    ledger.close().unwrap();
+}
+
+#[test]
+fn payload_owner_observes_grant_while_shape_mismatch_drops_storage() {
+    let ledger = Ledger::with_budget(8);
+    let pass = ledger.admit_pass(SINGLE, Plan::of(4)).unwrap();
+    let payloads = pass.payloads(4).unwrap();
+    let mut builder = payloads;
+    let text = builder.boxed_str("key").unwrap();
+    let storage = ObservedStorage {
+        storage: text,
+        state: Arc::clone(&ledger.state),
+        expected_live: 3,
+    };
+
+    let Err(error) = builder.finish(storage) else {
+        panic!("remaining owner bytes must reject shape");
+    };
+
+    assert_eq!(
+        error,
+        LedgerError::Defect {
+            label: SINGLE,
+            defect: AccountingDefect::ShapeMismatch,
+        }
+    );
+    assert_eq!(ledger.live(), 0);
+    pass.finish(0).unwrap();
+    ledger.close().unwrap();
 }
 
 #[test]

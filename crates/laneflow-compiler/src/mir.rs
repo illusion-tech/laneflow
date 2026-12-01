@@ -578,7 +578,7 @@ pub(crate) type MirPolicyRecord = crate::policy::model::PolicyRecord<
 >;
 
 pub(crate) struct MirUnit {
-    pub(crate) policies: Frozen<MirPolicyRecord>,
+    pub(crate) policies: crate::ledger::PayloadOwned<Frozen<MirPolicyRecord>>,
     pub(crate) geometry_profiles: Option<GeometryCompilationProfiles>,
     pub(crate) modules: Frozen<MirModule>,
     pub(crate) lane_edges: Frozen<MirLaneEdge>,
@@ -635,9 +635,6 @@ pub(crate) struct MirUnit {
     pub(crate) mir_record_count: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) controlled_live_bytes: u64,
-    /// MIR 输出持有的编译账本授予；只为随 MIR 释放归还额度而持有。
-    #[allow(dead_code)]
-    pub(crate) policy_payloads: crate::ledger::OutputGrant,
 }
 
 /// 将已解析 HIR 降级为连续 MIR 表，并显式重映射全部阶段键。
@@ -1820,9 +1817,9 @@ pub(crate) fn lower_to_mir_in(
                 )?,
             })
         }))?;
-        let policy_payloads = policy_payloads.finish()?;
+        let policies = policy_payloads.finish(policies.freeze()?)?;
         Ok(MirUnit {
-            policies: policies.freeze()?,
+            policies,
             geometry_profiles: hir.geometry_profiles,
             modules: modules.freeze()?,
             lane_edges: lane_edges.freeze()?,
@@ -1877,7 +1874,6 @@ pub(crate) fn lower_to_mir_in(
             access_rule_participant_classes: access_rule_participant_classes.freeze()?,
             mir_record_count,
             controlled_live_bytes: mir_owned_bytes,
-            policy_payloads,
         })
     })()?;
     pass.finish(mir_owned_bytes)?;

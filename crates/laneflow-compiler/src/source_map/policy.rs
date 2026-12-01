@@ -189,3 +189,84 @@ pub(super) fn freeze_policy_sources(
     records.sort_unstable_by(|a, b| a.target.cmp(&b.target));
     Ok(records.freeze()?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ObservedPolicyStorage<'a> {
+        storage: crate::ledger::Frozen<PolicySourceRecord>,
+        ledger: &'a crate::ledger::Ledger,
+        expected_live: u64,
+    }
+
+    impl Drop for ObservedPolicyStorage<'_> {
+        fn drop(&mut self) {
+            assert_eq!(
+                self.ledger.live(),
+                self.expected_live,
+                "member-key storage must drop while its grant is still live"
+            );
+            let _ = &self.storage;
+        }
+    }
+
+    #[test]
+    fn member_key_storage_observes_grant_on_later_shape_mismatch() {
+        let unit = crate::compiler::policy_tests::unit_with_policy(false, |_, _| {}).unwrap();
+        let hir = crate::hir::build_hir(&unit).unwrap();
+        let policy = &hir.policies[0];
+        let crate::declaration::TypedAstDeclaration::RightOfWayPolicySet(source) = &unit.modules
+            [policy.origin.module as usize]
+            .declarations[policy.origin.declaration as usize]
+        else {
+            unreachable!("HIR policy origin");
+        };
+        let ledger = crate::ledger::Ledger::with_budget(u64::MAX);
+        let pass = ledger
+            .admit_pass(
+                crate::ledger::PassLabel::new(
+                    crate::ledger::LedgerStage::CompilePipeline,
+                    "test-policy-source",
+                ),
+                crate::ledger::Plan::of(u64::MAX),
+            )
+            .unwrap();
+        let input = PolicySourceInput {
+            target: PolicySourceInputTarget::Member {
+                owner: policy.value.id,
+                kind: laneflow_static_contract::PolicyLocalMemberKind::StreamRule,
+                key: "member",
+            },
+            owner_module: policy.origin.module,
+            primary: &source.header.span,
+            contributing: &[],
+        };
+        let mut contributing = pass.vec(0).unwrap();
+        let mut payloads = pass.payloads(7).unwrap();
+        let records =
+            freeze_policy_sources(&unit, &[input], &mut contributing, &mut payloads, &pass)
+                .unwrap();
+        let expected_live = ledger.live();
+        let storage = ObservedPolicyStorage {
+            storage: records,
+            ledger: &ledger,
+            expected_live,
+        };
+
+        let Err(error) = payloads.finish(storage) else {
+            panic!("one remaining byte must reject the shape");
+        };
+
+        assert_eq!(
+            error,
+            crate::ledger::LedgerError::Defect {
+                label: pass.label(),
+                defect: crate::ledger::AccountingDefect::ShapeMismatch,
+            }
+        );
+        assert_eq!(ledger.live(), 0);
+        pass.finish(0).unwrap();
+        ledger.close().unwrap();
+    }
+}

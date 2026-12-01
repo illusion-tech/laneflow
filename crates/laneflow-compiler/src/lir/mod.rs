@@ -160,7 +160,7 @@ pub(crate) use spatial::{
 /// 对应平面表内。`controlled_live_bytes` 只统计成功返回后由本结果持有的请求字节；
 /// `peak_controlled_live_bytes` 另保存 MIR、冻结暂存区与新输出共存时的阶段峰值。
 pub(crate) struct LirUnit {
-    pub(crate) policies: Frozen<LirPolicy>,
+    payload_storage: crate::ledger::PayloadOwned<LirPayloadTables>,
     /// `None` 使用两个零 code；道路编辑规范几何使用两个闭合的非零档位 code。
     #[cfg_attr(
         not(test),
@@ -174,16 +174,13 @@ pub(crate) struct LirUnit {
     pub(crate) lane_edge_successors: Frozen<LaneEdgeOrdinal>,
     pub(crate) road_corridors: Frozen<LirRoadCorridor>,
     pub(crate) corridor_elements: Frozen<LirCorridorElement>,
-    pub(crate) road_sections: Frozen<LirRoadSection>,
     pub(crate) road_section_lanes: Frozen<AuthoringLaneOrdinal>,
     pub(crate) authoring_lanes: Frozen<LirAuthoringLane>,
     pub(crate) authoring_lane_edges: Frozen<LaneEdgeOrdinal>,
     pub(crate) lane_groups: Frozen<LirLaneGroup>,
     pub(crate) lane_group_members: Frozen<AuthoringLaneOrdinal>,
-    pub(crate) facility_bands: Frozen<LirFacilityBand>,
     pub(crate) junctions: Frozen<LirJunction>,
     pub(crate) junction_movements: Frozen<MovementOrdinal>,
-    pub(crate) movements: Frozen<LirMovement>,
     pub(crate) movement_maneuver_paths: Frozen<ManeuverPathOrdinal>,
     pub(crate) maneuver_paths: Frozen<LirManeuverPath>,
     pub(crate) maneuver_path_edges: Frozen<LaneEdgeOrdinal>,
@@ -218,7 +215,6 @@ pub(crate) struct LirUnit {
     pub(crate) canonical_points: Frozen<LirCanonicalPoint3F32>,
     pub(crate) conflict_region_points: Frozen<LirCanonicalPoint2F32>,
     pub(crate) spatial_segments: Frozen<LirSpatialSegment>,
-    pub(crate) access_rules: Frozen<LirAccessRule>,
     pub(crate) access_rule_participant_classes: Frozen<ParticipantClassOrdinal>,
     pub(crate) identity_fields: Frozen<LirIdentityField>,
     pub(crate) identity_field_bytes: Frozen<u8>,
@@ -229,12 +225,45 @@ pub(crate) struct LirUnit {
     pub(crate) output_bytes: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) controlled_live_bytes: u64,
-    /// 记录内嵌变长载荷（策略值、类别标识、进出口键与法规文本）集中持有的授予；各表的
-    /// 授予随表持有。
-    pub(crate) inner_payloads: crate::ledger::OutputGrant,
+}
+
+pub(crate) struct LirPayloadTables {
+    pub(crate) policies: Frozen<LirPolicy>,
+    pub(crate) road_sections: Frozen<LirRoadSection>,
+    pub(crate) facility_bands: Frozen<LirFacilityBand>,
+    pub(crate) movements: Frozen<LirMovement>,
+    pub(crate) access_rules: Frozen<LirAccessRule>,
+}
+
+impl core::ops::Deref for LirUnit {
+    type Target = LirPayloadTables;
+
+    fn deref(&self) -> &Self::Target {
+        self.payload_storage.storage()
+    }
+}
+
+impl crate::ledger::PayloadHostTransfer for LirPayloadTables {
+    fn transfer_to_host(&mut self) {
+        self.policies.transfer_to_host();
+        self.road_sections.transfer_to_host();
+        self.facility_bands.transfer_to_host();
+        self.movements.transfer_to_host();
+        self.access_rules.transfer_to_host();
+    }
 }
 
 impl LirUnit {
+    #[cfg(test)]
+    pub(crate) fn payload_grant_bytes(&self) -> u64 {
+        self.payload_storage.payload_grant_bytes()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn payload_storage_for_test(&self) -> &LirPayloadTables {
+        self.payload_storage.storage()
+    }
+
     /// 返回点转交宿主：各表与内嵌载荷的授予逐项转交，之后不再受账本约束。
     pub(crate) fn transfer_to_host(&mut self) {
         macro_rules! transfer {
@@ -243,21 +272,17 @@ impl LirUnit {
             };
         }
         transfer!(
-            policies,
             lane_edges,
             lane_edge_successors,
             road_corridors,
             corridor_elements,
-            road_sections,
             road_section_lanes,
             authoring_lanes,
             authoring_lane_edges,
             lane_groups,
             lane_group_members,
-            facility_bands,
             junctions,
             junction_movements,
-            movements,
             movement_maneuver_paths,
             maneuver_paths,
             maneuver_path_edges,
@@ -292,12 +317,11 @@ impl LirUnit {
             canonical_points,
             conflict_region_points,
             spatial_segments,
-            access_rules,
             access_rule_participant_classes,
             identity_fields,
             identity_field_bytes,
-            inner_payloads,
         );
+        self.payload_storage.transfer_to_host();
     }
 }
 
@@ -524,7 +548,6 @@ pub(crate) fn freeze_lir_in(
     let access_rules = access::freeze_rules(&mut env, &plan.access)?;
     let policies = policy::freeze(&mut env)?;
     drop(env);
-    let inner_payloads = payloads.finish()?;
     let CrossSectionParts {
         road_corridors,
         corridor_elements,
@@ -657,24 +680,28 @@ pub(crate) fn freeze_lir_in(
         &identity_fields,
         &identity_field_bytes,
     );
+    let payload_storage = payloads.finish(LirPayloadTables {
+        policies: policies.freeze()?,
+        road_sections: road_sections.freeze()?,
+        facility_bands: facility_bands.freeze()?,
+        movements: movements.freeze()?,
+        access_rules: access_rules.freeze()?,
+    })?;
     let output = LirFreezeOutput {
         lir: LirUnit {
-            policies: policies.freeze()?,
+            payload_storage,
             geometry_profiles,
             lane_edges: lane_edges.freeze()?,
             lane_edge_successors: successors.freeze()?,
             road_corridors: road_corridors.freeze()?,
             corridor_elements: corridor_elements.freeze()?,
-            road_sections: road_sections.freeze()?,
             road_section_lanes: road_section_lanes.freeze()?,
             authoring_lanes: authoring_lanes.freeze()?,
             authoring_lane_edges: authoring_lane_edges.freeze()?,
             lane_groups: lane_groups.freeze()?,
             lane_group_members: lane_group_members.freeze()?,
-            facility_bands: facility_bands.freeze()?,
             junctions: junctions.freeze()?,
             junction_movements: junction_movements.freeze()?,
-            movements: movements.freeze()?,
             movement_maneuver_paths: movement_maneuver_paths.freeze()?,
             maneuver_paths: maneuver_paths.freeze()?,
             maneuver_path_edges: maneuver_path_edges.freeze()?,
@@ -709,7 +736,6 @@ pub(crate) fn freeze_lir_in(
             canonical_points: canonical_points.freeze()?,
             conflict_region_points: conflict_region_points.freeze()?,
             spatial_segments: spatial_segments.freeze()?,
-            access_rules: access_rules.freeze()?,
             access_rule_participant_classes: access_rule_participant_classes.freeze()?,
             identity_fields: identity_fields.freeze()?,
             identity_field_bytes: identity_field_bytes.freeze()?,
@@ -717,7 +743,6 @@ pub(crate) fn freeze_lir_in(
             lir_record_count: plan.lir_record_count,
             output_bytes: plan.output_bytes,
             controlled_live_bytes: plan.output_owned_bytes,
-            inner_payloads,
         },
         lane_edges: orders.lane_edges,
         lane_edge_successors: OwnerLocalPermutation::from_rows(lane_edge_successor_mir_rows)?,

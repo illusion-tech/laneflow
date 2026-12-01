@@ -6,20 +6,36 @@ use laneflow_format::{FormatErrorClass, RegistryCheckedFieldValue};
 
 #[test]
 fn source_map_flattening_reduces_record_control_and_nonempty_backings() {
-    let output = full_spatial_portable_fixture_output();
+    let output = full_spatial_portable_resource_fixture_output();
     let stats = output.source_map_input().flattening_stats();
     eprintln!("source-map-flattening: {stats:?}");
     assert!(stats.new_spatial_record_bytes < stats.old_spatial_record_bytes);
     assert!(stats.new_policy_record_bytes < stats.old_policy_record_bytes);
     assert!(stats.new_station_record_bytes < stats.old_station_record_bytes);
-    assert_eq!(stats.new_storage_grants, 6);
-    assert!(stats.new_nonempty_backings <= 3);
-    assert!(stats.new_storage_grants <= stats.old_storage_grants);
-    assert!(stats.new_nonempty_backings <= stats.old_nonempty_backings);
+    assert_eq!(stats.new_nonempty_backings, 3);
+    assert!(stats.old_nonempty_spatial_backings > 0);
+    assert!(stats.old_nonempty_policy_backings > 0);
+    assert!(stats.old_nonempty_station_backings > 0);
+    assert!(stats.spatial_contributors > 0);
+    assert!(stats.policy_contributors >= 2);
+    assert!(stats.station_contributors > 0);
     assert_eq!(
-        stats.payload_bytes,
-        output.source_map_input().flattened_payload_bytes()
+        stats.policy_contributors,
+        stats.old_nonempty_policy_backings * 2,
+        "each policy row intentionally carries the same contributor twice"
     );
+    assert!(stats.new_nonempty_backings <= stats.old_nonempty_backings);
+    assert_eq!(stats.controlled_storage_grants, stats.nonzero_allocations);
+    assert_eq!(stats.old_storage_grants, stats.old_nonzero_allocations);
+    assert!(stats.controlled_storage_grants < stats.old_storage_grants);
+    assert!(stats.zero_length_requests > 0);
+    assert_eq!(stats.payload_grant_bytes, stats.old_payload_grant_bytes);
+    assert!(stats.payload_grant_bytes > 0);
+    assert_eq!(
+        stats.planned_storage_grant_bytes,
+        stats.final_storage_grant_bytes
+    );
+    assert!(stats.final_storage_grant_bytes < stats.old_final_storage_grant_bytes);
 }
 
 #[test]
