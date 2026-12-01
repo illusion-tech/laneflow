@@ -1,7 +1,9 @@
 //! 从工作负载清单配对的路线目录准备同修订登记输入。
 use crate::{
     Result,
-    convert::routes::compiled::{edge_ordinal, invalid, profile_class, reachable_station},
+    convert::routes::compiled::{
+        can_end_on_external_lane, edge_ordinal, invalid, profile_class, reachable_station,
+    },
     output::{
         digest::{hex_encode, sha256_digest},
         model::{ManifestFileDigest, Route, RouteWindow},
@@ -45,7 +47,7 @@ struct Record {
 }
 
 /// 以工作负载清单核对 LFCA 与路线目录，返回可传给 `TrafficWorld::register_route` 的输入。
-/// 同一路线的每种入选车辆类别均须能够通过完整机动和登记的横向窗口。
+/// 同一路线的每种入选车辆类别均须能够通过完整机动和登记的横向窗口，终点边须无停止线。
 ///
 /// # Errors
 ///
@@ -192,6 +194,12 @@ fn read_occurrences(
             .route_steps(from, Some(class))
             .map_err(|_| error(index))?;
         if index + 1 == edges.len() {
+            if !can_end_on_external_lane(revision, from) {
+                return Err(invalid(format!(
+                    "route {:?} ends on a stop line at occurrence {index}, lane {:?}",
+                    row.id, row.edge_ids[index]
+                )));
+            }
             break;
         }
         if windows

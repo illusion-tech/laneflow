@@ -53,6 +53,8 @@ mod corridors;
 const DECLARED_ARC_DIVERGENCE_CEILING_METERS: f64 = 25.0;
 
 #[cfg(test)]
+pub(crate) mod registration_fixture;
+#[cfg(test)]
 mod s1;
 
 /// Entity counts of the compiled network, used by the conversion report and manifest.
@@ -209,6 +211,8 @@ fn compile_network_lfca_inner(
 
     let model = builder.finish()?;
     let buffer = re::RoadEditingSourceWriter::new(&limits).write(model)?;
+    #[cfg(test)]
+    observe::record_source(buffer.as_bytes());
     let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_road_editing_module(
         re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, buffer.as_bytes(), None).map_err(
@@ -909,6 +913,7 @@ pub(crate) mod observe {
     #[derive(Default)]
     pub(crate) struct EmissionObservation {
         pub(crate) traffic: Option<TrafficPackage>,
+        pub(crate) source_module: Option<Vec<u8>>,
         pub(crate) maneuver_paths: Vec<ManeuverPath>,
         pub(crate) movements: Vec<Movement>,
         pub(crate) edges: Vec<(String, EdgeEmission)>,
@@ -922,9 +927,27 @@ pub(crate) mod observe {
 
     /// 在当前线程开启观察并执行 `run`，返回其结果与观察记录。
     pub(crate) fn capture<T>(run: impl FnOnce() -> T) -> (T, EmissionObservation) {
+        capture_with(EmissionObservation::default(), run)
+    }
+
+    /// 登记测试需要把同一份编制来源与宿主路权策略联合编译。
+    pub(crate) fn capture_source<T>(run: impl FnOnce() -> T) -> (T, EmissionObservation) {
+        capture_with(
+            EmissionObservation {
+                source_module: Some(Vec::new()),
+                ..Default::default()
+            },
+            run,
+        )
+    }
+
+    fn capture_with<T>(
+        observation: EmissionObservation,
+        run: impl FnOnce() -> T,
+    ) -> (T, EmissionObservation) {
         ACTIVE.with(|slot| {
             assert!(slot.borrow().is_none(), "nested emission observation");
-            *slot.borrow_mut() = Some(EmissionObservation::default());
+            *slot.borrow_mut() = Some(observation);
         });
         let output = run();
         let observation = ACTIVE
@@ -939,6 +962,19 @@ pub(crate) mod observe {
                 observation.maneuver_paths = traffic.maneuver_paths.clone();
                 observation.traffic = Some(traffic.clone());
                 observation.movements = traffic.movements.clone();
+            }
+        });
+    }
+
+    pub(super) fn record_source(bytes: &[u8]) {
+        ACTIVE.with(|slot| {
+            if let Some(source) = slot
+                .borrow_mut()
+                .as_mut()
+                .and_then(|o| o.source_module.as_mut())
+            {
+                source.clear();
+                source.extend_from_slice(bytes);
             }
         });
     }
