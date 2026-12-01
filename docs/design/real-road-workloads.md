@@ -457,8 +457,20 @@ source-file ordinal 与 XML vehicle ordinal 进入转换报告，但不参与唯
 > **实现状态。** 转换器的可执行模式从同一份 LFCA 查询完整机动和有向换道区间，
 > 编制 `routes.toml` 0.2。当前车道几何导入覆盖全长对齐且路口端切线相符的相邻平行直车道。
 > 固定源在内部连接几何编译阶段仍会中止，全城一万人口的登记与可达性验收由
-> [#806][lust-routing-issue] 跟踪。历史严格续行基线中有 9,344 条入选行程无法展开。
+> [#806][lust-routing-issue] 跟踪。历史严格续行基线中有 9,344 条入选行程无法展开，
+> 其余 592 个候选中有 564 条无法展开。
 > [人口诊断基线][lust-population-v2-readme]
+
+固定源的 10,592 个候选均指定 `arrivalPos="random"`，并省略 `arrivalLane`。
+SUMO 0.26 按末条道路第 0 条车道的长度抽取到达位置。当前 LuST 转换器把一条
+源车道编成一条车道图边。按来源准入与转换器生成的停止线核对，固定一万人口中
+有 2,196 条行程落在 453 条末道路上，其所有准入车道都带停止线。另有 1 条行程
+的末道路仅部分准入车道带停止线。其余 592 个候选中有 132 条的末道路也只有带
+停止线的准入车道。按当前整边表示，上述 2,196 条入选行程即使在末道路换道也
+无法合法结束。其余 7,804 条的完整路线仍须在同一 LFCA 上展开和登记。现行路线
+合同用边的出口表示到达，在车道内部结束行程需要将到达位置编制成车道图的切点。
+LuST 的具体取值与切边规则由 [#1655][lust-arrival-issue] 跟踪。
+[SUMO 0.26 到达位置][sumo-026-arrival] · [路线系统 D2][route-registration]
 
 完整一万 record table、selection config 和各自 digest 是 TOPO/DEMAND 的共享输入。
 
@@ -865,7 +877,7 @@ asset SHA-256 为 key，不以 tag、latest、文件名或 URL basename 作为 a
 
 | 任务     | 交付                                                                                                          | 依赖/边界                                                                                                                                                             |
 | -------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 车道级展开语义待 #806 修订；Release assets / `network.lfca` 待「路口级 maneuver 几何合成」（#790）；其他 workload 的共同前置 |
+| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 0.2 已支持按窗口换道，完整人口验收见 #806；Release assets / `network.lfca` 待「路口级 maneuver 几何合成」（#790）；其他 workload 的共同前置 |
 | B        | TOPO plan、harness 与 evidence                                                                                | 依赖 A                                                                                                                                                                |
 | C        | DEMAND caller policy、plan、harness 与 evidence                                                               | 依赖 A                                                                                                                                                                |
 | D        | DUA rerouting                                                                                                 | 独立 G1/ADR 判断                                                                                                                                                      |
@@ -902,6 +914,8 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-v2-release]: https://github.com/lcodeca/LuSTScenario/releases/tag/v2.0
 [sumo-026-width]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/utils/common/StdDefs.h#L45-L50
 [sumo-026-layout]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/netbuild/NBEdge.cpp#L1263-L1291
+[sumo-026-arrival]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSBaseVehicle.cpp#L312-L338
+[lust-arrival-issue]: https://github.com/illusion-tech/laneflow/issues/1655
 [lust-routing-issue]: https://github.com/illusion-tech/laneflow/issues/806
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [xxhash]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/xxhash.h
