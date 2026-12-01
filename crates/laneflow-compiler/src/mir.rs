@@ -1808,22 +1808,19 @@ pub(crate) fn lower_to_mir_in(
         debug_assert_eq!(modules.len(), hir.modules.len());
         debug_assert_eq!(lane_edges.len(), edge_capacity);
         debug_assert_eq!(connections.len(), connection_capacity);
-        // 记录内嵌载荷的授予先于映射复制取得，载荷分配以授予为前提。
-        let policy_payloads =
-            crate::ledger::OutputGrant::new(pass.grant_bytes(policy_payload_bytes)?);
-        let policies =
-            pass.collect(
-                hir.policies
-                    .iter()
-                    .map(|p| crate::policy::model::PolicyRecord {
-                        origin: p.origin,
-                        value: p.value.map(
-                            |g| maneuver_gate_mapping[g.index()],
-                            |s| participant_stream_mapping[s.index()],
-                            |c| participant_class_mapping[c.index()],
-                        ),
-                    }),
-            )?;
+        let mut policy_payloads = pass.payloads(policy_payload_bytes)?;
+        let policies = pass.try_collect::<_, DiagnosticBundle>(hir.policies.iter().map(|p| {
+            Ok(crate::policy::model::PolicyRecord {
+                origin: p.origin,
+                value: p.value.map_granted(
+                    &mut policy_payloads,
+                    |g| maneuver_gate_mapping[g.index()],
+                    |s| participant_stream_mapping[s.index()],
+                    |c| participant_class_mapping[c.index()],
+                )?,
+            })
+        }))?;
+        let policy_payloads = policy_payloads.finish()?;
         Ok(MirUnit {
             policies: policies.freeze()?,
             geometry_profiles: hir.geometry_profiles,

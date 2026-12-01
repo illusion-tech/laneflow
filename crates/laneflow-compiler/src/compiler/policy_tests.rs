@@ -1238,4 +1238,67 @@ fn policy_payload_grants_match_independent_storage_shape() {
         lir.policies.granted_bytes(),
         std::mem::size_of_val(&*lir.policies) as u64
     );
+    let owned_payloads = lir
+        .policies
+        .iter()
+        .map(|record| policy_inner_allocation(&record.value))
+        .chain(
+            lir.road_sections
+                .iter()
+                .map(|record| record.kind_id.len() as u64),
+        )
+        .chain(
+            lir.facility_bands
+                .iter()
+                .map(|record| record.kind_id.len() as u64),
+        )
+        .chain(lir.movements.iter().flat_map(|record| {
+            [
+                record.directed_entry_approach_key.len() as u64,
+                record.directed_exit_approach_key.len() as u64,
+            ]
+        }))
+        .chain(lir.access_rules.iter().flat_map(|record| {
+            record.regulation.iter().flat_map(|regulation| {
+                [
+                    regulation.jurisdiction.len() as u64,
+                    regulation.version.len() as u64,
+                ]
+                .into_iter()
+                .chain(regulation.source.iter().map(|source| source.len() as u64))
+            })
+        }))
+        .sum::<u64>();
+    assert_eq!(lir.inner_payloads.bytes(), owned_payloads);
+}
+
+#[test]
+fn policy_mapping_rejects_an_underplanned_payload_before_allocation() {
+    let unit = unit_with_policy(false, |_, _| {}).unwrap();
+    let hir = crate::hir::build_hir(&unit).unwrap();
+    let source = &hir.policies[0].value;
+    let inner = policy_inner_allocation(source);
+    assert!(inner > 0);
+    let ledger = crate::ledger::Ledger::with_budget(u64::MAX);
+    let pass = ledger
+        .admit_pass(
+            crate::ledger::PassLabel::new(crate::ledger::LedgerStage::CompilePipeline, "test"),
+            crate::ledger::Plan::of(inner - 1),
+        )
+        .unwrap();
+    let mut payloads = pass.payloads(inner - 1).unwrap();
+    let error = source
+        .map_granted(&mut payloads, |key| key, |key| key, |key| key)
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        crate::ledger::LedgerError::Defect {
+            defect: crate::ledger::AccountingDefect::CapacityExceeded,
+            ..
+        }
+    ));
+    drop(payloads);
+    pass.finish(0).unwrap();
+    ledger.close().unwrap();
 }

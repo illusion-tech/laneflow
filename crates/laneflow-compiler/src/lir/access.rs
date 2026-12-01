@@ -282,11 +282,18 @@ pub(super) fn freeze_rules(
             regulation: rule
                 .regulation
                 .as_ref()
-                .map(|regulation| LirAccessRegulation {
-                    jurisdiction: regulation.jurisdiction.as_ref().into(),
-                    version: regulation.version.as_ref().into(),
-                    source: regulation.source.as_deref().map(Into::into),
-                }),
+                .map(|regulation| -> Result<_, crate::ledger::LedgerError> {
+                    Ok(LirAccessRegulation {
+                        jurisdiction: env.payloads.boxed_str(&regulation.jurisdiction)?,
+                        version: env.payloads.boxed_str(&regulation.version)?,
+                        source: regulation
+                            .source
+                            .as_deref()
+                            .map(|source| env.payloads.boxed_str(source))
+                            .transpose()?,
+                    })
+                })
+                .transpose()?,
             priority: rule.priority,
         })?;
     }

@@ -324,8 +324,8 @@ pub(crate) struct RegisteredCanonicalIdentity {
 /// HIR/MIR 或制品；摘要冲突不得通过盐、后缀或重编号恢复。
 pub(crate) struct IdentityRegistry {
     by_stable_id: crate::ledger::BoundedHashMap<StableId128, RegisteredCanonicalIdentity>,
-    /// 各登记项完整原像副本集中持有的授予。
-    _canonical_bytes: crate::ledger::Grant,
+    /// 逐项创建完整原像副本并共同持有其授予。
+    canonical_bytes: crate::ledger::PayloadGrant,
 }
 
 /// 稳定标识登记失败的原因：完整原像相同的重复登记，或摘要相同但原像不同的摘要冲突。
@@ -351,7 +351,7 @@ impl IdentityRegistry {
     ) -> Result<Self, crate::ledger::LedgerError> {
         Ok(Self {
             by_stable_id: pass.hash_map(capacity)?,
-            _canonical_bytes: pass.grant_bytes(canonical_bytes)?,
+            canonical_bytes: pass.payloads(canonical_bytes)?,
         })
     }
 
@@ -385,11 +385,26 @@ impl IdentityRegistry {
             .insert(
                 stable_id,
                 RegisteredCanonicalIdentity {
-                    canonical_bytes: canonical_bytes.into(),
+                    canonical_bytes: self
+                        .canonical_bytes
+                        .boxed(canonical_bytes.iter().copied())
+                        .map_err(IdentityRegistrationError::Accounting)?,
                     owning_span: owning_span.clone(),
                 },
             )
             .map_err(IdentityRegistrationError::Accounting)?;
+        Ok(())
+    }
+
+    /// 全部身份已登记：原像额度必须与实际复制字节完全一致，再释放本阶段存储。
+    pub(crate) fn finish(self) -> Result<(), crate::ledger::LedgerError> {
+        let Self {
+            by_stable_id,
+            mut canonical_bytes,
+        } = self;
+        drop(by_stable_id);
+        let grant = canonical_bytes.finish()?;
+        drop(grant);
         Ok(())
     }
 }
@@ -777,7 +792,7 @@ mod tests {
                 crate::ledger::Plan::of(u64::MAX),
             )
             .unwrap();
-        let mut registry = IdentityRegistry::granted(&pass, 2, 0).unwrap();
+        let mut registry = IdentityRegistry::granted(&pass, 2, 4).unwrap();
 
         registry
             .register_prederived(stable_id, b"same", &span)
@@ -792,6 +807,31 @@ mod tests {
             Err(IdentityRegistrationError::DigestCollision { existing_span })
                 if existing_span == span
         ));
+    }
+
+    #[test]
+    fn registry_rejects_preimage_copy_before_allocation_when_grant_is_short() {
+        let span: SourceLocation = SourceSpan::point("vector".into(), 1, 1).into();
+        let stable_id = StableId128::from_bytes([0x42; 16]);
+        let ledger = crate::ledger::Ledger::with_budget(u64::MAX);
+        let pass = ledger
+            .admit_pass(
+                crate::ledger::PassLabel::new(crate::ledger::LedgerStage::CompilePipeline, "test"),
+                crate::ledger::Plan::of(u64::MAX),
+            )
+            .unwrap();
+        let mut registry = IdentityRegistry::granted(&pass, 1, 3).unwrap();
+
+        assert!(matches!(
+            registry.register_prederived(stable_id, b"same", &span),
+            Err(IdentityRegistrationError::Accounting(
+                crate::ledger::LedgerError::Defect {
+                    defect: crate::ledger::AccountingDefect::CapacityExceeded,
+                    ..
+                }
+            ))
+        ));
+        assert!(registry.by_stable_id.is_empty());
     }
 
     #[test]

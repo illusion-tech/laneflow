@@ -217,12 +217,13 @@ pub(super) fn freeze(
                     u32::try_from(index).expect("MIR range prevalidated as u32"),
                 ))
         }))?;
+        let kind_id = env.payloads.boxed_str(&section.kind_id)?;
         road_sections.push(LirRoadSection {
             ordinal: env.orders.road_sections.ordinal(mir_key),
             stable_id: section.stable_id,
             identity_fields: identity_range,
             road_corridor: env.orders.road_corridors.ordinal(section.road_corridor),
-            kind_id: section.kind_id.as_ref().into(),
+            kind_id,
             lanes: relation_range(
                 relation_start,
                 road_section_lanes.len(),
@@ -343,12 +344,13 @@ pub(super) fn freeze(
             env.limits,
             env.primary_span.clone(),
         )?;
+        let kind_id = env.payloads.boxed_str(&band.kind_id)?;
         facility_bands.push(LirFacilityBand {
             ordinal: env.orders.facility_bands.ordinal(mir_key),
             stable_id: band.stable_id,
             identity_fields: identity_range,
             road_corridor: env.orders.road_corridors.ordinal(band.road_corridor),
-            kind_id: band.kind_id.as_ref().into(),
+            kind_id,
         })?;
     }
 

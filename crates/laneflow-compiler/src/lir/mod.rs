@@ -352,6 +352,7 @@ pub(super) struct FreezeEnv<'a> {
     pub limits: &'a crate::CompileProfile,
     pub primary_span: Option<SourceLocation>,
     pub pass: &'a PassBudget<'a>,
+    pub payloads: &'a mut crate::ledger::PayloadGrant,
 }
 
 impl FreezeEnv<'_> {
@@ -500,9 +501,8 @@ pub(crate) fn freeze_lir_in(
         })?;
     }
 
-    // 各领域冻结复制记录内嵌的键、法规与策略载荷；授予先于首次载荷分配取得。
-    let inner_payloads =
-        crate::ledger::OutputGrant::new(pass.grant_bytes(plan.inner_payload_bytes)?);
+    // 各领域拥有型内嵌载荷从共同 payload owner 逐项取得真实 Layout。
+    let mut payloads = pass.payloads(plan.inner_payload_bytes)?;
     let mut env = FreezeEnv {
         mir,
         orders: &orders,
@@ -511,6 +511,7 @@ pub(crate) fn freeze_lir_in(
         limits: &unit.limits,
         primary_span: primary_span.clone(),
         pass: &pass,
+        payloads: &mut payloads,
     };
     let cross_section = cross_section::freeze(&mut env, &plan.cross_section)?;
     let junction = junction::freeze(&mut env, &plan.junction)?;
@@ -522,6 +523,8 @@ pub(crate) fn freeze_lir_in(
     let spatial = spatial::freeze(&mut env, &plan.spatial)?;
     let access_rules = access::freeze_rules(&mut env, &plan.access)?;
     let policies = policy::freeze(&mut env)?;
+    drop(env);
+    let inner_payloads = payloads.finish()?;
     let CrossSectionParts {
         road_corridors,
         corridor_elements,

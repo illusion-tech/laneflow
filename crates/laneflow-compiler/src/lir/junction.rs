@@ -163,6 +163,12 @@ pub(super) fn freeze(
                 .map(|member| env.orders.maneuver_paths.ordinal(member.maneuver_path)),
         )?;
         movement_maneuver_paths[relation_start..].sort_unstable();
+        let directed_entry_approach_key = env
+            .payloads
+            .boxed_str(&movement.directed_entry_approach_key)?;
+        let directed_exit_approach_key = env
+            .payloads
+            .boxed_str(&movement.directed_exit_approach_key)?;
         movements.push(LirMovement {
             ordinal: env.orders.movements.ordinal(mir_key),
             stable_id: movement.stable_id,
@@ -173,8 +179,8 @@ pub(super) fn freeze(
                 env.primary_span.clone(),
             )?,
             junction: env.orders.junctions.ordinal(movement.junction),
-            directed_entry_approach_key: movement.directed_entry_approach_key.as_ref().into(),
-            directed_exit_approach_key: movement.directed_exit_approach_key.as_ref().into(),
+            directed_entry_approach_key,
+            directed_exit_approach_key,
             turn_direction: movement.turn_direction,
             maneuver_paths: relation_range(
                 relation_start,

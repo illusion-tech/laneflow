@@ -223,7 +223,7 @@ struct SpatialRelationSourceRecord {
     role: SourceRelationRole,
     local_index: u32,
     primary: SourceLocationRecord,
-    source_ranges: crate::ledger::Frozen<SpatialGeometrySourceRangeRecord>,
+    source_ranges: crate::arena::TableRange<SpatialGeometrySourceRangeRecord>,
 }
 
 struct SpatialGeometrySourceRangeRecord {
@@ -262,6 +262,9 @@ enum SignalRelationOwnerRecord {
 pub struct ValidatedSourceMapInput {
     pub(crate) station_sources: crate::ledger::Frozen<station::StationSource>,
     policy_sources: crate::ledger::Frozen<policy::PolicySourceRecord>,
+    station_contributing_sources: crate::ledger::Frozen<SourceLocationRecord>,
+    policy_contributing_sources: crate::ledger::Frozen<SourceLocationRecord>,
+    spatial_source_ranges: crate::ledger::Frozen<SpatialGeometrySourceRangeRecord>,
     source_modules: crate::ledger::Frozen<SourceModuleDescriptor>,
     source_module_declaration_sources: crate::ledger::Frozen<SourceLocationRecord>,
     source_documents: crate::ledger::Frozen<SourceDocumentDescriptor>,
@@ -326,7 +329,98 @@ pub struct ValidatedSourceMapInput {
     peak_controlled_live_bytes: u64,
 }
 
+/// 三类嵌套来源扁平化的测试口径；只用于同一平台的结构与分配形状回归。
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SourceMapFlatteningStats {
+    pub old_spatial_record_bytes: usize,
+    pub new_spatial_record_bytes: usize,
+    pub old_policy_record_bytes: usize,
+    pub new_policy_record_bytes: usize,
+    pub old_station_record_bytes: usize,
+    pub new_station_record_bytes: usize,
+    pub payload_bytes: usize,
+    pub old_nonempty_backings: usize,
+    pub new_nonempty_backings: usize,
+    pub old_storage_grants: usize,
+    pub new_storage_grants: usize,
+}
+
 impl ValidatedSourceMapInput {
+    #[cfg(test)]
+    pub(crate) fn flattened_payload_bytes(&self) -> usize {
+        self.spatial_source_ranges.len() * core::mem::size_of::<SpatialGeometrySourceRangeRecord>()
+            + (self.policy_contributing_sources.len() + self.station_contributing_sources.len())
+                * core::mem::size_of::<SourceLocationRecord>()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flattening_stats(&self) -> SourceMapFlatteningStats {
+        struct OldSpatialRecord {
+            _owner_ordinal: CanonicalFrameOrdinal,
+            _owner_stable_id: CanonicalFrameId,
+            _role: SourceRelationRole,
+            _local_index: u32,
+            _primary: SourceLocationRecord,
+            _source_ranges: crate::ledger::Frozen<SpatialGeometrySourceRangeRecord>,
+        }
+        struct OldPolicyRecord {
+            _target: PolicySourceTarget,
+            _primary: SourceLocationRecord,
+            _contributing: crate::ledger::Frozen<SourceLocationRecord>,
+        }
+        struct OldStationRecord {
+            _kind: EntityKind,
+            _id: [u8; 16],
+            _ordinal: u32,
+            _role: u8,
+            _local: u32,
+            _target: station::StationTarget,
+            _primary: SourceLocationRecord,
+            _contributing: crate::ledger::Frozen<SourceLocationRecord>,
+        }
+
+        let old_nonempty_spatial = self
+            .spatial_relation_sources
+            .iter()
+            .filter(|record| !record.source_ranges.is_empty())
+            .count();
+        let old_nonempty_policy = self
+            .policy_sources
+            .iter()
+            .filter(|record| record.contributing_len() != 0)
+            .count();
+        let old_nonempty_station = self
+            .station_sources
+            .iter()
+            .filter(|record| record.contributing_len() != 0)
+            .count();
+        SourceMapFlatteningStats {
+            old_spatial_record_bytes: core::mem::size_of::<OldSpatialRecord>(),
+            new_spatial_record_bytes: core::mem::size_of::<SpatialRelationSourceRecord>(),
+            old_policy_record_bytes: core::mem::size_of::<OldPolicyRecord>(),
+            new_policy_record_bytes: core::mem::size_of::<policy::PolicySourceRecord>(),
+            old_station_record_bytes: core::mem::size_of::<OldStationRecord>(),
+            new_station_record_bytes: core::mem::size_of::<station::StationSource>(),
+            payload_bytes: self.spatial_source_ranges.len()
+                * core::mem::size_of::<SpatialGeometrySourceRangeRecord>()
+                + (self.policy_contributing_sources.len()
+                    + self.station_contributing_sources.len())
+                    * core::mem::size_of::<SourceLocationRecord>(),
+            old_nonempty_backings: old_nonempty_spatial
+                + old_nonempty_policy
+                + old_nonempty_station,
+            new_nonempty_backings: usize::from(!self.spatial_source_ranges.is_empty())
+                + usize::from(!self.policy_contributing_sources.is_empty())
+                + usize::from(!self.station_contributing_sources.is_empty()),
+            old_storage_grants: 3
+                + old_nonempty_spatial
+                + old_nonempty_policy
+                + old_nonempty_station,
+            new_storage_grants: 6,
+        }
+    }
+
     /// 返回点转交宿主：各表、嵌套表与内嵌载荷的授予逐项转交，之后不再受账本约束。
     pub(crate) fn transfer_to_host(&mut self) {
         macro_rules! transfer {
@@ -369,19 +463,13 @@ impl ValidatedSourceMapInput {
             participant_class_sources,
             vehicle_profile_sources,
             canonical_frame_sources,
+            station_contributing_sources,
+            policy_contributing_sources,
+            spatial_source_ranges,
             inner_payloads,
         );
-        for record in self.policy_sources.iter_mut() {
-            record.transfer_to_host();
-        }
         self.policy_sources.transfer_to_host();
-        for s in self.station_sources.iter_mut() {
-            s.transfer();
-        }
         self.station_sources.transfer_to_host();
-        for record in self.spatial_relation_sources.iter_mut() {
-            record.source_ranges.transfer_to_host();
-        }
         self.spatial_relation_sources.transfer_to_host();
     }
 
@@ -397,12 +485,28 @@ impl ValidatedSourceMapInput {
             crate::ledger::PassLabel::new(crate::ledger::LedgerStage::CompilePipeline, "test"),
             crate::ledger::Plan::of(u64::MAX),
         )?;
-        let mut records = policy::freeze_policy_sources(unit, inputs, &pass)?;
-        for record in records.iter_mut() {
-            record.transfer_to_host();
-        }
+        let contributing_count = inputs
+            .iter()
+            .fold(0_usize, |count, input| count + input.contributing.len());
+        let member_key_bytes = inputs.iter().fold(0_u64, |bytes, input| {
+            bytes
+                + match input.target {
+                    policy::PolicySourceInputTarget::Member { key, .. } => key.len() as u64,
+                    _ => 0,
+                }
+        });
+        let mut contributing = pass.vec(contributing_count)?;
+        let mut payloads = pass.payloads(member_key_bytes)?;
+        let mut records =
+            policy::freeze_policy_sources(unit, inputs, &mut contributing, &mut payloads, &pass)?;
+        let mut payloads = payloads.finish()?;
         records.transfer_to_host();
+        payloads.transfer_to_host();
+        let mut contributing = contributing.freeze()?;
+        contributing.transfer_to_host();
         self.policy_sources = records;
+        self.policy_contributing_sources = contributing;
+        self.inner_payloads = payloads;
         Ok(())
     }
     /// 两个正式前端共同产生的策略声明、具名成员与 Movement 方向字段受检来源。
@@ -1478,8 +1582,7 @@ impl<'a> SpatialRelationSourceView<'a> {
 
     /// 返回逐几何来源范围的伴随来源位置。
     pub fn contributing_sources(&self) -> impl ExactSizeIterator<Item = SourceLocationView<'a>> {
-        self.record
-            .source_ranges
+        self.source_map.spatial_source_ranges[self.record.source_ranges.as_usize_range()]
             .iter()
             .map(|range| self.source_map.location(&range.source))
     }
@@ -1489,8 +1592,7 @@ impl<'a> SpatialRelationSourceView<'a> {
         &self,
     ) -> impl ExactSizeIterator<Item = SpatialGeometrySourceRangeView<'a>> + use<'a> {
         let source_map = self.source_map;
-        self.record
-            .source_ranges
+        source_map.spatial_source_ranges[self.record.source_ranges.as_usize_range()]
             .iter()
             .map(move |record| SpatialGeometrySourceRangeView { source_map, record })
     }
