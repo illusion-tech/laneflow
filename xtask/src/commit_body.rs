@@ -535,4 +535,19 @@ mod tests {
         assert_eq!(&line[start..end], "tail");
         assert_eq!(display_width(&line[..start]), BODY_MAX_WIDTH);
     }
+
+    #[test]
+    fn emoji_crossing_limit_marks_full_grapheme_and_trailing_text() {
+        // 71 列前缀 + 2 列 ❤️ + 1 列 x = 74 列：标记应从完整 ❤️ 开始，覆盖 ❤️x（3 列）。
+        let prefix = format!("{}a", "a ".repeat(35));
+        let line = format!("{prefix}❤️x");
+        let message = format!("docs: 表情跨界\n\n{line}\n\nRefs: #1660\n");
+        let errors = body_diagnostics(&message);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let location = errors[0].location.as_ref().expect("location");
+        let (start, end) = location.span.expect("span");
+        assert_eq!(&line[start..end], "❤️x");
+        assert_eq!(display_width(&line[..start]), 71);
+        assert_eq!(display_width(&line[start..end]), 3);
+    }
 }
