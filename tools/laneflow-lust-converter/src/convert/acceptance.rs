@@ -1020,10 +1020,10 @@ fn convert_static_from_xml_with_due(
     due_xmls: [&str; 3],
     options: &TopologyConvertOptions,
 ) -> crate::Result<StaticConversionArtifacts> {
-    crate::convert::topology::convert_static_from_xml_with_due_and_source(
+    crate::convert::topology::convert_static_from_inputs(
         net_xml,
         tll_xml,
-        vtypes_xml,
+        &crate::convert::profiles::VehicleProfiles::explicit_xml(vtypes_xml)?,
         due_xmls,
         options,
         xml_report_source(net_xml),

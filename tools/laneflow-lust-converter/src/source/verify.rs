@@ -493,6 +493,7 @@ pub(crate) fn read_verified(verified: &VerifiedSourceSet, relative_path: &str) -
 /// 新增生产调用方时去掉 `cfg(test)` 即可。
 #[cfg(test)]
 pub struct VerifiedLustInputs {
+    source: VerifiedSourceSet,
     /// 消费时重哈希绑定后的 `scenario/lust.net.xml` 文本。
     net_xml: String,
     /// 消费时重哈希绑定后的 `scenario/tll.static.xml` 文本。
@@ -505,6 +506,10 @@ pub struct VerifiedLustInputs {
 
 #[cfg(test)]
 impl VerifiedLustInputs {
+    pub(crate) fn source(&self) -> &VerifiedSourceSet {
+        &self.source
+    }
+
     /// 绑定后的 `scenario/lust.net.xml` 文本（只读）。
     pub fn net_xml(&self) -> &str {
         &self.net_xml
@@ -583,6 +588,7 @@ pub fn prepare_verified_lust_inputs(source_dir: &Path) -> Result<VerifiedLustInp
     // 重校验走验证记录里已锚定的绝对路径，不受进程级 cwd 漂移影响。
     recheck_source_revision(verified.source_dir())?;
     Ok(VerifiedLustInputs {
+        source: verified,
         net_xml,
         tll_xml,
         vtypes_xml,

@@ -13,6 +13,15 @@ pub struct ExactDecimal {
 }
 
 impl ExactDecimal {
+    /// 整毫米在来源米制十进制中的精确值。
+    pub(crate) fn from_millimetres(millimetres: u32) -> Self {
+        Self {
+            digits: i128::from(millimetres),
+            scale: 3,
+        }
+        .normalized()
+    }
+
     /// Zero value.
     pub const fn zero() -> Self {
         Self {

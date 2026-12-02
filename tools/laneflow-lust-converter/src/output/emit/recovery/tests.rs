@@ -1,11 +1,12 @@
 use super::*;
-use crate::convert::profiles::{convert_vehicle_profiles, select_passenger_vtypes};
+use crate::config::Delivery;
+use crate::convert::profiles::VehicleProfiles;
 use crate::convert::topology::{
     TopologyConvertOptions, convert_network_topology_with_tll_and_profiles,
 };
 use crate::output::model::{Centerline, SpatialEdge};
 use crate::source::verify::prepare_verified_lust_inputs;
-use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml, parse_vtypes_xml};
+use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml};
 
 #[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
@@ -14,8 +15,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
     let files = prepare_verified_lust_inputs(std::path::Path::new(&dir)).unwrap();
     let net = parse_sumo_network_xml(files.net_xml()).unwrap();
     let tll = parse_tll_static_xml(files.tll_xml()).unwrap();
-    let vt = parse_vtypes_xml(files.vtypes_xml()).unwrap();
-    let profiles = convert_vehicle_profiles(&select_passenger_vtypes(&vt).unwrap()).unwrap();
+    let profiles = VehicleProfiles::read_verified(files.source(), Delivery::Diagnostic).unwrap();
     let options = TopologyConvertOptions {
         require_lust_location_anchors: true,
         emit_infeasibility_report: true,
@@ -25,13 +25,15 @@ fn pinned_signal_components_recover_through_executable_emission() {
         convert_network_topology_with_tll_and_profiles(
             &net,
             &tll,
-            &profiles,
+            profiles.rows(),
             &options,
             files.report_source().clone(),
         )
     });
     assert_eq!(survey.unwrap().infeasibility_report.unwrap().total(), 8_230);
-    let traffic = obs.traffic.unwrap();
+    let mut traffic = obs.traffic.unwrap();
+    let executable = VehicleProfiles::read_verified(files.source(), Delivery::Executable).unwrap();
+    traffic.vehicle_profiles = executable.rows().to_vec();
     let spatial = SpatialPackage {
         frame_id: LUST_FRAME_ID.into(),
         format_version: "1",
@@ -74,15 +76,6 @@ fn pinned_signal_components_recover_through_executable_emission() {
         .filter(|e| e.road.is_none())
         .map(|e| e.id.clone())
         .collect();
-    let host = super::super::s1::small_observation()
-        .traffic
-        .unwrap()
-        .vehicle_profiles;
-    let test_profiles = |part: &mut TrafficPackage| {
-        for p in &mut part.vehicle_profiles {
-            p.geometry = host.iter().find(|v| v.id == p.id).unwrap().geometry;
-        }
-    };
     let run = |part: &TrafficPackage| {
         compile_graph(
             part,
@@ -101,7 +94,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
     ] {
         let c = Component::discover(&traffic, geometry, seed).unwrap();
         assert_eq!(c.failed, BTreeSet::from([seed]));
-        let mut part = c.clip(&traffic);
+        let part = c.clip(&traffic);
         assert_eq!(part.signals.controllers.len(), 1);
         assert_eq!(
             [
@@ -114,12 +107,6 @@ fn pinned_signal_components_recover_through_executable_emission() {
             ],
             counts
         );
-        let error = run(&part).unwrap_err().to_string();
-        assert!(
-            error.contains("sumo:passenger1") && error.contains("vehicle geometry"),
-            "{error}"
-        );
-        test_profiles(&mut part);
         let a = run(&part).unwrap();
         let evidence = &a.geometry_recovery[seed];
         assert_eq!(
@@ -194,8 +181,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
                     .any(|pair| pair == [a, b])
             })
             .unwrap();
-        let mut part = super::super::s1::clip_paths(&traffic, HashSet::from([path.id.as_str()]));
-        test_profiles(&mut part);
+        let part = super::super::s1::clip_paths(&traffic, HashSet::from([path.id.as_str()]));
         let error = run(&part).unwrap_err().to_string();
         assert!(error.contains("DirectionDiscontinuity"), "{error}");
     }
@@ -203,16 +189,17 @@ fn pinned_signal_components_recover_through_executable_emission() {
 
 #[test]
 fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
-    use crate::convert::topology::convert_static_from_xml_with_due_and_source;
+    use crate::convert::topology::convert_static_from_inputs;
     const NET: &str = include_str!("../../../../tests/fixtures/minimal/recoverable-turn.net.xml");
     const PROFILES: &str = include_str!("../../../../tests/fixtures/minimal/vtypes.add.xml");
     const SIGNAL: &str = r#"<additional><tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="G"/><phase duration="4" state="r"/></tlLogic></additional>"#;
     const DUE: &str = r#"<routes><vehicle id="turn" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="in out"/></vehicle></routes>"#;
+    let profiles = VehicleProfiles::explicit_xml(PROFILES).unwrap();
     let run = |survey| {
-        convert_static_from_xml_with_due_and_source(
+        convert_static_from_inputs(
             NET,
             SIGNAL,
-            PROFILES,
+            &profiles,
             [DUE, "<routes/>", "<routes/>"],
             &TopologyConvertOptions {
                 emit_infeasibility_report: survey,

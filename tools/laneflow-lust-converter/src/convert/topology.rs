@@ -12,7 +12,7 @@ use crate::{
             POPULATION_CANDIDATE_COUNT, POPULATION_DEPART_END_SECONDS,
             POPULATION_DEPART_START_SECONDS, select_population,
         },
-        profiles::{convert_vehicle_profiles, select_passenger_vtypes},
+        profiles::VehicleProfiles,
         routes::{compiled, validate_population_route_edges},
         signals::convert_signals,
     },
@@ -27,7 +27,7 @@ use crate::{
     },
     sumo::{
         DueVehicle, LUST_FRAME_ID, SumoNetwork, SumoTlLogic, parse_due_routes_xml_filtered,
-        parse_sumo_network_xml, parse_tll_static_xml, parse_vtypes_xml,
+        parse_sumo_network_xml, parse_tll_static_xml,
     },
 };
 
@@ -63,6 +63,7 @@ impl Default for TopologyConvertOptions {
 /// Topology artifacts plus demand-side routes.toml bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaticConversionArtifacts {
+    pub(crate) vehicle_geometry_derivation_id: Option<&'static str>,
     /// Topology artifacts（诊断清单或编译产物）。
     pub topology: TopologyArtifacts,
     /// 可执行模式交付 DUE 路线目录和人口表。诊断模式单独交付道路调查结果。
@@ -105,7 +106,7 @@ pub(crate) fn convert_network_topology_with_tll_and_profiles(
 pub(crate) fn convert_static_with_due(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
-    vehicle_profiles: &[VehicleProfile],
+    vehicle_profiles: &VehicleProfiles,
     due_vehicles: &[DueVehicle],
     options: &TopologyConvertOptions,
     report_source: ReportSource,
@@ -118,7 +119,7 @@ pub(crate) fn convert_static_with_due(
     let (topology, signal_health, cuts) = convert_network_packages(
         network,
         tll_programs,
-        vehicle_profiles,
+        vehicle_profiles.rows(),
         options,
         report_source,
         &arrivals,
@@ -154,6 +155,7 @@ pub(crate) fn convert_static_with_due(
     };
 
     Ok(StaticConversionArtifacts {
+        vehicle_geometry_derivation_id: routes_toml.as_ref().and(vehicle_profiles.derivation_id),
         population_record_count: population.len(),
         population_ordinals: population
             .iter()
@@ -170,23 +172,20 @@ pub(crate) fn convert_static_with_due(
     })
 }
 
-/// Convert topology + DUE routes + population table from net/tll/vtypes/DUE XML.
+/// Convert the network, signals and DUE XML with the profiles selected for delivery.
 ///
 /// `due_xmls` must be the three `local.static.{0,1,2}.rou.xml` texts in order.
 /// 生产组合入口：crate 内 pipeline（`output::pipeline::convert_verified`）调用。
-pub(crate) fn convert_static_from_xml_with_due_and_source(
+pub(crate) fn convert_static_from_inputs(
     net_xml: &str,
     tll_xml: &str,
-    vtypes_xml: &str,
+    profiles: &VehicleProfiles,
     due_xmls: [&str; 3],
     options: &TopologyConvertOptions,
     report_source: ReportSource,
 ) -> Result<StaticConversionArtifacts> {
     let network = parse_sumo_network_xml(net_xml)?;
     let tll = parse_tll_static_xml(tll_xml)?;
-    let vtypes = parse_vtypes_xml(vtypes_xml)?;
-    let passengers = select_passenger_vtypes(&vtypes)?;
-    let profiles = convert_vehicle_profiles(&passengers)?;
     let mut due_vehicles = Vec::new();
     for (ordinal, xml) in due_xmls.into_iter().enumerate() {
         let file_ordinal = u8::try_from(ordinal).expect("0..2 fits u8");
@@ -201,7 +200,7 @@ pub(crate) fn convert_static_from_xml_with_due_and_source(
     convert_static_with_due(
         &network,
         &tll,
-        &profiles,
+        profiles,
         &due_vehicles,
         options,
         report_source,
@@ -457,10 +456,11 @@ mod policy_gate_tests {
     <route edges="west ghost"/>
   </vehicle>
 </routes>"#;
-        let error = super::convert_static_from_xml_with_due_and_source(
+        let profiles = super::VehicleProfiles::explicit_xml(vtypes).unwrap();
+        let error = super::convert_static_from_inputs(
             net,
             tll,
-            vtypes,
+            &profiles,
             [due_unknown, "<routes/>", "<routes/>"],
             &options,
             ReportSource::unverified_unknown(),
@@ -473,10 +473,10 @@ mod policy_gate_tests {
     <route edges="west :J_0"/>
   </vehicle>
 </routes>"#;
-        let error = super::convert_static_from_xml_with_due_and_source(
+        let error = super::convert_static_from_inputs(
             net,
             tll,
-            vtypes,
+            &profiles,
             [due_internal, "<routes/>", "<routes/>"],
             &options,
             ReportSource::unverified_unknown(),

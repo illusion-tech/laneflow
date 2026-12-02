@@ -11,8 +11,8 @@ use crate::{
     Error, Result,
     config::LustConverterConfig,
     convert::{
-        DEFAULT_FIXED_DELTA_MS, TopologyConvertOptions,
-        topology::convert_static_from_xml_with_due_and_source,
+        DEFAULT_FIXED_DELTA_MS, TopologyConvertOptions, profiles::VehicleProfiles,
+        topology::convert_static_from_inputs,
     },
     output::{
         digest::{hex_sha256, sha256_digest},
@@ -23,7 +23,7 @@ use crate::{
             ReleaseAssetUrls, SemanticConfig, SemanticProvenanceInput, build_build_provenance,
             build_semantic_provenance, embedded_notice_bytes, embedded_odbl_bytes,
         },
-        report::{ConversionReportInput, build_conversion_report},
+        report::build_static_report,
         tar::{TarMember, write_deterministic_ustar},
     },
     source::{PINNED_SOURCE_FILES, VerifiedSourceSet, read_verified, verify_source_dir},
@@ -164,7 +164,7 @@ fn convert_verified(
 ) -> Result<ConvertOutputPaths> {
     let net_xml = read_verified(verified, "scenario/lust.net.xml")?;
     let tll_xml = read_verified(verified, "scenario/tll.static.xml")?;
-    let vtypes_xml = read_verified(verified, "scenario/vtypes.add.xml")?;
+    let profiles = VehicleProfiles::read_verified(verified, config.delivery)?;
     let due0 = read_verified(verified, "scenario/DUERoutes/local.static.0.rou.xml")?;
     let due1 = read_verified(verified, "scenario/DUERoutes/local.static.1.rou.xml")?;
     let due2 = read_verified(verified, "scenario/DUERoutes/local.static.2.rou.xml")?;
@@ -183,10 +183,10 @@ fn convert_verified(
     // read_verified 绑定后等于 pinned），verified 声明只能由 crate 内受控
     // 构造器产生（ReportSource 字段私有）。
     let report_source = ReportSource::verified(sha256_digest(net_xml.as_bytes()));
-    let static_artifacts = convert_static_from_xml_with_due_and_source(
+    let static_artifacts = convert_static_from_inputs(
         &net_xml,
         &tll_xml,
-        &vtypes_xml,
+        &profiles,
         [&due0, &due1, &due2],
         &options,
         report_source,
@@ -202,36 +202,15 @@ fn convert_verified(
     // 清单仅索引本次实际生成的文件。
     let diagnostic = static_artifacts.topology.infeasibility_report.is_some();
     let network = parse_sumo_network_xml(&net_xml)?;
-    let counts = &static_artifacts.topology.counts;
     let manifest = build_manifest_toml(&static_artifacts, diagnostic)?;
 
-    let report = build_conversion_report(&ConversionReportInput {
-        geometry_recovery: static_artifacts.topology.geometry_recovery.clone(),
-        external_edge_count: network.external_edge_count() as u64,
-        external_lane_count: network.external_lane_count() as u64,
-        connection_count: network.connections.len() as u64,
-        junction_count: counts.junctions,
-        movement_count: counts.movements,
-        maneuver_path_count: counts.maneuver_paths,
-        route_catalog_count: static_artifacts.route_count as u64,
-        vehicle_profile_count: counts.vehicle_profiles,
-        signal_controller_count: counts.signal_controllers,
-        signal_group_count: counts.signal_groups,
-        signal_phase_count: counts.signal_phases,
-        stop_line_count: counts.stop_lines,
-        maneuver_gate_count: counts.maneuver_gates,
-        population_record_count: static_artifacts.population_record_count as u64,
-        population_ordinals: static_artifacts.population_ordinals.clone(),
-        require_lust_population_count: true,
-        parking_registry_empty: counts.parking_registry_empty,
-        parking_polygon_count: crate::sumo::parse_parking_polygon_count(&poly_xml)?,
-        unclaimed_signal_arms: static_artifacts.signal_health.clone(),
-        major_minor_green_collapsed: true,
-        network_lfca_bytes: (!diagnostic).then(|| static_artifacts.topology.network_lfca.clone()),
-        infeasibility_survey_bytes: survey.map(<[u8]>::to_vec),
-        routes_toml_bytes: static_artifacts.routes_toml.clone(),
-        manifest_bytes: manifest.clone(),
-    })?;
+    let report = build_static_report(
+        &static_artifacts,
+        &network,
+        &manifest,
+        crate::sumo::parse_parking_polygon_count(&poly_xml)?,
+        options.require_lust_population_count,
+    )?;
 
     let licenses = LicenseArtifacts {
         license_md: license_md.into_bytes(),
@@ -245,7 +224,6 @@ fn convert_verified(
     // OOM 风险。
     drop(net_xml);
     drop(tll_xml);
-    drop(vtypes_xml);
     drop(due0);
     drop(due1);
     drop(due2);

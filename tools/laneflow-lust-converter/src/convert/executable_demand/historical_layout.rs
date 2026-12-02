@@ -274,8 +274,7 @@ fn check_source_catalog(network: &SumoNetwork, source: &ReportSource) {
     let due = r#"<routes><vehicle id="cross-both" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="--30528#29 --30528#28 --30528#27"/></vehicle>
         <vehicle id="finish-inside" type="passenger1" depart="28801" departPos="random" arrivalPos="random"><route edges="--30528#29 --30528#28"/></vehicle></routes>"#;
     let vehicles = crate::sumo::parse_due_routes_xml_filtered(due, 0, |_, _| true).unwrap();
-    let vtypes = parse_vtypes_xml(VTYPES).unwrap();
-    let profiles = convert_vehicle_profiles(&select_passenger_vtypes(&vtypes).unwrap()).unwrap();
+    let profiles = super::VehicleProfiles::explicit_xml(VTYPES).unwrap();
     let convert = |vehicles: &[crate::sumo::DueVehicle]| {
         convert_static_with_due(
             network,

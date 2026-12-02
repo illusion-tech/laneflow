@@ -144,17 +144,16 @@ pub(super) fn check_source_stations(
 }
 
 /// 保留这辆入选车的完整 DUE 道路序列和原始车道，单独编译其所在道路。
-/// 固定源缺少车身几何。另一次运行只为登记与步进接入测试宿主的显式车型几何。
+/// 在同一修订上按此车原始车型登记并步进至来源终点。
 pub(super) fn check_isolated_source_trip(
     network: &SumoNetwork,
     records: &[PopulationRecord],
     vehicles: &[crate::sumo::DueVehicle],
-    types: &[SumoVType],
+    profiles: &crate::convert::profiles::VehicleProfiles,
 ) {
     use crate::{
         convert::{
             executable_demand::install_world,
-            profiles::{convert_vehicle_profiles, select_passenger_vtypes},
             routes::compiled::{checked_revision, edge_ordinal},
             topology::{TopologyConvertOptions, convert_static_with_due},
         },
@@ -166,6 +165,7 @@ pub(super) fn check_isolated_source_trip(
 
     let record = &records[3_317];
     assert_eq!(record.vehicle_id, "h27802c1:1");
+    assert_eq!(record.type_id, "passenger1");
     assert_eq!(record.road_edge_ids, ["--32338"]);
     assert_eq!(
         (record.source_file_ordinal, record.source_vehicle_ordinal),
@@ -186,39 +186,22 @@ pub(super) fn check_isolated_source_trip(
         connections: vec![],
         tl_logics: vec![],
     };
-    let mut profiles = convert_vehicle_profiles(&select_passenger_vtypes(types).unwrap()).unwrap();
-    let convert = |profiles: &[_]| {
-        convert_static_with_due(
-            &slice,
-            &[],
-            profiles,
-            std::slice::from_ref(vehicle),
-            &TopologyConvertOptions::default(),
-            ReportSource::unverified_unknown(),
-        )
-    };
-    assert!(
-        convert(&profiles)
-            .unwrap_err()
-            .to_string()
-            .contains("missing laneflow.geometry")
-    );
-    let fixture = crate::sumo::parse_vtypes_xml(include_str!(
-        "../../../../tests/fixtures/minimal/vtypes.add.xml"
-    ))
+    let data = convert_static_with_due(
+        &slice,
+        &[],
+        profiles,
+        std::slice::from_ref(vehicle),
+        &TopologyConvertOptions::default(),
+        ReportSource::unverified_unknown(),
+    )
     .unwrap();
-    let host = convert_vehicle_profiles(&select_passenger_vtypes(&fixture).unwrap()).unwrap();
-    for profile in &mut profiles {
-        profile.geometry = host
-            .iter()
-            .find(|row| row.id == profile.id)
-            .unwrap()
-            .geometry;
-    }
-    let data = convert(&profiles).unwrap();
     let bytes = data.routes_toml.as_ref().unwrap();
     let table: toml::Table = toml::from_slice(bytes).unwrap();
     let selected = &table["records"][0];
+    assert_eq!(
+        selected["vehicle_profile_id"].as_str(),
+        Some("sumo:passenger1")
+    );
     assert_eq!(
         selected["source_vehicle_ordinal"].as_integer(),
         Some(38_535)
@@ -254,7 +237,7 @@ pub(super) fn check_isolated_source_trip(
     let stable = laneflow_compiler::derive_canonical_stable_id_v1(
         EntityKind::VehicleProfile,
         LUST_NAMESPACE,
-        "passenger1",
+        &record.type_id,
     )
     .unwrap();
     let profile = revision
