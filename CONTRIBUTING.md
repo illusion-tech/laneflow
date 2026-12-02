@@ -84,7 +84,7 @@ LaneFlow 默认通过 **Merge Queue** 合入 `main`，队列最终使用 **Rebas
 
 ## 6. Commit Message
 
-提交信息必须遵守 `docs/reference/commit-convention.md`。运行 `git config core.hooksPath .githooks` 后，仓库内置 `commit-msg` hook 可在本地提交前复用同一校验，并把超宽的正文行自动折到 72 列；CI 会再次检查 PR 和推送到 `main` 的 commit message。
+提交信息必须遵守 `docs/reference/commit-convention.md`。正文按 72 列自行折行；运行 `git config core.hooksPath .githooks` 后，仓库内置 `commit-msg` hook 与 CI 在同一校验里**只检查、不改写**提交信息，超宽行会以 rustc 风格诊断指出行号与超出位置。CI 会再次检查 PR 和推送到 `main` 的 commit message。
 
 推荐格式：
 

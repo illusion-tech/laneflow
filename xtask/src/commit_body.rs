@@ -102,8 +102,14 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
         if width <= BODY_MAX_WIDTH {
             continue;
         }
+        // 独占一行的不可拆长单元（长 URL、路径、标识符）允许超出：它没有合法断点，
+        // 拆开反而破坏语义。判据是「去掉首尾空白后不含空白」，因此普通无空格中文段落
+        // 不会被误豁免——那种行有中日韩断点，可以折行。
+        if is_single_unbreakable_unit(line) {
+            continue;
+        }
         let over = width - BODY_MAX_WIDTH;
-        // 标记超出上限的部分：从第 BODY_MAX_WIDTH 列处到行尾。
+        // 标记超出上限的部分：从跨界的那个字符起，到行尾。
         let span = overflow_span(line, BODY_MAX_WIDTH);
         errors.push(BodyDiagnostic {
             line: index + 1,
@@ -117,12 +123,34 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
     errors
 }
 
-/// 返回第 `limit` 列之后部分的字节区间；整行都不超限时返回空区间。
+/// 独占一行、无法再拆的长单元：整行是一个连续单元（URL、路径、标识符），既不含空白，
+/// 也不含可断开的中日韩字符——后者是普通中文段落的断点来源，那种行必须折行。
+fn is_single_unbreakable_unit(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || is_cjk_breakable(ch))
+}
+
+/// 中日韩表意文字、假名与全角标点：UAX #14 允许在它们之间断行。
+fn is_cjk_breakable(ch: char) -> bool {
+    matches!(ch as u32,
+        0x2E80..=0xA4CF      // CJK 部首、汉字、假名、CJK 标点
+            | 0xAC00..=0xD7A3  // 谚文
+            | 0xF900..=0xFAFF  // CJK 兼容表意
+            | 0xFE10..=0xFE19  // 竖排标点
+            | 0xFE30..=0xFE6F  // CJK 兼容形式
+            | 0xFF00..=0xFF60) // 全角形式
+}
+
+/// 返回越过第 `limit` 列那个字符的字节起点到行尾的区间；不超限时返回空区间。
 fn overflow_span(line: &str, limit: usize) -> (usize, usize) {
     let mut width = 0;
     for (offset, ch) in line.char_indices() {
         let ch_width = usize::from(is_wide(ch as u32)) + 1;
-        if width >= limit {
+        // 当前字符自身会越过上限时，从它开始标记。
+        if width + ch_width > limit {
             return (offset, line.len());
         }
         width += ch_width;
@@ -314,11 +342,39 @@ mod tests {
 
     #[test]
     fn leaves_unbreakable_long_units_alone() {
-        let url = format!("https://example.com/{}", "a".repeat(80));
-        let message = format!("docs: 记录来源\n\n{url}\n\nRefs: #1\n");
+        // 独占一行的长 URL / 路径 / 标识符：没有合法断点，允许超出。
+        for unit in [
+            format!("https://example.com/{}", "a".repeat(80)),
+            format!("docs/{}.md", "road_editing_admission_ledger".repeat(4)),
+            format!("derive_canonical_stable_id_v1_{}", "x".repeat(70)),
+        ] {
+            let message = format!("docs: 记录来源\n\n{unit}\n\nRefs: #1\n");
+            assert!(
+                body_diagnostics(&message).is_empty(),
+                "不可拆长单元应豁免: {unit}"
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_exempt_unbreakable_looking_cjk_prose() {
+        // 无空白但全是汉字的长句有中日韩断点，必须折行，不得豁免。
+        let line = "道".repeat(80);
+        assert!(!is_single_unbreakable_unit(&line));
+        let message = format!("docs: 记录来源\n\n{line}\n\nRefs: #1\n");
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].line == 3, "{errors:?}");
+        assert_eq!(errors[0].line, 3, "{errors:?}");
+    }
+
+    #[test]
+    fn marks_the_character_that_crosses_the_limit() {
+        // 71 列 ASCII + 1 个双宽汉字 = 73 列：跨界的是末尾那个汉字。
+        let line = format!("a{}", "中".repeat(36));
+        assert_eq!(display_width(&line), 73);
+        let (start, end) = overflow_span(&line, BODY_MAX_WIDTH);
+        assert_eq!(&line[start..end], "中", "应从跨界的汉字开始标记");
+        assert!(start < end, "span 不得为空");
     }
 
     #[test]

@@ -88,7 +88,8 @@ footer 使用 `Refs: #<id>`；标题带 `!` 时必须有 `BREAKING CHANGE:`。�
 
 正文写原因、契约变化与影响，`feat`、`fix`、`refactor`、`perf` 与带 `!` 的提交必须
 有正文。内容、篇幅与 72 列换行以 `docs/reference/commit-convention.md` 第 2.1、2.2 节
-为准；一段写成一行即可，启用仓库 hook 后提交时自动折行。
+为准；**自行按 72 列折行**（一段写成一行也行，但要自己断开）。hook 与 CI 只检查、
+不改写提交信息：超宽行会以 rustc 风格诊断指出行号、原文与超出位置。
 
 禁止用 `Co-authored-by` 或 `Made-with:` 标注 AI 工具或模型。人类合作者的 `Co-authored-by` 仍然允许，
 且必须放在 `Refs:` / `Closes:` 之前。AI 参与的提交在末尾 trailer 段成对写入下面两行，段前空一行；

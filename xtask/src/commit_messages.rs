@@ -37,8 +37,8 @@ pub(crate) fn check_commit_message_file(path: &str) -> Result<(), String> {
     let message = std::fs::read_to_string(path)
         .map_err(|err| format!("无法读取 commit message 文件 `{path}`: {err}"))?;
     let message = normalize_commit_message_line_endings(&message);
-    let message = strip_commit_message_comments(&message);
-    let diagnostics = validate_message_diagnostics("commit-msg", &message);
+    let (message, line_mapping) = strip_commit_message_comments(&message);
+    let diagnostics = to_source_lines(validate_message_diagnostics(&message, false), &line_mapping);
 
     if diagnostics.is_empty() {
         println!("已校验 commit message 文件: {path}");
@@ -56,12 +56,32 @@ fn normalize_commit_message_line_endings(message: &str) -> Cow<'_, str> {
     Cow::Owned(message.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-fn strip_commit_message_comments(message: &str) -> String {
-    commit_body::before_scissors(message)
-        .lines()
-        .filter(|line| !commit_body::is_comment_line(line))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// 剥离注释行后的文本，以及「清洗后行号 → 原文件行号」映射（均为 1 起始）。
+/// 保留原文件坐标，诊断才能指到用户实际要改的那一行。
+fn strip_commit_message_comments(message: &str) -> (String, Vec<usize>) {
+    let mut kept = Vec::new();
+    let mut mapping = Vec::new();
+    for (index, line) in commit_body::before_scissors(message).lines().enumerate() {
+        if commit_body::is_comment_line(line) {
+            continue;
+        }
+        kept.push(line);
+        mapping.push(index + 1);
+    }
+    (kept.join("\n"), mapping)
+}
+
+/// 把诊断行号从清洗后坐标换算回原文件坐标。
+fn to_source_lines(diagnostics: Vec<Diagnostic>, mapping: &[usize]) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
+        .map(|mut diagnostic| {
+            if let Some(line) = diagnostic.line {
+                diagnostic.line = mapping.get(line - 1).copied();
+            }
+            diagnostic
+        })
+        .collect()
 }
 
 /// 校验提交范围内全部非 merge commit 的 message；范围取显式 rev-range，缺省时从 CI 的 GitHub event 环境变量推导。
@@ -122,14 +142,27 @@ struct Diagnostic {
 }
 
 /// 以 rustc 风格渲染诊断：`--> 第 N 行`、原文、指向问题位置的标记与补充说明。
+/// gutter 按最大行号宽度对齐，避免两位数行号把标记挤偏。
 fn render_diagnostics(diagnostics: &[Diagnostic]) -> String {
+    let gutter = diagnostics
+        .iter()
+        .filter_map(|diagnostic| diagnostic.line)
+        .map(|line| line.to_string().len())
+        .max()
+        .unwrap_or(1);
+    let pad = |n: usize| " ".repeat(gutter - n);
+
     let mut output = String::from("Commit message 校验失败：");
     for diagnostic in diagnostics {
         output.push('\n');
         match (diagnostic.line, diagnostic.source.as_deref()) {
             (Some(line), Some(source)) => {
                 output.push_str(&format!("\n  --> 第 {line} 行: {}", diagnostic.message));
-                output.push_str(&format!("\n   {line} | {source}"));
+                output.push_str(&format!(
+                    "\n  {}{} | {source}",
+                    line,
+                    pad(line.to_string().len())
+                ));
                 if let Some((start, end)) =
                     diagnostic.span.filter(|&(s, e)| source.get(s..e).is_some())
                 {
@@ -137,10 +170,15 @@ fn render_diagnostics(diagnostics: &[Diagnostic]) -> String {
                     let lead_width = display_width(&source[..start]);
                     let span_width = display_width(&source[start..end]);
                     let caret = "^".repeat(span_width.max(1));
-                    output.push_str(&format!("\n     | {}{}", " ".repeat(lead_width), caret));
+                    output.push_str(&format!(
+                        "\n  {} | {}{}",
+                        " ".repeat(gutter),
+                        " ".repeat(lead_width),
+                        caret
+                    ));
                 }
                 if let Some(note) = &diagnostic.note {
-                    output.push_str(&format!("\n     = 提示: {note}"));
+                    output.push_str(&format!("\n  {} = 提示: {}", " ".repeat(gutter), note));
                 }
             }
             _ => {
@@ -320,18 +358,28 @@ fn commit_message_errors(
     message: &str,
 ) -> Vec<String> {
     let dependabot_exempt = is_allowed_dependabot_commit(author_name, author_email, message);
-    validate_message_with_footer_policy(commit_hash, message, dependabot_exempt)
+    let title = message.lines().next().unwrap_or_default();
+    prefix_commit_errors(
+        commit_hash,
+        title,
+        validate_message_diagnostics(message, dependabot_exempt),
+    )
 }
 
 /// 测试用入口：按合同校验整条提交信息，返回文本诊断。
 #[cfg(test)]
 fn validate_message(commit_hash: &str, message: &str) -> Vec<String> {
-    validate_message_with_footer_policy(commit_hash, message, false)
+    let title = message.lines().next().unwrap_or_default();
+    prefix_commit_errors(
+        commit_hash,
+        title,
+        validate_message_diagnostics(message, false),
+    )
 }
 
-/// 与 [`validate_message_with_footer_policy`] 同一套规则，但返回带定位的诊断。
-/// `commit_hash` 只用于 CI 侧的错误前缀；钩子入口传 `"commit-msg"` 时不显示。
-fn validate_message_diagnostics(commit_hash: &str, message: &str) -> Vec<Diagnostic> {
+/// 全套提交信息规则的**唯一实现**，返回带定位的诊断。hook 与 CI 共用：
+/// hook 直接渲染，CI 从同一份结果投影出带 commit 身份的文本。
+fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<Diagnostic> {
     let message = normalize_commit_message_line_endings(message);
     let message = message.as_ref();
     let title = message.lines().next().unwrap_or_default();
@@ -357,13 +405,11 @@ fn validate_message_diagnostics(commit_hash: &str, message: &str) -> Vec<Diagnos
     }
 
     if title_has_issue_reference(title) {
-        let span = find_pattern_byte_range(title, "#").filter(|&(start, end)| {
-            title[start..end]
-                .chars()
-                .skip(1)
-                .all(|ch| ch.is_ascii_digit())
-                && title[start..end].len() > 1
-        });
+        // 在 description 内定位 `#<数字>`，再换算回整行字节偏移，避免标到 `: ` 之前。
+        let description_offset = title.len() - title_description(title).map_or(0, str::len);
+        let span = title_description(title)
+            .and_then(|description| find_pattern_byte_range(description, "#"))
+            .map(|(start, end)| (description_offset + start, description_offset + end));
         diagnostics.push(at_title(
             "标题不得出现 `#<数字>` 形式的 Issue 引用；任务关联写 `Refs:` / `Closes:` footer，提及其他 Issue 写正文"
                 .to_string(),
@@ -374,15 +420,20 @@ fn validate_message_diagnostics(commit_hash: &str, message: &str) -> Vec<Diagnos
     if let Some(description) = title_description(title) {
         let offset = title.len() - description.len();
         let char_count = description.chars().count();
-        if char_count > MAX_TITLE_DESCRIPTION_CHARS {
-            let span = char_span(title, offset, offset + char_count);
+        // Dependabot 的 bump 标题天然超长，窄豁免只免长度；破折号与其余规则照常适用。
+        if !dependabot_exempt && char_count > MAX_TITLE_DESCRIPTION_CHARS {
+            // 标记超出 40 字符的部分：从第 40 个字符的字节起点到 description 末尾。
+            let excess = description
+                .char_indices()
+                .nth(MAX_TITLE_DESCRIPTION_CHARS)
+                .map_or(description.len(), |(at, _)| at);
             diagnostics.push(Diagnostic {
                 message: format!(
                     "标题 description 超过 {MAX_TITLE_DESCRIPTION_CHARS} 个字符（当前 {char_count}），细节写提交正文"
                 ),
                 line: Some(1),
                 source: Some(title.to_string()),
-                span: Some(span),
+                span: Some((offset + excess, title.len())),
                 note: None,
             });
         }
@@ -398,77 +449,68 @@ fn validate_message_diagnostics(commit_hash: &str, message: &str) -> Vec<Diagnos
         }
     }
 
-    // 其余规则（trailer 段、破坏性变更、AI 署名）沿用既有实现：它们按整段判定，
-    // 没有可靠的单行定位，仍以纯文本诊断呈现。
-    for text in trailer_rule_errors(message) {
-        diagnostics.push(plain(text));
-    }
-
-    // Dependabot 的正文由上游生成，钩子入口不做 author 判定，正文规则照常适用。
-    for body in commit_body::body_diagnostics(message) {
-        diagnostics.push(Diagnostic {
-            message: body.message,
-            line: Some(body.line),
-            source: Some(body.source),
-            span: body.span,
-            note: body.note,
-        });
-    }
-
-    let _ = commit_hash;
-    diagnostics
-}
-
-/// trailer 段、破坏性变更与 AI 署名规则：按整段判定，无可靠单行定位，返回纯文本。
-fn trailer_rule_errors(message: &str) -> Vec<String> {
-    let message = normalize_commit_message_line_endings(message);
-    let message = message.as_ref();
-    let title = message.lines().next().unwrap_or_default();
-    let mut errors = Vec::new();
-
     let has_breaking_bang = title_has_breaking_bang(title);
     let breaking_change_footer_count = breaking_change_footer_count(message);
     let has_breaking_change_footer = breaking_change_footer_count > 0;
 
     if has_breaking_bang && !has_breaking_change_footer {
-        errors.push("标题包含 `!` 时必须提供 `BREAKING CHANGE: ` footer".to_string());
+        diagnostics.push(plain(
+            "标题包含 `!` 时必须提供 `BREAKING CHANGE: ` footer".to_string(),
+        ));
     }
     if has_breaking_change_footer && !has_breaking_bang {
-        errors.push("`BREAKING CHANGE: ` footer 必须与标题 `!` 同时使用".to_string());
+        diagnostics.push(plain(
+            "`BREAKING CHANGE: ` footer 必须与标题 `!` 同时使用".to_string(),
+        ));
     }
 
     let trailers = match git_parsed_trailers(message) {
         Ok(trailers) => trailers,
-        Err(error) => return vec![error],
+        Err(error) => {
+            diagnostics.push(plain(error));
+            return diagnostics;
+        }
     };
 
     if has_breaking_change_footer && !has_single_valid_breaking_change_footer(message, &trailers) {
-        errors.push(
+        diagnostics.push(plain(
             "`BREAKING CHANGE: ` footer 格式不正确，必须在 Git trailer 段之前提供单行非空说明，并与该段空一行"
                 .to_string(),
+        ));
+    }
+
+    for text in issue_footer_errors(message, &trailers, dependabot_exempt) {
+        diagnostics.push(plain(text));
+    }
+    for text in canonical_trailer_errors(message, &trailers) {
+        diagnostics.push(plain(text));
+    }
+    for text in unrecognized_controlled_trailers(message, &trailers) {
+        diagnostics.push(plain(text));
+    }
+    for text in ai_attribution_errors_from_git(&trailers) {
+        diagnostics.push(plain(text));
+    }
+
+    // Dependabot 的正文由上游生成，窄豁免同样免除正文规则。
+    if !dependabot_exempt {
+        diagnostics.extend(
+            commit_body::body_diagnostics(message)
+                .into_iter()
+                .map(|body| Diagnostic {
+                    message: body.message,
+                    line: Some(body.line),
+                    source: Some(body.source),
+                    span: body.span,
+                    note: body.note,
+                }),
         );
     }
 
-    errors.extend(issue_footer_errors(message, &trailers, false));
-    errors.extend(canonical_trailer_errors(message, &trailers));
-    errors.extend(unrecognized_controlled_trailers(message, &trailers));
-    errors.extend(ai_attribution_errors_from_git(&trailers));
-    errors
+    diagnostics
 }
 
 /// 计算 `base[offset_chars..]` 中 `count_chars` 个字符对应的字节区间。
-fn char_span(base: &str, offset_chars: usize, end_chars: usize) -> (usize, usize) {
-    let start = base
-        .char_indices()
-        .nth(offset_chars)
-        .map_or(base.len(), |(at, _)| at);
-    let end = base
-        .char_indices()
-        .nth(end_chars)
-        .map_or(base.len(), |(at, _)| at);
-    (start, end)
-}
-
 /// 在 `text` 中查找第一个「`pattern` 紧跟数字」的字节区间。
 fn find_pattern_byte_range(text: &str, pattern: &str) -> Option<(usize, usize)> {
     let mut search = 0;
@@ -487,91 +529,18 @@ fn find_pattern_byte_range(text: &str, pattern: &str) -> Option<(usize, usize)> 
     None
 }
 
-fn validate_message_with_footer_policy(
+fn prefix_commit_errors(
     commit_hash: &str,
-    message: &str,
-    dependabot_exempt: bool,
+    title: &str,
+    diagnostics: Vec<Diagnostic>,
 ) -> Vec<String> {
-    let message = normalize_commit_message_line_endings(message);
-    let message = message.as_ref();
-    let title = message.lines().next().unwrap_or_default();
-    let mut errors = Vec::new();
-    let has_breaking_bang = title_has_breaking_bang(title);
-    let breaking_change_footer_count = breaking_change_footer_count(message);
-    let has_breaking_change_footer = breaking_change_footer_count > 0;
-
-    if !valid_conventional_title(title) {
-        errors.push("标题不符合 Conventional Commits".to_string());
-    }
-
-    if title_has_issue_reference(title) {
-        errors.push(
-            "标题不得出现 `#<数字>` 形式的 Issue 引用；任务关联写 `Refs:` / `Closes:` footer，提及其他 Issue 写正文"
-                .to_string(),
-        );
-    }
-
-    if let Some(description) = title_description(title) {
-        // Dependabot 的 bump 标题天然超长，窄豁免只免长度；破折号与其余规则照常适用。
-        if !dependabot_exempt {
-            let char_count = description.chars().count();
-            if char_count > MAX_TITLE_DESCRIPTION_CHARS {
-                errors.push(format!(
-                    "标题 description 超过 {MAX_TITLE_DESCRIPTION_CHARS} 个字符（当前 {char_count}），细节写提交正文"
-                ));
-            }
-        }
-
-        if description.contains('—') {
-            errors.push("标题不用破折号做主副题分段；单段结果陈述，细节写提交正文".to_string());
-        }
-    }
-
-    if has_breaking_bang && !has_breaking_change_footer {
-        errors.push("标题包含 `!` 时必须提供 `BREAKING CHANGE: ` footer".to_string());
-    }
-
-    if has_breaking_change_footer && !has_breaking_bang {
-        errors.push("`BREAKING CHANGE: ` footer 必须与标题 `!` 同时使用".to_string());
-    }
-
-    let trailers = match git_parsed_trailers(message) {
-        Ok(trailers) => trailers,
-        Err(error) => {
-            errors.push(error);
-            return prefix_commit_errors(commit_hash, title, errors);
-        }
-    };
-
-    if has_breaking_change_footer && !has_single_valid_breaking_change_footer(message, &trailers) {
-        errors.push(
-            "`BREAKING CHANGE: ` footer 格式不正确，必须在 Git trailer 段之前提供单行非空说明，并与该段空一行"
-                .to_string(),
-        );
-    }
-
-    errors.extend(issue_footer_errors(message, &trailers, dependabot_exempt));
-    errors.extend(canonical_trailer_errors(message, &trailers));
-    errors.extend(unrecognized_controlled_trailers(message, &trailers));
-    errors.extend(ai_attribution_errors_from_git(&trailers));
-    // Dependabot 的正文由上游生成，窄豁免同样免除正文规则。
-    if !dependabot_exempt {
-        errors.extend(
-            commit_body::body_diagnostics(message)
-                .into_iter()
-                .map(|diagnostic| format!("第 {} 行: {}", diagnostic.line, diagnostic.message))
-                .collect::<Vec<_>>(),
-        );
-    }
-
-    prefix_commit_errors(commit_hash, title, errors)
-}
-
-fn prefix_commit_errors(commit_hash: &str, title: &str, errors: Vec<String>) -> Vec<String> {
     let short_hash = commit_hash.chars().take(12).collect::<String>();
-    errors
+    diagnostics
         .into_iter()
-        .map(|error| format!("{short_hash} {title}: {error}"))
+        .map(|diagnostic| match diagnostic.line {
+            Some(line) => format!("{short_hash} {title}: 第 {line} 行: {}", diagnostic.message),
+            None => format!("{short_hash} {title}: {}", diagnostic.message),
+        })
         .collect()
 }
 
@@ -2203,6 +2172,90 @@ Refs: #23
         assert!(rendered.contains("超过 72 列"), "{rendered}");
         assert!(rendered.contains("请自行折行"), "{rendered}");
         assert!(rendered.contains(&"字".repeat(20)), "{rendered}");
+    }
+
+    /// 注释行不计入行号：诊断要指回原文件坐标，而不是剥离注释后的坐标。
+    #[test]
+    fn hook_line_numbers_point_at_the_original_file() {
+        let path = temp_message_path("line-mapping");
+        let message = format!(
+            "fix: 校验诊断\n\n# 请填写原因\n{}\n\nRefs: #1660\n",
+            "字".repeat(60)
+        );
+        std::fs::write(&path, &message).expect("test commit message should be written");
+
+        let rendered = check_commit_message_file(path.to_str().expect("path should be UTF-8"))
+            .err()
+            .unwrap_or_default();
+        std::fs::remove_file(&path).expect("test commit message should be removed");
+
+        // 超宽行在**原文件**是第 4 行（第 3 行是注释）。
+        assert!(rendered.contains("第 4 行"), "{rendered}");
+        assert!(!rendered.contains("第 3 行"), "{rendered}");
+    }
+
+    /// 标题三类违规都有同风格诊断，且标记落在标题内。
+    #[test]
+    fn hook_reports_title_violations_with_location() {
+        let cases = [
+            ("feat(runtime): #1272 停止目标速度归约", "标题不得出现"),
+            ("ci: 影子批次接线——计划器在真实 CI 运行", "标题不用破折号"),
+        ];
+        for (title, expected) in cases {
+            let path = temp_message_path("title-diagnostic");
+            let message = format!("{title}\n\n正文说明。\n\nRefs: #1\n");
+            std::fs::write(&path, &message).expect("test commit message should be written");
+            let rendered = check_commit_message_file(path.to_str().expect("path should be UTF-8"))
+                .err()
+                .unwrap_or_default();
+            std::fs::remove_file(&path).expect("test commit message should be removed");
+
+            assert!(rendered.contains("第 1 行"), "{title}: {rendered}");
+            assert!(rendered.contains(expected), "{title}: {rendered}");
+        }
+
+        // 标题 description 超 40 字符：标记超出部分，而非整段。
+        let path = temp_message_path("title-length");
+        let title = format!("feat(runtime): {}", "一".repeat(45));
+        let message = format!("{title}\n\n正文说明。\n\nRefs: #1\n");
+        std::fs::write(&path, &message).expect("test commit message should be written");
+        let rendered = check_commit_message_file(path.to_str().expect("path should be UTF-8"))
+            .err()
+            .unwrap_or_default();
+        std::fs::remove_file(&path).expect("test commit message should be removed");
+        assert!(rendered.contains("超过 40 个字符"), "{rendered}");
+        assert!(rendered.contains("第 1 行"), "{rendered}");
+    }
+
+    /// 两位数行号时 gutter 仍对齐：源码行与标记行的竖线同列。
+    #[test]
+    fn hook_aligns_gutter_for_two_digit_line_numbers() {
+        let path = temp_message_path("gutter-align");
+        let mut message = String::from("fix: 对齐检查\n\n");
+        // 前 9 行用合规短行把目标行顶到第 10 行。
+        for _ in 0..9 {
+            message.push_str("短行。\n");
+        }
+        message.push_str(&format!("{}\n\nRefs: #1\n", "字".repeat(60)));
+        std::fs::write(&path, &message).expect("test commit message should be written");
+
+        let rendered = check_commit_message_file(path.to_str().expect("path should be UTF-8"))
+            .err()
+            .unwrap_or_default();
+        std::fs::remove_file(&path).expect("test commit message should be removed");
+
+        assert!(rendered.contains("第 12 行"), "{rendered}");
+        let lines: Vec<&str> = rendered.lines().collect();
+        let source = lines
+            .iter()
+            .find(|line| line.contains("| 字字"))
+            .unwrap_or_else(|| panic!("缺少源码行: {rendered}"));
+        let caret = lines
+            .iter()
+            .find(|line| line.contains("^"))
+            .unwrap_or_else(|| panic!("缺少标记行: {rendered}"));
+        let bar = source.find('|').expect("源码行竖线");
+        assert_eq!(caret.find('|'), Some(bar), "竖线未对齐:\n{rendered}");
     }
 
     /// 宽度合规的提交仍通过，文件同样不被改写。
