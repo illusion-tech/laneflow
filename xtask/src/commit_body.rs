@@ -83,12 +83,26 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
     }
 
     if body_chars > BODY_MAX_CHARS {
+        // 指认首次越过上限的那一行正文，而不是回显标题。
+        let mut seen = 0usize;
+        let mut over_at: Option<(usize, String)> = None;
+        for (index, (line, role)) in lines.iter().zip(&roles).enumerate() {
+            if !matches!(role, LineRole::Prose | LineRole::Code) {
+                continue;
+            }
+            seen += line.chars().filter(|ch| !ch.is_whitespace()).count();
+            if seen > BODY_MAX_CHARS {
+                over_at = Some((index + 1, (*line).to_string()));
+                break;
+            }
+        }
+        let (line, source) = over_at.unwrap_or((1, title.to_string()));
         errors.push(BodyDiagnostic {
-            line: 1,
+            line,
             message: format!(
                 "正文超过 {BODY_MAX_CHARS} 个非空白字符（当前 {body_chars}），细节写入 PR 或设计文档，或拆分提交"
             ),
-            source: title.to_string(),
+            source,
             span: None,
             note: None,
         });
@@ -123,17 +137,35 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
     errors
 }
 
-/// 独占一行、无法再拆的长单元：整行是一个连续单元（URL、路径、标识符），既不含空白，
-/// 也不含可断开的中日韩字符——后者是普通中文段落的断点来源，那种行必须折行。
+/// 独占一行、无法再拆的长单元。两类：
+///
+/// 1. 完整 URL 或路径：含 `://`，或同时含 `/` 与 ASCII 字母数字。含中文也整体不断行。
+/// 2. 纯 ASCII 标识符：不含任何可断字符——普通中文段落靠 UAX #14 在汉字间断行，
+///    那种行不属于此类。
+///
+/// 判据刻意先做单元识别、再看可拆性：用「是否含汉字」区分中文段落与中文路径是行不通的。
 fn is_single_unbreakable_unit(line: &str) -> bool {
     let trimmed = line.trim();
-    !trimmed.is_empty()
-        && !trimmed
-            .chars()
-            .any(|ch| ch.is_whitespace() || is_cjk_breakable(ch))
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+
+    if is_url_or_path(trimmed) {
+        return true;
+    }
+
+    !trimmed.chars().any(is_cjk_breakable)
 }
 
-/// 中日韩表意文字、假名与全角标点：UAX #14 允许在它们之间断行。
+/// URL 或文件路径形态：有 scheme，或同时有 `/` 与 ASCII 字母数字。
+/// 后者排除「读取/写入」这类不含 ASCII 的纯中文短语。
+fn is_url_or_path(text: &str) -> bool {
+    let has_ascii_alphanumeric = text.bytes().any(|byte| byte.is_ascii_alphanumeric());
+    text.contains("://") || (text.contains('/') && has_ascii_alphanumeric)
+}
+
+/// UAX #14 允许在汉字、假名、谚文与全角标点之间断行；含补充平面汉字。
+/// 区间与 `markdown_tables::is_wide` 的 CJK 部分对齐，避免宽度判定与豁免判定脱节。
 fn is_cjk_breakable(ch: char) -> bool {
     matches!(ch as u32,
         0x2E80..=0xA4CF      // CJK 部首、汉字、假名、CJK 标点
@@ -141,7 +173,9 @@ fn is_cjk_breakable(ch: char) -> bool {
             | 0xF900..=0xFAFF  // CJK 兼容表意
             | 0xFE10..=0xFE19  // 竖排标点
             | 0xFE30..=0xFE6F  // CJK 兼容形式
-            | 0xFF00..=0xFF60) // 全角形式
+            | 0xFF00..=0xFF60  // 全角形式
+            | 0x20000..=0x2FFFD // 补充平面汉字
+            | 0x30000..=0x3FFFD)
 }
 
 /// 返回越过第 `limit` 列那个字符的字节起点到行尾的区间；不超限时返回空区间。
@@ -365,6 +399,41 @@ mod tests {
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line, 3, "{errors:?}");
+    }
+
+    #[test]
+    fn exempts_cjk_urls_and_paths_as_whole_units() {
+        // 含中文的 URL / 路径是整体单元：含 `/` 与 ASCII 字母数字即成立。
+        for unit in [
+            format!("https://example.com/{}{}", "道".repeat(20), "路"),
+            format!("docs/{}.md", "道路编辑说明".repeat(20)),
+        ] {
+            assert!(is_single_unbreakable_unit(&unit), "应视为整体单元: {unit}");
+            let message = format!("docs: 记录来源\n\n{unit}\n\nRefs: #1\n");
+            assert!(
+                body_diagnostics(&message).is_empty(),
+                "含中文的 URL/路径应豁免: {unit}"
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_exempt_supplementary_plane_cjk_prose() {
+        // 补充平面汉字（U+20BB7）同样是双宽且有断点，不得因不在基本平面被误豁免。
+        let line = "𠮷".repeat(40);
+        assert_eq!(display_width(&line), 80);
+        assert!(!is_single_unbreakable_unit(&line));
+        let message = format!("docs: 记录来源\n\n{line}\n\nRefs: #1\n");
+        let errors = body_diagnostics(&message);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].line, 3, "{errors:?}");
+    }
+
+    #[test]
+    fn does_not_exempt_pure_cjk_slash_phrase() {
+        // 「读取/写入」有 `/` 但无 ASCII 字母数字，不是路径，仍须折行。
+        let line = format!("读取/写入{}", "模式".repeat(40));
+        assert!(!is_single_unbreakable_unit(&line));
     }
 
     #[test]

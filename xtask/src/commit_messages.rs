@@ -366,15 +366,18 @@ fn commit_message_errors(
     )
 }
 
-/// 测试用入口：按合同校验整条提交信息，返回文本诊断。
+/// 测试用入口：按合同校验整条提交信息，一条诊断一行（不含原文与标记，便于断言）。
 #[cfg(test)]
 fn validate_message(commit_hash: &str, message: &str) -> Vec<String> {
     let title = message.lines().next().unwrap_or_default();
-    prefix_commit_errors(
-        commit_hash,
-        title,
-        validate_message_diagnostics(message, false),
-    )
+    let short_hash = commit_hash.chars().take(12).collect::<String>();
+    validate_message_diagnostics(message, false)
+        .into_iter()
+        .map(|diagnostic| match diagnostic.line {
+            Some(line) => format!("{short_hash} {title}: 第 {line} 行: {}", diagnostic.message),
+            None => format!("{short_hash} {title}: {}", diagnostic.message),
+        })
+        .collect()
 }
 
 /// 全套提交信息规则的**唯一实现**，返回带定位的诊断。hook 与 CI 共用：
@@ -479,17 +482,19 @@ fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<D
         ));
     }
 
+    // trailer 类违规几乎都落在末尾 trailer 段的某一行：从该段里找出实际承载它的行，
+    // 让诊断也能指认原文，而不是只给一句纯文本。
     for text in issue_footer_errors(message, &trailers, dependabot_exempt) {
-        diagnostics.push(plain(text));
+        diagnostics.push(locate_in_trailer_block(message, text));
     }
     for text in canonical_trailer_errors(message, &trailers) {
-        diagnostics.push(plain(text));
+        diagnostics.push(locate_in_trailer_block(message, text));
     }
     for text in unrecognized_controlled_trailers(message, &trailers) {
-        diagnostics.push(plain(text));
+        diagnostics.push(locate_in_trailer_block(message, text));
     }
     for text in ai_attribution_errors_from_git(&trailers) {
-        diagnostics.push(plain(text));
+        diagnostics.push(locate_in_trailer_block(message, text));
     }
 
     // Dependabot 的正文由上游生成，窄豁免同样免除正文规则。
@@ -510,7 +515,6 @@ fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<D
     diagnostics
 }
 
-/// 计算 `base[offset_chars..]` 中 `count_chars` 个字符对应的字节区间。
 /// 在 `text` 中查找第一个「`pattern` 紧跟数字」的字节区间。
 fn find_pattern_byte_range(text: &str, pattern: &str) -> Option<(usize, usize)> {
     let mut search = 0;
@@ -529,19 +533,81 @@ fn find_pattern_byte_range(text: &str, pattern: &str) -> Option<(usize, usize)> 
     None
 }
 
+/// CI 呈现：同一份结构化诊断，附 commit 身份前缀；有原文的行保留 rustc 风格定位。
 fn prefix_commit_errors(
     commit_hash: &str,
     title: &str,
     diagnostics: Vec<Diagnostic>,
 ) -> Vec<String> {
     let short_hash = commit_hash.chars().take(12).collect::<String>();
-    diagnostics
-        .into_iter()
-        .map(|diagnostic| match diagnostic.line {
+    let mut errors = Vec::new();
+    for diagnostic in diagnostics {
+        let head = match diagnostic.line {
             Some(line) => format!("{short_hash} {title}: 第 {line} 行: {}", diagnostic.message),
             None => format!("{short_hash} {title}: {}", diagnostic.message),
-        })
-        .collect()
+        };
+        errors.push(head);
+        // 有原文与标记时补上源码行与提示，保持与 hook 同等的信息量。
+        if let Some(source) = diagnostic.source.as_deref() {
+            errors.push(format!("  {source}"));
+            if let Some((start, end)) = diagnostic.span.filter(|&(s, e)| source.get(s..e).is_some())
+            {
+                let lead_width = display_width(&source[..start]);
+                let span_width = display_width(&source[start..end]);
+                errors.push(format!(
+                    "  {}{}",
+                    " ".repeat(lead_width),
+                    "^".repeat(span_width.max(1))
+                ));
+            }
+        }
+        if let Some(note) = &diagnostic.note {
+            errors.push(format!("  = 提示: {note}"));
+        }
+    }
+    let _ = title;
+    errors
+}
+
+/// 在末尾 trailer 段里为纯文本诊断找回原文行：取段内最后一行非空行作为定位点。
+/// 定位失败时保持纯文本，不猜。
+fn locate_in_trailer_block(message: &str, text: String) -> Diagnostic {
+    let lines: Vec<&str> = message.lines().collect();
+    let last = lines.iter().rposition(|line| !line.trim().is_empty());
+    let start = last.map_or(0, |end| {
+        let mut start = end;
+        while start > 0 && !lines[start - 1].trim().is_empty() {
+            start -= 1;
+        }
+        start
+    });
+    let block = &lines[start..=last.unwrap_or(0)];
+    // 诊断里若已带具体键名（如 `Refs:`、`Model:`），优先定位到该键所在行。
+    let key_hint = ["Refs:", "Closes:", "Harness:", "Model:", "Co-authored-by:"]
+        .iter()
+        .find(|key| text.contains(**key))
+        .copied();
+    let found = key_hint
+        .and_then(|key| block.iter().position(|line| line.starts_with(key)))
+        .or_else(|| block.iter().rposition(|line| !line.trim().is_empty()))
+        .map(|offset| start + offset);
+
+    match found {
+        Some(index) if index < lines.len() => Diagnostic {
+            message: text,
+            line: Some(index + 1),
+            source: Some(lines[index].to_string()),
+            span: None,
+            note: None,
+        },
+        _ => Diagnostic {
+            message: text,
+            line: None,
+            source: None,
+            span: None,
+            note: None,
+        },
+    }
 }
 
 fn valid_conventional_title(title: &str) -> bool {
@@ -2156,7 +2222,70 @@ Refs: #23
         assert_eq!(after, message, "hook 不得改写提交信息");
     }
 
-    /// 超宽正文行的诊断指认行号、原文与超出位置，并提示自行折行。
+    /// CI 投影保留原文与标记，不只给一句纯文本。
+    #[test]
+    fn ci_projection_keeps_source_and_marker() {
+        let message = format!("fix: 校验诊断\n\n{}\n\nRefs: #1\n", "字".repeat(60));
+        let errors =
+            commit_message_errors("426372911b97bed9", "Human", "human@example.com", &message);
+
+        assert!(
+            errors.iter().any(|e| e.contains("超过 72 列")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains('字')),
+            "CI 应保留原文: {errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains('^')),
+            "CI 应保留标记: {errors:?}"
+        );
+    }
+
+    /// trailer 类违规指认到末尾 trailer 段的具体行。
+    #[test]
+    fn trailer_errors_locate_the_offending_line() {
+        let message = "docs: 更新规范\n\n正文说明。\n\nRefs: wrong\n";
+        let errors =
+            commit_message_errors("426372911b97bed9", "Human", "human@example.com", message);
+
+        assert!(
+            errors.iter().any(|e| e.contains("第 5 行")),
+            "应指认 Refs 所在行: {errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("Refs: wrong")),
+            "应回显原文: {errors:?}"
+        );
+    }
+
+    /// 正文超 800 字符时指认首次越界的正文行，而不是回显标题。
+    #[test]
+    fn body_length_diagnostic_points_at_body() {
+        let paragraph = "字".repeat(36);
+        let body = vec![paragraph.as_str(); commit_body::BODY_MAX_CHARS / 36 + 1].join("\n");
+        let message = format!("fix: 正文超长\n\n{body}\n\nRefs: #1\n");
+        let errors =
+            commit_message_errors("426372911b97bed9", "Human", "human@example.com", &message);
+
+        let hit = errors
+            .iter()
+            .find(|e| e.contains("正文超过 800"))
+            .unwrap_or_else(|| panic!("缺少超长诊断: {errors:?}"));
+        assert!(hit.contains("第 2") || hit.contains("第 3"), "{hit}");
+        // 正文行应回显，且不应把标题当原文回显（诊断头部的 title 前缀是 commit 身份，不算）。
+        assert!(
+            errors.iter().any(|e| e.contains('字')),
+            "应回显越界正文行: {errors:?}"
+        );
+        let source_lines: Vec<&String> = errors.iter().filter(|e| e.starts_with("  ")).collect();
+        assert!(
+            !source_lines.iter().any(|e| e.contains("fix: 正文超长")),
+            "不应回显标题: {errors:?}"
+        );
+    }
+
     #[test]
     fn hook_reports_overwide_line_with_rustc_style_diagnostic() {
         let path = temp_message_path("overwide-diagnostic");
