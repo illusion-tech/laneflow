@@ -1,12 +1,10 @@
 mod ci_plan;
-mod commit_body;
-mod commit_harnesses;
-mod commit_messages;
-mod commit_models;
+mod commit_checks;
 mod diagnostics;
 mod digest_probe;
 mod doc_checks;
 mod format_derived;
+mod markdown_fence;
 mod markdown_tables;
 mod measurement;
 mod runtime_architecture;
@@ -41,12 +39,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("ci-plan") => ci_plan::run(&args[1..]),
         Some("run-workspace-tests") => ci_plan::run_workspace_tests(&args[1..]),
         Some("audit-workspace-test-reuse") => ci_plan::workspace_test_reuse::run(&args[1..]),
-        Some("check-commit-messages") => commit_messages::check_commit_messages(args.get(1).map(String::as_str)),
+        Some("check-commit-messages") => commit_checks::check_commit_messages(args.get(1).map(String::as_str)),
         Some("check-commit-message-file") => {
             let path = args.get(1).ok_or(
                 "缺少 commit message 文件路径，例如: cargo run --locked -p xtask -- check-commit-message-file .git/COMMIT_EDITMSG",
             )?;
-            commit_messages::check_commit_message_file(path)
+            commit_checks::check_commit_message_file(path)
         }
         Some("check-docs") => doc_checks::run(&args[1..]),
         Some("check-toolchain-pinning") => toolchain_pinning::run(),

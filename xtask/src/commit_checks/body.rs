@@ -1,11 +1,11 @@
-//! 提交消息正文：必需正文、篇幅上限与行宽检查（#1660）。
+//! 提交消息正文规则：必需正文、篇幅上限与行宽检查（#1660）。
 //!
-//! 正文按 Unicode 显示宽度不超过 72 列，由提交者自行折行；本模块只做检查并输出通用
-//! `Diagnostic`，不再改写提交信息。宽度计算由 `text_width` 统一提供。
+//! 规则基于 [`CommitDocument`] 已切分好的行与角色运行，不再重复解析围栏或末尾段。
 
 use crate::diagnostics::Diagnostic;
-use crate::markdown_tables::{is_closing_fence, opening_fence};
 use crate::text_width::{display_width, overflow_byte_offset};
+
+use super::document::{CommitDocument, LineRole};
 
 /// 正文行的显示宽度上限。
 pub(crate) const BODY_MAX_WIDTH: usize = 72;
@@ -13,50 +13,18 @@ pub(crate) const BODY_MAX_WIDTH: usize = 72;
 pub(crate) const BODY_MAX_CHARS: usize = 800;
 /// 必须写正文的提交类型；标题带 `!` 的提交同样必须写正文。
 const BODY_REQUIRED_TYPES: &[&str] = &["feat", "fix", "refactor", "perf"];
-/// `git commit --verbose` 写入的剪刀线；其后是 diff，不属于提交消息。
-const SCISSORS_LINE: &str = "# ------------------------ >8 ------------------------";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LineRole {
-    Title,
-    Blank,
-    /// 正文行：计入篇幅并检查行宽。
-    Prose,
-    /// 缩进代码与围栏代码：计入正文篇幅，不检查行宽。
-    Code,
-    /// `BREAKING CHANGE:` 行与末尾 trailer 段：不计篇幅，不检查行宽。
-    Footer,
-}
-
-pub(crate) fn is_comment_line(line: &str) -> bool {
-    line.trim_start().starts_with('#')
-}
-
-/// 去掉剪刀线及其后的 diff。
-pub(crate) fn before_scissors(message: &str) -> &str {
-    if message.starts_with(SCISSORS_LINE) {
-        return "";
-    }
-    match message.find(&format!("\n{SCISSORS_LINE}")) {
-        Some(index) => &message[..=index],
-        None => message,
-    }
-}
-
-/// 校验已剥离注释的提交消息正文：必需正文、篇幅上限与行宽。
-pub(crate) fn body_diagnostics(message: &str) -> Vec<Diagnostic> {
-    let lines: Vec<&str> = message.lines().collect();
-    let roles = line_roles(&lines);
+/// 校验提交消息正文：必需正文、篇幅上限与行宽。
+pub(crate) fn body_diagnostics(doc: &CommitDocument) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
 
-    let body_chars: usize = lines
-        .iter()
-        .zip(&roles)
-        .filter(|(_line, role)| matches!(role, LineRole::Prose | LineRole::Code))
-        .map(|(line, _role)| line.chars().filter(|ch| !ch.is_whitespace()).count())
+    let body_chars: usize = doc
+        .indexed_lines()
+        .filter(|(_, _, role)| matches!(role, LineRole::Prose | LineRole::Code))
+        .map(|(_, line, _)| line.chars().filter(|ch| !ch.is_whitespace()).count())
         .sum();
 
-    let title = lines.first().copied().unwrap_or_default();
+    let title = doc.title();
     if body_chars == 0 && body_required(title) {
         errors.push(Diagnostic::at_line(
             1,
@@ -70,13 +38,13 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<Diagnostic> {
         // 指认首次越过上限的那一行正文，而不是回显标题。
         let mut seen = 0usize;
         let mut over_at: Option<(usize, String)> = None;
-        for (index, (line, role)) in lines.iter().zip(&roles).enumerate() {
+        for (line_number, line, role) in doc.indexed_lines() {
             if !matches!(role, LineRole::Prose | LineRole::Code) {
                 continue;
             }
             seen += line.chars().filter(|ch| !ch.is_whitespace()).count();
             if seen > BODY_MAX_CHARS {
-                over_at = Some((index + 1, (*line).to_string()));
+                over_at = Some((line_number, line.to_string()));
                 break;
             }
         }
@@ -94,8 +62,8 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<Diagnostic> {
         ));
     }
 
-    for (index, (line, role)) in lines.iter().zip(&roles).enumerate() {
-        if *role != LineRole::Prose {
+    for (line_number, line, role) in doc.indexed_lines() {
+        if role != LineRole::Prose {
             continue;
         }
         let width = display_width(line);
@@ -109,12 +77,12 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<Diagnostic> {
             continue;
         }
         let over = width - BODY_MAX_WIDTH;
-        // 标记超出上限的部分：从跨界的那个字符起，到行尾。
+        // 标记超出上限的部分：从跨界的完整字素簇起点到行尾。
         let span = overflow_span(line, BODY_MAX_WIDTH);
         errors.push(
             Diagnostic::at_line(
-                index + 1,
-                *line,
+                line_number,
+                line,
                 format!("正文显示宽度 {width} 列，超过 {BODY_MAX_WIDTH} 列（超出 {over} 列）"),
                 Some(span),
             )
@@ -130,8 +98,6 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<Diagnostic> {
 /// 1. 完整 URL 或路径：含 `://`，或同时含 `/` 与 ASCII 字母数字。含中文也整体不断行。
 /// 2. 纯 ASCII 标识符：不含任何可断字符——普通中文段落靠 UAX #14 在汉字间断行，
 ///    那种行不属于此类。
-///
-/// 判据刻意先做单元识别、再看可拆性：用「是否含汉字」区分中文段落与中文路径是行不通的。
 fn is_single_unbreakable_unit(line: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
@@ -146,8 +112,6 @@ fn is_single_unbreakable_unit(line: &str) -> bool {
 }
 
 /// URL 或文件路径形态：有 scheme，或同时有 `/` 与 ASCII 字母数字，且不含中日韩标点。
-/// 两条排除都必要：前者挡掉「读取/写入」这类纯中文斜杠短语，后者挡掉夹带路径或
-/// `A/B` 缩写的中文长句——那种句子在标点处就应断开，不能整行豁免。
 fn is_url_or_path(text: &str) -> bool {
     let has_ascii_alphanumeric = text.bytes().any(|byte| byte.is_ascii_alphanumeric());
     let has_cjk_punctuation = text.chars().any(is_cjk_punctuation);
@@ -155,8 +119,6 @@ fn is_url_or_path(text: &str) -> bool {
 }
 
 /// 中日韩标点：真正的 URL 与路径不会包含它们。
-/// 区间与原折行器的路径边界定义一致：全角字母数字（`0xFF01..=0xFF60` 的字母数字部分）
-/// 属于路径内容，不算标点；破折号、省略号等分隔符算标点，用于挡下夹带 `A/B` 的中文长句。
 fn is_cjk_punctuation(ch: char) -> bool {
     matches!(ch as u32,
         0x3000..=0x303F          // CJK 标点
@@ -182,7 +144,7 @@ fn is_cjk_breakable(ch: char) -> bool {
             | 0x30000..=0x3FFFD)
 }
 
-/// 返回越过第 `limit` 列那个字符的字节起点到行尾的区间；不超限时返回空区间。
+/// 返回越过第 `limit` 列那个字素簇的字节起点到行尾的区间；不超限时返回空区间。
 fn overflow_span(line: &str, limit: usize) -> (usize, usize) {
     match overflow_byte_offset(line, limit) {
         Some(offset) => (offset, line.len()),
@@ -201,98 +163,22 @@ fn body_required(title: &str) -> bool {
     BODY_REQUIRED_TYPES.contains(&commit_type)
 }
 
-fn line_roles(lines: &[&str]) -> Vec<LineRole> {
-    let mut roles = Vec::with_capacity(lines.len());
-    let mut open_fence = None;
-    for (index, line) in lines.iter().enumerate() {
-        let role = if index == 0 {
-            LineRole::Title
-        } else if let Some(fence) = open_fence {
-            if fence_indent_allowed(line) && is_closing_fence(line, fence) {
-                open_fence = None;
-            }
-            LineRole::Code
-        } else if let Some(fence) = fence_indent_allowed(line)
-            .then(|| opening_fence(line))
-            .flatten()
-        {
-            open_fence = Some(fence);
-            LineRole::Code
-        } else if line.trim().is_empty() {
-            LineRole::Blank
-        } else if line.starts_with('\t') || line.starts_with("    ") {
-            LineRole::Code
-        } else if line.starts_with("BREAKING CHANGE:") {
-            LineRole::Footer
-        } else {
-            LineRole::Prose
-        };
-        roles.push(role);
-    }
-
-    if let Some((start, end)) = trailer_paragraph(lines, &roles) {
-        for role in &mut roles[start..=end] {
-            *role = LineRole::Footer;
-        }
-    }
-    roles
-}
-
-/// CommonMark 规定开、关围栏最多缩进 3 列（Tab 按 4 列制表位计）；缩进更深的围栏符号
-/// 属于代码内容。`markdown_tables` 的围栏判定不区分列表等容器，所以缩进门槛放在这里，
-/// 字符与长度规则仍共用该判定。
-fn fence_indent_allowed(line: &str) -> bool {
-    let mut column = 0;
-    for ch in line.chars() {
-        match ch {
-            ' ' => column += 1,
-            '\t' => column = (column / 4 + 1) * 4,
-            _ => break,
-        }
-        if column > 3 {
-            return false;
-        }
-    }
-    true
-}
-
-/// 末尾段落若每行都是 `Key: value` 形式，即为 trailer 段。
-fn trailer_paragraph(lines: &[&str], roles: &[LineRole]) -> Option<(usize, usize)> {
-    let end = roles.iter().rposition(|role| *role != LineRole::Blank)?;
-    let mut start = end;
-    while start > 0 && roles[start - 1] != LineRole::Blank && roles[start - 1] != LineRole::Title {
-        start -= 1;
-    }
-    if start == 0 || roles[start - 1] != LineRole::Blank {
-        return None;
-    }
-    lines[start..=end]
-        .iter()
-        .all(|line| is_trailer_like(line))
-        .then_some((start, end))
-}
-
-fn is_trailer_like(line: &str) -> bool {
-    let Some((key, value)) = line.split_once(':') else {
-        return false;
-    };
-    let mut chars = key.chars();
-    chars.next().is_some_and(|ch| ch.is_ascii_alphanumeric())
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-        && (value.is_empty() || value.starts_with(' '))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commit_checks::document::{SCISSORS_LINE, before_scissors};
 
     const LONG_CJK: &str = "道路编辑预检在构建器的准入账本上开启一次编译遍，计划在读取任何字段之前按已通过校验的向量长度求出峰值，计划超出操作资源预算时报告记账缺陷。";
+
+    fn check(message: &str) -> Vec<Diagnostic> {
+        body_diagnostics(&CommitDocument::parse_without_git(message))
+    }
 
     #[test]
     fn reports_overwide_prose_line_with_number_and_span() {
         let message = format!("fix(compiler): 补齐停车计划\n\n短行。\n{LONG_CJK}\n\nRefs: #1536\n");
 
-        let errors = body_diagnostics(&message);
+        let errors = check(&message);
 
         assert_eq!(errors.len(), 1, "{errors:?}");
         let error = &errors[0];
@@ -315,11 +201,7 @@ mod tests {
         assert!(display_width(&rest) <= BODY_MAX_WIDTH);
         let message = format!("fix(compiler): 补齐停车计划\n\n{first}\n{rest}\n\nRefs: #1536\n");
 
-        assert!(
-            body_diagnostics(&message).is_empty(),
-            "{:?}",
-            body_diagnostics(&message)
-        );
+        assert!(check(&message).is_empty(), "{:?}", check(&message));
     }
 
     #[test]
@@ -328,7 +210,7 @@ mod tests {
             "fix(compiler): 补齐停车计划\n\n{LONG_CJK}\n\n```text\n{LONG_CJK}\n```\n\n    {LONG_CJK}\n\nBREAKING CHANGE: {LONG_CJK}\n\nHarness: anthropic/claude-code/desktop\nModel: anthropic/claude-opus-5-5\nRefs: #1536\n"
         );
 
-        let errors = body_diagnostics(&message);
+        let errors = check(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
@@ -343,7 +225,7 @@ mod tests {
             "docs(governance)!: 调整规范",
         ] {
             let message = format!("{title}\n\nBREAKING CHANGE: 说明。\n\nRefs: #1\n");
-            let errors = body_diagnostics(&message);
+            let errors = check(&message);
             assert_eq!(errors.len(), 1, "{title}: {errors:?}");
             assert!(errors[0].message.contains("必须有正文"), "{errors:?}");
         }
@@ -353,7 +235,7 @@ mod tests {
             "test: 补充回归",
             "chore: 清理",
         ] {
-            assert!(body_diagnostics(&format!("{title}\n\nRefs: #1\n")).is_empty());
+            assert!(check(&format!("{title}\n\nRefs: #1\n")).is_empty());
         }
     }
 
@@ -363,46 +245,40 @@ mod tests {
         let body = vec![paragraph.as_str(); BODY_MAX_CHARS / 36].join("\n");
         let footer = format!("BREAKING CHANGE: {}", "长".repeat(200));
         let within = format!("feat!: 调整接口\n\n{body}\n\n{footer}\n\nRefs: #1\n");
-        assert!(body_diagnostics(&within).is_empty());
+        assert!(check(&within).is_empty());
 
         let over = format!(
             "feat!: 调整接口\n\n{body}\n\n```\nabcdefghijklmnopqrstuvwxyz\n```\n\n{footer}\n\nRefs: #1\n"
         );
-        let errors = body_diagnostics(&over);
+        let errors = check(&over);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].message.contains("正文超过 800"), "{errors:?}");
     }
 
     #[test]
     fn leaves_unbreakable_long_units_alone() {
-        // 独占一行的长 URL / 路径 / 标识符：没有合法断点，允许超出。
         for unit in [
             format!("https://example.com/{}", "a".repeat(80)),
             format!("docs/{}.md", "road_editing_admission_ledger".repeat(4)),
             format!("derive_canonical_stable_id_v1_{}", "x".repeat(70)),
         ] {
             let message = format!("docs: 记录来源\n\n{unit}\n\nRefs: #1\n");
-            assert!(
-                body_diagnostics(&message).is_empty(),
-                "不可拆长单元应豁免: {unit}"
-            );
+            assert!(check(&message).is_empty(), "不可拆长单元应豁免: {unit}");
         }
     }
 
     #[test]
     fn does_not_exempt_unbreakable_looking_cjk_prose() {
-        // 无空白但全是汉字的长句有中日韩断点，必须折行，不得豁免。
         let line = "道".repeat(80);
         assert!(!is_single_unbreakable_unit(&line));
         let message = format!("docs: 记录来源\n\n{line}\n\nRefs: #1\n");
-        let errors = body_diagnostics(&message);
+        let errors = check(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
 
     #[test]
     fn exempts_cjk_urls_and_paths_as_whole_units() {
-        // 含中文的 URL / 路径是整体单元：含 `/` 与 ASCII 字母数字即成立。
         for unit in [
             format!("https://example.com/{}{}", "道".repeat(20), "路"),
             format!("docs/{}.md", "道路编辑说明".repeat(20)),
@@ -410,7 +286,7 @@ mod tests {
             assert!(is_single_unbreakable_unit(&unit), "应视为整体单元: {unit}");
             let message = format!("docs: 记录来源\n\n{unit}\n\nRefs: #1\n");
             assert!(
-                body_diagnostics(&message).is_empty(),
+                check(&message).is_empty(),
                 "含中文的 URL/路径应豁免: {unit}"
             );
         }
@@ -418,41 +294,37 @@ mod tests {
 
     #[test]
     fn does_not_exempt_supplementary_plane_cjk_prose() {
-        // 补充平面汉字（U+20BB7）同样是双宽且有断点，不得因不在基本平面被误豁免。
         let line = "𠮷".repeat(40);
         assert_eq!(display_width(&line), 80);
         assert!(!is_single_unbreakable_unit(&line));
         let message = format!("docs: 记录来源\n\n{line}\n\nRefs: #1\n");
-        let errors = body_diagnostics(&message);
+        let errors = check(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
 
     #[test]
     fn does_not_exempt_prose_with_inline_path_or_abbreviation() {
-        // 无空格中文长句里夹带 `A/B` 或路径：含中日韩标点，不是 URL/路径，仍须折行。
         let line = "检查A/B配置，当前运行时会根据道路的实际连接关系重新计算后继路径并拒绝所有无法到达目标车道的输入，因此需要在提交前检查配置的一致性。";
         assert!(display_width(line) > 72);
         assert!(!is_single_unbreakable_unit(line), "不得整行豁免");
         let message = format!("fix: 配置检查\n\n{line}\n\nRefs: #1\n");
-        let errors = body_diagnostics(&message);
+        let errors = check(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
 
     #[test]
     fn fullwidth_alphanumeric_path_is_still_exempt() {
-        // 全角字母数字（Ｖ２）是路径内容，不是标点：完整路径仍应豁免。
         let path = format!("docs/道路编辑说明{}.md", "Ｖ２".repeat(16));
         assert!(display_width(&path) > 72, "宽度={}", display_width(&path));
         assert!(is_single_unbreakable_unit(&path), "应豁免: {path}");
         let message = format!("docs: 记录来源\n\n{path}\n\nRefs: #1\n");
-        assert!(body_diagnostics(&message).is_empty(), "{path}");
+        assert!(check(&message).is_empty(), "{path}");
     }
 
     #[test]
     fn dash_or_ellipsis_separated_prose_is_not_exempt() {
-        // 破折号、省略号分隔的是普通正文，不得因含 `A/B` 被当成路径。
         for separator in ["——", "…"] {
             let line = format!(
                 "检查A/B配置{separator}当前运行时会根据道路的实际连接关系重新计算后继路径并拒绝所有无法到达目标车道的输入"
@@ -460,21 +332,19 @@ mod tests {
             assert!(display_width(&line) > 72, "{separator}");
             assert!(!is_single_unbreakable_unit(&line), "不应豁免: {separator}");
             let message = format!("fix: 配置检查\n\n{line}\n\nRefs: #1\n");
-            let errors = body_diagnostics(&message);
+            let errors = check(&message);
             assert_eq!(errors.len(), 1, "{separator}: {errors:?}");
         }
     }
 
     #[test]
     fn does_not_exempt_pure_cjk_slash_phrase() {
-        // 「读取/写入」有 `/` 但无 ASCII 字母数字，不是路径，仍须折行。
         let line = format!("读取/写入{}", "模式".repeat(40));
         assert!(!is_single_unbreakable_unit(&line));
     }
 
     #[test]
     fn marks_the_character_that_crosses_the_limit() {
-        // 71 列 ASCII + 1 个双宽汉字 = 73 列：跨界的是末尾那个汉字。
         let line = format!("a{}", "中".repeat(36));
         assert_eq!(display_width(&line), 73);
         let (start, end) = overflow_span(&line, BODY_MAX_WIDTH);
@@ -494,7 +364,6 @@ mod tests {
         let line = "占用索引不是当前状态建成、车型缺少制动参数或暂存分配失败时，回退逐车检查。";
         assert_eq!(display_width(line), 74);
         let (start, end) = overflow_span(line, BODY_MAX_WIDTH);
-        // 该行 74 列：第 72 列落在「查」之后，标记自句号到行尾。
         assert_eq!(
             &line[..start],
             "占用索引不是当前状态建成、车型缺少制动参数或暂存分配失败时，回退逐车检查"
@@ -505,25 +374,19 @@ mod tests {
 
     #[test]
     fn combining_marks_do_not_inflate_display_width() {
-        // 25 次 "e\u{0301} " 按 Unicode 显示宽度为 50 列，远低于 72 列上限。
         let line = "e\u{0301} ".repeat(25);
         assert_eq!(display_width(&line), 50);
         let message = format!("docs: 组合字符宽度\n\n{line}\n\nRefs: #1660\n");
-        assert!(
-            body_diagnostics(&message).is_empty(),
-            "{:?}",
-            body_diagnostics(&message)
-        );
+        assert!(check(&message).is_empty(), "{:?}", check(&message));
     }
 
     #[test]
     fn combining_marks_over_limit_report_exact_width_and_span() {
-        // 36 次 "e\u{0301} " 恰好 72 列，追加 "tail" 后为 76 列。
         let prefix = "e\u{0301} ".repeat(36);
         let line = format!("{prefix}tail");
         assert_eq!(display_width(&line), 76);
         let message = format!("docs: 组合字符超宽\n\n{line}\n\nRefs: #1660\n");
-        let errors = body_diagnostics(&message);
+        let errors = check(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
             errors[0].message.contains("显示宽度 76 列"),
@@ -538,11 +401,10 @@ mod tests {
 
     #[test]
     fn emoji_crossing_limit_marks_full_grapheme_and_trailing_text() {
-        // 71 列前缀 + 2 列 ❤️ + 1 列 x = 74 列：标记应从完整 ❤️ 开始，覆盖 ❤️x（3 列）。
         let prefix = format!("{}a", "a ".repeat(35));
         let line = format!("{prefix}❤️x");
         let message = format!("docs: 表情跨界\n\n{line}\n\nRefs: #1660\n");
-        let errors = body_diagnostics(&message);
+        let errors = check(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         let location = errors[0].location.as_ref().expect("location");
         let (start, end) = location.span.expect("span");

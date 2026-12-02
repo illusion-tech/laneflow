@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 const REGISTRY_PATH: &str = "xtask/data/harness-registry.json";
-const REGISTRY_JSON: &str = include_str!("../data/harness-registry.json");
+const REGISTRY_JSON: &str = include_str!("../../data/harness-registry.json");
 static REGISTRY: LazyLock<Result<HarnessRegistry, String>> =
     LazyLock::new(|| HarnessRegistry::parse(REGISTRY_JSON));
 

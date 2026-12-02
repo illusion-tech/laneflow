@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::markdown_fence::{is_closing_fence, opening_fence};
 use crate::text_width::display_width;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -10,12 +11,6 @@ enum Alignment {
     Right,
     Center,
     None,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Fence {
-    marker: char,
-    length: usize,
 }
 
 /// format-md-tables 命令入口：收集目标路径下的全部 Markdown 文件并格式化其中表格；`--check` 模式只校验不写回。
@@ -165,24 +160,6 @@ pub(crate) fn format_markdown(content: &str) -> String {
     }
 
     output.join(line_ending)
-}
-
-/// CommonMark 围栏开头：`  ` 或 `~` 至少连续 3 个。
-pub(crate) fn opening_fence(line: &str) -> Option<Fence> {
-    let trimmed = line.trim_start();
-    let marker = match trimmed.chars().next()? {
-        marker @ ('`' | '~') => marker,
-        _ => return None,
-    };
-    let length = trimmed.chars().take_while(|ch| *ch == marker).count();
-    (length >= 3).then_some(Fence { marker, length })
-}
-
-/// 与开围栏同一字符、长度不短于开围栏且其后只有空白的行。
-pub(crate) fn is_closing_fence(line: &str, fence: Fence) -> bool {
-    let trimmed = line.trim_start();
-    let marker_length = trimmed.chars().take_while(|ch| *ch == fence.marker).count();
-    marker_length >= fence.length && trimmed[marker_length..].trim().is_empty()
 }
 
 fn format_table(lines: &[&str]) -> Vec<String> {

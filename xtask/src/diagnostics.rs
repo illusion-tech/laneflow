@@ -52,25 +52,6 @@ impl Diagnostic {
         }
     }
 
-    /// 根据 1 起始行号从源码行切片中构造定位诊断；行号缺失或越界时退化为纯文本，不猜行。
-    pub(crate) fn at_indexed_line(
-        lines: &[&str],
-        line: Option<usize>,
-        message: impl Into<String>,
-        span: Option<(usize, usize)>,
-    ) -> Self {
-        let Some(line_number) = line else {
-            return Self::plain(message);
-        };
-        let Some(source) = line_number
-            .checked_sub(1)
-            .and_then(|index| lines.get(index).copied())
-        else {
-            return Self::plain(message);
-        };
-        Self::at_line(line_number, source, message, span)
-    }
-
     /// 为诊断附加补充提示。
     pub(crate) fn with_note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
