@@ -38,6 +38,73 @@ fn pinned_observation() -> observe::EmissionObservation {
 
 #[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
+fn pinned_short_internal_turns_use_the_same_source_fit_bound() {
+    let observation = pinned_observation();
+    // 设计页公布的向外舍入界，单位为米。
+    let mut targets = BTreeMap::from([
+        ("sumo::-25490_4_0", (0.0825, 0.0664)),
+        ("sumo::-19726_2_0", (0.1637, 0.0681)),
+    ]);
+    for ((id, emission), input) in observation.edges.into_iter().zip(observation.inputs) {
+        let Some((lower_floor, reference_ceiling)) = targets.remove(id.as_str()) else {
+            continue;
+        };
+        assert!(matches!(emission, observe::EdgeEmission::Failed(_)));
+        let reference = reference_emitted_polyline(&input, 3 * input.points.len());
+        let limits = sampler::reshape::quality::fit_with_handle(
+            &polyline_as_controls(&reference),
+            &input.points,
+            &mut review_handle(),
+        )
+        .unwrap();
+        let canonical_source = input
+            .points
+            .iter()
+            .map(|p| p.map(|v| f64::from(v as f32)))
+            .collect::<Vec<_>>();
+        let raw_fit = sampler::reshape::quality::fit_with_handle(
+            &polyline_as_controls(&canonical_source),
+            &input.points,
+            &mut review_handle(),
+        )
+        .unwrap();
+        assert!(raw_fit.within(limits), "{id}: source polyline fit");
+        assert!(
+            !sampler::short_turn::emits(&input.points),
+            "{id}: source turns"
+        );
+        let clamps = input.clamps.map(Option::unwrap);
+        let bound = sampler::short_turn::reverse_bound(
+            &input.points,
+            clamps[0],
+            limits.curve_to_source_estimate_m,
+        )
+        .expect("fixed planar turn inside the source strip");
+        let trials = sampler::short_turn::arc_trials(&input.points, clamps, limits);
+        println!(
+            "{id} source_height_m={:.6} reverse_lower_m={:.6} reference_m={:.6}/{:.6} trials={trials:?}",
+            bound.source_height_m,
+            bound.reverse_lower_m,
+            limits.curve_to_source_estimate_m,
+            limits.source_to_curve_estimate_m
+        );
+        assert!(
+            bound.reverse_lower_m > lower_floor
+                && limits.source_to_curve_estimate_m < reference_ceiling
+                && lower_floor > reference_ceiling,
+            "{id}: {bound:?}, {limits:?}"
+        );
+        assert!(trials.emitted > 0, "{id}: {trials:?}");
+        assert_eq!(trials.joint, 0, "{id}: {trials:?}");
+    }
+    assert!(
+        targets.is_empty(),
+        "missing fixed source edges: {targets:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires pinned LUST_SOURCE_DIR"]
 fn pinned_successful_internal_seams_and_all_users() {
     let observation = pinned_observation();
     let mut traffic = observation.traffic.unwrap();

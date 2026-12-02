@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::output::emit::observe::EdgeInput;
 
+pub(in crate::output) mod short_turn;
+
 pub(crate) const PROGRAM_LIMIT: usize = 8;
 pub(crate) const PARTITION_LIMIT: u64 = 32_768;
 pub(crate) const EVALUATION_LIMIT: u64 = 32_000_000;
