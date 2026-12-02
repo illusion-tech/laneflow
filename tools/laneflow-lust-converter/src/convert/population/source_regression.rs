@@ -74,6 +74,11 @@ fn pinned_lust_population_source_regression() {
     let records = select_population(&vehicles, true).expect("production population");
     assert_eq!(records.len(), POPULATION_SELECTED_COUNT);
     assert_eq!(records[0].vehicle_id, FROZEN_FIRST_SELECTED_ID);
+    let counts: Vec<_> = LUST_PASSENGER_VTYPE_IDS
+        .iter()
+        .map(|&id| records.iter().filter(|record| record.type_id == id).count())
+        .collect();
+    assert_eq!(counts, [4_017, 2_061, 1_953, 976, 474, 519]);
     assert_eq!(
         records
             .iter()
@@ -112,7 +117,12 @@ fn pinned_lust_population_source_regression() {
     let vtypes_xml = read_verified(&verified, "scenario/vtypes.add.xml").expect("verified vTypes");
     let vtypes = crate::sumo::parse_vtypes_xml(&vtypes_xml).expect("source vehicle types");
     arrival::check_source_stations(&network, &records, &vtypes);
-    arrival::check_isolated_source_trip(&network, &records, &vehicles, &vtypes);
+    let profiles = crate::convert::profiles::VehicleProfiles::read_verified(
+        &verified,
+        crate::config::Delivery::Executable,
+    )
+    .unwrap();
+    arrival::check_isolated_source_trip(&network, &records, &vehicles, &profiles);
     drop(topology);
     drop(network);
     drop(net_xml);
@@ -145,6 +155,11 @@ fn pinned_lust_population_source_regression() {
     let report_bytes = fs::read(&outputs.conversion_report).unwrap();
     let report: Value = serde_json::from_slice(&report_bytes).unwrap();
     assert_eq!(report["formatVersion"], "0.3");
+    assert!(
+        report["normalization"]
+            .get("vehicleGeometryDerivationId")
+            .is_none()
+    );
     assert_eq!(
         report["population"]["derivationId"],
         POPULATION_DERIVATION_ID

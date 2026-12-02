@@ -34,6 +34,7 @@ pub(crate) struct RecoveredEdge {
 /// Inputs used to build a conversion report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConversionReportInput {
+    pub(super) vehicle_geometry_derivation_id: Option<&'static str>,
     pub(super) geometry_recovery: BTreeMap<String, RecoveredEdge>,
     pub external_edge_count: u64,
     pub external_lane_count: u64,
@@ -108,6 +109,8 @@ struct ReportHealth {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportNormalization {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vehicle_geometry_derivation_id: Option<&'static str>,
     junction_count: u64,
     movement_count: u64,
     maneuver_path_count: u64,
@@ -167,6 +170,51 @@ struct ReportDigests {
 }
 
 /// Serialize the conversion report JSON (pretty + trailing newline).
+pub(crate) fn build_static_report(
+    artifacts: &crate::convert::topology::StaticConversionArtifacts,
+    network: &crate::sumo::SumoNetwork,
+    manifest: &[u8],
+    parking_polygon_count: u64,
+    require_lust_population_count: bool,
+) -> Result<Vec<u8>> {
+    let counts = &artifacts.topology.counts;
+    build_conversion_report(&ConversionReportInput {
+        vehicle_geometry_derivation_id: artifacts.vehicle_geometry_derivation_id,
+        geometry_recovery: artifacts.topology.geometry_recovery.clone(),
+        external_edge_count: network.external_edge_count() as u64,
+        external_lane_count: network.external_lane_count() as u64,
+        connection_count: network.connections.len() as u64,
+        junction_count: counts.junctions,
+        movement_count: counts.movements,
+        maneuver_path_count: counts.maneuver_paths,
+        route_catalog_count: artifacts.route_count as u64,
+        vehicle_profile_count: counts.vehicle_profiles,
+        signal_controller_count: counts.signal_controllers,
+        signal_group_count: counts.signal_groups,
+        signal_phase_count: counts.signal_phases,
+        stop_line_count: counts.stop_lines,
+        maneuver_gate_count: counts.maneuver_gates,
+        population_record_count: artifacts.population_record_count as u64,
+        population_ordinals: artifacts.population_ordinals.clone(),
+        require_lust_population_count,
+        parking_registry_empty: counts.parking_registry_empty,
+        parking_polygon_count,
+        unclaimed_signal_arms: artifacts.signal_health.clone(),
+        major_minor_green_collapsed: true,
+        network_lfca_bytes: artifacts
+            .routes_toml
+            .as_ref()
+            .map(|_| artifacts.topology.network_lfca.clone()),
+        infeasibility_survey_bytes: artifacts
+            .topology
+            .infeasibility_report
+            .as_ref()
+            .map(|r| r.rendered.as_bytes().to_vec()),
+        routes_toml_bytes: artifacts.routes_toml.clone(),
+        manifest_bytes: manifest.to_vec(),
+    })
+}
+
 pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>> {
     let report = ConversionReport {
         geometry_recovery: &input.geometry_recovery,
@@ -192,6 +240,7 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
                 .collect(),
         },
         normalization: ReportNormalization {
+            vehicle_geometry_derivation_id: input.vehicle_geometry_derivation_id,
             junction_count: input.junction_count,
             movement_count: input.movement_count,
             maneuver_path_count: input.maneuver_path_count,
@@ -257,6 +306,7 @@ mod tests {
         let routes = b"format_version = \"0.1\"\n".to_vec();
         let manifest = b"manifest_version = 1\n".to_vec();
         let report = build_conversion_report(&ConversionReportInput {
+            vehicle_geometry_derivation_id: None,
             geometry_recovery: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,
@@ -310,6 +360,7 @@ mod tests {
         assert!(text.contains("\"sourceVehicleOrdinal\": 41"));
         assert!(!text.contains("conversionReport"));
         let again = build_conversion_report(&ConversionReportInput {
+            vehicle_geometry_derivation_id: None,
             geometry_recovery: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,

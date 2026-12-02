@@ -28,12 +28,11 @@ UTF-8 ID 次键。转换报告为 `formatVersion=0.3`，明确携带 `population
 来源、制品与 provenance 仍以 SHA-256 校验。人口迁移与诊断证据见
 固定提交中的 [#1053 研究记录][lust-population-v2-readme]。
 
-编制可运行制品时，乘用车的 SUMO `vType` 须提供 `param` 子项，键使用
-`laneflow.geometry.` 前缀。`configuration=1` 表示刚性双轴前轮转向，七个距离字段
-`wheelbase_m`、`track_width_m`、`reference_height_m`、`rear_overhang_m`、`width_m`、
-`bottom_height_m`、`top_height_m` 以米计。两个转向上限 `max_steering_angle_rad` 与
-`max_steering_rate_rad_s` 分别以弧度和弧度每秒计。实际来源缺项时，编制错误指向具体车型。
-仓库最小样例中的尺寸仅描述该合成样例。固定 LuST 来源的道路诊断模式可以在缺少车型几何时生成道路调查报告。
+可执行转换从核验过的 `scenario/vtypes.add.xml` 读取六款乘用车，按车型 ID 和来源总长绑定
+[`lust-v2-passenger-geometry-v1` 工程材料][lust-vehicle-geometry]。原文件提供车长和动力学，
+材料给出轴距、轮距、车身包络和转向上限。成功交付时，转换报告在
+`normalization.vehicleGeometryDerivationId` 记录材料版本。道路诊断可以直接消费原始车型。
+独立夹具通过 `laneflow.geometry.*` 显式提供几何，其参数仅描述该夹具。
 
 ## 用法
 
@@ -61,11 +60,13 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored full
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored verified_record_with_tampered_bytes_fails_closed
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored lust_stub_weld_candidates_match_manifest
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_lust_population_source_regression
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_passenger_material_round_trips_in_a_controlled_junction
 ```
 
 人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
-的整条行程和原始道路。该行程在 `--32338_0` 的来源位置为 51,235 毫米。固定车型缺少车身几何时
-转换会报告缺项；测试宿主补齐几何后，生成的目录可读回并登记，车辆在编译车道的 51,236 毫米处完成。
+的整条行程和原始道路。该车使用来源车型 `passenger1`，在 `--32338_0` 的来源位置为
+51,235 毫米。读回目录并登记后，该车在编译车道的 51,236 毫米处完成。受控路口回归另行
+读回六款固定源车型的毫米尺寸、转向上限与各自的路线绑定。
 
 S0F 邻接普查（另需**不存在**的 `S0F_OUTPUT_DIR`）：
 
@@ -143,4 +144,5 @@ output_dir = "E:/data/laneflow-lust-out"
 converter 自带 `licenses/NOTICE` 与 `licenses/ODbL-1.0.txt`；upstream `LICENSE.md` 从 pinned source 复制。
 
 [real-road-workloads]: ../../docs/design/real-road-workloads.md
+[lust-vehicle-geometry]: ../../docs/design/lust-passenger-vehicle-geometry.md
 [lust-population-v2-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1053-lust-population-v2/README.md

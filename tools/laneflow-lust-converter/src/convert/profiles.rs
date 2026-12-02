@@ -1,10 +1,17 @@
 //! Convert SUMO passenger vTypes into Traffic vehicleProfiles (§3.4).
 
+mod material;
+#[cfg(test)]
+mod publication;
+
 use crate::{
     Error, Result,
+    config::Delivery,
     output::model::VehicleProfile,
-    sumo::{SUMO_ID_PREFIX, vtype::SumoVType},
+    source::{VerifiedSourceSet, read_verified},
+    sumo::{SUMO_ID_PREFIX, parse_vtypes_xml, vtype::SumoVType},
 };
+use laneflow_compiler::RoadVehicleGeometryInput;
 
 /// Exact passenger vType IDs accepted by LuST v1 static conversion.
 pub const LUST_PASSENGER_VTYPE_IDS: &[&str] = &[
@@ -19,6 +26,46 @@ pub const LUST_PASSENGER_VTYPE_IDS: &[&str] = &[
 const EMERGENCY_DECELERATION: f64 = 8.0;
 const TIME_HEADWAY: f64 = 1.0;
 
+/// 车型行与实际使用的工程材料一起传递给路线编制和交付报告。
+pub(crate) struct VehicleProfiles {
+    rows: Vec<VehicleProfile>,
+    pub(super) derivation_id: Option<&'static str>,
+}
+
+impl VehicleProfiles {
+    pub(crate) fn rows(&self) -> &[VehicleProfile] {
+        &self.rows
+    }
+
+    pub(crate) fn read_verified(source: &VerifiedSourceSet, delivery: Delivery) -> Result<Self> {
+        let xml = read_verified(source, "scenario/vtypes.add.xml")?;
+        let vtypes = select_passenger_vtypes(&parse_vtypes_xml(&xml)?)?;
+        match delivery {
+            Delivery::Executable => Self::engineered(&vtypes),
+            Delivery::Diagnostic => Self::declared(&vtypes),
+        }
+    }
+
+    fn engineered(vtypes: &[SumoVType]) -> Result<Self> {
+        Ok(Self {
+            rows: material::bind(vtypes)?,
+            derivation_id: Some(material::DERIVATION_ID),
+        })
+    }
+
+    fn declared(vtypes: &[SumoVType]) -> Result<Self> {
+        Ok(Self {
+            rows: convert_vehicle_profiles(vtypes)?,
+            derivation_id: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn explicit_xml(xml: &str) -> Result<Self> {
+        Self::declared(&select_passenger_vtypes(&parse_vtypes_xml(xml)?)?)
+    }
+}
+
 /// Select only passenger vTypes from a parsed vtypes file (drops bus for health-aware callers).
 ///
 /// The LuST source file contains a bus type for health anchors; static profile conversion
@@ -28,10 +75,10 @@ pub fn select_passenger_vtypes(vtypes: &[SumoVType]) -> Result<Vec<SumoVType>> {
     for vtype in vtypes {
         match vtype.v_class.as_str() {
             "passenger" => passengers.push(vtype.clone()),
-            "bus" => {}
+            "bus" if !LUST_PASSENGER_VTYPE_IDS.contains(&vtype.id.as_str()) => {}
             other => {
                 return Err(Error::SumoModel(format!(
-                    "unknown vType class {other:?} for id {:?}",
+                    "unexpected vType class {other:?} for id {:?}",
                     vtype.id
                 )));
             }
@@ -45,6 +92,13 @@ pub fn select_passenger_vtypes(vtypes: &[SumoVType]) -> Result<Vec<SumoVType>> {
 /// Bus and unknown classes are source-selection errors. Exactly the six pinned
 /// passenger IDs must be present.
 pub(crate) fn convert_vehicle_profiles(vtypes: &[SumoVType]) -> Result<Vec<VehicleProfile>> {
+    normalize(vtypes, geometry)
+}
+
+fn normalize(
+    vtypes: &[SumoVType],
+    geometry: impl Fn(&SumoVType) -> Result<Option<RoadVehicleGeometryInput>>,
+) -> Result<Vec<VehicleProfile>> {
     let mut profiles = Vec::with_capacity(LUST_PASSENGER_VTYPE_IDS.len());
     for vtype in vtypes {
         match vtype.v_class.as_str() {
@@ -70,7 +124,7 @@ pub(crate) fn convert_vehicle_profiles(vtypes: &[SumoVType]) -> Result<Vec<Vehic
             }
             "bus" => {
                 return Err(Error::SumoModel(format!(
-                    "bus vType {:?} is a source selection error for LuST v1 static profiles",
+                    "vType {:?} has class bus in LuST passenger profiles",
                     vtype.id
                 )));
             }
@@ -84,18 +138,18 @@ pub(crate) fn convert_vehicle_profiles(vtypes: &[SumoVType]) -> Result<Vec<Vehic
     }
 
     profiles.sort_by(|left, right| left.id.cmp(&right.id));
-    let expected = LUST_PASSENGER_VTYPE_IDS
-        .iter()
-        .map(|id| format!("{SUMO_ID_PREFIX}{id}"))
-        .collect::<Vec<_>>();
-    let actual = profiles
-        .iter()
-        .map(|profile| profile.id.clone())
-        .collect::<Vec<_>>();
-    if actual != expected {
+    if let Some(pair) = profiles.windows(2).find(|pair| pair[0].id == pair[1].id) {
         return Err(Error::SumoModel(format!(
-            "passenger profile set mismatch: expected {expected:?}, got {actual:?}"
+            "duplicate passenger vType {}",
+            pair[0].id
         )));
+    }
+    for &expected in LUST_PASSENGER_VTYPE_IDS {
+        if !vtypes.iter().any(|vtype| vtype.id == expected) {
+            return Err(Error::SumoModel(format!(
+                "missing passenger vType {SUMO_ID_PREFIX}{expected}"
+            )));
+        }
     }
     Ok(profiles)
 }

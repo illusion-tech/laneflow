@@ -1,11 +1,9 @@
 use crate::{
     Result,
     convert::{
+        profiles::VehicleProfiles,
         routes::compiled::checked_revision,
-        topology::{
-            StaticConversionArtifacts, TopologyConvertOptions,
-            convert_static_from_xml_with_due_and_source,
-        },
+        topology::{StaticConversionArtifacts, TopologyConvertOptions, convert_static_from_inputs},
     },
     output::{
         digest::sha256_digest, emit::LUST_NAMESPACE, geom::ReportSource,
@@ -38,10 +36,10 @@ fn convert(net: &str, due: &str) -> Result<StaticConversionArtifacts> {
 }
 
 fn convert_with_signals(net: &str, tll: &str, due: &str) -> Result<StaticConversionArtifacts> {
-    convert_static_from_xml_with_due_and_source(
+    convert_static_from_inputs(
         net,
         tll,
-        VTYPES,
+        &VehicleProfiles::explicit_xml(VTYPES)?,
         [due, "<routes/>", "<routes/>"],
         &TopologyConvertOptions::default(),
         ReportSource::xml_unverified(sha256_digest(net.as_bytes())),

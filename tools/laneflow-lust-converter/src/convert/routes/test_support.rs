@@ -7,14 +7,11 @@ use crate::{
     convert::{
         junction::{NormalizedTopology, StubWeldGate, normalize_junctions},
         population::{PopulationOrdinal, PopulationRecord, select_population},
-        profiles::{convert_vehicle_profiles, select_passenger_vtypes},
+        profiles::VehicleProfiles,
         topology::{StaticConversionArtifacts, TopologyConvertOptions, convert_static_with_due},
     },
     output::{digest::sha256_digest, geom::ReportSource},
-    sumo::{
-        DueVehicle, SumoNetwork, parse_due_routes_xml_filtered, parse_sumo_network_xml,
-        parse_vtypes_xml,
-    },
+    sumo::{DueVehicle, SumoNetwork, parse_due_routes_xml_filtered, parse_sumo_network_xml},
 };
 
 pub(crate) const NO_COMPLETE_ROUTE_ERROR: &str =
@@ -135,9 +132,7 @@ impl RouteFixture {
         options: &TopologyConvertOptions,
     ) -> crate::Result<StaticConversionArtifacts> {
         let network = self.network();
-        let vtypes = parse_vtypes_xml(VTYPES).expect("parse A0 vtypes");
-        let passengers = select_passenger_vtypes(&vtypes).expect("select A0 profiles");
-        let profiles = convert_vehicle_profiles(&passengers).expect("convert A0 profiles");
+        let profiles = VehicleProfiles::explicit_xml(VTYPES)?;
         let vehicles = self.due_vehicles(true);
         convert_static_with_due(
             &network,
