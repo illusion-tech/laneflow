@@ -723,6 +723,11 @@ impl OccupancyScratch {
         Ok(())
     }
 
+    /// 反向表是否已按 `edge_count` 条边建好。
+    pub(crate) fn maneuver_upstream_ready(&self, edge_count: usize) -> bool {
+        edge_count > 0 && self.maneuver_upstream_offsets.len() == edge_count.saturating_add(1)
+    }
+
     pub(crate) fn maneuver_upstream(
         &self,
         edge: laneflow_static_contract::LaneEdgeOrdinal,

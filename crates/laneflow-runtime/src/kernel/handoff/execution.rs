@@ -1038,7 +1038,10 @@ impl StepWorkspace<'_> {
                 Some(vehicle.handle),
                 &physical,
                 Some(&grants),
-                Some(entrants),
+                Some(super::entrants::EntrantSearch {
+                    scratch: &mut *entrants,
+                    upstream: &self.workspace.occupancy_scratch,
+                }),
             )
             .map_err(|_| StepError::HandoffUnproven)?;
             if entrants.side_blockers.iter().any(Option::is_some) {
@@ -1501,7 +1504,10 @@ impl StepWorkspace<'_> {
             Some(vehicle.handle),
             physical,
             Some(grants),
-            Some(entrants),
+            Some(super::entrants::EntrantSearch {
+                scratch: &mut *entrants,
+                upstream: &self.workspace.occupancy_scratch,
+            }),
         )
         .map_err(|_| StepError::HandoffUnproven)?;
         if entrants.side_blockers.iter().any(Option::is_some)
