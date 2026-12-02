@@ -70,7 +70,7 @@ fn help_and_version_go_to_stdout_with_zero_exit() {
 
     let version = run(&["--version"]);
     assert!(version.status.success());
-    assert!(stdout(&version).contains("LFCA 8 / LFSM 9 / LFSD 7 / LFCP 2"));
+    assert!(stdout(&version).contains("LFCA 9 / LFSM 10 / LFSD 8 / LFCP 2"));
 }
 
 #[test]

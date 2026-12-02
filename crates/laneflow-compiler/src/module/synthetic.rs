@@ -2763,6 +2763,7 @@ impl SyntheticModuleBuilder {
         }
         let declaration = TypedAstDeclaration::RoadSection(RoadSectionDeclaration {
             extents: Box::new([]),
+            gaps: Box::new([]),
             header: DeclarationHeader::module_scoped(
                 EntityKind::RoadSection,
                 Arc::clone(&stable_key),

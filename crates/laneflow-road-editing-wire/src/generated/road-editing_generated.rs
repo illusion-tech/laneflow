@@ -5121,6 +5121,290 @@ impl ::core::fmt::Debug for BoundaryExtent<'_> {
       ds.finish()
   }
 }
+pub enum GapSupportOffset {}
+#[derive(Copy, Clone, PartialEq)]
+
+pub struct GapSupport<'a> {
+  pub _tab: ::flatbuffers::Table<'a>,
+}
+
+impl<'a> ::flatbuffers::Follow<'a> for GapSupport<'a> {
+  type Inner = GapSupport<'a>;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    Self { _tab: unsafe { ::flatbuffers::Table::new(buf, loc) } }
+  }
+}
+
+impl<'a> GapSupport<'a> {
+  pub const VT_LOCAL_KEY: ::flatbuffers::VOffsetT = 4;
+  pub const VT_LOW: ::flatbuffers::VOffsetT = 6;
+  pub const VT_HIGH: ::flatbuffers::VOffsetT = 8;
+
+  #[inline]
+  pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
+    GapSupport { _tab: table }
+  }
+  #[allow(unused_mut)]
+  pub fn create<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: ::flatbuffers::Allocator + 'bldr>(
+    _fbb: &'mut_bldr mut ::flatbuffers::FlatBufferBuilder<'bldr, A>,
+    args: &'args GapSupportArgs<'args>
+  ) -> ::flatbuffers::WIPOffset<GapSupport<'bldr>> {
+    let mut builder = GapSupportBuilder::new(_fbb);
+    if let Some(x) = args.high { builder.add_high(x); }
+    if let Some(x) = args.low { builder.add_low(x); }
+    if let Some(x) = args.local_key { builder.add_local_key(x); }
+    builder.finish()
+  }
+
+
+  #[inline]
+  pub fn local_key(&self) -> &'a str {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(GapSupport::VT_LOCAL_KEY, None).unwrap()}
+  }
+  #[inline]
+  pub fn low(&self) -> &'a BoundaryStation {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<BoundaryStation>(GapSupport::VT_LOW, None).unwrap()}
+  }
+  #[inline]
+  pub fn high(&self) -> &'a BoundaryStation {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<BoundaryStation>(GapSupport::VT_HIGH, None).unwrap()}
+  }
+}
+
+impl ::flatbuffers::Verifiable for GapSupport<'_> {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.visit_table(pos)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("local_key", Self::VT_LOCAL_KEY, true)?
+     .visit_field::<BoundaryStation>("low", Self::VT_LOW, true)?
+     .visit_field::<BoundaryStation>("high", Self::VT_HIGH, true)?
+     .finish();
+    Ok(())
+  }
+}
+pub struct GapSupportArgs<'a> {
+    pub local_key: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub low: Option<&'a BoundaryStation>,
+    pub high: Option<&'a BoundaryStation>,
+}
+impl<'a> Default for GapSupportArgs<'a> {
+  #[inline]
+  fn default() -> Self {
+    GapSupportArgs {
+      local_key: None, // required field
+      low: None, // required field
+      high: None, // required field
+    }
+  }
+}
+
+pub struct GapSupportBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> {
+  fbb_: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+  start_: ::flatbuffers::WIPOffset<::flatbuffers::TableUnfinishedWIPOffset>,
+}
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> GapSupportBuilder<'a, 'b, A> {
+  #[inline]
+  pub fn add_local_key(&mut self, local_key: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(GapSupport::VT_LOCAL_KEY, local_key);
+  }
+  #[inline]
+  pub fn add_low(&mut self, low: &BoundaryStation) {
+    self.fbb_.push_slot_always::<&BoundaryStation>(GapSupport::VT_LOW, low);
+  }
+  #[inline]
+  pub fn add_high(&mut self, high: &BoundaryStation) {
+    self.fbb_.push_slot_always::<&BoundaryStation>(GapSupport::VT_HIGH, high);
+  }
+  #[inline]
+  pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> GapSupportBuilder<'a, 'b, A> {
+    let start = _fbb.start_table();
+    GapSupportBuilder {
+      fbb_: _fbb,
+      start_: start,
+    }
+  }
+  #[inline]
+  pub fn finish(self) -> ::flatbuffers::WIPOffset<GapSupport<'a>> {
+    let o = self.fbb_.end_table(self.start_);
+    self.fbb_.required(o, GapSupport::VT_LOCAL_KEY,"local_key");
+    self.fbb_.required(o, GapSupport::VT_LOW,"low");
+    self.fbb_.required(o, GapSupport::VT_HIGH,"high");
+    ::flatbuffers::WIPOffset::new(o.value())
+  }
+}
+
+impl ::core::fmt::Debug for GapSupport<'_> {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+    let mut ds = f.debug_struct("GapSupport");
+      ds.field("local_key", &self.local_key());
+      ds.field("low", &self.low());
+      ds.field("high", &self.high());
+      ds.finish()
+  }
+}
+pub enum LaneGapOffset {}
+#[derive(Copy, Clone, PartialEq)]
+
+pub struct LaneGap<'a> {
+  pub _tab: ::flatbuffers::Table<'a>,
+}
+
+impl<'a> ::flatbuffers::Follow<'a> for LaneGap<'a> {
+  type Inner = LaneGap<'a>;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    Self { _tab: unsafe { ::flatbuffers::Table::new(buf, loc) } }
+  }
+}
+
+impl<'a> LaneGap<'a> {
+  pub const VT_LEFT: ::flatbuffers::VOffsetT = 4;
+  pub const VT_RIGHT: ::flatbuffers::VOffsetT = 6;
+  pub const VT_WIDTH: ::flatbuffers::VOffsetT = 8;
+  pub const VT_SUPPORT: ::flatbuffers::VOffsetT = 10;
+
+  #[inline]
+  pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
+    LaneGap { _tab: table }
+  }
+  #[allow(unused_mut)]
+  pub fn create<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: ::flatbuffers::Allocator + 'bldr>(
+    _fbb: &'mut_bldr mut ::flatbuffers::FlatBufferBuilder<'bldr, A>,
+    args: &'args LaneGapArgs<'args>
+  ) -> ::flatbuffers::WIPOffset<LaneGap<'bldr>> {
+    let mut builder = LaneGapBuilder::new(_fbb);
+    if let Some(x) = args.support { builder.add_support(x); }
+    if let Some(x) = args.width { builder.add_width(x); }
+    if let Some(x) = args.right { builder.add_right(x); }
+    if let Some(x) = args.left { builder.add_left(x); }
+    builder.finish()
+  }
+
+
+  #[inline]
+  pub fn left(&self) -> BoundaryMember<'a> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<BoundaryMember>>(LaneGap::VT_LEFT, None).unwrap()}
+  }
+  #[inline]
+  pub fn right(&self) -> BoundaryMember<'a> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<BoundaryMember>>(LaneGap::VT_RIGHT, None).unwrap()}
+  }
+  #[inline]
+  pub fn width(&self) -> &'a LinearWidthProfile {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<LinearWidthProfile>(LaneGap::VT_WIDTH, None).unwrap()}
+  }
+  #[inline]
+  pub fn support(&self) -> ::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<GapSupport<'a>>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<GapSupport>>>>(LaneGap::VT_SUPPORT, None).unwrap()}
+  }
+}
+
+impl ::flatbuffers::Verifiable for LaneGap<'_> {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.visit_table(pos)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<BoundaryMember>>("left", Self::VT_LEFT, true)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<BoundaryMember>>("right", Self::VT_RIGHT, true)?
+     .visit_field::<LinearWidthProfile>("width", Self::VT_WIDTH, true)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<GapSupport>>>>("support", Self::VT_SUPPORT, true)?
+     .finish();
+    Ok(())
+  }
+}
+pub struct LaneGapArgs<'a> {
+    pub left: Option<::flatbuffers::WIPOffset<BoundaryMember<'a>>>,
+    pub right: Option<::flatbuffers::WIPOffset<BoundaryMember<'a>>>,
+    pub width: Option<&'a LinearWidthProfile>,
+    pub support: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<GapSupport<'a>>>>>,
+}
+impl<'a> Default for LaneGapArgs<'a> {
+  #[inline]
+  fn default() -> Self {
+    LaneGapArgs {
+      left: None, // required field
+      right: None, // required field
+      width: None, // required field
+      support: None, // required field
+    }
+  }
+}
+
+pub struct LaneGapBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> {
+  fbb_: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+  start_: ::flatbuffers::WIPOffset<::flatbuffers::TableUnfinishedWIPOffset>,
+}
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> LaneGapBuilder<'a, 'b, A> {
+  #[inline]
+  pub fn add_left(&mut self, left: ::flatbuffers::WIPOffset<BoundaryMember<'b >>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<BoundaryMember>>(LaneGap::VT_LEFT, left);
+  }
+  #[inline]
+  pub fn add_right(&mut self, right: ::flatbuffers::WIPOffset<BoundaryMember<'b >>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<BoundaryMember>>(LaneGap::VT_RIGHT, right);
+  }
+  #[inline]
+  pub fn add_width(&mut self, width: &LinearWidthProfile) {
+    self.fbb_.push_slot_always::<&LinearWidthProfile>(LaneGap::VT_WIDTH, width);
+  }
+  #[inline]
+  pub fn add_support(&mut self, support: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<GapSupport<'b >>>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(LaneGap::VT_SUPPORT, support);
+  }
+  #[inline]
+  pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> LaneGapBuilder<'a, 'b, A> {
+    let start = _fbb.start_table();
+    LaneGapBuilder {
+      fbb_: _fbb,
+      start_: start,
+    }
+  }
+  #[inline]
+  pub fn finish(self) -> ::flatbuffers::WIPOffset<LaneGap<'a>> {
+    let o = self.fbb_.end_table(self.start_);
+    self.fbb_.required(o, LaneGap::VT_LEFT,"left");
+    self.fbb_.required(o, LaneGap::VT_RIGHT,"right");
+    self.fbb_.required(o, LaneGap::VT_WIDTH,"width");
+    self.fbb_.required(o, LaneGap::VT_SUPPORT,"support");
+    ::flatbuffers::WIPOffset::new(o.value())
+  }
+}
+
+impl ::core::fmt::Debug for LaneGap<'_> {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+    let mut ds = f.debug_struct("LaneGap");
+      ds.field("left", &self.left());
+      ds.field("right", &self.right());
+      ds.field("width", &self.width());
+      ds.field("support", &self.support());
+      ds.finish()
+  }
+}
 pub enum RoadCorridorOffset {}
 #[derive(Copy, Clone, PartialEq)]
 
@@ -5148,6 +5432,7 @@ impl<'a> RoadCorridor<'a> {
   pub const VT_CANVAS_SELECTION: ::flatbuffers::VOffsetT = 20;
   pub const VT_CROSS_SECTION_COVERAGE: ::flatbuffers::VOffsetT = 22;
   pub const VT_BOUNDARY_EXTENTS: ::flatbuffers::VOffsetT = 24;
+  pub const VT_LANE_GAPS: ::flatbuffers::VOffsetT = 26;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -5161,6 +5446,7 @@ impl<'a> RoadCorridor<'a> {
     let mut builder = RoadCorridorBuilder::new(_fbb);
     builder.add_end_station_meters(args.end_station_meters);
     builder.add_start_station_meters(args.start_station_meters);
+    if let Some(x) = args.lane_gaps { builder.add_lane_gaps(x); }
     if let Some(x) = args.boundary_extents { builder.add_boundary_extents(x); }
     if let Some(x) = args.canvas_selection { builder.add_canvas_selection(x); }
     if let Some(x) = args.elements { builder.add_elements(x); }
@@ -5251,6 +5537,13 @@ impl<'a> RoadCorridor<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<BoundaryExtent>>>>(RoadCorridor::VT_BOUNDARY_EXTENTS, None).unwrap()}
   }
+  #[inline]
+  pub fn lane_gaps(&self) -> ::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap<'a>>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap>>>>(RoadCorridor::VT_LANE_GAPS, None).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for RoadCorridor<'_> {
@@ -5270,6 +5563,7 @@ impl ::flatbuffers::Verifiable for RoadCorridor<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("canvas_selection", Self::VT_CANVAS_SELECTION, false)?
      .visit_field::<CrossSectionCoverage>("cross_section_coverage", Self::VT_CROSS_SECTION_COVERAGE, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<BoundaryExtent>>>>("boundary_extents", Self::VT_BOUNDARY_EXTENTS, true)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<LaneGap>>>>("lane_gaps", Self::VT_LANE_GAPS, true)?
      .finish();
     Ok(())
   }
@@ -5286,6 +5580,7 @@ pub struct RoadCorridorArgs<'a> {
     pub canvas_selection: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub cross_section_coverage: CrossSectionCoverage,
     pub boundary_extents: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<BoundaryExtent<'a>>>>>,
+    pub lane_gaps: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap<'a>>>>>,
 }
 impl<'a> Default for RoadCorridorArgs<'a> {
   #[inline]
@@ -5302,6 +5597,7 @@ impl<'a> Default for RoadCorridorArgs<'a> {
       canvas_selection: None,
       cross_section_coverage: CrossSectionCoverage::None,
       boundary_extents: None, // required field
+      lane_gaps: None, // required field
     }
   }
 }
@@ -5356,6 +5652,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadCorridorBuilder<'a, 'b, A
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadCorridor::VT_BOUNDARY_EXTENTS, boundary_extents);
   }
   #[inline]
+  pub fn add_lane_gaps(&mut self, lane_gaps: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<LaneGap<'b >>>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadCorridor::VT_LANE_GAPS, lane_gaps);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> RoadCorridorBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     RoadCorridorBuilder {
@@ -5372,6 +5672,7 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadCorridorBuilder<'a, 'b, A
     self.fbb_.required(o, RoadCorridor::VT_REFERENCE_LANE,"reference_lane");
     self.fbb_.required(o, RoadCorridor::VT_ELEMENTS,"elements");
     self.fbb_.required(o, RoadCorridor::VT_BOUNDARY_EXTENTS,"boundary_extents");
+    self.fbb_.required(o, RoadCorridor::VT_LANE_GAPS,"lane_gaps");
     ::flatbuffers::WIPOffset::new(o.value())
   }
 }
@@ -5390,6 +5691,7 @@ impl ::core::fmt::Debug for RoadCorridor<'_> {
       ds.field("canvas_selection", &self.canvas_selection());
       ds.field("cross_section_coverage", &self.cross_section_coverage());
       ds.field("boundary_extents", &self.boundary_extents());
+      ds.field("lane_gaps", &self.lane_gaps());
       ds.finish()
   }
 }
@@ -5415,6 +5717,7 @@ impl<'a> RoadSection<'a> {
   pub const VT_CANVAS_SELECTION: ::flatbuffers::VOffsetT = 10;
   pub const VT_ROAD_CORRIDOR: ::flatbuffers::VOffsetT = 12;
   pub const VT_BOUNDARY_EXTENTS: ::flatbuffers::VOffsetT = 14;
+  pub const VT_LANE_GAPS: ::flatbuffers::VOffsetT = 16;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -5426,6 +5729,7 @@ impl<'a> RoadSection<'a> {
     args: &'args RoadSectionArgs<'args>
   ) -> ::flatbuffers::WIPOffset<RoadSection<'bldr>> {
     let mut builder = RoadSectionBuilder::new(_fbb);
+    if let Some(x) = args.lane_gaps { builder.add_lane_gaps(x); }
     if let Some(x) = args.boundary_extents { builder.add_boundary_extents(x); }
     if let Some(x) = args.road_corridor { builder.add_road_corridor(x); }
     if let Some(x) = args.canvas_selection { builder.add_canvas_selection(x); }
@@ -5478,6 +5782,13 @@ impl<'a> RoadSection<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<BoundaryExtent>>>>(RoadSection::VT_BOUNDARY_EXTENTS, None).unwrap()}
   }
+  #[inline]
+  pub fn lane_gaps(&self) -> ::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap<'a>>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap>>>>(RoadSection::VT_LANE_GAPS, None).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for RoadSection<'_> {
@@ -5492,6 +5803,7 @@ impl ::flatbuffers::Verifiable for RoadSection<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("canvas_selection", Self::VT_CANVAS_SELECTION, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("road_corridor", Self::VT_ROAD_CORRIDOR, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<BoundaryExtent>>>>("boundary_extents", Self::VT_BOUNDARY_EXTENTS, true)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<LaneGap>>>>("lane_gaps", Self::VT_LANE_GAPS, true)?
      .finish();
     Ok(())
   }
@@ -5503,6 +5815,7 @@ pub struct RoadSectionArgs<'a> {
     pub canvas_selection: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub road_corridor: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub boundary_extents: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<BoundaryExtent<'a>>>>>,
+    pub lane_gaps: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap<'a>>>>>,
 }
 impl<'a> Default for RoadSectionArgs<'a> {
   #[inline]
@@ -5514,6 +5827,7 @@ impl<'a> Default for RoadSectionArgs<'a> {
       canvas_selection: None,
       road_corridor: None, // required field
       boundary_extents: None, // required field
+      lane_gaps: None, // required field
     }
   }
 }
@@ -5548,6 +5862,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadSectionBuilder<'a, 'b, A>
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadSection::VT_BOUNDARY_EXTENTS, boundary_extents);
   }
   #[inline]
+  pub fn add_lane_gaps(&mut self, lane_gaps: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<LaneGap<'b >>>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadSection::VT_LANE_GAPS, lane_gaps);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> RoadSectionBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     RoadSectionBuilder {
@@ -5563,6 +5881,7 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadSectionBuilder<'a, 'b, A>
     self.fbb_.required(o, RoadSection::VT_AUTHORING_LANES,"authoring_lanes");
     self.fbb_.required(o, RoadSection::VT_ROAD_CORRIDOR,"road_corridor");
     self.fbb_.required(o, RoadSection::VT_BOUNDARY_EXTENTS,"boundary_extents");
+    self.fbb_.required(o, RoadSection::VT_LANE_GAPS,"lane_gaps");
     ::flatbuffers::WIPOffset::new(o.value())
   }
 }
@@ -5576,6 +5895,7 @@ impl ::core::fmt::Debug for RoadSection<'_> {
       ds.field("canvas_selection", &self.canvas_selection());
       ds.field("road_corridor", &self.road_corridor());
       ds.field("boundary_extents", &self.boundary_extents());
+      ds.field("lane_gaps", &self.lane_gaps());
       ds.finish()
   }
 }

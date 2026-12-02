@@ -167,6 +167,35 @@ pub(super) const MAPPING_TABLES: &[PortableTableSchema] = &[
         },
         ANY,
     ),
+    table(
+        12,
+        "LaneGap",
+        &PortableRowSchema {
+            fields: &[
+                field(1, "ownerKind", PortableFieldType::U16, R),
+                field(2, "ownerOrdinal", PortableFieldType::U32, R),
+                field(3, "leftIndex", PortableFieldType::U32, R),
+                field(4, "startWidthMm", PortableFieldType::U32, R),
+                field(5, "endWidthMm", PortableFieldType::U32, R),
+            ],
+            shape: PortableRowShape::Uniform,
+        },
+        ANY,
+    ),
+    table(
+        13,
+        "GapSupport",
+        &PortableRowSchema {
+            fields: &[
+                field(1, "gap", PortableFieldType::U32, R),
+                field(2, "localKey", PortableFieldType::Utf8, R),
+                field(3, "lowAnchor", PortableFieldType::U32, R),
+                field(4, "highAnchor", PortableFieldType::U32, R),
+            ],
+            shape: PortableRowShape::Uniform,
+        },
+        ANY,
+    ),
 ];
 
 pub(super) const CHANGE_TABLES: &[PortableTableSchema] = &[table(

@@ -299,6 +299,7 @@ pub(in crate::station::vehicle) fn window_permission(
     }
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::station::vehicle) enum BodyBoundary {
     /// 整车到结构边界的有符号横向偏移严格同号。
     Separated(I),

@@ -213,7 +213,7 @@ const RUNTIME_SNAPSHOT_WIRE_LIB_RS_PIN: &str =
 /// 内闭合；schema+flatc → bytes 的语义对应另由 clean-regeneration 证明。
 /// 更新常量时取提交文件的 LF 字节；Windows flatc 临时输出的 CRLF 在 clean-regeneration 中归一化。
 const ROAD_EDITING_GENERATED_RS_SHA256: &str =
-    "1d29f18ab948cdd8e7392345c4a9383ca2affef0ea9832197a88781ff8a848d1";
+    "79d045655850a5e59b45b3138e40a17101905ada00d6511269ad1b6af6c85b57";
 const RUNTIME_SNAPSHOT_GENERATED_RS_SHA256: &str =
     "e08ff21b7f2bf6356fe82afb75f60d2ed9251a780da7d1439068efdf8a32bbf5";
 

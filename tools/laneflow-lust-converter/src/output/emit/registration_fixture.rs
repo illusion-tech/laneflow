@@ -6,6 +6,34 @@ use laneflow_compiler::{
 };
 use laneflow_static_contract::{EntityKind, RightOfWayPolicySetId};
 
+/// 清空真实 LFRE 的支撑向量，保留同一车道、间隔宽度和跨越规则，重新经过发布检查。
+pub(crate) fn withdraw_gap_support(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
+    use laneflow_road_editing_wire::generated::lane_flow::road_editing::v1 as wire;
+    let root = wire::size_prefixed_root_as_road_editing_source(&bytes).unwrap();
+    let gaps = root
+        .road_sections()
+        .iter()
+        .flat_map(|s| s.lane_gaps())
+        .chain(root.road_corridors().iter().flat_map(|c| c.lane_gaps()));
+    let lengths: Vec<_> = gaps
+        .filter(|g| !g.support().is_empty())
+        .map(|g| {
+            // 标准 FlatBuffers 向量在元素字节之前紧邻一个小端 u32 长度。
+            let data = bytes.subslice_range(g.support().bytes()).unwrap();
+            data.start - 4..data.start
+        })
+        .collect();
+    assert_eq!(lengths.len(), 2);
+    for length in lengths {
+        bytes[length].copy_from_slice(&0u32.to_le_bytes());
+    }
+    let mut unit = CompilationUnitBuilder::new(CompileProfile::single_network_1m_stable_entities());
+    unit.add_road_editing_module(
+        re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, &bytes, None).unwrap(),
+    )?;
+    emit_lfca(&Compiler::new().compile(unit.build()?)?)
+}
+
 pub(crate) fn with_signal_policy(
     observation: &EmissionObservation,
 ) -> Result<(Vec<u8>, RightOfWayPolicySetId)> {

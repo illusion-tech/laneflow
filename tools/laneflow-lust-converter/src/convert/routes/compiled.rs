@@ -167,7 +167,9 @@ impl<'a> Network<'a> {
                 let id = format!("{SUMO_ID_PREFIX}{}", cut.key);
                 let edge = edge_ordinal(revision, &id)
                     .ok_or_else(|| invalid(format!("missing compiled cut {id:?}")))?;
-                mapped.insert((lane.id.as_str(), cut.position_mm));
+                if cut.is_arrival {
+                    mapped.insert((lane.id.as_str(), cut.position_mm));
+                }
                 let fragment = Fragment {
                     lane,
                     id,
@@ -268,6 +270,7 @@ impl<'a> Network<'a> {
                 let fragment = &self.fragments[&edge];
                 let lane = fragment.lane;
                 if next_road.is_none()
+                    && self.mapped.contains(&(lane.id.as_str(), position))
                     && fragment.cut.is_some_and(|(p, _)| p == position)
                     && can_end_on_external_lane(self.revision, edge)
                 {

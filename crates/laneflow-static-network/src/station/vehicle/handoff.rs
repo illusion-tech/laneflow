@@ -127,8 +127,55 @@ pub struct HandoffReport<'a> {
 #[derive(Clone, Copy)]
 struct Crossing {
     line: sweep::BoundaryLine,
+    // 两侧保护范围均包含间隔，源侧在目标近缘结束，目标侧从源近缘开始。
+    protection: [sweep::BoundaryLine; 2],
     // 使源侧残差为负，目标侧为正。
     sign: I,
+}
+
+impl Crossing {
+    fn new(left: &LaneFootprint, right: &LaneFootprint, to_right: bool) -> Self {
+        let line = sweep::BoundaryLine::middle(left, right);
+        let [left_face, right_face] = [
+            sweep::BoundaryLine::lane_edge(left, 1),
+            sweep::BoundaryLine::lane_edge(right, 0),
+        ];
+        Self {
+            line,
+            protection: if to_right {
+                [right_face, left_face]
+            } else {
+                [left_face, right_face]
+            },
+            sign: I::point(if to_right { -1. } else { 1. }),
+        }
+    }
+
+    /// 各分量严格为正时，车体点确定需要该侧保护。在间隔内两项可同时为正。
+    fn protection_offsets(&self, c: &Candidate<'_, '_>, p: Projection) -> [I; 2] {
+        let [source, target] = self.protection;
+        [
+            -self.sign * (p.lateral - source.lateral(c, p.station)),
+            self.sign * (p.lateral - target.lateral(c, p.station)),
+        ]
+    }
+
+    fn enclose_protection(
+        &self,
+        c: &Candidate<'_, '_>,
+        pose: &pose::Pose,
+        coords: pose::Vector,
+        work: &mut Work,
+    ) -> Result<[sweep::BodyBoundary; 2], Failure> {
+        let [source, target] = self.protection;
+        let first = source.enclose_body(c, pose, coords, work)?;
+        let second = if source == target {
+            first
+        } else {
+            target.enclose_body(c, pose, coords, work)?
+        };
+        Ok([first, second])
+    }
 }
 
 fn lane_pair(
@@ -315,17 +362,11 @@ fn bind(
     Ok(Bound {
         lanes,
         source_target,
-        outer: [(left, 0), (right, 1)].map(|(lane, i)| sweep::BoundaryLine {
-            offsets_mm: lane.ends_mm.map(|ends| ends[i]),
-            error_mm: lane.error_mm,
-        }),
-        crossing: Crossing {
-            line: sweep::BoundaryLine {
-                offsets_mm: left.ends_mm.map(|ends| ends[1]),
-                error_mm: left.error_mm,
-            },
-            sign: I::point(if to_right { -1. } else { 1. }),
-        },
+        outer: [
+            sweep::BoundaryLine::lane_edge(left, 0),
+            sweep::BoundaryLine::lane_edge(right, 1),
+        ],
+        crossing: Crossing::new(left, right, to_right),
         trace: CorridorTrace {
             stations_mm: q.rear_stations_mm,
             from_m,

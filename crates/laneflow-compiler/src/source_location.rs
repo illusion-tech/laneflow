@@ -374,6 +374,10 @@ pub enum RoadEditingTableKind {
     ClothoidSegment,
     /// 有向边界上的命名区间。
     BoundaryExtent,
+    /// 有宽度的相邻车道间隔。
+    LaneGap,
+    /// 间隔内的具名支撑区间。
+    GapSupport,
     /// 结构边界的一侧成员。
     BoundaryMember,
     /// 有向跨越规则。
@@ -467,6 +471,10 @@ pub enum RoadEditingRelationKind {
     InteriorCut,
     /// 所属走廊或道路区段上的命名区间。
     BoundaryExtent,
+    /// 有宽度的相邻车道间隔。
+    LaneGap,
+    /// 间隔内的具名支撑区间。
+    GapSupport,
 }
 
 /// 有序产品关系或规范集合关系中的稳定 occurrence。

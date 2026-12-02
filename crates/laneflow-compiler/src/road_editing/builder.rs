@@ -55,6 +55,58 @@ struct ModuleUsage {
 }
 
 impl ModuleUsage {
+    fn charge_boundary_member(
+        &mut self,
+        member: &BoundaryMemberInput,
+        namespace: &str,
+        imports: &BTreeSet<Box<str>>,
+        limits: &CompileProfile,
+    ) -> Result<(), DiagnosticBundle> {
+        self.charge_table(2, 5);
+        match member {
+            BoundaryMemberInput::RoadSection(r) => {
+                self.charge_reference(r, namespace, imports, limits)?
+            }
+            BoundaryMemberInput::FacilityBand(r) => {
+                self.charge_reference(r, namespace, imports, limits)?
+            }
+            BoundaryMemberInput::AuthoringLane(r) => {
+                self.charge_reference(r, namespace, imports, limits)?
+            }
+        }
+        Ok(())
+    }
+    fn charge_gaps(
+        &mut self,
+        gaps: &[LaneGapInput],
+        namespace: &str,
+        imports: &BTreeSet<Box<str>>,
+        limits: &CompileProfile,
+    ) -> Result<(), DiagnosticBundle> {
+        self.charge_vector(gaps.len(), 4);
+        charge_relation(self, gaps.len());
+        for g in gaps {
+            self.charge_table(4, 28);
+            self.charge_boundary_member(&g.left, namespace, imports, limits)?;
+            self.charge_boundary_member(&g.right, namespace, imports, limits)?;
+            self.charge_vector(g.support.len(), 4);
+            charge_relation(self, g.support.len());
+            self.typed_ast_record_count = self
+                .typed_ast_record_count
+                .saturating_add(3 + g.support.len() as u64);
+            for s in &g.support {
+                self.charge_table(3, 36);
+                self.charge_token(&s.local_key, limits)?;
+                if !super::model::local_key_valid(&s.local_key) {
+                    return Err(input_error(
+                        "gapSupport.localKey",
+                        RoadEditingInputViolation::InvalidCombination,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
     fn charge_extents(
         &mut self,
         values: &[BoundaryExtentInput],
@@ -78,18 +130,7 @@ impl ModuleUsage {
                 .typed_ast_record_count
                 .saturating_add(3 + u64::from(e.payload.is_some()));
             for member in [&e.left, &e.right] {
-                self.charge_table(2, 5);
-                match member {
-                    BoundaryMemberInput::RoadSection(r) => {
-                        self.charge_reference(r, namespace, imports, limits)?
-                    }
-                    BoundaryMemberInput::FacilityBand(r) => {
-                        self.charge_reference(r, namespace, imports, limits)?
-                    }
-                    BoundaryMemberInput::AuthoringLane(r) => {
-                        self.charge_reference(r, namespace, imports, limits)?
-                    }
-                }
+                self.charge_boundary_member(member, namespace, imports, limits)?;
             }
             if let Some(payload) = e.payload {
                 payload.quantize().map_err(|field| {
@@ -692,7 +733,13 @@ fn charge_declaration(
             policy::charge(usage, value, current_namespace, import_namespaces, limits)?
         }
         RoadEditingDeclaration::RoadCorridor(value) => {
-            usage.charge_table(11, 46);
+            usage.charge_table(12, 50);
+            usage.charge_gaps(
+                value.lane_gaps(),
+                current_namespace,
+                import_namespaces,
+                limits,
+            )?;
             usage.charge_extents(
                 value.boundary_extents(),
                 current_namespace,
@@ -735,7 +782,13 @@ fn charge_declaration(
             usage.charge_canvas(value.canvas_selection(), limits)?;
         }
         RoadEditingDeclaration::RoadSection(value) => {
-            usage.charge_table(6, 24);
+            usage.charge_table(7, 28);
+            usage.charge_gaps(
+                value.lane_gaps(),
+                current_namespace,
+                import_namespaces,
+                limits,
+            )?;
             usage.charge_extents(
                 value.boundary_extents(),
                 current_namespace,

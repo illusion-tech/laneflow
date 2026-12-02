@@ -963,6 +963,7 @@ pub use boundary::*;
 pub struct RoadCorridorInput {
     coverage: CrossSectionCoverage,
     boundary_extents: Box<[BoundaryExtentInput]>,
+    lane_gaps: Box<[LaneGapInput]>,
     road_corridor_key: Box<str>,
     road_alignment: RoadAlignmentReference,
     start_station_meters: f64,
@@ -1022,6 +1023,7 @@ impl RoadCorridorInput {
             road_corridor_key: road_corridor_key.into_boxed_str(),
             coverage: CrossSectionCoverage::None,
             boundary_extents: Box::new([]),
+            lane_gaps: Box::new([]),
             road_alignment,
             start_station_meters,
             end_station,
@@ -1075,6 +1077,18 @@ impl RoadCorridorInput {
     /// 返回走廊结构接缝上的全部命名区间。
     pub fn boundary_extents(&self) -> &[BoundaryExtentInput] {
         &self.boundary_extents
+    }
+
+    /// 设置相邻车道标称路幅之间的间隔及其具名支撑。
+    #[must_use]
+    pub fn with_lane_gaps(mut self, gaps: Vec<LaneGapInput>) -> Self {
+        self.lane_gaps = gaps.into_boxed_slice();
+        self
+    }
+
+    /// 返回本所有者声明的相邻车道间隔。
+    pub fn lane_gaps(&self) -> &[LaneGapInput] {
+        &self.lane_gaps
     }
 
     /// 返回走廊所沿的道路走向引用。
@@ -1134,6 +1148,7 @@ fn require_corridor_owned_reference<K: EntityKindMarker>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoadSectionInput {
     boundary_extents: Box<[BoundaryExtentInput]>,
+    lane_gaps: Box<[LaneGapInput]>,
     road_section_key: Box<str>,
     kind_id: Box<str>,
     authoring_lanes: Box<[AuthoringLaneReference]>,
@@ -1167,6 +1182,7 @@ impl RoadSectionInput {
         Ok(Self {
             road_section_key: road_section_key.into_boxed_str(),
             boundary_extents: Box::new([]),
+            lane_gaps: Box::new([]),
             kind_id: kind_id.into_boxed_str(),
             authoring_lanes: authoring_lanes.into_boxed_slice(),
             road_corridor,
@@ -1202,6 +1218,18 @@ impl RoadSectionInput {
     /// 返回区段内的全部命名区间。
     pub fn boundary_extents(&self) -> &[BoundaryExtentInput] {
         &self.boundary_extents
+    }
+
+    /// 设置相邻车道标称路幅之间的间隔及其具名支撑。
+    #[must_use]
+    pub fn with_lane_gaps(mut self, gaps: Vec<LaneGapInput>) -> Self {
+        self.lane_gaps = gaps.into_boxed_slice();
+        self
+    }
+
+    /// 返回本所有者声明的相邻车道间隔。
+    pub fn lane_gaps(&self) -> &[LaneGapInput] {
+        &self.lane_gaps
     }
 
     /// 返回所属道路走廊引用。

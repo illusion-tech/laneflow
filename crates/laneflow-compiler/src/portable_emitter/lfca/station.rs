@@ -17,11 +17,15 @@ use crate::road_editing::boundary::{NamedExtent, SurfaceRow};
 use crate::road_editing::boundary_payload::QuantizedBoundaryPayload as Payload;
 
 type Extent<'a> = (u16, u32, &'a NamedExtent, u32, u32);
+type Gap<'a> = (u16, u32, u32, &'a crate::road_editing::gap::GapRow, u32);
+type Support<'a> = (u32, &'a str, u32, u32);
 type Footprint = (u32, [i32; 4], u32, bool);
 type Surface<'a> = (u32, u32, u32, u32, &'a SurfaceRow);
 
 pub(super) struct Inputs<'a> {
     extents: BoundedVec<Extent<'a>>,
+    gaps: BoundedVec<Gap<'a>>,
+    support: BoundedVec<Support<'a>>,
     footprints: BoundedVec<Footprint>,
     surface: BoundedVec<Surface<'a>>,
     corridors: BoundedVec<Corridor>,
@@ -37,6 +41,8 @@ pub(super) struct Sizes {
     spans: usize,
     bands: usize,
     extents: usize,
+    gaps: usize,
+    support: usize,
     footprints: usize,
     surface: usize,
 }
@@ -60,6 +66,13 @@ pub(super) fn sizes(lir: &LirUnit) -> Result<(Sizes, Plan)> {
     for c in &lir.road_corridors {
         if let Some(p) = &c.cross_section {
             n.extents += p.extents.len();
+            n.gaps += p.gaps.len();
+            for g in &p.gaps {
+                n.support = n
+                    .support
+                    .checked_add(g.stations.len())
+                    .ok_or(PortableEmissionError::ArithmeticOverflow)?;
+            }
             n.footprints += p.widths.iter().filter(|w| w.lane.is_some()).count();
             n.surface += p.surface.len();
         }
@@ -69,8 +82,10 @@ pub(super) fn sizes(lir: &LirUnit) -> Result<(Sizes, Plan)> {
         .checked_add(n.spans)
         .ok_or(PortableEmissionError::ArithmeticOverflow)?;
     let plan = Plan::ZERO
-        .array::<Anchor>(count + 2 * (n.extents + n.surface))
+        .array::<Anchor>(count + 2 * (n.extents + n.surface + n.support))
         .array::<Extent>(n.extents)
+        .array::<Gap>(n.gaps)
+        .array::<Support>(n.support)
         .array::<Footprint>(n.footprints)
         .array::<Surface>(n.surface)
         .array::<Corridor>(n.edges.min(lir.road_corridors.len()))
@@ -83,8 +98,10 @@ pub(super) fn sizes(lir: &LirUnit) -> Result<(Sizes, Plan)> {
 
 pub(super) fn prepare<'a>(lir: &'a LirUnit, n: Sizes, pass: &PassBudget<'_>) -> Result<Inputs<'a>> {
     let mut m = Inputs {
-        anchors: pass.vec(n.edges + n.spans + 2 * (n.extents + n.surface))?,
+        anchors: pass.vec(n.edges + n.spans + 2 * (n.extents + n.surface + n.support))?,
         extents: pass.vec(n.extents)?,
+        gaps: pass.vec(n.gaps)?,
+        support: pass.vec(n.support)?,
         footprints: pass.vec(n.footprints)?,
         surface: pass.vec(n.surface)?,
         corridors: pass.vec(n.edges.min(lir.road_corridors.len()))?,
@@ -128,6 +145,7 @@ pub(super) fn prepare<'a>(lir: &'a LirUnit, n: Sizes, pass: &PassBudget<'_>) -> 
                 .iter()
                 .map(|e| e.stations)
                 .chain(p.surface.iter().map(|s| s.stations))
+                .chain(p.gaps.iter().flat_map(|g| g.stations.iter().copied()))
             {
                 m.anchors
                     .try_extend(stations.map(|(s, e)| (c.ordinal.raw(), s, Reverse(e))))?;
@@ -258,6 +276,11 @@ pub(super) fn prepare<'a>(lir: &'a LirUnit, n: Sizes, pass: &PassBudget<'_>) -> 
                     .push((l, proof.offsets_mm, proof.lateral_error, supports))?;
             }
         }
+        for g in &p.gaps {
+            let (kind, ord) = c.extent_owner(lir, g.section_element).ok_or(INVALID)?;
+            m.gaps
+                .push((kind.code(), ord, g.declaration.left, g, corridor))?;
+        }
         for e in &p.extents {
             let (kind, ord) = c.extent_owner(lir, e.section_element).ok_or(INVALID)?;
             m.extents.push((
@@ -288,6 +311,17 @@ pub(super) fn prepare<'a>(lir: &'a LirUnit, n: Sizes, pass: &PassBudget<'_>) -> 
             }
         }
     }
+    m.gaps.sort_unstable_by_key(|r| (r.0, r.1, r.2));
+    for (i, &(_, _, _, g, corridor)) in m.gaps.iter().enumerate() {
+        for (s, nodes) in g.declaration.support.iter().zip(&g.stations) {
+            m.support.push((
+                i as u32,
+                &s.key,
+                anchor(corridor, nodes[0].0)?,
+                anchor(corridor, nodes[1].0)?,
+            ))?;
+        }
+    }
     m.footprints.sort_unstable_by_key(|r| r.0);
     m.extents.sort_unstable_by(|a, b| {
         (a.0, a.1, a.2.left, a.2.kind, &a.2.key).cmp(&(b.0, b.1, b.2.left, b.2.kind, &b.2.key))
@@ -308,6 +342,8 @@ impl Inputs<'_> {
             + self.extents.granted_bytes()
             + self.footprints.granted_bytes()
             + self.surface.granted_bytes()
+            + self.gaps.granted_bytes()
+            + self.support.granted_bytes()
     }
     pub(super) fn section(&self, t: &TreeBuilder) -> SectionRef {
         use Value::{I32, U8, U32, U64};
@@ -448,6 +484,29 @@ impl Inputs<'_> {
                             field(2, U8(shape)),
                             field(3, t.bytes(&bytes[..len])),
                         ]))
+                    }),
+                ),
+                t.table(
+                    12,
+                    self.gaps.iter().map(|&(kind, ord, left, g, _)| {
+                        t.row([
+                            field(1, Value::U16(kind)),
+                            field(2, U32(ord)),
+                            field(3, U32(left)),
+                            field(4, U32(g.widths_mm[0])),
+                            field(5, U32(g.widths_mm[1])),
+                        ])
+                    }),
+                ),
+                t.table(
+                    13,
+                    self.support.iter().map(|&(gap, name, lo, hi)| {
+                        t.row([
+                            field(1, U32(gap)),
+                            field(2, t.utf8(name)),
+                            field(3, U32(lo)),
+                            field(4, U32(hi)),
+                        ])
                     }),
                 ),
             ],

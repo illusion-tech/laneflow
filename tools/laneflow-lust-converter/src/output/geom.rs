@@ -678,6 +678,7 @@ fn point3(value: Vec3) -> Result<re::RoadEditingPoint3> {
 // ---------------------------------------------------------------------------
 
 /// maneuver 边界端点切向钳制表，按 LaneEdge id 索引。
+#[derive(Default)]
 pub(crate) struct BoundaryClamps {
     /// 首点切向钳制（单位方向）。
     start: HashMap<String, Vec3>,

@@ -204,25 +204,21 @@ pub(super) fn body_regions(
 ) -> Result<[Option<Vector>; 2], Failure> {
     let seam = &bound.crossing;
     let mut regions = [None; 2];
-    match seam.line.enclose_body(c, pose, coords, work)? {
-        sweep::BodyBoundary::Separated(offset) => {
-            let side = HandoffLaneSide::of(seam.sign * offset).ok_or(Failure::Boundary)?;
-            regions[side as usize] = Some(coords);
-        }
-        sweep::BodyBoundary::MayTouch {
-            rear_offset,
-            coefficients,
-            ..
-        } => {
-            for (region, sign) in regions.iter_mut().zip([-seam.sign, seam.sign]) {
-                *region = side_coordinates(
-                    sign * rear_offset,
-                    coefficients.map(|k| sign * k),
-                    coords,
-                    work,
-                )?;
-            }
-        }
+    let bounds = seam.enclose_protection(c, pose, coords, work)?;
+    for ((region, bound), sign) in regions.iter_mut().zip(bounds).zip([-seam.sign, seam.sign]) {
+        *region = match bound {
+            sweep::BodyBoundary::Separated(offset) => ((sign * offset).lo > 0.).then_some(coords),
+            sweep::BodyBoundary::MayTouch {
+                rear_offset,
+                coefficients,
+                ..
+            } => side_coordinates(
+                sign * rear_offset,
+                coefficients.map(|k| sign * k),
+                coords,
+                work,
+            )?,
+        };
     }
     Ok(regions)
 }
@@ -310,8 +306,14 @@ fn stations(
             for z in [height.lo, height.hi] {
                 let p = pose.point(I::point(a), I::point(b), I::point(z));
                 let projected = c.surface.project(horizontal(p), work)?;
-                if let Some(side) = HandoffLaneSide::of(signed(projected)) {
-                    let i = side as usize;
+                for (i, offset) in seam
+                    .protection_offsets(c, projected)
+                    .into_iter()
+                    .enumerate()
+                {
+                    if offset.lo <= 0. {
+                        continue;
+                    }
                     witnesses[i].get_or_insert(projected.station);
                     // 任一侧的后角可先被找到。越线证据另选保证沿行驶方向最靠前的点。
                     let previous = leading[i].get_or_insert(projected.station);

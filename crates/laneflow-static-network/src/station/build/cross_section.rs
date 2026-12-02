@@ -46,6 +46,7 @@ pub(super) fn build(
     edges: &[Option<Edge>],
     bands: &[Band],
     extents: &mut [BoundaryExtent],
+    gaps: &[LaneGap],
     options: SharedNetworkBuildOptions<'_>,
 ) -> Result<(Box<[LaneFootprint]>, Box<[RoadSurfaceSpan]>)> {
     let root = view.registry_view();
@@ -132,6 +133,7 @@ pub(super) fn build(
         slots(ranges.len() as u32, None::<u32>)?
     };
     let mut checked_lanes = 0;
+    let mut checked_gaps = 0;
     let mut row_index = 0;
     for group in rows.chunk_by(|a, b| a.corridor == b.corridor) {
         let at = mapping_row(9, row_index);
@@ -143,22 +145,55 @@ pub(super) fn build(
             group.last().ok_or(at)?.stations_mm[1].0
                 == stations[(r.start() + r.len() - 1) as usize],
         )?;
-        let mut seam = None;
-        let mut next = |ends: [[i32; 2]; 2]| -> Result<()> {
+        let mut seam: Option<[i32; 2]> = None;
+        let mut next = |ends: [[i32; 2]; 2], key: Option<(BoundaryOwner, u32)>| -> Result<()> {
             let left = ends.map(|e| e[0]);
             let right = ends.map(|e| e[1]);
-            validate(at, seam.is_none_or(|last| last == left))?;
+            if let Some(last) = seam {
+                let gap = key
+                    .and_then(|k| {
+                        gaps.binary_search_by_key(&k, |g| (g.owner, g.left_index))
+                            .ok()
+                    })
+                    .map(|i| &gaps[i]);
+                let widths = gap.map_or([0; 2], |g| g.widths_mm);
+                validate(
+                    at,
+                    (0..2).all(|i| i64::from(last[i]) - i64::from(left[i]) == i64::from(widths[i])),
+                )?;
+                checked_gaps += usize::from(gap.is_some());
+            }
             seam = Some(right);
             Ok(())
         };
-        for element in traffic.relations().corridor_elements(c).ok_or(at)? {
+        for (ei, element) in traffic
+            .relations()
+            .corridor_elements(c)
+            .ok_or(at)?
+            .iter()
+            .enumerate()
+        {
+            let corridor_key = ei
+                .checked_sub(1)
+                .map(|i| (BoundaryOwner::Corridor(c), i as u32));
             match *element {
                 CorridorElement::RoadSection(s) => {
-                    for &l in traffic.relations().section_lanes(s).ok_or(at)? {
+                    for (j, &l) in traffic
+                        .relations()
+                        .section_lanes(s)
+                        .ok_or(at)?
+                        .iter()
+                        .enumerate()
+                    {
                         let i = footprints
                             .binary_search_by_key(&l, |r| r.lane)
                             .map_err(|_| at)?;
-                        next(footprints[i].ends_mm)?;
+                        next(
+                            footprints[i].ends_mm,
+                            j.checked_sub(1)
+                                .map(|p| (BoundaryOwner::Section(s), p as u32))
+                                .or(corridor_key),
+                        )?;
                         checked_lanes += 1;
                     }
                 }
@@ -166,15 +201,16 @@ pub(super) fn build(
                     let i = bands
                         .binary_search_by_key(&b, |r| r.ordinal)
                         .map_err(|_| at)?;
-                    next(std::array::from_fn(|j| {
-                        [bands[i].left_mm[j], bands[i].right_mm[j]]
-                    }))?;
+                    next(
+                        std::array::from_fn(|j| [bands[i].left_mm[j], bands[i].right_mm[j]]),
+                        corridor_key,
+                    )?;
                 }
             }
         }
         row_index += group.len() as u32;
     }
-    check(checked_lanes == footprints.len())?;
+    check(checked_lanes == footprints.len() && checked_gaps == gaps.len())?;
     if !frames.is_empty() {
         let spatial = root.section(4).ok_or(INVALID)?;
         for (i, r) in spatial.table(1).ok_or(INVALID)?.rows().enumerate() {

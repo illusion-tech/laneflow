@@ -31,6 +31,14 @@ impl Straight {
         })
     }
 
+    fn parallel(&self, delta: [f64; 3]) -> bool {
+        let [dx, dz] = self.heading;
+        let norm = delta[0].hypot(delta[2]);
+        norm > 0.
+            && delta[0] * dx + delta[2] * dz > 0.
+            && (delta[2] * dx - delta[0] * dz).hypot(delta[1]) <= norm * 1e-9
+    }
+
     fn matches(
         &self,
         points: &[[f64; 3]],
@@ -58,12 +66,6 @@ impl Straight {
             last = Some(station);
         }
         // 各段及路口钳制均与基线平行；排除折角或修复曲线在两个采样点之间偏转。
-        let parallel = |delta: [f64; 3]| {
-            let norm = delta[0].hypot(delta[2]);
-            norm > 0.0
-                && delta[0] * dx + delta[2] * dz > 0.0
-                && (delta[2] * dx - delta[0] * dz).hypot(delta[1]) <= norm * 1e-9
-        };
         let Some(end) = points.last() else {
             return false;
         };
@@ -74,23 +76,65 @@ impl Straight {
         (end[0] - expected[0]).hypot(end[2] - expected[1]) <= tolerance
             && points
                 .windows(2)
-                .all(|p| parallel(std::array::from_fn(|i| p[1][i] - p[0][i])))
+                .all(|p| self.parallel(std::array::from_fn(|i| p[1][i] - p[0][i])))
             && [clamps.at_start(&lane.id), clamps.at_finish(&lane.id)]
                 .into_iter()
                 .flatten()
-                .all(parallel)
+                .all(|v| self.parallel(v))
     }
 }
 
-/// 每组只由参考车道发射声明。其他成员仍通过各自原始边身份接入路口。
+mod historical;
+use historical::Clip;
+
+pub(super) struct Group<'a> {
+    pub(super) lanes: Vec<&'a LaneEdge>,
+    gap: f64,
+    clip: Option<Clip>,
+}
+
+impl Group<'_> {
+    pub(super) fn emit(
+        &self,
+        builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
+        frame: &re::CanonicalFrameReference,
+        geometry: re::RoadEditingCurveProgram,
+        curves: &HashMap<&str, &SpatialEdge>,
+        arrivals: &super::Arrivals,
+        cuts: &mut LaneCuts,
+    ) -> Result<()> {
+        let key = edge_key(&self.lanes[0].id);
+        if let Some(clip) = &self.clip {
+            return clip.emit(builder, frame, self, cuts, arrivals);
+        }
+        let mut offset = 0.;
+        for (i, lane) in self.lanes.iter().enumerate() {
+            if i > 0 {
+                offset += (self.lanes[i - 1].width + lane.width) * 0.5 + self.gap;
+            }
+            cuts.map_lane(
+                arrivals,
+                lane,
+                curves[lane.id.as_str()],
+                &geometry,
+                &key,
+                offset,
+            )?;
+        }
+        add_corridor(builder, frame, geometry, self, cuts, &key, 0)
+    }
+}
+
 pub(super) fn parallel_groups<'a>(
     edges: &'a [LaneEdge],
     curves: &HashMap<&str, &SpatialEdge>,
     clamps: &geom::BoundaryClamps,
-) -> Result<HashMap<&'a str, Option<Vec<&'a LaneEdge>>>> {
+    pinned: bool,
+    arrivals: &super::Arrivals,
+) -> Result<HashMap<&'a str, Option<Group<'a>>>> {
     let mut roads = BTreeMap::<&str, Vec<&LaneEdge>>::new();
     for edge in edges {
-        if !edge.width.is_finite() || edge.width <= 0.0 {
+        if !edge.width.is_finite() || edge.width <= 0. {
             return Err(Error::SumoModel(format!(
                 "lane {:?} has invalid width {}",
                 edge.id, edge.width
@@ -101,43 +145,78 @@ pub(super) fn parallel_groups<'a>(
         }
     }
     let mut groups = HashMap::new();
-    for mut lanes in roads.into_values() {
-        lanes.sort_by_key(|lane| lane.index);
+    let unclamped = geom::BoundaryClamps::default();
+    for mut road in roads.into_values() {
+        road.sort_by_key(|l| l.index);
         let mut start = 0;
-        while start < lanes.len() {
-            let first = lanes[start];
+        while let Some(first) = road.get(start).copied() {
+            let rest = &road[start..];
+            start += 1;
             let Some(shape) = curves.get(first.id.as_str()) else {
-                start += 1;
                 continue;
             };
             let points = &shape.centerline.points;
-            let mut end = start + 1;
-            if let Some(line) = Straight::from_shape(points)
-                .filter(|line| first.passenger.allowed && line.matches(points, 0.0, clamps, first))
-            {
-                let mut offset = 0.0;
-                while let Some(next) = lanes.get(end) {
-                    let previous = lanes[end - 1];
-                    offset += (previous.width + next.width) / 2.0;
-                    let Some(shape) = curves.get(next.id.as_str()) else {
-                        break;
-                    };
-                    if !next.passenger.allowed
-                        || previous.index.checked_add(1) != Some(next.index)
-                        || !line.matches(&shape.centerline.points, offset, clamps, next)
+            let Some(line) = Straight::from_shape(points) else {
+                continue;
+            };
+            if !first.passenger.allowed {
+                continue;
+            }
+            for gap in [0., 0.10] {
+                if gap > 0. && !pinned {
+                    break;
+                }
+                let ends = if gap == 0. { clamps } else { &unclamped };
+                if !line.matches(points, 0., ends, first) {
+                    continue;
+                }
+                let mut offset = 0.;
+                let mut n = 1;
+                for pair in rest.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    offset += (a.width + b.width) * 0.5 + gap;
+                    if !b.passenger.allowed
+                        || a.index.checked_add(1) != Some(b.index)
+                        || !curves
+                            .get(b.id.as_str())
+                            .is_some_and(|s| line.matches(&s.centerline.points, offset, ends, b))
                     {
                         break;
                     }
-                    end += 1;
+                    n += 1;
                 }
-            }
-            if end - start > 1 {
-                groups.insert(first.id.as_str(), Some(lanes[start..end].to_vec()));
-                for lane in &lanes[start + 1..end] {
+                if n < 2 {
+                    continue;
+                }
+                let lanes = &rest[..n];
+                let clip = if gap > 0.
+                    && lanes.iter().any(|lane| {
+                        [clamps.at_start(&lane.id), clamps.at_finish(&lane.id)]
+                            .into_iter()
+                            .flatten()
+                            .any(|v| !line.parallel(v))
+                    }) {
+                    let Some(clip) = Clip::fit(&line, lanes, curves, clamps, arrivals, gap) else {
+                        continue;
+                    };
+                    Some(clip)
+                } else {
+                    None
+                };
+                groups.insert(
+                    first.id.as_str(),
+                    Some(Group {
+                        lanes: lanes.to_vec(),
+                        gap,
+                        clip,
+                    }),
+                );
+                for lane in &lanes[1..] {
                     groups.insert(lane.id.as_str(), None);
                 }
+                start += n - 1;
+                break;
             }
-            start = end;
         }
     }
     Ok(groups)
@@ -147,10 +226,12 @@ pub(super) fn add_corridor(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     frame: &re::CanonicalFrameReference,
     geometry: re::RoadEditingCurveProgram,
-    lanes: &[&LaneEdge],
+    group: &Group<'_>,
     cuts: &LaneCuts,
+    key: &str,
+    part: usize,
 ) -> Result<()> {
-    let key = edge_key(&lanes[0].id);
+    let lanes = &group.lanes;
     let corridor_key = format!("{key}.road");
     let section = re::RoadSectionReference::owner_scoped(vec![corridor_key.clone()], "section")?;
     let members = lanes
@@ -163,14 +244,14 @@ pub(super) fn add_corridor(
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
     builder.add_alignment(re::RoadAlignmentInput::try_new(
-        &key,
+        key,
         frame.clone(),
         geometry,
     )?)?;
     builder.add_declaration(re::RoadEditingDeclaration::RoadCorridor(
         re::RoadCorridorInput::try_new(
             &corridor_key,
-            re::RoadAlignmentReference::try_new(&key)?,
+            re::RoadAlignmentReference::try_new(key)?,
             0.0,
             re::RoadEditingStationEnd::AlignmentEnd,
             section.clone(),
@@ -180,8 +261,21 @@ pub(super) fn add_corridor(
         .with_cross_section(re::CrossSectionCoverage::Complete, Vec::new()),
     ))?;
     let mut rules = Vec::new();
+    let mut gaps = Vec::new();
     for (index, pair) in lanes.windows(2).enumerate() {
         // 转换后的 +Z 指北。相对源方向向左（高下标）是从结构左成员向右跨越。
+        if group.gap > 0. {
+            gaps.push(re::LaneGapInput {
+                left: re::BoundaryMemberInput::AuthoringLane(members[index].clone()),
+                right: re::BoundaryMemberInput::AuthoringLane(members[index + 1].clone()),
+                width: re::LinearWidthProfile::try_new(group.gap, group.gap)?,
+                support: vec![re::GapSupportInput {
+                    local_key: format!("sumo026-paved-{}-{}", pair[0].index, pair[1].index).into(),
+                    low: re::BoundaryStation::CorridorEndpoint,
+                    high: re::BoundaryStation::CorridorEndpoint,
+                }],
+            });
+        }
         let allowed = crate::sumo::net::Crossing::Allowed;
         let directions = u8::from(pair[0].passenger.change_left == allowed)
             | (u8::from(pair[1].passenger.change_right == allowed) << 1);
@@ -209,12 +303,14 @@ pub(super) fn add_corridor(
             members,
             re::RoadCorridorReference::local(&corridor_key)?,
         )?
-        .with_boundary_extents(rules),
+        .with_boundary_extents(rules)
+        .with_lane_gaps(gaps),
     ))?;
     for lane in lanes {
         builder.add_declaration(re::RoadEditingDeclaration::AuthoringLane(
-            cuts.split(
+            cuts.split_part(
                 &lane.id,
+                part,
                 re::AuthoringLaneInput::try_new(
                     format!("lane-{}", lane.index),
                     edge_ref(&edge_key(&lane.id))?,

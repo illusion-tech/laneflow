@@ -24,7 +24,8 @@ pub mod vehicle;
 pub(crate) use build::build;
 pub(crate) use cross_section::CrossingPermit;
 pub use cross_section::{
-    BoundaryExtent, BoundaryOwner, BoundaryPayload, LaneFootprint, RoadSurfaceSpan,
+    BoundaryExtent, BoundaryOwner, BoundaryPayload, GapSupport, LaneFootprint, LaneGap,
+    RoadSurfaceSpan,
 };
 
 /// 走廊相对于道路参考线的起点和可查询长度。
@@ -207,6 +208,9 @@ pub struct SharedStationMapping {
     bands: Box<[Band]>,
     extents: Box<[BoundaryExtent]>,
     permits: Box<[CrossingPermit]>,
+    gaps: Box<[LaneGap]>,
+    support: Box<[GapSupport]>,
+    covered: Box<[[u64; 2]]>,
     footprints: Box<[LaneFootprint]>,
     surface: Box<[RoadSurfaceSpan]>,
 }
@@ -234,6 +238,9 @@ impl SharedStationMapping {
             + size_of_val(&*self.bands)
             + size_of_val(&*self.extents)
             + size_of_val(&*self.permits)
+            + size_of_val(&*self.gaps)
+            + size_of_val(&*self.support)
+            + size_of_val(&*self.covered)
             + size_of_val(&*self.footprints)
             + size_of_val(&*self.surface)) as u64
     }
@@ -291,6 +298,32 @@ impl SharedStationMapping {
         &self.permits[start..end]
     }
 
+    pub(crate) fn named_support(&self, g: &LaneGap) -> &[GapSupport] {
+        g.support.slice(&self.support)
+    }
+    pub(crate) fn gap_at(&self, owner: BoundaryOwner, left: u32) -> Option<&LaneGap> {
+        let i = self
+            .gaps
+            .binary_search_by_key(&(owner, left), |g| (g.owner, g.left_index))
+            .ok()?;
+        self.gaps.get(i)
+    }
+    pub(crate) fn traversable_gap_support(
+        &self,
+        owner: BoundaryOwner,
+        left: u32,
+    ) -> Option<&[[u64; 2]]> {
+        self.gap_at(owner, left).map(|g| {
+            if g.lanes
+                .iter()
+                .all(|l| self.lane_footprint(*l).is_some_and(|f| f.supports_wheel))
+            {
+                g.covered.slice(&self.covered)
+            } else {
+                &[]
+            }
+        })
+    }
     /// 返回已开放走廊的参考线起点与局部长度。
     #[must_use]
     pub fn corridor_domain(&self, corridor: RoadCorridorOrdinal) -> Option<StationDomain> {

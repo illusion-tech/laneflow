@@ -182,7 +182,9 @@ fn lir_role_count(lir: &crate::lir::LirUnit, role: SourceRelationRole) -> Option
         | SourceRelationRole::LaneFootprint
         | SourceRelationRole::SurfaceSpan
         | SourceRelationRole::BoundaryRule
-        | SourceRelationRole::BoundaryObstacle => return None,
+        | SourceRelationRole::BoundaryObstacle
+        | SourceRelationRole::LaneGap
+        | SourceRelationRole::GapSupport => return None,
     };
     Some(value)
 }

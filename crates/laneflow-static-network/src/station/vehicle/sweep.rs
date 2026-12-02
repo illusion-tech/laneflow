@@ -8,7 +8,8 @@ use super::{
 };
 use crate::station::CrossingPermit;
 use crate::{
-    BoundaryExtent, BoundaryOwner, BoundaryPayload, CorridorElement, SharedNetworkRevision,
+    BoundaryExtent, BoundaryOwner, BoundaryPayload, CorridorElement, LaneFootprint,
+    SharedNetworkRevision,
 };
 
 mod obstacle;
@@ -165,20 +166,49 @@ struct Seam<'a> {
     extents: &'a [BoundaryExtent],
     permits: &'a [CrossingPermit],
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BoundaryLine {
-    pub offsets_mm: [i32; 2],
-    pub error_mm: u32,
+    // 两缘之和保留奇数毫米间隔的半毫米中线。最大值由两个 i32 或两个 u32 限定。
+    twice_offsets_mm: [i64; 2],
+    twice_error_mm: u64,
 }
 impl BoundaryLine {
+    pub(super) fn edge(offsets_mm: [i32; 2], error_mm: u32) -> Self {
+        Self {
+            twice_offsets_mm: offsets_mm.map(|v| 2 * i64::from(v)),
+            twice_error_mm: 2 * u64::from(error_mm),
+        }
+    }
+
+    pub(super) fn lane_edge(lane: &LaneFootprint, side: usize) -> Self {
+        Self::edge(lane.ends_mm.map(|ends| ends[side]), lane.error_mm)
+    }
+
+    pub(super) fn middle(left: &LaneFootprint, right: &LaneFootprint) -> Self {
+        Self {
+            twice_offsets_mm: std::array::from_fn(|i| {
+                i64::from(left.ends_mm[i][1]) + i64::from(right.ends_mm[i][0])
+            }),
+            twice_error_mm: u64::from(left.error_mm) + u64::from(right.error_mm),
+        }
+    }
+
+    fn offsets_mm(self) -> [f64; 2] {
+        self.twice_offsets_mm.map(|mm| mm as f64 * 0.5)
+    }
+
+    fn error_m(self) -> I {
+        I::point(self.twice_error_mm as f64) / I::point(2_000.)
+    }
+
     pub(super) fn lateral(&self, c: &Candidate<'_, '_>, s: I) -> I {
-        let [a, b] = self.offsets_mm.map(f64::from);
+        let [a, b] = self.offsets_mm();
         ((I::point(a) + I::point(b - a) * (s - c.origin) / c.length) / I::point(1_000.))
-            .with_error(I::from_millimetres(self.error_mm).hi)
+            .with_error(self.error_m().hi)
     }
     pub(super) fn slope(&self, c: &Candidate<'_, '_>) -> I {
-        let [a, b] = self.offsets_mm.map(f64::from);
-        let err = I::point(2.) * I::from_millimetres(self.error_mm);
+        let [a, b] = self.offsets_mm();
+        let err = I::point(2.) * self.error_m();
         ((I::point(b - a) / I::point(1_000.)).with_error(err.hi)) / c.length
     }
 }
@@ -190,7 +220,7 @@ fn boundaries<'a>(
 ) -> Result<(), Failure> {
     let r = c.network.traffic().relations();
     let m = c.network.station_mapping();
-    let mut seam = |owner, left_index, offsets_mm, error_mm, work: &mut Work| {
+    let mut seam = |owner, left_index, line, work: &mut Work| {
         let key = (owner, left_index);
         let k = |r: &BoundaryExtent| (r.owner, r.left_index);
         let lo = partition(&m.extents, |r| k(r) < key, work)?;
@@ -205,43 +235,44 @@ fn boundaries<'a>(
                     left_index,
                     key: None,
                 },
-                line: BoundaryLine {
-                    offsets_mm,
-                    error_mm,
-                },
+                line,
                 extents: &m.extents[lo..lo + count],
                 permits: &m.permits[first..first + permits],
             },
             work,
         )
     };
-    let lane_right = |lane, work: &mut Work| {
+    let footprint = |lane, work: &mut Work| {
         let i = partition(&m.footprints, |r| r.lane < lane, work)?;
         work.charge()?;
-        let f = m
-            .footprints
+        m.footprints
             .get(i)
             .filter(|r| r.lane == lane)
-            .ok_or(Failure::Unavailable)?;
-        Ok((f.ends_mm.map(|e| e[1]), f.error_mm))
+            .ok_or(Failure::Unavailable)
     };
     let corridor = c.query.corridor;
     work.charge()?;
     let elements = r.corridor_elements(corridor).ok_or(Failure::Binding)?;
-    for (i, &element) in elements
-        .iter()
-        .take(elements.len().saturating_sub(1))
-        .enumerate()
-    {
+    for (i, pair) in elements.windows(2).enumerate() {
         work.charge()?;
-        let (offset, error) = match element {
+        let line = match pair[0] {
             CorridorElement::RoadSection(s) => {
                 work.charge()?;
                 let lane = *r
                     .section_lanes(s)
                     .and_then(|l| l.last())
                     .ok_or(Failure::Binding)?;
-                lane_right(lane, work)?
+                let left = footprint(lane, work)?;
+                if let CorridorElement::RoadSection(next) = pair[1] {
+                    work.charge()?;
+                    let lane = *r
+                        .section_lanes(next)
+                        .and_then(|l| l.first())
+                        .ok_or(Failure::Binding)?;
+                    BoundaryLine::middle(left, footprint(lane, work)?)
+                } else {
+                    BoundaryLine::lane_edge(left, 1)
+                }
             }
             CorridorElement::FacilityBand(b) => {
                 let i = partition(&m.bands, |r| r.ordinal < b, work)?;
@@ -251,25 +282,28 @@ fn boundaries<'a>(
                     .get(i)
                     .filter(|r| r.ordinal == b)
                     .ok_or(Failure::Unavailable)?;
-                (band.right_mm, band.error_mm)
+                BoundaryLine::edge(band.right_mm, band.error_mm)
             }
         };
-        seam(
-            BoundaryOwner::Corridor(corridor),
-            i as u32,
-            offset,
-            error,
-            work,
-        )?;
+        seam(BoundaryOwner::Corridor(corridor), i as u32, line, work)?;
     }
     for element in elements {
         work.charge()?;
         if let CorridorElement::RoadSection(s) = *element {
             work.charge()?;
             let lanes = r.section_lanes(s).ok_or(Failure::Binding)?;
-            for (j, &lane) in lanes.iter().take(lanes.len().saturating_sub(1)).enumerate() {
-                let (offset, error) = lane_right(lane, work)?;
-                seam(BoundaryOwner::Section(s), j as u32, offset, error, work)?;
+            if let Some((&first, rest)) = lanes.split_first().filter(|(_, rest)| !rest.is_empty()) {
+                let mut left = footprint(first, work)?;
+                for (j, &lane) in rest.iter().enumerate() {
+                    let right = footprint(lane, work)?;
+                    seam(
+                        BoundaryOwner::Section(s),
+                        j as u32,
+                        BoundaryLine::middle(left, right),
+                        work,
+                    )?;
+                    left = right;
+                }
             }
         }
     }
@@ -641,5 +675,32 @@ impl SharedNetworkRevision {
                 unchecked_mm: unchecked,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    #[test]
+    fn middle_retains_half_millimetres_and_both_edges_keep_their_own_error() {
+        let lane = |ends_mm, error_mm| LaneFootprint {
+            lane: laneflow_static_contract::AuthoringLaneOrdinal::from_raw(0),
+            ends_mm,
+            error_mm,
+            supports_wheel: true,
+        };
+        let a = lane([[1600, -1600], [1700, -1700]], 1);
+        let b = lane([[-1701, -4901], [-1803, -5003]], 2);
+        let mid = BoundaryLine::middle(&a, &b);
+        assert_eq!(mid.offsets_mm(), [-1650.5, -1751.5]);
+        assert_eq!(mid.twice_error_mm, 3);
+        assert_eq!(
+            BoundaryLine::lane_edge(&a, 1).offsets_mm(),
+            [-1600., -1700.]
+        );
+        assert_eq!(
+            BoundaryLine::lane_edge(&b, 0).offsets_mm(),
+            [-1701., -1803.]
+        );
     }
 }

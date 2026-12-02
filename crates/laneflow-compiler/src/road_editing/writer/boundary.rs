@@ -3,6 +3,49 @@ use runtime::{FlatBufferBuilder, ForwardsUOffset, UnionWIPOffset, Vector, WIPOff
 
 type Extents<'a> = WIPOffset<Vector<'a, ForwardsUOffset<wire::BoundaryExtent<'a>>>>;
 
+pub(super) fn encode_gaps<'a>(
+    fbb: &mut FlatBufferBuilder<'a>,
+    values: &[LaneGapInput],
+) -> WIPOffset<Vector<'a, ForwardsUOffset<wire::LaneGap<'a>>>> {
+    let rows = values
+        .iter()
+        .map(|gap| {
+            let left = member(fbb, &gap.left);
+            let right = member(fbb, &gap.right);
+            let supports: Vec<_> = gap
+                .support
+                .iter()
+                .map(|row| {
+                    let name = fbb.create_string(&row.local_key);
+                    wire::GapSupport::create(
+                        fbb,
+                        &wire::GapSupportArgs {
+                            local_key: Some(name),
+                            low: Some(&station(row.low)),
+                            high: Some(&station(row.high)),
+                        },
+                    )
+                })
+                .collect();
+            let support = fbb.create_vector(&supports);
+            let width = wire::LinearWidthProfile::new(
+                gap.width.start_width_meters(),
+                gap.width.end_width_meters(),
+            );
+            wire::LaneGap::create(
+                fbb,
+                &wire::LaneGapArgs {
+                    left: Some(left),
+                    right: Some(right),
+                    width: Some(&width),
+                    support: Some(support),
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    fbb.create_vector(&rows)
+}
+
 fn member<'a>(
     fbb: &mut FlatBufferBuilder<'a>,
     value: &BoundaryMemberInput,

@@ -16,6 +16,8 @@ mod handoff_binding;
 mod handoff_targets;
 #[path = "native_road_curves/handoff_travel.rs"]
 mod handoff_travel;
+#[path = "native_road_curves/lane_gaps.rs"]
+mod lane_gaps;
 #[path = "native_road_curves/vehicle.rs"]
 mod vehicle;
 
@@ -80,6 +82,7 @@ struct SectionFixture<'a> {
     lanes: [([f64; 2], bool); 2],
     lane_cuts_m: [&'a [f64]; 2],
     extents: Vec<BoundaryExtentInput>,
+    gaps: Vec<LaneGapInput>,
 }
 
 impl Default for SectionFixture<'_> {
@@ -90,6 +93,7 @@ impl Default for SectionFixture<'_> {
             lanes: [([3.5; 2], true); 2],
             lane_cuts_m: [&[]; 2],
             extents: Vec::new(),
+            gaps: Vec::new(),
         }
     }
 }
@@ -205,7 +209,8 @@ fn save_lane_declarations(
             .add_declaration(RoadEditingDeclaration::RoadSection(
                 RoadSectionInput::try_new("section", "motorLane", lanes.to_vec(), corridor)
                     .unwrap()
-                    .with_boundary_extents(fixture.extents.clone()),
+                    .with_boundary_extents(fixture.extents.clone())
+                    .with_lane_gaps(fixture.gaps.clone()),
             ))
             .unwrap();
         for (n, lane) in ["inner", "outer"].into_iter().enumerate() {

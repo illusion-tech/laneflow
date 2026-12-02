@@ -394,7 +394,13 @@ fn convert_network_packages(
             LaneCuts::default(),
         )
     } else {
-        compile_with_arrivals(&traffic, &spatial, &internal_lanes, arrivals)?
+        compile_with_arrivals(
+            &traffic,
+            &spatial,
+            &internal_lanes,
+            arrivals,
+            report_source.is_verified(),
+        )?
     };
     Ok((artifacts, signal_health, cuts))
 }

@@ -368,7 +368,7 @@ pub(super) fn width_rounding_error(profiles: &[AuthoringWidthProfile]) -> f64 {
 pub(super) struct WidthBoundary {
     pub(super) meters: [f64; 2],
     // 只在发布引用本边界的成员时报告越界，诊断可以指向实际的宽度端点。
-    millimeters: [Option<i32>; 2],
+    pub(super) millimeters: [Option<i32>; 2],
 }
 
 impl WidthBoundary {

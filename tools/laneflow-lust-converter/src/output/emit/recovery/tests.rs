@@ -65,6 +65,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         approaches: &approaches,
         clamps: &clamps,
         keys: &keys,
+        pinned_layout: false,
     };
     let internal = traffic
         .lane_graph
@@ -156,17 +157,17 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 .collect(),
         };
         let (local_result, _) =
-            compile_with_arrivals(&part, &local, &internal, &Arrivals::default()).unwrap();
+            compile_with_arrivals(&part, &local, &internal, &Arrivals::default(), false).unwrap();
         assert_eq!(local_result.counts, a.counts);
         assert_eq!(
             local_result.network_lfca,
-            compile_with_arrivals(&part, &local, &internal, &Arrivals::default())
+            compile_with_arrivals(&part, &local, &internal, &Arrivals::default(), false)
                 .unwrap()
                 .0
                 .network_lfca
         );
     }
-    let err = compile_with_arrivals(&traffic, &spatial, &internal, &Arrivals::default())
+    let err = compile_with_arrivals(&traffic, &spatial, &internal, &Arrivals::default(), false)
         .err()
         .unwrap()
         .to_string();

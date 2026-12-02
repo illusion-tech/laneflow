@@ -167,6 +167,13 @@ impl<'a> LaneFlowRoadSurface<'a> {
         if !std::ptr::eq(candidate, extent) {
             return None;
         }
+        if let Some((gap, _)) = self.root.lane_gap(extent.owner, extent.left_index).ok()? {
+            let [left, right] = gap.lanes.map(RoadStrip::Lane);
+            return Some(
+                self.offsets_m(left, station_mm)?[1]
+                    .midpoint(self.offsets_m(right, station_mm)?[0]),
+            );
+        }
         let rel = self.root.traffic().relations();
         let i = extent.left_index as usize;
         let strip = match extent.owner {

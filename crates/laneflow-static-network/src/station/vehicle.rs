@@ -262,6 +262,7 @@ struct Candidate<'a, 'q> {
     query: &'q TrackQuery<'q>,
     surface: Surface<'a>,
     all_surface: &'a [crate::RoadSurfaceSpan],
+    supported_pair: Option<footprint::SupportedPair<'a>>,
     trace: Path,
     trace_length_nm: u64,
     origin: Interval,
@@ -337,6 +338,7 @@ impl<'a, 'q> Candidate<'a, 'q> {
                 window,
             },
             all_surface: rows,
+            supported_pair: None,
             covered: None,
             prefix: 0,
             first_gap: None,
@@ -361,6 +363,11 @@ impl<'a, 'q> Candidate<'a, 'q> {
             wheel(0., -axle.half_track_m)?,
         ];
         let fractions = wheels.map(|w| (w.station - self.origin) / self.length);
+        if let Some(pair) = &self.supported_pair
+            && pair.contains(fractions, wheels, work)?
+        {
+            return Ok(Coverage::Inside);
+        }
         footprint::classify(self.network, self.query, fractions, wheels, work)
     }
 
@@ -536,7 +543,9 @@ impl SharedNetworkRevision {
             if range_mm[1] > 0 && !s.moving() {
                 return Err(Failure::InvalidInput);
             }
-            Ok((Candidate::bind(self, query, &mut work)?, s))
+            let mut bound = Candidate::bind(self, query, &mut work)?;
+            bound.supported_pair = footprint::SupportedPair::bind(self, query, &mut work)?;
+            Ok((bound, s))
         });
         let (outcome, prefix, unchecked_mm) = match bound {
             Err(reason) => (

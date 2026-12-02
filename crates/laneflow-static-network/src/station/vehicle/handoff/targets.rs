@@ -42,6 +42,7 @@ pub struct HandoffTarget<'a> {
     binding: HandoffBinding,
     side: HandoffTargetSide,
     direction: u8,
+    support: Option<&'a [[u64; 2]]>,
     rows: &'a [BoundaryExtent],
     // 该边界上两个跨越方向的规范允许区间。
     permits: &'a [CrossingPermit],
@@ -97,6 +98,7 @@ impl<'a> HandoffTarget<'a> {
         let own = &self.permits[start..];
         HandoffAllowedStations {
             rows: self.rows,
+            support: self.support,
             permits: self.permits,
             own: &own[..own.partition_point(|p| p.direction == direction)],
             direction,
@@ -128,6 +130,7 @@ const fn endpoint(bound: Bound<u64>) -> (u64, bool) {
 /// [`HandoffTarget::allowed_stations_mm`] 返回的惰性迭代器。
 #[derive(Clone, Debug)]
 pub struct HandoffAllowedStations<'a> {
+    support: Option<&'a [[u64; 2]]>,
     rows: &'a [BoundaryExtent],
     // 该边界两个跨越方向的规范允许区间；核验与跨修订重绑传入同一切片，计数一致。
     permits: &'a [CrossingPermit],
@@ -187,6 +190,14 @@ impl Iterator for HandoffAllowedStations<'_> {
             let i = self.own.partition_point(|p| permit_nm(p)[1] <= from);
             let [plo, phi] = permit_nm(self.own.get(i)?);
             let mut start = plo.max(from);
+            // 车轮支撑物理端面闭合，允许规则仍按半开区间。仅访问当前相交的支撑。
+            let mut limit = phi;
+            if let Some(support) = self.support {
+                let i = support.partition_point(|s| s[1] * NM_PER_MM < start);
+                let &[lo, hi] = support.get(i)?;
+                start = start.max(lo * NM_PER_MM);
+                limit = limit.min((hi * NM_PER_MM).saturating_add(1));
+            }
             if start > end_nm {
                 self.next_nm = u64::MAX;
                 return None;
@@ -200,15 +211,15 @@ impl Iterator for HandoffAllowedStations<'_> {
             {
                 start = skip;
             }
-            if start >= phi {
-                self.next_nm = start.max(phi);
+            if start >= limit {
+                self.next_nm = start.max(limit);
                 continue;
             }
             let stop = self
                 .deny_rows()
                 .map(|[lo, _]| lo)
                 .filter(|lo| *lo > start)
-                .fold(phi, u64::min);
+                .fold(limit, u64::min);
             self.next_nm = stop;
             let lo = start.div_ceil(NM_PER_MM).max(low);
             let hi = ((stop - 1) / NM_PER_MM).min(high);
@@ -326,6 +337,7 @@ impl<'a> Iterator for HandoffTargets<'a> {
             if let Ok(binding) = network.bind_handoff_window(network.network_revision(), window) {
                 return Some(HandoffTarget {
                     binding,
+                    support: m.traversable_gap_support(window.owner, window.left_index),
                     side: neighbor.side,
                     direction: neighbor.direction,
                     rows: boundary_rows(network, window),
@@ -525,6 +537,7 @@ mod tests {
         assert_eq!(permits.len(), 2);
         let own = &permits[..1];
         let stations = HandoffAllowedStations {
+            support: None,
             rows: &rows,
             permits: &permits,
             own,

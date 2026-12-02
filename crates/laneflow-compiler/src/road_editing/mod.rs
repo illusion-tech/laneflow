@@ -10,6 +10,7 @@ pub(crate) mod boundary_payload;
 mod builder;
 mod compile_geometry;
 mod cut_stations;
+pub(crate) mod gap;
 #[allow(
     dead_code,
     reason = "consumed by the staged RoadEditingSource geometry lowering"

@@ -65,7 +65,7 @@ fn assert_fixed_module_semantics(fixture_name: &str, bytes: &[u8]) {
     let root = wire::size_prefixed_root_as_road_editing_source(bytes)
         .unwrap_or_else(|_| panic!("{fixture_name}: size-prefixed root 解码失败"));
 
-    assert_eq!(root.format_version(), 8, "{fixture_name}: format_version");
+    assert_eq!(root.format_version(), 9, "{fixture_name}: format_version");
     assert_fixture_vehicle(root);
     assert_eq!(
         root.geometry_accuracy_profile(),
@@ -313,7 +313,7 @@ fn assert_source_edge_ordinals(output: &laneflow_compiler::CompilationOutput) {
     )
     .unwrap();
     let bytes = candidate.source_map().bytes();
-    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 9);
+    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 10);
     let map = preflight_object_values(bytes, PortableObjectKind::SourceMap, FormatLimits::HARD)
         .unwrap()
         .registry_view();
@@ -373,6 +373,15 @@ fn cross_language_complete_bend_preserves_station_support_and_named_payloads() {
             .unwrap()
             .unwrap();
         assert_eq!(decl.len(), 3);
+        let gaps = laneflow_compiler::road_editing::LaneGapInput::read_from(
+            input,
+            BoundaryOwner::Section(&owner),
+            &profile,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].support[0].local_key.as_ref(), "paved");
         let b = AuthoringLaneInput::read_from(input, &owner, "B", &profile)
             .unwrap()
             .unwrap();
@@ -445,6 +454,12 @@ fn cross_language_complete_bend_preserves_station_support_and_named_payloads() {
                 .find(|e| e.local_key() == "rail")
                 .unwrap();
             assert_eq!(rail.stations_mm, [0, 7_035]);
+            let (gap, support) = shared
+                .lane_gap(rail.owner, rail.left_index)
+                .unwrap()
+                .unwrap();
+            assert_eq!(gap.widths_mm, [100; 2]);
+            assert_eq!(support[0].local_key(), "paved");
             assert!(matches!(
                 rail.payload,
                 Some(BoundaryPayload::Guardrail {
@@ -500,7 +515,13 @@ fn cross_language_complete_bend_preserves_station_support_and_named_payloads() {
                 .rows()
                 .position(|r| r.field_by_tag(4).unwrap().value_bytes() == [2])
                 .unwrap() as u32;
-            for (table, tag, value) in [(6, 7, u32::MAX), (8, 3, 1), (9, 1, obstacle)] {
+            for (table, tag, value) in [
+                (6, 7, u32::MAX),
+                (8, 3, 1),
+                (9, 1, obstacle),
+                (11, 4, 999),
+                (12, 3, u32::MAX),
+            ] {
                 let mut corrupt = original.to_vec();
                 edit_first_station_row(&mut corrupt, 8, table, tag, |field| {
                     field.copy_from_slice(&value.to_le_bytes())
@@ -510,8 +531,12 @@ fn cross_language_complete_bend_preserves_station_support_and_named_payloads() {
                     SpatialBuildOption::Omit,
                     SpatialBuildOption::RetainAvailable,
                 ] {
-                    let checked =
-                        check_canonical_network_input(&corrupt[..], FormatLimits::HARD).unwrap();
+                    let Ok(checked) =
+                        check_canonical_network_input(&corrupt[..], FormatLimits::HARD)
+                    else {
+                        // An invalid scalar domain can already be rejected during LFCA preflight.
+                        continue;
+                    };
                     assert!(
                         build_shared_network_revision(
                             checked,
@@ -1467,19 +1492,18 @@ fn edit_first_station_row(
     tag: u16,
     edit: impl FnOnce(&mut [u8]),
 ) {
-    use laneflow_format::{FormatLimits, preflight_object_values};
+    use laneflow_format::{FormatLimits, preflight_object_registry};
     use laneflow_static_contract::{
         CHUNKED_SECTION_PREAMBLE_BYTE_LENGTH, PortableObjectKind,
         TABLE_CHUNK_DIRECTORY_ENTRY_BYTE_LENGTH,
     };
     use sha2::{Digest, Sha256};
-    let view = preflight_object_values(
+    let view = preflight_object_registry(
         bytes,
         PortableObjectKind::CanonicalArtifact,
         FormatLimits::HARD,
     )
-    .unwrap()
-    .registry_view();
+    .unwrap();
     let sec = view.section(section).unwrap();
     let t = sec.table(table).unwrap();
     let field = t.rows().next().unwrap().field_by_tag(tag).unwrap();
@@ -1502,13 +1526,11 @@ fn edit_first_station_row(
 }
 
 fn rebind_mapping_revision(bytes: &mut [u8]) {
-    use laneflow_format::{FormatLimits, preflight_object_values};
+    use laneflow_format::{FormatLimits, preflight_object_registry};
     use laneflow_static_contract::{NETWORK_REVISION_DOMAIN_PREFIX, PortableObjectKind};
     use sha2::{Digest, Sha256};
     let kind = PortableObjectKind::CanonicalArtifact;
-    let view = preflight_object_values(bytes, kind, FormatLimits::HARD)
-        .unwrap()
-        .registry_view();
+    let view = preflight_object_registry(bytes, kind, FormatLimits::HARD).unwrap();
     let mut h = Sha256::new();
     h.update(NETWORK_REVISION_DOMAIN_PREFIX);
     for i in [0, 1, 2, 3, 4, 5, 8] {

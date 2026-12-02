@@ -8,6 +8,7 @@ use crate::road_editing::{
     },
 };
 use std::sync::Arc;
+pub(super) mod gaps;
 mod surface;
 
 pub(super) fn needed(plan: &ResolvedCorridorPlan<'_>) -> bool {
@@ -47,6 +48,7 @@ pub(super) fn compile(
     plan: &ResolvedCorridorPlan<'_>,
     alignment: &CompiledAlignmentEntry<'_>,
     boundaries: &[WidthBoundary],
+    gap_positions: &[gaps::Positioned<'_>],
     domain: [f64; 2],
     width_error: f64,
     scratch: &mut GeometryScratchBudget,
@@ -74,6 +76,7 @@ pub(super) fn compile(
             .filter(|e| matches!(e, ResolvedCorridorElement::FacilityBand(_)))
             .count()
     };
+    let gaps = gaps::compile(gap_positions, boundaries, domain, last_error, scratch)?;
     let n_extents = plan.elements.iter().fold(g.extents.len(), |n, e| {
         n.saturating_add(match e {
             ResolvedCorridorElement::RoadSection(s) => s.extents.len(),
@@ -175,7 +178,9 @@ pub(super) fn compile(
             continue;
         }
         let range = i.min(plan.reference_ordinal)..=i.max(plan.reference_ordinal);
-        let capacity = 3 + 2 * range.clone().count();
+        let between = &gap_positions[gap_positions.partition_point(|g| g.left < *range.start())
+            ..gap_positions.partition_point(|g| g.left < *range.end())];
+        let capacity = 3 + 2 * range.clone().count() + between.len();
         retain::<SourceLocation>(scratch, capacity)?;
         let mut sources = Vec::with_capacity(capacity);
         sources.extend([
@@ -183,6 +188,7 @@ pub(super) fn compile(
             order.clone(),
             g.reference_lane.span.clone(),
         ]);
+        sources.extend(between.iter().map(|g| g.gap.source.primary.clone()));
         for j in range {
             sources.push(inputs[j].1.clone());
             if let Some(s) = inputs[j].2 {
@@ -191,11 +197,12 @@ pub(super) fn compile(
         }
         sources.sort_unstable();
         sources.dedup();
+        let index = gaps::slot(gap_positions, i);
         let lane = if let Some(supports) = supports {
             Some((
                 crate::road_editing::station_proof::band(
                     Table::AuthoringLane,
-                    [boundaries[i], boundaries[i + 1]],
+                    [boundaries[index], boundaries[index + 1]],
                     *width,
                     domain,
                     width_error,
@@ -235,6 +242,7 @@ pub(super) fn compile(
             alignment,
             domain,
             &extents,
+            &gaps,
             (width_abs + width_error).next_up(),
             scratch,
         )?
@@ -242,6 +250,7 @@ pub(super) fn compile(
         Box::new([])
     };
     Ok(PublishedCrossSection {
+        gaps,
         widths: widths.into_boxed_slice(),
         extents: extents.into_boxed_slice(),
         surface,

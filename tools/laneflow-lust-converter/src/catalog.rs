@@ -175,11 +175,7 @@ pub fn read_route_catalog(
         }
         let terminal =
             edge_ordinal(revision, &terminal_id).ok_or_else(|| error("unknown terminal cut"))?;
-        let relations = revision.traffic().relations();
-        let chain = relations
-            .lane_edge_authoring_lane(terminal)
-            .and_then(|lane| relations.authoring_edge_chain(lane));
-        if terminal == tail || chain.and_then(|chain| chain.last()) != Some(&tail) {
+        if terminal == tail || !belongs_to_source_lane(revision, &arrival.lane_id, terminal, tail) {
             return Err(error("terminal cut does not belong to its source lane"));
         }
         if !record.vehicle_profile_id.starts_with("sumo:") {
@@ -237,6 +233,47 @@ pub fn read_route_catalog(
         )));
     }
     Ok(result)
+}
+
+/// 编制车道在路口外段与共享直段之间换走廊。仅接受本来源的两个具名切边及其唯一普通后继。
+fn belongs_to_source_lane(
+    revision: &SharedNetworkRevision,
+    raw: &str,
+    mut current: LaneEdgeOrdinal,
+    tail: LaneEdgeOrdinal,
+) -> bool {
+    use laneflow_static_network::RouteStep;
+    let source = format!("sumo:{raw}");
+    let seams =
+        [0, 1].map(|part| edge_ordinal(revision, &crate::output::emit::layout_key(&source, part)));
+    let relations = revision.traffic().relations();
+    let mut first = 0;
+    loop {
+        let Some(&last) = relations
+            .lane_edge_authoring_lane(current)
+            .and_then(|l| relations.authoring_edge_chain(l))
+            .and_then(|chain| chain.last())
+        else {
+            return false;
+        };
+        if last == tail {
+            return true;
+        }
+        let Some(index) = (first..2).find(|&i| seams[i] == Some(last)) else {
+            return false;
+        };
+        let Ok(mut steps) = revision.traffic().route_steps(last, None) else {
+            return false;
+        };
+        let Some(RouteStep::Ordinary(next)) = steps.next() else {
+            return false;
+        };
+        if steps.next().is_some() {
+            return false;
+        }
+        first = index + 1;
+        current = next;
+    }
 }
 
 fn read_occurrences(

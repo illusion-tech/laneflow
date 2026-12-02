@@ -276,13 +276,17 @@ pub(super) fn build(
     alignment: &CompiledAlignmentEntry<'_>,
     domain: [f64; 2],
     extents: &[ExtentRow],
+    gaps: &[crate::road_editing::gap::GapRow],
     width: f64,
     scratch: &mut GeometryScratchBudget,
 ) -> Result<Box<[SurfaceRow]>> {
     let g = plan.corridor.authoring_geometry.as_ref().expect("resolved");
     let coverage = g.station_mapping_request.as_ref().expect("complete");
     let program = &alignment.declaration.reference_line;
-    let mut count = extents.len().saturating_mul(2).saturating_add(2);
+    let end_count = gaps
+        .iter()
+        .fold(extents.len(), |n, g| n.saturating_add(g.stations.len()));
+    let mut count = end_count.saturating_mul(2).saturating_add(2);
     for e in &plan.elements {
         if let ResolvedCorridorElement::RoadSection(s) = e {
             for l in &s.lanes {
@@ -314,6 +318,18 @@ pub(super) fn build(
                 .span
                 .with_property([field(Table::RoadCorridor, id)]),
         });
+    }
+    for gap in gaps {
+        for support in &gap.declaration.support {
+            for (i, end) in support.ends.iter().enumerate() {
+                if let BoundaryStation::Fixed(value) = end {
+                    knots.push(Knot {
+                        station: *value,
+                        source: support.station_source(i),
+                    });
+                }
+            }
+        }
     }
     for e in extents {
         for (i, station) in e.declaration.ends.iter().enumerate() {

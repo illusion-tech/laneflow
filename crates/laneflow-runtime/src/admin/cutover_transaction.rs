@@ -1562,7 +1562,7 @@ fn apply_record(
                     .and_then(|v| v.first_chunk::<2>())
                     .ok_or(CutoverError::RouteRevalidationFailed)?;
                 let boundary = base_revision
-                    .bind_handoff_window(
+                    .bind_route_handoff_window(
                         w.revision,
                         laneflow_static_network::vehicle::HandoffWindow {
                             edges: pair.map(|b| LaneEdgeOrdinal::from_raw(u32::from_le_bytes(b))),

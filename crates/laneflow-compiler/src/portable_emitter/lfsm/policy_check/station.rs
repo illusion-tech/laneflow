@@ -14,6 +14,7 @@ pub(super) fn plan(
     Ok(Plan::ZERO
         .array::<&StationSource>(source.station_sources.len())
         .array::<Extent>(table(root, 8, 6)?.row_count() as usize)
+        .array::<Extent>(table(root, 8, 11)?.row_count() as usize)
         .array::<(u32, u64)>(table(root, 8, 1)?.row_count() as usize)
         .array::<u32>(
             source
@@ -34,7 +35,7 @@ pub(super) fn check(
     pass: &PassBudget<'_>,
 ) -> Result<()> {
     let mut actual_count = 0;
-    for t in 5..11 {
+    for t in 5..13 {
         actual_count += table(root, 8, t)?.row_count() as u64;
     }
     if actual_count != source.station_sources.len() as u64 {
@@ -43,7 +44,7 @@ pub(super) fn check(
     let mut source_rows = source.station_sources.iter();
     for r in table(map, 3, 0)?.rows() {
         let role = number(r, 3)? as u8;
-        if !(37..=42).contains(&role) {
+        if !(37..=44).contains(&role) {
             continue;
         }
         let s = source_rows.next().ok_or(MISMATCH)?;
@@ -128,19 +129,21 @@ pub(super) fn check(
         return Err(MISMATCH);
     }
     let mut extents = pass.vec(table(root, 8, 6)?.row_count() as usize)?;
-    for role in 37..=42 {
+    let mut gaps = pass.vec(table(root, 8, 11)?.row_count() as usize)?;
+    for role in 37..=44 {
         let mut previous = None;
         let mut local = 0;
         for r in table(root, 8, u32::from(role) - 32)?.rows() {
             let (kind, owner, occurrence) = match role {
                 37 => (EntityKind::FacilityBand, number(r, 1)? as u32, 0),
-                38 => (
+                38 | 43 => (
                     EntityKind::from_code(number(r, 1)? as u16).ok_or(MISMATCH)?,
                     number(r, 2)? as u32,
                     0,
                 ),
                 39 => (EntityKind::AuthoringLane, number(r, 1)? as u32, 0),
                 40 => (EntityKind::RoadCorridor, number(r, 1)? as u32, 0),
+                44 => *gaps.get(number(r, 1)? as usize).ok_or(MISMATCH)?,
                 _ => *extents.get(number(r, 1)? as usize).ok_or(MISMATCH)?,
             };
             if previous != Some((kind, owner)) {
@@ -161,6 +164,27 @@ pub(super) fn check(
                     .ok_or(MISMATCH)
             };
             let ok = match (&s.target, role) {
+                (StationTarget::Gap { left, widths }, 43) => {
+                    gaps.push((kind, owner, local))?;
+                    u64::from(*left) == number(r, 3)?
+                        && u64::from(widths[0]) == number(r, 4)?
+                        && u64::from(widths[1]) == number(r, 5)?
+                }
+                (
+                    StationTarget::Support {
+                        gap,
+                        corridor,
+                        declaration,
+                        index,
+                        stations,
+                    },
+                    44,
+                ) => {
+                    *gap == occurrence
+                        && &*declaration.support[*index].key == text(r, 2)?
+                        && node(3)? == (*corridor, stations[0])
+                        && node(4)? == (*corridor, stations[1])
+                }
                 (StationTarget::Width, 37 | 39) => local == 0,
                 (StationTarget::Surface { stations }, 40) => {
                     node(3)? == (owner, stations[0]) && node(4)? == (owner, stations[1])

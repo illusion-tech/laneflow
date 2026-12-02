@@ -75,12 +75,16 @@ pub(crate) struct SurfaceRow {
 #[derive(Debug, PartialEq)]
 pub(crate) struct PublishedCrossSection {
     pub widths: Box<[WidthRow]>,
+    pub gaps: Box<[super::gap::GapRow]>,
     pub extents: Box<[ExtentRow]>,
     pub surface: Box<[SurfaceRow]>,
 }
 
 impl RowSource {
-    fn visit<E>(&self, visit: &mut impl FnMut(&SourceLocation) -> Result<(), E>) -> Result<(), E> {
+    pub(crate) fn visit<E>(
+        &self,
+        visit: &mut impl FnMut(&SourceLocation) -> Result<(), E>,
+    ) -> Result<(), E> {
         visit(&self.primary)?;
         self.contributing.iter().try_for_each(visit)
     }
@@ -102,6 +106,12 @@ impl PublishedCrossSection {
         &self,
         visit: &mut impl FnMut(&SourceLocation) -> Result<(), E>,
     ) -> Result<(), E> {
+        for g in &self.gaps {
+            g.declaration.source.visit(visit)?;
+            for s in &g.declaration.support {
+                s.source.visit(visit)?;
+            }
+        }
         for w in &self.widths {
             w.source.visit(visit)?;
         }
@@ -171,14 +181,22 @@ impl<'a> Owner<'a> {
 }
 
 pub(super) fn left_index(members: &[MemberEntry<'_>], e: wire::BoundaryExtent<'_>) -> Option<u32> {
+    member_pair_index(members, e.left(), e.right())
+}
+
+pub(super) fn member_pair_index(
+    members: &[MemberEntry<'_>],
+    left: wire::BoundaryMember<'_>,
+    right: wire::BoundaryMember<'_>,
+) -> Option<u32> {
     let lookup = |m: wire::BoundaryMember<'_>| {
         members
             .binary_search_by(|(k, _)| k.cmp(&(m.kind().0, m.entity_reference())))
             .ok()
             .map(|i| members[i].1)
     };
-    let left = lookup(e.left())?;
-    (lookup(e.right())? == left.checked_add(1)?).then_some(left)
+    let left = lookup(left)?;
+    (lookup(right)? == left.checked_add(1)?).then_some(left)
 }
 
 pub(super) fn field(table: Table, field_id: u16) -> Step {

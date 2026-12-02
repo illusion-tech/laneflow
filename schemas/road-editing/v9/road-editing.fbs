@@ -1,7 +1,7 @@
-// LaneFlow 道路编辑来源缓冲区 v8。
+// LaneFlow 道路编辑来源缓冲区 v9。
 //
 // 本 schema 只冻结 portable wire shape。字符串语法、引用闭包、数值范围、所有者
-// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 8`：
+// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 9`：
 // 根表 field id 连续；`canonical_frames`、`conflict_zones`、`participant_streams` 与
 // `conflict_zone_regions` 分别为 id 25、26、27、28。无 `static_routes` 字段。
 // file identifier 仍 `LFRE`。当前 exact version 的 table id / enum / union 判别值固定。
@@ -241,6 +241,19 @@ table BoundaryExtent {
   payload:BoundaryPayload (id: 7);
   canvas_selection:string (id: 8);
 }
+table GapSupport {
+  local_key:string (required, id: 0);
+  low:BoundaryStation (required, id: 1);
+  high:BoundaryStation (required, id: 2);
+}
+
+table LaneGap {
+  left:BoundaryMember (required, id: 0);
+  right:BoundaryMember (required, id: 1);
+  width:LinearWidthProfile (required, id: 2);
+  support:[GapSupport] (required, id: 3);
+}
+
 table RoadCorridor {
   road_corridor_key:string (required, id: 0);
   road_alignment_key:string (required, id: 1);
@@ -253,6 +266,7 @@ table RoadCorridor {
   canvas_selection:string (id: 8);
   cross_section_coverage:CrossSectionCoverage = None (id: 9);
   boundary_extents:[BoundaryExtent] (required, id: 10);
+  lane_gaps:[LaneGap] (required, id: 11);
 }
 
 table RoadSection {
@@ -262,6 +276,7 @@ table RoadSection {
   canvas_selection:string (id: 3);
   road_corridor:string (required, id: 4);
   boundary_extents:[BoundaryExtent] (required, id: 5);
+  lane_gaps:[LaneGap] (required, id: 6);
 }
 
 table AuthoringLane {
