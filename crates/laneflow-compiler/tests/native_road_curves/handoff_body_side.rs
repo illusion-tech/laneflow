@@ -75,6 +75,82 @@ fn inputs(n: &SharedNetworkRevision, rear: [u64; 2]) -> (HandoffQuery, HandoffWi
 }
 
 #[test]
+fn odd_width_gap_transfers_the_front_at_the_midline_and_clears_at_the_target_face() {
+    let end = BoundaryStation::CorridorEndpoint;
+    let bytes = super::super::lane_gaps::source(0.101, &[("paved", [end, end])], 3);
+    let n = load_network(
+        &publish(&compile_saved(&bytes).unwrap(), "odd-gap"),
+        SpatialBuildOption::Omit,
+    );
+    for right in [true, false] {
+        let (q, mut w) = inputs(&n, [10_000, 40_000]);
+        if !right {
+            w.edges.reverse();
+        }
+        let sign = if right { -1. } else { 1. };
+        let start = if right { 0. } else { -3.301 };
+        // 平面五次横移的解析位置与切向。以来源毫米重新求前杠和最靠源侧的车身位置。
+        let station = |lateral: f64, front: bool| {
+            let coordinate = |u: f64| {
+                let offset = sign * 3.301 * u.powi(3) * (10. + u * (-15. + 6. * u));
+                let slope = sign * 3.301 * u.powi(2) * (1. - u).powi(2);
+                let normal = 1.0f64.hypot(slope);
+                start
+                    + offset
+                    + if front {
+                        BODY.front_from_rear_m * slope / normal
+                    } else {
+                        (-BODY.rear_overhang_m * slope - sign * BODY.half_width_m) / normal
+                    }
+            };
+            let (mut low, mut high) = (0_f64, 1_f64);
+            for _ in 0..48 {
+                let mid = low.midpoint(high);
+                if sign * (coordinate(mid) - lateral) < 0. {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            let mm = 10_000 + (low * 30_000.).round() as u64;
+            assert!((coordinate((mm - 10_000) as f64 / 30_000.) - lateral).abs() < 0.0002);
+            rear_range([mm; 2])
+        };
+        for (delta, side) in [
+            (-0.012, HandoffLaneSide::Source),
+            (0.012, HandoffLaneSide::Target),
+        ] {
+            let (actual, _) = n.handoff_footprint_and_pose(
+                &q,
+                w,
+                BODY,
+                station(-1.6505 + sign * delta, true),
+                SWEEP_WORK_LIMIT,
+            );
+            assert_eq!(actual.unwrap().0.front_side, side);
+        }
+        for (x, side) in [
+            (-1.675, HandoffBodySide::Straddling),
+            (
+                if right { -1.72 } else { -1.58 },
+                HandoffBodySide::TargetOnly,
+            ),
+        ] {
+            let at = station(x, false);
+            assert_eq!(
+                n.handoff_body_side(&q, w, BODY, at, SWEEP_WORK_LIMIT).side,
+                Ok(side)
+            );
+            let (actual, _) = n.handoff_footprint_and_pose(&q, w, BODY, at, SWEEP_WORK_LIMIT);
+            assert_eq!(
+                actual.unwrap().0.sides[0].is_some(),
+                side == HandoffBodySide::Straddling
+            );
+        }
+    }
+}
+
+#[test]
 fn handoff_front_ground_uses_the_surface_beyond_the_front_axle_on_a_crest() {
     let artifact = road(crest(), [([3.5; 2], true); 2]);
     let network = load_network(&artifact, SpatialBuildOption::Omit);

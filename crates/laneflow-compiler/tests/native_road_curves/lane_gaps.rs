@@ -12,7 +12,7 @@ fn members() -> [BoundaryMemberInput; 2] {
     })
 }
 
-fn source(
+pub(super) fn source(
     width: f64,
     supports: &[(&str, [BoundaryStation; 2])],
     directions: u8,
