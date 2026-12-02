@@ -7,8 +7,8 @@ revised_date = "2026-12-02"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
-related = ["design-core-runtime-performance-baseline", "design-spatial-geometry", "governance-dependency-security"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
+related = ["design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
 # 真实路网 Workload
@@ -49,7 +49,7 @@ Accepted 工作负载。
 
 #253 已交付来源转换器与确定性诊断清单。#790 负责全城静态机动几何，
 #1652 已裁定历史车道布局偏移的支撑与跨越规则（§3.1），现行生产制品可在保留两个原机动的同一修订中执行这段横移。
-#1665 负责具名车型材料。#806 在同一受检修订
+#1665 按[乘用车型工程几何][lust-vehicle-geometry]编制具名车型材料。#806 在同一受检修订
 验收固定一万条行程，#252 整合并发布城市制品。TOPO 与 DEMAND 的执行证据分别由
 #254、#255 承担（见 §10）。在这些实现和证据完成前：
 
@@ -575,6 +575,10 @@ normalization 使用：
 `emergencyDeceleration = 8 m/s²`、`timeHeadway = 1.0 s` 是 v1 常量；
 `speedDev` 不展开为随机 profile。未知 vtype 和 bus type 都是 source selection
 error。
+
+六种来源车型均缺少可执行编译所需的显式几何。固定源可执行交付使用
+[乘用车型工程几何][lust-vehicle-geometry]定义的材料、绑定与拒绝规则。
+按具名车型检查通过的机动才可计入其几何通行证据。
 
 ### 3.5 Parking
 
@@ -1131,6 +1135,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-lateral-straight]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L43455-L43459
 [lust-lateral-bend]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L45505-L45513
 [lust-lateral-connections]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L85236-L85242
+[lust-vehicle-geometry]: lust-passenger-vehicle-geometry.md
 [lust-routing-issue]: https://github.com/illusion-tech/laneflow/issues/806
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [xxhash]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/xxhash.h
