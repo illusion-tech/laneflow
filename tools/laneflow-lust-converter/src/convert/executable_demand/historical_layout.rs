@@ -193,12 +193,29 @@ fn historical_layout_original_maneuvers() {
             .unwrap()
             .unwrap();
         assert_eq!(gap.widths_mm, [100; 2]);
-        assert!(support.is_empty());
-        assert_eq!(other.allowed_stations_mm().count(), 0);
+        assert_eq!(support.len(), 1);
+        let remaining = other.allowed_stations_mm().collect::<Vec<_>>();
+        assert_eq!(remaining.len(), 1);
         assert!(
             unsupported
+                .bind_route_handoff_window(
+                    unsupported.network_revision(),
+                    other.window(remaining[0])
+                )
+                .is_ok()
+        );
+        let affected = a.min(b) == 0;
+        if affected {
+            assert_eq!(remaining[0][0], stations[0]);
+            assert!((19_990..=20_000).contains(&remaining[0][1]));
+        } else {
+            assert_eq!(remaining[0], stations);
+        }
+        assert_eq!(
+            unsupported
                 .bind_route_handoff_window(unsupported.network_revision(), other.window(stations))
-                .is_err()
+                .is_err(),
+            affected
         );
     }
     let edges = [
