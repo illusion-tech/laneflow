@@ -1,4 +1,6 @@
 use super::*;
+#[path = "gap_wheel_support.rs"]
+mod gap_wheel_support;
 #[path = "handoff_body_side.rs"]
 mod handoff_body_side;
 #[path = "side_clearances.rs"]
