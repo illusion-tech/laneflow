@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-portable-canonical-artifact"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-26"
+revised_date = "2026-12-02"
 summary = "定义可移植规范制品、分块和容量合同。"
 scope = "LFCA、LFSM、LFSD、LFCP 的规范格式、规范排序、跨对象绑定、 失败关闭与格式安全天花板"
 applicability = "#applicability"
@@ -445,6 +445,11 @@ LFCA 8 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32
 ```
 
 第九节登记十一张逻辑表。基本映射使用表 1 至 7，完整横断面增加表 8 至 11 的路幅、路面区间、跨越规则和实体。各表按实际非空块写入，开放范围、误差上限与字段登记见[共享里程与横向几何 §2.7、§3.3][shared-station]。
+
+上述为 LFCA 8 的生产布局。LFCA 9 的目标合同在同一语义节增加表 12、13，分别登记相邻车道间隔与具名车轮支撑。
+配套的 LFSM 10 按来源字段追溯，LFSD 8 按稳定物理车道对比较两端。完整字段与切换验收见[相邻车道间隔][lane-gap-support]。
+
+[lane-gap-support]: cross-section-stationing-and-lateral-geometry.md#lane-gap-support
 
 ### 3.2 合同版本表
 
