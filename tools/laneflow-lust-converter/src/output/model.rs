@@ -25,8 +25,7 @@ pub(crate) struct TrafficPackage {
     pub dropped_point_stub_edges: u64,
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Units {
     pub distance: &'static str,
     pub time: &'static str,
@@ -140,18 +139,16 @@ pub(crate) struct Signals {
     pub controllers: Vec<SignalController>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct StopLine {
     pub id: String,
     pub edge_id: String,
     pub location: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct ManeuverGate {
     pub id: String,
     pub maneuver_path_id: String,
@@ -160,23 +157,20 @@ pub(crate) struct ManeuverGate {
     pub signal_control: SignalControl,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct SignalControl {
     pub kind: &'static str,
     pub group_id: String,
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct SignalGroup {
     pub id: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct SignalController {
     pub id: String,
     pub kind: &'static str,
@@ -185,32 +179,28 @@ pub(crate) struct SignalController {
     pub phases: Vec<SignalPhase>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct SignalPhase {
     pub id: String,
     pub duration_ms: u64,
     pub states: Vec<SignalGroupState>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct SignalGroupState {
     pub group_id: String,
     pub aspect: &'static str,
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Parking {
     pub areas: Vec<Never>,
     pub spaces: Vec<Never>,
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) enum Never {}
 
 #[derive(Debug, Serialize)]

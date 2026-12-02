@@ -206,6 +206,7 @@ fn convert_verified(
     let manifest = build_manifest_toml(&static_artifacts, diagnostic)?;
 
     let report = build_conversion_report(&ConversionReportInput {
+        geometry_recovery: static_artifacts.topology.geometry_recovery.clone(),
         external_edge_count: network.external_edge_count() as u64,
         external_lane_count: network.external_lane_count() as u64,
         connection_count: network.connections.len() as u64,

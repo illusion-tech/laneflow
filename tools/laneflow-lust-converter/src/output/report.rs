@@ -1,6 +1,7 @@
 //! Conversion report for the shared static bundle (§3.6).
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use crate::{
     Result,
@@ -20,9 +21,20 @@ struct ReportUnclaimedArm {
     missing_link_indices: Vec<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecoveredEdge {
+    #[serde(flatten)]
+    pub(super) measurement: super::geom::recovery::GeometryObservation,
+    pub(super) source_length_m: f64,
+    pub(super) compiled_length_mm: u32,
+    pub(super) source_length_delta_m: f64,
+}
+
 /// Inputs used to build a conversion report.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConversionReportInput {
+    pub(super) geometry_recovery: BTreeMap<String, RecoveredEdge>,
     pub external_edge_count: u64,
     pub external_lane_count: u64,
     pub connection_count: u64,
@@ -60,7 +72,9 @@ pub struct ConversionReportInput {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ConversionReport {
+struct ConversionReport<'a> {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    geometry_recovery: &'a BTreeMap<String, RecoveredEdge>,
     format_version: &'static str,
     source: ReportSource,
     health: ReportHealth,
@@ -155,6 +169,7 @@ struct ReportDigests {
 /// Serialize the conversion report JSON (pretty + trailing newline).
 pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>> {
     let report = ConversionReport {
+        geometry_recovery: &input.geometry_recovery,
         format_version: "0.3",
         source: ReportSource {
             repository: LUST_REPOSITORY,
@@ -242,6 +257,7 @@ mod tests {
         let routes = b"format_version = \"0.1\"\n".to_vec();
         let manifest = b"manifest_version = 1\n".to_vec();
         let report = build_conversion_report(&ConversionReportInput {
+            geometry_recovery: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,
             connection_count: 4,
@@ -282,6 +298,7 @@ mod tests {
         let text = String::from_utf8(report.clone()).expect("utf8");
         let json: serde_json::Value = serde_json::from_slice(&report).expect("json");
         assert_eq!(json["formatVersion"], "0.3");
+        assert!(json.get("geometryRecovery").is_none());
         assert_eq!(
             json["population"]["derivationId"],
             "LF-REAL-LUST-POPULATION-v2"
@@ -293,6 +310,7 @@ mod tests {
         assert!(text.contains("\"sourceVehicleOrdinal\": 41"));
         assert!(!text.contains("conversionReport"));
         let again = build_conversion_report(&ConversionReportInput {
+            geometry_recovery: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,
             connection_count: 4,

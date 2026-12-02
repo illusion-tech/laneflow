@@ -42,104 +42,14 @@ pub(super) fn preserve_path_keys(keys: &mut HashMap<String, PathKeys>) {
 }
 
 fn path_edges(path: &ManeuverPath) -> Vec<&str> {
-    std::iter::once(path.entry_edge_id.as_str())
-        .chain(path.internal_edge_ids.iter().map(String::as_str))
-        .chain(std::iter::once(path.exit_edge_id.as_str()))
-        .collect()
+    super::recovery::path_edges(path).collect()
 }
 
 fn clip(traffic: &TrafficPackage, path: &ManeuverPath) -> TrafficPackage {
     clip_paths(traffic, HashSet::from([path.id.as_str()]))
 }
 
-fn clip_paths<'a>(traffic: &'a TrafficPackage, mut paths: HashSet<&'a str>) -> TrafficPackage {
-    // 保留完整控制器、相位及其关联路径，不改写相位或移除控制锚点。
-    loop {
-        let required = traffic
-            .signals
-            .maneuver_gates
-            .iter()
-            .filter(|g| paths.contains(g.maneuver_path_id.as_str()))
-            .map(|g| g.signal_control.group_id.as_str())
-            .collect::<HashSet<_>>();
-        let groups = traffic
-            .signals
-            .controllers
-            .iter()
-            .filter(|c| c.group_ids.iter().any(|g| required.contains(g.as_str())))
-            .flat_map(|c| c.group_ids.iter().map(String::as_str))
-            .collect::<HashSet<_>>();
-        let before = paths.len();
-        paths.extend(
-            traffic
-                .signals
-                .maneuver_gates
-                .iter()
-                .filter(|g| groups.contains(g.signal_control.group_id.as_str()))
-                .map(|g| g.maneuver_path_id.as_str()),
-        );
-        if paths.len() == before {
-            break;
-        }
-    }
-    let mut part = traffic.clone();
-    part.maneuver_paths
-        .retain(|p| paths.contains(p.id.as_str()));
-    let movements = part
-        .maneuver_paths
-        .iter()
-        .map(|p| p.movement_id.as_str())
-        .collect::<HashSet<_>>();
-    part.movements.retain(|m| movements.contains(m.id.as_str()));
-    let junctions = part
-        .movements
-        .iter()
-        .map(|m| m.junction_id.as_str())
-        .collect::<HashSet<_>>();
-    part.junctions.retain(|j| junctions.contains(j.id.as_str()));
-    part.signals
-        .maneuver_gates
-        .retain(|g| paths.contains(g.maneuver_path_id.as_str()));
-    let required_groups = part
-        .signals
-        .maneuver_gates
-        .iter()
-        .map(|g| g.signal_control.group_id.as_str())
-        .collect::<HashSet<_>>();
-    part.signals.controllers.retain(|c| {
-        c.group_ids
-            .iter()
-            .any(|g| required_groups.contains(g.as_str()))
-    });
-    let groups = part
-        .signals
-        .controllers
-        .iter()
-        .flat_map(|c| c.group_ids.iter().map(String::as_str))
-        .collect::<HashSet<_>>();
-    part.signals
-        .groups
-        .retain(|g| groups.contains(g.id.as_str()));
-    let stops = part
-        .signals
-        .maneuver_gates
-        .iter()
-        .map(|g| g.stop_line_id.as_str())
-        .collect::<HashSet<_>>();
-    part.signals
-        .stop_lines
-        .retain(|s| stops.contains(s.id.as_str()));
-    let mut edges = part
-        .maneuver_paths
-        .iter()
-        .flat_map(path_edges)
-        .collect::<HashSet<_>>();
-    edges.extend(part.signals.stop_lines.iter().map(|s| s.edge_id.as_str()));
-    part.lane_graph
-        .edges
-        .retain(|e| edges.contains(e.id.as_str()));
-    part
-}
+pub(super) use super::recovery::clip_fixed_paths as clip_paths;
 
 fn add_programs(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
@@ -323,8 +233,8 @@ fn compile_part(
             re::CanonicalFrameInput::try_new(LUST_FRAME_ID)?,
         ))?;
         add_programs(&mut builder, part, programs, &approaches)?;
-        add_junctions(&mut builder, part, &LaneCuts::default())?;
-        add_signals(&mut builder, part)?;
+        add_junctions(&mut builder, part, &LaneCuts::default(), &path_keys(part)?)?;
+        add_signals(&mut builder, part, &path_keys(part)?)?;
         Ok(())
     })();
     if let Err(error) = declared {
@@ -419,7 +329,7 @@ fn compiled_control_anchors(output: &CompilationOutput, part: &TrafficPackage) -
     json!(rows)
 }
 
-fn small_observation() -> observe::EmissionObservation {
+pub(super) fn small_observation() -> observe::EmissionObservation {
     use crate::convert::profiles::{convert_vehicle_profiles, select_passenger_vtypes};
     use crate::convert::topology::{
         TopologyConvertOptions, convert_network_topology_with_tll_and_profiles,

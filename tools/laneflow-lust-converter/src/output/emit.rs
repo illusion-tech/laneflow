@@ -42,6 +42,7 @@ pub(crate) const SUMO_LANE_WIDTH_METERS: f64 = 3.2;
 mod arrival;
 pub(crate) use arrival::LaneCuts;
 mod corridors;
+mod recovery;
 
 /// 声明 @length 与发射量化弧长偏差的灾难天花板（米）：25。
 ///
@@ -84,9 +85,10 @@ pub struct TopologyCounts {
 /// `infeasibility_report` 仅诊断清单模式（见
 /// `compile_network_lfca_with_infeasibility_report`）为 `Some`；该模式下
 /// `network_lfca` 为空（compiler 阶段跳过，清单为交付物）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TopologyArtifacts {
     pub network_lfca: Vec<u8>,
+    pub(crate) geometry_recovery: BTreeMap<String, super::report::RecoveredEdge>,
     pub counts: TopologyCounts,
     pub infeasibility_report: Option<geom::InfeasibilityReport>,
 }
@@ -148,6 +150,56 @@ fn compile_network_lfca_inner(
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
+    let curve_by_edge = spatial
+        .edges
+        .iter()
+        .map(|edge| (edge.traffic_edge_id.as_str(), edge))
+        .collect::<HashMap<_, _>>();
+    // 编译器要求路口路径的两侧边界边（entry 与 exit）都声明为该路口的 approach，
+    // 且 approach 边必须由 alignment → corridor → section → lane 链派生。
+    let approach_edges: HashSet<&str> = traffic
+        .maneuver_paths
+        .iter()
+        .flat_map(|path| [path.entry_edge_id.as_str(), path.exit_edge_id.as_str()])
+        .collect();
+    // G1 修订（几何修复）：maneuver 边界端点切向钳制，配合 repair_curve 的
+    // Bezier 重拟合与硬角倒圆，保证 numeric freeze 的方向连续性。
+    let clamps = geom::boundary_clamps(traffic, &curve_by_edge)?;
+    let keys = path_keys(traffic)?;
+    let geometry = EdgeGeometry {
+        curves: &curve_by_edge,
+        approaches: &approach_edges,
+        clamps: &clamps,
+        keys: &keys,
+    };
+    compile_graph(
+        traffic,
+        geometry,
+        report,
+        weld_records,
+        &RecoveryMode::Network,
+        internal_lanes,
+        arrivals,
+    )
+}
+
+enum RecoveryMode<'a> {
+    Network,
+    Candidate {
+        id: &'a str,
+        candidate: &'a geom::recovery::Candidate,
+    },
+}
+
+fn compile_graph(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    report: Option<(geom::ReportSource, geom::SurveyBaseCounts)>,
+    weld_records: &[crate::convert::junction::StubWeldRecord],
+    mode: &RecoveryMode<'_>,
+    internal_lanes: &HashSet<String>,
+    arrivals: &Arrivals,
+) -> Result<(TopologyArtifacts, LaneCuts)> {
     let mut diagnostic_entries = report.as_ref().map(|_| Vec::new());
     let limits = CompileProfile::single_network_1m_stable_entities();
     let config_text = format!(
@@ -177,37 +229,21 @@ fn compile_network_lfca_inner(
         re::CanonicalFrameInput::try_new(LUST_FRAME_ID)?,
     ))?;
 
-    let curve_by_edge = spatial
-        .edges
-        .iter()
-        .map(|edge| (edge.traffic_edge_id.as_str(), edge))
-        .collect::<HashMap<_, _>>();
-    // 编译器要求路口路径的两侧边界边（entry 与 exit）都声明为该路口的 approach，
-    // 且 approach 边必须由 alignment → corridor → section → lane 链派生。
-    let approach_edges: HashSet<&str> = traffic
-        .maneuver_paths
-        .iter()
-        .flat_map(|path| [path.entry_edge_id.as_str(), path.exit_edge_id.as_str()])
-        .collect();
-    // G1 修订（几何修复）：maneuver 边界端点切向钳制，配合 repair_curve 的
-    // Bezier 重拟合与硬角倒圆，保证 numeric freeze 的方向连续性。
-    let clamps = geom::boundary_clamps(traffic, &curve_by_edge)?;
     #[cfg(test)]
-    observe::record_topology(traffic);
-    let cuts = add_edges(
+    if matches!(mode, RecoveryMode::Network) {
+        observe::record_topology(traffic);
+    }
+    let (cuts, mut recovered) = add_edges(
         &mut builder,
         traffic,
-        EdgeGeometry {
-            curves: &curve_by_edge,
-            approaches: &approach_edges,
-            clamps: &clamps,
-        },
+        geometry,
         diagnostic_entries.as_mut(),
         internal_lanes,
         arrivals,
+        mode,
     )?;
-    add_junctions(&mut builder, traffic, &cuts)?;
-    add_signals(&mut builder, traffic)?;
+    add_junctions(&mut builder, traffic, &cuts, geometry.keys)?;
+    add_signals(&mut builder, traffic, geometry.keys)?;
 
     // 诊断清单模式：compiler 阶段跳过（诊断用占位曲线不进入验收），交付
     // 确定性渲染的诊断清单。`diagnostics` 为本次转换局部收集器，此处随
@@ -220,6 +256,7 @@ fn compile_network_lfca_inner(
         return Ok((
             TopologyArtifacts {
                 network_lfca: Vec::new(),
+                geometry_recovery: BTreeMap::new(),
                 counts: topology_counts(traffic),
                 infeasibility_report: Some(geom::InfeasibilityReport::render(
                     entries,
@@ -235,7 +272,12 @@ fn compile_network_lfca_inner(
     let model = builder.finish()?;
     let buffer = re::RoadEditingSourceWriter::new(&limits).write(model)?;
     #[cfg(test)]
-    observe::record_source(buffer.as_bytes());
+    if matches!(mode, RecoveryMode::Network) {
+        observe::record_source(buffer.as_bytes());
+    }
+    for (id, candidate) in &recovered {
+        recovery::check_program_bytes(buffer.as_bytes(), &limits, id, &candidate.repaired.program)?;
+    }
     let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_road_editing_module(
         re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, buffer.as_bytes(), None).map_err(
@@ -252,12 +294,37 @@ fn compile_network_lfca_inner(
             message: cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges),
         })?;
     let network_lfca = emit_lfca(&output)?;
+    if !recovered.is_empty() {
+        recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
+    }
+    let mut geometry_recovery = BTreeMap::new();
+    if !recovered.is_empty() {
+        for edge in &traffic.lane_graph.edges {
+            if let Some(candidate) = recovered.remove(&edge.id) {
+                let length_mm =
+                    recovery::check_compiled(&output, &edge.id, &candidate.repaired.program)?;
+                geometry_recovery.insert(
+                    edge.id.clone(),
+                    super::report::RecoveredEdge {
+                        measurement: candidate.observation,
+                        source_length_m: edge.length,
+                        compiled_length_mm: length_mm,
+                        source_length_delta_m: f64::from(length_mm) / 1_000.0 - edge.length,
+                    },
+                );
+            } else if matches!(mode, RecoveryMode::Candidate { .. }) {
+                let original = geometry.repair(&edge.id)?;
+                recovery::check_fixed(&output, &edge.id, &original.program, &cuts)?;
+            }
+        }
+    }
 
     let mut counts = topology_counts(traffic);
     counts.lane_edges += cuts.count();
     Ok((
         TopologyArtifacts {
             network_lfca,
+            geometry_recovery,
             counts,
             infeasibility_report: None,
         },
@@ -409,10 +476,27 @@ fn add_profiles(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct EdgeGeometry<'a> {
     curves: &'a HashMap<&'a str, &'a crate::output::model::SpatialEdge>,
     approaches: &'a HashSet<&'a str>,
     clamps: &'a geom::BoundaryClamps,
+    keys: &'a HashMap<String, PathKeys>,
+}
+
+impl EdgeGeometry<'_> {
+    fn repair(&self, id: &str) -> Result<geom::RepairedCurve> {
+        let spatial = self.curves.get(id).ok_or_else(|| {
+            Error::SumoModel(format!("lane edge {id:?} has no spatial centerline"))
+        })?;
+        geom::repair_curve(
+            &spatial.centerline.points,
+            self.clamps.at_start(id),
+            self.clamps.at_finish(id),
+            self.clamps.source_at_start(id),
+            self.clamps.source_at_finish(id),
+        )
+    }
 }
 
 fn add_edges(
@@ -422,11 +506,14 @@ fn add_edges(
     mut diagnostics: Option<&mut Vec<geom::InfeasibilityDiagnosis>>,
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
-) -> Result<LaneCuts> {
+    mode: &RecoveryMode<'_>,
+) -> Result<(LaneCuts, BTreeMap<String, geom::recovery::Candidate>)> {
+    let mut recovered = BTreeMap::new();
     let EdgeGeometry {
         curves: curve_by_edge,
         approaches: approach_edges,
         clamps,
+        ..
     } = geometry_sources;
     let mut cuts = LaneCuts::default();
     let mut standalone = HashMap::new();
@@ -434,7 +521,9 @@ fn add_edges(
     let groups = if diagnostics.is_none() {
         let groups = corridors::parallel_groups(&traffic.lane_graph.edges, curve_by_edge, clamps)?;
         #[cfg(test)]
-        observe::record_corridors(groups.values().filter_map(Option::as_deref));
+        if matches!(mode, RecoveryMode::Network) {
+            observe::record_corridors(groups.values().filter_map(Option::as_deref));
+        }
         groups
     } else {
         HashMap::new()
@@ -447,39 +536,48 @@ fn add_edges(
         let spatial = curve_by_edge.get(edge.id.as_str()).ok_or_else(|| {
             Error::SumoModel(format!("lane edge {:?} has no spatial centerline", edge.id))
         })?;
-        let (geometry, quantized_arc) = match geom::repair_curve(
-            &spatial.centerline.points,
-            clamps.at_start(&edge.id),
-            clamps.at_finish(&edge.id),
-            clamps.source_at_start(&edge.id),
-            clamps.source_at_finish(&edge.id),
-        ) {
+        let override_candidate = match mode {
+            RecoveryMode::Candidate { id, candidate } if *id == edge.id => Some(*candidate),
+            _ => None,
+        };
+        let base = match override_candidate {
+            Some(candidate) => {
+                recovered.insert(edge.id.clone(), candidate.clone());
+                Ok(candidate.repaired.clone())
+            }
+            None => geometry_sources.repair(&edge.id),
+        };
+        let (geometry, quantized_arc) = match base {
             Ok(repaired) => {
                 #[cfg(test)]
-                observe::record_edge(
-                    &edge.id,
-                    &spatial.centerline.points,
-                    [clamps.at_start(&edge.id), clamps.at_finish(&edge.id)],
-                    [
-                        clamps.source_at_start(&edge.id),
-                        clamps.source_at_finish(&edge.id),
-                    ],
-                    Ok(&repaired.program),
-                );
+                if matches!(mode, RecoveryMode::Network) {
+                    observe::record_edge(
+                        &edge.id,
+                        &spatial.centerline.points,
+                        [clamps.at_start(&edge.id), clamps.at_finish(&edge.id)],
+                        [
+                            clamps.source_at_start(&edge.id),
+                            clamps.source_at_finish(&edge.id),
+                        ],
+                        Ok(&repaired.program),
+                    );
+                }
                 (repaired.program, Some(repaired.quantized_arc_meters))
             }
             Err(error) => {
                 #[cfg(test)]
-                observe::record_edge(
-                    &edge.id,
-                    &spatial.centerline.points,
-                    [clamps.at_start(&edge.id), clamps.at_finish(&edge.id)],
-                    [
-                        clamps.source_at_start(&edge.id),
-                        clamps.source_at_finish(&edge.id),
-                    ],
-                    Err(&error),
-                );
+                if matches!(mode, RecoveryMode::Network) {
+                    observe::record_edge(
+                        &edge.id,
+                        &spatial.centerline.points,
+                        [clamps.at_start(&edge.id), clamps.at_finish(&edge.id)],
+                        [
+                            clamps.source_at_start(&edge.id),
+                            clamps.source_at_finish(&edge.id),
+                        ],
+                        Err(&error),
+                    );
+                }
                 let full = format!("lane edge {:?}: {error}", edge.id);
                 if let Some(diagnostics) = diagnostics.as_mut() {
                     diagnostics.push(geom::classify_infeasible(
@@ -492,7 +590,24 @@ fn add_edges(
                         None,
                     )
                 } else {
-                    return Err(Error::SumoModel(full));
+                    if !matches!(mode, RecoveryMode::Network) {
+                        return Err(Error::SumoModel(full));
+                    }
+                    let candidate = recovery::recover(
+                        traffic,
+                        geometry_sources,
+                        internal_lanes,
+                        arrivals,
+                        &groups,
+                        &edge.id,
+                    )
+                    .map_err(|why| Error::SumoModel(format!("{full}; S1: {why}")))?;
+                    let selected = (
+                        candidate.repaired.program.clone(),
+                        Some(candidate.repaired.quantized_arc_meters),
+                    );
+                    recovered.insert(edge.id.clone(), candidate);
+                    selected
                 }
             }
         };
@@ -623,7 +738,7 @@ fn add_edges(
             )?,
         ))?;
     }
-    Ok(cuts)
+    Ok((cuts, recovered))
 }
 
 /// Local movement key within its junction owner: `sumo:J:A-to-B` -> `A-to-B`.
@@ -694,8 +809,8 @@ fn add_junctions(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
     cuts: &LaneCuts,
+    path_keys: &HashMap<String, PathKeys>,
 ) -> Result<()> {
-    let path_keys = path_keys(traffic)?;
     for junction in &traffic.junctions {
         let junction_key = id_key(&junction.id);
         let mut approaches: Vec<String> = Vec::new();
@@ -773,6 +888,7 @@ fn aspect(value: &str) -> Result<SignalAspect> {
 fn add_signals(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
+    path_keys: &HashMap<String, PathKeys>,
 ) -> Result<()> {
     let signals = &traffic.signals;
     if signals.controllers.is_empty() {
@@ -786,7 +902,6 @@ fn add_signals(
         }
         return Ok(());
     }
-    let path_keys = path_keys(traffic)?;
 
     for stop_line in &signals.stop_lines {
         builder.add_declaration(re::RoadEditingDeclaration::StopLine(

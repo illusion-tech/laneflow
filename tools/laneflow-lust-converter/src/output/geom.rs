@@ -25,6 +25,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+pub(super) mod recovery;
+
 use laneflow_compiler::road_editing as re;
 
 use crate::{
@@ -917,7 +919,7 @@ struct Span {
 /// `repair_curve` 的计量返回：修复后的曲线程序 + **量化规范弧长**（发射时
 /// 按 HIR 同一算术逐弦累计的 f32 弦长 f64 总和——即 compiler 验收与弧长
 /// 派生将看到的值）。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RepairedCurve {
     pub(crate) program: re::RoadEditingCurveProgram,
     pub(crate) quantized_arc_meters: f64,
@@ -970,6 +972,59 @@ pub(crate) fn repair_curve(
         });
     }
 
+    let spans = repair_spans(&pts)?;
+
+    // 逐段发射：所有曲线统一采样为致密折线（Line 链）。
+    //
+    // 为什么不发 Bezier：compiler 对 Bezier 的 candidate 验收含"端点切向 vs 弦"
+    // 半角检查（Balanced2Deg 半角 1°，对齐参考 Smooth1Deg 半角 0.5°），细分端点
+    // 经 f32 量化——在 |坐标| ~7000 的 LuST 全网上 ulp ≈ 0.49mm，半径 < ~10m 的
+    // 弯道在"几何对齐所需深度"处弦长已短到量化噪声超过半角预算，验收窗口不存在，
+    // 必然 ApproximationNotConverged（实测 r≈4.3m 弯道在 5cm/2° 档 depth 6-8 处
+    // 量化噪声 0.6-2.5° 淹没 1° 预算）。Line 段恒在 depth 0 验收，段间只做全角
+    // weld 检查（2°），致密采样（切向转角 ≤ 1.2°/弦 + 矢高 ≤ 1cm + 弦长下限
+    // 0.105m）并在发射时按量化后的真实弦做 weld 预检，可稳定通过。
+    let mut sink = EmissionSink::new(first);
+    for (j, span) in spans.iter().enumerate() {
+        #[cfg(test)]
+        sampling_observation::outer_span(j, spans.len());
+        emit_sampled_span(j, span, clamp_start, clamp_finish, &spans, &mut sink).map_err(
+            |error| {
+                // fail-closed 诊断：报出失败跨段的位置与两端切向的产生机制，
+                // 以区分 converter 引入的弯（边界钳制均值/跟随）与源数据自身的
+                // authored 折角；几何裁决数字（弦长/转角/片数）在内层错误里。
+                let chord = norm(sub(span.to.point, span.from.point));
+                Error::SumoModel(format!(
+                    "span {}/{} (chord {chord:.4} m) is not emittable: {}; \
+                     start tangent: {}; finish tangent: {}",
+                    j + 1,
+                    spans.len(),
+                    error,
+                    tangent_source_desc(
+                        &spans,
+                        j,
+                        Side::Start,
+                        clamp_start,
+                        clamp_start_source,
+                    ),
+                    tangent_source_desc(
+                        &spans,
+                        j,
+                        Side::Finish,
+                        clamp_finish,
+                        clamp_finish_source,
+                    ),
+                ))
+            },
+        )?;
+    }
+    Ok(RepairedCurve {
+        program: re::RoadEditingCurveProgram::try_new(point3(first)?, sink.segments)?,
+        quantized_arc_meters: sink.total_arc_meters,
+    })
+}
+
+fn repair_spans(pts: &[Vec3]) -> Result<Vec<Span>> {
     // 弦与折点角。
     let n = pts.len();
     let chords: Vec<Vec3> = pts.windows(2).map(|w| sub(w[1], w[0])).collect();
@@ -984,7 +1039,7 @@ pub(crate) fn repair_curve(
     let soft_max_rad = SOFT_KINK_MAX_DEG.to_radians();
     let mut spans: Vec<Span> = Vec::with_capacity(n);
     let mut prev = Node {
-        point: first,
+        point: pts[0],
         prescribed: None,
     };
     for i in 1..n - 1 {
@@ -1066,54 +1121,7 @@ pub(crate) fn repair_curve(
         arc_handle: None,
     });
 
-    // 逐段发射：所有曲线统一采样为致密折线（Line 链）。
-    //
-    // 为什么不发 Bezier：compiler 对 Bezier 的 candidate 验收含"端点切向 vs 弦"
-    // 半角检查（Balanced2Deg 半角 1°，对齐参考 Smooth1Deg 半角 0.5°），细分端点
-    // 经 f32 量化——在 |坐标| ~7000 的 LuST 全网上 ulp ≈ 0.49mm，半径 < ~10m 的
-    // 弯道在"几何对齐所需深度"处弦长已短到量化噪声超过半角预算，验收窗口不存在，
-    // 必然 ApproximationNotConverged（实测 r≈4.3m 弯道在 5cm/2° 档 depth 6-8 处
-    // 量化噪声 0.6-2.5° 淹没 1° 预算）。Line 段恒在 depth 0 验收，段间只做全角
-    // weld 检查（2°），致密采样（切向转角 ≤ 1.2°/弦 + 矢高 ≤ 1cm + 弦长下限
-    // 0.105m）并在发射时按量化后的真实弦做 weld 预检，可稳定通过。
-    let mut sink = EmissionSink::new(first);
-    for (j, span) in spans.iter().enumerate() {
-        #[cfg(test)]
-        sampling_observation::outer_span(j, spans.len());
-        emit_sampled_span(j, span, clamp_start, clamp_finish, &spans, &mut sink).map_err(
-            |error| {
-                // fail-closed 诊断：报出失败跨段的位置与两端切向的产生机制，
-                // 以区分 converter 引入的弯（边界钳制均值/跟随）与源数据自身的
-                // authored 折角；几何裁决数字（弦长/转角/片数）在内层错误里。
-                let chord = norm(sub(span.to.point, span.from.point));
-                Error::SumoModel(format!(
-                    "span {}/{} (chord {chord:.4} m) is not emittable: {}; \
-                     start tangent: {}; finish tangent: {}",
-                    j + 1,
-                    spans.len(),
-                    error,
-                    tangent_source_desc(
-                        &spans,
-                        j,
-                        Side::Start,
-                        clamp_start,
-                        clamp_start_source,
-                    ),
-                    tangent_source_desc(
-                        &spans,
-                        j,
-                        Side::Finish,
-                        clamp_finish,
-                        clamp_finish_source,
-                    ),
-                ))
-            },
-        )?;
-    }
-    Ok(RepairedCurve {
-        program: re::RoadEditingCurveProgram::try_new(point3(first)?, sink.segments)?,
-        quantized_arc_meters: sink.total_arc_meters,
-    })
+    Ok(spans)
 }
 
 /// 采样发射的最大切向转角（弧度/弦）：1.2°。
@@ -1318,6 +1326,43 @@ fn emit_sampled_span(
     spans: &[Span],
     sink: &mut EmissionSink,
 ) -> Result<()> {
+    match span_curve(j, span, clamp_start, clamp_finish, spans)? {
+        SpanCurve::Line(_a, b, _direction) => {
+            #[cfg(test)]
+            if s1::reshape::capture_line_if_active(_a, b, _direction) {
+                return Ok(());
+            }
+            sink.push(b)
+        }
+        SpanCurve::Cubic(BezierSpan {
+            a,
+            c1,
+            c2,
+            b,
+            dir_a,
+            dir_b,
+        }) => {
+            #[cfg(test)]
+            if let Some(result) = s1::sample_if_active(j, [a, c1, c2, b, dir_a, dir_b], sink) {
+                return result;
+            }
+            sample_cubic(a, c1, c2, b, dir_a, dir_b, sink)
+        }
+    }
+}
+
+enum SpanCurve {
+    Line(Vec3, Vec3, Vec3),
+    Cubic(BezierSpan),
+}
+
+fn span_curve(
+    j: usize,
+    span: &Span,
+    clamp_start: Option<Vec3>,
+    clamp_finish: Option<Vec3>,
+    spans: &[Span],
+) -> Result<SpanCurve> {
     let a = span.from.point;
     let b = span.to.point;
     let cv = sub(b, a);
@@ -1341,22 +1386,21 @@ fn emit_sampled_span(
         )
     };
     if angle_rad(dir_a, cu) < STRAIGHT_EPS_RAD && angle_rad(dir_b, cu) < STRAIGHT_EPS_RAD {
-        #[cfg(test)]
-        if s1::reshape::capture_line_if_active(a, b, cu) {
-            return Ok(());
-        }
-        return sink.push(b);
+        return Ok(SpanCurve::Line(a, b, cu));
     }
     // 弧段使用倒圆构造时算好的圆弧控制柄 (4/3)·r·tan(θ/4)（端点严格相切、
     // 曲率≈1/r）；其余段用 L/3 的 CR 式控制柄。
     let handle = span.arc_handle.unwrap_or(len / 3.0);
     let c1 = add(a, scale(dir_a, handle));
     let c2 = sub(b, scale(dir_b, handle));
-    #[cfg(test)]
-    if let Some(result) = s1::sample_if_active(j, [a, c1, c2, b, dir_a, dir_b], sink) {
-        return result;
-    }
-    sample_cubic(a, c1, c2, b, dir_a, dir_b, sink)
+    Ok(SpanCurve::Cubic(BezierSpan {
+        a,
+        c1,
+        c2,
+        b,
+        dir_a,
+        dir_b,
+    }))
 }
 
 /// 段 `j` 起点（`Side::Start`）或终点（`Side::Finish`）的切向。
