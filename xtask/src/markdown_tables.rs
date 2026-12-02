@@ -324,14 +324,14 @@ fn pad_cell(value: &str, width: usize, alignment: Alignment) -> String {
     }
 }
 
-fn display_width(value: &str) -> usize {
+pub(crate) fn display_width(value: &str) -> usize {
     value
         .chars()
         .map(|ch| usize::from(is_wide(ch as u32)) + 1)
         .sum()
 }
 
-fn is_wide(code_point: u32) -> bool {
+pub(crate) fn is_wide(code_point: u32) -> bool {
     matches!(
         code_point,
         0x1100..=0x115F
