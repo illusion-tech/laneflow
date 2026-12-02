@@ -44,24 +44,25 @@ fn assert_registration(
 }
 
 #[test]
-fn demand_cannot_end_on_the_only_lane_with_a_stop_line() {
-    let due = DUE
+fn selected_arrivals_require_the_fixed_source_rule() {
+    let valid = DUE
         .replace("commuter", "end-at-west")
         .replace("A B C", "west");
-    let valid = DUE.replace("A B C", "west east");
-    let mixed = valid.replace("</routes>", due.strip_prefix("<routes>").unwrap());
-    for input in [&due, &mixed] {
-        let err = convert_with_signals(JUNCTION, SIGNALS, input)
-            .map(drop)
-            .expect_err("west_0 is a controlled entrance, so the entire delivery must fail")
+    for invalid in [
+        "",
+        "arrivalPos=\"max\"",
+        "arrivalPos=\"random\" arrivalLane=\"0\"",
+    ] {
+        let due = valid.replace("arrivalPos=\"random\"", invalid);
+        let mixed = DUE
+            .replace("A B C", "west east")
+            .replace("</routes>", due.strip_prefix("<routes>").unwrap());
+        let error = convert_with_signals(JUNCTION, SIGNALS, &mixed)
+            .unwrap_err()
             .to_string();
         assert!(
-            err.contains("end-at-west") && err.contains("road occurrence 0"),
-            "{err}"
-        );
-        assert!(
-            err.contains("\"west\"") && err.contains("stop line"),
-            "{err}"
+            error.contains("end-at-west") && error.contains("arrivalPos"),
+            "{error}"
         );
     }
 }
@@ -77,8 +78,12 @@ fn catalog_accepts_the_complete_maneuver_and_rejects_its_stop_line_as_a_destinat
     let routes = data.routes_toml.as_ref().unwrap();
     let good = read_route_catalog(&revision, &manifest, routes).unwrap();
     let full = &good["sumo:route-0"];
-    let edges = ["sumo:west_0", "sumo::J_0_0", "sumo:east_0"]
-        .map(|id| edge_ordinal(&revision, id).unwrap());
+    let edges = [
+        "sumo:west_0",
+        "sumo::J_0_0",
+        "sumo:arrival.656173745f30.505",
+    ]
+    .map(|id| edge_ordinal(&revision, id).unwrap());
     assert_eq!(full.edges(), edges);
     assert!(full.handoffs().is_empty());
     assert_registration(&data, &source, "sumo:west_0");
@@ -99,13 +104,13 @@ fn catalog_accepts_the_complete_maneuver_and_rejects_its_stop_line_as_a_destinat
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("sumo:route-0") && err.contains("sumo:west_0") && err.contains("stop line"),
+        err.contains("sumo:route-0") && err.contains("commuter") && err.contains("terminal cut"),
         "{err}"
     );
 }
 
 #[test]
-fn last_road_uses_a_reachable_terminal_lane() {
+fn last_road_can_end_before_its_own_signal_without_crossing() {
     // A 只能进入 B_0。把 B 通往 C 的直行机动接到 B_0，并在该车道末端设置信号。
     let light = r#"<tlLogic id="J2" type="static" programID="1" offset="0"><phase duration="30" state="G"/><phase duration="30" state="r"/></tlLogic>"#;
     let signals = format!("<additional>{light}</additional>");
@@ -127,14 +132,12 @@ fn last_road_uses_a_reachable_terminal_lane() {
             r#"fromLane="0" toLane="0" via=":J2_0_0" tl="J2" linkIndex="0""#,
         )
         .replace("</net>", &format!("{light}</net>"));
-    let due = DUE.replace("A B C", "A B");
-    for (roads, expected, handoffs) in [
+    for (roads, expected) in [
         (
             "A B",
-            &["sumo:A_0", "sumo::J1_0_0", "sumo:B_0", "sumo:B_1"][..],
-            &[2][..],
+            &["sumo:A_0", "sumo::J1_0_0", "sumo:arrival.425f30.3535"][..],
         ),
-        ("B", &["sumo:B_1"][..], &[][..]),
+        ("B", &["sumo:arrival.425f30.3535"][..]),
     ] {
         let (data, source) = observe::capture_source(|| {
             convert_with_signals(&net, &signals, &DUE.replace("A B C", roads))
@@ -150,23 +153,9 @@ fn last_road_uses_a_reachable_terminal_lane() {
             .map(|id| edge_ordinal(&revision, id).unwrap())
             .collect();
         assert_eq!(input.edges(), edges);
-        assert_eq!(
-            input
-                .handoffs()
-                .iter()
-                .map(|w| w.source_index)
-                .collect::<Vec<_>>(),
-            handoffs
-        );
+        assert!(input.handoffs().is_empty());
         assert_registration(&data, &source, "sumo:B_0");
     }
     let blocked = net.replace(r#"id="B_0" index"#, r#"id="B_0" changeLeft="bus" index"#);
-    let err = convert_with_signals(&blocked, &signals, &due)
-        .map(drop)
-        .expect_err("B_1 cannot be reached when crossing is forbidden")
-        .to_string();
-    assert!(
-        err.contains("road occurrence 1") && err.contains("stop line"),
-        "{err}"
-    );
+    assert!(convert_with_signals(&blocked, &signals, &DUE.replace("A B C", "A B")).is_ok());
 }

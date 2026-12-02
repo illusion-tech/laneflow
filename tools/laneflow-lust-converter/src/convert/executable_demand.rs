@@ -28,7 +28,7 @@ const NET: &str = include_str!("../../tests/fixtures/minimal/lane-change.net.xml
 const VTYPES: &str = include_str!("../../tests/fixtures/minimal/vtypes.add.xml");
 const TLL: &str = "<additional/>";
 const STEP: u64 = super::DEFAULT_FIXED_DELTA_MS;
-const DUE: &str = r#"<routes><vehicle id="commuter" type="passenger1" depart="28800" departPos="random"><route edges="A B C"/></vehicle></routes>"#;
+const DUE: &str = r#"<routes><vehicle id="commuter" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="A B C"/></vehicle></routes>"#;
 
 mod terminal;
 
@@ -47,7 +47,7 @@ fn convert_with_signals(net: &str, tll: &str, due: &str) -> Result<StaticConvers
     )
 }
 
-fn install_world(
+pub(super) fn install_world(
     revision: &Arc<SharedNetworkRevision>,
     policy_selection: WorldPolicySelection,
     fixed_delta_time_ms: u64,
@@ -115,7 +115,7 @@ fn source_demand_registers_and_drives_at_two_positions() {
             "sumo:B_0",
             "sumo:B_1",
             "sumo::J2_0_0",
-            "sumo:C_0"
+            "sumo:arrival.435f30.1111"
         ]
     );
     assert_eq!(row["handoffs"][0]["source_index"].as_integer(), Some(2));
@@ -184,7 +184,7 @@ fn source_demand_registers_and_drives_at_two_positions() {
                 state.route_edge_index(),
                 state.progress_mm()
             ),
-            (VehicleStatus::Completed, 5, 40_000)
+            (VehicleStatus::Completed, 5, 1_111)
         );
     }
 }
@@ -241,15 +241,123 @@ fn origin_lane_and_shared_catalog_follow_complete_demand() {
         .replace("passenger1", "passenger2a");
     let due = DUE.replace("</routes>", second.strip_prefix("<routes>").unwrap());
     let data = convert(NET, &due.replace("A B C", "B C")).unwrap();
-    assert_eq!((data.route_count, data.population_record_count), (1, 2));
+    assert_eq!((data.route_count, data.population_record_count), (2, 2));
     let table: toml::Table = toml::from_slice(data.routes_toml.as_ref().unwrap()).unwrap();
     let route = &table["routes"][0];
     assert_eq!(route["edge_ids"][0].as_str(), Some("sumo:B_1"));
     assert!(route["handoffs"].as_array().unwrap().is_empty());
+    let same = convert(
+        NET,
+        &due.replace("A B C", "B C").replace("another", "same-16"),
+    )
+    .unwrap();
+    assert_eq!((same.route_count, same.population_record_count), (1, 2));
     let error = convert(NET, &DUE.replace("A B C", "A B C B"))
         .unwrap_err()
         .to_string();
     assert!(error.contains("road occurrence 2"), "{error}");
+}
+
+#[test]
+fn other_arrivals_shift_the_through_routes_window_to_its_final_occurrence() {
+    let mut due = DUE.to_owned();
+    for (id, roads) in [("1", "A"), ("veh_000001", "B")] {
+        let trip = DUE
+            .trim_start_matches("<routes>")
+            .trim_end_matches("</routes>")
+            .replace("commuter", id)
+            .replace("A B C", roads);
+        due = due.replace("</routes>", &format!("{trip}</routes>"));
+    }
+    let data = convert(NET, &due).unwrap();
+    let revision = checked_revision(&data.topology.network_lfca).unwrap();
+    let bytes = data.routes_toml.as_ref().unwrap();
+    let table: toml::Table = toml::from_slice(bytes).unwrap();
+    let record = table["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["vehicle_id"].as_str() == Some("commuter"))
+        .unwrap();
+    let routes = read_route_catalog(
+        &revision,
+        &build_manifest_toml(&data, false).unwrap(),
+        bytes,
+    )
+    .unwrap();
+    let input = &routes[record["route_id"].as_str().unwrap()];
+    let edges = input.edges();
+    let edge = |id| crate::convert::routes::compiled::edge_ordinal(&revision, id).unwrap();
+    assert_eq!(
+        edges[..3],
+        [
+            edge("sumo:arrival.415f30.30202"),
+            edge("sumo:A_0"),
+            edge("sumo::J1_0_0")
+        ]
+    );
+    assert_eq!(
+        edges[edges.len() - 2..],
+        [edge("sumo::J2_0_0"), edge("sumo:arrival.435f30.1111")]
+    );
+    let [handoff] = input.handoffs() else {
+        panic!("one necessary B0 to B1 crossing");
+    };
+    let index = handoff.source_index as usize;
+    assert!(index >= 3);
+    let relations = revision.traffic().relations();
+    for (occurrence, tail) in [(index, "sumo:B_0"), (index + 1, "sumo:B_1")] {
+        assert_eq!(
+            relations.lane_edge_authoring_lane(edges[occurrence]),
+            relations.lane_edge_authoring_lane(edge(tail))
+        );
+    }
+    let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
+    world.register_route(input.clone()).unwrap();
+}
+
+#[test]
+fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
+    let location = NET
+        .lines()
+        .find(|line| line.starts_with("<location"))
+        .unwrap();
+    let net = format!(
+        r#"<net>{location}<edge id="road" from="x" to="y">
+        <lane id="curved" index="0" speed="3" length="120" shape="6806.88,5727.52 6866.88,5727.52 6926.88,5735.52"/>
+        <lane id="straight" index="1" speed="3" length="100" shape="6806.88,5730.72 6916.88,5730.72"/>
+        </edge></net>"#
+    );
+    let due = DUE.replace("A B C", "road").replace("commuter", "1");
+    let data = convert(&net, &due).unwrap();
+    let bytes = data.routes_toml.as_ref().unwrap();
+    let table: toml::Table = toml::from_slice(bytes).unwrap();
+    let arrival = &table["records"][0]["arrival"];
+    assert_eq!(arrival["reference_lane_id"].as_str(), Some("curved"));
+    assert_eq!(arrival["reference_length_mm"].as_integer(), Some(120_000));
+    assert_eq!(arrival["lane_id"].as_str(), Some("straight"));
+    assert_eq!(arrival["position_mm"].as_integer(), Some(90_606));
+    let revision = checked_revision(&data.topology.network_lfca).unwrap();
+    let routes = read_route_catalog(
+        &revision,
+        &build_manifest_toml(&data, false).unwrap(),
+        bytes,
+    )
+    .unwrap();
+    let [target] = routes["sumo:route-0"].edges() else {
+        panic!("single destination");
+    };
+    // 90.606 米的同一来源距离，按实际车道 100 米声明长度映到 110 米几何。
+    assert_eq!(
+        revision.traffic().lane_lengths_millimetres()[target.index()],
+        99_667
+    );
+    let missing = net.replace("id=\"straight\"", "id=\"straight\" disallow=\"passenger\"");
+    let error = convert(&missing, &due).unwrap_err().to_string();
+    assert!(
+        error.contains("missing verified arrival station mapping") && error.contains("90606"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -357,6 +465,20 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
     let mut doc = original.clone();
     doc["selection"]["route_catalog_count"] = toml::Value::Integer(2);
     assert!(mutated(&doc).is_err());
+    for (field, value) in [
+        ("position_mm", toml::Value::Integer(1_112)),
+        ("reference_length_mm", toml::Value::Integer(200)),
+        ("lane_id", "B_1".into()),
+        ("reference_lane_id", ":J1_0_0".into()),
+    ] {
+        let mut doc = original.clone();
+        doc["records"][0]["arrival"][field] = value;
+        let error = mutated(&doc).unwrap_err().to_string();
+        assert!(error.contains("commuter"), "{field}: {error}");
+    }
+    let mut doc = original.clone();
+    doc["selection"]["arrival_derivation_id"] = "unknown".into();
+    assert!(mutated(&doc).is_err());
     // 相同边序列可持有不同登记窗口。读回保留各自的人口引用。
     let mut doc = original.clone();
     let mut second_route = doc["routes"][0].clone();
@@ -365,7 +487,8 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
     doc["routes"].as_array_mut().unwrap().push(second_route);
     let mut second_record = doc["records"][0].clone();
     second_record["population_rank"] = 1.into();
-    second_record["vehicle_id"] = "second".into();
+    second_record["vehicle_id"] = "same-16".into();
+    second_record["source_vehicle_ordinal"] = 1.into();
     second_record["route_id"] = "sumo:route-1".into();
     doc["records"].as_array_mut().unwrap().push(second_record);
     doc["selection"]["selected_count"] = 2.into();
@@ -387,6 +510,8 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
         inputs["sumo:route-1"].handoffs()[0].stations_mm
     );
     let mut doc = original;
-    doc["format_version"] = toml::Value::String("0.1".into());
-    assert!(mutated(&doc).is_err());
+    for version in ["0.1", "0.2"] {
+        doc["format_version"] = version.into();
+        assert!(mutated(&doc).is_err(), "accepted version {version}");
+    }
 }

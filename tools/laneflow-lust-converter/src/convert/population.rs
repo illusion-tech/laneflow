@@ -163,6 +163,12 @@ pub fn select_population(
                 vehicle.id
             )));
         }
+        if !vehicle.random_arrival_on_any_lane {
+            return Err(Error::SumoModel(format!(
+                "selected vehicle {:?} requires arrivalPos=\"random\" and an omitted arrivalLane",
+                vehicle.id
+            )));
+        }
         records.push(PopulationRecord {
             population_rank: u32::try_from(rank).expect("rank fits u32"),
             vehicle_id: vehicle.id.clone(),
@@ -188,6 +194,7 @@ mod tests {
             depart: depart.parse().unwrap(),
             road_edge_ids: edges.iter().map(|edge| (*edge).to_owned()).collect(),
             depart_pos: Some("random".to_owned()),
+            random_arrival_on_any_lane: true,
             source_file_ordinal: 0,
             source_vehicle_ordinal: 0,
         }

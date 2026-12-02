@@ -4,12 +4,12 @@ use std::collections::HashMap;
 
 pub(crate) mod compiled;
 
-use crate::{
-    Error, Result, convert::population::PopulationRecord, output::model::Route, sumo::SumoNetwork,
-};
+use crate::{Error, Result, convert::population::PopulationRecord, sumo::SumoNetwork};
 #[cfg(test)]
 use crate::{
-    convert::junction::NormalizedTopology, output::model::ManeuverPath, sumo::SUMO_ID_PREFIX,
+    convert::junction::NormalizedTopology,
+    output::model::{ManeuverPath, Route},
+    sumo::SUMO_ID_PREFIX,
 };
 
 #[cfg(test)]
@@ -21,6 +21,7 @@ struct HopOption {
 }
 
 /// One population record bound to a Traffic route catalog entry.
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BoundPopulationRecord {
     pub population_rank: u32,
@@ -34,6 +35,7 @@ pub(crate) struct BoundPopulationRecord {
 }
 
 /// Route catalog plus bound population rows.
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct RoutePopulationBundle {
     pub routes: Vec<Route>,
@@ -450,6 +452,7 @@ mod tests {
             depart: "28800".parse().unwrap(),
             road_edge_ids: vec!["west".to_owned(), "east".to_owned()],
             depart_pos: Some("random".to_owned()),
+            random_arrival_on_any_lane: true,
             source_file_ordinal: 0,
             source_vehicle_ordinal: 0,
         }];

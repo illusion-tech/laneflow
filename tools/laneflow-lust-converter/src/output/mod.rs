@@ -9,9 +9,7 @@ pub mod provenance;
 pub mod report;
 pub mod tar;
 
-pub use emit::{
-    TopologyArtifacts, compile_network_lfca, compile_network_lfca_with_infeasibility_report,
-};
+pub use emit::{TopologyArtifacts, compile_network_lfca_with_infeasibility_report};
 
 /// Serialize `value` as pretty JSON with a trailing newline.
 pub(crate) fn json_bytes<T: serde::Serialize>(

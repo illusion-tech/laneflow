@@ -174,7 +174,7 @@ fn fixture_due_routes_and_population_round_trip() {
     )
     .expect("static+due convert");
     assert_eq!(artifacts.population_record_count, 3);
-    assert_eq!(artifacts.route_count, 2);
+    assert_eq!(artifacts.route_count, 3);
     let lfca = &artifacts.topology.network_lfca;
     assert!(contains_bytes(lfca, b"west_0"));
     assert!(contains_bytes(lfca, b"int:J_0_0") || contains_bytes(lfca, b"int:J_1_0"));
@@ -478,7 +478,7 @@ fn a1_continuous_combined_static_result_is_recorded() {
         Ok(artifacts) => {
             assert!(!artifacts.topology.network_lfca.is_empty());
             assert!(artifacts.routes_toml.is_some());
-            assert_eq!(artifacts.route_count, 1);
+            assert_eq!(artifacts.route_count, 2);
             assert_eq!(artifacts.population_record_count, 2);
             println!(
                 "A1_COMBINED_STATIC=success network_lfca_bytes={} routes_toml_bytes={}",

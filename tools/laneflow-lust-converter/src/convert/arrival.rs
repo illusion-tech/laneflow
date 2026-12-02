@@ -1,17 +1,22 @@
-//! LuST 到达位置的 G1 对照。只取来源坐标，物理切边还须由编译器验收。
+//! 按固定人口和末道路 0 号车道派生来源坐标。
 
+use super::{population::PopulationRecord, routes::compiled::invalid};
+use crate::{Result, output::digest::hex_encode, sumo::SumoNetwork};
+use std::collections::{BTreeMap, HashMap};
 use twox_hash::XxHash3_64;
 
+pub(crate) const DERIVATION_ID: &str = "LF-REAL-LUST-ARRIVAL-v1";
 /// 规范弦须长于 100 mm，单格最少容纳两段各 101 mm 的整数来源长度。
 const MIN_CELL_MM: u32 = 202;
 
-pub(super) fn arrival_key(vehicle: &str) -> u64 {
-    let mut bytes = b"LF-REAL-LUST-ARRIVAL-v1\0".to_vec();
+pub(crate) fn arrival_key(vehicle: &str) -> u64 {
+    let mut bytes = DERIVATION_ID.as_bytes().to_vec();
+    bytes.push(0);
     bytes.extend_from_slice(vehicle.as_bytes());
     XxHash3_64::oneshot_with_seed(0, &bytes)
 }
 
-pub(super) fn station_mm(key: u64, length_mm: u32) -> Option<u32> {
+pub(crate) fn station_mm(key: u64, length_mm: u32) -> Option<u32> {
     let cells = length_mm / MIN_CELL_MM;
     if cells == 0 {
         return None;
@@ -19,6 +24,83 @@ pub(super) fn station_mm(key: u64, length_mm: u32) -> Option<u32> {
     let cell = (u128::from(key >> 11) * u128::from(cells)) >> 53;
     let middle = (2 * cell + 1) * u128::from(length_mm) / (2 * u128::from(cells));
     u32::try_from(middle).ok()
+}
+
+pub(crate) fn cut_key(raw_lane: &str, position_mm: u32) -> String {
+    format!("arrival.{}.{position_mm}", hex_encode(raw_lane.as_bytes()))
+}
+
+pub(crate) struct DestinationRoad {
+    pub reference_lane: String,
+    pub length_mm: u32,
+    pub vehicles_at: BTreeMap<u32, Vec<String>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Arrivals {
+    pub roads: BTreeMap<String, DestinationRoad>,
+    pub positions: Vec<u32>,
+}
+
+impl Arrivals {
+    pub fn from_population(network: &SumoNetwork, population: &[PopulationRecord]) -> Result<Self> {
+        let mut references = HashMap::new();
+        for lane in network
+            .lanes
+            .iter()
+            .filter(|l| !l.function_internal && l.index == 0)
+        {
+            references
+                .entry(lane.edge_id.as_str())
+                .and_modify(|v| *v = None)
+                .or_insert(Some(lane));
+        }
+        let mut arrivals = Self::default();
+        for record in population {
+            let road = record
+                .road_edge_ids
+                .last()
+                .expect("validated population route");
+            let error = |reason: &str| {
+                invalid(format!(
+                    "vehicle {:?}, destination road {road:?}: {reason}",
+                    record.vehicle_id
+                ))
+            };
+            let destination = match arrivals.roads.entry(road.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let lane = references
+                        .get(road.as_str())
+                        .copied()
+                        .flatten()
+                        .ok_or_else(|| error("missing or ambiguous reference lane 0"))?;
+                    let length_mm = lane
+                        .length
+                        .to_strict_positive_millis()
+                        .ok()
+                        .and_then(|length| u32::try_from(length).ok())
+                        .ok_or_else(|| {
+                            error("reference length must be positive integral u32 millimetres")
+                        })?;
+                    entry.insert(DestinationRoad {
+                        reference_lane: lane.id.clone(),
+                        length_mm,
+                        vehicles_at: BTreeMap::new(),
+                    })
+                }
+            };
+            let position = station_mm(arrival_key(&record.vehicle_id), destination.length_mm)
+                .ok_or_else(|| error("reference lane has no interior arrival cell"))?;
+            destination
+                .vehicles_at
+                .entry(position)
+                .or_default()
+                .push(record.vehicle_id.clone());
+            arrivals.positions.push(position);
+        }
+        Ok(arrivals)
+    }
 }
 
 #[test]

@@ -248,7 +248,7 @@ impl RouteFixture {
         for vehicle in &self.vehicles {
             let document = &mut documents[usize::from(vehicle.source_file)];
             document.push_str(&format!(
-                "  <vehicle id=\"{}\" type=\"{}\" depart=\"{}\" departPos=\"random\">\n    <route edges=\"{}\"/>\n  </vehicle>\n",
+                "  <vehicle id=\"{}\" type=\"{}\" depart=\"{}\" departPos=\"random\" arrivalPos=\"random\">\n    <route edges=\"{}\"/>\n  </vehicle>\n",
                 vehicle.id,
                 vehicle.type_id,
                 vehicle.depart,

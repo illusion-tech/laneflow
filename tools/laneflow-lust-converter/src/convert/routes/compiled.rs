@@ -1,12 +1,11 @@
 //! 沿 DUE 的道路出现序列求解。路口和物理交接只读取同一份受检修订。
 
-use super::{BoundPopulationRecord, RoutePopulationBundle};
 use crate::{
     Error, Result,
-    convert::population::PopulationRecord,
+    convert::{arrival::Arrivals, population::PopulationRecord},
     output::{
-        emit::{LUST_NAMESPACE, edge_key, id_key},
-        model::{Route, RouteWindow},
+        emit::{LUST_NAMESPACE, LaneCuts, edge_key, id_key},
+        model::{Arrival, PopulationTableRecord, Route, RouteWindow},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork},
 };
@@ -131,34 +130,75 @@ impl Path {
     }
 }
 
+struct Fragment<'a> {
+    lane: &'a SumoLane,
+    id: String,
+    /// 内部切点的来源位置和该车道的下一片段。原车道链尾没有内部切点。
+    cut: Option<(u32, LaneEdgeOrdinal)>,
+}
+
 struct Network<'a> {
     revision: &'a SharedNetworkRevision,
-    lanes: HashMap<LaneEdgeOrdinal, &'a SumoLane>,
+    fragments: HashMap<LaneEdgeOrdinal, Fragment<'a>>,
+    mapped: HashSet<(&'a str, u32)>,
     roads: HashMap<&'a str, Vec<LaneEdgeOrdinal>>,
     connections: HashSet<(&'a str, &'a str)>,
 }
 impl<'a> Network<'a> {
-    fn new(revision: &'a SharedNetworkRevision, source: &'a SumoNetwork) -> Result<Self> {
-        let mut lanes = HashMap::new();
+    fn new(
+        revision: &'a SharedNetworkRevision,
+        source: &'a SumoNetwork,
+        cuts: &LaneCuts,
+    ) -> Result<Self> {
+        let mut fragments = HashMap::new();
+        let mut mapped = HashSet::new();
         let mut roads = HashMap::<&str, Vec<_>>::new();
         for lane in &source.lanes {
-            let Some(edge) = edge_ordinal(revision, &lane.laneflow_id()) else {
+            let source_id = lane.laneflow_id();
+            let Some(tail) = edge_ordinal(revision, &source_id) else {
                 // 归一化可焊除点状内部边。
                 if lane.function_internal {
                     continue;
                 }
                 return Err(invalid(format!("missing compiled lane {:?}", lane.id)));
             };
-            if lanes.insert(edge, lane).is_some() {
+            let mut head = tail;
+            for cut in cuts.lane(&source_id).iter().rev() {
+                let id = format!("{SUMO_ID_PREFIX}{}", cut.key);
+                let edge = edge_ordinal(revision, &id)
+                    .ok_or_else(|| invalid(format!("missing compiled cut {id:?}")))?;
+                mapped.insert((lane.id.as_str(), cut.position_mm));
+                let fragment = Fragment {
+                    lane,
+                    id,
+                    cut: Some((cut.position_mm, head)),
+                };
+                if fragments.insert(edge, fragment).is_some() {
+                    return Err(invalid(format!("ambiguous compiled cut on {source_id:?}")));
+                }
+                head = edge;
+            }
+            if fragments
+                .insert(
+                    tail,
+                    Fragment {
+                        lane,
+                        id: source_id,
+                        cut: None,
+                    },
+                )
+                .is_some()
+            {
                 return Err(invalid(format!("ambiguous compiled lane {:?}", lane.id)));
             }
             if !lane.function_internal {
-                roads.entry(&lane.edge_id).or_default().push(edge);
+                roads.entry(&lane.edge_id).or_default().push(head);
             }
         }
         Ok(Self {
             revision,
-            lanes,
+            fragments,
+            mapped,
             roads,
             connections: source
                 .connections
@@ -168,7 +208,12 @@ impl<'a> Network<'a> {
         })
     }
 
-    fn expand(&self, record: &PopulationRecord, class: ParticipantClassOrdinal) -> Result<Path> {
+    fn expand(
+        &self,
+        record: &PopulationRecord,
+        class: ParticipantClassOrdinal,
+        position: u32,
+    ) -> Result<Path> {
         let roads = &record.road_edge_ids;
         let fail = |index: usize, reason: &str| {
             invalid(format!(
@@ -191,7 +236,7 @@ impl<'a> Network<'a> {
                     edge,
                     Path {
                         edges: vec![edge],
-                        indices: vec![self.lanes[&edge].index],
+                        indices: vec![self.fragments[&edge].lane.index],
                         windows: Vec::new(),
                     },
                 );
@@ -218,8 +263,14 @@ impl<'a> Network<'a> {
                 .collect();
             let mut missing_material = false;
             let mut unrepresented_rule = false;
+            let mut missing_arrival = false;
             while let Some((edge, earliest, path)) = work.pop_front() {
-                if next_road.is_none() && can_end_on_external_lane(self.revision, edge) {
+                let fragment = &self.fragments[&edge];
+                let lane = fragment.lane;
+                if next_road.is_none()
+                    && fragment.cut.is_some_and(|(p, _)| p == position)
+                    && can_end_on_external_lane(self.revision, edge)
+                {
                     // 对这个前缀，继续横移只会增加次数。其他前缀仍可换到合法终点。
                     path.keep_best(edge, &mut next, self.revision);
                     continue;
@@ -235,34 +286,49 @@ impl<'a> Network<'a> {
                     *s < earliest || path.compare(p, self.revision) == Ordering::Greater
                 });
                 at.push((earliest, path.clone()));
-                if let Some(next_road) = next_road {
-                    for step in self
-                        .revision
-                        .traffic()
-                        .route_steps(edge, Some(class))
-                        .map_err(|e| fail(occurrence, &e.to_string()))?
-                    {
-                        let suffix = match &step {
-                            RouteStep::Ordinary(to) => std::slice::from_ref(to),
-                            RouteStep::Maneuver { append_edges, .. } => append_edges,
-                        };
-                        let Some(&exit) = suffix.last() else {
-                            continue;
-                        };
-                        let dest = self
-                            .lanes
-                            .get(&exit)
-                            .ok_or_else(|| fail(occurrence, "unknown compiled exit"))?;
-                        if dest.edge_id != *next_road || dest.function_internal {
-                            continue;
-                        }
-                        let mut candidate = path.clone();
-                        candidate.edges.extend_from_slice(suffix);
-                        candidate.indices.push(dest.index);
-                        candidate.keep_best(exit, &mut next, self.revision);
-                    }
+                if next_road.is_none()
+                    && !self.mapped.contains(&(lane.id.as_str(), position))
+                    && f64::from(position) / 1_000.0 < lane.length.to_f64()?
+                {
+                    missing_arrival = true;
                 }
-                let lane = self.lanes[&edge];
+                for step in self
+                    .revision
+                    .traffic()
+                    .route_steps(edge, Some(class))
+                    .map_err(|e| fail(occurrence, &e.to_string()))?
+                {
+                    if let RouteStep::Ordinary(to) = &step
+                        && fragment.cut.is_some_and(|(_, next)| next == *to)
+                    {
+                        let mut candidate = path.clone();
+                        candidate.edges.push(*to);
+                        work.push_back((*to, earliest, candidate));
+                        continue;
+                    }
+                    let Some(next_road) = next_road else {
+                        continue;
+                    };
+                    let suffix = match &step {
+                        RouteStep::Ordinary(to) => std::slice::from_ref(to),
+                        RouteStep::Maneuver { append_edges, .. } => append_edges,
+                    };
+                    let Some(&exit) = suffix.last() else {
+                        continue;
+                    };
+                    let dest = self
+                        .fragments
+                        .get(&exit)
+                        .map(|fragment| fragment.lane)
+                        .ok_or_else(|| fail(occurrence, "unknown compiled exit"))?;
+                    if dest.edge_id != *next_road || dest.function_internal {
+                        continue;
+                    }
+                    let mut candidate = path.clone();
+                    candidate.edges.extend_from_slice(suffix);
+                    candidate.indices.push(dest.index);
+                    candidate.keep_best(exit, &mut next, self.revision);
+                }
                 let road_lanes = &self.roads[road.as_str()];
                 if road_lanes.len() < 2 {
                     continue;
@@ -281,13 +347,14 @@ impl<'a> Network<'a> {
                 if let Some(targets) = targets {
                     for target in targets {
                         let to = target.edges()[1];
-                        let Some(dest) = self.lanes.get(&to) else {
+                        let Some(dest) = self.fragments.get(&to).map(|fragment| fragment.lane)
+                        else {
                             continue;
                         };
                         if lane.edge_id != dest.edge_id || dest.function_internal {
                             continue;
                         }
-                        found.push(to);
+                        found.push(dest.index);
                         for stations in target.allowed_stations_mm() {
                             let binding = self
                                 .revision
@@ -320,7 +387,7 @@ impl<'a> Network<'a> {
                     }
                 }
                 for to in road_lanes {
-                    let adjacent = self.lanes[to];
+                    let adjacent = self.fragments[to].lane;
                     if adjacent.index.abs_diff(lane.index) != 1 || !adjacent.passenger.allowed {
                         continue;
                     }
@@ -331,20 +398,26 @@ impl<'a> Network<'a> {
                     };
                     use crate::sumo::net::Crossing;
                     unrepresented_rule |= permits == Crossing::ClassRestricted;
-                    missing_material |= permits == Crossing::Allowed && !found.contains(to);
+                    missing_material |=
+                        permits == Crossing::Allowed && !found.contains(&adjacent.index);
                 }
             }
             if next.is_empty() {
-                let reason = if unrepresented_rule {
+                let reason = if missing_arrival {
+                    "missing verified arrival station mapping"
+                } else if unrepresented_rule {
                     "class-specific crossing permission cannot be represented"
                 } else if missing_material {
                     "missing verified lane geometry or station mapping"
                 } else if next_road.is_none() {
-                    "no reachable destination lane without a stop line"
+                    "no permitted path to the requested arrival cut"
                 } else {
                     "no permitted transition to the next road"
                 };
-                return Err(fail(occurrence, reason));
+                return Err(fail(
+                    occurrence,
+                    &format!("{reason} (arrival {position} mm)"),
+                ));
             }
             arrived = next;
         }
@@ -359,21 +432,29 @@ pub(crate) fn build(
     source: &SumoNetwork,
     revision: &SharedNetworkRevision,
     population: &[PopulationRecord],
-) -> Result<RoutePopulationBundle> {
-    let network = Network::new(revision, source)?;
+    arrivals: &Arrivals,
+    cuts: &LaneCuts,
+) -> Result<(Vec<Route>, Vec<PopulationTableRecord>)> {
+    let network = Network::new(revision, source, cuts)?;
     let mut routes = Vec::new();
     let mut catalog = HashMap::new();
     let mut demand = HashMap::new();
     let mut records = Vec::with_capacity(population.len());
-    for record in population {
+    for (rank, record) in population.iter().enumerate() {
+        let position = arrivals.positions[rank];
+        let road = &arrivals.roads[record
+            .road_edge_ids
+            .last()
+            .expect("validated destination road")];
         let profile = format!("{SUMO_ID_PREFIX}{}", record.type_id);
         let class = profile_class(revision, &profile)
             .ok_or_else(|| invalid(format!("unknown vehicle profile {profile:?}")))?;
-        let demand_key = (record.road_edge_ids.as_slice(), class);
-        let index = if let Some(&index) = demand.get(&demand_key) {
-            index
+        let demand_key = (record.road_edge_ids.as_slice(), class, position);
+        let (index, terminal) = if let Some(&bound) = demand.get(&demand_key) {
+            bound
         } else {
-            let path = network.expand(record, class)?;
+            let path = network.expand(record, class, position)?;
+            let terminal = *path.edges.last().expect("completed route");
             let key = (path.edges, path.windows);
             let index = *catalog.entry(key.clone()).or_insert_with(|| {
                 let index = routes.len();
@@ -382,25 +463,31 @@ pub(crate) fn build(
                     edge_ids: key
                         .0
                         .iter()
-                        .map(|e| network.lanes[e].laneflow_id())
+                        .map(|e| network.fragments[e].id.clone())
                         .collect(),
                     handoffs: key.1,
                 });
                 index
             });
-            demand.insert(demand_key, index);
-            index
+            demand.insert(demand_key, (index, terminal));
+            (index, terminal)
         };
-        records.push(BoundPopulationRecord {
+        records.push(PopulationTableRecord {
             population_rank: record.population_rank,
             vehicle_id: record.vehicle_id.clone(),
             vehicle_profile_id: profile,
-            depart: record.depart,
+            depart_seconds: record.depart.to_string(),
             route_id: routes[index].id.clone(),
             road_edge_ids: record.road_edge_ids.clone(),
             source_file_ordinal: record.source_file_ordinal,
             source_vehicle_ordinal: record.source_vehicle_ordinal,
+            arrival: Arrival {
+                reference_lane_id: road.reference_lane.clone(),
+                reference_length_mm: road.length_mm,
+                lane_id: network.fragments[&terminal].lane.id.clone(),
+                position_mm: position,
+            },
         });
     }
-    Ok(RoutePopulationBundle { routes, records })
+    Ok((routes, records))
 }

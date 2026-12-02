@@ -1,6 +1,6 @@
 use crate::{
     convert::{
-        arrival::{arrival_key, station_mm},
+        arrival::{Arrivals, arrival_key, station_mm},
         population::PopulationRecord,
     },
     sumo::{ExactDecimal, SumoNetwork, vtype::SumoVType},
@@ -54,7 +54,8 @@ pub(super) fn check_source_stations(
         .collect();
 
     let mut largest_shift = 0;
-    for record in records {
+    let planned = Arrivals::from_population(network, records).unwrap();
+    for (rank, record) in records.iter().enumerate() {
         let id = &record.vehicle_id;
         let end = record
             .road_edge_ids
@@ -64,6 +65,10 @@ pub(super) fn check_source_stations(
         let key = arrival_key(id);
         let cut = station_mm(key, road.length_mm)
             .unwrap_or_else(|| panic!("no source cell for {id} on {end}"));
+        let requested = &planned.roads[end];
+        assert_eq!(requested.length_mm, road.length_mm);
+        assert_eq!(planned.positions[rank], cut);
+        assert!(requested.vehicles_at[&cut].contains(id));
         let raw = u32::try_from((u128::from(key >> 11) * u128::from(road.length_mm)) >> 53)
             .expect("source draw fits its lane");
         largest_shift = largest_shift.max(cut.abs_diff(raw));
@@ -90,6 +95,15 @@ pub(super) fn check_source_stations(
         );
     }
     assert_eq!(records.len(), 10_000, "fixed population");
+    assert_eq!(planned.roads.len(), 2_501);
+    assert_eq!(
+        planned
+            .roads
+            .values()
+            .map(|r| r.vehicles_at.len())
+            .sum::<usize>(),
+        9_947
+    );
     assert_eq!(
         (destinations, cuts),
         (2_501, 9_947),
@@ -127,4 +141,136 @@ pub(super) fn check_source_stations(
         short_starts, 176,
         "first source fragment shorter than the departure envelope"
     );
+}
+
+/// 保留这辆入选车的完整 DUE 道路序列和原始车道，单独编译其所在道路。
+/// 固定源缺少车身几何。另一次运行只为登记与步进接入测试宿主的显式车型几何。
+pub(super) fn check_isolated_source_trip(
+    network: &SumoNetwork,
+    records: &[PopulationRecord],
+    vehicles: &[crate::sumo::DueVehicle],
+    types: &[SumoVType],
+) {
+    use crate::{
+        convert::{
+            executable_demand::install_world,
+            profiles::{convert_vehicle_profiles, select_passenger_vtypes},
+            routes::compiled::{checked_revision, edge_ordinal},
+            topology::{TopologyConvertOptions, convert_static_with_due},
+        },
+        output::{emit::LUST_NAMESPACE, geom::ReportSource, pipeline::build_manifest_toml},
+        read_route_catalog,
+    };
+    use laneflow_runtime::{TickInput, VehicleSpawnInput, VehicleStatus, WorldPolicySelection};
+    use laneflow_static_contract::{EntityKind, VehicleProfileId};
+
+    let record = &records[3_317];
+    assert_eq!(record.vehicle_id, "h27802c1:1");
+    assert_eq!(record.road_edge_ids, ["--32338"]);
+    assert_eq!(
+        (record.source_file_ordinal, record.source_vehicle_ordinal),
+        (0, 38_535)
+    );
+    let vehicle = vehicles.iter().find(|v| v.id == record.vehicle_id).unwrap();
+    let road = &record.road_edge_ids[0];
+    let slice = SumoNetwork {
+        location: network.location.clone(),
+        edges: vec![network.edge(road).unwrap().clone()],
+        lanes: network
+            .lanes
+            .iter()
+            .filter(|lane| &lane.edge_id == road)
+            .cloned()
+            .collect(),
+        junctions: vec![],
+        connections: vec![],
+        tl_logics: vec![],
+    };
+    let mut profiles = convert_vehicle_profiles(&select_passenger_vtypes(types).unwrap()).unwrap();
+    let convert = |profiles: &[_]| {
+        convert_static_with_due(
+            &slice,
+            &[],
+            profiles,
+            std::slice::from_ref(vehicle),
+            &TopologyConvertOptions::default(),
+            ReportSource::unverified_unknown(),
+        )
+    };
+    assert!(
+        convert(&profiles)
+            .unwrap_err()
+            .to_string()
+            .contains("missing laneflow.geometry")
+    );
+    let fixture = crate::sumo::parse_vtypes_xml(include_str!(
+        "../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let host = convert_vehicle_profiles(&select_passenger_vtypes(&fixture).unwrap()).unwrap();
+    for profile in &mut profiles {
+        profile.geometry = host
+            .iter()
+            .find(|row| row.id == profile.id)
+            .unwrap()
+            .geometry;
+    }
+    let data = convert(&profiles).unwrap();
+    let bytes = data.routes_toml.as_ref().unwrap();
+    let table: toml::Table = toml::from_slice(bytes).unwrap();
+    let selected = &table["records"][0];
+    assert_eq!(
+        selected["source_vehicle_ordinal"].as_integer(),
+        Some(38_535)
+    );
+    assert_eq!(
+        selected["arrival"]["reference_lane_id"].as_str(),
+        Some("--32338_0")
+    );
+    assert_eq!(
+        selected["arrival"]["reference_length_mm"].as_integer(),
+        Some(129_150)
+    );
+    assert_eq!(
+        selected["arrival"]["position_mm"].as_integer(),
+        Some(51_235)
+    );
+    let revision = checked_revision(&data.topology.network_lfca).unwrap();
+    let catalog = read_route_catalog(
+        &revision,
+        &build_manifest_toml(&data, false).unwrap(),
+        bytes,
+    )
+    .unwrap();
+    let input = &catalog[selected["route_id"].as_str().unwrap()];
+    let target = edge_ordinal(&revision, "sumo:arrival.2d2d33323333385f30.51235").unwrap();
+    assert_eq!(input.edges(), [target]);
+    assert_eq!(
+        revision.traffic().lane_lengths_millimetres()[target.index()],
+        51_236
+    );
+    let mut world = install_world(&revision, WorldPolicySelection::NotRequired, 16);
+    let route = world.register_route(input.clone()).unwrap();
+    let stable = laneflow_compiler::derive_canonical_stable_id_v1(
+        EntityKind::VehicleProfile,
+        LUST_NAMESPACE,
+        "passenger1",
+    )
+    .unwrap();
+    let profile = revision
+        .identity()
+        .ordinal(VehicleProfileId::from_untyped(stable))
+        .unwrap();
+    let vehicle = world
+        .spawn_vehicle(VehicleSpawnInput::new(profile, route, 0, 5_000, 0))
+        .unwrap();
+    for _ in 0..2_000 {
+        world.step(TickInput::new(16)).unwrap();
+        if world.vehicle(vehicle).unwrap().status() == VehicleStatus::Completed {
+            break;
+        }
+    }
+    let final_state = world.vehicle(vehicle).unwrap();
+    assert_eq!(final_state.status(), VehicleStatus::Completed);
+    assert_eq!(final_state.progress_mm(), 51_236);
 }

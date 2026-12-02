@@ -1,12 +1,15 @@
 //! 从工作负载清单配对的路线目录准备同修订登记输入。
 use crate::{
     Result,
-    convert::routes::compiled::{
-        can_end_on_external_lane, edge_ordinal, invalid, profile_class, reachable_station,
+    convert::{
+        arrival::{DERIVATION_ID, arrival_key, cut_key, station_mm},
+        routes::compiled::{
+            can_end_on_external_lane, edge_ordinal, invalid, profile_class, reachable_station,
+        },
     },
     output::{
         digest::{hex_encode, sha256_digest},
-        model::{ManifestFileDigest, Route, RouteWindow},
+        model::{ManifestFileDigest, PopulationTableRecord, Route, RouteWindow},
     },
 };
 use laneflow_runtime::{RouteHandoffOccurrence, RouteRegisterInput, StableRouteHandoffWindow};
@@ -31,23 +34,17 @@ struct Catalog {
     format_version: String,
     selection: Selection,
     routes: Vec<Route>,
-    records: Vec<Record>,
+    records: Vec<PopulationTableRecord>,
 }
 #[derive(Deserialize)]
 struct Selection {
+    arrival_derivation_id: String,
     selected_count: usize,
     route_catalog_count: usize,
 }
-#[derive(Deserialize)]
-struct Record {
-    population_rank: usize,
-    vehicle_id: String,
-    route_id: String,
-    vehicle_profile_id: String,
-}
 
 /// 以工作负载清单核对 LFCA 与路线目录，返回可传给 `TrafficWorld::register_route` 的输入。
-/// 同一路线的每种入选车辆类别均须能够通过完整机动和登记的横向窗口，终点边须无停止线。
+/// 按记录复算来源位置，核对目标片段属于实际终到车道。每种入选车型均须能通过完整机动和横向窗口。
 ///
 /// # Errors
 ///
@@ -86,10 +83,16 @@ pub fn read_route_catalog(
         }
     }
     let catalog: Catalog = toml::from_slice(routes)?;
-    if catalog.format_version != "0.2" {
+    if catalog.format_version != "0.3" {
         return Err(invalid(format!(
             "unsupported routes.toml version {:?}",
             catalog.format_version
+        )));
+    }
+    if catalog.selection.arrival_derivation_id != DERIVATION_ID {
+        return Err(invalid(format!(
+            "unsupported arrival derivation {:?}",
+            catalog.selection.arrival_derivation_id
         )));
     }
     let population = catalog.records.len();
@@ -103,16 +106,81 @@ pub fn read_route_catalog(
             "manifest, selection and catalog counts do not match".into(),
         ));
     }
-    let mut users = BTreeMap::<String, BTreeSet<ParticipantClassOrdinal>>::new();
+    let mut users = BTreeMap::<&str, BTreeSet<ParticipantClassOrdinal>>::new();
     let mut ids = BTreeSet::new();
-    for (rank, record) in catalog.records.into_iter().enumerate() {
-        if record.population_rank != rank
+    let mut ordinals = BTreeSet::new();
+    let terminals: BTreeMap<_, _> = catalog
+        .routes
+        .iter()
+        .map(|route| (route.id.as_str(), route.edge_ids.last()))
+        .collect();
+    let mut references = BTreeMap::new();
+    for (rank, record) in catalog.records.iter().enumerate() {
+        if record.population_rank as usize != rank
             || record.vehicle_id.is_empty()
-            || !ids.insert(record.vehicle_id)
+            || !ids.insert(record.vehicle_id.as_str())
         {
             return Err(invalid(format!(
                 "invalid population rank or vehicle id at {rank}"
             )));
+        }
+        let arrival = &record.arrival;
+        let error = |reason: &str| {
+            invalid(format!(
+                "population {rank} vehicle {:?}, route {:?}: {reason}",
+                record.vehicle_id, record.route_id
+            ))
+        };
+        if record.source_file_ordinal >= 3
+            || !ordinals.insert((record.source_file_ordinal, record.source_vehicle_ordinal))
+        {
+            return Err(error("invalid or duplicate source vehicle ordinal"));
+        }
+        let road = record
+            .road_edge_ids
+            .last()
+            .filter(|r| !r.is_empty())
+            .ok_or_else(|| error("missing terminal road occurrence"))?;
+        if arrival.reference_lane_id.is_empty()
+            || arrival.lane_id.is_empty()
+            || station_mm(arrival_key(&record.vehicle_id), arrival.reference_length_mm)
+                != Some(arrival.position_mm)
+        {
+            return Err(error("invalid arrival source or derived position"));
+        }
+        let resolve_source = |raw: &str| {
+            let Some(edge) = edge_ordinal(revision, &format!("sumo:{raw}")) else {
+                return Err(error("unknown source lane"));
+            };
+            if revision.traffic().route_steps(edge, None).is_err() {
+                return Err(error("arrival source must be an external lane"));
+            }
+            Ok(edge)
+        };
+        resolve_source(&arrival.reference_lane_id)?;
+        let tail = resolve_source(&arrival.lane_id)?;
+        let reference = (
+            arrival.reference_lane_id.as_str(),
+            arrival.reference_length_mm,
+        );
+        if references
+            .insert(road.as_str(), reference)
+            .is_some_and(|stored| stored != reference)
+        {
+            return Err(error("inconsistent reference lane or length for this road"));
+        }
+        let terminal_id = format!("sumo:{}", cut_key(&arrival.lane_id, arrival.position_mm));
+        if terminals.get(record.route_id.as_str()).copied().flatten() != Some(&terminal_id) {
+            return Err(error(&format!("expected terminal cut {terminal_id:?}")));
+        }
+        let terminal =
+            edge_ordinal(revision, &terminal_id).ok_or_else(|| error("unknown terminal cut"))?;
+        let relations = revision.traffic().relations();
+        let chain = relations
+            .lane_edge_authoring_lane(terminal)
+            .and_then(|lane| relations.authoring_edge_chain(lane));
+        if terminal == tail || chain.and_then(|chain| chain.last()) != Some(&tail) {
+            return Err(error("terminal cut does not belong to its source lane"));
         }
         if !record.vehicle_profile_id.starts_with("sumo:") {
             return Err(invalid(format!(
@@ -126,12 +194,12 @@ pub fn read_route_catalog(
                 record.vehicle_profile_id
             ))
         })?;
-        users.entry(record.route_id).or_default().insert(class);
+        users.entry(&record.route_id).or_default().insert(class);
     }
     let mut result = BTreeMap::new();
     for row in catalog.routes {
         let classes = users
-            .remove(&row.id)
+            .remove(row.id.as_str())
             .ok_or_else(|| invalid(format!("duplicate or unreferenced route {:?}", row.id)))?;
         let edges = row
             .edge_ids
