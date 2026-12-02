@@ -1,7 +1,35 @@
 use super::interval::Interval;
 use super::surface::Projection;
 use super::{Failure, TrackQuery, Work, partition};
-use crate::{CorridorElement, LaneFootprint, SharedNetworkRevision};
+use crate::{CorridorElement, GapSupport, LaneFootprint, SharedNetworkRevision};
+use laneflow_static_contract::StationSpan;
+
+fn station_m(mm: u64) -> Interval {
+    Interval::meters(mm * super::super::NM_PER_MM)
+}
+
+fn possible_support(
+    rows: &[GapSupport],
+    station: Interval,
+    work: &mut Work,
+) -> Result<bool, Failure> {
+    // 具名支撑按标称站位排序。先用发布误差上限定位候选，再按各端点的实际误差核对闭外包。
+    let search =
+        station.with_error(Interval::from_millimetres(StationSpan::MAX_SOURCE_ERROR_MM).hi);
+    let first = partition(rows, |r| station_m(r.stations_mm[1]).hi < search.lo, work)?;
+    for row in &rows[first..] {
+        work.charge()?;
+        let [lo, hi] = row.stations_mm.map(station_m);
+        if lo.lo > search.hi {
+            break;
+        }
+        let [low_error, high_error] = row.errors_mm.map(Interval::from_millimetres);
+        if (lo - low_error).lo <= station.hi && station.lo <= (hi + high_error).hi {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 fn edge(row: &LaneFootprint, side: usize, fraction: Interval) -> Interval {
     let [a, b] = row.ends_mm.map(|ends| f64::from(ends[side]));
@@ -76,7 +104,7 @@ impl<'a> SupportedPair<'a> {
         let lanes = [get(*left, work)?, get(*right, work)?];
         Ok(lanes.iter().all(|f| f.supports_wheel).then_some(Self {
             lanes,
-            stations: span.map(|mm| Interval::meters(mm * super::super::NM_PER_MM)),
+            stations: span.map(station_m),
         }))
     }
     pub fn contains(
@@ -136,9 +164,9 @@ pub(super) fn classify(
         .map(|p| p.station)
         .reduce(Interval::hull)
         .expect("four wheels");
-    let bound = |mm| Interval::meters(mm * super::super::NM_PER_MM);
-    let covers =
-        |domain: &[u64; 2], s: Interval| bound(domain[0]).hi <= s.lo && s.hi <= bound(domain[1]).lo;
+    let covers = |domain: &[u64; 2], s: Interval| {
+        station_m(domain[0]).hi <= s.lo && s.hi <= station_m(domain[1]).lo
+    };
 
     for (ei, element) in elements.iter().enumerate() {
         work.charge()?;
@@ -185,15 +213,16 @@ pub(super) fn classify(
                     .gaps
                     .get(index)
                     .filter(|g| (g.owner, g.left_index) == key)
-                    .map(|g| g.covered.slice(&mapping.covered))
+                    .map(|g| (g.covered.slice(&mapping.covered), mapping.named_support(g)))
             } else {
                 None
             };
             // 四个车轮共享同一连续支撑时，只查一次站位索引。临近缺口时再分轮证明。
-            let support = if let Some(rows) = support {
-                let k = partition(rows, |r| bound(r[1]).hi < station_hull.lo, work)?;
+            let support = if let Some((covered, named)) = support {
+                let k = partition(covered, |r| station_m(r[1]).hi < station_hull.lo, work)?;
                 work.charge()?;
-                (!rows.get(k).is_some_and(|r| covers(r, station_hull))).then_some(&rows[k..])
+                (!covered.get(k).is_some_and(|r| covers(r, station_hull)))
+                    .then_some((&covered[k..], named))
             } else {
                 None
             };
@@ -202,13 +231,12 @@ pub(super) fn classify(
                     finish(i, g, work, &mut possible, &mut distance, &mut inside)?;
                     continue;
                 };
-                if let (Some((_, previous)), Some(support)) = (*g, support) {
+                if let (Some((_, previous)), Some((covered, named))) = (*g, support) {
                     let station = wheels[i].station;
-                    let k = partition(support, |r| bound(r[1]).hi < station.lo, work)?;
+                    let k = partition(covered, |r| station_m(r[1]).hi < station.lo, work)?;
                     work.charge()?;
-                    let range = support.get(k);
-                    if !range.is_some_and(|r| covers(r, station)) {
-                        if range.is_some_and(|r| bound(r[0]).lo <= station.hi) {
+                    if !covered.get(k).is_some_and(|r| covers(r, station)) {
+                        if possible_support(named, station, work)? {
                             let left = edge(previous, 1, fractions[i]);
                             let right = edge(row, 0, fractions[i]);
                             let at = wheels[i].lateral;
@@ -239,4 +267,44 @@ pub(super) fn classify(
         .iter()
         .position(|&v| !v)
         .map_or(Coverage::Inside, Coverage::Uncertain))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn possible_support_uses_each_end_error_even_when_the_inner_interval_is_empty() {
+        let row = |key, anchors, stations_mm, errors_mm| {
+            let mut name = [0; 53];
+            name[0] = key;
+            GapSupport {
+                name,
+                name_len: 1,
+                anchors,
+                stations_mm,
+                errors_mm,
+            }
+        };
+        let rows = [
+            row(b'a', [1, 2], [20_000, 20_001], [1, 1]),
+            row(b'b', [3, 4], [30_000, 30_001], [0, 1]),
+        ];
+        for (station, expected) in [
+            (19_998, false),
+            (19_999, true),
+            (20_002, true),
+            (20_003, false),
+            (29_999, false),
+            (30_000, true),
+            (30_002, true),
+            (30_003, false),
+        ] {
+            assert_eq!(
+                possible_support(&rows, station_m(station), &mut Work::new(16)),
+                Ok(expected),
+                "station = {station} mm"
+            );
+        }
+    }
 }
