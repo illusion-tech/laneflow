@@ -1,6 +1,6 @@
 //! LuST 平行直线车道共用走廊。只有来源全段与派生中心线吻合时才提供跨越许可。
 
-use super::{edge_key, edge_ref, geom, re};
+use super::{LaneCuts, edge_key, edge_ref, geom, re};
 use crate::{
     Error, Result,
     output::model::{LaneEdge, SpatialEdge},
@@ -145,6 +145,7 @@ pub(super) fn add_corridor(
     frame: &re::CanonicalFrameReference,
     geometry: re::RoadEditingCurveProgram,
     lanes: &[&LaneEdge],
+    cuts: &LaneCuts,
 ) -> Result<()> {
     let key = edge_key(&lanes[0].id);
     let corridor_key = format!("{key}.road");
@@ -209,15 +210,18 @@ pub(super) fn add_corridor(
     ))?;
     for lane in lanes {
         builder.add_declaration(re::RoadEditingDeclaration::AuthoringLane(
-            re::AuthoringLaneInput::try_new(
-                format!("lane-{}", lane.index),
-                edge_ref(&edge_key(&lane.id))?,
-                re::RoadEditingLaneDirection::Forward,
-                re::LinearWidthProfile::try_new(lane.width, lane.width)?,
-                None,
-                section.clone(),
-            )?
-            .with_wheel_support(Some(true)),
+            cuts.split(
+                &lane.id,
+                re::AuthoringLaneInput::try_new(
+                    format!("lane-{}", lane.index),
+                    edge_ref(&edge_key(&lane.id))?,
+                    re::RoadEditingLaneDirection::Forward,
+                    re::LinearWidthProfile::try_new(lane.width, lane.width)?,
+                    None,
+                    section.clone(),
+                )?
+                .with_wheel_support(Some(true)),
+            )?,
         ))?;
     }
     Ok(())

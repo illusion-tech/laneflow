@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Error, Result,
+    convert::arrival::Arrivals,
     output::{
         geom,
         model::{SpatialPackage, TrafficPackage},
@@ -38,6 +39,8 @@ const PARTICIPANT_CLASS_KEY: &str = "car";
 /// SUMO default lane width; LuST net.xml does not override @width.
 pub(crate) const SUMO_LANE_WIDTH_METERS: f64 = 3.2;
 
+mod arrival;
+pub(crate) use arrival::LaneCuts;
 mod corridors;
 
 /// 声明 @length 与发射量化弧长偏差的灾难天花板（米）：25。
@@ -92,12 +95,22 @@ pub struct TopologyArtifacts {
 ///
 /// Fail-fast：任一条 lane 的发射层不可行即整体报错（诊断含 span / 坐标 /
 /// 切向来源）。
-pub fn compile_network_lfca(
+#[cfg(test)]
+pub(crate) fn compile_network_lfca(
     traffic: &TrafficPackage,
     spatial: &SpatialPackage,
     internal_lanes: &HashSet<String>,
 ) -> Result<TopologyArtifacts> {
-    compile_network_lfca_inner(traffic, spatial, None, &[], internal_lanes)
+    compile_with_arrivals(traffic, spatial, internal_lanes, &Arrivals::default()).map(|(a, _)| a)
+}
+
+pub(crate) fn compile_with_arrivals(
+    traffic: &TrafficPackage,
+    spatial: &SpatialPackage,
+    internal_lanes: &HashSet<String>,
+    arrivals: &Arrivals,
+) -> Result<(TopologyArtifacts, LaneCuts)> {
+    compile_network_lfca_inner(traffic, spatial, None, &[], internal_lanes, arrivals)
 }
 
 /// 诊断清单模式：不可行的 lane 记录诊断后使用占位程序继续处理，不产出
@@ -119,7 +132,9 @@ pub fn compile_network_lfca_with_infeasibility_report(
         Some((source, survey_base)),
         weld_records,
         internal_lanes,
+        &Arrivals::default(),
     )
+    .map(|(a, _)| a)
 }
 
 /// `report` 为 `Some` 时进入诊断清单模式；`None` 为 fail-fast。诊断收集器
@@ -131,11 +146,13 @@ fn compile_network_lfca_inner(
     report: Option<(geom::ReportSource, geom::SurveyBaseCounts)>,
     weld_records: &[crate::convert::junction::StubWeldRecord],
     internal_lanes: &HashSet<String>,
-) -> Result<TopologyArtifacts> {
+    arrivals: &Arrivals,
+) -> Result<(TopologyArtifacts, LaneCuts)> {
     let mut diagnostic_entries = report.as_ref().map(|_| Vec::new());
     let limits = CompileProfile::single_network_1m_stable_entities();
     let config_text = format!(
-        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-2deg\nlane_crossing=verified-parallel-lanes\n"
+        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-2deg\nlane_crossing=verified-parallel-lanes\narrival={}\n",
+        crate::convert::arrival::DERIVATION_ID
     );
     let header = re::RoadEditingModuleHeader::try_new(
         LUST_NAMESPACE,
@@ -144,7 +161,7 @@ fn compile_network_lfca_inner(
         re::RoadEditingProvenance::generated(
             GENERATOR_BUILD_ID,
             Sha256::digest(config_text.as_bytes()).into(),
-            Sha256::digest(b"lust-road-editing-v5-verified-parallel-lanes").into(),
+            Sha256::digest(b"lust-road-editing-v6-arrival-cuts").into(),
             None,
             PROVENANCE,
         )?,
@@ -177,16 +194,19 @@ fn compile_network_lfca_inner(
     let clamps = geom::boundary_clamps(traffic, &curve_by_edge)?;
     #[cfg(test)]
     observe::record_topology(traffic);
-    add_edges(
+    let cuts = add_edges(
         &mut builder,
         traffic,
-        &curve_by_edge,
-        &approach_edges,
-        &clamps,
+        EdgeGeometry {
+            curves: &curve_by_edge,
+            approaches: &approach_edges,
+            clamps: &clamps,
+        },
         diagnostic_entries.as_mut(),
         internal_lanes,
+        arrivals,
     )?;
-    add_junctions(&mut builder, traffic)?;
+    add_junctions(&mut builder, traffic, &cuts)?;
     add_signals(&mut builder, traffic)?;
 
     // 诊断清单模式：compiler 阶段跳过（诊断用占位曲线不进入验收），交付
@@ -197,21 +217,22 @@ fn compile_network_lfca_inner(
         let entries = diagnostic_entries
             .take()
             .expect("diagnostics collector present");
-        return Ok(TopologyArtifacts {
-            network_lfca: Vec::new(),
-            counts: topology_counts(traffic),
-            infeasibility_report: Some(geom::InfeasibilityReport::render(
-                entries,
-                source,
-                weld_records,
-                survey_base,
-            )),
-        });
+        return Ok((
+            TopologyArtifacts {
+                network_lfca: Vec::new(),
+                counts: topology_counts(traffic),
+                infeasibility_report: Some(geom::InfeasibilityReport::render(
+                    entries,
+                    source,
+                    weld_records,
+                    survey_base,
+                )),
+            },
+            cuts,
+        ));
     }
 
     let model = builder.finish()?;
-    #[cfg(test)]
-    let model = observe::edit_captured_source(model)?;
     let buffer = re::RoadEditingSourceWriter::new(&limits).write(model)?;
     #[cfg(test)]
     observe::record_source(buffer.as_bytes());
@@ -228,15 +249,20 @@ fn compile_network_lfca_inner(
         .compile(unit.build()?)
         .map_err(|bundle| Error::Validation {
             stage: "compile",
-            message: diagnostics(&bundle),
+            message: cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges),
         })?;
     let network_lfca = emit_lfca(&output)?;
 
-    Ok(TopologyArtifacts {
-        network_lfca,
-        counts: topology_counts(traffic),
-        infeasibility_report: None,
-    })
+    let mut counts = topology_counts(traffic);
+    counts.lane_edges += cuts.count();
+    Ok((
+        TopologyArtifacts {
+            network_lfca,
+            counts,
+            infeasibility_report: None,
+        },
+        cuts,
+    ))
 }
 
 fn topology_counts(traffic: &TrafficPackage) -> TopologyCounts {
@@ -309,16 +335,17 @@ fn edge_ref(key: &str) -> Result<re::LaneEdgeReference> {
     Ok(re::LaneEdgeReference::local(key)?)
 }
 
-fn direct_successors(
-    traffic: &TrafficPackage,
-) -> Result<BTreeMap<&str, Vec<re::LaneEdgeReference>>> {
+fn direct_successors<'a>(
+    traffic: &'a TrafficPackage,
+    cuts: &LaneCuts,
+) -> Result<BTreeMap<&'a str, Vec<re::LaneEdgeReference>>> {
     let mut targets = BTreeMap::<&str, Vec<String>>::new();
     for path in &traffic.maneuver_paths {
         if path.internal_edge_ids.is_empty() {
             targets
                 .entry(path.entry_edge_id.as_str())
                 .or_default()
-                .push(edge_key(&path.exit_edge_id));
+                .push(cuts.head_key(&path.exit_edge_id));
         }
     }
     targets
@@ -382,21 +409,27 @@ fn add_profiles(
     Ok(())
 }
 
-/// Junction approach edges must be RoadSection-derived per compiler rules; every other
-/// edge carries explicit centerline geometry directly.
-///
-/// `diagnostics` 为 `Some` 时发射失败的 lane 记录进该收集器（本次转换
-/// 局部）并使用首末点直连的占位程序继续处理（compiler 阶段由调用方跳过）；
-/// `None` 为 fail-fast，路径逐字节不变。
+struct EdgeGeometry<'a> {
+    curves: &'a HashMap<&'a str, &'a crate::output::model::SpatialEdge>,
+    approaches: &'a HashSet<&'a str>,
+    clamps: &'a geom::BoundaryClamps,
+}
+
 fn add_edges(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
-    curve_by_edge: &HashMap<&str, &crate::output::model::SpatialEdge>,
-    approach_edges: &HashSet<&str>,
-    clamps: &geom::BoundaryClamps,
+    geometry_sources: EdgeGeometry<'_>,
     mut diagnostics: Option<&mut Vec<geom::InfeasibilityDiagnosis>>,
     internal_lanes: &HashSet<String>,
-) -> Result<()> {
+    arrivals: &Arrivals,
+) -> Result<LaneCuts> {
+    let EdgeGeometry {
+        curves: curve_by_edge,
+        approaches: approach_edges,
+        clamps,
+    } = geometry_sources;
+    let mut cuts = LaneCuts::default();
+    let mut standalone = HashMap::new();
     let frame = re::CanonicalFrameReference::local(LUST_FRAME_ID)?;
     let groups = if diagnostics.is_none() {
         let groups = corridors::parallel_groups(&traffic.lane_graph.edges, curve_by_edge, clamps)?;
@@ -406,16 +439,11 @@ fn add_edges(
     } else {
         HashMap::new()
     };
-    let mut direct_successors = direct_successors(traffic)?;
     // 契约比对插桩（LUST_LENGTH_DEBUG）：打印声明 @length 与发射量化弧长
     // 偏差超 5mm 的车道，用于 pinned 全网实测偏差分布（容差定值依据）。
     let length_debug = std::env::var_os("LUST_LENGTH_DEBUG").is_some();
     for edge in &traffic.lane_graph.edges {
         let key = edge_key(&edge.id);
-        // 只有接触内边的转换由路径独占；无内边路径仍须声明普通段间后继。
-        let successors = direct_successors
-            .remove(edge.id.as_str())
-            .unwrap_or_default();
         let spatial = curve_by_edge.get(edge.id.as_str()).ok_or_else(|| {
             Error::SumoModel(format!("lane edge {:?} has no spatial centerline", edge.id))
         })?;
@@ -501,12 +529,30 @@ fn add_edges(
         }
         if let Some(group) = groups.get(edge.id.as_str()) {
             if let Some(members) = group {
-                corridors::add_corridor(builder, &frame, geometry, members)?;
+                let mut offset = 0.0;
+                for (index, member) in members.iter().enumerate() {
+                    if index > 0 {
+                        offset += (members[index - 1].width + member.width) / 2.0;
+                    }
+                    cuts.map_lane(
+                        arrivals,
+                        member,
+                        curve_by_edge[member.id.as_str()],
+                        &geometry,
+                        &key,
+                        offset,
+                    )?;
+                }
+                corridors::add_corridor(builder, &frame, geometry, members, &cuts)?;
             }
-            builder.add_declaration(re::RoadEditingDeclaration::LaneEdge(
-                re::LaneEdgeInput::try_new(&key, edge.speed_limit, successors, None)?,
-            ))?;
-        } else if approach_edges.contains(edge.id.as_str()) {
+            continue;
+        }
+        cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
+        // 外部边从走廊取得坐标系，包括没有进出机动或没有可信终点映射的车道。
+        // 只有机动内部的显式几何可以从入口及出口推导坐标系。
+        if approach_edges.contains(edge.id.as_str())
+            || (diagnostics.is_none() && edge.road.is_some())
+        {
             let corridor_key = format!("{key}.road");
             let section =
                 re::RoadSectionReference::owner_scoped(vec![corridor_key.clone()], "section")?;
@@ -538,7 +584,8 @@ fn add_edges(
                     re::RoadCorridorReference::local(&corridor_key)?,
                 )?,
             ))?;
-            builder.add_declaration(re::RoadEditingDeclaration::AuthoringLane(
+            builder.add_declaration(re::RoadEditingDeclaration::AuthoringLane(cuts.split(
+                &edge.id,
                 re::AuthoringLaneInput::try_new(
                     "lane",
                     edge_ref(&key)?,
@@ -547,17 +594,36 @@ fn add_edges(
                     None,
                     section,
                 )?,
-            ))?;
-            builder.add_declaration(re::RoadEditingDeclaration::LaneEdge(
-                re::LaneEdgeInput::try_new(&key, edge.speed_limit, successors, None)?,
-            ))?;
+            )?))?;
         } else {
-            builder.add_declaration(re::RoadEditingDeclaration::LaneEdge(
-                re::LaneEdgeInput::try_new(&key, edge.speed_limit, successors, Some(geometry))?,
-            ))?;
+            standalone.insert(edge.id.as_str(), geometry);
         }
     }
-    Ok(())
+    let mut direct = direct_successors(traffic, &cuts)?;
+    for edge in &traffic.lane_graph.edges {
+        let tail = edge_key(&edge.id);
+        let lane = cuts.lane(&edge.id);
+        for (i, cut) in lane.iter().enumerate() {
+            let next = lane.get(i + 1).map_or(tail.as_str(), |c| &c.key);
+            builder.add_declaration(re::RoadEditingDeclaration::LaneEdge(
+                re::LaneEdgeInput::try_new(
+                    &cut.key,
+                    edge.speed_limit,
+                    vec![edge_ref(next)?],
+                    None,
+                )?,
+            ))?;
+        }
+        builder.add_declaration(re::RoadEditingDeclaration::LaneEdge(
+            re::LaneEdgeInput::try_new(
+                &tail,
+                edge.speed_limit,
+                direct.remove(edge.id.as_str()).unwrap_or_default(),
+                standalone.remove(edge.id.as_str()),
+            )?,
+        ))?;
+    }
+    Ok(cuts)
 }
 
 /// Local movement key within its junction owner: `sumo:J:A-to-B` -> `A-to-B`.
@@ -627,6 +693,7 @@ fn path_ref(keys: &PathKeys) -> Result<re::ManeuverPathReference> {
 fn add_junctions(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
+    cuts: &LaneCuts,
 ) -> Result<()> {
     let path_keys = path_keys(traffic)?;
     for junction in &traffic.junctions {
@@ -639,7 +706,7 @@ fn add_junctions(
             .filter(|path| path_keys[&path.id].junction_key == junction_key)
         {
             approaches.push(edge_key(&path.entry_edge_id));
-            approaches.push(edge_key(&path.exit_edge_id));
+            approaches.push(cuts.head_key(&path.exit_edge_id));
             internals.extend(path.internal_edge_ids.iter().map(|id| edge_key(id)));
         }
         approaches.sort();
@@ -685,7 +752,7 @@ fn add_junctions(
                     .iter()
                     .map(|id| edge_ref(&edge_key(id)))
                     .collect::<Result<Vec<_>>>()?,
-                edge_ref(&edge_key(&path.exit_edge_id))?,
+                edge_ref(&cuts.head_key(&path.exit_edge_id))?,
             )?,
         ))?;
     }
@@ -898,9 +965,6 @@ pub(crate) mod observe {
 
     use crate::output::model::{ManeuverPath, Movement, TrafficPackage};
 
-    type SourceEdit =
-        fn(&re::RoadEditingSourceModule) -> crate::Result<re::RoadEditingSourceModule>;
-
     /// 一条车道图边的真实发射结果。
     pub(crate) enum EdgeEmission {
         Emitted(re::RoadEditingCurveProgram),
@@ -919,7 +983,6 @@ pub(crate) mod observe {
     pub(crate) struct EmissionObservation {
         pub(crate) traffic: Option<TrafficPackage>,
         pub(crate) source_module: Option<Vec<u8>>,
-        pub(crate) edit: Option<SourceEdit>,
         pub(crate) maneuver_paths: Vec<ManeuverPath>,
         pub(crate) movements: Vec<Movement>,
         pub(crate) edges: Vec<(String, EdgeEmission)>,
@@ -945,30 +1008,6 @@ pub(crate) mod observe {
             },
             run,
         )
-    }
-
-    /// 只在当前测试的转换中编辑已构造的 LFRE；后续仍走正常编译与读回。
-    pub(crate) fn capture_edited_source<T>(
-        edit: SourceEdit,
-        run: impl FnOnce() -> T,
-    ) -> (T, EmissionObservation) {
-        capture_with(
-            EmissionObservation {
-                source_module: Some(Vec::new()),
-                edit: Some(edit),
-                ..Default::default()
-            },
-            run,
-        )
-    }
-
-    pub(super) fn edit_captured_source(
-        model: re::RoadEditingSourceModule,
-    ) -> crate::Result<re::RoadEditingSourceModule> {
-        match ACTIVE.with(|slot| slot.borrow().as_ref().and_then(|record| record.edit)) {
-            Some(edit) => edit(&model),
-            None => Ok(model),
-        }
     }
 
     fn capture_with<T>(

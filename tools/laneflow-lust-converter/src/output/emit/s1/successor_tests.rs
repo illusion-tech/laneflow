@@ -24,6 +24,7 @@ fn mixed_paths(join_direct: bool) -> (TrafficPackage, SpatialPackage, HashSet<St
             .filter(|((id, _), _)| *id != removed)
             .map(|((id, _), input)| SpatialEdge {
                 traffic_edge_id: id.clone(),
+                source_end_before_weld: None,
                 centerline: Centerline {
                     points: input
                         .points
@@ -60,7 +61,7 @@ fn direct_successors_are_deduplicated_sorted_and_order_independent() {
     let mut other = direct.clone();
     other.exit_edge_id = "sumo:south_0".to_owned();
     traffic.maneuver_paths.extend([other, direct]);
-    let expected = direct_successors(&traffic).unwrap();
+    let expected = direct_successors(&traffic, &LaneCuts::default()).unwrap();
     assert_eq!(expected.len(), 1);
     assert_eq!(
         expected["sumo:west_0"]
@@ -71,19 +72,22 @@ fn direct_successors_are_deduplicated_sorted_and_order_independent() {
     );
     let mut reordered = traffic.clone();
     reordered.maneuver_paths.reverse();
-    assert_eq!(direct_successors(&reordered).unwrap(), expected);
+    assert_eq!(
+        direct_successors(&reordered, &LaneCuts::default()).unwrap(),
+        expected
+    );
 }
 
 #[test]
 fn internal_paths_do_not_add_successor_authority() {
     let observation = small_observation();
     assert!(
-        direct_successors(observation.traffic.as_ref().unwrap())
+        direct_successors(observation.traffic.as_ref().unwrap(), &LaneCuts::default())
             .unwrap()
             .is_empty()
     );
     let (traffic, _, internal) = mixed_paths(true);
-    let successors = direct_successors(&traffic).unwrap();
+    let successors = direct_successors(&traffic, &LaneCuts::default()).unwrap();
     assert_eq!(successors.len(), 1);
     assert_eq!(
         successors["sumo:west_0"]

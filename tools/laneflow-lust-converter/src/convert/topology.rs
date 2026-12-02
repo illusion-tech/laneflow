@@ -6,6 +6,7 @@
 use crate::{
     Error, Result,
     convert::{
+        arrival::{Arrivals, DERIVATION_ID},
         junction::normalize_junctions,
         population::{
             POPULATION_CANDIDATE_COUNT, POPULATION_DEPART_END_SECONDS,
@@ -16,11 +17,12 @@ use crate::{
         signals::convert_signals,
     },
     output::{
-        TopologyArtifacts, compile_network_lfca, compile_network_lfca_with_infeasibility_report,
+        TopologyArtifacts, compile_network_lfca_with_infeasibility_report,
+        emit::{LaneCuts, compile_with_arrivals},
         geom::ReportSource,
         model::{
-            Centerline, LaneEdge, LaneGraph, Parking, PopulationSelection, PopulationTableRecord,
-            RoutesToml, SpatialEdge, SpatialPackage, TrafficPackage, Units, VehicleProfile,
+            Centerline, LaneEdge, LaneGraph, Parking, PopulationSelection, RoutesToml, SpatialEdge,
+            SpatialPackage, TrafficPackage, Units, VehicleProfile,
         },
     },
     sumo::{
@@ -88,12 +90,13 @@ pub(crate) fn convert_network_topology_with_tll_and_profiles(
 ) -> Result<TopologyArtifacts> {
     // signal health 事实只经 static 入口（conversion report）携带；topology-only
     // 路径（诊断清单交付）不产 report，丢弃。
-    let (artifacts, _) = convert_network_packages(
+    let (artifacts, _, _) = convert_network_packages(
         network,
         tll_programs,
         vehicle_profiles,
         options,
         report_source,
+        &Arrivals::default(),
     )?;
     Ok(artifacts)
 }
@@ -111,46 +114,36 @@ pub(crate) fn convert_static_with_due(
     let population = select_population(due_vehicles, options.require_lust_population_count)?;
 
     validate_population_route_edges(network, &population)?;
-    let (topology, signal_health) = convert_network_packages(
+    let arrivals = Arrivals::from_population(network, &population)?;
+    let (topology, signal_health, cuts) = convert_network_packages(
         network,
         tll_programs,
         vehicle_profiles,
         options,
         report_source,
+        &arrivals,
     )?;
     let (route_count, routes_toml) = if options.emit_infeasibility_report {
         (0, None)
     } else {
         let revision = compiled::checked_revision(&topology.network_lfca)?;
-        let bundle = compiled::build(network, &revision, &population)?;
-        let count = bundle.routes.len();
+        let (routes, records) = compiled::build(network, &revision, &population, &arrivals, &cuts)?;
+        let count = routes.len();
         let table = RoutesToml {
-            format_version: "0.2",
+            format_version: "0.3",
             selection: PopulationSelection {
+                arrival_derivation_id: DERIVATION_ID,
                 depart_start_seconds: POPULATION_DEPART_START_SECONDS,
                 depart_end_seconds_exclusive: POPULATION_DEPART_END_SECONDS,
                 require_lust_candidate_count: options.require_lust_population_count,
                 candidate_count_expected: options
                     .require_lust_population_count
                     .then_some(POPULATION_CANDIDATE_COUNT as u64),
-                selected_count: u64::try_from(bundle.records.len()).expect("count fits u64"),
-                route_catalog_count: u64::try_from(bundle.routes.len()).expect("count fits u64"),
+                selected_count: u64::try_from(records.len()).expect("count fits u64"),
+                route_catalog_count: u64::try_from(count).expect("count fits u64"),
             },
-            routes: bundle.routes,
-            records: bundle
-                .records
-                .iter()
-                .map(|record| PopulationTableRecord {
-                    population_rank: record.population_rank,
-                    vehicle_id: record.vehicle_id.clone(),
-                    vehicle_profile_id: record.vehicle_profile_id.clone(),
-                    depart_seconds: record.depart.to_string(),
-                    route_id: record.route_id.clone(),
-                    road_edge_ids: record.road_edge_ids.clone(),
-                    source_file_ordinal: record.source_file_ordinal,
-                    source_vehicle_ordinal: record.source_vehicle_ordinal,
-                })
-                .collect(),
+            routes,
+            records,
         };
         let routes_toml =
             toml::to_string_pretty(&table).map_err(|source| Error::TomlSerialize {
@@ -243,9 +236,11 @@ fn convert_network_packages(
     vehicle_profiles: &[VehicleProfile],
     options: &TopologyConvertOptions,
     report_source: ReportSource,
+    arrivals: &Arrivals,
 ) -> Result<(
     TopologyArtifacts,
     Vec<crate::convert::signals::UnclaimedSignalArm>,
+    LaneCuts,
 )> {
     if options.require_lust_location_anchors && !network.location.matches_lust_anchors() {
         return Err(Error::SumoModel(format!(
@@ -318,6 +313,7 @@ fn convert_network_packages(
         }
         // stub 焊接：入口边末点替换为出口边首点（同一投影链），消除点结处
         // 1–6 cm 的位置缝；被替换末点本就是 stub 起点的噪声坐标。
+        let mut source_end_before_weld = None;
         if let Some((wx, wy)) = topology.stub_welds.get(lane.id.as_str()) {
             let projected_x = wx.checked_sub(network.location.net_offset.0)?;
             let projected_y = wy.checked_sub(network.location.net_offset.1)?;
@@ -326,11 +322,13 @@ fn convert_network_packages(
             let last = points.last_mut().ok_or_else(|| {
                 Error::SumoModel(format!("welded entry lane {:?} has empty shape", lane.id))
             })?;
+            source_end_before_weld = Some(*last);
             *last = [x, 0.0, z];
         }
         spatial_edges.push(SpatialEdge {
             traffic_edge_id: id,
             centerline: Centerline { points },
+            source_end_before_weld,
         });
     }
 
@@ -366,7 +364,7 @@ fn convert_network_packages(
         .filter(|lane| lane.function_internal)
         .map(|lane| lane.laneflow_id())
         .collect();
-    let artifacts = if options.emit_infeasibility_report {
+    let (artifacts, cuts) = if options.emit_infeasibility_report {
         // #804 事项 2：清单总量基数按实际输入网络统计——lane 数按正本
         // function 元数据；junction 数用清单 junction 列口径
         // （geom::internal_lane_junction，LuST 命名约定，仅 pinned 字节
@@ -384,18 +382,21 @@ fn convert_network_packages(
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
         };
-        compile_network_lfca_with_infeasibility_report(
-            &traffic,
-            &spatial,
-            report_source,
-            survey_base,
-            &stub_weld_records,
-            &internal_lanes,
+        (
+            compile_network_lfca_with_infeasibility_report(
+                &traffic,
+                &spatial,
+                report_source,
+                survey_base,
+                &stub_weld_records,
+                &internal_lanes,
+            )?,
+            LaneCuts::default(),
         )
     } else {
-        compile_network_lfca(&traffic, &spatial, &internal_lanes)
-    }?;
-    Ok((artifacts, signal_health))
+        compile_with_arrivals(&traffic, &spatial, &internal_lanes, arrivals)?
+    };
+    Ok((artifacts, signal_health, cuts))
 }
 
 #[cfg(test)]
@@ -446,7 +447,7 @@ mod policy_gate_tests {
             ..TopologyConvertOptions::default()
         };
         let due_unknown = r#"<routes>
-  <vehicle id="v0" type="passenger1" depart="28800" departPos="random">
+  <vehicle id="v0" type="passenger1" depart="28800" departPos="random" arrivalPos="random">
     <route edges="west ghost"/>
   </vehicle>
 </routes>"#;
@@ -462,7 +463,7 @@ mod policy_gate_tests {
         assert!(error.to_string().contains("unknown road edge"), "{error}");
 
         let due_internal = r#"<routes>
-  <vehicle id="v1" type="passenger1" depart="28800" departPos="random">
+  <vehicle id="v1" type="passenger1" depart="28800" departPos="random" arrivalPos="random">
     <route edges="west :J_0"/>
   </vehicle>
 </routes>"#;

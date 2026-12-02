@@ -148,7 +148,7 @@ fn add_programs(
     approaches: &HashSet<&str>,
 ) -> Result<()> {
     let frame = re::CanonicalFrameReference::local(LUST_FRAME_ID)?;
-    let mut direct_successors = direct_successors(traffic)?;
+    let mut direct_successors = direct_successors(traffic, &LaneCuts::default())?;
     for edge in &traffic.lane_graph.edges {
         let key = edge_key(&edge.id);
         let successors = direct_successors
@@ -323,7 +323,7 @@ fn compile_part(
             re::CanonicalFrameInput::try_new(LUST_FRAME_ID)?,
         ))?;
         add_programs(&mut builder, part, programs, &approaches)?;
-        add_junctions(&mut builder, part)?;
+        add_junctions(&mut builder, part, &LaneCuts::default())?;
         add_signals(&mut builder, part)?;
         Ok(())
     })();

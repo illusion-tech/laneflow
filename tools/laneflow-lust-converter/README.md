@@ -10,9 +10,11 @@ LuST Scenario v2.0 source/static converter for Issue #253.
 再按配置交付制品。两种模式均记录精确人口、转换报告、清单、来源包、provenance 和许可文件。
 
 - 默认的 `diagnostic` 模式交付固定源的全网不可行诊断清单 `issue253-infeasible-survey.md`。
-- `executable` 模式先编译 `network.lfca`，再按入选车辆的 DUE 道路顺序查询完整路口机动与
-  允许横跨的站位区间。全部成功后交付 `routes.toml` 0.2 和 `lust-static.tar`。
-  宿主用 `read_route_catalog` 核对清单、同一 LFCA、车型和窗口后即可登记路线。
+- `executable` 模式按入选车辆的来源到达位置切分车道，编译 `network.lfca`，再按 DUE 道路顺序
+  展开边链、路口机动与允许换道的站位区间。全部行程成功后交付 `routes.toml` 0.3 和 `lust-static.tar`。
+  每条人口记录保存参考车道、参考长度、实际终到车道和来源位置。宿主用 `read_route_catalog`
+  配对清单与 LFCA，按 `selection.arrival_derivation_id` 复算位置，核对终到片段、车型、机动和窗口，
+  将返回值交给 `TrafficWorld::register_route`。
 
 当前可从同路同向、全长对齐的相邻平行直车道编制连续换道区间，前提是中心线、宽度、
 路口端切线及通行规则均相符。遇到缺少对应几何或无法表达的条件许可，必须换道的行程会报告
@@ -60,6 +62,10 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored veri
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored lust_stub_weld_candidates_match_manifest
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_lust_population_source_regression
 ```
+
+人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
+的整条行程和原始道路。该行程在 `--32338_0` 的来源位置为 51,235 毫米。固定车型缺少车身几何时
+转换会报告缺项；测试宿主补齐几何后，生成的目录可读回并登记，车辆在编译车道的 51,236 毫米处完成。
 
 S0F 邻接普查（另需**不存在**的 `S0F_OUTPUT_DIR`）：
 

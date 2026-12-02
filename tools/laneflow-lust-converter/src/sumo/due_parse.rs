@@ -77,6 +77,8 @@ fn parse_vehicle(
     let type_id = required_attr(node, "type")?;
     let depart = ExactDecimal::from_str(&required_attr(node, "depart")?)?;
     let depart_pos = node.attribute("departPos").map(str::to_owned);
+    let random_arrival_on_any_lane =
+        node.attribute("arrivalPos") == Some("random") && node.attribute("arrivalLane").is_none();
     // #253 Q9：恰好一个内联 <route>——取首个会静默忽略其余声明。多个 route
     // 是结构形态问题，解析期即拒（失败域口径不变）；缺失 route 按 K3(a) 契约
     // 失败域口径推迟到入选集（select_population），解析期原样保留（缺失也收）。
@@ -90,6 +92,7 @@ fn parse_vehicle(
             depart,
             road_edge_ids: Vec::new(),
             depart_pos,
+            random_arrival_on_any_lane,
             source_file_ordinal,
             source_vehicle_ordinal,
         });
@@ -120,6 +123,7 @@ fn parse_vehicle(
         depart,
         road_edge_ids,
         depart_pos,
+        random_arrival_on_any_lane,
         source_file_ordinal,
         source_vehicle_ordinal,
     })

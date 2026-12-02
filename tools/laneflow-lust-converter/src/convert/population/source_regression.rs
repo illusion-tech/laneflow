@@ -112,6 +112,7 @@ fn pinned_lust_population_source_regression() {
     let vtypes_xml = read_verified(&verified, "scenario/vtypes.add.xml").expect("verified vTypes");
     let vtypes = crate::sumo::parse_vtypes_xml(&vtypes_xml).expect("source vehicle types");
     arrival::check_source_stations(&network, &records, &vtypes);
+    arrival::check_isolated_source_trip(&network, &records, &vehicles, &vtypes);
     drop(topology);
     drop(network);
     drop(net_xml);

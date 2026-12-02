@@ -1,97 +1,78 @@
 use super::{JUNCTION, SIGNALS};
 use crate::{
-    Result,
     convert::{
-        arrival::{arrival_key, station_mm},
-        executable_demand::{DUE, convert_with_signals, install_world},
+        executable_demand::{DUE, build_manifest_toml, convert_with_signals, install_world},
         routes::compiled::{checked_revision, edge_ordinal},
     },
     output::emit::{LUST_NAMESPACE, observe, registration_fixture},
+    read_route_catalog,
 };
-use laneflow_compiler::{CompileProfile, derive_canonical_stable_id_v1, road_editing as re};
+use laneflow_compiler::derive_canonical_stable_id_v1;
 use laneflow_runtime::{
     PolicyPin, RouteError, RouteRegisterInput, TickInput, VehicleSpawnInput, VehicleStatus,
     WorldPolicySelection,
 };
 use laneflow_static_contract::{EntityKind, VehicleProfileId};
 
-const WEST: &str = "west_0";
 const STEP_MS: u64 = 8;
 
-fn cut_west(
-    model: &re::RoadEditingSourceModule,
-    cuts_mm: [u32; 3],
-) -> Result<re::RoadEditingSourceModule> {
-    let limits = CompileProfile::single_network_1m_stable_entities();
-    let mut builder = re::RoadEditingSourceModuleBuilder::new(
-        model.header().clone(),
-        model.geometry_accuracy_profile(),
-        model.geometry_direction_profile(),
-        &limits,
-    )?;
-    for alignment in model.road_alignments() {
-        builder.add_alignment(alignment.clone())?;
+fn demand(trips: &[(&str, &str)]) -> String {
+    let mut xml = String::from("<routes>");
+    for (id, roads) in trips {
+        let row = DUE
+            .strip_prefix("<routes>")
+            .unwrap()
+            .strip_suffix("</routes>")
+            .unwrap();
+        xml.push_str(&row.replace("commuter", id).replace("A B C", roads));
     }
-    // 776573745f30 是原文 west_0 的 UTF-8 十六进制。链尾保留原路口边引用。
-    let keys = cuts_mm.map(|p| format!("arrival.776573745f30.{p}"));
-    let chain = || keys.iter().map(String::as_str).chain([WEST]);
-    for row in model.declarations() {
-        let edited = match row {
-            re::RoadEditingDeclaration::AuthoringLane(lane)
-                if lane.edge_chain()[0].local_key() == WEST =>
-            {
-                re::RoadEditingDeclaration::AuthoringLane(
-                    lane.clone().with_edge_chain(
-                        chain()
-                            .map(re::LaneEdgeReference::local)
-                            .collect::<std::result::Result<_, _>>()?,
-                        cuts_mm.map(|p| f64::from(p) / 1_000.0).to_vec(),
-                    )?,
-                )
-            }
-            re::RoadEditingDeclaration::LaneEdge(original) if original.lane_edge_key() == WEST => {
-                for (key, next) in chain().zip(chain().skip(1)) {
-                    builder.add_declaration(re::RoadEditingDeclaration::LaneEdge(
-                        re::LaneEdgeInput::try_new(
-                            key,
-                            original.speed_limit_meters_per_second(),
-                            vec![re::LaneEdgeReference::local(next)?],
-                            None,
-                        )?,
-                    ))?;
-                }
-                row.clone()
-            }
-            _ => row.clone(),
-        };
-        builder.add_declaration(edited)?;
-    }
-    for region in model.conflict_zone_regions() {
-        builder.add_conflict_zone_region(region.clone())?;
-    }
-    Ok(builder.finish()?)
+    xml.push_str("</routes>");
+    xml
 }
 
 #[test]
 fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
-    let (converted, source) = observe::capture_edited_source(
-        |model| {
-            let cuts = ["车辆-1", "veh_000001", "1"]
-                .map(|id| station_mm(arrival_key(id), 20_000).expect("20 m admits arrival cells"));
-            cut_west(model, cuts)
-        },
-        || convert_with_signals(JUNCTION, SIGNALS, &DUE.replace("A B C", "west south")),
-    );
-    converted.expect("original controlled junction with its split approach compiles");
+    let due = demand(&[
+        ("车辆-1", "west"),
+        ("veh_000001", "west"),
+        ("1", "west"),
+        ("through", "west south"),
+    ]);
+    let (converted, source) =
+        observe::capture_source(|| convert_with_signals(JUNCTION, SIGNALS, &due));
+    let mut data = converted.expect("production arrival cuts");
+    let emitted = checked_revision(&data.topology.network_lfca).unwrap();
+    let direct = read_route_catalog(
+        &emitted,
+        &build_manifest_toml(&data, false).unwrap(),
+        data.routes_toml.as_ref().unwrap(),
+    )
+    .expect("catalog paired with the original production LFCA");
+    assert_eq!(direct.len(), 4);
     let (lfca, policy) = registration_fixture::with_signal_policy(&source).expect("host policy");
-    let revision = checked_revision(&lfca).expect("checked LFCA with all terminal edges");
+    data.topology.network_lfca = lfca;
+    let revision = checked_revision(&data.topology.network_lfca)
+        .expect("checked LFCA with all terminal edges");
+    let manifest = build_manifest_toml(&data, false).unwrap();
+    let bytes = data.routes_toml.as_ref().unwrap();
+    let routes = read_route_catalog(&revision, &manifest, bytes).unwrap();
+    let table: toml::Table = toml::from_slice(bytes).unwrap();
+    let route_for = |vehicle: &str| {
+        let row = table["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["vehicle_id"].as_str() == Some(vehicle))
+            .unwrap();
+        &routes[row["route_id"].as_str().unwrap()]
+    };
     let edges = [
         "arrival.776573745f30.2323",
         "arrival.776573745f30.7777",
         "arrival.776573745f30.15050",
-        WEST,
+        "west_0",
         ":J_1_0",
-        "south_0",
+        "arrival.736f7574685f30.9595",
     ]
     .map(|id| edge_ordinal(&revision, &format!("sumo:{id}")).expect("fixture lane"));
     let relations = revision.traffic().relations();
@@ -113,12 +94,12 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
         .ordinal(VehicleProfileId::from_untyped(stable))
         .expect("passenger profile");
     // 最后一例在原车道 6 m 处摆放 5 m 车身，前杠在第 2 段，车尾仍在第 1 段。
-    for (count, last_progress, start_index, start_progress) in [
-        (1, 2_323, 0, 0),
-        (2, 7_777 - 2_323, 0, 0),
-        (3, 15_050 - 7_777, 0, 0),
-        (6, 20_000, 0, 0),
-        (6, 20_000, 1, 6_000 - 2_323),
+    for (vehicle_id, count, last_progress, start_index, start_progress) in [
+        ("车辆-1", 1, 2_323, 0, 0),
+        ("veh_000001", 2, 7_777 - 2_323, 0, 0),
+        ("1", 3, 15_050 - 7_777, 0, 0),
+        ("through", 6, 9_595, 0, 0),
+        ("through", 6, 9_595, 1, 6_000 - 2_323),
     ] {
         let mut world = install_world(
             &revision,
@@ -130,8 +111,10 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
             Err(RouteError::ManeuverMismatch),
             "the unsatisfied stop line still rejects a terminal route"
         );
+        let input = route_for(vehicle_id);
+        assert_eq!(input.edges(), &edges[..count]);
         let route = world
-            .register_route(RouteRegisterInput::new(edges[..count].to_vec()))
+            .register_route(input.clone())
             .expect("registered full route");
         let spawn = VehicleSpawnInput::new(profile, route, start_index, start_progress, 0);
         let spawn = if start_index == 0 {
@@ -196,15 +179,82 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
 }
 
 #[test]
-fn an_unrepresentable_cut_rejects_the_fixture_delivery() {
-    let (result, _) = observe::capture_edited_source(
-        |model| cut_west(model, [2_323, 7_777, 7_827]),
-        || convert_with_signals(JUNCTION, SIGNALS, &DUE.replace("A B C", "west south")),
+fn an_unrepresentable_pair_of_cuts_rejects_the_fixture_delivery() {
+    let net = JUNCTION.replace(
+        "length=\"20.00\" shape=\"6786.88",
+        "length=\"44.00\" shape=\"6786.88",
     );
-    let error = result.expect_err("a 50 mm intervening edge cannot be published");
-    assert!(
-        matches!(&error, crate::Error::Validation { message, .. }
-        if message.contains("DegenerateCanonicalSegment")),
-        "{error}"
+    let due = demand(&[("near-38", "west"), ("near-12", "west")]);
+    let error = convert_with_signals(&net, SIGNALS, &due)
+        .unwrap_err()
+        .to_string();
+    for detail in ["west_0", "5778", "5981", "near-38", "near-12"] {
+        assert!(error.contains(detail), "{error}");
+    }
+}
+
+#[test]
+fn a_cut_too_close_to_a_source_vertex_reports_its_vehicle() {
+    let net = JUNCTION.replace(
+        "6786.88,5727.52 6806.88,5727.52",
+        "6786.88,5727.52 6794.68,5727.53 6806.88,5727.52",
     );
+    let due = demand(&[("veh_000001", "west")]);
+    let error = convert_with_signals(&net, SIGNALS, &due)
+        .unwrap_err()
+        .to_string();
+    for detail in ["DegenerateSegment", "west_0", "7777", "veh_000001"] {
+        assert!(error.contains(detail), "{error}");
+    }
+}
+
+#[test]
+fn a_repeated_road_traverses_its_cut_before_returning_to_finish() {
+    let semicircle = |start: i32| {
+        (start..=start + 180)
+            .map(|degree| {
+                let angle = f64::from(degree).to_radians();
+                let x = 6800.0 + 100.0 * angle.cos();
+                let y = 5700.0 + 100.0 * angle.sin();
+                format!("{x:.6},{y:.6}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let outward = semicircle(0);
+    let back = semicircle(180);
+    let net = format!(
+        r#"<net>
+        <location netOffset="-285448.66,-5492398.13" convBoundary="0,0,13613.76,11455.04"/>
+        <edge id="ring" from="J" to="K"><lane id="ring_0" index="0" speed="3" length="314.155" shape="{outward}"/></edge>
+        <edge id="back" from="K" to="J"><lane id="back_0" index="0" speed="3" length="314.155" shape="{back}"/></edge>
+        <junction id="J" type="priority" incLanes="back_0" intLanes=""/>
+        <junction id="K" type="priority" incLanes="ring_0" intLanes=""/>
+        <connection from="ring" to="back" fromLane="0" toLane="0"/>
+        <connection from="back" to="ring" fromLane="0" toLane="0"/>
+    </net>"#
+    );
+    let data = convert_with_signals(
+        &net,
+        "<additional/>",
+        &demand(&[("commuter", "ring back ring")]),
+    )
+    .unwrap();
+    let revision = checked_revision(&data.topology.network_lfca).unwrap();
+    let inputs = read_route_catalog(
+        &revision,
+        &build_manifest_toml(&data, false).unwrap(),
+        data.routes_toml.as_ref().unwrap(),
+    )
+    .unwrap();
+    let input = &inputs["sumo:route-0"];
+    let edges = input.edges();
+    assert_eq!(edges.len(), 4);
+    assert_eq!(edges[0], edges[3]);
+    assert_eq!(Some(edges[1]), edge_ordinal(&revision, "sumo:ring_0"));
+    assert_eq!(Some(edges[2]), edge_ordinal(&revision, "sumo:back_0"));
+    assert_ne!(edges[0], edges[1]);
+    install_world(&revision, WorldPolicySelection::NotRequired, 16)
+        .register_route(input.clone())
+        .unwrap();
 }

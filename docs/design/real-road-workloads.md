@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-01"
+revised_date = "2026-12-02"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
@@ -339,6 +339,11 @@ p = floor((2*j + 1) * L / (2*K))
 若没有可登记路线，应区分映射材料缺失与已穷尽合法路径。源车道分别切边，无需相邻车道在同一站位分段。
 [SUMO 车道位置映射][sumo-026-lane-position] · [独立切边及切点归属][handoff-targets]
 
+转换器按归一化弧长配对焊接前的来源折线与实际发射的车道中心线，检查两条折线全部折点
+之间的行驶方向与最大位置偏差。相邻折点间的位置差是仿射函数，距离上界由区间端点给出。
+此偏差、坐标量化误差和半毫米站位舍入误差之和须满足 `Balanced5Cm` 的位置误差目标。
+共享走廊上的平行车道以各自中心线核对偏差，以共同参考线生成切点站位。
+
 先固定 §4 的人口，再按（原车道、`p`）汇集所有已证的候选内点，按行驶方向排序，
 相同锚点只切一次。每个以内部切点结束的片段使用局部键
 `arrival.<源车道 ID 的 UTF-8 小写十六进制>.<p 的无前导零十进制>`。目录中的
@@ -362,10 +367,15 @@ p = floor((2*j + 1) * L / (2*K))
 `position_mm`，由实际终到车道及位置还原局部键，在配对 LFCA 上核对它与最后一条边
 相同，再核对无停止线、完整机动和窗口。遇到错误须指出人口记录并拒绝交付。
 
-20 米受控进口的 Rust 对照中，三辆车在同一修订上分别以各自切点为终点。途经车辆
-沿普通边链行至原 20 米停止线，南向红灯最后一拍仍静止，
-绿灯后经原机动抵达出口。两个切点仅相距 50 毫米时，编译器拒绝该来源模块。
-固定城市的全量位置映射、目录写回与逐条登记列入 #806 的生产验收。[设计任务][lust-arrival-issue]
+20 米受控进口的生产转换对照中，读回目录后，三辆车在同一修订上分别于 2,323、7,777、
+15,050 毫米处完成。途经车辆沿普通边链行至原 20 米停止线，南向红灯最后一拍仍静止，
+绿灯后经原机动抵达南向出口车道的切点。来源位置 5,778 与 5,981 毫米在另一份夹具上
+映成不足 100 毫米的间隔，转换错误列出原车道、两个位置和两辆车。
+
+固定人口中 `population_rank = 3317` 的车辆 `h27802c1:1` 的完整道路序列只有 `--32338`。取其原始道路与
+DUE 记录单独编译，来源位置为 51,235 毫米；测试宿主补齐固定车型所缺的车身几何后，目录
+可读回并登记，车辆在编译片段的 51,236 毫米处完成。全城一万条路线的编制、读回和登记
+仍由 #806 验收。[设计任务][lust-arrival-issue] · [生产实现][lust-arrival-implementation]
 
 ### 3.2 Spatial geometry
 
@@ -527,21 +537,19 @@ source-file ordinal 与 XML vehicle ordinal 进入转换报告，但不参与唯
 > 不能解释为路线质量判定，也不能用尾部候选补位。
 >
 > **实现状态。** 转换器的可执行模式从同一份 LFCA 查询完整机动和有向换道区间，
-> 编制 `routes.toml` 0.2。当前车道几何导入覆盖全长对齐且路口端切线相符的相邻平行直车道。
+> 按入选车辆的来源终点编制 `routes.toml` 0.3。当前车道几何导入覆盖全长对齐且路口端切线相符的相邻平行直车道。
 > 固定源在内部连接几何编译阶段仍会中止，全城一万人口的登记与可达性验收由
 > [#806][lust-routing-issue] 跟踪。历史严格续行基线中有 9,344 条入选行程无法展开，
 > 其余 592 个候选中有 564 条无法展开。
 > [人口诊断基线][lust-population-v2-readme]
 
 固定源的 10,592 个候选均指定 `arrivalPos="random"`，并省略 `arrivalLane`。
-SUMO 0.26 按末条道路第 0 条车道的长度抽取到达位置。当前 LuST 转换器把一条
-源车道编成一条车道图边。按来源准入与转换器生成的停止线核对，固定一万人口中
+SUMO 0.26 按末条道路第 0 条车道的长度抽取到达位置。按来源准入与转换器生成的停止线核对，固定一万人口中
 有 2,196 条行程落在 453 条末道路上，其所有准入车道都带停止线。另有 1 条行程
 的末道路仅部分准入车道带停止线。其余 592 个候选中有 132 条的末道路也只有带
-停止线的准入车道。按当前整边表示，上述 2,196 条入选行程即使在末道路换道也
-无法合法结束。其余 7,804 条的完整路线仍须在同一 LFCA 上展开和登记。现行路线
-合同用边的出口表示到达，在车道内部结束行程需要将到达位置编制成车道图的切点。
-LuST 的取值与切边规则见[受控路口之前的行程终点][lust-arrival-cuts]；当前生产转换仍使用整边终点。
+停止线的准入车道。0.2 目录以整条车道出口作终点，上述 2,196 条入选行程即使在末道路换道也
+无法合法结束。0.3 把来源到达位置编制为车道内的切点，受控进口仍保留原停止线。
+每条路线都须在同一 LFCA 上展开和登记。[受控路口之前的行程终点][lust-arrival-cuts]
 [SUMO 0.26 到达位置][sumo-026-arrival] · [路线系统 D2][route-registration]
 
 完整一万 record table、selection config 和各自 digest 是 TOPO/DEMAND 的共享输入。
@@ -957,7 +965,7 @@ asset SHA-256 为 key，不以 tag、latest、文件名或 URL basename 作为 a
 
 | 任务     | 交付                                                                                                          | 依赖/边界                                                                                                                                                             |
 | -------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 0.2 已支持按窗口换道，完整人口验收见 #806；Release assets / `network.lfca` 待「路口级 maneuver 几何合成」（#790）；其他 workload 的共同前置 |
+| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 0.3 支持车道内部终点和按窗口换道，完整人口验收见 #806；Release assets / `network.lfca` 待「路口级 maneuver 几何合成」（#790）；其他 workload 的共同前置 |
 | B        | TOPO plan、harness 与 evidence                                                                                | 依赖 A                                                                                                                                                                |
 | C        | DEMAND caller policy、plan、harness 与 evidence                                                               | 依赖 A                                                                                                                                                                |
 | D        | DUA rerouting                                                                                                 | 独立 G1/ADR 判断                                                                                                                                                      |
@@ -998,6 +1006,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [sumo-026-arrived]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSVehicle.cpp#L526-L531
 [sumo-026-lane-position]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSLane.h#L296-L315
 [lust-arrival-issue]: https://github.com/illusion-tech/laneflow/issues/1655
+[lust-arrival-implementation]: https://github.com/illusion-tech/laneflow/issues/1658
 [lust-arrival-cuts]: #lust-arrival-cuts
 [lust-routing-issue]: https://github.com/illusion-tech/laneflow/issues/806
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md

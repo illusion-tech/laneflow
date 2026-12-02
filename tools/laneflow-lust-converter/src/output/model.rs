@@ -226,6 +226,8 @@ pub(crate) struct SpatialPackage {
 pub(crate) struct SpatialEdge {
     pub traffic_edge_id: String,
     pub centerline: Centerline,
+    #[serde(skip)]
+    pub source_end_before_weld: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -275,6 +277,7 @@ pub(crate) struct RoutesToml {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct PopulationSelection {
+    pub arrival_derivation_id: &'static str,
     pub depart_start_seconds: &'static str,
     pub depart_end_seconds_exclusive: &'static str,
     pub require_lust_candidate_count: bool,
@@ -283,7 +286,15 @@ pub(crate) struct PopulationSelection {
     pub route_catalog_count: u64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
+pub(crate) struct Arrival {
+    pub reference_lane_id: String,
+    pub reference_length_mm: u32,
+    pub lane_id: String,
+    pub position_mm: u32,
+}
+
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub(crate) struct PopulationTableRecord {
     pub population_rank: u32,
     pub vehicle_id: String,
@@ -293,4 +304,5 @@ pub(crate) struct PopulationTableRecord {
     pub road_edge_ids: Vec<String>,
     pub source_file_ordinal: u8,
     pub source_vehicle_ordinal: u64,
+    pub arrival: Arrival,
 }

@@ -2,8 +2,7 @@
 
 #[cfg(test)]
 mod acceptance;
-#[cfg(test)]
-mod arrival;
+pub(crate) mod arrival;
 #[cfg(test)]
 mod executable_demand;
 pub mod junction;
