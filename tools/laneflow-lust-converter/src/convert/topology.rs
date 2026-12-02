@@ -61,7 +61,7 @@ impl Default for TopologyConvertOptions {
 }
 
 /// Topology artifacts plus demand-side routes.toml bytes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StaticConversionArtifacts {
     /// Topology artifacts（诊断清单或编译产物）。
     pub topology: TopologyArtifacts,

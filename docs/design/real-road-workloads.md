@@ -7,7 +7,7 @@ revised_date = "2026-12-02"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
@@ -47,11 +47,10 @@ Accepted 工作负载。
 旧的 `LF-REAL-LUST-v1` 在任何 artifact 或 benchmark result 产生前退役。不得用
 旧 ID 生成新结果，也不得把两个新 workload 的结果合并回旧 ID。
 
-本文当前只冻结设计契约。下游交付状态：source/static converter 与确定性
-fail-closed 诊断清单已由 #253 交付；`network.lfca` 与 Release assets 待
-「路口级 maneuver 几何合成」（#790）及车道级路线展开语义修订（#806）；TOPO /
-DEMAND plan 与 benchmark harness 分别由 #254 / #255 承担（见 §10）。在这些
-实现和证据完成前：
+#253 已交付来源转换器与确定性诊断清单。#790 负责全城静态机动几何，
+#1652 负责换道所需的道路横向几何，#1665 负责具名车型材料。#806 在同一受检修订
+验收固定一万条行程，#252 整合并发布城市制品。TOPO 与 DEMAND 的执行证据分别由
+#254、#255 承担（见 §10）。在这些实现和证据完成前：
 
 - `LF-SYNTH-v2` 继续是一万/十万唯一 canonical product Gate baseline；
 - TOPO 只能形成真实拓扑压力的补充结果，不能单独形成 Product Pass；
@@ -146,17 +145,11 @@ compiler 验收**；`:-1000_7_0` 平滑为 159°/165°/175° 三折线。
 无法使其达标；如需修复须扩大路口口袋（移动 `-32592#0` 起点或路口
 角点），属于超出内车道 shape 范围的源几何修改。
 
-普查结论（逐点修源路线证伪）：对 pinned 基线原样的全网不可行点普查
-（converter 诊断清单模式，已正式化为
-`TopologyConvertOptions::emit_infeasibility_report`）显示不可行点不是
-少数紧路口——G1 修订（0.5 m stub 焊接例外，rule
-`stub-weld/g1-six-cond@2`）落地后重锁：内车道不可行 7,533 条、覆盖
-1,854 个 junction（XML 有内车道的 junction 共 1,942 个，覆盖率 95.4%），
-另有 off-ramp 节点簇内车道，以及 authored 边 697 条。以 47.2% 的内车道
-失败率计，修通全网等价于重画全部路口内车道并扩容相当比例的口袋，工程上
-不可行；逐点修复路线就此终结，出路只剩治理层选项（发射架构/预算口径
-调整、真实路网验收标准重议、或大规模源数据重授权）。全量清单由 converter
-诊断模式生成（验收以固定 SHA-256 摘要锁定；#1386 前入库的正本见该单退役
+固定源有 24,575 条车道，按规则 `stub-weld/g1-six-cond@2` 焊接 80 条短连接后，
+原发射策略在 24,495 条保留车道中生成 16,265 条真实程序。8,230 条失败，
+其中 7,533 条内部车道、697 条外部车道，涉及 1,854 个路口。此普查记录原发射器的
+失败范围；启用 §3.2 的恢复时继续沿用该分母。早期的 9,735 条使用改进前的口径。
+全量清单由转换器诊断模式生成（验收以固定 SHA-256 摘要锁定；#1386 前入库的正本见该单退役
 提交的 `tools/laneflow-lust-converter/evidence/lust-infeasible-survey.md`，
 运行产物落 `target/`）。
 
@@ -463,6 +456,44 @@ LuST 约 13.6 × 11.5 km 的范围在重定中心后位于现有每轴
 `[-16_384, 16_384] m` canonical frame 边界内。超界不能通过缩放、分片或改变
 Spatial contract 在本 ID 下解决。
 
+#### 固定焊接点下的机动几何恢复
+
+转换器先用原发射策略处理每条边。S1 可改变原失败内部边的分段和控制柄；
+共享焊接点、原成功边程序、来源站位与信号声明固定。依赖分量从共用失败边的
+机动、信号门引用的停止线所在边及同一控制器的全部机动传递闭合。原成功边可被
+多个分量共同引用。首个生产切片处理具有独立车道几何、仅一条内部边缺程序的
+分量，至多处理六个参考段，搜索整边合段。多失败边、共享走廊及外部边重设计继续由
+#790 跟踪。[固定边界 S1 的维护者裁定][lust-geometry-s1]
+
+[lust-geometry-s1]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-6549567209
+
+候选资格按四项验收执行。
+
+1. 将原参考每段按 512 弦取样并量化到规范 `f32`，对原参考与候选折线以相同的
+   64 区间估计器比较到来源的双向距离，两个方向均须不劣。另记最终折线的双向绝对
+   偏差、跨过的倒圆切点和长度。普通浮点估计的适用范围止于该离散检查。
+2. 从实际道路编辑来源模块读回候选程序，逐位核对 `f64` 点和段属性。编译后核对
+   规范 `f32` 点列和编译器派生长度。来源声明长度保持原值。
+3. 核对完整机动边序列、停止线所在边末端、信号门的路径和转换下标、相位组绑定。
+   同一控制器保留全部组和相位，入口用切分末段，出口用首段。
+4. 对完整分量进行候选资格编译、赋值试编译及选中后终验。每次编译均通过
+   LFCA 后发射检查。对外交付还须整网通过同一套编译和后检。
+
+每条失败边最多保留 8 个候选，搜索上限为 32,768 次划分、3,200 万次采样工作和
+3,200 万次来源距离计算。独立复核预留 `8,448 × W × C_ref × (2 + K)` 次距离计算，
+`W` 为来源线段数，`C_ref` 为完整原参考弦数上限，`K` 为送审候选数，每候选
+另有一次编译及 LFCA 后检。每分量最多试 256 个赋值和一次选中后终验。预算耗尽
+记录停止域，未复核候选不得入池。墙钟与内存只作观察，任一分量缺完整赋值就拒绝
+整网交付。来源诊断模式继续单独统计原始失败。
+
+成功交付时，转换报告的可选 `geometryRecovery` 字段按来源边 ID 保存所选控制柄、
+跨倒圆切点、两向拟合、独立绝对偏差、来源声明及折线长度、参考与新曲线长度估计、
+规范弧长和编译后毫米长度。没有恢复边的转换沿用原报告字节。
+
+原成功相邻边的联合重设计在 #1664 另行评估，固定端点并复核全部扇出、来源到达
+切点、停止线和换道窗口。移动共享焊接点需另行裁定。具名车型的物理通行取决于
+车身几何、转向与扫掠包络，约 5 m 半径仅供搜索初值。
+
 ### 3.3 Static Signals
 
 v1 只接受已复核的 201 个 static controllers：
@@ -524,13 +555,10 @@ artifact digest，必须使用新 workload ID。
 
 ### 3.6 共享输出
 
-> **#253 验收重划（2026-09-28 G1 补充记录，已获确认）**：当前交付与验收为
-> 「converter 交付 + 确定性 fail-closed 诊断清单（含全网普查）」；真实 LuST 网
-> 完整编译产出 `network.lfca` 与 Release assets 依赖未来的「路口级 maneuver
-> 几何合成」新设计（另立 G1），落地前 `network.lfca` 静态 bundle 不交付。本节
-> 描述的产物轴与验收语义对该未来状态仍然有效。诊断清单的语义与锁定数字见
-> §2.2.1；全量正本由 converter 诊断模式生成并落 `target/`，验收以固定摘要
-> 锁定（#1386 前入库副本见该单退役提交）。
+> #253 的交付是来源转换和确定性诊断清单（§2.2.1）。完整城市交付由 #252 将
+> #790 的全城静态几何、#1652 的横移几何、#1665 的来源车型材料与 #806 的固定人口
+> 路线登记整合到同一修订，核对 `network.lfca`、`routes.toml`、清单及转换报告，
+> 再发布可离线消费的制品。受检的单个路口仅支持该分量的静态结论。
 
 converter 分别生成（G1 修订，2026-09-27：产物轴从旧 JSON 三件套 retarget 至
 compiler/LFCA，原因见 #253 的 G1 修订评论——#301 拆除旧 JSON schema 与 Core 装载
@@ -1022,7 +1050,7 @@ asset SHA-256 为 key，不以 tag、latest、文件名或 URL basename 作为 a
 
 | 任务     | 交付                                                                                                          | 依赖/边界                                                                                                                                                             |
 | -------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 0.3 支持车道内部终点和按窗口换道，完整人口验收见 #806；Release assets / `network.lfca` 待「路口级 maneuver 几何合成」（#790）；其他 workload 的共同前置 |
+| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 0.3 支持车道内部终点和按窗口换道，完整人口验收见 #806；全城几何见 #790，整包发布见 #252；其他 workload 的共同前置 |
 | B        | TOPO plan、harness 与 evidence                                                                                | 依赖 A                                                                                                                                                                |
 | C        | DEMAND caller policy、plan、harness 与 evidence                                                               | 依赖 A                                                                                                                                                                |
 | D        | DUA rerouting                                                                                                 | 独立 G1/ADR 判断                                                                                                                                                      |

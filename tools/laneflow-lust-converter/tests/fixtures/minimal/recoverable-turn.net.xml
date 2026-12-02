@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- One controlled turn. The five source points and adjacent end chords are from LuST -16502. -->
+<net>
+  <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+  <edge id="in" from="A" to="J">
+    <lane id="in_0" index="0" speed="13.89" length="24.16" shape="6662.68,7363.36 6669.81,7386.44"/>
+  </edge>
+  <edge id="out" from="J" to="B">
+    <lane id="out_0" index="0" speed="13.89" length="28.61" shape="6671.54,7389.58 6690.22,7411.25"/>
+  </edge>
+  <edge id=":J_0" function="internal">
+    <lane id=":J_0_0" index="0" speed="15.28" length="3.64" shape="6669.81,7386.44 6670.14,7387.46 6670.43,7388.14 6670.85,7388.75 6671.54,7389.58"/>
+  </edge>
+  <tlLogic id="J" type="actuated" programID="0" offset="0">
+    <phase duration="31" state="G"/>
+    <phase duration="4" state="r"/>
+  </tlLogic>
+  <junction id="A" type="dead_end" intLanes=""/>
+  <junction id="B" type="dead_end" intLanes=""/>
+  <junction id="J" type="traffic_light" intLanes=":J_0_0"/>
+  <connection from="in" to="out" fromLane="0" toLane="0" via=":J_0_0" tl="J" linkIndex="0"/>
+  <connection from=":J_0" to="out" fromLane="0" toLane="0"/>
+</net>

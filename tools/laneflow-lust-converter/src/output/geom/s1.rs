@@ -14,7 +14,7 @@ pub(crate) const PARTITION_LIMIT: u64 = 32_768;
 pub(crate) const EVALUATION_LIMIT: u64 = 32_000_000;
 const END_DEGREES: f64 = 0.95;
 const CACHED_CUBIC_LIMIT: usize = 256;
-const SCAN_STEPS: usize = 512;
+use super::recovery::{SCAN_STEPS, distance_to_chord, restricted, scan, split_params};
 const RETAINED_KEY_POINT_LIMIT: usize = 262_144;
 const RETAINED_PREFIX_POINT_LIMIT: usize = 262_144;
 
@@ -215,50 +215,6 @@ fn dedup_uses_all_canonical_points_and_respects_budget() {
     assert_eq!(seen.points, 6);
 }
 
-fn scan(span: &BezierSpan) -> (Option<Vec<f64>>, u64) {
-    let Some(mut prev) = unit(cubic_tangent_at(span.a, span.c1, span.c2, span.b, 0.0)) else {
-        return (None, 1);
-    };
-    let mut cumulative = vec![0.0; SCAN_STEPS + 1];
-    for k in 1..=SCAN_STEPS {
-        let dir = unit(cubic_tangent_at(
-            span.a,
-            span.c1,
-            span.c2,
-            span.b,
-            k as f64 / SCAN_STEPS as f64,
-        ))
-        .unwrap_or(prev);
-        cumulative[k] = cumulative[k - 1] + angle_rad(prev, dir);
-        prev = dir;
-    }
-    if cumulative[SCAN_STEPS] <= 1e-12 {
-        (None, 513)
-    } else {
-        (Some(cumulative), 513)
-    }
-}
-
-fn split_params(cumulative: &[f64], n: u32) -> Vec<f64> {
-    let mut params = vec![0.0; n as usize + 1];
-    *params.last_mut().unwrap() = 1.0;
-    let mut scan = 0;
-    for (k, slot) in params.iter_mut().enumerate().take(n as usize).skip(1) {
-        let target = cumulative[SCAN_STEPS] * k as f64 / n as f64;
-        while scan + 1 < cumulative.len() && cumulative[scan + 1] < target {
-            scan += 1;
-        }
-        let t = if cumulative[scan + 1] > cumulative[scan] {
-            let f = (target - cumulative[scan]) / (cumulative[scan + 1] - cumulative[scan]);
-            (scan as f64 + f) / SCAN_STEPS as f64
-        } else {
-            scan as f64 / SCAN_STEPS as f64
-        };
-        *slot = t.clamp(0.0, 1.0);
-    }
-    params
-}
-
 #[test]
 fn reused_scan_matches_original_parameter_bits() {
     for c in [
@@ -322,28 +278,6 @@ pub(crate) fn program_bits(program: &re::RoadEditingCurveProgram) -> Value {
         let re::RoadEditingCurveSegmentGeometry::Line {end} = s.geometry() else {panic!("line program");};
         json!({"end":point(end), "canvas_selection":s.canvas_selection()})
     }).collect::<Vec<_>>()})
-}
-
-fn split(c: [Vec3; 4], t: f64) -> ([Vec3; 4], [Vec3; 4]) {
-    let lerp = |p, q| add(p, scale(sub(q, p), t));
-    let p01 = lerp(c[0], c[1]);
-    let p12 = lerp(c[1], c[2]);
-    let p23 = lerp(c[2], c[3]);
-    let p012 = lerp(p01, p12);
-    let p123 = lerp(p12, p23);
-    let p = lerp(p012, p123);
-    ([c[0], p01, p012, p], [p, p123, p23, c[3]])
-}
-
-fn restricted(c: [Vec3; 4], a: f64, b: f64) -> [Vec3; 4] {
-    let left = if b == 1.0 { c } else { split(c, b).0 };
-    if a == 0.0 { left } else { split(left, a / b).1 }
-}
-
-fn distance_to_chord(p: Vec3, a: Vec3, b: Vec3) -> f64 {
-    let d = sub(b, a);
-    let t = (dot(sub(p, a), d) / dot(d, d)).clamp(0.0, 1.0);
-    norm(sub(p, add(a, scale(d, t))))
 }
 
 fn metrics(c: [Vec3; 4], params: &[f64]) -> Value {
