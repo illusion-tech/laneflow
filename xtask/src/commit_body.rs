@@ -157,11 +157,18 @@ fn is_single_unbreakable_unit(line: &str) -> bool {
     !trimmed.chars().any(is_cjk_breakable)
 }
 
-/// URL 或文件路径形态：有 scheme，或同时有 `/` 与 ASCII 字母数字。
-/// 后者排除「读取/写入」这类不含 ASCII 的纯中文短语。
+/// URL 或文件路径形态：有 scheme，或同时有 `/` 与 ASCII 字母数字，且不含中日韩标点。
+/// 两条排除都必要：前者挡掉「读取/写入」这类纯中文斜杠短语，后者挡掉夹带路径或
+/// `A/B` 缩写的中文长句——那种句子在标点处就应断开，不能整行豁免。
 fn is_url_or_path(text: &str) -> bool {
     let has_ascii_alphanumeric = text.bytes().any(|byte| byte.is_ascii_alphanumeric());
-    text.contains("://") || (text.contains('/') && has_ascii_alphanumeric)
+    let has_cjk_punctuation = text.chars().any(is_cjk_punctuation);
+    !has_cjk_punctuation && (text.contains("://") || (text.contains('/') && has_ascii_alphanumeric))
+}
+
+/// 中日韩标点：真正的 URL 与路径不会包含它们。
+fn is_cjk_punctuation(ch: char) -> bool {
+    matches!(ch as u32, 0x3000..=0x303F | 0xFF00..=0xFF60 | 0x2018..=0x201D)
 }
 
 /// UAX #14 允许在汉字、假名、谚文与全角标点之间断行；含补充平面汉字。
@@ -424,6 +431,18 @@ mod tests {
         assert_eq!(display_width(&line), 80);
         assert!(!is_single_unbreakable_unit(&line));
         let message = format!("docs: 记录来源\n\n{line}\n\nRefs: #1\n");
+        let errors = body_diagnostics(&message);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].line, 3, "{errors:?}");
+    }
+
+    #[test]
+    fn does_not_exempt_prose_with_inline_path_or_abbreviation() {
+        // 无空格中文长句里夹带 `A/B` 或路径：含中日韩标点，不是 URL/路径，仍须折行。
+        let line = "检查A/B配置，当前运行时会根据道路的实际连接关系重新计算后继路径并拒绝所有无法到达目标车道的输入，因此需要在提交前检查配置的一致性。";
+        assert!(display_width(line) > 72);
+        assert!(!is_single_unbreakable_unit(line), "不得整行豁免");
+        let message = format!("fix: 配置检查\n\n{line}\n\nRefs: #1\n");
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line, 3, "{errors:?}");

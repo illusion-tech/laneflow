@@ -542,55 +542,59 @@ fn prefix_commit_errors(
     let short_hash = commit_hash.chars().take(12).collect::<String>();
     let mut errors = Vec::new();
     for diagnostic in diagnostics {
+        // 一条诊断的多行渲染合成一个元素，避免 format_errors 给每行都加 `- `。
         let head = match diagnostic.line {
             Some(line) => format!("{short_hash} {title}: 第 {line} 行: {}", diagnostic.message),
             None => format!("{short_hash} {title}: {}", diagnostic.message),
         };
-        errors.push(head);
+        let mut rendered = head;
         // 有原文与标记时补上源码行与提示，保持与 hook 同等的信息量。
         if let Some(source) = diagnostic.source.as_deref() {
-            errors.push(format!("  {source}"));
+            rendered.push_str(&format!("\n  {source}"));
             if let Some((start, end)) = diagnostic.span.filter(|&(s, e)| source.get(s..e).is_some())
             {
                 let lead_width = display_width(&source[..start]);
                 let span_width = display_width(&source[start..end]);
-                errors.push(format!(
-                    "  {}{}",
+                rendered.push_str(&format!(
+                    "\n  {}{}",
                     " ".repeat(lead_width),
                     "^".repeat(span_width.max(1))
                 ));
             }
         }
         if let Some(note) = &diagnostic.note {
-            errors.push(format!("  = 提示: {note}"));
+            rendered.push_str(&format!("\n  = 提示: {note}"));
         }
+        errors.push(rendered);
     }
-    let _ = title;
     errors
 }
 
-/// 在末尾 trailer 段里为纯文本诊断找回原文行：取段内最后一行非空行作为定位点。
-/// 定位失败时保持纯文本，不猜。
+/// 在末尾 trailer 段里为纯文本诊断找回**实际违规行**。
+///
+/// 定位只依赖原文里真实存在的 `Key: value` 行，不从诊断文案反推——文案会同时提到
+/// 违规键、建议键与修正提示，按文案猜会把合法行指成错误行。找不到就保持纯文本，不猜。
 fn locate_in_trailer_block(message: &str, text: String) -> Diagnostic {
     let lines: Vec<&str> = message.lines().collect();
-    let last = lines.iter().rposition(|line| !line.trim().is_empty());
-    let start = last.map_or(0, |end| {
-        let mut start = end;
-        while start > 0 && !lines[start - 1].trim().is_empty() {
-            start -= 1;
-        }
-        start
-    });
-    let block = &lines[start..=last.unwrap_or(0)];
-    // 诊断里若已带具体键名（如 `Refs:`、`Model:`），优先定位到该键所在行。
-    let key_hint = ["Refs:", "Closes:", "Harness:", "Model:", "Co-authored-by:"]
-        .iter()
-        .find(|key| text.contains(**key))
-        .copied();
-    let found = key_hint
-        .and_then(|key| block.iter().position(|line| line.starts_with(key)))
-        .or_else(|| block.iter().rposition(|line| !line.trim().is_empty()))
-        .map(|offset| start + offset);
+    let Some(last) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+        return Diagnostic {
+            message: text,
+            line: None,
+            source: None,
+            span: None,
+            note: None,
+        };
+    };
+    let mut start = last;
+    while start > 0 && !lines[start - 1].trim().is_empty() {
+        start -= 1;
+    }
+
+    // 违规形态：段内某行键名与取值不合法（大小写错、值错、缺空格、多余 trailer）。
+    // 逐行判定，取第一处不合法的行；否则退回段内最后一行非空行。
+    let found = (start..=last)
+        .find(|&index| !is_well_formed_trailer_line(lines[index]))
+        .or(Some(last));
 
     match found {
         Some(index) if index < lines.len() => Diagnostic {
@@ -955,6 +959,18 @@ fn canonical_trailer_errors(message: &str, trailers: &[GitTrailer]) -> Vec<Strin
         }
     }
     errors
+}
+
+/// 该行是否是写法规范的受控字段：键名大小写精确、冒号紧跟、冒号后一空格。
+/// 非受控字段的普通行视为「无违规」——定位器只负责找回受控字段行。
+fn is_well_formed_trailer_line(line: &str) -> bool {
+    let Some(keyed) = raw_keyed_line(line) else {
+        return true;
+    };
+    match required_trailer_key(&keyed.key) {
+        Some(expected) => keyed.key == expected && line.starts_with(&format!("{expected}: ")),
+        None => true,
+    }
 }
 
 fn required_trailer_key(key: &str) -> Option<&'static str> {
@@ -2220,6 +2236,57 @@ Refs: #23
 
         assert!(result.is_err(), "超宽行应被拒绝");
         assert_eq!(after, message, "hook 不得改写提交信息");
+    }
+
+    /// 空文件、纯注释、单换行、剪刀线开头都不得 panic，应正常给出诊断。
+    #[test]
+    fn empty_and_comment_only_messages_do_not_panic() {
+        for content in [
+            String::new(),
+            "\n".to_string(),
+            "# 只有注释\n".to_string(),
+            "# ------------------------ >8 ------------------------\ndiff\n".to_string(),
+        ] {
+            let path = temp_message_path("empty-message");
+            std::fs::write(&path, &content).expect("test commit message should be written");
+            let result = check_commit_message_file(path.to_str().expect("path should be UTF-8"));
+            std::fs::remove_file(&path).expect("test commit message should be removed");
+            assert!(result.is_err(), "空输入应给出诊断而非崩溃: {content:?}");
+            assert!(result.err().is_some_and(|e| !e.contains("panicked")));
+        }
+    }
+
+    /// 夹带路径或 `A/B` 的无空格中文长句不得被当成 URL/路径整行豁免。
+    #[test]
+    fn inline_path_does_not_exempt_cjk_prose() {
+        let line = "检查A/B配置，当前运行时会根据道路的实际连接关系重新计算后继路径并拒绝所有无法到达目标车道的输入，因此需要在提交前检查配置的一致性。";
+        assert!(display_width(line) > 72);
+        assert!(display_width(line) > 72);
+        let message = format!("fix: 配置检查\n\n{line}\n\nRefs: #1\n");
+        let errors = validate_message("0123456789abcdef", &message);
+        assert!(
+            errors.iter().any(|e| e.contains("超过 72 列")),
+            "{errors:?}"
+        );
+    }
+
+    /// trailer 错误指认实际违规行，不把合法行（如合法 Refs）当成错误行。
+    #[test]
+    fn trailer_diagnostic_points_at_the_offending_line() {
+        // 行序：1 标题、2 空、3 正文、4 空、5 Harness、6 `model:`、7 Refs。
+        // 定位必须落在第 6 行，而不是合法 `Refs:` 行。
+        let message = "docs: 更新规范\n\n正文说明。\n\nHarness: openai/codex/cli\nmodel: openai/gpt-6-astra\nRefs: #1660\n";
+        let errors =
+            commit_message_errors("0123456789abcdef", "Human", "human@example.com", message);
+        let hit = errors
+            .iter()
+            .find(|e| e.contains("键名大小写必须精确"))
+            .unwrap_or_else(|| panic!("缺少大小写诊断: {errors:?}"));
+        assert!(hit.contains("第 6 行"), "{hit}");
+        assert!(
+            !errors.iter().any(|e| e.contains("Refs: #1660")),
+            "不应回显合法 Refs 行: {errors:?}"
+        );
     }
 
     /// CI 投影保留原文与标记，不只给一句纯文本。
