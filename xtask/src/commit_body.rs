@@ -167,8 +167,18 @@ fn is_url_or_path(text: &str) -> bool {
 }
 
 /// 中日韩标点：真正的 URL 与路径不会包含它们。
+/// 区间与原折行器的路径边界定义一致：全角字母数字（`0xFF01..=0xFF60` 的字母数字部分）
+/// 属于路径内容，不算标点；破折号、省略号等分隔符算标点，用于挡下夹带 `A/B` 的中文长句。
 fn is_cjk_punctuation(ch: char) -> bool {
-    matches!(ch as u32, 0x3000..=0x303F | 0xFF00..=0xFF60 | 0x2018..=0x201D)
+    matches!(ch as u32,
+        0x3000..=0x303F          // CJK 标点
+            | 0xFF01..=0xFF0F      // 全角 ASCII 标点
+            | 0xFF1A..=0xFF20      // 全角冒号、分号、问号等
+            | 0xFF3B..=0xFF40      // 全角括号、反引号等
+            | 0xFF5B..=0xFF65      // 全角花括号、波浪号、全角句读
+            | 0x2014                 // 破折号 —
+            | 0x2018..=0x201D         // 弯引号
+            | 0x2026) // 省略号 …
 }
 
 /// UAX #14 允许在汉字、假名、谚文与全角标点之间断行；含补充平面汉字。
@@ -446,6 +456,31 @@ mod tests {
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line, 3, "{errors:?}");
+    }
+
+    #[test]
+    fn fullwidth_alphanumeric_path_is_still_exempt() {
+        // 全角字母数字（Ｖ２）是路径内容，不是标点：完整路径仍应豁免。
+        let path = format!("docs/道路编辑说明{}.md", "Ｖ２".repeat(16));
+        assert!(display_width(&path) > 72, "宽度={}", display_width(&path));
+        assert!(is_single_unbreakable_unit(&path), "应豁免: {path}");
+        let message = format!("docs: 记录来源\n\n{path}\n\nRefs: #1\n");
+        assert!(body_diagnostics(&message).is_empty(), "{path}");
+    }
+
+    #[test]
+    fn dash_or_ellipsis_separated_prose_is_not_exempt() {
+        // 破折号、省略号分隔的是普通正文，不得因含 `A/B` 被当成路径。
+        for separator in ["——", "…"] {
+            let line = format!(
+                "检查A/B配置{separator}当前运行时会根据道路的实际连接关系重新计算后继路径并拒绝所有无法到达目标车道的输入"
+            );
+            assert!(display_width(&line) > 72, "{separator}");
+            assert!(!is_single_unbreakable_unit(&line), "不应豁免: {separator}");
+            let message = format!("fix: 配置检查\n\n{line}\n\nRefs: #1\n");
+            let errors = body_diagnostics(&message);
+            assert_eq!(errors.len(), 1, "{separator}: {errors:?}");
+        }
     }
 
     #[test]
