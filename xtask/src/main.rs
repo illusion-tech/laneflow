@@ -3,6 +3,7 @@ mod commit_body;
 mod commit_harnesses;
 mod commit_messages;
 mod commit_models;
+mod diagnostics;
 mod digest_probe;
 mod doc_checks;
 mod format_derived;
@@ -10,6 +11,7 @@ mod markdown_tables;
 mod measurement;
 mod runtime_architecture;
 mod schema_codegen;
+mod text_width;
 mod toolchain_pinning;
 mod wire_audit;
 

@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::text_width::display_width;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Alignment {
     Left,
@@ -322,37 +324,6 @@ fn pad_cell(value: &str, width: usize, alignment: Alignment) -> String {
         }
         Alignment::Left | Alignment::None => format!("{value}{}", " ".repeat(padding)),
     }
-}
-
-pub(crate) fn display_width(value: &str) -> usize {
-    value
-        .chars()
-        .map(|ch| usize::from(is_wide(ch as u32)) + 1)
-        .sum()
-}
-
-pub(crate) fn is_wide(code_point: u32) -> bool {
-    matches!(
-        code_point,
-        0x1100..=0x115F
-            | 0x2329
-            | 0x232A
-            | 0x2E80..=0x303E
-            | 0x3040..=0x33FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0xA4CF
-            | 0xA960..=0xA97F
-            | 0xAC00..=0xD7FF
-            | 0xF900..=0xFAFF
-            | 0xFE10..=0xFE19
-            | 0xFE30..=0xFE6F
-            | 0xFF01..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F004..=0x1F0CF
-            | 0x1F200..=0x1F2FF
-            | 0x20000..=0x2FFFD
-            | 0x30000..=0x3FFFD
-    )
 }
 
 #[cfg(test)]

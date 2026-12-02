@@ -10,7 +10,7 @@ use std::process::Command;
 use std::process::Stdio;
 
 use crate::commit_body;
-use crate::markdown_tables::display_width;
+use crate::diagnostics::{Diagnostic, LineMap, render_block, render_prefixed};
 
 const ALLOWED_TYPES: &[&str] = &[
     "feat", "fix", "docs", "test", "refactor", "perf", "build", "ci", "chore", "revert",
@@ -38,14 +38,14 @@ pub(crate) fn check_commit_message_file(path: &str) -> Result<(), String> {
     let message = std::fs::read_to_string(path)
         .map_err(|err| format!("无法读取 commit message 文件 `{path}`: {err}"))?;
     let message = normalize_commit_message_line_endings(&message);
-    let (message, line_mapping) = strip_commit_message_comments(&message);
-    let diagnostics = to_source_lines(validate_message_diagnostics(&message, false), &line_mapping);
+    let (message, line_map) = strip_commit_message_comments(&message);
+    let diagnostics = line_map.remap(validate_message_diagnostics(&message, false));
 
     if diagnostics.is_empty() {
         println!("已校验 commit message 文件: {path}");
         Ok(())
     } else {
-        Err(render_diagnostics(&diagnostics))
+        Err(render_block("Commit message 校验失败：", &diagnostics))
     }
 }
 
@@ -59,7 +59,7 @@ fn normalize_commit_message_line_endings(message: &str) -> Cow<'_, str> {
 
 /// 剥离注释行后的文本，以及「清洗后行号 → 原文件行号」映射（均为 1 起始）。
 /// 保留原文件坐标，诊断才能指到用户实际要改的那一行。
-fn strip_commit_message_comments(message: &str) -> (String, Vec<usize>) {
+fn strip_commit_message_comments(message: &str) -> (String, LineMap) {
     let mut kept = Vec::new();
     let mut mapping = Vec::new();
     for (index, line) in commit_body::before_scissors(message).lines().enumerate() {
@@ -69,20 +69,7 @@ fn strip_commit_message_comments(message: &str) -> (String, Vec<usize>) {
         kept.push(line);
         mapping.push(index + 1);
     }
-    (kept.join("\n"), mapping)
-}
-
-/// 把诊断行号从清洗后坐标换算回原文件坐标。
-fn to_source_lines(diagnostics: Vec<Diagnostic>, mapping: &[usize]) -> Vec<Diagnostic> {
-    diagnostics
-        .into_iter()
-        .map(|mut diagnostic| {
-            if let Some(line) = diagnostic.line {
-                diagnostic.line = mapping.get(line - 1).copied();
-            }
-            diagnostic
-        })
-        .collect()
+    (kept.join("\n"), LineMap::from_source_lines(mapping))
 }
 
 /// 校验提交范围内全部非 merge commit 的 message；范围取显式 rev-range，缺省时从 CI 的 GitHub event 环境变量推导。
@@ -132,70 +119,11 @@ fn format_errors(errors: Vec<String>) -> String {
     output
 }
 
-/// 一条诊断：优先给出 rustc 风格定位（行号 + 原文 + 标记），无定位信息时退化为纯文本。
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Diagnostic {
-    message: String,
-    line: Option<usize>,
-    source: Option<String>,
-    span: Option<(usize, usize)>,
-    note: Option<String>,
-}
-
-/// 以 rustc 风格渲染诊断：`--> 第 N 行`、原文、指向问题位置的标记与补充说明。
-/// gutter 按最大行号宽度对齐，避免两位数行号把标记挤偏。
-fn render_diagnostics(diagnostics: &[Diagnostic]) -> String {
-    let gutter = diagnostics
-        .iter()
-        .filter_map(|diagnostic| diagnostic.line)
-        .map(|line| line.to_string().len())
-        .max()
-        .unwrap_or(1);
-    let pad = |n: usize| " ".repeat(gutter - n);
-
-    let mut output = String::from("Commit message 校验失败：");
-    for diagnostic in diagnostics {
-        output.push('\n');
-        match (diagnostic.line, diagnostic.source.as_deref()) {
-            (Some(line), Some(source)) => {
-                output.push_str(&format!("\n  --> 第 {line} 行: {}", diagnostic.message));
-                output.push_str(&format!(
-                    "\n  {}{} | {source}",
-                    line,
-                    pad(line.to_string().len())
-                ));
-                if let Some((start, end)) =
-                    diagnostic.span.filter(|&(s, e)| source.get(s..e).is_some())
-                {
-                    // 前导空白按显示宽度计，保证中文原文下标记与问题位置对齐。
-                    let lead_width = display_width(&source[..start]);
-                    let span_width = display_width(&source[start..end]);
-                    let caret = "^".repeat(span_width.max(1));
-                    output.push_str(&format!(
-                        "\n  {} | {}{}",
-                        " ".repeat(gutter),
-                        " ".repeat(lead_width),
-                        caret
-                    ));
-                }
-                if let Some(note) = &diagnostic.note {
-                    output.push_str(&format!("\n  {} = 提示: {}", " ".repeat(gutter), note));
-                }
-            }
-            _ => {
-                output.push_str(&format!("\n- {}", diagnostic.message));
-            }
-        }
-    }
-    output.push('\n');
-    output
-}
-
 struct GitTrailer {
     key: String,
     value: String,
-    /// 该 trailer 在提交信息中的行号（1 起始），供诊断定位。
-    line: usize,
+    /// 该 trailer 在提交信息中的行号（1 起始），未匹配到时为 `None`。
+    line: Option<usize>,
 }
 
 fn rendered_trailer(trailer: &GitTrailer) -> String {
@@ -396,7 +324,7 @@ fn git_parsed_trailers(message: &str) -> Result<Vec<GitTrailer>, String> {
     let mut trailers = Vec::new();
     for parsed in stdout
         .lines()
-        .filter_map(|line| parse_git_trailer_line(line, 0))
+        .filter_map(|line| parse_git_trailer_line(line, None))
     {
         let mut matched = None;
         for index in trailer_range.clone() {
@@ -415,7 +343,7 @@ fn git_parsed_trailers(message: &str) -> Result<Vec<GitTrailer>, String> {
         trailers.push(GitTrailer {
             key: parsed.key,
             value: parsed.value,
-            line: matched.map_or(0, |index| index + 1),
+            line: matched.map(|index| index + 1),
         });
     }
     Ok(trailers)
@@ -439,7 +367,7 @@ fn trailer_block_range(lines: &[&str]) -> Option<RangeInclusive<usize>> {
 }
 
 fn is_issue_footer_candidate_line(line: &str) -> bool {
-    raw_keyed_line(line).is_some_and(|keyed| is_issue_trailer_key_loose(&keyed.key))
+    raw_keyed_line(line, 0).is_some_and(|keyed| is_issue_trailer_key_loose(&keyed.key))
 }
 
 fn is_issue_trailer_key(key: &str) -> bool {
@@ -468,7 +396,7 @@ fn null_config_path() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
-fn parse_git_trailer_line(line: &str, line_number: usize) -> Option<GitTrailer> {
+fn parse_git_trailer_line(line: &str, line_number: Option<usize>) -> Option<GitTrailer> {
     let (key, value) = line.split_once(':')?;
     let key = key.trim();
     if key.is_empty() {
@@ -662,10 +590,11 @@ fn commit_message_errors(
 ) -> Vec<String> {
     let dependabot_exempt = is_allowed_dependabot_commit(author_name, author_email, message);
     let title = message.lines().next().unwrap_or_default();
-    prefix_commit_errors(
-        commit_hash,
-        title,
-        validate_message_diagnostics(message, dependabot_exempt),
+    let short_hash = commit_hash.chars().take(12).collect::<String>();
+    let prefix = format!("{short_hash} {title}");
+    render_prefixed(
+        &prefix,
+        &validate_message_diagnostics(message, dependabot_exempt),
     )
 }
 
@@ -676,7 +605,7 @@ fn validate_message(commit_hash: &str, message: &str) -> Vec<String> {
     let short_hash = commit_hash.chars().take(12).collect::<String>();
     validate_message_diagnostics(message, false)
         .into_iter()
-        .map(|diagnostic| match diagnostic.line {
+        .map(|diagnostic| match diagnostic.line() {
             Some(line) => format!("{short_hash} {title}: 第 {line} 行: {}", diagnostic.message),
             None => format!("{short_hash} {title}: {}", diagnostic.message),
         })
@@ -688,26 +617,12 @@ fn validate_message(commit_hash: &str, message: &str) -> Vec<String> {
 fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<Diagnostic> {
     let message = normalize_commit_message_line_endings(message);
     let message = message.as_ref();
-    let title = message.lines().next().unwrap_or_default();
+    let lines: Vec<&str> = message.lines().collect();
+    let title = lines.first().copied().unwrap_or_default();
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-    let plain = |text: String| Diagnostic {
-        message: text,
-        line: None,
-        source: None,
-        span: None,
-        note: None,
-    };
-    let at_title = |text: String, span: Option<(usize, usize)>| Diagnostic {
-        message: text,
-        line: Some(1),
-        source: Some(title.to_string()),
-        span,
-        note: None,
-    };
-
     if !valid_conventional_title(title) {
-        diagnostics.push(plain("标题不符合 Conventional Commits".to_string()));
+        diagnostics.push(Diagnostic::plain("标题不符合 Conventional Commits"));
     }
 
     if title_has_issue_reference(title) {
@@ -716,9 +631,10 @@ fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<D
         let span = title_description(title)
             .and_then(|description| find_pattern_byte_range(description, "#"))
             .map(|(start, end)| (description_offset + start, description_offset + end));
-        diagnostics.push(at_title(
-            "标题不得出现 `#<数字>` 形式的 Issue 引用；任务关联写 `Refs:` / `Closes:` footer，提及其他 Issue 写正文"
-                .to_string(),
+        diagnostics.push(Diagnostic::at_line(
+            1,
+            title,
+            "标题不得出现 `#<数字>` 形式的 Issue 引用；任务关联写 `Refs:` / `Closes:` footer，提及其他 Issue 写正文",
             span,
         ));
     }
@@ -733,23 +649,24 @@ fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<D
                 .char_indices()
                 .nth(MAX_TITLE_DESCRIPTION_CHARS)
                 .map_or(description.len(), |(at, _)| at);
-            diagnostics.push(Diagnostic {
-                message: format!(
+            diagnostics.push(Diagnostic::at_line(
+                1,
+                title,
+                format!(
                     "标题 description 超过 {MAX_TITLE_DESCRIPTION_CHARS} 个字符（当前 {char_count}），细节写提交正文"
                 ),
-                line: Some(1),
-                source: Some(title.to_string()),
-                span: Some((offset + excess, title.len())),
-                note: None,
-            });
+                Some((offset + excess, title.len())),
+            ));
         }
 
         if description.contains('—') {
             let relative = description.find('—').unwrap_or(0);
             let start = offset + relative;
             let end = start + '—'.len_utf8();
-            diagnostics.push(at_title(
-                "标题不用破折号做主副题分段；单段结果陈述，细节写提交正文".to_string(),
+            diagnostics.push(Diagnostic::at_line(
+                1,
+                title,
+                "标题不用破折号做主副题分段；单段结果陈述，细节写提交正文",
                 Some((start, end)),
             ));
         }
@@ -760,57 +677,44 @@ fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<D
     let has_breaking_change_footer = breaking_change_footer_count > 0;
 
     if has_breaking_bang && !has_breaking_change_footer {
-        diagnostics.push(plain(
-            "标题包含 `!` 时必须提供 `BREAKING CHANGE: ` footer".to_string(),
+        diagnostics.push(Diagnostic::plain(
+            "标题包含 `!` 时必须提供 `BREAKING CHANGE: ` footer",
         ));
     }
     if has_breaking_change_footer && !has_breaking_bang {
-        diagnostics.push(plain(
-            "`BREAKING CHANGE: ` footer 必须与标题 `!` 同时使用".to_string(),
+        diagnostics.push(Diagnostic::plain(
+            "`BREAKING CHANGE: ` footer 必须与标题 `!` 同时使用",
         ));
     }
 
     let trailers = match git_parsed_trailers(message) {
         Ok(trailers) => trailers,
         Err(error) => {
-            diagnostics.push(plain(error));
+            diagnostics.push(Diagnostic::plain(error));
             return diagnostics;
         }
     };
 
     if has_breaking_change_footer && !has_single_valid_breaking_change_footer(message, &trailers) {
-        diagnostics.push(plain(
-            "`BREAKING CHANGE: ` footer 格式不正确，必须在 Git trailer 段之前提供单行非空说明，并与该段空一行"
-                .to_string(),
+        diagnostics.push(Diagnostic::plain(
+            "`BREAKING CHANGE: ` footer 格式不正确，必须在 Git trailer 段之前提供单行非空说明，并与该段空一行",
         ));
     }
 
-    // 所有 trailer 错误都由规则自带字段行号与范围，各自归属；缺失类无行号则退化为纯文本。
-    for located in issue_footer_errors(message, &trailers, dependabot_exempt)
-        .into_iter()
-        .chain(canonical_trailer_errors(message, &trailers))
-        .chain(unrecognized_controlled_trailers(message, &trailers))
-        .chain(ai_attribution_errors_from_git(
-            &trailers,
-            &message.lines().collect::<Vec<_>>(),
-        ))
-    {
-        diagnostics.push(located.into_diagnostic(message));
-    }
+    // 所有 trailer 错误都由规则直接构造通用 Diagnostic，各自归属字段行号与范围；无位置时退化为纯文本。
+    diagnostics.extend(issue_footer_errors(
+        message,
+        &lines,
+        &trailers,
+        dependabot_exempt,
+    ));
+    diagnostics.extend(canonical_trailer_errors(&lines, &trailers));
+    diagnostics.extend(unrecognized_controlled_trailers(&lines, &trailers));
+    diagnostics.extend(ai_attribution_errors_from_git(&trailers, &lines));
 
     // Dependabot 的正文由上游生成，窄豁免同样免除正文规则。
     if !dependabot_exempt {
-        diagnostics.extend(
-            commit_body::body_diagnostics(message)
-                .into_iter()
-                .map(|body| Diagnostic {
-                    message: body.message,
-                    line: Some(body.line),
-                    source: Some(body.source),
-                    span: body.span,
-                    note: body.note,
-                }),
-        );
+        diagnostics.extend(commit_body::body_diagnostics(message));
     }
 
     diagnostics
@@ -834,56 +738,25 @@ fn find_pattern_byte_range(text: &str, pattern: &str) -> Option<(usize, usize)> 
     None
 }
 
-/// CI 呈现：同一份结构化诊断，附 commit 身份前缀；有原文的行保留 rustc 风格定位。
-fn prefix_commit_errors(
-    commit_hash: &str,
-    title: &str,
-    diagnostics: Vec<Diagnostic>,
-) -> Vec<String> {
-    let short_hash = commit_hash.chars().take(12).collect::<String>();
-    let mut errors = Vec::new();
-    for diagnostic in diagnostics {
-        // 一条诊断的多行渲染合成一个元素，避免 format_errors 给每行都加 `- `。
-        let head = match diagnostic.line {
-            Some(line) => format!("{short_hash} {title}: 第 {line} 行: {}", diagnostic.message),
-            None => format!("{short_hash} {title}: {}", diagnostic.message),
-        };
-        let mut rendered = head;
-        // 有原文与标记时补上源码行与提示，保持与 hook 同等的信息量。
-        if let Some(source) = diagnostic.source.as_deref() {
-            rendered.push_str(&format!("\n  {source}"));
-            if let Some((start, end)) = diagnostic.span.filter(|&(s, e)| source.get(s..e).is_some())
-            {
-                let lead_width = display_width(&source[..start]);
-                let span_width = display_width(&source[start..end]);
-                rendered.push_str(&format!(
-                    "\n  {}{}",
-                    " ".repeat(lead_width),
-                    "^".repeat(span_width.max(1))
-                ));
-            }
-        }
-        if let Some(note) = &diagnostic.note {
-            rendered.push_str(&format!("\n  = 提示: {note}"));
-        }
-        errors.push(rendered);
-    }
-    errors
-}
-
 fn issue_footer_errors(
     message: &str,
+    lines: &[&str],
     trailers: &[GitTrailer],
     exempt_missing: bool,
-) -> Vec<LocatedTrailerError> {
+) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
-    let last_line = message.lines().rev().find(|line| !line.trim().is_empty());
+    let last_line = lines
+        .iter()
+        .rev()
+        .copied()
+        .find(|line| !line.trim().is_empty());
     let issue_position = trailers
         .iter()
         .rposition(|trailer| is_issue_trailer_key(&trailer.key));
     let Some(issue_position) = issue_position else {
         errors.extend(missing_issue_footer_errors(
             message,
+            lines,
             trailers,
             exempt_missing,
         ));
@@ -891,44 +764,45 @@ fn issue_footer_errors(
     };
     let trailer = &trailers[issue_position];
     if issue_position + 1 != trailers.len() {
-        errors.push(LocatedTrailerError {
-            message: "`Refs:` / `Closes:` footer 必须是提交信息最后一个非空行".to_string(),
-            line: trailer.line,
-            span: None,
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            lines,
+            trailer.line,
+            "`Refs:` / `Closes:` footer 必须是提交信息最后一个非空行",
+            None,
+        ));
     }
     if !valid_parsed_issue_footer(trailer) {
-        errors.push(LocatedTrailerError {
-            message:
-                "`Refs:` / `Closes:` footer 格式不正确，应使用 `Refs: #<id>`、`Refs: pending, <reason>` 或 `Closes: #<id>`"
-                    .to_string(),
-            line: trailer.line,
-            span: trailer_value_span(&message.lines().collect::<Vec<_>>(), trailer, false),
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            lines,
+            trailer.line,
+            "`Refs:` / `Closes:` footer 格式不正确，应使用 `Refs: #<id>`、`Refs: pending, <reason>` 或 `Closes: #<id>`",
+            line_key_or_value_span(lines, trailer.line, false),
+        ));
     }
     let rendered = rendered_trailer(trailer);
-    if message.lines().any(|line| line == rendered) && last_line != Some(rendered.as_str()) {
-        errors.push(LocatedTrailerError {
-            message: "`Refs:` / `Closes:` footer 必须是提交信息最后一个非空行".to_string(),
-            line: trailer.line,
-            span: None,
-        });
+    if lines.contains(&rendered.as_str()) && last_line != Some(rendered.as_str()) {
+        errors.push(Diagnostic::at_indexed_line(
+            lines,
+            trailer.line,
+            "`Refs:` / `Closes:` footer 必须是提交信息最后一个非空行",
+            None,
+        ));
     }
     errors
 }
 
 /// 整行标记：用于注册值、AI 署名等按行级定位的违规。
-fn trailer_line_span(lines: &[&str], trailer: &GitTrailer) -> Option<(usize, usize)> {
-    let source = *lines.get(trailer.line.checked_sub(1)?)?;
+fn line_full_span(lines: &[&str], line: Option<usize>) -> Option<(usize, usize)> {
+    let source = *lines.get(line?.checked_sub(1)?)?;
     (!source.is_empty()).then_some((0, source.len()))
 }
 
-fn trailer_value_span(
+fn line_key_or_value_span(
     lines: &[&str],
-    trailer: &GitTrailer,
+    line: Option<usize>,
     key_only: bool,
 ) -> Option<(usize, usize)> {
-    let source = *lines.get(trailer.line.checked_sub(1)?)?;
+    let source = *lines.get(line?.checked_sub(1)?)?;
     let colon = source.find(':')?;
     if key_only {
         let start = source.len() - source.trim_start().len();
@@ -940,30 +814,31 @@ fn trailer_value_span(
     }
 }
 
-fn canonical_trailer_errors(message: &str, trailers: &[GitTrailer]) -> Vec<LocatedTrailerError> {
+fn canonical_trailer_errors(lines: &[&str], trailers: &[GitTrailer]) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
-    let lines = message.lines().collect::<Vec<_>>();
     for trailer in trailers {
         if let Some(expected) = required_trailer_key(&trailer.key)
             && trailer.key != expected
         {
-            errors.push(LocatedTrailerError {
-                message: format!("`{expected}:` 键名大小写必须精确"),
-                line: trailer.line,
-                span: trailer_value_span(&lines, trailer, true),
-            });
+            errors.push(Diagnostic::at_indexed_line(
+                lines,
+                trailer.line,
+                format!("`{expected}:` 键名大小写必须精确"),
+                line_key_or_value_span(lines, trailer.line, true),
+            ));
             continue;
         }
         let rendered = rendered_trailer(trailer);
         if !lines.contains(&rendered.as_str()) {
-            errors.push(LocatedTrailerError {
-                message: format!(
+            errors.push(Diagnostic::at_indexed_line(
+                lines,
+                trailer.line,
+                format!(
                     "`{}` 的写法不规范。请写成单行 `{rendered}`：冒号必须紧跟键名，行首不能缩进，取值不能折行",
                     trailer.key
                 ),
-                line: trailer.line,
-                span: trailer_value_span(&lines, trailer, false),
-            });
+                line_key_or_value_span(lines, trailer.line, false),
+            ));
         }
     }
     errors
@@ -971,31 +846,24 @@ fn canonical_trailer_errors(message: &str, trailers: &[GitTrailer]) -> Vec<Locat
 
 fn missing_issue_footer_errors(
     message: &str,
+    lines: &[&str],
     trailers: &[GitTrailer],
     exempt_missing: bool,
-) -> Vec<LocatedTrailerError> {
+) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let git_saw_issue_key = trailers.iter().any(|trailer| {
         trailer.key.eq_ignore_ascii_case("Refs") || trailer.key.eq_ignore_ascii_case("Closes")
     });
-    let candidates = raw_keyed_lines(message)
+    let candidates = raw_keyed_lines(lines)
         .into_iter()
         .filter(|line| is_issue_trailer_key_loose(&line.key))
         .collect::<Vec<_>>();
     if candidates.is_empty() && !git_saw_issue_key {
         if !exempt_missing {
-            errors.push(LocatedTrailerError {
-                message: "缺少 `Refs:` 或 `Closes:` footer".to_string(),
-                line: 0,
-                span: None,
-            });
+            errors.push(Diagnostic::plain("缺少 `Refs:` 或 `Closes:` footer"));
             if message.contains("Refs") || message.contains("Closes") || message.contains("Harness")
             {
-                errors.push(LocatedTrailerError {
-                    message: unparsed_trailer_hint(),
-                    line: 0,
-                    span: None,
-                });
+                errors.push(Diagnostic::plain(unparsed_trailer_hint()));
             }
         }
         return errors;
@@ -1003,78 +871,44 @@ fn missing_issue_footer_errors(
     if git_saw_issue_key {
         return errors;
     }
-    // 候选行必须落在末尾 trailer 段内，且键名与取值都要匹配——否则正文里
-    // 的写法说明会抢占候选位置。
-    let lines: Vec<&str> = message.lines().collect();
-    let block = trailer_block_range(&lines).unwrap_or(0..=0);
-    let candidate_line = block
-        .rev()
-        .find(|&index| {
-            raw_keyed_line(lines[index]).is_some_and(|keyed| {
-                is_issue_trailer_key_loose(&keyed.key)
-                    && candidates.iter().any(|candidate| {
-                        candidate.key == keyed.key && candidate.value == keyed.value
-                    })
-            })
-        })
-        .map_or(0, |index| index + 1);
-    if candidate_footer_is_not_last(message) {
-        errors.push(LocatedTrailerError {
-            message: "`Refs:` / `Closes:` footer 必须是提交信息最后一个非空行".to_string(),
-            line: candidate_line,
-            span: None,
-        });
-    }
-    if candidates
+    // 末尾段内的候选按原行序保留；位置错误指向末尾段最后一个候选，取值错误逐条指向各自候选行，
+    // 不再用单一候选行号同时承接两类诊断。
+    let block = trailer_block_range(lines);
+    let block_candidates: Vec<&RawKeyedLine> = candidates
         .iter()
-        .any(|line| !candidate_footer_value_is_valid(line))
+        .filter(|candidate| {
+            block
+                .as_ref()
+                .is_some_and(|range| range.contains(&(candidate.line - 1)))
+        })
+        .collect();
+    if candidate_footer_is_not_last(message) {
+        let position_line = block_candidates.last().map(|candidate| candidate.line);
+        errors.push(Diagnostic::at_indexed_line(
+            lines,
+            position_line,
+            "`Refs:` / `Closes:` footer 必须是提交信息最后一个非空行",
+            None,
+        ));
+    }
+    let value_candidates: Vec<&RawKeyedLine> = if block_candidates.is_empty() {
+        candidates.iter().collect()
+    } else {
+        block_candidates
+    };
+    for candidate in value_candidates
+        .into_iter()
+        .filter(|candidate| !candidate_footer_value_is_valid(candidate))
     {
-        errors.push(LocatedTrailerError {
-            message:
-                "`Refs:` / `Closes:` footer 格式不正确，应使用 `Refs: #<id>`、`Refs: pending, <reason>` 或 `Closes: #<id>`"
-                    .to_string(),
-            line: candidate_line,
-            span: None,
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            lines,
+            Some(candidate.line),
+            "`Refs:` / `Closes:` footer 格式不正确，应使用 `Refs: #<id>`、`Refs: pending, <reason>` 或 `Closes: #<id>`",
+            line_key_or_value_span(lines, Some(candidate.line), false),
+        ));
     }
-    errors.push(LocatedTrailerError {
-        message: unparsed_trailer_hint(),
-        line: 0,
-        span: None,
-    });
+    errors.push(Diagnostic::plain(unparsed_trailer_hint()));
     errors
-}
-
-/// 带字段位置的 trailer 诊断：消息 + 该行行号 + 违规范围（键名或取值）。
-struct LocatedTrailerError {
-    message: String,
-    line: usize,
-    span: Option<(usize, usize)>,
-}
-
-impl LocatedTrailerError {
-    /// 转成渲染用诊断：行号缺失（0 或越界）时退化为纯文本，不猜行。
-    fn into_diagnostic(self, message: &str) -> Diagnostic {
-        let lines: Vec<&str> = message.lines().collect();
-        let valid = self.line >= 1 && self.line <= lines.len();
-        if !valid {
-            return Diagnostic {
-                message: self.message,
-                line: None,
-                source: None,
-                span: None,
-                note: None,
-            };
-        }
-        let source = lines[self.line - 1].to_string();
-        Diagnostic {
-            message: self.message,
-            line: Some(self.line),
-            source: Some(source),
-            span: self.span,
-            note: None,
-        }
-    }
 }
 
 fn required_trailer_key(key: &str) -> Option<&'static str> {
@@ -1090,19 +924,26 @@ fn required_trailer_key(key: &str) -> Option<&'static str> {
 struct RawKeyedLine {
     key: String,
     value: String,
+    /// 1 起始的源码行号。
+    line: usize,
 }
 
-fn raw_keyed_lines(message: &str) -> Vec<RawKeyedLine> {
-    message.lines().filter_map(raw_keyed_line).collect()
+fn raw_keyed_lines(lines: &[&str]) -> Vec<RawKeyedLine> {
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| raw_keyed_line(line, index + 1))
+        .collect()
 }
 
-fn raw_keyed_line(line: &str) -> Option<RawKeyedLine> {
+fn raw_keyed_line(line: &str, line_number: usize) -> Option<RawKeyedLine> {
     let (token, value) = line.trim().split_once(':')?;
     let token = token.trim();
     let key = controlled_key(token)?;
     Some(RawKeyedLine {
         key: key.to_string(),
         value: value.trim().to_string(),
+        line: line_number,
     })
 }
 
@@ -1119,18 +960,14 @@ fn controlled_key(token: &str) -> Option<&'static str> {
     .find(|key| token.eq_ignore_ascii_case(key))
 }
 
-fn unrecognized_controlled_trailers(
-    message: &str,
-    trailers: &[GitTrailer],
-) -> Vec<LocatedTrailerError> {
+fn unrecognized_controlled_trailers(lines: &[&str], trailers: &[GitTrailer]) -> Vec<Diagnostic> {
     let mut rendered = trailers.iter().map(rendered_trailer).collect::<Vec<_>>();
     let mut errors = Vec::new();
     let mut saw_ai_coauthor = false;
     let mut saw_ai_made_with = false;
     // 从尾部反向遍历以匹配 Git 的 trailer 段识别顺序；行号按索引记录。
-    let indexed: Vec<(usize, &str)> = message.lines().enumerate().collect();
-    for &(index, line) in indexed.iter().rev() {
-        let Some(keyed) = raw_keyed_line(line) else {
+    for (index, line) in lines.iter().enumerate().rev() {
+        let Some(keyed) = raw_keyed_line(line, index + 1) else {
             continue;
         };
         if !is_attribution_key(&keyed.key) {
@@ -1145,28 +982,21 @@ fn unrecognized_controlled_trailers(
         } else if keyed.key == "Made-with" && contains_ai_tool_token(&keyed.value) {
             saw_ai_made_with = true;
         }
-        errors.push(LocatedTrailerError {
-            message: format!(
+        errors.push(Diagnostic::at_indexed_line(
+            lines,
+            Some(keyed.line),
+            format!(
                 "`{}:` 没有被 Git 认成 trailer。它必须位于末尾 trailer 段：段前必须有空行，中间不能空行，行首不能缩进，取值不能折行",
                 keyed.key
             ),
-            line: index + 1,
-            span: None,
-        });
+            None,
+        ));
     }
     if saw_ai_coauthor {
-        errors.push(LocatedTrailerError {
-            message: AI_COAUTHOR_REWRITE_HINT.to_string(),
-            line: 0,
-            span: None,
-        });
+        errors.push(Diagnostic::plain(AI_COAUTHOR_REWRITE_HINT));
     }
     if saw_ai_made_with {
-        errors.push(LocatedTrailerError {
-            message: AI_MADE_WITH_REWRITE_HINT.to_string(),
-            line: 0,
-            span: None,
-        });
+        errors.push(Diagnostic::plain(AI_MADE_WITH_REWRITE_HINT));
     }
     errors
 }
@@ -1178,25 +1008,27 @@ fn is_attribution_key(key: &str) -> bool {
 fn ai_attribution_errors_from_git(
     trailers: &[GitTrailer],
     message_lines: &[&str],
-) -> Vec<LocatedTrailerError> {
+) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     if let Some(trailer) = trailers.iter().find(|trailer| {
         trailer.key.eq_ignore_ascii_case("Co-authored-by") && is_ai_tool_coauthor(&trailer.value)
     }) {
-        errors.push(LocatedTrailerError {
-            message: AI_COAUTHOR_REWRITE_HINT.to_string(),
-            line: trailer.line,
-            span: trailer_line_span(message_lines, trailer),
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            trailer.line,
+            AI_COAUTHOR_REWRITE_HINT,
+            line_full_span(message_lines, trailer.line),
+        ));
     }
     if let Some(trailer) = trailers.iter().find(|trailer| {
         trailer.key.eq_ignore_ascii_case("Made-with") && contains_ai_tool_token(&trailer.value)
     }) {
-        errors.push(LocatedTrailerError {
-            message: AI_MADE_WITH_REWRITE_HINT.to_string(),
-            line: trailer.line,
-            span: trailer_line_span(message_lines, trailer),
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            trailer.line,
+            AI_MADE_WITH_REWRITE_HINT,
+            line_full_span(message_lines, trailer.line),
+        ));
     }
     errors.extend(harness_model_errors_from_git(trailers, message_lines));
     errors
@@ -1205,73 +1037,80 @@ fn ai_attribution_errors_from_git(
 fn harness_model_errors_from_git(
     trailers: &[GitTrailer],
     message_lines: &[&str],
-) -> Vec<LocatedTrailerError> {
+) -> Vec<Diagnostic> {
     let harness = trailer_positions(trailers, "Harness");
     let model = trailer_positions(trailers, "Model");
-    let mut errors: Vec<LocatedTrailerError> = Vec::new();
-    let line_of = |positions: &[usize]| -> usize {
-        positions.first().map_or(0, |index| trailers[*index].line)
+    let mut errors: Vec<Diagnostic> = Vec::new();
+    let line_of = |positions: &[usize]| -> Option<usize> {
+        positions.first().and_then(|index| trailers[*index].line)
     };
 
     if harness.len() > 1 {
-        errors.push(LocatedTrailerError {
-            message: "`Harness:` 只能出现一次".to_string(),
-            line: line_of(&harness),
-            span: None,
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            line_of(&harness),
+            "`Harness:` 只能出现一次",
+            None,
+        ));
     }
     if model.len() > 1 {
-        errors.push(LocatedTrailerError {
-            message: "`Model:` 只能出现一次".to_string(),
-            line: line_of(&model),
-            span: None,
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            line_of(&model),
+            "`Model:` 只能出现一次",
+            None,
+        ));
     }
     if harness.is_empty() != model.is_empty() {
-        errors.push(LocatedTrailerError {
-            message: "`Harness:` 与 `Model:` 必须成对出现".to_string(),
-            line: line_of(&harness) + line_of(&model),
-            span: None,
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            line_of(&harness).or_else(|| line_of(&model)),
+            "`Harness:` 与 `Model:` 必须成对出现",
+            None,
+        ));
     }
     if harness.len() == 1 && model.len() == 1 && model[0] != harness[0] + 1 {
-        errors.push(LocatedTrailerError {
-            message: "`Harness:` 必须紧邻写在 `Model:` 的前一行".to_string(),
-            line: trailers[model[0]].line,
-            span: None,
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            trailers[model[0]].line,
+            "`Harness:` 必须紧邻写在 `Model:` 的前一行",
+            None,
+        ));
     }
     for (key, positions) in [("Harness", &harness), ("Model", &model)] {
         if let Some(position) = positions
             .iter()
             .find(|index| trailers[**index].value.is_empty())
         {
-            errors.push(LocatedTrailerError {
-                message: format!("`{key}:` 必须写成 `{key}: <非空取值>`"),
-                line: trailers[*position].line,
-                span: None,
-            });
+            errors.push(Diagnostic::at_indexed_line(
+                message_lines,
+                trailers[*position].line,
+                format!("`{key}:` 必须写成 `{key}: <非空取值>`"),
+                None,
+            ));
         }
     }
     if let [position] = harness.as_slice()
         && !trailers[*position].value.is_empty()
         && let Err(error) = crate::commit_harnesses::validate_harness_id(&trailers[*position].value)
     {
-        errors.push(LocatedTrailerError {
-            message: error,
-            line: trailers[*position].line,
-            span: trailer_value_span(message_lines, &trailers[*position], false),
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            trailers[*position].line,
+            error,
+            line_key_or_value_span(message_lines, trailers[*position].line, false),
+        ));
     }
     if let [position] = model.as_slice()
         && !trailers[*position].value.is_empty()
         && let Err(error) = crate::commit_models::validate_model_id(&trailers[*position].value)
     {
-        errors.push(LocatedTrailerError {
-            message: error,
-            line: trailers[*position].line,
-            span: trailer_value_span(message_lines, &trailers[*position], false),
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            trailers[*position].line,
+            error,
+            line_key_or_value_span(message_lines, trailers[*position].line, false),
+        ));
     }
     if let Some(footer) = trailers
         .iter()
@@ -1281,11 +1120,12 @@ fn harness_model_errors_from_git(
             .chain(model.iter())
             .find(|index| **index > footer)
     {
-        errors.push(LocatedTrailerError {
-            message: "`Harness:` / `Model:` 必须位于 `Refs:` / `Closes:` 之前".to_string(),
-            line: trailers[*position].line,
-            span: None,
-        });
+        errors.push(Diagnostic::at_indexed_line(
+            message_lines,
+            trailers[*position].line,
+            "`Harness:` / `Model:` 必须位于 `Refs:` / `Closes:` 之前",
+            None,
+        ));
     }
     errors
 }
@@ -1361,6 +1201,7 @@ fn contains_ai_tool_token(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_width::display_width;
 
     const VALID_MESSAGE: &str = "\
 docs(governance): 对齐提交规范
@@ -2706,6 +2547,59 @@ Refs: #23
         std::fs::remove_file(&path).expect("test commit message should be removed");
         let error = result.expect_err("AI tool co-author should fail");
         assert!(error.contains("不得标注 AI 工具"));
+    }
+
+    /// 末尾混合段内存在非法与合法多个候选时，取值错误必须指向非法候选自身，
+    /// 不得落到另一个合法候选上；位置错误仍指向末尾段最后一个候选。
+    #[test]
+    fn unparsed_footer_value_error_points_to_offending_candidate() {
+        let message = "docs: 更新规范\n\nRefs: wrong\nRefs: #1660\n以上只是说明。\n";
+        let errors =
+            commit_message_errors("0123456789abcdef", "Human", "human@example.com", message);
+
+        let value_error = errors
+            .iter()
+            .find(|error| error.contains("格式不正确"))
+            .unwrap_or_else(|| panic!("应报告格式错误: {errors:?}"));
+        assert!(
+            value_error.contains("第 3 行"),
+            "应指第 3 行: {value_error}"
+        );
+        assert!(
+            value_error.contains("Refs: wrong"),
+            "应回显第 3 行原文: {value_error}"
+        );
+        assert!(
+            value_error.contains("      ^^^^^"),
+            "应标记取值 wrong: {value_error}"
+        );
+
+        let position_error = errors
+            .iter()
+            .find(|error| error.contains("最后一个非空行"))
+            .unwrap_or_else(|| panic!("应报告位置错误: {errors:?}"));
+        assert!(
+            position_error.contains("第 4 行"),
+            "位置错误应指第 4 行: {position_error}"
+        );
+    }
+
+    /// 末尾混合段内存在多个非法候选时，逐条各自指向对应行号。
+    #[test]
+    fn unparsed_multiple_invalid_footer_candidates_each_locate_their_own_line() {
+        let message = "docs: 更新规范\n\nRefs: bad1\nCloses: bad2\n以上只是说明。\n";
+        let errors =
+            commit_message_errors("0123456789abcdef", "Human", "human@example.com", message);
+        let value_errors: Vec<&String> = errors
+            .iter()
+            .filter(|error| error.contains("格式不正确"))
+            .collect();
+
+        assert_eq!(value_errors.len(), 2, "{errors:?}");
+        assert!(value_errors[0].contains("第 3 行"), "{value_errors:?}");
+        assert!(value_errors[0].contains("Refs: bad1"), "{value_errors:?}");
+        assert!(value_errors[1].contains("第 4 行"), "{value_errors:?}");
+        assert!(value_errors[1].contains("Closes: bad2"), "{value_errors:?}");
     }
 
     fn temp_message_path(name: &str) -> std::path::PathBuf {

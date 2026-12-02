@@ -1,11 +1,11 @@
 //! 提交消息正文：必需正文、篇幅上限与行宽检查（#1660）。
 //!
-//! 正文按显示宽度不超过 72 列（中日韩字符计 2 列），由提交者自行折行；本模块只做
-//! 检查并给出 rustc 风格诊断，不再改写提交信息。宽度计算与 `markdown_tables` 共用
-//! 同一实现，保证同一字符在两处口径一致。
+//! 正文按 Unicode 显示宽度不超过 72 列，由提交者自行折行；本模块只做检查并输出通用
+//! `Diagnostic`，不再改写提交信息。宽度计算由 `text_width` 统一提供。
 
-use crate::markdown_tables::display_width;
-use crate::markdown_tables::{is_closing_fence, is_wide, opening_fence};
+use crate::diagnostics::Diagnostic;
+use crate::markdown_tables::{is_closing_fence, opening_fence};
+use crate::text_width::{display_width, overflow_byte_offset};
 
 /// 正文行的显示宽度上限。
 pub(crate) const BODY_MAX_WIDTH: usize = 72;
@@ -43,22 +43,8 @@ pub(crate) fn before_scissors(message: &str) -> &str {
     }
 }
 
-/// 一条正文诊断：定位到行，并回显该行原文与问题位置。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BodyDiagnostic {
-    /// 1 起始的行号。
-    pub(crate) line: usize,
-    pub(crate) message: String,
-    /// 该行原文。
-    pub(crate) source: String,
-    /// 该行中需要标记的字节区间（左闭右开）；无定位时为空。
-    pub(crate) span: Option<(usize, usize)>,
-    /// 补充说明。
-    pub(crate) note: Option<String>,
-}
-
 /// 校验已剥离注释的提交消息正文：必需正文、篇幅上限与行宽。
-pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
+pub(crate) fn body_diagnostics(message: &str) -> Vec<Diagnostic> {
     let lines: Vec<&str> = message.lines().collect();
     let roles = line_roles(&lines);
     let mut errors = Vec::new();
@@ -72,14 +58,12 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
 
     let title = lines.first().copied().unwrap_or_default();
     if body_chars == 0 && body_required(title) {
-        errors.push(BodyDiagnostic {
-            line: 1,
-            message: "`feat`、`fix`、`refactor`、`perf` 与标题带 `!` 的提交必须有正文，写明原因、契约变化与影响"
-                .to_string(),
-            source: title.to_string(),
-            span: None,
-            note: None,
-        });
+        errors.push(Diagnostic::at_line(
+            1,
+            title,
+            "`feat`、`fix`、`refactor`、`perf` 与标题带 `!` 的提交必须有正文，写明原因、契约变化与影响",
+            None,
+        ));
     }
 
     if body_chars > BODY_MAX_CHARS {
@@ -100,15 +84,14 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
         let (line, source) = over_at.unwrap_or((1, title.to_string()));
         // 定位到越界那一行，至少给出整行标记。
         let span = has_location.then_some((0, source.len()));
-        errors.push(BodyDiagnostic {
+        errors.push(Diagnostic::at_line(
             line,
-            message: format!(
+            source,
+            format!(
                 "正文超过 {BODY_MAX_CHARS} 个非空白字符（当前 {body_chars}），细节写入 PR 或设计文档，或拆分提交"
             ),
-            source,
             span,
-            note: None,
-        });
+        ));
     }
 
     for (index, (line, role)) in lines.iter().zip(&roles).enumerate() {
@@ -128,13 +111,15 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
         let over = width - BODY_MAX_WIDTH;
         // 标记超出上限的部分：从跨界的那个字符起，到行尾。
         let span = overflow_span(line, BODY_MAX_WIDTH);
-        errors.push(BodyDiagnostic {
-            line: index + 1,
-            message: format!("正文显示宽度 {width} 列，超过 {BODY_MAX_WIDTH} 列（超出 {over} 列）"),
-            source: line.to_string(),
-            span: Some(span),
-            note: Some("请自行折行：中文约 36 字一行，可在标点或字间断开".to_string()),
-        });
+        errors.push(
+            Diagnostic::at_line(
+                index + 1,
+                *line,
+                format!("正文显示宽度 {width} 列，超过 {BODY_MAX_WIDTH} 列（超出 {over} 列）"),
+                Some(span),
+            )
+            .with_note("请自行折行：中文约 36 字一行，可在标点或字间断开"),
+        );
     }
 
     errors
@@ -185,7 +170,6 @@ fn is_cjk_punctuation(ch: char) -> bool {
 }
 
 /// UAX #14 允许在汉字、假名、谚文与全角标点之间断行；含补充平面汉字。
-/// 区间与 `markdown_tables::is_wide` 的 CJK 部分对齐，避免宽度判定与豁免判定脱节。
 fn is_cjk_breakable(ch: char) -> bool {
     matches!(ch as u32,
         0x2E80..=0xA4CF      // CJK 部首、汉字、假名、CJK 标点
@@ -200,16 +184,10 @@ fn is_cjk_breakable(ch: char) -> bool {
 
 /// 返回越过第 `limit` 列那个字符的字节起点到行尾的区间；不超限时返回空区间。
 fn overflow_span(line: &str, limit: usize) -> (usize, usize) {
-    let mut width = 0;
-    for (offset, ch) in line.char_indices() {
-        let ch_width = usize::from(is_wide(ch as u32)) + 1;
-        // 当前字符自身会越过上限时，从它开始标记。
-        if width + ch_width > limit {
-            return (offset, line.len());
-        }
-        width += ch_width;
+    match overflow_byte_offset(line, limit) {
+        Some(offset) => (offset, line.len()),
+        None => (line.len(), line.len()),
     }
-    (line.len(), line.len())
 }
 
 fn body_required(title: &str) -> bool {
@@ -318,11 +296,12 @@ mod tests {
 
         assert_eq!(errors.len(), 1, "{errors:?}");
         let error = &errors[0];
-        assert_eq!(error.line, 4);
+        let location = error.location.as_ref().expect("location");
+        assert_eq!(location.line, 4);
         assert!(error.message.contains("超过 72 列"), "{:?}", error.message);
-        assert_eq!(error.source, LONG_CJK);
-        assert!(error.span.is_some(), "{error:?}");
-        let (start, end) = error.span.expect("span");
+        assert_eq!(location.source, LONG_CJK);
+        assert!(location.span.is_some(), "{error:?}");
+        let (start, end) = location.span.expect("span");
         assert!(start < end);
         assert_eq!(&LONG_CJK[start..end], &LONG_CJK[start..]);
     }
@@ -351,7 +330,7 @@ mod tests {
 
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].line, 3, "{errors:?}");
+        assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
 
     #[test]
@@ -418,7 +397,7 @@ mod tests {
         let message = format!("docs: 记录来源\n\n{line}\n\nRefs: #1\n");
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].line, 3, "{errors:?}");
+        assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
 
     #[test]
@@ -446,7 +425,7 @@ mod tests {
         let message = format!("docs: 记录来源\n\n{line}\n\nRefs: #1\n");
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].line, 3, "{errors:?}");
+        assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
 
     #[test]
@@ -458,7 +437,7 @@ mod tests {
         let message = format!("fix: 配置检查\n\n{line}\n\nRefs: #1\n");
         let errors = body_diagnostics(&message);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].line, 3, "{errors:?}");
+        assert_eq!(errors[0].line(), Some(3), "{errors:?}");
     }
 
     #[test]
@@ -521,6 +500,39 @@ mod tests {
             "占用索引不是当前状态建成、车型缺少制动参数或暂存分配失败时，回退逐车检查"
         );
         assert_eq!(&line[start..end], "。");
+        assert_eq!(display_width(&line[..start]), BODY_MAX_WIDTH);
+    }
+
+    #[test]
+    fn combining_marks_do_not_inflate_display_width() {
+        // 25 次 "e\u{0301} " 按 Unicode 显示宽度为 50 列，远低于 72 列上限。
+        let line = "e\u{0301} ".repeat(25);
+        assert_eq!(display_width(&line), 50);
+        let message = format!("docs: 组合字符宽度\n\n{line}\n\nRefs: #1660\n");
+        assert!(
+            body_diagnostics(&message).is_empty(),
+            "{:?}",
+            body_diagnostics(&message)
+        );
+    }
+
+    #[test]
+    fn combining_marks_over_limit_report_exact_width_and_span() {
+        // 36 次 "e\u{0301} " 恰好 72 列，追加 "tail" 后为 76 列。
+        let prefix = "e\u{0301} ".repeat(36);
+        let line = format!("{prefix}tail");
+        assert_eq!(display_width(&line), 76);
+        let message = format!("docs: 组合字符超宽\n\n{line}\n\nRefs: #1660\n");
+        let errors = body_diagnostics(&message);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].message.contains("显示宽度 76 列"),
+            "{:?}",
+            errors[0].message
+        );
+        let location = errors[0].location.as_ref().expect("location");
+        let (start, end) = location.span.expect("span");
+        assert_eq!(&line[start..end], "tail");
         assert_eq!(display_width(&line[..start]), BODY_MAX_WIDTH);
     }
 }
