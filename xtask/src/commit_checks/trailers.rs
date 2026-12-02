@@ -8,7 +8,7 @@ use crate::diagnostics::Diagnostic;
 
 use super::commit_harnesses;
 use super::commit_models;
-use super::document::{CommitDocument, GitTrailer, RawKeyedLine, parse_controlled_key_value};
+use super::document::{CommitDocument, GitTrailer, RawKeyedLine};
 use super::title::title_has_breaking_bang;
 
 // 显示名与邮箱 local-part 按 ASCII 词边界匹配；不匹配域名，避免误伤 `@openai.com` 等人类地址（#933）。
@@ -77,26 +77,22 @@ fn has_single_valid_breaking_change_footer(doc: &CommitDocument, breaking_count:
     breaking_count == 1
         && valid_breaking_change_footer_line(lines[breaking_index])
         && breaking_index < last_non_empty_index
-        && git_trailer_block_follows_breaking(
-            &lines,
-            breaking_index,
-            last_non_empty_index,
-            doc.git_trailers(),
-        )
+        && git_trailer_block_follows_breaking(doc, &lines, breaking_index)
 }
 
 fn git_trailer_block_follows_breaking(
+    doc: &CommitDocument,
     lines: &[&str],
     breaking_index: usize,
-    last_index: usize,
-    trailers: &[GitTrailer],
 ) -> bool {
+    let trailers = doc.git_trailers();
+    let Some(trailer_block) = doc.trailer_block() else {
+        return false;
+    };
+    let block_start = *trailer_block.start();
+    let last_index = *trailer_block.end();
     if trailers.is_empty() || breaking_index >= last_index {
         return false;
-    }
-    let mut block_start = last_index;
-    while block_start > 0 && !lines[block_start - 1].trim().is_empty() {
-        block_start -= 1;
     }
     if block_start <= breaking_index
         || !lines[breaking_index + 1..block_start]
@@ -149,7 +145,7 @@ fn issue_footer_errors(doc: &CommitDocument, exempt_missing: bool) -> Vec<Diagno
         errors.push(doc.diagnostic_at(
             trailer.line,
             "`Refs:` / `Closes:` footer 格式不正确，应使用 `Refs: #<id>`、`Refs: pending, <reason>` 或 `Closes: #<id>`",
-            doc.line_key_or_value_span(trailer.line, false),
+            trailer.spans.map(|spans| spans.value),
         ));
     }
     let rendered = trailer.rendered();
@@ -173,7 +169,7 @@ fn canonical_trailer_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
             errors.push(doc.diagnostic_at(
                 trailer.line,
                 format!("`{expected}:` 键名大小写必须精确"),
-                doc.line_key_or_value_span(trailer.line, true),
+                trailer.spans.map(|spans| spans.key),
             ));
             continue;
         }
@@ -185,7 +181,7 @@ fn canonical_trailer_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
                     "`{}` 的写法不规范。请写成单行 `{rendered}`：冒号必须紧跟键名，行首不能缩进，取值不能折行",
                     trailer.key
                 ),
-                doc.line_key_or_value_span(trailer.line, false),
+                trailer.spans.map(|spans| spans.value),
             ));
         }
     }
@@ -221,7 +217,7 @@ fn missing_issue_footer_errors(doc: &CommitDocument, exempt_missing: bool) -> Ve
         .copied()
         .filter(|candidate| candidate.in_trailer_block)
         .collect();
-    if candidate_footer_is_not_last(doc) {
+    if candidate_footer_is_not_last(doc, &candidates) {
         let position_line = block_candidates.last().map(|candidate| candidate.line);
         errors.push(doc.diagnostic_at(
             position_line,
@@ -242,7 +238,7 @@ fn missing_issue_footer_errors(doc: &CommitDocument, exempt_missing: bool) -> Ve
         errors.push(doc.diagnostic_at(
             Some(candidate.line),
             "`Refs:` / `Closes:` footer 格式不正确，应使用 `Refs: #<id>`、`Refs: pending, <reason>` 或 `Closes: #<id>`",
-            doc.line_key_or_value_span(Some(candidate.line), false),
+            Some(candidate.spans.value),
         ));
     }
     errors.push(Diagnostic::plain(unparsed_trailer_hint()));
@@ -300,7 +296,7 @@ fn ai_attribution_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
         errors.push(doc.diagnostic_at(
             trailer.line,
             AI_COAUTHOR_REWRITE_HINT,
-            doc.line_full_span(trailer.line),
+            trailer.spans.map(|spans| spans.line),
         ));
     }
     if let Some(trailer) = trailers.iter().find(|trailer| {
@@ -309,7 +305,7 @@ fn ai_attribution_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
         errors.push(doc.diagnostic_at(
             trailer.line,
             AI_MADE_WITH_REWRITE_HINT,
-            doc.line_full_span(trailer.line),
+            trailer.spans.map(|spans| spans.line),
         ));
     }
     errors.extend(harness_model_errors(doc));
@@ -364,7 +360,7 @@ fn harness_model_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
         errors.push(doc.diagnostic_at(
             trailers[*position].line,
             error,
-            doc.line_key_or_value_span(trailers[*position].line, false),
+            trailers[*position].spans.map(|spans| spans.value),
         ));
     }
     if let [position] = model.as_slice()
@@ -374,7 +370,7 @@ fn harness_model_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
         errors.push(doc.diagnostic_at(
             trailers[*position].line,
             error,
-            doc.line_key_or_value_span(trailers[*position].line, false),
+            trailers[*position].spans.map(|spans| spans.value),
         ));
     }
     if let Some(footer) = trailers
@@ -394,23 +390,17 @@ fn harness_model_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
     errors
 }
 
-fn candidate_footer_is_not_last(doc: &CommitDocument) -> bool {
-    let non_empty: Vec<&str> = doc
-        .lines()
-        .into_iter()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let Some((last, earlier)) = non_empty.split_last() else {
+fn candidate_footer_is_not_last(doc: &CommitDocument, candidates: &[&RawKeyedLine]) -> bool {
+    let Some((last_index, _)) = doc.last_non_empty_line() else {
         return false;
     };
-    earlier
+    let last_line = last_index + 1;
+    candidates
         .iter()
-        .any(|line| is_issue_footer_candidate_line(line))
-        && !is_issue_footer_candidate_line(last)
-}
-
-fn is_issue_footer_candidate_line(line: &str) -> bool {
-    parse_controlled_key_value(line).is_some_and(|(key, _)| is_issue_trailer_key_loose(key))
+        .any(|candidate| candidate.line < last_line)
+        && !candidates
+            .iter()
+            .any(|candidate| candidate.line == last_line)
 }
 
 fn candidate_footer_value_is_valid(line: &RawKeyedLine) -> bool {

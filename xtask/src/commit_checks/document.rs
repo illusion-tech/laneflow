@@ -1,8 +1,8 @@
 //! 提交消息不可变文档模型（IR）：一次解析，全链路复用。
 //!
-//! 统一完成换行归一化、行切分与语法角色判定、末尾 trailer 段识别、Git trailer 行号配对
-//! 以及受控字段扫描；标题、正文与 trailer 规则全部只消费 `&CommitDocument`，不再各自
-//! 重复拆行或猜位置。
+//! 统一完成换行归一化、行切分与语法角色判定、末尾 trailer 段识别、Git trailer 行号与
+//! 键值范围配对以及受控字段扫描；标题、正文与 trailer 规则全部只消费 `&CommitDocument`，
+//! 不再各自重复拆行、扫描受控字段或重算字节区间。
 
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
@@ -26,6 +26,14 @@ pub(crate) enum LineRole {
     Footer,
 }
 
+/// 单行 `Key: value` 的预计算字节区间（均为行内左闭右开字节偏移）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FieldSpans {
+    pub(crate) line: (usize, usize),
+    pub(crate) key: (usize, usize),
+    pub(crate) value: (usize, usize),
+}
+
 /// 经 `git interpret-trailers --parse --no-divider` 解析、并与末尾段原文配对后的 trailer。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GitTrailer {
@@ -33,6 +41,8 @@ pub(crate) struct GitTrailer {
     pub(crate) value: String,
     /// 该 trailer 在提交信息中的 1 起始行号；未匹配到时为 `None`。
     pub(crate) line: Option<usize>,
+    /// 对应原文行的整行/键名/取值字节区间；未匹配到时为 `None`。
+    pub(crate) spans: Option<FieldSpans>,
 }
 
 impl GitTrailer {
@@ -50,6 +60,8 @@ pub(crate) struct RawKeyedLine {
     pub(crate) line: usize,
     /// 是否落在末尾 `trailer_block` 内。
     pub(crate) in_trailer_block: bool,
+    /// 该行的整行/键名/取值字节区间。
+    pub(crate) spans: FieldSpans,
 }
 
 /// 一次解析的提交消息不可变文档模型（IR）。
@@ -57,6 +69,7 @@ pub(crate) struct CommitDocument {
     normalized: String,
     line_ranges: Vec<(usize, usize)>,
     roles: Vec<LineRole>,
+    trailer_block: Option<RangeInclusive<usize>>,
     git_trailers: Vec<GitTrailer>,
     raw_keyed_lines: Vec<RawKeyedLine>,
 }
@@ -79,6 +92,7 @@ impl CommitDocument {
             normalized,
             line_ranges,
             roles,
+            trailer_block,
             git_trailers,
             raw_keyed_lines,
         }
@@ -141,36 +155,17 @@ impl CommitDocument {
             })
     }
 
+    /// 末尾 trailer 段在 `lines` 中的 0 起始闭区间（与 Git trailer 段边界一致）。
+    pub(crate) fn trailer_block(&self) -> Option<RangeInclusive<usize>> {
+        self.trailer_block.clone()
+    }
+
     pub(crate) fn git_trailers(&self) -> &[GitTrailer] {
         &self.git_trailers
     }
 
     pub(crate) fn raw_keyed_lines(&self) -> &[RawKeyedLine] {
         &self.raw_keyed_lines
-    }
-
-    /// 整行标记区间：用于 AI 署名等按行级定位的违规。
-    pub(crate) fn line_full_span(&self, line: Option<usize>) -> Option<(usize, usize)> {
-        let source = self.line(line?)?;
-        (!source.is_empty()).then_some((0, source.len()))
-    }
-
-    /// 提取某行 `Key: value` 的键名或取值字节区间。
-    pub(crate) fn line_key_or_value_span(
-        &self,
-        line: Option<usize>,
-        key_only: bool,
-    ) -> Option<(usize, usize)> {
-        let source = self.line(line?)?;
-        let colon = source.find(':')?;
-        if key_only {
-            let start = source.len() - source.trim_start().len();
-            Some((start, colon))
-        } else {
-            let after = &source[colon + 1..];
-            let value_start = colon + 1 + after.len() - after.trim_start().len();
-            Some((value_start, source.len()))
-        }
     }
 
     /// 在指定 1 起始行号处构造诊断；行号缺失或越界时退化为纯文本，不猜行。
@@ -227,16 +222,24 @@ pub(crate) fn strip_commit_message_comments(message: &str) -> (String, LineMap) 
 }
 
 fn collect_line_ranges(text: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for line in text.lines() {
-        let offset = line.as_ptr() as usize - text.as_ptr() as usize;
-        let end = offset + line.len();
-        ranges.push((offset, end));
-        start = end;
-    }
-    let _ = start;
-    ranges
+    text.lines()
+        .map(|line| {
+            let offset = line.as_ptr() as usize - text.as_ptr() as usize;
+            (offset, offset + line.len())
+        })
+        .collect()
+}
+
+fn compute_field_spans(source: &str) -> Option<FieldSpans> {
+    let colon = source.find(':')?;
+    let key_start = source.len() - source.trim_start().len();
+    let after = &source[colon + 1..];
+    let value_start = colon + 1 + after.len() - after.trim_start().len();
+    Some(FieldSpans {
+        line: (0, source.len()),
+        key: (key_start, colon),
+        value: (value_start, source.len()),
+    })
 }
 
 fn pair_git_trailers(
@@ -267,10 +270,12 @@ fn pair_git_trailers(
                 break;
             }
         }
+        let spans = matched.and_then(|index| compute_field_spans(source_lines[index]));
         trailers.push(GitTrailer {
             key,
             value,
             line: matched.map(|index| index + 1),
+            spans,
         });
     }
     trailers
@@ -300,18 +305,20 @@ fn collect_raw_keyed_lines(
         .enumerate()
         .filter_map(|(index, line)| {
             let (key, value) = parse_controlled_key_value(line)?;
+            let spans = compute_field_spans(line)?;
             let in_trailer_block = trailer_block.is_some_and(|range| range.contains(&index));
             Some(RawKeyedLine {
                 key: key.to_string(),
                 value: value.to_string(),
                 line: index + 1,
                 in_trailer_block,
+                spans,
             })
         })
         .collect()
 }
 
-pub(crate) fn parse_controlled_key_value(line: &str) -> Option<(&'static str, &str)> {
+fn parse_controlled_key_value(line: &str) -> Option<(&'static str, &str)> {
     let (token, value) = line.trim().split_once(':')?;
     let key = controlled_key(token.trim())?;
     Some((key, value.trim()))
@@ -408,4 +415,43 @@ fn is_trailer_like(line: &str) -> bool {
     chars.next().is_some_and(|ch| ch.is_ascii_alphanumeric())
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
         && (value.is_empty() || value.starts_with(' '))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_trailer_block_and_precomputed_field_spans() {
+        let message =
+            "docs: 更新规范\n\nHarness: openai/codex/cli\nModel : vendor/unknown\nRefs: #1675\n";
+        let doc = CommitDocument::build(
+            message,
+            vec![
+                ("Harness".to_string(), "openai/codex/cli".to_string()),
+                ("Model".to_string(), "vendor/unknown".to_string()),
+                ("Refs".to_string(), "#1675".to_string()),
+            ],
+        );
+
+        assert_eq!(doc.trailer_block(), Some(2..=4));
+
+        let model_trailer = &doc.git_trailers()[1];
+        assert_eq!(model_trailer.line, Some(4));
+        let model_line = doc.line(4).expect("line 4");
+        let spans = model_trailer.spans.expect("paired trailer spans");
+        assert_eq!(&model_line[spans.key.0..spans.key.1], "Model ");
+        assert_eq!(&model_line[spans.value.0..spans.value.1], "vendor/unknown");
+        assert_eq!(&model_line[spans.line.0..spans.line.1], model_line);
+
+        assert_eq!(doc.raw_keyed_lines().len(), 3);
+        assert!(
+            doc.raw_keyed_lines()
+                .iter()
+                .all(|line| line.in_trailer_block)
+        );
+        let raw_model = &doc.raw_keyed_lines()[1];
+        assert_eq!(raw_model.line, 4);
+        assert_eq!(raw_model.spans, spans);
+    }
 }
