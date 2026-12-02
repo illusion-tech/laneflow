@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-road-editing-source-and-geometry-frontend"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-26"
+revised_date = "2026-12-02"
 summary = "定义道路编辑来源与几何编制前端。"
 scope = "道路编辑状态、有类型道路编辑模型、几何编制前端、程序化生成器接入、 来源持久化编码与 topology/geometry MIR 降阶"
 related = ["adr-0020", "adr-0021", "adr-0023", "adr-0025", "design-compiler-foundation", "design-network-compiler", "design-shared-static-network"]
@@ -222,6 +222,9 @@ LIR 保存规范 `f32` 折线及派生静态语义。
 
 ### 6.2 横断面编制入口
 <a id="cross-section-authoring"></a>
+
+以下为 LFRE 8 的生产入口。LFRE 9 的目标合同在区段和走廊上另行登记相邻车道间隔，
+使标称车道宽、支撑区间与跨越规则可分别编辑和读回。字段、精确版本切换及独立验证见[相邻车道间隔][lane-gap-support]。
 
 #1524 在 LFRE 6 的走廊、区段和车道声明上补齐可编辑输入。写方选择走廊的开放范围，
 并在结构边界的所属对象上登记局部区间。下列字段始于 LFRE 7，现行 LFRE 8 沿用相同编号。
@@ -1256,6 +1259,7 @@ production 依赖或实现。
 [portable-artifact-bindings]: portable-canonical-artifact.md#41-bindings-与来源池登记
 [portable-artifact]: portable-canonical-artifact.md
 [lateral-geometry]: cross-section-stationing-and-lateral-geometry.md#cross-section-publication
+[lane-gap-support]: cross-section-stationing-and-lateral-geometry.md#lane-gap-support
 [native-curve-error]: ../adr/0022-authoring-curve-and-canonical-polyline-error-budgets.md#native-curve-bounds
 [asam-arc]: https://publications.pages.asam.net/standards/ASAM_OpenDRIVE/ASAM_OpenDRIVE_Specification/v1.8.1/specification/09_geometries/09_05_arc.html
 [asam-spiral]: https://publications.pages.asam.net/standards/ASAM_OpenDRIVE/ASAM_OpenDRIVE_Specification/v1.8.1/specification/09_geometries/09_04_spiral.html

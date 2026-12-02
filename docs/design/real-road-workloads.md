@@ -328,10 +328,9 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
 时中心距为 3.20 m。全部加宽到 3.30 m 会把两侧外缘各外移 50 mm。插入 0.10 m 的设施带
 可以保留中心距，但设施带不提供车轮支撑，两侧也不再构成 `handoff_targets` 的相邻车道。
 三车道直段对照把中间车道加宽到 3.40 m，能同时保持三个中心和两条外缘，却把两条间隔
-都写成了中间车道的路幅。实现须扩展 LFRE 的相邻车道声明、LFCA 的站位与横断面载荷及其
-修订校验，使标称车道与有宽度的间隔能分别读回。共享静态查询和 Runtime 应据此核对四轮支撑、
-前杠交接、整车扫过和车尾释放。格式布局、版本与相应差异/恢复验证由共享合同设计落实。
-[横断面与车轮支撑][handoff-targets]
+都写成了中间车道的路幅。LFRE 9 的目标合同独立声明间隔宽度及具名支撑区间。LFCA 9 将其与
+标称车道路幅和既有定向规则配对读回，供四轮支撑、前杠交接和车尾释放使用。格式布局、
+修订绑定及固定片段的实现验收见[相邻车道间隔][lane-gap-support]。
 
 **固定源的验收边界。** 全网 2,843 对相邻外部车道中，128 对按 3.30 m 平移后通过现行
 直线、长度及端点位置判定。把真实机动提供的首末切向一并代入，同一全长直线判定通过 0 对。
@@ -1054,6 +1053,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-population-v2-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1053-lust-population-v2/README.md
 [host-route-steps]: traffic-observation-and-routing-integration.md#host-static-routing
 [handoff-targets]: cross-section-stationing-and-lateral-geometry.md#handoff-targets
+[lane-gap-support]: cross-section-stationing-and-lateral-geometry.md#lane-gap-support
 [route-registration]: route-system.md
 [sumo-lanes]: https://sumo.dlr.de/docs/Networks/SUMO_Road_Networks.html#lanes
 [lust-v2-release]: https://github.com/lcodeca/LuSTScenario/releases/tag/v2.0
