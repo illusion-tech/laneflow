@@ -57,6 +57,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 - [LF-SYNTH 规范输入交付][doc-design-lf-synth-input-bundle] — 持续维护；无生效取代。定义正式合成规模、规范输入和受检交付。
 - [LF-SYNTH-v2 表现与测量接线][doc-design-lf-synth-measurement] — 已接受；无生效取代。定义合成工作负载的表现选择、帧输入和计时接线。
 - [LuST / Bevy 个体人口调节契约][doc-design-lust-bevy-population-control] — 已接受；无生效取代。定义 LuST 与 Bevy 示例层的人口调节。
+- [LuST 乘用车型的工程几何][doc-design-lust-passenger-vehicle-geometry] — 已接受；无生效取代。定义固定 LuST 六款乘用车型的工程几何、材料绑定与具名机动的通行证据。
 - [路网编译器与共享静态路网][doc-design-network-compiler] — 已接受；无生效取代。定义静态路网编译架构、实体身份和规范化。
 - [数值表示与精度][doc-design-numeric-representation] — 已接受；无生效取代。定义编制、交通与空间数值表示的分层。
 - [操作系统计数器读取][doc-design-os-probe] — 已接受；无生效取代。定义本进程与整机操作系统计数器读取。
@@ -119,6 +120,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 [doc-design-lf-synth-input-bundle]: lf-synth-input-bundle.md
 [doc-design-lf-synth-measurement]: lf-synth-measurement.md
 [doc-design-lust-bevy-population-control]: lust-bevy-population-control.md
+[doc-design-lust-passenger-vehicle-geometry]: lust-passenger-vehicle-geometry.md
 [doc-design-network-compiler]: network-compiler.md
 [doc-design-numeric-representation]: numeric-representation.md
 [doc-design-os-probe]: os-probe.md
