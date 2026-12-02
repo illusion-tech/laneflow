@@ -10,7 +10,7 @@ use crate::{
     GeometryDirectionProfile, RoadEditingInputViolation,
 };
 
-const FORMAT_VERSION: u32 = 8;
+const FORMAT_VERSION: u32 = 9;
 mod boundary;
 mod policy;
 
@@ -308,9 +308,13 @@ impl<'limits> RoadEditingSourceWriter<'limits> {
         }
         if declarations.iter().any(|row| match row {
             RoadEditingDeclaration::RoadCorridor(c) => {
-                c.coverage() == CrossSectionCoverage::Complete || !c.boundary_extents().is_empty()
+                c.coverage() == CrossSectionCoverage::Complete
+                    || !c.boundary_extents().is_empty()
+                    || !c.lane_gaps().is_empty()
             }
-            RoadEditingDeclaration::RoadSection(s) => !s.boundary_extents().is_empty(),
+            RoadEditingDeclaration::RoadSection(s) => {
+                !s.boundary_extents().is_empty() || !s.lane_gaps().is_empty()
+            }
             RoadEditingDeclaration::AuthoringLane(lane) => lane.supports_wheel().is_some(),
             _ => false,
         }) {
@@ -574,6 +578,7 @@ fn encode_road_corridor<'fbb>(
 ) -> runtime::WIPOffset<wire::RoadCorridor<'fbb>> {
     let key = fbb.create_string(value.road_corridor_key());
     let extents = boundary::encode_extents(fbb, value.boundary_extents());
+    let gaps = boundary::encode_gaps(fbb, value.lane_gaps());
     let alignment = fbb.create_string(value.road_alignment().key());
     let reference_section = create_reference(fbb, value.reference_section());
     let reference_lane = create_reference(fbb, value.reference_lane());
@@ -623,6 +628,7 @@ fn encode_road_corridor<'fbb>(
                 CrossSectionCoverage::Complete => wire::CrossSectionCoverage::Complete,
             },
             boundary_extents: Some(extents),
+            lane_gaps: Some(gaps),
             canvas_selection: canvas,
         },
     )
@@ -633,6 +639,7 @@ fn encode_road_section<'fbb>(
     value: &RoadSectionInput,
 ) -> runtime::WIPOffset<wire::RoadSection<'fbb>> {
     let extents = boundary::encode_extents(fbb, value.boundary_extents());
+    let gaps = boundary::encode_gaps(fbb, value.lane_gaps());
     let key = fbb.create_string(value.road_section_key());
     let kind_id = fbb.create_string(value.kind_id());
     let lanes = create_reference_vector(fbb, value.authoring_lanes());
@@ -643,6 +650,7 @@ fn encode_road_section<'fbb>(
         &wire::RoadSectionArgs {
             road_section_key: Some(key),
             boundary_extents: Some(extents),
+            lane_gaps: Some(gaps),
             kind_id: Some(kind_id),
             authoring_lanes: Some(lanes),
             canvas_selection: canvas,

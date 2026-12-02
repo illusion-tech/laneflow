@@ -13,6 +13,30 @@ pub enum CrossSectionCoverage {
     Complete,
 }
 
+/// 标称路幅之间可支撑车轮的闭站位区间。
+#[derive(Clone, Debug, PartialEq)]
+pub struct GapSupportInput {
+    /// 在本间隔内唯一的名字。
+    pub local_key: Box<str>,
+    /// 低站位端。
+    pub low: BoundaryStation,
+    /// 高站位端。
+    pub high: BoundaryStation,
+}
+
+/// 紧邻有序成员之间的实际宽度，具名支撑和有向跨越许可分别声明。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaneGapInput {
+    /// 参考方向的左侧成员。
+    pub left: BoundaryMemberInput,
+    /// 参考方向的右侧成员。
+    pub right: BoundaryMemberInput,
+    /// 走廊两端的线性宽度剖面。
+    pub width: LinearWidthProfile,
+    /// 能连续支撑车轮的区间。空集合仍保留路幅间距。
+    pub support: Vec<GapSupportInput>,
+}
+
 /// 边界两侧的成员，按走向参考方向从左向右排列。
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum BoundaryMemberInput {
@@ -212,12 +236,124 @@ pub enum BoundaryOwner<'a> {
     Section(&'a RoadSectionReference),
 }
 
+impl BoundaryOwner<'_> {
+    fn wire<'a>(
+        self,
+        root: wire::RoadEditingSource<'a>,
+    ) -> Option<super::super::boundary::Owner<'a>> {
+        match self {
+            BoundaryOwner::Corridor(r) if r.module_namespace().is_none() => root
+                .road_corridors()
+                .iter()
+                .find(|v| r.local_key() == v.road_corridor_key())
+                .map(super::super::boundary::Owner::Corridor),
+            BoundaryOwner::Section(r) if r.module_namespace().is_none() => root
+                .road_sections()
+                .iter()
+                .find(|v| {
+                    v.road_section_key() == r.local_key() && r.owner_keys().eq([v.road_corridor()])
+                })
+                .map(super::super::boundary::Owner::Section),
+            _ => None,
+        }
+    }
+}
+
+impl LaneGapInput {
+    /// 从受检来源读回所有者内的间隔及具名支撑，供编辑后重新发布。
+    ///
+    /// # Errors
+    ///
+    /// 来源模块、成员引用、支撑字段或读取预算无效时返回诊断。
+    pub fn read_from(
+        input: super::super::RoadEditingModuleInput<'_>,
+        owner: BoundaryOwner<'_>,
+        limits: &crate::CompileProfile,
+    ) -> Result<Option<Box<[Self]>>, DiagnosticBundle> {
+        use crate::ledger::{Ledger, LedgerStage, PassLabel, Plan};
+        let ledger = Ledger::new(limits.operation_budget());
+        let verified = super::super::reader::verify_source_in(input, limits, 0, 0, &ledger)?;
+        let Some(owner) = owner.wire(verified.root()) else {
+            return Ok(None);
+        };
+        let gaps = owner.gaps();
+        let mut plan = Plan::ZERO.array::<Self>(gaps.len());
+        for g in gaps {
+            for m in [g.left(), g.right()] {
+                plan = plan
+                    .array::<u8>(m.entity_reference().len())
+                    .array::<Box<str>>(2);
+            }
+            plan = plan.array::<GapSupportInput>(g.support().len());
+            for s in g.support() {
+                plan = plan.array::<u8>(s.local_key().len());
+            }
+        }
+        let pass = ledger.admit_pass(
+            PassLabel::new(LedgerStage::Admission, "road-editing-read-gaps"),
+            plan,
+        )?;
+        let grant = pass.grant_bytes(plan.bytes().unwrap_or(u64::MAX))?;
+        let rows = gaps
+            .iter()
+            .map(|g| {
+                Ok(Self {
+                    left: member(g.left())?,
+                    right: member(g.right())?,
+                    width: LinearWidthProfile::from_wire(g.width())?,
+                    support: g
+                        .support()
+                        .iter()
+                        .map(|s| {
+                            Ok(GapSupportInput {
+                                local_key: s.local_key().into(),
+                                low: BoundaryStation::from_wire(s.low()).map_err(bad)?,
+                                high: BoundaryStation::from_wire(s.high()).map_err(bad)?,
+                            })
+                        })
+                        .collect::<Result<_, DiagnosticBundle>>()?,
+                })
+            })
+            .collect::<Result<_, DiagnosticBundle>>()?;
+        drop(grant);
+        pass.finish(0)?;
+        Ok(Some(rows))
+    }
+}
+
 pub(in crate::road_editing) fn local_key_valid(name: &str) -> bool {
     (1..=53).contains(&name.len())
         && name.as_bytes()[0].is_ascii_alphanumeric()
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._:/-".contains(&c))
+}
+
+fn reference<K: EntityKindMarker>(
+    value: &str,
+) -> Result<RoadEditingReference<K>, DiagnosticBundle> {
+    let mut parts = value.rsplitn(2, '>');
+    let local = parts
+        .next()
+        .ok_or_else(|| bad("boundaryMember.entityReference"))?;
+    let owners = parts
+        .next()
+        .ok_or_else(|| bad("boundaryMember.entityReference"))?;
+    RoadEditingReference::owner_scoped(owners.split('>').map(str::to_owned).collect(), local)
+}
+fn member(m: wire::BoundaryMember<'_>) -> Result<BoundaryMemberInput, DiagnosticBundle> {
+    Ok(match m.kind() {
+        wire::BoundaryMemberKind::RoadSection => {
+            BoundaryMemberInput::RoadSection(reference(m.entity_reference())?)
+        }
+        wire::BoundaryMemberKind::FacilityBand => {
+            BoundaryMemberInput::FacilityBand(reference(m.entity_reference())?)
+        }
+        wire::BoundaryMemberKind::AuthoringLane => {
+            BoundaryMemberInput::AuthoringLane(reference(m.entity_reference())?)
+        }
+        _ => return Err(bad("boundaryMember.kind")),
+    })
 }
 
 impl BoundaryExtentInput {
@@ -235,21 +371,7 @@ impl BoundaryExtentInput {
         let ledger = Ledger::new(limits.operation_budget());
         let verified = super::super::reader::verify_source_in(input, limits, 0, 0, &ledger)?;
         let root = verified.root();
-        let extents = match owner {
-            BoundaryOwner::Corridor(r) if r.module_namespace().is_none() => root
-                .road_corridors()
-                .iter()
-                .find(|v| r.local_key() == v.road_corridor_key())
-                .map(|v| v.boundary_extents()),
-            BoundaryOwner::Section(r) if r.module_namespace().is_none() => root
-                .road_sections()
-                .iter()
-                .find(|v| {
-                    v.road_section_key() == r.local_key() && r.owner_keys().eq([v.road_corridor()])
-                })
-                .map(|v| v.boundary_extents()),
-            _ => None,
-        };
+        let extents = owner.wire(root).map(|o| o.extents());
         let Some(extents) = extents else {
             return Ok(None);
         };
@@ -277,35 +399,6 @@ impl BoundaryExtentInput {
     }
 
     fn from_wire(e: wire::BoundaryExtent<'_>) -> Result<Self, DiagnosticBundle> {
-        fn reference<K: EntityKindMarker>(
-            value: &str,
-        ) -> Result<RoadEditingReference<K>, DiagnosticBundle> {
-            let mut parts = value.rsplitn(2, '>');
-            let local = parts
-                .next()
-                .ok_or_else(|| bad("boundaryMember.entityReference"))?;
-            let owners = parts
-                .next()
-                .ok_or_else(|| bad("boundaryMember.entityReference"))?;
-            RoadEditingReference::owner_scoped(
-                owners.split('>').map(str::to_owned).collect(),
-                local,
-            )
-        }
-        fn member(m: wire::BoundaryMember<'_>) -> Result<BoundaryMemberInput, DiagnosticBundle> {
-            Ok(match m.kind() {
-                wire::BoundaryMemberKind::RoadSection => {
-                    BoundaryMemberInput::RoadSection(reference(m.entity_reference())?)
-                }
-                wire::BoundaryMemberKind::FacilityBand => {
-                    BoundaryMemberInput::FacilityBand(reference(m.entity_reference())?)
-                }
-                wire::BoundaryMemberKind::AuthoringLane => {
-                    BoundaryMemberInput::AuthoringLane(reference(m.entity_reference())?)
-                }
-                _ => return Err(bad("boundaryMember.kind")),
-            })
-        }
         Ok(Self {
             left: member(e.left())?,
             right: member(e.right())?,

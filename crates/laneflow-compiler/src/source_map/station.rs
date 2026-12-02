@@ -5,6 +5,17 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) enum StationTarget {
     Width,
+    Gap {
+        left: u32,
+        widths: [u32; 2],
+    },
+    Support {
+        gap: u32,
+        corridor: u32,
+        declaration: Arc<crate::road_editing::gap::Gap>,
+        index: usize,
+        stations: [u64; 2],
+    },
     Surface {
         stations: [u64; 2],
     },
@@ -94,6 +105,45 @@ pub(super) fn visit<'a, E>(
             },
             &s.source,
         )?;
+    }
+    for group in p
+        .gaps
+        .chunk_by(|a, b| a.section_element == b.section_element)
+    {
+        let (kind, owner) = corridor
+            .extent_owner(lir, group[0].section_element)
+            .expect("resolved lane gap owner");
+        let mut next = 0;
+        for (i, g) in group.iter().enumerate() {
+            row(
+                kind,
+                owner,
+                43,
+                i as u32,
+                StationTarget::Gap {
+                    left: g.declaration.left,
+                    widths: g.widths_mm,
+                },
+                &g.declaration.source,
+            )?;
+            for (j, s) in g.declaration.support.iter().enumerate() {
+                row(
+                    kind,
+                    owner,
+                    44,
+                    next,
+                    StationTarget::Support {
+                        gap: i as u32,
+                        corridor: corridor.ordinal.raw(),
+                        declaration: g.declaration.clone(),
+                        index: j,
+                        stations: g.stations[j].map(|n| n.0),
+                    },
+                    &s.source,
+                )?;
+                next += 1;
+            }
+        }
     }
     for group in p
         .extents

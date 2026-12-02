@@ -93,6 +93,42 @@ pub(crate) struct CrossingPermit {
     pub(crate) stations_m: [f64; 2],
 }
 
+/// 已与两条标称路幅的量化边缘核对的物理间隔。
+#[derive(Debug, PartialEq, Eq)]
+pub struct LaneGap {
+    /// 结构所有者。
+    pub owner: BoundaryOwner,
+    /// 走廊站位基准。
+    pub corridor: RoadCorridorOrdinal,
+    /// 从左至右的首成员位置。
+    pub left_index: u32,
+    /// 两条实际编制车道，按参考方向从左向右。
+    pub lanes: [AuthoringLaneOrdinal; 2],
+    /// 起点、终点处的标称间隔宽度。
+    pub widths_mm: [u32; 2],
+    pub(super) support: crate::RangeU32,
+    pub(super) covered: crate::RangeU32,
+}
+
+/// 同一间隔中的具名支撑。物理端面闭合，两端各有独立误差。
+#[derive(Debug, PartialEq, Eq)]
+pub struct GapSupport {
+    /// 所属修订中的起止锚点行号。
+    pub anchors: [u32; 2],
+    /// 低、高站位。
+    pub stations_mm: [u64; 2],
+    /// 对应端点的误差。
+    pub errors_mm: [u32; 2],
+    pub(super) name: [u8; 53],
+    pub(super) name_len: u8,
+}
+impl GapSupport {
+    /// 该间隔内的稳定名称。
+    pub fn local_key(&self) -> &str {
+        std::str::from_utf8(&self.name[..self.name_len as usize]).expect("checked ASCII key")
+    }
+}
+
 /// 车道的有向路幅及轮胎支承声明。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaneFootprint {

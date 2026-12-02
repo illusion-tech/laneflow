@@ -40,7 +40,7 @@ const PARTICIPANT_CLASS_KEY: &str = "car";
 pub(crate) const SUMO_LANE_WIDTH_METERS: f64 = 3.2;
 
 mod arrival;
-pub(crate) use arrival::LaneCuts;
+pub(crate) use arrival::{LaneCuts, layout_key};
 mod corridors;
 mod recovery;
 
@@ -103,7 +103,14 @@ pub(crate) fn compile_network_lfca(
     spatial: &SpatialPackage,
     internal_lanes: &HashSet<String>,
 ) -> Result<TopologyArtifacts> {
-    compile_with_arrivals(traffic, spatial, internal_lanes, &Arrivals::default()).map(|(a, _)| a)
+    compile_with_arrivals(
+        traffic,
+        spatial,
+        internal_lanes,
+        &Arrivals::default(),
+        false,
+    )
+    .map(|(a, _)| a)
 }
 
 pub(crate) fn compile_with_arrivals(
@@ -111,8 +118,17 @@ pub(crate) fn compile_with_arrivals(
     spatial: &SpatialPackage,
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
+    pinned_layout: bool,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
-    compile_network_lfca_inner(traffic, spatial, None, &[], internal_lanes, arrivals)
+    compile_network_lfca_inner(
+        traffic,
+        spatial,
+        None,
+        &[],
+        internal_lanes,
+        arrivals,
+        pinned_layout,
+    )
 }
 
 /// 诊断清单模式：不可行的 lane 记录诊断后使用占位程序继续处理，不产出
@@ -135,6 +151,7 @@ pub fn compile_network_lfca_with_infeasibility_report(
         weld_records,
         internal_lanes,
         &Arrivals::default(),
+        false,
     )
     .map(|(a, _)| a)
 }
@@ -149,6 +166,7 @@ fn compile_network_lfca_inner(
     weld_records: &[crate::convert::junction::StubWeldRecord],
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
+    pinned_layout: bool,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     let curve_by_edge = spatial
         .edges
@@ -171,6 +189,7 @@ fn compile_network_lfca_inner(
         approaches: &approach_edges,
         clamps: &clamps,
         keys: &keys,
+        pinned_layout,
     };
     compile_graph(
         traffic,
@@ -203,7 +222,8 @@ fn compile_graph(
     let mut diagnostic_entries = report.as_ref().map(|_| Vec::new());
     let limits = CompileProfile::single_network_1m_stable_entities();
     let config_text = format!(
-        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-2deg\nlane_crossing=verified-parallel-lanes\narrival={}\n",
+        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-2deg\nlane_crossing=verified-parallel-lanes\npinned_historical_layout={}\narrival={}\n",
+        geometry.pinned_layout,
         crate::convert::arrival::DERIVATION_ID
     );
     let header = re::RoadEditingModuleHeader::try_new(
@@ -213,7 +233,7 @@ fn compile_graph(
         re::RoadEditingProvenance::generated(
             GENERATOR_BUILD_ID,
             Sha256::digest(config_text.as_bytes()).into(),
-            Sha256::digest(b"lust-road-editing-v6-arrival-cuts").into(),
+            Sha256::digest(b"lust-road-editing-v9-lane-gaps").into(),
             None,
             PROVENANCE,
         )?,
@@ -482,6 +502,7 @@ struct EdgeGeometry<'a> {
     approaches: &'a HashSet<&'a str>,
     clamps: &'a geom::BoundaryClamps,
     keys: &'a HashMap<String, PathKeys>,
+    pinned_layout: bool,
 }
 
 impl EdgeGeometry<'_> {
@@ -519,10 +540,20 @@ fn add_edges(
     let mut standalone = HashMap::new();
     let frame = re::CanonicalFrameReference::local(LUST_FRAME_ID)?;
     let groups = if diagnostics.is_none() {
-        let groups = corridors::parallel_groups(&traffic.lane_graph.edges, curve_by_edge, clamps)?;
+        let groups = corridors::parallel_groups(
+            &traffic.lane_graph.edges,
+            curve_by_edge,
+            clamps,
+            geometry_sources.pinned_layout,
+            arrivals,
+        )?;
         #[cfg(test)]
         if matches!(mode, RecoveryMode::Network) {
-            observe::record_corridors(groups.values().filter_map(Option::as_deref));
+            observe::record_corridors(
+                groups
+                    .values()
+                    .filter_map(|g| g.as_ref().map(|group| group.lanes.as_slice())),
+            );
         }
         groups
     } else {
@@ -643,22 +674,15 @@ fn add_edges(
             ))?;
         }
         if let Some(group) = groups.get(edge.id.as_str()) {
-            if let Some(members) = group {
-                let mut offset = 0.0;
-                for (index, member) in members.iter().enumerate() {
-                    if index > 0 {
-                        offset += (members[index - 1].width + member.width) / 2.0;
-                    }
-                    cuts.map_lane(
-                        arrivals,
-                        member,
-                        curve_by_edge[member.id.as_str()],
-                        &geometry,
-                        &key,
-                        offset,
-                    )?;
-                }
-                corridors::add_corridor(builder, &frame, geometry, members, &cuts)?;
+            if let Some(group) = group {
+                group.emit(
+                    builder,
+                    &frame,
+                    geometry,
+                    curve_by_edge,
+                    arrivals,
+                    &mut cuts,
+                )?;
             }
             continue;
         }
@@ -668,48 +692,7 @@ fn add_edges(
         if approach_edges.contains(edge.id.as_str())
             || (diagnostics.is_none() && edge.road.is_some())
         {
-            let corridor_key = format!("{key}.road");
-            let section =
-                re::RoadSectionReference::owner_scoped(vec![corridor_key.clone()], "section")?;
-            let lane = re::AuthoringLaneReference::owner_scoped(
-                vec![corridor_key.clone(), "section".to_owned()],
-                "lane",
-            )?;
-            builder.add_alignment(re::RoadAlignmentInput::try_new(
-                &key,
-                frame.clone(),
-                geometry,
-            )?)?;
-            builder.add_declaration(re::RoadEditingDeclaration::RoadCorridor(
-                re::RoadCorridorInput::try_new(
-                    &corridor_key,
-                    re::RoadAlignmentReference::try_new(&key)?,
-                    0.0,
-                    re::RoadEditingStationEnd::AlignmentEnd,
-                    section.clone(),
-                    lane.clone(),
-                    vec![re::RoadEditingCorridorElement::RoadSection(section.clone())],
-                )?,
-            ))?;
-            builder.add_declaration(re::RoadEditingDeclaration::RoadSection(
-                re::RoadSectionInput::try_new(
-                    "section",
-                    "motorLane",
-                    vec![lane.clone()],
-                    re::RoadCorridorReference::local(&corridor_key)?,
-                )?,
-            ))?;
-            builder.add_declaration(re::RoadEditingDeclaration::AuthoringLane(cuts.split(
-                &edge.id,
-                re::AuthoringLaneInput::try_new(
-                    "lane",
-                    edge_ref(&key)?,
-                    re::RoadEditingLaneDirection::Forward,
-                    re::LinearWidthProfile::try_new(edge.width, edge.width)?,
-                    None,
-                    section,
-                )?,
-            )?))?;
+            add_single_lane(builder, &frame, geometry, &key, edge, &cuts, 0)?;
         } else {
             standalone.insert(edge.id.as_str(), geometry);
         }
@@ -739,6 +722,60 @@ fn add_edges(
         ))?;
     }
     Ok((cuts, recovered))
+}
+
+fn add_single_lane(
+    builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
+    frame: &re::CanonicalFrameReference,
+    geometry: re::RoadEditingCurveProgram,
+    key: &str,
+    edge: &crate::output::model::LaneEdge,
+    cuts: &LaneCuts,
+    part: usize,
+) -> Result<()> {
+    let corridor_key = format!("{key}.road");
+    let section = re::RoadSectionReference::owner_scoped(vec![corridor_key.clone()], "section")?;
+    let lane = re::AuthoringLaneReference::owner_scoped(
+        vec![corridor_key.clone(), "section".to_owned()],
+        "lane",
+    )?;
+    builder.add_alignment(re::RoadAlignmentInput::try_new(
+        key,
+        frame.clone(),
+        geometry,
+    )?)?;
+    builder.add_declaration(re::RoadEditingDeclaration::RoadCorridor(
+        re::RoadCorridorInput::try_new(
+            &corridor_key,
+            re::RoadAlignmentReference::try_new(key)?,
+            0.0,
+            re::RoadEditingStationEnd::AlignmentEnd,
+            section.clone(),
+            lane.clone(),
+            vec![re::RoadEditingCorridorElement::RoadSection(section.clone())],
+        )?,
+    ))?;
+    builder.add_declaration(re::RoadEditingDeclaration::RoadSection(
+        re::RoadSectionInput::try_new(
+            "section",
+            "motorLane",
+            vec![lane.clone()],
+            re::RoadCorridorReference::local(&corridor_key)?,
+        )?,
+    ))?;
+    builder.add_declaration(re::RoadEditingDeclaration::AuthoringLane(cuts.split_part(
+        &edge.id,
+        part,
+        re::AuthoringLaneInput::try_new(
+            "lane",
+            edge_ref(key)?,
+            re::RoadEditingLaneDirection::Forward,
+            re::LinearWidthProfile::try_new(edge.width, edge.width)?,
+            None,
+            section,
+        )?,
+    )?))?;
+    Ok(())
 }
 
 /// Local movement key within its junction owner: `sumo:J:A-to-B` -> `A-to-B`.

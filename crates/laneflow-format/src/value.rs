@@ -721,6 +721,19 @@ fn validate_station_mapping_row(table: u16, row: RowRef<'_>) -> Result<(), Forma
                 return Err(noncanonical(v));
             }
         }
+        12 => {
+            if !matches!(row.required(1)?.u16()?, 1 | 2)
+                || (row.required(4)?.u32()? == 0 && row.required(5)?.u32()? == 0)
+            {
+                return Err(row_binding_mismatch());
+            }
+        }
+        13 => {
+            validate_identity_ascii_token(row.required(2)?, 53)?;
+            if row.required(3)?.u32()? >= row.required(4)?.u32()? {
+                return Err(row_binding_mismatch());
+            }
+        }
         _ => unreachable!("registry checked station table"),
     }
     Ok(())
@@ -1205,7 +1218,7 @@ fn validate_lfsm_row(
             }
             require_exact_u32(row.required(5)?, 1)?;
             let frontend = row.required(6)?;
-            require_exact_u32(frontend, if language == 2 { 8 } else { 6 })?;
+            require_exact_u32(frontend, if language == 2 { 9 } else { 6 })?;
             visit_record_rows(row.required(12)?, |import| {
                 validate_identity_ascii_token(import.required(1)?, max_identity_ascii_bytes)
             })?;
@@ -1243,7 +1256,7 @@ fn validate_lfsm_row(
                 _ => return Err(unknown(role_field, u64::from(role))),
             };
             if owner != expected_owner
-                && !(matches!(role, 38 | 41 | 42) && owner == EntityKind::RoadSection)
+                && !(matches!(role, 38 | 41..=44) && owner == EntityKind::RoadSection)
             {
                 return Err(row_binding_mismatch());
             }
@@ -1262,7 +1275,7 @@ fn validate_owner_local_source(row: RowRef<'_>) -> Result<(), FormatError> {
     let expected_owner =
         owner_kind_for_source_role(role).ok_or_else(|| unknown(role_field, u64::from(role)))?;
     if owner != expected_owner
-        && !(matches!(role, 38 | 41 | 42) && owner == EntityKind::RoadSection)
+        && !(matches!(role, 38 | 41..=44) && owner == EntityKind::RoadSection)
     {
         return Err(row_binding_mismatch());
     }
@@ -1294,7 +1307,7 @@ fn owner_kind_for_source_role(role: u8) -> Option<EntityKind> {
         32 => Some(EntityKind::CanonicalFrame),
         33..=36 => Some(EntityKind::RightOfWayPolicySet),
         37 => Some(EntityKind::FacilityBand),
-        38 | 40..=42 => Some(EntityKind::RoadCorridor),
+        38 | 40..=44 => Some(EntityKind::RoadCorridor),
         39 => Some(EntityKind::AuthoringLane),
         _ => None,
     }
@@ -1387,7 +1400,7 @@ fn validate_owner_local_location(
     let owner_kind_field = row.required(16)?;
     let owner_kind = require_u8_range(owner_kind_field, 0, 1)?;
     let relation_field = row.required(17)?;
-    let relation = require_u8_range(relation_field, 0, 22)?;
+    let relation = require_u8_range(relation_field, 0, 24)?;
     let occurrence = require_u8_range(row.required(18)?, 0, 1)?;
     let (expected_owner, expected_occurrence, root) = road_relation_shape(relation);
 
@@ -1410,7 +1423,7 @@ fn validate_owner_local_location(
             };
             let owner_matches = if relation == 1 {
                 matches!(actual_owner, None | Some(EntityKind::LaneEdge))
-            } else if relation == 22 {
+            } else if (22..=24).contains(&relation) {
                 matches!(
                     actual_owner,
                     Some(EntityKind::RoadCorridor | EntityKind::RoadSection)
@@ -1479,6 +1492,8 @@ fn road_relation_shape(relation: u8) -> (Option<EntityKind>, u8, u16) {
         16..=19 => (Some(EntityKind::RightOfWayPolicySet), 1, 40),
         20..=21 => (Some(EntityKind::AuthoringLane), 0, 11),
         22 => (None, 1, 47),
+        23 => (None, 1, 53),
+        24 => (None, 1, 54),
         _ => (None, 0, 0),
     }
 }
@@ -1681,9 +1696,9 @@ fn struct_edge_target(step: PropertyStep) -> Option<u16> {
         (2, 2 | 3) => Some(0),
         (2, 4) => Some(1),
         (6, 0) | (3, 0) | (4, 0..=2) | (5, 4) => Some(2),
-        (11, 3) | (28, 2) => Some(3),
+        (11, 3) | (28, 2) | (53, 2) => Some(3),
         (34, 4) | (6, 2) => Some(4),
-        (47, 4 | 5) => Some(5),
+        (47, 4 | 5) | (54, 1 | 2) => Some(5),
         (51, 0 | 1) => Some(6),
         _ => None,
     }
@@ -1706,15 +1721,17 @@ fn table_edge_target(step: PropertyStep) -> Option<u16> {
         (0, 28) => Some(34),
         (40, 1) => Some(30),
         (40, 2..=5) => Some(41 + step.member - 2),
-        (47, 0 | 1) => Some(48),
+        (47, 0 | 1) | (53, 0 | 1) => Some(48),
+        (9, 11) | (10, 6) => Some(53),
+        (53, 3) => Some(54),
         _ => None,
     }
 }
 
 fn table_field_max(container: u16) -> Option<u16> {
-    const MAX: [u16; 53] = [
-        29, 3, 5, 0, 2, 4, 2, 3, 1, 10, 5, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2, 4, 2,
-        2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 5, 2, 3, 8, 1, 1, 6, 2, 9,
+    const MAX: [u16; 55] = [
+        29, 3, 5, 0, 2, 4, 2, 3, 1, 11, 6, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2, 4, 2,
+        2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 5, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
     ];
     MAX.get(usize::from(container)).copied()
 }
@@ -1785,7 +1802,7 @@ fn validate_lfsd_row(
 // LFSD 第八节使用稳定引用与解引用后的局部站位，数值均为紧密小端。
 fn validate_station_change(row: RowRef<'_>, base: SemanticDiffBaseKind) -> Result<(), FormatError> {
     let op = require_u8_range(row.required(1)?, 0, 2)?;
-    let kind = require_u8_range(row.required(2)?, 1, 11)?;
+    let kind = require_u8_range(row.required(2)?, 1, 13)?;
     let key = row.required(3)?;
     if (base == SemanticDiffBaseKind::Genesis && op != 0)
         || (op == 2 && row.required(4)?.value == row.required(5)?.value)
@@ -1797,7 +1814,31 @@ fn validate_station_change(row: RowRef<'_>, base: SemanticDiffBaseKind) -> Resul
             .and_then(|r| EntityKind::from_code(u16::from_le_bytes([r[0], r[1]])))
     };
     use EntityKind::{AuthoringLane, FacilityBand, LaneEdge, RoadCorridor, RoadSection};
-    if matches!(kind, 7 | 10 | 11) {
+    if matches!(kind, 12 | 13) {
+        let v = key.value;
+        if v.len() < 54
+            || !matches!(stable(v, 0), Some(RoadCorridor | RoadSection))
+            || stable(v, 18) != Some(AuthoringLane)
+            || stable(v, 36) != Some(AuthoringLane)
+            || v[18..36] == v[36..54]
+        {
+            return Err(noncanonical(key));
+        }
+        if kind == 12 && v.len() != 54
+            || kind == 13 && (v.len() < 56 || v.len() != 55 + usize::from(v[54]))
+        {
+            return Err(noncanonical(key));
+        }
+        if kind == 13 {
+            validate_identity_ascii_token(
+                FieldRef {
+                    value: &v[55..],
+                    ..key
+                },
+                53,
+            )?;
+        }
+    } else if matches!(kind, 7 | 10 | 11) {
         let v = key.value;
         if v.len() < 57
             || v.len() != 56 + usize::from(v[55])
@@ -1842,7 +1883,11 @@ fn validate_station_change(row: RowRef<'_>, base: SemanticDiffBaseKind) -> Resul
     for tag in [4, 5] {
         let Some(side) = row.field(tag) else { continue };
         let v = side.value;
-        if !(if kind == 11 {
+        if !(if kind == 12 {
+            v.len() == 8
+        } else if kind == 13 {
+            v.len() == 16
+        } else if kind == 11 {
             matches!(v.len(), 26 | 37)
         } else {
             v.len() == [20, 4, 19, 26, 20, 36, 16, 21, 118, 2][usize::from(kind) - 1]
@@ -1875,7 +1920,8 @@ fn validate_station_change(row: RowRef<'_>, base: SemanticDiffBaseKind) -> Resul
                     && valid_width([i32_at(16), i32_at(20), i32_at(24), i32_at(28)])
                     && u32_at(32) <= StationSpan::MAX_SOURCE_ERROR_MM
             }
-            7 => u64_at(0) < u64_at(8),
+            7 | 13 => u64_at(0) < u64_at(8),
+            12 => u32_at(0) != 0 || u32_at(4) != 0,
             8 => {
                 valid_width([i32_at(0), i32_at(4), i32_at(8), i32_at(12)])
                     && u32_at(16) <= StationSpan::MAX_SOURCE_ERROR_MM
@@ -3885,9 +3931,9 @@ mod tests {
 
     #[test]
     fn every_registered_property_path_shape_accepts_and_invalid_compositions_fail_closed() {
-        const TABLE_FIELD_MAX: [u16; 53] = [
-            29, 3, 5, 0, 2, 4, 2, 3, 1, 10, 5, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2,
-            4, 2, 2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 5, 2, 3, 8, 1, 1, 6, 2, 9,
+        const TABLE_FIELD_MAX: [u16; 55] = [
+            29, 3, 5, 0, 2, 4, 2, 3, 1, 11, 6, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2,
+            4, 2, 2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 5, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
         ];
         const STRUCT_MEMBER_MAX: [u16; 5] = [0, 0, 2, 1, 1];
         const STRUCT_EDGES: &[(u16, u16, u16)] = &[
@@ -4098,7 +4144,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(owner_kind_for_source_role(43), None);
+        assert_eq!(owner_kind_for_source_role(45), None);
     }
 
     #[test]
@@ -4142,8 +4188,8 @@ mod tests {
             (36, EntityKind::RightOfWayPolicySet),
         ];
         assert_eq!(owner_kind_for_source_role(0), None);
-        assert_eq!(owner_kind_for_source_role(43), None);
-        for role in [0_u8, 43] {
+        assert_eq!(owner_kind_for_source_role(45), None);
+        for role in [0_u8, 45] {
             let reserved = row_bytes(&[
                 field_bytes(
                     1,

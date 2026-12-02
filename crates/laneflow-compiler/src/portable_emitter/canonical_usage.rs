@@ -127,7 +127,9 @@ const fn lfca_projection(role: SourceRelationRole) -> Option<LfcaProjection> {
         | R::LaneFootprint
         | R::SurfaceSpan
         | R::BoundaryRule
-        | R::BoundaryObstacle => {
+        | R::BoundaryObstacle
+        | R::LaneGap
+        | R::GapSupport => {
             return None;
         }
     })

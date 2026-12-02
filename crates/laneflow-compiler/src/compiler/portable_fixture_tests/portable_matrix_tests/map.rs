@@ -58,6 +58,7 @@ fn source_resource_fixture_unit() -> CompilationUnit {
                             },
                         }]),
                         extents: Box::new([]),
+                        gaps: Box::new([]),
                         surface: Box::new([]),
                     }));
                     installed_station = true;

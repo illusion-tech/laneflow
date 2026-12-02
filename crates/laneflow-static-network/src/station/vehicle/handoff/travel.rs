@@ -199,13 +199,19 @@ impl Travel {
         to: Vector,
         velocity: Vector,
         speed: I,
+        horizontal_mean: [I; 2],
     ) -> Result<bool, Failure> {
         let h = I::meters(span[1] - span[0]);
         let mut chord2 = I::ZERO;
         let mut variance = I::ZERO;
         for i in 0..3 {
             let v = velocity[i];
-            let delta = (to[i] - from[i]).intersect(h * v).ok_or(Failure::Pose)?;
+            let mut delta = (to[i] - from[i]).intersect(h * v).ok_or(Failure::Pose)?;
+            if i != 1 {
+                delta = delta
+                    .intersect(h * horizontal_mean[i / 2])
+                    .ok_or(Failure::Pose)?;
+            }
             chord2 = chord2 + delta.square();
             variance = variance + (I::point(v.hi) - I::point(v.lo)).square();
         }
@@ -276,7 +282,19 @@ impl Travel {
                     let (heading, d_heading) = m.heading()?;
                     let rear = RearAxle::enclose(&c.surface, m.p, heading, c.query.axles, work)?;
                     let (v, speed) = rear.rate(c.query.axles, m.v, d_heading);
-                    self.segment(span, endpoints[0], endpoints[1], v, speed)
+                    // 中点速度的泰勒余项包围整段平均速度。它直接约束水平位移，
+                    // 避免两个带有世界坐标量化误差的端点相减后反复累加同一份不确定度。
+                    let width = span[1] - span[0];
+                    let middle = span[0] + width / 2;
+                    let Piece::Motion(mid) = c.trace.piece(&c.surface, [middle; 2], work)? else {
+                        return Err(Failure::Projection);
+                    };
+                    let half_nm = I::meters(width % 2) * I::point(0.5);
+                    let curvature = I::meters(width).square() / I::point(24.)
+                        + half_nm.square() * I::point(0.5);
+                    let horizontal_mean =
+                        std::array::from_fn(|i| mid.v[i] + half_nm * mid.a[i] + curvature * m.j[i]);
+                    self.segment(span, endpoints[0], endpoints[1], v, speed, horizontal_mean)
                         .map(|reached| Segment::Visited { reached })
                 }
             });

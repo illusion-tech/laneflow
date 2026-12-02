@@ -655,6 +655,7 @@ fn alignment_corridors_must_form_a_complete_station_partition() {
                     station_mapping_request: None,
                     complete: false,
                     extents: Box::default(),
+                    gaps: Box::new([]),
                     road_alignment_key: Arc::clone(&geometry.road_alignment_key),
                     road_alignment_key_span: geometry.road_alignment_key_span.clone(),
                     start_station_meters: second_start,

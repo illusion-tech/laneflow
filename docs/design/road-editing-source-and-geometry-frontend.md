@@ -118,7 +118,7 @@ FlatBuffers writer 与编译器 reader 必须共享验证规则，不得形成�
 
 ## 6. 几何正本
 
-LFRE 8 保存直线、三次贝塞尔、圆弧与回旋线的作者参数。其他原语由导入方转换，
+LFRE 9 保存直线、三次贝塞尔、圆弧与回旋线的作者参数。其他原语由导入方转换，
 并按所选 B1 档记录转换误差。MIR 按 ADR 0022 执行站位计算、偏移和确定性细分。
 LIR 保存规范 `f32` 折线及派生静态语义。
 
@@ -223,12 +223,12 @@ LIR 保存规范 `f32` 折线及派生静态语义。
 ### 6.2 横断面编制入口
 <a id="cross-section-authoring"></a>
 
-以下为 LFRE 8 的生产入口。LFRE 9 的目标合同在区段和走廊上另行登记相邻车道间隔，
+LFRE 9 在区段和走廊上登记相邻车道间隔，
 使标称车道宽、支撑区间与跨越规则可分别编辑和读回。字段、精确版本切换及独立验证见[相邻车道间隔][lane-gap-support]。
 
 #1524 在 LFRE 6 的走廊、区段和车道声明上补齐可编辑输入。写方选择走廊的开放范围，
-并在结构边界的所属对象上登记局部区间。下列字段始于 LFRE 7，现行 LFRE 8 沿用相同编号。
-对应的道路编辑前端为 8、几何语义为 5、LFSM 为 9，完整版本组合见 §9.5。
+并在结构边界的所属对象上登记局部区间。下列字段始于 LFRE 7，现行 LFRE 9 沿用相同编号。
+对应的道路编辑前端为 9、几何语义为 6、LFSM 为 10，完整版本组合见 §9.5。
 制品字段、误差和比较规则沿用[走廊共享里程与横断面几何 §3.2–3.3][lateral-geometry]。
 
 - `RoadCorridor.9 cross_section_coverage:CrossSectionCoverage = None` 取代 LFRE 6
@@ -379,7 +379,7 @@ table BoundaryExtent {
 ### 9.1 已选择的 production 编码：按模块保存的 FlatBuffers 来源缓冲区
 
 生产来源编码使用 LaneFlow 自有的**道路编辑来源缓冲区**
-（Road Editing Source Buffer）`LF-ROAD-EDITING-SOURCE-v8`：
+（Road Editing Source Buffer）`LF-ROAD-EDITING-SOURCE-v9`：
 
 - 一个逻辑来源模块恰好对应一个 size-prefixed FlatBuffer；
 - FlatBuffers 根表固定为 `RoadEditingSource`，文件标识符固定为 ASCII `LFRE`；
@@ -429,7 +429,7 @@ FlatBuffers verifier 必须先证明全部被访问的 offset、vector、table�
 包含具名策略局部成员的 CanonicalSetOrdinal 规则。W2 将两个正式前端、共同
 AST/HIR/MIR/LIR 和来源投影接入该合同。
 
-schema 路径为 `schemas/road-editing/v8/road-editing.fbs`。
+schema 路径为 `schemas/road-editing/v9/road-editing.fbs`。
 字段级领域语义由同目录 README 与本设计共同冻结。`.fbs` 是精确
 wire shape 的机器事实来源；生成的 wire 类型只存在于私有、`publish = false` 的生成绑定
 边界，不进入 LaneFlow 公共 API、HIR/MIR/LIR 或 Adapter API。编译器在 verifier 成功后
@@ -447,7 +447,7 @@ schema 遵守以下闭合规则：
   字段语义竞争的全局 `Units` table；不使用 reflection、
   FlexBuffers、nested FlatBuffer、动态 schema 或 RPC；
 - `RoadAlignment` 保存道路走向，具有模块内稳定编辑键但不属于 Identity v1、不分配
-  `StableId128`。LFRE 8 的 24 个稳定声明 vector 对应 Identity kind `1..=24`。
+  `StableId128`。LFRE 9 的 24 个稳定声明 vector 对应 Identity kind `1..=24`。
   `RoadCorridor` 以 alignment key 和 station 区间引用走向，避免在每个走廊复制完整曲线；
 - 不使用尚未在预期 C++、C#、Rust 组合中形成共同稳定基线的 vector-of-union。曲线段和边界区间分别使用普通 union `CurveSegmentGeometry`、`BoundaryPayload`；
 - 当前 exact B1 schema 的每个 table 字段显式分配连续 `id`，enum 与 union discriminant
@@ -472,7 +472,7 @@ schema 遵守以下闭合规则：
   完整 owner-key tuple；不把 FlatBuffers
   table offset 当成领域身份或跨声明引用。
 
-LFRE 8 用于实体声明的顶层有类型 vector 覆盖以下 24 类 Identity v1 实体：
+LFRE 9 用于实体声明的顶层有类型 vector 覆盖以下 24 类 Identity v1 实体：
 `RoadCorridor`、`RoadSection`、`AuthoringLane`、`LaneEdge`、`Junction`、`Movement`、
 `ManeuverPath`、`ManeuverGate`、`WaitingZone`、`StopLine`、`SignalGroup`、`SignalController`、
 `SignalPhase`、`ParkingFacility`、`ParkingSpace`、`LaneGroup`、`FacilityBand`、
@@ -485,8 +485,8 @@ LFRE 8 用于实体声明的顶层有类型 vector 覆盖以下 24 类 Identity 
 和几何都不能替代稳定身份。
 
 根表使用 `LFRE` 与 size-prefixed `RoadEditingSource` envelope，绑定
-`format_version = 8`、Road Editing `frontendVersion = 8`、Identity registry revision 4、
-LFCA 8、LFSM 9 与 LFSD 7。`RightOfWayPolicySet`（kind 24）由根表 field 29 承载；
+`format_version = 9`、Road Editing `frontendVersion = 9`、Identity registry revision 4、
+LFCA 9、LFSM 10 与 LFSD 8。`RightOfWayPolicySet`（kind 24）由根表 field 29 承载；
 五张策略表的字段和来源路径见路权策略实施合同 §4.4。
 每种道路机动车型均须提供 `VehicleProfile.geometry`（字段 4）。几何预检先读取构型，刚性双轴车型须显式给出九个 SI 参数。对半挂、全挂和铰接公交，编译器在构型字段报告该构型尚未受支持。字段编号、单位与量化见[车型几何格式][vehicle-geometry-format]。
 field id `0..=17` 的含义及其余字段如下：
@@ -501,7 +501,7 @@ field id `0..=17` 的含义及其余字段如下：
 |       28 | `conflict_zone_regions`    | owner-local 可选 2.5D region；空向量表示 headless        |
 |       29 | `right_of_way_policy_sets` | 具名策略、共同法规值及证据、间隙、流/门规则四类局部成员  |
 
-LFRE 8 中停车与冲突相关 table 的 field id 与类型语义固定为：
+LFRE 9 中停车与冲突相关 table 的 field id 与类型语义固定为：
 
 ```text
 ParkingFacility:
@@ -564,7 +564,7 @@ string 必须缺失、不适用 scalar 必须为规范零。`Vec2F64` 的 member
 [`portable-canonical-artifact.md` §4.1][portable-artifact-bindings]
 唯一登记，schema declaration order 或生成语言 enum 不得另行改号。
 
-LFRE 8 根表包含 24 个可构造稳定声明向量；`conflict_zone_regions` 是
+LFRE 9 根表包含 24 个可构造稳定声明向量；`conflict_zone_regions` 是
 空间 owner-local 记录向量，不分配独立稳定身份。所有向量继续 required，语义上允许空。
 `ParkingSpace.parking_facility` 不进入泊位身份。每个 conflict passage 只保存 zone 与
 entry/exit `PathAnchor`；admission Gate 从同一 ManeuverPath 的 Gate 序列派生，不进入
@@ -572,7 +572,7 @@ entry/exit `PathAnchor`；admission Gate 从同一 ManeuverPath 的 Gate 序列�
 几何只能辅助验证与表现，不能生成或改写行为 passage。
 
 声明、owner-local 地址与 property path 必须逐项投影到
-[`portable-canonical-artifact.md`][portable-artifact] 的 LFSM 9 role
+[`portable-canonical-artifact.md`][portable-artifact] 的 LFSM 10 role
 13–16 / 30–32
 登记。生成的 Rust/C++/C# binding 与 known vectors 必须由同一 exact schema 和固定命令
 clean-regenerate。
@@ -721,12 +721,12 @@ v1 的物理局部性边界是**模块**，不是 FlatBuffers table：
 
 ### 9.5 版本、未知字段与摘要
 
-当前组合是 `format_version = 8`、Road Editing `frontendVersion = 8`、LFCA 8、LFSM 9 与
-LFSD 7。来源前端版本和 LFRE wire 版本分别精确校验。几何语义为 5，横断面能力与来源登记见 §6.2。
+当前组合是 `format_version = 9`、Road Editing `frontendVersion = 9`、LFCA 9、LFSM 10 与
+LFSD 8。来源前端版本和 LFRE wire 版本分别精确校验。几何语义为 6，横断面能力与来源登记见 §6.2。
 
 - 来源描述符固定使用 `SourceLanguage::RoadEditingSource = 2`、
-  `SourceLanguage::as_str() = "road-editing-source"` 和 `frontendVersion = 8`；
-- `format_version = 8` 是本 exact schema 的精确版本，不是“最低兼容版本”。
+  `SourceLanguage::as_str() = "road-editing-source"` 和 `frontendVersion = 9`；
+- `format_version = 9` 是本 exact schema 的精确版本，不是“最低兼容版本”。
   其它版本在语义读取前失败关闭，不提供迁移。
   该 exact schema 未作为稳定 public format 发布。任何可能让旧 bytes 被不同解释的 wire 或语义变化都必须
   再提升 `format_version` 及对应 frontend/geometry semantics code。internal family
@@ -738,7 +738,7 @@ LFSD 7。来源前端版本和 LFRE wire 版本分别精确校验。几何语义
   只要求 exact schema/codegen 再现、版本拒绝与同版本 known vectors；
 - 旧工具可能在结构 verifier 后看到新版本，但必须在任何 LaneFlow 语义 lowering 和
   规模相关分配前拒绝；不能依靠未知字段忽略完成跨版本 round trip；
-- 攻击性输入或错误 writer 在 `format_version = 8` 下附带的未知 vtable slot 语义上无效
+- 攻击性输入或错误 writer 在 `format_version = 9` 下附带的未知 vtable slot 语义上无效
   并被忽略，但仍计入来源字节、verifier apparent size 与精确来源摘要。根表无
   `static_routes` 字段。其它未冻结空位不在本合同另设拒绝表；
 - FlatBuffers bytes 不是 LaneFlow 规范语义编码。`sourceDocumentDigest` 绑定收到的精确
@@ -1166,9 +1166,9 @@ Rust runtime 固定为 crates.io `flatbuffers = 25.12.19`：Apache-2.0、MSRV 1.
 `flatc version 25.12.19`。仓库根目录的精确生成 argv 固定为：
 
 ```text
-flatc --rust -o crates/laneflow-road-editing-wire/src/generated schemas/road-editing/v8/road-editing.fbs
-flatc --cpp -o target/road-editing-codegen/cpp schemas/road-editing/v8/road-editing.fbs
-flatc --csharp -o target/road-editing-codegen/csharp schemas/road-editing/v8/road-editing.fbs
+flatc --rust -o crates/laneflow-road-editing-wire/src/generated schemas/road-editing/v9/road-editing.fbs
+flatc --cpp -o target/road-editing-codegen/cpp schemas/road-editing/v9/road-editing.fbs
+flatc --csharp -o target/road-editing-codegen/csharp schemas/road-editing/v9/road-editing.fbs
 ```
 
 只有 Rust 的 `road-editing_generated.rs` 提交仓库；C++/C# 输出只用于跨语言 fixture 与
@@ -1189,7 +1189,7 @@ production 依赖或实现。
 以下矩阵是已选择 size-prefixed FlatBuffers 编码的实现与验证要求：
 
 - size prefix、`LFRE`、版本、checked exact length、截断、trailing bytes、错位 offset、
-  非法 vtable/vector/string/union 的 known vectors；唯一接受 `format_version = 8`，
+  非法 vtable/vector/string/union 的 known vectors；唯一接受 `format_version = 9`，
   其余未知槽仍忽略；
 - verifier 的 `max_depth`、`max_tables`、`max_apparent_size` 以及 required presence、未知
   enum/union、非法数字、字符串/集合边界和 owner-local 关系的正负测试；
@@ -1220,14 +1220,14 @@ production 依赖或实现。
 
 道路编辑入口与其余官方前端共同受
 `LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES` 的来源处理限额、规范路网容量与编译器控制存续内存约束；暂存与 file-backed
-制品字节由资源账本报告，不另设配置档上限。资源测试必须从现行 `LF-ROAD-EDITING-SOURCE-v8` writer 生成输入，并报告
+制品字节由资源账本报告，不另设配置档上限。资源测试必须从现行 `LF-ROAD-EDITING-SOURCE-v9` writer 生成输入，并报告
 实际模块 bytes、声明/关系/几何点计数、scratch、retained capacity 与峰值内存；不得把已删除
 的 v1 workload、旧 JSON fixture 或单次观测继续当作当前机器事实来源。
 
 [`road-editing-source-semantic-seed-v1.json`][semantic-seed-json]
 和 [`road-editing-source-reference-machine-v1.json`][reference-machine-json]
 只保留为历史研究证据，不进入现行 schema、fixture、配置档或生产读取路径。任何新的道路编辑
-专项 workload 必须基于现行 LFRE 8 输入另分配标识符，并与其生成器、exact bytes 和测量环境一起冻结。
+专项 workload 必须基于现行 LFRE 9 输入另分配标识符，并与其生成器、exact bytes 和测量环境一起冻结。
 
 ## 11. 兼容和清理边界
 

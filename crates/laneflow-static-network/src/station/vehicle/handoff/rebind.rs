@@ -159,11 +159,11 @@ impl SharedNetworkRevision {
         old_sources: &HandoffSourceEvidence<'_>,
         new_sources: &HandoffSourceEvidence<'_>,
     ) -> Result<HandoffBinding, Failure> {
-        if old != base.bind_handoff_window(old.revision(), old.window())? {
+        if old != base.bind_route_handoff_window(old.revision(), old.window())? {
             return Err(Failure::Binding);
         }
-        let new =
-            self.bind_handoff_window(self.network_revision(), target_window(base, self, old)?)?;
+        let new = self
+            .bind_route_handoff_window(self.network_revision(), target_window(base, self, old)?)?;
         if old.window().stations_mm != new.window().stations_mm
             || old.increasing() != new.increasing()
             || old.common_stations_mm() != new.common_stations_mm()

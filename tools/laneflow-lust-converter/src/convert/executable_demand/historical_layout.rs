@@ -1,4 +1,4 @@
-//! #1652：原始机动与孤立直段的对照分开编译。每次由固定 checkout 读取 LuST 坐标。
+//! 从固定 LuST 输入核对原线、完整路口机动、目录登记和实际车辆交接。
 
 use super::{STEP, VTYPES, install_world};
 use crate::{
@@ -13,8 +13,8 @@ use crate::{
 };
 use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_runtime::{
-    RouteHandoffOccurrence, RouteHandoffRequest, RouteHandoffSpeedPlanError, RouteHandoffTrial,
-    RouteRegisterInput, TickInput, VehicleSpawnInput, VehicleStatus, WorldPolicySelection,
+    RouteHandoffOccurrence, RouteHandoffRequest, RouteHandoffTrial, RouteRegisterInput, TickInput,
+    VehicleSpawnInput, VehicleStatus, WorldPolicySelection,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, SPATIAL_JOIN_POSITION_TOLERANCE_METERS, VehicleProfileId,
@@ -23,7 +23,7 @@ use laneflow_static_contract::{
 use laneflow_static_network::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
     build_shared_network_revision,
-    vehicle::{Failure, GeometryWorkLimits, HandoffOutcome, HandoffTargetsError},
+    vehicle::{GeometryWorkLimits, HandoffOutcome, HandoffTargetsError},
 };
 use std::{ops::Bound::Included, path::PathBuf, sync::Arc};
 
@@ -36,13 +36,16 @@ const THROUGH: [&str; 5] = [
     "--30528#27_1",
 ];
 
-fn pinned_network() -> SumoNetwork {
+fn pinned_network() -> (SumoNetwork, ReportSource) {
     let root = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("LUST_SOURCE_DIR"));
     let source = prepare_verified_lust_inputs(&root).unwrap();
-    parse_sumo_network_xml(source.net_xml()).unwrap()
+    (
+        parse_sumo_network_xml(source.net_xml()).unwrap(),
+        source.report_source().clone(),
+    )
 }
 
-fn compile_slice(net: &SumoNetwork) -> Arc<SharedNetworkRevision> {
+fn compile_slice(net: &SumoNetwork, source: &ReportSource) -> Arc<SharedNetworkRevision> {
     let vtypes = parse_vtypes_xml(VTYPES).unwrap();
     let profiles = convert_vehicle_profiles(&select_passenger_vtypes(&vtypes).unwrap()).unwrap();
     let built = convert_network_topology_with_tll_and_profiles(
@@ -50,7 +53,7 @@ fn compile_slice(net: &SumoNetwork) -> Arc<SharedNetworkRevision> {
         &[],
         &profiles,
         &TopologyConvertOptions::default(),
-        ReportSource::unverified_unknown(),
+        source.clone(),
     )
     .unwrap();
     let lfca =
@@ -92,9 +95,14 @@ fn check_endpoints(revision: &SharedNetworkRevision, net: &SumoNetwork) {
     let poses = revision.spatial().unwrap().lane_pose().unwrap();
     for lane in &net.lanes {
         let edge = edge_ordinal(revision, &lane.laneflow_id()).unwrap();
+        let head = edge_ordinal(
+            revision,
+            &crate::output::emit::layout_key(&lane.laneflow_id(), 0),
+        )
+        .unwrap_or(edge);
         let line = poses.lane_geometry(edge).unwrap();
         for (actual, raw) in [
-            line.points().first().unwrap(),
+            poses.lane_geometry(head).unwrap().points().first().unwrap(),
             line.points().last().unwrap(),
         ]
         .into_iter()
@@ -115,7 +123,9 @@ fn check_endpoints(revision: &SharedNetworkRevision, net: &SumoNetwork) {
 #[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
 fn historical_layout_original_maneuvers() {
-    let mut net = pinned_network();
+    let (mut net, source) = pinned_network();
+    // SUMO 在终到道路的 0 号车道上派生人口到达站位，即便直行机动通往 1 号车道。
+    let arrival_reference = net.lane("--30528#27_0").unwrap().clone();
     // 选中两次直行的完整来源链，同时保留中间道路的全部车道。
     net.lanes
         .retain(|lane| lane.edge_id == ROAD || THROUGH.contains(&lane.id.as_str()));
@@ -141,10 +151,65 @@ fn historical_layout_original_maneuvers() {
     }
     net.tl_logics.clear();
     assert_eq!((net.connections.len(), net.junctions.len()), (4, 2));
-    let revision = compile_slice(&net);
+    let mut catalog_net = net.clone();
+    catalog_net.lanes.push(arrival_reference);
+    check_source_catalog(&catalog_net, &source);
+    let (revision, observation) =
+        crate::output::emit::observe::capture_source(|| compile_slice(&net, &source));
+    let stripped = crate::output::emit::registration_fixture::withdraw_gap_support(
+        observation.source_module.unwrap(),
+    )
+    .unwrap();
+    let unsupported = super::checked_revision(&stripped).unwrap();
+    assert_ne!(revision.network_revision(), unsupported.network_revision());
     check_endpoints(&revision, &net);
     let edges = THROUGH.map(|lane| edge_ordinal(&revision, &format!("sumo:{lane}")).unwrap());
-    assert_no_target(&revision, edges[2]);
+    let middle = [0, 1, 2].map(|i| {
+        edge_ordinal(
+            &revision,
+            &crate::output::emit::layout_key(&format!("sumo:{ROAD}_{i}"), 1),
+        )
+        .expect("shared straight interior")
+    });
+    let approach = edge_ordinal(
+        &revision,
+        &crate::output::emit::layout_key(&format!("sumo:{ROAD}_1"), 0),
+    )
+    .unwrap();
+    for [a, b] in [[0, 1], [1, 0], [1, 2], [2, 1]] {
+        let target = revision
+            .handoff_targets(middle[a], None)
+            .unwrap()
+            .find(|t| t.edges()[1] == middle[b])
+            .unwrap();
+        let stations = target.allowed_stations_mm().next().unwrap();
+        let other = unsupported
+            .handoff_targets(middle[a], None)
+            .unwrap()
+            .find(|t| t.edges()[1] == middle[b])
+            .unwrap();
+        let (gap, support) = unsupported
+            .lane_gap(other.owner(), other.left_index())
+            .unwrap()
+            .unwrap();
+        assert_eq!(gap.widths_mm, [100; 2]);
+        assert!(support.is_empty());
+        assert_eq!(other.allowed_stations_mm().count(), 0);
+        assert!(
+            unsupported
+                .bind_route_handoff_window(unsupported.network_revision(), other.window(stations))
+                .is_err()
+        );
+    }
+    let edges = [
+        edges[0], edges[1], approach, middle[1], edges[2], edges[3], edges[4],
+    ];
+    for cap in [approach, edges[4]] {
+        assert_no_target(&revision, cap);
+    }
+    for direction in [[middle[0], middle[1]], [middle[1], middle[0]]] {
+        check_control_motion(&revision, direction, Frame::Lust);
+    }
     let lines = revision.spatial().unwrap().lane_pose().unwrap();
     for pair in edges.windows(2) {
         let from = lines.lane_geometry(pair[0]).unwrap();
@@ -170,7 +235,7 @@ fn historical_layout_original_maneuvers() {
             0,
         ))
         .unwrap();
-    let mut seen = [false; 5];
+    let mut seen = [false; 7];
     for _ in 0..4_000 {
         world.step(TickInput::new(STEP)).unwrap();
         let state = world.vehicle(vehicle).unwrap();
@@ -183,6 +248,72 @@ fn historical_layout_original_maneuvers() {
     assert_eq!(
         world.vehicle(vehicle).unwrap().status(),
         VehicleStatus::Completed
+    );
+}
+
+/// 原道路同车道的接缝切分和人口到达切分须能同时从目录读回。
+fn check_source_catalog(network: &SumoNetwork, source: &ReportSource) {
+    use crate::convert::topology::convert_static_with_due;
+    let due = r#"<routes><vehicle id="cross-both" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="--30528#29 --30528#28 --30528#27"/></vehicle>
+        <vehicle id="finish-inside" type="passenger1" depart="28801" departPos="random" arrivalPos="random"><route edges="--30528#29 --30528#28"/></vehicle></routes>"#;
+    let vehicles = crate::sumo::parse_due_routes_xml_filtered(due, 0, |_, _| true).unwrap();
+    let vtypes = parse_vtypes_xml(VTYPES).unwrap();
+    let profiles = convert_vehicle_profiles(&select_passenger_vtypes(&vtypes).unwrap()).unwrap();
+    let convert = |vehicles: &[crate::sumo::DueVehicle]| {
+        convert_static_with_due(
+            network,
+            &[],
+            &profiles,
+            vehicles,
+            &TopologyConvertOptions::default(),
+            source.clone(),
+        )
+    };
+    // #27 上的路口修复曲线没有通过来源到达站位证明。完整机动可行驶，人口到达点另行核验。
+    let failure = convert(&vehicles[..1]).unwrap_err().to_string();
+    assert!(
+        failure.contains("missing verified arrival station mapping")
+            && failure.contains("--30528#27"),
+        "{failure}"
+    );
+    let artifacts = convert(&vehicles[1..]).unwrap();
+    let revision = super::checked_revision(&artifacts.topology.network_lfca).unwrap();
+    let manifest = super::build_manifest_toml(&artifacts, false).unwrap();
+    let routes = super::read_route_catalog(
+        &revision,
+        &manifest,
+        artifacts.routes_toml.as_deref().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(routes.len(), 1);
+    let incoming = edge_ordinal(&revision, &format!("sumo:{}", THROUGH[1])).unwrap();
+    let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
+    let input = routes.into_values().next().unwrap();
+    assert!(input.edges().contains(&incoming));
+    let terminal = *input.edges().last().unwrap();
+    let route = world.register_route(input).unwrap();
+    let vehicle = world
+        .spawn_vehicle(VehicleSpawnInput::new(
+            passenger(&revision),
+            route,
+            0,
+            5_000,
+            0,
+        ))
+        .unwrap();
+    for _ in 0..4_000 {
+        world.step(TickInput::new(STEP)).unwrap();
+        if world.vehicle(vehicle).unwrap().status() == VehicleStatus::Completed {
+            break;
+        }
+    }
+    let state = world.vehicle(vehicle).unwrap();
+    assert_eq!(
+        (state.status(), state.progress_mm()),
+        (
+            VehicleStatus::Completed,
+            revision.traffic().lane_lengths_millimetres()[terminal.index()]
+        )
     );
 }
 
@@ -249,6 +380,52 @@ fn interior(source: &SumoNetwork, frame: Frame) -> SumoNetwork {
     net
 }
 
+/// 在原直弦的法向上投影八个车身角点的姿态外包，独立找出最靠源侧的车身位置。
+fn body_inside_gap(
+    pose: &laneflow_static_network::vehicle::PoseBounds,
+    origin: [f64; 2],
+    normal: [f64; 2],
+    to_right: bool,
+    faces: [f64; 2],
+) -> bool {
+    let mut nearest = if to_right {
+        [f64::NEG_INFINITY; 2]
+    } else {
+        [f64::INFINITY; 2]
+    };
+    for long in [-0.75, 4.25] {
+        for side in [-0.95, 0.95] {
+            for height in [-0.15, 1.15] {
+                let mut projected = [0.; 2];
+                for (axis, k) in [(0, 0), (2, 1)] {
+                    let mut xyz = pose.rear_m[axis].map(|v| v - origin[k]);
+                    for (bounds, amount) in [
+                        (pose.forward[axis], long),
+                        (pose.left[axis], side),
+                        (pose.up[axis], height),
+                    ] {
+                        let x = bounds.map(|v| v * amount);
+                        xyz[0] += x[0].min(x[1]);
+                        xyz[1] += x[0].max(x[1]);
+                    }
+                    let x = xyz.map(|v| v * normal[k]);
+                    projected[0] += x[0].min(x[1]);
+                    projected[1] += x[0].max(x[1]);
+                }
+                nearest = std::array::from_fn(|i| {
+                    if to_right {
+                        nearest[i].max(projected[i])
+                    } else {
+                        nearest[i].min(projected[i])
+                    }
+                });
+            }
+        }
+    }
+    // 留出 5 mm 的来源几何误差；该拍车尾已经越过源路幅，尚在两缘之间。
+    nearest[0] > faces[1] + 0.005 && nearest[1] < faces[0] - 0.005
+}
+
 fn check_control_motion(
     revision: &Arc<SharedNetworkRevision>,
     direction: [LaneEdgeOrdinal; 2],
@@ -269,6 +446,24 @@ fn check_control_motion(
         assert_eq!(stations, [2, 40_998]);
     }
     assert!(stations[0] < 3_000 && stations[1] > 33_000);
+    let (gap, support) = revision
+        .lane_gap(target.owner(), target.left_index())
+        .unwrap()
+        .unwrap();
+    assert_eq!(gap.widths_mm, [100; 2]);
+    assert_eq!(support.len(), 1);
+    let rel = revision.traffic().relations();
+    let to_right = rel.lane_edge_authoring_lane(direction[0]) == Some(gap.lanes[0]);
+    let map = revision.station_mapping();
+    let faces = [
+        map.lane_footprint(gap.lanes[0]).unwrap().ends_mm[0][1],
+        map.lane_footprint(gap.lanes[1]).unwrap().ends_mm[0][0],
+    ]
+    .map(|x| f64::from(x) / 1000.);
+    let frame_id = map.surface_spans(gap.corridor)[0].frame;
+    let (base, heading) = map.surface_frame_at(gap.corridor, frame_id, 0).unwrap();
+    let origin = [base[0], base[2]];
+    let normal = [heading[1], -heading[0]];
     let input = RouteRegisterInput::new(direction).with_handoffs(vec![RouteHandoffOccurrence {
         revision: revision.network_revision(),
         source_index: 0,
@@ -287,10 +482,11 @@ fn check_control_motion(
     };
     let bound = world.bind_route_handoffs(&input, input.handoffs()).unwrap();
     let preview = world.preview_route_handoff_at(&bound, 0, &trial).unwrap();
-    assert!(matches!(
-        preview.report.outcome,
-        HandoffOutcome::Located { .. }
-    ));
+    assert!(
+        matches!(preview.report.outcome, HandoffOutcome::Located { .. }),
+        "{:?}",
+        preview.report
+    );
     let plan = world.preview_route_handoff_speed_plan(
         &bound,
         0,
@@ -317,34 +513,75 @@ fn check_control_motion(
             }],
         )
         .unwrap();
-    if let Err(problem) = plan {
-        assert!(frame == Frame::Lust);
-        assert_eq!(
-            problem,
-            RouteHandoffSpeedPlanError::Travel {
-                reason: Failure::WorkLimit,
-                work: trial.limits.tracks
-            }
-        );
-        assert!(world.vehicle_route_handoffs(vehicle).next().is_none());
-        assert_eq!(world.vehicle(vehicle).unwrap().route_edge_index(), 0);
-        return;
-    }
+    plan.expect("speed plan at original coordinates");
     assert!(world.vehicle_route_handoffs(vehicle).next().is_some());
     let mut front = false;
     let mut cleared = false;
+    use laneflow_runtime::{
+        ExecutionConfig, SnapshotRestoreLimits, TrafficWorld, VehicleHandle,
+        deterministic_state_digest, encode_lfrs, restore_lfrs,
+    };
+    let digest =
+        |w: &TrafficWorld| deterministic_state_digest(&w.capture_snapshot().unwrap()).unwrap();
+    let mut cold: Option<(TrafficWorld, VehicleHandle)> = None;
+    let mut compared_next = false;
     for _ in 0..3_000 {
         world.step(TickInput::new(STEP)).unwrap();
+        if let Some((w, _)) = &mut cold {
+            w.step(TickInput::new(STEP)).unwrap();
+            if !compared_next {
+                assert_eq!(digest(w), digest(&world));
+                compared_next = true;
+            }
+        }
         let state = world.vehicle(vehicle).unwrap();
         let reservation = world.vehicle_route_handoffs(vehicle).next();
         front |= state.route_edge_index() == 1 && reservation.is_some_and(|r| r.front_handed_off);
+        if cold.is_none()
+            && front
+            && reservation.is_some_and(|r| (15_000..24_000).contains(&r.rear_travel_mm))
+        {
+            let geometry = world.committed_handoff_geometry(vehicle).unwrap().unwrap();
+            if body_inside_gap(&geometry.pose, origin, normal, to_right, faces) {
+                assert!(geometry.footprint.sides.iter().all(Option::is_some));
+                let snapshot = world.capture_snapshot().unwrap();
+                let restored = restore_lfrs(
+                    &encode_lfrs(&snapshot),
+                    revision.clone(),
+                    world.committed_source().clone(),
+                    world.config(),
+                    ExecutionConfig::new(std::num::NonZeroU32::MIN),
+                    SnapshotRestoreLimits::new(16 << 20, 4 << 10),
+                )
+                .unwrap();
+                let handle = restored
+                    .vehicle_handle(snapshot.vehicles()[0].snapshot_vehicle_id())
+                    .unwrap();
+                let recovered = restored
+                    .world()
+                    .committed_handoff_geometry(handle)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    (recovered.front_handed_off, recovered.footprint),
+                    (true, geometry.footprint)
+                );
+                cold = Some((restored.into_world(), handle));
+            }
+        }
         cleared |= front && reservation.is_none();
         if state.status() == VehicleStatus::Completed {
             break;
         }
     }
     let state = world.vehicle(vehicle).unwrap();
-    assert!(front && cleared);
+    assert!(front && cleared && compared_next);
+    let (cold, restored_vehicle) = cold.expect("saved while rear was inside the physical gap");
+    assert_eq!(digest(&cold), digest(&world));
+    assert_eq!(
+        cold.vehicle(restored_vehicle).unwrap().status(),
+        VehicleStatus::Completed
+    );
     assert_eq!(
         (state.status(), state.route_edge_index()),
         (VehicleStatus::Completed, 1)
@@ -358,20 +595,17 @@ fn check_control_motion(
 #[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
 fn historical_layout_interior_support_control() {
-    let source = pinned_network();
+    let (input, source) = pinned_network();
     for frame in [Frame::Lust, Frame::LaneLocal] {
-        let mut net = interior(&source, frame);
-        let original = compile_slice(&net);
-        check_endpoints(&original, &net);
+        let mut net = interior(&input, frame);
+        let unverified = compile_slice(&net, &ReportSource::unverified_unknown());
         for lane in &net.lanes {
             assert_no_target(
-                &original,
-                edge_ordinal(&original, &lane.laneflow_id()).unwrap(),
+                &unverified,
+                edge_ordinal(&unverified, &lane.laneflow_id()).unwrap(),
             );
         }
-        // 3.20/3.40/3.20 的物理对照能保持中心与外缘。读回的中间路幅清楚标出修改。
-        net.lanes.iter_mut().find(|l| l.index == 1).unwrap().width = Some("3.4".parse().unwrap());
-        let revision = compile_slice(&net);
+        let revision = compile_slice(&net, &source);
         check_endpoints(&revision, &net);
         let edges =
             [0, 1, 2].map(|i| edge_ordinal(&revision, &format!("sumo:{ROAD}_{i}")).unwrap());
@@ -397,7 +631,7 @@ fn historical_layout_interior_support_control() {
                 .lane_edge_authoring_lane(*edge)
                 .unwrap();
             let footprint = revision.station_mapping().lane_footprint(lane).unwrap();
-            let expected = [[1600, -1600], [-1600, -5000], [-5000, -8200]][i];
+            let expected = [[1600, -1600], [-1700, -4900], [-5000, -8200]][i];
             assert_eq!(footprint.ends_mm, [expected; 2]);
             assert!(footprint.supports_wheel);
         }
@@ -410,9 +644,9 @@ fn historical_layout_interior_support_control() {
             .unwrap()
             .passenger
             .change_left = crate::sumo::net::Crossing::PassengerDenied;
-        let denied = compile_slice(&net);
+        let denied = compile_slice(&net, &source);
         let class = profile_class(&denied, "sumo:passenger1").unwrap();
-        for (from, to) in [(0, 1), (1, 0)] {
+        for (from, to) in [(0, 1), (1, 0), (1, 2), (2, 1)] {
             let [a, b] =
                 [from, to].map(|i| edge_ordinal(&denied, &format!("sumo:{ROAD}_{i}")).unwrap());
             let t = denied
@@ -421,7 +655,10 @@ fn historical_layout_interior_support_control() {
                 .find(|t| t.edges()[1] == b)
                 .unwrap();
             assert_eq!(t.common_stations_mm(), [Included(0), Included(41_000)]);
-            assert_eq!(t.allowed_stations_mm().count(), usize::from(from == 1));
+            assert_eq!(
+                t.allowed_stations_mm().count(),
+                usize::from((from, to) != (0, 1))
+            );
         }
     }
 }

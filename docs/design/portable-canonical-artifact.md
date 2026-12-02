@@ -29,34 +29,34 @@ related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "design-c
 
 ## 1. 规范结论
 
-LFCA 8 的策略表和机动方向按
+LFCA 9 的策略表和机动方向按
 [`traffic-runtime-right-of-way-policy.md`][right-of-way] §4.1 登记。
 该实施合同 §4.3、§4.4、§8 还约束策略的差异语义、来源映射与运行时的整体升级；单个格式
 登记不代表策略编制、共享静态路网或冲突裁决已经交付，完整组合必须按该合同原子发布。
 
-LFCA 8 第九节使用毫米字段，同单位进入 LFSM 9 的物理站位键和 LFSD 7 的成员值。旧版须从来源重新编制。字段、误差舍入和切点冲突条件见[共享里程 §2.8][shared-station]。
+LFCA 9 第九节使用毫米字段，同单位进入 LFSM 10 的物理站位键和 LFSD 8 的成员值。旧版须从来源重新编制。字段、误差舍入和切点冲突条件见[共享里程 §2.8][shared-station]。
 
 对象集合只有四种。LFCA、LFSM 与 LFSD 使用同一套分块节格式；LFCP 继续使用
 非分块 singleton 节：
 
 | 对象           | magic  | 对象版本 | 节数 | 逻辑表种类 | 作用                                               |
 | -------------- | ------ | -------: | ---: | ---------: | -------------------------------------------------- |
-| 可移植规范制品 | `LFCA` |        8 |    9 |         49 | 目标无关的规范静态路网语义与编译 provenance        |
-| 来源映射       | `LFSM` |        9 |    5 |          8 | LFCA 实体、owner-local occurrence 与来源位置的映射 |
-| 语义差异       | `LFSD` |        7 |    8 |          8 | 两个受绑定 LFCA 修订之间的可重算语义差异           |
+| 可移植规范制品 | `LFCA` |        9 |    9 |         51 | 目标无关的规范静态路网语义与编译 provenance        |
+| 来源映射       | `LFSM` |       10 |    5 |          8 | LFCA 实体、owner-local occurrence 与来源位置的映射 |
+| 语义差异       | `LFSD` |        8 |    8 |          8 | 两个受绑定 LFCA 修订之间的可重算语义差异           |
 | 规范发布描述符 | `LFCP` |        2 |    3 |          3 | LFCA/LFSM exact bytes 与发布 provenance 的最小闭合 |
 
 格式轴固定为：
 
 ```text
-canonicalFormatVersion                = 7
+canonicalFormatVersion                = 9
 identityEncodingVersion               = 1
 identityRegistryRevision              = 4
 networkRevisionDerivationVersion      = 2
 constraintContractVersion             = 3
 staticExecutionContractVersion        = 5
-sourceMapFormatVersion                = 8
-semanticDiffFormatVersion             = 6
+sourceMapFormatVersion                = 10
+semanticDiffFormatVersion             = 8
 canonicalPublicationDescriptorVersion = 2
 ```
 
@@ -149,7 +149,7 @@ FieldV1 :=
   valueBytes[valueByteLength]
 ```
 
-LFCA 8、LFSM 9 与 LFSD 7 的每个 section 使用 `sectionFormatVersion = 2`，section
+LFCA 9、LFSM 10 与 LFSD 8 的每个 section 使用 `sectionFormatVersion = 2`，section
 exact bytes 为一个 `ChunkedSectionPreambleV1`、紧随其后的 chunk directory 和所有
 `TableV1` chunk。LFCP 2 继续使用 `sectionFormatVersion = 1`，每节直接保存一张
 singleton `TableV1`，不增加空洞或兼容分支。
@@ -328,7 +328,7 @@ An ObjectPreambleV1 is formatted as follows:
 | 结构                         | offset |   宽度 | 字段                       | 约束                                   |
 | ---------------------------- | -----: | -----: | -------------------------- | -------------------------------------- |
 | `ObjectPreambleV1`           | `0x00` |      4 | `magic`                    | 对象专用 ASCII magic                   |
-|                              | `0x04` |      2 | `formatVersion`            | LFCA=8，LFSM=9，LFSD=7，LFCP=2         |
+|                              | `0x04` |      2 | `formatVersion`            | LFCA=9，LFSM=10，LFSD=8，LFCP=2         |
 |                              | `0x06` |      2 | `headerByteLength`         | `32`                                   |
 |                              | `0x08` |      4 | `flags`                    | `0`                                    |
 |                              | `0x0c` |      4 | `sectionCount`             | 对象登记节数                           |
@@ -380,7 +380,7 @@ chunk 表达，不伪造空 `TableV1`。
 `count:u32 || item:u32[count]`；`RecordVector` 为 `count:u32 || RowV1[count]`，只允许
 登记表明确声明的一层内嵌行。
 
-## 3. LFCA 8
+## 3. LFCA 9
 
 ### 3.1 节登记
 
@@ -398,7 +398,7 @@ chunk 表达，不伪造空 `TableV1`。
 
 九节必须全部存在。headless 用 `SpatialPresence.spatialPresent = 0` 表达，不删除空间节。
 
-LFCA 8 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32 + 9 * 24`）：
+LFCA 9 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32 + 9 * 24`）：
 
 ```text
     +---------------------------------------------------------------+
@@ -444,9 +444,9 @@ LFCA 8 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32
     +---------------------------------------------------------------+
 ```
 
-第九节登记十一张逻辑表。基本映射使用表 1 至 7，完整横断面增加表 8 至 11 的路幅、路面区间、跨越规则和实体。各表按实际非空块写入，开放范围、误差上限与字段登记见[共享里程与横向几何 §2.7、§3.3][shared-station]。
+第九节登记十三张逻辑表。基本映射使用表 1 至 7，完整横断面在表 8 至 11 保存路幅、路面区间、跨越规则和实体。各表按实际非空块写入，开放范围、误差上限与字段登记见[共享里程与横向几何 §2.7、§3.3][shared-station]。
 
-上述为 LFCA 8 的生产布局。LFCA 9 的目标合同在同一语义节增加表 12、13，分别登记相邻车道间隔与具名车轮支撑。
+表 12、13 分别登记相邻车道间隔与具名车轮支撑。
 配套的 LFSM 10 按来源字段追溯，LFSD 8 按稳定物理车道对比较两端。完整字段与切换验收见[相邻车道间隔][lane-gap-support]。
 
 [lane-gap-support]: cross-section-stationing-and-lateral-geometry.md#lane-gap-support
@@ -456,7 +456,7 @@ LFCA 8 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32
 `ContractVersions(0x0001)` 只有一张 `ContractVersions(0x0001)` singleton：
 
 ```text
-1:canonicalFormatVersion:u16:R                 (=8)
+1:canonicalFormatVersion:u16:R                 (=9)
 2:identityEncodingVersion:u16:R                (=1)
 3:identityRegistryRevision:u16:R               (=4)
 4:networkRevisionDerivationVersion:u16:R       (=2)
@@ -655,7 +655,7 @@ Gate 时才允许 `EdgeBoundary`。官方来源准入必须规范化为这一表
 等价 variant 失败关闭；不得让 Gate ordinal 决定路径顺序。admission Gate 必须从规范化
 entry 位置唯一派生，不进入 LFCA passage row。
 
-上表连同 §3.4 的车型几何、`CanonicalIdentity.identityFields` 及 §3.7 的策略 evidenceKeys 已穷举 LFCA 8 的全部 `RecordVector` 行布局；
+上表连同 §3.4 的车型几何、`CanonicalIdentity.identityFields` 及 §3.7 的策略 evidenceKeys 已穷举 LFCA 9 的全部 `RecordVector` 行布局；
 这些内嵌行均不得再含 `RecordVector`。任何未登记的内嵌字段、额外 tag 或第二层嵌套失败关闭。
 
 #### 3.4.1 身份、ordinal 与所有权闭合
@@ -776,7 +776,7 @@ source 各含 1..=128 个 Unicode scalar，全对象 regulation 的 `(jurisdicti
 #### 道路机动车型几何的制品格式
 
 [道路机动车型合同][vehicle-profile-geometry]要求所有道路机动车型具备完整几何，
-包括只用于普通跟驰的车型。首版记录表示刚性双轴、前轮转向且前后轮距相同的构型。以下条款规定 LFCA 8 的编制与读回。
+包括只用于普通跟驰的车型。首版记录表示刚性双轴、前轮转向且前后轮距相同的构型。以下条款规定 LFCA 9 的编制与读回。
 
 在 `VehicleProfile` 增加必需的 tag 11，类型为 `RecordVector`，恰含一行。沿用表内
 已有的车长和车型身份。将九个新值放入一行内嵌记录后，外层共 11 个字段，满足
@@ -809,7 +809,7 @@ binary32。源零发布为正零，极小正值可降至正零，超出 binary32
 
 两种编制输入按下列方式发布该记录。
 
-- **道路编辑。** LFRE 8 的 `VehicleProfile` 字段 4 `geometry` 引用
+- **道路编辑。** LFRE 9 的 `VehicleProfile` 字段 4 `geometry` 引用
   `RoadVehicleGeometry` 表。该引用允许在 FlatBuffers 的结构校验阶段缺省，
   随后的编制准入要求每个车型显式提供整组。九个字段的 field id 为 0 至 8，与上表 tag 1 至 9
   逐项对应。来源均为 `double = null`，前七项以米计，后两项以弧度及弧度每秒计。
@@ -817,15 +817,15 @@ binary32。源零发布为正零，极小正值可降至正零，超出 binary32
   `2` 为半挂，`3` 为全挂，`4` 为铰接公交。编制准入先读构型，缺省定位到构型字段；
   零、未知值及尚未支持的构型须带车型身份报告。仅对支持的构型逐项核对九个数值，
   显式零后悬可以通过，省略后悬拒绝。
-  LFSM 9 为该表登记 table code 52，车型的属性路径由 `33.4` 进入 `52.0..9`。
+  LFSM 10 为该表登记 table code 52，车型的属性路径由 `33.4` 进入 `52.0..9`。
   缺整组定位到车型的字段 4，缺单项定位到对应叶字段；结构损坏沿用 wire 诊断。
 - **合成前端。** 在车型来源记录原有的七个 IIDM 量之后，追加同一构型编码的一字节，再按上表顺序写七个规范毫米值
   及两个规范 binary32 值，以小端序编码，共 37 字节。编码和来源长度预检使用同一
   顺序与宽度，诊断沿用该声明的来源跨度。
 
-发布组合为 LFRE 8、道路编辑前端 8、合成前端 6、LFCA 8、LFSM 9、LFSD 7、LFCP 2。
+发布组合为 LFRE 9、道路编辑前端 9、合成前端 6、LFCA 9、LFSM 10、LFSD 8、LFCP 2。
 静态身份继续使用既有车型键。第三节实体表进入修订派生 v2 的规范载荷，因此仅更改一个
-规范几何值也会改变修订。LFSD 在两份 LFCA 8 的同一身份车型间比较完整 tag 11；
+规范几何值也会改变修订。LFSD 在两份 LFCA 9 的同一身份车型间比较完整 tag 11；
 只改几何时恰有一条 `Entity Modify`，前后均为对应的 `RecordVector` 值。每个值
 含 4 字节计数、16 字节行头、九个 12 字节字段头与 36 字节标量，共 164 字节，
 外层 `FieldV1` 头另计。LFCP 2 按现有描述符核对关联制品版本、长度和摘要。
@@ -998,7 +998,7 @@ reader 选择其中一份作为正本。
   随机 nonce 不得进入；
 - `sourceCollectionDigestVersion=1`，digest 必须按 §4.1 的 exact framing 从同次 LFSM
   来源模块重算，调用方不能覆盖；
-- LFCA 8 的 `emitterVersion=2`；这表示分块 emitter 合同，不是 compiler build 号；
+- LFCA 9 的 `emitterVersion=2`；这表示分块 emitter 合同，不是 compiler build 号；
 - `geometryAccuracyProfile = 0 None / 1 Fine2Cm / 2 Balanced5Cm / 3 Compact10Cm`，并与
   `geometryDirectionProfile` 保持零/非零 presence 一致；
 - `compileOptionsDigest = SHA-256("laneflow.portable-compile-options.v1\0" ||
@@ -1109,9 +1109,9 @@ NetworkRevisionIdV2 := SHA-256(
 重算并逐字节比较。完整 LFCA exact bytes 另做 SHA-256 得到
 `canonicalArtifactDigest`，摘要和 exact `u64` length 由外部对象绑定。
 
-## 4. LFSM 9
+## 4. LFSM 10
 
-本节登记当前生产版本。#1524 的 LFSM 9 字段路径、来源角色及配对条件见[横断面来源登记][cross-section-sources]。
+本节登记当前生产版本。#1524 的 LFSM 10 字段路径、来源角色及配对条件见[横断面来源登记][cross-section-sources]。
 
 #284 引入的路权策略来源登记见
 [`traffic-runtime-right-of-way-policy.md` §4.4][right-of-way-lfsm]：
@@ -1119,7 +1119,7 @@ NetworkRevisionIdV2 := SHA-256(
 贡献来源投影。格式层提供 `ValidatedSourceMapInput::policy_sources()` 和独立
 `check_portable_policy_sources`；两个正式前端的非空策略生产由 W2 接续。
 
-`magic = "LFSM"`，`sourceMapFormatVersion = 9`。LFSM 9 精确包含：
+`magic = "LFSM"`，`sourceMapFormatVersion = 10`。LFSM 10 精确包含：
 
 | sectionKind | 名称                     | tables                                             |
 | ----------- | ------------------------ | -------------------------------------------------- |
@@ -1166,7 +1166,7 @@ NetworkRevisionIdV2 := SHA-256(
 ```text
 1:networkRevisionDerivationVersion:u16:R (=2)
 2:networkRevision:Sha256:R
-3:canonicalArtifactFormatVersion:u16:R (=8)
+3:canonicalArtifactFormatVersion:u16:R (=9)
 4:canonicalArtifactDigest:Sha256:R
 5:canonicalArtifactByteLength:u64:R
 6:compilerBuildId:Utf8:R
@@ -1265,7 +1265,7 @@ Address owner=ParticipantStream 与 OrderedProduct occurrence；15 要求 Module
 规范化的 CanonicalSet occurrence。未知代码、错误 owner/occurrence 或把这些代码按数值强转
 为 `sourceRelationRole` 都失败关闭。
 
-`propertySteps.containerCode` 同样是 LFSM 9 的封闭登记，不读取 Rust enum 判别值。table
+`propertySteps.containerCode` 同样是 LFSM 10 的封闭登记，不读取 Rust enum 判别值。table
 container code 与可用 field id 为：
 
 ```text
@@ -1273,8 +1273,8 @@ container code 与可用 field id 为：
  2 Provenance[0..5]               3 LineSegment[0]
  4 CubicBezierSegment[0..2]       5 CurveSegment[0..4]
  6 CurveProgram[0..2]             7 RoadAlignment[0..3]
- 8 CorridorElement[0..1]          9 RoadCorridor[0..10]
-10 RoadSection[0..5]             11 AuthoringLane[0..8]
+ 8 CorridorElement[0..1]          9 RoadCorridor[0..11]
+10 RoadSection[0..6]             11 AuthoringLane[0..8]
 12 LaneEdge[0..4]                13 Junction[0..3]
 14 Movement[0..5]                15 ManeuverPath[0..5]
 16 ManeuverGate[0..6]            17 WaitingZone[0..5]
@@ -1295,7 +1295,8 @@ container code 与可用 field id 为：
 46 ClothoidSegment[0..3]         47 BoundaryExtent[0..8]
 48 BoundaryMember[0..1]          49 CrossingRule[0..1]
 50 Guardrail[0..6]               51 Curb[0..2]
-52 RoadVehicleGeometry[0..9]
+52 RoadVehicleGeometry[0..9]     53 LaneGap[0..3]
+54 GapSupport[0..2]
 ```
 
 code 23 是 `ParkingFacility`，不接受 `ParkingArea` 名称；新增 source table 的 field id
@@ -1339,19 +1340,19 @@ struct container code 为 `0 Digest256[0] / 1 OptionalU64[0] / 2 Vec3F64[0..2] /
 Declaration root 是其 entity kind 同名 table，RoadAlignment root 是 RoadAlignment，
 OwnerLocal root 由 relation kind/owner 决定。因每一步单独合法而接受不可达组合仍是格式错误。
 
-LFRE 的有序链项和内部切点分别采用关系 20 与 21，地址所有者均为编制车道。出现序号按行驶顺序从零起，属性路径分别止于 `AuthoringLane.1` 与 `AuthoringLane.7`。走廊开放声明定位到 `RoadCorridor.9`。LFCP 2 来源映射绑定精确核对 LFSM 9、长度及整件摘要。
+LFRE 的有序链项和内部切点分别采用关系 20 与 21，地址所有者均为编制车道。出现序号按行驶顺序从零起，属性路径分别止于 `AuthoringLane.1` 与 `AuthoringLane.7`。走廊开放声明定位到 `RoadCorridor.9`。LFCP 2 来源映射绑定精确核对 LFSM 10、长度及整件摘要。
 
-#### LFSM 9 的横断面来源登记
+#### LFSM 10 的横断面来源登记
 <a id="cross-section-sources"></a>
 
 #1524 的输入形状及字段号见[道路编辑来源 §6.2][cross-section-authoring]。生产切换
-采用 LFRE 8、Road Editing 前端 8、几何语义 5、LFCA 8、LFSM 9、LFSD 7、LFCP 2。
+采用 LFRE 9、Road Editing 前端 9、几何语义 6、LFCA 9、LFSM 10、LFSD 8、LFCP 2。
 LFCA 的修订派生版本为 2。Synthetic 前端为 6。LFSM 第 1 至 5 节沿用其表结构。
-下列登记为版本 7 的增量。LFCP 的来源映射绑定须同时核对版本 7、整件字节长度和摘要。
+LFCP 的来源映射绑定须同时核对版本 10、整件字节长度和摘要。
 读方拒绝旧 LFRE、旧 LFSM，也须检出以同长度或同修订的另一份 LFSM 替换原件。
 来源声明重排或只改画布选择可以改变来源摘要。LFCA 的语义修订由其规范投影决定。
 
-- 扩展 table 容器 `9 RoadCorridor[0..10]`、`10 RoadSection[0..5]`、
+- 扩展 table 容器 `9 RoadCorridor[0..11]`、`10 RoadSection[0..6]`、
   `11 AuthoringLane[0..8]`。新增 `47 BoundaryExtent[0..8]`、`48 BoundaryMember[0..1]`、
   `49 CrossingRule[0..1]`、`50 Guardrail[0..6]`、`51 Curb[0..2]`。
   新增 struct 容器 `5 BoundaryStation[0..1]`、`6 CurbEnd[0..3]`，成员按声明序编号。
@@ -1365,6 +1366,8 @@ LFCA 的修订派生版本为 2。Synthetic 前端为 6。LFSM 第 1 至 5 节�
   例如路缘高端顶高的四步为 `47.7 → union 1(3) → 51.1 → struct 6.3`。
   单步 `47.6` 定位判别字段。每步须与该地址、实际种类和所选载荷一致。
   缺省 union 只可指认外层声明或字段。画布选择留在来源位置的可选选择值中。
+
+车道间隔和具名支撑的来源表 53、54、源关系 23、24 和角色 43、44，以及 LFSD 的稳定成员 12、13，见[车道间隔支撑合同][lane-gap-support]。
 
 LFSM 的 `OwnerLocalSource` 另登记下列六个 `sourceRelationRole`。每条已发布的
 LFCA 第九节表 6 至 11 行恰好对应一条同角色来源行。表 6、8 的 owner 各为被引设施带、
@@ -1435,7 +1438,7 @@ RoadEditing 变体的 optional 字段还受以下闭合矩阵约束：
 
 `propertySteps` 必须有 `1..=4` 行并构成 Road Editing v6 登记的一条完整可达路径，不能只因
 各 step 单独合法就拼接。`sourceLanguage` 只允许 `1=SyntheticDsl` 与
-`2=RoadEditingSource`；LFSM 9 分别要求 `frontendVersion=6`（Synthetic）和 `frontendVersion=8`（道路编辑）。
+`2=RoadEditingSource`；LFSM 10 分别要求 `frontendVersion=6`（Synthetic）和 `frontendVersion=9`（道路编辑）。
 前者只允许 Text 且 `SourceDocument.displaySource` 必须缺失，后者只允许 RoadEditing 且
 display source 可选。optional `canvasSelection` 缺失与存在但为空是不同语义值，writer
 不得互换。
@@ -1697,18 +1700,18 @@ digest/length、provenance、来源模块和文档描述符，再从 LFCA 与受
 共用发射账本。本检查不提升为既有全部来源语义或
 正式前端的策略生产证明；W2 仍须提供同次真实来源输入。
 
-LFSM 接受前必须先用 tag 3/4/5 绑定 LFCA 8 exact bytes，再暴露任一来源行。
+LFSM 接受前必须先用 tag 3/4/5 绑定 LFCA 9 exact bytes，再暴露任一来源行。
 `sourceMapDigest` 是完整 LFSM exact bytes 的 SHA-256；`sourceMapByteLength` 是同一字节序列的
 精确 `u64` 长度，二者不嵌回 LFSM。
 
-## 5. LFSD 7
+## 5. LFSD 8
 
-LFSD 7 的第七节登记策略局部成员变更，完整行字段、成员值编码、排序、
+LFSD 8 的第七节登记策略局部成员变更，完整行字段、成员值编码、排序、
 Genesis/Artifact 操作与双端闭合见
 [`traffic-runtime-right-of-way-policy.md` §4.3][right-of-way-lfsd]。
 前六节延续下述合同。第八节按[共享里程设计 §2.12][shared-station]登记站位变化的操作、稳定键和两侧值。
 
-`magic = "LFSD"`，`semanticDiffFormatVersion = 7`。八节和各自唯一的表为：
+`magic = "LFSD"`，`semanticDiffFormatVersion = 8`。八节和各自唯一的表为：
 
 | sectionKind | 名称                          | tableKind `0x0001`                       |
 | ----------- | ----------------------------- | ---------------------------------------- |
@@ -1794,7 +1797,7 @@ checker 借用载荷，不复制完整 before/after。候选发射结束前必�
 ```
 
 `baseBindingKind` 固定为 `0=Genesis, 1=Artifact`。Genesis 的四个 base 值精确为
-`0, zero[32], zero[32], 0`；Artifact 禁止零占位。target 永远是具体 LFCA 8。Artifact diff
+`0, zero[32], zero[32], 0`；Artifact 禁止零占位。target 永远是具体 LFCA 9。Artifact diff
 要求两端 LFCA 的 identity/constraint/execution 合同轴一致，并在变化分类前验证所有共有
 `StableId128` 的 `entityKind` 和完整 identity 原像逐字节相同；合同轴不一致返回
 `UnsupportedSemanticContractTransition`，共有 StableId 的 kind/原像不一致返回
@@ -1891,7 +1894,7 @@ payload 缺侧、放错侧、两侧相同、或为两端都缺失的字段生成
 | RightOfWayPolicySet | —               | —             | `3..5`              | —                  |
 
 策略局部成员不在上表伪装为实体字段或 Relation tuple；其完整差异使用路权实施合同
-§4.3 的 LFSD 7 `PolicyLocalChange`，未完成两端闭合的策略差异不得发布。
+§4.3 的 LFSD 8 `PolicyLocalChange`，未完成两端闭合的策略差异不得发布。
 
 字段级 before/after `Bytes` 只保存 `SemanticFieldValueV1`，不包含 12-byte `FieldV1`
 header；Entity Add/Remove 保存所在一侧完整 LFCA entity `RowV1`。所有 before/after payload
@@ -2021,7 +2024,7 @@ role 10 Move。`ParticipantClass.subtreeEnter/subtreeExit` 从 parent forest 与
 
 Genesis 对目标每个实体、合法 relation tuple 和 geometry 分别产生 Add，禁止
 Remove/Modify/Move/Reconnect，StaticRule 为空，并恰有一条空间 Initialize。Artifact diff
-由两份受绑定 LFCA 独立重算。旧 LFCA 到 LFCA 8 是不支持的语义合同转换，不生成跨格式 LFSD。
+由两份受绑定 LFCA 独立重算。旧 LFCA 到 LFCA 9 是不支持的语义合同转换，不生成跨格式 LFSD。
 `semanticDiffDigest` 是完整 LFSD exact bytes 的 SHA-256，`semanticDiffByteLength` 是同一
 字节序列的精确 `u64` 长度；两者不嵌回 LFSD。内容寻址 key 唯一为
 `"sha256/" || hexLower(semanticDiffDigest)`，调用方不能覆盖。该绑定供候选、宿主资产绑定与
@@ -2064,14 +2067,14 @@ Remove/Modify/Move/Reconnect，StaticRule 为空，并恰有一条空间 Initial
 
 ```text
 CanonicalArtifactBinding(0x0001):
-  1:canonicalArtifactFormatVersion:u16:R (=8)
+  1:canonicalArtifactFormatVersion:u16:R (=9)
   2:networkRevisionDerivationVersion:u16:R (=2)
   3:networkRevision:Sha256:R
   4:canonicalArtifactDigest:Sha256:R
   5:canonicalArtifactByteLength:u64:R
 
 SourceMapBinding(0x0001):
-  1:sourceMapFormatVersion:u16:R (=9)
+  1:sourceMapFormatVersion:u16:R (=10)
   2:sourceMapDigest:Sha256:R
   3:sourceMapByteLength:u64:R
   4:compilerBuildId:Utf8:R
@@ -2182,8 +2185,8 @@ reader/builder、修改私有 limits 或使用 unlimited 测试入口均不构�
 
 公共格式实现必须原子满足：
 
-1. 当前 Road Editing wire v8、Road Editing frontend 8、Synthetic frontend 6、Identity registry
-   revision 5、LFCA 8、LFSM 9、LFSD 7 与 LFCP 2；
+1. 当前 Road Editing wire v9、Road Editing frontend 9、Synthetic frontend 6、Identity registry
+   revision 4、LFCA 9、LFSM 10、LFSD 8 与 LFCP 2；
 2. schema clean regeneration，删除 `ParkingArea` reader/writer/public symbol，加入冲突
    静态声明，不保留 alias、双读、双写或迁移 façade；
 3. `laneflow-static-contract` 机器登记表、chunk directory 与本文逐项一致；
@@ -2201,7 +2204,7 @@ reader/builder、修改私有 limits 或使用 unlimited 测试入口均不构�
 
 | 向量族                          | 必须证明                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `min-headless`                  | 最小合法 LFCA 8 的九节、空逻辑表表达、首 chunk/section offset 与 revision framing                      |
+| `min-headless`                  | 最小合法 LFCA 9 的九节、空逻辑表表达、首 chunk/section offset 与 revision framing                      |
 | `lfca-full-spatial`             | 既有 23 种实体与空策略表、既有 relation role、停车/冲突静态、规范 f32、三类 geometry 与 LFSM/LFSD 配对 |
 | `lfsm-mixed-location`           | Synthetic Text 与 Road Editing Declaration/OwnerLocal/property/canvas、文档与来源集合摘要的完整绑定    |
 | `provenance-*`                  | 语义相同而来源/build provenance 不同时 revision 相同、artifact digest 不同                             |

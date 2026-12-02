@@ -389,7 +389,21 @@ fn source_with(keep: &dyn Fn(&str) -> bool) -> OwnedRoadEditingSourceBuffer {
                 elements,
             )
             .unwrap()
-            .with_cross_section(c.coverage, seam_rules),
+            .with_cross_section(c.coverage, seam_rules)
+            .with_lane_gaps(if c.key == "seam" {
+                vec![LaneGapInput {
+                    left: BoundaryMemberInput::RoadSection(section("s1")),
+                    right: BoundaryMemberInput::RoadSection(section("s2")),
+                    width: LinearWidthProfile::try_new(0.101, 0.101).unwrap(),
+                    support: vec![GapSupportInput {
+                        local_key: "paved".into(),
+                        low: END,
+                        high: END,
+                    }],
+                }]
+            } else {
+                vec![]
+            }),
         ));
         for element in &c.elements {
             let (key, lanes) = match element {

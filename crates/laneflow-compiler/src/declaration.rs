@@ -978,6 +978,7 @@ pub(crate) enum AuthoringLaneDirection {
 pub(crate) struct RoadCorridorAuthoringGeometry {
     pub complete: bool,
     pub extents: Box<[std::sync::Arc<crate::road_editing::boundary::NamedExtent>]>,
+    pub gaps: Box<[std::sync::Arc<crate::road_editing::gap::Gap>]>,
     pub(crate) station_mapping_request: Option<SourceLocation>,
     pub(crate) road_alignment_key: Arc<str>,
     /// `road_alignment_key` 字段自身的叶来源位置。
@@ -1121,6 +1122,7 @@ pub(crate) struct AuthoringLaneDeclaration {
 /// 已通过字段级检查、拥有有序编制车道的道路区段 Typed AST 记录。
 pub(crate) struct RoadSectionDeclaration {
     pub extents: Box<[std::sync::Arc<crate::road_editing::boundary::NamedExtent>]>,
+    pub gaps: Box<[std::sync::Arc<crate::road_editing::gap::Gap>]>,
     pub(crate) header: DeclarationHeader,
     pub(crate) kind_id: Arc<str>,
     pub(crate) lanes: Box<[AuthoringLaneDeclaration]>,
@@ -1509,7 +1511,14 @@ impl TypedAstDeclaration {
                 kind_id: _,
                 lanes,
                 extents,
+                gaps,
             }) => {
+                for g in gaps {
+                    g.source.visit(&mut visit)?;
+                    for s in &g.support {
+                        s.source.visit(&mut visit)?;
+                    }
+                }
                 for e in extents {
                     e.visit_sources(&mut visit)?;
                 }

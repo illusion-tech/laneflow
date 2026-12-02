@@ -32,9 +32,10 @@ pub(super) fn plan(
 ) -> Result<Plan> {
     let mut scratch = Plan::ZERO;
     let mut anchors = 0;
+    let mut gaps = 0;
     for view in base.into_iter().chain([target]) {
         let section = view.section(8).ok_or(INVALID)?;
-        for (i, size) in [38usize, 30, 37, 44, 46, 54, 125, 39, 144, 111, 146]
+        for (i, size) in [38usize, 30, 37, 44, 46, 54, 125, 39, 144, 111, 146, 62, 124]
             .into_iter()
             .enumerate()
         {
@@ -47,12 +48,15 @@ pub(super) fn plan(
             )?;
             if i == 1 {
                 anchors = anchors.max(n)
+            } else if i == 11 {
+                gaps = gaps.max(n);
             }
         }
     }
     scratch = scratch
         .array::<Member>(bounds.station)
-        .array::<(u32, [u8; 8])>(anchors);
+        .array::<(u32, [u8; 8])>(anchors)
+        .array::<u32>(gaps);
     Ok(scratch)
 }
 
@@ -288,6 +292,86 @@ fn project(
             stable_key[..n].copy_from_slice(key);
             emit!(kind, &[&stable_key[..n]], &[field(r, 2)?, field(r, 3)?])?;
         }
+    }
+    let first_gap = members.len();
+    let mut gap_corridors = pass.vec(table(11)?.row_count() as usize)?;
+    for r in table(11)?.rows() {
+        let owner = EntityKind::from_code(checked_u16_with(r, 1, INVALID)?).ok_or(INVALID)?;
+        let ord = num(r, 2)?;
+        let left = num(r, 3)?;
+        let right = left.checked_add(1).ok_or(INVALID)?;
+        let row = index.entity_row(owner, ord, INVALID)?;
+        let pair = match owner {
+            RoadSection => {
+                let lanes = checked_ordinal_vector_with(row, 5, INVALID)?;
+                [
+                    lanes.get(left).ok_or(INVALID)?,
+                    lanes.get(right).ok_or(INVALID)?,
+                ]
+            }
+            RoadCorridor => {
+                let elements = checked_record_vector_with(row, 4, INVALID)?;
+                let mut iter = elements.rows().skip(left as usize);
+                let mut pair = [0; 2];
+                for (i, target) in pair.iter_mut().enumerate() {
+                    let elem = iter.next().ok_or(INVALID)?;
+                    if checked_u8_with(elem, 1, INVALID)? != 0 {
+                        return Err(INVALID);
+                    }
+                    let section = index.entity_row(RoadSection, num(elem, 2)?, INVALID)?;
+                    let lanes = checked_ordinal_vector_with(section, 5, INVALID)?;
+                    *target = lanes
+                        .get(if i == 0 {
+                            lanes.len().checked_sub(1).ok_or(INVALID)?
+                        } else {
+                            0
+                        })
+                        .ok_or(INVALID)?;
+                }
+                pair
+            }
+            _ => return Err(INVALID),
+        };
+        gap_corridors.push(if owner == RoadCorridor {
+            ord
+        } else {
+            num(row, 3)?
+        })?;
+        emit!(
+            12,
+            &[
+                &reference(index, owner, ord)?,
+                &reference(index, AuthoringLane, pair[0])?,
+                &reference(index, AuthoringLane, pair[1])?
+            ],
+            &[field(r, 4)?, field(r, 5)?]
+        )?;
+    }
+    for r in table(12)?.rows() {
+        let gap = num(r, 1)? as usize;
+        let corridor = *gap_corridors.get(gap).ok_or(INVALID)?;
+        let m = members
+            .get(first_gap + gap)
+            .filter(|m| m.kind == 12)
+            .ok_or(INVALID)?;
+        let key: [u8; 54] = m.key.of(bytes).try_into().map_err(|_| INVALID)?;
+        let name = field(r, 2)?;
+        let low = num(r, 3)?;
+        let high = num(r, 4)?;
+        if low >= high {
+            return Err(INVALID);
+        }
+        let lo = anchor(low, corridor)?;
+        let hi = anchor(high, corridor)?;
+        emit!(
+            13,
+            &[
+                &key,
+                &[u8::try_from(name.len()).map_err(|_| INVALID)?],
+                name
+            ],
+            &[lo, hi]
+        )?;
     }
     let key = |m: &Member| (m.kind, m.key.of(bytes));
     members.sort_unstable_by(|a, b| key(a).cmp(&key(b)));

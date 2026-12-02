@@ -1,4 +1,5 @@
 use super::{Failure, HandoffWindow, lane_pair};
+use crate::station::NM_PER_MM;
 use crate::{SharedNetworkRevision, SharedStationMapping};
 use core::ops::Bound::{self, Excluded, Included};
 use laneflow_static_contract::{
@@ -168,5 +169,41 @@ impl SharedNetworkRevision {
             common_stations_mm: common,
             open_travel_end,
         })
+    }
+
+    /// 用于可执行路线登记和冷恢复。有宽度的间隔必须在整个有效窗口内同时具备支撑和方向许可。
+    ///
+    /// # Errors
+    ///
+    /// 修订、边或站位不匹配，或有效窗口穿过支撑与许可的缺口时返回绑定错误。
+    pub fn bind_route_handoff_window(
+        &self,
+        revision: NetworkRevisionId,
+        window: HandoffWindow,
+    ) -> Result<HandoffBinding, Failure> {
+        let binding = self.bind_handoff_window(revision, window)?;
+        let map = self.station_mapping();
+        if let Some(intervals) = map.traversable_gap_support(window.owner, window.left_index) {
+            let [lo, hi] = binding.common_stations_nm();
+            let i = intervals.partition_point(|r| r[1] * NM_PER_MM < lo);
+            if !intervals
+                .get(i)
+                .is_some_and(|r| r[0] * NM_PER_MM <= lo && hi <= r[1] * NM_PER_MM)
+            {
+                return Err(Failure::Binding);
+            }
+            let pair = super::lane_pair(self, binding.corridor, window, || Ok(()))?;
+            let from = map.edges[window.edges[0].index()]
+                .ok_or(Failure::Binding)?
+                .lane;
+            let direction = if pair[0] == from { 1 } else { 2 };
+            super::super::sweep::window_permission(
+                super::rebind::boundary_rows(self, window),
+                map.crossing_permits(window.owner, window.left_index),
+                [lo, hi],
+                direction,
+            )?;
+        }
+        Ok(binding)
     }
 }

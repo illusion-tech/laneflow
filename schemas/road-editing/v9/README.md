@@ -1,8 +1,8 @@
-# 道路编辑来源缓冲区 v8 Schema
+# 道路编辑来源缓冲区 v9 Schema
 
-**状态**: 生产。`format_version = 8`；根表 field id 连续至 id 29。
+**状态**: 生产。`format_version = 9`；根表 field id 连续至 id 29。
 其它版本的 `LFRE` 在语义读取前失败关闭。<br>
-**格式标识**: `LF-ROAD-EDITING-SOURCE-v8`<br>
+**格式标识**: `LF-ROAD-EDITING-SOURCE-v9`<br>
 **机器事实来源**: [`road-editing.fbs`][road-editing-fbs]<br>
 **设计依据**:
 [`road-editing-source-and-geometry-frontend.md`][road-editing]、
@@ -22,7 +22,7 @@ file identifier。`.fbs` 冻结 wire shape；本文冻结不能只靠 verifier �
 
 - 一个逻辑来源模块恰好对应一个标准 size-prefixed FlatBuffer；根表是
   `RoadEditingSource`，file identifier 是 ASCII `LFRE`，默认扩展名是 `.lfre`。
-- `format_version` 必须精确为 `8`。其它值都在任何 LaneFlow 语义
+- `format_version` 必须精确为 `9`。其它值都在任何 LaneFlow 语义
   lowering 或按规模分配前拒绝。
 - `module_header`、`road_alignments`、24 个可构造 Identity 声明向量和 owner-local
   `conflict_zone_regions` 都必须在 wire 中存在；向量可以为空。根表无
@@ -31,6 +31,8 @@ file identifier。`.fbs` 冻结 wire shape；本文冻结不能只靠 verifier �
   宿主以多个模块 blob 和显式导入图组成城市项目。
 - 完整 size-prefixed bytes 是 `sourceDocumentDigest` 与 `sourceRecordByteLen` 的输入；
   buffer bytes、table offset 和 vector index 都不构成领域身份或语义等价依据。
+
+区段字段 6、走廊字段 11 的 `lane_gaps` 均须存在。每个间隔写出有序成员、两端宽度和具名支撑向量。支撑端面及相邻成员校验见[车道间隔支撑合同][gap-support-contract]。
 
 ## 2. 键、引用与显示关联
 
@@ -185,8 +187,8 @@ production reader 接受任意物理顺序并在 HIR/MIR 中闭合完整身份�
   || provenance.frontend_options_digest: [u8; 32]
   ```
 
-  LFRE 8 对应道路编辑前端版本 8。几何语义版本 4 包含原生曲线、独立切边、
-  横断面路幅与命名边界。摘要绑定该语义版本、两个几何档位及来源前端选项摘要。
+  LFRE 9 对应道路编辑前端版本 9。几何语义版本 6 包含原生曲线、独立切边、
+  横断面路幅、命名边界及车道间隔。摘要绑定该语义版本、两个几何档位及来源前端选项摘要。
   来源文档摘要取完整 LFRE 字节，实体稳定身份按 Identity v1 计算。
 
 ## 5. 道路走向、横断面和车道
@@ -354,3 +356,5 @@ StreamRule、GateRule 四种局部具名成员。成员不能跨模块追加，�
 [right-of-way]: ../../../docs/design/traffic-runtime-right-of-way-policy.md
 
 [native-plan-curves]: ../../../docs/design/road-editing-source-and-geometry-frontend.md#native-plan-curves
+
+[gap-support-contract]: ../../../docs/design/cross-section-stationing-and-lateral-geometry.md#lane-gap-support

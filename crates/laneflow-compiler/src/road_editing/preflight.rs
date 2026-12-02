@@ -27,6 +27,7 @@ use crate::{
 
 type StringVector<'a> = Vector<'a, ForwardsUOffset<&'a str>>;
 mod boundary;
+mod gap;
 mod owner;
 mod policy;
 mod scratch;

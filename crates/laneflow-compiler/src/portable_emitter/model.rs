@@ -197,6 +197,8 @@ pub(super) fn road_editing_table_code(value: crate::RoadEditingTableKind) -> u16
         K::Guardrail => 50,
         K::Curb => 51,
         K::RoadVehicleGeometry => 52,
+        K::LaneGap => 53,
+        K::GapSupport => 54,
     }
 }
 

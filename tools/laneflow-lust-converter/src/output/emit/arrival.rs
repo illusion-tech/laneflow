@@ -19,6 +19,8 @@ pub(crate) struct Cut {
     pub position_mm: u32,
     pub key: String,
     station_m: f64,
+    part: usize,
+    pub is_arrival: bool,
 }
 
 #[derive(Default)]
@@ -48,21 +50,95 @@ impl LaneCuts {
             .map_or_else(|| edge_key(lane_id), |c| c.key.clone())
     }
 
-    pub(super) fn split(
+    pub(super) fn split_part(
         &self,
         lane_id: &str,
+        part: usize,
         lane: re::AuthoringLaneInput,
     ) -> Result<re::AuthoringLaneInput> {
-        let cuts = self.lane(lane_id);
-        if cuts.is_empty() {
-            return Ok(lane);
-        }
+        let rows = self.lane(lane_id);
+        let start = rows.partition_point(|c| c.part < part);
+        let end = rows.partition_point(|c| c.part <= part);
+        let cuts = &rows[start..end];
         let mut chain = cuts
             .iter()
             .map(|c| edge_ref(&c.key))
             .collect::<Result<Vec<_>>>()?;
-        chain.push(edge_ref(&edge_key(lane_id))?);
-        Ok(lane.with_edge_chain(chain, cuts.iter().map(|c| c.station_m).collect())?)
+        let mut stations: Vec<_> = cuts.iter().map(|c| c.station_m).collect();
+        if cuts.last().is_some_and(|c| !c.is_arrival) {
+            stations.pop();
+        } else {
+            chain.push(edge_ref(&edge_key(lane_id))?);
+        }
+        Ok(lane.with_edge_chain(chain, stations)?)
+    }
+
+    pub(super) fn map_layout(
+        &mut self,
+        requests: &Arrivals,
+        lane: &LaneEdge,
+        alignment: &str,
+        ends: [f64; 4],
+        lengths: [f64; 3],
+        error: f64,
+    ) -> Result<()> {
+        let mut cuts = Vec::new();
+        let raw = super::bare(&lane.id);
+        let requests = lane.road.as_ref().and_then(|r| requests.roads.get(r));
+        for part in 0..3 {
+            let lo = ends[part];
+            let hi = ends[part + 1];
+            let mut previous = 0.;
+            if let Some(requests) = requests {
+                for (&p, vehicles) in requests
+                    .vehicles_at
+                    .range((lo * 1000.).floor() as u32..=(hi * 1000.).ceil() as u32)
+                {
+                    let source_m = f64::from(p) / 1000.;
+                    if source_m <= lo || source_m >= hi {
+                        continue;
+                    }
+                    let station_m = (source_m - lo) / (hi - lo) * lengths[part];
+                    let gap = (station_m - previous).min(lengths[part] - station_m);
+                    if gap <= 2. * error
+                        || gap
+                            <= f64::from(
+                                laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS,
+                            )
+                    {
+                        return Err(invalid(format!(
+                            "incompatible arrival cuts on {raw:?} in part {part}: {p} mm {vehicles:?}, gap {gap} m"
+                        )));
+                    }
+                    cuts.push(Cut {
+                        position_mm: p,
+                        key: cut_key(raw, p),
+                        station_m,
+                        part,
+                        is_arrival: true,
+                    });
+                    previous = station_m;
+                }
+            }
+            if part < 2 {
+                cuts.push(Cut {
+                    position_mm: (hi * 1000.).round() as u32,
+                    key: layout_key(&lane.id, part),
+                    station_m: lengths[part],
+                    part,
+                    is_arrival: false,
+                });
+            }
+        }
+        self.0.insert(
+            lane.id.clone(),
+            CutLane {
+                alignment: alignment.into(),
+                error_m: error,
+                cuts,
+            },
+        );
+        Ok(())
     }
 
     pub(super) fn map_lane(
@@ -118,6 +194,8 @@ impl LaneCuts {
                 position_mm: p,
                 key,
                 station_m,
+                part: 0,
+                is_arrival: true,
             });
         }
         if !cuts.is_empty() {
@@ -173,7 +251,7 @@ impl LaneCuts {
             let whole_lane = keys.contains(edge_key(&lane.id).as_str())
                 || keys.contains(mapped.alignment.as_str())
                 || keys.contains(format!("{}.road", mapped.alignment).as_str());
-            for cut in &mapped.cuts {
+            for cut in mapped.cuts.iter().filter(|c| c.is_arrival) {
                 if whole_lane || keys.contains(cut.key.as_str()) {
                     write!(
                         message,
@@ -189,6 +267,15 @@ impl LaneCuts {
             }
         }
         message
+    }
+}
+
+pub(crate) fn layout_key(lane_id: &str, part: usize) -> String {
+    let key = edge_key(lane_id);
+    if part == 0 {
+        format!("layout-in.{key}")
+    } else {
+        format!("layout-mid.{key}")
     }
 }
 
@@ -233,13 +320,13 @@ impl Polyline {
     }
 }
 
-struct StationMap {
-    length: f64,
-    error: f64,
+pub(super) struct StationMap {
+    pub(super) length: f64,
+    pub(super) error: f64,
 }
 
 impl StationMap {
-    fn measure(
+    pub(super) fn measure(
         spatial: &SpatialEdge,
         alignment: &re::RoadEditingCurveProgram,
         offset: f64,

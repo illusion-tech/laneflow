@@ -1,6 +1,6 @@
 //! 可移植规范制品的 section/table/field 静态登记。
 //!
-//! 本模块逐项转录当前 LFCA 8、LFSM 9、LFSD 7 与 LFCP 的线格式形状。它是可供 emitter 与
+//! 本模块逐项转录当前 LFCA 9、LFSM 10、LFSD 8 与 LFCP 的线格式形状。它是可供 emitter 与
 //! 结构预检共享的只读数据，不包含序列化器、文件系统发布、
 //! 跨表语义验证或摘要信任判断。
 
@@ -1829,7 +1829,8 @@ mod tests {
         // LFCA 5 / LFSD 4 的新增行另按路权实施合同 §4.1/§4.3 逐 tag/type/presence 复核。
         // LFCA 7 和 LFSD 6 逐项核对车型 tag 11 的九个字段和变更行的存在矩阵。
         // LFCA 8 逐字段核对表 1、2、5、6、8 的 13 个单位名称，标签、宽度和存在性不变。
-        assert_eq!(appendix_registry_fingerprint(), 0x32c4_f3b5_f6ba_520e);
+        // LFCA 9 的间隔和支撑表字段与 §3.4 对照，两个表均只含必需字段。
+        assert_eq!(appendix_registry_fingerprint(), 0x59e7_b615_df42_267f);
     }
 
     #[test]

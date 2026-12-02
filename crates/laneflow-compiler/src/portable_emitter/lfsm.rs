@@ -34,6 +34,8 @@ fn road_editing_relation_code(value: crate::RoadEditingRelationKind) -> u8 {
         crate::RoadEditingRelationKind::AuthoringLaneEdge => 20,
         crate::RoadEditingRelationKind::InteriorCut => 21,
         crate::RoadEditingRelationKind::BoundaryExtent => 22,
+        crate::RoadEditingRelationKind::LaneGap => 23,
+        crate::RoadEditingRelationKind::GapSupport => 24,
     }
 }
 

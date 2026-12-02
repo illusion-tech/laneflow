@@ -99,11 +99,15 @@ pub enum SourceRelationRole {
     BoundaryRule = 41,
     /// 命名区间上的实体。
     BoundaryObstacle = 42,
+    /// 相邻车道间隔的宽度。
+    LaneGap = 43,
+    /// 间隔内的具名支撑区间。
+    GapSupport = 44,
 }
 
 impl SourceRelationRole {
     /// 按代码升序排列的全部登记角色。
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 44] = [
         Self::LaneEdgeSuccessor,
         Self::RoadCorridorElement,
         Self::RoadSectionLane,
@@ -146,6 +150,8 @@ impl SourceRelationRole {
         Self::SurfaceSpan,
         Self::BoundaryRule,
         Self::BoundaryObstacle,
+        Self::LaneGap,
+        Self::GapSupport,
     ];
 
     /// 登记的 `sourceRelationRole` 代码。
@@ -200,6 +206,8 @@ impl SourceRelationRole {
             40 => Some(Self::SurfaceSpan),
             41 => Some(Self::BoundaryRule),
             42 => Some(Self::BoundaryObstacle),
+            43 => Some(Self::LaneGap),
+            44 => Some(Self::GapSupport),
             _ => None,
         }
     }
@@ -252,7 +260,9 @@ impl SourceRelationRole {
             | Self::LaneFootprint
             | Self::SurfaceSpan
             | Self::BoundaryRule
-            | Self::BoundaryObstacle => CanonicalRelationCapacity::Excluded,
+            | Self::BoundaryObstacle
+            | Self::LaneGap
+            | Self::GapSupport => CanonicalRelationCapacity::Excluded,
         }
     }
 }
@@ -436,7 +446,7 @@ mod tests {
             assert_eq!(SourceRelationRole::from_code(role.code()), Some(role));
         }
         assert_eq!(SourceRelationRole::from_code(0), None);
-        assert_eq!(SourceRelationRole::from_code(43), None);
+        assert_eq!(SourceRelationRole::from_code(45), None);
     }
 
     #[test]

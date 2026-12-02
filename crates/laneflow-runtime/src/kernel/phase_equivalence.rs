@@ -327,7 +327,7 @@ fn exact_baseline_trace_and_retry_match() {
     // Filled from the fixed pre-refactor commit, never regenerated from the implementation under test.
     // #1505 停车可行性保持（整数几何 §5.1，G1 #1504）改变接近停止目标的轨迹：
     // waiting、waiting-journal、conflict、conflict-journal 四行重生成一次，其余两行不变。
-    // 用 a94acf02 上的运行时与当前 LFCA 8 制品独立回放六组普通交通轨迹。
+    // 用 f0dbb7ab 上的运行时和 LFCA 9 制品独立回放六组普通交通轨迹。
     // conflict-journal 的参考运行从旧账本逐车取下游终点，用两个小端 u32
     // 追加到预约日志头。逐拍决策和运动仍使用该提交的实现。
     const EXPECTED: &str = include_str!("../../tests/fixtures/phase-protocol-e011745e.txt");
@@ -475,7 +475,7 @@ fn parallel_worker_matrix_trace_matches_fixed_fixture() {
     // 砖墙安全速度），conflict-parallel 一行按维护者裁定重生成一次，其余三行不变。
     // #1505 停车可行性保持（整数几何 §5.1，G1 #1504）改变接近停止目标的轨迹：
     // waiting-parallel 与 conflict-parallel 两行重生成一次，其余两行不变。
-    // 四组并行轨迹同样来自 a94acf02 上的运行时与当前 LFCA 8 制品。
+    // 四组并行轨迹同样来自 f0dbb7ab 上的运行时和 LFCA 9 制品。
     const EXPECTED: &str = include_str!("../../tests/fixtures/phase-parallel-matrix-c009d2dc.txt");
     assert_eq!(actual, EXPECTED.trim_end());
 }

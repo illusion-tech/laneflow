@@ -70,16 +70,24 @@ fn payload_location<T>(variant: u8, name: &str, locate: impl FnOnce(&[Step]) -> 
 type ExtentKey<'a> = (u32, u8, &'a str, usize);
 
 pub(super) fn count(root: wire::RoadEditingSource<'_>) -> usize {
-    Owner::all(root).fold(0usize, |n, o| n.saturating_add(o.extents().len()))
+    Owner::all(root).fold(0usize, |n, owner| {
+        owner
+            .gaps()
+            .iter()
+            .fold(n.saturating_add(owner.extents().len()), |n, gap| {
+                n.saturating_add(1).saturating_add(gap.support().len())
+            })
+    })
 }
 
 pub(super) fn plan(root: wire::RoadEditingSource<'_>) -> Plan {
     let mut peak = Plan::ZERO;
-    for o in Owner::all(root).filter(|o| !o.extents().is_empty()) {
+    for o in Owner::all(root).filter(|o| !o.extents().is_empty() || !o.gaps().is_empty()) {
         peak = peak.max(
             Plan::ZERO
                 .array::<MemberEntry>(o.members().len())
-                .array::<ExtentKey>(o.extents().len()),
+                .array::<ExtentKey>(o.extents().len())
+                .plus(super::gap::plan(o)),
         );
     }
     let needs_coverage = root
@@ -93,7 +101,7 @@ pub(super) fn plan(root: wire::RoadEditingSource<'_>) -> Plan {
         || root
             .road_sections()
             .iter()
-            .any(|s| !s.boundary_extents().is_empty());
+            .any(|s| !s.boundary_extents().is_empty() || !s.lane_gaps().is_empty());
     if needs_coverage {
         peak.plus(Plan::ZERO.array::<(&str, u8)>(root.road_corridors().len()))
     } else {
@@ -121,7 +129,7 @@ pub(super) fn validate(
         || root
             .road_sections()
             .iter()
-            .any(|s| !s.boundary_extents().is_empty());
+            .any(|s| !s.boundary_extents().is_empty() || !s.lane_gaps().is_empty());
     let mut coverage = if needs_index {
         Some(
             limits.collect(
@@ -149,7 +157,9 @@ pub(super) fn validate(
         let extents = owner.extents();
         let scope = match owner {
             Owner::Corridor(c) => c.cross_section_coverage(),
-            Owner::Section(s) if !extents.is_empty() => by_key(s.road_corridor())?,
+            Owner::Section(s) if !extents.is_empty() || !owner.gaps().is_empty() => {
+                by_key(s.road_corridor())?
+            }
             Owner::Section(_) => continue,
         };
         if !matches!(
@@ -169,6 +179,7 @@ pub(super) fn validate(
                     ),
             );
         }
+        super::gap::validate(owner, scope, ns, doc, imports, usage, limits)?;
         if extents.is_empty() {
             continue;
         }

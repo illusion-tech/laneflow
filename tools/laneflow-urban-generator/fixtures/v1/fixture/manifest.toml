@@ -8,13 +8,13 @@ nominal_individuals = 2000
 fixed_step_ms = 16
 compile_limits = "LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES"
 format_limits = "FormatLimits::HARD"
-network_revision = "9370b26b9b92ddf66d14c90dd39ed715dd14d2fa3685dcb036485a153fb1a53f"
+network_revision = "2df6f0783457176d9c34f6232430c6259070bb21be644147b0020cc7662982eb"
 source_import_edges = ["workload/lf-cn-urban/v2 -> workload/lf-cn-urban/common/v2"]
 lir_logical_records = 82014
 compiler_output_logical_bytes = 2220654
-compiler_controlled_peak_bytes = 34058360
-shared_headless_retained_bytes = 671888
-shared_spatial_retained_bytes = 1881984
+compiler_controlled_peak_bytes = 34154656
+shared_headless_retained_bytes = 671816
+shared_spatial_retained_bytes = 1881912
 resolved_policy_gate_rows = 528
 resolved_policy_stream_rows = 516
 hir_mir_counts = "unmeasured: private IR; accepted under the unchanged compiler profile"
@@ -41,7 +41,7 @@ max_scratch_bytes = 2147483648
 
 [files."common.lfre"]
 bytes = 1312
-sha256 = "0a7fd33a5c1259d99ab95c622c6ec8017b6b32ceb2a85481c67abfa7ce44d45b"
+sha256 = "677e401bff08e95f41a501b8c0d62619c1f7c61328b4b7ee40a9af63fba6459e"
 
 [files."config.toml"]
 bytes = 1970
@@ -49,23 +49,23 @@ sha256 = "e1ac2e880fe6335e6322741ee4bbcf4e2cb52e0067e2fa0bd873de0a6e022566"
 
 [files."genesis.lfsd"]
 bytes = 9639418
-sha256 = "f42bda78dc1964c17e4d783507409fee89410ead77fae3f0283acd7bfb79e522"
+sha256 = "e843cea4e8255daf4b5a4abe7b2518d0b5ac69ecc41f8d611a6bf00434a91619"
 
 [files."network.lfca"]
 bytes = 8868867
-sha256 = "a399ba9a23f0bb99fca482335d78305c592cf304dc2d67e2f4d1ff4c80f58549"
+sha256 = "504ee0c669963c8ceb0d9260c79d3c603f09c3229c26e13e78ce6a0bc336c0fe"
 
 [files."routes.toml"]
 bytes = 377136
-sha256 = "65e6c50591c278850e8b45e0e82cb6d46b162673a1b83ef5c07398f250a51a03"
+sha256 = "49aa6a994ed6ddbf52086e51d6dc33296eaa9c54901a75ac938daf433b04de8c"
 
 [files."source-map.lfsm"]
 bytes = 12510079
-sha256 = "835f605a3824040e937093b27014d06d63e42800a8bfa5515e98af69616ca81f"
+sha256 = "8faef475189016a6cac871124b1f4451edc5e8a3038e2c99895b1ee7a0310730"
 
 [files."topology.lfre"]
-bytes = 1674664
-sha256 = "6958d11f8c5f741424085aeb1262ad06543b94f4b1fc06cb3e52b957b5423fbd"
+bytes = 1677096
+sha256 = "96b07e101bec500c715f20a30309392008033df89bae9b0693fbbeef3c59a624"
 
 [source_declarations]
 canonical-frame = 1
@@ -640,6 +640,26 @@ max_chunk_bytes = 0
 [[lfca_tables]]
 section = "CorridorStationMapping"
 table = "BoundaryObstacle"
+rows = 0
+chunks = 0
+max_chunk_rows = 0
+max_chunk_bytes = 0
+
+[lfca_tables.nested_rows]
+
+[[lfca_tables]]
+section = "CorridorStationMapping"
+table = "LaneGap"
+rows = 0
+chunks = 0
+max_chunk_rows = 0
+max_chunk_bytes = 0
+
+[lfca_tables.nested_rows]
+
+[[lfca_tables]]
+section = "CorridorStationMapping"
+table = "GapSupport"
 rows = 0
 chunks = 0
 max_chunk_rows = 0

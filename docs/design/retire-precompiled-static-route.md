@@ -154,7 +154,7 @@ StaticRoute 行上的 `3:edges`、`4:transitionGates` 一并消失。
 `RoadEditingSource.static_routes`；顶层稳定声明向量 24 个（可构造 Identity 种类）。
 `canonical_frames` 为根表 field id 25，`conflict_zones` 与 `participant_streams`
 分别为 26、27；stock `flatc` 要求 field id 连续，不保留空号。schema 为
-`schemas/road-editing/v8/road-editing.fbs`。其它版本失败关闭。
+`schemas/road-editing/v9/road-editing.fbs`。其它版本失败关闭。
 路权登记在 wire 4 增加策略，原生曲线在 wire 5 扩充曲线段。现行 `frontendVersion = 6`，
 `SourceLanguage::RoadEditingSource = 2`，file identifier 仍 `LFRE`；field 29 是路权策略声明向量。
 

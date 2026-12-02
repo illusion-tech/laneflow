@@ -549,11 +549,13 @@ pub(super) fn compile_authoring_geometry(
             }
         };
 
+        let gaps = cross_section::gaps::collect(plan, &mut scratch)?;
+        let width_count = plan.member_count + gaps.len();
         scratch.reserve::<CorridorMember<'_>>(plan.member_count)?;
-        scratch.reserve::<AuthoringWidthProfile>(plan.member_count)?;
-        scratch.reserve::<MemberOffsetEndpoints>(plan.member_count)?;
+        scratch.reserve::<AuthoringWidthProfile>(width_count)?;
+        scratch.reserve::<MemberOffsetEndpoints>(width_count)?;
         let boundary_count = if cross_section::needed(plan) {
-            plan.member_count + 1
+            width_count + 1
         } else {
             0
         };
@@ -576,8 +578,14 @@ pub(super) fn compile_authoring_geometry(
             used_source_ranges,
         )?;
         peak_output_and_scratch_bytes = peak_output_and_scratch_bytes.max(cut_check_peak);
-        let mut width_profiles = Vec::with_capacity(plan.member_count);
-        width_profiles.extend(members.iter().map(|member| member.width_profile));
+        let mut width_profiles = Vec::with_capacity(width_count);
+        let mut gap_iter = gaps.iter().peekable();
+        for (index, member) in members.iter().enumerate() {
+            width_profiles.push(member.width_profile);
+            if let Some(g) = gap_iter.next_if(|g| g.left == index) {
+                width_profiles.push(g.gap.width);
+            }
+        }
         let width_rounding_error = if authoring.station_mapping_request.is_some() {
             super::station_proof::width_rounding_error(&width_profiles)
         } else {
@@ -586,7 +594,7 @@ pub(super) fn compile_authoring_geometry(
         let mut boundaries = vec![WidthBoundary::default(); boundary_count];
         let offsets = derive_member_offset_endpoints(
             &width_profiles,
-            plan.reference_ordinal,
+            cross_section::gaps::slot(&gaps, plan.reference_ordinal),
             |i, meters| {
                 if let Some(boundary) = boundaries.get_mut(i) {
                     *boundary = WidthBoundary::new(meters);
@@ -599,6 +607,7 @@ pub(super) fn compile_authoring_geometry(
                 plan,
                 alignment,
                 &boundaries,
+                &gaps,
                 [authoring.start_station_meters, station_end],
                 width_rounding_error,
                 &mut scratch,
@@ -614,7 +623,9 @@ pub(super) fn compile_authoring_geometry(
                 used_source_ranges,
             )?);
         }
-        for (ordinal, (member, offset)) in members.iter().zip(offsets.iter()).enumerate() {
+        for (member_index, member) in members.iter().enumerate() {
+            let ordinal = cross_section::gaps::slot(&gaps, member_index);
+            let offset = &offsets[ordinal];
             let corridor_domain = [authoring.start_station_meters, station_end];
             let count = match member.target {
                 CorridorMemberTarget::Lane(lane) => lane.edge_chain.len(),
@@ -818,13 +829,15 @@ pub(super) fn compile_authoring_geometry(
                 }
             }
         }
+        scratch.release::<cross_section::gaps::Positioned>(gaps.len());
+        drop(gaps);
         drop(offsets);
         drop(boundaries);
         scratch.release::<WidthBoundary>(boundary_count);
         drop(width_profiles);
         drop(members);
-        scratch.release::<MemberOffsetEndpoints>(plan.member_count);
-        scratch.release::<AuthoringWidthProfile>(plan.member_count);
+        scratch.release::<MemberOffsetEndpoints>(width_count);
+        scratch.release::<AuthoringWidthProfile>(width_count);
         scratch.release::<CorridorMember<'_>>(plan.member_count);
     }
 
@@ -975,10 +988,28 @@ fn validate_cut_stations(
             }))
             .flat_map(|e| {
                 e.ends.iter().enumerate().filter_map(move |(i, s)| match s {
-                    super::BoundaryStation::Fixed(s) => Some((*s, e, i)),
+                    super::BoundaryStation::Fixed(s) => Some((*s, e.station_source(i))),
                     _ => None,
                 })
             })
+            .chain(
+                g.gaps
+                    .iter()
+                    .chain(plan.elements.iter().flat_map(|e| match e {
+                        ResolvedCorridorElement::RoadSection(s) => s.gaps.iter(),
+                        _ => [].iter(),
+                    }))
+                    .flat_map(|g| g.support.iter())
+                    .flat_map(|s| {
+                        s.ends
+                            .iter()
+                            .enumerate()
+                            .filter_map(move |(i, end)| match end {
+                                super::BoundaryStation::Fixed(v) => Some((*v, s.station_source(i))),
+                                _ => None,
+                            })
+                    }),
+            )
     };
     let count = cuts().count() + ends().count();
     if count == 0 {
@@ -1018,8 +1049,7 @@ fn validate_cut_stations(
         }
         witnesses.push((encode(*station, source)?, *station, source.clone()));
     }
-    for (station, extent, index) in ends() {
-        let source = extent.station_source(index);
+    for (station, source) in ends() {
         if !(domain[0]..=domain[1]).contains(&station) {
             return Err(cross_section::not_proven(&source));
         }

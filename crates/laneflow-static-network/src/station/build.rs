@@ -9,6 +9,7 @@ use laneflow_format::{RegistryCheckedFieldValue, RegistryCheckedRowView, ValueCh
 use laneflow_static_contract::{EntityKind, RoadSectionOrdinal};
 
 mod cross_section;
+mod gaps;
 const STRUCTURE: BuildStructure = BuildStructure::StationMapping;
 const INVALID: BuildError = BuildError::InputInvariant {
     structure: STRUCTURE,
@@ -61,11 +62,15 @@ pub(crate) fn build(
     let surface = table(8)?;
     let rules = table(9)?;
     let obstacles = table(10)?;
+    let gap_rows = table(11)?;
+    let support_rows = table(12)?;
     let limit = u64::from(options.limits().max_station_rows());
     for (t, structure) in [
         (anchors, BuildStructure::StationAnchors),
         (spans, BuildStructure::StationSpans),
         (extents, BuildStructure::BoundaryExtents),
+        (gap_rows, STRUCTURE),
+        (support_rows, STRUCTURE),
     ] {
         let required = u64::from(t.row_count());
         if required > limit {
@@ -79,7 +84,18 @@ pub(crate) fn build(
     if corridors.row_count() == 0 {
         check(
             [
-                anchors, lanes, edges, spans, bands, extents, footprints, surface, rules, obstacles,
+                anchors,
+                lanes,
+                edges,
+                spans,
+                bands,
+                extents,
+                footprints,
+                surface,
+                rules,
+                obstacles,
+                gap_rows,
+                support_rows,
             ]
             .iter()
             .all(|t| t.row_count() == 0),
@@ -110,14 +126,20 @@ pub(crate) fn build(
                 + bytes(bands.row_count(), size_of::<Band>())
                 + bytes(extents.row_count(), size_of::<BoundaryExtent>())
                 + bytes(footprints.row_count(), size_of::<LaneFootprint>())
+                + bytes(gap_rows.row_count(), size_of::<LaneGap>())
+                + bytes(
+                    support_rows.row_count(),
+                    size_of::<GapSupport>() + size_of::<[u64; 2]>(),
+                )
                 + bytes(surface.row_count(), size_of::<RoadSurfaceSpan>()),
         )
         .ok_or(INVALID)?;
-    let anchor_errors = if extents.row_count() != 0 || surface.row_count() != 0 {
-        anchors.row_count()
-    } else {
-        0
-    };
+    let anchor_errors =
+        if extents.row_count() != 0 || surface.row_count() != 0 || support_rows.row_count() != 0 {
+            anchors.row_count()
+        } else {
+            0
+        };
     let scratch = bytes(nc, size_of::<Option<RangeU32>>())
         + bytes(anchors.row_count(), size_of::<u64>())
         + bytes(anchor_errors, size_of::<u32>())
@@ -411,6 +433,18 @@ pub(crate) fn build(
             payload: None,
         });
     }
+    let mut gaps = gaps::read_gaps(gap_rows, traffic, &lane_index, options)?;
+    let gaps::SupportCoverage {
+        rows: support,
+        intervals: covered,
+    } = gaps::read_support(
+        support_rows,
+        &mut gaps,
+        &ranges,
+        &stations,
+        &errors,
+        options,
+    )?;
     let (footprints, surface) = cross_section::build(
         view,
         traffic,
@@ -421,6 +455,7 @@ pub(crate) fn build(
         &edge_index,
         &band_index,
         &mut named,
+        &gaps,
         options,
     )?;
     let permits = crossing_permits(
@@ -437,6 +472,9 @@ pub(crate) fn build(
         bands: band_index.into_boxed_slice(),
         extents: named.into_boxed_slice(),
         permits,
+        gaps: gaps.into_boxed_slice(),
+        support,
+        covered,
         footprints,
         surface,
     })

@@ -1,4 +1,4 @@
-//! 同一候选的三维车体在结构共边哪一侧。
+//! 同一候选的三维车体占用哪些车道保护范围。
 use super::*;
 
 /// 对查询的每一个后轴位置都成立的车身与共边关系。
@@ -6,7 +6,7 @@ use super::*;
 pub enum HandoffBodySide {
     /// 完整车身严格位于源侧。
     SourceOnly,
-    /// 同一姿态的实体车身在两侧分别有严格位于该侧的点。
+    /// 同一姿态的实体车身在两侧保护范围内各有严格的点。间隔属于两侧。
     Straddling,
     /// 完整车身严格位于目标侧。
     TargetOnly,
@@ -19,16 +19,6 @@ pub struct HandoffBodyReport {
     pub side: Result<HandoffBodySide, Failure>,
     /// 包括绑定、姿态、车身投影和分段在内的实际工作数。
     pub work: u32,
-}
-
-fn strict_side(signed: I) -> Option<HandoffBodySide> {
-    if signed.hi < 0. {
-        Some(HandoffBodySide::SourceOnly)
-    } else if signed.lo > 0. {
-        Some(HandoffBodySide::TargetOnly)
-    } else {
-        None
-    }
 }
 
 fn classify(
@@ -56,15 +46,14 @@ fn classify(
     };
     let pose = c.pose(&motion, work)?;
     let [long, lat, height] = shape.ranges();
-    let signed = |p: Projection| seam.sign * (p.lateral - seam.line.lateral(c, p.station));
     let project =
         |point: pose::Vector, work: &mut Work| c.surface.project([point[0], point[2]], work);
-    if let sweep::BodyBoundary::Separated(offset) =
-        seam.line
-            .enclose_body(c, &pose, [long, lat, height], work)?
-        && let Some(side) = strict_side(seam.sign * offset)
-    {
-        return Ok(side);
+    let [source, target] = seam.enclose_protection(c, &pose, [long, lat, height], work)?;
+    if matches!(source, sweep::BodyBoundary::Separated(d) if (seam.sign * d).lo > 0.) {
+        return Ok(HandoffBodySide::TargetOnly);
+    }
+    if matches!(target, sweep::BodyBoundary::Separated(d) if (seam.sign * d).hi < 0.) {
+        return Ok(HandoffBodySide::SourceOnly);
     }
     // 整车界含零只表示可能相交。两个严格异号的实体点，分别在每个可能的
     // 同时刻姿态中都落在相应一侧，才能证明整个站位区间均有双侧占用。
@@ -74,9 +63,9 @@ fn classify(
         for b in [lat.lo, lat.hi] {
             for z in [height.lo, height.hi] {
                 let point = pose.point(I::point(a), I::point(b), I::point(z));
-                let value = signed(project(point, work)?);
-                on_source |= value.hi < 0.;
-                on_target |= value.lo > 0.;
+                let [source, target] = seam.protection_offsets(c, project(point, work)?);
+                on_source |= source.lo > 0.;
+                on_target |= target.lo > 0.;
                 if on_source && on_target {
                     return Ok(HandoffBodySide::Straddling);
                 }

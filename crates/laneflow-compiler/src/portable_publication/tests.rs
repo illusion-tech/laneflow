@@ -186,7 +186,7 @@ fn checker_rejects_truncated_appended_wrong_kind_and_wrong_version_objects() {
                 }
                 1 => changed.push(0),
                 2 => {
-                    let wrong_version = if object_index == 1 { 4_u16 } else { 9 };
+                    let wrong_version = u16::from_le_bytes(changed[4..6].try_into().unwrap()) - 1;
                     changed[4..6].copy_from_slice(&wrong_version.to_le_bytes());
                 }
                 _ => unreachable!(),

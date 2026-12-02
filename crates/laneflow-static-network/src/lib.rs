@@ -21,9 +21,9 @@ mod spatial;
 mod station;
 pub use station::vehicle;
 pub use station::{
-    BoundaryExtent, BoundaryOwner, BoundaryPayload, FacilityBandBounds, LaneFootprint,
-    RoadSurfaceSpan, SharedStationMapping, StationAddress, StationCandidates, StationDomain,
-    StationObservation, StationQuery,
+    BoundaryExtent, BoundaryOwner, BoundaryPayload, FacilityBandBounds, GapSupport, LaneFootprint,
+    LaneGap, RoadSurfaceSpan, SharedStationMapping, StationAddress, StationCandidates,
+    StationDomain, StationObservation, StationQuery,
 };
 mod traffic;
 
@@ -98,6 +98,47 @@ pub struct SharedNetworkRevision {
 }
 
 impl SharedNetworkRevision {
+    /// 在完整横断面上查询有序成员之间的物理间隔和具名支撑，按低站位排列。
+    /// 普通共边返回空。
+    ///
+    /// # Errors
+    ///
+    /// 所有者、成员序号或完整路面不可用时返回对应错误。
+    pub fn lane_gap(
+        &self,
+        owner: BoundaryOwner,
+        left_index: u32,
+    ) -> Result<Option<(&LaneGap, &[GapSupport])>, vehicle::Failure> {
+        let relations = self.traffic().relations();
+        let (corridor, size) = match owner {
+            BoundaryOwner::Corridor(c) => (
+                c,
+                relations
+                    .corridor_elements(c)
+                    .ok_or(vehicle::Failure::Binding)?
+                    .len(),
+            ),
+            BoundaryOwner::Section(s) => (
+                relations
+                    .section_corridor(s)
+                    .ok_or(vehicle::Failure::Binding)?,
+                relations
+                    .section_lanes(s)
+                    .ok_or(vehicle::Failure::Binding)?
+                    .len(),
+            ),
+        };
+        if left_index as usize >= size.saturating_sub(1) {
+            return Err(vehicle::Failure::Binding);
+        }
+        let map = self.station_mapping();
+        if map.surface_spans(corridor).is_empty() {
+            return Err(vehicle::Failure::Unavailable);
+        }
+        Ok(map
+            .gap_at(owner, left_index)
+            .map(|g| (g, map.named_support(g))))
+    }
     /// 返回本修订绑定的 NetworkRevisionId。
     #[must_use]
     pub const fn network_revision(&self) -> laneflow_static_contract::NetworkRevisionId {

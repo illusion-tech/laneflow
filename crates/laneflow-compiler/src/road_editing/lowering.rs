@@ -1533,6 +1533,7 @@ pub(super) fn lower_topology_authoring_declarations(
             authoring_geometry: Some(RoadCorridorAuthoringGeometry {
                 complete: value.cross_section_coverage() == wire::CrossSectionCoverage::Complete,
                 extents: super::boundary::lower(super::boundary::Owner::Corridor(value), locations),
+                gaps: super::gap::lower(super::boundary::Owner::Corridor(value), locations),
                 station_mapping_request: (value.cross_section_coverage()
                     != wire::CrossSectionCoverage::None)
                     .then(|| {
@@ -1735,6 +1736,7 @@ pub(super) fn lower_topology_authoring_declarations(
         lowered_lane_count = lowered_lane_count.saturating_add(lanes.len());
         declarations.push(TypedAstDeclaration::RoadSection(RoadSectionDeclaration {
             extents: super::boundary::lower(super::boundary::Owner::Section(value), locations),
+            gaps: super::gap::lower(super::boundary::Owner::Section(value), locations),
             header: owner_scoped_header(
                 locations,
                 EntityKind::RoadSection,

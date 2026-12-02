@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::output::model::{LaneEdge, LaneGraph, ManeuverPath, Signals};
+use crate::output::model::{LaneGraph, ManeuverPath, Signals};
 use laneflow_static_contract::FieldTag;
 
 pub(super) fn path_edges(path: &ManeuverPath) -> impl Iterator<Item = &str> {
@@ -194,7 +194,7 @@ pub(super) fn recover(
     geometry: EdgeGeometry<'_>,
     internal: &HashSet<String>,
     arrivals: &Arrivals,
-    corridors: &HashMap<&str, Option<Vec<&LaneEdge>>>,
+    corridors: &HashMap<&str, Option<corridors::Group<'_>>>,
     seed: &str,
 ) -> Result<geom::recovery::Candidate> {
     let component = Component::discover(traffic, geometry, seed)?;

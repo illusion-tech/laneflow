@@ -155,7 +155,7 @@ pub(crate) fn bind_windows(
         }
         let i = occurrence.source_index as usize;
         let boundary = revision
-            .bind_handoff_window(
+            .bind_route_handoff_window(
                 occurrence.revision,
                 HandoffWindow {
                     edges: [edges[i], edges[i + 1]],

@@ -190,6 +190,24 @@ impl RoadEditingLocationFactory {
         ordinal: Option<u32>,
         path: &[RoadEditingPropertyStep],
     ) -> SourceLocation {
+        Self::invalid_owner_relation(
+            namespace,
+            document,
+            owner,
+            RoadEditingRelationKind::BoundaryExtent,
+            ordinal,
+            path,
+        )
+    }
+
+    pub(super) fn invalid_owner_relation(
+        namespace: &str,
+        document: &str,
+        owner: super::boundary::Owner<'_>,
+        relation: RoadEditingRelationKind,
+        ordinal: Option<u32>,
+        path: &[RoadEditingPropertyStep],
+    ) -> SourceLocation {
         let (road, section) = owner.address();
         let keys = [road, section.unwrap_or(road)];
         let factory = Self::for_invalid_field(namespace, document, &keys, path);
@@ -203,7 +221,7 @@ impl RoadEditingLocationFactory {
                 kind,
                 parents,
                 key,
-                RoadEditingRelationKind::BoundaryExtent,
+                relation,
                 RoadEditingRelationOccurrence::CanonicalSetOrdinal(ordinal),
                 path,
                 None,
@@ -666,8 +684,8 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         (RoadEditingTableKind::CurveProgram, 2),
         (RoadEditingTableKind::RoadAlignment, 3),
         (RoadEditingTableKind::CorridorElement, 1),
-        (RoadEditingTableKind::RoadCorridor, 10),
-        (RoadEditingTableKind::RoadSection, 5),
+        (RoadEditingTableKind::RoadCorridor, 11),
+        (RoadEditingTableKind::RoadSection, 6),
         (RoadEditingTableKind::AuthoringLane, 8),
         (RoadEditingTableKind::LaneEdge, 4),
         (RoadEditingTableKind::Junction, 3),
@@ -710,6 +728,8 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         (RoadEditingTableKind::CrossingRule, 1),
         (RoadEditingTableKind::Guardrail, 6),
         (RoadEditingTableKind::Curb, 2),
+        (RoadEditingTableKind::LaneGap, 3),
+        (RoadEditingTableKind::GapSupport, 2),
     ];
     let mut paths = Vec::with_capacity(512);
     for (table, last_field_id) in tables {
@@ -1127,7 +1147,19 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         member_id,
     };
     for side in 0..2 {
+        paths.push(RoadEditingPropertyPath::new(Box::new([
+            field(T::LaneGap, 2),
+            member(RoadEditingStructKind::LinearWidthProfile, side as u8),
+        ])));
         for leaf in 0..2 {
+            paths.push(RoadEditingPropertyPath::new(Box::new([
+                field(T::LaneGap, side),
+                field(T::BoundaryMember, leaf),
+            ])));
+            paths.push(RoadEditingPropertyPath::new(Box::new([
+                field(T::GapSupport, 1 + side),
+                member(RoadEditingStructKind::BoundaryStation, leaf as u8),
+            ])));
             paths.push(RoadEditingPropertyPath::new(Box::new([
                 field(T::BoundaryExtent, side),
                 field(T::BoundaryMember, leaf),
