@@ -452,6 +452,18 @@ DUE 记录单独编译，来源位置为 51,235 毫米；测试宿主补齐固�
   （有独立门控与逐条记录），不属于本条的「丢弃 internal geometry」；焊接后
   入口末点与出口首点一致，连续性验证照常执行。
 
+**原成功内部边的方向接缝。** 当两条车道各自能生成几何、同一机动却被编译器判为方向
+不连续时，先保留共享端点和外部车道的完整程序。内部边可以在原末段曲线上增加采样点，
+或以相邻外部规范弦为方向参考，调整靠近接缝的内部折线。原程序作为拒绝对照保留。
+以相同的规范坐标和估计器分别比较候选、原成功折线及稠密原参考到来源的双向距离，
+两个方向都须不劣于两份基准。另行记录绝对偏差并核对两端位置、最短弦、边内转角和接缝方向。
+
+局部机动通过后，验收从接缝两边的全部使用方开始，沿缺少几何的边继续纳入其余机动、
+停止线和完整信号控制器。只有整个分量使用同一组程序通过编译和 LFCA 后检，才计为分量恢复。
+固定源的三个接缝均能只改内部边通过目标机动。扩大到所有使用方后仍缺几何程序。涉及外部
+车道的后续方案还须在同一修订复核来源站位的单调映射与 5 cm 预算、到达切点、入口末段、
+出口首段、停止线及动态换道窗口。移动共享端点须另行裁定。[固定来源接缝调查][lust-seam-study]
+
 LuST 约 13.6 × 11.5 km 的范围在重定中心后位于现有每轴
 `[-16_384, 16_384] m` canonical frame 边界内。超界不能通过缩放、分片或改变
 Spatial contract 在本 ID 下解决。
@@ -1096,6 +1108,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-arrival-implementation]: https://github.com/illusion-tech/laneflow/issues/1658
 [lust-arrival-cuts]: #lust-arrival-cuts
 [lust-lateral-support]: #lust-lateral-support
+[lust-seam-study]: https://github.com/illusion-tech/laneflow/issues/1664
 [lust-lateral-issue]: https://github.com/illusion-tech/laneflow/issues/1652
 [lust-lateral-straight]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L43455-L43459
 [lust-lateral-bend]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L45505-L45513

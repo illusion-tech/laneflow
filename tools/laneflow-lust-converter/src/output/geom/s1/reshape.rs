@@ -2,6 +2,7 @@
 
 use super::*;
 
+pub(crate) mod fixed_seams;
 pub(crate) mod quality;
 mod tests;
 

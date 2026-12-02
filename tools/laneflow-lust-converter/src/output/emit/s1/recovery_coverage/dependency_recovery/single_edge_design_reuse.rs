@@ -99,7 +99,7 @@ fn fillet_knots(edge: &str) -> &'static [usize] {
 
 /// plan §6 口径澄清（lead 裁定 A，#1174）：复核域无工作预算上限、只记实耗；
 /// 搜索域每边句柄 32,768/32M/32M 零改动（`search_with_curve_cap_budget` 照旧）。
-fn review_handle() -> sampler::grid::WorkBudget {
+pub(super) fn review_handle() -> sampler::grid::WorkBudget {
     let mut handle = sampler::grid::WorkBudget::per_edge_default();
     handle.source_fit_remaining = u64::MAX;
     handle
@@ -145,7 +145,7 @@ fn quantize_f32(p: [f64; 3]) -> [f64; 3] {
 }
 
 /// 折线 → 逐弦退化 cubic（`quality::fit` 仅取前四点；两端点线性插值即直线弦）。
-fn polyline_as_controls(points: &[[f64; 3]]) -> Vec<[[f64; 3]; 6]> {
+pub(super) fn polyline_as_controls(points: &[[f64; 3]]) -> Vec<[[f64; 3]; 6]> {
     points
         .windows(2)
         .map(|w| {
@@ -167,7 +167,10 @@ fn polyline_as_controls(points: &[[f64; 3]]) -> Vec<[[f64; 3]; 6]> {
 /// 钉版语义）。基准用 `reference_with_curve_cap` 全 span 重建（#1171 全边参考口径，
 /// 观察模式全 span 构建 + 三断言）——`replay_span_controls` 为失败截断前缀，按其
 /// 文档「不可用作全边参考」（#1180 P2-2 修正）。
-fn reference_emitted_polyline(input: &observe::EdgeInput, max_curves: usize) -> Vec<[f64; 3]> {
+pub(super) fn reference_emitted_polyline(
+    input: &observe::EdgeInput,
+    max_curves: usize,
+) -> Vec<[f64; 3]> {
     let controls = sampler::reshape::reference_with_curve_cap(input, max_curves);
     let mut points = Vec::new();
     for c in &controls {

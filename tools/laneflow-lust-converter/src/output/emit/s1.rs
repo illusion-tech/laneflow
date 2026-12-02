@@ -172,6 +172,17 @@ fn compile_part(
     programs: &BTreeMap<String, re::RoadEditingCurveProgram>,
     save: Option<&std::path::Path>,
 ) -> Value {
+    compile_part_with_source(traffic, path, part, programs, save, |_, _, _| {})
+}
+
+fn compile_part_with_source(
+    traffic: &TrafficPackage,
+    path: &ManeuverPath,
+    part: &TrafficPackage,
+    programs: &BTreeMap<String, re::RoadEditingCurveProgram>,
+    save: Option<&std::path::Path>,
+    inspect_source: impl FnOnce(&[u8], &CompileProfile, &HashSet<&str>),
+) -> Value {
     let dependency_paths = part
         .maneuver_paths
         .iter()
@@ -248,6 +259,7 @@ fn compile_part(
         Ok(v) => v,
         Err(e) => return rejected("write", &e, path),
     };
+    inspect_source(buffer.as_bytes(), &limits, &approaches);
     let mut unit = CompilationUnitBuilder::new(limits);
     if let Err(e) = unit.add_road_editing_module(
         re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, buffer.as_bytes(), None).unwrap(),
