@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 const REGISTRY_PATH: &str = "xtask/data/model-registry.json";
-const REGISTRY_JSON: &str = include_str!("../data/model-registry.json");
+const REGISTRY_JSON: &str = include_str!("../../data/model-registry.json");
 static REGISTRY: LazyLock<Result<ModelRegistry, String>> =
     LazyLock::new(|| ModelRegistry::parse(REGISTRY_JSON));
 
