@@ -250,6 +250,17 @@ fn boundaries<'a>(
             .filter(|r| r.lane == lane)
             .ok_or(Failure::Unavailable)
     };
+    let has_gap = |owner, left_index, work: &mut Work| {
+        if m.gaps.is_empty() {
+            return Ok(false);
+        }
+        let key = (owner, left_index);
+        let i = partition(&m.gaps, |g| (g.owner, g.left_index) < key, work)?;
+        work.charge()?;
+        Ok(m.gaps
+            .get(i)
+            .is_some_and(|g| (g.owner, g.left_index) == key))
+    };
     let corridor = c.query.corridor;
     work.charge()?;
     let elements = r.corridor_elements(corridor).ok_or(Failure::Binding)?;
@@ -263,7 +274,9 @@ fn boundaries<'a>(
                     .and_then(|l| l.last())
                     .ok_or(Failure::Binding)?;
                 let left = footprint(lane, work)?;
-                if let CorridorElement::RoadSection(next) = pair[1] {
+                if let CorridorElement::RoadSection(next) = pair[1]
+                    && has_gap(BoundaryOwner::Corridor(corridor), i as u32, work)?
+                {
                     work.charge()?;
                     let lane = *r
                         .section_lanes(next)
@@ -292,18 +305,16 @@ fn boundaries<'a>(
         if let CorridorElement::RoadSection(s) = *element {
             work.charge()?;
             let lanes = r.section_lanes(s).ok_or(Failure::Binding)?;
-            if let Some((&first, rest)) = lanes.split_first().filter(|(_, rest)| !rest.is_empty()) {
-                let mut left = footprint(first, work)?;
-                for (j, &lane) in rest.iter().enumerate() {
-                    let right = footprint(lane, work)?;
-                    seam(
-                        BoundaryOwner::Section(s),
-                        j as u32,
-                        BoundaryLine::middle(left, right),
-                        work,
-                    )?;
-                    left = right;
-                }
+            let owner = BoundaryOwner::Section(s);
+            for (j, pair) in lanes.windows(2).enumerate() {
+                let left = footprint(pair[0], work)?;
+                // 共边在加载时已验证重合；只有显式间隔需要读取另一侧以求中线。
+                let line = if has_gap(owner, j as u32, work)? {
+                    BoundaryLine::middle(left, footprint(pair[1], work)?)
+                } else {
+                    BoundaryLine::lane_edge(left, 1)
+                };
+                seam(owner, j as u32, line, work)?;
             }
         }
     }
