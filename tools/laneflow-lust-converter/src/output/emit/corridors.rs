@@ -8,6 +8,9 @@ use crate::{
 use laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS;
 use std::collections::{BTreeMap, HashMap};
 
+#[cfg(test)]
+mod historical_offset;
+
 struct Straight {
     origin: [f64; 3],
     heading: [f64; 2],

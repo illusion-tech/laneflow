@@ -30,6 +30,7 @@ const TLL: &str = "<additional/>";
 const STEP: u64 = super::DEFAULT_FIXED_DELTA_MS;
 const DUE: &str = r#"<routes><vehicle id="commuter" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="A B C"/></vehicle></routes>"#;
 
+mod historical_layout;
 mod terminal;
 
 fn convert(net: &str, due: &str) -> Result<StaticConversionArtifacts> {

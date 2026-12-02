@@ -7,7 +7,7 @@ revised_date = "2026-12-02"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
@@ -243,7 +243,7 @@ SUMO 的 0 号车道在源行驶方向最右侧。§3.2 将东、北分别映到
 LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺设中心线时在
 相邻车道的两个半宽之和外再加 0.10 m。固定源中，两条中心线各由两个点描述的
 689 对相邻外部车道，按第一条车道单位法向测得的两端平均间距中位数为 3.3003 m。
-该偏移解释来源坐标。将其所在范围编制为车轮可支撑的横断面仍需明确的工作负载约定。
+该偏移解释来源坐标。车道之间的路面和可跨越区间按[历史布局偏移的编制约定][lust-lateral-support]取证。
 [LuST v2.0 发布说明][lust-v2-release] · [SUMO 0.26 宽度与偏移][sumo-026-width] · [中心线铺设][sumo-026-layout]
 
 固定来源的外部车道没有显式的 `changeLeft` 或 `changeRight`。v0.11 工作负载把
@@ -296,6 +296,63 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
 原因。另保留可直行的对照、
 重复道路、同边序列不同窗口和完整机动。城市人口逐条统计静态展开及注册，车辆运行
 另取执行证据；分类诊断和小路网抵达不能代替 §4 的完整入选人口验收。
+
+<a id="lust-lateral-support"></a>
+##### 历史布局偏移的编制约定
+
+固定修订中，同一条有向道路的相邻机动车道可以在两个标称路幅之间留出约 0.10 m。
+本工作负载采用以下路面假设：在能够证明两侧中心线与同一横截面对应、两条标称路幅之间
+只有 SUMO 0.26 铺设偏移的区间，将间隔作为连续的车轮支撑。原始中心线、3.20 m 默认宽
+（有显式宽度时取来源值）、两侧外缘及路口机动各自保留。该假设的出处是工作负载，
+路面标线、路肩或隔离设施有独立来源时须按其实际含义处理。[历史铺设算法][sumo-026-layout]
+
+- **几何与站位。** 用参考线截面上的有向法向与两侧原线相交，证明整个候选区间内均有唯一、
+  严格单调的车道进度。以两条中心线和各自半宽确定间隔两侧。直段按两侧半宽之和加
+  0.10 m 重建相邻中心线，核对全段及首末点在现行 5 mm 位置容差内。曲段还须证明
+  截面法向、两侧偏移原线及站位误差在整个区间内有界。
+  编制后逐段核对有界误差的中心线、原始端点、普通后继及完整机动的出入切向。来源折点、
+  两侧车道起止、路口修复影响范围及规则变化处划分区间；声明长度、原始弦长和规范进度分别换算。
+  裁剪后须在同一份 LFCA 中证明与保留的前后段连续。没有共同站位、间隔重叠或误差跨出既有
+  几何预算的部分，保留各车道及其原机动，停止生成该处的横移窗口。
+- **车轮支撑与跨越。** 车轮可以使用两侧标称路幅及其间经过证明的支撑范围。将间隔中线
+  作为两个有序车道之间的逻辑边界，前保险杠中点经过中线时交接。车辆占用覆盖两侧及其间
+  的扫过范围，车尾完全进入目标标称路幅才可释放源侧保护。间隔没有行驶边、发车点或独立
+  路线出现。只有两侧均准入该车型、该方向满足 §3.1.1 的来源约束时，才在已证范围内产生
+  具名跨越规则。单向禁跨仍允许车轮支撑；有实体隔离或缺少支撑证据时不授予交接。
+- **身份与交付。** 每段可追溯到固定源修订、原始有向道路、按横断面排序的两条车道、
+  来源站位与规范站位、支撑假设及方向依据。同一受检修订同时发布实际路幅、支撑和规则。
+  路线端只消费 `handoff_targets` 返回的允许毫米区间，沿用 `routes.toml` 0.3 的有序成员身份。
+  需要横移且没有可登记完整解的入选 DUE 行程，按 §9 拒绝可执行交付并报告车辆和道路出现。
+
+**共享合同的缺口。** LFRE 8 以相邻成员半宽之和推导中心距。两个 3.20 m 车道直接共边
+时中心距为 3.20 m。全部加宽到 3.30 m 会把两侧外缘各外移 50 mm。插入 0.10 m 的设施带
+可以保留中心距，但设施带不提供车轮支撑，两侧也不再构成 `handoff_targets` 的相邻车道。
+三车道直段对照把中间车道加宽到 3.40 m，能同时保持三个中心和两条外缘，却把两条间隔
+都写成了中间车道的路幅。实现须扩展 LFRE 的相邻车道声明、LFCA 的站位与横断面载荷及其
+修订校验，使标称车道与有宽度的间隔能分别读回。共享静态查询和 Runtime 应据此核对四轮支撑、
+前杠交接、整车扫过和车尾释放。格式布局、版本与相应差异/恢复验证由共享合同设计落实。
+[横断面与车轮支撑][handoff-targets]
+
+**固定源的验收边界。** 全网 2,843 对相邻外部车道中，128 对按 3.30 m 平移后通过现行
+直线、长度及端点位置判定。把真实机动提供的首末切向一并代入，同一全长直线判定通过 0 对。
+`--30528#28` 的 0/1、1/2 两对都属于这 128 对。1 号车道进入 `:-27500_1_1` 时，
+原直线与钳制末切向相差约 1.425°。`--31056#2` 的中心线平移残差约 0.47 mm，
+但声明长度与弦长相差 5.132 mm，已超出现行 5 mm 条件。其下游 `--31056#1` 的
+0/1 号车道各有三个点，折角约 5.60° 和 5.56°；两个折点沿第一条车道入段切向
+错开约 162 mm。首末中心距接近 3.30 m 不足以认定弯中存在完整的共同站位。
+[直段与原始车道][lust-lateral-straight] · [折点与长度反例][lust-lateral-bend] · [源机动][lust-lateral-connections]
+
+在原坐标下，截取经过 `--30528#28_1` 的两次完整直行机动，LFCA 保留五条边的连续
+接点，测试车辆能从 `--30528#29_1` 驶至 `--30528#27_1`。单独截取中间道路原始直弦的
+5–46 m 时，三个 3.20 m 来源路幅均无横移目标。在上述 3.40 m 中间路幅对照中，读回的
+物理共域长 41 m，原坐标下双向允许区间均为局部 2–40,998 mm；显式禁跨可撤销其中一个
+方向。使用夹具 `passenger1`，以 16 ms 步长、3 m/s 申请 25 m 后轴行程，原坐标下能定位
+前杠交接，但速度计划的行程求界用尽 4,096 项预算，车辆没有取得预约。将同一片段刚体变换
+到以起点和原行驶方向为轴的局部坐标后，两向均可逐拍交接、清尾并到站。
+
+生产验收须用真实坐标、原标称宽度和单独声明的间隔，在同一修订中保留路口连接并跑通
+完整车辆交接。其后再以全城几何与固定一万人口核对 §3.6、§4；局部对照使用的车身几何
+由测试宿主显式提供。固定输入、几何预算与复验入口见[设计任务][lust-lateral-issue]。
 
 <a id="lust-arrival-cuts"></a>
 #### 3.1.2 在受控路口之前结束行程
@@ -1008,6 +1065,11 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-arrival-issue]: https://github.com/illusion-tech/laneflow/issues/1655
 [lust-arrival-implementation]: https://github.com/illusion-tech/laneflow/issues/1658
 [lust-arrival-cuts]: #lust-arrival-cuts
+[lust-lateral-support]: #lust-lateral-support
+[lust-lateral-issue]: https://github.com/illusion-tech/laneflow/issues/1652
+[lust-lateral-straight]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L43455-L43459
+[lust-lateral-bend]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L45505-L45513
+[lust-lateral-connections]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L85236-L85242
 [lust-routing-issue]: https://github.com/illusion-tech/laneflow/issues/806
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [xxhash]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/xxhash.h
