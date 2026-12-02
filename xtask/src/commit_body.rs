@@ -96,14 +96,17 @@ pub(crate) fn body_diagnostics(message: &str) -> Vec<BodyDiagnostic> {
                 break;
             }
         }
+        let has_location = over_at.is_some();
         let (line, source) = over_at.unwrap_or((1, title.to_string()));
+        // 定位到越界那一行，至少给出整行标记。
+        let span = has_location.then_some((0, source.len()));
         errors.push(BodyDiagnostic {
             line,
             message: format!(
                 "正文超过 {BODY_MAX_CHARS} 个非空白字符（当前 {body_chars}），细节写入 PR 或设计文档，或拆分提交"
             ),
             source,
-            span: None,
+            span,
             note: None,
         });
     }

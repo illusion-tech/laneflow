@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::env;
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::process::Command;
 use std::process::Stdio;
 
@@ -384,28 +385,57 @@ fn git_parsed_trailers(message: &str) -> Result<Vec<GitTrailer>, String> {
     }
     let stdout = String::from_utf8(output.stdout)
         .map_err(|err| format!("git interpret-trailers 输出不是 UTF-8: {err}"))?;
-    // `--parse` 输出与原文 trailer 行一一对应但丢掉位置；按 `(key, value)` 回原文配行号。
+    // `--parse` 输出与原文 trailer 段内的字段一一对应但丢掉了位置。只在**末尾
+    // trailer 段**内按 `(key, value)` 顺序配对，且每个实例只消费一次——否则正文或
+    // 代码块里的同值示例会抢占真正 footer 的位置。配不上就不给行号，不猜。
     let source_lines: Vec<&str> = message.lines().collect();
-    Ok(stdout
+    let Some(trailer_range) = trailer_block_range(&source_lines) else {
+        return Ok(Vec::new());
+    };
+    let mut used = vec![false; source_lines.len()];
+    let mut trailers = Vec::new();
+    for parsed in stdout
         .lines()
         .filter_map(|line| parse_git_trailer_line(line, 0))
-        .map(|trailer| {
-            let line_number = source_lines
-                .iter()
-                .position(|source| {
-                    let Some((key, value)) = source.split_once(':') else {
-                        return false;
-                    };
-                    key.trim() == trailer.key && value.trim() == trailer.value
-                })
-                .map_or(trailer.line, |index| index + 1);
-            GitTrailer {
-                key: trailer.key,
-                value: trailer.value,
-                line: line_number,
+    {
+        let mut matched = None;
+        for index in trailer_range.clone() {
+            if used[index] {
+                continue;
             }
-        })
-        .collect())
+            let Some((key, value)) = source_lines[index].split_once(':') else {
+                continue;
+            };
+            if key.trim() == parsed.key && value.trim() == parsed.value {
+                matched = Some(index);
+                used[index] = true;
+                break;
+            }
+        }
+        trailers.push(GitTrailer {
+            key: parsed.key,
+            value: parsed.value,
+            line: matched.map_or(0, |index| index + 1),
+        });
+    }
+    Ok(trailers)
+}
+
+/// 末尾 trailer 段的行号区间（闭区间）：最后一段非空行组成的连续块。
+/// 段前必须有空行，因此首行不算 trailer 段。
+/// 末尾 trailer 段的行号区间（闭区间，含 `last`）。段前必须有空行，首行不算。
+fn trailer_block_range(lines: &[&str]) -> Option<RangeInclusive<usize>> {
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let mut start = last;
+    while start > 0 && !lines[start - 1].trim().is_empty() {
+        start -= 1;
+    }
+    // 段前必须有空行（start > 0）；整段即首行时该行须含冒号。
+    if start > 0 || lines[start].contains(':') {
+        Some(start..=last)
+    } else {
+        None
+    }
 }
 
 fn is_issue_footer_candidate_line(line: &str) -> bool {
@@ -760,7 +790,10 @@ fn validate_message_diagnostics(message: &str, dependabot_exempt: bool) -> Vec<D
         .into_iter()
         .chain(canonical_trailer_errors(message, &trailers))
         .chain(unrecognized_controlled_trailers(message, &trailers))
-        .chain(ai_attribution_errors_from_git(&trailers))
+        .chain(ai_attribution_errors_from_git(
+            &trailers,
+            &message.lines().collect::<Vec<_>>(),
+        ))
     {
         diagnostics.push(located.into_diagnostic(message));
     }
@@ -884,6 +917,12 @@ fn issue_footer_errors(
     errors
 }
 
+/// 整行标记：用于注册值、AI 署名等按行级定位的违规。
+fn trailer_line_span(lines: &[&str], trailer: &GitTrailer) -> Option<(usize, usize)> {
+    let source = *lines.get(trailer.line.checked_sub(1)?)?;
+    (!source.is_empty()).then_some((0, source.len()))
+}
+
 fn trailer_value_span(
     lines: &[&str],
     trailer: &GitTrailer,
@@ -964,14 +1003,19 @@ fn missing_issue_footer_errors(
     if git_saw_issue_key {
         return errors;
     }
-    let candidate_line = raw_keyed_lines(message)
-        .into_iter()
+    // 候选行必须落在末尾 trailer 段内，且键名与取值都要匹配——否则正文里
+    // 的写法说明会抢占候选位置。
+    let lines: Vec<&str> = message.lines().collect();
+    let block = trailer_block_range(&lines).unwrap_or(0..=0);
+    let candidate_line = block
         .rev()
-        .find(|line| is_issue_trailer_key_loose(&line.key))
-        .and_then(|line| {
-            message
-                .lines()
-                .position(|source| source.trim_start().starts_with(&line.key))
+        .find(|&index| {
+            raw_keyed_line(lines[index]).is_some_and(|keyed| {
+                is_issue_trailer_key_loose(&keyed.key)
+                    && candidates.iter().any(|candidate| {
+                        candidate.key == keyed.key && candidate.value == keyed.value
+                    })
+            })
         })
         .map_or(0, |index| index + 1);
     if candidate_footer_is_not_last(message) {
@@ -1131,7 +1175,10 @@ fn is_attribution_key(key: &str) -> bool {
     matches!(key, "Harness" | "Model" | "Co-authored-by" | "Made-with")
 }
 
-fn ai_attribution_errors_from_git(trailers: &[GitTrailer]) -> Vec<LocatedTrailerError> {
+fn ai_attribution_errors_from_git(
+    trailers: &[GitTrailer],
+    message_lines: &[&str],
+) -> Vec<LocatedTrailerError> {
     let mut errors = Vec::new();
     if let Some(trailer) = trailers.iter().find(|trailer| {
         trailer.key.eq_ignore_ascii_case("Co-authored-by") && is_ai_tool_coauthor(&trailer.value)
@@ -1139,7 +1186,7 @@ fn ai_attribution_errors_from_git(trailers: &[GitTrailer]) -> Vec<LocatedTrailer
         errors.push(LocatedTrailerError {
             message: AI_COAUTHOR_REWRITE_HINT.to_string(),
             line: trailer.line,
-            span: None,
+            span: trailer_line_span(message_lines, trailer),
         });
     }
     if let Some(trailer) = trailers.iter().find(|trailer| {
@@ -1148,14 +1195,17 @@ fn ai_attribution_errors_from_git(trailers: &[GitTrailer]) -> Vec<LocatedTrailer
         errors.push(LocatedTrailerError {
             message: AI_MADE_WITH_REWRITE_HINT.to_string(),
             line: trailer.line,
-            span: None,
+            span: trailer_line_span(message_lines, trailer),
         });
     }
-    errors.extend(harness_model_errors_from_git(trailers));
+    errors.extend(harness_model_errors_from_git(trailers, message_lines));
     errors
 }
 
-fn harness_model_errors_from_git(trailers: &[GitTrailer]) -> Vec<LocatedTrailerError> {
+fn harness_model_errors_from_git(
+    trailers: &[GitTrailer],
+    message_lines: &[&str],
+) -> Vec<LocatedTrailerError> {
     let harness = trailer_positions(trailers, "Harness");
     let model = trailer_positions(trailers, "Model");
     let mut errors: Vec<LocatedTrailerError> = Vec::new();
@@ -1210,7 +1260,7 @@ fn harness_model_errors_from_git(trailers: &[GitTrailer]) -> Vec<LocatedTrailerE
         errors.push(LocatedTrailerError {
             message: error,
             line: trailers[*position].line,
-            span: None,
+            span: trailer_value_span(message_lines, &trailers[*position], false),
         });
     }
     if let [position] = model.as_slice()
@@ -1220,7 +1270,7 @@ fn harness_model_errors_from_git(trailers: &[GitTrailer]) -> Vec<LocatedTrailerE
         errors.push(LocatedTrailerError {
             message: error,
             line: trailers[*position].line,
-            span: None,
+            span: trailer_value_span(message_lines, &trailers[*position], false),
         });
     }
     if let Some(footer) = trailers
@@ -2408,6 +2458,20 @@ Refs: #23
             !errors.iter().any(|e| e.contains("Refs: #1660")),
             "不应回显合法 Refs 行: {errors:?}"
         );
+    }
+
+    /// 正文里的同值示例不得抢占真正 footer 的位置。
+    #[test]
+    fn footer_lookup_ignores_same_value_example_in_body() {
+        let message = "docs: 更新规范\n\n下面是错误写法的示例：\n\n```text\nRefs: wrong\n```\n\nRefs: wrong\n";
+        let errors =
+            commit_message_errors("0123456789abcdef", "Human", "human@example.com", message);
+        let hits: Vec<&String> = errors.iter().filter(|e| e.contains("格式不正确")).collect();
+        assert!(!hits.is_empty(), "{errors:?}");
+        for hit in hits {
+            assert!(hit.contains("第 9 行"), "应指真实 footer: {hit}");
+            assert!(!hit.contains("第 6 行"), "不应指代码示例: {hit}");
+        }
     }
 
     /// 值错误指认对应字段行，不回退到合法 Refs 行。
