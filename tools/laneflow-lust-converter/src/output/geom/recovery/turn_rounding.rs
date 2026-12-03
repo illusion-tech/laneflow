@@ -1,7 +1,8 @@
 //! 在固定端点之间选择相邻的规范坐标，同时约束相邻弦的转角。
 use super::*;
 
-const WIDTH: usize = 9;
+const ADJACENT_WIDTH: usize = 9;
+const METRIC_WIDTH: usize = 11;
 const INTERIOR_ANGLE: f64 = 1.949_f64.to_radians();
 const END_ANGLE: f64 = 0.949_f64.to_radians();
 
@@ -19,7 +20,7 @@ fn adjacent(value: f64) -> impl Iterator<Item = f64> {
 }
 
 fn vertices(p: Vec3) -> Vec<Vec3> {
-    let mut out = Vec::with_capacity(WIDTH);
+    let mut out = Vec::with_capacity(ADJACENT_WIDTH);
     for x in adjacent(p[0]) {
         out.extend(adjacent(p[2]).map(|z| [x, p[1], z]));
     }
@@ -46,10 +47,78 @@ pub(super) fn closest_path(
     budget: &mut Units,
     transitions_left: &mut u64,
 ) -> Result<Option<Vec<Vec3>>> {
-    if !(3..=MAX_PIECES as usize + 1).contains(&raw.len()) || *transitions_left == 0 {
+    solve(
+        raw,
+        clamps,
+        budget,
+        transitions_left,
+        &mut false,
+        ADJACENT_WIDTH,
+        |i| vertices(raw[i]),
+    )
+}
+
+pub(super) fn metric_path(
+    raw: &[Vec3],
+    clamps: [Vec3; 2],
+    budget: &mut Units,
+    transitions_left: &mut u64,
+    exhausted: &mut bool,
+) -> Result<Option<Vec<Vec3>>> {
+    // 每层预扣构造偏移与逐点比较去重，随后由共享求解器逐跃迁计费。
+    budget.sample(
+        (METRIC_WIDTH * (METRIC_WIDTH + 1) / 2 + 2 * METRIC_WIDTH) as u64 * raw.len() as u64,
+    )?;
+    solve(
+        raw,
+        clamps,
+        budget,
+        transitions_left,
+        exhausted,
+        METRIC_WIDTH,
+        |i| {
+            let p = raw[i];
+            let tangent = unit(sub(raw[i + 1], raw[i - 1])).unwrap_or([0.; 3]);
+            let normal = [-tangent[2], 0., tangent[0]];
+            let mut choices = Vec::with_capacity(METRIC_WIDTH);
+            let mut add_offset = |axis, offset| {
+                let [x, _, z] = quantize_vec3(add(p, scale(axis, offset))).map(f64::from);
+                let q = [x, p[1], z];
+                if !choices.contains(&q) {
+                    choices.push(q);
+                }
+            };
+            // 米制偏移可跨越多个细轴 ULP。规范化并去重，保留距离相同的来源顺序。
+            for offset in [0., -0.00030, 0.00030] {
+                add_offset(tangent, offset);
+            }
+            for offset in [
+                -0.00018, 0.00018, -0.00036, 0.00036, -0.00072, 0.00072, -0.00120, 0.00120,
+            ] {
+                add_offset(normal, offset);
+            }
+            choices
+        },
+    )
+}
+
+fn solve(
+    raw: &[Vec3],
+    clamps: [Vec3; 2],
+    budget: &mut Units,
+    transitions_left: &mut u64,
+    exhausted: &mut bool,
+    width: usize,
+    choices_at: impl Fn(usize) -> Vec<Vec3>,
+) -> Result<Option<Vec<Vec3>>> {
+    if !(3..=MAX_PIECES as usize + 1).contains(&raw.len()) {
         return Ok(None);
     }
-    budget.sample((WIDTH as u64 + 1) * raw.len() as u64)?;
+    if *transitions_left == 0 {
+        *exhausted = true;
+        return Ok(None);
+    }
+    budget.sample((width as u64 + 1) * raw.len() as u64)?;
     let last = raw.len() - 1;
     let choices = raw
         .iter()
@@ -58,7 +127,7 @@ pub(super) fn closest_path(
             if i == 0 || i == last {
                 vec![quantize_vec3(p).map(f64::from)]
             } else {
-                vertices(p)
+                choices_at(i)
             }
         })
         .collect::<Vec<_>>();
@@ -73,11 +142,12 @@ pub(super) fn closest_path(
         let turn_limit = if i == 1 { END_ANGLE } else { INTERIOR_ANGLE };
         let previous = layers.last().expect("initial state");
         let mut next = Vec::<State>::new();
-        let mut slots = [usize::MAX; WIDTH * WIDTH];
+        let mut slots = [usize::MAX; METRIC_WIDTH * METRIC_WIDTH];
         for (parent_index, parent) in previous.iter().enumerate() {
             let from = choices[i - 1][parent.vertex];
             for (vertex, point) in choices[i].iter().enumerate() {
                 if *transitions_left == 0 {
+                    *exhausted = true;
                     return Ok(None);
                 }
                 *transitions_left -= 1;
@@ -98,7 +168,7 @@ pub(super) fn closest_path(
                     displacement: parent.displacement + dot(offset, offset),
                 };
                 // 相同末两点带来的弦方向完全相同，后面的可行选择也相同。
-                let slot = &mut slots[parent.vertex * WIDTH + vertex];
+                let slot = &mut slots[parent.vertex * width + vertex];
                 if *slot == usize::MAX {
                     *slot = next.len();
                     next.push(state);
@@ -193,6 +263,27 @@ mod tests {
         for i in [1, 2] {
             let [x, y, z] = quantize_vec3(raw[i]);
             assert_eq!(path[i], [x, y, z.next_up()].map(f64::from));
+        }
+    }
+    #[test]
+    fn spending_the_last_transition_on_a_solution_does_not_report_exhaustion() {
+        let points = [[0.; 3], [1., 0., 0.], [2., 0., 0.]];
+        let clamps = [[1., 0., 0.]; 2];
+        for (mut remaining, expected) in [(1, false), (2, true)] {
+            let mut stopped = false;
+            let solution = solve(
+                &points,
+                clamps,
+                &mut Units(1000),
+                &mut remaining,
+                &mut stopped,
+                1,
+                |i| vec![points[i]],
+            )
+            .unwrap();
+            assert_eq!(solution.is_some(), expected);
+            assert_eq!(stopped, !expected);
+            assert_eq!(remaining, 0);
         }
     }
 }

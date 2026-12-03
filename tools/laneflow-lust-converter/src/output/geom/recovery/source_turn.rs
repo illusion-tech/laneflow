@@ -244,10 +244,10 @@ impl Frame {
     }
 }
 
-struct Ranked {
+pub(super) struct Ranked {
     score: f64,
-    points: Vec<Vec3>,
-    parameters: Parameters,
+    pub(super) points: Vec<Vec3>,
+    pub(super) parameters: Parameters,
 }
 
 fn shortlist(
@@ -338,22 +338,20 @@ pub(super) fn search(
     old: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
-) -> Result<()> {
+) -> Result<Vec<Ranked>> {
     let [Some(entry), Some(exit)] = clamps else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     if entry[1] != 0. || exit[1] != 0. || points.iter().any(|p| p[1] != points[0][1]) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut transitions_left = ROUNDING_TRANSITIONS;
     let mut emitted = 0;
-    for Ranked {
-        points: raw,
-        mut parameters,
-        ..
-    } in shortlist(points, entry, exit, old, budget)?
-    {
-        let mut controls = line_controls(&raw);
+    let ranked = shortlist(points, entry, exit, old, budget)?;
+    for item in &ranked {
+        let raw = &item.points;
+        let mut parameters = item.parameters;
+        let mut controls = line_controls(raw);
         let emit = |controls: &[Control], sampling: &mut Units| {
             attempt(
                 raw[0],
@@ -366,7 +364,7 @@ pub(super) fn search(
             repaired
         } else {
             let Some(rounded) = super::turn_rounding::closest_path(
-                &raw,
+                raw,
                 [entry, exit],
                 &mut budget.sampling,
                 &mut transitions_left,
@@ -400,7 +398,7 @@ pub(super) fn search(
             break;
         }
     }
-    Ok(())
+    Ok(ranked)
 }
 
 #[cfg(test)]
