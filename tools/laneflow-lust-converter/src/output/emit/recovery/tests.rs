@@ -154,6 +154,79 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 .network_lfca
         );
     }
+    let fixed_geometry = EdgeGeometry {
+        pinned_layout: true,
+        ..geometry
+    };
+    for (seed, length_mm) in [
+        ("sumo::-10046_0_0", Some(5_577)),
+        ("sumo::-16484_0_0", Some(4_061)),
+        ("sumo::-10246_2_0", None),
+    ] {
+        let component = Component::discover(&traffic, fixed_geometry, seed).unwrap();
+        assert_eq!(component.failed, BTreeSet::from([seed]));
+        let part = component.clip(&traffic);
+        assert_eq!(
+            (part.maneuver_paths.len(), part.lane_graph.edges.len()),
+            (1, 3)
+        );
+        assert!(part.signals.controllers.is_empty());
+        let compiled = compile_graph(
+            &part,
+            fixed_geometry,
+            None,
+            &[],
+            &RecoveryMode::Network,
+            &internal,
+            &Arrivals::default(),
+        )
+        .map(|(artifacts, _)| artifacts);
+        if let Some(length) = length_mm {
+            let artifacts = compiled.unwrap();
+            let evidence = &artifacts.geometry_recovery[seed];
+            assert_eq!(evidence.compiled_length_mm, length);
+            let report = serde_json::to_value(evidence).unwrap();
+            assert!(report["retainedReferenceKnot"].as_u64().is_some());
+            for direction in ["curve_to_source_estimate_m", "source_to_curve_estimate_m"] {
+                assert!(
+                    report["candidateFitM"][direction].as_f64().unwrap()
+                        <= report["referenceFitM"][direction].as_f64().unwrap()
+                );
+            }
+            crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
+        } else {
+            let err = compiled.unwrap_err().to_string();
+            assert!(err.contains(seed) && err.contains("no qualified"), "{err}");
+        }
+        if seed == "sumo::-10046_0_0" {
+            let local = SpatialPackage {
+                frame_id: LUST_FRAME_ID.into(),
+                format_version: "1",
+                edges: part
+                    .lane_graph
+                    .edges
+                    .iter()
+                    .map(|e| (*curves[e.id.as_str()]).clone())
+                    .collect(),
+            };
+            let external = "sumo:-32414#2_0";
+            let clipped_curves = local
+                .edges
+                .iter()
+                .map(|e| (e.traffic_edge_id.as_str(), e))
+                .collect();
+            let clipped = geom::boundary_clamps(&part, &clipped_curves).unwrap();
+            assert_ne!(
+                (clamps.at_start(external), clamps.at_finish(external)),
+                (clipped.at_start(external), clipped.at_finish(external))
+            );
+            let err = compile_with_arrivals(&part, &local, &internal, &Arrivals::default(), true)
+                .err()
+                .expect("cropping removes a boundary direction")
+                .to_string();
+            assert!(err.contains(external) && err.contains("2 failed"), "{err}");
+        }
+    }
     let err = compile_with_arrivals(&traffic, &spatial, &internal, &Arrivals::default(), false)
         .err()
         .unwrap()
@@ -190,14 +263,15 @@ fn pinned_signal_components_recover_through_executable_emission() {
 #[test]
 fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
     use crate::convert::topology::convert_static_from_inputs;
-    const NET: &str = include_str!("../../../../tests/fixtures/minimal/recoverable-turn.net.xml");
+    const WHOLE: &str = include_str!("../../../../tests/fixtures/minimal/recoverable-turn.net.xml");
+    const RETAINED: &str = include_str!("../../../../tests/fixtures/minimal/retained-bend.net.xml");
     const PROFILES: &str = include_str!("../../../../tests/fixtures/minimal/vtypes.add.xml");
     const SIGNAL: &str = r#"<additional><tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="G"/><phase duration="4" state="r"/></tlLogic></additional>"#;
     const DUE: &str = r#"<routes><vehicle id="turn" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="in out"/></vehicle></routes>"#;
     let profiles = VehicleProfiles::explicit_xml(PROFILES).unwrap();
-    let run = |survey| {
+    let run = |net, survey| {
         convert_static_from_inputs(
-            NET,
+            net,
             SIGNAL,
             &profiles,
             [DUE, "<routes/>", "<routes/>"],
@@ -208,23 +282,29 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
             geom::ReportSource::unverified_unknown(),
         )
     };
-    let original = run(true).unwrap();
-    assert_eq!(original.topology.infeasibility_report.unwrap().total(), 1);
-    assert!(original.topology.network_lfca.is_empty());
-    let result = run(false).unwrap();
-    assert_eq!(
-        result.topology.geometry_recovery.keys().collect::<Vec<_>>(),
-        ["sumo::J_0_0"]
-    );
-    assert_eq!(result.topology.counts.maneuver_gates, 1);
-    assert_eq!(result.topology.counts.lane_edges, 4);
-    assert_eq!(result.population_record_count, 1);
-    assert!(!result.topology.network_lfca.is_empty());
-    let revision =
-        crate::convert::routes::compiled::checked_revision(&result.topology.network_lfca).unwrap();
-    let manifest = crate::output::pipeline::build_manifest_toml(&result, false).unwrap();
-    let routes =
-        crate::read_route_catalog(&revision, &manifest, result.routes_toml.as_ref().unwrap())
-            .unwrap();
-    assert_eq!(routes.len(), 1);
+    for (net, kept) in [(WHOLE, false), (RETAINED, true)] {
+        let original = run(net, true).unwrap();
+        assert_eq!(original.topology.infeasibility_report.unwrap().total(), 1);
+        assert!(original.topology.network_lfca.is_empty());
+        let result = run(net, false).unwrap();
+        assert_eq!(
+            result.topology.geometry_recovery.keys().collect::<Vec<_>>(),
+            ["sumo::J_0_0"]
+        );
+        let report =
+            serde_json::to_value(&result.topology.geometry_recovery["sumo::J_0_0"]).unwrap();
+        assert_eq!(report.get("retainedReferenceKnot").is_some(), kept);
+        assert_eq!(result.topology.counts.maneuver_gates, 1);
+        assert_eq!(result.topology.counts.lane_edges, 4);
+        assert_eq!(result.population_record_count, 1);
+        assert!(!result.topology.network_lfca.is_empty());
+        let revision =
+            crate::convert::routes::compiled::checked_revision(&result.topology.network_lfca)
+                .unwrap();
+        let manifest = crate::output::pipeline::build_manifest_toml(&result, false).unwrap();
+        let routes =
+            crate::read_route_catalog(&revision, &manifest, result.routes_toml.as_ref().unwrap())
+                .unwrap();
+        assert_eq!(routes.len(), 1);
+    }
 }
