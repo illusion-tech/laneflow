@@ -2,7 +2,7 @@
 
 use super::*;
 mod gap;
-pub(super) use gap::LocalGeometry;
+pub(super) use gap::LocalSampling;
 
 const HALF_STEPS: usize = 256;
 const LAST: usize = 2 * HALF_STEPS;
@@ -202,7 +202,7 @@ pub(super) fn search(
                         pool.insert(
                             Proposal {
                                 repaired,
-                                local: None,
+                                method: None,
                                 controls: curves.to_vec(),
                                 kept_knot: Some(knot),
                                 factors,
@@ -230,7 +230,7 @@ pub(super) fn search(
             pool.insert(
                 Proposal {
                     repaired,
-                    local: Some(LocalGeometry::LocalSampling(sample)),
+                    method: Some(RecoveryMethod::LocalSampling(sample)),
                     controls: curves.to_vec(),
                     kept_knot: Some(knot),
                     factors,
@@ -262,7 +262,7 @@ pub(super) fn search(
                 pool.insert(
                     Proposal {
                         repaired: candidate.repaired,
-                        local: Some(candidate.evidence),
+                        method: Some(candidate.evidence),
                         controls: candidate.controls,
                         kept_knot: Some(knot),
                         factors,

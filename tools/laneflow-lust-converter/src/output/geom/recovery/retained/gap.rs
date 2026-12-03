@@ -3,22 +3,10 @@
 use super::*;
 mod refit;
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::output::geom::recovery) enum LocalGeometry {
-    LocalSampling(LocalSampling),
-    LocalRefit {
-        #[serde(flatten)]
-        sample: LocalSampling,
-        #[serde(rename = "turnRadians")]
-        turn_radians: f64,
-    },
-}
-
 pub(super) struct Refit {
     pub(super) repaired: RepairedCurve,
     pub(super) controls: Vec<Control>,
-    pub(super) evidence: LocalGeometry,
+    pub(super) evidence: RecoveryMethod,
 }
 
 const MAX_BACKOFF: usize = HALF_STEPS / 8;

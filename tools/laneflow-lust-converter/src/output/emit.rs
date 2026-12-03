@@ -204,10 +204,7 @@ fn compile_network_lfca_inner(
 
 enum RecoveryMode<'a> {
     Network,
-    Candidate {
-        id: &'a str,
-        candidate: &'a geom::recovery::Candidate,
-    },
+    Assignment(&'a [(&'a str, &'a geom::recovery::Candidate)]),
 }
 
 fn compile_graph(
@@ -332,7 +329,7 @@ fn compile_graph(
                         source_length_delta_m: f64::from(length_mm) / 1_000.0 - edge.length,
                     },
                 );
-            } else if matches!(mode, RecoveryMode::Candidate { .. }) {
+            } else if matches!(mode, RecoveryMode::Assignment(_)) {
                 let original = geometry.repair(&edge.id)?;
                 recovery::check_fixed(&output, &edge.id, &original.program, &cuts)?;
             }
@@ -568,8 +565,11 @@ fn add_edges(
             Error::SumoModel(format!("lane edge {:?} has no spatial centerline", edge.id))
         })?;
         let override_candidate = match mode {
-            RecoveryMode::Candidate { id, candidate } if *id == edge.id => Some(*candidate),
-            _ => None,
+            RecoveryMode::Assignment(choices) => choices
+                .iter()
+                .find(|(id, _)| *id == edge.id)
+                .map(|(_, candidate)| *candidate),
+            RecoveryMode::Network => None,
         };
         let base = match override_candidate {
             Some(candidate) => {
@@ -624,21 +624,24 @@ fn add_edges(
                     if !matches!(mode, RecoveryMode::Network) {
                         return Err(Error::SumoModel(full));
                     }
-                    let candidate = recovery::recover(
-                        traffic,
-                        geometry_sources,
-                        internal_lanes,
-                        arrivals,
-                        &groups,
-                        &edge.id,
-                    )
-                    .map_err(|why| Error::SumoModel(format!("{full}; S1: {why}")))?;
-                    let selected = (
+                    // 同分量的其余失败边复用整组终验过的程序。
+                    if !recovered.contains_key(&edge.id) {
+                        let assignment = recovery::recover(
+                            traffic,
+                            geometry_sources,
+                            internal_lanes,
+                            arrivals,
+                            &groups,
+                            &edge.id,
+                        )
+                        .map_err(|why| Error::SumoModel(format!("{full}; S1: {why}")))?;
+                        recovered.extend(assignment);
+                    }
+                    let candidate = &recovered[&edge.id];
+                    (
                         candidate.repaired.program.clone(),
                         Some(candidate.repaired.quantized_arc_meters),
-                    );
-                    recovered.insert(edge.id.clone(), candidate);
-                    selected
+                    )
                 }
             }
         };

@@ -1,6 +1,7 @@
 //! 保持焊接点与端点切向的内部边几何恢复，使用与参考发射相同的规范坐标。
 
 use super::*;
+mod biarc;
 pub(crate) mod quality;
 mod retained;
 
@@ -125,12 +126,25 @@ pub(in crate::output) struct Candidate {
     pub(in crate::output) observation: GeometryObservation,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum RecoveryMethod {
+    LocalSampling(retained::LocalSampling),
+    LocalRefit {
+        #[serde(flatten)]
+        sample: retained::LocalSampling,
+        #[serde(rename = "turnRadians")]
+        turn_radians: f64,
+    },
+    TangentBiarc(biarc::Parameters),
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GeometryObservation {
     handle_factors: [f64; 2],
     #[serde(flatten)]
-    local: Option<retained::LocalGeometry>,
+    method: Option<RecoveryMethod>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retained_reference_knot: Option<usize>,
     crossed_fillet_knots: Vec<usize>,
@@ -256,7 +270,7 @@ fn attempt<'a>(
 
 struct Proposal {
     repaired: RepairedCurve,
-    local: Option<retained::LocalGeometry>,
+    method: Option<RecoveryMethod>,
     controls: Vec<Control>,
     kept_knot: Option<usize>,
     factors: [f64; 2],
@@ -368,7 +382,7 @@ pub(in crate::output) fn candidates(
         let new_length = length_estimates(&p.controls);
         let observation = GeometryObservation {
             handle_factors: p.factors,
-            local: p.local,
+            method: p.method,
             retained_reference_knot: p.kept_knot,
             crossed_fillet_knots: knots
                 .iter()
@@ -444,7 +458,7 @@ fn search(
                         pool.insert(
                             Proposal {
                                 repaired,
-                                local: None,
+                                method: None,
                                 controls: vec![c],
                                 kept_knot: None,
                                 factors: [start, end],
@@ -460,6 +474,17 @@ fn search(
     }
     if pool.programs.is_empty() {
         retained::search(
+            reference,
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            &mut budget,
+            &mut pool,
+        )?;
+    }
+    if pool.programs.is_empty() {
+        biarc::search(
             reference,
             points,
             clamps,

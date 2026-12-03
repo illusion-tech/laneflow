@@ -158,6 +158,36 @@ fn pinned_signal_components_recover_through_executable_emission() {
         pinned_layout: true,
         ..geometry
     };
+    for (pair, paths, controllers, needs_biarc) in [
+        (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
+        (["sumo::-10666_5_0", "sumo::-10666_8_0"], 1, 0, true),
+    ] {
+        let component = Component::discover(&traffic, fixed_geometry, pair[1]).unwrap();
+        assert_eq!(component.failed, BTreeSet::from(pair));
+        let part = component.clip(&traffic);
+        assert_eq!(part.maneuver_paths.len(), paths);
+        assert_eq!(part.signals.controllers.len(), controllers);
+        let (artifacts, _) = compile_graph(
+            &part,
+            fixed_geometry,
+            None,
+            &[],
+            &RecoveryMode::Network,
+            &internal,
+            &Arrivals::default(),
+        )
+        .unwrap();
+        assert!(
+            artifacts
+                .geometry_recovery
+                .keys()
+                .map(String::as_str)
+                .eq(pair)
+        );
+        let first = serde_json::to_value(&artifacts.geometry_recovery[pair[0]]).unwrap();
+        assert_eq!(first.get("tangentBiarc").is_some(), needs_biarc);
+        crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
+    }
     for (seed, length_mm, local_segments, refit_segments) in [
         ("sumo::-10046_0_0", Some(5_577), None, None),
         ("sumo::-16484_0_0", Some(4_061), None, None),
@@ -264,6 +294,67 @@ fn pinned_signal_components_recover_through_executable_emission() {
         let error = run(&part).unwrap_err().to_string();
         assert!(error.contains("DirectionDiscontinuity"), "{error}");
     }
+}
+
+#[test]
+fn executable_pair_preserves_both_arrivals_and_rejects_an_incomplete_controller() {
+    use crate::convert::topology::convert_static_from_inputs;
+    const NET: &str = include_str!("../../../../tests/fixtures/minimal/paired-turns.net.xml");
+    const PROFILES: &str = include_str!("../../../../tests/fixtures/minimal/vtypes.add.xml");
+    const SIGNAL: &str = r#"<additional><tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="Gr"/><phase duration="4" state="rG"/></tlLogic></additional>"#;
+    const DUE: &str = r#"<routes>
+        <vehicle id="turnA" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="inA outA"/></vehicle>
+        <vehicle id="turnB" type="passenger1" depart="28801" departPos="random" arrivalPos="random"><route edges="inB outB"/></vehicle>
+    </routes>"#;
+    let profiles = VehicleProfiles::explicit_xml(PROFILES).unwrap();
+    let run = |net: &str, survey| {
+        convert_static_from_inputs(
+            net,
+            SIGNAL,
+            &profiles,
+            [DUE, "<routes/>", "<routes/>"],
+            &TopologyConvertOptions {
+                emit_infeasibility_report: survey,
+                ..Default::default()
+            },
+            geom::ReportSource::unverified_unknown(),
+        )
+    };
+    assert_eq!(
+        run(NET, true)
+            .unwrap()
+            .topology
+            .infeasibility_report
+            .unwrap()
+            .total(),
+        2
+    );
+    let result = run(NET, false).unwrap();
+    assert!(
+        result
+            .topology
+            .geometry_recovery
+            .keys()
+            .map(String::as_str)
+            .eq(["sumo::J_0_0", "sumo::J_1_0"])
+    );
+    assert_eq!(result.topology.counts.maneuver_gates, 2);
+    assert_eq!(result.topology.counts.lane_edges, 8);
+    let revision =
+        crate::convert::routes::compiled::checked_revision(&result.topology.network_lfca).unwrap();
+    let manifest = crate::output::pipeline::build_manifest_toml(&result, false).unwrap();
+    let routes =
+        crate::read_route_catalog(&revision, &manifest, result.routes_toml.as_ref().unwrap())
+            .unwrap();
+    assert_eq!(routes.len(), 2);
+    let kink = NET.replace("6734.43,7388.14", "6736.00,7388.14");
+    let error = run(&kink, false)
+        .expect_err("second turn cannot be recovered")
+        .to_string();
+    assert!(
+        error.contains("no qualified") && error.contains("sumo::J_1_0"),
+        "{error}"
+    );
 }
 
 #[test]

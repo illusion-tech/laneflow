@@ -1,4 +1,4 @@
-//! 单失败边分量的生产验收。编译分量沿用全网的边界切向和机动路径身份。
+//! 内部边恢复分量的生产验收。编译分量沿用全网的边界切向和机动路径身份。
 
 use std::collections::BTreeSet;
 
@@ -196,15 +196,17 @@ pub(super) fn recover(
     arrivals: &Arrivals,
     corridors: &HashMap<&str, Option<corridors::Group<'_>>>,
     seed: &str,
-) -> Result<geom::recovery::Candidate> {
+) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
     let component = Component::discover(traffic, geometry, seed)?;
-    if component.failed.len() != 1
+    if component.failed.len() > 2
         || component.paths.is_empty()
-        || !internal.contains(seed)
-        || geometry.approaches.contains(seed)
+        || component
+            .failed
+            .iter()
+            .any(|id| !internal.contains(*id) || geometry.approaches.contains(*id))
     {
         return Err(Error::SumoModel(format!(
-            "requires a single failed internal edge; {} paths, {} edges, {} failed {:?}",
+            "requires one or two failed internal edges; {} paths, {} edges, {} failed {:?}",
             component.paths.len(),
             component.edges.len(),
             component.failed.len(),
@@ -218,37 +220,60 @@ pub(super) fn recover(
         ));
     }
     let part = component.clip(traffic);
-    let points = &geometry.curves[seed].centerline.points;
-    let candidates = geom::recovery::candidates(
-        points,
-        [
-            geometry.clamps.at_start(seed),
-            geometry.clamps.at_finish(seed),
-        ],
-    )?;
-    let mut reason = String::from("no qualified internal-edge candidate");
-    for candidate in candidates {
-        let mode = RecoveryMode::Candidate {
-            id: seed,
-            candidate: &candidate,
-        };
+    let mut pools = Vec::with_capacity(component.failed.len());
+    for &id in &component.failed {
+        let candidates = geom::recovery::candidates(
+            &geometry.curves[id].centerline.points,
+            [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
+        )?;
+        if candidates.is_empty() {
+            return Err(Error::SumoModel(format!(
+                "no qualified internal-edge candidate for {id:?}"
+            )));
+        }
+        pools.push((id, candidates));
+    }
+    // 按来源边 ID 及各边候选原序枚举，每条边至多 8 个候选，双边至多 64 组。
+    let assignments: Vec<Vec<_>> = match pools.as_slice() {
+        [(id, pool)] => pool.iter().map(|c| vec![(*id, c)]).collect(),
+        [(a, left), (b, right)] => left
+            .iter()
+            .flat_map(|l| right.iter().map(move |r| vec![(*a, l), (*b, r)]))
+            .collect(),
+        _ => unreachable!("one or two failed internal edges"),
+    };
+    let mut reason = String::from("no qualified internal-edge assignment");
+    for choices in assignments {
+        let mode = RecoveryMode::Assignment(&choices);
         let compile = || {
             compile_graph(&part, geometry, None, &[], &mode, internal, arrivals)
                 .map(|(a, _)| a.network_lfca)
         };
-        // 单变量赋值。候选资格、赋值试编译和选中后终验分别计数，任一步失败均无可发布制品。
-        if let Err(error) = compile() {
-            reason = error.to_string();
-            continue;
+        // 每试一组消耗一次分量赋值机会，首组可行时再独立复核其中的候选。
+        let trial = match compile() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                reason = error.to_string();
+                continue;
+            }
+        };
+        let qualified = compile()?;
+        if qualified != trial {
+            return Err(Error::SumoModel(
+                "component LFCA changed on qualification".into(),
+            ));
         }
-        let trial = compile()?;
+        drop(trial);
         let selected = compile()?;
-        if trial != selected {
+        if qualified != selected {
             return Err(Error::SumoModel(
                 "selected component LFCA changed on verification".into(),
             ));
         }
-        return Ok(candidate);
+        return Ok(choices
+            .into_iter()
+            .map(|(id, c)| (id.to_owned(), c.clone()))
+            .collect());
     }
     Err(Error::SumoModel(reason))
 }
