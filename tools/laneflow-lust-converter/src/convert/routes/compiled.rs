@@ -137,7 +137,7 @@ struct Fragment<'a> {
     cut: Option<(u32, LaneEdgeOrdinal)>,
 }
 
-struct Network<'a> {
+pub(crate) struct Network<'a> {
     revision: &'a SharedNetworkRevision,
     fragments: HashMap<LaneEdgeOrdinal, Fragment<'a>>,
     mapped: HashSet<(&'a str, u32)>,
@@ -145,7 +145,7 @@ struct Network<'a> {
     connections: HashSet<(&'a str, &'a str)>,
 }
 impl<'a> Network<'a> {
-    fn new(
+    pub(crate) fn new(
         revision: &'a SharedNetworkRevision,
         source: &'a SumoNetwork,
         cuts: &LaneCuts,
@@ -208,6 +208,39 @@ impl<'a> Network<'a> {
                 .map(|c| (c.from_edge_id.as_str(), c.to_edge_id.as_str()))
                 .collect(),
         })
+    }
+
+    fn profile(&self, record: &PopulationRecord) -> Result<(String, ParticipantClassOrdinal)> {
+        let profile = format!("{SUMO_ID_PREFIX}{}", record.type_id);
+        let class = profile_class(self.revision, &profile)
+            .ok_or_else(|| invalid(format!("unknown vehicle profile {profile:?}")))?;
+        Ok((profile, class))
+    }
+
+    fn catalog_route(
+        &self,
+        id: String,
+        edges: &[LaneEdgeOrdinal],
+        handoffs: Vec<RouteWindow>,
+    ) -> Route {
+        Route {
+            id,
+            edge_ids: edges.iter().map(|e| self.fragments[e].id.clone()).collect(),
+            handoffs,
+        }
+    }
+
+    pub(crate) fn expand_record(
+        &self,
+        record: &PopulationRecord,
+        position: u32,
+    ) -> Result<(Route, ParticipantClassOrdinal)> {
+        let (_, class) = self.profile(record)?;
+        let path = self.expand(record, class, position)?;
+        Ok((
+            self.catalog_route(record.vehicle_id.clone(), &path.edges, path.windows),
+            class,
+        ))
     }
 
     fn expand(
@@ -449,9 +482,7 @@ pub(crate) fn build(
             .road_edge_ids
             .last()
             .expect("validated destination road")];
-        let profile = format!("{SUMO_ID_PREFIX}{}", record.type_id);
-        let class = profile_class(revision, &profile)
-            .ok_or_else(|| invalid(format!("unknown vehicle profile {profile:?}")))?;
+        let (profile, class) = network.profile(record)?;
         let demand_key = (record.road_edge_ids.as_slice(), class, position);
         let (index, terminal) = if let Some(&bound) = demand.get(&demand_key) {
             bound
@@ -461,15 +492,11 @@ pub(crate) fn build(
             let key = (path.edges, path.windows);
             let index = *catalog.entry(key.clone()).or_insert_with(|| {
                 let index = routes.len();
-                routes.push(Route {
-                    id: format!("{SUMO_ID_PREFIX}route-{index}"),
-                    edge_ids: key
-                        .0
-                        .iter()
-                        .map(|e| network.fragments[e].id.clone())
-                        .collect(),
-                    handoffs: key.1,
-                });
+                routes.push(network.catalog_route(
+                    format!("{SUMO_ID_PREFIX}route-{index}"),
+                    &key.0,
+                    key.1,
+                ));
                 index
             });
             demand.insert(demand_key, (index, terminal));

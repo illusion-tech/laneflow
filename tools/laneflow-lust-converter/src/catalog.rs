@@ -197,35 +197,8 @@ pub fn read_route_catalog(
         let classes = users
             .remove(row.id.as_str())
             .ok_or_else(|| invalid(format!("duplicate or unreferenced route {:?}", row.id)))?;
-        let edges = row
-            .edge_ids
-            .iter()
-            .map(|id| {
-                if !id.starts_with("sumo:") {
-                    return Err(invalid(format!("invalid SUMO lane id {id:?}")));
-                }
-                edge_ordinal(revision, id).ok_or_else(|| invalid(format!("unknown lane {id:?}")))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if edges.is_empty()
-            || row
-                .handoffs
-                .windows(2)
-                .any(|w| w[0].source_index >= w[1].source_index)
-        {
-            return Err(invalid(format!(
-                "empty route or unordered windows in {:?}",
-                row.id
-            )));
-        }
-        let mut occurrences = Vec::new();
-        for class in classes {
-            occurrences = read_occurrences(revision, &row, &edges, class)?;
-        }
-        result.insert(
-            row.id,
-            RouteRegisterInput::new(edges).with_handoffs(occurrences),
-        );
+        let input = registration_input(revision, &row, classes)?;
+        result.insert(row.id, input);
     }
     if let Some((id, _)) = users.first_key_value() {
         return Err(invalid(format!(
@@ -233,6 +206,44 @@ pub fn read_route_catalog(
         )));
     }
     Ok(result)
+}
+
+/// 从稳定车道和窗口标识重建同修订输入；目录和逐车验收共用完整出现检查。
+pub(crate) fn registration_input(
+    revision: &SharedNetworkRevision,
+    row: &Route,
+    classes: impl IntoIterator<Item = ParticipantClassOrdinal>,
+) -> Result<RouteRegisterInput> {
+    let edges = row
+        .edge_ids
+        .iter()
+        .map(|id| {
+            if !id.starts_with("sumo:") {
+                return Err(invalid(format!("invalid SUMO lane id {id:?}")));
+            }
+            edge_ordinal(revision, id).ok_or_else(|| invalid(format!("unknown lane {id:?}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if edges.is_empty()
+        || row
+            .handoffs
+            .windows(2)
+            .any(|w| w[0].source_index >= w[1].source_index)
+    {
+        return Err(invalid(format!(
+            "empty route or unordered windows in {:?}",
+            row.id
+        )));
+    }
+    let mut classes = classes.into_iter();
+    let first = classes
+        .next()
+        .ok_or_else(|| invalid(format!("no vehicle class for route {:?}", row.id)))?;
+    let occurrences = read_occurrences(revision, row, &edges, first)?;
+    for class in classes {
+        read_occurrences(revision, row, &edges, class)?;
+    }
+    Ok(RouteRegisterInput::new(edges).with_handoffs(occurrences))
 }
 
 /// 编制车道在路口外段与共享直段之间换走廊。仅接受本来源的两个具名切边及其唯一普通后继。

@@ -41,7 +41,20 @@ UTF-8 ID 次键。转换报告为 `formatVersion=0.3`，明确携带 `population
 cargo run -p laneflow-lust-converter -- verify-source --source-dir <LuSTScenario根目录>
 
 cargo run -p laneflow-lust-converter -- convert --config <toml>
+
+cargo run --release -p laneflow-lust-converter -- audit-routes --source-dir <LuSTScenario根目录>
 ```
+
+`audit-routes` 先按固定人口的全部到达位置编译路网，再逐车展开、核对稳定窗口并在同一
+Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出，可重定向到本地文件。
+`selected`、`expanded`、`registered` 分别给出入选、展开成功及实际登记成功数。
+`rows` 按原始 `population_rank` 排列，包含来源车辆及文件内序位、两个阶段的结果和失败原因。
+一条行程失败后继续处理余下车辆。只有全数登记成功时命令才以 0 退出。
+
+需要路权策略的修订可用 `--policy-id <稳定标识>` 指定已编入的策略，
+`--step-ms <毫秒>` 指定宿主步长（默认 16）。如果世界无法安装，报告以
+`world_install_error` 给出原因，仍逐条计算静态展开。若完整 LFCA 无法编译或加载，
+命令在标准错误中给出前置失败原因，标准输出为空。正式制品仍通过 `convert` 交付。
 
 可选全量集成（默认 `cargo test` 跳过；均需 pinned `c4bd5bd3` 的
 `LUST_SOURCE_DIR`，**按组用精确测试名运行**——多个测试共享输出目录变量且各自

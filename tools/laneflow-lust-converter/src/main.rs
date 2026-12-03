@@ -1,6 +1,11 @@
-use std::path::PathBuf;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
-use laneflow_lust_converter::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, convert, verify_source};
+use laneflow_lust_converter::{
+    LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, RouteAuditHost, audit_routes, convert, verify_source,
+};
 
 fn main() {
     if let Err(error) = run() {
@@ -42,6 +47,52 @@ fn run() -> Result<(), String> {
                     file.relative_path(),
                     file.sha256_hex()
                 );
+            }
+            Ok(())
+        }
+        "audit-routes" => {
+            if arguments.next().as_deref() != Some(std::ffi::OsStr::new("--source-dir")) {
+                return Err(usage());
+            }
+            let path = arguments.next().map(PathBuf::from).ok_or_else(usage)?;
+            let mut policy = None;
+            let mut step = None;
+            while let Some(flag) = arguments.next() {
+                let value = arguments
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or_else(usage)?;
+                match flag.to_str() {
+                    Some("--policy-id") if policy.is_none() => {
+                        policy = Some(
+                            value
+                                .parse()
+                                .map_err(|e| format!("invalid policy id: {e}"))?,
+                        );
+                    }
+                    Some("--step-ms") if step.is_none() => {
+                        step = Some(
+                            value
+                                .parse()
+                                .map_err(|e| format!("invalid fixed step: {e}"))?,
+                        );
+                    }
+                    _ => return Err(usage()),
+                }
+            }
+            let host = RouteAuditHost {
+                policy,
+                fixed_delta_time_ms: step
+                    .unwrap_or_else(|| RouteAuditHost::default().fixed_delta_time_ms),
+            };
+            let report = audit_routes(&path, host).map_err(|e| e.to_string())?;
+            let mut output = io::BufWriter::new(io::stdout().lock());
+            serde_json::to_writer(&mut output, &report).map_err(|e| e.to_string())?;
+            writeln!(output)
+                .and_then(|()| output.flush())
+                .map_err(|e| e.to_string())?;
+            if !report.all_registered() {
+                return Err("route audit incomplete; see the per-vehicle report".into());
             }
             Ok(())
         }
@@ -90,6 +141,6 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: laneflow-lust-converter <verify-source --source-dir <path> | convert --config <path>>"
+    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] | convert --config <path>>"
         .to_owned()
 }

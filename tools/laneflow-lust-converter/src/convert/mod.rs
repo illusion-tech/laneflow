@@ -5,6 +5,7 @@ mod acceptance;
 pub(crate) mod arrival;
 #[cfg(test)]
 mod executable_demand;
+pub(crate) mod inputs;
 pub mod junction;
 pub mod population;
 pub mod profiles;

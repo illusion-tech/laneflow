@@ -3,6 +3,7 @@
 //! [`verify_source`] 核验固定源集，[`convert`] 按配置交付诊断报告或可执行制品。
 //! 工作负载宿主用 [`read_route_catalog`] 读取与已安装路网配对的路线登记输入。
 
+mod audit;
 mod catalog;
 mod config;
 mod convert;
@@ -11,6 +12,7 @@ mod output;
 mod source;
 mod sumo;
 
+pub use audit::{RouteAudit, RouteAuditHost, audit_routes};
 pub use catalog::read_route_catalog;
 pub use error::Error;
 pub(crate) use error::Result;
