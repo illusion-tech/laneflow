@@ -177,6 +177,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         let arrivals =
             Arrivals::from_population(&net, &select_population(&vehicles, true).unwrap()).unwrap();
         check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
+        check_source_angle_component(&traffic, fixed_geometry, &internal, &arrivals);
     }
     for (pair, paths, controllers, needs_biarc) in [
         (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
@@ -377,6 +378,41 @@ fn executable_pair_preserves_both_arrivals_and_rejects_an_incomplete_controller(
         error.contains("no qualified") && error.contains("sumo::J_1_0"),
         "{error}"
     );
+}
+
+fn check_source_angle_component(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) {
+    let id = "sumo:--31910#0_1";
+    let component = Component::discover(traffic, geometry, id).unwrap();
+    assert_eq!(component.failed, BTreeSet::from([id]));
+    let part = component.clip(traffic);
+    assert_eq!(
+        (part.maneuver_paths.len(), part.lane_graph.edges.len()),
+        (3, 7)
+    );
+    let (artifacts, cuts) =
+        arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).unwrap();
+    let report = serde_json::to_value(&artifacts.geometry_recovery[id]).unwrap();
+    assert!(report["externalFillet"]["chordM"].as_f64().is_some());
+    let expected = &arrivals.roads["--31910#0"].vehicles_at;
+    assert_eq!(expected.len(), 12);
+    assert!(cuts.lane(id).iter().all(|cut| cut.is_arrival));
+    assert!(
+        cuts.lane(id)
+            .iter()
+            .map(|cut| cut.position_mm)
+            .eq(expected.keys().copied())
+    );
+    let revision =
+        crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
+    assert_eq!(artifacts.counts.lane_edges, 19);
+    for cut in cuts.lane(id) {
+        assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
+    }
 }
 
 fn check_source_arrival_components(

@@ -58,11 +58,17 @@ fn assemble(
     ))
 }
 
-pub(super) fn proposals(
+pub(super) struct EndRamps {
+    starts: Vec<Path>,
+    ends: Vec<Path>,
+    stations: Path,
+}
+
+pub(super) fn prepare(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
     budget: &mut Budget,
-) -> Option<Vec<Shape>> {
+) -> Option<EndRamps> {
     let source = &spatial.centerline.points;
     let last = source.len() - 1;
     let mut stations = source.clone();
@@ -70,7 +76,7 @@ pub(super) fn proposals(
         stations[last] = end;
         stations.dedup();
         if stations.len() < 2 {
-            return Some(Vec::new());
+            return None;
         }
     }
     budget.stage = "endpoint ramps";
@@ -81,15 +87,30 @@ pub(super) fn proposals(
         clamps[1].map(|d| scale(d, -1.)),
         budget,
     )?;
+    Some(EndRamps {
+        starts,
+        ends,
+        stations,
+    })
+}
+
+pub(super) fn proposals(
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    ramps: &EndRamps,
+    rules: &[Radius],
+    stage: &'static str,
+    budget: &mut Budget,
+) -> Option<Vec<Shape>> {
     let mut pool = Vec::with_capacity(POOL);
-    for radius_m in [2.95, 3.1, 3.3, 3.8, 4.5, 6.] {
-        budget.stage = "source fillets";
-        let Some(parts) = shapes::pieces(source, radius_m, budget)? else {
+    for &radius in rules {
+        budget.stage = stage;
+        let Some(parts) = shapes::pieces(source, radius, budget)? else {
             continue;
         };
         budget.stage = "shape and station screening";
-        for start in &starts {
-            for end in &ends {
+        for start in &ramps.starts {
+            for end in &ramps.ends {
                 budget.take(Resource::Attempts, 1)?;
                 let Some(points) = assemble(source, start, &parts, end, budget)? else {
                     continue;
@@ -97,7 +118,8 @@ pub(super) fn proposals(
                 if !shapes::verify(&points, clamps[0], clamps[1], budget)? {
                     continue;
                 }
-                let Some(station_error_m) = station::error(&points, &stations, budget)? else {
+                let Some(station_error_m) = station::error(&points, &ramps.stations, budget)?
+                else {
                     continue;
                 };
                 if station_error_m
@@ -109,7 +131,7 @@ pub(super) fn proposals(
                             points,
                             station_error_m,
                             fillet: Fillet {
-                                radius_m,
+                                radius,
                                 start_chords: start.len() - 1,
                                 end_chords: end.len() - 1,
                             },

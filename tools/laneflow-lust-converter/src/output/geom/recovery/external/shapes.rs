@@ -91,7 +91,14 @@ pub(super) fn ramps(a: Vec3, b: Vec3, d: Option<Vec3>, budget: &mut Budget) -> O
     Some(out)
 }
 
-pub(super) fn pieces(p: &[Vec3], radius: f64, budget: &mut Budget) -> Option<Option<Vec<Path>>> {
+pub(super) fn pieces(p: &[Vec3], radius: Radius, budget: &mut Budget) -> Option<Option<Vec<Path>>> {
+    let (cutoff, step, chord, floor) = match radius {
+        Radius::Minimum { radius_m } => (1.87, 1.88, 0.102, radius_m),
+        Radius::SourceAngle {
+            step_degrees,
+            chord_m,
+        } => (step_degrees, step_degrees, chord_m, 0.),
+    };
     let mut out = Vec::new();
     let mut points = 2; // 首末端各至少占一个点。
     for w in p.windows(3) {
@@ -99,7 +106,7 @@ pub(super) fn pieces(p: &[Vec3], radius: f64, budget: &mut Budget) -> Option<Opt
         let (u, v) = (normalized(sub(w[1], w[0])), normalized(sub(w[2], w[1])));
         let a = signed(u, v);
         let turn = a.abs();
-        if turn < 1.87 * RAD {
+        if turn < cutoff * RAD {
             points += 1;
             budget.take(Resource::CandidatePoints, points)?;
             out.push(vec![w[1]]);
@@ -108,9 +115,9 @@ pub(super) fn pieces(p: &[Vec3], radius: f64, budget: &mut Budget) -> Option<Opt
         if turn > std::f64::consts::PI - 0.001 {
             return Some(None);
         }
-        let n = (turn / (1.88 * RAD)).ceil() as usize;
+        let n = (turn / (step * RAD)).ceil() as usize;
         let theta = turn / n as f64;
-        let r = radius.max(0.102 / (2. * (theta / 2.).sin()));
+        let r = floor.max(chord / (2. * (theta / 2.).sin()));
         let back = r * (turn / 2.).tan();
         if back >= norm(sub(w[1], w[0])).min(norm(sub(w[2], w[1]))) {
             return Some(None);
