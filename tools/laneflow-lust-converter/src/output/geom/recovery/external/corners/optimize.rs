@@ -56,6 +56,12 @@ impl<'a> Search<'a> {
                     .pool
                     .last()
                     .is_some_and(|v| score.station_m < v.station_error_m))
+            && authored_joins_fit(
+                &self.points,
+                self.limits.direction,
+                self.budget,
+                &mut self.local,
+            )?
         {
             // 只比较同长点列；另预留复制点列、正式资格交接和最多八项的稳定排序。
             let equal_size = self.pool.iter().filter(|v| v.points.len() == p).count();
@@ -88,7 +94,7 @@ impl<'a> Search<'a> {
     fn initial(&mut self, ctx: &Context<'_>, seeds: &mut Vec<Seed>) -> Option<()> {
         let n = ctx.source.len();
         for margin in [0.075, 0.12, 0.24, 0.40, 0.68] {
-            let step = self.limits.direction_degrees - margin;
+            let step = self.limits.direction_degrees() - margin;
             // 同一端部策略和角步长的点数、两端弦列对四个弦长和六个偏移系数通用。
             let mut layouts = Vec::with_capacity(ENDS.len());
             for ends in ENDS {

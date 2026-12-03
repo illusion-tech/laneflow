@@ -75,7 +75,7 @@ pub(super) fn score(
     let mut shortest = f64::INFINITY;
     let mut worst_turn = 0.0_f64;
     let mut excess = 0.;
-    let threshold = limits.direction_degrees - 0.055;
+    let threshold = limits.direction_degrees() - 0.055;
     for w in points.windows(2) {
         let chord = sub(shapes::quant(w[1]), shapes::quant(w[0]));
         shortest = shortest.min(f64::from(quantized_chord_meters(
@@ -107,7 +107,7 @@ pub(super) fn score(
         objective,
         station_m,
         eligible: forward
-            && worst_turn <= limits.direction_degrees - 0.05
+            && worst_turn <= limits.direction_degrees() - 0.05
             && shortest > limits.min_chord_m
             && end_error <= END_CLAMP_DEGREES
             && station_m <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters(),
