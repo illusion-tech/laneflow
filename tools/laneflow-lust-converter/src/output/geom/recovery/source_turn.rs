@@ -1,7 +1,7 @@
 //! 以来源弦方向细分固定转向，用各方向的支撑线分配超过最短弦长的位移。
 use super::*;
 
-const END_OFFSETS: [[f64; 2]; 8] = [
+pub(super) const END_OFFSETS: [[f64; 2]; 8] = [
     [0.90, -0.90],
     [0., 0.],
     [-0.90, 0.90],
@@ -10,6 +10,13 @@ const END_OFFSETS: [[f64; 2]; 8] = [
     [0.50, -0.50],
     [0.90, 0.],
     [0., -0.90],
+];
+pub(super) const HEADING_STEPS: [f64; 3] = [1.94, 1.87, 1.72];
+pub(super) const MINIMUM_CHORDS: [f64; 2] = [0.10055, 0.1025];
+pub(super) const ANCHORS: [SourceDirections; 3] = [
+    SourceDirections::None,
+    SourceDirections::Middle,
+    SourceDirections::All,
 ];
 const SHORTLIST: usize = 12;
 const ROUNDING_TRANSITIONS: u64 = 500_000;
@@ -271,12 +278,8 @@ fn shortlist(
         if adjusted * turn <= 0. {
             continue;
         }
-        for gap in [1.94_f64, 1.87, 1.72] {
-            for anchors in [
-                SourceDirections::None,
-                SourceDirections::Middle,
-                SourceDirections::All,
-            ] {
+        for gap in HEADING_STEPS {
+            for anchors in ANCHORS {
                 budget
                     .sampling
                     .sample(3 * source.len() as u64 + MAX_PIECES as u64)?;
@@ -290,17 +293,14 @@ fn shortlist(
                 let Some(frame) = Frame::new(source, &angles, sign) else {
                     continue;
                 };
-                for floor in [0.10055, 0.1025] {
+                for floor in MINIMUM_CHORDS {
                     budget.partition()?;
                     // 七次上包络，每次建立截距、扫描凸壳与各交点。每个索引最多进出壳一次。
                     budget.sampling.sample(90 * n)?;
                     let Some(points) = frame.polyline(source, floor, allowance) else {
                         continue;
                     };
-                    let forward = internal_turn::directed(&points, source, 2, &mut budget.fit)?;
-                    let reverse = internal_turn::directed(source, &points, 6, &mut budget.fit)?;
-                    let score = (forward / old.curve_to_source_estimate_m.max(1e-10))
-                        .max(reverse / old.source_to_curve_estimate_m.max(1e-10));
+                    let score = coarse_fit_ratio(&points, source, old, &mut budget.fit)?;
                     if !score.is_finite() || score > 1.13 {
                         continue;
                     }
@@ -329,6 +329,18 @@ fn shortlist(
         }
     }
     Ok(ranked)
+}
+
+pub(super) fn coarse_fit_ratio(
+    points: &[Vec3],
+    source: &[Vec3],
+    reference: quality::Fit,
+    budget: &mut Units,
+) -> Result<f64> {
+    let forward = internal_turn::directed(points, source, 2, budget)?;
+    let reverse = internal_turn::directed(source, points, 6, budget)?;
+    Ok((forward / reference.curve_to_source_estimate_m.max(1e-10))
+        .max(reverse / reference.source_to_curve_estimate_m.max(1e-10)))
 }
 
 pub(super) fn search(

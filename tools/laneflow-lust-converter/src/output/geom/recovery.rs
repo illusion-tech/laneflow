@@ -9,6 +9,7 @@ mod internal_allocation;
 mod internal_turn;
 mod metric_chords;
 pub(crate) mod quality;
+mod ranked_turn;
 mod retained;
 mod shared_turn;
 mod source_turn;
@@ -150,6 +151,7 @@ enum RecoveryMethod {
     SourceTurn(source_turn::Parameters),
     SharedTurn(shared_turn::Parameters),
     MetricChords(metric_chords::Parameters),
+    RankedTurn(ranked_turn::Parameters),
     InternalAllocation(internal_allocation::Parameters),
     ExternalFillet(external::Fillet),
     ExternalBearingMesh(external::BearingMesh),
@@ -415,6 +417,7 @@ fn short_candidates(
                     | RecoveryMethod::SourceTurn(_)
                     | RecoveryMethod::SharedTurn(_)
                     | RecoveryMethod::MetricChords(_)
+                    | RecoveryMethod::RankedTurn(_)
                     | RecoveryMethod::InternalAllocation(_)
             )
         );
@@ -621,6 +624,19 @@ fn search(
             &mut pool,
         )?;
         combine_stops(stopped, allocation_stop)
+    } else {
+        stopped
+    };
+    let stopped = if pool.programs.is_empty() && !external_lane {
+        let ranked_stop = ranked_turn::search(
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            &mut budget,
+            &mut pool,
+        );
+        combine_stops(stopped, ranked_stop)
     } else {
         stopped
     };
