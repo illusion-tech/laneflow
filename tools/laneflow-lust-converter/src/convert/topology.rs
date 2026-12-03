@@ -25,10 +25,7 @@ use crate::{
             SpatialPackage, TrafficPackage, Units, VehicleProfile,
         },
     },
-    sumo::{
-        DueVehicle, LUST_FRAME_ID, SumoNetwork, SumoTlLogic, parse_due_routes_xml_filtered,
-        parse_sumo_network_xml, parse_tll_static_xml,
-    },
+    sumo::{DueVehicle, LUST_FRAME_ID, SumoNetwork, SumoTlLogic},
 };
 
 pub(crate) const DEFAULT_FIXED_DELTA_MS: u64 = 16;
@@ -175,7 +172,7 @@ pub(crate) fn convert_static_with_due(
 /// Convert the network, signals and DUE XML with the profiles selected for delivery.
 ///
 /// `due_xmls` must be the three `local.static.{0,1,2}.rou.xml` texts in order.
-/// 生产组合入口：crate 内 pipeline（`output::pipeline::convert_verified`）调用。
+#[cfg(test)]
 pub(crate) fn convert_static_from_inputs(
     net_xml: &str,
     tll_xml: &str,
@@ -184,18 +181,14 @@ pub(crate) fn convert_static_from_inputs(
     options: &TopologyConvertOptions,
     report_source: ReportSource,
 ) -> Result<StaticConversionArtifacts> {
-    let network = parse_sumo_network_xml(net_xml)?;
-    let tll = parse_tll_static_xml(tll_xml)?;
+    let network = crate::sumo::parse_sumo_network_xml(net_xml)?;
+    let tll = crate::sumo::parse_tll_static_xml(tll_xml)?;
     let mut due_vehicles = Vec::new();
     for (ordinal, xml) in due_xmls.into_iter().enumerate() {
         let file_ordinal = u8::try_from(ordinal).expect("0..2 fits u8");
         // edges 只为 population 候选物化（谓词与 select_population 单源）——
         // 全网 8,771,017 条 edge 引用中约 95% 属于非候选，永不消费。
-        due_vehicles.extend(parse_due_routes_xml_filtered(
-            xml,
-            file_ordinal,
-            crate::convert::population::is_population_candidate,
-        )?);
+        due_vehicles.extend(super::inputs::parse_due_file(xml, file_ordinal)?);
     }
     convert_static_with_due(
         &network,
@@ -229,7 +222,7 @@ fn stub_weld_gate(
     }
 }
 
-fn convert_network_packages(
+pub(crate) fn convert_network_packages(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
     vehicle_profiles: &[VehicleProfile],

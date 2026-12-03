@@ -196,6 +196,31 @@ pub(super) fn check_isolated_source_trip(
     )
     .unwrap();
     let bytes = data.routes_toml.as_ref().unwrap();
+    // 从全人口取出的原始 rank 一直携带到验收输出；隔离网络只覆盖这一条行程。
+    let audit = crate::audit::audit_population(
+        &slice,
+        &[],
+        profiles,
+        std::slice::from_ref(record),
+        &TopologyConvertOptions::default(),
+        ReportSource::unverified_unknown(),
+        crate::RouteAuditHost::default(),
+    )
+    .unwrap();
+    assert!(audit.all_registered());
+    let audit = serde_json::to_value(audit).unwrap();
+    assert_eq!(
+        audit["network_lfca_sha256"],
+        crate::output::digest::sha256_digest(&data.topology.network_lfca)
+    );
+    assert_eq!(audit["selected"], 1);
+    let row = &audit["rows"][0];
+    assert_eq!(row["population_rank"], 3_317);
+    assert_eq!(row["vehicle_id"], "h27802c1:1");
+    assert_eq!(row["source_file_ordinal"], 0);
+    assert_eq!(row["source_vehicle_ordinal"], 38_535);
+    assert_eq!(row["expansion"]["status"], "expanded");
+    assert_eq!(row["registration"]["status"], "registered");
     let table: toml::Table = toml::from_slice(bytes).unwrap();
     let selected = &table["records"][0];
     assert_eq!(

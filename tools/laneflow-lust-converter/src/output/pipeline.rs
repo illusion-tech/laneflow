@@ -10,13 +10,9 @@ use std::{
 use crate::{
     Error, Result,
     config::LustConverterConfig,
-    convert::{
-        DEFAULT_FIXED_DELTA_MS, TopologyConvertOptions, profiles::VehicleProfiles,
-        topology::convert_static_from_inputs,
-    },
+    convert::{DEFAULT_FIXED_DELTA_MS, inputs::VerifiedInputs, topology::convert_static_with_due},
     output::{
         digest::{hex_sha256, sha256_digest},
-        geom::ReportSource,
         model::{ManifestCounts, ManifestFileDigest, ManifestToml},
         provenance::{
             BuildInvocation, BuildProvenanceInput, LicenseArtifacts, RawOutputDigests,
@@ -27,7 +23,6 @@ use crate::{
         tar::{TarMember, write_deterministic_ustar},
     },
     source::{PINNED_SOURCE_FILES, VerifiedSourceSet, read_verified, verify_source_dir},
-    sumo::parse_sumo_network_xml,
 };
 
 const NETWORK_LFCA_NAME: &str = "network.lfca";
@@ -162,34 +157,17 @@ fn convert_verified(
     entry_cwd: &Path,
     converter_commit: String,
 ) -> Result<ConvertOutputPaths> {
-    let net_xml = read_verified(verified, "scenario/lust.net.xml")?;
-    let tll_xml = read_verified(verified, "scenario/tll.static.xml")?;
-    let profiles = VehicleProfiles::read_verified(verified, config.delivery)?;
-    let due0 = read_verified(verified, "scenario/DUERoutes/local.static.0.rou.xml")?;
-    let due1 = read_verified(verified, "scenario/DUERoutes/local.static.1.rou.xml")?;
-    let due2 = read_verified(verified, "scenario/DUERoutes/local.static.2.rou.xml")?;
+    let inputs = VerifiedInputs::read(verified, config.delivery)?;
     let poly_xml = read_verified(verified, "scenario/lust.poly.xml")?;
     let license_md = read_verified(verified, "LICENSE.md")?;
 
-    // 两种交付均验证固定源、精确人口及来源位置。
-    let options = TopologyConvertOptions {
-        require_lust_location_anchors: true,
-        require_lust_population_count: true,
-        emit_infeasibility_report: config.delivery == crate::config::Delivery::Diagnostic,
-        ..TopologyConvertOptions::default()
-    };
-    // verify-source 已校验 revision + pinned digest；read_verified 在消费时
-    // 重哈希绑定（TOCTOU 闭合）。诊断清单摘要对**消费字节**求值（此处经
-    // read_verified 绑定后等于 pinned），verified 声明只能由 crate 内受控
-    // 构造器产生（ReportSource 字段私有）。
-    let report_source = ReportSource::verified(sha256_digest(net_xml.as_bytes()));
-    let static_artifacts = convert_static_from_inputs(
-        &net_xml,
-        &tll_xml,
-        &profiles,
-        [&due0, &due1, &due2],
-        &options,
-        report_source,
+    let static_artifacts = convert_static_with_due(
+        &inputs.network,
+        &inputs.signals,
+        &inputs.profiles,
+        &inputs.vehicles,
+        &inputs.options,
+        inputs.source.clone(),
     )?;
     // 诊断交付物：与全网验收测试同一渲染器（InfeasibilityReport::rendered），
     // 同一基线下逐字节一致。
@@ -201,15 +179,14 @@ fn convert_verified(
 
     // 清单仅索引本次实际生成的文件。
     let diagnostic = static_artifacts.topology.infeasibility_report.is_some();
-    let network = parse_sumo_network_xml(&net_xml)?;
     let manifest = build_manifest_toml(&static_artifacts, diagnostic)?;
 
     let report = build_static_report(
         &static_artifacts,
-        &network,
+        &inputs.network,
         &manifest,
         crate::sumo::parse_parking_polygon_count(&poly_xml)?,
-        options.require_lust_population_count,
+        inputs.options.require_lust_population_count,
     )?;
 
     let licenses = LicenseArtifacts {
@@ -218,15 +195,8 @@ fn convert_verified(
         notice: embedded_notice_bytes().to_vec(),
     };
 
-    // 打包前释放已消费完毕的源输入缓冲（合计约 143 MB）：net/tll/vtypes/
-    // DUE/poly 此后不再使用。不释放则与 build_source_tar 重读出的
-    // TarMember 缓冲及 tar 输出并存，峰值约三份源体量，受限 runner 有
-    // OOM 风险。
-    drop(net_xml);
-    drop(tll_xml);
-    drop(due0);
-    drop(due1);
-    drop(due2);
+    // 打包前释放解析后的来源对象，避免与重读的源包成员并存。
+    drop(inputs);
     drop(poly_xml);
     let source_tar = build_source_tar(verified)?;
     // #253 K1：全部 pinned 文件消费完毕，revision 重校验——检查与消费之间
