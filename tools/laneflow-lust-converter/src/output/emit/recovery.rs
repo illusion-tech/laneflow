@@ -226,7 +226,7 @@ pub(super) fn recover(
             geometry.clamps.at_finish(seed),
         ],
     )?;
-    let mut reason = String::from("no qualified whole-edge candidate");
+    let mut reason = String::from("no qualified internal-edge candidate");
     for candidate in candidates {
         let mode = RecoveryMode::Candidate {
             id: seed,

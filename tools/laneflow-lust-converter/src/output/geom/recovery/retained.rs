@@ -1,0 +1,229 @@
+//! 在两段参考曲线上共用一个来源弯点，按规范弦长与相邻方向联合选弦。
+
+use super::*;
+
+const HALF_STEPS: usize = 256;
+const LAST: usize = 2 * HALF_STEPS;
+const TERMINAL_PATHS: usize = 32;
+
+fn parameter(index: usize) -> f64 {
+    index as f64 / HALF_STEPS as f64
+}
+
+fn interval(controls: &[Control; 2], from: usize, to: usize) -> (&Control, f64, f64) {
+    let half = usize::from(from >= HALF_STEPS);
+    let offset = half * HALF_STEPS;
+    (
+        &controls[half],
+        parameter(from - offset),
+        parameter(to - offset),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Chord {
+    end: usize,
+    direction: Vec3,
+}
+
+struct Prefix {
+    chord: Chord,
+    parent: Option<usize>,
+    depth: usize,
+}
+
+fn legal_chords(controls: &[Control; 2], work: &mut Units) -> Result<Vec<Vec<Chord>>> {
+    work.sample((LAST + 1) as u64)?;
+    let points: Vec<_> = (0..=LAST)
+        .map(|i| {
+            let half = usize::from(i > HALF_STEPS);
+            quantize_vec3(point(&controls[half], parameter(i - half * HALF_STEPS)))
+        })
+        .collect();
+
+    let mut outgoing = vec![Vec::new(); LAST + 1];
+    for from in 0..LAST {
+        let end = if from < HALF_STEPS { HALF_STEPS } else { LAST };
+        work.sample((end - from) as u64)?;
+        for to in (from + 1..=end).rev() {
+            if quantized_chord_meters(points[from], points[to]) <= QUANTIZED_MIN_SEGMENT_METERS {
+                continue;
+            }
+            let a = points[from].map(f64::from);
+            let b = points[to].map(f64::from);
+            let (c, lo, hi) = interval(controls, from, to);
+            let part = restricted([c[0], c[1], c[2], c[3]], lo, hi);
+            if quality::chord_error(part, a, b) <= CHORD_ERROR_METERS {
+                outgoing[from].push(Chord {
+                    end: to,
+                    direction: unit(sub(b, a)).expect("positive quantized chord length"),
+                });
+            }
+        }
+    }
+    Ok(outgoing)
+}
+
+fn paths(
+    controls: &[Control; 2],
+    clamps: [Option<Vec3>; 2],
+    work: &mut Units,
+) -> Result<Vec<Vec<usize>>> {
+    let mut outgoing = legal_chords(controls, work)?;
+    work.sample(outgoing[0].len() as u64)?;
+    let mut reached: Vec<_> = std::mem::take(&mut outgoing[0])
+        .into_iter()
+        .filter(|c| {
+            clamps[0].is_none_or(|d| angle_rad(d, c.direction).to_degrees() <= END_CLAMP_DEGREES)
+        })
+        .map(|chord| Prefix {
+            chord,
+            parent: None,
+            depth: 1,
+        })
+        .collect();
+    let mut cursor = 0;
+    while cursor < reached.len() {
+        let Prefix { chord, depth, .. } = reached[cursor];
+        let next = &mut outgoing[chord.end];
+        work.sample(next.len() as u64)?;
+        // 同一条有向弦只需记录首个可达前缀。下一次转角只依赖该弦，
+        // 两个半段共用弯点处的入弦，也须通过同一转角检查。
+        next.retain(|&candidate| {
+            if angle_rad(chord.direction, candidate.direction) > WELD_MAX_TURN_RAD {
+                return true;
+            }
+            reached.push(Prefix {
+                chord: candidate,
+                parent: Some(cursor),
+                depth: depth + 1,
+            });
+            false
+        });
+        cursor += 1;
+    }
+
+    let mut terminals = Vec::new();
+    for (i, prefix) in reached
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.chord.end == LAST)
+    {
+        if clamps[1]
+            .is_some_and(|d| angle_rad(d, prefix.chord.direction).to_degrees() > END_CLAMP_DEGREES)
+        {
+            continue;
+        }
+        work.sample((prefix.depth + 1) as u64)?;
+        let mut path = Vec::with_capacity(prefix.depth + 1);
+        let mut parent = Some(i);
+        while let Some(index) = parent {
+            path.push(reached[index].chord.end);
+            parent = reached[index].parent;
+        }
+        path.push(0);
+        path.reverse();
+        let knot = path.partition_point(|&k| k < HALF_STEPS);
+        if knot <= MAX_PIECES as usize && path.len() - 1 - knot <= MAX_PIECES as usize {
+            terminals.push((angle_rad(prefix.chord.direction, controls[1][5]), path));
+        }
+    }
+    terminals.sort_by(|(a, x), (b, y)| {
+        a.total_cmp(b)
+            .then_with(|| x.len().cmp(&y.len()))
+            .then_with(|| x.cmp(y))
+    });
+    Ok(terminals
+        .into_iter()
+        .take(TERMINAL_PATHS)
+        .map(|(_, p)| p)
+        .collect())
+}
+
+pub(super) fn search(
+    reference: &[Control],
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    reference_arc: f64,
+    old_fit: quality::Fit,
+    budget: &mut SearchBudget,
+    pool: &mut ProposalPool,
+) -> Result<()> {
+    for knot in 1..reference.len() {
+        if !source[1..source.len() - 1].contains(&reference[knot][0]) {
+            continue;
+        }
+        for start in FACTORS {
+            for end in FACTORS {
+                let factors = [start, end];
+                let curves = [
+                    joined(&reference[0], &reference[knot - 1], factors),
+                    joined(&reference[knot], &reference[reference.len() - 1], factors),
+                ];
+                if !curves.iter().all(forward_controls) {
+                    continue;
+                }
+                let fit = budget.fit(&curves, source)?;
+                if !fit.within(old_fit) {
+                    continue;
+                }
+                for path in paths(&curves, clamps, &mut budget.sampling)? {
+                    budget.partition()?;
+                    let chords = path.windows(2).map(|w| interval(&curves, w[0], w[1]));
+                    if let Some(repaired) =
+                        attempt(curves[0][0], chords, clamps, &mut budget.sampling)?
+                    {
+                        pool.insert(
+                            Proposal {
+                                repaired,
+                                controls: curves.to_vec(),
+                                kept_knot: Some(knot),
+                                factors,
+                                score: fit.score(),
+                            },
+                            reference_arc,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_halves_share_the_weld_and_endpoint_clamps() {
+        let start = [0.0; 3];
+        let knot = [0.16, 0.0, 0.0];
+        let east = [1.0, 0.0, 0.0];
+        let north = [0.0, 0.0, 1.0];
+        let first = controls(SpanCurve::Line(start, knot, east));
+        let straight = [
+            first,
+            controls(SpanCurve::Line(knot, [0.32, 0.0, 0.0], east)),
+        ];
+        let corner = [
+            first,
+            controls(SpanCurve::Line(knot, [0.16, 0.0, 0.16], north)),
+        ];
+        let accepted = paths(&straight, [Some(east); 2], &mut Units(1_000_000)).unwrap();
+        assert_eq!(accepted, [vec![0, HALF_STEPS, LAST]]);
+        for (curves, ends) in [
+            (straight, [Some(north), None]),
+            (straight, [None, Some(north)]),
+            (corner, [Some(east), Some(north)]),
+        ] {
+            assert!(
+                paths(&curves, ends, &mut Units(1_000_000))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let error = paths(&straight, [None; 2], &mut Units(514)).unwrap_err();
+        assert!(error.to_string().contains("budget_stopped: sampling"));
+    }
+}

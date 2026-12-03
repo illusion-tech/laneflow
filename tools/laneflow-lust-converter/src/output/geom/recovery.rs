@@ -1,7 +1,8 @@
-//! 保持焊接点与端点切向的内部边整段合并，使用与参考发射相同的规范坐标。
+//! 保持焊接点与端点切向的内部边几何恢复，使用与参考发射相同的规范坐标。
 
 use super::*;
 pub(crate) mod quality;
+mod retained;
 
 pub(super) const SCAN_STEPS: usize = 512;
 
@@ -75,14 +76,40 @@ const MAX_SPANS: usize = 6;
 const MAX_PIECES: u32 = 96;
 const FACTORS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 const POOL: usize = 8;
+const CHORD_ERROR_METERS: f64 = 0.01;
+const END_CLAMP_DEGREES: f64 = 0.95;
 type Control = [Vec3; 6];
 
 struct Units(u64);
+
+struct SearchBudget {
+    partitions: Units,
+    sampling: Units,
+    fit: Units,
+}
+
+impl SearchBudget {
+    fn partition(&mut self) -> Result<()> {
+        self.partitions
+            .take(1)
+            .ok_or_else(|| Error::SumoModel("budget_stopped: partitions".into()))
+    }
+
+    fn fit(&mut self, controls: &[Control], source: &[Vec3]) -> Result<quality::Fit> {
+        quality::fit(controls, source, &mut self.fit)
+            .ok_or_else(|| Error::SumoModel("budget_stopped: source fit".into()))
+    }
+}
 
 impl Units {
     fn take(&mut self, n: u64) -> Option<()> {
         self.0 = self.0.checked_sub(n)?;
         Some(())
+    }
+
+    fn sample(&mut self, n: u64) -> Result<()> {
+        self.take(n)
+            .ok_or_else(|| Error::SumoModel("budget_stopped: sampling".into()))
     }
 }
 
@@ -102,6 +129,8 @@ pub(in crate::output) struct Candidate {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GeometryObservation {
     handle_factors: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_reference_knot: Option<usize>,
     crossed_fillet_knots: Vec<usize>,
     source_shape_m: f64,
     reference_length_estimates_m: [f64; 2],
@@ -184,22 +213,21 @@ pub(in crate::output) fn line_points(program: &re::RoadEditingCurveProgram) -> O
         .collect()
 }
 
-fn attempt(
-    c: &Control,
-    params: &[f64],
+fn attempt<'a>(
+    start: Vec3,
+    chords: impl Iterator<Item = (&'a Control, f64, f64)>,
     clamps: [Option<Vec3>; 2],
     sampling: &mut Units,
 ) -> Result<Option<RepairedCurve>> {
-    let mut sink = EmissionSink::new(c[0]);
+    let mut sink = EmissionSink::new(start);
     let mut first_dir = None;
-    for w in params.windows(2) {
-        sampling
-            .take(7)
-            .ok_or_else(|| Error::SumoModel("budget_stopped: sampling".into()))?;
-        let a = quantize_vec3(point(c, w[0])).map(f64::from);
-        let end = point(c, w[1]);
+    for (c, lo, hi) in chords {
+        sampling.sample(7)?;
+        let a = quantize_vec3(point(c, lo)).map(f64::from);
+        let end = point(c, hi);
         let b = quantize_vec3(end).map(f64::from);
-        if quality::chord_error(restricted([c[0], c[1], c[2], c[3]], w[0], w[1]), a, b) > 0.01
+        if quality::chord_error(restricted([c[0], c[1], c[2], c[3]], lo, hi), a, b)
+            > CHORD_ERROR_METERS
             || sink.push(end).is_err()
         {
             return Ok(None);
@@ -213,25 +241,73 @@ fn attempt(
         .zip(clamps)
         .any(|(dir, clamp)| {
             dir.zip(clamp)
-                .is_some_and(|(d, c)| angle_rad(d, c).to_degrees() > 0.95)
+                .is_some_and(|(d, c)| angle_rad(d, c).to_degrees() > END_CLAMP_DEGREES)
         })
     {
         return Ok(None);
     }
     Ok(Some(RepairedCurve {
-        program: re::RoadEditingCurveProgram::try_new(point3(c[0])?, sink.segments)?,
+        program: re::RoadEditingCurveProgram::try_new(point3(start)?, sink.segments)?,
         quantized_arc_meters: sink.total_arc_meters,
     }))
 }
 
 struct Proposal {
     repaired: RepairedCurve,
-    control: Control,
+    controls: Vec<Control>,
+    kept_knot: Option<usize>,
     factors: [f64; 2],
     score: [f64; 2],
 }
 
-/// 单失败内部边的整段合并族。两端保留原参考的位置与方向，所有新弦仍经发射器预检。
+#[derive(Default)]
+struct ProposalPool {
+    programs: Vec<Proposal>,
+    seen: std::collections::BTreeSet<Vec<[u32; 3]>>,
+}
+
+impl ProposalPool {
+    fn insert(&mut self, candidate: Proposal, reference_arc: f64) {
+        let key = line_points(&candidate.repaired.program)
+            .expect("emitted line program")
+            .into_iter()
+            .map(|p| quantize_vec3(p).map(f32::to_bits))
+            .collect();
+        if self.seen.insert(key) {
+            self.programs.push(candidate);
+            self.programs.sort_by(|a, b| {
+                a.score[0]
+                    .total_cmp(&b.score[0])
+                    .then_with(|| a.score[1].total_cmp(&b.score[1]))
+                    .then_with(|| {
+                        (a.repaired.quantized_arc_meters - reference_arc)
+                            .abs()
+                            .total_cmp(&(b.repaired.quantized_arc_meters - reference_arc).abs())
+                    })
+            });
+            self.programs.truncate(POOL);
+        }
+    }
+}
+
+fn joined(first: &Control, last: &Control, factors: [f64; 2]) -> Control {
+    let handle = norm(sub(last[3], first[0])) / 3.0;
+    [
+        first[0],
+        add(first[0], scale(first[4], handle * factors[0])),
+        sub(last[3], scale(last[5], handle * factors[1])),
+        last[3],
+        first[4],
+        last[5],
+    ]
+}
+
+fn forward_controls(c: &Control) -> bool {
+    let axis = sub(c[3], c[0]);
+    c[..4].windows(2).all(|w| dot(sub(w[1], w[0]), axis) >= 0.0)
+}
+
+/// 单失败内部边先尝试整段合并，再尝试保留一个来源弯点。两端保持原参考的位置与方向。
 pub(in crate::output) fn candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -286,10 +362,15 @@ pub(in crate::output) fn candidates(
         }
         let absolute =
             quality::polyline_fit(&canonical, points, &mut review).ok_or_else(review_stopped)?;
-        let new_length = length_estimates(&[p.control]);
+        let new_length = length_estimates(&p.controls);
         let observation = GeometryObservation {
             handle_factors: p.factors,
-            crossed_fillet_knots: knots.clone(),
+            retained_reference_knot: p.kept_knot,
+            crossed_fillet_knots: knots
+                .iter()
+                .copied()
+                .filter(|k| Some(*k) != p.kept_knot)
+                .collect(),
             source_shape_m: source_arc,
             reference_length_estimates_m: old_length,
             candidate_length_estimates_m: new_length,
@@ -312,35 +393,27 @@ fn search(
     clamps: [Option<Vec3>; 2],
     reference_arc: f64,
 ) -> Result<Vec<Proposal>> {
-    let mut partitions = Units(32_768);
-    let mut sampling = Units(32_000_000);
-    let mut search_fit = Units(32_000_000);
-    let search_stopped = || Error::SumoModel("budget_stopped: source fit".into());
-    let old_fit = quality::fit(reference, points, &mut search_fit).ok_or_else(search_stopped)?;
-    let first = reference[0];
-    let last = reference[reference.len() - 1];
-    let chord = sub(last[3], first[0]);
-    let handle = norm(chord) / 3.0;
-    let mut proposals = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut budget = SearchBudget {
+        partitions: Units(32_768),
+        sampling: Units(32_000_000),
+        fit: Units(32_000_000),
+    };
+    let old_fit = budget.fit(reference, points)?;
+    let first = &reference[0];
+    let last = &reference[reference.len() - 1];
+    let mut pool = ProposalPool::default();
     for start in FACTORS {
         for end in FACTORS {
-            let c = [
-                first[0],
-                add(first[0], scale(first[4], handle * start)),
-                sub(last[3], scale(last[5], handle * end)),
-                last[3],
-                first[4],
-                last[5],
-            ];
-            if c[..4].windows(2).any(|w| dot(sub(w[1], w[0]), chord) < 0.0) {
+            let c = joined(first, last, [start, end]);
+            if !forward_controls(&c) {
                 continue;
             }
-            let fit = quality::fit(&[c], points, &mut search_fit).ok_or_else(search_stopped)?;
+            let fit = budget.fit(&[c], points)?;
             if !fit.within(old_fit) {
                 continue;
             }
-            sampling
+            budget
+                .sampling
                 .take((SCAN_STEPS + 1) as u64)
                 .ok_or_else(|| Error::SumoModel("budget_stopped: tangent scan".into()))?;
             let (table, _) = scan(&BezierSpan {
@@ -353,9 +426,7 @@ fn search(
             });
             for angle in [false, true] {
                 for n in 2..=MAX_PIECES {
-                    partitions
-                        .take(1)
-                        .ok_or_else(|| Error::SumoModel("budget_stopped: partitions".into()))?;
+                    budget.partition()?;
                     let params = if angle {
                         let Some(t) = &table else {
                             break;
@@ -364,39 +435,34 @@ fn search(
                     } else {
                         (0..=n).map(|i| f64::from(i) / f64::from(n)).collect()
                     };
-                    if let Some(repaired) = attempt(&c, &params, clamps, &mut sampling)? {
-                        let key = line_points(&repaired.program)
-                            .expect("emitted line program")
-                            .into_iter()
-                            .map(|p| quantize_vec3(p).map(f32::to_bits))
-                            .collect::<Vec<_>>();
-                        if seen.insert(key) {
-                            proposals.push(Proposal {
+                    let chords = params.windows(2).map(|w| (&c, w[0], w[1]));
+                    if let Some(repaired) = attempt(c[0], chords, clamps, &mut budget.sampling)? {
+                        pool.insert(
+                            Proposal {
                                 repaired,
-                                control: c,
+                                controls: vec![c],
+                                kept_knot: None,
                                 factors: [start, end],
                                 score: fit.score(),
-                            });
-                            proposals.sort_by(|a, b| {
-                                a.score[0]
-                                    .total_cmp(&b.score[0])
-                                    .then_with(|| a.score[1].total_cmp(&b.score[1]))
-                                    .then_with(|| {
-                                        (a.repaired.quantized_arc_meters - reference_arc)
-                                            .abs()
-                                            .total_cmp(
-                                                &(b.repaired.quantized_arc_meters - reference_arc)
-                                                    .abs(),
-                                            )
-                                    })
-                            });
-                            proposals.truncate(POOL);
-                        }
+                            },
+                            reference_arc,
+                        );
                         break;
                     }
                 }
             }
         }
     }
-    Ok(proposals)
+    if pool.programs.is_empty() {
+        retained::search(
+            reference,
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            &mut budget,
+            &mut pool,
+        )?;
+    }
+    Ok(pool.programs)
 }

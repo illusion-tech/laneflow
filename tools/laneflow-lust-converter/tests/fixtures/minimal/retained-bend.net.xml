@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Five bend points from LuST -16484 translated by (-2000, -3000) m,
+     with synthetic straight approaches and one signal-controlled movement. -->
+<net>
+  <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+  <edge id="in" from="A" to="J">
+    <lane id="in_0" index="0" speed="13.89" length="10.01" shape="7709.23,6561.69 7706.06,6552.20"/>
+  </edge>
+  <edge id="out" from="J" to="B">
+    <lane id="out_0" index="0" speed="13.89" length="10.00" shape="7706.23,6548.26 7710.21,6539.09"/>
+  </edge>
+  <edge id=":J_0" function="internal">
+    <lane id=":J_0_0" index="0" speed="13.89" length="4.05" shape="7706.06,6552.20 7705.78,6551.20 7705.71,6550.21 7705.86,6549.23 7706.23,6548.26"/>
+  </edge>
+  <tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="G"/><phase duration="4" state="r"/></tlLogic>
+  <junction id="A" type="dead_end" intLanes=""/>
+  <junction id="B" type="dead_end" intLanes=""/>
+  <junction id="J" type="traffic_light" intLanes=":J_0_0"/>
+  <connection from="in" to="out" fromLane="0" toLane="0" via=":J_0_0" tl="J" linkIndex="0"/>
+  <connection from=":J_0" to="out" fromLane="0" toLane="0"/>
+</net>
