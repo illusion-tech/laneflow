@@ -7,7 +7,7 @@ pub(crate) trait DistanceBudget {
     fn charge(&mut self, n: u64) -> bool;
 }
 
-const STEPS: usize = 64;
+pub(super) const STEPS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct Fit {

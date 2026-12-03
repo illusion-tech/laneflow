@@ -26,12 +26,17 @@ use std::{
 };
 
 pub(crate) fn checked_revision(bytes: &[u8]) -> Result<Arc<SharedNetworkRevision>> {
+    checked_revision_with_spatial(bytes, SpatialBuildOption::Omit)
+}
+
+pub(crate) fn checked_revision_with_spatial(
+    bytes: &[u8],
+    spatial: SpatialBuildOption,
+) -> Result<Arc<SharedNetworkRevision>> {
     let checked = check_canonical_network_input(bytes, FormatLimits::HARD)
         .map_err(|e| invalid(format!("invalid network.lfca: {e:?}")))?;
-    let options = SharedNetworkBuildOptions::new(
-        SpatialBuildOption::Omit,
-        SharedNetworkBuildLimits::new(2 << 30, 512 << 20),
-    );
+    let options =
+        SharedNetworkBuildOptions::new(spatial, SharedNetworkBuildLimits::new(2 << 30, 512 << 20));
     build_shared_network_revision(checked, options)
         .map_err(|e| invalid(format!("cannot build shared network: {e:?}")))
 }

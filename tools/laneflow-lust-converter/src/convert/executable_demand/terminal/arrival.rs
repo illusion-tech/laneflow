@@ -105,6 +105,50 @@ fn arrival_refit_preserves_the_controlled_lane_and_the_upstream_handoff() {
 }
 
 #[test]
+fn originally_failed_external_lane_preserves_a_stop_and_a_required_handoff() {
+    let net = include_str!("../../../../tests/fixtures/minimal/external-recovery.net.xml");
+    let signals = r#"<additional><tlLogic id="J3" type="static" programID="1" offset="0"><phase duration="30" state="G"/><phase duration="30" state="r"/></tlLogic></additional>"#;
+    let due = demand(&[("h54228c1:1", "A B C"), ("through", "A B C D")]);
+    let (result, source) = observe::capture_source(|| convert_with_signals(net, signals, &due));
+    let data = result.unwrap();
+    assert_eq!(
+        data.topology
+            .geometry_recovery
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["sumo:C_0"]
+    );
+    let revision = checked_revision(&data.topology.network_lfca).unwrap();
+    let cut = edge_ordinal(&revision, "sumo:arrival.435f30.18114").unwrap();
+    let tail = edge_ordinal(&revision, "sumo:C_0").unwrap();
+    assert_eq!(revision.traffic().successors(cut), Some(&[tail][..]));
+    let relations = revision.traffic().relations();
+    assert!(relations.stop_line_for_edge(cut).is_none());
+    assert!(relations.stop_line_for_edge(tail).is_some());
+    let routes = read_route_catalog(
+        &revision,
+        &build_manifest_toml(&data, false).unwrap(),
+        data.routes_toml.as_ref().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(routes.len(), 2);
+    assert!(routes.values().any(|r| r.edges().last() == Some(&cut)));
+    assert!(
+        routes
+            .values()
+            .any(|r| r.edges().windows(2).any(|w| w == [cut, tail]))
+    );
+    assert!(routes.values().all(|r| r.handoffs().len() == 1));
+    super::assert_registration(&data, &source, "sumo:C_0");
+    let denied = net.replace(r#"<lane id="B_0""#, r#"<lane id="B_0" changeLeft="bus""#);
+    let error = convert_with_signals(&denied, signals, &due)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no permitted transition"), "{error}");
+}
+
+#[test]
 fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
     let due = demand(&[
         ("车辆-1", "west"),
