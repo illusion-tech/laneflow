@@ -25,6 +25,8 @@ pub(super) struct BearingMesh {
     minimum_chord_m: f64,
     clamp_allowance_degrees: f64,
     intermediate_weight: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boundary_compensation_factor: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -183,18 +185,25 @@ fn fill(
     let mut original = None;
     enum Family<'a> {
         Fillets(&'a [Radius], &'static str),
-        BearingMesh,
+        BearingMesh(Option<f64>),
     }
     for family in [
         Family::Fillets(&minimum, "source fillets"),
         Family::Fillets(&by_angle, "source-angle fillets"),
-        Family::BearingMesh,
+        Family::BearingMesh(None),
+        Family::BearingMesh(Some(0.2)),
+        Family::BearingMesh(Some(0.5)),
     ] {
         let proposals = match family {
             Family::Fillets(rules, stage) => {
                 search::proposals(points, clamps, &ends, rules, stage, budget)
             }
-            Family::BearingMesh => bearing_mesh::proposals(points, clamps, &ends.stations, budget),
+            Family::BearingMesh(factor) => {
+                if factor.is_some() && budget.reported_stop().is_some() {
+                    return;
+                }
+                bearing_mesh::proposals(points, clamps, &ends.stations, factor, budget)
+            }
         };
         let Some(proposals) = proposals else { return };
         if !proposals.is_empty() {
