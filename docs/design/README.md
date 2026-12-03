@@ -36,6 +36,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 <!-- generated-doc-index:start -->
 
 - [适配器应用程序接口（API）][doc-design-adapter-api] — 已接受；无生效取代。定义引擎适配器与运行时、空间层的接口边界。
+- [Agent 运行归因与可信采集契约][doc-design-agent-run-telemetry] — 已接受；无生效取代。定义 AI Agent 运行归因与可信采集的数据契约：实体模型、Agent-Run ID 格式、指标口径、去重不变量与主仓边界。
 - [Bevy Reference Adapter][doc-design-bevy-reference-adapter] — 已接受；无生效取代。定义 Bevy 参考适配器的接入与生命周期。
 - [中国特色城市工作负载 v1][doc-design-chinese-style-city-workload] — 已接受；无生效取代。定义城市工作负载、需求计划与有限验证范围。
 - [CI 受影响验证计划][doc-design-ci-affected-verification-plan] — 已接受；无生效取代。定义按变更影响生成 CI 验证计划的合同：影响模型、变更三态归类、可靠性规则、全量时机与过渡策略。
@@ -99,6 +100,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 - [WaitingZone、ConflictZone 与通行权分层][doc-design-waiting-zone-conflict-right-of-way] — 已接受；无生效取代。定义等待区、冲突区与通行权联合分层。
 
 [doc-design-adapter-api]: adapter-api.md
+[doc-design-agent-run-telemetry]: agent-run-telemetry.md
 [doc-design-bevy-reference-adapter]: bevy-reference-adapter.md
 [doc-design-chinese-style-city-workload]: chinese-style-city-workload.md
 [doc-design-ci-affected-verification-plan]: ci-affected-verification-plan.md
