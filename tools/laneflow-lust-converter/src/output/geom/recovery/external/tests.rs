@@ -65,6 +65,59 @@ fn source_bearing_mesh_closes_an_s_bend_and_preserves_the_reference() {
 }
 
 #[test]
+fn boundary_compensation_recovers_station_fit_and_preserves_endpoint_clamps() {
+    let heading = |d: f64| [d.to_radians().cos(), 0., d.to_radians().sin()];
+    let points = vec![[0., 0., 0.], [0.74, 0., -2.32], [3.50, 0., -6.01]];
+    let clamps = [Some(heading(-65.18)), Some(heading(-55.16))];
+    let edge = SpatialEdge {
+        traffic_edge_id: "synthetic clamped bend".into(),
+        centerline: Centerline { points },
+        source_end_before_weld: None,
+    };
+    let source = &edge.centerline.points;
+    let pool = candidates(&edge, clamps, |_| true).unwrap();
+    assert!(!pool.candidates.is_empty());
+    assert!(pool.stopped.is_none());
+    for candidate in pool.candidates {
+        let Some(RecoveryMethod::ExternalBearingMesh(parameters)) = candidate.observation.method
+        else {
+            panic!("expected a compensated bearing mesh");
+        };
+        assert_eq!(parameters.boundary_compensation_factor, Some(0.2));
+        let points = line_points(&candidate.repaired.program).unwrap();
+        assert_eq!(
+            (points.first(), points.last()),
+            (source.first(), source.last())
+        );
+        assert_eq!(
+            shapes::verify(&points, clamps[0], clamps[1], &mut Budget::default()),
+            Some(true)
+        );
+        let error = station::error(&points, source, &mut Budget::default())
+            .unwrap()
+            .unwrap();
+        assert!(error <= 0.05);
+    }
+}
+
+#[test]
+fn boundary_compensation_requires_two_forward_source_spans_and_a_heading_difference() {
+    let points = [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]];
+    let x = [1., 0., 0.];
+    for (p, clamps) in [
+        (&points[..2], [Some([0., 0., 1.]), None]),
+        (&points[..], [Some([-1., 0., 0.]), None]),
+        (&points[..], [Some([0., 0., 1.]), None]),
+        (&points[..], [Some(x), Some(x)]),
+        (&points[..], [None, None]),
+    ] {
+        let mut budget = Budget::default();
+        let out = bearing_mesh::proposals(p, clamps, p, Some(0.5), &mut budget).unwrap();
+        assert!(out.is_empty() && budget.stopped.is_none());
+    }
+}
+
+#[test]
 fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
     let (edge, clamps) = bearing_example(2.2, 3.3);
     assert!(
@@ -82,6 +135,7 @@ fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
             &edge.centerline.points,
             clamps,
             &edge.centerline.points,
+            None,
             &mut budget
         )
         .is_none()

@@ -1,28 +1,11 @@
 //! 按来源顺序细分弦方向，求解带长度下界的端点闭合线段链。
+use super::super::chord_lengths::{self, Chord, MERGED_ANGLE_RADIANS};
+use super::super::source_turn::{bearing as angle, wrapped as signed_delta};
 use super::*;
 
 mod closure;
 
 const MAX_CHORDS: usize = 192;
-const MERGED_ANGLE_RADIANS: f64 = 0.0005;
-
-struct Chord {
-    axis: Vec3,
-    target_length: f64,
-    source_bearing: bool,
-}
-
-fn angle(vector: Vec3) -> f64 {
-    vector[2].atan2(vector[0])
-}
-
-fn signed_delta(angle: f64) -> f64 {
-    angle.sin().atan2(angle.cos())
-}
-
-fn axis(angle: f64) -> Vec3 {
-    [angle.cos(), 0., angle.sin()]
-}
 
 fn mesh(
     source: &[Vec3],
@@ -30,6 +13,7 @@ fn mesh(
     step: f64,
     floor: f64,
     allowance: f64,
+    compensation: Option<f64>,
     budget: &mut Budget,
 ) -> Option<Option<Vec<Chord>>> {
     budget.take(Resource::Sampling, 4 * source.len())?;
@@ -40,59 +24,70 @@ fn mesh(
             c + signed_delta(bearing - c).clamp(-allowance, allowance)
         })
     };
-    let mut previous = boundary(angle(spans[0]), clamps[0]);
+    let start = boundary(angle(spans[0]), clamps[0]);
     let finish = boundary(angle(*spans.last()?), clamps[1]);
-    let mut chords = vec![Chord {
-        axis: axis(previous),
-        target_length: 0.,
-        source_bearing: true,
-    }];
-    for (bearing, length) in spans
-        .iter()
-        .map(|&v| (angle(v), norm(v)))
-        .chain(std::iter::once((finish, 0.)))
+    if compensation.is_some()
+        && signed_delta(angle(spans[0]) - start).abs() < MERGED_ANGLE_RADIANS
+        && signed_delta(angle(*spans.last()?) - finish).abs() < MERGED_ANGLE_RADIANS
     {
-        let turn = signed_delta(bearing - previous);
-        if turn.abs() < MERGED_ANGLE_RADIANS {
-            chords.last_mut()?.target_length += length;
-            continue;
-        }
-        let pieces = (turn.abs() / step).ceil() as usize;
-        if chords.len() + pieces > MAX_CHORDS {
-            return Some(None);
-        }
-        budget.take(Resource::Sampling, 2 * pieces + 1)?;
-        let start = chords.len() - 1;
-        let mut projected = 0.;
-        for i in 1..=pieces {
-            let fraction = i as f64 / pieces as f64;
-            let source_bearing = i == pieces;
-            if !source_bearing {
-                projected += (turn * (fraction - 0.5)).cos() * floor;
-            }
-            chords.push(Chord {
-                axis: axis(previous + turn * fraction),
-                target_length: if source_bearing { length } else { floor },
-                source_bearing,
-            });
-        }
-        // 等长中间弦的合位移沿角平分线，在两条来源方向上各扣去相同长度。
-        let displacement = projected / (2. * (turn / 2.).cos());
-        chords[start].target_length -= displacement;
-        chords.last_mut()?.target_length -= displacement;
-        previous = bearing;
+        return Some(None);
     }
-    Some(Some(chords))
+    let adjust = |span: Vec3, incident: f64, factor| {
+        let bearing = angle(span);
+        bearing + factor * signed_delta(bearing - incident)
+    };
+    let bearings = spans.iter().enumerate().map(|(i, &span)| {
+        let bearing = match compensation {
+            Some(factor) if i == 0 => adjust(span, start, factor),
+            Some(factor) if i + 1 == spans.len() => adjust(span, finish, factor),
+            _ => angle(span),
+        };
+        (bearing, norm(span))
+    });
+    chord_lengths::mesh(
+        start,
+        bearings.chain(std::iter::once((finish, 0.))),
+        step,
+        floor,
+        MAX_CHORDS,
+        |n| budget.take(Resource::Sampling, n),
+    )
 }
 
 pub(super) fn proposals(
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     stations: &[Vec3],
+    compensation: Option<f64>,
     budget: &mut Budget,
 ) -> Option<Vec<search::Shape>> {
-    budget.stage = "source bearing mesh";
+    budget.stage = if compensation.is_some() {
+        "source bearing boundary compensation"
+    } else {
+        "source bearing mesh"
+    };
     let mut retained = Vec::with_capacity(POOL);
+    if compensation.is_some() {
+        // 补偿需要两条不同的来源端段，且夹持指向各自端段的前方。
+        if source.len() < 3 {
+            return Some(retained);
+        }
+        budget.take(Resource::Sampling, 2)?;
+        let first = sub(source[1], source[0]);
+        let last = sub(source[source.len() - 1], source[source.len() - 2]);
+        let mut different = false;
+        for (span, clamp) in [first, last].into_iter().zip(clamps) {
+            if let Some(clamp) = clamp {
+                if dot(span, clamp) <= 0. {
+                    return Some(retained);
+                }
+                different |= signed_delta(angle(span) - angle(clamp)).abs() >= MERGED_ANGLE_RADIANS;
+            }
+        }
+        if !different {
+            return Some(retained);
+        }
+    }
     let end = *source.last()?;
     let displacement = sub(end, source[0]);
     let target = GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters();
@@ -113,6 +108,7 @@ pub(super) fn proposals(
                     max_step_degrees.to_radians(),
                     minimum_chord_m,
                     clamp_allowance_degrees.to_radians(),
+                    compensation,
                     budget,
                 )?
                 else {
@@ -128,6 +124,7 @@ pub(super) fn proposals(
                         minimum_chord_m,
                         clamp_allowance_degrees,
                         intermediate_weight,
+                        boundary_compensation_factor: compensation,
                     };
                     let Some(lengths) = closure::solve(&chords, parameters, displacement, budget)?
                     else {

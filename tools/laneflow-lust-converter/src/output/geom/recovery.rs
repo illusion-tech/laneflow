@@ -3,7 +3,9 @@
 use super::*;
 pub(in crate::output) mod arrival;
 mod biarc;
+mod chord_lengths;
 pub(in crate::output) mod external;
+mod internal_allocation;
 mod internal_turn;
 mod metric_chords;
 pub(crate) mod quality;
@@ -148,6 +150,7 @@ enum RecoveryMethod {
     SourceTurn(source_turn::Parameters),
     SharedTurn(shared_turn::Parameters),
     MetricChords(metric_chords::Parameters),
+    InternalAllocation(internal_allocation::Parameters),
     ExternalFillet(external::Fillet),
     ExternalBearingMesh(external::BearingMesh),
 }
@@ -382,8 +385,8 @@ fn short_candidates(
     );
     let review_stopped = || Error::SumoModel("review_budget_stopped: source fit".into());
     let old = reference_points(&reference);
-    let baseline =
-        quality::review_fit(&line_controls(&old), points, &mut review).ok_or_else(review_stopped)?;
+    let baseline = quality::review_fit(&line_controls(&old), points, &mut review)
+        .ok_or_else(review_stopped)?;
     let source_arc = points
         .windows(2)
         .map(|w| norm(sub(w[1], w[0])))
@@ -411,6 +414,7 @@ fn short_candidates(
                     | RecoveryMethod::SourceTurn(_)
                     | RecoveryMethod::SharedTurn(_)
                     | RecoveryMethod::MetricChords(_)
+                    | RecoveryMethod::InternalAllocation(_)
             )
         );
         let authored_fit_m = if external_lane || heading_chain {
@@ -587,6 +591,11 @@ fn search(
     } else {
         None
     };
+    let combine_stops = |previous: Option<Error>, current: Option<Error>| match (previous, current)
+    {
+        (Some(previous), Some(current)) => Some(Error::SumoModel(format!("{previous}; {current}"))),
+        (previous, current) => previous.or(current),
+    };
     let stopped = if pool.programs.is_empty() && !retained.is_empty() {
         let metric_stop = metric_chords::search(
             points,
@@ -597,12 +606,20 @@ fn search(
             &mut budget,
             &mut pool,
         )?;
-        match (stopped, metric_stop) {
-            (Some(previous), Some(current)) => {
-                Some(Error::SumoModel(format!("{previous}; {current}")))
-            }
-            (previous, current) => previous.or(current),
-        }
+        combine_stops(stopped, metric_stop)
+    } else {
+        stopped
+    };
+    let stopped = if pool.programs.is_empty() && !external_lane {
+        let allocation_stop = internal_allocation::search(
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            &mut budget,
+            &mut pool,
+        )?;
+        combine_stops(stopped, allocation_stop)
     } else {
         stopped
     };
