@@ -2,7 +2,9 @@
 
 use super::*;
 
-pub(crate) use crate::output::geom::recovery::quality::{Fit, chord_error, fit, polyline_fit};
+pub(crate) use crate::output::geom::recovery::quality::{
+    Fit, chord_error, polyline_fit, review_fit as fit,
+};
 
 impl crate::output::geom::recovery::quality::DistanceBudget for Budget {
     fn charge(&mut self, n: u64) -> bool {

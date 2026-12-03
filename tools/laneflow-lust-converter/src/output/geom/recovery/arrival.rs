@@ -114,7 +114,7 @@ pub(in crate::output) fn refit(
     let mut budget =
         Units(8_448 * (source.len() - 1) as u64 * (dense.len() + old.len() + 2 * new.len()) as u64);
     let mut fit = |p: &[Vec3]| {
-        quality::fit(&line_controls(p), source, &mut budget)
+        quality::review_fit(&line_controls(p), source, &mut budget)
             .ok_or_else(|| Error::SumoModel("arrival source fit budget exhausted".into()))
     };
     let original_fit_m = fit(&old)?;

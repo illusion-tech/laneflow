@@ -46,6 +46,23 @@ pub(crate) fn fit(
     source: &[Vec3],
     budget: &mut impl DistanceBudget,
 ) -> Option<Fit> {
+    evaluate_fit::<true>(curves, source, budget)
+}
+
+/// 独立复核完整求值，每条来源线段与每条三次曲线配对实扣 8,448 次距离。
+pub(crate) fn review_fit(
+    curves: &[Control],
+    source: &[Vec3],
+    budget: &mut impl DistanceBudget,
+) -> Option<Fit> {
+    evaluate_fit::<false>(curves, source, budget)
+}
+
+fn evaluate_fit<const PRUNE: bool>(
+    curves: &[Control],
+    source: &[Vec3],
+    budget: &mut impl DistanceBudget,
+) -> Option<Fit> {
     assert!(source.windows(2).all(|w| norm(sub(w[1], w[0])) > 0.0));
     let mut forward = 0.0_f64;
     let mut reference_error = 0.0_f64;
@@ -63,8 +80,16 @@ pub(crate) fn fit(
                 let mut upper = 0.0_f64;
                 for p in part {
                     upper = upper.max(distance(p, w[0], w[1], budget)?);
+                    // 当前目标段的最大值已经不可能降低 best。
+                    if PRUNE && upper >= best {
+                        break;
+                    }
                 }
                 best = best.min(upper);
+                // 后续目标只会降低 best，这个子区间不能再提高全局最坏值。
+                if PRUNE && best <= forward {
+                    break;
+                }
             }
             forward = forward.max(best);
             reference_error = reference_error.max(chord_error(part, part[0], part[3]));
@@ -78,9 +103,15 @@ pub(crate) fn fit(
             let b = add(w[0], scale(sub(w[1], w[0]), (k + 1) as f64 / STEPS as f64));
             let mut best = f64::INFINITY;
             for chord in &chords {
-                let upper = distance(a, chord[0], chord[1], budget)?
-                    .max(distance(b, chord[0], chord[1], budget)?);
-                best = best.min(upper);
+                let left = distance(a, chord[0], chord[1], budget)?;
+                // 极短弦可能使 left 为 NaN，此时仍由 max 取另一端的距离。
+                if PRUNE && left >= best {
+                    continue;
+                }
+                best = best.min(left.max(distance(b, chord[0], chord[1], budget)?));
+                if PRUNE && best <= reverse {
+                    break;
+                }
             }
             reverse = reverse.max(best);
         }
@@ -136,3 +167,6 @@ pub(crate) fn polyline_fit(
         source_to_curve_estimate_m: directed(source, points, STEPS, budget)?,
     })
 }
+
+#[cfg(test)]
+mod tests;
