@@ -1,7 +1,7 @@
 //! 在先前筛选过的水平支撑线折线上按米制偏移选择规范点。
 use super::*;
 
-const TRANSITIONS: u64 = 450_000;
+pub(super) const TRANSITIONS: u64 = 450_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,10 +63,7 @@ pub(super) fn search(
                 };
                 (repaired, true)
             };
-        let f = internal_turn::directed(&points, source, 2, &mut budget.fit)?;
-        let r = internal_turn::directed(source, &points, 6, &mut budget.fit)?;
-        let score = (f / old.curve_to_source_estimate_m.max(1e-10))
-            .max(r / old.source_to_curve_estimate_m.max(1e-10));
+        let score = source_turn::coarse_fit_ratio(&points, source, old, &mut budget.fit)?;
         if !score.is_finite() || score > 1.12 {
             continue;
         }
