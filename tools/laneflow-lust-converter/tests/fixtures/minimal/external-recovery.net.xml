@@ -1,0 +1,43 @@
+<net version="0.27">
+  <!-- C has a failing four-point centerline shared by two junctions. Only B_1 enters C. -->
+  <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+  <edge id="A" from="X" to="J1">
+    <lane id="A_0" index="0" speed="3" length="40" shape="6471.433129823413,6797.451501244872 6456.073494104078,6834.384976447855"/>
+  </edge>
+  <edge id="B" from="J1" to="J2">
+    <lane id="B_0" index="0" speed="3" length="120" shape="6454.153539639161,6839.001660848227 6408.074632481155,6949.802086457174"/>
+    <lane id="B_1" index="1" speed="3" length="120" shape="6451.198861622923,6837.772889990680 6405.119954464917,6948.573315599628"/>
+  </edge>
+  <edge id="C" from="J2" to="J3">
+    <lane id="C_0" index="0" speed="3" length="52.42" shape="6403.200000000000,6953.190000000001 6394.850000000000,6972.180000000000 6386.070000000000,7000.240000000001 6386.070000000000,7002.510000000000"/>
+  </edge>
+  <edge id=":J1_0" function="internal">
+    <lane id=":J1_0_0" index="0" speed="3" length="5" shape="6456.073494104078,6834.384976447855 6454.153539639161,6839.001660848227"/>
+  </edge>
+  <edge id=":J2_0" function="internal">
+    <lane id=":J2_0_0" index="0" speed="3" length="5" shape="6405.119954464917,6948.573315599628 6403.200000000000,6953.190000000001"/>
+  </edge>
+  <edge id="D" from="J3" to="Z">
+    <lane id="D_0" index="0" speed="3" length="40" shape="6386.094475231239,7007.509940095947 6386.290277081151,7047.509460863521"/>
+  </edge>
+  <edge id=":J3_0" function="internal">
+    <lane id=":J3_0_0" index="0" speed="3" length="5" shape="6386.070000000000,7002.510000000000 6386.094475231239,7007.509940095947"/>
+  </edge>
+  <junction id="J3" type="traffic_light" incLanes="C_0" intLanes=":J3_0_0"/>
+  <tlLogic id="J3" type="static" programID="1" offset="0"><phase duration="30" state="G"/><phase duration="30" state="r"/></tlLogic>
+  <connection from="C" to="D" fromLane="0" toLane="0" via=":J3_0_0" tl="J3" linkIndex="0"/>
+  <connection from=":J3_0" to="D" fromLane="0" toLane="0"/>
+  <junction id="X" type="dead_end" incLanes="" intLanes=""/>
+  <junction id="Z" type="dead_end" incLanes="D_0" intLanes=""/>
+  <edge id="pedestrian" from="P" to="Q">
+    <lane id="pedestrian_0" index="0" disallow="passenger" speed="1" length="20" shape="7000,6000 7020,6000"/>
+  </edge>
+  <junction id="P" type="dead_end" incLanes="" intLanes=""/>
+  <junction id="Q" type="dead_end" incLanes="pedestrian_0" intLanes=""/>
+  <junction id="J1" type="priority" incLanes="A_0" intLanes=":J1_0_0"/>
+  <junction id="J2" type="priority" incLanes="B_0 B_1" intLanes=":J2_0_0"/>
+  <connection from="A" to="B" fromLane="0" toLane="0" via=":J1_0_0"/>
+  <connection from=":J1_0" to="B" fromLane="0" toLane="0"/>
+  <connection from="B" to="C" fromLane="1" toLane="0" via=":J2_0_0"/>
+  <connection from=":J2_0" to="C" fromLane="0" toLane="0"/>
+</net>

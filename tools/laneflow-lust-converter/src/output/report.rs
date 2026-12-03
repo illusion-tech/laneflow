@@ -34,7 +34,7 @@ pub(crate) struct RecoveredEdge {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(super) enum RecoveryMeasurement {
-    Internal(super::geom::recovery::GeometryObservation),
+    Curve(super::geom::recovery::GeometryObservation),
     Arrival {
         #[serde(rename = "arrivalKnot")]
         arrival_knot: super::geom::recovery::arrival::ArrivalKnotEvidence,

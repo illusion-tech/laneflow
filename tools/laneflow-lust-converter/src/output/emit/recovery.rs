@@ -1,10 +1,14 @@
-//! 内部边恢复分量的生产验收。编译分量沿用全网的边界切向和机动路径身份。
+//! 几何恢复分量的生产验收。编译分量沿用全网的边界切向和机动路径身份。
 
 use std::collections::BTreeSet;
 
 use super::*;
 use crate::output::model::{LaneGraph, ManeuverPath, Signals};
 use laneflow_static_contract::FieldTag;
+
+mod assignments;
+mod external;
+pub(super) use external::{check_external_geometry, check_published_bindings};
 
 pub(super) fn path_edges(path: &ManeuverPath) -> impl Iterator<Item = &str> {
     std::iter::once(path.entry_edge_id.as_str())
@@ -52,7 +56,12 @@ impl<'a> Component<'a> {
         geometry: EdgeGeometry<'_>,
         seed: &'a str,
     ) -> Result<Self> {
-        Self::seed(seed).expand(traffic, |edge| geometry.repair(edge).is_err())
+        Self::seed(seed).expand(traffic, |edge| {
+            geometry
+                .arrival_programs
+                .is_some_and(|plan| plan.selected.contains_key(edge))
+                || geometry.repair(edge).is_err()
+        })
     }
 
     fn expand(
@@ -248,85 +257,13 @@ pub(super) fn recover(
     corridors: &HashMap<&str, Option<corridors::Group<'_>>>,
     seed: &str,
 ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
-    let component = Component::discover(traffic, geometry, seed)?;
-    if component.failed.len() > 2
-        || component.paths.is_empty()
-        || component
-            .failed
-            .iter()
-            .any(|id| !internal.contains(*id) || geometry.approaches.contains(*id))
-    {
-        return Err(Error::SumoModel(format!(
-            "requires one or two failed internal edges; {} paths, {} edges, {} failed {:?}",
-            component.paths.len(),
-            component.edges.len(),
-            component.failed.len(),
-            component.failed
-        )));
-    }
-    // 成组走廊的资格验证必须包含全部成员，本切片只覆盖具有独立车道几何的分量。
-    if component.edges.iter().any(|id| corridors.contains_key(id)) {
-        return Err(Error::SumoModel(
-            "component contains a shared road corridor".into(),
-        ));
-    }
-    let part = component.clip(traffic);
-    let mut pools = Vec::with_capacity(component.failed.len());
-    for &id in &component.failed {
-        let candidates = geom::recovery::candidates(
-            &geometry.curves[id].centerline.points,
-            [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
-        )?;
-        if candidates.is_empty() {
-            return Err(Error::SumoModel(format!(
-                "no qualified internal-edge candidate for {id:?}"
-            )));
-        }
-        pools.push((id, candidates));
-    }
-    // 按来源边 ID 及各边候选原序枚举，每条边至多 8 个候选，双边至多 64 组。
-    let assignments: Vec<Vec<_>> = match pools.as_slice() {
-        [(id, pool)] => pool.iter().map(|c| vec![(*id, c)]).collect(),
-        [(a, left), (b, right)] => left
-            .iter()
-            .flat_map(|l| right.iter().map(move |r| vec![(*a, l), (*b, r)]))
-            .collect(),
-        _ => unreachable!("one or two failed internal edges"),
-    };
-    let mut reason = String::from("no qualified internal-edge assignment");
-    for choices in assignments {
-        let mode = RecoveryMode::Assignment(&choices);
-        let compile = || {
-            compile_graph(&part, geometry, None, &[], &mode, internal, arrivals)
-                .map(|(a, _)| a.network_lfca)
-        };
-        // 每试一组消耗一次分量赋值机会，首组可行时再独立复核其中的候选。
-        let trial = match compile() {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                reason = error.to_string();
-                continue;
-            }
-        };
-        let qualified = compile()?;
-        if qualified != trial {
-            return Err(Error::SumoModel(
-                "component LFCA changed on qualification".into(),
-            ));
-        }
-        drop(trial);
-        let selected = compile()?;
-        if qualified != selected {
-            return Err(Error::SumoModel(
-                "selected component LFCA changed on verification".into(),
-            ));
-        }
-        return Ok(choices
-            .into_iter()
-            .map(|(id, c)| (id.to_owned(), c.clone()))
-            .collect());
-    }
-    Err(Error::SumoModel(reason))
+    let mut component = Component::discover(traffic, geometry, seed)?;
+    component.failed.retain(|id| {
+        !geometry
+            .arrival_programs
+            .is_some_and(|plan| plan.selected.contains_key(*id))
+    });
+    assignments::select(traffic, geometry, internal, arrivals, corridors, component)
 }
 
 fn mismatch(id: &str, field: &str) -> Error {
@@ -334,21 +271,6 @@ fn mismatch(id: &str, field: &str) -> Error {
         stage: "S1 qualification",
         message: format!("{id}: {field} mismatch"),
     }
-}
-
-pub(super) fn check_program_bytes(
-    bytes: &[u8],
-    limits: &CompileProfile,
-    id: &str,
-    expected: &re::RoadEditingCurveProgram,
-) -> Result<()> {
-    check_source_program(
-        bytes,
-        limits,
-        id,
-        re::RoadEditingCurveOwner::ExplicitEdge(&edge_key(id)),
-        expected,
-    )
 }
 
 pub(super) fn check_source_program(

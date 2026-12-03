@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::BTreeSet};
 mod tests;
 
 type Programs = BTreeMap<String, ArrivalProgram>;
-type Windows = BTreeSet<(
+pub(super) type Windows = BTreeSet<(
     String,
     laneflow_static_contract::LaneEdgeId,
     String,
@@ -169,11 +169,20 @@ pub(super) fn check_revision(
     changed: &BTreeMap<String, RecoveredEdge>,
 ) -> Result<Windows> {
     let revision = checked_revision(lfca)?;
+    revision_windows(traffic, cuts, &revision, changed)
+}
+
+pub(super) fn revision_windows(
+    traffic: &TrafficPackage,
+    cuts: &LaneCuts,
+    revision: &laneflow_static_network::SharedNetworkRevision,
+    changed: &BTreeMap<String, RecoveredEdge>,
+) -> Result<Windows> {
     let profiles = traffic
         .vehicle_profiles
         .iter()
         .map(|p| {
-            profile_class(&revision, &p.id)
+            profile_class(revision, &p.id)
                 .map(|c| (p.id.as_str(), c))
                 .ok_or_else(|| invalid("missing vehicle profile in checked revision"))
         })
@@ -198,7 +207,7 @@ pub(super) fn check_revision(
             .map(|c| c.key.as_str())
             .chain(std::iter::once(tail.as_str()))
         {
-            let edge = edge_ordinal(&revision, key)
+            let edge = edge_ordinal(revision, key)
                 .ok_or_else(|| invalid("missing published lane fragment"))?;
             if let Some(prev) = previous
                 && revision.traffic().successors(prev) != Some(&[edge])
@@ -232,16 +241,14 @@ pub(super) fn check_revision(
                                             "published handoff window failed same-revision binding",
                                         )
                                     })?;
-                                if changed.get(&lane.id).is_some_and(|r| {
-                                    matches!(r.measurement, RecoveryMeasurement::Arrival { .. })
-                                }) {
+                                if changed.contains_key(&lane.id) {
                                     return Err(invalid(
                                         "recovered independent lane acquired a handoff window",
                                     ));
                                 }
                                 let stable =
                                     laneflow_runtime::StableRouteHandoffWindow::from_binding(
-                                        &revision, 0, binding,
+                                        revision, 0, binding,
                                     )
                                     .ok_or_else(|| {
                                         invalid("handoff window lacks stable owner or members")

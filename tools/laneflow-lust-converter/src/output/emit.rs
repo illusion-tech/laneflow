@@ -262,7 +262,11 @@ fn compile_graph(
     if matches!(mode, RecoveryMode::Network) {
         observe::record_topology(traffic, geometry.curves);
     }
-    let (cuts, mut recovered) = add_edges(
+    let EmittedEdges {
+        cuts,
+        mut recovered,
+        shared,
+    } = add_edges(
         &mut builder,
         traffic,
         geometry,
@@ -305,7 +309,19 @@ fn compile_graph(
         observe::record_source(buffer.as_bytes());
     }
     for (id, candidate) in &recovered {
-        recovery::check_program_bytes(buffer.as_bytes(), &limits, id, &candidate.repaired.program)?;
+        let key = edge_key(id);
+        let owner = if internal_lanes.contains(id) {
+            re::RoadEditingCurveOwner::ExplicitEdge(&key)
+        } else {
+            re::RoadEditingCurveOwner::Alignment(&key)
+        };
+        recovery::check_source_program(
+            buffer.as_bytes(),
+            &limits,
+            id,
+            owner,
+            &candidate.repaired.program,
+        )?;
     }
     let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_road_editing_module(
@@ -342,21 +358,41 @@ fn compile_graph(
         )?,
         None => BTreeMap::new(),
     };
-    if !geometry_recovery.is_empty() {
-        arrival_recovery::check_revision(traffic, &cuts, &network_lfca, &geometry_recovery)?;
-    }
+    let has_arrival_repair = !geometry_recovery.is_empty();
+    let external_revision = recovered
+        .keys()
+        .any(|id| !internal_lanes.contains(id))
+        .then(|| {
+            crate::convert::routes::compiled::checked_revision_with_spatial(
+                &network_lfca,
+                laneflow_static_network::SpatialBuildOption::RetainAvailable,
+            )
+        })
+        .transpose()?;
     if !recovered.is_empty() || !geometry_recovery.is_empty() {
         recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
     }
     if !recovered.is_empty() {
         for edge in &traffic.lane_graph.edges {
             if let Some(candidate) = recovered.remove(&edge.id) {
-                let length_mm =
-                    recovery::check_compiled(&output, &edge.id, &candidate.repaired.program)?;
+                let length_mm = if !internal_lanes.contains(&edge.id) {
+                    recovery::check_external_geometry(
+                        external_revision
+                            .as_deref()
+                            .expect("external recovery revision"),
+                        edge,
+                        &candidate.repaired.program,
+                        geometry.curves[edge.id.as_str()],
+                        &cuts,
+                        arrivals,
+                    )?
+                } else {
+                    recovery::check_compiled(&output, &edge.id, &candidate.repaired.program)?
+                };
                 geometry_recovery.insert(
                     edge.id.clone(),
                     super::report::RecoveredEdge {
-                        measurement: super::report::RecoveryMeasurement::Internal(
+                        measurement: super::report::RecoveryMeasurement::Curve(
                             candidate.observation,
                         ),
                         source_length_m: edge.length,
@@ -364,11 +400,19 @@ fn compile_graph(
                         source_length_delta_m: f64::from(length_mm) / 1_000.0 - edge.length,
                     },
                 );
-            } else if matches!(mode, RecoveryMode::Assignment(_)) {
+            } else if matches!(mode, RecoveryMode::Assignment(_))
+                && !shared.contains(edge.id.as_str())
+            {
                 let original = geometry.repair(&edge.id)?;
                 recovery::check_fixed(&output, &edge.id, &original.program, &cuts)?;
             }
         }
+    }
+    if let Some(revision) = external_revision {
+        recovery::check_published_bindings(&output, &revision)?;
+        arrival_recovery::revision_windows(traffic, &cuts, &revision, &geometry_recovery)?;
+    } else if has_arrival_repair {
+        arrival_recovery::check_revision(traffic, &cuts, &network_lfca, &geometry_recovery)?;
     }
 
     let mut counts = topology_counts(traffic);
@@ -556,15 +600,21 @@ impl EdgeGeometry<'_> {
     }
 }
 
-fn add_edges(
+struct EmittedEdges<'a> {
+    cuts: LaneCuts,
+    recovered: BTreeMap<String, geom::recovery::Candidate>,
+    shared: HashSet<&'a str>,
+}
+
+fn add_edges<'a>(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
-    traffic: &TrafficPackage,
+    traffic: &'a TrafficPackage,
     geometry_sources: EdgeGeometry<'_>,
     mut diagnostics: Option<&mut Vec<geom::InfeasibilityDiagnosis>>,
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
     mode: &RecoveryMode<'_>,
-) -> Result<(LaneCuts, BTreeMap<String, geom::recovery::Candidate>)> {
+) -> Result<EmittedEdges<'a>> {
     let mut recovered = BTreeMap::new();
     let EdgeGeometry {
         curves: curve_by_edge,
@@ -763,7 +813,11 @@ fn add_edges(
             )?,
         ))?;
     }
-    Ok((cuts, recovered))
+    Ok(EmittedEdges {
+        cuts,
+        recovered,
+        shared: groups.into_keys().collect(),
+    })
 }
 
 fn add_single_lane(

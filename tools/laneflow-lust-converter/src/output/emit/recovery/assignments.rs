@@ -1,0 +1,223 @@
+use super::*;
+
+const MAX_ASSIGNMENTS: usize = 256;
+
+type Groups<'a> = HashMap<&'a str, Option<corridors::Group<'a>>>;
+
+#[derive(PartialEq)]
+struct FixedCorridors {
+    windows: arrival_recovery::Windows,
+    fragments: BTreeMap<String, (u32, Vec<[u32; 3]>)>,
+}
+
+impl FixedCorridors {
+    fn read(
+        traffic: &TrafficPackage,
+        members: &BTreeSet<&str>,
+        artifact: &TopologyArtifacts,
+        cuts: &LaneCuts,
+    ) -> Result<Self> {
+        let revision = crate::convert::routes::compiled::checked_revision_with_spatial(
+            &artifact.network_lfca,
+            laneflow_static_network::SpatialBuildOption::RetainAvailable,
+        )?;
+        let windows = arrival_recovery::revision_windows(
+            traffic,
+            cuts,
+            &revision,
+            &artifact.geometry_recovery,
+        )?;
+        let poses = revision
+            .spatial()
+            .and_then(|s| s.lane_pose())
+            .ok_or_else(|| mismatch("corridor", "LFCA spatial geometry"))?;
+        let mut fragments = BTreeMap::new();
+        for &id in members {
+            let tail = edge_key(id);
+            for key in cuts
+                .lane(id)
+                .iter()
+                .map(|c| c.key.as_str())
+                .chain(std::iter::once(tail.as_str()))
+            {
+                let ordinal = crate::convert::routes::compiled::edge_ordinal(&revision, key)
+                    .ok_or_else(|| mismatch(key, "corridor fragment"))?;
+                let geometry = poses
+                    .lane_geometry(ordinal)
+                    .ok_or_else(|| mismatch(key, "corridor geometry"))?;
+                fragments.insert(
+                    key.to_owned(),
+                    (
+                        revision.traffic().lane_lengths_millimetres()[ordinal.index()],
+                        geometry
+                            .points()
+                            .iter()
+                            .map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+                            .collect(),
+                    ),
+                );
+            }
+        }
+        Ok(Self { windows, fragments })
+    }
+}
+
+fn members<'a>(groups: &Groups<'a>, included: &BTreeSet<&str>) -> BTreeSet<Vec<&'a str>> {
+    groups
+        .values()
+        .flatten()
+        .filter(|group| group.lanes.iter().any(|e| included.contains(e.id.as_str())))
+        .map(|group| group.lanes.iter().map(|e| e.id.as_str()).collect())
+        .collect()
+}
+
+pub(super) fn select<'a>(
+    traffic: &'a TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+    corridors: &Groups<'a>,
+    mut component: Component<'a>,
+) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
+    let context = format!(
+        "{} paths, {} edges, {} failed {:?}",
+        component.paths.len(),
+        component.edges.len(),
+        component.failed.len(),
+        component.failed
+    );
+    let reject = |why: &str| Error::SumoModel(format!("{context}; {why}"));
+    let has_external = component.failed.iter().any(|id| !internal.contains(*id));
+    if component.paths.is_empty() || (!has_external && component.failed.len() > 2) {
+        return Err(reject("unsupported recovery component"));
+    }
+    let fixed = members(corridors, &component.edges);
+    if component.failed.iter().any(|id| corridors.contains_key(id)) {
+        return Err(reject(
+            "component contains a shared road corridor requiring geometry recovery",
+        ));
+    }
+
+    let mut pools = Vec::with_capacity(component.failed.len());
+    for &id in &component.failed {
+        let spatial = geometry
+            .curves
+            .get(id)
+            .ok_or_else(|| reject("missing spatial edge"))?;
+        let clamps = [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)];
+        let candidates = if internal.contains(id) {
+            if geometry.approaches.contains(id) {
+                return Err(reject("internal approach geometry"));
+            }
+            geom::recovery::candidates(&spatial.centerline.points, clamps)?
+        } else {
+            if !traffic
+                .lane_graph
+                .edges
+                .iter()
+                .any(|e| e.id == id && e.road.is_some())
+            {
+                return Err(reject("external lane has no source road"));
+            }
+            let pool = geom::recovery::external::candidates(spatial, clamps, |curve| {
+                arrival::StationMap::measure(spatial, &curve.program, 0.).is_some()
+            })?;
+            if pool.candidates.is_empty()
+                && let Some(stop) = pool.stopped
+            {
+                return Err(reject(&format!(
+                    "no qualified external-edge candidate for {id:?}: {stop}"
+                )));
+            }
+            pool.candidates
+        };
+        if candidates.is_empty() {
+            return Err(reject(&format!("no qualified candidate for {id:?}")));
+        }
+        pools.push((id, candidates));
+    }
+
+    let fixed_ids = fixed.iter().flatten().copied().collect::<BTreeSet<_>>();
+    component.edges.extend(fixed_ids.iter().copied());
+    let part = component.clip(traffic);
+    let local_groups = corridors::parallel_groups(
+        &part.lane_graph.edges,
+        geometry.curves,
+        geometry.clamps,
+        geometry.pinned_layout,
+        arrivals,
+    )?;
+    if members(&local_groups, &component.edges) != fixed {
+        return Err(reject("fixed corridor membership changed in the component"));
+    }
+    let control = if fixed_ids.is_empty() {
+        None
+    } else {
+        let lanes = Component {
+            edges: fixed_ids.clone(),
+            ..Default::default()
+        }
+        .clip(traffic);
+        let (artifact, cuts) = compile_graph(
+            &lanes,
+            geometry,
+            None,
+            &[],
+            &RecoveryMode::Assignment(&[]),
+            internal,
+            arrivals,
+        )?;
+        Some(FixedCorridors::read(&lanes, &fixed_ids, &artifact, &cuts)?)
+    };
+    let mut indices = vec![0; pools.len()];
+    let mut reason = String::new();
+    for _ in 0..MAX_ASSIGNMENTS {
+        let choices = pools
+            .iter()
+            .zip(&indices)
+            .map(|((id, pool), &i)| (*id, &pool[i]))
+            .collect::<Vec<_>>();
+        let compile = || {
+            let (artifact, cuts) = compile_graph(
+                &part,
+                geometry,
+                None,
+                &[],
+                &RecoveryMode::Assignment(&choices),
+                internal,
+                arrivals,
+            )?;
+            if let Some(before) = &control {
+                let after = FixedCorridors::read(&part, &fixed_ids, &artifact, &cuts)?;
+                if before != &after {
+                    return Err(reject("fixed corridor geometry or handoff windows changed"));
+                }
+            }
+            Ok(artifact.network_lfca)
+        };
+        match compile() {
+            Ok(trial) => {
+                if compile()? != trial || compile()? != trial {
+                    return Err(reject(
+                        "component LFCA changed on qualification or verification",
+                    ));
+                }
+                return Ok(choices
+                    .into_iter()
+                    .map(|(id, c)| (id.to_owned(), c.clone()))
+                    .collect());
+            }
+            Err(error) => reason = error.to_string(),
+        }
+        // 右侧边最先轮换。只保留当前赋值，不展开候选数的笛卡尔积。
+        let Some(i) = (0..pools.len())
+            .rev()
+            .find(|&i| indices[i] + 1 < pools[i].1.len())
+        else {
+            break;
+        };
+        indices[i] += 1;
+        indices[i + 1..].fill(0);
+    }
+    Err(reject(&reason))
+}

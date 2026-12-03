@@ -3,6 +3,7 @@
 use super::*;
 pub(in crate::output) mod arrival;
 mod biarc;
+pub(in crate::output) mod external;
 mod internal_turn;
 pub(crate) mod quality;
 mod retained;
@@ -140,6 +141,7 @@ enum RecoveryMethod {
     },
     TangentBiarc(biarc::Parameters),
     HeadingChain(internal_turn::Parameters),
+    ExternalFillet(external::Fillet),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -149,6 +151,8 @@ pub(crate) struct GeometryObservation {
     handle_factors: Option<[f64; 2]>,
     #[serde(flatten)]
     method: Option<RecoveryMethod>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_budget_stop: Option<Box<external::BudgetStop>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retained_reference_knot: Option<usize>,
     crossed_fillet_knots: Vec<usize>,
@@ -414,6 +418,7 @@ fn short_candidates(
         let observation = GeometryObservation {
             handle_factors: (!heading_chain).then_some(p.factors),
             method: p.method,
+            external_budget_stop: None,
             retained_reference_knot: p.kept_knot,
             crossed_fillet_knots: knots
                 .iter()

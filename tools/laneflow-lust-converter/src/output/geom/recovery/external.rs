@@ -1,0 +1,226 @@
+//! 原发射失败的独立水平外部车道。来源、端点方向和真实站位由完整路网提供。
+use super::*;
+use crate::output::model::SpatialEdge;
+use laneflow_compiler::GeometryAccuracyProfile;
+use serde::Serialize;
+
+mod budget;
+mod fit;
+mod search;
+mod shapes;
+mod station;
+#[cfg(test)]
+mod tests;
+
+pub(in crate::output) use budget::BudgetStop;
+use budget::{Budget, Resource};
+use quality::Fit;
+type Path = Vec<Vec3>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Fillet {
+    radius_m: f64,
+    start_chords: usize,
+    end_chords: usize,
+}
+
+pub(in crate::output) struct Pool {
+    pub(in crate::output) candidates: Vec<Candidate>,
+    pub(in crate::output) stopped: Option<BudgetStop>,
+}
+
+struct Reference {
+    fit: Fit,
+    lengths: [f64; 2],
+    source_arc: f64,
+}
+
+fn reference(points: &[Vec3], clamps: [Option<Vec3>; 2], budget: &mut Budget) -> Option<Reference> {
+    budget.stage = "source reference";
+    budget.take(Resource::Sampling, points.len() * 4)?;
+    let spans = repair_spans(points).ok()?;
+    budget.take(Resource::ReferenceChords, spans.len() * SCAN_STEPS)?;
+    budget.take(Resource::Sampling, spans.len() * (SCAN_STEPS + 4096))?;
+    let curves = spans
+        .iter()
+        .enumerate()
+        .map(|(i, s)| span_curve(i, s, clamps[0], clamps[1], &spans).map(controls))
+        .collect::<Result<Vec<_>>>()
+        .ok()?;
+    let fit = fit::indexed_fit(&line_controls(&reference_points(&curves)), points, budget)?;
+    Some(Reference {
+        fit,
+        lengths: length_estimates(&curves),
+        source_arc: arc(points),
+    })
+}
+
+fn arc(points: &[Vec3]) -> f64 {
+    points.windows(2).map(|w| norm(sub(w[1], w[0]))).sum()
+}
+
+fn qualify(
+    shape: search::Shape,
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    reference: &Reference,
+    budget: &mut Budget,
+    station: &impl Fn(&RepairedCurve) -> bool,
+) -> Option<Candidate> {
+    let points = shape.points;
+    budget.stage = "emission";
+    budget.take(Resource::Sampling, points.len() * 4)?;
+    if points.first() != source.first() || points.last() != source.last() {
+        return None;
+    }
+    let mut sink = EmissionSink::new(points[0]);
+    let mut first = None;
+    for &point in &points[1..] {
+        sink.push(point).ok()?;
+        first = first.or(sink.prev_dir);
+    }
+    if [first, sink.prev_dir]
+        .into_iter()
+        .zip(clamps)
+        .any(|(dir, clamp)| {
+            dir.zip(clamp)
+                .is_some_and(|(a, b)| angle_rad(a, b).to_degrees() > END_CLAMP_DEGREES)
+        })
+    {
+        return None;
+    }
+    let canonical = points
+        .iter()
+        .copied()
+        .map(shapes::quant)
+        .collect::<Vec<_>>();
+    budget.stage = "canonical fit";
+    let candidate_fit_m = fit::indexed_fit(&line_controls(&canonical), source, budget)?;
+    if !candidate_fit_m.within(reference.fit) {
+        return None;
+    }
+    budget.stage = "authored fit";
+    let authored_fit_m = fit::indexed_fit(&line_controls(&points), source, budget)?;
+    if !authored_fit_m.within(reference.fit) {
+        return None;
+    }
+    budget.stage = "absolute fit";
+    let distances = 4 * quality::STEPS * (canonical.len() - 1) * (source.len() - 1);
+    budget.take(Resource::Distance, distances)?;
+    let absolute_fit_m = quality::polyline_fit(&canonical, source, &mut Units(distances as u64))?;
+    budget.stage = "published station mapping";
+    let n = points.len() + source.len();
+    budget.take(
+        Resource::Sampling,
+        n * (16 + 8 * n.next_power_of_two().ilog2() as usize),
+    )?;
+    let repaired = RepairedCurve {
+        program: re::RoadEditingCurveProgram::try_new(point3(points[0]).ok()?, sink.segments)
+            .ok()?,
+        quantized_arc_meters: sink.total_arc_meters,
+    };
+    if !station(&repaired) {
+        return None;
+    }
+    let observation = GeometryObservation {
+        handle_factors: None,
+        method: Some(RecoveryMethod::ExternalFillet(shape.fillet)),
+        external_budget_stop: None,
+        retained_reference_knot: None,
+        crossed_fillet_knots: vec![],
+        source_shape_m: reference.source_arc,
+        reference_length_estimates_m: reference.lengths,
+        candidate_length_estimates_m: [arc(&points); 2],
+        reference_fit_m: reference.fit,
+        authored_fit_m: Some(authored_fit_m),
+        candidate_fit_m,
+        absolute_fit_m,
+        canonical_arc_m: repaired.quantized_arc_meters,
+    };
+    Some(Candidate {
+        repaired,
+        observation,
+    })
+}
+
+fn fill(
+    spatial: &SpatialEdge,
+    clamps: [Option<Vec3>; 2],
+    budget: &mut Budget,
+    pool: &mut Vec<Candidate>,
+    station: &impl Fn(&RepairedCurve) -> bool,
+) {
+    let Some(proposals) = search::proposals(spatial, clamps, budget) else {
+        return;
+    };
+    if proposals.is_empty() {
+        return;
+    }
+    let points = &spatial.centerline.points;
+    let Some(reference) = reference(points, clamps, budget) else {
+        return;
+    };
+    for proposal in proposals {
+        if let Some(candidate) = qualify(proposal, points, clamps, &reference, budget, station) {
+            pool.push(candidate);
+        }
+        if pool.len() == POOL || budget.stopped.is_some() {
+            break;
+        }
+    }
+}
+
+pub(in crate::output) fn candidates(
+    spatial: &SpatialEdge,
+    clamps: [Option<Vec3>; 2],
+    station: impl Fn(&RepairedCurve) -> bool,
+) -> Result<Pool> {
+    let mut budget = Budget::default();
+    budget.stage = "source input";
+    let points = &spatial.centerline.points;
+    let mut pool = Vec::new();
+    let finite = |p: Vec3| p.into_iter().all(|v| (v as f32).is_finite());
+    if points.len() >= 2
+        && budget
+            .take(Resource::SourceSpans, points.len() - 1)
+            .is_some()
+        && points.iter().all(|&p| finite(p) && p[1] == points[0][1])
+        && points.windows(2).all(|w| norm(sub(w[1], w[0])) > 1e-9)
+        && spatial
+            .source_end_before_weld
+            .is_none_or(|p| finite(p) && p[1] == points[0][1])
+        && clamps
+            .into_iter()
+            .flatten()
+            .all(|c| finite(c) && c[1] == 0. && (norm(c) - 1.).abs() < 1e-9)
+    {
+        // 短边搜索的资源耗尽后，独立圆角候选仍使用自己的预算。
+        let short_error = match short_candidates(points, clamps, true) {
+            Ok(candidates) => {
+                pool = candidates;
+                None
+            }
+            Err(error) => Some(error),
+        };
+        pool.retain(|c| station(&c.repaired));
+        if pool.len() < POOL {
+            fill(spatial, clamps, &mut budget, &mut pool, &station);
+        }
+        if pool.is_empty()
+            && budget.stopped.is_none()
+            && let Some(error) = short_error
+        {
+            return Err(error);
+        }
+    }
+    if let Some(stop) = budget.stopped {
+        for candidate in &mut pool {
+            candidate.observation.external_budget_stop = Some(Box::new(stop));
+        }
+    }
+    Ok(Pool {
+        candidates: pool,
+        stopped: budget.stopped,
+    })
+}
