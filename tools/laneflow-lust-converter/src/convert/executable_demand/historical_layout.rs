@@ -14,7 +14,7 @@ use crate::{
 use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_runtime::{
     RouteHandoffOccurrence, RouteHandoffRequest, RouteHandoffTrial, RouteRegisterInput, TickInput,
-    VehicleSpawnInput, VehicleStatus, WorldPolicySelection,
+    TrafficWorld, VehicleHandle, VehicleSpawnInput, VehicleStatus, WorldPolicySelection,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, SPATIAL_JOIN_POSITION_TOLERANCE_METERS, VehicleProfileId,
@@ -26,6 +26,8 @@ use laneflow_static_network::{
     vehicle::{GeometryWorkLimits, HandoffOutcome, HandoffTargetsError},
 };
 use std::{ops::Bound::Included, path::PathBuf, sync::Arc};
+
+mod travel_budget;
 
 const ROAD: &str = "--30528#28";
 const THROUGH: [&str; 5] = [
@@ -333,12 +335,36 @@ fn check_source_catalog(network: &SumoNetwork, source: &ReportSource) {
     );
 }
 
-/// 真实三车道原始弦的 5..46 m。局部对照对所有点使用同一刚体变换。
-/// 原点取 0 号车道片段起点，第一轴沿其原始行驶方向。
-#[derive(Clone, Copy, PartialEq)]
+/// 绕 0 号车道片段起点转正，或将该起点移至规范坐标原点。
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Frame {
     Lust,
+    Translated,
+    Rotated,
     LaneLocal,
+}
+
+impl Frame {
+    const ALL: [Self; 4] = [Self::Lust, Self::Translated, Self::Rotated, Self::LaneLocal];
+
+    fn transform(self, point: [f64; 2], pivot: [f64; 2], [hx, hz]: [f64; 2]) -> [f64; 2] {
+        if self == Self::Lust {
+            return point;
+        }
+        let [x, z] = [point[0] - pivot[0], point[1] - pivot[1]];
+        let [x, z] = if self == Self::Translated {
+            [x, z]
+        } else {
+            [x * hx + z * hz, -x * hz + z * hx]
+        };
+        // 转换器从 SUMO 坐标减去固定来源原点。仅旋转时保留原来的公里级位置。
+        let origin = if self == Self::Rotated {
+            pivot
+        } else {
+            [6806.88, 5727.52]
+        };
+        [origin[0] + x, origin[1] + z]
+    }
 }
 
 fn interior(source: &SumoNetwork, frame: Frame) -> SumoNetwork {
@@ -368,6 +394,7 @@ fn interior(source: &SumoNetwork, frame: Frame) -> SumoNetwork {
     };
     let base = xy(&origin[0]);
     let [hx, hz] = heading(base, xy(&origin[1]));
+    let pivot = [base[0] + 5.0 * hx, base[1] + 5.0 * hz];
     for lane in &mut net.lanes {
         assert!(lane.width.is_none());
         let [p, q] = lane.shape[..] else {
@@ -377,14 +404,8 @@ fn interior(source: &SumoNetwork, frame: Frame) -> SumoNetwork {
         let [dx, dz] = heading(start, xy(&q));
         lane.shape = [5.0, 46.0]
             .map(|s| {
-                let (x, z) = (start[0] + s * dx, start[1] + s * dz);
-                let (x, z) = match frame {
-                    Frame::Lust => (x, z),
-                    Frame::LaneLocal => {
-                        let (x, z) = (x - (base[0] + 5.0 * hx), z - (base[1] + 5.0 * hz));
-                        (6806.88 + x * hx + z * hz, 5727.52 - x * hz + z * hx)
-                    }
-                };
+                let [x, z] =
+                    frame.transform([start[0] + s * dx, start[1] + s * dz], pivot, [hx, hz]);
                 (
                     format!("{x:.9}").parse().unwrap(),
                     format!("{z:.9}").parse().unwrap(),
@@ -442,11 +463,10 @@ fn body_inside_gap(
     nearest[0] > faces[1] + 0.005 && nearest[1] < faces[0] - 0.005
 }
 
-fn check_control_motion(
-    revision: &Arc<SharedNetworkRevision>,
+fn control_trial(
+    revision: &SharedNetworkRevision,
     direction: [LaneEdgeOrdinal; 2],
-    frame: Frame,
-) {
+) -> (RouteRegisterInput, RouteHandoffTrial) {
     let class = profile_class(revision, "sumo:passenger1").unwrap();
     let target = revision
         .handoff_targets(direction[0], Some(class))
@@ -458,12 +478,71 @@ fn check_control_motion(
     let [stations] = windows[..] else {
         panic!("expected one allowed interval: {windows:?}")
     };
-    if frame == Frame::Lust {
-        assert_eq!(stations, [2, 40_998]);
-    }
     assert!(stations[0] < 3_000 && stations[1] > 33_000);
+    let input = RouteRegisterInput::new(direction).with_handoffs(vec![RouteHandoffOccurrence {
+        revision: revision.network_revision(),
+        source_index: 0,
+        owner: target.owner(),
+        left_index: target.left_index(),
+        stations_mm: stations,
+    }]);
+    let trial = RouteHandoffTrial {
+        profile: revision.identity().stable_id(passenger(revision)).unwrap(),
+        station_window_mm: stations,
+        rear_stations_mm: [3_000, 28_000],
+        speed_m_s: 3.0,
+        limits: GeometryWorkLimits::STANDARD,
+    };
+    (input, trial)
+}
+
+fn request_control_handoff(
+    world: &mut TrafficWorld,
+    revision: &SharedNetworkRevision,
+    input: RouteRegisterInput,
+    trial: RouteHandoffTrial,
+) -> VehicleHandle {
+    let route = world.register_route(input).unwrap();
+    // 后轴在 3 m 处，夹具 passenger1 前保险杠在后轴前 4.25 m。
+    let vehicle = world
+        .spawn_vehicle(VehicleSpawnInput::new(
+            passenger(revision),
+            route,
+            0,
+            7_250,
+            3_000,
+        ))
+        .unwrap();
+    world
+        .step_with_route_handoffs(
+            TickInput::new(STEP),
+            &[RouteHandoffRequest {
+                vehicle,
+                route,
+                revision: revision.network_revision(),
+                source_index: 0,
+                station_window_mm: trial.station_window_mm,
+                rear_stations_mm: trial.rear_stations_mm,
+                speed_m_s: trial.speed_m_s,
+                limits: trial.limits,
+            }],
+        )
+        .unwrap();
+    vehicle
+}
+
+fn check_control_motion(
+    revision: &Arc<SharedNetworkRevision>,
+    direction: [LaneEdgeOrdinal; 2],
+    frame: Frame,
+) {
+    let (input, trial) = control_trial(revision, direction);
+    if frame == Frame::Lust {
+        assert_eq!(trial.station_window_mm, [2, 40_998]);
+    }
+    let occurrence = &input.handoffs()[0];
     let (gap, support) = revision
-        .lane_gap(target.owner(), target.left_index())
+        .lane_gap(occurrence.owner, occurrence.left_index)
         .unwrap()
         .unwrap();
     assert_eq!(gap.widths_mm, [100; 2]);
@@ -480,22 +559,7 @@ fn check_control_motion(
     let (base, heading) = map.surface_frame_at(gap.corridor, frame_id, 0).unwrap();
     let origin = [base[0], base[2]];
     let normal = [heading[1], -heading[0]];
-    let input = RouteRegisterInput::new(direction).with_handoffs(vec![RouteHandoffOccurrence {
-        revision: revision.network_revision(),
-        source_index: 0,
-        owner: target.owner(),
-        left_index: target.left_index(),
-        stations_mm: stations,
-    }]);
     let mut world = install_world(revision, WorldPolicySelection::NotRequired, STEP);
-    let profile = passenger(revision);
-    let trial = RouteHandoffTrial {
-        profile: revision.identity().stable_id(profile).unwrap(),
-        station_window_mm: stations,
-        rear_stations_mm: [3_000, 28_000],
-        speed_m_s: 3.0,
-        limits: GeometryWorkLimits::STANDARD,
-    };
     let bound = world.bind_route_handoffs(&input, input.handoffs()).unwrap();
     let preview = world.preview_route_handoff_at(&bound, 0, &trial).unwrap();
     assert!(
@@ -503,39 +567,25 @@ fn check_control_motion(
         "{:?}",
         preview.report
     );
-    let plan = world.preview_route_handoff_speed_plan(
-        &bound,
-        0,
-        &trial,
-        world.config().handoff_driving().unwrap(),
-    );
-    let route = world.register_route(input).unwrap();
-    // 后轴在 3 m 处，夹具 passenger1 前保险杠在后轴前 4.25 m。
-    let vehicle = world
-        .spawn_vehicle(VehicleSpawnInput::new(profile, route, 0, 7_250, 3_000))
-        .unwrap();
-    world
-        .step_with_route_handoffs(
-            TickInput::new(STEP),
-            &[RouteHandoffRequest {
-                vehicle,
-                route,
-                revision: revision.network_revision(),
-                source_index: 0,
-                station_window_mm: stations,
-                rear_stations_mm: trial.rear_stations_mm,
-                speed_m_s: trial.speed_m_s,
-                limits: trial.limits,
-            }],
+    let plan = world
+        .preview_route_handoff_speed_plan(
+            &bound,
+            0,
+            &trial,
+            world.config().handoff_driving().unwrap(),
         )
         .unwrap();
-    plan.expect("speed plan at original coordinates");
+    eprintln!(
+        "3.20 m {frame:?} {direction:?}: travel_work={}",
+        plan.travel_work
+    );
+    let vehicle = request_control_handoff(&mut world, revision, input, trial);
     assert!(world.vehicle_route_handoffs(vehicle).next().is_some());
     let mut front = false;
     let mut cleared = false;
     use laneflow_runtime::{
-        ExecutionConfig, SnapshotRestoreLimits, TrafficWorld, VehicleHandle,
-        deterministic_state_digest, encode_lfrs, restore_lfrs,
+        ExecutionConfig, SnapshotRestoreLimits, deterministic_state_digest, encode_lfrs,
+        restore_lfrs,
     };
     let digest =
         |w: &TrafficWorld| deterministic_state_digest(&w.capture_snapshot().unwrap()).unwrap();
@@ -612,7 +662,7 @@ fn check_control_motion(
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
 fn historical_layout_interior_support_control() {
     let (input, source) = pinned_network();
-    for frame in [Frame::Lust, Frame::LaneLocal] {
+    for frame in Frame::ALL {
         let mut net = interior(&input, frame);
         let unverified = compile_slice(&net, &ReportSource::unverified_unknown());
         for lane in &net.lanes {
