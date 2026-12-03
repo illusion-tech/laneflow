@@ -383,7 +383,7 @@ fn short_candidates(
     let review_stopped = || Error::SumoModel("review_budget_stopped: source fit".into());
     let old = reference_points(&reference);
     let baseline =
-        quality::fit(&line_controls(&old), points, &mut review).ok_or_else(review_stopped)?;
+        quality::review_fit(&line_controls(&old), points, &mut review).ok_or_else(review_stopped)?;
     let source_arc = points
         .windows(2)
         .map(|w| norm(sub(w[1], w[0])))
@@ -399,7 +399,7 @@ fn short_candidates(
             .copied()
             .map(|p| quantize_vec3(p).map(f64::from))
             .collect::<Vec<_>>();
-        let same = quality::fit(&line_controls(&canonical), points, &mut review)
+        let same = quality::review_fit(&line_controls(&canonical), points, &mut review)
             .ok_or_else(review_stopped)?;
         if !same.within(baseline) {
             continue;
@@ -414,7 +414,7 @@ fn short_candidates(
             )
         );
         let authored_fit_m = if external_lane || heading_chain {
-            let fit = quality::fit(&line_controls(&authored), points, &mut review)
+            let fit = quality::review_fit(&line_controls(&authored), points, &mut review)
                 .ok_or_else(review_stopped)?;
             if !fit.within(baseline) {
                 continue;
