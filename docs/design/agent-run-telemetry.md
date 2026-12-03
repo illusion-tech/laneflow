@@ -1,0 +1,357 @@
++++
+schema_version = 1
+id = "design-agent-run-telemetry"
+kind = "design"
+status = "accepted"
+revised_date = "2026-12-03"
+summary = "定义 AI Agent 运行归因与可信采集的数据契约：实体模型、Agent-Run ID 格式、指标口径、去重不变量与主仓边界。"
+scope = "LaneFlow 提交运行引用（Agent-Run）与仓库外 Agent 运行采集、去重及按任务/PR 汇总契约；不涉及交通仿真运行时。"
+applicability = "#applicability"
+issues = [
+  "https://github.com/illusion-tech/laneflow/issues/1681",
+  "https://github.com/illusion-tech/laneflow/issues/1682",
+]
+related = [
+  "reference-commit-convention",
+  "governance-documentation-policy",
+  "governance-agent-development-guide",
+]
++++
+
+# Agent 运行归因与可信采集契约
+
+## 1. 背景与设计原则
+
+[提交规范][commit-convention]第 6 节要求 AI 参与的提交成对记录已登记规范 ID 的
+`Harness:` 与 `Model:`，表达提交归属的主会话入口与模型。随着仓库形成以 AI Agent
+协作为主、人工监督验收的工作流，仅凭静态归属名称无法回答以下工程决策问题：
+
+- 更高的 `effort` 配置是否提高了同类任务的首次独立验收通过率，或降低了总返工投入？
+- 任务交付历时主要消耗在模型请求、本地工具执行、外部 CI 等待还是显式审批环节？
+- 多 Agent 协作与失败重试带来的质量收益，能否覆盖额外 token 与时间消耗？
+
+若直接把“会话总时长”“总 token”“档位配置”等聚合指标写进 commit，会引入四类失真：
+
+1. **提交时工作尚未结束**：生成 commit 后仍需推送、等待 CI、处理评审并补充说明；
+   提交瞬间只能拿到中间快照，事后为回填终值而 `commit --amend` 又会改写提交哈希并
+   制造额外消耗。
+2. **提交与工作量非一一对应**：单次运行可产出多个 commit，单个 commit 也可吸收多轮
+   修复或人工改动；把会话累计值复制到每个 commit 会导致重复累加。
+3. **无提交工作被静默漏记**：架构分析、独立评审、证伪实验与失败放弃的尝试不产生
+   commit，仅靠扫描 Git 历史会系统性低估真实投入。
+4. **单次运行内部配置可变**：主会话中途切换模型或 `effort`、子 Agent 采用不同档位时，
+   单个标量字段无法表达真实配置分布。
+
+本设计确立四条核心原则：
+
+- **提交只留不可变指针**：commit 仅通过可选的稳定运行引用 `Agent-Run:` 指向外部运行
+  记录，绝不在提交消息中写入易变聚合数值。
+- **统计主体是任务与运行，而非会话或单次提交**：以工作项（`Task`）与合并请求（`PR`）
+  为主要投入产出汇总单位；不把持续数天的长会话寿命当成工作时长，也不强行按提交行数
+  分摊前置调研成本。
+- **双轨保留原始值与归一化值**：所有计量同时保存来源接口的原始字段及经版本化适配器
+  转换后的统一字段，未知值严格记为 `null`，不得填 `0`。
+- **去重与完整度优先于看板指标**：累计快照求差、父子 Agent 去重和覆盖率显式标注是
+  统计可信的前提；采集由外部适配器完成，不由 Agent 凭主观估计自报耗时或用量。
+
+---
+
+## 2. 实体模型与关联契约
+
+采集与汇总模型固定区分以下七类核心对象：
+
+| 对象          | 主键 / 标识              | 职责定义                                                                                    | 关键关联字段                                                 |
+| :------------ | :----------------------- | :------------------------------------------------------------------------------------------ | :----------------------------------------------------------- |
+| `Task`        | `task_id`                | 一项有明确验收标准的需求、缺陷修复、评审或研究工作项（如 `gh:illusion-tech/laneflow#1682`） | 关联多个 `Run` 与零或多个 `PullRequest`                      |
+| `Run`         | `run_id`                 | 针对特定目标、具有明确起止边界的一次 Agent 执行尝试                                         | 可选 `task_id`、可选 `parent_run_id`、关联 `session_id`      |
+| `Session`     | `session_id`             | Harness 中持续存在的交互会话或线程（Thread）                                                | 一个 `Session` 可承载跨不同 `Task` 的多次 `Run`              |
+| `Request`     | `request_id`             | 单次发往模型服务端或本地推理接口的客户端请求                                                | 必填 `run_id`、可选原生消息标识 `native_message_id`          |
+| `ToolCall`    | `tool_call_id`           | 模型发起的一次逻辑工具调用及其底层执行尝试                                                  | 必填 `run_id`、可选 `request_id`、可选 `parent_tool_call_id` |
+| `CommitLink`  | `(run_id, original_oid)` | 运行记录与代码提交之间的关联边                                                              | `run_id`、`original_oid`、可选 `main_oid`、`link_role`       |
+| `PullRequest` | `pr_number`              | 承载代码变更审阅、返工轮次与最终合并队列验收结果的交付单元                                  | 关联 `task_id`、包含合入 `main` 的提交列表                   |
+
+```mermaid
+flowchart LR
+    Task["Task（工作项）"] -->|"一次或多次尝试"| Run["Run（运行尝试）"]
+    Run -->|"parent_run_id"| Run
+    Session["Session / Thread"] -->|"承载"| Run
+    Run --> Request["Request（模型请求）"]
+    Run --> ToolCall["ToolCall（逻辑工具调用）"]
+    Run <-->|"CommitLink（多对多）"| Commit["Commit（提交）"]
+    Commit --> PR["PullRequest 与验收结果"]
+    Task --> PR
+```
+
+### 2.1 `Run` 的角色、状态与父子边界
+
+每条 `Run` 记录必须具备：
+
+- `role`：枚举值 `implementation`、`review`、`research`、`verification`、`triage`。
+  独立代码审阅或无需改码的问题排查同样生成完整 `Run`。
+- `status`：终态枚举 `succeeded`、`failed`、`cancelled`、`aborted`、`incomplete`。
+  失败、中断或被用户取消的尝试必须保留，计入对应 `Task` 的总尝试次数与总投入。
+- `parent_run_id`：子 Agent 运行通过该字段挂载到发起它的父 `Run`，形成有向无环树；
+  顶层主会话运行的 `parent_run_id` 为 `null`。
+- 环境快照元数据：`harness_id`（对应 [`xtask/data/harness-registry.json`][harness-registry]
+  规范 ID）、`harness_version`、工作区起始基准提交 `base_oid`、技能与规则树摘要或版本、
+  以及可选服务档位 `service_tier`。
+
+### 2.2 `Session` 与 `Run` 的切分规则
+
+长会话跨任务复用或中断恢复时，严禁把 `Session` 的首尾时间戳之差当作工作耗时：
+
+- 同一 `Session` 内切换目标议题或在新一轮明确边界的任务上开工时，应切分为新的 `Run`。
+- 恢复已有 `Session` 继续执行时，新 `Run`（或续接段）必须记录恢复时刻该会话已累计的
+  原始用量基线 `baseline_snapshot`，后续仅将超出基线的受控差值计入当前 `Run`。
+
+---
+
+## 3. `Agent-Run` 稳定标识与提交关联契约
+
+### 3.1 `run_id` 语法规范
+
+`run_id` 采用带固定类型前缀的小写 ULID（Universally Unique Lexicographically Sortable
+Identifier）格式：
+
+```text
+run_<26 位小写 Crockford Base32 字符>
+```
+
+示例：`run_01kbg8m2q4r6t8v9x0z2b4d6f8`
+
+具体约束：
+
+1. **总长度固定为 30 个 ASCII 字节**：前缀精确为 `run_`（4 字节），主体固定为 26 字节。
+2. **字符集**：主体仅允许小写 Crockford Base32 字符集 `0123456789abcdefghjkmnpqrstvwxyz`
+   （不含易混淆字符 `i`、`l`、`o`、`u`，拒绝大写字母、连字符、空白与任何标点）。
+3. **位布局与生成规则**：高 48 位编码运行启动时的 UTC 毫秒级 Unix 时间戳，低 80 位由
+   密码学安全随机数生成器产出；无需中心化发号服务即可保证离线全局唯一，且按字典序天然
+   反映启动时间顺序。
+4. **与 Git 对象哈希解耦**：`run_id` 在运行启动时生成，不依赖任何待产生的 commit SHA。
+
+### 3.2 提交 Trailer 归属与语法合同
+
+在提交消息末尾的 Git trailer 段中，运行引用写为：
+
+```text
+Harness: openai/codex/cli
+Model: openai/gpt-6-astra
+Agent-Run: run_01kbg8m2q4r6t8v9x0z2b4d6f8
+Refs: #1682
+```
+
+约束条款如下：
+
+- **单值主运行归属语义**：每条 commit 最多包含一行 `Agent-Run:`，与 `Harness:` /
+  `Model:` 一样只标识产出该提交的主运行；不在单个值中拼接多个 ID，也不重复书写多行
+  `Agent-Run:`。多运行协作、评审辅助或前置调研的关联关系一律在外部 `CommitLink` 表中
+  以 `link_role = "contributing"` 记录。
+- **严格顺序与成对前提**：`Harness:` 与 `Model:` 保持相邻；`Agent-Run:` 出现时必须紧跟
+  在 `Model:` 之后，且位于 `Refs:` / `Closes:` 之前。仅当同一 trailer 段存在成对的
+  `Harness:` 与 `Model:` 时才允许出现 `Agent-Run:`；纯人工提交不得孤立书写 `Agent-Run:`。
+- **精确键名与单行格式**：键名大小写精确为 `Agent-Run`，冒号紧跟键名，冒号后接单个空格与
+  30 字符 `run_id`，行首无缩进、取值不折行。
+- **第一版可选且离线校验**：`Agent-Run:` 为可选 trailer。纯人工提交、托管 Web 会话或尚未
+  接入采集适配器的入口可省略该行。主仓校验器仅执行离线语法、顺序与唯一性检查，不联网或
+  查询外部存储核验 `run_id` 是否已落盘。
+
+### 3.3 Merge Queue Rebase 后的主干 SHA 确定性闭环
+
+LaneFlow 通过合并队列（Merge Queue）以最终 **Rebase** 方式合入 `main`，原始分支提交的
+`original_oid` 在入主干后会变为新的 `main_oid`，但提交消息中的 `Agent-Run:` 与 `Refs:`
+trailer 原样保留。
+
+合入同步流程直接扫描 `main` 新合入提交的 `(main_oid, Agent-Run, PR 号)`：
+
+1. 将匹配 `run_id` 的 `CommitLink.main_oid` 确定性回填为最终主干提交哈希；
+2. 对同一提交存在外部补充的 `contributing` 运行边时，按 `(pr_number, commit_order)`
+   或关联记录同步更新，无需依赖易受冲突解决影响的补丁文本模糊匹配。
+
+---
+
+## 4. 指标定义契约
+
+### 4.1 `Effort` 三层记录模型
+
+不同模型与入口的 `effort` 档位（如 `low`、`medium`、`high`、`xhigh` 或预算数值）不具备
+跨模型等价算力含义，严禁在采集层将其折算为固定推理 token 或等价时间。每条 `Request`
+分别保存三层可空字符串及配置来源：
+
+| 字段                | 含义                                             | 缺失处理              |
+| :------------------ | :----------------------------------------------- | :-------------------- |
+| `configured_effort` | 用户配置、会话设置或任务指令显式选择的档位原文   | 未显式指定记 `null`   |
+| `requested_effort`  | Harness 实际在请求载荷中发出的档位或推理预算原文 | 接口不可见记 `null`   |
+| `reported_effort`   | 模型服务端响应中明确回报的实际执行档位原文       | 服务端未回报记 `null` |
+
+`Run` 与 `Task` 汇总层保存请求在各 `(model_id, effective_effort)` 组合上的计数分布（其中
+`effective_effort` 按 `reported_effort -> requested_effort -> configured_effort` 优先级
+取值，同时标注取值层级），允许单次运行呈现混合配置，不得仅以最后一次请求的配置覆盖全程。
+
+### 4.2 多维时间指标
+
+禁止使用单一笼统的 `duration` 字段，禁止将可能并行的耗时直接相加后称为“总工作时长”，
+也禁止用“运行历时减去工具时间”倒推所谓“模型纯思考时间”。统一定义六项毫秒级整数指标：
+
+| 指标字段                  | 定义                                                                                               | 适用层级       |
+| :------------------------ | :------------------------------------------------------------------------------------------------- | :------------- |
+| `task_lead_time_ms`       | 首个关联运行或显式开工事件至任务满足验收条件（如关联 PR 合入或议题验收关闭）的日历跨度             | `Task` / `PR`  |
+| `run_wall_time_ms`        | 单次 `Run` 从 `started_at` 到 `ended_at` 的墙钟历时                                                | `Run`          |
+| `request_latency_ms`      | 客户端发起模型请求至完整接收响应、报错或取消的端到端延迟（含网络、排队、输入处理与生成）           | `Request`      |
+| `tool_cumulative_time_ms` | 同一 `Run` 内全部顶层逻辑工具调用各自执行耗时的算术和 $\sum_i (e_i - s_i)$                         | `Run`          |
+| `tool_active_time_ms`     | 同一 `Run` 内工具执行闭开区间 $[s_i, e_i)$ 在时间轴上的并集长度 $\lvert\bigcup_i [s_i, e_i)\rvert$ | `Run`          |
+| `known_wait_time_ms`      | 有明确起止事件支撑的等待时长（仅限权限审批挂起、显式暂停、外部 CI 队列等待）                       | `Run` / `Task` |
+
+人工介入仅记录离散事件（如人工提示发送、审批放行、手工接管提交）；两条对话消息之间的
+静默间隔归为未分类间隔，绝不自动折算为人工工时。
+
+### 4.3 工具调用计数层级
+
+每条 `ToolCall` 必须区分以下三个层级，防止因不同 Harness 的批处理粒度或轮询习惯产生误判：
+
+1. **逻辑调用（`logical_call`）**：模型单次决策发起的一个工具调用单元，拥有唯一
+   `tool_call_id`、标准化工具类别（如 `file_read`、`file_write`、`shell_exec`、
+   `search`、`subagent_spawn`、`mcp_call`）与终态。
+2. **执行尝试（`attempt_count`）**：同一逻辑调用内部因瞬态错误发生的重试次数（默认成功
+   无重试时为 `1`）。
+3. **编排子调用（`parent_tool_call_id`）**：工作流脚本或批处理工具内部派生的子步骤通过
+   `parent_tool_call_id` 指向外层编排调用；顶层统计默认只汇总 `parent_tool_call_id`
+   为空的逻辑调用，并单独统计子调用总数与等待轮询调用，不把轮询次数当作任务重跑次数。
+
+### 4.4 Token 分类与包含关系不变量
+
+每条 `Request`（以及仅有运行级汇总的记录）同时保存：
+
+1. `raw_usage`：原样保留来源接口返回的 JSON 键值对象与接口标识；
+2. 归一化五字段（均为非负整数或 `null`；接口未提供某细分项时必须记 `null`，严禁填 `0`）：
+
+| 统一字段                   | 规范化含义与包含关系                                                                                                            |
+| :------------------------- | :------------------------------------------------------------------------------------------------------------------------------ |
+| `input_tokens`             | **规范化输入总量**：包含未命中缓存的新增输入、缓存读取输入与缓存创建输入的完整输入 token 总数                                   |
+| `cache_read_input_tokens`  | **输入子集**：`input_tokens` 中命中缓存读取的部分（满足 `cache_read_input_tokens <= input_tokens`）                             |
+| `cache_write_input_tokens` | **输入子集**：`input_tokens` 中用于写入/创建缓存的部分（满足 `cache_write_input_tokens <= input_tokens`）                       |
+| `output_tokens`            | **规范化输出总量**：包含可见文本、工具参数输出与推理链输出的完整输出 token 总数                                                 |
+| `reasoning_output_tokens`  | **输出子集**：`output_tokens` 中属于模型推理链（reasoning / thinking）的部分（满足 `reasoning_output_tokens <= output_tokens`） |
+
+**加总铁律**：
+
+$$
+\text{total\_tokens} = \text{input\_tokens} + \text{output\_tokens}
+$$
+
+任何汇总查询都不得把 `cache_read_input_tokens`、`cache_write_input_tokens` 或
+`reasoning_output_tokens` 再次加到 `input_tokens` 或 `output_tokens` 之上：
+
+- 对已将 `reasoning` 包含在 `output` 总量中的接口（如 OpenAI Responses / Chat
+  Completions），直接映射总量与子集；
+- 对将 `input_tokens` 定义为“不含缓存命中与缓存创建的纯未缓存输入”的接口（如 Claude Code
+  OTel 指标），适配器转换时必须按 `input_tokens = uncached_input + cache_read + cache_creation`
+  补齐规范化输入总量，并将转换逻辑绑定在明确的 `adapter_version` 上。
+
+### 4.5 辅助速率指标与分析优先级
+
+仅当单次请求的 `output_tokens` 与 `request_latency_ms`（`> 0`）均已知时，可派生客户端
+端到端输出速率：
+
+$$
+\text{request\_e2e\_output\_tps} = \frac{\text{output\_tokens}}{\text{request\_latency\_ms} / 1000}
+$$
+
+该指标分母包含网络传输、排队、输入预填充与流式间隔，仅用于观察客户端调用体验与环境波动，
+不代表服务端纯解码吞吐。若后续接口提供精确的首尾生成阶段时间戳与对应输出量，再另设独立
+生成速率字段，不混用同一名称。
+
+分析与报告按**质量**（首次独立验收通过率、评审返工轮次、回归/补救）、**投入**（分类 token、
+分性质费用估计、工具与 CI 消耗、包含失败尝试的样本集总投入）与**交付速度**（到首次可评审
+结果历时、验收闭环历时、各阶段可观察延迟）三组并列呈现，不合成为单一总分。固定任务样本集
+的单任务平均投入定义为：
+
+$$
+\text{平均每验收任务投入} = \frac{\sum \text{样本集全部尝试（含失败、取消与放弃）的总投入}}{\text{验收通过的任务数}}
+$$
+
+费用字段必须显式附带 `cost_basis` 枚举：`sdk_estimated`（客户端 SDK 估算）、
+`pricelist_recomputed`（按固定价格表重算，须记录价格表版本）或 `billed_actual`（账单实付）；
+订阅制入口不得将按量单价折算值直接标为实付支出。
+
+---
+
+## 5. 去重、完整度与可信度不变量
+
+### 5.1 五元溯源与完整度标签
+
+每一批落盘的用量或计时记录必须携带以下元数据：
+
+| 字段                                 | 取值范围 / 类型                                             | 作用                                                                           |
+| :----------------------------------- | :---------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| `source`                             | 非空字符串（如 `codex_cli_jsonl`、`claude_code_otel`）      | 标识原始遥测出口或本地观测机制                                                 |
+| `metric_mode`                        | `delta` \| `cumulative_snapshot`                            | 区分单次增量事件与会话/运行累计快照                                            |
+| `scope`                              | `request` \| `run_self` \| `run_tree` \| `session_total`    | 声明该数值覆盖的统计边界（是否含子 Agent 或整段历史会话）                      |
+| `completeness`                       | `complete` \| `partial` \| `unknown`（附可选 `gap_reason`） | 声明采集完整度及已知缺口原因（如请求被取消未回传 `usage`、Web 入口无导出接口） |
+| `schema_version` / `adapter_version` | 整数 / 语义化版本字符串                                     | 锁定契约结构版本与接口归一化规则版本                                           |
+
+### 5.2 四条去重硬性不变量
+
+外部采集与汇总实现必须满足并由自动化测试验证以下四条不变量：
+
+1. **累计快照禁止直接累加**：当原始事件 `metric_mode == "cumulative_snapshot"`（例如
+   在每轮结束时上报整条会话累计 `usage` 的接口），归并器必须按同一 `(source, session_id)`
+   核对前序基线快照并求非负差值，才能产出 `Run` 级净增量；若会话恢复前基线缺失或计数器重置，
+   必须单独分段或标记 `completeness = "partial"`，严禁把累计值当作本轮增量直接相加。
+2. **父子作用域严禁重叠求和**：汇总 `Task` 或 `PR` 的总消耗时，同一棵 `Run` 树上不得同时
+   累加父节点的 `run_tree` 汇总值与子节点的 `run_self` / `request` 明细值。归并器优先使用
+   覆盖完整的逐节点 `run_self`（或逐请求 `request`）求和；仅当子节点明细不可得而父节点提供
+   可信 `run_tree` 汇总时，才回退采用父节点的 `run_tree` 并屏蔽其下属子节点的重复项。
+3. **幂等事件导入与共享消息去重**：每条原始事件具备确定性幂等键
+   `(source, session_id, native_event_id)`，重复导入同一日志或数据库快照不会改变任何聚合
+   结果。当单次模型响应同时触发多个并行工具调用且多条事件共享同一 `native_message_id` 时，
+   模型请求级 token 按 `(run_id, native_message_id)` 去重只计一次，各工具耗时仍按各自的
+   `tool_call_id` 独立记录。
+4. **覆盖率与缺口强制随结果公开**：任何跨模型、跨 `effort` 或跨 Harness 的汇总输出，必须
+   同时展示总 `Run` 数、`completeness == "complete"` 的比例以及不含子 Agent 明细的比例。
+   遥测出口不可用或中断导致缺失 `usage` 时保留记录并标记 `gap_reason`，支持后续从补充日志
+   幂等回填，不得因缺失用量而丢弃失败尝试记录。
+
+---
+
+## 6. 仓库职责边界与演进路径
+
+遵循[文档边界政策][documentation-policy]中“研究与过程数据不入源码树”及主仓依赖精简原则，
+职责严格切分为两部分：
+
+- **LaneFlow 主仓职责**：
+  1. 维护本设计契约与[提交规范][commit-convention]中的归因条款；
+  2. 在 `xtask/src/commit_checks/` 中提供零网络、零外部数据库依赖的 `Agent-Run:` 语法与
+     位置校验；
+  3. 严禁将原始运行 JSONL、SQLite 数据库、逐请求耗时日志或采集机本机绝对路径提交入仓
+     （文档示例统一使用 `<telemetry-root>` 占位符），也不向 `xtask` 引入 SQLite、OTel SDK
+     或各家客户端协议解析依赖。
+- **外部独立采集与分析工具职责**：
+  1. 在独立工具仓库中实现 Run 启动发号（`run_<ulid>`）、各 Harness 版本化事件适配器、本地
+     JSONL 追加暂存与 SQLite 去重归并存储；
+  2. 优先适配接口完整的高频主力入口（如 Codex CLI / App Server 与 Claude Code CLI / SDK），
+     对暂未开放完整导出的托管入口如实记录 `completeness = "unknown"`；
+  3. 在 PR 经合并队列合入 `main` 后扫描新提交中的 `Agent-Run:` 回填 `main_oid` 与审阅返工
+     结果；可选支持通过本地 `git notes` 挂载只读运行摘要视图，但不以 `git notes` 作为主存储。
+
+<a id="applicability"></a>
+## 7. 适用与实现边界
+
+本文档是已冻结的运行归因与可信采集设计契约（对应 [#1682][issue-1682]），各组成部分的生效与
+实施边界如下：
+
+- **数据契约与去重口径**：自本文档合入起作为后续外部采集工具与主仓归因扩展的唯一规范依据。
+- **外部采集原型**：由独立任务（[#1683][issue-1683]）在 LaneFlow 主仓外实现并按第 5.2 节
+  四条不变量完成可信度验收；当前主仓不包含采集器二进制。
+- **主仓 `Agent-Run:` 提交规范与校验器**：待外部采集原型验证发号与关联流转体验后，由独立
+  任务（[#1684][issue-1684]）修订[提交规范][commit-convention]第 6 节并接入
+  `xtask/src/commit_checks/`。在 [#1684][issue-1684] 合入前，现行提交暂不写入
+  `Agent-Run:` trailer。
+- **门禁边界**：即使在 `Agent-Run:` 接入后，该字段仍保持可选；采集覆盖率、`tok/s` 或 token
+  消耗不作为 PR 或合并队列的阻断门禁。
+
+[commit-convention]: ../reference/commit-convention.md
+[documentation-policy]: ../governance/documentation-policy.md
+[harness-registry]: ../../xtask/data/harness-registry.json
+[issue-1682]: https://github.com/illusion-tech/laneflow/issues/1682
+[issue-1683]: https://github.com/illusion-tech/laneflow/issues/1683
+[issue-1684]: https://github.com/illusion-tech/laneflow/issues/1684
