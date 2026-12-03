@@ -1,8 +1,9 @@
-//! 在交付的 LFCA 上拼接独立外部车道的空间点列，并按焊接前的来源站位验收切点。
+//! 从交付的 LFCA 核对机动与信号绑定，并按焊接前的来源站位验收独立外部车道的切点。
 
 use super::*;
 use crate::convert::routes::compiled::edge_ordinal;
 use crate::output::model::{LaneEdge, SpatialEdge};
+use laneflow_static_contract::EntityKind;
 use laneflow_static_network::SharedNetworkRevision;
 
 type Point = [f64; 3];
@@ -41,15 +42,13 @@ pub(in crate::output::emit) fn check_published_bindings(
         }
     }
     for gate in lir.maneuver_gates() {
-        let laneflow_compiler::CanonicalSignalControl::Group(group) = gate.signal_control() else {
-            return Err(mismatch("LFCA", "missing signal group"));
-        };
+        let group = signal_group(gate.signal_control())?;
         if identity.stable_id(gate.ordinal()) != Some(gate.stable_id())
             || !relations.maneuver_gate(gate.ordinal()).is_some_and(|g| {
                 g.path() == gate.maneuver_path()
                     && g.transition_index() == gate.transition_index()
                     && g.stop_line() == gate.stop_line()
-                    && g.signal_group() == Some(group)
+                    && g.signal_group() == group
             })
         {
             return Err(mismatch("LFCA", "maneuver gate"));
@@ -87,6 +86,19 @@ pub(in crate::output::emit) fn check_published_bindings(
             {
                 return Err(mismatch("LFCA", "phase states"));
             }
+        }
+    }
+    let counts = traffic.entity_counts();
+    for (kind, expected) in [
+        (EntityKind::ManeuverPath, lir.maneuver_paths().len()),
+        (EntityKind::StopLine, lir.stop_lines().len()),
+        (EntityKind::ManeuverGate, lir.maneuver_gates().len()),
+        (EntityKind::SignalGroup, lir.signal_groups().len()),
+        (EntityKind::SignalController, lir.signal_controllers().len()),
+        (EntityKind::SignalPhase, lir.signal_phases().len()),
+    ] {
+        if counts.count(kind) as usize != expected {
+            return Err(mismatch("LFCA", &format!("{} count", kind.slug())));
         }
     }
     Ok(())

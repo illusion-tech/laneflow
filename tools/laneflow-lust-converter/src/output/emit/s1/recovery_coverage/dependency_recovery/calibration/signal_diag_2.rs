@@ -13,7 +13,7 @@
 //! #1411 退役，历史口径见冻结提交。
 
 use super::*;
-use crate::output::model::{ManeuverGate, SignalControl, StopLine};
+use crate::output::model::{ManeuverGate, StopLine};
 use std::collections::BTreeSet;
 
 /// plan §1/§7 冻结样本：30 条缺边按 `edges.json` 边序（C19 → C22 → C24），即阶段一
@@ -684,10 +684,7 @@ fn signal_diag_2_stop_line_three_case_checklist_covers_each_case() {
             maneuver_path_id: gate_path.clone(),
             transition_index: template_gate.transition_index,
             stop_line_id: stop_id,
-            signal_control: SignalControl {
-                kind: template_gate.signal_control.kind,
-                group_id: template_gate.signal_control.group_id.clone(),
-            },
+            signal_control: template_gate.signal_control.clone(),
         });
     }
     // 评价行按 `combinations::evaluate` 结果形状合成：fixture 只测核对表分类、证据

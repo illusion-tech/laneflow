@@ -71,6 +71,13 @@ pub struct StaticConversionArtifacts {
     pub route_count: usize,
     /// 「声明的相位状态位置无受控 link」source-health 事实（#253 K4a；通常为 empty）。
     pub signal_health: Vec<crate::convert::signals::UnclaimedSignalArm>,
+    /// 共享停止线处显式无灯的来源机动，按身份排序。
+    pub signal_uncontrolled_paths: Vec<String>,
+}
+
+pub(crate) struct SignalHealth {
+    unclaimed_arms: Vec<crate::convert::signals::UnclaimedSignalArm>,
+    uncontrolled_paths: Vec<String>,
 }
 
 /// Build validated packages with static signals and vehicle profiles.
@@ -165,7 +172,8 @@ pub(crate) fn convert_static_with_due(
         route_count,
         topology,
         routes_toml,
-        signal_health,
+        signal_health: signal_health.unclaimed_arms,
+        signal_uncontrolled_paths: signal_health.uncontrolled_paths,
     })
 }
 
@@ -229,11 +237,7 @@ pub(crate) fn convert_network_packages(
     options: &TopologyConvertOptions,
     report_source: ReportSource,
     arrivals: &Arrivals,
-) -> Result<(
-    TopologyArtifacts,
-    Vec<crate::convert::signals::UnclaimedSignalArm>,
-    LaneCuts,
-)> {
+) -> Result<(TopologyArtifacts, SignalHealth, LaneCuts)> {
     if options.require_lust_location_anchors && !network.location.matches_lust_anchors() {
         return Err(Error::SumoModel(format!(
             "SUMO <location> does not match pinned LuST anchors (netOffset={:?}, convBoundary={:?})",
@@ -244,8 +248,19 @@ pub(crate) fn convert_network_packages(
     let origin = network.location.canonical_origin()?;
 
     let topology = normalize_junctions(network, &stub_weld_gate(options, &report_source))?;
-    let (signals, signal_health) =
+    let (signals, unclaimed_arms) =
         convert_signals(network, tll_programs, &topology.path_by_connection)?;
+    let mut uncontrolled_paths = signals
+        .maneuver_gates
+        .iter()
+        .filter(|gate| gate.signal_control.group_id().is_none())
+        .map(|gate| gate.maneuver_path_id.clone())
+        .collect::<Vec<_>>();
+    uncontrolled_paths.sort();
+    let signal_health = SignalHealth {
+        unclaimed_arms,
+        uncontrolled_paths,
+    };
     // G1 六条件之控制语义：焊接移除的 stub 内边不得出现在任何信号绑定
     // （stop line / maneuver gate 的路径 id）中；信号模型按运动（道路边）级
     // 绑定，本条为 fail-closed 守卫，语义漂移即拒。

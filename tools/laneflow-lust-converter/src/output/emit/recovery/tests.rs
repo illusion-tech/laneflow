@@ -159,6 +159,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         pinned_layout: true,
         ..geometry
     };
+    check_mixed_signal_approach(&traffic, fixed_geometry);
     {
         use crate::convert::population::{is_population_candidate, select_population};
         use crate::source::{PINNED_SOURCE_FILES, read_verified};
@@ -414,6 +415,37 @@ fn check_source_angle_component(
     for cut in cuts.lane(id) {
         assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
     }
+}
+
+fn check_mixed_signal_approach(traffic: &TrafficPackage, geometry: EdgeGeometry<'_>) {
+    let component = Component::discover(traffic, geometry, "sumo::-13968_0_0").unwrap();
+    let part = component.clip(traffic);
+    assert_eq!(component.failed.len(), 9);
+    assert_eq!(part.maneuver_paths.len(), 14);
+    assert_eq!(part.lane_graph.edges.len(), 32);
+    assert_eq!(part.signals.controllers.len(), 1);
+    assert_eq!(part.signals.stop_lines.len(), 8);
+    assert_eq!(part.signals.maneuver_gates.len(), 14);
+    let entry: BTreeMap<_, _> = part
+        .signals
+        .maneuver_gates
+        .iter()
+        .filter(|g| g.stop_line_id == "sumo:stop:--31056#2_0")
+        .map(|g| {
+            assert_eq!(g.transition_index, 0);
+            (g.maneuver_path_id.as_str(), g.signal_control.group_id())
+        })
+        .collect();
+    assert_eq!(
+        entry,
+        BTreeMap::from([
+            (
+                "sumo:-13968:--31056#2_0-to---30646#0_0::-13968_7_0",
+                Some("sumo:-13968:group-2"),
+            ),
+            ("sumo:-13968:--31056#2_0-to---31056#1_0::-13968_8_0", None),
+        ])
+    );
 }
 
 fn check_source_bearing_component(

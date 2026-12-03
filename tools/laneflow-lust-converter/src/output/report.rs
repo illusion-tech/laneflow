@@ -70,6 +70,8 @@ pub struct ConversionReportInput {
     pub signal_phase_count: u64,
     /// 「声明的相位状态位置无受控 link」health 事实（#253 K4a；通常为 empty）。
     pub unclaimed_signal_arms: Vec<crate::convert::signals::UnclaimedSignalArm>,
+    /// 共享停止线处实际生成无灯绑定的来源机动。
+    pub signal_uncontrolled_paths: Vec<String>,
     pub major_minor_green_collapsed: bool,
     /// 诊断模式无 network.lfca（`None` → digest 字段序列化不出现，由
     /// infeasibility_survey_bytes 接任交付物认证，#253 N1）。
@@ -88,7 +90,7 @@ struct ConversionReport<'a> {
     geometry_recovery: &'a BTreeMap<String, RecoveredEdge>,
     format_version: &'static str,
     source: ReportSource,
-    health: ReportHealth,
+    health: ReportHealth<'a>,
     normalization: ReportNormalization,
     population: ReportPopulation,
     warning_boundaries: ReportWarnings,
@@ -105,7 +107,7 @@ struct ReportSource {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ReportHealth {
+struct ReportHealth<'a> {
     external_edge_count: u64,
     external_lane_count: u64,
     connection_count: u64,
@@ -114,6 +116,7 @@ struct ReportHealth {
     parking_polygon_count: u64,
     /// 「声明的相位状态位置无受控 link」health 事实（K4a；pinned：controller -13968 缺 index 9）。
     unclaimed_signal_arms: Vec<ReportUnclaimedArm>,
+    signal_uncontrolled_paths: &'a [String],
 }
 
 #[derive(Debug, Serialize)]
@@ -132,6 +135,7 @@ struct ReportNormalization {
     signal_phase_count: u64,
     stop_line_count: u64,
     maneuver_gate_count: u64,
+    signal_uncontrolled_gate_count: u64,
 }
 
 /// 选中记录的源序数（§4 追溯链条目）。
@@ -161,6 +165,8 @@ struct ReportPopulation {
 struct ReportWarnings {
     /// SUMO major/minor green collapse into a single Green aspect (§3.3).
     major_minor_green_collapsed_to_green: bool,
+    /// 无灯绑定只解除信号约束，来源请求矩阵中的路权尚未导入。
+    uncontrolled_gate_right_of_way_not_imported: bool,
     /// LuST polygons are health facts only; Traffic Parking stays empty (§3.5).
     parking_polygons_not_synthesized: bool,
 }
@@ -210,6 +216,7 @@ pub(crate) fn build_static_report(
         parking_registry_empty: counts.parking_registry_empty,
         parking_polygon_count,
         unclaimed_signal_arms: artifacts.signal_health.clone(),
+        signal_uncontrolled_paths: artifacts.signal_uncontrolled_paths.clone(),
         major_minor_green_collapsed: true,
         network_lfca_bytes: artifacts
             .routes_toml
@@ -248,6 +255,7 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
                     missing_link_indices: arm.missing_link_indices.clone(),
                 })
                 .collect(),
+            signal_uncontrolled_paths: &input.signal_uncontrolled_paths,
         },
         normalization: ReportNormalization {
             vehicle_geometry_derivation_id: input.vehicle_geometry_derivation_id,
@@ -261,6 +269,7 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
             signal_phase_count: input.signal_phase_count,
             stop_line_count: input.stop_line_count,
             maneuver_gate_count: input.maneuver_gate_count,
+            signal_uncontrolled_gate_count: input.signal_uncontrolled_paths.len() as u64,
         },
         population: ReportPopulation {
             derivation_id: POPULATION_DERIVATION_ID,
@@ -286,6 +295,9 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
         },
         warning_boundaries: ReportWarnings {
             major_minor_green_collapsed_to_green: input.major_minor_green_collapsed,
+            uncontrolled_gate_right_of_way_not_imported: !input
+                .signal_uncontrolled_paths
+                .is_empty(),
             parking_polygons_not_synthesized: true,
         },
         digests: ReportDigests {
@@ -348,6 +360,7 @@ mod tests {
             parking_polygon_count: 0,
             signal_phase_count: 0,
             unclaimed_signal_arms: Vec::new(),
+            signal_uncontrolled_paths: Vec::new(),
             major_minor_green_collapsed: true,
             network_lfca_bytes: Some(lfca.clone()),
             infeasibility_survey_bytes: None,
@@ -402,6 +415,7 @@ mod tests {
             parking_polygon_count: 0,
             signal_phase_count: 0,
             unclaimed_signal_arms: Vec::new(),
+            signal_uncontrolled_paths: Vec::new(),
             major_minor_green_collapsed: true,
             network_lfca_bytes: Some(lfca),
             infeasibility_survey_bytes: None,

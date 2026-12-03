@@ -2,8 +2,7 @@
 //!
 //! The Traffic/Spatial intermediate model is declared as RoadEditing source, compiled
 //! fail-closed by `laneflow-compiler`, then emitted as `network.lfca` (Road Editing v4).
-//! Compilation IS the artifact validation; there is no separate JSON schema or runtime
-//! admission step.
+//! 对照来源核验编译后的机动与信号绑定，再从发布的 LFCA 读回相同的绑定。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -346,6 +345,7 @@ fn compile_graph(
             message: cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges),
         }
     })?;
+    recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
     let network_lfca = emit_lfca(&output)?;
     let mut geometry_recovery = match geometry.arrival_programs {
         Some(plan) => plan.verify(
@@ -359,27 +359,21 @@ fn compile_graph(
         None => BTreeMap::new(),
     };
     let has_arrival_repair = !geometry_recovery.is_empty();
-    let external_revision = recovered
-        .keys()
-        .any(|id| !internal_lanes.contains(id))
-        .then(|| {
-            crate::convert::routes::compiled::checked_revision_with_spatial(
-                &network_lfca,
-                laneflow_static_network::SpatialBuildOption::RetainAvailable,
-            )
-        })
-        .transpose()?;
-    if !recovered.is_empty() || !geometry_recovery.is_empty() {
-        recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
-    }
+    let has_external_repair = recovered.keys().any(|id| !internal_lanes.contains(id));
+    let spatial = if has_external_repair {
+        laneflow_static_network::SpatialBuildOption::RetainAvailable
+    } else {
+        laneflow_static_network::SpatialBuildOption::Omit
+    };
+    let revision =
+        crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
+    recovery::check_published_bindings(&output, &revision)?;
     if !recovered.is_empty() {
         for edge in &traffic.lane_graph.edges {
             if let Some(candidate) = recovered.remove(&edge.id) {
                 let length_mm = if !internal_lanes.contains(&edge.id) {
                     recovery::check_external_geometry(
-                        external_revision
-                            .as_deref()
-                            .expect("external recovery revision"),
+                        &revision,
                         edge,
                         &candidate.repaired.program,
                         geometry.curves[edge.id.as_str()],
@@ -408,11 +402,8 @@ fn compile_graph(
             }
         }
     }
-    if let Some(revision) = external_revision {
-        recovery::check_published_bindings(&output, &revision)?;
+    if has_external_repair || has_arrival_repair {
         arrival_recovery::revision_windows(traffic, &cuts, &revision, &geometry_recovery)?;
-    } else if has_arrival_repair {
-        arrival_recovery::check_revision(traffic, &cuts, &network_lfca, &geometry_recovery)?;
     }
 
     let mut counts = topology_counts(traffic);
@@ -1121,21 +1112,19 @@ fn add_signals(
                 gate.maneuver_path_id
             )));
         }
-        if gate.signal_control.kind != "group" {
-            return Err(Error::SumoModel(format!(
-                "ManeuverGate {:?} signal control kind {:?} is not supported",
-                gate.id, gate.signal_control.kind
-            )));
-        }
+        let signal_control = match gate.signal_control.group_id() {
+            Some(id) => re::RoadEditingSignalControl::SignalGroup(re::SignalGroupReference::local(
+                id_key(id),
+            )?),
+            None => re::RoadEditingSignalControl::None,
+        };
         builder.add_declaration(re::RoadEditingDeclaration::ManeuverGate(
             re::ManeuverGateInput::try_new(
                 "gate",
                 path_ref(keys)?,
                 gate.transition_index,
                 re::StopLineReference::local(id_key(&gate.stop_line_id))?,
-                re::RoadEditingSignalControl::SignalGroup(re::SignalGroupReference::local(
-                    id_key(&gate.signal_control.group_id),
-                )?),
+                signal_control,
             )?,
         ))?;
     }

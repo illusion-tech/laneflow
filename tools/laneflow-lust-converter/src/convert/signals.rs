@@ -11,6 +11,9 @@ use crate::{
     sumo::{SUMO_ID_PREFIX, SumoNetwork, SumoTlLogic},
 };
 
+#[cfg(test)]
+mod shared_stop;
+
 /// 受控 link。字段声明序即 Ord 序（#253 U6：契约要求 group id 按成员
 /// connection 词法序派生，linkIndex 仅在前序字段均相同时用于排序——pinned 探针 87/201
 /// controller 的 group 编号因此改变；group id 只进入 fail-fast 产物
@@ -156,14 +159,30 @@ pub fn convert_signals(
     // StopLine 必须绑**声明**车道 id（LaneEdge 用 lane.id，见 SumoLane::
     // laneflow_id）——按 `{edge}_{index}` 约定拼造会在声明 id 偏离约定时
     // 制造悬空引用；诊断模式不过 compiler finish，无人能事后察觉。
-    let lane_id_by_edge_index: HashMap<(&str, u32), &str> = network
+    let lane_by_edge_index = network
         .lanes
         .iter()
-        .map(|lane| ((lane.edge_id.as_str(), lane.index), lane.id.as_str()))
-        .collect();
+        .map(|lane| ((lane.edge_id.as_str(), lane.index), lane))
+        .collect::<HashMap<_, _>>();
+
+    // 停止线属于入口车道。同一条线可由不同机动的有灯门或无灯门共同引用。
+    let mut stop_by_lane = HashMap::new();
+    for link in &controlled {
+        let key = (link.from_road_edge_id.as_str(), link.from_lane_index);
+        let lane = lane_by_edge_index.get(&key).ok_or_else(|| {
+            Error::SumoModel(format!(
+                "controlled link from lane {}:{} not found among parsed lanes",
+                key.0, key.1
+            ))
+        })?;
+        stop_by_lane.entry(key).or_insert_with(|| StopLine {
+            id: format!("{SUMO_ID_PREFIX}stop:{}_{}", key.0, key.1),
+            edge_id: lane.laneflow_id(),
+            location: "edgeEnd",
+        });
+    }
 
     let mut unclaimed_arms = Vec::new();
-    let mut stop_lines = Vec::new();
     let mut gates = Vec::new();
     let mut groups = Vec::new();
     let mut controllers = Vec::new();
@@ -216,35 +235,6 @@ pub fn convert_signals(
             groups.push(SignalGroup { id: group_id });
         }
 
-        // #253 C4：StopLine 按 (from_edge, from_lane) 逐受控车道建立——compiler
-        // 的 ManeuverGateStopLineMismatch 是 LaneEdge 粒度（gate 的停止线必须
-        // 位于 pathEdges[transitionIndex] 同一边）；按 from-edge 共享 min-lane
-        // 线会让多车道进口道的车道 1/2 gate 绑到车道 0 的线上。
-        let mut from_lane_list = links
-            .iter()
-            .map(|link| (link.from_road_edge_id.clone(), link.from_lane_index))
-            .collect::<Vec<_>>();
-        from_lane_list.sort();
-        from_lane_list.dedup();
-        let mut stop_line_by_from_lane = HashMap::new();
-        for (from_edge, from_lane) in from_lane_list {
-            let declared_lane_id = lane_id_by_edge_index
-                .get(&(from_edge.as_str(), from_lane))
-                .ok_or_else(|| {
-                    Error::SumoModel(format!(
-                        "controlled link from lane {from_edge}:{from_lane} not found among parsed lanes"
-                    ))
-                })?;
-            let stop_line_id = format!("{SUMO_ID_PREFIX}stop:{from_edge}_{from_lane}");
-            let edge_id = format!("{SUMO_ID_PREFIX}{declared_lane_id}");
-            stop_lines.push(StopLine {
-                id: stop_line_id.clone(),
-                edge_id,
-                location: "edgeEnd",
-            });
-            stop_line_by_from_lane.insert((from_edge, from_lane), stop_line_id);
-        }
-
         for link in &links {
             let path_id = path_by_connection
                 .get(&(
@@ -262,10 +252,7 @@ pub fn convert_signals(
                         link.to_lane_index
                     ))
                 })?;
-            let stop_line_id = stop_line_by_from_lane
-                .get(&(link.from_road_edge_id.clone(), link.from_lane_index))
-                .expect("stop line created for from lane")
-                .clone();
+            let stop_line = &stop_by_lane[&(link.from_road_edge_id.as_str(), link.from_lane_index)];
             let group_id = group_id_by_link
                 .get(link)
                 .expect("every controlled link belongs to a group")
@@ -277,11 +264,8 @@ pub fn convert_signals(
                 ),
                 maneuver_path_id: path_id.clone(),
                 transition_index: 0,
-                stop_line_id,
-                signal_control: SignalControl {
-                    kind: "group",
-                    group_id,
-                },
+                stop_line_id: stop_line.id.clone(),
+                signal_control: SignalControl::Group { group_id },
             });
         }
 
@@ -316,6 +300,49 @@ pub fn convert_signals(
         });
     }
 
+    for connection in network
+        .connections
+        .iter()
+        .filter(|c| c.tl_id.is_none() && c.link_index.is_none())
+    {
+        let Some(stop) =
+            stop_by_lane.get(&(connection.from_edge_id.as_str(), connection.from_lane))
+        else {
+            continue;
+        };
+        let exit = lane_by_edge_index
+            .get(&(connection.to_edge_id.as_str(), connection.to_lane))
+            .ok_or_else(|| {
+                Error::SumoModel(format!(
+                    "connection from stop line {:?} references unknown destination lane {:?}/{}",
+                    stop.id, connection.to_edge_id, connection.to_lane
+                ))
+            })?;
+        if exit.function_internal {
+            continue;
+        }
+        let key = (
+            connection.from_edge_id.clone(),
+            connection.from_lane,
+            connection.to_edge_id.clone(),
+            connection.to_lane,
+        );
+        let path = path_by_connection.get(&key).ok_or_else(|| {
+            Error::SumoModel(format!(
+                "uncontrolled connection {key:?} at stop line {:?} has no unique ManeuverPath",
+                stop.id
+            ))
+        })?;
+        gates.push(ManeuverGate {
+            id: format!("{path}:gate-none"),
+            maneuver_path_id: path.clone(),
+            transition_index: 0,
+            stop_line_id: stop.id.clone(),
+            signal_control: SignalControl::None,
+        });
+    }
+
+    let mut stop_lines = stop_by_lane.into_values().collect::<Vec<_>>();
     stop_lines.sort_by(|left, right| left.id.cmp(&right.id));
     gates.sort_by(|left, right| left.id.cmp(&right.id));
     groups.sort_by(|left, right| left.id.cmp(&right.id));
@@ -602,8 +629,8 @@ mod tests {
             .iter()
             .find(|gate| gate.id.ends_with(":2"))
             .expect("gate for bbb");
-        assert_eq!(gate_aaa.signal_control.group_id, "sumo:J:group-0");
-        assert_eq!(gate_bbb.signal_control.group_id, "sumo:J:group-1");
+        assert_eq!(gate_aaa.signal_control.group_id(), Some("sumo:J:group-0"));
+        assert_eq!(gate_bbb.signal_control.group_id(), Some("sumo:J:group-1"));
     }
 
     #[test]

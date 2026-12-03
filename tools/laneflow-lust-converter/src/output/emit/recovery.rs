@@ -75,24 +75,42 @@ impl<'a> Component<'a> {
             .iter()
             .map(|s| (s.id.as_str(), s.edge_id.as_str()))
             .collect::<HashMap<_, _>>();
+        let stopped_edges = stops.values().copied().collect::<HashSet<_>>();
+        let mut active_stops = HashSet::new();
         loop {
-            let before = (self.paths.len(), self.groups.len(), self.failed.len());
+            let before = (
+                self.paths.len(),
+                self.groups.len(),
+                self.failed.len(),
+                active_stops.len(),
+            );
             for p in &traffic.maneuver_paths {
-                if path_edges(p).any(|e| self.failed.contains(e)) {
+                // 停止线约束从该边出发的每条机动。仅以该边为终点的机动没有这项依赖。
+                if active_stops.contains(p.entry_edge_id.as_str())
+                    || path_edges(p).any(|e| self.failed.contains(e))
+                {
                     self.paths.insert(&p.id);
+                }
+                if self.paths.contains(p.id.as_str())
+                    && stopped_edges.contains(p.entry_edge_id.as_str())
+                {
+                    active_stops.insert(p.entry_edge_id.as_str());
                 }
             }
             for g in &traffic.signals.maneuver_gates {
-                let stop = stops.get(g.stop_line_id.as_str()).ok_or_else(|| {
+                let &stop = stops.get(g.stop_line_id.as_str()).ok_or_else(|| {
                     Error::SumoModel(format!("unresolved stop line {:?}", g.stop_line_id))
                 })?;
+                let group = g.signal_control.group_id();
                 if self.failed.contains(stop)
-                    || self.groups.contains(g.signal_control.group_id.as_str())
+                    || active_stops.contains(stop)
+                    || group.is_some_and(|id| self.groups.contains(id))
                 {
                     self.paths.insert(&g.maneuver_path_id);
                 }
                 if self.paths.contains(g.maneuver_path_id.as_str()) {
-                    self.groups.insert(&g.signal_control.group_id);
+                    active_stops.insert(stop);
+                    self.groups.extend(group);
                 }
             }
             for c in &traffic.signals.controllers {
@@ -118,7 +136,14 @@ impl<'a> Component<'a> {
                     self.failed.insert(edge);
                 }
             }
-            if before == (self.paths.len(), self.groups.len(), self.failed.len()) {
+            if before
+                == (
+                    self.paths.len(),
+                    self.groups.len(),
+                    self.failed.len(),
+                    active_stops.len(),
+                )
+            {
                 break;
             }
         }
@@ -154,6 +179,17 @@ impl<'a> Component<'a> {
             .iter()
             .map(|g| &g.stop_line_id)
             .collect::<HashSet<_>>();
+        let entry_edges = paths
+            .iter()
+            .map(|p| p.entry_edge_id.as_str())
+            .collect::<HashSet<_>>();
+        let stop_lines = traffic
+            .signals
+            .stop_lines
+            .iter()
+            .filter(|s| stops.contains(&s.id) || entry_edges.contains(s.edge_id.as_str()))
+            .cloned()
+            .collect();
         TrafficPackage {
             format_version: traffic.format_version,
             units: traffic.units.clone(),
@@ -178,13 +214,7 @@ impl<'a> Component<'a> {
             maneuver_paths: paths,
             vehicle_profiles: traffic.vehicle_profiles.clone(),
             signals: Signals {
-                stop_lines: traffic
-                    .signals
-                    .stop_lines
-                    .iter()
-                    .filter(|s| stops.contains(&s.id))
-                    .cloned()
-                    .collect(),
+                stop_lines,
                 maneuver_gates: gates,
                 groups: traffic
                     .signals
@@ -386,6 +416,16 @@ fn identity<'a>(
         .ok_or_else(|| mismatch("compiled identity", &format!("{tag:?}")))
 }
 
+fn signal_group(
+    control: laneflow_compiler::CanonicalSignalControl,
+) -> Result<Option<laneflow_static_contract::SignalGroupOrdinal>> {
+    match control {
+        laneflow_compiler::CanonicalSignalControl::Group(group) => Ok(Some(group)),
+        laneflow_compiler::CanonicalSignalControl::None => Ok(None),
+        _ => Err(mismatch("maneuver gate", "signal control kind")),
+    }
+}
+
 pub(super) fn check_bindings(
     output: &CompilationOutput,
     traffic: &TrafficPackage,
@@ -472,19 +512,20 @@ pub(super) fn check_bindings(
         let edge = lir
             .lane_edge(stop.lane_edge())
             .ok_or_else(|| mismatch(&g.id, "stop edge"))?;
-        let laneflow_compiler::CanonicalSignalControl::Group(group) = gate.signal_control() else {
-            return Err(mismatch(&g.id, "group control"));
-        };
-        let group = lir
-            .signal_group(group)
-            .ok_or_else(|| mismatch(&g.id, "group"))?;
+        let group = signal_group(gate.signal_control())?
+            .map(|id| {
+                let group = lir
+                    .signal_group(id)
+                    .ok_or_else(|| mismatch(&g.id, "group"))?;
+                identity(group.identity_fields(), FieldTag::SignalGroupKey)
+            })
+            .transpose()?;
         if gate.transition_index() != g.transition_index
             || identity(stop.identity_fields(), FieldTag::StopLineKey)? != id_key(&g.stop_line_id)
             || source_stop.location != "edgeEnd"
             || identity(edge.identity_fields(), FieldTag::LaneEdgeKey)?
                 != edge_key(&source_stop.edge_id)
-            || identity(group.identity_fields(), FieldTag::SignalGroupKey)?
-                != id_key(&g.signal_control.group_id)
+            || group != g.signal_control.group_id().map(id_key)
         {
             return Err(mismatch(&g.id, "signal binding"));
         }
