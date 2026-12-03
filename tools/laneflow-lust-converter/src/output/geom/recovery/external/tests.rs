@@ -1,6 +1,100 @@
 use super::*;
 use crate::output::model::Centerline;
 
+fn bearing_example(first_turn: f64, last_turn: f64) -> (SpatialEdge, [Option<Vec3>; 2]) {
+    let heading = |d: f64| [d.to_radians().cos(), 0., d.to_radians().sin()];
+    let mut position = [0.; 3];
+    let mut points = vec![position];
+    for (meters, degrees) in [(0.45, 0.), (3., first_turn), (5., last_turn)] {
+        position = add(position, scale(heading(degrees), meters));
+        points.push(position);
+    }
+    (
+        SpatialEdge {
+            traffic_edge_id: "synthetic bearing test".into(),
+            centerline: Centerline { points },
+            source_end_before_weld: None,
+        },
+        [Some(heading(-3.)), Some(heading(last_turn))],
+    )
+}
+
+#[test]
+fn source_bearing_mesh_closes_an_s_bend_and_preserves_the_reference() {
+    let (edge, clamps) = bearing_example(-2.2, 2.2);
+    let pool = candidates(&edge, clamps, |_| true).unwrap();
+    assert!(pool.stopped.is_none());
+    assert!(!pool.candidates.is_empty());
+    let mut last_error = 0.;
+    for candidate in pool.candidates {
+        let observation = candidate.observation;
+        assert!(matches!(
+            observation.method,
+            Some(RecoveryMethod::ExternalBearingMesh(_))
+        ));
+        assert!(
+            observation
+                .authored_fit_m
+                .unwrap()
+                .within(observation.reference_fit_m)
+        );
+        assert!(
+            observation
+                .candidate_fit_m
+                .within(observation.reference_fit_m)
+        );
+        let points = line_points(&candidate.repaired.program).unwrap();
+        assert_eq!(points.first(), edge.centerline.points.first());
+        assert_eq!(points.last(), edge.centerline.points.last());
+        assert_eq!(
+            shapes::verify(&points, clamps[0], clamps[1], &mut Budget::default()),
+            Some(true)
+        );
+        let error = station::error(&points, &edge.centerline.points, &mut Budget::default())
+            .unwrap()
+            .unwrap();
+        assert!((last_error..=0.05).contains(&error));
+        last_error = error;
+    }
+    assert!(
+        candidates(&edge, clamps, |_| false)
+            .unwrap()
+            .candidates
+            .is_empty()
+    );
+}
+
+#[test]
+fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
+    let (edge, clamps) = bearing_example(2.2, 3.3);
+    assert!(
+        candidates(&edge, clamps, |_| true)
+            .unwrap()
+            .candidates
+            .is_empty()
+    );
+    let mut budget = Budget::default();
+    budget
+        .take(Resource::Sampling, Resource::Sampling.limit() - 1)
+        .unwrap();
+    assert!(
+        bearing_mesh::proposals(
+            &edge.centerline.points,
+            clamps,
+            &edge.centerline.points,
+            &mut budget
+        )
+        .is_none()
+    );
+    assert!(
+        budget
+            .stopped
+            .unwrap()
+            .to_string()
+            .contains("source bearing mesh (Sampling")
+    );
+}
+
 fn road(y: f64) -> (SpatialEdge, [Option<Vec3>; 2]) {
     let points = vec![
         [-403.68, y, 1225.67],

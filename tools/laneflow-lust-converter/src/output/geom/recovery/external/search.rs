@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) struct Shape {
     pub points: Path,
-    pub fillet: Fillet,
+    pub method: RecoveryMethod,
     pub station_error_m: f64,
 }
 
-fn retain(pool: &mut Vec<Shape>, shape: Shape, budget: &mut Budget) -> Option<()> {
+pub(super) fn retain(pool: &mut Vec<Shape>, shape: Shape, budget: &mut Budget) -> Option<()> {
     budget.take(Resource::Sampling, pool.len() * (shape.points.len() + 1))?;
     if pool.iter().any(|entry| entry.points == shape.points) {
         return Some(());
@@ -61,7 +61,7 @@ fn assemble(
 pub(super) struct EndRamps {
     starts: Vec<Path>,
     ends: Vec<Path>,
-    stations: Path,
+    pub(super) stations: Path,
 }
 
 pub(super) fn prepare(
@@ -130,11 +130,11 @@ pub(super) fn proposals(
                         Shape {
                             points,
                             station_error_m,
-                            fillet: Fillet {
+                            method: RecoveryMethod::ExternalFillet(Fillet {
                                 radius,
                                 start_chords: start.len() - 1,
                                 end_chords: end.len() - 1,
-                            },
+                            }),
                         },
                         budget,
                     )?;

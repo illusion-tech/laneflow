@@ -149,6 +149,7 @@ enum RecoveryMethod {
     SharedTurn(shared_turn::Parameters),
     MetricChords(metric_chords::Parameters),
     ExternalFillet(external::Fillet),
+    ExternalBearingMesh(external::BearingMesh),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
