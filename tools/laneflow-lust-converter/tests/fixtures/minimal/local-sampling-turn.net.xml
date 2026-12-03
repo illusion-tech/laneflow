@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Five LuST bend points translated by (-64, 32) m. The synthetic approaches
+     give this single movement the same boundary directions as the full network. -->
+<net>
+  <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+  <edge id="in" from="A" to="J">
+    <lane id="in_0" index="0" speed="13.89" length="20.00" shape="8333.373903,4441.460845 8319.79,4456.14"/>
+  </edge>
+  <edge id="out" from="J" to="B">
+    <lane id="out_0" index="0" speed="13.89" length="20.00" shape="8319.87,4461.06 8321.673247,4462.405660 8335.898859,4473.021425"/>
+  </edge>
+  <edge id=":J_0" function="internal">
+    <lane id=":J_0_0" index="0" speed="13.89" length="5.48" shape="8319.79,4456.14 8319.00,4457.56 8318.75,4458.85 8319.04,4460.02 8319.87,4461.06"/>
+  </edge>
+  <tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="G"/><phase duration="4" state="r"/></tlLogic>
+  <junction id="A" type="dead_end" intLanes=""/>
+  <junction id="B" type="dead_end" intLanes=""/>
+  <junction id="J" type="traffic_light" intLanes=":J_0_0"/>
+  <connection from="in" to="out" fromLane="0" toLane="0" via=":J_0_0" tl="J" linkIndex="0"/>
+  <connection from=":J_0" to="out" fromLane="0" toLane="0"/>
+</net>
