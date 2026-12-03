@@ -486,6 +486,21 @@ pub(super) fn direction_accepts(
     Ok(dot > 0.0 && lhs >= rhs)
 }
 
+/// 检查两条相邻编制直线的原始 `f64` 弦方向是否满足该档位的接缝上限。
+/// 两个向量均沿行进方向；零向量和非有限分量返回 `false`。
+#[must_use]
+pub fn accepts_line_join(
+    direction: GeometryDirectionProfile,
+    incoming: [f64; 3],
+    outgoing: [f64; 3],
+) -> bool {
+    let [Ok(left), Ok(right)] = [incoming, outgoing].map(|[x, y, z]| Point3::try_new(x, y, z))
+    else {
+        return false;
+    };
+    direction_accepts(left, right, direction.full_angle_cosine_squared()).unwrap_or(false)
+}
+
 fn scale_direction(value: Point3) -> Result<Option<Point3>, NumericFreezeError> {
     let scale = value.x.abs().max(value.y.abs()).max(value.z.abs());
     if scale == 0.0 {
@@ -1109,6 +1124,19 @@ fn next_down(value: f64) -> Result<f64, NumericFreezeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_line_join_includes_the_profile_limit() {
+        let profile = GeometryDirectionProfile::Balanced2Deg;
+        let incoming = [1., 0., 0.];
+        let outgoing = |degrees: f64| [1., 0., degrees.to_radians().tan()];
+        assert!(accepts_line_join(profile, incoming, outgoing(2.0)));
+        assert!(accepts_line_join(profile, incoming, outgoing(-2.0)));
+        assert!(!accepts_line_join(profile, incoming, outgoing(2.000_001)));
+        for invalid in [[0.; 3], [-1., 0., 0.], [1., f64::NAN, 0.]] {
+            assert!(!accepts_line_join(profile, incoming, invalid));
+        }
+    }
 
     #[derive(Default)]
     struct TestPointSink {

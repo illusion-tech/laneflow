@@ -1,6 +1,59 @@
 use super::*;
 use crate::output::model::Centerline;
 
+#[test]
+fn corner_candidate_requires_both_authored_and_canonical_turns() {
+    let limits = Limits::balanced();
+    for (degrees, z_shift, authored, canonical) in [
+        (2.03_f64, 0., false, true),
+        (1.97, 0.00023, true, false),
+        (1.94, 0., true, true),
+    ] {
+        let start = [4_096., 0., 4_096. + z_shift];
+        let join = add(start, [0.101, 0., 0.]);
+        let end = add(join, rotated([0.101, 0., 0.], degrees.to_radians()));
+        let points = [start, join, end];
+        let reference = evaluate::Reference::new(&points).unwrap();
+        let mut budget = Budget::default();
+        let mut local = budget.corner_allowance();
+        assert_eq!(
+            authored_joins_fit(&points, limits.direction, &mut budget, &mut local),
+            Some(authored)
+        );
+        assert_eq!(
+            evaluate::score(&points, &mut vec![], &reference, [None; 2], limits)
+                .unwrap()
+                .eligible,
+            canonical
+        );
+    }
+}
+
+#[test]
+fn authored_join_screen_charges_only_visited_joins_before_testing() {
+    let start = [0.; 3];
+    let join = [1., 0., 0.];
+    for (next, expected) in [([2., 0., 0.], None), ([1., 0., 1.], Some(false))] {
+        let mut budget = Budget::default();
+        let sampling = Resource::Sampling;
+        // 全边余两次采样，折角搜索的局部额度仅能检查第一个接缝。
+        budget.take(sampling, sampling.limit() - 2).unwrap();
+        let mut local = budget.corner_allowance();
+        assert_eq!(
+            authored_joins_fit(
+                &[start, join, next, [3., 0., 0.]],
+                GeometryDirectionProfile::Balanced2Deg,
+                &mut budget,
+                &mut local
+            ),
+            expected
+        );
+        assert_eq!(budget.reported_stop().is_some(), expected.is_none());
+        assert!(budget.take(sampling, 1).is_some());
+        assert!(budget.take(sampling, 1).is_none());
+    }
+}
+
 fn road(turn: f64, shift: Vec3) -> SpatialEdge {
     let end = add(
         [12., 0., 0.],

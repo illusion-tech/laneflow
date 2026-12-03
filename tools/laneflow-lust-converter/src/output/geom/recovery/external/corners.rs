@@ -37,17 +37,37 @@ const ENDS: [Ends; 5] = [
 
 #[derive(Clone, Copy)]
 struct Limits {
-    direction_degrees: f64,
+    direction: GeometryDirectionProfile,
     min_chord_m: f64,
 }
 impl Limits {
     fn balanced() -> Self {
         Self {
-            direction_degrees: GeometryDirectionProfile::Balanced2Deg
-                .max_runtime_direction_jump_degrees(),
+            direction: GeometryDirectionProfile::Balanced2Deg,
             min_chord_m: f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS),
         }
     }
+
+    fn direction_degrees(self) -> f64 {
+        self.direction.max_runtime_direction_jump_degrees()
+    }
+}
+
+fn authored_joins_fit(
+    points: &[Vec3],
+    direction: GeometryDirectionProfile,
+    budget: &mut Budget,
+    local: &mut budget::CornerAllowance,
+) -> Option<bool> {
+    for triple in points.windows(3) {
+        local.take(budget, "authored line joins", [0, 1, 0])?;
+        let incoming = sub(triple[1], triple[0]);
+        let outgoing = sub(triple[2], triple[1]);
+        if !re::accepts_line_join(direction, incoming, outgoing) {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 fn length(v: Vec3) -> f64 {
