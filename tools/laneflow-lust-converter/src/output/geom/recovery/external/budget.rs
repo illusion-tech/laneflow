@@ -61,9 +61,35 @@ pub(super) struct Budget {
     counters: Counters,
     pub(super) stage: &'static str,
     pub(super) stopped: Option<BudgetStop>,
+    screening_bound: Option<BudgetStop>,
 }
 
 impl Budget {
+    pub(super) fn can_screen(&mut self, attempts: usize, samples: usize) -> bool {
+        for (resource, used, requested) in [
+            (Resource::Attempts, self.counters.attempts, attempts),
+            (Resource::Sampling, self.counters.sampling, samples),
+        ] {
+            let remaining = resource.limit() - used;
+            if requested > remaining {
+                // 仍允许已经通过初筛的点列使用剩余额度完成资格复核。
+                self.screening_bound = Some(BudgetStop {
+                    stage: "source bearing mesh screening upper bound",
+                    resource,
+                    counters: self.counters,
+                    remaining,
+                    requested,
+                });
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn reported_stop(&self) -> Option<BudgetStop> {
+        self.stopped.or(self.screening_bound)
+    }
+
     pub(super) fn take(&mut self, resource: Resource, requested: usize) -> Option<()> {
         if self.stopped.is_some() {
             return None;
@@ -92,4 +118,25 @@ impl Budget {
             None
         }
     }
+}
+
+#[test]
+fn screening_bound_is_reported_while_retained_shapes_can_finish_qualification() {
+    let mut budget = Budget::default();
+    budget
+        .take(Resource::Sampling, Resource::Sampling.limit() - 6)
+        .unwrap();
+    assert!(budget.can_screen(1, 6));
+    assert!(!budget.can_screen(1, 7));
+    let estimate = budget.reported_stop().unwrap();
+    assert_eq!(estimate.stage, "source bearing mesh screening upper bound");
+    assert_eq!((estimate.remaining, estimate.requested), (6, 7));
+
+    budget.stage = "candidate qualification";
+    budget.take(Resource::Sampling, 6).unwrap();
+    assert_eq!(budget.reported_stop(), Some(estimate));
+    assert!(budget.take(Resource::Sampling, 1).is_none());
+    let actual = budget.reported_stop().unwrap();
+    assert_eq!(actual.stage, "candidate qualification");
+    assert_eq!((actual.remaining, actual.requested), (0, 1));
 }

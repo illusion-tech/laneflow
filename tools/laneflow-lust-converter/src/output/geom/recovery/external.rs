@@ -4,6 +4,7 @@ use crate::output::model::SpatialEdge;
 use laneflow_compiler::GeometryAccuracyProfile;
 use serde::Serialize;
 
+mod bearing_mesh;
 mod budget;
 mod fit;
 mod search;
@@ -16,6 +17,15 @@ pub(in crate::output) use budget::BudgetStop;
 use budget::{Budget, Resource};
 use quality::Fit;
 type Path = Vec<Vec3>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BearingMesh {
+    max_step_degrees: f64,
+    minimum_chord_m: f64,
+    clamp_allowance_degrees: f64,
+    intermediate_weight: f64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,7 +143,7 @@ fn qualify(
     }
     let observation = GeometryObservation {
         handle_factors: None,
-        method: Some(RecoveryMethod::ExternalFillet(shape.fillet)),
+        method: Some(shape.method),
         external_budget_stop: None,
         retained_reference_knot: None,
         crossed_fillet_knots: vec![],
@@ -171,13 +181,22 @@ fn fill(
             chord_m,
         });
     let mut original = None;
-    for (rules, stage) in [
-        (minimum.as_slice(), "source fillets"),
-        (by_angle.as_slice(), "source-angle fillets"),
+    enum Family<'a> {
+        Fillets(&'a [Radius], &'static str),
+        BearingMesh,
+    }
+    for family in [
+        Family::Fillets(&minimum, "source fillets"),
+        Family::Fillets(&by_angle, "source-angle fillets"),
+        Family::BearingMesh,
     ] {
-        let Some(proposals) = search::proposals(points, clamps, &ends, rules, stage, budget) else {
-            return;
+        let proposals = match family {
+            Family::Fillets(rules, stage) => {
+                search::proposals(points, clamps, &ends, rules, stage, budget)
+            }
+            Family::BearingMesh => bearing_mesh::proposals(points, clamps, &ends.stations, budget),
         };
+        let Some(proposals) = proposals else { return };
         if !proposals.is_empty() {
             if original.is_none() {
                 original = reference(points, clamps, budget);
@@ -237,19 +256,20 @@ pub(in crate::output) fn candidates(
             fill(spatial, clamps, &mut budget, &mut pool, &station);
         }
         if pool.is_empty()
-            && budget.stopped.is_none()
+            && budget.reported_stop().is_none()
             && let Some(error) = short_error
         {
             return Err(error);
         }
     }
-    if let Some(stop) = budget.stopped {
+    let stopped = budget.reported_stop();
+    if let Some(stop) = stopped {
         for candidate in &mut pool {
             candidate.observation.external_budget_stop = Some(Box::new(stop));
         }
     }
     Ok(Pool {
         candidates: pool,
-        stopped: budget.stopped,
+        stopped,
     })
 }

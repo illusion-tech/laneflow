@@ -178,6 +178,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
             Arrivals::from_population(&net, &select_population(&vehicles, true).unwrap()).unwrap();
         check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_angle_component(&traffic, fixed_geometry, &internal, &arrivals);
+        check_source_bearing_component(&traffic, fixed_geometry, &internal, &arrivals);
     }
     for (pair, paths, controllers, needs_biarc) in [
         (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
@@ -413,6 +414,38 @@ fn check_source_angle_component(
     for cut in cuts.lane(id) {
         assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
     }
+}
+
+fn check_source_bearing_component(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) {
+    let external = ["sumo:-32764#4_1", "sumo:-32764#5_1"];
+    let component = Component::discover(traffic, geometry, external[0]).unwrap();
+    assert_eq!(
+        component.failed,
+        BTreeSet::from([external[0], external[1], "sumo::-17188_5_1"])
+    );
+    let part = component.clip(traffic);
+    assert_eq!(part.maneuver_paths.len(), 8);
+    assert_eq!(part.lane_graph.edges.len(), 17);
+    let (artifacts, cuts) =
+        arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).unwrap();
+    for id in external {
+        let report = serde_json::to_value(&artifacts.geometry_recovery[id]).unwrap();
+        assert!(report["externalBearingMesh"].is_object());
+    }
+    let revision =
+        crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
+    let arrivals: Vec<_> = cuts
+        .mapped_arrivals()
+        .flat_map(|(_, rows)| rows.iter().filter(|row| row.is_arrival))
+        .collect();
+    assert_eq!(arrivals.len(), 1);
+    assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &arrivals[0].key).is_some());
+    assert_eq!(artifacts.counts.lane_edges, 18);
 }
 
 fn check_source_arrival_components(
