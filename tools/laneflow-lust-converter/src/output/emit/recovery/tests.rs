@@ -158,12 +158,14 @@ fn pinned_signal_components_recover_through_executable_emission() {
         pinned_layout: true,
         ..geometry
     };
-    for (seed, length_mm, local_segments) in [
-        ("sumo::-10046_0_0", Some(5_577), None),
-        ("sumo::-16484_0_0", Some(4_061), None),
-        ("sumo::-10246_2_0", Some(5_460), Some(15)),
-        ("sumo::-22374_4_0", Some(5_179), Some(12)),
-        ("sumo::-1008_5_0", None, None),
+    for (seed, length_mm, local_segments, refit_segments) in [
+        ("sumo::-10046_0_0", Some(5_577), None, None),
+        ("sumo::-16484_0_0", Some(4_061), None, None),
+        ("sumo::-10246_2_0", Some(5_460), Some(15), None),
+        ("sumo::-22374_4_0", Some(5_179), Some(12), None),
+        ("sumo::-29582_4_0", Some(5_381), None, Some(21)),
+        ("sumo::-11478_7_0", Some(5_472), None, Some(15)),
+        ("sumo::-1008_5_0", None, None, None),
     ] {
         let component = Component::discover(&traffic, fixed_geometry, seed).unwrap();
         assert_eq!(component.failed, BTreeSet::from([seed]));
@@ -190,6 +192,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
             let report = serde_json::to_value(evidence).unwrap();
             assert!(report["retainedReferenceKnot"].as_u64().is_some());
             assert_eq!(report["localSampling"]["segments"].as_u64(), local_segments);
+            assert_eq!(report["localRefit"]["segments"].as_u64(), refit_segments);
             for direction in ["curve_to_source_estimate_m", "source_to_curve_estimate_m"] {
                 assert!(
                     report["candidateFitM"][direction].as_f64().unwrap()
@@ -270,6 +273,7 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
     const RETAINED: &str = include_str!("../../../../tests/fixtures/minimal/retained-bend.net.xml");
     const LOCAL: &str =
         include_str!("../../../../tests/fixtures/minimal/local-sampling-turn.net.xml");
+    const REFIT: &str = include_str!("../../../../tests/fixtures/minimal/local-refit-turn.net.xml");
     const PROFILES: &str = include_str!("../../../../tests/fixtures/minimal/vtypes.add.xml");
     const SIGNAL: &str = r#"<additional><tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="G"/><phase duration="4" state="r"/></tlLogic></additional>"#;
     const DUE: &str = r#"<routes><vehicle id="turn" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="in out"/></vehicle></routes>"#;
@@ -287,10 +291,11 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
             geom::ReportSource::unverified_unknown(),
         )
     };
-    for (net, kept, local) in [
-        (WHOLE, false, false),
-        (RETAINED, true, false),
-        (LOCAL, true, true),
+    for (net, kept, local, refit) in [
+        (WHOLE, false, false, false),
+        (RETAINED, true, false, false),
+        (LOCAL, true, true, false),
+        (REFIT, true, false, true),
     ] {
         let original = run(net, true).unwrap();
         assert_eq!(original.topology.infeasibility_report.unwrap().total(), 1);
@@ -304,6 +309,14 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
             serde_json::to_value(&result.topology.geometry_recovery["sumo::J_0_0"]).unwrap();
         assert_eq!(report.get("retainedReferenceKnot").is_some(), kept);
         assert_eq!(report.get("localSampling").is_some(), local);
+        assert_eq!(report.get("localRefit").is_some(), refit);
+        if refit {
+            let turn = report["localRefit"]["turnRadians"]
+                .as_f64()
+                .unwrap()
+                .to_degrees();
+            assert!(turn > 0.0 && turn <= 1.95);
+        }
         assert_eq!(result.topology.counts.maneuver_gates, 1);
         assert_eq!(result.topology.counts.lane_edges, 4);
         assert_eq!(result.population_record_count, 1);

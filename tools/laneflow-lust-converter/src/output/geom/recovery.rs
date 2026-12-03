@@ -129,8 +129,8 @@ pub(in crate::output) struct Candidate {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GeometryObservation {
     handle_factors: [f64; 2],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    local_sampling: Option<retained::LocalSampling>,
+    #[serde(flatten)]
+    local: Option<retained::LocalGeometry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retained_reference_knot: Option<usize>,
     crossed_fillet_knots: Vec<usize>,
@@ -256,7 +256,7 @@ fn attempt<'a>(
 
 struct Proposal {
     repaired: RepairedCurve,
-    local_sampling: Option<retained::LocalSampling>,
+    local: Option<retained::LocalGeometry>,
     controls: Vec<Control>,
     kept_knot: Option<usize>,
     factors: [f64; 2],
@@ -368,7 +368,7 @@ pub(in crate::output) fn candidates(
         let new_length = length_estimates(&p.controls);
         let observation = GeometryObservation {
             handle_factors: p.factors,
-            local_sampling: p.local_sampling,
+            local: p.local,
             retained_reference_knot: p.kept_knot,
             crossed_fillet_knots: knots
                 .iter()
@@ -444,7 +444,7 @@ fn search(
                         pool.insert(
                             Proposal {
                                 repaired,
-                                local_sampling: None,
+                                local: None,
                                 controls: vec![c],
                                 kept_knot: None,
                                 factors: [start, end],

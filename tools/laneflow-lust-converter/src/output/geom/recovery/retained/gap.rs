@@ -1,6 +1,25 @@
 //! 固定曲线上的双向弦链。两端沿用已可达的程序，只在中间一段引入网格外取点。
 
 use super::*;
+mod refit;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::output::geom::recovery) enum LocalGeometry {
+    LocalSampling(LocalSampling),
+    LocalRefit {
+        #[serde(flatten)]
+        sample: LocalSampling,
+        #[serde(rename = "turnRadians")]
+        turn_radians: f64,
+    },
+}
+
+pub(super) struct Refit {
+    pub(super) repaired: RepairedCurve,
+    pub(super) controls: Vec<Control>,
+    pub(super) evidence: LocalGeometry,
+}
 
 const MAX_BACKOFF: usize = HALF_STEPS / 8;
 const JOIN_MARGIN_METERS: f64 = 2.0 * QUANTIZED_MIN_SEGMENT_METERS as f64;
@@ -128,70 +147,129 @@ fn try_interval(
     attempt(curves[0][0], chords, clamps, &mut budget.sampling)
 }
 
-pub(super) fn resample(
-    curves: &[Control; 2],
-    clamps: [Option<Vec3>; 2],
-    budget: &mut SearchBudget,
-) -> Result<Option<(RepairedCurve, LocalSampling)>> {
-    let graph = legal_chords(curves, &mut budget.sampling)?;
-    let mut reverse = vec![Vec::new(); LAST + 1];
-    // 反向遍历只交换邻接关系。每条弦的方向仍按车辆从入口驶向出口计算。
-    for (i, edges) in graph.iter().enumerate() {
-        budget.sampling.sample(edges.len() as u64)?;
-        for edge in edges {
-            reverse[edge.end].push(Chord {
-                end: i,
-                direction: edge.direction,
-            });
-        }
-    }
-    let entry = Paths::from_graph(graph, 0, clamps[0], &mut budget.sampling)?;
-    let exit = Paths::from_graph(reverse, LAST, clamps[1], &mut budget.sampling)?;
-    let (Some(f), Some(b)) = (
-        entry.by_end.iter().rposition(|v| !v.is_empty()),
-        exit.by_end.iter().position(|v| !v.is_empty()),
-    ) else {
-        return Ok(None);
-    };
-    if f >= b || (f < HALF_STEPS && b > HALF_STEPS) {
-        return Ok(None);
-    }
-    let s = stations(curves, &mut budget.sampling)?;
-    // 按向外移动的网格步数递增，优先保留更长的原弦链。保留的来源弯点始终落在程序中。
-    for backoff in 0..=MAX_BACKOFF {
-        for back in 0..=backoff {
-            budget.sampling.sample(1)?;
-            let Some(left) = f.checked_sub(back) else {
-                continue;
-            };
-            let right = b + backoff - back;
-            if left == 0
-                || right >= LAST
-                || (left < HALF_STEPS && right > HALF_STEPS)
-                || entry.by_end[left].is_empty()
-                || exit.by_end[right].is_empty()
-                || s[f] - s[left] > JOIN_MARGIN_METERS
-                || s[right] - s[b] > JOIN_MARGIN_METERS
-            {
-                continue;
+pub(super) struct Gap {
+    paths: [Paths; 2],
+    frontiers: [usize; 2],
+    stations: Vec<f64>,
+}
+
+impl Gap {
+    pub(super) fn prepare(
+        curves: &[Control; 2],
+        clamps: [Option<Vec3>; 2],
+        work: &mut Units,
+    ) -> Result<Option<Self>> {
+        let graph = legal_chords(curves, work)?;
+        let mut reverse = vec![Vec::new(); LAST + 1];
+        // 反向遍历只交换邻接关系。每条弦的方向仍按车辆从入口驶向出口计算。
+        for (i, edges) in graph.iter().enumerate() {
+            work.sample(edges.len() as u64)?;
+            for edge in edges {
+                reverse[edge.end].push(Chord {
+                    end: i,
+                    direction: edge.direction,
+                });
             }
-            let estimate =
-                ((s[right] - s[left]) / f64::from(QUANTIZED_MIN_SEGMENT_METERS)).floor() as usize;
-            let largest = estimate.saturating_add(1).min(MAX_PIECES as usize);
-            let smallest = estimate.saturating_sub(1).max(1);
-            for segments in (smallest..=largest).rev() {
-                let sample = LocalSampling {
-                    frontiers: [f, b],
-                    interval: [left, right],
-                    segments,
+        }
+        let entry = Paths::from_graph(graph, 0, clamps[0], work)?;
+        let exit = Paths::from_graph(reverse, LAST, clamps[1], work)?;
+        let (Some(f), Some(b)) = (
+            entry.by_end.iter().rposition(|v| !v.is_empty()),
+            exit.by_end.iter().position(|v| !v.is_empty()),
+        ) else {
+            return Ok(None);
+        };
+        if f >= b || (f < HALF_STEPS && b > HALF_STEPS) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            paths: [entry, exit],
+            frontiers: [f, b],
+            stations: stations(curves, work)?,
+        }))
+    }
+
+    pub(super) fn states(&self) -> usize {
+        self.paths.iter().map(|p| p.nodes.len()).sum()
+    }
+
+    fn interval_at(&self, before: usize, after: usize) -> Option<[usize; 2]> {
+        let [f, b] = self.frontiers;
+        let left = f.checked_sub(before)?;
+        let right = b + after;
+        (left > 0
+            && right < LAST
+            && !(left < HALF_STEPS && right > HALF_STEPS)
+            && !self.paths[0].by_end[left].is_empty()
+            && !self.paths[1].by_end[right].is_empty()
+            && self.stations[f] - self.stations[left] <= JOIN_MARGIN_METERS
+            && self.stations[right] - self.stations[b] <= JOIN_MARGIN_METERS)
+            .then_some([left, right])
+    }
+
+    pub(super) fn resample(
+        &self,
+        curves: &[Control; 2],
+        clamps: [Option<Vec3>; 2],
+        budget: &mut SearchBudget,
+    ) -> Result<Option<(RepairedCurve, LocalSampling)>> {
+        // 按向外移动的网格步数递增，优先保留更长的原弦链。保留的来源弯点始终落在程序中。
+        for backoff in 0..=MAX_BACKOFF {
+            for back in 0..=backoff {
+                budget.sampling.sample(1)?;
+                let Some([left, right]) = self.interval_at(back, backoff - back) else {
+                    continue;
                 };
-                if let Some(repaired) =
-                    try_interval(curves, clamps, [&entry, &exit], sample, budget)?
-                {
-                    return Ok(Some((repaired, sample)));
+                let estimate = self.segment_estimate(left, right);
+                let largest = estimate.saturating_add(1).min(MAX_PIECES as usize);
+                let smallest = estimate.saturating_sub(1).max(1);
+                for segments in (smallest..=largest).rev() {
+                    let sample = LocalSampling {
+                        frontiers: self.frontiers,
+                        interval: [left, right],
+                        segments,
+                    };
+                    if let Some(repaired) = try_interval(
+                        curves,
+                        clamps,
+                        [&self.paths[0], &self.paths[1]],
+                        sample,
+                        budget,
+                    )? {
+                        return Ok(Some((repaired, sample)));
+                    }
                 }
             }
         }
+        Ok(None)
     }
-    Ok(None)
+
+    fn segment_estimate(&self, left: usize, right: usize) -> usize {
+        ((self.stations[right] - self.stations[left]) / f64::from(QUANTIZED_MIN_SEGMENT_METERS))
+            .floor() as usize
+    }
+
+    pub(super) fn refit(
+        &self,
+        curves: &[Control; 2],
+        clamps: [Option<Vec3>; 2],
+        budget: &mut SearchBudget,
+    ) -> Result<Vec<Refit>> {
+        let mut candidates = Vec::new();
+        for total in 0..=MAX_BACKOFF / 2 {
+            for before in 0..=total {
+                budget.sampling.sample(1)?;
+                let Some(bounds) = self.interval_at(before, total - before) else {
+                    continue;
+                };
+                if let Some(candidate) = refit::symmetric(self, curves, clamps, bounds, budget)? {
+                    candidates.push(candidate);
+                }
+            }
+            if !candidates.is_empty() {
+                break;
+            }
+        }
+        Ok(candidates)
+    }
 }

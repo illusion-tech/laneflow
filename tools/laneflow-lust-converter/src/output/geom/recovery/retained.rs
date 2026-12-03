@@ -2,7 +2,7 @@
 
 use super::*;
 mod gap;
-pub(super) use gap::LocalSampling;
+pub(super) use gap::LocalGeometry;
 
 const HALF_STEPS: usize = 256;
 const LAST: usize = 2 * HALF_STEPS;
@@ -202,7 +202,7 @@ pub(super) fn search(
                         pool.insert(
                             Proposal {
                                 repaired,
-                                local_sampling: None,
+                                local: None,
                                 controls: curves.to_vec(),
                                 kept_knot: Some(knot),
                                 factors,
@@ -215,14 +215,55 @@ pub(super) fn search(
             }
         }
     }
-    if pool.programs.is_empty() {
-        for (knot, factors, curves, fit) in fitted {
-            if let Some((repaired, sampling)) = gap::resample(&curves, clamps, budget)? {
+    if !pool.programs.is_empty() {
+        return Ok(());
+    }
+    // 先尝试所有原曲线的重取点。重拟合复用可达弦链，缓存超出一对完整图的状态数时按需重算。
+    let mut remaining_states = 2 * HALF_STEPS * (HALF_STEPS + 1);
+    let mut pending = Vec::new();
+    for (knot, factors, curves, fit) in fitted {
+        let Some(gap) = gap::Gap::prepare(&curves, clamps, &mut budget.sampling)? else {
+            continue;
+        };
+        if let Some((repaired, sample)) = gap.resample(&curves, clamps, budget)? {
+            pending.clear();
+            pool.insert(
+                Proposal {
+                    repaired,
+                    local: Some(LocalGeometry::LocalSampling(sample)),
+                    controls: curves.to_vec(),
+                    kept_knot: Some(knot),
+                    factors,
+                    score: fit.score(),
+                },
+                reference_arc,
+            );
+        } else if pool.programs.is_empty() {
+            let cached = remaining_states.checked_sub(gap.states()).map(|remaining| {
+                remaining_states = remaining;
+                gap
+            });
+            pending.push((knot, factors, curves, cached));
+        }
+    }
+    for (knot, factors, curves, cached) in pending {
+        let gap = match cached {
+            Some(gap) => gap,
+            None => {
+                let Some(gap) = gap::Gap::prepare(&curves, clamps, &mut budget.sampling)? else {
+                    continue;
+                };
+                gap
+            }
+        };
+        for candidate in gap.refit(&curves, clamps, budget)? {
+            let fit = budget.fit(&candidate.controls, source)?;
+            if fit.within(old_fit) {
                 pool.insert(
                     Proposal {
-                        repaired,
-                        local_sampling: Some(sampling),
-                        controls: curves.to_vec(),
+                        repaired: candidate.repaired,
+                        local: Some(candidate.evidence),
+                        controls: candidate.controls,
                         kept_knot: Some(knot),
                         factors,
                         score: fit.score(),
