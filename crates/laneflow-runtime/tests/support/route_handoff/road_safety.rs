@@ -289,7 +289,8 @@ fn r3_long_vehicle_protects_the_source_after_front_handoff_and_clears_on_both_wo
     let source = geometry.footprint.sides[0].as_ref().unwrap();
     assert!(
         source
-            .witness
+            .witness()
+            .unwrap()
             .addresses()
             .any(|a| a.edge == scene.lanes[0][0])
     );

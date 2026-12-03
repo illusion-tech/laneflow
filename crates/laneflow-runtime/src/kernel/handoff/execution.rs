@@ -767,31 +767,36 @@ fn fill_protections(
     Some(())
 }
 
-fn deferred_front_is_reserved(
+fn uncertain_footprint_is_reserved(
     revision: &SharedNetworkRevision,
     foot: &HandoffFootprint,
     protections: &[HandoffProtection],
 ) -> bool {
+    let held = |address, role| {
+        half_open(revision, address, role).is_some_and(|p| {
+            protections.iter().any(|held| {
+                held.role == role
+                    && held.edge == p.edge
+                    && held.start_mm <= p.start_mm
+                    && held.end_mm >= p.end_mm
+            })
+        })
+    };
+    for (side, role) in foot.sides.iter().zip([1, 2]) {
+        if let Some(side) = side
+            && side.witness().is_none()
+            && !side.enclosure.addresses().all(|a| held(a, role))
+        {
+            return false;
+        }
+    }
     let Some(target) = foot.possible_target_front else {
         return true;
     };
     if foot.front.addresses().next().is_none() {
         return false;
     }
-    foot.front
-        .addresses()
-        .map(|source| (source, 1))
-        .chain(std::iter::once((target, 2)))
-        .all(|(address, role)| {
-            half_open(revision, address, role).is_some_and(|p| {
-                protections.iter().any(|held| {
-                    held.role == role
-                        && held.edge == p.edge
-                        && held.start_mm <= p.start_mm
-                        && held.end_mm >= p.end_mm
-                })
-            })
-        })
+    foot.front.addresses().all(|source| held(source, 1)) && held(target, 2)
 }
 
 pub(super) fn committed_position(
@@ -1508,7 +1513,7 @@ impl StepWorkspace<'_> {
             return Ok(None);
         }
         if (candidate.front_handed_off && next_foot.front_side == HandoffLaneSide::Source)
-            || !deferred_front_is_reserved(revision, &next_foot, &candidate.protections)
+            || !uncertain_footprint_is_reserved(revision, &next_foot, &candidate.protections)
         {
             return Ok(None);
         }
@@ -1533,7 +1538,7 @@ impl StepWorkspace<'_> {
                 &mut out.protections,
             )
             .is_none()
-                || !deferred_front_is_reserved(revision, &next_foot, &out.protections)
+                || !uncertain_footprint_is_reserved(revision, &next_foot, &out.protections)
             {
                 return Ok(None);
             }
@@ -1643,7 +1648,11 @@ impl crate::kernel::state::WorldState {
                             && record.front_handed_off
                                 == (sample.footprint.front_side == HandoffLaneSide::Target)
                             && committed_position(vehicle, &sample, position)
-                            && deferred_front_is_reserved(revision, &sample.footprint, &required)
+                            && uncertain_footprint_is_reserved(
+                                revision,
+                                &sample.footprint,
+                                &required,
+                            )
                             && required == record.protections,
                     )
                 };

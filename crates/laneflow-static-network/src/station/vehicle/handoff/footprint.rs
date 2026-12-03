@@ -24,14 +24,12 @@ impl HandoffLaneSide {
     }
 }
 
-/// 一侧已有实体车身的证据。在每个可能姿态中该侧均有车体点。
+/// 一侧需要保护的车身范围。已预约的车角可落在分界误差带内。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HandoffSideFootprint {
     /// 该侧全部实体点的保守站位与边内范围。外包中的每个位置不一定都被占用。
     pub enclosure: StationCandidates,
-    /// 至少一个严格位于此侧的实体点所在的可能位置。跨切点时各候选边是备选。
-    pub witness: StationCandidates,
-    passed: PassedStations,
+    evidence: Option<(StationCandidates, PassedStations)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,14 +39,22 @@ enum PassedStations {
 }
 
 impl HandoffSideFootprint {
+    /// 每个可能姿态中均严格位于此侧的实体点的位置界。仅有保护外包时为空。
+    #[must_use]
+    pub fn witness(&self) -> Option<&StationCandidates> {
+        self.evidence.as_ref().map(|(point, _)| point)
+    }
+
     /// 至少一个已严格归到本侧的车身采样点或前杠中点，沿行驶方向严格越过此截面。
     /// 未证越线时，外包与截面相交也不授予通行权。
     #[must_use]
     pub fn has_passed_station(&self, station_mm: u64) -> bool {
-        match self.passed {
-            PassedStations::Below(limit) => station_mm < limit,
-            PassedStations::Above(limit) => station_mm > limit,
-        }
+        self.evidence
+            .as_ref()
+            .is_some_and(|(_, passed)| match *passed {
+                PassedStations::Below(limit) => station_mm < limit,
+                PassedStations::Above(limit) => station_mm > limit,
+            })
     }
 }
 
@@ -80,7 +86,12 @@ pub struct HandoffFootprintReport {
 #[derive(Clone, Copy)]
 struct Side {
     enclosure: I,
-    witness: I,
+    witness: Option<Witness>,
+}
+
+#[derive(Clone, Copy)]
+struct Witness {
+    point: I,
     leading: I,
 }
 
@@ -267,15 +278,21 @@ fn stations(
             a.front_ground = std::array::from_fn(|i| a.front_ground[i].hull(b.front_ground[i]));
             a.pose = a.pose.hull(b.pose);
             for (first, second) in a.sides.iter_mut().zip(b.sides) {
-                match (first, second) {
-                    (Some(x), Some(y)) => {
-                        x.enclosure = x.enclosure.hull(y.enclosure);
-                        x.witness = x.witness.hull(y.witness);
-                        x.leading = x.leading.hull(y.leading);
-                    }
-                    (None, None) => {}
+                *first = match (*first, second) {
+                    (Some(x), Some(y)) => Some(Side {
+                        enclosure: x.enclosure.hull(y.enclosure),
+                        witness: x.witness.zip(y.witness).map(|(p, q)| Witness {
+                            point: p.point.hull(q.point),
+                            leading: p.leading.hull(q.leading),
+                        }),
+                    }),
+                    (None, None) => None,
+                    (Some(s), None) | (None, Some(s)) if reserved => Some(Side {
+                        enclosure: s.enclosure,
+                        witness: None,
+                    }),
                     _ => return Err(Failure::Boundary),
-                }
+                };
             }
             return Ok(a);
         }
@@ -329,18 +346,22 @@ fn stations(
     let mut sides = [None; 2];
     let rear = c.surface.project(horizontal(pose.rear), work)?;
     for i in 0..2 {
-        match (regions[i], witnesses[i], leading[i]) {
-            (Some(coords), Some(witness), Some(leading)) => {
-                let enclosure = station_enclosure(c, &pose, coords, rear, work)?;
-                sides[i] = Some(Side {
-                    enclosure,
-                    witness,
-                    leading,
-                });
+        let Some(coords) = regions[i] else {
+            if witnesses[i].is_some() {
+                return Err(Failure::Boundary);
             }
-            (None, None, _) => {}
-            _ => return Err(Failure::Boundary),
+            continue;
+        };
+        let witness = witnesses[i]
+            .zip(leading[i])
+            .map(|(point, leading)| Witness { point, leading });
+        if witness.is_none() && !reserved {
+            return Err(Failure::Boundary);
         }
+        sides[i] = Some(Side {
+            enclosure: station_enclosure(c, &pose, coords, rear, work)?,
+            witness,
+        });
     }
     Ok(Stations {
         pose: pose.bounds(),
@@ -383,8 +404,9 @@ impl SharedNetworkRevision {
         self.footprint_and_pose(q, window, body, rear, work_limit, false)
     }
 
-    /// 已持有组合预约的轨迹可在前杠侧别未定时保留源游标。两侧均须有实体见证，
-    /// 前杠在各侧须唯一对应已登记边且整个站位外包在允许窗口内；此结果不能授予预约。
+    /// 已持有组合预约时，前杠侧别确定而另一侧车身可能触边，可仅返回该侧的保护外包。
+    /// 前杠侧别未定时须有双侧实体见证且前杠在窗口内唯一对应各登记边，才可保留源游标。
+    /// 调用方须核对不确定范围已获保护。此查询不能授予预约或凭外包证明越线。
     pub fn reserved_handoff_footprint_and_pose(
         &self,
         q: &HandoffQuery,
@@ -412,6 +434,18 @@ impl SharedNetworkRevision {
             let query = bound.query(q);
             let c = Candidate::bind(self, &query, &mut work)?;
             let positions = stations(&c, &bound, body, offsets, reserved, &mut work)?;
+            // 合并平滑接缝后再判定。仅有外包的一侧，必须与整个查询区间内已证的前杠和实体分处两侧。
+            if positions
+                .sides
+                .iter()
+                .flatten()
+                .any(|s| s.witness.is_none())
+                && !positions.front_side.is_some_and(|front| {
+                    positions.sides[front as usize].is_some_and(|s| s.witness.is_some())
+                })
+            {
+                return Err(Failure::Boundary);
+            }
             let mut address = |i, s| map_side(self, q, &bound, i, s, &mut work);
             let front_side = positions.front_side.unwrap_or(HandoffLaneSide::Source);
             let front = address(front_side as usize, positions.front)?;
@@ -439,16 +473,22 @@ impl SharedNetworkRevision {
             let mut sides = [None, None];
             for (i, side) in positions.sides.into_iter().enumerate() {
                 if let Some(side) = side {
-                    let [lo, hi] = nanometres(side.leading)?;
-                    sides[i] = Some(HandoffSideFootprint {
-                        enclosure: address(i, side.enclosure)?,
-                        witness: address(i, side.witness)?,
-                        // 只保存可严格越过的整数毫米截面；恰好接触时不能放行。
-                        passed: if q.rear_stations_mm[0] < q.rear_stations_mm[1] {
+                    let enclosure = address(i, side.enclosure)?;
+                    let evidence = if let Some(witness) = side.witness {
+                        let [lo, hi] = nanometres(witness.leading)?;
+                        // 恰好接触整数毫米截面时不能放行。
+                        let passed = if q.rear_stations_mm[0] < q.rear_stations_mm[1] {
                             PassedStations::Below(lo.div_ceil(NM_PER_MM))
                         } else {
                             PassedStations::Above(hi / NM_PER_MM)
-                        },
+                        };
+                        Some((address(i, witness.point)?, passed))
+                    } else {
+                        None
+                    };
+                    sides[i] = Some(HandoffSideFootprint {
+                        enclosure,
+                        evidence,
                     });
                 }
             }

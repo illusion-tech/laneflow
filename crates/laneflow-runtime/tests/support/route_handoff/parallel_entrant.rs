@@ -97,7 +97,8 @@ fn scene(arrival: Arrival) -> Scene {
         let witness = sample.footprint.sides[1]
             .as_ref()
             .unwrap()
-            .witness
+            .witness()
+            .unwrap()
             .stations_mm();
         let front = 10_000 + u64::from(straight_front_mm);
         let length = u64::from(world.vehicle(straight).unwrap().length_mm());

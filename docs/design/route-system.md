@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-route-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-03"
 summary = "定义每世界路线、注册与车辆跟随。"
 scope = "route definition、route validation、route lifecycle 和 simple route following 边界"
 related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
@@ -181,6 +181,11 @@ route validation 不检查：
 单窗口调用可使用 `bind_route_handoff` 和 `preview_route_handoff`。绑定和试算均保持命令游标与路线表原状。
 
 车辆已持有组合预约时，若前杠的位置外包跨过共边，登记窗口须包含完整前杠站位，且两侧物理边均须唯一、各有车体实体见证并持有对应保护。此拍保留源出现游标，并报告目标侧的可能前杠位置。前杠严格进入目标侧后才提交目标游标。跟车、信号和释放继续使用两侧完整外包及实体见证。
+
+若整个后轴位置区间内前杠和车体实体点都确定在同一侧，而另一侧的车角落入分界误差带，已获准的车辆可沿原轨迹推进。
+另一侧保留全部可能触及的边及进度范围，以阻挡来车。提交和冷恢复均须核对该侧的预约覆盖整个范围。
+此时该侧的 `HandoffSideFootprint::witness()` 返回空，越过停止线仍须由严格位于该侧的实体点证明。
+首次授予预约及证明源侧车尾清空继续采用严格判定。
 
 成功定位后，`travel` 按整毫米后轴站位求三维行程，或按整毫米后轴累计行程反求站位。路线试算、取样与进入者查询的求界容差均为正整数毫米。几何报告保留求得的保守闭区间。`body_side` 对给定后轴站位区间证明整车在源侧、同时跨两侧或已全在目标侧，包含车身上下表面。前保险杠交接时车身仍可横跨共边。这两项查询各自计量工作并报告未证。固定步进中的预约还须结合当拍前后车、信号和下游空间裁决。可执行路线的现行注册规则见 D5。
 

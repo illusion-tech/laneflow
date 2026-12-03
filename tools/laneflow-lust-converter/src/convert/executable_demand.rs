@@ -52,7 +52,7 @@ pub(super) fn install_world(
     fixed_delta_time_ms: u64,
 ) -> TrafficWorld {
     let config = WorldConfig::try_new(WorldConfigInput {
-        vehicle_capacity: 1,
+        vehicle_capacity: 2,
         route_capacity: 1,
         route_edge_occurrence_capacity: 16,
         route_conflict_occurrence_capacity: 8,
@@ -129,13 +129,19 @@ fn source_demand_registers_and_drives_at_two_positions() {
         .identity()
         .ordinal(VehicleProfileId::from_untyped(profile_id))
         .unwrap();
-    for (trigger, span) in [
-        (15_000, 25_000),
-        (55_000, 25_000),
-        (15_000, 35_000),
-        (55_000, 35_000),
+    for (trigger, span, step_ms) in [
+        (15_000, 25_000, STEP),
+        (55_000, 25_000, STEP),
+        (15_000, 30_000, 16),
+        (55_000, 30_000, 16),
+        (15_000, 35_000, STEP),
+        (55_000, 35_000, STEP),
+        (15_000, 30_000, 100),
     ] {
-        let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
+        let corner_case = (trigger, span, step_ms) == (15_000, 30_000, 16);
+        let tick = TickInput::new(step_ms);
+        let mut world = install_world(&revision, WorldPolicySelection::NotRequired, step_ms);
+        let mut replay: Option<TrafficWorld> = None;
         let route = world.register_route(input.clone()).unwrap();
         let vehicle = world
             .spawn_vehicle(VehicleSpawnInput::new(profile, route, 0, 0, 0).with_open_entrance())
@@ -150,7 +156,7 @@ fn source_demand_registers_and_drives_at_two_positions() {
                 let rear = u64::from(state.progress_mm()) - 4_250;
                 world
                     .step_with_route_handoffs(
-                        TickInput::new(STEP),
+                        tick,
                         &[RouteHandoffRequest {
                             vehicle,
                             route,
@@ -166,17 +172,39 @@ fn source_demand_registers_and_drives_at_two_positions() {
                 started = world.vehicle_route_handoffs(vehicle).next().is_some();
                 assert!(started);
             } else {
-                world.step(TickInput::new(STEP)).unwrap();
+                world.step(tick).unwrap();
             }
             let state = world.vehicle(vehicle).unwrap();
+            let reservation = world.vehicle_route_handoffs(vehicle).next();
+            if corner_case && reservation.is_some_and(|r| r.rear_travel_mm == 6_651) {
+                assert_eq!(
+                    (
+                        state.route_edge_index(),
+                        state.progress_mm(),
+                        state.speed_mm_s()
+                    ),
+                    (2, 21_630, 2_991)
+                );
+            }
             front |= started && state.route_edge_index() == 3;
-            cleared |= front && world.vehicle_route_handoffs(vehicle).next().is_none();
+            cleared |= front && reservation.is_none();
+            if let Some(other) = &mut replay {
+                other.step(tick).unwrap();
+                let digest = |w: &TrafficWorld| {
+                    laneflow_runtime::deterministic_state_digest(&w.capture_snapshot().unwrap())
+                        .unwrap()
+                };
+                assert_eq!(digest(other), digest(&world));
+            } else if corner_case && reservation.is_some_and(|r| r.rear_travel_mm == 6_699) {
+                replay = Some(restore_at_corner_contact(&mut world, vehicle));
+            }
             if state.status() == VehicleStatus::Completed {
                 break;
             }
         }
         let state = world.vehicle(vehicle).unwrap();
         assert!(started && front && cleared);
+        assert_eq!(replay.is_some(), corner_case);
         assert_eq!(
             (
                 state.status(),
@@ -186,6 +214,59 @@ fn source_demand_registers_and_drives_at_two_positions() {
             (VehicleStatus::Completed, 5, 1_111)
         );
     }
+}
+
+fn restore_at_corner_contact(
+    world: &mut TrafficWorld,
+    vehicle: laneflow_runtime::VehicleHandle,
+) -> TrafficWorld {
+    use laneflow_runtime::{SnapshotRestoreLimits, SpawnError, encode_lfrs, restore_lfrs};
+    let view = world.committed_handoff_geometry(vehicle).unwrap().unwrap();
+    assert_eq!(view.front_occurrence, 2);
+    assert!(!view.front_handed_off);
+    let [Some(source), Some(target)] = &view.footprint.sides else {
+        panic!("车角可能触边时两侧均须受保护");
+    };
+    assert!(source.witness().is_some());
+    assert!(target.witness().is_none());
+    assert!(!target.has_passed_station(0));
+    let state = world.vehicle(vehicle).unwrap();
+    for (side, occurrence) in [(source, 2), (target, 3)] {
+        let address = side.enclosure.addresses().next().unwrap();
+        assert_eq!(
+            address.edge,
+            world.route_edges(state.route()).unwrap()[occurrence]
+        );
+        let other_front = address.progress_mm[1] + 1;
+        let spawn = VehicleSpawnInput::new(
+            state.profile(),
+            state.route(),
+            occurrence as u32,
+            other_front,
+            0,
+        );
+        assert_eq!(world.spawn_vehicle(spawn), Err(SpawnError::Overlap));
+    }
+    let snapshot = world.capture_snapshot().unwrap();
+    let restored = restore_lfrs(
+        &encode_lfrs(&snapshot),
+        world.revision(),
+        world.committed_source().clone(),
+        world.config(),
+        ExecutionConfig::new(NonZeroU32::new(2).unwrap()),
+        SnapshotRestoreLimits::new(16 << 20, 4 << 10),
+    )
+    .unwrap();
+    let owner = restored
+        .vehicle_handle(snapshot.vehicles()[0].snapshot_vehicle_id())
+        .unwrap();
+    let after = restored
+        .world()
+        .committed_handoff_geometry(owner)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.footprint, view.footprint);
+    restored.into_world()
 }
 
 #[test]
