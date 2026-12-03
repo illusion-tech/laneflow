@@ -3,6 +3,7 @@
 use super::*;
 pub(in crate::output) mod arrival;
 mod biarc;
+mod internal_turn;
 pub(crate) mod quality;
 mod retained;
 
@@ -138,12 +139,14 @@ enum RecoveryMethod {
         turn_radians: f64,
     },
     TangentBiarc(biarc::Parameters),
+    HeadingChain(internal_turn::Parameters),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GeometryObservation {
-    handle_factors: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handle_factors: Option<[f64; 2]>,
     #[serde(flatten)]
     method: Option<RecoveryMethod>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +156,8 @@ pub(crate) struct GeometryObservation {
     reference_length_estimates_m: [f64; 2],
     candidate_length_estimates_m: [f64; 2],
     reference_fit_m: quality::Fit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authored_fit_m: Option<quality::Fit>,
     candidate_fit_m: quality::Fit,
     absolute_fit_m: quality::Fit,
     canonical_arc_m: f64,
@@ -330,6 +335,14 @@ pub(in crate::output) fn candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
 ) -> Result<Vec<Candidate>> {
+    short_candidates(points, clamps, false)
+}
+
+fn short_candidates(
+    points: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    external_lane: bool,
+) -> Result<Vec<Candidate>> {
     if !(2..=MAX_SPANS + 1).contains(&points.len())
         || points.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
     {
@@ -345,7 +358,7 @@ pub(in crate::output) fn candidates(
         .map(|(i, s)| span_curve(i, s, clamps[0], clamps[1], &spans).map(controls))
         .collect::<Result<Vec<_>>>()?;
     let old_length = length_estimates(&reference);
-    let proposals = search(&reference, points, clamps, old_length[0])?;
+    let proposals = search(&reference, points, clamps, old_length[0], external_lane)?;
     if proposals.is_empty() {
         return Ok(Vec::new());
     }
@@ -368,9 +381,10 @@ pub(in crate::output) fn candidates(
         .collect::<Vec<_>>();
     let mut candidates = Vec::new();
     for p in proposals {
-        let canonical = line_points(&p.repaired.program)
-            .expect("emitted line program")
-            .into_iter()
+        let authored = line_points(&p.repaired.program).expect("emitted line program");
+        let canonical = authored
+            .iter()
+            .copied()
             .map(|p| quantize_vec3(p).map(f64::from))
             .collect::<Vec<_>>();
         let same = quality::fit(&line_controls(&canonical), points, &mut review)
@@ -378,11 +392,27 @@ pub(in crate::output) fn candidates(
         if !same.within(baseline) {
             continue;
         }
+        let heading_chain = matches!(p.method, Some(RecoveryMethod::HeadingChain(_)));
+        let authored_fit_m = if external_lane || heading_chain {
+            let fit = quality::fit(&line_controls(&authored), points, &mut review)
+                .ok_or_else(review_stopped)?;
+            if !fit.within(baseline) {
+                continue;
+            }
+            Some(fit)
+        } else {
+            None
+        };
         let absolute =
             quality::polyline_fit(&canonical, points, &mut review).ok_or_else(review_stopped)?;
-        let new_length = length_estimates(&p.controls);
+        let new_length = if heading_chain {
+            let length = authored.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+            [length; 2]
+        } else {
+            length_estimates(&p.controls)
+        };
         let observation = GeometryObservation {
-            handle_factors: p.factors,
+            handle_factors: (!heading_chain).then_some(p.factors),
             method: p.method,
             retained_reference_knot: p.kept_knot,
             crossed_fillet_knots: knots
@@ -394,6 +424,7 @@ pub(in crate::output) fn candidates(
             reference_length_estimates_m: old_length,
             candidate_length_estimates_m: new_length,
             reference_fit_m: baseline,
+            authored_fit_m,
             candidate_fit_m: same,
             absolute_fit_m: absolute,
             canonical_arc_m: p.repaired.quantized_arc_meters,
@@ -411,6 +442,7 @@ fn search(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
     reference_arc: f64,
+    external_lane: bool,
 ) -> Result<Vec<Proposal>> {
     let mut budget = SearchBudget {
         partitions: Units(32_768),
@@ -487,6 +519,16 @@ fn search(
     if pool.programs.is_empty() {
         biarc::search(
             reference,
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            &mut budget,
+            &mut pool,
+        )?;
+    }
+    if pool.programs.is_empty() && !external_lane {
+        internal_turn::search(
             points,
             clamps,
             reference_arc,
