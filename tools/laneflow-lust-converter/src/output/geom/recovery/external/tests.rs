@@ -120,12 +120,22 @@ fn boundary_compensation_requires_two_forward_source_spans_and_a_heading_differe
 #[test]
 fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
     let (edge, clamps) = bearing_example(2.2, 3.3);
-    assert!(
-        candidates(&edge, clamps, |_| true)
-            .unwrap()
-            .candidates
-            .is_empty()
+    let mut earlier = Vec::new();
+    fill(
+        &edge,
+        clamps,
+        &edge.centerline.points,
+        &mut Budget::default(),
+        &mut earlier,
+        &|_| true,
     );
+    assert!(earlier.is_empty());
+    let recovered = candidates(&edge, clamps, |_| true).unwrap().candidates;
+    assert!(!recovered.is_empty());
+    assert!(recovered.iter().all(|c| matches!(
+        c.observation.method,
+        Some(RecoveryMethod::ExternalSourceCorners(_))
+    )));
     let mut budget = Budget::default();
     budget
         .take(Resource::Sampling, Resource::Sampling.limit() - 1)
@@ -224,7 +234,14 @@ fn exhausted_fit_retains_only_the_fully_checked_prefix() {
         .take(Resource::Distance, Resource::Distance.limit() - 320_000)
         .unwrap();
     let mut pool = vec![];
-    fill(&edge, clamps, &mut budget, &mut pool, &|_| true);
+    fill(
+        &edge,
+        clamps,
+        &search::station_source(&edge).unwrap(),
+        &mut budget,
+        &mut pool,
+        &|_| true,
+    );
     assert_eq!(pool.len(), 1);
     let stopped = budget.stopped.unwrap();
     assert!(stopped.to_string().contains("Distance"));
@@ -389,7 +406,8 @@ fn source_angle_fillets_screen_generated_bends_in_both_directions() {
                 source_end_before_weld: None,
             };
             let mut budget = Budget::default();
-            let ramps = search::prepare(&edge, clamps, &mut budget).unwrap();
+            let stations = search::station_source(&edge).unwrap();
+            let ramps = search::prepare(&edge, clamps, &stations, &mut budget).unwrap();
             let proposals = search::proposals(
                 &source,
                 clamps,

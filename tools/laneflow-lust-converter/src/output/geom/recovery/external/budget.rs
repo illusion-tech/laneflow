@@ -65,6 +65,28 @@ pub(super) struct Budget {
 }
 
 impl Budget {
+    pub(super) fn corner_points_fit(&mut self, requested: usize) -> bool {
+        let resource = Resource::CandidatePoints;
+        let remaining = resource.limit();
+        if requested <= remaining {
+            return true;
+        }
+        self.screening_bound.get_or_insert(BudgetStop {
+            stage: "source corner layout",
+            resource,
+            counters: self.counters,
+            remaining,
+            requested,
+        });
+        false
+    }
+    pub(super) fn corner_allowance(&self) -> CornerAllowance {
+        CornerAllowance([
+            (Resource::Attempts.limit() - self.counters.attempts) / 2,
+            (Resource::Sampling.limit() - self.counters.sampling) * 3 / 4,
+            (Resource::Distance.limit() - self.counters.distance) / 4,
+        ])
+    }
     pub(super) fn can_screen(&mut self, attempts: usize, samples: usize) -> bool {
         for (resource, used, requested) in [
             (Resource::Attempts, self.counters.attempts, attempts),
@@ -120,6 +142,38 @@ impl Budget {
     }
 }
 
+/// 为已保留的点列预留正式资格费用。局部停止也记录实际失败域和该域的剩余额度。
+pub(super) struct CornerAllowance([usize; 3]);
+
+impl CornerAllowance {
+    pub(super) fn take(
+        &mut self,
+        budget: &mut Budget,
+        stage: &'static str,
+        cost: [usize; 3],
+    ) -> Option<()> {
+        let domains = [Resource::Attempts, Resource::Sampling, Resource::Distance];
+        for ((resource, &remaining), &requested) in domains.into_iter().zip(&self.0).zip(&cost) {
+            if requested > remaining {
+                budget.screening_bound = Some(BudgetStop {
+                    stage,
+                    resource,
+                    counters: budget.counters,
+                    remaining,
+                    requested,
+                });
+                return None;
+            }
+        }
+        budget.stage = stage;
+        for ((remaining, resource), requested) in self.0.iter_mut().zip(domains).zip(cost) {
+            budget.take(resource, requested)?;
+            *remaining -= requested;
+        }
+        Some(())
+    }
+}
+
 #[test]
 fn screening_bound_is_reported_while_retained_shapes_can_finish_qualification() {
     let mut budget = Budget::default();
@@ -139,4 +193,50 @@ fn screening_bound_is_reported_while_retained_shapes_can_finish_qualification() 
     let actual = budget.reported_stop().unwrap();
     assert_eq!(actual.stage, "candidate qualification");
     assert_eq!((actual.remaining, actual.requested), (0, 1));
+}
+
+#[test]
+fn oversized_corner_layouts_and_exhausted_layout_trials_report_separate_resources() {
+    use super::{SpatialEdge, corners};
+    use crate::output::model::Centerline;
+    let mut points = vec![[0.; 3]];
+    for i in 0..62 {
+        let angle = if i % 2 == 0 { 80_f64 } else { -80_f64 }.to_radians();
+        let p = *points.last().unwrap();
+        points.push([p[0] + angle.cos(), 0., p[2] + angle.sin()]);
+    }
+    let edge = SpatialEdge {
+        traffic_edge_id: "alternating bends".into(),
+        centerline: Centerline { points },
+        source_end_before_weld: None,
+    };
+    let search = |budget: &mut Budget| {
+        let mut pool = vec![];
+        corners::fill(
+            &edge,
+            [None; 2],
+            &edge.centerline.points,
+            budget,
+            &mut pool,
+            &|_| true,
+        );
+        assert!(pool.is_empty());
+        budget.reported_stop().unwrap()
+    };
+    let mut full = Budget::default();
+    let stop = search(&mut full);
+    assert_eq!(stop.resource, Resource::CandidatePoints);
+    assert_eq!((stop.remaining, stop.requested), (4096, 5126));
+    assert_eq!(full.counters.attempts, 25);
+    assert!(full.stopped.is_none());
+    let mut exhausted = Budget::default();
+    exhausted
+        .take(Resource::Attempts, Resource::Attempts.limit() - 1)
+        .unwrap();
+    let stop = search(&mut exhausted);
+    assert_eq!(
+        (stop.resource, stop.remaining, stop.requested),
+        (Resource::Attempts, 0, 1)
+    );
+    assert_eq!(exhausted.counters.attempts, Resource::Attempts.limit() - 1);
 }
