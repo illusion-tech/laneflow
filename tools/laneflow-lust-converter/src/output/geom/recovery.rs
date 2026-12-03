@@ -7,6 +7,8 @@ pub(in crate::output) mod external;
 mod internal_turn;
 pub(crate) mod quality;
 mod retained;
+mod source_turn;
+mod turn_rounding;
 
 pub(super) const SCAN_STEPS: usize = 512;
 
@@ -141,6 +143,7 @@ enum RecoveryMethod {
     },
     TangentBiarc(biarc::Parameters),
     HeadingChain(internal_turn::Parameters),
+    SourceTurn(source_turn::Parameters),
     ExternalFillet(external::Fillet),
 }
 
@@ -396,7 +399,10 @@ fn short_candidates(
         if !same.within(baseline) {
             continue;
         }
-        let heading_chain = matches!(p.method, Some(RecoveryMethod::HeadingChain(_)));
+        let heading_chain = matches!(
+            p.method,
+            Some(RecoveryMethod::HeadingChain(_) | RecoveryMethod::SourceTurn(_))
+        );
         let authored_fit_m = if external_lane || heading_chain {
             let fit = quality::fit(&line_controls(&authored), points, &mut review)
                 .ok_or_else(review_stopped)?;
@@ -534,6 +540,16 @@ fn search(
     }
     if pool.programs.is_empty() && !external_lane {
         internal_turn::search(
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            &mut budget,
+            &mut pool,
+        )?;
+    }
+    if pool.programs.is_empty() && !external_lane {
+        source_turn::search(
             points,
             clamps,
             reference_arc,

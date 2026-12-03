@@ -194,7 +194,7 @@ impl Headings {
     }
 }
 
-fn directed(a: &[Vec3], b: &[Vec3], samples: u32, budget: &mut Units) -> Result<f64> {
+pub(super) fn directed(a: &[Vec3], b: &[Vec3], samples: u32, budget: &mut Units) -> Result<f64> {
     budget
         .take((a.len() - 1) as u64 * (b.len() - 1) as u64 * u64::from(samples + 1))
         .ok_or_else(|| Error::SumoModel("budget_stopped: source fit".into()))?;
