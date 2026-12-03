@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Cut {
     pub position_mm: u32,
     pub key: String,
-    station_m: f64,
+    pub(super) station_m: f64,
     part: usize,
     pub is_arrival: bool,
 }
@@ -33,6 +33,12 @@ struct CutLane {
 }
 
 impl LaneCuts {
+    pub(super) fn mapped_arrivals(&self) -> impl Iterator<Item = (&str, &[Cut])> {
+        self.0
+            .iter()
+            .filter(|(_, r)| r.cuts.iter().any(|c| c.is_arrival))
+            .map(|(id, r)| (id.as_str(), r.cuts.as_slice()))
+    }
     pub fn lane(&self, lane_id: &str) -> &[Cut] {
         self.0
             .get(lane_id)
@@ -326,6 +332,13 @@ pub(super) struct StationMap {
 }
 
 impl StationMap {
+    pub(super) fn source_at(spatial: &SpatialEdge, fraction: f64) -> Option<Point> {
+        let mut points = spatial.centerline.points.clone();
+        if let Some(end) = spatial.source_end_before_weld {
+            *points.last_mut()? = end;
+        }
+        Some(Polyline::new(points)?.at(fraction))
+    }
     pub(super) fn measure(
         spatial: &SpatialEdge,
         alignment: &re::RoadEditingCurveProgram,

@@ -30,6 +30,7 @@ pub(crate) fn cut_key(raw_lane: &str, position_mm: u32) -> String {
     format!("arrival.{}.{position_mm}", hex_encode(raw_lane.as_bytes()))
 }
 
+#[derive(Clone)]
 pub(crate) struct DestinationRoad {
     pub reference_lane: String,
     pub length_mm: u32,

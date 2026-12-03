@@ -25,10 +25,20 @@ struct ReportUnclaimedArm {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RecoveredEdge {
     #[serde(flatten)]
-    pub(super) measurement: super::geom::recovery::GeometryObservation,
+    pub(super) measurement: RecoveryMeasurement,
     pub(super) source_length_m: f64,
     pub(super) compiled_length_mm: u32,
     pub(super) source_length_delta_m: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(super) enum RecoveryMeasurement {
+    Internal(super::geom::recovery::GeometryObservation),
+    Arrival {
+        #[serde(rename = "arrivalKnot")]
+        arrival_knot: super::geom::recovery::arrival::ArrivalKnotEvidence,
+    },
 }
 
 /// Inputs used to build a conversion report.

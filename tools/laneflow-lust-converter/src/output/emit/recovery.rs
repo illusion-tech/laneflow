@@ -21,17 +21,38 @@ struct Component<'a> {
 }
 
 impl<'a> Component<'a> {
+    fn seed(id: &'a str) -> Self {
+        Self {
+            edges: BTreeSet::from([id]),
+            failed: BTreeSet::from([id]),
+            ..Self::default()
+        }
+    }
+
+    // 同一路段的全部车道参与原有走廊分组，同时保留来源车道次序。
+    fn include_road_lanes(&mut self, traffic: &'a TrafficPackage) {
+        let roads = traffic
+            .lane_graph
+            .edges
+            .iter()
+            .filter(|e| self.edges.contains(e.id.as_str()))
+            .filter_map(|e| e.road.as_deref())
+            .collect::<HashSet<_>>();
+        self.edges.extend(
+            traffic
+                .lane_graph
+                .edges
+                .iter()
+                .filter(|e| e.road.as_deref().is_some_and(|r| roads.contains(r)))
+                .map(|e| e.id.as_str()),
+        );
+    }
     fn discover(
         traffic: &'a TrafficPackage,
         geometry: EdgeGeometry<'_>,
         seed: &'a str,
     ) -> Result<Self> {
-        Self {
-            edges: BTreeSet::from([seed]),
-            failed: BTreeSet::from([seed]),
-            ..Self::default()
-        }
-        .expand(traffic, |edge| geometry.repair(edge).is_err())
+        Self::seed(seed).expand(traffic, |edge| geometry.repair(edge).is_err())
     }
 
     fn expand(
@@ -175,6 +196,36 @@ impl<'a> Component<'a> {
     }
 }
 
+pub(super) fn arrival_lane(traffic: &TrafficPackage, id: &str) -> TrafficPackage {
+    Component::seed(id).clip(traffic)
+}
+
+pub(super) fn arrival_users<'a>(
+    traffic: &'a TrafficPackage,
+    id: &'a str,
+    geometry: EdgeGeometry<'_>,
+    changed: impl Fn(&str) -> bool,
+) -> Result<TrafficPackage> {
+    let mut component = Component::seed(id);
+    loop {
+        component = component.expand(traffic, |edge| {
+            changed(edge) || geometry.repair(edge).is_err()
+        })?;
+        let before = component.failed.len();
+        component.include_road_lanes(traffic);
+        component.failed.extend(
+            component
+                .edges
+                .iter()
+                .copied()
+                .filter(|id| changed(id) || geometry.repair(id).is_err()),
+        );
+        if before == component.failed.len() {
+            return Ok(component.clip(traffic));
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn clip_fixed_paths<'a>(
     traffic: &'a TrafficPackage,
@@ -291,18 +342,30 @@ pub(super) fn check_program_bytes(
     id: &str,
     expected: &re::RoadEditingCurveProgram,
 ) -> Result<()> {
+    check_source_program(
+        bytes,
+        limits,
+        id,
+        re::RoadEditingCurveOwner::ExplicitEdge(&edge_key(id)),
+        expected,
+    )
+}
+
+pub(super) fn check_source_program(
+    bytes: &[u8],
+    limits: &CompileProfile,
+    id: &str,
+    owner: re::RoadEditingCurveOwner<'_>,
+    expected: &re::RoadEditingCurveProgram,
+) -> Result<()> {
     let input = re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, bytes, None).map_err(|e| {
         Error::Validation {
             stage: "S1 module input",
             message: format!("{e:?}"),
         }
     })?;
-    let read = re::RoadEditingCurveProgram::read_from(
-        input,
-        re::RoadEditingCurveOwner::ExplicitEdge(&edge_key(id)),
-        limits,
-    )?
-    .ok_or_else(|| mismatch(id, "LFRE explicit program"))?;
+    let read = re::RoadEditingCurveProgram::read_from(input, owner, limits)?
+        .ok_or_else(|| mismatch(id, "LFRE explicit program"))?;
     let bits = |program: &re::RoadEditingCurveProgram| {
         geom::recovery::line_points(program).map(|points| {
             points
@@ -323,7 +386,7 @@ pub(super) fn check_program_bytes(
     Ok(())
 }
 
-fn lane<'a>(
+pub(super) fn lane<'a>(
     output: &'a CompilationOutput,
     key: &str,
 ) -> Result<laneflow_compiler::CanonicalLaneEdgeView<'a>> {
