@@ -1,6 +1,8 @@
 //! 在两段参考曲线上共用一个来源弯点，按规范弦长与相邻方向联合选弦。
 
 use super::*;
+mod gap;
+pub(super) use gap::LocalSampling;
 
 const HALF_STEPS: usize = 256;
 const LAST: usize = 2 * HALF_STEPS;
@@ -32,14 +34,14 @@ struct Prefix {
     depth: usize,
 }
 
+fn grid_point(controls: &[Control; 2], index: usize) -> [f32; 3] {
+    let half = usize::from(index > HALF_STEPS);
+    quantize_vec3(point(&controls[half], parameter(index - half * HALF_STEPS)))
+}
+
 fn legal_chords(controls: &[Control; 2], work: &mut Units) -> Result<Vec<Vec<Chord>>> {
     work.sample((LAST + 1) as u64)?;
-    let points: Vec<_> = (0..=LAST)
-        .map(|i| {
-            let half = usize::from(i > HALF_STEPS);
-            quantize_vec3(point(&controls[half], parameter(i - half * HALF_STEPS)))
-        })
-        .collect();
+    let points: Vec<_> = (0..=LAST).map(|i| grid_point(controls, i)).collect();
 
     let mut outgoing = vec![Vec::new(); LAST + 1];
     for from in 0..LAST {
@@ -64,17 +66,17 @@ fn legal_chords(controls: &[Control; 2], work: &mut Units) -> Result<Vec<Vec<Cho
     Ok(outgoing)
 }
 
-fn paths(
-    controls: &[Control; 2],
-    clamps: [Option<Vec3>; 2],
+fn reachable(
+    mut outgoing: Vec<Vec<Chord>>,
+    origin: usize,
+    clamp: Option<Vec3>,
     work: &mut Units,
-) -> Result<Vec<Vec<usize>>> {
-    let mut outgoing = legal_chords(controls, work)?;
-    work.sample(outgoing[0].len() as u64)?;
-    let mut reached: Vec<_> = std::mem::take(&mut outgoing[0])
+) -> Result<Vec<Prefix>> {
+    work.sample(outgoing[origin].len() as u64)?;
+    let mut reached: Vec<_> = std::mem::take(&mut outgoing[origin])
         .into_iter()
         .filter(|c| {
-            clamps[0].is_none_or(|d| angle_rad(d, c.direction).to_degrees() <= END_CLAMP_DEGREES)
+            clamp.is_none_or(|d| angle_rad(d, c.direction).to_degrees() <= END_CLAMP_DEGREES)
         })
         .map(|chord| Prefix {
             chord,
@@ -102,7 +104,37 @@ fn paths(
         });
         cursor += 1;
     }
+    Ok(reached)
+}
 
+fn path_to_origin(
+    reached: &[Prefix],
+    index: usize,
+    origin: usize,
+    work: &mut Units,
+) -> Result<Vec<usize>> {
+    let size = reached[index].depth + 1;
+    work.sample(size as u64)?;
+    let mut path = Vec::with_capacity(size);
+    let mut parent = Some(index);
+    while let Some(i) = parent {
+        path.push(reached[i].chord.end);
+        parent = reached[i].parent;
+    }
+    path.push(origin);
+    if origin == 0 {
+        path.reverse();
+    }
+    Ok(path)
+}
+
+fn paths(
+    controls: &[Control; 2],
+    clamps: [Option<Vec3>; 2],
+    work: &mut Units,
+) -> Result<Vec<Vec<usize>>> {
+    let graph = legal_chords(controls, work)?;
+    let reached = reachable(graph, 0, clamps[0], work)?;
     let mut terminals = Vec::new();
     for (i, prefix) in reached
         .iter()
@@ -114,15 +146,7 @@ fn paths(
         {
             continue;
         }
-        work.sample((prefix.depth + 1) as u64)?;
-        let mut path = Vec::with_capacity(prefix.depth + 1);
-        let mut parent = Some(i);
-        while let Some(index) = parent {
-            path.push(reached[index].chord.end);
-            parent = reached[index].parent;
-        }
-        path.push(0);
-        path.reverse();
+        let path = path_to_origin(&reached, i, 0, work)?;
         let knot = path.partition_point(|&k| k < HALF_STEPS);
         if knot <= MAX_PIECES as usize && path.len() - 1 - knot <= MAX_PIECES as usize {
             terminals.push((angle_rad(prefix.chord.direction, controls[1][5]), path));
@@ -149,6 +173,7 @@ pub(super) fn search(
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
 ) -> Result<()> {
+    let mut fitted = Vec::new();
     for knot in 1..reference.len() {
         if !source[1..source.len() - 1].contains(&reference[knot][0]) {
             continue;
@@ -167,6 +192,7 @@ pub(super) fn search(
                 if !fit.within(old_fit) {
                     continue;
                 }
+                fitted.push((knot, factors, curves, fit));
                 for path in paths(&curves, clamps, &mut budget.sampling)? {
                     budget.partition()?;
                     let chords = path.windows(2).map(|w| interval(&curves, w[0], w[1]));
@@ -176,6 +202,7 @@ pub(super) fn search(
                         pool.insert(
                             Proposal {
                                 repaired,
+                                local_sampling: None,
                                 controls: curves.to_vec(),
                                 kept_knot: Some(knot),
                                 factors,
@@ -185,6 +212,23 @@ pub(super) fn search(
                         );
                     }
                 }
+            }
+        }
+    }
+    if pool.programs.is_empty() {
+        for (knot, factors, curves, fit) in fitted {
+            if let Some((repaired, sampling)) = gap::resample(&curves, clamps, budget)? {
+                pool.insert(
+                    Proposal {
+                        repaired,
+                        local_sampling: Some(sampling),
+                        controls: curves.to_vec(),
+                        kept_knot: Some(knot),
+                        factors,
+                        score: fit.score(),
+                    },
+                    reference_arc,
+                );
             }
         }
     }
