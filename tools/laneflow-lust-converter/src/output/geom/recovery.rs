@@ -7,6 +7,7 @@ pub(in crate::output) mod external;
 mod internal_turn;
 pub(crate) mod quality;
 mod retained;
+mod shared_turn;
 mod source_turn;
 mod turn_rounding;
 
@@ -144,6 +145,7 @@ enum RecoveryMethod {
     TangentBiarc(biarc::Parameters),
     HeadingChain(internal_turn::Parameters),
     SourceTurn(source_turn::Parameters),
+    SharedTurn(shared_turn::Parameters),
     ExternalFillet(external::Fillet),
 }
 
@@ -365,9 +367,9 @@ fn short_candidates(
         .map(|(i, s)| span_curve(i, s, clamps[0], clamps[1], &spans).map(controls))
         .collect::<Result<Vec<_>>>()?;
     let old_length = length_estimates(&reference);
-    let proposals = search(&reference, points, clamps, old_length[0], external_lane)?;
+    let (proposals, stopped) = search(&reference, points, clamps, old_length[0], external_lane)?;
     if proposals.is_empty() {
-        return Ok(Vec::new());
+        return stopped.map_or_else(|| Ok(Vec::new()), Err);
     }
     let mut review = Units(
         8_448
@@ -401,7 +403,11 @@ fn short_candidates(
         }
         let heading_chain = matches!(
             p.method,
-            Some(RecoveryMethod::HeadingChain(_) | RecoveryMethod::SourceTurn(_))
+            Some(
+                RecoveryMethod::HeadingChain(_)
+                    | RecoveryMethod::SourceTurn(_)
+                    | RecoveryMethod::SharedTurn(_)
+            )
         );
         let authored_fit_m = if external_lane || heading_chain {
             let fit = quality::fit(&line_controls(&authored), points, &mut review)
@@ -445,6 +451,11 @@ fn short_candidates(
             observation,
         });
     }
+    if candidates.is_empty()
+        && let Some(stop) = stopped
+    {
+        return Err(stop);
+    }
     Ok(candidates)
 }
 
@@ -454,7 +465,7 @@ fn search(
     clamps: [Option<Vec3>; 2],
     reference_arc: f64,
     external_lane: bool,
-) -> Result<Vec<Proposal>> {
+) -> Result<(Vec<Proposal>, Option<Error>)> {
     let mut budget = SearchBudget {
         partitions: Units(32_768),
         sampling: Units(32_000_000),
@@ -558,5 +569,17 @@ fn search(
             &mut pool,
         )?;
     }
-    Ok(pool.programs)
+    let stopped = if pool.programs.is_empty() && !external_lane {
+        shared_turn::search(
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            &mut budget,
+            &mut pool,
+        )?
+    } else {
+        None
+    };
+    Ok((pool.programs, stopped))
 }

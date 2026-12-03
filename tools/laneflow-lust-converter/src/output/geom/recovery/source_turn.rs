@@ -16,7 +16,7 @@ const ROUNDING_TRANSITIONS: u64 = 500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-enum SourceDirections {
+pub(super) enum SourceDirections {
     None,
     Middle,
     All,
@@ -32,15 +32,15 @@ pub(super) struct Parameters {
     adjacent_coordinates: bool,
 }
 
-fn bearing(direction: Vec3) -> f64 {
+pub(super) fn bearing(direction: Vec3) -> f64 {
     direction[2].atan2(direction[0])
 }
 
-fn wrapped(angle: f64) -> f64 {
+pub(super) fn wrapped(angle: f64) -> f64 {
     angle.sin().atan2(angle.cos())
 }
 
-fn directions(
+pub(super) fn directions(
     source: &[Vec3],
     start: f64,
     turn: f64,
@@ -92,13 +92,13 @@ struct Support {
     source_intercept: f64,
 }
 
-struct Frame {
+pub(super) struct Frame {
     lines: Vec<Support>,
     displacement: [f64; 2],
 }
 
 impl Frame {
-    fn new(points: &[Vec3], angles: &[f64], sign: f64) -> Option<Self> {
+    pub(super) fn new(points: &[Vec3], angles: &[f64], sign: f64) -> Option<Self> {
         let mid = (angles[0] + angles.last()?) * 0.5;
         let axis = [mid.cos(), 0., mid.sin()];
         let transverse = [-sign * axis[2], 0., sign * axis[0]];
@@ -136,7 +136,12 @@ impl Frame {
         })
     }
 
-    fn polyline(&self, source: &[Vec3], floor: f64, allowance: f64) -> Option<Vec<Vec3>> {
+    pub(super) fn polyline(
+        &self,
+        source: &[Vec3],
+        floor: f64,
+        allowance: f64,
+    ) -> Option<Vec<Vec3>> {
         let mut base = [0., 0.];
         let mut lower = Vec::with_capacity(self.lines.len());
         for l in &self.lines {

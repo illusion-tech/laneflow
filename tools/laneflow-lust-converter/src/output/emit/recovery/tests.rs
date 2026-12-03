@@ -182,6 +182,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
         (["sumo::-10666_5_0", "sumo::-10666_8_0"], 1, 0, true),
         (["sumo::-13682_7_0", "sumo::-13682_8_0"], 1, 0, false),
+        (["sumo::-6418_11_0", "sumo::-6418_3_0"], 1, 0, false),
     ] {
         let component = Component::discover(&traffic, fixed_geometry, pair[1]).unwrap();
         assert_eq!(component.failed, BTreeSet::from(pair));
