@@ -160,7 +160,7 @@ impl Interval<'_> {
         Ok(Some(Refit {
             repaired,
             controls,
-            evidence: LocalGeometry::LocalRefit {
+            evidence: RecoveryMethod::LocalRefit {
                 sample,
                 turn_radians: step,
             },
