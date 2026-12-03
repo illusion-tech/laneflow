@@ -5,6 +5,7 @@ pub(in crate::output) mod arrival;
 mod biarc;
 pub(in crate::output) mod external;
 mod internal_turn;
+mod metric_chords;
 pub(crate) mod quality;
 mod retained;
 mod shared_turn;
@@ -146,6 +147,7 @@ enum RecoveryMethod {
     HeadingChain(internal_turn::Parameters),
     SourceTurn(source_turn::Parameters),
     SharedTurn(shared_turn::Parameters),
+    MetricChords(metric_chords::Parameters),
     ExternalFillet(external::Fillet),
 }
 
@@ -407,6 +409,7 @@ fn short_candidates(
                 RecoveryMethod::HeadingChain(_)
                     | RecoveryMethod::SourceTurn(_)
                     | RecoveryMethod::SharedTurn(_)
+                    | RecoveryMethod::MetricChords(_)
             )
         );
         let authored_fit_m = if external_lane || heading_chain {
@@ -559,7 +562,7 @@ fn search(
             &mut pool,
         )?;
     }
-    if pool.programs.is_empty() && !external_lane {
+    let retained = if pool.programs.is_empty() && !external_lane {
         source_turn::search(
             points,
             clamps,
@@ -567,8 +570,10 @@ fn search(
             old_fit,
             &mut budget,
             &mut pool,
-        )?;
-    }
+        )?
+    } else {
+        Vec::new()
+    };
     let stopped = if pool.programs.is_empty() && !external_lane {
         shared_turn::search(
             points,
@@ -580,6 +585,25 @@ fn search(
         )?
     } else {
         None
+    };
+    let stopped = if pool.programs.is_empty() && !retained.is_empty() {
+        let metric_stop = metric_chords::search(
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            retained,
+            &mut budget,
+            &mut pool,
+        )?;
+        match (stopped, metric_stop) {
+            (Some(previous), Some(current)) => {
+                Some(Error::SumoModel(format!("{previous}; {current}")))
+            }
+            (previous, current) => previous.or(current),
+        }
+    } else {
+        stopped
     };
     Ok((pool.programs, stopped))
 }
