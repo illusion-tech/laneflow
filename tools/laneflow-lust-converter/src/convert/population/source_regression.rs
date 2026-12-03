@@ -26,8 +26,9 @@ const FROZEN_ROUTE_FAILURES: usize = 9_344;
 const FROZEN_SELECTED_EDGE_STRINGS: usize = 375_891;
 const FROZEN_POPULATION_SHA256: &str =
     "4a8b759fa1bf91526e1e95a2c3efd86597591c05a10ff84e6c2cfef32e746cdd";
+// 同一固定来源的诊断交付报告包含共享停止线上无灯直行的门和来源路径。
 const FROZEN_CONVERSION_REPORT_SHA256: &str =
-    "2f3c6fb446d4add7bd9e546e695a811b9133019f70cd70a06cf0e8e7918d8f3d";
+    "f841ed954c0c2425df2c0605c098c839de8fbb05c03b3b297e330fa9f3cfaa59";
 
 fn population_bytes(records: &[PopulationRecord]) -> Vec<u8> {
     let rows = records
@@ -155,6 +156,16 @@ fn pinned_lust_population_source_regression() {
     let report_bytes = fs::read(&outputs.conversion_report).unwrap();
     let report: Value = serde_json::from_slice(&report_bytes).unwrap();
     assert_eq!(report["formatVersion"], "0.3");
+    assert_eq!(report["normalization"]["maneuverGateCount"], 2_342);
+    assert_eq!(report["normalization"]["signalUncontrolledGateCount"], 1);
+    assert_eq!(
+        report["health"]["signalUncontrolledPaths"],
+        json!(["sumo:-13968:--31056#2_0-to---31056#1_0::-13968_8_0"])
+    );
+    assert_eq!(
+        report["warningBoundaries"]["uncontrolledGateRightOfWayNotImported"],
+        true
+    );
     assert!(
         report["normalization"]
             .get("vehicleGeometryDerivationId")

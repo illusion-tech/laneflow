@@ -38,6 +38,51 @@ fn pinned_observation() -> observe::EmissionObservation {
 
 #[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
+fn pinned_stop_line_partition_includes_every_departing_maneuver() {
+    let observation = pinned_observation();
+    let programs = observation
+        .edges
+        .into_iter()
+        .filter_map(|(id, emission)| match emission {
+            observe::EdgeEmission::Emitted(program) => Some((id, program)),
+            observe::EdgeEmission::Failed(_) => None,
+        })
+        .collect();
+    let traffic = observation.traffic.unwrap();
+    let all = traffic
+        .maneuver_paths
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    let groups = components::inventory(&traffic, &programs, &all);
+    assert_eq!((all.len(), groups.len()), (14_098, 10_529));
+    let straight = "sumo:-13968:--31056#2_0-to---31056#1_0::-13968_8_0";
+    let group = groups
+        .iter()
+        .find(|g| g.paths.iter().any(|p| p == straight))
+        .unwrap();
+    assert_eq!(
+        (
+            group.paths.len(),
+            group.edges.len(),
+            group.missing_edges.len(),
+            group.controllers.len()
+        ),
+        (14, 32, 9, 1)
+    );
+    let part = clip_paths(&traffic, HashSet::from([straight]));
+    assert_eq!(
+        part.maneuver_paths
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<BTreeSet<_>>(),
+        group.paths.iter().map(String::as_str).collect()
+    );
+    assert_eq!(part.signals.controllers.len(), 1);
+}
+
+#[test]
+#[ignore = "requires pinned LUST_SOURCE_DIR"]
 fn pinned_short_internal_turns_use_the_same_source_fit_bound() {
     let observation = pinned_observation();
     // 设计页公布的向外舍入界，单位为米。

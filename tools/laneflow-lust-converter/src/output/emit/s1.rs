@@ -331,11 +331,16 @@ fn compiled_control_anchors(output: &CompilationOutput, part: &TrafficPackage) -
         let source_stop = part.signals.stop_lines.iter().find(|s|s.id == source.stop_line_id).unwrap();
         let edge = lir.lane_edge(stop.lane_edge()).unwrap();
         assert!(edge.identity_fields().any(|f|f.value_bytes() == edge_key(&source_stop.edge_id).as_bytes()));
-        let laneflow_compiler::CanonicalSignalControl::Group(group) = gate.signal_control() else {panic!("signal group retained");};
-        assert!(lir.signal_group(group).unwrap().identity_fields().any(|f|f.value_bytes() == id_key(&source.signal_control.group_id).as_bytes()));
+        match (source.signal_control.group_id(), gate.signal_control()) {
+            (Some(id), laneflow_compiler::CanonicalSignalControl::Group(group)) => {
+                assert!(lir.signal_group(group).unwrap().identity_fields().any(|f|f.value_bytes() == id_key(id).as_bytes()));
+            }
+            (None, laneflow_compiler::CanonicalSignalControl::None) => {}
+            _ => panic!("signal control differs from source gate {}", source.id),
+        }
         let end = edge.spatial_geometry().unwrap().points().last().unwrap();
         json!({"gate":source.id,"path":source.maneuver_path_id,"transition_index":gate.transition_index(),
-            "stop_line":source.stop_line_id,"stop_edge":source_stop.edge_id,"signal_group":source.signal_control.group_id,
+            "stop_line":source.stop_line_id,"stop_edge":source_stop.edge_id,"signal_group":source.signal_control.group_id(),
             "stop_edge_length_mm":edge.length_mm(),"stop_endpoint_f32_bits":[end.x.to_bits(),end.y.to_bits(),end.z.to_bits()]})
     }).collect::<Vec<_>>();
     json!(rows)
@@ -401,13 +406,32 @@ fn full_path_keeps_source_ordinal_and_control_anchors() {
     let observation = small_observation();
     let mut traffic = observation.traffic.as_ref().unwrap().clone();
     let selected = traffic.maneuver_paths[0].clone();
+    // 同一运动的另一条进口车道无停止线。全源占用 path-0，裁出的停止线分量从 path-1 开始。
+    let mut entry = traffic
+        .lane_graph
+        .edges
+        .iter()
+        .find(|e| e.id == selected.entry_edge_id)
+        .unwrap()
+        .clone();
+    entry.id = "sumo:west_1".into();
+    entry.index = 1;
     let mut preceding = selected.clone();
     preceding.id.push_str("-preceding");
-    traffic.maneuver_paths.insert(0, preceding);
-    let programs = small_programs(&observation);
+    preceding.entry_edge_id = entry.id.clone();
+    let mut programs = small_programs(&observation);
+    programs.insert(entry.id.clone(), programs[&selected.entry_edge_id].clone());
+    traffic.lane_graph.edges.push(entry);
+    traffic.maneuver_paths.insert(0, preceding.clone());
     let result = compile_path(&traffic, &selected, &programs);
     assert_eq!(result["status"], "accepted", "{result}");
     assert_eq!(result["original_path_key"], "path-1");
+    assert!(
+        !result["dependency_paths"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(preceding.id))
+    );
     assert_eq!(
         result["edges"].as_array().unwrap().len(),
         observation.edges.len()

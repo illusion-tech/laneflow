@@ -158,10 +158,23 @@ pub(crate) struct ManeuverGate {
 }
 
 #[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SignalControl {
-    pub kind: &'static str,
-    pub group_id: String,
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum SignalControl {
+    Group { group_id: String },
+    None,
+}
+
+impl SignalControl {
+    pub(crate) fn group_id(&self) -> Option<&str> {
+        match self {
+            Self::Group { group_id } => Some(group_id),
+            Self::None => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

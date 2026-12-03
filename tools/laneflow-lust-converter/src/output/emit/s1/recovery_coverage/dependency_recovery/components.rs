@@ -60,15 +60,26 @@ pub(super) fn inventory(
         .map(|path| path_edges(path).into_iter().collect::<BTreeSet<_>>())
         .collect::<Vec<_>>();
     let mut group_paths = BTreeMap::<&str, BTreeSet<usize>>::new();
+    let mut union = Union((0..paths.len()).collect());
+    let mut stop_users = stops
+        .values()
+        .map(|&edge| (edge, None))
+        .collect::<BTreeMap<_, _>>();
+    for (i, path) in paths.iter().enumerate() {
+        if let Some(first) = stop_users.get_mut(path.entry_edge_id.as_str()) {
+            union.join(*first.get_or_insert(i), i);
+        }
+    }
     for gate in &traffic.signals.maneuver_gates {
         let i = index[gate.maneuver_path_id.as_str()];
-        dependencies[i].insert(stops[gate.stop_line_id.as_str()]);
-        group_paths
-            .entry(gate.signal_control.group_id.as_str())
-            .or_default()
-            .insert(i);
+        let edge = stops[gate.stop_line_id.as_str()];
+        dependencies[i].insert(edge);
+        let first = stop_users.get_mut(edge).expect("declared stop edge");
+        union.join(*first.get_or_insert(i), i);
+        if let Some(group) = gate.signal_control.group_id() {
+            group_paths.entry(group).or_default().insert(i);
+        }
     }
-    let mut union = Union((0..paths.len()).collect());
     let mut first_user = BTreeMap::<&str, usize>::new();
     for (i, edges) in dependencies.iter().enumerate() {
         for &edge in edges {
@@ -236,6 +247,89 @@ fn complete_controller_members_remain_even_when_geometry_is_fixed() {
         part.maneuver_paths.iter().map(|p| p.id.clone()).collect()
     );
     assert!(components[0].missing_edges.is_empty());
+}
+
+#[test]
+fn stopped_departures_share_a_component_even_without_a_signal_group_or_geometry_failure() {
+    let observation = small_observation();
+    let mut originals = small_programs(&observation);
+    let mut traffic = observation.traffic.unwrap();
+    let path = traffic.maneuver_paths[0].clone();
+    let other = traffic.maneuver_paths[1].clone();
+    assert_eq!(path.entry_edge_id, other.entry_edge_id);
+    let gate = traffic
+        .signals
+        .maneuver_gates
+        .iter_mut()
+        .find(|g| g.maneuver_path_id == path.id)
+        .unwrap();
+    gate.signal_control = crate::output::model::SignalControl::None;
+
+    let mut upstream = path.clone();
+    upstream.id = "upstream".into();
+    upstream.entry_edge_id = path.exit_edge_id.clone();
+    upstream.internal_edge_ids.clear();
+    upstream.exit_edge_id = path.entry_edge_id.clone();
+    traffic.maneuver_paths.push(upstream.clone());
+    let expected = BTreeSet::from([path.id.clone(), other.id.clone()]);
+    for seed in [&path, &other] {
+        let groups = inventory(&traffic, &originals, &BTreeSet::from([seed.id.clone()]));
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].missing_edges.is_empty());
+        assert_eq!(groups[0].controllers.len(), 1);
+        assert_eq!(
+            groups[0].paths.iter().cloned().collect::<BTreeSet<_>>(),
+            expected
+        );
+        let part = clip(&traffic, seed);
+        assert_eq!(
+            part.maneuver_paths
+                .iter()
+                .map(|p| p.id.clone())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(part.signals.stop_lines.len(), 1);
+        assert_eq!(part.signals.maneuver_gates.len(), 2);
+        assert_eq!(part.signals.controllers.len(), 1);
+    }
+    let incoming = clip(&traffic, &upstream);
+    assert_eq!(incoming.maneuver_paths.len(), 1);
+    assert!(incoming.signals.stop_lines.is_empty());
+    assert!(incoming.signals.controllers.is_empty());
+
+    // 删除已声明停止线上的门时，分量与停止线仍在，使编译器可拒绝缺失覆盖。
+    traffic
+        .signals
+        .maneuver_gates
+        .retain(|g| g.maneuver_path_id != path.id);
+    let part = clip(&traffic, &path);
+    assert_eq!(part.maneuver_paths.len(), 2);
+    assert_eq!(part.signals.stop_lines.len(), 1);
+    assert_eq!(part.signals.maneuver_gates.len(), 1);
+    let result = compile_part(&traffic, &path, &part, &originals, None);
+    assert!(
+        result["diagnostics"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().any(|d| d
+                .as_str()
+                .unwrap()
+                .contains("LF-COMP-MISSING-MANEUVER-GATE-COVERAGE"))),
+        "{result}"
+    );
+    traffic.signals.maneuver_gates.clear();
+    let orphan = clip(&traffic, &path);
+    assert_eq!(orphan.signals.stop_lines.len(), 1);
+    assert!(orphan.signals.maneuver_gates.is_empty());
+
+    let missing = path.internal_edge_ids[0].clone();
+    originals.remove(&missing).unwrap();
+    let groups = inventory(&traffic, &originals, &BTreeSet::from([other.id]));
+    assert_eq!(groups[0].missing_edges, [missing]);
+    assert_eq!(
+        groups[0].paths.iter().cloned().collect::<BTreeSet<_>>(),
+        expected
+    );
 }
 
 #[test]
