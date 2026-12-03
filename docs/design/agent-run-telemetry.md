@@ -51,8 +51,9 @@ related = [
   分摊前置调研成本。
 - **双轨保留原始值与归一化值**：所有计量同时保存来源接口的原始字段及经版本化适配器
   转换后的统一字段，未知值严格记为 `null`，不得填 `0`。
-- **去重与完整度优先于看板指标**：累计快照求差、父子 Agent 去重和覆盖率显式标注是
-  统计可信的前提；采集由外部适配器完成，不由 Agent 凭主观估计自报耗时或用量。
+- **去重与完整度优先于看板指标**：累计计数流求差、事件与实体身份分离、父子 Agent 去重
+  和覆盖率显式标注是统计可信的前提；采集由外部适配器完成，不由 Agent 凭主观估计自报
+  耗时或用量。
 
 ---
 
@@ -68,7 +69,7 @@ related = [
 | `Request`     | `request_id`             | 单次发往模型服务端或本地推理接口的客户端请求                                                | 必填 `run_id`、可选原生消息标识 `native_message_id`          |
 | `ToolCall`    | `tool_call_id`           | 模型发起的一次逻辑工具调用及其底层执行尝试                                                  | 必填 `run_id`、可选 `request_id`、可选 `parent_tool_call_id` |
 | `CommitLink`  | `(run_id, original_oid)` | 运行记录与代码提交之间的关联边                                                              | `run_id`、`original_oid`、可选 `main_oid`、`link_role`       |
-| `PullRequest` | `pr_number`              | 承载代码变更审阅、返工轮次与最终合并队列验收结果的交付单元                                  | 关联 `task_id`、包含合入 `main` 的提交列表                   |
+| `PullRequest` | `pr_number`              | 承载代码变更审阅、返工轮次与最终合并队列验收结果的交付单元                                  | 关联 `task_id`、包含最终入队有序提交与合入 `main` 提交列表   |
 
 ```mermaid
 flowchart LR
@@ -101,8 +102,8 @@ flowchart LR
 长会话跨任务复用或中断恢复时，严禁把 `Session` 的首尾时间戳之差当作工作耗时：
 
 - 同一 `Session` 内切换目标议题或在新一轮明确边界的任务上开工时，应切分为新的 `Run`。
-- 恢复已有 `Session` 继续执行时，新 `Run`（或续接段）必须记录恢复时刻该会话已累计的
-  原始用量基线 `baseline_snapshot`，后续仅将超出基线的受控差值计入当前 `Run`。
+- 恢复已有 `Session` 继续执行时，新 `Run`（或续接段）必须按第 5.2 节定义的独立计数流
+  身份记录恢复时刻的前序基线快照，后续仅将同一计数流下超出基线的受控差值计入当前 `Run`。
 
 ---
 
@@ -122,11 +123,13 @@ run_<26 位小写 Crockford Base32 字符>
 具体约束：
 
 1. **总长度固定为 30 个 ASCII 字节**：前缀精确为 `run_`（4 字节），主体固定为 26 字节。
-2. **字符集**：主体仅允许小写 Crockford Base32 字符集 `0123456789abcdefghjkmnpqrstvwxyz`
-   （不含易混淆字符 `i`、`l`、`o`、`u`，拒绝大写字母、连字符、空白与任何标点）。
+2. **字符集与 128 位上界**：主体仅允许小写 Crockford Base32 字符集
+   `0123456789abcdefghjkmnpqrstvwxyz`（不含易混淆字符 `i`、`l`、`o`、`u`，拒绝大写字母、
+   连字符、空白与任何标点）；且**主体首字符仅允许 `0`–`7`**，严格拒绝超过 128 位 ULID
+   上界的编码。
 3. **位布局与生成规则**：高 48 位编码运行启动时的 UTC 毫秒级 Unix 时间戳，低 80 位由
-   密码学安全随机数生成器产出；无需中心化发号服务即可保证离线全局唯一，且按字典序天然
-   反映启动时间顺序。
+   密码学安全随机数生成器产出；离线场景下无需中心化发号服务即可具备极高概率唯一性，且
+   按编码的毫秒时间戳排序（同一毫秒内普通随机 ULID 不保证生成先后顺序）。
 4. **与 Git 对象哈希解耦**：`run_id` 在运行启动时生成，不依赖任何待产生的 commit SHA。
 
 ### 3.2 提交 Trailer 归属与语法合同
@@ -155,17 +158,27 @@ Refs: #1682
   接入采集适配器的入口可省略该行。主仓校验器仅执行离线语法、顺序与唯一性检查，不联网或
   查询外部存储核验 `run_id` 是否已落盘。
 
-### 3.3 Merge Queue Rebase 后的主干 SHA 确定性闭环
+### 3.3 Merge Queue Rebase 后的逐提交主干 SHA 映射
 
 LaneFlow 通过合并队列（Merge Queue）以最终 **Rebase** 方式合入 `main`，原始分支提交的
-`original_oid` 在入主干后会变为新的 `main_oid`，但提交消息中的 `Agent-Run:` 与 `Refs:`
-trailer 原样保留。
+`original_oid` 在入主干后会变为新的 `main_oid`，提交消息中的 `Agent-Run:` 与 `Refs:`
+trailer 原样保留。由于单个 `Run` 允许产出多个 commit，仅靠 `run_id` 无法区分同一次运行
+产出的多条提交各自对应哪一个 `main_oid`。
 
-合入同步流程直接扫描 `main` 新合入提交的 `(main_oid, Agent-Run, PR 号)`：
+合入同步必须采用**先建逐提交映射、再统一更新全部关联边**的两步规则：
 
-1. 将匹配 `run_id` 的 `CommitLink.main_oid` 确定性回填为最终主干提交哈希；
-2. 对同一提交存在外部补充的 `contributing` 运行边时，按 `(pr_number, commit_order)`
-   或关联记录同步更新，无需依赖易受冲突解决影响的补丁文本模糊匹配。
+1. **建立唯一的 `original_oid -> main_oid` 逐提交映射**：锁定最终入队并合入的 PR head
+   及其有序提交列表 `[original_oid_1, ..., original_oid_k]`（严禁使用 `force-push` 之前
+   的旧提交顺序），与合入 `main` 后对应的有序提交列表 `[main_oid_1, ..., main_oid_k]`
+   按序一一配对；并逐条核对两端提交的 `Agent-Run:` 与提交消息一致性。
+2. **统一更新该提交对应的全部 `CommitLink`**：使用已确认唯一的 `original_oid -> main_oid`
+   映射，同时回填该提交的 `primary_author` 与全部 `contributing` 关联边的 `main_oid`。
+3. **歧义时失败关闭**：若提交数不一致、合并方式为非逐提交重放（如 squash）、或逐条核对
+   发现不唯一，则保留 `main_oid = null` 并记录 `unresolved_reason`，不得任意填入或覆盖
+   已有 SHA。
+
+原型验收必须覆盖以下用例：同一个 `Run` 产出 2 个 commit，其中 1 个 commit 还关联另一个
+`contributing` Run，经过 Rebase 合入后，3 条 `CommitLink` 的 `main_oid` 全部准确回填。
 
 ---
 
@@ -211,8 +224,8 @@ trailer 原样保留。
 1. **逻辑调用（`logical_call`）**：模型单次决策发起的一个工具调用单元，拥有唯一
    `tool_call_id`、标准化工具类别（如 `file_read`、`file_write`、`shell_exec`、
    `search`、`subagent_spawn`、`mcp_call`）与终态。
-2. **执行尝试（`attempt_count`）**：同一逻辑调用内部因瞬态错误发生的重试次数（默认成功
-   无重试时为 `1`）。
+2. **执行尝试总次数（`attempt_count`）**：该逻辑调用实际发起的执行尝试总次数，**包含首次
+   执行**；执行一次且无重试记 `1`，重试一次后成功记 `2`。
 3. **编排子调用（`parent_tool_call_id`）**：工作流脚本或批处理工具内部派生的子步骤通过
    `parent_tool_call_id` 指向外层编排调用；顶层统计默认只汇总 `parent_tool_call_id`
    为空的逻辑调用，并单独统计子调用总数与等待轮询调用，不把轮询次数当作任务重跑次数。
@@ -289,23 +302,43 @@ $$
 | `completeness`                       | `complete` \| `partial` \| `unknown`（附可选 `gap_reason`） | 声明采集完整度及已知缺口原因（如请求被取消未回传 `usage`、Web 入口无导出接口） |
 | `schema_version` / `adapter_version` | 整数 / 语义化版本字符串                                     | 锁定契约结构版本与接口归一化规则版本                                           |
 
-### 5.2 四条去重硬性不变量
+### 5.2 四条去重与身份硬性不变量
 
 外部采集与汇总实现必须满足并由自动化测试验证以下四条不变量：
 
-1. **累计快照禁止直接累加**：当原始事件 `metric_mode == "cumulative_snapshot"`（例如
-   在每轮结束时上报整条会话累计 `usage` 的接口），归并器必须按同一 `(source, session_id)`
-   核对前序基线快照并求非负差值，才能产出 `Run` 级净增量；若会话恢复前基线缺失或计数器重置，
-   必须单独分段或标记 `completeness = "partial"`，严禁把累计值当作本轮增量直接相加。
+1. **按独立计数流身份做累计快照求差**：当原始事件 `metric_mode == "cumulative_snapshot"`
+   时，归并器不得仅凭 `(source, session_id)` 共用基线，必须按完整的**独立计数流键**
+   `counter_stream_key` 分别维护前序基线并求差：
+
+   ```text
+   (source, producer_instance_id, scope, owner_id, metric_name, dimensions_canonical, counter_start_time)
+   ```
+
+   其中 `owner_id` 为对应 `session_id` 或 `run_id`，`dimensions_canonical` 为规范化排序后的
+   原生属性集合（如 `model`、token 类别、`effort`、`query_source`），`counter_start_time`
+   标识该累计序列的起点（如 OTel `StartTimeUnixNano` 或进程启动周期）。同一计数流内单调
+   递增的相邻快照方可求差；若 `producer_instance_id` 或 `counter_start_time` 变化，视为新
+   计数流重建基线，严禁把不同模型、不同维度或不同实例的累计值交叉相减。
 2. **父子作用域严禁重叠求和**：汇总 `Task` 或 `PR` 的总消耗时，同一棵 `Run` 树上不得同时
    累加父节点的 `run_tree` 汇总值与子节点的 `run_self` / `request` 明细值。归并器优先使用
    覆盖完整的逐节点 `run_self`（或逐请求 `request`）求和；仅当子节点明细不可得而父节点提供
    可信 `run_tree` 汇总时，才回退采用父节点的 `run_tree` 并屏蔽其下属子节点的重复项。
-3. **幂等事件导入与共享消息去重**：每条原始事件具备确定性幂等键
-   `(source, session_id, native_event_id)`，重复导入同一日志或数据库快照不会改变任何聚合
-   结果。当单次模型响应同时触发多个并行工具调用且多条事件共享同一 `native_message_id` 时，
-   模型请求级 token 按 `(run_id, native_message_id)` 去重只计一次，各工具耗时仍按各自的
-   `tool_call_id` 独立记录。
+3. **分离采集事件身份、原生事件 ID 与实体身份**：禁止假设所有接口都提供全局唯一的原生
+   事件 ID，必须严格区分三类身份：
+   - **采集事件身份（`ingest_event_id`）**：用于同一份原始数据重复导入时幂等去重；
+   - **原生事件 ID（`native_event_id`，可空）**：来源接口提供真正唯一事件 ID 时保留，
+     不提供时记为 `null`；
+   - **请求 / 工具实体身份（`native_message_id` / `native_item_id`）**：用于关联同一请求
+     或工具调用的 `started` / `updated` / `completed` 多次状态迁移，**绝不能**当作单条
+     事件的幂等键（避免把完成事件当作开始事件的重复项丢弃，或在新进程重排 `item_0` 时
+     发生碰撞）。
+
+   当来源无原生唯一事件 ID（如 Codex JSONL）时，适配器必须在首次采集落盘时固化
+   `producer_instance_id` 与稳定流内位置（`event_seq` 或文件字节偏移 `byte_offset`），
+   统一以 `(source, producer_instance_id, native_event_id_or_stream_pos)` 作为幂等导入键，
+   重复导入时沿用该已持久化身份，禁止在导入期临时生成随机 ID。当单次模型响应同时触发
+   多个并行工具调用且多条事件共享同一 `native_message_id` 时，模型请求级 token 按
+   `(run_id, native_message_id)` 去重只计一次，各工具耗时按各自 `tool_call_id` 独立记录。
 4. **覆盖率与缺口强制随结果公开**：任何跨模型、跨 `effort` 或跨 Harness 的汇总输出，必须
    同时展示总 `Run` 数、`completeness == "complete"` 的比例以及不含子 Agent 明细的比例。
    遥测出口不可用或中断导致缺失 `usage` 时保留记录并标记 `gap_reason`，支持后续从补充日志
@@ -313,7 +346,7 @@ $$
 
 ---
 
-## 6. 仓库职责边界与演进路径
+## 6. 仓库职责边界与外部存储模型
 
 遵循[文档边界政策][documentation-policy]中“研究与过程数据不入源码树”及主仓依赖精简原则，
 职责严格切分为两部分：
@@ -325,29 +358,41 @@ $$
   3. 严禁将原始运行 JSONL、SQLite 数据库、逐请求耗时日志或采集机本机绝对路径提交入仓
      （文档示例统一使用 `<telemetry-root>` 占位符），也不向 `xtask` 引入 SQLite、OTel SDK
      或各家客户端协议解析依赖。
-- **外部独立采集与分析工具职责**：
-  1. 在独立工具仓库中实现 Run 启动发号（`run_<ulid>`）、各 Harness 版本化事件适配器、本地
-     JSONL 追加暂存与 SQLite 去重归并存储；
-  2. 优先适配接口完整的高频主力入口（如 Codex CLI / App Server 与 Claude Code CLI / SDK），
-     对暂未开放完整导出的托管入口如实记录 `completeness = "unknown"`；
-  3. 在 PR 经合并队列合入 `main` 后扫描新提交中的 `Agent-Run:` 回填 `main_oid` 与审阅返工
-     结果；可选支持通过本地 `git notes` 挂载只读运行摘要视图，但不以 `git notes` 作为主存储。
+- **外部独立采集工具与公开数据仓职责**：
+  1. **开源工具 + 零云端数据库存储**：在独立公开仓库中维护采集分析工具，数据事实源以纯文本
+     JSONL 存放在独立 Git 数据仓（不依赖云端数据库服务）；本地 SQLite（`telemetry.db`）
+     仅作为被 `.gitignore` 忽略的派生查询索引，可随时从 JSONL 幂等重建。
+  2. **一 Run 一文件防冲突布局**：按年月分目录、以全局唯一 `run_id` 命名单个文件（如
+     `runs/YYYY-MM/<run_id>.jsonl` 与 `prs/<pr_number>.json`），不同机器与并发 Agent
+     各自写入独立文件，天然避免 Git 合并冲突。
+  3. **公开仓库强制脱敏红线**：若数据仓对外公开，采集器在落盘前必须强制剥离对话正文、
+     Prompt、shell 命令参数原文、本机绝对路径、账号标识与个人实付账单（公开记录仅保留
+     结构化元数据、计数与公开价目表估算）；不愿公开个人开发时段的协作者可使用同一开源工具
+     将数据写入本地或私有仓库。
+  4. **外部协作者自愿提交与信任分层**：外部协作者可自愿通过 Fork + PR 向公开数据仓提交
+     自己的 `runs/YYYY-MM/<run_id>.jsonl`（由数据仓 CI 校验 Schema、脱敏合规与 LaneFlow
+     提交引用）；分析查询按 Git 提交/PR 作者区分核心维护者记录与社区自愿记录，不将自报记录
+     宣称为官方认证。可选支持通过本地 `git notes` 挂载只读运行摘要视图，但不以 `git notes`
+     作为主存储。
 
 <a id="applicability"></a>
 ## 7. 适用与实现边界
 
-本文档是已冻结的运行归因与可信采集设计契约（对应 [#1682][issue-1682]），各组成部分的生效与
-实施边界如下：
+本文档是已冻结的运行归因与可信采集设计契约（对应 [#1682][issue-1682]），各阶段采用**拆开
+验收阶段**的清晰顺序推进，避免出现前置循环：
 
-- **数据契约与去重口径**：自本文档合入起作为后续外部采集工具与主仓归因扩展的唯一规范依据。
-- **外部采集原型**：由独立任务（[#1683][issue-1683]）在 LaneFlow 主仓外实现并按第 5.2 节
-  四条不变量完成可信度验收；当前主仓不包含采集器二进制。
-- **主仓 `Agent-Run:` 提交规范与校验器**：待外部采集原型验证发号与关联流转体验后，由独立
-  任务（[#1684][issue-1684]）修订[提交规范][commit-convention]第 6 节并接入
-  `xtask/src/commit_checks/`。在 [#1684][issue-1684] 合入前，现行提交暂不写入
-  `Agent-Run:` trailer。
-- **门禁边界**：即使在 `Agent-Run:` 接入后，该字段仍保持可选；采集覆盖率、`tok/s` 或 token
-  消耗不作为 PR 或合并队列的阻断门禁。
+- **阶段 1 — 数据契约冻结（[#1682][issue-1682]，本单）**：自本文档合入起，实体模型、
+  `run_id` 格式、指标口径、计数流与事件身份去重不变量及仓库边界作为后续实现的唯一规范依据。
+- **阶段 2 — 外部采集原型与隔离验收（[#1683][issue-1683]）**：在 LaneFlow 主仓外实现采集
+  工具、JSONL 存储与 SQLite 归并，并在本地及隔离测试仓库（模拟 Merge Queue Rebase、单
+  Run 多 commit + contributing Run）完成第 5.2 节全部四条不变量与第 3.3 节逐提交 SHA 回填
+  验收。此阶段**不要求**向 LaneFlow 主仓提交写入 `Agent-Run:`。
+- **阶段 3 — 主仓规范接线与真实队列闭环（[#1684][issue-1684]）**：待阶段 2 验证通过后，
+  修订[提交规范][commit-convention]第 6 节并接入 `xtask/src/commit_checks/`，随后在真实
+  LaneFlow 主仓 PR 与 Merge Queue 上完成端到端实测闭环。在 [#1684][issue-1684] 合入前，
+  现行主仓提交暂不写入 `Agent-Run:` trailer。
+- **门禁边界**：即使在 `Agent-Run:` 接入后，该字段仍保持可选；采集覆盖率、`tok/s`、费用或
+  外部数据仓上传均不作为 LaneFlow PR 或合并队列的阻断门禁。
 
 [commit-convention]: ../reference/commit-convention.md
 [documentation-policy]: ../governance/documentation-policy.md
