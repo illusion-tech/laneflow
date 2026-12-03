@@ -153,6 +153,7 @@ enum RecoveryMethod {
     InternalAllocation(internal_allocation::Parameters),
     ExternalFillet(external::Fillet),
     ExternalBearingMesh(external::BearingMesh),
+    ExternalSourceCorners(external::SourceCorners),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

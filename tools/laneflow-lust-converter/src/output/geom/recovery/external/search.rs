@@ -58,27 +58,34 @@ fn assemble(
     ))
 }
 
-pub(super) struct EndRamps {
+pub(super) struct EndRamps<'a> {
     starts: Vec<Path>,
     ends: Vec<Path>,
-    pub(super) stations: Path,
+    pub(super) stations: &'a [Vec3],
 }
 
-pub(super) fn prepare(
+pub(super) fn station_source(spatial: &SpatialEdge) -> Option<std::borrow::Cow<'_, [Vec3]>> {
+    use std::borrow::Cow;
+    let source = &spatial.centerline.points;
+    let points = if let Some(end) = spatial.source_end_before_weld {
+        let mut declared = source.clone();
+        *declared.last_mut()? = end;
+        declared.dedup();
+        Cow::Owned(declared)
+    } else {
+        Cow::Borrowed(source.as_slice())
+    };
+    (points.len() >= 2).then_some(points)
+}
+
+pub(super) fn prepare<'a>(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
+    stations: &'a [Vec3],
     budget: &mut Budget,
-) -> Option<EndRamps> {
+) -> Option<EndRamps<'a>> {
     let source = &spatial.centerline.points;
     let last = source.len() - 1;
-    let mut stations = source.clone();
-    if let Some(end) = spatial.source_end_before_weld {
-        stations[last] = end;
-        stations.dedup();
-        if stations.len() < 2 {
-            return None;
-        }
-    }
     budget.stage = "endpoint ramps";
     let starts = shapes::ramps(source[0], source[1], clamps[0], budget)?;
     let ends = shapes::ramps(
@@ -97,7 +104,7 @@ pub(super) fn prepare(
 pub(super) fn proposals(
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
-    ramps: &EndRamps,
+    ramps: &EndRamps<'_>,
     rules: &[Radius],
     stage: &'static str,
     budget: &mut Budget,
@@ -118,8 +125,7 @@ pub(super) fn proposals(
                 if !shapes::verify(&points, clamps[0], clamps[1], budget)? {
                     continue;
                 }
-                let Some(station_error_m) = station::error(&points, &ramps.stations, budget)?
-                else {
+                let Some(station_error_m) = station::error(&points, ramps.stations, budget)? else {
                     continue;
                 };
                 if station_error_m

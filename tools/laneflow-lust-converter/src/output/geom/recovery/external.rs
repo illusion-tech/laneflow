@@ -6,6 +6,7 @@ use serde::Serialize;
 
 mod bearing_mesh;
 mod budget;
+mod corners;
 mod fit;
 mod search;
 mod shapes;
@@ -15,6 +16,7 @@ mod tests;
 
 pub(in crate::output) use budget::BudgetStop;
 use budget::{Budget, Resource};
+pub(super) use corners::Parameters as SourceCorners;
 use quality::Fit;
 type Path = Vec<Vec3>;
 
@@ -167,11 +169,12 @@ fn qualify(
 fn fill(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
+    stations: &[Vec3],
     budget: &mut Budget,
     pool: &mut Vec<Candidate>,
     station: &impl Fn(&RepairedCurve) -> bool,
 ) {
-    let Some(ends) = search::prepare(spatial, clamps, budget) else {
+    let Some(ends) = search::prepare(spatial, clamps, stations, budget) else {
         return;
     };
     let points = &spatial.centerline.points;
@@ -202,7 +205,7 @@ fn fill(
                 if factor.is_some() && budget.reported_stop().is_some() {
                     return;
                 }
-                bearing_mesh::proposals(points, clamps, &ends.stations, factor, budget)
+                bearing_mesh::proposals(points, clamps, ends.stations, factor, budget)
             }
         };
         let Some(proposals) = proposals else { return };
@@ -261,8 +264,13 @@ pub(in crate::output) fn candidates(
             Err(error) => Some(error),
         };
         pool.retain(|c| station(&c.repaired));
-        if pool.len() < POOL {
-            fill(spatial, clamps, &mut budget, &mut pool, &station);
+        if pool.len() < POOL
+            && let Some(stations) = search::station_source(spatial)
+        {
+            fill(spatial, clamps, &stations, &mut budget, &mut pool, &station);
+            if pool.is_empty() && budget.reported_stop().is_none() {
+                corners::fill(spatial, clamps, &stations, &mut budget, &mut pool, &station);
+            }
         }
         if pool.is_empty()
             && budget.reported_stop().is_none()
