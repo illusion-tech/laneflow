@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fixed-end turn with synthetic approaches, a signal and an arrival on the outgoing lane. -->
+<net>
+  <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+  <edge id="in" from="A" to="J">
+    <lane id="in_0" index="0" speed="13.89" length="20.00" shape="5034.263862,4437.991800 5043.760000,4420.390000"/>
+  </edge>
+  <edge id="out" from="J" to="B">
+    <lane id="out_0" index="0" speed="13.89" length="20.00" shape="5042.470000,4415.700000 5040.396026,4414.827570 5024.034679,4407.945070"/>
+  </edge>
+  <edge id=":J_0" function="internal">
+    <lane id=":J_0_0" index="0" speed="13.89" length="5.38" shape="5043.760000,4420.390000 5044.150000,4418.850000 5044.070000,4417.560000 5043.510000,4416.510000 5042.470000,4415.700000"/>
+  </edge>
+  <tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="G"/><phase duration="4" state="r"/></tlLogic>
+  <junction id="A" type="dead_end" intLanes=""/>
+  <junction id="B" type="dead_end" intLanes=""/>
+  <junction id="J" type="traffic_light" intLanes=":J_0_0"/>
+  <connection from="in" to="out" fromLane="0" toLane="0" via=":J_0_0" tl="J" linkIndex="0"/>
+  <connection from=":J_0" to="out" fromLane="0" toLane="0"/>
+</net>
