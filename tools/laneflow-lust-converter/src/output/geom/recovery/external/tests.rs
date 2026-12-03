@@ -34,6 +34,12 @@ fn fillet_keeps_fixed_endpoints_source_fit_and_stations() {
     assert_eq!(points.first(), edge.centerline.points.first());
     assert_eq!(points.last(), edge.centerline.points.last());
     let o = &best.observation;
+    let Some(RecoveryMethod::ExternalFillet(fillet)) = o.method.as_ref() else {
+        panic!("expected an external fillet");
+    };
+    let fields = serde_json::to_value(fillet).unwrap();
+    assert!(fields.get("radiusM").is_some());
+    assert!(fields.get("stepDegrees").is_none());
     assert!(o.authored_fit_m.unwrap().within(o.reference_fit_m));
     assert!(o.candidate_fit_m.within(o.reference_fit_m));
     assert!((o.canonical_arc_m - 52.40785577148199).abs() < 1e-9);
@@ -85,4 +91,180 @@ fn indexed_fit_matches_exhaustive_bidirectional_distance() {
         fit::indexed_fit(&controls, &source, &mut Budget::default()),
         quality::fit(&controls, &source, &mut Units(u64::MAX))
     );
+}
+
+#[test]
+fn source_angle_fillets_qualify_in_station_order_after_fixed_radii_fail() {
+    let edge = SpatialEdge {
+        traffic_edge_id: "example".into(),
+        centerline: Centerline {
+            points: vec![
+                [3949.67, 0., 1669.52],
+                [3941.5, 0., 1663.63],
+                [3933.36, 0., 1654.97],
+                [3926.71, 0., 1644.33],
+                [3922.34, 0., 1632.58],
+                [3922.01, 0., 1630.54],
+            ],
+        },
+        source_end_before_weld: None,
+    };
+    let clamps = [
+        Some([-0.8598382608262195, 0., -0.5105665140012045]),
+        Some([-0.16929516970360953, 0., -0.9855653938298696]),
+    ];
+    let source = &edge.centerline.points;
+    let within_stations = |curve: &RepairedCurve| {
+        line_points(&curve.program)
+            .and_then(|points| station::error(&points, source, &mut Budget::default()).flatten())
+            .is_some_and(|error| error <= 0.05)
+    };
+    let pool = candidates(&edge, clamps, within_stations).unwrap();
+    assert_eq!(pool.candidates.len(), POOL);
+    assert!(pool.stopped.is_none());
+    assert!(matches!(
+        pool.candidates[0].observation.method,
+        Some(RecoveryMethod::ExternalFillet(Fillet {
+            radius: Radius::SourceAngle {
+                step_degrees: 1.78,
+                chord_m: 0.103
+            },
+            start_chords: 11,
+            end_chords: 0,
+        }))
+    ));
+    let mut previous = 0.;
+    for candidate in pool.candidates {
+        let o = candidate.observation;
+        let Some(RecoveryMethod::ExternalFillet(fillet)) = o.method else {
+            panic!("expected an external fillet");
+        };
+        assert!(matches!(fillet.radius, Radius::SourceAngle { .. }));
+        let fields = serde_json::to_value(fillet).unwrap();
+        assert!(fields.get("stepDegrees").is_some() && fields.get("chordM").is_some());
+        assert!(fields.get("radiusM").is_none());
+        assert!(o.authored_fit_m.unwrap().within(o.reference_fit_m));
+        assert!(o.candidate_fit_m.within(o.reference_fit_m));
+        let points = line_points(&candidate.repaired.program).unwrap();
+        assert_eq!(
+            (points.first(), points.last()),
+            (source.first(), source.last())
+        );
+        let mut budget = Budget::default();
+        assert_eq!(
+            shapes::verify(&points, clamps[0], clamps[1], &mut budget),
+            Some(true)
+        );
+        let error = station::error(&points, source, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert!((previous..=0.05).contains(&error));
+        previous = error;
+    }
+    assert!(
+        candidates(&edge, clamps, |_| false)
+            .unwrap()
+            .candidates
+            .is_empty()
+    );
+}
+
+#[test]
+fn source_angle_fillet_touches_both_source_rays_at_equal_distance() {
+    let turn = 16_f64.to_radians();
+    let source = [
+        [-4., 0., 0.],
+        [0., 0., 0.],
+        [4. * turn.cos(), 0., 4. * turn.sin()],
+    ];
+    let radius = Radius::SourceAngle {
+        step_degrees: 1.78,
+        chord_m: 0.103,
+    };
+    let arcs = shapes::pieces(&source, radius, &mut Budget::default())
+        .unwrap()
+        .unwrap();
+    let arc = &arcs[0];
+    let inward = arc.first().unwrap();
+    let outward = arc.last().unwrap();
+    let cut = norm(*inward);
+    assert!(inward[0] < 0. && inward[2] == 0.);
+    assert!(norm(sub(*outward, [cut * turn.cos(), 0., cut * turn.sin()])) < 1e-12);
+    assert!(
+        arc.windows(2)
+            .all(|pair| (norm(sub(pair[1], pair[0])) - 0.103).abs() < 1e-12)
+    );
+    let shorter = [source[0], source[1], scale(*outward, 0.5)];
+    assert!(
+        shapes::pieces(&shorter, radius, &mut Budget::default())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn source_angle_fillets_screen_generated_bends_in_both_directions() {
+    let rule = Radius::SourceAngle {
+        step_degrees: 1.64,
+        chord_m: 0.1012,
+    };
+    let heading = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [cos, 0., sin]
+    };
+    for (turn, spacing, expected) in [(13., 1.5, true), (13., 6., true), (60., 1.5, false)] {
+        let mut source = vec![[-1710., 52., 5030.]];
+        for (angle, length) in [
+            (0., 5.),
+            (turn, spacing),
+            (1.85 * turn, 1.37 * spacing),
+            (0.75 * turn, 1.1 * spacing),
+            (1.4 * turn, 3.),
+        ] {
+            source.push(add(
+                *source.last().unwrap(),
+                scale(heading(-51. + angle), length),
+            ));
+        }
+        let mut clamps = [Some(heading(-52.7)), Some(heading(-50.2 + 1.4 * turn))];
+        for reverse in [false, true] {
+            if reverse {
+                source.reverse();
+                clamps.reverse();
+                clamps = clamps.map(|d| d.map(|v| scale(v, -1.)));
+            }
+            let edge = SpatialEdge {
+                traffic_edge_id: "generated".into(),
+                centerline: Centerline {
+                    points: source.clone(),
+                },
+                source_end_before_weld: None,
+            };
+            let mut budget = Budget::default();
+            let ramps = search::prepare(&edge, clamps, &mut budget).unwrap();
+            let proposals = search::proposals(
+                &source,
+                clamps,
+                &ramps,
+                &[rule],
+                "source-angle fillets",
+                &mut budget,
+            )
+            .unwrap();
+            let old = reference(&source, clamps, &mut budget).unwrap();
+            assert_eq!(
+                proposals.into_iter().any(|p| qualify(
+                    p,
+                    &source,
+                    clamps,
+                    &old,
+                    &mut budget,
+                    &|_| true
+                )
+                .is_some()),
+                expected
+            );
+            assert!(budget.stopped.is_none());
+        }
+    }
 }

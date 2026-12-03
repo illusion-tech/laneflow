@@ -20,9 +20,17 @@ type Path = Vec<Vec3>;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Fillet {
-    radius_m: f64,
+    #[serde(flatten)]
+    radius: Radius,
     start_chords: usize,
     end_chords: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum Radius {
+    Minimum { radius_m: f64 },
+    SourceAngle { step_degrees: f64, chord_m: f64 },
 }
 
 pub(in crate::output) struct Pool {
@@ -151,22 +159,43 @@ fn fill(
     pool: &mut Vec<Candidate>,
     station: &impl Fn(&RepairedCurve) -> bool,
 ) {
-    let Some(proposals) = search::proposals(spatial, clamps, budget) else {
+    let Some(ends) = search::prepare(spatial, clamps, budget) else {
         return;
     };
-    if proposals.is_empty() {
-        return;
-    }
     let points = &spatial.centerline.points;
-    let Some(reference) = reference(points, clamps, budget) else {
-        return;
-    };
-    for proposal in proposals {
-        if let Some(candidate) = qualify(proposal, points, clamps, &reference, budget, station) {
-            pool.push(candidate);
+    let minimum = [2.95, 3.1, 3.3, 3.8, 4.5, 6.].map(|radius_m| Radius::Minimum { radius_m });
+    // 由各来源折角、分段数和目标弦长决定半径，两侧相切距离相同。
+    let by_angle =
+        [(1.78, 0.103), (1.64, 0.1012)].map(|(step_degrees, chord_m)| Radius::SourceAngle {
+            step_degrees,
+            chord_m,
+        });
+    let mut original = None;
+    for (rules, stage) in [
+        (minimum.as_slice(), "source fillets"),
+        (by_angle.as_slice(), "source-angle fillets"),
+    ] {
+        let Some(proposals) = search::proposals(points, clamps, &ends, rules, stage, budget) else {
+            return;
+        };
+        if !proposals.is_empty() {
+            if original.is_none() {
+                original = reference(points, clamps, budget);
+            }
+            let Some(reference) = &original else { return };
+            for proposal in proposals {
+                if let Some(candidate) =
+                    qualify(proposal, points, clamps, reference, budget, station)
+                {
+                    pool.push(candidate);
+                }
+                if pool.len() == POOL || budget.stopped.is_some() {
+                    return;
+                }
+            }
         }
-        if pool.len() == POOL || budget.stopped.is_some() {
-            break;
+        if !pool.is_empty() {
+            return;
         }
     }
 }
