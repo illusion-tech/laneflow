@@ -151,6 +151,50 @@ fn odd_width_gap_transfers_the_front_at_the_midline_and_clears_at_the_target_fac
 }
 
 #[test]
+fn reserved_rear_corner_keeps_source_protection_across_a_smooth_join_until_clear() {
+    // 此平路的后角在 30.26840 m 离开源侧。将直线接缝放在其后 0.6 mm，
+    // 使查询一部分仍可能占用源侧，另一部分已完全离开。
+    let line = Program::try_new(
+        p(0., 0., 0.),
+        vec![
+            Segment::line(p(0., 0., 30.269)),
+            Segment::line(p(0., 0., 50.)),
+        ],
+    )
+    .unwrap();
+    let artifact = road(line, [([3.5; 2], true); 2]);
+    let n = load_network(&artifact, SpatialBuildOption::Omit);
+    let (q, window) = inputs(&n, [10_000, 40_000]);
+    let query = |s| {
+        n.reserved_handoff_footprint_and_pose(&q, window, BODY, rear_range(s), SWEEP_WORK_LIMIT)
+            .0
+            .unwrap()
+            .0
+    };
+    let before = query([30_250; 2]);
+    assert!(before.sides[0].as_ref().unwrap().witness().is_some());
+    let contact = query([30_268, 30_270]);
+    assert_eq!(contact.front_side, HandoffLaneSide::Target);
+    assert!(contact.sides[1].as_ref().unwrap().witness().is_some());
+    let source = contact.sides[0].as_ref().unwrap();
+    assert!(source.enclosure.addresses().next().is_some());
+    assert!(source.witness().is_none());
+    assert!(!source.has_passed_station(0));
+    assert_eq!(
+        n.handoff_footprint(
+            &q,
+            window,
+            BODY,
+            rear_range([30_268, 30_270]),
+            SWEEP_WORK_LIMIT
+        )
+        .footprint,
+        Err(Failure::Boundary)
+    );
+    assert!(query([30_290; 2]).sides[0].is_none());
+}
+
+#[test]
 fn handoff_front_ground_uses_the_surface_beyond_the_front_axle_on_a_crest() {
     let artifact = road(crest(), [([3.5; 2], true); 2]);
     let network = load_network(&artifact, SpatialBuildOption::Omit);
@@ -410,7 +454,7 @@ fn handoff_footprint_projects_the_front_and_witnessed_body_to_independently_cut_
                             let enclosure = in_m(side.enclosure.stations_mm());
                             enclosed(enclosure, lo);
                             enclosed(enclosure, hi);
-                            let [a, b] = in_m(side.witness.stations_mm());
+                            let [a, b] = in_m(side.witness().unwrap().stations_mm());
                             assert!(a <= hi && lo <= b, "witness {a}..{b} outside {lo}..{hi}");
                             let chain = n
                                 .traffic()
@@ -467,6 +511,25 @@ fn handoff_footprint_projects_the_front_and_witnessed_body_to_independently_cut_
                         SWEEP_WORK_LIMIT,
                     );
                     assert!(swept.sides.unwrap().iter().all(Option::is_some));
+                    let reserved = |limit| {
+                        n.reserved_handoff_footprint_and_pose(
+                            &q,
+                            window,
+                            touching,
+                            rear_range(positions),
+                            limit,
+                        )
+                    };
+                    let (result, work) = reserved(SWEEP_WORK_LIMIT);
+                    let (foot, _) = result.unwrap();
+                    assert_eq!(foot.front_side, HandoffLaneSide::Source);
+                    assert!(foot.sides[0].as_ref().unwrap().witness().is_some());
+                    let target = foot.sides[1].as_ref().unwrap();
+                    assert!(target.enclosure.addresses().next().is_some());
+                    assert!(target.witness().is_none());
+                    assert!(!target.has_passed_station(0));
+                    assert!(!target.has_passed_station(u64::MAX));
+                    assert_eq!(reserved(work - 1).0.unwrap_err(), Failure::WorkLimit);
                 }
                 let a = at(11);
                 let b = at(12);
@@ -499,6 +562,18 @@ fn handoff_footprint_projects_the_front_and_witnessed_body_to_independently_cut_
                     half_width_m: 2.,
                     ..BODY
                 };
+                assert_eq!(
+                    n.reserved_handoff_footprint_and_pose(
+                        &q,
+                        window,
+                        outside,
+                        rear_range([rear[0]; 2]),
+                        SWEEP_WORK_LIMIT,
+                    )
+                    .0
+                    .unwrap_err(),
+                    Failure::Boundary
+                );
                 assert_eq!(
                     n.handoff_footprint(
                         &q,

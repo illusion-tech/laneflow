@@ -48,7 +48,7 @@ fn a_target_corner_proves_passage_before_the_front_midpoint_reaches_that_lane() 
         assert_eq!(foot.front_side, HandoffLaneSide::Source);
         let side = foot.sides[1].as_ref().unwrap();
         let [at_24m, at_26m] = stations(direction, [24, 26]);
-        let rear = side.witness.station_relation(at_24m);
+        let rear = side.witness().unwrap().station_relation(at_24m);
         assert_eq!(
             rear,
             if direction == RoadEditingLaneDirection::Forward {
@@ -98,7 +98,12 @@ fn a_body_point_reaches_the_target_stop_before_the_front_bumper_handoff() {
                     .unwrap()
                     .footprint;
                 assert_eq!(footprint.front_side, HandoffLaneSide::Source);
-                footprint.sides[1].as_ref().unwrap().witness.stations_mm()
+                footprint.sides[1]
+                    .as_ref()
+                    .unwrap()
+                    .witness()
+                    .unwrap()
+                    .stations_mm()
             };
             assert!(witness(8_500)[1] < 22_000);
             assert!(witness(10_000)[0] > 22_000);
