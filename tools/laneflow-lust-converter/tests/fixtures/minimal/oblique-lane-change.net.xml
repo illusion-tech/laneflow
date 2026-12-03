@@ -1,0 +1,10 @@
+<net version="0.27">
+  <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+  <edge id="oblique" from="start" to="end">
+    <lane id="oblique_0" index="0" speed="3" length="41" shape="7840.213000000,4916.409000000 7824.443769231,4954.255153846"/>
+    <lane id="oblique_1" index="1" speed="3" length="41" width="3.40" shape="7837.166846154,4915.139769231 7821.397615385,4952.985923077"/>
+    <lane id="oblique_2" index="2" speed="3" length="41" shape="7834.120692308,4913.870538462 7818.351461538,4951.716692308"/>
+  </edge>
+  <junction id="start" type="dead_end" incLanes="" intLanes=""/>
+  <junction id="end" type="dead_end" incLanes="oblique_0 oblique_1 oblique_2" intLanes=""/>
+</net>

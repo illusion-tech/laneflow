@@ -7,7 +7,7 @@ revised_date = "2026-12-03"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
@@ -339,9 +339,14 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
 接点，测试车辆能从 `--30528#29_1` 驶至 `--30528#27_1`。单独截取中间道路原始直弦的
 5–46 m 时，三个 3.20 m 来源路幅均无横移目标。在上述 3.40 m 中间路幅对照中，读回的
 物理共域长 41 m，原坐标下双向允许区间均为局部 2–40,998 mm；显式禁跨可撤销其中一个
-方向。使用夹具 `passenger1`，以 16 ms 步长、3 m/s 申请 25 m 后轴行程，原坐标下能定位
-前杠交接，但速度计划的行程求界用尽 4,096 项预算，车辆没有取得预约。将同一片段刚体变换
-到以起点和原行驶方向为轴的局部坐标后，两向均可逐拍交接、清尾并到站。
+方向。使用夹具 `passenger1`，以 16 ms 步长、3 m/s 申请 25 m 后轴行程时，旧版能在原坐标
+定位前杠交接，但两向的速度计划都在累计行程求界时用尽 4,096 项预算，未取得预约。
+
+原点位置和直弦朝向都会影响编译后曲面的误差界。旧版对两个世界坐标端点分别求界后相减，
+在原坐标的斜向片段上反复细分。现行算法用中点速度及其泰勒余项约束分段水平位移。
+保留同一 3.40 m 路幅、3,000 mm 净空分段上限与 5 mm 行程容差后，原坐标、仅平移、
+仅旋转及平移并旋转四组均能在标准预算内完成双向速度计划。#806 复验这一片段时可保留
+源坐标。两向工作数、旧版耗尽的位置和同制品对照见[行程预算调查][lust-travel-budget]。
 
 固定源的生产转换在 5–46 m 保留三条 3.20 m 车道及两个 0.10 m 具名支撑间隔。两段独立端部接回原线，两个原机动与中段共用同一制品。原坐标、相同步长、速度和 4,096 项预算下，两个方向均可获得预约、交接、清尾并到站。车尾进入间隔时的双侧占用可从 LFRS 8 冷恢复，下一拍及最终状态均与连续运行一致。全城几何与一万人口验收由 §3.6、§4 跟踪。固定输入、几何预算与复验入口见[设计任务][lust-lateral-issue]。
 
@@ -1142,6 +1147,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-lateral-support]: #lust-lateral-support
 [lust-seam-study]: https://github.com/illusion-tech/laneflow/issues/1664
 [lust-lateral-issue]: https://github.com/illusion-tech/laneflow/issues/1652
+[lust-travel-budget]: https://github.com/illusion-tech/laneflow/issues/1668
 [lust-lateral-straight]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L43455-L43459
 [lust-lateral-bend]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L45505-L45513
 [lust-lateral-connections]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L85236-L85242
