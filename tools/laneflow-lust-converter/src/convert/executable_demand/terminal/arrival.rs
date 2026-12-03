@@ -31,6 +31,80 @@ fn demand(trips: &[(&str, &str)]) -> String {
 }
 
 #[test]
+fn arrival_refit_preserves_the_controlled_lane_and_the_upstream_handoff() {
+    use crate::convert::routes::compiled::profile_class;
+
+    // C_0 的首弦和入口方向复现固定来源的中点切分。A 只接 B_0，只有 B_1 能进入 C。
+    // 一辆车在 C 内结束，另一辆越过 C 末端的停止线，进入 D。
+    let net = include_str!("../../../../tests/fixtures/minimal/arrival-refit.net.xml");
+    let signals = r#"<additional><tlLogic id="J3" type="static" programID="1" offset="0"><phase duration="30" state="G"/><phase duration="30" state="r"/></tlLogic></additional>"#;
+    let mut windows = Vec::new();
+    for (id, station, recovered) in [("carIn30171:1", 7_403, false), ("h66789c1:1", 13_895, true)] {
+        let due = demand(&[(id, "A B C"), ("through", "A B C D")]);
+        let data = convert_with_signals(net, signals, &due).unwrap();
+        assert_eq!(
+            data.topology.geometry_recovery.contains_key("sumo:C_0"),
+            recovered
+        );
+        let revision = checked_revision(&data.topology.network_lfca).unwrap();
+        let routes = read_route_catalog(
+            &revision,
+            &build_manifest_toml(&data, false).unwrap(),
+            data.routes_toml.as_ref().unwrap(),
+        )
+        .unwrap();
+        let cut = edge_ordinal(&revision, &format!("sumo:arrival.435f30.{station}")).unwrap();
+        let [tail, crossing, left, right] = ["sumo:C_0", "sumo::J3_0_0", "sumo:B_0", "sumo:B_1"]
+            .map(|key| edge_ordinal(&revision, key).unwrap());
+        let relations = revision.traffic().relations();
+        assert!(relations.stop_line_for_edge(cut).is_none());
+        let stop = relations.stop_line_for_edge(tail).unwrap();
+        let [gate] = relations.stop_line(stop).unwrap().gates() else {
+            panic!("one controlled maneuver")
+        };
+        let gate = relations.maneuver_gate(*gate).unwrap();
+        assert_eq!(gate.stop_line(), stop);
+        assert!(gate.signal_group().is_some());
+
+        assert_eq!(routes.len(), 2);
+        assert!(routes.values().any(|r| r.edges().last() == Some(&cut)));
+        assert!(
+            routes
+                .values()
+                .any(|r| r.edges().windows(3).any(|w| w == [cut, tail, crossing]))
+        );
+        let class = profile_class(&revision, "sumo:passenger1").unwrap();
+        let denied = edge_ordinal(&revision, "sumo:pedestrian_0").unwrap();
+        assert!(matches!(
+            revision.handoff_targets(denied, Some(class)),
+            Err(laneflow_static_network::vehicle::HandoffTargetsError::SourceDenied)
+        ));
+        let target = revision
+            .handoff_targets(left, Some(class))
+            .unwrap()
+            .find(|t| t.edges() == [left, right])
+            .unwrap();
+        let permitted: Vec<_> = target.allowed_stations_mm().collect();
+        assert!(!permitted.is_empty());
+        for route in routes.values() {
+            let [handoff] = route.handoffs() else {
+                panic!("B_0 to B_1 is required")
+            };
+            assert_eq!(handoff.source_index, 2);
+            assert!(permitted.contains(&handoff.stations_mm));
+            revision
+                .bind_route_handoff_window(
+                    revision.network_revision(),
+                    target.window(handoff.stations_mm),
+                )
+                .unwrap();
+        }
+        windows.push(permitted);
+    }
+    assert_eq!(windows[0], windows[1]);
+}
+
+#[test]
 fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
     let due = demand(&[
         ("车辆-1", "west"),

@@ -40,6 +40,7 @@ const PARTICIPANT_CLASS_KEY: &str = "car";
 pub(crate) const SUMO_LANE_WIDTH_METERS: f64 = 3.2;
 
 mod arrival;
+mod arrival_recovery;
 pub(crate) use arrival::{LaneCuts, layout_key};
 mod corridors;
 mod recovery;
@@ -189,8 +190,19 @@ fn compile_network_lfca_inner(
         approaches: &approach_edges,
         clamps: &clamps,
         keys: &keys,
+        arrival_programs: None,
         pinned_layout,
     };
+    if report.is_none() && !arrivals.roads.is_empty() {
+        return arrival_recovery::compile(
+            traffic,
+            traffic,
+            geometry,
+            weld_records,
+            internal_lanes,
+            arrivals,
+        );
+    }
     compile_graph(
         traffic,
         geometry,
@@ -248,7 +260,7 @@ fn compile_graph(
 
     #[cfg(test)]
     if matches!(mode, RecoveryMode::Network) {
-        observe::record_topology(traffic);
+        observe::record_topology(traffic, geometry.curves);
     }
     let (cuts, mut recovered) = add_edges(
         &mut builder,
@@ -303,18 +315,39 @@ fn compile_graph(
                 message: format!("{error:?}"),
             },
         )?,
-    )?;
-    let output = Compiler::new()
-        .compile(unit.build()?)
-        .map_err(|bundle| Error::Validation {
+    )
+    .inspect_err(|bundle| {
+        if let Some(plan) = geometry.arrival_programs {
+            plan.record(&cuts, bundle);
+        }
+    })?;
+    let output = Compiler::new().compile(unit.build()?).map_err(|bundle| {
+        if let Some(plan) = geometry.arrival_programs {
+            plan.record(&cuts, &bundle);
+        }
+        Error::Validation {
             stage: "compile",
             message: cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges),
-        })?;
+        }
+    })?;
     let network_lfca = emit_lfca(&output)?;
-    if !recovered.is_empty() {
+    let mut geometry_recovery = match geometry.arrival_programs {
+        Some(plan) => plan.verify(
+            traffic,
+            &cuts,
+            &output,
+            buffer.as_bytes(),
+            arrivals,
+            geometry,
+        )?,
+        None => BTreeMap::new(),
+    };
+    if !geometry_recovery.is_empty() {
+        arrival_recovery::check_revision(traffic, &cuts, &network_lfca, &geometry_recovery)?;
+    }
+    if !recovered.is_empty() || !geometry_recovery.is_empty() {
         recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
     }
-    let mut geometry_recovery = BTreeMap::new();
     if !recovered.is_empty() {
         for edge in &traffic.lane_graph.edges {
             if let Some(candidate) = recovered.remove(&edge.id) {
@@ -323,7 +356,9 @@ fn compile_graph(
                 geometry_recovery.insert(
                     edge.id.clone(),
                     super::report::RecoveredEdge {
-                        measurement: candidate.observation,
+                        measurement: super::report::RecoveryMeasurement::Internal(
+                            candidate.observation,
+                        ),
                         source_length_m: edge.length,
                         compiled_length_mm: length_mm,
                         source_length_delta_m: f64::from(length_mm) / 1_000.0 - edge.length,
@@ -499,11 +534,15 @@ struct EdgeGeometry<'a> {
     approaches: &'a HashSet<&'a str>,
     clamps: &'a geom::BoundaryClamps,
     keys: &'a HashMap<String, PathKeys>,
+    arrival_programs: Option<&'a arrival_recovery::Plan<'a>>,
     pinned_layout: bool,
 }
 
 impl EdgeGeometry<'_> {
     fn repair(&self, id: &str) -> Result<geom::RepairedCurve> {
+        if let Some(program) = self.arrival_programs.and_then(|p| p.selected.get(id)) {
+            return Ok(program.repaired.clone());
+        }
         let spatial = self.curves.get(id).ok_or_else(|| {
             Error::SumoModel(format!("lane edge {id:?} has no spatial centerline"))
         })?;
@@ -1115,6 +1154,7 @@ impl From<laneflow_compiler::DiagnosticBundle> for Error {
 #[cfg(test)]
 pub(crate) mod observe {
     use std::cell::RefCell;
+    use std::collections::HashMap;
 
     use laneflow_compiler::road_editing as re;
 
@@ -1137,6 +1177,7 @@ pub(crate) mod observe {
     #[derive(Default)]
     pub(crate) struct EmissionObservation {
         pub(crate) traffic: Option<TrafficPackage>,
+        pub(crate) welded_source_ends: HashMap<String, [f64; 3]>,
         pub(crate) source_module: Option<Vec<u8>>,
         pub(crate) maneuver_paths: Vec<ManeuverPath>,
         pub(crate) movements: Vec<Movement>,
@@ -1180,9 +1221,16 @@ pub(crate) mod observe {
         (output, observation)
     }
 
-    pub(super) fn record_topology(traffic: &TrafficPackage) {
+    pub(super) fn record_topology(
+        traffic: &TrafficPackage,
+        curves: &HashMap<&str, &crate::output::model::SpatialEdge>,
+    ) {
         ACTIVE.with(|slot| {
             if let Some(observation) = slot.borrow_mut().as_mut() {
+                observation.welded_source_ends = curves
+                    .iter()
+                    .filter_map(|(id, sp)| Some(((*id).to_owned(), sp.source_end_before_weld?)))
+                    .collect();
                 observation.maneuver_paths = traffic.maneuver_paths.clone();
                 observation.traffic = Some(traffic.clone());
                 observation.movements = traffic.movements.clone();

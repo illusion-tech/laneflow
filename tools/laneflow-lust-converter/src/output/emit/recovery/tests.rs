@@ -42,11 +42,11 @@ fn pinned_signal_components_recover_through_executable_emission() {
             .into_iter()
             .zip(obs.inputs)
             .map(|((id, _), input)| SpatialEdge {
+                source_end_before_weld: obs.welded_source_ends.get(&id).copied(),
                 traffic_edge_id: id,
                 centerline: Centerline {
                     points: input.points,
                 },
-                source_end_before_weld: None,
             })
             .collect(),
     };
@@ -63,6 +63,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
     let clamps = geom::boundary_clamps(&traffic, &curves).unwrap();
     let keys = path_keys(&traffic).unwrap();
     let geometry = EdgeGeometry {
+        arrival_programs: None,
         curves: &curves,
         approaches: &approaches,
         clamps: &clamps,
@@ -158,6 +159,25 @@ fn pinned_signal_components_recover_through_executable_emission() {
         pinned_layout: true,
         ..geometry
     };
+    {
+        use crate::convert::population::{is_population_candidate, select_population};
+        use crate::source::{PINNED_SOURCE_FILES, read_verified};
+        use crate::sumo::parse_due_routes_xml_filtered;
+        let mut vehicles = Vec::new();
+        for (index, file) in PINNED_SOURCE_FILES
+            .iter()
+            .filter(|f| f.relative_path.contains("DUERoutes/"))
+            .enumerate()
+        {
+            let xml = read_verified(files.source(), file.relative_path).unwrap();
+            vehicles.extend(
+                parse_due_routes_xml_filtered(&xml, index as u8, is_population_candidate).unwrap(),
+            );
+        }
+        let arrivals =
+            Arrivals::from_population(&net, &select_population(&vehicles, true).unwrap()).unwrap();
+        check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
+    }
     for (pair, paths, controllers, needs_biarc) in [
         (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
         (["sumo::-10666_5_0", "sumo::-10666_8_0"], 1, 0, true),
@@ -355,6 +375,111 @@ fn executable_pair_preserves_both_arrivals_and_rejects_an_incomplete_controller(
         error.contains("no qualified") && error.contains("sumo::J_1_0"),
         "{error}"
     );
+}
+
+fn check_source_arrival_components(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) {
+    for (road, station, path) in [
+        (
+            "--30528#10",
+            56_550,
+            "sumo:-9500:--30528#11_0-to---30528#10_0::-9500_1_0",
+        ),
+        (
+            "--30856#14",
+            149_869,
+            "sumo:-22900:--30856#14_1-to---30856#13_1::-22900_1_1",
+        ),
+        (
+            "--31066#3",
+            77_889,
+            "sumo:-12878:--31066#3_0-to---31066#2_0::-12878_1_0",
+        ),
+        (
+            "--32386#1",
+            14_270,
+            "sumo:-15532:--32386#1_0-to---32386#0_0::-15532_3_0",
+        ),
+        (
+            "-30384#4",
+            101,
+            "sumo:-27034:-30384#4_1-to--30384#5_1::-27034_0_1",
+        ),
+        (
+            "-31648#3",
+            79_823,
+            "sumo:-1046:-31648#3_0-to--31648#4_0::-1046_3_0",
+        ),
+        (
+            "-31818#16",
+            2_735,
+            "sumo:-19566:-31818#16_0-to--31818#17_0::-19566_0_0",
+        ),
+        (
+            "-32340#2",
+            128_387,
+            "sumo:-19538:-32340#2_0-to--32340#3_0::-19538_6_0",
+        ),
+        (
+            "--32938",
+            13_895,
+            "sumo:-13668:-32740#1_0-to---32938_0::-13668_1_0.:-13668_6_0",
+        ),
+    ] {
+        assert!(arrivals.roads[road].vehicles_at.contains_key(&station));
+        let mut component = Component {
+            paths: BTreeSet::from([path]),
+            ..Default::default()
+        }
+        .expand(traffic, |id| geometry.repair(id).is_err())
+        .unwrap();
+        component.include_road_lanes(traffic);
+        let part = component.clip(traffic);
+        let result = arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals);
+        if road != "--32938" {
+            assert!(
+                result.is_err(),
+                "unexpected recovery on {road} at {station}"
+            );
+            continue;
+        }
+        let (artifacts, cuts) = result.unwrap();
+        let id = "sumo:--32938_0";
+        assert_eq!(
+            cuts.lane(id)
+                .iter()
+                .map(|c| c.position_mm)
+                .collect::<Vec<_>>(),
+            [7_403, 10_649, 13_895, 18_966, 24_848]
+        );
+        assert!(matches!(
+            artifacts.geometry_recovery[id].measurement,
+            crate::output::report::RecoveryMeasurement::Arrival { .. }
+        ));
+        let users = arrival_users(traffic, id, geometry, |_| false).unwrap();
+        assert_eq!(
+            (users.maneuver_paths.len(), users.lane_graph.edges.len()),
+            (2, 6)
+        );
+        let (both, _) =
+            arrival_recovery::compile(&users, traffic, geometry, &[], internal, arrivals).unwrap();
+        assert_eq!(both.geometry_recovery[id], artifacts.geometry_recovery[id]);
+        assert!(both.geometry_recovery.contains_key("sumo::-13668_4_0"));
+        // 同一旧分量可单独编译，但完整来源中的另一条机动失效后必须拒绝。
+        let mut broken = traffic.clone();
+        let other = broken
+            .maneuver_paths
+            .iter_mut()
+            .find(|p| p.exit_edge_id == id && p.id != path)
+            .unwrap();
+        other.internal_edge_ids.clear();
+        let only = arrival_recovery::compile(&part, &broken, geometry, &[], internal, arrivals);
+        assert!(only.is_err(), "failed user outside the old component");
+    }
 }
 
 #[test]

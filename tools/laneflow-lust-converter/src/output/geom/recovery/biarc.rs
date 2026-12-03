@@ -3,6 +3,8 @@
 use super::*;
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 
+mod refined;
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Parameters {
@@ -41,6 +43,18 @@ struct Shape {
     handle_factors: [f64; 2],
 }
 
+fn tangent_scan(c: &Control, sampling: &mut Units) -> Result<Option<Vec<f64>>> {
+    sampling.sample((SCAN_STEPS + 1) as u64)?;
+    Ok(scan(&BezierSpan {
+        a: c[0],
+        c1: c[1],
+        c2: c[2],
+        b: c[3],
+        dir_a: c[4],
+        dir_b: c[5],
+    })
+    .0)
+}
 impl Shape {
     fn new(first: &Control, last: &Control, parameters: Parameters) -> Option<Self> {
         let (start, end) = (first[0], last[3]);
@@ -131,21 +145,11 @@ impl Shape {
         clamps: [Option<Vec3>; 2],
         budget: &mut SearchBudget,
     ) -> Result<Option<RepairedCurve>> {
-        let mut tables = Vec::with_capacity(self.curves.len());
-        for c in &self.curves {
-            budget.sampling.sample((SCAN_STEPS + 1) as u64)?;
-            tables.push(
-                scan(&BezierSpan {
-                    a: c[0],
-                    c1: c[1],
-                    c2: c[2],
-                    b: c[3],
-                    dir_a: c[4],
-                    dir_b: c[5],
-                })
-                .0,
-            );
-        }
+        let tables = self
+            .curves
+            .iter()
+            .map(|c| tangent_scan(c, &mut budget.sampling))
+            .collect::<Result<Vec<_>>>()?;
         for degrees in [1.89, 1.80, 1.93, 1.65, 1.50] {
             budget.partition()?;
             let counts: Vec<_> = tables
@@ -183,16 +187,8 @@ impl Shape {
     }
 }
 
-pub(super) fn search(
-    reference: &[Control],
-    source: &[Vec3],
-    clamps: [Option<Vec3>; 2],
-    reference_arc: f64,
-    old_fit: quality::Fit,
-    budget: &mut SearchBudget,
-    pool: &mut ProposalPool,
-) -> Result<()> {
-    let mut shapes = Vec::new();
+fn initial_parameters() -> Vec<Parameters> {
+    let mut families = Vec::new();
     for lead_fractions in [
         [0.0, 0.0],
         [0.125, 0.0],
@@ -205,35 +201,65 @@ pub(super) fn search(
         [0.25, 0.25],
     ] {
         for tangent_ratio in [1.0, 0.5, 2.0, 0.25, 4.0, 0.125, 8.0, FRAC_1_SQRT_2, SQRT_2] {
-            budget.sampling.sample(10)?;
-            let parameters = Parameters {
+            families.push(Parameters {
                 lead_fractions,
                 tangent_ratio,
-            };
-            if let Some(shape) =
-                Shape::new(&reference[0], &reference[reference.len() - 1], parameters)
-            {
+            });
+        }
+    }
+    families
+}
+
+pub(super) fn search(
+    reference: &[Control],
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    reference_arc: f64,
+    old_fit: quality::Fit,
+    budget: &mut SearchBudget,
+    pool: &mut ProposalPool,
+) -> Result<()> {
+    let first = &reference[0];
+    let last = &reference[reference.len() - 1];
+    for refined in [false, true] {
+        let families = if refined {
+            refined::parameters(first, last)
+        } else {
+            initial_parameters()
+        };
+        let mut shapes = Vec::with_capacity(families.len());
+        for parameters in families {
+            budget.sampling.sample(10)?;
+            if let Some(shape) = Shape::new(first, last, parameters) {
                 shapes.push((shape.rank(source, budget)?, shape));
             }
         }
-    }
-    shapes.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, shape) in shapes.into_iter().take(16) {
-        let fit = budget.fit(&shape.curves, source)?;
-        if fit.within(old_fit)
-            && let Some(repaired) = shape.emit(clamps, budget)?
-        {
-            pool.insert(
-                Proposal {
-                    repaired,
-                    method: Some(RecoveryMethod::TangentBiarc(shape.parameters)),
-                    controls: shape.curves,
-                    kept_knot: None,
-                    factors: shape.handle_factors,
-                    score: fit.score(),
-                },
-                reference_arc,
-            );
+        shapes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, shape) in shapes.into_iter().take(if refined { 32 } else { 16 }) {
+            let fit = budget.fit(&shape.curves, source)?;
+            if !fit.within(old_fit) {
+                continue;
+            }
+            let program = match shape.emit(clamps, budget)? {
+                None if refined => refined::emit(&shape, clamps, budget)?,
+                result => result,
+            };
+            if let Some(repaired) = program {
+                pool.insert(
+                    Proposal {
+                        repaired,
+                        method: Some(RecoveryMethod::TangentBiarc(shape.parameters)),
+                        controls: shape.curves,
+                        kept_knot: None,
+                        factors: shape.handle_factors,
+                        score: fit.score(),
+                    },
+                    reference_arc,
+                );
+            }
+        }
+        if !pool.programs.is_empty() {
+            break;
         }
     }
     Ok(())
@@ -242,6 +268,71 @@ pub(super) fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_entry_lead_recovers_the_complete_source_turn() {
+        let source = [
+            [0.0, 0.0, 0.0],
+            [-1.19, 0.0, -0.45],
+            [-3.44, 0.0, -2.78],
+            [-5.44, 0.0, -6.48],
+        ];
+        let clamps = [
+            unit([-0.93555, 0.0, -0.35320]),
+            unit([-0.38407, 0.0, -0.92330]),
+        ];
+        let options = candidates(&source, clamps).unwrap();
+        let selected = options.first().expect("qualified program for the turn");
+        let Some(RecoveryMethod::TangentBiarc(parameters)) = selected.observation.method else {
+            panic!("expected tangent arcs");
+        };
+        assert_eq!(parameters.lead_fractions, [1.0 / 16.0, 0.0]);
+        assert!(
+            selected
+                .observation
+                .candidate_fit_m
+                .within(selected.observation.reference_fit_m)
+        );
+    }
+
+    #[test]
+    fn independent_arc_counts_replay_chord_deviation_and_both_welds() {
+        let (entry, exit) = ([1.0, 0.0, 0.0], [0.0, 0.6, 0.8]);
+        let (start, end) = ([10.0, 20.0, 30.0], [18.0, 23.6, 34.8]);
+        let first = controls(SpanCurve::Line(start, end, entry));
+        let last = controls(SpanCurve::Line(start, end, exit));
+        let shape = Shape::new(
+            &first,
+            &last,
+            Parameters {
+                lead_fractions: [0.125, 0.25],
+                tangent_ratio: 2.0,
+            },
+        )
+        .unwrap();
+        let budget = || SearchBudget {
+            partitions: Units(32_768),
+            sampling: Units(32_000_000),
+            fit: Units(0),
+        };
+        // 第一段弧仅转约 1.41°，单弦的曲线偏差超过 10 mm，须独立增加弦数。
+        assert!(
+            shape
+                .emit([Some(entry), Some(exit)], &mut budget())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            refined::emit(&shape, [Some(entry), Some(exit)], &mut budget())
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            refined::emit(&shape, [Some(exit), Some(exit)], &mut budget())
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn short_turn_selects_tangent_arcs_after_existing_families() {

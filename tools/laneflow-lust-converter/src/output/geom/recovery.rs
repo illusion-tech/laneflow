@@ -1,6 +1,7 @@
 //! 保持焊接点与端点切向的内部边几何恢复，使用与参考发射相同的规范坐标。
 
 use super::*;
+pub(in crate::output) mod arrival;
 mod biarc;
 pub(crate) mod quality;
 mod retained;
