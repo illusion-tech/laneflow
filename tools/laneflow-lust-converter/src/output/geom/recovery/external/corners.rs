@@ -21,8 +21,6 @@ pub(in crate::output::geom::recovery) struct Parameters {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     centered_steps: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    omitted_terminal_knot: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     arrival_adjustment: Option<arrival::Adjustment>,
 }
 
@@ -50,7 +48,6 @@ struct Limits {
 }
 struct Context<'a> {
     source: &'a [Vec3],
-    omitted: Option<usize>,
     clamps: [Option<Vec3>; 2],
     reference: &'a evaluate::Reference<'a>,
 }
@@ -180,7 +177,6 @@ fn adjust_retained(
     let reference = evaluate::Reference::new(declared)?;
     let ctx = Context {
         source,
-        omitted: None,
         clamps,
         reference: &reference,
     };
