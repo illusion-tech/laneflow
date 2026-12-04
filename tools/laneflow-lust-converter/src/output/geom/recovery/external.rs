@@ -426,43 +426,46 @@ fn adjust_arrivals(
         }
         seeds.push((seed, points));
     }
-    for (seed, points) in seeds {
-        let evidence = &pool[seed].observation;
-        let reference = Reference {
-            fit: evidence.reference_fit_m,
-            lengths: evidence.reference_length_estimates_m,
-            source_arc: evidence.source_shape_m,
-        };
-        for action in [
-            knot::Action::Remove,
-            knot::Action::AlignRun,
-            knot::Action::AlignKnot,
-        ] {
-            budget.stage = "arrival knot adjustment";
-            budget.take(Resource::Attempts, 1)?;
-            let charge = |samples, distances| {
-                budget.take(Resource::Distance, distances)?;
-                budget.take(Resource::Sampling, samples)
+    use knot::Action;
+    // 所有原调整均失败后，才让靠近端弦的短弦组沿支撑弦平移。
+    for actions in [
+        &[Action::Remove, Action::AlignRun, Action::AlignKnot][..],
+        &[Action::AlignTerminalRun][..],
+    ] {
+        for (seed, points) in &seeds {
+            let evidence = &pool[*seed].observation;
+            let reference = Reference {
+                fit: evidence.reference_fit_m,
+                lengths: evidence.reference_length_estimates_m,
+                source_arc: evidence.source_shape_m,
             };
-            let Some((points, edits)) = knot::adjust(&points, cuts, action, 1, charge) else {
-                continue;
-            };
-            let shape = search::Shape {
-                points,
-                method: RecoveryMethod::ExternalArrival { seed },
-                station_error_m: 0.,
-            };
-            if let Some(mut candidate) = qualify(
-                shape,
-                source,
-                clamps,
-                &reference,
-                budget,
-                station,
-                (GeometryDirectionProfile::Compact5Deg, None),
-            ) {
-                candidate.observation.arrival_knot_edits = edits;
-                return Some(candidate);
+            for &action in actions {
+                budget.stage = "arrival knot adjustment";
+                budget.take(Resource::Attempts, 1)?;
+                let charge = |samples, distances| {
+                    budget.take(Resource::Distance, distances)?;
+                    budget.take(Resource::Sampling, samples)
+                };
+                let Some((points, edits)) = knot::adjust(points, cuts, action, 1, charge) else {
+                    continue;
+                };
+                let shape = search::Shape {
+                    points,
+                    method: RecoveryMethod::ExternalArrival { seed: *seed },
+                    station_error_m: 0.,
+                };
+                if let Some(mut candidate) = qualify(
+                    shape,
+                    source,
+                    clamps,
+                    &reference,
+                    budget,
+                    station,
+                    (GeometryDirectionProfile::Compact5Deg, None),
+                ) {
+                    candidate.observation.arrival_knot_edits = edits;
+                    return Some(candidate);
+                }
             }
         }
     }
