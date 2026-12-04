@@ -106,8 +106,12 @@ footer 使用 `Refs: #<id>`；标题带 `!` 时必须有 `BREAKING CHANGE:`。�
 
 Harness: <已登记的执行框架 ID，如 openai/codex/desktop>
 Model: <提交时实际模型的已登记规范 ID>
+Agent-Run: <可选：已启用 art 遥测时填写 run_<26 位小写 ULID>>
 Refs: #<id>
 ```
+
+已启用本地遥测开关 `git config laneflow.telemetry.enabled`（或未设置待确认）时，按
+`.agents/skills/laneflow-agent-telemetry/SKILL.md` 完成询问、初始化与 `Agent-Run:` 关联。
 
 关闭 Cursor 的 Commit Attribution / PR Attribution，CLI 再把 `attribution.attributeCommitsToAgent`
 和 `attribution.attributePRsToAgent` 设为 `false`。Codex 不再使用已删除的 `commit_attribution`，

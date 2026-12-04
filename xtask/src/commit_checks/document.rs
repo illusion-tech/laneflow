@@ -328,6 +328,7 @@ fn controlled_key(token: &str) -> Option<&'static str> {
     [
         "Harness",
         "Model",
+        "Agent-Run",
         "Co-authored-by",
         "Made-with",
         "Refs",

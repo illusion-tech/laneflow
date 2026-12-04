@@ -24,6 +24,9 @@
   集成边界。
 - `skills/laneflow-pre-1-0/SKILL.md`：1.0 前的开发态度。当前树只留一套正本，不为
   弯路堆兼容；G1/ADR 可改写。发布后失效。
+- `skills/laneflow-agent-telemetry/SKILL.md`：可选 AI Agent 运行遥测（`art`）接入
+  工作流，包含跨 worktree 本地开关三态判定、自主初始化、标准 Run 生命周期与无适
+  配器 Harness 建单跟踪。
 
 ## 使用方式
 

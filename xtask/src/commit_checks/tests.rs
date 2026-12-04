@@ -1406,6 +1406,202 @@ fn unparsed_multiple_invalid_footer_candidates_each_locate_their_own_line() {
     assert!(value_errors[1].contains("Closes: bad2"), "{value_errors:?}");
 }
 
+const VALID_AGENT_RUN: &str = "run_01kbg8m2q4r6t8v9x0z2b4d6f8";
+
+#[test]
+fn accepts_valid_agent_run_trailer_after_harness_and_model() {
+    let message = format!(
+        "docs(governance): 接入运行引用\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nAgent-Run: {VALID_AGENT_RUN}\nRefs: #1684\n"
+    );
+
+    assert!(
+        validate_message("0123456789abcdef", &message).is_empty(),
+        "{:?}",
+        validate_message("0123456789abcdef", &message)
+    );
+}
+
+#[test]
+fn accepts_valid_agent_run_with_coauthor_and_breaking_change() {
+    let message = "feat(runtime)!: 调整 tick API\n\ntick 间隔改由调用方显式传入，避免默认值掩盖宿主帧率。\n\nBREAKING CHANGE: TickInput.delta_time_ms 从可选改为必填。\n\nCo-authored-by: Ada Lovelace <ada@example.com>\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nAgent-Run: run_7zzzzzzzzzzzzzzzzzzzzzzzzz\nRefs: #1684\n";
+
+    assert!(
+        validate_message("0123456789abcdef", message).is_empty(),
+        "{:?}",
+        validate_message("0123456789abcdef", message)
+    );
+}
+
+#[test]
+fn accepts_ai_commit_without_optional_agent_run() {
+    let message = "\
+docs(governance): 省略可选运行引用
+
+Harness: anthropic/claude-code/cli
+Model: anthropic/claude-opus-5-5
+Refs: #1684
+";
+
+    assert!(validate_message("0123456789abcdef", message).is_empty());
+}
+
+#[test]
+fn rejects_standalone_agent_run_without_harness_and_model() {
+    let message =
+        format!("docs(governance): 孤立运行引用\n\nAgent-Run: {VALID_AGENT_RUN}\nRefs: #1684\n");
+
+    let errors = validate_message("0123456789abcdef", &message);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("第 3 行") && error.contains("仅在存在成对")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn rejects_duplicate_agent_run_trailers() {
+    let message = format!(
+        "docs(governance): 重复运行引用\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nAgent-Run: {VALID_AGENT_RUN}\nAgent-Run: run_01kbg8m2q4r6t8v9x0z2b4d6f9\nRefs: #1684\n"
+    );
+
+    let errors = validate_message("0123456789abcdef", &message);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("`Agent-Run:` 只能出现一次")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn rejects_misplaced_agent_run_trailers() {
+    let before_harness = format!(
+        "docs(governance): 错位运行引用\n\nAgent-Run: {VALID_AGENT_RUN}\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nRefs: #1684\n"
+    );
+    let errors = validate_message("0123456789abcdef", &before_harness);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("必须紧跟在 `Model:` 的下一行")),
+        "{errors:?}"
+    );
+
+    let between_harness_and_model = format!(
+        "docs(governance): 夹在中间\n\nHarness: anthropic/claude-code/cli\nAgent-Run: {VALID_AGENT_RUN}\nModel: anthropic/claude-opus-5-5\nRefs: #1684\n"
+    );
+    let errors = validate_message("0123456789abcdef", &between_harness_and_model);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("`Harness:` 必须紧邻写在 `Model:` 的前一行")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("必须紧跟在 `Model:` 的下一行")),
+        "{errors:?}"
+    );
+
+    let gap_after_model = format!(
+        "docs(governance): 中间插入其他字段\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nCo-authored-by: Ada Lovelace <ada@example.com>\nAgent-Run: {VALID_AGENT_RUN}\nRefs: #1684\n"
+    );
+    let errors = validate_message("0123456789abcdef", &gap_after_model);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("必须紧跟在 `Model:` 的下一行")),
+        "{errors:?}"
+    );
+
+    let after_refs = format!(
+        "docs(governance): 写在 Refs 之后\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nRefs: #1684\nAgent-Run: {VALID_AGENT_RUN}\n"
+    );
+    let errors = validate_message("0123456789abcdef", &after_refs);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("`Agent-Run:` 必须位于 `Refs:` / `Closes:` 之前")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn rejects_non_canonical_agent_run_key_and_formatting() {
+    let wrong_case = format!(
+        "docs(governance): 大小写错误\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nagent-run: {VALID_AGENT_RUN}\nRefs: #1684\n"
+    );
+    let errors = validate_message("0123456789abcdef", &wrong_case);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("`Agent-Run:` 键名大小写必须精确")),
+        "{errors:?}"
+    );
+
+    let space_before_colon = format!(
+        "docs(governance): 冒号前有空格\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nAgent-Run : {VALID_AGENT_RUN}\nRefs: #1684\n"
+    );
+    let errors = validate_message("0123456789abcdef", &space_before_colon);
+    assert!(
+        errors.iter().any(|error| error.contains("写法不规范")),
+        "{errors:?}"
+    );
+
+    let outside_trailer_block = format!(
+        "docs(governance): 写在正文段落\n\nAgent-Run: {VALID_AGENT_RUN}\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nRefs: #1684\n"
+    );
+    let errors = validate_message("0123456789abcdef", &outside_trailer_block);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("第 3 行") && error.contains("没有被 Git 认成 trailer")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn rejects_invalid_agent_run_values_with_span() {
+    let cases = [
+        ("bad_01kbg8m2q4r6t8v9x0z2b4d6f8", "必须以 `run_` 开头"),
+        (
+            "run_01kbg8m2q4r6t8v9x0z2b4d6f",
+            "总长度必须为 30 个 ASCII 字节",
+        ),
+        (
+            "run_01kbg8m2q4r6t8v9x0z2b4d6f89",
+            "总长度必须为 30 个 ASCII 字节",
+        ),
+        ("run_01KBG8M2Q4R6T8V9X0Z2B4D6F8", "小写 Crockford Base32"),
+        ("run_01kbg8m2q4r6t8v9x0z2b4d6fi", "小写 Crockford Base32"),
+        ("run_01kbg8m2q4r6t8v9x0z2b4d6fl", "小写 Crockford Base32"),
+        ("run_01kbg8m2q4r6t8v9x0z2b4d6fo", "小写 Crockford Base32"),
+        ("run_01kbg8m2q4r6t8v9x0z2b4d6fu", "小写 Crockford Base32"),
+        ("run_80000000000000000000000000", "首字符必须为 `0`–`7`"),
+        ("run_z0000000000000000000000000", "首字符必须为 `0`–`7`"),
+    ];
+
+    for (invalid_id, expected_fragment) in cases {
+        let message = format!(
+            "docs(governance): 非法运行 ID\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nAgent-Run: {invalid_id}\nRefs: #1684\n"
+        );
+        let rendered =
+            commit_message_errors("0123456789abcdef", "Human", "human@example.com", &message);
+        let hit = rendered
+            .iter()
+            .find(|error| error.contains(expected_fragment))
+            .unwrap_or_else(|| {
+                panic!("{invalid_id}: 期望包含 {expected_fragment:?}，实际: {rendered:?}")
+            });
+        assert!(hit.contains("第 5 行"), "{invalid_id}: {hit}");
+        assert!(
+            hit.contains(&"^".repeat(invalid_id.len())),
+            "{invalid_id}: {hit}"
+        );
+    }
+}
+
 fn temp_message_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("laneflow-xtask-{name}-{}.txt", std::process::id()))
 }
