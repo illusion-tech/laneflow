@@ -79,42 +79,6 @@ impl Stop {
         Error::SumoModel(format!("budget_stopped: {limit}, {domain}"))
     }
 }
-
-/// 只识别本轮局部额度。整边停止或合并了其他停止原因时不得继续。
-pub(super) fn local_window_only(error: &Error) -> bool {
-    let Error::SumoModel(reason) = error else {
-        return false;
-    };
-    [
-        BudgetStop::Partitions,
-        BudgetStop::Sampling,
-        BudgetStop::SourceFit,
-    ]
-    .into_iter()
-    .any(|resource| {
-        let stop = Stop {
-            resource,
-            limit: Limit::SharedTurnWindow,
-        };
-        matches!(stop.error(), Error::SumoModel(s) if *reason == s)
-    })
-}
-
-#[test]
-fn other_stops_cannot_resume_as_a_local_window() {
-    let local = Stop {
-        resource: BudgetStop::Sampling,
-        limit: Limit::SharedTurnWindow,
-    };
-    let edge = Stop {
-        limit: Limit::RemainingEdgeBudget,
-        ..local
-    };
-    assert!(local_window_only(&local.error()));
-    assert!(!local_window_only(&edge.error()));
-    let both = combine_stops(Some(local.error()), Some(edge.error())).unwrap();
-    assert!(!local_window_only(&both));
-}
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Half {
