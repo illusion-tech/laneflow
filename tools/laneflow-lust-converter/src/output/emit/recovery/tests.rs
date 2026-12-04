@@ -196,6 +196,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         check_source_angle_component(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_bearing_component(&traffic, fixed_geometry, &internal, &arrivals);
         check_arrival_corner_component(&traffic, fixed_geometry, &internal, &arrivals);
+        check_arrival_fillet_users(&traffic, fixed_geometry, &internal, &arrivals);
     }
     for (pair, paths, controllers, needs_biarc) in [
         (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
@@ -522,6 +523,43 @@ fn check_arrival_corner_component(
         assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
     }
     assert!(arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).is_err());
+}
+
+fn check_arrival_fillet_users(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) {
+    let compact = EdgeGeometry {
+        direction: GeometryDirectionProfile::Compact5Deg,
+        ..geometry
+    };
+    let original = "sumo:--32386#1_0";
+    let fillet = "sumo:--30422_0";
+    let users = arrival_users(traffic, original, compact, |_| false).unwrap();
+    assert_eq!(
+        (users.maneuver_paths.len(), users.lane_graph.edges.len()),
+        (21, 46)
+    );
+    let (artifact, cuts) =
+        arrival_recovery::compile(&users, traffic, compact, &[], internal, arrivals).unwrap();
+    assert!(matches!(
+        artifact.geometry_recovery[original].measurement,
+        crate::output::report::RecoveryMeasurement::Arrival { .. }
+    ));
+    let info = serde_json::to_value(&artifact.geometry_recovery[fillet]).unwrap();
+    assert!(info["externalFillet"]["arrivalAdjustment"].is_object());
+    let revision =
+        crate::convert::routes::compiled::checked_revision(&artifact.network_lfca).unwrap();
+    for (id, position) in [(original, 14_270), (fillet, 18_099)] {
+        let cut = cuts
+            .lane(id)
+            .iter()
+            .find(|c| c.is_arrival && c.position_mm == position)
+            .unwrap();
+        assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
+    }
 }
 
 fn check_source_angle_component(

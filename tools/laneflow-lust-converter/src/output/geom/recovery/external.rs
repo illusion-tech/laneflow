@@ -38,6 +38,8 @@ pub(super) struct Fillet {
     radius: Radius,
     start_chords: usize,
     end_chords: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arrival_adjustment: Option<corners::Adjustment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -305,11 +307,19 @@ pub(in crate::output) fn candidates_for_profile(
                     mode,
                 );
             }
-            if pool.is_empty()
-                && budget.stopped.is_none()
+            if budget.stopped.is_none()
                 && direction == GeometryDirectionProfile::Compact5Deg
+                && pool.iter().all(|c| {
+                    matches!(
+                        c.observation.method,
+                        Some(
+                            RecoveryMethod::ExternalFillet(_)
+                                | RecoveryMethod::ExternalSourceCorners(_)
+                        )
+                    )
+                })
             {
-                // 局部预筛额度可用尽；已计费的全边预算仍约束紧凑档的搜索与资格复核。
+                // 空池搜索紧凑折角。原池非空时仅处理整池被真实切点阻塞的圆角。
                 let mode = corners::SearchMode::with_arrivals(arrival_fractions, &mut budget);
                 corners::fill(
                     spatial,

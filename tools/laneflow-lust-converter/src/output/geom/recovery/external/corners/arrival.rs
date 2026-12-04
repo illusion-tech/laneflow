@@ -3,11 +3,11 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Adjustment {
+pub(in crate::output::geom::recovery::external) struct Adjustment {
     source_station_fraction: f64,
-    first_knot: usize,
-    last_knot: usize,
-    chord: usize,
+    first_knot: u16,
+    last_knot: u16,
+    chord: u16,
     scale: f64,
     shift_m: f64,
 }
@@ -175,9 +175,9 @@ impl Neighborhood {
             self.place(points, factor, shift),
             Adjustment {
                 source_station_fraction: fraction,
-                first_knot: self.first,
-                last_knot: self.last,
-                chord,
+                first_knot: u16::try_from(self.first).ok()?,
+                last_knot: u16::try_from(self.last).ok()?,
+                chord: u16::try_from(chord).ok()?,
                 scale: factor,
                 shift_m: shift,
             },
@@ -196,9 +196,6 @@ struct Search<'a> {
 
 impl Search<'_> {
     fn adjust(&mut self, seed: &search::Shape, ctx: &Context<'_>) -> Option<()> {
-        let RecoveryMethod::ExternalSourceCorners(parameters) = seed.method else {
-            return Some(());
-        };
         let points = &seed.points;
         let n = points.len();
         let requests = self.arrivals.len();
@@ -250,21 +247,24 @@ impl Search<'_> {
                     [1, 28 * n + 32, 9 * n + 20],
                 )?;
                 if let Some((trial, adjustment)) = run.align(points, fraction, chord, factor) {
-                    self.retain(
-                        trial,
-                        Parameters {
-                            arrival_adjustment: Some(adjustment),
-                            ..parameters
-                        },
-                        ctx,
-                    )?;
+                    let mut method = seed.method;
+                    match &mut method {
+                        RecoveryMethod::ExternalSourceCorners(p) => {
+                            p.arrival_adjustment = Some(adjustment)
+                        }
+                        RecoveryMethod::ExternalFillet(p) => {
+                            p.arrival_adjustment = Some(adjustment)
+                        }
+                        _ => return Some(()),
+                    }
+                    self.retain(trial, method, ctx)?;
                 }
             }
         }
         Some(())
     }
 
-    fn retain(&mut self, points: Path, parameters: Parameters, ctx: &Context<'_>) -> Option<()> {
+    fn retain(&mut self, points: Path, method: RecoveryMethod, ctx: &Context<'_>) -> Option<()> {
         let n = points.len();
         self.local.take(
             self.budget,
@@ -310,7 +310,7 @@ impl Search<'_> {
                     search::Shape {
                         points,
                         station_error_m: score.station_m,
-                        method: RecoveryMethod::ExternalSourceCorners(parameters),
+                        method,
                     },
                 );
             }
