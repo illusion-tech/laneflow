@@ -1,16 +1,20 @@
 //! 以来源弦方向细分固定转向，用各方向的支撑线分配超过最短弦长的位移。
 use super::*;
 
-pub(super) const END_OFFSETS: [[f64; 2]; 8] = [
-    [0.90, -0.90],
-    [0., 0.],
-    [-0.90, 0.90],
-    [0.90, 0.90],
-    [-0.90, -0.90],
-    [0.50, -0.50],
-    [0.90, 0.],
-    [0., -0.90],
-];
+const fn end_offsets(limit: f64) -> [[f64; 2]; 8] {
+    [
+        [limit, -limit],
+        [0., 0.],
+        [-limit, limit],
+        [limit, limit],
+        [-limit, -limit],
+        [0.50, -0.50],
+        [limit, 0.],
+        [0., -limit],
+    ]
+}
+
+pub(super) const END_OFFSETS: [[f64; 2]; 8] = end_offsets(0.90);
 pub(super) const HEADING_STEPS: [f64; 3] = [1.94, 1.87, 1.72];
 pub(super) const MINIMUM_CHORDS: [f64; 2] = [0.10055, 0.1025];
 pub(super) const ANCHORS: [SourceDirections; 3] = [
@@ -293,6 +297,7 @@ fn shortlist(
     old: quality::Fit,
     budget: &mut SearchBudget,
     compact: bool,
+    tight: bool,
 ) -> Result<Vec<Ranked>> {
     let start = bearing(entry);
     let turn = wrapped(bearing(exit) - start);
@@ -301,7 +306,9 @@ fn shortlist(
         .curve_to_source_estimate_m
         .max(old.source_to_curve_estimate_m)
         .max(0.001);
-    let steps: &[f64] = if compact {
+    let steps: &[f64] = if tight {
+        &[4.935, 4.86]
+    } else if compact {
         &[4.91, 4.82]
     } else {
         &HEADING_STEPS
@@ -317,7 +324,12 @@ fn shortlist(
         &[Spacing::Uniform]
     };
     let mut ranked = Vec::<Ranked>::new();
-    for offsets in END_OFFSETS {
+    let offsets = if tight {
+        end_offsets(0.925)
+    } else {
+        END_OFFSETS
+    };
+    for offsets in offsets {
         let [a, b] = offsets.map(|degrees| sign * degrees.to_radians());
         let adjusted = wrapped(turn + b - a);
         if adjusted * turn <= 0. {
@@ -399,6 +411,8 @@ pub(super) fn coarse_fit_ratio(
 
 pub(super) struct Rounding<'a> {
     pub(super) direction: GeometryDirectionProfile,
+    /// 顶点预筛腾出名额后才用更靠近方向上限的格点。
+    pub(super) tight: bool,
     pub(super) transitions_left: &'a mut u64,
 }
 
@@ -413,6 +427,7 @@ pub(super) fn search(
 ) -> Result<Vec<Ranked>> {
     let Rounding {
         direction,
+        tight,
         transitions_left,
     } = rounding;
     let compact = direction == GeometryDirectionProfile::Compact5Deg;
@@ -423,7 +438,7 @@ pub(super) fn search(
         return Ok(Vec::new());
     }
     let mut emitted = 0;
-    let ranked = shortlist(points, entry, exit, old, budget, compact)?;
+    let ranked = shortlist(points, entry, exit, old, budget, compact, tight)?;
     for item in &ranked {
         let raw = &item.points;
         let mut parameters = item.parameters;
@@ -503,6 +518,29 @@ pub(super) fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outlying_heading_vertices_leave_room_for_a_strict_source_turn() {
+        let source = [
+            [0.; 3],
+            [-0.77, 0., -2.74],
+            [-0.48, 0., -5.07],
+            [-0.42, 0., -5.16],
+        ];
+        let clamps = [
+            Some([-0.37266, 0., -0.92797]),
+            Some([0.56912, 0., -0.82226]),
+        ];
+        let candidates =
+            candidates_for_profile(&source, clamps, GeometryDirectionProfile::Compact5Deg).unwrap();
+        assert!(!candidates.is_empty());
+        for candidate in candidates {
+            let o = candidate.observation;
+            assert!(matches!(o.method, Some(RecoveryMethod::SourceTurn(_))));
+            assert!(o.candidate_fit_m.within(o.reference_fit_m));
+            assert!(o.authored_fit_m.unwrap().within(o.reference_fit_m));
+        }
+    }
 
     #[test]
     fn compact_nonuniform_grid_keeps_welds_and_passes_both_dense_fits() {
@@ -595,7 +633,7 @@ mod tests {
                 sampling: Units(sampling),
                 fit: Units(32_000_000),
             };
-            assert!(shortlist(&points, entry, exit, old, &mut budget, false).is_err());
+            assert!(shortlist(&points, entry, exit, old, &mut budget, false, false).is_err());
         }
     }
 }

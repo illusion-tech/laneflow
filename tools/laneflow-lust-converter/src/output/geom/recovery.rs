@@ -504,6 +504,7 @@ fn select_short_candidates(
     // 所有阶段合计审查至多八项，局部耗尽仍允许后检已保留的候选。
     let mut deferred_shared = Vec::new();
     let mut deferred_heading = Vec::new();
+    let mut offered = strict.len();
     let additional = [
         CompactFamily::HeadingChain,
         CompactFamily::SharedTurn,
@@ -570,6 +571,7 @@ fn select_short_candidates(
                     &mut pool,
                     source_turn::Rounding {
                         direction,
+                        tight: offered >= POOL,
                         transitions_left: &mut transitions_left,
                     },
                 )
@@ -596,6 +598,7 @@ fn select_short_candidates(
                 stopped
             }
         };
+        offered += pool.programs.len();
         (pool.programs, stop)
     });
     let strict = review.select(
@@ -767,6 +770,7 @@ fn search(
             &mut pool,
             source_turn::Rounding {
                 direction: GeometryDirectionProfile::Balanced2Deg,
+                tight: false,
                 transitions_left: &mut transitions_left,
             },
         )?
