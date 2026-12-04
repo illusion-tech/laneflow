@@ -23,6 +23,8 @@ const OFFSETS: [[f64; 2]; 10] = [
 pub(super) struct Parameters {
     end_chord_offsets_degrees: [f64; 2],
     max_heading_increment_degrees: f64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    deferred_reference_review: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -221,8 +223,9 @@ pub(super) fn search(
     old: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
-    direction: GeometryDirectionProfile,
+    mut policy: ReviewPolicy<'_>,
 ) -> Result<()> {
+    let direction = policy.direction();
     let [Some(entry), Some(exit)] = clamps else {
         return Ok(());
     };
@@ -272,27 +275,26 @@ pub(super) fn search(
             let parameters = Parameters {
                 end_chord_offsets_degrees: offsets,
                 max_heading_increment_degrees: gap,
+                deferred_reference_review: false,
             };
             ranked.push((score, parameters, repaired, cs));
             ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
             ranked.truncate(REVIEWED_SHAPES);
         }
     }
-    for (_, parameters, repaired, controls) in ranked {
+    for (_, mut parameters, repaired, controls) in ranked {
         let fit = budget.fit(&controls, points)?;
-        if fit.within(old) {
-            pool.insert(
-                Proposal {
-                    repaired,
-                    controls,
-                    factors: [0.; 2],
-                    method: Some(RecoveryMethod::HeadingChain(parameters)),
-                    kept_knot: None,
-                    score: fit.score(),
-                },
-                reference_arc,
-            );
-        }
+        let preferred = fit.within(old);
+        parameters.deferred_reference_review = !preferred;
+        let proposal = Proposal {
+            repaired,
+            controls,
+            factors: [0.; 2],
+            method: Some(RecoveryMethod::HeadingChain(parameters)),
+            kept_knot: None,
+            score: fit.score(),
+        };
+        policy.submit(proposal, preferred, pool, reference_arc);
     }
     Ok(())
 }
@@ -300,6 +302,25 @@ pub(super) fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_heading_chain_can_qualify_against_the_dense_reference() {
+        let source = [[0., 1., 0.], [4.4, 1., 0.36], [4.6, 1., 0.45]];
+        let clamps = [0.9_f64, 25.5].map(|angle| {
+            let (z, x) = angle.to_radians().sin_cos();
+            Some([x, 0., z])
+        });
+        let compact =
+            candidates_for_profile(&source, clamps, GeometryDirectionProfile::Compact5Deg).unwrap();
+        let candidate = compact.first().expect("稠密参考下合格的等转角链");
+        let Some(RecoveryMethod::HeadingChain(p)) = candidate.observation.method else {
+            panic!("expected heading chain");
+        };
+        assert!(p.deferred_reference_review);
+        let obs = &candidate.observation;
+        assert!(obs.authored_fit_m.unwrap().within(obs.reference_fit_m));
+        assert!(obs.candidate_fit_m.within(obs.reference_fit_m));
+    }
 
     #[test]
     fn a_horizontal_turn_recovers_only_in_the_internal_pool() {

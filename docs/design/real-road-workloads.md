@@ -551,10 +551,11 @@ Spatial contract 在本 ID 下解决。
 试探从原整边余额扣费。拼接后复查规范弦长、端向，以及编制和规范点列各自的双向来源拟合。
 选中该方案时，`endCompensation` 记录每端实际采用的角步长、首次反向转角比例和反向步数。
 
-共用接点搜索保留的四个点列中，有些通过方向和弦长检查，但双向拟合超出稀疏参考的估计值。
+共用接点和等转角弦链搜索各自保留至多四个点列。有些点列通过方向和弦长检查，
+但双向拟合超出稀疏参考的估计值。
 稀疏估计可能低于稠密参考的实测值。5° 档在前述构造均未通过且仍有资格名额时，
-对这些点列去重排序，按原稠密参考分别验证编制和规范点列的双向拟合。去重和复核计入
-原逐边额度，选中时在 `sharedTurn` 中记录 `deferredReferenceReview`。
+先对共用接点再对等转角弦链逐组去重排序，按原稠密参考分别验证编制和规范点列的双向拟合。
+去重和复核计入原逐边额度。选中时在 `sharedTurn` 或 `headingChain` 中记录 `deferredReferenceReview`。
 
 [lust-direction-decision]: https://github.com/illusion-tech/laneflow/issues/790
 

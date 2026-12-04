@@ -314,11 +314,6 @@ fn collect(
     Ok(())
 }
 
-pub(super) enum ReviewPolicy<'a> {
-    Balanced,
-    Compact { retained: &'a mut Vec<Proposal> },
-}
-
 pub(super) fn search(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -328,10 +323,7 @@ pub(super) fn search(
     pool: &mut ProposalPool,
     mut policy: ReviewPolicy<'_>,
 ) -> Result<Option<Error>> {
-    let direction = match policy {
-        ReviewPolicy::Balanced => GeometryDirectionProfile::Balanced2Deg,
-        ReviewPolicy::Compact { .. } => GeometryDirectionProfile::Compact5Deg,
-    };
+    let direction = policy.direction();
     let [Some(entry), Some(exit)] = clamps else {
         return Ok(None);
     };
@@ -382,9 +374,6 @@ pub(super) fn search(
         };
         let fit = budget.fit(&controls, points)?;
         let preferred = fit.within(old);
-        if !preferred && matches!(&policy, ReviewPolicy::Balanced) {
-            continue;
-        }
         method.budget_stop = stopped;
         method.deferred_reference_review = !preferred;
         let proposal = Proposal {
@@ -395,11 +384,7 @@ pub(super) fn search(
             kept_knot: None,
             score: fit.score(),
         };
-        if preferred {
-            pool.insert(proposal, reference_arc);
-        } else if let ReviewPolicy::Compact { retained } = &mut policy {
-            retained.push(proposal);
-        }
+        policy.submit(proposal, preferred, pool, reference_arc);
     }
     Ok(stopped.map(Stop::error))
 }

@@ -457,12 +457,14 @@ fn short_candidates_for_profile(
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
     // 惰性搜索：先选原有资格程序。紧凑档候选共用该边剩余的三域额度；
     // 所有阶段合计审查至多八项，局部耗尽仍允许后检已保留的候选。
-    let mut deferred = Vec::new();
+    let mut deferred_shared = Vec::new();
+    let mut deferred_heading = Vec::new();
     let additional = [
         CompactFamily::HeadingChain,
         CompactFamily::SharedTurn,
         CompactFamily::EndCompensation,
         CompactFamily::DenseSharedTurn,
+        CompactFamily::DenseHeadingChain,
     ]
     .into_iter()
     .take_while(|_| compact)
@@ -476,7 +478,9 @@ fn short_candidates_for_profile(
                 old_fit,
                 &mut budget,
                 &mut pool,
-                direction,
+                ReviewPolicy::Compact {
+                    retained: &mut deferred_heading,
+                },
             )
             .err(),
             CompactFamily::SharedTurn => shared_turn::search(
@@ -486,8 +490,8 @@ fn short_candidates_for_profile(
                 old_fit,
                 &mut budget,
                 &mut pool,
-                shared_turn::ReviewPolicy::Compact {
-                    retained: &mut deferred,
+                ReviewPolicy::Compact {
+                    retained: &mut deferred_shared,
                 },
             )
             .unwrap_or_else(Some),
@@ -500,7 +504,12 @@ fn short_candidates_for_profile(
                 &mut pool,
             )
             .err(),
-            CompactFamily::DenseSharedTurn => {
+            CompactFamily::DenseSharedTurn | CompactFamily::DenseHeadingChain => {
+                let deferred = if matches!(family, CompactFamily::DenseSharedTurn) {
+                    &mut deferred_shared
+                } else {
+                    &mut deferred_heading
+                };
                 let mut stopped = None;
                 for p in deferred.drain(..) {
                     // 规范点列的构造、至多三条已保留点列的去重比较与排序。
@@ -529,6 +538,35 @@ enum CompactFamily {
     SharedTurn,
     EndCompensation,
     DenseSharedTurn,
+    DenseHeadingChain,
+}
+
+enum ReviewPolicy<'a> {
+    Balanced,
+    Compact { retained: &'a mut Vec<Proposal> },
+}
+
+impl ReviewPolicy<'_> {
+    fn direction(&self) -> GeometryDirectionProfile {
+        match self {
+            Self::Balanced => GeometryDirectionProfile::Balanced2Deg,
+            Self::Compact { .. } => GeometryDirectionProfile::Compact5Deg,
+        }
+    }
+
+    fn submit(
+        &mut self,
+        proposal: Proposal,
+        preferred: bool,
+        pool: &mut ProposalPool,
+        reference_arc: f64,
+    ) {
+        if preferred {
+            pool.insert(proposal, reference_arc);
+        } else if let Self::Compact { retained } = self {
+            retained.push(proposal);
+        }
+    }
 }
 
 fn combine_stops(previous: Option<Error>, current: Option<Error>) -> Option<Error> {
@@ -632,7 +670,7 @@ fn search(
             old_fit,
             budget,
             &mut pool,
-            GeometryDirectionProfile::Balanced2Deg,
+            ReviewPolicy::Balanced,
         )?;
     }
     let retained = if pool.programs.is_empty() && !external_lane {
@@ -648,7 +686,7 @@ fn search(
             old_fit,
             budget,
             &mut pool,
-            shared_turn::ReviewPolicy::Balanced,
+            ReviewPolicy::Balanced,
         )?
     } else {
         None
