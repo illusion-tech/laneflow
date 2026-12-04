@@ -13,6 +13,7 @@ mod branches;
 mod bridge;
 mod contact;
 mod meetings;
+pub(super) use branches::branch_ends;
 type Point = [f64; 3];
 pub(super) const BRANCH_MEETINGS: &str = "maneuver branch meetings";
 pub(super) const MISSING_NEIGHBOR: &str = "missing local neighbor";

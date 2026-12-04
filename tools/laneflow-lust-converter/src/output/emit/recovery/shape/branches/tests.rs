@@ -67,6 +67,21 @@ fn paths() -> [ManeuverPath; 3] {
 }
 
 #[test]
+fn new_end_choices_belong_only_to_users_of_the_relaxed_road() {
+    let paths = [
+        path("turn", &["entry", "first", "last", "exit"]),
+        path("split", &["entry", "straight", "other"]),
+        path("merge", &["elsewhere", "sibling", "exit"]),
+    ];
+    assert!(branch_ends(&paths, &BTreeSet::new()).is_empty());
+    let ends = branch_ends(&paths, &BTreeSet::from(["entry"]));
+    assert_eq!(ends["first"], [true, false]);
+    assert_eq!(ends["last"], [false, true]);
+    assert_eq!(ends["straight"], [true, false]);
+    assert!(!ends.contains_key("sibling"));
+}
+
+#[test]
 fn repeated_middle_edge_comparisons_reuse_the_empty_result_but_cannot_prove_a_split() {
     let paths = paths();
     let requests = Default::default();
