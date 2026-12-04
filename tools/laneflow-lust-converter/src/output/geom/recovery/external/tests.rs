@@ -7,6 +7,79 @@ use crate::{
     },
 };
 
+#[test]
+fn compact_supports_both_clamped_ends_of_a_two_point_lane() {
+    let source = vec![[585.95, 0., -81.11], [586.18, 0., -80.56]];
+    let edge = SpatialEdge {
+        traffic_edge_id: "two-point lane".into(),
+        centerline: Centerline {
+            points: source.clone(),
+        },
+        source_end_before_weld: None,
+    };
+    let clamps = [
+        unit([0.38033128, 0., 0.92485032]),
+        unit([0.32181720, 0., 0.94680182]),
+    ];
+    assert!(
+        candidates(&edge, clamps, |_| true)
+            .unwrap()
+            .candidates
+            .is_empty()
+    );
+    let pool = candidates_for_profile(
+        &edge,
+        clamps,
+        GeometryDirectionProfile::Compact5Deg,
+        std::iter::empty(),
+        |_| true,
+    )
+    .unwrap();
+    assert!(pool.stopped.is_none());
+    let candidate = pool.candidates.first().expect("both endpoints supported");
+    let points = line_points(&candidate.repaired.program).unwrap();
+    assert_eq!(points.len(), 4);
+    assert_eq!([points[0], points[3]], source[..]);
+    let direction = GeometryDirectionProfile::Compact5Deg;
+    for w in points.windows(2) {
+        assert!(quantized_chord_meters(quantize_vec3(w[0]), quantize_vec3(w[1])) > 0.1);
+    }
+    for w in points.windows(3) {
+        assert!(re::accepts_line_join(
+            direction,
+            sub(w[1], w[0]),
+            sub(w[2], w[1])
+        ));
+    }
+    let obs = &candidate.observation;
+    assert!(obs.authored_fit_m.unwrap().within(obs.reference_fit_m));
+    assert!(obs.candidate_fit_m.within(obs.reference_fit_m));
+    assert!(obs.source_deviation.is_none());
+}
+
+#[test]
+fn two_point_supports_cannot_shorten_or_reverse_the_connecting_chord() {
+    let tilt = unit([1., 0., 0.07]);
+    for length in [0.103, 0.3] {
+        let edge = SpatialEdge {
+            traffic_edge_id: "short lane".into(),
+            centerline: Centerline {
+                points: vec![[0.; 3], [length, 0., 0.]],
+            },
+            source_end_before_weld: None,
+        };
+        let pool = candidates_for_profile(
+            &edge,
+            [tilt, tilt],
+            GeometryDirectionProfile::Compact5Deg,
+            std::iter::empty(),
+            |_| true,
+        )
+        .unwrap();
+        assert!(pool.candidates.is_empty());
+    }
+}
+
 fn bearing_example(first_turn: f64, last_turn: f64) -> (SpatialEdge, [Option<Vec3>; 2]) {
     let heading = |d: f64| [d.to_radians().cos(), 0., d.to_radians().sin()];
     let mut position = [0.; 3];
