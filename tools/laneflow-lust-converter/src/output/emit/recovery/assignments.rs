@@ -169,35 +169,43 @@ pub(super) fn select<'a>(
         )?;
         Some(FixedCorridors::read(&lanes, &fixed_ids, &artifact, &cuts)?)
     };
+    select_retained(&pools, reject, |choices| {
+        let (artifact, cuts) = compile_graph(
+            &part,
+            geometry,
+            None,
+            &[],
+            &RecoveryMode::Assignment(choices),
+            internal,
+            arrivals,
+        )?;
+        if let Some(before) = &control {
+            let after = FixedCorridors::read(&part, &fixed_ids, &artifact, &cuts)?;
+            if before != &after {
+                return Err(reject("fixed corridor geometry or handoff windows changed"));
+            }
+        }
+        Ok(artifact.network_lfca)
+    })
+}
+
+fn select_retained<T: Clone>(
+    pools: &[(&str, Vec<T>)],
+    reject: impl Fn(&str) -> Error,
+    mut compile: impl FnMut(&[(&str, &T)]) -> Result<Vec<u8>>,
+) -> Result<BTreeMap<String, T>> {
     let mut indices = vec![0; pools.len()];
-    let mut reason = String::new();
-    for _ in 0..MAX_ASSIGNMENTS {
+    let mut attempted = 0;
+    loop {
+        attempted += 1;
         let choices = pools
             .iter()
             .zip(&indices)
             .map(|((id, pool), &i)| (*id, &pool[i]))
             .collect::<Vec<_>>();
-        let compile = || {
-            let (artifact, cuts) = compile_graph(
-                &part,
-                geometry,
-                None,
-                &[],
-                &RecoveryMode::Assignment(&choices),
-                internal,
-                arrivals,
-            )?;
-            if let Some(before) = &control {
-                let after = FixedCorridors::read(&part, &fixed_ids, &artifact, &cuts)?;
-                if before != &after {
-                    return Err(reject("fixed corridor geometry or handoff windows changed"));
-                }
-            }
-            Ok(artifact.network_lfca)
-        };
-        match compile() {
+        let error = match compile(&choices) {
             Ok(trial) => {
-                if compile()? != trial || compile()? != trial {
+                if compile(&choices)? != trial || compile(&choices)? != trial {
                     return Err(reject(
                         "component LFCA changed on qualification or verification",
                     ));
@@ -207,17 +215,26 @@ pub(super) fn select<'a>(
                     .map(|(id, c)| (id.to_owned(), c.clone()))
                     .collect());
             }
-            Err(error) => reason = error.to_string(),
-        }
+            Err(error) => error,
+        };
         // 右侧边最先轮换。只保留当前赋值，不展开候选数的笛卡尔积。
         let Some(i) = (0..pools.len())
             .rev()
             .find(|&i| indices[i] + 1 < pools[i].1.len())
         else {
-            break;
+            return Err(reject(&format!(
+                "retained_pool_rejected: all {attempted} complete assignments failed; last trial: {error}"
+            )));
         };
+        if attempted == MAX_ASSIGNMENTS {
+            return Err(reject(&format!(
+                "assignment_budget_stopped: tried {attempted}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain; last trial: {error}"
+            )));
+        }
         indices[i] += 1;
         indices[i + 1..].fill(0);
     }
-    Err(reject(&reason))
 }
+
+#[cfg(test)]
+mod tests;
