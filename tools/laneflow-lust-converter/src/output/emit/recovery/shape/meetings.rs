@@ -21,26 +21,32 @@ impl Station {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ends {
+    pub(super) split: bool,
+    pub(super) merge: bool,
+}
+
 pub(super) struct Check<'a> {
     requests: &'a RequestBindings,
     paths: BTreeMap<&'a str, BTreeSet<&'a str>>,
     successors: BTreeMap<&'a str, BTreeSet<&'a str>>,
     predecessors: BTreeMap<&'a str, BTreeSet<&'a str>>,
-    visited: BTreeSet<[String; 2]>,
+    visited: BTreeMap<[String; 2], Ends>,
     events: BTreeMap<String, Vec<[Station; 2]>>,
 }
 
 impl<'a> Check<'a> {
-    pub(super) fn new(traffic: &'a TrafficPackage, requests: &'a RequestBindings) -> Self {
+    pub(super) fn new(paths: &'a [ManeuverPath], requests: &'a RequestBindings) -> Self {
         let mut check = Self {
             requests,
             paths: BTreeMap::new(),
             successors: BTreeMap::new(),
             predecessors: BTreeMap::new(),
-            visited: BTreeSet::new(),
+            visited: BTreeMap::new(),
             events: BTreeMap::new(),
         };
-        for path in &traffic.maneuver_paths {
+        for path in paths {
             let mut previous = None;
             for edge in path_edges(path) {
                 check.paths.entry(edge).or_default().insert(&path.id);
@@ -69,9 +75,6 @@ impl<'a> Check<'a> {
                 .zip(map.get(b))
                 .is_some_and(|(x, y)| !x.is_disjoint(y))
         };
-        let fresh = self
-            .visited
-            .insert([a.min(b).to_owned(), a.max(b).to_owned()]);
         for m in meetings {
             let matched = match m.kind {
                 MeetingKind::Join => {
@@ -111,18 +114,38 @@ impl<'a> Check<'a> {
                     &format!("no matching source {:?} with {b}", m.kind),
                 ));
             }
-            if fresh {
-                for (i, id) in ids.into_iter().enumerate() {
-                    self.record_station(id, m, i);
-                }
-            }
         }
+        self.anchors(ids, meetings);
         Ok(())
     }
 
-    pub(super) fn recorded(&self, a: &str, b: &str) -> bool {
+    /// 已比对来源与发布的固定边对只提供次序锚点，不授予冲突或接触资格。
+    pub(super) fn anchors(&mut self, ids: [&str; 2], meetings: &[Meeting]) -> Ends {
+        let [a, b] = ids;
+        let key = [a.min(b).to_owned(), a.max(b).to_owned()];
+        if let Some(&ends) = self.visited.get(&key) {
+            return ends;
+        }
+        let mut ends = Ends::default();
+        for event in meetings {
+            ends.split |= event.kind == MeetingKind::Split;
+            ends.merge |= event.kind == MeetingKind::Merge;
+            for (i, id) in ids.into_iter().enumerate() {
+                self.record_station(id, event, i);
+            }
+        }
+        // 同两条机动可能既分流又合流。其无交会的中间边对也复用检查，
+        // 空记录数不超过本地机动车道数。达到上限后仍按原额度重新核验。
+        if !meetings.is_empty() || self.visited.len() < self.paths.len() {
+            self.visited.insert(key, ends);
+        }
+        ends
+    }
+
+    pub(super) fn recorded(&self, a: &str, b: &str) -> Option<Ends> {
         self.visited
-            .contains(&[a.min(b).to_owned(), a.max(b).to_owned()])
+            .get(&[a.min(b).to_owned(), a.max(b).to_owned()])
+            .copied()
     }
 
     pub(super) fn interior_lanes(&self, full: &TrafficPackage) -> Result<BTreeSet<String>> {

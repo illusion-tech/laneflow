@@ -869,6 +869,7 @@ fn select_retained<T: Clone>(
         }
     }
     let mut indices = vec![0; sizes.len()];
+    let mut by_rank_sum = false;
     let mut attempted = 0;
     loop {
         attempted += 1;
@@ -895,7 +896,7 @@ fn select_retained<T: Clone>(
             }
             Err(error) => error,
         };
-        // 右侧边最先轮换。只保留当前赋值，不展开候选数的笛卡尔积。
+        // 两种次序的最后一项都是全部索引取最大值。
         let Some(i) = (0..sizes.len()).rev().find(|&i| indices[i] + 1 < sizes[i]) else {
             budget.stop = Stop::PoolRejected;
             return Err(reject(&format!(
@@ -907,9 +908,49 @@ fn select_retained<T: Clone>(
                 "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain; last trial: {error}"
             )));
         }
-        indices[i] += 1;
-        indices[i + 1..].fill(0);
+        if attempted == 1
+            && matches!(
+                error,
+                Error::Validation {
+                    stage: shape::BRANCH_MEETINGS,
+                    ..
+                }
+            )
+        {
+            let combinations = sizes.iter().copied().fold(1usize, usize::saturating_mul);
+            by_rank_sum = combinations > MAX_ASSIGNMENTS - *total + 1;
+        }
+        if by_rank_sum {
+            advance_rank_sum(&mut indices, &sizes);
+        } else {
+            indices[i] += 1;
+            indices[i + 1..].fill(0);
+        }
     }
+}
+
+/// 在相同索引和内按字典序轮换。该层穷尽后，从下一层的最小赋值继续。
+/// 只在首个赋值因分合流交会变化而失败且无法穷举时使用。
+fn advance_rank_sum(indices: &mut [usize], sizes: &[usize]) {
+    let mut suffix = 0;
+    let mut start = 0;
+    for i in (0..indices.len()).rev() {
+        if suffix > 0 && indices[i] + 1 < sizes[i] {
+            indices[i] += 1;
+            suffix -= 1;
+            start = i + 1;
+            break;
+        }
+        suffix += indices[i];
+    }
+    if start == 0 {
+        suffix += 1;
+    }
+    for i in (start..indices.len()).rev() {
+        indices[i] = suffix.min(sizes[i] - 1);
+        suffix -= indices[i];
+    }
+    debug_assert_eq!(suffix, 0);
 }
 
 #[cfg(test)]
