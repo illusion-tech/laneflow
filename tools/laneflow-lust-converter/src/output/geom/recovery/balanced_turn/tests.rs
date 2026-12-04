@@ -18,12 +18,19 @@ fn clamps() -> [Option<Vec3>; 2] {
 fn six_chords_require_explicit_fit_and_single_edge_eligibility() {
     for (recover, eligible) in [(true, false), (false, true)] {
         assert!(
-            internal_candidates(&SOURCE, clamps(), PROFILE, recover, || eligible)
-                .unwrap()
-                .is_empty()
+            internal_candidates(
+                &SOURCE,
+                clamps(),
+                PROFILE,
+                recover.then_some([false; 2]),
+                || eligible
+            )
+            .unwrap()
+            .is_empty()
         );
     }
-    let result = internal_candidates(&SOURCE, clamps(), PROFILE, true, || true).unwrap();
+    let result =
+        internal_candidates(&SOURCE, clamps(), PROFILE, Some([false; 2]), || true).unwrap();
     let c = result.first().expect("six legal chords");
     assert!(matches!(
         c.observation.method,
@@ -53,9 +60,11 @@ fn six_chords_require_explicit_fit_and_single_edge_eligibility() {
     }
     let balanced = GeometryDirectionProfile::Balanced2Deg;
     assert!(
-        internal_candidates(&SOURCE, clamps(), balanced, true, || panic!("compact only"))
-            .unwrap()
-            .is_empty()
+        internal_candidates(&SOURCE, clamps(), balanced, Some([false; 2]), || panic!(
+            "compact only"
+        ))
+        .unwrap()
+        .is_empty()
     );
 }
 
@@ -72,10 +81,16 @@ fn strict_fit_is_possible_for_a_turn_with_heading_reversals() {
         unit([0.517465205, 0., 0.855704249]),
         unit([0.530256594, 0., 0.847837216]),
     ];
-    let pick = |relaxed| {
-        internal_candidates(&points, ends, PROFILE, relaxed, || true)
-            .unwrap()
-            .remove(0)
+    let pick = |relaxed: bool| {
+        internal_candidates(
+            &points,
+            ends,
+            PROFILE,
+            relaxed.then_some([false; 2]),
+            || true,
+        )
+        .unwrap()
+        .remove(0)
     };
     let obs = pick(false).observation;
     assert_eq!(pick(true).observation, obs);
@@ -92,7 +107,10 @@ fn original_winners_bypass_the_new_search() {
         let (z, x) = d.to_radians().sin_cos();
         Some([x, 0., z])
     });
-    let pool = internal_candidates(&points, ends, PROFILE, true, || panic!("old winner")).unwrap();
+    let pool = internal_candidates(&points, ends, PROFILE, Some([false; 2]), || {
+        panic!("old winner")
+    })
+    .unwrap();
     assert!(matches!(
         pool[0].observation.method,
         Some(RecoveryMethod::HeadingChain(_))
@@ -106,8 +124,10 @@ fn original_winners_bypass_the_new_search() {
         unit([-0.995139935, 0., 0.098470853]),
         unit([-0.636031681, 0., -0.771662945]),
     ];
-    let pool =
-        internal_candidates(&points, ends, PROFILE, true, || panic!("old opt-in winner")).unwrap();
+    let pool = internal_candidates(&points, ends, PROFILE, Some([false; 2]), || {
+        panic!("old opt-in winner")
+    })
+    .unwrap();
     assert!(pool[0].observation.source_deviation.is_some());
 }
 
@@ -122,7 +142,7 @@ fn extra_length_in_the_middle_closes_an_asymmetric_turn() {
         unit([0.644511171, 0., -0.764594893]),
         unit([0.990874492, 0., 0.134787763]),
     ];
-    let pool = internal_candidates(&points, ends, PROFILE, true, || true).unwrap();
+    let pool = internal_candidates(&points, ends, PROFILE, Some([false; 2]), || true).unwrap();
     let obs = &pool.first().unwrap().observation;
     assert!(matches!(
         obs.method,
