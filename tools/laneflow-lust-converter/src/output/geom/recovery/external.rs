@@ -248,6 +248,7 @@ pub(in crate::output) fn candidates(
         spatial,
         clamps,
         GeometryDirectionProfile::Balanced2Deg,
+        std::iter::empty(),
         station,
     )
 }
@@ -256,6 +257,7 @@ pub(in crate::output) fn candidates_for_profile(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
+    arrival_fractions: impl Iterator<Item = f64>,
     station: impl Fn(&RepairedCurve) -> bool,
 ) -> Result<Pool> {
     let mut budget = Budget::default();
@@ -291,6 +293,8 @@ pub(in crate::output) fn candidates_for_profile(
         {
             fill(spatial, clamps, &stations, &mut budget, &mut pool, &station);
             if pool.is_empty() && budget.reported_stop().is_none() {
+                let mode =
+                    corners::SearchMode::original(GeometryDirectionProfile::Balanced2Deg, &budget);
                 corners::fill(
                     spatial,
                     clamps,
@@ -298,7 +302,7 @@ pub(in crate::output) fn candidates_for_profile(
                     &mut budget,
                     &mut pool,
                     &station,
-                    GeometryDirectionProfile::Balanced2Deg,
+                    mode,
                 );
             }
             if pool.is_empty()
@@ -306,6 +310,7 @@ pub(in crate::output) fn candidates_for_profile(
                 && direction == GeometryDirectionProfile::Compact5Deg
             {
                 // 局部预筛额度可用尽；已计费的全边预算仍约束紧凑档的搜索与资格复核。
+                let mode = corners::SearchMode::with_arrivals(arrival_fractions, &mut budget);
                 corners::fill(
                     spatial,
                     clamps,
@@ -313,7 +318,7 @@ pub(in crate::output) fn candidates_for_profile(
                     &mut budget,
                     &mut pool,
                     &station,
-                    direction,
+                    mode,
                 );
             }
         }

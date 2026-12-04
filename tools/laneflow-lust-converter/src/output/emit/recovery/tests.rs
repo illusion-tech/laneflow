@@ -195,6 +195,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_angle_component(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_bearing_component(&traffic, fixed_geometry, &internal, &arrivals);
+        check_arrival_corner_component(&traffic, fixed_geometry, &internal, &arrivals);
     }
     for (pair, paths, controllers, needs_biarc) in [
         (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
@@ -481,6 +482,46 @@ fn compact_compiles_three_failed_turns_with_their_shared_signal_controller() {
     let cut = *routes.values().next().unwrap().edges().last().unwrap();
     let tail = crate::convert::routes::compiled::edge_ordinal(&revision, "sumo:outC_0").unwrap();
     assert_eq!(traffic.successors(cut), Some(&[tail][..]));
+}
+
+fn check_arrival_corner_component(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) {
+    let edge = "sumo:-32414#0_0";
+    let compact = EdgeGeometry {
+        direction: GeometryDirectionProfile::Compact5Deg,
+        ..geometry
+    };
+    let component = Component::discover(traffic, compact, edge).unwrap();
+    let part = component.clip(traffic);
+    assert_eq!(component.failed.len(), 6);
+    assert_eq!(part.maneuver_paths.len(), 7);
+    let (artifact, cuts) =
+        arrival_recovery::compile(&part, traffic, compact, &[], internal, arrivals).unwrap();
+    let evidence = serde_json::to_value(&artifact.geometry_recovery[edge]).unwrap();
+    assert!(
+        evidence["externalSourceCorners"]["arrivalAdjustment"]["scale"]
+            .as_f64()
+            .unwrap()
+            > 1.
+    );
+    assert_eq!(
+        cuts.lane(edge)
+            .iter()
+            .map(|c| c.position_mm)
+            .collect::<Vec<_>>(),
+        [41_941, 49_622]
+    );
+    let revision =
+        crate::convert::routes::compiled::checked_revision(&artifact.network_lfca).unwrap();
+    for cut in cuts.lane(edge) {
+        assert!(cut.is_arrival);
+        assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
+    }
+    assert!(arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).is_err());
 }
 
 fn check_source_angle_component(

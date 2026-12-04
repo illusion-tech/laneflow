@@ -117,18 +117,33 @@ pub(super) fn select<'a>(
                 geometry.direction,
             )?
         } else {
-            if !traffic
+            let Some(lane) = traffic
                 .lane_graph
                 .edges
                 .iter()
-                .any(|e| e.id == id && e.road.is_some())
-            {
+                .find(|e| e.id == id && e.road.is_some())
+            else {
                 return Err(reject("external lane has no source road"));
-            }
+            };
+            // 与 LaneCuts::map_lane 使用同一批真实终点及该车道的声明长度。
+            let stations = lane
+                .road
+                .as_ref()
+                .filter(|_| lane.passenger.allowed)
+                .and_then(|road| arrivals.roads.get(road))
+                .into_iter()
+                .flat_map(|r| {
+                    r.vehicles_at
+                        .range(1..)
+                        .map(|(&mm, _)| f64::from(mm) / 1_000.)
+                })
+                .take_while(|&m| m < lane.length)
+                .map(|m| m / lane.length);
             let pool = geom::recovery::external::candidates_for_profile(
                 spatial,
                 clamps,
                 geometry.direction,
+                stations,
                 |curve| arrival::StationMap::measure(spatial, &curve.program, 0.).is_some(),
             )?;
             if pool.candidates.is_empty()

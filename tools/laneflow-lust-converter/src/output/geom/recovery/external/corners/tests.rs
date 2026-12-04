@@ -2,6 +2,106 @@ use super::*;
 use crate::output::model::Centerline;
 
 #[test]
+fn arrival_adjustment_keeps_both_welds_and_clears_all_requested_stations() {
+    let points: Vec<Vec3> = [0., 4.94, 5.041, 5.142, 10.].map(|x| [x, 0., 0.]).to_vec();
+    let limits = Limits::new(GeometryDirectionProfile::Compact5Deg);
+    let source = [points[0], points[4]];
+    let reference = evaluate::Reference::new(&source).unwrap();
+    let ctx = Context {
+        source: &source,
+        reference: &reference,
+        clamps: [Some([1., 0., 0.]); 2],
+    };
+    let seed = |points: Path| search::Shape {
+        points,
+        method: RecoveryMethod::ExternalSourceCorners(Parameters {
+            turn_step_degrees: 4.8,
+            chord_m: 0.101,
+            ends: Ends::Gradual,
+            initial_offset_depth_ratio: 0.,
+            evaluation: 1,
+            arrival_adjustment: None,
+        }),
+        station_error_m: 0.,
+    };
+    let seeds = [seed(points.clone())];
+    let arrivals = [0.3, 0.5];
+    let mut budget = Budget::default();
+    let mut allowance = budget.corner_allowance();
+    assert!(arrival::all_blocked(
+        &seeds,
+        &arrivals,
+        limits,
+        &mut budget,
+        &mut allowance
+    ));
+    for clear in [vec![0.3], vec![0.494], vec![]] {
+        assert!(!arrival::all_blocked(
+            &seeds,
+            &clear,
+            limits,
+            &mut budget,
+            &mut allowance
+        ));
+    }
+    assert!(!arrival::all_blocked(
+        &[seed(points.clone()), seed(source.to_vec())],
+        &arrivals,
+        limits,
+        &mut budget,
+        &mut allowance
+    ));
+    assert!(
+        arrival::proposals(
+            &seeds,
+            &[0.5, 0.51],
+            &ctx,
+            limits,
+            &mut budget,
+            &mut allowance
+        )
+        .is_empty()
+    );
+    let adjusted = arrival::proposals(&seeds, &arrivals, &ctx, limits, &mut budget, &mut allowance);
+    assert!(!adjusted.is_empty() && adjusted.len() <= POOL);
+    for trial in adjusted {
+        assert_eq!(trial.points.first(), source.first());
+        assert_eq!(trial.points.last(), source.last());
+        let stops = trial.points.iter().map(|p| p[0]).collect::<Vec<_>>();
+        for position in [3., 5.] {
+            let chord = stops
+                .windows(2)
+                .find(|v| v[0] <= position && position < v[1])
+                .unwrap();
+            assert!(
+                position - chord[0] > limits.min_chord_m
+                    && chord[1] - position > limits.min_chord_m
+            );
+        }
+        assert!(trial.station_error_m <= 0.05);
+        let method = serde_json::to_value(trial.method).unwrap();
+        assert_eq!(
+            method["externalSourceCorners"]["arrivalAdjustment"]["sourceStationFraction"],
+            0.5
+        );
+    }
+}
+
+#[test]
+fn arrival_search_leaves_overflow_requests_and_unaffordable_work_to_original_search() {
+    let mut budget = Budget::default();
+    let mode = SearchMode::with_arrivals((1..=17).map(|v| f64::from(v) / 20.), &mut budget);
+    assert!(mode.arrivals.is_empty());
+    budget
+        .take(Resource::Sampling, Resource::Sampling.limit() - 64 - 2)
+        .unwrap();
+    let mode = SearchMode::with_arrivals(std::iter::once(0.5), &mut budget);
+    assert!(mode.arrivals.is_empty());
+    assert!(budget.stopped.is_none());
+    assert!(budget.take(Resource::Sampling, 2).is_some());
+}
+
+#[test]
 fn corner_candidate_requires_both_authored_and_canonical_turns() {
     use GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};
     for (profile, degrees, chord, z_shift, authored, canonical) in [
@@ -89,15 +189,8 @@ fn shifted_and_reversed_source_bends_keep_both_welds_and_station_fit() {
         let run = || {
             let mut budget = Budget::default();
             let mut pool = Vec::new();
-            fill(
-                &edge,
-                clamps,
-                p,
-                &mut budget,
-                &mut pool,
-                &|_| true,
-                GeometryDirectionProfile::Balanced2Deg,
-            );
+            let mode = SearchMode::original(GeometryDirectionProfile::Balanced2Deg, &budget);
+            fill(&edge, clamps, p, &mut budget, &mut pool, &|_| true, mode);
             pool.into_iter()
                 .map(|c| {
                     let vertices = line_points(&c.repaired.program).unwrap();
@@ -147,14 +240,16 @@ fn stopped_search_reserves_qualification_and_rejects_an_infeasible_reversal() {
     assert!(budget.take(Resource::Sampling, 3).is_some());
     let edge = road(179., [0.; 3]);
     let mut pool = vec![];
+    let mut budget = Budget::default();
+    let mode = SearchMode::original(GeometryDirectionProfile::Balanced2Deg, &budget);
     fill(
         &edge,
         [None, None],
         &edge.centerline.points,
-        &mut Budget::default(),
+        &mut budget,
         &mut pool,
         &|_| true,
-        GeometryDirectionProfile::Balanced2Deg,
+        mode,
     );
     assert!(pool.is_empty());
 }

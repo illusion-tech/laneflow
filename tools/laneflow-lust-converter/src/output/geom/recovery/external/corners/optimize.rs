@@ -12,15 +12,23 @@ pub(super) struct Search<'a> {
     local: budget::CornerAllowance,
     pool: Vec<search::Shape>,
     evaluations: usize,
+    arrivals: Vec<f64>,
+    reserved: Option<budget::CornerAllowance>,
+    checked_arrivals: bool,
     points: Path,
     times: Vec<f64>,
 }
 
 impl<'a> Search<'a> {
-    pub fn new(budget: &'a mut Budget, limits: Limits) -> Self {
+    pub fn new(budget: &'a mut Budget, limits: Limits, mode: SearchMode) -> Self {
+        let mut local = mode.allowance;
+        let reserved = (!mode.arrivals.is_empty()).then(|| local.reserve_third());
         Self {
             limits,
-            local: budget.corner_allowance(),
+            local,
+            arrivals: mode.arrivals,
+            reserved,
+            checked_arrivals: false,
             budget,
             pool: Vec::new(),
             evaluations: 0,
@@ -28,7 +36,29 @@ impl<'a> Search<'a> {
             times: vec![],
         }
     }
+    fn check_arrivals(&mut self) {
+        if !self.checked_arrivals && self.reserved.is_some() {
+            self.checked_arrivals = true;
+            // 门槛检查从整边剩余额度扣除，未触发时完整归还旧搜索的局部份额。
+            let mut check = self
+                .budget
+                .outside_corner_search(&self.local, self.reserved.as_ref());
+            if !arrival::all_blocked(
+                &self.pool,
+                &self.arrivals,
+                self.limits,
+                self.budget,
+                &mut check,
+            ) && let Some(reserved) = self.reserved.take()
+            {
+                self.local.restore(reserved);
+            }
+        }
+    }
     fn charge(&mut self, stage: &'static str, cost: [usize; 3]) -> Option<()> {
+        if self.reserved.is_some() && !self.checked_arrivals && self.local.near_stop(cost) {
+            self.check_arrivals();
+        }
         self.local.take(self.budget, stage, cost)
     }
     fn evaluate(&mut self, s: &Shape, ctx: &Context<'_>) -> Option<f64> {
@@ -50,12 +80,17 @@ impl<'a> Search<'a> {
         ) else {
             return Some(f64::INFINITY);
         };
-        if score.eligible
+        let competitive = score.eligible
             && (self.pool.len() < POOL
                 || self
                     .pool
                     .last()
-                    .is_some_and(|v| score.station_m < v.station_error_m))
+                    .is_some_and(|v| score.station_m < v.station_error_m));
+        if competitive && self.reserved.is_some() && !self.local.covers_authored_joins(p) {
+            // 逐接缝扣费在 charge 之外；长点列也须先给原搜索恢复额度的机会。
+            self.check_arrivals();
+        }
+        if competitive
             && authored_joins_fit(
                 &self.points,
                 self.limits.direction,
@@ -105,6 +140,7 @@ impl<'a> Search<'a> {
                     ends,
                     initial_offset_depth_ratio: 0.,
                     evaluation: 0,
+                    arrival_adjustment: None,
                 };
                 layouts.push(
                     Layout::new(ctx.source, ctx.clamps, params, self.limits)
@@ -129,6 +165,7 @@ impl<'a> Search<'a> {
                             ends,
                             initial_offset_depth_ratio: offset,
                             evaluation: 0,
+                            arrival_adjustment: None,
                         };
                         // 六种偏移使用同一批局部弦；仅进入三个优化起点时复制形状。
                         let shape =
@@ -232,12 +269,28 @@ impl<'a> Search<'a> {
         };
         // 局部预算停止时已保留的程序仍进入独立资格。
         self.run(&ctx);
+        if let Some(mut reserved) = self.reserved.take()
+            && arrival::all_blocked(
+                &self.pool,
+                &self.arrivals,
+                self.limits,
+                self.budget,
+                &mut reserved,
+            )
+        {
+            let mut adjusted = arrival::proposals(
+                &self.pool,
+                &self.arrivals,
+                &ctx,
+                self.limits,
+                self.budget,
+                &mut reserved,
+            );
+            if !adjusted.is_empty() {
+                adjusted.extend(self.pool.into_iter().take(POOL - adjusted.len()));
+                self.pool = adjusted;
+            }
+        }
         Some(self.pool)
     }
-}
-
-struct Context<'a> {
-    source: &'a [Vec3],
-    clamps: [Option<Vec3>; 2],
-    reference: &'a evaluate::Reference<'a>,
 }
