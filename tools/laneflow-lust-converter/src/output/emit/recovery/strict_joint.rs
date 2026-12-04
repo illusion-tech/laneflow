@@ -37,37 +37,33 @@ pub(super) struct Pending(BTreeMap<String, Vec<Candidate>>);
 impl Pending {
     pub(super) fn remember(
         &mut self,
-        geometry: EdgeGeometry<'_>,
-        internal: &HashSet<String>,
-        pools: &[(&str, Vec<Candidate>)],
+        id: &str,
+        augmented_ends: Option<[bool; 2]>,
+        pool: &[Candidate],
     ) {
-        if geometry.direction != GeometryDirectionProfile::Compact5Deg
-            || geometry.requests.is_none()
-            || pools.iter().any(|(_, pool)| !pool.iter().all(ordinary))
+        // 在冻结或配对前逐边核对出处。对允许追加端向备选的池，保守地整池禁用联选。
+        if !augmented_ends.unwrap_or_default().contains(&true)
+            && !pool.is_empty()
+            && pool.iter().all(ordinary)
         {
-            return;
-        }
-        for &(id, ref pool) in pools {
-            if internal.contains(id) {
-                self.0.insert(id.to_owned(), pool.clone());
-            }
+            self.0.insert(id.to_owned(), pool.to_vec());
         }
     }
 }
 
 impl StrictJoint {
-    pub(in crate::output::emit) fn contains(&self, id: &str) -> bool {
-        self.original.contains_key(id)
-    }
-
     // 在原分量全部轮次完成时统一记账，包含冻结邻边后的显式重试。
     // 同一池可能参与多次初选，同次初选也可能提供多条可重选边。
     pub(super) fn commit(
         &mut self,
-        pending: Pending,
+        mut pending: Pending,
         selected: &BTreeMap<String, Candidate>,
         used: usize,
     ) -> Result<()> {
+        // 另一条内边独立失败时，本边在成功轮中可能已被配对替换。
+        pending
+            .0
+            .retain(|id, _| selected.get(id).is_none_or(ordinary));
         for (id, pool) in &pending.0 {
             if !selected
                 .get(id)
