@@ -129,6 +129,38 @@ impl<'a> Context<'a> {
             remaining,
         )
     }
+
+    /// 对已经通过路幅核对的邻边补查站位约束。共享走廊只允许直接接续，
+    /// 且必须证明两轴均按接点径向距离核对，均不需要添加投影界。
+    fn projection(&self, ids: [&str; 2], remaining: &mut usize) -> Checked<SingleContact> {
+        let [lane, other] = ids;
+        if !self.shared.contains(other) {
+            return self.survey(ids, remaining);
+        }
+        let a = self.trace(lane)?;
+        let b = self.traces.get(other).ok_or(Rejection::Unproven)?;
+        if a.external_length_m.is_some() || b.external_length_m.is_none() {
+            return Err(Rejection::Unproven);
+        }
+        let area = proximity::single_contact([a.view(), b.view()], remaining)?;
+        let event = area.meeting.ok_or(Rejection::Unproven)?;
+        if event.kind != MeetingKind::Join
+            || event.source != event.published
+            || !(0..2).all(|axis| correspondence::radial_coverage(&area, axis))
+        {
+            return Err(Rejection::Unproven);
+        }
+        let path = self.path(lane, [false, false], remaining)?;
+        let (end, port) = if event.source == [0., 1.] {
+            (path.internal_edge_ids.first(), &path.entry_edge_id)
+        } else {
+            (path.internal_edge_ids.last(), &path.exit_edge_id)
+        };
+        if end.map(String::as_str) != Some(lane) || port != other {
+            return Err(Rejection::Unproven);
+        }
+        Ok(area)
+    }
 }
 
 #[derive(Default)]
@@ -267,7 +299,7 @@ impl Contacts {
                 }
                 let ids = [a.as_str(), b.as_str()];
                 let area = context
-                    .survey(ids, work)
+                    .projection(ids, work)
                     .map_err(|e| mismatch(a, &format!("contact with {b}: {e:?}")))?;
                 self.add(ids, &area);
             }

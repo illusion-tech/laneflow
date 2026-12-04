@@ -14,11 +14,15 @@ pub(super) struct Limits {
     needs_map: bool,
 }
 
+pub(super) fn radial_coverage(area: &SingleContact, axis: usize) -> bool {
+    area.radial && (area.source[axis] == [0., 1.]) == (area.published[axis] == [0., 1.])
+}
+
 impl Limits {
     pub(super) fn add(&mut self, area: &SingleContact, axis: usize) {
         let source = area.source[axis];
         let published = area.published[axis];
-        if area.radial && (source == [0., 1.]) == (published == [0., 1.]) {
+        if radial_coverage(area, axis) {
             return;
         }
         let [low, high] = source;
