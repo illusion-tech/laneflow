@@ -305,39 +305,62 @@ fn mismatch(id: &str, field: &str) -> Error {
     }
 }
 
-pub(super) fn check_source_program(
-    bytes: &[u8],
-    limits: &CompileProfile,
-    id: &str,
-    owner: re::RoadEditingCurveOwner<'_>,
-    expected: &re::RoadEditingCurveProgram,
-) -> Result<()> {
-    let input = re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, bytes, None).map_err(|e| {
-        Error::Validation {
-            stage: "S1 module input",
-            message: format!("{e:?}"),
+/// 仅在首次核对恢复边时校验本轮 LFRE，供缺边与到达切点恢复共用。
+pub(super) struct SourcePrograms<'a> {
+    bytes: &'a [u8],
+    limits: &'a CompileProfile,
+    reader: Option<re::RoadEditingCurveReader<'a>>,
+}
+
+impl<'a> SourcePrograms<'a> {
+    pub(super) fn new(bytes: &'a [u8], limits: &'a CompileProfile) -> Self {
+        Self {
+            bytes,
+            limits,
+            reader: None,
         }
-    })?;
-    let read = re::RoadEditingCurveProgram::read_from(input, owner, limits)?
-        .ok_or_else(|| mismatch(id, "LFRE explicit program"))?;
-    let bits = |program: &re::RoadEditingCurveProgram| {
-        geom::recovery::line_points(program).map(|points| {
-            points
-                .into_iter()
-                .map(|p| p.map(f64::to_bits))
-                .collect::<Vec<_>>()
-        })
-    };
-    if read.initial_tangent_xz().is_some()
-        || read
-            .segments()
-            .iter()
-            .any(|s| s.smooth_entry() || s.fixed_end().is_some())
-        || bits(&read) != bits(expected)
-    {
-        return Err(mismatch(id, "LFRE program bits"));
     }
-    Ok(())
+
+    pub(super) fn check(
+        &mut self,
+        id: &str,
+        owner: re::RoadEditingCurveOwner<'_>,
+        expected: &re::RoadEditingCurveProgram,
+    ) -> Result<()> {
+        let reader = match &mut self.reader {
+            Some(reader) => reader,
+            None => {
+                let input = re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, self.bytes, None)
+                    .map_err(|e| Error::Validation {
+                        stage: "S1 module input",
+                        message: format!("{e:?}"),
+                    })?;
+                self.reader
+                    .insert(re::RoadEditingCurveReader::try_new(input, self.limits)?)
+            }
+        };
+        let read = reader
+            .read(owner)?
+            .ok_or_else(|| mismatch(id, "LFRE explicit program"))?;
+        let bits = |program: &re::RoadEditingCurveProgram| {
+            geom::recovery::line_points(program).map(|points| {
+                points
+                    .into_iter()
+                    .map(|p| p.map(f64::to_bits))
+                    .collect::<Vec<_>>()
+            })
+        };
+        if read.initial_tangent_xz().is_some()
+            || read
+                .segments()
+                .iter()
+                .any(|s| s.smooth_entry() || s.fixed_end().is_some())
+            || bits(&read) != bits(expected)
+        {
+            return Err(mismatch(id, "LFRE program bits"));
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn lane<'a>(

@@ -83,7 +83,7 @@ impl<'a> Plan<'a> {
         traffic: &TrafficPackage,
         cuts: &LaneCuts,
         output: &CompilationOutput,
-        lfre: &[u8],
+        programs: &mut recovery::SourcePrograms<'_>,
         arrivals: &Arrivals,
         geometry: EdgeGeometry<'_>,
     ) -> Result<BTreeMap<String, RecoveredEdge>> {
@@ -96,9 +96,7 @@ impl<'a> Plan<'a> {
                 continue;
             };
             let key = edge_key(&edge.id);
-            recovery::check_source_program(
-                lfre,
-                &CompileProfile::single_network_1m_stable_entities(),
+            programs.check(
                 &edge.id,
                 re::RoadEditingCurveOwner::Alignment(&key),
                 &program.repaired.program,

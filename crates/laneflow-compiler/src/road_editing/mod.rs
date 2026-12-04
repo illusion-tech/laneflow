@@ -30,7 +30,7 @@ mod preflight;
 mod read_curve;
 /// 受检 RoadEditingSource 的原子 reader 与 admission 入口。
 pub(crate) mod reader;
-pub use read_curve::RoadEditingCurveOwner;
+pub use read_curve::{RoadEditingCurveOwner, RoadEditingCurveReader};
 mod rules;
 mod writer;
 
