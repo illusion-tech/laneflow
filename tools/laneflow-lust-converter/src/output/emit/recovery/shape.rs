@@ -47,20 +47,45 @@ impl Bounds {
     }
 }
 
-fn envelope(lane: &LaneEdge, spatial: &SpatialEdge) -> Result<Bounds> {
-    if lane.width <= 0. {
-        return Err(mismatch(&lane.id, "source width"));
+struct Envelope<'a> {
+    bounds: Bounds,
+    points: &'a [Point],
+    before_weld: Option<Point>,
+    radius: f64,
+}
+
+impl<'a> Envelope<'a> {
+    fn new(points: &'a [Point], before_weld: Option<Point>, width: f64) -> Option<Self> {
+        let radius = (0.5 * width + source_shape::MAX_DEVIATION_M).next_up();
+        let bounds = Bounds::new(points.iter().copied().chain(before_weld), radius)?;
+        Some(Self {
+            bounds,
+            points,
+            before_weld,
+            radius,
+        })
     }
-    Bounds::new(
-        spatial
-            .centerline
-            .points
-            .iter()
-            .copied()
-            .chain(spatial.source_end_before_weld),
-        (0.5 * lane.width + source_shape::MAX_DEVIATION_M).next_up(),
-    )
-    .ok_or_else(|| mismatch(&lane.id, "source extent"))
+
+    // 末弦连同焊接前的终点一起包围，覆盖原末弦和焊接后的末弦。
+    fn chords(&self) -> impl Iterator<Item = Bounds> + '_ {
+        self.points.windows(2).enumerate().map(|(i, pair)| {
+            let end = self.before_weld.filter(|_| i + 2 == self.points.len());
+            Bounds::new(pair.iter().copied().chain(end), self.radius)
+                .expect("coordinates and radius checked by whole-lane bounds")
+        })
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        if !self.bounds.intersects(other.bounds) {
+            return false;
+        }
+        // 点桩保留整边范围。长曲线的整边矩形可能覆盖远处路口，逐弦排除。
+        if self.points.len() < 2 || other.points.len() < 2 {
+            return true;
+        }
+        self.chords()
+            .any(|a| a.intersects(other.bounds) && other.chords().any(|b| a.intersects(b)))
+    }
 }
 
 pub(super) fn include_neighbors<'a>(
@@ -80,7 +105,15 @@ pub(super) fn include_neighbors<'a>(
             .curves
             .get(edge.id.as_str())
             .ok_or_else(|| mismatch(&edge.id, "source centerline"))?;
-        envelope(edge, curve)
+        if edge.width <= 0. {
+            return Err(mismatch(&edge.id, "source width"));
+        }
+        Envelope::new(
+            &curve.centerline.points,
+            curve.source_end_before_weld,
+            edge.width,
+        )
+        .ok_or_else(|| mismatch(&edge.id, "source extent"))
     };
     let active = added
         .iter()
@@ -89,7 +122,7 @@ pub(super) fn include_neighbors<'a>(
     let mut nearby = BTreeSet::new();
     for lane in &geometry.full_traffic.lane_graph.edges {
         let bounds = bounds_for(lane)?;
-        if active.iter().any(|a| a.intersects(bounds)) {
+        if active.iter().any(|a| a.intersects(&bounds)) {
             let id = lane.id.as_str();
             let local = lanes
                 .get(id)
@@ -384,10 +417,26 @@ mod tests {
 
     #[test]
     fn envelopes_consider_both_moving_lanes_and_ignore_unproven_grade_separation() {
-        let a = Bounds::new([[0., 0., 0.], [20., 0., 0.]].into_iter(), 2.1).unwrap();
+        let a = Envelope::new(&[[0., 0., 0.], [20., 0., 0.]], None, 3.2).unwrap();
         for (z, intersects) in [(4., true), (4.2, true), (4.201, false)] {
-            let b = Bounds::new([[10., 6., z], [5., 6., z]].into_iter(), 2.1).unwrap();
-            assert_eq!(a.intersects(b), intersects);
+            let points = [[10., 6., z], [5., 6., z]];
+            let b = Envelope::new(&points, None, 3.2).unwrap();
+            assert_eq!(a.intersects(&b), intersects);
         }
+    }
+
+    #[test]
+    fn chord_bounds_skip_distant_bends_and_keep_both_final_chords() {
+        let points = [[0., 0., 0.], [100., 0., 0.], [100., 0., 100.]];
+        let bend = Envelope::new(&points, None, 3.2).unwrap();
+        let middle = Envelope::new(&[[49., 0., 50.], [51., 0., 50.]], None, 3.2).unwrap();
+        assert!(bend.bounds.intersects(middle.bounds));
+        assert!(!bend.intersects(&middle));
+        assert!(!middle.intersects(&bend));
+
+        let welded = Envelope::new(&points, Some([0., 0., 100.]), 3.2).unwrap();
+        assert!(welded.intersects(&middle));
+        let side = Envelope::new(&[[99., 0., 40.], [101., 0., 40.]], None, 3.2).unwrap();
+        assert!(welded.intersects(&side));
     }
 }
