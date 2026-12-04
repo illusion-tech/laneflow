@@ -443,7 +443,7 @@ fn short_candidates_for_profile(
         fit: Units(32_000_000),
     };
     let old_fit = budget.fit(&reference, points)?;
-    let (strict, strict_stop, transitions_left) = search(
+    let (strict, strict_stop, mut transitions_left) = search(
         &reference,
         points,
         clamps,
@@ -466,6 +466,7 @@ fn short_candidates_for_profile(
         CompactFamily::DenseSharedTurn,
         CompactFamily::DenseHeadingChain,
         CompactFamily::RoundedEnds,
+        CompactFamily::SourceGrid,
     ]
     .into_iter()
     .take_while(|_| compact)
@@ -508,6 +509,24 @@ fn short_candidates_for_profile(
                 )
                 .err()
             }
+            CompactFamily::SourceGrid => {
+                if points.len() < 3 {
+                    return (vec![], None);
+                }
+                source_turn::search(
+                    points,
+                    clamps,
+                    old_length[0],
+                    old_fit,
+                    &mut budget,
+                    &mut pool,
+                    source_turn::Rounding {
+                        direction,
+                        transitions_left: &mut transitions_left,
+                    },
+                )
+                .err()
+            }
             CompactFamily::DenseSharedTurn | CompactFamily::DenseHeadingChain => {
                 let deferred = if matches!(family, CompactFamily::DenseSharedTurn) {
                     &mut deferred_shared
@@ -544,6 +563,7 @@ enum CompactFamily {
     DenseSharedTurn,
     DenseHeadingChain,
     RoundedEnds,
+    SourceGrid,
 }
 
 enum ReviewPolicy<'a> {
@@ -687,7 +707,10 @@ fn search(
             old_fit,
             budget,
             &mut pool,
-            &mut transitions_left,
+            source_turn::Rounding {
+                direction: GeometryDirectionProfile::Balanced2Deg,
+                transitions_left: &mut transitions_left,
+            },
         )?
     } else {
         Vec::new()

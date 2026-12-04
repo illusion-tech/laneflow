@@ -37,6 +37,8 @@ pub(super) struct Parameters {
     source_directions: SourceDirections,
     minimum_chord_m: f64,
     adjacent_coordinates: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spacing: Option<Spacing>,
 }
 
 pub(super) fn bearing(direction: Vec3) -> f64 {
@@ -47,12 +49,32 @@ pub(super) fn wrapped(angle: f64) -> f64 {
     angle.sin().atan2(angle.cos())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Spacing {
+    Uniform,
+    FromStart,
+    FromEnd,
+    BothEnds,
+}
+
 pub(super) fn directions(
     source: &[Vec3],
     start: f64,
     turn: f64,
     gap: f64,
     anchors: SourceDirections,
+) -> Option<Vec<f64>> {
+    spaced_directions(source, start, turn, gap, anchors, Spacing::Uniform)
+}
+
+fn spaced_directions(
+    source: &[Vec3],
+    start: f64,
+    turn: f64,
+    gap: f64,
+    anchors: SourceDirections,
+    spacing: Spacing,
 ) -> Option<Vec<f64>> {
     let total = turn.abs();
     if !(0.001..=std::f64::consts::PI - 0.005).contains(&total) {
@@ -84,7 +106,14 @@ pub(super) fn directions(
             return None;
         }
         for j in 1..=n {
-            let progress = low + (high - low) * (j as f64 / n as f64);
+            // 每个方向区间不足一个角增量的余量可留在末端、首端或中部。
+            let progress = match spacing {
+                Spacing::Uniform => low + (high - low) * (j as f64 / n as f64),
+                _ if j == n => high,
+                Spacing::FromStart => low + j as f64 * gap,
+                Spacing::BothEnds if j <= n / 2 => low + j as f64 * gap,
+                _ => high - (n - j) as f64 * gap,
+            };
             result.push(start + sign * progress);
         }
         low = high;
@@ -263,6 +292,7 @@ fn shortlist(
     exit: Vec3,
     old: quality::Fit,
     budget: &mut SearchBudget,
+    compact: bool,
 ) -> Result<Vec<Ranked>> {
     let start = bearing(entry);
     let turn = wrapped(bearing(exit) - start);
@@ -271,6 +301,21 @@ fn shortlist(
         .curve_to_source_estimate_m
         .max(old.source_to_curve_estimate_m)
         .max(0.001);
+    let steps: &[f64] = if compact {
+        &[4.91, 4.82]
+    } else {
+        &HEADING_STEPS
+    };
+    let minimums = if compact {
+        &MINIMUM_CHORDS[..1]
+    } else {
+        &MINIMUM_CHORDS[..]
+    };
+    let spacings: &[_] = if compact {
+        &[Spacing::FromStart, Spacing::FromEnd, Spacing::BothEnds]
+    } else {
+        &[Spacing::Uniform]
+    };
     let mut ranked = Vec::<Ranked>::new();
     for offsets in END_OFFSETS {
         let [a, b] = offsets.map(|degrees| sign * degrees.to_radians());
@@ -278,14 +323,22 @@ fn shortlist(
         if adjusted * turn <= 0. {
             continue;
         }
-        for gap in HEADING_STEPS {
+        for (spacing, gap) in spacings
+            .iter()
+            .flat_map(|&s| steps.iter().map(move |&g| (s, g)))
+        {
             for anchors in ANCHORS {
                 budget
                     .sampling
                     .sample(3 * source.len() as u64 + MAX_PIECES as u64)?;
-                let Some(angles) =
-                    directions(source, start + a, adjusted, gap.to_radians(), anchors)
-                else {
+                let Some(angles) = spaced_directions(
+                    source,
+                    start + a,
+                    adjusted,
+                    gap.to_radians(),
+                    anchors,
+                    spacing,
+                ) else {
                     continue;
                 };
                 let n = angles.len() as u64;
@@ -293,7 +346,7 @@ fn shortlist(
                 let Some(frame) = Frame::new(source, &angles, sign) else {
                     continue;
                 };
-                for floor in MINIMUM_CHORDS {
+                for &floor in minimums {
                     budget.partition()?;
                     // 七次上包络，每次建立截距、扫描凸壳与各交点。每个索引最多进出壳一次。
                     budget.sampling.sample(90 * n)?;
@@ -314,6 +367,7 @@ fn shortlist(
                         source_directions: anchors,
                         minimum_chord_m: floor,
                         adjacent_coordinates: false,
+                        spacing: compact.then_some(spacing),
                     };
                     ranked.insert(
                         index,
@@ -343,6 +397,11 @@ pub(super) fn coarse_fit_ratio(
         .max(reverse / reference.source_to_curve_estimate_m.max(1e-10)))
 }
 
+pub(super) struct Rounding<'a> {
+    pub(super) direction: GeometryDirectionProfile,
+    pub(super) transitions_left: &'a mut u64,
+}
+
 pub(super) fn search(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -350,8 +409,13 @@ pub(super) fn search(
     old: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
-    transitions_left: &mut u64,
+    rounding: Rounding<'_>,
 ) -> Result<Vec<Ranked>> {
+    let Rounding {
+        direction,
+        transitions_left,
+    } = rounding;
+    let compact = direction == GeometryDirectionProfile::Compact5Deg;
     let [Some(entry), Some(exit)] = clamps else {
         return Ok(Vec::new());
     };
@@ -359,29 +423,47 @@ pub(super) fn search(
         return Ok(Vec::new());
     }
     let mut emitted = 0;
-    let ranked = shortlist(points, entry, exit, old, budget)?;
+    let ranked = shortlist(points, entry, exit, old, budget, compact)?;
     for item in &ranked {
         let raw = &item.points;
         let mut parameters = item.parameters;
         let mut controls = line_controls(raw);
         let emit = |controls: &[Control], sampling: &mut Units| {
-            attempt(
+            attempt_for_profile(
                 raw[0],
                 controls.iter().map(|c| (c, 0., 1.)),
                 clamps,
                 sampling,
+                direction,
             )
         };
         let repaired = if let Some(repaired) = emit(&controls, &mut budget.sampling)? {
             repaired
         } else {
-            let Some(rounded) = super::turn_rounding::closest_path(
-                raw,
-                [entry, exit],
-                &mut budget.sampling,
-                transitions_left,
-            )?
-            else {
+            let rounded = if compact {
+                let mut stopped = false;
+                let path = turn_rounding::closest_compact_path(
+                    raw,
+                    [entry, exit],
+                    &mut budget.sampling,
+                    transitions_left,
+                    &mut stopped,
+                )?;
+                if stopped {
+                    return Err(Error::SumoModel(
+                        "budget_stopped: remaining edge budget, adjacent coordinates".into(),
+                    ));
+                }
+                path
+            } else {
+                turn_rounding::closest_path(
+                    raw,
+                    [entry, exit],
+                    &mut budget.sampling,
+                    transitions_left,
+                )?
+            };
+            let Some(rounded) = rounded else {
                 continue;
             };
             controls = line_controls(&rounded);
@@ -392,7 +474,12 @@ pub(super) fn search(
             repaired
         };
         let fit = budget.fit(&controls, points)?;
-        if fit.within(old) {
+        if fit.within(old) || compact {
+            if compact {
+                budget
+                    .sampling
+                    .sample((5 * (controls.len() + 1) + 8) as u64)?;
+            }
             pool.insert(
                 Proposal {
                     repaired,
@@ -416,6 +503,32 @@ pub(super) fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_nonuniform_grid_keeps_welds_and_passes_both_dense_fits() {
+        let points = [[0., 1., 0.], [1.6, 1., 1.27], [1.98, 1., 2.27]];
+        let clamps = [20.2_f64, 68.9].map(|t| {
+            let (z, x) = t.to_radians().sin_cos();
+            Some([x, 0., z])
+        });
+        let compact = GeometryDirectionProfile::Compact5Deg;
+        let choices = candidates_for_profile(&points, clamps, compact).unwrap();
+        let first = choices.first().expect("从端向开始分配角增量");
+        let Some(RecoveryMethod::SourceTurn(params)) = first.observation.method else {
+            panic!("expected source direction grid")
+        };
+        assert_eq!(params.spacing, Some(Spacing::FromStart));
+        let path = line_points(&first.repaired.program).unwrap();
+        assert_eq!([path.first(), path.last()], [points.first(), points.last()]);
+        assert!(path.windows(3).all(|w| re::accepts_line_join(
+            compact,
+            sub(w[1], w[0]),
+            sub(w[2], w[1])
+        )));
+        let obs = &first.observation;
+        assert!(obs.authored_fit_m.unwrap().within(obs.reference_fit_m));
+        assert!(obs.candidate_fit_m.within(obs.reference_fit_m));
+    }
 
     #[test]
     fn a_source_turn_preserves_both_endpoints_and_source_fit_in_both_directions() {
@@ -482,7 +595,7 @@ mod tests {
                 sampling: Units(sampling),
                 fit: Units(32_000_000),
             };
-            assert!(shortlist(&points, entry, exit, old, &mut budget).is_err());
+            assert!(shortlist(&points, entry, exit, old, &mut budget, false).is_err());
         }
     }
 }

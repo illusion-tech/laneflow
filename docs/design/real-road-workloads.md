@@ -586,6 +586,13 @@ Spatial contract 在本 ID 下解决。
 选中的点列重验编制和规范方向、弦长、端向及稠密双向拟合，在
 `endCompensation` 下记录 `adjacentCoordinates`。整条边仍最多送审八个候选。
 
+若来源至少有三个水平点，5° 档在前述候选均未通过时可沿来源支撑线铺弦。
+按 4.91° 或 4.82° 分割相邻支撑方向之间的转角，将不足一步的转角留在末端、首端
+或中间。报告在 `sourceTurn.spacing` 中分别记作 `fromStart`、`fromEnd` 或 `bothEnds`。
+按 100.55 mm 预留弦长，至多比较 144 组参数，按稀疏来源拟合取前 12 组，
+至多发射四个点列。必要时从原逐边余额扣除相邻规范坐标的跃迁。
+以剩余资格名额按同一稠密参考核对编制和规范点列的双向拟合。
+
 [lust-direction-decision]: https://github.com/illusion-tech/laneflow/issues/790
 
 转换器先用原发射策略处理每条边。S1 可改变原失败内部边的分段和控制柄；
