@@ -28,6 +28,7 @@ impl<'a> Reference<'a> {
 
 pub(super) struct Score {
     pub objective: f64,
+    pub penalty: f64,
     pub station_m: f64,
     pub eligible: bool,
 }
@@ -105,6 +106,7 @@ pub(super) fn score(
     let objective = max + 0.12 * (squares / count).sqrt() + penalty + if forward { 0. } else { 1. };
     objective.is_finite().then_some(Score {
         objective,
+        penalty,
         station_m,
         eligible: forward
             && worst_turn <= limits.direction_degrees() - 0.05

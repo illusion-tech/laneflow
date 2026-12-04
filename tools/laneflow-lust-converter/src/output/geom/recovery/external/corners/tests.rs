@@ -2,6 +2,42 @@ use super::*;
 use crate::output::model::Centerline;
 
 #[test]
+fn compact_centered_steps_fit_two_opposing_corners_with_a_clamped_approach() {
+    let direction = |degrees: f64| rotated([1., 0., 0.], degrees.to_radians());
+    let first = [1., 0., 0.];
+    let second = add(first, direction(32.));
+    let end = add(second, [3., 0., 0.]);
+    let edge = SpatialEdge {
+        traffic_edge_id: "opposing corners".into(),
+        centerline: Centerline {
+            points: vec![[0.; 3], first, second, end],
+        },
+        source_end_before_weld: None,
+    };
+    let clamps = [Some(direction(-7.)), Some(direction(0.))];
+    let search = |profile| {
+        candidates_for_profile(&edge, clamps, profile, std::iter::empty(), |_| true)
+            .unwrap()
+            .candidates
+    };
+    assert!(search(GeometryDirectionProfile::Balanced2Deg).is_empty());
+    let pool = search(GeometryDirectionProfile::Compact5Deg);
+    assert!(!pool.is_empty() && pool.len() <= POOL);
+    for candidate in pool {
+        let obs = candidate.observation;
+        let Some(RecoveryMethod::ExternalSourceCorners(params)) = obs.method else {
+            panic!("expected a source corner program")
+        };
+        assert!(params.centered_steps);
+        assert!(obs.authored_fit_m.unwrap().within(obs.reference_fit_m));
+        assert!(obs.candidate_fit_m.within(obs.reference_fit_m));
+        let points = line_points(&candidate.repaired.program).unwrap();
+        assert_eq!(points.first(), Some(&[0.; 3]));
+        assert_eq!(points.last(), Some(&end));
+    }
+}
+
+#[test]
 fn arrival_adjustment_keeps_both_welds_and_clears_all_requested_stations() {
     let points: Vec<Vec3> = [0., 4.94, 5.041, 5.142, 10.].map(|x| [x, 0., 0.]).to_vec();
     let limits = Limits::new(GeometryDirectionProfile::Compact5Deg);
@@ -20,6 +56,7 @@ fn arrival_adjustment_keeps_both_welds_and_clears_all_requested_stations() {
             ends: Ends::Gradual,
             initial_offset_depth_ratio: 0.,
             evaluation: 1,
+            centered_steps: false,
             arrival_adjustment: None,
         }),
         station_error_m: 0.,

@@ -6,8 +6,34 @@ struct Seed {
     shape: Shape,
 }
 
+struct Grid {
+    margins: &'static [f64],
+    chords: &'static [f64],
+    ends: &'static [Ends],
+    offsets: &'static [f64],
+    centered_steps: bool,
+}
+
+const FULL: Grid = Grid {
+    margins: &[0.075, 0.12, 0.24, 0.40, 0.68],
+    chords: &[0.10065, 0.1013, 0.1025, 0.108],
+    ends: &ENDS,
+    offsets: &[0., 0.4, 0.65, 0.85, 1., 1.15],
+    centered_steps: false,
+};
+
+// 保持折角内部的弦长，平移整组弦来调整两侧连接弦。
+const FIXED_CHORD: Grid = Grid {
+    margins: &[0.24, 0.40],
+    chords: &[0.1013],
+    ends: &[Ends::Gradual, Ends::Tight, Ends::ReturnToSource],
+    offsets: &[0.4, 1.],
+    centered_steps: true,
+};
+
 pub(super) struct Search<'a> {
     limits: Limits,
+    grid: &'static Grid,
     budget: &'a mut Budget,
     local: budget::CornerAllowance,
     pool: Vec<search::Shape>,
@@ -25,6 +51,7 @@ impl<'a> Search<'a> {
         let reserved = (!mode.arrivals.is_empty()).then(|| local.reserve_third());
         Self {
             limits,
+            grid: &FULL,
             local,
             arrivals: mode.arrivals,
             reserved,
@@ -123,16 +150,26 @@ impl<'a> Search<'a> {
                 );
             }
         }
-        Some(score.objective)
+        if self.grid.centered_steps {
+            // 仅平移时优先减小两侧接缝的违约量，接近站位上限时同时惩罚位置误差。
+            let target = GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters();
+            Some(
+                0.1 * score.objective
+                    + 0.3 * score.penalty
+                    + (score.station_m - (target - 0.002)).max(0.),
+            )
+        } else {
+            Some(score.objective)
+        }
     }
 
     fn initial(&mut self, ctx: &Context<'_>, seeds: &mut Vec<Seed>) -> Option<()> {
         let n = ctx.source.len();
-        for margin in [0.075, 0.12, 0.24, 0.40, 0.68] {
+        for &margin in self.grid.margins {
             let step = self.limits.direction_degrees() - margin;
-            // 同一端部策略和角步长的点数、两端弦列对四个弦长和六个偏移系数通用。
-            let mut layouts = Vec::with_capacity(ENDS.len());
-            for ends in ENDS {
+            // 同一端部策略和角步长的点数、两端弦列对全部弦长和偏移系数通用。
+            let mut layouts = Vec::with_capacity(self.grid.ends.len());
+            for &ends in self.grid.ends {
                 self.charge("source corner count", [1, 12 * n + 400, 8 * n + 200])?;
                 let params = Parameters {
                     turn_step_degrees: step,
@@ -140,6 +177,7 @@ impl<'a> Search<'a> {
                     ends,
                     initial_offset_depth_ratio: 0.,
                     evaluation: 0,
+                    centered_steps: self.grid.centered_steps,
                     arrival_adjustment: None,
                 };
                 layouts.push(
@@ -147,13 +185,13 @@ impl<'a> Search<'a> {
                         .filter(|layout| self.budget.corner_points_fit(layout.size)),
                 );
             }
-            for chord_m in [0.10065, 0.1013, 0.1025, 0.108] {
-                for (&ends, layout) in ENDS.iter().zip(&layouts) {
+            for &chord_m in self.grid.chords {
+                for (&ends, layout) in self.grid.ends.iter().zip(&layouts) {
                     let Some(layout) = layout else {
                         continue;
                     };
                     let mut template = None;
-                    for offset in [0., 0.4, 0.65, 0.85, 1., 1.15] {
+                    for &offset in self.grid.offsets {
                         let p = layout.size;
                         self.charge(
                             "source corner construction",
@@ -165,9 +203,10 @@ impl<'a> Search<'a> {
                             ends,
                             initial_offset_depth_ratio: offset,
                             evaluation: 0,
+                            centered_steps: self.grid.centered_steps,
                             arrival_adjustment: None,
                         };
-                        // 六种偏移使用同一批局部弦；仅进入三个优化起点时复制形状。
+                        // 各偏移复用同一批局部弦，仅进入三个优化起点时复制形状。
                         let shape =
                             template.get_or_insert_with(|| Shape::new(ctx.source, layout, params));
                         shape.place(ctx.source, ctx.clamps, params);
@@ -214,7 +253,7 @@ impl<'a> Search<'a> {
             }
         }
         shape.bends[k].offset = best;
-        if shape.bends[k].depth > 0. {
+        if !self.grid.centered_steps && shape.bends[k].depth > 0. {
             let initial = shape.bends[k].scale;
             let mut best = initial;
             for factor in [0.96, 1.04, 0.999, 1.004] {
@@ -269,6 +308,18 @@ impl<'a> Search<'a> {
         };
         // 局部预算停止时已保留的程序仍进入独立资格。
         self.run(&ctx);
+        if self.pool.is_empty()
+            && self.limits.direction == GeometryDirectionProfile::Compact5Deg
+            && (3..=70).contains(&n)
+            && self.budget.stopped.is_none()
+        {
+            // 原池为空，用整边余额重新分配预筛和资格份额。旧消耗与停止诊断都保留。
+            self.grid = &FIXED_CHORD;
+            self.local = self.budget.corner_allowance();
+            self.reserved = (!self.arrivals.is_empty()).then(|| self.local.reserve_third());
+            self.checked_arrivals = false;
+            self.run(&ctx);
+        }
         if let Some(mut reserved) = self.reserved.take()
             && arrival::all_blocked(
                 &self.pool,
