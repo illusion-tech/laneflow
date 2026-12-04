@@ -49,7 +49,12 @@ git config --bool --get laneflow.telemetry.enabled
 
 当开发人员同意启用（或开关为 `true` 但本机尚未完成初始化）时，由 Agent **全自主完成整套环境搭建**，最多仅向开发人员确认 1 项必要偏好（若尚未明确）：
 
-- **唯一必要确认项（按需）**：数据仓去向——默认将公开数据仓 `illusion-tech/laneflow-agent-runs` 克隆到主仓同级目录（如 `<workspace-parent>/laneflow-agent-runs`），还是使用开发人员指定的已有本地/私有数据仓路径？
+- **必要确认项（按需，最多 2 项）**：
+  1. **数据仓去向**：默认将公开数据仓 `illusion-tech/laneflow-agent-runs` 克隆到主仓同级目录（如 `<workspace-parent>/laneflow-agent-runs`），还是使用开发人员指定的已有本地/私有数据仓路径？
+  2. **数据仓发布策略**（持久化到 `git config laneflow.telemetry.publish`）：
+     - `pr`（公开数据仓推荐）：校验通过后自动切独立分支并创建 PR，走数据仓 CI 脱敏校验；
+     - `push`（私有仓适用）：校验通过后直接拉取并推送；
+     - `local`（仅本地分析）：只落盘与校验，不推送远端。
 
 确认后由 Agent 自主依次执行（不要把命令列表甩给人工执行）：
 
@@ -66,9 +71,10 @@ git config --bool --get laneflow.telemetry.enabled
    ```powershell
    art init --data-repo <telemetry-root> --repo laneflow
    ```
-4. **写入仓库开关**：
+4. **写入仓库开关与发布策略**：
    ```powershell
    git config laneflow.telemetry.enabled true
+   git config laneflow.telemetry.publish <pr|push|local>
    ```
 5. **冒烟验证**：运行 `art validate` 与 `art run status` 确认环境就绪，直接进入第 3 节开工记录。
 
@@ -119,13 +125,16 @@ git config --bool --get laneflow.telemetry.enabled
        ```powershell
        art run end --status <succeeded|failed|cancelled|aborted|incomplete> --completeness partial --gap-reason unsupported_harness_adapter
        ```
-4. **PR 经 Merge Queue Rebase 合入 `main` 后回填**：
+4. **PR 经 Merge Queue Rebase 合入 `main` 后回填并按策略发布**：
    ```powershell
    art sync pr --pr <pr_number> --pr-range <base>..<pr_head> --main-range <main_before>..<main_after> --task gh:illusion-tech/laneflow#<issue>
    art validate
    art report doctor
    ```
-   若无 PR 闭环的任务（如纯调研/评审），使用 `art sync task` 记录结单状态。数据仓校验通过后再按需推送/PR 到数据仓。
+   若无 PR 闭环的任务（如纯调研/评审），使用 `art sync task` 记录结单状态。校验通过后，读取 `git config --get laneflow.telemetry.publish`（未设置时询问开发人员并持久化）执行发布：
+   - **`pr`（公开数据仓推荐）**：为避免并发 Agent 互相干扰数据仓主工作树，**禁止在数据仓主目录直接切换分支，也禁止 `git add -A`**；基于数据仓 `origin/main` 在临时目录创建独立 `git worktree`（分支名如 `telemetry/laneflow-pr-<pr_number>` 或 `telemetry/<run_id>`），仅复制并精确 `git add` 本次任务生成的 `runs/YYYY-MM/<run_id>.jsonl` 与对应的 `prs/.../pr-<n>.json` / `tasks/.../task-<n>.json`，在临时 worktree 中复跑 `art validate` 后提交推送并创建 PR，随后立即清理临时 worktree。
+   - **`push`（仅私有仓）**：拉取最新远端后，仅精确暂存本次任务生成的文件并推送。
+   - **`local`**：保持本地落盘与校验，不推送远端。
 
 ## 4. 无适配器 Harness 的跟踪要求
 
