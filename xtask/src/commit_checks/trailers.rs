@@ -1,8 +1,8 @@
 //! 提交消息 trailer 与破坏性变更规则。
 //!
 //! 覆盖 `BREAKING CHANGE:`、`Refs:` / `Closes:`、受控键规范写法、未识别受控字段、
-//! AI 署名禁令以及成对的 `Harness:` / `Model:` 注册表校验；所有规则只消费
-//! [`CommitDocument`]，直接通过 `doc.diagnostic_at(...)` 生成定位诊断。
+//! AI 署名禁令、成对的 `Harness:` / `Model:` 注册表校验以及可选的 `Agent-Run:` 运行引用
+//! 校验；所有规则只消费 [`CommitDocument`]，直接通过 `doc.diagnostic_at(...)` 生成定位诊断。
 
 use crate::diagnostics::Diagnostic;
 
@@ -202,7 +202,11 @@ fn missing_issue_footer_errors(doc: &CommitDocument, exempt_missing: bool) -> Ve
         if !exempt_missing {
             errors.push(Diagnostic::plain("缺少 `Refs:` 或 `Closes:` footer"));
             let text = doc.text();
-            if text.contains("Refs") || text.contains("Closes") || text.contains("Harness") {
+            if text.contains("Refs")
+                || text.contains("Closes")
+                || text.contains("Harness")
+                || text.contains("Agent-Run")
+            {
                 errors.push(Diagnostic::plain(unparsed_trailer_hint()));
             }
         }
@@ -309,6 +313,7 @@ fn ai_attribution_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
         ));
     }
     errors.extend(harness_model_errors(doc));
+    errors.extend(agent_run_errors(doc));
     errors
 }
 
@@ -390,6 +395,108 @@ fn harness_model_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
     errors
 }
 
+fn agent_run_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
+    let trailers = doc.git_trailers();
+    let agent_runs = trailer_positions(trailers, "Agent-Run");
+    if agent_runs.is_empty() {
+        return Vec::new();
+    }
+
+    let harness = trailer_positions(trailers, "Harness");
+    let model = trailer_positions(trailers, "Model");
+    let mut errors = Vec::new();
+    let first_line = agent_runs.first().and_then(|index| trailers[*index].line);
+
+    if agent_runs.len() > 1 {
+        errors.push(doc.diagnostic_at(first_line, "`Agent-Run:` 只能出现一次", None));
+    }
+    if harness.is_empty() || model.is_empty() {
+        errors.push(doc.diagnostic_at(
+            first_line,
+            "`Agent-Run:` 仅在存在成对 `Harness:` 与 `Model:` 时允许出现",
+            None,
+        ));
+    }
+    if model.len() == 1 && agent_runs.len() == 1 && agent_runs[0] != model[0] + 1 {
+        errors.push(doc.diagnostic_at(
+            trailers[agent_runs[0]].line,
+            "`Agent-Run:` 必须紧跟在 `Model:` 的下一行",
+            None,
+        ));
+    }
+    if let Some(position) = agent_runs
+        .iter()
+        .find(|index| trailers[**index].value.is_empty())
+    {
+        errors.push(doc.diagnostic_at(
+            trailers[*position].line,
+            "`Agent-Run:` 必须写成 `Agent-Run: <run_id>`",
+            None,
+        ));
+    }
+    if let [position] = agent_runs.as_slice()
+        && !trailers[*position].value.is_empty()
+        && let Err(error) = validate_agent_run_id(&trailers[*position].value)
+    {
+        errors.push(doc.diagnostic_at(
+            trailers[*position].line,
+            error,
+            trailers[*position].spans.map(|spans| spans.value),
+        ));
+    }
+    if let Some(footer) = trailers
+        .iter()
+        .rposition(|trailer| is_issue_trailer_key(&trailer.key))
+        && let Some(position) = agent_runs.iter().find(|index| **index > footer)
+    {
+        errors.push(doc.diagnostic_at(
+            trailers[*position].line,
+            "`Agent-Run:` 必须位于 `Refs:` / `Closes:` 之前",
+            None,
+        ));
+    }
+    errors
+}
+
+fn validate_agent_run_id(value: &str) -> Result<(), String> {
+    const PREFIX: &str = "run_";
+    const ULID_LEN: usize = 26;
+    const TOTAL_LEN: usize = PREFIX.len() + ULID_LEN;
+
+    let Some(ulid) = value.strip_prefix(PREFIX) else {
+        return Err(
+            "无效的 `Agent-Run:` 取值：必须以 `run_` 开头，格式为 `run_<26 位小写 Crockford Base32 ULID>`"
+                .to_string(),
+        );
+    };
+    if ulid.len() != ULID_LEN {
+        return Err(format!(
+            "无效的 `Agent-Run:` 取值：总长度必须为 {TOTAL_LEN} 个 ASCII 字节（`run_` 加 {ULID_LEN} 位 ULID，当前 {} 字节）",
+            value.len()
+        ));
+    }
+    if !ulid.bytes().all(is_lowercase_crockford_base32) {
+        return Err(
+            "无效的 `Agent-Run:` 取值：主体仅允许小写 Crockford Base32 字符（`0-9`、`a-z` 不含 `i`、`l`、`o`、`u`）"
+                .to_string(),
+        );
+    }
+    if !matches!(ulid.as_bytes()[0], b'0'..=b'7') {
+        return Err(
+            "无效的 `Agent-Run:` 取值：ULID 首字符必须为 `0`–`7`（不得超过 128 位上界）"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn is_lowercase_crockford_base32(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'0'..=b'9' | b'a'..=b'h' | b'j'..=b'k' | b'm'..=b'n' | b'p'..=b't' | b'v'..=b'z'
+    )
+}
+
 fn candidate_footer_is_not_last(doc: &CommitDocument, candidates: &[&RawKeyedLine]) -> bool {
     let Some((last_index, _)) = doc.last_non_empty_line() else {
         return false;
@@ -427,6 +534,7 @@ fn required_trailer_key(key: &str) -> Option<&'static str> {
     match key.to_ascii_lowercase().as_str() {
         "harness" => Some("Harness"),
         "model" => Some("Model"),
+        "agent-run" => Some("Agent-Run"),
         "refs" => Some("Refs"),
         "closes" => Some("Closes"),
         _ => None,
@@ -442,7 +550,10 @@ fn is_issue_trailer_key_loose(key: &str) -> bool {
 }
 
 fn is_attribution_key(key: &str) -> bool {
-    matches!(key, "Harness" | "Model" | "Co-authored-by" | "Made-with")
+    matches!(
+        key,
+        "Harness" | "Model" | "Agent-Run" | "Co-authored-by" | "Made-with"
+    )
 }
 
 fn trailer_positions(trailers: &[GitTrailer], key: &str) -> Vec<usize> {

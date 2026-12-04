@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-agent-development-guide"
 kind = "governance"
 status = "active"
-revised_date = "2026-10-13"
+revised_date = "2026-12-04"
 summary = "规定 Agent 开发工作流与交付要求。"
 scope = "使用 AI Agent 参与 LaneFlow 的设计、开发、测试、文档和治理工作"
 +++
@@ -56,8 +56,10 @@ Agent 不得用实现方便、临时用途或 G1 不适用自行豁免。
 
 提交信息应遵守 `docs/reference/commit-convention.md`：Conventional Commits 标题、
 `Refs: #<id>`，标题带 `!` 时加上 `BREAKING CHANGE:`。AI 参与时在末尾 trailer 段成对写
-`Harness:` 与 `Model:`，段前空一行；`BREAKING CHANGE:` 留在这段之前。不要用 `Co-authored-by`
-或 `Made-with:` 标注工具或模型。`Model` 须使用实际模型对应的已登记规范 ID，`Harness`
+`Harness:` 与 `Model:`，段前空一行；`BREAKING CHANGE:` 留在这段之前。已启用外部运行
+遥测（`git config laneflow.telemetry.enabled = true`）时，在 `Model:` 的下一行附带可选的
+`Agent-Run: <run_id>`，初始化与完整流程见 `.agents/skills/laneflow-agent-telemetry/SKILL.md`。
+不要用 `Co-authored-by` 或 `Made-with:` 标注工具或模型。`Model` 须使用实际模型对应的已登记规范 ID，`Harness`
 须使用实际产品与入口对应的已登记 `<发布者>/<产品>/<入口形态>`；别名、模糊名称和
 未知 ID 均拒绝。登记与目录更新见 `docs/reference/commit-convention.md` 第 6.1、6.2 节。
 

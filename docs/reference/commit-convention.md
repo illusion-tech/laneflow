@@ -3,7 +3,7 @@ schema_version = 1
 id = "reference-commit-convention"
 kind = "reference"
 status = "active"
-revised_date = "2026-12-02"
+revised_date = "2026-12-04"
 summary = "规定提交标题、正文、关联议题和工具归属格式。"
 scope = "LaneFlow 的本地提交、AI Agent 提交说明、PR commit 审查"
 +++
@@ -114,7 +114,7 @@ Commit message 校验失败：
 - 中日韩字符之间可以断行；逗号、句号、右括号等不放在行首，左括号不留在行尾。
 - ASCII 非空白字符之间不断行，英文单词、标识符与带连字符的名称保持完整。
 - 含 `/` 的路径与 URL 整体不断行；紧贴中文正文时请留空白或标点。
-- 续行不以会改变行角色的文本开头：`#`、受控字段（`Harness`、`Model`、`Refs`、
+- 续行不以会改变行角色的文本开头：`#`、受控字段（`Harness`、`Model`、`Agent-Run`、`Refs`、
   `Closes`、`Co-authored-by`、`Made-with`）、其他 `Key:` 形式的 trailer、
   `BREAKING CHANGE`、列表标记与代码围栏。
 - 列表项（`- `、`1. ` 等）的续行缩进到标记之后的正文起点。
@@ -234,16 +234,20 @@ Refs: #12
 不检查邮箱域名，因此 `researcher@openai.com` 不会仅因域名被拒绝。词边界
 也不会把 `Claudette` 当成 `claude`。
 
-AI 参与的提交改用下面两行，纯人工提交可以不写。出现时必须同时写，且各写一次：
+AI 参与的提交改用下面两行，纯人工提交可以不写。出现时必须同时写，且各写一次；已启用
+外部运行采集工具时，可在 `Model:` 之后附带一行可选的 `Agent-Run:` 运行引用：
 
 ```text
 Harness: <执行框架与入口形态的已登记规范 ID>
 Model: <实际使用模型的已登记规范 ID>
+Agent-Run: <可选：run_<26 位小写 Crockford Base32 ULID>>
 ```
 
-- 键名大小写必须精确，冒号必须紧跟键名。`harness:`、`MODEL:` 和 `Harness :` 都会拒绝，而不是当成普通正文忽略。冒号后有一个空格，取值去掉首尾空白后不得为空。
+- 键名大小写必须精确，冒号必须紧跟键名。`harness:`、`MODEL:`、`agent-run:` 和 `Harness :` 都会拒绝，而不是当成普通正文忽略。冒号后有一个空格，取值去掉首尾空白后不得为空。
 - `Harness:` 的下一行必须是 `Model:`，中间不能空行。
-- 这两行和 `Refs:` / `Closes:` 属于提交末尾的同一段 Git trailer，前面必须有空行，段内不能再有空行。
+- `Agent-Run:`（可选）采用固定 30 字节 ASCII 格式 `run_<26 位小写 Crockford Base32 ULID>`（字符集 `0-9a-hjkmnp-tv-z`，不含 `i`、`l`、`o`、`u`，拒绝大写、连字符与空白），且主体首字符限定为 `0`–`7`（不超 128 位 ULID 上界）。出现时最多一行（单值主运行归属），必须紧跟在 `Model:` 的下一行，且位于 `Refs:` / `Closes:` 之前；仅在存在成对 `Harness:` 与 `Model:` 时允许出现，纯人工提交不得孤立书写。
+- `Agent-Run:` 第一版为**非必填**，不阻断人工提交、托管 Web 会话或尚未接入适配器的入口；主仓校验器仅执行离线格式与位置检查，不联网或查询外部库。不在 commit 中写入 token、时长、费用或 `Effort:` 等易变汇总值；完整采集与去重契约见 [Agent 运行归因与可信采集契约][agent-run-telemetry]。
+- 这些行和 `Refs:` / `Closes:` 属于提交末尾的同一段 Git trailer，前面必须有空行，段内不能再有空行。
 - `BREAKING CHANGE:` 不是 Git trailer 键。有 AI 署名时把它写在这段之前，不要写进 trailer 段。
 - `Refs:` / `Closes:` 仍是最后一个非空行。人类 `Co-authored-by` 也不得写在它后面。键名和冒号之间的空格仍视为同一个 `Co-authored-by`。
 - 也拒绝 `Made-with:` 标注 AI 工具，例如 Cursor 默认的 `Made-with: Cursor`。
@@ -254,7 +258,7 @@ Model: <实际使用模型的已登记规范 ID>
 - 提交者须核对当前会话实际模型后选择对应规范 ID，不得照抄工具自动生成、且可能
   过期的模型名。目录只校验名称，不证明会话实际使用了该模型。
 
-下面的示例记录通过 Claude Code 终端入口使用已登记模型的提交：
+下面的示例记录通过 Claude Code 终端入口使用已登记模型并附带可选运行引用的提交：
 
 ```text
 feat(runtime): 校验 route segment 连续性
@@ -264,6 +268,7 @@ feat(runtime): 校验 route segment 连续性
 
 Harness: anthropic/claude-code/cli
 Model: anthropic/claude-opus-5-5
+Agent-Run: run_01kbg8m2q4r6t8v9x0z2b4d6f8
 Refs: #12
 ```
 
@@ -415,6 +420,7 @@ gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
 - 破坏性变更同时包含标题 `!` 和单行 `BREAKING CHANGE:` footer。
 - 不以 `Co-authored-by` 标注 AI 工具或模型；人类合作者除外。
 - `Harness:` / `Model:` 要么都不写，要么成对、非空，和 `Refs:` / `Closes:` 组成末尾 trailer 段。段前有空行，段内没有 `BREAKING CHANGE:`；`Model` 与 `Harness` 分别必须是第 6.1、6.2 节已登记的精确规范 ID。
+- 可选的 `Agent-Run:` 最多出现一次，仅在与 `Harness:` / `Model:` 共存时允许出现，必须紧跟在 `Model:` 之后且位于 `Refs:` / `Closes:` 之前，取值为合法的 30 字节 `run_<26 位小写 Crockford Base32 ULID>`（首字符 `0`–`7`）；缺失时放行。
 
 Dependabot 无法生成 Issue footer。range 校验器只对同时满足以下条件的机器提交提供
 窄例外：
@@ -448,3 +454,4 @@ git config core.hooksPath .githooks
 [models-catalog]: https://models.dev/catalog.json?type=all
 [models-dev-repo]: https://github.com/anomalyco/models.dev
 [harness-registry-json]: ../../xtask/data/harness-registry.json
+[agent-run-telemetry]: ../design/agent-run-telemetry.md
