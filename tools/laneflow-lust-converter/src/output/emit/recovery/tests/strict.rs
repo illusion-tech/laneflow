@@ -108,3 +108,47 @@ fn a_native_trial_cannot_publish_when_all_strict_merge_options_fail() {
     assert!(error.contains("strict branch recovery"), "{error}");
     assert!(error.contains("retained_pool_rejected"), "{error}");
 }
+
+#[test]
+fn compact_publication_checks_merges_without_any_recovered_edge() {
+    // 两条笔直的内边在原点汇入出口。出口向上偏转时，
+    // 钳制后的两条原生曲线在到达接点前又相交了一次。
+    let (_, junctions) = MERGE.split_once("<junction").unwrap();
+    let xml = format!(
+        r#"<net>
+<location netOffset="0,0" convBoundary="-50,-50,2098,2098"/>
+<edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="10" shape="-20,0 -10,0"/></edge>
+<edge id="C" from="Y" to="J"><lane id="C_0" index="0" speed="3" length="10.05" shape="-20,2 -10,1"/></edge>
+<edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="10" shape="-10,0 0,0"/></edge>
+<edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" speed="3" length="10.05" shape="-10,1 0,0"/></edge>
+<edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="10" shape="0,0 10,2"/></edge>
+<junction{junctions}"#
+    );
+    let net = parse_sumo_network_xml(&xml).unwrap();
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let baseline = convert_network_topology_with_tll_and_profiles(
+        &net,
+        &[],
+        profiles.rows(),
+        &TopologyConvertOptions::default(),
+        geom::ReportSource::unverified_unknown(),
+    )
+    .unwrap();
+    assert!(baseline.geometry_recovery.is_empty());
+    for mode in [SourceShapeRecovery::Strict, SourceShapeRecovery::Within50Cm] {
+        let error = compact(&xml, mode)
+            .expect_err("changed native merge")
+            .to_string();
+        assert!(error.contains("no alternative strict program"), "{error}");
+        let straight = xml.replace("0,0 10,2", "0,0 10,0");
+        assert!(
+            compact(&straight, mode)
+                .unwrap()
+                .geometry_recovery
+                .is_empty()
+        );
+    }
+}
