@@ -406,7 +406,7 @@ fn compile_graph(
                 && geometry.direction == GeometryDirectionProfile::Compact5Deg =>
         {
             // 有无可替换程序只影响联选资格，不能使同组的普通内边漏过初检。
-            recovered
+            let mut active: BTreeSet<_> = recovered
                 .iter()
                 .filter(|(id, c)| {
                     internal_lanes.contains(*id)
@@ -414,7 +414,14 @@ fn compile_graph(
                         && !geom::recovery::paired::is_paired(&c.observation)
                 })
                 .map(|(id, _)| id.clone())
-                .collect()
+                .collect();
+            // 全网发布还须覆盖所有未改动的分支。局部对照只查恢复边的完整使用方。
+            // 条数相等时收齐全网入口，strict_conflicts 仍逐条核对机动身份与边序列。
+            let full = &geometry.full_traffic.maneuver_paths;
+            if traffic.maneuver_paths.len() == full.len() {
+                active.extend(full.iter().map(|path| path.entry_edge_id.clone()));
+            }
+            active
         }
         RecoveryMode::Recheck { active, .. } => (*active).clone(),
         _ => BTreeSet::new(),
