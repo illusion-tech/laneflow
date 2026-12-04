@@ -198,7 +198,7 @@ pub(super) fn fill(
     let direction = mode.direction;
     let anchors = mode.shape_recovery;
     let proposals = if pool.is_empty() {
-        optimize::Search::new(budget, Limits::new(direction), mode)
+        optimize::Search::new(budget, Limits::new(direction), mode, source.len())
             .proposals(source, clamps, declared)
     } else {
         adjust_retained(pool, source, clamps, declared, budget, mode).map(|v| (v, Vec::new()))
