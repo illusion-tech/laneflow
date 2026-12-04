@@ -5,6 +5,7 @@ pub(in crate::output) use cap::align_cap;
 
 pub(super) const MAX_CUTS: usize = 64;
 const MINIMUM: f64 = laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS as f64;
+const SHORT: f64 = 3. * MINIMUM + 0.001;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +13,7 @@ pub(super) enum Action {
     Remove,
     AlignKnot,
     AlignRun,
+    AlignTerminalRun,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -105,13 +107,42 @@ fn exact_cut_preserves_endpoint_chords_and_checks_every_station() {
     assert!(run(&[fraction, 1.02 / 4.]).is_none());
 }
 
+#[test]
+fn terminal_run_can_move_from_either_end_with_both_end_chords_fixed() {
+    let mut points = [0., 0.1875, 0.375, 0.5625, 1.75, 2.].map(|x| [x, 0., 0.]);
+    for (fraction, knot) in [(0.59375 / 2., 3), (1. - 0.59375 / 2., 2)] {
+        let (aligned, edits) = adjust(&points, &[fraction], Action::AlignTerminalRun, 1, |_, _| {
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(aligned[..2], points[..2]);
+        assert_eq!(aligned[4..], points[4..]);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(Arcs::of(&aligned).gap(fraction, knot), 0.);
+        points.reverse();
+    }
+}
+
 fn align(
     points: &mut [Vec3],
     edit: Edit,
     charge: &mut impl FnMut(usize, usize) -> Option<()>,
 ) -> Option<()> {
     let (u, k) = (edit.fraction, edit.knot);
-    let axis = gradient(points, k, 0.5)?;
+    let axis = if edit.action == Action::AlignTerminalRun {
+        // 仅单侧紧接端弦时沿支撑弦移动。两端首尾弦固定，修正后仍须复核方向与双向拟合。
+        let before = sub(points[edit.first], points[edit.first - 1]);
+        let after = sub(points[edit.last + 1], points[edit.last]);
+        let start = edit.first == 2 && norm(before) < SHORT;
+        let finish = edit.last + 3 == points.len() && norm(after) < SHORT;
+        match (start, finish) {
+            (true, false) => unit(before)?,
+            (false, true) => unit(after)?,
+            _ => return None,
+        }
+    } else {
+        gradient(points, k, 0.5)?
+    };
     let mut gap_at = |points: &[Vec3]| {
         charge(16 * points.len() + 32, 5 * points.len() + 12)?;
         Some(Arcs::of(points).gap(u, k))
@@ -177,6 +208,11 @@ pub(super) fn adjust(
     fixed: usize,
     mut charge: impl FnMut(usize, usize) -> Option<()>,
 ) -> Option<(Vec<Vec3>, Vec<Edit>)> {
+    let fixed = if action == Action::AlignTerminalRun {
+        2
+    } else {
+        fixed
+    };
     if cuts.len() > MAX_CUTS
         || points.len() <= 2 * fixed
         || points.iter().any(|p| p[1] != points[0][1])
@@ -205,13 +241,12 @@ pub(super) fn adjust(
             return None;
         }
         let (mut first, mut last) = (k, k);
-        if action == Action::AlignRun {
-            let short = 3. * MINIMUM + 0.001;
-            while first > fixed && norm(sub(points[first], points[first - 1])) < short {
+        if matches!(action, Action::AlignRun | Action::AlignTerminalRun) {
+            while first > fixed && norm(sub(points[first], points[first - 1])) < SHORT {
                 first -= 1;
             }
             while last + 1 + fixed < points.len()
-                && norm(sub(points[last + 1], points[last])) < short
+                && norm(sub(points[last + 1], points[last])) < SHORT
             {
                 last += 1;
             }
