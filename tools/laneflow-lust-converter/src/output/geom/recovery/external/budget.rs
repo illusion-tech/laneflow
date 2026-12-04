@@ -142,6 +142,19 @@ impl Budget {
         allowance
     }
 
+    /// 初筛已经访问了全部折角。每个硬折角倒圆最多增加一段稠密参考。
+    /// 仅当原份额连重建该参考都可能不足时，缩减固定弦长的预筛份额。
+    pub(super) fn compact_retry_allowance(&self, points: usize, corners: usize) -> CornerAllowance {
+        let allowance = self.compact_allowance(self.corner_allowance(), points);
+        let left = Resource::Sampling.limit() - self.counters.sampling - allowance.0[1];
+        let reference = 4 * points + (points + corners - 1) * super::REFERENCE_SAMPLES_PER_SPAN;
+        if left < reference {
+            self.compact_allowance(allowance, points + corners)
+        } else {
+            allowance
+        }
+    }
+
     /// 用实际倒圆后的跨度预留稠密资格。计入本次构造和独立复核的两次开销。
     pub(super) fn final_corner_allowance(
         &mut self,
@@ -308,6 +321,12 @@ fn compact_screening_leaves_room_to_rebuild_the_reference() {
     let mut limited = budget.compact_allowance(budget.corner_allowance(), points);
     let samples = limited.0[1];
     assert_eq!(limited.0, [original[0], reference * 3 / 4, original[2]]);
+    assert_eq!(budget.compact_retry_allowance(points, 1).0, limited.0);
+    let rounded = budget.compact_retry_allowance(points, 7);
+    let needed = reference + 7 * super::REFERENCE_SAMPLES_PER_SPAN;
+    assert!(2 * reference - samples < needed);
+    assert!(2 * reference - rounded.0[1] >= needed);
+    assert_eq!([rounded.0[0], rounded.0[2]], [original[0], original[2]]);
     limited
         .take(&mut budget, "screening", [0, samples, 0])
         .unwrap();
