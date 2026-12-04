@@ -113,12 +113,21 @@ pub(super) enum Clearance {
 /// 独立零偏移 Line。按 LaneCuts 的全长定位，再按编译器的逐弦站位
 /// 插值并量化。原池仅凭 Short 启动调整，调整结果必须为 Clear。
 pub(super) fn clearance(points: &[Vec3], cuts: &[f64]) -> Clearance {
+    split_lines(points, cuts, |_| {})
+}
+
+pub(super) fn split_lines(
+    points: &[Vec3],
+    cuts: &[f64],
+    mut publish: impl FnMut(Vec3),
+) -> Clearance {
     if points.len() < 2 {
         return Clearance::Rejected;
     }
     let arc = Arcs::of(points);
     let mut cuts = cuts.iter().map(|&u| (u, u * arc.mapped)).peekable();
     let mut previous = points[0];
+    publish(quantize_vec3(previous).map(f64::from));
     let mut incoming = None;
     let mut valid = true;
     let mut emit = |point, adjacent: Option<(f64, usize)>| {
@@ -137,6 +146,7 @@ pub(super) fn clearance(points: &[Vec3], cuts: &[f64]) -> Clearance {
                 re::accepts_line_join(GeometryDirectionProfile::Compact5Deg, d, chord)
             });
         previous = point;
+        publish(to.map(f64::from));
         incoming = Some(chord);
         None
     };

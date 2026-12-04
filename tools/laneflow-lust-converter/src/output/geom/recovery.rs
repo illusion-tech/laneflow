@@ -2,6 +2,7 @@
 
 use super::*;
 pub(in crate::output) mod arrival;
+mod balanced_turn;
 mod biarc;
 mod chord_lengths;
 mod end_compensation;
@@ -155,6 +156,7 @@ enum RecoveryMethod {
     },
     TangentBiarc(biarc::Parameters),
     HeadingChain(internal_turn::Parameters),
+    BalancedTurn(balanced_turn::Parameters),
     SourceTurn(source_turn::Parameters),
     SharedTurn(shared_turn::Parameters),
     PairedTurn(paired::Parameters),
@@ -165,6 +167,7 @@ enum RecoveryMethod {
     ExternalFillet(external::Fillet),
     ExternalBearingMesh(external::BearingMesh),
     ExternalSourceCorners(external::SourceCorners),
+    ExternalClearance(external::SourceCorners),
     ExternalArrival {
         seed: usize,
     },
@@ -412,6 +415,7 @@ pub(in crate::output) fn candidates(
     short_candidates(points, clamps, false)
 }
 
+#[cfg(test)]
 pub(in crate::output) fn candidates_for_profile(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -420,13 +424,23 @@ pub(in crate::output) fn candidates_for_profile(
     short_candidates_for_profile(points, clamps, false, direction)
 }
 
-/// 仅供显式恢复内部边。旧资格候选保留原序，再复核已发射但超出原拟合上限的项。
-pub(in crate::output) fn candidates_with_shape_recovery(
+/// 只有原候选及可选拟合均为空时，才向分量查询最后一轮的资格。
+pub(in crate::output) fn internal_candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
+    recover_shape: bool,
+    can_balance: impl FnOnce() -> bool,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(points, clamps, false, direction, true, None)
+    select_short_candidates(
+        points,
+        clamps,
+        false,
+        direction,
+        recover_shape,
+        can_balance,
+        None,
+    )
 }
 
 pub(in crate::output) struct InternalPool {
@@ -448,6 +462,7 @@ impl InternalPool {
             false,
             direction,
             allow_shape,
+            || false,
             allow_shape.then_some(&mut retry),
         );
         Self { candidates, retry }
@@ -490,7 +505,15 @@ fn short_candidates_for_profile(
     external_lane: bool,
     direction: GeometryDirectionProfile,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(points, clamps, external_lane, direction, false, None)
+    select_short_candidates(
+        points,
+        clamps,
+        external_lane,
+        direction,
+        false,
+        || false,
+        None,
+    )
 }
 
 fn short_reference(
@@ -529,6 +552,7 @@ fn select_short_candidates(
     external_lane: bool,
     direction: GeometryDirectionProfile,
     recover_shape: bool,
+    can_balance: impl FnOnce() -> bool,
     retry: Option<&mut Option<review::ShapeRetry>>,
 ) -> Result<Vec<Candidate>> {
     let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
@@ -684,10 +708,32 @@ fn select_short_candidates(
         }
         return strict;
     }
-    if let Some(rejected) = sparse_rejects {
+    let original = if let Some(rejected) = sparse_rejects {
         review.supplement(strict, rejected, &mut budget.sampling, direction, clamps)
     } else {
         strict
+    }?;
+    // 原候选（含显式资格）优先，停止原因直接上行，不能当作空池。
+    if !original.is_empty() || !compact || points.len() < 3 || !review.has_slots() || !can_balance()
+    {
+        return Ok(original);
+    }
+    let mut pool = ProposalPool::default();
+    balanced_turn::search(points, clamps, &mut budget, &mut pool)?;
+    if recover_shape {
+        review.retain_shape_rejects();
+    }
+    let selected = review.select([(pool.programs, None)], false);
+    if recover_shape {
+        review.supplement(
+            selected,
+            Vec::new(),
+            &mut budget.sampling,
+            direction,
+            clamps,
+        )
+    } else {
+        selected
     }
 }
 
