@@ -48,6 +48,16 @@ pub(super) struct NeighborReadback {
     pub source_clearance_m: f64,
     pub published_clearance_m: f64,
     pub meetings: Vec<super::proximity::Meeting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<Box<BridgeReadback>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BridgeReadback {
+    pub edges: [String; 3],
+    /// 按行驶方向记录两个接点的机动使用方。
+    pub paths: [String; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

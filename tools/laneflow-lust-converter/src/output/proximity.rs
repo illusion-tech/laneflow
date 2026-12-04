@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 
+mod bridge;
 mod chord;
 #[cfg(test)]
 mod tests;
 
+pub(super) use bridge::through;
 use chord::{Chord, Contact, Line};
 
 type Point = [f64; 3];

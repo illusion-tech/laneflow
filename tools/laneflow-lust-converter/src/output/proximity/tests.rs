@@ -140,6 +140,38 @@ fn self_proximity_checks_both_far_ends_of_a_wide_turn() {
 }
 
 #[test]
+fn short_connector_requires_continuity_and_contained_terminal_contact() {
+    let a = [p(-4., 0.), p(0., 0.)];
+    let b = [p(0.3, 0.), p(4., 0.)];
+    let m = [a[1], b[0]];
+    let curved = [m[0], p(0.15, 0.01), m[1]];
+    let lanes = [lane(&a, &a), lane(&m, &curved), lane(&b, &b)];
+    assert_eq!(
+        pair(lanes[0], lanes[2], &mut 5_000),
+        Err(Rejection::Unproven)
+    );
+    assert!(through(lanes, &mut 5_000).unwrap().meetings.is_empty());
+    assert_eq!(through(lanes, &mut 0), Err(Rejection::Budget));
+
+    let mut wider = lanes;
+    wider[1].width_m += 0.01;
+    assert_eq!(through(wider, &mut 5_000), Err(Rejection::Unproven));
+    let gap = [p(0.01, 0.), m[1]];
+    let folded = [m[0], p(0.5, 0.), m[1]];
+    for invalid in [&gap[..], &folded[..]] {
+        assert!(through([lanes[0], lane(&m, invalid), lanes[2]], &mut 5_000).is_err());
+    }
+    let closer = [p(0.2, 0.), b[1]];
+    assert_eq!(
+        through(
+            [lanes[0], lane(&m, &[a[1], closer[0]]), lane(&b, &closer)],
+            &mut 5_000
+        ),
+        Err(Rejection::NewOverlap)
+    );
+}
+
+#[test]
 fn fixed_crossings_supply_order_anchors_without_qualifying_road_width() {
     let a = [p(-10., 0.), p(10., 0.)];
     let b = [p(0., -4.), p(0., 4.)];
