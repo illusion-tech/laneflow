@@ -107,6 +107,50 @@ struct Survey {
     unassigned: Option<[[f64; 2]; 2]>,
 }
 
+pub(super) struct Separation {
+    pub distance: f64,
+    pub fraction: f64,
+    pub delta: [f64; 3],
+}
+
+/// 仅供构造候选。调用方预扣全部弦对和索引费用，最终路幅以 pair 为准。
+pub(super) fn nearest_chords(a: &[Point], b: &[Point], radius: f64) -> Option<Vec<Separation>> {
+    let mut size = a.len() + b.len();
+    let a = Line::new(a, radius, &mut size).ok()?;
+    let b = Line::new(b, radius, &mut size).ok()?;
+    let pad = a.pad + b.pad;
+    if pad > 0.00001 {
+        return None;
+    }
+    a.chords
+        .iter()
+        .map(|&x| {
+            let mut best = Separation {
+                distance: f64::INFINITY,
+                fraction: 0.,
+                delta: [0.; 3],
+            };
+            for &y in &b.chords {
+                let hit = x.contact(y, pad).ok()?;
+                if hit.event.is_some() {
+                    return None;
+                }
+                if hit.distance < best.distance {
+                    let [u, v] = hit.closest;
+                    let [ax, az] = x.point(u);
+                    let [bx, bz] = y.point(v);
+                    best = Separation {
+                        distance: hit.distance,
+                        fraction: u,
+                        delta: [ax - bx, 0., az - bz],
+                    };
+                }
+            }
+            Some(best)
+        })
+        .collect()
+}
+
 pub(super) fn pair(
     a: Lane<'_>,
     b: Lane<'_>,

@@ -102,7 +102,7 @@ fn rotated(v: Vec3, radians: f64) -> Vec3 {
 }
 
 pub(super) struct SearchMode<'a> {
-    pub(super) shape_recovery: Option<&'a [[f64; 2]]>,
+    pub(super) shape_recovery: Option<ShapeRecovery<'a>>,
     direction: GeometryDirectionProfile,
     allowance: budget::CornerAllowance,
     arrivals: Vec<f64>,
@@ -196,14 +196,14 @@ pub(super) fn fill(
 ) {
     let source = &spatial.centerline.points;
     let direction = mode.direction;
-    let anchors = mode.shape_recovery;
+    let recovery = mode.shape_recovery;
     let proposals = if pool.is_empty() {
         optimize::Search::new(budget, Limits::new(direction), mode, source.len())
             .proposals(source, clamps, declared)
     } else {
         adjust_retained(pool, source, clamps, declared, budget, mode).map(|v| (v, Vec::new()))
     };
-    let Some((proposals, deferred)) = proposals else {
+    let Some((proposals, mut deferred)) = proposals else {
         return;
     };
     if proposals.is_empty() && deferred.is_empty() {
@@ -219,6 +219,14 @@ pub(super) fn fill(
     // 初筛有结果仍可能在独立资格时全部失败。只用未花费的名额补审，且不得
     // 用较大来源偏差覆盖任何原合格项。
     let original_count = proposals.len();
+    if original_count == 0
+        && retained.is_empty()
+        && !deferred.is_empty()
+        && direction == GeometryDirectionProfile::Compact5Deg
+        && let Some(fixed) = recovery.and_then(|r| (r.neighbor)())
+    {
+        lateral::adjust(declared, &mut deferred, fixed, budget);
+    }
     for (i, proposal) in proposals.into_iter().chain(deferred).take(POOL).enumerate() {
         let relaxed = i >= original_count;
         if relaxed && i == original_count && (!pool.is_empty() || !retained.is_empty()) {
@@ -238,7 +246,7 @@ pub(super) fn fill(
             if error > source_shape::MAX_DEVIATION_M {
                 continue;
             }
-            let Some(anchors) = anchors else {
+            let Some(ShapeRecovery { anchors, .. }) = recovery else {
                 return;
             };
             let Some(deviation) =
@@ -265,7 +273,7 @@ pub(super) fn fill(
             clamps,
             reference,
             budget,
-            &|c| relaxed || station(c),
+            station,
             (direction, proof),
         ) {
             pool.push(candidate);
