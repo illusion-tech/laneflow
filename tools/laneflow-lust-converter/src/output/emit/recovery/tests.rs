@@ -68,6 +68,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
     let keys = path_keys(&traffic).unwrap();
     let geometry = EdgeGeometry {
         mapping_neighbors: None,
+        native: None,
         full_traffic: &traffic,
         requests: None,
         enable_shape: false,

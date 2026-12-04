@@ -204,6 +204,7 @@ fn compile_network_lfca_inner(
     let keys = path_keys(traffic)?;
     let geometry = EdgeGeometry {
         mapping_neighbors: None,
+        native: None,
         full_traffic: traffic,
         requests: requests.map(|(bindings, _)| bindings),
         enable_shape: requests.is_some_and(|(_, enabled)| enabled),
@@ -214,6 +215,11 @@ fn compile_network_lfca_inner(
         arrival_programs: None,
         pinned_layout,
         direction,
+    };
+    let native = recovery::Native::discover(geometry, internal_lanes, arrivals)?;
+    let geometry = EdgeGeometry {
+        native: native.as_ref(),
+        ..geometry
     };
     if report.is_none() && !arrivals.roads.is_empty() {
         return arrival_recovery::compile(
@@ -383,8 +389,9 @@ fn compile_graph(
     };
     let has_arrival_repair = !geometry_recovery.is_empty();
     let has_external_repair = recovered.keys().any(|id| !internal_lanes.contains(id));
-    let has_shape_repair = recovered.values().any(|c| {
-        c.observation.strict_branch
+    let has_shape_repair = recovered.iter().any(|(id, c)| {
+        geometry.native_rejection(id).is_some()
+            || c.observation.strict_branch
             || c.observation.source_deviation.is_some()
             || geom::recovery::paired::is_paired(&c.observation)
     });
@@ -407,14 +414,19 @@ fn compile_graph(
         RecoveryMode::Recheck { active, .. } => (*active).clone(),
         _ => BTreeSet::new(),
     };
-    let spatial = if has_external_repair || has_shape_repair || !strict.is_empty() {
-        laneflow_static_network::SpatialBuildOption::RetainAvailable
-    } else {
-        laneflow_static_network::SpatialBuildOption::Omit
-    };
+    let native = geometry.native.filter(|_| geometry.enable_shape);
+    let spatial =
+        if native.is_some() || has_external_repair || has_shape_repair || !strict.is_empty() {
+            laneflow_static_network::SpatialBuildOption::RetainAvailable
+        } else {
+            laneflow_static_network::SpatialBuildOption::Omit
+        };
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
+    if let Some(native) = native {
+        native.check(traffic, geometry, &revision, &cuts, &recovered, &shared)?;
+    }
     if !strict.is_empty() {
         let conflicts = recovery::shape::strict_conflicts(
             traffic, geometry, &revision, &cuts, &strict, &shared,
@@ -657,6 +669,7 @@ fn add_profiles(
 #[derive(Clone, Copy)]
 struct EdgeGeometry<'a> {
     mapping_neighbors: Option<&'a std::cell::RefCell<std::collections::BTreeSet<String>>>,
+    native: Option<&'a recovery::Native<'a>>,
     full_traffic: &'a TrafficPackage,
     requests: Option<&'a crate::convert::junction::RequestBindings>,
     enable_shape: bool,
@@ -670,7 +683,17 @@ struct EdgeGeometry<'a> {
 }
 
 impl EdgeGeometry<'_> {
+    fn native_rejection(&self, id: &str) -> Option<&super::report::NativeRejection> {
+        self.native.filter(|_| self.enable_shape)?.rejection(id)
+    }
+
     fn repair(&self, id: &str) -> Result<geom::RepairedCurve> {
+        if let Some(proof) = self.native_rejection(id) {
+            return Err(Error::SumoModel(format!(
+                "native external LFCA deviation at {} is at least {} m",
+                proof.fraction, proof.lower_m
+            )));
+        }
         if let Some(program) = self.arrival_programs.and_then(|p| p.selected.get(id)) {
             return Ok(program.repaired.clone());
         }

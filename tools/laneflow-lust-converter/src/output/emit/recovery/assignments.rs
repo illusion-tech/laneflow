@@ -138,6 +138,10 @@ pub(super) fn select<'a>(
     if geometry.enable_shape
         && geometry.direction == GeometryDirectionProfile::Compact5Deg
         && has_failed_pair(traffic, &component)
+        && component
+            .failed
+            .iter()
+            .all(|id| geometry.native_rejection(id).is_none())
     {
         search.external = Some(BTreeMap::new());
         let strict = EdgeGeometry {
@@ -198,7 +202,15 @@ fn select_component<'a>(
         let has_external = component.failed.iter().any(|id| !internal.contains(*id));
         let limited_to_pair =
             !has_external && geometry.direction != GeometryDirectionProfile::Compact5Deg;
-        if component.paths.is_empty() || (limited_to_pair && component.failed.len() > 2) {
+        // 独立外边可能没有通过该边的机动。只有已证原生超差的外边可单独
+        // 发起这种修复，include_neighbors 仍从全网补齐并校验所有使用方。
+        let detached = component.paths.is_empty()
+            && (!has_external
+                || component
+                    .failed
+                    .iter()
+                    .any(|id| geometry.native_rejection(id).is_none()));
+        if detached || (limited_to_pair && component.failed.len() > 2) {
             return Err(reject("unsupported recovery component"));
         }
         if component.failed.iter().any(|id| corridors.contains_key(id)) {
@@ -374,6 +386,11 @@ fn select_component<'a>(
             if candidates.is_empty() {
                 return Err(reject(&format!("no qualified candidate for {id:?}")));
             }
+            let native = geometry.native_rejection(id).is_some();
+            if native {
+                // 即使替换项通过原 5 cm 拟合，也必须核对完整使用方和实际邻域。
+                added.insert(id);
+            }
             // 首批只替换没有任何原合格程序的边。存在原合格程序时，完整保留其顺序与选择。
             if candidates
                 .iter()
@@ -382,7 +399,8 @@ fn select_component<'a>(
                 candidates.retain(|c| c.observation.source_deviation.is_none());
             } else {
                 added.insert(id);
-                if use_branches && !internal.contains(id) {
+                // 原生超差外边在原严格分量中成功。它不能给已冻结的内边增加备选。
+                if use_branches && !internal.contains(id) && !native {
                     relaxed_roads.insert(id);
                 }
             }
@@ -412,6 +430,10 @@ fn select_component<'a>(
             &mut collected,
             &expanded,
             |id| {
+                if geometry.native_rejection(id).is_some() {
+                    // 该外边原来成功。冻结其余分量的严格赢家时不能把它们合并。
+                    return Ok(Component::seed(id));
+                }
                 let mut original = Component::discover(traffic, strict, id)?;
                 // 与 recover 一致：已固定的原成功边到达方案参与闭包，但不重复选型。
                 original.failed.retain(|id| {
@@ -445,6 +467,11 @@ fn select_component<'a>(
     let primary = qualification.select(geometry, component, &pools, |why| {
         if expanded.is_empty() {
             reject(why)
+        } else if expanded
+            .iter()
+            .any(|id| geometry.native_rejection(id).is_some())
+        {
+            reject(&format!("native LFCA replacement with {expanded:?}: {why}"))
         } else if !followers.is_empty() {
             reject(&format!("paired internal recovery {followers:?}: {why}"))
         } else {

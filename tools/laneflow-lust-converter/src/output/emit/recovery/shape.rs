@@ -237,10 +237,23 @@ pub(super) fn include_neighbors<'a>(
         .map(|id| bounds_for(lanes[id]))
         .collect::<Result<Vec<_>>>()?;
     let mut nearby = BTreeSet::new();
+    let native_roads: HashSet<_> = added
+        .iter()
+        .filter(|id| geometry.native_rejection(id).is_some())
+        .filter_map(|id| lanes[id].road.as_deref())
+        .collect();
+    let mut siblings = BTreeSet::new();
     for lane in &geometry.full_traffic.lane_graph.edges {
         let bounds = bounds_for(lane)?;
-        if active.iter().any(|a| a.intersects(&bounds)) {
+        let sibling = lane
+            .road
+            .as_deref()
+            .is_some_and(|r| native_roads.contains(r));
+        if sibling || active.iter().any(|a| a.intersects(&bounds)) {
             let id = lane.id.as_str();
+            if sibling {
+                siblings.insert(id);
+            }
             let local = lanes
                 .get(id)
                 .ok_or_else(|| missing_neighbor(id, "neighbor outside input"))?;
@@ -283,7 +296,7 @@ pub(super) fn include_neighbors<'a>(
             .internal_edge_ids
             .iter()
             .any(|id| nearby.contains(id.as_str()))
-            || path_edges(path).any(|id| added.contains(id))
+            || path_edges(path).any(|id| added.contains(id) || siblings.contains(id))
             || junctions
                 .get(path.movement_id.as_str())
                 .is_some_and(|owner| affected_junctions.contains(owner))
@@ -300,9 +313,9 @@ pub(super) fn include_neighbors<'a>(
     component.expand(traffic, |id| geometry.repair(id).is_err())
 }
 
-struct Trace {
-    source: Vec<Point>,
-    published: Vec<Point>,
+pub(super) struct Trace {
+    pub(super) source: Vec<Point>,
+    pub(super) published: Vec<Point>,
     external_length_m: Option<f64>,
     width_m: f64,
     bounds: Bounds,
@@ -317,7 +330,7 @@ impl Trace {
         }
     }
 
-    fn read(
+    pub(super) fn read(
         revision: &SharedNetworkRevision,
         lane: &LaneEdge,
         spatial: &SpatialEdge,
@@ -541,8 +554,9 @@ pub(in crate::output::emit) fn check(
     };
     let mut contacts = contact::Contacts::default();
     let mut budgets = BTreeMap::new();
-    let checks_shape = |_: &str, c: &geom::recovery::Candidate| {
-        c.observation.strict_branch
+    let checks_shape = |id: &str, c: &geom::recovery::Candidate| {
+        geometry.native_rejection(id).is_some()
+            || c.observation.strict_branch
             || c.observation.source_deviation.is_some()
             || paired_turn::is_paired(&c.observation)
     };
@@ -551,6 +565,7 @@ pub(in crate::output::emit) fn check(
     });
     branches.users(context.local)?;
     for (id, candidate) in recovered.iter().filter(|(id, c)| checks_shape(id, c)) {
+        let native = geometry.native_rejection(id);
         let trace = traces
             .get(id.as_str())
             .ok_or_else(|| mismatch(id, "shape publication"))?;
@@ -580,6 +595,14 @@ pub(in crate::output::emit) fn check(
         let authored = geom::recovery::line_points(&candidate.repaired.program)
             .ok_or_else(|| mismatch(id, "shape program"))?;
         let source = &geometry.curves[id.as_str()].centerline.points;
+        if native.is_some()
+            && (candidate.observation.source_deviation.is_none()
+                && deviation.upper_m > source_shape::MAX_ANCHOR_M
+                || shared.contains(id.as_str())
+                || trace.external_length_m.is_none())
+        {
+            return Err(mismatch(id, "native replacement profile or footprint"));
+        }
         if authored.first() != source.first()
             || authored.last() != source.last()
             || deviation.upper_m > source_shape::MAX_DEVIATION_M
@@ -614,7 +637,10 @@ pub(in crate::output::emit) fn check(
             None
         };
         let mut report = Box::new(ShapeReadback {
-            original_rejection: if strict_branch {
+            native_rejection: native.copied().map(Box::new),
+            original_rejection: if native.is_some() {
+                "native external LFCA exceeds source deviation limit"
+            } else if strict_branch {
                 "initial strict assignment changed split or merge meetings"
             } else if paired.is_some() {
                 "no complete independent turn assignment"

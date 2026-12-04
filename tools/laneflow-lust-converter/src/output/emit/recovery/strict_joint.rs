@@ -166,7 +166,10 @@ impl StrictJoint {
         let groups = components(
             &variables,
             &issues,
-            |id| recovered.get(id).is_some_and(|c| !ordinary(c)),
+            |id| {
+                geometry.native_rejection(id).is_some()
+                    || recovered.get(id).is_some_and(|c| !ordinary(c))
+            },
             |component, added| shape::include_neighbors(traffic, geometry, component, added),
         )?;
         let corridors = corridors::parallel_groups(
