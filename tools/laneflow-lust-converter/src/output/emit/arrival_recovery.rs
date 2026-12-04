@@ -1,4 +1,4 @@
-//! 单源车道的到达切点恢复。正常编译出现切片诊断后，用固定全网边界验证全部使用方。
+//! 独立参考线的到达切点恢复。正常编译出现切片诊断后，用固定全网边界验证全部使用方。
 
 use super::*;
 use crate::convert::routes::compiled::{checked_revision, edge_ordinal, profile_class};
@@ -27,6 +27,8 @@ pub(super) type Windows = BTreeSet<(
 
 pub(super) struct Plan<'a> {
     pub(super) selected: &'a Programs,
+    /// 仅对照编译可略过一条独立车道的切点。同路其他车道继续使用原请求。
+    pub(super) uncut: Option<&'a str>,
     rejected: RefCell<BTreeSet<String>>,
 }
 
@@ -41,6 +43,7 @@ impl<'a> Plan<'a> {
     fn new(selected: &'a Programs) -> Self {
         Self {
             selected,
+            uncut: None,
             rejected: RefCell::default(),
         }
     }
@@ -339,14 +342,30 @@ fn qualify(
     let Some(edge) = traffic.lane_graph.edges.iter().find(|e| e.id == id) else {
         return Ok(None);
     };
-    if edge.road.is_none()
-        || !edge.passenger.allowed
-        || internal.contains(id)
-        || traffic
-            .lane_graph
-            .edges
-            .iter()
-            .any(|e| e.road == edge.road && e.id != id)
+    if edge.road.is_none() || !edge.passenger.allowed || internal.contains(id) {
+        return Ok(None);
+    }
+    // 按完整来源分组。即使目标自己独立，只要同路其他成员共用走廊也排除整路。
+    let road = traffic
+        .lane_graph
+        .edges
+        .iter()
+        .filter(|e| e.road == edge.road);
+    let siblings = road
+        .clone()
+        .map(|e| e.id.as_str())
+        .filter(|&e| e != id)
+        .collect::<BTreeSet<_>>();
+    if !siblings.is_empty()
+        && (geometry.direction != GeometryDirectionProfile::Compact5Deg
+            || !corridors::parallel_groups(
+                road,
+                geometry.curves,
+                geometry.clamps,
+                geometry.pinned_layout,
+                arrivals,
+            )?
+            .is_empty())
     {
         return Ok(None);
     }
@@ -406,7 +425,9 @@ fn qualify(
     {
         return Ok(None);
     }
-    let users = recovery::arrival_users(traffic, id, geometry, |e| selected.contains_key(e))?;
+    let users = recovery::arrival_users(traffic, id, geometry, |e| {
+        siblings.contains(e) || selected.contains_key(e)
+    })?;
     let mut candidate = selected.clone();
     candidate.insert(id.to_owned(), proposal.clone());
     let trial = Plan::new(&candidate);
@@ -416,8 +437,7 @@ fn qualify(
     let Ok((qualified, cuts)) = run(&users, &trial, arrivals) else {
         return Ok(None);
     };
-    // 只在受影响使用方包含其他多车道路段时做有窗口的反事实。保留原边程序、
-    // 全部固定成员及其真实到达站位，仅移除本条独立车道的切点供对照编译。
+    // 使用方含多车道路段时，保留原程序，仅略去目标车道切点供对照编译。
     let mut roads = HashSet::new();
     let shared = users
         .lane_graph
@@ -425,40 +445,44 @@ fn qualify(
         .iter()
         .filter_map(|e| e.road.as_deref())
         .any(|road| !roads.insert(road));
-    if shared {
-        let mut requests = Arrivals::default();
-        for other in users
-            .lane_graph
-            .edges
-            .iter()
-            .filter_map(|e| e.road.as_ref())
-        {
-            if Some(other) != edge.road.as_ref()
-                && let Some(row) = arrivals.roads.get(other)
-            {
-                requests
-                    .roads
-                    .entry(other.to_owned())
-                    .or_insert_with(|| row.clone());
-            }
-        }
-        let Ok((control, control_cuts)) = run(&users, &base, &requests) else {
+    if shared || !siblings.is_empty() {
+        let control_plan = Plan {
+            uncut: Some(id),
+            ..base
+        };
+        let Ok((control, control_cuts)) = run(&users, &control_plan, arrivals) else {
             return Ok(None);
         };
-        let before = check_revision(
-            &users,
-            &control_cuts,
-            &control.network_lfca,
-            &control.geometry_recovery,
-        )?;
-        let after = check_revision(
-            &users,
-            &cuts,
-            &qualified.network_lfca,
-            &qualified.geometry_recovery,
-        )?;
-        if before != after {
+        if !control_cuts.lane(id).is_empty() {
             return Ok(None);
+        }
+        if siblings.is_empty() {
+            let windows = |artifact: &TopologyArtifacts, cuts: &LaneCuts| {
+                check_revision(
+                    &users,
+                    cuts,
+                    &artifact.network_lfca,
+                    &artifact.geometry_recovery,
+                )
+            };
+            if windows(&control, &control_cuts)? != windows(&qualified, &cuts)? {
+                return Ok(None);
+            }
+        } else {
+            let fixed = users
+                .lane_graph
+                .edges
+                .iter()
+                .map(|e| e.id.as_str())
+                .filter(|&e| e != id)
+                .collect::<BTreeSet<_>>();
+            if !siblings.is_subset(&fixed)
+                || fixed.iter().any(|s| control_cuts.lane(s) != cuts.lane(s))
+                || recovery::FixedGeometry::read(&users, &fixed, &control, &control_cuts)?
+                    != recovery::FixedGeometry::read(&users, &fixed, &qualified, &cuts)?
+            {
+                return Ok(None);
+            }
         }
     }
     let (confirmed, _) = run(&users, &trial, arrivals)?;

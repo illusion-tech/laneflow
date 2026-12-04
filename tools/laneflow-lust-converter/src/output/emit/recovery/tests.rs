@@ -193,6 +193,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         let arrivals =
             Arrivals::from_population(&net, &select_population(&vehicles, true).unwrap()).unwrap();
         check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
+        check_independent_sibling_users(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_angle_component(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_bearing_component(&traffic, fixed_geometry, &internal, &arrivals);
         check_arrival_corner_component(&traffic, fixed_geometry, &internal, &arrivals);
@@ -666,6 +667,50 @@ fn check_source_bearing_component(
     assert_eq!(arrivals.len(), 1);
     assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &arrivals[0].key).is_some());
     assert_eq!(artifacts.counts.lane_edges, 18);
+}
+
+fn check_independent_sibling_users(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) {
+    let id = "sumo:-31818#16_0";
+    let sibling = "sumo:-31818#16_1";
+    let part = arrival_lane(traffic, id);
+    let run = |source: &TrafficPackage, direction| {
+        arrival_recovery::compile(
+            &part,
+            source,
+            EdgeGeometry {
+                direction,
+                ..geometry
+            },
+            &[],
+            internal,
+            arrivals,
+        )
+    };
+    // 局部只有一条边，准入及完整使用方仍按全网原始成员判断。
+    assert!(run(traffic, GeometryDirectionProfile::Balanced2Deg).is_err());
+    let (artifact, cuts) = run(traffic, GeometryDirectionProfile::Compact5Deg).unwrap();
+    assert!(artifact.geometry_recovery.contains_key(id));
+    assert_eq!(
+        cuts.lane(id)
+            .iter()
+            .map(|c| c.position_mm)
+            .collect::<Vec<_>>(),
+        [2_735, 33_531, 53_183]
+    );
+    let mut broken = traffic.clone();
+    broken
+        .maneuver_paths
+        .iter_mut()
+        .find(|p| p.exit_edge_id == sibling)
+        .unwrap()
+        .internal_edge_ids
+        .clear();
+    assert!(run(&broken, GeometryDirectionProfile::Compact5Deg).is_err());
 }
 
 fn check_source_arrival_components(

@@ -126,7 +126,7 @@ impl Group<'_> {
 }
 
 pub(super) fn parallel_groups<'a>(
-    edges: &'a [LaneEdge],
+    edges: impl IntoIterator<Item = &'a LaneEdge>,
     curves: &HashMap<&str, &SpatialEdge>,
     clamps: &geom::BoundaryClamps,
     pinned: bool,

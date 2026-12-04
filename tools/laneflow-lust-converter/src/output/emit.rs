@@ -787,7 +787,9 @@ fn add_edges<'a>(
             }
             continue;
         }
-        cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
+        if geometry_sources.arrival_programs.and_then(|p| p.uncut) != Some(edge.id.as_str()) {
+            cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
+        }
         // 外部边从走廊取得坐标系，包括没有进出机动或没有可信终点映射的车道。
         // 只有机动内部的显式几何可以从入口及出口推导坐标系。
         if approach_edges.contains(edge.id.as_str())

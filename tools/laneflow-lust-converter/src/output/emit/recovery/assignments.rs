@@ -5,13 +5,13 @@ const MAX_ASSIGNMENTS: usize = 256;
 type Groups<'a> = HashMap<&'a str, Option<corridors::Group<'a>>>;
 
 #[derive(PartialEq)]
-struct FixedCorridors {
+pub(in crate::output::emit) struct FixedGeometry {
     windows: arrival_recovery::Windows,
     fragments: BTreeMap<String, (u32, Vec<[u32; 3]>)>,
 }
 
-impl FixedCorridors {
-    fn read(
+impl FixedGeometry {
+    pub(in crate::output::emit) fn read(
         traffic: &TrafficPackage,
         members: &BTreeSet<&str>,
         artifact: &TopologyArtifacts,
@@ -191,7 +191,7 @@ pub(super) fn select<'a>(
             internal,
             arrivals,
         )?;
-        Some(FixedCorridors::read(&lanes, &fixed_ids, &artifact, &cuts)?)
+        Some(FixedGeometry::read(&lanes, &fixed_ids, &artifact, &cuts)?)
     };
     select_retained(&pools, reject, |choices| {
         let (artifact, cuts) = compile_graph(
@@ -204,7 +204,7 @@ pub(super) fn select<'a>(
             arrivals,
         )?;
         if let Some(before) = &control {
-            let after = FixedCorridors::read(&part, &fixed_ids, &artifact, &cuts)?;
+            let after = FixedGeometry::read(&part, &fixed_ids, &artifact, &cuts)?;
             if before != &after {
                 return Err(reject("fixed corridor geometry or handoff windows changed"));
             }
