@@ -87,6 +87,21 @@ impl Budget {
             (Resource::Distance.limit() - self.counters.distance) / 4,
         ])
     }
+    /// 可选的切点查询只能使用原搜索两个份额之外的余额。
+    pub(super) fn outside_corner_search(
+        &self,
+        active: &CornerAllowance,
+        reserved: Option<&CornerAllowance>,
+    ) -> CornerAllowance {
+        let remaining = [
+            Resource::Attempts.limit() - self.counters.attempts,
+            Resource::Sampling.limit() - self.counters.sampling,
+            Resource::Distance.limit() - self.counters.distance,
+        ];
+        CornerAllowance(std::array::from_fn(|i| {
+            remaining[i].saturating_sub(active.0[i] + reserved.map_or(0, |r| r.0[i]))
+        }))
+    }
     pub(super) fn can_screen(&mut self, attempts: usize, samples: usize) -> bool {
         for (resource, used, requested) in [
             (Resource::Attempts, self.counters.attempts, attempts),
@@ -146,6 +161,32 @@ impl Budget {
 pub(super) struct CornerAllowance([usize; 3]);
 
 impl CornerAllowance {
+    pub(super) fn reserve_third(&mut self) -> Self {
+        Self(std::array::from_fn(|i| {
+            let original = self.0[i];
+            self.0[i] = original * 2 / 3;
+            original - self.0[i]
+        }))
+    }
+
+    pub(super) fn restore(&mut self, reserved: Self) {
+        for (remaining, withheld) in self.0.iter_mut().zip(reserved.0) {
+            *remaining += withheld;
+        }
+    }
+
+    pub(super) fn near_stop(&self, cost: [usize; 3]) -> bool {
+        // 在下一批构造／计分操作耗尽任一域之前，看一次是否确有短弦。
+        self.0
+            .into_iter()
+            .zip(cost)
+            .zip([3, 2048, 64])
+            .any(|((remaining, next), margin)| remaining < next + margin)
+    }
+    pub(super) fn covers_authored_joins(&self, points: usize) -> bool {
+        self.0[1] >= points.saturating_sub(2)
+    }
+
     pub(super) fn take(
         &mut self,
         budget: &mut Budget,
@@ -172,6 +213,32 @@ impl CornerAllowance {
         }
         Some(())
     }
+}
+
+#[test]
+fn arrival_clearance_cannot_consume_the_original_search_shares() {
+    let mut budget = Budget::default();
+    budget
+        .take(Resource::Sampling, Resource::Sampling.limit() - 4_000)
+        .unwrap();
+    let mut original = budget.corner_allowance();
+    let reserved = original.reserve_third();
+    let mut clearance = budget.outside_corner_search(&original, Some(&reserved));
+    assert!(
+        clearance
+            .take(&mut budget, "arrival chord clearance", [0, 1_001, 0])
+            .is_none()
+    );
+    clearance
+        .take(&mut budget, "arrival chord clearance", [0, 1_000, 0])
+        .unwrap();
+    assert!(!original.covers_authored_joins(2_500));
+    original.restore(reserved);
+    assert!(original.covers_authored_joins(2_500));
+    original
+        .take(&mut budget, "source corner assessment", [0, 3_000, 0])
+        .unwrap();
+    assert!(budget.stopped.is_none());
 }
 
 #[test]
@@ -212,6 +279,7 @@ fn oversized_corner_layouts_and_exhausted_layout_trials_report_separate_resource
     };
     let search = |budget: &mut Budget| {
         let mut pool = vec![];
+        let mode = corners::SearchMode::original(GeometryDirectionProfile::Balanced2Deg, budget);
         corners::fill(
             &edge,
             [None; 2],
@@ -219,7 +287,7 @@ fn oversized_corner_layouts_and_exhausted_layout_trials_report_separate_resource
             budget,
             &mut pool,
             &|_| true,
-            GeometryDirectionProfile::Balanced2Deg,
+            mode,
         );
         assert!(pool.is_empty());
         budget.reported_stop().unwrap()

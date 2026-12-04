@@ -1,6 +1,7 @@
 //! 在固定端点之间用等长弦展开来源折角，再调整各折角的偏移和尺度。
 use super::*;
 
+mod arrival;
 mod evaluate;
 mod optimize;
 mod shape;
@@ -15,6 +16,8 @@ pub(in crate::output::geom::recovery) struct Parameters {
     ends: Ends,
     initial_offset_depth_ratio: f64,
     evaluation: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arrival_adjustment: Option<arrival::Adjustment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -38,6 +41,11 @@ const ENDS: [Ends; 5] = [
 struct Limits {
     direction: GeometryDirectionProfile,
     min_chord_m: f64,
+}
+struct Context<'a> {
+    source: &'a [Vec3],
+    clamps: [Option<Vec3>; 2],
+    reference: &'a evaluate::Reference<'a>,
 }
 impl Limits {
     fn new(direction: GeometryDirectionProfile) -> Self {
@@ -89,6 +97,46 @@ fn rotated(v: Vec3, radians: f64) -> Vec3 {
     add(scale(v, c), scale(normal(v), s))
 }
 
+pub(super) struct SearchMode {
+    direction: GeometryDirectionProfile,
+    allowance: budget::CornerAllowance,
+    arrivals: Vec<f64>,
+}
+
+impl SearchMode {
+    pub(super) fn original(direction: GeometryDirectionProfile, budget: &Budget) -> Self {
+        Self {
+            direction,
+            allowance: budget.corner_allowance(),
+            arrivals: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_arrivals(
+        mut fractions: impl Iterator<Item = f64>,
+        budget: &mut Budget,
+    ) -> Self {
+        let mut mode = Self::original(GeometryDirectionProfile::Compact5Deg, budget);
+        if let Some(first) = fractions.next() {
+            // 固定花费覆盖最多 17 个有序请求。超过局部模型上限则沿用原候选。
+            let mut lookup = budget.outside_corner_search(&mode.allowance, None);
+            if lookup
+                .take(budget, "arrival station requests", [0, 64, 0])
+                .is_some()
+            {
+                let requests = std::iter::once(first)
+                    .chain(fractions)
+                    .take(17)
+                    .collect::<Vec<_>>();
+                if requests.len() <= 16 && requests.iter().all(|&u| u > 0. && u < 1.) {
+                    mode.arrivals = requests;
+                }
+            }
+        }
+        mode
+    }
+}
+
 pub(super) fn fill(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
@@ -96,10 +144,11 @@ pub(super) fn fill(
     budget: &mut Budget,
     pool: &mut Vec<Candidate>,
     station: &impl Fn(&RepairedCurve) -> bool,
-    direction: GeometryDirectionProfile,
+    mode: SearchMode,
 ) {
     let source = &spatial.centerline.points;
-    let search = optimize::Search::new(budget, Limits::new(direction));
+    let direction = mode.direction;
+    let search = optimize::Search::new(budget, Limits::new(direction), mode);
     let Some(proposals) = search.proposals(source, clamps, declared) else {
         return;
     };
