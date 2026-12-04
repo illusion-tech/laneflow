@@ -5,7 +5,25 @@ use super::*;
 const PARTITIONS: u64 = 4_096;
 const SAMPLING: u64 = 6_000_000;
 const DISTANCES: u64 = 5_000_000;
-const GAP: f64 = 1.88_f64.to_radians();
+
+fn heading_step(direction: GeometryDirectionProfile) -> f64 {
+    if direction == GeometryDirectionProfile::Compact5Deg {
+        4.83
+    } else {
+        1.88
+    }
+}
+
+fn balanced(direction: &GeometryDirectionProfile) -> bool {
+    *direction == GeometryDirectionProfile::Balanced2Deg
+}
+
+fn serialize_step<S: serde::Serializer>(
+    direction: &GeometryDirectionProfile,
+    output: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    output.serialize_f64(heading_step(*direction))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +101,12 @@ pub(super) struct Parameters {
     normal_shift_ratio: f64,
     tangent_offset_degrees: f64,
     halves: [Half; 2],
+    #[serde(
+        rename = "maxHeadingIncrementDegrees",
+        skip_serializing_if = "balanced",
+        serialize_with = "serialize_step"
+    )]
+    direction: GeometryDirectionProfile,
     #[serde(skip_serializing_if = "Option::is_none")]
     budget_stop: Option<Stop>,
 }
@@ -107,7 +131,12 @@ fn fit_score(
         .max(r / old.source_to_curve_estimate_m.max(1e-10)))
 }
 
-fn emits(points: &[Vec3], headings: [f64; 2], budget: &mut Units) -> Enumeration<bool> {
+fn emits(
+    points: &[Vec3],
+    headings: [f64; 2],
+    budget: &mut Units,
+    direction: GeometryDirectionProfile,
+) -> Enumeration<bool> {
     budget
         .take(points.len() as u64 * 7)
         .ok_or(BudgetStop::Sampling)?;
@@ -116,7 +145,11 @@ fn emits(points: &[Vec3], headings: [f64; 2], budget: &mut Units) -> Enumeration
         let [a, b] = [pair[0], pair[1]].map(|p| quantize_vec3(p).map(f64::from));
         let chord = sub(b, a);
         let angle = bearing(chord);
-        let limit = if i == 0 { 0.949_f64 } else { 1.949 };
+        let limit = if i == 0 {
+            0.949_f64
+        } else {
+            direction.max_runtime_direction_jump_degrees() - 0.051
+        };
         if norm(chord) <= 0.100001 || wrapped(angle - previous).abs() > limit.to_radians() {
             return Ok(false);
         }
@@ -131,10 +164,11 @@ fn half(
     outer_end: usize,
     old: quality::Fit,
     budget: &mut SearchBudget,
+    direction: GeometryDirectionProfile,
 ) -> Enumeration<Vec<Ranked<Half>>> {
     let straight = vec![source[0], source[source.len() - 1]];
     let mut shapes = Vec::with_capacity(13);
-    if emits(&straight, headings, &mut budget.sampling)? {
+    if emits(&straight, headings, &mut budget.sampling, direction)? {
         shapes.push((straight, Half::Straight));
     }
     let allowance = old
@@ -150,7 +184,13 @@ fn half(
                 .sampling
                 .take(3 * source.len() as u64 + u64::from(MAX_PIECES))
                 .ok_or(BudgetStop::Sampling)?;
-            let Some(angles) = directions(source, ends[0], turn, GAP, anchors) else {
+            let Some(angles) = directions(
+                source,
+                ends[0],
+                turn,
+                heading_step(direction).to_radians(),
+                anchors,
+            ) else {
                 continue;
             };
             let n = angles.len() as u64;
@@ -167,7 +207,7 @@ fn half(
                 let Some(points) = frame.polyline(source, floor, allowance) else {
                     continue;
                 };
-                if emits(&points, headings, &mut budget.sampling)? {
+                if emits(&points, headings, &mut budget.sampling, direction)? {
                     shapes.push((
                         points,
                         Half::Support {
@@ -200,6 +240,7 @@ fn collect(
     old: quality::Fit,
     budget: &mut SearchBudget,
     ranked: &mut Vec<Ranked<Parameters>>,
+    direction: GeometryDirectionProfile,
 ) -> Enumeration<()> {
     for (span, pair) in source.windows(2).enumerate() {
         let chord = sub(pair[1], pair[0]);
@@ -220,11 +261,11 @@ fn collect(
                 right.extend_from_slice(&source[span + 1..]);
                 for offset in [0.0_f64, 3., -3., 7., -7.] {
                     let tangent = bearing(chord) + offset.to_radians();
-                    let a = half(&left, [ends[0], tangent], 0, old, budget)?;
+                    let a = half(&left, [ends[0], tangent], 0, old, budget, direction)?;
                     if a.is_empty() {
                         continue;
                     }
-                    let b = half(&right, [tangent, ends[1]], 1, old, budget)?;
+                    let b = half(&right, [tangent, ends[1]], 1, old, budget, direction)?;
                     for x in &a {
                         for y in &b {
                             if x.points.len() + y.points.len() - 2 > MAX_PIECES as usize {
@@ -232,7 +273,7 @@ fn collect(
                             }
                             let mut points = x.points.clone();
                             points.extend_from_slice(&y.points[1..]);
-                            if !emits(&points, ends, &mut budget.sampling)? {
+                            if !emits(&points, ends, &mut budget.sampling, direction)? {
                                 continue;
                             }
                             let score = fit_score(&points, source, old, &mut budget.fit)?;
@@ -249,6 +290,7 @@ fn collect(
                                 normal_shift_ratio: shift,
                                 tangent_offset_degrees: offset,
                                 halves: [x.method, y.method],
+                                direction,
                                 budget_stop: None,
                             };
                             ranked.insert(
@@ -276,6 +318,7 @@ pub(super) fn search(
     old: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
+    direction: GeometryDirectionProfile,
 ) -> Result<Option<Error>> {
     let [Some(entry), Some(exit)] = clamps else {
         return Ok(None);
@@ -301,6 +344,7 @@ pub(super) fn search(
         old,
         &mut local,
         &mut ranked,
+        direction,
     )
     .err()
     .map(|resource| Stop::from_window(resource, initial));
@@ -314,11 +358,12 @@ pub(super) fn search(
     } in ranked
     {
         let controls = line_controls(&shape);
-        let Some(repaired) = attempt(
+        let Some(repaired) = attempt_for_profile(
             points[0],
             controls.iter().map(|c| (c, 0., 1.)),
             clamps,
             &mut budget.sampling,
+            direction,
         )?
         else {
             continue;
@@ -372,6 +417,23 @@ mod tests {
             let Some(RecoveryMethod::SharedTurn(p)) = c.observation.method else {
                 panic!("来源段共享接点")
             };
+            assert!(
+                serde_json::to_value(p)
+                    .unwrap()
+                    .get("maxHeadingIncrementDegrees")
+                    .is_none()
+            );
+            let compact =
+                candidates_for_profile(&source, clamps, GeometryDirectionProfile::Compact5Deg)
+                    .unwrap();
+            assert_eq!(compact.len(), pool.len());
+            assert!(
+                compact
+                    .iter()
+                    .zip(&pool)
+                    .all(|(a, b)| a.observation == b.observation
+                        && line_points(&a.repaired.program) == line_points(&b.repaired.program))
+            );
             let path = line_points(&c.repaired.program).unwrap();
             assert_eq!(path.first(), source.first());
             assert_eq!(path.last(), source.last());
@@ -407,6 +469,52 @@ mod tests {
     }
 
     #[test]
+    fn compact_s_bend_uses_wider_internal_turns_with_fixed_seams() {
+        let (long, clamps) = s_bend(1.);
+        let source = long.map(|p| add([200., 2., 200.], scale(sub(p, long[0]), 0.25)));
+        assert!(candidates(&source, clamps).unwrap_or_default().is_empty());
+        let compact =
+            candidates_for_profile(&source, clamps, GeometryDirectionProfile::Compact5Deg).unwrap();
+        let candidate = compact.first().expect("紧凑档共享接点");
+        let Some(RecoveryMethod::SharedTurn(method)) = candidate.observation.method else {
+            panic!("应由两段来源方向联合构造")
+        };
+        assert_eq!(
+            serde_json::to_value(method).unwrap()["maxHeadingIncrementDegrees"],
+            4.83
+        );
+        let points = line_points(&candidate.repaired.program).unwrap();
+        assert_eq!(
+            [points.first(), points.last()],
+            [source.first(), source.last()]
+        );
+        let canonical = points.iter().map(|&p| quantize_vec3(p)).collect::<Vec<_>>();
+        assert!(
+            canonical
+                .windows(2)
+                .all(|w| quantized_chord_meters(w[0], w[1]) > QUANTIZED_MIN_SEGMENT_METERS)
+        );
+        let dirs = canonical
+            .windows(2)
+            .map(|w| unit(sub(w[1].map(f64::from), w[0].map(f64::from))).unwrap())
+            .collect::<Vec<_>>();
+        let peak = dirs
+            .windows(2)
+            .map(|w| angle_rad(w[0], w[1]).to_degrees())
+            .fold(0.0_f64, f64::max);
+        assert!(peak > 2.0 && peak <= 4.95);
+        for (end, clamp) in [dirs.first().unwrap(), dirs.last().unwrap()]
+            .into_iter()
+            .zip(clamps)
+        {
+            assert!(angle_rad(*end, clamp.unwrap()).to_degrees() <= END_CLAMP_DEGREES);
+        }
+        let fit = candidate.observation.reference_fit_m;
+        assert!(candidate.observation.authored_fit_m.unwrap().within(fit));
+        assert!(candidate.observation.candidate_fit_m.within(fit));
+    }
+
+    #[test]
     fn local_exhaustion_identifies_the_resource_and_does_not_authorize_a_shape() {
         let (source, clamps) = s_bend(1.);
         let headings = clamps.map(|d| bearing(d.unwrap()));
@@ -423,11 +531,27 @@ mod tests {
             };
             let mut pool = Vec::new();
             assert_eq!(
-                collect(&source, headings, old, &mut budget, &mut pool).unwrap_err(),
+                collect(
+                    &source,
+                    headings,
+                    old,
+                    &mut budget,
+                    &mut pool,
+                    GeometryDirectionProfile::Balanced2Deg
+                )
+                .unwrap_err(),
                 expected
             );
             assert!(pool.is_empty());
         }
-        assert!(!emits(&[[0.; 3], [0.0999, 0., 0.]], [0., 0.], &mut Units(100)).unwrap());
+        assert!(
+            !emits(
+                &[[0.; 3], [0.0999, 0., 0.]],
+                [0., 0.],
+                &mut Units(100),
+                GeometryDirectionProfile::Balanced2Deg
+            )
+            .unwrap()
+        );
     }
 }
