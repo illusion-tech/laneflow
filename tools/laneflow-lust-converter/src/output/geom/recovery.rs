@@ -1,6 +1,7 @@
 //! 保持焊接点与端点切向的内部边几何恢复，使用与参考发射相同的规范坐标。
 
 use super::*;
+mod apex;
 pub(in crate::output) mod arrival;
 mod balanced_turn;
 mod biarc;
@@ -14,6 +15,7 @@ pub(in crate::output) use knot::align_cap;
 mod metric_chords;
 pub(in crate::output) mod paired;
 pub(crate) mod quality;
+mod ramp;
 mod ranked_turn;
 mod retained;
 mod review;
@@ -157,6 +159,7 @@ enum RecoveryMethod {
     TangentBiarc(biarc::Parameters),
     HeadingChain(internal_turn::Parameters),
     BalancedTurn(balanced_turn::Parameters),
+    ApexTurn(apex::Parameters),
     SourceTurn(source_turn::Parameters),
     SharedTurn(shared_turn::Parameters),
     PairedTurn(paired::Parameters),
@@ -424,13 +427,13 @@ pub(in crate::output) fn candidates_for_profile(
     short_candidates_for_profile(points, clamps, false, direction)
 }
 
-/// 只有原候选及可选拟合均为空时，才向分量查询最后一轮的资格。
+/// 分量提供独立内边的实际宽度。双内边配对保持既有选型与审查顺序。
 pub(in crate::output) fn internal_candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
     recover_shape: bool,
-    can_balance: impl FnOnce() -> bool,
+    eligible_width: impl FnOnce() -> Option<f64>,
 ) -> Result<Vec<Candidate>> {
     select_short_candidates(
         points,
@@ -438,7 +441,7 @@ pub(in crate::output) fn internal_candidates(
         false,
         direction,
         recover_shape,
-        can_balance,
+        eligible_width,
         None,
     )
 }
@@ -462,7 +465,7 @@ impl InternalPool {
             false,
             direction,
             allow_shape,
-            || false,
+            || None,
             allow_shape.then_some(&mut retry),
         );
         Self { candidates, retry }
@@ -511,7 +514,7 @@ fn short_candidates_for_profile(
         external_lane,
         direction,
         false,
-        || false,
+        || None,
         None,
     )
 }
@@ -552,7 +555,7 @@ fn select_short_candidates(
     external_lane: bool,
     direction: GeometryDirectionProfile,
     recover_shape: bool,
-    can_balance: impl FnOnce() -> bool,
+    eligible_width: impl FnOnce() -> Option<f64>,
     retry: Option<&mut Option<review::ShapeRetry>>,
 ) -> Result<Vec<Candidate>> {
     let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
@@ -586,6 +589,13 @@ fn select_short_candidates(
     if recover_shape {
         review.retain_shape_rejects();
     }
+    let eligible = std::cell::LazyCell::new(eligible_width);
+    let apex = if compact {
+        apex::Apex::new(points, clamps, || *eligible)
+    } else {
+        None
+    };
+    review.reserve_apex_slot = apex.is_some();
     // 惰性搜索：先选原有资格程序。紧凑档候选共用该边剩余的三域额度；
     // 所有阶段合计审查至多八项，局部耗尽仍允许后检已保留的候选。
     let mut deferred_shared = Vec::new();
@@ -687,10 +697,31 @@ fn select_short_candidates(
         offered += pool.programs.len();
         (pool.programs, stop)
     });
-    let strict = review.select(
+    let mut strict = review.select(
         std::iter::once((strict, strict_stop)).chain(additional),
         compact,
     );
+    // 只有全部原严格项拒绝后才可审查弧线，局部搜索停止仍保留诊断。
+    review.reserve_apex_slot = false;
+    if let Some(apex) = apex
+        && review.has_slots()
+        && strict
+            .as_ref()
+            .map_or_else(shared_turn::local_window_only, Vec::is_empty)
+    {
+        let fit = review.baseline()?;
+        let mut best = None;
+        let local_stop = apex.search(points, fit, &mut budget, &mut best).err();
+        let stop = combine_stops(strict.err(), local_stop);
+        let checked = review.select([(best.into_iter().collect(), None)], false);
+        strict = match checked {
+            Ok(mut pool) if !pool.is_empty() => {
+                pool[0].observation.shape_budget_stop = stop.map(|e| e.to_string());
+                return Ok(pool);
+            }
+            other => combine_stops(stop, other.err()).map_or_else(|| Ok(Vec::new()), Err),
+        };
+    }
     if let Some(retry) = retry {
         // 严格配对试编仍可使用原候选。只有转入显式恢复后才核对来源偏差。
         if !strict.as_ref().is_ok_and(|items| !items.is_empty())
@@ -714,7 +745,11 @@ fn select_short_candidates(
         strict
     }?;
     // 原候选（含显式资格）优先，停止原因直接上行，不能当作空池。
-    if !original.is_empty() || !compact || points.len() < 3 || !review.has_slots() || !can_balance()
+    if !original.is_empty()
+        || !compact
+        || points.len() < 3
+        || !review.has_slots()
+        || eligible.is_none()
     {
         return Ok(original);
     }

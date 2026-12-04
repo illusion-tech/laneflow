@@ -30,7 +30,15 @@ impl Fit {
     }
 }
 
-fn distance(p: Vec3, a: Vec3, b: Vec3, budget: &mut impl DistanceBudget) -> Option<f64> {
+pub(super) fn fragment(c: &Control, k: usize) -> [Vec3; 4] {
+    restricted(
+        [c[0], c[1], c[2], c[3]],
+        k as f64 / STEPS as f64,
+        (k + 1) as f64 / STEPS as f64,
+    )
+}
+
+pub(super) fn distance(p: Vec3, a: Vec3, b: Vec3, budget: &mut impl DistanceBudget) -> Option<f64> {
     if !budget.charge(1) {
         return None;
     }
@@ -68,13 +76,8 @@ fn evaluate_fit<const PRUNE: bool>(
     let mut reference_error = 0.0_f64;
     let mut chords = Vec::with_capacity(curves.len() * STEPS);
     for c in curves {
-        let cubic = [c[0], c[1], c[2], c[3]];
         for k in 0..STEPS {
-            let part = restricted(
-                cubic,
-                k as f64 / STEPS as f64,
-                (k + 1) as f64 / STEPS as f64,
-            );
+            let part = fragment(c, k);
             let mut best = f64::INFINITY;
             for w in source.windows(2) {
                 let mut upper = 0.0_f64;
