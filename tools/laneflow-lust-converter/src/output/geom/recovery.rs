@@ -182,6 +182,9 @@ enum RecoveryMethod {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GeometryObservation {
+    /// 初选有分支交会变化，仅从原严格池改选的内边。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::output) strict_branch: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     handle_factors: Option<[f64; 2]>,
     #[serde(flatten)]

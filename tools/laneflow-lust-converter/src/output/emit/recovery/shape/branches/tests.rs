@@ -223,3 +223,36 @@ fn a_preserved_split_cannot_hide_crossings_on_the_second_internal_edge() {
     traces.get_mut("second").unwrap().published[2][2] = -0.002;
     assert!(verify(&traces).is_err());
 }
+
+#[test]
+fn strict_conflicts_preserve_direction_and_separate_exhaustion_from_counterexamples() {
+    let paths = [
+        path("left", &["in", "a", "out"]),
+        path("right", &["in", "b", "other"]),
+        path("extra", &["in", "c", "third"]),
+    ];
+    let branches = Branches::new(&paths, |id| id == "a");
+    // A、B 都从同一接点出发，在内部横穿一次。发布后两次交会的方向都反了。
+    let mut traces = BTreeMap::from([
+        ("a", trace(&[[0., 0.], [4., 0.]])),
+        ("b", trace(&[[0., 0.], [1., 0.2], [4., -0.2]])),
+        ("c", trace(&[[0., 0.], [1., 0.4], [4., 0.8]])),
+    ]);
+    let collect = |traces: &BTreeMap<&str, Trace>, remaining| {
+        branches.conflicts(
+            traces,
+            &mut BTreeMap::from([(String::from("a"), remaining)]),
+            &mut meetings::Check::new(&paths, &Default::default()),
+        )
+    };
+    assert!(collect(&traces, 10_000).unwrap().is_empty());
+    for p in &mut traces.get_mut("b").unwrap().published {
+        p[2] *= -1.;
+    }
+    traces.get_mut("c").unwrap().published[1][2] = -0.4;
+    let pairs = [["a", "b"], ["a", "c"]].map(|ids| BTreeSet::from(ids.map(String::from)));
+    assert_eq!(collect(&traces, 10_000).unwrap(), pairs);
+    assert!(collect(&traces, 0).is_err());
+    traces.remove("c");
+    assert!(collect(&traces, 10_000).is_err());
+}
