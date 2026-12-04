@@ -1515,6 +1515,17 @@ fn rejects_misplaced_agent_run_trailers() {
         "{errors:?}"
     );
 
+    let prose_between_model_and_agent_run = format!(
+        "docs(governance): 检查运行尾注位置\n\nSigned-off-by: Alice <alice@example.com>\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\n这一行隔开了模型与运行编号。\nAgent-Run: {VALID_AGENT_RUN}\nRefs: #1684\n"
+    );
+    let errors = validate_message("0123456789abcdef", &prose_between_model_and_agent_run);
+    assert!(
+        errors.iter().any(
+            |error| error.contains("第 7 行") && error.contains("必须紧跟在 `Model:` 的下一行")
+        ),
+        "{errors:?}"
+    );
+
     let after_refs = format!(
         "docs(governance): 写在 Refs 之后\n\nHarness: anthropic/claude-code/cli\nModel: anthropic/claude-opus-5-5\nRefs: #1684\nAgent-Run: {VALID_AGENT_RUN}\n"
     );
