@@ -14,6 +14,7 @@ pub(super) enum Action {
     AlignKnot,
     AlignRun,
     AlignTerminalRun,
+    ClearKnot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -147,14 +148,23 @@ fn align(
         charge(16 * points.len() + 32, 5 * points.len() + 12)?;
         Some(Arcs::of(points).gap(u, k))
     };
+    // 双车道复原时，精确对齐未通过原拟合可尝试向外让出最小弦长及 2 毫米余量。
+    let clearance = if edit.action == Action::ClearKnot {
+        gap_at(points)?.signum() * (MINIMUM + 0.002)
+    } else {
+        0.
+    };
     for _ in 0..12 {
-        let gap = gap_at(points)?;
+        let gap = gap_at(points)? - clearance;
         if gap.abs() < 1e-11 {
             break;
         }
         for p in &mut points[edit.first..=edit.last] {
             *p = sub(*p, scale(axis, gap));
         }
+    }
+    if clearance != 0. {
+        return ((gap_at(points)? - clearance).abs() < 1e-8).then_some(());
     }
     // 世界坐标的一步舍入可能大于累计站位的一步。交替取次轴的邻值，并在主轴补偿残差。
     let g = gradient(points, k, u)?;

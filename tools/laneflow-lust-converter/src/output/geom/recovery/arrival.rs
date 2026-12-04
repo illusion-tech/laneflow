@@ -8,6 +8,8 @@ pub(crate) struct ArrivalKnotEvidence {
     pub(crate) removed_program_knots: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     aligned_knots: Vec<knot::Edit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::output) paired_lane: Option<String>,
     original_fit_m: quality::Fit,
     reference_fit_m: quality::Fit,
     candidate_fit_m: quality::Fit,
@@ -108,6 +110,7 @@ pub(in crate::output) fn align(
     clamps: [Option<Vec3>; 2],
     original: &re::RoadEditingCurveProgram,
     fractions: &[f64],
+    paired: bool,
 ) -> Result<Option<ArrivalProgram>> {
     if !(2..=MAX_ALIGNED_SPANS + 1).contains(&source.len())
         || source.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
@@ -117,23 +120,25 @@ pub(in crate::output) fn align(
     let Some(points) = line_points(original).filter(|p| p.len() <= 512) else {
         return Ok(None);
     };
-    let Some((adjusted, edits)) =
-        knot::adjust(&points, fractions, knot::Action::AlignKnot, 2, |_, _| {
-            Some(())
-        })
-    else {
-        return Ok(None);
-    };
-    let mut sink = EmissionSink::new(points[0]);
-    for &point in &adjusted[1..] {
-        if sink
-            .push_for_profile(point, GeometryDirectionProfile::Compact5Deg)
-            .is_err()
-        {
-            return Ok(None);
+    let actions =
+        std::iter::once(knot::Action::AlignKnot).chain(paired.then_some(knot::Action::ClearKnot));
+    for action in actions {
+        let Some((adjusted, edits)) = knot::adjust(&points, fractions, action, 2, |_, _| Some(()))
+        else {
+            continue;
+        };
+        let mut sink = EmissionSink::new(points[0]);
+        if adjusted[1..].iter().any(|&point| {
+            sink.push_for_profile(point, GeometryDirectionProfile::Compact5Deg)
+                .is_err()
+        }) {
+            continue;
+        }
+        if let Some(candidate) = review(source, clamps, points.clone(), sink, Vec::new(), edits)? {
+            return Ok(Some(candidate));
         }
     }
-    review(source, clamps, points, sink, Vec::new(), edits)
+    Ok(None)
 }
 
 fn review(
@@ -193,6 +198,7 @@ fn review(
         evidence: ArrivalKnotEvidence {
             removed_program_knots,
             aligned_knots,
+            paired_lane: None,
             original_fit_m,
             reference_fit_m,
             candidate_fit_m,

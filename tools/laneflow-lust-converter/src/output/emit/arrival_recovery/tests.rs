@@ -62,6 +62,77 @@ fn compact_preserves_sibling_arrivals_and_rejects_a_partially_shared_road() {
 }
 
 #[test]
+fn paired_midpoints_require_exactly_two_independent_lanes_and_compact_profile() {
+    use crate::convert::{arrival::cut_key, routes::compiled};
+    use laneflow_compiler::GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let run = |direction_profile, extra_lane: bool| {
+        let mut xml = String::from(
+            r#"<net version="0.27"><location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>"#,
+        );
+        let mut lanes = String::new();
+        for i in 0..2 {
+            let shift = i * 10;
+            xml.push_str(&format!(r#"
+                <edge id="A{i}" from="X{i}" to="J"><lane id="A{i}_0" index="0" speed="3" length="120" shape="{}.332782155,9636.914939965 {}.526911286,9518.801397599"/></edge>
+                <edge id=":J_{i}" function="internal"><lane id=":J_{i}_0" index="0" speed="3" length="5" shape="{}.526911286,9518.801397599 {}.41,9513.88"/></edge>
+                <junction id="X{i}" type="dead_end" incLanes="" intLanes=""/>
+                <connection from="A{i}" to="C" fromLane="0" toLane="{i}" via=":J_{i}_0"/>
+                <connection from=":J_{i}" to="C" fromLane="0" toLane="{i}"/>
+            "#,7983+shift,8004+shift,8004+shift,8005+shift));
+            lanes.push_str(&format!(r#"<lane id="C_{i}" index="{i}" speed="3" length="27.79" shape="{}.41,9513.88 {}.87,9486.63"/>"#,8005+shift,8010+shift));
+        }
+        let third = if extra_lane {
+            lanes.push_str(
+                r#"<lane id="C_2" index="2" speed="3" length="28" shape="8040,9514 8040,9486"/>"#,
+            );
+            " C_2"
+        } else {
+            ""
+        };
+        xml.push_str(&format!(
+            r#"<edge id="C" from="J" to="Z">{lanes}</edge>
+            <junction id="J" type="priority" incLanes="A0_0 A1_0" intLanes=":J_0_0 :J_1_0"/>
+            <junction id="Z" type="dead_end" incLanes="C_0 C_1{third}" intLanes=""/></net>"#
+        ));
+        let due = r#"<routes><vehicle id="h66789c1:1" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
+        convert_static_from_inputs(
+            &xml,
+            "<additional/>",
+            &profiles,
+            [due, "<routes/>", "<routes/>"],
+            &TopologyConvertOptions {
+                direction_profile,
+                ..Default::default()
+            },
+            ReportSource::unverified_unknown(),
+        )
+    };
+    let result = run(Compact5Deg, false).unwrap().topology;
+    let revision = compiled::checked_revision(&result.network_lfca).unwrap();
+    for i in 0..2 {
+        let raw = format!("C_{i}");
+        let super::RecoveryMeasurement::Arrival { arrival_knot } =
+            &result.geometry_recovery[&format!("sumo:{raw}")].measurement
+        else {
+            panic!("missing arrival evidence")
+        };
+        assert_eq!(arrival_knot.paired_lane, Some(format!("sumo:C_{}", 1 - i)));
+        assert!(compiled::edge_ordinal(&revision, &cut_key(&raw, 13_895)).is_some());
+    }
+    for (profile, extra) in [(Balanced2Deg, false), (Compact5Deg, true)] {
+        let error = run(profile, extra).unwrap_err().to_string();
+        assert!(
+            error.contains("DegenerateSegment") || error.contains("ApproximationNotConverged"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn independent_cut_repairs_accumulate_and_joint_controller_repairs_require_a_witness() {
     // 两条独立道路各有同一方向约束，相同中点切分分别可修。加入同一控制器后，
     // 每条道路的资格都须验证另一条的受控机动，单条提案不能恢复该控制器。

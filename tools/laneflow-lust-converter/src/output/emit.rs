@@ -807,7 +807,10 @@ fn add_edges<'a>(
             }
             continue;
         }
-        if geometry_sources.arrival_programs.and_then(|p| p.uncut) != Some(edge.id.as_str()) {
+        if !geometry_sources
+            .arrival_programs
+            .is_some_and(|p| p.uncut.contains(&edge.id.as_str()))
+        {
             if recovered
                 .get(&edge.id)
                 .is_some_and(|c| c.observation.source_deviation.is_some())

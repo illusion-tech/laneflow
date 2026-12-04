@@ -14,6 +14,9 @@ use laneflow_compiler::{
 use laneflow_static_network::vehicle::HandoffTargetsError;
 use std::{cell::RefCell, collections::BTreeSet};
 
+mod qualification;
+use qualification::{Scope, qualify};
+
 #[cfg(test)]
 mod tests;
 
@@ -27,8 +30,8 @@ pub(super) type Windows = BTreeSet<(
 
 pub(super) struct Plan<'a> {
     pub(super) selected: &'a Programs,
-    /// 仅对照编译可略过一条独立车道的切点。同路其他车道继续使用原请求。
-    pub(super) uncut: Option<&'a str>,
+    /// 仅对照编译略过被复原车道的切点，其他车道继续使用原请求。
+    pub(super) uncut: &'a [&'a str],
     rejected: RefCell<BTreeSet<String>>,
 }
 
@@ -43,7 +46,7 @@ impl<'a> Plan<'a> {
     fn new(selected: &'a Programs) -> Self {
         Self {
             selected,
-            uncut: None,
+            uncut: &[],
             rejected: RefCell::default(),
         }
     }
@@ -313,185 +316,31 @@ pub(super) fn compile(
         };
         let rejected = plan.rejected.into_inner();
         let mut advanced = false;
-        for id in rejected {
-            if selected.contains_key(&id) {
-                continue;
+        // 优先沿用已经能逐条通过的方案。整轮未前进时才尝试独立双车道。
+        for scope in [Scope::Single, Scope::Pair] {
+            for id in &rejected {
+                if selected.contains_key(id) {
+                    continue;
+                }
+                if let Some(approved) = qualify(
+                    full_traffic,
+                    geometry,
+                    id,
+                    &selected,
+                    internal,
+                    arrivals,
+                    scope,
+                )? {
+                    selected.extend(approved);
+                    advanced = true;
+                }
             }
-            if let Some(program) =
-                qualify(full_traffic, geometry, &id, &selected, internal, arrivals)?
-            {
-                selected.insert(id, program);
-                advanced = true;
+            if advanced {
+                break;
             }
         }
         if !advanced {
             return Err(error);
         }
     }
-}
-
-fn qualify(
-    traffic: &TrafficPackage,
-    geometry: EdgeGeometry<'_>,
-    id: &str,
-    selected: &Programs,
-    internal: &HashSet<String>,
-    arrivals: &Arrivals,
-) -> Result<Option<ArrivalProgram>> {
-    let Some(edge) = traffic.lane_graph.edges.iter().find(|e| e.id == id) else {
-        return Ok(None);
-    };
-    if edge.road.is_none() || !edge.passenger.allowed || internal.contains(id) {
-        return Ok(None);
-    }
-    // 按完整来源分组。即使目标自己独立，只要同路其他成员共用走廊也排除整路。
-    let road = traffic
-        .lane_graph
-        .edges
-        .iter()
-        .filter(|e| e.road == edge.road);
-    let siblings = road
-        .clone()
-        .map(|e| e.id.as_str())
-        .filter(|&e| e != id)
-        .collect::<BTreeSet<_>>();
-    if !siblings.is_empty()
-        && (geometry.direction != GeometryDirectionProfile::Compact5Deg
-            || !corridors::parallel_groups(
-                road,
-                geometry.curves,
-                geometry.clamps,
-                geometry.pinned_layout,
-                arrivals,
-            )?
-            .is_empty())
-    {
-        return Ok(None);
-    }
-    let Ok(original) = geometry.repair(id) else {
-        return Ok(None);
-    };
-    let spatial = geometry.curves[id];
-    let mut original_cuts = LaneCuts::default();
-    original_cuts.map_lane(
-        arrivals,
-        edge,
-        spatial,
-        &original.program,
-        &edge_key(id),
-        0.,
-    )?;
-    let stations = original_cuts
-        .lane(id)
-        .iter()
-        .map(|c| c.station_m)
-        .collect::<Vec<_>>();
-    if stations.is_empty() {
-        return Ok(None);
-    }
-    let source = &spatial.centerline.points;
-    let clamps = [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)];
-    let mut proposal = refit(source, clamps, &original.program, &stations)?;
-    if proposal.is_none() && geometry.direction == GeometryDirectionProfile::Compact5Deg {
-        let fractions = original_cuts
-            .lane(id)
-            .iter()
-            .map(|c| f64::from(c.position_mm) / 1_000. / edge.length)
-            .collect::<Vec<_>>();
-        proposal = geom::recovery::arrival::align(source, clamps, &original.program, &fractions)?;
-    }
-    let Some(proposal) = proposal else {
-        return Ok(None);
-    };
-    if arrival::StationMap::measure(spatial, &proposal.repaired.program, 0.).is_none() {
-        return Ok(None);
-    }
-    let alone = recovery::arrival_lane(traffic, id);
-    let network = RecoveryMode::Network;
-    let run = |part: &TrafficPackage, plan: &Plan<'_>, requests: &Arrivals| {
-        compile_graph(
-            part,
-            EdgeGeometry {
-                arrival_programs: Some(plan),
-                ..geometry
-            },
-            None,
-            &[],
-            &network,
-            internal,
-            requests,
-        )
-    };
-    let base = Plan::new(selected);
-    if run(&alone, &base, arrivals).is_ok()
-        || !base.rejected.borrow().contains(id)
-        || run(&alone, &base, &Arrivals::default()).is_err()
-    {
-        return Ok(None);
-    }
-    let users = recovery::arrival_users(traffic, id, geometry, |e| {
-        siblings.contains(e) || selected.contains_key(e)
-    })?;
-    let mut candidate = selected.clone();
-    candidate.insert(id.to_owned(), proposal.clone());
-    let trial = Plan::new(&candidate);
-    if run(&alone, &trial, arrivals).is_err() {
-        return Ok(None);
-    }
-    let Ok((qualified, cuts)) = run(&users, &trial, arrivals) else {
-        return Ok(None);
-    };
-    // 使用方含多车道路段时，保留原程序，仅略去目标车道切点供对照编译。
-    let mut roads = HashSet::new();
-    let shared = users
-        .lane_graph
-        .edges
-        .iter()
-        .filter_map(|e| e.road.as_deref())
-        .any(|road| !roads.insert(road));
-    if shared || !siblings.is_empty() {
-        let control_plan = Plan {
-            uncut: Some(id),
-            ..base
-        };
-        let Ok((control, control_cuts)) = run(&users, &control_plan, arrivals) else {
-            return Ok(None);
-        };
-        if !control_cuts.lane(id).is_empty() {
-            return Ok(None);
-        }
-        if siblings.is_empty() {
-            let windows = |artifact: &TopologyArtifacts, cuts: &LaneCuts| {
-                check_revision(
-                    &users,
-                    cuts,
-                    &artifact.network_lfca,
-                    &artifact.geometry_recovery,
-                )
-            };
-            if windows(&control, &control_cuts)? != windows(&qualified, &cuts)? {
-                return Ok(None);
-            }
-        } else {
-            let fixed = users
-                .lane_graph
-                .edges
-                .iter()
-                .map(|e| e.id.as_str())
-                .filter(|&e| e != id)
-                .collect::<BTreeSet<_>>();
-            if !siblings.is_subset(&fixed)
-                || fixed.iter().any(|s| control_cuts.lane(s) != cuts.lane(s))
-                || recovery::FixedGeometry::read(&users, &fixed, &control, &control_cuts)?
-                    != recovery::FixedGeometry::read(&users, &fixed, &qualified, &cuts)?
-            {
-                return Ok(None);
-            }
-        }
-    }
-    let (confirmed, _) = run(&users, &trial, arrivals)?;
-    if confirmed.network_lfca != qualified.network_lfca {
-        return Err(invalid("all-user LFCA changed during qualification"));
-    }
-    Ok(Some(proposal))
 }
