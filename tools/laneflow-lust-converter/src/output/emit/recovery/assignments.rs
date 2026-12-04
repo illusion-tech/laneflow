@@ -293,7 +293,13 @@ fn select_component<'a>(
                     install_pair(pair, &mut collected, &mut followers);
                     continue;
                 }
-                original?
+                let pool = original?;
+                if geometry.requests.is_some()
+                    && geometry.direction == GeometryDirectionProfile::Compact5Deg
+                {
+                    search.pending.remember(id, shape, &pool);
+                }
+                pool
             } else {
                 let Some(lane) = traffic
                     .lane_graph
@@ -423,11 +429,9 @@ fn select_component<'a>(
             },
             |original, pools| {
                 supported(&original)?;
-                let selected = qualification.select(strict, original, pools, |why| {
+                qualification.select(strict, original, pools, |why| {
                     reject(&format!("strict neighbor {}: {why}", pools[0].0))
-                })?;
-                search.pending.remember(geometry, internal, pools);
-                Ok(selected)
+                })
             },
         )?;
     }
@@ -449,9 +453,6 @@ fn select_component<'a>(
             ))
         }
     });
-    if expanded.is_empty() && primary.is_ok() {
-        search.pending.remember(geometry, internal, &pools);
-    }
     let (component, error) = match (retry, primary) {
         (Some(component), Err(error)) if qualification.budget.stop == Stop::PoolRejected => {
             (component, error)

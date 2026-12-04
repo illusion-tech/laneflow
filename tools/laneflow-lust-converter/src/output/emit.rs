@@ -389,13 +389,23 @@ fn compile_graph(
             || geom::recovery::paired::is_paired(&c.observation)
     });
     let strict = match mode {
-        RecoveryMode::Network => recovered
-            .keys()
-            .filter(|k| joint.contains(k))
-            .cloned()
-            .collect(),
+        RecoveryMode::Network
+            if geometry.requests.is_some()
+                && geometry.direction == GeometryDirectionProfile::Compact5Deg =>
+        {
+            // 有无可替换程序只影响联选资格，不能使同组的普通内边漏过初检。
+            recovered
+                .iter()
+                .filter(|(id, c)| {
+                    internal_lanes.contains(*id)
+                        && c.observation.source_deviation.is_none()
+                        && !geom::recovery::paired::is_paired(&c.observation)
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        }
         RecoveryMode::Recheck { active, .. } => (*active).clone(),
-        RecoveryMode::Assignment(_) => BTreeSet::new(),
+        _ => BTreeSet::new(),
     };
     let spatial = if has_external_repair || has_shape_repair || !strict.is_empty() {
         laneflow_static_network::SpatialBuildOption::RetainAvailable
