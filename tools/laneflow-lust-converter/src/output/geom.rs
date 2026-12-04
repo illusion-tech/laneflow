@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) mod recovery;
 
-use laneflow_compiler::road_editing as re;
+use laneflow_compiler::{GeometryDirectionProfile, road_editing as re};
 
 use crate::{
     Error, Result,
@@ -384,6 +384,7 @@ impl InfeasibilityReport {
         source: ReportSource,
         weld_records: &[crate::convert::junction::StubWeldRecord],
         base: SurveyBaseCounts,
+        direction: GeometryDirectionProfile,
     ) -> Self {
         let internal = entries.iter().filter(|e| e.is_internal).count();
         let external = entries.len() - internal;
@@ -462,6 +463,9 @@ impl InfeasibilityReport {
         out.push_str("  （Balanced2Deg 全角 2°、HIR 退化段 0.1 m、发射弦长下限 0.105 m、\n");
         out.push_str("  f32 端点量化）下无法给出可发射几何的 lane 全集；逐条含 span、弦长、\n");
         out.push_str("  单片/均转角、坐标、切向来源与机制分类。\n");
+        if direction == GeometryDirectionProfile::Compact5Deg {
+            out.push_str("- 本次恢复和交付选用 Compact5Deg 全角 5°。上述诊断记录原始 2° 发射的失败，最终恢复以整分量编译和 LFCA 读回为准。\n");
+        }
         out.push_str(
             "- 生成：converter 诊断模式（`TopologyConvertOptions::emit_infeasibility_report`）；\n",
         );
@@ -1265,6 +1269,10 @@ impl EmissionSink {
     }
 
     fn push(&mut self, end: Vec3) -> Result<()> {
+        self.push_for_profile(end, GeometryDirectionProfile::Balanced2Deg)
+    }
+
+    fn push_for_profile(&mut self, end: Vec3, profile: GeometryDirectionProfile) -> Result<()> {
         let quantized = quantize_vec3(end);
         let delta = [
             f64::from(quantized[0]) - f64::from(self.prev_point[0]),
@@ -1283,16 +1291,21 @@ impl EmissionSink {
         let direction = unit(delta).expect("nonzero chord after length check");
         if let Some(prev) = self.prev_dir {
             let turn = angle_rad(prev, direction);
-            if turn > WELD_MAX_TURN_RAD {
+            let max_turn = match profile {
+                GeometryDirectionProfile::Balanced2Deg => WELD_MAX_TURN_RAD,
+                _ => (profile.max_runtime_direction_jump_degrees() - 0.05).to_radians(),
+            };
+            if turn > max_turn {
                 return Err(Error::SumoModel(format!(
                     "repaired curve exceeds the quantized weld budget: {:.2} deg > {:.2} deg \
-                     at ({}, {}, {}); local curvature is infeasible under the 2 deg full-angle \
+                     at ({}, {}, {}); local curvature is infeasible under the {} deg full-angle \
                      acceptance with f32 endpoint quantization",
                     turn.to_degrees(),
-                    WELD_MAX_TURN_RAD.to_degrees(),
+                    max_turn.to_degrees(),
                     quantized[0],
                     quantized[1],
-                    quantized[2]
+                    quantized[2],
+                    profile.max_runtime_direction_jump_degrees()
                 )));
             }
         }
@@ -2328,6 +2341,7 @@ mod tests {
                 external_lanes: 0,
                 junctions_with_internal_lanes: 0,
             },
+            GeometryDirectionProfile::Balanced2Deg,
         );
         assert!(report.rendered.contains("| 机制 | 预算裁决 | span |"));
         assert!(report.rendered.contains("采样候选耗尽"));
@@ -2368,6 +2382,7 @@ mod tests {
                 external_lanes: 8_622,
                 junctions_with_internal_lanes: 1_942,
             },
+            GeometryDirectionProfile::Balanced2Deg,
         );
         assert!(
             report
@@ -2400,6 +2415,7 @@ mod tests {
                 external_lanes: 8_622,
                 junctions_with_internal_lanes: 1_942,
             },
+            GeometryDirectionProfile::Balanced2Deg,
         );
         assert!(
             unverified_pinned_bytes
@@ -2419,6 +2435,7 @@ mod tests {
                 external_lanes: 3,
                 junctions_with_internal_lanes: 0,
             },
+            GeometryDirectionProfile::Balanced2Deg,
         );
         assert!(non_pinned.rendered.contains("本输入不适用"));
 
@@ -2431,6 +2448,7 @@ mod tests {
                 external_lanes: 0,
                 junctions_with_internal_lanes: 0,
             },
+            GeometryDirectionProfile::Balanced2Deg,
         );
         assert!(
             zero_base

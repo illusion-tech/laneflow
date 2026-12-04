@@ -16,6 +16,9 @@ pub struct LustConverterConfig {
     /// 默认交付固定源调查。可执行模式须先通过几何编译与完整入选人口的路线校验。
     #[serde(default)]
     pub delivery: Delivery,
+    /// 整次转换使用同一几何方向档，默认 2°。
+    #[serde(default)]
+    pub direction_profile: DirectionProfile,
     /// Absolute or relative path to a LuST Scenario checkout root.
     pub source_dir: PathBuf,
     /// Directory that will receive static / report outputs.
@@ -39,6 +42,35 @@ pub enum Delivery {
     #[default]
     Diagnostic,
     Executable,
+}
+
+/// 转换器接受的几何方向档，同时用于完整路网转换和逐车验收。
+#[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, Eq, PartialEq)]
+pub enum DirectionProfile {
+    /// 默认档，规范折线相邻方向最多相差 2°。
+    #[default]
+    #[serde(rename = "2deg")]
+    Balanced2Deg,
+    /// 显式可选档，规范折线相邻方向最多相差 5°。
+    #[serde(rename = "5deg")]
+    Compact5Deg,
+}
+
+impl DirectionProfile {
+    pub(crate) fn compiler_profile(self) -> laneflow_compiler::GeometryDirectionProfile {
+        match self {
+            Self::Balanced2Deg => laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
+            Self::Compact5Deg => laneflow_compiler::GeometryDirectionProfile::Compact5Deg,
+        }
+    }
+}
+
+impl std::str::FromStr for DirectionProfile {
+    type Err = serde::de::value::Error;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::deserialize(serde::de::value::StrDeserializer::new(value))
+    }
 }
 
 impl LustConverterConfig {
@@ -119,12 +151,44 @@ mod tests {
     use crate::Error;
 
     #[test]
+    fn direction_profile_is_explicit_and_closed() {
+        use super::DirectionProfile::{Balanced2Deg, Compact5Deg};
+        let base = "source_dir = 'src'\noutput_dir = 'out'\n";
+        for (setting, expected) in [
+            ("", Balanced2Deg),
+            ("2deg", Balanced2Deg),
+            ("5deg", Compact5Deg),
+        ] {
+            let text = if setting.is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base}direction_profile = '{setting}'")
+            };
+            assert_eq!(
+                toml::from_str::<LustConverterConfig>(&text)
+                    .unwrap()
+                    .direction_profile,
+                expected
+            );
+        }
+        for invalid in ["'1deg'", "'auto'", "5"] {
+            assert!(
+                toml::from_str::<LustConverterConfig>(&format!(
+                    "{base}direction_profile = {invalid}"
+                ))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn validate_rejects_parent_dir_components_in_output_dir() {
         // #253：含 `..` 的 output_dir 让词法发布锚点与发布后的 canonical
         // 路径必然不等——合法转换会在交付完成后误报锚点漂移；validate 直接
         // fail-closed。
         let config = LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("src"),
             output_dir: PathBuf::from("new/../out"),
             converter_commit: None,
@@ -145,6 +209,7 @@ mod tests {
         for output_dir in ["/", "."] {
             let config = LustConverterConfig {
                 delivery: crate::config::Delivery::Diagnostic,
+                direction_profile: crate::config::DirectionProfile::default(),
                 source_dir: PathBuf::from("src"),
                 output_dir: PathBuf::from(output_dir),
                 converter_commit: None,

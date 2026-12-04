@@ -6,7 +6,7 @@ pub(crate) mod world;
 use crate::{
     Error, Result,
     catalog::registration_input,
-    config::Delivery,
+    config::{Delivery, DirectionProfile},
     convert::{
         DEFAULT_FIXED_DELTA_MS,
         arrival::Arrivals,
@@ -101,8 +101,21 @@ enum Registration {
 ///
 /// 来源、人口、到达切点或共享路网修订不可用时返回错误。已有修订的单车失败保留在报告中。
 pub fn audit_routes(source_dir: &Path, host: RouteAuditHost) -> Result<RouteAudit> {
+    audit_routes_with_profile(source_dir, host, DirectionProfile::default())
+}
+
+/// 在所选方向档编译的路网上验收固定人口，使用与转换器相同的几何和登记入口。
+///
+/// # Errors
+///
+/// 来源、人口、到达切点或共享路网修订不可用时返回错误。
+pub fn audit_routes_with_profile(
+    source_dir: &Path,
+    host: RouteAuditHost,
+    direction_profile: DirectionProfile,
+) -> Result<RouteAudit> {
     let verified = verify_source(source_dir)?;
-    let input = VerifiedInputs::read(&verified, Delivery::Executable)?;
+    let input = VerifiedInputs::read(&verified, Delivery::Executable, direction_profile)?;
     recheck_source_revision(verified.source_dir())?;
     let population =
         select_population(&input.vehicles, input.options.require_lust_population_count)?;

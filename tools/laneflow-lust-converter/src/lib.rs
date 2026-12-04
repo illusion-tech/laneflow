@@ -12,8 +12,9 @@ mod output;
 mod source;
 mod sumo;
 
-pub use audit::{RouteAudit, RouteAuditHost, audit_routes};
+pub use audit::{RouteAudit, RouteAuditHost, audit_routes, audit_routes_with_profile};
 pub use catalog::read_route_catalog;
+pub use config::DirectionProfile;
 pub use error::Error;
 pub(crate) use error::Result;
 pub use source::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, VerifiedSourceSet};

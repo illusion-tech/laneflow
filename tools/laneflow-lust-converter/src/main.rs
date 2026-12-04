@@ -4,7 +4,8 @@ use std::{
 };
 
 use laneflow_lust_converter::{
-    LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, RouteAuditHost, audit_routes, convert, verify_source,
+    DirectionProfile, LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, RouteAuditHost,
+    audit_routes_with_profile, convert, verify_source,
 };
 
 fn main() {
@@ -57,12 +58,20 @@ fn run() -> Result<(), String> {
             let path = arguments.next().map(PathBuf::from).ok_or_else(usage)?;
             let mut policy = None;
             let mut step = None;
+            let mut direction = None;
             while let Some(flag) = arguments.next() {
                 let value = arguments
                     .next()
                     .and_then(|value| value.into_string().ok())
                     .ok_or_else(usage)?;
                 match flag.to_str() {
+                    Some("--direction-profile") if direction.is_none() => {
+                        direction = Some(
+                            value
+                                .parse::<DirectionProfile>()
+                                .map_err(|e| format!("invalid direction profile: {e}"))?,
+                        );
+                    }
                     Some("--policy-id") if policy.is_none() => {
                         policy = Some(
                             value
@@ -85,7 +94,8 @@ fn run() -> Result<(), String> {
                 fixed_delta_time_ms: step
                     .unwrap_or_else(|| RouteAuditHost::default().fixed_delta_time_ms),
             };
-            let report = audit_routes(&path, host).map_err(|e| e.to_string())?;
+            let report = audit_routes_with_profile(&path, host, direction.unwrap_or_default())
+                .map_err(|e| e.to_string())?;
             let mut output = io::BufWriter::new(io::stdout().lock());
             serde_json::to_writer(&mut output, &report).map_err(|e| e.to_string())?;
             writeln!(output)
@@ -141,6 +151,6 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] | convert --config <path>>"
+    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] | convert --config <path>>"
         .to_owned()
 }

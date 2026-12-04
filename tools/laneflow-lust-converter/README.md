@@ -143,6 +143,8 @@ source_dir = "E:/data/LuSTScenario"
 output_dir = "E:/data/laneflow-lust-out"
 # 默认 diagnostic 生成全网诊断清单。生成可执行路网与路线目录时启用下一行。
 # delivery = "executable"
+# 规范折线默认使用 2° 方向档。需要 5° 时显式启用下一行。
+# direction_profile = "5deg"
 # converter_commit 可省略：记录值锚定 converter 源码 checkout 的实时 HEAD；
 # 显式给出（或设环境变量 LANEFLOW_CONVERTER_COMMIT）时仅作一致性校验，
 # 与 HEAD 不符即 fail-closed（防笔误/陈旧 SHA 混入 provenance）。
@@ -150,6 +152,11 @@ output_dir = "E:/data/laneflow-lust-out"
 # source_bundle_url = "https://github.com/illusion-tech/laneflow/releases/download/.../lust-source.tar"
 # static_bundle_url = "https://github.com/illusion-tech/laneflow/releases/download/.../lust-static.tar"
 ```
+
+`direction_profile` 接受 `"2deg"` 和 `"5deg"`。方向档应用于整个修订，含相邻规范弦和
+前后继车道的接缝。两档都要求规范弦严格长于 100 mm，实际到达站位误差至多 50 mm。
+诊断清单列出两档共同的初次发射失败项，可执行转换随后按所选方向档恢复并验证完整分量。
+逐车验收相同档位时使用 `audit-routes --source-dir <路径> --direction-profile 5deg`。
 
 ## 许可边界
 

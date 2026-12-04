@@ -157,7 +157,7 @@ fn convert_verified(
     entry_cwd: &Path,
     converter_commit: String,
 ) -> Result<ConvertOutputPaths> {
-    let inputs = VerifiedInputs::read(verified, config.delivery)?;
+    let inputs = VerifiedInputs::read(verified, config.delivery, config.direction_profile)?;
     let poly_xml = read_verified(verified, "scenario/lust.poly.xml")?;
     let license_md = read_verified(verified, "LICENSE.md")?;
 
@@ -410,6 +410,8 @@ fn convert_verified(
 fn semantic_config(config: &LustConverterConfig, diagnostic: bool) -> SemanticConfig {
     SemanticConfig {
         delivery: (!diagnostic).then_some(crate::config::Delivery::Executable),
+        direction_profile: (config.direction_profile != crate::config::DirectionProfile::default())
+            .then_some(config.direction_profile),
         source_bundle_url: config.source_bundle_url.clone(),
         static_bundle_url: if diagnostic {
             None
@@ -1836,6 +1838,7 @@ mod tests {
 
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -1870,6 +1873,7 @@ mod tests {
         // 之外（未发射资产的 URL 不得参与 configDigest）；fail-fast 模式保留。
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("unused"),
             output_dir: PathBuf::from("unused"),
             converter_commit: None,
@@ -1901,6 +1905,7 @@ mod tests {
 
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -2415,6 +2420,7 @@ mod tests {
 
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("/nonexistent-lust"),
             output_dir: link.clone(),
             converter_commit: None,
@@ -2529,11 +2535,35 @@ mod tests {
     }
 
     #[test]
+    fn direction_profile_participates_in_semantic_identity() {
+        use crate::config::LustConverterConfig;
+        let parse = |tail: &str| {
+            toml::from_str::<LustConverterConfig>(&format!(
+                "source_dir = 'src'\noutput_dir = 'out'\n{tail}"
+            ))
+            .unwrap()
+        };
+        for diagnostic in [true, false] {
+            let semantic = |config: &LustConverterConfig| {
+                serde_json::to_value(semantic_config(config, diagnostic)).unwrap()
+            };
+            let implicit = semantic(&parse(""));
+            assert_eq!(implicit, semantic(&parse("direction_profile = '2deg'")));
+            assert!(implicit.get("directionProfile").is_none());
+            assert_eq!(
+                semantic(&parse("direction_profile = '5deg'"))["directionProfile"],
+                "5deg"
+            );
+        }
+    }
+
+    #[test]
     fn converter_commit_defaults_to_checkout_head() {
         // 缺省时记录 converter 源码 checkout 的实时 HEAD——构建身份锚定
         // 源码树本身，不再依赖 config/env 透传（也就不存在忘传/传错）。
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,
@@ -2551,6 +2581,7 @@ mod tests {
         // 即 fail-closed——provenance 不得声称与源码树无关的 commit。
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: Some("0".repeat(40)),
@@ -2573,6 +2604,7 @@ mod tests {
         // CWD，M2 的排除产物清除可能误删无关文件。
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::new(),
             converter_commit: None,
@@ -2592,6 +2624,7 @@ mod tests {
         // config digest 对实际生效的配置求值。
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
+            direction_profile: crate::config::DirectionProfile::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,

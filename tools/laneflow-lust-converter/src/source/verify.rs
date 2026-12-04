@@ -835,6 +835,7 @@ mod source_table_tests {
             config,
             LustConverterConfig {
                 delivery: crate::config::Delivery::Diagnostic,
+                direction_profile: crate::config::DirectionProfile::default(),
                 source_dir: PathBuf::from("C:/tmp/lust"),
                 output_dir: PathBuf::from("C:/tmp/out"),
                 converter_commit: None,

@@ -109,6 +109,7 @@ pub(crate) fn compile_network_lfca(
         internal_lanes,
         &Arrivals::default(),
         false,
+        GeometryDirectionProfile::Balanced2Deg,
     )
     .map(|(a, _)| a)
 }
@@ -119,15 +120,16 @@ pub(crate) fn compile_with_arrivals(
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
     pinned_layout: bool,
+    direction: GeometryDirectionProfile,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     compile_network_lfca_inner(
         traffic,
         spatial,
         None,
-        &[],
         internal_lanes,
         arrivals,
         pinned_layout,
+        direction,
     )
 }
 
@@ -143,17 +145,28 @@ pub fn compile_network_lfca_with_infeasibility_report(
     survey_base: geom::SurveyBaseCounts,
     weld_records: &[crate::convert::junction::StubWeldRecord],
     internal_lanes: &HashSet<String>,
+    direction: GeometryDirectionProfile,
 ) -> Result<TopologyArtifacts> {
     compile_network_lfca_inner(
         traffic,
         spatial,
-        Some((source, survey_base)),
-        weld_records,
+        Some(Survey {
+            source,
+            survey_base,
+            weld_records,
+        }),
         internal_lanes,
         &Arrivals::default(),
         false,
+        direction,
     )
     .map(|(a, _)| a)
+}
+
+struct Survey<'a> {
+    source: geom::ReportSource,
+    survey_base: geom::SurveyBaseCounts,
+    weld_records: &'a [crate::convert::junction::StubWeldRecord],
 }
 
 /// `report` 为 `Some` 时进入诊断清单模式；`None` 为 fail-fast。诊断收集器
@@ -162,11 +175,11 @@ pub fn compile_network_lfca_with_infeasibility_report(
 fn compile_network_lfca_inner(
     traffic: &TrafficPackage,
     spatial: &SpatialPackage,
-    report: Option<(geom::ReportSource, geom::SurveyBaseCounts)>,
-    weld_records: &[crate::convert::junction::StubWeldRecord],
+    report: Option<Survey<'_>>,
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
     pinned_layout: bool,
+    direction: GeometryDirectionProfile,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     let curve_by_edge = spatial
         .edges
@@ -191,21 +204,23 @@ fn compile_network_lfca_inner(
         keys: &keys,
         arrival_programs: None,
         pinned_layout,
+        direction,
     };
     if report.is_none() && !arrivals.roads.is_empty() {
         return arrival_recovery::compile(
             traffic,
             traffic,
             geometry,
-            weld_records,
+            &[],
             internal_lanes,
             arrivals,
         );
     }
+    let weld_records = report.as_ref().map_or(&[][..], |r| r.weld_records);
     compile_graph(
         traffic,
         geometry,
-        report,
+        report.map(|r| (r.source, r.survey_base)),
         weld_records,
         &RecoveryMode::Network,
         internal_lanes,
@@ -230,7 +245,8 @@ fn compile_graph(
     let mut diagnostic_entries = report.as_ref().map(|_| Vec::new());
     let limits = CompileProfile::single_network_1m_stable_entities();
     let config_text = format!(
-        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-2deg\nlane_crossing=verified-parallel-lanes\npinned_historical_layout={}\narrival={}\n",
+        "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-{}deg\nlane_crossing=verified-parallel-lanes\npinned_historical_layout={}\narrival={}\n",
+        geometry.direction.max_runtime_direction_jump_degrees(),
         geometry.pinned_layout,
         crate::convert::arrival::DERIVATION_ID
     );
@@ -249,7 +265,7 @@ fn compile_graph(
     let mut builder = re::RoadEditingSourceModuleBuilder::new(
         header,
         GeometryAccuracyProfile::Balanced5Cm,
-        GeometryDirectionProfile::Balanced2Deg,
+        geometry.direction,
         &limits,
     )?;
 
@@ -295,6 +311,7 @@ fn compile_graph(
                     source,
                     weld_records,
                     survey_base,
+                    geometry.direction,
                 )),
             },
             cuts,
@@ -571,6 +588,7 @@ struct EdgeGeometry<'a> {
     keys: &'a HashMap<String, PathKeys>,
     arrival_programs: Option<&'a arrival_recovery::Plan<'a>>,
     pinned_layout: bool,
+    direction: GeometryDirectionProfile,
 }
 
 impl EdgeGeometry<'_> {

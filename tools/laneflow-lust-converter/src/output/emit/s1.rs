@@ -15,6 +15,7 @@ use crate::output::model::ManeuverPath;
 
 const ASSIGNMENT_LIMIT: usize = 128;
 
+mod direction_tests;
 mod measurement;
 mod recovery;
 mod recovery_coverage;
@@ -172,7 +173,15 @@ fn compile_part(
     programs: &BTreeMap<String, re::RoadEditingCurveProgram>,
     save: Option<&std::path::Path>,
 ) -> Value {
-    compile_part_with_source(traffic, path, part, programs, save, |_, _, _| {})
+    compile_part_with_source(
+        traffic,
+        path,
+        part,
+        programs,
+        GeometryDirectionProfile::Balanced2Deg,
+        save,
+        |_, _, _| {},
+    )
 }
 
 fn compile_part_with_source(
@@ -180,6 +189,7 @@ fn compile_part_with_source(
     path: &ManeuverPath,
     part: &TrafficPackage,
     programs: &BTreeMap<String, re::RoadEditingCurveProgram>,
+    direction: GeometryDirectionProfile,
     save: Option<&std::path::Path>,
     inspect_source: impl FnOnce(&[u8], &CompileProfile, &HashSet<&str>),
 ) -> Value {
@@ -234,7 +244,7 @@ fn compile_part_with_source(
     let mut builder = re::RoadEditingSourceModuleBuilder::new(
         header,
         GeometryAccuracyProfile::Balanced5Cm,
-        GeometryDirectionProfile::Balanced2Deg,
+        direction,
         &limits,
     )
     .unwrap();

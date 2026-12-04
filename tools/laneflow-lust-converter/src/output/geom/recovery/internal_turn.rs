@@ -221,6 +221,7 @@ pub(super) fn search(
     old: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
+    direction: GeometryDirectionProfile,
 ) -> Result<()> {
     let [Some(entry), Some(exit)] = clamps else {
         return Ok(());
@@ -231,9 +232,14 @@ pub(super) fn search(
     }
     let turn = signed_turn(entry, exit);
     let mut ranked = Vec::new();
+    let steps: [f64; 3] = match direction {
+        GeometryDirectionProfile::Compact5Deg => [4.85, 4.5, 4.0],
+        GeometryDirectionProfile::Balanced2Deg => [1.91, 1.83, 1.72],
+        GeometryDirectionProfile::Smooth1Deg => return Ok(()),
+    };
     for offsets in OFFSETS {
         let offsets = offsets.map(|degrees| degrees * turn.signum());
-        for gap in [1.91_f64, 1.83, 1.72] {
+        for gap in steps {
             budget.partition()?;
             let a = offsets[0].to_radians();
             let b = offsets[1].to_radians();
@@ -249,11 +255,12 @@ pub(super) fn search(
             };
             let pts = headings.polyline(points);
             let cs = line_controls(&pts);
-            let Some(repaired) = attempt(
+            let Some(repaired) = attempt_for_profile(
                 pts[0],
                 cs.iter().map(|c| (c, 0., 1.)),
                 clamps,
                 &mut budget.sampling,
+                direction,
             )?
             else {
                 continue;
@@ -332,6 +339,46 @@ mod tests {
             assert!(points.len() <= MAX_PIECES as usize + 1);
             assert!(points.iter().all(|p| p[1] == 2.));
         }
+    }
+
+    #[test]
+    fn compact_chain_keeps_the_fixed_seams_and_authored_source_fit() {
+        let source = [
+            [0., 0.],
+            [1.03, -2.61],
+            [2.18, -4.34],
+            [3.46, -5.20],
+            [4.86, -5.19],
+        ];
+        let clamps = [unit([0.29829, 0., -0.95448]), unit([0.98835, 0., 0.15220])];
+        let source = source.map(|[x, z]| [x * 0.45, 2., z * 0.45]);
+        assert!(candidates(&source, clamps).unwrap_or_default().is_empty());
+        let compact =
+            candidates_for_profile(&source, clamps, GeometryDirectionProfile::Compact5Deg).unwrap();
+        let candidate = &compact[0];
+        let points = line_points(&candidate.repaired.program).unwrap();
+        assert_eq!(points.first(), source.first());
+        assert_eq!(points.last(), source.last());
+        assert!(
+            candidate
+                .observation
+                .authored_fit_m
+                .unwrap()
+                .within(candidate.observation.reference_fit_m)
+        );
+        assert!(
+            candidate
+                .observation
+                .candidate_fit_m
+                .within(candidate.observation.reference_fit_m)
+        );
+        let angles = points.windows(3).map(|w| {
+            signed_turn(sub(w[1], w[0]), sub(w[2], w[1]))
+                .abs()
+                .to_degrees()
+        });
+        assert!(angles.clone().all(|a| a <= 5.0));
+        assert!(angles.clone().any(|a| a > 2.0));
     }
 
     #[test]

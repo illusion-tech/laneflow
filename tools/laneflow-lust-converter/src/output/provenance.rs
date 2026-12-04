@@ -25,7 +25,7 @@ pub struct ReleaseAssetUrls {
 
 /// 语义配置子集：随语义 provenance 求摘要的配置字段。
 ///
-/// 只含影响语义产物的 Release asset URL；执行侧字段（converter_commit、
+/// 包含交付模式、方向档和影响语义产物的 Release asset URL。执行侧字段（converter_commit、
 /// source_dir、output_dir 等）属 build provenance，不得进入语义摘要
 /// （§3.6：语义 digest 不含 converter commit / toolchain / host）。
 /// 诊断模式不交付 static bundle：调用方须将 `static_bundle_url` 置
@@ -36,6 +36,9 @@ pub struct SemanticConfig {
     /// 旧诊断配置按既有字节求摘要；可执行模式另有明确的生成语义。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::config::Delivery>,
+    /// 2° 沿用原有语义摘要，显式 5° 参与配置身份。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction_profile: Option<crate::config::DirectionProfile>,
     pub source_bundle_url: Option<String>,
     pub static_bundle_url: Option<String>,
 }

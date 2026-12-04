@@ -3,15 +3,19 @@ use crate::output::model::Centerline;
 
 #[test]
 fn corner_candidate_requires_both_authored_and_canonical_turns() {
-    let limits = Limits::balanced();
-    for (degrees, z_shift, authored, canonical) in [
-        (2.03_f64, 0., false, true),
-        (1.97, 0.00023, true, false),
-        (1.94, 0., true, true),
+    use GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};
+    for (profile, degrees, chord, z_shift, authored, canonical) in [
+        (Balanced2Deg, 2.03_f64, 0.101, 0., false, true),
+        (Balanced2Deg, 1.97, 0.101, 0.00023, true, false),
+        (Balanced2Deg, 1.94, 0.101, 0., true, true),
+        (Compact5Deg, 5.03, 0.103, 0., false, true),
+        (Compact5Deg, 4.89, 0.101, 0., true, false),
+        (Compact5Deg, 4.89, 0.101, 0.00025, true, true),
     ] {
+        let limits = Limits::new(profile);
         let start = [4_096., 0., 4_096. + z_shift];
-        let join = add(start, [0.101, 0., 0.]);
-        let end = add(join, rotated([0.101, 0., 0.], degrees.to_radians()));
+        let join = add(start, [chord, 0., 0.]);
+        let end = add(join, rotated([chord, 0., 0.], degrees.to_radians()));
         let points = [start, join, end];
         let reference = evaluate::Reference::new(&points).unwrap();
         let mut budget = Budget::default();
@@ -85,7 +89,15 @@ fn shifted_and_reversed_source_bends_keep_both_welds_and_station_fit() {
         let run = || {
             let mut budget = Budget::default();
             let mut pool = Vec::new();
-            fill(&edge, clamps, p, &mut budget, &mut pool, &|_| true);
+            fill(
+                &edge,
+                clamps,
+                p,
+                &mut budget,
+                &mut pool,
+                &|_| true,
+                GeometryDirectionProfile::Balanced2Deg,
+            );
             pool.into_iter()
                 .map(|c| {
                     let vertices = line_points(&c.repaired.program).unwrap();
@@ -142,6 +154,7 @@ fn stopped_search_reserves_qualification_and_rejects_an_infeasible_reversal() {
         &mut Budget::default(),
         &mut pool,
         &|_| true,
+        GeometryDirectionProfile::Balanced2Deg,
     );
     assert!(pool.is_empty());
 }
@@ -169,7 +182,7 @@ fn station_scoring_uses_the_same_deduplicated_pre_weld_polyline_as_qualification
             &mut vec![],
             &reference,
             [None; 2],
-            Limits::balanced(),
+            Limits::new(GeometryDirectionProfile::Balanced2Deg),
         )
         .unwrap();
         assert!(score.eligible);
@@ -201,7 +214,7 @@ fn scoring_matches_the_compiler_arithmetic_on_both_sides_of_the_chord_floor() {
             false,
         ),
     ];
-    let limits = Limits::balanced();
+    let limits = Limits::new(GeometryDirectionProfile::Balanced2Deg);
     for (points, expected) in cases {
         let reference = evaluate::Reference::new(&points).unwrap();
         assert_ne!(
