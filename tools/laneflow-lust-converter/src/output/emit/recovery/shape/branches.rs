@@ -190,6 +190,28 @@ impl<'a> Branches<'a> {
         budgets: &mut BTreeMap<String, usize>,
         topology: &mut meetings::Check<'_>,
     ) -> Result<()> {
+        self.walk(traces, budgets, topology, None)
+    }
+
+    /// 首次严格选型收齐有反证的边对。缺使用方、证明不足和超预算仍直接拒绝。
+    pub(super) fn conflicts(
+        &self,
+        traces: &BTreeMap<&str, Trace>,
+        budgets: &mut BTreeMap<String, usize>,
+        topology: &mut meetings::Check<'_>,
+    ) -> Result<Vec<BTreeSet<String>>> {
+        let mut clashes = BTreeSet::new();
+        self.walk(traces, budgets, topology, Some(&mut clashes))?;
+        Ok(clashes.into_iter().map(BTreeSet::from).collect())
+    }
+
+    fn walk(
+        &self,
+        traces: &BTreeMap<&str, Trace>,
+        budgets: &mut BTreeMap<String, usize>,
+        topology: &mut meetings::Check<'_>,
+        mut clashes: Option<&mut BTreeSet<[String; 2]>>,
+    ) -> Result<()> {
         for (&(side, stem), group) in &self.groups {
             for (&a, &owner) in &group.active {
                 let remaining = budgets
@@ -215,7 +237,22 @@ impl<'a> Branches<'a> {
                             if !common && !x.bounds.intersects(y.bounds) {
                                 continue;
                             }
-                            let ends = compare([u, v], [x, y], remaining, topology)?;
+                            let ends = match (
+                                compare([u, v], [x, y], remaining, topology),
+                                clashes.as_deref_mut(),
+                            ) {
+                                (
+                                    Err(Error::Validation {
+                                        stage: BRANCH_MEETINGS,
+                                        ..
+                                    }),
+                                    Some(clashes),
+                                ) => {
+                                    clashes.insert([u.min(v).to_owned(), u.max(v).to_owned()]);
+                                    continue;
+                                }
+                                (result, _) => result?,
+                            };
                             if common && !side.present(ends) {
                                 return Err(mismatch(
                                     stem,

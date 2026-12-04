@@ -10,6 +10,7 @@ use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml};
 
 mod paired;
 mod shape;
+mod strict;
 
 #[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]

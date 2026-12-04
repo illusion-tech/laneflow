@@ -419,6 +419,7 @@ impl<'a> Review<'a> {
             length_estimates(&p.controls)
         };
         let observation = GeometryObservation {
+            strict_branch: false,
             arrival_knot_edits: Vec::new(),
             handle_factors: (!heading_chain).then_some(p.factors),
             method: p.method,
