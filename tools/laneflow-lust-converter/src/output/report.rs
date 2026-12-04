@@ -29,12 +29,31 @@ pub(crate) struct RecoveredEdge {
     pub(super) source_length_m: f64,
     pub(super) compiled_length_mm: u32,
     pub(super) source_length_delta_m: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) shape_readback: Option<Box<ShapeReadback>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ShapeReadback {
+    pub original_rejection: &'static str,
+    pub deviation: super::source_shape::Deviation,
+    pub neighbors: BTreeMap<String, NeighborReadback>,
+    pub requests: BTreeMap<String, crate::convert::junction::requests::RequestBinding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NeighborReadback {
+    pub source_clearance_m: f64,
+    pub published_clearance_m: f64,
+    pub meetings: Vec<super::proximity::Meeting>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(super) enum RecoveryMeasurement {
-    Curve(super::geom::recovery::GeometryObservation),
+    Curve(Box<super::geom::recovery::GeometryObservation>),
     Arrival {
         #[serde(rename = "arrivalKnot")]
         arrival_knot: super::geom::recovery::arrival::ArrivalKnotEvidence,
@@ -44,6 +63,7 @@ pub(super) enum RecoveryMeasurement {
 /// Inputs used to build a conversion report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConversionReportInput {
+    pub(super) source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     pub(super) vehicle_geometry_derivation_id: Option<&'static str>,
     pub(super) geometry_recovery: BTreeMap<String, RecoveredEdge>,
     pub external_edge_count: u64,
@@ -86,6 +106,8 @@ pub struct ConversionReportInput {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConversionReport<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     geometry_recovery: &'a BTreeMap<String, RecoveredEdge>,
     format_version: &'static str,
@@ -195,6 +217,7 @@ pub(crate) fn build_static_report(
 ) -> Result<Vec<u8>> {
     let counts = &artifacts.topology.counts;
     build_conversion_report(&ConversionReportInput {
+        source_shape_recovery: artifacts.source_shape_recovery,
         vehicle_geometry_derivation_id: artifacts.vehicle_geometry_derivation_id,
         geometry_recovery: artifacts.topology.geometry_recovery.clone(),
         external_edge_count: network.external_edge_count() as u64,
@@ -234,6 +257,7 @@ pub(crate) fn build_static_report(
 
 pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>> {
     let report = ConversionReport {
+        source_shape_recovery: input.source_shape_recovery,
         geometry_recovery: &input.geometry_recovery,
         format_version: "0.3",
         source: ReportSource {
@@ -329,6 +353,7 @@ mod tests {
         let manifest = b"manifest_version = 1\n".to_vec();
         let report = build_conversion_report(&ConversionReportInput {
             vehicle_geometry_derivation_id: None,
+            source_shape_recovery: None,
             geometry_recovery: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,
@@ -384,6 +409,7 @@ mod tests {
         assert!(!text.contains("conversionReport"));
         let again = build_conversion_report(&ConversionReportInput {
             vehicle_geometry_derivation_id: None,
+            source_shape_recovery: None,
             geometry_recovery: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,

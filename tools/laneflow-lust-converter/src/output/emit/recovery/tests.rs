@@ -8,6 +8,8 @@ use crate::output::model::{Centerline, SpatialEdge};
 use crate::source::verify::prepare_verified_lust_inputs;
 use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml};
 
+mod shape;
+
 #[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
 fn pinned_signal_components_recover_through_executable_emission() {
@@ -63,6 +65,8 @@ fn pinned_signal_components_recover_through_executable_emission() {
     let clamps = geom::boundary_clamps(&traffic, &curves).unwrap();
     let keys = path_keys(&traffic).unwrap();
     let geometry = EdgeGeometry {
+        full_traffic: &traffic,
+        requests: None,
         arrival_programs: None,
         curves: &curves,
         approaches: &approaches,
@@ -152,6 +156,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
             &Arrivals::default(),
             false,
             GeometryDirectionProfile::Balanced2Deg,
+            None,
         )
         .unwrap();
         assert_eq!(local_result.counts, a.counts);
@@ -163,7 +168,8 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 &internal,
                 &Arrivals::default(),
                 false,
-                GeometryDirectionProfile::Balanced2Deg
+                GeometryDirectionProfile::Balanced2Deg,
+                None,
             )
             .unwrap()
             .0
@@ -306,6 +312,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 &Arrivals::default(),
                 true,
                 GeometryDirectionProfile::Balanced2Deg,
+                None,
             )
             .err()
             .expect("cropping removes a boundary direction")
@@ -320,6 +327,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         &Arrivals::default(),
         false,
         GeometryDirectionProfile::Balanced2Deg,
+        None,
     )
     .err()
     .unwrap()

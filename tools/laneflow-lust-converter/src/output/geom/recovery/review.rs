@@ -1,5 +1,19 @@
 //! 所有短边候选共用一次稠密来源基准与同一份资格预算。
 use super::*;
+use crate::output::source_shape::{self, Deviation, MAX_ANCHOR_M, MAX_DEVIATION_M};
+
+fn review_stopped() -> Error {
+    Error::SumoModel("review_budget_stopped: source fit".into())
+}
+
+struct Checked {
+    p: Proposal,
+    authored: Vec<Vec3>,
+    canonical: Vec<Vec3>,
+    same: quality::Fit,
+    authored_fit: Option<quality::Fit>,
+    heading_chain: bool,
+}
 
 pub(super) struct Review<'a> {
     source: &'a [Vec3],
@@ -10,6 +24,9 @@ pub(super) struct Review<'a> {
     external_lane: bool,
     budget: Units,
     baseline: Option<quality::Fit>,
+    deferred: Option<Vec<Checked>>,
+    stopped: Option<Error>,
+    remaining: usize,
 }
 
 impl<'a> Review<'a> {
@@ -37,7 +54,15 @@ impl<'a> Review<'a> {
                     * (2 + count as u64),
             ),
             baseline: None,
+            deferred: None,
+            stopped: None,
+            remaining: POOL,
         }
+    }
+
+    pub(super) fn retain_shape_rejects(&mut self) {
+        assert!(!self.external_lane);
+        self.deferred = Some(Vec::new());
     }
 
     pub(super) fn select(
@@ -46,31 +71,33 @@ impl<'a> Review<'a> {
         compact: bool,
     ) -> Result<Vec<Candidate>> {
         let mut stopped = None;
-        let mut remaining = POOL;
         for (proposals, stop) in batches {
             stopped = combine_stops(stopped, stop);
             let mut candidates = Vec::new();
-            for p in proposals.into_iter().take(remaining) {
-                remaining -= 1;
+            for p in proposals.into_iter().take(self.remaining) {
+                self.remaining -= 1;
                 match self.qualify(p) {
                     Ok(Some(c)) => candidates.push(c),
                     Ok(None) => {}
-                    Err(_) if compact && !candidates.is_empty() => return Ok(candidates),
+                    Err(error) if compact && !candidates.is_empty() => {
+                        stopped = combine_stops(stopped, Some(error));
+                        break;
+                    }
                     Err(error) => return Err(error),
                 }
             }
             if !candidates.is_empty() {
+                self.stopped = stopped;
                 return Ok(candidates);
             }
-            if remaining == 0 {
+            if self.remaining == 0 {
                 break;
             }
         }
         stopped.map_or_else(|| Ok(Vec::new()), Err)
     }
 
-    fn qualify(&mut self, p: Proposal) -> Result<Option<Candidate>> {
-        let review_stopped = || Error::SumoModel("review_budget_stopped: source fit".into());
+    fn assess(&mut self, p: Proposal) -> Result<Checked> {
         let baseline = match self.baseline {
             Some(fit) => fit,
             None => {
@@ -89,9 +116,6 @@ impl<'a> Review<'a> {
             .collect::<Vec<_>>();
         let same = quality::review_fit(&line_controls(&canonical), self.source, &mut self.budget)
             .ok_or_else(review_stopped)?;
-        if !same.within(baseline) {
-            return Ok(None);
-        }
         let heading_chain = matches!(
             p.method,
             Some(
@@ -104,16 +128,48 @@ impl<'a> Review<'a> {
                     | RecoveryMethod::EndCompensation(_)
             )
         );
-        let authored_fit_m = if self.external_lane || heading_chain {
+        let authored_fit = if same.within(baseline) && (self.external_lane || heading_chain) {
             let fit = quality::review_fit(&line_controls(&authored), self.source, &mut self.budget)
                 .ok_or_else(review_stopped)?;
-            if !fit.within(baseline) {
-                return Ok(None);
-            }
             Some(fit)
         } else {
             None
         };
+        Ok(Checked {
+            p,
+            authored,
+            canonical,
+            same,
+            authored_fit,
+            heading_chain,
+        })
+    }
+
+    fn qualify(&mut self, p: Proposal) -> Result<Option<Candidate>> {
+        let checked = self.assess(p)?;
+        let baseline = self.baseline.expect("assessed reference");
+        if !checked.same.within(baseline)
+            || checked
+                .authored_fit
+                .is_some_and(|fit| !fit.within(baseline))
+        {
+            if let Some(queue) = &mut self.deferred {
+                queue.push(checked);
+            }
+            return Ok(None);
+        }
+        self.complete(checked, None).map(Some)
+    }
+
+    fn complete(&mut self, checked: Checked, deviation: Option<Deviation>) -> Result<Candidate> {
+        let Checked {
+            p,
+            authored,
+            canonical,
+            same,
+            authored_fit,
+            heading_chain,
+        } = checked;
         let absolute = quality::polyline_fit(&canonical, self.source, &mut self.budget)
             .ok_or_else(review_stopped)?;
         let new_length = if heading_chain {
@@ -126,6 +182,8 @@ impl<'a> Review<'a> {
             handle_factors: (!heading_chain).then_some(p.factors),
             method: p.method,
             external_budget_stop: None,
+            source_deviation: deviation.map(Box::new),
+            shape_budget_stop: None,
             retained_reference_knot: p.kept_knot,
             crossed_fillet_knots: self
                 .knots
@@ -136,16 +194,150 @@ impl<'a> Review<'a> {
             source_shape_m: self.source_arc,
             reference_length_estimates_m: self.lengths,
             candidate_length_estimates_m: new_length,
-            reference_fit_m: baseline,
-            authored_fit_m,
+            reference_fit_m: self.baseline.expect("qualified reference"),
+            authored_fit_m: authored_fit,
             candidate_fit_m: same,
             absolute_fit_m: absolute,
             canonical_arc_m: p.repaired.quantized_arc_meters,
         };
-        Ok(Some(Candidate {
+        Ok(Candidate {
             repaired: p.repaired,
             observation,
-        }))
+        })
+    }
+
+    /// 原搜索和资格结束后才可扣款。先用已有资格名额与距离结果补齐未执行的检查。
+    /// 仍无合格项时，才为稀疏筛掉的已发射弦链动用剩余资格与原距离额度。
+    pub(super) fn supplement(
+        &mut self,
+        strict: Result<Vec<Candidate>>,
+        mut sparse: Vec<Proposal>,
+        sampling: &mut Units,
+        direction: GeometryDirectionProfile,
+        clamps: [Option<Vec3>; 2],
+    ) -> Result<Vec<Candidate>> {
+        let (mut selected, mut stopped) = match strict {
+            Ok(items) => (items, self.stopped.take()),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let mut added = Vec::new();
+        for item in self.deferred.take().expect("explicit shape recovery") {
+            match self.qualify_shape(item, sampling, direction, clamps) {
+                Ok(Some(candidate)) => added.push(candidate),
+                Ok(None) => {}
+                Err(error) => {
+                    stopped = combine_stops(stopped, Some(error));
+                    sparse.clear();
+                    break;
+                }
+            }
+        }
+        if selected.is_empty() && added.is_empty() && !sparse.is_empty() {
+            let slots_exhausted =
+                || Error::SumoModel("review_budget_stopped: internal candidate slots".into());
+            if self.remaining == 0 {
+                return Err(combine_stops(stopped, Some(slots_exhausted())).unwrap());
+            }
+            let mut pool = ProposalPool::default();
+            for p in sparse {
+                // 点列、规范键、与已见键的逐点比较，以及最多八项的排序。
+                let work = (2 + pool.seen.len()) * (1 + p.controls.len()) + POOL * POOL;
+                if let Err(error) = sampling.sample(work as u64) {
+                    stopped = combine_stops(stopped, Some(error));
+                    break;
+                }
+                pool.insert(p, self.lengths[0]);
+            }
+            let more = pool.seen.len() > self.remaining;
+            for p in pool.programs.into_iter().take(self.remaining) {
+                self.remaining -= 1;
+                // 即使碰巧通过原稠密拟合，也始终标记显式恢复并检查连续偏差。
+                match self
+                    .assess(p)
+                    .and_then(|item| self.qualify_shape(item, sampling, direction, clamps))
+                {
+                    Ok(Some(candidate)) => added.push(candidate),
+                    Ok(None) => {}
+                    Err(error) => {
+                        stopped = combine_stops(stopped, Some(error));
+                        break;
+                    }
+                }
+            }
+            if more && self.remaining == 0 {
+                stopped = combine_stops(stopped, Some(slots_exhausted()));
+            }
+        }
+        if selected.is_empty() && added.is_empty() {
+            return stopped.map_or(Ok(selected), Err);
+        }
+        added.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let stop = stopped.map(|e| e.to_string());
+        for (_, mut candidate) in added {
+            candidate.observation.shape_budget_stop.clone_from(&stop);
+            selected.push(candidate);
+        }
+        Ok(selected)
+    }
+
+    fn qualify_shape(
+        &mut self,
+        mut item: Checked,
+        sampling: &mut Units,
+        direction: GeometryDirectionProfile,
+        clamps: [Option<Vec3>; 2],
+    ) -> Result<Option<(f64, Candidate)>> {
+        let pts = &item.authored;
+        if pts.first() != self.source.first() || pts.last() != self.source.last() {
+            return Ok(None);
+        }
+        // 规范弦长、转角和钳制已由发射器验证。旧严格提案也须满足
+        // 所选档位的送编转角和两端方向。
+        sampling.sample(pts.len() as u64 + 2)?;
+        let ends = [
+            sub(pts[1], pts[0]),
+            sub(pts[pts.len() - 1], pts[pts.len() - 2]),
+        ];
+        if !pts
+            .windows(3)
+            .all(|w| re::accepts_line_join(direction, sub(w[1], w[0]), sub(w[2], w[1])))
+            || !ends.into_iter().zip(clamps).all(|(d, c)| {
+                c.is_none_or(|c| {
+                    unit(d).is_some_and(|d| angle_rad(d, c).to_degrees() <= END_CLAMP_DEGREES)
+                })
+            })
+        {
+            return Ok(None);
+        }
+        // 每次连续证明建两份站位表，再归并折点。测长加点对求距至多
+        // 2(n+m) 次。采样另含建表、归一化和每个区间两次插值与方向判断。
+        let work = (pts.len() + self.source.len()) as u64;
+        let mut prove = |points: &[Vec3]| -> Result<Option<Deviation>> {
+            sampling.sample(8 * work)?;
+            self.budget.take(2 * work).ok_or_else(review_stopped)?;
+            Ok(source_shape::measure(self.source, points, &[])
+                .ok()
+                .filter(|d| d.upper_m <= MAX_DEVIATION_M && d.anchor_upper_m <= MAX_ANCHOR_M))
+        };
+        let Some(authored) = prove(pts)? else {
+            return Ok(None);
+        };
+        let Some(canonical) = prove(&item.canonical)? else {
+            return Ok(None);
+        };
+        if item.authored_fit.is_none() {
+            item.authored_fit = Some(
+                quality::review_fit(&line_controls(pts), self.source, &mut self.budget)
+                    .ok_or_else(review_stopped)?,
+            );
+        }
+        sampling.sample(if item.heading_chain {
+            pts.len() as u64
+        } else {
+            4096 * item.p.controls.len() as u64
+        })?;
+        let maximum = canonical.upper_m.max(authored.upper_m);
+        Ok(Some((maximum, self.complete(item, Some(authored))?)))
     }
 }
 
@@ -218,6 +410,164 @@ mod tests {
         reference[0][2][2] = 0.25;
         let spans = repair_spans(&source).unwrap();
         Review::new(&source, &reference, [50.; 2], &spans, false, POOL).select(batches, true)
+    }
+
+    fn expanded(
+        batches: impl IntoIterator<Item = (Vec<Proposal>, Option<Error>)>,
+        sampling: u64,
+        direction: GeometryDirectionProfile,
+    ) -> Result<Vec<Candidate>> {
+        let source = [[0.; 3], [50., 0., 0.]];
+        let mut reference = line_controls(&source);
+        reference[0][1][2] = 0.25;
+        reference[0][2][2] = 0.25;
+        let spans = repair_spans(&source).unwrap();
+        let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
+        review.retain_shape_rejects();
+        let strict = review.select(batches, direction == GeometryDirectionProfile::Compact5Deg);
+        review.supplement(
+            strict,
+            Vec::new(),
+            &mut Units(sampling),
+            direction,
+            [None; 2],
+        )
+    }
+
+    #[test]
+    fn shape_recovery_keeps_strict_winners_first_and_ranks_deferred_items() {
+        let batches = || {
+            [
+                (
+                    vec![proposal([25., 0., 0.38]), proposal([25., 0., 0.65])],
+                    None,
+                ),
+                (
+                    vec![proposal([30., 0., 0.]), proposal([25., 0., 0.33])],
+                    None,
+                ),
+            ]
+        };
+        let original = qualified_groups(batches()).unwrap();
+        assert_eq!(original.len(), 1);
+        let candidates =
+            expanded(batches(), 100_000, GeometryDirectionProfile::Compact5Deg).unwrap();
+        assert_eq!(candidates.len(), 3);
+        assert_eq!(original[0].observation, candidates[0].observation);
+        let report = serde_json::to_value(&candidates[0].observation).unwrap();
+        assert!(report.get("sourceDeviation").is_none());
+        assert!(report.get("shapeBudgetStop").is_none());
+        for (c, bend) in candidates[1..].iter().zip([0.33, 0.38]) {
+            let evidence = &c.observation;
+            let bound = evidence.source_deviation.as_ref().unwrap();
+            assert!((bend..bend + 1e-7).contains(&bound.upper_m));
+            assert_eq!(bound.source_fraction, 0.5);
+            assert!(!evidence.candidate_fit_m.within(evidence.reference_fit_m));
+            assert!(evidence.authored_fit_m.is_some());
+        }
+    }
+
+    #[test]
+    fn shape_recovery_cannot_borrow_slots_or_restart_sampling() {
+        let direction = GeometryDirectionProfile::Balanced2Deg;
+        let batches = || {
+            let items = (0..POOL)
+                .map(|i| proposal([25., 0., 0.3 + i as f64 * 0.01]))
+                .collect();
+            std::iter::once((items, None))
+                .chain(std::iter::once_with(|| panic!("all slots already charged")))
+        };
+        let first = expanded(batches(), 10_000, direction).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(
+            first[0]
+                .observation
+                .shape_budget_stop
+                .as_ref()
+                .unwrap()
+                .contains("sampling")
+        );
+        assert!(
+            expanded(batches(), 0, direction)
+                .unwrap_err()
+                .to_string()
+                .contains("sampling")
+        );
+        let strict = expanded(
+            [(
+                vec![proposal([25., 0., 0.3]), proposal([25., 0., 0.])],
+                None,
+            )],
+            0,
+            direction,
+        )
+        .unwrap();
+        assert_eq!(strict.len(), 1);
+        assert!(strict[0].observation.source_deviation.is_none());
+    }
+
+    #[test]
+    fn shape_recovery_rejects_an_authored_turn_outside_the_selected_profile() {
+        let proposals = || [(vec![proposal([25., 0., 0.48])], None)];
+        for (direction, expected) in [
+            (GeometryDirectionProfile::Balanced2Deg, 0),
+            (GeometryDirectionProfile::Compact5Deg, 1),
+        ] {
+            assert_eq!(
+                expanded(proposals(), 10_000, direction).unwrap().len(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_rejects_need_an_empty_pool_and_an_unused_review_slot() {
+        let direction = GeometryDirectionProfile::Compact5Deg;
+        let source = [[0.; 3], [50., 0., 0.]];
+        let mut reference = line_controls(&source);
+        reference[0][1][2] = 0.25;
+        reference[0][2][2] = 0.25;
+        let spans = repair_spans(&source).unwrap();
+        let run = |original: Vec<Proposal>| {
+            let mut unvisited = ProposalPool {
+                sparse_rejects: Some(Vec::new()),
+                ..ProposalPool::default()
+            };
+            for _ in 0..2 {
+                ReviewPolicy::Balanced.submit(
+                    proposal([25., 0., 0.35]),
+                    false,
+                    &mut unvisited,
+                    50.,
+                );
+            }
+            assert!(unvisited.programs.is_empty());
+            let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
+            review.retain_shape_rejects();
+            let strict = review.select([(original, None)], true);
+            review.supplement(
+                strict,
+                unvisited.sparse_rejects.unwrap(),
+                &mut Units(100_000),
+                direction,
+                [None; 2],
+            )
+        };
+        let empty = run(Vec::new()).unwrap();
+        assert_eq!(empty.len(), 1);
+        assert!(empty[0].observation.source_deviation.is_some());
+        let strict = run(vec![proposal([25., 0., 0.])]).unwrap();
+        assert_eq!(strict.len(), 1);
+        assert!(strict[0].observation.source_deviation.is_none());
+        let rejected = || proposal([25., 0., 0.95]);
+        assert_eq!(
+            run(std::iter::repeat_with(rejected).take(7).collect())
+                .unwrap()
+                .len(),
+            1
+        );
+        let error = run(std::iter::repeat_with(rejected).take(8).collect()).unwrap_err();
+        assert!(error.to_string().contains("internal candidate slots"));
     }
 
     #[test]

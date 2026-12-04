@@ -10,7 +10,7 @@ use crate::{
         decimal::ExactDecimal,
         net::{
             SumoConnection, SumoEdge, SumoJunction, SumoLane, SumoLocation, SumoNetwork,
-            SumoTlLogic, SumoTlPhase,
+            SumoRequest, SumoTlLogic, SumoTlPhase,
         },
     },
 };
@@ -217,6 +217,25 @@ fn parse_junction(node: Node<'_, '_>) -> Result<SumoJunction> {
         id,
         junction_type,
         int_lane_ids,
+        requests: node
+            .children()
+            .filter(|child| child.has_tag_name("request"))
+            .map(parse_request)
+            .collect(),
+    })
+}
+
+fn parse_request(node: Node<'_, '_>) -> Option<SumoRequest> {
+    Some(SumoRequest {
+        index: node.attribute("index")?.parse().ok()?,
+        foes: node.attribute("foes")?.to_owned(),
+        response: node.attribute("response")?.to_owned(),
+        cont: match node.attribute("cont") {
+            Some("0" | "false") => Some(false),
+            Some("1" | "true") => Some(true),
+            None => None,
+            Some(_) => return None,
+        },
     })
 }
 

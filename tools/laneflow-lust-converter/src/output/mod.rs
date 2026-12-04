@@ -6,7 +6,9 @@ pub mod geom;
 pub mod model;
 pub mod pipeline;
 pub mod provenance;
+mod proximity;
 pub mod report;
+mod source_shape;
 pub mod tar;
 
 pub use emit::{TopologyArtifacts, compile_network_lfca_with_infeasibility_report};

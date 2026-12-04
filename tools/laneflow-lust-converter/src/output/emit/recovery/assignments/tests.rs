@@ -21,7 +21,7 @@ fn trial_number(choices: &[(&str, &u8)]) -> usize {
 
 fn first_256_fail(first: u8) -> String {
     let mut calls = 0;
-    let error = select_retained(&pools(first), reject, |choices| {
+    let error = select_retained(&pools(first), &mut 0, reject, |choices| {
         calls += 1;
         assert_eq!(trial_number(choices), calls);
         if calls == 257 {
@@ -53,7 +53,7 @@ fn budget_stops_before_an_unvisited_successful_assignment() {
 #[test]
 fn last_allowed_assignment_is_qualified_and_verified() {
     let mut calls = 0;
-    let selected = select_retained(&pools(8), reject, |choices| {
+    let selected = select_retained(&pools(8), &mut 0, reject, |choices| {
         calls += 1;
         let trial = trial_number(choices);
         assert_eq!(trial, calls.min(256));
@@ -66,4 +66,90 @@ fn last_allowed_assignment_is_qualified_and_verified() {
     .unwrap();
     assert_eq!(calls, 258); // 第 256 次成功，同一赋值再编译两次。
     assert_eq!([selected["a"], selected["b"], selected["c"]], [3, 7, 7]);
+}
+
+#[test]
+fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
+    for order in [["a", "b", "c", "d"], ["d", "c", "b", "a"]] {
+        let mut pools = order.into_iter().map(|id| (id, vec![0_u8, 1])).collect();
+        let mut total = 0;
+        let mut qualified = 0;
+        freeze_neighbors(
+            &mut pools,
+            &BTreeSet::from(["c"]),
+            |seed| {
+                let group = match seed {
+                    "a" | "d" => ["a", "d"],
+                    "b" | "c" => ["b", "c"],
+                    _ => unreachable!(),
+                };
+                Ok(Component {
+                    failed: BTreeSet::from(group),
+                    ..Default::default()
+                })
+            },
+            |_, independent| {
+                qualified += 1;
+                select_retained(independent, &mut total, reject, |choices| {
+                    let &[("a", &a), ("d", &d)] = choices else {
+                        panic!("only the original strict neighbor may be frozen")
+                    };
+                    if a == 1 && d == 0 {
+                        Ok(vec![a, d])
+                    } else {
+                        Err(reject("original trial"))
+                    }
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!((qualified, total), (1, 3));
+        assert_eq!(pools["a"], [1]);
+        assert_eq!(pools["d"], [0]);
+        assert_eq!(pools["b"], [0, 1]);
+        let pools = pools.into_iter().collect::<Vec<_>>();
+        let chosen = select_retained(&pools, &mut total, reject, |choices| {
+            let &[("a", &a), ("b", &b), ("c", &c), ("d", &d)] = choices else {
+                panic!("unexpected component")
+            };
+            // 联编若能更换 a 或 d，会更早接受另一项。
+            if a == 0 || d == 1 || b == 1 {
+                Ok(vec![a, b, c, d])
+            } else {
+                Err(reject("joint trial"))
+            }
+        })
+        .unwrap();
+        assert_eq!(total, 6);
+        assert_eq!(
+            [chosen["a"], chosen["b"], chosen["c"], chosen["d"]],
+            [1, 1, 0, 0]
+        );
+    }
+}
+
+#[test]
+fn independent_qualification_spends_the_same_assignment_budget() {
+    let mut total = MAX_ASSIGNMENTS - 1;
+    let mut pools = BTreeMap::from([("a", vec![0_u8]), ("b", vec![1])]);
+    freeze_neighbors(
+        &mut pools,
+        &BTreeSet::from(["b"]),
+        |id| Ok(Component::seed(id)),
+        |_, independent| select_retained(independent, &mut total, reject, |_| Ok(vec![1])),
+    )
+    .unwrap();
+    assert_eq!(total, MAX_ASSIGNMENTS);
+    let error = select_retained(
+        &pools.into_iter().collect::<Vec<_>>(),
+        &mut total,
+        reject,
+        |_| panic!("joint search must not replenish the assignment budget"),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("assignment_budget_stopped: tried 256/256")
+    );
 }

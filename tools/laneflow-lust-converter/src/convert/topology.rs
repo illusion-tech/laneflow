@@ -7,7 +7,7 @@ use crate::{
     Error, Result,
     convert::{
         arrival::{Arrivals, DERIVATION_ID},
-        junction::normalize_junctions,
+        junction::{RequestBindings, normalize_junctions},
         population::{
             POPULATION_CANDIDATE_COUNT, POPULATION_DEPART_END_SECONDS,
             POPULATION_DEPART_START_SECONDS, select_population,
@@ -35,6 +35,7 @@ pub(crate) const DEFAULT_FIXED_DELTA_MS: u64 = 16;
 pub struct TopologyConvertOptions {
     /// 整个编制修订使用的编译器几何方向档。
     pub direction_profile: laneflow_compiler::GeometryDirectionProfile,
+    pub source_shape_recovery: crate::config::SourceShapeRecovery,
     /// When true, require pinned LuST `<location>` lexical anchors.
     pub require_lust_location_anchors: bool,
     /// When true, require exactly 10,592 filtered DUE candidates before taking 10k.
@@ -52,6 +53,7 @@ impl Default for TopologyConvertOptions {
     fn default() -> Self {
         Self {
             direction_profile: crate::config::DirectionProfile::default().compiler_profile(),
+            source_shape_recovery: crate::config::SourceShapeRecovery::default(),
             require_lust_location_anchors: false,
             require_lust_population_count: false,
             emit_infeasibility_report: false,
@@ -63,6 +65,7 @@ impl Default for TopologyConvertOptions {
 /// Topology artifacts plus demand-side routes.toml bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaticConversionArtifacts {
+    pub(crate) source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     pub(crate) vehicle_geometry_derivation_id: Option<&'static str>,
     /// Topology artifacts（诊断清单或编译产物）。
     pub topology: TopologyArtifacts,
@@ -162,6 +165,9 @@ pub(crate) fn convert_static_with_due(
     };
 
     Ok(StaticConversionArtifacts {
+        source_shape_recovery: options
+            .source_shape_recovery
+            .enabled(options.emit_infeasibility_report),
         vehicle_geometry_derivation_id: routes_toml.as_ref().and(vehicle_profiles.derivation_id),
         population_record_count: population.len(),
         population_ordinals: population
@@ -251,6 +257,10 @@ pub(crate) fn convert_network_packages(
     let origin = network.location.canonical_origin()?;
 
     let topology = normalize_junctions(network, &stub_weld_gate(options, &report_source))?;
+    let requests = options
+        .source_shape_recovery
+        .enabled(options.emit_infeasibility_report)
+        .map(|_| RequestBindings::new(network, &topology));
     let (signals, unclaimed_arms) =
         convert_signals(network, tll_programs, &topology.path_by_connection)?;
     let mut uncontrolled_paths = signals
@@ -412,6 +422,7 @@ pub(crate) fn convert_network_packages(
             arrivals,
             report_source.is_verified(),
             options.direction_profile,
+            requests.as_ref(),
         )?
     };
     Ok((artifacts, signal_health, cuts))

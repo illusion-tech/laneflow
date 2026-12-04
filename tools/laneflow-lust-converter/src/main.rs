@@ -4,8 +4,8 @@ use std::{
 };
 
 use laneflow_lust_converter::{
-    DirectionProfile, LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, RouteAuditHost,
-    audit_routes_with_profile, convert, verify_source,
+    DirectionProfile, LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, RouteAuditHost, SourceShapeRecovery,
+    audit_routes_with_geometry, convert, verify_source,
 };
 
 fn main() {
@@ -59,6 +59,7 @@ fn run() -> Result<(), String> {
             let mut policy = None;
             let mut step = None;
             let mut direction = None;
+            let mut source_shape = None;
             while let Some(flag) = arguments.next() {
                 let value = arguments
                     .next()
@@ -70,6 +71,13 @@ fn run() -> Result<(), String> {
                             value
                                 .parse::<DirectionProfile>()
                                 .map_err(|e| format!("invalid direction profile: {e}"))?,
+                        );
+                    }
+                    Some("--source-shape-recovery") if source_shape.is_none() => {
+                        source_shape = Some(
+                            value
+                                .parse::<SourceShapeRecovery>()
+                                .map_err(|e| format!("invalid source shape recovery: {e}"))?,
                         );
                     }
                     Some("--policy-id") if policy.is_none() => {
@@ -94,8 +102,13 @@ fn run() -> Result<(), String> {
                 fixed_delta_time_ms: step
                     .unwrap_or_else(|| RouteAuditHost::default().fixed_delta_time_ms),
             };
-            let report = audit_routes_with_profile(&path, host, direction.unwrap_or_default())
-                .map_err(|e| e.to_string())?;
+            let report = audit_routes_with_geometry(
+                &path,
+                host,
+                direction.unwrap_or_default(),
+                source_shape.unwrap_or_default(),
+            )
+            .map_err(|e| e.to_string())?;
             let mut output = io::BufWriter::new(io::stdout().lock());
             serde_json::to_writer(&mut output, &report).map_err(|e| e.to_string())?;
             writeln!(output)
@@ -151,6 +164,6 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] | convert --config <path>>"
+    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | convert --config <path>>"
         .to_owned()
 }

@@ -1,7 +1,7 @@
 //! 正式转换与逐车验收共用已核验的源字节、车型和 DUE 文件次序。
 use crate::{
     Result, VerifiedSourceSet,
-    config::{Delivery, DirectionProfile},
+    config::{Delivery, DirectionProfile, SourceShapeRecovery},
     convert::{
         TopologyConvertOptions, population::is_population_candidate, profiles::VehicleProfiles,
     },
@@ -27,6 +27,7 @@ impl VerifiedInputs {
         verified: &VerifiedSourceSet,
         delivery: Delivery,
         direction_profile: DirectionProfile,
+        source_shape_recovery: SourceShapeRecovery,
     ) -> Result<Self> {
         let xml = read_verified(verified, "scenario/lust.net.xml")?;
         let source = ReportSource::verified(sha256_digest(xml.as_bytes()));
@@ -41,6 +42,7 @@ impl VerifiedInputs {
         }
         let options = TopologyConvertOptions {
             direction_profile: direction_profile.compiler_profile(),
+            source_shape_recovery,
             require_lust_location_anchors: true,
             require_lust_population_count: true,
             emit_infeasibility_report: delivery == Delivery::Diagnostic,

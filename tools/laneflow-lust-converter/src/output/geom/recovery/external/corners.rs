@@ -101,15 +101,17 @@ fn rotated(v: Vec3, radians: f64) -> Vec3 {
     add(scale(v, c), scale(normal(v), s))
 }
 
-pub(super) struct SearchMode {
+pub(super) struct SearchMode<'a> {
+    pub(super) shape_recovery: Option<&'a [[f64; 2]]>,
     direction: GeometryDirectionProfile,
     allowance: budget::CornerAllowance,
     arrivals: Vec<f64>,
 }
 
-impl SearchMode {
+impl SearchMode<'_> {
     pub(super) fn original(direction: GeometryDirectionProfile, budget: &Budget) -> Self {
         Self {
+            shape_recovery: None,
             direction,
             allowance: budget.corner_allowance(),
             arrivals: Vec::new(),
@@ -147,7 +149,7 @@ fn adjust_retained(
     clamps: [Option<Vec3>; 2],
     declared: &[Vec3],
     budget: &mut Budget,
-    mode: SearchMode,
+    mode: SearchMode<'_>,
 ) -> Option<Vec<search::Shape>> {
     let cuts = &mode.arrivals;
     if cuts.is_empty() {
@@ -190,20 +192,21 @@ pub(super) fn fill(
     budget: &mut Budget,
     pool: &mut Vec<Candidate>,
     station: &impl Fn(&RepairedCurve) -> bool,
-    mode: SearchMode,
+    mode: SearchMode<'_>,
 ) {
     let source = &spatial.centerline.points;
     let direction = mode.direction;
+    let anchors = mode.shape_recovery;
     let proposals = if pool.is_empty() {
         optimize::Search::new(budget, Limits::new(direction), mode)
             .proposals(source, clamps, declared)
     } else {
-        adjust_retained(pool, source, clamps, declared, budget, mode)
+        adjust_retained(pool, source, clamps, declared, budget, mode).map(|v| (v, Vec::new()))
     };
-    let Some(proposals) = proposals else {
+    let Some((proposals, deferred)) = proposals else {
         return;
     };
-    if proposals.is_empty() {
+    if proposals.is_empty() && deferred.is_empty() {
         return;
     }
     let retained = std::mem::take(pool);
@@ -213,7 +216,14 @@ pub(super) fn fill(
         retained.len()
     };
     let mut original = None;
-    for proposal in proposals {
+    // 初筛有结果仍可能在独立资格时全部失败。只用未花费的名额补审，且不得
+    // 用较大来源偏差覆盖任何原合格项。
+    let original_count = proposals.len();
+    for (i, proposal) in proposals.into_iter().chain(deferred).take(POOL).enumerate() {
+        let relaxed = i >= original_count;
+        if relaxed && i == original_count && (!pool.is_empty() || !retained.is_empty()) {
+            break;
+        }
         if budget
             .take(Resource::CandidatePoints, proposal.points.len())
             .is_none()
@@ -224,9 +234,25 @@ pub(super) fn fill(
         let Some(Some(error)) = station::error(&proposal.points, declared, budget) else {
             continue;
         };
-        if error > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters() {
-            continue;
-        }
+        let proof = if relaxed {
+            if error > source_shape::MAX_DEVIATION_M {
+                continue;
+            }
+            let Some(anchors) = anchors else {
+                return;
+            };
+            let Some(deviation) =
+                shape_proof(&proposal.points, declared, anchors, direction, budget)
+            else {
+                continue;
+            };
+            Some(deviation)
+        } else {
+            if error > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters() {
+                continue;
+            }
+            None
+        };
         if original.is_none() {
             original = reference(source, clamps, budget);
         }
@@ -234,7 +260,13 @@ pub(super) fn fill(
             break;
         };
         if let Some(candidate) = qualify(
-            proposal, source, clamps, reference, budget, station, direction,
+            proposal,
+            source,
+            clamps,
+            reference,
+            budget,
+            &|c| relaxed || station(c),
+            (direction, proof),
         ) {
             pool.push(candidate);
         }
@@ -244,4 +276,30 @@ pub(super) fn fill(
     }
     // 同一笛卡尔积：仅用已经独立复核的程序替换，余下槽位按原顺序补齐。
     pool.extend(retained.into_iter().take(limit - pool.len()));
+}
+
+fn shape_proof(
+    points: &[Vec3],
+    declared: &[Vec3],
+    anchors: &[[f64; 2]],
+    direction: GeometryDirectionProfile,
+    budget: &mut Budget,
+) -> Option<source_shape::Deviation> {
+    let n = points.len() + declared.len() + anchors.len();
+    budget.stage = "continuous source shape";
+    budget.take(Resource::Sampling, n.saturating_mul(24))?;
+    budget.take(Resource::Distance, n.saturating_mul(8))?;
+    if !points
+        .windows(3)
+        .all(|w| re::accepts_line_join(direction, sub(w[1], w[0]), sub(w[2], w[1])))
+    {
+        return None;
+    }
+    let canonical: Vec<_> = points.iter().copied().map(shapes::quant).collect();
+    let proof = source_shape::measure(declared, points, anchors).ok()?;
+    let emitted = source_shape::measure(declared, &canonical, &[]).ok()?;
+    (station::with_rounding_bound(proof.upper_m, points) <= source_shape::MAX_DEVIATION_M
+        && emitted.upper_m + 0.0005 <= source_shape::MAX_DEVIATION_M
+        && station::with_rounding_bound(proof.anchor_upper_m, points) <= source_shape::MAX_ANCHOR_M)
+        .then_some(proof)
 }

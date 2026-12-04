@@ -6,7 +6,7 @@ pub(crate) mod world;
 use crate::{
     Error, Result,
     catalog::registration_input,
-    config::{Delivery, DirectionProfile},
+    config::{Delivery, DirectionProfile, SourceShapeRecovery},
     convert::{
         DEFAULT_FIXED_DELTA_MS,
         arrival::Arrivals,
@@ -50,6 +50,8 @@ impl Default for RouteAuditHost {
 /// 固定人口的逐车观察结果。世界安装失败时，仍完成所有静态展开。
 #[derive(Debug, Serialize)]
 pub struct RouteAudit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_shape_recovery: Option<SourceShapeRecovery>,
     network_revision: String,
     network_lfca_sha256: String,
     fixed_delta_time_ms: u64,
@@ -114,8 +116,32 @@ pub fn audit_routes_with_profile(
     host: RouteAuditHost,
     direction_profile: DirectionProfile,
 ) -> Result<RouteAudit> {
+    audit_routes_with_geometry(
+        source_dir,
+        host,
+        direction_profile,
+        SourceShapeRecovery::Strict,
+    )
+}
+
+/// 按与可执行转换相同的方向档和来源恢复规则编译，再逐车验收。
+///
+/// # Errors
+///
+/// 来源、人口、到达切点或共享路网修订不可用时返回错误。
+pub fn audit_routes_with_geometry(
+    source_dir: &Path,
+    host: RouteAuditHost,
+    direction_profile: DirectionProfile,
+    source_shape_recovery: SourceShapeRecovery,
+) -> Result<RouteAudit> {
     let verified = verify_source(source_dir)?;
-    let input = VerifiedInputs::read(&verified, Delivery::Executable, direction_profile)?;
+    let input = VerifiedInputs::read(
+        &verified,
+        Delivery::Executable,
+        direction_profile,
+        source_shape_recovery,
+    )?;
     recheck_source_revision(verified.source_dir())?;
     let population =
         select_population(&input.vehicles, input.options.require_lust_population_count)?;
@@ -158,7 +184,11 @@ pub(crate) fn audit_population(
     .map_err(unavailable)?;
     let revision = checked_revision(&topology.network_lfca).map_err(unavailable)?;
     drop(topology);
-    audit_revision(network, population, &arrivals, &cuts, &revision, host)
+    let mut report = audit_revision(network, population, &arrivals, &cuts, &revision, host)?;
+    report.source_shape_recovery = options
+        .source_shape_recovery
+        .enabled(options.emit_infeasibility_report);
+    Ok(report)
 }
 
 fn audit_revision(
@@ -212,6 +242,7 @@ fn audit_revision(
         });
     }
     Ok(RouteAudit {
+        source_shape_recovery: None,
         network_revision: format!("{:x}", revision.network_revision().as_digest()),
         network_lfca_sha256: format!(
             "sha256:{:x}",

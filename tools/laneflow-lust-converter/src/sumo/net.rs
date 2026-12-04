@@ -105,6 +105,16 @@ pub struct SumoJunction {
     pub id: String,
     pub junction_type: String,
     pub int_lane_ids: Vec<String>,
+    /// 请求属性解析失败时仅使本路口的交叉旁证不可用。
+    pub(crate) requests: Option<Vec<SumoRequest>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SumoRequest {
+    pub index: usize,
+    pub foes: String,
+    pub response: String,
+    pub cont: Option<bool>,
 }
 
 impl SumoJunction {

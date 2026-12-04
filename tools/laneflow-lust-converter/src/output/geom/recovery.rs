@@ -171,6 +171,10 @@ pub(crate) struct GeometryObservation {
     #[serde(skip_serializing_if = "Option::is_none")]
     external_budget_stop: Option<Box<external::BudgetStop>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::output) source_deviation: Option<Box<crate::output::source_shape::Deviation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shape_budget_stop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retained_reference_knot: Option<usize>,
     crossed_fillet_knots: Vec<usize>,
     source_shape_m: f64,
@@ -334,9 +338,20 @@ struct Proposal {
 struct ProposalPool {
     programs: Vec<Proposal>,
     seen: std::collections::BTreeSet<Vec<[u32; 3]>>,
+    /// 仅显式恢复时保留已发射但超出稀疏拟合上限的弦链。
+    sparse_rejects: Option<Vec<Proposal>>,
 }
 
 impl ProposalPool {
+    fn retain_rejected(&mut self, p: Proposal) {
+        // 严格等角、共享点各至多四项。两点补偿原解与邻点解各至多八项。
+        if let Some(rejects) = &mut self.sparse_rejects
+            && rejects.len() < 3 * POOL
+        {
+            rejects.push(p);
+        }
+    }
+
     fn insert(&mut self, candidate: Proposal, reference_arc: f64) {
         let key = line_points(&candidate.repaired.program)
             .expect("emitted line program")
@@ -394,6 +409,15 @@ pub(in crate::output) fn candidates_for_profile(
     short_candidates_for_profile(points, clamps, false, direction)
 }
 
+/// 仅供显式恢复内部边。旧资格候选保留原序，再复核已发射但超出原拟合上限的项。
+pub(in crate::output) fn candidates_with_shape_recovery(
+    points: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    direction: GeometryDirectionProfile,
+) -> Result<Vec<Candidate>> {
+    select_short_candidates(points, clamps, false, direction, true)
+}
+
 fn short_candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -412,6 +436,16 @@ fn short_candidates_for_profile(
     clamps: [Option<Vec3>; 2],
     external_lane: bool,
     direction: GeometryDirectionProfile,
+) -> Result<Vec<Candidate>> {
+    select_short_candidates(points, clamps, external_lane, direction, false)
+}
+
+fn select_short_candidates(
+    points: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    external_lane: bool,
+    direction: GeometryDirectionProfile,
+    recover_shape: bool,
 ) -> Result<Vec<Candidate>> {
     if !(2..=MAX_SPANS + 1).contains(&points.len())
         || points.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
@@ -443,18 +477,22 @@ fn short_candidates_for_profile(
         fit: Units(32_000_000),
     };
     let old_fit = budget.fit(&reference, points)?;
+    let mut sparse_rejects = recover_shape.then(Vec::new);
     let (strict, strict_stop, mut transitions_left) = search(
         &reference,
         points,
         clamps,
-        old_length[0],
+        (old_length[0], old_fit),
         external_lane,
-        old_fit,
+        &mut sparse_rejects,
         &mut budget,
     )?;
     let count = if compact { POOL } else { strict.len() };
     let mut review =
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
+    if recover_shape {
+        review.retain_shape_rejects();
+    }
     // 惰性搜索：先选原有资格程序。紧凑档候选共用该边剩余的三域额度；
     // 所有阶段合计审查至多八项，局部耗尽仍允许后检已保留的候选。
     let mut deferred_shared = Vec::new();
@@ -498,7 +536,8 @@ fn short_candidates_for_profile(
             )
             .unwrap_or_else(Some),
             CompactFamily::EndCompensation | CompactFamily::RoundedEnds => {
-                end_compensation::search(
+                pool.sparse_rejects = sparse_rejects.take();
+                let stop = end_compensation::search(
                     points,
                     clamps,
                     old_length[0],
@@ -507,7 +546,9 @@ fn short_candidates_for_profile(
                     &mut pool,
                     matches!(family, CompactFamily::RoundedEnds).then_some(transitions_left),
                 )
-                .err()
+                .err();
+                sparse_rejects = pool.sparse_rejects.take();
+                stop
             }
             CompactFamily::SourceGrid => {
                 if points.len() < 3 {
@@ -550,10 +591,15 @@ fn short_candidates_for_profile(
         };
         (pool.programs, stop)
     });
-    review.select(
+    let strict = review.select(
         std::iter::once((strict, strict_stop)).chain(additional),
         compact,
-    )
+    );
+    if let Some(rejected) = sparse_rejects {
+        review.supplement(strict, rejected, &mut budget.sampling, direction, clamps)
+    } else {
+        strict
+    }
 }
 
 enum CompactFamily {
@@ -590,6 +636,8 @@ impl ReviewPolicy<'_> {
             pool.insert(proposal, reference_arc);
         } else if let Self::Compact { retained } = self {
             retained.push(proposal);
+        } else {
+            pool.retain_rejected(proposal);
         }
     }
 }
@@ -605,14 +653,17 @@ fn search(
     reference: &[Control],
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
-    reference_arc: f64,
+    (reference_arc, old_fit): (f64, quality::Fit),
     external_lane: bool,
-    old_fit: quality::Fit,
+    sparse_rejects: &mut Option<Vec<Proposal>>,
     budget: &mut SearchBudget,
 ) -> Result<(Vec<Proposal>, Option<Error>, u64)> {
     let first = &reference[0];
     let last = &reference[reference.len() - 1];
-    let mut pool = ProposalPool::default();
+    let mut pool = ProposalPool {
+        sparse_rejects: sparse_rejects.take(),
+        ..ProposalPool::default()
+    };
     for start in FACTORS {
         for end in FACTORS {
             let c = joined(first, last, [start, end]);
@@ -756,5 +807,6 @@ fn search(
     } else {
         stopped
     };
+    *sparse_rejects = pool.sparse_rejects;
     Ok((pool.programs, stopped, transitions_left))
 }

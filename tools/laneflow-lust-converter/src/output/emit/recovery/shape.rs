@@ -1,0 +1,393 @@
+//! 可选恢复的空间依赖与同修订验收。原规则通过的车道不使用这里的偏差上限。
+use super::*;
+use crate::output::{
+    model::{LaneEdge, SpatialEdge},
+    proximity,
+    report::{NeighborReadback, ShapeReadback},
+    source_shape,
+};
+use laneflow_static_network::SharedNetworkRevision;
+
+mod meetings;
+type Point = [f64; 3];
+
+/// 资格初筛按两侧都可能移动计算。最终核验另以实际发布路幅和中心线检索。
+#[derive(Clone, Copy)]
+struct Bounds {
+    x: [f64; 2],
+    z: [f64; 2],
+}
+
+impl Bounds {
+    fn new(points: impl Iterator<Item = Point>, radius: f64) -> Option<Self> {
+        if !radius.is_finite() || radius <= 0. {
+            return None;
+        }
+        let mut bounds = Self {
+            x: [f64::INFINITY, f64::NEG_INFINITY],
+            z: [f64::INFINITY, f64::NEG_INFINITY],
+        };
+        for p in points {
+            if !p.iter().all(|n| n.is_finite()) {
+                return None;
+            }
+            for (axis, v) in [(&mut bounds.x, p[0]), (&mut bounds.z, p[2])] {
+                axis[0] = axis[0].min((v - radius).next_down());
+                axis[1] = axis[1].max((v + radius).next_up());
+            }
+        }
+        (bounds.x[0] <= bounds.x[1]).then_some(bounds)
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        self.x[0] <= other.x[1]
+            && other.x[0] <= self.x[1]
+            && self.z[0] <= other.z[1]
+            && other.z[0] <= self.z[1]
+    }
+}
+
+fn envelope(lane: &LaneEdge, spatial: &SpatialEdge) -> Result<Bounds> {
+    if lane.width <= 0. {
+        return Err(mismatch(&lane.id, "source width"));
+    }
+    Bounds::new(
+        spatial
+            .centerline
+            .points
+            .iter()
+            .copied()
+            .chain(spatial.source_end_before_weld),
+        (0.5 * lane.width + source_shape::MAX_DEVIATION_M).next_up(),
+    )
+    .ok_or_else(|| mismatch(&lane.id, "source extent"))
+}
+
+pub(super) fn include_neighbors<'a>(
+    traffic: &'a TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    mut component: Component<'a>,
+    added: &BTreeSet<&str>,
+) -> Result<Component<'a>> {
+    let lanes: HashMap<_, _> = traffic
+        .lane_graph
+        .edges
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
+    let bounds_for = |edge: &LaneEdge| {
+        let curve = geometry
+            .curves
+            .get(edge.id.as_str())
+            .ok_or_else(|| mismatch(&edge.id, "source centerline"))?;
+        envelope(edge, curve)
+    };
+    let active = added
+        .iter()
+        .map(|id| bounds_for(lanes[id]))
+        .collect::<Result<Vec<_>>>()?;
+    let mut nearby = BTreeSet::new();
+    for lane in &geometry.full_traffic.lane_graph.edges {
+        let bounds = bounds_for(lane)?;
+        if active.iter().any(|a| a.intersects(bounds)) {
+            let id = lane.id.as_str();
+            let local = lanes
+                .get(id)
+                .ok_or_else(|| mismatch(id, "neighbor outside input"))?;
+            nearby.insert(local.id.as_str());
+            if component.edges.insert(local.id.as_str()) && geometry.repair(id).is_err() {
+                component.failed.insert(local.id.as_str());
+            }
+        }
+    }
+    // 转弯可能经多条内边。对邻近内边按完整机动展开，避免用首段代表整个转弯。
+    let local_paths: HashMap<_, _> = traffic
+        .maneuver_paths
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    let junctions: HashMap<_, _> = geometry
+        .full_traffic
+        .movements
+        .iter()
+        .map(|m| (m.id.as_str(), m.junction_id.as_str()))
+        .collect();
+    let affected_junctions: BTreeSet<_> = geometry
+        .full_traffic
+        .maneuver_paths
+        .iter()
+        .filter(|p| {
+            p.internal_edge_ids
+                .iter()
+                .any(|id| added.contains(id.as_str()))
+        })
+        .map(|p| {
+            junctions
+                .get(p.movement_id.as_str())
+                .copied()
+                .ok_or_else(|| mismatch(&p.id, "movement owner"))
+        })
+        .collect::<Result<_>>()?;
+    for path in &geometry.full_traffic.maneuver_paths {
+        if path
+            .internal_edge_ids
+            .iter()
+            .any(|id| nearby.contains(id.as_str()))
+            || path_edges(path).any(|id| added.contains(id))
+            || junctions
+                .get(path.movement_id.as_str())
+                .is_some_and(|owner| affected_junctions.contains(owner))
+        {
+            let path = local_paths
+                .get(path.id.as_str())
+                .ok_or_else(|| mismatch(&path.id, "neighbor maneuver"))?;
+            component.paths.insert(path.id.as_str());
+        }
+    }
+    component.expand(traffic, |id| geometry.repair(id).is_err())
+}
+
+struct Trace {
+    source: Vec<Point>,
+    published: Vec<Point>,
+    external_length_m: Option<f64>,
+    width_m: f64,
+    bounds: Bounds,
+}
+
+impl Trace {
+    fn view(&self) -> proximity::Lane<'_> {
+        proximity::Lane {
+            source: &self.source,
+            published: &self.published,
+            width_m: self.width_m,
+        }
+    }
+
+    fn read(
+        revision: &SharedNetworkRevision,
+        lane: &LaneEdge,
+        spatial: &SpatialEdge,
+        cuts: &LaneCuts,
+        shared: bool,
+    ) -> Result<Self> {
+        let id = lane.id.as_str();
+        let fail = || mismatch(id, "neighbor LFCA geometry or footprint");
+        if !lane.width.is_finite() || lane.width <= 0. {
+            return Err(fail());
+        }
+        let mut source = spatial.centerline.points.clone();
+        if let Some(p) = spatial.source_end_before_weld {
+            *source.last_mut().ok_or_else(fail)? = p;
+        }
+        source.dedup();
+        let mut published = Vec::new();
+        let mut width_m = lane.width;
+        let tail = edge_key(id);
+        let pose = revision
+            .spatial()
+            .and_then(|s| s.lane_pose())
+            .ok_or_else(fail)?;
+        for key in cuts
+            .lane(id)
+            .iter()
+            .map(|c| c.key.as_str())
+            .chain(std::iter::once(tail.as_str()))
+        {
+            let ordinal =
+                crate::convert::routes::compiled::edge_ordinal(revision, key).ok_or_else(fail)?;
+            if let Some(owner) = revision
+                .traffic()
+                .relations()
+                .lane_edge_authoring_lane(ordinal)
+            {
+                if let Some(footprint) = revision.station_mapping().lane_footprint(owner) {
+                    for [l, r] in footprint.ends_mm {
+                        let mm = f64::from(l.abs_diff(r)) + 2. * f64::from(footprint.error_mm);
+                        width_m = width_m.max((mm / 1_000.).next_up());
+                    }
+                } else {
+                    // 历史共享走廊的两端也可能是 add_single_lane 的独立片段。
+                    // 核对当前片段的所有者，不能把缺失的多车道断面降格为单车道。
+                    let rel = revision.traffic().relations();
+                    let members = rel
+                        .authoring_section(owner)
+                        .and_then(|s| rel.section_lanes(s));
+                    if members != Some(std::slice::from_ref(&owner)) {
+                        return Err(mismatch(key, "required corridor footprint"));
+                    }
+                }
+                // add_single_lane 编制两端同宽的独立车道，没有声明完整横断面。
+                // 此时 LFCA 不发布 footprint，名义路幅等于编制时使用的 lane.width。
+            } else if lane.road.is_some() || shared {
+                return Err(fail());
+            }
+            // 显式内边没有走廊断面，以来源的名义宽度核对。
+            let curve = pose.lane_geometry(ordinal).ok_or_else(fail)?;
+            if curve.points().len() < 2 {
+                return Err(fail());
+            }
+            let mut points = curve
+                .points()
+                .iter()
+                .map(|p| [p.x, p.y, p.z].map(f64::from));
+            if let Some(previous) = published.last()
+                && points.next().as_ref() != Some(previous)
+            {
+                return Err(mismatch(key, "neighbor fragment continuity"));
+            }
+            published.extend(points);
+        }
+        let bounds = Bounds::new(
+            source.iter().chain(&published).copied(),
+            (width_m / 2.).next_up(),
+        )
+        .ok_or_else(fail)?;
+        Ok(Self {
+            source,
+            published,
+            external_length_m: lane.road.as_ref().map(|_| lane.length),
+            width_m,
+            bounds,
+        })
+    }
+}
+
+pub(in crate::output::emit) fn check(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    revision: &SharedNetworkRevision,
+    cuts: &LaneCuts,
+    recovered: &BTreeMap<String, geom::recovery::Candidate>,
+    shared: &HashSet<&str>,
+) -> Result<BTreeMap<String, Box<ShapeReadback>>> {
+    let requests = geometry
+        .requests
+        .ok_or_else(|| mismatch("source shape", "explicit selection"))?;
+    let mut traces = BTreeMap::new();
+    for edge in &traffic.lane_graph.edges {
+        let spatial = geometry
+            .curves
+            .get(edge.id.as_str())
+            .ok_or_else(|| mismatch(&edge.id, "neighbor source"))?;
+        traces.insert(
+            edge.id.as_str(),
+            Trace::read(
+                revision,
+                edge,
+                spatial,
+                cuts,
+                shared.contains(edge.id.as_str()),
+            )?,
+        );
+    }
+    let mut sorted: Vec<_> = traces.iter().collect();
+    sorted.sort_by(|(_, a), (_, b)| a.bounds.x[0].total_cmp(&b.bounds.x[0]));
+    let mut result = BTreeMap::new();
+    let mut topology = meetings::Check::new(traffic, requests);
+    for (id, candidate) in recovered
+        .iter()
+        .filter(|(_, c)| c.observation.source_deviation.is_some())
+    {
+        let trace = traces
+            .get(id.as_str())
+            .ok_or_else(|| mismatch(id, "shape publication"))?;
+        let mut deviation = source_shape::measure(&trace.source, &trace.published, &[])
+            .map_err(|e| mismatch(id, e))?;
+        if let Some(length) = trace.external_length_m {
+            // 两端及全程按弧长分数核对。真实到达点对应 LFCA 片段的末点，
+            // 量化后它在整条折线上的分数可能与送编时不同。
+            let mut anchors = Vec::new();
+            for cut in cuts.lane(id).iter().filter(|c| c.is_arrival) {
+                let ordinal = crate::convert::routes::compiled::edge_ordinal(revision, &cut.key)
+                    .ok_or_else(|| mismatch(&cut.key, "arrival fragment"))?;
+                let point = revision
+                    .spatial()
+                    .and_then(|s| s.lane_pose())
+                    .and_then(|pose| pose.lane_geometry(ordinal))
+                    .and_then(|g| g.points().last().map(|p| [p.x, p.y, p.z].map(f64::from)))
+                    .ok_or_else(|| mismatch(&cut.key, "arrival fragment endpoint"))?;
+                anchors.push((f64::from(cut.position_mm) / 1_000. / length, point));
+            }
+            if !anchors.is_empty() {
+                let upper = source_shape::interior_anchor_upper_m(&trace.source, &anchors)
+                    .map_err(|e| mismatch(id, e))?;
+                deviation.anchor_upper_m = deviation.anchor_upper_m.max(upper);
+            }
+        }
+        let authored = geom::recovery::line_points(&candidate.repaired.program)
+            .ok_or_else(|| mismatch(id, "shape program"))?;
+        let source = &geometry.curves[id.as_str()].centerline.points;
+        if authored.first() != source.first()
+            || authored.last() != source.last()
+            || deviation.upper_m > source_shape::MAX_DEVIATION_M
+            || deviation.anchor_upper_m > source_shape::MAX_ANCHOR_M
+        {
+            return Err(mismatch(id, "shape or endpoint bound"));
+        }
+        let mut report = Box::new(ShapeReadback {
+            original_rejection: "no qualified candidate under original rules",
+            deviation,
+            neighbors: BTreeMap::new(),
+            requests: BTreeMap::new(),
+        });
+        // 单边领域内的连续核验单独计费。达到上限时不签发该项。
+        let mut remaining = 32_000_000;
+        proximity::same_lane(trace.view(), &mut remaining)
+            .map_err(|err| mismatch(id, &format!("self proximity: {err:?}")))?;
+        let end = sorted.partition_point(|(_, b)| b.bounds.x[0] <= trace.bounds.x[1]);
+        for &(&other, b) in &sorted[..end] {
+            if other == id || !trace.bounds.intersects(b.bounds) {
+                continue;
+            }
+            let check = proximity::pair(trace.view(), b.view(), &mut remaining)
+                .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+            topology.record([id, other], &check.meetings, &mut report)?;
+            report.neighbors.insert(
+                other.to_owned(),
+                NeighborReadback {
+                    source_clearance_m: check.source_clearance_m,
+                    published_clearance_m: check.published_clearance_m,
+                    meetings: check.meetings,
+                },
+            );
+        }
+        result.insert(id.clone(), report);
+    }
+    // A 的改变也可能使固定 B 上的 AB 交点越过 BC。固定 B 与固定 C 的
+    // 交会只作为排序锚点，不能用它们为 A 的新重叠提供授权。
+    for id in topology.interior_lanes(geometry.full_traffic)? {
+        if result.contains_key(&id) {
+            continue;
+        }
+        let trace = &traces[id.as_str()];
+        let mut remaining = 32_000_000;
+        let end = sorted.partition_point(|(_, b)| b.bounds.x[0] <= trace.bounds.x[1]);
+        for &(&other, b) in &sorted[..end] {
+            if other == id || result.contains_key(other) || !trace.bounds.intersects(b.bounds) {
+                continue;
+            }
+            let events = proximity::fixed_events(trace.view(), b.view(), &mut remaining)
+                .map_err(|err| mismatch(&id, &format!("fixed event with {other}: {err:?}")))?;
+            for event in events {
+                topology.record_station(&id, &event, 0);
+            }
+        }
+    }
+    topology.finish()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelopes_consider_both_moving_lanes_and_ignore_unproven_grade_separation() {
+        let a = Bounds::new([[0., 0., 0.], [20., 0., 0.]].into_iter(), 2.1).unwrap();
+        for (z, intersects) in [(4., true), (4.2, true), (4.201, false)] {
+            let b = Bounds::new([[10., 6., z], [5., 6., z]].into_iter(), 2.1).unwrap();
+            assert_eq!(a.intersects(b), intersects);
+        }
+    }
+}
