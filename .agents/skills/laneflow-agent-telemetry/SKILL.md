@@ -97,12 +97,19 @@ git config --bool --get laneflow.telemetry.enabled
      art run link-commit
      ```
 3. **按本 Run 边界导入日志与收尾**：
-   - 若当前 Harness 已有受支持适配器（如 `codex`、`claude-code`、`antigravity`），先干跑脱敏校验再导入，且**必须限定为本 Run 的日志范围**（同一会话跨多任务时严禁整文件重导；例如 Antigravity 须使用 `--from-step` / `--to-step` 或 `--since-ms` / `--until-ms` 切片，会话终止/中止时按需附加 `--finalize`）：
-     ```powershell
-     art ingest inspect <codex|claude-code|antigravity> --file <log-file> [--from-step <N> --to-step <M> | --since-ms <MS> --until-ms <MS>]
-     art ingest <codex|claude-code|antigravity> --file <log-file> [--from-step <N> --to-step <M> | --since-ms <MS> --until-ms <MS>]
-     ```
-     若跨任务长会话无法可靠划定本 Run 边界，不得盲目整文件导入，应显式以 `--completeness partial --gap-reason <reason>` 收尾并记录缺口。
+   - 若当前 Harness 已有受支持适配器，先干跑脱敏校验再导入，且**必须限定为本 Run 的日志范围**（同一会话跨多任务时严禁整文件重导）：
+     - **Antigravity**（支持 `--from-step` / `--to-step` 或 `--since-ms` / `--until-ms` 切片，会话终止/中止时按需附加 `--finalize`）：
+       ```powershell
+       art ingest inspect antigravity --file <log-file> --from-step <N> --to-step <M>
+       art ingest antigravity --file <log-file> --from-step <N> --to-step <M>
+       ```
+       （按时间切片时改用 `--since-ms <MS> --until-ms <MS>`。）
+     - **Codex / Claude Code**（当前 `art v0.2.1` 正式 `ingest` 不接受上述切片参数，须传入已限定为本 Run 范围的独立会话日志或已切分输入及必要基线）：
+       ```powershell
+       art ingest inspect <codex|claude-code> --file <run-scoped-log-file>
+       art ingest <codex|claude-code> --file <run-scoped-log-file>
+       ```
+     若跨任务长会话无法可靠划定或切分本 Run 边界，不得盲目整文件导入，应显式以 `--completeness partial --gap-reason <reason>` 收尾并记录缺口。
    - **任务结果（`--status`）与遥测完整度（`--completeness`）须分别表达**（`art run end` 默认 `--completeness complete`，不会因缺少用量而自动降级）：
      - 已完整导入本 Run 日志的常规收尾（**无论成功、失败或取消都必须记录**）：
        ```powershell
