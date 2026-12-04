@@ -190,7 +190,7 @@ impl<'a> Branches<'a> {
         budgets: &mut BTreeMap<String, usize>,
         topology: &mut meetings::Check<'_>,
     ) -> Result<()> {
-        self.walk(traces, budgets, topology, None)
+        self.walk(traces, budgets, topology, |_| false)
     }
 
     /// 首次严格选型收齐有反证的边对。缺使用方、证明不足和超预算仍直接拒绝。
@@ -201,16 +201,19 @@ impl<'a> Branches<'a> {
         topology: &mut meetings::Check<'_>,
     ) -> Result<Vec<BTreeSet<String>>> {
         let mut clashes = BTreeSet::new();
-        self.walk(traces, budgets, topology, Some(&mut clashes))?;
+        self.walk(traces, budgets, topology, |[u, v]| {
+            clashes.insert([u.min(v).to_owned(), u.max(v).to_owned()]);
+            true
+        })?;
         Ok(clashes.into_iter().map(BTreeSet::from).collect())
     }
 
-    fn walk(
+    pub(super) fn walk(
         &self,
         traces: &BTreeMap<&str, Trace>,
         budgets: &mut BTreeMap<String, usize>,
         topology: &mut meetings::Check<'_>,
-        mut clashes: Option<&mut BTreeSet<[String; 2]>>,
+        mut defer: impl FnMut([&str; 2]) -> bool,
     ) -> Result<()> {
         for (&(side, stem), group) in &self.groups {
             for (&a, &owner) in &group.active {
@@ -237,21 +240,12 @@ impl<'a> Branches<'a> {
                             if !common && !x.bounds.intersects(y.bounds) {
                                 continue;
                             }
-                            let ends = match (
-                                compare(owner, [u, v], [x, y], remaining, topology),
-                                clashes.as_deref_mut(),
-                            ) {
-                                (
-                                    Err(Error::Validation {
-                                        stage: BRANCH_MEETINGS,
-                                        ..
-                                    }),
-                                    Some(clashes),
-                                ) => {
-                                    clashes.insert([u.min(v).to_owned(), u.max(v).to_owned()]);
-                                    continue;
-                                }
-                                (result, _) => result?,
+                            let ends = match compare(owner, [u, v], [x, y], remaining, topology) {
+                                Err(Error::Validation {
+                                    stage: BRANCH_MEETINGS,
+                                    ..
+                                }) if defer([u, v]) => continue,
+                                result => result?,
                             };
                             if common && !side.present(ends) {
                                 return Err(mismatch(

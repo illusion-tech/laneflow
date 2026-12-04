@@ -246,6 +246,11 @@ fn compile_network_lfca_inner(
 enum RecoveryMode<'a> {
     Network,
     Assignment(&'a [(&'a str, &'a geom::recovery::Candidate)]),
+    /// 原生外边初选。仅在固定内边之间有可联选的交会反证时，留给整件初检。
+    NativeTrial {
+        choices: &'a [(&'a str, &'a geom::recovery::Candidate)],
+        alternatives: &'a BTreeSet<&'a str>,
+    },
     /// 单件终验只接受已选程序，不再启动搜索。
     Recheck {
         choices: &'a BTreeMap<String, geom::recovery::Candidate>,
@@ -468,7 +473,9 @@ fn compile_graph(
         }
     }
     let mut shape_readback = if has_shape_repair {
-        recovery::shape::check(traffic, geometry, &revision, &cuts, &recovered, &shared)?
+        recovery::shape::check(
+            traffic, geometry, &revision, &cuts, &recovered, &shared, mode,
+        )?
     } else {
         BTreeMap::new()
     };
@@ -767,10 +774,12 @@ fn add_edges<'a>(
         })?;
         let override_candidate = match mode {
             RecoveryMode::Recheck { choices, .. } => choices.get(&edge.id),
-            RecoveryMode::Assignment(choices) => choices
-                .iter()
-                .find(|(id, _)| *id == edge.id)
-                .map(|(_, candidate)| *candidate),
+            RecoveryMode::Assignment(choices) | RecoveryMode::NativeTrial { choices, .. } => {
+                choices
+                    .iter()
+                    .find(|(id, _)| *id == edge.id)
+                    .map(|(_, candidate)| *candidate)
+            }
             RecoveryMode::Network => None,
         };
         let base = match override_candidate {
