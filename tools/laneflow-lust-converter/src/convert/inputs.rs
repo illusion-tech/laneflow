@@ -1,7 +1,7 @@
 //! 正式转换与逐车验收共用已核验的源字节、车型和 DUE 文件次序。
 use crate::{
     Result, VerifiedSourceSet,
-    config::Delivery,
+    config::{Delivery, DirectionProfile},
     convert::{
         TopologyConvertOptions, population::is_population_candidate, profiles::VehicleProfiles,
     },
@@ -23,7 +23,11 @@ pub(crate) struct VerifiedInputs {
 }
 
 impl VerifiedInputs {
-    pub fn read(verified: &VerifiedSourceSet, delivery: Delivery) -> Result<Self> {
+    pub fn read(
+        verified: &VerifiedSourceSet,
+        delivery: Delivery,
+        direction_profile: DirectionProfile,
+    ) -> Result<Self> {
         let xml = read_verified(verified, "scenario/lust.net.xml")?;
         let source = ReportSource::verified(sha256_digest(xml.as_bytes()));
         let network = parse_sumo_network_xml(&xml)?;
@@ -36,6 +40,7 @@ impl VerifiedInputs {
             vehicles.extend(parse_due_file(&read_verified(verified, &path)?, ordinal)?);
         }
         let options = TopologyConvertOptions {
+            direction_profile: direction_profile.compiler_profile(),
             require_lust_location_anchors: true,
             require_lust_population_count: true,
             emit_infeasibility_report: delivery == Delivery::Diagnostic,

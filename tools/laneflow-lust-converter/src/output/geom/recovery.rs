@@ -259,16 +259,42 @@ fn attempt<'a>(
     clamps: [Option<Vec3>; 2],
     sampling: &mut Units,
 ) -> Result<Option<RepairedCurve>> {
+    attempt_for_profile(
+        start,
+        chords,
+        clamps,
+        sampling,
+        GeometryDirectionProfile::Balanced2Deg,
+    )
+}
+
+fn attempt_for_profile<'a>(
+    start: Vec3,
+    chords: impl Iterator<Item = (&'a Control, f64, f64)>,
+    clamps: [Option<Vec3>; 2],
+    sampling: &mut Units,
+    direction: GeometryDirectionProfile,
+) -> Result<Option<RepairedCurve>> {
     let mut sink = EmissionSink::new(start);
     let mut first_dir = None;
+    let mut authored = None;
     for (c, lo, hi) in chords {
         sampling.sample(7)?;
-        let a = quantize_vec3(point(c, lo)).map(f64::from);
+        let from = point(c, lo);
+        let a = quantize_vec3(from).map(f64::from);
         let end = point(c, hi);
+        if direction == GeometryDirectionProfile::Compact5Deg {
+            sampling.sample(1)?;
+            let chord = sub(end, from);
+            if authored.is_some_and(|last| !re::accepts_line_join(direction, last, chord)) {
+                return Ok(None);
+            }
+            authored = Some(chord);
+        }
         let b = quantize_vec3(end).map(f64::from);
         if quality::chord_error(restricted([c[0], c[1], c[2], c[3]], lo, hi), a, b)
             > CHORD_ERROR_METERS
-            || sink.push(end).is_err()
+            || sink.push_for_profile(end, direction).is_err()
         {
             return Ok(None);
         }
@@ -349,6 +375,7 @@ fn forward_controls(c: &Control) -> bool {
 }
 
 /// 单失败内部边先尝试整段合并，再尝试保留一个来源弯点。两端保持原参考的位置与方向。
+#[cfg(test)]
 pub(in crate::output) fn candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -356,10 +383,32 @@ pub(in crate::output) fn candidates(
     short_candidates(points, clamps, false)
 }
 
+pub(in crate::output) fn candidates_for_profile(
+    points: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    direction: GeometryDirectionProfile,
+) -> Result<Vec<Candidate>> {
+    short_candidates_for_profile(points, clamps, false, direction)
+}
+
 fn short_candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
     external_lane: bool,
+) -> Result<Vec<Candidate>> {
+    short_candidates_for_profile(
+        points,
+        clamps,
+        external_lane,
+        GeometryDirectionProfile::Balanced2Deg,
+    )
+}
+
+fn short_candidates_for_profile(
+    points: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    external_lane: bool,
+    direction: GeometryDirectionProfile,
 ) -> Result<Vec<Candidate>> {
     if !(2..=MAX_SPANS + 1).contains(&points.len())
         || points.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
@@ -376,15 +425,53 @@ fn short_candidates(
         .map(|(i, s)| span_curve(i, s, clamps[0], clamps[1], &spans).map(controls))
         .collect::<Result<Vec<_>>>()?;
     let old_length = length_estimates(&reference);
-    let (proposals, stopped) = search(&reference, points, clamps, old_length[0], external_lane)?;
+    let mut budget = SearchBudget {
+        partitions: Units(32_768),
+        sampling: Units(32_000_000),
+        fit: Units(32_000_000),
+    };
+    let old_fit = budget.fit(&reference, points)?;
+    let (mut proposals, mut stopped) = search(
+        &reference,
+        points,
+        clamps,
+        old_length[0],
+        external_lane,
+        old_fit,
+        &mut budget,
+    )?;
+    let mut compact_pending = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
+    let mut compact = |limit: usize| {
+        let mut pool = ProposalPool::default();
+        let stop = internal_turn::search(
+            points,
+            clamps,
+            old_length[0],
+            old_fit,
+            &mut budget,
+            &mut pool,
+            direction,
+        )
+        .err();
+        pool.programs.truncate(limit);
+        (pool.programs, stop)
+    };
+    if proposals.is_empty() && compact_pending {
+        let (next, stop) = compact(POOL);
+        proposals = next;
+        stopped = combine_stops(stopped, stop);
+        compact_pending = false;
+    }
     if proposals.is_empty() {
         return stopped.map_or_else(|| Ok(Vec::new()), Err);
     }
+    let reviewed = proposals.len();
+    let review_limit = if compact_pending { POOL } else { reviewed };
     let mut review = Units(
         8_448
             * (points.len() - 1) as u64
             * (SCAN_STEPS * reference.len()) as u64
-            * (2 + proposals.len() as u64),
+            * (2 + review_limit as u64),
     );
     let review_stopped = || Error::SumoModel("review_budget_stopped: source fit".into());
     let old = reference_points(&reference);
@@ -397,71 +484,82 @@ fn short_candidates(
     let knots = (1..spans.len())
         .filter(|&i| spans[i - 1].arc_handle.is_some() || spans[i].arc_handle.is_some())
         .collect::<Vec<_>>();
-    let mut candidates = Vec::new();
-    for p in proposals {
-        let authored = line_points(&p.repaired.program).expect("emitted line program");
-        let canonical = authored
-            .iter()
-            .copied()
-            .map(|p| quantize_vec3(p).map(f64::from))
-            .collect::<Vec<_>>();
-        let same = quality::review_fit(&line_controls(&canonical), points, &mut review)
-            .ok_or_else(review_stopped)?;
-        if !same.within(baseline) {
-            continue;
-        }
-        let heading_chain = matches!(
-            p.method,
-            Some(
-                RecoveryMethod::HeadingChain(_)
-                    | RecoveryMethod::SourceTurn(_)
-                    | RecoveryMethod::SharedTurn(_)
-                    | RecoveryMethod::MetricChords(_)
-                    | RecoveryMethod::RankedTurn(_)
-                    | RecoveryMethod::InternalAllocation(_)
-            )
-        );
-        let authored_fit_m = if external_lane || heading_chain {
-            let fit = quality::review_fit(&line_controls(&authored), points, &mut review)
-                .ok_or_else(review_stopped)?;
-            if !fit.within(baseline) {
-                continue;
-            }
-            Some(fit)
-        } else {
-            None
-        };
-        let absolute =
-            quality::polyline_fit(&canonical, points, &mut review).ok_or_else(review_stopped)?;
-        let new_length = if heading_chain {
-            let length = authored.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
-            [length; 2]
-        } else {
-            length_estimates(&p.controls)
-        };
-        let observation = GeometryObservation {
-            handle_factors: (!heading_chain).then_some(p.factors),
-            method: p.method,
-            external_budget_stop: None,
-            retained_reference_knot: p.kept_knot,
-            crossed_fillet_knots: knots
+    let mut qualify = |proposals: Vec<Proposal>| -> Result<Vec<Candidate>> {
+        let mut candidates = Vec::new();
+        for p in proposals {
+            let authored = line_points(&p.repaired.program).expect("emitted line program");
+            let canonical = authored
                 .iter()
                 .copied()
-                .filter(|k| Some(*k) != p.kept_knot)
-                .collect(),
-            source_shape_m: source_arc,
-            reference_length_estimates_m: old_length,
-            candidate_length_estimates_m: new_length,
-            reference_fit_m: baseline,
-            authored_fit_m,
-            candidate_fit_m: same,
-            absolute_fit_m: absolute,
-            canonical_arc_m: p.repaired.quantized_arc_meters,
-        };
-        candidates.push(Candidate {
-            repaired: p.repaired,
-            observation,
-        });
+                .map(|p| quantize_vec3(p).map(f64::from))
+                .collect::<Vec<_>>();
+            let same = quality::review_fit(&line_controls(&canonical), points, &mut review)
+                .ok_or_else(review_stopped)?;
+            if !same.within(baseline) {
+                continue;
+            }
+            let heading_chain = matches!(
+                p.method,
+                Some(
+                    RecoveryMethod::HeadingChain(_)
+                        | RecoveryMethod::SourceTurn(_)
+                        | RecoveryMethod::SharedTurn(_)
+                        | RecoveryMethod::MetricChords(_)
+                        | RecoveryMethod::RankedTurn(_)
+                        | RecoveryMethod::InternalAllocation(_)
+                )
+            );
+            let authored_fit_m = if external_lane || heading_chain {
+                let fit = quality::review_fit(&line_controls(&authored), points, &mut review)
+                    .ok_or_else(review_stopped)?;
+                if !fit.within(baseline) {
+                    continue;
+                }
+                Some(fit)
+            } else {
+                None
+            };
+            let absolute = quality::polyline_fit(&canonical, points, &mut review)
+                .ok_or_else(review_stopped)?;
+            let new_length = if heading_chain {
+                let length = authored.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+                [length; 2]
+            } else {
+                length_estimates(&p.controls)
+            };
+            let observation = GeometryObservation {
+                handle_factors: (!heading_chain).then_some(p.factors),
+                method: p.method,
+                external_budget_stop: None,
+                retained_reference_knot: p.kept_knot,
+                crossed_fillet_knots: knots
+                    .iter()
+                    .copied()
+                    .filter(|k| Some(*k) != p.kept_knot)
+                    .collect(),
+                source_shape_m: source_arc,
+                reference_length_estimates_m: old_length,
+                candidate_length_estimates_m: new_length,
+                reference_fit_m: baseline,
+                authored_fit_m,
+                candidate_fit_m: same,
+                absolute_fit_m: absolute,
+                canonical_arc_m: p.repaired.quantized_arc_meters,
+            };
+            candidates.push(Candidate {
+                repaired: p.repaired,
+                observation,
+            });
+        }
+        Ok(candidates)
+    };
+    let mut candidates = qualify(proposals)?;
+    // 旧形状可能通过廉价初筛但未通过规范/来源双拟合。保留同一条边的三个
+    // 搜索余额、同一份稠密参考、同一份后检余额，且两轮合计最多审查八项。
+    if candidates.is_empty() && compact_pending && reviewed < POOL {
+        let (next, stop) = compact(POOL - reviewed);
+        stopped = combine_stops(stopped, stop);
+        candidates = qualify(next)?;
     }
     if candidates.is_empty()
         && let Some(stop) = stopped
@@ -471,19 +569,22 @@ fn short_candidates(
     Ok(candidates)
 }
 
+fn combine_stops(previous: Option<Error>, current: Option<Error>) -> Option<Error> {
+    match (previous, current) {
+        (Some(previous), Some(current)) => Some(Error::SumoModel(format!("{previous}; {current}"))),
+        (previous, current) => previous.or(current),
+    }
+}
+
 fn search(
     reference: &[Control],
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
     reference_arc: f64,
     external_lane: bool,
+    old_fit: quality::Fit,
+    budget: &mut SearchBudget,
 ) -> Result<(Vec<Proposal>, Option<Error>)> {
-    let mut budget = SearchBudget {
-        partitions: Units(32_768),
-        sampling: Units(32_000_000),
-        fit: Units(32_000_000),
-    };
-    let old_fit = budget.fit(reference, points)?;
     let first = &reference[0];
     let last = &reference[reference.len() - 1];
     let mut pool = ProposalPool::default();
@@ -546,7 +647,7 @@ fn search(
             clamps,
             reference_arc,
             old_fit,
-            &mut budget,
+            budget,
             &mut pool,
         )?;
     }
@@ -557,7 +658,7 @@ fn search(
             clamps,
             reference_arc,
             old_fit,
-            &mut budget,
+            budget,
             &mut pool,
         )?;
     }
@@ -567,38 +668,20 @@ fn search(
             clamps,
             reference_arc,
             old_fit,
-            &mut budget,
+            budget,
             &mut pool,
+            GeometryDirectionProfile::Balanced2Deg,
         )?;
     }
     let retained = if pool.programs.is_empty() && !external_lane {
-        source_turn::search(
-            points,
-            clamps,
-            reference_arc,
-            old_fit,
-            &mut budget,
-            &mut pool,
-        )?
+        source_turn::search(points, clamps, reference_arc, old_fit, budget, &mut pool)?
     } else {
         Vec::new()
     };
     let stopped = if pool.programs.is_empty() && !external_lane {
-        shared_turn::search(
-            points,
-            clamps,
-            reference_arc,
-            old_fit,
-            &mut budget,
-            &mut pool,
-        )?
+        shared_turn::search(points, clamps, reference_arc, old_fit, budget, &mut pool)?
     } else {
         None
-    };
-    let combine_stops = |previous: Option<Error>, current: Option<Error>| match (previous, current)
-    {
-        (Some(previous), Some(current)) => Some(Error::SumoModel(format!("{previous}; {current}"))),
-        (previous, current) => previous.or(current),
     };
     let stopped = if pool.programs.is_empty() && !retained.is_empty() {
         let metric_stop = metric_chords::search(
@@ -607,7 +690,7 @@ fn search(
             reference_arc,
             old_fit,
             retained,
-            &mut budget,
+            budget,
             &mut pool,
         )?;
         combine_stops(stopped, metric_stop)
@@ -615,27 +698,15 @@ fn search(
         stopped
     };
     let stopped = if pool.programs.is_empty() && !external_lane {
-        let allocation_stop = internal_allocation::search(
-            points,
-            clamps,
-            reference_arc,
-            old_fit,
-            &mut budget,
-            &mut pool,
-        )?;
+        let allocation_stop =
+            internal_allocation::search(points, clamps, reference_arc, old_fit, budget, &mut pool)?;
         combine_stops(stopped, allocation_stop)
     } else {
         stopped
     };
     let stopped = if pool.programs.is_empty() && !external_lane {
-        let ranked_stop = ranked_turn::search(
-            points,
-            clamps,
-            reference_arc,
-            old_fit,
-            &mut budget,
-            &mut pool,
-        );
+        let ranked_stop =
+            ranked_turn::search(points, clamps, reference_arc, old_fit, budget, &mut pool);
         combine_stops(stopped, ranked_stop)
     } else {
         stopped

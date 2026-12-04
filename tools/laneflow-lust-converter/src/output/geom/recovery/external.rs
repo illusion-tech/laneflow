@@ -89,6 +89,7 @@ fn qualify(
     reference: &Reference,
     budget: &mut Budget,
     station: &impl Fn(&RepairedCurve) -> bool,
+    direction: GeometryDirectionProfile,
 ) -> Option<Candidate> {
     let points = shape.points;
     budget.stage = "emission";
@@ -99,7 +100,7 @@ fn qualify(
     let mut sink = EmissionSink::new(points[0]);
     let mut first = None;
     for &point in &points[1..] {
-        sink.push(point).ok()?;
+        sink.push_for_profile(point, direction).ok()?;
         first = first.or(sink.prev_dir);
     }
     if [first, sink.prev_dir]
@@ -215,9 +216,15 @@ fn fill(
             }
             let Some(reference) = &original else { return };
             for proposal in proposals {
-                if let Some(candidate) =
-                    qualify(proposal, points, clamps, reference, budget, station)
-                {
+                if let Some(candidate) = qualify(
+                    proposal,
+                    points,
+                    clamps,
+                    reference,
+                    budget,
+                    station,
+                    GeometryDirectionProfile::Balanced2Deg,
+                ) {
                     pool.push(candidate);
                 }
                 if pool.len() == POOL || budget.stopped.is_some() {
@@ -231,9 +238,24 @@ fn fill(
     }
 }
 
+#[cfg(test)]
 pub(in crate::output) fn candidates(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
+    station: impl Fn(&RepairedCurve) -> bool,
+) -> Result<Pool> {
+    candidates_for_profile(
+        spatial,
+        clamps,
+        GeometryDirectionProfile::Balanced2Deg,
+        station,
+    )
+}
+
+pub(in crate::output) fn candidates_for_profile(
+    spatial: &SpatialEdge,
+    clamps: [Option<Vec3>; 2],
+    direction: GeometryDirectionProfile,
     station: impl Fn(&RepairedCurve) -> bool,
 ) -> Result<Pool> {
     let mut budget = Budget::default();
@@ -269,7 +291,30 @@ pub(in crate::output) fn candidates(
         {
             fill(spatial, clamps, &stations, &mut budget, &mut pool, &station);
             if pool.is_empty() && budget.reported_stop().is_none() {
-                corners::fill(spatial, clamps, &stations, &mut budget, &mut pool, &station);
+                corners::fill(
+                    spatial,
+                    clamps,
+                    &stations,
+                    &mut budget,
+                    &mut pool,
+                    &station,
+                    GeometryDirectionProfile::Balanced2Deg,
+                );
+            }
+            if pool.is_empty()
+                && budget.stopped.is_none()
+                && direction == GeometryDirectionProfile::Compact5Deg
+            {
+                // 局部预筛额度可用尽；已计费的全边预算仍约束紧凑档的搜索与资格复核。
+                corners::fill(
+                    spatial,
+                    clamps,
+                    &stations,
+                    &mut budget,
+                    &mut pool,
+                    &station,
+                    direction,
+                );
             }
         }
         if pool.is_empty()

@@ -33,6 +33,8 @@ pub(crate) const DEFAULT_FIXED_DELTA_MS: u64 = 16;
 /// Options for topology / static conversion.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TopologyConvertOptions {
+    /// 整个编制修订使用的编译器几何方向档。
+    pub direction_profile: laneflow_compiler::GeometryDirectionProfile,
     /// When true, require pinned LuST `<location>` lexical anchors.
     pub require_lust_location_anchors: bool,
     /// When true, require exactly 10,592 filtered DUE candidates before taking 10k.
@@ -49,6 +51,7 @@ pub struct TopologyConvertOptions {
 impl Default for TopologyConvertOptions {
     fn default() -> Self {
         Self {
+            direction_profile: crate::config::DirectionProfile::default().compiler_profile(),
             require_lust_location_anchors: false,
             require_lust_population_count: false,
             emit_infeasibility_report: false,
@@ -397,6 +400,7 @@ pub(crate) fn convert_network_packages(
                 survey_base,
                 &stub_weld_records,
                 &internal_lanes,
+                options.direction_profile,
             )?,
             LaneCuts::default(),
         )
@@ -407,6 +411,7 @@ pub(crate) fn convert_network_packages(
             &internal_lanes,
             arrivals,
             report_source.is_verified(),
+            options.direction_profile,
         )?
     };
     Ok((artifacts, signal_health, cuts))

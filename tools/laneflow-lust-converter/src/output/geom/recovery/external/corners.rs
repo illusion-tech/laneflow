@@ -1,6 +1,5 @@
 //! 在固定端点之间用等长弦展开来源折角，再调整各折角的偏移和尺度。
 use super::*;
-use laneflow_compiler::GeometryDirectionProfile;
 
 mod evaluate;
 mod optimize;
@@ -41,9 +40,9 @@ struct Limits {
     min_chord_m: f64,
 }
 impl Limits {
-    fn balanced() -> Self {
+    fn new(direction: GeometryDirectionProfile) -> Self {
         Self {
-            direction: GeometryDirectionProfile::Balanced2Deg,
+            direction,
             min_chord_m: f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS),
         }
     }
@@ -97,9 +96,10 @@ pub(super) fn fill(
     budget: &mut Budget,
     pool: &mut Vec<Candidate>,
     station: &impl Fn(&RepairedCurve) -> bool,
+    direction: GeometryDirectionProfile,
 ) {
     let source = &spatial.centerline.points;
-    let search = optimize::Search::new(budget, Limits::balanced());
+    let search = optimize::Search::new(budget, Limits::new(direction));
     let Some(proposals) = search.proposals(source, clamps, declared) else {
         return;
     };
@@ -127,7 +127,9 @@ pub(super) fn fill(
         let Some(reference) = &original else {
             break;
         };
-        if let Some(candidate) = qualify(proposal, source, clamps, reference, budget, station) {
+        if let Some(candidate) = qualify(
+            proposal, source, clamps, reference, budget, station, direction,
+        ) {
             pool.push(candidate);
         }
         if budget.stopped.is_some() {

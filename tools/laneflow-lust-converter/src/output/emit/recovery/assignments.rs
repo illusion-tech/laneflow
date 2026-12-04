@@ -109,7 +109,11 @@ pub(super) fn select<'a>(
             if geometry.approaches.contains(id) {
                 return Err(reject("internal approach geometry"));
             }
-            geom::recovery::candidates(&spatial.centerline.points, clamps)?
+            geom::recovery::candidates_for_profile(
+                &spatial.centerline.points,
+                clamps,
+                geometry.direction,
+            )?
         } else {
             if !traffic
                 .lane_graph
@@ -119,9 +123,12 @@ pub(super) fn select<'a>(
             {
                 return Err(reject("external lane has no source road"));
             }
-            let pool = geom::recovery::external::candidates(spatial, clamps, |curve| {
-                arrival::StationMap::measure(spatial, &curve.program, 0.).is_some()
-            })?;
+            let pool = geom::recovery::external::candidates_for_profile(
+                spatial,
+                clamps,
+                geometry.direction,
+                |curve| arrival::StationMap::measure(spatial, &curve.program, 0.).is_some(),
+            )?;
             if pool.candidates.is_empty()
                 && let Some(stop) = pool.stopped
             {

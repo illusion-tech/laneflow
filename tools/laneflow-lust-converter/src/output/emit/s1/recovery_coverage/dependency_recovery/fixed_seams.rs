@@ -277,6 +277,7 @@ fn pinned_successful_internal_seams_and_all_users() {
             target,
             &one,
             &programs,
+            GeometryDirectionProfile::Balanced2Deg,
             None,
             |bytes, limits, approaches| {
                 for edge in &one.lane_graph.edges {

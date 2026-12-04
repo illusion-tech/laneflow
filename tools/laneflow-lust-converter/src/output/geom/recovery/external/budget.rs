@@ -197,7 +197,7 @@ fn screening_bound_is_reported_while_retained_shapes_can_finish_qualification() 
 
 #[test]
 fn oversized_corner_layouts_and_exhausted_layout_trials_report_separate_resources() {
-    use super::{SpatialEdge, corners};
+    use super::{GeometryDirectionProfile, SpatialEdge, corners};
     use crate::output::model::Centerline;
     let mut points = vec![[0.; 3]];
     for i in 0..62 {
@@ -219,6 +219,7 @@ fn oversized_corner_layouts_and_exhausted_layout_trials_report_separate_resource
             budget,
             &mut pool,
             &|_| true,
+            GeometryDirectionProfile::Balanced2Deg,
         );
         assert!(pool.is_empty());
         budget.reported_stop().unwrap()

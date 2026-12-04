@@ -69,6 +69,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         clamps: &clamps,
         keys: &keys,
         pinned_layout: false,
+        direction: GeometryDirectionProfile::Balanced2Deg,
     };
     let internal = traffic
         .lane_graph
@@ -144,15 +145,29 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 .map(|e| (*curves[e.id.as_str()]).clone())
                 .collect(),
         };
-        let (local_result, _) =
-            compile_with_arrivals(&part, &local, &internal, &Arrivals::default(), false).unwrap();
+        let (local_result, _) = compile_with_arrivals(
+            &part,
+            &local,
+            &internal,
+            &Arrivals::default(),
+            false,
+            GeometryDirectionProfile::Balanced2Deg,
+        )
+        .unwrap();
         assert_eq!(local_result.counts, a.counts);
         assert_eq!(
             local_result.network_lfca,
-            compile_with_arrivals(&part, &local, &internal, &Arrivals::default(), false)
-                .unwrap()
-                .0
-                .network_lfca
+            compile_with_arrivals(
+                &part,
+                &local,
+                &internal,
+                &Arrivals::default(),
+                false,
+                GeometryDirectionProfile::Balanced2Deg
+            )
+            .unwrap()
+            .0
+            .network_lfca
         );
     }
     let fixed_geometry = EdgeGeometry {
@@ -281,17 +296,31 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 (clamps.at_start(external), clamps.at_finish(external)),
                 (clipped.at_start(external), clipped.at_finish(external))
             );
-            let err = compile_with_arrivals(&part, &local, &internal, &Arrivals::default(), true)
-                .err()
-                .expect("cropping removes a boundary direction")
-                .to_string();
+            let err = compile_with_arrivals(
+                &part,
+                &local,
+                &internal,
+                &Arrivals::default(),
+                true,
+                GeometryDirectionProfile::Balanced2Deg,
+            )
+            .err()
+            .expect("cropping removes a boundary direction")
+            .to_string();
             assert!(err.contains(external) && err.contains("2 failed"), "{err}");
         }
     }
-    let err = compile_with_arrivals(&traffic, &spatial, &internal, &Arrivals::default(), false)
-        .err()
-        .unwrap()
-        .to_string();
+    let err = compile_with_arrivals(
+        &traffic,
+        &spatial,
+        &internal,
+        &Arrivals::default(),
+        false,
+        GeometryDirectionProfile::Balanced2Deg,
+    )
+    .err()
+    .unwrap()
+    .to_string();
     assert!(
         err.contains("sumo::-1000_2_0")
             && err.contains("span 2/2")
@@ -597,7 +626,8 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
     const SIGNAL: &str = r#"<additional><tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="G"/><phase duration="4" state="r"/></tlLogic></additional>"#;
     const DUE: &str = r#"<routes><vehicle id="turn" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="in out"/></vehicle></routes>"#;
     let profiles = VehicleProfiles::explicit_xml(PROFILES).unwrap();
-    let run = |net, survey| {
+    use GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};
+    let run = |net, survey, direction_profile| {
         convert_static_from_inputs(
             net,
             SIGNAL,
@@ -605,21 +635,23 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
             [DUE, "<routes/>", "<routes/>"],
             &TopologyConvertOptions {
                 emit_infeasibility_report: survey,
+                direction_profile,
                 ..Default::default()
             },
             geom::ReportSource::unverified_unknown(),
         )
     };
-    for (net, kept, local, refit) in [
-        (WHOLE, false, false, false),
-        (RETAINED, true, false, false),
-        (LOCAL, true, true, false),
-        (REFIT, true, false, true),
+    for (net, kept, local, refit, direction) in [
+        (WHOLE, false, false, false, Balanced2Deg),
+        (WHOLE, false, false, false, Compact5Deg),
+        (RETAINED, true, false, false, Balanced2Deg),
+        (LOCAL, true, true, false, Balanced2Deg),
+        (REFIT, true, false, true, Balanced2Deg),
     ] {
-        let original = run(net, true).unwrap();
+        let original = run(net, true, direction).unwrap();
         assert_eq!(original.topology.infeasibility_report.unwrap().total(), 1);
         assert!(original.topology.network_lfca.is_empty());
-        let result = run(net, false).unwrap();
+        let result = run(net, false, direction).unwrap();
         assert_eq!(
             result.topology.geometry_recovery.keys().collect::<Vec<_>>(),
             ["sumo::J_0_0"]
@@ -640,13 +672,36 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
         assert_eq!(result.topology.counts.lane_edges, 4);
         assert_eq!(result.population_record_count, 1);
         assert!(!result.topology.network_lfca.is_empty());
-        let revision =
-            crate::convert::routes::compiled::checked_revision(&result.topology.network_lfca)
-                .unwrap();
+        let revision = crate::convert::routes::compiled::checked_revision_with_spatial(
+            &result.topology.network_lfca,
+            laneflow_static_network::SpatialBuildOption::RetainAvailable,
+        )
+        .unwrap();
+        assert_eq!(
+            revision.spatial().unwrap().direction_profile(),
+            direction as u8
+        );
+        let published = revision.traffic();
+        let counts = published.entity_counts();
+        use laneflow_static_contract::{EntityKind, ManeuverGateOrdinal};
+        assert_eq!(counts.count(EntityKind::StopLine), 1);
+        assert_eq!(counts.count(EntityKind::ManeuverGate), 1);
+        assert_eq!(counts.count(EntityKind::SignalController), 1);
+        assert!(
+            published
+                .relations()
+                .maneuver_gate(ManeuverGateOrdinal::from_raw(0))
+                .unwrap()
+                .signal_group()
+                .is_some()
+        );
         let manifest = crate::output::pipeline::build_manifest_toml(&result, false).unwrap();
         let routes =
             crate::read_route_catalog(&revision, &manifest, result.routes_toml.as_ref().unwrap())
                 .unwrap();
         assert_eq!(routes.len(), 1);
+        let cut = *routes.values().next().unwrap().edges().last().unwrap();
+        let tail = crate::convert::routes::compiled::edge_ordinal(&revision, "sumo:out_0").unwrap();
+        assert_eq!(published.successors(cut), Some(&[tail][..]));
     }
 }
