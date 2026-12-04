@@ -233,7 +233,7 @@ fn components<'a>(
     variables: &BTreeMap<&'a str, &[usize]>,
     issues: &[BTreeSet<&'a str>],
     fixed_active: impl Fn(&str) -> bool,
-    mut include: impl FnMut(Component<'a>, &BTreeSet<&'a str>) -> Result<Component<'a>>,
+    mut expand: impl FnMut(Component<'a>, &BTreeSet<&'a str>) -> Result<Component<'a>>,
 ) -> Result<Vec<Component<'a>>> {
     let mut related: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     let mut owners = BTreeMap::new();
@@ -261,7 +261,7 @@ fn components<'a>(
         let mut added = BTreeSet::from([seed]);
         while !added.is_empty() {
             seen.extend(added.iter().copied());
-            component = include(component, &added)?;
+            component = expand(component, &added)?;
             for &id in &added {
                 if let Some(previous) = assigned.get(id).and_then(|old| groups.remove(*old)) {
                     seen.extend(
