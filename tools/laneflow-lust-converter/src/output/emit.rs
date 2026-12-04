@@ -334,6 +334,7 @@ fn compile_graph(
     if matches!(mode, RecoveryMode::Network) {
         observe::record_source(buffer.as_bytes());
     }
+    let mut programs = recovery::SourcePrograms::new(buffer.as_bytes(), &limits);
     for (id, candidate) in &recovered {
         let key = edge_key(id);
         let owner = if internal_lanes.contains(id) {
@@ -341,15 +342,9 @@ fn compile_graph(
         } else {
             re::RoadEditingCurveOwner::Alignment(&key)
         };
-        recovery::check_source_program(
-            buffer.as_bytes(),
-            &limits,
-            id,
-            owner,
-            &candidate.repaired.program,
-        )?;
+        programs.check(id, owner, &candidate.repaired.program)?;
     }
-    let mut unit = CompilationUnitBuilder::new(limits);
+    let mut unit = CompilationUnitBuilder::new(limits.clone());
     unit.add_road_editing_module(
         re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, buffer.as_bytes(), None).map_err(
             |error| Error::Validation {
@@ -375,14 +370,7 @@ fn compile_graph(
     recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
     let network_lfca = emit_lfca(&output)?;
     let mut geometry_recovery = match geometry.arrival_programs {
-        Some(plan) => plan.verify(
-            traffic,
-            &cuts,
-            &output,
-            buffer.as_bytes(),
-            arrivals,
-            geometry,
-        )?,
+        Some(plan) => plan.verify(traffic, &cuts, &output, &mut programs, arrivals, geometry)?,
         None => BTreeMap::new(),
     };
     let has_arrival_repair = !geometry_recovery.is_empty();

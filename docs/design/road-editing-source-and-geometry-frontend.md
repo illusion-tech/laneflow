@@ -217,6 +217,7 @@ LIR 保存规范 `f32` 折线及派生静态语义。
   结构计量记录求值子区间数、各车道折线点数和预算耗尽位置。
 
 编制端通过 `RoadEditingCurveProgram::read_from` 按走向或显式边键恢复可编辑参数。
+同一 LFRE 的多条曲线可共用 `RoadEditingCurveReader`，完整验证一次借用的来源字节，再按同一配置档逐条准入并交付曲线。
 `add_road_editing_module_with_native_chords` 在编译候选中逐弦给出原段归属、目标、走行方向、
 实际端点、原线中点及连续界。消费方在模块准入成功后采用该批证据。
 
