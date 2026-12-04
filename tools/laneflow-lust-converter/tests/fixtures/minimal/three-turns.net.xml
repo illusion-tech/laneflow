@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Three translated turns use distinct roads and share one signal controller. -->
+<net>
+  <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+  <edge id="inA" from="A" to="J">
+    <lane id="inA_0" index="0" speed="13.89" length="24.16" shape="6662.68,7363.36 6669.81,7386.44"/>
+  </edge>
+  <edge id="outA" from="J" to="B">
+    <lane id="outA_0" index="0" speed="13.89" length="28.61" shape="6671.54,7389.58 6690.22,7411.25"/>
+  </edge>
+  <edge id="inB" from="C" to="J">
+    <lane id="inB_0" index="0" speed="13.89" length="24.16" shape="6726.68,7363.36 6733.81,7386.44"/>
+  </edge>
+  <edge id="outB" from="J" to="D">
+    <lane id="outB_0" index="0" speed="13.89" length="28.61" shape="6735.54,7389.58 6754.22,7411.25"/>
+  </edge>
+  <edge id=":J_0" function="internal">
+    <lane id=":J_0_0" index="0" speed="15.28" length="3.64" shape="6669.81,7386.44 6670.14,7387.46 6670.43,7388.14 6670.85,7388.75 6671.54,7389.58"/>
+  </edge>
+  <edge id=":J_1" function="internal">
+    <lane id=":J_1_0" index="0" speed="15.28" length="3.64" shape="6733.81,7386.44 6734.14,7387.46 6734.43,7388.14 6734.85,7388.75 6735.54,7389.58"/>
+  </edge>
+  <edge id="inC" from="E" to="J">
+    <lane id="inC_0" index="0" speed="13.89" length="24.16" shape="6790.68,7363.36 6797.81,7386.44"/>
+  </edge>
+  <edge id="outC" from="J" to="F">
+    <lane id="outC_0" index="0" speed="13.89" length="28.61" shape="6799.54,7389.58 6818.22,7411.25"/>
+  </edge>
+  <edge id=":J_2" function="internal">
+    <lane id=":J_2_0" index="0" speed="15.28" length="3.64" shape="6797.81,7386.44 6798.14,7387.46 6798.43,7388.14 6798.85,7388.75 6799.54,7389.58"/>
+  </edge>
+  <tlLogic id="J" type="actuated" programID="0" offset="0">
+    <phase duration="31" state="Grr"/>
+    <phase duration="4" state="rGG"/>
+  </tlLogic>
+  <junction id="A" type="dead_end" intLanes=""/>
+  <junction id="B" type="dead_end" intLanes=""/>
+  <junction id="C" type="dead_end" intLanes=""/>
+  <junction id="D" type="dead_end" intLanes=""/>
+  <junction id="E" type="dead_end" intLanes=""/>
+  <junction id="F" type="dead_end" intLanes=""/>
+  <junction id="J" type="traffic_light" intLanes=":J_0_0 :J_1_0 :J_2_0"/>
+  <connection from="inA" to="outA" fromLane="0" toLane="0" via=":J_0_0" tl="J" linkIndex="0"/>
+  <connection from=":J_0" to="outA" fromLane="0" toLane="0"/>
+  <connection from="inB" to="outB" fromLane="0" toLane="0" via=":J_1_0" tl="J" linkIndex="1"/>
+  <connection from=":J_1" to="outB" fromLane="0" toLane="0"/>
+  <connection from="inC" to="outC" fromLane="0" toLane="0" via=":J_2_0" tl="J" linkIndex="2"/>
+  <connection from=":J_2" to="outC" fromLane="0" toLane="0"/>
+</net>

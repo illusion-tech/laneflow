@@ -88,7 +88,9 @@ pub(super) fn select<'a>(
     );
     let reject = |why: &str| Error::SumoModel(format!("{context}; {why}"));
     let has_external = component.failed.iter().any(|id| !internal.contains(*id));
-    if component.paths.is_empty() || (!has_external && component.failed.len() > 2) {
+    let limited_to_pair =
+        !has_external && geometry.direction != GeometryDirectionProfile::Compact5Deg;
+    if component.paths.is_empty() || (limited_to_pair && component.failed.len() > 2) {
         return Err(reject("unsupported recovery component"));
     }
     let fixed = members(corridors, &component.edges);

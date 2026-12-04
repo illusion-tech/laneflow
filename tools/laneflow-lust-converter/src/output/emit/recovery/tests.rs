@@ -411,6 +411,78 @@ fn executable_pair_preserves_both_arrivals_and_rejects_an_incomplete_controller(
     );
 }
 
+#[test]
+fn compact_compiles_three_failed_turns_with_their_shared_signal_controller() {
+    use crate::convert::topology::convert_static_from_inputs;
+    use laneflow_static_contract::{EntityKind, ManeuverGateOrdinal};
+
+    const NETWORK: &str = include_str!("../../../../tests/fixtures/minimal/three-turns.net.xml");
+    const PROFILES: &str = include_str!("../../../../tests/fixtures/minimal/vtypes.add.xml");
+    const SIGNAL: &str = r#"<additional><tlLogic id="J" type="static" programID="1" offset="0"><phase duration="31" state="Grr"/><phase duration="4" state="rGG"/></tlLogic></additional>"#;
+    const DUE: &str = r#"<routes><vehicle id="third" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="inC outC"/></vehicle></routes>"#;
+    let profiles = VehicleProfiles::explicit_xml(PROFILES).unwrap();
+    let run = |direction_profile| {
+        convert_static_from_inputs(
+            NETWORK,
+            SIGNAL,
+            &profiles,
+            [DUE, "<routes/>", "<routes/>"],
+            &TopologyConvertOptions {
+                direction_profile,
+                ..Default::default()
+            },
+            geom::ReportSource::unverified_unknown(),
+        )
+    };
+    let strict = run(GeometryDirectionProfile::Balanced2Deg)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        strict.contains("3 failed") && strict.contains("unsupported recovery component"),
+        "{strict}"
+    );
+
+    let compact = run(GeometryDirectionProfile::Compact5Deg).unwrap();
+    let recovered = &compact.topology.geometry_recovery;
+    assert!(
+        recovered
+            .keys()
+            .map(String::as_str)
+            .eq(["sumo::J_0_0", "sumo::J_1_0", "sumo::J_2_0"])
+    );
+    let revision = crate::convert::routes::compiled::checked_revision_with_spatial(
+        &compact.topology.network_lfca,
+        laneflow_static_network::SpatialBuildOption::RetainAvailable,
+    )
+    .unwrap();
+    assert_eq!(
+        revision.spatial().unwrap().direction_profile(),
+        GeometryDirectionProfile::Compact5Deg as u8
+    );
+    let traffic = revision.traffic();
+    let counts = traffic.entity_counts();
+    assert_eq!(counts.count(EntityKind::SignalController), 1);
+    assert_eq!(counts.count(EntityKind::StopLine), 3);
+    assert_eq!(counts.count(EntityKind::ManeuverGate), 3);
+    for gate in 0..3 {
+        assert!(
+            traffic
+                .relations()
+                .maneuver_gate(ManeuverGateOrdinal::from_raw(gate))
+                .unwrap()
+                .signal_group()
+                .is_some()
+        );
+    }
+    let manifest = crate::output::pipeline::build_manifest_toml(&compact, false).unwrap();
+    let routes =
+        crate::read_route_catalog(&revision, &manifest, compact.routes_toml.as_ref().unwrap())
+            .unwrap();
+    let cut = *routes.values().next().unwrap().edges().last().unwrap();
+    let tail = crate::convert::routes::compiled::edge_ordinal(&revision, "sumo:outC_0").unwrap();
+    assert_eq!(traffic.successors(cut), Some(&[tail][..]));
+}
+
 fn check_source_angle_component(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
