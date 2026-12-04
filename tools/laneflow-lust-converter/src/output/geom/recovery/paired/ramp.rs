@@ -1,55 +1,7 @@
 //! 各端沿给定方向开始用等长小弦转向，再以中间的一条弦连接。
 use super::*;
 
-#[derive(Clone, Copy)]
-struct Ramp {
-    step: f64,
-    length: f64,
-}
-
-impl Ramp {
-    fn leg(
-        self,
-        [a, b]: [Vec3; 2],
-        bearings: [f64; 2],
-        samples: &mut Units,
-    ) -> Result<Option<Vec<Vec3>>> {
-        let axis = bearing(sub(b, a));
-        let mut middle = axis;
-        // 两端小弦的数量由中弦方向决定。方向收敛失败就放弃这一构造。
-        for _ in 0..16 {
-            samples.sample(24)?;
-            let mut rays = [vec![a], vec![b]];
-            let mut ends = [a, b];
-            let mut last = bearings;
-            for side in [0, 1] {
-                let turn = wrapped(middle - bearings[side]);
-                let n = (turn.abs() / self.step).ceil().max(1.) as u32;
-                samples.sample(u64::from(n) * 12)?;
-                let length = if side == 0 { self.length } else { -self.length };
-                for j in 0..n {
-                    last[side] = bearings[side] + f64::from(j) * self.step.copysign(turn);
-                    ends[side] = add(ends[side], scale(direction(last[side]), length));
-                    rays[side].push(ends[side]);
-                }
-            }
-            let delta = sub(ends[1], ends[0]);
-            middle = bearing(delta);
-            if norm(delta) < self.length || wrapped(middle - axis).abs().to_degrees() > 70. {
-                return Ok(None);
-            }
-            if last
-                .into_iter()
-                .all(|h| wrapped(middle - h).abs() <= self.step + 0.025_f64.to_radians())
-            {
-                let [mut front, back] = rays;
-                front.extend(back.into_iter().rev());
-                return Ok(Some(front));
-            }
-        }
-        Ok(None)
-    }
-}
+use super::super::ramp::Ramp;
 
 fn support(a: Vec3, pivot: Vec3, b: Vec3, inset: f64, bias: f64) -> (Vec3, f64) {
     let start = bearing(sub(pivot, a));
