@@ -352,6 +352,8 @@ struct Proposal {
 struct ProposalPool {
     programs: Vec<Proposal>,
     seen: std::collections::BTreeSet<Vec<[u32; 3]>>,
+    /// 同一机动的外边须使用较大来源偏差时，本内边受检的分流、合流端。
+    branch_candidates: shared_turn::Alternatives,
     /// 仅显式恢复时保留已发射但超出稀疏拟合上限的弦链。
     sparse_rejects: Option<Vec<Proposal>>,
 }
@@ -424,23 +426,16 @@ pub(in crate::output) fn candidates_for_profile(
     short_candidates_for_profile(points, clamps, false, direction)
 }
 
+/// shape 启用可选来源拟合，并指明同一机动中需复核分合流的端点。
 /// 只有原候选及可选拟合均为空时，才向分量查询最后一轮的资格。
 pub(in crate::output) fn internal_candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
-    recover_shape: bool,
+    shape: Option<[bool; 2]>,
     can_balance: impl FnOnce() -> bool,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(
-        points,
-        clamps,
-        false,
-        direction,
-        recover_shape,
-        can_balance,
-        None,
-    )
+    select_short_candidates(points, clamps, false, direction, shape, can_balance, None)
 }
 
 pub(in crate::output) struct InternalPool {
@@ -461,7 +456,7 @@ impl InternalPool {
             clamps,
             false,
             direction,
-            allow_shape,
+            allow_shape.then_some([false; 2]),
             || false,
             allow_shape.then_some(&mut retry),
         );
@@ -510,7 +505,7 @@ fn short_candidates_for_profile(
         clamps,
         external_lane,
         direction,
-        false,
+        None,
         || false,
         None,
     )
@@ -551,7 +546,7 @@ fn select_short_candidates(
     clamps: [Option<Vec3>; 2],
     external_lane: bool,
     direction: GeometryDirectionProfile,
-    recover_shape: bool,
+    shape: Option<[bool; 2]>,
     can_balance: impl FnOnce() -> bool,
     retry: Option<&mut Option<review::ShapeRetry>>,
 ) -> Result<Vec<Candidate>> {
@@ -566,16 +561,31 @@ fn select_short_candidates(
         fit: Units(32_000_000),
     };
     let old_fit = budget.fit(&reference, points)?;
-    let mut sparse_rejects = recover_shape.then(Vec::new);
-    let (strict, strict_stop, mut transitions_left) = search(
+    let recover_shape = shape.is_some();
+    let initial = ProposalPool {
+        sparse_rejects: recover_shape.then(Vec::new),
+        branch_candidates: shared_turn::Alternatives::new(
+            shape.filter(|_| compact).unwrap_or_default(),
+        ),
+        ..ProposalPool::default()
+    };
+    let (selected, strict_stop, mut transitions_left) = search(
         &reference,
         points,
         clamps,
         (old_length[0], old_fit),
         external_lane,
-        &mut sparse_rejects,
+        initial,
         &mut budget,
     )?;
+    let strict = selected.programs;
+    let mut sparse_rejects = selected.sparse_rejects;
+    let mut branches = (!selected.branch_candidates.is_empty()
+        && matches!(
+            strict.first().and_then(|p| p.method.as_ref()),
+            Some(RecoveryMethod::SharedTurn(_))
+        ))
+    .then_some((selected.branch_candidates, selected.seen));
     let count = if compact { POOL } else { strict.len() };
     let mut review =
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
@@ -603,6 +613,8 @@ fn select_short_candidates(
     .into_iter()
     .take_while(|_| compact)
     .map(|family| {
+        // 原批次无严格合格项。后续各轮保留全部余额，不再比较分支端向。
+        branches = None;
         let mut pool = ProposalPool::default();
         let stop = match family {
             CompactFamily::HeadingChain => internal_turn::search(
@@ -687,10 +699,15 @@ fn select_short_candidates(
         offered += pool.programs.len();
         (pool.programs, stop)
     });
-    let strict = review.select(
+    let mut strict = review.select(
         std::iter::once((strict, strict_stop)).chain(additional),
         compact,
     );
+    if let (Some((alternatives, seen)), Ok(items)) = (branches, &mut strict) {
+        review.append_branches(items, || {
+            alternatives.emit(points, clamps, old_fit, &mut budget, seen)
+        });
+    }
     if let Some(retry) = retry {
         // 严格配对试编仍可使用原候选。只有转入显式恢复后才核对来源偏差。
         if !strict.as_ref().is_ok_and(|items| !items.is_empty())
@@ -807,15 +824,11 @@ fn search(
     clamps: [Option<Vec3>; 2],
     (reference_arc, old_fit): (f64, quality::Fit),
     external_lane: bool,
-    sparse_rejects: &mut Option<Vec<Proposal>>,
+    mut pool: ProposalPool,
     budget: &mut SearchBudget,
-) -> Result<(Vec<Proposal>, Option<Error>, u64)> {
+) -> Result<(ProposalPool, Option<Error>, u64)> {
     let first = &reference[0];
     let last = &reference[reference.len() - 1];
-    let mut pool = ProposalPool {
-        sparse_rejects: sparse_rejects.take(),
-        ..ProposalPool::default()
-    };
     for start in FACTORS {
         for end in FACTORS {
             let c = joined(first, last, [start, end]);
@@ -960,6 +973,5 @@ fn search(
     } else {
         stopped
     };
-    *sparse_rejects = pool.sparse_rejects;
-    Ok((pool.programs, stopped, transitions_left))
+    Ok((pool, stopped, transitions_left))
 }

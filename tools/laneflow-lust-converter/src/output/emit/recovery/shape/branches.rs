@@ -61,6 +61,24 @@ pub(super) struct Branches<'a> {
     paths: BTreeMap<&'a str, &'a ManeuverPath>,
 }
 
+/// 只标记同一机动的分支端，不给作为对照的另一侧增加候选。
+pub(in crate::output::emit::recovery) fn branch_ends<'a>(
+    full: &'a [ManeuverPath],
+    roads: &BTreeSet<&str>,
+) -> BTreeMap<&'a str, [bool; 2]> {
+    let mut ends = BTreeMap::new();
+    if !roads.is_empty() {
+        let branches = Branches::new(full, |id| roads.contains(id));
+        for ((side, _), group) in branches.groups {
+            let i = usize::from(side == Side::Merge);
+            for &id in group.active.keys() {
+                ends.entry(id).or_insert([false; 2])[i] = true;
+            }
+        }
+    }
+    ends
+}
+
 impl<'a> Branches<'a> {
     pub(super) fn new(full: &'a [ManeuverPath], changed: impl Fn(&str) -> bool) -> Self {
         let mut groups = BTreeMap::<_, Group>::new();

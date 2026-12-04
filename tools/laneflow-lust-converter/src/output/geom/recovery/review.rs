@@ -255,6 +255,35 @@ impl<'a> Review<'a> {
         stopped.map_or_else(|| Ok(Vec::new()), Err)
     }
 
+    /// 只用原批次严格通过后的余额。备选不进入 500 mm 队列。
+    pub(super) fn append_branches(
+        &mut self,
+        items: &mut Vec<Candidate>,
+        emit: impl FnOnce() -> (Vec<Proposal>, Option<Error>),
+    ) {
+        if items.is_empty() || !self.has_slots() {
+            return;
+        }
+        self.deferred = None;
+        let (extra, mut stop) = emit();
+        for p in extra.into_iter().take(self.remaining) {
+            self.remaining -= 1;
+            match self.qualify(p) {
+                Ok(Some(c)) => items.push(c),
+                Ok(None) => {}
+                Err(error) => {
+                    stop = combine_stops(stop, Some(error));
+                    break;
+                }
+            }
+        }
+        if let Some(error) = stop {
+            for item in items {
+                item.observation.shape_budget_stop = Some(error.to_string());
+            }
+        }
+    }
+
     /// 只在等角弦链将耗尽剩余名额、且每项都有超界规范顶点时推迟整批。
     /// 每个顶点也是稠密资格求值的端点，其最近来源距离是正向拟合的下界。
     fn heading_batch_exceeds_reference(&mut self, proposals: &[Proposal]) -> Result<bool> {
@@ -661,6 +690,42 @@ mod tests {
             factors: [1.; 2],
             score: [0.; 2],
         }
+    }
+
+    #[test]
+    fn branch_review_needs_an_original_winner_and_never_defers_rejects() {
+        let source = [[0.; 3], [50., 0., 0.]];
+        let reference = line_controls(&source);
+        let spans = repair_spans(&source).unwrap();
+        let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
+        review.retain_shape_rejects();
+        let outside = || proposal([25., 0., 0.3]);
+        let mut items = review.select([(vec![outside()], None)], true).unwrap();
+        assert!(items.is_empty());
+        review.append_branches(&mut items, || panic!("no original winner"));
+        assert_eq!(review.remaining, POOL - 1);
+        assert_eq!(review.deferred.as_ref().unwrap().len(), 1);
+
+        let inside = proposal([25., 0., 0.]);
+        let mut items = review.select([(vec![inside], None)], true).unwrap();
+        assert_eq!(items.len(), 1);
+        review.append_branches(&mut items, || (vec![outside()], None));
+        assert_eq!(items.len(), 1);
+        assert!(review.deferred.is_none());
+        assert_eq!(review.remaining, POOL - 3);
+        review.budget = Units(0);
+        review.append_branches(&mut items, || (vec![outside()], None));
+        assert_eq!(items.len(), 1);
+        assert!(
+            items[0]
+                .observation
+                .shape_budget_stop
+                .as_ref()
+                .unwrap()
+                .contains("review_budget_stopped")
+        );
+        review.remaining = 0;
+        review.append_branches(&mut items, || panic!("no slots"));
     }
 
     fn qualified_groups(
