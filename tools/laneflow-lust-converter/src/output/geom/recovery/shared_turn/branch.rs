@@ -30,6 +30,11 @@ impl Alternatives {
         self.discarded.is_empty()
     }
 
+    pub(in crate::output::geom::recovery) fn with_sides(mut self, sides: [bool; 2]) -> Self {
+        self.enabled = sides;
+        self
+    }
+
     fn closest(
         &self,
         end: usize,
@@ -131,6 +136,7 @@ mod tests {
                 GeometryDirectionProfile::Compact5Deg,
                 Some([false, end]),
                 || false,
+                &mut None,
             )
             .unwrap()
         };

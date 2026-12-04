@@ -201,6 +201,12 @@ fn select_component<'a>(
     let mut collected = BTreeMap::new();
     let mut expanded = BTreeSet::new();
     let mut followers = BTreeMap::new();
+    let single = component
+        .failed
+        .first()
+        .copied()
+        .filter(|_| component.failed.len() == 1);
+    let mut endpoint_retry = None;
     let use_branches =
         geometry.enable_shape && geometry.direction == GeometryDirectionProfile::Compact5Deg;
     let mut relaxed_roads = BTreeSet::new();
@@ -240,6 +246,7 @@ fn select_component<'a>(
                             .copied()
                             .unwrap_or_default()
                     });
+                let mut retry = None;
                 let original = if !geometry.enable_shape && search.external.is_some() {
                     let pool = geom::recovery::InternalPool::prepare(
                         &spatial.centerline.points,
@@ -251,7 +258,7 @@ fn select_component<'a>(
                     search.internal.insert(id, pool);
                     Ok(strict)
                 } else if let Some(pool) = search.internal.remove(id) {
-                    pool.complete()
+                    pool.complete(shape)
                 } else {
                     geom::recovery::internal_candidates(
                         &spatial.centerline.points,
@@ -260,8 +267,14 @@ fn select_component<'a>(
                         shape,
                         // 有双边机动时保留严格、显式和配对三轮的原顺序。
                         || !has_failed_pair(traffic, &component),
+                        &mut retry,
                     )
                 };
+                if single == Some(id)
+                    && let Some(retry) = retry
+                {
+                    endpoint_retry = Some((id, retry));
+                }
                 if !original.as_ref().is_ok_and(|pool| !pool.is_empty())
                     && let Some(pair) =
                         paired::propose(geometry, &component, internal, id, &mut search.pairs)?
@@ -424,11 +437,53 @@ fn select_component<'a>(
         }
     });
     let (component, error) = match (retry, primary) {
-        (Some(component), Err(error)) if search.budget.stop == Stop::PoolRejected => {
+        (Some(component), Err(error)) if qualification.budget.stop == Stop::PoolRejected => {
             (component, error)
         }
         (_, result) => return result,
     };
+    // 原分量仅缺一条内边，其他分量均已独立选定严格程序。只有原池完整拒绝
+    // 且该边确属分合流时才试下一批，避免为已通过的赋值重复资格计算。
+    if let Some((id, retry)) = endpoint_retry
+        && expanded.len() == 1
+        && expanded.contains(id)
+        && !has_failed_pair(traffic, &component)
+        && pools
+            .iter()
+            .all(|(key, pool)| *key == id || pool.len() == 1)
+        && let Some(&sides) =
+            shape::branch_ends(&geometry.full_traffic.maneuver_paths, &expanded).get(id)
+    {
+        if qualification.budget.used == MAX_ASSIGNMENTS {
+            return Err(reject(&format!(
+                "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, branch endpoint recovery remains unvisited; {error}"
+            )));
+        }
+        let (_, pool) = pools
+            .iter_mut()
+            .find(|(key, _)| *key == id)
+            .ok_or_else(|| reject("missing branch candidate pool"))?;
+        let (extra, stop) = retry.candidates(
+            &geometry.curves[id].centerline.points,
+            [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
+            sides,
+            pool,
+        );
+        let failure = |why: &str| {
+            let reason = stop.as_ref().map(|s| format!("; {s}")).unwrap_or_default();
+            reject(&format!(
+                "branch endpoint recovery: {why}{reason}; original: {error}"
+            ))
+        };
+        if !extra.is_empty() {
+            *pool = extra;
+            return qualification.select(geometry, component, &pools, failure);
+        }
+        if stop.is_some() {
+            return Err(failure("no additional endpoint candidate"));
+        }
+        return Err(error);
+    }
     // 例如外边只能使用 50 cm 档，而同一分量中内边的放宽池遮住了
     // 原拟合配对。保留独立池和已冻结赢家，配对只替换本轮选中的两半。
     let mut paired_pools = BTreeMap::new();

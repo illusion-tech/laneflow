@@ -2,6 +2,10 @@
 use super::*;
 use crate::output::source_shape::{self, Deviation, MAX_ANCHOR_M, MAX_DEVIATION_M};
 
+mod endpoint;
+pub(super) use endpoint::BranchRetry;
+pub(in crate::output) use endpoint::EndpointRetry;
+
 #[cfg(test)]
 thread_local! {
     static REVIEWS: std::cell::RefCell<Option<ReviewEvents>> = const { std::cell::RefCell::new(None) };
@@ -353,6 +357,7 @@ impl<'a> Review<'a> {
             p.method,
             Some(
                 RecoveryMethod::HeadingChain(_)
+                    | RecoveryMethod::HeadingEndpoint { .. }
                     | RecoveryMethod::BalancedTurn(_)
                     | RecoveryMethod::SourceTurn(_)
                     | RecoveryMethod::SharedTurn(_)
