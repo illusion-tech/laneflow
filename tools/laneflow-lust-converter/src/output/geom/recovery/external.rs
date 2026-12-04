@@ -452,6 +452,15 @@ fn adjust_arrivals(
                 let Some((points, edits)) = knot::adjust(points, cuts, action, 1, charge) else {
                     continue;
                 };
+                // 切点调整可能跨过原折点。规范弦合格时，送编的原始 f64 弦仍须通过。
+                let direction = GeometryDirectionProfile::Compact5Deg;
+                budget.take(Resource::Sampling, points.len())?;
+                if !points
+                    .windows(3)
+                    .all(|w| re::accepts_line_join(direction, sub(w[1], w[0]), sub(w[2], w[1])))
+                {
+                    continue;
+                }
                 let shape = search::Shape {
                     points,
                     method: RecoveryMethod::ExternalArrival { seed: *seed },
@@ -464,7 +473,7 @@ fn adjust_arrivals(
                     &reference,
                     budget,
                     station,
-                    (GeometryDirectionProfile::Compact5Deg, None),
+                    (direction, None),
                 ) {
                     candidate.observation.arrival_knot_edits = edits;
                     return Some(candidate);

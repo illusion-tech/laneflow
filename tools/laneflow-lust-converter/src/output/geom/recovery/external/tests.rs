@@ -292,6 +292,61 @@ fn arrival_adjustment_keeps_a_clear_pool_and_stops_before_unfunded_work() {
 }
 
 #[test]
+fn arrival_adjustment_skips_a_removal_only_legal_after_quantization() {
+    let points = vec![
+        [0., 0., 5000.00021],
+        [0.10958841508253281, 0., 5000.00971680176],
+        [0.3269050195704212, 0., 5000.043973091896],
+        [0.5428498015009866, 0., 5000.086018914007],
+        [4.440988604377982, 0., 5000.982965887637],
+        [8.179854780638866, 0., 5001.981855128751],
+    ];
+    let cuts = [0.300 / 8.42];
+    let direction = GeometryDirectionProfile::Compact5Deg;
+    let legal = |pts: &[Vec3]| {
+        pts.windows(3)
+            .all(|w| re::accepts_line_join(direction, sub(w[1], w[0]), sub(w[2], w[1])))
+    };
+    let adjust = |action| knot::adjust(&points, &cuts, action, 1, |_, _| Some(())).unwrap();
+    let (removed, _) = adjust(knot::Action::Remove);
+    assert!(!legal(&removed));
+    assert!(legal(
+        &removed
+            .iter()
+            .copied()
+            .map(shapes::quant)
+            .collect::<Vec<_>>()
+    ));
+    let (aligned, edits) = adjust(knot::Action::AlignKnot);
+    assert!(legal(&aligned));
+
+    let mut budget = Budget::default();
+    let clamps = [
+        unit(sub(points[1], points[0])),
+        unit(sub(points[5], points[4])),
+    ];
+    let reference = reference(&points, clamps, &mut budget).unwrap();
+    let seed = qualify(
+        search::Shape {
+            points: points.clone(),
+            method: RecoveryMethod::ExternalArrival { seed: 0 },
+            station_error_m: 0.,
+        },
+        &points,
+        clamps,
+        &reference,
+        &mut budget,
+        &|_| true,
+        (direction, None),
+    )
+    .unwrap();
+    let candidate =
+        adjust_arrivals(&[seed], &points, clamps, &cuts, &|_| true, &mut budget).unwrap();
+    assert_eq!(candidate.observation.arrival_knot_edits, edits);
+    assert_eq!(line_points(&candidate.repaired.program).unwrap(), aligned);
+}
+
+#[test]
 fn exhausted_fit_retains_only_the_fully_checked_prefix() {
     let (edge, clamps) = road(0.);
     let mut budget = Budget::default();
