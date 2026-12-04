@@ -83,7 +83,6 @@ fn arrival_adjustment_keeps_both_welds_and_clears_all_requested_stations() {
     let source = [points[0], points[4]];
     let reference = evaluate::Reference::new(&source).unwrap();
     let ctx = Context {
-        omitted: None,
         source: &source,
         reference: &reference,
         clamps: [Some([1., 0., 0.]); 2],
@@ -404,7 +403,6 @@ fn seed(points: Path) -> search::Shape {
             initial_offset_depth_ratio: 0.,
             evaluation: 1,
             centered_steps: false,
-            omitted_terminal_knot: None,
             arrival_adjustment: None,
         }),
         station_error_m: 0.,
