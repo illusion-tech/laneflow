@@ -61,9 +61,10 @@ fn endpoint(a: Vec3, b: Vec3, clamp: Option<Vec3>, params: Parameters, limits: L
     points
 }
 
-fn intervals(turn: f64, step: f64) -> Option<usize> {
-    let count = (turn.abs() / step.to_radians()).ceil() as usize;
-    (count <= 175 && turn.abs() <= 178_f64.to_radians()).then_some(count.max(1))
+fn intervals(turn: f64, params: Parameters) -> usize {
+    let count = (turn.abs() / params.turn_step_degrees.to_radians()).ceil() as usize;
+    // 大折角多铺一弦，减小两侧接续所需的转角。
+    count.max(1) + usize::from(params.centered_steps && count > 4)
 }
 
 pub(super) struct Layout {
@@ -91,7 +92,12 @@ impl Layout {
         for w in source.windows(3) {
             let incoming = normalized(sub(w[1], w[0]));
             let outgoing = normalized(sub(w[2], w[1]));
-            size += intervals(angle(incoming, outgoing), params.turn_step_degrees)?;
+            let turn = angle(incoming, outgoing);
+            let count = intervals(turn, params);
+            if count > 175 || !turn.is_finite() || turn.abs() > 178_f64.to_radians() {
+                return None;
+            }
+            size += count;
         }
         Some(Self { start, end, size })
     }
@@ -116,8 +122,17 @@ impl Bend {
             bend.path.push(anchor);
             return bend;
         }
-        let count = (turn.abs() / params.turn_step_degrees.to_radians()).ceil() as usize;
-        let directions = (1..count).map(|i| rotated(u, turn * (i as f64 / count as f64)));
+        let count = intervals(turn, params);
+        let directions = (1..count).map(|i| {
+            let heading = if params.centered_steps {
+                // 以角平分线为中心使用完整角步长，余下转角由首末接缝平分。
+                let step = params.turn_step_degrees.to_radians().copysign(turn);
+                turn * 0.5 + (i as f64 - count as f64 * 0.5) * step
+            } else {
+                turn * (i as f64 / count as f64)
+            };
+            rotated(u, heading)
+        });
         let span = directions
             .clone()
             .fold([0.; 3], |p, d| add(p, scale(d, params.chord_m)));

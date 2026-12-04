@@ -18,6 +18,8 @@ pub(in crate::output::geom::recovery) struct Parameters {
     ends: Ends,
     initial_offset_depth_ratio: f64,
     evaluation: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    centered_steps: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     arrival_adjustment: Option<arrival::Adjustment>,
 }
