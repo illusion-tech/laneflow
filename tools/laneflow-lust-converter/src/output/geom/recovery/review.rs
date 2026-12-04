@@ -40,7 +40,36 @@ impl<'a> Review<'a> {
         }
     }
 
-    pub(super) fn qualify(&mut self, p: Proposal) -> Result<Option<Candidate>> {
+    pub(super) fn select(
+        &mut self,
+        batches: impl IntoIterator<Item = (Vec<Proposal>, Option<Error>)>,
+        compact: bool,
+    ) -> Result<Vec<Candidate>> {
+        let mut stopped = None;
+        let mut remaining = POOL;
+        for (proposals, stop) in batches {
+            stopped = combine_stops(stopped, stop);
+            let mut candidates = Vec::new();
+            for p in proposals.into_iter().take(remaining) {
+                remaining -= 1;
+                match self.qualify(p) {
+                    Ok(Some(c)) => candidates.push(c),
+                    Ok(None) => {}
+                    Err(_) if compact && !candidates.is_empty() => return Ok(candidates),
+                    Err(error) => return Err(error),
+                }
+            }
+            if !candidates.is_empty() {
+                return Ok(candidates);
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        stopped.map_or_else(|| Ok(Vec::new()), Err)
+    }
+
+    fn qualify(&mut self, p: Proposal) -> Result<Option<Candidate>> {
         let review_stopped = || Error::SumoModel("review_budget_stopped: source fit".into());
         let baseline = match self.baseline {
             Some(fit) => fit,
@@ -117,5 +146,70 @@ impl<'a> Review<'a> {
             repaired: p.repaired,
             observation,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proposal(mid: Vec3) -> Proposal {
+        let pts = [[0.; 3], mid, [50., 0., 0.]];
+        let controls = line_controls(&pts);
+        let repaired = attempt_for_profile(
+            pts[0],
+            controls.iter().map(|c| (c, 0., 1.)),
+            [None; 2],
+            &mut Units(1_000),
+            GeometryDirectionProfile::Compact5Deg,
+        )
+        .unwrap()
+        .expect("emittable compact program");
+        Proposal {
+            repaired,
+            controls,
+            method: None,
+            kept_knot: None,
+            factors: [1.; 2],
+            score: [0.; 2],
+        }
+    }
+
+    fn qualified_groups(
+        batches: impl IntoIterator<Item = (Vec<Proposal>, Option<Error>)>,
+    ) -> Result<Vec<Candidate>> {
+        let source = [[0.; 3], [50., 0., 0.]];
+        let mut reference = line_controls(&source);
+        reference[0][1][2] = 0.25;
+        reference[0][2][2] = 0.25;
+        let spans = repair_spans(&source).unwrap();
+        Review::new(&source, &reference, [50.; 2], &spans, false, POOL).select(batches, true)
+    }
+
+    #[test]
+    fn exhausted_review_slots_leave_the_deferred_family_unvisited() {
+        let rejected = || proposal([25., 0., 0.95]);
+        let later = || (vec![proposal([25., 0., 0.])], None);
+        let eight = std::iter::repeat_with(rejected).take(POOL).collect();
+        let run = std::iter::once((eight, None))
+            .chain(std::iter::once_with(|| panic!("no review slot remains")));
+        assert!(qualified_groups(run).unwrap().is_empty());
+        let seven = std::iter::repeat_with(rejected).take(POOL - 1).collect();
+        let with_space = std::iter::once((seven, None)).chain(std::iter::once_with(later));
+        assert_eq!(qualified_groups(with_space).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn earlier_qualified_programs_keep_their_order_before_deferred_review() {
+        let first = [30., 0., 0.];
+        let second = [20., 0., 0.];
+        let original = vec![proposal(first), proposal(second)];
+        let later = std::iter::once_with(|| panic!("an earlier family already qualified"));
+        let selected = qualified_groups(std::iter::once((original, None)).chain(later)).unwrap();
+        let mids: Vec<_> = selected
+            .iter()
+            .map(|c| line_points(&c.repaired.program).unwrap()[1])
+            .collect();
+        assert_eq!(mids, [first, second]);
     }
 }

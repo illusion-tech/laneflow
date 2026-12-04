@@ -109,6 +109,8 @@ pub(super) struct Parameters {
     direction: GeometryDirectionProfile,
     #[serde(skip_serializing_if = "Option::is_none")]
     budget_stop: Option<Stop>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    deferred_reference_review: bool,
 }
 
 struct Ranked<T> {
@@ -292,6 +294,7 @@ fn collect(
                                 halves: [x.method, y.method],
                                 direction,
                                 budget_stop: None,
+                                deferred_reference_review: false,
                             };
                             ranked.insert(
                                 index,
@@ -311,6 +314,11 @@ fn collect(
     Ok(())
 }
 
+pub(super) enum ReviewPolicy<'a> {
+    Balanced,
+    Compact { retained: &'a mut Vec<Proposal> },
+}
+
 pub(super) fn search(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -318,8 +326,12 @@ pub(super) fn search(
     old: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
-    direction: GeometryDirectionProfile,
+    mut policy: ReviewPolicy<'_>,
 ) -> Result<Option<Error>> {
+    let direction = match policy {
+        ReviewPolicy::Balanced => GeometryDirectionProfile::Balanced2Deg,
+        ReviewPolicy::Compact { .. } => GeometryDirectionProfile::Compact5Deg,
+    };
     let [Some(entry), Some(exit)] = clamps else {
         return Ok(None);
     };
@@ -369,19 +381,24 @@ pub(super) fn search(
             continue;
         };
         let fit = budget.fit(&controls, points)?;
-        if fit.within(old) {
-            method.budget_stop = stopped;
-            pool.insert(
-                Proposal {
-                    repaired,
-                    controls,
-                    factors: [0.; 2],
-                    method: Some(RecoveryMethod::SharedTurn(method)),
-                    kept_knot: None,
-                    score: fit.score(),
-                },
-                reference_arc,
-            );
+        let preferred = fit.within(old);
+        if !preferred && matches!(&policy, ReviewPolicy::Balanced) {
+            continue;
+        }
+        method.budget_stop = stopped;
+        method.deferred_reference_review = !preferred;
+        let proposal = Proposal {
+            repaired,
+            controls,
+            factors: [0.; 2],
+            method: Some(RecoveryMethod::SharedTurn(method)),
+            kept_knot: None,
+            score: fit.score(),
+        };
+        if preferred {
+            pool.insert(proposal, reference_arc);
+        } else if let ReviewPolicy::Compact { retained } = &mut policy {
+            retained.push(proposal);
         }
     }
     Ok(stopped.map(Stop::error))
@@ -512,6 +529,42 @@ mod tests {
         let fit = candidate.observation.reference_fit_m;
         assert!(candidate.observation.authored_fit_m.unwrap().within(fit));
         assert!(candidate.observation.candidate_fit_m.within(fit));
+    }
+
+    #[test]
+    fn compact_dense_reference_accepts_a_shared_turn_rejected_by_the_sparse_reference() {
+        let source = [[0., 2., 0.], [13.4, 2., 1.2], [14.15, 2., 1.54]];
+        let clamps = [3.9_f64, 24.3].map(|angle| {
+            let (z, x) = angle.to_radians().sin_cos();
+            Some([x, 0., z])
+        });
+        let spans = repair_spans(&source).unwrap();
+        let reference = spans
+            .iter()
+            .enumerate()
+            .map(|(i, span)| span_curve(i, span, clamps[0], clamps[1], &spans).map(controls))
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let sparse = quality::fit(&reference, &source, &mut Units(u64::MAX)).unwrap();
+        let candidates =
+            candidates_for_profile(&source, clamps, GeometryDirectionProfile::Compact5Deg).unwrap();
+        let candidate = candidates.first().expect("经稠密参考资格验收的共享接点");
+        let Some(RecoveryMethod::SharedTurn(method)) = candidate.observation.method else {
+            panic!("shared turn expected")
+        };
+        assert!(method.deferred_reference_review);
+        let path = line_points(&candidate.repaired.program).unwrap();
+        assert_eq!([path.first(), path.last()], [source.first(), source.last()]);
+        let authored = quality::fit(&line_controls(&path), &source, &mut Units(u64::MAX)).unwrap();
+        assert!(!authored.within(sparse));
+        let observed = &candidate.observation;
+        assert!(
+            observed
+                .authored_fit_m
+                .unwrap()
+                .within(observed.reference_fit_m)
+        );
+        assert!(observed.candidate_fit_m.within(observed.reference_fit_m));
     }
 
     #[test]
