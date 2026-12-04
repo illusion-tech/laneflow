@@ -71,13 +71,74 @@ fn members<'a>(groups: &Groups<'a>, included: &BTreeSet<&str>) -> BTreeSet<Vec<&
         .collect()
 }
 
+#[derive(Default)]
+struct Search<'a> {
+    attempted: usize,
+    pairs: paired::Reviewed<'a>,
+}
+
 pub(super) fn select<'a>(
     traffic: &'a TrafficPackage,
     geometry: EdgeGeometry<'_>,
     internal: &HashSet<String>,
     arrivals: &Arrivals,
     corridors: &Groups<'a>,
+    component: Component<'a>,
+) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
+    let mut search = Search::default();
+    // 50 cm 的逐边候选可能遮住原拟合可解的双内边。仅对存在这种机动的
+    // 分量先争取严格赋值。两轮共用完整赋值额度，已选中的严格赢家直接复用。
+    if geometry.enable_shape
+        && geometry.direction == GeometryDirectionProfile::Compact5Deg
+        && component.failed.len() >= 2
+        && traffic.maneuver_paths.iter().any(|p| {
+            p.internal_edge_ids.len() == 2
+                && p.internal_edge_ids
+                    .iter()
+                    .all(|id| component.failed.contains(id.as_str()))
+        })
+    {
+        let strict = EdgeGeometry {
+            enable_shape: false,
+            ..geometry
+        };
+        let result = select_component(
+            traffic,
+            strict,
+            internal,
+            arrivals,
+            corridors,
+            component.clone(),
+            &mut search,
+        );
+        let Err(error) = result else {
+            return result;
+        };
+        if search.attempted == MAX_ASSIGNMENTS {
+            return Err(Error::SumoModel(format!(
+                "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, source shape recovery remains unvisited; {error}"
+            )));
+        }
+    }
+    select_component(
+        traffic,
+        geometry,
+        internal,
+        arrivals,
+        corridors,
+        component,
+        &mut search,
+    )
+}
+
+fn select_component<'a>(
+    traffic: &'a TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+    corridors: &Groups<'a>,
     mut component: Component<'a>,
+    search: &mut Search<'a>,
 ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
     let context = format!(
         "{} paths, {} edges, {} failed {:?}",
@@ -103,6 +164,7 @@ pub(super) fn select<'a>(
     };
     let mut collected = BTreeMap::new();
     let mut expanded = BTreeSet::new();
+    let mut followers = BTreeMap::new();
     loop {
         supported(&component)?;
         let mut added = BTreeSet::new();
@@ -119,13 +181,26 @@ pub(super) fn select<'a>(
                 if geometry.approaches.contains(id) {
                     return Err(reject("internal approach geometry"));
                 }
-                let search =
-                    if geometry.requests.is_some() && spatial.source_end_before_weld.is_none() {
+                let independent =
+                    if geometry.enable_shape && spatial.source_end_before_weld.is_none() {
                         geom::recovery::candidates_with_shape_recovery
                     } else {
                         geom::recovery::candidates_for_profile
                     };
-                search(&spatial.centerline.points, clamps, geometry.direction)?
+                let original = independent(&spatial.centerline.points, clamps, geometry.direction);
+                if !original.as_ref().is_ok_and(|pool| !pool.is_empty())
+                    && let Some(pair) =
+                        paired::propose(geometry, &component, internal, id, &mut search.pairs)?
+                {
+                    let [first, second] = pair.ids;
+                    let (left, right) = pair.candidates.into_iter().map(|[a, b]| (a, b)).unzip();
+                    collected.insert(first, left);
+                    collected.insert(second, right);
+                    followers.insert(first.max(second), first.min(second));
+                    added.extend(pair.ids);
+                    continue;
+                }
+                original?
             } else {
                 let Some(lane) = traffic
                     .lane_graph
@@ -152,7 +227,7 @@ pub(super) fn select<'a>(
                 let station = |curve: &geom::RepairedCurve| {
                     arrival::StationMap::measure(spatial, &curve.program, 0.).is_some()
                 };
-                let pool = if geometry.requests.is_some() {
+                let pool = if geometry.enable_shape {
                     geom::recovery::external::candidates_with_shape_recovery(
                         spatial,
                         clamps,
@@ -203,11 +278,12 @@ pub(super) fn select<'a>(
         internal,
         arrivals,
         corridors,
-        attempted: 0,
+        attempted: &mut search.attempted,
+        followers: &followers,
     };
     if !expanded.is_empty() {
         let strict = EdgeGeometry {
-            requests: None,
+            enable_shape: false,
             ..geometry
         };
         freeze_neighbors(
@@ -241,6 +317,8 @@ pub(super) fn select<'a>(
     qualification.select(geometry, component, &pools, |why| {
         if expanded.is_empty() {
             reject(why)
+        } else if !followers.is_empty() {
+            reject(&format!("paired internal recovery {followers:?}: {why}"))
         } else {
             reject(&format!(
                 "original pool empty on {expanded:?}; source shape recovery: {why}"
@@ -290,7 +368,8 @@ struct Qualification<'a, 'b> {
     internal: &'b HashSet<String>,
     arrivals: &'b Arrivals,
     corridors: &'b Groups<'a>,
-    attempted: usize,
+    attempted: &'b mut usize,
+    followers: &'b BTreeMap<&'a str, &'a str>,
 }
 
 mod graph;
@@ -312,7 +391,7 @@ impl<'a> Qualification<'a, '_> {
             component,
             &reject,
         )?;
-        select_retained(pools, &mut self.attempted, &reject, |choices| {
+        select_retained(pools, self.followers, self.attempted, &reject, |choices| {
             compile(&RecoveryMode::Assignment(choices))
         })
     }
@@ -320,6 +399,7 @@ impl<'a> Qualification<'a, '_> {
 
 fn select_retained<T: Clone>(
     pools: &[(&str, Vec<T>)],
+    followers: &BTreeMap<&str, &str>,
     total: &mut usize,
     reject: impl Fn(&str) -> Error,
     mut compile: impl FnMut(&[(&str, &T)]) -> Result<Vec<u8>>,
@@ -329,15 +409,30 @@ fn select_retained<T: Clone>(
             "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain"
         )));
     }
-    let mut indices = vec![0; pools.len()];
+    // 两条内边共享一个枚举位。地理方向由候选记录，轮换顺序按边 ID。
+    let mut positions = Vec::with_capacity(pools.len());
+    let mut sizes = Vec::new();
+    for (i, (id, pool)) in pools.iter().enumerate() {
+        if let Some(&leader) = followers.get(id) {
+            let j = pools[..i]
+                .iter()
+                .position(|(k, v)| *k == leader && v.len() == pool.len())
+                .ok_or_else(|| reject("incomplete paired candidate pool"))?;
+            positions.push(positions[j]);
+        } else {
+            positions.push(sizes.len());
+            sizes.push(pool.len());
+        }
+    }
+    let mut indices = vec![0; sizes.len()];
     let mut attempted = 0;
     loop {
         attempted += 1;
         *total += 1;
         let choices = pools
             .iter()
-            .zip(&indices)
-            .map(|((id, pool), &i)| (*id, &pool[i]))
+            .zip(&positions)
+            .map(|((id, pool), &i)| (*id, &pool[indices[i]]))
             .collect::<Vec<_>>();
         let error = match compile(&choices) {
             Ok(trial) => {
@@ -354,10 +449,7 @@ fn select_retained<T: Clone>(
             Err(error) => error,
         };
         // 右侧边最先轮换。只保留当前赋值，不展开候选数的笛卡尔积。
-        let Some(i) = (0..pools.len())
-            .rev()
-            .find(|&i| indices[i] + 1 < pools[i].1.len())
-        else {
+        let Some(i) = (0..sizes.len()).rev().find(|&i| indices[i] + 1 < sizes[i]) else {
             return Err(reject(&format!(
                 "retained_pool_rejected: all {attempted} complete assignments failed; last trial: {error}"
             )));

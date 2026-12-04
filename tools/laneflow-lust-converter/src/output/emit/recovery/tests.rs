@@ -8,6 +8,7 @@ use crate::output::model::{Centerline, SpatialEdge};
 use crate::source::verify::prepare_verified_lust_inputs;
 use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml};
 
+mod paired;
 mod shape;
 
 #[test]
@@ -68,6 +69,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         mapping_neighbors: None,
         full_traffic: &traffic,
         requests: None,
+        enable_shape: false,
         arrival_programs: None,
         curves: &curves,
         approaches: &approaches,

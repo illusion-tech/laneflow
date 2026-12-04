@@ -8,6 +8,7 @@ use laneflow_static_contract::FieldTag;
 
 mod assignments;
 mod external;
+mod paired;
 pub(super) mod shape;
 pub(super) use assignments::FixedGeometry;
 pub(super) use external::{check_external_geometry, check_published_bindings};

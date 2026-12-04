@@ -6,6 +6,7 @@ type Spans = [[f64; 2]; 2];
 #[derive(Clone, Copy)]
 pub(in crate::output) struct SingleContact {
     pub clearance: [f64; 2],
+    pub pad: f64,
     pub meeting: Option<Meeting>,
     /// 两轴分别记录首端和末端是否接触。来源与读回须一一对应。
     pub ends: [[bool; 2]; 2],
@@ -20,6 +21,7 @@ struct Side {
     event: Option<Encounter>,
     radial: bool,
     clearance: f64,
+    pad: f64,
     ends: [[bool; 2]; 2],
 }
 
@@ -63,6 +65,7 @@ pub(in crate::output) fn single_contact(
             radial,
             ends,
             clearance: found.clearance,
+            pad,
         })
     };
     let old = inspect(lanes.map(|s| s.source), true)?;
@@ -77,6 +80,7 @@ pub(in crate::output) fn single_contact(
     }
     Ok(SingleContact {
         clearance: [old.clearance, new.clearance],
+        pad: old.pad.max(new.pad),
         meeting,
         ends: old.ends,
         source: old.spans,
@@ -84,4 +88,77 @@ pub(in crate::output) fn single_contact(
         radial: old.radial && new.radial,
         unchanged: lanes.iter().all(|s| s.source == s.published),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::output) struct RetainedDomain {
+    pub source: Spans,
+    pub published: Spans,
+    /// 无中心线交点时，同一站位对在来源与读回形状上的净距上界。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub common_gap_upper_m: Option<f64>,
+}
+
+fn common_gap(
+    lanes: [Lane<'_>; 2],
+    area: &SingleContact,
+    remaining: &mut usize,
+) -> Result<f64, Rejection> {
+    // 固定接缝处的两端可直接用站位 0 或 1，避免远端弯曲带来的偏差。
+    let radius = (lanes[0].width_m + lanes[1].width_m) * 0.5;
+    let ends = |p: &[Point]| [p[0], p[p.len() - 1]];
+    let source = lanes.map(|lane| ends(lane.source));
+    let published = lanes.map(|lane| ends(lane.published));
+    for i in [0, 1] {
+        for j in [0, 1] {
+            if !area.ends[0][i] || !area.ends[1][j] {
+                continue;
+            }
+            let distance = |a: Point, b: Point| (a[0] - b[0]).hypot(a[2] - b[2]);
+            let d = distance(source[0][i], source[1][j])
+                .max(distance(published[0][i], published[1][j]));
+            let gap = (d - radius + area.pad).next_up();
+            if gap < 0. {
+                return Ok(gap);
+            }
+        }
+    }
+    // 来源最近点对处，距离至多增加双方同站位偏移之和。
+    let mut gap = (area.clearance[0] + 3. * area.pad).next_up();
+    for lane in lanes {
+        spend(remaining, lane.source.len())?;
+        spend(remaining, lane.published.len())?;
+        let d = crate::output::source_shape::measure(lane.source, lane.published, &[])
+            .map_err(|_| Rejection::Unproven)?;
+        gap = (gap + d.upper_m).next_up();
+    }
+    (gap < 0.).then_some(gap).ok_or(Rejection::Unproven)
+}
+
+/// 双内边采用原拟合资格时，允许同一接触域沿车道伸缩。
+/// 有交点时由调用方逐项核对机动、来源冲突和顺序。否则以同一对站位为证。
+pub(in crate::output) fn retained_domain(
+    lanes: [Lane<'_>; 2],
+    remaining: &mut usize,
+) -> Result<(Comparison, Box<RetainedDomain>), Rejection> {
+    let area = single_contact(lanes, remaining)?;
+    let common_gap_upper_m = if area.meeting.is_none() {
+        Some(common_gap(lanes, &area, remaining)?)
+    } else {
+        None
+    };
+    let check = Comparison {
+        source_clearance_m: area.clearance[0],
+        published_clearance_m: area.clearance[1],
+        meetings: area.meeting.into_iter().collect(),
+    };
+    Ok((
+        check,
+        Box::new(RetainedDomain {
+            source: area.source,
+            published: area.published,
+            common_gap_upper_m,
+        }),
+    ))
 }

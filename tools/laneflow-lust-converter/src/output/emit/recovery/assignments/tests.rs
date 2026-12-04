@@ -21,7 +21,7 @@ fn trial_number(choices: &[(&str, &u8)]) -> usize {
 
 fn first_256_fail(first: u8) -> String {
     let mut calls = 0;
-    let error = select_retained(&pools(first), &mut 0, reject, |choices| {
+    let error = select_retained(&pools(first), &BTreeMap::new(), &mut 0, reject, |choices| {
         calls += 1;
         assert_eq!(trial_number(choices), calls);
         if calls == 257 {
@@ -53,7 +53,7 @@ fn budget_stops_before_an_unvisited_successful_assignment() {
 #[test]
 fn last_allowed_assignment_is_qualified_and_verified() {
     let mut calls = 0;
-    let selected = select_retained(&pools(8), &mut 0, reject, |choices| {
+    let selected = select_retained(&pools(8), &BTreeMap::new(), &mut 0, reject, |choices| {
         calls += 1;
         let trial = trial_number(choices);
         assert_eq!(trial, calls.min(256));
@@ -90,16 +90,22 @@ fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
             },
             |_, independent| {
                 qualified += 1;
-                select_retained(independent, &mut total, reject, |choices| {
-                    let &[("a", &a), ("d", &d)] = choices else {
-                        panic!("only the original strict neighbor may be frozen")
-                    };
-                    if a == 1 && d == 0 {
-                        Ok(vec![a, d])
-                    } else {
-                        Err(reject("original trial"))
-                    }
-                })
+                select_retained(
+                    independent,
+                    &BTreeMap::new(),
+                    &mut total,
+                    reject,
+                    |choices| {
+                        let &[("a", &a), ("d", &d)] = choices else {
+                            panic!("only the original strict neighbor may be frozen")
+                        };
+                        if a == 1 && d == 0 {
+                            Ok(vec![a, d])
+                        } else {
+                            Err(reject("original trial"))
+                        }
+                    },
+                )
             },
         )
         .unwrap();
@@ -108,7 +114,7 @@ fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
         assert_eq!(pools["d"], [0]);
         assert_eq!(pools["b"], [0, 1]);
         let pools = pools.into_iter().collect::<Vec<_>>();
-        let chosen = select_retained(&pools, &mut total, reject, |choices| {
+        let chosen = select_retained(&pools, &BTreeMap::new(), &mut total, reject, |choices| {
             let &[("a", &a), ("b", &b), ("c", &c), ("d", &d)] = choices else {
                 panic!("unexpected component")
             };
@@ -136,12 +142,17 @@ fn independent_qualification_spends_the_same_assignment_budget() {
         &mut pools,
         &BTreeSet::from(["b"]),
         |id| Ok(Component::seed(id)),
-        |_, independent| select_retained(independent, &mut total, reject, |_| Ok(vec![1])),
+        |_, independent| {
+            select_retained(independent, &BTreeMap::new(), &mut total, reject, |_| {
+                Ok(vec![1])
+            })
+        },
     )
     .unwrap();
     assert_eq!(total, MAX_ASSIGNMENTS);
     let error = select_retained(
         &pools.into_iter().collect::<Vec<_>>(),
+        &BTreeMap::new(),
         &mut total,
         reject,
         |_| panic!("joint search must not replenish the assignment budget"),
@@ -152,4 +163,29 @@ fn independent_qualification_spends_the_same_assignment_budget() {
             .to_string()
             .contains("assignment_budget_stopped: tried 256/256")
     );
+}
+
+#[test]
+fn paired_choices_advance_together_across_independent_edges() {
+    let mut attempts = 0;
+    let selected = select_retained(
+        &pools(8),
+        &BTreeMap::from([("c", "a")]),
+        &mut attempts,
+        reject,
+        |choices| {
+            let &[("a", &a), ("b", &b), ("c", &c)] = choices else {
+                unreachable!()
+            };
+            assert_eq!(a, c);
+            if a == 7 && b == 7 {
+                Ok(vec![1])
+            } else {
+                Err(reject("next pair"))
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(attempts, 64);
+    assert_eq!(selected["c"], 7);
 }
