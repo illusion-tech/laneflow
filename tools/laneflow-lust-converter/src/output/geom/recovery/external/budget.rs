@@ -104,6 +104,24 @@ impl Budget {
         }
         allowance
     }
+
+    /// 用实际倒圆后的跨度预留稠密资格。计入本次构造和独立复核的两次开销。
+    pub(super) fn final_corner_allowance(
+        &mut self,
+        source: &[super::Vec3],
+    ) -> Option<CornerAllowance> {
+        let points = source.len();
+        let remaining = Resource::Sampling.limit() - self.counters.sampling;
+        let mapping = super::POOL * (super::mapping_samples(2 * points) + 64 * points);
+        let remaining = remaining.checked_sub(8 * points + mapping)?;
+        self.take(Resource::Sampling, 4 * points)?;
+        let spans = super::repair_spans(source).ok()?.len();
+        let available = remaining.checked_sub(spans * super::REFERENCE_SAMPLES_PER_SPAN)?;
+        let mut allowance = self.corner_allowance();
+        allowance.0[1] = available * 3 / 4;
+        Some(allowance)
+    }
+
     /// 可选的切点查询只能使用原搜索两个份额之外的余额。
     pub(super) fn outside_corner_search(
         &self,

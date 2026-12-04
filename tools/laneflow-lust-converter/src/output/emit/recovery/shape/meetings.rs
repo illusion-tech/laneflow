@@ -120,6 +120,11 @@ impl<'a> Check<'a> {
         Ok(())
     }
 
+    pub(super) fn recorded(&self, a: &str, b: &str) -> bool {
+        self.visited
+            .contains(&[a.min(b).to_owned(), a.max(b).to_owned()])
+    }
+
     pub(super) fn interior_lanes(&self, full: &TrafficPackage) -> Result<BTreeSet<String>> {
         let lanes: BTreeSet<_> = self
             .events

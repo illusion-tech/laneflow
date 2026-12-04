@@ -2,6 +2,45 @@ use super::*;
 use crate::output::model::Centerline;
 
 #[test]
+fn half_depth_corner_can_pass_strict_station_fit_at_a_sharp_turn() {
+    let points = vec![
+        [0.; 3],
+        [-17.25, 0., -19.12],
+        [-21.06, 0., -20.67],
+        [-25.55, 0., -18.70],
+        [-49.26, 0., 1.50],
+    ];
+    let clamps = [
+        Some(normalized([-0.67639, 0., -0.73654])),
+        Some(normalized([-0.76491, 0., 0.64413])),
+    ];
+    let edge = SpatialEdge {
+        traffic_edge_id: "sharp bend".into(),
+        centerline: Centerline { points },
+        source_end_before_weld: None,
+    };
+    let pool = candidates_for_profile(
+        &edge,
+        clamps,
+        GeometryDirectionProfile::Compact5Deg,
+        std::iter::empty(),
+        |_| true,
+    )
+    .unwrap();
+    let candidate = &pool.candidates[0];
+    let Some(RecoveryMethod::ExternalSourceCorners(p)) = candidate.observation.method else {
+        panic!("expected source corners")
+    };
+    assert!(p.centered_steps);
+    assert_eq!(p.chord_m, 0.10055);
+    let knots = line_points(&candidate.repaired.program).unwrap();
+    let error = station::error(&knots, &edge.centerline.points, &mut Budget::default())
+        .unwrap()
+        .unwrap();
+    assert!(error <= 0.05);
+}
+
+#[test]
 fn compact_centered_steps_fit_two_opposing_corners_with_a_clamped_approach() {
     let direction = |degrees: f64| rotated([1., 0., 0.], degrees.to_radians());
     let first = [1., 0., 0.];

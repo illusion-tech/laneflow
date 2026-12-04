@@ -9,6 +9,7 @@ use crate::output::{
 use laneflow_static_network::SharedNetworkRevision;
 
 mod bridge;
+mod contact;
 mod meetings;
 type Point = [f64; 3];
 
@@ -319,6 +320,14 @@ pub(in crate::output::emit) fn check(
     sorted.sort_by(|(_, a), (_, b)| a.bounds.x[0].total_cmp(&b.bounds.x[0]));
     let mut result = BTreeMap::new();
     let mut topology = meetings::Check::new(traffic, requests);
+    let context = contact::Context {
+        local: &traffic.maneuver_paths,
+        full: &geometry.full_traffic.maneuver_paths,
+        traces: &traces,
+        shared,
+    };
+    let mut contacts = contact::Contacts::default();
+    let mut budgets = BTreeMap::new();
     for (id, candidate) in recovered
         .iter()
         .filter(|(_, c)| c.observation.source_deviation.is_some())
@@ -364,6 +373,7 @@ pub(in crate::output::emit) fn check(
             deviation,
             neighbors: BTreeMap::new(),
             requests: BTreeMap::new(),
+            contact_maps: BTreeMap::new(),
         });
         // 单边领域内的连续核验单独计费。达到上限时不签发该项。
         let mut remaining = 32_000_000;
@@ -375,7 +385,7 @@ pub(in crate::output::emit) fn check(
                 continue;
             }
             let check = proximity::pair(trace.view(), b.view(), &mut remaining);
-            let (check, bridge) = match check {
+            let ordinary = match check {
                 Err(proximity::Rejection::Unproven) => bridge::check(
                     [id, other],
                     &traces,
@@ -386,8 +396,26 @@ pub(in crate::output::emit) fn check(
                 )
                 .map(|(c, via)| (c, Some(Box::new(via)))),
                 result => result.map(|c| (c, None)),
-            }
-            .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+            };
+            let (check, bridge, continuation) = match ordinary {
+                Ok((check, bridge)) => (check, bridge, None),
+                Err(proximity::Rejection::NewOverlap | proximity::Rejection::Unproven)
+                    if trace.external_length_m.is_none() || b.external_length_m.is_none() =>
+                {
+                    let (check, witness) = contacts
+                        .check([id, other], &context, &mut remaining)
+                        .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+                    if let Some(w) = &witness {
+                        topology.record(
+                            w.edges.each_ref().map(String::as_str),
+                            &[w.meeting],
+                            &mut report,
+                        )?;
+                    }
+                    (check, None, witness)
+                }
+                Err(err) => return Err(mismatch(id, &format!("neighbor {other}: {err:?}"))),
+            };
             topology.record([id, other], &check.meetings, &mut report)?;
             report.neighbors.insert(
                 other.to_owned(),
@@ -396,11 +424,14 @@ pub(in crate::output::emit) fn check(
                     published_clearance_m: check.published_clearance_m,
                     meetings: check.meetings,
                     bridge,
+                    continuation,
                 },
             );
         }
+        budgets.insert(id.clone(), remaining);
         result.insert(id.clone(), report);
     }
+    contacts.finish(&context, &mut result, &mut budgets)?;
     // A 的改变也可能使固定 B 上的 AB 交点越过 BC。固定 B 与固定 C 的
     // 交会只作为排序锚点，不能用它们为 A 的新重叠提供授权。
     for id in topology.interior_lanes(geometry.full_traffic)? {
@@ -411,7 +442,11 @@ pub(in crate::output::emit) fn check(
         let mut remaining = 32_000_000;
         let end = sorted.partition_point(|(_, b)| b.bounds.x[0] <= trace.bounds.x[1]);
         for &(&other, b) in &sorted[..end] {
-            if other == id || result.contains_key(other) || !trace.bounds.intersects(b.bounds) {
+            if other == id
+                || result.contains_key(other)
+                || !trace.bounds.intersects(b.bounds)
+                || topology.recorded(&id, other)
+            {
                 continue;
             }
             let events = proximity::fixed_events(trace.view(), b.view(), &mut remaining)
