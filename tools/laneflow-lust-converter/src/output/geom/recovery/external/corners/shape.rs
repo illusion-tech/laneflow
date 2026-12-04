@@ -71,6 +71,7 @@ pub(super) struct Layout {
     start: Path,
     end: Path,
     pub size: usize,
+    pub hard_corners: usize,
 }
 impl Layout {
     pub fn new(
@@ -89,17 +90,24 @@ impl Layout {
             limits,
         );
         let mut size = start.len() + end.len();
+        let mut hard_corners = 0;
         for w in source.windows(3) {
             let incoming = normalized(sub(w[1], w[0]));
             let outgoing = normalized(sub(w[2], w[1]));
             let turn = angle(incoming, outgoing);
+            hard_corners += usize::from(turn.abs() > SOFT_KINK_MAX_DEG.to_radians());
             let count = intervals(turn, params);
             if count > 175 || !turn.is_finite() || turn.abs() > 178_f64.to_radians() {
                 return None;
             }
             size += count;
         }
-        Some(Self { start, end, size })
+        Some(Self {
+            start,
+            end,
+            size,
+            hard_corners,
+        })
     }
 }
 
