@@ -31,6 +31,14 @@ const FIXED_CHORD: Grid = Grid {
     centered_steps: true,
 };
 
+// 大转角的弦链整体向外平移约半个倒角深度，平衡顶点内切和两侧外移。
+const TIGHT_CHORD: Grid = Grid {
+    margins: &[0.14, 0.09, 0.19],
+    chords: &[0.10055],
+    offsets: &[0.52, 0.48, 0.58],
+    ..FIXED_CHORD
+};
+
 pub(super) struct Search<'a> {
     limits: Limits,
     grid: &'static Grid,
@@ -347,19 +355,31 @@ impl<'a> Search<'a> {
         };
         // 局部预算停止时已保留的程序仍进入独立资格。
         self.run(&ctx);
-        if self.pool.is_empty()
-            && self.limits.direction == GeometryDirectionProfile::Compact5Deg
-            && (3..=70).contains(&n)
-            && self.budget.stopped.is_none()
-        {
+        if self.limits.direction == GeometryDirectionProfile::Compact5Deg && (3..=70).contains(&n) {
             // 原池为空，用整边余额重新分配预筛和资格份额。旧消耗与停止诊断都保留。
-            self.grid = &FIXED_CHORD;
-            self.local = self
-                .budget
-                .compact_allowance(self.budget.corner_allowance(), n);
-            self.reserved = (!self.arrivals.is_empty()).then(|| self.local.reserve_third());
-            self.checked_arrivals = false;
-            self.run(&ctx);
+            for (last, grid) in [(false, &FIXED_CHORD), (true, &TIGHT_CHORD)] {
+                if !self.pool.is_empty() || self.budget.stopped.is_some() {
+                    break;
+                }
+                self.grid = grid;
+                self.local = if last {
+                    let Some(allowance) = self.budget.final_corner_allowance(source) else {
+                        break;
+                    };
+                    allowance
+                } else {
+                    self.budget
+                        .compact_allowance(self.budget.corner_allowance(), n)
+                };
+                self.reserved = (!self.arrivals.is_empty()).then(|| self.local.reserve_third());
+                self.checked_arrivals = false;
+                // 最后一轮只争取原站位上限内的点列。已有可选提案保留原次序。
+                let deferred = if last { self.deferred.take() } else { None };
+                self.run(&ctx);
+                if last {
+                    self.deferred = deferred;
+                }
+            }
         }
         if let Some(mut reserved) = self.reserved.take()
             && arrival::all_blocked(

@@ -1,0 +1,263 @@
+//! 在同一对机动的接缝两侧核对既有交会，并为每条内边求共同的站位对应。
+use super::*;
+use crate::output::report::ContactWitness;
+use proximity::{MeetingKind, Rejection, SingleContact};
+
+mod correspondence;
+#[cfg(test)]
+mod tests;
+
+type Checked<T> = std::result::Result<T, Rejection>;
+
+/// 外边只取接触的一端；内部车道的全部使用方都参与。
+fn owner<'a>(paths: &'a [ManeuverPath], id: &str, ends: [bool; 2]) -> Checked<&'a ManeuverPath> {
+    let mut users = paths.iter().filter(|p| {
+        p.internal_edge_ids.iter().any(|lane| lane == id)
+            || ends[0] && p.exit_edge_id == id
+            || ends[1] && p.entry_edge_id == id
+    });
+    let path = users.next().ok_or(Rejection::Unproven)?;
+    if users.next().is_some() || path_edges(path).filter(|&lane| lane == id).count() != 1 {
+        return Err(Rejection::Unproven);
+    }
+    Ok(path)
+}
+
+pub(super) struct Context<'a> {
+    pub local: &'a [ManeuverPath],
+    pub full: &'a [ManeuverPath],
+    pub traces: &'a BTreeMap<&'a str, Trace>,
+    pub shared: &'a HashSet<&'a str>,
+}
+
+impl<'a> Context<'a> {
+    fn path(
+        &self,
+        lane: &str,
+        ends: [bool; 2],
+        remaining: &mut usize,
+    ) -> Checked<&'a ManeuverPath> {
+        *remaining = remaining
+            .checked_sub(self.full.len())
+            .and_then(|n| n.checked_sub(self.local.len()))
+            .ok_or(Rejection::Budget)?;
+        let source = owner(self.full, lane, ends)?;
+        let local = owner(self.local, lane, ends)?;
+        if source.id != local.id || !path_edges(source).eq(path_edges(local)) {
+            return Err(Rejection::Unproven);
+        }
+        Ok(source)
+    }
+
+    fn trace(&self, id: &str) -> Checked<&Trace> {
+        if self.shared.contains(id) {
+            return Err(Rejection::Unproven);
+        }
+        self.traces.get(id).ok_or(Rejection::Unproven)
+    }
+
+    fn side(
+        &self,
+        lane: &str,
+        ends: [bool; 2],
+        remaining: &mut usize,
+    ) -> Checked<(&'a ManeuverPath, Vec<String>)> {
+        let path = self.path(lane, ends, remaining)?;
+        let step = match ends {
+            [false, false] => return Ok((path, vec![lane.into()])),
+            [true, false] => -1,
+            [false, true] => 1,
+            _ => return Err(Rejection::Unproven),
+        };
+        let next = path_edges(path)
+            .position(|id| id == lane)
+            .and_then(|i| i.checked_add_signed(step))
+            .and_then(|i| path_edges(path).nth(i))
+            .ok_or(Rejection::Unproven)?;
+        if self.path(next, [ends[1], ends[0]], remaining)?.id != path.id {
+            return Err(Rejection::Unproven);
+        }
+        let (a, b) = if step == 1 {
+            (lane, next)
+        } else {
+            (next, lane)
+        };
+        let (a, b) = (self.trace(a)?, self.trace(b)?);
+        if a.width_m != b.width_m
+            || a.source.last() != b.source.first()
+            || a.published.last() != b.published.first()
+        {
+            return Err(Rejection::Unproven);
+        }
+        Ok((path, vec![lane.into(), next.into()]))
+    }
+
+    fn survey(&self, ids: [&str; 2], remaining: &mut usize) -> Checked<SingleContact> {
+        if ids[0] == ids[1] {
+            return Err(Rejection::Unproven);
+        }
+        proximity::single_contact(
+            [self.trace(ids[0])?.view(), self.trace(ids[1])?.view()],
+            remaining,
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Contacts {
+    projections: BTreeMap<String, correspondence::Limits>,
+}
+
+impl Contacts {
+    fn add(&mut self, ids: [&str; 2], area: &SingleContact) {
+        for i in [0, 1] {
+            self.projections
+                .entry(ids[i].into())
+                .or_default()
+                .add(area, i);
+        }
+    }
+
+    pub(super) fn check(
+        &mut self,
+        ids: [&str; 2],
+        context: &Context,
+        remaining: &mut usize,
+    ) -> Checked<(proximity::Comparison, Option<Box<ContactWitness>>)> {
+        let root = context.survey(ids, remaining)?;
+        self.add(ids, &root);
+        let check = proximity::Comparison {
+            source_clearance_m: root.clearance[0],
+            published_clearance_m: root.clearance[1],
+            meetings: root.meeting.into_iter().collect(),
+        };
+        if root.meeting.is_some() {
+            for id in ids {
+                if context.trace(id)?.external_length_m.is_none() {
+                    context.path(id, [false, false], remaining)?;
+                }
+            }
+            return Ok((check, None));
+        }
+        let (a, left) = context.side(ids[0], root.ends[0], remaining)?;
+        let (b, right) = context.side(ids[1], root.ends[1], remaining)?;
+        if a.id == b.id {
+            return Err(Rejection::Unproven);
+        }
+        // 每侧至多跨一个端点。穷尽至多四个单域，逐个验证公共边界。
+        // 等宽且接点一致，故面对同一对侧车道时，接缝上的接触集合完全相同。
+        let mut marker = None;
+        for x in &left {
+            for y in &right {
+                let pair = [x.as_str(), y.as_str()];
+                if pair == ids {
+                    continue;
+                }
+                let area = context.survey(pair, remaining)?;
+                for i in [0, 1] {
+                    let mut required = root.ends[i];
+                    if pair[i] != ids[i] {
+                        required.reverse();
+                    }
+                    // 无交点域的每个出口都须已覆盖；到达交会域后停止。
+                    if area.meeting.is_none() && area.ends[i] != required
+                        || required
+                            .into_iter()
+                            .zip(area.ends[i])
+                            .any(|(need, hit)| need && !hit)
+                    {
+                        return Err(Rejection::Unproven);
+                    }
+                }
+                self.add(pair, &area);
+                if let Some(event) = area.meeting {
+                    let matches = match event.kind {
+                        MeetingKind::Join => false,
+                        MeetingKind::Split => {
+                            a.entry_edge_id == b.entry_edge_id
+                                && a.internal_edge_ids.first() == Some(x)
+                                && b.internal_edge_ids.first() == Some(y)
+                        }
+                        MeetingKind::Merge => {
+                            a.exit_edge_id == b.exit_edge_id
+                                && a.internal_edge_ids.last() == Some(x)
+                                && b.internal_edge_ids.last() == Some(y)
+                        }
+                        // 后续由 meetings::Check 核对完整使用方与来源请求。
+                        MeetingKind::Crossing => {
+                            a.internal_edge_ids.contains(x) && b.internal_edge_ids.contains(y)
+                        }
+                    };
+                    if !matches || marker.is_some() {
+                        return Err(Rejection::Unproven);
+                    }
+                    marker = Some((pair.map(str::to_owned), event));
+                }
+            }
+        }
+        let (edges, meeting) = marker.ok_or(Rejection::Unproven)?;
+        Ok((
+            check,
+            Some(Box::new(ContactWitness {
+                paths: [a.id.clone(), b.id.clone()],
+                lanes: [left, right],
+                edges,
+                meeting,
+            })),
+        ))
+    }
+
+    pub(super) fn finish(
+        mut self,
+        context: &Context,
+        reports: &mut BTreeMap<String, Box<ShapeReadback>>,
+        budgets: &mut BTreeMap<String, usize>,
+    ) -> Result<()> {
+        let adjusted: BTreeSet<_> = self
+            .projections
+            .iter()
+            .filter(|(_, p)| p.needs_map())
+            .map(|(id, _)| id.clone())
+            .collect();
+        if adjusted.is_empty() {
+            return Ok(());
+        }
+        // 同一内边与其他变更边之间已通过的投影也必须被同一对应覆盖。
+        for (a, q) in reports.iter() {
+            let work = budgets.get_mut(a).expect("checked lane");
+            for (b, n) in &q.neighbors {
+                if !(adjusted.contains(a) || adjusted.contains(b))
+                    || n.source_clearance_m > 0. && n.published_clearance_m > 0.
+                {
+                    continue;
+                }
+                let ids = [a.as_str(), b.as_str()];
+                let area = context
+                    .survey(ids, work)
+                    .map_err(|e| mismatch(a, &format!("contact with {b}: {e:?}")))?;
+                self.add(ids, &area);
+            }
+        }
+        for id in adjusted {
+            let map = self
+                .projections
+                .remove(&id)
+                .expect("adjusted lane")
+                .fit(&context.traces[id.as_str()])
+                .map_err(|e| mismatch(&id, &format!("contact correspondence: {e:?}")))?;
+            for (lane, q) in reports.iter_mut() {
+                if *lane == id
+                    || q.neighbors.contains_key(&id)
+                    || q.neighbors.values().any(|n| {
+                        n.continuation
+                            .as_ref()
+                            .is_some_and(|c| c.lanes.iter().any(|side| side.contains(&id)))
+                    })
+                {
+                    q.contact_maps.insert(id.clone(), map.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+}

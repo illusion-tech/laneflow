@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 
 mod bridge;
 mod chord;
+mod single;
 #[cfg(test)]
 mod tests;
 
 pub(super) use bridge::through;
 use chord::{Chord, Contact, Line};
+pub(super) use single::{SingleContact, single_contact};
 
 type Point = [f64; 3];
 type Cell = [usize; 2];
@@ -73,6 +75,21 @@ struct Encounter {
     error: [f64; 2],
 }
 
+impl Encounter {
+    fn compare(self, published: Self) -> Result<Meeting, Rejection> {
+        if self.kind != published.kind || self.direction != published.direction {
+            return Err(Rejection::ChangedMeetings);
+        }
+        Ok(Meeting {
+            kind: self.kind,
+            source: self.at,
+            published: published.at,
+            source_error: self.error,
+            published_error: published.error,
+        })
+    }
+}
+
 struct Region {
     event: Encounter,
     /// 连通接触域在两条车道上的投影都是连续区间。来源取内界，发布取外界。
@@ -86,6 +103,8 @@ struct Region {
 struct Survey {
     clearance: f64,
     regions: Vec<Region>,
+    /// 唯一的连通接触域跨过车道接缝时，中心线交会可能在接缝另一侧。
+    unassigned: Option<[[f64; 2]; 2]>,
 }
 
 pub(super) fn pair(
@@ -118,7 +137,11 @@ fn compare(
             Line::new(points[0], a.width_m, work)?,
             Line::new(points[1], b.width_m, work)?,
         ];
-        survey(&lines, radius, footprints, inner, work)
+        let checked = survey(&lines, radius, footprints, inner, work)?;
+        if checked.unassigned.is_some() {
+            return Err(Rejection::Unproven);
+        }
+        Ok(checked)
     };
     let source = inspect([a.source, b.source], true, remaining)?;
     // 同一几何的边界完全一致，无须用两个舍入区间重新判断相等。
@@ -134,12 +157,10 @@ fn compare(
     }
     let mut meetings = Vec::new();
     for (old, new) in source.regions.iter().zip(&after.regions) {
-        if old.event.kind != new.event.kind
-            || old.event.direction != new.event.direction
-            || old.second_rank != new.second_rank
-        {
+        if old.second_rank != new.second_rank {
             return Err(Rejection::ChangedMeetings);
         }
+        meetings.push(old.event.compare(new.event)?);
         if footprints {
             if old.radial_join || new.radial_join {
                 if old.whole.contains(&None) || new.whole.contains(&None) {
@@ -158,13 +179,6 @@ fn compare(
                 }
             }
         }
-        meetings.push(Meeting {
-            kind: old.event.kind,
-            source: old.event.at,
-            published: new.event.at,
-            source_error: old.event.error,
-            published_error: new.event.error,
-        });
     }
     Ok(Comparison {
         source_clearance_m: source.clearance,
@@ -312,7 +326,16 @@ fn survey(
                 }
             }
         }
-        let event = event.ok_or(Rejection::Unproven)?;
+        let Some(event) = event else {
+            if !regions.is_empty() || !near.is_empty() {
+                return Err(Rejection::Unproven);
+            }
+            return Ok(Survey {
+                clearance,
+                regions,
+                unassigned: Some(spans),
+            });
+        };
         let radial_join =
             event.kind == MeetingKind::Join && radial_join(lines, extent, event, remaining)?;
         let whole = [0, 1].map(|axis| {
@@ -344,7 +367,11 @@ fn survey(
             }
         }
     }
-    Ok(Survey { clearance, regions })
+    Ok(Survey {
+        clearance,
+        regions,
+        unassigned: None,
+    })
 }
 
 /// 两侧行驶方向都在同一个半角小于 45° 的锥内时，各侧离接点的

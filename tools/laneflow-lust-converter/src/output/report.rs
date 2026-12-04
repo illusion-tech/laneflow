@@ -40,6 +40,8 @@ pub(super) struct ShapeReadback {
     pub deviation: super::source_shape::Deviation,
     pub neighbors: BTreeMap<String, NeighborReadback>,
     pub requests: BTreeMap<String, crate::convert::junction::requests::RequestBinding>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub contact_maps: BTreeMap<String, ContactMap>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -50,6 +52,27 @@ pub(super) struct NeighborReadback {
     pub meetings: Vec<super::proximity::Meeting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bridge: Option<Box<BridgeReadback>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<Box<ContactWitness>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ContactMap {
+    /// 路幅配对的分段点。每项依次为来源与读回的归一化弧长分数。
+    pub knots: Vec<[f64; 2]>,
+    pub upper_m: f64,
+    pub source_fraction: f64,
+    pub candidate_fraction: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(super) struct ContactWitness {
+    pub paths: [String; 2],
+    /// 每侧从当前车道到相接车道。两侧的每种组合均通过核查。
+    pub lanes: [Vec<String>; 2],
+    pub edges: [String; 2],
+    pub meeting: super::proximity::Meeting,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
