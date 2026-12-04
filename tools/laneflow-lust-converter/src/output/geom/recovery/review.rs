@@ -153,6 +153,40 @@ impl<'a> Review<'a> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn compact_reference_span_limit_tracks_the_original_distance_budget() {
+        let mut source = [
+            [0., 2., 0.],
+            [-0.875, 2., -0.575],
+            [-1.75, 2., -1.15],
+            [-3., 2., -1.25],
+            [-3.68, 2., -0.3],
+            [-3.85, 2., 1.7],
+        ];
+        let clamps = [unit([-0.77, 0., -0.64]), Some([0., 0., 1.])];
+        let compact = GeometryDirectionProfile::Compact5Deg;
+        assert_eq!(repair_spans(&source).unwrap().len(), 7);
+        assert!(candidates(&source, clamps).unwrap().is_empty());
+        assert!(
+            short_candidates_for_profile(&source, clamps, true, compact)
+                .unwrap()
+                .is_empty()
+        );
+        let accepted = candidates_for_profile(&source, clamps, compact).unwrap();
+        let item = accepted.first().expect("5 × 7 未超过原距离预算");
+        let fit = item.observation.reference_fit_m;
+        assert!(item.observation.authored_fit_m.unwrap().within(fit));
+        assert!(item.observation.candidate_fit_m.within(fit));
+
+        source[2][2] = -1.21;
+        assert_eq!(repair_spans(&source).unwrap().len(), 8);
+        assert!(
+            candidates_for_profile(&source, clamps, compact)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     fn proposal(mid: Vec3) -> Proposal {
         let pts = [[0.; 3], mid, [50., 0., 0.]];
         let controls = line_controls(&pts);
