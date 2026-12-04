@@ -14,6 +14,10 @@ fn norm(v: Vector) -> f64 {
     dot(v, v).sqrt()
 }
 
+fn acute(x: Vector, y: Vector) -> bool {
+    dot(x, y) > 32. * f64::EPSILON * norm(x) * norm(y)
+}
+
 fn cross(a: Vector, b: Vector) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
@@ -100,8 +104,34 @@ impl Chord {
     }
 
     pub(super) fn forward(self, b: Self) -> bool {
-        let (x, y) = (self.vector(), b.vector());
-        dot(x, y) > 32. * f64::EPSILON * norm(x) * norm(y)
+        acute(self.vector(), b.vector())
+    }
+
+    // 点对沿各自的弦向外走时，平方距离的导数在本弦近端最小，
+    // 且对另一弦的参数为仿射函数。只需检查另一弦的两个端点。
+    pub(super) fn receding(self, b: Self) -> bool {
+        b.points
+            .iter()
+            .all(|&p| acute(self.vector(), delta(p, self.points[1])))
+            && self
+                .points
+                .iter()
+                .all(|&p| acute(b.vector(), delta(b.points[0], p)))
+    }
+
+    pub(super) fn radial(self, origin: Vector, starts_at_join: bool) -> bool {
+        let [a, b] = self.points;
+        let (near, far) = if starts_at_join { (a, b) } else { (b, a) };
+        near == origin || acute(delta(far, near), delta(near, origin))
+    }
+
+    pub(super) fn opposite(self, b: Self, origin: Vector) -> bool {
+        self.points.iter().all(|&p| {
+            p == origin
+                || b.points
+                    .iter()
+                    .all(|&q| q == origin || acute(delta(p, origin), delta(origin, q)))
+        })
     }
 
     pub(super) fn unfolded(self, b: Self) -> bool {

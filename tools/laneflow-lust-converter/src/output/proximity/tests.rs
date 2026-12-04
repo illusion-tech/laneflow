@@ -105,6 +105,41 @@ fn self_proximity_distinguishes_a_local_arc_from_returning_arms() {
 }
 
 #[test]
+fn curved_join_stays_radial_past_the_heading_cone() {
+    let a = [p(-4., 0.), p(0., 0.)];
+    let b = [a[1], p(0.25, 0.), p(0.5, 0.75), p(3., 4.)];
+    let c = [a[1], p(0.3, 0.), b[2], b[3]];
+    for (one, two) in [(lane(&a, &a), lane(&b, &c)), (lane(&b, &c), lane(&a, &a))] {
+        let result = pair(one, two, &mut 5_000).unwrap();
+        assert_eq!(result.meetings[0].kind, MeetingKind::Join);
+    }
+
+    // 每弦径向距离仍递增，但第二弦摆到了来路一侧，接触范围增大。
+    let over = [a[1], p(0.05, 0.25), p(-0.4, 0.45), b[3]];
+    assert_eq!(
+        pair(lane(&a, &a), lane(&b, &over), &mut 5_000),
+        Err(Rejection::NewOverlap)
+    );
+}
+
+#[test]
+fn self_proximity_checks_both_far_ends_of_a_wide_turn() {
+    let arc = [p(0., 0.), p(0.2, 0.), p(0.6, 0.6), p(0.5, 0.9)];
+    same_lane(lane(&arc, &arc), &mut 100).unwrap();
+    let mut returning = arc;
+    returning[3] = p(0.1, 1.4);
+    assert_eq!(
+        same_lane(lane(&arc, &returning), &mut 100),
+        Err(Rejection::Unproven)
+    );
+    returning.reverse();
+    assert_eq!(
+        same_lane(lane(&returning, &arc), &mut 100),
+        Err(Rejection::Unproven)
+    );
+}
+
+#[test]
 fn fixed_crossings_supply_order_anchors_without_qualifying_road_width() {
     let a = [p(-10., 0.), p(10., 0.)];
     let b = [p(0., -4.), p(0., 4.)];
