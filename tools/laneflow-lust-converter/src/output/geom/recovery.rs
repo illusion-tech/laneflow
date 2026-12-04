@@ -443,7 +443,7 @@ fn short_candidates_for_profile(
         fit: Units(32_000_000),
     };
     let old_fit = budget.fit(&reference, points)?;
-    let (strict, strict_stop) = search(
+    let (strict, strict_stop, transitions_left) = search(
         &reference,
         points,
         clamps,
@@ -465,6 +465,7 @@ fn short_candidates_for_profile(
         CompactFamily::EndCompensation,
         CompactFamily::DenseSharedTurn,
         CompactFamily::DenseHeadingChain,
+        CompactFamily::RoundedEnds,
     ]
     .into_iter()
     .take_while(|_| compact)
@@ -495,15 +496,18 @@ fn short_candidates_for_profile(
                 },
             )
             .unwrap_or_else(Some),
-            CompactFamily::EndCompensation => end_compensation::search(
-                points,
-                clamps,
-                old_length[0],
-                old_fit,
-                &mut budget,
-                &mut pool,
-            )
-            .err(),
+            CompactFamily::EndCompensation | CompactFamily::RoundedEnds => {
+                end_compensation::search(
+                    points,
+                    clamps,
+                    old_length[0],
+                    old_fit,
+                    &mut budget,
+                    &mut pool,
+                    matches!(family, CompactFamily::RoundedEnds).then_some(transitions_left),
+                )
+                .err()
+            }
             CompactFamily::DenseSharedTurn | CompactFamily::DenseHeadingChain => {
                 let deferred = if matches!(family, CompactFamily::DenseSharedTurn) {
                     &mut deferred_shared
@@ -539,6 +543,7 @@ enum CompactFamily {
     EndCompensation,
     DenseSharedTurn,
     DenseHeadingChain,
+    RoundedEnds,
 }
 
 enum ReviewPolicy<'a> {
@@ -584,7 +589,7 @@ fn search(
     external_lane: bool,
     old_fit: quality::Fit,
     budget: &mut SearchBudget,
-) -> Result<(Vec<Proposal>, Option<Error>)> {
+) -> Result<(Vec<Proposal>, Option<Error>, u64)> {
     let first = &reference[0];
     let last = &reference[reference.len() - 1];
     let mut pool = ProposalPool::default();
@@ -673,8 +678,17 @@ fn search(
             ReviewPolicy::Balanced,
         )?;
     }
+    let mut transitions_left = source_turn::ROUNDING_TRANSITIONS;
     let retained = if pool.programs.is_empty() && !external_lane {
-        source_turn::search(points, clamps, reference_arc, old_fit, budget, &mut pool)?
+        source_turn::search(
+            points,
+            clamps,
+            reference_arc,
+            old_fit,
+            budget,
+            &mut pool,
+            &mut transitions_left,
+        )?
     } else {
         Vec::new()
     };
@@ -719,5 +733,5 @@ fn search(
     } else {
         stopped
     };
-    Ok((pool.programs, stopped))
+    Ok((pool.programs, stopped, transitions_left))
 }

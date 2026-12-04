@@ -19,7 +19,7 @@ pub(super) const ANCHORS: [SourceDirections; 3] = [
     SourceDirections::All,
 ];
 const SHORTLIST: usize = 12;
-const ROUNDING_TRANSITIONS: u64 = 500_000;
+pub(super) const ROUNDING_TRANSITIONS: u64 = 500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -350,6 +350,7 @@ pub(super) fn search(
     old: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
+    transitions_left: &mut u64,
 ) -> Result<Vec<Ranked>> {
     let [Some(entry), Some(exit)] = clamps else {
         return Ok(Vec::new());
@@ -357,7 +358,6 @@ pub(super) fn search(
     if entry[1] != 0. || exit[1] != 0. || points.iter().any(|p| p[1] != points[0][1]) {
         return Ok(Vec::new());
     }
-    let mut transitions_left = ROUNDING_TRANSITIONS;
     let mut emitted = 0;
     let ranked = shortlist(points, entry, exit, old, budget)?;
     for item in &ranked {
@@ -379,7 +379,7 @@ pub(super) fn search(
                 raw,
                 [entry, exit],
                 &mut budget.sampling,
-                &mut transitions_left,
+                transitions_left,
             )?
             else {
                 continue;
