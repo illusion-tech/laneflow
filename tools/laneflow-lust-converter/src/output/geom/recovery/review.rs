@@ -77,7 +77,6 @@ pub(super) struct Balance {
     postponed: Vec<Proposal>,
     stopped: Option<Error>,
     remaining: usize,
-    pub(super) reserve_apex_slot: bool,
     budget: Units,
     #[cfg(test)]
     independent: bool,
@@ -196,7 +195,6 @@ impl<'a> Review<'a> {
             postponed: Vec::new(),
             stopped: None,
             remaining: POOL,
-            reserve_apex_slot: false,
             #[cfg(test)]
             independent: false,
         }
@@ -233,13 +231,6 @@ impl<'a> Review<'a> {
             }
             let mut candidates = Vec::new();
             for p in proposals.into_iter().take(self.remaining) {
-                if self.reserve_apex_slot
-                    && self.remaining == 1
-                    && candidates.is_empty()
-                    && self.apex_excludes(&p)?
-                {
-                    return stopped.map_or_else(|| Ok(Vec::new()), Err);
-                }
                 self.remaining -= 1;
                 match self.qualify(p) {
                     Ok(Some(c)) => candidates.push(c),
@@ -262,26 +253,6 @@ impl<'a> Review<'a> {
         // 顶点反证已排除严格拟合。等实际进入可选恢复，再用余额审查该批点列。
         self.postponed = postponed;
         stopped.map_or_else(|| Ok(Vec::new()), Err)
-    }
-
-    /// 原末位的规范顶点或来源尖角超界才可省去稠密复核。
-    fn apex_excludes(&mut self, p: &Proposal) -> Result<bool> {
-        let fit = self.baseline()?;
-        let points = line_points(&p.repaired.program)
-            .expect("line proposal")
-            .into_iter()
-            .map(|v| quantize_vec3(v).map(f64::from))
-            .collect::<Vec<_>>();
-        // 先保留原末项两份稠密资格与绝对距离复核的最坏用量。
-        let spans = (points.len() - 1) as u64;
-        let source = (self.source.len() - 1) as u64;
-        let steps = quality::STEPS as u64;
-        let original = spans * source * (2 * 8_448 + 4 * steps);
-        let probe = (spans + 1) * source + spans * steps;
-        if self.budget.0 < original + probe {
-            return Ok(false);
-        }
-        apex::excludes(&points, self.source, fit, &mut self.budget).ok_or_else(review_stopped)
     }
 
     /// 只在等角弦链将耗尽剩余名额、且每项都有超界规范顶点时推迟整批。
@@ -354,7 +325,6 @@ impl<'a> Review<'a> {
             Some(
                 RecoveryMethod::HeadingChain(_)
                     | RecoveryMethod::BalancedTurn(_)
-                    | RecoveryMethod::ApexTurn(_)
                     | RecoveryMethod::SourceTurn(_)
                     | RecoveryMethod::SharedTurn(_)
                     | RecoveryMethod::PairedTurn(_)
@@ -389,9 +359,7 @@ impl<'a> Review<'a> {
                 .authored_fit
                 .is_some_and(|fit| !fit.within(baseline))
         {
-            if !matches!(checked.p.method, Some(RecoveryMethod::ApexTurn(_)))
-                && let Some(queue) = &mut self.deferred
-            {
+            if let Some(queue) = &mut self.deferred {
                 queue.push(checked);
             }
             return Ok(None);
