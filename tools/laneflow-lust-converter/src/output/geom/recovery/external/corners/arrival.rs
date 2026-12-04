@@ -10,6 +10,8 @@ pub(in crate::output::geom::recovery::external) struct Adjustment {
     chord: u16,
     scale: f64,
     shift_m: f64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    chord_only: bool,
 }
 
 struct Stations(Vec<f64>);
@@ -135,12 +137,26 @@ impl Neighborhood {
         })
     }
 
-    fn place(&self, points: &[Vec3], factor: f64, shift: f64) -> Path {
+    fn place(&self, points: &[Vec3], factor: f64, shift: f64, target: Option<usize>) -> Path {
         let mut result = points.to_vec();
+        let translation = scale(self.axis, shift);
+        if let Some(chord) = target {
+            // 将局部弦列在目标弦两侧等量移开，其余内部弦的方向和长度保持原值。
+            let extension = scale(sub(points[chord + 1], points[chord]), (factor - 1.) * 0.5);
+            let left = sub(translation, extension);
+            let right = add(translation, extension);
+            for point in &mut result[self.first..=chord] {
+                *point = add(*point, left);
+            }
+            for point in &mut result[chord + 1..=self.last] {
+                *point = add(*point, right);
+            }
+            return result;
+        }
         for point in &mut result[self.first..=self.last] {
             *point = add(
                 add(self.center, scale(sub(*point, self.center), factor)),
-                scale(self.axis, shift),
+                translation,
             );
         }
         result
@@ -152,9 +168,11 @@ impl Neighborhood {
         fraction: f64,
         chord: usize,
         factor: f64,
+        chord_only: bool,
     ) -> Option<(Path, Adjustment)> {
+        let target = chord_only.then_some(chord);
         let gap = |shift| {
-            let stations = Stations::new(&self.place(points, factor, shift));
+            let stations = Stations::new(&self.place(points, factor, shift, target));
             (stations.0[chord] + stations.0[chord + 1]) * 0.5 - stations.position(fraction)
         };
         // 每步都重算完整程序的弧长，同一来源比例对应的切点随程序变化。
@@ -172,7 +190,7 @@ impl Neighborhood {
             return None;
         }
         Some((
-            self.place(points, factor, shift),
+            self.place(points, factor, shift, target),
             Adjustment {
                 source_station_fraction: fraction,
                 first_knot: u16::try_from(self.first).ok()?,
@@ -180,6 +198,7 @@ impl Neighborhood {
                 chord: u16::try_from(chord).ok()?,
                 scale: factor,
                 shift_m: shift,
+                chord_only,
             },
         ))
     }
@@ -195,7 +214,7 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn adjust(&mut self, seed: &search::Shape, ctx: &Context<'_>) -> Option<()> {
+    fn adjust(&mut self, seed: &search::Shape, ctx: &Context<'_>, chord_only: bool) -> Option<()> {
         let points = &seed.points;
         let n = points.len();
         let requests = self.arrivals.len();
@@ -234,6 +253,9 @@ impl Search<'_> {
             .flatten()
             .filter(|&i| i <= run.last && i + 1 >= run.first)
         {
+            if chord_only && (chord < run.first || chord >= run.last) {
+                continue;
+            }
             let original_length = stations.0[chord + 1] - stations.0[chord];
             for margin in [0.001, 0.004, 0.010] {
                 let factor = (2. * (self.limits.min_chord_m + margin) / original_length).max(1.);
@@ -246,7 +268,9 @@ impl Search<'_> {
                     "arrival chord placement",
                     [1, 28 * n + 32, 9 * n + 20],
                 )?;
-                if let Some((trial, adjustment)) = run.align(points, fraction, chord, factor) {
+                if let Some((trial, adjustment)) =
+                    run.align(points, fraction, chord, factor, chord_only)
+                {
                     let mut method = seed.method;
                     match &mut method {
                         RecoveryMethod::ExternalSourceCorners(p) => {
@@ -335,8 +359,14 @@ pub(super) fn proposals(
         retained: Vec::with_capacity(POOL),
         times: Vec::new(),
     };
-    for seed in seeds {
-        if search.adjust(seed, ctx).is_none() || search.retained.len() == POOL {
+    // 整簇伸缩优先；未保留任何程序时，用剩余局部额度尝试只伸长目标弦。
+    for chord_only in [false, true] {
+        for seed in seeds {
+            if search.adjust(seed, ctx, chord_only).is_none() || search.retained.len() == POOL {
+                break;
+            }
+        }
+        if !search.retained.is_empty() {
             break;
         }
     }

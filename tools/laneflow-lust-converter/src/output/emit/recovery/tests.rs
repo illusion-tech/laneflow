@@ -491,38 +491,46 @@ fn check_arrival_corner_component(
     internal: &HashSet<String>,
     arrivals: &Arrivals,
 ) {
-    let edge = "sumo:-32414#0_0";
     let compact = EdgeGeometry {
         direction: GeometryDirectionProfile::Compact5Deg,
         ..geometry
     };
-    let component = Component::discover(traffic, compact, edge).unwrap();
-    let part = component.clip(traffic);
-    assert_eq!(component.failed.len(), 6);
-    assert_eq!(part.maneuver_paths.len(), 7);
-    let (artifact, cuts) =
-        arrival_recovery::compile(&part, traffic, compact, &[], internal, arrivals).unwrap();
-    let evidence = serde_json::to_value(&artifact.geometry_recovery[edge]).unwrap();
-    assert!(
-        evidence["externalSourceCorners"]["arrivalAdjustment"]["scale"]
-            .as_f64()
-            .unwrap()
-            > 1.
-    );
-    assert_eq!(
-        cuts.lane(edge)
-            .iter()
-            .map(|c| c.position_mm)
-            .collect::<Vec<_>>(),
-        [41_941, 49_622]
-    );
-    let revision =
-        crate::convert::routes::compiled::checked_revision(&artifact.network_lfca).unwrap();
-    for cut in cuts.lane(edge) {
-        assert!(cut.is_arrival);
-        assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
+    for (edge, failed, paths, chord_only) in [
+        ("sumo:-32414#0_0", 6, 7, None),
+        ("sumo:-32414#0_1", 11, 12, Some(true)),
+    ] {
+        let component = Component::discover(traffic, compact, edge).unwrap();
+        let part = component.clip(traffic);
+        assert_eq!(component.failed.len(), failed);
+        assert_eq!(part.maneuver_paths.len(), paths);
+        let (artifact, cuts) =
+            arrival_recovery::compile(&part, traffic, compact, &[], internal, arrivals).unwrap();
+        let evidence = serde_json::to_value(&artifact.geometry_recovery[edge]).unwrap();
+        let adjustment = &evidence["externalSourceCorners"]["arrivalAdjustment"];
+        assert!(adjustment["scale"].as_f64().unwrap() > 1.);
+        assert_eq!(
+            adjustment
+                .get("chordOnly")
+                .and_then(serde_json::Value::as_bool),
+            chord_only
+        );
+        assert_eq!(
+            cuts.lane(edge)
+                .iter()
+                .map(|c| c.position_mm)
+                .collect::<Vec<_>>(),
+            [41_941, 49_622]
+        );
+        let revision =
+            crate::convert::routes::compiled::checked_revision(&artifact.network_lfca).unwrap();
+        for cut in cuts.lane(edge) {
+            assert!(cut.is_arrival);
+            assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
+        }
+        assert!(
+            arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).is_err()
+        );
     }
-    assert!(arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).is_err());
 }
 
 fn check_arrival_fillet_users(
