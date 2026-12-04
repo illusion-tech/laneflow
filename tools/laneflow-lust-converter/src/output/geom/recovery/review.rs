@@ -72,6 +72,7 @@ impl<'a> Review<'a> {
                     | RecoveryMethod::MetricChords(_)
                     | RecoveryMethod::RankedTurn(_)
                     | RecoveryMethod::InternalAllocation(_)
+                    | RecoveryMethod::EndCompensation(_)
             )
         );
         let authored_fit_m = if self.external_lane || heading_chain {

@@ -4,6 +4,7 @@ use super::*;
 pub(in crate::output) mod arrival;
 mod biarc;
 mod chord_lengths;
+mod end_compensation;
 pub(in crate::output) mod external;
 mod internal_allocation;
 mod internal_turn;
@@ -154,6 +155,7 @@ enum RecoveryMethod {
     MetricChords(metric_chords::Parameters),
     RankedTurn(ranked_turn::Parameters),
     InternalAllocation(internal_allocation::Parameters),
+    EndCompensation(end_compensation::Parameters),
     ExternalFillet(external::Fillet),
     ExternalBearingMesh(external::BearingMesh),
     ExternalSourceCorners(external::SourceCorners),
@@ -445,37 +447,50 @@ fn short_candidates_for_profile(
     let count = if compact { POOL } else { strict.len() };
     let mut review =
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
-    // 惰性搜索：先选原有资格程序。两族紧凑档候选共用该边剩余的三域额度；
+    // 惰性搜索：先选原有资格程序。紧凑档候选共用该边剩余的三域额度；
     // 所有阶段合计审查至多八项，局部耗尽仍允许后检已保留的候选。
-    let additional = [CompactFamily::HeadingChain, CompactFamily::SharedTurn]
-        .into_iter()
-        .take(if compact { 2 } else { 0 })
-        .map(|family| {
-            let mut pool = ProposalPool::default();
-            let stop = match family {
-                CompactFamily::HeadingChain => internal_turn::search(
-                    points,
-                    clamps,
-                    old_length[0],
-                    old_fit,
-                    &mut budget,
-                    &mut pool,
-                    direction,
-                )
-                .err(),
-                CompactFamily::SharedTurn => shared_turn::search(
-                    points,
-                    clamps,
-                    old_length[0],
-                    old_fit,
-                    &mut budget,
-                    &mut pool,
-                    direction,
-                )
-                .unwrap_or_else(Some),
-            };
-            (pool.programs, stop)
-        });
+    let additional = [
+        CompactFamily::HeadingChain,
+        CompactFamily::SharedTurn,
+        CompactFamily::EndCompensation,
+    ]
+    .into_iter()
+    .take_while(|_| compact)
+    .map(|family| {
+        let mut pool = ProposalPool::default();
+        let stop = match family {
+            CompactFamily::HeadingChain => internal_turn::search(
+                points,
+                clamps,
+                old_length[0],
+                old_fit,
+                &mut budget,
+                &mut pool,
+                direction,
+            )
+            .err(),
+            CompactFamily::SharedTurn => shared_turn::search(
+                points,
+                clamps,
+                old_length[0],
+                old_fit,
+                &mut budget,
+                &mut pool,
+                direction,
+            )
+            .unwrap_or_else(Some),
+            CompactFamily::EndCompensation => end_compensation::search(
+                points,
+                clamps,
+                old_length[0],
+                old_fit,
+                &mut budget,
+                &mut pool,
+            )
+            .err(),
+        };
+        (pool.programs, stop)
+    });
     let mut stopped = None;
     let mut remaining = POOL;
     for (proposals, stop) in std::iter::once((strict, strict_stop)).chain(additional) {
@@ -503,6 +518,7 @@ fn short_candidates_for_profile(
 enum CompactFamily {
     HeadingChain,
     SharedTurn,
+    EndCompensation,
 }
 
 fn combine_stops(previous: Option<Error>, current: Option<Error>) -> Option<Error> {
