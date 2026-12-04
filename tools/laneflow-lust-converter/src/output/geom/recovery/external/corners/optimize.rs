@@ -47,8 +47,17 @@ pub(super) struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    pub fn new(budget: &'a mut Budget, limits: Limits, mode: SearchMode<'_>) -> Self {
-        let mut local = mode.allowance;
+    pub fn new(
+        budget: &'a mut Budget,
+        limits: Limits,
+        mode: SearchMode<'_>,
+        points: usize,
+    ) -> Self {
+        let mut local = if limits.direction == GeometryDirectionProfile::Compact5Deg {
+            budget.compact_allowance(mode.allowance, points)
+        } else {
+            mode.allowance
+        };
         let reserved = (!mode.arrivals.is_empty()).then(|| local.reserve_third());
         Self {
             limits,
@@ -345,7 +354,9 @@ impl<'a> Search<'a> {
         {
             // 原池为空，用整边余额重新分配预筛和资格份额。旧消耗与停止诊断都保留。
             self.grid = &FIXED_CHORD;
-            self.local = self.budget.corner_allowance();
+            self.local = self
+                .budget
+                .compact_allowance(self.budget.corner_allowance(), n);
             self.reserved = (!self.arrivals.is_empty()).then(|| self.local.reserve_third());
             self.checked_arrivals = false;
             self.run(&ctx);

@@ -60,12 +60,18 @@ struct Reference {
     source_arc: f64,
 }
 
+const REFERENCE_SAMPLES_PER_SPAN: usize = SCAN_STEPS + 4096;
+
+fn mapping_samples(points: usize) -> usize {
+    points * (16 + 8 * points.next_power_of_two().ilog2() as usize)
+}
+
 fn reference(points: &[Vec3], clamps: [Option<Vec3>; 2], budget: &mut Budget) -> Option<Reference> {
     budget.stage = "source reference";
     budget.take(Resource::Sampling, points.len() * 4)?;
     let spans = repair_spans(points).ok()?;
     budget.take(Resource::ReferenceChords, spans.len() * SCAN_STEPS)?;
-    budget.take(Resource::Sampling, spans.len() * (SCAN_STEPS + 4096))?;
+    budget.take(Resource::Sampling, spans.len() * REFERENCE_SAMPLES_PER_SPAN)?;
     let curves = spans
         .iter()
         .enumerate()
@@ -136,10 +142,7 @@ fn qualify(
     let absolute_fit_m = quality::polyline_fit(&canonical, source, &mut Units(distances as u64))?;
     budget.stage = "published station mapping";
     let n = points.len() + source.len();
-    budget.take(
-        Resource::Sampling,
-        n * (16 + 8 * n.next_power_of_two().ilog2() as usize),
-    )?;
+    budget.take(Resource::Sampling, mapping_samples(n))?;
     let repaired = RepairedCurve {
         program: re::RoadEditingCurveProgram::try_new(point3(points[0]).ok()?, sink.segments)
             .ok()?,

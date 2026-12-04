@@ -87,6 +87,23 @@ impl Budget {
             (Resource::Distance.limit() - self.counters.distance) / 4,
         ])
     }
+
+    /// 空池重试时，独立资格还要重建稠密参考。先按来源跨度留出采样份额，
+    /// 再按原比例分配余量。实际扣费仍以 reference 中的倒圆后跨度为准。
+    pub(super) fn compact_allowance(
+        &self,
+        mut allowance: CornerAllowance,
+        points: usize,
+    ) -> CornerAllowance {
+        let remaining = Resource::Sampling.limit() - self.counters.sampling;
+        let reference = 4 * points + (points - 1) * super::REFERENCE_SAMPLES_PER_SPAN;
+        // 按来源点数估算满池站位核查。原份额足够时完整保留原搜索顺序。
+        let mapping = super::POOL * super::mapping_samples(2 * points);
+        if remaining.saturating_sub(allowance.0[1]) < reference + mapping {
+            allowance.0[1] = allowance.0[1].min(remaining.saturating_sub(reference) * 3 / 4);
+        }
+        allowance
+    }
     /// 可选的切点查询只能使用原搜索两个份额之外的余额。
     pub(super) fn outside_corner_search(
         &self,
@@ -213,6 +230,37 @@ impl CornerAllowance {
         }
         Some(())
     }
+}
+
+#[test]
+fn compact_screening_leaves_room_to_rebuild_the_reference() {
+    let mut budget = Budget::default();
+    let points = 9;
+    let original = budget.corner_allowance().0;
+    assert_eq!(
+        budget
+            .compact_allowance(budget.corner_allowance(), points)
+            .0,
+        original
+    );
+    let reference = points * 4 + (points - 1) * super::REFERENCE_SAMPLES_PER_SPAN;
+    budget
+        .take(
+            Resource::Sampling,
+            Resource::Sampling.limit() - reference * 2,
+        )
+        .unwrap();
+    let mut limited = budget.compact_allowance(budget.corner_allowance(), points);
+    let samples = limited.0[1];
+    assert_eq!(limited.0, [original[0], reference * 3 / 4, original[2]]);
+    limited
+        .take(&mut budget, "screening", [0, samples, 0])
+        .unwrap();
+    budget.take(Resource::Sampling, reference).unwrap();
+    assert_eq!(
+        budget.counters.sampling,
+        Resource::Sampling.limit() - reference + samples
+    );
 }
 
 #[test]
