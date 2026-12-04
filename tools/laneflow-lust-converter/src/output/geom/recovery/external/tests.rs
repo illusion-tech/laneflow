@@ -266,6 +266,32 @@ fn compact_arrival_replaces_only_qualified_fillet_slots() {
 }
 
 #[test]
+fn arrival_adjustment_keeps_a_clear_pool_and_stops_before_unfunded_work() {
+    let (edge, clamps) = road(0.);
+    let pool = candidates(&edge, clamps, |_| true).unwrap().candidates;
+    let mut budget = Budget::default();
+    let try_cut = |fraction, budget: &mut Budget| {
+        adjust_arrivals(
+            &pool,
+            &edge.centerline.points,
+            clamps,
+            &[fraction],
+            &|_| true,
+            budget,
+        )
+    };
+    assert!(try_cut(0.25, &mut budget).is_none());
+    assert!(budget.reported_stop().is_none());
+    let mut exhausted = Budget::default();
+    exhausted
+        .take(Resource::Attempts, Resource::Attempts.limit())
+        .unwrap();
+    assert!(try_cut(20.73 / 52.42, &mut exhausted).is_none());
+    let stop = exhausted.reported_stop().unwrap().to_string();
+    assert!(stop.contains("arrival knot adjustment") && stop.contains("Attempts"));
+}
+
+#[test]
 fn exhausted_fit_retains_only_the_fully_checked_prefix() {
     let (edge, clamps) = road(0.);
     let mut budget = Budget::default();

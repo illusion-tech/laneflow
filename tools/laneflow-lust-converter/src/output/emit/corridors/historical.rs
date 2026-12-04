@@ -100,7 +100,15 @@ impl Clip {
                 source_end_before_weld: None,
             };
             let mid_map = StationMap::measure(&section([raw_at(lo), raw_at(hi)]), &middle, offset)?;
+            let source_ends_m = [
+                0.,
+                lo / line.length * lane.length,
+                hi / line.length * lane.length,
+                lane.length,
+            ];
             let cap = |start: bool| {
+                let [a, b, c, d] = source_ends_m;
+                let limits = if start { [a, b] } else { [c, d] };
                 let (s, e) = if start { (0., lo) } else { (hi, line.length) };
                 let points = if start {
                     [first, at(e, offset)]
@@ -108,7 +116,8 @@ impl Clip {
                     [at(s, offset), last]
                 };
                 // 两条端弦保留各自的来源钳制，过渡仅落在外段。逐折点验证整个线性位置包络。
-                [0.35, 0.7, 1.4]
+                let raw = section([raw_at(s), raw_at(e)]);
+                let original = [0.35, 0.7, 1.4]
                     .into_iter()
                     .filter(|v| *v < e - s)
                     .find_map(|reach| {
@@ -141,17 +150,15 @@ impl Clip {
                             },
                         )
                         .ok()?;
-                        let map = StationMap::measure(
-                            &section([raw_at(s), raw_at(e)]),
-                            &fit.program,
-                            0.,
-                        )?;
+                        let map = StationMap::measure(&raw, &fit.program, 0.)?;
                         (map.error
                             <= f64::from(
                                 laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS,
                             ))
                         .then_some((fit.program, map))
-                    })
+                    })?;
+                let adjusted = adjust_cap(&original.0, &raw, lane, arrivals, limits, start);
+                Some(adjusted.unwrap_or(original))
             };
             let (entry, entrance) = cap(true)?;
             let (exit, departure) = cap(false)?;
@@ -162,12 +169,7 @@ impl Clip {
             }
             parts.push(Parts {
                 caps: [entry, exit],
-                source_ends_m: [
-                    0.,
-                    lo / line.length * lane.length,
-                    hi / line.length * lane.length,
-                    lane.length,
-                ],
+                source_ends_m,
                 lengths_m: [entrance.length, mid_map.length, departure.length],
                 error_m: mid_map.error.max(entrance.error).max(departure.error),
             });
@@ -218,4 +220,30 @@ impl Clip {
             1,
         )
     }
+}
+
+/// 只在已成立的共享布局内修复外端短弦。失证时保留原布局及其编译诊断。
+fn adjust_cap(
+    program: &re::RoadEditingCurveProgram,
+    raw: &SpatialEdge,
+    lane: &LaneEdge,
+    arrivals: &Arrivals,
+    [lo, hi]: [f64; 2],
+    start: bool,
+) -> Option<(re::RoadEditingCurveProgram, StationMap)> {
+    let requests = arrivals.roads.get(lane.road.as_ref()?)?;
+    let mut stations = requests
+        .vehicles_at
+        .range((lo * 1000.).floor() as u32..=(hi * 1000.).ceil() as u32)
+        .map(|(&p, _)| f64::from(p) / 1000.)
+        .filter(|&s| s > lo && s < hi);
+    // 其他到达点也依赖接头全长。当前仅处理此接头内恰好一个切点的情形。
+    let fraction = (stations.next()? - lo) / (hi - lo);
+    if stations.next().is_some() {
+        return None;
+    }
+    let next = geom::recovery::align_cap(program, fraction, start)?;
+    let map = StationMap::measure(raw, &next, 0.)?;
+    (map.error <= f64::from(laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS))
+        .then_some((next, map))
 }

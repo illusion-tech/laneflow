@@ -149,6 +149,7 @@ fn qualify(
         return None;
     }
     let observation = GeometryObservation {
+        arrival_knot_edits: Vec::new(),
         source_deviation: source_deviation.map(Box::new),
         shape_budget_stop: None,
         handle_factors: None,
@@ -293,6 +294,11 @@ fn options(
     station: impl Fn(&RepairedCurve) -> bool,
     shape_recovery: Option<&[[f64; 2]]>,
 ) -> Result<Pool> {
+    let cuts: Vec<_> = if direction == GeometryDirectionProfile::Compact5Deg {
+        arrival_fractions.take(knot::MAX_CUTS + 1).collect()
+    } else {
+        Vec::new()
+    };
     let mut budget = Budget::default();
     budget.stage = "source input";
     let points = &spatial.centerline.points;
@@ -353,7 +359,8 @@ fn options(
                 })
             {
                 // 空池搜索紧凑折角。原池非空时仅处理整池被真实切点阻塞的圆角。
-                let mut mode = corners::SearchMode::with_arrivals(arrival_fractions, &mut budget);
+                let mut mode =
+                    corners::SearchMode::with_arrivals(cuts.iter().copied(), &mut budget);
                 mode.shape_recovery = shape_recovery;
                 corners::fill(
                     spatial,
@@ -373,6 +380,13 @@ fn options(
             return Err(error);
         }
     }
+    if !pool.is_empty()
+        && (1..=knot::MAX_CUTS).contains(&cuts.len())
+        && let Some(adjusted) = adjust_arrivals(&pool, points, clamps, &cuts, &station, &mut budget)
+    {
+        pool.insert(0, adjusted);
+        pool.truncate(POOL);
+    }
     let stopped = budget.reported_stop();
     if let Some(stop) = stopped {
         for candidate in &mut pool {
@@ -383,4 +397,74 @@ fn options(
         candidates: pool,
         stopped,
     })
+}
+
+fn adjust_arrivals(
+    pool: &[Candidate],
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    cuts: &[f64],
+    station: &impl Fn(&RepairedCurve) -> bool,
+    budget: &mut Budget,
+) -> Option<Candidate> {
+    if cuts.iter().any(|&u| !u.is_finite() || u <= 0. || u >= 1.) {
+        return None;
+    }
+    // 原拟合规则有候选时，赋值阶段只使用这部分池。全部被真实到达点阻塞才尝试调整。
+    let mut seeds = Vec::with_capacity(pool.len());
+    budget.stage = "arrival knot clearance";
+    for (seed, candidate) in pool.iter().enumerate() {
+        if candidate.observation.source_deviation.is_some() {
+            continue;
+        }
+        let n = candidate.repaired.program.segments().len() + 1;
+        budget.take(Resource::Sampling, 16 * n + 22 * cuts.len())?;
+        budget.take(Resource::Distance, 4 * n)?;
+        let points = line_points(&candidate.repaired.program)?;
+        if !knot::blocked(&points, cuts) {
+            return None;
+        }
+        seeds.push((seed, points));
+    }
+    for (seed, points) in seeds {
+        let evidence = &pool[seed].observation;
+        let reference = Reference {
+            fit: evidence.reference_fit_m,
+            lengths: evidence.reference_length_estimates_m,
+            source_arc: evidence.source_shape_m,
+        };
+        for action in [
+            knot::Action::Remove,
+            knot::Action::AlignRun,
+            knot::Action::AlignKnot,
+        ] {
+            budget.stage = "arrival knot adjustment";
+            budget.take(Resource::Attempts, 1)?;
+            let charge = |samples, distances| {
+                budget.take(Resource::Distance, distances)?;
+                budget.take(Resource::Sampling, samples)
+            };
+            let Some((points, edits)) = knot::adjust(&points, cuts, action, 1, charge) else {
+                continue;
+            };
+            let shape = search::Shape {
+                points,
+                method: RecoveryMethod::ExternalArrival { seed },
+                station_error_m: 0.,
+            };
+            if let Some(mut candidate) = qualify(
+                shape,
+                source,
+                clamps,
+                &reference,
+                budget,
+                station,
+                (GeometryDirectionProfile::Compact5Deg, None),
+            ) {
+                candidate.observation.arrival_knot_edits = edits;
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }

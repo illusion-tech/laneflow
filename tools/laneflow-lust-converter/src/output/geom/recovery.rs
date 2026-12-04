@@ -8,6 +8,8 @@ mod end_compensation;
 pub(in crate::output) mod external;
 mod internal_allocation;
 mod internal_turn;
+mod knot;
+pub(in crate::output) use knot::align_cap;
 mod metric_chords;
 pub(crate) mod quality;
 mod ranked_turn;
@@ -159,6 +161,9 @@ enum RecoveryMethod {
     ExternalFillet(external::Fillet),
     ExternalBearingMesh(external::BearingMesh),
     ExternalSourceCorners(external::SourceCorners),
+    ExternalArrival {
+        seed: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -170,6 +175,8 @@ pub(crate) struct GeometryObservation {
     method: Option<RecoveryMethod>,
     #[serde(skip_serializing_if = "Option::is_none")]
     external_budget_stop: Option<Box<external::BudgetStop>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    arrival_knot_edits: Vec<knot::Edit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::output) source_deviation: Option<Box<crate::output::source_shape::Deviation>>,
     #[serde(skip_serializing_if = "Option::is_none")]
