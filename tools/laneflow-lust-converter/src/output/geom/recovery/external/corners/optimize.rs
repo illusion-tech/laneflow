@@ -39,6 +39,76 @@ const TIGHT_CHORD: Grid = Grid {
     ..FIXED_CHORD
 };
 
+/// 仅处理一端的短急弯。待省略的点在新弦上的投影必须位于弦内。
+fn short_terminal(source: &[Vec3], limits: Limits) -> Option<(usize, f64)> {
+    let n = source.len();
+    if n < 4 {
+        return None;
+    }
+    let check = |point, knot, rest| {
+        let delta = sub(knot, point);
+        let distance = length(delta);
+        if distance >= 5. * limits.min_chord_m {
+            return None;
+        }
+        let through = sub(rest, point);
+        let projection = dot(delta, through);
+        (projection > 0.
+            && projection < dot(through, through)
+            && angle(delta, sub(rest, knot)).abs().to_degrees() >= 3. * limits.direction_degrees())
+        .then_some(distance)
+    };
+    match (
+        check(source[0], source[1], source[2]),
+        check(source[n - 1], source[n - 2], source[n - 3]),
+    ) {
+        (Some(d), None) => Some((1, d)),
+        (None, Some(d)) => Some((n - 2, d)),
+        _ => None,
+    }
+}
+
+#[test]
+fn terminal_support_needs_one_end_and_forward_projection() {
+    let limits = Limits::new(GeometryDirectionProfile::Compact5Deg);
+    let mut q = [[0., 0., 0.], [0.11, 0., 0.04], [8., 0., 0.], [12., 0., 1.]];
+    let index = |path: &[Vec3]| short_terminal(path, limits).map(|(k, _)| k);
+    assert_eq!(index(&q), Some(1));
+    q.reverse();
+    assert_eq!(index(&q), Some(2));
+    q[0] = [8.11, 0., 0.04];
+    assert_eq!(index(&q), None);
+    q[0] = [12., 0., 1.];
+    q[2][0] = -0.11;
+    assert_eq!(index(&q), None);
+    assert_eq!(index(&q[..3]), None);
+}
+
+#[test]
+fn shortened_layout_still_scores_against_the_entire_source() {
+    let direction = GeometryDirectionProfile::Compact5Deg;
+    let q = [[0., 0., 0.], [0.11, 0., 0.04], [8., 0., 0.], [12., 0., 1.]];
+    let reference = evaluate::Reference::new(&q).unwrap();
+    let mut budget = Budget::default();
+    let mode = SearchMode::original(direction, &budget);
+    let mut search = Search::new(&mut budget, Limits::new(direction), mode, q.len());
+    search.grid = &FIXED_CHORD;
+    search.fixed_chords(&Context {
+        source: &q,
+        omitted: None,
+        reference: &reference,
+        clamps: [Some([1., 0., 0.]), unit([4., 0., 1.])],
+    });
+    let selected = search.pool.first().expect("strict corner");
+    let RecoveryMethod::ExternalSourceCorners(params) = selected.method else {
+        panic!("expected corner proposal")
+    };
+    assert_eq!(params.omitted_terminal_knot, Some(1));
+    assert!(selected.station_error_m > 0.03 && selected.station_error_m <= 0.05);
+    assert_eq!(selected.points.first(), q.first());
+    assert_eq!(selected.points.last(), q.last());
+}
+
 pub(super) struct Search<'a> {
     limits: Limits,
     grid: &'static Grid,
@@ -110,7 +180,8 @@ impl<'a> Search<'a> {
         self.local.take(self.budget, stage, cost)
     }
     fn evaluate(&mut self, s: &Shape, ctx: &Context<'_>) -> Option<f64> {
-        let n = ctx.source.len();
+        // 站位预筛始终与完整来源比较。
+        let n = ctx.source.len() + usize::from(ctx.omitted.is_some());
         let p = s.size;
         // 展开点列、归一站位、两根单调游标和实际规范转角均按访问上界预扣。
         self.charge(
@@ -227,6 +298,7 @@ impl<'a> Search<'a> {
                     initial_offset_depth_ratio: 0.,
                     evaluation: 0,
                     centered_steps: self.grid.centered_steps,
+                    omitted_terminal_knot: ctx.omitted,
                     arrival_adjustment: None,
                 };
                 layouts.push(
@@ -254,6 +326,7 @@ impl<'a> Search<'a> {
                             initial_offset_depth_ratio: offset,
                             evaluation: 0,
                             centered_steps: self.grid.centered_steps,
+                            omitted_terminal_knot: ctx.omitted,
                             arrival_adjustment: None,
                         };
                         // 各偏移复用同一批局部弦，仅进入三个优化起点时复制形状。
@@ -342,6 +415,35 @@ impl<'a> Search<'a> {
         }
         Some(())
     }
+    fn fixed_chords(&mut self, ctx: &Context<'_>) {
+        let Some((k, distance)) = short_terminal(ctx.source, self.limits) else {
+            self.run(ctx);
+            return;
+        };
+        // 端弦还能放下两条合法弦时，先保留原折点。原拟合池非空便沿用。
+        if distance >= 2. * self.limits.min_chord_m {
+            let spare = self.local.reserve_third();
+            self.run(ctx);
+            self.local.restore(spare);
+            if !self.pool.is_empty() {
+                return;
+            }
+        }
+        if self
+            .charge("terminal support", [1, 2 * ctx.source.len() + 12, 4])
+            .is_none()
+        {
+            return;
+        }
+        let mut source = ctx.source.to_vec();
+        source.remove(k);
+        self.run(&Context {
+            source: &source,
+            omitted: Some(k),
+            ..*ctx
+        });
+    }
+
     pub fn proposals(
         mut self,
         source: &[Vec3],
@@ -353,6 +455,7 @@ impl<'a> Search<'a> {
         let reference = evaluate::Reference::new(declared)?;
         let ctx = Context {
             source,
+            omitted: None,
             clamps,
             reference: &reference,
         };
@@ -377,7 +480,11 @@ impl<'a> Search<'a> {
                 self.checked_arrivals = false;
                 // 最后一轮只争取原站位上限内的点列。已有可选提案保留原次序。
                 let deferred = if last { self.deferred.take() } else { None };
-                self.run(&ctx);
+                if last {
+                    self.run(&ctx);
+                } else {
+                    self.fixed_chords(&ctx);
+                }
                 if last {
                     self.deferred = deferred;
                 }
