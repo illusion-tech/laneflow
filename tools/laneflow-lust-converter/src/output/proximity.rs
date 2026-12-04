@@ -161,8 +161,9 @@ fn compare(
     })
 }
 
-/// 单条路幅相邻弦天然相接。非相邻弦相近时，要求中间整段任两弦方向点积为正。
-/// 此时沿任一端向外延长子弧，端点间距严格增加，属于同一局部路幅。
+/// 非相邻弦相近时，证明中间整段任一子弧向两端延长都使端点间距严格增加。
+/// 从相邻的同向弦起归纳。两弦同向时，短一弦的子弧已给出近端导数，
+/// 再向对侧远端移动只会增加该导数。转角较大时直接核对四个端点投影。
 pub(super) fn same_lane(lane: Lane<'_>, remaining: &mut usize) -> Result<(), Rejection> {
     for points in [lane.source, lane.published] {
         let line = Line::new(points, lane.width_m, remaining)?;
@@ -170,7 +171,7 @@ pub(super) fn same_lane(lane: Lane<'_>, remaining: &mut usize) -> Result<(), Rej
         for (j, &b) in line.chords.iter().enumerate() {
             spend(remaining, j)?;
             for (i, &a) in line.chords[..j].iter().enumerate().rev() {
-                if !a.forward(b) {
+                if !a.forward(b) && (i + 1 == j || !a.receding(b)) {
                     last_turn = Some(last_turn.map_or(i, |k: usize| k.max(i)));
                 }
                 if last_turn.is_some_and(|k| i <= k) {
@@ -336,6 +337,35 @@ fn radial_join(
             .iter()
             .any(|c| !c.aligned(heading))
         {
+            return radial_from_vertices(lines, extent, event, remaining);
+        }
+    }
+    Ok(true)
+}
+
+/// 大转角下直接检查每弦的径向距离递增，并检查两侧顶点相对接点的向量
+/// 互成钝角。点积在弦对上为双线性函数，端点界覆盖全部内部点。
+fn radial_from_vertices(
+    lines: &[Line; 2],
+    extent: [[usize; 2]; 2],
+    event: Encounter,
+    remaining: &mut usize,
+) -> Result<bool, Rejection> {
+    let sides = [0, 1].map(|i| &lines[i].chords[extent[i][0]..=extent[i][1]]);
+    let origin = if event.at[0] == 0. {
+        sides[0][0].point(0.)
+    } else {
+        sides[0][sides[0].len() - 1].point(1.)
+    };
+    for (side, at) in sides.iter().zip(event.at) {
+        spend(remaining, side.len())?;
+        if side.iter().any(|c| !c.radial(origin, at == 0.)) {
+            return Ok(false);
+        }
+    }
+    for a in sides[0] {
+        spend(remaining, sides[1].len())?;
+        if sides[1].iter().any(|&b| !a.opposite(b, origin)) {
             return Ok(false);
         }
     }
