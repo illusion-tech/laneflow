@@ -152,6 +152,7 @@ impl<'a> Plan<'a> {
             report.insert(
                 edge.id.clone(),
                 RecoveredEdge {
+                    shape_readback: None,
                     measurement: RecoveryMeasurement::Arrival {
                         arrival_knot: program.evidence.clone(),
                     },

@@ -157,7 +157,12 @@ fn convert_verified(
     entry_cwd: &Path,
     converter_commit: String,
 ) -> Result<ConvertOutputPaths> {
-    let inputs = VerifiedInputs::read(verified, config.delivery, config.direction_profile)?;
+    let inputs = VerifiedInputs::read(
+        verified,
+        config.delivery,
+        config.direction_profile,
+        config.source_shape_recovery,
+    )?;
     let poly_xml = read_verified(verified, "scenario/lust.poly.xml")?;
     let license_md = read_verified(verified, "LICENSE.md")?;
 
@@ -412,6 +417,7 @@ fn semantic_config(config: &LustConverterConfig, diagnostic: bool) -> SemanticCo
         delivery: (!diagnostic).then_some(crate::config::Delivery::Executable),
         direction_profile: (config.direction_profile != crate::config::DirectionProfile::default())
             .then_some(config.direction_profile),
+        source_shape_recovery: config.source_shape_recovery.enabled(diagnostic),
         source_bundle_url: config.source_bundle_url.clone(),
         static_bundle_url: if diagnostic {
             None
@@ -1839,6 +1845,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -1874,6 +1881,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("unused"),
             output_dir: PathBuf::from("unused"),
             converter_commit: None,
@@ -1906,6 +1914,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -2421,6 +2430,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("/nonexistent-lust"),
             output_dir: link.clone(),
             converter_commit: None,
@@ -2549,6 +2559,17 @@ mod tests {
             };
             let implicit = semantic(&parse(""));
             assert_eq!(implicit, semantic(&parse("direction_profile = '2deg'")));
+            assert_eq!(
+                implicit,
+                semantic(&parse("source_shape_recovery = 'strict'"))
+            );
+            assert!(implicit.get("sourceShapeRecovery").is_none());
+            let wider = semantic(&parse("source_shape_recovery = '50cm'"));
+            if diagnostic {
+                assert_eq!(implicit, wider);
+            } else {
+                assert_eq!(wider["sourceShapeRecovery"], "50cm");
+            }
             assert!(implicit.get("directionProfile").is_none());
             assert_eq!(
                 semantic(&parse("direction_profile = '5deg'"))["directionProfile"],
@@ -2564,6 +2585,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,
@@ -2582,6 +2604,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: Some("0".repeat(40)),
@@ -2605,6 +2628,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::new(),
             converter_commit: None,
@@ -2625,6 +2649,7 @@ mod tests {
         let config = crate::config::LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,

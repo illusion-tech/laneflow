@@ -466,7 +466,7 @@ fn source_angle_fillets_screen_generated_bends_in_both_directions() {
                     &old,
                     &mut budget,
                     &|_| true,
-                    GeometryDirectionProfile::Balanced2Deg
+                    (GeometryDirectionProfile::Balanced2Deg, None)
                 )
                 .is_some()),
                 expected

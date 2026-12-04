@@ -19,6 +19,9 @@ pub struct LustConverterConfig {
     /// 整次转换使用同一几何方向档，默认 2°。
     #[serde(default)]
     pub direction_profile: DirectionProfile,
+    /// 可执行模式对原失败边启用的来源几何恢复规则。
+    #[serde(default)]
+    pub source_shape_recovery: SourceShapeRecovery,
     /// Absolute or relative path to a LuST Scenario checkout root.
     pub source_dir: PathBuf,
     /// Directory that will receive static / report outputs.
@@ -66,6 +69,33 @@ impl DirectionProfile {
 }
 
 impl std::str::FromStr for DirectionProfile {
+    type Err = serde::de::value::Error;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::deserialize(serde::de::value::StrDeserializer::new(value))
+    }
+}
+
+/// 几何恢复时允许的来源偏差，独立于编译器的规范折线方向和精度档。
+#[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, Eq, PartialEq)]
+pub enum SourceShapeRecovery {
+    /// 按现行的稠密参考及双向拟合规则恢复。
+    #[default]
+    #[serde(rename = "strict")]
+    Strict,
+    /// 严格恢复失败后，可尝试同分数来源偏差上界为 500 mm 的候选。
+    #[serde(rename = "50cm")]
+    Within50Cm,
+}
+
+impl SourceShapeRecovery {
+    /// 仅返回实际生效的扩展选项，严格模式沿用既有配置身份。
+    pub(crate) fn enabled(self, diagnostic: bool) -> Option<Self> {
+        (!diagnostic && self != Self::Strict).then_some(self)
+    }
+}
+
+impl std::str::FromStr for SourceShapeRecovery {
     type Err = serde::de::value::Error;
 
     fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
@@ -182,6 +212,24 @@ mod tests {
     }
 
     #[test]
+    fn source_shape_recovery_accepts_only_explicit_modes() {
+        use super::SourceShapeRecovery::{self, Strict, Within50Cm};
+
+        let base = "source_dir = 'src'\noutput_dir = 'out'\ndelivery = 'executable'\n";
+        let parse = |tail: &str| toml::from_str::<LustConverterConfig>(&format!("{base}{tail}"));
+        assert_eq!(parse("").unwrap().source_shape_recovery, Strict);
+        for (name, mode) in [("strict", Strict), ("50cm", Within50Cm)] {
+            assert_eq!(name.parse::<SourceShapeRecovery>().unwrap(), mode);
+            let config = parse(&format!("source_shape_recovery = '{name}'")).unwrap();
+            assert_eq!(config.source_shape_recovery, mode);
+            assert_eq!(config.direction_profile, super::DirectionProfile::default());
+        }
+        for value in ["'auto'", "'500mm'", "0.5", "true"] {
+            assert!(parse(&format!("source_shape_recovery = {value}")).is_err());
+        }
+    }
+
+    #[test]
     fn validate_rejects_parent_dir_components_in_output_dir() {
         // #253：含 `..` 的 output_dir 让词法发布锚点与发布后的 canonical
         // 路径必然不等——合法转换会在交付完成后误报锚点漂移；validate 直接
@@ -189,6 +237,7 @@ mod tests {
         let config = LustConverterConfig {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
+            source_shape_recovery: Default::default(),
             source_dir: PathBuf::from("src"),
             output_dir: PathBuf::from("new/../out"),
             converter_commit: None,
@@ -210,6 +259,7 @@ mod tests {
             let config = LustConverterConfig {
                 delivery: crate::config::Delivery::Diagnostic,
                 direction_profile: crate::config::DirectionProfile::default(),
+                source_shape_recovery: Default::default(),
                 source_dir: PathBuf::from("src"),
                 output_dir: PathBuf::from(output_dir),
                 converter_commit: None,

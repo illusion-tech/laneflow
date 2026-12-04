@@ -1,6 +1,6 @@
 //! 原发射失败的独立水平外部车道。来源、端点方向和真实站位由完整路网提供。
 use super::*;
-use crate::output::model::SpatialEdge;
+use crate::output::{model::SpatialEdge, source_shape};
 use laneflow_compiler::GeometryAccuracyProfile;
 use serde::Serialize;
 
@@ -91,7 +91,7 @@ fn qualify(
     reference: &Reference,
     budget: &mut Budget,
     station: &impl Fn(&RepairedCurve) -> bool,
-    direction: GeometryDirectionProfile,
+    (direction, source_deviation): (GeometryDirectionProfile, Option<source_shape::Deviation>),
 ) -> Option<Candidate> {
     let points = shape.points;
     budget.stage = "emission";
@@ -122,12 +122,12 @@ fn qualify(
         .collect::<Vec<_>>();
     budget.stage = "canonical fit";
     let candidate_fit_m = fit::indexed_fit(&line_controls(&canonical), source, budget)?;
-    if !candidate_fit_m.within(reference.fit) {
+    if source_deviation.is_none() && !candidate_fit_m.within(reference.fit) {
         return None;
     }
     budget.stage = "authored fit";
     let authored_fit_m = fit::indexed_fit(&line_controls(&points), source, budget)?;
-    if !authored_fit_m.within(reference.fit) {
+    if source_deviation.is_none() && !authored_fit_m.within(reference.fit) {
         return None;
     }
     budget.stage = "absolute fit";
@@ -149,6 +149,8 @@ fn qualify(
         return None;
     }
     let observation = GeometryObservation {
+        source_deviation: source_deviation.map(Box::new),
+        shape_budget_stop: None,
         handle_factors: None,
         method: Some(shape.method),
         external_budget_stop: None,
@@ -225,7 +227,7 @@ fn fill(
                     reference,
                     budget,
                     station,
-                    GeometryDirectionProfile::Balanced2Deg,
+                    (GeometryDirectionProfile::Balanced2Deg, None),
                 ) {
                     pool.push(candidate);
                 }
@@ -262,6 +264,35 @@ pub(in crate::output) fn candidates_for_profile(
     arrival_fractions: impl Iterator<Item = f64>,
     station: impl Fn(&RepairedCurve) -> bool,
 ) -> Result<Pool> {
+    options(spatial, clamps, direction, arrival_fractions, station, None)
+}
+
+pub(in crate::output) fn candidates_with_shape_recovery(
+    spatial: &SpatialEdge,
+    clamps: [Option<Vec3>; 2],
+    direction: GeometryDirectionProfile,
+    arrival_fractions: impl Iterator<Item = f64>,
+    station: impl Fn(&RepairedCurve) -> bool,
+) -> Result<Pool> {
+    let cuts: Vec<_> = arrival_fractions.map(|u| [u, u]).collect();
+    options(
+        spatial,
+        clamps,
+        direction,
+        cuts.iter().map(|u| u[0]),
+        station,
+        Some(&cuts),
+    )
+}
+
+fn options(
+    spatial: &SpatialEdge,
+    clamps: [Option<Vec3>; 2],
+    direction: GeometryDirectionProfile,
+    arrival_fractions: impl Iterator<Item = f64>,
+    station: impl Fn(&RepairedCurve) -> bool,
+    shape_recovery: Option<&[[f64; 2]]>,
+) -> Result<Pool> {
     let mut budget = Budget::default();
     budget.stage = "source input";
     let points = &spatial.centerline.points;
@@ -295,8 +326,10 @@ pub(in crate::output) fn candidates_for_profile(
         {
             fill(spatial, clamps, &stations, &mut budget, &mut pool, &station);
             if pool.is_empty() && budget.reported_stop().is_none() {
-                let mode =
+                let mut mode =
                     corners::SearchMode::original(GeometryDirectionProfile::Balanced2Deg, &budget);
+                mode.shape_recovery =
+                    shape_recovery.filter(|_| direction == GeometryDirectionProfile::Balanced2Deg);
                 corners::fill(
                     spatial,
                     clamps,
@@ -320,7 +353,8 @@ pub(in crate::output) fn candidates_for_profile(
                 })
             {
                 // 空池搜索紧凑折角。原池非空时仅处理整池被真实切点阻塞的圆角。
-                let mode = corners::SearchMode::with_arrivals(arrival_fractions, &mut budget);
+                let mut mode = corners::SearchMode::with_arrivals(arrival_fractions, &mut budget);
+                mode.shape_recovery = shape_recovery;
                 corners::fill(
                     spatial,
                     clamps,

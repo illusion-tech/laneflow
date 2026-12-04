@@ -1,0 +1,199 @@
+//! 将逐对几何交会归属到原有机动，并核对同一条边与不同邻边交会的先后。
+use super::*;
+use crate::convert::junction::RequestBindings;
+use proximity::{Meeting, MeetingKind};
+
+#[derive(Clone, Copy)]
+struct Station {
+    value: f64,
+    error: f64,
+}
+
+impl Station {
+    fn before(self, other: Self) -> bool {
+        (self.value + self.error).next_up() < (other.value - other.error).next_down()
+    }
+    fn same_end(self, other: Self) -> bool {
+        (self.value == 0. || self.value == 1.)
+            && self.value == other.value
+            && self.error == 0.
+            && other.error == 0.
+    }
+}
+
+pub(super) struct Check<'a> {
+    requests: &'a RequestBindings,
+    paths: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    successors: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    predecessors: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    visited: BTreeSet<[String; 2]>,
+    events: BTreeMap<String, Vec<[Station; 2]>>,
+}
+
+impl<'a> Check<'a> {
+    pub(super) fn new(traffic: &'a TrafficPackage, requests: &'a RequestBindings) -> Self {
+        let mut check = Self {
+            requests,
+            paths: BTreeMap::new(),
+            successors: BTreeMap::new(),
+            predecessors: BTreeMap::new(),
+            visited: BTreeSet::new(),
+            events: BTreeMap::new(),
+        };
+        for path in &traffic.maneuver_paths {
+            let mut previous = None;
+            for edge in path_edges(path) {
+                check.paths.entry(edge).or_default().insert(&path.id);
+                if let Some(prev) = previous {
+                    check.successors.entry(prev).or_default().insert(edge);
+                    check.predecessors.entry(edge).or_default().insert(prev);
+                }
+                previous = Some(edge);
+            }
+        }
+        check
+    }
+
+    pub(super) fn record(
+        &mut self,
+        ids: [&str; 2],
+        meetings: &[Meeting],
+        report: &mut ShapeReadback,
+    ) -> Result<()> {
+        if meetings.is_empty() {
+            return Ok(());
+        }
+        let [a, b] = ids;
+        let common = |map: &BTreeMap<&str, BTreeSet<&str>>| {
+            map.get(a)
+                .zip(map.get(b))
+                .is_some_and(|(x, y)| !x.is_disjoint(y))
+        };
+        let fresh = self
+            .visited
+            .insert([a.min(b).to_owned(), a.max(b).to_owned()]);
+        for m in meetings {
+            let matched = match m.kind {
+                MeetingKind::Join => {
+                    let [from, to] = if m.source[0] == 1. { [a, b] } else { [b, a] };
+                    self.successors.get(from).is_some_and(|v| v.contains(to))
+                }
+                MeetingKind::Merge => common(&self.successors),
+                MeetingKind::Split => common(&self.predecessors),
+                MeetingKind::Crossing => {
+                    let Some((paths, others)) = self.paths.get(a).zip(self.paths.get(b)) else {
+                        return Err(mismatch(a, "crossing without complete source maneuvers"));
+                    };
+                    for &x in paths {
+                        for &y in others {
+                            // 来源冲突仅旁证这一对既有交会，无任何运行时路权推断。
+                            if self.requests.foes(x, y) != Some(true) {
+                                return Err(mismatch(
+                                    x,
+                                    &format!("unproven source crossing with {y}"),
+                                ));
+                            }
+                            for id in [x, y] {
+                                let binding = self
+                                    .requests
+                                    .binding(id)
+                                    .ok_or_else(|| mismatch(id, "road request"))?;
+                                report.requests.insert(id.to_owned(), binding.clone());
+                            }
+                        }
+                    }
+                    true
+                }
+            };
+            if !matched {
+                return Err(mismatch(
+                    a,
+                    &format!("no matching source {:?} with {b}", m.kind),
+                ));
+            }
+            if fresh {
+                for (i, id) in ids.into_iter().enumerate() {
+                    self.record_station(id, m, i);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn interior_lanes(&self, full: &TrafficPackage) -> Result<BTreeSet<String>> {
+        let lanes: BTreeSet<_> = self
+            .events
+            .iter()
+            .filter(|(_, events)| {
+                events
+                    .iter()
+                    .any(|event| event[0].value > 0. && event[0].value < 1.)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        // 固定外边可能还属于局部编译以外的机动。交叉处的每一对使用方
+        // 都须在 record 中核对，不能从已收录的子集推断完整来源冲突。
+        if !lanes.is_empty() {
+            for path in &full.maneuver_paths {
+                for id in path_edges(path).filter(|id| lanes.contains(*id)) {
+                    if !self
+                        .paths
+                        .get(id)
+                        .is_some_and(|paths| paths.contains(path.id.as_str()))
+                    {
+                        return Err(mismatch(&path.id, "missing user of a crossing lane"));
+                    }
+                }
+            }
+        }
+        Ok(lanes)
+    }
+
+    pub(super) fn record_station(&mut self, id: &str, m: &Meeting, i: usize) {
+        self.events.entry(id.to_owned()).or_default().push([
+            Station {
+                value: m.source[i],
+                error: m.source_error[i],
+            },
+            Station {
+                value: m.published[i],
+                error: m.published_error[i],
+            },
+        ]);
+    }
+
+    pub(super) fn finish(self) -> Result<()> {
+        for (id, mut events) in self.events {
+            if !ordered(&mut events) {
+                return Err(mismatch(
+                    &id,
+                    "unproven order of crossings with different neighbors",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ordered(events: &mut [[Station; 2]]) -> bool {
+    events.sort_by(|a, b| a[0].value.total_cmp(&b[0].value));
+    events.windows(2).all(|w| {
+        let [a, b] = w[0];
+        let [c, d] = w[1];
+        (a.same_end(c) && b.same_end(d)) || (a.before(c) && b.before(d))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_pair_counts_do_not_hide_reordering_across_neighbors() {
+        let event = |a, b| [a, b].map(|value| Station { value, error: 0. });
+        assert!(ordered(&mut [event(0.7, 0.65), event(0.3, 0.4)]));
+        assert!(!ordered(&mut [event(0.7, 0.4), event(0.3, 0.65)]));
+        assert!(!ordered(&mut [event(0.5, 0.5), event(0.5, 0.5)]));
+        assert!(ordered(&mut [event(1., 1.), event(1., 1.)]));
+    }
+}

@@ -2,6 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+pub(crate) mod requests;
+pub(crate) use requests::RequestBindings;
+
 use crate::{
     Error, Result,
     output::model::{Junction, ManeuverPath, Movement},
@@ -1675,6 +1678,17 @@ mod tests {
             topology.maneuver_paths[0].internal_edge_ids,
             ["sumo::J_0_0".to_owned(), "sumo::J_2_0".to_owned()]
         );
+
+        let with_request = xml.replace(
+            r#"intLanes=":J_0_0 :J_2_0"/>"#,
+            r#"intLanes=":J_2_0"><request index="0" foes="0" response="0" cont="1"/></junction>"#,
+        );
+        let network = parse_sumo_network_xml(&with_request).unwrap();
+        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
+        let bindings = RequestBindings::new(&network, &topology);
+        let row = bindings.binding(&topology.maneuver_paths[0].id).unwrap();
+        assert_eq!(row.internal_lane_id, "sumo::J_2_0");
+        assert_eq!(row.cont, Some(true));
     }
 
     #[test]
@@ -1753,7 +1767,7 @@ mod tests {
   <edge id="west" from="W" to="J"><lane id="west_0" index="0" speed="13.89" length="20.00" shape="6786.88,5727.52 6806.88,5727.52"/></edge>
   <edge id="east" from="J" to="E"><lane id="east_0" index="0" speed="13.89" length="20.00" shape="6806.90,5727.53 6826.90,5727.53"/></edge>
   <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="13.89" length="0.40" shape="6806.88,5727.52 6807.18,5727.60"/></edge>
-  <junction id="J" type="priority" intLanes=":J_0_0"/>
+  <junction id="J" type="priority" intLanes=":J_0_0"><request index="0" foes="0" response="0"/></junction>
   <connection from="west" to="east" fromLane="0" toLane="0" via=":J_0_0"/>
   <connection from=":J_0" to="east" fromLane="0" toLane="0"/>
 </net>"#;
@@ -1765,6 +1779,9 @@ mod tests {
             topology.maneuver_paths[0].internal_edge_ids.is_empty(),
             "stub 应移出路径"
         );
+        let bindings = RequestBindings::new(&network, &topology);
+        let row = bindings.binding(&topology.maneuver_paths[0].id).unwrap();
+        assert_eq!(row.internal_lane_id, "sumo::J_0_0");
         assert_eq!(topology.dropped_stub_lane_ids.len(), 1);
         let weld = topology
             .stub_welds

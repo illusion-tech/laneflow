@@ -39,6 +39,9 @@ pub struct SemanticConfig {
     /// 2° 沿用原有语义摘要，显式 5° 参与配置身份。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction_profile: Option<crate::config::DirectionProfile>,
+    /// 仅显式启用较大来源偏差的可执行转换参与新选项的语义摘要。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     pub source_bundle_url: Option<String>,
     pub static_bundle_url: Option<String>,
 }

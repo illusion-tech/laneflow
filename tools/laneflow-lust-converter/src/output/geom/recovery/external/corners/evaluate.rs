@@ -31,6 +31,7 @@ pub(super) struct Score {
     pub penalty: f64,
     pub station_m: f64,
     pub eligible: bool,
+    pub shape_only: bool,
 }
 
 pub(super) fn score(
@@ -104,14 +105,16 @@ pub(super) fn score(
         + (limits.min_chord_m + 0.00035 - shortest).max(0.) * 3.;
     let station_m = station::with_rounding_bound(max, points);
     let objective = max + 0.12 * (squares / count).sqrt() + penalty + if forward { 0. } else { 1. };
+    let geometry_ok = forward
+        && worst_turn <= limits.direction_degrees() - 0.05
+        && shortest > limits.min_chord_m
+        && end_error <= END_CLAMP_DEGREES;
+    let strict = station_m <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters();
     objective.is_finite().then_some(Score {
         objective,
         penalty,
         station_m,
-        eligible: forward
-            && worst_turn <= limits.direction_degrees() - 0.05
-            && shortest > limits.min_chord_m
-            && end_error <= END_CLAMP_DEGREES
-            && station_m <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters(),
+        eligible: geometry_ok && strict,
+        shape_only: geometry_ok && !strict && station_m <= source_shape::MAX_DEVIATION_M,
     })
 }

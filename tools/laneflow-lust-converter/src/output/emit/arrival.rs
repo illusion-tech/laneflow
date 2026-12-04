@@ -166,12 +166,71 @@ impl LaneCuts {
         let Some(mapping) = StationMap::measure(spatial, alignment, lateral_offset) else {
             return Ok(());
         };
+        self.insert_cuts(&road.vehicles_at, lane, alignment_key, mapping)
+    }
+
+    /// 独立失败边专用。沿线误差可以较大，切点和两端仍须逐个证明在 50 mm 内。
+    pub(super) fn map_recovered_lane(
+        &mut self,
+        requests: &Arrivals,
+        lane: &LaneEdge,
+        spatial: &SpatialEdge,
+        alignment: &re::RoadEditingCurveProgram,
+        key: &str,
+    ) -> Result<()> {
+        use crate::output::source_shape;
+        let Some(road) = lane.road.as_ref().and_then(|r| requests.roads.get(r)) else {
+            return Ok(());
+        };
+        if !lane.passenger.allowed {
+            return Ok(());
+        }
+        let anchors: Vec<_> = road
+            .vehicles_at
+            .keys()
+            .map(|&p| f64::from(p) / 1_000.0)
+            .take_while(|s| *s < lane.length)
+            .map(|s| [s / lane.length; 2])
+            .collect();
+        let mut source = spatial.centerline.points.clone();
+        if let (Some(before), Some(end)) = (spatial.source_end_before_weld, source.last_mut()) {
+            *end = before;
+        }
+        let fitted = super::geom::recovery::line_points(alignment)
+            .ok_or_else(|| invalid(format!("{key}: expected an independent polyline")))?;
+        let proof = source_shape::measure(&source, &fitted, &anchors)
+            .map_err(|why| invalid(format!("{key}: {why}")))?;
+        let pad = fitted
+            .iter()
+            .map(|p| distance(*p, [0.; 3]))
+            .fold(0.0_f64, f64::max)
+            * f64::from(f32::EPSILON)
+            + 0.0005;
+        let error = proof.anchor_upper_m + pad;
+        if proof.upper_m + pad > source_shape::MAX_DEVIATION_M || error > source_shape::MAX_ANCHOR_M
+        {
+            return Err(invalid(format!(
+                "{key}: source or arrival position exceeds its bound"
+            )));
+        }
+        let length = fitted.windows(2).map(|w| distance(w[0], w[1])).sum();
+        // 两个锚点的误差和至多 100 mm。取两倍最大锚点误差不改变严格 >100 mm 的判定。
+        self.insert_cuts(&road.vehicles_at, lane, key, StationMap { length, error })
+    }
+
+    fn insert_cuts(
+        &mut self,
+        requests: &BTreeMap<u32, Vec<String>>,
+        lane: &LaneEdge,
+        alignment_key: &str,
+        mapping: StationMap,
+    ) -> Result<()> {
         let raw = lane
             .id
             .strip_prefix(SUMO_ID_PREFIX)
             .expect("SUMO lane identity");
         let mut cuts = Vec::new();
-        for (&p, vehicles) in &road.vehicles_at {
+        for (&p, vehicles) in requests {
             let source_m = f64::from(p) / 1_000.0;
             if source_m >= lane.length {
                 continue;
@@ -185,7 +244,7 @@ impl LaneCuts {
             {
                 let previous = cuts
                     .last()
-                    .map(|c| (c.position_mm, &road.vehicles_at[&c.position_mm]));
+                    .map(|c| (c.position_mm, &requests[&c.position_mm]));
                 return Err(invalid(format!(
                     "incompatible arrival cuts on {raw:?}: {previous:?}, {p} mm {vehicles:?}; station {station_m} m, gap {gap} m, mapping error {} m",
                     mapping.error

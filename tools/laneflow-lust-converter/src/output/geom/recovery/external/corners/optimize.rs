@@ -37,6 +37,7 @@ pub(super) struct Search<'a> {
     budget: &'a mut Budget,
     local: budget::CornerAllowance,
     pool: Vec<search::Shape>,
+    deferred: Option<Vec<search::Shape>>,
     evaluations: usize,
     arrivals: Vec<f64>,
     reserved: Option<budget::CornerAllowance>,
@@ -46,7 +47,7 @@ pub(super) struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    pub fn new(budget: &'a mut Budget, limits: Limits, mode: SearchMode) -> Self {
+    pub fn new(budget: &'a mut Budget, limits: Limits, mode: SearchMode<'_>) -> Self {
         let mut local = mode.allowance;
         let reserved = (!mode.arrivals.is_empty()).then(|| local.reserve_third());
         Self {
@@ -58,6 +59,7 @@ impl<'a> Search<'a> {
             checked_arrivals: false,
             budget,
             pool: Vec::new(),
+            deferred: mode.shape_recovery.map(|_| Vec::new()),
             evaluations: 0,
             points: vec![],
             times: vec![],
@@ -107,6 +109,34 @@ impl<'a> Search<'a> {
         ) else {
             return Some(f64::INFINITY);
         };
+        // 只转交已经展开的点列所有权，不再扫描、复制或减少原搜索的余额。
+        // 同误差取最早的一项。未通过原始方向、真实切点与连续偏差复核前不可选用。
+        if score.shape_only
+            && let Some(deferred) = &mut self.deferred
+        {
+            let i = deferred.partition_point(|p| p.station_error_m < score.station_m);
+            if i < POOL
+                && !deferred
+                    .get(i)
+                    .is_some_and(|p| p.station_error_m == score.station_m)
+            {
+                let spare = if deferred.len() == POOL {
+                    deferred.pop()?.points
+                } else {
+                    Vec::new()
+                };
+                let mut params = s.parameters;
+                params.evaluation = self.evaluations;
+                deferred.insert(
+                    i,
+                    search::Shape {
+                        points: std::mem::replace(&mut self.points, spare),
+                        station_error_m: score.station_m,
+                        method: RecoveryMethod::ExternalSourceCorners(params),
+                    },
+                );
+            }
+        }
         let competitive = score.eligible
             && (self.pool.len() < POOL
                 || self
@@ -297,7 +327,7 @@ impl<'a> Search<'a> {
         source: &[Vec3],
         clamps: [Option<Vec3>; 2],
         declared: &[Vec3],
-    ) -> Option<Vec<search::Shape>> {
+    ) -> Option<(Vec<search::Shape>, Vec<search::Shape>)> {
         let n = source.len();
         self.charge("source corner original geometry", [0, 6 * n + 8, 4 * n + 8])?;
         let reference = evaluate::Reference::new(declared)?;
@@ -342,6 +372,6 @@ impl<'a> Search<'a> {
                 self.pool = adjusted;
             }
         }
-        Some(self.pool)
+        Some((self.pool, self.deferred.unwrap_or_default()))
     }
 }

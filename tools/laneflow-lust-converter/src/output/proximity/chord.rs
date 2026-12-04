@@ -1,0 +1,269 @@
+use super::{Encounter, MeetingKind, Point, Rejection, spend};
+
+type Vector = [f64; 2];
+
+fn delta(a: Vector, b: Vector) -> Vector {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn dot(a: Vector, b: Vector) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn norm(v: Vector) -> f64 {
+    dot(v, v).sqrt()
+}
+
+fn cross(a: Vector, b: Vector) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+pub(super) struct Line {
+    pub(super) chords: Vec<Chord>,
+    pub(super) pad: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Chord {
+    points: [Vector; 2],
+    stations: [f64; 2],
+    fraction_pad: f64,
+}
+
+pub(super) struct Contact {
+    pub(super) distance: f64,
+    pub(super) closest: [f64; 2],
+    pub(super) event: Option<Encounter>,
+}
+
+impl Line {
+    pub(super) fn new(
+        points: &[Point],
+        width: f64,
+        remaining: &mut usize,
+    ) -> Result<Self, Rejection> {
+        spend(remaining, points.len())?;
+        if points.len() < 2 || !width.is_finite() || width <= 0. || width > f64::from(f32::MAX) {
+            return Err(Rejection::InvalidGeometry);
+        }
+        let mut chords = Vec::new();
+        let mut length = 0.;
+        let mut scale = width.max(1.);
+        let mut previous = [points[0][0], points[0][2]];
+        for &[x, y, z] in points {
+            // 此处只接受转换器的水平几何，不以高差推断立交。
+            if y != 0. || !x.is_finite() || !z.is_finite() {
+                return Err(Rejection::InvalidGeometry);
+            }
+            scale = scale.max(x.abs()).max(z.abs());
+            if scale > f64::from(f32::MAX) {
+                return Err(Rejection::InvalidGeometry);
+            }
+            let point = [x, z];
+            if point == previous {
+                continue;
+            }
+            let v = delta(point, previous);
+            let squared = dot(v, v);
+            if !squared.is_normal() {
+                return Err(Rejection::Unproven);
+            }
+            let end = length + squared.sqrt();
+            chords.push(Chord {
+                points: [previous, point],
+                stations: [length, end],
+                fraction_pad: 0.,
+            });
+            length = end;
+            previous = point;
+        }
+        if chords.is_empty() {
+            return Err(Rejection::InvalidGeometry);
+        }
+        // 坐标差、投影、距离各取坐标量级的浮点余量；非负弧长累加和
+        // 归一化的误差随弦数线性增长。精度不足以分辨两站位时拒绝。
+        let pad = 128. * f64::EPSILON * (scale + chords.len() as f64 * length);
+        for c in &mut chords {
+            c.fraction_pad = pad / length;
+            c.stations = c.stations.map(|s| s / length);
+            if c.stations[1] - c.stations[0] <= 2. * c.fraction_pad {
+                return Err(Rejection::Unproven);
+            }
+        }
+        Ok(Line { chords, pad })
+    }
+}
+
+impl Chord {
+    fn vector(self) -> Vector {
+        delta(self.points[1], self.points[0])
+    }
+
+    pub(super) fn forward(self, b: Self) -> bool {
+        let (x, y) = (self.vector(), b.vector());
+        dot(x, y) > 32. * f64::EPSILON * norm(x) * norm(y)
+    }
+
+    pub(super) fn unfolded(self, b: Self) -> bool {
+        let (x, y) = (self.vector(), b.vector());
+        cross(x, y).abs() > 32. * f64::EPSILON * norm(x) * norm(y)
+    }
+
+    pub(super) fn aligned(self, b: Self) -> bool {
+        let (x, y) = (self.vector(), b.vector());
+        dot(x, y) - cross(x, y).abs() > 64. * f64::EPSILON * norm(x) * norm(y)
+    }
+
+    pub(super) fn point(self, t: f64) -> Vector {
+        if t == 1. {
+            return self.points[1];
+        }
+        let v = self.vector();
+        [self.points[0][0] + t * v[0], self.points[0][1] + t * v[1]]
+    }
+
+    fn station(self, t: f64) -> f64 {
+        if t == 1. {
+            self.stations[1]
+        } else {
+            self.stations[0] + (self.stations[1] - self.stations[0]) * t
+        }
+    }
+
+    pub(super) fn bound(self, t: f64, upper: bool) -> f64 {
+        let s = self.station(t);
+        if (s == 0. && t == 0.) || (s == 1. && t == 1.) {
+            return s;
+        }
+        if upper {
+            (s + self.fraction_pad).min(1.)
+        } else {
+            (s - self.fraction_pad).max(0.)
+        }
+    }
+
+    pub(super) fn nearest(self, point: Vector) -> (f64, f64) {
+        let v = self.vector();
+        let t = (dot(delta(point, self.points[0]), v) / dot(v, v)).clamp(0., 1.);
+        (norm(delta(point, self.point(t))), t)
+    }
+
+    // 只有严格分居两侧才认定内点相交。浮点符号不确定、内点相切、
+    // 不同车道共线或折点恰好落在另一条弦上时，保留未证结果。
+    fn sides(self, b: Self, pad: f64) -> [i8; 2] {
+        let v = self.vector();
+        let limit = norm(v) * pad;
+        b.points.map(|p| {
+            let area = cross(v, delta(p, self.points[0]));
+            if area > limit {
+                1
+            } else if area < -limit {
+                -1
+            } else {
+                0
+            }
+        })
+    }
+
+    pub(super) fn contact(self, b: Self, pad: f64) -> Result<Contact, Rejection> {
+        let mut best = Contact {
+            distance: f64::INFINITY,
+            closest: [0.; 2],
+            event: None,
+        };
+        for k in 0..2 {
+            let (d, u) = b.nearest(self.points[k]);
+            if d < best.distance {
+                best.distance = d;
+                best.closest = [k as f64, u];
+            }
+            let (d, t) = self.nearest(b.points[k]);
+            if d < best.distance {
+                best.distance = d;
+                best.closest = [t, k as f64];
+            }
+        }
+        for axis in 0..2 {
+            let [p, q] = self.points.map(|v| v[axis]);
+            let [r, s] = b.points.map(|v| v[axis]);
+            if p.max(q) < r.min(s) || r.max(s) < p.min(q) {
+                return Ok(best);
+            }
+        }
+        let [s, t] = self.sides(b, pad);
+        let [u, v] = b.sides(self, pad);
+        if s * t == 1 || u * v == 1 {
+            return Ok(best);
+        }
+        if s * t == -1 && u * v == -1 {
+            let r = delta(b.points[0], self.points[0]);
+            let det = cross(self.vector(), b.vector());
+            let f = cross(r, b.vector()) / det;
+            let g = cross(r, self.vector()) / det;
+            if !(0. < f && f < 1. && 0. < g && g < 1.)
+                || norm(delta(self.point(f), b.point(g))) > pad
+            {
+                return Err(Rejection::Unproven);
+            }
+            // 位移误差反投影到每侧弦长，放大量为交角正弦的倒数。
+            let angle_scale = norm(self.vector()) * norm(b.vector()) / det.abs();
+            let at = [self.station(f), b.station(g)];
+            let error = [self, b].map(|c| {
+                c.fraction_pad
+                    + 4. * pad * angle_scale * (c.stations[1] - c.stations[0]) / norm(c.vector())
+            });
+            if (0..2).any(|i| at[i] <= error[i] || at[i] + error[i] >= 1.) {
+                return Err(Rejection::Unproven);
+            }
+            return Ok(Contact {
+                distance: 0.,
+                closest: [f, g],
+                event: Some(Encounter {
+                    kind: MeetingKind::Crossing,
+                    direction: det > 0.,
+                    at,
+                    error,
+                }),
+            });
+        }
+        for i in 0..2 {
+            for j in 0..2 {
+                if self.points[i] != b.points[j] {
+                    continue;
+                }
+                let at = [self.stations[i], b.stations[j]];
+                if at != [i as f64, j as f64] {
+                    return Err(Rejection::Unproven);
+                }
+                let kind = match (i, j) {
+                    (0, 0) => MeetingKind::Split,
+                    (1, 1) => MeetingKind::Merge,
+                    _ => MeetingKind::Join,
+                };
+                let direction = if kind == MeetingKind::Join {
+                    // 接续时保持方向，确定没有共同覆盖的直线区段。
+                    if !self.forward(b) && !self.unfolded(b) {
+                        return Err(Rejection::Unproven);
+                    }
+                    i == 0
+                } else {
+                    if !self.unfolded(b) {
+                        return Err(Rejection::Unproven);
+                    }
+                    cross(self.vector(), b.vector()) > 0.
+                };
+                return Ok(Contact {
+                    distance: 0.,
+                    closest: at,
+                    event: Some(Encounter {
+                        kind,
+                        direction,
+                        at,
+                        error: [0.; 2],
+                    }),
+                });
+            }
+        }
+        Err(Rejection::Unproven)
+    }
+}

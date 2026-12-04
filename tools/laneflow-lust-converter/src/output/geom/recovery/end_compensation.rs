@@ -210,21 +210,21 @@ pub(super) fn search(
                     continue;
                 };
                 let fit = budget.fit(&controls, source)?;
+                let proposal = Proposal {
+                    repaired,
+                    method: Some(RecoveryMethod::EndCompensation(Parameters {
+                        ends: [entry.rule, end.rule],
+                        adjacent_coordinates: remaining_transitions.is_some(),
+                    })),
+                    controls,
+                    kept_knot: None,
+                    factors: [0.; 2],
+                    score: fit.score(),
+                };
                 if fit.within(original) {
-                    pool.insert(
-                        Proposal {
-                            repaired,
-                            method: Some(RecoveryMethod::EndCompensation(Parameters {
-                                ends: [entry.rule, end.rule],
-                                adjacent_coordinates: remaining_transitions.is_some(),
-                            })),
-                            controls,
-                            kept_knot: None,
-                            factors: [0.; 2],
-                            score: fit.score(),
-                        },
-                        reference_arc,
-                    );
+                    pool.insert(proposal, reference_arc);
+                } else {
+                    pool.retain_rejected(proposal);
                 }
             }
         }

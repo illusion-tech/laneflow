@@ -110,6 +110,7 @@ pub(crate) fn compile_network_lfca(
         &Arrivals::default(),
         false,
         GeometryDirectionProfile::Balanced2Deg,
+        None,
     )
     .map(|(a, _)| a)
 }
@@ -121,6 +122,7 @@ pub(crate) fn compile_with_arrivals(
     arrivals: &Arrivals,
     pinned_layout: bool,
     direction: GeometryDirectionProfile,
+    requests: Option<&crate::convert::junction::RequestBindings>,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     compile_network_lfca_inner(
         traffic,
@@ -129,7 +131,7 @@ pub(crate) fn compile_with_arrivals(
         internal_lanes,
         arrivals,
         pinned_layout,
-        direction,
+        (direction, requests),
     )
 }
 
@@ -158,7 +160,7 @@ pub fn compile_network_lfca_with_infeasibility_report(
         internal_lanes,
         &Arrivals::default(),
         false,
-        direction,
+        (direction, None),
     )
     .map(|(a, _)| a)
 }
@@ -179,7 +181,10 @@ fn compile_network_lfca_inner(
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
     pinned_layout: bool,
-    direction: GeometryDirectionProfile,
+    (direction, requests): (
+        GeometryDirectionProfile,
+        Option<&crate::convert::junction::RequestBindings>,
+    ),
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     let curve_by_edge = spatial
         .edges
@@ -198,6 +203,8 @@ fn compile_network_lfca_inner(
     let clamps = geom::boundary_clamps(traffic, &curve_by_edge)?;
     let keys = path_keys(traffic)?;
     let geometry = EdgeGeometry {
+        full_traffic: traffic,
+        requests,
         curves: &curve_by_edge,
         approaches: &approach_edges,
         clamps: &clamps,
@@ -244,12 +251,15 @@ fn compile_graph(
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     let mut diagnostic_entries = report.as_ref().map(|_| Vec::new());
     let limits = CompileProfile::single_network_1m_stable_entities();
-    let config_text = format!(
+    let mut config_text = format!(
         "lust-converter-v1\nsource_commit={LUST_COMMIT}\nframe={LUST_FRAME_ID}\ngeometry=balanced-5cm-{}deg\nlane_crossing=verified-parallel-lanes\npinned_historical_layout={}\narrival={}\n",
         geometry.direction.max_runtime_direction_jump_degrees(),
         geometry.pinned_layout,
         crate::convert::arrival::DERIVATION_ID
     );
+    if geometry.requests.is_some() {
+        config_text.push_str("source_shape_recovery=50cm\n");
+    }
     let header = re::RoadEditingModuleHeader::try_new(
         LUST_NAMESPACE,
         DOCUMENT_KEY,
@@ -377,7 +387,10 @@ fn compile_graph(
     };
     let has_arrival_repair = !geometry_recovery.is_empty();
     let has_external_repair = recovered.keys().any(|id| !internal_lanes.contains(id));
-    let spatial = if has_external_repair {
+    let has_shape_repair = recovered
+        .values()
+        .any(|c| c.observation.source_deviation.is_some());
+    let spatial = if has_external_repair || has_shape_repair {
         laneflow_static_network::SpatialBuildOption::RetainAvailable
     } else {
         laneflow_static_network::SpatialBuildOption::Omit
@@ -385,6 +398,11 @@ fn compile_graph(
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
+    let mut shape_readback = if has_shape_repair {
+        recovery::shape::check(traffic, geometry, &revision, &cuts, &recovered, &shared)?
+    } else {
+        BTreeMap::new()
+    };
     if !recovered.is_empty() {
         for edge in &traffic.lane_graph.edges {
             if let Some(candidate) = recovered.remove(&edge.id) {
@@ -403,9 +421,10 @@ fn compile_graph(
                 geometry_recovery.insert(
                     edge.id.clone(),
                     super::report::RecoveredEdge {
-                        measurement: super::report::RecoveryMeasurement::Curve(
+                        shape_readback: shape_readback.remove(&edge.id),
+                        measurement: super::report::RecoveryMeasurement::Curve(Box::new(
                             candidate.observation,
-                        ),
+                        )),
                         source_length_m: edge.length,
                         compiled_length_mm: length_mm,
                         source_length_delta_m: f64::from(length_mm) / 1_000.0 - edge.length,
@@ -419,7 +438,7 @@ fn compile_graph(
             }
         }
     }
-    if has_external_repair || has_arrival_repair {
+    if has_external_repair || has_arrival_repair || has_shape_repair {
         arrival_recovery::revision_windows(traffic, &cuts, &revision, &geometry_recovery)?;
     }
 
@@ -582,6 +601,8 @@ fn add_profiles(
 
 #[derive(Clone, Copy)]
 struct EdgeGeometry<'a> {
+    full_traffic: &'a TrafficPackage,
+    requests: Option<&'a crate::convert::junction::RequestBindings>,
     curves: &'a HashMap<&'a str, &'a crate::output::model::SpatialEdge>,
     approaches: &'a HashSet<&'a str>,
     clamps: &'a geom::BoundaryClamps,
@@ -733,7 +754,18 @@ fn add_edges<'a>(
                             &edge.id,
                         )
                         .map_err(|why| Error::SumoModel(format!("{full}; S1: {why}")))?;
-                        recovered.extend(assignment);
+                        for (id, choice) in assignment {
+                            if let Some(existing) = recovered.get(&id)
+                                && (existing.observation != choice.observation
+                                    || geom::recovery::line_points(&existing.repaired.program)
+                                        != geom::recovery::line_points(&choice.repaired.program))
+                            {
+                                return Err(Error::SumoModel(format!(
+                                    "{id}: overlapping components selected different programs"
+                                )));
+                            }
+                            recovered.insert(id, choice);
+                        }
                     }
                     let candidate = &recovered[&edge.id];
                     (
@@ -788,7 +820,14 @@ fn add_edges<'a>(
             continue;
         }
         if geometry_sources.arrival_programs.and_then(|p| p.uncut) != Some(edge.id.as_str()) {
-            cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
+            if recovered
+                .get(&edge.id)
+                .is_some_and(|c| c.observation.source_deviation.is_some())
+            {
+                cuts.map_recovered_lane(arrivals, edge, spatial, &geometry, &key)?;
+            } else {
+                cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
+            }
         }
         // 外部边从走廊取得坐标系，包括没有进出机动或没有可信终点映射的车道。
         // 只有机动内部的显式几何可以从入口及出口推导坐标系。

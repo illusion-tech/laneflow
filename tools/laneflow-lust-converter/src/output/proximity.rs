@@ -1,0 +1,383 @@
+//! 两条有向折线的连续名义路幅核查。交会的来源授权由持有完整机动的调用方判断。
+
+use std::collections::BTreeMap;
+
+mod chord;
+#[cfg(test)]
+mod tests;
+
+use chord::{Chord, Contact, Line};
+
+type Point = [f64; 3];
+type Cell = [usize; 2];
+const MAX_CONTACTS: usize = 32_768;
+
+#[derive(Clone, Copy)]
+pub(super) struct Lane<'a> {
+    pub source: &'a [Point],
+    pub published: &'a [Point],
+    /// 来源宽度与发布宽度的较大值。
+    pub width_m: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum MeetingKind {
+    Crossing,
+    Merge,
+    Split,
+    Join,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Meeting {
+    pub kind: MeetingKind,
+    /// 按两条车道各自的累计弧长归一化。0 和 1 分别指首、末端。
+    pub source: [f64; 2],
+    pub published: [f64; 2],
+    pub source_error: [f64; 2],
+    pub published_error: [f64; 2],
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Comparison {
+    pub source_clearance_m: f64,
+    pub published_clearance_m: f64,
+    /// 按第一条车道的行驶顺序排列。
+    pub meetings: Vec<Meeting>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rejection {
+    InvalidGeometry,
+    Unproven,
+    NewOverlap,
+    ChangedMeetings,
+    Budget,
+}
+
+fn spend(remaining: &mut usize, work: usize) -> Result<(), Rejection> {
+    *remaining = remaining.checked_sub(work).ok_or(Rejection::Budget)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Encounter {
+    kind: MeetingKind,
+    direction: bool,
+    at: [f64; 2],
+    error: [f64; 2],
+}
+
+struct Region {
+    event: Encounter,
+    /// 连通接触域在两条车道上的投影都是连续区间。来源取内界，发布取外界。
+    spans: [[f64; 2]; 2],
+    second_rank: usize,
+    radial_join: bool,
+}
+
+struct Survey {
+    clearance: f64,
+    regions: Vec<Region>,
+}
+
+pub(super) fn pair(
+    a: Lane<'_>,
+    b: Lane<'_>,
+    remaining: &mut usize,
+) -> Result<Comparison, Rejection> {
+    compare(a, b, true, remaining)
+}
+
+/// 固定邻边与其他固定边的交会是排序锚点。这里核对交会及两侧顺序，
+/// 不向任何一条变更车道签发路幅资格。
+pub(super) fn fixed_events(
+    a: Lane<'_>,
+    b: Lane<'_>,
+    remaining: &mut usize,
+) -> Result<Vec<Meeting>, Rejection> {
+    compare(a, b, false, remaining).map(|result| result.meetings)
+}
+
+fn compare(
+    a: Lane<'_>,
+    b: Lane<'_>,
+    footprints: bool,
+    remaining: &mut usize,
+) -> Result<Comparison, Rejection> {
+    let radius = (a.width_m + b.width_m) * 0.5;
+    let inspect = |points: [&[Point]; 2], inner, work: &mut usize| {
+        let lines = [
+            Line::new(points[0], a.width_m, work)?,
+            Line::new(points[1], b.width_m, work)?,
+        ];
+        survey(&lines, radius, footprints, inner, work)
+    };
+    let source = inspect([a.source, b.source], true, remaining)?;
+    // 同一几何的边界完全一致，无须用两个舍入区间重新判断相等。
+    let published;
+    let after = if a.source == a.published && b.source == b.published {
+        &source
+    } else {
+        published = inspect([a.published, b.published], false, remaining)?;
+        &published
+    };
+    if source.regions.len() != after.regions.len() {
+        return Err(Rejection::ChangedMeetings);
+    }
+    let mut meetings = Vec::new();
+    for (old, new) in source.regions.iter().zip(&after.regions) {
+        if old.event.kind != new.event.kind
+            || old.event.direction != new.event.direction
+            || old.second_rank != new.second_rank
+        {
+            return Err(Rejection::ChangedMeetings);
+        }
+        if footprints {
+            for (before, now) in old.spans.iter().zip(&new.spans) {
+                if old.radial_join && new.radial_join && (*before == [0., 1.]) == (*now == [0., 1.])
+                {
+                    continue;
+                }
+                if now[0] < before[0] || now[1] > before[1] {
+                    return Err(Rejection::NewOverlap);
+                }
+            }
+        }
+        meetings.push(Meeting {
+            kind: old.event.kind,
+            source: old.event.at,
+            published: new.event.at,
+            source_error: old.event.error,
+            published_error: new.event.error,
+        });
+    }
+    Ok(Comparison {
+        source_clearance_m: source.clearance,
+        published_clearance_m: after.clearance,
+        meetings,
+    })
+}
+
+/// 单条路幅相邻弦天然相接。非相邻弦相近时，要求中间整段任两弦方向点积为正。
+/// 此时沿任一端向外延长子弧，端点间距严格增加，属于同一局部路幅。
+pub(super) fn same_lane(lane: Lane<'_>, remaining: &mut usize) -> Result<(), Rejection> {
+    for points in [lane.source, lane.published] {
+        let line = Line::new(points, lane.width_m, remaining)?;
+        let mut last_turn = None;
+        for (j, &b) in line.chords.iter().enumerate() {
+            spend(remaining, j)?;
+            for (i, &a) in line.chords[..j].iter().enumerate().rev() {
+                if !a.forward(b) {
+                    last_turn = Some(last_turn.map_or(i, |k: usize| k.max(i)));
+                }
+                if last_turn.is_some_and(|k| i <= k) {
+                    if i + 1 == j {
+                        if !a.unfolded(b) {
+                            return Err(Rejection::Unproven);
+                        }
+                    } else if a.contact(b, line.pad * 2.0)?.distance
+                        <= lane.width_m + line.pad * 2.0
+                    {
+                        return Err(Rejection::Unproven);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// 弦对的接触域是两个参数上仿射向量范数的次水平集，因而是凸集。相邻弦对
+// 只在公共端点到对侧弦确有接触时相连。角点相接同样可沿单维邻接到达。
+fn survey(
+    lines: &[Line; 2],
+    radius: f64,
+    footprints: bool,
+    inner: bool,
+    remaining: &mut usize,
+) -> Result<Survey, Rejection> {
+    let pad = lines[0].pad + lines[1].pad;
+    let mut clearance = f64::INFINITY;
+    let mut near = BTreeMap::<Cell, Contact>::new();
+    let mut regions = Vec::new();
+    for (i, &a) in lines[0].chords.iter().enumerate() {
+        spend(remaining, lines[1].chords.len())?;
+        for (j, &b) in lines[1].chords.iter().enumerate() {
+            let hit = a.contact(b, pad)?;
+            let gap = hit.distance - radius;
+            clearance = clearance.min(gap - pad);
+            if !footprints {
+                if let Some(event) = hit.event {
+                    if regions.len() == MAX_CONTACTS {
+                        return Err(Rejection::Budget);
+                    }
+                    regions.push(Region {
+                        event,
+                        spans: event.at.map(|s| [s, s]),
+                        second_rank: 0,
+                        radial_join: false,
+                    });
+                }
+                continue;
+            }
+            if gap > pad {
+                continue;
+            }
+            if gap >= -pad {
+                return Err(Rejection::Unproven);
+            }
+            // 限制活跃弦对，防止近似重合的长线占满工作区。
+            if near.len() == MAX_CONTACTS {
+                return Err(Rejection::Budget);
+            }
+            near.insert([i, j], hit);
+        }
+    }
+    while let Some(first) = near.pop_first() {
+        let mut event = None;
+        let mut spans = [[1.0_f64, 0.0_f64]; 2];
+        let mut extent = [[usize::MAX, 0]; 2];
+        let mut todo = vec![first];
+        while let Some((cell, hit)) = todo.pop() {
+            let chords = [lines[0].chords[cell[0]], lines[1].chords[cell[1]]];
+            if let Some(found) = hit.event
+                && event.replace(found).is_some()
+            {
+                return Err(Rejection::Unproven);
+            }
+            for axis in 0..2 {
+                extent[axis][0] = extent[axis][0].min(cell[axis]);
+                extent[axis][1] = extent[axis][1].max(cell[axis]);
+                let [lo, hi] = reach(
+                    chords[axis],
+                    chords[1 - axis],
+                    hit.closest[axis],
+                    radius,
+                    pad,
+                    inner,
+                    remaining,
+                )?;
+                spans[axis][0] = spans[axis][0].min(lo);
+                spans[axis][1] = spans[axis][1].max(hi);
+                for end in 0..2 {
+                    let mut neighbor = cell;
+                    neighbor[axis] = if end == 0 {
+                        let Some(previous) = cell[axis].checked_sub(1) else {
+                            continue;
+                        };
+                        previous
+                    } else {
+                        cell[axis] + 1
+                    };
+                    if !near.contains_key(&neighbor) {
+                        continue;
+                    }
+                    spend(remaining, 1)?;
+                    let gap = chords[1 - axis].nearest(chords[axis].point(end as f64)).0 - radius;
+                    if gap.abs() <= pad {
+                        return Err(Rejection::Unproven);
+                    }
+                    if gap < 0.0 {
+                        todo.push((neighbor, near.remove(&neighbor).expect("known neighbor")));
+                    }
+                }
+            }
+        }
+        let event = event.ok_or(Rejection::Unproven)?;
+        let radial_join =
+            event.kind == MeetingKind::Join && radial_join(lines, extent, event, remaining)?;
+        regions.push(Region {
+            event,
+            spans,
+            radial_join,
+            second_rank: 0,
+        });
+    }
+    // 两个局部交会若在任一车道的站位上混叠，不能据此确定受影响的先后关系。
+    for axis in [1, 0] {
+        regions.sort_by(|a, b| a.event.at[axis].total_cmp(&b.event.at[axis]));
+        if regions.windows(2).any(|w| {
+            let [a, b] = [w[0].event, w[1].event];
+            w[0].spans[axis][1] >= w[1].spans[axis][0]
+                || a.at[axis] + a.error[axis] >= b.at[axis] - b.error[axis]
+        }) {
+            return Err(Rejection::Unproven);
+        }
+        if axis == 1 {
+            for (i, region) in regions.iter_mut().enumerate() {
+                region.second_rank = i;
+            }
+        }
+    }
+    Ok(Survey { clearance, regions })
+}
+
+/// 两侧行驶方向都在同一个半角小于 45° 的锥内时，各侧离接点的
+/// 径向距离严格增加。两侧从接点向外的向量互成钝角，任一位置到对侧
+/// 的最近点就是接点。局部接触范围恰为径向距离不超过半宽和的区间。
+fn radial_join(
+    lines: &[Line; 2],
+    extent: [[usize; 2]; 2],
+    event: Encounter,
+    remaining: &mut usize,
+) -> Result<bool, Rejection> {
+    let pivot = if event.at[0] == 0. {
+        extent[0][0]
+    } else {
+        extent[0][1]
+    };
+    let heading = lines[0].chords[pivot];
+    for (line, [first, last]) in lines.iter().zip(extent) {
+        spend(remaining, last - first + 1)?;
+        if line.chords[first..=last]
+            .iter()
+            .any(|c| !c.aligned(heading))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// 点到对侧线段的距离是凸函数。由已知近点向两端各求一次边界，始终保留
+/// 来源侧已证有接触的内点，或发布侧已证分离的外点（最宽可达整条弦）。
+fn reach(
+    chord: Chord,
+    other: Chord,
+    center: f64,
+    radius: f64,
+    pad: f64,
+    inner: bool,
+    remaining: &mut usize,
+) -> Result<[f64; 2], Rejection> {
+    spend(remaining, 1)?;
+    if other.nearest(chord.point(center)).0 >= radius - pad {
+        return Err(Rejection::Unproven);
+    }
+    let mut result = [0.; 2];
+    for (end, station) in result.iter_mut().enumerate() {
+        let mut inside = center;
+        let mut outside = end as f64;
+        let mut t = outside;
+        for _ in 0..=f64::MANTISSA_DIGITS {
+            spend(remaining, 1)?;
+            let gap = other.nearest(chord.point(t)).0 - radius;
+            // 数值不确定的试点不能扩大来源内界，也不能缩小发布外界。
+            if gap < -pad || (!inner && gap <= pad) {
+                inside = t;
+            } else {
+                outside = t;
+            }
+            t = (inside + outside) * 0.5;
+            if t == inside || t == outside {
+                break;
+            }
+        }
+        let t = if inner { inside } else { outside };
+        *station = chord.bound(t, inner == (end == 0));
+    }
+    Ok(result)
+}
