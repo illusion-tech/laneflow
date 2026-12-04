@@ -579,6 +579,13 @@ Spatial contract 在本 ID 下解决。
 先对共用接点再对等转角弦链逐组去重排序，按原稠密参考分别验证编制和规范点列的双向拟合。
 去重和复核计入原逐边额度。选中时在 `sharedTurn` 或 `headingChain` 中记录 `deferredReferenceReview`。
 
+上述点列都未通过时，两点内部车道可重建端向补偿弦链，在各内点水平坐标相邻的
+可表示 `f32` 值中，用动态规划选取位移平方和最小且满足规范方向与弦长限制的点列。
+两端焊点使用原始坐标。
+从同一条边的 500,000 次坐标跃迁余额取至多 100,000 次，每次跃迁另计采样。
+选中的点列重验编制和规范方向、弦长、端向及稠密双向拟合，在
+`endCompensation` 下记录 `adjacentCoordinates`。整条边仍最多送审八个候选。
+
 [lust-direction-decision]: https://github.com/illusion-tech/laneflow/issues/790
 
 转换器先用原发射策略处理每条边。S1 可改变原失败内部边的分段和控制柄；

@@ -47,13 +47,31 @@ pub(super) fn closest_path(
     budget: &mut Units,
     transitions_left: &mut u64,
 ) -> Result<Option<Vec<Vec3>>> {
-    solve(
+    solve::<ADJACENT_WIDTH>(
         raw,
         clamps,
         budget,
         transitions_left,
         &mut false,
-        ADJACENT_WIDTH,
+        INTERIOR_ANGLE,
+        |i| vertices(raw[i]),
+    )
+}
+
+pub(super) fn closest_compact_path(
+    raw: &[Vec3],
+    clamps: [Vec3; 2],
+    budget: &mut Units,
+    transitions_left: &mut u64,
+    exhausted: &mut bool,
+) -> Result<Option<Vec<Vec3>>> {
+    solve::<ADJACENT_WIDTH>(
+        raw,
+        clamps,
+        budget,
+        transitions_left,
+        exhausted,
+        4.949_f64.to_radians(),
         |i| vertices(raw[i]),
     )
 }
@@ -69,13 +87,13 @@ pub(super) fn metric_path(
     budget.sample(
         (METRIC_WIDTH * (METRIC_WIDTH + 1) / 2 + 2 * METRIC_WIDTH) as u64 * raw.len() as u64,
     )?;
-    solve(
+    solve::<METRIC_WIDTH>(
         raw,
         clamps,
         budget,
         transitions_left,
         exhausted,
-        METRIC_WIDTH,
+        INTERIOR_ANGLE,
         |i| {
             let p = raw[i];
             let tangent = unit(sub(raw[i + 1], raw[i - 1])).unwrap_or([0.; 3]);
@@ -102,13 +120,13 @@ pub(super) fn metric_path(
     )
 }
 
-fn solve(
+fn solve<const WIDTH: usize>(
     raw: &[Vec3],
     clamps: [Vec3; 2],
     budget: &mut Units,
     transitions_left: &mut u64,
     exhausted: &mut bool,
-    width: usize,
+    interior_angle: f64,
     choices_at: impl Fn(usize) -> Vec<Vec3>,
 ) -> Result<Option<Vec<Vec3>>> {
     if !(3..=MAX_PIECES as usize + 1).contains(&raw.len()) {
@@ -118,7 +136,7 @@ fn solve(
         *exhausted = true;
         return Ok(None);
     }
-    budget.sample((width as u64 + 1) * raw.len() as u64)?;
+    budget.sample((WIDTH as u64 + 1) * raw.len() as u64)?;
     let last = raw.len() - 1;
     let choices = raw
         .iter()
@@ -139,7 +157,7 @@ fn solve(
         displacement: 0.,
     }]];
     for i in 1..=last {
-        let turn_limit = if i == 1 { END_ANGLE } else { INTERIOR_ANGLE };
+        let turn_limit = if i == 1 { END_ANGLE } else { interior_angle };
         let previous = layers.last().expect("initial state");
         let mut next = Vec::<State>::new();
         let mut slots = [usize::MAX; METRIC_WIDTH * METRIC_WIDTH];
@@ -168,7 +186,7 @@ fn solve(
                     displacement: parent.displacement + dot(offset, offset),
                 };
                 // 相同末两点带来的弦方向完全相同，后面的可行选择也相同。
-                let slot = &mut slots[parent.vertex * width + vertex];
+                let slot = &mut slots[parent.vertex * WIDTH + vertex];
                 if *slot == usize::MAX {
                     *slot = next.len();
                     next.push(state);
@@ -271,13 +289,13 @@ mod tests {
         let clamps = [[1., 0., 0.]; 2];
         for (mut remaining, expected) in [(1, false), (2, true)] {
             let mut stopped = false;
-            let solution = solve(
+            let solution = solve::<1>(
                 &points,
                 clamps,
                 &mut Units(1000),
                 &mut remaining,
                 &mut stopped,
-                1,
+                INTERIOR_ANGLE,
                 |i| vec![points[i]],
             )
             .unwrap();

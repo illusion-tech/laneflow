@@ -3,6 +3,7 @@
 use super::*;
 
 const CHORD: f64 = 0.102;
+const ROUNDING_WINDOW: u64 = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,8 @@ struct EndRule {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Parameters {
     ends: [Option<EndRule>; 2],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    adjacent_coordinates: bool,
 }
 
 struct End {
@@ -134,6 +137,7 @@ pub(super) fn search(
     original: quality::Fit,
     budget: &mut SearchBudget,
     pool: &mut ProposalPool,
+    remaining_transitions: Option<u64>,
 ) -> Result<()> {
     let &[start, finish] = source else {
         return Ok(());
@@ -148,6 +152,9 @@ pub(super) fn search(
     let length = norm(chord);
     let reversed = scale(axis, -1.);
     let exit = clamps[1].map(|v| scale(v, -1.));
+    let mut transitions_left = remaining_transitions
+        .unwrap_or_default()
+        .min(ROUNDING_WINDOW);
     for degrees in [2., 5.] {
         for entry in ends(start, axis, clamps[0], length, degrees, budget)? {
             for end in ends(finish, reversed, exit, length - entry.run, degrees, budget)? {
@@ -162,6 +169,35 @@ pub(super) fn search(
                     .chain(end.points.iter().rev())
                     .copied()
                     .collect();
+                let points = if let Some(remaining) = remaining_transitions {
+                    let [Some(a), Some(b)] = clamps else {
+                        continue;
+                    };
+                    let mut exhausted = false;
+                    let Some(rounded) = turn_rounding::closest_compact_path(
+                        &points,
+                        [a, b],
+                        &mut budget.sampling,
+                        &mut transitions_left,
+                        &mut exhausted,
+                    )?
+                    else {
+                        if exhausted {
+                            let limit = if remaining < ROUNDING_WINDOW {
+                                "remaining edge budget"
+                            } else {
+                                "end-compensation window"
+                            };
+                            return Err(Error::SumoModel(format!(
+                                "budget_stopped: {limit}, adjacent coordinates"
+                            )));
+                        }
+                        continue;
+                    };
+                    rounded
+                } else {
+                    points
+                };
                 let controls = line_controls(&points);
                 let Some(repaired) = attempt_for_profile(
                     start,
@@ -180,6 +216,7 @@ pub(super) fn search(
                             repaired,
                             method: Some(RecoveryMethod::EndCompensation(Parameters {
                                 ends: [entry.rule, end.rule],
+                                adjacent_coordinates: remaining_transitions.is_some(),
                             })),
                             controls,
                             kept_knot: None,
@@ -206,8 +243,12 @@ mod tests {
 
     #[test]
     fn two_clamps_rejoin_the_straight_source_under_compact_qualification() {
-        for sign in [-1., 1.] {
-            let source = [[120., 3., 250.], [124.51, 3., 250.]];
+        for (origin, sign, adjacent) in [
+            ([120., 3., 250.], -1., false),
+            ([120., 3., 250.], 1., false),
+            ([8192.3, 3., 2000.3], 1., true),
+        ] {
+            let source = [origin, add(origin, [4.51, 0., 0.])];
             let clamps = [Some(heading(sign * 35.8)), Some(heading(sign * 24.1))];
             assert!(candidates(&source, clamps).unwrap_or_default().is_empty());
             let items =
@@ -218,7 +259,7 @@ mod tests {
                 .expect("both compensated ends fit the source chord");
             assert!(matches!(
                 c.observation.method,
-                Some(RecoveryMethod::EndCompensation(_))
+                Some(RecoveryMethod::EndCompensation(p)) if p.adjacent_coordinates == adjacent
             ));
             assert!(
                 c.observation
@@ -234,6 +275,11 @@ mod tests {
             let path = line_points(&c.repaired.program).unwrap();
             assert_eq!([path.first(), path.last()], [source.first(), source.last()]);
             assert!(path.iter().all(|p| p[1] == 3.));
+            assert!(path.windows(3).all(|w| re::accepts_line_join(
+                GeometryDirectionProfile::Compact5Deg,
+                sub(w[1], w[0]),
+                sub(w[2], w[1]),
+            )));
             let canonical = path.iter().copied().map(quantize_vec3).collect::<Vec<_>>();
             assert!(
                 canonical
@@ -255,6 +301,30 @@ mod tests {
                     <= END_CLAMP_DEGREES
             );
         }
+    }
+
+    #[test]
+    fn an_empty_prior_transition_balance_cannot_authorize_adjacent_coordinates() {
+        let source = [[0.; 3], [4.51, 0., 0.]];
+        let clamps = [Some(heading(35.8)), Some(heading(24.1))];
+        let fit = quality::Fit {
+            curve_to_source_estimate_m: 0.3,
+            source_to_curve_estimate_m: 0.3,
+        };
+        let mut budget = SearchBudget {
+            partitions: Units(32_768),
+            sampling: Units(32_000_000),
+            fit: Units(32_000_000),
+        };
+        let mut pool = ProposalPool::default();
+        let error =
+            search(&source, clamps, 4.51, fit, &mut budget, &mut pool, Some(0)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("remaining edge budget, adjacent coordinates")
+        );
+        assert!(pool.programs.is_empty());
     }
 
     #[test]
