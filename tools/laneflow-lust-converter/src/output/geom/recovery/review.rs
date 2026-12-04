@@ -216,9 +216,10 @@ impl<'a> Review<'a> {
         direction: GeometryDirectionProfile,
         clamps: [Option<Vec3>; 2],
     ) -> Result<Vec<Candidate>> {
-        let (mut selected, mut stopped) = match strict {
-            Ok(items) => (items, self.stopped.take()),
-            Err(error) => (Vec::new(), Some(error)),
+        let mut stopped = match strict {
+            Ok(items) if !items.is_empty() => return Ok(items),
+            Ok(_) => self.stopped.take(),
+            Err(error) => Some(error),
         };
         let mut added = Vec::new();
         for item in self.deferred.take().expect("explicit shape recovery") {
@@ -232,7 +233,7 @@ impl<'a> Review<'a> {
                 }
             }
         }
-        if selected.is_empty() && added.is_empty() && !sparse.is_empty() {
+        if added.is_empty() && !sparse.is_empty() {
             let slots_exhausted =
                 || Error::SumoModel("review_budget_stopped: internal candidate slots".into());
             if self.remaining == 0 {
@@ -268,11 +269,12 @@ impl<'a> Review<'a> {
                 stopped = combine_stops(stopped, Some(slots_exhausted()));
             }
         }
-        if selected.is_empty() && added.is_empty() {
-            return stopped.map_or(Ok(selected), Err);
+        if added.is_empty() {
+            return stopped.map_or_else(|| Ok(Vec::new()), Err);
         }
         added.sort_by(|a, b| a.0.total_cmp(&b.0));
         let stop = stopped.map(|e| e.to_string());
+        let mut selected = Vec::with_capacity(added.len());
         for (_, mut candidate) in added {
             candidate.observation.shape_budget_stop.clone_from(&stop);
             selected.push(candidate);
@@ -435,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_recovery_keeps_strict_winners_first_and_ranks_deferred_items() {
+    fn strict_winners_skip_shape_recovery() {
         let batches = || {
             [
                 (
@@ -452,12 +454,26 @@ mod tests {
         assert_eq!(original.len(), 1);
         let candidates =
             expanded(batches(), 100_000, GeometryDirectionProfile::Compact5Deg).unwrap();
-        assert_eq!(candidates.len(), 3);
+        assert_eq!(candidates.len(), 1);
         assert_eq!(original[0].observation, candidates[0].observation);
         let report = serde_json::to_value(&candidates[0].observation).unwrap();
         assert!(report.get("sourceDeviation").is_none());
         assert!(report.get("shapeBudgetStop").is_none());
-        for (c, bend) in candidates[1..].iter().zip([0.33, 0.38]) {
+    }
+
+    #[test]
+    fn shape_recovery_ranks_deferred_items_when_strict_is_empty() {
+        let candidates = expanded(
+            [(
+                vec![proposal([25., 0., 0.38]), proposal([25., 0., 0.33])],
+                None,
+            )],
+            100_000,
+            GeometryDirectionProfile::Compact5Deg,
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 2);
+        for (c, bend) in candidates.iter().zip([0.33, 0.38]) {
             let evidence = &c.observation;
             let bound = evidence.source_deviation.as_ref().unwrap();
             assert!((bend..bend + 1e-7).contains(&bound.upper_m));
