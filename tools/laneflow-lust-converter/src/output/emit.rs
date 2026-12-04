@@ -1253,6 +1253,13 @@ pub(crate) mod observe {
 
     use crate::output::model::{ManeuverPath, Movement, TrafficPackage};
 
+    pub(in crate::output) fn accepts_arrival_mapping(
+        spatial: &crate::output::model::SpatialEdge,
+        program: &re::RoadEditingCurveProgram,
+    ) -> bool {
+        super::arrival::StationMap::measure(spatial, program, 0.).is_some()
+    }
+
     /// 一条车道图边的真实发射结果。
     pub(crate) enum EdgeEmission {
         Emitted(re::RoadEditingCurveProgram),

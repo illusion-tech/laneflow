@@ -347,6 +347,155 @@ fn arrival_adjustment_skips_a_removal_only_legal_after_quantization() {
 }
 
 #[test]
+fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
+    use crate::{
+        convert::{
+            arrival::{Arrivals, DestinationRoad},
+            topology::convert_network_topology_with_tll_and_profiles,
+        },
+        output::{emit, model::SpatialPackage},
+        sumo::{LUST_FRAME_ID, parse_sumo_network_xml},
+    };
+
+    let net = parse_sumo_network_xml(
+        r#"<net>
+        <location netOffset="0,0" convBoundary="-10,-10,10,10"/>
+        <edge id="R" from="A" to="B"><lane id="R_0" index="0" speed="3"
+            length="8.192" shape="0,0 8.192,0"/></edge>
+        <junction id="A" type="dead_end" incLanes="" intLanes=""/>
+        <junction id="B" type="dead_end" incLanes="R_0" intLanes=""/>
+        </net>"#,
+    )
+    .unwrap();
+    let (result, obs) = emit::observe::capture(|| {
+        convert_network_topology_with_tll_and_profiles(
+            &net,
+            &[],
+            &[],
+            &Default::default(),
+            ReportSource::unverified_unknown(),
+        )
+    });
+    result.unwrap();
+    let traffic = obs.traffic.unwrap();
+    let lane = &traffic.lane_graph.edges[0];
+    let positions = [400, 4096];
+    let mut arrivals = Arrivals::default();
+    arrivals.roads.insert(
+        lane.road.clone().unwrap(),
+        DestinationRoad {
+            reference_lane: "R_0".into(),
+            length_mm: 8192,
+            vehicles_at: positions
+                .into_iter()
+                .map(|mm| (mm, vec![mm.to_string()]))
+                .collect(),
+        },
+    );
+    let cuts = positions.map(|mm| f64::from(mm) / 1000. / lane.length);
+    let direction = GeometryDirectionProfile::Compact5Deg;
+    let compile = |points: Vec<Vec3>| {
+        let spatial = SpatialPackage {
+            format_version: "1",
+            frame_id: LUST_FRAME_ID.into(),
+            edges: vec![SpatialEdge {
+                traffic_edge_id: lane.id.clone(),
+                centerline: Centerline { points },
+                source_end_before_weld: None,
+            }],
+        };
+        emit::compile_with_arrivals(
+            &traffic,
+            &spatial,
+            &Default::default(),
+            &arrivals,
+            false,
+            direction,
+            None,
+        )
+    };
+
+    // 删除第二个折点后，400 mm 切口与前一折点相隔 100.784 mm。
+    // 大坐标下两端取整使这条弦缩至 99.805 mm。
+    let length = 1696. / 1024.;
+    let a = cuts[0] * length - 1321. / 65536.;
+    let d = 45. / 2048.;
+    let points =
+        [0., a, a + d, a + 2. * d, 0.625, length].map(|x| [10000. + 3. * x, 0., 10000. + 4. * x]);
+    let adjust = |action| knot::adjust(&points, &cuts, action, 1, |_, _| Some(())).unwrap();
+    let (removed, _) = adjust(knot::Action::Remove);
+    let error = compile(removed.clone()).err().unwrap().to_string();
+    assert!(error.contains("DegenerateSegment"), "{error}");
+    let (aligned, edits) = adjust(knot::Action::AlignRun);
+    let mut budget = Budget::default();
+    let clamps = [None, unit([3.09, 0., 4.])];
+    let source = SpatialEdge {
+        traffic_edge_id: lane.id.clone(),
+        centerline: Centerline {
+            points: points.to_vec(),
+        },
+        source_end_before_weld: None,
+    };
+    let station = |c: &RepairedCurve| emit::observe::accepts_arrival_mapping(&source, &c.program);
+    assert!(matches!(
+        knot::clearance(&aligned, &cuts),
+        knot::Clearance::Clear
+    ));
+    let reference = reference(&points, clamps, &mut budget).unwrap();
+    let mut qualify_seed = |path| {
+        qualify(
+            search::Shape {
+                points: path,
+                method: RecoveryMethod::ExternalArrival { seed: 0 },
+                station_error_m: 0.,
+            },
+            &points,
+            clamps,
+            &reference,
+            &mut budget,
+            &station,
+            (direction, None),
+        )
+        .unwrap()
+    };
+    // 仅检查整条未切分折线时，删点和初始种子都会通过。
+    assert!(!knot::blocked(&removed, &cuts));
+    assert!(knot::adjust(&removed, &cuts, knot::Action::Remove, 2, |_, _| Some(())).is_none());
+    let short = qualify_seed(removed);
+    let seed = qualify_seed(points.to_vec());
+    let candidate =
+        adjust_arrivals(&[seed], &points, clamps, &cuts, &station, &mut budget).unwrap();
+    assert_eq!(candidate.observation.arrival_knot_edits, edits);
+    let selected = line_points(&candidate.repaired.program).unwrap();
+    assert_eq!(selected, aligned);
+    let (artifact, mapped) = compile(selected).unwrap();
+    assert_eq!(
+        mapped
+            .lane(&lane.id)
+            .iter()
+            .map(|c| c.position_mm)
+            .collect::<Vec<_>>(),
+        positions
+    );
+    use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
+    let revision = checked_revision_with_spatial(
+        &artifact.network_lfca,
+        laneflow_static_network::SpatialBuildOption::RetainAvailable,
+    )
+    .unwrap();
+    let edge = edge_ordinal(&revision, &mapped.lane(&lane.id)[0].key).unwrap();
+    let pose = revision.spatial().unwrap().lane_pose().unwrap();
+    let geometry = pose.lane_geometry(edge).unwrap();
+    let [before, at] = geometry.points().last_chunk::<2>().unwrap();
+    let distance = (at.x - before.x).hypot(at.z - before.z);
+    assert!((distance - 0.109571).abs() < 1e-6);
+    // 未修改种子本身也可能遇到同一类量化短弦。
+    let from_short =
+        adjust_arrivals(&[short], &points, clamps, &cuts, &station, &mut budget).unwrap();
+    compile(line_points(&from_short.repaired.program).unwrap()).unwrap();
+}
+
+#[test]
 fn exhausted_fit_retains_only_the_fully_checked_prefix() {
     let (edge, clamps) = road(0.);
     let mut budget = Budget::default();

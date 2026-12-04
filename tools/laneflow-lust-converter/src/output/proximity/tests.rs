@@ -126,6 +126,28 @@ fn a_radial_join_preserves_whole_lane_coverage_on_both_sides() {
 }
 
 #[test]
+fn radial_coverage_at_the_radius_is_unproven_on_either_geometry() {
+    let incoming = [p(4090., 0.), p(4096., 0.)];
+    let source = [incoming[1], p(4099.20, 0.)];
+    let published = source.map(|point| point.map(|x| f64::from(x as f32)));
+    assert!(source[1][0] - source[0][0] < 3.2);
+    assert_eq!(published[1][0] - published[0][0], 3.2001953125);
+    let fixed = Lane {
+        width_m: 3.2,
+        ..lane(&incoming, &incoming)
+    };
+    for (old, new) in [(&source, &published), (&published, &source)] {
+        let changed = Lane {
+            width_m: 3.2,
+            ..lane(old, new)
+        };
+        for (a, b) in [(fixed, changed), (changed, fixed)] {
+            assert_eq!(pair(a, b, &mut 5000), Err(Rejection::Unproven));
+        }
+    }
+}
+
+#[test]
 fn curved_join_stays_radial_past_the_heading_cone() {
     let a = [p(-4., 0.), p(0., 0.)];
     let b = [a[1], p(0.25, 0.), p(0.5, 0.75), p(3., 4.)];

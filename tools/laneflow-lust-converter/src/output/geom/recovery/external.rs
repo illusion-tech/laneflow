@@ -424,8 +424,16 @@ fn adjust_arrivals(
         budget.take(Resource::Sampling, 16 * n + 22 * cuts.len())?;
         budget.take(Resource::Distance, 4 * n)?;
         let points = line_points(&candidate.repaired.program)?;
-        if !knot::blocked(&points, cuts) {
-            return None;
+        match knot::estimate(&points, cuts) {
+            knot::Gap::Clear => return None,
+            knot::Gap::Blocked => {}
+            knot::Gap::Borderline => {
+                budget.take(Resource::Sampling, 16 * n + 22 * cuts.len())?;
+                budget.take(Resource::Distance, 4 * n + 2 * cuts.len())?;
+                if !matches!(knot::clearance(&points, cuts), knot::Clearance::Short(..)) {
+                    return None;
+                }
+            }
         }
         seeds.push((seed, points));
     }
@@ -459,6 +467,11 @@ fn adjust_arrivals(
                     .windows(3)
                     .all(|w| re::accepts_line_join(direction, sub(w[1], w[0]), sub(w[2], w[1])))
                 {
+                    continue;
+                }
+                budget.take(Resource::Sampling, 16 * points.len() + 22 * cuts.len())?;
+                budget.take(Resource::Distance, 4 * points.len() + 2 * cuts.len())?;
+                if !matches!(knot::clearance(&points, cuts), knot::Clearance::Clear) {
                     continue;
                 }
                 let shape = search::Shape {
