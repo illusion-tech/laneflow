@@ -8,6 +8,7 @@ use crate::output::{
 };
 use laneflow_static_network::SharedNetworkRevision;
 
+mod bridge;
 mod meetings;
 type Point = [f64; 3];
 
@@ -373,8 +374,20 @@ pub(in crate::output::emit) fn check(
             if other == id || !trace.bounds.intersects(b.bounds) {
                 continue;
             }
-            let check = proximity::pair(trace.view(), b.view(), &mut remaining)
-                .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+            let check = proximity::pair(trace.view(), b.view(), &mut remaining);
+            let (check, bridge) = match check {
+                Err(proximity::Rejection::Unproven) => bridge::check(
+                    [id, other],
+                    &traces,
+                    traffic,
+                    geometry.full_traffic,
+                    shared,
+                    &mut remaining,
+                )
+                .map(|(c, via)| (c, Some(Box::new(via)))),
+                result => result.map(|c| (c, None)),
+            }
+            .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
             topology.record([id, other], &check.meetings, &mut report)?;
             report.neighbors.insert(
                 other.to_owned(),
@@ -382,6 +395,7 @@ pub(in crate::output::emit) fn check(
                     source_clearance_m: check.source_clearance_m,
                     published_clearance_m: check.published_clearance_m,
                     meetings: check.meetings,
+                    bridge,
                 },
             );
         }
