@@ -15,6 +15,7 @@ use laneflow_compiler::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(PartialEq)]
 pub(crate) struct Cut {
     pub position_mm: u32,
     pub key: String,

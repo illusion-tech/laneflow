@@ -6,6 +6,62 @@ use crate::convert::{
 use crate::output::geom::ReportSource;
 
 #[test]
+fn compact_preserves_sibling_arrivals_and_rejects_a_partially_shared_road() {
+    use crate::convert::{arrival::cut_key, routes::compiled};
+    use laneflow_compiler::GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};
+
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let run = |direction_profile, sibling_x: u32| {
+        let xml = format!(
+            r#"<net version="0.27"><location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+            <edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="120" shape="7983.332782155,9636.914939965 8004.526911286,9518.801397599"/></edge>
+            <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="5" shape="8004.526911286,9518.801397599 8005.41,9513.88"/></edge>
+            <edge id="C" from="J" to="Z">
+                <lane id="C_0" index="0" speed="3" length="27.79" shape="8005.41,9513.88 8010.87,9486.63"/>
+                <lane id="C_1" index="1" width="3" speed="3" length="28" shape="8020,9514 8020,9486"/>
+                <lane id="C_2" index="2" width="3" speed="3" length="28" shape="{sibling_x},9514 {sibling_x},9486"/>
+            </edge>
+            <junction id="X" type="dead_end" incLanes="" intLanes=""/>
+            <junction id="J" type="priority" incLanes="A_0" intLanes=":J_0_0"/>
+            <junction id="Z" type="dead_end" incLanes="C_0 C_1 C_2" intLanes=""/>
+            <connection from="A" to="C" fromLane="0" toLane="0" via=":J_0_0"/>
+            <connection from=":J_0" to="C" fromLane="0" toLane="0"/>
+        </net>"#
+        );
+        let due = r#"<routes><vehicle id="h66789c1:1" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
+        convert_static_from_inputs(
+            &xml,
+            "<additional/>",
+            &profiles,
+            [due, "<routes/>", "<routes/>"],
+            &TopologyConvertOptions {
+                direction_profile,
+                ..Default::default()
+            },
+            ReportSource::unverified_unknown(),
+        )
+    };
+    let result = run(Compact5Deg, 8024).unwrap().topology;
+    assert_eq!(result.geometry_recovery.len(), 1);
+    assert!(result.geometry_recovery.contains_key("sumo:C_0"));
+    let revision = compiled::checked_revision(&result.network_lfca).unwrap();
+    for lane in ["C_0", "C_1", "C_2"] {
+        assert!(compiled::edge_ordinal(&revision, &cut_key(lane, 13_895)).is_some());
+    }
+    // C_0 的形状不变。3 m 间距使 C_1 和 C_2 共用走廊，整路必须拒绝。
+    for (profile, x) in [(Balanced2Deg, 8024), (Compact5Deg, 8023)] {
+        let message = run(profile, x).unwrap_err().to_string();
+        assert!(
+            message.contains("DegenerateSegment") || message.contains("ApproximationNotConverged"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn independent_cut_repairs_accumulate_and_joint_controller_repairs_require_a_witness() {
     // 两条独立道路各有同一方向约束，相同中点切分分别可修。加入同一控制器后，
     // 每条道路的资格都须验证另一条的受控机动，单条提案不能恢复该控制器。

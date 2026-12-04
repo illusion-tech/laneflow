@@ -8,6 +8,7 @@ use laneflow_static_contract::FieldTag;
 
 mod assignments;
 mod external;
+pub(super) use assignments::FixedGeometry;
 pub(super) use external::{check_external_geometry, check_published_bindings};
 
 pub(super) fn path_edges(path: &ManeuverPath) -> impl Iterator<Item = &str> {
