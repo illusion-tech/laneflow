@@ -257,10 +257,14 @@ pub(crate) fn convert_network_packages(
     let origin = network.location.canonical_origin()?;
 
     let topology = normalize_junctions(network, &stub_weld_gate(options, &report_source))?;
-    let requests = options
+    let enable_shape = options
         .source_shape_recovery
         .enabled(options.emit_infeasibility_report)
-        .map(|_| RequestBindings::new(network, &topology));
+        .is_some();
+    let compact =
+        options.direction_profile == laneflow_compiler::GeometryDirectionProfile::Compact5Deg;
+    let requests = (enable_shape || compact && !options.emit_infeasibility_report)
+        .then(|| RequestBindings::new(network, &topology));
     let (signals, unclaimed_arms) =
         convert_signals(network, tll_programs, &topology.path_by_connection)?;
     let mut uncontrolled_paths = signals
@@ -422,7 +426,7 @@ pub(crate) fn convert_network_packages(
             arrivals,
             report_source.is_verified(),
             options.direction_profile,
-            requests.as_ref(),
+            requests.as_ref().map(|bindings| (bindings, enable_shape)),
         )?
     };
     Ok((artifacts, signal_health, cuts))

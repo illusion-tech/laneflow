@@ -141,6 +141,7 @@ fn internal_correspondence_obeys_all_projections_and_the_absolute_bound() {
         ends: [[false; 2]; 2],
         meeting: None,
         clearance: [0.; 2],
+        pad: 0.,
     };
     let bounds = || {
         let mut limits = correspondence::Limits::default();

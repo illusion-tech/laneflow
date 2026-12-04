@@ -149,17 +149,19 @@ impl<'a> Review<'a> {
         Ok(true)
     }
 
+    pub(super) fn baseline(&mut self) -> Result<quality::Fit> {
+        if let Some(fit) = self.baseline {
+            return Ok(fit);
+        }
+        let old = reference_points(self.reference);
+        let fit = quality::review_fit(&line_controls(&old), self.source, &mut self.budget)
+            .ok_or_else(review_stopped)?;
+        self.baseline = Some(fit);
+        Ok(fit)
+    }
+
     fn assess(&mut self, p: Proposal) -> Result<Checked> {
-        let baseline = match self.baseline {
-            Some(fit) => fit,
-            None => {
-                let old = reference_points(self.reference);
-                let fit = quality::review_fit(&line_controls(&old), self.source, &mut self.budget)
-                    .ok_or_else(review_stopped)?;
-                self.baseline = Some(fit);
-                fit
-            }
-        };
+        let baseline = self.baseline()?;
         let authored = line_points(&p.repaired.program).expect("emitted line program");
         let canonical = authored
             .iter()
@@ -174,6 +176,7 @@ impl<'a> Review<'a> {
                 RecoveryMethod::HeadingChain(_)
                     | RecoveryMethod::SourceTurn(_)
                     | RecoveryMethod::SharedTurn(_)
+                    | RecoveryMethod::PairedTurn(_)
                     | RecoveryMethod::MetricChords(_)
                     | RecoveryMethod::RankedTurn(_)
                     | RecoveryMethod::InternalAllocation(_)
