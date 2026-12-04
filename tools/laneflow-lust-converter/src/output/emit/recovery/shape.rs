@@ -379,8 +379,8 @@ pub(in crate::output::emit) fn check(
                 Err(proximity::Rejection::Unproven) => bridge::check(
                     [id, other],
                     &traces,
-                    traffic,
-                    geometry.full_traffic,
+                    &traffic.maneuver_paths,
+                    &geometry.full_traffic.maneuver_paths,
                     shared,
                     &mut remaining,
                 )

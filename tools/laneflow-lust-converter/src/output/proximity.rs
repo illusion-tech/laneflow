@@ -79,6 +79,8 @@ struct Region {
     spans: [[f64; 2]; 2],
     second_rank: usize,
     radial_join: bool,
+    /// 接续域是否触及各侧的远端。端点净距在数值误差内时为 None。
+    whole: [Option<bool>; 2],
 }
 
 struct Survey {
@@ -139,12 +141,15 @@ fn compare(
             return Err(Rejection::ChangedMeetings);
         }
         if footprints {
-            for (before, now) in old.spans.iter().zip(&new.spans) {
-                if (old.radial_join || new.radial_join)
-                    && (*before == [0., 1.]) != (*now == [0., 1.])
-                {
+            if old.radial_join || new.radial_join {
+                if old.whole.contains(&None) || new.whole.contains(&None) {
+                    return Err(Rejection::Unproven);
+                }
+                if old.whole != new.whole {
                     return Err(Rejection::ChangedCoverage);
                 }
+            }
+            for (before, now) in old.spans.iter().zip(&new.spans) {
                 if old.radial_join && new.radial_join {
                     continue;
                 }
@@ -227,6 +232,7 @@ fn survey(
                         spans: event.at.map(|s| [s, s]),
                         second_rank: 0,
                         radial_join: false,
+                        whole: [None; 2],
                     });
                 }
                 continue;
@@ -248,6 +254,7 @@ fn survey(
         let mut event = None;
         let mut spans = [[1.0_f64, 0.0_f64]; 2];
         let mut extent = [[usize::MAX, 0]; 2];
+        let mut end_gaps = [[f64::INFINITY; 2]; 2];
         let mut todo = vec![first];
         while let Some((cell, hit)) = todo.pop() {
             let chords = [lines[0].chords[cell[0]], lines[1].chords[cell[1]]];
@@ -270,13 +277,24 @@ fn survey(
                 )?;
                 spans[axis][0] = spans[axis][0].min(lo);
                 spans[axis][1] = spans[axis][1].max(hi);
-                for end in 0..2 {
+                for (end, nearest) in end_gaps[axis].iter_mut().enumerate() {
+                    // 只累积同一连通域内的实际端点净距。归一化投影的
+                    // 来源内界或发布外界都不能单独判定整边是否受接触。
+                    let terminal = if end == 0 {
+                        cell[axis] == 0
+                    } else {
+                        cell[axis] + 1 == lines[axis].chords.len()
+                    };
+                    if terminal {
+                        spend(remaining, 1)?;
+                        let gap =
+                            chords[1 - axis].nearest(chords[axis].point(end as f64)).0 - radius;
+                        *nearest = nearest.min(gap);
+                        continue;
+                    }
                     let mut neighbor = cell;
                     neighbor[axis] = if end == 0 {
-                        let Some(previous) = cell[axis].checked_sub(1) else {
-                            continue;
-                        };
-                        previous
+                        cell[axis] - 1
                     } else {
                         cell[axis] + 1
                     };
@@ -297,10 +315,16 @@ fn survey(
         let event = event.ok_or(Rejection::Unproven)?;
         let radial_join =
             event.kind == MeetingKind::Join && radial_join(lines, extent, event, remaining)?;
+        let whole = [0, 1].map(|axis| {
+            let far = usize::from(event.at[axis] == 0.);
+            let gap = end_gaps[axis][far];
+            (gap.abs() > pad).then_some(gap < 0.)
+        });
         regions.push(Region {
             event,
             spans,
             radial_join,
+            whole,
             second_rank: 0,
         });
     }

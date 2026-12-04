@@ -71,15 +71,111 @@ impl Arcs {
 }
 
 pub(super) fn blocked(points: &[Vec3], cuts: &[f64]) -> bool {
+    matches!(estimate(points, cuts), Gap::Blocked)
+}
+
+pub(super) enum Gap {
+    Blocked,
+    Borderline,
+    Clear,
+}
+
+pub(super) fn estimate(points: &[Vec3], cuts: &[f64]) -> Gap {
     let arc = Arcs::of(points);
     // 切点即使量化到同一个 f32 位置，只要 binary64 站位不同也会产生短段。
     // 上界扣除与原圆角查询相同的坐标和毫米站位余量。
     let radius = points.iter().copied().map(norm).fold(0., f64::max);
     let margin = 4. * radius * f64::from(f32::EPSILON) + 0.001;
-    cuts.iter().any(|&u| {
+    let mut result = Gap::Clear;
+    for &u in cuts {
         let (_, gap) = arc.closest(u);
-        gap > 0. && gap < MINIMUM - margin
-    })
+        if gap > 0. && gap < MINIMUM - margin {
+            return Gap::Blocked;
+        }
+        if gap > 0. && gap <= MINIMUM + margin {
+            result = Gap::Borderline;
+        }
+    }
+    result
+}
+
+pub(super) enum Clearance {
+    Clear,
+    /// 编译器必拒的量化短弦，且一端为切点，另一端为可定位折点。
+    Short(f64, usize),
+    Rejected,
+}
+
+/// 独立零偏移 Line。按 LaneCuts 的全长定位，再按编译器的逐弦站位
+/// 插值并量化。原池仅凭 Short 启动调整，调整结果必须为 Clear。
+pub(super) fn clearance(points: &[Vec3], cuts: &[f64]) -> Clearance {
+    if points.len() < 2 {
+        return Clearance::Rejected;
+    }
+    let arc = Arcs::of(points);
+    let mut cuts = cuts.iter().map(|&u| (u, u * arc.mapped)).peekable();
+    let mut previous = points[0];
+    let mut incoming = None;
+    let mut valid = true;
+    let mut emit = |point, adjacent: Option<(f64, usize)>| {
+        let from = quantize_vec3(previous);
+        let to = quantize_vec3(point);
+        let chord = sub(to.map(f64::from), from.map(f64::from));
+        let length = quantized_chord_meters(from, to);
+        if length <= QUANTIZED_MIN_SEGMENT_METERS
+            && let Some((u, k)) = adjacent
+        {
+            return Some(Clearance::Short(u, k));
+        }
+        valid &= norm(sub(point, previous)) > MINIMUM
+            && length > QUANTIZED_MIN_SEGMENT_METERS
+            && incoming.is_none_or(|d| {
+                re::accepts_line_join(GeometryDirectionProfile::Compact5Deg, d, chord)
+            });
+        previous = point;
+        incoming = Some(chord);
+        None
+    };
+    for (i, (w, s)) in points.windows(2).zip(arc.prefix.windows(2)).enumerate() {
+        let delta = sub(w[1], w[0]);
+        let mut start = s[0];
+        let mut last = None;
+        while let Some((u, cut)) = cuts.next_if(|&(_, x)| x <= s[1]) {
+            if cut <= start {
+                return Clearance::Rejected;
+            }
+            start = cut;
+            if cut < s[1] {
+                let t = (cut - s[0]) / (s[1] - s[0]);
+                if let Some(short) =
+                    emit(add(w[0], scale(delta, t)), last.is_none().then_some((u, i)))
+                {
+                    return short;
+                }
+                last = Some((u, i + 1));
+            }
+        }
+        // 只有站位完全相等才复用折点。Line 求值在 t=1 时也先作差再相加。
+        if let Some(short) = emit(add(w[0], delta), last) {
+            return short;
+        }
+    }
+    if valid && cuts.next().is_none() {
+        Clearance::Clear
+    } else {
+        Clearance::Rejected
+    }
+}
+
+#[test]
+fn fragments_between_two_interior_cuts_need_clearance_in_both_precisions() {
+    let points = [10000.0004, 10001.0004].map(|x| [x, 0., 0.]);
+    let legal = |cuts: &[f64]| matches!(clearance(&points, cuts), Clearance::Clear);
+    assert!(legal(&[0.25]));
+    assert!(legal(&[0.34999]));
+    // 两切口量化后相距 100.586 mm，但原始弦长仅 99.990 mm。
+    assert!(!legal(&[0.25, 0.34999]));
+    assert!(legal(&[0.25, 0.351]));
 }
 
 fn gradient(p: &[Vec3], k: usize, u: f64) -> Option<Vec3> {
@@ -218,6 +314,7 @@ pub(super) fn adjust(
     fixed: usize,
     mut charge: impl FnMut(usize, usize) -> Option<()>,
 ) -> Option<(Vec<Vec3>, Vec<Edit>)> {
+    let missing_edge = fixed == 1;
     let fixed = if action == Action::AlignTerminalRun {
         2
     } else {
@@ -244,7 +341,20 @@ pub(super) fn adjust(
                 (gap > 0. && gap < MINIMUM + 0.0007).then_some((fraction, k, gap))
             })
             .max_by(|a, b| a.2.total_cmp(&b.2));
-        let Some((fraction, k, _)) = nearest else {
+        let (fraction, k) = if let Some((u, k, _)) = nearest {
+            (u, k)
+        } else if missing_edge && edits.is_empty() {
+            // 原缺边的整池已证明必被阻塞。净距未捕获首个目标时，
+            // 用真实短弦定位；原成功边和任何后续编辑仍保持原顺序。
+            charge(
+                16 * points.len() + 22 * cuts.len(),
+                4 * points.len() + 2 * cuts.len(),
+            )?;
+            let Clearance::Short(u, k) = clearance(&points, cuts) else {
+                return None;
+            };
+            (u, k)
+        } else {
             return (!edits.is_empty()).then_some((points, edits));
         };
         if k < fixed || k + fixed >= points.len() || edits.len() == 12 {
