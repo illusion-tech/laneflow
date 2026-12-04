@@ -78,11 +78,12 @@ git config --bool --get laneflow.telemetry.enabled
 
 `art` 通过 `<git-dir>/art/active-run.json` 维护每个 worktree 独立的活跃 Run 状态，多 worktree 并行开发互不干扰。
 
-1. **开工启动 Run**：
+1. **开工启动 Run 并固定日志边界**：
    ```powershell
    art run start --task gh:illusion-tech/laneflow#<issue> --role <implementation|review|research|verification|triage> --harness <harness_id> --harness-version <ver>
    ```
    记录返回的 `run_<26 位小写 Crockford Base32 ULID>`（也可随时通过 `art run status --json` 读取）。
+   **跨任务复用同一会话时（遵守 `docs/design/agent-run-telemetry.md` §2.2）**：必须在开工时同步记录来源会话标识与起始游标/基线（如 Antigravity 记录起始 `step_index` 或起始毫秒时间戳），作为收尾切片边界，禁止在收尾时把整份历史会话日志重复导入新 Run。
 2. **提交写入 `Agent-Run:` 并关联 OID**：
    - 在 commit message 的末尾 trailer 段，将 `Agent-Run: <run_id>` 紧跟写在 `Model:` 的下一行、`Refs:` / `Closes:` 之前：
      ```text
@@ -95,18 +96,22 @@ git config --bool --get laneflow.telemetry.enabled
      ```powershell
      art run link-commit
      ```
-3. **导入日志与收尾**：
-   - 若当前 Harness 已有受支持适配器（如 `codex`、`claude-code`、`antigravity`），先干跑脱敏校验再导入：
+3. **按本 Run 边界导入日志与收尾**：
+   - 若当前 Harness 已有受支持适配器（如 `codex`、`claude-code`、`antigravity`），先干跑脱敏校验再导入，且**必须限定为本 Run 的日志范围**（同一会话跨多任务时严禁整文件重导；例如 Antigravity 须使用 `--from-step` / `--to-step` 或 `--since-ms` / `--until-ms` 切片，会话终止/中止时按需附加 `--finalize`）：
      ```powershell
-     art ingest inspect <codex|claude-code|antigravity> --file <log-file>
-     art ingest <codex|claude-code|antigravity> --file <log-file>
+     art ingest inspect <codex|claude-code|antigravity> --file <log-file> [--from-step <N> --to-step <M> | --since-ms <MS> --until-ms <MS>]
+     art ingest <codex|claude-code|antigravity> --file <log-file> [--from-step <N> --to-step <M> | --since-ms <MS> --until-ms <MS>]
      ```
-     （`antigravity` 支持 `--from-step` / `--to-step` / `--since-ms` / `--until-ms` 切片与终止会话时的 `--finalize`。）
-   - 若当前 Harness 尚无适配器，不伪造 token，如实保留 Run 元数据与完整度缺口，并执行第 4 节建单跟踪。
-   - 任务结束时（**无论成功、失败或取消都必须记录**）：
-     ```powershell
-     art run end --status <succeeded|failed|cancelled|aborted|incomplete>
-     ```
+     若跨任务长会话无法可靠划定本 Run 边界，不得盲目整文件导入，应显式以 `--completeness partial --gap-reason <reason>` 收尾并记录缺口。
+   - **任务结果（`--status`）与遥测完整度（`--completeness`）须分别表达**（`art run end` 默认 `--completeness complete`，不会因缺少用量而自动降级）：
+     - 已完整导入本 Run 日志的常规收尾（**无论成功、失败或取消都必须记录**）：
+       ```powershell
+       art run end --status <succeeded|failed|cancelled|aborted|incomplete>
+       ```
+     - 当前 Harness 尚无适配器时，不伪造 token，收尾时**必须显式写入完整度与缺口原因**，并执行第 4 节建单跟踪：
+       ```powershell
+       art run end --status <succeeded|failed|cancelled|aborted|incomplete> --completeness partial --gap-reason unsupported_harness_adapter
+       ```
 4. **PR 经 Merge Queue Rebase 合入 `main` 后回填**：
    ```powershell
    art sync pr --pr <pr_number> --pr-range <base>..<pr_head> --main-range <main_before>..<main_after> --task gh:illusion-tech/laneflow#<issue>
@@ -119,7 +124,7 @@ git config --bool --get laneflow.telemetry.enabled
 
 当开关已开启，且当前会话使用的已登记 `harness_id` 尚无对应的 `art ingest` 适配器时：
 
-1. 本次任务仍完整执行 `art run start` → `Agent-Run:` → `art run link-commit` → `art run end`，保留结构化元数据与缺口。
+1. 本次任务仍完整执行 `art run start` → `Agent-Run:` → `art run link-commit` → `art run end --status <status> --completeness partial --gap-reason unsupported_harness_adapter`，确保 `art report doctor` 与汇总报告显式呈现完整度缺口。
 2. 先在 `illusion-tech/agent-run-tracker` 查重，避免重复建单：
    ```powershell
    gh issue list --repo illusion-tech/agent-run-tracker --search "<harness_id>" --state all

@@ -417,12 +417,19 @@ fn agent_run_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
             None,
         ));
     }
-    if model.len() == 1 && agent_runs.len() == 1 && agent_runs[0] != model[0] + 1 {
-        errors.push(doc.diagnostic_at(
-            trailers[agent_runs[0]].line,
-            "`Agent-Run:` 必须紧跟在 `Model:` 的下一行",
-            None,
-        ));
+    if model.len() == 1 && agent_runs.len() == 1 {
+        let adjacent_in_trailers = agent_runs[0] == model[0] + 1;
+        let adjacent_in_source = match (trailers[model[0]].line, trailers[agent_runs[0]].line) {
+            (Some(model_line), Some(agent_run_line)) => agent_run_line == model_line + 1,
+            _ => false,
+        };
+        if !adjacent_in_trailers || !adjacent_in_source {
+            errors.push(doc.diagnostic_at(
+                trailers[agent_runs[0]].line,
+                "`Agent-Run:` 必须紧跟在 `Model:` 的下一行",
+                None,
+            ));
+        }
     }
     if let Some(position) = agent_runs
         .iter()
