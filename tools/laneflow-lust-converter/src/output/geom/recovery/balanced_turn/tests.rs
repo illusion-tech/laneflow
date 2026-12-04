@@ -18,13 +18,12 @@ fn clamps() -> [Option<Vec3>; 2] {
 fn six_chords_require_explicit_fit_and_single_edge_eligibility() {
     for (recover, eligible) in [(true, false), (false, true)] {
         assert!(
-            internal_candidates(&SOURCE, clamps(), PROFILE, recover, || eligible
-                .then_some(3.2))
-            .unwrap()
-            .is_empty()
+            internal_candidates(&SOURCE, clamps(), PROFILE, recover, || eligible)
+                .unwrap()
+                .is_empty()
         );
     }
-    let result = internal_candidates(&SOURCE, clamps(), PROFILE, true, || Some(3.2)).unwrap();
+    let result = internal_candidates(&SOURCE, clamps(), PROFILE, true, || true).unwrap();
     let c = result.first().expect("six legal chords");
     assert!(matches!(
         c.observation.method,
@@ -74,7 +73,7 @@ fn strict_fit_is_possible_for_a_turn_with_heading_reversals() {
         unit([0.530256594, 0., 0.847837216]),
     ];
     let pick = |relaxed| {
-        internal_candidates(&points, ends, PROFILE, relaxed, || Some(3.2))
+        internal_candidates(&points, ends, PROFILE, relaxed, || true)
             .unwrap()
             .remove(0)
     };
@@ -123,7 +122,7 @@ fn extra_length_in_the_middle_closes_an_asymmetric_turn() {
         unit([0.644511171, 0., -0.764594893]),
         unit([0.990874492, 0., 0.134787763]),
     ];
-    let pool = internal_candidates(&points, ends, PROFILE, true, || Some(3.2)).unwrap();
+    let pool = internal_candidates(&points, ends, PROFILE, true, || true).unwrap();
     let obs = &pool.first().unwrap().observation;
     assert!(matches!(
         obs.method,

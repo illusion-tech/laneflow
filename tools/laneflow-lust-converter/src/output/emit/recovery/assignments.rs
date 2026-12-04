@@ -237,17 +237,7 @@ fn select_component<'a>(
                         geometry.direction,
                         geometry.enable_shape && spatial.source_end_before_weld.is_none(),
                         // 有双边机动时保留严格、显式和配对三轮的原顺序。
-                        || {
-                            if has_failed_pair(traffic, &component) {
-                                return None;
-                            }
-                            traffic
-                                .lane_graph
-                                .edges
-                                .iter()
-                                .find(|edge| edge.id == id)
-                                .map(|e| e.width)
-                        },
+                        || !has_failed_pair(traffic, &component),
                     )
                 };
                 if !original.as_ref().is_ok_and(|pool| !pool.is_empty())
