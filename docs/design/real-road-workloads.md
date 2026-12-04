@@ -395,7 +395,7 @@ p = floor((2*j + 1) * L / (2*K))
 转换器按归一化弧长配对焊接前的来源折线与实际发射的车道中心线，检查两条折线全部折点
 之间的行驶方向与最大位置偏差。相邻折点间的位置差是仿射函数，距离上界由区间端点给出。
 现行规则要求此偏差、坐标量化误差和半毫米站位舍入误差之和至多 50 mm。
-[可选来源偏差设计](#source-shape-recovery) 将沿线形状和实际到达位置分别核验。
+[可选来源偏差设计][source-shape]将沿线形状和实际到达位置分别核验。
 共享走廊上的平行车道以各自中心线核对偏差，以共同参考线生成切点站位。
 
 先固定 §4 的人口，再按（原车道、`p`）汇集所有已证的候选内点，按行驶方向排序，
@@ -757,7 +757,7 @@ $W\times C_{\rm ref}$ 上界仍为 $36\times 512$。
 **原成功外部车道的到达切分。** 两档均可在固定端点下调整单车道路段的原成功程序。
 显式 5° 档还可调整多车道路段上原成功的车道，条件是按完整来源判定，
 同路所有车道都使用各自独立的参考线。任两条成员共用走廊便排除整条道路。
-[多车道路段的适用范围](https://github.com/illusion-tech/laneflow/issues/1664)
+[多车道路段的适用范围][lust-seam-study]
 
 编译诊断为切片退化或几何细分未收敛时，在全网端点方向下单独重放该车道。
 带实际到达站位须能复现原诊断，去掉站位须能编译。保留原首末两条端点弦，
@@ -1618,6 +1618,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-arrival-cuts]: #lust-arrival-cuts
 [lust-lateral-support]: #lust-lateral-support
 [lust-seam-study]: https://github.com/illusion-tech/laneflow/issues/1664
+[source-shape]: #source-shape-recovery
 [lust-lateral-issue]: https://github.com/illusion-tech/laneflow/issues/1652
 [lust-travel-budget]: https://github.com/illusion-tech/laneflow/issues/1668
 [lust-lateral-straight]: https://github.com/lcodeca/LuSTScenario/blob/c4bd5bd3751d426d42a9a1749c815e47ea188549/scenario/lust.net.xml#L43455-L43459
