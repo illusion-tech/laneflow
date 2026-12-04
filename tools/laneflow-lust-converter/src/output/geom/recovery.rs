@@ -449,10 +449,12 @@ fn short_candidates_for_profile(
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
     // 惰性搜索：先选原有资格程序。紧凑档候选共用该边剩余的三域额度；
     // 所有阶段合计审查至多八项，局部耗尽仍允许后检已保留的候选。
+    let mut deferred = Vec::new();
     let additional = [
         CompactFamily::HeadingChain,
         CompactFamily::SharedTurn,
         CompactFamily::EndCompensation,
+        CompactFamily::DenseSharedTurn,
     ]
     .into_iter()
     .take_while(|_| compact)
@@ -476,7 +478,9 @@ fn short_candidates_for_profile(
                 old_fit,
                 &mut budget,
                 &mut pool,
-                direction,
+                shared_turn::ReviewPolicy::Compact {
+                    retained: &mut deferred,
+                },
             )
             .unwrap_or_else(Some),
             CompactFamily::EndCompensation => end_compensation::search(
@@ -488,37 +492,35 @@ fn short_candidates_for_profile(
                 &mut pool,
             )
             .err(),
+            CompactFamily::DenseSharedTurn => {
+                let mut stopped = None;
+                for p in deferred.drain(..) {
+                    // 规范点列的构造、至多三条已保留点列的去重比较与排序。
+                    if let Err(e) = budget
+                        .sampling
+                        .sample((5 * (p.controls.len() + 1) + 8) as u64)
+                    {
+                        stopped = Some(e);
+                        break;
+                    }
+                    pool.insert(p, old_length[0]);
+                }
+                stopped
+            }
         };
         (pool.programs, stop)
     });
-    let mut stopped = None;
-    let mut remaining = POOL;
-    for (proposals, stop) in std::iter::once((strict, strict_stop)).chain(additional) {
-        stopped = combine_stops(stopped, stop);
-        let mut candidates = Vec::new();
-        for p in proposals.into_iter().take(remaining) {
-            remaining -= 1;
-            match review.qualify(p) {
-                Ok(Some(c)) => candidates.push(c),
-                Ok(None) => {}
-                Err(_) if compact && !candidates.is_empty() => return Ok(candidates),
-                Err(error) => return Err(error),
-            }
-        }
-        if !candidates.is_empty() {
-            return Ok(candidates);
-        }
-        if remaining == 0 {
-            break;
-        }
-    }
-    stopped.map_or_else(|| Ok(Vec::new()), Err)
+    review.select(
+        std::iter::once((strict, strict_stop)).chain(additional),
+        compact,
+    )
 }
 
 enum CompactFamily {
     HeadingChain,
     SharedTurn,
     EndCompensation,
+    DenseSharedTurn,
 }
 
 fn combine_stops(previous: Option<Error>, current: Option<Error>) -> Option<Error> {
@@ -638,7 +640,7 @@ fn search(
             old_fit,
             budget,
             &mut pool,
-            GeometryDirectionProfile::Balanced2Deg,
+            shared_turn::ReviewPolicy::Balanced,
         )?
     } else {
         None
