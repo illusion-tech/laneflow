@@ -389,13 +389,18 @@ fn qualify(
     if stations.is_empty() {
         return Ok(None);
     }
-    let Some(proposal) = refit(
-        &spatial.centerline.points,
-        [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
-        &original.program,
-        &stations,
-    )?
-    else {
+    let source = &spatial.centerline.points;
+    let clamps = [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)];
+    let mut proposal = refit(source, clamps, &original.program, &stations)?;
+    if proposal.is_none() && geometry.direction == GeometryDirectionProfile::Compact5Deg {
+        let fractions = original_cuts
+            .lane(id)
+            .iter()
+            .map(|c| f64::from(c.position_mm) / 1_000. / edge.length)
+            .collect::<Vec<_>>();
+        proposal = geom::recovery::arrival::align(source, clamps, &original.program, &fractions)?;
+    }
+    let Some(proposal) = proposal else {
         return Ok(None);
     };
     if arrival::StationMap::measure(spatial, &proposal.repaired.program, 0.).is_none() {

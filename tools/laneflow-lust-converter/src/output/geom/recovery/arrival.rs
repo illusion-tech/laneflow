@@ -1,4 +1,4 @@
-//! 保留原始端点弦及其切向，仅消除紧邻真实到达站位的发射折点。
+//! 保留原始端点弦及其切向，删除或对齐紧邻真实到达站位的发射折点。
 
 use super::*;
 
@@ -6,6 +6,8 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArrivalKnotEvidence {
     pub(crate) removed_program_knots: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    aligned_knots: Vec<knot::Edit>,
     original_fit_m: quality::Fit,
     reference_fit_m: quality::Fit,
     candidate_fit_m: quality::Fit,
@@ -89,12 +91,70 @@ pub(in crate::output) fn refit(
     if removed_program_knots.is_empty() {
         return Ok(None);
     }
+    review(
+        source,
+        clamps,
+        points,
+        sink,
+        removed_program_knots,
+        Vec::new(),
+    )
+}
+
+const MAX_ALIGNED_SPANS: usize = 12;
+
+pub(in crate::output) fn align(
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    original: &re::RoadEditingCurveProgram,
+    fractions: &[f64],
+) -> Result<Option<ArrivalProgram>> {
+    if !(2..=MAX_ALIGNED_SPANS + 1).contains(&source.len())
+        || source.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
+    {
+        return Ok(None);
+    }
+    let Some(points) = line_points(original).filter(|p| p.len() <= 512) else {
+        return Ok(None);
+    };
+    let Some((adjusted, edits)) =
+        knot::adjust(&points, fractions, knot::Action::AlignKnot, 2, |_, _| {
+            Some(())
+        })
+    else {
+        return Ok(None);
+    };
+    let mut sink = EmissionSink::new(points[0]);
+    for &point in &adjusted[1..] {
+        if sink
+            .push_for_profile(point, GeometryDirectionProfile::Compact5Deg)
+            .is_err()
+        {
+            return Ok(None);
+        }
+    }
+    review(source, clamps, points, sink, Vec::new(), edits)
+}
+
+fn review(
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    points: Vec<Vec3>,
+    sink: EmissionSink,
+    removed_program_knots: Vec<usize>,
+    aligned_knots: Vec<knot::Edit>,
+) -> Result<Option<ArrivalProgram>> {
     let repaired = RepairedCurve {
         program: re::RoadEditingCurveProgram::try_new(point3(points[0])?, sink.segments)?,
         quantized_arc_meters: sink.total_arc_meters,
     };
     let spans = repair_spans(source)?;
-    if spans.len() > MAX_SPANS {
+    let limit = if aligned_knots.is_empty() {
+        MAX_SPANS
+    } else {
+        MAX_ALIGNED_SPANS
+    };
+    if spans.len() > limit {
         return Ok(None);
     }
     let controls = spans
@@ -132,6 +192,7 @@ pub(in crate::output) fn refit(
         repaired,
         evidence: ArrivalKnotEvidence {
             removed_program_knots,
+            aligned_knots,
             original_fit_m,
             reference_fit_m,
             candidate_fit_m,

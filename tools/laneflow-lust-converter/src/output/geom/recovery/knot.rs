@@ -1,0 +1,234 @@
+//! 真实到达点过于接近既有折点时，改变折线，保留声明站位与映射公式。
+use super::*;
+mod cap;
+pub(in crate::output) use cap::align_cap;
+
+pub(super) const MAX_CUTS: usize = 64;
+const MINIMUM: f64 = laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS as f64;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Action {
+    Remove,
+    AlignKnot,
+    AlignRun,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Edit {
+    fraction: f64,
+    action: Action,
+    first: usize,
+    last: usize,
+    knot: usize,
+}
+
+// LaneCuts 使用 hypot 全长。编译器使用 sqrt(dot) 逐弦累加，只在精确相等时复用折点。
+struct Arcs {
+    prefix: Vec<f64>,
+    mapped: f64,
+}
+
+fn mapped_length(delta: Vec3) -> f64 {
+    delta[0].hypot(delta[1]).hypot(delta[2])
+}
+
+impl Arcs {
+    fn of(points: &[Vec3]) -> Self {
+        let mut prefix = Vec::with_capacity(points.len());
+        let (mut compiled, mut mapped) = (0., 0.);
+        prefix.push(0.);
+        for pair in points.windows(2) {
+            let delta = sub(pair[1], pair[0]);
+            compiled += norm(delta);
+            mapped += mapped_length(delta);
+            prefix.push(compiled);
+        }
+        Self { prefix, mapped }
+    }
+
+    fn gap(&self, u: f64, k: usize) -> f64 {
+        self.prefix[k] - u * self.mapped
+    }
+
+    fn closest(&self, u: f64) -> (usize, f64) {
+        let k = self
+            .prefix
+            .partition_point(|&x| x < u * self.mapped)
+            .clamp(1, self.prefix.len() - 1);
+        let before = self.gap(u, k - 1).abs();
+        let after = self.gap(u, k).abs();
+        if after < before {
+            (k, after)
+        } else {
+            (k - 1, before)
+        }
+    }
+}
+
+pub(super) fn blocked(points: &[Vec3], cuts: &[f64]) -> bool {
+    let arc = Arcs::of(points);
+    // 切点即使量化到同一个 f32 位置，只要 binary64 站位不同也会产生短段。
+    // 上界扣除与原圆角查询相同的坐标和毫米站位余量。
+    let radius = points.iter().copied().map(norm).fold(0., f64::max);
+    let margin = 4. * radius * f64::from(f32::EPSILON) + 0.001;
+    cuts.iter().any(|&u| {
+        let (_, gap) = arc.closest(u);
+        gap > 0. && gap < MINIMUM - margin
+    })
+}
+
+fn gradient(p: &[Vec3], k: usize, u: f64) -> Option<Vec3> {
+    let before = unit(sub(p[k], p[k - 1]))?;
+    let after = unit(sub(p[k + 1], p[k]))?;
+    Some(add(scale(before, 1. - u), scale(after, u)))
+}
+
+#[test]
+fn exact_cut_preserves_endpoint_chords_and_checks_every_station() {
+    let points = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [2., 0., 0.],
+        [3., 0., 0.],
+        [4., 0., 0.],
+    ];
+    let fraction = 2.037 / 4.;
+    let run = |cuts: &[f64]| adjust(&points, cuts, Action::AlignKnot, 2, |_, _| Some(()));
+    let (aligned, edits) = run(&[fraction]).unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(aligned[..2], points[..2]);
+    assert_eq!(aligned[3..], points[3..]);
+    assert_eq!(Arcs::of(&aligned).gap(fraction, 2), 0.);
+    assert!(!blocked(&aligned, &[fraction]));
+    assert!(run(&[fraction, 1.02 / 4.]).is_none());
+}
+
+fn align(
+    points: &mut [Vec3],
+    edit: Edit,
+    charge: &mut impl FnMut(usize, usize) -> Option<()>,
+) -> Option<()> {
+    let (u, k) = (edit.fraction, edit.knot);
+    let axis = gradient(points, k, 0.5)?;
+    let mut gap_at = |points: &[Vec3]| {
+        charge(16 * points.len() + 32, 5 * points.len() + 12)?;
+        Some(Arcs::of(points).gap(u, k))
+    };
+    for _ in 0..12 {
+        let gap = gap_at(points)?;
+        if gap.abs() < 1e-11 {
+            break;
+        }
+        for p in &mut points[edit.first..=edit.last] {
+            *p = sub(*p, scale(axis, gap));
+        }
+    }
+    // 世界坐标的一步舍入可能大于累计站位的一步。交替取次轴的邻值，并在主轴补偿残差。
+    let g = gradient(points, k, u)?;
+    let major = if g[0].abs() > g[2].abs() { 0 } else { 2 };
+    let minor = 2 - major;
+    let base = points[k];
+    if gap_at(points)?.abs() > 1e-8 || g[major].abs() < 0.5 {
+        return None;
+    }
+    // 微调只影响相邻两弦。缓存未动的弦长，并严格按原次序累加尾部。
+    charge(16 * points.len() + 32, 5 * points.len() + 12)?;
+    let head = Arcs::of(&points[..k]);
+    let tail = points[k + 1..]
+        .windows(2)
+        .map(|w| mapped_length(sub(w[1], w[0])))
+        .collect::<Vec<_>>();
+    let (mut lower, mut upper) = (base[minor], base[minor]);
+    for step in 0..=256 {
+        points[k] = base;
+        if step % 2 == 1 {
+            lower = lower.next_down();
+            points[k][minor] = lower;
+        } else if step != 0 {
+            upper = upper.next_up();
+            points[k][minor] = upper;
+        }
+        for _ in 0..3 {
+            charge(64 + tail.len(), 5)?;
+            let before = sub(points[k], points[k - 1]);
+            let after = sub(points[k + 1], points[k]);
+            let prefix = head.prefix[k - 1] + norm(before);
+            let mapped = head.mapped + mapped_length(before) + mapped_length(after);
+            let gap = prefix - u * tail.iter().fold(mapped, |s, d| s + d);
+            if gap == 0. {
+                return Some(());
+            }
+            let next = points[k][major] - gap / g[major];
+            if next == points[k][major] {
+                break;
+            }
+            points[k][major] = next;
+        }
+    }
+    None
+}
+
+pub(super) fn adjust(
+    points: &[Vec3],
+    cuts: &[f64],
+    action: Action,
+    fixed: usize,
+    mut charge: impl FnMut(usize, usize) -> Option<()>,
+) -> Option<(Vec<Vec3>, Vec<Edit>)> {
+    if cuts.len() > MAX_CUTS
+        || points.len() <= 2 * fixed
+        || points.iter().any(|p| p[1] != points[0][1])
+    {
+        return None;
+    }
+    let mut points = points.to_vec();
+    let mut edits = Vec::new();
+    for _ in 0..=12 {
+        charge(
+            16 * points.len() + 22 * cuts.len() + 32,
+            5 * points.len() + 12,
+        )?;
+        let arc = Arcs::of(&points);
+        let nearest = cuts
+            .iter()
+            .filter_map(|&fraction| {
+                let (k, gap) = arc.closest(fraction);
+                (gap > 0. && gap < MINIMUM + 0.0007).then_some((fraction, k, gap))
+            })
+            .max_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((fraction, k, _)) = nearest else {
+            return (!edits.is_empty()).then_some((points, edits));
+        };
+        if k < fixed || k + fixed >= points.len() || edits.len() == 12 {
+            return None;
+        }
+        let (mut first, mut last) = (k, k);
+        if action == Action::AlignRun {
+            let short = 3. * MINIMUM + 0.001;
+            while first > fixed && norm(sub(points[first], points[first - 1])) < short {
+                first -= 1;
+            }
+            while last + 1 + fixed < points.len()
+                && norm(sub(points[last + 1], points[last])) < short
+            {
+                last += 1;
+            }
+        }
+        let edit = Edit {
+            fraction,
+            action,
+            first,
+            last,
+            knot: k,
+        };
+        if action == Action::Remove {
+            points.remove(k);
+        } else {
+            align(&mut points, edit, &mut charge)?;
+        }
+        edits.push(edit);
+    }
+    None
+}
