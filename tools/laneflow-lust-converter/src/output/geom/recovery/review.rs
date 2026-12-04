@@ -71,8 +71,13 @@ impl<'a> Review<'a> {
         compact: bool,
     ) -> Result<Vec<Candidate>> {
         let mut stopped = None;
+        let mut postponed = Vec::new();
         for (proposals, stop) in batches {
             stopped = combine_stops(stopped, stop);
+            if compact && self.heading_batch_exceeds_reference(&proposals)? {
+                postponed = proposals;
+                continue;
+            }
             let mut candidates = Vec::new();
             for p in proposals.into_iter().take(self.remaining) {
                 self.remaining -= 1;
@@ -94,7 +99,48 @@ impl<'a> Review<'a> {
                 break;
             }
         }
+        // 顶点反证只排除了严格拟合。可选恢复仍可用剩余名额复核原批次。
+        if self.deferred.is_some() {
+            for p in postponed.into_iter().take(self.remaining) {
+                self.remaining -= 1;
+                self.qualify(p)?;
+            }
+        }
         stopped.map_or_else(|| Ok(Vec::new()), Err)
+    }
+
+    /// 只在等角弦链将耗尽剩余名额、且每项都有超界规范顶点时推迟整批。
+    /// 每个顶点也是稠密资格求值的端点，其最近来源距离是正向拟合的下界。
+    fn heading_batch_exceeds_reference(&mut self, proposals: &[Proposal]) -> Result<bool> {
+        let Some(reference) = self.baseline else {
+            return Ok(false);
+        };
+        if self.source.len() < 3 || proposals.len() < self.remaining {
+            return Ok(false);
+        }
+        for p in proposals.iter().take(self.remaining) {
+            if !matches!(p.method, Some(RecoveryMethod::HeadingChain(_))) {
+                return Ok(false);
+            }
+            let points = line_points(&p.repaired.program).expect("emitted line program");
+            let mut outside = false;
+            for point in points {
+                let vertex = quantize_vec3(point).map(f64::from);
+                self.budget
+                    .take((self.source.len() - 1) as u64)
+                    .ok_or_else(review_stopped)?;
+                if self.source.windows(2).all(|w| {
+                    distance_to_chord(vertex, w[0], w[1]) > reference.curve_to_source_estimate_m
+                }) {
+                    outside = true;
+                    break;
+                }
+            }
+            if !outside {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn assess(&mut self, p: Proposal) -> Result<Checked> {
