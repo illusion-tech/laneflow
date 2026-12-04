@@ -140,6 +140,7 @@ pub(super) fn proposals(
                                 radius,
                                 start_chords: start.len() - 1,
                                 end_chords: end.len() - 1,
+                                arrival_adjustment: None,
                             }),
                         },
                         budget,

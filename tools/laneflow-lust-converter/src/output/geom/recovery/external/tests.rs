@@ -227,6 +227,45 @@ fn fillet_keeps_fixed_endpoints_source_fit_and_stations() {
 }
 
 #[test]
+fn compact_arrival_replaces_only_qualified_fillet_slots() {
+    let (edge, clamps) = road(0.);
+    let original = candidates(&edge, clamps, |_| true).unwrap().candidates;
+    let fraction = 20.73 / 52.42;
+    let run = |admit| {
+        let mut budget = Budget::default();
+        let mode = corners::SearchMode::with_arrivals(std::iter::once(fraction), &mut budget);
+        let mut pool = original.clone();
+        corners::fill(
+            &edge,
+            clamps,
+            &edge.centerline.points,
+            &mut budget,
+            &mut pool,
+            &|_| admit,
+            mode,
+        );
+        assert_eq!(pool.len(), original.len());
+        pool
+    };
+    let kept = run(false);
+    for (before, after) in original.iter().zip(&kept) {
+        assert_eq!(before.observation, after.observation);
+        assert_eq!(before.repaired.program, after.repaired.program);
+    }
+    let adjusted = run(true);
+    let Some(RecoveryMethod::ExternalFillet(fillet)) = adjusted[0].observation.method else {
+        panic!("expected original fillet parameters");
+    };
+    assert!(fillet.arrival_adjustment.is_some());
+    assert!(
+        adjusted[0]
+            .observation
+            .candidate_fit_m
+            .within(adjusted[0].observation.reference_fit_m)
+    );
+}
+
+#[test]
 fn exhausted_fit_retains_only_the_fully_checked_prefix() {
     let (edge, clamps) = road(0.);
     let mut budget = Budget::default();
@@ -290,6 +329,7 @@ fn source_angle_fillets_qualify_in_station_order_after_fixed_radii_fail() {
     assert!(matches!(
         pool.candidates[0].observation.method,
         Some(RecoveryMethod::ExternalFillet(Fillet {
+            arrival_adjustment: None,
             radius: Radius::SourceAngle {
                 step_degrees: 1.78,
                 chord_m: 0.103

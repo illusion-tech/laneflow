@@ -8,6 +8,8 @@ mod shape;
 #[cfg(test)]
 mod tests;
 
+pub(super) use arrival::Adjustment;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::output::geom::recovery) struct Parameters {
@@ -137,6 +139,48 @@ impl SearchMode {
     }
 }
 
+fn adjust_retained(
+    pool: &[Candidate],
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    declared: &[Vec3],
+    budget: &mut Budget,
+    mode: SearchMode,
+) -> Option<Vec<search::Shape>> {
+    let cuts = &mode.arrivals;
+    if cuts.is_empty() {
+        return None;
+    }
+    // 严格档已完成资格。用同一条边剩下的额度解码原程序，保留完整来源构造参数。
+    let mut local = mode.allowance;
+    let limits = Limits::new(mode.direction);
+    let mut seeds = Vec::with_capacity(pool.len());
+    for candidate in pool {
+        let program = &candidate.repaired.program;
+        let count = program.segments().len() + 1;
+        local.take(budget, "arrival original program", [0, 2 * count + 2, 0])?;
+        seeds.push(search::Shape {
+            points: line_points(program)?,
+            method: candidate.observation.method?,
+            station_error_m: 0.,
+        });
+    }
+    if !arrival::all_blocked(&seeds, cuts, limits, budget, &mut local) {
+        return None;
+    }
+    let n = source.len();
+    local.take(budget, "arrival original source", [0, 6 * n + 8, 4 * n + 8])?;
+    let reference = evaluate::Reference::new(declared)?;
+    let ctx = Context {
+        source,
+        clamps,
+        reference: &reference,
+    };
+    Some(arrival::proposals(
+        &seeds, cuts, &ctx, limits, budget, &mut local,
+    ))
+}
+
 pub(super) fn fill(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
@@ -148,13 +192,24 @@ pub(super) fn fill(
 ) {
     let source = &spatial.centerline.points;
     let direction = mode.direction;
-    let search = optimize::Search::new(budget, Limits::new(direction), mode);
-    let Some(proposals) = search.proposals(source, clamps, declared) else {
+    let proposals = if pool.is_empty() {
+        optimize::Search::new(budget, Limits::new(direction), mode)
+            .proposals(source, clamps, declared)
+    } else {
+        adjust_retained(pool, source, clamps, declared, budget, mode)
+    };
+    let Some(proposals) = proposals else {
         return;
     };
     if proposals.is_empty() {
         return;
     }
+    let retained = std::mem::take(pool);
+    let limit = if retained.is_empty() {
+        POOL
+    } else {
+        retained.len()
+    };
     let mut original = None;
     for proposal in proposals {
         if budget
@@ -181,8 +236,10 @@ pub(super) fn fill(
         ) {
             pool.push(candidate);
         }
-        if budget.stopped.is_some() {
+        if pool.len() == limit || budget.stopped.is_some() {
             break;
         }
     }
+    // 同一笛卡尔积：仅用已经独立复核的程序替换，余下槽位按原顺序补齐。
+    pool.extend(retained.into_iter().take(limit - pool.len()));
 }
