@@ -21,17 +21,25 @@ fn trial_number(choices: &[(&str, &u8)]) -> usize {
 
 fn first_256_fail(first: u8) -> String {
     let mut calls = 0;
-    let error = select_retained(&pools(first), &BTreeMap::new(), &mut 0, reject, |choices| {
-        calls += 1;
-        assert_eq!(trial_number(choices), calls);
-        if calls == 257 {
-            Ok(vec![1, 2, 3])
-        } else {
-            Err(reject(&format!("short chord in trial {calls}")))
-        }
-    })
+    let mut budget = AssignmentBudget::default();
+    let error = select_retained(
+        &pools(first),
+        &BTreeMap::new(),
+        &mut budget,
+        reject,
+        |choices| {
+            calls += 1;
+            assert_eq!(trial_number(choices), calls);
+            if calls == 257 {
+                Ok(vec![1, 2, 3])
+            } else {
+                Err(reject(&format!("short chord in trial {calls}")))
+            }
+        },
+    )
     .unwrap_err();
     assert_eq!(calls, 256);
+    assert_eq!(budget.pool_rejected, first == 4);
     error.to_string()
 }
 
@@ -53,16 +61,22 @@ fn budget_stops_before_an_unvisited_successful_assignment() {
 #[test]
 fn last_allowed_assignment_is_qualified_and_verified() {
     let mut calls = 0;
-    let selected = select_retained(&pools(8), &BTreeMap::new(), &mut 0, reject, |choices| {
-        calls += 1;
-        let trial = trial_number(choices);
-        assert_eq!(trial, calls.min(256));
-        if trial == 256 {
-            Ok(vec![1, 2, 3])
-        } else {
-            Err(reject("short chord"))
-        }
-    })
+    let selected = select_retained(
+        &pools(8),
+        &BTreeMap::new(),
+        &mut AssignmentBudget::default(),
+        reject,
+        |choices| {
+            calls += 1;
+            let trial = trial_number(choices);
+            assert_eq!(trial, calls.min(256));
+            if trial == 256 {
+                Ok(vec![1, 2, 3])
+            } else {
+                Err(reject("short chord"))
+            }
+        },
+    )
     .unwrap();
     assert_eq!(calls, 258); // 第 256 次成功，同一赋值再编译两次。
     assert_eq!([selected["a"], selected["b"], selected["c"]], [3, 7, 7]);
@@ -72,7 +86,7 @@ fn last_allowed_assignment_is_qualified_and_verified() {
 fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
     for order in [["a", "b", "c", "d"], ["d", "c", "b", "a"]] {
         let mut pools = order.into_iter().map(|id| (id, vec![0_u8, 1])).collect();
-        let mut total = 0;
+        let mut total = AssignmentBudget::default();
         let mut qualified = 0;
         freeze_neighbors(
             &mut pools,
@@ -109,7 +123,7 @@ fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
             },
         )
         .unwrap();
-        assert_eq!((qualified, total), (1, 3));
+        assert_eq!((qualified, total.used), (1, 3));
         assert_eq!(pools["a"], [1]);
         assert_eq!(pools["d"], [0]);
         assert_eq!(pools["b"], [0, 1]);
@@ -126,7 +140,7 @@ fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
             }
         })
         .unwrap();
-        assert_eq!(total, 6);
+        assert_eq!(total.used, 6);
         assert_eq!(
             [chosen["a"], chosen["b"], chosen["c"], chosen["d"]],
             [1, 1, 0, 0]
@@ -136,7 +150,10 @@ fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
 
 #[test]
 fn independent_qualification_spends_the_same_assignment_budget() {
-    let mut total = MAX_ASSIGNMENTS - 1;
+    let mut total = AssignmentBudget {
+        used: MAX_ASSIGNMENTS - 1,
+        ..Default::default()
+    };
     let mut pools = BTreeMap::from([("a", vec![0_u8]), ("b", vec![1])]);
     freeze_neighbors(
         &mut pools,
@@ -149,7 +166,7 @@ fn independent_qualification_spends_the_same_assignment_budget() {
         },
     )
     .unwrap();
-    assert_eq!(total, MAX_ASSIGNMENTS);
+    assert_eq!(total.used, MAX_ASSIGNMENTS);
     let error = select_retained(
         &pools.into_iter().collect::<Vec<_>>(),
         &BTreeMap::new(),
@@ -167,7 +184,7 @@ fn independent_qualification_spends_the_same_assignment_budget() {
 
 #[test]
 fn paired_choices_advance_together_across_independent_edges() {
-    let mut attempts = 0;
+    let mut attempts = AssignmentBudget::default();
     let selected = select_retained(
         &pools(8),
         &BTreeMap::from([("c", "a")]),
@@ -186,6 +203,44 @@ fn paired_choices_advance_together_across_independent_edges() {
         },
     )
     .unwrap();
-    assert_eq!(attempts, 64);
+    assert_eq!(attempts.used, 64);
     assert_eq!(selected["c"], 7);
+}
+
+#[test]
+fn paired_retry_uses_the_remaining_budget_and_never_hides_verification_drift() {
+    let mut budget = AssignmentBudget {
+        used: MAX_ASSIGNMENTS - 2,
+        ..Default::default()
+    };
+    let _ = select_retained(
+        &[("a", vec![0])],
+        &BTreeMap::new(),
+        &mut budget,
+        reject,
+        |_| Err(reject("original assignment")),
+    )
+    .unwrap_err();
+    assert!(budget.pool_rejected);
+    let pairs = [("a", vec![0, 1]), ("b", vec![0, 1])];
+    let followers = BTreeMap::from([("b", "a")]);
+    let error = select_retained(&pairs, &followers, &mut budget, reject, |choices| {
+        assert_eq!(choices, [("a", &0), ("b", &0)]);
+        Err(reject("first pair"))
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("assignment_budget_stopped"));
+    assert!(!budget.pool_rejected);
+
+    let mut budget = AssignmentBudget::default();
+    let mut bytes = 0;
+    let error = select_retained(&pairs, &followers, &mut budget, reject, |_| {
+        bytes += 1;
+        Ok(vec![bytes])
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("LFCA changed"));
+    assert!(!budget.pool_rejected);
 }
