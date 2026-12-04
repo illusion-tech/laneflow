@@ -18,14 +18,20 @@ fn connection<'a>(
         .filter(|p| p.exit_edge_id == last || p.internal_edge_ids.iter().any(|id| id == last));
     let a = leave.next()?;
     let b = enter.next()?;
-    if leave.next().is_some() || enter.next().is_some() {
+    if leave.next().is_some()
+        || enter.next().is_some()
+        || first == last
+        || path_edges(a).filter(|&id| id == first).count() != 1
+        || path_edges(b).filter(|&id| id == last).count() != 1
+    {
         return None;
     }
     let middle = if a.id == b.id {
-        let [middle] = a.internal_edge_ids.as_slice() else {
-            return None;
-        };
-        if a.entry_edge_id != first || a.exit_edge_id != last {
+        // 等待点可能把同一机动分成多条内边。只取从 first 起的连续三边。
+        let mut chain = path_edges(a);
+        chain.find(|&id| id == first)?;
+        let middle = chain.next()?;
+        if chain.next()? != last {
             return None;
         }
         middle
@@ -36,7 +42,7 @@ fn connection<'a>(
         {
             return None;
         }
-        &a.exit_edge_id
+        a.exit_edge_id.as_str()
     };
     if middle == first
         || middle == last
@@ -114,5 +120,28 @@ mod tests {
         full.push(path("branch", "d", "k", "b"));
         assert_eq!(connection(&full, "a", "b"), None);
         assert_eq!(connection(&full, "i", "j"), None);
+    }
+
+    #[test]
+    fn a_three_edge_window_may_straddle_an_internal_waiting_point() {
+        let mut first = path("p", "a", "i", "b");
+        first.internal_edge_ids.push("j".into());
+        let mut next = path("q", "b", "k", "c");
+        next.internal_edge_ids.push("l".into());
+        let mut paths = vec![first, next];
+        assert_eq!(connection(&paths, "a", "j"), Some(("i", ["p", "p"])));
+        assert_eq!(connection(&paths, "i", "b"), Some(("j", ["p", "p"])));
+        assert_eq!(connection(&paths, "j", "k"), Some(("b", ["p", "q"])));
+        assert_eq!(connection(&paths, "b", "l"), Some(("k", ["q", "q"])));
+        assert_eq!(connection(&paths, "a", "b"), None);
+        assert_eq!(connection(&paths, "i", "k"), None);
+        assert_eq!(connection(&paths, "j", "a"), None);
+        paths.push(path("branch", "elsewhere", "i", "end"));
+        assert_eq!(connection(&paths, "a", "j"), None);
+        assert_eq!(connection(&paths, "i", "b"), None);
+        paths.pop();
+        paths[0].internal_edge_ids.push("i".into());
+        assert_eq!(connection(&paths, "a", "j"), None);
+        assert_eq!(connection(&paths, "i", "k"), None);
     }
 }

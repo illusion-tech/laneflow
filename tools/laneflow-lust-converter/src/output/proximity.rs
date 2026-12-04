@@ -56,6 +56,7 @@ pub(super) enum Rejection {
     Unproven,
     NewOverlap,
     ChangedMeetings,
+    ChangedCoverage,
     Budget,
 }
 
@@ -139,8 +140,12 @@ fn compare(
         }
         if footprints {
             for (before, now) in old.spans.iter().zip(&new.spans) {
-                if old.radial_join && new.radial_join && (*before == [0., 1.]) == (*now == [0., 1.])
+                if (old.radial_join || new.radial_join)
+                    && (*before == [0., 1.]) != (*now == [0., 1.])
                 {
+                    return Err(Rejection::ChangedCoverage);
+                }
+                if old.radial_join && new.radial_join {
                     continue;
                 }
                 if now[0] < before[0] || now[1] > before[1] {

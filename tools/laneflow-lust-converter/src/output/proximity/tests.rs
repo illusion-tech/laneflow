@@ -105,6 +105,27 @@ fn self_proximity_distinguishes_a_local_arc_from_returning_arms() {
 }
 
 #[test]
+fn a_radial_join_preserves_whole_lane_coverage_on_both_sides() {
+    let incoming = [p(4090., 0.), p(4096., 0.)];
+    let source = [incoming[1], p(4096. + 3.19998, 0.)];
+    let published = source.map(|point| point.map(|x| f64::from(x as f32)));
+    assert_eq!(published[1][0] - published[0][0], 3.2001953125);
+    let fixed = Lane {
+        width_m: 3.2,
+        ..lane(&incoming, &incoming)
+    };
+    for (old, new) in [(&source, &published), (&published, &source)] {
+        let changed = Lane {
+            width_m: 3.2,
+            ..lane(old, new)
+        };
+        for (a, b) in [(fixed, changed), (changed, fixed)] {
+            assert_eq!(pair(a, b, &mut 5000), Err(Rejection::ChangedCoverage));
+        }
+    }
+}
+
+#[test]
 fn curved_join_stays_radial_past_the_heading_cone() {
     let a = [p(-4., 0.), p(0., 0.)];
     let b = [a[1], p(0.25, 0.), p(0.5, 0.75), p(3., 4.)];
