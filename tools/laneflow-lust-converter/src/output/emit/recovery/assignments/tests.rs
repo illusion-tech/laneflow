@@ -1,0 +1,69 @@
+use super::*;
+
+fn pools(first: u8) -> [(&'static str, Vec<u8>); 3] {
+    [
+        ("a", (0..first).collect()),
+        ("b", (0..8).collect()),
+        ("c", (0..8).collect()),
+    ]
+}
+
+fn reject(why: &str) -> Error {
+    Error::SumoModel(why.to_owned())
+}
+
+fn trial_number(choices: &[(&str, &u8)]) -> usize {
+    let &[("a", &a), ("b", &b), ("c", &c)] = choices else {
+        panic!("unexpected assignment {choices:?}");
+    };
+    1 + usize::from(a) * 64 + usize::from(b) * 8 + usize::from(c)
+}
+
+fn first_256_fail(first: u8) -> String {
+    let mut calls = 0;
+    let error = select_retained(&pools(first), reject, |choices| {
+        calls += 1;
+        assert_eq!(trial_number(choices), calls);
+        if calls == 257 {
+            Ok(vec![1, 2, 3])
+        } else {
+            Err(reject(&format!("short chord in trial {calls}")))
+        }
+    })
+    .unwrap_err();
+    assert_eq!(calls, 256);
+    error.to_string()
+}
+
+#[test]
+fn exactly_256_failed_assignments_exhaust_the_retained_pool() {
+    let message = first_256_fail(4);
+    assert!(message.contains("retained_pool_rejected: all 256 complete assignments failed"));
+    assert!(message.ends_with("short chord in trial 256"));
+}
+
+#[test]
+fn budget_stops_before_an_unvisited_successful_assignment() {
+    let message = first_256_fail(8);
+    assert!(message.contains("assignment_budget_stopped: tried 256/256 complete assignments"));
+    assert!(message.contains("unvisited combinations remain"));
+    assert!(message.ends_with("short chord in trial 256"));
+}
+
+#[test]
+fn last_allowed_assignment_is_qualified_and_verified() {
+    let mut calls = 0;
+    let selected = select_retained(&pools(8), reject, |choices| {
+        calls += 1;
+        let trial = trial_number(choices);
+        assert_eq!(trial, calls.min(256));
+        if trial == 256 {
+            Ok(vec![1, 2, 3])
+        } else {
+            Err(reject("short chord"))
+        }
+    })
+    .unwrap();
+    assert_eq!(calls, 258); // 第 256 次成功，同一赋值再编译两次。
+    assert_eq!([selected["a"], selected["b"], selected["c"]], [3, 7, 7]);
+}
