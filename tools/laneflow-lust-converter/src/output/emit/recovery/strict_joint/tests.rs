@@ -102,11 +102,32 @@ fn a_failed_round_cannot_publish_a_neighbor_pool_or_charge_the_next_winner() {
         ("b".into(), vec![pool[0].clone()]),
     ]));
     assert!(joint.commit(stale, &selected, 200).is_err());
-    assert!(!joint.contains("a") && !joint.contains("b"));
+    assert!(joint.original.is_empty());
     assert!(joint.used.is_empty());
     let live = Pending(BTreeMap::from([("b".into(), pool.to_vec())]));
     joint.commit(live, &selected, 201).unwrap();
-    assert!(!joint.contains("a") && joint.contains("b"));
+    assert!(!joint.original.contains_key("a") && joint.original.contains_key("b"));
     assert_eq!(joint.used, [201]);
     assert_eq!(joint.original["b"].searches, [0]);
+}
+
+#[test]
+fn another_recovery_in_the_component_cannot_hide_an_ordinary_inner_pool() {
+    let pool = pool();
+    let mut pending = Pending::default();
+    pending.remember("ordinary", Some([false; 2]), pool);
+    pending.remember("augmented", Some([false, true]), pool);
+    pending.remember("replaced", None, pool);
+    let mut changed = pool[0].clone();
+    changed.observation.strict_branch = true;
+    let selected = BTreeMap::from([
+        ("ordinary".into(), pool[0].clone()),
+        ("augmented".into(), pool[0].clone()),
+        ("replaced".into(), changed),
+    ]);
+    let mut joint = StrictJoint::default();
+    joint.commit(pending, &selected, 3).unwrap();
+    assert_eq!(joint.original.len(), 1);
+    assert_eq!(joint.original["ordinary"].pool.len(), pool.len());
+    assert_eq!(joint.used, [3]);
 }
