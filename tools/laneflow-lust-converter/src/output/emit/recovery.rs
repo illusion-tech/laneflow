@@ -10,8 +10,10 @@ mod assignments;
 mod external;
 mod paired;
 pub(super) mod shape;
+mod strict_joint;
 pub(super) use assignments::FixedGeometry;
 pub(super) use external::{check_external_geometry, check_published_bindings};
+pub(super) use strict_joint::StrictJoint;
 
 pub(super) fn path_edges(path: &ManeuverPath) -> impl Iterator<Item = &str> {
     std::iter::once(path.entry_edge_id.as_str())
@@ -282,13 +284,14 @@ pub(super) fn clip_fixed_paths<'a>(
     .clip(traffic)
 }
 
-pub(super) fn recover(
+pub(super) fn recover_with_joint(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
     internal: &HashSet<String>,
     arrivals: &Arrivals,
     corridors: &HashMap<&str, Option<corridors::Group<'_>>>,
     seed: &str,
+    joint: &mut StrictJoint,
 ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
     let mut component = Component::discover(traffic, geometry, seed)?;
     component.failed.retain(|id| {
@@ -296,7 +299,9 @@ pub(super) fn recover(
             .arrival_programs
             .is_some_and(|plan| plan.selected.contains_key(*id))
     });
-    assignments::select(traffic, geometry, internal, arrivals, corridors, component)
+    assignments::select(
+        traffic, geometry, internal, arrivals, corridors, component, joint,
+    )
 }
 
 fn mismatch(id: &str, field: &str) -> Error {
