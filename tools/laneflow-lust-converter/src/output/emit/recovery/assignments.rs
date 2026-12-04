@@ -72,8 +72,15 @@ fn members<'a>(groups: &Groups<'a>, included: &BTreeSet<&str>) -> BTreeSet<Vec<&
 }
 
 #[derive(Default)]
+struct AssignmentBudget {
+    used: usize,
+    // 只有逐项试完且全部拒绝才允许换池。复验漂移和编译前置错误不能触发重试。
+    pool_rejected: bool,
+}
+
+#[derive(Default)]
 struct Search<'a> {
-    attempted: usize,
+    budget: AssignmentBudget,
     pairs: paired::Reviewed<'a>,
 }
 
@@ -114,7 +121,7 @@ pub(super) fn select<'a>(
         let Err(error) = result else {
             return result;
         };
-        if search.attempted == MAX_ASSIGNMENTS {
+        if search.budget.used == MAX_ASSIGNMENTS {
             return Err(Error::SumoModel(format!(
                 "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, source shape recovery remains unvisited; {error}"
             )));
@@ -192,12 +199,8 @@ fn select_component<'a>(
                     && let Some(pair) =
                         paired::propose(geometry, &component, internal, id, &mut search.pairs)?
                 {
-                    let [first, second] = pair.ids;
-                    let (left, right) = pair.candidates.into_iter().map(|[a, b]| (a, b)).unzip();
-                    collected.insert(first, left);
-                    collected.insert(second, right);
-                    followers.insert(first.max(second), first.min(second));
                     added.extend(pair.ids);
+                    install_pair(pair, &mut collected, &mut followers);
                     continue;
                 }
                 original?
@@ -278,7 +281,7 @@ fn select_component<'a>(
         internal,
         arrivals,
         corridors,
-        attempted: &mut search.attempted,
+        budget: &mut search.budget,
         followers: &followers,
     };
     if !expanded.is_empty() {
@@ -313,8 +316,14 @@ fn select_component<'a>(
             },
         )?;
     }
+    let mixed = geometry.enable_shape
+        && geometry.direction == GeometryDirectionProfile::Compact5Deg
+        && expanded.iter().any(|&id| {
+            internal.contains(id) && collected[id][0].observation.source_deviation.is_some()
+        });
+    let retry = mixed.then(|| component.clone());
     let pools = collected.into_iter().collect::<Vec<_>>();
-    qualification.select(geometry, component, &pools, |why| {
+    let primary = qualification.select(geometry, component, &pools, |why| {
         if expanded.is_empty() {
             reject(why)
         } else if !followers.is_empty() {
@@ -324,7 +333,65 @@ fn select_component<'a>(
                 "original pool empty on {expanded:?}; source shape recovery: {why}"
             ))
         }
+    });
+    let (component, error) = match (retry, primary) {
+        (Some(component), Err(error)) if search.budget.pool_rejected => (component, error),
+        (_, result) => return result,
+    };
+    // 例如外边只能使用 50 cm 档，而同一分量中内边的放宽池遮住了
+    // 原拟合配对。仅在原池全部失败后再试一轮，复用所有其余池和已冻结赢家。
+    let mut changed = BTreeSet::new();
+    let mut collected: BTreeMap<_, _> = pools.into_iter().collect();
+    for &id in &expanded {
+        if !internal.contains(id) || collected[id][0].observation.source_deviation.is_none() {
+            continue;
+        }
+        let Some(pair) = paired::propose(geometry, &component, internal, id, &mut search.pairs)?
+        else {
+            continue;
+        };
+        if search.budget.used == MAX_ASSIGNMENTS {
+            return Err(reject(&format!(
+                "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, paired internal recovery remains unvisited; {error}"
+            )));
+        }
+        changed.extend(pair.ids);
+        install_pair(pair, &mut collected, &mut followers);
+    }
+    if changed.is_empty() {
+        return Err(error);
+    }
+    let extended = shape::include_neighbors(traffic, geometry, component, &changed)?;
+    // 新配对的两端必须都在完整邻域中。这一轮不为新缺边重新搜索或放松冻结条件。
+    if !extended.failed.iter().eq(collected.keys()) {
+        return Err(reject("paired recovery needs additional failed neighbors"));
+    }
+    let mut qualification = Qualification {
+        traffic,
+        internal,
+        arrivals,
+        corridors,
+        followers: &followers,
+        budget: &mut search.budget,
+    };
+    let pools = collected.into_iter().collect::<Vec<_>>();
+    qualification.select(geometry, extended, &pools, |why| {
+        reject(&format!(
+            "paired internal recovery after source shape rejection {followers:?}: {why}"
+        ))
     })
+}
+
+fn install_pair<'a>(
+    pair: paired::Pool<'a>,
+    collected: &mut BTreeMap<&'a str, Vec<geom::recovery::Candidate>>,
+    followers: &mut BTreeMap<&'a str, &'a str>,
+) {
+    let [first, second] = pair.ids;
+    let (left, right) = pair.candidates.into_iter().map(|[a, b]| (a, b)).unzip();
+    collected.insert(first, left);
+    collected.insert(second, right);
+    followers.insert(first.max(second), first.min(second));
 }
 
 /// 恢复前的依赖分量按缺边分区。仅当整个原分量都能用严格池时，独立复核
@@ -368,7 +435,7 @@ struct Qualification<'a, 'b> {
     internal: &'b HashSet<String>,
     arrivals: &'b Arrivals,
     corridors: &'b Groups<'a>,
-    attempted: &'b mut usize,
+    budget: &'b mut AssignmentBudget,
     followers: &'b BTreeMap<&'a str, &'a str>,
 }
 
@@ -382,6 +449,7 @@ impl<'a> Qualification<'a, '_> {
         pools: &[(&str, Vec<geom::recovery::Candidate>)],
         reject: impl Fn(&str) -> Error,
     ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
+        self.budget.pool_rejected = false;
         let mut compile = graph::prepare(
             self.traffic,
             geometry,
@@ -391,7 +459,7 @@ impl<'a> Qualification<'a, '_> {
             component,
             &reject,
         )?;
-        select_retained(pools, self.followers, self.attempted, &reject, |choices| {
+        select_retained(pools, self.followers, self.budget, &reject, |choices| {
             compile(&RecoveryMode::Assignment(choices))
         })
     }
@@ -400,10 +468,12 @@ impl<'a> Qualification<'a, '_> {
 fn select_retained<T: Clone>(
     pools: &[(&str, Vec<T>)],
     followers: &BTreeMap<&str, &str>,
-    total: &mut usize,
+    budget: &mut AssignmentBudget,
     reject: impl Fn(&str) -> Error,
     mut compile: impl FnMut(&[(&str, &T)]) -> Result<Vec<u8>>,
 ) -> Result<BTreeMap<String, T>> {
+    budget.pool_rejected = false;
+    let total = &mut budget.used;
     if *total >= MAX_ASSIGNMENTS {
         return Err(reject(&format!(
             "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain"
@@ -450,6 +520,7 @@ fn select_retained<T: Clone>(
         };
         // 右侧边最先轮换。只保留当前赋值，不展开候选数的笛卡尔积。
         let Some(i) = (0..sizes.len()).rev().find(|&i| indices[i] + 1 < sizes[i]) else {
+            budget.pool_rejected = true;
             return Err(reject(&format!(
                 "retained_pool_rejected: all {attempted} complete assignments failed; last trial: {error}"
             )));
