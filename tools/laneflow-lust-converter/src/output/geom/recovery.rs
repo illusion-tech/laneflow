@@ -418,8 +418,17 @@ fn short_candidates_for_profile(
     {
         return Ok(Vec::new());
     }
+    let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
+    let source_spans = points.len() - 1;
+    // 每个内部折点至多增加一个倒角段。稠密资格的距离预算正比于
+    // 来源弦数与参考段数之积，紧凑档仍以原来的 6 × 6 为上限。
+    let reference_limit = if compact {
+        (2 * source_spans - 1).min(MAX_SPANS * MAX_SPANS / source_spans)
+    } else {
+        MAX_SPANS
+    };
     let spans = repair_spans(points)?;
-    if spans.len() > MAX_SPANS {
+    if spans.len() > reference_limit {
         return Ok(Vec::new());
     }
     let reference = spans
@@ -443,7 +452,6 @@ fn short_candidates_for_profile(
         old_fit,
         &mut budget,
     )?;
-    let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
     let count = if compact { POOL } else { strict.len() };
     let mut review =
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
