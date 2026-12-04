@@ -1,0 +1,174 @@
+use super::*;
+
+fn path(id: &str, chain: &[&str]) -> ManeuverPath {
+    let last = chain.len() - 1;
+    ManeuverPath {
+        id: id.into(),
+        movement_id: id.into(),
+        entry_edge_id: chain[0].into(),
+        internal_edge_ids: chain[1..last].iter().map(|s| (*s).into()).collect(),
+        exit_edge_id: chain[last].into(),
+    }
+}
+
+fn trace(points: &[[f64; 2]]) -> Trace {
+    let source: Vec<_> = points.iter().map(|&[x, z]| [x, 0., z]).collect();
+    Trace {
+        bounds: Bounds::new(source.iter().copied(), 1.).unwrap(),
+        published: source.clone(),
+        source,
+        external_length_m: None,
+        width_m: 1.,
+    }
+}
+
+fn paths() -> [ManeuverPath; 3] {
+    [
+        path("turn", &["in", "a", "b", "out"]),
+        path("split", &["in", "side"]),
+        path("merge", &["other", "out"]),
+    ]
+}
+
+#[test]
+fn repeated_middle_edge_comparisons_reuse_the_empty_result_but_cannot_prove_a_split() {
+    let paths = paths();
+    let requests = Default::default();
+    let mut check = meetings::Check::new(&paths, &requests);
+    let a = trace(&[[1., 0.], [5., 0.]]);
+    let b = trace(&[[1., 0.5], [5., 0.5]]);
+    let mut remaining = 1000;
+    compare(["a", "b"], [&a, &b], &mut remaining, &mut check).unwrap();
+    assert!(remaining < 1000);
+    let ends = compare(["b", "a"], [&b, &a], &mut 0, &mut check).unwrap();
+    assert!(!Side::Split.present(ends));
+    assert!(!Side::Merge.present(ends));
+}
+
+#[test]
+fn require_exact_users_at_both_ends_without_transitive_expansion() {
+    let local = paths();
+    let mut full = local.to_vec();
+    full.push(path("remote", &["far", "side"]));
+    full.push(path("next", &["out", "next-road"]));
+    let branches = Branches::new(&full, |id| id == "b");
+    assert_eq!(
+        branches.users(&local).unwrap(),
+        BTreeSet::from(["turn", "split", "merge"])
+    );
+    assert!(branches.users(&local[1..]).is_err());
+    assert!(branches.users(&local[..2]).is_err());
+    let mut wrong = local.clone();
+    wrong[0].internal_edge_ids.reverse();
+    assert!(branches.users(&wrong).is_err());
+    let mut wrong = local.clone();
+    wrong[1].movement_id = "turn".into();
+    assert!(branches.users(&wrong).is_err());
+    let mut duplicate = local.to_vec();
+    duplicate.push(local[1].clone());
+    assert!(branches.users(&duplicate).is_err());
+}
+
+#[test]
+fn a_changed_second_edge_pays_for_both_direct_branches() {
+    let paths = paths();
+    let branches = Branches::new(&paths, |id| id == "b");
+    let mut traces = BTreeMap::from([
+        ("a", trace(&[[0., 0.], [2., 0.]])),
+        ("b", trace(&[[2., 0.], [4., 0.]])),
+        ("side", trace(&[[0., 0.], [2., 0.2]])),
+        ("other", trace(&[[2., 0.2], [4., 0.]])),
+    ]);
+    let mut budget = BTreeMap::from([("b".to_owned(), 10_000)]);
+    let requests = Default::default();
+    let mut topology = meetings::Check::new(&paths, &requests);
+    branches.check(&traces, &mut budget, &mut topology).unwrap();
+    assert!(topology.recorded("a", "side").unwrap().split);
+    assert!(topology.recorded("b", "other").unwrap().merge);
+    let spent = 10_000 - budget["b"];
+    assert!(spent > 0);
+    let verify = |traces: &BTreeMap<&str, Trace>, remaining| {
+        let mut budget = BTreeMap::from([("b".to_owned(), remaining)]);
+        branches.check(
+            traces,
+            &mut budget,
+            &mut meetings::Check::new(&paths, &requests),
+        )
+    };
+    assert!(verify(&traces, spent).is_ok());
+    assert!(verify(&traces, spent - 1).is_err());
+    assert!(
+        branches
+            .check(&traces, &mut BTreeMap::new(), &mut topology)
+            .is_err()
+    );
+    // 合流点和交会次数未变，两条入弦的左右顺序却颠倒了。
+    traces.get_mut("other").unwrap().published[0][2] = -0.2;
+    assert!(verify(&traces, 10_000).is_err());
+    traces.remove("other");
+    assert!(verify(&traces, 10_000).is_err());
+}
+
+#[test]
+fn an_exit_adjustment_must_not_hide_an_extra_crossing_at_the_entrance() {
+    // -29006 的简化分流。两条内边均未启用恢复，出口的使用方仍须核对入口。
+    let paths = [
+        path("turn", &["in", "a", "out"]),
+        path("straight", &["in", "b", "other"]),
+    ];
+    let branches = Branches::new(&paths, |id| id == "out");
+    let mut traces = BTreeMap::from([
+        ("a", trace(&[[0., 0.], [0.3, 0.0022], [0.5956, 0.0022]])),
+        ("b", trace(&[[0., 0.], [1., 0.]])),
+    ]);
+    let verify = |traces: &BTreeMap<&str, Trace>| {
+        let mut budget = BTreeMap::from([("out".to_owned(), 10_000)]);
+        branches.check(
+            traces,
+            &mut budget,
+            &mut meetings::Check::new(&paths, &Default::default()),
+        )
+    };
+    assert!(verify(&traces).is_ok());
+    // 中间折点横移 4.4 mm，分流后在 x = 0.4478 m 再交一次。
+    traces.get_mut("a").unwrap().published[1][2] = -0.0022;
+    assert!(verify(&traces).is_err());
+}
+
+#[test]
+fn a_preserved_split_cannot_hide_crossings_on_the_second_internal_edge() {
+    let paths = [
+        path("turn", &["in", "first", "second", "out"]),
+        path("straight", &["in", "b", "other"]),
+    ];
+    let branches = Branches::new(&paths, |id| id == "out");
+    let mut traces = BTreeMap::from([
+        ("in", trace(&[[-1., 0.], [0., 0.]])),
+        ("first", trace(&[[0., 0.], [2., 0.004]])),
+        (
+            "second",
+            trace(&[
+                [2., 0.004],
+                [2.2, 0.004],
+                [3., 0.004],
+                [4., 0.004],
+                [20., 0.004],
+            ]),
+        ),
+        ("out", trace(&[[20., 0.004], [21., 0.004]])),
+        ("b", trace(&[[0., 0.], [8., 0.]])),
+        ("other", trace(&[[8., 0.], [10., 0.]])),
+    ]);
+    let verify = |traces: &BTreeMap<&str, Trace>| {
+        let mut budget = BTreeMap::from([("out".to_owned(), 10_000)]);
+        branches.check(
+            traces,
+            &mut budget,
+            &mut meetings::Check::new(&paths, &Default::default()),
+        )
+    };
+    assert!(verify(&traces).is_ok());
+    // 保留分流、全部接点和端弦。第二段的中间折点横移 6 mm，往返穿越 b。
+    traces.get_mut("second").unwrap().published[2][2] = -0.002;
+    assert!(verify(&traces).is_err());
+}
