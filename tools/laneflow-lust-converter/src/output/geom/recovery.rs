@@ -17,6 +17,7 @@ pub(crate) mod quality;
 mod ranked_turn;
 mod retained;
 mod review;
+pub(in crate::output) use review::EndpointRetry;
 #[cfg(test)]
 pub(in crate::output) use review::observe_reviews;
 mod shared_turn;
@@ -156,6 +157,11 @@ enum RecoveryMethod {
     },
     TangentBiarc(biarc::Parameters),
     HeadingChain(internal_turn::Parameters),
+    HeadingEndpoint {
+        seed: internal_turn::Parameters,
+        side: usize,
+        degrees: f64,
+    },
     BalancedTurn(balanced_turn::Parameters),
     SourceTurn(source_turn::Parameters),
     SharedTurn(shared_turn::Parameters),
@@ -434,13 +440,33 @@ pub(in crate::output) fn internal_candidates(
     direction: GeometryDirectionProfile,
     shape: Option<[bool; 2]>,
     can_balance: impl FnOnce() -> bool,
+    retries: &mut Option<EndpointRetry>,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(points, clamps, false, direction, shape, can_balance, None)
+    select_short_candidates(
+        points,
+        clamps,
+        false,
+        direction,
+        shape.map_or(ShapeReview::Strict, ShapeReview::Expanded),
+        can_balance,
+        retries,
+    )
+}
+
+enum ShapeReview<'a> {
+    Strict,
+    Expanded([bool; 2]),
+    Prepare(&'a mut Option<InternalRetry>),
+}
+
+enum InternalRetry {
+    Shape(review::ShapeRetry),
+    Branch(review::BranchRetry),
 }
 
 pub(in crate::output) struct InternalPool {
     candidates: Result<Vec<Candidate>>,
-    retry: Option<review::ShapeRetry>,
+    retry: Option<InternalRetry>,
 }
 
 impl InternalPool {
@@ -451,15 +477,13 @@ impl InternalPool {
         allow_shape: bool,
     ) -> Self {
         let mut retry = None;
-        let candidates = select_short_candidates(
-            points,
-            clamps,
-            false,
-            direction,
-            allow_shape.then_some([false; 2]),
-            || false,
-            allow_shape.then_some(&mut retry),
-        );
+        let shape = if allow_shape {
+            ShapeReview::Prepare(&mut retry)
+        } else {
+            ShapeReview::Strict
+        };
+        let candidates =
+            select_short_candidates(points, clamps, false, direction, shape, || false, &mut None);
         Self { candidates, retry }
     }
 
@@ -473,10 +497,15 @@ impl InternalPool {
             .collect()
     }
 
-    pub(in crate::output) fn complete(self) -> Result<Vec<Candidate>> {
-        match self.retry {
-            Some(retry) => retry.complete(self.candidates),
-            None => self.candidates,
+    pub(in crate::output) fn complete(self, shape: Option<[bool; 2]>) -> Result<Vec<Candidate>> {
+        match self.retry.zip(shape) {
+            Some((InternalRetry::Shape(retry), _)) => retry.complete(self.candidates),
+            Some((InternalRetry::Branch(retry), sides)) if sides.contains(&true) => {
+                let mut candidates = self.candidates?;
+                retry.append(sides, &mut candidates);
+                Ok(candidates)
+            }
+            _ => self.candidates,
         }
     }
 }
@@ -505,9 +534,9 @@ fn short_candidates_for_profile(
         clamps,
         external_lane,
         direction,
-        None,
+        ShapeReview::Strict,
         || false,
-        None,
+        &mut None,
     )
 }
 
@@ -546,10 +575,11 @@ fn select_short_candidates(
     clamps: [Option<Vec3>; 2],
     external_lane: bool,
     direction: GeometryDirectionProfile,
-    shape: Option<[bool; 2]>,
+    shape: ShapeReview<'_>,
     can_balance: impl FnOnce() -> bool,
-    retry: Option<&mut Option<review::ShapeRetry>>,
+    retries: &mut Option<EndpointRetry>,
 ) -> Result<Vec<Candidate>> {
+    *retries = None;
     let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
     let Some((spans, reference)) = short_reference(points, clamps, compact)? else {
         return Ok(Vec::new());
@@ -561,12 +591,18 @@ fn select_short_candidates(
         fit: Units(32_000_000),
     };
     let old_fit = budget.fit(&reference, points)?;
-    let recover_shape = shape.is_some();
+    let recover_shape = !matches!(shape, ShapeReview::Strict);
     let initial = ProposalPool {
         sparse_rejects: recover_shape.then(Vec::new),
-        branch_candidates: shared_turn::Alternatives::new(
-            shape.filter(|_| compact).unwrap_or_default(),
-        ),
+        branch_candidates: shared_turn::Alternatives::new(if compact {
+            match shape {
+                ShapeReview::Strict => [false; 2],
+                ShapeReview::Expanded(sides) => sides,
+                ShapeReview::Prepare(_) => [true; 2],
+            }
+        } else {
+            [false; 2]
+        }),
         ..ProposalPool::default()
     };
     let (selected, strict_stop, mut transitions_left) = search(
@@ -703,27 +739,42 @@ fn select_short_candidates(
         std::iter::once((strict, strict_stop)).chain(additional),
         compact,
     );
-    if let (Some((alternatives, seen)), Ok(items)) = (branches, &mut strict) {
-        review.append_branches(items, || {
-            alternatives.emit(points, clamps, old_fit, &mut budget, seen)
-        });
-    }
-    if let Some(retry) = retry {
+    if let ShapeReview::Prepare(retry) = shape {
         // 严格配对试编仍可使用原候选。只有转入显式恢复后才核对来源偏差。
-        if !strict.as_ref().is_ok_and(|items| !items.is_empty())
-            && let Some(sparse) = sparse_rejects
-        {
+        if strict.as_ref().is_ok_and(|items| !items.is_empty()) {
+            if let Some((alternatives, seen)) = branches
+                && review.has_slots()
+            {
+                let balance = review.into_balance();
+                *retry = Some(InternalRetry::Branch(review::BranchRetry::new(
+                    reference,
+                    balance,
+                    budget,
+                    clamps,
+                    old_fit,
+                    (alternatives, seen),
+                )));
+            }
+        } else if let Some(sparse) = sparse_rejects {
             let balance = review.into_balance();
-            *retry = Some(review::ShapeRetry::new(
+            *retry = Some(InternalRetry::Shape(review::ShapeRetry::new(
                 reference,
                 balance,
                 sparse,
                 budget.sampling,
                 direction,
                 clamps,
-            ));
+            )));
         }
         return strict;
+    }
+    if let (Some((alternatives, seen)), Ok(items)) = (branches, &mut strict)
+        && !items.is_empty()
+        && review.has_slots()
+    {
+        review.append_branches(items, || {
+            alternatives.emit(points, clamps, old_fit, &mut budget, seen)
+        });
     }
     let original = if let Some(rejected) = sparse_rejects {
         review.supplement(strict, rejected, &mut budget.sampling, direction, clamps)
@@ -731,8 +782,23 @@ fn select_short_candidates(
         strict
     }?;
     // 原候选（含显式资格）优先，停止原因直接上行，不能当作空池。
-    if !original.is_empty() || !compact || points.len() < 3 || !review.has_slots() || !can_balance()
-    {
+    if !original.is_empty() {
+        if compact
+            && recover_shape
+            && review.has_slots()
+            && original
+                .iter()
+                .all(|c| c.observation.source_deviation.is_some())
+            && original
+                .iter()
+                .any(|c| matches!(c.observation.method, Some(RecoveryMethod::HeadingChain(_))))
+        {
+            let balance = review.into_balance();
+            *retries = Some(EndpointRetry::new(reference, balance, budget, clamps));
+        }
+        return Ok(original);
+    }
+    if !compact || points.len() < 3 || !review.has_slots() || !can_balance() {
         return Ok(original);
     }
     balanced_candidates(points, clamps, &mut budget, &mut review, recover_shape)
