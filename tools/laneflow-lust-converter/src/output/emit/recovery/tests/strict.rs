@@ -23,29 +23,28 @@ const MERGE: &str = r#"<net>
 <connection from=":J_1" to="B" fromLane="0" toLane="0"/>
 </net>"#;
 
-#[test]
-fn compact_reselects_a_strict_merge_without_a_relaxed_candidate() {
+fn compact(xml: &str, source_shape_recovery: SourceShapeRecovery) -> Result<TopologyArtifacts> {
     let profiles = VehicleProfiles::explicit_xml(include_str!(
         "../../../../../tests/fixtures/minimal/vtypes.add.xml"
-    ))
-    .unwrap();
-    let net = parse_sumo_network_xml(MERGE).unwrap();
-    let run = |source_shape_recovery| {
-        convert_network_topology_with_tll_and_profiles(
-            &net,
-            &[],
-            profiles.rows(),
-            &TopologyConvertOptions {
-                direction_profile: GeometryDirectionProfile::Compact5Deg,
-                source_shape_recovery,
-                ..Default::default()
-            },
-            geom::ReportSource::unverified_unknown(),
-        )
-        .unwrap()
-    };
-    let first = run(SourceShapeRecovery::default());
-    let optional = run(SourceShapeRecovery::Within50Cm);
+    ))?;
+    let net = parse_sumo_network_xml(xml)?;
+    convert_network_topology_with_tll_and_profiles(
+        &net,
+        &[],
+        profiles.rows(),
+        &TopologyConvertOptions {
+            direction_profile: GeometryDirectionProfile::Compact5Deg,
+            source_shape_recovery,
+            ..Default::default()
+        },
+        geom::ReportSource::unverified_unknown(),
+    )
+}
+
+#[test]
+fn compact_reselects_a_strict_merge_without_a_relaxed_candidate() {
+    let first = compact(MERGE, SourceShapeRecovery::default()).unwrap();
+    let optional = compact(MERGE, SourceShapeRecovery::Within50Cm).unwrap();
     assert_eq!(first.geometry_recovery, optional.geometry_recovery);
     for table in [&first.geometry_recovery, &optional.geometry_recovery] {
         let mut selected = 0;
@@ -68,4 +67,44 @@ fn compact_reselects_a_strict_merge_without_a_relaxed_candidate() {
         }
         assert!(selected > 0, "{:?}", table.keys());
     }
+}
+
+fn bent_exit() -> String {
+    MERGE.replace(
+        r#"length="10" shape="0,0 6.263,-7.796""#,
+        r#"length="60" shape="0,0 18.789,-23.388 44.1214,-38.9538""#,
+    )
+}
+
+#[test]
+fn over_limit_exit_and_strict_merge_are_verified_in_the_same_revision() {
+    let result = compact(&bent_exit(), SourceShapeRecovery::Within50Cm).unwrap();
+    let table = &result.geometry_recovery;
+    let exit = table["sumo:B_0"].shape_readback.as_ref().unwrap();
+    assert!(exit.native_rejection.as_ref().unwrap().lower_m > 0.5);
+    assert!(exit.deviation.upper_m <= 0.05);
+    let ids = ["sumo::J_0_0", "sumo::J_1_0"];
+    let mut changed = false;
+    for (i, id) in ids.into_iter().enumerate() {
+        assert_eq!(exit.neighbors[id].meetings.len(), 1);
+        if let Some(edge) = table.get(id)
+            && let RecoveryMeasurement::Curve(obs) = &edge.measurement
+            && obs.strict_branch
+        {
+            changed = true;
+            let report = edge.shape_readback.as_ref().unwrap();
+            assert_eq!(report.neighbors[ids[1 - i]].meetings.len(), 1);
+        }
+    }
+    assert!(changed);
+}
+
+#[test]
+fn a_native_trial_cannot_publish_when_all_strict_merge_options_fail() {
+    let xml = bent_exit().replace("-0.93,0.88", "-0.93,0.91");
+    let error = compact(&xml, SourceShapeRecovery::Within50Cm)
+        .expect_err("the exit alone cannot certify the merge")
+        .to_string();
+    assert!(error.contains("strict branch recovery"), "{error}");
+    assert!(error.contains("retained_pool_rejected"), "{error}");
 }

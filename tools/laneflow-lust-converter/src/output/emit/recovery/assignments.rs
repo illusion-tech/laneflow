@@ -420,6 +420,7 @@ fn select_component<'a>(
         budget: &mut search.budget,
         followers: &followers,
         violations: &[],
+        alternatives: BTreeSet::new(),
     };
     if !expanded.is_empty() {
         let strict = EdgeGeometry {
@@ -456,6 +457,13 @@ fn select_component<'a>(
                 })
             },
         )?;
+    }
+    if !expanded.is_empty()
+        && expanded
+            .iter()
+            .all(|id| geometry.native_rejection(id).is_some())
+    {
+        qualification.alternatives = search.pending.frozen_alternatives(&collected, internal);
     }
     let mixed = geometry.enable_shape
         && geometry.direction == GeometryDirectionProfile::Compact5Deg
@@ -570,6 +578,7 @@ fn select_component<'a>(
                 followers,
                 violations: &[],
                 budget,
+                alternatives: BTreeSet::new(),
             };
             qualification.select(geometry, extended, pools, |why| {
                 reject(&format!(
@@ -937,6 +946,7 @@ struct Qualification<'a, 'b> {
     budget: &'b mut AssignmentBudget,
     followers: &'b BTreeMap<&'a str, &'a str>,
     violations: &'b [BTreeSet<&'a str>],
+    alternatives: BTreeSet<&'a str>,
 }
 
 pub(super) fn qualify_joint<'a>(
@@ -960,6 +970,7 @@ pub(super) fn qualify_joint<'a>(
         budget: &mut budget,
         followers: &BTreeMap::new(),
         violations: &trial.violations,
+        alternatives: BTreeSet::new(),
     };
     qualify.select(geometry, component, &trial.pools, |why| {
         Error::SumoModel(format!(
@@ -1001,7 +1012,15 @@ impl<'a> Qualification<'a, '_> {
                     message: format!("unchanged branch programs {pair:?}"),
                 });
             }
-            compile(&RecoveryMode::Assignment(choices))
+            let mode = if self.alternatives.is_empty() {
+                RecoveryMode::Assignment(choices)
+            } else {
+                RecoveryMode::NativeTrial {
+                    choices,
+                    alternatives: &self.alternatives,
+                }
+            };
+            compile(&mode)
         })
     }
 }

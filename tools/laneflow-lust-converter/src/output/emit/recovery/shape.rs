@@ -531,6 +531,7 @@ pub(in crate::output::emit) fn check(
     cuts: &LaneCuts,
     recovered: &BTreeMap<String, geom::recovery::Candidate>,
     shared: &HashSet<&str>,
+    mode: &RecoveryMode<'_>,
 ) -> Result<BTreeMap<String, Box<ShapeReadback>>> {
     let requests = geometry
         .requests
@@ -746,7 +747,17 @@ pub(in crate::output::emit) fn check(
     })?;
     // 来自同一机动的普通严格内边也可能在远端改变分流或合流的顺序。
     // 与真实使用方同件读回，固定分支只核对交会，不授予额外路幅资格。
-    branches.check(&traces, &mut budgets, &mut topology)?;
+    if let RecoveryMode::NativeTrial { alternatives, .. } = mode {
+        // 两条内边在外边枚举中均不变。外边或其他交会的反证仍拒绝本项。
+        // 可改选端必在整件 strict_conflicts 范围内，联选和终验均无此分支。
+        branches.walk(&traces, &mut budgets, &mut topology, |pair| {
+            pair.iter()
+                .all(|id| traces[*id].external_length_m.is_none())
+                && pair.iter().any(|id| alternatives.contains(*id))
+        })?;
+    } else {
+        branches.check(&traces, &mut budgets, &mut topology)?;
+    }
     // A 的改变也可能使固定 B 上的 AB 交点越过 BC。固定 B 与固定 C 的
     // 交会只作为排序锚点，不能用它们为 A 的新重叠提供授权。
     for id in topology.interior_lanes(geometry.full_traffic)? {
