@@ -923,7 +923,7 @@ pub(super) fn qualify_joint<'a>(
 ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
     let mut budget = AssignmentBudget {
         used: trial.used,
-        pool_rejected: false,
+        ..Default::default()
     };
     let mut qualify = Qualification {
         traffic,

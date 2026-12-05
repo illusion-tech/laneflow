@@ -504,10 +504,10 @@ pub(in crate::output::emit) fn strict_conflicts(
         .map(|k| (k.clone(), GEOMETRY_BUDGET))
         .collect();
     let mut topology = meetings::Check::new(&traffic.maneuver_paths, requests);
-    let conflicts = branches.conflicts(&traces, &mut budgets, &mut topology)?;
-    if conflicts.is_empty() {
-        topology.finish()?;
-    }
+    let mut conflicts = branches.conflicts(&traces, &mut budgets, &mut topology)?;
+    conflicts.extend(topology.order_conflicts()?);
+    conflicts.sort();
+    conflicts.dedup();
     Ok(conflicts)
 }
 
@@ -740,7 +740,7 @@ pub(in crate::output::emit) fn check(
             let events = proximity::fixed_events(trace.view(), b.view(), &mut remaining)
                 .map_err(|err| mismatch(&id, &format!("fixed event with {other}: {err:?}")))?;
             for event in events {
-                topology.record_station(&id, &event, 0);
+                topology.record_station(&id, other, &event, 0);
             }
         }
     }
