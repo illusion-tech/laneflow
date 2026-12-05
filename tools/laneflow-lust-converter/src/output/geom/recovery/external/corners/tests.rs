@@ -87,19 +87,6 @@ fn arrival_adjustment_keeps_both_welds_and_clears_all_requested_stations() {
         reference: &reference,
         clamps: [Some([1., 0., 0.]); 2],
     };
-    let seed = |points: Path| search::Shape {
-        points,
-        method: RecoveryMethod::ExternalSourceCorners(Parameters {
-            turn_step_degrees: 4.8,
-            chord_m: 0.101,
-            ends: Ends::Gradual,
-            initial_offset_depth_ratio: 0.,
-            evaluation: 1,
-            centered_steps: false,
-            arrival_adjustment: None,
-        }),
-        station_error_m: 0.,
-    };
     let seeds = [seed(points.clone())];
     let arrivals = [0.3, 0.5];
     let mut budget = Budget::default();
@@ -404,4 +391,193 @@ fn scoring_matches_the_compiler_arithmetic_on_both_sides_of_the_chord_floor() {
             expected
         );
     }
+}
+
+fn seed(points: Path) -> search::Shape {
+    search::Shape {
+        points,
+        method: RecoveryMethod::ExternalSourceCorners(Parameters {
+            turn_step_degrees: 4.8,
+            chord_m: 0.101,
+            ends: Ends::Gradual,
+            initial_offset_depth_ratio: 0.,
+            evaluation: 1,
+            centered_steps: false,
+            arrival_adjustment: None,
+        }),
+        station_error_m: 0.,
+    }
+}
+
+#[test]
+fn expensive_neighbor_probes_leave_screened_shapes_for_review() {
+    let edge = road(90., [0.; 3]);
+    let source = &edge.centerline.points;
+    let clamps = [
+        Some(normalized(sub(source[1], source[0]))),
+        Some(normalized(sub(source[2], source[1]))),
+    ];
+    let fixed = SpatialEdge {
+        traffic_edge_id: "distant neighbor".into(),
+        centerline: Centerline {
+            points: vec![[0., 0., -20.], [250., 0., -20.]],
+        },
+        source_end_before_weld: None,
+    };
+    let program = re::RoadEditingCurveProgram::try_new(
+        point3(fixed.centerline.points[0]).unwrap(),
+        (1..=2_000)
+            .map(|i| {
+                let p = point3([f64::from(i) * 0.125, 0., -20.]).unwrap();
+                re::RoadEditingCurveSegment::line(p)
+            })
+            .collect(),
+    )
+    .unwrap();
+    let neighbor = || Neighbor::new(&fixed, &program, 3.2, std::iter::empty());
+    let run = |neighbor: &dyn Fn() -> Option<Neighbor>| {
+        let mut budget = Budget::default();
+        budget
+            .take(Resource::Sampling, Resource::Sampling.limit() - 70_000)
+            .unwrap();
+        let mut mode = SearchMode::original(GeometryDirectionProfile::Compact5Deg, &budget);
+        mode.shape_recovery = Some(ShapeRecovery {
+            anchors: &[],
+            neighbor,
+        });
+        let mut pool = Vec::new();
+        fill(
+            &edge,
+            clamps,
+            source,
+            &mut budget,
+            &mut pool,
+            &|_| true,
+            mode,
+        );
+        (pool, budget.stopped)
+    };
+
+    let (baseline, stop) = run(&|| None);
+    assert_eq!(baseline.len(), 1, "{stop:?}");
+    let visited = std::cell::Cell::new(false);
+    let (pool, stop) = run(&|| {
+        visited.set(true);
+        neighbor()
+    });
+    assert!(visited.get());
+    assert!(stop.is_none(), "{stop:?}");
+    assert_eq!(pool.len(), baseline.len());
+    assert_eq!(pool[0].repaired.program, baseline[0].repaired.program);
+}
+
+#[test]
+fn continuous_proof_pays_for_anchors_without_a_second_station_mapping() {
+    let source = [[0., 0., 0.], [12., 0., 0.]];
+    let direction = GeometryDirectionProfile::Compact5Deg;
+    let clamps = [Some([1., 0., 0.]); 2];
+    let mut budget = Budget::default();
+    let reference = reference(&source, clamps, &mut budget).unwrap();
+    let proof = shape_proof(&source, &source, &[[0.5; 2]], direction, &mut budget).unwrap();
+    let strict_station = |_: &RepairedCurve| false;
+    for (deviation, expected) in [(None, false), (Some(proof), true)] {
+        let result = qualify(
+            &seed(source.to_vec()),
+            &source,
+            clamps,
+            &reference,
+            &mut budget,
+            &strict_station,
+            (direction, deviation),
+        );
+        assert_eq!(result.is_some(), expected);
+        assert_eq!(budget.stage == "published station mapping", !expected);
+    }
+}
+
+#[test]
+fn separation_requires_every_deferred_shape_to_intrude_and_keeps_ends() {
+    let source = [[0., 0., 0.], [24., 0., 0.]];
+    let spatial = SpatialEdge {
+        traffic_edge_id: "opposite".into(),
+        centerline: Centerline {
+            points: vec![[24., 0., 3.3], [0., 0., 3.3]],
+        },
+        source_end_before_weld: None,
+    };
+    let fixed = &spatial.centerline.points;
+    let program = repair_curve(fixed, None, None, None, None).unwrap();
+    let at = |u| Neighbor::new(&spatial, &program.program, 3.2, std::iter::once(u)).unwrap();
+    let neighbor = || at(0.25);
+    let close = vec![source[0], [12., 0., 0.22], source[1]];
+    let alternatives = [seed(close.clone()), seed(source.to_vec())];
+    assert!(
+        lateral::adjust(
+            &source,
+            &alternatives,
+            neighbor(),
+            &mut Budget::default(),
+            lateral::Reserve::default(),
+        )
+        .is_none()
+    );
+    let pool = [seed(close.clone())];
+    // 固定邻边切口距起点仅 24 mm，不能用未切分的整边代替。
+    assert!(
+        lateral::adjust(
+            &source,
+            &pool,
+            at(0.001),
+            &mut Budget::default(),
+            lateral::Reserve::default(),
+        )
+        .is_none()
+    );
+    let mut budget = Budget::default();
+    let adjusted = lateral::adjust(
+        &source,
+        &pool,
+        neighbor(),
+        &mut budget,
+        lateral::Reserve::default(),
+    )
+    .unwrap();
+    let p = &adjusted.points;
+    assert_eq!(p[0], source[0]);
+    assert_eq!(*p.last().unwrap(), source[1]);
+    assert!(matches!(
+        adjusted.method,
+        RecoveryMethod::ExternalClearance(_)
+    ));
+    assert!(
+        shape_proof(
+            p,
+            &source,
+            &[],
+            GeometryDirectionProfile::Compact5Deg,
+            &mut budget
+        )
+        .is_some()
+    );
+
+    use crate::output::proximity::{self, Lane};
+    let reference = Lane {
+        source: fixed,
+        published: fixed,
+        width_m: 3.2,
+    };
+    let check = |points: &[Vec3]| {
+        let published: Vec<_> = points.iter().copied().map(shapes::quant).collect();
+        proximity::pair(
+            Lane {
+                source: &source,
+                published: &published,
+                width_m: 3.2,
+            },
+            reference,
+            &mut 10_000,
+        )
+    };
+    assert!(check(&close).is_err());
+    assert!(check(p).unwrap().published_clearance_m > 0.);
 }

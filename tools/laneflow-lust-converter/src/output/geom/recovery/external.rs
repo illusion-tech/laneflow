@@ -8,6 +8,7 @@ mod bearing_mesh;
 mod budget;
 mod corners;
 mod fit;
+mod lateral;
 mod search;
 mod shapes;
 mod station;
@@ -19,6 +20,7 @@ pub(in crate::output) use budget::BudgetStop;
 pub(in crate::output) use budget::observe_sampling;
 use budget::{Budget, Resource};
 pub(super) use corners::Parameters as SourceCorners;
+pub(in crate::output) use lateral::Neighbor;
 use quality::Fit;
 type Path = Vec<Vec3>;
 
@@ -93,7 +95,7 @@ fn arc(points: &[Vec3]) -> f64 {
 }
 
 fn qualify(
-    shape: search::Shape,
+    shape: &search::Shape,
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     reference: &Reference,
@@ -101,7 +103,7 @@ fn qualify(
     station: &impl Fn(&RepairedCurve) -> bool,
     (direction, source_deviation): (GeometryDirectionProfile, Option<source_shape::Deviation>),
 ) -> Option<Candidate> {
-    let points = shape.points;
+    let points = &shape.points;
     budget.stage = "emission";
     budget.take(Resource::Sampling, points.len() * 4)?;
     if points.first() != source.first() || points.last() != source.last() {
@@ -134,7 +136,7 @@ fn qualify(
         return None;
     }
     budget.stage = "authored fit";
-    let authored_fit_m = fit::indexed_fit(&line_controls(&points), source, budget)?;
+    let authored_fit_m = fit::indexed_fit(&line_controls(points), source, budget)?;
     if source_deviation.is_none() && !authored_fit_m.within(reference.fit) {
         return None;
     }
@@ -142,16 +144,21 @@ fn qualify(
     let distances = 4 * quality::STEPS * (canonical.len() - 1) * (source.len() - 1);
     budget.take(Resource::Distance, distances)?;
     let absolute_fit_m = quality::polyline_fit(&canonical, source, &mut Units(distances as u64))?;
-    budget.stage = "published station mapping";
-    let n = points.len() + source.len();
-    budget.take(Resource::Sampling, mapping_samples(n))?;
     let repaired = RepairedCurve {
         program: re::RoadEditingCurveProgram::try_new(point3(points[0]).ok()?, sink.segments)
             .ok()?,
         quantized_arc_meters: sink.total_arc_meters,
     };
-    if !station(&repaired) {
-        return None;
+    // 连续偏差证明已计入沿线和切点费用。仅在实际执行原站位映射时扣费。
+    if source_deviation.is_none() {
+        budget.stage = "published station mapping";
+        budget.take(
+            Resource::Sampling,
+            mapping_samples(points.len() + source.len()),
+        )?;
+        if !station(&repaired) {
+            return None;
+        }
     }
     let observation = GeometryObservation {
         arrival_knot_edits: Vec::new(),
@@ -164,7 +171,7 @@ fn qualify(
         crossed_fillet_knots: vec![],
         source_shape_m: reference.source_arc,
         reference_length_estimates_m: reference.lengths,
-        candidate_length_estimates_m: [arc(&points); 2],
+        candidate_length_estimates_m: [arc(points); 2],
         reference_fit_m: reference.fit,
         authored_fit_m: Some(authored_fit_m),
         candidate_fit_m,
@@ -227,7 +234,7 @@ fn fill(
             let Some(reference) = &original else { return };
             for proposal in proposals {
                 if let Some(candidate) = qualify(
-                    proposal,
+                    &proposal,
                     points,
                     clamps,
                     reference,
@@ -273,12 +280,19 @@ pub(in crate::output) fn candidates_for_profile(
     options(spatial, clamps, direction, arrival_fractions, station, None)
 }
 
+#[derive(Clone, Copy)]
+struct ShapeRecovery<'a> {
+    anchors: &'a [[f64; 2]],
+    neighbor: &'a dyn Fn() -> Option<Neighbor>,
+}
+
 pub(in crate::output) fn candidates_with_shape_recovery(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
     station: impl Fn(&RepairedCurve) -> bool,
+    neighbor: &dyn Fn() -> Option<Neighbor>,
 ) -> Result<Pool> {
     let cuts: Vec<_> = arrival_fractions.map(|u| [u, u]).collect();
     options(
@@ -287,7 +301,10 @@ pub(in crate::output) fn candidates_with_shape_recovery(
         direction,
         cuts.iter().map(|u| u[0]),
         station,
-        Some(&cuts),
+        Some(ShapeRecovery {
+            anchors: &cuts,
+            neighbor,
+        }),
     )
 }
 
@@ -297,7 +314,7 @@ fn options(
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
     station: impl Fn(&RepairedCurve) -> bool,
-    shape_recovery: Option<&[[f64; 2]]>,
+    shape_recovery: Option<ShapeRecovery<'_>>,
 ) -> Result<Pool> {
     let cuts: Vec<_> = if direction == GeometryDirectionProfile::Compact5Deg {
         arrival_fractions.take(knot::MAX_CUTS + 1).collect()
@@ -486,7 +503,7 @@ fn adjust_arrivals(
                     station_error_m: 0.,
                 };
                 if let Some(mut candidate) = qualify(
-                    shape,
+                    &shape,
                     source,
                     clamps,
                     &reference,

@@ -112,6 +112,16 @@ struct Search<'a> {
     internal: BTreeMap<&'a str, geom::recovery::InternalPool>,
 }
 
+fn has_failed_pair(traffic: &TrafficPackage, component: &Component<'_>) -> bool {
+    component.failed.len() >= 2
+        && traffic.maneuver_paths.iter().any(|p| {
+            p.internal_edge_ids.len() == 2
+                && p.internal_edge_ids
+                    .iter()
+                    .all(|id| component.failed.contains(id.as_str()))
+        })
+}
+
 pub(super) fn select<'a>(
     traffic: &'a TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -125,13 +135,7 @@ pub(super) fn select<'a>(
     // 分量先争取严格赋值。两轮共用完整赋值额度，已选中的严格赢家直接复用。
     if geometry.enable_shape
         && geometry.direction == GeometryDirectionProfile::Compact5Deg
-        && component.failed.len() >= 2
-        && traffic.maneuver_paths.iter().any(|p| {
-            p.internal_edge_ids.len() == 2
-                && p.internal_edge_ids
-                    .iter()
-                    .all(|id| component.failed.contains(id.as_str()))
-        })
+        && has_failed_pair(traffic, &component)
     {
         search.external = Some(BTreeMap::new());
         let strict = EdgeGeometry {
@@ -227,12 +231,14 @@ fn select_component<'a>(
                 } else if let Some(pool) = search.internal.remove(id) {
                     pool.complete()
                 } else {
-                    let independent = if geometry.enable_shape && allow_shape {
-                        geom::recovery::candidates_with_shape_recovery
-                    } else {
-                        geom::recovery::candidates_for_profile
-                    };
-                    independent(&spatial.centerline.points, clamps, geometry.direction)
+                    geom::recovery::internal_candidates(
+                        &spatial.centerline.points,
+                        clamps,
+                        geometry.direction,
+                        geometry.enable_shape && spatial.source_end_before_weld.is_none(),
+                        // 有双边机动时保留严格、显式和配对三轮的原顺序。
+                        || !has_failed_pair(traffic, &component),
+                    )
                 };
                 if !original.as_ref().is_ok_and(|pool| !pool.is_empty())
                     && let Some(pair) =
@@ -253,19 +259,7 @@ fn select_component<'a>(
                     return Err(reject("external lane has no source road"));
                 };
                 // 与 LaneCuts::map_lane 使用同一批真实终点及该车道的声明长度。
-                let stations = lane
-                    .road
-                    .as_ref()
-                    .filter(|_| lane.passenger.allowed)
-                    .and_then(|road| arrivals.roads.get(road))
-                    .into_iter()
-                    .flat_map(|r| {
-                        r.vehicles_at
-                            .range(1..)
-                            .map(|(&mm, _)| f64::from(mm) / 1_000.)
-                    })
-                    .take_while(|&m| m < lane.length)
-                    .map(|m| m / lane.length);
+                let stations = arrival_fractions(lane, arrivals);
                 let station = |curve: &geom::RepairedCurve| {
                     arrival::StationMap::measure(spatial, &curve.program, 0.).is_some()
                 };
@@ -280,6 +274,13 @@ fn select_component<'a>(
                         geometry.direction,
                         stations,
                         station,
+                        &|| {
+                            let shape = EdgeGeometry {
+                                enable_shape: true,
+                                ..geometry
+                            };
+                            fixed_neighbor(shape, corridors, arrivals, lane)
+                        },
                     )
                     .inspect_err(|_| search.budget.stop = Stop::ExternalSearchFailed)?
                 } else {
@@ -695,6 +696,66 @@ fn select_pairings<'a, T>(
     }
 }
 
+fn arrival_fractions<'a>(
+    lane: &'a crate::output::model::LaneEdge,
+    arrivals: &'a Arrivals,
+) -> impl Iterator<Item = f64> + 'a {
+    lane.road
+        .as_ref()
+        .filter(|_| lane.passenger.allowed)
+        .and_then(|road| arrivals.roads.get(road))
+        .into_iter()
+        .flat_map(|r| {
+            r.vehicles_at
+                .range(1..)
+                .map(|(&mm, _)| f64::from(mm) / 1_000.)
+        })
+        .take_while(|&m| m < lane.length)
+        .map(|m| m / lane.length)
+}
+
+// 两端都在相邻路幅附近的独立外边必须唯一。构造时使用该邻边的真实切口。
+fn fixed_neighbor(
+    geometry: EdgeGeometry<'_>,
+    corridors: &Groups<'_>,
+    arrivals: &Arrivals,
+    lane: &crate::output::model::LaneEdge,
+) -> Option<geom::recovery::external::Neighbor> {
+    let ends = |id: &str| {
+        let points = &geometry.curves.get(id)?.centerline.points;
+        Some([*points.first()?, *points.last()?])
+    };
+    let [a, b] = ends(&lane.id)?;
+    let mut neighbors = geometry
+        .full_traffic
+        .lane_graph
+        .edges
+        .iter()
+        .filter_map(|other| {
+            let id = other.id.as_str();
+            if other.road.is_none() || id == lane.id || corridors.contains_key(id) {
+                return None;
+            }
+            let [c, d] = ends(id)?;
+            let radius = (lane.width + other.width) * 0.5;
+            let near = |p: [f64; 3], q: [f64; 3]| {
+                let gap = (p[0] - q[0]).hypot(p[2] - q[2]) - radius;
+                gap > 0. && gap < crate::output::source_shape::MAX_DEVIATION_M
+            };
+            ((near(a, c) && near(b, d)) || (near(a, d) && near(b, c))).then_some((other, radius))
+        });
+    let (other, radius) = neighbors.next()?;
+    if neighbors.next().is_some() {
+        return None;
+    }
+    geom::recovery::external::Neighbor::new(
+        geometry.curves.get(other.id.as_str())?,
+        &geometry.repair(&other.id).ok()?.program,
+        radius,
+        arrival_fractions(other, arrivals),
+    )
+}
+
 fn install_pair<'a>(
     pair: paired::Pool<'a>,
     collected: &mut BTreeMap<&'a str, Vec<geom::recovery::Candidate>>,
@@ -808,6 +869,7 @@ fn select_retained<T: Clone>(
         }
     }
     let mut indices = vec![0; sizes.len()];
+    let mut by_rank_sum = false;
     let mut attempted = 0;
     loop {
         attempted += 1;
@@ -834,7 +896,7 @@ fn select_retained<T: Clone>(
             }
             Err(error) => error,
         };
-        // 右侧边最先轮换。只保留当前赋值，不展开候选数的笛卡尔积。
+        // 两种次序的最后一项都是全部索引取最大值。
         let Some(i) = (0..sizes.len()).rev().find(|&i| indices[i] + 1 < sizes[i]) else {
             budget.stop = Stop::PoolRejected;
             return Err(reject(&format!(
@@ -846,9 +908,49 @@ fn select_retained<T: Clone>(
                 "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain; last trial: {error}"
             )));
         }
-        indices[i] += 1;
-        indices[i + 1..].fill(0);
+        if attempted == 1
+            && matches!(
+                error,
+                Error::Validation {
+                    stage: shape::BRANCH_MEETINGS,
+                    ..
+                }
+            )
+        {
+            let combinations = sizes.iter().copied().fold(1usize, usize::saturating_mul);
+            by_rank_sum = combinations > MAX_ASSIGNMENTS - *total + 1;
+        }
+        if by_rank_sum {
+            advance_rank_sum(&mut indices, &sizes);
+        } else {
+            indices[i] += 1;
+            indices[i + 1..].fill(0);
+        }
     }
+}
+
+/// 在相同索引和内按字典序轮换。该层穷尽后，从下一层的最小赋值继续。
+/// 只在首个赋值因分合流交会变化而失败且无法穷举时使用。
+fn advance_rank_sum(indices: &mut [usize], sizes: &[usize]) {
+    let mut suffix = 0;
+    let mut start = 0;
+    for i in (0..indices.len()).rev() {
+        if suffix > 0 && indices[i] + 1 < sizes[i] {
+            indices[i] += 1;
+            suffix -= 1;
+            start = i + 1;
+            break;
+        }
+        suffix += indices[i];
+    }
+    if start == 0 {
+        suffix += 1;
+    }
+    for i in (start..indices.len()).rev() {
+        indices[i] = suffix.min(sizes[i] - 1);
+        suffix -= indices[i];
+    }
+    debug_assert_eq!(suffix, 0);
 }
 
 #[cfg(test)]

@@ -102,6 +102,17 @@ impl Budget {
         });
     }
 
+    pub(super) fn remaining(&self, resource: Resource) -> usize {
+        let used = match resource {
+            Resource::Attempts => self.counters.attempts,
+            Resource::Sampling => self.counters.sampling,
+            Resource::Distance => self.counters.distance,
+            Resource::Index => self.counters.index,
+            Resource::SourceSpans | Resource::CandidatePoints | Resource::ReferenceChords => 0,
+        };
+        resource.limit() - used
+    }
+
     pub(super) fn corner_points_fit(&mut self, requested: usize) -> bool {
         let resource = Resource::CandidatePoints;
         let remaining = resource.limit();
@@ -140,6 +151,19 @@ impl Budget {
             allowance.0[1] = allowance.0[1].min(remaining.saturating_sub(reference) * 3 / 4);
         }
         allowance
+    }
+
+    /// 初筛已经访问了全部折角。每个硬折角倒圆最多增加一段稠密参考。
+    /// 仅当原份额连重建该参考都可能不足时，缩减固定弦长的预筛份额。
+    pub(super) fn compact_retry_allowance(&self, points: usize, corners: usize) -> CornerAllowance {
+        let allowance = self.compact_allowance(self.corner_allowance(), points);
+        let left = Resource::Sampling.limit() - self.counters.sampling - allowance.0[1];
+        let reference = 4 * points + (points + corners - 1) * super::REFERENCE_SAMPLES_PER_SPAN;
+        if left < reference {
+            self.compact_allowance(allowance, points + corners)
+        } else {
+            allowance
+        }
     }
 
     /// 用实际倒圆后的跨度预留稠密资格。计入本次构造和独立复核的两次开销。
@@ -197,6 +221,16 @@ impl Budget {
 
     pub(super) fn reported_stop(&self) -> Option<BudgetStop> {
         self.stopped.or(self.screening_bound)
+    }
+
+    /// 限制可选复核的失败范围，已支付的费用仍留在整边账本。
+    pub(super) fn optional<T>(&mut self, review: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.stopped.is_some() {
+            return None;
+        }
+        let result = review(self);
+        self.screening_bound = self.screening_bound.or(self.stopped.take());
+        result
     }
 
     pub(super) fn take(&mut self, resource: Resource, requested: usize) -> Option<()> {
@@ -308,6 +342,12 @@ fn compact_screening_leaves_room_to_rebuild_the_reference() {
     let mut limited = budget.compact_allowance(budget.corner_allowance(), points);
     let samples = limited.0[1];
     assert_eq!(limited.0, [original[0], reference * 3 / 4, original[2]]);
+    assert_eq!(budget.compact_retry_allowance(points, 1).0, limited.0);
+    let rounded = budget.compact_retry_allowance(points, 7);
+    let needed = reference + 7 * super::REFERENCE_SAMPLES_PER_SPAN;
+    assert!(2 * reference - samples < needed);
+    assert!(2 * reference - rounded.0[1] >= needed);
+    assert_eq!([rounded.0[0], rounded.0[2]], [original[0], original[2]]);
     limited
         .take(&mut budget, "screening", [0, samples, 0])
         .unwrap();
@@ -363,6 +403,27 @@ fn screening_bound_is_reported_while_retained_shapes_can_finish_qualification() 
     let actual = budget.reported_stop().unwrap();
     assert_eq!(actual.stage, "candidate qualification");
     assert_eq!((actual.remaining, actual.requested), (0, 1));
+}
+
+#[test]
+fn interrupted_optional_review_keeps_both_its_cost_and_the_remaining_budget() {
+    let mut budget = Budget::default();
+    let samples = Resource::Sampling;
+    budget.take(samples, samples.limit() - 6).unwrap();
+    assert!(
+        budget
+            .optional(|budget| {
+                budget.stage = "optional candidate qualification";
+                budget.take(samples, 4)?;
+                budget.take(samples, 3)
+            })
+            .is_none()
+    );
+    let stop = budget.reported_stop().unwrap();
+    assert_eq!(stop.stage, "optional candidate qualification");
+    assert_eq!((stop.remaining, stop.requested), (2, 3));
+    assert_eq!(budget.remaining(samples), 2);
+    budget.take(samples, 2).unwrap();
 }
 
 #[test]

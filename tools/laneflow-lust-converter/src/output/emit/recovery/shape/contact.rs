@@ -9,6 +9,34 @@ mod tests;
 
 type Checked<T> = std::result::Result<T, Rejection>;
 
+#[derive(Debug)]
+pub(super) enum CheckError<'a> {
+    Initial(Rejection),
+    Continuation([&'a str; 2], Rejection),
+}
+
+impl From<Rejection> for CheckError<'_> {
+    fn from(error: Rejection) -> Self {
+        Self::Initial(error)
+    }
+}
+
+impl<'a> CheckError<'a> {
+    pub(super) fn neighbor_error(
+        self,
+        initial: [&'a str; 2],
+        context: &Context<'_>,
+        branches: &branches::Branches<'_>,
+        remaining: &mut usize,
+    ) -> Error {
+        let (ids, error) = match self {
+            Self::Initial(error) => (initial, error),
+            Self::Continuation(ids, error) => (ids, error),
+        };
+        branches.neighbor_error(ids, ids.map(|id| &context.traces[id]), error, remaining)
+    }
+}
+
 /// 外边只取接触的一端；内部车道的全部使用方都参与。
 fn owner<'a>(paths: &'a [ManeuverPath], id: &str, ends: [bool; 2]) -> Checked<&'a ManeuverPath> {
     let mut users = paths.iter().filter(|p| {
@@ -58,13 +86,13 @@ impl<'a> Context<'a> {
 
     fn side(
         &self,
-        lane: &str,
+        lane: &'a str,
         ends: [bool; 2],
         remaining: &mut usize,
-    ) -> Checked<(&'a ManeuverPath, Vec<String>)> {
+    ) -> Checked<(&'a ManeuverPath, Vec<&'a str>)> {
         let path = self.path(lane, ends, remaining)?;
         let step = match ends {
-            [false, false] => return Ok((path, vec![lane.into()])),
+            [false, false] => return Ok((path, vec![lane])),
             [true, false] => -1,
             [false, true] => 1,
             _ => return Err(Rejection::Unproven),
@@ -89,7 +117,7 @@ impl<'a> Context<'a> {
         {
             return Err(Rejection::Unproven);
         }
-        Ok((path, vec![lane.into(), next.into()]))
+        Ok((path, vec![lane, next]))
     }
 
     fn survey(&self, ids: [&str; 2], remaining: &mut usize) -> Checked<SingleContact> {
@@ -118,12 +146,13 @@ impl Contacts {
         }
     }
 
-    pub(super) fn check(
+    pub(super) fn check<'a>(
         &mut self,
-        ids: [&str; 2],
-        context: &Context,
+        ids: [&'a str; 2],
+        context: &Context<'a>,
         remaining: &mut usize,
-    ) -> Checked<(proximity::Comparison, Option<Box<ContactWitness>>)> {
+    ) -> std::result::Result<(proximity::Comparison, Option<Box<ContactWitness>>), CheckError<'a>>
+    {
         let root = context.survey(ids, remaining)?;
         self.add(ids, &root);
         let check = proximity::Comparison {
@@ -142,18 +171,20 @@ impl Contacts {
         let (a, left) = context.side(ids[0], root.ends[0], remaining)?;
         let (b, right) = context.side(ids[1], root.ends[1], remaining)?;
         if a.id == b.id {
-            return Err(Rejection::Unproven);
+            return Err(Rejection::Unproven.into());
         }
         // 每侧至多跨一个端点。穷尽至多四个单域，逐个验证公共边界。
         // 等宽且接点一致，故面对同一对侧车道时，接缝上的接触集合完全相同。
         let mut marker = None;
-        for x in &left {
-            for y in &right {
-                let pair = [x.as_str(), y.as_str()];
+        for &x in &left {
+            for &y in &right {
+                let pair = [x, y];
                 if pair == ids {
                     continue;
                 }
-                let area = context.survey(pair, remaining)?;
+                let area = context
+                    .survey(pair, remaining)
+                    .map_err(|err| CheckError::Continuation(pair, err))?;
                 for i in [0, 1] {
                     let mut required = root.ends[i];
                     if pair[i] != ids[i] {
@@ -166,7 +197,7 @@ impl Contacts {
                             .zip(area.ends[i])
                             .any(|(need, hit)| need && !hit)
                     {
-                        return Err(Rejection::Unproven);
+                        return Err(Rejection::Unproven.into());
                     }
                 }
                 self.add(pair, &area);
@@ -175,21 +206,22 @@ impl Contacts {
                         MeetingKind::Join => false,
                         MeetingKind::Split => {
                             a.entry_edge_id == b.entry_edge_id
-                                && a.internal_edge_ids.first() == Some(x)
-                                && b.internal_edge_ids.first() == Some(y)
+                                && a.internal_edge_ids.first().is_some_and(|id| id == x)
+                                && b.internal_edge_ids.first().is_some_and(|id| id == y)
                         }
                         MeetingKind::Merge => {
                             a.exit_edge_id == b.exit_edge_id
-                                && a.internal_edge_ids.last() == Some(x)
-                                && b.internal_edge_ids.last() == Some(y)
+                                && a.internal_edge_ids.last().is_some_and(|id| id == x)
+                                && b.internal_edge_ids.last().is_some_and(|id| id == y)
                         }
                         // 后续由 meetings::Check 核对完整使用方与来源请求。
                         MeetingKind::Crossing => {
-                            a.internal_edge_ids.contains(x) && b.internal_edge_ids.contains(y)
+                            a.internal_edge_ids.iter().any(|id| id == x)
+                                && b.internal_edge_ids.iter().any(|id| id == y)
                         }
                     };
                     if !matches || marker.is_some() {
-                        return Err(Rejection::Unproven);
+                        return Err(Rejection::Unproven.into());
                     }
                     marker = Some((pair.map(str::to_owned), event));
                 }
@@ -200,7 +232,7 @@ impl Contacts {
             check,
             Some(Box::new(ContactWitness {
                 paths: [a.id.clone(), b.id.clone()],
-                lanes: [left, right],
+                lanes: [left, right].map(|side| side.into_iter().map(str::to_owned).collect()),
                 edges,
                 meeting,
             })),

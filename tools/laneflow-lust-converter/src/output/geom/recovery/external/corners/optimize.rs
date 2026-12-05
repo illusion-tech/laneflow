@@ -47,6 +47,7 @@ pub(super) struct Search<'a> {
     pool: Vec<search::Shape>,
     deferred: Option<Vec<search::Shape>>,
     evaluations: usize,
+    hard_corners: usize,
     arrivals: Vec<f64>,
     reserved: Option<budget::CornerAllowance>,
     checked_arrivals: bool,
@@ -78,6 +79,7 @@ impl<'a> Search<'a> {
             pool: Vec::new(),
             deferred: mode.shape_recovery.map(|_| Vec::new()),
             evaluations: 0,
+            hard_corners: 0,
             points: vec![],
             times: vec![],
         }
@@ -237,6 +239,7 @@ impl<'a> Search<'a> {
                     let Some(layout) = layout else {
                         continue;
                     };
+                    self.hard_corners = layout.hard_corners;
                     let mut template = None;
                     for &offset in self.grid.offsets {
                         let p = layout.size;
@@ -368,8 +371,7 @@ impl<'a> Search<'a> {
                     };
                     allowance
                 } else {
-                    self.budget
-                        .compact_allowance(self.budget.corner_allowance(), n)
+                    self.budget.compact_retry_allowance(n, self.hard_corners)
                 };
                 self.reserved = (!self.arrivals.is_empty()).then(|| self.local.reserve_third());
                 self.checked_arrivals = false;

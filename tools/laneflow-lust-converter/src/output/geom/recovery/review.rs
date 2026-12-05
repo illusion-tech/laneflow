@@ -163,6 +163,10 @@ impl<'a> Review<'a> {
         }
     }
 
+    pub(super) fn has_slots(&self) -> bool {
+        self.remaining > 0
+    }
+
     pub(super) fn new(
         points: &'a [Vec3],
         reference: &'a [Control],
@@ -320,6 +324,7 @@ impl<'a> Review<'a> {
             p.method,
             Some(
                 RecoveryMethod::HeadingChain(_)
+                    | RecoveryMethod::BalancedTurn(_)
                     | RecoveryMethod::SourceTurn(_)
                     | RecoveryMethod::SharedTurn(_)
                     | RecoveryMethod::PairedTurn(_)

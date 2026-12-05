@@ -19,6 +19,91 @@ fn trial_number(choices: &[(&str, &u8)]) -> usize {
     1 + usize::from(a) * 64 + usize::from(b) * 8 + usize::from(c)
 }
 
+#[test]
+fn rank_sum_visits_each_ragged_assignment_once_in_stable_order() {
+    let sizes = [3, 1, 2, 4];
+    let mut expected = vec![];
+    for a in 0..3 {
+        for b in 0..2 {
+            for c in 0..4 {
+                expected.push([a, 0, b, c]);
+            }
+        }
+    }
+    expected.sort_by_key(|v| (v.iter().sum::<usize>(), *v));
+    let mut indices = [0; 4];
+    for next in &expected[1..] {
+        advance_rank_sum(&mut indices, &sizes);
+        assert_eq!(&indices, next);
+    }
+}
+
+#[test]
+fn a_first_branch_failure_can_change_slow_indices_within_the_remaining_budget() {
+    let mut budget = AssignmentBudget {
+        used: MAX_ASSIGNMENTS - 4,
+        ..Default::default()
+    };
+    let mut visited = Vec::new();
+    let chosen = select_retained(
+        &pools(8),
+        &BTreeMap::from([("c", "a")]),
+        &mut budget,
+        reject,
+        |choices| {
+            let &[("a", &a), ("b", &b), ("c", &c)] = choices else {
+                unreachable!()
+            };
+            assert_eq!(a, c);
+            visited.push([a, b]);
+            if a == 1 {
+                Ok(vec![1])
+            } else {
+                Err(Error::Validation {
+                    stage: shape::BRANCH_MEETINGS,
+                    message: "changed split".to_owned(),
+                })
+            }
+        },
+    )
+    .unwrap();
+    // 末两次为资格与终验，独立计数。配对的两条边始终共用一个索引。
+    assert_eq!(visited, [[0, 0], [0, 1], [1, 0], [1, 0], [1, 0]]);
+    assert_eq!(chosen["a"], 1);
+    assert_eq!(budget.used, MAX_ASSIGNMENTS - 1);
+}
+
+#[test]
+fn failed_branch_search_distinguishes_exhaustion_from_unvisited_choices() {
+    for first in [4, 5] {
+        let mut budget = AssignmentBudget::default();
+        let mut seen = BTreeSet::new();
+        let error = select_retained(
+            &pools(first),
+            &BTreeMap::new(),
+            &mut budget,
+            reject,
+            |choices| {
+                let number = trial_number(choices);
+                assert!(seen.insert(number));
+                if first == 4 {
+                    assert_eq!(number, seen.len());
+                }
+                Err(Error::Validation {
+                    stage: shape::BRANCH_MEETINGS,
+                    message: "changed merge".to_owned(),
+                })
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(budget.used, MAX_ASSIGNMENTS);
+        assert_eq!(budget.stop == Stop::PoolRejected, first == 4);
+        assert_eq!(error.contains("assignment_budget_stopped"), first == 5);
+        assert_eq!(error.contains("retained_pool_rejected"), first == 4);
+    }
+}
+
 fn first_256_fail(first: u8) -> String {
     let mut calls = 0;
     let mut budget = AssignmentBudget::default();

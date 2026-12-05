@@ -102,7 +102,7 @@ fn rotated(v: Vec3, radians: f64) -> Vec3 {
 }
 
 pub(super) struct SearchMode<'a> {
-    pub(super) shape_recovery: Option<&'a [[f64; 2]]>,
+    pub(super) shape_recovery: Option<ShapeRecovery<'a>>,
     direction: GeometryDirectionProfile,
     allowance: budget::CornerAllowance,
     arrivals: Vec<f64>,
@@ -196,7 +196,7 @@ pub(super) fn fill(
 ) {
     let source = &spatial.centerline.points;
     let direction = mode.direction;
-    let anchors = mode.shape_recovery;
+    let recovery = mode.shape_recovery;
     let proposals = if pool.is_empty() {
         optimize::Search::new(budget, Limits::new(direction), mode, source.len())
             .proposals(source, clamps, declared)
@@ -215,67 +215,141 @@ pub(super) fn fill(
     } else {
         retained.len()
     };
+    let clearance = recovery
+        .filter(|_| {
+            proposals.is_empty()
+                && retained.is_empty()
+                && !deferred.is_empty()
+                && direction == GeometryDirectionProfile::Compact5Deg
+        })
+        .and_then(|recovery| (recovery.neighbor)().map(|fixed| (recovery, fixed)));
     let mut original = None;
-    // 初筛有结果仍可能在独立资格时全部失败。只用未花费的名额补审，且不得
-    // 用较大来源偏差覆盖任何原合格项。
-    let original_count = proposals.len();
-    for (i, proposal) in proposals.into_iter().chain(deferred).take(POOL).enumerate() {
-        let relaxed = i >= original_count;
-        if relaxed && i == original_count && (!pool.is_empty() || !retained.is_empty()) {
-            break;
+    if clearance.is_some() {
+        // 原点列与退让点列共用同一份稠密参考，探测前先付实际构造费用。
+        original = reference(source, clamps, budget);
+        if original.is_none() {
+            return;
         }
-        if budget
-            .take(Resource::CandidatePoints, proposal.points.len())
-            .is_none()
-        {
-            break;
-        }
+    }
+    let mut review = |proposal: &search::Shape, relaxed, budget: &mut Budget| {
+        budget.take(Resource::CandidatePoints, proposal.points.len())?;
         budget.stage = "source corner station";
         let Some(Some(error)) = station::error(&proposal.points, declared, budget) else {
-            continue;
+            return Some(None);
         };
         let proof = if relaxed {
             if error > source_shape::MAX_DEVIATION_M {
-                continue;
+                return Some(None);
             }
-            let Some(anchors) = anchors else {
-                return;
-            };
+            let ShapeRecovery { anchors, .. } = recovery?;
             let Some(deviation) =
                 shape_proof(&proposal.points, declared, anchors, direction, budget)
             else {
-                continue;
+                return Some(None);
             };
             Some(deviation)
         } else {
             if error > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters() {
-                continue;
+                return Some(None);
             }
             None
         };
         if original.is_none() {
             original = reference(source, clamps, budget);
         }
-        let Some(reference) = &original else {
-            break;
-        };
-        if let Some(candidate) = qualify(
+        Some(qualify(
             proposal,
             source,
             clamps,
-            reference,
+            original.as_ref()?,
             budget,
-            &|c| relaxed || station(c),
+            station,
             (direction, proof),
-        ) {
+        ))
+    };
+
+    if let Some((recovery, fixed)) = clearance {
+        // 原提案先逐项完成资格并扣除实际费用，留一个名额尝试退让。
+        let mut first_qualified = false;
+        for (i, proposal) in deferred.iter().take(POOL - 1).enumerate() {
+            let Some(candidate) = review(proposal, true, budget) else {
+                return;
+            };
+            first_qualified |= i == 0 && candidate.is_some();
+            pool.extend(candidate);
+            if budget.stopped.is_some() {
+                return;
+            }
+        }
+
+        // 尚未复核的末项在可选探测期间保留自己的额度。
+        let last = deferred.get(POOL - 1);
+        let reserve = last.map_or_else(lateral::Reserve::default, |proposal| {
+            review_reserve(
+                proposal,
+                source.len(),
+                declared.len(),
+                recovery.anchors.len(),
+            )
+        });
+        if let Some(adjusted) = lateral::adjust(declared, &deferred, fixed, budget, reserve) {
+            // 只有全部原提案都已被证明侵入固定邻边，才用这个资格名额尝试退让。
+            if let Some(candidate) =
+                budget.optional(|budget| review(&adjusted, true, budget).flatten())
+            {
+                if first_qualified {
+                    pool[0] = candidate;
+                } else {
+                    pool.insert(0, candidate);
+                }
+            }
+        } else if let Some(Some(candidate)) =
+            last.and_then(|proposal| review(proposal, true, budget))
+        {
             pool.push(candidate);
         }
+        return;
+    }
+
+    // 初筛有结果仍可能在独立资格时全部失败。只用未花费的名额补审，且不得
+    // 用较大来源偏差覆盖任何原合格项。
+    let original_count = proposals.len();
+    for (i, proposal) in proposals.iter().chain(&deferred).take(POOL).enumerate() {
+        let relaxed = i >= original_count;
+        if relaxed && i == original_count && (!pool.is_empty() || !retained.is_empty()) {
+            break;
+        }
+        let Some(candidate) = review(proposal, relaxed, budget) else {
+            break;
+        };
+        pool.extend(candidate);
         if pool.len() == limit || budget.stopped.is_some() {
             break;
         }
     }
     // 同一笛卡尔积：仅用已经独立复核的程序替换，余下槽位按原顺序补齐。
     pool.extend(retained.into_iter().take(limit - pool.len()));
+}
+
+fn review_reserve(
+    proposal: &search::Shape,
+    source_points: usize,
+    declared_points: usize,
+    anchors: usize,
+) -> lateral::Reserve {
+    let spans = source_points - 1;
+    let points = proposal.points.len();
+    let n = points + declared_points;
+    let curves = points - 1;
+    let (fit_distance, fit_index) = fit::work_bound(curves, spans);
+    // 站位、连续来源证明和发射。候选两向拟合还核对规范点列与送编点列。
+    lateral::Reserve {
+        sampling: 3 * n + 24 * (n + anchors) + 4 * points,
+        distance: fit_distance
+            .saturating_mul(2)
+            .saturating_add(8 * (n + anchors) + 4 * quality::STEPS * curves * spans),
+        index: 2 * fit_index,
+    }
 }
 
 fn shape_proof(

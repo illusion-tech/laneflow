@@ -9,10 +9,12 @@ use crate::output::{
 };
 use laneflow_static_network::SharedNetworkRevision;
 
+mod branches;
 mod bridge;
 mod contact;
 mod meetings;
 type Point = [f64; 3];
+pub(super) const BRANCH_MEETINGS: &str = "maneuver branch meetings";
 pub(super) const MISSING_NEIGHBOR: &str = "missing local neighbor";
 
 fn missing_neighbor(id: &str, field: &str) -> Error {
@@ -287,6 +289,12 @@ pub(super) fn include_neighbors<'a>(
             component.paths.insert(neighbor_path(&local_paths, path)?);
         }
     }
+    let branches = branches::Branches::new(&geometry.full_traffic.maneuver_paths, |id| {
+        added.contains(id)
+    });
+    component
+        .paths
+        .extend(branches.users(&traffic.maneuver_paths)?);
     component.expand(traffic, |id| geometry.repair(id).is_err())
 }
 
@@ -460,7 +468,7 @@ pub(in crate::output::emit) fn check(
     let mut sorted: Vec<_> = traces.iter().collect();
     sorted.sort_by(|(_, a), (_, b)| a.bounds.x[0].total_cmp(&b.bounds.x[0]));
     let mut result = BTreeMap::new();
-    let mut topology = meetings::Check::new(traffic, requests);
+    let mut topology = meetings::Check::new(&traffic.maneuver_paths, requests);
     let context = contact::Context {
         local: &traffic.maneuver_paths,
         full: &geometry.full_traffic.maneuver_paths,
@@ -469,9 +477,14 @@ pub(in crate::output::emit) fn check(
     };
     let mut contacts = contact::Contacts::default();
     let mut budgets = BTreeMap::new();
-    for (id, candidate) in recovered.iter().filter(|(_, c)| {
+    let checks_shape = |_: &str, c: &geom::recovery::Candidate| {
         c.observation.source_deviation.is_some() || paired_turn::is_paired(&c.observation)
-    }) {
+    };
+    let branches = branches::Branches::new(context.full, |id| {
+        recovered.get(id).is_some_and(|c| checks_shape(id, c))
+    });
+    branches.users(context.local)?;
+    for (id, candidate) in recovered.iter().filter(|(id, c)| checks_shape(id, c)) {
         let trace = traces
             .get(id.as_str())
             .ok_or_else(|| mismatch(id, "shape publication"))?;
@@ -572,7 +585,14 @@ pub(in crate::output::emit) fn check(
                 {
                     let (check, domain) =
                         proximity::retained_domain([trace.view(), b.view()], &mut remaining)
-                            .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+                            .map_err(|err| {
+                                branches.neighbor_error(
+                                    [id, other],
+                                    [trace, b],
+                                    err,
+                                    &mut remaining,
+                                )
+                            })?;
                     (check, None, None, Some(domain))
                 }
                 Err(proximity::Rejection::NewOverlap | proximity::Rejection::Unproven)
@@ -580,7 +600,9 @@ pub(in crate::output::emit) fn check(
                 {
                     let (check, witness) = contacts
                         .check([id, other], &context, &mut remaining)
-                        .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+                        .map_err(|err| {
+                            err.neighbor_error([id, other], &context, &branches, &mut remaining)
+                        })?;
                     if let Some(w) = &witness {
                         topology.record(
                             w.edges.each_ref().map(String::as_str),
@@ -590,7 +612,14 @@ pub(in crate::output::emit) fn check(
                     }
                     (check, None, witness, None)
                 }
-                Err(err) => return Err(mismatch(id, &format!("neighbor {other}: {err:?}"))),
+                Err(err) => {
+                    return Err(branches.neighbor_error(
+                        [id, other],
+                        [trace, b],
+                        err,
+                        &mut remaining,
+                    ));
+                }
             };
             topology.record([id, other], &check.meetings, &mut report)?;
             report.neighbors.insert(
@@ -611,6 +640,9 @@ pub(in crate::output::emit) fn check(
     contacts.finish(&context, &mut result, &mut budgets, |ids| {
         require_mapping_neighbors(ids, &traces, geometry)
     })?;
+    // 来自同一机动的普通严格内边也可能在远端改变分流或合流的顺序。
+    // 与真实使用方同件读回，固定分支只核对交会，不授予额外路幅资格。
+    branches.check(&traces, &mut budgets, &mut topology)?;
     // A 的改变也可能使固定 B 上的 AB 交点越过 BC。固定 B 与固定 C 的
     // 交会只作为排序锚点，不能用它们为 A 的新重叠提供授权。
     for id in topology.interior_lanes(geometry.full_traffic)? {
@@ -624,7 +656,7 @@ pub(in crate::output::emit) fn check(
             if other == id
                 || result.contains_key(other)
                 || !trace.bounds.intersects(b.bounds)
-                || topology.recorded(&id, other)
+                || topology.recorded(&id, other).is_some()
             {
                 continue;
             }
