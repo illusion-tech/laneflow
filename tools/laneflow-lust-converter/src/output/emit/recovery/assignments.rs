@@ -108,6 +108,7 @@ impl AssignmentBudget {
 struct Search<'a> {
     budget: AssignmentBudget,
     pairs: paired::Reviewed<'a>,
+    pending: strict_joint::Pending,
     external: Option<BTreeMap<&'a str, geom::recovery::external::Pool>>,
     internal: BTreeMap<&'a str, geom::recovery::InternalPool>,
 }
@@ -129,6 +130,7 @@ pub(super) fn select<'a>(
     arrivals: &Arrivals,
     corridors: &Groups<'a>,
     component: Component<'a>,
+    joint: &mut StrictJoint,
 ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
     let mut search = Search::default();
     // 50 cm 的逐边候选可能遮住原拟合可解的双内边。仅对存在这种机动的
@@ -151,12 +153,18 @@ pub(super) fn select<'a>(
             component.clone(),
             &mut search,
         );
-        let Err(error) = result else {
-            return result;
+        let error = match result {
+            Ok(selected) => {
+                joint.commit(search.pending, &selected, search.budget.used)?;
+                return Ok(selected);
+            }
+            Err(error) => error,
         };
         search.budget.allow_shape_retry(error)?;
+        // 配对试编可能已经冻结独立邻边。保留消耗与双边资格，丢弃失败轮的暂存池。
+        search.pending = strict_joint::Pending::default();
     }
-    select_component(
+    let selected = select_component(
         traffic,
         geometry,
         internal,
@@ -164,7 +172,9 @@ pub(super) fn select<'a>(
         corridors,
         component,
         &mut search,
-    )
+    )?;
+    joint.commit(search.pending, &selected, search.budget.used)?;
+    Ok(selected)
 }
 
 fn select_component<'a>(
@@ -283,7 +293,13 @@ fn select_component<'a>(
                     install_pair(pair, &mut collected, &mut followers);
                     continue;
                 }
-                original?
+                let pool = original?;
+                if geometry.requests.is_some()
+                    && geometry.direction == GeometryDirectionProfile::Compact5Deg
+                {
+                    search.pending.remember(id, shape, &pool);
+                }
+                pool
             } else {
                 let Some(lane) = traffic
                     .lane_graph
@@ -385,6 +401,7 @@ fn select_component<'a>(
         corridors,
         budget: &mut search.budget,
         followers: &followers,
+        violations: &[],
     };
     if !expanded.is_empty() {
         let strict = EdgeGeometry {
@@ -524,6 +541,7 @@ fn select_component<'a>(
                 arrivals,
                 corridors,
                 followers,
+                violations: &[],
                 budget,
             };
             qualification.select(geometry, extended, pools, |why| {
@@ -891,6 +909,37 @@ struct Qualification<'a, 'b> {
     corridors: &'b Groups<'a>,
     budget: &'b mut AssignmentBudget,
     followers: &'b BTreeMap<&'a str, &'a str>,
+    violations: &'b [BTreeSet<&'a str>],
+}
+
+pub(super) fn qualify_joint<'a>(
+    traffic: &'a TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+    corridors: &Groups<'a>,
+    component: Component<'a>,
+    trial: strict_joint::Trial<'a>,
+) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
+    let mut budget = AssignmentBudget {
+        used: trial.used,
+        ..Default::default()
+    };
+    let mut qualify = Qualification {
+        traffic,
+        internal,
+        arrivals,
+        corridors,
+        budget: &mut budget,
+        followers: &BTreeMap::new(),
+        violations: &trial.violations,
+    };
+    qualify.select(geometry, component, &trial.pools, |why| {
+        Error::SumoModel(format!(
+            "strict branch recovery {:?}: {why}",
+            trial.violations
+        ))
+    })
 }
 
 mod graph;
@@ -914,6 +963,17 @@ impl<'a> Qualification<'a, '_> {
             &reject,
         )?;
         select_retained(pools, self.followers, self.budget, &reject, |choices| {
+            if let Some(pair) = self.violations.iter().find(|pair| {
+                !choices
+                    .iter()
+                    .any(|(id, c)| pair.contains(id) && c.observation.strict_branch)
+            }) {
+                // 同件读回已经证明该对有交会变化。仍按完整赋值计费。
+                return Err(Error::Validation {
+                    stage: shape::BRANCH_MEETINGS,
+                    message: format!("unchanged branch programs {pair:?}"),
+                });
+            }
             compile(&RecoveryMode::Assignment(choices))
         })
     }

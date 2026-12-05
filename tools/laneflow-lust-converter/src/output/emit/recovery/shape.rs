@@ -16,6 +16,7 @@ mod meetings;
 pub(super) use branches::branch_ends;
 type Point = [f64; 3];
 pub(super) const BRANCH_MEETINGS: &str = "maneuver branch meetings";
+const GEOMETRY_BUDGET: usize = 32_000_000;
 pub(super) const MISSING_NEIGHBOR: &str = "missing local neighbor";
 
 fn missing_neighbor(id: &str, field: &str) -> Error {
@@ -438,19 +439,15 @@ fn paired_readback(
     }))
 }
 
-pub(in crate::output::emit) fn check(
-    traffic: &TrafficPackage,
+fn read_traces<'a>(
+    lanes: impl Iterator<Item = &'a LaneEdge>,
     geometry: EdgeGeometry<'_>,
     revision: &SharedNetworkRevision,
     cuts: &LaneCuts,
-    recovered: &BTreeMap<String, geom::recovery::Candidate>,
     shared: &HashSet<&str>,
-) -> Result<BTreeMap<String, Box<ShapeReadback>>> {
-    let requests = geometry
-        .requests
-        .ok_or_else(|| mismatch("source shape", "explicit selection"))?;
+) -> Result<BTreeMap<&'a str, Trace>> {
     let mut traces = BTreeMap::new();
-    for edge in &traffic.lane_graph.edges {
+    for edge in lanes {
         let spatial = geometry
             .curves
             .get(edge.id.as_str())
@@ -466,6 +463,72 @@ pub(in crate::output::emit) fn check(
             )?,
         );
     }
+    Ok(traces)
+}
+
+/// 初选和终验都在同件制品上比较完整分支。交会变化仅允许触发原池改选。
+pub(in crate::output::emit) fn strict_conflicts(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    revision: &SharedNetworkRevision,
+    cuts: &LaneCuts,
+    active: &BTreeSet<String>,
+    shared: &HashSet<&str>,
+) -> Result<Vec<BTreeSet<String>>> {
+    let requests = geometry
+        .requests
+        .ok_or_else(|| mismatch("strict branches", "missing request bindings"))?;
+    let branches = branches::Branches::new(&geometry.full_traffic.maneuver_paths, |id| {
+        active.contains(id)
+    });
+    let users = branches.users(&traffic.maneuver_paths)?;
+    let ids: HashSet<_> = traffic
+        .maneuver_paths
+        .iter()
+        .filter(|p| users.contains(p.id.as_str()))
+        .flat_map(path_edges)
+        .collect();
+    let traces = read_traces(
+        traffic
+            .lane_graph
+            .edges
+            .iter()
+            .filter(|e| ids.contains(e.id.as_str())),
+        geometry,
+        revision,
+        cuts,
+        shared,
+    )?;
+    let mut budgets = active
+        .iter()
+        .map(|k| (k.clone(), GEOMETRY_BUDGET))
+        .collect();
+    let mut topology = meetings::Check::new(&traffic.maneuver_paths, requests);
+    let mut conflicts = branches.conflicts(&traces, &mut budgets, &mut topology)?;
+    conflicts.extend(topology.order_conflicts(&mut budgets)?);
+    conflicts.sort();
+    conflicts.dedup();
+    Ok(conflicts)
+}
+
+pub(in crate::output::emit) fn check(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    revision: &SharedNetworkRevision,
+    cuts: &LaneCuts,
+    recovered: &BTreeMap<String, geom::recovery::Candidate>,
+    shared: &HashSet<&str>,
+) -> Result<BTreeMap<String, Box<ShapeReadback>>> {
+    let requests = geometry
+        .requests
+        .ok_or_else(|| mismatch("source shape", "explicit selection"))?;
+    let traces = read_traces(
+        traffic.lane_graph.edges.iter(),
+        geometry,
+        revision,
+        cuts,
+        shared,
+    )?;
     let mut sorted: Vec<_> = traces.iter().collect();
     sorted.sort_by(|(_, a), (_, b)| a.bounds.x[0].total_cmp(&b.bounds.x[0]));
     let mut result = BTreeMap::new();
@@ -479,7 +542,9 @@ pub(in crate::output::emit) fn check(
     let mut contacts = contact::Contacts::default();
     let mut budgets = BTreeMap::new();
     let checks_shape = |_: &str, c: &geom::recovery::Candidate| {
-        c.observation.source_deviation.is_some() || paired_turn::is_paired(&c.observation)
+        c.observation.strict_branch
+            || c.observation.source_deviation.is_some()
+            || paired_turn::is_paired(&c.observation)
     };
     let branches = branches::Branches::new(context.full, |id| {
         recovered.get(id).is_some_and(|c| checks_shape(id, c))
@@ -522,8 +587,16 @@ pub(in crate::output::emit) fn check(
         {
             return Err(mismatch(id, "shape or endpoint bound"));
         }
-        let paired = if paired_turn::is_paired(&candidate.observation) {
-            if trace.external_length_m.is_some()
+        let strict_branch = candidate.observation.strict_branch;
+        let is_paired = paired_turn::is_paired(&candidate.observation);
+        if strict_branch && (is_paired || candidate.observation.source_deviation.is_some()) {
+            return Err(mismatch(
+                id,
+                "strict branch candidate outside original pool",
+            ));
+        }
+        if (is_paired || strict_branch)
+            && (trace.external_length_m.is_some()
                 || shared.contains(id.as_str())
                 || geometry.direction != GeometryDirectionProfile::Compact5Deg
                 || [source.first(), source.last()]
@@ -531,16 +604,19 @@ pub(in crate::output::emit) fn check(
                     != [
                         trace.published.first().copied(),
                         trace.published.last().copied(),
-                    ]
-            {
-                return Err(mismatch(id, "paired turn endpoints or profile"));
-            }
+                    ])
+        {
+            return Err(mismatch(id, "internal recovery endpoints or profile"));
+        }
+        let paired = if is_paired {
             Some(paired_readback(id, &context, recovered)?)
         } else {
             None
         };
         let mut report = Box::new(ShapeReadback {
-            original_rejection: if paired.is_some() {
+            original_rejection: if strict_branch {
+                "initial strict assignment changed split or merge meetings"
+            } else if paired.is_some() {
                 "no complete independent turn assignment"
             } else {
                 "no qualified candidate under original rules"
@@ -552,7 +628,7 @@ pub(in crate::output::emit) fn check(
             contact_maps: BTreeMap::new(),
         });
         // 单边领域内的连续核验单独计费。达到上限时不签发该项。
-        let mut remaining = 32_000_000;
+        let mut remaining = GEOMETRY_BUDGET;
         proximity::same_lane(trace.view(), &mut remaining)
             .map_err(|err| mismatch(id, &format!("self proximity: {err:?}")))?;
         let end = sorted.partition_point(|(_, b)| b.bounds.x[0] <= trace.bounds.x[1]);
@@ -606,6 +682,7 @@ pub(in crate::output::emit) fn check(
                         })?;
                     if let Some(w) = &witness {
                         topology.record(
+                            id,
                             w.edges.each_ref().map(String::as_str),
                             &[w.meeting],
                             &mut report,
@@ -622,7 +699,7 @@ pub(in crate::output::emit) fn check(
                     ));
                 }
             };
-            topology.record([id, other], &check.meetings, &mut report)?;
+            topology.record(id, [id, other], &check.meetings, &mut report)?;
             report.neighbors.insert(
                 other.to_owned(),
                 NeighborReadback {
@@ -651,7 +728,7 @@ pub(in crate::output::emit) fn check(
             continue;
         }
         let trace = &traces[id.as_str()];
-        let mut remaining = 32_000_000;
+        let mut remaining = GEOMETRY_BUDGET;
         let end = sorted.partition_point(|(_, b)| b.bounds.x[0] <= trace.bounds.x[1]);
         for &(&other, b) in &sorted[..end] {
             if other == id
@@ -664,11 +741,11 @@ pub(in crate::output::emit) fn check(
             let events = proximity::fixed_events(trace.view(), b.view(), &mut remaining)
                 .map_err(|err| mismatch(&id, &format!("fixed event with {other}: {err:?}")))?;
             for event in events {
-                topology.record_station(&id, &event, 0);
+                topology.record_station(&id, other, &event);
             }
         }
     }
-    topology.finish()?;
+    topology.finish(&mut budgets)?;
     Ok(result)
 }
 

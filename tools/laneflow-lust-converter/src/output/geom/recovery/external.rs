@@ -161,6 +161,7 @@ fn qualify(
         }
     }
     let observation = GeometryObservation {
+        strict_branch: false,
         arrival_knot_edits: Vec::new(),
         source_deviation: source_deviation.map(Box::new),
         shape_budget_stop: None,

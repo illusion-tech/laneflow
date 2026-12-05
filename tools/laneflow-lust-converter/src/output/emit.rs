@@ -4,7 +4,7 @@
 //! fail-closed by `laneflow-compiler`, then emitted as `network.lfca` (Road Editing v4).
 //! 对照来源核验编译后的机动与信号绑定，再从发布的 LFCA 读回相同的绑定。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use laneflow_compiler::road_editing as re;
 use laneflow_compiler::{
@@ -240,6 +240,11 @@ fn compile_network_lfca_inner(
 enum RecoveryMode<'a> {
     Network,
     Assignment(&'a [(&'a str, &'a geom::recovery::Candidate)]),
+    /// 单件终验只接受已选程序，不再启动搜索。
+    Recheck {
+        choices: &'a BTreeMap<String, geom::recovery::Candidate>,
+        active: &'a BTreeSet<String>,
+    },
 }
 
 fn compile_graph(
@@ -293,6 +298,7 @@ fn compile_graph(
         cuts,
         mut recovered,
         shared,
+        joint,
     } = add_edges(
         &mut builder,
         traffic,
@@ -378,10 +384,30 @@ fn compile_graph(
     let has_arrival_repair = !geometry_recovery.is_empty();
     let has_external_repair = recovered.keys().any(|id| !internal_lanes.contains(id));
     let has_shape_repair = recovered.values().any(|c| {
-        c.observation.source_deviation.is_some()
+        c.observation.strict_branch
+            || c.observation.source_deviation.is_some()
             || geom::recovery::paired::is_paired(&c.observation)
     });
-    let spatial = if has_external_repair || has_shape_repair {
+    let strict = match mode {
+        RecoveryMode::Network
+            if geometry.requests.is_some()
+                && geometry.direction == GeometryDirectionProfile::Compact5Deg =>
+        {
+            // 有无可替换程序只影响联选资格，不能使同组的普通内边漏过初检。
+            recovered
+                .iter()
+                .filter(|(id, c)| {
+                    internal_lanes.contains(*id)
+                        && c.observation.source_deviation.is_none()
+                        && !geom::recovery::paired::is_paired(&c.observation)
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        }
+        RecoveryMode::Recheck { active, .. } => (*active).clone(),
+        _ => BTreeSet::new(),
+    };
+    let spatial = if has_external_repair || has_shape_repair || !strict.is_empty() {
         laneflow_static_network::SpatialBuildOption::RetainAvailable
     } else {
         laneflow_static_network::SpatialBuildOption::Omit
@@ -389,6 +415,46 @@ fn compile_graph(
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
+    if !strict.is_empty() {
+        let conflicts = recovery::shape::strict_conflicts(
+            traffic, geometry, &revision, &cuts, &strict, &shared,
+        )?;
+        if !conflicts.is_empty() {
+            if !matches!(mode, RecoveryMode::Network) {
+                return Err(Error::Validation {
+                    stage: "strict branch readback",
+                    message: format!(
+                        "split or merge changed after joint selection: {:?}",
+                        conflicts[0]
+                    ),
+                });
+            }
+            // 初次整件仅用来发现反证。释放大块制品，再逐组实编并对原范围做一次完整终验。
+            drop((revision, network_lfca, output, programs, geometry_recovery));
+            drop(buffer);
+            let choices = joint.select(
+                traffic,
+                geometry,
+                internal_lanes,
+                arrivals,
+                &recovered,
+                &conflicts,
+            )?;
+            drop((recovered, joint, shared, cuts));
+            return compile_graph(
+                traffic,
+                geometry,
+                None,
+                weld_records,
+                &RecoveryMode::Recheck {
+                    choices: &choices,
+                    active: &strict,
+                },
+                internal_lanes,
+                arrivals,
+            );
+        }
+    }
     let mut shape_readback = if has_shape_repair {
         recovery::shape::check(traffic, geometry, &revision, &cuts, &recovered, &shared)?
     } else {
@@ -421,9 +487,7 @@ fn compile_graph(
                         source_length_delta_m: f64::from(length_mm) / 1_000.0 - edge.length,
                     },
                 );
-            } else if matches!(mode, RecoveryMode::Assignment(_))
-                && !shared.contains(edge.id.as_str())
-            {
+            } else if !matches!(mode, RecoveryMode::Network) && !shared.contains(edge.id.as_str()) {
                 let original = geometry.repair(&edge.id)?;
                 recovery::check_fixed(&output, &edge.id, &original.program, &cuts)?;
             }
@@ -627,6 +691,7 @@ struct EmittedEdges<'a> {
     cuts: LaneCuts,
     recovered: BTreeMap<String, geom::recovery::Candidate>,
     shared: HashSet<&'a str>,
+    joint: recovery::StrictJoint,
 }
 
 fn add_edges<'a>(
@@ -639,6 +704,7 @@ fn add_edges<'a>(
     mode: &RecoveryMode<'_>,
 ) -> Result<EmittedEdges<'a>> {
     let mut recovered = BTreeMap::new();
+    let mut joint = recovery::StrictJoint::default();
     let EdgeGeometry {
         curves: curve_by_edge,
         approaches: approach_edges,
@@ -677,6 +743,7 @@ fn add_edges<'a>(
             Error::SumoModel(format!("lane edge {:?} has no spatial centerline", edge.id))
         })?;
         let override_candidate = match mode {
+            RecoveryMode::Recheck { choices, .. } => choices.get(&edge.id),
             RecoveryMode::Assignment(choices) => choices
                 .iter()
                 .find(|(id, _)| *id == edge.id)
@@ -738,13 +805,14 @@ fn add_edges<'a>(
                     }
                     // 同分量的其余失败边复用整组终验过的程序。
                     if !recovered.contains_key(&edge.id) {
-                        let assignment = recovery::recover(
+                        let assignment = recovery::recover_with_joint(
                             traffic,
                             geometry_sources,
                             internal_lanes,
                             arrivals,
                             &groups,
                             &edge.id,
+                            &mut joint,
                         )
                         .map_err(|why| Error::SumoModel(format!("{full}; S1: {why}")))?;
                         for (id, choice) in assignment {
@@ -862,6 +930,7 @@ fn add_edges<'a>(
     Ok(EmittedEdges {
         cuts,
         recovered,
+        joint,
         shared: groups.into_keys().collect(),
     })
 }

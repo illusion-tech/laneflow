@@ -89,9 +89,9 @@ fn repeated_middle_edge_comparisons_reuse_the_empty_result_but_cannot_prove_a_sp
     let a = trace(&[[1., 0.], [5., 0.]]);
     let b = trace(&[[1., 0.5], [5., 0.5]]);
     let mut remaining = 1000;
-    compare(["a", "b"], [&a, &b], &mut remaining, &mut check).unwrap();
+    compare("a", ["a", "b"], [&a, &b], &mut remaining, &mut check).unwrap();
     assert!(remaining < 1000);
-    let ends = compare(["b", "a"], [&b, &a], &mut 0, &mut check).unwrap();
+    let ends = compare("a", ["b", "a"], [&b, &a], &mut 0, &mut check).unwrap();
     assert!(!Side::Split.present(ends));
     assert!(!Side::Merge.present(ends));
 }
@@ -222,4 +222,110 @@ fn a_preserved_split_cannot_hide_crossings_on_the_second_internal_edge() {
     // 保留分流、全部接点和端弦。第二段的中间折点横移 6 mm，往返穿越 b。
     traces.get_mut("second").unwrap().published[2][2] = -0.002;
     assert!(verify(&traces).is_err());
+}
+
+#[test]
+fn strict_conflicts_preserve_direction_and_separate_exhaustion_from_counterexamples() {
+    let paths = [
+        path("left", &["in", "a", "out"]),
+        path("right", &["in", "b", "other"]),
+        path("extra", &["in", "c", "third"]),
+    ];
+    let branches = Branches::new(&paths, |id| id == "a");
+    // A、B 都从同一接点出发，在内部横穿一次。发布后两次交会的方向都反了。
+    let mut traces = BTreeMap::from([
+        ("a", trace(&[[0., 0.], [4., 0.]])),
+        ("b", trace(&[[0., 0.], [1., 0.2], [4., -0.2]])),
+        ("c", trace(&[[0., 0.], [1., 0.4], [4., 0.8]])),
+    ]);
+    let collect = |traces: &BTreeMap<&str, Trace>, remaining| {
+        branches.conflicts(
+            traces,
+            &mut BTreeMap::from([(String::from("a"), remaining)]),
+            &mut meetings::Check::new(&paths, &Default::default()),
+        )
+    };
+    assert!(collect(&traces, 10_000).unwrap().is_empty());
+    for p in &mut traces.get_mut("b").unwrap().published {
+        p[2] *= -1.;
+    }
+    traces.get_mut("c").unwrap().published[1][2] = -0.4;
+    let pairs = [["a", "b"], ["a", "c"]].map(|ids| BTreeSet::from(ids.map(String::from)));
+    assert_eq!(collect(&traces, 10_000).unwrap(), pairs);
+    assert!(collect(&traces, 0).is_err());
+    traces.remove("c");
+    assert!(collect(&traces, 10_000).is_err());
+}
+
+#[test]
+fn dense_reversals_share_the_branch_budget_and_finish_needs_only_one_witness() {
+    let neighbors: Vec<_> = (0..512).map(|i| format!("neighbor-{i:03}")).collect();
+    let mut paths = vec![path("turn", &["stem", "a", "exit"])];
+    paths.extend(neighbors.iter().map(|id| path(id, &["stem", id])));
+    let mut a = trace(&[[0., 0.], [5., 0.]]);
+    a.published = vec![
+        [0., 0., 0.],
+        [0.5, 0., 0.],
+        [1., 0., 1.],
+        [4., 0., 1.],
+        [5., 0., 0.],
+    ];
+    let mut traces = BTreeMap::from([("a", a), ("exit", trace(&[[5., 0.], [6., 0.]]))]);
+    for (i, id) in neighbors.iter().enumerate() {
+        // 每条固定邻边保持分流和一次横穿。两版横穿站位整体反序。
+        let offset = i as f64 / 1_024.;
+        let source = 2.25 + offset;
+        let published = 3. - offset;
+        let delta = published - source;
+        traces.insert(
+            id,
+            trace(&[
+                [0., 0.],
+                [source - delta * 0.5, -0.5],
+                [published + delta * 0.5, 1.5],
+            ]),
+        );
+    }
+    let requests = Default::default();
+    for owner in ["a", "exit"] {
+        let branches = Branches::new(&paths, |id| id == owner);
+        let verify = |allowance| {
+            let mut budgets = BTreeMap::from([(owner.to_owned(), allowance)]);
+            let mut topology = meetings::Check::new(&paths, &requests);
+            assert!(
+                branches
+                    .conflicts(&traces, &mut budgets, &mut topology)
+                    .unwrap()
+                    .is_empty()
+            );
+            (topology, budgets)
+        };
+        let (_, budgets) = verify(GEOMETRY_BUDGET);
+        let spent = GEOMETRY_BUDGET - budgets[owner];
+        let (topology, mut budgets) = verify(spent);
+        assert_eq!(budgets[owner], 0);
+        let error = topology.order_conflicts(&mut budgets).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("crossing order work budget exhausted")
+        );
+
+        // 余量够排序和验证一项反证，装不下 130,816 组反转。
+        let (topology, mut budgets) = verify(spent + 40_000);
+        let error = topology.order_conflicts(&mut budgets).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("crossing order work budget exhausted")
+        );
+        let (topology, mut budgets) = verify(spent + 40_000);
+        assert!(matches!(
+            topology.finish(&mut budgets),
+            Err(Error::Validation {
+                stage: BRANCH_MEETINGS,
+                ..
+            })
+        ));
+    }
 }
