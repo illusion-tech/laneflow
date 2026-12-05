@@ -620,8 +620,13 @@ fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
 }
 
 #[test]
-fn missing_last_pair_leaves_the_first_reduced_subset_eligible() {
-    let pair_count = MAX_PAIRING_SUBSETS - 1;
+fn missing_pair_does_not_starve_usable_subsets() {
+    for (pair_count, unavailable, max_checks) in [(136, 127, 20), (255, 253, 20), (255, 254, 2)] {
+        assert_pair_remains_independent(pair_count, unavailable, max_checks);
+    }
+}
+
+fn assert_pair_remains_independent(pair_count: usize, unavailable: usize, max_checks: usize) {
     let ids: Vec<_> = (0..pair_count * 2).map(|i| format!("lane{i:03}")).collect();
     let optional = ids
         .as_chunks::<2>()
@@ -630,7 +635,7 @@ fn missing_last_pair_leaves_the_first_reduced_subset_eligible() {
         .map(|pair| (pair[1].as_str(), pair[0].as_str()))
         .collect();
     let failed: BTreeSet<_> = ids.iter().map(String::as_str).collect();
-    let last = ids.last().unwrap().as_str();
+    let missing = ids[2 * unavailable + 1].as_str();
     let mut pools: Vec<_> = failed.iter().map(|&id| (id, vec![0])).collect();
     let mut budget = AssignmentBudget {
         used: 1,
@@ -645,7 +650,7 @@ fn missing_last_pair_leaves_the_first_reduced_subset_eligible() {
         &mut budget,
         |changed| {
             checks.push(changed.len());
-            if changed.contains(last) {
+            if changed.contains(missing) {
                 return Err(missing_lane());
             }
             Ok(Component {
@@ -659,10 +664,16 @@ fn missing_last_pair_leaves_the_first_reduced_subset_eligible() {
         },
     )
     .unwrap();
-    assert_eq!(checks, [pair_count * 2, (pair_count - 1) * 2]);
+    assert_eq!(checks[0], pair_count * 2);
+    assert_eq!(checks[1], (pair_count - 1) * 2);
+    assert!(
+        checks.len() <= max_checks,
+        "preflight count: {}",
+        checks.len()
+    );
     assert_eq!(budget.used, 2);
     for (i, id) in ids.iter().enumerate() {
-        assert_eq!(selected[id], u8::from(i < (pair_count - 1) * 2));
+        assert_eq!(selected[id], u8::from(i / 2 != unavailable));
     }
 }
 

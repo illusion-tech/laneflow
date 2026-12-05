@@ -2,6 +2,29 @@
 use super::*;
 use crate::output::source_shape::{self, Deviation, MAX_ANCHOR_M, MAX_DEVIATION_M};
 
+#[cfg(test)]
+thread_local! {
+    static INDEPENDENT_REVIEWS: std::cell::RefCell<Option<Vec<[Vec3; 2]>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(in crate::output) fn observe_independent<T>(run: impl FnOnce() -> T) -> (T, Vec<[Vec3; 2]>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            INDEPENDENT_REVIEWS.with(|reviews| *reviews.borrow_mut() = None);
+        }
+    }
+    INDEPENDENT_REVIEWS.with(|reviews| {
+        assert!(reviews.borrow_mut().replace(Vec::new()).is_none());
+    });
+    let _reset = Reset;
+    let result = run();
+    let reviews = INDEPENDENT_REVIEWS.with(|reviews| reviews.borrow_mut().take().unwrap());
+    (result, reviews)
+}
+
 fn review_stopped() -> Error {
     Error::SumoModel("review_budget_stopped: source fit".into())
 }
@@ -27,6 +50,8 @@ pub(super) struct Review<'a> {
     deferred: Option<Vec<Checked>>,
     stopped: Option<Error>,
     remaining: usize,
+    #[cfg(test)]
+    independent: bool,
 }
 
 impl<'a> Review<'a> {
@@ -57,12 +82,19 @@ impl<'a> Review<'a> {
             deferred: None,
             stopped: None,
             remaining: POOL,
+            #[cfg(test)]
+            independent: false,
         }
     }
 
     pub(super) fn retain_shape_rejects(&mut self) {
         assert!(!self.external_lane);
         self.deferred = Some(Vec::new());
+    }
+
+    #[cfg(test)]
+    pub(super) fn track_independent(&mut self) {
+        self.independent = true;
     }
 
     pub(super) fn select(
@@ -161,6 +193,14 @@ impl<'a> Review<'a> {
     }
 
     fn assess(&mut self, p: Proposal) -> Result<Checked> {
+        #[cfg(test)]
+        if self.independent {
+            INDEPENDENT_REVIEWS.with(|reviews| {
+                if let Some(reviews) = reviews.borrow_mut().as_mut() {
+                    reviews.push([self.source[0], self.source[self.source.len() - 1]]);
+                }
+            });
+        }
         let baseline = self.baseline()?;
         let authored = line_points(&p.repaired.program).expect("emitted line program");
         let canonical = authored
@@ -526,6 +566,39 @@ mod tests {
             direction,
             [None; 2],
         )
+    }
+
+    #[test]
+    fn shape_completion_reuses_all_eight_dense_reviews_without_new_slots() {
+        let source = [[0.; 3], [50., 0., 0.]];
+        let reference = line_controls(&source);
+        let spans = repair_spans(&source).unwrap();
+        let (pool, charged) = observe_independent(|| {
+            let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
+            review.track_independent();
+            review.retain_shape_rejects();
+            let proposals = (0..POOL)
+                .map(|index| proposal([25., 0., 0.28 + 0.025 * index as f64]))
+                .collect();
+            let strict = review.select([(proposals, None)], true);
+            assert!(strict.as_ref().unwrap().is_empty());
+            assert_eq!(review.remaining, 0);
+            review
+                .supplement(
+                    strict,
+                    Vec::new(),
+                    &mut Units(1_000_000),
+                    GeometryDirectionProfile::Compact5Deg,
+                    [None; 2],
+                )
+                .unwrap()
+        });
+        assert_eq!(charged.len(), POOL);
+        assert_eq!(pool.len(), POOL);
+        assert!(
+            pool.iter()
+                .all(|c| c.observation.source_deviation.is_some())
+        );
     }
 
     #[test]

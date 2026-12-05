@@ -16,6 +16,8 @@ pub(crate) mod quality;
 mod ranked_turn;
 mod retained;
 mod review;
+#[cfg(test)]
+pub(in crate::output) use review::observe_independent;
 mod shared_turn;
 mod source_turn;
 mod turn_rounding;
@@ -427,6 +429,39 @@ pub(in crate::output) fn candidates_with_shape_recovery(
     select_short_candidates(points, clamps, false, direction, true)
 }
 
+pub(in crate::output) struct InternalPool(Result<Vec<Candidate>>);
+
+impl InternalPool {
+    pub(in crate::output) fn prepare(
+        points: &[Vec3],
+        clamps: [Option<Vec3>; 2],
+        direction: GeometryDirectionProfile,
+        allow_shape: bool,
+    ) -> Self {
+        Self(select_short_candidates(
+            points,
+            clamps,
+            false,
+            direction,
+            allow_shape,
+        ))
+    }
+
+    pub(in crate::output) fn strict_candidates(&self) -> Vec<Candidate> {
+        // 原候选若为空，严格轮仍可尝试配对。完整池的停止原因留给后续轮。
+        self.0
+            .iter()
+            .flatten()
+            .filter(|c| c.observation.source_deviation.is_none())
+            .cloned()
+            .collect()
+    }
+
+    pub(in crate::output) fn complete(self) -> Result<Vec<Candidate>> {
+        self.0
+    }
+}
+
 fn short_candidates(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
@@ -510,6 +545,10 @@ fn select_short_candidates(
     let count = if compact { POOL } else { strict.len() };
     let mut review =
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
+    #[cfg(test)]
+    if !external_lane {
+        review.track_independent();
+    }
     if recover_shape {
         review.retain_shape_rejects();
     }
