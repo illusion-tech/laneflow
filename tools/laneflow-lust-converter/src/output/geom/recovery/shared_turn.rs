@@ -2,9 +2,13 @@
 use super::source_turn::{Frame, SourceDirections, bearing, directions, wrapped};
 use super::*;
 
+mod branch;
+pub(super) use branch::Alternatives;
+
 const PARTITIONS: u64 = 4_096;
 const SAMPLING: u64 = 6_000_000;
 const DISTANCES: u64 = 5_000_000;
+const RANKED: usize = 4;
 
 fn heading_step(direction: GeometryDirectionProfile) -> f64 {
     if direction == GeometryDirectionProfile::Compact5Deg {
@@ -243,6 +247,7 @@ fn collect(
     budget: &mut SearchBudget,
     ranked: &mut Vec<Ranked<Parameters>>,
     direction: GeometryDirectionProfile,
+    branches: &mut Alternatives,
 ) -> Enumeration<()> {
     for (span, pair) in source.windows(2).enumerate() {
         let chord = sub(pair[1], pair[0]);
@@ -282,10 +287,6 @@ fn collect(
                             if !score.is_finite() || score > 1.07 {
                                 continue;
                             }
-                            let index = ranked.partition_point(|c| c.score < score);
-                            if index == 4 || ranked.get(index).is_some_and(|c| c.score == score) {
-                                continue;
-                            }
                             let method = Parameters {
                                 source_span: span,
                                 span_fraction: fraction,
@@ -296,15 +297,21 @@ fn collect(
                                 budget_stop: None,
                                 deferred_reference_review: false,
                             };
-                            ranked.insert(
-                                index,
-                                Ranked {
-                                    points,
-                                    score,
-                                    method,
-                                },
-                            );
-                            ranked.truncate(4);
+                            let candidate = Ranked {
+                                points,
+                                score,
+                                method,
+                            };
+                            let index = ranked.partition_point(|c| c.score < score);
+                            if index < RANKED && ranked.get(index).is_none_or(|c| c.score != score)
+                            {
+                                ranked.insert(index, candidate);
+                                if ranked.len() > RANKED {
+                                    branches.retain(ranked.pop().unwrap());
+                                }
+                            } else {
+                                branches.retain(candidate);
+                            }
                         }
                     }
                 }
@@ -349,28 +356,44 @@ pub(super) fn search(
         &mut local,
         &mut ranked,
         direction,
+        &mut pool.branch_candidates,
     )
     .err()
     .map(|resource| Stop::from_window(resource, initial));
     budget.partitions.0 -= initial[0] - local.partitions.0;
     budget.sampling.0 -= initial[1] - local.sampling.0;
     budget.fit.0 -= initial[2] - local.fit.0;
-    for Ranked {
-        points: shape,
-        mut method,
-        ..
-    } in ranked
-    {
-        let controls = line_controls(&shape);
+    pool.branch_candidates.stopped = stopped;
+    for candidate in ranked {
+        if let Some((proposal, preferred)) =
+            candidate.proposal(points, clamps, old, budget, stopped)?
+        {
+            policy.submit(proposal, preferred, pool, reference_arc);
+        }
+    }
+    Ok(stopped.map(Stop::error))
+}
+
+impl Ranked<Parameters> {
+    fn proposal(
+        &self,
+        points: &[Vec3],
+        clamps: [Option<Vec3>; 2],
+        old: quality::Fit,
+        budget: &mut SearchBudget,
+        stopped: Option<Stop>,
+    ) -> Result<Option<(Proposal, bool)>> {
+        let controls = line_controls(&self.points);
+        let mut method = self.method;
         let Some(repaired) = attempt_for_profile(
             points[0],
             controls.iter().map(|c| (c, 0., 1.)),
             clamps,
             &mut budget.sampling,
-            direction,
+            method.direction,
         )?
         else {
-            continue;
+            return Ok(None);
         };
         let fit = budget.fit(&controls, points)?;
         let preferred = fit.within(old);
@@ -384,9 +407,8 @@ pub(super) fn search(
             kept_knot: None,
             score: fit.score(),
         };
-        policy.submit(proposal, preferred, pool, reference_arc);
+        Ok(Some((proposal, preferred)))
     }
-    Ok(stopped.map(Stop::error))
 }
 
 #[cfg(test)]
@@ -575,7 +597,8 @@ mod tests {
                     old,
                     &mut budget,
                     &mut pool,
-                    GeometryDirectionProfile::Balanced2Deg
+                    GeometryDirectionProfile::Balanced2Deg,
+                    &mut Alternatives::default(),
                 )
                 .unwrap_err(),
                 expected

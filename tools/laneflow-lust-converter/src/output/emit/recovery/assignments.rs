@@ -201,10 +201,26 @@ fn select_component<'a>(
     let mut collected = BTreeMap::new();
     let mut expanded = BTreeSet::new();
     let mut followers = BTreeMap::new();
+    let single = component
+        .failed
+        .first()
+        .copied()
+        .filter(|_| component.failed.len() == 1);
+    let mut endpoint_retry = None;
+    let use_branches =
+        geometry.enable_shape && geometry.direction == GeometryDirectionProfile::Compact5Deg;
+    let mut relaxed_roads = BTreeSet::new();
     loop {
         supported(&component)?;
         let mut added = BTreeSet::new();
-        for &id in &component.failed {
+        // 先确定哪些外边确实需要 500 mm，再给同一机动的失败内边标记分支端。
+        // 每组内部仍按 ID 访问。最终赋值的边序始终由 collected 确定。
+        let mut pending = component.failed.iter().copied().collect::<Vec<_>>();
+        if use_branches {
+            pending.sort_by_key(|id| internal.contains(*id));
+        }
+        let mut branches = None;
+        for id in pending {
             if collected.contains_key(id) {
                 continue;
             }
@@ -217,29 +233,48 @@ fn select_component<'a>(
                 if geometry.approaches.contains(id) {
                     return Err(reject("internal approach geometry"));
                 }
-                let allow_shape = spatial.source_end_before_weld.is_none();
+                let shape = (geometry.enable_shape && spatial.source_end_before_weld.is_none())
+                    .then(|| {
+                        branches
+                            .get_or_insert_with(|| {
+                                shape::branch_ends(
+                                    &geometry.full_traffic.maneuver_paths,
+                                    &relaxed_roads,
+                                )
+                            })
+                            .get(id)
+                            .copied()
+                            .unwrap_or_default()
+                    });
+                let mut retry = None;
                 let original = if !geometry.enable_shape && search.external.is_some() {
                     let pool = geom::recovery::InternalPool::prepare(
                         &spatial.centerline.points,
                         clamps,
                         geometry.direction,
-                        allow_shape,
+                        spatial.source_end_before_weld.is_none(),
                     );
                     let strict = pool.strict_candidates();
                     search.internal.insert(id, pool);
                     Ok(strict)
                 } else if let Some(pool) = search.internal.remove(id) {
-                    pool.complete()
+                    pool.complete(shape)
                 } else {
                     geom::recovery::internal_candidates(
                         &spatial.centerline.points,
                         clamps,
                         geometry.direction,
-                        geometry.enable_shape && spatial.source_end_before_weld.is_none(),
+                        shape,
                         // 有双边机动时保留严格、显式和配对三轮的原顺序。
                         || !has_failed_pair(traffic, &component),
+                        &mut retry,
                     )
                 };
+                if single == Some(id)
+                    && let Some(retry) = retry
+                {
+                    endpoint_retry = Some((id, retry));
+                }
                 if !original.as_ref().is_ok_and(|pool| !pool.is_empty())
                     && let Some(pair) =
                         paired::propose(geometry, &component, internal, id, &mut search.pairs)?
@@ -331,6 +366,9 @@ fn select_component<'a>(
                 candidates.retain(|c| c.observation.source_deviation.is_none());
             } else {
                 added.insert(id);
+                if use_branches && !internal.contains(id) {
+                    relaxed_roads.insert(id);
+                }
             }
             collected.insert(id, candidates);
         }
@@ -399,11 +437,53 @@ fn select_component<'a>(
         }
     });
     let (component, error) = match (retry, primary) {
-        (Some(component), Err(error)) if search.budget.stop == Stop::PoolRejected => {
+        (Some(component), Err(error)) if qualification.budget.stop == Stop::PoolRejected => {
             (component, error)
         }
         (_, result) => return result,
     };
+    // 原分量仅缺一条内边，其他分量均已独立选定严格程序。只有原池完整拒绝
+    // 且该边确属分合流时才试下一批，避免为已通过的赋值重复资格计算。
+    if let Some((id, retry)) = endpoint_retry
+        && expanded.len() == 1
+        && expanded.contains(id)
+        && !has_failed_pair(traffic, &component)
+        && pools
+            .iter()
+            .all(|(key, pool)| *key == id || pool.len() == 1)
+        && let Some(&sides) =
+            shape::branch_ends(&geometry.full_traffic.maneuver_paths, &expanded).get(id)
+    {
+        if qualification.budget.used == MAX_ASSIGNMENTS {
+            return Err(reject(&format!(
+                "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, branch endpoint recovery remains unvisited; {error}"
+            )));
+        }
+        let (_, pool) = pools
+            .iter_mut()
+            .find(|(key, _)| *key == id)
+            .ok_or_else(|| reject("missing branch candidate pool"))?;
+        let (extra, stop) = retry.candidates(
+            &geometry.curves[id].centerline.points,
+            [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
+            sides,
+            pool,
+        );
+        let failure = |why: &str| {
+            let reason = stop.as_ref().map(|s| format!("; {s}")).unwrap_or_default();
+            reject(&format!(
+                "branch endpoint recovery: {why}{reason}; original: {error}"
+            ))
+        };
+        if !extra.is_empty() {
+            *pool = extra;
+            return qualification.select(geometry, component, &pools, failure);
+        }
+        if stop.is_some() {
+            return Err(failure("no additional endpoint candidate"));
+        }
+        return Err(error);
+    }
     // 例如外边只能使用 50 cm 档，而同一分量中内边的放宽池遮住了
     // 原拟合配对。保留独立池和已冻结赢家，配对只替换本轮选中的两半。
     let mut paired_pools = BTreeMap::new();
