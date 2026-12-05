@@ -410,6 +410,68 @@ fn seed(points: Path) -> search::Shape {
 }
 
 #[test]
+fn expensive_neighbor_probes_leave_screened_shapes_for_review() {
+    let edge = road(90., [0.; 3]);
+    let source = &edge.centerline.points;
+    let clamps = [
+        Some(normalized(sub(source[1], source[0]))),
+        Some(normalized(sub(source[2], source[1]))),
+    ];
+    let fixed = SpatialEdge {
+        traffic_edge_id: "distant neighbor".into(),
+        centerline: Centerline {
+            points: vec![[0., 0., -20.], [250., 0., -20.]],
+        },
+        source_end_before_weld: None,
+    };
+    let program = re::RoadEditingCurveProgram::try_new(
+        point3(fixed.centerline.points[0]).unwrap(),
+        (1..=2_000)
+            .map(|i| {
+                let p = point3([f64::from(i) * 0.125, 0., -20.]).unwrap();
+                re::RoadEditingCurveSegment::line(p)
+            })
+            .collect(),
+    )
+    .unwrap();
+    let neighbor = || Neighbor::new(&fixed, &program, 3.2, std::iter::empty());
+    let run = |neighbor: &dyn Fn() -> Option<Neighbor>| {
+        let mut budget = Budget::default();
+        budget
+            .take(Resource::Sampling, Resource::Sampling.limit() - 70_000)
+            .unwrap();
+        let mut mode = SearchMode::original(GeometryDirectionProfile::Compact5Deg, &budget);
+        mode.shape_recovery = Some(ShapeRecovery {
+            anchors: &[],
+            neighbor,
+        });
+        let mut pool = Vec::new();
+        fill(
+            &edge,
+            clamps,
+            source,
+            &mut budget,
+            &mut pool,
+            &|_| true,
+            mode,
+        );
+        (pool, budget.stopped)
+    };
+
+    let (baseline, stop) = run(&|| None);
+    assert_eq!(baseline.len(), 1, "{stop:?}");
+    let visited = std::cell::Cell::new(false);
+    let (pool, stop) = run(&|| {
+        visited.set(true);
+        neighbor()
+    });
+    assert!(visited.get());
+    assert!(stop.is_none(), "{stop:?}");
+    assert_eq!(pool.len(), baseline.len());
+    assert_eq!(pool[0].repaired.program, baseline[0].repaired.program);
+}
+
+#[test]
 fn continuous_proof_pays_for_anchors_without_a_second_station_mapping() {
     let source = [[0., 0., 0.], [12., 0., 0.]];
     let direction = GeometryDirectionProfile::Compact5Deg;
@@ -448,28 +510,43 @@ fn separation_requires_every_deferred_shape_to_intrude_and_keeps_ends() {
     let at = |u| Neighbor::new(&spatial, &program.program, 3.2, std::iter::once(u)).unwrap();
     let neighbor = || at(0.25);
     let close = vec![source[0], [12., 0., 0.22], source[1]];
-    let mut alternatives = [seed(close.clone()), seed(source.to_vec())];
+    let alternatives = [seed(close.clone()), seed(source.to_vec())];
     assert!(
         lateral::adjust(
             &source,
-            &mut alternatives,
+            &alternatives,
             neighbor(),
-            &mut Budget::default()
+            &mut Budget::default(),
+            lateral::Reserve::default(),
         )
         .is_none()
     );
-    assert_eq!(alternatives[0].points, close);
-    let mut pool = [seed(close.clone())];
+    let pool = [seed(close.clone())];
     // 固定邻边切口距起点仅 24 mm，不能用未切分的整边代替。
-    assert!(lateral::adjust(&source, &mut pool, at(0.001), &mut Budget::default()).is_none());
-    assert_eq!(pool[0].points, close);
+    assert!(
+        lateral::adjust(
+            &source,
+            &pool,
+            at(0.001),
+            &mut Budget::default(),
+            lateral::Reserve::default(),
+        )
+        .is_none()
+    );
     let mut budget = Budget::default();
-    lateral::adjust(&source, &mut pool, neighbor(), &mut budget).unwrap();
-    let p = &pool[0].points;
+    let adjusted = lateral::adjust(
+        &source,
+        &pool,
+        neighbor(),
+        &mut budget,
+        lateral::Reserve::default(),
+    )
+    .unwrap();
+    let p = &adjusted.points;
     assert_eq!(p[0], source[0]);
     assert_eq!(*p.last().unwrap(), source[1]);
     assert!(matches!(
-        pool[0].method,
+        adjusted.method,
         RecoveryMethod::ExternalClearance(_)
     ));
     assert!(

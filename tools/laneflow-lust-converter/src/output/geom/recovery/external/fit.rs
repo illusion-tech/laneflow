@@ -3,6 +3,15 @@
 use super::*;
 use quality::{Fit, STEPS, chord_error};
 
+/// 包围盒筛选前的上界，用于给原提案保留资格费用。
+pub(super) fn work_bound(curves: usize, spans: usize) -> (usize, usize) {
+    let intervals = spans * STEPS;
+    let forward = (1 + curves * (5 + 4 * STEPS)) * spans;
+    let reverse = (2 * intervals).saturating_mul(1 + curves * STEPS);
+    let index = curves * (STEPS + 1) + 2 * intervals * (curves + curves.div_ceil(32));
+    (forward.saturating_add(reverse), index)
+}
+
 pub(super) fn indexed_fit(curves: &[Control], source: &[Vec3], budget: &mut Budget) -> Option<Fit> {
     #[derive(Clone, Copy)]
     struct Bounds {
