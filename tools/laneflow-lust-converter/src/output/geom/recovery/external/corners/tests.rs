@@ -482,7 +482,7 @@ fn continuous_proof_pays_for_anchors_without_a_second_station_mapping() {
     let strict_station = |_: &RepairedCurve| false;
     for (deviation, expected) in [(None, false), (Some(proof), true)] {
         let result = qualify(
-            seed(source.to_vec()),
+            &seed(source.to_vec()),
             &source,
             clamps,
             &reference,
