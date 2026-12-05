@@ -246,14 +246,25 @@ pub(super) fn arrival_lane(traffic: &TrafficPackage, id: &str) -> TrafficPackage
     Component::seed(id).clip(traffic)
 }
 
+/// 到达资格的局部试编实际需要空间核查的边，以及固定内边对应所缺的邻道。
+#[derive(Default)]
+pub(super) struct ArrivalNeighbors {
+    shape: BTreeSet<String>,
+    fixed: BTreeSet<String>,
+}
+
 pub(super) fn arrival_users<'a>(
     traffic: &'a TrafficPackage,
     id: &'a str,
     geometry: EdgeGeometry<'_>,
+    needed: &ArrivalNeighbors,
     changed: impl Fn(&str) -> bool,
 ) -> Result<TrafficPackage> {
     let mut component = Component::seed(id);
-    let mut included_native = BTreeSet::new();
+    if !needed.fixed.is_empty() {
+        component = shape::include_mapping_neighbors(traffic, geometry, component, &needed.fixed)?;
+    }
+    let mut included = BTreeSet::new();
     loop {
         component = component.expand(traffic, |edge| {
             changed(edge) || geometry.repair(edge).is_err()
@@ -267,15 +278,18 @@ pub(super) fn arrival_users<'a>(
                 .copied()
                 .filter(|id| changed(id) || geometry.repair(id).is_err()),
         );
-        let native: BTreeSet<_> = component
+        let active: BTreeSet<_> = component
             .edges
             .iter()
             .copied()
-            .filter(|id| geometry.native_rejection(id).is_some() && !included_native.contains(id))
+            .filter(|&id| {
+                !included.contains(id)
+                    && (geometry.native_rejection(id).is_some() || needed.shape.contains(id))
+            })
             .collect();
-        if !native.is_empty() {
-            included_native.extend(native.iter().copied());
-            component = shape::include_neighbors(traffic, geometry, component, &native)?;
+        if !active.is_empty() {
+            included.extend(active.iter().copied());
+            component = shape::include_neighbors(traffic, geometry, component, &active)?;
         } else if before == component.failed.len() {
             return Ok(component.clip(traffic));
         }
