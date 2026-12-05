@@ -772,9 +772,8 @@ fn select_short_candidates(
         && !items.is_empty()
         && review.has_slots()
     {
-        review.append_branches(items, || {
-            alternatives.emit(points, clamps, old_fit, &mut budget, seen)
-        });
+        let extra = alternatives.emit(points, clamps, old_fit, &mut budget, items, seen);
+        review.append_branches(items, || extra);
     }
     let original = if let Some(rejected) = sparse_rejects {
         review.supplement(strict, rejected, &mut budget.sampling, direction, clamps)
