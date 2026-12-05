@@ -18,7 +18,7 @@ pub(super) fn path_edges(path: &ManeuverPath) -> impl Iterator<Item = &str> {
         .chain(std::iter::once(path.exit_edge_id.as_str()))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Component<'a> {
     paths: BTreeSet<&'a str>,
     edges: BTreeSet<&'a str>,

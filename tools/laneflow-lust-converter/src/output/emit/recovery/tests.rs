@@ -65,6 +65,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
     let clamps = geom::boundary_clamps(&traffic, &curves).unwrap();
     let keys = path_keys(&traffic).unwrap();
     let geometry = EdgeGeometry {
+        mapping_neighbors: None,
         full_traffic: &traffic,
         requests: None,
         arrival_programs: None,

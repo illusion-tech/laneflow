@@ -1,5 +1,71 @@
 use super::*;
 
+#[test]
+fn compilation_adds_the_contacts_of_a_mapped_fixed_turn() {
+    use crate::config::SourceShapeRecovery;
+    use crate::convert::topology::{
+        TopologyConvertOptions, convert_network_topology_with_tll_and_profiles,
+    };
+    let compile = |x: &str| {
+        let xml = format!(
+            r#"<net>
+        <location netOffset="0,0" convBoundary="-30,-30,30,30"/>
+        <edge id="I" from="S" to="J"><lane id="I_0" index="0" width="1" speed="3" length="10" shape="2.8,-11.5 2.8,-1.5"/></edge>
+        <edge id="O" from="J" to="N"><lane id="O_0" index="0" width="1" speed="3" length="10" shape="2.8,1.5 2.8,11.5"/></edge>
+        <edge id="L" from="W" to="J"><lane id="L_0" index="0" width="1" speed="3" length="10" shape="-10,0 0,0"/></edge>
+        <edge id="R" from="J" to="E"><lane id="R_0" index="0" width="1" speed="3" length="10" shape="10,0 20,0"/></edge>
+        <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" width="1" speed="3" length="3.17" shape="2.8,-1.5 2.8,-1.1 3.2,-0.2 3.2,0.2 2.8,1.1 2.8,1.5"/></edge>
+        <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" width="1" speed="3" length="10" shape="0,0 10,0"/></edge>
+        <edge id="C" from="X" to="Y"><lane id="C_0" index="0" width="1" speed="3" length="10" shape="{x},-5 {x},5"/></edge>
+        <junction id="S" type="dead_end" incLanes="" intLanes=""/>
+        <junction id="N" type="dead_end" incLanes="O_0" intLanes=""/>
+        <junction id="W" type="dead_end" incLanes="" intLanes=""/>
+        <junction id="E" type="dead_end" incLanes="R_0" intLanes=""/>
+        <junction id="X" type="dead_end" incLanes="" intLanes=""/>
+        <junction id="Y" type="dead_end" incLanes="C_0" intLanes=""/>
+        <junction id="J" type="priority" incLanes="I_0 L_0" intLanes=":J_0_0 :J_1_0">
+          <request index="0" response="10" foes="10" cont="0"/>
+          <request index="1" response="00" foes="01" cont="0"/>
+        </junction>
+        <connection from="I" to="O" fromLane="0" toLane="0" via=":J_0_0"/>
+        <connection from=":J_0" to="O" fromLane="0" toLane="0"/>
+        <connection from="L" to="R" fromLane="0" toLane="0" via=":J_1_0"/>
+        <connection from=":J_1" to="R" fromLane="0" toLane="0"/>
+        </net>"#
+        );
+        convert_network_topology_with_tll_and_profiles(
+            &crate::sumo::parse_sumo_network_xml(&xml)?,
+            &[],
+            &[],
+            &TopologyConvertOptions {
+                direction_profile: GeometryDirectionProfile::Compact5Deg,
+                source_shape_recovery: SourceShapeRecovery::Within50Cm,
+                ..Default::default()
+            },
+            geom::ReportSource::unverified_unknown(),
+        )
+    };
+    // A 的交点从固定 B 的 3.2 m 附近移至约 2.8 m。C 远离 A，
+    // 但 B 的同一份站位对应仍须覆盖 C 在 7.5–9.5 m 的投影。
+    let result = compile("8.5").unwrap();
+    assert_eq!(result.geometry_recovery.len(), 1);
+    let a = result.geometry_recovery["sumo::J_0_0"]
+        .shape_readback
+        .as_ref()
+        .unwrap();
+    let b = &a.contact_maps["sumo::J_1_0"];
+    assert!(b.upper_m > 0.3 && b.upper_m <= 0.5);
+    for fraction in [0.75, 0.95] {
+        assert!(b.knots.iter().any(|k| (k[1] - fraction).abs() < 1e-6));
+    }
+    // C 的投影抵达 1.9 m，与 A 的新投影相交，无法按同一对应容纳。
+    let error = compile("0.9").err().unwrap().to_string();
+    assert!(
+        error.contains("contact correspondence: NewOverlap"),
+        "{error}"
+    );
+}
+
 fn trace(a: [f64; 2], b: [f64; 2]) -> Trace {
     let source = vec![[a[0], 0., a[1]], [b[0], 0., b[1]]];
     Trace {

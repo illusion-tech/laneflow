@@ -293,67 +293,27 @@ struct Qualification<'a, 'b> {
     attempted: usize,
 }
 
+mod graph;
+
 impl<'a> Qualification<'a, '_> {
     fn select(
         &mut self,
         geometry: EdgeGeometry<'_>,
-        mut component: Component<'a>,
+        component: Component<'a>,
         pools: &[(&str, Vec<geom::recovery::Candidate>)],
         reject: impl Fn(&str) -> Error,
     ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
-        let (traffic, internal, arrivals, corridors) =
-            (self.traffic, self.internal, self.arrivals, self.corridors);
-        let fixed = members(corridors, &component.edges);
-
-        let fixed_ids = fixed.iter().flatten().copied().collect::<BTreeSet<_>>();
-        component.edges.extend(fixed_ids.iter().copied());
-        let part = component.clip(traffic);
-        let local_groups = corridors::parallel_groups(
-            &part.lane_graph.edges,
-            geometry.curves,
-            geometry.clamps,
-            geometry.pinned_layout,
-            arrivals,
+        let mut compile = graph::prepare(
+            self.traffic,
+            geometry,
+            self.internal,
+            self.arrivals,
+            self.corridors,
+            component,
+            &reject,
         )?;
-        if members(&local_groups, &component.edges) != fixed {
-            return Err(reject("fixed corridor membership changed in the component"));
-        }
-        let control = if fixed_ids.is_empty() {
-            None
-        } else {
-            let lanes = Component {
-                edges: fixed_ids.clone(),
-                ..Default::default()
-            }
-            .clip(traffic);
-            let (artifact, cuts) = compile_graph(
-                &lanes,
-                geometry,
-                None,
-                &[],
-                &RecoveryMode::Assignment(&[]),
-                internal,
-                arrivals,
-            )?;
-            Some(FixedGeometry::read(&lanes, &fixed_ids, &artifact, &cuts)?)
-        };
         select_retained(pools, &mut self.attempted, &reject, |choices| {
-            let (artifact, cuts) = compile_graph(
-                &part,
-                geometry,
-                None,
-                &[],
-                &RecoveryMode::Assignment(choices),
-                internal,
-                arrivals,
-            )?;
-            if let Some(before) = &control {
-                let after = FixedGeometry::read(&part, &fixed_ids, &artifact, &cuts)?;
-                if before != &after {
-                    return Err(reject("fixed corridor geometry or handoff windows changed"));
-                }
-            }
-            Ok(artifact.network_lfca)
+            compile(&RecoveryMode::Assignment(choices))
         })
     }
 }
