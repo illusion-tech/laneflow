@@ -282,14 +282,21 @@ fn each_optional_pair_can_remain_independent_with_the_same_assignment_budget() {
             paired.clone(),
             &optional,
             &mut budget,
-            |pools, followers, changed, budget| {
+            |changed| {
+                Ok(Component {
+                    failed: original.iter().map(|&(id, _)| id).collect(),
+                    edges: changed.clone(),
+                    ..Default::default()
+                })
+            },
+            |component, pools, followers, budget| {
                 let sides = [pools[0].1[0], pools[2].1[0]];
                 visited.push(sides);
                 assert_eq!(followers["f"], "e");
                 for ((&last, &first), &value) in optional.iter().zip(&sides) {
                     assert_eq!(followers.contains_key(last), value != 0);
-                    assert_eq!(changed.contains(first), value != 0);
-                    assert_eq!(changed.contains(last), value != 0);
+                    assert_eq!(component.edges.contains(first), value != 0);
+                    assert_eq!(component.edges.contains(last), value != 0);
                 }
                 select_retained(pools, followers, budget, reject, |choices| {
                     let values: Vec<_> = choices.iter().map(|(_, value)| **value).collect();
@@ -391,21 +398,22 @@ fn missing_pair_neighbors_do_not_spend_the_last_assignment_or_prove_exhaustion()
             ids.map(|id| (id, vec![1])).into(),
             &optional,
             &mut budget,
-            |pools, followers, changed, budget| {
+            |changed| {
                 let mut component = Component {
                     failed: ids.into(),
                     ..Default::default()
                 };
                 // 全配对带入一条没有候选池的新缺边；只配第一对时缺局部邻道。
-                let extended = if changed.len() == 4 {
+                if changed.len() == 4 {
                     component.failed.insert("extra");
                     Ok(component)
                 } else if changed.contains("a") {
                     Err(missing_lane())
                 } else {
                     Ok(component)
-                };
-                pairing_neighbors(extended, pools, budget)?;
+                }
+            },
+            |_, pools, followers, budget| {
                 select_retained(pools, followers, budget, reject, |choices| {
                     calls += 1;
                     assert_eq!(choices, [("a", &0), ("b", &0), ("c", &1), ("d", &1)]);
@@ -435,6 +443,165 @@ fn missing_pair_neighbors_do_not_spend_the_last_assignment_or_prove_exhaustion()
 }
 
 #[test]
+fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
+    use crate::output::model::{
+        Centerline, LaneEdge, ManeuverGate, Movement, Parking, SignalControl, SignalGroup,
+        SpatialEdge, StopLine, Units,
+    };
+    use crate::sumo::net::{Crossing, PassengerAccess};
+
+    let mut traffic = TrafficPackage {
+        format_version: "1",
+        units: Units {
+            distance: "m",
+            time: "s",
+        },
+        lane_graph: LaneGraph { edges: Vec::new() },
+        junctions: Vec::new(),
+        movements: Vec::new(),
+        maneuver_paths: Vec::new(),
+        vehicle_profiles: Vec::new(),
+        signals: Signals {
+            stop_lines: Vec::new(),
+            maneuver_gates: Vec::new(),
+            groups: vec![SignalGroup { id: "group".into() }],
+            controllers: Vec::new(),
+        },
+        parking: Parking {
+            areas: Vec::new(),
+            spaces: Vec::new(),
+        },
+        dropped_point_stub_edges: 0,
+    };
+    let mut spatial = Vec::new();
+    let mut add_lane = |id: &str, length: f64, x: f64, z: f64| {
+        traffic.lane_graph.edges.push(LaneEdge {
+            id: id.into(),
+            length,
+            speed_limit: 3.,
+            road: None,
+            index: 0,
+            width: 1.,
+            passenger: PassengerAccess {
+                allowed: true,
+                change_left: Crossing::Allowed,
+                change_right: Crossing::Allowed,
+            },
+        });
+        spatial.push(SpatialEdge {
+            traffic_edge_id: id.into(),
+            centerline: Centerline {
+                points: vec![[x, 0., z], [x, 0., z + length]],
+            },
+            source_end_before_weld: None,
+        });
+    };
+    for n in 0..9 {
+        let lanes = ["entry", "a", "b", "exit"].map(|part| format!("{part}{n}"));
+        for (id, z) in lanes.iter().zip([0., 2., 4., 6.]) {
+            add_lane(id, 2., f64::from(n) * 10., z);
+        }
+        let [entry, a, b, exit] = lanes;
+        let path = format!("path{n}");
+        let movement = format!("movement{n}");
+        let stop = format!("stop{n}");
+        traffic.signals.stop_lines.push(StopLine {
+            id: stop.clone(),
+            edge_id: entry.clone(),
+            location: "end",
+        });
+        traffic.signals.maneuver_gates.push(ManeuverGate {
+            id: format!("gate{n}"),
+            maneuver_path_id: path.clone(),
+            transition_index: 0,
+            stop_line_id: stop,
+            signal_control: SignalControl::Group {
+                group_id: "group".into(),
+            },
+        });
+        traffic.movements.push(Movement {
+            id: movement.clone(),
+            junction_id: format!("junction{n}"),
+            from_road_edge_id: entry.clone(),
+            to_road_edge_id: exit.clone(),
+        });
+        traffic.maneuver_paths.push(ManeuverPath {
+            id: path,
+            movement_id: movement,
+            entry_edge_id: entry,
+            internal_edge_ids: vec![a, b],
+            exit_edge_id: exit,
+        });
+    }
+    add_lane("extra", 0.05, 0.2, 3.);
+    let curves = spatial
+        .iter()
+        .map(|edge| (edge.traffic_edge_id.as_str(), edge))
+        .collect();
+    let geometry = EdgeGeometry {
+        mapping_neighbors: None,
+        full_traffic: &traffic,
+        requests: None,
+        enable_shape: true,
+        curves: &curves,
+        approaches: &HashSet::new(),
+        clamps: &geom::BoundaryClamps::default(),
+        keys: &HashMap::new(),
+        arrival_programs: None,
+        pinned_layout: false,
+        direction: GeometryDirectionProfile::Compact5Deg,
+    };
+    assert!(geometry.repair("extra").is_err());
+    let optional: BTreeMap<_, _> = traffic
+        .maneuver_paths
+        .iter()
+        .map(|path| {
+            let [a, b] = path.internal_edge_ids.as_slice() else {
+                unreachable!()
+            };
+            (b.as_str(), a.as_str())
+        })
+        .collect();
+    let failed = optional
+        .iter()
+        .flat_map(|(&b, &a)| [a, b])
+        .collect::<BTreeSet<_>>();
+    let original = Component::seed("a0")
+        .expand(&traffic, |id| failed.contains(id))
+        .unwrap();
+    assert_eq!(original.paths.len(), 9);
+    assert_eq!(original.failed, failed);
+    let mut pools: Vec<_> = failed.iter().map(|&id| (id, vec![0])).collect();
+    let mut budget = AssignmentBudget {
+        used: 1,
+        ..Default::default()
+    };
+    let mut checks = Vec::new();
+    let selected = select_pairings(
+        &mut pools,
+        &BTreeMap::new(),
+        failed.iter().map(|&id| (id, vec![1])).collect(),
+        &optional,
+        &mut budget,
+        |changed| {
+            let extended = shape::include_neighbors(&traffic, geometry, original.clone(), changed)?;
+            checks.push((changed.len(), extended.failed.contains("extra")));
+            Ok(extended)
+        },
+        |_, pools, followers, budget| {
+            assert_eq!(followers.len(), 8);
+            select_retained(pools, followers, budget, reject, |_| Ok(vec![1]))
+        },
+    )
+    .unwrap();
+    assert_eq!(checks, [(18, true), (2, true), (16, false)]);
+    assert_eq!(budget.used, 2);
+    for id in failed {
+        assert_eq!(selected[id], u8::from(id != "a0" && id != "b0"));
+    }
+}
+
+#[test]
 fn pairing_subset_checks_are_bounded_even_when_none_can_compile() {
     let ids: Vec<_> = (0..18).map(|i| format!("edge{i:02}")).collect();
     let optional = ids
@@ -452,11 +619,19 @@ fn pairing_subset_checks_are_bounded_even_when_none_can_compile() {
         ids.iter().map(|id| (id.as_str(), vec![1])).collect(),
         &optional,
         &mut budget,
-        |pools, _, _, budget| {
+        |changed| {
             checks += 1;
-            pairing_neighbors(Err(missing_lane()), pools, budget)?;
-            unreachable!()
+            // 单对都可用，只有组合无法证明。此时仍必须保留检查上限。
+            if changed.len() == 2 {
+                Ok(Component {
+                    failed: ids.iter().map(String::as_str).collect(),
+                    ..Default::default()
+                })
+            } else {
+                Err(missing_lane())
+            }
         },
+        |_, _, _, _| unreachable!(),
     )
     .unwrap_err()
     .to_string();
@@ -478,15 +653,17 @@ fn pairing_identity_and_verification_errors_do_not_try_another_subset() {
             ids.map(|id| (id, vec![1])).into(),
             &BTreeMap::from([("b", "a"), ("d", "c")]),
             &mut budget,
-            |pools, followers, _, budget| {
+            |_| {
                 checks += 1;
                 if !verify {
-                    pairing_neighbors(
-                        Err(mismatch("a", "neighbor maneuver identity")),
-                        pools,
-                        budget,
-                    )?;
+                    return Err(mismatch("a", "neighbor maneuver identity"));
                 }
+                Ok(Component {
+                    failed: ids.into(),
+                    ..Default::default()
+                })
+            },
+            |_, pools, followers, budget| {
                 let mut trial = true;
                 select_retained(pools, followers, budget, reject, |_| {
                     if std::mem::take(&mut trial) {

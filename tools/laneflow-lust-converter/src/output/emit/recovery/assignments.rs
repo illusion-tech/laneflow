@@ -390,12 +390,8 @@ fn select_component<'a>(
         paired_pools,
         &optional,
         &mut search.budget,
-        |pools, followers, changed, budget| {
-            let extended = pairing_neighbors(
-                shape::include_neighbors(traffic, geometry, component.clone(), changed),
-                pools,
-                budget,
-            )?;
+        |changed| shape::include_neighbors(traffic, geometry, component.clone(), changed),
+        |extended, pools, followers, budget| {
             let mut qualification = Qualification {
                 traffic,
                 internal,
@@ -442,7 +438,7 @@ fn pairing_neighbors<'a, T>(
 }
 
 // 每个可编子集至少消耗一次赋值，原来最多能检查 MAX_ASSIGNMENTS 个。
-// 缺邻域的子集只计检查次数，仍保持该上限，避免无实编时遍历指数多的子集。
+// 缺邻域的子集及单对预检只计检查次数，避免无实编时遍历指数多的子集。
 const MAX_PAIRING_SUBSETS: usize = MAX_ASSIGNMENTS;
 
 /// 保留全配对优先序。按跟随边 ID 从全选递减到最后一个非空子集；
@@ -453,14 +449,20 @@ fn select_pairings<'a, T>(
     mut paired: BTreeMap<&'a str, Vec<T>>,
     optional: &BTreeMap<&'a str, &'a str>,
     budget: &mut AssignmentBudget,
+    mut preflight: impl FnMut(&BTreeSet<&'a str>) -> Result<Component<'a>>,
     mut qualify: impl FnMut(
+        Component<'a>,
         &[(&'a str, Vec<T>)],
         &BTreeMap<&'a str, &'a str>,
-        &BTreeSet<&'a str>,
         &mut AssignmentBudget,
     ) -> Result<BTreeMap<String, T>>,
 ) -> Result<BTreeMap<String, T>> {
-    let mut active = vec![true; optional.len()];
+    let mut pairs: Vec<_> = optional
+        .iter()
+        .map(|(&second, &first)| (second, first))
+        .collect();
+    let mut active = vec![true; pairs.len()];
+    let mut checked_single = BTreeSet::new();
     let mut checked = 0;
     let mut unavailable = 0;
     let mut last_missing = None;
@@ -468,7 +470,7 @@ fn select_pairings<'a, T>(
         checked += 1;
         let mut followers = fixed.clone();
         let mut changed = BTreeSet::new();
-        for ((&second, &first), &enabled) in optional.iter().zip(&active) {
+        for (&(second, first), &enabled) in pairs.iter().zip(&active) {
             if enabled {
                 followers.insert(second, first);
                 changed.extend([first, second]);
@@ -481,22 +483,67 @@ fn select_pairings<'a, T>(
                 }
             }
         };
-        swap(pools);
         budget.stop = Stop::Other;
-        let result = qualify(pools, &followers, &changed, budget);
-        swap(pools);
+        let result = pairing_neighbors(preflight(&changed), pools, budget).and_then(|component| {
+            swap(pools);
+            let result = qualify(component, pools, &followers, budget);
+            swap(pools);
+            result
+        });
+        let mut blocked = None;
         let error = match result {
             Err(error) if budget.stop == Stop::PoolRejected => error,
             Err(error) if budget.stop == Stop::PairingUnavailable => {
                 unavailable += 1;
                 last_missing = Some(error.to_string());
+                // 固定输入和候选边集合下，增选配对只会增加必需邻边。只有
+                // 单独预检也缺邻域时才能跳过包含该对的其余子集。
+                for (i, (&(second, first), &enabled)) in pairs.iter().zip(&active).enumerate() {
+                    if !enabled {
+                        continue;
+                    }
+                    if changed.len() == 2 {
+                        blocked = Some(i);
+                        break;
+                    }
+                    if checked == MAX_PAIRING_SUBSETS {
+                        break;
+                    }
+                    if !checked_single.insert(second) {
+                        continue;
+                    }
+                    checked += 1;
+                    budget.stop = Stop::Other;
+                    let neighbors = pairing_neighbors(
+                        preflight(&BTreeSet::from([first, second])),
+                        pools,
+                        budget,
+                    );
+                    match neighbors {
+                        Ok(_) => {}
+                        Err(error) if budget.stop == Stop::PairingUnavailable => {
+                            unavailable += 1;
+                            last_missing = Some(error.to_string());
+                            blocked = Some(i);
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
                 error
             }
             other => return other,
         };
-        let i = active.iter().rposition(|&on| on).expect("nonempty pairing");
-        active[i] = false;
-        active[i + 1..].fill(true);
+        if let Some(i) = blocked {
+            // 此位仍为真。删除它并回到同一前缀的首个可用后缀。
+            pairs.remove(i);
+            active.remove(i);
+            active[i..].fill(true);
+        } else {
+            let i = active.iter().rposition(|&on| on).expect("nonempty pairing");
+            active[i] = false;
+            active[i + 1..].fill(true);
+        }
         if !active.contains(&true) {
             if let Some(reason) = last_missing {
                 budget.stop = Stop::PairingUnavailable;
