@@ -122,7 +122,7 @@ pub(crate) fn compile_with_arrivals(
     arrivals: &Arrivals,
     pinned_layout: bool,
     direction: GeometryDirectionProfile,
-    requests: Option<&crate::convert::junction::RequestBindings>,
+    requests: Option<(&crate::convert::junction::RequestBindings, bool)>,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     compile_network_lfca_inner(
         traffic,
@@ -183,7 +183,7 @@ fn compile_network_lfca_inner(
     pinned_layout: bool,
     (direction, requests): (
         GeometryDirectionProfile,
-        Option<&crate::convert::junction::RequestBindings>,
+        Option<(&crate::convert::junction::RequestBindings, bool)>,
     ),
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     let curve_by_edge = spatial
@@ -205,7 +205,8 @@ fn compile_network_lfca_inner(
     let geometry = EdgeGeometry {
         mapping_neighbors: None,
         full_traffic: traffic,
-        requests,
+        requests: requests.map(|(bindings, _)| bindings),
+        enable_shape: requests.is_some_and(|(_, enabled)| enabled),
         curves: &curve_by_edge,
         approaches: &approach_edges,
         clamps: &clamps,
@@ -258,7 +259,7 @@ fn compile_graph(
         geometry.pinned_layout,
         crate::convert::arrival::DERIVATION_ID
     );
-    if geometry.requests.is_some() {
+    if geometry.enable_shape {
         config_text.push_str("source_shape_recovery=50cm\n");
     }
     let header = re::RoadEditingModuleHeader::try_new(
@@ -376,9 +377,10 @@ fn compile_graph(
     };
     let has_arrival_repair = !geometry_recovery.is_empty();
     let has_external_repair = recovered.keys().any(|id| !internal_lanes.contains(id));
-    let has_shape_repair = recovered
-        .values()
-        .any(|c| c.observation.source_deviation.is_some());
+    let has_shape_repair = recovered.values().any(|c| {
+        c.observation.source_deviation.is_some()
+            || geom::recovery::paired::is_paired(&c.observation)
+    });
     let spatial = if has_external_repair || has_shape_repair {
         laneflow_static_network::SpatialBuildOption::RetainAvailable
     } else {
@@ -593,6 +595,7 @@ struct EdgeGeometry<'a> {
     mapping_neighbors: Option<&'a std::cell::RefCell<std::collections::BTreeSet<String>>>,
     full_traffic: &'a TrafficPackage,
     requests: Option<&'a crate::convert::junction::RequestBindings>,
+    enable_shape: bool,
     curves: &'a HashMap<&'a str, &'a crate::output::model::SpatialEdge>,
     approaches: &'a HashSet<&'a str>,
     clamps: &'a geom::BoundaryClamps,

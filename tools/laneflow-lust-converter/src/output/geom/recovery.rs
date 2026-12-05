@@ -11,10 +11,13 @@ mod internal_turn;
 mod knot;
 pub(in crate::output) use knot::align_cap;
 mod metric_chords;
+pub(in crate::output) mod paired;
 pub(crate) mod quality;
 mod ranked_turn;
 mod retained;
 mod review;
+#[cfg(test)]
+pub(in crate::output) use review::observe_reviews;
 mod shared_turn;
 mod source_turn;
 mod turn_rounding;
@@ -154,6 +157,7 @@ enum RecoveryMethod {
     HeadingChain(internal_turn::Parameters),
     SourceTurn(source_turn::Parameters),
     SharedTurn(shared_turn::Parameters),
+    PairedTurn(paired::Parameters),
     MetricChords(metric_chords::Parameters),
     RankedTurn(ranked_turn::Parameters),
     InternalAllocation(internal_allocation::Parameters),
@@ -422,7 +426,49 @@ pub(in crate::output) fn candidates_with_shape_recovery(
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(points, clamps, false, direction, true)
+    select_short_candidates(points, clamps, false, direction, true, None)
+}
+
+pub(in crate::output) struct InternalPool {
+    candidates: Result<Vec<Candidate>>,
+    retry: Option<review::ShapeRetry>,
+}
+
+impl InternalPool {
+    pub(in crate::output) fn prepare(
+        points: &[Vec3],
+        clamps: [Option<Vec3>; 2],
+        direction: GeometryDirectionProfile,
+        allow_shape: bool,
+    ) -> Self {
+        let mut retry = None;
+        let candidates = select_short_candidates(
+            points,
+            clamps,
+            false,
+            direction,
+            allow_shape,
+            allow_shape.then_some(&mut retry),
+        );
+        Self { candidates, retry }
+    }
+
+    pub(in crate::output) fn strict_candidates(&self) -> Vec<Candidate> {
+        // 原候选若为空，严格轮仍可尝试配对。完整池的停止原因留给后续轮。
+        self.candidates
+            .iter()
+            .flatten()
+            .filter(|c| c.observation.source_deviation.is_none())
+            .cloned()
+            .collect()
+    }
+
+    pub(in crate::output) fn complete(self) -> Result<Vec<Candidate>> {
+        match self.retry {
+            Some(retry) => retry.complete(self.candidates),
+            None => self.candidates,
+        }
+    }
 }
 
 fn short_candidates(
@@ -444,22 +490,19 @@ fn short_candidates_for_profile(
     external_lane: bool,
     direction: GeometryDirectionProfile,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(points, clamps, external_lane, direction, false)
+    select_short_candidates(points, clamps, external_lane, direction, false, None)
 }
 
-fn select_short_candidates(
+fn short_reference(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
-    external_lane: bool,
-    direction: GeometryDirectionProfile,
-    recover_shape: bool,
-) -> Result<Vec<Candidate>> {
+    compact: bool,
+) -> Result<Option<(Vec<Span>, Vec<Control>)>> {
     if !(2..=MAX_SPANS + 1).contains(&points.len())
         || points.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
     {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
     let source_spans = points.len() - 1;
     // 每个内部折点至多增加一个倒角段。稠密资格的距离预算正比于
     // 来源弦数与参考段数之积，紧凑档仍以原来的 6 × 6 为上限。
@@ -470,13 +513,28 @@ fn select_short_candidates(
     };
     let spans = repair_spans(points)?;
     if spans.len() > reference_limit {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let reference = spans
         .iter()
         .enumerate()
         .map(|(i, s)| span_curve(i, s, clamps[0], clamps[1], &spans).map(controls))
         .collect::<Result<Vec<_>>>()?;
+    Ok(Some((spans, reference)))
+}
+
+fn select_short_candidates(
+    points: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    external_lane: bool,
+    direction: GeometryDirectionProfile,
+    recover_shape: bool,
+    retry: Option<&mut Option<review::ShapeRetry>>,
+) -> Result<Vec<Candidate>> {
+    let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
+    let Some((spans, reference)) = short_reference(points, clamps, compact)? else {
+        return Ok(Vec::new());
+    };
     let old_length = length_estimates(&reference);
     let mut budget = SearchBudget {
         partitions: Units(32_768),
@@ -497,6 +555,10 @@ fn select_short_candidates(
     let count = if compact { POOL } else { strict.len() };
     let mut review =
         review::Review::new(points, &reference, old_length, &spans, external_lane, count);
+    #[cfg(test)]
+    if !external_lane {
+        review.track_independent();
+    }
     if recover_shape {
         review.retain_shape_rejects();
     }
@@ -605,6 +667,23 @@ fn select_short_candidates(
         std::iter::once((strict, strict_stop)).chain(additional),
         compact,
     );
+    if let Some(retry) = retry {
+        // 严格配对试编仍可使用原候选。只有转入显式恢复后才核对来源偏差。
+        if !strict.as_ref().is_ok_and(|items| !items.is_empty())
+            && let Some(sparse) = sparse_rejects
+        {
+            let balance = review.into_balance();
+            *retry = Some(review::ShapeRetry::new(
+                reference,
+                balance,
+                sparse,
+                budget.sampling,
+                direction,
+                clamps,
+            ));
+        }
+        return strict;
+    }
     if let Some(rejected) = sparse_rejects {
         review.supplement(strict, rejected, &mut budget.sampling, direction, clamps)
     } else {

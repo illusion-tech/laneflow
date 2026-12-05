@@ -40,11 +40,53 @@ fn crossing_does_not_license_another_nearby_overlap() {
     // 交会次数不变。第一例在远处再次接近，第二例直接扩张同一片接触域。
     let separate = [b[0], b[1], p(8., 0.7)];
     let attached = [b[0], p(0., 0.6), p(8., 0.7), b[1]];
-    assert!(pair(lane(&a, &a), lane(&b, &separate), &mut 5000).is_err());
+    // 即使真实交点仍唯一，接触域从一个变成两个或从两个并成一个都要拒绝。
+    for changed in [lane(&b, &separate), lane(&separate, &b)] {
+        assert!(pair(lane(&a, &a), changed, &mut 5000).is_err());
+        assert!(retained_domain([lane(&a, &a), changed], &mut 5000).is_err());
+    }
     assert_eq!(
         pair(lane(&a, &a), lane(&b, &attached), &mut 5000),
         Err(Rejection::NewOverlap)
     );
+}
+
+#[test]
+fn original_fit_can_stretch_only_the_same_connected_contact() {
+    let a = [p(-8., 0.), p(8., 0.)];
+    let b = [p(-6., 2.), p(0., 0.4), p(6., 2.)];
+    let mut moved = [b[0], p(0., 0.2), b[2]];
+    let one = lane(&a, &a);
+    assert!(pair(one, lane(&b, &moved), &mut 10_000).is_err());
+    let (check, domain) = retained_domain([one, lane(&b, &moved)], &mut 10_000).unwrap();
+    assert!(check.meetings.is_empty());
+    assert!(domain.published[0][0] < domain.source[0][0]);
+    assert!(domain.common_gap_upper_m.unwrap() < 0.);
+    // 无交点接触位置完全改变、消失、新增交叉或第二处接触时拒绝。
+    for middle in [p(5., 0.8), p(0., 1.2), p(0., -0.1)] {
+        moved[1] = middle;
+        assert!(retained_domain([one, lane(&b, &moved)], &mut 10_000).is_err());
+    }
+    let separate = [b[0], b[1], p(3., 1.2), p(5., 0.4), b[2]];
+    assert!(retained_domain([one, lane(&b, &separate)], &mut 10_000).is_err());
+    let cross = [p(0., -6.), p(0., 6.)];
+    let angled = [cross[0], p(0.1, 1.4), cross[1]];
+    assert_eq!(
+        pair(one, lane(&cross, &angled), &mut 10_000),
+        Err(Rejection::NewOverlap)
+    );
+    let (check, domain) = retained_domain([one, lane(&cross, &angled)], &mut 10_000).unwrap();
+    assert_eq!(check.meetings[0].kind, MeetingKind::Crossing);
+    assert!(domain.common_gap_upper_m.is_none());
+}
+
+#[test]
+fn matching_endpoints_witness_contact_despite_a_distant_bend() {
+    let a = [p(-5., 0.), p(0., 0.)];
+    let b = [p(0.6, 0.1), p(7., 1.)];
+    let changed = [b[0], p(3., 3.), b[1]];
+    let (_, domain) = retained_domain([lane(&a, &a), lane(&b, &changed)], &mut 10_000).unwrap();
+    assert!(domain.common_gap_upper_m.unwrap() < -0.39);
 }
 
 #[test]

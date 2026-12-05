@@ -38,6 +38,8 @@ pub(crate) struct RecoveredEdge {
 pub(super) struct ShapeReadback {
     pub original_rejection: &'static str,
     pub deviation: super::source_shape::Deviation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paired: Option<Box<PairedEvidence>>,
     pub neighbors: BTreeMap<String, NeighborReadback>,
     pub requests: BTreeMap<String, crate::convert::junction::requests::RequestBinding>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -54,6 +56,17 @@ pub(super) struct NeighborReadback {
     pub bridge: Option<Box<BridgeReadback>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continuation: Option<Box<ContactWitness>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained_domain: Option<Box<super::proximity::RetainedDomain>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PairedEvidence {
+    pub path: String,
+    /// 按机动的行驶顺序。
+    pub edges: [String; 2],
+    pub join_degrees: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

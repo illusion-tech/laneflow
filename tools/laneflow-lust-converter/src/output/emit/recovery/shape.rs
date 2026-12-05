@@ -1,9 +1,10 @@
 //! 可选恢复的空间依赖与同修订验收。原规则通过的车道不使用这里的偏差上限。
 use super::*;
 use crate::output::{
+    geom::recovery::paired as paired_turn,
     model::{LaneEdge, SpatialEdge},
     proximity,
-    report::{NeighborReadback, ShapeReadback},
+    report::{NeighborReadback, PairedEvidence, ShapeReadback},
     source_shape,
 };
 use laneflow_static_network::SharedNetworkRevision;
@@ -395,6 +396,39 @@ impl Trace {
     }
 }
 
+fn paired_readback(
+    id: &str,
+    context: &contact::Context<'_>,
+    recovered: &BTreeMap<String, geom::recovery::Candidate>,
+) -> Result<Box<PairedEvidence>> {
+    let fail = || mismatch(id, "paired turn owner or publication");
+    let (path, ids) = super::paired::owner(context.full, id).ok_or_else(fail)?;
+    let (local, edges) = super::paired::owner(context.local, id).ok_or_else(fail)?;
+    if path.id != local.id || edges != ids || !path_edges(path).eq(path_edges(local)) {
+        return Err(fail());
+    }
+    let [Some(a), Some(b)] = ids.map(|key| recovered.get(key)) else {
+        return Err(fail());
+    };
+    let [Some(first), Some(last)] = ids.map(|key| context.traces.get(key)) else {
+        return Err(fail());
+    };
+    if first.source.last() != last.source.first()
+        || !paired_turn::matched(&a.observation, &b.observation)
+        || !paired_turn::check(&a.observation, &first.published)
+        || !paired_turn::check(&b.observation, &last.published)
+    {
+        return Err(fail());
+    }
+    let join_degrees =
+        paired_turn::join_degrees(&first.published, &last.published).ok_or_else(fail)?;
+    Ok(Box::new(PairedEvidence {
+        path: path.id.clone(),
+        edges: ids.map(str::to_owned),
+        join_degrees,
+    }))
+}
+
 pub(in crate::output::emit) fn check(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -435,10 +469,9 @@ pub(in crate::output::emit) fn check(
     };
     let mut contacts = contact::Contacts::default();
     let mut budgets = BTreeMap::new();
-    for (id, candidate) in recovered
-        .iter()
-        .filter(|(_, c)| c.observation.source_deviation.is_some())
-    {
+    for (id, candidate) in recovered.iter().filter(|(_, c)| {
+        c.observation.source_deviation.is_some() || paired_turn::is_paired(&c.observation)
+    }) {
         let trace = traces
             .get(id.as_str())
             .ok_or_else(|| mismatch(id, "shape publication"))?;
@@ -475,8 +508,30 @@ pub(in crate::output::emit) fn check(
         {
             return Err(mismatch(id, "shape or endpoint bound"));
         }
+        let paired = if paired_turn::is_paired(&candidate.observation) {
+            if trace.external_length_m.is_some()
+                || shared.contains(id.as_str())
+                || geometry.direction != GeometryDirectionProfile::Compact5Deg
+                || [source.first(), source.last()]
+                    .map(|p| p.map(|v| v.map(|x| f64::from(x as f32))))
+                    != [
+                        trace.published.first().copied(),
+                        trace.published.last().copied(),
+                    ]
+            {
+                return Err(mismatch(id, "paired turn endpoints or profile"));
+            }
+            Some(paired_readback(id, &context, recovered)?)
+        } else {
+            None
+        };
         let mut report = Box::new(ShapeReadback {
-            original_rejection: "no qualified candidate under original rules",
+            original_rejection: if paired.is_some() {
+                "no complete independent turn assignment"
+            } else {
+                "no qualified candidate under original rules"
+            },
+            paired,
             deviation,
             neighbors: BTreeMap::new(),
             requests: BTreeMap::new(),
@@ -504,8 +559,22 @@ pub(in crate::output::emit) fn check(
                 .map(|(c, via)| (c, Some(Box::new(via)))),
                 result => result.map(|c| (c, None)),
             };
-            let (check, bridge, continuation) = match ordinary {
-                Ok((check, bridge)) => (check, bridge, None),
+            // 按这对车道实际采用的资格判断。任一侧使用 500 mm 档时，
+            // 始终执行接触区间包含核查，反向遍历得出相同结论。
+            let fitted_pair = report.paired.is_some()
+                && recovered
+                    .get(other)
+                    .is_none_or(|c| c.observation.source_deviation.is_none());
+            let (check, bridge, continuation, retained_domain) = match ordinary {
+                Ok((check, bridge)) => (check, bridge, None, None),
+                Err(proximity::Rejection::NewOverlap | proximity::Rejection::Unproven)
+                    if fitted_pair =>
+                {
+                    let (check, domain) =
+                        proximity::retained_domain([trace.view(), b.view()], &mut remaining)
+                            .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+                    (check, None, None, Some(domain))
+                }
                 Err(proximity::Rejection::NewOverlap | proximity::Rejection::Unproven)
                     if trace.external_length_m.is_none() || b.external_length_m.is_none() =>
                 {
@@ -519,7 +588,7 @@ pub(in crate::output::emit) fn check(
                             &mut report,
                         )?;
                     }
-                    (check, None, witness)
+                    (check, None, witness, None)
                 }
                 Err(err) => return Err(mismatch(id, &format!("neighbor {other}: {err:?}"))),
             };
@@ -532,6 +601,7 @@ pub(in crate::output::emit) fn check(
                     meetings: check.meetings,
                     bridge,
                     continuation,
+                    retained_domain,
                 },
             );
         }

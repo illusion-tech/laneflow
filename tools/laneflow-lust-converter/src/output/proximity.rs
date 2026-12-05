@@ -10,7 +10,7 @@ mod tests;
 
 pub(super) use bridge::through;
 use chord::{Chord, Contact, Line};
-pub(super) use single::{SingleContact, single_contact};
+pub(super) use single::{RetainedDomain, SingleContact, retained_domain, single_contact};
 
 type Point = [f64; 3];
 type Cell = [usize; 2];

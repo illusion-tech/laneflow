@@ -64,7 +64,44 @@ pub(super) struct Budget {
     screening_bound: Option<BudgetStop>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static SAMPLES: std::cell::RefCell<Option<Vec<(String, usize)>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+pub(in crate::output) fn observe_sampling<T>(run: impl FnOnce() -> T) -> (T, Vec<(String, usize)>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SAMPLES.with(|samples| *samples.borrow_mut() = None);
+        }
+    }
+    SAMPLES.with(|samples| {
+        let mut samples = samples.borrow_mut();
+        assert!(samples.is_none());
+        *samples = Some(vec![]);
+    });
+    let _reset = Reset;
+    let result = run();
+    (
+        result,
+        SAMPLES.with(|samples| samples.borrow_mut().take().unwrap()),
+    )
+}
+
 impl Budget {
+    #[cfg(test)]
+    pub(super) fn record_sampling(&self, lane: &str) {
+        SAMPLES.with(|samples| {
+            if let Some(samples) = samples.borrow_mut().as_mut() {
+                samples.push((lane.to_owned(), self.counters.sampling));
+            }
+        });
+    }
+
     pub(super) fn corner_points_fit(&mut self, requested: usize) -> bool {
         let resource = Resource::CandidatePoints;
         let remaining = resource.limit();
