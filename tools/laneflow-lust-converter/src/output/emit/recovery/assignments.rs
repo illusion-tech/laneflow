@@ -76,6 +76,7 @@ enum Stop {
     #[default]
     Other,
     PoolRejected,
+    PairingUnavailable,
     VerificationFailed,
 }
 
@@ -390,11 +391,11 @@ fn select_component<'a>(
         &optional,
         &mut search.budget,
         |pools, followers, changed, budget| {
-            let extended = shape::include_neighbors(traffic, geometry, component.clone(), changed)?;
-            // 新配对的两端都须有完整邻域。不得为新缺边重开搜索或放松冻结条件。
-            if !extended.failed.iter().eq(pools.iter().map(|(id, _)| id)) {
-                return Err(reject("paired recovery needs additional failed neighbors"));
-            }
+            let extended = pairing_neighbors(
+                shape::include_neighbors(traffic, geometry, component.clone(), changed),
+                pools,
+                budget,
+            )?;
             let mut qualification = Qualification {
                 traffic,
                 internal,
@@ -412,8 +413,40 @@ fn select_component<'a>(
     )
 }
 
+// 仅将当前子集无法补齐的邻域单列。来源身份错误等仍直接上报。
+fn pairing_neighbors<'a, T>(
+    extended: Result<Component<'a>>,
+    pools: &[(&str, Vec<T>)],
+    budget: &mut AssignmentBudget,
+) -> Result<Component<'a>> {
+    let component = extended.inspect_err(|err| {
+        if matches!(err, Error::Validation { stage, .. } if *stage == shape::MISSING_NEIGHBOR) {
+            budget.stop = Stop::PairingUnavailable;
+        }
+    })?;
+    if !component.failed.iter().eq(pools.iter().map(|(id, _)| id)) {
+        let retained: BTreeSet<_> = pools.iter().map(|&(id, _)| id).collect();
+        if !retained.is_subset(&component.failed) {
+            return Err(mismatch("paired recovery", "original failed neighbors"));
+        }
+        // 两端完整邻域所需的新缺边没有池。不能裁掉它或重新搜索。
+        if let Some(id) = component.failed.difference(&retained).next() {
+            budget.stop = Stop::PairingUnavailable;
+            return Err(Error::SumoModel(format!(
+                "paired recovery needs additional failed neighbors: {id}"
+            )));
+        }
+        return Err(mismatch("paired recovery", "candidate pool order"));
+    }
+    Ok(component)
+}
+
+// 每个可编子集至少消耗一次赋值，原来最多能检查 MAX_ASSIGNMENTS 个。
+// 缺邻域的子集只计检查次数，仍保持该上限，避免无实编时遍历指数多的子集。
+const MAX_PAIRING_SUBSETS: usize = MAX_ASSIGNMENTS;
+
 /// 保留全配对优先序。按跟随边 ID 从全选递减到最后一个非空子集；
-/// 全独立已经试完。每次只在本池完整拒绝后切换，仍共用原赋值预算。
+/// 全独立已经试完。仅在缺邻域或本池完整拒绝时切换。
 fn select_pairings<'a, T>(
     pools: &mut [(&'a str, Vec<T>)],
     fixed: &BTreeMap<&'a str, &'a str>,
@@ -428,7 +461,11 @@ fn select_pairings<'a, T>(
     ) -> Result<BTreeMap<String, T>>,
 ) -> Result<BTreeMap<String, T>> {
     let mut active = vec![true; optional.len()];
+    let mut checked = 0;
+    let mut unavailable = 0;
+    let mut last_missing = None;
     loop {
+        checked += 1;
         let mut followers = fixed.clone();
         let mut changed = BTreeSet::new();
         for ((&second, &first), &enabled) in optional.iter().zip(&active) {
@@ -450,18 +487,35 @@ fn select_pairings<'a, T>(
         swap(pools);
         let error = match result {
             Err(error) if budget.stop == Stop::PoolRejected => error,
+            Err(error) if budget.stop == Stop::PairingUnavailable => {
+                unavailable += 1;
+                last_missing = Some(error.to_string());
+                error
+            }
             other => return other,
         };
         let i = active.iter().rposition(|&on| on).expect("nonempty pairing");
         active[i] = false;
         active[i + 1..].fill(true);
         if !active.contains(&true) {
+            if let Some(reason) = last_missing {
+                budget.stop = Stop::PairingUnavailable;
+                return Err(Error::SumoModel(format!(
+                    "pairing_unavailable: {unavailable}/{checked} subsets lack a complete neighborhood; {reason}"
+                )));
+            }
             return Err(error);
         }
         if budget.used == MAX_ASSIGNMENTS {
             budget.stop = Stop::Other;
             return Err(Error::SumoModel(format!(
                 "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, mixed pairings remain unvisited; {error}"
+            )));
+        }
+        if checked == MAX_PAIRING_SUBSETS {
+            budget.stop = Stop::Other;
+            return Err(Error::SumoModel(format!(
+                "pairing_budget_stopped: checked {checked}/{MAX_PAIRING_SUBSETS} subsets, {unavailable} unavailable, mixed pairings remain unvisited; {error}"
             )));
         }
     }
