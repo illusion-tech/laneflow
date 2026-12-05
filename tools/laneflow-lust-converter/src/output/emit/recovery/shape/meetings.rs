@@ -119,17 +119,6 @@ impl<'a> Check<'a> {
         Ok(())
     }
 
-    pub(super) fn branch_pair(&self, a: &str, b: &str) -> bool {
-        [&self.predecessors, &self.successors]
-            .into_iter()
-            .any(|links| {
-                links
-                    .get(a)
-                    .zip(links.get(b))
-                    .is_some_and(|(a, b)| !a.is_disjoint(b))
-            })
-    }
-
     /// 已比对来源与发布的固定边对只提供次序锚点，不授予冲突或接触资格。
     pub(super) fn anchors(&mut self, ids: [&str; 2], meetings: &[Meeting]) -> Ends {
         let [a, b] = ids;
