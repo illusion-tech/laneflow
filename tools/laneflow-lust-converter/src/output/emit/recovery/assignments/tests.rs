@@ -98,7 +98,7 @@ fn failed_branch_search_distinguishes_exhaustion_from_unvisited_choices() {
         .unwrap_err()
         .to_string();
         assert_eq!(budget.used, MAX_ASSIGNMENTS);
-        assert_eq!(budget.pool_rejected, first == 4);
+        assert_eq!(budget.stop == Stop::PoolRejected, first == 4);
         assert_eq!(error.contains("assignment_budget_stopped"), first == 5);
         assert_eq!(error.contains("retained_pool_rejected"), first == 4);
     }

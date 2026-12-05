@@ -598,6 +598,12 @@ pub(in crate::output::emit) fn check(
                     }
                     (check, None, witness, None)
                 }
+                Err(proximity::Rejection::ChangedMeetings) if topology.branch_pair(id, other) => {
+                    return Err(Error::Validation {
+                        stage: BRANCH_MEETINGS,
+                        message: format!("{id}: neighbor {other}: ChangedMeetings"),
+                    });
+                }
                 Err(err) => return Err(mismatch(id, &format!("neighbor {other}: {err:?}"))),
             };
             topology.record([id, other], &check.meetings, &mut report)?;
