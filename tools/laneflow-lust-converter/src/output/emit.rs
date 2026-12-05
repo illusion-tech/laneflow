@@ -203,6 +203,7 @@ fn compile_network_lfca_inner(
     let clamps = geom::boundary_clamps(traffic, &curve_by_edge)?;
     let keys = path_keys(traffic)?;
     let geometry = EdgeGeometry {
+        mapping_neighbors: None,
         full_traffic: traffic,
         requests,
         curves: &curve_by_edge,
@@ -589,6 +590,7 @@ fn add_profiles(
 
 #[derive(Clone, Copy)]
 struct EdgeGeometry<'a> {
+    mapping_neighbors: Option<&'a std::cell::RefCell<std::collections::BTreeSet<String>>>,
     full_traffic: &'a TrafficPackage,
     requests: Option<&'a crate::convert::junction::RequestBindings>,
     curves: &'a HashMap<&'a str, &'a crate::output::model::SpatialEdge>,

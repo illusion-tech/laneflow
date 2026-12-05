@@ -12,6 +12,14 @@ mod bridge;
 mod contact;
 mod meetings;
 type Point = [f64; 3];
+pub(super) const MISSING_NEIGHBOR: &str = "missing local neighbor";
+
+fn missing_neighbor(id: &str, field: &str) -> Error {
+    Error::Validation {
+        stage: MISSING_NEIGHBOR,
+        message: format!("{id}: {field} mismatch"),
+    }
+}
 
 /// 资格初筛按两侧都可能移动计算。最终核验另以实际发布路幅和中心线检索。
 #[derive(Clone, Copy)]
@@ -105,6 +113,8 @@ fn require_mapping_neighbors(
             Ok((id, lane, bounds))
         })
         .collect::<Result<Vec<_>>>()?;
+    let mut missing = BTreeSet::new();
+    let mut failure = None;
     for other in &geometry.full_traffic.lane_graph.edges {
         if traces.contains_key(other.id.as_str()) {
             continue;
@@ -126,14 +136,68 @@ fn require_mapping_neighbors(
                         .is_some_and(|mapped| mapped.intersects(&envelope))
                 })
             {
-                return Err(mismatch(
-                    id,
-                    &format!("contact neighbor outside input: {}", other.id),
-                ));
+                missing.insert(other.id.clone());
+                failure.get_or_insert_with(|| {
+                    missing_neighbor(id, &format!("contact neighbor outside input: {}", other.id))
+                });
+                break;
             }
         }
     }
+    if let Some(error) = failure {
+        if let Some(collector) = geometry.mapping_neighbors {
+            collector.borrow_mut().extend(missing);
+        }
+        return Err(error);
+    }
     Ok(())
+}
+
+fn neighbor_path<'a>(
+    local: &HashMap<&str, &'a ManeuverPath>,
+    path: &ManeuverPath,
+) -> Result<&'a str> {
+    let selected = local
+        .get(path.id.as_str())
+        .ok_or_else(|| missing_neighbor(&path.id, "neighbor maneuver"))?;
+    if selected.movement_id != path.movement_id || !path_edges(selected).eq(path_edges(path)) {
+        return Err(mismatch(&path.id, "neighbor maneuver identity"));
+    }
+    Ok(&selected.id)
+}
+
+/// 只补实际需要共同站位对应的内边所缺的邻道。新邻道自身不发起空间扩张。
+pub(super) fn include_mapping_neighbors<'a>(
+    traffic: &'a TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    mut component: Component<'a>,
+    missing: &BTreeSet<String>,
+) -> Result<Component<'a>> {
+    for edge in &traffic.lane_graph.edges {
+        if missing.contains(&edge.id)
+            && component.edges.insert(&edge.id)
+            && geometry.repair(&edge.id).is_err()
+        {
+            component.failed.insert(&edge.id);
+        }
+    }
+    if let Some(id) = missing
+        .iter()
+        .find(|id| !component.edges.contains(id.as_str()))
+    {
+        return Err(missing_neighbor(id, "contact neighbor outside input"));
+    }
+    let paths: HashMap<_, _> = traffic
+        .maneuver_paths
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    for path in &geometry.full_traffic.maneuver_paths {
+        if path.internal_edge_ids.iter().any(|id| missing.contains(id)) {
+            component.paths.insert(neighbor_path(&paths, path)?);
+        }
+    }
+    component.expand(traffic, |id| geometry.repair(id).is_err())
 }
 
 pub(super) fn include_neighbors<'a>(
@@ -174,7 +238,7 @@ pub(super) fn include_neighbors<'a>(
             let id = lane.id.as_str();
             let local = lanes
                 .get(id)
-                .ok_or_else(|| mismatch(id, "neighbor outside input"))?;
+                .ok_or_else(|| missing_neighbor(id, "neighbor outside input"))?;
             nearby.insert(local.id.as_str());
             if component.edges.insert(local.id.as_str()) && geometry.repair(id).is_err() {
                 component.failed.insert(local.id.as_str());
@@ -219,10 +283,7 @@ pub(super) fn include_neighbors<'a>(
                 .get(path.movement_id.as_str())
                 .is_some_and(|owner| affected_junctions.contains(owner))
         {
-            let path = local_paths
-                .get(path.id.as_str())
-                .ok_or_else(|| mismatch(&path.id, "neighbor maneuver"))?;
-            component.paths.insert(path.id.as_str());
+            component.paths.insert(neighbor_path(&local_paths, path)?);
         }
     }
     component.expand(traffic, |id| geometry.repair(id).is_err())
