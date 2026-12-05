@@ -109,6 +109,7 @@ struct Search<'a> {
     budget: AssignmentBudget,
     pairs: paired::Reviewed<'a>,
     external: Option<BTreeMap<&'a str, geom::recovery::external::Pool>>,
+    internal: BTreeMap<&'a str, geom::recovery::InternalPool>,
 }
 
 pub(super) fn select<'a>(
@@ -212,13 +213,27 @@ fn select_component<'a>(
                 if geometry.approaches.contains(id) {
                     return Err(reject("internal approach geometry"));
                 }
-                let independent =
-                    if geometry.enable_shape && spatial.source_end_before_weld.is_none() {
+                let allow_shape = spatial.source_end_before_weld.is_none();
+                let original = if !geometry.enable_shape && search.external.is_some() {
+                    let pool = geom::recovery::InternalPool::prepare(
+                        &spatial.centerline.points,
+                        clamps,
+                        geometry.direction,
+                        allow_shape,
+                    );
+                    let strict = pool.strict_candidates();
+                    search.internal.insert(id, pool);
+                    Ok(strict)
+                } else if let Some(pool) = search.internal.remove(id) {
+                    pool.complete()
+                } else {
+                    let independent = if geometry.enable_shape && allow_shape {
                         geom::recovery::candidates_with_shape_recovery
                     } else {
                         geom::recovery::candidates_for_profile
                     };
-                let original = independent(&spatial.centerline.points, clamps, geometry.direction);
+                    independent(&spatial.centerline.points, clamps, geometry.direction)
+                };
                 if !original.as_ref().is_ok_and(|pool| !pool.is_empty())
                     && let Some(pair) =
                         paired::propose(geometry, &component, internal, id, &mut search.pairs)?
@@ -471,6 +486,37 @@ fn pairing_neighbors<'a, T>(
 // 缺邻域的子集及单对预检只计检查次数，避免无实编时遍历指数多的子集。
 const MAX_PAIRING_SUBSETS: usize = MAX_ASSIGNMENTS;
 
+fn isolate_unavailable_pair(
+    active: &[bool],
+    mut unavailable: impl FnMut(&[usize]) -> Result<bool>,
+) -> Result<Option<usize>> {
+    let enabled: Vec<_> = active
+        .iter()
+        .enumerate()
+        .filter_map(|(index, enabled)| enabled.then_some(index))
+        .collect();
+    let Some((first, mut remaining)) = enabled.split_first() else {
+        return Ok(None);
+    };
+    if unavailable(std::slice::from_ref(first))? {
+        return Ok(Some(*first));
+    }
+    while !remaining.is_empty() {
+        let (left, right) = remaining.split_at(remaining.len().div_ceil(2));
+        remaining = if unavailable(left)? {
+            left
+        } else if !right.is_empty() && unavailable(right)? {
+            right
+        } else {
+            return Ok(None);
+        };
+        if let [index] = remaining {
+            return Ok(Some(*index));
+        }
+    }
+    Ok(None)
+}
+
 /// 保留全配对优先序。按跟随边 ID 从全选递减到最后一个非空子集；
 /// 全独立已经试完。仅在缺邻域或本池完整拒绝时切换。
 fn select_pairings<'a, T>(
@@ -493,6 +539,7 @@ fn select_pairings<'a, T>(
         .collect();
     let mut active = vec![true; pairs.len()];
     let mut checked_single = BTreeSet::new();
+    let mut may_probe = true;
     let mut checked = 0;
     let mut unavailable = 0;
     let mut last_missing = None;
@@ -526,33 +573,38 @@ fn select_pairings<'a, T>(
             Err(error) if budget.stop == Stop::PairingUnavailable => {
                 unavailable += 1;
                 last_missing = Some(error.to_string());
-                let mut enabled = pairs.iter().enumerate().filter(|(i, _)| active[*i]);
                 if changed.len() == 2 {
-                    blocked = enabled.next().map(|(i, _)| i);
-                // 先试全配对后的首个子集。后续每次至多探测一个单对，
-                // 并为下一个子集保留一次检查额度。
-                } else if checked > 1
-                    && checked < MAX_PAIRING_SUBSETS - 1
-                    && let Some((i, &(second, first))) =
-                        enabled.find(|(_, (second, _))| checked_single.insert(*second))
-                {
-                    checked += 1;
-                    budget.stop = Stop::Other;
-                    let neighbors = pairing_neighbors(
-                        preflight(&BTreeSet::from([first, second])),
-                        pools,
-                        budget,
-                    );
-                    match neighbors {
-                        Ok(_) => {}
-                        Err(error) if budget.stop == Stop::PairingUnavailable => {
-                            // 增选配对只会扩大邻域。单对反证可排除含它的子集。
-                            unavailable += 1;
-                            last_missing = Some(error.to_string());
-                            blocked = Some(i);
+                    blocked = active.iter().position(|&enabled| enabled);
+                } else if checked > 1 && may_probe {
+                    // 优先预检最先两个子集。探测只沿已证缺邻域的子集收窄，
+                    // 并为下一次实际子集预检留一个名额。
+                    blocked = isolate_unavailable_pair(&active, |indices| {
+                        if checked >= MAX_PAIRING_SUBSETS - 1
+                            || matches!(indices, [index] if !checked_single.insert(pairs[*index].0))
+                        {
+                            return Ok(false);
                         }
-                        Err(error) => return Err(error),
-                    }
+                        checked += 1;
+                        budget.stop = Stop::Other;
+                        let selected = indices
+                            .iter()
+                            .flat_map(|&index| {
+                                let (second, first) = pairs[index];
+                                [first, second]
+                            })
+                            .collect();
+                        match pairing_neighbors(preflight(&selected), pools, budget) {
+                            Ok(_) => Ok(false),
+                            Err(error) if budget.stop == Stop::PairingUnavailable => {
+                                unavailable += 1;
+                                last_missing = Some(error.to_string());
+                                Ok(true)
+                            }
+                            Err(error) => Err(error),
+                        }
+                    })?;
+                    // 无法证明单对失格时继续原枚举。排除一对以后再探测剩余域。
+                    may_probe = false;
                 }
                 error
             }
@@ -560,6 +612,7 @@ fn select_pairings<'a, T>(
         };
         if let Some(i) = blocked {
             // 此位仍为真。删除它并回到同一前缀的首个可用后缀。
+            may_probe = true;
             pairs.remove(i);
             active.remove(i);
             active[i..].fill(true);
