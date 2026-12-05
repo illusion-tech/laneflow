@@ -35,6 +35,45 @@ fn convert(net: &str, due: &str, mode: SourceShapeRecovery) -> Result<StaticConv
 }
 
 #[test]
+fn wide_bend_uses_remaining_budget_to_clear_a_fixed_neighbor() {
+    let xml = include_str!("../../../../../tests/fixtures/minimal/external-clearance.net.xml");
+    let net = parse_sumo_network_xml(xml).unwrap();
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let data = convert_network_topology_with_tll_and_profiles(
+        &net,
+        &[],
+        profiles.rows(),
+        &TopologyConvertOptions {
+            direction_profile: GeometryDirectionProfile::Compact5Deg,
+            source_shape_recovery: SourceShapeRecovery::Within50Cm,
+            ..Default::default()
+        },
+        geom::ReportSource::unverified_unknown(),
+    )
+    .unwrap();
+    let recovered = &data.geometry_recovery["sumo:B_0"];
+    assert!(serde_json::to_value(&recovered.measurement).unwrap()["externalClearance"].is_object());
+    let readback = recovered.shape_readback.as_ref().unwrap();
+    let clearance = &readback.neighbors["sumo:C_0"];
+    assert!(readback.deviation.upper_m <= 0.5);
+    assert!(clearance.meetings.is_empty());
+    assert!(clearance.source_clearance_m > 0.);
+    assert!(clearance.published_clearance_m > 0.005, "{clearance:?}");
+    assert!(!data.geometry_recovery.contains_key("sumo:C_0"));
+    let revision = checked_revision_with_spatial(
+        &data.network_lfca,
+        laneflow_static_network::SpatialBuildOption::RetainAvailable,
+    )
+    .unwrap();
+    for lane in ["sumo:B_0", "sumo:C_0"] {
+        assert!(edge_ordinal(&revision, lane).is_some());
+    }
+}
+
+#[test]
 fn shape_recovery_keeps_the_actual_destination_within_five_centimetres() {
     let strict = convert(NET, DUE, SourceShapeRecovery::default())
         .expect_err("strict source shape must reject the short bend")
