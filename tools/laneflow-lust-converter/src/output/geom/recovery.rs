@@ -718,18 +718,35 @@ fn select_short_candidates(
     {
         return Ok(original);
     }
+    balanced_candidates(points, clamps, &mut budget, &mut review, recover_shape)
+}
+
+fn balanced_candidates(
+    points: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    budget: &mut SearchBudget,
+    review: &mut review::Review<'_>,
+    recover_shape: bool,
+) -> Result<Vec<Candidate>> {
     let mut pool = ProposalPool::default();
-    balanced_turn::search(points, clamps, &mut budget, &mut pool)?;
+    let stopped = balanced_turn::search(points, clamps, budget, &mut pool).err();
+    let reason = stopped.as_ref().map(ToString::to_string);
     if recover_shape {
         review.retain_shape_rejects();
     }
-    let selected = review.select([(pool.programs, None)], false);
+    // 构造停止后仍用本边剩余的稠密资格额度复核。没有赢家时保留原停止原因。
+    let mut selected = review.select([(pool.programs, stopped)], false);
+    if let (Some(reason), Ok(items)) = (reason, &mut selected) {
+        for item in items {
+            item.observation.shape_budget_stop = Some(reason.clone());
+        }
+    }
     if recover_shape {
         review.supplement(
             selected,
             Vec::new(),
             &mut budget.sampling,
-            direction,
+            GeometryDirectionProfile::Compact5Deg,
             clamps,
         )
     } else {

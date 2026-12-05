@@ -150,3 +150,48 @@ fn balance_spends_only_the_remaining_partition_sample_and_fit_allowances() {
         assert!(e.to_string().contains(&format!("budget_stopped: {reason}")));
     }
 }
+
+#[test]
+fn partition_stop_preserves_the_retained_pool_and_remaining_review_slots() {
+    let points = [
+        [765.48, 0., -1580.66],
+        [766.12, 0., -1579.4],
+        [766.75, 0., -1578.65],
+        [767.45, 0., -1577.93],
+        [768.3, 0., -1576.78],
+    ];
+    let ends = [
+        unit([0.517465205, 0., 0.855704249]),
+        unit([0.530256594, 0., 0.847837216]),
+    ];
+    let (spans, reference) = short_reference(&points, ends, true).unwrap().unwrap();
+    let mut review = review::Review::new(
+        &points,
+        &reference,
+        length_estimates(&reference),
+        &spans,
+        false,
+        POOL,
+    );
+    let mut budget = SearchBudget {
+        partitions: Units(0),
+        sampling: Units(32_000_000),
+        fit: Units(32_000_000),
+    };
+    let reason = "budget_stopped: partitions";
+    let error = balanced_candidates(&points, ends, &mut budget, &mut review, false).unwrap_err();
+    assert!(error.to_string().contains(reason));
+    // 第 300 次划分失败时前八项已有资格。沿用此前未花费的复核名额。
+    budget.partitions = Units(299);
+    let items = balanced_candidates(&points, ends, &mut budget, &mut review, false).unwrap();
+    assert_eq!(budget.partitions.0, 0);
+    assert_eq!(items.len(), POOL);
+    assert!(!review.has_slots());
+    for item in items {
+        let obs = item.observation;
+        assert!(obs.shape_budget_stop.unwrap().contains(reason));
+        assert!(obs.source_deviation.is_none());
+        assert!(obs.candidate_fit_m.within(obs.reference_fit_m));
+        assert!(obs.authored_fit_m.unwrap().within(obs.reference_fit_m));
+    }
+}
