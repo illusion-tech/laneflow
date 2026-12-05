@@ -13,6 +13,66 @@ mod shape;
 mod strict;
 
 #[test]
+fn arrival_qualification_includes_the_native_siblings_spatial_neighbors() {
+    use crate::config::SourceShapeRecovery;
+    use crate::convert::{
+        arrival::cut_key, routes::compiled, topology::convert_static_from_inputs,
+    };
+
+    // C_0 的中点切分需要修复。兄弟车道 C_1 原生超差，D_0 与它相距
+    // 3.75 m，未同属任何机动。到达对照和候选图都必须能复核这一对。
+    let xml = r#"<net version="0.27"><location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+        <edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="120" shape="7983.332782155,9636.914939965 8004.526911286,9518.801397599"/></edge>
+        <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="5" shape="8004.526911286,9518.801397599 8005.41,9513.88"/></edge>
+        <edge id="C" from="J" to="Z">
+            <lane id="C_0" index="0" speed="3" length="27.79" shape="8005.41,9513.88 8010.87,9486.63"/>
+            <lane id="C_1" index="1" speed="3" length="60" shape="8020,9514 8020,9484 8030,9456"/>
+        </edge>
+        <edge id="D" from="S" to="N"><lane id="D_0" index="0" speed="3" length="22" shape="8023.75,9512 8023.75,9490"/></edge>
+        <junction id="X" type="dead_end" incLanes="" intLanes=""/>
+        <junction id="J" type="priority" incLanes="A_0" intLanes=":J_0_0"/>
+        <junction id="Z" type="dead_end" incLanes="C_0 C_1" intLanes=""/>
+        <junction id="S" type="dead_end" incLanes="" intLanes=""/>
+        <junction id="N" type="dead_end" incLanes="D_0" intLanes=""/>
+        <connection from="A" to="C" fromLane="0" toLane="0" via=":J_0_0"/>
+        <connection from=":J_0" to="C" fromLane="0" toLane="0"/>
+    </net>"#;
+    let due = r#"<routes><vehicle id="h66789c1:1" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let result = convert_static_from_inputs(
+        xml,
+        "<additional/>",
+        &profiles,
+        [due, "<routes/>", "<routes/>"],
+        &TopologyConvertOptions {
+            direction_profile: GeometryDirectionProfile::Compact5Deg,
+            source_shape_recovery: SourceShapeRecovery::Within50Cm,
+            ..Default::default()
+        },
+        geom::ReportSource::unverified_unknown(),
+    )
+    .unwrap()
+    .topology;
+    assert!(matches!(
+        result.geometry_recovery["sumo:C_0"].measurement,
+        crate::output::report::RecoveryMeasurement::Arrival { .. }
+    ));
+    let sibling = result.geometry_recovery["sumo:C_1"]
+        .shape_readback
+        .as_ref()
+        .unwrap();
+    assert!(sibling.native_rejection.as_ref().unwrap().lower_m > 0.75);
+    assert!(sibling.neighbors["sumo:D_0"].meetings.is_empty());
+    let revision = compiled::checked_revision(&result.network_lfca).unwrap();
+    for lane in ["C_0", "C_1"] {
+        assert!(compiled::edge_ordinal(&revision, &cut_key(lane, 13_895)).is_some());
+    }
+}
+
+#[test]
 #[ignore = "requires pinned LUST_SOURCE_DIR"]
 fn pinned_signal_components_recover_through_executable_emission() {
     let dir = std::env::var_os("LUST_SOURCE_DIR").expect("pinned LuST source");
