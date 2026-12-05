@@ -15,6 +15,8 @@ mod station;
 mod tests;
 
 pub(in crate::output) use budget::BudgetStop;
+#[cfg(test)]
+pub(in crate::output) use budget::observe_sampling;
 use budget::{Budget, Resource};
 pub(super) use corners::Parameters as SourceCorners;
 use quality::Fit;
@@ -380,6 +382,8 @@ fn options(
             && budget.reported_stop().is_none()
             && let Some(error) = short_error
         {
+            #[cfg(test)]
+            budget.record_sampling(&spatial.traffic_edge_id);
             return Err(error);
         }
     }
@@ -390,6 +394,8 @@ fn options(
         pool.insert(0, adjusted);
         pool.truncate(POOL);
     }
+    #[cfg(test)]
+    budget.record_sampling(&spatial.traffic_edge_id);
     let stopped = budget.reported_stop();
     if let Some(stop) = stopped {
         for candidate in &mut pool {
