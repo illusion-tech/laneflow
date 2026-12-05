@@ -367,3 +367,144 @@ fn strict_recompilation_failures_propagate_before_shape_retry_even_on_the_last_a
         );
     }
 }
+
+fn missing_lane() -> Error {
+    Error::Validation {
+        stage: shape::MISSING_NEIGHBOR,
+        message: "outside".into(),
+    }
+}
+
+#[test]
+fn missing_pair_neighbors_do_not_spend_the_last_assignment_or_prove_exhaustion() {
+    let ids = ["a", "b", "c", "d"];
+    let optional = BTreeMap::from([("b", "a"), ("d", "c")]);
+    for succeeds in [true, false] {
+        let mut budget = AssignmentBudget {
+            used: MAX_ASSIGNMENTS - 1,
+            ..Default::default()
+        };
+        let mut calls = 0;
+        let result = select_pairings(
+            &mut ids.map(|id| (id, vec![0])),
+            &BTreeMap::new(),
+            ids.map(|id| (id, vec![1])).into(),
+            &optional,
+            &mut budget,
+            |pools, followers, changed, budget| {
+                let mut component = Component {
+                    failed: ids.into(),
+                    ..Default::default()
+                };
+                // 全配对带入一条没有候选池的新缺边；只配第一对时缺局部邻道。
+                let extended = if changed.len() == 4 {
+                    component.failed.insert("extra");
+                    Ok(component)
+                } else if changed.contains("a") {
+                    Err(missing_lane())
+                } else {
+                    Ok(component)
+                };
+                pairing_neighbors(extended, pools, budget)?;
+                select_retained(pools, followers, budget, reject, |choices| {
+                    calls += 1;
+                    assert_eq!(choices, [("a", &0), ("b", &0), ("c", &1), ("d", &1)]);
+                    if succeeds {
+                        Ok(vec![1])
+                    } else {
+                        Err(reject("rejected"))
+                    }
+                })
+            },
+        );
+        assert_eq!(budget.used, MAX_ASSIGNMENTS);
+        if succeeds {
+            assert!(result.is_ok());
+            assert_eq!(calls, 3);
+        } else {
+            assert_eq!(calls, 1);
+            assert!(budget.stop == Stop::PairingUnavailable);
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("pairing_unavailable: 2/3")
+            );
+        }
+    }
+}
+
+#[test]
+fn pairing_subset_checks_are_bounded_even_when_none_can_compile() {
+    let ids: Vec<_> = (0..18).map(|i| format!("edge{i:02}")).collect();
+    let optional = ids
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[1].as_str(), p[0].as_str()))
+        .collect();
+    let mut pools: Vec<_> = ids.iter().map(|id| (id.as_str(), vec![0])).collect();
+    let mut budget = AssignmentBudget::default();
+    let mut checks = 0;
+    let error = select_pairings(
+        &mut pools,
+        &BTreeMap::new(),
+        ids.iter().map(|id| (id.as_str(), vec![1])).collect(),
+        &optional,
+        &mut budget,
+        |pools, _, _, budget| {
+            checks += 1;
+            pairing_neighbors(Err(missing_lane()), pools, budget)?;
+            unreachable!()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(checks, MAX_PAIRING_SUBSETS);
+    assert_eq!(budget.used, 0);
+    assert!(error.contains("pairing_budget_stopped"));
+    assert!(!error.contains("assignment_budget_stopped"));
+}
+
+#[test]
+fn pairing_identity_and_verification_errors_do_not_try_another_subset() {
+    let ids = ["a", "b", "c", "d"];
+    for verify in [false, true] {
+        let mut budget = AssignmentBudget::default();
+        let mut checks = 0;
+        let error = select_pairings(
+            &mut ids.map(|id| (id, vec![0])),
+            &BTreeMap::new(),
+            ids.map(|id| (id, vec![1])).into(),
+            &BTreeMap::from([("b", "a"), ("d", "c")]),
+            &mut budget,
+            |pools, followers, _, budget| {
+                checks += 1;
+                if !verify {
+                    pairing_neighbors(
+                        Err(mismatch("a", "neighbor maneuver identity")),
+                        pools,
+                        budget,
+                    )?;
+                }
+                let mut trial = true;
+                select_retained(pools, followers, budget, reject, |_| {
+                    if std::mem::take(&mut trial) {
+                        Ok(vec![1])
+                    } else {
+                        Err(missing_lane())
+                    }
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(checks, 1);
+        assert_eq!(budget.used, usize::from(verify));
+        if verify {
+            assert!(budget.stop == Stop::VerificationFailed);
+            assert_eq!(error.to_string(), missing_lane().to_string());
+        } else {
+            assert!(error.to_string().contains("neighbor maneuver identity"));
+        }
+    }
+}
