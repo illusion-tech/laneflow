@@ -55,6 +55,7 @@ impl BranchRetry {
             self.clamps,
             self.old,
             &mut self.search,
+            items,
             seen,
         );
         review.append_branches(items, || extra);
