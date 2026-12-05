@@ -17,7 +17,7 @@ mod ranked_turn;
 mod retained;
 mod review;
 #[cfg(test)]
-pub(in crate::output) use review::observe_independent;
+pub(in crate::output) use review::observe_reviews;
 mod shared_turn;
 mod source_turn;
 mod turn_rounding;
@@ -426,10 +426,13 @@ pub(in crate::output) fn candidates_with_shape_recovery(
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(points, clamps, false, direction, true)
+    select_short_candidates(points, clamps, false, direction, true, None)
 }
 
-pub(in crate::output) struct InternalPool(Result<Vec<Candidate>>);
+pub(in crate::output) struct InternalPool {
+    candidates: Result<Vec<Candidate>>,
+    retry: Option<review::ShapeRetry>,
+}
 
 impl InternalPool {
     pub(in crate::output) fn prepare(
@@ -438,18 +441,21 @@ impl InternalPool {
         direction: GeometryDirectionProfile,
         allow_shape: bool,
     ) -> Self {
-        Self(select_short_candidates(
+        let mut retry = None;
+        let candidates = select_short_candidates(
             points,
             clamps,
             false,
             direction,
             allow_shape,
-        ))
+            allow_shape.then_some(&mut retry),
+        );
+        Self { candidates, retry }
     }
 
     pub(in crate::output) fn strict_candidates(&self) -> Vec<Candidate> {
         // 原候选若为空，严格轮仍可尝试配对。完整池的停止原因留给后续轮。
-        self.0
+        self.candidates
             .iter()
             .flatten()
             .filter(|c| c.observation.source_deviation.is_none())
@@ -458,7 +464,10 @@ impl InternalPool {
     }
 
     pub(in crate::output) fn complete(self) -> Result<Vec<Candidate>> {
-        self.0
+        match self.retry {
+            Some(retry) => retry.complete(self.candidates),
+            None => self.candidates,
+        }
     }
 }
 
@@ -481,7 +490,7 @@ fn short_candidates_for_profile(
     external_lane: bool,
     direction: GeometryDirectionProfile,
 ) -> Result<Vec<Candidate>> {
-    select_short_candidates(points, clamps, external_lane, direction, false)
+    select_short_candidates(points, clamps, external_lane, direction, false, None)
 }
 
 fn short_reference(
@@ -520,6 +529,7 @@ fn select_short_candidates(
     external_lane: bool,
     direction: GeometryDirectionProfile,
     recover_shape: bool,
+    retry: Option<&mut Option<review::ShapeRetry>>,
 ) -> Result<Vec<Candidate>> {
     let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
     let Some((spans, reference)) = short_reference(points, clamps, compact)? else {
@@ -657,6 +667,23 @@ fn select_short_candidates(
         std::iter::once((strict, strict_stop)).chain(additional),
         compact,
     );
+    if let Some(retry) = retry {
+        // 严格配对试编仍可使用原候选。只有转入显式恢复后才核对来源偏差。
+        if !strict.as_ref().is_ok_and(|items| !items.is_empty())
+            && let Some(sparse) = sparse_rejects
+        {
+            let balance = review.into_balance();
+            *retry = Some(review::ShapeRetry::new(
+                reference,
+                balance,
+                sparse,
+                budget.sampling,
+                direction,
+                clamps,
+            ));
+        }
+        return strict;
+    }
     if let Some(rejected) = sparse_rejects {
         review.supplement(strict, rejected, &mut budget.sampling, direction, clamps)
     } else {

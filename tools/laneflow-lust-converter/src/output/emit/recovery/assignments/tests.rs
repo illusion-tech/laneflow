@@ -462,6 +462,19 @@ fn missing_pair_neighbors_do_not_spend_the_last_assignment_or_prove_exhaustion()
 
 #[test]
 fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
+    let checks = qualify_signal_group_pairs(9, 1..9);
+    assert_eq!(checks, [(18, true), (16, true), (2, true), (16, false)]);
+}
+
+#[test]
+fn a_preflighted_pair_can_still_compile_after_the_last_preflight() {
+    let checks = qualify_signal_group_pairs(47, 0..1);
+    assert_eq!(checks[2], (2, false));
+    assert_eq!(checks.len(), MAX_PAIRING_SUBSETS);
+    assert_eq!(checks.iter().filter(|&&(_, missing)| !missing).count(), 1);
+}
+
+fn qualify_signal_group_pairs(pair_count: u32, usable: std::ops::Range<u32>) -> Vec<(usize, bool)> {
     use crate::output::model::{
         Centerline, LaneEdge, ManeuverGate, Movement, Parking, SignalControl, SignalGroup,
         SpatialEdge, StopLine, Units,
@@ -514,10 +527,13 @@ fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
             source_end_before_weld: None,
         });
     };
-    for n in 0..9 {
+    for n in 0..pair_count {
         let lanes = ["entry", "a", "b", "exit"].map(|part| format!("{part}{n}"));
         for (id, z) in lanes.iter().zip([0., 2., 4., 6.]) {
             add_lane(id, 2., f64::from(n) * 10., z);
+        }
+        if !usable.contains(&n) {
+            add_lane(&format!("extra{n}"), 0.05, f64::from(n) * 10. + 0.2, 3.);
         }
         let [entry, a, b, exit] = lanes;
         let path = format!("path{n}");
@@ -551,7 +567,7 @@ fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
             exit_edge_id: exit,
         });
     }
-    add_lane("extra", 0.05, 0.2, 3.);
+    add_lane("fixed", 2., 0.2, 3.);
     let curves = spatial
         .iter()
         .map(|edge| (edge.traffic_edge_id.as_str(), edge))
@@ -569,7 +585,6 @@ fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
         pinned_layout: false,
         direction: GeometryDirectionProfile::Compact5Deg,
     };
-    assert!(geometry.repair("extra").is_err());
     let optional: BTreeMap<_, _> = traffic
         .maneuver_paths
         .iter()
@@ -587,8 +602,12 @@ fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
     let original = Component::seed("a0")
         .expand(&traffic, |id| failed.contains(id))
         .unwrap();
-    assert_eq!(original.paths.len(), 9);
+    assert_eq!(original.paths.len(), pair_count as usize);
     assert_eq!(original.failed, failed);
+    let mut expected_edges = original.edges.clone();
+    if usable.contains(&0) {
+        expected_edges.insert("fixed");
+    }
     let mut pools: Vec<_> = failed.iter().map(|&id| (id, vec![0])).collect();
     let mut budget = AssignmentBudget {
         used: 1,
@@ -603,20 +622,25 @@ fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
         &mut budget,
         |changed| {
             let extended = shape::include_neighbors(&traffic, geometry, original.clone(), changed)?;
-            checks.push((changed.len(), extended.failed.contains("extra")));
+            checks.push((changed.len(), extended.failed != failed));
             Ok(extended)
         },
-        |_, pools, followers, budget| {
-            assert_eq!(followers.len(), 8);
+        |component, pools, followers, budget| {
+            assert_eq!(component.failed, failed);
+            assert_eq!(component.paths, original.paths);
+            assert_eq!(component.edges, expected_edges);
+            assert_eq!(followers.len(), usable.len());
             select_retained(pools, followers, budget, reject, |_| Ok(vec![1]))
         },
     )
     .unwrap();
-    assert_eq!(checks, [(18, true), (16, true), (2, true), (16, false)]);
     assert_eq!(budget.used, 2);
-    for id in failed {
-        assert_eq!(selected[id], u8::from(id != "a0" && id != "b0"));
+    for n in 0..pair_count {
+        let paired = u8::from(usable.contains(&n));
+        assert_eq!(selected[&format!("a{n}")], paired);
+        assert_eq!(selected[&format!("b{n}")], paired);
     }
+    checks
 }
 
 #[test]
@@ -689,6 +713,7 @@ fn pairing_subset_checks_are_bounded_even_when_none_can_compile() {
     let mut pools: Vec<_> = ids.iter().map(|id| (id.as_str(), vec![0])).collect();
     let mut budget = AssignmentBudget::default();
     let mut checks = 0;
+    let mut attempts = 0;
     let error = select_pairings(
         &mut pools,
         &BTreeMap::new(),
@@ -707,12 +732,18 @@ fn pairing_subset_checks_are_bounded_even_when_none_can_compile() {
                 Err(missing_lane())
             }
         },
-        |_, _, _, _| unreachable!(),
+        |_, pools, followers, budget| {
+            select_retained(pools, followers, budget, reject, |_| {
+                attempts += 1;
+                Err(reject("qualified assignment rejected"))
+            })
+        },
     )
     .unwrap_err()
     .to_string();
     assert_eq!(checks, MAX_PAIRING_SUBSETS);
-    assert_eq!(budget.used, 0);
+    assert!(attempts > 0);
+    assert_eq!(budget.used, attempts);
     assert!(error.contains("pairing_budget_stopped"));
     assert!(!error.contains("assignment_budget_stopped"));
 }
