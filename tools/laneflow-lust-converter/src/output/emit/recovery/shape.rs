@@ -505,7 +505,7 @@ pub(in crate::output::emit) fn strict_conflicts(
         .collect();
     let mut topology = meetings::Check::new(&traffic.maneuver_paths, requests);
     let mut conflicts = branches.conflicts(&traces, &mut budgets, &mut topology)?;
-    conflicts.extend(topology.order_conflicts()?);
+    conflicts.extend(topology.order_conflicts(&mut budgets)?);
     conflicts.sort();
     conflicts.dedup();
     Ok(conflicts)
@@ -682,6 +682,7 @@ pub(in crate::output::emit) fn check(
                         })?;
                     if let Some(w) = &witness {
                         topology.record(
+                            id,
                             w.edges.each_ref().map(String::as_str),
                             &[w.meeting],
                             &mut report,
@@ -698,7 +699,7 @@ pub(in crate::output::emit) fn check(
                     ));
                 }
             };
-            topology.record([id, other], &check.meetings, &mut report)?;
+            topology.record(id, [id, other], &check.meetings, &mut report)?;
             report.neighbors.insert(
                 other.to_owned(),
                 NeighborReadback {
@@ -740,11 +741,11 @@ pub(in crate::output::emit) fn check(
             let events = proximity::fixed_events(trace.view(), b.view(), &mut remaining)
                 .map_err(|err| mismatch(&id, &format!("fixed event with {other}: {err:?}")))?;
             for event in events {
-                topology.record_station(&id, other, &event, 0);
+                topology.record_station(&id, other, &event);
             }
         }
     }
-    topology.finish()?;
+    topology.finish(&mut budgets)?;
     Ok(result)
 }
 
