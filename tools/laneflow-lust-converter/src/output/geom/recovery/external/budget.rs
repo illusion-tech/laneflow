@@ -102,6 +102,17 @@ impl Budget {
         });
     }
 
+    pub(super) fn remaining(&self, resource: Resource) -> usize {
+        let used = match resource {
+            Resource::Attempts => self.counters.attempts,
+            Resource::Sampling => self.counters.sampling,
+            Resource::Distance => self.counters.distance,
+            Resource::Index => self.counters.index,
+            Resource::SourceSpans | Resource::CandidatePoints | Resource::ReferenceChords => 0,
+        };
+        resource.limit() - used
+    }
+
     pub(super) fn corner_points_fit(&mut self, requested: usize) -> bool {
         let resource = Resource::CandidatePoints;
         let remaining = resource.limit();

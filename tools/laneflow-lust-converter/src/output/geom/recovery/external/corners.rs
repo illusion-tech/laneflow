@@ -223,9 +223,26 @@ pub(super) fn fill(
         && retained.is_empty()
         && !deferred.is_empty()
         && direction == GeometryDirectionProfile::Compact5Deg
-        && let Some(fixed) = recovery.and_then(|r| (r.neighbor)())
+        && let Some(recovery) = recovery
+        && let Some(fixed) = (recovery.neighbor)()
     {
-        lateral::adjust(declared, &mut deferred, fixed, budget);
+        // 参考由两种点列共用。先扣除实际费用，再给初筛点列保留独立资格。
+        original = reference(source, clamps, budget);
+        if original.is_none() {
+            return;
+        }
+        let reserve = |points: &[search::Shape]| {
+            review_reserve(points, source.len(), declared.len(), recovery.anchors.len())
+        };
+        let required = reserve(&deferred);
+        if required.fits(budget)
+            && let Some(adjusted) = lateral::adjust(declared, &deferred, fixed, budget, required)
+        {
+            let seed = std::mem::replace(&mut deferred[0], adjusted);
+            if !reserve(&deferred).fits(budget) {
+                deferred[0] = seed;
+            }
+        }
     }
     for (i, proposal) in proposals.into_iter().chain(deferred).take(POOL).enumerate() {
         let relaxed = i >= original_count;
@@ -284,6 +301,30 @@ pub(super) fn fill(
     }
     // 同一笛卡尔积：仅用已经独立复核的程序替换，余下槽位按原顺序补齐。
     pool.extend(retained.into_iter().take(limit - pool.len()));
+}
+
+fn review_reserve(
+    deferred: &[search::Shape],
+    source_points: usize,
+    declared_points: usize,
+    anchors: usize,
+) -> lateral::Reserve {
+    let mut reserve = lateral::Reserve::default();
+    let spans = source_points - 1;
+    for proposal in deferred {
+        let points = proposal.points.len();
+        let n = points + declared_points;
+        let curves = points - 1;
+        let (fit_distance, fit_index) = fit::work_bound(curves, spans);
+        // 站位、连续来源证明和发射。候选两向拟合还核对规范点列与送编点列。
+        reserve.sampling += 3 * n + 24 * (n + anchors) + 4 * points;
+        reserve.distance = reserve
+            .distance
+            .saturating_add(fit_distance.saturating_mul(2))
+            .saturating_add(8 * (n + anchors) + 4 * quality::STEPS * curves * spans);
+        reserve.index += 2 * fit_index;
+    }
+    reserve
 }
 
 fn shape_proof(

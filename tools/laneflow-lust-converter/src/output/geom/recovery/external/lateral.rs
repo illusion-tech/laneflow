@@ -33,7 +33,48 @@ impl Neighbor {
     }
 }
 
-fn gaps(a: &[Vec3], b: &[Vec3], radius: f64, budget: &mut Budget) -> Option<Vec<Separation>> {
+#[derive(Clone, Copy, Default)]
+pub(super) struct Reserve {
+    pub(super) sampling: usize,
+    pub(super) distance: usize,
+    pub(super) index: usize,
+}
+
+impl Reserve {
+    fn units(self, resource: Resource) -> usize {
+        match resource {
+            Resource::Sampling => self.sampling,
+            Resource::Distance => self.distance,
+            Resource::Index => self.index,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn fits(self, budget: &Budget) -> bool {
+        [Resource::Sampling, Resource::Distance, Resource::Index]
+            .into_iter()
+            .all(|resource| self.units(resource) <= budget.remaining(resource))
+    }
+}
+
+struct Probe<'a> {
+    budget: &'a mut Budget,
+    reserve: Reserve,
+}
+
+impl Probe<'_> {
+    fn take(&mut self, resource: Resource, requested: usize) -> Option<()> {
+        // 可选探测仅扣除预留额度之外的费用。未执行的请求不会终止整边资格。
+        let available = self
+            .budget
+            .remaining(resource)
+            .saturating_sub(self.reserve.units(resource));
+        (requested <= available).then_some(())?;
+        self.budget.take(resource, requested)
+    }
+}
+
+fn gaps(a: &[Vec3], b: &[Vec3], radius: f64, budget: &mut Probe<'_>) -> Option<Vec<Separation>> {
     let probes = 4 * a.len() * b.len();
     budget.take(Resource::Distance, probes)?;
     budget.take(Resource::Index, probes + 4 * (a.len() + b.len()))?;
@@ -42,12 +83,14 @@ fn gaps(a: &[Vec3], b: &[Vec3], radius: f64, budget: &mut Budget) -> Option<Vec<
 
 pub(super) fn adjust(
     source: &[Vec3],
-    deferred: &mut [search::Shape],
+    deferred: &[search::Shape],
     fixed: Neighbor,
     budget: &mut Budget,
-) -> Option<()> {
+    reserve: Reserve,
+) -> Option<search::Shape> {
     let radius = fixed.radius;
     budget.stage = "fixed neighbor clearance";
+    let budget = &mut Probe { budget, reserve };
     let source_gaps = gaps(source, &fixed.source, radius, budget)?;
     if source_gaps.iter().any(|g| g.distance <= radius + 0.001) {
         return None;
@@ -74,14 +117,16 @@ pub(super) fn adjust(
             return None;
         }
     }
-    let seed = deferred.first_mut()?;
+    let seed = deferred.first()?;
     let RecoveryMethod::ExternalSourceCorners(parameters) = seed.method else {
         return None;
     };
     budget.take(Resource::Attempts, 1)?;
-    seed.points = offset(&seed.points, &published, radius, budget)?;
-    seed.method = RecoveryMethod::ExternalClearance(parameters);
-    Some(())
+    Some(search::Shape {
+        points: offset(&seed.points, &published, radius, budget)?,
+        method: RecoveryMethod::ExternalClearance(parameters),
+        station_error_m: seed.station_error_m,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -93,7 +138,7 @@ struct Knot {
 
 /// 连续短弦为同一平移块。长弦两端各保留 250 mm 支撑段，方向随原弦，
 /// 中间每段不超过 9 m。首、末块固定，块内的短弦无需重新分配转角。
-fn supports(seed: &[Vec3], budget: &mut Budget) -> Option<Vec<Knot>> {
+fn supports(seed: &[Vec3], budget: &mut Probe<'_>) -> Option<Vec<Knot>> {
     let mut block = 0;
     let mut knots = vec![Knot {
         point: *seed.first()?,
@@ -139,7 +184,7 @@ fn supports(seed: &[Vec3], budget: &mut Budget) -> Option<Vec<Knot>> {
     (block >= 2).then_some(knots)
 }
 
-fn offset(seed: &[Vec3], fixed: &[Vec3], radius: f64, budget: &mut Budget) -> Option<Path> {
+fn offset(seed: &[Vec3], fixed: &[Vec3], radius: f64, budget: &mut Probe<'_>) -> Option<Path> {
     let knots = supports(seed, budget)?;
     let last = knots.last()?.block;
     let mut shifts = vec![[0.; 3]; last + 1];
