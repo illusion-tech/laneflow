@@ -80,12 +80,16 @@ pub(super) enum Gap {
     Clear,
 }
 
+fn rounding_margin(radius: f64) -> f64 {
+    4. * radius * f64::from(f32::EPSILON) + 0.001
+}
+
 pub(super) fn estimate(points: &[Vec3], cuts: &[f64]) -> Gap {
     let arc = Arcs::of(points);
     // 切点即使量化到同一个 f32 位置，只要 binary64 站位不同也会产生短段。
     // 上界扣除与原圆角查询相同的坐标和毫米站位余量。
     let radius = points.iter().copied().map(norm).fold(0., f64::max);
-    let margin = 4. * radius * f64::from(f32::EPSILON) + 0.001;
+    let margin = rounding_margin(radius);
     let mut result = Gap::Clear;
     for &u in cuts {
         let (_, gap) = arc.closest(u);
@@ -176,6 +180,33 @@ fn fragments_between_two_interior_cuts_need_clearance_in_both_precisions() {
     // 两切口量化后相距 100.586 mm，但原始弦长仅 99.990 mm。
     assert!(!legal(&[0.25, 0.34999]));
     assert!(legal(&[0.25, 0.351]));
+}
+
+#[test]
+fn repeated_canonical_short_fragments_obey_edit_and_work_limits() {
+    let length = 1696. / 128.;
+    let cuts: Vec<_> = (0..13)
+        .map(|i| (512. + 4096. * f64::from(i)) / 65536.)
+        .collect();
+    let point = |x| {
+        let x = x - length * 112. / 65536.;
+        [10000. + 3. * x, 0., 10000. + 4. * x]
+    };
+    let mut points = vec![point(0.)];
+    points.extend(cuts.iter().map(|u| point(length * u - 1321. / 65536.)));
+    points.push(point(length));
+    let run = |count| adjust(&points, &cuts[..count], Action::Remove, 1, |_, _| Some(()));
+    assert_eq!(run(12).unwrap().1.len(), 12);
+    assert!(run(13).is_none());
+
+    // 第二轮的真实切分不获额度时，不可返回只完成一次编辑的结果。
+    let mut calls = 0;
+    let stopped = adjust(&points, &cuts[..2], Action::Remove, 1, |_, _| {
+        calls += 1;
+        (calls < 4).then_some(())
+    });
+    assert!(stopped.is_none());
+    assert_eq!(calls, 4);
 }
 
 fn gradient(p: &[Vec3], k: usize, u: f64) -> Option<Vec3> {
@@ -327,33 +358,40 @@ pub(super) fn adjust(
         return None;
     }
     let mut points = points.to_vec();
-    let mut edits = Vec::new();
+    let mut edits = Vec::<Edit>::new();
     for _ in 0..=12 {
         charge(
             16 * points.len() + 22 * cuts.len() + 32,
             5 * points.len() + 12,
         )?;
         let arc = Arcs::of(&points);
+        // 任一折点距原点不超过首点半径加总弧长。逐轮更新这个保守界，
+        // 仅在其他切点可能量化为短弦时额外计费重放真实切分。
+        let margin = rounding_margin(norm(points[0]) + arc.mapped);
+        let previous = edits.last().map(|e| e.fraction);
+        let mut recheck = previous.is_none();
         let nearest = cuts
             .iter()
             .filter_map(|&fraction| {
                 let (k, gap) = arc.closest(fraction);
+                recheck |= gap > 0. && gap <= MINIMUM + margin && Some(fraction) != previous;
                 (gap > 0. && gap < MINIMUM + 0.0007).then_some((fraction, k, gap))
             })
             .max_by(|a, b| a.2.total_cmp(&b.2));
         let (fraction, k) = if let Some((u, k, _)) = nearest {
             (u, k)
-        } else if missing_edge && edits.is_empty() {
-            // 原缺边的整池已证明必被阻塞。净距未捕获首个目标时，
-            // 用真实短弦定位；原成功边和任何后续编辑仍保持原顺序。
+        } else if missing_edge && recheck {
+            // 始终优先处理原始净距。若刚编辑的切点仍有量化短弦，
+            // 该动作没有解开它，交由调用方尝试下一种动作。
             charge(
                 16 * points.len() + 22 * cuts.len(),
                 4 * points.len() + 2 * cuts.len(),
             )?;
-            let Clearance::Short(u, k) = clearance(&points, cuts) else {
-                return None;
-            };
-            (u, k)
+            match clearance(&points, cuts) {
+                Clearance::Short(u, k) if Some(u) != previous => (u, k),
+                Clearance::Clear => return (!edits.is_empty()).then_some((points, edits)),
+                _ => return None,
+            }
         } else {
             return (!edits.is_empty()).then_some((points, edits));
         };
