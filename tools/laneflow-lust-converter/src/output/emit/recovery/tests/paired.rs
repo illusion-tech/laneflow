@@ -88,11 +88,14 @@ fn strict_compact_recovers_adjacent_internal_edges_as_one_turn() {
     assert!(turn <= 5. && (turn - reports[0].join_degrees).abs() < 1e-5);
 
     // 启用来源放宽仍应先选中满足原双向拟合的共同方向。
-    let expanded = run(&TopologyConvertOptions {
-        source_shape_recovery: crate::config::SourceShapeRecovery::Within50Cm,
-        ..compact
-    })
-    .unwrap();
+    let (expanded, reviews) = geom::recovery::observe_reviews(|| {
+        run(&TopologyConvertOptions {
+            source_shape_recovery: crate::config::SourceShapeRecovery::Within50Cm,
+            ..compact
+        })
+    });
+    let expanded = expanded.unwrap();
+    assert_eq!(reviews.shape, 0, "{reviews:?}");
     assert_eq!(
         expanded.topology.geometry_recovery,
         data.topology.geometry_recovery
@@ -150,7 +153,7 @@ fn mixed_approach_can_use_an_original_fit_internal_pair() {
     };
     let original = run(SourceShapeRecovery::default()).unwrap_err().to_string();
     assert!(original.contains("sumo:B_0"), "{original}");
-    let ((result, sampling), reviews) = geom::recovery::observe_independent(|| {
+    let ((result, sampling), reviews) = geom::recovery::observe_reviews(|| {
         geom::recovery::external::observe_sampling(|| run(SourceShapeRecovery::Within50Cm))
     });
     let charged: Vec<_> = sampling
@@ -164,9 +167,14 @@ fn mixed_approach_can_use_an_original_fit_internal_pair() {
         charged[0]
     );
     let lane = [[-1831.76, 0., 956.05], [-1836.28, 0., 956.8]];
-    let charged = reviews.iter().filter(|ends| **ends == lane).count();
+    let charged = reviews
+        .independent
+        .iter()
+        .filter(|ends| **ends == lane)
+        .count();
     // 这条内边会用完独立复核名额。切换到 500 mm 时仍共用同一份预算。
     assert_eq!(charged, 8, "J_0_0 reviews: {reviews:?}");
+    assert!(reviews.shape > 0, "{reviews:?}");
     let result = result.unwrap();
     let reports = result.geometry_recovery;
     let outer = reports["sumo:B_0"].shape_readback.as_ref().unwrap();

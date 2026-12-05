@@ -543,16 +543,17 @@ fn select_pairings<'a, T>(
     let mut checked = 0;
     let mut unavailable = 0;
     let mut last_missing = None;
-    loop {
-        checked += 1;
+    let mut ready = BTreeMap::<BTreeSet<&str>, Component<'a>>::new();
+    let mut qualify_subset = |component,
+                              changed: &BTreeSet<&'a str>,
+                              pools: &mut [(&'a str, Vec<T>)],
+                              budget: &mut AssignmentBudget| {
         let mut followers = fixed.clone();
-        let mut changed = BTreeSet::new();
-        for (&(second, first), &enabled) in pairs.iter().zip(&active) {
-            if enabled {
-                followers.insert(second, first);
-                changed.extend([first, second]);
-            }
-        }
+        followers.extend(
+            optional
+                .iter()
+                .filter(|(second, _)| changed.contains(*second)),
+        );
         let mut swap = |pools: &mut [(&str, Vec<T>)]| {
             for (id, pool) in pools {
                 if changed.contains(*id) {
@@ -560,13 +561,32 @@ fn select_pairings<'a, T>(
                 }
             }
         };
+        swap(pools);
+        let result = qualify(component, pools, &followers, budget);
+        swap(pools);
+        result
+    };
+    let assignment_stopped = |error: &Error| {
+        Error::SumoModel(format!(
+            "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, mixed pairings remain unvisited; {error}"
+        ))
+    };
+    loop {
+        let changed: BTreeSet<_> = pairs
+            .iter()
+            .zip(&active)
+            .filter(|(_, enabled)| **enabled)
+            .flat_map(|(&(second, first), _)| [first, second])
+            .collect();
         budget.stop = Stop::Other;
-        let result = pairing_neighbors(preflight(&changed), pools, budget).and_then(|component| {
-            swap(pools);
-            let result = qualify(component, pools, &followers, budget);
-            swap(pools);
-            result
-        });
+        let component = if let Some(component) = ready.remove(&changed) {
+            Ok(component)
+        } else {
+            checked += 1;
+            pairing_neighbors(preflight(&changed), pools, budget)
+        };
+        let result =
+            component.and_then(|component| qualify_subset(component, &changed, pools, budget));
         let mut blocked = None;
         let error = match result {
             Err(error) if budget.stop == Stop::PoolRejected => error,
@@ -584,8 +604,6 @@ fn select_pairings<'a, T>(
                         {
                             return Ok(false);
                         }
-                        checked += 1;
-                        budget.stop = Stop::Other;
                         let selected = indices
                             .iter()
                             .flat_map(|&index| {
@@ -593,8 +611,16 @@ fn select_pairings<'a, T>(
                                 [first, second]
                             })
                             .collect();
+                        if ready.contains_key(&selected) {
+                            return Ok(false);
+                        }
+                        checked += 1;
+                        budget.stop = Stop::Other;
                         match pairing_neighbors(preflight(&selected), pools, budget) {
-                            Ok(_) => Ok(false),
+                            Ok(component) => {
+                                ready.insert(selected, component);
+                                Ok(false)
+                            }
                             Err(error) if budget.stop == Stop::PairingUnavailable => {
                                 unavailable += 1;
                                 last_missing = Some(error.to_string());
@@ -613,7 +639,8 @@ fn select_pairings<'a, T>(
         if let Some(i) = blocked {
             // 此位仍为真。删除它并回到同一前缀的首个可用后缀。
             may_probe = true;
-            pairs.remove(i);
+            let (second, _) = pairs.remove(i);
+            ready.retain(|selected, _| !selected.contains(second));
             active.remove(i);
             active[i..].fill(true);
         } else {
@@ -621,22 +648,45 @@ fn select_pairings<'a, T>(
             active[i] = false;
             active[i + 1..].fill(true);
         }
-        if !active.contains(&true) {
-            if let Some(reason) = last_missing {
-                budget.stop = Stop::PairingUnavailable;
-                return Err(Error::SumoModel(format!(
-                    "pairing_unavailable: {unavailable}/{checked} subsets lack a complete neighborhood; {reason}"
-                )));
-            }
-            return Err(error);
-        }
-        if budget.used == MAX_ASSIGNMENTS {
+        let has_next = active.contains(&true);
+        if budget.used == MAX_ASSIGNMENTS && (has_next || !ready.is_empty()) {
             budget.stop = Stop::Other;
-            return Err(Error::SumoModel(format!(
-                "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, mixed pairings remain unvisited; {error}"
-            )));
+            return Err(assignment_stopped(&error));
         }
-        if checked == MAX_PAIRING_SUBSETS {
+        if !has_next || checked == MAX_PAIRING_SUBSETS {
+            let mut error = error;
+            // 预检额度与试编额度互相独立。按原配对优先序直接试编已确认的子集。
+            let mut ready: Vec<_> = ready.into_iter().collect();
+            ready.sort_unstable_by(|(a, _), (b, _)| {
+                optional
+                    .keys()
+                    .map(|id| b.contains(id))
+                    .cmp(optional.keys().map(|id| a.contains(id)))
+            });
+            for (selected, component) in ready {
+                if budget.used == MAX_ASSIGNMENTS {
+                    budget.stop = Stop::Other;
+                    return Err(assignment_stopped(&error));
+                }
+                budget.stop = Stop::Other;
+                match qualify_subset(component, &selected, pools, budget) {
+                    Err(rejected) if budget.stop == Stop::PoolRejected => error = rejected,
+                    result => return result,
+                }
+            }
+            if !has_next {
+                if let Some(reason) = last_missing {
+                    budget.stop = Stop::PairingUnavailable;
+                    return Err(Error::SumoModel(format!(
+                        "pairing_unavailable: {unavailable}/{checked} subsets lack a complete neighborhood; {reason}"
+                    )));
+                }
+                return Err(error);
+            }
+            if budget.used == MAX_ASSIGNMENTS {
+                budget.stop = Stop::Other;
+                return Err(assignment_stopped(&error));
+            }
             budget.stop = Stop::Other;
             return Err(Error::SumoModel(format!(
                 "pairing_budget_stopped: checked {checked}/{MAX_PAIRING_SUBSETS} subsets, {unavailable} unavailable, mixed pairings remain unvisited; {error}"

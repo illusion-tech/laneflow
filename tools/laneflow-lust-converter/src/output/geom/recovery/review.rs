@@ -4,24 +4,35 @@ use crate::output::source_shape::{self, Deviation, MAX_ANCHOR_M, MAX_DEVIATION_M
 
 #[cfg(test)]
 thread_local! {
-    static INDEPENDENT_REVIEWS: std::cell::RefCell<Option<Vec<[Vec3; 2]>>> =
-        const { std::cell::RefCell::new(None) };
+    static REVIEWS: std::cell::RefCell<Option<ReviewEvents>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
-pub(in crate::output) fn observe_independent<T>(run: impl FnOnce() -> T) -> (T, Vec<[Vec3; 2]>) {
+#[derive(Debug, Default)]
+pub(in crate::output) struct ReviewEvents {
+    pub(in crate::output) independent: Vec<[Vec3; 2]>,
+    pub(in crate::output) shape: usize,
+}
+
+#[cfg(test)]
+pub(in crate::output) fn observe_reviews<T>(run: impl FnOnce() -> T) -> (T, ReviewEvents) {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            INDEPENDENT_REVIEWS.with(|reviews| *reviews.borrow_mut() = None);
+            REVIEWS.with(|reviews| *reviews.borrow_mut() = None);
         }
     }
-    INDEPENDENT_REVIEWS.with(|reviews| {
-        assert!(reviews.borrow_mut().replace(Vec::new()).is_none());
+    REVIEWS.with(|reviews| {
+        assert!(
+            reviews
+                .borrow_mut()
+                .replace(ReviewEvents::default())
+                .is_none()
+        );
     });
     let _reset = Reset;
     let result = run();
-    let reviews = INDEPENDENT_REVIEWS.with(|reviews| reviews.borrow_mut().take().unwrap());
+    let reviews = REVIEWS.with(|reviews| reviews.borrow_mut().take().unwrap());
     (result, reviews)
 }
 
@@ -48,13 +59,110 @@ pub(super) struct Review<'a> {
     budget: Units,
     baseline: Option<quality::Fit>,
     deferred: Option<Vec<Checked>>,
+    postponed: Vec<Proposal>,
     stopped: Option<Error>,
     remaining: usize,
     #[cfg(test)]
     independent: bool,
 }
 
+/// 将已有稠密参考、复核结果和余额一同移入后续资格，无须重建参考或重领名额。
+pub(super) struct Balance {
+    source: Vec<Vec3>,
+    lengths: [f64; 2],
+    source_arc: f64,
+    knots: Vec<usize>,
+    baseline: Option<quality::Fit>,
+    deferred: Option<Vec<Checked>>,
+    postponed: Vec<Proposal>,
+    stopped: Option<Error>,
+    remaining: usize,
+    budget: Units,
+    #[cfg(test)]
+    independent: bool,
+}
+
+impl Balance {
+    fn resume<'a>(self, source: &'a [Vec3], reference: &'a [Control]) -> Review<'a> {
+        Review {
+            source,
+            reference,
+            lengths: self.lengths,
+            source_arc: self.source_arc,
+            knots: self.knots,
+            external_lane: false,
+            budget: self.budget,
+            baseline: self.baseline,
+            deferred: self.deferred,
+            postponed: self.postponed,
+            stopped: self.stopped,
+            remaining: self.remaining,
+            #[cfg(test)]
+            independent: self.independent,
+        }
+    }
+}
+
+pub(super) struct ShapeRetry {
+    reference: Vec<Control>,
+    balance: Balance,
+    sparse: Vec<Proposal>,
+    sampling: Units,
+    direction: GeometryDirectionProfile,
+    clamps: [Option<Vec3>; 2],
+}
+
+impl ShapeRetry {
+    pub(super) fn new(
+        reference: Vec<Control>,
+        balance: Balance,
+        sparse: Vec<Proposal>,
+        sampling: Units,
+        direction: GeometryDirectionProfile,
+        clamps: [Option<Vec3>; 2],
+    ) -> Self {
+        Self {
+            reference,
+            balance,
+            sparse,
+            sampling,
+            direction,
+            clamps,
+        }
+    }
+
+    pub(super) fn complete(mut self, strict: Result<Vec<Candidate>>) -> Result<Vec<Candidate>> {
+        let source = std::mem::take(&mut self.balance.source);
+        let mut review = self.balance.resume(&source, &self.reference);
+        review.supplement(
+            strict,
+            self.sparse,
+            &mut self.sampling,
+            self.direction,
+            self.clamps,
+        )
+    }
+}
+
 impl<'a> Review<'a> {
+    pub(super) fn into_balance(self) -> Balance {
+        debug_assert!(!self.external_lane);
+        Balance {
+            source: self.source.to_vec(),
+            lengths: self.lengths,
+            source_arc: self.source_arc,
+            knots: self.knots,
+            baseline: self.baseline,
+            deferred: self.deferred,
+            postponed: self.postponed,
+            stopped: self.stopped,
+            remaining: self.remaining,
+            budget: self.budget,
+            #[cfg(test)]
+            independent: self.independent,
+        }
+    }
+
     pub(super) fn new(
         points: &'a [Vec3],
         reference: &'a [Control],
@@ -80,6 +188,7 @@ impl<'a> Review<'a> {
             ),
             baseline: None,
             deferred: None,
+            postponed: Vec::new(),
             stopped: None,
             remaining: POOL,
             #[cfg(test)]
@@ -137,13 +246,8 @@ impl<'a> Review<'a> {
                 break;
             }
         }
-        // 顶点反证只排除了严格拟合。可选恢复仍可用剩余名额复核原批次。
-        if self.deferred.is_some() {
-            for p in postponed.into_iter().take(self.remaining) {
-                self.remaining -= 1;
-                self.qualify(p)?;
-            }
-        }
+        // 顶点反证已排除严格拟合。等实际进入可选恢复，再用余额审查该批点列。
+        self.postponed = postponed;
         stopped.map_or_else(|| Ok(Vec::new()), Err)
     }
 
@@ -195,9 +299,11 @@ impl<'a> Review<'a> {
     fn assess(&mut self, p: Proposal) -> Result<Checked> {
         #[cfg(test)]
         if self.independent {
-            INDEPENDENT_REVIEWS.with(|reviews| {
+            REVIEWS.with(|reviews| {
                 if let Some(reviews) = reviews.borrow_mut().as_mut() {
-                    reviews.push([self.source[0], self.source[self.source.len() - 1]]);
+                    reviews
+                        .independent
+                        .push([self.source[0], self.source[self.source.len() - 1]]);
                 }
             });
         }
@@ -317,6 +423,16 @@ impl<'a> Review<'a> {
             Ok(_) => self.stopped.take(),
             Err(error) => Some(error),
         };
+        for proposal in std::mem::take(&mut self.postponed)
+            .into_iter()
+            .take(self.remaining)
+        {
+            self.remaining -= 1;
+            if let Err(error) = self.qualify(proposal) {
+                stopped = Some(error);
+                break;
+            }
+        }
         let mut added = Vec::new();
         for item in self.deferred.take().expect("explicit shape recovery") {
             match self.qualify_shape(item, sampling, direction, clamps) {
@@ -385,6 +501,12 @@ impl<'a> Review<'a> {
         direction: GeometryDirectionProfile,
         clamps: [Option<Vec3>; 2],
     ) -> Result<Option<(f64, Candidate)>> {
+        #[cfg(test)]
+        REVIEWS.with(|reviews| {
+            if let Some(reviews) = reviews.borrow_mut().as_mut() {
+                reviews.shape += 1;
+            }
+        });
         let pts = &item.authored;
         if pts.first() != self.source.first() || pts.last() != self.source.last() {
             return Ok(None);
@@ -498,9 +620,9 @@ mod tests {
             true,
         );
         assert!(strict.as_ref().unwrap().is_empty());
-        let deferred = review.deferred.as_ref().unwrap();
-        assert_eq!(deferred.len(), 1);
-        assert_eq!(deferred[0].authored[1][2], 0.3);
+        assert!(review.deferred.as_ref().unwrap().is_empty());
+        assert_eq!(review.remaining, 1);
+        assert_eq!(review.postponed.len(), 1);
         let relaxed = review
             .supplement(
                 strict,
@@ -511,6 +633,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(relaxed.len(), 1);
+        assert_eq!(review.remaining, 0);
     }
 
     fn proposal(mid: Vec3) -> Proposal {
@@ -573,7 +696,7 @@ mod tests {
         let source = [[0.; 3], [50., 0., 0.]];
         let reference = line_controls(&source);
         let spans = repair_spans(&source).unwrap();
-        let (pool, charged) = observe_independent(|| {
+        let (pool, reviews) = observe_reviews(|| {
             let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
             review.track_independent();
             review.retain_shape_rejects();
@@ -593,7 +716,8 @@ mod tests {
                 )
                 .unwrap()
         });
-        assert_eq!(charged.len(), POOL);
+        assert_eq!(reviews.independent.len(), POOL);
+        assert_eq!(reviews.shape, POOL);
         assert_eq!(pool.len(), POOL);
         assert!(
             pool.iter()
