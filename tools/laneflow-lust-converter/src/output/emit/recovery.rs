@@ -253,6 +253,7 @@ pub(super) fn arrival_users<'a>(
     changed: impl Fn(&str) -> bool,
 ) -> Result<TrafficPackage> {
     let mut component = Component::seed(id);
+    let mut included_native = BTreeSet::new();
     loop {
         component = component.expand(traffic, |edge| {
             changed(edge) || geometry.repair(edge).is_err()
@@ -266,7 +267,16 @@ pub(super) fn arrival_users<'a>(
                 .copied()
                 .filter(|id| changed(id) || geometry.repair(id).is_err()),
         );
-        if before == component.failed.len() {
+        let native: BTreeSet<_> = component
+            .edges
+            .iter()
+            .copied()
+            .filter(|id| geometry.native_rejection(id).is_some() && !included_native.contains(id))
+            .collect();
+        if !native.is_empty() {
+            included_native.extend(native.iter().copied());
+            component = shape::include_neighbors(traffic, geometry, component, &native)?;
+        } else if before == component.failed.len() {
             return Ok(component.clip(traffic));
         }
     }

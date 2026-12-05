@@ -67,6 +67,21 @@ fn paths() -> [ManeuverPath; 3] {
 }
 
 #[test]
+fn direct_chain_without_branches_has_no_geometry_users() {
+    let paths = (0..1_000)
+        .map(|i| {
+            path(
+                &i.to_string(),
+                &[&format!("lane{i}"), &format!("lane{}", i + 1)],
+            )
+        })
+        .collect::<Vec<_>>();
+    let branches = Branches::new(&paths, |_| true);
+    assert!(branches.groups.is_empty());
+    assert!(branches.users(&paths).unwrap().is_empty());
+}
+
+#[test]
 fn new_end_choices_belong_only_to_users_of_the_relaxed_road() {
     let paths = [
         path("turn", &["entry", "first", "last", "exit"]),

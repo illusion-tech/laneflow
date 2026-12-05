@@ -309,7 +309,7 @@ impl Contacts {
         // 使用该内边自己的额度，不向邻边签发单独的站位对应。
         for id in &adjusted {
             let lane = &context.traces[id.as_str()];
-            let work = budgets.entry(id.clone()).or_insert(32_000_000);
+            let work = budgets.entry(id.clone()).or_insert(GEOMETRY_BUDGET);
             for (&other, neighbor) in context.traces {
                 if other == id
                     || reports.contains_key(other)
@@ -332,7 +332,7 @@ impl Contacts {
                     Ok(_) | Err(Rejection::NewOverlap | Rejection::Unproven) => {}
                     Err(e) => return Err(fail(e)),
                 }
-                let area = context.survey(ids, work).map_err(fail)?;
+                let area = context.projection(ids, work).map_err(fail)?;
                 self.projections
                     .get_mut(id)
                     .expect("adjusted lane")

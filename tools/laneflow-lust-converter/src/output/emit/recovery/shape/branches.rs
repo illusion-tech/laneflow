@@ -93,16 +93,22 @@ impl<'a> Branches<'a> {
             }
         }
         // 只展开有受影响分支的接点。对照机动另一端的无关路口不再递归展开。
-        let mut paths = BTreeMap::new();
         for path in full {
             for (end, branch, tail) in links(path) {
                 if let Some(group) = groups.get_mut(&end) {
                     group.all.entry(branch).or_default().push(tail);
-                    paths.insert(path.id.as_str(), path);
                 }
             }
         }
         groups.retain(|_, group| group.all.len() > 1);
+        let paths = if groups.is_empty() {
+            BTreeMap::new()
+        } else {
+            full.iter()
+                .filter(|p| links(p).any(|(end, _, _)| groups.contains_key(&end)))
+                .map(|p| (p.id.as_str(), p))
+                .collect()
+        };
         Self { groups, paths }
     }
 
