@@ -104,7 +104,11 @@ fn contact_must_reach_the_same_unique_crossing_with_all_source_users() {
             traces,
             shared: &shared,
         };
-        Contacts::default().check(["a", "c"], &context, &mut work)
+        Contacts::default()
+            .check(["a", "c"], &context, &mut work)
+            .map_err(|err| match err {
+                CheckError::Initial(reason) | CheckError::Continuation(_, reason) => reason,
+            })
     };
     let (check, witness) = verify(&traces, &paths, 100_000).unwrap();
     assert!(check.meetings.is_empty());
@@ -128,6 +132,67 @@ fn contact_must_reach_the_same_unique_crossing_with_all_source_users() {
         verify(&traces, &paths, 100_000).unwrap_err(),
         Rejection::ChangedMeetings
     );
+}
+
+#[test]
+fn continuation_failure_is_attributed_to_the_changed_branch_edge_pair() {
+    let mut traces = BTreeMap::from([
+        ("a", trace([-5., 0.], [0., 0.])),
+        ("b", trace([0., 0.], [5., 0.])),
+        ("c", trace([0.005, -5.], [0.005, -0.4])),
+        ("d", trace([0.005, -0.4], [0.005, 5.])),
+    ]);
+    let d = traces.get_mut("d").unwrap();
+    d.source.splice(1..1, [[0.005, 0., -0.2], [0.005, 0., 0.2]]);
+    d.published = d.source.clone();
+    let shared = HashSet::new();
+    let mut paths = [
+        path("p", &["first-a", "a", "b"]),
+        path("q", &["first-c", "c", "d"]),
+    ];
+    let original = Context {
+        local: &paths,
+        full: &paths,
+        traces: &traces,
+        shared: &shared,
+    };
+    let (_, witness) = Contacts::default()
+        .check(["a", "c"], &original, &mut 100_000)
+        .unwrap();
+    assert_eq!(witness.unwrap().edges, ["b", "d"]);
+
+    // 保留 D 的接点，两个内点横移 10 mm，使交点越过 A 与 B 的接缝。
+    let d = traces.get_mut("d").unwrap();
+    d.published[1][0] -= 0.01;
+    d.published[2][0] -= 0.01;
+    for shared_entry in [true, false] {
+        paths[1].entry_edge_id = if shared_entry { "p/entry" } else { "q/entry" }.into();
+        let context = Context {
+            local: &paths,
+            full: &paths,
+            traces: &traces,
+            shared: &shared,
+        };
+        let branches = branches::Branches::new(&paths, |id| id == "d");
+        let mut remaining = 100_000;
+        let initial = ["a", "c"];
+        let rejection = Contacts::default()
+            .check(initial, &context, &mut remaining)
+            .unwrap_err();
+        assert!(matches!(
+            rejection,
+            CheckError::Continuation(["a", "d"], Rejection::ChangedMeetings)
+        ));
+        let error = rejection.neighbor_error(initial, &context, &branches, &mut remaining);
+        let Error::Validation { stage, message } = error else {
+            panic!("unexpected contact error: {error}");
+        };
+        assert_eq!(stage == BRANCH_MEETINGS, shared_entry);
+        assert!(
+            message.contains("a: neighbor d: ChangedMeetings"),
+            "{message}"
+        );
+    }
 }
 
 #[test]
