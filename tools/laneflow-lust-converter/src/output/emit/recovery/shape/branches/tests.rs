@@ -22,6 +22,42 @@ fn trace(points: &[[f64; 2]]) -> Trace {
     }
 }
 
+#[test]
+fn a_footprint_failure_preserves_a_proven_change_on_any_branch_segment() {
+    let mut a = trace(&[[0., 0.], [2., 0.]]);
+    let mut b = trace(&[[0., 0.], [1., 0.002], [2., 0.009]]);
+    a.width_m = 3.2;
+    b.width_m = 3.2;
+    b.published[1][2] -= 0.0044;
+    assert!(matches!(
+        proximity::pair(a.view(), b.view(), &mut 100_000),
+        Err(proximity::Rejection::Unproven)
+    ));
+    for owner in ["entry", "independent-entry"] {
+        let paths = [
+            path("left", &["entry", "first-a", "a", "exit-a"]),
+            path("right", &[owner, "first-b", "b", "exit-b"]),
+        ];
+        let branches = Branches::new(&paths, |id| id == "a");
+        let error = branches.neighbor_error(
+            ["a", "b"],
+            [&a, &b],
+            proximity::Rejection::Unproven,
+            &mut 100_000,
+        );
+        assert_eq!(
+            matches!(
+                error,
+                Error::Validation {
+                    stage: BRANCH_MEETINGS,
+                    ..
+                }
+            ),
+            owner == "entry",
+        );
+    }
+}
+
 fn paths() -> [ManeuverPath; 3] {
     [
         path("turn", &["in", "a", "b", "out"]),
