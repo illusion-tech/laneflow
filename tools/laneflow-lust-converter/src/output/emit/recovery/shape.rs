@@ -601,7 +601,7 @@ pub(in crate::output::emit) fn check(
                     let (check, witness) = contacts
                         .check([id, other], &context, &mut remaining)
                         .map_err(|err| {
-                            branches.neighbor_error([id, other], [trace, b], err, &mut remaining)
+                            err.neighbor_error([id, other], &context, &branches, &mut remaining)
                         })?;
                     if let Some(w) = &witness {
                         topology.record(
