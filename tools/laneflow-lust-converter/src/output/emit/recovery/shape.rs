@@ -150,6 +150,9 @@ fn require_mapping_neighbors(
         }
     }
     if let Some(error) = failure {
+        if let Some(neighbors) = geometry.arrival_programs.and_then(|p| p.neighbors) {
+            neighbors.borrow_mut().fixed.extend(missing.iter().cloned());
+        }
         if let Some(collector) = geometry.mapping_neighbors {
             collector.borrow_mut().extend(missing);
         }
@@ -206,6 +209,24 @@ pub(super) fn include_mapping_neighbors<'a>(
 }
 
 pub(super) fn include_neighbors<'a>(
+    traffic: &'a TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    component: Component<'a>,
+    added: &BTreeSet<&str>,
+) -> Result<Component<'a>> {
+    spatial_neighbors(traffic, geometry, component, added).inspect_err(|err| {
+        if matches!(err, Error::Validation { stage, .. } if *stage == MISSING_NEIGHBOR)
+            && let Some(neighbors) = geometry.arrival_programs.and_then(|p| p.neighbors)
+        {
+            neighbors
+                .borrow_mut()
+                .shape
+                .extend(added.iter().map(|id| (*id).to_owned()));
+        }
+    })
+}
+
+fn spatial_neighbors<'a>(
     traffic: &'a TrafficPackage,
     geometry: EdgeGeometry<'_>,
     mut component: Component<'a>,

@@ -32,6 +32,7 @@ pub(super) struct Plan<'a> {
     pub(super) selected: &'a Programs,
     /// 仅对照编译略过被复原车道的切点，其他车道继续使用原请求。
     pub(super) uncut: &'a [&'a str],
+    pub(super) neighbors: Option<&'a RefCell<recovery::ArrivalNeighbors>>,
     rejected: RefCell<BTreeSet<String>>,
 }
 
@@ -48,6 +49,7 @@ impl<'a> Plan<'a> {
             selected,
             uncut: &[],
             rejected: RefCell::default(),
+            neighbors: None,
         }
     }
 

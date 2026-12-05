@@ -165,85 +165,100 @@ pub(super) fn qualify(
             return Ok(None);
         }
     }
-    let users = recovery::arrival_users(traffic, id, geometry, |e| {
-        siblings.contains(e) || selected.contains_key(e)
-    })?;
-    let members = users
-        .lane_graph
-        .edges
-        .iter()
-        .map(|e| e.id.as_str())
-        .collect::<BTreeSet<_>>();
-    if !members.contains(id) || !siblings.is_subset(&members) {
-        return Ok(None);
-    }
-    let trial = Plan::new(&candidate);
-    let Ok((qualified, cuts)) = run(&users, &trial, arrivals) else {
-        return Ok(None);
-    };
+    // 内层资格可能发现另一个需要空间复核的恢复项。只追随实际需求，
+    // 每次重试都须扩充输入，并从头按同一份使用方复核候选及全部对照。
+    let neighbors = RefCell::new(recovery::ArrivalNeighbors::default());
+    let mut previous = 0;
+    'users: loop {
+        let users = recovery::arrival_users(traffic, id, geometry, &neighbors.borrow(), |e| {
+            siblings.contains(e) || selected.contains_key(e)
+        })?;
+        let size = users.lane_graph.edges.len() + users.maneuver_paths.len();
+        if size <= previous {
+            return Ok(None);
+        }
+        previous = size;
+        let members = users
+            .lane_graph
+            .edges
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<BTreeSet<_>>();
+        if !members.contains(id) || !siblings.is_subset(&members) {
+            return Ok(None);
+        }
+        let trial = Plan {
+            neighbors: Some(&neighbors),
+            ..Plan::new(&candidate)
+        };
+        let Ok((qualified, cuts)) = run(&users, &trial, arrivals) else {
+            continue;
+        };
 
-    let mut roads = HashSet::new();
-    let shared = users
-        .lane_graph
-        .edges
-        .iter()
-        .filter_map(|e| e.road.as_deref())
-        .any(|r| !roads.insert(r));
-    if shared || !siblings.is_empty() {
-        let ids = approved.keys().map(String::as_str).collect::<Vec<_>>();
-        // 双车道先复原两条，再分别复原其中一条。其余车道均保留全部请求。
-        let controls =
-            std::iter::once(ids.as_slice()).chain(ids.chunks(1).filter(|_| scope == Scope::Pair));
-        for uncut in controls {
-            let mut restored = candidate.clone();
-            for &lane in uncut {
-                restored.remove(lane);
-            }
-            let plan = Plan {
-                uncut,
-                ..Plan::new(&restored)
-            };
-            let Ok((control, control_cuts)) = run(&users, &plan, arrivals) else {
-                return Ok(None);
-            };
-            if uncut.iter().any(|lane| !control_cuts.lane(lane).is_empty()) {
-                return Ok(None);
-            }
-            if siblings.is_empty() {
-                if check_revision(
-                    &users,
-                    &control_cuts,
-                    &control.network_lfca,
-                    &control.geometry_recovery,
-                )? != check_revision(
-                    &users,
-                    &cuts,
-                    &qualified.network_lfca,
-                    &qualified.geometry_recovery,
-                )? {
+        let mut roads = HashSet::new();
+        let shared = users
+            .lane_graph
+            .edges
+            .iter()
+            .filter_map(|e| e.road.as_deref())
+            .any(|r| !roads.insert(r));
+        if shared || !siblings.is_empty() {
+            let ids = approved.keys().map(String::as_str).collect::<Vec<_>>();
+            // 双车道先复原两条，再分别复原其中一条。其余车道均保留全部请求。
+            let controls = std::iter::once(ids.as_slice())
+                .chain(ids.chunks(1).filter(|_| scope == Scope::Pair));
+            for uncut in controls {
+                let mut restored = candidate.clone();
+                for &lane in uncut {
+                    restored.remove(lane);
+                }
+                let plan = Plan {
+                    uncut,
+                    neighbors: Some(&neighbors),
+                    ..Plan::new(&restored)
+                };
+                let Ok((control, control_cuts)) = run(&users, &plan, arrivals) else {
+                    continue 'users;
+                };
+                if uncut.iter().any(|lane| !control_cuts.lane(lane).is_empty()) {
                     return Ok(None);
                 }
-            } else {
-                // FixedGeometry 同时读回全体六车型的绑定窗口。
-                let fixed = members
-                    .iter()
-                    .copied()
-                    .filter(|lane| !uncut.contains(lane))
-                    .collect::<BTreeSet<_>>();
-                if fixed
-                    .iter()
-                    .any(|lane| control_cuts.lane(lane) != cuts.lane(lane))
-                    || recovery::FixedGeometry::read(&users, &fixed, &control, &control_cuts)?
-                        != recovery::FixedGeometry::read(&users, &fixed, &qualified, &cuts)?
-                {
-                    return Ok(None);
+                if siblings.is_empty() {
+                    if check_revision(
+                        &users,
+                        &control_cuts,
+                        &control.network_lfca,
+                        &control.geometry_recovery,
+                    )? != check_revision(
+                        &users,
+                        &cuts,
+                        &qualified.network_lfca,
+                        &qualified.geometry_recovery,
+                    )? {
+                        return Ok(None);
+                    }
+                } else {
+                    // FixedGeometry 同时读回全体六车型的绑定窗口。
+                    let fixed = members
+                        .iter()
+                        .copied()
+                        .filter(|lane| !uncut.contains(lane))
+                        .collect::<BTreeSet<_>>();
+                    if fixed
+                        .iter()
+                        .any(|lane| control_cuts.lane(lane) != cuts.lane(lane))
+                        || recovery::FixedGeometry::read(&users, &fixed, &control, &control_cuts)?
+                            != recovery::FixedGeometry::read(&users, &fixed, &qualified, &cuts)?
+                    {
+                        return Ok(None);
+                    }
                 }
             }
         }
+        let (confirmed, _) = run(&users, &trial, arrivals)?;
+        if confirmed.network_lfca != qualified.network_lfca {
+            return Err(invalid("all-user LFCA changed during qualification"));
+        }
+        return Ok(Some(approved));
     }
-    let (confirmed, _) = run(&users, &trial, arrivals)?;
-    if confirmed.network_lfca != qualified.network_lfca {
-        return Err(invalid("all-user LFCA changed during qualification"));
-    }
-    Ok(Some(approved))
 }
