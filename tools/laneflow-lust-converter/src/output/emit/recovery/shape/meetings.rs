@@ -33,7 +33,7 @@ pub(super) struct Check<'a> {
     successors: BTreeMap<&'a str, BTreeSet<&'a str>>,
     predecessors: BTreeMap<&'a str, BTreeSet<&'a str>>,
     visited: BTreeMap<[String; 2], Ends>,
-    events: BTreeMap<String, Vec<[Station; 2]>>,
+    events: BTreeMap<String, Vec<(String, [Station; 2])>>,
 }
 
 impl<'a> Check<'a> {
@@ -131,7 +131,7 @@ impl<'a> Check<'a> {
             ends.split |= event.kind == MeetingKind::Split;
             ends.merge |= event.kind == MeetingKind::Merge;
             for (i, id) in ids.into_iter().enumerate() {
-                self.record_station(id, event, i);
+                self.record_station(id, ids[1 - i], event, i);
             }
         }
         // 同两条机动可能既分流又合流。其无交会的中间边对也复用检查，
@@ -155,7 +155,7 @@ impl<'a> Check<'a> {
             .filter(|(_, events)| {
                 events
                     .iter()
-                    .any(|event| event[0].value > 0. && event[0].value < 1.)
+                    .any(|(_, event)| event[0].value > 0. && event[0].value < 1.)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -177,39 +177,56 @@ impl<'a> Check<'a> {
         Ok(lanes)
     }
 
-    pub(super) fn record_station(&mut self, id: &str, m: &Meeting, i: usize) {
-        self.events.entry(id.to_owned()).or_default().push([
-            Station {
-                value: m.source[i],
-                error: m.source_error[i],
-            },
-            Station {
-                value: m.published[i],
-                error: m.published_error[i],
-            },
-        ]);
+    pub(super) fn record_station(&mut self, id: &str, neighbor: &str, m: &Meeting, i: usize) {
+        self.events.entry(id.to_owned()).or_default().push((
+            neighbor.to_owned(),
+            [
+                Station {
+                    value: m.source[i],
+                    error: m.source_error[i],
+                },
+                Station {
+                    value: m.published[i],
+                    error: m.published_error[i],
+                },
+            ],
+        ));
     }
 
     pub(super) fn finish(self) -> Result<()> {
+        if let Some(edges) = self.order_conflicts()?.first() {
+            return Err(Error::Validation {
+                stage: BRANCH_MEETINGS,
+                message: format!("crossing order reversed across {edges:?}"),
+            });
+        }
+        Ok(())
+    }
+
+    /// 只有两份站位区间都能严格证明顺序，且顺序相反时才允许联合改选。
+    pub(super) fn order_conflicts(self) -> Result<Vec<BTreeSet<String>>> {
+        let mut conflicts = BTreeSet::new();
         for (id, mut events) in self.events {
-            if !ordered(&mut events) {
+            events.sort_by(|a, b| a.1[0].value.total_cmp(&b.1[0].value));
+            for pair in events.windows(2) {
+                let [(left, [a, b]), (right, [c, d])] = pair else {
+                    unreachable!("two events")
+                };
+                if (a.same_end(*c) && b.same_end(*d)) || (a.before(*c) && b.before(*d)) {
+                    continue;
+                }
+                if a.before(*c) && d.before(*b) {
+                    conflicts.insert(BTreeSet::from([id.clone(), left.clone(), right.clone()]));
+                    continue;
+                }
                 return Err(mismatch(
                     &id,
                     "unproven order of crossings with different neighbors",
                 ));
             }
         }
-        Ok(())
+        Ok(conflicts.into_iter().collect())
     }
-}
-
-fn ordered(events: &mut [[Station; 2]]) -> bool {
-    events.sort_by(|a, b| a[0].value.total_cmp(&b[0].value));
-    events.windows(2).all(|w| {
-        let [a, b] = w[0];
-        let [c, d] = w[1];
-        (a.same_end(c) && b.same_end(d)) || (a.before(c) && b.before(d))
-    })
 }
 
 #[cfg(test)]
@@ -218,10 +235,62 @@ mod tests {
 
     #[test]
     fn unchanged_pair_counts_do_not_hide_reordering_across_neighbors() {
-        let event = |a, b| [a, b].map(|value| Station { value, error: 0. });
-        assert!(ordered(&mut [event(0.7, 0.65), event(0.3, 0.4)]));
-        assert!(!ordered(&mut [event(0.7, 0.4), event(0.3, 0.65)]));
-        assert!(!ordered(&mut [event(0.5, 0.5), event(0.5, 0.5)]));
-        assert!(ordered(&mut [event(1., 1.), event(1., 1.)]));
+        let check = |stations: [[f64; 2]; 2]| {
+            let requests = RequestBindings::default();
+            let mut check = Check::new(&[], &requests);
+            let events = ["b", "c"]
+                .into_iter()
+                .zip(stations)
+                .map(|(id, values)| {
+                    (
+                        id.to_owned(),
+                        values.map(|value| Station { value, error: 0. }),
+                    )
+                })
+                .collect();
+            check.events.insert("a".into(), events);
+            check.order_conflicts()
+        };
+        assert!(check([[0.7, 0.65], [0.3, 0.4]]).unwrap().is_empty());
+        assert_eq!(
+            check([[0.7, 0.4], [0.3, 0.65]]).unwrap(),
+            vec![BTreeSet::from(["a".into(), "b".into(), "c".into()])],
+        );
+        assert!(check([[0.5, 0.5], [0.5, 0.5]]).is_err());
+        assert!(check([[1., 1.], [1., 1.]]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn three_branches_report_definite_reversal_with_both_neighbors() {
+        let center = [[0., 0., 0.], [10., 0., 0.]];
+        let displaced = [[0., 0., 0.], [2., 0., 0.04], [8., 0., 0.04], [10., 0., 0.]];
+        let b = [[4., 0., -1.], [6., 0., 1.]];
+        let c = [[6.02, 0., -1.], [4.02, 0., 1.]];
+        let unchanged = |points| proximity::Lane {
+            source: points,
+            published: points,
+            width_m: 1.,
+        };
+        let requests = RequestBindings::default();
+        for (published, expected) in [
+            (
+                displaced.as_slice(),
+                vec![BTreeSet::from(["a".into(), "b".into(), "c".into()])],
+            ),
+            (center.as_slice(), Vec::new()),
+        ] {
+            let mut check = Check::new(&[], &requests);
+            for (id, points) in [("b", b.as_slice()), ("c", c.as_slice())] {
+                let a = proximity::Lane {
+                    source: &center,
+                    published,
+                    width_m: 1.,
+                };
+                let events = proximity::fixed_events(a, unchanged(points), &mut 10_000).unwrap();
+                assert_eq!(events.len(), 1);
+                check.anchors(["a", id], &events);
+            }
+            assert_eq!(check.order_conflicts().unwrap(), expected);
+        }
     }
 }
