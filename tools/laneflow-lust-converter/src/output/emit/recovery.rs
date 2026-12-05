@@ -246,11 +246,12 @@ pub(super) fn arrival_lane(traffic: &TrafficPackage, id: &str) -> TrafficPackage
     Component::seed(id).clip(traffic)
 }
 
-/// 到达资格的局部试编实际需要空间核查的边，以及固定内边对应所缺的邻道。
+/// 到达资格的局部试编实际需要的空间核查边、固定内边邻道和分合流机动。
 #[derive(Default)]
 pub(super) struct ArrivalNeighbors {
     shape: BTreeSet<String>,
     fixed: BTreeSet<String>,
+    paths: BTreeSet<String>,
 }
 
 pub(super) fn arrival_users<'a>(
@@ -263,6 +264,25 @@ pub(super) fn arrival_users<'a>(
     let mut component = Component::seed(id);
     if !needed.fixed.is_empty() {
         component = shape::include_mapping_neighbors(traffic, geometry, component, &needed.fixed)?;
+    }
+    if !needed.paths.is_empty() {
+        component.paths.extend(
+            traffic
+                .maneuver_paths
+                .iter()
+                .map(|path| path.id.as_str())
+                .filter(|id| needed.paths.contains(*id)),
+        );
+        if let Some(id) = needed
+            .paths
+            .iter()
+            .find(|id| !component.paths.contains(id.as_str()))
+        {
+            return Err(shape::missing_neighbor(
+                id,
+                "missing split or merge maneuver",
+            ));
+        }
     }
     let mut included = BTreeSet::new();
     loop {

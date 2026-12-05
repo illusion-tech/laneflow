@@ -6,6 +6,56 @@ use crate::convert::{
 use crate::output::geom::ReportSource;
 
 #[test]
+fn arrival_qualification_includes_the_other_strict_merge_maneuver() {
+    use crate::config::SourceShapeRecovery;
+    use crate::convert::{arrival::cut_key, routes::compiled};
+    use crate::output::report::RecoveryMeasurement;
+    use laneflow_compiler::GeometryDirectionProfile::Compact5Deg;
+
+    // C_0 要恢复到达切点，原生超差的 C_1 只给资格图引入第一条合流机动。
+    // 普通严格内边的最终检查必须补齐另一条合流机动及其使用方。
+    let xml = include_str!("../../../../tests/fixtures/minimal/arrival-native-merge.net.xml");
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let due = r#"<routes><vehicle id="h66789c1:1" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
+    let result = convert_static_from_inputs(
+        xml,
+        "<additional/>",
+        &profiles,
+        [due, "<routes/>", "<routes/>"],
+        &TopologyConvertOptions {
+            direction_profile: Compact5Deg,
+            source_shape_recovery: SourceShapeRecovery::Within50Cm,
+            ..Default::default()
+        },
+        ReportSource::unverified_unknown(),
+    )
+    .unwrap()
+    .topology;
+    assert!(matches!(
+        result.geometry_recovery["sumo:C_0"].measurement,
+        RecoveryMeasurement::Arrival { .. }
+    ));
+    let sibling = result.geometry_recovery["sumo:C_1"]
+        .shape_readback
+        .as_ref()
+        .unwrap();
+    assert!(sibling.native_rejection.is_some());
+    for lane in ["sumo::K_0_0", "sumo::K_1_0"] {
+        assert!(matches!(
+            &result.geometry_recovery[lane].measurement,
+            RecoveryMeasurement::Curve(obs) if obs.source_deviation.is_none()
+        ));
+    }
+    let revision = compiled::checked_revision(&result.network_lfca).unwrap();
+    for lane in ["C_0", "C_1"] {
+        assert!(compiled::edge_ordinal(&revision, &cut_key(lane, 13_895)).is_some());
+    }
+}
+
+#[test]
 fn compact_preserves_sibling_arrivals_and_rejects_a_partially_shared_road() {
     use crate::convert::{arrival::cut_key, routes::compiled};
     use laneflow_compiler::GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};

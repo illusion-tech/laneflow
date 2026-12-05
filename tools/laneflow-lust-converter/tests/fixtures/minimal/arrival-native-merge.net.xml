@@ -1,0 +1,30 @@
+<net version="0.27">
+    <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
+    <edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="120" shape="7983.332782155,9636.914939965 8004.526911286,9518.801397599"/></edge>
+    <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="5" shape="8004.526911286,9518.801397599 8005.41,9513.88"/></edge>
+    <edge id="C" from="J" to="Z">
+        <lane id="C_0" index="0" speed="3" length="27.79" shape="8005.41,9513.88 8010.87,9486.63"/>
+        <lane id="C_1" index="1" speed="3" length="60" shape="8020,9514 8020,9484 8030,9456"/>
+    </edge>
+    <edge id="D" from="S" to="K"><lane id="D_0" index="0" speed="3" length="10" shape="8014.911,9521.066 8023.63,9516.17"/></edge>
+    <edge id="N" from="T" to="K"><lane id="N_0" index="0" speed="3" length="10" shape="8025.66,9499.161 8024.47,9509.09"/></edge>
+    <edge id=":K_0" function="internal"><lane id=":K_0_0" index="0" speed="3" length="4.80" shape="8023.63,9516.17 8024.83,9515.7 8025.94,9515.68 8026.97,9516.12 8027.9,9517"/></edge>
+    <edge id=":K_1" function="internal"><lane id=":K_1_0" index="0" speed="3" length="8.94" shape="8024.47,9509.09 8024.58,9511.67 8025.13,9513.4 8026.21,9514.95 8027.9,9517"/></edge>
+    <edge id="M" from="K" to="U"><lane id="M_0" index="0" speed="3" length="10" shape="8027.9,9517 8034.163,9524.796"/></edge>
+    <junction id="X" type="dead_end" incLanes="" intLanes=""/>
+    <junction id="J" type="priority" incLanes="A_0" intLanes=":J_0_0"/>
+    <junction id="Z" type="dead_end" incLanes="C_0 C_1" intLanes=""/>
+    <junction id="S" type="dead_end" incLanes="" intLanes=""/>
+    <junction id="T" type="dead_end" incLanes="" intLanes=""/>
+    <junction id="U" type="dead_end" incLanes="M_0" intLanes=""/>
+    <junction id="K" type="priority" incLanes="D_0 N_0" intLanes=":K_0_0 :K_1_0">
+        <request index="0" response="10" foes="10" cont="0"/>
+        <request index="1" response="00" foes="01" cont="0"/>
+    </junction>
+    <connection from="A" to="C" fromLane="0" toLane="0" via=":J_0_0"/>
+    <connection from=":J_0" to="C" fromLane="0" toLane="0"/>
+    <connection from="D" to="M" fromLane="0" toLane="0" via=":K_0_0"/>
+    <connection from=":K_0" to="M" fromLane="0" toLane="0"/>
+    <connection from="N" to="M" fromLane="0" toLane="0" via=":K_1_0"/>
+    <connection from=":K_1" to="M" fromLane="0" toLane="0"/>
+</net>

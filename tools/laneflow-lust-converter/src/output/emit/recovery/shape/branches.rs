@@ -1,5 +1,6 @@
 //! 由完整来源机动确定分合流。外边接点的邻近检查无法覆盖同一转弯的另一端。
 use super::*;
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Side {
@@ -112,7 +113,11 @@ impl<'a> Branches<'a> {
         Self { groups, paths }
     }
 
-    pub(super) fn users<'b>(&self, local: &'b [ManeuverPath]) -> Result<BTreeSet<&'b str>> {
+    pub(super) fn users<'b>(
+        &self,
+        local: &'b [ManeuverPath],
+        neighbors: Option<&RefCell<ArrivalNeighbors>>,
+    ) -> Result<BTreeSet<&'b str>> {
         let mut users = BTreeSet::new();
         for path in local {
             let id = path.id.as_str();
@@ -126,7 +131,14 @@ impl<'a> Branches<'a> {
                 return Err(mismatch(id, "split or merge maneuver"));
             }
         }
-        if let Some(&id) = self.paths.keys().find(|id| !users.contains(**id)) {
+        let mut missing = self.paths.keys().copied().filter(|id| !users.contains(id));
+        if let Some(id) = missing.next() {
+            if let Some(neighbors) = neighbors {
+                neighbors
+                    .borrow_mut()
+                    .paths
+                    .extend(std::iter::once(id).chain(missing).map(str::to_owned));
+            }
             return Err(missing_neighbor(id, "missing split or merge maneuver"));
         }
         Ok(users)
