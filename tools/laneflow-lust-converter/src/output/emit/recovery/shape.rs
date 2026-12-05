@@ -90,6 +90,52 @@ impl<'a> Envelope<'a> {
     }
 }
 
+fn require_mapping_neighbors(
+    adjusted: &BTreeSet<String>,
+    traces: &BTreeMap<&str, Trace>,
+    geometry: EdgeGeometry<'_>,
+) -> Result<()> {
+    let mapped = adjusted
+        .iter()
+        .map(|id| {
+            let lane = &traces[id.as_str()];
+            let radius = lane.width_m * 0.5 + source_shape::MAX_DEVIATION_M;
+            let bounds = Bounds::new(lane.source.iter().chain(&lane.published).copied(), radius)
+                .ok_or_else(|| mismatch(id, "mapped contact extent"))?;
+            Ok((id, lane, bounds))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for other in &geometry.full_traffic.lane_graph.edges {
+        if traces.contains_key(other.id.as_str()) {
+            continue;
+        }
+        let curve = geometry
+            .curves
+            .get(other.id.as_str())
+            .ok_or_else(|| mismatch(&other.id, "source centerline"))?;
+        let envelope = Envelope::new(
+            &curve.centerline.points,
+            curve.source_end_before_weld,
+            other.width,
+        )
+        .ok_or_else(|| mismatch(&other.id, "source extent"))?;
+        for (id, lane, bounds) in &mapped {
+            if bounds.intersects(envelope.bounds)
+                && [&lane.source, &lane.published].into_iter().any(|points| {
+                    Envelope::new(points, None, lane.width_m)
+                        .is_some_and(|mapped| mapped.intersects(&envelope))
+                })
+            {
+                return Err(mismatch(
+                    id,
+                    &format!("contact neighbor outside input: {}", other.id),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn include_neighbors<'a>(
     traffic: &'a TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -431,7 +477,9 @@ pub(in crate::output::emit) fn check(
         budgets.insert(id.clone(), remaining);
         result.insert(id.clone(), report);
     }
-    contacts.finish(&context, &mut result, &mut budgets)?;
+    contacts.finish(&context, &mut result, &mut budgets, |ids| {
+        require_mapping_neighbors(ids, &traces, geometry)
+    })?;
     // A 的改变也可能使固定 B 上的 AB 交点越过 BC。固定 B 与固定 C 的
     // 交会只作为排序锚点，不能用它们为 A 的新重叠提供授权。
     for id in topology.interior_lanes(geometry.full_traffic)? {

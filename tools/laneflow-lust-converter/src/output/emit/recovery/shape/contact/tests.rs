@@ -100,3 +100,45 @@ fn internal_correspondence_obeys_all_projections_and_the_absolute_bound() {
     lane.external_length_m = Some(10.);
     assert_eq!(bounds().fit(&lane).unwrap_err(), Rejection::NewOverlap);
 }
+
+#[test]
+fn fixed_lane_mapping_includes_contacts_with_other_fixed_lanes() {
+    let mut contacts = Contacts::default();
+    // 原接触在 3.3–5.35 m，读回延至 5.8 m。该对应独立拟合可行。
+    contacts.projections.entry("b".into()).or_default().add(
+        &SingleContact {
+            source: [[0.33, 0.535]; 2],
+            published: [[0.34, 0.58]; 2],
+            radial: false,
+            unchanged: false,
+            ends: [[false; 2]; 2],
+            meeting: None,
+            clearance: [0.; 2],
+        },
+        0,
+    );
+    let mut traces = BTreeMap::from([("b", trace([0., 0.], [10., 0.]))]);
+    let shared = HashSet::new();
+    let context = |traces| Context {
+        local: &[],
+        full: &[],
+        traces,
+        shared: &shared,
+    };
+    let check = |contacts: Contacts, traces| {
+        contacts.finish(
+            &context(traces),
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+            |_| Ok(()),
+        )
+    };
+    // 另一接触在 5.6–7.6 m，不能与第一个接触共用一份严格递增的对应。
+    traces.insert("c", trace([6.6, -2.], [6.6, 2.]));
+    assert!(
+        check(contacts, &traces)
+            .unwrap_err()
+            .to_string()
+            .contains("NewOverlap")
+    );
+}
