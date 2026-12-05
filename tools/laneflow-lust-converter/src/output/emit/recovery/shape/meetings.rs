@@ -25,6 +25,7 @@ impl Station {
 pub(super) struct Ends {
     pub(super) split: bool,
     pub(super) merge: bool,
+    branch: bool,
 }
 
 pub(super) struct Check<'a> {
@@ -119,10 +120,16 @@ impl<'a> Check<'a> {
         Ok(())
     }
 
+    pub(super) fn confirm_branch(&mut self, [a, b]: [&str; 2]) {
+        if let Some(ends) = self.visited.get_mut(&lane_pair(a, b)) {
+            ends.branch = true;
+        }
+    }
+
     /// 已比对来源与发布的固定边对只提供次序锚点，不授予冲突或接触资格。
     pub(super) fn anchors(&mut self, ids: [&str; 2], meetings: &[Meeting]) -> Ends {
         let [a, b] = ids;
-        let key = [a.min(b).to_owned(), a.max(b).to_owned()];
+        let key = lane_pair(a, b);
         if let Some(&ends) = self.visited.get(&key) {
             return ends;
         }
@@ -143,9 +150,7 @@ impl<'a> Check<'a> {
     }
 
     pub(super) fn recorded(&self, a: &str, b: &str) -> Option<Ends> {
-        self.visited
-            .get(&[a.min(b).to_owned(), a.max(b).to_owned()])
-            .copied()
+        self.visited.get(&lane_pair(a, b)).copied()
     }
 
     pub(super) fn interior_lanes(&self, full: &TrafficPackage) -> Result<BTreeSet<String>> {
@@ -207,26 +212,78 @@ impl<'a> Check<'a> {
     pub(super) fn order_conflicts(self) -> Result<Vec<BTreeSet<String>>> {
         let mut conflicts = BTreeSet::new();
         for (id, mut events) in self.events {
-            events.sort_by(|a, b| a.1[0].value.total_cmp(&b.1[0].value));
-            for pair in events.windows(2) {
-                let [(left, [a, b]), (right, [c, d])] = pair else {
-                    unreachable!("two events")
-                };
-                if (a.same_end(*c) && b.same_end(*d)) || (a.before(*c) && b.before(*d)) {
-                    continue;
-                }
-                if a.before(*c) && d.before(*b) {
-                    conflicts.insert(BTreeSet::from([id.clone(), left.clone(), right.clone()]));
-                    continue;
-                }
-                return Err(mismatch(
-                    &id,
-                    "unproven order of crossings with different neighbors",
-                ));
+            let neighbors = reversed_neighbors(&mut events).ok_or_else(|| {
+                mismatch(&id, "unproven order of crossings with different neighbors")
+            })?;
+            if neighbors.is_empty() {
+                continue;
             }
+            // 普通交叉也要满足相同的次序约束。只有两侧的交会都已由
+            // 完整分支遍历核对，才能把反证交给分合流联选或启用重排。
+            if neighbors.iter().any(|other| {
+                !self
+                    .visited
+                    .get(&lane_pair(&id, other))
+                    .is_some_and(|v| v.branch)
+            }) {
+                return Err(mismatch(&id, "crossing order reversed across neighbors"));
+            }
+            let mut participants = neighbors;
+            participants.insert(id);
+            conflicts.insert(participants);
         }
         Ok(conflicts.into_iter().collect())
     }
+}
+
+fn lane_pair(a: &str, b: &str) -> [String; 2] {
+    [a.min(b).to_owned(), a.max(b).to_owned()]
+}
+
+fn reversed_neighbors(events: &mut [(String, [Station; 2])]) -> Option<BTreeSet<String>> {
+    let order = |a: Station, b: Station| {
+        if a.value == b.value {
+            std::cmp::Ordering::Equal
+        } else {
+            a.value.total_cmp(&b.value)
+        }
+    };
+    events.sort_by(|a, b| order(a.1[0], b.1[0]));
+    let mut published: Vec<_> = (0..events.len()).collect();
+    // 稳定排序使两版都在同一端点的交会保有相同索引顺序。
+    published.sort_by(|&a, &b| order(events[a].1[1], events[b].1[1]));
+    let ordered = |a: &[Station; 2], b: &[Station; 2], axis: usize| {
+        a[axis].before(b[axis]) || (a[0].same_end(b[0]) && a[1].same_end(b[1]))
+    };
+    if !events.windows(2).all(|w| ordered(&w[0].1, &w[1].1, 0))
+        || !published
+            .windows(2)
+            .all(|w| ordered(&events[w[0]].1, &events[w[1]].1, 1))
+    {
+        return None;
+    }
+    let mut ranks = vec![0; events.len()];
+    for (rank, i) in published.into_iter().enumerate() {
+        ranks[i] = rank;
+    }
+    // 参与反转的交会必有先行交会的发布名次更大，或后续交会的发布名次更小。
+    // 前后各扫一遍即可收齐参与者，无须逐对枚举所有反转。
+    let mut earlier_max = 0;
+    let mut later_min = usize::MAX;
+    let mut result = BTreeSet::new();
+    for ((neighbor, _), &rank) in events.iter().zip(&ranks) {
+        if earlier_max > rank {
+            result.insert(neighbor.clone());
+        }
+        earlier_max = earlier_max.max(rank);
+    }
+    for ((neighbor, _), &rank) in events.iter().zip(&ranks).rev() {
+        if later_min < rank {
+            result.insert(neighbor.clone());
+        }
+        later_min = later_min.min(rank);
+    }
+    Some(result)
 }
 
 #[cfg(test)]
@@ -249,6 +306,15 @@ mod tests {
                 })
                 .collect();
             check.events.insert("a".into(), events);
+            for neighbor in ["b", "c"] {
+                check.visited.insert(
+                    lane_pair("a", neighbor),
+                    Ends {
+                        branch: true,
+                        ..Ends::default()
+                    },
+                );
+            }
             check.order_conflicts()
         };
         assert!(check([[0.7, 0.65], [0.3, 0.4]]).unwrap().is_empty());
@@ -258,6 +324,7 @@ mod tests {
         );
         assert!(check([[0.5, 0.5], [0.5, 0.5]]).is_err());
         assert!(check([[1., 1.], [1., 1.]]).unwrap().is_empty());
+        assert!(check([[-0., 0.], [0., -0.]]).unwrap().is_empty());
     }
 
     #[test]
@@ -289,8 +356,62 @@ mod tests {
                 let events = proximity::fixed_events(a, unchanged(points), &mut 10_000).unwrap();
                 assert_eq!(events.len(), 1);
                 check.anchors(["a", id], &events);
+                check.confirm_branch(["a", id]);
             }
             assert_eq!(check.order_conflicts().unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn rotation_reports_the_nonadjacent_inversion_and_preserves_ordinary_errors() {
+        let requests = RequestBindings::default();
+        let check = |branches| {
+            let mut check = Check::new(&[], &requests);
+            // b, c, d, e → c, d, b, e。d 与 b 的反转不在来源相邻对内。
+            for (neighbor, source, published) in [
+                ("b", 0.2, 0.6),
+                ("c", 0.4, 0.2),
+                ("d", 0.6, 0.4),
+                ("e", 0.8, 0.8),
+            ] {
+                let event = Meeting {
+                    kind: MeetingKind::Crossing,
+                    source: [source, 0.5],
+                    published: [published, 0.5],
+                    source_error: [0.; 2],
+                    published_error: [0.; 2],
+                };
+                check.anchors(["a", neighbor], &[event]);
+                if branches {
+                    check.confirm_branch(["a", neighbor]);
+                }
+            }
+            check
+        };
+        assert_eq!(
+            check(true).order_conflicts().unwrap(),
+            vec![BTreeSet::from([
+                "a".into(),
+                "b".into(),
+                "c".into(),
+                "d".into()
+            ])]
+        );
+        assert!(matches!(
+            check(true).finish(),
+            Err(Error::Validation {
+                stage: BRANCH_MEETINGS,
+                ..
+            })
+        ));
+        let error = check(false).finish().unwrap_err();
+        assert!(error.to_string().contains("crossing order reversed"));
+        assert!(!matches!(
+            error,
+            Error::Validation {
+                stage: BRANCH_MEETINGS,
+                ..
+            }
+        ));
     }
 }
