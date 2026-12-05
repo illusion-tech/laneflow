@@ -333,7 +333,7 @@ fn arrival_adjustment_skips_a_removal_only_legal_after_quantization() {
     ];
     let reference = reference(&points, clamps, &mut budget).unwrap();
     let seed = qualify(
-        search::Shape {
+        &search::Shape {
             points: points.clone(),
             method: RecoveryMethod::ExternalArrival { seed: 0 },
             station_error_m: 0.,
@@ -461,7 +461,7 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
     let reference = reference(&points, clamps, &mut budget).unwrap();
     let mut qualify_seed = |path| {
         qualify(
-            search::Shape {
+            &search::Shape {
                 points: path,
                 method: RecoveryMethod::ExternalArrival { seed: 0 },
                 station_error_m: 0.,
@@ -552,7 +552,7 @@ fn arrival_adjustment_relocates_quantized_short_fragments_after_each_edit() {
     let original = &source.centerline.points;
     let reference = reference(original, clamps, &mut budget).unwrap();
     let seed = qualify(
-        search::Shape {
+        &search::Shape {
             points: points.to_vec(),
             method: RecoveryMethod::ExternalArrival { seed: 0 },
             station_error_m: 0.,
@@ -781,7 +781,7 @@ fn source_angle_fillets_screen_generated_bends_in_both_directions() {
             let old = reference(&source, clamps, &mut budget).unwrap();
             assert_eq!(
                 proposals.into_iter().any(|p| qualify(
-                    p,
+                    &p,
                     &source,
                     clamps,
                     &old,

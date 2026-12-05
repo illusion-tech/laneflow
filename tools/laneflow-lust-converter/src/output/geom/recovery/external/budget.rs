@@ -223,6 +223,16 @@ impl Budget {
         self.stopped.or(self.screening_bound)
     }
 
+    /// 限制可选复核的失败范围，已支付的费用仍留在整边账本。
+    pub(super) fn optional<T>(&mut self, review: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.stopped.is_some() {
+            return None;
+        }
+        let result = review(self);
+        self.screening_bound = self.screening_bound.or(self.stopped.take());
+        result
+    }
+
     pub(super) fn take(&mut self, resource: Resource, requested: usize) -> Option<()> {
         if self.stopped.is_some() {
             return None;
@@ -393,6 +403,27 @@ fn screening_bound_is_reported_while_retained_shapes_can_finish_qualification() 
     let actual = budget.reported_stop().unwrap();
     assert_eq!(actual.stage, "candidate qualification");
     assert_eq!((actual.remaining, actual.requested), (0, 1));
+}
+
+#[test]
+fn interrupted_optional_review_keeps_both_its_cost_and_the_remaining_budget() {
+    let mut budget = Budget::default();
+    let samples = Resource::Sampling;
+    budget.take(samples, samples.limit() - 6).unwrap();
+    assert!(
+        budget
+            .optional(|budget| {
+                budget.stage = "optional candidate qualification";
+                budget.take(samples, 4)?;
+                budget.take(samples, 3)
+            })
+            .is_none()
+    );
+    let stop = budget.reported_stop().unwrap();
+    assert_eq!(stop.stage, "optional candidate qualification");
+    assert_eq!((stop.remaining, stop.requested), (2, 3));
+    assert_eq!(budget.remaining(samples), 2);
+    budget.take(samples, 2).unwrap();
 }
 
 #[test]

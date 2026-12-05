@@ -49,12 +49,6 @@ impl Reserve {
             _ => 0,
         }
     }
-
-    pub(super) fn fits(self, budget: &Budget) -> bool {
-        [Resource::Sampling, Resource::Distance, Resource::Index]
-            .into_iter()
-            .all(|resource| self.units(resource) <= budget.remaining(resource))
-    }
 }
 
 struct Probe<'a> {

@@ -95,7 +95,7 @@ fn arc(points: &[Vec3]) -> f64 {
 }
 
 fn qualify(
-    shape: search::Shape,
+    shape: &search::Shape,
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     reference: &Reference,
@@ -103,7 +103,7 @@ fn qualify(
     station: &impl Fn(&RepairedCurve) -> bool,
     (direction, source_deviation): (GeometryDirectionProfile, Option<source_shape::Deviation>),
 ) -> Option<Candidate> {
-    let points = shape.points;
+    let points = &shape.points;
     budget.stage = "emission";
     budget.take(Resource::Sampling, points.len() * 4)?;
     if points.first() != source.first() || points.last() != source.last() {
@@ -136,7 +136,7 @@ fn qualify(
         return None;
     }
     budget.stage = "authored fit";
-    let authored_fit_m = fit::indexed_fit(&line_controls(&points), source, budget)?;
+    let authored_fit_m = fit::indexed_fit(&line_controls(points), source, budget)?;
     if source_deviation.is_none() && !authored_fit_m.within(reference.fit) {
         return None;
     }
@@ -171,7 +171,7 @@ fn qualify(
         crossed_fillet_knots: vec![],
         source_shape_m: reference.source_arc,
         reference_length_estimates_m: reference.lengths,
-        candidate_length_estimates_m: [arc(&points); 2],
+        candidate_length_estimates_m: [arc(points); 2],
         reference_fit_m: reference.fit,
         authored_fit_m: Some(authored_fit_m),
         candidate_fit_m,
@@ -234,7 +234,7 @@ fn fill(
             let Some(reference) = &original else { return };
             for proposal in proposals {
                 if let Some(candidate) = qualify(
-                    proposal,
+                    &proposal,
                     points,
                     clamps,
                     reference,
@@ -503,7 +503,7 @@ fn adjust_arrivals(
                     station_error_m: 0.,
                 };
                 if let Some(mut candidate) = qualify(
-                    shape,
+                    &shape,
                     source,
                     clamps,
                     &reference,
