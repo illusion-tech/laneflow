@@ -276,6 +276,7 @@ fn compare(
 ) -> Result<meetings::Ends> {
     let [a, b] = ids;
     if let Some(ends) = topology.recorded(a, b) {
+        topology.confirm_branch(ids);
         return Ok(ends);
     }
     let [x, y] = traces.map(Trace::view);
@@ -290,7 +291,9 @@ fn compare(
             mismatch(a, &reason)
         }
     })?;
-    Ok(topology.anchors(ids, &events))
+    let ends = topology.anchors(ids, &events);
+    topology.confirm_branch(ids);
+    Ok(ends)
 }
 
 #[cfg(test)]
