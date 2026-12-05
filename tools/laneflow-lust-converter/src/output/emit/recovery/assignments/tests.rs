@@ -375,6 +375,24 @@ fn strict_recompilation_failures_propagate_before_shape_retry_even_on_the_last_a
     }
 }
 
+#[test]
+fn failed_full_external_search_is_not_retried() {
+    let budget = AssignmentBudget {
+        stop: Stop::ExternalSearchFailed,
+        ..Default::default()
+    };
+    assert!(matches!(
+        budget.allow_shape_retry(Error::Validation {
+            stage: "source fit",
+            message: "bounded edge search".into(),
+        }),
+        Err(Error::Validation {
+            stage: "source fit",
+            ..
+        })
+    ));
+}
+
 fn missing_lane() -> Error {
     Error::Validation {
         stage: shape::MISSING_NEIGHBOR,
@@ -594,10 +612,57 @@ fn one_missing_neighbor_does_not_block_eight_other_pairs_in_the_signal_group() {
         },
     )
     .unwrap();
-    assert_eq!(checks, [(18, true), (2, true), (16, false)]);
+    assert_eq!(checks, [(18, true), (16, true), (2, true), (16, false)]);
     assert_eq!(budget.used, 2);
     for id in failed {
         assert_eq!(selected[id], u8::from(id != "a0" && id != "b0"));
+    }
+}
+
+#[test]
+fn missing_last_pair_leaves_the_first_reduced_subset_eligible() {
+    let pair_count = MAX_PAIRING_SUBSETS - 1;
+    let ids: Vec<_> = (0..pair_count * 2).map(|i| format!("lane{i:03}")).collect();
+    let optional = ids
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[1].as_str(), pair[0].as_str()))
+        .collect();
+    let failed: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+    let last = ids.last().unwrap().as_str();
+    let mut pools: Vec<_> = failed.iter().map(|&id| (id, vec![0])).collect();
+    let mut budget = AssignmentBudget {
+        used: 1,
+        ..Default::default()
+    };
+    let mut checks = Vec::new();
+    let selected = select_pairings(
+        &mut pools,
+        &BTreeMap::new(),
+        failed.iter().map(|&id| (id, vec![1])).collect(),
+        &optional,
+        &mut budget,
+        |changed| {
+            checks.push(changed.len());
+            if changed.contains(last) {
+                return Err(missing_lane());
+            }
+            Ok(Component {
+                failed: failed.clone(),
+                ..Default::default()
+            })
+        },
+        |_, pools, followers, budget| {
+            assert_eq!(followers.len(), pair_count - 1);
+            select_retained(pools, followers, budget, reject, |_| Ok(vec![1]))
+        },
+    )
+    .unwrap();
+    assert_eq!(checks, [pair_count * 2, (pair_count - 1) * 2]);
+    assert_eq!(budget.used, 2);
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(selected[id], u8::from(i < (pair_count - 1) * 2));
     }
 }
 

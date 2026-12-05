@@ -150,7 +150,19 @@ fn mixed_approach_can_use_an_original_fit_internal_pair() {
     };
     let original = run(SourceShapeRecovery::default()).unwrap_err().to_string();
     assert!(original.contains("sumo:B_0"), "{original}");
-    let result = run(SourceShapeRecovery::Within50Cm).unwrap();
+    let (result, sampling) =
+        geom::recovery::external::observe_sampling(|| run(SourceShapeRecovery::Within50Cm));
+    let charged: Vec<_> = sampling
+        .iter()
+        .filter_map(|(lane, units)| (lane == "sumo:B_0").then_some(*units))
+        .collect();
+    assert_eq!(charged.len(), 1, "B_0 sampling budgets: {charged:?}");
+    assert!(
+        (1..=4_000_000).contains(&charged[0]),
+        "B_0 sampling units: {}",
+        charged[0]
+    );
+    let result = result.unwrap();
     let reports = result.geometry_recovery;
     let outer = reports["sumo:B_0"].shape_readback.as_ref().unwrap();
     assert!(outer.paired.is_none() && (0.05..=0.50).contains(&outer.deviation.upper_m));

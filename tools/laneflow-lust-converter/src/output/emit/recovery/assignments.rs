@@ -77,6 +77,7 @@ enum Stop {
     Other,
     PoolRejected,
     PairingUnavailable,
+    ExternalSearchFailed,
     VerificationFailed,
 }
 
@@ -88,7 +89,10 @@ struct AssignmentBudget {
 
 impl AssignmentBudget {
     fn allow_shape_retry(&self, error: Error) -> Result<()> {
-        if self.stop == Stop::VerificationFailed {
+        if matches!(
+            self.stop,
+            Stop::ExternalSearchFailed | Stop::VerificationFailed
+        ) {
             return Err(error);
         }
         if self.used == MAX_ASSIGNMENTS {
@@ -104,6 +108,7 @@ impl AssignmentBudget {
 struct Search<'a> {
     budget: AssignmentBudget,
     pairs: paired::Reviewed<'a>,
+    external: Option<BTreeMap<&'a str, geom::recovery::external::Pool>>,
 }
 
 pub(super) fn select<'a>(
@@ -127,6 +132,7 @@ pub(super) fn select<'a>(
                     .all(|id| component.failed.contains(id.as_str()))
         })
     {
+        search.external = Some(BTreeMap::new());
         let strict = EdgeGeometry {
             enable_shape: false,
             ..geometry
@@ -248,14 +254,19 @@ fn select_component<'a>(
                 let station = |curve: &geom::RepairedCurve| {
                     arrival::StationMap::measure(spatial, &curve.program, 0.).is_some()
                 };
-                let pool = if geometry.enable_shape {
+                let pool = if let Some(pool) =
+                    search.external.as_mut().and_then(|pools| pools.remove(id))
+                {
+                    pool
+                } else if geometry.enable_shape || search.external.is_some() {
                     geom::recovery::external::candidates_with_shape_recovery(
                         spatial,
                         clamps,
                         geometry.direction,
                         stations,
                         station,
-                    )?
+                    )
+                    .inspect_err(|_| search.budget.stop = Stop::ExternalSearchFailed)?
                 } else {
                     geom::recovery::external::candidates_for_profile(
                         spatial,
@@ -264,6 +275,25 @@ fn select_component<'a>(
                         stations,
                         station,
                     )?
+                };
+                // 外边生成内部已先搜原拟合，再用同一份预算补审 500 mm。
+                // 严格赋值只接收原拟合项，下一轮直接取出整池，不再生成该边。
+                let pool = if !geometry.enable_shape
+                    && let Some(pools) = &mut search.external
+                {
+                    let strict = geom::recovery::external::Pool {
+                        candidates: pool
+                            .candidates
+                            .iter()
+                            .filter(|c| c.observation.source_deviation.is_none())
+                            .cloned()
+                            .collect(),
+                        stopped: pool.stopped,
+                    };
+                    pools.insert(id, pool);
+                    strict
+                } else {
+                    pool
                 };
                 if pool.candidates.is_empty()
                     && let Some(stop) = pool.stopped
@@ -496,22 +526,16 @@ fn select_pairings<'a, T>(
             Err(error) if budget.stop == Stop::PairingUnavailable => {
                 unavailable += 1;
                 last_missing = Some(error.to_string());
-                // 固定输入和候选边集合下，增选配对只会增加必需邻边。只有
-                // 单独预检也缺邻域时才能跳过包含该对的其余子集。
-                for (i, (&(second, first), &enabled)) in pairs.iter().zip(&active).enumerate() {
-                    if !enabled {
-                        continue;
-                    }
-                    if changed.len() == 2 {
-                        blocked = Some(i);
-                        break;
-                    }
-                    if checked == MAX_PAIRING_SUBSETS {
-                        break;
-                    }
-                    if !checked_single.insert(second) {
-                        continue;
-                    }
+                let mut enabled = pairs.iter().enumerate().filter(|(i, _)| active[*i]);
+                if changed.len() == 2 {
+                    blocked = enabled.next().map(|(i, _)| i);
+                // 先试全配对后的首个子集。后续每次至多探测一个单对，
+                // 并为下一个子集保留一次检查额度。
+                } else if checked > 1
+                    && checked < MAX_PAIRING_SUBSETS - 1
+                    && let Some((i, &(second, first))) =
+                        enabled.find(|(_, (second, _))| checked_single.insert(*second))
+                {
                     checked += 1;
                     budget.stop = Stop::Other;
                     let neighbors = pairing_neighbors(
@@ -522,10 +546,10 @@ fn select_pairings<'a, T>(
                     match neighbors {
                         Ok(_) => {}
                         Err(error) if budget.stop == Stop::PairingUnavailable => {
+                            // 增选配对只会扩大邻域。单对反证可排除含它的子集。
                             unavailable += 1;
                             last_missing = Some(error.to_string());
                             blocked = Some(i);
-                            break;
                         }
                         Err(error) => return Err(error),
                     }
