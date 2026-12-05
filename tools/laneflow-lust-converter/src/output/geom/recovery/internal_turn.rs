@@ -27,6 +27,17 @@ pub(super) struct Parameters {
     deferred_reference_review: bool,
 }
 
+#[cfg(test)]
+impl Parameters {
+    pub(super) fn test_seed() -> Self {
+        Self {
+            end_chord_offsets_degrees: [0.; 2],
+            max_heading_increment_degrees: 5.,
+            deferred_reference_review: true,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Extension {
     ends: [usize; 2],

@@ -75,7 +75,13 @@ impl<'a> Review<'a> {
         for (proposals, stop) in batches {
             stopped = combine_stops(stopped, stop);
             if compact && self.heading_batch_exceeds_reference(&proposals)? {
-                postponed = proposals;
+                if self.deferred.is_some() {
+                    postponed.extend(
+                        proposals
+                            .into_iter()
+                            .take(self.remaining.saturating_sub(postponed.len())),
+                    );
+                }
                 continue;
             }
             let mut candidates = Vec::new();
@@ -426,6 +432,42 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn postponed_batches_preserve_the_first_candidate_with_one_slot() {
+        let source = [[0.; 3], [25., 0., 0.], [50., 0., 0.]];
+        let reference = line_controls(&source);
+        let spans = repair_spans(&source).unwrap();
+        let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
+        review.retain_shape_rejects();
+        review.assess(proposal(source[1])).unwrap();
+        review.remaining = 1;
+        let heading = |deviation| {
+            let mut item = proposal([25., 0., deviation]);
+            item.method = Some(RecoveryMethod::HeadingChain(
+                internal_turn::Parameters::test_seed(),
+            ));
+            item
+        };
+        let strict = review.select(
+            [(vec![heading(0.3)], None), (vec![heading(0.65)], None)],
+            true,
+        );
+        assert!(strict.as_ref().unwrap().is_empty());
+        let deferred = review.deferred.as_ref().unwrap();
+        assert_eq!(deferred.len(), 1);
+        assert_eq!(deferred[0].authored[1][2], 0.3);
+        let relaxed = review
+            .supplement(
+                strict,
+                Vec::new(),
+                &mut Units(1_000_000),
+                GeometryDirectionProfile::Compact5Deg,
+                [None; 2],
+            )
+            .unwrap();
+        assert_eq!(relaxed.len(), 1);
     }
 
     fn proposal(mid: Vec3) -> Proposal {

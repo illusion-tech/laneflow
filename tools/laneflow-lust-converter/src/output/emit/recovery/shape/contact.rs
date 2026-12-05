@@ -212,6 +212,7 @@ impl Contacts {
         context: &Context,
         reports: &mut BTreeMap<String, Box<ShapeReadback>>,
         budgets: &mut BTreeMap<String, usize>,
+        require_neighbors: impl FnOnce(&BTreeSet<String>) -> Result<()>,
     ) -> Result<()> {
         let adjusted: BTreeSet<_> = self
             .projections
@@ -222,6 +223,7 @@ impl Contacts {
         if adjusted.is_empty() {
             return Ok(());
         }
+        require_neighbors(&adjusted)?;
         // 同一内边与其他变更边之间已通过的投影也必须被同一对应覆盖。
         for (a, q) in reports.iter() {
             let work = budgets.get_mut(a).expect("checked lane");
@@ -236,6 +238,41 @@ impl Contacts {
                     .survey(ids, work)
                     .map_err(|e| mismatch(a, &format!("contact with {b}: {e:?}")))?;
                 self.add(ids, &area);
+            }
+        }
+        // 固定内边的站位对应也会移动它与其他固定边的接触投影。
+        // 前一轮的恢复报告没有这些边对。将它们补入同一份对应，
+        // 使用该内边自己的额度，不向邻边签发单独的站位对应。
+        for id in &adjusted {
+            let lane = &context.traces[id.as_str()];
+            let work = budgets.entry(id.clone()).or_insert(32_000_000);
+            for (&other, neighbor) in context.traces {
+                if other == id
+                    || reports.contains_key(other)
+                    || !lane.bounds.intersects(neighbor.bounds)
+                {
+                    continue;
+                }
+                if reports
+                    .get(id)
+                    .is_some_and(|q| q.neighbors.contains_key(other))
+                {
+                    continue;
+                }
+                let ids = [id.as_str(), other];
+                let fail = |e| mismatch(id, &format!("contact with {other}: {e:?}"));
+                // 排除来源与读回都确定分离的边对。其余必须证明接触域，
+                // 不能用中心线交会是否维持来替代。
+                match proximity::pair(lane.view(), neighbor.view(), work) {
+                    Ok(c) if c.source_clearance_m > 0. && c.published_clearance_m > 0. => continue,
+                    Ok(_) | Err(Rejection::NewOverlap | Rejection::Unproven) => {}
+                    Err(e) => return Err(fail(e)),
+                }
+                let area = context.survey(ids, work).map_err(fail)?;
+                self.projections
+                    .get_mut(id)
+                    .expect("adjusted lane")
+                    .add(&area, 0);
             }
         }
         for id in adjusted {
