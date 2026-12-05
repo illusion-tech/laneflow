@@ -204,6 +204,7 @@ fn compile_network_lfca_inner(
     let keys = path_keys(traffic)?;
     let geometry = EdgeGeometry {
         mapping_neighbors: None,
+        native: None,
         full_traffic: traffic,
         requests: requests.map(|(bindings, _)| bindings),
         enable_shape: requests.is_some_and(|(_, enabled)| enabled),
@@ -214,6 +215,11 @@ fn compile_network_lfca_inner(
         arrival_programs: None,
         pinned_layout,
         direction,
+    };
+    let native = recovery::Native::discover(geometry, internal_lanes, arrivals)?;
+    let geometry = EdgeGeometry {
+        native: native.as_ref(),
+        ..geometry
     };
     if report.is_none() && !arrivals.roads.is_empty() {
         return arrival_recovery::compile(
@@ -240,6 +246,11 @@ fn compile_network_lfca_inner(
 enum RecoveryMode<'a> {
     Network,
     Assignment(&'a [(&'a str, &'a geom::recovery::Candidate)]),
+    /// 原生外边初选。仅在固定内边之间有可联选的交会反证时，留给整件初检。
+    NativeTrial {
+        choices: &'a [(&'a str, &'a geom::recovery::Candidate)],
+        alternatives: &'a BTreeSet<&'a str>,
+    },
     /// 单件终验只接受已选程序，不再启动搜索。
     Recheck {
         choices: &'a BTreeMap<String, geom::recovery::Candidate>,
@@ -383,8 +394,9 @@ fn compile_graph(
     };
     let has_arrival_repair = !geometry_recovery.is_empty();
     let has_external_repair = recovered.keys().any(|id| !internal_lanes.contains(id));
-    let has_shape_repair = recovered.values().any(|c| {
-        c.observation.strict_branch
+    let has_shape_repair = recovered.iter().any(|(id, c)| {
+        geometry.native_rejection(id).is_some()
+            || c.observation.strict_branch
             || c.observation.source_deviation.is_some()
             || geom::recovery::paired::is_paired(&c.observation)
     });
@@ -394,7 +406,7 @@ fn compile_graph(
                 && geometry.direction == GeometryDirectionProfile::Compact5Deg =>
         {
             // 有无可替换程序只影响联选资格，不能使同组的普通内边漏过初检。
-            recovered
+            let mut active: BTreeSet<_> = recovered
                 .iter()
                 .filter(|(id, c)| {
                     internal_lanes.contains(*id)
@@ -402,19 +414,31 @@ fn compile_graph(
                         && !geom::recovery::paired::is_paired(&c.observation)
                 })
                 .map(|(id, _)| id.clone())
-                .collect()
+                .collect();
+            // 全网发布还须覆盖所有未改动的分支。局部对照只查恢复边的完整使用方。
+            // 条数相等时收齐全网入口，strict_conflicts 仍逐条核对机动身份与边序列。
+            let full = &geometry.full_traffic.maneuver_paths;
+            if traffic.maneuver_paths.len() == full.len() {
+                active.extend(full.iter().map(|path| path.entry_edge_id.clone()));
+            }
+            active
         }
         RecoveryMode::Recheck { active, .. } => (*active).clone(),
         _ => BTreeSet::new(),
     };
-    let spatial = if has_external_repair || has_shape_repair || !strict.is_empty() {
-        laneflow_static_network::SpatialBuildOption::RetainAvailable
-    } else {
-        laneflow_static_network::SpatialBuildOption::Omit
-    };
+    let native = geometry.native.filter(|_| geometry.enable_shape);
+    let spatial =
+        if native.is_some() || has_external_repair || has_shape_repair || !strict.is_empty() {
+            laneflow_static_network::SpatialBuildOption::RetainAvailable
+        } else {
+            laneflow_static_network::SpatialBuildOption::Omit
+        };
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
+    if let Some(native) = native {
+        native.check(traffic, geometry, &revision, &cuts, &recovered, &shared)?;
+    }
     if !strict.is_empty() {
         let conflicts = recovery::shape::strict_conflicts(
             traffic, geometry, &revision, &cuts, &strict, &shared,
@@ -456,7 +480,9 @@ fn compile_graph(
         }
     }
     let mut shape_readback = if has_shape_repair {
-        recovery::shape::check(traffic, geometry, &revision, &cuts, &recovered, &shared)?
+        recovery::shape::check(
+            traffic, geometry, &revision, &cuts, &recovered, &shared, mode,
+        )?
     } else {
         BTreeMap::new()
     };
@@ -657,6 +683,7 @@ fn add_profiles(
 #[derive(Clone, Copy)]
 struct EdgeGeometry<'a> {
     mapping_neighbors: Option<&'a std::cell::RefCell<std::collections::BTreeSet<String>>>,
+    native: Option<&'a recovery::Native<'a>>,
     full_traffic: &'a TrafficPackage,
     requests: Option<&'a crate::convert::junction::RequestBindings>,
     enable_shape: bool,
@@ -670,7 +697,17 @@ struct EdgeGeometry<'a> {
 }
 
 impl EdgeGeometry<'_> {
+    fn native_rejection(&self, id: &str) -> Option<&super::report::NativeRejection> {
+        self.native.filter(|_| self.enable_shape)?.rejection(id)
+    }
+
     fn repair(&self, id: &str) -> Result<geom::RepairedCurve> {
+        if let Some(proof) = self.native_rejection(id) {
+            return Err(Error::SumoModel(format!(
+                "native external LFCA deviation at {} is at least {} m",
+                proof.fraction, proof.lower_m
+            )));
+        }
         if let Some(program) = self.arrival_programs.and_then(|p| p.selected.get(id)) {
             return Ok(program.repaired.clone());
         }
@@ -744,10 +781,12 @@ fn add_edges<'a>(
         })?;
         let override_candidate = match mode {
             RecoveryMode::Recheck { choices, .. } => choices.get(&edge.id),
-            RecoveryMode::Assignment(choices) => choices
-                .iter()
-                .find(|(id, _)| *id == edge.id)
-                .map(|(_, candidate)| *candidate),
+            RecoveryMode::Assignment(choices) | RecoveryMode::NativeTrial { choices, .. } => {
+                choices
+                    .iter()
+                    .find(|(id, _)| *id == edge.id)
+                    .map(|(_, candidate)| *candidate)
+            }
             RecoveryMode::Network => None,
         };
         let base = match override_candidate {

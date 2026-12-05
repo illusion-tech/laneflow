@@ -1,5 +1,6 @@
 //! 由完整来源机动确定分合流。外边接点的邻近检查无法覆盖同一转弯的另一端。
 use super::*;
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Side {
@@ -93,20 +94,30 @@ impl<'a> Branches<'a> {
             }
         }
         // 只展开有受影响分支的接点。对照机动另一端的无关路口不再递归展开。
-        let mut paths = BTreeMap::new();
         for path in full {
             for (end, branch, tail) in links(path) {
                 if let Some(group) = groups.get_mut(&end) {
                     group.all.entry(branch).or_default().push(tail);
-                    paths.insert(path.id.as_str(), path);
                 }
             }
         }
         groups.retain(|_, group| group.all.len() > 1);
+        let paths = if groups.is_empty() {
+            BTreeMap::new()
+        } else {
+            full.iter()
+                .filter(|p| links(p).any(|(end, _, _)| groups.contains_key(&end)))
+                .map(|p| (p.id.as_str(), p))
+                .collect()
+        };
         Self { groups, paths }
     }
 
-    pub(super) fn users<'b>(&self, local: &'b [ManeuverPath]) -> Result<BTreeSet<&'b str>> {
+    pub(super) fn users<'b>(
+        &self,
+        local: &'b [ManeuverPath],
+        neighbors: Option<&RefCell<ArrivalNeighbors>>,
+    ) -> Result<BTreeSet<&'b str>> {
         let mut users = BTreeSet::new();
         for path in local {
             let id = path.id.as_str();
@@ -120,7 +131,14 @@ impl<'a> Branches<'a> {
                 return Err(mismatch(id, "split or merge maneuver"));
             }
         }
-        if let Some(&id) = self.paths.keys().find(|id| !users.contains(**id)) {
+        let mut missing = self.paths.keys().copied().filter(|id| !users.contains(id));
+        if let Some(id) = missing.next() {
+            if let Some(neighbors) = neighbors {
+                neighbors
+                    .borrow_mut()
+                    .paths
+                    .extend(std::iter::once(id).chain(missing).map(str::to_owned));
+            }
             return Err(missing_neighbor(id, "missing split or merge maneuver"));
         }
         Ok(users)
@@ -190,7 +208,7 @@ impl<'a> Branches<'a> {
         budgets: &mut BTreeMap<String, usize>,
         topology: &mut meetings::Check<'_>,
     ) -> Result<()> {
-        self.walk(traces, budgets, topology, None)
+        self.walk(traces, budgets, topology, |_| false)
     }
 
     /// 首次严格选型收齐有反证的边对。缺使用方、证明不足和超预算仍直接拒绝。
@@ -201,16 +219,19 @@ impl<'a> Branches<'a> {
         topology: &mut meetings::Check<'_>,
     ) -> Result<Vec<BTreeSet<String>>> {
         let mut clashes = BTreeSet::new();
-        self.walk(traces, budgets, topology, Some(&mut clashes))?;
+        self.walk(traces, budgets, topology, |[u, v]| {
+            clashes.insert([u.min(v).to_owned(), u.max(v).to_owned()]);
+            true
+        })?;
         Ok(clashes.into_iter().map(BTreeSet::from).collect())
     }
 
-    fn walk(
+    pub(super) fn walk(
         &self,
         traces: &BTreeMap<&str, Trace>,
         budgets: &mut BTreeMap<String, usize>,
         topology: &mut meetings::Check<'_>,
-        mut clashes: Option<&mut BTreeSet<[String; 2]>>,
+        mut defer: impl FnMut([&str; 2]) -> bool,
     ) -> Result<()> {
         for (&(side, stem), group) in &self.groups {
             for (&a, &owner) in &group.active {
@@ -237,21 +258,12 @@ impl<'a> Branches<'a> {
                             if !common && !x.bounds.intersects(y.bounds) {
                                 continue;
                             }
-                            let ends = match (
-                                compare(owner, [u, v], [x, y], remaining, topology),
-                                clashes.as_deref_mut(),
-                            ) {
-                                (
-                                    Err(Error::Validation {
-                                        stage: BRANCH_MEETINGS,
-                                        ..
-                                    }),
-                                    Some(clashes),
-                                ) => {
-                                    clashes.insert([u.min(v).to_owned(), u.max(v).to_owned()]);
-                                    continue;
-                                }
-                                (result, _) => result?,
+                            let ends = match compare(owner, [u, v], [x, y], remaining, topology) {
+                                Err(Error::Validation {
+                                    stage: BRANCH_MEETINGS,
+                                    ..
+                                }) if defer([u, v]) => continue,
+                                result => result?,
                             };
                             if common && !side.present(ends) {
                                 return Err(mismatch(

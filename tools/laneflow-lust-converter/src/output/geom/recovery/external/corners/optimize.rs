@@ -22,6 +22,14 @@ const FULL: Grid = Grid {
     centered_steps: false,
 };
 
+const BOTH_CHORDS: Grid = Grid {
+    margins: &[0.075],
+    chords: &[0.1025],
+    ends: &[Ends::BothChords],
+    offsets: &[0.],
+    centered_steps: false,
+};
+
 // 保持折角内部的弦长，平移整组弦来调整两侧连接弦。
 const FIXED_CHORD: Grid = Grid {
     margins: &[0.24, 0.40],
@@ -358,6 +366,17 @@ impl<'a> Search<'a> {
         };
         // 局部预算停止时已保留的程序仍进入独立资格。
         self.run(&ctx);
+        if n == 2
+            && self.limits.direction == GeometryDirectionProfile::Compact5Deg
+            && clamps.iter().all(Option::is_some)
+            && self.pool.is_empty()
+            && self.budget.stopped.is_none()
+        {
+            self.grid = &BOTH_CHORDS;
+            let deferred = self.deferred.take();
+            self.run(&ctx);
+            self.deferred = deferred;
+        }
         if self.limits.direction == GeometryDirectionProfile::Compact5Deg && (3..=70).contains(&n) {
             // 原池为空，用整边余额重新分配预筛和资格份额。旧消耗与停止诊断都保留。
             for (last, grid) in [(false, &FIXED_CHORD), (true, &TIGHT_CHORD)] {

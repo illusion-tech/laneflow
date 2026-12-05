@@ -74,6 +74,31 @@ fn pool() -> &'static [Candidate] {
 }
 
 #[test]
+fn native_trial_requires_frozen_original_winners_and_a_distinct_program() {
+    let pool = pool();
+    let internal = HashSet::from(["a".to_owned(), "b".to_owned()]);
+    let mut pending = Pending::default();
+    pending.remember("a", None, pool);
+    let mut selected = BTreeMap::from([("a", vec![pool[0].clone()]), ("road", pool.to_vec())]);
+    assert_eq!(
+        pending.frozen_alternatives(&selected, &internal),
+        BTreeSet::from(["a"])
+    );
+    selected.insert("b", vec![pool[0].clone()]);
+    assert!(pending.frozen_alternatives(&selected, &internal).is_empty());
+    pending.remember("b", None, &pool[..1]);
+    assert_eq!(
+        pending.frozen_alternatives(&selected, &internal),
+        BTreeSet::from(["a"])
+    );
+    selected.insert("b", vec![pool[1].clone()]);
+    assert!(pending.frozen_alternatives(&selected, &internal).is_empty());
+    selected.remove("b");
+    selected.insert("a", pool.to_vec());
+    assert!(pending.frozen_alternatives(&selected, &internal).is_empty());
+}
+
+#[test]
 fn only_alternative_programs_are_marked_for_full_spatial_review() {
     let pool = pool();
     let current = &pool[1];

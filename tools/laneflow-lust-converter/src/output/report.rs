@@ -37,6 +37,8 @@ pub(crate) struct RecoveredEdge {
 #[serde(rename_all = "camelCase")]
 pub(super) struct ShapeReadback {
     pub original_rejection: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_rejection: Option<Box<NativeRejection>>,
     pub deviation: super::source_shape::Deviation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paired: Option<Box<PairedEvidence>>,
@@ -44,6 +46,15 @@ pub(super) struct ShapeReadback {
     pub requests: BTreeMap<String, crate::convert::junction::requests::RequestBinding>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub contact_maps: BTreeMap<String, ContactMap>,
+}
+
+/// 原生独立外边在真实 LFCA 片段拼合后，同站位距离的区间与见证位置。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NativeRejection {
+    pub lower_m: f64,
+    pub upper_m: f64,
+    pub fraction: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

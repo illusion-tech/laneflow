@@ -88,6 +88,72 @@ fn path(id: &str, inner: &[&str]) -> ManeuverPath {
 }
 
 #[test]
+fn a_shared_radial_join_needs_no_projection_on_either_axis() {
+    let paths = [path("p", &["a"])];
+    let mut traces = BTreeMap::from([
+        ("a", trace([0., 0.], [2., 0.])),
+        ("p/entry", trace([-3., 0.], [0., 0.])),
+        ("p/exit", trace([2., 0.], [4., 0.])),
+    ]);
+    let shared = HashSet::from(["p/entry", "p/exit"]);
+    for id in &shared {
+        traces.get_mut(id).unwrap().external_length_m = Some(2.);
+    }
+    // 改变归一化弧长，但两侧到接点的距离仍严格递增。
+    traces
+        .get_mut("a")
+        .unwrap()
+        .published
+        .insert(1, [0.6, 0., 0.03]);
+    let verify = |traces: &BTreeMap<&str, Trace>, full: &[ManeuverPath], port, mut work| {
+        Context {
+            local: &paths,
+            full,
+            traces,
+            shared: &shared,
+        }
+        .projection(["a", port], &mut work)
+        .map(|area| {
+            for i in 0..2 {
+                assert!(correspondence::radial_coverage(&area, i));
+            }
+        })
+    };
+    for port in ["p/entry", "p/exit"] {
+        verify(&traces, &paths, port, 100_000).unwrap();
+    }
+    let port = "p/entry";
+    assert_eq!(verify(&traces, &paths, port, 1), Err(Rejection::Budget));
+    // 局部与全网均只有一条机动，但 a 距入口还隔着一条内边。
+    let indirect = [path("p", &["b", "a"])];
+    let context = Context {
+        local: &indirect,
+        full: &indirect,
+        traces: &traces,
+        shared: &shared,
+    };
+    assert!(context.projection(["a", port], &mut 100_000).is_err());
+    // 出口直接相连也不能将共享边纳入跨接缝的首次路幅证明。
+    assert!(context.survey(["a", "p/exit"], &mut 100_000).is_err());
+    let mut extra = paths.to_vec();
+    extra.push(path("q", &["a"]));
+    assert!(verify(&traces, &extra, port, 100_000).is_err());
+    // 远端恰在路幅半宽和上，覆盖不确定。进一步移入也改变了整边覆盖。
+    traces.get_mut(port).unwrap().published[0][0] = -1.;
+    assert_eq!(
+        verify(&traces, &paths, port, 100_000),
+        Err(Rejection::Unproven)
+    );
+    traces.get_mut(port).unwrap().published[0][0] = -0.9;
+    assert!(verify(&traces, &paths, port, 100_000).is_err());
+    // 两侧同向分流也有唯一接点，但缺少径向接续证明。
+    let split = traces.get_mut(port).unwrap();
+    split.source.reverse();
+    split.published = split.source.clone();
+    assert!(verify(&traces, &paths, port, 100_000).is_err());
+}
+
+#[test]
 fn contact_must_reach_the_same_unique_crossing_with_all_source_users() {
     let paths = [path("p", &["a", "b"]), path("q", &["c", "d"])];
     let mut traces = BTreeMap::from([

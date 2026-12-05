@@ -19,7 +19,7 @@ pub(super) const BRANCH_MEETINGS: &str = "maneuver branch meetings";
 const GEOMETRY_BUDGET: usize = 32_000_000;
 pub(super) const MISSING_NEIGHBOR: &str = "missing local neighbor";
 
-fn missing_neighbor(id: &str, field: &str) -> Error {
+pub(super) fn missing_neighbor(id: &str, field: &str) -> Error {
     Error::Validation {
         stage: MISSING_NEIGHBOR,
         message: format!("{id}: {field} mismatch"),
@@ -150,6 +150,9 @@ fn require_mapping_neighbors(
         }
     }
     if let Some(error) = failure {
+        if let Some(neighbors) = geometry.arrival_programs.and_then(|p| p.neighbors) {
+            neighbors.borrow_mut().fixed.extend(missing.iter().cloned());
+        }
         if let Some(collector) = geometry.mapping_neighbors {
             collector.borrow_mut().extend(missing);
         }
@@ -208,6 +211,24 @@ pub(super) fn include_mapping_neighbors<'a>(
 pub(super) fn include_neighbors<'a>(
     traffic: &'a TrafficPackage,
     geometry: EdgeGeometry<'_>,
+    component: Component<'a>,
+    added: &BTreeSet<&str>,
+) -> Result<Component<'a>> {
+    spatial_neighbors(traffic, geometry, component, added).inspect_err(|err| {
+        if matches!(err, Error::Validation { stage, .. } if *stage == MISSING_NEIGHBOR)
+            && let Some(neighbors) = geometry.arrival_programs.and_then(|p| p.neighbors)
+        {
+            neighbors
+                .borrow_mut()
+                .shape
+                .extend(added.iter().map(|id| (*id).to_owned()));
+        }
+    })
+}
+
+fn spatial_neighbors<'a>(
+    traffic: &'a TrafficPackage,
+    geometry: EdgeGeometry<'_>,
     mut component: Component<'a>,
     added: &BTreeSet<&str>,
 ) -> Result<Component<'a>> {
@@ -237,10 +258,23 @@ pub(super) fn include_neighbors<'a>(
         .map(|id| bounds_for(lanes[id]))
         .collect::<Result<Vec<_>>>()?;
     let mut nearby = BTreeSet::new();
+    let native_roads: HashSet<_> = added
+        .iter()
+        .filter(|id| geometry.native_rejection(id).is_some())
+        .filter_map(|id| lanes[id].road.as_deref())
+        .collect();
+    let mut siblings = BTreeSet::new();
     for lane in &geometry.full_traffic.lane_graph.edges {
         let bounds = bounds_for(lane)?;
-        if active.iter().any(|a| a.intersects(&bounds)) {
+        let sibling = lane
+            .road
+            .as_deref()
+            .is_some_and(|r| native_roads.contains(r));
+        if sibling || active.iter().any(|a| a.intersects(&bounds)) {
             let id = lane.id.as_str();
+            if sibling {
+                siblings.insert(id);
+            }
             let local = lanes
                 .get(id)
                 .ok_or_else(|| missing_neighbor(id, "neighbor outside input"))?;
@@ -283,7 +317,7 @@ pub(super) fn include_neighbors<'a>(
             .internal_edge_ids
             .iter()
             .any(|id| nearby.contains(id.as_str()))
-            || path_edges(path).any(|id| added.contains(id))
+            || path_edges(path).any(|id| added.contains(id) || siblings.contains(id))
             || junctions
                 .get(path.movement_id.as_str())
                 .is_some_and(|owner| affected_junctions.contains(owner))
@@ -294,15 +328,16 @@ pub(super) fn include_neighbors<'a>(
     let branches = branches::Branches::new(&geometry.full_traffic.maneuver_paths, |id| {
         added.contains(id)
     });
-    component
-        .paths
-        .extend(branches.users(&traffic.maneuver_paths)?);
+    component.paths.extend(branches.users(
+        &traffic.maneuver_paths,
+        geometry.arrival_programs.and_then(|p| p.neighbors),
+    )?);
     component.expand(traffic, |id| geometry.repair(id).is_err())
 }
 
-struct Trace {
-    source: Vec<Point>,
-    published: Vec<Point>,
+pub(super) struct Trace {
+    pub(super) source: Vec<Point>,
+    pub(super) published: Vec<Point>,
     external_length_m: Option<f64>,
     width_m: f64,
     bounds: Bounds,
@@ -317,7 +352,7 @@ impl Trace {
         }
     }
 
-    fn read(
+    pub(super) fn read(
         revision: &SharedNetworkRevision,
         lane: &LaneEdge,
         spatial: &SpatialEdge,
@@ -481,7 +516,10 @@ pub(in crate::output::emit) fn strict_conflicts(
     let branches = branches::Branches::new(&geometry.full_traffic.maneuver_paths, |id| {
         active.contains(id)
     });
-    let users = branches.users(&traffic.maneuver_paths)?;
+    let users = branches.users(
+        &traffic.maneuver_paths,
+        geometry.arrival_programs.and_then(|p| p.neighbors),
+    )?;
     let ids: HashSet<_> = traffic
         .maneuver_paths
         .iter()
@@ -518,6 +556,7 @@ pub(in crate::output::emit) fn check(
     cuts: &LaneCuts,
     recovered: &BTreeMap<String, geom::recovery::Candidate>,
     shared: &HashSet<&str>,
+    mode: &RecoveryMode<'_>,
 ) -> Result<BTreeMap<String, Box<ShapeReadback>>> {
     let requests = geometry
         .requests
@@ -541,16 +580,21 @@ pub(in crate::output::emit) fn check(
     };
     let mut contacts = contact::Contacts::default();
     let mut budgets = BTreeMap::new();
-    let checks_shape = |_: &str, c: &geom::recovery::Candidate| {
-        c.observation.strict_branch
+    let checks_shape = |id: &str, c: &geom::recovery::Candidate| {
+        geometry.native_rejection(id).is_some()
+            || c.observation.strict_branch
             || c.observation.source_deviation.is_some()
             || paired_turn::is_paired(&c.observation)
     };
     let branches = branches::Branches::new(context.full, |id| {
         recovered.get(id).is_some_and(|c| checks_shape(id, c))
     });
-    branches.users(context.local)?;
+    branches.users(
+        context.local,
+        geometry.arrival_programs.and_then(|p| p.neighbors),
+    )?;
     for (id, candidate) in recovered.iter().filter(|(id, c)| checks_shape(id, c)) {
+        let native = geometry.native_rejection(id);
         let trace = traces
             .get(id.as_str())
             .ok_or_else(|| mismatch(id, "shape publication"))?;
@@ -580,6 +624,14 @@ pub(in crate::output::emit) fn check(
         let authored = geom::recovery::line_points(&candidate.repaired.program)
             .ok_or_else(|| mismatch(id, "shape program"))?;
         let source = &geometry.curves[id.as_str()].centerline.points;
+        if native.is_some()
+            && (candidate.observation.source_deviation.is_none()
+                && deviation.upper_m > source_shape::MAX_ANCHOR_M
+                || shared.contains(id.as_str())
+                || trace.external_length_m.is_none())
+        {
+            return Err(mismatch(id, "native replacement profile or footprint"));
+        }
         if authored.first() != source.first()
             || authored.last() != source.last()
             || deviation.upper_m > source_shape::MAX_DEVIATION_M
@@ -614,7 +666,10 @@ pub(in crate::output::emit) fn check(
             None
         };
         let mut report = Box::new(ShapeReadback {
-            original_rejection: if strict_branch {
+            native_rejection: native.copied().map(Box::new),
+            original_rejection: if native.is_some() {
+                "native external LFCA exceeds source deviation limit"
+            } else if strict_branch {
                 "initial strict assignment changed split or merge meetings"
             } else if paired.is_some() {
                 "no complete independent turn assignment"
@@ -720,7 +775,17 @@ pub(in crate::output::emit) fn check(
     })?;
     // 来自同一机动的普通严格内边也可能在远端改变分流或合流的顺序。
     // 与真实使用方同件读回，固定分支只核对交会，不授予额外路幅资格。
-    branches.check(&traces, &mut budgets, &mut topology)?;
+    if let RecoveryMode::NativeTrial { alternatives, .. } = mode {
+        // 两条内边在外边枚举中均不变。外边或其他交会的反证仍拒绝本项。
+        // 可改选端必在整件 strict_conflicts 范围内，联选和终验均无此分支。
+        branches.walk(&traces, &mut budgets, &mut topology, |pair| {
+            pair.iter()
+                .all(|id| traces[*id].external_length_m.is_none())
+                && pair.iter().any(|id| alternatives.contains(*id))
+        })?;
+    } else {
+        branches.check(&traces, &mut budgets, &mut topology)?;
+    }
     // A 的改变也可能使固定 B 上的 AB 交点越过 BC。固定 B 与固定 C 的
     // 交会只作为排序锚点，不能用它们为 A 的新重叠提供授权。
     for id in topology.interior_lanes(geometry.full_traffic)? {

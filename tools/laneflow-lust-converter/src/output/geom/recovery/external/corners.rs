@@ -32,6 +32,7 @@ enum Ends {
     ReturnToSource,
     ProjectNear,
     Project,
+    BothChords,
 }
 const ENDS: [Ends; 5] = [
     Ends::Gradual,

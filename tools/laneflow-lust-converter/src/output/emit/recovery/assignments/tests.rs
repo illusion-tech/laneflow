@@ -669,6 +669,7 @@ fn qualify_signal_group_pairs(pair_count: u32, usable: std::ops::Range<u32>) -> 
         arrival_programs: None,
         pinned_layout: false,
         direction: GeometryDirectionProfile::Compact5Deg,
+        native: None,
     };
     let optional: BTreeMap<_, _> = traffic
         .maneuver_paths
