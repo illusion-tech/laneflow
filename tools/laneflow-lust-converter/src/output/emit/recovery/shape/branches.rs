@@ -103,9 +103,67 @@ impl<'a> Branches<'a> {
             }
         }
         if let Some(&id) = self.paths.keys().find(|id| !users.contains(**id)) {
-            return Err(mismatch(id, "missing split or merge maneuver"));
+            return Err(missing_neighbor(id, "missing split or merge maneuver"));
         }
         Ok(users)
+    }
+
+    fn compares(&self, ids: [&str; 2], remaining: &mut usize) -> Option<bool> {
+        // 查询一对失败边，不先展开所有分支的笛卡尔积。
+        // 记录前面各臂是否包含目标边，以及该臂是否参加本轮核验。
+        for group in self.groups.values() {
+            let mut seen = [false; 2];
+            let mut seen_active = [false; 2];
+            for (&arm, tails) in &group.all {
+                let mut found = [false; 2];
+                for tail in tails {
+                    *remaining = remaining.checked_sub(tail.len())?;
+                    for id in *tail {
+                        found[0] |= id == ids[0];
+                        found[1] |= id == ids[1];
+                    }
+                }
+                let active = group.active.contains_key(arm);
+                for (i, found) in found.into_iter().enumerate() {
+                    let j = 1 - i;
+                    if found && (seen_active[j] || active && seen[j]) {
+                        return Some(true);
+                    }
+                }
+                for (i, found) in found.into_iter().enumerate() {
+                    seen[i] |= found;
+                    seen_active[i] |= active && found;
+                }
+            }
+        }
+        Some(false)
+    }
+
+    pub(super) fn neighbor_error(
+        &self,
+        ids: [&str; 2],
+        traces: [&Trace; 2],
+        error: proximity::Rejection,
+        remaining: &mut usize,
+    ) -> Error {
+        let [a, b] = ids;
+        if matches!(
+            error,
+            proximity::Rejection::Unproven
+                | proximity::Rejection::NewOverlap
+                | proximity::Rejection::ChangedMeetings
+        ) && self.compares(ids, remaining) == Some(true)
+            && matches!(
+                proximity::fixed_events(traces[0].view(), traces[1].view(), remaining),
+                Err(proximity::Rejection::ChangedMeetings)
+            )
+        {
+            return Error::Validation {
+                stage: BRANCH_MEETINGS,
+                message: format!("{a}: neighbor {b}: ChangedMeetings"),
+            };
+        }
+        mismatch(a, &format!("neighbor {b}: {error:?}"))
     }
 
     pub(super) fn check(

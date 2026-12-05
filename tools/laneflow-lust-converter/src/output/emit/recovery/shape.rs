@@ -477,9 +477,14 @@ pub(in crate::output::emit) fn check(
     };
     let mut contacts = contact::Contacts::default();
     let mut budgets = BTreeMap::new();
-    for (id, candidate) in recovered.iter().filter(|(_, c)| {
+    let checks_shape = |_: &str, c: &geom::recovery::Candidate| {
         c.observation.source_deviation.is_some() || paired_turn::is_paired(&c.observation)
-    }) {
+    };
+    let branches = branches::Branches::new(context.full, |id| {
+        recovered.get(id).is_some_and(|c| checks_shape(id, c))
+    });
+    branches.users(context.local)?;
+    for (id, candidate) in recovered.iter().filter(|(id, c)| checks_shape(id, c)) {
         let trace = traces
             .get(id.as_str())
             .ok_or_else(|| mismatch(id, "shape publication"))?;
@@ -580,7 +585,14 @@ pub(in crate::output::emit) fn check(
                 {
                     let (check, domain) =
                         proximity::retained_domain([trace.view(), b.view()], &mut remaining)
-                            .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+                            .map_err(|err| {
+                                branches.neighbor_error(
+                                    [id, other],
+                                    [trace, b],
+                                    err,
+                                    &mut remaining,
+                                )
+                            })?;
                     (check, None, None, Some(domain))
                 }
                 Err(proximity::Rejection::NewOverlap | proximity::Rejection::Unproven)
@@ -588,7 +600,9 @@ pub(in crate::output::emit) fn check(
                 {
                     let (check, witness) = contacts
                         .check([id, other], &context, &mut remaining)
-                        .map_err(|err| mismatch(id, &format!("neighbor {other}: {err:?}")))?;
+                        .map_err(|err| {
+                            branches.neighbor_error([id, other], [trace, b], err, &mut remaining)
+                        })?;
                     if let Some(w) = &witness {
                         topology.record(
                             w.edges.each_ref().map(String::as_str),
@@ -598,13 +612,14 @@ pub(in crate::output::emit) fn check(
                     }
                     (check, None, witness, None)
                 }
-                Err(proximity::Rejection::ChangedMeetings) if topology.branch_pair(id, other) => {
-                    return Err(Error::Validation {
-                        stage: BRANCH_MEETINGS,
-                        message: format!("{id}: neighbor {other}: ChangedMeetings"),
-                    });
+                Err(err) => {
+                    return Err(branches.neighbor_error(
+                        [id, other],
+                        [trace, b],
+                        err,
+                        &mut remaining,
+                    ));
                 }
-                Err(err) => return Err(mismatch(id, &format!("neighbor {other}: {err:?}"))),
             };
             topology.record([id, other], &check.meetings, &mut report)?;
             report.neighbors.insert(
@@ -627,8 +642,6 @@ pub(in crate::output::emit) fn check(
     })?;
     // 来自同一机动的普通严格内边也可能在远端改变分流或合流的顺序。
     // 与真实使用方同件读回，固定分支只核对交会，不授予额外路幅资格。
-    let branches = branches::Branches::new(context.full, |id| result.contains_key(id));
-    branches.users(context.local)?;
     branches.check(&traces, &mut budgets, &mut topology)?;
     // A 的改变也可能使固定 B 上的 AB 交点越过 BC。固定 B 与固定 C 的
     // 交会只作为排序锚点，不能用它们为 A 的新重叠提供授权。
