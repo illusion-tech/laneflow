@@ -238,7 +238,7 @@ impl<'a> Branches<'a> {
                                 continue;
                             }
                             let ends = match (
-                                compare([u, v], [x, y], remaining, topology),
+                                compare(owner, [u, v], [x, y], remaining, topology),
                                 clashes.as_deref_mut(),
                             ) {
                                 (
@@ -269,6 +269,7 @@ impl<'a> Branches<'a> {
 }
 
 fn compare(
+    owner: &str,
     ids: [&str; 2],
     traces: [&Trace; 2],
     remaining: &mut usize,
@@ -291,7 +292,7 @@ fn compare(
             mismatch(a, &reason)
         }
     })?;
-    let ends = topology.anchors(ids, &events);
+    let ends = topology.anchors(owner, ids, &events);
     topology.confirm_branch(ids);
     Ok(ends)
 }
