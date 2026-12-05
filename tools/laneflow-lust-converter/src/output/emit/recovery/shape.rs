@@ -19,7 +19,7 @@ pub(super) const BRANCH_MEETINGS: &str = "maneuver branch meetings";
 const GEOMETRY_BUDGET: usize = 32_000_000;
 pub(super) const MISSING_NEIGHBOR: &str = "missing local neighbor";
 
-fn missing_neighbor(id: &str, field: &str) -> Error {
+pub(super) fn missing_neighbor(id: &str, field: &str) -> Error {
     Error::Validation {
         stage: MISSING_NEIGHBOR,
         message: format!("{id}: {field} mismatch"),
@@ -328,9 +328,10 @@ fn spatial_neighbors<'a>(
     let branches = branches::Branches::new(&geometry.full_traffic.maneuver_paths, |id| {
         added.contains(id)
     });
-    component
-        .paths
-        .extend(branches.users(&traffic.maneuver_paths)?);
+    component.paths.extend(branches.users(
+        &traffic.maneuver_paths,
+        geometry.arrival_programs.and_then(|p| p.neighbors),
+    )?);
     component.expand(traffic, |id| geometry.repair(id).is_err())
 }
 
@@ -515,7 +516,10 @@ pub(in crate::output::emit) fn strict_conflicts(
     let branches = branches::Branches::new(&geometry.full_traffic.maneuver_paths, |id| {
         active.contains(id)
     });
-    let users = branches.users(&traffic.maneuver_paths)?;
+    let users = branches.users(
+        &traffic.maneuver_paths,
+        geometry.arrival_programs.and_then(|p| p.neighbors),
+    )?;
     let ids: HashSet<_> = traffic
         .maneuver_paths
         .iter()
@@ -585,7 +589,10 @@ pub(in crate::output::emit) fn check(
     let branches = branches::Branches::new(context.full, |id| {
         recovered.get(id).is_some_and(|c| checks_shape(id, c))
     });
-    branches.users(context.local)?;
+    branches.users(
+        context.local,
+        geometry.arrival_programs.and_then(|p| p.neighbors),
+    )?;
     for (id, candidate) in recovered.iter().filter(|(id, c)| checks_shape(id, c)) {
         let native = geometry.native_rejection(id);
         let trace = traces
