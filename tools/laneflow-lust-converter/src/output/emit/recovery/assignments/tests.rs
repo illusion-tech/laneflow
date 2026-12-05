@@ -39,7 +39,7 @@ fn first_256_fail(first: u8) -> String {
     )
     .unwrap_err();
     assert_eq!(calls, 256);
-    assert_eq!(budget.pool_rejected, first == 4);
+    assert_eq!(budget.stop == Stop::PoolRejected, first == 4);
     error.to_string()
 }
 
@@ -221,7 +221,7 @@ fn paired_retry_uses_the_remaining_budget_and_never_hides_verification_drift() {
         |_| Err(reject("original assignment")),
     )
     .unwrap_err();
-    assert!(budget.pool_rejected);
+    assert!(budget.stop == Stop::PoolRejected);
     let pairs = [("a", vec![0, 1]), ("b", vec![0, 1])];
     let followers = BTreeMap::from([("b", "a")]);
     let error = select_retained(&pairs, &followers, &mut budget, reject, |choices| {
@@ -231,7 +231,7 @@ fn paired_retry_uses_the_remaining_budget_and_never_hides_verification_drift() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("assignment_budget_stopped"));
-    assert!(!budget.pool_rejected);
+    assert!(budget.stop != Stop::PoolRejected);
 
     let mut budget = AssignmentBudget::default();
     let mut bytes = 0;
@@ -242,5 +242,128 @@ fn paired_retry_uses_the_remaining_budget_and_never_hides_verification_drift() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("LFCA changed"));
-    assert!(!budget.pool_rejected);
+    assert!(budget.stop == Stop::VerificationFailed);
+}
+
+#[test]
+fn each_optional_pair_can_remain_independent_with_the_same_assignment_budget() {
+    let fixed = BTreeMap::from([("f", "e")]);
+    let optional = BTreeMap::from([("b", "a"), ("d", "c")]);
+    let mut pools = [
+        ("a", vec![0]),
+        ("b", vec![0]),
+        ("c", vec![0]),
+        ("d", vec![0]),
+        ("e", vec![3]),
+        ("f", vec![3]),
+    ];
+    let original = pools.clone();
+    let paired = BTreeMap::from([
+        ("a", vec![1]),
+        ("b", vec![1]),
+        ("c", vec![2]),
+        ("d", vec![2]),
+    ]);
+    for (winner, remaining, attempts) in [
+        ([1, 2], 3, 1),
+        ([1, 0], 3, 2),
+        ([0, 2], 3, 3),
+        ([0, 2], 2, 2),
+        ([0, 0], 3, 3),
+    ] {
+        let mut budget = AssignmentBudget {
+            used: MAX_ASSIGNMENTS - remaining,
+            ..Default::default()
+        };
+        let mut visited = Vec::new();
+        let result = select_pairings(
+            &mut pools,
+            &fixed,
+            paired.clone(),
+            &optional,
+            &mut budget,
+            |pools, followers, changed, budget| {
+                let sides = [pools[0].1[0], pools[2].1[0]];
+                visited.push(sides);
+                assert_eq!(followers["f"], "e");
+                for ((&last, &first), &value) in optional.iter().zip(&sides) {
+                    assert_eq!(followers.contains_key(last), value != 0);
+                    assert_eq!(changed.contains(first), value != 0);
+                    assert_eq!(changed.contains(last), value != 0);
+                }
+                select_retained(pools, followers, budget, reject, |choices| {
+                    let values: Vec<_> = choices.iter().map(|(_, value)| **value).collect();
+                    assert_eq!(values, [sides[0], sides[0], sides[1], sides[1], 3, 3]);
+                    if sides == winner {
+                        Ok(vec![1])
+                    } else {
+                        Err(reject("wrong pairing"))
+                    }
+                })
+            },
+        );
+        assert_eq!(pools, original);
+        assert_eq!(visited, [[1, 2], [1, 0], [0, 2]][..attempts]);
+        assert_eq!(budget.used, MAX_ASSIGNMENTS - remaining + attempts);
+        if remaining == 2 {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("assignment_budget_stopped")
+            );
+            assert!(budget.stop != Stop::PoolRejected);
+        } else if winner == [0, 0] {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("retained_pool_rejected")
+            );
+            assert!(budget.stop == Stop::PoolRejected);
+        } else {
+            let selected = result.unwrap();
+            assert_eq!([selected["a"], selected["c"]], winner);
+        }
+    }
+}
+
+#[test]
+fn strict_recompilation_failures_propagate_before_shape_retry_even_on_the_last_assignment() {
+    for (at, drift, used) in [
+        (2, false, 0),
+        (3, false, 0),
+        (2, true, 0),
+        (3, true, MAX_ASSIGNMENTS - 1),
+    ] {
+        let mut budget = AssignmentBudget {
+            used,
+            ..Default::default()
+        };
+        let mut calls = 0;
+        let error = select_retained(
+            &[("a", vec![0, 1])],
+            &BTreeMap::new(),
+            &mut budget,
+            reject,
+            |_| {
+                calls += 1;
+                if calls != at {
+                    Ok(vec![1])
+                } else if drift {
+                    Ok(vec![2])
+                } else {
+                    Err(reject("recompile error"))
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls, at);
+        assert_eq!(budget.used, used + 1);
+        let original = error.to_string();
+        assert_eq!(
+            budget.allow_shape_retry(error).unwrap_err().to_string(),
+            original
+        );
+    }
 }
