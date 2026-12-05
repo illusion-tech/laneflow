@@ -212,25 +212,34 @@ impl<'a> Check<'a> {
     pub(super) fn order_conflicts(self) -> Result<Vec<BTreeSet<String>>> {
         let mut conflicts = BTreeSet::new();
         for (id, mut events) in self.events {
-            let neighbors = reversed_neighbors(&mut events).ok_or_else(|| {
+            let (published, ranks) = crossing_order(&mut events).ok_or_else(|| {
                 mismatch(&id, "unproven order of crossings with different neighbors")
             })?;
-            if neighbors.is_empty() {
+            if published.is_sorted() {
                 continue;
             }
-            // 普通交叉也要满足相同的次序约束。只有两侧的交会都已由
-            // 完整分支遍历核对，才能把反证交给分合流联选或启用重排。
-            if neighbors.iter().any(|other| {
-                !self
-                    .visited
-                    .get(&lane_pair(&id, other))
-                    .is_some_and(|v| v.branch)
-            }) {
-                return Err(mismatch(&id, "crossing order reversed across neighbors"));
+            let mut preceding = BTreeSet::new();
+            for ((neighbor, _), rank) in events.iter().zip(ranks) {
+                for &earlier in preceding.range(rank + 1..) {
+                    let (other, _) = &events[published[earlier]];
+                    // 同一条边可有多个独立逆序。每个反证只约束实际参与的边，
+                    // 让只有一个可变参与者的反证在枚举前排除原选项。
+                    if [neighbor, other].into_iter().any(|edge| {
+                        !self
+                            .visited
+                            .get(&lane_pair(&id, edge))
+                            .is_some_and(|v| v.branch)
+                    }) {
+                        return Err(mismatch(&id, "crossing order reversed across neighbors"));
+                    }
+                    conflicts.insert(BTreeSet::from([
+                        id.clone(),
+                        neighbor.clone(),
+                        other.clone(),
+                    ]));
+                }
+                preceding.insert(rank);
             }
-            let mut participants = neighbors;
-            participants.insert(id);
-            conflicts.insert(participants);
         }
         Ok(conflicts.into_iter().collect())
     }
@@ -240,7 +249,7 @@ fn lane_pair(a: &str, b: &str) -> [String; 2] {
     [a.min(b).to_owned(), a.max(b).to_owned()]
 }
 
-fn reversed_neighbors(events: &mut [(String, [Station; 2])]) -> Option<BTreeSet<String>> {
+fn crossing_order(events: &mut [(String, [Station; 2])]) -> Option<(Vec<usize>, Vec<usize>)> {
     let order = |a: Station, b: Station| {
         if a.value == b.value {
             std::cmp::Ordering::Equal
@@ -263,27 +272,10 @@ fn reversed_neighbors(events: &mut [(String, [Station; 2])]) -> Option<BTreeSet<
         return None;
     }
     let mut ranks = vec![0; events.len()];
-    for (rank, i) in published.into_iter().enumerate() {
+    for (rank, &i) in published.iter().enumerate() {
         ranks[i] = rank;
     }
-    // 参与反转的交会必有先行交会的发布名次更大，或后续交会的发布名次更小。
-    // 前后各扫一遍即可收齐参与者，无须逐对枚举所有反转。
-    let mut earlier_max = 0;
-    let mut later_min = usize::MAX;
-    let mut result = BTreeSet::new();
-    for ((neighbor, _), &rank) in events.iter().zip(&ranks) {
-        if earlier_max > rank {
-            result.insert(neighbor.clone());
-        }
-        earlier_max = earlier_max.max(rank);
-    }
-    for ((neighbor, _), &rank) in events.iter().zip(&ranks).rev() {
-        if later_min < rank {
-            result.insert(neighbor.clone());
-        }
-        later_min = later_min.min(rank);
-    }
-    Some(result)
+    Some((published, ranks))
 }
 
 #[cfg(test)]
@@ -390,12 +382,10 @@ mod tests {
         };
         assert_eq!(
             check(true).order_conflicts().unwrap(),
-            vec![BTreeSet::from([
-                "a".into(),
-                "b".into(),
-                "c".into(),
-                "d".into()
-            ])]
+            vec![
+                BTreeSet::from(["a".into(), "b".into(), "c".into()]),
+                BTreeSet::from(["a".into(), "b".into(), "d".into()]),
+            ]
         );
         assert!(matches!(
             check(true).finish(),
@@ -413,5 +403,38 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn eight_independent_reversals_keep_eight_separate_constraints() {
+        let center = [[0., 0., 0.], [50., 0., 0.]];
+        let center = proximity::Lane {
+            source: &center,
+            published: &center,
+            width_m: 1.,
+        };
+        let requests = RequestBindings::default();
+        let mut check = Check::new(&[], &requests);
+        let mut expected = Vec::new();
+        for i in 0..8 {
+            let x = 2. + f64::from(i) * 5.;
+            let anchor = format!("anchor-{i}");
+            let moved = format!("moved-{i}");
+            for (id, before, after) in [(&anchor, x, x), (&moved, x + 0.02, x - 0.02)] {
+                let source = [[before, 0., -1.], [before, 0., 1.]];
+                let published = [[after, 0., -1.], [after, 0., 1.]];
+                let neighbor = proximity::Lane {
+                    source: &source,
+                    published: &published,
+                    width_m: 1.,
+                };
+                let events = proximity::fixed_events(center, neighbor, &mut 10_000).unwrap();
+                assert_eq!(events.len(), 1);
+                check.anchors(["center", id], &events);
+                check.confirm_branch(["center", id]);
+            }
+            expected.push(BTreeSet::from(["center".into(), anchor, moved]));
+        }
+        assert_eq!(check.order_conflicts().unwrap(), expected);
     }
 }
