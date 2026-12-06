@@ -169,13 +169,7 @@ impl StrictJoint {
             |id| recovered.get(id).is_some_and(|c| !ordinary(c)),
             |component, added| shape::include_neighbors(traffic, geometry, component, added),
         )?;
-        let corridors = corridors::parallel_groups(
-            &traffic.lane_graph.edges,
-            geometry.curves,
-            geometry.clamps,
-            geometry.pinned_layout,
-            arrivals,
-        )?;
+        let corridors = corridors::parallel_groups(&traffic.lane_graph.edges, geometry, arrivals)?;
         let mut selected = recovered.clone();
         for component in groups {
             let violations = issues

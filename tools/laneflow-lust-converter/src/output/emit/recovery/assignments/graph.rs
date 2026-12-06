@@ -17,13 +17,7 @@ pub(super) fn prepare<'a>(
         let fixed_ids = fixed.iter().flatten().copied().collect::<BTreeSet<_>>();
         component.edges.extend(fixed_ids.iter().copied());
         let part = component.clip(traffic);
-        let local_groups = corridors::parallel_groups(
-            &part.lane_graph.edges,
-            geometry.curves,
-            geometry.clamps,
-            geometry.pinned_layout,
-            arrivals,
-        )?;
+        let local_groups = corridors::parallel_groups(&part.lane_graph.edges, geometry, arrivals)?;
         if members(&local_groups, &component.edges) != fixed {
             return Err(reject("fixed corridor membership changed in the component"));
         }

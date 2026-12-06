@@ -66,7 +66,6 @@ pub(crate) fn splice(
     internal: &mut HashSet<String>,
     replacements: Vec<JunctionReplacement>,
     gate_points: &BTreeMap<String, usize>,
-    arrivals: &Arrivals,
 ) -> Result<JunctionSplice> {
     let mut joins = BTreeMap::<String, Joins>::new();
     let mut planned = BTreeMap::new();
@@ -144,10 +143,9 @@ pub(crate) fn splice(
         let lane_index = index(&lane_indices, &id)?;
         let spatial_index = index(&spatial_indices, &id)?;
         let source = traffic.lane_graph.edges[lane_index].clone();
-        let road = source
-            .road
-            .as_ref()
-            .ok_or_else(|| invalid(&id, "attachment lane is not external"))?;
+        if source.road.is_none() {
+            return Err(invalid(&id, "attachment lane is not external"));
+        }
         let points = &spatial.edges[spatial_index].centerline.points;
         let first = JunctionStation {
             chord: 0,
@@ -177,13 +175,6 @@ pub(crate) fn splice(
             arrival: None,
         };
         if prefix_cut || suffix_cut {
-            // 到达位置仍由来源站位确定，发射器不能把原始比例重新套到缩短的边。
-            if arrivals.roads.contains_key(road) {
-                return Err(invalid(
-                    &id,
-                    "moved attachment requires source arrival mapping",
-                ));
-            }
             if suffix_cut
                 && traffic
                     .signals
@@ -630,7 +621,6 @@ impl JunctionTrial<'_> {
             internal,
             self.replacements,
             &self.gate_points,
-            arrivals,
         )?;
         add_split_gates(traffic, &splice, &self.gate_points)?;
         if self.yield_policy.is_some() {

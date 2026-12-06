@@ -20,7 +20,7 @@ use crate::{
     convert::arrival::Arrivals,
     output::{
         geom,
-        model::{SpatialPackage, TrafficPackage},
+        model::{LaneEdge, SpatialPackage, TrafficPackage},
     },
     source::LUST_COMMIT,
     sumo::{LUST_FRAME_ID, SUMO_ID_PREFIX},
@@ -764,7 +764,19 @@ struct EdgeGeometry<'a> {
     direction: GeometryDirectionProfile,
 }
 
-impl EdgeGeometry<'_> {
+impl<'a> EdgeGeometry<'a> {
+    fn retained_part(&self, id: &str) -> Option<&'a junction_regeneration::SourcePart> {
+        self.regeneration?
+            .source_parts
+            .get(id)
+            .filter(|part| part.lane == id)
+    }
+
+    fn source_interval(&self, lane: &LaneEdge) -> [f64; 2] {
+        self.retained_part(&lane.id)
+            .map_or([0.0, lane.length], |part| [part.from_m, part.to_m])
+    }
+
     fn repair(&self, id: &str) -> Result<geom::RepairedCurve> {
         if let Some(curve) = self.regeneration.and_then(|plan| plan.curves.get(id)) {
             return Ok(curve.clone());
@@ -806,20 +818,16 @@ fn add_edges<'a>(
     let EdgeGeometry {
         curves: curve_by_edge,
         approaches: approach_edges,
-        clamps,
         ..
     } = geometry_sources;
+    #[cfg(test)]
+    let clamps = geometry_sources.clamps;
     let mut cuts = LaneCuts::default();
     let mut standalone = HashMap::new();
     let frame = re::CanonicalFrameReference::local(LUST_FRAME_ID)?;
     let groups = if diagnostics.is_none() {
-        let groups = corridors::parallel_groups(
-            &traffic.lane_graph.edges,
-            curve_by_edge,
-            clamps,
-            geometry_sources.pinned_layout,
-            arrivals,
-        )?;
+        let groups =
+            corridors::parallel_groups(&traffic.lane_graph.edges, geometry_sources, arrivals)?;
         #[cfg(test)]
         if matches!(mode, RecoveryMode::Network) {
             observe::record_corridors(
@@ -971,7 +979,7 @@ fn add_edges<'a>(
                     builder,
                     &frame,
                     geometry,
-                    curve_by_edge,
+                    geometry_sources,
                     arrivals,
                     &mut cuts,
                 )?;
@@ -982,11 +990,8 @@ fn add_edges<'a>(
             .arrival_programs
             .is_some_and(|p| p.uncut.contains(&edge.id.as_str()))
         {
-            if let Some(part) = geometry_sources
-                .regeneration
-                .and_then(|plan| plan.source_parts.get(&edge.id))
-            {
-                cuts.map_retained_lane(arrivals, edge, spatial, &geometry, &key, part)?;
+            if let Some(part) = geometry_sources.retained_part(&edge.id) {
+                cuts.map_retained_lane(arrivals, edge, spatial, (&geometry, &key, 0.0), part)?;
             } else if recovered
                 .get(&edge.id)
                 .is_some_and(|c| c.observation.source_deviation.is_some())

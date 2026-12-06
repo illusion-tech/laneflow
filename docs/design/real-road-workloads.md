@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-06"
+revised_date = "2026-12-07"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
@@ -493,6 +493,16 @@ DUE 记录单独编译，来源位置为 51,235 毫米。使用来源车型 `pas
 在原图路口轮廓与名义车道带模型内，有从 A 上游起弯、在入口内候让的连续
 曲率候选。隔离的乘用车扫掠与规范弦量化只用于导引实现，正式验收须覆盖
 完整使用方、实际让行控制及编译 LFCA。
+
+固定来源试验在默认 2° 档将七条重生成机动与 `-28070` 的真实下游接续
+合编成一份 LFCA。三条对向直行分别验证了 `passenger1` 的区外候让、
+对向车尾清空与左转通过。重生成后的局部点列按原车道绝对站位映射到达切点，
+从同一 LFCA 复核 50 mm 位置预算；路线求解须到达该切点，缺少可达片段时拒绝
+交付。固定一万车人口中有一辆在 `-30892#2` 的 **3.965 m** 结束行程。
+七条机动试验的入口保留至 **3.660 m**。把该站位纳入规划约束后，
+`-30892#2_0` 的直行候选可从 **5.490 m** 接入，原左转曲线保持相同。
+该站位仍须结合来源前驱和完整 DUE 路线编译后验证可达性。右转
+`:-158_4_0` 和六车型共同通过仍待验证。
 
 
 **原成功内部边的方向接缝。** 当两条车道各自能生成几何、同一机动却被编译器判为方向
@@ -1202,8 +1212,12 @@ v1 只接受已复核的 201 个 static controllers：
 
 - network controller ID 与 `tll.static.xml` 必须精确闭合；
 - 每个 phase duration 必须严格正，并按精确 source decimal 转为整数毫秒；
-- `G/g -> Green`、`y/u -> Yellow`、`r/o/O -> Red`；SUMO major/minor green 的
-  让行差异不能由 current LaneFlow static indication 表达，必须在转换报告中记录；
+- `G/g -> Green`、`y/u -> Yellow`、`r/o/O -> Red`。转换报告的
+  `health.sourceSignalAuthority` 按来源连接、规范化机动与信号组记录每个相位
+  的绿灯通行权。保护绿灯为 `protected`，让行绿灯为 `permissive`，其他相位为空。
+  固定 LuST 的 2,341 条受控连接中有 411 条会切换两种绿灯通行权。
+  例如 `-11042` 的第 13 号连接在部分相位对对向直行让行，在另一相位受保护。
+  执行制品仍只保留灯色，整网重生成的验收需要同一修订执行这些相位的通行权；
 - group 由“全部 phases 中状态向量相同的受控 connection 等价类”确定，成员
   connection 的字典序决定稳定 group ID；
 - 每个受控 (from_edge, from_lane) 各生成一条 edge-end StopLine（`edge_id =

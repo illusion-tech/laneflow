@@ -30,7 +30,9 @@ pub(super) fn check_destinations(
     selected: &[PopulationRecord],
 ) {
     let programs = parse_tll_static_xml(signal_xml).unwrap();
-    let (signals, _) = convert_signals(network, &programs, &topology.path_by_connection).unwrap();
+    let signals = convert_signals(network, &programs, &topology.path_by_connection)
+        .unwrap()
+        .signals;
     let stops: HashSet<_> = signals
         .stop_lines
         .into_iter()

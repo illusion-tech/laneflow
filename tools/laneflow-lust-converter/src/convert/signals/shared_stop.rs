@@ -93,13 +93,14 @@ fn shared_stop_requires_the_exact_source_lane_and_normalized_path() {
         .unwrap()
         .path_by_connection;
     let through = ("west".to_owned(), 0, "east".to_owned(), 0);
-    let (expected, _) = convert_signals(&network, &tll, &paths).unwrap();
+    let expected = convert_signals(&network, &tll, &paths).unwrap();
     network.connections.reverse();
-    let (permuted, _) = convert_signals(&network, &tll, &paths).unwrap();
+    let permuted = convert_signals(&network, &tll, &paths).unwrap();
     assert_eq!(
-        serde_json::to_value(permuted).unwrap(),
-        serde_json::to_value(expected).unwrap()
+        serde_json::to_value(permuted.signals).unwrap(),
+        serde_json::to_value(expected.signals).unwrap()
     );
+    assert_eq!(permuted.phase_authority, expected.phase_authority);
     paths.remove(&through).unwrap();
     assert!(
         convert_signals(&network, &tll, &paths)
@@ -121,7 +122,7 @@ fn shared_stop_requires_the_exact_source_lane_and_normalized_path() {
     let paths = normalize_junctions(&network, &StubWeldGate::Unrestricted)
         .unwrap()
         .path_by_connection;
-    let (signals, _) = convert_signals(&network, &tll, &paths).unwrap();
+    let signals = convert_signals(&network, &tll, &paths).unwrap().signals;
     assert_eq!(signals.stop_lines.len(), 1);
     assert_eq!(signals.maneuver_gates.len(), 1);
     assert!(
@@ -130,4 +131,50 @@ fn shared_stop_requires_the_exact_source_lane_and_normalized_path() {
             .group_id()
             .is_some()
     );
+}
+
+#[test]
+fn phase_green_authority_stays_with_normalized_maneuvers() {
+    use SignalGreenAuthority::{Permissive, Protected};
+
+    let network = parse_sumo_network_xml(NET).unwrap();
+    let programs = parse_tll_static_xml(&TLL.replace(r#"state="Gr""#, r#"state="Gg""#)).unwrap();
+    let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
+    let converted = convert_signals(&network, &programs, &topology.path_by_connection).unwrap();
+    assert_eq!(converted.phase_authority.len(), 2);
+    let controlled = |link_index| {
+        converted
+            .phase_authority
+            .iter()
+            .find(|arm| arm.link_index == link_index)
+            .expect("source link has a normalized arm")
+    };
+    let through = controlled(0);
+    let turn = controlled(1);
+    assert_eq!(turn.controller_id, "J");
+    assert_eq!(turn.maneuver_path_id, "sumo:J:west_0-to-south_0::J_1_0");
+    assert_ne!(through.signal_group_id, turn.signal_group_id);
+    assert_eq!(
+        through.phase_green_authority,
+        [Some(Protected), None, None, None]
+    );
+    assert_eq!(
+        turn.phase_green_authority,
+        [Some(Permissive), None, Some(Protected), None]
+    );
+
+    let controller = &converted.signals.controllers[0];
+    let turn_aspects: Vec<_> = controller
+        .phases
+        .iter()
+        .map(|phase| {
+            phase
+                .states
+                .iter()
+                .find(|state| state.group_id == turn.signal_group_id)
+                .expect("turn group in every phase")
+                .aspect
+        })
+        .collect();
+    assert_eq!(turn_aspects, ["green", "red", "green", "yellow"]);
 }

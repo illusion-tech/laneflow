@@ -17,66 +17,88 @@ pub(crate) enum SweepRejection {
     WorkLimit,
 }
 
-/// 使用五次曲线的后轴轨迹核查完整车型包络。每个区间连续核验，工作量由
-/// 调用方限制。可行驶面的内边拼接必须由来源及其使用方给出。
-pub(crate) fn certify_sweep(
-    controls: [[f64; 3]; 6],
-    surface: &[Vec<[f64; 2]>],
-    geometry: RoadVehicleGeometry,
-    length_mm: u32,
-    speed_m_s: f64,
-    work: &mut usize,
-) -> Result<(), SweepRejection> {
-    if geometry.validate(length_mm).is_err()
-        || !speed_m_s.is_finite()
-        || speed_m_s < 0.0
-        || surface.is_empty()
-        || surface
-            .iter()
-            .any(|ring| ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()))
-        || controls
-            .iter()
-            .any(|p| p[1] != controls[0][1] || p.iter().any(|v| !v.is_finite()))
-    {
-        return Err(SweepRejection::InvalidInput);
-    }
-    let boundary = exposed_edges(surface, work)?;
-    let points = controls.map(|p| [p[0], p[2]]);
-    let velocity = derivative::<6, 5>(points);
-    let acceleration = derivative::<5, 4>(velocity);
-    let jerk = derivative::<4, 3>(acceleration);
-    let snap = derivative::<3, 2>(jerk);
-    let rear = f64::from(geometry.rear_overhang_mm) / 1_000.0;
-    let front = f64::from(length_mm) / 1_000.0 - rear;
-    let half_width = f64::from(geometry.width_mm) / 2_000.0;
-    let sweep = Sweep {
-        surface,
-        boundary,
-        points,
-        velocity,
-        acceleration,
-        jerk,
-        derivative_limits: [
-            hull_radius(acceleration),
-            hull_radius(jerk),
-            hull_radius(snap),
-        ],
-        wheelbase: f64::from(geometry.wheelbase_mm) / 1_000.0,
-        half_length: (front + rear) * 0.5,
-        body_center_offset: (front - rear) * 0.5,
-        half_width,
-        rear_axle_radius: front.max(rear).hypot(half_width),
-        max_steering: f64::from(geometry.max_steering_angle_rad),
-        max_rate: f64::from(geometry.max_steering_rate_rad_s),
-        speed_m_s,
-        edge_work: surface.iter().map(Vec::len).sum::<usize>(),
-    };
-    sweep.interval(0.0, 1.0, 0, work)
+/// 路面的外边界只依赖原始面。准备后可以在同一机动的候选和车型之间复用。
+pub(crate) struct SweepSurface<'a> {
+    rings: &'a [Vec<Point>],
+    boundary: Vec<(Point, Point)>,
+    ring_edges: usize,
 }
 
+impl<'a> SweepSurface<'a> {
+    /// 在计算并集的外边界时消耗调用方提供的额度。
+    pub(crate) fn prepare(
+        rings: &'a [Vec<Point>],
+        work: &mut usize,
+    ) -> Result<Self, SweepRejection> {
+        if rings.is_empty()
+            || rings
+                .iter()
+                .any(|ring| ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()))
+        {
+            return Err(SweepRejection::InvalidInput);
+        }
+        Ok(Self {
+            rings,
+            boundary: exposed_edges(rings, work)?,
+            ring_edges: rings.iter().map(Vec::len).sum(),
+        })
+    }
+
+    /// 使用五次曲线的后轴轨迹核查完整车型包络。每个区间连续核验，
+    /// 候选各自消耗验证额度。
+    pub(crate) fn certify(
+        &self,
+        controls: [[f64; 3]; 6],
+        geometry: RoadVehicleGeometry,
+        length_mm: u32,
+        speed_m_s: f64,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        if geometry.validate(length_mm).is_err()
+            || !speed_m_s.is_finite()
+            || speed_m_s < 0.0
+            || controls
+                .iter()
+                .any(|p| p[1] != controls[0][1] || p.iter().any(|v| !v.is_finite()))
+        {
+            return Err(SweepRejection::InvalidInput);
+        }
+        let points = controls.map(|p| [p[0], p[2]]);
+        let velocity = derivative::<6, 5>(points);
+        let acceleration = derivative::<5, 4>(velocity);
+        let jerk = derivative::<4, 3>(acceleration);
+        let snap = derivative::<3, 2>(jerk);
+        let rear = f64::from(geometry.rear_overhang_mm) / 1_000.0;
+        let front = f64::from(length_mm) / 1_000.0 - rear;
+        let half_width = f64::from(geometry.width_mm) / 2_000.0;
+        let sweep = Sweep {
+            surface: self.rings,
+            boundary: &self.boundary,
+            points,
+            velocity,
+            acceleration,
+            jerk,
+            derivative_limits: [
+                hull_radius(acceleration),
+                hull_radius(jerk),
+                hull_radius(snap),
+            ],
+            wheelbase: f64::from(geometry.wheelbase_mm) / 1_000.0,
+            half_length: (front + rear) * 0.5,
+            body_center_offset: (front - rear) * 0.5,
+            half_width,
+            rear_axle_radius: front.max(rear).hypot(half_width),
+            max_steering: f64::from(geometry.max_steering_angle_rad),
+            max_rate: f64::from(geometry.max_steering_rate_rad_s),
+            speed_m_s,
+            edge_work: self.ring_edges,
+        };
+        sweep.interval(0.0, 1.0, 0, work)
+    }
+}
 struct Sweep<'a> {
     surface: &'a [Vec<Point>],
-    boundary: Vec<(Point, Point)>,
+    boundary: &'a [(Point, Point)],
     points: [Point; 6],
     velocity: [Point; 5],
     acceleration: [Point; 4],
@@ -192,7 +214,7 @@ impl Sweep<'_> {
             dot(relative, pose.forward).abs() <= self.half_length + GUARD
                 && dot(relative, pose.left).abs() <= self.half_width + GUARD
         };
-        for &(a, b) in &self.boundary {
+        for &(a, b) in self.boundary {
             // 外部边界整体落入车身的反例不一定会与车身周长相交。
             if in_body(a) || in_body(b) {
                 return Ok(false);
@@ -422,20 +444,50 @@ mod tests {
         ]
     }
 
+    fn certify_straight(road: &[Vec<Point>], work: &mut usize) -> Result<(), SweepRejection> {
+        SweepSurface::prepare(road, work)?.certify(STRAIGHT, CAR, 4_500, 1.2, work)
+    }
+
+    #[test]
+    fn the_same_surface_charges_preparation_once_without_changing_the_proof() {
+        let road = [road(-2.0, 3.0, 1.6), road(2.97, 9.0, 1.6)];
+        let mut work = 200_000;
+        let surface = SweepSurface::prepare(&road, &mut work).expect("prepare surface");
+        let prepared = 200_000 - work;
+        let after_prepare = work;
+        assert_eq!(
+            surface.certify(STRAIGHT, CAR, 4_500, 1.2, &mut work),
+            Ok(())
+        );
+        let proof = after_prepare - work;
+        assert_eq!(
+            surface.certify(STRAIGHT, CAR, 4_500, 1.2, &mut work),
+            Ok(())
+        );
+        assert!(prepared > 0);
+        assert_eq!(200_000 - work, prepared + 2 * proof);
+
+        let mut fresh = 200_000;
+        assert_eq!(certify_straight(&road, &mut fresh), Ok(()));
+        assert_eq!(certify_straight(&road, &mut fresh), Ok(()));
+        assert_eq!(200_000 - fresh, 2 * prepared + 2 * proof);
+        assert_eq!(
+            surface.certify(STRAIGHT, CAR, 4_500, 1.2, &mut (proof - 1)),
+            Err(SweepRejection::WorkLimit)
+        );
+    }
+
     #[test]
     fn certifies_a_body_spanning_overlapping_road_parts() {
         let road = [road(-2.0, 3.0, 1.6), road(2.97, 9.0, 1.6)];
-        assert_eq!(
-            certify_sweep(STRAIGHT, &road, CAR, 4_500, 1.2, &mut 200_000),
-            Ok(())
-        );
+        assert_eq!(certify_straight(&road, &mut 200_000), Ok(()));
     }
 
     #[test]
     fn rejects_a_body_that_leaves_its_road_even_if_its_center_fits() {
         let road = [road(-2.0, 9.0, 0.8)];
         assert_eq!(
-            certify_sweep(STRAIGHT, &road, CAR, 4_500, 1.2, &mut 200_000),
+            certify_straight(&road, &mut 200_000),
             Err(SweepRejection::OutsideSurface)
         );
     }
@@ -444,7 +496,7 @@ mod tests {
     fn incomplete_proof_preserves_the_work_limit() {
         let road = [road(-2.0, 9.0, 1.6)];
         assert_eq!(
-            certify_sweep(STRAIGHT, &road, CAR, 4_500, 1.2, &mut 1),
+            certify_straight(&road, &mut 1),
             Err(SweepRejection::WorkLimit)
         );
     }
