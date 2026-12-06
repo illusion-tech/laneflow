@@ -482,11 +482,15 @@ pub(super) fn check_bindings(
             p,
         );
     }
+    let first_transitions = first_gate_transitions(&traffic.signals.maneuver_gates)?;
+    if lir.maneuver_gates().len() != traffic.signals.maneuver_gates.len() {
+        return Err(mismatch("network", "maneuver gate count"));
+    }
     let mut gates = traffic
         .signals
         .maneuver_gates
         .iter()
-        .map(|g| (g.maneuver_path_id.as_str(), g))
+        .map(|g| ((g.maneuver_path_id.as_str(), g.transition_index), g))
         .collect::<HashMap<_, _>>();
     let stops = traffic
         .signals
@@ -494,10 +498,7 @@ pub(super) fn check_bindings(
         .iter()
         .map(|s| (s.id.as_str(), s))
         .collect::<HashMap<_, _>>();
-    let mut compiled_gates = lir
-        .maneuver_gates()
-        .map(|g| (g.maneuver_path(), g))
-        .collect::<HashMap<_, _>>();
+
     for path in lir.maneuver_paths() {
         let movement = lir
             .movement(path.movement())
@@ -528,40 +529,46 @@ pub(super) fn check_bindings(
         if !actual.into_iter().eq(expected) {
             return Err(mismatch(&source.id, "complete path"));
         }
-        let Some(g) = gates.remove(source.id.as_str()) else {
-            continue;
-        };
-        let gate = compiled_gates
-            .remove(&path.ordinal())
-            .ok_or_else(|| mismatch(&g.id, "gate owner"))?;
-        let stop = lir
-            .stop_line(gate.stop_line())
-            .ok_or_else(|| mismatch(&g.id, "stop line"))?;
-        let source_stop = stops
-            .get(g.stop_line_id.as_str())
-            .ok_or_else(|| mismatch(&g.id, "source stop line"))?;
-        let edge = lir
-            .lane_edge(stop.lane_edge())
-            .ok_or_else(|| mismatch(&g.id, "stop edge"))?;
-        let group = signal_group(gate.signal_control())?
-            .map(|id| {
-                let group = lir
-                    .signal_group(id)
-                    .ok_or_else(|| mismatch(&g.id, "group"))?;
-                identity(group.identity_fields(), FieldTag::SignalGroupKey)
-            })
-            .transpose()?;
-        if gate.transition_index() != g.transition_index
-            || identity(stop.identity_fields(), FieldTag::StopLineKey)? != id_key(&g.stop_line_id)
-            || source_stop.location != "edgeEnd"
-            || identity(edge.identity_fields(), FieldTag::LaneEdgeKey)?
-                != edge_key(&source_stop.edge_id)
-            || group != g.signal_control.group_id().map(id_key)
-        {
-            return Err(mismatch(&g.id, "signal binding"));
+        for &ordinal in path.maneuver_gates() {
+            let gate = lir
+                .maneuver_gate(ordinal)
+                .ok_or_else(|| mismatch(&source.id, "maneuver gate"))?;
+            let transition = gate.transition_index();
+            let g = gates
+                .remove(&(source.id.as_str(), transition))
+                .ok_or_else(|| mismatch(&source.id, "gate transition"))?;
+            let key = maneuver_gate_key(first_transitions[source.id.as_str()], transition);
+            let stop = lir
+                .stop_line(gate.stop_line())
+                .ok_or_else(|| mismatch(&g.id, "stop line"))?;
+            let source_stop = stops
+                .get(g.stop_line_id.as_str())
+                .ok_or_else(|| mismatch(&g.id, "source stop line"))?;
+            let edge = lir
+                .lane_edge(stop.lane_edge())
+                .ok_or_else(|| mismatch(&g.id, "stop edge"))?;
+            let group = signal_group(gate.signal_control())?
+                .map(|id| {
+                    let group = lir
+                        .signal_group(id)
+                        .ok_or_else(|| mismatch(&g.id, "group"))?;
+                    identity(group.identity_fields(), FieldTag::SignalGroupKey)
+                })
+                .transpose()?;
+            if gate.maneuver_path() != path.ordinal()
+                || identity(gate.identity_fields(), FieldTag::GateKey)? != key.as_ref()
+                || identity(stop.identity_fields(), FieldTag::StopLineKey)?
+                    != id_key(&g.stop_line_id)
+                || source_stop.location != "edgeEnd"
+                || identity(edge.identity_fields(), FieldTag::LaneEdgeKey)?
+                    != edge_key(&source_stop.edge_id)
+                || group != g.signal_control.group_id().map(id_key)
+            {
+                return Err(mismatch(&g.id, "signal binding"));
+            }
         }
     }
-    if !paths.is_empty() || !gates.is_empty() || !compiled_gates.is_empty() {
+    if !paths.is_empty() || !gates.is_empty() {
         return Err(mismatch("network", "remaining path or gate"));
     }
     check_controllers(output, traffic)

@@ -4,7 +4,7 @@ use crate::convert::routes::compiled::checked_revision;
 use crate::convert::topology::{
     StaticConversionArtifacts, TopologyConvertOptions, convert_static_from_inputs,
 };
-use crate::output::model::{Centerline, SignalControl};
+use crate::output::model::{Centerline, SignalControl, StopLine};
 
 const NET: &str = include_str!("../../../../../tests/fixtures/minimal/t-junction.net.xml");
 const TLL: &str = include_str!("../../../../../tests/fixtures/minimal/t-junction.tll.xml");
@@ -210,5 +210,124 @@ fn each_gate_keeps_its_source_group_or_explicit_none() {
             .unwrap_err()
             .to_string()
             .contains("LF-COMP-MISSING-MANEUVER-GATE-COVERAGE")
+    );
+}
+
+fn add_internal_gate(traffic: &mut TrafficPackage) {
+    let path = traffic
+        .maneuver_paths
+        .iter()
+        .find(|path| path.exit_edge_id == "sumo:east_0")
+        .expect("through maneuver");
+    let stop_line_id = "sumo:stop:inside".to_owned();
+    traffic.signals.stop_lines.push(StopLine {
+        id: stop_line_id.clone(),
+        edge_id: path.internal_edge_ids[0].clone(),
+        location: "edgeEnd",
+    });
+    traffic.signals.maneuver_gates.push(ManeuverGate {
+        id: "sumo:gate:inside".to_owned(),
+        maneuver_path_id: path.id.clone(),
+        transition_index: 1,
+        stop_line_id,
+        signal_control: SignalControl::None,
+    });
+}
+
+#[test]
+fn distinct_transitions_keep_both_gate_bindings_in_published_lfca() {
+    let (_, base) = observe::capture_source(|| compile(NET, TLL));
+    let base_lir = compile_source(base.source_module.as_deref().unwrap());
+    let mut traffic = base.traffic.clone().unwrap();
+    add_internal_gate(&mut traffic);
+
+    let (published, authored) =
+        observe::capture_source(|| emit_with_gates(&traffic, &base).unwrap());
+    assert_eq!(published.counts.maneuver_gates, 3);
+    assert_eq!(published.counts.stop_lines, 2);
+    let output = compile_source(authored.source_module.as_deref().unwrap());
+    let lir = output.lir();
+    let inside = lir
+        .maneuver_gates()
+        .find(|gate| gate.transition_index() == 1)
+        .expect("internal gate");
+    let path = lir.maneuver_path(inside.maneuver_path()).unwrap();
+    let entry = path
+        .maneuver_gates()
+        .iter()
+        .filter_map(|&ordinal| lir.maneuver_gate(ordinal))
+        .find(|gate| gate.transition_index() == 0)
+        .expect("entry gate");
+    assert_eq!(path.maneuver_gates().len(), 2);
+    assert_eq!(
+        identity(entry.identity_fields(), FieldTag::GateKey).unwrap(),
+        "gate"
+    );
+    assert_eq!(
+        identity(inside.identity_fields(), FieldTag::GateKey).unwrap(),
+        "gate-1"
+    );
+    assert!(
+        base_lir
+            .lir()
+            .maneuver_gates()
+            .any(|gate| gate.stable_id() == entry.stable_id())
+    );
+    assert!(signal_group(entry.signal_control()).unwrap().is_some());
+    assert!(signal_group(inside.signal_control()).unwrap().is_none());
+
+    let revision = checked_revision(&published.network_lfca).unwrap();
+    check_published_bindings(&output, &revision).unwrap();
+    traffic.signals.maneuver_gates.reverse();
+    let reordered = emit_with_gates(&traffic, &base).unwrap();
+    assert_eq!(published.network_lfca, reordered.network_lfca);
+
+    let internal_gate = traffic
+        .signals
+        .maneuver_gates
+        .iter()
+        .position(|gate| gate.transition_index == 1)
+        .unwrap();
+    let source_path = &traffic.signals.maneuver_gates[internal_gate].maneuver_path_id;
+    let group = traffic
+        .signals
+        .maneuver_gates
+        .iter()
+        .find(|gate| &gate.maneuver_path_id == source_path && gate.transition_index == 0)
+        .unwrap()
+        .signal_control
+        .clone();
+    traffic.signals.maneuver_gates[internal_gate].signal_control = group;
+    let keys = path_keys(&traffic).unwrap();
+    assert!(
+        check_bindings(&output, &traffic, &keys, &LaneCuts::default())
+            .unwrap_err()
+            .to_string()
+            .contains("signal binding")
+    );
+    let changed = emit_with_gates(&traffic, &base).unwrap();
+    let changed = checked_revision(&changed.network_lfca).unwrap();
+    assert!(
+        check_published_bindings(&output, &changed)
+            .unwrap_err()
+            .to_string()
+            .contains("maneuver gate")
+    );
+}
+
+#[test]
+fn duplicate_gate_on_one_transition_is_rejected() {
+    let (_, base) = observe::capture_source(|| compile(NET, TLL));
+    let mut traffic = base.traffic.clone().unwrap();
+    add_internal_gate(&mut traffic);
+    let mut duplicate = traffic.signals.maneuver_gates.last().unwrap().clone();
+    duplicate.id = "sumo:gate:duplicate".to_owned();
+    traffic.signals.maneuver_gates.push(duplicate);
+    let error = emit_with_gates(&traffic, &base).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("more than one gate at transition 1"),
+        "{error}"
     );
 }
