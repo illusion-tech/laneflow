@@ -8,7 +8,10 @@ use crate::{
     Error, Result,
     convert::{
         arrival::Arrivals,
-        junction::{RequestBindings, requests::SourceRequestEvidence},
+        junction::{
+            RequestBindings,
+            requests::{SourceContinuationEvidence, SourceRequestEvidence},
+        },
         signals::{SignalArmAuthority, SignalGreenAuthority},
     },
     output::{
@@ -724,7 +727,7 @@ pub(crate) fn qualify_full_network_source(
     requests: &RequestBindings,
 ) -> Result<Vec<(String, String)>> {
     let paths: HashSet<_> = maneuver_paths.iter().map(|path| path.id.as_str()).collect();
-    check_source_signal_scope(signals, &paths, phase_authority)?;
+    check_source_signal_scope(signals, &paths, phase_authority, Some(requests))?;
     let mut yields = Vec::new();
     for path in maneuver_paths {
         let request = match requests.source_request(&path.id) {
@@ -766,6 +769,7 @@ pub(crate) fn qualify_full_network_source(
                 ),
             ));
         }
+        let first_yield = yields.len();
         for pair in request.pairs {
             if !paths.contains(pair.target_path_id) {
                 return Err(invalid(
@@ -786,9 +790,73 @@ pub(crate) fn qualify_full_network_source(
                 yields.push((path.id.clone(), pair.target_path_id.to_owned()));
             }
         }
+        validate_source_continuation(
+            &path.id,
+            request.binding.cont,
+            requests,
+            &yields[first_yield..],
+        )?;
     }
     require_separate_yield_owners(maneuver_paths, movements, signals, &yields)?;
     Ok(yields)
+}
+
+/// 当前让行门以一组机动同时约束来车和占用。先证明原两组控制证据可用同一组表达。
+fn validate_source_continuation(
+    path: &str,
+    permits_advance: Option<bool>,
+    requests: &RequestBindings,
+    parent_yields: &[(String, String)],
+) -> Result<()> {
+    let stages = match requests.source_continuation(path) {
+        SourceContinuationEvidence::Absent => return Ok(()),
+        SourceContinuationEvidence::Unbound => {
+            return Err(invalid(path, "unbound source interior continuation"));
+        }
+        SourceContinuationEvidence::Complete(stages) => stages,
+    };
+    let has_interior_obligation = stages
+        .iter()
+        .any(|stage| !stage.approach_path_ids.is_empty() || !stage.occupied_lanes.is_empty());
+    if !has_interior_obligation && (permits_advance != Some(true) || parent_yields.is_empty()) {
+        return Ok(());
+    }
+    if permits_advance != Some(true) {
+        return Err(invalid(
+            path,
+            "source maneuver needs both entry and interior continuation authority",
+        ));
+    }
+    let [stage] = stages else {
+        return Err(invalid(
+            path,
+            "source maneuver needs separate interior continuation stages",
+        ));
+    };
+    let parent: BTreeSet<_> = parent_yields
+        .iter()
+        .map(|(_, target)| target.as_str())
+        .collect();
+    let approaching: BTreeSet<_> = stage.approach_path_ids.iter().map(String::as_str).collect();
+    let occupied: BTreeSet<_> = stage
+        .occupied_lanes
+        .iter()
+        .map(|lane| lane.path_id.as_str())
+        .collect();
+    if parent != approaching || parent != occupied {
+        return Err(invalid(
+            path,
+            &format!(
+                "source interior continuation {:?} requires separate approach and occupancy authority (parent targets {}, approaching paths {}, occupied paths {}, occupied lanes {})",
+                stage.junction_id,
+                parent.len(),
+                approaching.len(),
+                occupied.len(),
+                stage.occupied_lanes.len(),
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn require_separate_yield_owners(
@@ -1115,6 +1183,7 @@ fn check_source_signal_scope(
     signals: &Signals,
     paths: &HashSet<&str>,
     phase_authority: &[SignalArmAuthority],
+    requests: Option<&RequestBindings>,
 ) -> Result<(HashSet<String>, HashSet<String>)> {
     let mut stop_ids = HashSet::new();
     let mut group_ids = HashSet::new();
@@ -1177,10 +1246,31 @@ fn check_source_signal_scope(
                 .phase_green_authority
                 .contains(&Some(SignalGreenAuthority::Permissive))
     }) {
-        return Err(invalid(
-            &arm.maneuver_path_id,
-            "source permissive green requires executable phase admission authority",
-        ));
+        let title = "source permissive green requires executable phase admission authority";
+        let reason =
+            match requests.map(|requests| requests.source_continuation(&arm.maneuver_path_id)) {
+                Some(SourceContinuationEvidence::Complete(stages)) => {
+                    let descriptions = stages
+                        .iter()
+                        .map(|stage| {
+                            format!(
+                                "from {:?} to {:?} with {} approaching paths and {} occupied lanes",
+                                stage.preceding_lane_id,
+                                stage.continuation_lane_id,
+                                stage.approach_path_ids.len(),
+                                stage.occupied_lanes.len(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{title} (source interior continuation {descriptions})")
+                }
+                Some(SourceContinuationEvidence::Unbound) => {
+                    format!("{title} (unbound source interior continuation)")
+                }
+                _ => title.into(),
+            };
+        return Err(invalid(&arm.maneuver_path_id, &reason));
     }
 
     Ok((stop_ids, group_ids))
@@ -1191,7 +1281,7 @@ fn retain_source_signals(
     paths: &HashSet<&str>,
     phase_authority: &[SignalArmAuthority],
 ) -> Result<()> {
-    let (stop_ids, group_ids) = check_source_signal_scope(signals, paths, phase_authority)?;
+    let (stop_ids, group_ids) = check_source_signal_scope(signals, paths, phase_authority, None)?;
     signals
         .maneuver_gates
         .retain(|gate| paths.contains(gate.maneuver_path_id.as_str()));
@@ -1670,34 +1760,94 @@ fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve
 mod tests {
     use super::*;
 
-    #[test]
-    fn full_network_yield_gates_follow_source_continuation() {
+    fn source_yield_fixture(
+        response: &str,
+        cont: Option<bool>,
+        helper: Option<&str>,
+    ) -> (
+        crate::convert::junction::NormalizedTopology,
+        RequestBindings,
+    ) {
         use crate::convert::junction::{StubWeldGate, normalize_junctions};
 
-        let xml = include_str!("../../../tests/fixtures/minimal/t-junction.net.xml").replace(
-            r#"request index="1" response="00" foes="00""#,
-            r#"request index="1" response="00" foes="01""#,
-        );
-        for (cont, needs_interior) in [(r#" cont="0""#, false), (r#" cont="1""#, true), ("", false)]
-        {
-            let xml = xml.replace(
+        let cont = cont.map_or(String::new(), |enabled| {
+            format!(r#" cont="{}""#, u8::from(enabled))
+        });
+        let mut xml = include_str!("../../../tests/fixtures/minimal/t-junction.net.xml")
+            .replace(r#"type="traffic_light""#, r#"type="priority""#)
+            .replace(r#" tl="J" linkIndex="0""#, "")
+            .replace(r#" tl="J" linkIndex="1""#, "")
+            .replace(
                 r#"request index="0" response="00" foes="00" cont="0""#,
-                &format!(r#"request index="0" response="10" foes="10"{cont}"#),
+                &format!(r#"request index="0" response="{response}" foes="10"{cont}"#),
+            )
+            .replace(
+                r#"request index="1" response="00" foes="00""#,
+                r#"request index="1" response="00" foes="01""#,
             );
-            let network = crate::sumo::parse_sumo_network_xml(&xml).unwrap();
-            let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
-            let path = |to: &str| {
-                topology.path_by_connection[&("west".to_owned(), 0, to.to_owned(), 0)].clone()
-            };
-            let yielding = path("east");
-            let priority = path("south");
-            let requests = RequestBindings::new(&network, &topology);
-            let pairs = [(yielding.clone(), priority.clone())];
+        if let Some(incoming) = helper {
+            let internal = format!(
+                r#"
+                <edge id=":J_2" function="internal">
+                    <lane id=":J_2_0" index="0" speed="13.89" length="5.00" shape="6811.88,5727.52 6816.88,5727.52"/>
+                </edge>
+                <junction id=":J_2_0" type="internal" incLanes="{incoming}" intLanes=":J_1_0"/>
+            "#
+            );
+            xml = xml
+                .replace(
+                    "6806.88,5727.52 6811.88,5727.52 6816.88,5727.52",
+                    "6806.88,5727.52 6811.88,5727.52",
+                )
+                .replace(r#"intLanes=":J_0_0 :J_1_0""#, r#"intLanes=":J_2_0 :J_1_0""#)
+                .replace("<tlLogic", &format!("{internal}<tlLogic"))
+                .replace(
+                    r#"<connection from=":J_0" to="east" fromLane="0" toLane="0""#,
+                    r#"<connection from=":J_2" to="east" fromLane="0" toLane="0"/>
+                       <connection from=":J_0" to="east" fromLane="0" toLane="0" via=":J_2_0""#,
+                );
+        }
+        let network = crate::sumo::parse_sumo_network_xml(&xml).unwrap();
+        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
+        let requests = RequestBindings::new(&network, &topology);
+        (topology, requests)
+    }
+
+    fn qualify_fixture(
+        topology: &crate::convert::junction::NormalizedTopology,
+        requests: &RequestBindings,
+    ) -> Result<Vec<(String, String)>> {
+        qualify_full_network_source(
+            &topology.maneuver_paths,
+            &topology.movements,
+            &Signals {
+                stop_lines: Vec::new(),
+                maneuver_gates: Vec::new(),
+                groups: Vec::new(),
+                controllers: Vec::new(),
+            },
+            &[],
+            requests,
+        )
+    }
+
+    #[test]
+    fn full_network_yield_gates_follow_source_continuation() {
+        for cont in [None, Some(false), Some(true)] {
+            let needs_interior = cont == Some(true);
+            let (topology, requests) =
+                source_yield_fixture("10", cont, needs_interior.then_some(":J_0_0 west_0"));
+            let pairs = qualify_fixture(&topology, &requests).unwrap();
+            assert_eq!(pairs.len(), 1);
+            let (yielding, priority) = &pairs[0];
+            assert!(yielding.contains("to-east"));
+            assert!(priority.contains("to-south"));
             for interior in [false, true] {
-                let mut gates = BTreeMap::new();
-                if interior {
-                    gates.insert(yielding.clone(), 1);
-                }
+                let gates = if interior {
+                    BTreeMap::from([(yielding.clone(), 1)])
+                } else {
+                    BTreeMap::new()
+                };
                 let result = validate_yield_gate_stages(&pairs, &gates, &requests);
                 if interior == needs_interior {
                     result.unwrap();
@@ -1710,24 +1860,56 @@ mod tests {
                     );
                 }
             }
-            if !cont.is_empty() && !needs_interior {
-                let error =
-                    validate_yield_gate_stages(&pairs, &BTreeMap::from([(priority, 1)]), &requests)
-                        .unwrap_err();
-                assert!(error.to_string().contains("no source yield obligation"));
-            }
+            let error = validate_yield_gate_stages(
+                &pairs,
+                &BTreeMap::from([(priority.clone(), 1)]),
+                &requests,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(if needs_interior {
+                "source continuation needs a qualified interior yield gate"
+            } else {
+                "no source yield obligation"
+            }));
         }
-        let missing = validate_yield_gate_stages(
-            &[("unknown".to_owned(), "priority".to_owned())],
-            &BTreeMap::new(),
-            &RequestBindings::default(),
-        )
-        .unwrap_err();
+    }
+
+    #[test]
+    fn full_network_rejects_unbound_or_distinct_interior_obligations() {
+        let (topology, requests) = source_yield_fixture("10", Some(true), None);
+        let error = qualify_fixture(&topology, &requests)
+            .unwrap_err()
+            .to_string();
         assert!(
-            missing
-                .to_string()
-                .contains("missing source request for yield gate")
+            error.contains("unbound source interior continuation"),
+            "{error}"
         );
+
+        let (topology, requests) = source_yield_fixture("10", Some(false), Some(":J_0_0 west_0"));
+        let error = qualify_fixture(&topology, &requests)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("needs both entry and interior continuation authority"),
+            "{error}"
+        );
+
+        for (response, incoming, approaching) in [("00", ":J_0_0 west_0", 1), ("10", ":J_0_0", 0)] {
+            let (topology, requests) = source_yield_fixture(response, Some(true), Some(incoming));
+            let error = qualify_fixture(&topology, &requests)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("requires separate approach and occupancy authority"),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!(
+                    "approaching paths {approaching}, occupied paths 1"
+                )),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -6,6 +6,9 @@ use crate::sumo::net::SumoJunction;
 
 use super::{ManeuverPath, NormalizedTopology, SUMO_ID_PREFIX, StubWeldDisposition, SumoNetwork};
 
+mod continuations;
+pub(crate) use continuations::SourceContinuationEvidence;
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RequestBinding {
@@ -64,6 +67,7 @@ pub(crate) struct RequestBindings {
     by_path: HashMap<String, RequestBinding>,
     by_junction: HashMap<String, BoundRequestJunction>,
     unbound_paths: HashSet<String>,
+    continuations: HashMap<String, continuations::BoundContinuations>,
 }
 
 impl RequestBindings {
@@ -124,7 +128,25 @@ impl RequestBindings {
                     .extend(members.iter().map(|path| path.id.clone()));
             }
         }
+        result.continuations = continuations::bind(network, topology, &result);
         result
+    }
+
+    pub(crate) fn source_continuation(&self, path_id: &str) -> SourceContinuationEvidence<'_> {
+        match self.continuations.get(path_id) {
+            Some(continuations::BoundContinuations::Complete(stages)) => {
+                SourceContinuationEvidence::Complete(stages)
+            }
+            Some(continuations::BoundContinuations::Unbound) => SourceContinuationEvidence::Unbound,
+            None if self.unbound_paths.contains(path_id)
+                || self
+                    .binding(path_id)
+                    .is_some_and(|row| row.cont == Some(true)) =>
+            {
+                SourceContinuationEvidence::Unbound
+            }
+            None => SourceContinuationEvidence::Absent,
+        }
     }
 
     pub(crate) fn binding(&self, path_id: &str) -> Option<&RequestBinding> {

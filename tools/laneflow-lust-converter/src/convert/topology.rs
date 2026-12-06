@@ -1532,9 +1532,12 @@ mod policy_gate_tests {
 
         assert_route_storage_between_source_gates(&grazing_source, &profiles);
 
-        // Both priority junctions have to retain their original response pairs
-        // in one module. E is the exit from J and the approach to K.
+        // 两路口的来源让行都位于入口，E 同时是 J 的出口和 K 的引道。
         let adjoining = xml
+            .replace(
+                r#"response="10" foes="10" cont="1""#,
+                r#"response="10" foes="10" cont="0""#,
+            )
             .replace(
                 r#"<edge id="E" from="J" to="e"><lane id="E_0" index="0" length="15" speed="8" shape="5,0 20,0"/></edge>"#,
                 r#"<edge id="E" from="J" to="K"><lane id="E_0" index="0" length="35" speed="8" shape="5,0 40,0"/></edge>"#,
@@ -1642,8 +1645,10 @@ mod policy_gate_tests {
 
         // K 的来源信号和 J 的无信号让行共用外道 E，但分别约束不同路口的准入。
         let mut separate = crate::sumo::parse_sumo_network_xml(&signal_xml.replace(
-            r#"<request index="0" response="10" foes="10" cont="0"/>"#,
-            r#"<request index="0" response="00" foes="10" cont="0"/>"#,
+            r#"<junction id="K" type="traffic_light" intLanes=":K_0_0 :K_1_0">
+            <request index="0" response="10" foes="10" cont="0"/>"#,
+            r#"<junction id="K" type="traffic_light" intLanes=":K_0_0 :K_1_0">
+            <request index="0" response="00" foes="10" cont="0"/>"#,
         ))
         .unwrap();
         separate.tl_logics.clone_from(&programs);
