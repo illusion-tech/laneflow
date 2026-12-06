@@ -314,15 +314,28 @@ pub(crate) fn assert_runtime_yield(
     yielding_route: &[laneflow_static_contract::LaneEdgeOrdinal],
     priority_route: &[laneflow_static_contract::LaneEdgeOrdinal],
 ) {
+    assert_runtime_yield_with_profiles(
+        revision,
+        yielding_route,
+        priority_route,
+        [laneflow_static_contract::VehicleProfileOrdinal::from_raw(0); 2],
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn assert_runtime_yield_with_profiles(
+    revision: &std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
+    yielding_route: &[laneflow_static_contract::LaneEdgeOrdinal],
+    priority_route: &[laneflow_static_contract::LaneEdgeOrdinal],
+    [yielding_profile, priority_profile]: [laneflow_static_contract::VehicleProfileOrdinal; 2],
+) {
     use crate::audit::world::install;
     use laneflow_compiler::derive_canonical_stable_id_v1;
     use laneflow_runtime::{
         ConflictDecisionOutcome, ConflictNoGrantReason, PolicyPin, RouteRegisterInput, TickInput,
         VehicleSpawnInput, VehicleStatus, WorldConfigInput, WorldPolicySelection,
     };
-    use laneflow_static_contract::{
-        EntityKind, ParticipantStreamOrdinal, RightOfWayPolicySetId, VehicleProfileOrdinal,
-    };
+    use laneflow_static_contract::{EntityKind, ParticipantStreamOrdinal, RightOfWayPolicySetId};
     use laneflow_static_network::ConflictPathAnchor;
 
     let traffic = revision.traffic();
@@ -424,7 +437,6 @@ pub(crate) fn assert_runtime_yield(
         let subject_route = world
             .register_route(RouteRegisterInput::new(yielding_route.to_vec()))
             .expect("register yielding route");
-        let profile = VehicleProfileOrdinal::from_raw(0);
         let foe = with_foe.then(|| {
             let route = world
                 .register_route(RouteRegisterInput::new(priority_route.to_vec()))
@@ -432,7 +444,7 @@ pub(crate) fn assert_runtime_yield(
             let (edge, progress) = locate(&foe_stations, foe_gate.saturating_sub(1_500));
             world
                 .spawn_vehicle(
-                    VehicleSpawnInput::new(profile, route, edge, progress, 1_000)
+                    VehicleSpawnInput::new(priority_profile, route, edge, progress, 1_000)
                         .with_open_entrance(),
                 )
                 .expect("spawn priority vehicle")
@@ -440,7 +452,7 @@ pub(crate) fn assert_runtime_yield(
         let (edge, progress) = locate(&subject_stations, subject_gate - 200);
         let subject = world
             .spawn_vehicle(
-                VehicleSpawnInput::new(profile, subject_route, edge, progress, 0)
+                VehicleSpawnInput::new(yielding_profile, subject_route, edge, progress, 0)
                     .with_open_entrance(),
             )
             .expect("spawn yielding vehicle upstream of its admission gate");
