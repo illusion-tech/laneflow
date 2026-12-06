@@ -7,7 +7,7 @@ use laneflow_compiler::road_editing as re;
 use laneflow_static_contract::{LaneEdgeOrdinal, RoadVehicleGeometry};
 use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 
-use super::junction_yield::{ConflictSide, YieldConflict};
+use super::junction_yield::{ConflictPassages, ConflictSide};
 
 type Point = [f64; 2];
 
@@ -82,13 +82,13 @@ impl<'a> ContactProof<'a> {
         &self,
         gate_boundaries: [u32; 2],
         maneuver_ends: [usize; 2],
-    ) -> Result<YieldConflict<'a>> {
+    ) -> Result<ConflictPassages<'a>> {
         let paths = self.stations.each_ref().map(|path| path.id);
         let [yielding, priority] = &self.stations;
         let [left, right] = self.windows_mm();
         let [left_bumpers, right_bumpers] = self.bumper_stations_mm();
-        Ok(YieldConflict {
-            yielding: yielding.side(
+        Ok(ConflictPassages {
+            first: yielding.side(
                 left,
                 gate_boundaries[0],
                 maneuver_ends[0],
@@ -96,7 +96,7 @@ impl<'a> ContactProof<'a> {
                 &self.witnesses[0],
                 paths,
             )?,
-            priority: priority.side(
+            second: priority.side(
                 right,
                 gate_boundaries[1],
                 maneuver_ends[1],
@@ -114,7 +114,7 @@ pub(super) fn plan_conflict<'a>(
     yielding: PassagePath<'a, '_>,
     priority: PassagePath<'a, '_>,
     remaining: &mut usize,
-) -> Result<YieldConflict<'a>> {
+) -> Result<ConflictPassages<'a>> {
     for path in [&yielding, &priority] {
         gate_boundary_index(path.id, path.maneuver_end_boundary, path.gate_boundary)?;
         if path.maneuver_end_boundary > path.edges.len() {
@@ -865,7 +865,7 @@ mod tests {
         }
     }
 
-    fn crossing_at_gate(gate_x: f32, work: &mut usize) -> Result<YieldConflict<'static>> {
+    fn crossing_at_gate(gate_x: f32, work: &mut usize) -> Result<ConflictPassages<'static>> {
         crossing_with_vehicles(gate_x, std::slice::from_ref(&CAR), work)
     }
 
@@ -873,7 +873,7 @@ mod tests {
         gate_x: f32,
         vehicles: &[PassageVehicle],
         work: &mut usize,
-    ) -> Result<YieldConflict<'static>> {
+    ) -> Result<ConflictPassages<'static>> {
         let horiz = [
             FixtureEdge::new([-15.0, 0.0], [gate_x, 0.0]),
             FixtureEdge::new([gate_x, 0.0], [15.0, 0.0]),
@@ -900,7 +900,7 @@ mod tests {
     #[test]
     fn crossing_passages_include_front_entry_and_tail_clearance() {
         let conflict = crossing_at_gate(-7.0, &mut 64).expect("contact after both gates");
-        for side in [conflict.yielding, conflict.priority] {
+        for side in [conflict.first, conflict.second] {
             let progress = |anchor| match anchor {
                 re::PathAnchorInput::Interior {
                     path_edge_index: 1,
@@ -1074,16 +1074,16 @@ mod tests {
 
         let earlier = proof.certify([1, 1], [a.len(), b.len()]).unwrap();
         assert_eq!(
-            earlier.yielding.entry,
+            earlier.first.entry,
             re::PathAnchorInput::interior(1, (hull[0] - 8_000) as f64 / 1_000.0).unwrap()
         );
         let clipped = proof.certify([2, 1], [a.len(), b.len()]).unwrap();
         assert_eq!(
-            clipped.yielding.entry,
+            clipped.first.entry,
             re::PathAnchorInput::interior(2, 0.001).unwrap()
         );
-        assert_eq!(clipped.yielding.exit, earlier.yielding.exit);
-        assert_eq!(clipped.priority, earlier.priority);
+        assert_eq!(clipped.first.exit, earlier.first.exit);
+        assert_eq!(clipped.second, earlier.second);
         assert_eq!(clipped.region, earlier.region);
     }
 
@@ -1130,9 +1130,9 @@ mod tests {
                     .certify([1, 1], [yielding.len(), priority.len()])
                     .unwrap();
                 let clipped = result.unwrap();
-                assert_eq!(clipped.yielding.entry, full.yielding.entry);
-                assert_eq!(clipped.yielding.exit, re::PathAnchorInput::edge_boundary(2));
-                assert_eq!(clipped.priority, full.priority);
+                assert_eq!(clipped.first.entry, full.first.entry);
+                assert_eq!(clipped.first.exit, re::PathAnchorInput::edge_boundary(2));
+                assert_eq!(clipped.second, full.second);
                 assert_eq!(clipped.region, full.region);
             } else {
                 assert!(
