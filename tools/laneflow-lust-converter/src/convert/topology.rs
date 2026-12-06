@@ -308,7 +308,7 @@ pub(crate) fn convert_junction_trial(
         let moves: std::collections::HashSet<_> = topology
             .movements
             .iter()
-            .filter(|movement| movement.junction_id == trial.junction)
+            .filter(|movement| trial.includes_junction(&movement.junction_id))
             .map(|movement| movement.id.as_str())
             .collect();
         trial.yield_pairs.clear();
@@ -653,7 +653,7 @@ mod policy_gate_tests {
             ReportSource::unverified_unknown(),
             &topology,
             JunctionTrial {
-                junction: "sumo:J",
+                junctions: &["sumo:J"],
                 gate_points: [(turn.clone(), 1)].into_iter().collect(),
                 yield_policy: None,
                 yield_pairs: Vec::new(),
@@ -762,7 +762,7 @@ mod policy_gate_tests {
                 ReportSource::unverified_unknown(),
                 &topology,
                 JunctionTrial {
-                    junction: "sumo:J",
+                    junctions: &["sumo:J"],
                     gate_points: Default::default(),
                     yield_policy: None,
                     yield_pairs: Vec::new(),
@@ -893,7 +893,7 @@ mod policy_gate_tests {
         ))
         .expect("profiles");
         let mode = || JunctionTrial {
-            junction: "sumo:J",
+            junctions: &["sumo:J"],
             gate_points: Default::default(),
             yield_policy: None,
             yield_pairs: Vec::new(),
@@ -1075,7 +1075,7 @@ mod policy_gate_tests {
             ReportSource::unverified_unknown(),
             &topology,
             JunctionTrial {
-                junction: "sumo:J",
+                junctions: &["sumo:J"],
                 gate_points: [(west.clone(), 1)].into_iter().collect(),
                 yield_policy: Some(TrialYield {
                     version: "fixture-v1",
@@ -1118,6 +1118,75 @@ mod policy_gate_tests {
             &revision,
             &route("sumo:W_0"),
             &route("sumo:S_0"),
+        );
+        // Both priority junctions have to retain their original response pairs
+        // in one module. E is the exit from J and the approach to K.
+        let adjoining = xml
+            .replace(
+                r#"<edge id="E" from="J" to="e"><lane id="E_0" index="0" length="15" speed="8" shape="5,0 20,0"/></edge>"#,
+                r#"<edge id="E" from="J" to="K"><lane id="E_0" index="0" length="35" speed="8" shape="5,0 40,0"/></edge>"#,
+            )
+            .replace(
+                "</net>",
+                r#"
+          <edge id="KE" from="K" to="ke"><lane id="KE_0" index="0" length="15" speed="8" shape="50,0 65,0"/></edge>
+          <edge id="KS" from="ks" to="K"><lane id="KS_0" index="0" length="15" speed="8" shape="45,-20 45,-5"/></edge>
+          <edge id="KN" from="K" to="kn"><lane id="KN_0" index="0" length="15" speed="8" shape="45,5 45,20"/></edge>
+          <edge id=":K_0" function="internal"><lane id=":K_0_0" index="0" length="10" speed="8" shape="40,0 50,0"/></edge>
+          <edge id=":K_1" function="internal"><lane id=":K_1_0" index="0" length="10" speed="8" shape="45,-5 45,5"/></edge>
+          <junction id="ke" type="dead_end" intLanes=""/><junction id="ks" type="dead_end" intLanes=""/>
+          <junction id="kn" type="dead_end" intLanes=""/>
+          <junction id="K" type="priority" intLanes=":K_0_0 :K_1_0">
+            <request index="0" response="10" foes="10" cont="0"/>
+            <request index="1" response="00" foes="01" cont="0"/>
+          </junction>
+          <connection from="E" to="KE" fromLane="0" toLane="0" via=":K_0_0"/>
+          <connection from=":K_0" to="KE" fromLane="0" toLane="0"/>
+          <connection from="KS" to="KN" fromLane="0" toLane="0" via=":K_1_0"/>
+          <connection from=":K_1" to="KN" fromLane="0" toLane="0"/>
+        </net>"#,
+            );
+        let network =
+            crate::sumo::parse_sumo_network_xml(&adjoining).expect("two source junctions");
+        let topology = normalize_junctions(&network, &StubWeldGate::BlockedDomain).unwrap();
+        let compile = |excluded_paths| {
+            convert_junction_trial(
+                &network,
+                &[],
+                &profiles,
+                laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
+                ReportSource::unverified_unknown(),
+                &topology,
+                JunctionTrial {
+                    junctions: &["sumo:J", "sumo:K"],
+                    replacements: Vec::new(),
+                    gate_points: Default::default(),
+                    yield_policy: Some(TrialYield {
+                        version: "two-junction-fixture-v1",
+                        lead_ms: 5_000,
+                        lag_ms: 2_000,
+                        clearance_ms: 500,
+                    }),
+                    yield_pairs: Vec::new(),
+                    excluded_paths,
+                    continuation_paths: Default::default(),
+                },
+            )
+        };
+        let (joint, _) = compile(Default::default()).expect("compile both sets of source rules");
+        let revision = compiled::checked_revision(&joint.network_lfca).unwrap();
+        let counts = revision.traffic().entity_counts();
+        assert_eq!(counts.count(EntityKind::ManeuverGate), 4);
+        assert_eq!(counts.count(EntityKind::ParticipantStream), 4);
+        assert_eq!(counts.count(EntityKind::ConflictZone), 2);
+        assert_eq!(counts.count(EntityKind::RightOfWayPolicySet), 1);
+        let omitted =
+            topology.path_by_connection[&("KS".to_owned(), 0, "KN".to_owned(), 0)].clone();
+        let error = compile([omitted].into()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("exclude a maneuver involved in source yield")
         );
     }
 

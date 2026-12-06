@@ -485,7 +485,7 @@ pub(crate) struct TrialYield<'a> {
 }
 
 pub(crate) struct JunctionTrial<'a> {
-    pub junction: &'a str,
+    pub junctions: &'a [&'a str],
     pub replacements: Vec<JunctionReplacement>,
     pub gate_points: BTreeMap<String, usize>,
     pub yield_policy: Option<TrialYield<'a>>,
@@ -503,7 +503,11 @@ pub(crate) struct JunctionTrialSource<'a> {
 }
 
 impl JunctionTrial<'_> {
-    /// 编译固定来源路口的机动及其联合使用方，保留可在当前制品内表达的源灯控。
+    pub(crate) fn includes_junction(&self, id: &str) -> bool {
+        self.junctions.contains(&id)
+    }
+
+    /// 联合编译所选来源路口的机动和使用方，保留可表达的源灯控。
     pub(crate) fn compile(
         self,
         traffic: &mut TrafficPackage,
@@ -512,10 +516,23 @@ impl JunctionTrial<'_> {
         source: JunctionTrialSource<'_>,
         direction: laneflow_compiler::GeometryDirectionProfile,
     ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
+        let junction = self
+            .junctions
+            .first()
+            .copied()
+            .ok_or_else(|| invalid("scope", "no source junction selected"))?;
+        if let Some(&unknown) = self.junctions.iter().find(|&&id| {
+            !traffic
+                .movements
+                .iter()
+                .any(|movement| movement.junction_id == id)
+        }) {
+            return Err(invalid(unknown, "unknown junction or no source maneuvers"));
+        }
         let moves: HashSet<_> = traffic
             .movements
             .iter()
-            .filter(|movement| movement.junction_id == self.junction)
+            .filter(|movement| self.includes_junction(&movement.junction_id))
             .map(|movement| movement.id.as_str())
             .collect();
         #[cfg(test)]
@@ -559,7 +576,7 @@ impl JunctionTrial<'_> {
             .maneuver_paths
             .retain(|path| !self.excluded_paths.contains(&path.id));
         if traffic.maneuver_paths.is_empty() {
-            return Err(invalid(self.junction, "no maneuver in selected junction"));
+            return Err(invalid(junction, "no maneuver in selected junctions"));
         }
         let used_movements: HashSet<_> = traffic
             .maneuver_paths
@@ -594,7 +611,7 @@ impl JunctionTrial<'_> {
         retain_source_signals(&mut traffic.signals, &paths, source.phase_authority)?;
         if self.yield_policy.is_some() && !traffic.signals.maneuver_gates.is_empty() {
             return Err(invalid(
-                self.junction,
+                junction,
                 "isolated yield policy requires an uncontrolled source junction",
             ));
         }
@@ -671,7 +688,7 @@ impl JunctionTrial<'_> {
             let published = read_yield_passages(&artifacts, &cuts, traffic, &self.yield_pairs)?;
             if published != conflicts {
                 return Err(invalid(
-                    self.junction,
+                    junction,
                     "conflict passages changed in the published LFCA",
                 ));
             }
@@ -800,17 +817,15 @@ fn add_yield_entry_gates(traffic: &mut TrafficPackage, pairs: &[(String, String)
         .map(|path| (path.id.as_str(), path))
         .collect();
     let mut entry_stops = BTreeMap::new();
-    for (yielding, priority) in pairs {
-        if !gated.contains(yielding.as_str()) {
-            return Err(invalid(
-                yielding,
-                "yield requires a verified stop before the conflict",
-            ));
-        }
+    // 入口停止线也是候选。读回后仍须证明停得下整车且早于可能接触。
+    for id in pairs
+        .iter()
+        .flat_map(|(yielding, priority)| [yielding, priority])
+    {
         let path = paths
-            .get(priority.as_str())
-            .ok_or_else(|| invalid(priority, "missing priority maneuver"))?;
-        if !gated.contains(priority.as_str()) {
+            .get(id.as_str())
+            .ok_or_else(|| invalid(id, "missing source yield maneuver"))?;
+        if !gated.contains(id.as_str()) {
             entry_stops
                 .entry(path.entry_edge_id.as_str())
                 .or_insert_with(|| fragment_id("stop", &path.entry_edge_id));
