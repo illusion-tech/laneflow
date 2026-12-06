@@ -129,6 +129,107 @@ pub(crate) fn synthesize(
     None
 }
 
+/// 长转向候选的两处相对侧移和方向插值权重。侧移按各自弦长缩放，
+/// 符号来自转向方向。所有布局都要经过完整扫掠和规范弦资格。
+const TURN_LAYOUTS: [[f64; 4]; 4] = [
+    [0.136, 0.018, 0.283, 0.404],
+    [0.125, 0.020, 0.25, 0.375],
+    [0.140, 0.015, 0.28, 0.40],
+    [0.135, 0.0175, 0.285, 0.405],
+];
+
+fn turn_side(start: Anchor, finish: Anchor) -> Option<f64> {
+    let entry = unit(start.tangent)?;
+    let exit = unit(finish.tangent)?;
+    let cross = entry[0] * exit[2] - entry[2] * exit[0];
+    (entry[1] == 0.0
+        && exit[1] == 0.0
+        && start.point[1] == finish.point[1]
+        && dot(entry, exit) <= std::f64::consts::FRAC_1_SQRT_2
+        && cross.abs() > 1e-6)
+        .then(|| cross.signum())
+}
+
+pub(crate) fn may_try_piecewise_turn(start: Anchor, finish: Anchor) -> bool {
+    turn_side(start, finish).is_some()
+}
+
+/// 三段分别是连续曲率曲线；两处中间锚点的弧长曲率均为零，且位置和方向共享。
+/// 出口参考点只塑造第一段，最终接点仍取调用者给定的位置和方向。
+pub(crate) fn synthesize_piecewise_turn(
+    start: Anchor,
+    reference_exit: Vec3,
+    finish: Anchor,
+    direction: GeometryDirectionProfile,
+    mut accepts: impl FnMut(&Curve) -> bool,
+) -> Option<Vec<Vec3>> {
+    let side = turn_side(start, finish)?;
+    let chord = sub(reference_exit, start.point);
+    let forward = unit(chord)?;
+    let exit = unit(finish.tangent)?;
+    let normal = |d: Vec3| [-d[2], 0.0, d[0]];
+    let heading = |weight| add(scale(forward, weight), scale(exit, 1.0 - weight));
+    for [first_lateral, second_lateral, first_heading, second_heading] in TURN_LAYOUTS {
+        let middle = Anchor {
+            point: add(
+                add(start.point, scale(chord, 0.55)),
+                scale(normal(chord), -side * first_lateral),
+            ),
+            tangent: heading(first_heading),
+            curvature: [0.0; 3],
+        };
+        let rest = sub(finish.point, middle.point);
+        let corner = Anchor {
+            point: add(
+                add(middle.point, scale(rest, 0.5)),
+                scale(normal(rest), -side * second_lateral),
+            ),
+            tangent: heading(second_heading),
+            curvature: [0.0; 3],
+        };
+        let mut joined = Vec::new();
+        for [from, to] in [[start, middle], [middle, corner], [corner, finish]] {
+            let Some((_, points)) = synthesize(from, to, direction, |curve, points| {
+                accepts_piece_join(direction, &joined, points) && accepts(curve)
+            }) else {
+                joined.clear();
+                break;
+            };
+            let skip = usize::from(!joined.is_empty());
+            joined.extend_from_slice(&points[skip..]);
+        }
+        if !joined.is_empty() {
+            return Some(joined);
+        }
+    }
+    None
+}
+
+fn accepts_piece_join(
+    direction: GeometryDirectionProfile,
+    previous: &[Vec3],
+    next: &[Vec3],
+) -> bool {
+    if previous.is_empty() {
+        return true;
+    }
+    let [.., a, b] = previous else {
+        return false;
+    };
+    let [c, d, ..] = next else {
+        return false;
+    };
+    if b != c || previous.len() + next.len() - 2 > SAMPLE_MAX_PIECES as usize {
+        return false;
+    }
+    let quantize = |point: Vec3| quantize_vec3(point).map(f64::from);
+    re::accepts_line_join(direction, sub(*b, *a), sub(*d, *c))
+        && re::accepts_line_join(
+            direction,
+            sub(quantize(*b), quantize(*a)),
+            sub(quantize(*d), quantize(*c)),
+        )
+}
 fn derivative(controls: [Vec3; 6]) -> [Vec3; 5] {
     std::array::from_fn(|i| scale(sub(controls[i + 1], controls[i]), 5.0))
 }
@@ -299,6 +400,51 @@ fn section_valid(section: &[Vec3; 6], from: Vec3, to: Vec3) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn piecewise_turn_layout_mirrors_and_joins_canonical_chords() {
+        let start = Anchor {
+            point: [0.0, 0.0, 0.0],
+            tangent: [-0.125, 0.0, -1.0],
+            curvature: [0.0; 3],
+        };
+        let finish = Anchor {
+            point: [23.0, 0.0, -19.0],
+            tangent: [1.0, 0.0, -0.29],
+            curvature: [0.0; 3],
+        };
+        let reference = [22.75, 0.0, -18.9275];
+        let direction = GeometryDirectionProfile::Balanced2Deg;
+        let path = synthesize_piecewise_turn(start, reference, finish, direction, |_| true)
+            .expect("piecewise left turn");
+        let mirror = |[x, y, z]: Vec3| [x, y, -z];
+        let mirror_anchor = |anchor: Anchor| Anchor {
+            point: mirror(anchor.point),
+            tangent: mirror(anchor.tangent),
+            curvature: mirror(anchor.curvature),
+        };
+        let mirrored = synthesize_piecewise_turn(
+            mirror_anchor(start),
+            mirror(reference),
+            mirror_anchor(finish),
+            direction,
+            |_| true,
+        )
+        .expect("piecewise right turn");
+        assert_eq!(path.first(), Some(&start.point));
+        assert_eq!(path.last(), Some(&finish.point));
+        assert_eq!(
+            mirrored,
+            path.iter().copied().map(mirror).collect::<Vec<_>>()
+        );
+        assert!(path.windows(2).all(|w| quantized_chord_meters(
+            quantize_vec3(w[0]),
+            quantize_vec3(w[1])
+        ) > QUANTIZED_MIN_SEGMENT_METERS));
+        assert!(
+            path.windows(3)
+                .all(|w| accepts_piece_join(direction, &w[..2], &w[1..]))
+        );
+    }
     #[test]
     fn right_turn_has_exact_boundary_curvature_and_canonical_chords() {
         let start = Anchor {
