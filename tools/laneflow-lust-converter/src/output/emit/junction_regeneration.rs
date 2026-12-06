@@ -5,11 +5,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::edge_key;
 use crate::{
     Error, Result,
-    convert::arrival::Arrivals,
+    convert::{
+        arrival::Arrivals,
+        signals::{SignalArmAuthority, SignalGreenAuthority},
+    },
     output::{
         digest::hex_sha256,
         model::{
-            Centerline, LaneEdge, ManeuverGate, ManeuverPath, SignalControl, SpatialEdge,
+            Centerline, LaneEdge, ManeuverGate, ManeuverPath, SignalControl, Signals, SpatialEdge,
             SpatialPackage, StopLine, TrafficPackage,
         },
         report::RegeneratedManeuver,
@@ -493,17 +496,21 @@ pub(crate) struct JunctionTrial<'a> {
     pub continuation_paths: std::collections::BTreeSet<String>,
 }
 
+pub(crate) struct JunctionTrialSource<'a> {
+    pub arrivals: &'a Arrivals,
+    pub phase_authority: &'a [SignalArmAuthority],
+    pub pinned_layout: bool,
+}
+
 impl JunctionTrial<'_> {
-    /// 编译固定来源中一个完整无灯路口的机动及其联合使用方。
-    /// 在接入新路权声明前核对几何与机动绑定。
+    /// 编译固定来源路口的机动及其联合使用方，保留可在当前制品内表达的源灯控。
     pub(crate) fn compile(
         self,
         traffic: &mut TrafficPackage,
         spatial: &mut SpatialPackage,
         internal: &mut HashSet<String>,
-        arrivals: &Arrivals,
+        source: JunctionTrialSource<'_>,
         direction: laneflow_compiler::GeometryDirectionProfile,
-        pinned_layout: bool,
     ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
         let moves: HashSet<_> = traffic
             .movements
@@ -584,26 +591,13 @@ impl JunctionTrial<'_> {
                     .chain(std::iter::once(path.exit_edge_id.as_str()))
             })
             .collect();
-        if traffic
-            .signals
-            .maneuver_gates
-            .iter()
-            .any(|g| paths.contains(g.maneuver_path_id.as_str()))
-            || traffic
-                .signals
-                .stop_lines
-                .iter()
-                .any(|line| lanes.contains(line.edge_id.as_str()))
-        {
+        retain_source_signals(&mut traffic.signals, &paths, source.phase_authority)?;
+        if self.yield_policy.is_some() && !traffic.signals.maneuver_gates.is_empty() {
             return Err(invalid(
                 self.junction,
-                "isolated junction requires its signal bindings",
+                "isolated yield policy requires an uncontrolled source junction",
             ));
         }
-        traffic.signals.maneuver_gates.clear();
-        traffic.signals.stop_lines.clear();
-        traffic.signals.controllers.clear();
-        traffic.signals.groups.clear();
         traffic
             .lane_graph
             .edges
@@ -614,7 +608,8 @@ impl JunctionTrial<'_> {
         internal.retain(|edge| lanes.contains(edge.as_str()));
 
         let comparison = compare_replacements(traffic, spatial, &self.replacements)?;
-        let original_arrival_geometry = original_arrival_geometry(traffic, spatial, arrivals);
+        let original_arrival_geometry =
+            original_arrival_geometry(traffic, spatial, source.arrivals);
         let splice = splice(
             traffic,
             spatial,
@@ -649,8 +644,8 @@ impl JunctionTrial<'_> {
                 spatial,
                 None,
                 internal,
-                arrivals,
-                pinned_layout,
+                source.arrivals,
+                source.pinned_layout,
                 super::CompileGeometry {
                     direction,
                     requests: None,
@@ -691,6 +686,79 @@ impl JunctionTrial<'_> {
             .collect();
         Ok((artifacts, cuts, splice))
     }
+}
+
+fn retain_source_signals(
+    signals: &mut Signals,
+    paths: &HashSet<&str>,
+    phase_authority: &[SignalArmAuthority],
+) -> Result<()> {
+    let mut stop_ids = HashSet::new();
+    let mut group_ids = HashSet::new();
+    for gate in &signals.maneuver_gates {
+        if !paths.contains(gate.maneuver_path_id.as_str()) {
+            continue;
+        }
+        if gate.transition_index != 0 {
+            return Err(invalid(
+                &gate.id,
+                "source signal gate has no verified position in the regenerated connector",
+            ));
+        }
+        stop_ids.insert(gate.stop_line_id.clone());
+        group_ids.extend(gate.signal_control.group_id().map(str::to_owned));
+    }
+
+    for gate in &signals.maneuver_gates {
+        if !paths.contains(gate.maneuver_path_id.as_str())
+            && (stop_ids.contains(&gate.stop_line_id)
+                || gate
+                    .signal_control
+                    .group_id()
+                    .is_some_and(|id| group_ids.contains(id)))
+        {
+            return Err(invalid(
+                &gate.maneuver_path_id,
+                "trial is missing a source signal or shared stop user",
+            ));
+        }
+    }
+    for controller in &signals.controllers {
+        let retained = controller
+            .group_ids
+            .iter()
+            .filter(|id| group_ids.contains(*id))
+            .count();
+        if retained != 0 && retained != controller.group_ids.len() {
+            return Err(invalid(
+                &controller.id,
+                "trial is missing source controller groups",
+            ));
+        }
+    }
+    if let Some(arm) = phase_authority.iter().find(|arm| {
+        group_ids.contains(&arm.signal_group_id)
+            && arm
+                .phase_green_authority
+                .contains(&Some(SignalGreenAuthority::Permissive))
+    }) {
+        return Err(invalid(
+            &arm.maneuver_path_id,
+            "source permissive green requires executable phase admission authority",
+        ));
+    }
+
+    signals
+        .maneuver_gates
+        .retain(|gate| paths.contains(gate.maneuver_path_id.as_str()));
+    signals
+        .stop_lines
+        .retain(|stop| stop_ids.contains(&stop.id));
+    signals.groups.retain(|group| group_ids.contains(&group.id));
+    signals
+        .controllers
+        .retain(|controller| controller.group_ids.iter().any(|id| group_ids.contains(id)));
+    Ok(())
 }
 
 fn add_split_gates(
