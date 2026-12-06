@@ -13,11 +13,13 @@ use laneflow_compiler::derive_canonical_stable_id_v1;
 use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_runtime::StableRouteHandoffWindow;
 use laneflow_static_contract::{
-    EntityKind, LaneEdgeId, LaneEdgeOrdinal, ParticipantClassOrdinal, VehicleProfileId,
+    EntityKind, LaneEdgeId, LaneEdgeOrdinal, ManeuverPathOrdinal, ParticipantClassOrdinal,
+    VehicleProfileId,
 };
 use laneflow_static_network::{
-    RouteStep, SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision,
-    SpatialBuildOption, build_shared_network_revision, vehicle::HandoffTargetsError,
+    ConflictPathAnchor, RouteStep, SharedNetworkBuildLimits, SharedNetworkBuildOptions,
+    SharedNetworkRevision, SpatialBuildOption, VehicleProfileView, build_shared_network_revision,
+    vehicle::HandoffTargetsError,
 };
 use std::{
     cmp::Ordering,
@@ -88,19 +90,17 @@ pub(crate) fn profile_class(
     revision: &SharedNetworkRevision,
     source: &str,
 ) -> Option<ParticipantClassOrdinal> {
+    profile_view(revision, source).map(VehicleProfileView::class)
+}
+
+fn profile_view(revision: &SharedNetworkRevision, source: &str) -> Option<VehicleProfileView> {
     let id =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, LUST_NAMESPACE, &id_key(source))
             .ok()?;
     let ordinal = revision
         .identity()
         .ordinal(VehicleProfileId::from_untyped(id))?;
-    Some(
-        revision
-            .traffic()
-            .relations()
-            .vehicle_profile(ordinal)?
-            .class(),
-    )
+    revision.traffic().relations().vehicle_profile(ordinal)
 }
 
 #[derive(Clone, Default)]
@@ -108,6 +108,7 @@ struct Path {
     edges: Vec<LaneEdgeOrdinal>,
     indices: Vec<u32>,
     windows: Vec<RouteWindow>,
+    clearance_left_mm: u64,
 }
 impl Path {
     fn compare(&self, other: &Self, revision: &SharedNetworkRevision) -> Ordering {
@@ -123,15 +124,29 @@ impl Path {
     fn keep_best(
         self,
         edge: LaneEdgeOrdinal,
-        candidates: &mut HashMap<LaneEdgeOrdinal, Self>,
+        candidates: &mut HashMap<LaneEdgeOrdinal, Vec<Self>>,
         revision: &SharedNetworkRevision,
     ) {
-        if candidates
-            .get(&edge)
-            .is_none_or(|prev| self.compare(prev, revision).is_lt())
-        {
-            candidates.insert(edge, self);
+        let at = candidates.entry(edge).or_default();
+        if at.iter().any(|prev| prev.dominates(&self, revision)) {
+            return;
         }
+        at.retain(|prev| !self.dominates(prev, revision));
+        at.push(self);
+    }
+
+    fn dominates(&self, other: &Self, revision: &SharedNetworkRevision) -> bool {
+        self.clearance_left_mm <= other.clearance_left_mm
+            && self.compare(other, revision) != Ordering::Greater
+    }
+
+    fn append_edges(&mut self, edges: &[LaneEdgeOrdinal], lengths: &[u32]) {
+        let available = edges
+            .iter()
+            .map(|edge| u64::from(lengths[edge.index()]))
+            .sum();
+        self.clearance_left_mm = self.clearance_left_mm.saturating_sub(available);
+        self.edges.extend_from_slice(edges);
     }
 }
 
@@ -239,11 +254,87 @@ impl<'a> Network<'a> {
         })
     }
 
-    fn profile(&self, record: &PopulationRecord) -> Result<(String, ParticipantClassOrdinal)> {
-        let profile = format!("{SUMO_ID_PREFIX}{}", record.type_id);
-        let class = profile_class(self.revision, &profile)
-            .ok_or_else(|| invalid(format!("unknown vehicle profile {profile:?}")))?;
-        Ok((profile, class))
+    fn profile(&self, record: &PopulationRecord) -> Result<(String, VehicleProfileView)> {
+        let id = format!("{SUMO_ID_PREFIX}{}", record.type_id);
+        let profile = profile_view(self.revision, &id)
+            .ok_or_else(|| invalid(format!("unknown vehicle profile {id:?}")))?;
+        Ok((id, profile))
+    }
+
+    /// 按路线 occurrence 复核清空锚加实际车长能否落在下一道门之前，
+    /// 并返回驶过该机动后尚需的距离。
+    fn clearance_after_maneuver(
+        &self,
+        path: ManeuverPathOrdinal,
+        preceding_clearance_mm: u64,
+        vehicle_length_mm: u32,
+    ) -> Result<Option<u64>> {
+        let conflict = self.revision.conflict();
+        let streams = conflict
+            .maneuver_path_participant_streams(path)
+            .unwrap_or_default();
+        if streams.is_empty() && preceding_clearance_mm == 0 {
+            return Ok(Some(0));
+        }
+        let traffic = self.revision.traffic();
+        let maneuver = traffic
+            .maneuvers()
+            .maneuver_path(path)
+            .ok_or_else(|| invalid(format!("missing published maneuver {path:?}")))?;
+        let lengths = traffic.lane_lengths_millimetres();
+        let mut bounds = vec![0];
+        for edge in maneuver.edges() {
+            bounds.push(bounds.last().unwrap() + u64::from(lengths[edge.index()]));
+        }
+        let bad_anchor = || invalid(format!("invalid published clearance anchor on {path:?}"));
+        let gate_station = |gate| {
+            let gate = traffic
+                .relations()
+                .maneuver_gate(gate)
+                .ok_or_else(bad_anchor)?;
+            bounds
+                .get(gate.transition_index() as usize + 1)
+                .copied()
+                .ok_or_else(bad_anchor)
+        };
+        let mut gates = maneuver
+            .maneuver_gates()
+            .iter()
+            .map(|&gate| gate_station(gate))
+            .collect::<Result<Vec<_>>>()?;
+        gates.sort_unstable();
+        if gates
+            .first()
+            .is_some_and(|station| bounds[1] + preceding_clearance_mm > *station)
+        {
+            return Ok(None);
+        }
+        let end = *bounds.last().unwrap();
+        let mut clearance = (bounds[1] + preceding_clearance_mm).saturating_sub(end);
+        for &stream in streams {
+            let stream = conflict
+                .participant_stream(stream)
+                .ok_or_else(|| invalid(format!("missing published stream {stream:?}")))?;
+            for passage in stream.passages() {
+                let station = |index| bounds.get(index).copied().ok_or_else(bad_anchor);
+                let exit = match passage.exit() {
+                    ConflictPathAnchor::Gate(gate) => gate_station(gate)?,
+                    ConflictPathAnchor::EdgeBoundary(boundary) => station(boundary as usize)?,
+                    ConflictPathAnchor::Interior {
+                        path_edge_index,
+                        progress_millimetres,
+                    } => station(path_edge_index as usize)? + u64::from(progress_millimetres),
+                };
+                let target = exit + u64::from(vehicle_length_mm);
+                let admission = gate_station(passage.admission_gate())?;
+                let next = gates.partition_point(|&station| station <= admission);
+                if gates.get(next).is_some_and(|&station| target > station) {
+                    return Ok(None);
+                }
+                clearance = clearance.max(target.saturating_sub(end));
+            }
+        }
+        Ok(Some(clearance))
     }
 
     pub(crate) fn catalog_route(
@@ -275,8 +366,9 @@ impl<'a> Network<'a> {
         record: &PopulationRecord,
         position: u32,
     ) -> Result<(Route, ParticipantClassOrdinal)> {
-        let (_, class) = self.profile(record)?;
-        let path = self.expand(record, class, position)?;
+        let (_, profile) = self.profile(record)?;
+        let class = profile.class();
+        let path = self.expand(record, profile, position)?;
         Ok((
             self.catalog_route(record.vehicle_id.clone(), &path.edges, path.windows)?,
             class,
@@ -286,9 +378,11 @@ impl<'a> Network<'a> {
     fn expand(
         &self,
         record: &PopulationRecord,
-        class: ParticipantClassOrdinal,
+        profile: VehicleProfileView,
         position: u32,
     ) -> Result<Path> {
+        let class = profile.class();
+        let lengths = self.revision.traffic().lane_lengths_millimetres();
         let roads = &record.road_edge_ids;
         let fail = |index: usize, reason: &str| {
             invalid(format!(
@@ -309,11 +403,11 @@ impl<'a> Network<'a> {
             {
                 arrived.insert(
                     edge,
-                    Path {
+                    vec![Path {
                         edges: vec![edge],
                         indices: vec![self.fragments[&edge].lane.index],
-                        windows: Vec::new(),
-                    },
+                        ..Path::default()
+                    }],
                 );
             }
         }
@@ -330,15 +424,17 @@ impl<'a> Network<'a> {
                     &format!("missing source connection to {dest:?}"),
                 ));
             }
-            let mut next = HashMap::<LaneEdgeOrdinal, Path>::new();
+            let mut next = HashMap::new();
             let mut seen = HashMap::<LaneEdgeOrdinal, Vec<(u64, Path)>>::new();
             let mut work: VecDeque<_> = arrived
                 .into_iter()
-                .map(|(edge, path)| (edge, 0u64, path))
+                .flat_map(|(edge, paths)| paths.into_iter().map(move |path| (edge, 0u64, path)))
                 .collect();
             let mut missing_material = false;
             let mut unrepresented_rule = false;
             let mut missing_arrival = false;
+            let mut arrival_before_clearance = false;
+            let mut gate_before_clearance = false;
             while let Some((edge, earliest, path)) = work.pop_front() {
                 let fragment = &self.fragments[&edge];
                 let lane = fragment.lane;
@@ -347,20 +443,22 @@ impl<'a> Network<'a> {
                     && fragment.cut.is_some_and(|(p, _)| p == position)
                     && can_end_on_external_lane(self.revision, edge)
                 {
-                    // 对这个前缀，继续横移只会增加次数。其他前缀仍可换到合法终点。
-                    path.keep_best(edge, &mut next, self.revision);
-                    continue;
+                    if path.clearance_left_mm == 0 {
+                        // 对这个前缀，继续横移只会增加次数。其他前缀仍可换到合法终点。
+                        path.keep_best(edge, &mut next, self.revision);
+                        continue;
+                    }
+                    arrival_before_clearance = true;
                 }
                 let at = seen.entry(edge).or_default();
                 // 同到达边上，代价和可达站位都不劣的前缀可替代另一前缀。
-                if at.iter().any(|(s, p)| {
-                    *s <= earliest && p.compare(&path, self.revision) != Ordering::Greater
-                }) {
+                if at
+                    .iter()
+                    .any(|(s, p)| *s <= earliest && p.dominates(&path, self.revision))
+                {
                     continue;
                 }
-                at.retain(|(s, p)| {
-                    *s < earliest || path.compare(p, self.revision) == Ordering::Greater
-                });
+                at.retain(|(s, p)| *s < earliest || !path.dominates(p, self.revision));
                 at.push((earliest, path.clone()));
                 if next_road.is_none()
                     && !self.mapped.contains(&(lane.id.as_str(), position))
@@ -378,7 +476,7 @@ impl<'a> Network<'a> {
                         && fragment.cut.is_some_and(|(_, next)| next == *to)
                     {
                         let mut candidate = path.clone();
-                        candidate.edges.push(*to);
+                        candidate.append_edges(std::slice::from_ref(to), lengths);
                         work.push_back((*to, earliest, candidate));
                         continue;
                     }
@@ -401,7 +499,19 @@ impl<'a> Network<'a> {
                         continue;
                     }
                     let mut candidate = path.clone();
-                    candidate.edges.extend_from_slice(suffix);
+                    candidate.append_edges(suffix, lengths);
+                    if let RouteStep::Maneuver { path: maneuver, .. } = step {
+                        let Some(remaining) = self.clearance_after_maneuver(
+                            maneuver,
+                            path.clearance_left_mm,
+                            profile.length_mm(),
+                        )?
+                        else {
+                            gate_before_clearance = true;
+                            continue;
+                        };
+                        candidate.clearance_left_mm = remaining;
+                    }
                     candidate.indices.push(dest.index);
                     candidate.keep_best(exit, &mut next, self.revision);
                 }
@@ -455,7 +565,7 @@ impl<'a> Network<'a> {
                             )
                             .ok_or_else(|| fail(occurrence, "missing stable boundary identity"))?;
                             let mut candidate = path.clone();
-                            candidate.edges.push(to);
+                            candidate.append_edges(std::slice::from_ref(&to), lengths);
                             candidate.indices.push(dest.index);
                             candidate.windows.push(window.into());
                             work.push_back((to, reach, candidate));
@@ -479,7 +589,11 @@ impl<'a> Network<'a> {
                 }
             }
             if next.is_empty() {
-                let reason = if missing_arrival {
+                let reason = if arrival_before_clearance {
+                    "requested arrival ends before there is enough room for conflict clearance"
+                } else if gate_before_clearance {
+                    "next gate is too close to clear the preceding conflict"
+                } else if missing_arrival {
                     "missing verified arrival station mapping"
                 } else if unrepresented_rule {
                     "class-specific crossing permission cannot be represented"
@@ -499,6 +613,7 @@ impl<'a> Network<'a> {
         }
         arrived
             .into_values()
+            .flatten()
             .min_by(|a, b| a.compare(b, self.revision))
             .ok_or_else(|| fail(0, "no complete route"))
     }
@@ -601,12 +716,17 @@ pub(crate) fn build(
             .road_edge_ids
             .last()
             .expect("validated destination road")];
-        let (profile, class) = network.profile(record)?;
-        let demand_key = (record.road_edge_ids.as_slice(), class, position);
+        let (profile_id, profile) = network.profile(record)?;
+        let demand_key = (
+            record.road_edge_ids.as_slice(),
+            profile.class(),
+            profile.length_mm(),
+            position,
+        );
         let (index, terminal) = if let Some(&bound) = demand.get(&demand_key) {
             bound
         } else {
-            let path = network.expand(record, class, position)?;
+            let path = network.expand(record, profile, position)?;
             let terminal = *path.edges.last().expect("completed route");
             let index = match catalog.entry((path.edges, path.windows)) {
                 Entry::Occupied(entry) => *entry.get(),
@@ -627,7 +747,7 @@ pub(crate) fn build(
         records.push(PopulationTableRecord {
             population_rank: record.population_rank,
             vehicle_id: record.vehicle_id.clone(),
-            vehicle_profile_id: profile,
+            vehicle_profile_id: profile_id,
             depart_seconds: record.depart.to_string(),
             route_id: routes[index].id.clone(),
             road_edge_ids: record.road_edge_ids.clone(),
