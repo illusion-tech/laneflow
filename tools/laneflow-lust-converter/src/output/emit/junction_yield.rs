@@ -1,4 +1,4 @@
-//! 有向来源让行义务的 LFRE 出具。冲突区和路径站位必须先经几何核验。
+//! 来源让行与占用互斥的 LFRE 出具。冲突区和路径站位必须先经几何核验。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,6 +10,7 @@ use crate::{Error, Result, output::digest::hex_sha256};
 pub(super) const YIELD_POLICY_KEY: &str = "sumo-unsignalized-yield";
 const EVIDENCE_KEY: &str = "source-response";
 const PROTECTED_PHASE_EVIDENCE_KEY: &str = "source-protected-phase";
+const OCCUPANCY_EVIDENCE_KEY: &str = "source-occupancy";
 const GAP_KEY: &str = "unsignalized";
 
 pub(super) struct YieldPath<'a> {
@@ -28,10 +29,22 @@ pub(super) struct ConflictSide<'a> {
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) struct YieldConflict<'a> {
-    pub(super) yielding: ConflictSide<'a>,
-    pub(super) priority: ConflictSide<'a>,
+pub(super) struct ConflictPassages<'a> {
+    pub(super) first: ConflictSide<'a>,
+    pub(super) second: ConflictSide<'a>,
     pub(super) region: Vec<re::RoadEditingPoint2>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ConflictRelation {
+    Yield,
+    OccupancyOnly,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct JunctionConflict<'a> {
+    pub(super) passages: ConflictPassages<'a>,
+    pub(super) relation: ConflictRelation,
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +62,7 @@ struct Stream<'a> {
     passages: Vec<re::ConflictPassageInput>,
     priority: i32,
     incoming: usize,
+    occupancy_only: bool,
 }
 
 impl Stream<'_> {
@@ -110,24 +124,32 @@ fn validate_passage(side: &ConflictSide<'_>, path: &YieldPath<'_>) -> Result<()>
     Ok(())
 }
 
-/// 为已声明的无信号机动门追加冲突区、流和同修订路权策略。每个有向冲突对都
-/// 使用实际路径区间。同行车道上只有机动门、没有来源义务的机动不声明让行流。
+/// 为已声明的无信号机动门追加冲突区、流和同修订路权策略。每个冲突对均
+/// 使用经核验的路径区间，只有有向让行对声明来车间隙。
 pub(super) fn add_junction_yield(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     frame: &str,
     paths: &[YieldPath<'_>],
-    conflicts: &[YieldConflict<'_>],
-    gap: YieldGap<'_>,
+    conflicts: &[JunctionConflict<'_>],
+    gap: Option<YieldGap<'_>>,
 ) -> Result<()> {
     let mut streams = collect_streams(paths)?;
     let mut sorted: Vec<_> = conflicts.iter().collect();
-    sorted.sort_unstable_by_key(|pair| (pair.yielding.path, pair.priority.path));
+    sorted.sort_unstable_by_key(|pair| (pair.passages.first.path, pair.passages.second.path));
     let mut zones = Vec::with_capacity(sorted.len());
+    let mut seen = BTreeSet::new();
     for pair in sorted {
+        let first = pair.passages.first.path;
+        let second = pair.passages.second.path;
+        if !seen.insert((first.min(second), first.max(second))) {
+            return Err(invalid(format!(
+                "duplicate or opposing conflict {first:?} / {second:?}"
+            )));
+        }
         zones.push(bind_conflict(&mut streams, frame, pair)?);
     }
     if zones.is_empty() {
-        return Err(invalid("missing source yield conflicts"));
+        return Err(invalid("missing source conflicts"));
     }
     assign_priorities(&mut streams)?;
     let policy = build_policy(&streams, gap)?;
@@ -166,6 +188,7 @@ fn collect_streams<'a>(paths: &'a [YieldPath<'a>]) -> Result<BTreeMap<&'a str, S
                 passages: Vec::new(),
                 priority: 0,
                 incoming: 0,
+                occupancy_only: false,
             },
         );
         if old.is_some() {
@@ -178,10 +201,11 @@ fn collect_streams<'a>(paths: &'a [YieldPath<'a>]) -> Result<BTreeMap<&'a str, S
 fn bind_conflict<'a>(
     streams: &mut BTreeMap<&'a str, Stream<'a>>,
     frame: &str,
-    pair: &YieldConflict<'a>,
+    conflict: &JunctionConflict<'a>,
 ) -> Result<(re::ConflictZoneInput, re::ConflictZoneRegionInput)> {
-    let from = pair.yielding.path;
-    let to = pair.priority.path;
+    let pair = &conflict.passages;
+    let from = pair.first.path;
+    let to = pair.second.path;
     let get = |id| {
         streams
             .get(id)
@@ -200,15 +224,19 @@ fn bind_conflict<'a>(
             "conflict {from:?} -> {to:?} lacks a shared junction"
         )));
     }
-    if yielding.target_paths.contains(to) || priority.target_paths.contains(from) {
-        return Err(invalid(format!(
-            "duplicate or opposing conflict {from:?} -> {to:?}"
-        )));
-    }
-    validate_passage(&pair.yielding, yielding.path)?;
-    validate_passage(&pair.priority, priority.path)?;
+    validate_passage(&pair.first, yielding.path)?;
+    validate_passage(&pair.second, priority.path)?;
 
-    let key = identity("yield-zone", &format!("{}:{from}{to}", from.len()));
+    let key = match conflict.relation {
+        ConflictRelation::Yield => identity("yield-zone", &format!("{}:{from}{to}", from.len())),
+        ConflictRelation::OccupancyOnly => {
+            let (first, second) = (from.min(to), from.max(to));
+            identity(
+                "occupancy-zone",
+                &format!("{}:{first}{second}", first.len()),
+            )
+        }
+    };
     let zone = re::ConflictZoneInput::try_new(&key, re::JunctionReference::local(junction)?)?;
     let reference = re::ConflictZoneReference::owner_scoped(vec![junction.clone()], &key)?;
     let region = re::ConflictZoneRegionInput::try_new(
@@ -221,12 +249,20 @@ fn bind_conflict<'a>(
     let passage = |side: &ConflictSide<'_>| {
         re::ConflictPassageInput::new(reference.clone(), side.entry.clone(), side.exit.clone())
     };
-    let yielding = streams.get_mut(from).expect("yielding path already bound");
-    yielding.target_paths.insert(to);
-    yielding.passages.push(passage(&pair.yielding));
-    let priority = streams.get_mut(to).expect("priority path already bound");
-    priority.incoming += 1;
-    priority.passages.push(passage(&pair.priority));
+    let first = streams.get_mut(from).expect("first path already bound");
+    first.passages.push(passage(&pair.first));
+    match conflict.relation {
+        ConflictRelation::Yield => {
+            first.target_paths.insert(to);
+        }
+        ConflictRelation::OccupancyOnly => first.occupancy_only = true,
+    }
+    let second = streams.get_mut(to).expect("second path already bound");
+    second.passages.push(passage(&pair.second));
+    match conflict.relation {
+        ConflictRelation::Yield => second.incoming += 1,
+        ConflictRelation::OccupancyOnly => second.occupancy_only = true,
+    }
     Ok((zone, region))
 }
 
@@ -264,19 +300,40 @@ fn assign_priorities(streams: &mut BTreeMap<&str, Stream<'_>>) -> Result<()> {
 
 fn build_policy(
     streams: &BTreeMap<&str, Stream<'_>>,
-    gap: YieldGap<'_>,
+    gap: Option<YieldGap<'_>>,
 ) -> Result<re::RightOfWayPolicySetInput> {
+    let directed = streams
+        .values()
+        .any(|stream| !stream.target_paths.is_empty());
+    let gap_profiles = if directed {
+        let gap = gap.ok_or_else(|| invalid("directed yield requires a gap profile"))?;
+        vec![re::PolicyGapProfileInput::try_new(
+            GAP_KEY,
+            gap.version,
+            gap.minimum_lead_gap_ms,
+            gap.minimum_lag_gap_ms,
+            gap.clearance_buffer_ms,
+        )?]
+    } else {
+        Vec::new()
+    };
     let mut gate_rules = Vec::with_capacity(streams.len());
     let mut stream_rules = Vec::new();
     for stream in streams.values() {
-        let evidence = || vec![EVIDENCE_KEY.to_owned()];
+        let mut evidence = Vec::new();
+        if !stream.occupancy_only || !stream.target_paths.is_empty() || stream.priority > 0 {
+            evidence.push(EVIDENCE_KEY.to_owned());
+        }
+        if stream.occupancy_only {
+            evidence.push(OCCUPANCY_EVIDENCE_KEY.to_owned());
+        }
         let (interpretation, gate_evidence) = if stream.path.signal_bound {
             (
                 GateInterpretation::ProtectedGroup,
-                PROTECTED_PHASE_EVIDENCE_KEY,
+                vec![PROTECTED_PHASE_EVIDENCE_KEY.to_owned()],
             )
         } else {
-            (GateInterpretation::Uncontrolled, EVIDENCE_KEY)
+            (GateInterpretation::Uncontrolled, evidence.clone())
         };
         gate_rules.push(re::PolicyGateRuleInput::try_new(
             &stream.key,
@@ -284,7 +341,7 @@ fn build_policy(
             None,
             interpretation,
             GateProhibition::None,
-            vec![gate_evidence.to_owned()],
+            gate_evidence,
         )?);
         if !stream.passages.is_empty() {
             let targets = stream
@@ -299,7 +356,7 @@ fn build_policy(
                 stream.priority,
                 targets,
                 (!stream.target_paths.is_empty()).then(|| GAP_KEY.to_owned()),
-                evidence(),
+                evidence,
             )?);
         }
     }
@@ -308,6 +365,13 @@ fn build_policy(
         "source:net.xml/junction/request/response",
         Some("连接归属与有向让行来自 SUMO 请求矩阵。".to_owned()),
     )?];
+    if streams.values().any(|stream| stream.occupancy_only) {
+        evidence.push(re::PolicyEvidenceInput::try_new(
+            OCCUPANCY_EVIDENCE_KEY,
+            "source:net.xml/junction/intLanes",
+            Some("占用关系使用经过规范车身扫掠核验的共享冲突区。".to_owned()),
+        )?);
+    }
     if streams.values().any(|stream| stream.path.signal_bound) {
         evidence.push(re::PolicyEvidenceInput::try_new(
             PROTECTED_PHASE_EVIDENCE_KEY,
@@ -319,13 +383,7 @@ fn build_policy(
         YIELD_POLICY_KEY,
         re::RegulationIdentity::try_new("sumo", "unsignalized-request-v1")?,
         evidence,
-        vec![re::PolicyGapProfileInput::try_new(
-            GAP_KEY,
-            gap.version,
-            gap.minimum_lead_gap_ms,
-            gap.minimum_lag_gap_ms,
-            gap.clearance_buffer_ms,
-        )?],
+        gap_profiles,
         stream_rules,
         gate_rules,
     )?)

@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::{edge_key, junction_interactions};
+use super::{
+    edge_key, junction_interactions,
+    junction_yield::{ConflictRelation, JunctionConflict, YieldGap},
+};
 
 use crate::{
     Error, Result,
@@ -511,6 +514,8 @@ pub(crate) struct JunctionTrial<'a> {
     pub gate_points: BTreeMap<String, usize>,
     pub yield_policy: Option<TrialYield<'a>>,
     pub yield_pairs: Vec<(String, String)>,
+    /// 局部试编显式提供的占用对。整网须先绑定来源阶段和目标内边。
+    pub occupancy_pairs: Vec<(String, String)>,
     #[cfg(test)]
     pub excluded_paths: std::collections::BTreeSet<String>,
     #[cfg(test)]
@@ -631,12 +636,12 @@ impl JunctionTrial<'_> {
             })
             .collect();
         retain_source_signals(&mut traffic.signals, &paths, source.phase_authority)?;
-        if self.yield_policy.is_some() {
+        for pairs in [&self.yield_pairs, &self.occupancy_pairs] {
             require_separate_yield_owners(
                 &traffic.maneuver_paths,
                 &traffic.movements,
                 &traffic.signals,
-                &self.yield_pairs,
+                pairs,
             )?;
         }
         traffic
@@ -666,6 +671,7 @@ impl JunctionTrial<'_> {
                 gate_points: self.gate_points,
                 yield_policy: self.yield_policy,
                 yield_pairs: self.yield_pairs,
+                occupancy_pairs: self.occupancy_pairs,
                 requests: None,
             },
             traffic,
@@ -715,6 +721,7 @@ struct RegenerationPlan<'a> {
     gate_points: BTreeMap<String, usize>,
     yield_policy: Option<TrialYield<'a>>,
     yield_pairs: Vec<(String, String)>,
+    occupancy_pairs: Vec<(String, String)>,
     requests: Option<(&'a RequestBindings, bool)>,
 }
 
@@ -944,6 +951,7 @@ pub(crate) fn compile_full_network(
                 gate_points: plan.gate_points.clone(),
                 yield_policy,
                 yield_pairs: yield_pairs.clone(),
+                occupancy_pairs: Vec::new(),
                 requests: Some(requests),
             },
             &mut traffic.clone(),
@@ -1067,6 +1075,7 @@ fn compile_regenerated(
         gate_points,
         yield_policy,
         yield_pairs,
+        occupancy_pairs,
         requests,
     }: RegenerationPlan<'_>,
     traffic: &mut TrafficPackage,
@@ -1090,8 +1099,21 @@ fn compile_regenerated(
     let original_arrival_geometry = original_arrival_geometry(traffic, spatial, source.arrivals);
     let splice = splice(traffic, spatial, internal, replacements, &gate_points)?;
     add_split_gates(traffic, &splice, &gate_points)?;
-    if yield_policy.is_some() {
-        add_yield_entry_gates(traffic, &yield_pairs)?;
+    let mut control_pairs = yield_pairs;
+    let directed_count = control_pairs.len();
+    if directed_count > 0 && yield_policy.is_none() {
+        return Err(invalid(scope.label(), "source yield requires explicit gap timing").into());
+    }
+    if directed_count == 0 && yield_policy.is_some() {
+        return Err(invalid(scope.label(), "missing source yield conflicts").into());
+    }
+    control_pairs.extend(occupancy_pairs.into_iter().map(
+        |(a, b)| {
+            if a <= b { (a, b) } else { (b, a) }
+        },
+    ));
+    if !control_pairs.is_empty() {
+        add_conflict_entry_gates(traffic, &control_pairs)?;
     }
     let connector_ids: HashSet<_> = splice
         .connectors
@@ -1133,16 +1155,18 @@ fn compile_regenerated(
         )
     };
     let (mut artifacts, mut cuts) = compile(None, &mut selected)?;
-    if let Some(timing) = yield_policy {
-        let conflicts = read_yield_passages(&artifacts, &cuts, traffic, &yield_pairs)?;
-        let gap = super::junction_yield::YieldGap {
+    if !control_pairs.is_empty() {
+        let conflicts =
+            read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs, directed_count)?;
+        let gap = yield_policy.map(|timing| YieldGap {
             version: timing.version,
             minimum_lead_gap_ms: timing.lead_ms,
             minimum_lag_gap_ms: timing.lag_ms,
             clearance_buffer_ms: timing.clearance_ms,
-        };
+        });
         (artifacts, cuts) = compile(Some((&conflicts, gap)), &mut selected)?;
-        let published = read_yield_passages(&artifacts, &cuts, traffic, &yield_pairs)?;
+        let published =
+            read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs, directed_count)?;
         if published != conflicts {
             return Err(invalid(
                 scope.label(),
@@ -1165,7 +1189,7 @@ fn compile_regenerated(
             SpatialBuildOption::RetainAvailable,
         )?;
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
-        junction_interactions::verify(&published, &yield_pairs)?;
+        junction_interactions::verify(&published, &control_pairs)?;
         window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
@@ -1321,7 +1345,10 @@ fn add_split_gates(
     Ok(())
 }
 
-fn add_yield_entry_gates(traffic: &mut TrafficPackage, pairs: &[(String, String)]) -> Result<()> {
+fn add_conflict_entry_gates(
+    traffic: &mut TrafficPackage,
+    pairs: &[(String, String)],
+) -> Result<()> {
     let gated: HashSet<_> = traffic
         .signals
         .maneuver_gates
@@ -1341,7 +1368,7 @@ fn add_yield_entry_gates(traffic: &mut TrafficPackage, pairs: &[(String, String)
     {
         let path = paths
             .get(id.as_str())
-            .ok_or_else(|| invalid(id, "missing source yield maneuver"))?;
+            .ok_or_else(|| invalid(id, "missing source conflict maneuver"))?;
         if !gated.contains(id.as_str()) {
             entry_stops
                 .entry(path.entry_edge_id.as_str())
@@ -1466,12 +1493,13 @@ fn verify_published_sweeps(
     Ok(())
 }
 
-fn read_yield_passages<'a>(
+fn read_conflict_passages<'a>(
     artifacts: &super::TopologyArtifacts,
     cuts: &super::LaneCuts,
     traffic: &TrafficPackage,
     pairs: &'a [(String, String)],
-) -> Result<Vec<super::junction_yield::YieldConflict<'a>>> {
+    directed_count: usize,
+) -> Result<Vec<JunctionConflict<'a>>> {
     use super::junction_passages::{PassageEdge, PassagePath, plan_conflict};
 
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
@@ -1536,46 +1564,61 @@ fn read_yield_passages<'a>(
         );
     }
     let mut remaining = 4_000_000;
-    let resolve = |id| {
+    let resolve = |id: &str| {
         geometry
             .get(id)
             .ok_or_else(|| invalid(id, "yield path has no adopted gate"))
     };
     let mut conflicts = Vec::with_capacity(pairs.len());
-    for (yielding, priority) in pairs {
-        let (yielding_edges, yielding_gate, yielding_count) = resolve(yielding)?;
-        let (priority_edges, priority_gate, priority_count) = resolve(priority)?;
-        let held_length: u64 = yielding_edges
-            .iter()
-            .take(*yielding_gate as usize)
-            .map(|edge| u64::from(edge.length_mm))
-            .sum();
-        if vehicles
-            .iter()
-            .any(|vehicle| u64::from(vehicle.length_mm) >= held_length)
-        {
-            return Err(invalid(
-                yielding,
-                "vehicle does not fit upstream of its adopted gate",
-            ));
+    for (index, (first, second)) in pairs.iter().enumerate() {
+        let (first_edges, first_gate, first_end) = resolve(first)?;
+        let (second_edges, second_gate, second_end) = resolve(second)?;
+        let relation = if index < directed_count {
+            ConflictRelation::Yield
+        } else {
+            ConflictRelation::OccupancyOnly
+        };
+        let holding_sides = std::iter::once((first, first_edges, first_gate)).chain(
+            (relation == ConflictRelation::OccupancyOnly).then_some((
+                second,
+                second_edges,
+                second_gate,
+            )),
+        );
+        for (id, edges, gate) in holding_sides {
+            let held_length: u64 = edges
+                .iter()
+                .take(*gate as usize)
+                .map(|edge| u64::from(edge.length_mm))
+                .sum();
+            if vehicles
+                .iter()
+                .any(|vehicle| u64::from(vehicle.length_mm) >= held_length)
+            {
+                return Err(invalid(
+                    id,
+                    "vehicle does not fit upstream of its adopted gate",
+                ));
+            }
         }
-        conflicts.push(plan_conflict(
+        let passages = plan_conflict(
             PassagePath {
-                id: yielding,
-                edges: yielding_edges,
-                gate_boundary: *yielding_gate,
-                maneuver_end_boundary: *yielding_count,
+                id: first,
+                edges: first_edges,
+                gate_boundary: *first_gate,
+                maneuver_end_boundary: *first_end,
                 vehicles: &vehicles,
             },
             PassagePath {
-                id: priority,
-                edges: priority_edges,
-                gate_boundary: *priority_gate,
-                maneuver_end_boundary: *priority_count,
+                id: second,
+                edges: second_edges,
+                gate_boundary: *second_gate,
+                maneuver_end_boundary: *second_end,
                 vehicles: &vehicles,
             },
             &mut remaining,
-        )?);
+        )?;
+        conflicts.push(JunctionConflict { passages, relation });
     }
     Ok(conflicts)
 }
@@ -1584,8 +1627,8 @@ pub(super) fn add_yield_policy(
     builder: &mut laneflow_compiler::road_editing::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
     keys: &HashMap<String, super::PathKeys>,
-    conflicts: &[super::junction_yield::YieldConflict<'_>],
-    gap: super::junction_yield::YieldGap<'_>,
+    conflicts: &[JunctionConflict<'_>],
+    gap: Option<YieldGap<'_>>,
 ) -> Result<()> {
     use super::junction_yield::{YieldPath, add_junction_yield};
     let stops: HashMap<_, _> = traffic
