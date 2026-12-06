@@ -42,6 +42,11 @@ mod arrival;
 mod arrival_recovery;
 pub(crate) use arrival::{LaneCuts, layout_key};
 mod corridors;
+mod junction_passages;
+pub(crate) mod junction_regeneration;
+mod junction_yield;
+#[cfg(test)]
+pub(crate) use junction_yield::assert_runtime_yield;
 mod recovery;
 
 /// 声明 @length 与发射量化弧长偏差的灾难天花板（米）：25。
@@ -89,6 +94,7 @@ pub struct TopologyCounts {
 pub struct TopologyArtifacts {
     pub network_lfca: Vec<u8>,
     pub(crate) geometry_recovery: BTreeMap<String, super::report::RecoveredEdge>,
+    pub(crate) junction_regeneration: BTreeMap<String, super::report::RegeneratedManeuver>,
     pub counts: TopologyCounts,
     pub infeasibility_report: Option<geom::InfeasibilityReport>,
 }
@@ -131,7 +137,11 @@ pub(crate) fn compile_with_arrivals(
         internal_lanes,
         arrivals,
         pinned_layout,
-        (direction, requests),
+        CompileGeometry {
+            direction,
+            requests,
+            regeneration: None,
+        },
     )
 }
 
@@ -160,7 +170,11 @@ pub fn compile_network_lfca_with_infeasibility_report(
         internal_lanes,
         &Arrivals::default(),
         false,
-        (direction, None),
+        CompileGeometry {
+            direction,
+            requests: None,
+            regeneration: None,
+        },
     )
     .map(|(a, _)| a)
 }
@@ -169,6 +183,23 @@ struct Survey<'a> {
     source: geom::ReportSource,
     survey_base: geom::SurveyBaseCounts,
     weld_records: &'a [crate::convert::junction::StubWeldRecord],
+}
+
+#[derive(Clone, Copy)]
+struct RegeneratedGeometry<'a> {
+    curves: &'a HashMap<String, geom::RepairedCurve>,
+    source_parts: &'a BTreeMap<String, junction_regeneration::SourcePart>,
+    original_arrival_geometry: &'a BTreeMap<String, (f64, crate::output::model::SpatialEdge)>,
+    yield_policy: Option<(
+        &'a [junction_yield::YieldConflict<'a>],
+        junction_yield::YieldGap<'a>,
+    )>,
+}
+
+struct CompileGeometry<'a> {
+    direction: GeometryDirectionProfile,
+    requests: Option<(&'a crate::convert::junction::RequestBindings, bool)>,
+    regeneration: Option<RegeneratedGeometry<'a>>,
 }
 
 /// `report` 为 `Some` 时进入诊断清单模式；`None` 为 fail-fast。诊断收集器
@@ -181,10 +212,11 @@ fn compile_network_lfca_inner(
     internal_lanes: &HashSet<String>,
     arrivals: &Arrivals,
     pinned_layout: bool,
-    (direction, requests): (
-        GeometryDirectionProfile,
-        Option<(&crate::convert::junction::RequestBindings, bool)>,
-    ),
+    CompileGeometry {
+        direction,
+        requests,
+        regeneration,
+    }: CompileGeometry<'_>,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     let curve_by_edge = spatial
         .edges
@@ -208,6 +240,7 @@ fn compile_network_lfca_inner(
         requests: requests.map(|(bindings, _)| bindings),
         enable_shape: requests.is_some_and(|(_, enabled)| enabled),
         curves: &curve_by_edge,
+        regeneration,
         approaches: &approach_edges,
         clamps: &clamps,
         keys: &keys,
@@ -310,6 +343,18 @@ fn compile_graph(
     )?;
     add_junctions(&mut builder, traffic, &cuts, geometry.keys)?;
     add_signals(&mut builder, traffic, geometry.keys)?;
+    // 局部试编只验证候选几何。完整图再按已读回的通道编译统一路权。
+    if std::ptr::eq(traffic, geometry.full_traffic)
+        && let Some((conflicts, gap)) = geometry.regeneration.and_then(|plan| plan.yield_policy)
+    {
+        junction_regeneration::add_yield_policy(
+            &mut builder,
+            traffic,
+            geometry.keys,
+            conflicts,
+            gap,
+        )?;
+    }
 
     // 诊断清单模式：compiler 阶段跳过（诊断用占位曲线不进入验收），交付
     // 确定性渲染的诊断清单。`diagnostics` 为本次转换局部收集器，此处随
@@ -323,6 +368,7 @@ fn compile_graph(
             TopologyArtifacts {
                 network_lfca: Vec::new(),
                 geometry_recovery: BTreeMap::new(),
+                junction_regeneration: BTreeMap::new(),
                 counts: topology_counts(traffic),
                 infeasibility_report: Some(geom::InfeasibilityReport::render(
                     entries,
@@ -407,7 +453,11 @@ fn compile_graph(
         RecoveryMode::Recheck { active, .. } => (*active).clone(),
         _ => BTreeSet::new(),
     };
-    let spatial = if has_external_repair || has_shape_repair || !strict.is_empty() {
+    let spatial = if has_external_repair
+        || has_shape_repair
+        || !strict.is_empty()
+        || geometry.regeneration.is_some()
+    {
         laneflow_static_network::SpatialBuildOption::RetainAvailable
     } else {
         laneflow_static_network::SpatialBuildOption::Omit
@@ -415,6 +465,14 @@ fn compile_graph(
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
+    check_approved_curves(geometry, traffic, &output, &revision)?;
+    if let Some(plan) = geometry.regeneration {
+        cuts.verify_retained_arrivals(&revision, plan.source_parts, |id| {
+            plan.original_arrival_geometry
+                .get(id)
+                .map(|(length, spatial)| (*length, spatial))
+        })?;
+    }
     if !strict.is_empty() {
         let conflicts = recovery::shape::strict_conflicts(
             traffic, geometry, &revision, &cuts, &strict, &shared,
@@ -503,11 +561,47 @@ fn compile_graph(
         TopologyArtifacts {
             network_lfca,
             geometry_recovery,
+            junction_regeneration: BTreeMap::new(),
             counts,
             infeasibility_report: None,
         },
         cuts,
     ))
+}
+
+fn check_approved_curves(
+    geometry: EdgeGeometry<'_>,
+    traffic: &TrafficPackage,
+    compiled: &CompilationOutput,
+    revision: &laneflow_static_network::SharedNetworkRevision,
+) -> Result<()> {
+    let Some(plan) = geometry.regeneration else {
+        return Ok(());
+    };
+    let poses = revision.spatial().and_then(|s| s.lane_pose());
+    for edge in &traffic.lane_graph.edges {
+        let Some(approved) = plan.curves.get(&edge.id) else {
+            continue;
+        };
+        recovery::check_compiled(compiled, &edge.id, &approved.program)?;
+        let key = edge_key(&edge.id);
+        let ordinal = crate::convert::routes::compiled::edge_ordinal(revision, &key);
+        let geometry = ordinal.and_then(|ordinal| poses?.lane_geometry(ordinal));
+        let expected = geom::recovery::line_points(&approved.program);
+        if !geometry.zip(expected).is_some_and(|(shape, points)| {
+            shape
+                .points()
+                .iter()
+                .map(|p| [p.x, p.y, p.z].map(f32::to_bits))
+                .eq(points.iter().map(|p| p.map(|c| (c as f32).to_bits())))
+        }) {
+            return Err(Error::Validation {
+                stage: "regenerated LFCA geometry",
+                message: format!("approved connector {key:?} differs in LFCA"),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn topology_counts(traffic: &TrafficPackage) -> TopologyCounts {
@@ -661,6 +755,7 @@ struct EdgeGeometry<'a> {
     requests: Option<&'a crate::convert::junction::RequestBindings>,
     enable_shape: bool,
     curves: &'a HashMap<&'a str, &'a crate::output::model::SpatialEdge>,
+    regeneration: Option<RegeneratedGeometry<'a>>,
     approaches: &'a HashSet<&'a str>,
     clamps: &'a geom::BoundaryClamps,
     keys: &'a HashMap<String, PathKeys>,
@@ -671,6 +766,9 @@ struct EdgeGeometry<'a> {
 
 impl EdgeGeometry<'_> {
     fn repair(&self, id: &str) -> Result<geom::RepairedCurve> {
+        if let Some(curve) = self.regeneration.and_then(|plan| plan.curves.get(id)) {
+            return Ok(curve.clone());
+        }
         if let Some(program) = self.arrival_programs.and_then(|p| p.selected.get(id)) {
             return Ok(program.repaired.clone());
         }
@@ -884,7 +982,12 @@ fn add_edges<'a>(
             .arrival_programs
             .is_some_and(|p| p.uncut.contains(&edge.id.as_str()))
         {
-            if recovered
+            if let Some(part) = geometry_sources
+                .regeneration
+                .and_then(|plan| plan.source_parts.get(&edge.id))
+            {
+                cuts.map_retained_lane(arrivals, edge, spatial, &geometry, &key, part)?;
+            } else if recovered
                 .get(&edge.id)
                 .is_some_and(|c| c.observation.source_deviation.is_some())
             {
@@ -1139,16 +1242,23 @@ fn add_signals(
     path_keys: &HashMap<String, PathKeys>,
 ) -> Result<()> {
     let signals = &traffic.signals;
-    if signals.controllers.is_empty() {
-        if !signals.groups.is_empty()
-            || !signals.stop_lines.is_empty()
-            || !signals.maneuver_gates.is_empty()
-        {
-            return Err(Error::SumoModel(
-                "signals declare groups/stop lines/gates without any controller".to_owned(),
-            ));
-        }
-        return Ok(());
+    if signals.controllers.is_empty()
+        && (!signals.groups.is_empty()
+            || signals
+                .maneuver_gates
+                .iter()
+                .any(|gate| gate.signal_control.group_id().is_some())
+            || signals.stop_lines.iter().any(|stop| {
+                !signals
+                    .maneuver_gates
+                    .iter()
+                    .any(|gate| gate.stop_line_id == stop.id)
+            }))
+    {
+        return Err(Error::SumoModel(
+            "signals declare signal control or an unbound stop line without any controller"
+                .to_owned(),
+        ));
     }
 
     for stop_line in &signals.stop_lines {

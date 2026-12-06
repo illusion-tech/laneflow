@@ -1,0 +1,524 @@
+//! 有向来源让行义务的 LFRE 出具。冲突区和路径站位必须先经几何核验。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use laneflow_compiler::{GateInterpretation, GateProhibition, road_editing as re};
+
+use super::PathKeys;
+use crate::{Error, Result, output::digest::hex_sha256};
+
+pub(super) const YIELD_POLICY_KEY: &str = "sumo-unsignalized-yield";
+const EVIDENCE_KEY: &str = "source-response";
+const GAP_KEY: &str = "unsignalized";
+
+pub(super) struct YieldPath<'a> {
+    pub(super) source_id: &'a str,
+    pub(super) keys: &'a PathKeys,
+    pub(super) gate_edge: &'a str,
+    pub(super) transition_index: u32,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct ConflictSide<'a> {
+    pub(super) path: &'a str,
+    pub(super) entry: re::PathAnchorInput,
+    pub(super) exit: re::PathAnchorInput,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct YieldConflict<'a> {
+    pub(super) yielding: ConflictSide<'a>,
+    pub(super) priority: ConflictSide<'a>,
+    pub(super) region: Vec<re::RoadEditingPoint2>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct YieldGap<'a> {
+    pub(super) version: &'a str,
+    pub(super) minimum_lead_gap_ms: u64,
+    pub(super) minimum_lag_gap_ms: u64,
+    pub(super) clearance_buffer_ms: u64,
+}
+
+struct Stream<'a> {
+    path: &'a YieldPath<'a>,
+    key: String,
+    target_paths: BTreeSet<&'a str>,
+    passages: Vec<re::ConflictPassageInput>,
+    priority: i32,
+    incoming: usize,
+}
+
+impl Stream<'_> {
+    fn reference(&self) -> Result<re::ParticipantStreamReference> {
+        Ok(re::ParticipantStreamReference::owner_scoped(
+            vec![self.path.keys.junction_key.clone()],
+            &self.key,
+        )?)
+    }
+
+    fn gate(&self) -> Result<re::ManeuverGateReference> {
+        let keys = self.path.keys;
+        Ok(re::ManeuverGateReference::owner_scoped(
+            vec![
+                keys.junction_key.clone(),
+                keys.movement_key.clone(),
+                keys.path_key.clone(),
+            ],
+            "gate",
+        )?)
+    }
+}
+
+fn invalid(reason: impl Into<String>) -> Error {
+    Error::SumoModel(format!("unsignalized junction yield: {}", reason.into()))
+}
+
+fn identity(prefix: &str, source: &str) -> String {
+    let digest = hex_sha256(source.as_bytes());
+    format!("{prefix}-{}", &digest[..32])
+}
+
+fn position(anchor: &re::PathAnchorInput) -> Result<(u32, f64)> {
+    match anchor {
+        re::PathAnchorInput::EdgeBoundary { boundary_index } => Ok((*boundary_index, 0.0)),
+        re::PathAnchorInput::Interior {
+            path_edge_index,
+            progress_meters,
+        } if progress_meters.is_finite() && *progress_meters > 0.0 => {
+            Ok((*path_edge_index, *progress_meters))
+        }
+        _ => Err(invalid("expected an explicit conflict station")),
+    }
+}
+
+fn validate_passage(side: &ConflictSide<'_>, path: &YieldPath<'_>) -> Result<()> {
+    let gate_boundary = path
+        .transition_index
+        .checked_add(1)
+        .ok_or_else(|| invalid(format!("gate transition overflow for {:?}", side.path)))?;
+    let entry = position(&side.entry)?;
+    let exit = position(&side.exit)?;
+    if entry.0 < gate_boundary || entry >= exit {
+        return Err(invalid(format!(
+            "invalid conflict interval on {:?} after gate at edge {:?}",
+            side.path, path.gate_edge
+        )));
+    }
+    Ok(())
+}
+
+/// 为已声明的无信号机动门追加冲突区、流和同修订路权策略。每个有向冲突对都
+/// 使用实际路径区间。同行车道上只有机动门、没有来源义务的机动不声明让行流。
+pub(super) fn add_junction_yield(
+    builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
+    frame: &str,
+    paths: &[YieldPath<'_>],
+    conflicts: &[YieldConflict<'_>],
+    gap: YieldGap<'_>,
+) -> Result<()> {
+    let mut streams = collect_streams(paths)?;
+    let mut sorted: Vec<_> = conflicts.iter().collect();
+    sorted.sort_unstable_by_key(|pair| (pair.yielding.path, pair.priority.path));
+    let mut zones = Vec::with_capacity(sorted.len());
+    for pair in sorted {
+        zones.push(bind_conflict(&mut streams, frame, pair)?);
+    }
+    if zones.is_empty() {
+        return Err(invalid("missing source yield conflicts"));
+    }
+    assign_priorities(&mut streams)?;
+    let policy = build_policy(&streams, gap)?;
+    for (zone, region) in zones {
+        builder.add_declaration(re::RoadEditingDeclaration::ConflictZone(zone))?;
+        builder.add_conflict_zone_region(region)?;
+    }
+    for stream in streams.into_values() {
+        if !stream.passages.is_empty() {
+            builder.add_declaration(re::RoadEditingDeclaration::ParticipantStream(
+                re::ParticipantStreamInput::try_new(
+                    stream.key,
+                    re::JunctionReference::local(&stream.path.keys.junction_key)?,
+                    super::path_ref(stream.path.keys)?,
+                    stream.passages,
+                )?,
+            ))?;
+        }
+    }
+    builder.add_declaration(re::RoadEditingDeclaration::RightOfWayPolicySet(policy))?;
+    Ok(())
+}
+
+fn collect_streams<'a>(paths: &'a [YieldPath<'a>]) -> Result<BTreeMap<&'a str, Stream<'a>>> {
+    let mut streams = BTreeMap::new();
+    for path in paths {
+        if path.source_id.is_empty() || path.gate_edge.is_empty() {
+            return Err(invalid("missing source path identity or gate edge"));
+        }
+        let old = streams.insert(
+            path.source_id,
+            Stream {
+                path,
+                key: identity("yield-stream", path.source_id),
+                target_paths: BTreeSet::new(),
+                passages: Vec::new(),
+                priority: 0,
+                incoming: 0,
+            },
+        );
+        if old.is_some() {
+            return Err(invalid(format!("duplicate path {:?}", path.source_id)));
+        }
+    }
+    Ok(streams)
+}
+
+fn bind_conflict<'a>(
+    streams: &mut BTreeMap<&'a str, Stream<'a>>,
+    frame: &str,
+    pair: &YieldConflict<'a>,
+) -> Result<(re::ConflictZoneInput, re::ConflictZoneRegionInput)> {
+    let from = pair.yielding.path;
+    let to = pair.priority.path;
+    let get = |id| {
+        streams
+            .get(id)
+            .ok_or_else(|| invalid(format!("missing gated path {id:?}")))
+    };
+    let yielding = get(from)?;
+    let priority = get(to)?;
+    let junction = &yielding.path.keys.junction_key;
+    if from == to || junction != &priority.path.keys.junction_key {
+        return Err(invalid(format!(
+            "conflict {from:?} -> {to:?} lacks a shared junction"
+        )));
+    }
+    if yielding.target_paths.contains(to) || priority.target_paths.contains(from) {
+        return Err(invalid(format!(
+            "duplicate or opposing conflict {from:?} -> {to:?}"
+        )));
+    }
+    validate_passage(&pair.yielding, yielding.path)?;
+    validate_passage(&pair.priority, priority.path)?;
+
+    let key = identity("yield-zone", &format!("{}:{from}{to}", from.len()));
+    let zone = re::ConflictZoneInput::try_new(&key, re::JunctionReference::local(junction)?)?;
+    let reference = re::ConflictZoneReference::owner_scoped(vec![junction.clone()], &key)?;
+    let region = re::ConflictZoneRegionInput::try_new(
+        reference.clone(),
+        re::CanonicalFrameReference::local(frame)?,
+        -1.0,
+        1.0,
+        pair.region.clone(),
+    )?;
+    let passage = |side: &ConflictSide<'_>| {
+        re::ConflictPassageInput::new(reference.clone(), side.entry.clone(), side.exit.clone())
+    };
+    let yielding = streams.get_mut(from).expect("yielding path already bound");
+    yielding.target_paths.insert(to);
+    yielding.passages.push(passage(&pair.yielding));
+    let priority = streams.get_mut(to).expect("priority path already bound");
+    priority.incoming += 1;
+    priority.passages.push(passage(&pair.priority));
+    Ok((zone, region))
+}
+
+fn assign_priorities(streams: &mut BTreeMap<&str, Stream<'_>>) -> Result<()> {
+    let mut ready: BTreeSet<_> = streams
+        .iter()
+        .filter_map(|(&path, stream)| (stream.incoming == 0).then_some(path))
+        .collect();
+    let mut assigned = 0;
+    while let Some(path) = ready.pop_first() {
+        let current = &streams[path];
+        let next_priority = current
+            .priority
+            .checked_add(1)
+            .ok_or_else(|| invalid("priority rank overflow"))?;
+        let targets: Vec<_> = current.target_paths.iter().copied().collect();
+        for target in targets {
+            let next = streams
+                .get_mut(target)
+                .expect("priority path already bound");
+            next.priority = next.priority.max(next_priority);
+            next.incoming -= 1;
+            if next.incoming == 0 {
+                ready.insert(target);
+            }
+        }
+        assigned += 1;
+    }
+    if assigned == streams.len() {
+        Ok(())
+    } else {
+        Err(invalid("cyclic source yield obligations"))
+    }
+}
+
+fn build_policy(
+    streams: &BTreeMap<&str, Stream<'_>>,
+    gap: YieldGap<'_>,
+) -> Result<re::RightOfWayPolicySetInput> {
+    let mut gate_rules = Vec::with_capacity(streams.len());
+    let mut stream_rules = Vec::new();
+    for stream in streams.values() {
+        let evidence = || vec![EVIDENCE_KEY.to_owned()];
+        gate_rules.push(re::PolicyGateRuleInput::try_new(
+            &stream.key,
+            stream.gate()?,
+            None,
+            GateInterpretation::Uncontrolled,
+            GateProhibition::None,
+            evidence(),
+        )?);
+        if !stream.passages.is_empty() {
+            let targets = stream
+                .target_paths
+                .iter()
+                .map(|path| streams[path].reference())
+                .collect::<Result<Vec<_>>>()?;
+            stream_rules.push(re::PolicyStreamRuleInput::try_new(
+                &stream.key,
+                stream.reference()?,
+                None,
+                stream.priority,
+                targets,
+                (!stream.target_paths.is_empty()).then(|| GAP_KEY.to_owned()),
+                evidence(),
+            )?);
+        }
+    }
+    Ok(re::RightOfWayPolicySetInput::try_new(
+        YIELD_POLICY_KEY,
+        re::RegulationIdentity::try_new("sumo", "unsignalized-request-v1")?,
+        vec![re::PolicyEvidenceInput::try_new(
+            EVIDENCE_KEY,
+            "source:net.xml/junction/request/response",
+            Some("连接归属与有向让行来自 SUMO 请求矩阵。".to_owned()),
+        )?],
+        vec![re::PolicyGapProfileInput::try_new(
+            GAP_KEY,
+            gap.version,
+            gap.minimum_lead_gap_ms,
+            gap.minimum_lag_gap_ms,
+            gap.clearance_buffer_ms,
+        )?],
+        stream_rules,
+        gate_rules,
+    )?)
+}
+
+#[cfg(test)]
+pub(crate) fn assert_runtime_yield(
+    revision: &std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
+    yielding_route: &[laneflow_static_contract::LaneEdgeOrdinal],
+    priority_route: &[laneflow_static_contract::LaneEdgeOrdinal],
+) {
+    use crate::audit::world::install;
+    use laneflow_compiler::derive_canonical_stable_id_v1;
+    use laneflow_runtime::{
+        ConflictDecisionOutcome, ConflictNoGrantReason, PolicyPin, RouteRegisterInput, TickInput,
+        VehicleSpawnInput, VehicleStatus, WorldConfigInput, WorldPolicySelection,
+    };
+    use laneflow_static_contract::{
+        EntityKind, ParticipantStreamOrdinal, RightOfWayPolicySetId, VehicleProfileOrdinal,
+    };
+    use laneflow_static_network::ConflictPathAnchor;
+
+    let traffic = revision.traffic();
+    let lengths = traffic.lane_lengths_millimetres();
+    let boundaries = |route: &[laneflow_static_contract::LaneEdgeOrdinal]| {
+        let mut stations = vec![0];
+        for edge in route {
+            stations.push(stations.last().unwrap() + lengths[edge.index()]);
+        }
+        stations
+    };
+    let subject_stations = boundaries(yielding_route);
+    let foe_stations = boundaries(priority_route);
+    let passages = |route: &[laneflow_static_contract::LaneEdgeOrdinal]| {
+        let count = traffic.entity_counts().count(EntityKind::ParticipantStream);
+        let mut route_streams = (0..count)
+            .filter_map(|ordinal| {
+                revision
+                    .conflict()
+                    .participant_stream(ParticipantStreamOrdinal::from_raw(ordinal))
+            })
+            .filter(|stream| {
+                traffic
+                    .maneuvers()
+                    .maneuver_path(stream.maneuver_path())
+                    .is_some_and(|path| route.starts_with(path.edges()))
+            });
+        let stream = route_streams
+            .next()
+            .expect("compiled conflict stream at route start");
+        assert!(
+            route_streams.next().is_none(),
+            "ambiguous compiled conflict stream at route start"
+        );
+        stream.passages()
+    };
+    let subject_passages = passages(yielding_route);
+    let foe_passages = passages(priority_route);
+    let zone = subject_passages
+        .iter()
+        .find(|subject| {
+            foe_passages
+                .iter()
+                .any(|foe| subject.conflict_zone() == foe.conflict_zone())
+        })
+        .expect("common conflict zone");
+    let foe_passage = foe_passages
+        .iter()
+        .find(|foe| foe.conflict_zone() == zone.conflict_zone())
+        .expect("foe passage for the conflict zone");
+    let gate_transition = |ordinal| {
+        traffic
+            .relations()
+            .maneuver_gate(ordinal)
+            .expect("compiled passage admission gate")
+            .transition_index() as usize
+    };
+    let anchor_at = |anchor: ConflictPathAnchor, stations: &[u32]| match anchor {
+        ConflictPathAnchor::Gate(ordinal) => stations[gate_transition(ordinal) + 1],
+        ConflictPathAnchor::EdgeBoundary(boundary) => stations[boundary as usize],
+        ConflictPathAnchor::Interior {
+            path_edge_index,
+            progress_millimetres,
+        } => stations[path_edge_index as usize] + progress_millimetres,
+    };
+    let subject_gate = subject_stations[gate_transition(zone.admission_gate()) + 1];
+    let subject_entry = anchor_at(zone.entry(), &subject_stations);
+    assert!(
+        subject_gate < subject_entry,
+        "gate lies before the conflict passage"
+    );
+    let foe_gate = foe_stations[gate_transition(foe_passage.admission_gate()) + 1];
+    let foe_exit = anchor_at(foe_passage.exit(), &foe_stations);
+    let policy = RightOfWayPolicySetId::from_untyped(
+        derive_canonical_stable_id_v1(
+            EntityKind::RightOfWayPolicySet,
+            super::LUST_NAMESPACE,
+            YIELD_POLICY_KEY,
+        )
+        .expect("canonical SUMO right-of-way policy id"),
+    );
+    let locate = |stations: &[u32], front: u32| {
+        let index = stations.partition_point(|&boundary| boundary <= front) - 1;
+        (index as u32, front - stations[index])
+    };
+    for with_foe in [false, true] {
+        let mut world = install(
+            revision,
+            WorldPolicySelection::Pinned(PolicyPin { policy }),
+            WorldConfigInput {
+                vehicle_capacity: 4,
+                route_capacity: 4,
+                route_edge_occurrence_capacity: 128,
+                route_conflict_occurrence_capacity: 64,
+                fixed_delta_time_ms: 100,
+            },
+        )
+        .expect("install published yield network");
+        let subject_route = world
+            .register_route(RouteRegisterInput::new(yielding_route.to_vec()))
+            .expect("register yielding route");
+        let profile = VehicleProfileOrdinal::from_raw(0);
+        let foe = with_foe.then(|| {
+            let route = world
+                .register_route(RouteRegisterInput::new(priority_route.to_vec()))
+                .expect("register through route");
+            let (edge, progress) = locate(&foe_stations, foe_gate.saturating_sub(1_500));
+            world
+                .spawn_vehicle(
+                    VehicleSpawnInput::new(profile, route, edge, progress, 1_000)
+                        .with_open_entrance(),
+                )
+                .expect("spawn priority vehicle")
+        });
+        let (edge, progress) = locate(&subject_stations, subject_gate - 200);
+        let subject = world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(profile, subject_route, edge, progress, 0)
+                    .with_open_entrance(),
+            )
+            .expect("spawn yielding vehicle upstream of its admission gate");
+        let mut stationary_denial_ticks = 0;
+        let mut previous_station = subject_gate - 200;
+        let mut crossed_tick = None;
+        let mut last_subject_decision = None;
+        let mut last_foe_decision = None;
+        for tick in 1..=1_200 {
+            world.step(TickInput::new(100)).expect("advance fixed tick");
+            let mut yield_denied = false;
+            for decision in world.latest_conflict_decisions() {
+                if decision.vehicle() == subject {
+                    last_subject_decision = Some((tick, decision.outcome()));
+                    yield_denied |= matches!(
+                        decision.outcome(),
+                        ConflictDecisionOutcome::NoGrant(
+                            ConflictNoGrantReason::LeadGap
+                                | ConflictNoGrantReason::LagGap
+                                | ConflictNoGrantReason::ConflictOccupied
+                                | ConflictNoGrantReason::PlatoonTruncated
+                        )
+                    );
+                }
+                if Some(decision.vehicle()) == foe {
+                    last_foe_decision = Some((tick, decision.outcome()));
+                }
+            }
+            let view = world.vehicle(subject).expect("observe yielding vehicle");
+            let subject_edge = view.route_edge_index() as usize;
+            let station = subject_stations[subject_edge] + view.progress_mm();
+            let foe_at_passage = foe.is_some_and(|handle| {
+                let view = world.vehicle(handle).expect("observe priority vehicle");
+                view.status() != VehicleStatus::Completed
+                    && (foe_stations[view.route_edge_index() as usize] + view.progress_mm())
+                        .saturating_sub(view.length_mm())
+                        < foe_exit
+            });
+            if foe_at_passage {
+                assert!(
+                    station < subject_entry,
+                    "yielding vehicle entered before the priority rear cleared"
+                );
+                if yield_denied
+                    && view.speed_mm_s() == 0
+                    && station <= subject_gate
+                    && station == previous_station
+                {
+                    stationary_denial_ticks += 1;
+                    assert!(world.conflict_reservation(subject).is_none());
+                }
+            }
+            previous_station = station;
+            if station >= subject_entry {
+                crossed_tick.get_or_insert(tick);
+            }
+            if subject_edge + 1 == yielding_route.len() {
+                assert!(
+                    crossed_tick.is_some(),
+                    "yielding vehicle traversed the conflict passage"
+                );
+                assert!(
+                    !with_foe || stationary_denial_ticks >= 2,
+                    "expected at least two stationary ticks denied by priority traffic; observed {stationary_denial_ticks}"
+                );
+                break;
+            }
+        }
+        assert!(
+            world
+                .vehicle(subject)
+                .expect("observe end of scenario")
+                .route_edge_index() as usize
+                + 1
+                == yielding_route.len(),
+            "yielding vehicle stalled: with foe={with_foe}, stationary denial ticks={stationary_denial_ticks}, crossing={crossed_tick:?}, subject={:?}, foe={:?}, decisions={last_subject_decision:?}/{last_foe_decision:?}, subject stations={subject_stations:?}, foe stations={foe_stations:?}, subject entry={subject_entry}, foe exit={foe_exit}",
+            world.vehicle(subject),
+            foe.and_then(|handle| world.vehicle(handle)),
+        );
+    }
+}
