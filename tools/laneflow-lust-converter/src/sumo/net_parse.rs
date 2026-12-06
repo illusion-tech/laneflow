@@ -217,6 +217,8 @@ fn parse_junction(node: Node<'_, '_>) -> Result<SumoJunction> {
         id,
         junction_type,
         int_lane_ids,
+        #[cfg(test)]
+        shape_raw: node.attribute("shape").map(str::to_owned),
         requests: node
             .children()
             .filter(|child| child.has_tag_name("request"))
@@ -301,7 +303,7 @@ pub(crate) fn parse_tl_logic(node: Node<'_, '_>) -> Result<SumoTlLogic> {
     })
 }
 
-fn parse_shape(raw: &str) -> Result<Vec<(ExactDecimal, ExactDecimal)>> {
+pub(super) fn parse_shape(raw: &str) -> Result<Vec<(ExactDecimal, ExactDecimal)>> {
     let mut points = Vec::new();
     for token in raw.split_whitespace() {
         points.push(parse_pair(token)?);
@@ -350,6 +352,61 @@ fn parse_u32(raw: String, field: &str) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn junction_shape_preserves_source_vertices() {
+        let input = r#"<net>
+  <location netOffset="0,0" convBoundary="0,0,20,20"/>
+  <edge id="a" from="J" to="U"><lane id="a_0" index="0" speed="10" length="10" shape="0,0 10,0"/></edge>
+  <junction id="J" type="priority" shape="1.25,-2 3,-2 2,0 1.25,-2"/>
+  <junction id="U" type="unregulated"/>
+</net>"#;
+        let network = crate::sumo::parse_sumo_network_xml(input).expect("parse network");
+        let junction = network
+            .junctions
+            .iter()
+            .find(|junction| junction.id == "J")
+            .expect("source junction");
+        let decimal = |value: &str| value.parse::<super::ExactDecimal>().expect("decimal");
+        assert_eq!(
+            junction
+                .shape()
+                .expect("parse source contour")
+                .expect("contour"),
+            [
+                (decimal("1.25"), decimal("-2")),
+                (decimal("3"), decimal("-2")),
+                (decimal("2"), decimal("0")),
+                (decimal("1.25"), decimal("-2")),
+            ]
+        );
+        let unnamed_contour = network
+            .junctions
+            .iter()
+            .find(|junction| junction.id == "U")
+            .expect("junction without contour");
+        assert!(
+            unnamed_contour
+                .shape()
+                .expect("read optional shape")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn malformed_junction_shape_reports_its_source_identity() {
+        let input = r#"<net>
+  <location netOffset="0,0" convBoundary="0,0,20,20"/>
+  <edge id="a" from="J" to="U"><lane id="a_0" index="0" speed="10" length="10" shape="0,0 10,0"/></edge>
+  <junction id="J" type="priority" shape="1,2 foot"/>
+</net>"#;
+        let network = crate::sumo::parse_sumo_network_xml(input).expect("parse topology");
+        let error = network.junctions[0].shape().expect_err("invalid contour");
+        assert!(
+            error.to_string().contains("junction \"J\" shape"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn duplicate_lane_id_across_addresses_fails_closed() {
         // #253 Q1：同 lane id 出现在不同 (edge,index)——XML 序决定语义的歧义

@@ -1,4 +1,4 @@
-//! SUMO 请求矩阵只为既有局部交叉提供来源旁证。不上报为运行时路权。
+//! SUMO 请求矩阵的机动绑定。解码后的冲突与让行记录均为来源证据。
 
 use std::collections::HashMap;
 
@@ -17,9 +17,19 @@ pub(crate) struct RequestBinding {
     pub cont: Option<bool>,
 }
 
+/// 原路口请求记录的有向让行义务及是否允许驶入路口候让。
+#[cfg(test)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SourceYield<'a> {
+    pub yield_to: Vec<&'a str>,
+    pub cont: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RequestBindings {
     by_path: HashMap<String, RequestBinding>,
+    #[cfg(test)]
+    paths_by_junction: HashMap<String, Vec<String>>,
 }
 
 impl RequestBindings {
@@ -56,6 +66,14 @@ impl RequestBindings {
             if let Some(members) = paths.get(id.as_str())
                 && let Some(bound) = bind(junction, &id, members, &welds)
             {
+                #[cfg(test)]
+                {
+                    let mut paths = vec![String::new(); bound.len()];
+                    for (path, row) in &bound {
+                        paths[row.index] = path.clone();
+                    }
+                    result.paths_by_junction.insert(id, paths);
+                }
                 result.by_path.extend(bound);
             }
         }
@@ -64,6 +82,28 @@ impl RequestBindings {
 
     pub(crate) fn binding(&self, path_id: &str) -> Option<&RequestBinding> {
         self.by_path.get(path_id)
+    }
+
+    /// 缺少完整请求绑定或让行目标的冲突声明不一致时返回 `None`。
+    /// 已明确无需向其他机动让行时，目标列表为空。
+    #[cfg(test)]
+    pub(crate) fn source_yield(&self, path_id: &str) -> Option<SourceYield<'_>> {
+        let row = self.binding(path_id)?;
+        let paths = self.paths_by_junction.get(&row.junction_id)?;
+        let mut yield_to = Vec::new();
+        for (index, bit) in row.response.bytes().rev().enumerate() {
+            if bit == b'1' {
+                let target = paths.get(index)?.as_str();
+                if self.foes(path_id, target) != Some(true) {
+                    return None;
+                }
+                yield_to.push(target);
+            }
+        }
+        Some(SourceYield {
+            yield_to,
+            cont: row.cont,
+        })
     }
 
     /// 位串最右位对应请求 0，与信号的 linkIndex 无关。双方声明不一致时无旁证。
@@ -187,17 +227,104 @@ mod tests {
         assert_eq!(requests.foes(&east, &south), Some(true));
         assert_eq!(requests.foes(&south, &east), Some(true));
         assert_eq!(requests.foes(&east, &east), None);
+        assert_eq!(
+            requests.source_yield(&east),
+            Some(SourceYield {
+                yield_to: vec![south.as_str()],
+                cont: Some(false),
+            })
+        );
+        assert_eq!(
+            requests.source_yield(&south),
+            Some(SourceYield {
+                yield_to: Vec::new(),
+                cont: Some(false),
+            })
+        );
+    }
+
+    #[test]
+    fn source_yield_retains_unknown_continuation_and_conflicting_target() {
+        let xml = FIXTURE.replacen(
+            r#"request index="0" response="00" foes="00" cont="0""#,
+            r#"request index="0" response="10" foes="10""#,
+            1,
+        );
+        let (requests, east, _) = bindings(&xml);
+        assert_eq!(requests.source_yield(&east), None);
+
+        let xml = xml.replace(
+            r#"request index="1" response="00" foes="00""#,
+            r#"request index="1" response="00" foes="01""#,
+        );
+        let (requests, east, south) = bindings(&xml);
+        assert_eq!(
+            requests.source_yield(&east),
+            Some(SourceYield {
+                yield_to: vec![south.as_str()],
+                cont: None,
+            })
+        );
+    }
+
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
+    fn fixed_lust_left_turn_yields_to_three_opposing_through_paths() {
+        let source = std::env::var_os("LUST_SOURCE_DIR").expect("LUST_SOURCE_DIR");
+        let xml =
+            std::fs::read_to_string(std::path::PathBuf::from(source).join("scenario/lust.net.xml"))
+                .expect("read fixed LuST network");
+        let network = parse_sumo_network_xml(&xml).expect("parse fixed LuST network");
+        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted)
+            .expect("normalize fixed LuST junctions");
+        let path = |from: &str, from_lane, to: &str, to_lane| {
+            topology.path_by_connection[&(from.to_owned(), from_lane, to.to_owned(), to_lane)]
+                .as_str()
+        };
+        let left = path("-30892#2", 2, "-30298", 1);
+        let through = path("-30892#2", 2, "-30892#3", 2);
+        let opponents: Vec<_> = (0..3)
+            .map(|lane| path("--30892#3", lane, "--30892#2", lane))
+            .collect();
+
+        let requests = RequestBindings::new(&network, &topology);
+        let row = requests.binding(left).expect("left turn binding");
+        assert_eq!(row.internal_lane_id, "sumo::-158_8_0");
+        assert_eq!(row.index, 3);
+        assert_eq!(
+            requests.source_yield(left),
+            Some(SourceYield {
+                yield_to: opponents,
+                cont: Some(true),
+            })
+        );
+        assert_eq!(
+            requests.source_yield(through),
+            Some(SourceYield {
+                yield_to: Vec::new(),
+                cont: Some(false),
+            })
+        );
     }
 
     #[test]
     fn unavailable_or_inconsistent_evidence_does_not_change_topology() {
         let (requests, east, south) = bindings(FIXTURE);
         assert_eq!(requests.foes(&east, &south), Some(false));
+        let (requests, a, b) = bindings(&FIXTURE.replacen("foes=\"00\"", "foes=\"10\"", 1));
+        assert_eq!((&a, &b), (&east, &south));
+        assert_eq!(requests.foes(&a, &b), None);
+        assert_eq!(
+            requests.source_yield(&a),
+            Some(SourceYield {
+                yield_to: Vec::new(),
+                cont: Some(false),
+            })
+        );
         for (old, new) in [
             ("request index=\"0\"", "request index=\"1\""),
             ("request index=\"0\"", "request index=\"2\""),
             ("request index=\"0\"", "request"),
-            ("foes=\"00\"", "foes=\"10\""),
             ("foes=\"00\"", "foes=\"02\""),
             ("foes=\"00\"", "foes=\"0\""),
             ("response=\"00\"", "response=\"10\""),
@@ -207,6 +334,7 @@ mod tests {
             let (requests, a, b) = bindings(&FIXTURE.replacen(old, new, 1));
             assert_eq!((&a, &b), (&east, &south));
             assert_eq!(requests.foes(&a, &b), None);
+            assert_eq!(requests.source_yield(&a), None);
         }
     }
 }
