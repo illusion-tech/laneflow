@@ -39,7 +39,11 @@ impl NetworkRegenerationSource<'_> {
     ) -> Result<FullJunctionRegeneration<'static>> {
         let scope = self.scope()?;
         let obligations = qualify_full_network_source(
-            &self.topology.maneuver_paths, self.signals, self.phase_authority, self.requests,
+            &self.topology.maneuver_paths,
+            &self.topology.movements,
+            self.signals,
+            self.phase_authority,
+            self.requests,
         ).map_err(|error| Error::SumoModel(format!(
             "whole-network regeneration source coverage: {} maneuvers across {} junctions; {error}",
             self.topology.maneuver_paths.len(), scope.owners.len(),

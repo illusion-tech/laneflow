@@ -1336,6 +1336,149 @@ mod policy_gate_tests {
                 .to_string()
                 .contains("exclude a maneuver involved in source yield")
         );
+
+        let signal_xml = adjoining
+            .replace(r#"<junction id="K" type="priority""#, r#"<junction id="K" type="traffic_light""#)
+            .replace(
+                r#"<connection from="E" to="KE" fromLane="0" toLane="0" via=":K_0_0"/>"#,
+                r#"<connection from="E" to="KE" fromLane="0" toLane="0" via=":K_0_0" tl="K" linkIndex="0"/>"#,
+            )
+            .replace(
+                r#"<connection from="KS" to="KN" fromLane="0" toLane="0" via=":K_1_0"/>"#,
+                r#"<connection from="KS" to="KN" fromLane="0" toLane="0" via=":K_1_0" tl="K" linkIndex="1"/>"#,
+            );
+        let programs = crate::sumo::parse_tll_static_xml(
+            r#"<additional>
+          <tlLogic id="K" type="static" programID="0" offset="0">
+            <phase duration="2" state="Gr"/>
+            <phase duration="30" state="rG"/>
+          </tlLogic>
+        </additional>"#,
+        )
+        .unwrap();
+        let qualify = |source: &SumoNetwork, normalized: &NormalizedTopology| {
+            let converted = convert_signals(source, &programs, &normalized.path_by_connection)?;
+            crate::output::emit::junction_regeneration::qualify_full_network_source(
+                &normalized.maneuver_paths,
+                &normalized.movements,
+                &converted.signals,
+                &converted.phase_authority,
+                &RequestBindings::new(source, normalized),
+            )
+        };
+        let mut overlap = crate::sumo::parse_sumo_network_xml(&signal_xml).unwrap();
+        overlap.tl_logics.clone_from(&programs);
+        let topology = normalize_junctions(&overlap, &StubWeldGate::BlockedDomain).unwrap();
+        let error = qualify(&overlap, &topology).unwrap_err();
+        assert!(
+            error.to_string().contains("source yield is not isolated"),
+            "{error}"
+        );
+
+        // K 的来源信号和 J 的无信号让行共用外道 E，但分别约束不同路口的准入。
+        let mut separate = crate::sumo::parse_sumo_network_xml(&signal_xml.replace(
+            r#"<request index="0" response="10" foes="10" cont="0"/>"#,
+            r#"<request index="0" response="00" foes="10" cont="0"/>"#,
+        ))
+        .unwrap();
+        separate.tl_logics.clone_from(&programs);
+        let topology = normalize_junctions(&separate, &StubWeldGate::BlockedDomain).unwrap();
+        let obligations =
+            qualify(&separate, &topology).expect("production preflight separates owners");
+        assert_eq!(obligations.len(), 1);
+        let (mixed, _) = convert_junction_trial(
+            &separate,
+            &programs,
+            &profiles,
+            laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
+            ReportSource::unverified_unknown(),
+            &topology,
+            JunctionTrial {
+                junctions: &["sumo:J", "sumo:K"],
+                replacements: Vec::new(),
+                gate_points: Default::default(),
+                yield_policy: Some(TrialYield {
+                    version: "two-junction-fixture-v1",
+                    lead_ms: 5_000,
+                    lag_ms: 2_000,
+                    clearance_ms: 500,
+                }),
+                yield_pairs: Vec::new(),
+                excluded_paths: Default::default(),
+                continuation_paths: Default::default(),
+            },
+        )
+        .expect("preserve protected signals and separate yield control in one module");
+        let revision = compiled::checked_revision(&mixed.network_lfca).unwrap();
+        let traffic = revision.traffic();
+        let counts = traffic.entity_counts();
+        assert_eq!(counts.count(EntityKind::ManeuverGate), 4);
+        assert_eq!(counts.count(EntityKind::SignalController), 1);
+        assert_eq!(counts.count(EntityKind::ParticipantStream), 2);
+        assert_eq!(counts.count(EntityKind::ConflictZone), 1);
+        assert_eq!(counts.count(EntityKind::RightOfWayPolicySet), 1);
+        let route = |lane| {
+            use laneflow_static_network::RouteStep;
+            let first = compiled::edge_ordinal(&revision, lane).unwrap();
+            let mut steps = traffic.route_steps(first, None).unwrap();
+            let Some(RouteStep::Maneuver { append_edges, .. }) = steps.next() else {
+                panic!("missing source maneuver");
+            };
+            std::iter::once(first)
+                .chain(append_edges.iter().copied())
+                .collect::<Vec<_>>()
+        };
+        let mut yielding = route("sumo:W_0");
+        // E 的下游端受 K 控制，真实续行须登记穿过该门的完整机动。
+        yielding.extend(route("sumo:E_0").into_iter().skip(1));
+        crate::output::emit::assert_runtime_yield(&revision, &yielding, &route("sumo:S_0"));
+
+        use laneflow_runtime::{
+            PolicyPin, RouteRegisterInput, TickInput, VehicleSpawnInput, WorldConfigInput,
+            WorldPolicySelection,
+        };
+        use laneflow_static_contract::{RightOfWayPolicySetOrdinal, VehicleProfileOrdinal};
+        let policy = revision
+            .identity()
+            .stable_id(RightOfWayPolicySetOrdinal::from_raw(0))
+            .unwrap();
+        let mut world = crate::audit::world::install(
+            &revision,
+            WorldPolicySelection::Pinned(PolicyPin { policy }),
+            WorldConfigInput {
+                vehicle_capacity: 2,
+                route_capacity: 2,
+                route_edge_occurrence_capacity: 16,
+                route_conflict_occurrence_capacity: 8,
+                fixed_delta_time_ms: 100,
+            },
+        )
+        .expect("install mixed LFCA under the yield policy");
+        let route = world
+            .register_route(RouteRegisterInput::new(route("sumo:KS_0")))
+            .unwrap();
+        let subject = world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 0, 14_800, 0)
+                    .with_open_entrance(),
+            )
+            .unwrap();
+        for _ in 0..20 {
+            world.step(TickInput::new(100)).unwrap();
+            assert_eq!(
+                world.vehicle(subject).unwrap().route_edge_index(),
+                0,
+                "red gate must hold"
+            );
+        }
+        let passed = (0..100).any(|_| {
+            world.step(TickInput::new(100)).unwrap();
+            world.vehicle(subject).unwrap().route_edge_index() > 0
+        });
+        assert!(
+            passed,
+            "protected green must allow the signal-controlled movement"
+        );
     }
 
     /// #253 W2：诊断模式跳过 lane 级展开，但不跳过入选集 route 边引用校验——
