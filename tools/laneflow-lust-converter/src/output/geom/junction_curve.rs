@@ -161,7 +161,7 @@ pub(crate) fn synthesize_piecewise_turn(
     reference_exit: Vec3,
     finish: Anchor,
     direction: GeometryDirectionProfile,
-    mut accepts: impl FnMut(&Curve) -> bool,
+    mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
 ) -> Option<Vec<Vec3>> {
     let side = turn_side(start, finish)?;
     let chord = sub(reference_exit, start.point);
@@ -190,7 +190,7 @@ pub(crate) fn synthesize_piecewise_turn(
         let mut joined = Vec::new();
         for [from, to] in [[start, middle], [middle, corner], [corner, finish]] {
             let Some((_, points)) = synthesize(from, to, direction, |curve, points| {
-                accepts_piece_join(direction, &joined, points) && accepts(curve)
+                accepts_piece_join(direction, &joined, points) && accepts(curve, points)
             }) else {
                 joined.clear();
                 break;
@@ -414,7 +414,7 @@ mod tests {
         };
         let reference = [22.75, 0.0, -18.9275];
         let direction = GeometryDirectionProfile::Balanced2Deg;
-        let path = synthesize_piecewise_turn(start, reference, finish, direction, |_| true)
+        let path = synthesize_piecewise_turn(start, reference, finish, direction, |_, _| true)
             .expect("piecewise left turn");
         let mirror = |[x, y, z]: Vec3| [x, y, -z];
         let mirror_anchor = |anchor: Anchor| Anchor {
@@ -427,7 +427,7 @@ mod tests {
             mirror(reference),
             mirror_anchor(finish),
             direction,
-            |_| true,
+            |_, _| true,
         )
         .expect("piecewise right turn");
         assert_eq!(path.first(), Some(&start.point));

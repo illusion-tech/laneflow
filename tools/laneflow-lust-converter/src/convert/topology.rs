@@ -661,6 +661,7 @@ mod policy_gate_tests {
                 continuation_paths: Default::default(),
                 replacements: vec![JunctionReplacement {
                     path_id: turn.clone(),
+                    sweep_surface: None,
                     entry: JunctionStation {
                         chord: 0,
                         fraction: 0.75,
@@ -770,6 +771,7 @@ mod policy_gate_tests {
                     continuation_paths: Default::default(),
                     replacements: vec![JunctionReplacement {
                         path_id: turn.clone(),
+                        sweep_surface: None,
                         entry: JunctionStation {
                             chord: 0,
                             fraction: entry,
@@ -901,6 +903,7 @@ mod policy_gate_tests {
             continuation_paths: Default::default(),
             replacements: vec![JunctionReplacement {
                 path_id: turn.clone(),
+                sweep_surface: None,
                 entry: JunctionStation {
                     chord: 0,
                     fraction: 0.75,
@@ -1056,6 +1059,7 @@ mod policy_gate_tests {
         );
         let replacement = |path_id, points| JunctionReplacement {
             path_id,
+            sweep_surface: None,
             points,
             entry: JunctionStation {
                 chord: 0,
