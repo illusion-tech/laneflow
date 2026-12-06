@@ -20,7 +20,7 @@ const MAX_CONTACTS: usize = 32_768;
 pub(super) struct Lane<'a> {
     pub source: &'a [Point],
     pub published: &'a [Point],
-    /// 来源宽度与发布宽度的较大值。
+    /// 旧版比较使用两版共同宽度。`pair_with_widths` 在此读取精确来源宽度。
     pub width_m: f64,
 }
 
@@ -156,7 +156,17 @@ pub(super) fn pair(
     b: Lane<'_>,
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
-    compare(a, b, true, remaining)
+    pair_with_widths(a, b, [a.width_m, b.width_m], remaining)
+}
+
+/// 用各版实际宽度独立核对连续的名义路幅接触范围。
+pub(super) fn pair_with_widths(
+    a: Lane<'_>,
+    b: Lane<'_>,
+    published_widths: [f64; 2],
+    remaining: &mut usize,
+) -> Result<Comparison, Rejection> {
+    compare(a, b, published_widths, true, remaining)
 }
 
 /// 固定邻边与其他固定边的交会是排序锚点。这里核对交会及两侧顺序，
@@ -166,20 +176,23 @@ pub(super) fn fixed_events(
     b: Lane<'_>,
     remaining: &mut usize,
 ) -> Result<Vec<Meeting>, Rejection> {
-    compare(a, b, false, remaining).map(|result| result.meetings)
+    compare(a, b, [a.width_m, b.width_m], false, remaining).map(|result| result.meetings)
 }
 
 fn compare(
     a: Lane<'_>,
     b: Lane<'_>,
+    published_widths: [f64; 2],
     footprints: bool,
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
-    let radius = (a.width_m + b.width_m) * 0.5;
-    let inspect = |points: [&[Point]; 2], inner, work: &mut usize| {
+    let source_widths = [a.width_m, b.width_m];
+    let same_widths = source_widths == published_widths;
+    let inspect = |points: [&[Point]; 2], [width_a, width_b]: [f64; 2], inner, work: &mut usize| {
+        let radius = (width_a + width_b) * 0.5;
         let lines = [
-            Line::new(points[0], a.width_m, work)?,
-            Line::new(points[1], b.width_m, work)?,
+            Line::new(points[0], width_a, work)?,
+            Line::new(points[1], width_b, work)?,
         ];
         let checked = survey(&lines, radius, footprints, inner, work)?;
         if checked.unassigned.is_some() {
@@ -187,13 +200,18 @@ fn compare(
         }
         Ok(checked)
     };
-    let source = inspect([a.source, b.source], true, remaining)?;
-    // 同一几何的边界完全一致，无须用两个舍入区间重新判断相等。
+    let source = inspect([a.source, b.source], source_widths, true, remaining)?;
+    // 点列和宽度完全相同才可复用来源边界。
     let published;
-    let after = if a.source == a.published && b.source == b.published {
+    let after = if same_widths && a.source == a.published && b.source == b.published {
         &source
     } else {
-        published = inspect([a.published, b.published], false, remaining)?;
+        published = inspect(
+            [a.published, b.published],
+            published_widths,
+            false,
+            remaining,
+        )?;
         &published
     };
     if source.regions.len() != after.regions.len() {
@@ -215,7 +233,9 @@ fn compare(
                 }
             }
             for (before, now) in old.spans.iter().zip(&new.spans) {
-                if old.radial_join && new.radial_join {
+                // 等宽的径向接续沿该接点自然向外退离。异宽时仍须
+                // 比较接触站位，避免新宽度扩张同一个接触域。
+                if same_widths && old.radial_join && new.radial_join {
                     continue;
                 }
                 if now[0] < before[0] || now[1] > before[1] {
