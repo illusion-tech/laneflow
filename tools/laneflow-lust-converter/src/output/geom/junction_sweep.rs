@@ -1,6 +1,10 @@
 //! 连续连接曲线的车型与可行驶面资格。此处只使用明确提供的路面。
 
-use laneflow_static_contract::RoadVehicleGeometry;
+use laneflow_static_contract::{
+    CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS,
+    RoadVehicleGeometry, SPATIAL_MIN_SEGMENT_LENGTH_METERS,
+};
+use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 
 type Point = [f64; 2];
 
@@ -46,6 +50,10 @@ impl<'a> SweepSurface<'a> {
 
     /// 使用五次曲线的后轴轨迹核查完整车型包络。每个区间连续核验，
     /// 候选各自消耗验证额度。
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "候选搜索尚未接入生产入口，发布折弦核验独立执行")
+    )]
     pub(crate) fn certify(
         &self,
         controls: [[f64; 3]; 6],
@@ -72,8 +80,7 @@ impl<'a> SweepSurface<'a> {
         let front = f64::from(length_mm) / 1_000.0 - rear;
         let half_width = f64::from(geometry.width_mm) / 2_000.0;
         let sweep = Sweep {
-            surface: self.rings,
-            boundary: &self.boundary,
+            surface: self,
             points,
             velocity,
             acceleration,
@@ -91,14 +98,172 @@ impl<'a> SweepSurface<'a> {
             max_steering: f64::from(geometry.max_steering_angle_rad),
             max_rate: f64::from(geometry.max_steering_rate_rad_s),
             speed_m_s,
-            edge_work: self.ring_edges,
         };
         sweep.interval(0.0, 1.0, 0, work)
     }
+
+    /// 用编译器冻结平面折弦的 binary32 运算预检候选。实际发布后还须校验
+    /// 读回值，因为切分车道边会重新累计局部弧长。
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "候选搜索尚未接入生产入口，发布折弦核验独立执行")
+    )]
+    pub(crate) fn certify_candidate_chords(
+        &self,
+        points: &[[f64; 3]],
+        geometry: RoadVehicleGeometry,
+        length_mm: u32,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        if points.len() < 2 || geometry.validate(length_mm).is_err() {
+            return Err(SweepRejection::InvalidInput);
+        }
+        let body = ChordBody::new(geometry, length_mm);
+        let mut start = quantize_point(points[0])?;
+        let mut cumulative = 0.0;
+        for &point in &points[1..] {
+            let end = quantize_point(point)?;
+            let segment = candidate_segment(start, end, cumulative)?;
+            self.certify_sampled_chord([start, end], segment, cumulative, body, work)?;
+            cumulative = segment.cumulative_end_meters;
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// 核验制品的实际采样切向和弧长。每条弦都包括两端，折点两侧的车身
+    /// 姿态均须落在授权路面内。
+    pub(crate) fn certify_published_chords(
+        &self,
+        points: &[CanonicalPoint],
+        segments: &[SegmentGeometry],
+        geometry: RoadVehicleGeometry,
+        length_mm: u32,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        if points.len() < 2
+            || points.len() - 1 != segments.len()
+            || geometry.validate(length_mm).is_err()
+        {
+            return Err(SweepRejection::InvalidInput);
+        }
+        let body = ChordBody::new(geometry, length_mm);
+        let mut cumulative = 0.0;
+        for (pair, &segment) in points.windows(2).zip(segments) {
+            self.certify_sampled_chord([pair[0], pair[1]], segment, cumulative, body, work)?;
+            cumulative = segment.cumulative_end_meters;
+        }
+        Ok(())
+    }
+
+    fn certify_sampled_chord(
+        &self,
+        [start, end]: [CanonicalPoint; 2],
+        segment: SegmentGeometry,
+        start_s: f32,
+        body: ChordBody,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        debit(work, 1)?;
+        if !valid_point(start)
+            || !valid_point(end)
+            || start.y != end.y
+            || (start.x == end.x && start.z == end.z)
+            || segment.tangent[1] != 0.0
+            || segment.up != [0.0, 1.0, 0.0]
+            || !segment.length_meters.is_finite()
+            || segment.length_meters <= SPATIAL_MIN_SEGMENT_LENGTH_METERS
+            || !segment.cumulative_end_meters.is_finite()
+            || segment.cumulative_end_meters <= start_s
+        {
+            return Err(SweepRejection::InvalidInput);
+        }
+        // Spatial 会对制品切向再次按 binary32 归一化。连续平移矩形使用这条
+        // 轴；把折弦相对该轴的横向分量也纳入包络。
+        let tangent = normalize_f32(segment.tangent)?.map(f64::from);
+        let tangent = [tangent[0], tangent[2]];
+        let tangent_length = norm(tangent);
+        let forward = scale(tangent, 1.0 / tangent_length);
+        let left = [-forward[1], forward[0]];
+        let origin = [f64::from(start.x), f64::from(start.z)];
+        let delta = sub([f64::from(end.x), f64::from(end.z)], origin);
+
+        // Spatial 的选段使 geometry_s 位于这段累计范围。累计长度相减再除以
+        // 弦长可能大于 1；另外纳入读取首末点时直接选取的两个端点。
+        let ratio_max =
+            ((segment.cumulative_end_meters - start_s) / segment.length_meters).max(1.0);
+        if !ratio_max.is_finite() {
+            return Err(SweepRejection::InvalidInput);
+        }
+        let error_x = sample_axis_error(start.x, end.x, f64::from(ratio_max));
+        let error_z = sample_axis_error(start.z, end.z, f64::from(ratio_max));
+        let pose = Pose {
+            center: add(
+                add(origin, scale(delta, 0.5)),
+                scale(forward, body.center_offset),
+            ),
+            forward,
+            left,
+            motion: error_x.hypot(error_z),
+        };
+        // 同时覆盖数学单位轴与直接采用 binary32 方向分量的矩形。
+        let axis_scale = tangent_length.max(1.0);
+        let half_length = body.half_length * axis_scale
+            + body.center_offset.abs() * (tangent_length - 1.0).abs()
+            + dot(delta, forward).abs() * 0.5;
+        let half_width = body.half_width * axis_scale + dot(delta, left).abs() * 0.5;
+        if self.footprint(pose, half_length, half_width, work)? {
+            return Ok(());
+        }
+        Err(SweepRejection::Unproven)
+    }
+
+    fn footprint(
+        &self,
+        pose: Pose,
+        half_length: f64,
+        half_width: f64,
+        work: &mut usize,
+    ) -> Result<bool, SweepRejection> {
+        debit(work, (self.ring_edges + self.boundary.len()) * 4)?;
+        let forward = scale(pose.forward, half_length);
+        let side = scale(pose.left, half_width);
+        let body = [
+            add(add(pose.center, forward), side),
+            add(sub(pose.center, forward), side),
+            sub(sub(pose.center, forward), side),
+            sub(add(pose.center, forward), side),
+        ];
+        for point in body {
+            if !self.rings.iter().any(|ring| {
+                let (inside, distance) = polygon_distance(ring, point);
+                inside || distance <= GUARD
+            }) {
+                return Err(SweepRejection::OutsideSurface);
+            }
+        }
+        let in_body = |q| {
+            let relative = sub(q, pose.center);
+            dot(relative, pose.forward).abs() <= half_length + GUARD
+                && dot(relative, pose.left).abs() <= half_width + GUARD
+        };
+        for &(a, b) in &self.boundary {
+            // 外部边界整体落入车身的反例不一定会与车身周长相交。
+            if in_body(a) || in_body(b) {
+                return Ok(false);
+            }
+            for (&u, &v) in body.iter().zip(body.iter().cycle().skip(1)) {
+                if segment_distance(a, b, u, v) <= pose.motion + GUARD {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
 }
+
 struct Sweep<'a> {
-    surface: &'a [Vec<Point>],
-    boundary: &'a [(Point, Point)],
+    surface: &'a SweepSurface<'a>,
     points: [Point; 6],
     velocity: [Point; 5],
     acceleration: [Point; 4],
@@ -112,7 +277,6 @@ struct Sweep<'a> {
     max_steering: f64,
     max_rate: f64,
     speed_m_s: f64,
-    edge_work: usize,
 }
 
 impl Sweep<'_> {
@@ -179,7 +343,10 @@ impl Sweep<'_> {
                     left: [-forward[1], forward[0]],
                     motion,
                 };
-                if self.footprint(pose, work)? {
+                if self
+                    .surface
+                    .footprint(pose, self.half_length, self.half_width, work)?
+                {
                     return Ok(());
                 }
             }
@@ -190,43 +357,6 @@ impl Sweep<'_> {
         self.interval(start, mid, depth + 1, work)?;
         self.interval(mid, end, depth + 1, work)
     }
-
-    fn footprint(&self, pose: Pose, work: &mut usize) -> Result<bool, SweepRejection> {
-        debit(work, (self.edge_work + self.boundary.len()) * 4)?;
-        let forward = scale(pose.forward, self.half_length);
-        let side = scale(pose.left, self.half_width);
-        let body = [
-            add(add(pose.center, forward), side),
-            add(sub(pose.center, forward), side),
-            sub(sub(pose.center, forward), side),
-            sub(add(pose.center, forward), side),
-        ];
-        for point in body {
-            if !self.surface.iter().any(|ring| {
-                let (inside, distance) = polygon_distance(ring, point);
-                inside || distance <= GUARD
-            }) {
-                return Err(SweepRejection::OutsideSurface);
-            }
-        }
-        let in_body = |q| {
-            let relative = sub(q, pose.center);
-            dot(relative, pose.forward).abs() <= self.half_length + GUARD
-                && dot(relative, pose.left).abs() <= self.half_width + GUARD
-        };
-        for &(a, b) in self.boundary {
-            // 外部边界整体落入车身的反例不一定会与车身周长相交。
-            if in_body(a) || in_body(b) {
-                return Ok(false);
-            }
-            for (&u, &v) in body.iter().zip(body.iter().cycle().skip(1)) {
-                if segment_distance(a, b, u, v) <= pose.motion + GUARD {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -235,6 +365,98 @@ struct Pose {
     forward: Point,
     left: Point,
     motion: f64,
+}
+
+#[derive(Clone, Copy)]
+struct ChordBody {
+    half_length: f64,
+    half_width: f64,
+    center_offset: f64,
+}
+
+impl ChordBody {
+    fn new(geometry: RoadVehicleGeometry, length_mm: u32) -> Self {
+        let half_length = f64::from(length_mm) / 2_000.0;
+        Self {
+            half_length,
+            half_width: f64::from(geometry.width_mm) / 2_000.0,
+            center_offset: half_length - f64::from(geometry.rear_overhang_mm) / 1_000.0,
+        }
+    }
+}
+
+fn valid_point(point: CanonicalPoint) -> bool {
+    [point.x, point.y, point.z].into_iter().all(|axis| {
+        (CANONICAL_POINT_COMPONENT_MIN_METERS..=CANONICAL_POINT_COMPONENT_MAX_METERS)
+            .contains(&axis)
+    })
+}
+
+fn quantize_point(point: [f64; 3]) -> Result<CanonicalPoint, SweepRejection> {
+    let [x, y, z] = point.map(|component| canonical_zero(component as f32));
+    let canonical = CanonicalPoint { x, y, z };
+    if !valid_point(canonical) {
+        return Err(SweepRejection::InvalidInput);
+    }
+    Ok(canonical)
+}
+
+fn candidate_segment(
+    start: CanonicalPoint,
+    end: CanonicalPoint,
+    cumulative: f32,
+) -> Result<SegmentGeometry, SweepRejection> {
+    // 与 compiler::spatial_freeze 的 canonical_spatial_chord 和
+    // normalize_spatial_vector 运算一致。这里只接收平面候选，上向量固定。
+    if start.y != end.y {
+        return Err(SweepRejection::InvalidInput);
+    }
+    let delta = [end.x - start.x, end.y - start.y, end.z - start.z].map(canonical_zero);
+    let length_meters = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if length_meters <= SPATIAL_MIN_SEGMENT_LENGTH_METERS {
+        return Err(SweepRejection::InvalidInput);
+    }
+    Ok(SegmentGeometry {
+        length_meters,
+        cumulative_end_meters: cumulative + length_meters,
+        tangent: normalize_f32(delta)?,
+        up: [0.0, 1.0, 0.0],
+    })
+}
+
+fn normalize_f32(vector: [f32; 3]) -> Result<[f32; 3], SweepRejection> {
+    if vector.iter().any(|v| !v.is_finite()) {
+        return Err(SweepRejection::InvalidInput);
+    }
+    let max_axis = vector[0].abs().max(vector[1].abs()).max(vector[2].abs());
+    if max_axis == 0.0 {
+        return Err(SweepRejection::InvalidInput);
+    }
+    let scaled = vector.map(|v| v / max_axis);
+    let length = scaled[0].hypot(scaled[1]).hypot(scaled[2]);
+    Ok(scaled.map(|v| canonical_zero(v / length)))
+}
+
+fn canonical_zero(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+fn sample_axis_error(start: f32, end: f32, ratio_max: f64) -> f64 {
+    if start == end {
+        return 0.0;
+    }
+    let delta_f32 = f64::from(end - start);
+    let delta = f64::from(end) - f64::from(start);
+    let product_max = delta_f32.abs() * ratio_max;
+    let roundoff = f64::from(f32::EPSILON) * 0.5;
+    let subnormal = f64::from(f32::from_bits(1)) * 0.5;
+    let product_error = roundoff * product_max + subnormal;
+    let sum_error = roundoff * (f64::from(start).abs() + product_max + product_error) + subnormal;
+    // 先比较实际分段插值与精确位置，再把比值超过 1 的部分截回闭弦。
+    (delta_f32 - delta).abs() * ratio_max
+        + delta.abs() * (ratio_max - 1.0)
+        + product_error
+        + sum_error
 }
 
 fn exposed_edges(
@@ -490,6 +712,123 @@ mod tests {
             certify_straight(&road, &mut 200_000),
             Err(SweepRejection::OutsideSurface)
         );
+    }
+
+    #[test]
+    fn analytic_sweep_does_not_certify_the_sampled_chord_poses() {
+        let road = [road(-3.0, 26.0, 0.965)];
+        let mut work = 600_000;
+        let surface = SweepSurface::prepare(&road, &mut work).expect("prepare surface");
+        let controls = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.04],
+            [8.0, 0.0, 0.06],
+            [12.0, 0.0, 0.06],
+            [16.0, 0.0, 0.04],
+            [20.0, 0.0, 0.0],
+        ];
+        assert_eq!(
+            surface.certify(controls, CAR, 4_500, 1.2, &mut work),
+            Ok(())
+        );
+
+        // 三个点来自同一条缓拱曲线。折点处的解析切向是水平的，首弦仍有
+        // 上升切向，车头外侧超过 0.965 m 的路面边线。
+        let planar_controls = controls.map(|point| [point[0], point[2]]);
+        let folded = [0.0, 0.5, 1.0].map(|t| {
+            let [x, z] = at(planar_controls, t);
+            [x, 0.0, z]
+        });
+        assert_eq!(
+            surface.certify_candidate_chords(&folded, CAR, 4_500, &mut work),
+            Err(SweepRejection::OutsideSurface)
+        );
+    }
+
+    #[test]
+    fn detects_a_narrow_notch_between_two_contained_chord_endpoints() {
+        let road = [vec![
+            [-3.0, -2.0],
+            [18.0, -2.0],
+            [18.0, 2.0],
+            [7.02, 2.0],
+            [7.02, 0.8],
+            [7.0, 0.8],
+            [7.0, 2.0],
+            [-3.0, 2.0],
+        ]];
+        let mut work = 10_000;
+        let surface = SweepSurface::prepare(&road, &mut work).expect("prepare surface");
+        for x in [0.0, 12.0] {
+            assert_eq!(
+                surface.footprint(
+                    Pose {
+                        center: [x + 1.35, 0.0],
+                        forward: [1.0, 0.0],
+                        left: [0.0, 1.0],
+                        motion: 0.0,
+                    },
+                    2.25,
+                    0.9,
+                    &mut work,
+                ),
+                Ok(true)
+            );
+        }
+        let chord = [[0.0, 0.0, 0.0], [12.0, 0.0, 0.0]];
+        assert_eq!(
+            surface.certify_candidate_chords(&chord, CAR, 4_500, &mut work),
+            Err(SweepRejection::Unproven)
+        );
+    }
+
+    #[test]
+    fn preview_and_readback_require_binary32_pose_clearance() {
+        let input = [[1_289.0, 0.0, 0.0], [1_294.000_04, 0.0, 0.0]];
+        let points = [
+            CanonicalPoint {
+                x: 1_289.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            CanonicalPoint {
+                x: 1_294.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        ];
+        let segments = [SegmentGeometry {
+            length_meters: 5.0,
+            cumulative_end_meters: 5.0,
+            tangent: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+        }];
+        for (clearance, expected) in [(4.0e-5, Err(SweepRejection::Unproven)), (2.5e-4, Ok(()))] {
+            let road = [road(1_285.0, 1_297.6 + clearance, 1.5)];
+            let mut work = 1_000;
+            let surface = SweepSurface::prepare(&road, &mut work).expect("prepare surface");
+            let mut preview = work;
+            let mut readback = work;
+            assert_eq!(
+                surface.certify_candidate_chords(&input, CAR, 4_500, &mut preview),
+                expected
+            );
+            assert_eq!(
+                surface.certify_published_chords(&points, &segments, CAR, 4_500, &mut readback),
+                expected
+            );
+            assert_eq!(preview, readback);
+            assert_eq!(
+                surface.certify_published_chords(
+                    &points,
+                    &segments,
+                    CAR,
+                    4_500,
+                    &mut (work - readback - 1)
+                ),
+                Err(SweepRejection::WorkLimit)
+            );
+        }
     }
 
     #[test]
