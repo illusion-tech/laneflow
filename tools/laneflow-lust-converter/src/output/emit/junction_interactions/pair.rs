@@ -261,6 +261,105 @@ mod tests {
     }
 
     #[test]
+    fn preserves_only_one_contained_existing_contact_without_centerline_events() {
+        let a = [p(-8., 0.), p(8., 0.)];
+        let old = [p(-6., 2.), p(0., 0.4), p(6., 2.)];
+        let contained = [old[0], p(0., 0.6), old[2]];
+        let expanded = [old[0], p(0., 0.2), old[2]];
+        let detached = [old[0], p(0., 1.2), old[2]];
+        let crossing = [p(-4., -4.), p(0.2, 4.), p(6., 4.)];
+        let a = lane(&a, &a);
+        let plain = PairTopology::default();
+        let mut remaining = 30_000;
+        assert!(
+            compare_same_width(a, lane(&old, &contained), plain, &mut remaining)
+                .unwrap()
+                .is_empty()
+        );
+        let spent = 30_000 - remaining;
+        assert_eq!(
+            compare_same_width(a, lane(&old, &contained), plain, &mut (spent - 1)),
+            Err(PairRejection::Geometry(Rejection::Budget))
+        );
+        assert!(
+            compare_same_width(a, lane(&old, &old), plain, &mut 30_000)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            compare_pair(a, lane(&old, &old), [1., 0.9], plain, &mut 30_000)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            compare_pair(a, lane(&old, &old), [1., 1.2], plain, &mut 30_000),
+            Err(PairRejection::Geometry(Rejection::NewOverlap))
+        );
+        assert_eq!(
+            proximity::pair(a, lane(&old, &contained), &mut 30_000),
+            Err(Rejection::Unproven)
+        );
+        assert!(
+            proximity::fixed_events(a, lane(&old, &contained), &mut 30_000)
+                .unwrap()
+                .is_empty()
+        );
+
+        for (source, published, expected) in [
+            (&old, &expanded, Rejection::NewOverlap),
+            (&detached, &old, Rejection::NewOverlap),
+            (&old, &detached, Rejection::ChangedMeetings),
+            (&old, &crossing, Rejection::ChangedMeetings),
+        ] {
+            assert_eq!(
+                compare_same_width(a, lane(source, published), SOURCE_CONFLICT, &mut 30_000),
+                Err(PairRejection::Geometry(expected))
+            );
+        }
+        let twice = [p(-8., 3.), p(-5., 0.6), p(-1., 2.), p(4., 0.6), p(8., 3.)];
+        assert_eq!(
+            compare_same_width(a, lane(&old, &twice), plain, &mut 30_000),
+            Err(PairRejection::Geometry(Rejection::Unproven))
+        );
+        let missing_end = PairTopology {
+            shared_start: true,
+            ..PairTopology::default()
+        };
+        assert_eq!(
+            compare_same_width(a, lane(&old, &contained), missing_end, &mut 30_000),
+            Err(PairRejection::UnprovenEndpoint(MeetingKind::Split))
+        );
+    }
+
+    #[test]
+    fn rejects_new_metric_contact_stations_inside_the_old_fractional_range() {
+        let a = [p(-8., 0.), p(8., 0.)];
+        let b = [p(-6., 2.), p(0., 0.4), p(6., 2.)];
+        let longer = [
+            b[0],
+            p(-6., 7.),
+            p(-4., 7.),
+            p(-3., 2.),
+            p(0., 0.6),
+            p(3., 2.),
+            p(4., 7.),
+            p(6., 7.),
+            b[2],
+        ];
+        let a = lane(&a, &a);
+        let b = lane(&b, &longer);
+        let projected = proximity::single_contact([a, b], &mut 30_000).unwrap();
+        assert!(projected.meeting.is_none());
+        for (old, new) in projected.source.into_iter().zip(projected.published) {
+            assert!(old[0] < new[0] && new[1] < old[1]);
+        }
+        assert_eq!(
+            compare_same_width(a, b, PairTopology::default(), &mut 30_000),
+            Err(PairRejection::Geometry(Rejection::NewOverlap))
+        );
+    }
+
+    #[test]
     fn unchanged_points_do_not_hide_wider_nominal_contact() {
         let a = [p(-8., 0.), p(0., 0.)];
         let crossing = [p(-3., -8.), p(-3., 8.)];

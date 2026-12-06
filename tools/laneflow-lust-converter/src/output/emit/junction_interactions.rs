@@ -215,6 +215,21 @@ pub(super) fn verify(
     let controlled: BTreeSet<_> = yield_pairs.iter().map(|(a, b)| ordered_ids(a, b)).collect();
     let mut contacts = vec![Vec::new(); rows.len()];
     let mut row_work = vec![WORK_LIMIT; rows.len()];
+    for (row, work) in rows.iter().zip(&mut row_work) {
+        if row.maneuver {
+            // 检查重生成连接的回绕。来源折返可能正是本轮修复的对象。
+            let points = &row.published.points;
+            crate::output::proximity::same_lane(
+                Lane {
+                    source: points,
+                    published: points,
+                    width_m: row.published.width,
+                },
+                work,
+            )
+            .map_err(|reason| invalid(row.id, &format!("published self-contact: {reason:?}")))?;
+        }
+    }
     let mut index_work = WORK_LIMIT;
     visit_neighbor_pairs(&bounds, &mut index_work, |a, b| {
         let left = &rows[a];
