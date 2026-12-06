@@ -327,27 +327,21 @@ pub(crate) fn convert_network_packages(
             passenger: lane.passenger,
         });
 
-        let mut points = Vec::with_capacity(lane.shape.len());
-        for (sx, sy) in &lane.shape {
-            let projected_x = sx.checked_sub(network.location.net_offset.0)?;
-            let projected_y = sy.checked_sub(network.location.net_offset.1)?;
-            let x = projected_x.checked_sub(origin.0)?.to_f64()?;
-            let z = projected_y.checked_sub(origin.1)?.to_f64()?;
-            points.push([x, 0.0, z]);
-        }
+        let mut points = lane
+            .shape
+            .iter()
+            .map(|&point| network.location.canonical_point(origin, point))
+            .collect::<Result<Vec<_>>>()?;
         // stub 焊接：入口边末点替换为出口边首点（同一投影链），消除点结处
         // 1–6 cm 的位置缝；被替换末点本就是 stub 起点的噪声坐标。
         let mut source_end_before_weld = None;
-        if let Some((wx, wy)) = topology.stub_welds.get(lane.id.as_str()) {
-            let projected_x = wx.checked_sub(network.location.net_offset.0)?;
-            let projected_y = wy.checked_sub(network.location.net_offset.1)?;
-            let x = projected_x.checked_sub(origin.0)?.to_f64()?;
-            let z = projected_y.checked_sub(origin.1)?.to_f64()?;
+        if let Some(&weld) = topology.stub_welds.get(lane.id.as_str()) {
+            let point = network.location.canonical_point(origin, weld)?;
             let last = points.last_mut().ok_or_else(|| {
                 Error::SumoModel(format!("welded entry lane {:?} has empty shape", lane.id))
             })?;
             source_end_before_weld = Some(*last);
-            *last = [x, 0.0, z];
+            *last = point;
         }
         spatial_edges.push(SpatialEdge {
             traffic_edge_id: id,
