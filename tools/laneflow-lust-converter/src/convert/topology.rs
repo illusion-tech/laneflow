@@ -20,7 +20,7 @@ use crate::{
         TopologyArtifacts, compile_network_lfca_with_infeasibility_report,
         emit::{
             LaneCuts, compile_with_arrivals,
-            junction_regeneration::{JunctionSplice, JunctionTrial},
+            junction_regeneration::{JunctionSplice, JunctionTrial, JunctionTrialSource},
         },
         geom::ReportSource,
         model::{
@@ -528,9 +528,12 @@ fn convert_network_packages_inner(
             &mut traffic,
             &mut spatial,
             &mut internal_lanes,
-            arrivals,
+            JunctionTrialSource {
+                arrivals,
+                phase_authority: &signal_health.source_authority,
+                pinned_layout: report_source.is_verified(),
+            },
             options.direction_profile,
-            report_source.is_verified(),
         )?;
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
@@ -719,6 +722,140 @@ mod policy_gate_tests {
         assert_eq!(
             destinations,
             BTreeSet::from(["sumo:east_0".to_owned(), "sumo:south_0".to_owned()])
+        );
+    }
+
+    #[test]
+    fn regenerated_maneuver_keeps_closed_source_signal_bindings() {
+        use crate::output::emit::junction_regeneration::{JunctionReplacement, JunctionStation};
+        use laneflow_static_contract::{ManeuverGateOrdinal, SignalControllerOrdinal};
+
+        let network = crate::sumo::parse_sumo_network_xml(include_str!(
+            "../../tests/fixtures/minimal/t-junction.net.xml"
+        ))
+        .unwrap();
+        let tll_xml = include_str!("../../tests/fixtures/minimal/t-junction.tll.xml");
+        let tll = crate::sumo::parse_tll_static_xml(tll_xml).unwrap();
+        let topology = normalize_junctions(&network, &StubWeldGate::BlockedDomain).unwrap();
+        let turn = &topology.path_by_connection[&("west".to_owned(), 0, "east".to_owned(), 0)];
+        let other = &topology.path_by_connection[&("west".to_owned(), 0, "south".to_owned(), 0)];
+        let profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap();
+        let options = TopologyConvertOptions::default();
+        let original = convert_network_topology_with_tll_and_profiles(
+            &network,
+            &tll,
+            profiles.rows(),
+            &options,
+            ReportSource::unverified_unknown(),
+        )
+        .unwrap();
+
+        let compile = |entry: f64, omitted, programs: &[SumoTlLogic]| {
+            convert_junction_trial(
+                &network,
+                programs,
+                profiles.rows(),
+                options.direction_profile,
+                ReportSource::unverified_unknown(),
+                &topology,
+                JunctionTrial {
+                    junction: "sumo:J",
+                    gate_points: Default::default(),
+                    yield_policy: None,
+                    yield_pairs: Vec::new(),
+                    excluded_paths: omitted,
+                    continuation_paths: Default::default(),
+                    replacements: vec![JunctionReplacement {
+                        path_id: turn.clone(),
+                        entry: JunctionStation {
+                            chord: 0,
+                            fraction: entry,
+                        },
+                        exit: JunctionStation {
+                            chord: 0,
+                            fraction: 0.0,
+                        },
+                        points: vec![[20.0 * (entry - 1.0), 0.0, 0.0], [10.0, 0.0, 0.0]],
+                        speed_m_s: 5.0,
+                    }],
+                },
+            )
+        };
+        let (regenerated, splice) = compile(1.0, Default::default(), &tll).unwrap();
+        assert_eq!(regenerated.junction_regeneration.len(), 1);
+        assert!(regenerated.junction_regeneration.contains_key(turn));
+        let original = compiled::checked_revision(&original.network_lfca).unwrap();
+        let regenerated = compiled::checked_revision(&regenerated.network_lfca).unwrap();
+        let connector = compiled::edge_ordinal(&regenerated, &splice.connectors[turn][0]).unwrap();
+        assert!((0..2).any(|index| {
+            let traffic = regenerated.traffic();
+            let gate = traffic
+                .relations()
+                .maneuver_gate(ManeuverGateOrdinal::from_raw(index))
+                .unwrap();
+            traffic
+                .maneuvers()
+                .maneuver_path(gate.path())
+                .unwrap()
+                .edges()
+                .contains(&connector)
+        }));
+        let read_program = |revision: &laneflow_static_network::SharedNetworkRevision| {
+            let relations = revision.traffic().relations();
+            let controller = relations
+                .signal_controller(SignalControllerOrdinal::from_raw(0))
+                .unwrap();
+            let phases = controller
+                .phases()
+                .iter()
+                .map(|&ordinal| {
+                    let phase = relations.signal_phase(ordinal).unwrap();
+                    (phase.duration_ms(), phase.states().collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(controller.cycle_ms(), 70_000);
+            assert_eq!(phases.len(), 4);
+            let gates = (0..2)
+                .map(|index| {
+                    let ordinal = ManeuverGateOrdinal::from_raw(index);
+                    let gate = relations.maneuver_gate(ordinal).unwrap();
+                    assert_eq!(gate.transition_index(), 0);
+                    let stop = relations.stop_line(gate.stop_line()).unwrap();
+                    assert_eq!(
+                        stop.edge(),
+                        compiled::edge_ordinal(revision, "sumo:west_0").unwrap()
+                    );
+                    (
+                        revision.identity().stable_id(ordinal).unwrap().to_owned(),
+                        gate.signal_group().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (controller.offset_ms(), phases, gates)
+        };
+        assert_eq!(read_program(&regenerated), read_program(&original));
+
+        let error = compile(0.75, Default::default(), &tll).unwrap_err();
+        assert!(
+            error.to_string().contains("move a source signal stop line"),
+            "{error}"
+        );
+        let error = compile(1.0, [other.clone()].into(), &tll).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("missing a source signal or shared stop user"),
+            "{error}"
+        );
+
+        let permissive = crate::sumo::parse_tll_static_xml(&tll_xml.replace("Gr", "gr")).unwrap();
+        let error = compile(1.0, Default::default(), &permissive).unwrap_err();
+        assert!(
+            error.to_string().contains("source permissive green"),
+            "{error}"
         );
     }
 
