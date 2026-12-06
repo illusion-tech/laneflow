@@ -157,12 +157,14 @@ fn convert_verified(
     entry_cwd: &Path,
     converter_commit: String,
 ) -> Result<ConvertOutputPaths> {
-    let inputs = VerifiedInputs::read(
+    let mut inputs = VerifiedInputs::read(
         verified,
         config.delivery,
         config.direction_profile,
         config.source_shape_recovery,
     )?;
+    inputs.options.regenerate_junction_geometry =
+        config.delivery == crate::config::Delivery::Executable;
     let poly_xml = read_verified(verified, "scenario/lust.poly.xml")?;
     let license_md = read_verified(verified, "LICENSE.md")?;
 

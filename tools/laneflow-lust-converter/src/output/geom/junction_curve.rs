@@ -88,6 +88,7 @@ impl Curve {
     }
 
     /// 在闭区间 $[0, 1]$ 内取单位切向。
+    #[cfg(test)]
     pub(crate) fn tangent_at(self, t: f64) -> Option<Vec3> {
         unit(evaluate(derivative(self.controls), t))
     }
