@@ -7,7 +7,7 @@ use laneflow_compiler::road_editing as re;
 use laneflow_static_contract::{LaneEdgeOrdinal, RoadVehicleGeometry};
 use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 
-use super::junction_yield::{ConflictPassages, ConflictSide};
+use super::junction_yield::{ConflictPassages, ConflictSide, ConflictStage};
 
 type Point = [f64; 2];
 
@@ -80,8 +80,8 @@ impl<'a> ContactProof<'a> {
     /// 车尾投影仅用于端点包络和清空，门和通道入口按车头站位比较。
     fn certify(
         &self,
-        gate_boundaries: [u32; 2],
-        maneuver_ends: [usize; 2],
+        stages: [&PassagePath<'a, '_>; 2],
+        next_gate_boundaries: [Option<u32>; 2],
     ) -> Result<ConflictPassages<'a>> {
         let paths = self.stations.each_ref().map(|path| path.id);
         let [yielding, priority] = &self.stations;
@@ -90,16 +90,16 @@ impl<'a> ContactProof<'a> {
         Ok(ConflictPassages {
             first: yielding.side(
                 left,
-                gate_boundaries[0],
-                maneuver_ends[0],
+                stages[0],
+                next_gate_boundaries[0],
                 left_bumpers,
                 &self.witnesses[0],
                 paths,
             )?,
             second: priority.side(
                 right,
-                gate_boundaries[1],
-                maneuver_ends[1],
+                stages[1],
+                next_gate_boundaries[1],
                 right_bumpers,
                 &self.witnesses[1],
                 paths,
@@ -109,10 +109,20 @@ impl<'a> ContactProof<'a> {
     }
 }
 
-/// 在规范折线的逐弦恒定姿态下计算可能接触，再核验两侧既有准入边界。
-pub(super) fn plan_conflict<'a>(
+#[cfg(test)]
+fn plan_conflict<'a>(
     yielding: PassagePath<'a, '_>,
     priority: PassagePath<'a, '_>,
+    remaining: &mut usize,
+) -> Result<ConflictPassages<'a>> {
+    plan_staged_conflict(yielding, priority, [None; 2], remaining)
+}
+
+/// 在全路径上计算接触，再证明各侧通行段归属于所选门，且能在下一门前清空。
+pub(super) fn plan_staged_conflict<'a>(
+    yielding: PassagePath<'a, '_>,
+    priority: PassagePath<'a, '_>,
+    next_gate_boundaries: [Option<u32>; 2],
     remaining: &mut usize,
 ) -> Result<ConflictPassages<'a>> {
     for path in [&yielding, &priority] {
@@ -124,13 +134,8 @@ pub(super) fn plan_conflict<'a>(
             ));
         }
     }
-    prove_contact(yielding.geometry(), priority.geometry(), remaining)?.certify(
-        [yielding.gate_boundary, priority.gate_boundary],
-        [
-            yielding.maneuver_end_boundary,
-            priority.maneuver_end_boundary,
-        ],
-    )
+    prove_contact(yielding.geometry(), priority.geometry(), remaining)?
+        .certify([&yielding, &priority], next_gate_boundaries)
 }
 
 /// 在规范折线的逐弦恒定姿态下，用全部适用车身证明接触范围。
@@ -423,13 +428,13 @@ impl<'a> PathStations<'a> {
     fn side(
         &self,
         [start, end]: [u64; 2],
-        gate_boundary: u32,
-        maneuver_end_boundary: usize,
+        stage: &PassagePath<'a, '_>,
+        next_gate_boundary: Option<u32>,
         bumpers: BumperStations,
         witnesses: &PassageWitnesses,
         paths: [&str; 2],
     ) -> Result<ConflictSide<'a>> {
-        let gate = gate_boundary_index(self.id, maneuver_end_boundary, gate_boundary)?;
+        let gate = gate_boundary_index(self.id, stage.maneuver_end_boundary, stage.gate_boundary)?;
         let gate_mm = self.boundaries[gate];
         if bumpers.first_front_mm <= gate_mm {
             return Err(invalid(
@@ -450,7 +455,7 @@ impl<'a> PathStations<'a> {
             return Err(invalid(self.id, "nonpositive or unbounded contact passage"));
         }
         let swept_end = self.boundaries[self.boundaries.len() - 1];
-        let maneuver_end = self.boundaries[maneuver_end_boundary];
+        let maneuver_end = self.boundaries[stage.maneuver_end_boundary];
         let clearance_evidence = || {
             format!(
                 "passage upper bound {end} mm; latest-rear bound {} mm from {}; swept end {swept_end} mm; maneuver end {maneuver_end} mm",
@@ -481,8 +486,30 @@ impl<'a> PathStations<'a> {
         if entry >= end {
             return Err(invalid(self.id, "nonpositive or unbounded contact passage"));
         }
+        if let Some(next) = next_gate_boundary {
+            let next = gate_boundary_index(self.id, stage.maneuver_end_boundary, next)?;
+            let next_mm = self.boundaries[next];
+            let longest = stage
+                .vehicles
+                .iter()
+                .map(|body| u64::from(body.length_mm))
+                .max()
+                .ok_or_else(|| invalid(self.id, "missing vehicle evidence"))?;
+            // 运行时用车头站位约束下一道门，先前通行段按车尾清空。
+            if next <= gate || end.saturating_add(longest) > next_mm {
+                return Err(invalid(
+                    self.id,
+                    &format!(
+                        "passage at {end} mm and up to {longest} mm of vehicle stock do not clear before next gate at {next_mm} mm"
+                    ),
+                ));
+            }
+        }
         Ok(ConflictSide {
-            path: self.id,
+            stage: ConflictStage {
+                path: self.id,
+                transition: stage.gate_boundary - 1,
+            },
             entry: self.anchor(entry)?,
             exit: self.anchor(end)?,
         })
@@ -908,7 +935,7 @@ mod tests {
                 } => progress_meters,
                 other => panic!("expected an anchor after gate, got {other:?}"),
             };
-            assert!(matches!(side.path, "left" | "through"));
+            assert!(matches!(side.stage.path, "left" | "through"));
             assert!((6.09..6.10).contains(&progress(side.entry)));
             assert!((7.90..7.91).contains(&progress(side.exit)));
         }
@@ -1022,7 +1049,16 @@ mod tests {
         assert!((8_000..14_500).contains(&left[0]));
         assert!((11_000..18_000).contains(&right[0]));
         let error = proof
-            .certify([2, 1], [a.len(), b.len()])
+            .certify(
+                [
+                    &PassagePath {
+                        gate_boundary: 2,
+                        ..path("left", &a)
+                    },
+                    &path("through", &b),
+                ],
+                [None; 2],
+            )
             .unwrap_err()
             .to_string();
         assert!(
@@ -1043,7 +1079,12 @@ mod tests {
         let mut gated_budget = 64;
         let planned =
             plan_conflict(path("left", &a), path("through", &b), &mut gated_budget).unwrap();
-        assert_eq!(proof.certify([1, 1], [a.len(), b.len()]).unwrap(), planned);
+        assert_eq!(
+            proof
+                .certify([&path("left", &a), &path("through", &b)], [None; 2])
+                .unwrap(),
+            planned
+        );
         assert_eq!(budget, gated_budget);
     }
 
@@ -1072,12 +1113,25 @@ mod tests {
         assert!(hull[0] < gate && gate < bumpers.first_front_mm);
         assert!(hull[1] >= bumpers.last_rear_mm);
 
-        let earlier = proof.certify([1, 1], [a.len(), b.len()]).unwrap();
+        let earlier = proof
+            .certify([&path("left", &a), &path("through", &b)], [None; 2])
+            .unwrap();
         assert_eq!(
             earlier.first.entry,
             re::PathAnchorInput::interior(1, (hull[0] - 8_000) as f64 / 1_000.0).unwrap()
         );
-        let clipped = proof.certify([2, 1], [a.len(), b.len()]).unwrap();
+        let clipped = proof
+            .certify(
+                [
+                    &PassagePath {
+                        gate_boundary: 2,
+                        ..path("left", &a)
+                    },
+                    &path("through", &b),
+                ],
+                [None; 2],
+            )
+            .unwrap();
         assert_eq!(
             clipped.first.entry,
             re::PathAnchorInput::interior(2, 0.001).unwrap()
@@ -1127,7 +1181,10 @@ mod tests {
             );
             if clear {
                 let full = proof
-                    .certify([1, 1], [yielding.len(), priority.len()])
+                    .certify(
+                        [&path("left", &yielding), &path("through", &priority)],
+                        [None; 2],
+                    )
                     .unwrap();
                 let clipped = result.unwrap();
                 assert_eq!(clipped.first.entry, full.first.entry);
