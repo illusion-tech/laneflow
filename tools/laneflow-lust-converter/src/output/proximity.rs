@@ -103,7 +103,7 @@ struct Region {
 struct Survey {
     clearance: f64,
     regions: Vec<Region>,
-    /// 唯一的连通接触域跨过车道接缝时，中心线交会可能在接缝另一侧。
+    /// 唯一连通、且在本次比较范围内没有中心线事件的接触域。
     unassigned: Option<[[f64; 2]; 2]>,
 }
 
@@ -156,17 +156,30 @@ pub(super) fn pair(
     b: Lane<'_>,
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
-    pair_with_widths(a, b, [a.width_m, b.width_m], remaining)
+    compare(
+        a,
+        b,
+        [a.width_m, b.width_m],
+        ComparisonMode::MatchedFootprints,
+        remaining,
+    )
 }
 
-/// 用各版实际宽度独立核对连续的名义路幅接触范围。
+/// 用各版实际宽度独立核对连续的名义路幅接触范围。整条轨迹的唯一无事件
+/// 接触域须在来源对应域的两个站位尺度内，都不能扩大。
 pub(super) fn pair_with_widths(
     a: Lane<'_>,
     b: Lane<'_>,
     published_widths: [f64; 2],
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
-    compare(a, b, published_widths, true, remaining)
+    compare(
+        a,
+        b,
+        published_widths,
+        ComparisonMode::CompleteFootprints,
+        remaining,
+    )
 }
 
 /// 固定邻边与其他固定边的交会是排序锚点。这里核对交会及两侧顺序，
@@ -176,16 +189,31 @@ pub(super) fn fixed_events(
     b: Lane<'_>,
     remaining: &mut usize,
 ) -> Result<Vec<Meeting>, Rejection> {
-    compare(a, b, [a.width_m, b.width_m], false, remaining).map(|result| result.meetings)
+    compare(
+        a,
+        b,
+        [a.width_m, b.width_m],
+        ComparisonMode::Events,
+        remaining,
+    )
+    .map(|result| result.meetings)
+}
+
+enum ComparisonMode {
+    Events,
+    MatchedFootprints,
+    CompleteFootprints,
 }
 
 fn compare(
     a: Lane<'_>,
     b: Lane<'_>,
     published_widths: [f64; 2],
-    footprints: bool,
+    mode: ComparisonMode,
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
+    let footprints = !matches!(mode, ComparisonMode::Events);
+    let complete = matches!(mode, ComparisonMode::CompleteFootprints);
     let source_widths = [a.width_m, b.width_m];
     let same_widths = source_widths == published_widths;
     let inspect = |points: [&[Point]; 2], [width_a, width_b]: [f64; 2], inner, work: &mut usize| {
@@ -195,15 +223,16 @@ fn compare(
             Line::new(points[1], width_b, work)?,
         ];
         let checked = survey(&lines, radius, footprints, inner, work)?;
-        if checked.unassigned.is_some() {
+        if !complete && checked.unassigned.is_some() {
             return Err(Rejection::Unproven);
         }
         Ok(checked)
     };
     let source = inspect([a.source, b.source], source_widths, true, remaining)?;
+    let identical = same_widths && a.source == a.published && b.source == b.published;
     // 点列和宽度完全相同才可复用来源边界。
     let published;
-    let after = if same_widths && a.source == a.published && b.source == b.published {
+    let after = if identical {
         &source
     } else {
         published = inspect(
@@ -214,6 +243,16 @@ fn compare(
         )?;
         &published
     };
+    match (source.unassigned, after.unassigned) {
+        // survey 仅在唯一的连通域没有中心线事件时给出 unassigned。
+        // 点列与宽度都相同时，同一实际接触域直接构成数学同一性证明。
+        (Some(before), Some(now)) if !identical => {
+            contain_unassigned([a, b], before, now, remaining)?;
+        }
+        (Some(_), Some(_)) | (None, None) => {}
+        (None, Some(_)) if source.regions.is_empty() => return Err(Rejection::NewOverlap),
+        _ => return Err(Rejection::ChangedMeetings),
+    }
     if source.regions.len() != after.regions.len() {
         return Err(Rejection::ChangedMeetings);
     }
@@ -249,6 +288,76 @@ fn compare(
         published_clearance_m: after.clearance,
         meetings,
     })
+}
+
+/// 无中心线事件的既有接触须在每条轨迹的两种里程尺度下都收在来源内。
+fn contain_unassigned(
+    lanes: [Lane<'_>; 2],
+    before: [[f64; 2]; 2],
+    now: [[f64; 2]; 2],
+    remaining: &mut usize,
+) -> Result<(), Rejection> {
+    spend(remaining, lanes.len())?;
+    for ((lane, old), new) in lanes.into_iter().zip(before).zip(now) {
+        if old[0] >= old[1] || new[0] >= new[1] {
+            return Err(Rejection::Unproven);
+        }
+        if new[0] < old[0] || new[1] > old[1] {
+            return Err(Rejection::NewOverlap);
+        }
+
+        let old_length = arclength_bounds(lane.source, remaining)?;
+        let new_length = arclength_bounds(lane.published, remaining)?;
+        // 来源接触取内界，制品接触取外界。用最不利弧长并逐项外向舍入，
+        // 保证比较的米制端点仍保守，弧长改变时不能借归一化掩盖扩张。
+        let old_start = if old[0] == 0. {
+            0.
+        } else {
+            (old[0] * old_length[1]).next_up()
+        };
+        let old_end = (old[1] * old_length[0]).next_down();
+        let new_start = (new[0] * new_length[0]).next_down().max(0.);
+        let new_end = (new[1] * new_length[1]).next_up();
+        if old_start >= old_end {
+            return Err(Rejection::Unproven);
+        }
+        if new_start < old_start || new_end > old_end {
+            return Err(Rejection::NewOverlap);
+        }
+    }
+    Ok(())
+}
+
+fn arclength_bounds(points: &[Point], remaining: &mut usize) -> Result<[f64; 2], Rejection> {
+    let count = points
+        .len()
+        .checked_sub(1)
+        .ok_or(Rejection::InvalidGeometry)?;
+    spend(remaining, count)?;
+    let mut length = [0., 0.];
+    // survey 已核对点列为有限的水平几何。逐运算取外界，不用局部
+    // 浮点弧长或近似为精确值，且每一弦与原有几何预算使用同一额度。
+    for pair in points.windows(2).filter(|pair| pair[0] != pair[1]) {
+        let [x, z] = [0, 2].map(|axis| {
+            let delta = (pair[1][axis] - pair[0][axis]).abs();
+            let lower = delta.next_down().max(0.);
+            let upper = delta.next_up();
+            [
+                (lower * lower).next_down().max(0.),
+                (upper * upper).next_up(),
+            ]
+        });
+        let lower = (x[0] + z[0]).next_down().max(0.).sqrt().next_down().max(0.);
+        let upper = (x[1] + z[1]).next_up().sqrt().next_up();
+        length = [
+            (length[0] + lower).next_down().max(0.),
+            (length[1] + upper).next_up(),
+        ];
+    }
+    if length[0] <= 0. || !length[1].is_finite() {
+        return Err(Rejection::Unproven);
+    }
+    Ok(length)
 }
 
 /// 非相邻弦相近时，证明中间整段任一子弧向两端延长都使端点间距严格增加。
