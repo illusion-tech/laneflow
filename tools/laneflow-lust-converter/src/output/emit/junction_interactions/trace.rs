@@ -229,7 +229,7 @@ impl SourceTraceSet {
 
     /// 以发射路径的精确边链绑定同一已校验修订，再展开原车道的全部到达切片。
     pub(in crate::output::emit) fn read_published(
-        self,
+        &self,
         traffic: &TrafficPackage,
         revision: &SharedNetworkRevision,
         splice: &JunctionSplice,
@@ -258,16 +258,16 @@ impl SourceTraceSet {
             .map(|lane| (lane.id.as_str(), lane))
             .collect();
         let mut externals = BTreeMap::new();
-        for (id, users) in self.external_users {
-            let source = &self.lanes[&id];
+        for (id, users) in &self.external_users {
+            let source = &self.lanes[id];
             let interval = splice
                 .source_parts
-                .get(&id)
+                .get(id)
                 .map_or_else(|| source_interval(source), |part| [part.from_m, part.to_m]);
             if splice
                 .source_parts
-                .get(&id)
-                .is_some_and(|part| part.lane != id)
+                .get(id)
+                .is_some_and(|part| part.lane != *id)
             {
                 return Err(invalid(format!(
                     "retained source lane {id:?} changed identity"
@@ -280,7 +280,7 @@ impl SourceTraceSet {
                 .ok_or_else(|| invalid(format!("missing published external lane {id:?}")))?;
             let mut published = Vec::new();
             let mut from = interval[0];
-            for cut in cuts.lane(&id) {
+            for cut in cuts.lane(id) {
                 let to = f64::from(cut.position_mm) / 1_000.0;
                 if to <= from || to >= interval[1] {
                     return Err(invalid(format!(
@@ -293,16 +293,16 @@ impl SourceTraceSet {
                     poses,
                     &cut.key,
                     lane.width,
-                    source_origin(&id, [from, to]),
+                    source_origin(id, [from, to]),
                 )?);
                 from = to;
             }
             published.push(read_edge(
                 revision,
                 poses,
-                &id,
+                id,
                 lane.width,
-                source_origin(&id, [from, interval[1]]),
+                source_origin(id, [from, interval[1]]),
             )?);
             for pair in published.windows(2) {
                 let [a, b] = [published_ordinal(&pair[0])?, published_ordinal(&pair[1])?];
@@ -316,11 +316,11 @@ impl SourceTraceSet {
                 }
             }
             externals.insert(
-                id,
+                id.clone(),
                 ExternalTrace {
                     source: clipped,
                     published,
-                    path_ids: users,
+                    path_ids: users.clone(),
                 },
             );
         }
@@ -486,6 +486,31 @@ fn source_connector(
         result.push(crop_source(exit, [0.0, exit_cut])?);
     }
     Ok(result)
+}
+
+pub(super) fn source_connector_for_attachments(
+    source: &[TraceEdge],
+    entry_station: super::super::junction_regeneration::JunctionStation,
+    exit_station: super::super::junction_regeneration::JunctionStation,
+) -> Result<Vec<TraceEdge>> {
+    use super::super::junction_regeneration::source_station_at;
+
+    let [entry, middle @ .., exit] = source else {
+        return Err(invalid("missing original approach or departure"));
+    };
+    let entry_cut = source_station_at(
+        &entry.points,
+        source_interval(entry)[1],
+        entry_station,
+        &entry.edge_id,
+    )?;
+    let exit_cut = source_station_at(
+        &exit.points,
+        source_interval(exit)[1],
+        exit_station,
+        &exit.edge_id,
+    )?;
+    source_connector(entry, entry_cut, middle.iter().collect(), exit, exit_cut)
 }
 
 fn authorized_stub_endpoints(

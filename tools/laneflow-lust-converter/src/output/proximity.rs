@@ -56,6 +56,7 @@ pub(super) struct Comparison {
 pub(super) enum Rejection {
     InvalidGeometry,
     Unproven,
+    CreatedContact,
     NewOverlap,
     ChangedMeetings,
     ChangedCoverage,
@@ -250,6 +251,9 @@ fn compare(
             contain_unassigned([a, b], before, now, remaining)?;
         }
         (Some(_), Some(_)) | (None, None) => {}
+        (None, Some(_)) if source.regions.is_empty() && source.clearance > 0. => {
+            return Err(Rejection::CreatedContact);
+        }
         (None, Some(_)) if source.regions.is_empty() => return Err(Rejection::NewOverlap),
         _ => return Err(Rejection::ChangedMeetings),
     }

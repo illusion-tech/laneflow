@@ -13,7 +13,7 @@ pub(super) struct PairTopology {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PairRejection {
+pub(in crate::output::emit) enum PairRejection {
     Geometry(Rejection),
     UnprovenEndpoint(MeetingKind),
     UnprovenSourceCrossing,
@@ -307,7 +307,7 @@ mod tests {
 
         for (source, published, expected) in [
             (&old, &expanded, Rejection::NewOverlap),
-            (&detached, &old, Rejection::NewOverlap),
+            (&detached, &old, Rejection::CreatedContact),
             (&old, &detached, Rejection::ChangedMeetings),
             (&old, &crossing, Rejection::ChangedMeetings),
         ] {

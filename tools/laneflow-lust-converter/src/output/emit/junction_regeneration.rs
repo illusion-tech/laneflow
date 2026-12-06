@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{edge_key, junction_interactions};
+
 use crate::{
     Error, Result,
     convert::{
@@ -20,6 +21,7 @@ use crate::{
         source_shape::measure_regenerated,
     },
 };
+pub(crate) use junction_interactions::FixedExternalContact;
 
 type Point = [f64; 3];
 type SourceSweepSurface = [Vec<[f64; 2]>; 3];
@@ -30,7 +32,7 @@ pub(crate) struct JunctionStation {
     pub fraction: f64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct JunctionReplacement {
     pub path_id: String,
     pub entry: JunctionStation,
@@ -434,6 +436,15 @@ fn locate(points: &[Point], station: JunctionStation, id: &str) -> Result<Locate
     })
 }
 
+pub(super) fn source_station_at(
+    points: &[Point],
+    declared_length: f64,
+    station: JunctionStation,
+    id: &str,
+) -> Result<f64> {
+    Ok(locate(points, station, id)?.along / arclength(points) * declared_length)
+}
+
 fn cut_polyline(points: &[Point], start: Located, end: Located) -> Vec<Point> {
     let mut cut = vec![start.point];
     if start.after < end.after {
@@ -499,6 +510,7 @@ pub(crate) struct JunctionTrial<'a> {
     pub continuation_paths: std::collections::BTreeSet<String>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct JunctionTrialSource<'a> {
     pub arrivals: &'a Arrivals,
     pub phase_authority: &'a [SignalArmAuthority],
@@ -653,6 +665,7 @@ impl JunctionTrial<'_> {
             source,
             direction,
         )
+        .map_err(Into::into)
     }
 }
 
@@ -671,7 +684,7 @@ pub(crate) struct FullJunctionSource<'a> {
 
 enum RegenerationScope<'a> {
     Trial(&'a str),
-    FullNetwork(junction_interactions::SourceTraceSet),
+    FullNetwork(&'a junction_interactions::SourceTraceSet),
 }
 
 impl RegenerationScope<'_> {
@@ -775,11 +788,12 @@ pub(crate) fn qualify_full_network_source(
 /// 将完整来源网络与所有机动接合，只有最终制品的整网资格通过后才返回 LFCA。
 pub(crate) fn compile_full_network(
     plan: FullJunctionRegeneration<'_>,
-    traffic: &mut TrafficPackage,
-    spatial: &mut SpatialPackage,
-    internal: &mut HashSet<String>,
+    traffic: &TrafficPackage,
+    spatial: &SpatialPackage,
+    internal: &HashSet<String>,
     source: FullJunctionSource<'_>,
     direction: laneflow_compiler::GeometryDirectionProfile,
+    replan: impl FnOnce(&FixedExternalContact) -> Result<Option<JunctionReplacement>>,
 ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
     let FullJunctionSource {
         trial_source,
@@ -812,23 +826,53 @@ pub(crate) fn compile_full_network(
             "interior yield gate lacks source continuation authority",
         ));
     }
-    compile_regenerated(
-        RegenerationPlan {
-            scope: RegenerationScope::FullNetwork(junction_interactions::SourceTraceSet::collect(
-                traffic, spatial, network, welds,
-            )?),
-            replacements: plan.replacements,
-            gate_points: plan.gate_points,
-            yield_policy,
-            yield_pairs,
-            requests: Some(requests),
-        },
-        traffic,
-        spatial,
-        internal,
-        trial_source,
-        direction,
-    )
+    let traces = junction_interactions::SourceTraceSet::collect(traffic, spatial, network, welds)?;
+    let compile = |replacements| {
+        compile_regenerated(
+            RegenerationPlan {
+                scope: RegenerationScope::FullNetwork(&traces),
+                replacements,
+                gate_points: plan.gate_points.clone(),
+                yield_policy,
+                yield_pairs: yield_pairs.clone(),
+                requests: Some(requests),
+            },
+            &mut traffic.clone(),
+            &mut spatial.clone(),
+            &mut internal.clone(),
+            trial_source,
+            direction,
+        )
+    };
+    let mut replacements = plan.replacements;
+    let rejection = match compile(replacements.clone()) {
+        Ok(qualified) => return Ok(qualified),
+        Err(rejection) => rejection,
+    };
+    let junction_interactions::ReadbackRejection::Pair {
+        fixed_external: Some(witness),
+        ..
+    } = &rejection
+    else {
+        return Err(rejection.into());
+    };
+    let Some(replacement) = replan(witness)? else {
+        return Err(rejection.into());
+    };
+    let Some(slot) = replacements
+        .iter_mut()
+        .find(|row| row.path_id == witness.path_id)
+    else {
+        return Err(rejection.into());
+    };
+    if replacement.path_id != slot.path_id || replacement.sweep_surface.is_none() {
+        return Err(invalid(
+            &slot.path_id,
+            "replan changed source identity or lacks sweep surface",
+        ));
+    }
+    *slot = replacement;
+    compile(replacements).map_err(Into::into)
 }
 
 fn validate_complete_replacements(
@@ -881,7 +925,10 @@ fn compile_regenerated(
     internal: &mut HashSet<String>,
     source: JunctionTrialSource<'_>,
     direction: laneflow_compiler::GeometryDirectionProfile,
-) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
+) -> std::result::Result<
+    (super::TopologyArtifacts, super::LaneCuts, JunctionSplice),
+    junction_interactions::ReadbackRejection,
+> {
     let comparison = compare_replacements(traffic, spatial, &replacements)?;
     let surfaces: Vec<_> = replacements
         .iter_mut()
@@ -949,7 +996,8 @@ fn compile_regenerated(
             return Err(invalid(
                 scope.label(),
                 "conflict passages changed in the published LFCA",
-            ));
+            )
+            .into());
         }
     }
     verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;

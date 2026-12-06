@@ -7,9 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct TrafficPackage {
     pub format_version: &'static str,
     pub units: Units,
@@ -31,8 +30,7 @@ pub(crate) struct Units {
     pub time: &'static str,
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct LaneGraph {
     pub edges: Vec<LaneEdge>,
 }
@@ -129,9 +127,8 @@ pub(crate) struct VehicleProfile {
     pub emergency_deceleration: f64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Signals {
     pub stop_lines: Vec<StopLine>,
     pub maneuver_gates: Vec<ManeuverGate>,
@@ -221,7 +218,7 @@ pub(crate) struct Parking {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) enum Never {}
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SpatialPackage {
     pub format_version: &'static str,

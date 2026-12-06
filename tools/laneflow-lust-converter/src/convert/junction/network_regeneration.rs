@@ -8,7 +8,10 @@ use crate::{
     Error, Result,
     convert::{arrival::Arrivals, signals::SignalArmAuthority},
     output::{
-        emit::junction_regeneration::{FullJunctionRegeneration, qualify_full_network_source},
+        emit::junction_regeneration::{
+            FixedExternalContact, FullJunctionRegeneration, JunctionReplacement,
+            qualify_full_network_source,
+        },
         model::{Signals, VehicleProfile},
     },
     sumo::{SUMO_ID_PREFIX, SumoNetwork},
@@ -34,12 +37,7 @@ impl NetworkRegenerationSource<'_> {
         direction: GeometryDirectionProfile,
         profiles: &[VehicleProfile],
     ) -> Result<FullJunctionRegeneration<'static>> {
-        let scope = RegenerationScope::from_normalized(
-            self.network,
-            self.topology,
-            self.signals,
-            self.arrivals,
-        )?;
+        let scope = self.scope()?;
         let obligations = qualify_full_network_source(
             &self.topology.maneuver_paths, self.signals, self.phase_authority, self.requests,
         ).map_err(|error| Error::SumoModel(format!(
@@ -59,43 +57,12 @@ impl NetworkRegenerationSource<'_> {
         let mut replacements = Vec::with_capacity(self.topology.maneuver_paths.len());
         for component in scope.components(&BTreeSet::new())?.into_values() {
             for owner in component.owner_ids {
-                let source_id = owner
-                    .strip_prefix(SUMO_ID_PREFIX)
-                    .ok_or_else(|| invalid(&owner, "junction identity has no source namespace"))?;
-                let junction = self
-                    .network
-                    .junction(source_id)
-                    .ok_or_else(|| invalid(&owner, "missing source junction"))?;
-                let mut input = JunctionInput::from_source(
-                    self.network,
-                    self.topology,
-                    self.requests,
-                    junction,
-                )?
-                .ok_or_else(|| invalid(&owner, "missing source road contour"))?;
-                let paths = &scope.owners[&owner].path_ids;
-                if input.maneuvers.len() != paths.len()
-                    || input.maneuvers.iter().any(|maneuver| {
-                        !paths.contains(&maneuver.path.id)
-                            || maneuver.movement.junction_id != owner
-                            || maneuver
-                                .request
-                                .is_none_or(|request| request.junction_id != owner)
-                    })
-                {
-                    return Err(invalid(
-                        &owner,
-                        "incomplete maneuver and source request coverage",
-                    ));
-                }
-                for stop in scope
-                    .stop_lines
-                    .values()
-                    .filter(|stop| stop.owner_id == owner)
-                {
-                    input.keep_source_departure(&stop.lane_id);
-                }
-                let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+                let input = self.owner_input(&scope, &owner)?;
+                let paths: Vec<_> = scope.owners[&owner]
+                    .path_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
                 let speed = input.source_speed_limit()?;
                 replacements.extend(
                     input
@@ -117,6 +84,105 @@ impl NetworkRegenerationSource<'_> {
             gate_points: BTreeMap::new(),
             yield_policy: None,
         })
+    }
+
+    /// 在同一来源资格下改选独立机动的接点。最终资格仍由完整制品读回核对。
+    pub(crate) fn retry_fixed_external(
+        &self,
+        witness: &FixedExternalContact,
+        direction: GeometryDirectionProfile,
+        profiles: &[VehicleProfile],
+    ) -> Result<Option<JunctionReplacement>> {
+        let scope = self.scope()?;
+        if !scope
+            .owners
+            .get(&witness.owner_id)
+            .is_some_and(|owner| owner.path_ids.contains(&witness.path_id))
+        {
+            return Ok(None);
+        }
+        let input = self.owner_input(&scope, &witness.owner_id)?;
+        let Some(path) = input
+            .maneuvers
+            .iter()
+            .find(|maneuver| maneuver.path.id == witness.path_id)
+            .map(|maneuver| maneuver.path)
+        else {
+            return Ok(None);
+        };
+        if witness.peer_id == path.entry_edge_id || witness.peer_id == path.exit_edge_id {
+            return Ok(None);
+        }
+        let entry = &scope.lanes[&path.entry_edge_id];
+        let exit = &scope.lanes[&path.exit_edge_id];
+        // 多车道路段的裁切会改变换道窗口，需与兄弟车道联合资格。
+        if [entry, exit]
+            .into_iter()
+            .any(|lane| scope.roads[&lane.road_id].lane_ids.len() != 1)
+        {
+            return Ok(None);
+        }
+        let departure = entry.departures.as_ref();
+        let arrival = exit.arrivals.as_ref();
+        if [departure, arrival].into_iter().any(|attachment| {
+            !attachment.is_some_and(|end| {
+                end.owner_id == witness.owner_id
+                    && end.path_ids.len() == 1
+                    && end.path_ids.contains(&path.id)
+            })
+        }) {
+            return Ok(None);
+        }
+        let profiles: Vec<_> = profiles.iter().collect();
+        let sites = self.departure_arrival_sites(&scope)?;
+        input.plan_fixed_external(
+            self.network,
+            direction,
+            &profiles,
+            input.source_speed_limit()?,
+            &sites,
+            witness,
+        )
+    }
+
+    fn scope(&self) -> Result<RegenerationScope> {
+        RegenerationScope::from_normalized(self.network, self.topology, self.signals, self.arrivals)
+    }
+
+    fn owner_input(&self, scope: &RegenerationScope, owner: &str) -> Result<JunctionInput<'_>> {
+        let source_id = owner
+            .strip_prefix(SUMO_ID_PREFIX)
+            .ok_or_else(|| invalid(owner, "junction identity has no source namespace"))?;
+        let junction = self
+            .network
+            .junction(source_id)
+            .ok_or_else(|| invalid(owner, "missing source junction"))?;
+        let mut input =
+            JunctionInput::from_source(self.network, self.topology, self.requests, junction)?
+                .ok_or_else(|| invalid(owner, "missing source road contour"))?;
+        let paths = &scope.owners[owner].path_ids;
+        if input.maneuvers.len() != paths.len()
+            || input.maneuvers.iter().any(|maneuver| {
+                !paths.contains(&maneuver.path.id)
+                    || maneuver.movement.junction_id != owner
+                    || maneuver
+                        .request
+                        .is_none_or(|request| request.junction_id != owner)
+            })
+        {
+            return Err(invalid(
+                owner,
+                "incomplete maneuver and source request coverage",
+            ));
+        }
+        for stop in scope
+            .stop_lines
+            .values()
+            .filter(|stop| stop.owner_id == owner)
+        {
+            input.keep_source_departure(&stop.lane_id);
+        }
+        Ok(input)
     }
 
     fn departure_arrival_sites(
