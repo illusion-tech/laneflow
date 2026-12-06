@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::{
     Error, Result,
     output::{
-        emit::junction_regeneration::{JunctionReplacement, JunctionStation},
+        emit::junction_regeneration::{FixedExternalContact, JunctionReplacement, JunctionStation},
         model::{ManeuverPath, Movement},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
@@ -28,6 +28,11 @@ pub(crate) struct ManeuverInput<'a> {
     pub entry: &'a SumoLane,
     pub exit: &'a SumoLane,
     pub request: Option<&'a RequestBinding>,
+}
+
+struct SearchConstraints<'a> {
+    arrival_sites: &'a BTreeMap<String, BTreeSet<u32>>,
+    fixed_external: Option<&'a FixedExternalContact>,
 }
 
 impl<'a> JunctionInput<'a> {
@@ -174,7 +179,10 @@ impl JunctionInput<'_> {
             profiles,
             path_ids,
             speed_m_s,
-            arrival_sites,
+            SearchConstraints {
+                arrival_sites,
+                fixed_external: None,
+            },
         )?;
         if plan.rejected.is_empty() {
             return Ok(plan.replacements);
@@ -187,6 +195,29 @@ impl JunctionInput<'_> {
         )))
     }
 
+    pub(super) fn plan_fixed_external(
+        &self,
+        network: &SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        profiles: &[&crate::output::model::VehicleProfile],
+        speed_m_s: f64,
+        arrival_sites: &BTreeMap<String, BTreeSet<u32>>,
+        witness: &FixedExternalContact,
+    ) -> Result<Option<JunctionReplacement>> {
+        let plan = self.search(
+            network,
+            direction,
+            profiles,
+            &[witness.path_id.as_str()],
+            speed_m_s,
+            SearchConstraints {
+                arrival_sites,
+                fixed_external: Some(witness),
+            },
+        )?;
+        Ok(plan.replacements.into_iter().next())
+    }
+
     fn search<'p>(
         &self,
         network: &SumoNetwork,
@@ -194,7 +225,7 @@ impl JunctionInput<'_> {
         profiles: &[&crate::output::model::VehicleProfile],
         path_ids: &[&'p str],
         speed_m_s: f64,
-        arrival_sites: &BTreeMap<String, BTreeSet<u32>>,
+        constraints: SearchConstraints<'_>,
     ) -> Result<JunctionPlan<'p>> {
         use crate::output::geom::{
             junction_curve::{
@@ -338,16 +369,19 @@ impl JunctionInput<'_> {
         let mut arriving = HashMap::new();
         let mut replacements = Vec::with_capacity(path_ids.len());
         let mut rejections = Vec::new();
+        let mut contact_work = 500_000;
+        const NEAR_EXIT_PREFIXES: &[f64] = &[0.025, 0.05];
         for (path_id, maneuver, entry, exit, trial_surface, piecewise_turn) in pending {
             let mut entry_stations = match departing.get(maneuver.entry.id.as_str()) {
                 Some(&station) => vec![station],
                 None => attachment_stations(
                     maneuver.entry,
                     &entry,
-                    arrival_sites.get(&maneuver.entry.id),
+                    constraints.arrival_sites.get(&maneuver.entry.id),
                     true,
                     shared_vehicle_proof,
                     false,
+                    None,
                 )?,
             };
             if self.fixed_departures.contains(&maneuver.path.entry_edge_id) {
@@ -359,10 +393,11 @@ impl JunctionInput<'_> {
                 None => attachment_stations(
                     maneuver.exit,
                     &exit,
-                    arrival_sites.get(&maneuver.exit.id),
+                    constraints.arrival_sites.get(&maneuver.exit.id),
                     false,
                     shared_vehicle_proof,
                     piecewise_turn,
+                    constraints.fixed_external.map(|_| NEAR_EXIT_PREFIXES),
                 )?,
             };
             const PROOF_WORK_LIMIT: usize = 1_000_000;
@@ -422,7 +457,7 @@ impl JunctionInput<'_> {
             };
             // 分段搜索与单段共享原有总额度，先用最接近布局的站位。
             let mut candidate = None;
-            if piecewise_turn {
+            if piecewise_turn && constraints.fixed_external.is_none() {
                 let allowance = work.min(4_000_000);
                 let mut turn_work = allowance;
                 for &(entry_station, exit_station) in pairs.iter().filter(|&&(entry, exit)| {
@@ -454,7 +489,10 @@ impl JunctionInput<'_> {
                 work -= allowance - turn_work;
             }
             for (entry_station, exit_station) in pairs {
-                if candidate.is_some() || work == 0 {
+                if candidate.is_some()
+                    || work == 0
+                    || (constraints.fixed_external.is_some() && contact_work == 0)
+                {
                     break;
                 }
                 let start = regeneration_anchor(&entry, entry_station);
@@ -462,6 +500,11 @@ impl JunctionInput<'_> {
                 if let Some((_, points)) = synthesize(start, finish, direction, |curve, points| {
                     prove(curve, points, &mut work)
                 }) {
+                    if constraints.fixed_external.is_some_and(|witness| {
+                        !witness.accepts(entry_station, exit_station, &points, &mut contact_work)
+                    }) {
+                        continue;
+                    }
                     candidate = Some((entry_station, exit_station, points));
                     break;
                 }
@@ -544,8 +587,58 @@ fn attachment_stations(
     entry: bool,
     shared_vehicle_proof: bool,
     piecewise_turn: bool,
+    exit_prefixes: Option<&[f64]>,
 ) -> Result<Vec<JunctionStation>> {
     let chords = points.len() - 1;
+    let mut stations = if let Some(fractions) = exit_prefixes {
+        fractions
+            .iter()
+            .map(|&fraction| JunctionStation { chord: 0, fraction })
+            .collect()
+    } else {
+        standard_attachment_stations(chords, entry, shared_vehicle_proof, piecewise_turn)
+    };
+    if let Some((&first, &last)) = sites.and_then(|sites| sites.first().zip(sites.last())) {
+        let length_mm = lane.length.to_strict_positive_millis()?;
+        let distances = source_arclength(points);
+        let total = distances[chords];
+        if first == 0 || u64::from(last) >= length_mm || !total.is_finite() || total <= 0.0 {
+            return Err(Error::SumoModel(format!(
+                "invalid absolute arrival range [{first}, {last}] mm on {:?}",
+                lane.id
+            )));
+        }
+        let position = if entry { last } else { first };
+        let along = f64::from(position) / length_mm as f64 * total;
+        let chord = distances.partition_point(|&knot| knot <= along) - 1;
+        let arrival = JunctionStation {
+            chord,
+            fraction: (along - distances[chord]) / (distances[chord + 1] - distances[chord]),
+        };
+        stations.retain(|&attachment| {
+            let (before, after) = if entry {
+                (arrival, attachment)
+            } else {
+                (attachment, arrival)
+            };
+            supports_arrival_gap(points, &distances, before, after)
+        });
+        if stations.is_empty() && exit_prefixes.is_none() {
+            return Err(Error::SumoModel(format!(
+                "no attachment station preserving arrival {position} mm on {:?}",
+                lane.id
+            )));
+        }
+    }
+    Ok(stations)
+}
+
+fn standard_attachment_stations(
+    chords: usize,
+    entry: bool,
+    shared_vehicle_proof: bool,
+    piecewise_turn: bool,
+) -> Vec<JunctionStation> {
     let mut stations = Vec::new();
     if !entry && chords > 1 {
         if piecewise_turn {
@@ -582,39 +675,7 @@ fn attachment_stations(
             fraction: 0.0,
         }
     });
-    if let Some((&first, &last)) = sites.and_then(|sites| sites.first().zip(sites.last())) {
-        let length_mm = lane.length.to_strict_positive_millis()?;
-        let distances = source_arclength(points);
-        let total = distances[chords];
-        if first == 0 || u64::from(last) >= length_mm || !total.is_finite() || total <= 0.0 {
-            return Err(Error::SumoModel(format!(
-                "invalid absolute arrival range [{first}, {last}] mm on {:?}",
-                lane.id
-            )));
-        }
-        let position = if entry { last } else { first };
-        let along = f64::from(position) / length_mm as f64 * total;
-        let chord = distances.partition_point(|&knot| knot <= along) - 1;
-        let arrival = JunctionStation {
-            chord,
-            fraction: (along - distances[chord]) / (distances[chord + 1] - distances[chord]),
-        };
-        stations.retain(|&attachment| {
-            let (before, after) = if entry {
-                (arrival, attachment)
-            } else {
-                (attachment, arrival)
-            };
-            supports_arrival_gap(points, &distances, before, after)
-        });
-        if stations.is_empty() {
-            return Err(Error::SumoModel(format!(
-                "no attachment station preserving arrival {position} mm on {:?}",
-                lane.id
-            )));
-        }
-    }
-    Ok(stations)
+    stations
 }
 
 fn source_arclength(points: &[[f64; 3]]) -> Vec<f64> {
@@ -882,7 +943,10 @@ mod tests {
                 &[passenger],
                 &ids,
                 1.2,
-                &BTreeMap::new(),
+                SearchConstraints {
+                    arrival_sites: &BTreeMap::new(),
+                    fixed_external: None,
+                },
             )
             .expect("search all geometry in the sliced source owner");
         eprintln!(
@@ -922,7 +986,10 @@ mod tests {
                     selected,
                     &ids,
                     1.2,
-                    &BTreeMap::new(),
+                    SearchConstraints {
+                        arrival_sites: &BTreeMap::new(),
+                        fixed_external: None,
+                    },
                 )
                 .expect("qualify named source vehicle geometry");
             if label == "all six" {
@@ -1012,7 +1079,10 @@ mod tests {
                 &named,
                 &ids,
                 0.6,
-                &BTreeMap::new(),
+                SearchConstraints {
+                    arrival_sites: &BTreeMap::new(),
+                    fixed_external: None,
+                },
             )
             .expect("six-profile steering-rate diagnostic");
         assert_eq!(slower.replacements.len() + slower.rejected.len(), ids.len());
@@ -1755,6 +1825,138 @@ mod tests {
             }
         }
     }
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
+    fn lust_16224_complete_contact_retention_readback() {
+        use crate::convert::{
+            routes::compiled::{checked_revision_with_spatial, edge_ordinal},
+            topology::{TopologyConvertOptions, convert_static_with_due},
+        };
+        use laneflow_static_contract::{EntityKind, ManeuverPathOrdinal};
+        use laneflow_static_network::{CanonicalPoint, SpatialBuildOption};
+
+        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
+        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
+        slice_source_owners(&mut network, &["-16224"]);
+        assert!(network.connections.iter().all(|row| row.tl_id.is_none()));
+        network.tl_logics.clear();
+        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
+            .expect("profiles");
+        assert_eq!(profiles.rows().len(), 6);
+        let normalized = normalize_junctions(
+            &network,
+            &StubWeldGate::VerifiedDomain {
+                net_digest: source.report_source().net_digest().map(str::to_owned),
+            },
+        )
+        .expect("normalized source network");
+        assert_eq!(normalized.maneuver_paths.len(), 2);
+        assert!(
+            normalized
+                .maneuver_paths
+                .iter()
+                .all(|path| path.internal_edge_ids.is_empty())
+        );
+
+        let origin = network.location.canonical_origin().expect("source origin");
+        let lane_points = |id: &str| -> Vec<_> {
+            network
+                .lane(
+                    id.strip_prefix(SUMO_ID_PREFIX)
+                        .expect("source lane identity"),
+                )
+                .expect("source lane")
+                .shape
+                .iter()
+                .map(|&point| {
+                    network
+                        .location
+                        .canonical_point(origin, point)
+                        .expect("canonical source lane point")
+                })
+                .collect()
+        };
+        let canonical = |[x, y, z]: [f64; 3]| CanonicalPoint {
+            x: x as f32,
+            y: y as f32,
+            z: z as f32,
+        };
+        for direction_profile in [
+            GeometryDirectionProfile::Balanced2Deg,
+            GeometryDirectionProfile::Compact5Deg,
+        ] {
+            let options = TopologyConvertOptions {
+                direction_profile,
+                require_lust_location_anchors: true,
+                regenerate_junction_geometry: true,
+                ..Default::default()
+            };
+            let data = convert_static_with_due(
+                &network,
+                &[],
+                &profiles,
+                &[],
+                &options,
+                source.report_source().clone(),
+            )
+            .expect("complete source junction with a qualified alternative");
+            let artifact = data.topology;
+            let revision = checked_revision_with_spatial(
+                &artifact.network_lfca,
+                SpatialBuildOption::RetainAvailable,
+            )
+            .expect("same published LFCA");
+            let traffic = revision.traffic();
+            assert_eq!(traffic.entity_counts().count(EntityKind::ManeuverPath), 2);
+            assert_eq!(traffic.entity_counts().count(EntityKind::VehicleProfile), 6);
+            assert_eq!(artifact.junction_regeneration.len(), 2);
+            let geometry = revision.spatial().unwrap().lane_pose().unwrap();
+            for path in &normalized.maneuver_paths {
+                assert!(artifact.junction_regeneration.contains_key(&path.id));
+                let entry = edge_ordinal(&revision, &path.entry_edge_id).unwrap();
+                let exit = edge_ordinal(&revision, &path.exit_edge_id).unwrap();
+                let compiled = (0..2)
+                    .filter_map(|i| {
+                        traffic
+                            .maneuvers()
+                            .maneuver_path(ManeuverPathOrdinal::from_raw(i))
+                    })
+                    .find(|row| {
+                        row.edges().first() == Some(&entry) && row.edges().last() == Some(&exit)
+                    })
+                    .expect("same source lane chain");
+                let [_, connector, _] = compiled.edges() else {
+                    panic!("expected one complete regenerated connector");
+                };
+                let connector_points = geometry.lane_geometry(*connector).unwrap().points();
+                let (entry_fraction, exit_fraction) = match path.entry_edge_id.as_str() {
+                    "sumo:--31444#1_0" => (0.75, 0.05),
+                    "sumo:-31444#0_0" => (0.5, 0.0),
+                    id => panic!("unexpected source lane {id}"),
+                };
+                let entry_points = lane_points(&path.entry_edge_id);
+                let exit_points = lane_points(&path.exit_edge_id);
+                let entry_station = JunctionStation {
+                    chord: entry_points.len() - 2,
+                    fraction: entry_fraction,
+                };
+                let exit_station = JunctionStation {
+                    chord: 0,
+                    fraction: exit_fraction,
+                };
+                assert_eq!(
+                    connector_points[0],
+                    canonical(regeneration_anchor(&entry_points, entry_station).point),
+                );
+                assert_eq!(
+                    *connector_points.last().unwrap(),
+                    canonical(regeneration_anchor(&exit_points, exit_station).point),
+                );
+            }
+        }
+    }
+
     // 保留本例完整入口、出口、内部续链及请求行。这里的切片仅用于快速调查，
     // 全网读取、边界站位及编译回归仍走上面的固定来源整路口试验。
     fn slice_source_owners(network: &mut SumoNetwork, owners: &[&str]) {

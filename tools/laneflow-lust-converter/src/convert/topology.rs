@@ -527,6 +527,7 @@ fn convert_network_packages_inner(
         });
     }
 
+    let retry_topology = full_regeneration.as_ref().map(|_| topology.clone());
     let mut traffic = TrafficPackage {
         format_version: "0.8",
         units: Units {
@@ -564,22 +565,31 @@ fn convert_network_packages_inner(
         phase_authority: &signal_health.source_authority,
         pinned_layout: report_source.is_verified(),
     };
-    if let Some(plan) = full_regeneration {
+    if let (Some(plan), Some(retry_topology)) = (full_regeneration, retry_topology) {
+        let requests = requests.as_ref().expect("source requests indexed");
+        let planner = NetworkRegenerationSource {
+            network,
+            topology: &retry_topology,
+            requests,
+            signals: &traffic.signals,
+            phase_authority: &signal_health.source_authority,
+            arrivals,
+        };
         let (artifacts, cuts, splice) = compile_full_network(
             plan,
-            &mut traffic,
-            &mut spatial,
-            &mut internal_lanes,
+            &traffic,
+            &spatial,
+            &internal_lanes,
             FullJunctionSource {
                 trial_source: source,
                 network,
                 welds: &stub_weld_records,
-                requests: (
-                    requests.as_ref().expect("source requests indexed"),
-                    enable_shape,
-                ),
+                requests: (requests, enable_shape),
             },
             options.direction_profile,
+            |witness| {
+                planner.retry_fixed_external(witness, options.direction_profile, vehicle_profiles)
+            },
         )?;
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }

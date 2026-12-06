@@ -1,6 +1,9 @@
 //! 按来源机动与车道核对最终制品的空间关系。
 
+mod fixed_external;
 mod pair;
+
+pub(crate) use fixed_external::FixedExternalContact;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,7 +11,7 @@ use crate::{
     Result,
     output::proximity::{Lane, MeetingKind},
 };
-use pair::{PairTopology, compare_pair};
+use pair::{PairRejection, PairTopology, compare_pair};
 
 pub(super) use trace::SourceTraceSet;
 mod trace;
@@ -193,10 +196,39 @@ impl<'a> InteractionTrace<'a> {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum ReadbackRejection {
+    Invalid(crate::Error),
+    Pair {
+        lanes: [String; 2],
+        reason: PairRejection,
+        fixed_external: Option<Box<FixedExternalContact>>,
+    },
+}
+
+impl From<crate::Error> for ReadbackRejection {
+    fn from(error: crate::Error) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+impl From<ReadbackRejection> for crate::Error {
+    fn from(error: ReadbackRejection) -> Self {
+        match error {
+            ReadbackRejection::Invalid(error) => error,
+            ReadbackRejection::Pair {
+                lanes: [left, right],
+                reason,
+                ..
+            } => invalid(&format!("{left:?} / {right:?}"), &format!("{reason:?}")),
+        }
+    }
+}
+
 pub(super) fn verify(
     traces: &trace::InteractionTraces,
     yield_pairs: &[(String, String)],
-) -> Result<()> {
+) -> std::result::Result<(), ReadbackRejection> {
     let mut rows = Vec::with_capacity(traces.maneuvers.len() + traces.externals.len());
     for (id, maneuver) in &traces.maneuvers {
         for lane_id in [&maneuver.entry_lane_id, &maneuver.exit_lane_id] {
@@ -205,7 +237,7 @@ pub(super) fn verify(
                 .get(lane_id)
                 .is_some_and(|lane| lane.path_ids.contains(id))
             {
-                return Err(invalid(id, &format!("missing external use on {lane_id:?}")));
+                return Err(invalid(id, &format!("missing external use on {lane_id:?}")).into());
             }
         }
         rows.push(InteractionTrace::from_maneuver(id, maneuver)?);
@@ -227,7 +259,8 @@ pub(super) fn verify(
                 return Err(invalid(
                     row.id,
                     &format!("source or published attachment does not match {end:?}"),
-                ));
+                )
+                .into());
             }
         }
     }
@@ -254,16 +287,16 @@ pub(super) fn verify(
     visit_neighbor_pairs(&bounds, &mut index_work, |a, b| {
         let left = &rows[a];
         let right = &rows[b];
-        let handle = format!("{:?} / {:?}", left.id, right.id);
         let source = [left.source_for(right), right.source_for(left)];
         if [source[0], &left.published, source[1], &right.published]
             .into_iter()
             .any(|shape| !shape.uniform_width)
         {
             return Err(invalid(
-                &handle,
+                &format!("{:?} / {:?}", left.id, right.id),
                 "piecewise lane width requires a contact comparison",
-            ));
+            )
+            .into());
         }
         let allowance = row_work[a].min(row_work[b]);
         let mut work = allowance;
@@ -282,7 +315,17 @@ pub(super) fn verify(
             },
             &mut work,
         )
-        .map_err(|reason| invalid(&handle, &format!("{reason:?}")))?;
+        .map_err(|reason| ReadbackRejection::Pair {
+            lanes: [left.id.to_owned(), right.id.to_owned()],
+            reason,
+            fixed_external: if reason
+                == PairRejection::Geometry(crate::output::proximity::Rejection::CreatedContact)
+            {
+                FixedExternalContact::from_readback(traces, left, right).map(Box::new)
+            } else {
+                None
+            },
+        })?;
         let used = allowance - work;
         row_work[a] -= used;
         row_work[b] -= used;
@@ -300,7 +343,7 @@ pub(super) fn verify(
                 });
             }
         }
-        Ok(())
+        Ok::<_, ReadbackRejection>(())
     })?;
     for (row, anchors) in contacts.iter_mut().enumerate() {
         check_crossing_order(rows[row].id, anchors, &mut row_work[row])?;
@@ -391,11 +434,11 @@ fn invalid(id: &str, reason: &str) -> crate::Error {
 }
 
 /// 只在两版均可排除空间相交时跳过，包含原有接触后来消失的邻道。
-fn visit_neighbor_pairs(
+fn visit_neighbor_pairs<E: From<crate::Error>>(
     bounds: &[TraceBounds],
     work: &mut usize,
-    mut compare: impl FnMut(usize, usize) -> crate::Result<()>,
-) -> crate::Result<()> {
+    mut compare: impl FnMut(usize, usize) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     spend(
         work,
         bounds
@@ -526,14 +569,16 @@ mod tests {
         ];
         let mut found = Vec::new();
         let mut work = 100;
-        visit_neighbor_pairs(&rows, &mut work, |a, b| {
+        visit_neighbor_pairs::<crate::Error>(&rows, &mut work, |a, b| {
             found.push((a, b));
             Ok(())
         })
         .unwrap();
         assert_eq!(found, [(0, 1), (0, 2)]);
         let used = 100 - work;
-        assert!(visit_neighbor_pairs(&rows, &mut (used - 1), |_, _| Ok(())).is_err());
+        assert!(
+            visit_neighbor_pairs::<crate::Error>(&rows, &mut (used - 1), |_, _| Ok(())).is_err()
+        );
     }
 
     #[test]
