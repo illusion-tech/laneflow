@@ -18,12 +18,19 @@ pub(super) struct YieldPath<'a> {
     pub(super) keys: &'a PathKeys,
     pub(super) gate_edge: &'a str,
     pub(super) transition_index: u32,
+    pub(super) first_transition: u32,
     pub(super) signal_bound: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct ConflictStage<'a> {
+    pub(super) path: &'a str,
+    pub(super) transition: u32,
 }
 
 #[derive(Debug, PartialEq)]
 pub(super) struct ConflictSide<'a> {
-    pub(super) path: &'a str,
+    pub(super) stage: ConflictStage<'a>,
     pub(super) entry: re::PathAnchorInput,
     pub(super) exit: re::PathAnchorInput,
 }
@@ -58,7 +65,7 @@ pub(super) struct YieldGap<'a> {
 struct Stream<'a> {
     path: &'a YieldPath<'a>,
     key: String,
-    target_paths: BTreeSet<&'a str>,
+    targets: BTreeSet<ConflictStage<'a>>,
     passages: Vec<re::ConflictPassageInput>,
     priority: i32,
     incoming: usize,
@@ -81,7 +88,8 @@ impl Stream<'_> {
                 keys.movement_key.clone(),
                 keys.path_key.clone(),
             ],
-            "gate",
+            super::maneuver_gate_key(self.path.first_transition, self.path.transition_index)
+                .as_ref(),
         )?)
     }
 }
@@ -109,16 +117,18 @@ fn position(anchor: &re::PathAnchorInput) -> Result<(u32, f64)> {
 }
 
 fn validate_passage(side: &ConflictSide<'_>, path: &YieldPath<'_>) -> Result<()> {
-    let gate_boundary = path
-        .transition_index
-        .checked_add(1)
-        .ok_or_else(|| invalid(format!("gate transition overflow for {:?}", side.path)))?;
+    let gate_boundary = path.transition_index.checked_add(1).ok_or_else(|| {
+        invalid(format!(
+            "gate transition overflow for {:?}",
+            side.stage.path
+        ))
+    })?;
     let entry = position(&side.entry)?;
     let exit = position(&side.exit)?;
     if entry.0 < gate_boundary || entry >= exit {
         return Err(invalid(format!(
             "invalid conflict interval on {:?} after gate at edge {:?}",
-            side.path, path.gate_edge
+            side.stage.path, path.gate_edge
         )));
     }
     Ok(())
@@ -135,12 +145,12 @@ pub(super) fn add_junction_yield(
 ) -> Result<()> {
     let mut streams = collect_streams(paths)?;
     let mut sorted: Vec<_> = conflicts.iter().collect();
-    sorted.sort_unstable_by_key(|pair| (pair.passages.first.path, pair.passages.second.path));
+    sorted.sort_unstable_by_key(|pair| (pair.passages.first.stage, pair.passages.second.stage));
     let mut zones = Vec::with_capacity(sorted.len());
     let mut seen = BTreeSet::new();
     for pair in sorted {
-        let first = pair.passages.first.path;
-        let second = pair.passages.second.path;
+        let first = pair.passages.first.stage;
+        let second = pair.passages.second.stage;
         if !seen.insert((first.min(second), first.max(second))) {
             return Err(invalid(format!(
                 "duplicate or opposing conflict {first:?} / {second:?}"
@@ -173,18 +183,32 @@ pub(super) fn add_junction_yield(
     Ok(())
 }
 
-fn collect_streams<'a>(paths: &'a [YieldPath<'a>]) -> Result<BTreeMap<&'a str, Stream<'a>>> {
+fn collect_streams<'a>(
+    paths: &'a [YieldPath<'a>],
+) -> Result<BTreeMap<ConflictStage<'a>, Stream<'a>>> {
     let mut streams = BTreeMap::new();
     for path in paths {
         if path.source_id.is_empty() || path.gate_edge.is_empty() {
             return Err(invalid("missing source path identity or gate edge"));
         }
+        let stage = ConflictStage {
+            path: path.source_id,
+            transition: path.transition_index,
+        };
+        let key = if path.transition_index == path.first_transition {
+            identity("yield-stream", path.source_id)
+        } else {
+            identity(
+                "yield-stream-stage",
+                &format!("{}:{}", path.transition_index, path.source_id),
+            )
+        };
         let old = streams.insert(
-            path.source_id,
+            stage,
             Stream {
                 path,
-                key: identity("yield-stream", path.source_id),
-                target_paths: BTreeSet::new(),
+                key,
+                targets: BTreeSet::new(),
                 passages: Vec::new(),
                 priority: 0,
                 incoming: 0,
@@ -192,23 +216,23 @@ fn collect_streams<'a>(paths: &'a [YieldPath<'a>]) -> Result<BTreeMap<&'a str, S
             },
         );
         if old.is_some() {
-            return Err(invalid(format!("duplicate path {:?}", path.source_id)));
+            return Err(invalid(format!("duplicate path stage {stage:?}")));
         }
     }
     Ok(streams)
 }
 
 fn bind_conflict<'a>(
-    streams: &mut BTreeMap<&'a str, Stream<'a>>,
+    streams: &mut BTreeMap<ConflictStage<'a>, Stream<'a>>,
     frame: &str,
     conflict: &JunctionConflict<'a>,
 ) -> Result<(re::ConflictZoneInput, re::ConflictZoneRegionInput)> {
     let pair = &conflict.passages;
-    let from = pair.first.path;
-    let to = pair.second.path;
+    let from = pair.first.stage;
+    let to = pair.second.stage;
     let get = |id| {
         streams
-            .get(id)
+            .get(&id)
             .ok_or_else(|| invalid(format!("missing gated path {id:?}")))
     };
     let yielding = get(from)?;
@@ -219,7 +243,7 @@ fn bind_conflict<'a>(
             "conflict {from:?} -> {to:?} uses a source signal gate"
         )));
     }
-    if from == to || junction != &priority.path.keys.junction_key {
+    if from.path == to.path || junction != &priority.path.keys.junction_key {
         return Err(invalid(format!(
             "conflict {from:?} -> {to:?} lacks a shared junction"
         )));
@@ -227,15 +251,20 @@ fn bind_conflict<'a>(
     validate_passage(&pair.first, yielding.path)?;
     validate_passage(&pair.second, priority.path)?;
 
-    let key = match conflict.relation {
-        ConflictRelation::Yield => identity("yield-zone", &format!("{}:{from}{to}", from.len())),
-        ConflictRelation::OccupancyOnly => {
-            let (first, second) = (from.min(to), from.max(to));
-            identity(
-                "occupancy-zone",
-                &format!("{}:{first}{second}", first.len()),
-            )
-        }
+    let with_stage = from.transition != yielding.path.first_transition
+        || to.transition != priority.path.first_transition;
+    let (prefix, first, second) = match conflict.relation {
+        ConflictRelation::Yield => ("yield-zone", from, to),
+        ConflictRelation::OccupancyOnly => ("occupancy-zone", from.min(to), from.max(to)),
+    };
+    let paths = format!("{}:{}{}", first.path.len(), first.path, second.path);
+    let key = if with_stage {
+        identity(
+            prefix,
+            &format!("stage:{}:{}:{paths}", first.transition, second.transition),
+        )
+    } else {
+        identity(prefix, &paths)
     };
     let zone = re::ConflictZoneInput::try_new(&key, re::JunctionReference::local(junction)?)?;
     let reference = re::ConflictZoneReference::owner_scoped(vec![junction.clone()], &key)?;
@@ -249,15 +278,15 @@ fn bind_conflict<'a>(
     let passage = |side: &ConflictSide<'_>| {
         re::ConflictPassageInput::new(reference.clone(), side.entry.clone(), side.exit.clone())
     };
-    let first = streams.get_mut(from).expect("first path already bound");
+    let first = streams.get_mut(&from).expect("first path already bound");
     first.passages.push(passage(&pair.first));
     match conflict.relation {
         ConflictRelation::Yield => {
-            first.target_paths.insert(to);
+            first.targets.insert(to);
         }
         ConflictRelation::OccupancyOnly => first.occupancy_only = true,
     }
-    let second = streams.get_mut(to).expect("second path already bound");
+    let second = streams.get_mut(&to).expect("second path already bound");
     second.passages.push(passage(&pair.second));
     match conflict.relation {
         ConflictRelation::Yield => second.incoming += 1,
@@ -266,22 +295,22 @@ fn bind_conflict<'a>(
     Ok((zone, region))
 }
 
-fn assign_priorities(streams: &mut BTreeMap<&str, Stream<'_>>) -> Result<()> {
+fn assign_priorities<'a>(streams: &mut BTreeMap<ConflictStage<'a>, Stream<'a>>) -> Result<()> {
     let mut ready: BTreeSet<_> = streams
         .iter()
         .filter_map(|(&path, stream)| (stream.incoming == 0).then_some(path))
         .collect();
     let mut assigned = 0;
     while let Some(path) = ready.pop_first() {
-        let current = &streams[path];
+        let current = &streams[&path];
         let next_priority = current
             .priority
             .checked_add(1)
             .ok_or_else(|| invalid("priority rank overflow"))?;
-        let targets: Vec<_> = current.target_paths.iter().copied().collect();
+        let targets: Vec<_> = current.targets.iter().copied().collect();
         for target in targets {
             let next = streams
-                .get_mut(target)
+                .get_mut(&target)
                 .expect("priority path already bound");
             next.priority = next.priority.max(next_priority);
             next.incoming -= 1;
@@ -299,12 +328,10 @@ fn assign_priorities(streams: &mut BTreeMap<&str, Stream<'_>>) -> Result<()> {
 }
 
 fn build_policy(
-    streams: &BTreeMap<&str, Stream<'_>>,
+    streams: &BTreeMap<ConflictStage<'_>, Stream<'_>>,
     gap: Option<YieldGap<'_>>,
 ) -> Result<re::RightOfWayPolicySetInput> {
-    let directed = streams
-        .values()
-        .any(|stream| !stream.target_paths.is_empty());
+    let directed = streams.values().any(|stream| !stream.targets.is_empty());
     let gap_profiles = if directed {
         let gap = gap.ok_or_else(|| invalid("directed yield requires a gap profile"))?;
         vec![re::PolicyGapProfileInput::try_new(
@@ -321,7 +348,7 @@ fn build_policy(
     let mut stream_rules = Vec::new();
     for stream in streams.values() {
         let mut evidence = Vec::new();
-        if !stream.occupancy_only || !stream.target_paths.is_empty() || stream.priority > 0 {
+        if !stream.occupancy_only || !stream.targets.is_empty() || stream.priority > 0 {
             evidence.push(EVIDENCE_KEY.to_owned());
         }
         if stream.occupancy_only {
@@ -345,7 +372,7 @@ fn build_policy(
         )?);
         if !stream.passages.is_empty() {
             let targets = stream
-                .target_paths
+                .targets
                 .iter()
                 .map(|path| streams[path].reference())
                 .collect::<Result<Vec<_>>>()?;
@@ -355,7 +382,7 @@ fn build_policy(
                 None,
                 stream.priority,
                 targets,
-                (!stream.target_paths.is_empty()).then(|| GAP_KEY.to_owned()),
+                (!stream.targets.is_empty()).then(|| GAP_KEY.to_owned()),
                 evidence,
             )?);
         }

@@ -514,8 +514,10 @@ pub(crate) struct JunctionTrial<'a> {
     pub gate_points: BTreeMap<String, usize>,
     pub yield_policy: Option<TrialYield<'a>>,
     pub yield_pairs: Vec<(String, String)>,
+    /// 现有有向来源义务的两侧准入门。未指定时沿用单门选择。
+    pub yield_gate_transitions: BTreeMap<(String, String), [u32; 2]>,
     /// 局部试编显式提供的占用对。整网须先绑定来源阶段和目标内边。
-    pub occupancy_pairs: Vec<(String, String)>,
+    pub occupancy_pairs: Vec<[(String, u32); 2]>,
     #[cfg(test)]
     pub excluded_paths: std::collections::BTreeSet<String>,
     #[cfg(test)]
@@ -636,14 +638,21 @@ impl JunctionTrial<'_> {
             })
             .collect();
         retain_source_signals(&mut traffic.signals, &paths, source.phase_authority)?;
-        for pairs in [&self.yield_pairs, &self.occupancy_pairs] {
-            require_separate_yield_owners(
-                &traffic.maneuver_paths,
-                &traffic.movements,
-                &traffic.signals,
-                pairs,
-            )?;
-        }
+        let pairs = self
+            .yield_pairs
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .chain(
+                self.occupancy_pairs
+                    .iter()
+                    .map(|[(a, _), (b, _)]| (a.as_str(), b.as_str())),
+            );
+        require_separate_yield_owners(
+            &traffic.maneuver_paths,
+            &traffic.movements,
+            &traffic.signals,
+            pairs,
+        )?;
         traffic
             .lane_graph
             .edges
@@ -671,6 +680,7 @@ impl JunctionTrial<'_> {
                 gate_points: self.gate_points,
                 yield_policy: self.yield_policy,
                 yield_pairs: self.yield_pairs,
+                yield_gate_transitions: self.yield_gate_transitions,
                 occupancy_pairs: self.occupancy_pairs,
                 requests: None,
             },
@@ -721,7 +731,8 @@ struct RegenerationPlan<'a> {
     gate_points: BTreeMap<String, usize>,
     yield_policy: Option<TrialYield<'a>>,
     yield_pairs: Vec<(String, String)>,
-    occupancy_pairs: Vec<(String, String)>,
+    yield_gate_transitions: BTreeMap<(String, String), [u32; 2]>,
+    occupancy_pairs: Vec<[(String, u32); 2]>,
     requests: Option<(&'a RequestBindings, bool)>,
 }
 
@@ -804,7 +815,12 @@ pub(crate) fn qualify_full_network_source(
             &yields[first_yield..],
         )?;
     }
-    require_separate_yield_owners(maneuver_paths, movements, signals, &yields)?;
+    require_separate_yield_owners(
+        maneuver_paths,
+        movements,
+        signals,
+        yields.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+    )?;
     Ok(yields)
 }
 
@@ -866,13 +882,14 @@ fn validate_source_continuation(
     Ok(())
 }
 
-fn require_separate_yield_owners(
+fn require_separate_yield_owners<'a>(
     paths: &[ManeuverPath],
     movements: &[Movement],
     signals: &Signals,
-    yield_pairs: &[(String, String)],
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<()> {
-    if yield_pairs.is_empty() || signals.maneuver_gates.is_empty() {
+    let mut pairs = pairs.into_iter().peekable();
+    if pairs.peek().is_none() || signals.maneuver_gates.is_empty() {
         return Ok(());
     }
     let movement_owners: HashMap<_, _> = movements
@@ -892,7 +909,7 @@ fn require_separate_yield_owners(
         .iter()
         .map(|gate| owner(&gate.maneuver_path_id))
         .collect::<Result<HashSet<_>>>()?;
-    for (yielding, priority) in yield_pairs {
+    for (yielding, priority) in pairs {
         let from = owner(yielding)?;
         let to = owner(priority)?;
         if from != to || signal_owners.contains(from) {
@@ -951,6 +968,7 @@ pub(crate) fn compile_full_network(
                 gate_points: plan.gate_points.clone(),
                 yield_policy,
                 yield_pairs: yield_pairs.clone(),
+                yield_gate_transitions: BTreeMap::new(),
                 occupancy_pairs: Vec::new(),
                 requests: Some(requests),
             },
@@ -1075,6 +1093,7 @@ fn compile_regenerated(
         gate_points,
         yield_policy,
         yield_pairs,
+        mut yield_gate_transitions,
         occupancy_pairs,
         requests,
     }: RegenerationPlan<'_>,
@@ -1099,19 +1118,44 @@ fn compile_regenerated(
     let original_arrival_geometry = original_arrival_geometry(traffic, spatial, source.arrivals);
     let splice = splice(traffic, spatial, internal, replacements, &gate_points)?;
     add_split_gates(traffic, &splice, &gate_points)?;
-    let mut control_pairs = yield_pairs;
-    let directed_count = control_pairs.len();
-    if directed_count > 0 && yield_policy.is_none() {
+    if !yield_pairs.is_empty() && yield_policy.is_none() {
         return Err(invalid(scope.label(), "source yield requires explicit gap timing").into());
     }
-    if directed_count == 0 && yield_policy.is_some() {
+    if yield_pairs.is_empty() && yield_policy.is_some() {
         return Err(invalid(scope.label(), "missing source yield conflicts").into());
     }
-    control_pairs.extend(occupancy_pairs.into_iter().map(
-        |(a, b)| {
-            if a <= b { (a, b) } else { (b, a) }
-        },
-    ));
+    let control_pairs: Vec<_> = yield_pairs
+        .into_iter()
+        .map(|pair| {
+            let explicit = yield_gate_transitions.remove(&pair);
+            let (a, b) = pair;
+            let gates = match explicit {
+                Some([first, second]) => [(a, first), (b, second)],
+                None => [a, b].map(|path| {
+                    let transition = u32::from(gate_points.contains_key(&path));
+                    (path, transition)
+                }),
+            };
+            ControlPair {
+                gates,
+                relation: ConflictRelation::Yield,
+            }
+        })
+        .chain(occupancy_pairs.into_iter().map(|mut gates| {
+            gates.sort_unstable();
+            ControlPair {
+                gates,
+                relation: ConflictRelation::OccupancyOnly,
+            }
+        }))
+        .collect();
+    if let Some((pair, _)) = yield_gate_transitions.first_key_value() {
+        return Err(invalid(
+            scope.label(),
+            &format!("gate stages were supplied for unbound source yield {pair:?}"),
+        )
+        .into());
+    }
     if !control_pairs.is_empty() {
         add_conflict_entry_gates(traffic, &control_pairs)?;
     }
@@ -1156,8 +1200,7 @@ fn compile_regenerated(
     };
     let (mut artifacts, mut cuts) = compile(None, &mut selected)?;
     if !control_pairs.is_empty() {
-        let conflicts =
-            read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs, directed_count)?;
+        let conflicts = read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs)?;
         let gap = yield_policy.map(|timing| YieldGap {
             version: timing.version,
             minimum_lead_gap_ms: timing.lead_ms,
@@ -1165,8 +1208,7 @@ fn compile_regenerated(
             clearance_buffer_ms: timing.clearance_ms,
         });
         (artifacts, cuts) = compile(Some((&conflicts, gap)), &mut selected)?;
-        let published =
-            read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs, directed_count)?;
+        let published = read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs)?;
         if published != conflicts {
             return Err(invalid(
                 scope.label(),
@@ -1189,7 +1231,16 @@ fn compile_regenerated(
             SpatialBuildOption::RetainAvailable,
         )?;
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
-        junction_interactions::verify(&published, &control_pairs)?;
+        let certified_pairs = control_pairs
+            .into_iter()
+            .map(
+                |ControlPair {
+                     gates: [(a, _), (b, _)],
+                     ..
+                 }| (a, b),
+            )
+            .collect::<Vec<_>>();
+        junction_interactions::verify(&published, &certified_pairs)?;
         window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
@@ -1335,7 +1386,7 @@ fn add_split_gates(
             location: "edgeEnd",
         });
         traffic.signals.maneuver_gates.push(ManeuverGate {
-            id: fragment_id("gate", path),
+            id: fragment_id("interior-gate", path),
             maneuver_path_id: path.clone(),
             transition_index: 1,
             stop_line_id,
@@ -1345,14 +1396,17 @@ fn add_split_gates(
     Ok(())
 }
 
-fn add_conflict_entry_gates(
-    traffic: &mut TrafficPackage,
-    pairs: &[(String, String)],
-) -> Result<()> {
+struct ControlPair {
+    gates: [(String, u32); 2],
+    relation: ConflictRelation,
+}
+
+fn add_conflict_entry_gates(traffic: &mut TrafficPackage, pairs: &[ControlPair]) -> Result<()> {
     let gated: HashSet<_> = traffic
         .signals
         .maneuver_gates
         .iter()
+        .filter(|gate| gate.transition_index == 0)
         .map(|gate| gate.maneuver_path_id.as_str())
         .collect();
     let paths: HashMap<_, _> = traffic
@@ -1362,9 +1416,10 @@ fn add_conflict_entry_gates(
         .collect();
     let mut entry_stops = BTreeMap::new();
     // 入口停止线也是候选。读回后仍须证明停得下整车且早于可能接触。
-    for id in pairs
+    for (id, _) in pairs
         .iter()
-        .flat_map(|(yielding, priority)| [yielding, priority])
+        .flat_map(|pair| &pair.gates)
+        .filter(|(_, transition)| *transition == 0)
     {
         let path = paths
             .get(id.as_str())
@@ -1383,7 +1438,7 @@ fn add_conflict_entry_gates(
         if gated.contains(path.id.as_str()) {
             return Err(invalid(
                 &path.id,
-                "shared entry stop would need an additional maneuver gate",
+                "shared entry stop conflicts with an existing entry gate",
             ));
         }
         gates.push(ManeuverGate {
@@ -1497,10 +1552,9 @@ fn read_conflict_passages<'a>(
     artifacts: &super::TopologyArtifacts,
     cuts: &super::LaneCuts,
     traffic: &TrafficPackage,
-    pairs: &'a [(String, String)],
-    directed_count: usize,
+    pairs: &'a [ControlPair],
 ) -> Result<Vec<JunctionConflict<'a>>> {
-    use super::junction_passages::{PassageEdge, PassagePath, plan_conflict};
+    use super::junction_passages::{PassageEdge, PassagePath, plan_staged_conflict};
 
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
     use laneflow_static_network::SpatialBuildOption;
@@ -1517,19 +1571,24 @@ fn read_conflict_passages<'a>(
     let vehicles = canonical_vehicle_bodies(traffic)?;
     let participants: HashSet<_> = pairs
         .iter()
-        .flat_map(|(yielding, priority)| [yielding.as_str(), priority.as_str()])
+        .flat_map(|pair| &pair.gates)
+        .map(|(id, _)| id.as_str())
         .collect();
-    let mut geometry = HashMap::new();
+    let mut gates = HashMap::<&str, Vec<u32>>::new();
     for gate in &traffic.signals.maneuver_gates {
-        let id = &gate.maneuver_path_id;
-        if !participants.contains(id.as_str()) {
+        let id = gate.maneuver_path_id.as_str();
+        if participants.contains(id) {
+            gates.entry(id).or_default().push(gate.transition_index);
+        }
+    }
+    for transitions in gates.values_mut() {
+        transitions.sort_unstable();
+    }
+    let mut geometry = HashMap::new();
+    for path in &traffic.maneuver_paths {
+        if !participants.contains(path.id.as_str()) {
             continue;
         }
-        let path = traffic
-            .maneuver_paths
-            .iter()
-            .find(|path| path.id == *id)
-            .ok_or_else(|| invalid(id, "gate has no maneuver"))?;
         let keys = std::iter::once(edge_key(&path.entry_edge_id))
             .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
             // 到达切点只拆分出口。后续片段仍可能承载车身及控制清空。
@@ -1554,46 +1613,37 @@ fn read_conflict_passages<'a>(
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        geometry.insert(
-            id.as_str(),
-            (
-                edges,
-                gate.transition_index + 1,
-                path.internal_edge_ids.len() + 2,
-            ),
-        );
+        geometry.insert(path.id.as_str(), (edges, path.internal_edge_ids.len() + 2));
     }
     let mut remaining = 4_000_000;
-    let resolve = |id: &str| {
-        geometry
-            .get(id)
-            .ok_or_else(|| invalid(id, "yield path has no adopted gate"))
-    };
-    let mut conflicts = Vec::with_capacity(pairs.len());
-    for (index, (first, second)) in pairs.iter().enumerate() {
-        let (first_edges, first_gate, first_end) = resolve(first)?;
-        let (second_edges, second_gate, second_end) = resolve(second)?;
-        let relation = if index < directed_count {
-            ConflictRelation::Yield
-        } else {
-            ConflictRelation::OccupancyOnly
-        };
-        let holding_sides = std::iter::once((first, first_edges, first_gate)).chain(
-            (relation == ConflictRelation::OccupancyOnly).then_some((
-                second,
-                second_edges,
-                second_gate,
-            )),
-        );
-        for (id, edges, gate) in holding_sides {
-            let held_length: u64 = edges
-                .iter()
-                .take(*gate as usize)
-                .map(|edge| u64::from(edge.length_mm))
-                .sum();
+    let resolve = |(id, transition): &'a (String, u32), needs_storage: bool| {
+        let (edges, maneuver_end_boundary) = geometry
+            .get(id.as_str())
+            .ok_or_else(|| invalid(id, "missing geometry for conflict maneuver"))?;
+        let transitions = gates
+            .get(id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let index = transitions.binary_search(transition).map_err(|_| {
+            invalid(
+                id,
+                &format!("missing adopted gate at transition {transition}"),
+            )
+        })?;
+        let boundary = transition
+            .checked_add(1)
+            .ok_or_else(|| invalid(id, "conflict gate index overflow"))?;
+        let previous = index
+            .checked_sub(1)
+            .map_or(0, |index| transitions[index] as usize + 1);
+        let buffer = edges
+            .get(previous..boundary as usize)
+            .ok_or_else(|| invalid(id, "conflict gate outside path"))?;
+        if needs_storage {
+            let available: u64 = buffer.iter().map(|edge| u64::from(edge.length_mm)).sum();
             if vehicles
                 .iter()
-                .any(|vehicle| u64::from(vehicle.length_mm) >= held_length)
+                .any(|vehicle| u64::from(vehicle.length_mm) >= available)
             {
                 return Err(invalid(
                     id,
@@ -1601,24 +1651,32 @@ fn read_conflict_passages<'a>(
                 ));
             }
         }
-        let passages = plan_conflict(
+        Ok((
             PassagePath {
-                id: first,
-                edges: first_edges,
-                gate_boundary: *first_gate,
-                maneuver_end_boundary: *first_end,
+                id,
+                edges,
+                gate_boundary: boundary,
+                maneuver_end_boundary: *maneuver_end_boundary,
                 vehicles: &vehicles,
             },
-            PassagePath {
-                id: second,
-                edges: second_edges,
-                gate_boundary: *second_gate,
-                maneuver_end_boundary: *second_end,
-                vehicles: &vehicles,
-            },
-            &mut remaining,
-        )?;
-        conflicts.push(JunctionConflict { passages, relation });
+            transitions
+                .get(index + 1)
+                .and_then(|next| next.checked_add(1)),
+        ))
+    };
+    let mut conflicts = Vec::with_capacity(pairs.len());
+    for ControlPair {
+        gates: [a, b],
+        relation,
+    } in pairs
+    {
+        let (a, next_a) = resolve(a, true)?;
+        let (b, next_b) = resolve(b, *relation == ConflictRelation::OccupancyOnly)?;
+        let passages = plan_staged_conflict(a, b, [next_a, next_b], &mut remaining)?;
+        conflicts.push(JunctionConflict {
+            passages,
+            relation: *relation,
+        });
     }
     Ok(conflicts)
 }
@@ -1631,6 +1689,7 @@ pub(super) fn add_yield_policy(
     gap: Option<YieldGap<'_>>,
 ) -> Result<()> {
     use super::junction_yield::{YieldPath, add_junction_yield};
+    let first = super::first_gate_transitions(&traffic.signals.maneuver_gates)?;
     let stops: HashMap<_, _> = traffic
         .signals
         .stop_lines
@@ -1653,6 +1712,7 @@ pub(super) fn add_yield_policy(
                     .copied()
                     .ok_or_else(|| invalid(id, "gate has no stop line"))?,
                 transition_index: gate.transition_index,
+                first_transition: first[id],
                 signal_bound: gate.signal_control.group_id().is_some(),
             })
         })
