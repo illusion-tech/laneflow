@@ -25,7 +25,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-#[cfg(test)]
 pub(crate) mod junction_curve;
 pub(crate) mod junction_sweep;
 pub(super) mod recovery;

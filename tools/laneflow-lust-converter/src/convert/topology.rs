@@ -7,7 +7,10 @@ use crate::{
     Error, Result,
     convert::{
         arrival::{Arrivals, DERIVATION_ID},
-        junction::{NormalizedTopology, RequestBindings, normalize_junctions},
+        junction::{
+            NormalizedTopology, RequestBindings, network_regeneration::NetworkRegenerationSource,
+            normalize_junctions,
+        },
         population::{
             POPULATION_CANDIDATE_COUNT, POPULATION_DEPART_END_SECONDS,
             POPULATION_DEPART_START_SECONDS, select_population,
@@ -20,7 +23,9 @@ use crate::{
         TopologyArtifacts, compile_network_lfca_with_infeasibility_report,
         emit::{
             LaneCuts, compile_with_arrivals,
-            junction_regeneration::{JunctionSplice, JunctionTrial, JunctionTrialSource},
+            junction_regeneration::{
+                JunctionSplice, JunctionTrial, JunctionTrialSource, compile_full_network,
+            },
         },
         geom::ReportSource,
         model::{
@@ -47,6 +52,7 @@ pub struct TopologyConvertOptions {
     /// diagnosis report instead of `network.lfca`（#253 验收重划，见 G1 补充
     /// 记录）；默认 false 保持 fail-fast 行为不变。
     pub emit_infeasibility_report: bool,
+    pub(crate) regenerate_junction_geometry: bool,
     /// stub 删焊授权域策略（#253 R8；默认 `Auto` = G1 授权域三条件）：
     /// `AllowUnrestricted` 仅限 fixture/单测，生产入口必须 Auto。
     pub stub_weld_policy: crate::convert::junction::StubWeldPolicy,
@@ -60,6 +66,7 @@ impl Default for TopologyConvertOptions {
             require_lust_location_anchors: false,
             require_lust_population_count: false,
             emit_infeasibility_report: false,
+            regenerate_junction_geometry: false,
             stub_weld_policy: crate::convert::junction::StubWeldPolicy::Auto,
         }
     }
@@ -388,6 +395,14 @@ fn convert_network_packages_inner(
         )));
     }
 
+    if options.regenerate_junction_geometry
+        && (options.emit_infeasibility_report || trial.is_some())
+    {
+        return Err(Error::SumoModel(
+            "whole-network junction regeneration requires the executable conversion".to_owned(),
+        ));
+    }
+
     let origin = network.location.canonical_origin()?;
 
     let topology = match &trial {
@@ -400,7 +415,9 @@ fn convert_network_packages_inner(
         .is_some();
     let compact =
         options.direction_profile == laneflow_compiler::GeometryDirectionProfile::Compact5Deg;
-    let requests = (enable_shape || compact && !options.emit_infeasibility_report)
+    let requests = (options.regenerate_junction_geometry
+        || enable_shape
+        || compact && !options.emit_infeasibility_report)
         .then(|| RequestBindings::new(network, &topology));
     let SignalConversion {
         signals,
@@ -427,6 +444,22 @@ fn convert_network_packages_inner(
         &topology.dropped_stub_lane_ids,
     )?;
     let stub_weld_records = topology.stub_weld_records.clone();
+
+    let full_regeneration = if options.regenerate_junction_geometry {
+        Some(
+            NetworkRegenerationSource {
+                network,
+                topology: &topology,
+                requests: requests.as_ref().expect("source requests indexed"),
+                signals: &signals,
+                phase_authority: &signal_health.source_authority,
+                arrivals,
+            }
+            .plan(options.direction_profile, vehicle_profiles)?,
+        )
+    } else {
+        None
+    };
 
     let mut lane_edges = Vec::with_capacity(network.lanes.len());
     let mut spatial_edges = Vec::with_capacity(network.lanes.len());
@@ -476,7 +509,9 @@ fn convert_network_packages_inner(
         // stub 焊接：入口边末点替换为出口边首点（同一投影链），消除点结处
         // 1–6 cm 的位置缝；被替换末点本就是 stub 起点的噪声坐标。
         let mut source_end_before_weld = None;
-        if let Some(&weld) = topology.stub_welds.get(lane.id.as_str()) {
+        if full_regeneration.is_none()
+            && let Some(&weld) = topology.stub_welds.get(lane.id.as_str())
+        {
             let point = network.location.canonical_point(origin, weld)?;
             let last = points.last_mut().ok_or_else(|| {
                 Error::SumoModel(format!("welded entry lane {:?} has empty shape", lane.id))
@@ -523,16 +558,32 @@ fn convert_network_packages_inner(
         .filter(|lane| lane.function_internal)
         .map(|lane| lane.laneflow_id())
         .collect();
+    let source = JunctionTrialSource {
+        arrivals,
+        phase_authority: &signal_health.source_authority,
+        pinned_layout: report_source.is_verified(),
+    };
+    if let Some(plan) = full_regeneration {
+        let (artifacts, cuts, splice) = compile_full_network(
+            plan,
+            &mut traffic,
+            &mut spatial,
+            &mut internal_lanes,
+            source,
+            options.direction_profile,
+            (
+                requests.as_ref().expect("source requests indexed"),
+                enable_shape,
+            ),
+        )?;
+        return Ok((artifacts, signal_health, cuts, Some(splice)));
+    }
     if let Some((_, trial)) = trial {
         let (artifacts, cuts, splice) = trial.compile(
             &mut traffic,
             &mut spatial,
             &mut internal_lanes,
-            JunctionTrialSource {
-                arrivals,
-                phase_authority: &signal_health.source_authority,
-                pinned_layout: report_source.is_verified(),
-            },
+            source,
             options.direction_profile,
         )?;
         return Ok((artifacts, signal_health, cuts, Some(splice)));
@@ -723,6 +774,68 @@ mod policy_gate_tests {
         assert_eq!(
             destinations,
             BTreeSet::from(["sumo:east_0".to_owned(), "sumo:south_0".to_owned()])
+        );
+    }
+
+    #[test]
+    fn executable_regeneration_requires_a_network_interaction_proof() {
+        use laneflow_compiler::RigidTwoAxleGeometryInput;
+
+        let source = crate::sumo::parse_sumo_network_xml(
+            r#"<net>
+              <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
+              <edge id="W" from="w" to="J"><lane id="W_0" index="0" length="25" speed="5" shape="-30,0 -5,0"/></edge>
+              <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="25" speed="5" shape="5,0 30,0"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="11" speed="5" shape="-5,0 0,2 5,0"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="J" type="priority" intLanes=":J_0_0" shape="-6,-5 6,-5 6,5 -6,5">
+                <request index="0" response="0" foes="0" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+              <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+            </net>"#,
+        )
+        .unwrap();
+        let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap()
+        .rows()[..1]
+            .to_vec();
+        profiles[0].geometry = Some(
+            RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 1.8,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        let options = TopologyConvertOptions {
+            regenerate_junction_geometry: true,
+            ..TopologyConvertOptions::default()
+        };
+        let error = convert_network_packages(
+            &source,
+            &[],
+            &profiles,
+            &options,
+            ReportSource::unverified_unknown(),
+            &Arrivals::default(),
+        )
+        .err()
+        .expect("executable publication needs the all-user check");
+        assert!(
+            error.to_string().contains(
+                "missing published all-user meeting and contact comparison for 1 regenerated maneuvers"
+            ),
+            "{error}"
         );
     }
 
