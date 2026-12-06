@@ -206,7 +206,8 @@ fn parse_edge(
 fn parse_junction(node: Node<'_, '_>) -> Result<SumoJunction> {
     let id = required_attr(node, "id")?;
     let junction_type = required_attr(node, "type")?;
-    let int_lane_ids = match node.attribute("intLanes") {
+    let internal_lanes = node.attribute("intLanes");
+    let int_lane_ids = match internal_lanes {
         Some(raw) if !raw.trim().is_empty() => raw
             .split_whitespace()
             .map(str::to_owned)
@@ -216,7 +217,14 @@ fn parse_junction(node: Node<'_, '_>) -> Result<SumoJunction> {
     Ok(SumoJunction {
         id,
         junction_type,
+        inc_lane_ids: node
+            .attribute("incLanes")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
         int_lane_ids,
+        int_lanes_declared: internal_lanes.is_some(),
         shape_raw: node.attribute("shape").map(str::to_owned),
         requests: node
             .children()
