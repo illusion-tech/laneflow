@@ -120,7 +120,11 @@ impl SumoLane {
 pub struct SumoJunction {
     pub id: String,
     pub junction_type: String,
+    /// 内部结点的首个入口是自身续行前段，其余入口声明接近对手。
+    pub(crate) inc_lane_ids: Vec<String>,
     pub int_lane_ids: Vec<String>,
+    /// 内部结点缺少此声明时，占用条件未证。
+    pub(crate) int_lanes_declared: bool,
     pub(super) shape_raw: Option<String>,
     /// 请求属性解析失败时仅使本路口的交叉旁证不可用。
     pub(crate) requests: Option<Vec<SumoRequest>>,
