@@ -23,6 +23,8 @@ use crate::{
 };
 pub(crate) use junction_interactions::FixedExternalContact;
 
+mod windows;
+
 type Point = [f64; 3];
 type SourceSweepSurface = [Vec<[f64; 2]>; 3];
 
@@ -686,14 +688,17 @@ pub(crate) struct FullJunctionSource<'a> {
 
 enum RegenerationScope<'a> {
     Trial(&'a str),
-    FullNetwork(&'a junction_interactions::SourceTraceSet),
+    FullNetwork {
+        traces: &'a junction_interactions::SourceTraceSet,
+        original: (&'a TrafficPackage, &'a SpatialPackage),
+    },
 }
 
 impl RegenerationScope<'_> {
     fn label(&self) -> &str {
         match self {
             Self::Trial(id) => id,
-            Self::FullNetwork(_) => "full network",
+            Self::FullNetwork { .. } => "full network",
         }
     }
 }
@@ -859,7 +864,10 @@ pub(crate) fn compile_full_network(
     let compile = |replacements| {
         compile_regenerated(
             RegenerationPlan {
-                scope: RegenerationScope::FullNetwork(&traces),
+                scope: RegenerationScope::FullNetwork {
+                    traces: &traces,
+                    original: (traffic, spatial),
+                },
                 replacements,
                 gate_points: plan.gate_points.clone(),
                 yield_policy,
@@ -1072,7 +1080,7 @@ fn compile_regenerated(
         }
     }
     verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;
-    if let RegenerationScope::FullNetwork(source_traces) = scope {
+    if let RegenerationScope::FullNetwork { traces, original } = scope {
         use crate::convert::routes::compiled::checked_revision_with_spatial;
         use laneflow_static_network::SpatialBuildOption;
 
@@ -1080,8 +1088,9 @@ fn compile_regenerated(
             &artifacts.network_lfca,
             SpatialBuildOption::RetainAvailable,
         )?;
-        let traces = source_traces.read_published(traffic, &revision, &splice, &cuts)?;
-        junction_interactions::verify(&traces, &yield_pairs)?;
+        let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
+        junction_interactions::verify(&published, &yield_pairs)?;
+        windows::verify(original, source, direction, &revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
     artifacts.junction_regeneration = comparison
