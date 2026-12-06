@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-#[cfg(test)]
+pub(crate) mod network_regeneration;
 pub(crate) mod regeneration;
+pub(crate) mod regeneration_scope;
 pub(crate) mod requests;
 pub(crate) use requests::RequestBindings;
 

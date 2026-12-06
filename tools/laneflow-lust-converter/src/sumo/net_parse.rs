@@ -217,7 +217,6 @@ fn parse_junction(node: Node<'_, '_>) -> Result<SumoJunction> {
         id,
         junction_type,
         int_lane_ids,
-        #[cfg(test)]
         shape_raw: node.attribute("shape").map(str::to_owned),
         requests: node
             .children()

@@ -50,10 +50,6 @@ impl<'a> SweepSurface<'a> {
 
     /// 使用五次曲线的后轴轨迹核查完整车型包络。每个区间连续核验，
     /// 候选各自消耗验证额度。
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "候选搜索尚未接入生产入口，发布折弦核验独立执行")
-    )]
     pub(crate) fn certify(
         &self,
         controls: [[f64; 3]; 6],
@@ -104,10 +100,6 @@ impl<'a> SweepSurface<'a> {
 
     /// 用编译器冻结平面折弦的 binary32 运算预检候选。实际发布后还须校验
     /// 读回值，因为切分车道边会重新累计局部弧长。
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "候选搜索尚未接入生产入口，发布折弦核验独立执行")
-    )]
     pub(crate) fn certify_candidate_chords(
         &self,
         points: &[[f64; 3]],
