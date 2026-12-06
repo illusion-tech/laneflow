@@ -999,7 +999,8 @@ fn compile_regenerated(
             ))
         })
         .collect::<Result<HashMap<_, _>>>()?;
-    let compile = |yield_policy| {
+    let mut selected = super::arrival_recovery::Programs::new();
+    let compile = |yield_policy, selected: &mut super::arrival_recovery::Programs| {
         super::compile_network_lfca_inner(
             traffic,
             spatial,
@@ -1010,6 +1011,7 @@ fn compile_regenerated(
             super::CompileGeometry {
                 direction,
                 requests,
+                arrival_selection: Some(selected),
                 regeneration: Some(super::RegeneratedGeometry {
                     curves: &approved,
                     source_parts: &splice.source_parts,
@@ -1019,7 +1021,7 @@ fn compile_regenerated(
             },
         )
     };
-    let (mut artifacts, mut cuts) = compile(None)?;
+    let (mut artifacts, mut cuts) = compile(None, &mut selected)?;
     if let Some(timing) = yield_policy {
         let conflicts = read_yield_passages(&artifacts, &cuts, traffic, &yield_pairs)?;
         let gap = super::junction_yield::YieldGap {
@@ -1028,7 +1030,7 @@ fn compile_regenerated(
             minimum_lag_gap_ms: timing.lag_ms,
             clearance_buffer_ms: timing.clearance_ms,
         };
-        (artifacts, cuts) = compile(Some((&conflicts, gap)))?;
+        (artifacts, cuts) = compile(Some((&conflicts, gap)), &mut selected)?;
         let published = read_yield_passages(&artifacts, &cuts, traffic, &yield_pairs)?;
         if published != conflicts {
             return Err(invalid(
@@ -1333,6 +1335,8 @@ fn read_yield_passages<'a>(
     pairs: &'a [(String, String)],
 ) -> Result<Vec<super::junction_yield::YieldConflict<'a>>> {
     use super::junction_passages::{PassageEdge, PassagePath, plan_conflict};
+    use laneflow_compiler::road_editing::PathAnchorInput;
+
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
     use laneflow_static_network::SpatialBuildOption;
 
@@ -1374,7 +1378,13 @@ fn read_yield_passages<'a>(
             .map(|cut| cut.key.clone())
             .chain(std::iter::once(edge_key(&path.entry_edge_id)))
             .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
-            .chain(std::iter::once(cuts.head_key(&path.exit_edge_id)));
+            // 到达切点只拆分出口。后续片段仍可能承载车身及控制清空。
+            .chain(
+                cuts.lane(&path.exit_edge_id)
+                    .iter()
+                    .map(|cut| cut.key.clone()),
+            )
+            .chain(std::iter::once(edge_key(&path.exit_edge_id)));
         let edges = keys
             .map(|key| {
                 let ordinal = edge_ordinal(&revision, &key)
@@ -1390,7 +1400,14 @@ fn read_yield_passages<'a>(
             })
             .collect::<Result<Vec<_>>>()?;
         // 机动本地的边界下标加上前缀的片段数，才是这份边表里的下标。
-        geometry.insert(id.as_str(), (edges, gate.transition_index + 1 + shift));
+        geometry.insert(
+            id.as_str(),
+            (
+                edges,
+                gate.transition_index + 1 + shift,
+                path.internal_edge_ids.len() + 2 + approach.len(),
+            ),
+        );
     }
     let mut remaining = 4_000_000;
     let resolve = |id| {
@@ -1400,8 +1417,8 @@ fn read_yield_passages<'a>(
     };
     let mut conflicts = Vec::with_capacity(pairs.len());
     for (yielding, priority) in pairs {
-        let (yielding_edges, yielding_gate) = resolve(yielding)?;
-        let (priority_edges, priority_gate) = resolve(priority)?;
+        let (yielding_edges, yielding_gate, yielding_count) = resolve(yielding)?;
+        let (priority_edges, priority_gate, priority_count) = resolve(priority)?;
         let held_length: u64 = yielding_edges
             .iter()
             .take(*yielding_gate as usize)
@@ -1416,7 +1433,7 @@ fn read_yield_passages<'a>(
                 "vehicle does not fit upstream of its adopted gate",
             ));
         }
-        conflicts.push(plan_conflict(
+        let conflict = plan_conflict(
             PassagePath {
                 id: yielding,
                 edges: yielding_edges,
@@ -1430,7 +1447,31 @@ fn read_yield_passages<'a>(
                 vehicles: &vehicles,
             },
             &mut remaining,
-        )?);
+        )?;
+        // LFRE 机动只拥有第一条出口片段。其余片段须参与证明，锚仍须可表达。
+        for (side, &edge_count) in [
+            (&conflict.yielding, yielding_count),
+            (&conflict.priority, priority_count),
+        ] {
+            for anchor in [&side.entry, &side.exit] {
+                let within = match anchor {
+                    PathAnchorInput::Gate(_) => true,
+                    PathAnchorInput::EdgeBoundary { boundary_index } => {
+                        *boundary_index as usize <= edge_count
+                    }
+                    PathAnchorInput::Interior {
+                        path_edge_index, ..
+                    } => (*path_edge_index as usize) < edge_count,
+                };
+                if !within {
+                    return Err(invalid(
+                        side.path,
+                        "yield conflict passage extends past the first published exit fragment",
+                    ));
+                }
+            }
+        }
+        conflicts.push(conflict);
     }
     // 证明用的边表带着进口车道的前缀。发布的锚点按机动自己的边编号。
     for (conflict, (yielding, priority)) in conflicts.iter_mut().zip(pairs) {
