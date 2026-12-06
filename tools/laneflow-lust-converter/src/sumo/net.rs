@@ -47,6 +47,22 @@ impl SumoLocation {
         ))
     }
 
+    pub(crate) fn canonical_point(
+        &self,
+        origin: (ExactDecimal, ExactDecimal),
+        point: (ExactDecimal, ExactDecimal),
+    ) -> crate::Result<[f64; 3]> {
+        let x = point
+            .0
+            .checked_sub(self.net_offset.0)?
+            .checked_sub(origin.0)?;
+        let z = point
+            .1
+            .checked_sub(self.net_offset.1)?
+            .checked_sub(origin.1)?;
+        Ok([x.to_f64()?, 0.0, z.to_f64()?])
+    }
+
     /// Whether this location matches the pinned LuST anchors.
     pub fn matches_lust_anchors(&self) -> bool {
         self.net_offset_raw == LUST_NET_OFFSET && self.conv_boundary_raw == LUST_CONV_BOUNDARY
@@ -105,6 +121,8 @@ pub struct SumoJunction {
     pub id: String,
     pub junction_type: String,
     pub int_lane_ids: Vec<String>,
+    #[cfg(test)]
+    pub(super) shape_raw: Option<String>,
     /// 请求属性解析失败时仅使本路口的交叉旁证不可用。
     pub(crate) requests: Option<Vec<SumoRequest>>,
 }
@@ -118,6 +136,18 @@ pub(crate) struct SumoRequest {
 }
 
 impl SumoJunction {
+    #[cfg(test)]
+    /// 读取来源轮廓。几何重生成以前的拓扑路径不依赖可选轮廓。
+    pub(crate) fn shape(&self) -> crate::Result<Option<Vec<(ExactDecimal, ExactDecimal)>>> {
+        self.shape_raw
+            .as_deref()
+            .map(super::net_parse::parse_shape)
+            .transpose()
+            .map_err(|error| {
+                crate::Error::SumoModel(format!("junction {:?} shape: {error}", self.id))
+            })
+    }
+
     /// Whether this source node may own emitted Traffic junctions.
     pub fn can_own_road_junction(&self) -> bool {
         self.junction_type != "dead_end" && self.junction_type != "internal"
