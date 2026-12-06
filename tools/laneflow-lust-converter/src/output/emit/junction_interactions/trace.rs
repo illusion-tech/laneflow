@@ -9,7 +9,7 @@ use laneflow_static_network::{LanePoseNetwork, SharedNetworkRevision};
 use crate::{
     Error, Result,
     convert::{
-        junction::{StubWeldDisposition, StubWeldRecord},
+        junction::{STUB_WELD_RULE_VERSION, StubWeldDisposition, StubWeldRecord},
         routes::compiled::edge_ordinal,
     },
     output::{
@@ -54,6 +54,8 @@ pub(in crate::output::emit) struct ManeuverTrace {
     pub(in crate::output::emit) published: Vec<TraceEdge>,
     pub(in crate::output::emit) source_connector: Vec<TraceEdge>,
     pub(in crate::output::emit) published_connector: Vec<TraceEdge>,
+    /// 仅供该机动与自己的直接接续比较。第三方仍使用原始连接。
+    pub(in crate::output::emit) welded_source_connector: Option<Vec<TraceEdge>>,
 }
 
 #[derive(Debug)]
@@ -72,7 +74,12 @@ pub(in crate::output::emit) struct InteractionTraces {
 struct SourcePath {
     owner_id: String,
     path: ManeuverPath,
-    stub_id: Option<String>,
+    stub: Option<SourceStub>,
+}
+
+struct SourceStub {
+    id: String,
+    authorized_endpoints: Option<[[f64; 3]; 2]>,
 }
 
 pub(in crate::output::emit) struct SourceTraceSet {
@@ -139,12 +146,19 @@ impl SourceTraceSet {
                 .map(|value| value.to_f64())
                 .transpose()?
                 .unwrap_or(SUMO_LANE_WIDTH_METERS);
+            let authorized_endpoints = authorized_stub_endpoints(weld, &raw.shape, &points)?;
             let lane = source_edge(id.clone(), points, raw.length.to_f64()?, width)?;
             if lanes.insert(id.clone(), lane).is_some()
                 || stub_ids
                     .insert(
                         (weld.entry_lane_id.as_str(), weld.exit_lane_id.as_str()),
-                        id,
+                        (
+                            weld.junction_id.as_str(),
+                            SourceStub {
+                                id,
+                                authorized_endpoints,
+                            },
+                        ),
                     )
                     .is_some()
             {
@@ -172,23 +186,30 @@ impl SourceTraceSet {
                     return Err(invalid(format!("invalid source internal edge {id:?}")));
                 }
             }
-            let stub_id = stub_ids.remove(&(
+            let stub = match stub_ids.remove(&(
                 super::super::bare(&path.entry_edge_id),
                 super::super::bare(&path.exit_edge_id),
-            ));
-            if stub_id.is_some() && !path.internal_edge_ids.is_empty() {
-                return Err(invalid(format!(
-                    "welded source path {:?} still has normalized internal edges",
-                    path.id
-                )));
-            }
+            )) {
+                Some((weld_owner, stub)) => {
+                    if super::super::bare(owner) != super::super::bare(weld_owner)
+                        || !path.internal_edge_ids.is_empty()
+                    {
+                        return Err(invalid(format!(
+                            "wrong owner or internal edges for welded source path {:?}",
+                            path.id,
+                        )));
+                    }
+                    Some(stub)
+                }
+                None => None,
+            };
             if paths
                 .insert(
                     path.id.clone(),
                     SourcePath {
                         owner_id: (*owner).clone(),
                         path: path.clone(),
-                        stub_id,
+                        stub,
                     },
                 )
                 .is_some()
@@ -394,7 +415,7 @@ impl SourceTraceSet {
             let original_middle: Vec<_> = src
                 .internal_edge_ids
                 .iter()
-                .chain(original.stub_id.iter())
+                .chain(original.stub.iter().map(|stub| &stub.id))
                 .map(|id| &self.lanes[id])
                 .collect();
             let src_entry = &self.lanes[&src.entry_edge_id];
@@ -408,6 +429,10 @@ impl SourceTraceSet {
                 .collect();
             let source_connector =
                 source_connector(src_entry, entry_cut, original_middle, src_exit, exit_cut)?;
+            let welded_source_connector = original
+                .stub
+                .as_ref()
+                .and_then(|stub| welded_connector(&source_connector, stub, src_entry, src_exit));
             let published = entry.iter().chain(&middle).chain(exit).cloned().collect();
             if maneuvers
                 .insert(
@@ -420,6 +445,7 @@ impl SourceTraceSet {
                         published,
                         source_connector,
                         published_connector: middle,
+                        welded_source_connector,
                     },
                 )
                 .is_some()
@@ -460,6 +486,67 @@ fn source_connector(
         result.push(crop_source(exit, [0.0, exit_cut])?);
     }
     Ok(result)
+}
+
+fn authorized_stub_endpoints(
+    weld: &StubWeldRecord,
+    raw: &[(crate::sumo::ExactDecimal, crate::sumo::ExactDecimal)],
+    canonical: &[[f64; 3]],
+) -> Result<Option<[[f64; 3]; 2]>> {
+    if weld.rule_version != STUB_WELD_RULE_VERSION {
+        return Ok(None);
+    }
+    let (Some(&start), Some(&end)) = (raw.first(), raw.last()) else {
+        return Ok(None);
+    };
+    let to_metres = |(x, y): (crate::sumo::ExactDecimal, crate::sumo::ExactDecimal)| {
+        Ok::<_, Error>([x.to_f64()?, y.to_f64()?])
+    };
+    if to_metres(start)? != weld.entry_end_m || to_metres(end)? != weld.weld_target_m {
+        return Ok(None);
+    }
+    Ok(canonical
+        .first()
+        .copied()
+        .zip(canonical.last().copied())
+        .map(|(a, b)| [a, b]))
+}
+
+fn welded_connector(
+    connector: &[TraceEdge],
+    stub: &SourceStub,
+    entry: &TraceEdge,
+    exit: &TraceEdge,
+) -> Option<Vec<TraceEdge>> {
+    let [approach_end, exit_start] = stub.authorized_endpoints?;
+    // 保留两个已选接点。只有前方仍有正长来源尾段时，才能在该段内
+    // 精确重放已许可的端点焊接，而无需挪动与原入口的比较边界。
+    let [suffix, via, onwards @ ..] = connector else {
+        return None;
+    };
+    if via.edge_id != stub.id
+        || suffix.edge_id != entry.edge_id
+        || suffix.points.last() != Some(&approach_end)
+        || via.points.first() != Some(&approach_end)
+        || via.points.last() != Some(&exit_start)
+        || exit.points.first() != Some(&exit_start)
+        || onwards
+            .first()
+            .is_some_and(|part| part.edge_id != exit.edge_id)
+        || onwards.len() > 1
+    {
+        return None;
+    }
+    let mut prefix = suffix.clone();
+    *prefix.points.last_mut()? = exit_start;
+    if prefix.points.iter().all(|&point| point == exit_start) {
+        return None;
+    }
+    Some(
+        std::iter::once(prefix)
+            .chain(onwards.iter().cloned())
+            .collect(),
+    )
 }
 
 fn check_replay(
