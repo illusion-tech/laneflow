@@ -1412,6 +1412,7 @@ fn read_yield_passages<'a>(
                     .lane_geometry(ordinal)
                     .ok_or_else(|| invalid(&key, "missing LFCA path geometry"))?;
                 Ok(PassageEdge {
+                    ordinal: Some(ordinal),
                     points: pose.points(),
                     segments: pose.segments(),
                     length_mm: lengths[ordinal.index()],
