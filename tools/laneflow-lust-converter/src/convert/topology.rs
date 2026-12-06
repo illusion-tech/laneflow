@@ -1267,6 +1267,92 @@ mod policy_gate_tests {
             &route("sumo:W_0"),
             &route("sumo:S_0"),
         );
+        // 出口到达切点可位于冲突之后，也可能截断当前机动能够表达的清空锚。
+        use crate::convert::arrival::{DestinationRoad, arrival_key, station_mm};
+        let cut_source = xml
+            .replace(
+                r#"length="15" speed="8" shape="5,0 20,0""#,
+                r#"length="20" speed="8" shape="0,0 20,0""#,
+            )
+            .replace(
+                r#"length="10" speed="8" shape="-5,0 5,0""#,
+                r#"length="5" speed="8" shape="-5,0 0,0""#,
+            )
+            .replace(
+                r#"response="10" foes="10" cont="1""#,
+                r#"response="10" foes="10" cont="0""#,
+            );
+        let cut_source = crate::sumo::parse_sumo_network_xml(&cut_source).unwrap();
+        let cut_topology = normalize_junctions(&cut_source, &StubWeldGate::BlockedDomain).unwrap();
+        let binding = |from: &str, to: &str| {
+            cut_topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
+        };
+        for (vehicle, expected_mm, valid) in
+            [("exit-cut-5", 4_949, true), ("exit-cut-188", 505, false)]
+        {
+            let position = station_mm(arrival_key(vehicle), 20_000).unwrap();
+            assert_eq!(position, expected_mm);
+            let arrivals = Arrivals {
+                roads: [(
+                    "E".to_owned(),
+                    DestinationRoad {
+                        reference_lane: "E_0".to_owned(),
+                        length_mm: 20_000,
+                        vehicles_at: [(position, vec![vehicle.to_owned()])].into_iter().collect(),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                positions: vec![position],
+            };
+            let trial = JunctionTrial {
+                junctions: &["sumo:J"],
+                gate_points: Default::default(),
+                yield_policy: Some(TrialYield {
+                    version: "fixture-v1",
+                    lead_ms: 5_000,
+                    lag_ms: 2_000,
+                    clearance_ms: 500,
+                }),
+                yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                excluded_paths: Default::default(),
+                continuation_paths: Default::default(),
+                replacements: Vec::new(),
+            };
+            let result = convert_network_packages_inner(
+                &cut_source,
+                &[],
+                &profiles,
+                &TopologyConvertOptions::default(),
+                ReportSource::unverified_unknown(),
+                &arrivals,
+                Some((&cut_topology, trial)),
+            );
+            if valid {
+                let (artifact, _, cuts, _) =
+                    result.expect("yield and arrival share a checked LFCA");
+                assert_eq!(cuts.lane("sumo:E_0")[0].position_mm, position);
+                let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
+                assert_eq!(
+                    revision
+                        .traffic()
+                        .entity_counts()
+                        .count(EntityKind::ParticipantStream),
+                    2
+                );
+            } else {
+                let error = result
+                    .err()
+                    .expect("published maneuver cannot express this clearance");
+                assert!(
+                    error.to_string().contains(
+                        "yield conflict passage extends past the first published exit fragment"
+                    ),
+                    "{error}"
+                );
+            }
+        }
+
         // Both priority junctions have to retain their original response pairs
         // in one module. E is the exit from J and the approach to K.
         let adjoining = xml
