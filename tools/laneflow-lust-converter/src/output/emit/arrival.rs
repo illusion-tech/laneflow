@@ -26,7 +26,10 @@ pub(crate) struct Cut {
 }
 
 #[derive(Default)]
-pub(crate) struct LaneCuts(BTreeMap<String, CutLane>);
+pub(crate) struct LaneCuts {
+    lanes: BTreeMap<String, CutLane>,
+    handoff_domains: BTreeMap<String, [f64; 2]>,
+}
 
 struct CutLane {
     alignment: String,
@@ -35,21 +38,28 @@ struct CutLane {
 }
 
 impl LaneCuts {
+    pub(super) fn record_handoff_domain(&mut self, lane: &str, domain: [f64; 2]) {
+        self.handoff_domains.insert(lane.to_owned(), domain);
+    }
+
+    pub(super) fn handoff_domain(&self, lane: &str) -> Option<[f64; 2]> {
+        self.handoff_domains.get(lane).copied()
+    }
     pub(super) fn mapped_arrivals(&self) -> impl Iterator<Item = (&str, &[Cut])> {
-        self.0
+        self.lanes
             .iter()
             .filter(|(_, r)| r.cuts.iter().any(|c| c.is_arrival))
             .map(|(id, r)| (id.as_str(), r.cuts.as_slice()))
     }
     pub fn lane(&self, lane_id: &str) -> &[Cut] {
-        self.0
+        self.lanes
             .get(lane_id)
             .map(|row| row.cuts.as_slice())
             .unwrap_or_default()
     }
 
     pub(super) fn count(&self) -> u64 {
-        self.0.values().map(|row| row.cuts.len() as u64).sum()
+        self.lanes.values().map(|row| row.cuts.len() as u64).sum()
     }
 
     pub(super) fn head_key(&self, lane_id: &str) -> String {
@@ -138,7 +148,7 @@ impl LaneCuts {
                 });
             }
         }
-        self.0.insert(
+        self.lanes.insert(
             lane.id.clone(),
             CutLane {
                 alignment: alignment.into(),
@@ -320,7 +330,7 @@ impl LaneCuts {
             });
         }
         if !cuts.is_empty() {
-            self.0.insert(
+            self.lanes.insert(
                 lane.id.clone(),
                 CutLane {
                     alignment: alignment_key.to_owned(),
@@ -408,7 +418,7 @@ impl LaneCuts {
             }
         }
         for lane in traffic {
-            let Some(mapped) = self.0.get(&lane.id) else {
+            let Some(mapped) = self.lanes.get(&lane.id) else {
                 continue;
             };
             let Some(road) = lane.road.as_ref().and_then(|id| requests.roads.get(id)) else {
@@ -756,7 +766,10 @@ mod tests {
             .find(|cut| cut.position_mm == 10_000)
             .unwrap();
         assert!((parallel_arrival.station_m - 4.0).abs() < 1e-10);
-        assert_eq!(cuts.0["sumo:A_1"].alignment, cuts.0["sumo:A_0"].alignment);
+        assert_eq!(
+            cuts.lanes["sumo:A_1"].alignment,
+            cuts.lanes["sumo:A_0"].alignment
+        );
         let revision = checked_revision_with_spatial(
             &artifacts.network_lfca,
             SpatialBuildOption::RetainAvailable,

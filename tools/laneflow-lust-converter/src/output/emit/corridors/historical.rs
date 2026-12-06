@@ -192,6 +192,8 @@ impl Clip {
     ) -> Result<()> {
         let mid_key = super::super::arrival::layout_key(&group.lanes[0].id, 1);
         for (lane, parts) in group.lanes.iter().zip(&self.lanes) {
+            let [_, from, to, _] = parts.source_ends_m;
+            cuts.record_handoff_domain(&lane.id, [from, to]);
             cuts.map_layout(
                 arrivals,
                 lane,
