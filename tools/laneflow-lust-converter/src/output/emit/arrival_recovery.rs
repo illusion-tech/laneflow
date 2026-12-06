@@ -1,4 +1,4 @@
-//! 独立参考线的到达切点恢复。正常编译出现切片诊断后，用固定全网边界验证全部使用方。
+//! 独立参考线的到达切点恢复。用固定全网边界验证恢复程序和全部使用方。
 
 use super::*;
 use crate::convert::routes::compiled::{checked_revision, edge_ordinal, profile_class};
@@ -15,12 +15,30 @@ use laneflow_static_network::vehicle::HandoffTargetsError;
 use std::{cell::RefCell, collections::BTreeSet};
 
 mod qualification;
-use qualification::{Scope, qualify};
+use qualification::{Scope, qualify, qualify_unmapped};
 
 #[cfg(test)]
 mod tests;
 
-type Programs = BTreeMap<String, ArrivalProgram>;
+pub(super) type Programs = BTreeMap<String, Selection>;
+
+#[derive(Clone)]
+pub(super) struct Selection {
+    pub(super) repaired: geom::RepairedCurve,
+    measurement: RecoveryMeasurement,
+}
+
+impl From<ArrivalProgram> for Selection {
+    fn from(program: ArrivalProgram) -> Self {
+        Self {
+            repaired: program.repaired,
+            measurement: RecoveryMeasurement::Arrival {
+                arrival_knot: program.evidence,
+            },
+        }
+    }
+}
+
 pub(super) type Windows = BTreeSet<(
     String,
     laneflow_static_contract::LaneEdgeId,
@@ -154,9 +172,7 @@ impl<'a> Plan<'a> {
                 edge.id.clone(),
                 RecoveredEdge {
                     shape_readback: None,
-                    measurement: RecoveryMeasurement::Arrival {
-                        arrival_knot: program.evidence.clone(),
-                    },
+                    measurement: program.measurement.clone(),
                     source_length_m: edge.length,
                     compiled_length_mm: total,
                     source_length_delta_m: f64::from(total) / 1000. - edge.length,
@@ -164,6 +180,31 @@ impl<'a> Plan<'a> {
             );
         }
         Ok(report)
+    }
+
+    pub(super) fn verify_strict_readback(
+        &self,
+        traffic: &TrafficPackage,
+        cuts: &LaneCuts,
+        revision: &laneflow_static_network::SharedNetworkRevision,
+        arrivals: &Arrivals,
+        geometry: EdgeGeometry<'_>,
+    ) -> Result<()> {
+        for edge in &traffic.lane_graph.edges {
+            if let Some(program) = self.selected.get(&edge.id)
+                && matches!(&program.measurement, RecoveryMeasurement::Curve(_))
+            {
+                recovery::check_external_geometry(
+                    revision,
+                    edge,
+                    &program.repaired.program,
+                    geometry.curves[edge.id.as_str()],
+                    cuts,
+                    arrivals,
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -295,9 +336,85 @@ pub(super) fn compile(
     internal: &HashSet<String>,
     arrivals: &Arrivals,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
-    let mut selected = Programs::new();
+    compile_selecting(
+        traffic,
+        full_traffic,
+        geometry,
+        weld_records,
+        internal,
+        arrivals,
+        &mut Programs::new(),
+    )
+}
+
+pub(super) fn compile_regeneration(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+    selected: &mut Programs,
+) -> Result<(TopologyArtifacts, LaneCuts)> {
+    let run = |selected: &Programs| {
+        compile_graph(
+            traffic,
+            EdgeGeometry {
+                arrival_programs: Some(&Plan::new(selected)),
+                ..geometry
+            },
+            None,
+            &[],
+            &RecoveryMode::Network,
+            internal,
+            arrivals,
+        )
+    };
+    // 让行通道使用首次读回的几何和切片，发布轮不得重新选线。
+    if geometry
+        .regeneration
+        .is_some_and(|plan| plan.yield_policy.is_some())
+    {
+        return run(selected);
+    }
+
+    let (initial, cuts) = compile_selecting(
+        traffic,
+        traffic,
+        geometry,
+        &[],
+        internal,
+        arrivals,
+        selected,
+    )?;
+    let mut changed = false;
+    for edge in &traffic.lane_graph.edges {
+        if !cuts.lane(&edge.id).iter().any(|cut| cut.is_arrival)
+            && !selected.contains_key(&edge.id)
+            && let Some(program) =
+                qualify_unmapped(traffic, geometry, edge, selected, internal, arrivals)?
+        {
+            selected.insert(edge.id.clone(), program);
+            changed = true;
+        }
+    }
+    if changed {
+        drop(initial);
+        run(selected)
+    } else {
+        Ok((initial, cuts))
+    }
+}
+
+fn compile_selecting(
+    traffic: &TrafficPackage,
+    full_traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    weld_records: &[crate::convert::junction::StubWeldRecord],
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+    selected: &mut Programs,
+) -> Result<(TopologyArtifacts, LaneCuts)> {
     loop {
-        let plan = Plan::new(&selected);
+        let plan = Plan::new(selected);
         let result = compile_graph(
             traffic,
             EdgeGeometry {
@@ -326,7 +443,7 @@ pub(super) fn compile(
                     full_traffic,
                     geometry,
                     id,
-                    &selected,
+                    selected,
                     internal,
                     arrivals,
                     scope,
