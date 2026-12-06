@@ -7,12 +7,15 @@ use crate::{
     config::Delivery,
     convert::{
         arrival::{Arrivals, DestinationRoad},
-        junction::{StubWeldGate, normalize_junctions},
+        junction::{
+            NormalizedTopology, StubWeldGate, network_regeneration::NetworkRegenerationSource,
+            normalize_junctions,
+        },
         profiles::VehicleProfiles,
     },
     output::model::{Centerline, ManeuverPath, SpatialEdge, Units},
     source::verify::prepare_verified_lust_inputs,
-    sumo::parse_sumo_network_xml,
+    sumo::{SumoNetwork, parse_sumo_network_xml},
 };
 
 #[test]
@@ -113,69 +116,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
     let network = parse_sumo_network_xml(xml).unwrap();
     let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
     let requests = RequestBindings::new(&network, &topology);
-    let origin = network.location.canonical_origin().unwrap();
-    let traffic = TrafficPackage {
-        format_version: "0.8",
-        units: Units {
-            distance: "meter",
-            time: "second",
-        },
-        lane_graph: LaneGraph {
-            edges: network
-                .lanes
-                .iter()
-                .map(|lane| LaneEdge {
-                    id: lane.laneflow_id(),
-                    length: lane.length.to_f64().unwrap(),
-                    speed_limit: lane.speed.to_f64().unwrap(),
-                    road: (!lane.function_internal).then(|| lane.edge_id.clone()),
-                    index: lane.index,
-                    width: 3.2,
-                    passenger: lane.passenger,
-                })
-                .collect(),
-        },
-        junctions: topology.junctions.clone(),
-        movements: topology.movements.clone(),
-        maneuver_paths: topology.maneuver_paths.clone(),
-        vehicle_profiles: profiles.to_vec(),
-        signals: Signals {
-            stop_lines: vec![],
-            maneuver_gates: vec![],
-            groups: vec![],
-            controllers: vec![],
-        },
-        parking: Parking {
-            areas: vec![],
-            spaces: vec![],
-        },
-        dropped_point_stub_edges: 0,
-    };
-    let spatial = SpatialPackage {
-        format_version: "0.1",
-        frame_id: crate::sumo::LUST_FRAME_ID.into(),
-        edges: network
-            .lanes
-            .iter()
-            .map(|lane| SpatialEdge {
-                traffic_edge_id: lane.laneflow_id(),
-                centerline: Centerline {
-                    points: lane
-                        .shape
-                        .iter()
-                        .map(|&p| network.location.canonical_point(origin, p).unwrap())
-                        .collect(),
-                },
-                source_end_before_weld: None,
-            })
-            .collect(),
-    };
-    let internal = network
-        .lanes
-        .iter()
-        .filter(|lane| lane.function_internal)
-        .map(|lane| lane.laneflow_id())
-        .collect::<HashSet<_>>();
+    let (traffic, spatial, internal) = source_models(&network, &topology, profiles);
     let arrivals = Arrivals {
         roads: BTreeMap::from([(
             "C".into(),
@@ -223,25 +164,45 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
         }
     };
     let no_arrivals = Arrivals::default();
-    let compile = |direction, fractions: [f64; 2], arrivals| {
-        let plan = FullJunctionRegeneration {
-            replacements: traffic
-                .maneuver_paths
-                .iter()
-                .map(|path| {
-                    let lane = usize::from(path.entry_edge_id.ends_with("_1"));
-                    make(path, fractions[lane])
-                })
-                .collect(),
-            gate_points: BTreeMap::new(),
-            yield_policy: None,
+    let compile = |direction, fractions: Option<[f64; 2]>, arrivals| {
+        let trial_source = JunctionTrialSource {
+            arrivals,
+            phase_authority: &[],
+            pinned_layout: true,
+        };
+        let (plan, window_baseline) = if let Some(fractions) = fractions {
+            let plan = FullJunctionRegeneration {
+                replacements: traffic
+                    .maneuver_paths
+                    .iter()
+                    .map(|path| {
+                        let lane = usize::from(path.entry_edge_id.ends_with("_1"));
+                        make(path, fractions[lane])
+                    })
+                    .collect(),
+                gate_points: BTreeMap::new(),
+                yield_policy: None,
+            };
+            let baseline =
+                SourceWindowBaseline::collect((&traffic, &spatial), trial_source, direction)?;
+            (plan, baseline)
+        } else {
+            let planner = NetworkRegenerationSource {
+                network: &network,
+                topology: &topology,
+                requests: &requests,
+                signals: &traffic.signals,
+                source: trial_source,
+            };
+            let (plan, baseline) = planner.plan(direction, (&traffic, &spatial))?;
+            assert!(plan.replacements.iter().all(|replacement| {
+                replacement.entry.fraction == 1.0 && replacement.exit.fraction == 0.0
+            }));
+            (plan, baseline)
         };
         let source = FullJunctionSource {
-            trial_source: JunctionTrialSource {
-                arrivals,
-                phase_authority: &[],
-                pinned_layout: true,
-            },
+            trial_source,
+            window_baseline: &window_baseline,
             network: &network,
             welds: &[],
             requests: (&requests, false),
@@ -267,10 +228,10 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
         GeometryDirectionProfile::Compact5Deg,
     ] {
         if staggered {
-            let (artifact, cuts, _) = compile(direction, [0.0; 2], &no_arrivals).unwrap();
+            let (artifact, cuts, _) = compile(direction, Some([0.0; 2]), &no_arrivals).unwrap();
             let revision = checked_revision(&artifact.network_lfca).unwrap();
             assert!(read(&revision, &cuts, &lanes, profiles).unwrap().is_empty());
-            let error = compile(direction, [0.05, 0.0], &no_arrivals)
+            let error = compile(direction, Some([0.05, 0.0]), &no_arrivals)
                 .err()
                 .expect("candidate introduced lane-change windows");
             assert!(
@@ -280,7 +241,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             continue;
         }
         for arrivals in [&no_arrivals, &arrivals] {
-            let (artifact, cuts, _) = compile(direction, [0.0; 2], arrivals).unwrap();
+            let (artifact, cuts, _) = compile(direction, None, arrivals).unwrap();
             for lane in &lanes {
                 let emitted: Vec<_> = cuts
                     .lane(&lane.id)
@@ -301,7 +262,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 assert!(!coverage.intervals[0].open_end);
             }
             for crop in [[0.05, 0.0], [0.05; 2], [0.00625; 2]] {
-                let error = compile(direction, crop, arrivals)
+                let error = compile(direction, Some(crop), arrivals)
                     .err()
                     .expect("lost source window");
                 assert!(
@@ -311,4 +272,175 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires pinned LuST"]
+fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
+    let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+    let fixed = prepare_verified_lust_inputs(&root).unwrap();
+    let profiles = VehicleProfiles::read_verified(fixed.source(), Delivery::Executable).unwrap();
+    let mut network = parse_sumo_network_xml(fixed.net_xml()).unwrap();
+    let roads = ["-30542#1", "-31320#0", ":-736_0"];
+    network
+        .edges
+        .retain(|edge| roads.contains(&edge.id.as_str()));
+    network
+        .lanes
+        .retain(|lane| roads.contains(&lane.edge_id.as_str()));
+    network.connections.retain(|connection| {
+        roads.contains(&connection.from_edge_id.as_str())
+            && roads.contains(&connection.to_edge_id.as_str())
+    });
+    network.junctions.retain(|junction| junction.id == "-736");
+    network.tl_logics.clear();
+    assert_eq!(network.connections.len(), 4);
+    assert!(network.connections.iter().all(|link| link.tl_id.is_none()));
+    let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
+    assert_eq!(topology.maneuver_paths.len(), 2);
+    let requests = RequestBindings::new(&network, &topology);
+    let (traffic, spatial, internal) = source_models(&network, &topology, profiles.rows());
+    let arrivals = Arrivals::default();
+    let source = JunctionTrialSource {
+        arrivals: &arrivals,
+        phase_authority: &[],
+        pinned_layout: true,
+    };
+    let planner = NetworkRegenerationSource {
+        network: &network,
+        topology: &topology,
+        requests: &requests,
+        signals: &traffic.signals,
+        source,
+    };
+    for direction in [
+        GeometryDirectionProfile::Balanced2Deg,
+        GeometryDirectionProfile::Compact5Deg,
+    ] {
+        let (plan, baseline) = planner.plan(direction, (&traffic, &spatial)).unwrap();
+        assert_eq!(baseline.required_extents().len(), 2);
+        for replacement in &plan.replacements {
+            assert_eq!(
+                replacement.entry,
+                JunctionStation {
+                    chord: 0,
+                    fraction: 1.0
+                }
+            );
+            assert_eq!(
+                replacement.exit,
+                JunctionStation {
+                    chord: 1,
+                    fraction: 0.25
+                }
+            );
+        }
+        let (artifact, cuts, _) = compile_full_network(
+            plan,
+            &traffic,
+            &spatial,
+            &internal,
+            FullJunctionSource {
+                trial_source: source,
+                window_baseline: &baseline,
+                network: &network,
+                welds: &[],
+                requests: (&requests, false),
+            },
+            direction,
+            |_| panic!("fixed source approach should not need a contact retry"),
+        )
+        .unwrap();
+        let revision = checked_revision(&artifact.network_lfca).unwrap();
+        let lanes: Vec<_> = traffic
+            .lane_graph
+            .edges
+            .iter()
+            .filter(|lane| lane.road.as_deref() == Some("-30542#1"))
+            .collect();
+        let windows = read(&revision, &cuts, &lanes, profiles.rows()).unwrap();
+        assert_eq!(windows.len(), profiles.rows().len() * 2);
+        for coverage in windows.values() {
+            assert_eq!(coverage.intervals.len(), 1);
+            assert_eq!(
+                (coverage.intervals[0].lo, coverage.intervals[0].hi),
+                (2, 71_998)
+            );
+        }
+    }
+}
+
+fn source_models(
+    network: &SumoNetwork,
+    topology: &NormalizedTopology,
+    profiles: &[VehicleProfile],
+) -> (TrafficPackage, SpatialPackage, HashSet<String>) {
+    let origin = network.location.canonical_origin().unwrap();
+    let traffic = TrafficPackage {
+        format_version: "0.8",
+        units: Units {
+            distance: "meter",
+            time: "second",
+        },
+        lane_graph: LaneGraph {
+            edges: network
+                .lanes
+                .iter()
+                .map(|lane| LaneEdge {
+                    id: lane.laneflow_id(),
+                    length: lane.length.to_f64().unwrap(),
+                    speed_limit: lane.speed.to_f64().unwrap(),
+                    road: (!lane.function_internal).then(|| lane.edge_id.clone()),
+                    index: lane.index,
+                    width: lane
+                        .width
+                        .map_or(crate::output::emit::SUMO_LANE_WIDTH_METERS, |value| {
+                            value.to_f64().unwrap()
+                        }),
+                    passenger: lane.passenger,
+                })
+                .collect(),
+        },
+        junctions: topology.junctions.clone(),
+        movements: topology.movements.clone(),
+        maneuver_paths: topology.maneuver_paths.clone(),
+        vehicle_profiles: profiles.to_vec(),
+        signals: Signals {
+            stop_lines: vec![],
+            maneuver_gates: vec![],
+            groups: vec![],
+            controllers: vec![],
+        },
+        parking: Parking {
+            areas: vec![],
+            spaces: vec![],
+        },
+        dropped_point_stub_edges: 0,
+    };
+    let spatial = SpatialPackage {
+        format_version: "0.1",
+        frame_id: crate::sumo::LUST_FRAME_ID.into(),
+        edges: network
+            .lanes
+            .iter()
+            .map(|lane| SpatialEdge {
+                traffic_edge_id: lane.laneflow_id(),
+                centerline: Centerline {
+                    points: lane
+                        .shape
+                        .iter()
+                        .map(|&p| network.location.canonical_point(origin, p).unwrap())
+                        .collect(),
+                },
+                source_end_before_weld: None,
+            })
+            .collect(),
+    };
+    let internal = network
+        .lanes
+        .iter()
+        .filter(|lane| lane.function_internal)
+        .map(|lane| lane.laneflow_id())
+        .collect::<HashSet<_>>();
+    (traffic, spatial, internal)
 }

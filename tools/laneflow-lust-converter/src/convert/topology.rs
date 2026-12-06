@@ -446,22 +446,6 @@ fn convert_network_packages_inner(
     )?;
     let stub_weld_records = topology.stub_weld_records.clone();
 
-    let full_regeneration = if options.regenerate_junction_geometry {
-        Some(
-            NetworkRegenerationSource {
-                network,
-                topology: &topology,
-                requests: requests.as_ref().expect("source requests indexed"),
-                signals: &signals,
-                phase_authority: &signal_health.source_authority,
-                arrivals,
-            }
-            .plan(options.direction_profile, vehicle_profiles)?,
-        )
-    } else {
-        None
-    };
-
     let mut lane_edges = Vec::with_capacity(network.lanes.len());
     let mut spatial_edges = Vec::with_capacity(network.lanes.len());
 
@@ -510,7 +494,7 @@ fn convert_network_packages_inner(
         // stub 焊接：入口边末点替换为出口边首点（同一投影链），消除点结处
         // 1–6 cm 的位置缝；被替换末点本就是 stub 起点的噪声坐标。
         let mut source_end_before_weld = None;
-        if full_regeneration.is_none()
+        if !options.regenerate_junction_geometry
             && let Some(&weld) = topology.stub_welds.get(lane.id.as_str())
         {
             let point = network.location.canonical_point(origin, weld)?;
@@ -527,7 +511,9 @@ fn convert_network_packages_inner(
         });
     }
 
-    let retry_topology = full_regeneration.as_ref().map(|_| topology.clone());
+    let regeneration_topology = options
+        .regenerate_junction_geometry
+        .then(|| topology.clone());
     let mut traffic = TrafficPackage {
         format_version: "0.8",
         units: Units {
@@ -565,16 +551,17 @@ fn convert_network_packages_inner(
         phase_authority: &signal_health.source_authority,
         pinned_layout: report_source.is_verified(),
     };
-    if let (Some(plan), Some(retry_topology)) = (full_regeneration, retry_topology) {
+    if let Some(regeneration_topology) = regeneration_topology {
         let requests = requests.as_ref().expect("source requests indexed");
         let planner = NetworkRegenerationSource {
             network,
-            topology: &retry_topology,
+            topology: &regeneration_topology,
             requests,
             signals: &traffic.signals,
-            phase_authority: &signal_health.source_authority,
-            arrivals,
+            source,
         };
+        let (plan, window_baseline) =
+            planner.plan(options.direction_profile, (&traffic, &spatial))?;
         let (artifacts, cuts, splice) = compile_full_network(
             plan,
             &traffic,
@@ -585,6 +572,7 @@ fn convert_network_packages_inner(
                 network,
                 welds: &stub_weld_records,
                 requests: (requests, enable_shape),
+                window_baseline: &window_baseline,
             },
             options.direction_profile,
             |witness| {
