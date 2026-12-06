@@ -711,6 +711,7 @@ mod policy_gate_tests {
                 gate_points: [(turn.clone(), 1)].into_iter().collect(),
                 yield_policy: None,
                 yield_pairs: Vec::new(),
+                yield_gate_transitions: Default::default(),
                 occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
@@ -918,6 +919,7 @@ mod policy_gate_tests {
                     gate_points: Default::default(),
                     yield_policy: None,
                     yield_pairs: Vec::new(),
+                    yield_gate_transitions: Default::default(),
                     occupancy_pairs: Vec::new(),
                     excluded_paths: omitted,
                     continuation_paths: Default::default(),
@@ -1051,6 +1053,7 @@ mod policy_gate_tests {
             gate_points: Default::default(),
             yield_policy: None,
             yield_pairs: Vec::new(),
+            yield_gate_transitions: Default::default(),
             occupancy_pairs: Vec::new(),
             excluded_paths: Default::default(),
             continuation_paths: Default::default(),
@@ -1235,6 +1238,7 @@ mod policy_gate_tests {
                             clearance_ms: 500,
                         }),
                         yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                        yield_gate_transitions: Default::default(),
                         occupancy_pairs: Vec::new(),
                         excluded_paths: Default::default(),
                         continuation_paths: Default::default(),
@@ -1271,31 +1275,56 @@ mod policy_gate_tests {
 
     #[test]
     fn occupancy_conflict_uses_reservation_without_approach_yield() {
+        check_occupancy_conflict(ConflictGateFixture::Single);
+    }
+
+    #[test]
+    fn staged_conflicts_keep_entry_and_internal_gate_authority_separate() {
+        check_occupancy_conflict(ConflictGateFixture::EntryOccupancy);
+    }
+
+    #[test]
+    fn staged_conflicts_can_bind_directed_yield_at_the_entry_gate() {
+        check_occupancy_conflict(ConflictGateFixture::EntryYield);
+    }
+
+    enum ConflictGateFixture {
+        Single,
+        EntryOccupancy,
+        EntryYield,
+    }
+
+    fn check_occupancy_conflict(fixture: ConflictGateFixture) {
         use crate::audit::world::install;
-        use crate::output::emit::junction_regeneration::TrialYield;
+        use crate::output::emit::junction_regeneration::{
+            JunctionReplacement, JunctionStation, TrialYield,
+        };
         use laneflow_compiler::RigidTwoAxleGeometryInput;
         use laneflow_runtime::{
             ConflictDecisionOutcome::{Granted, NoGrant},
             ConflictNoGrantReason::{ConflictOccupied, LeadGap},
-            PolicyPin, RouteRegisterInput, TickInput, VehicleSpawnInput, WorldConfigInput,
-            WorldPolicySelection,
+            PolicyPin, RouteRegisterInput, TickInput, TrafficWorld, VehicleSpawnInput,
+            WorldConfigInput, WorldPolicySelection,
         };
         use laneflow_static_contract::{
-            ParticipantStreamOrdinal, RightOfWayPolicySetOrdinal, VehicleProfileOrdinal,
+            EntityKind, ParticipantStreamOrdinal, RightOfWayPolicySetOrdinal, VehicleProfileOrdinal,
         };
 
-        let source = crate::sumo::parse_sumo_network_xml(
+        let staged = !matches!(fixture, ConflictGateFixture::Single);
+        let entry_yield = matches!(fixture, ConflictGateFixture::EntryYield);
+        let (yield_x, occupancy_x) = if entry_yield { (10, 40) } else { (40, 10) };
+        let source = crate::sumo::parse_sumo_network_xml(&format!(
             r#"<net>
-              <location netOffset="0,0" convBoundary="-50,-50,50,50"/>
+              <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
               <edge id="W" from="w" to="J"><lane id="W_0" index="0" length="25" speed="8" shape="-35,0 -10,0"/></edge>
-              <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="25" speed="8" shape="20,0 45,0"/></edge>
-              <edge id="S" from="s" to="J"><lane id="S_0" index="0" length="25" speed="8" shape="0,-35 0,-10"/></edge>
-              <edge id="N" from="J" to="n"><lane id="N_0" index="0" length="25" speed="8" shape="0,10 0,35"/></edge>
-              <edge id="C" from="c" to="J"><lane id="C_0" index="0" length="25" speed="8" shape="10,-35 10,-10"/></edge>
-              <edge id="D" from="J" to="d"><lane id="D_0" index="0" length="25" speed="8" shape="10,10 10,35"/></edge>
-              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="30" speed="8" shape="-10,0 20,0"/></edge>
-              <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="20" speed="8" shape="0,-10 0,10"/></edge>
-              <edge id=":J_2" function="internal"><lane id=":J_2_0" index="0" length="20" speed="8" shape="10,-10 10,10"/></edge>
+              <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="25" speed="8" shape="60,0 85,0"/></edge>
+              <edge id="S" from="s" to="J"><lane id="S_0" index="0" length="25" speed="8" shape="{yield_x},-35 {yield_x},-10"/></edge>
+              <edge id="N" from="J" to="n"><lane id="N_0" index="0" length="25" speed="8" shape="{yield_x},10 {yield_x},35"/></edge>
+              <edge id="C" from="c" to="J"><lane id="C_0" index="0" length="25" speed="8" shape="{occupancy_x},-35 {occupancy_x},-10"/></edge>
+              <edge id="D" from="J" to="d"><lane id="D_0" index="0" length="25" speed="8" shape="{occupancy_x},10 {occupancy_x},35"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="70" speed="8" shape="-10,0 60,0"/></edge>
+              <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="20" speed="8" shape="{yield_x},-10 {yield_x},10"/></edge>
+              <edge id=":J_2" function="internal"><lane id=":J_2_0" index="0" length="20" speed="8" shape="{occupancy_x},-10 {occupancy_x},10"/></edge>
               <junction id="w" type="dead_end" intLanes=""/><junction id="e" type="dead_end" intLanes=""/>
               <junction id="s" type="dead_end" intLanes=""/><junction id="n" type="dead_end" intLanes=""/>
               <junction id="c" type="dead_end" intLanes=""/><junction id="d" type="dead_end" intLanes=""/>
@@ -1311,7 +1340,7 @@ mod policy_gate_tests {
               <connection from="C" to="D" fromLane="0" toLane="0" via=":J_2_0"/>
               <connection from=":J_2" to="D" fromLane="0" toLane="0"/>
             </net>"#,
-        )
+        ))
         .unwrap();
         let topology = normalize_junctions(&source, &StubWeldGate::BlockedDomain).unwrap();
         let binding = |from: &str, to: &str| {
@@ -1337,37 +1366,85 @@ mod policy_gate_tests {
             }
             .into(),
         );
-        let (artifact, _) = convert_junction_trial(
-            &source,
-            &[],
-            &profiles,
-            laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
-            ReportSource::unverified_unknown(),
-            &topology,
-            JunctionTrial {
-                junctions: &["sumo:J"],
-                gate_points: Default::default(),
-                yield_policy: Some(TrialYield {
-                    version: "fixture-v1",
-                    lead_ms: 5_000,
-                    lag_ms: 2_000,
-                    clearance_ms: 500,
-                }),
-                yield_pairs: Vec::new(),
-                occupancy_pairs: vec![(binding("W", "E"), binding("C", "D"))],
-                excluded_paths: Default::default(),
-                continuation_paths: Default::default(),
-                replacements: Vec::new(),
-            },
-        )
-        .expect("compile mixed conflict passages");
+        let compile = |interior_gate_x: Option<f64>| {
+            let subject = binding("W", "E");
+            let gate_points = interior_gate_x
+                .map(|_| (subject.clone(), 1))
+                .into_iter()
+                .collect();
+            let replacements = interior_gate_x
+                .map(|x| JunctionReplacement {
+                    path_id: subject.clone(),
+                    points: vec![[-12.5, 0.0, 0.0], [x, 0.0, 0.0], [65.0, 0.0, 0.0]],
+                    entry: JunctionStation {
+                        chord: 0,
+                        fraction: 0.9,
+                    },
+                    exit: JunctionStation {
+                        chord: 0,
+                        fraction: 0.2,
+                    },
+                    speed_m_s: 8.0,
+                    sweep_surface: None,
+                })
+                .into_iter()
+                .collect();
+            convert_junction_trial(
+                &source,
+                &[],
+                &profiles,
+                laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
+                ReportSource::unverified_unknown(),
+                &topology,
+                JunctionTrial {
+                    junctions: &["sumo:J"],
+                    gate_points,
+                    yield_policy: Some(TrialYield {
+                        version: "fixture-v1",
+                        lead_ms: 5_000,
+                        lag_ms: 2_000,
+                        clearance_ms: 500,
+                    }),
+                    yield_pairs: Vec::new(),
+                    yield_gate_transitions: entry_yield
+                        .then(|| ((binding("W", "E"), binding("S", "N")), [0, 0]))
+                        .into_iter()
+                        .collect(),
+                    occupancy_pairs: vec![[
+                        (binding("W", "E"), u32::from(entry_yield)),
+                        (binding("C", "D"), 0),
+                    ]],
+                    excluded_paths: Default::default(),
+                    continuation_paths: Default::default(),
+                    replacements,
+                },
+            )
+        };
+        if staged && !entry_yield {
+            for (gate_x, expected) in [
+                (14.0, "do not clear before next gate"),
+                (42.0, "reaches the admission gate"),
+            ] {
+                let error = compile(Some(gate_x))
+                    .err()
+                    .unwrap_or_else(|| panic!("unsafe stage at {gate_x} m was accepted"));
+                assert!(error.to_string().contains(expected), "{error}");
+            }
+        }
+        let (artifact, _) =
+            compile(staged.then_some(25.0)).expect("compile mixed conflict passages");
         let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
         let first_edges = ["sumo:W_0", "sumo:S_0", "sumo:C_0"]
             .map(|key| compiled::edge_ordinal(&revision, key).unwrap());
+        let count = revision
+            .traffic()
+            .entity_counts()
+            .count(EntityKind::ParticipantStream);
+        assert_eq!(count, if staged { 4 } else { 3 });
         let paths = first_edges.map(|edge| {
-            (0..3)
+            let streams = (0..count)
                 .map(ParticipantStreamOrdinal::from_raw)
-                .find_map(|ordinal| {
+                .filter_map(|ordinal| {
                     let stream = revision.conflict().participant_stream(ordinal)?;
                     let path = revision
                         .traffic()
@@ -1379,20 +1456,17 @@ mod policy_gate_tests {
                         path.edges().to_vec(),
                     ))
                 })
-                .expect("compiled participant stream on fixture entry")
+                .collect::<Vec<_>>();
+            assert!(!streams.is_empty());
+            streams
         });
         let policy = revision
             .policy()
             .policy(RightOfWayPolicySetOrdinal::from_raw(0))
             .unwrap();
-        let [
-            (subject, passages, _),
-            (priority, priority_passages, _),
-            (occupancy, occupancy_passages, _),
-        ] = &paths;
-        let class = policy.stream_classes(*subject)[0].class();
-        assert_eq!(passages.len(), 2);
-        assert_eq!(policy.stream(*subject, class).unwrap().priority(), 0);
+        let (priority, priority_passages, _) = &paths[1][0];
+        let (occupancy, occupancy_passages, _) = &paths[2][0];
+        let class = policy.stream_classes(*occupancy)[0].class();
         assert_eq!(policy.stream(*occupancy, class).unwrap().priority(), 0);
         assert!(
             policy
@@ -1401,23 +1475,45 @@ mod policy_gate_tests {
                 .gap_profile_index()
                 .is_none()
         );
-        for (index, passage) in passages.iter().enumerate() {
-            let (zone, targets) = policy.yield_targets(*subject, class, index as u32).unwrap();
+        let subject_passages = paths[0]
+            .iter()
+            .flat_map(|(stream, passages, _)| {
+                passages
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, passage)| (*stream, index, passage))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(subject_passages.len(), 2);
+        for (subject, index, passage) in subject_passages {
+            let (zone, targets) = policy.yield_targets(subject, class, index as u32).unwrap();
             assert_eq!(zone, passage.conflict_zone());
+            assert_eq!(policy.stream(subject, class).unwrap().priority(), 0);
+            let transition = revision
+                .traffic()
+                .relations()
+                .maneuver_gate(passage.admission_gate())
+                .unwrap()
+                .transition_index();
             if zone == priority_passages[0].conflict_zone() {
+                assert_eq!(transition, u32::from(staged && !entry_yield));
                 assert_eq!(targets.len(), 1);
                 assert_eq!(targets[0].stream(), *priority);
             } else {
+                assert_eq!(transition, u32::from(entry_yield));
                 assert_eq!(zone, occupancy_passages[0].conflict_zone());
                 assert!(targets.is_empty());
             }
         }
-
-        for (rival_index, occupied, expected) in [
+        let scenarios = [
             (1, false, NoGrant(LeadGap)),
             (2, false, Granted),
             (2, true, NoGrant(ConflictOccupied)),
-        ] {
+        ];
+        for (rival_index, occupied, expected) in scenarios
+            .into_iter()
+            .filter(|(_, occupied, _)| !entry_yield || !occupied)
+        {
             let mut world = install(
                 &revision,
                 WorldPolicySelection::Pinned(PolicyPin {
@@ -1433,13 +1529,49 @@ mod policy_gate_tests {
             )
             .expect("install the compiled policy");
             let subject_route = world
-                .register_route(RouteRegisterInput::new(paths[0].2.clone()))
+                .register_route(RouteRegisterInput::new(paths[0][0].2.clone()))
                 .unwrap();
             let rival_route = world
-                .register_route(RouteRegisterInput::new(paths[rival_index].2.clone()))
+                .register_route(RouteRegisterInput::new(paths[rival_index][0].2.clone()))
                 .unwrap();
             let lengths = revision.traffic().lane_lengths_millimetres();
             let profile = VehicleProfileOrdinal::from_raw(0);
+            let spawn_subject = |world: &mut TrafficWorld| {
+                world
+                    .spawn_vehicle(
+                        VehicleSpawnInput::new(
+                            profile,
+                            subject_route,
+                            0,
+                            lengths[first_edges[0].index()] - 100,
+                            1_000,
+                        )
+                        .with_open_entrance(),
+                    )
+                    .unwrap()
+            };
+            let late = staged && ((rival_index == 1) != entry_yield);
+            let approaching_inner = late.then(|| {
+                let subject = spawn_subject(&mut world);
+                let approach_length = lengths[paths[0][0].2[1].index()];
+                let mut entered = false;
+                for _ in 0..120 {
+                    world.step(TickInput::new(100)).unwrap();
+                    entered |= world.latest_conflict_decisions().iter().any(|decision| {
+                        decision.vehicle() == subject
+                            && decision.anchor().hop() == 0
+                            && decision.outcome() == Granted
+                    });
+                    let view = world.vehicle(subject).unwrap();
+                    if view.route_edge_index() == 1 && view.progress_mm() + 1_600 >= approach_length
+                    {
+                        assert!(entered);
+                        assert!(world.conflict_reservation(subject).is_none());
+                        return subject;
+                    }
+                }
+                panic!("subject did not enter or did not clear its first passage");
+            });
             let rival_start =
                 lengths[first_edges[rival_index].index()] - if occupied { 100 } else { 3_000 };
             let rival = world
@@ -1457,25 +1589,17 @@ mod policy_gate_tests {
                 }
                 assert!(world.conflict_reservation(rival).is_some());
             }
-            let subject = world
-                .spawn_vehicle(
-                    VehicleSpawnInput::new(
-                        profile,
-                        subject_route,
-                        0,
-                        lengths[first_edges[0].index()] - 100,
-                        1_000,
-                    )
-                    .with_open_entrance(),
-                )
-                .unwrap();
+            let subject = approaching_inner.unwrap_or_else(|| spawn_subject(&mut world));
             let outcome = (0..30)
                 .find_map(|_| {
                     world.step(TickInput::new(100)).unwrap();
                     world
                         .latest_conflict_decisions()
                         .iter()
-                        .find(|decision| decision.vehicle() == subject)
+                        .find(|decision| {
+                            decision.vehicle() == subject
+                                && decision.anchor().hop() == u32::from(late)
+                        })
                         .map(|decision| decision.outcome())
                 })
                 .expect("subject reached its admission gate");
@@ -1488,6 +1612,24 @@ mod policy_gate_tests {
                 expected == Granted
             );
             assert_eq!(world.conflict_reservation(rival).is_some(), occupied);
+            if late && expected == NoGrant(LeadGap) {
+                // 来车通过以后，同一辆车从第二个门取得许可并驶出这段机动。
+                assert_eq!(world.vehicle(subject).unwrap().route_edge_index(), 1);
+                let mut inner_granted = false;
+                for _ in 0..250 {
+                    world.step(TickInput::new(100)).unwrap();
+                    inner_granted |= world.latest_conflict_decisions().iter().any(|decision| {
+                        decision.vehicle() == subject
+                            && decision.anchor().hop() == 1
+                            && decision.outcome() == Granted
+                    });
+                    if world.vehicle(subject).unwrap().route_edge_index() == 3 {
+                        break;
+                    }
+                }
+                assert!(inner_granted);
+                assert_eq!(world.vehicle(subject).unwrap().route_edge_index(), 3);
+            }
         }
     }
 
@@ -1574,6 +1716,7 @@ mod policy_gate_tests {
                     clearance_ms: 500,
                 }),
                 yield_pairs: Vec::new(),
+                yield_gate_transitions: Default::default(),
                 occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
@@ -1677,6 +1820,7 @@ mod policy_gate_tests {
                     clearance_ms: 500,
                 }),
                 yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                yield_gate_transitions: Default::default(),
                 occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
@@ -1830,6 +1974,7 @@ mod policy_gate_tests {
                         clearance_ms: 500,
                     }),
                     yield_pairs: Vec::new(),
+                    yield_gate_transitions: Default::default(),
                     occupancy_pairs: Vec::new(),
                     excluded_paths,
                     continuation_paths: Default::default(),
@@ -1921,6 +2066,7 @@ mod policy_gate_tests {
                     clearance_ms: 500,
                 }),
                 yield_pairs: Vec::new(),
+                yield_gate_transitions: Default::default(),
                 occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
