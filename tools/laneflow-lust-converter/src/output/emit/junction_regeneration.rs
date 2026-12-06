@@ -1,6 +1,6 @@
 //! 在共享出入口上接合已核验的机动曲线，并保留未替换机动的来源延续。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{edge_key, junction_interactions};
 
@@ -854,16 +854,7 @@ pub(crate) fn compile_full_network(
                 .ok_or_else(|| invalid("full network", "source yield has no qualified timing"))?,
         )
     };
-    let yielding_paths: HashSet<_> = yield_pairs.iter().map(|pair| pair.0.as_str()).collect();
-    if let Some(path) = plan.gate_points.keys().find(|id| {
-        !yielding_paths.contains(id.as_str())
-            || requests.0.binding(id).and_then(|row| row.cont) != Some(true)
-    }) {
-        return Err(invalid(
-            path,
-            "interior yield gate lacks source continuation authority",
-        ));
-    }
+    validate_yield_gate_stages(&yield_pairs, &plan.gate_points, requests.0)?;
     let traces = junction_interactions::SourceTraceSet::collect(traffic, spatial, network, welds)?;
     let compile = |replacements| {
         compile_regenerated(
@@ -911,6 +902,46 @@ pub(crate) fn compile_full_network(
     }
     *slot = replacement;
     compile(replacements).map_err(Into::into)
+}
+
+/// 核对来源候让阶段。实际门位置由规范几何及车身通道继续核验。
+fn validate_yield_gate_stages(
+    yield_pairs: &[(String, String)],
+    gate_points: &BTreeMap<String, usize>,
+    requests: &RequestBindings,
+) -> Result<()> {
+    let yielding_paths: BTreeSet<_> = yield_pairs.iter().map(|pair| pair.0.as_str()).collect();
+    for path in yielding_paths.iter().copied() {
+        let row = requests
+            .binding(path)
+            .ok_or_else(|| invalid(path, "missing source request for yield gate"))?;
+        // SUMO 0.27 对已绑定请求缺省 cont 时采用入口准入。原字段仍保留在来源证据。
+        match (row.cont.unwrap_or(false), gate_points.contains_key(path)) {
+            (true, true) | (false, false) => {}
+            (true, false) => {
+                return Err(invalid(
+                    path,
+                    "source continuation needs a qualified interior yield gate",
+                ));
+            }
+            (false, true) => {
+                return Err(invalid(
+                    path,
+                    "interior yield gate lacks source continuation authority",
+                ));
+            }
+        }
+    }
+    if let Some(path) = gate_points
+        .keys()
+        .find(|path| !yielding_paths.contains(path.as_str()))
+    {
+        return Err(invalid(
+            path,
+            "interior yield gate has no source yield obligation",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_complete_replacements(
@@ -1664,6 +1695,66 @@ fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_network_yield_gates_follow_source_continuation() {
+        use crate::convert::junction::{StubWeldGate, normalize_junctions};
+
+        let xml = include_str!("../../../tests/fixtures/minimal/t-junction.net.xml").replace(
+            r#"request index="1" response="00" foes="00""#,
+            r#"request index="1" response="00" foes="01""#,
+        );
+        for (cont, needs_interior) in [(r#" cont="0""#, false), (r#" cont="1""#, true), ("", false)]
+        {
+            let xml = xml.replace(
+                r#"request index="0" response="00" foes="00" cont="0""#,
+                &format!(r#"request index="0" response="10" foes="10"{cont}"#),
+            );
+            let network = crate::sumo::parse_sumo_network_xml(&xml).unwrap();
+            let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
+            let path = |to: &str| {
+                topology.path_by_connection[&("west".to_owned(), 0, to.to_owned(), 0)].clone()
+            };
+            let yielding = path("east");
+            let priority = path("south");
+            let requests = RequestBindings::new(&network, &topology);
+            let pairs = [(yielding.clone(), priority.clone())];
+            for interior in [false, true] {
+                let mut gates = BTreeMap::new();
+                if interior {
+                    gates.insert(yielding.clone(), 1);
+                }
+                let result = validate_yield_gate_stages(&pairs, &gates, &requests);
+                if interior == needs_interior {
+                    result.unwrap();
+                } else {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("interior yield gate")
+                    );
+                }
+            }
+            if !cont.is_empty() && !needs_interior {
+                let error =
+                    validate_yield_gate_stages(&pairs, &BTreeMap::from([(priority, 1)]), &requests)
+                        .unwrap_err();
+                assert!(error.to_string().contains("no source yield obligation"));
+            }
+        }
+        let missing = validate_yield_gate_stages(
+            &[("unknown".to_owned(), "priority".to_owned())],
+            &BTreeMap::new(),
+            &RequestBindings::default(),
+        )
+        .unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("missing source request for yield gate")
+        );
+    }
 
     #[test]
     fn full_network_requires_exact_replacement_coverage_and_source_surfaces() {
