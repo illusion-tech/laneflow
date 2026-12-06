@@ -80,6 +80,7 @@ struct InteractionTrace<'a> {
     start: Attachment<'a>,
     end: Attachment<'a>,
     source: TraceGeometry,
+    welded_source: Option<TraceGeometry>,
     published: TraceGeometry,
 }
 
@@ -115,6 +116,11 @@ impl<'a> InteractionTrace<'a> {
             maneuver: true,
             start: (&maneuver.entry_lane_id, LaneEnd::Tail),
             end: (&maneuver.exit_lane_id, LaneEnd::Head),
+            welded_source: maneuver
+                .welded_source_connector
+                .as_ref()
+                .map(|edges| TraceGeometry::new(id, edges))
+                .transpose()?,
             source,
             published: TraceGeometry::new(id, &maneuver.published_connector)?,
         })
@@ -133,6 +139,7 @@ impl<'a> InteractionTrace<'a> {
             start: (id, LaneEnd::Head),
             end: (id, LaneEnd::Tail),
             source: TraceGeometry::new(id, std::slice::from_ref(&lane.source))?,
+            welded_source: None,
             published: TraceGeometry::new(id, &lane.published)?,
         })
     }
@@ -148,11 +155,24 @@ impl<'a> InteractionTrace<'a> {
         })
     }
 
-    fn lane(&self) -> Lane<'_> {
+    fn source_for(&self, peer: &Self) -> &TraceGeometry {
+        let own_entry = peer.id == self.start.0 && peer.end == self.start;
+        let own_exit = peer.id == self.end.0 && self.end == peer.start;
+        if self.maneuver
+            && !peer.maneuver
+            && own_entry != own_exit
+            && let Some(welded) = &self.welded_source
+        {
+            return welded;
+        }
+        &self.source
+    }
+
+    fn lane<'b>(&'b self, source: &'b TraceGeometry) -> Lane<'b> {
         Lane {
-            source: &self.source.points,
+            source: &source.points,
             published: &self.published.points,
-            width_m: self.source.width,
+            width_m: source.width,
         }
     }
 
@@ -235,14 +255,10 @@ pub(super) fn verify(
         let left = &rows[a];
         let right = &rows[b];
         let handle = format!("{:?} / {:?}", left.id, right.id);
-        if [
-            &left.source,
-            &left.published,
-            &right.source,
-            &right.published,
-        ]
-        .into_iter()
-        .any(|shape| !shape.uniform_width)
+        let source = [left.source_for(right), right.source_for(left)];
+        if [source[0], &left.published, source[1], &right.published]
+            .into_iter()
+            .any(|shape| !shape.uniform_width)
         {
             return Err(invalid(
                 &handle,
@@ -252,8 +268,8 @@ pub(super) fn verify(
         let allowance = row_work[a].min(row_work[b]);
         let mut work = allowance;
         let events = compare_pair(
-            left.lane(),
-            right.lane(),
+            left.lane(source[0]),
+            right.lane(source[1]),
             [left.published.width, right.published.width],
             PairTopology {
                 shared_start: left.start == right.start,
@@ -448,6 +464,41 @@ fn check_crossing_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weld_baseline_is_only_used_for_the_maneuvers_own_external_joins() {
+        let line = |end| TraceGeometry {
+            points: vec![[0.0, 0.0, 0.0], [end, 0.0, 0.0]],
+            width: 3.2,
+            uniform_width: true,
+        };
+        let main = InteractionTrace {
+            id: "turn",
+            maneuver: true,
+            start: ("inlet", LaneEnd::Tail),
+            end: ("outlet", LaneEnd::Head),
+            source: line(2.0),
+            welded_source: Some(line(1.0)),
+            published: line(1.0),
+        };
+        let outside = |id| InteractionTrace {
+            id,
+            maneuver: false,
+            start: (id, LaneEnd::Head),
+            end: (id, LaneEnd::Tail),
+            source: line(2.0),
+            welded_source: None,
+            published: line(2.0),
+        };
+        assert_eq!(main.source_for(&outside("inlet")).points[1][0], 1.0);
+        assert_eq!(main.source_for(&outside("outlet")).points[1][0], 1.0);
+        assert_eq!(main.source_for(&outside("adjacent")).points[1][0], 2.0);
+        let same_end_other_path = InteractionTrace {
+            maneuver: true,
+            ..outside("outlet")
+        };
+        assert_eq!(main.source_for(&same_end_other_path).points[1][0], 2.0);
+    }
 
     fn bounds(x: f64, z: f64) -> Bounds {
         Bounds::expanded(&[[x, 0.0, z], [x + 2.0, 0.0, z]], 2.0).unwrap()
