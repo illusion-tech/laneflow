@@ -115,7 +115,25 @@ impl Line {
 pub(super) fn measure(
     source: &[Point],
     candidate: &[Point],
+    anchors: &[[f64; 2]],
+) -> Result<Deviation, &'static str> {
+    measure_correspondence(source, candidate, anchors, true)
+}
+
+/// 路口重生成的来源折线可能有逆向折弯。按等弧长分数记录差异，
+/// 方向一致性由新机动的入口、出口和完整曲线资格处理。
+pub(super) fn measure_regenerated(
+    source: &[Point],
+    published: &[Point],
+) -> Result<Deviation, &'static str> {
+    measure_correspondence(source, published, &[], false)
+}
+
+fn measure_correspondence(
+    source: &[Point],
+    candidate: &[Point],
     mut anchors: &[[f64; 2]],
+    require_same_direction: bool,
 ) -> Result<Deviation, &'static str> {
     let mut a = Line::new(source)?;
     let mut b = Line::new(candidate)?;
@@ -150,11 +168,13 @@ pub(super) fn measure(
             {
                 return Err("source shape correspondence precision lost");
             }
-            let (u, v) = (a.chord(), b.chord());
-            let magnitude = dot(u.map(f64::abs), v.map(f64::abs));
-            let margin = 16.0 * f64::EPSILON * magnitude.max(f64::MIN_POSITIVE);
-            if !magnitude.is_finite() || dot(u, v) <= margin {
-                return Err("source shape chords do not advance in the same direction");
+            if require_same_direction {
+                let (u, v) = (a.chord(), b.chord());
+                let magnitude = dot(u.map(f64::abs), v.map(f64::abs));
+                let margin = 16.0 * f64::EPSILON * magnitude.max(f64::MIN_POSITIVE);
+                if !magnitude.is_finite() || dot(u, v) <= margin {
+                    return Err("source shape chords do not advance in the same direction");
+                }
             }
             let upper = distance(a.advance(pair[0]), b.advance(pair[1])) + pad;
             if !upper.is_finite() {

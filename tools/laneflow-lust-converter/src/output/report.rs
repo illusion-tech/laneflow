@@ -35,6 +35,15 @@ pub(crate) struct RecoveredEdge {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct RegeneratedManeuver {
+    pub(super) connectors: Vec<String>,
+    pub(super) source_length_m: f64,
+    pub(super) published_length_m: f64,
+    pub(super) source_deviation: super::source_shape::Deviation,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct ShapeReadback {
     pub original_rejection: &'static str,
     pub deviation: super::source_shape::Deviation,
@@ -112,6 +121,7 @@ pub struct ConversionReportInput {
     pub(super) source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     pub(super) vehicle_geometry_derivation_id: Option<&'static str>,
     pub(super) geometry_recovery: BTreeMap<String, RecoveredEdge>,
+    pub(super) junction_regeneration: BTreeMap<String, RegeneratedManeuver>,
     pub external_edge_count: u64,
     pub external_lane_count: u64,
     pub connection_count: u64,
@@ -156,6 +166,8 @@ struct ConversionReport<'a> {
     source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     geometry_recovery: &'a BTreeMap<String, RecoveredEdge>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    junction_regeneration: &'a BTreeMap<String, RegeneratedManeuver>,
     format_version: &'static str,
     source: ReportSource,
     health: ReportHealth<'a>,
@@ -266,6 +278,7 @@ pub(crate) fn build_static_report(
         source_shape_recovery: artifacts.source_shape_recovery,
         vehicle_geometry_derivation_id: artifacts.vehicle_geometry_derivation_id,
         geometry_recovery: artifacts.topology.geometry_recovery.clone(),
+        junction_regeneration: artifacts.topology.junction_regeneration.clone(),
         external_edge_count: network.external_edge_count() as u64,
         external_lane_count: network.external_lane_count() as u64,
         connection_count: network.connections.len() as u64,
@@ -305,6 +318,7 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
     let report = ConversionReport {
         source_shape_recovery: input.source_shape_recovery,
         geometry_recovery: &input.geometry_recovery,
+        junction_regeneration: &input.junction_regeneration,
         format_version: "0.3",
         source: ReportSource {
             repository: LUST_REPOSITORY,
@@ -401,6 +415,7 @@ mod tests {
             vehicle_geometry_derivation_id: None,
             source_shape_recovery: None,
             geometry_recovery: Default::default(),
+            junction_regeneration: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,
             connection_count: 4,
@@ -457,6 +472,7 @@ mod tests {
             vehicle_geometry_derivation_id: None,
             source_shape_recovery: None,
             geometry_recovery: Default::default(),
+            junction_regeneration: Default::default(),
             external_edge_count: 3,
             external_lane_count: 3,
             connection_count: 4,
