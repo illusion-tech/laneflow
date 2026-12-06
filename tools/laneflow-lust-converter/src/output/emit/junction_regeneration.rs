@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::edge_key;
+use super::{edge_key, junction_interactions};
 use crate::{
     Error, Result,
     convert::{
@@ -662,16 +662,23 @@ pub(crate) struct FullJunctionRegeneration<'a> {
     pub yield_policy: Option<TrialYield<'a>>,
 }
 
+pub(crate) struct FullJunctionSource<'a> {
+    pub trial_source: JunctionTrialSource<'a>,
+    pub network: &'a crate::sumo::SumoNetwork,
+    pub welds: &'a [crate::convert::junction::StubWeldRecord],
+    pub requests: (&'a RequestBindings, bool),
+}
+
 enum RegenerationScope<'a> {
     Trial(&'a str),
-    FullNetwork,
+    FullNetwork(junction_interactions::SourceTraceSet),
 }
 
 impl RegenerationScope<'_> {
     fn label(&self) -> &str {
         match self {
             Self::Trial(id) => id,
-            Self::FullNetwork => "full network",
+            Self::FullNetwork(_) => "full network",
         }
     }
 }
@@ -771,15 +778,20 @@ pub(crate) fn compile_full_network(
     traffic: &mut TrafficPackage,
     spatial: &mut SpatialPackage,
     internal: &mut HashSet<String>,
-    source: JunctionTrialSource<'_>,
+    source: FullJunctionSource<'_>,
     direction: laneflow_compiler::GeometryDirectionProfile,
-    requests: (&RequestBindings, bool),
 ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
+    let FullJunctionSource {
+        trial_source,
+        network,
+        welds,
+        requests,
+    } = source;
     validate_complete_replacements(&traffic.maneuver_paths, &plan.replacements)?;
     let yield_pairs = qualify_full_network_source(
         &traffic.maneuver_paths,
         &traffic.signals,
-        source.phase_authority,
+        trial_source.phase_authority,
         requests.0,
     )?;
     let yield_policy = if yield_pairs.is_empty() {
@@ -802,7 +814,9 @@ pub(crate) fn compile_full_network(
     }
     compile_regenerated(
         RegenerationPlan {
-            scope: RegenerationScope::FullNetwork,
+            scope: RegenerationScope::FullNetwork(junction_interactions::SourceTraceSet::collect(
+                traffic, spatial, network, welds,
+            )?),
             replacements: plan.replacements,
             gate_points: plan.gate_points,
             yield_policy,
@@ -812,7 +826,7 @@ pub(crate) fn compile_full_network(
         traffic,
         spatial,
         internal,
-        source,
+        trial_source,
         direction,
     )
 }
@@ -851,17 +865,6 @@ fn validate_complete_replacements(
         return Err(invalid(&path.id, "missing full-network replacement"));
     }
     Ok(())
-}
-
-fn require_complete_published_interactions(splice: &JunctionSplice) -> Result<()> {
-    // 单条车型扫掠与指定让行通道尚不能穷尽全部使用方和空间邻道的交会。
-    Err(invalid(
-        "full network",
-        &format!(
-            "missing published all-user meeting and contact comparison for {} regenerated maneuvers",
-            splice.connectors.len()
-        ),
-    ))
 }
 
 fn compile_regenerated(
@@ -950,8 +953,16 @@ fn compile_regenerated(
         }
     }
     verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;
-    if matches!(scope, RegenerationScope::FullNetwork) {
-        require_complete_published_interactions(&splice)?;
+    if let RegenerationScope::FullNetwork(source_traces) = scope {
+        use crate::convert::routes::compiled::checked_revision_with_spatial;
+        use laneflow_static_network::SpatialBuildOption;
+
+        let revision = checked_revision_with_spatial(
+            &artifacts.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )?;
+        let traces = source_traces.read_published(traffic, &revision, &splice, &cuts)?;
+        junction_interactions::verify(&traces, &yield_pairs)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
     artifacts.junction_regeneration = comparison
