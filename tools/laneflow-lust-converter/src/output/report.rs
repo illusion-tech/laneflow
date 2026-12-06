@@ -148,6 +148,7 @@ pub struct ConversionReportInput {
     pub unclaimed_signal_arms: Vec<crate::convert::signals::UnclaimedSignalArm>,
     /// 共享停止线处实际生成无灯绑定的来源机动。
     pub signal_uncontrolled_paths: Vec<String>,
+    pub(crate) source_signal_authority: Vec<crate::convert::signals::SignalArmAuthority>,
     pub major_minor_green_collapsed: bool,
     /// 诊断模式无 network.lfca（`None` → digest 字段序列化不出现，由
     /// infeasibility_survey_bytes 接任交付物认证，#253 N1）。
@@ -197,6 +198,8 @@ struct ReportHealth<'a> {
     /// 「声明的相位状态位置无受控 link」health 事实（K4a；pinned：controller -13968 缺 index 9）。
     unclaimed_signal_arms: Vec<ReportUnclaimedArm>,
     signal_uncontrolled_paths: &'a [String],
+    #[serde(skip_serializing_if = "<[crate::convert::signals::SignalArmAuthority]>::is_empty")]
+    source_signal_authority: &'a [crate::convert::signals::SignalArmAuthority],
 }
 
 #[derive(Debug, Serialize)]
@@ -299,6 +302,7 @@ pub(crate) fn build_static_report(
         parking_polygon_count,
         unclaimed_signal_arms: artifacts.signal_health.clone(),
         signal_uncontrolled_paths: artifacts.signal_uncontrolled_paths.clone(),
+        source_signal_authority: artifacts.source_signal_authority.clone(),
         major_minor_green_collapsed: true,
         network_lfca_bytes: artifacts
             .routes_toml
@@ -340,6 +344,7 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
                 })
                 .collect(),
             signal_uncontrolled_paths: &input.signal_uncontrolled_paths,
+            source_signal_authority: &input.source_signal_authority,
         },
         normalization: ReportNormalization {
             vehicle_geometry_derivation_id: input.vehicle_geometry_derivation_id,
@@ -447,6 +452,7 @@ mod tests {
             signal_phase_count: 0,
             unclaimed_signal_arms: Vec::new(),
             signal_uncontrolled_paths: Vec::new(),
+            source_signal_authority: Vec::new(),
             major_minor_green_collapsed: true,
             network_lfca_bytes: Some(lfca.clone()),
             infeasibility_survey_bytes: None,
@@ -504,6 +510,7 @@ mod tests {
             signal_phase_count: 0,
             unclaimed_signal_arms: Vec::new(),
             signal_uncontrolled_paths: Vec::new(),
+            source_signal_authority: Vec::new(),
             major_minor_green_collapsed: true,
             network_lfca_bytes: Some(lfca),
             infeasibility_survey_bytes: None,

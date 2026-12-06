@@ -1,11 +1,13 @@
 //! 在经过来源核验的历史直道上，单独保留路口两侧的原始端点和切向。
-use super::{Group, LaneCuts, LaneEdge, SpatialEdge, Straight, edge_key, geom, re};
+use super::{EdgeGeometry, Group, LaneCuts, LaneEdge, Straight, edge_key, geom, re};
 use crate::{
     Result,
     convert::arrival::Arrivals,
-    output::emit::{add_single_lane, arrival::StationMap},
+    output::{
+        emit::{add_single_lane, arrival::StationMap},
+        model::SpatialEdge,
+    },
 };
-use std::collections::HashMap;
 
 pub(in crate::output::emit) struct Clip {
     middle: re::RoadEditingCurveProgram,
@@ -24,11 +26,15 @@ impl Clip {
     pub(super) fn fit(
         line: &Straight,
         lanes: &[&LaneEdge],
-        curves: &HashMap<&str, &SpatialEdge>,
-        clamps: &geom::BoundaryClamps,
+        inputs: EdgeGeometry<'_>,
         arrivals: &Arrivals,
         gap: f64,
     ) -> Option<Self> {
+        let EdgeGeometry { curves, clamps, .. } = inputs;
+        let source_at = |lane, s| {
+            let [from, to] = inputs.source_interval(lane);
+            from + s / line.length * (to - from)
+        };
         let [dx, dz] = line.heading;
         let at = |s: f64, t: f64| {
             [
@@ -53,7 +59,7 @@ impl Clip {
                             .as_ref()
                             .and_then(|r| arrivals.roads.get(r))
                             .is_none_or(|r| {
-                                let source_mm = s / line.length * l.length * 1000.;
+                                let source_mm = source_at(l, *s) * 1000.;
                                 let half_width =
                                     2. * f64::from(
                                         laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS,
@@ -100,12 +106,8 @@ impl Clip {
                 source_end_before_weld: None,
             };
             let mid_map = StationMap::measure(&section([raw_at(lo), raw_at(hi)]), &middle, offset)?;
-            let source_ends_m = [
-                0.,
-                lo / line.length * lane.length,
-                hi / line.length * lane.length,
-                lane.length,
-            ];
+            let [from, to] = inputs.source_interval(lane);
+            let source_ends_m = [from, source_at(lane, lo), source_at(lane, hi), to];
             let cap = |start: bool| {
                 let [a, b, c, d] = source_ends_m;
                 let limits = if start { [a, b] } else { [c, d] };

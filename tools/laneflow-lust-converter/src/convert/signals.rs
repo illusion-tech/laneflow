@@ -75,13 +75,38 @@ pub struct UnclaimedSignalArm {
     pub missing_link_indices: Vec<u32>,
 }
 
-/// Build Signals from network controlled connections + static tll programs.
-/// 返回值附带「声明的相位状态位置无受控 link」health 事实（可能为空）。
-pub fn convert_signals(
+#[derive(Debug)]
+pub(crate) struct SignalConversion {
+    pub(crate) signals: Signals,
+    pub(crate) unclaimed_arms: Vec<UnclaimedSignalArm>,
+    pub(crate) phase_authority: Vec<SignalArmAuthority>,
+}
+
+/// 按控制器的相位顺序保留来源连接的绿灯通行权，同一信号组可有多个连接。
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignalArmAuthority {
+    pub(crate) controller_id: String,
+    pub(crate) link_index: u32,
+    pub(crate) maneuver_path_id: String,
+    pub(crate) signal_group_id: String,
+    /// 红灯与黄灯位置保留为空，绿灯位置保留来源赋予的保护或让行解释。
+    pub(crate) phase_green_authority: Vec<Option<SignalGreenAuthority>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SignalGreenAuthority {
+    Protected,
+    Permissive,
+}
+
+/// 将规范化机动绑定到控制器，保留灯色、绿灯通行权及无受控连接的相位位置。
+pub(crate) fn convert_signals(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
     path_by_connection: &HashMap<(String, u32, String, u32), String>,
-) -> Result<(Signals, Vec<UnclaimedSignalArm>)> {
+) -> Result<SignalConversion> {
     let controlled = collect_controlled_links(network)?;
     if controlled.is_empty() {
         if !tll_programs.is_empty() {
@@ -99,7 +124,11 @@ pub fn convert_signals(
                 "network declares tlLogic controllers {declared:?} but has no controlled tl/linkIndex connections"
             )));
         }
-        return Ok((empty_signals(), Vec::new()));
+        return Ok(SignalConversion {
+            signals: empty_signals(),
+            unclaimed_arms: Vec::new(),
+            phase_authority: Vec::new(),
+        });
     }
 
     let net_ids = network.net_tl_logic_ids();
@@ -183,6 +212,7 @@ pub fn convert_signals(
     }
 
     let mut unclaimed_arms = Vec::new();
+    let mut phase_authority = Vec::with_capacity(controlled.len());
     let mut gates = Vec::new();
     let mut groups = Vec::new();
     let mut controllers = Vec::new();
@@ -225,11 +255,11 @@ pub fn convert_signals(
         group_entries.sort_by(|left, right| left.1.cmp(&right.1));
 
         let mut group_ids = Vec::with_capacity(group_entries.len());
-        let mut group_id_by_link = HashMap::new();
+        let mut group_index_by_link = HashMap::new();
         for (index, (_vector, members)) in group_entries.iter().enumerate() {
             let group_id = format!("{SUMO_ID_PREFIX}{tl_id}:group-{index}");
             for member in members {
-                group_id_by_link.insert(*member, group_id.clone());
+                group_index_by_link.insert(*member, index);
             }
             group_ids.push(group_id.clone());
             groups.push(SignalGroup { id: group_id });
@@ -253,10 +283,23 @@ pub fn convert_signals(
                     ))
                 })?;
             let stop_line = &stop_by_lane[&(link.from_road_edge_id.as_str(), link.from_lane_index)];
-            let group_id = group_id_by_link
-                .get(link)
-                .expect("every controlled link belongs to a group")
-                .clone();
+            let group_index = group_index_by_link[link];
+            let group_id = group_ids[group_index].clone();
+            phase_authority.push(SignalArmAuthority {
+                controller_id: link.tl_id.clone(),
+                link_index: link.link_index,
+                maneuver_path_id: path_id.clone(),
+                signal_group_id: group_id.clone(),
+                phase_green_authority: group_entries[group_index]
+                    .0
+                    .iter()
+                    .map(|ch| match ch {
+                        'G' => Some(SignalGreenAuthority::Protected),
+                        'g' => Some(SignalGreenAuthority::Permissive),
+                        _ => None,
+                    })
+                    .collect(),
+            });
             gates.push(ManeuverGate {
                 id: format!(
                     "{SUMO_ID_PREFIX}gate:{}:{}-to-{}:{}",
@@ -273,12 +316,8 @@ pub fn convert_signals(
         for (phase_index, phase) in program.phases.iter().enumerate() {
             let duration_ms = phase.duration.to_strict_positive_millis()?;
             let mut states = Vec::with_capacity(group_ids.len());
-            for (group_id, members) in group_ids
-                .iter()
-                .zip(group_entries.iter().map(|entry| &entry.1))
-            {
-                let representative = members[0];
-                let ch = phase_state_char(phase, representative.link_index)?;
+            for (group_id, (vector, _)) in group_ids.iter().zip(&group_entries) {
+                let ch = vector[phase_index];
                 states.push(SignalGroupState {
                     group_id: group_id.clone(),
                     aspect: map_aspect(ch)?,
@@ -349,15 +388,16 @@ pub fn convert_signals(
     groups.sort_by(|left, right| left.id.cmp(&right.id));
     controllers.sort_by(|left, right| left.id.cmp(&right.id));
 
-    Ok((
-        Signals {
+    Ok(SignalConversion {
+        signals: Signals {
             stop_lines,
             maneuver_gates: gates,
             groups,
             controllers,
         },
         unclaimed_arms,
-    ))
+        phase_authority,
+    })
 }
 
 fn empty_signals() -> Signals {
@@ -609,9 +649,12 @@ mod tests {
 </additional>"#,
         )
         .expect("parse tll");
-        let (signals, unclaimed) =
-            super::convert_signals(&network, &tll, &topology.path_by_connection)
-                .expect("convert signals");
+        let super::SignalConversion {
+            signals,
+            unclaimed_arms: unclaimed,
+            ..
+        } = super::convert_signals(&network, &tll, &topology.path_by_connection)
+            .expect("convert signals");
         assert_eq!(
             unclaimed,
             vec![super::UnclaimedSignalArm {
@@ -700,9 +743,12 @@ mod tests {
 </additional>"#,
         )
         .expect("parse tll");
-        let (signals, unclaimed) =
-            super::convert_signals(&network, &tll, &topology.path_by_connection)
-                .expect("unclaimed arm is a health fact, not a failure");
+        let super::SignalConversion {
+            signals,
+            unclaimed_arms: unclaimed,
+            ..
+        } = super::convert_signals(&network, &tll, &topology.path_by_connection)
+            .expect("unclaimed arm is a health fact, not a failure");
         assert_eq!(signals.controllers.len(), 1);
         assert_eq!(
             unclaimed,
@@ -777,9 +823,12 @@ mod tests {
 </additional>"#,
         )
         .expect("parse tll");
-        let (signals, unclaimed) =
-            super::convert_signals(&network, &tll, &topology.path_by_connection)
-                .expect("convert signals");
+        let super::SignalConversion {
+            signals,
+            unclaimed_arms: unclaimed,
+            ..
+        } = super::convert_signals(&network, &tll, &topology.path_by_connection)
+            .expect("convert signals");
         assert!(unclaimed.is_empty(), "fixture claims every arm");
         // 每受控车道一条 StopLine，绑本车道边。
         assert_eq!(signals.stop_lines.len(), 2, "per-lane stop lines");
@@ -839,8 +888,9 @@ mod tests {
 </additional>"#,
         )
         .expect("parse tll");
-        let (signals, _) = super::convert_signals(&network, &tll, &topology.path_by_connection)
-            .expect("convert signals");
+        let signals = super::convert_signals(&network, &tll, &topology.path_by_connection)
+            .expect("convert signals")
+            .signals;
         assert_eq!(signals.stop_lines.len(), 1);
         assert_eq!(
             signals.stop_lines[0].edge_id, "sumo:westDeclared",

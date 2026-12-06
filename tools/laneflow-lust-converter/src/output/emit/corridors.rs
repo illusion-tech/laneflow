@@ -1,10 +1,7 @@
 //! LuST 平行直线车道共用走廊。只有来源全段与派生中心线吻合时才提供跨越许可。
 
-use super::{LaneCuts, edge_key, edge_ref, geom, re};
-use crate::{
-    Error, Result,
-    output::model::{LaneEdge, SpatialEdge},
-};
+use super::{EdgeGeometry, LaneCuts, edge_key, edge_ref, geom, re};
+use crate::{Error, Result, output::model::LaneEdge};
 use laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS;
 use std::collections::{BTreeMap, HashMap};
 
@@ -99,7 +96,7 @@ impl Group<'_> {
         builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
         frame: &re::CanonicalFrameReference,
         geometry: re::RoadEditingCurveProgram,
-        curves: &HashMap<&str, &SpatialEdge>,
+        inputs: EdgeGeometry<'_>,
         arrivals: &super::Arrivals,
         cuts: &mut LaneCuts,
     ) -> Result<()> {
@@ -112,14 +109,12 @@ impl Group<'_> {
             if i > 0 {
                 offset += (self.lanes[i - 1].width + lane.width) * 0.5 + self.gap;
             }
-            cuts.map_lane(
-                arrivals,
-                lane,
-                curves[lane.id.as_str()],
-                &geometry,
-                &key,
-                offset,
-            )?;
+            let spatial = inputs.curves[lane.id.as_str()];
+            if let Some(part) = inputs.retained_part(&lane.id) {
+                cuts.map_retained_lane(arrivals, lane, spatial, (&geometry, &key, offset), part)?;
+            } else {
+                cuts.map_lane(arrivals, lane, spatial, &geometry, &key, offset)?;
+            }
         }
         add_corridor(builder, frame, geometry, self, cuts, &key, 0)
     }
@@ -127,11 +122,15 @@ impl Group<'_> {
 
 pub(super) fn parallel_groups<'a>(
     edges: impl IntoIterator<Item = &'a LaneEdge>,
-    curves: &HashMap<&str, &SpatialEdge>,
-    clamps: &geom::BoundaryClamps,
-    pinned: bool,
+    inputs: EdgeGeometry<'_>,
     arrivals: &super::Arrivals,
 ) -> Result<HashMap<&'a str, Option<Group<'a>>>> {
+    let EdgeGeometry {
+        curves,
+        clamps,
+        pinned_layout: pinned,
+        ..
+    } = inputs;
     let mut roads = BTreeMap::<&str, Vec<&LaneEdge>>::new();
     for edge in edges {
         if !edge.width.is_finite() || edge.width <= 0. {
@@ -196,7 +195,7 @@ pub(super) fn parallel_groups<'a>(
                             .flatten()
                             .any(|v| !line.parallel(v))
                     }) {
-                    let Some(clip) = Clip::fit(&line, lanes, curves, clamps, arrivals, gap) else {
+                    let Some(clip) = Clip::fit(&line, lanes, inputs, arrivals, gap) else {
                         continue;
                     };
                     Some(clip)
