@@ -28,7 +28,7 @@ const FROZEN_POPULATION_SHA256: &str =
     "4a8b759fa1bf91526e1e95a2c3efd86597591c05a10ff84e6c2cfef32e746cdd";
 // 同一固定来源的诊断交付报告包含共享停止线上无灯直行的门和来源路径。
 const FROZEN_CONVERSION_REPORT_SHA256: &str =
-    "f841ed954c0c2425df2c0605c098c839de8fbb05c03b3b297e330fa9f3cfaa59";
+    "ece18e453248b7be68e36e6725870278a14ba000f3a277e953379b3e014566b0";
 
 fn population_bytes(records: &[PopulationRecord]) -> Vec<u8> {
     let rows = records
@@ -158,6 +158,35 @@ fn pinned_lust_population_source_regression() {
     assert_eq!(report["formatVersion"], "0.3");
     assert_eq!(report["normalization"]["maneuverGateCount"], 2_342);
     assert_eq!(report["normalization"]["signalUncontrolledGateCount"], 1);
+    let signal_authority = report["health"]["sourceSignalAuthority"]
+        .as_array()
+        .unwrap();
+    assert_eq!(signal_authority.len(), 2_341);
+    let mixed = signal_authority
+        .iter()
+        .filter(|arm| {
+            let phases = arm["phaseGreenAuthority"].as_array().unwrap();
+            phases.contains(&json!("permissive")) && phases.contains(&json!("protected"))
+        })
+        .count();
+    assert_eq!(mixed, 411);
+    let phase_switch = signal_authority
+        .iter()
+        .find(|arm| arm["controllerId"] == "-11042" && arm["linkIndex"] == 13)
+        .expect("mixed green authority on pinned source link");
+    assert_eq!(
+        phase_switch["phaseGreenAuthority"],
+        json!([
+            null,
+            null,
+            null,
+            null,
+            "permissive",
+            "permissive",
+            "protected",
+            null
+        ])
+    );
     assert_eq!(
         report["health"]["signalUncontrolledPaths"],
         json!(["sumo:-13968:--31056#2_0-to---31056#1_0::-13968_8_0"])

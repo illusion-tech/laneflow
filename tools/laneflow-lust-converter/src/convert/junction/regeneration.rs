@@ -1,11 +1,11 @@
 //! 从同一个来源路口取得整组内连接再生成的输入。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::{
     Error, Result,
     output::{
-        emit::junction_regeneration::JunctionReplacement,
+        emit::junction_regeneration::{JunctionReplacement, JunctionStation},
         model::{ManeuverPath, Movement},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
@@ -119,7 +119,35 @@ impl JunctionInput<'_> {
         path_ids: &[&str],
         speed_m_s: f64,
     ) -> Result<Vec<JunctionReplacement>> {
-        let plan = self.search(network, direction, profiles, path_ids, speed_m_s)?;
+        self.plan_with_arrival_sites(
+            network,
+            direction,
+            profiles,
+            path_ids,
+            speed_m_s,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// 站位按原始非内部车道标识和绝对来源毫米提供。
+    /// 此处只保留站位的几何空间，路线仍由编译和读回核对。
+    pub(crate) fn plan_with_arrival_sites(
+        &self,
+        network: &SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        profiles: &[&crate::output::model::VehicleProfile],
+        path_ids: &[&str],
+        speed_m_s: f64,
+        arrival_sites: &BTreeMap<String, BTreeSet<u32>>,
+    ) -> Result<Vec<JunctionReplacement>> {
+        let plan = self.search(
+            network,
+            direction,
+            profiles,
+            path_ids,
+            speed_m_s,
+            arrival_sites,
+        )?;
         if plan.rejected.is_empty() {
             return Ok(plan.replacements);
         }
@@ -138,8 +166,9 @@ impl JunctionInput<'_> {
         profiles: &[&crate::output::model::VehicleProfile],
         path_ids: &[&'p str],
         speed_m_s: f64,
+        arrival_sites: &BTreeMap<String, BTreeSet<u32>>,
     ) -> Result<JunctionPlan<'p>> {
-        use crate::output::geom::{junction_curve::synthesize, junction_sweep::certify_sweep};
+        use crate::output::geom::{junction_curve::synthesize, junction_sweep::SweepSurface};
 
         if profiles.is_empty() || !speed_m_s.is_finite() || speed_m_s <= 0.0 {
             return Err(Error::SumoModel(
@@ -147,7 +176,7 @@ impl JunctionInput<'_> {
             ));
         }
         let origin = network.location.canonical_origin()?;
-        let bodies = profiles
+        let mut bodies = profiles
             .iter()
             .map(|profile| {
                 let length = (profile.length * 1_000.0).round();
@@ -176,6 +205,26 @@ impl JunctionInput<'_> {
                 Ok((length_mm, body))
             })
             .collect::<Result<Vec<_>>>()?;
+        // 先验证更宽、更长的车型，以便在相同预算内尽早拒绝候选。
+        bodies.sort_by_key(|&(length_mm, body)| {
+            (
+                std::cmp::Reverse((
+                    body.width_mm,
+                    length_mm,
+                    body.wheelbase_mm,
+                    body.rear_overhang_mm,
+                )),
+                body.max_steering_angle_rad.to_bits(),
+                body.max_steering_rate_rad_s.to_bits(),
+            )
+        });
+        // 每个具名输入已规范化。只有完全相同的车长和规范几何可以共用证明。
+        let mut distinct_bodies = Vec::with_capacity(bodies.len());
+        for body in bodies {
+            if !distinct_bodies.contains(&body) {
+                distinct_bodies.push(body);
+            }
+        }
         let points = |lane: &SumoLane| {
             lane.shape
                 .iter()
@@ -221,14 +270,36 @@ impl JunctionInput<'_> {
             ];
             let entry_stations = match departing.get(maneuver.entry.id.as_str()) {
                 Some(&station) => vec![station],
-                None => attachment_stations(entry.len() - 1, true),
+                None => attachment_stations(
+                    maneuver.entry,
+                    &entry,
+                    arrival_sites.get(&maneuver.entry.id),
+                    true,
+                )?,
             };
             let exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
                 Some(&station) => vec![station],
-                None => attachment_stations(exit.len() - 1, false),
+                None => attachment_stations(
+                    maneuver.exit,
+                    &exit,
+                    arrival_sites.get(&maneuver.exit.id),
+                    false,
+                )?,
             };
+            const PROOF_WORK_LIMIT: usize = 1_000_000;
             let mut sweeps = SweepResults::default();
             let mut work = 8_000_000;
+            let mut proof_limit = PROOF_WORK_LIMIT;
+            let surface = SweepSurface::prepare(&trial_surface, &mut proof_limit);
+            work -= PROOF_WORK_LIMIT - proof_limit;
+            let surface = match surface {
+                Ok(surface) => surface,
+                Err(rejection) => {
+                    sweeps.record(rejection);
+                    rejections.push((path_id, sweeps, work));
+                    continue;
+                }
+            };
             let mut candidate = None;
             'stations: for &entry_station in &entry_stations {
                 for &exit_station in &exit_stations {
@@ -239,12 +310,11 @@ impl JunctionInput<'_> {
                     let finish = regeneration_anchor(&exit, exit_station);
                     // 同一机动在端点搜索和车型之间共享验证预算。
                     if let Some((_, points)) = synthesize(start, finish, direction, |curve, _| {
-                        for &(length_mm, body) in &bodies {
-                            let mut allowance = work.min(1_000_000);
+                        for &(length_mm, body) in &distinct_bodies {
+                            let mut allowance = work.min(proof_limit);
                             let before = allowance;
-                            let proof = certify_sweep(
+                            let proof = surface.certify(
                                 curve.controls(),
-                                &trial_surface,
                                 body,
                                 length_mm,
                                 speed_m_s,
@@ -329,11 +399,12 @@ fn invalid_strip(id: &str) -> Error {
 }
 
 fn attachment_stations(
-    chords: usize,
+    lane: &SumoLane,
+    points: &[[f64; 3]],
+    sites: Option<&BTreeSet<u32>>,
     entry: bool,
-) -> Vec<crate::output::emit::junction_regeneration::JunctionStation> {
-    use crate::output::emit::junction_regeneration::JunctionStation;
-
+) -> Result<Vec<JunctionStation>> {
+    let chords = points.len() - 1;
     let mut stations = Vec::new();
     if !entry && chords > 1 {
         stations.push(JunctionStation {
@@ -358,12 +429,92 @@ fn attachment_stations(
             fraction: 0.0,
         }
     });
-    stations
+    if let Some((&first, &last)) = sites.and_then(|sites| sites.first().zip(sites.last())) {
+        let length_mm = lane.length.to_strict_positive_millis()?;
+        let distances = source_arclength(points);
+        let total = distances[chords];
+        if first == 0 || u64::from(last) >= length_mm || !total.is_finite() || total <= 0.0 {
+            return Err(Error::SumoModel(format!(
+                "invalid absolute arrival range [{first}, {last}] mm on {:?}",
+                lane.id
+            )));
+        }
+        let position = if entry { last } else { first };
+        let along = f64::from(position) / length_mm as f64 * total;
+        let chord = distances.partition_point(|&knot| knot <= along) - 1;
+        let arrival = JunctionStation {
+            chord,
+            fraction: (along - distances[chord]) / (distances[chord + 1] - distances[chord]),
+        };
+        stations.retain(|&attachment| {
+            let (before, after) = if entry {
+                (arrival, attachment)
+            } else {
+                (attachment, arrival)
+            };
+            supports_arrival_gap(points, &distances, before, after)
+        });
+        if stations.is_empty() {
+            return Err(Error::SumoModel(format!(
+                "no attachment station preserving arrival {position} mm on {:?}",
+                lane.id
+            )));
+        }
+    }
+    Ok(stations)
+}
+
+fn source_arclength(points: &[[f64; 3]]) -> Vec<f64> {
+    let mut distances = vec![0.0];
+    for pair in points.windows(2) {
+        let chord = (0..3)
+            .map(|i| (pair[1][i] - pair[0][i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        distances.push(distances.last().expect("distance origin") + chord);
+    }
+    distances
+}
+
+fn supports_arrival_gap(
+    points: &[[f64; 3]],
+    distances: &[f64],
+    before: JunctionStation,
+    after: JunctionStation,
+) -> bool {
+    let along = |station: JunctionStation| {
+        let a = distances[station.chord];
+        a + station.fraction * (distances[station.chord + 1] - a)
+    };
+    let low = along(before);
+    let high = along(after);
+    if high - low <= 0.1 {
+        return false;
+    }
+    let mut vertices = std::iter::once(regeneration_anchor(points, before).point)
+        .chain(
+            points
+                .iter()
+                .zip(distances)
+                .filter_map(|(&point, &station)| {
+                    (low < station && station < high).then_some(point)
+                }),
+        )
+        .chain(std::iter::once(regeneration_anchor(points, after).point))
+        .map(|point| point.map(|coordinate| coordinate as f32));
+    let mut previous = vertices.next().expect("lower station");
+    vertices.all(|point| {
+        let chord = (point[0] - previous[0])
+            .hypot(point[1] - previous[1])
+            .hypot(point[2] - previous[2]);
+        previous = point;
+        chord > 0.1
+    })
 }
 
 fn regeneration_anchor(
     points: &[[f64; 3]],
-    station: crate::output::emit::junction_regeneration::JunctionStation,
+    station: JunctionStation,
 ) -> crate::output::geom::junction_curve::Anchor {
     use crate::output::geom::junction_curve::Anchor;
 
@@ -577,6 +728,7 @@ mod tests {
                 &[passenger],
                 &ids,
                 1.2,
+                &BTreeMap::new(),
             )
             .expect("search all geometry in the sliced source owner");
         eprintln!(
@@ -595,6 +747,278 @@ mod tests {
                 .rejected
                 .iter()
                 .all(|(path_id, _, _)| *path_id == current_gap.path.id)
+        );
+
+        let named: Vec<_> = profiles.rows().iter().collect();
+        assert_eq!(named.len(), 6);
+        let left = search
+            .replacements
+            .iter()
+            .find(|plan| plan.path_id == ordered[0].path.id)
+            .expect("certified passenger1 left");
+        replay_candidate_for_named_profiles(&network, &input, left, &named);
+        let individual = named
+            .iter()
+            .map(|profile| (profile.id.as_str(), std::slice::from_ref(profile)));
+        for (label, selected) in std::iter::once(("all six", named.as_slice())).chain(individual) {
+            let search = input
+                .search(
+                    &network,
+                    GeometryDirectionProfile::Balanced2Deg,
+                    selected,
+                    &ids,
+                    1.2,
+                    &BTreeMap::new(),
+                )
+                .expect("qualify named source vehicle geometry");
+            if label == "all six" {
+                let common = search
+                    .replacements
+                    .iter()
+                    .find(|plan| plan.path_id.ends_with(":-158_5_2"))
+                    .expect("joint six-profile proof of the fixed straight maneuver");
+                let reversed: Vec<_> = named.iter().rev().copied().collect();
+                let second = input
+                    .plan(
+                        &network,
+                        GeometryDirectionProfile::Balanced2Deg,
+                        &reversed,
+                        &[&common.path_id],
+                        1.2,
+                    )
+                    .expect("independent of vehicle declaration order");
+                assert_eq!(common.points, second[0].points);
+                assert_eq!(common.entry, second[0].entry);
+                assert_eq!(common.exit, second[0].exit);
+                replay_candidate_for_named_profiles(&network, &input, common, &named);
+            }
+            assert_eq!(search.replacements.len() + search.rejected.len(), ids.len());
+            eprintln!(
+                "-158 {label} qualified {} of {} at 1.2 m/s",
+                search.replacements.len(),
+                ids.len()
+            );
+            for (path_id, sweeps, remaining) in search.rejected {
+                eprintln!("  {path_id}: {sweeps:?}, {remaining} work remaining");
+            }
+            for path in search.replacements {
+                eprintln!(
+                    "  {}: entry {:?}, exit {:?}",
+                    path.path_id, path.entry, path.exit
+                );
+            }
+        }
+
+        // 降速只用于区分转向速率和其余失败原因，保持默认方向档。
+        let slower = input
+            .search(
+                &network,
+                GeometryDirectionProfile::Balanced2Deg,
+                &named,
+                &ids,
+                0.6,
+                &BTreeMap::new(),
+            )
+            .expect("six-profile steering-rate diagnostic");
+        assert_eq!(slower.replacements.len() + slower.rejected.len(), ids.len());
+        eprintln!(
+            "-158 all six qualified {} of {} at 0.6 m/s",
+            slower.replacements.len(),
+            ids.len()
+        );
+        for (path_id, sweeps, remaining) in slower.rejected {
+            eprintln!("  {path_id}: {sweeps:?}, {remaining} work remaining");
+        }
+    }
+
+    fn replay_candidate_for_named_profiles(
+        network: &SumoNetwork,
+        input: &JunctionInput<'_>,
+        plan: &JunctionReplacement,
+        profiles: &[&crate::output::model::VehicleProfile],
+    ) {
+        use crate::output::geom::{junction_curve::synthesize, junction_sweep::SweepSurface};
+
+        let movement = input
+            .maneuvers
+            .iter()
+            .find(|movement| movement.path.id == plan.path_id)
+            .expect("candidate source movement");
+        let origin = network.location.canonical_origin().expect("source frame");
+        let lane_points = |lane: &SumoLane| {
+            lane.shape
+                .iter()
+                .map(|&point| {
+                    network
+                        .location
+                        .canonical_point(origin, point)
+                        .expect("source lane point")
+                })
+                .collect::<Vec<_>>()
+        };
+        let width = |lane: &SumoLane| {
+            lane.width
+                .map(|value| value.to_f64().expect("source lane width"))
+                .unwrap_or(crate::output::emit::SUMO_LANE_WIDTH_METERS)
+        };
+        let entry = lane_points(movement.entry);
+        let exit = lane_points(movement.exit);
+        let surface = [
+            input.contour.iter().map(|&[x, _, z]| [x, z]).collect(),
+            regeneration_strip(&entry, width(movement.entry), true).expect("entry strip"),
+            regeneration_strip(&exit, width(movement.exit), false).expect("exit strip"),
+        ];
+        let (curve, _) = synthesize(
+            regeneration_anchor(&entry, plan.entry),
+            regeneration_anchor(&exit, plan.exit),
+            GeometryDirectionProfile::Balanced2Deg,
+            |_, points| points == plan.points,
+        )
+        .expect("replay the identical continuous candidate and quantized chord chain");
+        eprintln!("-158 fixed candidate {}", plan.path_id);
+        for profile in profiles {
+            let length_mm = (profile.length * 1_000.0).round() as u32;
+            let body = profile
+                .geometry
+                .expect("named vehicle geometry")
+                .canonical(length_mm)
+                .expect("canonical geometry");
+            let mut work = 1_000_000;
+            let result = SweepSurface::prepare(&surface, &mut work).and_then(|surface| {
+                surface.certify(curve.controls(), body, length_mm, plan.speed_m_s, &mut work)
+            });
+            eprintln!("  {}: {result:?}, {} work", profile.id, 1_000_000 - work);
+        }
+    }
+
+    #[test]
+    fn arrival_site_clearance_uses_the_quantized_chord() {
+        let points = [[4_096.000_26, 0.0, 0.0], [4_097.000_26, 0.0, 0.0]];
+        let distances = source_arclength(&points);
+        let arrival = JunctionStation {
+            chord: 0,
+            fraction: 0.0,
+        };
+        assert!(!supports_arrival_gap(
+            &points,
+            &distances,
+            arrival,
+            JunctionStation {
+                chord: 0,
+                fraction: 0.100_01
+            },
+        ));
+        assert!(supports_arrival_gap(
+            &points,
+            &distances,
+            arrival,
+            JunctionStation {
+                chord: 0,
+                fraction: 0.101
+            },
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; absolute source arrival station"]
+    fn lust_158_preserves_preassigned_arrival_at_3965_mm() {
+        use crate::convert::arrival::{arrival_key, station_mm};
+
+        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
+        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
+        slice_source_owners(&mut network, &["-158"]);
+        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted)
+            .expect("normalize source owner");
+        let requests = RequestBindings::new(&network, &topology);
+        let input = JunctionInput::from_source(
+            &network,
+            &topology,
+            &requests,
+            network.junction("-158").expect("source junction"),
+        )
+        .expect("source owner")
+        .expect("source contour");
+        let through = input
+            .maneuvers
+            .iter()
+            .find(|movement| movement.path.internal_edge_ids == ["sumo::-158_0_0"])
+            .expect("independent through lane");
+        let left = input
+            .maneuvers
+            .iter()
+            .find(|movement| {
+                movement.path.internal_edge_ids == ["sumo::-158_3_0", "sumo::-158_8_0"]
+            })
+            .expect("source left turn");
+        assert_eq!(through.entry.id, "-30892#2_0");
+        assert_eq!(left.entry.id, "-30892#2_2");
+        let source_length = u32::try_from(
+            through
+                .entry
+                .length
+                .to_strict_positive_millis()
+                .expect("exact source length"),
+        )
+        .expect("reference length");
+        let position = station_mm(arrival_key("h39525c1:1"), source_length)
+            .expect("pinned population arrival station");
+        assert_eq!(position, 3965);
+
+        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
+            .expect("named vehicle geometry");
+        let profile = |id: &str| {
+            profiles
+                .rows()
+                .iter()
+                .find(|profile| profile.id == id)
+                .expect("source profile")
+        };
+        let passenger = profile("sumo:passenger1");
+        let selected = [left.path.id.as_str(), through.path.id.as_str()];
+        let direction = GeometryDirectionProfile::Balanced2Deg;
+        let baseline = input
+            .plan(&network, direction, &[passenger], &selected, 1.2)
+            .expect("unrestricted junction plans");
+        assert_eq!(
+            baseline[1].entry,
+            JunctionStation {
+                chord: 0,
+                fraction: 0.5
+            }
+        );
+        assert_eq!(source_length / 2, 3660);
+        let sites = BTreeMap::from([(through.entry.id.clone(), BTreeSet::from([position]))]);
+        let planned = input
+            .plan_with_arrival_sites(&network, direction, &[passenger], &selected, 1.2, &sites)
+            .expect("reserve the exact site on the independent through lane");
+        assert_eq!(planned[0].entry, baseline[0].entry);
+        assert_eq!(planned[0].points, baseline[0].points);
+        let departure = planned[1].entry;
+        assert_eq!(departure.chord, 0);
+        assert!(departure.fraction * f64::from(source_length) > f64::from(position) + 100.0);
+        eprintln!(
+            "-158 source arrival {position} mm: passenger1 departs {} at {:.3} m, original left retained",
+            through.entry.id,
+            departure.fraction * f64::from(source_length) / 1000.0,
+        );
+
+        let passenger3 = input
+            .plan_with_arrival_sites(
+                &network,
+                direction,
+                &[profile("sumo:passenger3")],
+                &[through.path.id.as_str()],
+                1.2,
+                &sites,
+            )
+            .expect("qualify the named passenger3 on the assigned through lane");
+        let departure = passenger3[0].entry;
+        assert_eq!(departure.chord, 0);
+        assert!(departure.fraction * f64::from(source_length) > f64::from(position) + 100.0);
+        eprintln!(
+            "-158 named passenger3 independently qualifies the assigned through lane at {:.3} m",
+            departure.fraction * f64::from(source_length) / 1000.0,
         );
     }
 
@@ -720,6 +1144,13 @@ mod tests {
         .expect("compile and read back the scoped source yield trial");
         assert_eq!(artifact.counts.maneuver_paths, 8);
         assert_eq!(artifact.junction_regeneration.len(), 7);
+        let intervals: Vec<_> = splice
+            .source_parts
+            .iter()
+            .filter(|(id, part)| **id == part.lane)
+            .map(|(id, part)| (id.as_str(), [part.from_m, part.to_m]))
+            .collect();
+        eprintln!("-158 retained source stations in metres: {intervals:?}");
         let report = &artifact.junction_regeneration[&left.path.id];
         let comparison = serde_json::to_value(report).expect("source deviation report");
         assert!(comparison["sourceDeviation"]["upperM"].as_f64().unwrap() > 0.5);
