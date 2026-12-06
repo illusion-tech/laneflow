@@ -24,7 +24,8 @@ use crate::{
         emit::{
             LaneCuts, compile_with_arrivals,
             junction_regeneration::{
-                JunctionSplice, JunctionTrial, JunctionTrialSource, compile_full_network,
+                FullJunctionSource, JunctionSplice, JunctionTrial, JunctionTrialSource,
+                compile_full_network,
             },
         },
         geom::ReportSource,
@@ -569,12 +570,16 @@ fn convert_network_packages_inner(
             &mut traffic,
             &mut spatial,
             &mut internal_lanes,
-            source,
+            FullJunctionSource {
+                trial_source: source,
+                network,
+                welds: &stub_weld_records,
+                requests: (
+                    requests.as_ref().expect("source requests indexed"),
+                    enable_shape,
+                ),
+            },
             options.direction_profile,
-            (
-                requests.as_ref().expect("source requests indexed"),
-                enable_shape,
-            ),
         )?;
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
@@ -778,25 +783,22 @@ mod policy_gate_tests {
     }
 
     #[test]
-    fn executable_regeneration_requires_a_network_interaction_proof() {
+    fn executable_regeneration_checks_unreferenced_spatial_neighbors() {
         use laneflow_compiler::RigidTwoAxleGeometryInput;
 
-        let source = crate::sumo::parse_sumo_network_xml(
-            r#"<net>
+        let xml = r#"<net>
               <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
-              <edge id="W" from="w" to="J"><lane id="W_0" index="0" length="25" speed="5" shape="-30,0 -5,0"/></edge>
-              <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="25" speed="5" shape="5,0 30,0"/></edge>
-              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="11" speed="5" shape="-5,0 0,2 5,0"/></edge>
+              <edge id="W" from="w" to="J"><lane id="W_0" index="0" length="28" speed="5" shape="-40,0 -12,0"/></edge>
+              <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="28" speed="5" shape="12,0 40,0"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="24" speed="5" shape="-12,0 12,0"/></edge>
               <junction id="w" type="dead_end" intLanes=""/>
               <junction id="e" type="dead_end" intLanes=""/>
-              <junction id="J" type="priority" intLanes=":J_0_0" shape="-6,-5 6,-5 6,5 -6,5">
+              <junction id="J" type="priority" intLanes=":J_0_0" shape="-13,-6 13,-6 13,6 -13,6">
                 <request index="0" response="0" foes="0" cont="0"/>
               </junction>
               <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
               <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
-            </net>"#,
-        )
-        .unwrap();
+            </net>"#;
         let mut profiles = VehicleProfiles::explicit_xml(include_str!(
             "../../tests/fixtures/minimal/vtypes.add.xml"
         ))
@@ -821,20 +823,39 @@ mod policy_gate_tests {
             regenerate_junction_geometry: true,
             ..TopologyConvertOptions::default()
         };
-        let error = convert_network_packages(
-            &source,
-            &[],
-            &profiles,
-            &options,
-            ReportSource::unverified_unknown(),
-            &Arrivals::default(),
-        )
-        .err()
-        .expect("executable publication needs the all-user check");
+        let convert = |xml| {
+            let source = crate::sumo::parse_sumo_network_xml(xml).unwrap();
+            convert_network_packages(
+                &source,
+                &[],
+                &profiles,
+                &options,
+                ReportSource::unverified_unknown(),
+                &Arrivals::default(),
+            )
+        };
+        let (artifacts, _, _) =
+            convert(xml).expect("straight connection has a complete readback proof");
+        assert_eq!(artifacts.junction_regeneration.len(), 1);
+        compiled::checked_revision(&artifacts.network_lfca).expect("read accepted LFCA");
+
+        let crossing = xml.replace(
+            "length=\"24\" speed=\"5\" shape=\"-12,0 12,0\"",
+            "length=\"29\" speed=\"5\" shape=\"-12,0 -7,0 -5,4 5,4 7,0 12,0\"",
+        ).replace(
+            "</net>",
+            r#"
+              <edge id="cross" from="n1" to="n2"><lane id="cross_0" index="0" length="4" speed="5" width="0.3" shape="0,-3 0,1"/></edge>
+              <junction id="n1" type="dead_end" intLanes=""/>
+              <junction id="n2" type="dead_end" intLanes=""/>
+            </net>"#,
+        );
+        let error = convert(&crossing)
+            .err()
+            .expect("a new crossing with an unused road must fail");
         assert!(
-            error.to_string().contains(
-                "missing published all-user meeting and contact comparison for 1 regenerated maneuvers"
-            ),
+            error.to_string().contains("junction interaction readback")
+                && error.to_string().contains("sumo:cross_0"),
             "{error}"
         );
     }
