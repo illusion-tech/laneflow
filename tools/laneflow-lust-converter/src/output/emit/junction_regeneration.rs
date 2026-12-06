@@ -21,6 +21,7 @@ use crate::{
 };
 
 type Point = [f64; 3];
+type SourceSweepSurface = [Vec<[f64; 2]>; 3];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JunctionStation {
@@ -35,6 +36,7 @@ pub(crate) struct JunctionReplacement {
     pub exit: JunctionStation,
     pub points: Vec<Point>,
     pub speed_m_s: f64,
+    pub sweep_surface: Option<SourceSweepSurface>,
 }
 
 #[derive(Debug)]
@@ -509,7 +511,7 @@ impl JunctionTrial<'_> {
 
     /// 联合编译所选来源路口的机动和使用方，保留可表达的源灯控。
     pub(crate) fn compile(
-        self,
+        mut self,
         traffic: &mut TrafficPackage,
         spatial: &mut SpatialPackage,
         internal: &mut HashSet<String>,
@@ -624,7 +626,27 @@ impl JunctionTrial<'_> {
             .retain(|edge| lanes.contains(edge.traffic_edge_id.as_str()));
         internal.retain(|edge| lanes.contains(edge.as_str()));
 
+        if !cfg!(test)
+            && let Some(plan) = self
+                .replacements
+                .iter()
+                .find(|plan| plan.sweep_surface.is_none())
+        {
+            return Err(invalid(
+                &plan.path_id,
+                "missing source surface for published sweep",
+            ));
+        }
         let comparison = compare_replacements(traffic, spatial, &self.replacements)?;
+        let surfaces: Vec<_> = self
+            .replacements
+            .iter_mut()
+            .filter_map(|plan| {
+                plan.sweep_surface
+                    .take()
+                    .map(|rings| (plan.path_id.clone(), rings))
+            })
+            .collect();
         let original_arrival_geometry =
             original_arrival_geometry(traffic, spatial, source.arrivals);
         let splice = splice(
@@ -693,6 +715,7 @@ impl JunctionTrial<'_> {
                 ));
             }
         }
+        verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;
         // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
         artifacts.junction_regeneration = comparison
             .into_iter()
@@ -862,13 +885,100 @@ fn add_yield_entry_gates(traffic: &mut TrafficPackage, pairs: &[(String, String)
     Ok(())
 }
 
+fn canonical_vehicle_bodies(
+    traffic: &TrafficPackage,
+) -> Result<Vec<super::junction_passages::PassageVehicle>> {
+    use super::junction_passages::PassageVehicle;
+
+    traffic
+        .vehicle_profiles
+        .iter()
+        .map(|profile| {
+            let length = (profile.length * 1_000.0).round();
+            if !(1.0..=f64::from(u32::MAX)).contains(&length) {
+                return Err(invalid(&profile.id, "invalid vehicle length"));
+            }
+            let length_mm = length as u32;
+            let body = profile
+                .geometry
+                .ok_or_else(|| invalid(&profile.id, "missing vehicle body for junction sweep"))?;
+            let geometry = body
+                .canonical(length_mm)
+                .map_err(|error| invalid(&profile.id, &error.to_string()))?;
+            Ok(PassageVehicle {
+                geometry,
+                length_mm,
+            })
+        })
+        .collect()
+}
+
+fn verify_published_sweeps(
+    artifacts: &super::TopologyArtifacts,
+    traffic: &TrafficPackage,
+    splice: &JunctionSplice,
+    surfaces: &[(String, SourceSweepSurface)],
+) -> Result<()> {
+    use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
+    use crate::output::geom::junction_sweep::SweepSurface;
+    use laneflow_static_network::SpatialBuildOption;
+
+    if surfaces.is_empty() {
+        return Ok(());
+    }
+    let revision = checked_revision_with_spatial(
+        &artifacts.network_lfca,
+        SpatialBuildOption::RetainAvailable,
+    )?;
+    let poses = revision
+        .spatial()
+        .and_then(|spatial| spatial.lane_pose())
+        .ok_or_else(|| invalid("sweep", "missing LFCA lane geometry"))?;
+    let vehicles = canonical_vehicle_bodies(traffic)?;
+    for (path, rings) in surfaces {
+        let mut preparation = 1_000_000;
+        let surface = SweepSurface::prepare(rings, &mut preparation)
+            .map_err(|rejection| invalid(path, &format!("published surface: {rejection:?}")))?;
+        let mut work = 7_000_000 + preparation;
+        let connectors = splice
+            .connectors
+            .get(path)
+            .ok_or_else(|| invalid(path, "missing regenerated connector"))?;
+        for id in connectors {
+            let geometry = edge_ordinal(&revision, &edge_key(id))
+                .and_then(|edge| poses.lane_geometry(edge))
+                .ok_or_else(|| invalid(id, "missing published sweep geometry"))?;
+            for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
+                surface
+                    .certify_published_chords(
+                        geometry.points(),
+                        geometry.segments(),
+                        body.geometry,
+                        body.length_mm,
+                        &mut work,
+                    )
+                    .map_err(|rejection| {
+                        invalid(
+                            path,
+                            &format!(
+                                "published sweep on {id:?} for {:?}: {rejection:?}",
+                                profile.id
+                            ),
+                        )
+                    })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_yield_passages<'a>(
     artifacts: &super::TopologyArtifacts,
     cuts: &super::LaneCuts,
     traffic: &TrafficPackage,
     pairs: &'a [(String, String)],
 ) -> Result<Vec<super::junction_yield::YieldConflict<'a>>> {
-    use super::junction_passages::{PassageEdge, PassagePath, PassageVehicle, plan_conflict};
+    use super::junction_passages::{PassageEdge, PassagePath, plan_conflict};
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
     use laneflow_static_network::SpatialBuildOption;
 
@@ -881,27 +991,7 @@ fn read_yield_passages<'a>(
         .and_then(|s| s.lane_pose())
         .ok_or_else(|| invalid("yield", "missing LFCA lane geometry"))?;
     let lengths = revision.traffic().lane_lengths_millimetres();
-    let vehicles = traffic
-        .vehicle_profiles
-        .iter()
-        .map(|profile| {
-            let length = (profile.length * 1_000.0).round();
-            if !(1.0..=f64::from(u32::MAX)).contains(&length) {
-                return Err(invalid(&profile.id, "invalid vehicle length"));
-            }
-            let length_mm = length as u32;
-            let body = profile
-                .geometry
-                .ok_or_else(|| invalid(&profile.id, "missing vehicle body for yield"))?;
-            let geometry = body
-                .canonical(length_mm)
-                .map_err(|error| invalid(&profile.id, &error.to_string()))?;
-            Ok(PassageVehicle {
-                geometry,
-                length_mm,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let vehicles = canonical_vehicle_bodies(traffic)?;
     let mut geometry = HashMap::new();
     for gate in &traffic.signals.maneuver_gates {
         let id = &gate.maneuver_path_id;

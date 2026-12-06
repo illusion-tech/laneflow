@@ -366,18 +366,21 @@ impl JunctionInput<'_> {
                     }
                 });
             }
-            let mut prove = |curve: &Curve, work: &mut usize| {
+            let mut prove = |curve: &Curve, points: &[[f64; 3]], work: &mut usize| {
                 *work > 0
                     && distinct_bodies.iter().all(|&(length_mm, body)| {
                         let mut allowance = (*work).min(proof_limit);
                         let before = allowance;
-                        let proof = surface.certify(
-                            curve.controls(),
-                            body,
-                            length_mm,
-                            speed_m_s,
-                            &mut allowance,
-                        );
+                        let proof = surface
+                            .certify(curve.controls(), body, length_mm, speed_m_s, &mut allowance)
+                            .and_then(|()| {
+                                surface.certify_candidate_chords(
+                                    points,
+                                    body,
+                                    length_mm,
+                                    &mut allowance,
+                                )
+                            });
                         *work -= before - allowance;
                         if let Err(rejection) = proof {
                             sweeps.record(rejection);
@@ -410,7 +413,7 @@ impl JunctionInput<'_> {
                         reference.point,
                         finish,
                         direction,
-                        |curve| prove(curve, &mut turn_work),
+                        |curve, points| prove(curve, points, &mut turn_work),
                     ) {
                         candidate = Some((entry_station, exit_station, points));
                         break;
@@ -424,9 +427,9 @@ impl JunctionInput<'_> {
                 }
                 let start = regeneration_anchor(&entry, entry_station);
                 let finish = regeneration_anchor(&exit, exit_station);
-                if let Some((_, points)) =
-                    synthesize(start, finish, direction, |curve, _| prove(curve, &mut work))
-                {
+                if let Some((_, points)) = synthesize(start, finish, direction, |curve, points| {
+                    prove(curve, points, &mut work)
+                }) {
                     candidate = Some((entry_station, exit_station, points));
                     break;
                 }
@@ -441,6 +444,7 @@ impl JunctionInput<'_> {
                 exit,
                 points,
                 speed_m_s,
+                sweep_surface: Some(trial_surface),
             };
             departing.insert(maneuver.entry.id.as_str(), replacement.entry);
             arriving.insert(maneuver.exit.id.as_str(), replacement.exit);
@@ -1217,6 +1221,7 @@ mod tests {
                 exit: finish,
                 points: chosen.expect("pinned exact six-profile proof"),
                 speed_m_s: 1.2,
+                sweep_surface: None,
             });
         }
         plans
