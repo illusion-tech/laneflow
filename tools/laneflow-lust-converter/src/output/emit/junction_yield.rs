@@ -9,6 +9,7 @@ use crate::{Error, Result, output::digest::hex_sha256};
 
 pub(super) const YIELD_POLICY_KEY: &str = "sumo-unsignalized-yield";
 const EVIDENCE_KEY: &str = "source-response";
+const PROTECTED_PHASE_EVIDENCE_KEY: &str = "source-protected-phase";
 const GAP_KEY: &str = "unsignalized";
 
 pub(super) struct YieldPath<'a> {
@@ -16,6 +17,7 @@ pub(super) struct YieldPath<'a> {
     pub(super) keys: &'a PathKeys,
     pub(super) gate_edge: &'a str,
     pub(super) transition_index: u32,
+    pub(super) signal_bound: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -188,6 +190,11 @@ fn bind_conflict<'a>(
     let yielding = get(from)?;
     let priority = get(to)?;
     let junction = &yielding.path.keys.junction_key;
+    if yielding.path.signal_bound || priority.path.signal_bound {
+        return Err(invalid(format!(
+            "conflict {from:?} -> {to:?} uses a source signal gate"
+        )));
+    }
     if from == to || junction != &priority.path.keys.junction_key {
         return Err(invalid(format!(
             "conflict {from:?} -> {to:?} lacks a shared junction"
@@ -263,13 +270,21 @@ fn build_policy(
     let mut stream_rules = Vec::new();
     for stream in streams.values() {
         let evidence = || vec![EVIDENCE_KEY.to_owned()];
+        let (interpretation, gate_evidence) = if stream.path.signal_bound {
+            (
+                GateInterpretation::ProtectedGroup,
+                PROTECTED_PHASE_EVIDENCE_KEY,
+            )
+        } else {
+            (GateInterpretation::Uncontrolled, EVIDENCE_KEY)
+        };
         gate_rules.push(re::PolicyGateRuleInput::try_new(
             &stream.key,
             stream.gate()?,
             None,
-            GateInterpretation::Uncontrolled,
+            interpretation,
             GateProhibition::None,
-            evidence(),
+            vec![gate_evidence.to_owned()],
         )?);
         if !stream.passages.is_empty() {
             let targets = stream
@@ -288,14 +303,22 @@ fn build_policy(
             )?);
         }
     }
+    let mut evidence = vec![re::PolicyEvidenceInput::try_new(
+        EVIDENCE_KEY,
+        "source:net.xml/junction/request/response",
+        Some("连接归属与有向让行来自 SUMO 请求矩阵。".to_owned()),
+    )?];
+    if streams.values().any(|stream| stream.path.signal_bound) {
+        evidence.push(re::PolicyEvidenceInput::try_new(
+            PROTECTED_PHASE_EVIDENCE_KEY,
+            "source:tll.static.xml/tlLogic/phase/state",
+            Some("来源连接与相位核对后的保护绿灯通行权。".to_owned()),
+        )?);
+    }
     Ok(re::RightOfWayPolicySetInput::try_new(
         YIELD_POLICY_KEY,
         re::RegulationIdentity::try_new("sumo", "unsignalized-request-v1")?,
-        vec![re::PolicyEvidenceInput::try_new(
-            EVIDENCE_KEY,
-            "source:net.xml/junction/request/response",
-            Some("连接归属与有向让行来自 SUMO 请求矩阵。".to_owned()),
-        )?],
+        evidence,
         vec![re::PolicyGapProfileInput::try_new(
             GAP_KEY,
             gap.version,
