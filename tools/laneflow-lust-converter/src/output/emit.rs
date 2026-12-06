@@ -43,8 +43,8 @@ mod arrival;
 mod arrival_recovery;
 pub(crate) use arrival::{LaneCuts, layout_key};
 mod corridors;
-mod junction_passages;
 mod junction_interactions;
+mod junction_passages;
 pub(crate) mod junction_regeneration;
 mod junction_yield;
 #[cfg(test)]
@@ -143,6 +143,7 @@ pub(crate) fn compile_with_arrivals(
             direction,
             requests,
             regeneration: None,
+            arrival_selection: None,
         },
     )
 }
@@ -176,6 +177,7 @@ pub fn compile_network_lfca_with_infeasibility_report(
             direction,
             requests: None,
             regeneration: None,
+            arrival_selection: None,
         },
     )
     .map(|(a, _)| a)
@@ -202,6 +204,7 @@ struct CompileGeometry<'a> {
     direction: GeometryDirectionProfile,
     requests: Option<(&'a crate::convert::junction::RequestBindings, bool)>,
     regeneration: Option<RegeneratedGeometry<'a>>,
+    arrival_selection: Option<&'a mut arrival_recovery::Programs>,
 }
 
 /// `report` 为 `Some` 时进入诊断清单模式；`None` 为 fail-fast。诊断收集器
@@ -218,6 +221,7 @@ fn compile_network_lfca_inner(
         direction,
         requests,
         regeneration,
+        arrival_selection,
     }: CompileGeometry<'_>,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
     let curve_by_edge = spatial
@@ -251,6 +255,15 @@ fn compile_network_lfca_inner(
         direction,
     };
     if report.is_none() && !arrivals.roads.is_empty() {
+        if let Some(selected) = arrival_selection {
+            return arrival_recovery::compile_regeneration(
+                traffic,
+                geometry,
+                internal_lanes,
+                arrivals,
+                selected,
+            );
+        }
         return arrival_recovery::compile(
             traffic,
             traffic,
@@ -468,6 +481,9 @@ fn compile_graph(
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
     check_approved_curves(geometry, traffic, &output, &revision)?;
+    if let Some(plan) = geometry.arrival_programs {
+        plan.verify_strict_readback(traffic, &cuts, &revision, arrivals, geometry)?;
+    }
     if let Some(plan) = geometry.regeneration {
         cuts.verify_retained_arrivals(&revision, plan.source_parts, |id| {
             plan.original_arrival_geometry

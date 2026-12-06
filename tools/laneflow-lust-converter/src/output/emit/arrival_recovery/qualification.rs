@@ -67,6 +67,106 @@ fn propose(
     Ok(Some(proposal))
 }
 
+/// 原程序可编译但整条车道无法建立站位对应。仅独立完整外边可改用严格候选。
+pub(super) fn qualify_unmapped(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    edge: &LaneEdge,
+    selected: &Programs,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) -> Result<Option<Selection>> {
+    let id = edge.id.as_str();
+    let Some(road) = edge.road.as_ref() else {
+        return Ok(None);
+    };
+    let Some(requests) = arrivals.roads.get(road) else {
+        return Ok(None);
+    };
+    if !edge.passenger.allowed
+        || internal.contains(id)
+        || geometry.retained_part(id).is_some()
+        || traffic
+            .lane_graph
+            .edges
+            .iter()
+            .any(|e| e.id != id && e.road.as_ref() == Some(road))
+    {
+        return Ok(None);
+    }
+    let stations = requests
+        .vehicles_at
+        .keys()
+        .map(|&mm| f64::from(mm) / 1_000.)
+        .filter(|&m| m > 0. && m < edge.length)
+        .collect::<Vec<_>>();
+    if stations.is_empty() {
+        return Ok(None);
+    }
+    let Ok(original) = geometry.repair(id) else {
+        return Ok(None);
+    };
+    let spatial = geometry.curves[id];
+    if arrival::StationMap::measure(spatial, &original.program, 0.).is_some() {
+        return Ok(None);
+    }
+    let users = recovery::arrival_users(traffic, id, geometry, |id| selected.contains_key(id))?;
+    let fixed = users
+        .lane_graph
+        .edges
+        .iter()
+        .map(|e| e.id.as_str())
+        .filter(|&e| e != id)
+        .collect::<BTreeSet<_>>();
+    let run = |choices: &Programs| {
+        compile_graph(
+            &users,
+            EdgeGeometry {
+                arrival_programs: Some(&Plan::new(choices)),
+                ..geometry
+            },
+            None,
+            &[],
+            &RecoveryMode::Network,
+            internal,
+            arrivals,
+        )
+    };
+    let Ok((baseline, baseline_cuts)) = run(selected) else {
+        return Ok(None);
+    };
+    let control = recovery::FixedGeometry::read(&users, &fixed, &baseline, &baseline_cuts)?;
+    let pool = geom::recovery::external::candidates_for_profile(
+        spatial,
+        [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
+        geometry.direction,
+        stations.into_iter().map(|m| m / edge.length),
+        |p| arrival::StationMap::measure(spatial, &p.program, 0.).is_some(),
+    )?;
+    let mut trial = selected.clone();
+    for candidate in pool.candidates {
+        trial.insert(
+            id.to_owned(),
+            Selection {
+                repaired: candidate.repaired,
+                measurement: RecoveryMeasurement::Curve(Box::new(candidate.observation)),
+            },
+        );
+        let Ok((artifact, cuts)) = run(&trial) else {
+            continue;
+        };
+        if fixed
+            .iter()
+            .any(|lane| cuts.lane(lane) != baseline_cuts.lane(lane))
+            || recovery::FixedGeometry::read(&users, &fixed, &artifact, &cuts)? != control
+        {
+            continue;
+        }
+        return Ok(trial.remove(id));
+    }
+    Ok(None)
+}
+
 pub(super) fn qualify(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -157,8 +257,9 @@ pub(super) fn qualify(
             .iter()
             .find(|other| other.id != *id)
             .map(|other| other.id.clone());
-        candidate.insert(id.clone(), proposal.clone());
-        approved.insert(id.clone(), proposal);
+        let selection = Selection::from(proposal);
+        candidate.insert(id.clone(), selection.clone());
+        approved.insert(id.clone(), selection);
         if run(&alone, &Plan::new(&candidate), arrivals).is_err() {
             return Ok(None);
         }

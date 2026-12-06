@@ -736,6 +736,7 @@ mod tests {
             CompileGeometry {
                 direction: GeometryDirectionProfile::Balanced2Deg,
                 requests: None,
+                arrival_selection: None,
                 regeneration: Some(RegeneratedGeometry {
                     curves: &HashMap::new(),
                     source_parts: &parts,

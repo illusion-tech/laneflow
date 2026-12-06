@@ -6,6 +6,179 @@ use crate::convert::{
 use crate::output::geom::ReportSource;
 
 #[test]
+fn regeneration_restores_unmapped_true_arrival_on_an_independent_external_lane() {
+    use super::*;
+    use crate::{
+        convert::{
+            arrival::{DestinationRoad, cut_key},
+            routes::compiled::{checked_revision_with_spatial, edge_ordinal},
+        },
+        output::model::{
+            Centerline, Junction, LaneGraph, ManeuverPath, Movement, Parking, Signals, SpatialEdge,
+            Units,
+        },
+        sumo::net::{Crossing, PassengerAccess},
+    };
+    use laneflow_static_network::SpatialBuildOption;
+
+    let slope = 3.6_f64.to_radians().tan();
+    let lanes = [
+        (
+            "sumo:A_0",
+            Some("A"),
+            [-20., 0., -20. * slope],
+            [-5., 0., -5. * slope],
+        ),
+        ("sumo::J_0_0", None, [-5., 0., -5. * slope], [0.; 3]),
+        ("sumo:C_0", Some("C"), [0.; 3], [120., 0., 0.]),
+    ];
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let traffic = TrafficPackage {
+        format_version: "0.8",
+        units: Units {
+            distance: "meter",
+            time: "second",
+        },
+        lane_graph: LaneGraph {
+            edges: lanes
+                .iter()
+                .map(|(id, road, start, end)| LaneEdge {
+                    id: (*id).to_owned(),
+                    length: f64::hypot(end[0] - start[0], end[2] - start[2]),
+                    speed_limit: 8.,
+                    road: road.map(str::to_owned),
+                    index: 0,
+                    width: 3.2,
+                    passenger: PassengerAccess {
+                        allowed: true,
+                        change_left: Crossing::Allowed,
+                        change_right: Crossing::Allowed,
+                    },
+                })
+                .collect(),
+        },
+        junctions: vec![Junction {
+            id: "sumo:J".to_owned(),
+        }],
+        movements: vec![Movement {
+            id: "sumo:J:movement".to_owned(),
+            junction_id: "sumo:J".to_owned(),
+            from_road_edge_id: "A".to_owned(),
+            to_road_edge_id: "C".to_owned(),
+        }],
+        maneuver_paths: vec![ManeuverPath {
+            id: "sumo:J:maneuver".to_owned(),
+            movement_id: "sumo:J:movement".to_owned(),
+            entry_edge_id: "sumo:A_0".to_owned(),
+            internal_edge_ids: vec!["sumo::J_0_0".to_owned()],
+            exit_edge_id: "sumo:C_0".to_owned(),
+        }],
+        vehicle_profiles: profiles.rows().to_vec(),
+        signals: Signals {
+            stop_lines: vec![],
+            maneuver_gates: vec![],
+            groups: vec![],
+            controllers: vec![],
+        },
+        parking: Parking {
+            areas: vec![],
+            spaces: vec![],
+        },
+        dropped_point_stub_edges: 0,
+    };
+    let spatial = SpatialPackage {
+        format_version: "0.1",
+        frame_id: LUST_FRAME_ID.to_owned(),
+        edges: lanes
+            .iter()
+            .map(|(id, _, a, b)| SpatialEdge {
+                traffic_edge_id: (*id).to_owned(),
+                centerline: Centerline {
+                    points: vec![*a, *b],
+                },
+                source_end_before_weld: None,
+            })
+            .collect(),
+    };
+    let vehicle = "compact-clamp-163";
+    let position = station_mm(arrival_key(vehicle), 120_000).unwrap();
+    assert_eq!(position, 48_787);
+    let arrivals = Arrivals {
+        roads: BTreeMap::from([(
+            "C".to_owned(),
+            DestinationRoad {
+                reference_lane: "C_0".to_owned(),
+                length_mm: 120_000,
+                vehicles_at: BTreeMap::from([(position, vec![vehicle.to_owned()])]),
+            },
+        )]),
+        positions: vec![position],
+    };
+    let internal = HashSet::from(["sumo::J_0_0".to_owned()]);
+    let direction = GeometryDirectionProfile::Balanced2Deg;
+    let (baseline, baseline_cuts) = compile_with_arrivals(
+        &traffic, &spatial, &internal, &arrivals, false, direction, None,
+    )
+    .unwrap();
+    assert!(baseline_cuts.lane("sumo:C_0").is_empty());
+    let baseline =
+        crate::convert::routes::compiled::checked_revision(&baseline.network_lfca).unwrap();
+    let key = cut_key("C_0", position);
+    assert!(edge_ordinal(&baseline, &key).is_none());
+
+    let mut selected = Programs::new();
+    let (artifacts, cuts) = compile_network_lfca_inner(
+        &traffic,
+        &spatial,
+        None,
+        &internal,
+        &arrivals,
+        false,
+        CompileGeometry {
+            direction,
+            requests: None,
+            arrival_selection: Some(&mut selected),
+            regeneration: Some(RegeneratedGeometry {
+                curves: &HashMap::new(),
+                source_parts: &BTreeMap::new(),
+                original_arrival_geometry: &BTreeMap::new(),
+                yield_policy: None,
+            }),
+        },
+    )
+    .unwrap();
+    assert!(selected.contains_key("sumo:C_0"));
+    let [cut] = cuts.lane("sumo:C_0") else {
+        panic!("missing true arrival cut");
+    };
+    assert!(cut.is_arrival);
+    assert_eq!(cut.position_mm, position);
+    let revision =
+        checked_revision_with_spatial(&artifacts.network_lfca, SpatialBuildOption::RetainAvailable)
+            .unwrap();
+    let ordinal = edge_ordinal(&revision, &key).unwrap();
+    let tail = edge_ordinal(&revision, &edge_key("sumo:C_0")).unwrap();
+    assert_eq!(revision.traffic().successors(ordinal), Some(&[tail][..]));
+    let poses = revision.spatial().unwrap().lane_pose().unwrap();
+    let head = poses.lane_geometry(ordinal).unwrap();
+    let tail = poses.lane_geometry(tail).unwrap();
+    let p = head.points().last().unwrap();
+    assert_eq!(Some(p), tail.points().first());
+    assert!(
+        f64::hypot(
+            f64::from(p.x) - f64::from(position) / 1_000.,
+            f64::from(p.z)
+        ) <= 0.05
+    );
+    for lane in [head, tail] {
+        assert!(lane.segments().iter().all(|s| s.length_meters > 0.1));
+    }
+}
+
+#[test]
 fn compact_preserves_sibling_arrivals_and_rejects_a_partially_shared_road() {
     use crate::convert::{arrival::cut_key, routes::compiled};
     use laneflow_compiler::GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};
