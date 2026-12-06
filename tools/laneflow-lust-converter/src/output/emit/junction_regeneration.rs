@@ -15,7 +15,7 @@ use crate::{
             RequestBindings,
             requests::{SourceContinuationEvidence, SourceRequestEvidence},
         },
-        signals::{SignalArmAuthority, SignalGreenAuthority},
+        signals::SignalArmAuthority,
     },
     output::{
         digest::hex_sha256,
@@ -29,6 +29,7 @@ use crate::{
 };
 pub(crate) use junction_interactions::FixedExternalContact;
 
+mod phase_evidence;
 mod windows;
 
 pub(crate) use windows::SourceWindowBaseline;
@@ -1315,38 +1316,7 @@ fn check_source_signal_scope(
             ));
         }
     }
-    if let Some(arm) = phase_authority.iter().find(|arm| {
-        group_ids.contains(&arm.signal_group_id)
-            && arm
-                .phase_green_authority
-                .contains(&Some(SignalGreenAuthority::Permissive))
-    }) {
-        let title = "source permissive green requires executable phase admission authority";
-        let reason =
-            match requests.map(|requests| requests.source_continuation(&arm.maneuver_path_id)) {
-                Some(SourceContinuationEvidence::Complete(stages)) => {
-                    let descriptions = stages
-                        .iter()
-                        .map(|stage| {
-                            format!(
-                                "from {:?} to {:?} with {} approaching paths and {} occupied lanes",
-                                stage.preceding_lane_id,
-                                stage.continuation_lane_id,
-                                stage.approach_path_ids.len(),
-                                stage.occupied_lanes.len(),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("{title} (source interior continuation {descriptions})")
-                }
-                Some(SourceContinuationEvidence::Unbound) => {
-                    format!("{title} (unbound source interior continuation)")
-                }
-                _ => title.into(),
-            };
-        return Err(invalid(&arm.maneuver_path_id, &reason));
-    }
+    phase_evidence::require_executable_admission(signals, &group_ids, phase_authority, requests)?;
 
     Ok((stop_ids, group_ids))
 }
