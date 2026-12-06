@@ -225,6 +225,7 @@ impl JunctionInput<'_> {
                 distinct_bodies.push(body);
             }
         }
+        let shared_vehicle_proof = distinct_bodies.len() > 1;
         let points = |lane: &SumoLane| {
             lane.shape
                 .iter()
@@ -275,6 +276,7 @@ impl JunctionInput<'_> {
                     &entry,
                     arrival_sites.get(&maneuver.entry.id),
                     true,
+                    shared_vehicle_proof,
                 )?,
             };
             let exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
@@ -284,6 +286,7 @@ impl JunctionInput<'_> {
                     &exit,
                     arrival_sites.get(&maneuver.exit.id),
                     false,
+                    shared_vehicle_proof,
                 )?,
             };
             const PROOF_WORK_LIMIT: usize = 1_000_000;
@@ -300,43 +303,60 @@ impl JunctionInput<'_> {
                     continue;
                 }
             };
+            let mut pairs: Vec<_> = entry_stations
+                .iter()
+                .flat_map(|&entry| exit_stations.iter().map(move |&exit| (entry, exit)))
+                .collect();
+            if shared_vehicle_proof {
+                // 先用两个入口弦的中点尝试保留出口，再尝试越过出口首弦。
+                // 同一对接点只试一次，其余候选保留旧顺序。
+                pairs.sort_by_key(|&(entry, exit)| {
+                    if entry.fraction != 0.5 {
+                        2
+                    } else if exit.chord == 0 && exit.fraction == 0.0 {
+                        0
+                    } else if exit.chord == 1 && matches!(exit.fraction, 0.25 | 0.375) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            }
             let mut candidate = None;
-            'stations: for &entry_station in &entry_stations {
-                for &exit_station in &exit_stations {
-                    if work == 0 {
-                        break 'stations;
-                    }
-                    let start = regeneration_anchor(&entry, entry_station);
-                    let finish = regeneration_anchor(&exit, exit_station);
-                    // 同一机动在端点搜索和车型之间共享验证预算。
-                    if let Some((_, points)) = synthesize(start, finish, direction, |curve, _| {
-                        for &(length_mm, body) in &distinct_bodies {
-                            let mut allowance = work.min(proof_limit);
-                            let before = allowance;
-                            let proof = surface.certify(
-                                curve.controls(),
-                                body,
-                                length_mm,
-                                speed_m_s,
-                                &mut allowance,
-                            );
-                            work -= before - allowance;
-                            if let Err(rejection) = proof {
-                                sweeps.record(rejection);
-                                return false;
-                            }
-                        }
-                        true
-                    }) {
-                        candidate = Some(JunctionReplacement {
-                            path_id: path_id.to_owned(),
-                            entry: entry_station,
-                            exit: exit_station,
-                            points,
+            for (entry_station, exit_station) in pairs {
+                if work == 0 {
+                    break;
+                }
+                let start = regeneration_anchor(&entry, entry_station);
+                let finish = regeneration_anchor(&exit, exit_station);
+                // 同一机动在端点搜索和车型之间共享验证预算。
+                if let Some((_, points)) = synthesize(start, finish, direction, |curve, _| {
+                    for &(length_mm, body) in &distinct_bodies {
+                        let mut allowance = work.min(proof_limit);
+                        let before = allowance;
+                        let proof = surface.certify(
+                            curve.controls(),
+                            body,
+                            length_mm,
                             speed_m_s,
-                        });
-                        break 'stations;
+                            &mut allowance,
+                        );
+                        work -= before - allowance;
+                        if let Err(rejection) = proof {
+                            sweeps.record(rejection);
+                            return false;
+                        }
                     }
+                    true
+                }) {
+                    candidate = Some(JunctionReplacement {
+                        path_id: path_id.to_owned(),
+                        entry: entry_station,
+                        exit: exit_station,
+                        points,
+                        speed_m_s,
+                    });
+                    break;
                 }
             }
             let Some(replacement) = candidate else {
@@ -403,10 +423,17 @@ fn attachment_stations(
     points: &[[f64; 3]],
     sites: Option<&BTreeSet<u32>>,
     entry: bool,
+    shared_vehicle_proof: bool,
 ) -> Result<Vec<JunctionStation>> {
     let chords = points.len() - 1;
     let mut stations = Vec::new();
     if !entry && chords > 1 {
+        if shared_vehicle_proof {
+            stations.push(JunctionStation {
+                chord: 1,
+                fraction: 0.25,
+            });
+        }
         stations.push(JunctionStation {
             chord: 1,
             fraction: 0.625,
@@ -772,6 +799,22 @@ mod tests {
                 )
                 .expect("qualify named source vehicle geometry");
             if label == "all six" {
+                for internal in [
+                    ":-158_0_0",
+                    ":-158_0_1",
+                    ":-158_0_2",
+                    ":-158_5_0",
+                    ":-158_5_1",
+                    ":-158_5_2",
+                ] {
+                    assert!(
+                        search
+                            .replacements
+                            .iter()
+                            .any(|plan| plan.path_id.ends_with(internal)),
+                        "shared six-profile straight proof missing {internal}"
+                    );
+                }
                 let common = search
                     .replacements
                     .iter()
@@ -829,6 +872,239 @@ mod tests {
         for (path_id, sweeps, remaining) in slower.rejected {
             eprintln!("  {path_id}: {sweeps:?}, {remaining} work remaining");
         }
+    }
+
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source; six-profile geometry pilots"]
+    fn lust_158_six_profile_remaining_pilots() {
+        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
+        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
+        slice_source_owners(&mut network, &["-158"]);
+        let topology =
+            normalize_junctions(&network, &StubWeldGate::Unrestricted).expect("topology");
+        let requests = RequestBindings::new(&network, &topology);
+        let input = JunctionInput::from_source(
+            &network,
+            &topology,
+            &requests,
+            network.junction("-158").expect("junction"),
+        )
+        .expect("actual source owner")
+        .expect("source shape");
+        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
+            .expect("named bodies");
+        let plans = fixed_six_profile_pilots(&network, &input, profiles.rows());
+        assert_eq!(plans.len(), 5);
+    }
+
+    fn fixed_six_profile_pilots(
+        network: &SumoNetwork,
+        input: &JunctionInput<'_>,
+        profiles: &[crate::output::model::VehicleProfile],
+    ) -> Vec<JunctionReplacement> {
+        use crate::output::geom::{
+            junction_curve::{Anchor, synthesize},
+            junction_sweep::SweepSurface,
+        };
+        use laneflow_compiler::road_editing::accepts_line_join;
+
+        let bodies: Vec<_> = profiles
+            .iter()
+            .rev()
+            .map(|profile| {
+                let length = (profile.length * 1_000.0).round() as u32;
+                let body = profile
+                    .geometry
+                    .expect("body")
+                    .canonical(length)
+                    .expect("canonical body");
+                (length, body)
+            })
+            .collect();
+        assert_eq!(bodies.len(), 6);
+        let origin = network.location.canonical_origin().expect("source frame");
+        let source_points = |lane: &SumoLane| {
+            lane.shape
+                .iter()
+                .map(|&point| {
+                    network
+                        .location
+                        .canonical_point(origin, point)
+                        .expect("source point")
+                })
+                .collect::<Vec<_>>()
+        };
+        let strip = |lane: &SumoLane, points: &[[f64; 3]], entry| {
+            let width = lane
+                .width
+                .map(|n| n.to_f64().expect("lane width"))
+                .unwrap_or(crate::output::emit::SUMO_LANE_WIDTH_METERS);
+            regeneration_strip(points, width, entry).expect("source strip")
+        };
+        let sub = |left: [f64; 3], right: [f64; 3]| std::array::from_fn(|i| left[i] - right[i]);
+        let direction = GeometryDirectionProfile::Balanced2Deg;
+        let mut plans = Vec::with_capacity(5);
+        for request in [2, 3, 5, 6, 7] {
+            let movement = input
+                .maneuvers
+                .iter()
+                .find(|movement| movement.request.is_some_and(|r| r.index == request))
+                .expect("fixed source request");
+            let entry = source_points(movement.entry);
+            let exit = source_points(movement.exit);
+            let rings = [
+                input.contour.iter().map(|&[x, _, z]| [x, z]).collect(),
+                strip(movement.entry, &entry, true),
+                strip(movement.exit, &exit, false),
+            ];
+            let mut remaining = 8_000_000usize;
+            let mut proof_limit = 1_000_000usize;
+            let surface = SweepSurface::prepare(&rings, &mut proof_limit).expect("source surface");
+            remaining -= 1_000_000 - proof_limit;
+            let mut reasons = SweepResults::default();
+            let mut prove = |from: Anchor, to: Anchor| {
+                synthesize(from, to, direction, |curve, _| {
+                    remaining > 0
+                        && bodies.iter().all(|&(length, body)| {
+                            let mut work = remaining.min(proof_limit);
+                            let available = work;
+                            let result =
+                                surface.certify(curve.controls(), body, length, 1.2, &mut work);
+                            remaining -= available - work;
+                            if let Err(reason) = result {
+                                reasons.record(reason);
+                            }
+                            result.is_ok()
+                        })
+                })
+                .map(|(_, points)| points)
+            };
+            let mut chosen = None;
+            let mut start = JunctionStation {
+                chord: 0,
+                fraction: 0.375,
+            };
+            let mut finish = JunctionStation {
+                chord: 1,
+                fraction: 0.575,
+            };
+            if request == 2 {
+                for fraction in [0.5, 0.375] {
+                    let mut at_seam = None;
+                    let a = regeneration_anchor(&entry, JunctionStation { chord: 0, fraction });
+                    for at in [0.25, 0.20, 0.175, 0.325, 0.375, 0.3] {
+                        let b = regeneration_anchor(
+                            &exit,
+                            JunctionStation {
+                                chord: 1,
+                                fraction: at,
+                            },
+                        );
+                        if let Some(points) = prove(a, b) {
+                            at_seam = Some(points);
+                            finish.fraction = at;
+                            eprintln!(
+                                "-158 :0_2 all six exact pilot: entry {fraction}, outbound second chord {at}"
+                            );
+                            break;
+                        }
+                    }
+                    chosen =
+                        Some(at_seam.expect("through pilot qualifies at the exact shared seam"));
+                }
+            } else if request == 3 {
+                let a = regeneration_anchor(&entry, start);
+                let b = regeneration_anchor(
+                    &exit,
+                    JunctionStation {
+                        chord: 1,
+                        fraction: 0.55,
+                    },
+                );
+                let chord = sub(b.point, a.point);
+                let d = chord[0].hypot(chord[2]);
+                // 固定本次采样得到的中间条件，再用生产扫掠和量化求证。
+                let middle = Anchor {
+                    point: [
+                        a.point[0] + 0.55 * chord[0] + 4.0 * chord[2] / d,
+                        a.point[1],
+                        a.point[2] + 0.55 * chord[2] - 4.0 * chord[0] / d,
+                    ],
+                    tangent: [(-0.4f64).cos(), 0.0, (-0.4f64).sin()],
+                    curvature: [0.0; 3],
+                };
+                let b = regeneration_anchor(
+                    &exit,
+                    JunctionStation {
+                        chord: 1,
+                        fraction: 0.575,
+                    },
+                );
+                let chord = sub(b.point, middle.point);
+                let d = chord[0].hypot(chord[2]);
+                let after_corner = Anchor {
+                    point: [
+                        middle.point[0] + 0.5 * chord[0] + 0.25 * chord[2] / d,
+                        middle.point[1],
+                        middle.point[2] + 0.5 * chord[2] - 0.25 * chord[0] / d,
+                    ],
+                    tangent: [(-0.45f64).cos(), 0.0, (-0.45f64).sin()],
+                    curvature: [0.0; 3],
+                };
+                let first = prove(a, middle);
+                let second = prove(middle, after_corner);
+                let third = prove(after_corner, b);
+                eprintln!(
+                    "-158 three-piece left exact six-profile sections: {:?}, {:?}, {:?}",
+                    first.as_ref().map(Vec::len),
+                    second.as_ref().map(Vec::len),
+                    third.as_ref().map(Vec::len)
+                );
+                if let (Some(mut first), Some(second), Some(third)) = (first, second, third) {
+                    let quantize = |point: [f64; 3]| point.map(|x| f64::from(x as f32));
+                    let accepts = |[p, q]: [[f64; 3]; 2], [r, s]: [[f64; 3]; 2]| {
+                        accepts_line_join(direction, sub(q, p), sub(s, r))
+                    };
+                    for next in [second, third] {
+                        assert_eq!(first.last(), next.first());
+                        let incoming = [first[first.len() - 2], first[first.len() - 1]];
+                        let outgoing = [next[0], next[1]];
+                        assert!(accepts(incoming, outgoing));
+                        assert!(accepts(incoming.map(quantize), outgoing.map(quantize)));
+                        first.extend_from_slice(&next[1..]);
+                    }
+                    chosen = Some(first);
+                }
+            } else {
+                // 此来源回归把无灯优先机动接点放在原入口的前一弦。
+                // 由各条编译路径的实际冲突入口检查其边界能否充当准入门。
+                start = JunctionStation {
+                    chord: entry.len() - 3,
+                    fraction: 0.5,
+                };
+                finish = JunctionStation {
+                    chord: 0,
+                    fraction: 0.0,
+                };
+                chosen = prove(
+                    regeneration_anchor(&entry, start),
+                    regeneration_anchor(&exit, finish),
+                );
+            }
+            eprintln!(
+                "-158 source request {request} exact six-profile result {:?}; {reasons:?}; {remaining} work remaining",
+                chosen.as_ref().map(Vec::len)
+            );
+            plans.push(JunctionReplacement {
+                path_id: movement.path.id.clone(),
+                entry: start,
+                exit: finish,
+                points: chosen.expect("pinned exact six-profile proof"),
+                speed_m_s: 1.2,
+            });
+        }
+        plans
     }
 
     fn replay_candidate_for_named_profiles(
@@ -1025,6 +1301,16 @@ mod tests {
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; scoped yield control trial"]
     fn lust_158_scoped_seven_compile_with_source_yield() {
+        scoped_158_source_yield(false);
+    }
+
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at fixed LuST source; joint six-profile trial"]
+    fn lust_158_scoped_six_profile_rejects_early_contact() {
+        scoped_158_source_yield(true);
+    }
+
+    fn scoped_158_source_yield(all_six: bool) {
         use crate::output::{
             emit::junction_regeneration::{JunctionTrial, TrialYield},
             geom::ReportSource,
@@ -1059,18 +1345,26 @@ mod tests {
         let left = by_request(3);
         let unresolved = by_request(4);
         assert_eq!(unresolved.path.internal_edge_ids, ["sumo::-158_4_0"]);
-        let continuation_id =
-            &topology.path_by_connection[&("--30892#2".to_owned(), 2, "--30892#1".to_owned(), 2)];
-        let continuation = topology
-            .maneuver_paths
-            .iter()
-            .find(|path| path.id == *continuation_id)
-            .expect("source priority route continuation");
-        assert_eq!(continuation.internal_edge_ids, ["sumo::-28070_4_2"]);
-        let continuation_yield = requests
-            .source_yield(continuation_id)
-            .expect("complete source continuation requests");
-        assert!(continuation_yield.yield_to.is_empty());
+        let continuation_lanes: &[u32] = if all_six { &[0, 1, 2] } else { &[2] };
+        let mut continuations = Vec::with_capacity(continuation_lanes.len());
+        for &lane in continuation_lanes {
+            let continuation_id = &topology.path_by_connection
+                [&("--30892#2".to_owned(), lane, "--30892#1".to_owned(), lane)];
+            let continuation = topology
+                .maneuver_paths
+                .iter()
+                .find(|path| path.id == *continuation_id)
+                .expect("source priority route continuation");
+            assert_eq!(
+                continuation.internal_edge_ids,
+                [format!("sumo::-28070_4_{lane}")]
+            );
+            let continuation_yield = requests
+                .source_yield(continuation_id)
+                .expect("complete source continuation requests");
+            assert!(continuation_yield.yield_to.is_empty());
+            continuations.push(continuation);
+        }
         let mut ordered = vec![left.path.id.as_str()];
         ordered.extend(
             input
@@ -1087,10 +1381,34 @@ mod tests {
             .find(|profile| profile.id == "sumo:passenger1")
             .expect("passenger1");
         let direction = GeometryDirectionProfile::Balanced2Deg;
-        let replacements = input
-            .plan(&network, direction, &[passenger], &ordered, 1.2)
-            .expect("bounded seven-path geometry plans");
-        let left_plan = &replacements[0];
+        let trial_profiles = if all_six {
+            profiles.rows()
+        } else {
+            std::slice::from_ref(passenger)
+        };
+        let replacements = if all_six {
+            let mut fixed = fixed_six_profile_pilots(&network, &input, trial_profiles);
+            let rest: Vec<_> = ordered
+                .iter()
+                .copied()
+                .filter(|&id| fixed.iter().all(|plan| plan.path_id != id))
+                .collect();
+            let evidence: Vec<_> = trial_profiles.iter().collect();
+            fixed.extend(
+                input
+                    .plan(&network, direction, &evidence, &rest, 1.2)
+                    .expect("two remaining jointly qualified through movements"),
+            );
+            fixed
+        } else {
+            input
+                .plan(&network, direction, &[passenger], &ordered, 1.2)
+                .expect("bounded seven-path geometry plans")
+        };
+        let left_plan = replacements
+            .iter()
+            .find(|plan| plan.path_id == left.path.id)
+            .expect("left path was planned");
         let origin = network.location.canonical_origin().expect("origin");
         let entry = left
             .entry
@@ -1110,19 +1428,20 @@ mod tests {
             .map(|p| distance(p[0], p[1]))
             .sum::<f64>()
             + distance(retained[retained.len() - 1], left_plan.points[0]);
+        let holding = if all_six { 7.25 } else { 5.5 };
         let gate = left_plan
             .points
             .windows(2)
             .position(|points| {
                 progress += distance(points[0], points[1]);
-                progress >= 5.5
+                progress >= holding
             })
             .expect("candidate reaches the upstream wait line")
             + 1;
-        let (artifact, splice) = crate::convert::topology::convert_junction_trial(
+        let trial = crate::convert::topology::convert_junction_trial(
             &network,
             &[],
-            std::slice::from_ref(passenger),
+            trial_profiles,
             direction,
             ReportSource::unverified_unknown(),
             &topology,
@@ -1137,12 +1456,54 @@ mod tests {
                 }),
                 yield_pairs: Vec::new(),
                 excluded_paths: [unresolved.path.id.clone()].into_iter().collect(),
-                continuation_paths: [continuation_id.clone()].into_iter().collect(),
+                continuation_paths: continuations.iter().map(|path| path.id.clone()).collect(),
                 replacements,
             },
-        )
-        .expect("compile and read back the scoped source yield trial");
-        assert_eq!(artifact.counts.maneuver_paths, 8);
+        );
+        if all_six {
+            assert_eq!(
+                trial_profiles
+                    .iter()
+                    .find(|profile| profile.id == "sumo:passenger5")
+                    .expect("longest verified vehicle")
+                    .length,
+                7.0,
+            );
+            let Err(Error::Validation { stage, message }) = trial else {
+                panic!("the seven-path trial must reject upstream contact");
+            };
+            assert_eq!(stage, "junction conflict passage");
+            assert_eq!(
+                message,
+                format!(
+                    "maneuver {:?}: first possible contact at 4170 mm reaches the admission gate at 7383 mm",
+                    left.path.id
+                )
+            );
+            eprintln!("-158 scoped six-profile controlled LFCA rejects: {message}");
+
+            let upstream_id =
+                &topology.path_by_connection[&("-30892#1".to_owned(), 2, "-30892#2".to_owned(), 2)];
+            let upstream = topology
+                .maneuver_paths
+                .iter()
+                .find(|path| path.id == *upstream_id)
+                .expect("source progression into the left-turn entrance");
+            assert_eq!(upstream.internal_edge_ids, ["sumo::-28070_1_2"]);
+            assert_eq!(upstream.exit_edge_id, left.path.entry_edge_id);
+            let upstream_request = requests
+                .binding(upstream_id)
+                .expect("upstream conflict row");
+            assert_eq!(upstream_request.index, 3);
+            assert_eq!(upstream_request.foes, "11110000000");
+            return;
+        }
+        let (artifact, splice) =
+            trial.expect("compile and read back the scoped source yield trial");
+        assert_eq!(
+            artifact.counts.maneuver_paths,
+            7 + continuations.len() as u64
+        );
         assert_eq!(artifact.junction_regeneration.len(), 7);
         let intervals: Vec<_> = splice
             .source_parts
@@ -1171,8 +1532,10 @@ mod tests {
             admitted
                 .iter()
                 .any(|maneuver| lane.id == maneuver.entry.id || lane.id == maneuver.exit.id)
-                || lane.laneflow_id() == continuation.exit_edge_id
-                || continuation.internal_edge_ids.contains(&lane.laneflow_id())
+                || continuations.iter().any(|continuation| {
+                    lane.laneflow_id() == continuation.exit_edge_id
+                        || continuation.internal_edge_ids.contains(&lane.laneflow_id())
+                })
         });
         use crate::convert::routes::compiled::{Network, edge_ordinal};
         use laneflow_static_contract::ManeuverPathOrdinal;
@@ -1207,14 +1570,10 @@ mod tests {
             assert_eq!(route.edge_ids.last(), Some(&path.exit_edge_id));
             chains.insert(path.id.as_str(), chain);
         }
-        let continuation_tail: Vec<_> = continuation
-            .internal_edge_ids
-            .iter()
-            .chain(std::iter::once(&continuation.exit_edge_id))
-            .map(|id| edge_ordinal(&revision, id).expect("compiled source continuation"))
-            .collect();
+
         let obligations = requests.source_yield(&left.path.id).expect("source yield");
         assert_eq!(obligations.yield_to.len(), 3);
+        let left_route = &chains[left.path.id.as_str()];
         for foe in obligations.yield_to {
             let mut priority_route = chains[foe].clone();
             let source_path = topology
@@ -1222,19 +1581,23 @@ mod tests {
                 .iter()
                 .find(|path| path.id == foe)
                 .expect("source priority maneuver");
-            if source_path.exit_edge_id == continuation.entry_edge_id {
-                priority_route.extend_from_slice(&continuation_tail);
+            if let Some(continuation) = continuations
+                .iter()
+                .find(|path| path.entry_edge_id == source_path.exit_edge_id)
+            {
+                let tail = continuation
+                    .internal_edge_ids
+                    .iter()
+                    .chain(std::iter::once(&continuation.exit_edge_id))
+                    .map(|id| edge_ordinal(&revision, id).expect("compiled source continuation"));
+                priority_route.extend(tail);
                 let route = route_network
                     .catalog_route(foe.to_owned(), &priority_route, Vec::new())
                     .expect("bind priority route with the actual downstream continuation");
                 assert_eq!(route.edge_ids.last(), Some(&continuation.exit_edge_id));
             }
             eprintln!("-158 runtime yield to {foe:?}");
-            crate::output::emit::assert_runtime_yield(
-                &revision,
-                &chains[left.path.id.as_str()],
-                &priority_route,
-            );
+            crate::output::emit::assert_runtime_yield(&revision, left_route, &priority_route);
         }
     }
     // 保留本例完整入口、出口、内部续链及请求行。这里的切片仅用于快速调查，
