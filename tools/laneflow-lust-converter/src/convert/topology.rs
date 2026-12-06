@@ -1167,6 +1167,116 @@ mod policy_gate_tests {
         );
     }
 
+    fn assert_route_storage_between_source_gates(
+        grazing_source: &str,
+        profiles: &[VehicleProfile],
+    ) {
+        use crate::convert::arrival::DestinationRoad;
+        use crate::output::emit::junction_regeneration::TrialYield;
+
+        let programs = crate::sumo::parse_tll_static_xml(
+            r#"<additional><tlLogic id="K" type="static" programID="0" offset="0">
+                <phase duration="60" state="G"/>
+              </tlLogic></additional>"#,
+        )
+        .unwrap();
+        for (length, expected_ok) in [(4.5, false), (5.504, false), (5.505, true), (7.0, true)] {
+            let y = 1.805 + 0.006 * length;
+            let following = format!(
+                r#"
+                <edge id="F" from="K" to="f"><lane id="F_0" index="0" length="20" speed="8" shape="{out},{y} {end},{y}"/></edge>
+                <edge id=":K_0" function="internal"><lane id=":K_0_0" index="0" length="5" speed="8" shape="{length},{y} {out},{y}"/></edge>
+                <junction id="f" type="dead_end" intLanes=""/>
+                <junction id="K" type="traffic_light" intLanes=":K_0_0">
+                    <request index="0" response="0" foes="0" cont="0"/>
+                </junction>
+                <connection from="E" to="F" fromLane="0" toLane="0" via=":K_0_0" tl="K" linkIndex="0"/>
+                <connection from=":K_0" to="F" fromLane="0" toLane="0"/>
+                </net>"#,
+                out = length + 5.0,
+                end = length + 25.0
+            );
+            let xml = grazing_source
+                .replace(
+                    r#"<edge id="E" from="J" to="e"><lane id="E_0" index="0" length="20" speed="8" shape="0,1.805 20,1.925"/></edge>"#,
+                    &format!(r#"<edge id="E" from="J" to="K"><lane id="E_0" index="0" length="{length}" speed="8" shape="0,1.805 {length},{y}"/></edge>"#),
+                )
+                .replace("</net>", &following);
+            let mut source = crate::sumo::parse_sumo_network_xml(&xml).unwrap();
+            source.tl_logics.clone_from(&programs);
+            let topology = normalize_junctions(&source, &StubWeldGate::BlockedDomain).unwrap();
+            let binding = |from: &str, to: &str| {
+                topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
+            };
+            let arrival = |lane: &str, position: u32, length_mm: u32| DestinationRoad {
+                reference_lane: lane.to_owned(),
+                length_mm,
+                vehicles_at: [(position, vec![lane.to_owned()])].into_iter().collect(),
+            };
+            let arrivals = Arrivals {
+                roads: [
+                    (
+                        "E".to_owned(),
+                        arrival("E_0", 505, (length * 1_000.0) as u32),
+                    ),
+                    ("F".to_owned(), arrival("F_0", 12_500, 20_000)),
+                ]
+                .into_iter()
+                .collect(),
+                positions: vec![505, 12_500],
+            };
+            let (artifact, _, cuts, splice) = convert_network_packages_inner(
+                &source,
+                &programs,
+                profiles,
+                &TopologyConvertOptions::default(),
+                ReportSource::unverified_unknown(),
+                &arrivals,
+                Some((
+                    &topology,
+                    JunctionTrial {
+                        junctions: &["sumo:J", "sumo:K"],
+                        gate_points: Default::default(),
+                        yield_policy: Some(TrialYield {
+                            version: "shared-road-storage-fixture",
+                            lead_ms: 5_000,
+                            lag_ms: 2_000,
+                            clearance_ms: 500,
+                        }),
+                        yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                        excluded_paths: Default::default(),
+                        continuation_paths: Default::default(),
+                        replacements: Vec::new(),
+                    },
+                )),
+            )
+            .unwrap_or_else(|error| panic!("mixed LFCA for E {length}m: {error}"));
+            let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
+            let routes =
+                compiled::Network::new_with_splice(&revision, &source, &cuts, splice.as_ref())
+                    .unwrap();
+            let record = crate::convert::population::PopulationRecord {
+                population_rank: 0,
+                vehicle_id: "next-gate".to_owned(),
+                type_id: "passenger1".to_owned(),
+                depart: "28800".parse().unwrap(),
+                road_edge_ids: ["W", "E", "F"].into_iter().map(str::to_owned).collect(),
+                source_file_ordinal: 0,
+                source_vehicle_ordinal: 0,
+            };
+            let route = routes.expand_record(&record, 12_500);
+            if expected_ok {
+                route.expect("a farther next gate provides storage");
+            } else {
+                let error = route.expect_err("the next gate caps available storage");
+                assert!(
+                    error.to_string().contains("next gate is too close"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn source_yield_policy_is_compiled_from_published_passages() {
         use crate::output::emit::junction_regeneration::{
@@ -1300,28 +1410,47 @@ mod policy_gate_tests {
                 r#"response="10" foes="10" cont="1""#,
                 r#"response="10" foes="10" cont="0""#,
             );
-        let cut_source = crate::sumo::parse_sumo_network_xml(&cut_source).unwrap();
-        let cut_topology = normalize_junctions(&cut_source, &StubWeldGate::BlockedDomain).unwrap();
-        let binding = |from: &str, to: &str| {
-            cut_topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
-        };
-        for (vehicle, expected_mm, valid) in
-            [("exit-cut-5", 4_949, true), ("exit-cut-188", 505, false)]
-        {
+        let grazing_source = cut_source
+            .replace(r#"shape="-20,0 -5,0""#, r#"shape="-20,1.925 -7,1.847""#)
+            .replace(r#"shape="-5,0 0,0""#, r#"shape="-7,1.847 0,1.805""#)
+            .replace(r#"shape="0,0 20,0""#, r#"shape="0,1.805 20,1.925""#)
+            .replace(r#"shape="0,-20 0,-5""#, r#"shape="-20,0 -7,0""#)
+            .replace(r#"shape="0,-5 0,5""#, r#"shape="-7,0 0,0""#)
+            .replace(r#"shape="0,5 0,20""#, r#"shape="0,0 20,0""#);
+        for (source_xml, vehicle, expected_mm, valid, grazing) in [
+            (&cut_source, "exit-cut-5", 4_949, true, false),
+            (&cut_source, "exit-cut-188", 505, false, false),
+            (&grazing_source, "exit-cut-188", 505, true, true),
+        ] {
+            let cut_source = crate::sumo::parse_sumo_network_xml(source_xml).unwrap();
+            let cut_topology =
+                normalize_junctions(&cut_source, &StubWeldGate::BlockedDomain).unwrap();
+            let binding = |from: &str, to: &str| {
+                cut_topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
+            };
             let position = station_mm(arrival_key(vehicle), 20_000).unwrap();
             assert_eq!(position, expected_mm);
+            let mut vehicles_at = [(position, vec![vehicle.to_owned()])]
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>();
+            let mut positions = vec![position];
+            let farther = 12_500;
+            if grazing {
+                vehicles_at.insert(farther, vec!["past-conflict".to_owned()]);
+                positions.push(farther);
+            }
             let arrivals = Arrivals {
                 roads: [(
                     "E".to_owned(),
                     DestinationRoad {
                         reference_lane: "E_0".to_owned(),
                         length_mm: 20_000,
-                        vehicles_at: [(position, vec![vehicle.to_owned()])].into_iter().collect(),
+                        vehicles_at,
                     },
                 )]
                 .into_iter()
                 .collect(),
-                positions: vec![position],
+                positions,
             };
             let trial = JunctionTrial {
                 junctions: &["sumo:J"],
@@ -1347,8 +1476,8 @@ mod policy_gate_tests {
                 Some((&cut_topology, trial)),
             );
             if valid {
-                let (artifact, _, cuts, _) =
-                    result.expect("yield and arrival share a checked LFCA");
+                let (artifact, _, cuts, splice) =
+                    result.expect("yield and arrival cuts share a checked LFCA");
                 assert_eq!(cuts.lane("sumo:E_0")[0].position_mm, position);
                 let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
                 assert_eq!(
@@ -1358,6 +1487,66 @@ mod policy_gate_tests {
                         .count(EntityKind::ParticipantStream),
                     2
                 );
+                if grazing {
+                    use laneflow_static_contract::ParticipantStreamOrdinal;
+                    use laneflow_static_network::ConflictPathAnchor;
+                    let traffic = revision.traffic();
+                    let route = |id| {
+                        let start = compiled::edge_ordinal(&revision, id).unwrap();
+                        let (stream, path) = (0..2)
+                            .find_map(|i| {
+                                let stream = revision
+                                    .conflict()
+                                    .participant_stream(ParticipantStreamOrdinal::from_raw(i))?;
+                                let path =
+                                    traffic.maneuvers().maneuver_path(stream.maneuver_path())?;
+                                (path.edges().first() == Some(&start)).then_some((stream, path))
+                            })
+                            .unwrap();
+                        let mut edges = path.edges().to_vec();
+                        if id == "sumo:W_0" {
+                            assert_eq!(
+                                stream.passages()[0].exit(),
+                                ConflictPathAnchor::EdgeBoundary(path.edges().len() as u32)
+                            );
+                            edges.extend(
+                                cuts.lane("sumo:E_0").iter().skip(1).map(|cut| {
+                                    compiled::edge_ordinal(&revision, &cut.key).unwrap()
+                                }),
+                            );
+                            edges.push(compiled::edge_ordinal(&revision, "sumo:E_0").unwrap());
+                        }
+                        edges
+                    };
+                    crate::output::emit::assert_runtime_yield(
+                        &revision,
+                        &route("sumo:W_0"),
+                        &route("sumo:S_0"),
+                    );
+                    let routes = compiled::Network::new_with_splice(
+                        &revision,
+                        &cut_source,
+                        &cuts,
+                        splice.as_ref(),
+                    )
+                    .unwrap();
+                    let mut record = crate::convert::population::PopulationRecord {
+                        population_rank: 0,
+                        vehicle_id: vehicle.to_owned(),
+                        type_id: "passenger1".to_owned(),
+                        depart: "28800".parse().unwrap(),
+                        road_edge_ids: vec!["W".to_owned(), "E".to_owned()],
+                        source_file_ordinal: 0,
+                        source_vehicle_ordinal: 0,
+                    };
+                    let Err(error) = routes.expand_record(&record, position) else {
+                        panic!("a vehicle finishing at its clearance anchor cannot clear the gate");
+                    };
+                    assert!(error.to_string().contains("requested arrival ends before there is enough room for conflict clearance"), "{error}");
+                    assert!(routes.expand_record(&record, farther).is_ok());
+                    record.road_edge_ids.remove(0);
+                    assert!(routes.expand_record(&record, position).is_ok());
+                }
             } else {
                 let error = result
                     .err()
@@ -1370,6 +1559,8 @@ mod policy_gate_tests {
                 );
             }
         }
+
+        assert_route_storage_between_source_gates(&grazing_source, &profiles);
 
         // Both priority junctions have to retain their original response pairs
         // in one module. E is the exit from J and the approach to K.

@@ -1335,7 +1335,6 @@ fn read_yield_passages<'a>(
     pairs: &'a [(String, String)],
 ) -> Result<Vec<super::junction_yield::YieldConflict<'a>>> {
     use super::junction_passages::{PassageEdge, PassagePath, plan_conflict};
-    use laneflow_compiler::road_editing::PathAnchorInput;
 
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
     use laneflow_static_network::SpatialBuildOption;
@@ -1433,45 +1432,23 @@ fn read_yield_passages<'a>(
                 "vehicle does not fit upstream of its adopted gate",
             ));
         }
-        let conflict = plan_conflict(
+        conflicts.push(plan_conflict(
             PassagePath {
                 id: yielding,
                 edges: yielding_edges,
                 gate_boundary: *yielding_gate,
+                maneuver_end_boundary: *yielding_count,
                 vehicles: &vehicles,
             },
             PassagePath {
                 id: priority,
                 edges: priority_edges,
                 gate_boundary: *priority_gate,
+                maneuver_end_boundary: *priority_count,
                 vehicles: &vehicles,
             },
             &mut remaining,
-        )?;
-        // LFRE 机动只拥有第一条出口片段。其余片段须参与证明，锚仍须可表达。
-        for (side, &edge_count) in [
-            (&conflict.yielding, yielding_count),
-            (&conflict.priority, priority_count),
-        ] {
-            for anchor in [&side.entry, &side.exit] {
-                let within = match anchor {
-                    PathAnchorInput::Gate(_) => true,
-                    PathAnchorInput::EdgeBoundary { boundary_index } => {
-                        *boundary_index as usize <= edge_count
-                    }
-                    PathAnchorInput::Interior {
-                        path_edge_index, ..
-                    } => (*path_edge_index as usize) < edge_count,
-                };
-                if !within {
-                    return Err(invalid(
-                        side.path,
-                        "yield conflict passage extends past the first published exit fragment",
-                    ));
-                }
-            }
-        }
-        conflicts.push(conflict);
+        )?);
     }
     // 证明用的边表带着进口车道的前缀。发布的锚点按机动自己的边编号。
     for (conflict, (yielding, priority)) in conflicts.iter_mut().zip(pairs) {

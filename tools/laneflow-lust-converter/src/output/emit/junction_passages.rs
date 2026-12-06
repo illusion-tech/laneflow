@@ -27,6 +27,8 @@ pub(super) struct PassagePath<'a, 'geometry> {
     pub edges: &'geometry [PassageEdge<'geometry>],
     /// 作为通道准入依据的机动门，位于此边界的上游侧边末尾。
     pub gate_boundary: u32,
+    /// 此边界之后只提供真实续行的扫掠证据，机动本身不拥有这些片段。
+    pub maneuver_end_boundary: usize,
     pub vehicles: &'geometry [PassageVehicle],
 }
 
@@ -76,7 +78,11 @@ impl<'a> ContactProof<'a> {
 
     /// 核验两侧准入时的车头均在首次可能接触之前，以同一次证明出具冲突通道。
     /// 车尾投影仅用于端点包络和清空，门和通道入口按车头站位比较。
-    pub(super) fn certify(&self, gate_boundaries: [u32; 2]) -> Result<YieldConflict<'a>> {
+    fn certify(
+        &self,
+        gate_boundaries: [u32; 2],
+        maneuver_ends: [usize; 2],
+    ) -> Result<YieldConflict<'a>> {
         let paths = self.stations.each_ref().map(|path| path.id);
         let [yielding, priority] = &self.stations;
         let [left, right] = self.windows_mm();
@@ -85,6 +91,7 @@ impl<'a> ContactProof<'a> {
             yielding: yielding.side(
                 left,
                 gate_boundaries[0],
+                maneuver_ends[0],
                 left_bumpers,
                 [&self.first[0], &self.first_front[0]],
                 paths,
@@ -92,6 +99,7 @@ impl<'a> ContactProof<'a> {
             priority: priority.side(
                 right,
                 gate_boundaries[1],
+                maneuver_ends[1],
                 right_bumpers,
                 [&self.first[1], &self.first_front[1]],
                 paths,
@@ -108,10 +116,21 @@ pub(super) fn plan_conflict<'a>(
     remaining: &mut usize,
 ) -> Result<YieldConflict<'a>> {
     for path in [&yielding, &priority] {
-        gate_boundary_index(path.id, path.edges.len(), path.gate_boundary)?;
+        gate_boundary_index(path.id, path.maneuver_end_boundary, path.gate_boundary)?;
+        if path.maneuver_end_boundary > path.edges.len() {
+            return Err(invalid(
+                path.id,
+                "missing swept geometry inside the maneuver",
+            ));
+        }
     }
-    prove_contact(yielding.geometry(), priority.geometry(), remaining)?
-        .certify([yielding.gate_boundary, priority.gate_boundary])
+    prove_contact(yielding.geometry(), priority.geometry(), remaining)?.certify(
+        [yielding.gate_boundary, priority.gate_boundary],
+        [
+            yielding.maneuver_end_boundary,
+            priority.maneuver_end_boundary,
+        ],
+    )
 }
 
 /// 在规范折线的逐弦恒定姿态下，用全部适用车身证明接触范围。
@@ -398,11 +417,12 @@ impl<'a> PathStations<'a> {
         &self,
         [start, end]: [u64; 2],
         gate_boundary: u32,
+        maneuver_end_boundary: usize,
         bumpers: BumperStations,
         [first, first_front]: [&FirstContact; 2],
         paths: [&str; 2],
     ) -> Result<ConflictSide<'a>> {
-        let gate = gate_boundary_index(self.id, self.boundaries.len() - 1, gate_boundary)?;
+        let gate = gate_boundary_index(self.id, maneuver_end_boundary, gate_boundary)?;
         let gate_mm = self.boundaries[gate];
         if bumpers.first_front_mm <= gate_mm {
             return Err(invalid(
@@ -420,10 +440,21 @@ impl<'a> PathStations<'a> {
         // 仅在全部车头接触下界都在门之后时，将重叠的入口抬到门后的第一毫米。
         let entry = start.max(gate_mm.checked_add(1).ok_or_else(budget)?);
         if entry > bumpers.first_front_mm
-            || entry >= end
             || end < bumpers.last_rear_mm
             || end >= self.boundaries[self.boundaries.len() - 1]
         {
+            return Err(invalid(self.id, "nonpositive or unbounded contact passage"));
+        }
+        let maneuver_end = self.boundaries[maneuver_end_boundary];
+        // 接触包络上端可来自车头。出口切片只能在全程车尾上界严格早于边界时缩短。
+        if end > maneuver_end && bumpers.last_rear_mm >= maneuver_end {
+            return Err(invalid(
+                self.id,
+                "yield conflict passage extends past the first published exit fragment",
+            ));
+        }
+        let end = end.min(maneuver_end);
+        if entry >= end {
             return Err(invalid(self.id, "nonpositive or unbounded contact passage"));
         }
         Ok(ConflictSide {
@@ -778,6 +809,7 @@ mod tests {
             id,
             edges,
             gate_boundary: 1,
+            maneuver_end_boundary: edges.len(),
             vehicles: std::slice::from_ref(&CAR),
         }
     }
@@ -890,7 +922,10 @@ mod tests {
         assert!(right[1] >= right_bumpers.last_rear_mm);
         assert!((8_000..14_500).contains(&left[0]));
         assert!((11_000..18_000).contains(&right[0]));
-        let error = proof.certify([2, 1]).unwrap_err().to_string();
+        let error = proof
+            .certify([2, 1], [a.len(), b.len()])
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("reaches the admission gate at 14500 mm"),
             "{error}"
@@ -909,7 +944,7 @@ mod tests {
         let mut gated_budget = 64;
         let planned =
             plan_conflict(path("left", &a), path("through", &b), &mut gated_budget).unwrap();
-        assert_eq!(proof.certify([1, 1]).unwrap(), planned);
+        assert_eq!(proof.certify([1, 1], [a.len(), b.len()]).unwrap(), planned);
         assert_eq!(budget, gated_budget);
     }
 
@@ -938,12 +973,12 @@ mod tests {
         assert!(hull[0] < gate && gate < bumpers.first_front_mm);
         assert!(hull[1] >= bumpers.last_rear_mm);
 
-        let earlier = proof.certify([1, 1]).unwrap();
+        let earlier = proof.certify([1, 1], [a.len(), b.len()]).unwrap();
         assert_eq!(
             earlier.yielding.entry,
             re::PathAnchorInput::interior(1, (hull[0] - 8_000) as f64 / 1_000.0).unwrap()
         );
-        let clipped = proof.certify([2, 1]).unwrap();
+        let clipped = proof.certify([2, 1], [a.len(), b.len()]).unwrap();
         assert_eq!(
             clipped.yielding.entry,
             re::PathAnchorInput::interior(2, 0.001).unwrap()
@@ -951,6 +986,64 @@ mod tests {
         assert_eq!(clipped.yielding.exit, earlier.yielding.exit);
         assert_eq!(clipped.priority, earlier.priority);
         assert_eq!(clipped.region, earlier.region);
+    }
+
+    #[test]
+    fn exit_fragment_can_end_before_the_front_hull_only_after_rear_clearance() {
+        // 两条近乎平行的路径仅在折角附近擦边。接触站位沿车道的区间短于车身。
+        let straight = [
+            FixtureEdge::new([-20., 0.], [-7., 0.]),
+            FixtureEdge::new([-7., 0.], [20., 0.]),
+        ];
+        let priority = straight.each_ref().map(FixtureEdge::view);
+        for (cut_x, clear) in [(0.0_f32, true), (-2.0, false)] {
+            let mut xs = vec![-20., -7., cut_x];
+            if cut_x < 0. {
+                xs.push(0.);
+            }
+            xs.push(20.);
+            let point = |x: f32| [x, 1.82 + 0.006 * x.abs()];
+            let bend = xs
+                .windows(2)
+                .map(|w| FixtureEdge::new(point(w[0]), point(w[1])))
+                .collect::<Vec<_>>();
+            let yielding = bend.iter().map(FixtureEdge::view).collect::<Vec<_>>();
+            let bounded = path("yielding", &yielding);
+            let through = path("priority", &priority);
+            let proof = prove_contact(bounded.geometry(), through.geometry(), &mut 128).unwrap();
+            let cut_station = u64::from(yielding[0].length_mm) + u64::from(yielding[1].length_mm);
+            assert!(proof.windows_mm()[0][1] > cut_station);
+            assert_eq!(
+                proof.bumper_stations_mm()[0].last_rear_mm < cut_station,
+                clear
+            );
+
+            let result = plan_conflict(
+                PassagePath {
+                    maneuver_end_boundary: 2,
+                    ..bounded
+                },
+                through,
+                &mut 128,
+            );
+            if clear {
+                let full = proof
+                    .certify([1, 1], [yielding.len(), priority.len()])
+                    .unwrap();
+                let clipped = result.unwrap();
+                assert_eq!(clipped.yielding.entry, full.yielding.entry);
+                assert_eq!(clipped.yielding.exit, re::PathAnchorInput::edge_boundary(2));
+                assert_eq!(clipped.priority, full.priority);
+                assert_eq!(clipped.region, full.region);
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("extends past the first published exit fragment")
+                );
+            }
+        }
     }
 
     #[test]
