@@ -16,8 +16,10 @@ use super::{NormalizedTopology, RequestBindings, requests::RequestBinding};
 pub(crate) struct JunctionInput<'a> {
     /// 按来源环顺序投影到与车道一致的规范坐标。
     pub contour: Vec<[f64; 3]>,
+    #[cfg(test)]
     pub approaches: Vec<&'a SumoLane>,
     pub maneuvers: Vec<ManeuverInput<'a>>,
+    fixed_departures: BTreeSet<String>,
 }
 
 pub(crate) struct ManeuverInput<'a> {
@@ -102,15 +104,41 @@ impl<'a> JunctionInput<'a> {
 
         Ok(Some(Self {
             contour,
+            #[cfg(test)]
             approaches,
             maneuvers,
+            fixed_departures: BTreeSet::new(),
         }))
     }
 }
 
 impl JunctionInput<'_> {
+    pub(crate) fn keep_source_departure(&mut self, lane_id: &str) {
+        self.fixed_departures.insert(lane_id.to_owned());
+    }
+
+    pub(crate) fn source_speed_limit(&self) -> Result<f64> {
+        let mut limit = f64::INFINITY;
+        for lane in self
+            .maneuvers
+            .iter()
+            .flat_map(|path| [path.entry, path.exit])
+        {
+            let speed = lane.speed.to_f64()?;
+            if !speed.is_finite() || speed <= 0.0 {
+                return Err(Error::SumoModel(format!(
+                    "invalid approach speed on {:?}",
+                    lane.id
+                )));
+            }
+            limit = limit.min(speed);
+        }
+        Ok(limit)
+    }
+
     /// 为显式选择的来源机动计算接合方案。共享车道在同一方向只取一个接点。
     /// 有限候选失败只表示本轮找不到已核验的接合，不能当成全局无解。
+    #[cfg(test)]
     pub(crate) fn plan(
         &self,
         network: &SumoNetwork,
@@ -311,7 +339,7 @@ impl JunctionInput<'_> {
         let mut replacements = Vec::with_capacity(path_ids.len());
         let mut rejections = Vec::new();
         for (path_id, maneuver, entry, exit, trial_surface, piecewise_turn) in pending {
-            let entry_stations = match departing.get(maneuver.entry.id.as_str()) {
+            let mut entry_stations = match departing.get(maneuver.entry.id.as_str()) {
                 Some(&station) => vec![station],
                 None => attachment_stations(
                     maneuver.entry,
@@ -322,6 +350,10 @@ impl JunctionInput<'_> {
                     false,
                 )?,
             };
+            if self.fixed_departures.contains(&maneuver.path.entry_edge_id) {
+                entry_stations
+                    .retain(|station| station.chord + 2 == entry.len() && station.fraction == 1.0);
+            }
             let exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
                 Some(&station) => vec![station],
                 None => attachment_stations(
@@ -693,6 +725,7 @@ fn regeneration_strip(points: &[[f64; 3]], width: f64, entry: bool) -> Option<Ve
     left.extend(right.into_iter().rev());
     Some(left)
 }
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{

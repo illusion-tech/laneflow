@@ -1,6 +1,6 @@
 //! SUMO 请求矩阵的机动绑定。解码后的冲突与让行记录均为来源证据。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::sumo::net::SumoJunction;
 
@@ -25,11 +25,45 @@ pub(crate) struct SourceYield<'a> {
     pub cont: Option<bool>,
 }
 
+/// 将证据缺口与明确的零义务区分。所有状态都保留原来源，不补写缺侧请求位。
+#[derive(Debug)]
+pub(crate) enum SourceRequestEvidence<'a> {
+    MissingRequest,
+    UnboundRequest,
+    Asymmetric(SourceRequest<'a>),
+    Complete(SourceRequest<'a>),
+}
+
+#[derive(Debug)]
+pub(crate) struct SourceRequest<'a> {
+    pub junction_type: &'a str,
+    /// 原行，含来源路口、内部车道、请求序号和可选的 `cont`。
+    pub binding: &'a RequestBinding,
+    /// 同路口其余机动的双向原位。按请求序排列，显式保留 0 位。
+    pub pairs: Vec<SourceRequestPair<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SourceRequestPair<'a> {
+    /// 与信号转换使用相同的规范化机动身份。
+    pub target_path_id: &'a str,
+    pub source_foe: bool,
+    pub target_foe: bool,
+    pub source_yields: bool,
+    pub target_yields: bool,
+}
+
+#[derive(Clone, Debug)]
+struct BoundRequestJunction {
+    junction_type: String,
+    paths: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RequestBindings {
     by_path: HashMap<String, RequestBinding>,
-    #[cfg(test)]
-    paths_by_junction: HashMap<String, Vec<String>>,
+    by_junction: HashMap<String, BoundRequestJunction>,
+    unbound_paths: HashSet<String>,
 }
 
 impl RequestBindings {
@@ -63,18 +97,31 @@ impl RequestBindings {
                 continue;
             }
             let id = format!("{SUMO_ID_PREFIX}{}", junction.id);
-            if let Some(members) = paths.get(id.as_str())
-                && let Some(bound) = bind(junction, &id, members, &welds)
-            {
-                #[cfg(test)]
-                {
-                    let mut paths = vec![String::new(); bound.len()];
-                    for (path, row) in &bound {
-                        paths[row.index] = path.clone();
-                    }
-                    result.paths_by_junction.insert(id, paths);
+            let Some(members) = paths.get(id.as_str()) else {
+                continue;
+            };
+            if let Some(bound) = bind(junction, &id, members, &welds) {
+                let mut paths = vec![String::new(); bound.len()];
+                for (path, row) in &bound {
+                    paths[row.index] = path.clone();
                 }
+                result.by_junction.insert(
+                    id,
+                    BoundRequestJunction {
+                        junction_type: junction.junction_type.clone(),
+                        paths,
+                    },
+                );
                 result.by_path.extend(bound);
+            } else if junction
+                .requests
+                .as_ref()
+                .is_none_or(|rows| !rows.is_empty())
+            {
+                // Some([]) 表示没有 request 元素，None 表示来源请求解析失败。
+                result
+                    .unbound_paths
+                    .extend(members.iter().map(|path| path.id.clone()));
             }
         }
         result
@@ -84,25 +131,69 @@ impl RequestBindings {
         self.by_path.get(path_id)
     }
 
+    /// 读取完整来源范围的逐机动请求证据。路口类型仅用于标识来源控制，
+    /// 逐相位信号仍以同一机动身份从信号转换结果读取。
+    pub(crate) fn source_request(&self, path_id: &str) -> SourceRequestEvidence<'_> {
+        let Some(binding) = self.binding(path_id) else {
+            return if self.unbound_paths.contains(path_id) {
+                SourceRequestEvidence::UnboundRequest
+            } else {
+                SourceRequestEvidence::MissingRequest
+            };
+        };
+        let junction = &self.by_junction[&binding.junction_id];
+        let pairs: Vec<_> = junction
+            .paths
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != binding.index)
+            .map(|(index, target)| {
+                let target_row = &self.by_path[target];
+                SourceRequestPair {
+                    target_path_id: target,
+                    source_foe: request_bit(&binding.foes, index),
+                    target_foe: request_bit(&target_row.foes, binding.index),
+                    source_yields: request_bit(&binding.response, index),
+                    target_yields: request_bit(&target_row.response, binding.index),
+                }
+            })
+            .collect();
+        let request = SourceRequest {
+            junction_type: &junction.junction_type,
+            binding,
+            pairs,
+        };
+        if request
+            .pairs
+            .iter()
+            .any(|pair| pair.source_foe != pair.target_foe)
+        {
+            SourceRequestEvidence::Asymmetric(request)
+        } else {
+            SourceRequestEvidence::Complete(request)
+        }
+    }
+
     /// 缺少完整请求绑定或让行目标的冲突声明不一致时返回 `None`。
     /// 已明确无需向其他机动让行时，目标列表为空。
     #[cfg(test)]
     pub(crate) fn source_yield(&self, path_id: &str) -> Option<SourceYield<'_>> {
-        let row = self.binding(path_id)?;
-        let paths = self.paths_by_junction.get(&row.junction_id)?;
-        let mut yield_to = Vec::new();
-        for (index, bit) in row.response.bytes().rev().enumerate() {
-            if bit == b'1' {
-                let target = paths.get(index)?.as_str();
-                if self.foes(path_id, target) != Some(true) {
-                    return None;
-                }
-                yield_to.push(target);
+        let request = match self.source_request(path_id) {
+            SourceRequestEvidence::Asymmetric(request)
+            | SourceRequestEvidence::Complete(request) => request,
+            SourceRequestEvidence::MissingRequest | SourceRequestEvidence::UnboundRequest => {
+                return None;
             }
-        }
+        };
+        let yield_to = request
+            .pairs
+            .into_iter()
+            .filter(|pair| pair.source_yields)
+            .map(|pair| (pair.source_foe && pair.target_foe).then_some(pair.target_path_id))
+            .collect::<Option<_>>()?;
         Some(SourceYield {
             yield_to,
-            cont: row.cont,
+            cont: request.binding.cont,
         })
     }
 
@@ -113,10 +204,14 @@ impl RequestBindings {
         if a.junction_id != b.junction_id || a.index == b.index {
             return None;
         }
-        let ab = a.foes.as_bytes()[a.foes.len() - 1 - b.index];
-        let ba = b.foes.as_bytes()[b.foes.len() - 1 - a.index];
-        (ab == ba).then_some(ab == b'1')
+        let ab = request_bit(&a.foes, b.index);
+        let ba = request_bit(&b.foes, a.index);
+        (ab == ba).then_some(ab)
     }
+}
+
+fn request_bit(bits: &str, index: usize) -> bool {
+    bits.as_bytes()[bits.len() - 1 - index] == b'1'
 }
 
 fn bind(
@@ -305,6 +400,126 @@ mod tests {
                 cont: Some(false),
             })
         );
+    }
+
+    #[test]
+    fn request_evidence_keeps_all_peers_and_both_sides_of_asymmetric_foes() {
+        let extra = r#"
+            <edge id="north" from="N" to="J" priority="2">
+                <lane id="north_0" index="0" speed="13.89" length="20.0" shape="6816.88,5747.52 6816.88,5727.52"/>
+            </edge>
+            <edge id=":J_2" function="internal">
+                <lane id=":J_2_0" index="0" speed="13.89" length="1.0" shape="6816.88,5728.52 6816.88,5727.52"/>
+            </edge>
+            <junction id="N" type="dead_end" x="6816.88" y="5747.52" incLanes="" intLanes=""/>
+            <connection from="north" to="east" fromLane="0" toLane="0" via=":J_2_0"/>
+            <connection from=":J_2" to="east" fromLane="0" toLane="0"/>
+        </net>"#;
+        let xml = FIXTURE
+            .replace("</net>", extra)
+            .replace(
+                r#"intLanes=":J_0_0 :J_1_0""#,
+                r#"intLanes=":J_0_0 :J_1_0 :J_2_0""#,
+            )
+            .replace(r#"incLanes="west_0""#, r#"incLanes="west_0 north_0""#)
+            .replace(
+                r#"<request index="0" response="00" foes="00" cont="0"/>"#,
+                r#"<request index="0" response="110" foes="110" cont="1"/>"#,
+            )
+            .replace(
+                r#"<request index="1" response="00" foes="00" cont="0"/>"#,
+                r#"<request index="1" response="001" foes="001" cont="0"/>
+                   <request index="2" response="000" foes="000"/>"#,
+            );
+        let (requests, east, south) = bindings(&xml);
+        let SourceRequestEvidence::Asymmetric(from_east) = requests.source_request(&east) else {
+            panic!("east row should retain its asymmetric evidence");
+        };
+        assert_eq!(from_east.junction_type, "traffic_light");
+        assert_eq!(from_east.binding.cont, Some(true));
+        let third = from_east.pairs[1].target_path_id;
+        assert_eq!(
+            requests.binding(third).unwrap().internal_lane_id,
+            "sumo::J_2_0"
+        );
+        assert_eq!(
+            from_east.pairs,
+            [
+                SourceRequestPair {
+                    target_path_id: &south,
+                    source_foe: true,
+                    target_foe: true,
+                    source_yields: true,
+                    target_yields: true,
+                },
+                SourceRequestPair {
+                    target_path_id: third,
+                    source_foe: true,
+                    target_foe: false,
+                    source_yields: true,
+                    target_yields: false,
+                },
+            ]
+        );
+
+        let SourceRequestEvidence::Asymmetric(from_third) = requests.source_request(third) else {
+            panic!("third row should retain the opposite asymmetric evidence");
+        };
+        assert_eq!(from_third.binding.cont, None);
+        assert_eq!(
+            from_third.pairs[0],
+            SourceRequestPair {
+                target_path_id: &east,
+                source_foe: false,
+                target_foe: true,
+                source_yields: false,
+                target_yields: true,
+            }
+        );
+        let SourceRequestEvidence::Complete(from_south) = requests.source_request(&south) else {
+            panic!("south row should be complete");
+        };
+        assert_eq!(
+            from_south.pairs[1],
+            SourceRequestPair {
+                target_path_id: third,
+                source_foe: false,
+                target_foe: false,
+                source_yields: false,
+                target_yields: false,
+            }
+        );
+    }
+
+    #[test]
+    fn request_evidence_distinguishes_missing_rows_from_incomplete_binding() {
+        let missing = FIXTURE
+            .lines()
+            .filter(|line| !line.contains("<request "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (requests, east, _) = bindings(&missing);
+        assert!(matches!(
+            requests.source_request(&east),
+            SourceRequestEvidence::MissingRequest
+        ));
+
+        let incomplete = FIXTURE.replacen(
+            r#"<request index="0" response="00" foes="00" cont="0"/>"#,
+            "",
+            1,
+        );
+        let malformed = FIXTURE.replacen(r#"cont="0""#, r#"cont="bad""#, 1);
+        for xml in [incomplete, malformed] {
+            let (requests, east, south) = bindings(&xml);
+            for path in [&east, &south] {
+                assert!(matches!(
+                    requests.source_request(path),
+                    SourceRequestEvidence::UnboundRequest
+                ));
+                assert!(requests.binding(path).is_none());
+            }
+        }
     }
 
     #[test]

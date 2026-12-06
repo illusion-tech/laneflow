@@ -121,7 +121,6 @@ pub struct SumoJunction {
     pub id: String,
     pub junction_type: String,
     pub int_lane_ids: Vec<String>,
-    #[cfg(test)]
     pub(super) shape_raw: Option<String>,
     /// 请求属性解析失败时仅使本路口的交叉旁证不可用。
     pub(crate) requests: Option<Vec<SumoRequest>>,
@@ -136,7 +135,6 @@ pub(crate) struct SumoRequest {
 }
 
 impl SumoJunction {
-    #[cfg(test)]
     /// 读取来源轮廓。几何重生成以前的拓扑路径不依赖可选轮廓。
     pub(crate) fn shape(&self) -> crate::Result<Option<Vec<(ExactDecimal, ExactDecimal)>>> {
         self.shape_raw

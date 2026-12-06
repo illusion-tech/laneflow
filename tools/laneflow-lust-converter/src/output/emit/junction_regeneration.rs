@@ -7,6 +7,7 @@ use crate::{
     Error, Result,
     convert::{
         arrival::Arrivals,
+        junction::{RequestBindings, requests::SourceRequestEvidence},
         signals::{SignalArmAuthority, SignalGreenAuthority},
     },
     output::{
@@ -511,7 +512,7 @@ impl JunctionTrial<'_> {
 
     /// 联合编译所选来源路口的机动和使用方，保留可表达的源灯控。
     pub(crate) fn compile(
-        mut self,
+        self,
         traffic: &mut TrafficPackage,
         spatial: &mut SpatialPackage,
         internal: &mut HashSet<String>,
@@ -637,102 +638,337 @@ impl JunctionTrial<'_> {
                 "missing source surface for published sweep",
             ));
         }
-        let comparison = compare_replacements(traffic, spatial, &self.replacements)?;
-        let surfaces: Vec<_> = self
-            .replacements
-            .iter_mut()
-            .filter_map(|plan| {
-                plan.sweep_surface
-                    .take()
-                    .map(|rings| (plan.path_id.clone(), rings))
-            })
-            .collect();
-        let original_arrival_geometry =
-            original_arrival_geometry(traffic, spatial, source.arrivals);
-        let splice = splice(
+        compile_regenerated(
+            RegenerationPlan {
+                scope: RegenerationScope::Trial(junction),
+                replacements: self.replacements,
+                gate_points: self.gate_points,
+                yield_policy: self.yield_policy,
+                yield_pairs: self.yield_pairs,
+                requests: None,
+            },
             traffic,
             spatial,
             internal,
-            self.replacements,
-            &self.gate_points,
-        )?;
-        add_split_gates(traffic, &splice, &self.gate_points)?;
-        if self.yield_policy.is_some() {
-            add_yield_entry_gates(traffic, &self.yield_pairs)?;
-        }
-        let connector_ids: HashSet<_> = splice
-            .connectors
-            .values()
-            .flatten()
-            .map(String::as_str)
-            .collect();
-        let approved = spatial
-            .edges
-            .iter()
-            .filter(|edge| connector_ids.contains(edge.traffic_edge_id.as_str()))
-            .map(|edge| {
-                Ok((
-                    edge.traffic_edge_id.clone(),
-                    approved_curve(&edge.centerline.points)?,
-                ))
-            })
-            .collect::<Result<HashMap<_, _>>>()?;
-        let compile = |yield_policy| {
-            super::compile_network_lfca_inner(
-                traffic,
-                spatial,
-                None,
-                internal,
-                source.arrivals,
-                source.pinned_layout,
-                super::CompileGeometry {
-                    direction,
-                    requests: None,
-                    regeneration: Some(super::RegeneratedGeometry {
-                        curves: &approved,
-                        source_parts: &splice.source_parts,
-                        original_arrival_geometry: &original_arrival_geometry,
-                        yield_policy,
-                    }),
-                },
-            )
-        };
-        let (mut artifacts, mut cuts) = compile(None)?;
-        if let Some(timing) = self.yield_policy {
-            let conflicts = read_yield_passages(&artifacts, &cuts, traffic, &self.yield_pairs)?;
-            let gap = super::junction_yield::YieldGap {
-                version: timing.version,
-                minimum_lead_gap_ms: timing.lead_ms,
-                minimum_lag_gap_ms: timing.lag_ms,
-                clearance_buffer_ms: timing.clearance_ms,
-            };
-            (artifacts, cuts) = compile(Some((&conflicts, gap)))?;
-            let published = read_yield_passages(&artifacts, &cuts, traffic, &self.yield_pairs)?;
-            if published != conflicts {
-                return Err(invalid(
-                    junction,
-                    "conflict passages changed in the published LFCA",
-                ));
-            }
-        }
-        verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;
-        // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
-        artifacts.junction_regeneration = comparison
-            .into_iter()
-            .map(|(id, mut record)| {
-                record.connectors.clone_from(&splice.connectors[&id]);
-                (id, record)
-            })
-            .collect();
-        Ok((artifacts, cuts, splice))
+            source,
+            direction,
+        )
     }
 }
 
-fn retain_source_signals(
-    signals: &mut Signals,
+pub(crate) struct FullJunctionRegeneration<'a> {
+    pub replacements: Vec<JunctionReplacement>,
+    pub gate_points: BTreeMap<String, usize>,
+    pub yield_policy: Option<TrialYield<'a>>,
+}
+
+enum RegenerationScope<'a> {
+    Trial(&'a str),
+    FullNetwork,
+}
+
+impl RegenerationScope<'_> {
+    fn label(&self) -> &str {
+        match self {
+            Self::Trial(id) => id,
+            Self::FullNetwork => "full network",
+        }
+    }
+}
+
+struct RegenerationPlan<'a> {
+    scope: RegenerationScope<'a>,
+    replacements: Vec<JunctionReplacement>,
+    gate_points: BTreeMap<String, usize>,
+    yield_policy: Option<TrialYield<'a>>,
+    yield_pairs: Vec<(String, String)>,
+    requests: Option<(&'a RequestBindings, bool)>,
+}
+
+/// 整网前检在生成前、发射前使用同一份完整来源控制证据。
+pub(crate) fn qualify_full_network_source(
+    maneuver_paths: &[ManeuverPath],
+    signals: &Signals,
+    phase_authority: &[SignalArmAuthority],
+    requests: &RequestBindings,
+) -> Result<Vec<(String, String)>> {
+    let paths: HashSet<_> = maneuver_paths.iter().map(|path| path.id.as_str()).collect();
+    check_source_signal_scope(signals, &paths, phase_authority)?;
+    let mut yields = Vec::new();
+    for path in maneuver_paths {
+        let request = match requests.source_request(&path.id) {
+            SourceRequestEvidence::Complete(request) => request,
+            SourceRequestEvidence::MissingRequest => {
+                return Err(invalid(&path.id, "missing source request row"));
+            }
+            SourceRequestEvidence::UnboundRequest => {
+                return Err(invalid(&path.id, "unbound source request matrix"));
+            }
+            SourceRequestEvidence::Asymmetric(request) => {
+                let pair = request
+                    .pairs
+                    .iter()
+                    .find(|pair| pair.source_foe != pair.target_foe)
+                    .expect("asymmetric evidence contains an asymmetric pair");
+                return Err(invalid(
+                    &path.id,
+                    &format!(
+                        "asymmetric source foes with {:?} at {:?}/{}: {} versus {}",
+                        pair.target_path_id,
+                        request.binding.junction_id,
+                        request.binding.index,
+                        pair.source_foe,
+                        pair.target_foe,
+                    ),
+                ));
+            }
+        };
+        if !matches!(
+            request.junction_type,
+            "priority" | "traffic_light" | "unregulated"
+        ) {
+            return Err(invalid(
+                &path.id,
+                &format!(
+                    "unsupported source junction control {:?}",
+                    request.junction_type
+                ),
+            ));
+        }
+        for pair in request.pairs {
+            if !paths.contains(pair.target_path_id) {
+                return Err(invalid(
+                    &path.id,
+                    &format!("missing source request peer {:?}", pair.target_path_id),
+                ));
+            }
+            if pair.source_yields {
+                if !pair.source_foe || !pair.target_foe || pair.target_yields {
+                    return Err(invalid(
+                        &path.id,
+                        &format!(
+                            "source yield to {:?} lacks a unilateral paired conflict",
+                            pair.target_path_id
+                        ),
+                    ));
+                }
+                yields.push((path.id.clone(), pair.target_path_id.to_owned()));
+            }
+        }
+    }
+    if !yields.is_empty() && !signals.maneuver_gates.is_empty() {
+        return Err(invalid(
+            "full network",
+            "source signals and unsignalized yield require verified separate control",
+        ));
+    }
+    Ok(yields)
+}
+
+/// 将完整来源网络与所有机动接合，只有最终制品的整网资格通过后才返回 LFCA。
+pub(crate) fn compile_full_network(
+    plan: FullJunctionRegeneration<'_>,
+    traffic: &mut TrafficPackage,
+    spatial: &mut SpatialPackage,
+    internal: &mut HashSet<String>,
+    source: JunctionTrialSource<'_>,
+    direction: laneflow_compiler::GeometryDirectionProfile,
+    requests: (&RequestBindings, bool),
+) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
+    validate_complete_replacements(&traffic.maneuver_paths, &plan.replacements)?;
+    let yield_pairs = qualify_full_network_source(
+        &traffic.maneuver_paths,
+        &traffic.signals,
+        source.phase_authority,
+        requests.0,
+    )?;
+    let yield_policy = if yield_pairs.is_empty() {
+        None
+    } else {
+        Some(
+            plan.yield_policy
+                .ok_or_else(|| invalid("full network", "source yield has no qualified timing"))?,
+        )
+    };
+    let yielding_paths: HashSet<_> = yield_pairs.iter().map(|pair| pair.0.as_str()).collect();
+    if let Some(path) = plan.gate_points.keys().find(|id| {
+        !yielding_paths.contains(id.as_str())
+            || requests.0.binding(id).and_then(|row| row.cont) != Some(true)
+    }) {
+        return Err(invalid(
+            path,
+            "interior yield gate lacks source continuation authority",
+        ));
+    }
+    compile_regenerated(
+        RegenerationPlan {
+            scope: RegenerationScope::FullNetwork,
+            replacements: plan.replacements,
+            gate_points: plan.gate_points,
+            yield_policy,
+            yield_pairs,
+            requests: Some(requests),
+        },
+        traffic,
+        spatial,
+        internal,
+        source,
+        direction,
+    )
+}
+
+fn validate_complete_replacements(
+    paths: &[ManeuverPath],
+    replacements: &[JunctionReplacement],
+) -> Result<()> {
+    if paths.is_empty() {
+        return Err(invalid("full network", "no source maneuvers"));
+    }
+    let mut incoming: HashSet<_> = paths.iter().map(|path| path.id.as_str()).collect();
+    if incoming.len() != paths.len() {
+        return Err(invalid(
+            "full network",
+            "duplicate source maneuver identity",
+        ));
+    }
+    let mut seen = HashSet::with_capacity(replacements.len());
+    for replacement in replacements {
+        let id = replacement.path_id.as_str();
+        if !seen.insert(id) {
+            return Err(invalid(id, "duplicate replacement"));
+        }
+        if !incoming.remove(id) {
+            return Err(invalid(id, "replacement has no source maneuver"));
+        }
+        if replacement.sweep_surface.is_none() {
+            return Err(invalid(id, "missing source surface for published sweep"));
+        }
+    }
+    if let Some(path) = paths
+        .iter()
+        .find(|path| incoming.contains(path.id.as_str()))
+    {
+        return Err(invalid(&path.id, "missing full-network replacement"));
+    }
+    Ok(())
+}
+
+fn require_complete_published_interactions(splice: &JunctionSplice) -> Result<()> {
+    // 单条车型扫掠与指定让行通道尚不能穷尽全部使用方和空间邻道的交会。
+    Err(invalid(
+        "full network",
+        &format!(
+            "missing published all-user meeting and contact comparison for {} regenerated maneuvers",
+            splice.connectors.len()
+        ),
+    ))
+}
+
+fn compile_regenerated(
+    RegenerationPlan {
+        scope,
+        mut replacements,
+        gate_points,
+        yield_policy,
+        yield_pairs,
+        requests,
+    }: RegenerationPlan<'_>,
+    traffic: &mut TrafficPackage,
+    spatial: &mut SpatialPackage,
+    internal: &mut HashSet<String>,
+    source: JunctionTrialSource<'_>,
+    direction: laneflow_compiler::GeometryDirectionProfile,
+) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
+    let comparison = compare_replacements(traffic, spatial, &replacements)?;
+    let surfaces: Vec<_> = replacements
+        .iter_mut()
+        .filter_map(|plan| {
+            plan.sweep_surface
+                .take()
+                .map(|rings| (plan.path_id.clone(), rings))
+        })
+        .collect();
+    let original_arrival_geometry = original_arrival_geometry(traffic, spatial, source.arrivals);
+    let splice = splice(traffic, spatial, internal, replacements, &gate_points)?;
+    add_split_gates(traffic, &splice, &gate_points)?;
+    if yield_policy.is_some() {
+        add_yield_entry_gates(traffic, &yield_pairs)?;
+    }
+    let connector_ids: HashSet<_> = splice
+        .connectors
+        .values()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let approved = spatial
+        .edges
+        .iter()
+        .filter(|edge| connector_ids.contains(edge.traffic_edge_id.as_str()))
+        .map(|edge| {
+            Ok((
+                edge.traffic_edge_id.clone(),
+                approved_curve(&edge.centerline.points)?,
+            ))
+        })
+        .collect::<Result<HashMap<_, _>>>()?;
+    let compile = |yield_policy| {
+        super::compile_network_lfca_inner(
+            traffic,
+            spatial,
+            None,
+            internal,
+            source.arrivals,
+            source.pinned_layout,
+            super::CompileGeometry {
+                direction,
+                requests,
+                regeneration: Some(super::RegeneratedGeometry {
+                    curves: &approved,
+                    source_parts: &splice.source_parts,
+                    original_arrival_geometry: &original_arrival_geometry,
+                    yield_policy,
+                }),
+            },
+        )
+    };
+    let (mut artifacts, mut cuts) = compile(None)?;
+    if let Some(timing) = yield_policy {
+        let conflicts = read_yield_passages(&artifacts, &cuts, traffic, &yield_pairs)?;
+        let gap = super::junction_yield::YieldGap {
+            version: timing.version,
+            minimum_lead_gap_ms: timing.lead_ms,
+            minimum_lag_gap_ms: timing.lag_ms,
+            clearance_buffer_ms: timing.clearance_ms,
+        };
+        (artifacts, cuts) = compile(Some((&conflicts, gap)))?;
+        let published = read_yield_passages(&artifacts, &cuts, traffic, &yield_pairs)?;
+        if published != conflicts {
+            return Err(invalid(
+                scope.label(),
+                "conflict passages changed in the published LFCA",
+            ));
+        }
+    }
+    verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;
+    if matches!(scope, RegenerationScope::FullNetwork) {
+        require_complete_published_interactions(&splice)?;
+    }
+    // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
+    artifacts.junction_regeneration = comparison
+        .into_iter()
+        .map(|(id, mut record)| {
+            record.connectors.clone_from(&splice.connectors[&id]);
+            (id, record)
+        })
+        .collect();
+    Ok((artifacts, cuts, splice))
+}
+
+fn check_source_signal_scope(
+    signals: &Signals,
     paths: &HashSet<&str>,
     phase_authority: &[SignalArmAuthority],
-) -> Result<()> {
+) -> Result<(HashSet<String>, HashSet<String>)> {
     let mut stop_ids = HashSet::new();
     let mut group_ids = HashSet::new();
     for gate in &signals.maneuver_gates {
@@ -788,6 +1024,15 @@ fn retain_source_signals(
         ));
     }
 
+    Ok((stop_ids, group_ids))
+}
+
+fn retain_source_signals(
+    signals: &mut Signals,
+    paths: &HashSet<&str>,
+    phase_authority: &[SignalArmAuthority],
+) -> Result<()> {
+    let (stop_ids, group_ids) = check_source_signal_scope(signals, paths, phase_authority)?;
     signals
         .maneuver_gates
         .retain(|gate| paths.contains(gate.maneuver_path_id.as_str()));
@@ -1284,6 +1529,55 @@ fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_network_requires_exact_replacement_coverage_and_source_surfaces() {
+        let paths = ["path-a", "path-b"].map(|id| ManeuverPath {
+            id: id.to_owned(),
+            movement_id: "movement".to_owned(),
+            entry_edge_id: "entry".to_owned(),
+            exit_edge_id: "exit".to_owned(),
+            internal_edge_ids: Vec::new(),
+        });
+        let replacement = |id: &str, with_surface: bool| JunctionReplacement {
+            path_id: id.to_owned(),
+            entry: JunctionStation {
+                chord: 0,
+                fraction: 1.0,
+            },
+            exit: JunctionStation {
+                chord: 0,
+                fraction: 0.0,
+            },
+            points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            speed_m_s: 1.0,
+            sweep_surface: with_surface
+                .then(|| std::array::from_fn(|_| vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])),
+        };
+        for (plans, reason) in [
+            (
+                vec![replacement("path-a", true)],
+                "missing full-network replacement",
+            ),
+            (
+                vec![replacement("path-a", true), replacement("path-a", true)],
+                "duplicate replacement",
+            ),
+            (
+                vec![replacement("path-a", true), replacement("extra", true)],
+                "replacement has no source maneuver",
+            ),
+            (
+                vec![replacement("path-a", true), replacement("path-b", false)],
+                "missing source surface for published sweep",
+            ),
+        ] {
+            let error = validate_complete_replacements(&paths, &plans).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        let plans = [replacement("path-b", true), replacement("path-a", true)];
+        validate_complete_replacements(&paths, &plans).unwrap();
+    }
 
     #[test]
     fn same_chord_can_be_clipped_at_both_ends() {
