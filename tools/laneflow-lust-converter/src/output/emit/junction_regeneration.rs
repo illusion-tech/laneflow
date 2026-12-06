@@ -14,8 +14,8 @@ use crate::{
     output::{
         digest::hex_sha256,
         model::{
-            Centerline, LaneEdge, ManeuverGate, ManeuverPath, SignalControl, Signals, SpatialEdge,
-            SpatialPackage, StopLine, TrafficPackage,
+            Centerline, LaneEdge, ManeuverGate, ManeuverPath, Movement, SignalControl, Signals,
+            SpatialEdge, SpatialPackage, StopLine, TrafficPackage,
         },
         report::RegeneratedManeuver,
         source_shape::measure_regenerated,
@@ -624,11 +624,13 @@ impl JunctionTrial<'_> {
             })
             .collect();
         retain_source_signals(&mut traffic.signals, &paths, source.phase_authority)?;
-        if self.yield_policy.is_some() && !traffic.signals.maneuver_gates.is_empty() {
-            return Err(invalid(
-                junction,
-                "isolated yield policy requires an uncontrolled source junction",
-            ));
+        if self.yield_policy.is_some() {
+            require_separate_yield_owners(
+                &traffic.maneuver_paths,
+                &traffic.movements,
+                &traffic.signals,
+                &self.yield_pairs,
+            )?;
         }
         traffic
             .lane_graph
@@ -708,6 +710,7 @@ struct RegenerationPlan<'a> {
 /// 整网前检在生成前、发射前使用同一份完整来源控制证据。
 pub(crate) fn qualify_full_network_source(
     maneuver_paths: &[ManeuverPath],
+    movements: &[Movement],
     signals: &Signals,
     phase_authority: &[SignalArmAuthority],
     requests: &RequestBindings,
@@ -776,13 +779,47 @@ pub(crate) fn qualify_full_network_source(
             }
         }
     }
-    if !yields.is_empty() && !signals.maneuver_gates.is_empty() {
-        return Err(invalid(
-            "full network",
-            "source signals and unsignalized yield require verified separate control",
-        ));
-    }
+    require_separate_yield_owners(maneuver_paths, movements, signals, &yields)?;
     Ok(yields)
+}
+
+fn require_separate_yield_owners(
+    paths: &[ManeuverPath],
+    movements: &[Movement],
+    signals: &Signals,
+    yield_pairs: &[(String, String)],
+) -> Result<()> {
+    if yield_pairs.is_empty() || signals.maneuver_gates.is_empty() {
+        return Ok(());
+    }
+    let movement_owners: HashMap<_, _> = movements
+        .iter()
+        .map(|row| (row.id.as_str(), row.junction_id.as_str()))
+        .collect();
+    let by_id: HashMap<_, _> = paths.iter().map(|path| (path.id.as_str(), path)).collect();
+    let owner = |id: &str| {
+        by_id
+            .get(id)
+            .and_then(|path| movement_owners.get(path.movement_id.as_str()))
+            .copied()
+            .ok_or_else(|| invalid(id, "missing source control owner"))
+    };
+    let signal_owners = signals
+        .maneuver_gates
+        .iter()
+        .map(|gate| owner(&gate.maneuver_path_id))
+        .collect::<Result<HashSet<_>>>()?;
+    for (yielding, priority) in yield_pairs {
+        let from = owner(yielding)?;
+        let to = owner(priority)?;
+        if from != to || signal_owners.contains(from) {
+            return Err(invalid(
+                yielding,
+                "source yield is not isolated from a source signal at its junction",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 将完整来源网络与所有机动接合，只有最终制品的整网资格通过后才返回 LFCA。
@@ -804,6 +841,7 @@ pub(crate) fn compile_full_network(
     validate_complete_replacements(&traffic.maneuver_paths, &plan.replacements)?;
     let yield_pairs = qualify_full_network_source(
         &traffic.maneuver_paths,
+        &traffic.movements,
         &traffic.signals,
         trial_source.phase_authority,
         requests.0,
@@ -1030,6 +1068,10 @@ fn check_source_signal_scope(
 ) -> Result<(HashSet<String>, HashSet<String>)> {
     let mut stop_ids = HashSet::new();
     let mut group_ids = HashSet::new();
+    let source_arms: HashSet<_> = phase_authority
+        .iter()
+        .map(|arm| (arm.maneuver_path_id.as_str(), arm.signal_group_id.as_str()))
+        .collect();
     for gate in &signals.maneuver_gates {
         if !paths.contains(gate.maneuver_path_id.as_str()) {
             continue;
@@ -1041,7 +1083,15 @@ fn check_source_signal_scope(
             ));
         }
         stop_ids.insert(gate.stop_line_id.clone());
-        group_ids.extend(gate.signal_control.group_id().map(str::to_owned));
+        if let Some(group) = gate.signal_control.group_id() {
+            if !source_arms.contains(&(gate.maneuver_path_id.as_str(), group)) {
+                return Err(invalid(
+                    &gate.id,
+                    "missing source signal phase authority for gate",
+                ));
+            }
+            group_ids.insert(group.to_owned());
+        }
     }
 
     for gate in &signals.maneuver_gates {
@@ -1296,9 +1346,16 @@ fn read_yield_passages<'a>(
         .ok_or_else(|| invalid("yield", "missing LFCA lane geometry"))?;
     let lengths = revision.traffic().lane_lengths_millimetres();
     let vehicles = canonical_vehicle_bodies(traffic)?;
+    let participants: HashSet<_> = pairs
+        .iter()
+        .flat_map(|(yielding, priority)| [yielding.as_str(), priority.as_str()])
+        .collect();
     let mut geometry = HashMap::new();
     for gate in &traffic.signals.maneuver_gates {
         let id = &gate.maneuver_path_id;
+        if !participants.contains(id.as_str()) {
+            continue;
+        }
         let path = traffic
             .maneuver_paths
             .iter()
@@ -1396,6 +1453,7 @@ pub(super) fn add_yield_policy(
                     .copied()
                     .ok_or_else(|| invalid(id, "gate has no stop line"))?,
                 transition_index: gate.transition_index,
+                signal_bound: gate.signal_control.group_id().is_some(),
             })
         })
         .collect::<Result<Vec<_>>>()?;
