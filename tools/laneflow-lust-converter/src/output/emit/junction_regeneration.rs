@@ -25,6 +25,8 @@ pub(crate) use junction_interactions::FixedExternalContact;
 
 mod windows;
 
+pub(crate) use windows::SourceWindowBaseline;
+
 type Point = [f64; 3];
 type SourceSweepSurface = [Vec<[f64; 2]>; 3];
 
@@ -438,7 +440,7 @@ fn locate(points: &[Point], station: JunctionStation, id: &str) -> Result<Locate
     })
 }
 
-pub(super) fn source_station_at(
+pub(crate) fn source_station_at(
     points: &[Point],
     declared_length: f64,
     station: JunctionStation,
@@ -684,13 +686,14 @@ pub(crate) struct FullJunctionSource<'a> {
     pub network: &'a crate::sumo::SumoNetwork,
     pub welds: &'a [crate::convert::junction::StubWeldRecord],
     pub requests: (&'a RequestBindings, bool),
+    pub window_baseline: &'a SourceWindowBaseline<'a>,
 }
 
 enum RegenerationScope<'a> {
     Trial(&'a str),
     FullNetwork {
         traces: &'a junction_interactions::SourceTraceSet,
-        original: (&'a TrafficPackage, &'a SpatialPackage),
+        window_baseline: &'a SourceWindowBaseline<'a>,
     },
 }
 
@@ -842,6 +845,7 @@ pub(crate) fn compile_full_network(
         network,
         welds,
         requests,
+        window_baseline,
     } = source;
     validate_complete_replacements(&traffic.maneuver_paths, &plan.replacements)?;
     let yield_pairs = qualify_full_network_source(
@@ -866,7 +870,7 @@ pub(crate) fn compile_full_network(
             RegenerationPlan {
                 scope: RegenerationScope::FullNetwork {
                     traces: &traces,
-                    original: (traffic, spatial),
+                    window_baseline,
                 },
                 replacements,
                 gate_points: plan.gate_points.clone(),
@@ -1080,7 +1084,11 @@ fn compile_regenerated(
         }
     }
     verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;
-    if let RegenerationScope::FullNetwork { traces, original } = scope {
+    if let RegenerationScope::FullNetwork {
+        traces,
+        window_baseline,
+    } = scope
+    {
         use crate::convert::routes::compiled::checked_revision_with_spatial;
         use laneflow_static_network::SpatialBuildOption;
 
@@ -1090,7 +1098,7 @@ fn compile_regenerated(
         )?;
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
         junction_interactions::verify(&published, &yield_pairs)?;
-        windows::verify(original, source, direction, &revision, &cuts)?;
+        window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
     artifacts.junction_regeneration = comparison

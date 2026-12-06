@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::{
     Error, Result,
     output::{
-        emit::junction_regeneration::{FixedExternalContact, JunctionReplacement, JunctionStation},
+        emit::junction_regeneration::{
+            FixedExternalContact, JunctionReplacement, JunctionStation, source_station_at,
+        },
         model::{ManeuverPath, Movement},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
@@ -20,6 +22,7 @@ pub(crate) struct JunctionInput<'a> {
     pub approaches: Vec<&'a SumoLane>,
     pub maneuvers: Vec<ManeuverInput<'a>>,
     fixed_departures: BTreeSet<String>,
+    source_windows: BTreeMap<String, [f64; 2]>,
 }
 
 pub(crate) struct ManeuverInput<'a> {
@@ -113,6 +116,7 @@ impl<'a> JunctionInput<'a> {
             approaches,
             maneuvers,
             fixed_departures: BTreeSet::new(),
+            source_windows: BTreeMap::new(),
         }))
     }
 }
@@ -120,6 +124,16 @@ impl<'a> JunctionInput<'a> {
 impl JunctionInput<'_> {
     pub(crate) fn keep_source_departure(&mut self, lane_id: &str) {
         self.fixed_departures.insert(lane_id.to_owned());
+    }
+
+    pub(super) fn keep_source_windows(&mut self, extents: &BTreeMap<&str, [f64; 2]>) {
+        for maneuver in &self.maneuvers {
+            for lane in [&maneuver.path.entry_edge_id, &maneuver.path.exit_edge_id] {
+                if let Some(&extent) = extents.get(lane.as_str()) {
+                    self.source_windows.insert(lane.clone(), extent);
+                }
+            }
+        }
     }
 
     pub(crate) fn source_speed_limit(&self) -> Result<f64> {
@@ -388,7 +402,7 @@ impl JunctionInput<'_> {
                 entry_stations
                     .retain(|station| station.chord + 2 == entry.len() && station.fraction == 1.0);
             }
-            let exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
+            let mut exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
                 Some(&station) => vec![station],
                 None => attachment_stations(
                     maneuver.exit,
@@ -400,6 +414,12 @@ impl JunctionInput<'_> {
                     constraints.fixed_external.map(|_| NEAR_EXIT_PREFIXES),
                 )?,
             };
+            if let Some(&[_, latest]) = self.source_windows.get(&maneuver.path.entry_edge_id) {
+                retain_source_window(&mut entry_stations, &entry, maneuver.entry, latest, true)?;
+            }
+            if let Some(&[earliest, _]) = self.source_windows.get(&maneuver.path.exit_edge_id) {
+                retain_source_window(&mut exit_stations, &exit, maneuver.exit, earliest, false)?;
+            }
             const PROOF_WORK_LIMIT: usize = 1_000_000;
             let mut sweeps = SweepResults::default();
             let mut work = 8_000_000;
@@ -633,6 +653,33 @@ fn attachment_stations(
     Ok(stations)
 }
 
+/// 仅排除裁切必然移除原窗口站位的接点。保留候选仍须通过完整制品读回。
+fn retain_source_window(
+    stations: &mut Vec<JunctionStation>,
+    points: &[[f64; 3]],
+    lane: &SumoLane,
+    limit_m: f64,
+    departure: bool,
+) -> Result<()> {
+    let length_m = lane.length.to_f64()?;
+    let mut retained = Vec::with_capacity(stations.len());
+    for &station in stations.iter() {
+        let position = source_station_at(points, length_m, station, &lane.id)?;
+        if (departure && position >= limit_m) || (!departure && position <= limit_m) {
+            retained.push(station);
+        }
+    }
+    if retained.is_empty() && !stations.is_empty() {
+        let end = if departure { "departure" } else { "arrival" };
+        return Err(Error::SumoModel(format!(
+            "no {end} attachment preserving source lane-change station {limit_m:.3} m on {:?}",
+            lane.id
+        )));
+    }
+    *stations = retained;
+    Ok(())
+}
+
 fn standard_attachment_stations(
     chords: usize,
     entry: bool,
@@ -799,6 +846,30 @@ mod tests {
         sumo::parse_sumo_network_xml,
     };
     use laneflow_compiler::GeometryDirectionProfile;
+
+    #[test]
+    fn source_window_limits_allow_cuts_outside_the_window() {
+        let network = parse_sumo_network_xml(include_str!(
+            "../../../tests/fixtures/minimal/t-junction.net.xml"
+        ))
+        .unwrap();
+        let lane = network.lane("west_0").unwrap();
+        let length = lane.length.to_f64().unwrap();
+        let points = [[0.0, 0.0, 0.0], [0.0, 4.0, 3.0]];
+        let candidates = [0.25, 0.5, 0.75].map(|fraction| JunctionStation { chord: 0, fraction });
+        for (departure, keep) in [(false, 0), (true, 2)] {
+            let mut stations = candidates.to_vec();
+            retain_source_window(
+                &mut stations,
+                &points,
+                lane,
+                length * candidates[keep].fraction,
+                departure,
+            )
+            .unwrap();
+            assert_eq!(stations, [candidates[keep]]);
+        }
+    }
 
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
