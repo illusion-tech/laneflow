@@ -4,7 +4,7 @@ use crate::{
     Error, Result,
     convert::{arrival::Arrivals, population::PopulationRecord},
     output::{
-        emit::{LUST_NAMESPACE, LaneCuts, edge_key, id_key},
+        emit::{LUST_NAMESPACE, LaneCuts, edge_key, id_key, junction_regeneration::JunctionSplice},
         model::{Arrival, PopulationTableRecord, Route, RouteWindow},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork},
@@ -21,7 +21,7 @@ use laneflow_static_network::{
 };
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     sync::Arc,
 };
 
@@ -145,6 +145,7 @@ struct Fragment<'a> {
 pub(crate) struct Network<'a> {
     revision: &'a SharedNetworkRevision,
     fragments: HashMap<LaneEdgeOrdinal, Fragment<'a>>,
+    generated_ids: HashMap<LaneEdgeOrdinal, String>,
     mapped: HashSet<(&'a str, u32)>,
     roads: HashMap<&'a str, Vec<LaneEdgeOrdinal>>,
     connections: HashSet<(&'a str, &'a str)>,
@@ -154,6 +155,16 @@ impl<'a> Network<'a> {
         revision: &'a SharedNetworkRevision,
         source: &'a SumoNetwork,
         cuts: &LaneCuts,
+    ) -> Result<Self> {
+        Self::new_with_splice(revision, source, cuts, None)
+    }
+
+    /// 新连接只从已编译的机动步骤进入路线目录。道路出现的起终点仍由原车道派生。
+    pub(crate) fn new_with_splice(
+        revision: &'a SharedNetworkRevision,
+        source: &'a SumoNetwork,
+        cuts: &LaneCuts,
+        splice: Option<&JunctionSplice>,
     ) -> Result<Self> {
         let mut fragments = HashMap::new();
         let mut mapped = HashSet::new();
@@ -169,6 +180,14 @@ impl<'a> Network<'a> {
             };
             let mut head = tail;
             for cut in cuts.lane(&source_id).iter().rev() {
+                if let Some(part) = splice.and_then(|plan| plan.source_parts.get(&source_id)) {
+                    let station_m = f64::from(cut.position_mm) / 1_000.0;
+                    if station_m <= part.from_m || station_m >= part.to_m {
+                        return Err(invalid(format!(
+                            "source cut {station_m} m is outside retained lane {source_id:?} interval"
+                        )));
+                    }
+                }
                 let id = format!("{SUMO_ID_PREFIX}{}", cut.key);
                 let edge = edge_ordinal(revision, &id)
                     .ok_or_else(|| invalid(format!("missing compiled cut {id:?}")))?;
@@ -202,9 +221,14 @@ impl<'a> Network<'a> {
                 roads.entry(&lane.edge_id).or_default().push(head);
             }
         }
+        let generated_ids = splice.map_or_else(
+            || Ok(HashMap::new()),
+            |plan| generated_route_ids(revision, &fragments, source, plan),
+        )?;
         Ok(Self {
             revision,
             fragments,
+            generated_ids,
             mapped,
             roads,
             connections: source
@@ -222,17 +246,28 @@ impl<'a> Network<'a> {
         Ok((profile, class))
     }
 
-    fn catalog_route(
+    pub(crate) fn catalog_route(
         &self,
         id: String,
         edges: &[LaneEdgeOrdinal],
         handoffs: Vec<RouteWindow>,
-    ) -> Route {
-        Route {
+    ) -> Result<Route> {
+        let edge_ids = edges
+            .iter()
+            .map(|edge| {
+                self.fragments
+                    .get(edge)
+                    .map(|fragment| &fragment.id)
+                    .or_else(|| self.generated_ids.get(edge))
+                    .cloned()
+                    .ok_or_else(|| invalid(format!("unknown compiled route edge {edge:?}")))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Route {
             id,
-            edge_ids: edges.iter().map(|e| self.fragments[e].id.clone()).collect(),
+            edge_ids,
             handoffs,
-        }
+        })
     }
 
     pub(crate) fn expand_record(
@@ -243,7 +278,7 @@ impl<'a> Network<'a> {
         let (_, class) = self.profile(record)?;
         let path = self.expand(record, class, position)?;
         Ok((
-            self.catalog_route(record.vehicle_id.clone(), &path.edges, path.windows),
+            self.catalog_route(record.vehicle_id.clone(), &path.edges, path.windows)?,
             class,
         ))
     }
@@ -469,6 +504,84 @@ impl<'a> Network<'a> {
     }
 }
 
+fn generated_route_ids(
+    revision: &SharedNetworkRevision,
+    fragments: &HashMap<LaneEdgeOrdinal, Fragment<'_>>,
+    source: &SumoNetwork,
+    splice: &JunctionSplice,
+) -> Result<HashMap<LaneEdgeOrdinal, String>> {
+    let source_lanes: HashMap<_, _> = source
+        .lanes
+        .iter()
+        .filter(|lane| !lane.function_internal)
+        .map(|lane| (lane.id.as_str(), lane))
+        .collect();
+    let internal = |edge| {
+        revision
+            .traffic()
+            .relations()
+            .lane_edge_junction(edge)
+            .is_some()
+    };
+    let mut generated = HashMap::new();
+    let mut insert = |id: &str, edge| {
+        if !internal(edge) || fragments.contains_key(&edge) {
+            return Err(invalid(format!(
+                "generated interior edge {id:?} has the wrong role or identity"
+            )));
+        }
+        // 路线目录要求 sumo: 命名空间。LFRE 边键已独立于此前缀。
+        let catalog_id = if id.starts_with(SUMO_ID_PREFIX) {
+            id.to_owned()
+        } else {
+            format!("{SUMO_ID_PREFIX}{id}")
+        };
+        if generated.insert(edge, catalog_id).is_some() {
+            return Err(invalid(format!(
+                "duplicate generated route identity {id:?}"
+            )));
+        }
+        Ok(())
+    };
+    for (id, part) in &splice.source_parts {
+        let lane = part
+            .lane
+            .strip_prefix(SUMO_ID_PREFIX)
+            .and_then(|id| source_lanes.get(id))
+            .ok_or_else(|| invalid(format!("unknown fragment source lane {:?}", part.lane)))?;
+        let length = lane.length.to_f64()?;
+        if !part.from_m.is_finite()
+            || !part.to_m.is_finite()
+            || part.from_m < 0.0
+            || part.to_m <= part.from_m
+            || part.to_m > length
+        {
+            return Err(invalid(format!(
+                "invalid source station interval for {id:?}"
+            )));
+        }
+        let edge = edge_ordinal(revision, id)
+            .ok_or_else(|| invalid(format!("missing compiled source fragment {id:?}")))?;
+        if id == &part.lane {
+            if internal(edge)
+                || fragments
+                    .get(&edge)
+                    .is_none_or(|fragment| fragment.lane.id != lane.id)
+            {
+                return Err(invalid(format!("invalid retained source lane {id:?}")));
+            }
+        } else {
+            insert(id, edge)?;
+        }
+    }
+    for id in splice.connectors.values().flatten() {
+        let edge = edge_ordinal(revision, id)
+            .ok_or_else(|| invalid(format!("missing compiled connector {id:?}")))?;
+        insert(id, edge)?;
+    }
+    Ok(generated)
+}
+
 pub(crate) fn build(
     source: &SumoNetwork,
     revision: &SharedNetworkRevision,
@@ -494,16 +607,19 @@ pub(crate) fn build(
         } else {
             let path = network.expand(record, class, position)?;
             let terminal = *path.edges.last().expect("completed route");
-            let key = (path.edges, path.windows);
-            let index = *catalog.entry(key.clone()).or_insert_with(|| {
-                let index = routes.len();
-                routes.push(network.catalog_route(
-                    format!("{SUMO_ID_PREFIX}route-{index}"),
-                    &key.0,
-                    key.1,
-                ));
-                index
-            });
+            let index = match catalog.entry((path.edges, path.windows)) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let index = routes.len();
+                    let key = entry.key();
+                    routes.push(network.catalog_route(
+                        format!("{SUMO_ID_PREFIX}route-{index}"),
+                        &key.0,
+                        key.1.clone(),
+                    )?);
+                    *entry.insert(index)
+                }
+            };
             demand.insert(demand_key, (index, terminal));
             (index, terminal)
         };
@@ -525,4 +641,121 @@ pub(crate) fn build(
         });
     }
     Ok((routes, records))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::{
+        catalog::registration_input,
+        convert::{
+            profiles::VehicleProfiles,
+            routes::test_support::{RouteFixture, RouteFixtureKind, expected_final_chain},
+            topology::{TopologyConvertOptions, convert_network_topology_with_tll_and_profiles},
+        },
+        output::{
+            digest::sha256_digest, emit::junction_regeneration::SourcePart, geom::ReportSource,
+        },
+    };
+
+    #[test]
+    fn catalog_binds_generated_and_replayed_interiors_to_the_checked_revision() {
+        let mut source = RouteFixture::new(RouteFixtureKind::Continuous).network();
+        source
+            .lanes
+            .retain(|lane| lane.id != "B_1" && lane.id != ":J2_0_0");
+        source.edges.retain(|edge| edge.id != ":J2_0");
+        source.connections.retain(|connection| {
+            connection.from_edge_id != ":J2_0"
+                && !(connection.from_edge_id == "B" && connection.from_lane == 1)
+        });
+        for junction in &mut source.junctions {
+            junction.int_lane_ids.retain(|lane| lane != ":J2_0_0");
+        }
+        let profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .expect("vehicle profiles");
+        let artifacts = convert_network_topology_with_tll_and_profiles(
+            &source,
+            &[],
+            profiles.rows(),
+            &TopologyConvertOptions::default(),
+            ReportSource::xml_unverified(sha256_digest(b"route fixture")),
+        )
+        .expect("compile fixture");
+        let revision = checked_revision(&artifacts.network_lfca).expect("checked fixture");
+
+        // 在同一 LFCA 上区分已经脱离源车道列表的延续片段与新连接。
+        source
+            .lanes
+            .retain(|lane| lane.id != ":J1_0_0" && lane.id != ":J2_1_0");
+        let cuts = LaneCuts::default();
+        let mut splice = JunctionSplice {
+            connectors: BTreeMap::from([("turn".to_owned(), vec![":J2_1_0".to_owned()])]),
+            source_parts: BTreeMap::from([(
+                ":J1_0_0".to_owned(),
+                SourcePart {
+                    lane: "sumo:A_0".to_owned(),
+                    from_m: 10.0,
+                    to_m: 20.0,
+                },
+            )]),
+        };
+        let network =
+            Network::new_with_splice(&revision, &source, &cuts, Some(&splice)).expect("source map");
+        let start = edge_ordinal(&revision, "sumo:A_0").expect("entry");
+        let b = edge_ordinal(&revision, "sumo:B_0").expect("intermediate");
+        let c = edge_ordinal(&revision, "sumo:C_0").expect("exit");
+        let append = |from, exit| {
+            revision
+                .traffic()
+                .route_steps(from, None)
+                .expect("external entry")
+                .find_map(|step| match step {
+                    RouteStep::Maneuver { append_edges, .. }
+                        if append_edges.last() == Some(&exit) =>
+                    {
+                        Some(append_edges)
+                    }
+                    _ => None,
+                })
+                .expect("compiled maneuver")
+        };
+        let mut edges = vec![start];
+        edges.extend_from_slice(append(start, b));
+        edges.extend_from_slice(append(b, c));
+        let route = network
+            .catalog_route("sumo:route-test".to_owned(), &edges, Vec::new())
+            .expect("catalog all maneuver edges");
+        assert_eq!(route.edge_ids, expected_final_chain());
+        let class = profile_class(&revision, "sumo:passenger1").expect("passenger class");
+        registration_input(&revision, &route, [class]).expect("register catalog edge identities");
+        assert_eq!(network.generated_ids.len(), 2);
+        assert!(!network.fragments.contains_key(&edges[1]));
+        assert!(!network.fragments.contains_key(&edges[3]));
+
+        splice.source_parts.get_mut(":J1_0_0").expect("replay").to_m = 21.0;
+        let error = match Network::new_with_splice(&revision, &source, &cuts, Some(&splice)) {
+            Ok(_) => panic!("replay must stay within the authored station domain"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("invalid source station interval")
+        );
+
+        splice.source_parts.get_mut(":J1_0_0").expect("replay").to_m = 20.0;
+        splice
+            .connectors
+            .insert("turn".to_owned(), vec!["C_0".to_owned()]);
+        let error = match Network::new_with_splice(&revision, &source, &cuts, Some(&splice)) {
+            Ok(_) => panic!("an exterior edge cannot become a connector alias"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("wrong role or identity"));
+    }
 }

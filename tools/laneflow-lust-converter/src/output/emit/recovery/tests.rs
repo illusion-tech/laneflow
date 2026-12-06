@@ -73,6 +73,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         enable_shape: false,
         arrival_programs: None,
         curves: &curves,
+        regeneration: None,
         approaches: &approaches,
         clamps: &clamps,
         keys: &keys,

@@ -7,7 +7,7 @@ use crate::{
     Error, Result,
     convert::{
         arrival::{Arrivals, DERIVATION_ID},
-        junction::{RequestBindings, normalize_junctions},
+        junction::{NormalizedTopology, RequestBindings, normalize_junctions},
         population::{
             POPULATION_CANDIDATE_COUNT, POPULATION_DEPART_END_SECONDS,
             POPULATION_DEPART_START_SECONDS, select_population,
@@ -18,7 +18,10 @@ use crate::{
     },
     output::{
         TopologyArtifacts, compile_network_lfca_with_infeasibility_report,
-        emit::{LaneCuts, compile_with_arrivals},
+        emit::{
+            LaneCuts, compile_with_arrivals,
+            junction_regeneration::{JunctionSplice, JunctionTrial},
+        },
         geom::ReportSource,
         model::{
             Centerline, LaneEdge, LaneGraph, Parking, PopulationSelection, RoutesToml, SpatialEdge,
@@ -247,6 +250,106 @@ pub(crate) fn convert_network_packages(
     report_source: ReportSource,
     arrivals: &Arrivals,
 ) -> Result<(TopologyArtifacts, SignalHealth, LaneCuts)> {
+    let (artifacts, health, cuts, _) = convert_network_packages_inner(
+        network,
+        tll_programs,
+        vehicle_profiles,
+        options,
+        report_source,
+        arrivals,
+        None,
+    )?;
+    Ok((artifacts, health, cuts))
+}
+
+#[cfg(test)]
+pub(crate) fn convert_junction_trial(
+    network: &SumoNetwork,
+    tll_programs: &[SumoTlLogic],
+    profiles: &[VehicleProfile],
+    direction: laneflow_compiler::GeometryDirectionProfile,
+    source: ReportSource,
+    topology: &NormalizedTopology,
+    mut trial: JunctionTrial<'_>,
+) -> Result<(TopologyArtifacts, JunctionSplice)> {
+    if trial.yield_policy.is_some() {
+        let bindings = RequestBindings::new(network, topology);
+        let moves: std::collections::HashSet<_> = topology
+            .movements
+            .iter()
+            .filter(|movement| movement.junction_id == trial.junction)
+            .map(|movement| movement.id.as_str())
+            .collect();
+        trial.yield_pairs.clear();
+        for path in topology
+            .maneuver_paths
+            .iter()
+            .filter(|path| moves.contains(path.movement_id.as_str()))
+        {
+            let control = bindings.source_yield(&path.id).ok_or_else(|| {
+                Error::SumoModel(format!("missing source yield evidence for {:?}", path.id))
+            })?;
+            trial.yield_pairs.extend(
+                control
+                    .yield_to
+                    .into_iter()
+                    .map(|target| (path.id.clone(), target.to_owned())),
+            );
+        }
+        if trial.yield_pairs.iter().any(|(yielding, priority)| {
+            trial.excluded_paths.contains(yielding) || trial.excluded_paths.contains(priority)
+        }) {
+            return Err(Error::SumoModel(
+                "trial would exclude a maneuver involved in source yield".to_owned(),
+            ));
+        }
+        for id in &trial.continuation_paths {
+            if !bindings
+                .source_yield(id)
+                .is_some_and(|row| row.yield_to.is_empty())
+            {
+                return Err(Error::SumoModel(format!(
+                    "trial continuation {id:?} requires source control qualification"
+                )));
+            }
+        }
+        if trial.yield_pairs.is_empty() {
+            return Err(Error::SumoModel(
+                "no source yield relationships in selected junction".to_owned(),
+            ));
+        }
+    }
+    let options = TopologyConvertOptions {
+        direction_profile: direction,
+        require_lust_location_anchors: source.is_verified(),
+        ..TopologyConvertOptions::default()
+    };
+    let (artifacts, _, _, splice) = convert_network_packages_inner(
+        network,
+        tll_programs,
+        profiles,
+        &options,
+        source,
+        &Arrivals::default(),
+        Some((topology, trial)),
+    )?;
+    Ok((artifacts, splice.expect("trial supplied a splice")))
+}
+
+fn convert_network_packages_inner(
+    network: &SumoNetwork,
+    tll_programs: &[SumoTlLogic],
+    vehicle_profiles: &[VehicleProfile],
+    options: &TopologyConvertOptions,
+    report_source: ReportSource,
+    arrivals: &Arrivals,
+    trial: Option<(&NormalizedTopology, JunctionTrial<'_>)>,
+) -> Result<(
+    TopologyArtifacts,
+    SignalHealth,
+    LaneCuts,
+    Option<JunctionSplice>,
+)> {
     if options.require_lust_location_anchors && !network.location.matches_lust_anchors() {
         return Err(Error::SumoModel(format!(
             "SUMO <location> does not match pinned LuST anchors (netOffset={:?}, convBoundary={:?})",
@@ -256,7 +359,10 @@ pub(crate) fn convert_network_packages(
 
     let origin = network.location.canonical_origin()?;
 
-    let topology = normalize_junctions(network, &stub_weld_gate(options, &report_source))?;
+    let topology = match &trial {
+        Some((topology, _)) => (*topology).clone(),
+        None => normalize_junctions(network, &stub_weld_gate(options, &report_source))?,
+    };
     let enable_shape = options
         .source_shape_recovery
         .enabled(options.emit_infeasibility_report)
@@ -350,7 +456,7 @@ pub(crate) fn convert_network_packages(
         });
     }
 
-    let traffic = TrafficPackage {
+    let mut traffic = TrafficPackage {
         format_version: "0.8",
         units: Units {
             distance: "meter",
@@ -368,7 +474,7 @@ pub(crate) fn convert_network_packages(
         },
         dropped_point_stub_edges: topology.dropped_stub_lane_ids.len() as u64,
     };
-    let spatial = SpatialPackage {
+    let mut spatial = SpatialPackage {
         format_version: "0.1",
         frame_id: LUST_FRAME_ID.to_owned(),
         edges: spatial_edges,
@@ -376,12 +482,23 @@ pub(crate) fn convert_network_packages(
 
     // #253 Q6：诊断条目的 internal/authored 分类按正本 function 元数据
     // （P4 已证 pinned 两法 0 不一致，survey 字节不变）。
-    let internal_lanes: std::collections::HashSet<String> = network
+    let mut internal_lanes: std::collections::HashSet<String> = network
         .lanes
         .iter()
         .filter(|lane| lane.function_internal)
         .map(|lane| lane.laneflow_id())
         .collect();
+    if let Some((_, trial)) = trial {
+        let (artifacts, cuts, splice) = trial.compile(
+            &mut traffic,
+            &mut spatial,
+            &mut internal_lanes,
+            arrivals,
+            options.direction_profile,
+            report_source.is_verified(),
+        )?;
+        return Ok((artifacts, signal_health, cuts, Some(splice)));
+    }
     let (artifacts, cuts) = if options.emit_infeasibility_report {
         // #804 事项 2：清单总量基数按实际输入网络统计——lane 数按正本
         // function 元数据；junction 数用清单 junction 列口径
@@ -423,7 +540,7 @@ pub(crate) fn convert_network_packages(
             requests.as_ref().map(|bindings| (bindings, enable_shape)),
         )?
     };
-    Ok((artifacts, signal_health, cuts))
+    Ok((artifacts, signal_health, cuts, None))
 }
 
 #[cfg(test)]
@@ -458,6 +575,234 @@ mod policy_gate_tests {
         assert!(
             matches!(gate, StubWeldGate::BlockedDomain),
             "Auto + unverified must stay BlockedDomain"
+        );
+    }
+
+    #[test]
+    fn regenerated_maneuver_preserves_shared_approach_in_lfca_and_route_catalog() {
+        use crate::{
+            catalog::registration_input,
+            convert::routes::compiled::{Network, checked_revision, edge_ordinal, profile_class},
+            output::emit::junction_regeneration::{JunctionReplacement, JunctionStation},
+            sumo::parse_sumo_network_xml,
+        };
+        use laneflow_static_network::RouteStep;
+        use std::collections::BTreeSet;
+
+        let mut source = parse_sumo_network_xml(include_str!(
+            "../../tests/fixtures/minimal/t-junction.net.xml"
+        ))
+        .expect("source network");
+        source.tl_logics.clear();
+        for connection in &mut source.connections {
+            connection.tl_id = None;
+            connection.link_index = None;
+        }
+        let source_junction = source.junctions.iter_mut().find(|j| j.id == "J").unwrap();
+        source_junction.junction_type = "priority".to_owned();
+        let topology =
+            normalize_junctions(&source, &StubWeldGate::BlockedDomain).expect("normalize source");
+        let turn = &topology.path_by_connection[&("west".to_owned(), 0, "east".to_owned(), 0)];
+        let profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .expect("profiles");
+        let (artifact, splice) = convert_junction_trial(
+            &source,
+            &[],
+            profiles.rows(),
+            laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
+            ReportSource::unverified_unknown(),
+            &topology,
+            JunctionTrial {
+                junction: "sumo:J",
+                gate_points: [(turn.clone(), 1)].into_iter().collect(),
+                yield_policy: None,
+                yield_pairs: Vec::new(),
+                excluded_paths: Default::default(),
+                continuation_paths: Default::default(),
+                replacements: vec![JunctionReplacement {
+                    path_id: turn.clone(),
+                    entry: JunctionStation {
+                        chord: 0,
+                        fraction: 0.75,
+                    },
+                    exit: JunctionStation {
+                        chord: 0,
+                        fraction: 0.25,
+                    },
+                    points: vec![[-5.0, 0.0, 0.0], [3.0, 0.0, 0.0], [15.0, 0.0, 0.0]],
+                    speed_m_s: 5.0,
+                }],
+            },
+        )
+        .expect("compile regenerated junction");
+        assert_eq!(artifact.counts.maneuver_paths, 2);
+        assert_eq!(artifact.counts.stop_lines, 1);
+        assert_eq!(artifact.counts.maneuver_gates, 1);
+        assert!(artifact.junction_regeneration.contains_key(turn));
+        let revision = checked_revision(&artifact.network_lfca).expect("read back junction");
+        let approach = edge_ordinal(&revision, "sumo:west_0").expect("shared approach");
+        let checked =
+            Network::new_with_splice(&revision, &source, &LaneCuts::default(), Some(&splice))
+                .expect("preserve all lane identities");
+        let class = profile_class(&revision, "sumo:passenger1").unwrap();
+        let steps = revision.traffic().route_steps(approach, None).unwrap();
+        let mut destinations = BTreeSet::new();
+        for step in steps {
+            let RouteStep::Maneuver { append_edges, .. } = step else {
+                panic!("source connection must remain a maneuver");
+            };
+            let route = checked
+                .catalog_route(
+                    "sumo:review".to_owned(),
+                    &std::iter::once(approach)
+                        .chain(append_edges.iter().copied())
+                        .collect::<Vec<_>>(),
+                    Vec::new(),
+                )
+                .expect("catalog preserves connectors and replay");
+            registration_input(&revision, &route, [class]).expect("register source route");
+            let destination = route.edge_ids.last().unwrap().as_str();
+            if destination == "sumo:east_0" {
+                let [first, second] = splice.connectors[turn].as_slice() else {
+                    panic!("connector split must be preserved in the route");
+                };
+                let first = format!("sumo:{first}");
+                let second = format!("sumo:{second}");
+                assert_eq!(
+                    route.edge_ids,
+                    ["sumo:west_0", &first, &second, "sumo:east_0"]
+                );
+            } else {
+                assert_eq!(destination, "sumo:south_0");
+                assert_eq!(route.edge_ids.len(), 4);
+                assert_eq!(route.edge_ids[2], "sumo::J_1_0");
+            }
+            destinations.insert(destination.to_owned());
+        }
+        assert_eq!(
+            destinations,
+            BTreeSet::from(["sumo:east_0".to_owned(), "sumo:south_0".to_owned()])
+        );
+    }
+
+    #[test]
+    fn source_yield_policy_is_compiled_from_published_passages() {
+        use crate::output::emit::junction_regeneration::{
+            JunctionReplacement, JunctionStation, TrialYield,
+        };
+        use laneflow_compiler::RigidTwoAxleGeometryInput;
+        use laneflow_static_contract::EntityKind;
+
+        let xml = r#"<net>
+          <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
+          <edge id="W" from="w" to="J"><lane id="W_0" index="0" length="15" speed="8" shape="-20,0 -5,0"/></edge>
+          <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="15" speed="8" shape="5,0 20,0"/></edge>
+          <edge id="S" from="s" to="J"><lane id="S_0" index="0" length="15" speed="8" shape="0,-20 0,-5"/></edge>
+          <edge id="N" from="J" to="n"><lane id="N_0" index="0" length="15" speed="8" shape="0,5 0,20"/></edge>
+          <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="10" speed="8" shape="-5,0 5,0"/></edge>
+          <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="10" speed="8" shape="0,-5 0,5"/></edge>
+          <junction id="w" type="dead_end" intLanes=""/><junction id="e" type="dead_end" intLanes=""/>
+          <junction id="s" type="dead_end" intLanes=""/><junction id="n" type="dead_end" intLanes=""/>
+          <junction id="J" type="priority" intLanes=":J_0_0 :J_1_0">
+            <request index="0" response="10" foes="10" cont="1"/>
+            <request index="1" response="00" foes="01" cont="0"/>
+          </junction>
+          <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+          <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+          <connection from="S" to="N" fromLane="0" toLane="0" via=":J_1_0"/>
+          <connection from=":J_1" to="N" fromLane="0" toLane="0"/>
+        </net>"#;
+        let source = crate::sumo::parse_sumo_network_xml(xml).expect("source");
+        let topology =
+            normalize_junctions(&source, &StubWeldGate::BlockedDomain).expect("normalize source");
+        let west = topology.path_by_connection[&("W".to_owned(), 0, "E".to_owned(), 0)].clone();
+        let south = topology.path_by_connection[&("S".to_owned(), 0, "N".to_owned(), 0)].clone();
+        let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .expect("profiles")
+        .rows()[..1]
+            .to_vec();
+        profiles[0].geometry = Some(
+            RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 1.8,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        let replacement = |path_id, points| JunctionReplacement {
+            path_id,
+            points,
+            entry: JunctionStation {
+                chord: 0,
+                fraction: 2.0 / 3.0,
+            },
+            exit: JunctionStation {
+                chord: 0,
+                fraction: 1.0 / 3.0,
+            },
+            speed_m_s: 5.0,
+        };
+        let (artifact, _) = convert_junction_trial(
+            &source,
+            &[],
+            &profiles,
+            laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
+            ReportSource::unverified_unknown(),
+            &topology,
+            JunctionTrial {
+                junction: "sumo:J",
+                gate_points: [(west.clone(), 1)].into_iter().collect(),
+                yield_policy: Some(TrialYield {
+                    version: "fixture-v1",
+                    lead_ms: 5_000,
+                    lag_ms: 2_000,
+                    clearance_ms: 500,
+                }),
+                yield_pairs: Vec::new(),
+                excluded_paths: Default::default(),
+                continuation_paths: Default::default(),
+                replacements: vec![
+                    replacement(
+                        west,
+                        vec![[-10.0, 0.0, 0.0], [-6.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                    ),
+                    replacement(south, vec![[0.0, 0.0, -10.0], [0.0, 0.0, 10.0]]),
+                ],
+            },
+        )
+        .expect("compile source-owned yield and read back");
+        let revision = compiled::checked_revision(&artifact.network_lfca).expect("read LFCA");
+        let counts = revision.traffic().entity_counts();
+        assert_eq!(counts.count(EntityKind::ManeuverGate), 2);
+        assert_eq!(counts.count(EntityKind::ParticipantStream), 2);
+        assert_eq!(counts.count(EntityKind::ConflictZone), 1);
+        assert_eq!(counts.count(EntityKind::RightOfWayPolicySet), 1);
+        let route = |id| {
+            use laneflow_static_network::RouteStep;
+            let first = compiled::edge_ordinal(&revision, id).unwrap();
+            let mut steps = revision.traffic().route_steps(first, None).unwrap();
+            let Some(RouteStep::Maneuver { append_edges, .. }) = steps.next() else {
+                panic!("missing fixture maneuver");
+            };
+            assert!(steps.next().is_none());
+            std::iter::once(first)
+                .chain(append_edges.iter().copied())
+                .collect::<Vec<_>>()
+        };
+        crate::output::emit::assert_runtime_yield(
+            &revision,
+            &route("sumo:W_0"),
+            &route("sumo:S_0"),
         );
     }
 

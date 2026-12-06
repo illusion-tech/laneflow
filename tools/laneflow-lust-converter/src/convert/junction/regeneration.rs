@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     Error, Result,
-    output::model::{ManeuverPath, Movement},
+    output::{
+        emit::junction_regeneration::JunctionReplacement,
+        model::{ManeuverPath, Movement},
+    },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
 };
 
@@ -105,6 +108,319 @@ impl<'a> JunctionInput<'a> {
     }
 }
 
+impl JunctionInput<'_> {
+    /// 为显式选择的来源机动计算接合方案。共享车道在同一方向只取一个接点。
+    /// 有限候选失败只表示本轮找不到已核验的接合，不能当成全局无解。
+    pub(crate) fn plan(
+        &self,
+        network: &SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        profiles: &[&crate::output::model::VehicleProfile],
+        path_ids: &[&str],
+        speed_m_s: f64,
+    ) -> Result<Vec<JunctionReplacement>> {
+        let plan = self.search(network, direction, profiles, path_ids, speed_m_s)?;
+        if plan.rejected.is_empty() {
+            return Ok(plan.replacements);
+        }
+        Err(Error::SumoModel(format!(
+            "qualified {}/{} regeneration maneuvers; missing: {:?}",
+            plan.replacements.len(),
+            path_ids.len(),
+            plan.rejected,
+        )))
+    }
+
+    fn search<'p>(
+        &self,
+        network: &SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        profiles: &[&crate::output::model::VehicleProfile],
+        path_ids: &[&'p str],
+        speed_m_s: f64,
+    ) -> Result<JunctionPlan<'p>> {
+        use crate::output::geom::{junction_curve::synthesize, junction_sweep::certify_sweep};
+
+        if profiles.is_empty() || !speed_m_s.is_finite() || speed_m_s <= 0.0 {
+            return Err(Error::SumoModel(
+                "junction regeneration requires vehicle evidence and a positive speed".into(),
+            ));
+        }
+        let origin = network.location.canonical_origin()?;
+        let bodies = profiles
+            .iter()
+            .map(|profile| {
+                let length = (profile.length * 1_000.0).round();
+                if !(1.0..=f64::from(u32::MAX)).contains(&length) {
+                    return Err(Error::SumoModel(format!(
+                        "invalid regeneration vehicle length for {:?}",
+                        profile.id
+                    )));
+                }
+                let length_mm = length as u32;
+                let body = profile
+                    .geometry
+                    .ok_or_else(|| {
+                        Error::SumoModel(format!(
+                            "missing regeneration vehicle geometry for {:?}",
+                            profile.id
+                        ))
+                    })?
+                    .canonical(length_mm)
+                    .map_err(|error| {
+                        Error::SumoModel(format!(
+                            "invalid regeneration vehicle geometry for {:?}: {error}",
+                            profile.id
+                        ))
+                    })?;
+                Ok((length_mm, body))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let points = |lane: &SumoLane| {
+            lane.shape
+                .iter()
+                .map(|&point| network.location.canonical_point(origin, point))
+                .collect::<Result<Vec<_>>>()
+        };
+        let width = |lane: &SumoLane| -> Result<f64> {
+            Ok(lane
+                .width
+                .map(|width| width.to_f64())
+                .transpose()?
+                .unwrap_or(crate::output::emit::SUMO_LANE_WIDTH_METERS))
+        };
+        let movements: HashMap<_, _> = self
+            .maneuvers
+            .iter()
+            .map(|maneuver| (maneuver.path.id.as_str(), maneuver))
+            .collect();
+        let mut selected = HashSet::new();
+        let mut departing = HashMap::new();
+        let mut arriving = HashMap::new();
+        let mut replacements = Vec::with_capacity(path_ids.len());
+        let mut rejections = Vec::new();
+        for &path_id in path_ids {
+            if !selected.insert(path_id) {
+                return Err(Error::SumoModel(format!(
+                    "duplicate regeneration maneuver {path_id:?}"
+                )));
+            }
+            let maneuver = movements.get(path_id).ok_or_else(|| {
+                Error::SumoModel(format!(
+                    "regeneration maneuver {path_id:?} does not belong to selected junction"
+                ))
+            })?;
+            let entry = points(maneuver.entry)?;
+            let exit = points(maneuver.exit)?;
+            let trial_surface = [
+                self.contour.iter().map(|&[x, _, z]| [x, z]).collect(),
+                regeneration_strip(&entry, width(maneuver.entry)?, true)
+                    .ok_or_else(|| invalid_strip(&maneuver.entry.id))?,
+                regeneration_strip(&exit, width(maneuver.exit)?, false)
+                    .ok_or_else(|| invalid_strip(&maneuver.exit.id))?,
+            ];
+            let entry_stations = match departing.get(maneuver.entry.id.as_str()) {
+                Some(&station) => vec![station],
+                None => attachment_stations(entry.len() - 1, true),
+            };
+            let exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
+                Some(&station) => vec![station],
+                None => attachment_stations(exit.len() - 1, false),
+            };
+            let mut sweeps = SweepResults::default();
+            let mut work = 8_000_000;
+            let mut candidate = None;
+            'stations: for &entry_station in &entry_stations {
+                for &exit_station in &exit_stations {
+                    if work == 0 {
+                        break 'stations;
+                    }
+                    let start = regeneration_anchor(&entry, entry_station);
+                    let finish = regeneration_anchor(&exit, exit_station);
+                    // 同一机动在端点搜索和车型之间共享验证预算。
+                    if let Some((_, points)) = synthesize(start, finish, direction, |curve, _| {
+                        for &(length_mm, body) in &bodies {
+                            let mut allowance = work.min(1_000_000);
+                            let before = allowance;
+                            let proof = certify_sweep(
+                                curve.controls(),
+                                &trial_surface,
+                                body,
+                                length_mm,
+                                speed_m_s,
+                                &mut allowance,
+                            );
+                            work -= before - allowance;
+                            if let Err(rejection) = proof {
+                                sweeps.record(rejection);
+                                return false;
+                            }
+                        }
+                        true
+                    }) {
+                        candidate = Some(JunctionReplacement {
+                            path_id: path_id.to_owned(),
+                            entry: entry_station,
+                            exit: exit_station,
+                            points,
+                            speed_m_s,
+                        });
+                        break 'stations;
+                    }
+                }
+            }
+            let Some(replacement) = candidate else {
+                rejections.push((path_id, sweeps, work));
+                continue;
+            };
+            departing.insert(maneuver.entry.id.as_str(), replacement.entry);
+            arriving.insert(maneuver.exit.id.as_str(), replacement.exit);
+            replacements.push(replacement);
+        }
+        Ok(JunctionPlan {
+            replacements,
+            rejected: rejections,
+        })
+    }
+}
+
+struct JunctionPlan<'p> {
+    replacements: Vec<JunctionReplacement>,
+    /// 机动、扫掠拒绝原因计数及剩余预算。
+    rejected: Vec<(&'p str, SweepResults, usize)>,
+}
+
+#[derive(Default)]
+struct SweepResults([usize; 6]);
+
+impl SweepResults {
+    fn record(&mut self, rejection: crate::output::geom::junction_sweep::SweepRejection) {
+        use crate::output::geom::junction_sweep::SweepRejection;
+
+        let index = match rejection {
+            SweepRejection::InvalidInput => 0,
+            SweepRejection::SteeringAngle => 1,
+            SweepRejection::SteeringRate => 2,
+            SweepRejection::OutsideSurface => 3,
+            SweepRejection::Unproven => 4,
+            SweepRejection::WorkLimit => 5,
+        };
+        self.0[index] += 1;
+    }
+}
+
+impl std::fmt::Debug for SweepResults {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("sweep rejections")
+            .field("invalid", &self.0[0])
+            .field("steering_angle", &self.0[1])
+            .field("steering_rate", &self.0[2])
+            .field("outside_surface", &self.0[3])
+            .field("unproven", &self.0[4])
+            .field("work_limit", &self.0[5])
+            .finish()
+    }
+}
+
+fn invalid_strip(id: &str) -> Error {
+    Error::SumoModel(format!(
+        "invalid approach strip for junction regeneration lane {id:?}"
+    ))
+}
+
+fn attachment_stations(
+    chords: usize,
+    entry: bool,
+) -> Vec<crate::output::emit::junction_regeneration::JunctionStation> {
+    use crate::output::emit::junction_regeneration::JunctionStation;
+
+    let mut stations = Vec::new();
+    if !entry && chords > 1 {
+        stations.push(JunctionStation {
+            chord: 1,
+            fraction: 0.625,
+        });
+    }
+    for offset in 0..chords.min(2) {
+        let chord = if entry { chords - 1 - offset } else { offset };
+        for fraction in [0.5, 0.375, 0.75] {
+            stations.push(JunctionStation { chord, fraction });
+        }
+    }
+    stations.push(if entry {
+        JunctionStation {
+            chord: chords - 1,
+            fraction: 1.0,
+        }
+    } else {
+        JunctionStation {
+            chord: 0,
+            fraction: 0.0,
+        }
+    });
+    stations
+}
+
+fn regeneration_anchor(
+    points: &[[f64; 3]],
+    station: crate::output::emit::junction_regeneration::JunctionStation,
+) -> crate::output::geom::junction_curve::Anchor {
+    use crate::output::geom::junction_curve::Anchor;
+
+    let start = points[station.chord];
+    let end = points[station.chord + 1];
+    let tangent = std::array::from_fn(|i| end[i] - start[i]);
+    let point = match station.fraction {
+        0.0 => start,
+        1.0 => end,
+        fraction => std::array::from_fn(|i| start[i] + tangent[i] * fraction),
+    };
+    Anchor {
+        point,
+        tangent,
+        curvature: [0.0; 3],
+    }
+}
+
+// 名义车道条带的 30 mm 接缝重叠只沿切向，覆盖来源边界的厘米级拼接误差。
+fn regeneration_strip(points: &[[f64; 3]], width: f64, entry: bool) -> Option<Vec<[f64; 2]>> {
+    if points.len() < 2 || !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    let mut spine: Vec<_> = points.iter().map(|&[x, _, z]| [x, z]).collect();
+    let directions: Vec<_> = spine
+        .windows(2)
+        .map(|pair| {
+            let [x, z] = [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]];
+            let length = x.hypot(z);
+            (length.is_finite() && length > 0.0).then_some([x / length, z / length])
+        })
+        .collect::<Option<_>>()?;
+    let last = spine.len() - 1;
+    let (join, [x, z], scale) = if entry {
+        (last, directions[last - 1], 0.03)
+    } else {
+        (0, directions[0], -0.03)
+    };
+    spine[join][0] += x * scale;
+    spine[join][1] += z * scale;
+    let mut left = Vec::with_capacity(spine.len());
+    let mut right = Vec::with_capacity(spine.len());
+    for (i, [x, z]) in spine.into_iter().enumerate() {
+        let [in_x, in_z] = directions[i.saturating_sub(1)];
+        let [out_x, out_z] = directions[i.min(directions.len() - 1)];
+        let denominator = 1.0 + in_x * out_x + in_z * out_z;
+        if denominator <= 0.0 {
+            return None;
+        }
+        let miter = width * 0.5 / denominator;
+        let [dx, dz] = [-miter * (in_z + out_z), miter * (in_x + out_x)];
+        left.push([x + dx, z + dz]);
+        right.push([x - dx, z - dz]);
+    }
+    left.extend(right.into_iter().rev());
+    Some(left)
+}
 mod tests {
     use super::*;
     use crate::{
@@ -112,14 +428,6 @@ mod tests {
         convert::{
             junction::{StubWeldGate, normalize_junctions},
             profiles::VehicleProfiles,
-        },
-        output::{
-            emit::SUMO_LANE_WIDTH_METERS,
-            geom::{
-                junction_curve::{Anchor, synthesize},
-                junction_sweep::certify_sweep,
-            },
-            model::VehicleProfile,
         },
         source::verify::prepare_verified_lust_inputs,
         sumo::parse_sumo_network_xml,
@@ -209,119 +517,357 @@ mod tests {
             .iter()
             .find(|p| p.id == "sumo:passenger1")
             .expect("passenger1");
-        prove_left_turn(&network, &input, turn, passenger);
+        let plans = input
+            .plan(
+                &network,
+                GeometryDirectionProfile::Balanced2Deg,
+                &[passenger],
+                &[turn_id],
+                1.2,
+            )
+            .expect("qualify the pinned-source left turn");
+        let [left] = plans.as_slice() else {
+            panic!("expected one left-turn plan");
+        };
+        assert_eq!(left.path_id, *turn_id);
+        assert!(left.entry.fraction < 1.0);
+        assert!(left.exit.chord > 0 || left.exit.fraction > 0.0);
     }
 
-    fn prove_left_turn(
-        network: &SumoNetwork,
-        input: &JunctionInput<'_>,
-        turn: &ManeuverInput<'_>,
-        profile: &VehicleProfile,
-    ) {
-        let origin = network
-            .location
-            .canonical_origin()
-            .expect("canonical origin");
-        let points = |lane: &SumoLane| {
-            lane.shape
-                .iter()
-                .map(|&point| {
-                    network
-                        .location
-                        .canonical_point(origin, point)
-                        .expect("canonical lane")
-                })
-                .collect::<Vec<_>>()
-        };
-        let entry = points(turn.entry);
-        let exit = points(turn.exit);
-        let start = anchor(entry[entry.len() - 2], entry[entry.len() - 1], 0.5);
-        let finish = anchor(exit[1], exit[2], 0.625);
-        let width = |lane: &SumoLane| {
-            lane.width.map_or(SUMO_LANE_WIDTH_METERS, |width| {
-                width.to_f64().expect("lane width")
-            })
-        };
-        let surface = [
-            input.contour.iter().map(|&[x, _, z]| [x, z]).collect(),
-            lane_strip(&entry, width(turn.entry), true),
-            lane_strip(&exit, width(turn.exit), false),
-        ];
-        let vehicle_length_mm = (profile.length * 1_000.0).round() as u32;
-        assert_eq!(vehicle_length_mm, 5_000);
-        let body = profile
-            .geometry
-            .expect("passenger body")
-            .canonical(vehicle_length_mm)
-            .expect("canonical passenger body");
-        let mut last_rejection = None;
-        let result = synthesize(
-            start,
-            finish,
-            GeometryDirectionProfile::Balanced2Deg,
-            |curve, _| {
-                let mut work = 1_000_000;
-                let proof = certify_sweep(
-                    curve.controls(),
-                    &surface,
-                    body,
-                    vehicle_length_mm,
-                    1.2,
-                    &mut work,
-                );
-                last_rejection = proof.err();
-                proof.is_ok()
-            },
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; geometry-only owner search"]
+    fn lust_158_scoped_geometry_search() {
+        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
+        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
+        slice_source_owners(&mut network, &["-158"]);
+        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted)
+            .expect("normalize the source owner");
+        let requests = RequestBindings::new(&network, &topology);
+        let input = JunctionInput::from_source(
+            &network,
+            &topology,
+            &requests,
+            network.junction("-158").expect("source junction"),
+        )
+        .expect("source owner")
+        .expect("source contour");
+        assert_eq!(input.maneuvers.len(), 8);
+        assert_eq!(input.approaches.len(), 14);
+
+        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
+            .expect("vehicle geometry");
+        let passenger = profiles
+            .rows()
+            .iter()
+            .find(|profile| profile.id == "sumo:passenger1")
+            .expect("passenger1");
+        let mut ordered: Vec<_> = input.maneuvers.iter().collect();
+        ordered.sort_by_key(|maneuver| match maneuver.request.map(|row| row.index) {
+            Some(3) => 0,
+            Some(4) => 1,
+            Some(index) => index + 2,
+            None => usize::MAX,
+        });
+        let ids: Vec<_> = ordered.iter().map(|row| row.path.id.as_str()).collect();
+        let search = input
+            .search(
+                &network,
+                GeometryDirectionProfile::Balanced2Deg,
+                &[passenger],
+                &ids,
+                1.2,
+            )
+            .expect("search all geometry in the sliced source owner");
+        eprintln!(
+            "-158 qualified {} of 8 by geometry; missing: {:?}",
+            search.replacements.len(),
+            search.rejected
         );
-        let (curve, chords) = result.unwrap_or_else(|| panic!(
-            "nominal -158 left turn: no certified bounded candidate (last rejection: {last_rejection:?})"
-        ));
-        assert_eq!(curve.at(0.0), start.point);
-        assert_eq!(curve.at(1.0), finish.point);
-        assert!(chords.len() > 2);
+        assert_eq!(search.replacements.len() + search.rejected.len(), 8);
+        assert!(search.replacements.len() >= 7);
+        let current_gap = ordered
+            .iter()
+            .find(|row| row.path.internal_edge_ids == ["sumo::-158_4_0"])
+            .expect("source right turn");
+        assert!(
+            search
+                .rejected
+                .iter()
+                .all(|(path_id, _, _)| *path_id == current_gap.path.id)
+        );
     }
 
-    fn anchor(start: [f64; 3], end: [f64; 3], fraction: f64) -> Anchor {
-        let tangent = std::array::from_fn(|i| end[i] - start[i]);
-        Anchor {
-            point: std::array::from_fn(|i| start[i] + tangent[i] * fraction),
-            tangent,
-            curvature: [0.0; 3],
-        }
-    }
-
-    // 名义车道条带的 30 mm 接缝重叠只沿切向，覆盖来源边界的厘米级拼接误差。
-    fn lane_strip(points: &[[f64; 3]], width: f64, entry: bool) -> Vec<[f64; 2]> {
-        let mut spine: Vec<_> = points.iter().map(|&[x, _, z]| [x, z]).collect();
-        let directions: Vec<_> = spine
-            .windows(2)
-            .map(|pair| {
-                let [x, z] = [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]];
-                let length = x.hypot(z);
-                assert!(length > 0.0, "nondegenerate approach chord");
-                [x / length, z / length]
-            })
-            .collect();
-        let last = spine.len() - 1;
-        let (join, [x, z], scale) = if entry {
-            (last, directions[last - 1], 0.03)
-        } else {
-            (0, directions[0], -0.03)
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; scoped yield control trial"]
+    fn lust_158_scoped_seven_compile_with_source_yield() {
+        use crate::output::{
+            emit::junction_regeneration::{JunctionTrial, TrialYield},
+            geom::ReportSource,
         };
-        spine[join][0] += x * scale;
-        spine[join][1] += z * scale;
+        use laneflow_static_contract::EntityKind;
 
-        let mut left = Vec::with_capacity(spine.len());
-        let mut right = Vec::with_capacity(spine.len());
-        for (i, [x, z]) in spine.into_iter().enumerate() {
-            let [in_x, in_z] = directions[i.saturating_sub(1)];
-            let [out_x, out_z] = directions[i.min(directions.len() - 1)];
-            let miter = width * 0.5 / (1.0 + in_x * out_x + in_z * out_z);
-            let [dx, dz] = [-miter * (in_z + out_z), miter * (in_x + out_x)];
-            left.push([x + dx, z + dz]);
-            right.push([x - dx, z - dz]);
+        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
+        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
+        slice_source_owners(&mut network, &["-158", "-28070"]);
+        assert!(network.connections.iter().all(|link| link.tl_id.is_none()));
+        network.tl_logics.clear();
+        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted)
+            .expect("normalize the complete source owner");
+        let requests = RequestBindings::new(&network, &topology);
+        let input = JunctionInput::from_source(
+            &network,
+            &topology,
+            &requests,
+            network.junction("-158").expect("source junction"),
+        )
+        .expect("source owner")
+        .expect("source contour");
+        assert_eq!(input.maneuvers.len(), 8);
+        let by_request = |index| {
+            input
+                .maneuvers
+                .iter()
+                .find(|row| row.request.is_some_and(|request| request.index == index))
+                .expect("source request")
+        };
+        let left = by_request(3);
+        let unresolved = by_request(4);
+        assert_eq!(unresolved.path.internal_edge_ids, ["sumo::-158_4_0"]);
+        let continuation_id =
+            &topology.path_by_connection[&("--30892#2".to_owned(), 2, "--30892#1".to_owned(), 2)];
+        let continuation = topology
+            .maneuver_paths
+            .iter()
+            .find(|path| path.id == *continuation_id)
+            .expect("source priority route continuation");
+        assert_eq!(continuation.internal_edge_ids, ["sumo::-28070_4_2"]);
+        let continuation_yield = requests
+            .source_yield(continuation_id)
+            .expect("complete source continuation requests");
+        assert!(continuation_yield.yield_to.is_empty());
+        let mut ordered = vec![left.path.id.as_str()];
+        ordered.extend(
+            input
+                .maneuvers
+                .iter()
+                .filter(|row| row.path.id != left.path.id && row.path.id != unresolved.path.id)
+                .map(|row| row.path.id.as_str()),
+        );
+        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
+            .expect("vehicle geometry");
+        let passenger = profiles
+            .rows()
+            .iter()
+            .find(|profile| profile.id == "sumo:passenger1")
+            .expect("passenger1");
+        let direction = GeometryDirectionProfile::Balanced2Deg;
+        let replacements = input
+            .plan(&network, direction, &[passenger], &ordered, 1.2)
+            .expect("bounded seven-path geometry plans");
+        let left_plan = &replacements[0];
+        let origin = network.location.canonical_origin().expect("origin");
+        let entry = left
+            .entry
+            .shape
+            .iter()
+            .map(|&point| {
+                network
+                    .location
+                    .canonical_point(origin, point)
+                    .expect("canonical point")
+            })
+            .collect::<Vec<_>>();
+        let distance = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let retained = &entry[..=left_plan.entry.chord];
+        let mut progress = retained
+            .windows(2)
+            .map(|p| distance(p[0], p[1]))
+            .sum::<f64>()
+            + distance(retained[retained.len() - 1], left_plan.points[0]);
+        let gate = left_plan
+            .points
+            .windows(2)
+            .position(|points| {
+                progress += distance(points[0], points[1]);
+                progress >= 5.5
+            })
+            .expect("candidate reaches the upstream wait line")
+            + 1;
+        let (artifact, splice) = crate::convert::topology::convert_junction_trial(
+            &network,
+            &[],
+            std::slice::from_ref(passenger),
+            direction,
+            ReportSource::unverified_unknown(),
+            &topology,
+            JunctionTrial {
+                junction: "sumo:-158",
+                gate_points: [(left.path.id.clone(), gate)].into_iter().collect(),
+                yield_policy: Some(TrialYield {
+                    version: "lust-158-yield-trial-v1",
+                    lead_ms: 5_000,
+                    lag_ms: 2_000,
+                    clearance_ms: 500,
+                }),
+                yield_pairs: Vec::new(),
+                excluded_paths: [unresolved.path.id.clone()].into_iter().collect(),
+                continuation_paths: [continuation_id.clone()].into_iter().collect(),
+                replacements,
+            },
+        )
+        .expect("compile and read back the scoped source yield trial");
+        assert_eq!(artifact.counts.maneuver_paths, 8);
+        assert_eq!(artifact.junction_regeneration.len(), 7);
+        let report = &artifact.junction_regeneration[&left.path.id];
+        let comparison = serde_json::to_value(report).expect("source deviation report");
+        assert!(comparison["sourceDeviation"]["upperM"].as_f64().unwrap() > 0.5);
+        eprintln!("-158 regenerated left turn: {comparison}");
+        let revision = crate::convert::routes::compiled::checked_revision(&artifact.network_lfca)
+            .expect("read scoped LFCA");
+        let counts = revision.traffic().entity_counts();
+        assert_eq!(counts.count(EntityKind::RightOfWayPolicySet), 1);
+        assert_eq!(counts.count(EntityKind::ParticipantStream), 4);
+        assert_eq!(counts.count(EntityKind::ConflictZone), 3);
+        let admitted: Vec<_> = input
+            .maneuvers
+            .iter()
+            .filter(|maneuver| maneuver.path.id != unresolved.path.id)
+            .collect();
+        let mut route_source = network.clone();
+        route_source.lanes.retain(|lane| {
+            admitted
+                .iter()
+                .any(|maneuver| lane.id == maneuver.entry.id || lane.id == maneuver.exit.id)
+                || lane.laneflow_id() == continuation.exit_edge_id
+                || continuation.internal_edge_ids.contains(&lane.laneflow_id())
+        });
+        use crate::convert::routes::compiled::{Network, edge_ordinal};
+        use laneflow_static_contract::ManeuverPathOrdinal;
+
+        let route_network = Network::new_with_splice(
+            &revision,
+            &route_source,
+            &crate::output::emit::LaneCuts::default(),
+            Some(&splice),
+        )
+        .expect("bind admitted LFCA lanes to the original source");
+        let mut chains = HashMap::new();
+        for maneuver in admitted {
+            let path = maneuver.path;
+            let chain: Vec<_> = std::iter::once(&path.entry_edge_id)
+                .chain(&splice.connectors[&path.id])
+                .chain(std::iter::once(&path.exit_edge_id))
+                .map(|id| edge_ordinal(&revision, id).expect("compiled edge"))
+                .collect();
+            assert!((0..counts.count(EntityKind::ManeuverPath)).any(|ordinal| {
+                revision
+                    .traffic()
+                    .maneuvers()
+                    .maneuver_path(ManeuverPathOrdinal::from_raw(ordinal))
+                    .is_some_and(|compiled| compiled.edges() == chain)
+            }));
+            let route = route_network
+                .catalog_route(path.id.clone(), &chain, Vec::new())
+                .expect("register exact admitted path in the route catalog");
+            assert_eq!(route.edge_ids.len(), chain.len());
+            assert_eq!(route.edge_ids.first(), Some(&path.entry_edge_id));
+            assert_eq!(route.edge_ids.last(), Some(&path.exit_edge_id));
+            chains.insert(path.id.as_str(), chain);
         }
-        left.extend(right.into_iter().rev());
-        left
+        let continuation_tail: Vec<_> = continuation
+            .internal_edge_ids
+            .iter()
+            .chain(std::iter::once(&continuation.exit_edge_id))
+            .map(|id| edge_ordinal(&revision, id).expect("compiled source continuation"))
+            .collect();
+        let obligations = requests.source_yield(&left.path.id).expect("source yield");
+        assert_eq!(obligations.yield_to.len(), 3);
+        for foe in obligations.yield_to {
+            let mut priority_route = chains[foe].clone();
+            let source_path = topology
+                .maneuver_paths
+                .iter()
+                .find(|path| path.id == foe)
+                .expect("source priority maneuver");
+            if source_path.exit_edge_id == continuation.entry_edge_id {
+                priority_route.extend_from_slice(&continuation_tail);
+                let route = route_network
+                    .catalog_route(foe.to_owned(), &priority_route, Vec::new())
+                    .expect("bind priority route with the actual downstream continuation");
+                assert_eq!(route.edge_ids.last(), Some(&continuation.exit_edge_id));
+            }
+            eprintln!("-158 runtime yield to {foe:?}");
+            crate::output::emit::assert_runtime_yield(
+                &revision,
+                &chains[left.path.id.as_str()],
+                &priority_route,
+            );
+        }
+    }
+    // 保留本例完整入口、出口、内部续链及请求行。这里的切片仅用于快速调查，
+    // 全网读取、边界站位及编译回归仍走上面的固定来源整路口试验。
+    fn slice_source_owners(network: &mut SumoNetwork, owners: &[&str]) {
+        let incoming: HashSet<_> = network
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.to_junction_id
+                    .as_deref()
+                    .is_some_and(|id| owners.contains(&id))
+            })
+            .map(|edge| edge.id.clone())
+            .collect();
+        let outgoing: HashSet<_> = network
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.from_junction_id
+                    .as_deref()
+                    .is_some_and(|id| owners.contains(&id))
+            })
+            .map(|edge| edge.id.clone())
+            .collect();
+        let internal: HashSet<_> = network
+            .edges
+            .iter()
+            .filter(|edge| edge.function_internal)
+            .map(|edge| edge.id.clone())
+            .collect();
+        network.connections.retain(|connection| {
+            outgoing.contains(&connection.to_edge_id)
+                && (incoming.contains(&connection.from_edge_id)
+                    || internal.contains(&connection.from_edge_id))
+        });
+        let through: HashSet<_> = network
+            .connections
+            .iter()
+            .map(|connection| connection.from_edge_id.as_str())
+            .collect();
+        let via: HashSet<_> = network
+            .connections
+            .iter()
+            .flat_map(|connection| connection.via_lane_ids.iter().map(String::as_str))
+            .collect();
+        let via_edges: HashSet<_> = network
+            .lanes
+            .iter()
+            .filter(|lane| via.contains(lane.id.as_str()))
+            .map(|lane| lane.edge_id.clone())
+            .collect();
+        network.edges.retain(|edge| {
+            incoming.contains(&edge.id)
+                || outgoing.contains(&edge.id)
+                || through.contains(edge.id.as_str())
+                || via_edges.contains(&edge.id)
+        });
+        let edges: HashSet<_> = network.edges.iter().map(|edge| edge.id.as_str()).collect();
+        network
+            .lanes
+            .retain(|lane| edges.contains(lane.edge_id.as_str()));
+        network
+            .junctions
+            .retain(|junction| owners.contains(&junction.id.as_str()));
     }
 }
