@@ -1,0 +1,996 @@
+//! 从来源机动身份读取原始与已发布的完整几何链。
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use laneflow_compiler::derive_canonical_stable_id_v1;
+use laneflow_static_contract::{EntityKind, JunctionId, LaneEdgeOrdinal, ManeuverPathOrdinal};
+use laneflow_static_network::{LanePoseNetwork, SharedNetworkRevision};
+
+use crate::{
+    Error, Result,
+    convert::{
+        junction::{StubWeldDisposition, StubWeldRecord},
+        routes::compiled::edge_ordinal,
+    },
+    output::{
+        emit::{
+            LUST_NAMESPACE, LaneCuts, SUMO_LANE_WIDTH_METERS, id_key,
+            junction_regeneration::JunctionSplice,
+        },
+        model::{ManeuverPath, SpatialPackage, TrafficPackage},
+    },
+    sumo::{SUMO_ID_PREFIX, SumoNetwork},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::output::emit) enum EdgeOrigin {
+    /// 原车道上的绝对来源区间。非到达布局边界按原切分记录取至毫米。
+    Source {
+        lane_id: String,
+        stations_m: [f64; 2],
+    },
+    /// 这里只能归因到原机动，不能将曲线内部点冒充原车道站位。
+    Regenerated { path_id: String, piece: usize },
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::output::emit) struct TraceEdge {
+    pub(in crate::output::emit) edge_id: String,
+    pub(in crate::output::emit) ordinal: Option<LaneEdgeOrdinal>,
+    pub(in crate::output::emit) points: Vec<[f64; 3]>,
+    /// 来源宽度或发布车道的恒定宽度。
+    pub(in crate::output::emit) width_m: f64,
+    /// 无路幅行的独立车道使用同次编译的恒定输入宽度。
+    pub(in crate::output::emit) width_read_from_lfca: bool,
+    pub(in crate::output::emit) origin: EdgeOrigin,
+}
+
+#[derive(Debug)]
+pub(in crate::output::emit) struct ManeuverTrace {
+    pub(in crate::output::emit) owner_id: String,
+    pub(in crate::output::emit) entry_lane_id: String,
+    pub(in crate::output::emit) exit_lane_id: String,
+    pub(in crate::output::emit) source: Vec<TraceEdge>,
+    pub(in crate::output::emit) published: Vec<TraceEdge>,
+    pub(in crate::output::emit) source_connector: Vec<TraceEdge>,
+    pub(in crate::output::emit) published_connector: Vec<TraceEdge>,
+}
+
+#[derive(Debug)]
+pub(in crate::output::emit) struct ExternalTrace {
+    pub(in crate::output::emit) source: TraceEdge,
+    pub(in crate::output::emit) published: Vec<TraceEdge>,
+    pub(in crate::output::emit) path_ids: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+pub(in crate::output::emit) struct InteractionTraces {
+    pub(in crate::output::emit) maneuvers: BTreeMap<String, ManeuverTrace>,
+    pub(in crate::output::emit) externals: BTreeMap<String, ExternalTrace>,
+}
+
+struct SourcePath {
+    owner_id: String,
+    path: ManeuverPath,
+    stub_id: Option<String>,
+}
+
+pub(in crate::output::emit) struct SourceTraceSet {
+    lanes: BTreeMap<String, TraceEdge>,
+    paths: BTreeMap<String, SourcePath>,
+    external_users: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl SourceTraceSet {
+    /// 裁切前保存实际来源几何和完整机动身份。获准删焊的旧机动取回原始内边。
+    pub(in crate::output::emit) fn collect(
+        traffic: &TrafficPackage,
+        spatial: &SpatialPackage,
+        network: &SumoNetwork,
+        welds: &[StubWeldRecord],
+    ) -> Result<Self> {
+        let curves: HashMap<_, _> = spatial
+            .edges
+            .iter()
+            .map(|edge| (edge.traffic_edge_id.as_str(), edge))
+            .collect();
+        if curves.len() != spatial.edges.len() {
+            return Err(invalid("duplicate source geometry"));
+        }
+        let mut lanes = BTreeMap::new();
+        let mut external_users = BTreeMap::new();
+        for lane in &traffic.lane_graph.edges {
+            let curve = curves
+                .get(lane.id.as_str())
+                .ok_or_else(|| invalid(format!("missing source geometry {:?}", lane.id)))?;
+            let mut points = curve.centerline.points.clone();
+            if let Some(endpoint) = curve.source_end_before_weld {
+                *points
+                    .last_mut()
+                    .ok_or_else(|| invalid("empty pre-weld source edge"))? = endpoint;
+            }
+            let edge = source_edge(lane.id.clone(), points, lane.length, lane.width)?;
+            if lanes.insert(lane.id.clone(), edge).is_some() {
+                return Err(invalid(format!("duplicate source lane {:?}", lane.id)));
+            }
+            if lane.road.is_some() {
+                external_users.insert(lane.id.clone(), BTreeSet::new());
+            }
+        }
+        let raw_lanes: HashMap<_, _> = network.lanes.iter().map(|l| (l.id.as_str(), l)).collect();
+        let origin = network.location.canonical_origin()?;
+        let mut stub_ids = HashMap::new();
+        for weld in welds
+            .iter()
+            .filter(|record| record.disposition == StubWeldDisposition::Welded)
+        {
+            let id = format!("{SUMO_ID_PREFIX}{}", weld.stub_lane_id);
+            let raw = raw_lanes
+                .get(weld.stub_lane_id.as_str())
+                .filter(|lane| lane.function_internal)
+                .ok_or_else(|| invalid(format!("missing original welded lane {id:?}")))?;
+            let points = raw
+                .shape
+                .iter()
+                .map(|&p| network.location.canonical_point(origin, p))
+                .collect::<Result<Vec<_>>>()?;
+            let width = raw
+                .width
+                .map(|value| value.to_f64())
+                .transpose()?
+                .unwrap_or(SUMO_LANE_WIDTH_METERS);
+            let lane = source_edge(id.clone(), points, raw.length.to_f64()?, width)?;
+            if lanes.insert(id.clone(), lane).is_some()
+                || stub_ids
+                    .insert(
+                        (weld.entry_lane_id.as_str(), weld.exit_lane_id.as_str()),
+                        id,
+                    )
+                    .is_some()
+            {
+                return Err(invalid("duplicate legacy weld identity"));
+            }
+        }
+        let movement_owners: HashMap<_, _> = traffic
+            .movements
+            .iter()
+            .map(|m| (m.id.as_str(), &m.junction_id))
+            .collect();
+        let mut paths = BTreeMap::new();
+        for path in &traffic.maneuver_paths {
+            let owner = movement_owners
+                .get(path.movement_id.as_str())
+                .ok_or_else(|| invalid(format!("missing source owner for {:?}", path.id)))?;
+            for lane in [&path.entry_edge_id, &path.exit_edge_id] {
+                external_users
+                    .get_mut(lane)
+                    .ok_or_else(|| invalid(format!("missing source approach {lane:?}")))?
+                    .insert(path.id.clone());
+            }
+            for id in &path.internal_edge_ids {
+                if !lanes.contains_key(id) || external_users.contains_key(id) {
+                    return Err(invalid(format!("invalid source internal edge {id:?}")));
+                }
+            }
+            let stub_id = stub_ids.remove(&(
+                super::super::bare(&path.entry_edge_id),
+                super::super::bare(&path.exit_edge_id),
+            ));
+            if stub_id.is_some() && !path.internal_edge_ids.is_empty() {
+                return Err(invalid(format!(
+                    "welded source path {:?} still has normalized internal edges",
+                    path.id
+                )));
+            }
+            if paths
+                .insert(
+                    path.id.clone(),
+                    SourcePath {
+                        owner_id: (*owner).clone(),
+                        path: path.clone(),
+                        stub_id,
+                    },
+                )
+                .is_some()
+            {
+                return Err(invalid(format!("duplicate source path {:?}", path.id)));
+            }
+        }
+        if !stub_ids.is_empty() {
+            return Err(invalid("legacy weld lost its source path"));
+        }
+        Ok(Self {
+            lanes,
+            paths,
+            external_users,
+        })
+    }
+
+    /// 以发射路径的精确边链绑定同一已校验修订，再展开原车道的全部到达切片。
+    pub(in crate::output::emit) fn read_published(
+        self,
+        traffic: &TrafficPackage,
+        revision: &SharedNetworkRevision,
+        splice: &JunctionSplice,
+        cuts: &LaneCuts,
+    ) -> Result<InteractionTraces> {
+        let poses = revision
+            .spatial()
+            .and_then(|spatial| spatial.lane_pose())
+            .ok_or_else(|| invalid("missing LFCA lane geometry"))?;
+        let traffic_view = revision.traffic();
+        let mut compiled = HashMap::new();
+        for index in 0..traffic_view.entity_counts().count(EntityKind::ManeuverPath) {
+            let ordinal = ManeuverPathOrdinal::from_raw(index);
+            let path = traffic_view
+                .maneuvers()
+                .maneuver_path(ordinal)
+                .ok_or_else(|| invalid("missing LFCA maneuver"))?;
+            if compiled.insert(path.edges(), path.movement()).is_some() {
+                return Err(invalid("ambiguous LFCA maneuver chain"));
+            }
+        }
+        let published_lanes: HashMap<_, _> = traffic
+            .lane_graph
+            .edges
+            .iter()
+            .map(|lane| (lane.id.as_str(), lane))
+            .collect();
+        let mut externals = BTreeMap::new();
+        for (id, users) in self.external_users {
+            let source = &self.lanes[&id];
+            let interval = splice
+                .source_parts
+                .get(&id)
+                .map_or_else(|| source_interval(source), |part| [part.from_m, part.to_m]);
+            if splice
+                .source_parts
+                .get(&id)
+                .is_some_and(|part| part.lane != id)
+            {
+                return Err(invalid(format!(
+                    "retained source lane {id:?} changed identity"
+                )));
+            }
+            let clipped = crop_source(source, interval)?;
+            let lane = published_lanes
+                .get(id.as_str())
+                .filter(|lane| lane.road.is_some())
+                .ok_or_else(|| invalid(format!("missing published external lane {id:?}")))?;
+            let mut published = Vec::new();
+            let mut from = interval[0];
+            for cut in cuts.lane(&id) {
+                let to = f64::from(cut.position_mm) / 1_000.0;
+                if to <= from || to >= interval[1] {
+                    return Err(invalid(format!(
+                        "source cut {} is outside lane {id:?} interval",
+                        cut.position_mm
+                    )));
+                }
+                published.push(read_edge(
+                    revision,
+                    poses,
+                    &cut.key,
+                    lane.width,
+                    source_origin(&id, [from, to]),
+                )?);
+                from = to;
+            }
+            published.push(read_edge(
+                revision,
+                poses,
+                &id,
+                lane.width,
+                source_origin(&id, [from, interval[1]]),
+            )?);
+            for pair in published.windows(2) {
+                let [a, b] = [published_ordinal(&pair[0])?, published_ordinal(&pair[1])?];
+                if !traffic_view
+                    .successors(a)
+                    .is_some_and(|edges| edges.contains(&b))
+                {
+                    return Err(invalid(format!(
+                        "LFCA lane {id:?} has a missing cut successor"
+                    )));
+                }
+            }
+            externals.insert(
+                id,
+                ExternalTrace {
+                    source: clipped,
+                    published,
+                    path_ids: users,
+                },
+            );
+        }
+        let mut maneuvers = BTreeMap::new();
+        for path in &traffic.maneuver_paths {
+            let original = self
+                .paths
+                .get(&path.id)
+                .ok_or_else(|| invalid(format!("unknown emitted path {:?}", path.id)))?;
+            let src = &original.path;
+            if path.movement_id != src.movement_id
+                || path.entry_edge_id != src.entry_edge_id
+                || path.exit_edge_id != src.exit_edge_id
+            {
+                return Err(invalid(format!(
+                    "emitted path {:?} changed source identity",
+                    path.id
+                )));
+            }
+            let entry = &externals[&src.entry_edge_id].published;
+            let exit = &externals[&src.exit_edge_id].published;
+            let mut middle = Vec::new();
+            let new_connector = splice.connectors.get(&path.id);
+            if let Some(connector) = new_connector {
+                if connector != &path.internal_edge_ids || connector.is_empty() {
+                    return Err(invalid(format!(
+                        "wrong emitted connector for {:?}",
+                        path.id
+                    )));
+                }
+            } else {
+                check_replay(
+                    path,
+                    src,
+                    splice,
+                    source_interval(&self.lanes[&src.entry_edge_id])[1],
+                )?;
+            }
+            for (piece, id) in path.internal_edge_ids.iter().enumerate() {
+                let lane = published_lanes
+                    .get(id.as_str())
+                    .filter(|lane| lane.road.is_none())
+                    .ok_or_else(|| invalid(format!("missing emitted path edge {id:?}")))?;
+                let origin = if new_connector.is_some() {
+                    EdgeOrigin::Regenerated {
+                        path_id: path.id.clone(),
+                        piece,
+                    }
+                } else if let Some(part) = splice.source_parts.get(id) {
+                    source_origin(&part.lane, [part.from_m, part.to_m])
+                } else {
+                    self.lanes
+                        .get(id)
+                        .ok_or_else(|| invalid(format!("missing original internal edge {id:?}")))?
+                        .origin
+                        .clone()
+                };
+                middle.push(read_edge(revision, poses, id, lane.width, origin)?);
+            }
+            let expected = entry
+                .last()
+                .into_iter()
+                .chain(&middle)
+                .chain(exit.first())
+                .map(published_ordinal)
+                .collect::<Result<Vec<_>>>()?;
+            let movement = compiled.remove(expected.as_slice()).ok_or_else(|| {
+                invalid(format!(
+                    "missing exact LFCA chain for source path {:?}",
+                    path.id
+                ))
+            })?;
+            let junction_id = derive_canonical_stable_id_v1(
+                EntityKind::Junction,
+                LUST_NAMESPACE,
+                &id_key(&original.owner_id),
+            )
+            .map(JunctionId::from_untyped)
+            .map_err(|error| invalid(format!("invalid source junction identity: {error:?}")))?;
+            let junction = revision.identity().ordinal(junction_id).ok_or_else(|| {
+                invalid(format!(
+                    "missing LFCA source junction {:?}",
+                    original.owner_id
+                ))
+            })?;
+            if Some(junction) != traffic_view.relations().movement_junction(movement) {
+                return Err(invalid(format!(
+                    "LFCA path {:?} changed source junction",
+                    path.id
+                )));
+            }
+            let original_middle: Vec<_> = src
+                .internal_edge_ids
+                .iter()
+                .chain(original.stub_id.iter())
+                .map(|id| &self.lanes[id])
+                .collect();
+            let src_entry = &self.lanes[&src.entry_edge_id];
+            let src_exit = &self.lanes[&src.exit_edge_id];
+            let entry_cut = source_interval(&externals[&src.entry_edge_id].source)[1];
+            let exit_cut = source_interval(&externals[&src.exit_edge_id].source)[0];
+            let source = std::iter::once(src_entry)
+                .chain(original_middle.iter().copied())
+                .chain(std::iter::once(src_exit))
+                .cloned()
+                .collect();
+            let source_connector =
+                source_connector(src_entry, entry_cut, original_middle, src_exit, exit_cut)?;
+            let published = entry.iter().chain(&middle).chain(exit).cloned().collect();
+            if maneuvers
+                .insert(
+                    path.id.clone(),
+                    ManeuverTrace {
+                        owner_id: original.owner_id.clone(),
+                        entry_lane_id: src.entry_edge_id.clone(),
+                        exit_lane_id: src.exit_edge_id.clone(),
+                        source,
+                        published,
+                        source_connector,
+                        published_connector: middle,
+                    },
+                )
+                .is_some()
+            {
+                return Err(invalid(format!("duplicate emitted path {:?}", path.id)));
+            }
+        }
+        if maneuvers.len() != self.paths.len()
+            || !compiled.is_empty()
+            || splice
+                .connectors
+                .keys()
+                .any(|id| !maneuvers.contains_key(id))
+        {
+            return Err(invalid("source and LFCA maneuver populations differ"));
+        }
+        Ok(InteractionTraces {
+            maneuvers,
+            externals,
+        })
+    }
+}
+
+fn source_connector(
+    entry: &TraceEdge,
+    entry_cut: f64,
+    middle: Vec<&TraceEdge>,
+    exit: &TraceEdge,
+    exit_cut: f64,
+) -> Result<Vec<TraceEdge>> {
+    let mut result = Vec::with_capacity(middle.len() + 2);
+    let end = source_interval(entry)[1];
+    if entry_cut < end {
+        result.push(crop_source(entry, [entry_cut, end])?);
+    }
+    result.extend(middle.into_iter().cloned());
+    if exit_cut > 0.0 {
+        result.push(crop_source(exit, [0.0, exit_cut])?);
+    }
+    Ok(result)
+}
+
+fn check_replay(
+    emitted: &ManeuverPath,
+    source: &ManeuverPath,
+    splice: &JunctionSplice,
+    entry_length_m: f64,
+) -> Result<()> {
+    let mut inner = emitted.internal_edge_ids.as_slice();
+    let entry = splice.source_parts.get(&source.entry_edge_id);
+    let exit = splice.source_parts.get(&source.exit_edge_id);
+    if let Some(retained) = entry.filter(|part| part.to_m < entry_length_m) {
+        let (id, remaining) = inner.split_first().ok_or_else(|| {
+            invalid(format!(
+                "missing source departure replay for {:?}",
+                source.id
+            ))
+        })?;
+        let valid = splice.source_parts.get(id).is_some_and(|part| {
+            part.lane == source.entry_edge_id
+                && part.from_m == retained.to_m
+                && part.to_m == entry_length_m
+        });
+        if !valid {
+            return Err(invalid(format!(
+                "wrong source departure replay for {:?}",
+                source.id
+            )));
+        }
+        inner = remaining;
+    }
+    if let Some(retained) = exit.filter(|part| part.from_m > 0.0) {
+        let (id, remaining) = inner
+            .split_last()
+            .ok_or_else(|| invalid(format!("missing source arrival replay for {:?}", source.id)))?;
+        let valid = splice.source_parts.get(id).is_some_and(|part| {
+            part.lane == source.exit_edge_id && part.to_m == retained.from_m && part.from_m == 0.0
+        });
+        if !valid {
+            return Err(invalid(format!(
+                "wrong source arrival replay for {:?}",
+                source.id
+            )));
+        }
+        inner = remaining;
+    }
+    if inner != source.internal_edge_ids {
+        return Err(invalid(format!(
+            "emitted path {:?} lost its native internal chain",
+            source.id
+        )));
+    }
+    Ok(())
+}
+
+fn source_edge(id: String, points: Vec<[f64; 3]>, length: f64, width_m: f64) -> Result<TraceEdge> {
+    if points.len() < 2
+        || points.iter().flatten().any(|value| !value.is_finite())
+        || !length.is_finite()
+        || length <= 0.0
+        || !width_m.is_finite()
+        || width_m <= 0.0
+    {
+        return Err(invalid(format!("invalid source trace edge {id:?}")));
+    }
+    let origin = source_origin(&id, [0.0, length]);
+    Ok(TraceEdge {
+        edge_id: id,
+        ordinal: None,
+        points,
+        width_m,
+        width_read_from_lfca: false,
+        origin,
+    })
+}
+
+fn read_edge(
+    revision: &SharedNetworkRevision,
+    poses: &LanePoseNetwork,
+    id: &str,
+    width_m: f64,
+    origin: EdgeOrigin,
+) -> Result<TraceEdge> {
+    if !width_m.is_finite() || width_m <= 0.0 {
+        return Err(invalid(format!("invalid emitted width {id:?}")));
+    }
+    let ordinal =
+        edge_ordinal(revision, id).ok_or_else(|| invalid(format!("missing LFCA edge {id:?}")))?;
+    let geometry = poses
+        .lane_geometry(ordinal)
+        .ok_or_else(|| invalid(format!("missing LFCA geometry for {id:?}")))?;
+    let footprint = revision
+        .traffic()
+        .relations()
+        .lane_edge_authoring_lane(ordinal)
+        .and_then(|lane| revision.station_mapping().lane_footprint(lane));
+    let width_read_from_lfca = footprint.is_some();
+    let published_width_m = if let Some(footprint) = footprint {
+        let [low, high] = footprint.ends_mm.map(|[left, right]| left.abs_diff(right));
+        let published_width = f64::from(low) / 1_000.0;
+        if low == 0
+            || low != high
+            || (published_width - width_m).abs()
+                > (2.0 * f64::from(footprint.error_mm) + 1.0) / 1_000.0
+        {
+            return Err(invalid(format!(
+                "unexpected LFCA lane footprint for {id:?}"
+            )));
+        }
+        published_width
+    } else {
+        width_m
+    };
+    let points = geometry
+        .points()
+        .iter()
+        .map(|p| [p.x, p.y, p.z].map(f64::from))
+        .collect();
+    Ok(TraceEdge {
+        edge_id: id.to_owned(),
+        ordinal: Some(ordinal),
+        points,
+        width_m: published_width_m,
+        width_read_from_lfca,
+        origin,
+    })
+}
+
+fn published_ordinal(edge: &TraceEdge) -> Result<LaneEdgeOrdinal> {
+    edge.ordinal
+        .ok_or_else(|| invalid(format!("missing LFCA ordinal for {:?}", edge.edge_id)))
+}
+
+fn source_origin(id: &str, stations_m: [f64; 2]) -> EdgeOrigin {
+    EdgeOrigin::Source {
+        lane_id: id.to_owned(),
+        stations_m,
+    }
+}
+
+fn source_interval(source: &TraceEdge) -> [f64; 2] {
+    let EdgeOrigin::Source { stations_m, .. } = &source.origin else {
+        unreachable!("collected source edge")
+    };
+    *stations_m
+}
+
+fn crop_source(source: &TraceEdge, [low, high]: [f64; 2]) -> Result<TraceEdge> {
+    let [_, length] = source_interval(source);
+    if !low.is_finite() || !high.is_finite() || low < 0.0 || high <= low || high > length {
+        return Err(invalid(format!(
+            "invalid source interval on {:?}",
+            source.edge_id
+        )));
+    }
+    if low == 0.0 && high == length {
+        return Ok(source.clone());
+    }
+    let distance = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+    let total: f64 = source
+        .points
+        .windows(2)
+        .map(|pair| distance(pair[0], pair[1]))
+        .sum();
+    let wanted = [low, high].map(|position| position / length * total);
+    let mut points = Vec::new();
+    let mut walked = 0.0;
+    for pair in source.points.windows(2) {
+        let span = distance(pair[0], pair[1]);
+        let next = walked + span;
+        let from = wanted[0].max(walked);
+        let to = wanted[1].min(next);
+        if from < to {
+            for station in [from, to] {
+                let point = if station == walked {
+                    pair[0]
+                } else if station == next {
+                    pair[1]
+                } else {
+                    let t = (station - walked) / span;
+                    std::array::from_fn(|i| pair[0][i] + (pair[1][i] - pair[0][i]) * t)
+                };
+                if points.last() != Some(&point) {
+                    points.push(point);
+                }
+            }
+        }
+        walked = next;
+    }
+    if points.len() < 2 {
+        return Err(invalid(format!(
+            "empty source interval on {:?}",
+            source.edge_id
+        )));
+    }
+    Ok(TraceEdge {
+        edge_id: source.edge_id.clone(),
+        ordinal: None,
+        points,
+        width_m: source.width_m,
+        width_read_from_lfca: false,
+        origin: source_origin(&source.edge_id, [low, high]),
+    })
+}
+
+fn invalid(reason: impl Into<String>) -> Error {
+    Error::Validation {
+        stage: "junction interaction trace",
+        message: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        convert::{
+            arrival::{Arrivals, DestinationRoad},
+            routes::compiled::checked_revision_with_spatial,
+        },
+        output::{
+            emit::{
+                CompileGeometry, RegeneratedGeometry, compile_network_lfca_inner,
+                junction_regeneration::{JunctionReplacement, JunctionStation, splice},
+            },
+            model::{
+                Centerline, Junction, LaneEdge, LaneGraph, Movement, Parking, Signals, SpatialEdge,
+                Units,
+            },
+        },
+        sumo::{
+            LUST_FRAME_ID,
+            net::{Crossing, PassengerAccess},
+            parse_sumo_network_xml,
+        },
+    };
+    use laneflow_compiler::GeometryDirectionProfile;
+    use laneflow_static_network::SpatialBuildOption;
+    use std::collections::HashSet;
+
+    const TURN: &str = "sumo:J:A-to-B::J_1_0.:J_2_0";
+    const DIRECT: &str = "sumo:K:C-to-D:direct";
+    const REPLAY: &str = "sumo:J:A-to-E:direct";
+
+    fn fixture() -> (
+        TrafficPackage,
+        SpatialPackage,
+        SumoNetwork,
+        Vec<StubWeldRecord>,
+    ) {
+        let lanes = [
+            ("sumo:A_0", Some("A"), 0.0, 20.0, 0.0),
+            ("sumo::J_1_0", None, 20.0, 25.0, 0.0),
+            ("sumo::J_2_0", None, 25.0, 30.0, 0.0),
+            ("sumo:B_0", Some("B"), 30.0, 50.0, 0.0),
+            ("sumo:C_0", Some("C"), 0.0, 10.0, 10.0),
+            ("sumo:D_0", Some("D"), 10.0, 20.0, 10.0),
+            ("sumo:E_0", Some("E"), 20.0, 40.0, 0.0),
+            ("sumo:U_0", Some("U"), 0.0, 20.0, 20.0),
+        ];
+        let traffic = TrafficPackage {
+            format_version: "0.8",
+            units: Units {
+                distance: "meter",
+                time: "second",
+            },
+            lane_graph: LaneGraph {
+                edges: lanes
+                    .iter()
+                    .map(|&(id, road, start, end, _)| LaneEdge {
+                        id: id.to_owned(),
+                        length: end - start,
+                        speed_limit: 6.0,
+                        road: road.map(str::to_owned),
+                        index: 0,
+                        width: 3.2,
+                        passenger: PassengerAccess {
+                            allowed: true,
+                            change_left: Crossing::Allowed,
+                            change_right: Crossing::Allowed,
+                        },
+                    })
+                    .collect(),
+            },
+            junctions: ["sumo:J", "sumo:K"]
+                .into_iter()
+                .map(|id| Junction { id: id.to_owned() })
+                .collect(),
+            movements: [
+                ("sumo:J", "A", "B"),
+                ("sumo:K", "C", "D"),
+                ("sumo:J", "A", "E"),
+            ]
+            .into_iter()
+            .map(|(owner, entry, exit)| Movement {
+                id: format!("{owner}:{entry}-to-{exit}"),
+                junction_id: owner.to_owned(),
+                from_road_edge_id: entry.to_owned(),
+                to_road_edge_id: exit.to_owned(),
+            })
+            .collect(),
+            maneuver_paths: [
+                (
+                    TURN,
+                    "sumo:J:A-to-B",
+                    "sumo:A_0",
+                    vec!["sumo::J_1_0", "sumo::J_2_0"],
+                    "sumo:B_0",
+                ),
+                (DIRECT, "sumo:K:C-to-D", "sumo:C_0", Vec::new(), "sumo:D_0"),
+                (REPLAY, "sumo:J:A-to-E", "sumo:A_0", Vec::new(), "sumo:E_0"),
+            ]
+            .into_iter()
+            .map(|(id, movement, entry, internal, exit)| ManeuverPath {
+                id: id.to_owned(),
+                movement_id: movement.to_owned(),
+                entry_edge_id: entry.to_owned(),
+                internal_edge_ids: internal.into_iter().map(str::to_owned).collect(),
+                exit_edge_id: exit.to_owned(),
+            })
+            .collect(),
+            vehicle_profiles: Vec::new(),
+            signals: Signals {
+                stop_lines: Vec::new(),
+                maneuver_gates: Vec::new(),
+                groups: Vec::new(),
+                controllers: Vec::new(),
+            },
+            parking: Parking {
+                areas: Vec::new(),
+                spaces: Vec::new(),
+            },
+            dropped_point_stub_edges: 1,
+        };
+        let spatial = SpatialPackage {
+            format_version: "0.1",
+            frame_id: LUST_FRAME_ID.to_owned(),
+            edges: lanes
+                .iter()
+                .map(|&(id, _, start, end, z)| SpatialEdge {
+                    traffic_edge_id: id.to_owned(),
+                    centerline: Centerline {
+                        points: vec![[start, 0.0, z], [end, 0.0, z]],
+                    },
+                    source_end_before_weld: (id == "sumo:C_0").then_some([9.8, 0.0, 10.0]),
+                })
+                .collect(),
+        };
+        let network = parse_sumo_network_xml(r#"<net version="0.27"><location netOffset="0.00,0.00" convBoundary="-100.00,-100.00,100.00,100.00"/>
+            <edge id=":K_0" function="internal"><lane id=":K_0_0" index="0" speed="5" length="0.21" shape="9.8,10 9.9,10.01 10,10"/></edge>
+        </net>"#).unwrap();
+        let weld = StubWeldRecord {
+            rule_version: "test",
+            disposition: StubWeldDisposition::Welded,
+            stub_lane_id: ":K_0_0".to_owned(),
+            entry_lane_id: "C_0".to_owned(),
+            exit_lane_id: "D_0".to_owned(),
+            junction_id: "K".to_owned(),
+            entry_end_m: [9.8, 10.0],
+            weld_target_m: [10.0, 10.0],
+            displacement_m: 0.0,
+            span_m: 0.2,
+            shape_len_m: 0.21,
+            locality_m: 0.21,
+            controlled: false,
+            shared_traversal_count: 0,
+            shared_traversals: Vec::new(),
+            detail: String::new(),
+        };
+        (traffic, spatial, network, vec![weld])
+    }
+
+    #[test]
+    fn traces_bind_true_arrival_slices_multi_edge_source_and_raw_weld() {
+        let (mut traffic, mut spatial, network, welds) = fixture();
+        let source = SourceTraceSet::collect(&traffic, &spatial, &network, &welds).unwrap();
+        let wrong_cut_map = SourceTraceSet::collect(&traffic, &spatial, &network, &welds).unwrap();
+        let mut internals = HashSet::from(["sumo::J_1_0".to_owned(), "sumo::J_2_0".to_owned()]);
+        let original_arrival_geometry = ["sumo:A_0", "sumo:B_0"]
+            .into_iter()
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    (
+                        20.0,
+                        spatial
+                            .edges
+                            .iter()
+                            .find(|edge| edge.traffic_edge_id == id)
+                            .unwrap()
+                            .clone(),
+                    ),
+                )
+            })
+            .collect();
+        let splice = splice(
+            &mut traffic,
+            &mut spatial,
+            &mut internals,
+            vec![JunctionReplacement {
+                path_id: TURN.to_owned(),
+                entry: JunctionStation {
+                    chord: 0,
+                    fraction: 0.75,
+                },
+                exit: JunctionStation {
+                    chord: 0,
+                    fraction: 0.25,
+                },
+                points: vec![[15.0, 0.0, 0.0], [25.0, 0.0, 0.0], [35.0, 0.0, 0.0]],
+                speed_m_s: 5.0,
+                sweep_surface: None,
+            }],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let arrivals = Arrivals {
+            roads: [("A", 5_000, 10_000), ("B", 8_000, 12_000)]
+                .into_iter()
+                .map(|(road, p, q)| {
+                    (
+                        road.to_owned(),
+                        DestinationRoad {
+                            reference_lane: format!("{road}_0"),
+                            length_mm: 20_000,
+                            vehicles_at: BTreeMap::from([
+                                (p, vec!["first".to_owned()]),
+                                (q, vec!["second".to_owned()]),
+                            ]),
+                        },
+                    )
+                })
+                .collect(),
+            positions: Vec::new(),
+        };
+        let (artifact, cuts) = compile_network_lfca_inner(
+            &traffic,
+            &spatial,
+            None,
+            &internals,
+            &arrivals,
+            false,
+            CompileGeometry {
+                direction: GeometryDirectionProfile::Balanced2Deg,
+                requests: None,
+                regeneration: Some(RegeneratedGeometry {
+                    curves: &HashMap::new(),
+                    source_parts: &splice.source_parts,
+                    original_arrival_geometry: &original_arrival_geometry,
+                    yield_policy: None,
+                }),
+            },
+        )
+        .unwrap();
+        let revision = checked_revision_with_spatial(
+            &artifact.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )
+        .unwrap();
+        let city = source
+            .read_published(&traffic, &revision, &splice, &cuts)
+            .unwrap();
+        let turn = &city.maneuvers[TURN];
+        assert_eq!(turn.owner_id, "sumo:J");
+        assert_eq!(turn.entry_lane_id, "sumo:A_0");
+        assert_eq!(turn.exit_lane_id, "sumo:B_0");
+        assert_eq!(
+            turn.source
+                .iter()
+                .map(|e| e.edge_id.as_str())
+                .collect::<Vec<_>>(),
+            ["sumo:A_0", "sumo::J_1_0", "sumo::J_2_0", "sumo:B_0"]
+        );
+        assert_eq!(
+            turn.source_connector
+                .iter()
+                .map(source_interval)
+                .collect::<Vec<_>>(),
+            [[15.0, 20.0], [0.0, 5.0], [0.0, 5.0], [0.0, 5.0]]
+        );
+        assert_eq!(
+            turn.source_connector.first().unwrap().points[0],
+            [15.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            turn.source_connector.last().unwrap().points.last(),
+            Some(&[35.0, 0.0, 0.0])
+        );
+        assert_eq!(turn.published.len(), 7);
+        assert_eq!(turn.published_connector.len(), 1);
+        assert_eq!(
+            city.externals["sumo:B_0"]
+                .published
+                .iter()
+                .map(source_interval)
+                .collect::<Vec<_>>(),
+            [[5.0, 8.0], [8.0, 12.0], [12.0, 20.0]]
+        );
+        assert!(city.externals["sumo:U_0"].path_ids.is_empty());
+        assert_eq!(
+            city.externals["sumo:A_0"].path_ids,
+            BTreeSet::from([TURN.to_owned(), REPLAY.to_owned()])
+        );
+        let replay = &city.maneuvers[REPLAY];
+        assert_eq!(replay.source_connector.len(), 1);
+        assert_eq!(replay.published_connector.len(), 1);
+        assert_eq!(
+            replay.source_connector[0].origin,
+            source_origin("sumo:A_0", [15.0, 20.0])
+        );
+        assert_eq!(
+            replay.published_connector[0].origin,
+            replay.source_connector[0].origin
+        );
+        assert_eq!(replay.published_connector[0].width_m, 3.2);
+        assert!(!turn.published[0].width_read_from_lfca);
+        assert_eq!(
+            city.externals["sumo:B_0"].path_ids,
+            BTreeSet::from([TURN.to_owned()])
+        );
+        let direct = &city.maneuvers[DIRECT];
+        assert_eq!(direct.source[0].points.last(), Some(&[9.8, 0.0, 10.0]));
+        assert_eq!(direct.source_connector[0].edge_id, "sumo::K_0_0");
+        assert_eq!(direct.source_connector[0].points[1], [9.9, 0.0, 10.01]);
+        assert!(direct.published_connector.is_empty());
+        let error = wrong_cut_map
+            .read_published(&traffic, &revision, &splice, &LaneCuts::default())
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("missing exact LFCA chain"),
+            "{error}"
+        );
+    }
+}
