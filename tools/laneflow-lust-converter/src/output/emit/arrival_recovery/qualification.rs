@@ -20,14 +20,18 @@ fn propose(
     };
     let spatial = geometry.curves[id];
     let mut original_cuts = LaneCuts::default();
-    original_cuts.map_lane(
-        arrivals,
-        edge,
-        spatial,
-        &original.program,
-        &edge_key(id),
-        0.,
-    )?;
+    let key = edge_key(id);
+    if let Some(part) = geometry.retained_part(id) {
+        original_cuts.map_retained_lane(
+            arrivals,
+            edge,
+            spatial,
+            (&original.program, &key, 0.0),
+            part,
+        )?;
+    } else {
+        original_cuts.map_lane(arrivals, edge, spatial, &original.program, &key, 0.0)?;
+    }
     let stations = original_cuts
         .lane(id)
         .iter()
@@ -40,10 +44,11 @@ fn propose(
     let clamps = [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)];
     let mut proposal = refit(source, clamps, &original.program, &stations)?;
     if proposal.is_none() && geometry.direction == GeometryDirectionProfile::Compact5Deg {
+        let [from, to] = geometry.source_interval(edge);
         let fractions = original_cuts
             .lane(id)
             .iter()
-            .map(|c| f64::from(c.position_mm) / 1_000. / edge.length)
+            .map(|c| (f64::from(c.position_mm) / 1_000. - from) / (to - from))
             .collect::<Vec<_>>();
         proposal = geom::recovery::arrival::align(
             source,
@@ -93,14 +98,7 @@ pub(super) fn qualify(
         .collect::<BTreeSet<_>>();
     if !siblings.is_empty()
         && (geometry.direction != GeometryDirectionProfile::Compact5Deg
-            || !corridors::parallel_groups(
-                road,
-                geometry.curves,
-                geometry.clamps,
-                geometry.pinned_layout,
-                arrivals,
-            )?
-            .is_empty())
+            || !corridors::parallel_groups(road, geometry, arrivals)?.is_empty())
     {
         return Ok(None);
     }

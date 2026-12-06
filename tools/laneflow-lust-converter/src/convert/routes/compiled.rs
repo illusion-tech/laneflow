@@ -588,8 +588,9 @@ pub(crate) fn build(
     population: &[PopulationRecord],
     arrivals: &Arrivals,
     cuts: &LaneCuts,
+    splice: Option<&JunctionSplice>,
 ) -> Result<(Vec<Route>, Vec<PopulationTableRecord>)> {
-    let network = Network::new(revision, source, cuts)?;
+    let network = Network::new_with_splice(revision, source, cuts, splice)?;
     let mut routes = Vec::new();
     let mut catalog = HashMap::new();
     let mut demand = HashMap::new();

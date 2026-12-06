@@ -182,8 +182,7 @@ impl LaneCuts {
         requests: &Arrivals,
         lane: &LaneEdge,
         spatial: &SpatialEdge,
-        alignment: &re::RoadEditingCurveProgram,
-        alignment_key: &str,
+        (alignment, alignment_key, offset): (&re::RoadEditingCurveProgram, &str, f64),
         part: &SourcePart,
     ) -> Result<()> {
         let Some(road) = lane.road.as_ref().and_then(|id| requests.roads.get(id)) else {
@@ -203,7 +202,7 @@ impl LaneCuts {
                 lane.id
             )));
         }
-        let Some(mapping) = StationMap::measure(spatial, alignment, 0.0) else {
+        let Some(mapping) = StationMap::measure(spatial, alignment, offset) else {
             return Ok(());
         };
         self.insert_cuts(
@@ -645,7 +644,7 @@ mod tests {
         .expect("retained alignment");
         let map = |arrivals: &Arrivals| -> Result<LaneCuts> {
             let mut cuts = LaneCuts::default();
-            cuts.map_retained_lane(arrivals, &lane, &spatial, &alignment, "A_0", &part)?;
+            cuts.map_retained_lane(arrivals, &lane, &spatial, (&alignment, "A_0", 0.0), &part)?;
             Ok(cuts)
         };
         let cuts = map(&arrivals).expect("retained source station");
@@ -674,14 +673,38 @@ mod tests {
         let (lane, part, retained, arrivals) = retained_lane();
         let mut original = retained.clone();
         original.centerline.points = vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
-        let parts = BTreeMap::from([(lane.id.clone(), part)]);
+        let mut parallel = lane.clone();
+        parallel.id = "sumo:A_1".to_owned();
+        parallel.index = 1;
+        let parallel_shape = |first, last| SpatialEdge {
+            traffic_edge_id: parallel.id.clone(),
+            centerline: Centerline {
+                points: vec![[first, 0.0, 3.2], [last, 0.0, 3.2]],
+            },
+            source_end_before_weld: None,
+        };
+        let parallel_retained = parallel_shape(4.0, 18.0);
+        let parallel_original = parallel_shape(-2.0, 20.0);
+        let parts = BTreeMap::from([
+            (lane.id.clone(), part),
+            (
+                parallel.id.clone(),
+                SourcePart {
+                    lane: parallel.id.clone(),
+                    from_m: 6.0,
+                    to_m: 20.0,
+                },
+            ),
+        ]);
         let traffic = TrafficPackage {
             format_version: "0.8",
             units: Units {
                 distance: "meter",
                 time: "second",
             },
-            lane_graph: LaneGraph { edges: vec![lane] },
+            lane_graph: LaneGraph {
+                edges: vec![lane, parallel],
+            },
             junctions: Vec::new(),
             movements: Vec::new(),
             maneuver_paths: Vec::new(),
@@ -701,7 +724,7 @@ mod tests {
         let spatial = SpatialPackage {
             format_version: "0.1",
             frame_id: LUST_FRAME_ID.to_owned(),
-            edges: vec![retained],
+            edges: vec![retained, parallel_retained],
         };
         let (artifacts, cuts) = compile_network_lfca_inner(
             &traffic,
@@ -717,30 +740,48 @@ mod tests {
                     curves: &HashMap::new(),
                     source_parts: &parts,
                     yield_policy: None,
-                    original_arrival_geometry: &BTreeMap::from([(
-                        "sumo:A_0".to_owned(),
-                        (20.0, original.clone()),
-                    )]),
+                    original_arrival_geometry: &BTreeMap::from([
+                        ("sumo:A_0".to_owned(), (20.0, original.clone())),
+                        ("sumo:A_1".to_owned(), (22.0, parallel_original.clone())),
+                    ]),
                 }),
             },
         )
         .expect("compile retained lane and real arrival cut");
         assert_eq!(cuts.lane("sumo:A_0").len(), 1);
+        let parallel_arrival = cuts
+            .lane("sumo:A_1")
+            .iter()
+            .find(|cut| cut.position_mm == 10_000)
+            .unwrap();
+        assert!((parallel_arrival.station_m - 4.0).abs() < 1e-10);
+        assert_eq!(cuts.0["sumo:A_1"].alignment, cuts.0["sumo:A_0"].alignment);
         let revision = checked_revision_with_spatial(
             &artifacts.network_lfca,
             SpatialBuildOption::RetainAvailable,
         )
         .expect("read compiled arrival geometry");
-        cuts.verify_retained_arrivals(&revision, &parts, |_| Some((20.0, &original)))
-            .expect("original 10 m station is preserved");
+        let verify = |original| {
+            cuts.verify_retained_arrivals(&revision, &parts, |id| {
+                if id == "sumo:A_0" {
+                    Some((20.0, original))
+                } else {
+                    Some((22.0, &parallel_original))
+                }
+            })
+        };
+        verify(&original).expect("original 10 m station is preserved");
 
-        original.source_end_before_weld = Some([20.098, 0.0, 0.0]);
-        cuts.verify_retained_arrivals(&revision, &parts, |_| Some((20.0, &original)))
-            .expect("49 mm to the unwelded source is allowed");
-        original.source_end_before_weld = Some([20.102, 0.0, 0.0]);
-        let error = cuts
-            .verify_retained_arrivals(&revision, &parts, |_| Some((20.0, &original)))
-            .expect_err("51 mm to the unwelded source must be rejected");
+        let within = SpatialEdge {
+            source_end_before_weld: Some([20.098, 0.0, 0.0]),
+            ..original.clone()
+        };
+        verify(&within).expect("49 mm to the unwelded source is allowed");
+        let outside = SpatialEdge {
+            source_end_before_weld: Some([20.102, 0.0, 0.0]),
+            ..original.clone()
+        };
+        let error = verify(&outside).expect_err("51 mm to the unwelded source must be rejected");
         assert!(error.to_string().contains("LFCA arrival 10 m"));
     }
 }

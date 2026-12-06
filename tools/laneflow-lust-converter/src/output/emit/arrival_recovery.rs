@@ -111,11 +111,11 @@ impl<'a> Plan<'a> {
                 .and_then(|r| arrivals.roads.get(r))
                 .ok_or_else(|| invalid("recovered lane has no source requests"))?;
             let rows = cuts.lane(&edge.id);
-            let expected = requests
-                .vehicles_at
-                .keys()
-                .copied()
-                .filter(|p| f64::from(*p) / 1000. < edge.length);
+            let [from, to] = geometry.source_interval(edge);
+            let expected = requests.vehicles_at.keys().copied().filter(|p| {
+                (from..to).contains(&(f64::from(*p) / 1_000.))
+                    && (from == 0.0 || f64::from(*p) / 1_000. > from)
+            });
             if rows.is_empty()
                 || !rows
                     .iter()
@@ -139,7 +139,7 @@ impl<'a> Plan<'a> {
                     .ok_or_else(|| invalid("compiled cut has no spatial endpoint"))?;
                 let [x, y, z] = arrival::StationMap::source_at(
                     geometry.curves[edge.id.as_str()],
-                    f64::from(cut.position_mm) / 1_000. / edge.length,
+                    (f64::from(cut.position_mm) / 1_000. - from) / (to - from),
                 )
                 .ok_or_else(|| invalid("missing source position for published cut"))?;
                 if (x - f64::from(actual.x))

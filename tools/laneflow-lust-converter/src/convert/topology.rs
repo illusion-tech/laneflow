@@ -14,7 +14,7 @@ use crate::{
         },
         profiles::VehicleProfiles,
         routes::{compiled, validate_population_route_edges},
-        signals::convert_signals,
+        signals::{SignalArmAuthority, SignalConversion, convert_signals},
     },
     output::{
         TopologyArtifacts, compile_network_lfca_with_infeasibility_report,
@@ -82,11 +82,13 @@ pub struct StaticConversionArtifacts {
     pub signal_health: Vec<crate::convert::signals::UnclaimedSignalArm>,
     /// 共享停止线处显式无灯的来源机动，按身份排序。
     pub signal_uncontrolled_paths: Vec<String>,
+    pub(crate) source_signal_authority: Vec<SignalArmAuthority>,
 }
 
 pub(crate) struct SignalHealth {
     unclaimed_arms: Vec<crate::convert::signals::UnclaimedSignalArm>,
     uncontrolled_paths: Vec<String>,
+    source_authority: Vec<SignalArmAuthority>,
 }
 
 /// Build validated packages with static signals and vehicle profiles.
@@ -124,24 +126,52 @@ pub(crate) fn convert_static_with_due(
     options: &TopologyConvertOptions,
     report_source: ReportSource,
 ) -> Result<StaticConversionArtifacts> {
+    convert_static_with_plan(
+        network,
+        tll_programs,
+        vehicle_profiles,
+        due_vehicles,
+        options,
+        report_source,
+        None,
+    )
+}
+
+fn convert_static_with_plan(
+    network: &SumoNetwork,
+    tll_programs: &[SumoTlLogic],
+    vehicle_profiles: &VehicleProfiles,
+    due_vehicles: &[DueVehicle],
+    options: &TopologyConvertOptions,
+    report_source: ReportSource,
+    trial: Option<(&NormalizedTopology, JunctionTrial<'_>)>,
+) -> Result<StaticConversionArtifacts> {
     // population 选取与健康事实（精确 10,000 计数）两模式都保留。
     let population = select_population(due_vehicles, options.require_lust_population_count)?;
 
     validate_population_route_edges(network, &population)?;
     let arrivals = Arrivals::from_population(network, &population)?;
-    let (topology, signal_health, cuts) = convert_network_packages(
+    let (topology, signal_health, cuts, splice) = convert_network_packages_inner(
         network,
         tll_programs,
         vehicle_profiles.rows(),
         options,
         report_source,
         &arrivals,
+        trial,
     )?;
     let (route_count, routes_toml) = if options.emit_infeasibility_report {
         (0, None)
     } else {
         let revision = compiled::checked_revision(&topology.network_lfca)?;
-        let (routes, records) = compiled::build(network, &revision, &population, &arrivals, &cuts)?;
+        let (routes, records) = compiled::build(
+            network,
+            &revision,
+            &population,
+            &arrivals,
+            &cuts,
+            splice.as_ref(),
+        )?;
         let count = routes.len();
         let table = RoutesToml {
             format_version: "0.3",
@@ -186,6 +216,7 @@ pub(crate) fn convert_static_with_due(
         routes_toml,
         signal_health: signal_health.unclaimed_arms,
         signal_uncontrolled_paths: signal_health.uncontrolled_paths,
+        source_signal_authority: signal_health.source_authority,
     })
 }
 
@@ -371,8 +402,11 @@ fn convert_network_packages_inner(
         options.direction_profile == laneflow_compiler::GeometryDirectionProfile::Compact5Deg;
     let requests = (enable_shape || compact && !options.emit_infeasibility_report)
         .then(|| RequestBindings::new(network, &topology));
-    let (signals, unclaimed_arms) =
-        convert_signals(network, tll_programs, &topology.path_by_connection)?;
+    let SignalConversion {
+        signals,
+        unclaimed_arms,
+        phase_authority,
+    } = convert_signals(network, tll_programs, &topology.path_by_connection)?;
     let mut uncontrolled_paths = signals
         .maneuver_gates
         .iter()
@@ -383,6 +417,7 @@ fn convert_network_packages_inner(
     let signal_health = SignalHealth {
         unclaimed_arms,
         uncontrolled_paths,
+        source_authority: phase_authority,
     };
     // G1 六条件之控制语义：焊接移除的 stub 内边不得出现在任何信号绑定
     // （stop line / maneuver gate 的路径 id）中；信号模型按运动（道路边）级
@@ -684,6 +719,149 @@ mod policy_gate_tests {
         assert_eq!(
             destinations,
             BTreeSet::from(["sumo:east_0".to_owned(), "sumo:south_0".to_owned()])
+        );
+    }
+
+    #[test]
+    fn regenerated_demand_keeps_absolute_arrival_and_rejects_removed_station() {
+        use crate::{
+            convert::arrival::{arrival_key, cut_key, station_mm},
+            output::{
+                emit::junction_regeneration::{JunctionReplacement, JunctionStation},
+                model::{PopulationTableRecord, Route},
+            },
+        };
+        use laneflow_static_network::SpatialBuildOption;
+
+        let mut source = crate::sumo::parse_sumo_network_xml(include_str!(
+            "../../tests/fixtures/minimal/t-junction.net.xml"
+        ))
+        .expect("source network");
+        source.tl_logics.clear();
+        for connection in &mut source.connections {
+            connection.tl_id = None;
+            connection.link_index = None;
+        }
+        source
+            .junctions
+            .iter_mut()
+            .find(|j| j.id == "J")
+            .unwrap()
+            .junction_type = "priority".to_owned();
+        let topology =
+            normalize_junctions(&source, &StubWeldGate::BlockedDomain).expect("source topology");
+        let turn = &topology.path_by_connection[&("west".to_owned(), 0, "east".to_owned(), 0)];
+        let profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .expect("profiles");
+        let mode = || JunctionTrial {
+            junction: "sumo:J",
+            gate_points: Default::default(),
+            yield_policy: None,
+            yield_pairs: Vec::new(),
+            excluded_paths: Default::default(),
+            continuation_paths: Default::default(),
+            replacements: vec![JunctionReplacement {
+                path_id: turn.clone(),
+                entry: JunctionStation {
+                    chord: 0,
+                    fraction: 0.75,
+                },
+                exit: JunctionStation {
+                    chord: 0,
+                    fraction: 0.25,
+                },
+                points: vec![[-5.0, 0.0, 0.0], [15.0, 0.0, 0.0]],
+                speed_m_s: 5.0,
+            }],
+        };
+        let demand_at = |range: std::ops::Range<u32>| {
+            let (id, position) = (0..100)
+                .map(|i| format!("regenerated-arrival-{i}"))
+                .map(|id| {
+                    let position = station_mm(arrival_key(&id), 20_000).unwrap();
+                    (id, position)
+                })
+                .find(|(_, p)| range.contains(p))
+                .expect("draw a deterministic source position");
+            (
+                DueVehicle {
+                    id,
+                    type_id: "passenger1".to_owned(),
+                    depart: "28800".parse().unwrap(),
+                    road_edge_ids: vec!["west".to_owned(), "east".to_owned()],
+                    depart_pos: Some("random".to_owned()),
+                    random_arrival_on_any_lane: true,
+                    source_file_ordinal: 0,
+                    source_vehicle_ordinal: 0,
+                },
+                position,
+            )
+        };
+        let convert = |vehicle| {
+            convert_static_with_plan(
+                &source,
+                &[],
+                &profiles,
+                &[vehicle],
+                &TopologyConvertOptions::default(),
+                ReportSource::unverified_unknown(),
+                Some((&topology, mode())),
+            )
+        };
+        let (vehicle, station) = demand_at(8_000..17_000);
+        let compiled = convert(vehicle).expect("original arrival within retained interval");
+        let routes: toml::Table = toml::from_slice(&compiled.routes_toml.unwrap()).unwrap();
+        let records: Vec<PopulationTableRecord> = routes["records"].clone().try_into().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].arrival.position_mm, station);
+        assert_eq!(records[0].arrival.reference_length_mm, 20_000);
+        assert_eq!(records[0].arrival.reference_lane_id, "east_0");
+        assert_eq!(records[0].arrival.lane_id, "east_0");
+
+        let catalog: Vec<Route> = routes["routes"].clone().try_into().unwrap();
+        let revision = compiled::checked_revision_with_spatial(
+            &compiled.topology.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )
+        .unwrap();
+        let cut = cut_key("east_0", station);
+        let ids = &catalog[0].edge_ids;
+        let [entry, connector, end] = ids.as_slice() else {
+            panic!("route must retain entry, new connector and original arrival: {ids:?}");
+        };
+        assert_eq!(entry, "sumo:west_0");
+        let evidence =
+            serde_json::to_value(&compiled.topology.junction_regeneration[turn]).unwrap();
+        let published = evidence["connectors"][0].as_str().unwrap();
+        assert_eq!(connector, &format!("sumo:{published}"));
+        assert_eq!(end, &format!("sumo:{cut}"));
+        let ordinal = compiled::edge_ordinal(&revision, &cut).unwrap();
+        let lane = revision
+            .spatial()
+            .unwrap()
+            .lane_pose()
+            .unwrap()
+            .lane_geometry(ordinal)
+            .unwrap();
+        let endpoint = lane.points().last().unwrap();
+        assert!((f64::from(endpoint.x) - (10.0 + f64::from(station) / 1_000.0)).abs() < 0.001);
+        let class = compiled::profile_class(&revision, "sumo:passenger1").unwrap();
+        crate::catalog::registration_input(&revision, &catalog[0], [class])
+            .expect("register same revision");
+
+        let (vehicle, removed) = demand_at(500..4_500);
+        let error = convert(vehicle).expect_err("removed source station is unreachable");
+        assert!(
+            error
+                .to_string()
+                .contains("missing verified arrival station mapping"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains(&format!("arrival {removed} mm")),
+            "{error}"
         );
     }
 
