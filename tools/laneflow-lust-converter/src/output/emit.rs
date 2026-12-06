@@ -47,7 +47,7 @@ mod junction_passages;
 pub(crate) mod junction_regeneration;
 mod junction_yield;
 #[cfg(test)]
-pub(crate) use junction_yield::assert_runtime_yield;
+pub(crate) use junction_yield::{assert_runtime_yield, assert_runtime_yield_with_profiles};
 mod recovery;
 
 /// 声明 @length 与发射量化弧长偏差的灾难天花板（米）：25。

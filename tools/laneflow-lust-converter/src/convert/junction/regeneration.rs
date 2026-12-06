@@ -168,7 +168,12 @@ impl JunctionInput<'_> {
         speed_m_s: f64,
         arrival_sites: &BTreeMap<String, BTreeSet<u32>>,
     ) -> Result<JunctionPlan<'p>> {
-        use crate::output::geom::{junction_curve::synthesize, junction_sweep::SweepSurface};
+        use crate::output::geom::{
+            junction_curve::{
+                Curve, may_try_piecewise_turn, synthesize, synthesize_piecewise_turn,
+            },
+            junction_sweep::SweepSurface,
+        };
 
         if profiles.is_empty() || !speed_m_s.is_finite() || speed_m_s <= 0.0 {
             return Err(Error::SumoModel(
@@ -244,13 +249,11 @@ impl JunctionInput<'_> {
             .iter()
             .map(|maneuver| (maneuver.path.id.as_str(), maneuver))
             .collect();
-        let mut selected = HashSet::new();
-        let mut departing = HashMap::new();
-        let mut arriving = HashMap::new();
-        let mut replacements = Vec::with_capacity(path_ids.len());
-        let mut rejections = Vec::new();
-        for &path_id in path_ids {
-            if !selected.insert(path_id) {
+        let mut pending = Vec::with_capacity(path_ids.len());
+        let mut original_order = HashMap::with_capacity(path_ids.len());
+        let mut entry_users = HashMap::<&str, usize>::new();
+        for (index, &path_id) in path_ids.iter().enumerate() {
+            if original_order.insert(path_id, index).is_some() {
                 return Err(Error::SumoModel(format!(
                     "duplicate regeneration maneuver {path_id:?}"
                 )));
@@ -269,6 +272,45 @@ impl JunctionInput<'_> {
                 regeneration_strip(&exit, width(maneuver.exit)?, false)
                     .ok_or_else(|| invalid_strip(&maneuver.exit.id))?,
             ];
+            let piecewise_turn = shared_vehicle_proof
+                && may_try_piecewise_turn(
+                    regeneration_anchor(
+                        &entry,
+                        JunctionStation {
+                            chord: entry.len() - 2,
+                            fraction: 1.0,
+                        },
+                    ),
+                    regeneration_anchor(
+                        &exit,
+                        JunctionStation {
+                            chord: 0,
+                            fraction: 0.0,
+                        },
+                    ),
+                );
+            *entry_users.entry(maneuver.entry.id.as_str()).or_default() += 1;
+            pending.push((
+                path_id,
+                *maneuver,
+                entry,
+                exit,
+                trial_surface,
+                piecewise_turn,
+            ));
+        }
+        if shared_vehicle_proof {
+            // 共享入口先给需要较多接点约束的转向定站，再尝试同车道的其他机动。
+            pending.sort_by_key(|(_, maneuver, _, _, _, piecewise_turn)| {
+                !(*piecewise_turn && entry_users[maneuver.entry.id.as_str()] > 1)
+            });
+        }
+
+        let mut departing = HashMap::new();
+        let mut arriving = HashMap::new();
+        let mut replacements = Vec::with_capacity(path_ids.len());
+        let mut rejections = Vec::new();
+        for (path_id, maneuver, entry, exit, trial_surface, piecewise_turn) in pending {
             let entry_stations = match departing.get(maneuver.entry.id.as_str()) {
                 Some(&station) => vec![station],
                 None => attachment_stations(
@@ -277,6 +319,7 @@ impl JunctionInput<'_> {
                     arrival_sites.get(&maneuver.entry.id),
                     true,
                     shared_vehicle_proof,
+                    false,
                 )?,
             };
             let exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
@@ -287,6 +330,7 @@ impl JunctionInput<'_> {
                     arrival_sites.get(&maneuver.exit.id),
                     false,
                     shared_vehicle_proof,
+                    piecewise_turn,
                 )?,
             };
             const PROOF_WORK_LIMIT: usize = 1_000_000;
@@ -322,17 +366,10 @@ impl JunctionInput<'_> {
                     }
                 });
             }
-            let mut candidate = None;
-            for (entry_station, exit_station) in pairs {
-                if work == 0 {
-                    break;
-                }
-                let start = regeneration_anchor(&entry, entry_station);
-                let finish = regeneration_anchor(&exit, exit_station);
-                // 同一机动在端点搜索和车型之间共享验证预算。
-                if let Some((_, points)) = synthesize(start, finish, direction, |curve, _| {
-                    for &(length_mm, body) in &distinct_bodies {
-                        let mut allowance = work.min(proof_limit);
+            let mut prove = |curve: &Curve, work: &mut usize| {
+                *work > 0
+                    && distinct_bodies.iter().all(|&(length_mm, body)| {
+                        let mut allowance = (*work).min(proof_limit);
                         let before = allowance;
                         let proof = surface.certify(
                             curve.controls(),
@@ -341,31 +378,77 @@ impl JunctionInput<'_> {
                             speed_m_s,
                             &mut allowance,
                         );
-                        work -= before - allowance;
+                        *work -= before - allowance;
                         if let Err(rejection) = proof {
                             sweeps.record(rejection);
-                            return false;
                         }
-                    }
-                    true
+                        proof.is_ok()
+                    })
+            };
+            // 分段搜索与单段共享原有总额度，先用最接近布局的站位。
+            let mut candidate = None;
+            if piecewise_turn {
+                let allowance = work.min(4_000_000);
+                let mut turn_work = allowance;
+                for &(entry_station, exit_station) in pairs.iter().filter(|&&(entry, exit)| {
+                    (entry.fraction == 0.375 || entry_stations.len() == 1) && exit.fraction == 0.575
                 }) {
-                    candidate = Some(JunctionReplacement {
-                        path_id: path_id.to_owned(),
-                        entry: entry_station,
-                        exit: exit_station,
-                        points,
-                        speed_m_s,
-                    });
+                    if turn_work == 0 {
+                        break;
+                    }
+                    let start = regeneration_anchor(&entry, entry_station);
+                    let finish = regeneration_anchor(&exit, exit_station);
+                    let reference = regeneration_anchor(
+                        &exit,
+                        JunctionStation {
+                            chord: exit_station.chord,
+                            fraction: exit_station.fraction - 0.025,
+                        },
+                    );
+                    if let Some(points) = synthesize_piecewise_turn(
+                        start,
+                        reference.point,
+                        finish,
+                        direction,
+                        |curve| prove(curve, &mut turn_work),
+                    ) {
+                        candidate = Some((entry_station, exit_station, points));
+                        break;
+                    }
+                }
+                work -= allowance - turn_work;
+            }
+            for (entry_station, exit_station) in pairs {
+                if candidate.is_some() || work == 0 {
+                    break;
+                }
+                let start = regeneration_anchor(&entry, entry_station);
+                let finish = regeneration_anchor(&exit, exit_station);
+                if let Some((_, points)) =
+                    synthesize(start, finish, direction, |curve, _| prove(curve, &mut work))
+                {
+                    candidate = Some((entry_station, exit_station, points));
                     break;
                 }
             }
-            let Some(replacement) = candidate else {
+            let Some((entry, exit, points)) = candidate else {
                 rejections.push((path_id, sweeps, work));
                 continue;
+            };
+            let replacement = JunctionReplacement {
+                path_id: path_id.to_owned(),
+                entry,
+                exit,
+                points,
+                speed_m_s,
             };
             departing.insert(maneuver.entry.id.as_str(), replacement.entry);
             arriving.insert(maneuver.exit.id.as_str(), replacement.exit);
             replacements.push(replacement);
+        }
+        if shared_vehicle_proof {
+            replacements.sort_by_key(|plan| original_order[plan.path_id.as_str()]);
+            rejections.sort_by_key(|(id, _, _)| original_order[id]);
         }
         Ok(JunctionPlan {
             replacements,
@@ -424,10 +507,17 @@ fn attachment_stations(
     sites: Option<&BTreeSet<u32>>,
     entry: bool,
     shared_vehicle_proof: bool,
+    piecewise_turn: bool,
 ) -> Result<Vec<JunctionStation>> {
     let chords = points.len() - 1;
     let mut stations = Vec::new();
     if !entry && chords > 1 {
+        if piecewise_turn {
+            stations.push(JunctionStation {
+                chord: 1,
+                fraction: 0.575,
+            });
+        }
         if shared_vehicle_proof {
             stations.push(JunctionStation {
                 chord: 1,
@@ -815,6 +905,31 @@ mod tests {
                         "shared six-profile straight proof missing {internal}"
                     );
                 }
+                let left = search
+                    .replacements
+                    .iter()
+                    .find(|plan| plan.path_id == ordered[0].path.id)
+                    .expect("source left turn qualifies in the generic six-profile search");
+                let through = search
+                    .replacements
+                    .iter()
+                    .find(|plan| plan.path_id.ends_with(":-158_0_2"))
+                    .expect("shared-entry through movement");
+                assert_eq!(left.entry, through.entry);
+                assert_eq!(left.points[0], through.points[0]);
+                let reversed = input
+                    .plan(
+                        &network,
+                        GeometryDirectionProfile::Balanced2Deg,
+                        &named,
+                        &[through.path_id.as_str(), left.path_id.as_str()],
+                        1.2,
+                    )
+                    .expect("left and through can share a source station in either request order");
+                assert_eq!(reversed[0].path_id, through.path_id);
+                assert_eq!(reversed[1].path_id, left.path_id);
+                assert_eq!(reversed[0].entry, left.entry);
+                assert_eq!(reversed[1].points, left.points);
                 let common = search
                     .replacements
                     .iter()
@@ -1306,7 +1421,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at fixed LuST source; joint six-profile trial"]
-    fn lust_158_scoped_six_profile_rejects_early_contact() {
+    fn lust_158_scoped_six_profile_compile_and_yield() {
         scoped_158_source_yield(true);
     }
 
@@ -1386,25 +1501,32 @@ mod tests {
         } else {
             std::slice::from_ref(passenger)
         };
-        let replacements = if all_six {
-            let mut fixed = fixed_six_profile_pilots(&network, &input, trial_profiles);
-            let rest: Vec<_> = ordered
-                .iter()
-                .copied()
-                .filter(|&id| fixed.iter().all(|plan| plan.path_id != id))
-                .collect();
-            let evidence: Vec<_> = trial_profiles.iter().collect();
-            fixed.extend(
-                input
-                    .plan(&network, direction, &evidence, &rest, 1.2)
-                    .expect("two remaining jointly qualified through movements"),
-            );
-            fixed
-        } else {
-            input
-                .plan(&network, direction, &[passenger], &ordered, 1.2)
-                .expect("bounded seven-path geometry plans")
-        };
+        let mut arrival_sites = BTreeMap::new();
+        if all_six {
+            use crate::convert::arrival::{arrival_key, station_mm};
+            // h39525c1:1 在此车道结束，完整前驱链已独立按来源核实。
+            let lane = by_request(1).entry;
+            assert_eq!(lane.id, "-30892#2_1");
+            let source_length = lane.length.to_f64().unwrap();
+            let station = station_mm(
+                arrival_key("h39525c1:1"),
+                (source_length * 1_000.0).round() as u32,
+            )
+            .expect("actual source arrival station");
+            assert_eq!(station, 3_965);
+            arrival_sites.insert(lane.id.clone(), BTreeSet::from([station]));
+        }
+        let evidence: Vec<_> = trial_profiles.iter().collect();
+        let replacements = input
+            .plan_with_arrival_sites(
+                &network,
+                direction,
+                &evidence,
+                &ordered,
+                1.2,
+                &arrival_sites,
+            )
+            .expect("jointly qualified connection curves from the general planner");
         let left_plan = replacements
             .iter()
             .find(|plan| plan.path_id == left.path.id)
@@ -1446,7 +1568,7 @@ mod tests {
             ReportSource::unverified_unknown(),
             &topology,
             JunctionTrial {
-                junction: "sumo:-158",
+                junctions: &["sumo:-158"],
                 gate_points: [(left.path.id.clone(), gate)].into_iter().collect(),
                 yield_policy: Some(TrialYield {
                     version: "lust-158-yield-trial-v1",
@@ -1460,44 +1582,6 @@ mod tests {
                 replacements,
             },
         );
-        if all_six {
-            assert_eq!(
-                trial_profiles
-                    .iter()
-                    .find(|profile| profile.id == "sumo:passenger5")
-                    .expect("longest verified vehicle")
-                    .length,
-                7.0,
-            );
-            let Err(Error::Validation { stage, message }) = trial else {
-                panic!("the seven-path trial must reject upstream contact");
-            };
-            assert_eq!(stage, "junction conflict passage");
-            assert_eq!(
-                message,
-                format!(
-                    "maneuver {:?}: first possible contact at 4170 mm reaches the admission gate at 7383 mm",
-                    left.path.id
-                )
-            );
-            eprintln!("-158 scoped six-profile controlled LFCA rejects: {message}");
-
-            let upstream_id =
-                &topology.path_by_connection[&("-30892#1".to_owned(), 2, "-30892#2".to_owned(), 2)];
-            let upstream = topology
-                .maneuver_paths
-                .iter()
-                .find(|path| path.id == *upstream_id)
-                .expect("source progression into the left-turn entrance");
-            assert_eq!(upstream.internal_edge_ids, ["sumo::-28070_1_2"]);
-            assert_eq!(upstream.exit_edge_id, left.path.entry_edge_id);
-            let upstream_request = requests
-                .binding(upstream_id)
-                .expect("upstream conflict row");
-            assert_eq!(upstream_request.index, 3);
-            assert_eq!(upstream_request.foes, "11110000000");
-            return;
-        }
         let (artifact, splice) =
             trial.expect("compile and read back the scoped source yield trial");
         assert_eq!(
@@ -1512,6 +1596,13 @@ mod tests {
             .map(|(id, part)| (id.as_str(), [part.from_m, part.to_m]))
             .collect();
         eprintln!("-158 retained source stations in metres: {intervals:?}");
+        for (id, stations) in &arrival_sites {
+            let part = &splice.source_parts[&format!("sumo:{id}")];
+            for &station in stations {
+                let metres = f64::from(station) / 1_000.0;
+                assert!(part.from_m <= metres && metres <= part.to_m);
+            }
+        }
         let report = &artifact.junction_regeneration[&left.path.id];
         let comparison = serde_json::to_value(report).expect("source deviation report");
         assert!(comparison["sourceDeviation"]["upperM"].as_f64().unwrap() > 0.5);
@@ -1574,6 +1665,23 @@ mod tests {
         let obligations = requests.source_yield(&left.path.id).expect("source yield");
         assert_eq!(obligations.yield_to.len(), 3);
         let left_route = &chains[left.path.id.as_str()];
+        let runtime_profiles = trial_profiles
+            .iter()
+            .map(|profile| {
+                use laneflow_compiler::derive_canonical_stable_id_v1;
+                use laneflow_static_contract::VehicleProfileId;
+                let stable = derive_canonical_stable_id_v1(
+                    EntityKind::VehicleProfile,
+                    crate::output::emit::LUST_NAMESPACE,
+                    &crate::output::emit::id_key(&profile.id),
+                )
+                .expect("canonical source vehicle identity");
+                revision
+                    .identity()
+                    .ordinal(VehicleProfileId::from_untyped(stable))
+                    .expect("read compiled vehicle profile by source identity")
+            })
+            .collect::<Vec<_>>();
         for foe in obligations.yield_to {
             let mut priority_route = chains[foe].clone();
             let source_path = topology
@@ -1597,7 +1705,16 @@ mod tests {
                 assert_eq!(route.edge_ids.last(), Some(&continuation.exit_edge_id));
             }
             eprintln!("-158 runtime yield to {foe:?}");
-            crate::output::emit::assert_runtime_yield(&revision, left_route, &priority_route);
+            for &subject in &runtime_profiles {
+                for &priority in &runtime_profiles {
+                    crate::output::emit::assert_runtime_yield_with_profiles(
+                        &revision,
+                        left_route,
+                        &priority_route,
+                        [subject, priority],
+                    );
+                }
+            }
         }
     }
     // 保留本例完整入口、出口、内部续链及请求行。这里的切片仅用于快速调查，
