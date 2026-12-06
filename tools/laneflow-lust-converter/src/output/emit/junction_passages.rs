@@ -1,5 +1,7 @@
 //! 将已编译平面机动上的连续车身接触范围转换为冲突通道站位。
 
+use std::collections::HashSet;
+
 use crate::{Error, Result};
 use laneflow_compiler::road_editing as re;
 use laneflow_static_contract::RoadVehicleGeometry;
@@ -49,16 +51,17 @@ pub(super) fn plan_conflict<'a>(
         .ok_or_else(budget)?;
     for a in &paths[0].chords {
         for b in &paths[1].chords {
+            spend(remaining, 1)?;
+            if a.bounds.intersection(b.bounds).is_none() {
+                continue;
+            }
             spend(remaining, vehicle_pairs)?;
             for body_a in &paths[0].bodies {
+                let left = Sweep::new(&a.chord, body_a);
+                let left_bounds = left.bounds([0.0, 1.0]);
                 for body_b in &paths[1].bodies {
-                    let left = Sweep::new(a, body_a);
-                    let right = Sweep::new(b, body_b);
-                    if left
-                        .bounds([0.0, 1.0])
-                        .intersection(right.bounds([0.0, 1.0]))
-                        .is_none()
-                    {
+                    let right = Sweep::new(&b.chord, body_b);
+                    if left_bounds.intersection(right.bounds([0.0, 1.0])).is_none() {
                         continue;
                     }
                     let Some(domains) = contact_domains(left, right) else {
@@ -118,7 +121,7 @@ struct Prepared<'a> {
     id: &'a str,
     boundaries: Vec<u64>,
     gate_mm: u64,
-    chords: Vec<Chord>,
+    chords: Vec<SweptChord>,
     bodies: Vec<Body>,
 }
 
@@ -133,11 +136,20 @@ impl<'a> Prepared<'a> {
         }
         spend(remaining, path.edges.len())?;
         spend(remaining, path.vehicles.len())?;
-        let bodies = path
-            .vehicles
-            .iter()
-            .map(|vehicle| Body::new(path.id, vehicle))
-            .collect::<Result<Vec<_>>>()?;
+        let mut rectangles = HashSet::with_capacity(path.vehicles.len());
+        let mut bodies = Vec::new();
+        for vehicle in path.vehicles {
+            let body = Body::new(path.id, vehicle)?;
+            // 同样的车长、后悬和车宽给出完全相同的平面支持函数与车头、车尾位置。
+            let dimensions = (
+                vehicle.length_mm,
+                vehicle.geometry.rear_overhang_mm,
+                vehicle.geometry.width_mm,
+            );
+            if rectangles.insert(dimensions) {
+                bodies.push(body);
+            }
+        }
         let mut boundaries = vec![0_u64];
         let mut chords = Vec::new();
         let mut total_mm = 0_u64;
@@ -194,7 +206,7 @@ impl<'a> Prepared<'a> {
                     .fold(arc_m.max(1.0), f64::max);
                 let pose_pad_m = 32.0 * f64::from(f32::EPSILON) * coord_scale;
                 let station_pad_mm = 32.0 * f64::from(f32::EPSILON) * f64::from(edge.length_mm);
-                chords.push(Chord {
+                let chord = Chord {
                     start,
                     delta,
                     tangent,
@@ -203,7 +215,14 @@ impl<'a> Prepared<'a> {
                     span_mm: f64::from(segment.length_meters) * scale_mm,
                     pose_pad_m,
                     station_pad_mm,
-                });
+                };
+                spend(remaining, bodies.len())?;
+                let bounds = bodies
+                    .iter()
+                    .map(|body| Sweep::new(&chord, body).bounds([0.0, 1.0]))
+                    .reduce(Bounds::union)
+                    .expect("validated nonempty body set");
+                chords.push(SweptChord { chord, bounds });
                 previous_m = f64::from(segment.cumulative_end_meters);
             }
             previous_end = Some(*last);
@@ -259,6 +278,12 @@ impl<'a> Prepared<'a> {
             )?)
         }
     }
+}
+
+struct SweptChord {
+    chord: Chord,
+    // 取每个不同车身的现有保守区间之并，只用于排除，不参与通过判定。
+    bounds: Bounds,
 }
 
 struct Chord {
@@ -521,6 +546,14 @@ mod tests {
     }
 
     fn crossing_at_gate(gate_x: f32, work: &mut usize) -> Result<YieldConflict<'static>> {
+        crossing_with_vehicles(gate_x, std::slice::from_ref(&CAR), work)
+    }
+
+    fn crossing_with_vehicles(
+        gate_x: f32,
+        vehicles: &[PassageVehicle],
+        work: &mut usize,
+    ) -> Result<YieldConflict<'static>> {
         let horiz = [
             FixtureEdge::new([-15.0, 0.0], [gate_x, 0.0]),
             FixtureEdge::new([gate_x, 0.0], [15.0, 0.0]),
@@ -531,7 +564,17 @@ mod tests {
         ];
         let a = [horiz[0].view(), horiz[1].view()];
         let b = [vert[0].view(), vert[1].view()];
-        plan_conflict(path("left", &a), path("through", &b), work)
+        plan_conflict(
+            PassagePath {
+                vehicles,
+                ..path("left", &a)
+            },
+            PassagePath {
+                vehicles,
+                ..path("through", &b)
+            },
+            work,
+        )
     }
 
     #[test]
@@ -580,9 +623,85 @@ mod tests {
                 .to_string()
                 .contains("reaches the admission gate")
         );
-        let Err(work) = crossing_at_gate(-7.0, &mut 17) else {
-            panic!("chord-pair enumeration exceeded its supplied work");
+    }
+
+    #[test]
+    fn broad_phase_and_surviving_body_pair_use_separate_budget_units() {
+        // 两侧准备各 9 次，四对弦均需先验排除，最后一对弦进入车身核查。
+        let mut exact = 23;
+        crossing_at_gate(-7.0, &mut exact).expect("all charged comparisons fit");
+        assert_eq!(exact, 0);
+        let error = crossing_at_gate(-7.0, &mut 22).unwrap_err();
+        assert!(error.to_string().contains("work limit"));
+    }
+
+    #[test]
+    fn equal_planar_rectangles_preserve_passages_and_charge_vehicle_validation() {
+        let other = PassageVehicle {
+            geometry: RoadVehicleGeometry {
+                wheelbase_mm: 2_800,
+                top_height_mm: 1_100,
+                max_steering_angle_rad: 0.5,
+                ..CAR.geometry
+            },
+            ..CAR
         };
-        assert!(work.to_string().contains("work limit"));
+        let mut one = 64;
+        let expected = crossing_at_gate(-7.0, &mut one).unwrap();
+        let mut two = 64;
+        let actual = crossing_with_vehicles(-7.0, &[CAR, other], &mut two).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            one - two,
+            2,
+            "each additional profile was validated on both sides"
+        );
+
+        let invalid_duplicate = PassageVehicle {
+            geometry: RoadVehicleGeometry {
+                wheelbase_mm: 0,
+                ..CAR.geometry
+            },
+            ..CAR
+        };
+        let error = crossing_with_vehicles(-7.0, &[CAR, invalid_duplicate], &mut 64).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid canonical vehicle evidence")
+        );
+    }
+
+    #[test]
+    fn changes_in_the_planar_support_and_bumper_offsets_remain_distinct() {
+        let mut vehicles = [
+            CAR,
+            PassageVehicle {
+                length_mm: 5_500,
+                ..CAR
+            },
+            PassageVehicle {
+                geometry: RoadVehicleGeometry {
+                    rear_overhang_mm: 800,
+                    ..CAR.geometry
+                },
+                ..CAR
+            },
+            PassageVehicle {
+                geometry: RoadVehicleGeometry {
+                    width_mm: 2_000,
+                    ..CAR.geometry
+                },
+                ..CAR
+            },
+        ];
+        let mut expected_work = 256;
+        let expected = crossing_with_vehicles(-7.0, &vehicles, &mut expected_work).unwrap();
+        assert_eq!(256 - expected_work, 56);
+        vehicles.reverse();
+        let mut actual_work = 256;
+        let actual = crossing_with_vehicles(-7.0, &vehicles, &mut actual_work).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual_work, expected_work);
     }
 }
