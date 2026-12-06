@@ -4,6 +4,7 @@
 //! fail-closed by `laneflow-compiler`, then emitted as `network.lfca` (Road Editing v4).
 //! 对照来源核验编译后的机动与信号绑定，再从发布的 LFCA 读回相同的绑定。
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use laneflow_compiler::road_editing as re;
@@ -20,7 +21,7 @@ use crate::{
     convert::arrival::Arrivals,
     output::{
         geom,
-        model::{LaneEdge, SpatialPackage, TrafficPackage},
+        model::{LaneEdge, ManeuverGate, SpatialPackage, TrafficPackage},
     },
     source::LUST_COMMIT,
     sumo::{LUST_FRAME_ID, SUMO_ID_PREFIX},
@@ -1241,12 +1242,40 @@ fn aspect(value: &str) -> Result<SignalAspect> {
     }
 }
 
+fn first_gate_transitions(gates: &[ManeuverGate]) -> Result<HashMap<&str, u32>> {
+    let mut first = HashMap::<&str, u32>::with_capacity(gates.len());
+    let mut transitions = HashSet::with_capacity(gates.len());
+    for gate in gates {
+        let path = gate.maneuver_path_id.as_str();
+        let transition = gate.transition_index;
+        if !transitions.insert((path, transition)) {
+            return Err(Error::SumoModel(format!(
+                "ManeuverPath {path:?} has more than one gate at transition {transition}"
+            )));
+        }
+        first
+            .entry(path)
+            .and_modify(|current| *current = (*current).min(transition))
+            .or_insert(transition);
+    }
+    Ok(first)
+}
+
+fn maneuver_gate_key(first_transition: u32, transition: u32) -> Cow<'static, str> {
+    if transition == first_transition {
+        Cow::Borrowed("gate")
+    } else {
+        Cow::Owned(format!("gate-{transition}"))
+    }
+}
+
 fn add_signals(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
     path_keys: &HashMap<String, PathKeys>,
 ) -> Result<()> {
     let signals = &traffic.signals;
+    let first_transitions = first_gate_transitions(&signals.maneuver_gates)?;
     if signals.controllers.is_empty()
         && (!signals.groups.is_empty()
             || signals
@@ -1337,7 +1366,6 @@ fn add_signals(
         ))?;
     }
 
-    let mut gated_paths: HashSet<&str> = HashSet::new();
     for gate in &signals.maneuver_gates {
         let keys = path_keys.get(&gate.maneuver_path_id).ok_or_else(|| {
             Error::SumoModel(format!(
@@ -1345,12 +1373,10 @@ fn add_signals(
                 gate.id, gate.maneuver_path_id
             ))
         })?;
-        if !gated_paths.insert(gate.maneuver_path_id.as_str()) {
-            return Err(Error::SumoModel(format!(
-                "ManeuverPath {:?} is gated more than once",
-                gate.maneuver_path_id
-            )));
-        }
+        let gate_key = maneuver_gate_key(
+            first_transitions[gate.maneuver_path_id.as_str()],
+            gate.transition_index,
+        );
         let signal_control = match gate.signal_control.group_id() {
             Some(id) => re::RoadEditingSignalControl::SignalGroup(re::SignalGroupReference::local(
                 id_key(id),
@@ -1359,7 +1385,7 @@ fn add_signals(
         };
         builder.add_declaration(re::RoadEditingDeclaration::ManeuverGate(
             re::ManeuverGateInput::try_new(
-                "gate",
+                gate_key.as_ref(),
                 path_ref(keys)?,
                 gate.transition_index,
                 re::StopLineReference::local(id_key(&gate.stop_line_id))?,
