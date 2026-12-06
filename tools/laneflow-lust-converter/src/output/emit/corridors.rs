@@ -110,6 +110,7 @@ impl Group<'_> {
                 offset += (self.lanes[i - 1].width + lane.width) * 0.5 + self.gap;
             }
             let spatial = inputs.curves[lane.id.as_str()];
+            cuts.record_handoff_domain(&lane.id, inputs.source_interval(lane));
             if let Some(part) = inputs.retained_part(&lane.id) {
                 cuts.map_retained_lane(arrivals, lane, spatial, (&geometry, &key, offset), part)?;
             } else {
