@@ -6,13 +6,12 @@ use laneflow_compiler::GeometryDirectionProfile;
 
 use crate::{
     Error, Result,
-    convert::{arrival::Arrivals, signals::SignalArmAuthority},
     output::{
         emit::junction_regeneration::{
             FixedExternalContact, FullJunctionRegeneration, JunctionReplacement,
-            qualify_full_network_source,
+            JunctionTrialSource, SourceWindowBaseline, qualify_full_network_source,
         },
-        model::{Signals, VehicleProfile},
+        model::{Signals, SpatialPackage, TrafficPackage, VehicleProfile},
     },
     sumo::{SUMO_ID_PREFIX, SumoNetwork},
 };
@@ -27,22 +26,21 @@ pub(crate) struct NetworkRegenerationSource<'a> {
     pub topology: &'a NormalizedTopology,
     pub requests: &'a RequestBindings,
     pub signals: &'a Signals,
-    pub phase_authority: &'a [SignalArmAuthority],
-    pub arrivals: &'a Arrivals,
+    pub source: JunctionTrialSource<'a>,
 }
 
 impl NetworkRegenerationSource<'_> {
-    pub(crate) fn plan(
+    pub(crate) fn plan<'a>(
         &self,
         direction: GeometryDirectionProfile,
-        profiles: &[VehicleProfile],
-    ) -> Result<FullJunctionRegeneration<'static>> {
+        original: (&'a TrafficPackage, &SpatialPackage),
+    ) -> Result<(FullJunctionRegeneration<'static>, SourceWindowBaseline<'a>)> {
         let scope = self.scope()?;
         let obligations = qualify_full_network_source(
             &self.topology.maneuver_paths,
             &self.topology.movements,
             self.signals,
-            self.phase_authority,
+            self.source.phase_authority,
             self.requests,
         ).map_err(|error| Error::SumoModel(format!(
             "whole-network regeneration source coverage: {} maneuvers across {} junctions; {error}",
@@ -56,12 +54,15 @@ impl NetworkRegenerationSource<'_> {
             )));
         }
 
-        let profiles: Vec<_> = profiles.iter().collect();
+        let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
+        let extents = baseline.required_extents();
+        let profiles: Vec<_> = original.0.vehicle_profiles.iter().collect();
         let sites = self.departure_arrival_sites(&scope)?;
         let mut replacements = Vec::with_capacity(self.topology.maneuver_paths.len());
         for component in scope.components(&BTreeSet::new())?.into_values() {
             for owner in component.owner_ids {
-                let input = self.owner_input(&scope, &owner)?;
+                let mut input = self.owner_input(&scope, &owner)?;
+                input.keep_source_windows(&extents);
                 let paths: Vec<_> = scope.owners[&owner]
                     .path_ids
                     .iter()
@@ -83,11 +84,14 @@ impl NetworkRegenerationSource<'_> {
             }
         }
 
-        Ok(FullJunctionRegeneration {
-            replacements,
-            gate_points: BTreeMap::new(),
-            yield_policy: None,
-        })
+        Ok((
+            FullJunctionRegeneration {
+                replacements,
+                gate_points: BTreeMap::new(),
+                yield_policy: None,
+            },
+            baseline,
+        ))
     }
 
     /// 在同一来源资格下改选独立机动的接点。最终资格仍由完整制品读回核对。
@@ -150,7 +154,12 @@ impl NetworkRegenerationSource<'_> {
     }
 
     fn scope(&self) -> Result<RegenerationScope> {
-        RegenerationScope::from_normalized(self.network, self.topology, self.signals, self.arrivals)
+        RegenerationScope::from_normalized(
+            self.network,
+            self.topology,
+            self.signals,
+            self.source.arrivals,
+        )
     }
 
     fn owner_input(&self, scope: &RegenerationScope, owner: &str) -> Result<JunctionInput<'_>> {

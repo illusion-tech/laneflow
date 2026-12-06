@@ -23,113 +23,144 @@ use crate::{
     },
 };
 
-pub(super) fn verify(
-    (original, spatial): (&TrafficPackage, &SpatialPackage),
-    source: JunctionTrialSource<'_>,
-    direction: GeometryDirectionProfile,
-    published: &SharedNetworkRevision,
-    published_cuts: &LaneCuts,
-) -> Result<()> {
-    let approaches: HashSet<_> = original
-        .maneuver_paths
-        .iter()
-        .flat_map(|path| [path.entry_edge_id.as_str(), path.exit_edge_id.as_str()])
-        .collect();
-    let roads: HashSet<_> = original
-        .lane_graph
-        .edges
-        .iter()
-        .filter(|lane| approaches.contains(lane.id.as_str()))
-        .filter_map(|lane| lane.road.as_deref())
-        .collect();
-    let affected: Vec<_> = original
-        .lane_graph
-        .edges
-        .iter()
-        .filter(|lane| {
-            lane.road
-                .as_deref()
-                .is_some_and(|road| roads.contains(road))
-        })
-        .collect();
-    let curves = spatial
-        .edges
-        .iter()
-        .map(|edge| (edge.traffic_edge_id.as_str(), edge))
-        .collect();
-    let clamps = geom::boundary_clamps(original, &curves)?;
-    let geometry = EdgeGeometry {
-        mapping_neighbors: None,
-        full_traffic: original,
-        requests: None,
-        enable_shape: false,
-        curves: &curves,
-        regeneration: None,
-        approaches: &approaches,
-        clamps: &clamps,
-        keys: &HashMap::new(),
-        arrival_programs: None,
-        pinned_layout: source.pinned_layout,
-        direction,
-    };
-    // 先按完整兄弟车道识别共享组，仅编译能提供原窗口的外部车道。
-    // 原内部边可能无法编译，并不妨碍取出原来可执行的换道窗口。
-    let groups = corridors::parallel_groups(affected.iter().copied(), geometry, source.arrivals)?;
-    let baseline_lanes: Vec<_> = affected
-        .iter()
-        .copied()
-        .filter(|lane| groups.contains_key(lane.id.as_str()))
-        .collect();
-    let before = if baseline_lanes.is_empty() {
-        BTreeMap::new()
-    } else {
-        let control = TrafficPackage {
-            format_version: original.format_version,
-            units: original.units.clone(),
-            lane_graph: LaneGraph {
-                edges: baseline_lanes.iter().map(|lane| (*lane).clone()).collect(),
-            },
-            junctions: Vec::new(),
-            movements: Vec::new(),
-            maneuver_paths: Vec::new(),
-            vehicle_profiles: original.vehicle_profiles.clone(),
-            signals: Signals {
-                stop_lines: Vec::new(),
-                maneuver_gates: Vec::new(),
-                groups: Vec::new(),
-                controllers: Vec::new(),
-            },
-            parking: Parking {
-                areas: Vec::new(),
-                spaces: Vec::new(),
-            },
-            dropped_point_stub_edges: 0,
+pub(crate) struct SourceWindowBaseline<'a> {
+    affected: Vec<&'a LaneEdge>,
+    profiles: &'a [VehicleProfile],
+    windows: Windows<'a>,
+}
+
+impl<'a> SourceWindowBaseline<'a> {
+    pub(crate) fn collect(
+        (original, spatial): (&'a TrafficPackage, &SpatialPackage),
+        source: JunctionTrialSource<'_>,
+        direction: GeometryDirectionProfile,
+    ) -> Result<Self> {
+        let approaches: HashSet<_> = original
+            .maneuver_paths
+            .iter()
+            .flat_map(|path| [path.entry_edge_id.as_str(), path.exit_edge_id.as_str()])
+            .collect();
+        let roads: HashSet<_> = original
+            .lane_graph
+            .edges
+            .iter()
+            .filter(|lane| approaches.contains(lane.id.as_str()))
+            .filter_map(|lane| lane.road.as_deref())
+            .collect();
+        let affected: Vec<_> = original
+            .lane_graph
+            .edges
+            .iter()
+            .filter(|lane| {
+                lane.road
+                    .as_deref()
+                    .is_some_and(|road| roads.contains(road))
+            })
+            .collect();
+        let curves = spatial
+            .edges
+            .iter()
+            .map(|edge| (edge.traffic_edge_id.as_str(), edge))
+            .collect();
+        let clamps = geom::boundary_clamps(original, &curves)?;
+        let geometry = EdgeGeometry {
+            mapping_neighbors: None,
+            full_traffic: original,
+            requests: None,
+            enable_shape: false,
+            curves: &curves,
+            regeneration: None,
+            approaches: &approaches,
+            clamps: &clamps,
+            keys: &HashMap::new(),
+            arrival_programs: None,
+            pinned_layout: source.pinned_layout,
+            direction,
         };
-        let (artifact, control_cuts) = compile_graph(
-            &control,
-            geometry,
-            None,
-            &[],
-            &RecoveryMode::Assignment(&[]),
-            &HashSet::new(),
-            source.arrivals,
-        )?;
-        let baseline = checked_revision(&artifact.network_lfca)?;
-        read(
-            &baseline,
-            &control_cuts,
-            &baseline_lanes,
-            &original.vehicle_profiles,
-        )?
-    };
-    let after = read(
-        published,
-        published_cuts,
-        &affected,
-        &original.vehicle_profiles,
-    )?;
-    require_coverage(&before, &after, "lost source station coverage")?;
-    require_coverage(&after, &before, "added source station coverage")
+        // 先按完整兄弟车道识别共享组，仅编译能提供原窗口的外部车道。
+        // 原内部边可能无法编译，并不妨碍取出原来可执行的换道窗口。
+        let groups =
+            corridors::parallel_groups(affected.iter().copied(), geometry, source.arrivals)?;
+        let baseline_lanes: Vec<_> = affected
+            .iter()
+            .copied()
+            .filter(|lane| groups.contains_key(lane.id.as_str()))
+            .collect();
+        let before = if baseline_lanes.is_empty() {
+            BTreeMap::new()
+        } else {
+            let control = TrafficPackage {
+                format_version: original.format_version,
+                units: original.units.clone(),
+                lane_graph: LaneGraph {
+                    edges: baseline_lanes.iter().map(|lane| (*lane).clone()).collect(),
+                },
+                junctions: Vec::new(),
+                movements: Vec::new(),
+                maneuver_paths: Vec::new(),
+                vehicle_profiles: original.vehicle_profiles.clone(),
+                signals: Signals {
+                    stop_lines: Vec::new(),
+                    maneuver_gates: Vec::new(),
+                    groups: Vec::new(),
+                    controllers: Vec::new(),
+                },
+                parking: Parking {
+                    areas: Vec::new(),
+                    spaces: Vec::new(),
+                },
+                dropped_point_stub_edges: 0,
+            };
+            let (artifact, control_cuts) = compile_graph(
+                &control,
+                geometry,
+                None,
+                &[],
+                &RecoveryMode::Assignment(&[]),
+                &HashSet::new(),
+                source.arrivals,
+            )?;
+            let baseline = checked_revision(&artifact.network_lfca)?;
+            read(
+                &baseline,
+                &control_cuts,
+                &baseline_lanes,
+                &original.vehicle_profiles,
+            )?
+        };
+        Ok(Self {
+            affected,
+            profiles: &original.vehicle_profiles,
+            windows: before,
+        })
+    }
+
+    /// 两侧车道均保留每个原窗口的最早及最晚来源站位。
+    pub(crate) fn required_extents(&self) -> BTreeMap<&'a str, [f64; 2]> {
+        let mut extents: BTreeMap<&str, [f64; 2]> = BTreeMap::new();
+        for (&[from, to, _], coverage) in &self.windows {
+            for interval in &coverage.intervals {
+                let starts = coverage.axes.stations(interval.lo);
+                let ends = coverage.axes.stations(interval.hi);
+                for (index, lane) in [from, to].into_iter().enumerate() {
+                    let [lo, hi] = extents.entry(lane).or_insert([starts[index], ends[index]]);
+                    *lo = lo.min(starts[index]);
+                    *hi = hi.max(ends[index]);
+                }
+            }
+        }
+        extents
+    }
+
+    pub(super) fn verify(
+        &self,
+        published: &SharedNetworkRevision,
+        published_cuts: &LaneCuts,
+    ) -> Result<()> {
+        let after = read(published, published_cuts, &self.affected, self.profiles)?;
+        require_coverage(&self.windows, &after, "lost source station coverage")?;
+        require_coverage(&after, &self.windows, "added source station coverage")
+    }
 }
 
 type Windows<'a> = BTreeMap<[&'a str; 3], Coverage>;
