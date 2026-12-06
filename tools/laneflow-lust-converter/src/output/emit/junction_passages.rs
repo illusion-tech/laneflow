@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::{Error, Result};
 use laneflow_compiler::road_editing as re;
-use laneflow_static_contract::RoadVehicleGeometry;
+use laneflow_static_contract::{LaneEdgeOrdinal, RoadVehicleGeometry};
 use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 
 use super::junction_yield::{ConflictSide, YieldConflict};
@@ -12,6 +12,7 @@ use super::junction_yield::{ConflictSide, YieldConflict};
 type Point = [f64; 2];
 
 pub(super) struct PassageEdge<'a> {
+    pub ordinal: Option<LaneEdgeOrdinal>,
     pub points: &'a [CanonicalPoint],
     pub segments: &'a [SegmentGeometry],
     pub length_mm: u32,
@@ -54,8 +55,7 @@ pub(super) struct ContactProof<'a> {
     stations: [PathStations<'a>; 2],
     windows: [[u64; 2]; 2],
     bumpers: [BumperStations; 2],
-    first: [FirstContact; 2],
-    first_front: [FirstContact; 2],
+    witnesses: [PassageWitnesses; 2],
     region: Bounds,
 }
 
@@ -93,7 +93,7 @@ impl<'a> ContactProof<'a> {
                 gate_boundaries[0],
                 maneuver_ends[0],
                 left_bumpers,
-                [&self.first[0], &self.first_front[0]],
+                &self.witnesses[0],
                 paths,
             )?,
             priority: priority.side(
@@ -101,7 +101,7 @@ impl<'a> ContactProof<'a> {
                 gate_boundaries[1],
                 maneuver_ends[1],
                 right_bumpers,
-                [&self.first[1], &self.first_front[1]],
+                &self.witnesses[1],
                 paths,
             )?,
             region: self.region.ring()?,
@@ -151,6 +151,7 @@ fn prove_prepared<'a>(paths: [Prepared<'a>; 2], remaining: &mut usize) -> Result
     let mut bumpers = windows;
     let mut first_contact = [None; 2];
     let mut first_front = [None; 2];
+    let mut last_rear = [None; 2];
     let mut zone: Option<Bounds> = None;
     let vehicle_pairs = paths[0]
         .bodies
@@ -186,7 +187,8 @@ fn prove_prepared<'a>(paths: [Prepared<'a>; 2], remaining: &mut usize) -> Result
                         let lower = start.min(end);
                         let reduces_window = lower < windows[i][0];
                         let reduces_front = start < bumpers[i][0];
-                        if reduces_window || reduces_front {
+                        let raises_rear = end > bumpers[i][1];
+                        if reduces_window || reduces_front || raises_rear {
                             let witness = FirstContact {
                                 pair: [
                                     SweepWitness::new(sweeps[0], domains[0]),
@@ -202,6 +204,9 @@ fn prove_prepared<'a>(paths: [Prepared<'a>; 2], remaining: &mut usize) -> Result
                             if reduces_front {
                                 first_front[i] = Some(witness);
                                 bumpers[i][0] = start;
+                            }
+                            if raises_rear {
+                                last_rear[i] = Some(witness.pair);
                             }
                         }
                         windows[i][1] = windows[i][1].max(start.max(end));
@@ -234,10 +239,11 @@ fn prove_prepared<'a>(paths: [Prepared<'a>; 2], remaining: &mut usize) -> Result
             first_front_mm: lower_station_mm(front),
             last_rear_mm: upper_station_mm(rear),
         }),
-        first: first_contact
-            .map(|witness| witness.expect("bounded contact has two station projections")),
-        first_front: first_front
-            .map(|witness| witness.expect("bounded contact has two front projections")),
+        witnesses: std::array::from_fn(|i| PassageWitnesses {
+            first: first_contact[i].expect("bounded contact has two station projections"),
+            first_front: first_front[i].expect("bounded contact has two front projections"),
+            last_rear: last_rear[i].expect("bounded contact has two rear projections"),
+        }),
         region,
     })
 }
@@ -369,6 +375,7 @@ impl<'a> Prepared<'a> {
                 let pose_pad_m = 32.0 * f64::from(f32::EPSILON) * coord_scale;
                 let station_pad_mm = 32.0 * f64::from(f32::EPSILON) * f64::from(edge.length_mm);
                 let chord = Chord {
+                    edge_ordinal: edge.ordinal,
                     edge_index,
                     chord_index,
                     start,
@@ -419,7 +426,7 @@ impl<'a> PathStations<'a> {
         gate_boundary: u32,
         maneuver_end_boundary: usize,
         bumpers: BumperStations,
-        [first, first_front]: [&FirstContact; 2],
+        witnesses: &PassageWitnesses,
         paths: [&str; 2],
     ) -> Result<ConflictSide<'a>> {
         let gate = gate_boundary_index(self.id, maneuver_end_boundary, gate_boundary)?;
@@ -430,8 +437,8 @@ impl<'a> PathStations<'a> {
                 &format!(
                     "first possible front contact at {} mm reaches the admission gate at {gate_mm} mm; {}; passage lower bound {start} mm at {}; latest-rear bound {} mm",
                     bumpers.first_front_mm,
-                    first_front.describe_pair(paths),
-                    first.describe(paths),
+                    witnesses.first_front.describe_pair(paths),
+                    witnesses.first.describe(paths),
                     bumpers.last_rear_mm,
                 ),
             ));
@@ -439,18 +446,35 @@ impl<'a> PathStations<'a> {
         // 包络下端可能取自车尾投影。LFCA 以车头进入通道，以车尾清空通道。
         // 仅在全部车头接触下界都在门之后时，将重叠的入口抬到门后的第一毫米。
         let entry = start.max(gate_mm.checked_add(1).ok_or_else(budget)?);
-        if entry > bumpers.first_front_mm
-            || end < bumpers.last_rear_mm
-            || end >= self.boundaries[self.boundaries.len() - 1]
-        {
+        if entry > bumpers.first_front_mm || end < bumpers.last_rear_mm {
             return Err(invalid(self.id, "nonpositive or unbounded contact passage"));
         }
+        let swept_end = self.boundaries[self.boundaries.len() - 1];
         let maneuver_end = self.boundaries[maneuver_end_boundary];
+        let clearance_evidence = || {
+            format!(
+                "passage upper bound {end} mm; latest-rear bound {} mm from {}; swept end {swept_end} mm; maneuver end {maneuver_end} mm",
+                bumpers.last_rear_mm,
+                describe_sweep_pair(paths, witnesses.last_rear)
+            )
+        };
+        if end >= swept_end {
+            return Err(invalid(
+                self.id,
+                &format!(
+                    "nonpositive or unbounded contact passage; {}",
+                    clearance_evidence()
+                ),
+            ));
+        }
         // 接触包络上端可来自车头。出口切片只能在全程车尾上界严格早于边界时缩短。
         if end > maneuver_end && bumpers.last_rear_mm >= maneuver_end {
             return Err(invalid(
                 self.id,
-                "yield conflict passage extends past the first published exit fragment",
+                &format!(
+                    "yield conflict passage extends past the first published exit fragment; {}",
+                    clearance_evidence()
+                ),
             ));
         }
         let end = end.min(maneuver_end);
@@ -489,6 +513,7 @@ struct SweptChord {
 }
 
 struct Chord {
+    edge_ordinal: Option<LaneEdgeOrdinal>,
     edge_index: usize,
     chord_index: usize,
     start: Point,
@@ -630,6 +655,13 @@ fn contact_domains(a: Sweep<'_>, b: Sweep<'_>) -> Option<[[f64; 2]; 2]> {
     Some(spans)
 }
 
+#[derive(Debug)]
+struct PassageWitnesses {
+    first: FirstContact,
+    first_front: FirstContact,
+    last_rear: [SweepWitness; 2],
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FirstContact {
     pair: [SweepWitness; 2],
@@ -638,9 +670,8 @@ struct FirstContact {
 }
 
 impl FirstContact {
-    fn describe_pair(&self, [left, right]: [&str; 2]) -> String {
-        let [a, b] = self.pair;
-        format!("{} versus {}", a.describe(left), b.describe(right))
+    fn describe_pair(&self, paths: [&str; 2]) -> String {
+        describe_sweep_pair(paths, self.pair)
     }
 
     fn describe(&self, paths: [&str; 2]) -> String {
@@ -659,8 +690,22 @@ impl FirstContact {
     }
 }
 
+fn describe_sweep_pair([left, right]: [&str; 2], [a, b]: [SweepWitness; 2]) -> String {
+    let identity = if a.ordinal.is_some() && a.ordinal == b.ordinal {
+        " (same published lane edge)"
+    } else {
+        ""
+    };
+    format!(
+        "{} versus {}{identity}",
+        a.describe(left),
+        b.describe(right)
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SweepWitness {
+    ordinal: Option<LaneEdgeOrdinal>,
     edge: usize,
     chord: usize,
     profile: usize,
@@ -673,6 +718,7 @@ struct SweepWitness {
 impl SweepWitness {
     fn new(sweep: Sweep<'_>, domain: [f64; 2]) -> Self {
         Self {
+            ordinal: sweep.chord.edge_ordinal,
             edge: sweep.chord.edge_index,
             chord: sweep.chord.chord_index,
             profile: sweep.body.profile_index,
@@ -685,8 +731,12 @@ impl SweepWitness {
 
     fn describe(self, path: &str) -> String {
         let [first, last] = self.domain;
+        let lane_id = self
+            .ordinal
+            .map(|ordinal| format!(" on LFCA lane {}", ordinal.index()))
+            .unwrap_or_default();
         format!(
-            "path {path:?} edge {} chord {} profile {} ({:.0} mm long, {:.0} mm wide, {:.0} mm rear overhang) at chord fractions [{first:.6}, {last:.6}]",
+            "path {path:?} edge {} chord {} profile {} ({:.0} mm long, {:.0} mm wide, {:.0} mm rear overhang) at chord fractions [{first:.6}, {last:.6}]{lane_id}",
             self.edge, self.chord, self.profile, self.length_mm, self.width_mm, self.rear_mm
         )
     }
@@ -782,6 +832,7 @@ mod tests {
 
         fn view(&self) -> PassageEdge<'_> {
             PassageEdge {
+                ordinal: None,
                 points: &self.points,
                 segments: &self.segments,
                 length_mm: (self.segments[0].length_meters * 1_000.0).round() as u32,
@@ -880,6 +931,54 @@ mod tests {
             panic!("parallel chassis are separated by 8.sqrt() metres between axes");
         };
         assert!(separation.to_string().contains("no contact"));
+    }
+
+    #[test]
+    fn latest_rear_witness_reports_lane_identity_past_the_exit_fragment() {
+        let merge = |z| {
+            [
+                FixtureEdge::new([-35., z], [-24., z]),
+                FixtureEdge::new([-24., z], [0., 0.]),
+                FixtureEdge::new([0., 0.], [20., 0.]),
+                FixtureEdge::new([20., 0.], [30., 0.]),
+            ]
+        };
+        let a = merge(-6.);
+        let b = merge(6.);
+        let mut left = a.each_ref().map(FixtureEdge::view);
+        let mut right = b.each_ref().map(FixtureEdge::view);
+        left[3].ordinal = Some(LaneEdgeOrdinal::from_raw(12));
+        for (right_ordinal, shared) in [(12, true), (13, false)] {
+            right[3].ordinal = Some(LaneEdgeOrdinal::from_raw(right_ordinal));
+            let (mut yielding, mut priority) = (path("yielding", &left), path("priority", &right));
+            yielding.maneuver_end_boundary = 3;
+            priority.maneuver_end_boundary = 3;
+            let error = plan_conflict(yielding, priority, &mut 128)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("extends past the first published exit fragment"),
+                "{error}"
+            );
+            assert!(error.contains("latest-rear bound"), "{error}");
+            assert!(
+                error.contains("path \"yielding\" edge 3 chord 0"),
+                "{error}"
+            );
+            assert!(
+                error.contains("path \"priority\" edge 3 chord 0"),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("LFCA lane {right_ordinal}")),
+                "{error}"
+            );
+            assert_eq!(
+                error.contains("same published lane edge"),
+                shared,
+                "{error}"
+            );
+        }
     }
 
     #[test]
