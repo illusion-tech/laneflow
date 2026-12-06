@@ -1,0 +1,1122 @@
+//! 在共享出入口上接合已核验的机动曲线，并保留未替换机动的来源延续。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::edge_key;
+use crate::{
+    Error, Result,
+    convert::arrival::Arrivals,
+    output::{
+        digest::hex_sha256,
+        model::{
+            Centerline, LaneEdge, ManeuverGate, ManeuverPath, SignalControl, SpatialEdge,
+            SpatialPackage, StopLine, TrafficPackage,
+        },
+        report::RegeneratedManeuver,
+        source_shape::measure_regenerated,
+    },
+};
+
+type Point = [f64; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct JunctionStation {
+    pub chord: usize,
+    pub fraction: f64,
+}
+
+#[derive(Debug)]
+pub(crate) struct JunctionReplacement {
+    pub path_id: String,
+    pub entry: JunctionStation,
+    pub exit: JunctionStation,
+    pub points: Vec<Point>,
+    pub speed_m_s: f64,
+}
+
+#[derive(Debug)]
+pub(crate) struct JunctionSplice {
+    pub connectors: BTreeMap<String, Vec<String>>,
+    pub source_parts: BTreeMap<String, SourcePart>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SourcePart {
+    pub lane: String,
+    pub from_m: f64,
+    pub to_m: f64,
+}
+
+#[derive(Default)]
+struct Joins {
+    departing: Option<JunctionStation>,
+    arriving: Option<JunctionStation>,
+}
+
+struct Replay {
+    departure: Option<String>,
+    arrival: Option<String>,
+}
+
+/// 切开共享外车道后接合新机动。通过旧端点的使用方复用独立的原始延续，
+/// 以免把从车道断面派生的片段误作为路口内部边。
+pub(crate) fn splice(
+    traffic: &mut TrafficPackage,
+    spatial: &mut SpatialPackage,
+    internal: &mut HashSet<String>,
+    replacements: Vec<JunctionReplacement>,
+    gate_points: &BTreeMap<String, usize>,
+    arrivals: &Arrivals,
+) -> Result<JunctionSplice> {
+    let mut joins = BTreeMap::<String, Joins>::new();
+    let mut planned = BTreeMap::new();
+    {
+        let paths: HashMap<_, _> = traffic
+            .maneuver_paths
+            .iter()
+            .map(|path| (path.id.as_str(), path))
+            .collect();
+        for replacement in replacements {
+            if !replacement.speed_m_s.is_finite() || replacement.speed_m_s <= 0.0 {
+                return Err(invalid(&replacement.path_id, "invalid certified speed"));
+            }
+            let path = paths
+                .get(replacement.path_id.as_str())
+                .ok_or_else(|| invalid(&replacement.path_id, "unknown maneuver"))?;
+            assign_join(
+                &mut joins
+                    .entry(path.entry_edge_id.clone())
+                    .or_default()
+                    .departing,
+                replacement.entry,
+                &path.entry_edge_id,
+            )?;
+            assign_join(
+                &mut joins.entry(path.exit_edge_id.clone()).or_default().arriving,
+                replacement.exit,
+                &path.exit_edge_id,
+            )?;
+            if planned.insert(path.id.clone(), replacement).is_some() {
+                return Err(invalid(&path.id, "duplicate replacement"));
+            }
+        }
+    }
+
+    if let Some(id) = gate_points.keys().find(|id| !planned.contains_key(*id)) {
+        return Err(invalid(id, "gate point has no regenerated maneuver"));
+    }
+
+    let mut keys: HashSet<_> = traffic
+        .lane_graph
+        .edges
+        .iter()
+        .map(|edge| edge_key(&edge.id))
+        .collect();
+    let lane_indices: HashMap<_, _> = traffic
+        .lane_graph
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| (edge.id.clone(), index))
+        .collect();
+    let spatial_indices: HashMap<_, _> = spatial
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| (edge.traffic_edge_id.clone(), index))
+        .collect();
+    let mut outcome = JunctionSplice {
+        connectors: BTreeMap::new(),
+        source_parts: BTreeMap::new(),
+    };
+    let mut replays = BTreeMap::new();
+
+    let mut needs_departure = HashSet::new();
+    let mut needs_arrival = HashSet::new();
+    for path in &traffic.maneuver_paths {
+        if !planned.contains_key(&path.id) {
+            needs_departure.insert(path.entry_edge_id.clone());
+            needs_arrival.insert(path.exit_edge_id.clone());
+        }
+    }
+
+    for (id, joins) in joins {
+        let lane_index = index(&lane_indices, &id)?;
+        let spatial_index = index(&spatial_indices, &id)?;
+        let source = traffic.lane_graph.edges[lane_index].clone();
+        let road = source
+            .road
+            .as_ref()
+            .ok_or_else(|| invalid(&id, "attachment lane is not external"))?;
+        let points = &spatial.edges[spatial_index].centerline.points;
+        let first = JunctionStation {
+            chord: 0,
+            fraction: 0.0,
+        };
+        let last = JunctionStation {
+            chord: points
+                .len()
+                .checked_sub(2)
+                .ok_or_else(|| invalid(&id, "external lane has no chord"))?,
+            fraction: 1.0,
+        };
+        let before = locate(points, joins.arriving.unwrap_or(first), &id)?;
+        let after = locate(points, joins.departing.unwrap_or(last), &id)?;
+        if before.along >= after.along {
+            return Err(invalid(&id, "arrival and departure attachments overlap"));
+        }
+        let total = arclength(points);
+        if !total.is_finite() || total <= 0.0 {
+            return Err(invalid(&id, "invalid source length"));
+        }
+        let scaled = |distance: f64| distance / total * source.length;
+        let prefix_cut = before.along > 0.0;
+        let suffix_cut = after.along < total;
+        let mut replay = Replay {
+            departure: None,
+            arrival: None,
+        };
+        if prefix_cut || suffix_cut {
+            // 到达位置仍由来源站位确定，发射器不能把原始比例重新套到缩短的边。
+            if arrivals.roads.contains_key(road) {
+                return Err(invalid(
+                    &id,
+                    "moved attachment requires source arrival mapping",
+                ));
+            }
+            if suffix_cut
+                && traffic
+                    .signals
+                    .stop_lines
+                    .iter()
+                    .any(|stop| stop.edge_id == id)
+            {
+                return Err(invalid(
+                    &id,
+                    "moved departure would move a source signal stop line",
+                ));
+            }
+            outcome.source_parts.insert(
+                id.clone(),
+                SourcePart {
+                    lane: id.clone(),
+                    from_m: scaled(before.along),
+                    to_m: scaled(after.along),
+                },
+            );
+            let original_first = locate(points, first, &id)?;
+            let original_last = locate(points, last, &id)?;
+            let enter_points = (prefix_cut && needs_arrival.contains(&id))
+                .then(|| cut_polyline(points, original_first, before));
+            let leave_points = (suffix_cut && needs_departure.contains(&id))
+                .then(|| cut_polyline(points, after, original_last));
+            let kept = cut_polyline(points, before, after);
+            traffic.lane_graph.edges[lane_index].length =
+                scaled(after.along) - scaled(before.along);
+            let centerline = &mut spatial.edges[spatial_index];
+            centerline.centerline.points = kept;
+            if suffix_cut {
+                centerline.source_end_before_weld = None;
+            }
+            for (role, retained, from, to, replay_key) in [
+                (
+                    "before",
+                    enter_points,
+                    0.0,
+                    scaled(before.along),
+                    &mut replay.arrival,
+                ),
+                (
+                    "after",
+                    leave_points,
+                    scaled(after.along),
+                    source.length,
+                    &mut replay.departure,
+                ),
+            ] {
+                if let Some(part) = retained {
+                    let name = fragment_id(role, &id);
+                    append_fragment(traffic, spatial, internal, &mut keys, &source, &name, part)?;
+                    outcome.source_parts.insert(
+                        name.clone(),
+                        SourcePart {
+                            lane: id.clone(),
+                            from_m: from,
+                            to_m: to,
+                        },
+                    );
+                    *replay_key = Some(name);
+                }
+            }
+        }
+        replays.insert(id, replay);
+    }
+
+    let mut retired = HashSet::new();
+    for i in 0..traffic.maneuver_paths.len() {
+        let path = &traffic.maneuver_paths[i];
+        if let Some(replacement) = planned.remove(&path.id) {
+            let path_id = path.id.clone();
+            let entry = &traffic.lane_graph.edges[index(&lane_indices, &path.entry_edge_id)?];
+            let exit = &traffic.lane_graph.edges[index(&lane_indices, &path.exit_edge_id)?];
+            let mut attributes = entry.clone();
+            attributes.speed_limit = attributes
+                .speed_limit
+                .min(exit.speed_limit)
+                .min(replacement.speed_m_s);
+            attributes.width = attributes.width.min(exit.width);
+            attributes.passenger.allowed &= exit.passenger.allowed;
+            for original in &path.internal_edge_ids {
+                let edge = &traffic.lane_graph.edges[index(&lane_indices, original)?];
+                attributes.speed_limit = attributes.speed_limit.min(edge.speed_limit);
+                attributes.passenger.allowed &= edge.passenger.allowed;
+            }
+            check_seams(spatial, &spatial_indices, path, &replacement.points)?;
+            retired.extend(path.internal_edge_ids.iter().cloned());
+            let pieces = split_connector(
+                &path_id,
+                replacement.points,
+                gate_points.get(&path_id).copied(),
+            )?;
+            let mut chain = Vec::with_capacity(pieces.len());
+            for (name, points) in pieces {
+                append_fragment(
+                    traffic,
+                    spatial,
+                    internal,
+                    &mut keys,
+                    &attributes,
+                    &name,
+                    points,
+                )?;
+                chain.push(name);
+            }
+            traffic.maneuver_paths[i].internal_edge_ids = chain.clone();
+            outcome.connectors.insert(path_id, chain);
+        } else {
+            let path = &mut traffic.maneuver_paths[i];
+            if let Some(id) = replays
+                .get(&path.entry_edge_id)
+                .and_then(|replay| replay.departure.as_ref())
+            {
+                path.internal_edge_ids.insert(0, id.clone());
+            }
+            if let Some(id) = replays
+                .get(&path.exit_edge_id)
+                .and_then(|replay| replay.arrival.as_ref())
+            {
+                path.internal_edge_ids.push(id.clone());
+            }
+        }
+    }
+    let used: HashSet<_> = traffic
+        .maneuver_paths
+        .iter()
+        .flat_map(|path| path.internal_edge_ids.iter())
+        .collect();
+    retired.retain(|id| !used.contains(id));
+    traffic
+        .lane_graph
+        .edges
+        .retain(|edge| !retired.contains(&edge.id));
+    spatial
+        .edges
+        .retain(|edge| !retired.contains(&edge.traffic_edge_id));
+    internal.retain(|id| !retired.contains(id));
+    Ok(outcome)
+}
+
+fn split_connector(
+    id: &str,
+    mut points: Vec<Point>,
+    gate_point: Option<usize>,
+) -> Result<Vec<(String, Vec<Point>)>> {
+    let first = fragment_id("turn", id);
+    let Some(index) = gate_point else {
+        return Ok(vec![(first, points)]);
+    };
+    if !(1..points.len().saturating_sub(1)).contains(&index) {
+        return Err(invalid(id, "gate must be at an interior connector point"));
+    }
+    // 复用已核验弦端。编译与读回检查两个片段的全部规范点。
+    let tail = points.split_off(index);
+    points.push(tail[0]);
+    Ok(vec![(first, points), (fragment_id("exit", id), tail)])
+}
+
+fn assign_join(
+    slot: &mut Option<JunctionStation>,
+    station: JunctionStation,
+    id: &str,
+) -> Result<()> {
+    if slot.is_some_and(|existing| existing != station) {
+        return Err(invalid(
+            id,
+            "maneuvers chose different attachments on a shared lane",
+        ));
+    }
+    *slot = Some(station);
+    Ok(())
+}
+
+fn fragment_id(role: &str, source: &str) -> String {
+    // 为由车道键派生的准入规则键留出前缀空间。发射前检查键冲突。
+    let digest = hex_sha256(source.as_bytes());
+    format!("regen-{role}-{}", &digest[..32])
+}
+
+fn index(indices: &HashMap<String, usize>, id: &str) -> Result<usize> {
+    indices
+        .get(id)
+        .copied()
+        .ok_or_else(|| invalid(id, "missing lane"))
+}
+
+fn append_fragment(
+    traffic: &mut TrafficPackage,
+    spatial: &mut SpatialPackage,
+    internal: &mut HashSet<String>,
+    keys: &mut HashSet<String>,
+    attributes: &LaneEdge,
+    id: &str,
+    points: Vec<Point>,
+) -> Result<()> {
+    let length = arclength(&points);
+    if points.len() < 2 || !length.is_finite() || length <= 0.0 {
+        return Err(invalid(id, "invalid connector geometry"));
+    }
+    if !keys.insert(edge_key(id)) {
+        return Err(invalid(
+            id,
+            "generated lane identity collides with an existing lane",
+        ));
+    }
+    let mut edge = attributes.clone();
+    edge.id = id.to_owned();
+    edge.length = length;
+    edge.road = None;
+    edge.index = 0;
+    traffic.lane_graph.edges.push(edge);
+    spatial.edges.push(SpatialEdge {
+        traffic_edge_id: id.to_owned(),
+        centerline: Centerline { points },
+        source_end_before_weld: None,
+    });
+    internal.insert(id.to_owned());
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Located {
+    after: usize,
+    point: Point,
+    along: f64,
+}
+
+fn locate(points: &[Point], station: JunctionStation, id: &str) -> Result<Located> {
+    let after = station
+        .chord
+        .checked_add(1)
+        .filter(|&i| i < points.len())
+        .ok_or_else(|| invalid(id, "attachment chord is out of range"))?;
+    if !(0.0..=1.0).contains(&station.fraction) {
+        return Err(invalid(id, "attachment fraction is out of range"));
+    }
+    let a = points[after - 1];
+    let b = points[after];
+    let point = match station.fraction {
+        0.0 => a,
+        1.0 => b,
+        t => std::array::from_fn(|i| a[i] + t * (b[i] - a[i])),
+    };
+    let along = arclength(&points[..after]) + station.fraction * chord(a, b);
+    Ok(Located {
+        after,
+        point,
+        along,
+    })
+}
+
+fn cut_polyline(points: &[Point], start: Located, end: Located) -> Vec<Point> {
+    let mut cut = vec![start.point];
+    if start.after < end.after {
+        cut.extend_from_slice(&points[start.after..end.after]);
+    }
+    cut.push(end.point);
+    cut.dedup();
+    cut
+}
+
+fn arclength(points: &[Point]) -> f64 {
+    points.windows(2).map(|p| chord(p[0], p[1])).sum()
+}
+
+fn chord(a: Point, b: Point) -> f64 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+fn check_seams(
+    spatial: &SpatialPackage,
+    indices: &HashMap<String, usize>,
+    path: &ManeuverPath,
+    points: &[Point],
+) -> Result<()> {
+    let entry = &spatial.edges[index(indices, &path.entry_edge_id)?];
+    let exit = &spatial.edges[index(indices, &path.exit_edge_id)?];
+    let same = |a: Option<&Point>, b: Option<&Point>| {
+        a.zip(b)
+            .is_some_and(|(a, b)| a.map(|x| x as f32) == b.map(|x| x as f32))
+    };
+    if !same(entry.centerline.points.last(), points.first())
+        || !same(exit.centerline.points.first(), points.last())
+    {
+        return Err(invalid(
+            &path.id,
+            "replacement does not meet its canonical attachments",
+        ));
+    }
+    Ok(())
+}
+
+fn invalid(id: &str, reason: &str) -> Error {
+    Error::SumoModel(format!("junction regeneration {id:?}: {reason}"))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrialYield<'a> {
+    pub(crate) version: &'a str,
+    pub(crate) lead_ms: u64,
+    pub(crate) lag_ms: u64,
+    pub(crate) clearance_ms: u64,
+}
+
+pub(crate) struct JunctionTrial<'a> {
+    pub junction: &'a str,
+    pub replacements: Vec<JunctionReplacement>,
+    pub gate_points: BTreeMap<String, usize>,
+    pub yield_policy: Option<TrialYield<'a>>,
+    pub yield_pairs: Vec<(String, String)>,
+    #[cfg(test)]
+    pub excluded_paths: std::collections::BTreeSet<String>,
+    #[cfg(test)]
+    pub continuation_paths: std::collections::BTreeSet<String>,
+}
+
+impl JunctionTrial<'_> {
+    /// 编译固定来源中一个完整无灯路口的机动及其联合使用方。
+    /// 在接入新路权声明前核对几何与机动绑定。
+    pub(crate) fn compile(
+        self,
+        traffic: &mut TrafficPackage,
+        spatial: &mut SpatialPackage,
+        internal: &mut HashSet<String>,
+        arrivals: &Arrivals,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        pinned_layout: bool,
+    ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
+        let moves: HashSet<_> = traffic
+            .movements
+            .iter()
+            .filter(|movement| movement.junction_id == self.junction)
+            .map(|movement| movement.id.as_str())
+            .collect();
+        #[cfg(test)]
+        let retained_movements = {
+            let exits: HashSet<_> = traffic
+                .maneuver_paths
+                .iter()
+                .filter(|path| {
+                    moves.contains(path.movement_id.as_str())
+                        && !self.excluded_paths.contains(&path.id)
+                })
+                .map(|path| path.exit_edge_id.as_str())
+                .collect();
+            let mut ids = HashSet::new();
+            for id in &self.continuation_paths {
+                let path = traffic
+                    .maneuver_paths
+                    .iter()
+                    .find(|path| path.id == *id)
+                    .ok_or_else(|| invalid(id, "unknown source continuation"))?;
+                if !exits.contains(path.entry_edge_id.as_str()) || self.excluded_paths.contains(id)
+                {
+                    return Err(invalid(
+                        id,
+                        "continuation does not follow an admitted source exit",
+                    ));
+                }
+                ids.insert(id.as_str());
+            }
+            ids
+        };
+        traffic.maneuver_paths.retain(|path| {
+            #[cfg(test)]
+            if retained_movements.contains(path.id.as_str()) {
+                return true;
+            }
+            moves.contains(path.movement_id.as_str())
+        });
+        #[cfg(test)]
+        traffic
+            .maneuver_paths
+            .retain(|path| !self.excluded_paths.contains(&path.id));
+        if traffic.maneuver_paths.is_empty() {
+            return Err(invalid(self.junction, "no maneuver in selected junction"));
+        }
+        let used_movements: HashSet<_> = traffic
+            .maneuver_paths
+            .iter()
+            .map(|path| path.movement_id.as_str())
+            .collect();
+        traffic
+            .movements
+            .retain(|movement| used_movements.contains(movement.id.as_str()));
+        let retained_owners: HashSet<_> = traffic
+            .movements
+            .iter()
+            .map(|movement| movement.junction_id.as_str())
+            .collect();
+        traffic
+            .junctions
+            .retain(|junction| retained_owners.contains(junction.id.as_str()));
+        let paths: HashSet<_> = traffic
+            .maneuver_paths
+            .iter()
+            .map(|path| path.id.as_str())
+            .collect();
+        let lanes: HashSet<_> = traffic
+            .maneuver_paths
+            .iter()
+            .flat_map(|path| {
+                std::iter::once(path.entry_edge_id.as_str())
+                    .chain(path.internal_edge_ids.iter().map(String::as_str))
+                    .chain(std::iter::once(path.exit_edge_id.as_str()))
+            })
+            .collect();
+        if traffic
+            .signals
+            .maneuver_gates
+            .iter()
+            .any(|g| paths.contains(g.maneuver_path_id.as_str()))
+            || traffic
+                .signals
+                .stop_lines
+                .iter()
+                .any(|line| lanes.contains(line.edge_id.as_str()))
+        {
+            return Err(invalid(
+                self.junction,
+                "isolated junction requires its signal bindings",
+            ));
+        }
+        traffic.signals.maneuver_gates.clear();
+        traffic.signals.stop_lines.clear();
+        traffic.signals.controllers.clear();
+        traffic.signals.groups.clear();
+        traffic
+            .lane_graph
+            .edges
+            .retain(|edge| lanes.contains(edge.id.as_str()));
+        spatial
+            .edges
+            .retain(|edge| lanes.contains(edge.traffic_edge_id.as_str()));
+        internal.retain(|edge| lanes.contains(edge.as_str()));
+
+        let comparison = compare_replacements(traffic, spatial, &self.replacements)?;
+        let original_arrival_geometry = original_arrival_geometry(traffic, spatial, arrivals);
+        let splice = splice(
+            traffic,
+            spatial,
+            internal,
+            self.replacements,
+            &self.gate_points,
+            arrivals,
+        )?;
+        add_split_gates(traffic, &splice, &self.gate_points)?;
+        if self.yield_policy.is_some() {
+            add_yield_entry_gates(traffic, &self.yield_pairs)?;
+        }
+        let connector_ids: HashSet<_> = splice
+            .connectors
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let approved = spatial
+            .edges
+            .iter()
+            .filter(|edge| connector_ids.contains(edge.traffic_edge_id.as_str()))
+            .map(|edge| {
+                Ok((
+                    edge.traffic_edge_id.clone(),
+                    approved_curve(&edge.centerline.points)?,
+                ))
+            })
+            .collect::<Result<HashMap<_, _>>>()?;
+        let compile = |yield_policy| {
+            super::compile_network_lfca_inner(
+                traffic,
+                spatial,
+                None,
+                internal,
+                arrivals,
+                pinned_layout,
+                super::CompileGeometry {
+                    direction,
+                    requests: None,
+                    regeneration: Some(super::RegeneratedGeometry {
+                        curves: &approved,
+                        source_parts: &splice.source_parts,
+                        original_arrival_geometry: &original_arrival_geometry,
+                        yield_policy,
+                    }),
+                },
+            )
+        };
+        let (mut artifacts, mut cuts) = compile(None)?;
+        if let Some(timing) = self.yield_policy {
+            let conflicts = read_yield_passages(&artifacts, &cuts, traffic, &self.yield_pairs)?;
+            let gap = super::junction_yield::YieldGap {
+                version: timing.version,
+                minimum_lead_gap_ms: timing.lead_ms,
+                minimum_lag_gap_ms: timing.lag_ms,
+                clearance_buffer_ms: timing.clearance_ms,
+            };
+            (artifacts, cuts) = compile(Some((&conflicts, gap)))?;
+            let published = read_yield_passages(&artifacts, &cuts, traffic, &self.yield_pairs)?;
+            if published != conflicts {
+                return Err(invalid(
+                    self.junction,
+                    "conflict passages changed in the published LFCA",
+                ));
+            }
+        }
+        // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
+        artifacts.junction_regeneration = comparison
+            .into_iter()
+            .map(|(id, mut record)| {
+                record.connectors.clone_from(&splice.connectors[&id]);
+                (id, record)
+            })
+            .collect();
+        Ok((artifacts, cuts, splice))
+    }
+}
+
+fn add_split_gates(
+    traffic: &mut TrafficPackage,
+    splice: &JunctionSplice,
+    gate_points: &BTreeMap<String, usize>,
+) -> Result<()> {
+    for path in gate_points.keys() {
+        let [before, _] = splice.connectors[path].as_slice() else {
+            return Err(invalid(path, "missing connector edge before gate"));
+        };
+        let stop_line_id = fragment_id("stop", before);
+        traffic.signals.stop_lines.push(StopLine {
+            id: stop_line_id.clone(),
+            edge_id: before.clone(),
+            location: "edgeEnd",
+        });
+        traffic.signals.maneuver_gates.push(ManeuverGate {
+            id: fragment_id("gate", path),
+            maneuver_path_id: path.clone(),
+            transition_index: 1,
+            stop_line_id,
+            signal_control: SignalControl::None,
+        });
+    }
+    Ok(())
+}
+
+fn add_yield_entry_gates(traffic: &mut TrafficPackage, pairs: &[(String, String)]) -> Result<()> {
+    let gated: HashSet<_> = traffic
+        .signals
+        .maneuver_gates
+        .iter()
+        .map(|gate| gate.maneuver_path_id.as_str())
+        .collect();
+    let paths: HashMap<_, _> = traffic
+        .maneuver_paths
+        .iter()
+        .map(|path| (path.id.as_str(), path))
+        .collect();
+    let mut entry_stops = BTreeMap::new();
+    for (yielding, priority) in pairs {
+        if !gated.contains(yielding.as_str()) {
+            return Err(invalid(
+                yielding,
+                "yield requires a verified stop before the conflict",
+            ));
+        }
+        let path = paths
+            .get(priority.as_str())
+            .ok_or_else(|| invalid(priority, "missing priority maneuver"))?;
+        if !gated.contains(priority.as_str()) {
+            entry_stops
+                .entry(path.entry_edge_id.as_str())
+                .or_insert_with(|| fragment_id("stop", &path.entry_edge_id));
+        }
+    }
+    let mut gates = Vec::new();
+    for path in &traffic.maneuver_paths {
+        let Some(stop) = entry_stops.get(path.entry_edge_id.as_str()) else {
+            continue;
+        };
+        if gated.contains(path.id.as_str()) {
+            return Err(invalid(
+                &path.id,
+                "shared entry stop would need an additional maneuver gate",
+            ));
+        }
+        gates.push(ManeuverGate {
+            id: fragment_id("gate", &path.id),
+            maneuver_path_id: path.id.clone(),
+            transition_index: 0,
+            stop_line_id: stop.clone(),
+            signal_control: SignalControl::None,
+        });
+    }
+    traffic
+        .signals
+        .stop_lines
+        .extend(entry_stops.into_iter().map(|(edge, id)| StopLine {
+            id,
+            edge_id: edge.to_owned(),
+            location: "edgeEnd",
+        }));
+    traffic.signals.maneuver_gates.extend(gates);
+    Ok(())
+}
+
+fn read_yield_passages<'a>(
+    artifacts: &super::TopologyArtifacts,
+    cuts: &super::LaneCuts,
+    traffic: &TrafficPackage,
+    pairs: &'a [(String, String)],
+) -> Result<Vec<super::junction_yield::YieldConflict<'a>>> {
+    use super::junction_passages::{PassageEdge, PassagePath, PassageVehicle, plan_conflict};
+    use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
+    use laneflow_static_network::SpatialBuildOption;
+
+    let revision = checked_revision_with_spatial(
+        &artifacts.network_lfca,
+        SpatialBuildOption::RetainAvailable,
+    )?;
+    let poses = revision
+        .spatial()
+        .and_then(|s| s.lane_pose())
+        .ok_or_else(|| invalid("yield", "missing LFCA lane geometry"))?;
+    let lengths = revision.traffic().lane_lengths_millimetres();
+    let vehicles = traffic
+        .vehicle_profiles
+        .iter()
+        .map(|profile| {
+            let length = (profile.length * 1_000.0).round();
+            if !(1.0..=f64::from(u32::MAX)).contains(&length) {
+                return Err(invalid(&profile.id, "invalid vehicle length"));
+            }
+            let length_mm = length as u32;
+            let body = profile
+                .geometry
+                .ok_or_else(|| invalid(&profile.id, "missing vehicle body for yield"))?;
+            let geometry = body
+                .canonical(length_mm)
+                .map_err(|error| invalid(&profile.id, &error.to_string()))?;
+            Ok(PassageVehicle {
+                geometry,
+                length_mm,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut geometry = HashMap::new();
+    for gate in &traffic.signals.maneuver_gates {
+        let id = &gate.maneuver_path_id;
+        let path = traffic
+            .maneuver_paths
+            .iter()
+            .find(|path| path.id == *id)
+            .ok_or_else(|| invalid(id, "gate has no maneuver"))?;
+        let keys = std::iter::once(edge_key(&path.entry_edge_id))
+            .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
+            .chain(std::iter::once(cuts.head_key(&path.exit_edge_id)));
+        let edges = keys
+            .map(|key| {
+                let ordinal = edge_ordinal(&revision, &key)
+                    .ok_or_else(|| invalid(&key, "missing LFCA path edge"))?;
+                let pose = poses
+                    .lane_geometry(ordinal)
+                    .ok_or_else(|| invalid(&key, "missing LFCA path geometry"))?;
+                Ok(PassageEdge {
+                    points: pose.points(),
+                    segments: pose.segments(),
+                    length_mm: lengths[ordinal.index()],
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        geometry.insert(id.as_str(), (edges, gate.transition_index + 1));
+    }
+    let mut remaining = 4_000_000;
+    let resolve = |id| {
+        geometry
+            .get(id)
+            .ok_or_else(|| invalid(id, "yield path has no adopted gate"))
+    };
+    let mut conflicts = Vec::with_capacity(pairs.len());
+    for (yielding, priority) in pairs {
+        let (yielding_edges, yielding_gate) = resolve(yielding)?;
+        let (priority_edges, priority_gate) = resolve(priority)?;
+        let held_length: u64 = yielding_edges
+            .iter()
+            .take(*yielding_gate as usize)
+            .map(|edge| u64::from(edge.length_mm))
+            .sum();
+        if vehicles
+            .iter()
+            .any(|vehicle| u64::from(vehicle.length_mm) >= held_length)
+        {
+            return Err(invalid(
+                yielding,
+                "vehicle does not fit upstream of its adopted gate",
+            ));
+        }
+        conflicts.push(plan_conflict(
+            PassagePath {
+                id: yielding,
+                edges: yielding_edges,
+                gate_boundary: *yielding_gate,
+                vehicles: &vehicles,
+            },
+            PassagePath {
+                id: priority,
+                edges: priority_edges,
+                gate_boundary: *priority_gate,
+                vehicles: &vehicles,
+            },
+            &mut remaining,
+        )?);
+    }
+    Ok(conflicts)
+}
+
+pub(super) fn add_yield_policy(
+    builder: &mut laneflow_compiler::road_editing::RoadEditingSourceModuleBuilder<'_>,
+    traffic: &TrafficPackage,
+    keys: &HashMap<String, super::PathKeys>,
+    conflicts: &[super::junction_yield::YieldConflict<'_>],
+    gap: super::junction_yield::YieldGap<'_>,
+) -> Result<()> {
+    use super::junction_yield::{YieldPath, add_junction_yield};
+    let stops: HashMap<_, _> = traffic
+        .signals
+        .stop_lines
+        .iter()
+        .map(|stop| (stop.id.as_str(), stop.edge_id.as_str()))
+        .collect();
+    let paths = traffic
+        .signals
+        .maneuver_gates
+        .iter()
+        .map(|gate| {
+            let id = gate.maneuver_path_id.as_str();
+            Ok(YieldPath {
+                source_id: id,
+                keys: keys
+                    .get(id)
+                    .ok_or_else(|| invalid(id, "missing LFRE maneuver identity"))?,
+                gate_edge: stops
+                    .get(gate.stop_line_id.as_str())
+                    .copied()
+                    .ok_or_else(|| invalid(id, "gate has no stop line"))?,
+                transition_index: gate.transition_index,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    add_junction_yield(builder, crate::sumo::LUST_FRAME_ID, &paths, conflicts, gap)
+}
+
+fn original_arrival_geometry(
+    traffic: &TrafficPackage,
+    spatial: &SpatialPackage,
+    arrivals: &Arrivals,
+) -> BTreeMap<String, (f64, SpatialEdge)> {
+    if arrivals.roads.is_empty() {
+        return BTreeMap::new();
+    }
+    let lengths: HashMap<_, _> = traffic
+        .lane_graph
+        .edges
+        .iter()
+        .filter(|lane| {
+            lane.road
+                .as_ref()
+                .is_some_and(|id| arrivals.roads.contains_key(id))
+        })
+        .map(|lane| (lane.id.as_str(), lane.length))
+        .collect();
+    spatial
+        .edges
+        .iter()
+        .filter_map(|shape| {
+            let length = lengths.get(shape.traffic_edge_id.as_str())?;
+            Some((shape.traffic_edge_id.clone(), (*length, shape.clone())))
+        })
+        .collect()
+}
+
+fn compare_replacements(
+    traffic: &TrafficPackage,
+    spatial: &SpatialPackage,
+    replacements: &[JunctionReplacement],
+) -> Result<BTreeMap<String, RegeneratedManeuver>> {
+    let paths: HashMap<_, _> = traffic
+        .maneuver_paths
+        .iter()
+        .map(|path| (path.id.as_str(), path))
+        .collect();
+    let geometry: HashMap<_, _> = spatial
+        .edges
+        .iter()
+        .map(|edge| {
+            (
+                edge.traffic_edge_id.as_str(),
+                edge.centerline.points.as_slice(),
+            )
+        })
+        .collect();
+    let points = |id: &str| {
+        geometry
+            .get(id)
+            .copied()
+            .filter(|points| points.len() >= 2)
+            .ok_or_else(|| invalid(id, "missing source geometry for comparison"))
+    };
+    replacements
+        .iter()
+        .map(|replacement| {
+            let id = &replacement.path_id;
+            let path = paths
+                .get(id.as_str())
+                .ok_or_else(|| invalid(id, "unknown maneuver"))?;
+            let entry = points(&path.entry_edge_id)?;
+            let exit = points(&path.exit_edge_id)?;
+            let end = JunctionStation {
+                chord: entry.len() - 2,
+                fraction: 1.0,
+            };
+            let start = JunctionStation {
+                chord: 0,
+                fraction: 0.0,
+            };
+            let mut source = cut_polyline(
+                entry,
+                locate(entry, replacement.entry, &path.entry_edge_id)?,
+                locate(entry, end, &path.entry_edge_id)?,
+            );
+            for internal in &path.internal_edge_ids {
+                source.extend_from_slice(points(internal)?);
+            }
+            source.extend(cut_polyline(
+                exit,
+                locate(exit, start, &path.exit_edge_id)?,
+                locate(exit, replacement.exit, &path.exit_edge_id)?,
+            ));
+            source.dedup();
+            let published: Vec<_> = replacement
+                .points
+                .iter()
+                .map(|p| p.map(|x| f64::from(x as f32)))
+                .collect();
+            let source_deviation =
+                measure_regenerated(&source, &published).map_err(|reason| invalid(id, reason))?;
+            Ok((
+                id.clone(),
+                RegeneratedManeuver {
+                    connectors: Vec::new(),
+                    source_length_m: arclength(&source),
+                    published_length_m: arclength(&published),
+                    source_deviation,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve> {
+    use laneflow_compiler::road_editing as re;
+
+    let (&first, rest) = points
+        .split_first()
+        .ok_or_else(|| invalid("curve", "empty connector"))?;
+    let segments = rest
+        .iter()
+        .map(|&p| {
+            Ok(re::RoadEditingCurveSegment::line(
+                re::RoadEditingPoint3::try_new(p[0], p[1], p[2])?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let quantized_arc_meters = points
+        .windows(2)
+        .map(|pair| {
+            chord(
+                pair[0].map(|v| f64::from(v as f32)),
+                pair[1].map(|v| f64::from(v as f32)),
+            )
+        })
+        .sum();
+    Ok(crate::output::geom::RepairedCurve {
+        program: re::RoadEditingCurveProgram::try_new(
+            re::RoadEditingPoint3::try_new(first[0], first[1], first[2])?,
+            segments,
+        )?,
+        quantized_arc_meters,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_chord_can_be_clipped_at_both_ends() {
+        let points = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let start = locate(
+            &points,
+            JunctionStation {
+                chord: 0,
+                fraction: 0.25,
+            },
+            "lane",
+        )
+        .unwrap();
+        let end = locate(
+            &points,
+            JunctionStation {
+                chord: 0,
+                fraction: 0.75,
+            },
+            "lane",
+        )
+        .unwrap();
+        assert_eq!(
+            cut_polyline(&points, start, end),
+            [[1.25, 0.0, 0.0], [3.75, 0.0, 0.0]]
+        );
+    }
+
+    #[test]
+    fn source_foldback_is_reported_without_rejecting_regenerated_geometry() {
+        let source = [
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ];
+        let published = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+        assert!(crate::output::source_shape::measure(&source, &published, &[]).is_err());
+        let report = measure_regenerated(&source, &published).unwrap();
+        assert!((report.upper_m - 1.5).abs() < 1e-9);
+        assert_eq!(report.source_fraction, 0.375);
+    }
+}

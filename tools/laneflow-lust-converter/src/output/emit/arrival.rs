@@ -1,11 +1,11 @@
 //! 源车道纵向坐标到本次实际发射的折线和 LFRE 切点。
 
-use super::{edge_key, edge_ref, re};
+use super::{edge_key, edge_ref, junction_regeneration::SourcePart, re};
 use crate::{
     Result,
     convert::{
         arrival::{Arrivals, cut_key},
-        routes::compiled::invalid,
+        routes::compiled::{edge_ordinal, invalid},
     },
     output::model::{LaneEdge, SpatialEdge},
     sumo::SUMO_ID_PREFIX,
@@ -13,6 +13,7 @@ use crate::{
 use laneflow_compiler::{
     DiagnosticBundle, GeometryAccuracyProfile, RoadEditingOwner, RoadEditingSubject,
 };
+use laneflow_static_network::SharedNetworkRevision;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(PartialEq)]
@@ -166,7 +167,52 @@ impl LaneCuts {
         let Some(mapping) = StationMap::measure(spatial, alignment, lateral_offset) else {
             return Ok(());
         };
-        self.insert_cuts(&road.vehicles_at, lane, alignment_key, mapping)
+        self.insert_cuts(
+            &road.vehicles_at,
+            lane,
+            alignment_key,
+            mapping,
+            [0.0, lane.length],
+        )
+    }
+
+    /// 到达键保留原车道的绝对站位，LFRE 切点使用保留片段内的局部站位。
+    pub(super) fn map_retained_lane(
+        &mut self,
+        requests: &Arrivals,
+        lane: &LaneEdge,
+        spatial: &SpatialEdge,
+        alignment: &re::RoadEditingCurveProgram,
+        alignment_key: &str,
+        part: &SourcePart,
+    ) -> Result<()> {
+        let Some(road) = lane.road.as_ref().and_then(|id| requests.roads.get(id)) else {
+            return Ok(());
+        };
+        if !lane.passenger.allowed {
+            return Ok(());
+        }
+        if part.lane != lane.id
+            || !part.from_m.is_finite()
+            || !part.to_m.is_finite()
+            || part.from_m < 0.0
+            || part.to_m <= part.from_m
+        {
+            return Err(invalid(format!(
+                "{}: invalid retained source interval",
+                lane.id
+            )));
+        }
+        let Some(mapping) = StationMap::measure(spatial, alignment, 0.0) else {
+            return Ok(());
+        };
+        self.insert_cuts(
+            &road.vehicles_at,
+            lane,
+            alignment_key,
+            mapping,
+            [part.from_m, part.to_m],
+        )
     }
 
     /// 独立失败边专用。沿线误差可以较大，切点和两端仍须逐个证明在 50 mm 内。
@@ -215,7 +261,13 @@ impl LaneCuts {
         }
         let length = fitted.windows(2).map(|w| distance(w[0], w[1])).sum();
         // 两个锚点的误差和至多 100 mm。取两倍最大锚点误差不改变严格 >100 mm 的判定。
-        self.insert_cuts(&road.vehicles_at, lane, key, StationMap { length, error })
+        self.insert_cuts(
+            &road.vehicles_at,
+            lane,
+            key,
+            StationMap { length, error },
+            [0.0, lane.length],
+        )
     }
 
     fn insert_cuts(
@@ -224,6 +276,7 @@ impl LaneCuts {
         lane: &LaneEdge,
         alignment_key: &str,
         mapping: StationMap,
+        [source_from, source_to]: [f64; 2],
     ) -> Result<()> {
         let raw = lane
             .id
@@ -232,11 +285,14 @@ impl LaneCuts {
         let mut cuts = Vec::new();
         for (&p, vehicles) in requests {
             let source_m = f64::from(p) / 1_000.0;
-            if source_m >= lane.length {
+            if source_m < source_from
+                || (source_from > 0.0 && source_m == source_from)
+                || source_m >= source_to
+            {
                 continue;
             }
-            // 同一来源距离按候选车道自己的声明长度映射。
-            let station_m = source_m / lane.length * mapping.length;
+            // 同一来源距离按候选车道保留的来源区间映射。
+            let station_m = (source_m - source_from) / (source_to - source_from) * mapping.length;
             let previous = cuts.last().map_or(0.0, |c: &Cut| c.station_m);
             let gap = (station_m - previous).min(mapping.length - station_m);
             if gap <= 2.0 * mapping.error
@@ -273,6 +329,51 @@ impl LaneCuts {
                     cuts,
                 },
             );
+        }
+        Ok(())
+    }
+
+    /// 从同次 LFCA 读回每个保留车道的到达切点，并用原车道绝对站位验收。
+    pub(super) fn verify_retained_arrivals<'a>(
+        &self,
+        revision: &SharedNetworkRevision,
+        source_parts: &BTreeMap<String, SourcePart>,
+        mut source: impl FnMut(&str) -> Option<(f64, &'a SpatialEdge)>,
+    ) -> Result<()> {
+        let poses = revision.spatial().and_then(|spatial| spatial.lane_pose());
+        let limit = GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters();
+        for (id, cuts) in self.mapped_arrivals() {
+            let Some(part) = source_parts.get(id).filter(|part| part.lane == id) else {
+                continue;
+            };
+            let (length, spatial) = source(id)
+                .filter(|(length, spatial)| {
+                    length.is_finite() && *length >= part.to_m && spatial.traffic_edge_id == id
+                })
+                .ok_or_else(|| invalid(format!("{id}: missing original arrival geometry")))?;
+            for cut in cuts.iter().filter(|cut| cut.is_arrival) {
+                let station_m = f64::from(cut.position_mm) / 1_000.0;
+                if !(station_m > part.from_m && station_m < part.to_m) {
+                    return Err(invalid(format!(
+                        "{id}: arrival {station_m} m is outside its retained source interval"
+                    )));
+                }
+                let expected = StationMap::source_at(spatial, station_m / length)
+                    .ok_or_else(|| invalid(format!("{id}: cannot locate arrival {station_m} m")))?;
+                let endpoint = edge_ordinal(revision, &cut.key)
+                    .and_then(|ordinal| poses?.lane_geometry(ordinal))
+                    .and_then(|shape| shape.points().last())
+                    .ok_or_else(|| invalid(format!("{id}: missing LFCA arrival {}", cut.key)))?;
+                let error = distance(
+                    expected,
+                    [endpoint.x, endpoint.y, endpoint.z].map(f64::from),
+                );
+                if !error.is_finite() || error > limit {
+                    return Err(invalid(format!(
+                        "{id}: LFCA arrival {station_m} m is {error} m from the original position (limit {limit} m)"
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -471,5 +572,175 @@ impl StationMap {
         let error = deviation + quantization;
         (error <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters())
             .then_some(Self { length, error })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        CompileGeometry, LUST_FRAME_ID, RegeneratedGeometry, compile_network_lfca_inner,
+    };
+    use super::*;
+    use crate::{
+        convert::{arrival::DestinationRoad, routes::compiled::checked_revision_with_spatial},
+        output::model::{
+            Centerline, LaneGraph, Parking, Signals, SpatialPackage, TrafficPackage, Units,
+        },
+        sumo::net::{Crossing, PassengerAccess},
+    };
+    use laneflow_compiler::GeometryDirectionProfile;
+    use laneflow_static_network::SpatialBuildOption;
+    use std::collections::{HashMap, HashSet};
+
+    fn retained_lane() -> (LaneEdge, SourcePart, SpatialEdge, Arrivals) {
+        let lane = LaneEdge {
+            id: "sumo:A_0".to_owned(),
+            road: Some("A".to_owned()),
+            length: 14.0,
+            speed_limit: 8.0,
+            width: 3.2,
+            index: 0,
+            passenger: PassengerAccess {
+                allowed: true,
+                change_left: Crossing::Allowed,
+                change_right: Crossing::Allowed,
+            },
+        };
+        let part = SourcePart {
+            lane: lane.id.clone(),
+            from_m: 4.0,
+            to_m: 18.0,
+        };
+        let spatial = SpatialEdge {
+            traffic_edge_id: lane.id.clone(),
+            centerline: Centerline {
+                points: vec![[4.0, 0.0, 0.0], [18.0, 0.0, 0.0]],
+            },
+            source_end_before_weld: None,
+        };
+        let mut arrivals = Arrivals::default();
+        arrivals.roads.insert(
+            "A".to_owned(),
+            DestinationRoad {
+                reference_lane: "A_0".to_owned(),
+                length_mm: 20_000,
+                vehicles_at: [3_000, 4_000, 10_000, 18_000, 19_000]
+                    .into_iter()
+                    .map(|position| (position, vec![format!("vehicle-{position}")]))
+                    .collect(),
+            },
+        );
+        (lane, part, spatial, arrivals)
+    }
+
+    #[test]
+    fn retained_lane_keeps_absolute_arrival_identity_and_cuts_at_local_station() {
+        let (lane, part, spatial, mut arrivals) = retained_lane();
+        let alignment = re::RoadEditingCurveProgram::try_new(
+            re::RoadEditingPoint3::try_new(4.0, 0.0, 0.0).expect("start"),
+            vec![re::RoadEditingCurveSegment::line(
+                re::RoadEditingPoint3::try_new(18.0, 0.0, 0.0).expect("end"),
+            )],
+        )
+        .expect("retained alignment");
+        let map = |arrivals: &Arrivals| -> Result<LaneCuts> {
+            let mut cuts = LaneCuts::default();
+            cuts.map_retained_lane(arrivals, &lane, &spatial, &alignment, "A_0", &part)?;
+            Ok(cuts)
+        };
+        let cuts = map(&arrivals).expect("retained source station");
+        let [cut] = cuts.lane(&lane.id) else {
+            panic!("only the retained interior station can serve as an arrival");
+        };
+        assert_eq!(cut.position_mm, 10_000);
+        assert_eq!(cut.key, cut_key("A_0", 10_000));
+        assert!((cut.station_m - 6.0).abs() < 1e-10);
+        assert!(cut.is_arrival);
+
+        arrivals
+            .roads
+            .get_mut("A")
+            .expect("destination road")
+            .vehicles_at
+            .insert(4_050, vec!["too-close-to-the-new-start".to_owned()]);
+        match map(&arrivals) {
+            Ok(_) => panic!("the retained arrival slice must stay longer than 100 mm"),
+            Err(error) => assert!(error.to_string().contains("incompatible arrival cuts")),
+        }
+    }
+
+    #[test]
+    fn retained_arrival_readback_compares_with_original_geometry() {
+        let (lane, part, retained, arrivals) = retained_lane();
+        let mut original = retained.clone();
+        original.centerline.points = vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
+        let parts = BTreeMap::from([(lane.id.clone(), part)]);
+        let traffic = TrafficPackage {
+            format_version: "0.8",
+            units: Units {
+                distance: "meter",
+                time: "second",
+            },
+            lane_graph: LaneGraph { edges: vec![lane] },
+            junctions: Vec::new(),
+            movements: Vec::new(),
+            maneuver_paths: Vec::new(),
+            vehicle_profiles: Vec::new(),
+            signals: Signals {
+                stop_lines: Vec::new(),
+                maneuver_gates: Vec::new(),
+                groups: Vec::new(),
+                controllers: Vec::new(),
+            },
+            parking: Parking {
+                areas: Vec::new(),
+                spaces: Vec::new(),
+            },
+            dropped_point_stub_edges: 0,
+        };
+        let spatial = SpatialPackage {
+            format_version: "0.1",
+            frame_id: LUST_FRAME_ID.to_owned(),
+            edges: vec![retained],
+        };
+        let (artifacts, cuts) = compile_network_lfca_inner(
+            &traffic,
+            &spatial,
+            None,
+            &HashSet::new(),
+            &arrivals,
+            false,
+            CompileGeometry {
+                direction: GeometryDirectionProfile::Balanced2Deg,
+                requests: None,
+                regeneration: Some(RegeneratedGeometry {
+                    curves: &HashMap::new(),
+                    source_parts: &parts,
+                    yield_policy: None,
+                    original_arrival_geometry: &BTreeMap::from([(
+                        "sumo:A_0".to_owned(),
+                        (20.0, original.clone()),
+                    )]),
+                }),
+            },
+        )
+        .expect("compile retained lane and real arrival cut");
+        assert_eq!(cuts.lane("sumo:A_0").len(), 1);
+        let revision = checked_revision_with_spatial(
+            &artifacts.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )
+        .expect("read compiled arrival geometry");
+        cuts.verify_retained_arrivals(&revision, &parts, |_| Some((20.0, &original)))
+            .expect("original 10 m station is preserved");
+
+        original.source_end_before_weld = Some([20.098, 0.0, 0.0]);
+        cuts.verify_retained_arrivals(&revision, &parts, |_| Some((20.0, &original)))
+            .expect("49 mm to the unwelded source is allowed");
+        original.source_end_before_weld = Some([20.102, 0.0, 0.0]);
+        let error = cuts
+            .verify_retained_arrivals(&revision, &parts, |_| Some((20.0, &original)))
+            .expect_err("51 mm to the unwelded source must be rejected");
+        assert!(error.to_string().contains("LFCA arrival 10 m"));
     }
 }
