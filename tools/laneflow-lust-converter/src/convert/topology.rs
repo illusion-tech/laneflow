@@ -711,6 +711,7 @@ mod policy_gate_tests {
                 gate_points: [(turn.clone(), 1)].into_iter().collect(),
                 yield_policy: None,
                 yield_pairs: Vec::new(),
+                occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
                 replacements: vec![JunctionReplacement {
@@ -917,6 +918,7 @@ mod policy_gate_tests {
                     gate_points: Default::default(),
                     yield_policy: None,
                     yield_pairs: Vec::new(),
+                    occupancy_pairs: Vec::new(),
                     excluded_paths: omitted,
                     continuation_paths: Default::default(),
                     replacements: vec![JunctionReplacement {
@@ -1049,6 +1051,7 @@ mod policy_gate_tests {
             gate_points: Default::default(),
             yield_policy: None,
             yield_pairs: Vec::new(),
+            occupancy_pairs: Vec::new(),
             excluded_paths: Default::default(),
             continuation_paths: Default::default(),
             replacements: vec![JunctionReplacement {
@@ -1232,6 +1235,7 @@ mod policy_gate_tests {
                             clearance_ms: 500,
                         }),
                         yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                        occupancy_pairs: Vec::new(),
                         excluded_paths: Default::default(),
                         continuation_paths: Default::default(),
                         replacements: Vec::new(),
@@ -1262,6 +1266,228 @@ mod policy_gate_tests {
                     "{error}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn occupancy_conflict_uses_reservation_without_approach_yield() {
+        use crate::audit::world::install;
+        use crate::output::emit::junction_regeneration::TrialYield;
+        use laneflow_compiler::RigidTwoAxleGeometryInput;
+        use laneflow_runtime::{
+            ConflictDecisionOutcome::{Granted, NoGrant},
+            ConflictNoGrantReason::{ConflictOccupied, LeadGap},
+            PolicyPin, RouteRegisterInput, TickInput, VehicleSpawnInput, WorldConfigInput,
+            WorldPolicySelection,
+        };
+        use laneflow_static_contract::{
+            ParticipantStreamOrdinal, RightOfWayPolicySetOrdinal, VehicleProfileOrdinal,
+        };
+
+        let source = crate::sumo::parse_sumo_network_xml(
+            r#"<net>
+              <location netOffset="0,0" convBoundary="-50,-50,50,50"/>
+              <edge id="W" from="w" to="J"><lane id="W_0" index="0" length="25" speed="8" shape="-35,0 -10,0"/></edge>
+              <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="25" speed="8" shape="20,0 45,0"/></edge>
+              <edge id="S" from="s" to="J"><lane id="S_0" index="0" length="25" speed="8" shape="0,-35 0,-10"/></edge>
+              <edge id="N" from="J" to="n"><lane id="N_0" index="0" length="25" speed="8" shape="0,10 0,35"/></edge>
+              <edge id="C" from="c" to="J"><lane id="C_0" index="0" length="25" speed="8" shape="10,-35 10,-10"/></edge>
+              <edge id="D" from="J" to="d"><lane id="D_0" index="0" length="25" speed="8" shape="10,10 10,35"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="30" speed="8" shape="-10,0 20,0"/></edge>
+              <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="20" speed="8" shape="0,-10 0,10"/></edge>
+              <edge id=":J_2" function="internal"><lane id=":J_2_0" index="0" length="20" speed="8" shape="10,-10 10,10"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/><junction id="e" type="dead_end" intLanes=""/>
+              <junction id="s" type="dead_end" intLanes=""/><junction id="n" type="dead_end" intLanes=""/>
+              <junction id="c" type="dead_end" intLanes=""/><junction id="d" type="dead_end" intLanes=""/>
+              <junction id="J" type="priority" intLanes=":J_0_0 :J_1_0 :J_2_0">
+                <request index="0" response="010" foes="110" cont="0"/>
+                <request index="1" response="000" foes="001" cont="0"/>
+                <request index="2" response="000" foes="001" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+              <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+              <connection from="S" to="N" fromLane="0" toLane="0" via=":J_1_0"/>
+              <connection from=":J_1" to="N" fromLane="0" toLane="0"/>
+              <connection from="C" to="D" fromLane="0" toLane="0" via=":J_2_0"/>
+              <connection from=":J_2" to="D" fromLane="0" toLane="0"/>
+            </net>"#,
+        )
+        .unwrap();
+        let topology = normalize_junctions(&source, &StubWeldGate::BlockedDomain).unwrap();
+        let binding = |from: &str, to: &str| {
+            topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
+        };
+        let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap()
+        .rows()[..1]
+            .to_vec();
+        profiles[0].geometry = Some(
+            RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 1.8,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        let (artifact, _) = convert_junction_trial(
+            &source,
+            &[],
+            &profiles,
+            laneflow_compiler::GeometryDirectionProfile::Balanced2Deg,
+            ReportSource::unverified_unknown(),
+            &topology,
+            JunctionTrial {
+                junctions: &["sumo:J"],
+                gate_points: Default::default(),
+                yield_policy: Some(TrialYield {
+                    version: "fixture-v1",
+                    lead_ms: 5_000,
+                    lag_ms: 2_000,
+                    clearance_ms: 500,
+                }),
+                yield_pairs: Vec::new(),
+                occupancy_pairs: vec![(binding("W", "E"), binding("C", "D"))],
+                excluded_paths: Default::default(),
+                continuation_paths: Default::default(),
+                replacements: Vec::new(),
+            },
+        )
+        .expect("compile mixed conflict passages");
+        let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
+        let first_edges = ["sumo:W_0", "sumo:S_0", "sumo:C_0"]
+            .map(|key| compiled::edge_ordinal(&revision, key).unwrap());
+        let paths = first_edges.map(|edge| {
+            (0..3)
+                .map(ParticipantStreamOrdinal::from_raw)
+                .find_map(|ordinal| {
+                    let stream = revision.conflict().participant_stream(ordinal)?;
+                    let path = revision
+                        .traffic()
+                        .maneuvers()
+                        .maneuver_path(stream.maneuver_path())?;
+                    (path.edges().first() == Some(&edge)).then_some((
+                        ordinal,
+                        stream.passages(),
+                        path.edges().to_vec(),
+                    ))
+                })
+                .expect("compiled participant stream on fixture entry")
+        });
+        let policy = revision
+            .policy()
+            .policy(RightOfWayPolicySetOrdinal::from_raw(0))
+            .unwrap();
+        let [
+            (subject, passages, _),
+            (priority, priority_passages, _),
+            (occupancy, occupancy_passages, _),
+        ] = &paths;
+        let class = policy.stream_classes(*subject)[0].class();
+        assert_eq!(passages.len(), 2);
+        assert_eq!(policy.stream(*subject, class).unwrap().priority(), 0);
+        assert_eq!(policy.stream(*occupancy, class).unwrap().priority(), 0);
+        assert!(
+            policy
+                .stream(*occupancy, class)
+                .unwrap()
+                .gap_profile_index()
+                .is_none()
+        );
+        for (index, passage) in passages.iter().enumerate() {
+            let (zone, targets) = policy.yield_targets(*subject, class, index as u32).unwrap();
+            assert_eq!(zone, passage.conflict_zone());
+            if zone == priority_passages[0].conflict_zone() {
+                assert_eq!(targets.len(), 1);
+                assert_eq!(targets[0].stream(), *priority);
+            } else {
+                assert_eq!(zone, occupancy_passages[0].conflict_zone());
+                assert!(targets.is_empty());
+            }
+        }
+
+        for (rival_index, occupied, expected) in [
+            (1, false, NoGrant(LeadGap)),
+            (2, false, Granted),
+            (2, true, NoGrant(ConflictOccupied)),
+        ] {
+            let mut world = install(
+                &revision,
+                WorldPolicySelection::Pinned(PolicyPin {
+                    policy: policy.id(),
+                }),
+                WorldConfigInput {
+                    vehicle_capacity: 4,
+                    route_capacity: 4,
+                    route_edge_occurrence_capacity: 64,
+                    route_conflict_occurrence_capacity: 16,
+                    fixed_delta_time_ms: 100,
+                },
+            )
+            .expect("install the compiled policy");
+            let subject_route = world
+                .register_route(RouteRegisterInput::new(paths[0].2.clone()))
+                .unwrap();
+            let rival_route = world
+                .register_route(RouteRegisterInput::new(paths[rival_index].2.clone()))
+                .unwrap();
+            let lengths = revision.traffic().lane_lengths_millimetres();
+            let profile = VehicleProfileOrdinal::from_raw(0);
+            let rival_start =
+                lengths[first_edges[rival_index].index()] - if occupied { 100 } else { 3_000 };
+            let rival = world
+                .spawn_vehicle(
+                    VehicleSpawnInput::new(profile, rival_route, 0, rival_start, 1_000)
+                        .with_open_entrance(),
+                )
+                .unwrap();
+            if occupied {
+                for _ in 0..10 {
+                    world.step(TickInput::new(100)).unwrap();
+                    if world.conflict_reservation(rival).is_some() {
+                        break;
+                    }
+                }
+                assert!(world.conflict_reservation(rival).is_some());
+            }
+            let subject = world
+                .spawn_vehicle(
+                    VehicleSpawnInput::new(
+                        profile,
+                        subject_route,
+                        0,
+                        lengths[first_edges[0].index()] - 100,
+                        1_000,
+                    )
+                    .with_open_entrance(),
+                )
+                .unwrap();
+            let outcome = (0..30)
+                .find_map(|_| {
+                    world.step(TickInput::new(100)).unwrap();
+                    world
+                        .latest_conflict_decisions()
+                        .iter()
+                        .find(|decision| decision.vehicle() == subject)
+                        .map(|decision| decision.outcome())
+                })
+                .expect("subject reached its admission gate");
+            assert_eq!(
+                outcome, expected,
+                "rival {rival_index}, occupied {occupied}"
+            );
+            assert_eq!(
+                world.conflict_reservation(subject).is_some(),
+                expected == Granted
+            );
+            assert_eq!(world.conflict_reservation(rival).is_some(), occupied);
         }
     }
 
@@ -1348,6 +1574,7 @@ mod policy_gate_tests {
                     clearance_ms: 500,
                 }),
                 yield_pairs: Vec::new(),
+                occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
                 replacements: vec![
@@ -1450,6 +1677,7 @@ mod policy_gate_tests {
                     clearance_ms: 500,
                 }),
                 yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
                 replacements: Vec::new(),
@@ -1602,6 +1830,7 @@ mod policy_gate_tests {
                         clearance_ms: 500,
                     }),
                     yield_pairs: Vec::new(),
+                    occupancy_pairs: Vec::new(),
                     excluded_paths,
                     continuation_paths: Default::default(),
                 },
@@ -1692,6 +1921,7 @@ mod policy_gate_tests {
                     clearance_ms: 500,
                 }),
                 yield_pairs: Vec::new(),
+                occupancy_pairs: Vec::new(),
                 excluded_paths: Default::default(),
                 continuation_paths: Default::default(),
             },

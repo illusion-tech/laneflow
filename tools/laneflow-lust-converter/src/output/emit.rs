@@ -195,8 +195,8 @@ struct RegeneratedGeometry<'a> {
     source_parts: &'a BTreeMap<String, junction_regeneration::SourcePart>,
     original_arrival_geometry: &'a BTreeMap<String, (f64, crate::output::model::SpatialEdge)>,
     yield_policy: Option<(
-        &'a [junction_yield::YieldConflict<'a>],
-        junction_yield::YieldGap<'a>,
+        &'a [junction_yield::JunctionConflict<'a>],
+        Option<junction_yield::YieldGap<'a>>,
     )>,
 }
 

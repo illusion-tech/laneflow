@@ -1756,6 +1756,7 @@ mod tests {
                     clearance_ms: 500,
                 }),
                 yield_pairs: Vec::new(),
+                occupancy_pairs: Vec::new(),
                 excluded_paths: [unresolved.path.id.clone()].into_iter().collect(),
                 continuation_paths: continuations.iter().map(|path| path.id.clone()).collect(),
                 replacements,
