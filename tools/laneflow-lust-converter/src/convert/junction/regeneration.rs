@@ -245,7 +245,7 @@ impl JunctionInput<'_> {
             junction_curve::{
                 Curve, may_try_piecewise_turn, synthesize, synthesize_piecewise_turn,
             },
-            junction_sweep::SweepSurface,
+            junction_sweep::{SweepRejection, SweepSurface},
         };
 
         if profiles.is_empty() || !speed_m_s.is_finite() || speed_m_s <= 0.0 {
@@ -420,6 +420,7 @@ impl JunctionInput<'_> {
             if let Some(&[earliest, _]) = self.source_windows.get(&maneuver.path.exit_edge_id) {
                 retain_source_window(&mut exit_stations, &exit, maneuver.exit, earliest, false)?;
             }
+            const ENDPOINT_WORK_LIMIT: usize = 16_384;
             const PROOF_WORK_LIMIT: usize = 1_000_000;
             let mut sweeps = SweepResults::default();
             let mut work = 8_000_000;
@@ -434,6 +435,28 @@ impl JunctionInput<'_> {
                     continue;
                 }
             };
+            let single_entry = entry_stations.len() == 1;
+            // 固定接点的车身已越界时，没有候选曲线能改变该姿态。
+            // 静态初筛和连续曲线资格各自使用独立额度。
+            let mut endpoint_work = ENDPOINT_WORK_LIMIT;
+            let mut keeps_endpoint = |points: &[[f64; 3]], station| {
+                let anchor = regeneration_anchor(points, station);
+                let outside = distinct_bodies.iter().any(|&(length_mm, body)| {
+                    surface.certify_endpoint_pose(
+                        anchor.point,
+                        anchor.tangent,
+                        body,
+                        length_mm,
+                        &mut endpoint_work,
+                    ) == Err(SweepRejection::OutsideSurface)
+                });
+                if outside {
+                    sweeps.outside_endpoints += 1;
+                }
+                !outside
+            };
+            entry_stations.retain(|&station| keeps_endpoint(&entry, station));
+            exit_stations.retain(|&station| keeps_endpoint(&exit, station));
             let mut pairs: Vec<_> = entry_stations
                 .iter()
                 .flat_map(|&entry| exit_stations.iter().map(move |&exit| (entry, exit)))
@@ -481,7 +504,7 @@ impl JunctionInput<'_> {
                 let allowance = work.min(4_000_000);
                 let mut turn_work = allowance;
                 for &(entry_station, exit_station) in pairs.iter().filter(|&&(entry, exit)| {
-                    (entry.fraction == 0.375 || entry_stations.len() == 1) && exit.fraction == 0.575
+                    (entry.fraction == 0.375 || single_entry) && exit.fraction == 0.575
                 }) {
                     if turn_work == 0 {
                         break;
@@ -563,7 +586,10 @@ struct JunctionPlan<'p> {
 }
 
 #[derive(Default)]
-struct SweepResults([usize; 6]);
+struct SweepResults {
+    candidate_rejections: [usize; 6],
+    outside_endpoints: usize,
+}
 
 impl SweepResults {
     fn record(&mut self, rejection: crate::output::geom::junction_sweep::SweepRejection) {
@@ -577,19 +603,20 @@ impl SweepResults {
             SweepRejection::Unproven => 4,
             SweepRejection::WorkLimit => 5,
         };
-        self.0[index] += 1;
+        self.candidate_rejections[index] += 1;
     }
 }
 
 impl std::fmt::Debug for SweepResults {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("sweep rejections")
-            .field("invalid", &self.0[0])
-            .field("steering_angle", &self.0[1])
-            .field("steering_rate", &self.0[2])
-            .field("outside_surface", &self.0[3])
-            .field("unproven", &self.0[4])
-            .field("work_limit", &self.0[5])
+            .field("invalid", &self.candidate_rejections[0])
+            .field("steering_angle", &self.candidate_rejections[1])
+            .field("steering_rate", &self.candidate_rejections[2])
+            .field("outside_surface", &self.candidate_rejections[3])
+            .field("outside_endpoints", &self.outside_endpoints)
+            .field("unproven", &self.candidate_rejections[4])
+            .field("work_limit", &self.candidate_rejections[5])
             .finish()
     }
 }
