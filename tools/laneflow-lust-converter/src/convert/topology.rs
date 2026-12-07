@@ -3,6 +3,9 @@
 //! Emits Junction / Movement / ManeuverPath, optional static Signals,
 //! vehicleProfiles, and optional DUE-derived routes + population table.
 
+#[cfg(test)]
+mod shared_lane_cuts_tests;
+
 use crate::{
     Error, Result,
     convert::{
