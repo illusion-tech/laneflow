@@ -822,7 +822,6 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use super::*;
     use crate::{
@@ -902,17 +901,18 @@ mod tests {
             .lanes
             .retain(|lane| lane.id != ":J1_0_0" && lane.id != ":J2_1_0");
         let cuts = LaneCuts::default();
-        let mut splice = JunctionSplice {
-            connectors: BTreeMap::from([("turn".to_owned(), vec![":J2_1_0".to_owned()])]),
-            source_parts: BTreeMap::from([(
-                ":J1_0_0".to_owned(),
-                SourcePart {
-                    lane: "sumo:A_0".to_owned(),
-                    from_m: 10.0,
-                    to_m: 20.0,
-                },
-            )]),
-        };
+        let mut splice = JunctionSplice::default();
+        splice
+            .connectors
+            .insert("turn".to_owned(), vec![":J2_1_0".to_owned()]);
+        splice.source_parts.insert(
+            ":J1_0_0".to_owned(),
+            SourcePart {
+                lane: "sumo:A_0".to_owned(),
+                from_m: 10.0,
+                to_m: 20.0,
+            },
+        );
         let network =
             Network::new_with_splice(&revision, &source, &cuts, Some(&splice)).expect("source map");
         let start = edge_ordinal(&revision, "sumo:A_0").expect("entry");
