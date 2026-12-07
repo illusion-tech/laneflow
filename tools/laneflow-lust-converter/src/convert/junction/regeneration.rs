@@ -273,7 +273,7 @@ impl JunctionInput<'_> {
     ) -> Result<JunctionPlan<'p>> {
         use crate::output::geom::{
             junction_curve::{
-                Curve, may_try_piecewise_turn, synthesize, synthesize_piecewise_turn,
+                Curve, may_try_piecewise_turn, synthesize_from, synthesize_piecewise_turn,
             },
             junction_sweep::{SweepRejection, SweepSurface},
         };
@@ -563,6 +563,7 @@ impl JunctionInput<'_> {
                 }
                 *work -= allowance - turn_work;
             }
+            let mut deferred = Vec::new();
             for (entry_station, exit_station) in pairs {
                 if candidate.is_some()
                     || *work == 0
@@ -572,16 +573,48 @@ impl JunctionInput<'_> {
                 }
                 let start = regeneration_anchor(&entry, entry_station);
                 let finish = regeneration_anchor(&exit, exit_station);
-                if let Some((_, points)) = synthesize(start, finish, direction, |curve, points| {
-                    prove(curve, points, work)
-                }) {
+                let mut next = 0;
+                if let Some((_, points)) =
+                    synthesize_from(start, finish, direction, &mut next, |curve, points| {
+                        prove(curve, points, work)
+                    })
+                {
                     if constraints.fixed_external.is_some_and(|witness| {
                         !witness.accepts(entry_station, exit_station, &points, &mut contact_work)
                     }) {
+                        deferred.push((entry_station, exit_station, next));
                         continue;
                     }
                     candidate = Some((entry_station, exit_station, points));
                     break;
+                }
+            }
+            // 先保留首轮按接点改选的顺序。首轮没有结果时，再核对接点相同的其他
+            // 曲线，沿用同一机动扫掠和邻道接触额度。
+            if let Some(witness) = constraints.fixed_external
+                && candidate.is_none()
+            {
+                for (entry_station, exit_station, mut next) in deferred {
+                    if *work == 0 || contact_work == 0 {
+                        break;
+                    }
+                    let start = regeneration_anchor(&entry, entry_station);
+                    let finish = regeneration_anchor(&exit, exit_station);
+                    if let Some((_, points)) =
+                        synthesize_from(start, finish, direction, &mut next, |curve, points| {
+                            contact_work > 0
+                                && prove(curve, points, work)
+                                && witness.accepts(
+                                    entry_station,
+                                    exit_station,
+                                    points,
+                                    &mut contact_work,
+                                )
+                        })
+                    {
+                        candidate = Some((entry_station, exit_station, points));
+                        break;
+                    }
                 }
             }
             let Some((entry, exit, points)) = candidate else {
@@ -894,6 +927,7 @@ fn regeneration_strip(points: &[[f64; 3]], width: f64, entry: bool) -> Option<Ve
 }
 #[cfg(test)]
 mod tests {
+    mod fixed_contact;
     use super::*;
     use crate::{
         config::Delivery,

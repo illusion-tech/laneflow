@@ -105,6 +105,18 @@ pub(crate) fn synthesize(
     start: Anchor,
     finish: Anchor,
     direction: GeometryDirectionProfile,
+    accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
+) -> Option<(Curve, Vec<Vec3>)> {
+    let mut next = 0;
+    synthesize_from(start, finish, direction, &mut next, accepts)
+}
+
+/// 继续同一对接点的构形枚举，不再离散或复核已经取得结果的控制点组合。
+pub(crate) fn synthesize_from(
+    start: Anchor,
+    finish: Anchor,
+    direction: GeometryDirectionProfile,
+    next: &mut usize,
     mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
 ) -> Option<(Curve, Vec<Vec3>)> {
     let start = start.normalized()?;
@@ -113,20 +125,24 @@ pub(crate) fn synthesize(
     if !span.is_finite() || span <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
         return None;
     }
-    for &(start_near, start_far) in HANDLES {
-        let [p0, p1, p2] = start.controls(span * start_near, span * start_far, false);
-        for &(finish_near, finish_far) in HANDLES {
-            let [p5, p4, p3] = finish.controls(span * finish_near, span * finish_far, true);
-            let curve = Curve {
+    let candidates = HANDLES.iter().flat_map(|&(near, far)| {
+        let [p0, p1, p2] = start.controls(span * near, span * far, false);
+        HANDLES.iter().map(move |&(near, far)| {
+            let [p5, p4, p3] = finish.controls(span * near, span * far, true);
+            Curve {
                 controls: [p0, p1, p2, p3, p4, p5],
-            };
-            if let Some(points) = sample(curve, start, finish, direction)
-                && accepts(&curve, &points)
-            {
-                return Some((curve, points));
             }
+        })
+    });
+    for (index, curve) in candidates.enumerate().skip(*next) {
+        if let Some(points) = sample(curve, start, finish, direction)
+            && accepts(&curve, &points)
+        {
+            *next = index + 1;
+            return Some((curve, points));
         }
     }
+    *next = HANDLES.len() * HANDLES.len();
     None
 }
 
