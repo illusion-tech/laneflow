@@ -547,6 +547,7 @@ fn compile_graph(
                         geometry.curves[edge.id.as_str()],
                         &cuts,
                         arrivals,
+                        geometry.source_interval(edge),
                     )?
                 } else {
                     recovery::check_compiled(&output, &edge.id, &candidate.repaired.program)?
