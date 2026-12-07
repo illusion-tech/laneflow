@@ -33,9 +33,41 @@ pub(crate) struct ManeuverInput<'a> {
     pub request: Option<&'a RequestBinding>,
 }
 
-struct SearchConstraints<'a> {
+/// 机动重选共用首轮还未消耗的资格与端点初筛额度。
+#[derive(Default)]
+pub(super) struct RegenerationBudgets<'p>(BTreeMap<&'p str, ManeuverBudget>);
+
+struct ManeuverBudget {
+    sweep_work: usize,
+    endpoint_work: usize,
+}
+
+impl Default for ManeuverBudget {
+    fn default() -> Self {
+        Self {
+            sweep_work: 8_000_000,
+            endpoint_work: 16_384,
+        }
+    }
+}
+
+pub(super) struct SearchConstraints<'a, 'p> {
     arrival_sites: &'a BTreeMap<String, BTreeSet<u32>>,
     fixed_external: Option<&'a FixedExternalContact>,
+    budgets: &'a mut RegenerationBudgets<'p>,
+}
+
+impl<'a, 'p> SearchConstraints<'a, 'p> {
+    pub(super) fn new(
+        arrival_sites: &'a BTreeMap<String, BTreeSet<u32>>,
+        budgets: &'a mut RegenerationBudgets<'p>,
+    ) -> Self {
+        Self {
+            arrival_sites,
+            fixed_external: None,
+            budgets,
+        }
+    }
 }
 
 impl<'a> JunctionInput<'a> {
@@ -172,20 +204,20 @@ impl JunctionInput<'_> {
             profiles,
             path_ids,
             speed_m_s,
-            &BTreeMap::new(),
+            SearchConstraints::new(&BTreeMap::new(), &mut RegenerationBudgets::default()),
         )
     }
 
     /// 站位按原始非内部车道标识和绝对来源毫米提供。
     /// 此处只保留站位的几何空间，路线仍由编译和读回核对。
-    pub(crate) fn plan_with_arrival_sites(
+    pub(super) fn plan_with_arrival_sites<'p>(
         &self,
         network: &SumoNetwork,
         direction: laneflow_compiler::GeometryDirectionProfile,
         profiles: &[&crate::output::model::VehicleProfile],
-        path_ids: &[&str],
+        path_ids: &[&'p str],
         speed_m_s: f64,
-        arrival_sites: &BTreeMap<String, BTreeSet<u32>>,
+        constraints: SearchConstraints<'_, 'p>,
     ) -> Result<Vec<JunctionReplacement>> {
         let plan = self.search(
             network,
@@ -193,10 +225,7 @@ impl JunctionInput<'_> {
             profiles,
             path_ids,
             speed_m_s,
-            SearchConstraints {
-                arrival_sites,
-                fixed_external: None,
-            },
+            constraints,
         )?;
         if plan.rejected.is_empty() {
             return Ok(plan.replacements);
@@ -227,6 +256,7 @@ impl JunctionInput<'_> {
             SearchConstraints {
                 arrival_sites,
                 fixed_external: Some(witness),
+                budgets: &mut RegenerationBudgets::default(),
             },
         )?;
         Ok(plan.replacements.into_iter().next())
@@ -239,7 +269,7 @@ impl JunctionInput<'_> {
         profiles: &[&crate::output::model::VehicleProfile],
         path_ids: &[&'p str],
         speed_m_s: f64,
-        constraints: SearchConstraints<'_>,
+        constraints: SearchConstraints<'_, 'p>,
     ) -> Result<JunctionPlan<'p>> {
         use crate::output::geom::{
             junction_curve::{
@@ -420,25 +450,27 @@ impl JunctionInput<'_> {
             if let Some(&[earliest, _]) = self.source_windows.get(&maneuver.path.exit_edge_id) {
                 retain_source_window(&mut exit_stations, &exit, maneuver.exit, earliest, false)?;
             }
-            const ENDPOINT_WORK_LIMIT: usize = 16_384;
             const PROOF_WORK_LIMIT: usize = 1_000_000;
             let mut sweeps = SweepResults::default();
-            let mut work = 8_000_000;
-            let mut proof_limit = PROOF_WORK_LIMIT;
+            let ManeuverBudget {
+                sweep_work: work,
+                endpoint_work,
+            } = constraints.budgets.0.entry(path_id).or_default();
+            let preparation_work = (*work).min(PROOF_WORK_LIMIT);
+            let mut proof_limit = preparation_work;
             let surface = SweepSurface::prepare(&trial_surface, &mut proof_limit);
-            work -= PROOF_WORK_LIMIT - proof_limit;
+            *work -= preparation_work - proof_limit;
             let surface = match surface {
                 Ok(surface) => surface,
                 Err(rejection) => {
                     sweeps.record(rejection);
-                    rejections.push((path_id, sweeps, work));
+                    rejections.push((path_id, sweeps, *work));
                     continue;
                 }
             };
             let single_entry = entry_stations.len() == 1;
             // 固定接点的车身已越界时，没有候选曲线能改变该姿态。
             // 静态初筛和连续曲线资格各自使用独立额度。
-            let mut endpoint_work = ENDPOINT_WORK_LIMIT;
             let mut keeps_endpoint = |points: &[[f64; 3]], station| {
                 let anchor = regeneration_anchor(points, station);
                 let outside = distinct_bodies.iter().any(|&(length_mm, body)| {
@@ -447,7 +479,7 @@ impl JunctionInput<'_> {
                         anchor.tangent,
                         body,
                         length_mm,
-                        &mut endpoint_work,
+                        endpoint_work,
                     ) == Err(SweepRejection::OutsideSurface)
                 });
                 if outside {
@@ -501,7 +533,7 @@ impl JunctionInput<'_> {
             // 分段搜索与单段共享原有总额度，先用最接近布局的站位。
             let mut candidate = None;
             if piecewise_turn && constraints.fixed_external.is_none() {
-                let allowance = work.min(4_000_000);
+                let allowance = (*work).min(4_000_000);
                 let mut turn_work = allowance;
                 for &(entry_station, exit_station) in pairs.iter().filter(|&&(entry, exit)| {
                     (entry.fraction == 0.375 || single_entry) && exit.fraction == 0.575
@@ -529,11 +561,11 @@ impl JunctionInput<'_> {
                         break;
                     }
                 }
-                work -= allowance - turn_work;
+                *work -= allowance - turn_work;
             }
             for (entry_station, exit_station) in pairs {
                 if candidate.is_some()
-                    || work == 0
+                    || *work == 0
                     || (constraints.fixed_external.is_some() && contact_work == 0)
                 {
                     break;
@@ -541,7 +573,7 @@ impl JunctionInput<'_> {
                 let start = regeneration_anchor(&entry, entry_station);
                 let finish = regeneration_anchor(&exit, exit_station);
                 if let Some((_, points)) = synthesize(start, finish, direction, |curve, points| {
-                    prove(curve, points, &mut work)
+                    prove(curve, points, work)
                 }) {
                     if constraints.fixed_external.is_some_and(|witness| {
                         !witness.accepts(entry_station, exit_station, &points, &mut contact_work)
@@ -553,7 +585,7 @@ impl JunctionInput<'_> {
                 }
             }
             let Some((entry, exit, points)) = candidate else {
-                rejections.push((path_id, sweeps, work));
+                rejections.push((path_id, sweeps, *work));
                 continue;
             };
             let replacement = JunctionReplacement {
@@ -699,7 +731,7 @@ fn retain_source_window(
     if retained.is_empty() && !stations.is_empty() {
         let end = if departure { "departure" } else { "arrival" };
         return Err(Error::SumoModel(format!(
-            "no {end} attachment preserving source lane-change station {limit_m:.3} m on {:?}",
+            "no {end} attachment preserving required source station {limit_m:.3} m on {:?}",
             lane.id
         )));
     }
@@ -899,6 +931,68 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_reselection_keeps_spent_maneuver_budget() {
+        let network = parse_sumo_network_xml(include_str!(
+            "../../../tests/fixtures/minimal/shared-lane-cuts.net.xml"
+        ))
+        .unwrap();
+        let topology = normalize_junctions(&network, &StubWeldGate::BlockedDomain).unwrap();
+        let requests = RequestBindings::new(&network, &topology);
+        let mut input = JunctionInput::from_source(
+            &network,
+            &topology,
+            &requests,
+            network.junction("A").unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        let profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap();
+        let path_id = input.maneuvers[0].path.id.as_str();
+        let paths = [path_id];
+        let profiles = [&profiles.rows()[0]];
+        let direction = GeometryDirectionProfile::Balanced2Deg;
+        let sites = BTreeMap::new();
+        let mut budgets = RegenerationBudgets::default();
+        let first = input
+            .plan_with_arrival_sites(
+                &network,
+                direction,
+                &profiles,
+                &paths,
+                5.0,
+                SearchConstraints::new(&sites, &mut budgets),
+            )
+            .unwrap();
+        assert_eq!(first[0].exit.fraction, 0.5);
+        let initial = ManeuverBudget::default();
+        let spent = budgets.0.get_mut(path_id).unwrap();
+        assert!(spent.sweep_work < initial.sweep_work);
+        assert!(spent.endpoint_work < initial.endpoint_work);
+        let remaining_endpoints = spent.endpoint_work;
+        spent.sweep_work = 0;
+        input.keep_source_windows(&BTreeMap::from([("sumo:ab_0", [9.949, 10.051])]));
+        let retry = input
+            .search(
+                &network,
+                direction,
+                &profiles,
+                &paths,
+                5.0,
+                SearchConstraints::new(&sites, &mut budgets),
+            )
+            .unwrap();
+        assert!(retry.replacements.is_empty());
+        assert_eq!(retry.rejected.len(), 1);
+        assert_eq!(retry.rejected[0].0, path_id);
+        assert_eq!(retry.rejected[0].1.candidate_rejections[5], 1);
+        assert_eq!(retry.rejected[0].2, 0);
+        assert_eq!(budgets.0[path_id].endpoint_work, remaining_endpoints);
+    }
+
+    #[test]
     #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
     fn lust_158_has_one_input_for_all_eight_source_maneuvers() {
         let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
@@ -1041,10 +1135,7 @@ mod tests {
                 &[passenger],
                 &ids,
                 1.2,
-                SearchConstraints {
-                    arrival_sites: &BTreeMap::new(),
-                    fixed_external: None,
-                },
+                SearchConstraints::new(&BTreeMap::new(), &mut RegenerationBudgets::default()),
             )
             .expect("search all geometry in the sliced source owner");
         eprintln!(
@@ -1084,10 +1175,7 @@ mod tests {
                     selected,
                     &ids,
                     1.2,
-                    SearchConstraints {
-                        arrival_sites: &BTreeMap::new(),
-                        fixed_external: None,
-                    },
+                    SearchConstraints::new(&BTreeMap::new(), &mut RegenerationBudgets::default()),
                 )
                 .expect("qualify named source vehicle geometry");
             if label == "all six" {
@@ -1177,10 +1265,7 @@ mod tests {
                 &named,
                 &ids,
                 0.6,
-                SearchConstraints {
-                    arrival_sites: &BTreeMap::new(),
-                    fixed_external: None,
-                },
+                SearchConstraints::new(&BTreeMap::new(), &mut RegenerationBudgets::default()),
             )
             .expect("six-profile steering-rate diagnostic");
         assert_eq!(slower.replacements.len() + slower.rejected.len(), ids.len());
@@ -1587,7 +1672,14 @@ mod tests {
         assert_eq!(source_length / 2, 3660);
         let sites = BTreeMap::from([(through.entry.id.clone(), BTreeSet::from([position]))]);
         let planned = input
-            .plan_with_arrival_sites(&network, direction, &[passenger], &selected, 1.2, &sites)
+            .plan_with_arrival_sites(
+                &network,
+                direction,
+                &[passenger],
+                &selected,
+                1.2,
+                SearchConstraints::new(&sites, &mut RegenerationBudgets::default()),
+            )
             .expect("reserve the exact site on the independent through lane");
         assert_eq!(planned[0].entry, baseline[0].entry);
         assert_eq!(planned[0].points, baseline[0].points);
@@ -1607,7 +1699,7 @@ mod tests {
                 &[profile("sumo:passenger3")],
                 &[through.path.id.as_str()],
                 1.2,
-                &sites,
+                SearchConstraints::new(&sites, &mut RegenerationBudgets::default()),
             )
             .expect("qualify the named passenger3 on the assigned through lane");
         let departure = passenger3[0].entry;
@@ -1730,7 +1822,7 @@ mod tests {
                 &evidence,
                 &ordered,
                 1.2,
-                &arrival_sites,
+                SearchConstraints::new(&arrival_sites, &mut RegenerationBudgets::default()),
             )
             .expect("jointly qualified connection curves from the general planner");
         let left_plan = replacements

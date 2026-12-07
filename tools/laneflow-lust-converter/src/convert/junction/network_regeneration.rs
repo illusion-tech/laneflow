@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use laneflow_compiler::GeometryDirectionProfile;
+use laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS;
 
 use crate::{
     Error, Result,
     output::{
         emit::junction_regeneration::{
             FixedExternalContact, FullJunctionRegeneration, JunctionReplacement,
-            JunctionTrialSource, SourceWindowBaseline, qualify_full_network_source,
+            JunctionTrialSource, SourceWindowBaseline, overlapping_attachments,
+            qualify_full_network_source,
         },
         model::{Signals, SpatialPackage, TrafficPackage, VehicleProfile},
     },
@@ -17,8 +19,9 @@ use crate::{
 };
 
 use super::{
-    NormalizedTopology, RequestBindings, regeneration::JunctionInput,
-    regeneration_scope::RegenerationScope,
+    NormalizedTopology, RequestBindings,
+    regeneration::{JunctionInput, RegenerationBudgets, SearchConstraints},
+    regeneration_scope::{AttachmentScope, PendingDependency, RegenerationScope},
 };
 
 pub(crate) struct NetworkRegenerationSource<'a> {
@@ -55,38 +58,50 @@ impl NetworkRegenerationSource<'_> {
         }
 
         let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
-        let extents = baseline.required_extents();
+        let mut extents = baseline.required_extents();
         let profiles: Vec<_> = original.0.vehicle_profiles.iter().collect();
         let sites = self.departure_arrival_sites(&scope)?;
-        let mut replacements = Vec::with_capacity(self.topology.maneuver_paths.len());
-        for component in scope.components(&BTreeSet::new())?.into_values() {
-            for owner in component.owner_ids {
-                let mut input = self.owner_input(&scope, &owner)?;
-                input.keep_source_windows(&extents);
-                let paths: Vec<_> = scope.owners[&owner]
-                    .path_ids
-                    .iter()
-                    .map(String::as_str)
-                    .collect();
-                let speed = input.source_speed_limit()?;
-                replacements.extend(
-                    input
-                        .plan_with_arrival_sites(
-                            self.network,
-                            direction,
-                            &profiles,
-                            &paths,
-                            speed,
-                            &sites,
-                        )
-                        .map_err(|error| invalid(&owner, &error.to_string()))?,
-                );
+        let mut budgets = RegenerationBudgets::default();
+        let mut plan_owner = |owner: &str, windows: &BTreeMap<&str, [f64; 2]>| {
+            let mut input = self.owner_input(&scope, owner)?;
+            input.keep_source_windows(windows);
+            let paths: Vec<_> = scope.owners[owner]
+                .path_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
+            input
+                .plan_with_arrival_sites(
+                    self.network,
+                    direction,
+                    &profiles,
+                    &paths,
+                    input.source_speed_limit()?,
+                    SearchConstraints::new(&sites, &mut budgets),
+                )
+                .map_err(|error| invalid(owner, &error.to_string()))
+        };
+        let owners: Vec<_> = scope
+            .components(&BTreeSet::new())?
+            .into_values()
+            .flat_map(|component| component.owner_ids)
+            .collect();
+        let mut plans = owners
+            .iter()
+            .map(|owner| plan_owner(owner, &extents))
+            .collect::<Result<Vec<_>>>()?;
+        let affected =
+            keep_clear_of_overlapping_attachments(&scope, original, &plans, &mut extents)?;
+        // 一次收齐两端的窗口约束再重选，保留未受影响路口的首轮方案。
+        for (owner, plan) in owners.iter().zip(&mut plans) {
+            if affected.contains(owner.as_str()) {
+                *plan = plan_owner(owner, &extents)?;
             }
         }
 
         Ok((
             FullJunctionRegeneration {
-                replacements,
+                replacements: plans.into_iter().flatten().collect(),
                 gate_points: BTreeMap::new(),
                 yield_policy: None,
             },
@@ -233,6 +248,74 @@ impl NetworkRegenerationSource<'_> {
         }
         Ok(sites)
     }
+}
+
+fn keep_clear_of_overlapping_attachments<'a>(
+    scope: &'a RegenerationScope,
+    original: (&TrafficPackage, &SpatialPackage),
+    plans: &[Vec<JunctionReplacement>],
+    windows: &mut BTreeMap<&'a str, [f64; 2]>,
+) -> Result<BTreeSet<&'a str>> {
+    let lengths: BTreeMap<_, _> = original
+        .0
+        .lane_graph
+        .edges
+        .iter()
+        .map(|edge| (edge.id.as_str(), edge.length))
+        .collect();
+    let geometry: BTreeMap<_, _> = original
+        .1
+        .edges
+        .iter()
+        .map(|edge| (edge.traffic_edge_id.as_str(), &edge.centerline.points))
+        .collect();
+    let by_path: BTreeMap<_, _> = plans
+        .iter()
+        .flatten()
+        .map(|plan| (plan.path_id.as_str(), plan))
+        .collect();
+    let mut affected = BTreeSet::new();
+    for (dependency, owners) in &scope.pending {
+        let PendingDependency::OppositeLaneEnds(lane) = dependency else {
+            continue;
+        };
+        let lane = lane.as_str();
+        let ends = &scope.lanes[lane];
+        let plan_for = |end: Option<&AttachmentScope>| {
+            // 一端的全部机动共享接点，从任一使用方读出该接点。
+            end.and_then(|end| end.path_ids.first())
+                .and_then(|path| by_path.get(path.as_str()))
+                .copied()
+                .ok_or_else(|| invalid(lane, "missing endpoint maneuver plan"))
+        };
+        let arriving = plan_for(ends.arrivals.as_ref())?;
+        let departing = plan_for(ends.departures.as_ref())?;
+        let points = geometry
+            .get(lane)
+            .ok_or_else(|| invalid(lane, "missing shared lane geometry"))?;
+        let Some(([before, after], physical_length)) =
+            overlapping_attachments(points, arriving.exit, departing.entry, lane)?
+        else {
+            continue;
+        };
+        let minimum = f64::from(SPATIAL_MIN_SEGMENT_LENGTH_METERS);
+        if physical_length <= minimum {
+            continue;
+        }
+        let length = lengths
+            .get(lane)
+            .ok_or_else(|| invalid(lane, "missing shared lane length"))?;
+        // 在见证重叠的中点两侧预留一条弦的空间。量化与全部使用方仍由终验核对。
+        let half = 0.5 * (minimum + 0.002).min(physical_length);
+        let midpoint = before.midpoint(after).clamp(half, physical_length - half);
+        let scale = length / physical_length;
+        let candidate = [(midpoint - half) * scale, (midpoint + half) * scale];
+        let [first, last] = windows.entry(lane).or_insert(candidate);
+        *first = first.min(candidate[0]);
+        *last = last.max(candidate[1]);
+        affected.extend(owners.iter().map(String::as_str));
+    }
+    Ok(affected)
 }
 
 fn invalid(owner: &str, reason: &str) -> Error {
