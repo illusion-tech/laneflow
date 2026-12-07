@@ -67,7 +67,7 @@ fn propose(
     Ok(Some(proposal))
 }
 
-/// 原程序可编译但整条车道无法建立站位对应。仅独立完整外边可改用严格候选。
+/// 原程序可编译但无法建立站位对应时，在独立外边上尝试严格候选。
 pub(super) fn qualify_unmapped(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -85,7 +85,6 @@ pub(super) fn qualify_unmapped(
     };
     if !edge.passenger.allowed
         || internal.contains(id)
-        || geometry.retained_part(id).is_some()
         || traffic
             .lane_graph
             .edges
@@ -94,13 +93,16 @@ pub(super) fn qualify_unmapped(
     {
         return Ok(None);
     }
-    let stations = requests
-        .vehicles_at
-        .keys()
-        .map(|&mm| f64::from(mm) / 1_000.)
-        .filter(|&m| m > 0. && m < edge.length)
-        .collect::<Vec<_>>();
-    if stations.is_empty() {
+    let interval = geometry.source_interval(edge);
+    let fractions = || {
+        requests
+            .vehicles_at
+            .keys()
+            .copied()
+            .filter_map(|mm| arrival::source_fraction(mm, interval))
+            .filter(|&fraction| fraction > 0.0)
+    };
+    if fractions().next().is_none() {
         return Ok(None);
     }
     let Ok(original) = geometry.repair(id) else {
@@ -140,7 +142,7 @@ pub(super) fn qualify_unmapped(
         spatial,
         [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
         geometry.direction,
-        stations.into_iter().map(|m| m / edge.length),
+        fractions(),
         |p| arrival::StationMap::measure(spatial, &p.program, 0.).is_some(),
     )?;
     let mut trial = selected.clone();

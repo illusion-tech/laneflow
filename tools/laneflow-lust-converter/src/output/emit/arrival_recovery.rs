@@ -129,11 +129,12 @@ impl<'a> Plan<'a> {
                 .and_then(|r| arrivals.roads.get(r))
                 .ok_or_else(|| invalid("recovered lane has no source requests"))?;
             let rows = cuts.lane(&edge.id);
-            let [from, to] = geometry.source_interval(edge);
-            let expected = requests.vehicles_at.keys().copied().filter(|p| {
-                (from..to).contains(&(f64::from(*p) / 1_000.))
-                    && (from == 0.0 || f64::from(*p) / 1_000. > from)
-            });
+            let interval = geometry.source_interval(edge);
+            let expected = requests
+                .vehicles_at
+                .keys()
+                .copied()
+                .filter(|&mm| arrival::source_fraction(mm, interval).is_some());
             if rows.is_empty()
                 || !rows
                     .iter()
@@ -155,11 +156,11 @@ impl<'a> Plan<'a> {
                     .spatial_geometry()
                     .and_then(|g| g.points().last())
                     .ok_or_else(|| invalid("compiled cut has no spatial endpoint"))?;
-                let [x, y, z] = arrival::StationMap::source_at(
-                    geometry.curves[edge.id.as_str()],
-                    (f64::from(cut.position_mm) / 1_000. - from) / (to - from),
-                )
-                .ok_or_else(|| invalid("missing source position for published cut"))?;
+                let fraction = arrival::source_fraction(cut.position_mm, interval)
+                    .ok_or_else(|| invalid("published cut is outside source interval"))?;
+                let [x, y, z] =
+                    arrival::StationMap::source_at(geometry.curves[edge.id.as_str()], fraction)
+                        .ok_or_else(|| invalid("missing source position for published cut"))?;
                 if (x - f64::from(actual.x))
                     .hypot(y - f64::from(actual.y))
                     .hypot(z - f64::from(actual.z))
@@ -201,6 +202,7 @@ impl<'a> Plan<'a> {
                     geometry.curves[edge.id.as_str()],
                     cuts,
                     arrivals,
+                    geometry.source_interval(edge),
                 )?;
             }
         }
