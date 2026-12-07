@@ -474,6 +474,21 @@ pub(crate) fn source_station_at(
     Ok(locate(points, station, id)?.along / arclength(points) * declared_length)
 }
 
+/// 两端裁切重叠时提供实际弧长和来源总弧长，使用与接合相同的定位。
+///
+/// # Errors
+/// 任一接点无法定位时拒绝。
+pub(crate) fn overlapping_attachments(
+    points: &[Point],
+    arrival: JunctionStation,
+    departure: JunctionStation,
+    id: &str,
+) -> Result<Option<([f64; 2], f64)>> {
+    let before = locate(points, arrival, id)?.along;
+    let after = locate(points, departure, id)?.along;
+    Ok((before >= after).then(|| ([before, after], arclength(points))))
+}
+
 fn cut_polyline(points: &[Point], start: Located, end: Located) -> Vec<Point> {
     let mut cut = vec![start.point];
     if start.after < end.after {
