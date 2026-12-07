@@ -1,0 +1,30 @@
+<net version="0.27">
+    <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
+    <edge id="west" from="w" to="A">
+        <lane id="west_0" index="0" length="30" speed="5" shape="-48,0 -18,0"/>
+    </edge>
+    <edge id=":A_0" function="internal">
+        <lane id=":A_0_0" index="0" length="8" speed="5" shape="-18,0 -10,0"/>
+    </edge>
+    <edge id="ab" from="A" to="B">
+        <lane id="ab_0" index="0" length="20" speed="5" shape="-10,0 10,0"/>
+    </edge>
+    <edge id=":B_0" function="internal">
+        <lane id=":B_0_0" index="0" length="8" speed="5" shape="10,0 18,0"/>
+    </edge>
+    <edge id="east" from="B" to="e">
+        <lane id="east_0" index="0" length="30" speed="5" shape="18,0 48,0"/>
+    </edge>
+    <junction id="w" type="dead_end" intLanes=""/>
+    <junction id="e" type="dead_end" intLanes=""/>
+    <junction id="A" type="priority" incLanes="west_0" intLanes=":A_0_0" shape="-19,-6 9,-6 9,6 -19,6">
+        <request index="0" response="0" foes="0" cont="0"/>
+    </junction>
+    <junction id="B" type="priority" incLanes="ab_0" intLanes=":B_0_0" shape="-9,-6 19,-6 19,6 -9,6">
+        <request index="0" response="0" foes="0" cont="0"/>
+    </junction>
+    <connection from="west" to="ab" fromLane="0" toLane="0" via=":A_0_0"/>
+    <connection from=":A_0" to="ab" fromLane="0" toLane="0"/>
+    <connection from="ab" to="east" fromLane="0" toLane="0" via=":B_0_0"/>
+    <connection from=":B_0" to="east" fromLane="0" toLane="0"/>
+</net>
