@@ -1697,9 +1697,9 @@ mod policy_gate_tests {
                 chord: 0,
                 fraction: 1.0 / 3.0,
             },
-            speed_m_s: 5.0,
+            speed_m_s: 5.000_75,
         };
-        let (artifact, _) = convert_junction_trial(
+        let (artifact, splice) = convert_junction_trial(
             &source,
             &[],
             &profiles,
@@ -1748,11 +1748,63 @@ mod policy_gate_tests {
                 .chain(append_edges.iter().copied())
                 .collect::<Vec<_>>()
         };
-        crate::output::emit::assert_runtime_yield(
+        let west = route("sumo:W_0");
+        let south = route("sumo:S_0");
+        let limits = revision
+            .traffic()
+            .lane_speed_limits_millimetres_per_second();
+        assert_eq!(limits[west[0].index()], 8_000);
+        assert_eq!(limits[south[0].index()], 8_000);
+        for id in splice.connectors.values().flatten() {
+            let lane = compiled::edge_ordinal(&revision, id).expect("published connector");
+            assert_eq!(limits[lane.index()], 5_000);
+        }
+        crate::output::emit::assert_runtime_yield(&revision, &west, &south);
+
+        let policy = revision
+            .policy()
+            .policy(RightOfWayPolicySetOrdinal::from_raw(0))
+            .unwrap()
+            .id();
+        let mut world = crate::audit::world::install(
             &revision,
-            &route("sumo:W_0"),
-            &route("sumo:S_0"),
-        );
+            WorldPolicySelection::Pinned(PolicyPin { policy }),
+            WorldConfigInput {
+                vehicle_capacity: 2,
+                route_capacity: 2,
+                route_edge_occurrence_capacity: 16,
+                route_conflict_occurrence_capacity: 16,
+                fixed_delta_time_ms: 100,
+            },
+        )
+        .unwrap();
+        let driving = world.register_route(RouteRegisterInput::new(west)).unwrap();
+        let driver = world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(
+                    VehicleProfileOrdinal::from_raw(0),
+                    driving,
+                    0,
+                    5_500,
+                    7_000,
+                )
+                .with_open_entrance(),
+            )
+            .unwrap();
+        let mut braked_on_approach = false;
+        let mut entered = false;
+        for _ in 0..80 {
+            world.step(TickInput::new(100)).unwrap();
+            let view = world.vehicle(driver).unwrap();
+            if view.route_edge_index() == 0 {
+                braked_on_approach |= view.speed_mm_s() < 7_000;
+            } else if view.route_edge_index() == 1 {
+                assert!(view.speed_mm_s() <= 5_000);
+                entered = true;
+                break;
+            }
+        }
+        assert!(braked_on_approach && entered);
         // 出口到达切点可位于冲突之后，也可能截断当前机动能够表达的清空锚。
         use crate::convert::arrival::{DestinationRoad, arrival_key, station_mm};
         let cut_source = xml
