@@ -53,10 +53,11 @@ pub(crate) struct JunctionReplacement {
     pub sweep_surface: Option<SourceSweepSurface>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct JunctionSplice {
     pub connectors: BTreeMap<String, Vec<String>>,
     pub source_parts: BTreeMap<String, SourcePart>,
+    connector_speed_ceilings_mm_s: BTreeMap<String, u32>,
 }
 
 #[derive(Debug)]
@@ -77,6 +78,21 @@ struct Replay {
     arrival: Option<String>,
 }
 
+/// 曲线证明使用连续值。发布的毫米每秒限速必须不大于该值。
+fn certified_speed_ceiling_mm_s(speed_m_s: f64) -> Option<u32> {
+    use laneflow_static_contract::MAX_SPEED_MM_S;
+
+    if !speed_m_s.is_finite() || speed_m_s <= 0.0 {
+        return None;
+    }
+    // 取最近整数后用证明实际采用的米每秒表示核对上界。
+    let mut ceiling = (speed_m_s * 1_000.0).round().min(f64::from(MAX_SPEED_MM_S)) as u32;
+    if f64::from(ceiling) / 1_000.0 > speed_m_s {
+        ceiling = ceiling.checked_sub(1)?;
+    }
+    (ceiling > 0).then_some(ceiling)
+}
+
 /// 切开共享外车道后接合新机动。通过旧端点的使用方复用独立的原始延续，
 /// 以免把从车道断面派生的片段误作为路口内部边。
 pub(crate) fn splice(
@@ -95,9 +111,8 @@ pub(crate) fn splice(
             .map(|path| (path.id.as_str(), path))
             .collect();
         for replacement in replacements {
-            if !replacement.speed_m_s.is_finite() || replacement.speed_m_s <= 0.0 {
-                return Err(invalid(&replacement.path_id, "invalid certified speed"));
-            }
+            let ceiling = certified_speed_ceiling_mm_s(replacement.speed_m_s)
+                .ok_or_else(|| invalid(&replacement.path_id, "invalid certified speed"))?;
             let path = paths
                 .get(replacement.path_id.as_str())
                 .ok_or_else(|| invalid(&replacement.path_id, "unknown maneuver"))?;
@@ -114,7 +129,10 @@ pub(crate) fn splice(
                 replacement.exit,
                 &path.exit_edge_id,
             )?;
-            if planned.insert(path.id.clone(), replacement).is_some() {
+            if planned
+                .insert(path.id.clone(), (replacement, ceiling))
+                .is_some()
+            {
                 return Err(invalid(&path.id, "duplicate replacement"));
             }
         }
@@ -143,10 +161,7 @@ pub(crate) fn splice(
         .enumerate()
         .map(|(index, edge)| (edge.traffic_edge_id.clone(), index))
         .collect();
-    let mut outcome = JunctionSplice {
-        connectors: BTreeMap::new(),
-        source_parts: BTreeMap::new(),
-    };
+    let mut outcome = JunctionSplice::default();
     let mut replays = BTreeMap::new();
 
     let mut needs_departure = HashSet::new();
@@ -265,7 +280,7 @@ pub(crate) fn splice(
     let mut retired = HashSet::new();
     for i in 0..traffic.maneuver_paths.len() {
         let path = &traffic.maneuver_paths[i];
-        if let Some(replacement) = planned.remove(&path.id) {
+        if let Some((replacement, ceiling)) = planned.remove(&path.id) {
             let path_id = path.id.clone();
             let entry = &traffic.lane_graph.edges[index(&lane_indices, &path.entry_edge_id)?];
             let exit = &traffic.lane_graph.edges[index(&lane_indices, &path.exit_edge_id)?];
@@ -273,7 +288,7 @@ pub(crate) fn splice(
             attributes.speed_limit = attributes
                 .speed_limit
                 .min(exit.speed_limit)
-                .min(replacement.speed_m_s);
+                .min(f64::from(ceiling) / 1_000.0);
             attributes.width = attributes.width.min(exit.width);
             attributes.passenger.allowed &= exit.passenger.allowed;
             for original in &path.internal_edge_ids {
@@ -302,6 +317,9 @@ pub(crate) fn splice(
                 chain.push(name);
             }
             traffic.maneuver_paths[i].internal_edge_ids = chain.clone();
+            outcome
+                .connector_speed_ceilings_mm_s
+                .insert(path_id.clone(), ceiling);
             outcome.connectors.insert(path_id, chain);
         } else {
             let path = &mut traffic.maneuver_paths[i];
@@ -1218,7 +1236,7 @@ fn compile_regenerated(
             .into());
         }
     }
-    verify_published_sweeps(&artifacts, traffic, &splice, &surfaces)?;
+    verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
     if let RegenerationScope::FullNetwork {
         traces,
         window_baseline,
@@ -1459,7 +1477,7 @@ fn canonical_vehicle_bodies(
         .collect()
 }
 
-fn verify_published_sweeps(
+fn verify_published_connectors(
     artifacts: &super::TopologyArtifacts,
     traffic: &TrafficPackage,
     splice: &JunctionSplice,
@@ -1469,13 +1487,34 @@ fn verify_published_sweeps(
     use crate::output::geom::junction_sweep::SweepSurface;
     use laneflow_static_network::SpatialBuildOption;
 
-    if surfaces.is_empty() {
+    if splice.connector_speed_ceilings_mm_s.is_empty() && surfaces.is_empty() {
         return Ok(());
     }
     let revision = checked_revision_with_spatial(
         &artifacts.network_lfca,
         SpatialBuildOption::RetainAvailable,
     )?;
+    let limits = revision
+        .traffic()
+        .lane_speed_limits_millimetres_per_second();
+    for (path, &ceiling) in &splice.connector_speed_ceilings_mm_s {
+        for id in &splice.connectors[path] {
+            let lane = edge_ordinal(&revision, &edge_key(id))
+                .ok_or_else(|| invalid(id, "missing LFCA connector for speed proof"))?;
+            if limits[lane.index()] > ceiling {
+                return Err(invalid(
+                    id,
+                    &format!(
+                        "published speed {} mm/s exceeds certified ceiling {ceiling} mm/s",
+                        limits[lane.index()],
+                    ),
+                ));
+            }
+        }
+    }
+    if surfaces.is_empty() {
+        return Ok(());
+    }
     let poses = revision
         .spatial()
         .and_then(|spatial| spatial.lane_pose())
@@ -1832,6 +1871,13 @@ fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certified_connector_limit_keeps_exact_millimetres_and_rejects_rounding_up() {
+        assert_eq!(certified_speed_ceiling_mm_s(1.001), Some(1_001));
+        assert_eq!(certified_speed_ceiling_mm_s(5.000_75), Some(5_000));
+        assert_eq!(certified_speed_ceiling_mm_s(0.000_75), None);
+    }
 
     fn source_yield_fixture(
         response: &str,
