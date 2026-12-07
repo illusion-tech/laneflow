@@ -111,6 +111,7 @@ pub(in crate::output::emit) fn check_external_geometry(
     spatial: &SpatialEdge,
     cuts: &LaneCuts,
     arrivals: &Arrivals,
+    source_interval: [f64; 2],
 ) -> Result<u32> {
     let id = &edge.id;
     let expected = geom::recovery::line_points(program)
@@ -125,7 +126,9 @@ pub(in crate::output::emit) fn check_external_geometry(
         .and_then(|road| arrivals.roads.get(road))
         .into_iter()
         .flat_map(|r| r.vehicles_at.keys().copied())
-        .filter(|mm| edge.passenger.allowed && f64::from(*mm) / 1_000. < edge.length);
+        .filter(|&mm| {
+            edge.passenger.allowed && arrival::source_fraction(mm, source_interval).is_some()
+        });
     if !fragments
         .iter()
         .filter(|c| c.is_arrival)
@@ -184,7 +187,8 @@ pub(in crate::output::emit) fn check_external_geometry(
                 return Err(mismatch(key, "canonical point sequence"));
             }
             if let Some(c) = boundary {
-                let fraction = f64::from(c.position_mm) / 1_000. / edge.length;
+                let fraction = arrival::source_fraction(c.position_mm, source_interval)
+                    .ok_or_else(|| mismatch(key, "source interval for cut"))?;
                 let source = arrival::StationMap::source_at(spatial, fraction)
                     .ok_or_else(|| mismatch(key, "source position"))?;
                 if distance(source, p)
