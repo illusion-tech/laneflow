@@ -98,6 +98,43 @@ impl<'a> SweepSurface<'a> {
         sweep.interval(0.0, 1.0, 0, work)
     }
 
+    /// 核验精确后轴点与切向上的车身矩形。该姿态不含折弦或移动包络。
+    ///
+    /// # Errors
+    ///
+    /// 无效输入、无法证明覆盖或额度不足时返回相应原因。只有
+    /// [SweepRejection::OutsideSurface] 证明该姿态的车身角点越界。
+    pub(crate) fn certify_endpoint_pose(
+        &self,
+        point: [f64; 3],
+        tangent: [f64; 3],
+        geometry: RoadVehicleGeometry,
+        length_mm: u32,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        if geometry.validate(length_mm).is_err()
+            || tangent[1] != 0.0
+            || point.into_iter().chain(tangent).any(|v| !v.is_finite())
+        {
+            return Err(SweepRejection::InvalidInput);
+        }
+        let [x, _, z] = super::unit(tangent)
+            .filter(|axis| axis[0] != 0.0 || axis[2] != 0.0)
+            .ok_or(SweepRejection::InvalidInput)?;
+        let forward = [x, z];
+        let body = ChordBody::new(geometry, length_mm);
+        let pose = Pose {
+            center: add([point[0], point[2]], scale(forward, body.center_offset)),
+            forward,
+            left: [-z, x],
+            motion: 0.0,
+        };
+        if self.footprint(pose, body.half_length, body.half_width, work)? {
+            return Ok(());
+        }
+        Err(SweepRejection::Unproven)
+    }
+
     /// 用编译器冻结平面折弦的 binary32 运算预检候选。实际发布后还须校验
     /// 读回值，因为切分车道边会重新累计局部弧长。
     pub(crate) fn certify_candidate_chords(
@@ -702,6 +739,35 @@ mod tests {
         let road = [road(-2.0, 9.0, 0.8)];
         assert_eq!(
             certify_straight(&road, &mut 200_000),
+            Err(SweepRejection::OutsideSurface)
+        );
+    }
+
+    #[test]
+    fn exact_endpoint_pose_excludes_only_proven_outside_footprints() {
+        let road = [road(-2.0, 3.7, 1.6)];
+        let mut work = 10_000;
+        let surface = SweepSurface::prepare(&road, &mut work).expect("prepare surface");
+        let forward = [2.0, 0.0, 0.0];
+        assert_eq!(
+            surface.certify_endpoint_pose([0.0, 0.0, 0.0], forward, CAR, 4_500, &mut work),
+            Ok(())
+        );
+        assert_eq!(
+            surface.certify_endpoint_pose([0.1, 0.0, 0.0], forward, CAR, 4_500, &mut work),
+            Err(SweepRejection::Unproven)
+        );
+        assert_eq!(
+            surface.certify_endpoint_pose([0.15, 0.0, 0.0], forward, CAR, 4_500, &mut work),
+            Err(SweepRejection::OutsideSurface)
+        );
+        assert_eq!(
+            surface.certify_endpoint_pose([0.0, 0.0, 0.0], forward, CAR, 4_500, &mut 0),
+            Err(SweepRejection::WorkLimit)
+        );
+        let chord = [[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]];
+        assert_eq!(
+            surface.certify_candidate_chords(&chord, CAR, 4_500, &mut work),
             Err(SweepRejection::OutsideSurface)
         );
     }
