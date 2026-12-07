@@ -7,7 +7,17 @@ use crate::output::geom::ReportSource;
 
 #[test]
 fn regeneration_restores_unmapped_true_arrival_on_an_independent_external_lane() {
+    check_unmapped_external_arrival(0);
+}
+
+#[test]
+fn regeneration_restores_absolute_true_arrivals_after_trimming_an_external_lane() {
+    check_unmapped_external_arrival(20_000);
+}
+
+fn check_unmapped_external_arrival(removed_mm: u32) {
     use super::*;
+    use crate::output::emit::junction_regeneration::SourcePart;
     use crate::{
         convert::{
             arrival::{DestinationRoad, cut_key},
@@ -104,18 +114,45 @@ fn regeneration_restores_unmapped_true_arrival_on_an_independent_external_lane()
             .collect(),
     };
     let vehicle = "compact-clamp-163";
-    let position = station_mm(arrival_key(vehicle), 120_000).unwrap();
-    assert_eq!(position, 48_787);
+    let local_position = station_mm(arrival_key(vehicle), 120_000).unwrap();
+    assert_eq!(local_position, 48_787);
+    let position = local_position + removed_mm;
+    let length_mm = 120_000 + removed_mm;
+    let mut expected = vec![position];
+    let mut requests = BTreeMap::from([(position, vec![vehicle.to_owned()])]);
+    let lane_id = "sumo:C_0";
+    let mut source_parts = BTreeMap::new();
+    let mut original_arrival_geometry = BTreeMap::new();
+    if removed_mm != 0 {
+        let from_m = f64::from(removed_mm) / 1_000.;
+        let to_m = f64::from(length_mm) / 1_000.;
+        source_parts.insert(
+            lane_id.to_owned(),
+            SourcePart {
+                lane: lane_id.to_owned(),
+                from_m,
+                to_m,
+            },
+        );
+        let mut original = spatial.edges[2].clone();
+        original.centerline.points[0][0] = -from_m;
+        original_arrival_geometry.insert(lane_id.to_owned(), (to_m, original));
+        requests.insert(removed_mm / 2, vec!["trimmed-away".to_owned()]);
+        requests.insert(removed_mm, vec!["splice-position".to_owned()]);
+        let near_end = length_mm - 1_000;
+        requests.insert(near_end, vec!["near-end".to_owned()]);
+        expected.push(near_end);
+    }
     let arrivals = Arrivals {
+        positions: requests.keys().copied().collect(),
         roads: BTreeMap::from([(
             "C".to_owned(),
             DestinationRoad {
                 reference_lane: "C_0".to_owned(),
-                length_mm: 120_000,
-                vehicles_at: BTreeMap::from([(position, vec![vehicle.to_owned()])]),
+                length_mm,
+                vehicles_at: requests,
             },
         )]),
-        positions: vec![position],
     };
     let internal = HashSet::from(["sumo::J_0_0".to_owned()]);
     let direction = GeometryDirectionProfile::Balanced2Deg;
@@ -143,38 +180,40 @@ fn regeneration_restores_unmapped_true_arrival_on_an_independent_external_lane()
             arrival_selection: Some(&mut selected),
             regeneration: Some(RegeneratedGeometry {
                 curves: &HashMap::new(),
-                source_parts: &BTreeMap::new(),
-                original_arrival_geometry: &BTreeMap::new(),
+                source_parts: &source_parts,
+                original_arrival_geometry: &original_arrival_geometry,
                 yield_policy: None,
             }),
         },
     )
     .unwrap();
-    assert!(selected.contains_key("sumo:C_0"));
-    let [cut] = cuts.lane("sumo:C_0") else {
-        panic!("missing true arrival cut");
-    };
-    assert!(cut.is_arrival);
-    assert_eq!(cut.position_mm, position);
+    assert!(selected.contains_key(lane_id));
+    let rows = cuts.lane(lane_id);
+    assert!(rows.iter().all(|cut| cut.is_arrival));
+    assert_eq!(
+        rows.iter().map(|cut| cut.position_mm).collect::<Vec<_>>(),
+        expected
+    );
     let revision =
         checked_revision_with_spatial(&artifacts.network_lfca, SpatialBuildOption::RetainAvailable)
             .unwrap();
-    let ordinal = edge_ordinal(&revision, &key).unwrap();
-    let tail = edge_ordinal(&revision, &edge_key("sumo:C_0")).unwrap();
-    assert_eq!(revision.traffic().successors(ordinal), Some(&[tail][..]));
     let poses = revision.spatial().unwrap().lane_pose().unwrap();
-    let head = poses.lane_geometry(ordinal).unwrap();
-    let tail = poses.lane_geometry(tail).unwrap();
-    let p = head.points().last().unwrap();
-    assert_eq!(Some(p), tail.points().first());
-    assert!(
-        f64::hypot(
-            f64::from(p.x) - f64::from(position) / 1_000.,
-            f64::from(p.z)
-        ) <= 0.05
-    );
-    for lane in [head, tail] {
-        assert!(lane.segments().iter().all(|s| s.length_meters > 0.1));
+    let tail = edge_key(lane_id);
+    for (index, cut) in rows.iter().enumerate() {
+        assert_eq!(cut.key, cut_key("C_0", cut.position_mm));
+        let ordinal = edge_ordinal(&revision, &cut.key).unwrap();
+        let next_key = rows.get(index + 1).map_or(tail.as_str(), |next| &next.key);
+        let next = edge_ordinal(&revision, next_key).unwrap();
+        assert_eq!(revision.traffic().successors(ordinal), Some(&[next][..]));
+        let head = poses.lane_geometry(ordinal).unwrap();
+        let following = poses.lane_geometry(next).unwrap();
+        let p = head.points().last().unwrap();
+        assert_eq!(Some(p), following.points().first());
+        let local_m = f64::from(cut.position_mm - removed_mm) / 1_000.;
+        assert!(f64::hypot(f64::from(p.x) - local_m, f64::from(p.z)) <= 0.05);
+        for geometry in [head, following] {
+            assert!(geometry.segments().iter().all(|s| s.length_meters > 0.1));
+        }
     }
 }
 

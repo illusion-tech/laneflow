@@ -16,6 +16,13 @@ use laneflow_compiler::{
 use laneflow_static_network::SharedNetworkRevision;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// 绝对来源站位在保留区间内的比例。保留段起点是接缝，不能再切一次。
+pub(super) fn source_fraction(position_mm: u32, [from, to]: [f64; 2]) -> Option<f64> {
+    let station = f64::from(position_mm) / 1_000.0;
+    ((from..to).contains(&station) && (from == 0.0 || station > from))
+        .then(|| (station - from) / (to - from))
+}
+
 #[derive(PartialEq)]
 pub(crate) struct Cut {
     pub position_mm: u32,
@@ -285,7 +292,7 @@ impl LaneCuts {
         lane: &LaneEdge,
         alignment_key: &str,
         mapping: StationMap,
-        [source_from, source_to]: [f64; 2],
+        source_interval: [f64; 2],
     ) -> Result<()> {
         let raw = lane
             .id
@@ -293,15 +300,10 @@ impl LaneCuts {
             .expect("SUMO lane identity");
         let mut cuts = Vec::new();
         for (&p, vehicles) in requests {
-            let source_m = f64::from(p) / 1_000.0;
-            if source_m < source_from
-                || (source_from > 0.0 && source_m == source_from)
-                || source_m >= source_to
-            {
+            let Some(fraction) = source_fraction(p, source_interval) else {
                 continue;
-            }
-            // 同一来源距离按候选车道保留的来源区间映射。
-            let station_m = (source_m - source_from) / (source_to - source_from) * mapping.length;
+            };
+            let station_m = fraction * mapping.length;
             let previous = cuts.last().map_or(0.0, |c: &Cut| c.station_m);
             let gap = (station_m - previous).min(mapping.length - station_m);
             if gap <= 2.0 * mapping.error
