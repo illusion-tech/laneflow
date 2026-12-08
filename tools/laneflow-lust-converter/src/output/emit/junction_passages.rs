@@ -176,10 +176,18 @@ pub(super) fn prove_contact<'a>(
     priority: PassageGeometry<'a, '_>,
     remaining: &mut usize,
 ) -> Result<ContactProof<'a>> {
-    let paths = [
-        Prepared::new(yielding, remaining)?,
-        Prepared::new(priority, remaining)?,
-    ];
+    let id = yielding.id;
+    require_contact(id, classify_contact(yielding, priority, remaining)?)
+}
+
+/// `Ok(None)` 表示已检查全路径与全部适用车身，未发现可能接触。
+/// 无法完成证明时返回错误，包括几何证据不足和工作额度耗尽。
+pub(super) fn classify_contact<'a>(
+    a: PassageGeometry<'a, '_>,
+    b: PassageGeometry<'a, '_>,
+    remaining: &mut usize,
+) -> Result<Option<ContactProof<'a>>> {
+    let paths = [Prepared::new(a, remaining)?, Prepared::new(b, remaining)?];
     prove_prepared(paths, 0, remaining)
 }
 
@@ -208,15 +216,20 @@ pub(super) fn prove_fork_contact<'a>(
             "missing common approach or distinct branches",
         ));
     }
+    let id = a.id;
     let paths = [Prepared::new(a, remaining)?, Prepared::new(b, remaining)?];
-    prove_prepared(paths, shared, remaining)
+    require_contact(id, prove_prepared(paths, shared, remaining)?)
+}
+
+fn require_contact<'a>(id: &str, proof: Option<ContactProof<'a>>) -> Result<ContactProof<'a>> {
+    proof.ok_or_else(|| invalid(id, "no contact for the source yield relation"))
 }
 
 fn prove_prepared<'a>(
     paths: [Prepared<'a>; 2],
     shared: usize,
     remaining: &mut usize,
-) -> Result<ContactProof<'a>> {
+) -> Result<Option<ContactProof<'a>>> {
     let mut windows = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     let mut bumpers = windows;
     let mut first_contact = [None; 2];
@@ -299,13 +312,10 @@ fn prove_prepared<'a>(
             }
         }
     }
-    let region = zone.ok_or_else(|| {
-        invalid(
-            paths[0].stations.id,
-            "no contact for the source yield relation",
-        )
-    })?;
-    Ok(ContactProof {
+    let Some(region) = zone else {
+        return Ok(None);
+    };
+    Ok(Some(ContactProof {
         stations: paths.map(|path| path.stations),
         windows: windows.map(|[lo, hi]| [lower_station_mm(lo), upper_station_mm(hi)]),
         bumpers: bumpers.map(|[front, rear]| BumperStations {
@@ -318,7 +328,7 @@ fn prove_prepared<'a>(
             last_rear: last_rear[i].expect("bounded contact has two rear projections"),
         }),
         region,
-    })
+    }))
 }
 
 fn lower_station_mm(station: f64) -> u64 {
@@ -1086,6 +1096,29 @@ mod tests {
                 .to_string()
                 .contains("reaches the admission gate")
         );
+    }
+
+    #[test]
+    fn contact_classification_distinguishes_proven_separation_from_incomplete_work() {
+        let line = |y| [FixtureEdge::new([-15.0, y], [15.0, y])];
+        let a = line(0.0);
+        let b = line(10.0);
+        let a = a.each_ref().map(FixtureEdge::view);
+        let b = b.each_ref().map(FixtureEdge::view);
+        let a = path("left", &a);
+        let b = path("right", &b);
+        assert!(
+            classify_contact(a.geometry(), b.geometry(), &mut 64)
+                .unwrap()
+                .is_none()
+        );
+        let stopped = classify_contact(a.geometry(), b.geometry(), &mut 0).unwrap_err();
+        assert!(stopped.to_string().contains("swept contact work limit"));
+        let missing = PassageGeometry {
+            vehicles: &[],
+            ..b.geometry()
+        };
+        assert!(classify_contact(a.geometry(), missing, &mut 64).is_err());
     }
 
     #[test]
