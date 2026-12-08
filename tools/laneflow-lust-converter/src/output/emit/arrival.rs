@@ -594,8 +594,11 @@ mod tests {
     use super::*;
     use crate::{
         convert::{arrival::DestinationRoad, routes::compiled::checked_revision_with_spatial},
-        output::model::{
-            Centerline, LaneGraph, Parking, Signals, SpatialPackage, TrafficPackage, Units,
+        output::{
+            geom::repair_curve,
+            model::{
+                Centerline, LaneGraph, Parking, Signals, SpatialPackage, TrafficPackage, Units,
+            },
         },
         sumo::net::{Crossing, PassengerAccess},
     };
@@ -738,29 +741,43 @@ mod tests {
             frame_id: LUST_FRAME_ID.to_owned(),
             edges: vec![retained, parallel_retained],
         };
-        let (artifacts, cuts) = compile_network_lfca_inner(
-            &traffic,
-            &spatial,
-            None,
-            &HashSet::new(),
-            &arrivals,
-            false,
-            CompileGeometry {
-                direction: GeometryDirectionProfile::Balanced2Deg,
-                requests: None,
-                arrival_selection: None,
-                regeneration: Some(RegeneratedGeometry {
-                    curves: &HashMap::new(),
-                    source_parts: &parts,
-                    yield_policy: None,
-                    original_arrival_geometry: &BTreeMap::from([
-                        ("sumo:A_0".to_owned(), (20.0, original.clone())),
-                        ("sumo:A_1".to_owned(), (22.0, parallel_original.clone())),
-                    ]),
-                }),
-            },
-        )
-        .expect("compile retained lane and real arrival cut");
+        let original_geometry = BTreeMap::from([
+            ("sumo:A_0".to_owned(), (20.0, original.clone())),
+            ("sumo:A_1".to_owned(), (22.0, parallel_original.clone())),
+        ]);
+        let program = |points: &[[f64; 3]]| repair_curve(points, None, None, None, None).unwrap();
+        let mut approved = spatial
+            .edges
+            .iter()
+            .map(|edge| {
+                (
+                    edge.traffic_edge_id.clone(),
+                    program(&edge.centerline.points),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let compile = |curves: &HashMap<_, _>| {
+            compile_network_lfca_inner(
+                &traffic,
+                &spatial,
+                None,
+                &HashSet::new(),
+                &arrivals,
+                false,
+                CompileGeometry {
+                    direction: GeometryDirectionProfile::Balanced2Deg,
+                    requests: None,
+                    arrival_selection: None,
+                    regeneration: Some(RegeneratedGeometry {
+                        curves,
+                        source_parts: &parts,
+                        yield_policy: None,
+                        original_arrival_geometry: &original_geometry,
+                    }),
+                },
+            )
+        };
+        let (artifacts, cuts) = compile(&approved).expect("compile retained approved curves");
         assert_eq!(cuts.lane("sumo:A_0").len(), 1);
         let parallel_arrival = cuts
             .lane("sumo:A_1")
@@ -799,5 +816,18 @@ mod tests {
         };
         let error = verify(&outside).expect_err("51 mm to the unwelded source must be rejected");
         assert!(error.to_string().contains("LFCA arrival 10 m"));
+
+        // 共享走廊沿首车道发布。另一条车道的批准程序若与实际切片不同，仍须拒绝。
+        approved.insert(
+            "sumo:A_1".to_owned(),
+            program(&[[4.0, 0.0, 3.2], [18.0, 0.0, 3.201]]),
+        );
+        let Err(error) = compile(&approved) else {
+            panic!("the approved geometry differs from the published lane");
+        };
+        assert!(
+            error.to_string().contains("cut on original chord"),
+            "{error}"
+        );
     }
 }

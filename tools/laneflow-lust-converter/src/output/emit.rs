@@ -480,7 +480,7 @@ fn compile_graph(
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
-    check_approved_curves(geometry, traffic, &output, &revision)?;
+    check_approved_curves(geometry, traffic, &output, &revision, &cuts, arrivals)?;
     if let Some(plan) = geometry.arrival_programs {
         plan.verify_strict_readback(traffic, &cuts, &revision, arrivals, geometry)?;
     }
@@ -593,6 +593,8 @@ fn check_approved_curves(
     traffic: &TrafficPackage,
     compiled: &CompilationOutput,
     revision: &laneflow_static_network::SharedNetworkRevision,
+    cuts: &LaneCuts,
+    arrivals: &Arrivals,
 ) -> Result<()> {
     let Some(plan) = geometry.regeneration else {
         return Ok(());
@@ -602,6 +604,20 @@ fn check_approved_curves(
         let Some(approved) = plan.curves.get(&edge.id) else {
             continue;
         };
+        if edge.road.is_some()
+            && let Some(part) = geometry.retained_part(&edge.id)
+        {
+            recovery::check_external_geometry(
+                revision,
+                edge,
+                &approved.program,
+                geometry.curves[edge.id.as_str()],
+                cuts,
+                arrivals,
+                [part.from_m, part.to_m],
+            )?;
+            continue;
+        }
         recovery::check_compiled(compiled, &edge.id, &approved.program)?;
         let key = edge_key(&edge.id);
         let ordinal = crate::convert::routes::compiled::edge_ordinal(revision, &key);
