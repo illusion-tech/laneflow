@@ -102,6 +102,7 @@ impl NetworkRegenerationSource<'_> {
         Ok((
             FullJunctionRegeneration {
                 replacements: plans.into_iter().flatten().collect(),
+                remaining_sweep_work: budgets.into_remaining_sweep_work(),
                 gate_points: BTreeMap::new(),
                 yield_policy: None,
             },

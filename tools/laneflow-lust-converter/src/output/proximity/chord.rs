@@ -96,6 +96,15 @@ impl Line {
         }
         Ok(Line { chords, pad })
     }
+
+    pub(super) fn at_station(&self, station: f64) -> Vector {
+        let next = self
+            .chords
+            .partition_point(|chord| chord.stations[1] < station);
+        let chord = self.chords[next.min(self.chords.len() - 1)];
+        let [first, last] = chord.stations;
+        chord.point(((station - first) / (last - first)).clamp(0., 1.))
+    }
 }
 
 impl Chord {
