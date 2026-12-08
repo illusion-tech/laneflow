@@ -37,6 +37,15 @@ pub(crate) struct ManeuverInput<'a> {
 #[derive(Default)]
 pub(super) struct RegenerationBudgets<'p>(BTreeMap<&'p str, ManeuverBudget>);
 
+impl RegenerationBudgets<'_> {
+    pub(super) fn into_remaining_sweep_work(self) -> BTreeMap<String, usize> {
+        self.0
+            .into_iter()
+            .map(|(id, budget)| (id.to_owned(), budget.sweep_work))
+            .collect()
+    }
+}
+
 struct ManeuverBudget {
     sweep_work: usize,
     endpoint_work: usize,
@@ -275,7 +284,7 @@ impl JunctionInput<'_> {
             junction_curve::{
                 Curve, may_try_piecewise_turn, synthesize_from, synthesize_piecewise_turn,
             },
-            junction_sweep::{SweepRejection, SweepSurface},
+            junction_sweep::{SweepRejection, SweepSurface, vehicle_bodies},
         };
 
         if profiles.is_empty() || !speed_m_s.is_finite() || speed_m_s <= 0.0 {
@@ -284,55 +293,7 @@ impl JunctionInput<'_> {
             ));
         }
         let origin = network.location.canonical_origin()?;
-        let mut bodies = profiles
-            .iter()
-            .map(|profile| {
-                let length = (profile.length * 1_000.0).round();
-                if !(1.0..=f64::from(u32::MAX)).contains(&length) {
-                    return Err(Error::SumoModel(format!(
-                        "invalid regeneration vehicle length for {:?}",
-                        profile.id
-                    )));
-                }
-                let length_mm = length as u32;
-                let body = profile
-                    .geometry
-                    .ok_or_else(|| {
-                        Error::SumoModel(format!(
-                            "missing regeneration vehicle geometry for {:?}",
-                            profile.id
-                        ))
-                    })?
-                    .canonical(length_mm)
-                    .map_err(|error| {
-                        Error::SumoModel(format!(
-                            "invalid regeneration vehicle geometry for {:?}: {error}",
-                            profile.id
-                        ))
-                    })?;
-                Ok((length_mm, body))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        // 先验证更宽、更长的车型，以便在相同预算内尽早拒绝候选。
-        bodies.sort_by_key(|&(length_mm, body)| {
-            (
-                std::cmp::Reverse((
-                    body.width_mm,
-                    length_mm,
-                    body.wheelbase_mm,
-                    body.rear_overhang_mm,
-                )),
-                body.max_steering_angle_rad.to_bits(),
-                body.max_steering_rate_rad_s.to_bits(),
-            )
-        });
-        // 每个具名输入已规范化。只有完全相同的车长和规范几何可以共用证明。
-        let mut distinct_bodies = Vec::with_capacity(bodies.len());
-        for body in bodies {
-            if !distinct_bodies.contains(&body) {
-                distinct_bodies.push(body);
-            }
-        }
+        let distinct_bodies = vehicle_bodies(profiles.iter().copied())?;
         let shared_vehicle_proof = distinct_bodies.len() > 1;
         let points = |lane: &SumoLane| {
             lane.shape
@@ -2178,6 +2139,93 @@ mod tests {
                 assert_eq!(
                     *connector_points.last().unwrap(),
                     canonical(regeneration_anchor(&exit_points, exit_station).point),
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
+    fn lust_28494_fixed_merge_readback() {
+        use crate::convert::{
+            routes::compiled::{checked_revision_with_spatial, edge_ordinal},
+            topology::{TopologyConvertOptions, convert_static_with_due},
+        };
+        use laneflow_static_contract::{EntityKind, ManeuverPathOrdinal};
+        use laneflow_static_network::{CanonicalPoint, SpatialBuildOption};
+
+        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
+        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
+        slice_source_owners(&mut network, &["-28494"]);
+        assert!(network.connections.iter().all(|row| row.tl_id.is_none()));
+        network.tl_logics.clear();
+        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
+            .expect("profiles");
+        for direction_profile in [
+            GeometryDirectionProfile::Balanced2Deg,
+            GeometryDirectionProfile::Compact5Deg,
+        ] {
+            let options = TopologyConvertOptions {
+                direction_profile,
+                require_lust_location_anchors: true,
+                regenerate_junction_geometry: true,
+                ..Default::default()
+            };
+            let artifact = convert_static_with_due(
+                &network,
+                &[],
+                &profiles,
+                &[],
+                &options,
+                source.report_source().clone(),
+            )
+            .expect("qualified joint merge through production entry point")
+            .topology;
+            let revision = checked_revision_with_spatial(
+                &artifact.network_lfca,
+                SpatialBuildOption::RetainAvailable,
+            )
+            .expect("same published LFCA");
+            let traffic = revision.traffic();
+            assert_eq!(traffic.entity_counts().count(EntityKind::ManeuverPath), 2);
+            assert_eq!(traffic.entity_counts().count(EntityKind::VehicleProfile), 6);
+            assert_eq!(artifact.junction_regeneration.len(), 2);
+            let geometry = revision.spatial().unwrap().lane_pose().unwrap();
+            let exit = edge_ordinal(&revision, "sumo:-32754_0").unwrap();
+            for (entry_id, start_x, start_z) in [
+                ("sumo:-32342_0", 118.555, -1961.895),
+                ("sumo:-32942#1_0", 111.675, -1967.16),
+            ] {
+                let entry = edge_ordinal(&revision, entry_id).unwrap();
+                let path = (0..2)
+                    .find_map(|i| {
+                        traffic
+                            .maneuvers()
+                            .maneuver_path(ManeuverPathOrdinal::from_raw(i))
+                            .filter(|path| path.edges().first() == Some(&entry))
+                    })
+                    .expect("same source entrance");
+                let [_, connector, destination] = path.edges() else {
+                    panic!("expected a complete merge connection");
+                };
+                assert_eq!(*destination, exit);
+                let points = geometry.lane_geometry(*connector).unwrap().points();
+                assert_eq!(
+                    points[0],
+                    CanonicalPoint {
+                        x: start_x,
+                        y: 0.0,
+                        z: start_z
+                    }
+                );
+                assert_eq!(
+                    points.last(),
+                    Some(&CanonicalPoint {
+                        x: 42.98,
+                        y: 0.0,
+                        z: -1978.9
+                    })
                 );
             }
         }

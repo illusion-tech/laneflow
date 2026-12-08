@@ -180,6 +180,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                         make(path, fractions[lane])
                     })
                     .collect(),
+                remaining_sweep_work: BTreeMap::new(),
                 gate_points: BTreeMap::new(),
                 yield_policy: None,
             };
