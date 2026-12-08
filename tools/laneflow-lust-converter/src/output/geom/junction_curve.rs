@@ -152,14 +152,14 @@ fn control_candidates(start: Anchor, finish: Anchor, span: f64) -> impl Iterator
     })
 }
 
-/// 共用终端切向的曲线在近端可能因量化交换次序。补试较长的规范弦，
+/// 共用端点和切向的曲线在接点附近可能因量化交换次序。补试较长的规范弦，
 /// 保留原曲线的弦高、最短弦、编译方向档与端向检查。
-pub(crate) fn merge_candidates(
+pub(crate) fn longer_chord_candidates(
     start: Anchor,
     finish: Anchor,
     direction: GeometryDirectionProfile,
 ) -> Vec<(Curve, Vec<Vec3>)> {
-    const MERGE_CHORD_TARGET_METERS: f64 = 0.65;
+    const CHORD_TARGET_METERS: f64 = 0.65;
     let (Some(start), Some(finish)) = (start.normalized(), finish.normalized()) else {
         return Vec::new();
     };
@@ -170,9 +170,7 @@ pub(crate) fn merge_candidates(
     control_candidates(start, finish, span)
         .filter_map(|curve| {
             let stations = arc_stations(curve)?;
-            let pieces = (*stations.last()? / MERGE_CHORD_TARGET_METERS)
-                .round()
-                .max(1.0);
+            let pieces = (*stations.last()? / CHORD_TARGET_METERS).round().max(1.0);
             if pieces > f64::from(SAMPLE_MAX_PIECES) {
                 return None;
             }

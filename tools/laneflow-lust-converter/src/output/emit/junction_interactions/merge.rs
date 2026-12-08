@@ -10,7 +10,7 @@ use crate::{
     output::{
         emit::junction_regeneration::{JunctionReplacement, attachment_anchor},
         geom::{
-            junction_curve::{Curve, merge_candidates},
+            junction_curve::{Curve, longer_chord_candidates},
             junction_sweep::{SweepSurface, vehicle_bodies},
         },
         model::{SpatialPackage, TrafficPackage},
@@ -80,7 +80,7 @@ impl MergeRetry {
         traffic: &TrafficPackage,
         spatial: &SpatialPackage,
         direction: GeometryDirectionProfile,
-        remaining_sweep_work: &BTreeMap<String, usize>,
+        remaining_sweep_work: &mut BTreeMap<String, usize>,
     ) -> Result<bool> {
         let [Some(a), Some(b)] = self
             .paths
@@ -89,17 +89,23 @@ impl MergeRetry {
         else {
             return Ok(false);
         };
+        let bodies = vehicle_bodies(&traffic.vehicle_profiles)?;
+        if bodies.is_empty() {
+            return Ok(false);
+        }
         let mut ranking_work = WORK_LIMIT;
-        let sweep_work = |axis| {
-            remaining_sweep_work
-                .get(&self.paths[axis])
-                .copied()
-                .unwrap_or(0)
-        };
         let source = (traffic, spatial);
         let [left, right] = [a, b].map(|index| &replacements[index]);
-        let Some(mut left) =
-            self.pool(0, left, source, direction, &mut ranking_work, sweep_work(0))?
+        let Some(mut left) = self.pool(
+            0,
+            left,
+            source,
+            direction,
+            &mut ranking_work,
+            remaining_sweep_work
+                .entry(self.paths[0].clone())
+                .or_default(),
+        )?
         else {
             return Ok(false);
         };
@@ -109,7 +115,9 @@ impl MergeRetry {
             source,
             direction,
             &mut ranking_work,
-            sweep_work(1),
+            remaining_sweep_work
+                .entry(self.paths[1].clone())
+                .or_default(),
         )?
         else {
             return Ok(false);
@@ -124,16 +132,13 @@ impl MergeRetry {
             }
         }
         ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-        let bodies = vehicle_bodies(&traffic.vehicle_profiles)?;
-        if bodies.is_empty() {
-            return Ok(false);
-        }
         let topology = PairTopology {
             shared_end: true,
             ..PairTopology::default()
         };
         let mut work = WORK_LIMIT;
         let mut attempts = 0;
+        let mut selected = None;
         for (_, i, j) in ranked {
             if right.candidates[j].proved == Some(false)
                 || !left.proves(i, &bodies)
@@ -152,13 +157,11 @@ impl MergeRetry {
             });
             match compare_pair(lane_a, lane_b, self.published_widths, topology, &mut work) {
                 Ok(_) => {
-                    let [left_points, right_points] = [
+                    selected = Some([
                         std::mem::take(&mut left.candidates[i].points),
                         std::mem::take(&mut right.candidates[j].points),
-                    ];
-                    replacements[a].points = left_points;
-                    replacements[b].points = right_points;
-                    return Ok(true);
+                    ]);
+                    break;
                 }
                 Err(PairRejection::Geometry(Rejection::Budget)) => break,
                 Err(_) => {}
@@ -168,7 +171,14 @@ impl MergeRetry {
                 break;
             }
         }
-        Ok(false)
+        remaining_sweep_work.insert(self.paths[0].clone(), left.work);
+        remaining_sweep_work.insert(self.paths[1].clone(), right.work);
+        let Some([left_points, right_points]) = selected else {
+            return Ok(false);
+        };
+        replacements[a].points = left_points;
+        replacements[b].points = right_points;
+        Ok(true)
     }
 
     fn pool<'a>(
@@ -178,14 +188,16 @@ impl MergeRetry {
         (traffic, spatial): (&TrafficPackage, &SpatialPackage),
         direction: GeometryDirectionProfile,
         ranking_work: &mut usize,
-        sweep_work: usize,
+        sweep_work: &mut usize,
     ) -> Result<Option<CandidatePool<'a>>> {
         let Some(rings) = &replacement.sweep_surface else {
             return Ok(None);
         };
-        let limit = sweep_work.min(SWEEP_WORK_PER_PROOF);
+        let limit = (*sweep_work).min(SWEEP_WORK_PER_PROOF);
         let mut allowance = limit;
-        let Ok(surface) = SweepSurface::prepare(rings, &mut allowance) else {
+        let surface = SweepSurface::prepare(rings, &mut allowance);
+        *sweep_work -= limit - allowance;
+        let Ok(surface) = surface else {
             return Ok(None);
         };
         let path = traffic
@@ -204,7 +216,7 @@ impl MergeRetry {
         let start = anchor(&path.entry_edge_id, replacement.entry)?;
         let end = anchor(&path.exit_edge_id, replacement.exit)?;
         let mut candidates = Vec::new();
-        for (curve, points) in merge_candidates(start, end, direction) {
+        for (curve, points) in longer_chord_candidates(start, end, direction) {
             let canonical: Vec<_> = points
                 .iter()
                 .map(|point| point.map(|value| f64::from(value as f32)))
@@ -229,7 +241,7 @@ impl MergeRetry {
             candidates,
             surface,
             speed_m_s: replacement.speed_m_s,
-            work: sweep_work - (limit - allowance),
+            work: *sweep_work,
         }))
     }
 }

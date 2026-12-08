@@ -344,8 +344,55 @@ impl SourceTraceSet {
             let exit = &externals[&src.exit_edge_id].published;
             let mut middle = Vec::new();
             let new_connector = splice.connectors.get(&path.id);
+            let mut generated_edges = path.internal_edge_ids.as_slice();
             if let Some(connector) = new_connector {
-                if connector != &path.internal_edge_ids || connector.is_empty() {
+                if let Some(shared_edge) = splice.fork_approaches.get(&src.entry_edge_id) {
+                    generated_edges = generated_edges
+                        .strip_prefix(std::slice::from_ref(shared_edge))
+                        .ok_or_else(|| {
+                            invalid(format!("missing shared approach on {:?}", path.id))
+                        })?;
+                    let retained = &externals[&src.entry_edge_id].source;
+                    let original_lane = &self.lanes[&src.entry_edge_id];
+                    let part = splice
+                        .source_parts
+                        .get(shared_edge)
+                        .filter(|part| {
+                            part.lane == src.entry_edge_id
+                                && part.from_m == source_interval(retained)[1]
+                                && part.to_m > part.from_m
+                                && part.to_m <= source_interval(original_lane)[1]
+                        })
+                        .ok_or_else(|| {
+                            invalid(format!("invalid retained approach {shared_edge:?}"))
+                        })?;
+                    let lane = published_lanes
+                        .get(shared_edge.as_str())
+                        .filter(|lane| lane.road.is_none())
+                        .ok_or_else(|| {
+                            invalid(format!("missing published approach {shared_edge:?}"))
+                        })?;
+                    let interval = [part.from_m, part.to_m];
+                    let borrowed = read_edge(
+                        revision,
+                        poses,
+                        shared_edge,
+                        lane.width,
+                        source_origin(&part.lane, interval),
+                    )?;
+                    let source = crop_source(original_lane, interval)?;
+                    let canonical = |point: &[f64; 3]| point.map(|value| f64::from(value as f32));
+                    if borrowed.points.first().copied() != source.points.first().map(canonical)
+                        || borrowed.points.last().copied() != source.points.last().map(canonical)
+                        || borrowed.width_m != original_lane.width_m
+                    {
+                        return Err(invalid(format!(
+                            "retained approach changed endpoint or width on {shared_edge:?}"
+                        )));
+                    }
+                    middle.push(borrowed);
+                }
+                if connector.as_slice() != generated_edges || connector.is_empty() {
                     return Err(invalid(format!(
                         "wrong emitted connector for {:?}",
                         path.id
@@ -359,7 +406,7 @@ impl SourceTraceSet {
                     source_interval(&self.lanes[&src.entry_edge_id])[1],
                 )?;
             }
-            for (piece, id) in path.internal_edge_ids.iter().enumerate() {
+            for (piece, id) in generated_edges.iter().enumerate() {
                 let lane = published_lanes
                     .get(id.as_str())
                     .filter(|lane| lane.road.is_none())

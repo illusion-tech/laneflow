@@ -29,6 +29,7 @@ use crate::{
 };
 pub(crate) use junction_interactions::FixedExternalContact;
 
+pub(super) mod fork;
 mod phase_evidence;
 mod windows;
 
@@ -57,6 +58,7 @@ pub(crate) struct JunctionReplacement {
 pub(crate) struct JunctionSplice {
     pub connectors: BTreeMap<String, Vec<String>>,
     pub source_parts: BTreeMap<String, SourcePart>,
+    pub(super) fork_approaches: BTreeMap<String, String>,
     connector_speed_ceilings_mm_s: BTreeMap<String, u32>,
 }
 
@@ -725,6 +727,7 @@ impl JunctionTrial<'_> {
         compile_regenerated(
             RegenerationPlan {
                 scope: RegenerationScope::Trial(junction),
+                forks: &BTreeMap::new(),
                 replacements: self.replacements,
                 gate_points: self.gate_points,
                 yield_policy: self.yield_policy,
@@ -777,6 +780,7 @@ impl RegenerationScope<'_> {
 
 struct RegenerationPlan<'a> {
     scope: RegenerationScope<'a>,
+    forks: &'a BTreeMap<String, fork::ForkRetry>,
     replacements: Vec<JunctionReplacement>,
     gate_points: BTreeMap<String, usize>,
     yield_policy: Option<TrialYield<'a>>,
@@ -1007,13 +1011,14 @@ pub(crate) fn compile_full_network(
     };
     validate_yield_gate_stages(&yield_pairs, &plan.gate_points, requests.0)?;
     let traces = junction_interactions::SourceTraceSet::collect(traffic, spatial, network, welds)?;
-    let compile = |replacements| {
+    let compile = |replacements, forks: &BTreeMap<String, fork::ForkRetry>| {
         compile_regenerated(
             RegenerationPlan {
                 scope: RegenerationScope::FullNetwork {
                     traces: &traces,
                     window_baseline,
                 },
+                forks,
                 replacements,
                 gate_points: plan.gate_points.clone(),
                 yield_policy,
@@ -1030,51 +1035,76 @@ pub(crate) fn compile_full_network(
         )
     };
     let mut replacements = plan.replacements;
-    let rejection = match compile(replacements.clone()) {
-        Ok(qualified) => return Ok(qualified),
-        Err(rejection) => rejection,
-    };
-    if let junction_interactions::ReadbackRejection::Pair {
-        merge: Some(merge), ..
-    } = &rejection
-        && merge
-            .paths
-            .iter()
-            .all(|id| !plan.gate_points.contains_key(id))
-        && merge.replan(
-            &mut replacements,
-            traffic,
-            spatial,
-            direction,
-            &plan.remaining_sweep_work,
-        )?
-    {
-        return compile(replacements).map_err(Into::into);
+    let mut sweep_work = plan.remaining_sweep_work;
+    let mut forks = BTreeMap::new();
+    let mut tried_merges = BTreeSet::new();
+    let mut replan_fixed_external = Some(replan);
+    loop {
+        let mut rejection = match compile(replacements.clone(), &forks) {
+            Ok(qualified) => return Ok(qualified),
+            Err(rejection) => rejection,
+        };
+        let junction_interactions::ReadbackRejection::Pair {
+            fork,
+            merge,
+            fixed_external,
+            ..
+        } = &mut rejection
+        else {
+            return Err(rejection.into());
+        };
+        // 每一对或入口只重选一次。保留之前的调整，最后统一编译和读回。
+        if let Some(fork) = fork.take()
+            && !forks.contains_key(&fork.entry_lane)
+            && fork.replan(
+                &mut replacements,
+                traffic,
+                spatial,
+                direction,
+                &mut sweep_work,
+            )?
+        {
+            forks.insert(fork.entry_lane.clone(), *fork);
+            continue;
+        }
+        if let Some(merge) = merge
+            && merge
+                .paths
+                .iter()
+                .all(|id| !plan.gate_points.contains_key(id))
+        {
+            let mut pair = merge.paths.clone();
+            pair.sort_unstable();
+            if tried_merges.insert(pair)
+                && merge.replan(
+                    &mut replacements,
+                    traffic,
+                    spatial,
+                    direction,
+                    &mut sweep_work,
+                )?
+            {
+                continue;
+            }
+        }
+        if let Some(witness) = fixed_external
+            && let Some(replan) = replan_fixed_external.take()
+            && let Some(replacement) = replan(witness)?
+            && let Some(slot) = replacements
+                .iter_mut()
+                .find(|row| row.path_id == witness.path_id)
+        {
+            if replacement.path_id != slot.path_id || replacement.sweep_surface.is_none() {
+                return Err(invalid(
+                    &slot.path_id,
+                    "replan changed source identity or lacks sweep surface",
+                ));
+            }
+            *slot = replacement;
+            continue;
+        }
+        return Err(rejection.into());
     }
-    let junction_interactions::ReadbackRejection::Pair {
-        fixed_external: Some(witness),
-        ..
-    } = &rejection
-    else {
-        return Err(rejection.into());
-    };
-    let Some(replacement) = replan(witness)? else {
-        return Err(rejection.into());
-    };
-    let Some(slot) = replacements
-        .iter_mut()
-        .find(|row| row.path_id == witness.path_id)
-    else {
-        return Err(rejection.into());
-    };
-    if replacement.path_id != slot.path_id || replacement.sweep_surface.is_none() {
-        return Err(invalid(
-            &slot.path_id,
-            "replan changed source identity or lacks sweep surface",
-        ));
-    }
-    *slot = replacement;
-    compile(replacements).map_err(Into::into)
 }
 
 /// 核对来源候让阶段。实际门位置由规范几何及车身通道继续核验。
@@ -1156,6 +1186,7 @@ fn validate_complete_replacements(
 fn compile_regenerated(
     RegenerationPlan {
         scope,
+        forks,
         mut replacements,
         gate_points,
         yield_policy,
@@ -1183,7 +1214,12 @@ fn compile_regenerated(
         })
         .collect();
     let original_arrival_geometry = original_arrival_geometry(traffic, spatial, source.arrivals);
-    let splice = splice(traffic, spatial, internal, replacements, &gate_points)?;
+    let mut splice = splice(traffic, spatial, internal, replacements, &gate_points)?;
+    for (entry, fork) in forks {
+        let approach =
+            fork.retain_approach(traffic, spatial, internal, &mut splice, source.arrivals)?;
+        splice.fork_approaches.insert(entry.clone(), approach);
+    }
     add_split_gates(traffic, &splice, &gate_points)?;
     if !yield_pairs.is_empty() && yield_policy.is_none() {
         return Err(invalid(scope.label(), "source yield requires explicit gap timing").into());
@@ -1191,7 +1227,7 @@ fn compile_regenerated(
     if yield_pairs.is_empty() && yield_policy.is_some() {
         return Err(invalid(scope.label(), "missing source yield conflicts").into());
     }
-    let control_pairs: Vec<_> = yield_pairs
+    let mut control_pairs: Vec<_> = yield_pairs
         .into_iter()
         .map(|pair| {
             let explicit = yield_gate_transitions.remove(&pair);
@@ -1206,6 +1242,7 @@ fn compile_regenerated(
             ControlPair {
                 gates,
                 relation: ConflictRelation::Yield,
+                shared_approach: false,
             }
         })
         .chain(occupancy_pairs.into_iter().map(|mut gates| {
@@ -1213,9 +1250,17 @@ fn compile_regenerated(
             ControlPair {
                 gates,
                 relation: ConflictRelation::OccupancyOnly,
+                shared_approach: false,
             }
         }))
         .collect();
+    for fork in forks.values() {
+        control_pairs.push(ControlPair {
+            gates: fork.paths.clone().map(|path| (path, 0)),
+            relation: ConflictRelation::OccupancyOnly,
+            shared_approach: true,
+        });
+    }
     if let Some((pair, _)) = yield_gate_transitions.first_key_value() {
         return Err(invalid(
             scope.label(),
@@ -1300,6 +1345,7 @@ fn compile_regenerated(
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
         let certified_pairs = control_pairs
             .into_iter()
+            .filter(|pair| !pair.shared_approach)
             .map(
                 |ControlPair {
                      gates: [(a, _), (b, _)],
@@ -1307,7 +1353,29 @@ fn compile_regenerated(
                  }| (a, b),
             )
             .collect::<Vec<_>>();
-        junction_interactions::verify(&published, &certified_pairs)?;
+        if let Err(mut failure) = junction_interactions::verify(&published, &certified_pairs) {
+            if let junction_interactions::ReadbackRejection::Pair {
+                lanes,
+                reason,
+                fork: witness,
+                ..
+            } = &mut failure
+                && matches!(
+                    reason,
+                    junction_interactions::PairRejection::Geometry(
+                        crate::output::proximity::Rejection::Unproven
+                            | crate::output::proximity::Rejection::ChangedMeetings
+                            | crate::output::proximity::Rejection::NewOverlap
+                    )
+                )
+            {
+                *witness = fork::ForkRetry::from_readback(lanes, traffic, &revision, &cuts)
+                    .ok()
+                    .flatten()
+                    .map(Box::new);
+            }
+            return Err(failure);
+        }
         window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
@@ -1435,6 +1503,7 @@ fn add_split_gates(
 struct ControlPair {
     gates: [(String, u32); 2],
     relation: ConflictRelation,
+    shared_approach: bool,
 }
 
 fn add_conflict_entry_gates(traffic: &mut TrafficPackage, pairs: &[ControlPair]) -> Result<()> {
@@ -1605,26 +1674,59 @@ fn verify_published_connectors(
     Ok(())
 }
 
+fn read_passage_edges<'r>(
+    revision: &'r laneflow_static_network::SharedNetworkRevision,
+    cuts: &super::LaneCuts,
+    path: &ManeuverPath,
+) -> Result<Vec<super::junction_passages::PassageEdge<'r>>> {
+    use super::junction_passages::PassageEdge;
+    use crate::convert::routes::compiled::edge_ordinal;
+
+    let poses = revision
+        .spatial()
+        .and_then(|s| s.lane_pose())
+        .ok_or_else(|| invalid("yield", "missing LFCA lane geometry"))?;
+    let lengths = revision.traffic().lane_lengths_millimetres();
+    std::iter::once(edge_key(&path.entry_edge_id))
+        .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
+        // 到达切点只拆分出口。后续片段仍可能承载车身及控制清空。
+        .chain(
+            cuts.lane(&path.exit_edge_id)
+                .iter()
+                .map(|cut| cut.key.clone()),
+        )
+        .chain(std::iter::once(edge_key(&path.exit_edge_id)))
+        .map(|key| {
+            let ordinal = edge_ordinal(revision, &key)
+                .ok_or_else(|| invalid(&key, "missing LFCA path edge"))?;
+            let pose = poses
+                .lane_geometry(ordinal)
+                .ok_or_else(|| invalid(&key, "missing LFCA path geometry"))?;
+            Ok(PassageEdge {
+                ordinal: Some(ordinal),
+                points: pose.points(),
+                segments: pose.segments(),
+                length_mm: lengths[ordinal.index()],
+            })
+        })
+        .collect()
+}
+
 fn read_conflict_passages<'a>(
     artifacts: &super::TopologyArtifacts,
     cuts: &super::LaneCuts,
     traffic: &TrafficPackage,
     pairs: &'a [ControlPair],
 ) -> Result<Vec<JunctionConflict<'a>>> {
-    use super::junction_passages::{PassageEdge, PassagePath, plan_staged_conflict};
+    use super::junction_passages::{PassagePath, plan_fork_conflict, plan_staged_conflict};
 
-    use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
+    use crate::convert::routes::compiled::checked_revision_with_spatial;
     use laneflow_static_network::SpatialBuildOption;
 
     let revision = checked_revision_with_spatial(
         &artifacts.network_lfca,
         SpatialBuildOption::RetainAvailable,
     )?;
-    let poses = revision
-        .spatial()
-        .and_then(|s| s.lane_pose())
-        .ok_or_else(|| invalid("yield", "missing LFCA lane geometry"))?;
-    let lengths = revision.traffic().lane_lengths_millimetres();
     let vehicles = canonical_vehicle_bodies(traffic)?;
     let participants: HashSet<_> = pairs
         .iter()
@@ -1646,30 +1748,7 @@ fn read_conflict_passages<'a>(
         if !participants.contains(path.id.as_str()) {
             continue;
         }
-        let keys = std::iter::once(edge_key(&path.entry_edge_id))
-            .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
-            // 到达切点只拆分出口。后续片段仍可能承载车身及控制清空。
-            .chain(
-                cuts.lane(&path.exit_edge_id)
-                    .iter()
-                    .map(|cut| cut.key.clone()),
-            )
-            .chain(std::iter::once(edge_key(&path.exit_edge_id)));
-        let edges = keys
-            .map(|key| {
-                let ordinal = edge_ordinal(&revision, &key)
-                    .ok_or_else(|| invalid(&key, "missing LFCA path edge"))?;
-                let pose = poses
-                    .lane_geometry(ordinal)
-                    .ok_or_else(|| invalid(&key, "missing LFCA path geometry"))?;
-                Ok(PassageEdge {
-                    ordinal: Some(ordinal),
-                    points: pose.points(),
-                    segments: pose.segments(),
-                    length_mm: lengths[ordinal.index()],
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let edges = read_passage_edges(&revision, cuts, path)?;
         geometry.insert(path.id.as_str(), (edges, path.internal_edge_ids.len() + 2));
     }
     let mut remaining = 4_000_000;
@@ -1725,11 +1804,16 @@ fn read_conflict_passages<'a>(
     for ControlPair {
         gates: [a, b],
         relation,
+        shared_approach,
     } in pairs
     {
         let (a, next_a) = resolve(a, true)?;
         let (b, next_b) = resolve(b, *relation == ConflictRelation::OccupancyOnly)?;
-        let passages = plan_staged_conflict(a, b, [next_a, next_b], &mut remaining)?;
+        let passages = if *shared_approach {
+            plan_fork_conflict(a, b, [next_a, next_b], &mut remaining)?
+        } else {
+            plan_staged_conflict(a, b, [next_a, next_b], &mut remaining)?
+        };
         conflicts.push(JunctionConflict {
             passages,
             relation: *relation,

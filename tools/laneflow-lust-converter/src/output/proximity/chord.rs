@@ -305,4 +305,20 @@ impl Chord {
         }
         Err(Rejection::Unproven)
     }
+
+    pub(super) fn declared_split(self, b: Self) -> Result<Contact, Rejection> {
+        if self.points[0] != b.points[0] || !self.unfolded(b) {
+            return Err(Rejection::Unproven);
+        }
+        Ok(Contact {
+            distance: 0.,
+            closest: [0., 0.],
+            event: Some(Encounter {
+                kind: MeetingKind::Split,
+                direction: cross(self.vector(), b.vector()) > 0.,
+                at: [self.stations[0], b.stations[0]],
+                error: [0.; 2],
+            }),
+        })
+    }
 }

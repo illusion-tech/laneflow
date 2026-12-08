@@ -12,7 +12,8 @@ use crate::{
     Result,
     output::proximity::{Lane, MeetingKind},
 };
-use pair::{PairRejection, PairTopology, compare_pair};
+pub(super) use pair::PairRejection;
+use pair::{PairTopology, compare_pair};
 
 pub(super) use trace::SourceTraceSet;
 mod trace;
@@ -93,11 +94,19 @@ impl<'a> InteractionTrace<'a> {
         if maneuver.source.is_empty() || maneuver.published.is_empty() {
             return Err(invalid(id, "missing complete maneuver identity chain"));
         }
-        if maneuver
-            .published_connector
-            .iter()
-            .enumerate()
-            .any(|(index, edge)| {
+        let published = &maneuver.published_connector;
+        let generated = match published.first() {
+            Some(edge)
+                if edge.ordinal.is_some()
+                    && matches!(&edge.origin,
+                trace::EdgeOrigin::Source { lane_id, .. } if lane_id == &maneuver.entry_lane_id) =>
+            {
+                &published[1..]
+            }
+            _ => published.as_slice(),
+        };
+        if generated.is_empty()
+            || generated.iter().enumerate().any(|(index, edge)| {
                 edge.ordinal.is_none()
                     || !matches!(&edge.origin, trace::EdgeOrigin::Regenerated { path_id, piece }
                     if path_id == id && *piece == index)
@@ -205,6 +214,7 @@ pub(super) enum ReadbackRejection {
         reason: PairRejection,
         fixed_external: Option<Box<FixedExternalContact>>,
         merge: Option<Box<merge::MergeRetry>>,
+        fork: Option<Box<super::junction_regeneration::fork::ForkRetry>>,
     },
 }
 
@@ -302,6 +312,15 @@ pub(super) fn verify(
         }
         let allowance = row_work[a].min(row_work[b]);
         let mut work = allowance;
+        let shared_approach_chords = if left.maneuver
+            && right.maneuver
+            && left.start == right.start
+            && left.end != right.end
+        {
+            shared_approach_chords(&traces.maneuvers[left.id], &traces.maneuvers[right.id])
+        } else {
+            [0; 2]
+        };
         let topology = PairTopology {
             shared_start: left.start == right.start,
             shared_end: left.end == right.end,
@@ -310,6 +329,7 @@ pub(super) fn verify(
             source_conflict: left.maneuver
                 && right.maneuver
                 && controlled.contains(&ordered_ids(left.id, right.id)),
+            shared_approach_chords,
         };
         let events = compare_pair(
             left.lane(source[0]),
@@ -330,6 +350,7 @@ pub(super) fn verify(
             },
             merge: merge::MergeRetry::from_readback([left, right], source, topology, reason)
                 .map(Box::new),
+            fork: None,
         })?;
         let used = allowance - work;
         row_work[a] -= used;
@@ -358,6 +379,35 @@ pub(super) fn verify(
 
 fn ordered_ids<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
     if a <= b { (a, b) } else { (b, a) }
+}
+
+fn shared_approach_chords(a: &trace::ManeuverTrace, b: &trace::ManeuverTrace) -> [usize; 2] {
+    let chord_count = |a: &[trace::TraceEdge], b: &[trace::TraceEdge]| {
+        a.iter()
+            .zip(b)
+            .take_while(|(a, b)| {
+                matches!(a.origin, trace::EdgeOrigin::Source { .. })
+                    && a.origin == b.origin
+                    && a.ordinal == b.ordinal
+                    && a.points == b.points
+                    && a.width_m == b.width_m
+            })
+            .map(|(edge, _)| {
+                edge.points
+                    .windows(2)
+                    .filter(|points| points[0] != points[1])
+                    .count()
+            })
+            .sum()
+    };
+    let published = chord_count(&a.published_connector, &b.published_connector);
+    if published == 0 {
+        return [0; 2];
+    }
+    [
+        chord_count(&a.source_connector, &b.source_connector),
+        published,
+    ]
 }
 
 const WORK_LIMIT: usize = 32_000_000;
