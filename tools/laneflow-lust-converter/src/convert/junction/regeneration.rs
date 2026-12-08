@@ -889,6 +889,7 @@ fn regeneration_strip(points: &[[f64; 3]], width: f64, entry: bool) -> Option<Ve
 #[cfg(test)]
 mod tests {
     mod fixed_contact;
+    mod shared_fork;
     use super::*;
     use crate::{
         config::Delivery,

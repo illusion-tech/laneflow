@@ -162,6 +162,7 @@ pub(super) fn pair(
         b,
         [a.width_m, b.width_m],
         ComparisonMode::MatchedFootprints,
+        [0; 2],
         remaining,
     )
 }
@@ -174,11 +175,23 @@ pub(super) fn pair_with_widths(
     published_widths: [f64; 2],
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
+    pair_with_shared_approach(a, b, published_widths, [0; 2], remaining)
+}
+
+/// 共用弦数由调用方根据来源区间及发布车道身份核验。
+pub(super) fn pair_with_shared_approach(
+    a: Lane<'_>,
+    b: Lane<'_>,
+    published_widths: [f64; 2],
+    shared_approach: [usize; 2],
+    remaining: &mut usize,
+) -> Result<Comparison, Rejection> {
     compare(
         a,
         b,
         published_widths,
         ComparisonMode::CompleteFootprints,
+        shared_approach,
         remaining,
     )
 }
@@ -195,6 +208,7 @@ pub(super) fn fixed_events(
         b,
         [a.width_m, b.width_m],
         ComparisonMode::Events,
+        [0; 2],
         remaining,
     )
     .map(|result| result.meetings)
@@ -260,26 +274,33 @@ fn compare(
     b: Lane<'_>,
     published_widths: [f64; 2],
     mode: ComparisonMode,
+    shared_approach: [usize; 2],
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
     let footprints = !matches!(mode, ComparisonMode::Events);
     let complete = matches!(mode, ComparisonMode::CompleteFootprints);
     let source_widths = [a.width_m, b.width_m];
     let same_widths = source_widths == published_widths;
-    let inspect = |points: [&[Point]; 2], [width_a, width_b]: [f64; 2], inner, work: &mut usize| {
-        let radius = (width_a + width_b) * 0.5;
-        let lines = [
-            Line::new(points[0], width_a, work)?,
-            Line::new(points[1], width_b, work)?,
-        ];
-        let checked = survey(&lines, radius, footprints, inner, work)?;
-        if !complete && checked.unassigned.is_some() {
-            return Err(Rejection::Unproven);
-        }
-        Ok(checked)
-    };
+    let inspect =
+        |points: [&[Point]; 2], [width_a, width_b]: [f64; 2], inner: bool, work: &mut usize| {
+            let radius = (width_a + width_b) * 0.5;
+            let lines = [
+                Line::new(points[0], width_a, work)?,
+                Line::new(points[1], width_b, work)?,
+            ];
+            let prefix = shared_approach[usize::from(!inner)];
+            let checked =
+                survey_with_shared_approach(&lines, radius, footprints, inner, prefix, work)?;
+            if !complete && checked.unassigned.is_some() {
+                return Err(Rejection::Unproven);
+            }
+            Ok(checked)
+        };
     let source = inspect([a.source, b.source], source_widths, true, remaining)?;
-    let identical = same_widths && a.source == a.published && b.source == b.published;
+    let identical = same_widths
+        && a.source == a.published
+        && b.source == b.published
+        && shared_approach[0] == shared_approach[1];
     // 点列和宽度完全相同才可复用来源边界。
     let published;
     let after = if identical {
@@ -452,14 +473,59 @@ fn survey(
     inner: bool,
     remaining: &mut usize,
 ) -> Result<Survey, Rejection> {
+    survey_with_shared_approach(lines, radius, footprints, inner, 0, remaining)
+}
+
+fn survey_with_shared_approach(
+    lines: &[Line; 2],
+    radius: f64,
+    footprints: bool,
+    inner: bool,
+    shared: usize,
+    remaining: &mut usize,
+) -> Result<Survey, Rejection> {
     let pad = lines[0].pad + lines[1].pad;
+    if shared > 0 {
+        spend(remaining, shared)?;
+        if lines.iter().any(|line| line.chords.len() <= shared)
+            || lines[0]
+                .chords
+                .iter()
+                .zip(&lines[1].chords)
+                .take(shared)
+                .any(|(a, b)| a.point(0.) != b.point(0.) || a.point(1.) != b.point(1.))
+        {
+            return Err(Rejection::Unproven);
+        }
+    }
     let mut clearance = f64::INFINITY;
     let mut near = BTreeMap::<Cell, Contact>::new();
     let mut regions = Vec::new();
     for (i, &a) in lines[0].chords.iter().enumerate() {
         spend(remaining, lines[1].chords.len())?;
         for (j, &b) in lines[1].chords.iter().enumerate() {
-            let hit = a.contact(b, pad)?;
+            // 身份一致的共用弦仍参加接触域计算。共用段的接缝本身不计为两支路交会。
+            let hit = if shared > 0 && i == shared && j == shared {
+                a.declared_split(b)?
+            } else if i == j && i < shared {
+                Contact {
+                    distance: 0.,
+                    closest: [0., 0.],
+                    event: None,
+                }
+            } else if i.max(j) <= shared && i.abs_diff(j) == 1 && shared > 0 {
+                let [u, v] = if i < j { [1., 0.] } else { [0., 1.] };
+                if a.point(u) != b.point(v) || (!a.forward(b) && !a.unfolded(b)) {
+                    return Err(Rejection::Unproven);
+                }
+                Contact {
+                    distance: 0.,
+                    closest: [u, v],
+                    event: None,
+                }
+            } else {
+                a.contact(b, pad)?
+            };
             let gap = hit.distance - radius;
             clearance = clearance.min(gap - pad);
             if !footprints {

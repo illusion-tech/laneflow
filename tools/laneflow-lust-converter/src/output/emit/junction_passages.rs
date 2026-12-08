@@ -82,11 +82,16 @@ impl<'a> ContactProof<'a> {
         &self,
         stages: [&PassagePath<'a, '_>; 2],
         next_gate_boundaries: [Option<u32>; 2],
+        release_at_rear: bool,
     ) -> Result<ConflictPassages<'a>> {
         let paths = self.stations.each_ref().map(|path| path.id);
         let [yielding, priority] = &self.stations;
-        let [left, right] = self.windows_mm();
+        let [mut left, mut right] = self.windows_mm();
         let [left_bumpers, right_bumpers] = self.bumper_stations_mm();
+        if release_at_rear {
+            left[1] = left_bumpers.last_rear_mm;
+            right[1] = right_bumpers.last_rear_mm;
+        }
         Ok(ConflictPassages {
             first: yielding.side(
                 left,
@@ -125,6 +130,25 @@ pub(super) fn plan_staged_conflict<'a>(
     next_gate_boundaries: [Option<u32>; 2],
     remaining: &mut usize,
 ) -> Result<ConflictPassages<'a>> {
+    plan_conflict_for_stages(yielding, priority, next_gate_boundaries, false, remaining)
+}
+
+pub(super) fn plan_fork_conflict<'a>(
+    a: PassagePath<'a, '_>,
+    b: PassagePath<'a, '_>,
+    next_gate_boundaries: [Option<u32>; 2],
+    remaining: &mut usize,
+) -> Result<ConflictPassages<'a>> {
+    plan_conflict_for_stages(a, b, next_gate_boundaries, true, remaining)
+}
+
+fn plan_conflict_for_stages<'a>(
+    yielding: PassagePath<'a, '_>,
+    priority: PassagePath<'a, '_>,
+    next_gate_boundaries: [Option<u32>; 2],
+    shared_approach: bool,
+    remaining: &mut usize,
+) -> Result<ConflictPassages<'a>> {
     for path in [&yielding, &priority] {
         gate_boundary_index(path.id, path.maneuver_end_boundary, path.gate_boundary)?;
         if path.maneuver_end_boundary > path.edges.len() {
@@ -134,8 +158,16 @@ pub(super) fn plan_staged_conflict<'a>(
             ));
         }
     }
-    prove_contact(yielding.geometry(), priority.geometry(), remaining)?
-        .certify([&yielding, &priority], next_gate_boundaries)
+    let proof = if shared_approach {
+        prove_fork_contact(yielding.geometry(), priority.geometry(), remaining)?
+    } else {
+        prove_contact(yielding.geometry(), priority.geometry(), remaining)?
+    };
+    proof.certify(
+        [&yielding, &priority],
+        next_gate_boundaries,
+        shared_approach,
+    )
 }
 
 /// 在规范折线的逐弦恒定姿态下，用全部适用车身证明接触范围。
@@ -148,10 +180,43 @@ pub(super) fn prove_contact<'a>(
         Prepared::new(yielding, remaining)?,
         Prepared::new(priority, remaining)?,
     ];
-    prove_prepared(paths, remaining)
+    prove_prepared(paths, 0, remaining)
 }
 
-fn prove_prepared<'a>(paths: [Prepared<'a>; 2], remaining: &mut usize) -> Result<ContactProof<'a>> {
+/// 共用入口上的纵向占用仍由跟车保护。比较中保留入口与另一支路的所有接触。
+pub(super) fn prove_fork_contact<'a>(
+    a: PassageGeometry<'a, '_>,
+    b: PassageGeometry<'a, '_>,
+    remaining: &mut usize,
+) -> Result<ContactProof<'a>> {
+    spend(remaining, a.edges.len().min(b.edges.len()))?;
+    let shared = a
+        .edges
+        .iter()
+        .zip(b.edges)
+        .take_while(|(a, b)| {
+            a.ordinal.is_some()
+                && a.ordinal == b.ordinal
+                && a.length_mm == b.length_mm
+                && a.points == b.points
+                && a.segments == b.segments
+        })
+        .count();
+    if shared == 0 || shared == a.edges.len().min(b.edges.len()) {
+        return Err(invalid(
+            a.id,
+            "missing common approach or distinct branches",
+        ));
+    }
+    let paths = [Prepared::new(a, remaining)?, Prepared::new(b, remaining)?];
+    prove_prepared(paths, shared, remaining)
+}
+
+fn prove_prepared<'a>(
+    paths: [Prepared<'a>; 2],
+    shared: usize,
+    remaining: &mut usize,
+) -> Result<ContactProof<'a>> {
     let mut windows = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     let mut bumpers = windows;
     let mut first_contact = [None; 2];
@@ -166,6 +231,9 @@ fn prove_prepared<'a>(paths: [Prepared<'a>; 2], remaining: &mut usize) -> Result
     for a in &paths[0].chords {
         for b in &paths[1].chords {
             spend(remaining, 1)?;
+            if a.chord.edge_index < shared && b.chord.edge_index < shared {
+                continue;
+            }
             if a.bounds.intersection(b.bounds).is_none() {
                 continue;
             }
@@ -1058,6 +1126,7 @@ mod tests {
                     &path("through", &b),
                 ],
                 [None; 2],
+                false,
             )
             .unwrap_err()
             .to_string();
@@ -1081,7 +1150,7 @@ mod tests {
             plan_conflict(path("left", &a), path("through", &b), &mut gated_budget).unwrap();
         assert_eq!(
             proof
-                .certify([&path("left", &a), &path("through", &b)], [None; 2])
+                .certify([&path("left", &a), &path("through", &b)], [None; 2], false)
                 .unwrap(),
             planned
         );
@@ -1114,7 +1183,7 @@ mod tests {
         assert!(hull[1] >= bumpers.last_rear_mm);
 
         let earlier = proof
-            .certify([&path("left", &a), &path("through", &b)], [None; 2])
+            .certify([&path("left", &a), &path("through", &b)], [None; 2], false)
             .unwrap();
         assert_eq!(
             earlier.first.entry,
@@ -1130,6 +1199,7 @@ mod tests {
                     &path("through", &b),
                 ],
                 [None; 2],
+                false,
             )
             .unwrap();
         assert_eq!(
@@ -1184,6 +1254,7 @@ mod tests {
                     .certify(
                         [&path("left", &yielding), &path("through", &priority)],
                         [None; 2],
+                        false,
                     )
                     .unwrap();
                 let clipped = result.unwrap();
