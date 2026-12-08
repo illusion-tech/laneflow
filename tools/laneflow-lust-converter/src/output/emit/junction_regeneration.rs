@@ -465,6 +465,21 @@ fn locate(points: &[Point], station: JunctionStation, id: &str) -> Result<Locate
     })
 }
 
+pub(super) fn attachment_anchor(
+    points: &[Point],
+    station: JunctionStation,
+    id: &str,
+) -> Result<crate::output::geom::junction_curve::Anchor> {
+    let location = locate(points, station, id)?;
+    let from = points[location.after - 1];
+    let to = points[location.after];
+    Ok(crate::output::geom::junction_curve::Anchor {
+        point: location.point,
+        tangent: std::array::from_fn(|axis| to[axis] - from[axis]),
+        curvature: [0.0; 3],
+    })
+}
+
 pub(crate) fn source_station_at(
     points: &[Point],
     declared_length: f64,
@@ -730,6 +745,7 @@ impl JunctionTrial<'_> {
 
 pub(crate) struct FullJunctionRegeneration<'a> {
     pub replacements: Vec<JunctionReplacement>,
+    pub remaining_sweep_work: BTreeMap<String, usize>,
     pub gate_points: BTreeMap<String, usize>,
     pub yield_policy: Option<TrialYield<'a>>,
 }
@@ -1018,6 +1034,23 @@ pub(crate) fn compile_full_network(
         Ok(qualified) => return Ok(qualified),
         Err(rejection) => rejection,
     };
+    if let junction_interactions::ReadbackRejection::Pair {
+        merge: Some(merge), ..
+    } = &rejection
+        && merge
+            .paths
+            .iter()
+            .all(|id| !plan.gate_points.contains_key(id))
+        && merge.replan(
+            &mut replacements,
+            traffic,
+            spatial,
+            direction,
+            &plan.remaining_sweep_work,
+        )?
+    {
+        return compile(replacements).map_err(Into::into);
+    }
     let junction_interactions::ReadbackRejection::Pair {
         fixed_external: Some(witness),
         ..

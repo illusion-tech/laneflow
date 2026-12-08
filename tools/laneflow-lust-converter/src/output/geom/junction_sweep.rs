@@ -6,10 +6,66 @@ use laneflow_static_contract::{
 };
 use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 
+use crate::{Error, Result as ConvertResult, output::model::VehicleProfile};
+
 type Point = [f64; 2];
 
 const GUARD: f64 = 1.0e-8;
 const MAX_TIME_DEPTH: u8 = 16;
+
+/// 先核对每个具名车型，再按车身尺寸排序，共用相同规范几何的证明。
+pub(crate) fn vehicle_bodies<'a>(
+    profiles: impl IntoIterator<Item = &'a VehicleProfile>,
+) -> ConvertResult<Vec<(u32, RoadVehicleGeometry)>> {
+    let mut bodies = profiles
+        .into_iter()
+        .map(|profile| {
+            let length = (profile.length * 1_000.0).round();
+            if !(1.0..=f64::from(u32::MAX)).contains(&length) {
+                return Err(Error::SumoModel(format!(
+                    "invalid regeneration vehicle length for {:?}",
+                    profile.id
+                )));
+            }
+            let length_mm = length as u32;
+            let body = profile
+                .geometry
+                .ok_or_else(|| {
+                    Error::SumoModel(format!(
+                        "missing regeneration vehicle geometry for {:?}",
+                        profile.id
+                    ))
+                })?
+                .canonical(length_mm)
+                .map_err(|error| {
+                    Error::SumoModel(format!(
+                        "invalid regeneration vehicle geometry for {:?}: {error}",
+                        profile.id
+                    ))
+                })?;
+            Ok((length_mm, body))
+        })
+        .collect::<ConvertResult<Vec<_>>>()?;
+    bodies.sort_by_key(|&(length_mm, body)| {
+        (
+            std::cmp::Reverse((
+                body.width_mm,
+                length_mm,
+                body.wheelbase_mm,
+                body.rear_overhang_mm,
+            )),
+            body.max_steering_angle_rad.to_bits(),
+            body.max_steering_rate_rad_s.to_bits(),
+        )
+    });
+    let mut distinct = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        if !distinct.contains(&body) {
+            distinct.push(body);
+        }
+    }
+    Ok(distinct)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SweepRejection {

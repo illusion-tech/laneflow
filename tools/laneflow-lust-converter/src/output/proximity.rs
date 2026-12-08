@@ -200,6 +200,55 @@ pub(super) fn fixed_events(
     .map(|result| result.meetings)
 }
 
+/// 返回已证实的单一合流接触域的两侧起点，仅供候选排序使用。
+pub(super) fn source_merge_start(
+    [a, b]: [&[Point]; 2],
+    [width_a, width_b]: [f64; 2],
+    work: &mut usize,
+) -> Result<[f64; 2], Rejection> {
+    let lines = [Line::new(a, width_a, work)?, Line::new(b, width_b, work)?];
+    let proof = survey(&lines, (width_a + width_b) * 0.5, true, true, work)?;
+    match proof.regions.as_slice() {
+        [region] if region.event.kind == MeetingKind::Merge && region.event.at == [1., 1.] => {
+            Ok(region.spans.map(|span| span[0]))
+        }
+        _ => Err(Rejection::Unproven),
+    }
+}
+
+/// 合流候选只以来源接触起点处的净距排序，完整接触范围仍由 compare 核验。
+pub(super) struct MergeProbe {
+    line: Line,
+    onset: [f64; 2],
+}
+
+impl MergeProbe {
+    pub(super) fn new(
+        points: &[Point],
+        width: f64,
+        onset: f64,
+        work: &mut usize,
+    ) -> Result<Self, Rejection> {
+        let line = Line::new(points, width, work)?;
+        let onset = line.at_station(onset);
+        Ok(Self { line, onset })
+    }
+
+    pub(super) fn separation(&self, other: &Self, work: &mut usize) -> Result<f64, Rejection> {
+        let distance = |point, peer: &Self, work: &mut usize| {
+            spend(work, peer.line.chords.len())?;
+            Ok::<f64, Rejection>(
+                peer.line
+                    .chords
+                    .iter()
+                    .map(|chord| chord.nearest(point).0)
+                    .fold(f64::INFINITY, f64::min),
+            )
+        };
+        Ok(distance(self.onset, other, work)?.min(distance(other.onset, self, work)?))
+    }
+}
+
 enum ComparisonMode {
     Events,
     MatchedFootprints,

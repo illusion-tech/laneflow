@@ -1,6 +1,7 @@
 //! 按来源机动与车道核对最终制品的空间关系。
 
 mod fixed_external;
+mod merge;
 mod pair;
 
 pub(crate) use fixed_external::FixedExternalContact;
@@ -203,6 +204,7 @@ pub(super) enum ReadbackRejection {
         lanes: [String; 2],
         reason: PairRejection,
         fixed_external: Option<Box<FixedExternalContact>>,
+        merge: Option<Box<merge::MergeRetry>>,
     },
 }
 
@@ -300,19 +302,20 @@ pub(super) fn verify(
         }
         let allowance = row_work[a].min(row_work[b]);
         let mut work = allowance;
+        let topology = PairTopology {
+            shared_start: left.start == right.start,
+            shared_end: left.end == right.end,
+            a_then_b: left.end == right.start,
+            b_then_a: right.end == left.start,
+            source_conflict: left.maneuver
+                && right.maneuver
+                && controlled.contains(&ordered_ids(left.id, right.id)),
+        };
         let events = compare_pair(
             left.lane(source[0]),
             right.lane(source[1]),
             [left.published.width, right.published.width],
-            PairTopology {
-                shared_start: left.start == right.start,
-                shared_end: left.end == right.end,
-                a_then_b: left.end == right.start,
-                b_then_a: right.end == left.start,
-                source_conflict: left.maneuver
-                    && right.maneuver
-                    && controlled.contains(&ordered_ids(left.id, right.id)),
-            },
+            topology,
             &mut work,
         )
         .map_err(|reason| ReadbackRejection::Pair {
@@ -325,6 +328,8 @@ pub(super) fn verify(
             } else {
                 None
             },
+            merge: merge::MergeRetry::from_readback([left, right], source, topology, reason)
+                .map(Box::new),
         })?;
         let used = allowance - work;
         row_work[a] -= used;

@@ -125,16 +125,10 @@ pub(crate) fn synthesize_from(
     if !span.is_finite() || span <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
         return None;
     }
-    let candidates = HANDLES.iter().flat_map(|&(near, far)| {
-        let [p0, p1, p2] = start.controls(span * near, span * far, false);
-        HANDLES.iter().map(move |&(near, far)| {
-            let [p5, p4, p3] = finish.controls(span * near, span * far, true);
-            Curve {
-                controls: [p0, p1, p2, p3, p4, p5],
-            }
-        })
-    });
-    for (index, curve) in candidates.enumerate().skip(*next) {
+    for (index, curve) in control_candidates(start, finish, span)
+        .enumerate()
+        .skip(*next)
+    {
         if let Some(points) = sample(curve, start, finish, direction)
             && accepts(&curve, &points)
         {
@@ -144,6 +138,49 @@ pub(crate) fn synthesize_from(
     }
     *next = HANDLES.len() * HANDLES.len();
     None
+}
+
+fn control_candidates(start: Anchor, finish: Anchor, span: f64) -> impl Iterator<Item = Curve> {
+    HANDLES.iter().flat_map(move |&(near, far)| {
+        let [p0, p1, p2] = start.controls(span * near, span * far, false);
+        HANDLES.iter().map(move |&(near, far)| {
+            let [p5, p4, p3] = finish.controls(span * near, span * far, true);
+            Curve {
+                controls: [p0, p1, p2, p3, p4, p5],
+            }
+        })
+    })
+}
+
+/// 共用终端切向的曲线在近端可能因量化交换次序。补试较长的规范弦，
+/// 保留原曲线的弦高、最短弦、编译方向档与端向检查。
+pub(crate) fn merge_candidates(
+    start: Anchor,
+    finish: Anchor,
+    direction: GeometryDirectionProfile,
+) -> Vec<(Curve, Vec<Vec3>)> {
+    const MERGE_CHORD_TARGET_METERS: f64 = 0.65;
+    let (Some(start), Some(finish)) = (start.normalized(), finish.normalized()) else {
+        return Vec::new();
+    };
+    let span = norm(sub(finish.point, start.point));
+    if !span.is_finite() || span <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
+        return Vec::new();
+    }
+    control_candidates(start, finish, span)
+        .filter_map(|curve| {
+            let stations = arc_stations(curve)?;
+            let pieces = (*stations.last()? / MERGE_CHORD_TARGET_METERS)
+                .round()
+                .max(1.0);
+            if pieces > f64::from(SAMPLE_MAX_PIECES) {
+                return None;
+            }
+            let points =
+                sample_partition(curve, start, finish, direction, &stations, pieces as usize)?;
+            Some((curve, points))
+        })
+        .collect()
 }
 
 /// 长转向候选的两处相对侧移和方向插值权重。侧移按各自弦长缩放，
