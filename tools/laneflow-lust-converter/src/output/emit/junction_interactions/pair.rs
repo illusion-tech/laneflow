@@ -10,6 +10,7 @@ pub(super) struct PairTopology {
     pub(super) a_then_b: bool,
     pub(super) b_then_a: bool,
     pub(super) source_conflict: bool,
+    pub(super) shared_approach_chords: [usize; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +39,14 @@ pub(super) fn compare_pair(
 ) -> Result<Vec<Meeting>, PairRejection> {
     // 先证明来源、发布的交会数目、方向、两侧顺序和名义路幅接触范围。
     // 即便双方来源请求互证，也不能以此跳过已有几何对应。
-    let comparison = proximity::pair_with_widths(a, b, published_widths, work)
-        .map_err(PairRejection::Geometry)?;
+    let comparison = proximity::pair_with_shared_approach(
+        a,
+        b,
+        published_widths,
+        topology.shared_approach_chords,
+        work,
+    )
+    .map_err(PairRejection::Geometry)?;
     spend(work, comparison.meetings.len() + 1)?;
     let mut witnessed = PairTopology::default();
     for event in &comparison.meetings {
@@ -57,10 +64,12 @@ pub(super) fn compare_pair(
             }
             MeetingKind::Join => ([0., 1.], topology.b_then_a, &mut witnessed.b_then_a),
         };
+        // 共用来源车道的分流位置由交会证明绑定到各版共用段末端。
+        let at_shared_approach_end =
+            event.kind == MeetingKind::Split && topology.shared_approach_chords != [0; 2];
         if !authorized
             || *seen
-            || event.source != station
-            || event.published != station
+            || (!at_shared_approach_end && (event.source != station || event.published != station))
             || event.source_error != [0.; 2]
             || event.published_error != [0.; 2]
         {
@@ -120,6 +129,7 @@ mod tests {
         a_then_b: false,
         b_then_a: false,
         source_conflict: true,
+        shared_approach_chords: [0; 2],
     };
 
     #[test]
