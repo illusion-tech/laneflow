@@ -64,10 +64,8 @@ git config --bool --get laneflow.telemetry.enabled
 
 确认后由 Agent 自主依次执行（不要把命令列表甩给人工执行）：
 
-1. **检查并安装 `art`**：运行 `art --version`，要求不低于 `0.3.3`。正式数据仓只接受
-   `art` 0.3.0 及以后写出的 Schema 2 记录；`0.3.1` 及之前锁定的依赖带有安全公告，
-   且会把 Claude Code 重发的请求尝试一直计为待定。未安装或版本较旧时，从 crates.io
-   安装：
+1. **检查并安装 `art`**：运行 `art --version`，要求不低于 `0.3.3`。未安装或版本较旧时，
+   从 crates.io 安装：
    ```powershell
    cargo install agent-run-tracker --version 0.3.3 --locked
    art --version
