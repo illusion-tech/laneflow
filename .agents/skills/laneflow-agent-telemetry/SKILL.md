@@ -13,7 +13,7 @@ description: LaneFlow 仓库的 AI Agent 运行遥测（art）接入工作流。
 Run 生命周期、各来源的采集区间、待定计数与收尾以 ART 自带的可移植 Skill 为准，
 本 Skill 只写 LaneFlow 特有的规则与需要强调的要点，不抄录命令细节：
 
-3. [ART Skill][art-skill]（面向 `art 0.3.1`）及其[导入指南][art-ingestion]与
+3. [ART Skill][art-skill]（面向 `art 0.3.3`）及其[导入指南][art-ingestion]与
    [核对指南][art-reconciliation]
 
 进阶架构、SQLite 缓存原理与新适配器开发细节同样直接查阅工具正本
@@ -64,19 +64,17 @@ git config --bool --get laneflow.telemetry.enabled
 
 确认后由 Agent 自主依次执行（不要把命令列表甩给人工执行）：
 
-1. **检查并安装 `art`**：运行 `art --version`，要求不低于 `0.3.1`。正式数据仓只接受
-   `art` 0.3.0 及以后写出的 Schema 2 记录，旧版本写出的记录无法发布。未安装或版本
-   较旧时，按 [ART Skill][art-skill] 的安装步骤，在业务仓与数据仓之外的新目录检出
-   `v0.3.1` 标签指向的提交并核对完整提交 ID，再从该目录安装：
+1. **检查并安装 `art`**：运行 `art --version`，要求不低于 `0.3.3`。正式数据仓只接受
+   `art` 0.3.0 及以后写出的 Schema 2 记录；`0.3.1` 及之前锁定的依赖带有安全公告，
+   且会把 Claude Code 重发的请求尝试一直计为待定。未安装或版本较旧时，从 crates.io
+   安装：
    ```powershell
-   git clone --no-checkout https://github.com/illusion-tech/agent-run-tracker.git <art-src>
-   git -C <art-src> switch --detach v0.3.1
-   git -C <art-src> rev-parse HEAD
-   cargo install --locked --path <art-src> --force
+   cargo install agent-run-tracker --version 0.3.3 --locked
    art --version
    ```
-   ART 仓库使用 SHA-256 对象格式，Cargo 不能直接从该 Git 仓库安装，因此不使用
-   `cargo install --git`。
+   crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
+   Release。须从核对过的提交构建时，按 [ART Skill][art-skill] 的步骤检出 `v0.3.3`
+   标签指向的提交，再从该目录安装。
 2. **准备数据仓目录**：若目标数据仓目录不存在，自主执行 `git clone https://github.com/illusion-tech/laneflow-agent-runs <telemetry-root>`（或按用户指定路径初始化本地仓）。
 3. **初始化用户配置**（写入 `~/.config/art/config.json`，不污染 LaneFlow 仓库）：
    ```powershell
@@ -135,7 +133,8 @@ git config --bool --get laneflow.telemetry.enabled
    - `--finalize` 只用于已停止写入的会话日志。Claude Code 的预览与导入报告
      `pending_requests` / `pending_tools`；每个文件与区间最近一次报告都为零时，才能以
      完整覆盖收尾，否则以 `--completeness partial --gap-reason missing_response_records`
-     收尾，事后按同一区间补导。
+     收尾，事后按同一区间补导。被 Claude Code 重发的请求尝试在重发写入后即视为结束，
+     不计为待定。
    - 无法可靠划定本 Run 区间时，不得整文件导入，以 `partial` 与具体缺口原因收尾。
    - **任务结果（`--status`）与遥测完整度（`--completeness`）须分别表达**；无论成功、
      失败或取消都必须收尾。`art run end` 默认 `--completeness complete`，不会因缺少用量
@@ -174,6 +173,6 @@ git config --bool --get laneflow.telemetry.enabled
 - **绝不**把 `art` 运行结果、覆盖率或上传状态作为 LaneFlow PR 或合并队列的阻断检查。
 
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.1/skills/agent-run-tracker/SKILL.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.1/skills/agent-run-tracker/references/ingestion.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.1/skills/agent-run-tracker/references/reconciliation.md
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.3/skills/agent-run-tracker/SKILL.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.3/skills/agent-run-tracker/references/ingestion.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.3/skills/agent-run-tracker/references/reconciliation.md
