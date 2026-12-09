@@ -296,7 +296,7 @@ $$
 
 | 字段                                 | 取值范围 / 类型                                             | 作用                                                                           |
 | :----------------------------------- | :---------------------------------------------------------- | :----------------------------------------------------------------------------- |
-| `source`                             | 非空字符串（如 `codex_cli_jsonl`、`claude_code_otel`）      | 标识原始遥测出口或本地观测机制                                                 |
+| `source`                             | 非空字符串（如 `codex_cli_jsonl`、`claude_code_transcript`）| 标识原始遥测出口或本地观测机制                                                 |
 | `metric_mode`                        | `delta` \| `cumulative_snapshot`                            | 区分单次增量事件与会话/运行累计快照                                            |
 | `scope`                              | `request` \| `run_self` \| `run_tree` \| `session_total`    | 声明该数值覆盖的统计边界（是否含子 Agent 或整段历史会话）                      |
 | `completeness`                       | `complete` \| `partial` \| `unknown`（附可选 `gap_reason`） | 声明采集完整度及已知缺口原因（如请求被取消未回传 `usage`、Web 入口无导出接口） |
