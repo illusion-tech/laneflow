@@ -10,7 +10,13 @@ description: LaneFlow 仓库的 AI Agent 运行遥测（art）接入工作流。
 1. `docs/design/agent-run-telemetry.md`（冻结数据契约、`run_id` 语法、脱敏红线与仓库边界）
 2. `docs/reference/commit-convention.md` §6（`Harness:` / `Model:` / 可选 `Agent-Run:` 顺序与格式）
 
-进阶架构、SQLite 缓存原理与新适配器开发细节不抄入本 Skill，直接查阅工具正本：
+Run 生命周期、各来源的采集区间、待定计数与收尾以 ART 自带的可移植 Skill 为准，
+本 Skill 只写 LaneFlow 特有的规则与需要强调的要点，不抄录命令细节：
+
+3. [ART Skill][art-skill]（面向 `art 0.3.1`）及其[导入指南][art-ingestion]与
+   [核对指南][art-reconciliation]
+
+进阶架构、SQLite 缓存原理与新适配器开发细节同样直接查阅工具正本
 [`illusion-tech/agent-run-tracker`][agent-run-tracker]。
 
 ## 1. 触发时机与跨 worktree 三态开关
@@ -58,14 +64,19 @@ git config --bool --get laneflow.telemetry.enabled
 
 确认后由 Agent 自主依次执行（不要把命令列表甩给人工执行）：
 
-1. **检查并安装 `art`**：
+1. **检查并安装 `art`**：运行 `art --version`，要求不低于 `0.3.1`。正式数据仓只接受
+   `art` 0.3.0 及以后写出的 Schema 2 记录，旧版本写出的记录无法发布。未安装或版本
+   较旧时，按 [ART Skill][art-skill] 的安装步骤，在业务仓与数据仓之外的新目录检出
+   `v0.3.1` 标签指向的提交并核对完整提交 ID，再从该目录安装：
    ```powershell
+   git clone --no-checkout https://github.com/illusion-tech/agent-run-tracker.git <art-src>
+   git -C <art-src> switch --detach v0.3.1
+   git -C <art-src> rev-parse HEAD
+   cargo install --locked --path <art-src> --force
    art --version
    ```
-   若未安装，则自主执行安装：
-   ```powershell
-   cargo install --git https://github.com/illusion-tech/agent-run-tracker
-   ```
+   ART 仓库使用 SHA-256 对象格式，Cargo 不能直接从该 Git 仓库安装，因此不使用
+   `cargo install --git`。
 2. **准备数据仓目录**：若目标数据仓目录不存在，自主执行 `git clone https://github.com/illusion-tech/laneflow-agent-runs <telemetry-root>`（或按用户指定路径初始化本地仓）。
 3. **初始化用户配置**（写入 `~/.config/art/config.json`，不污染 LaneFlow 仓库）：
    ```powershell
@@ -80,16 +91,28 @@ git config --bool --get laneflow.telemetry.enabled
 
 若因网络、权限等外部环境受限确实无法自动完成某一步，明确告知阻塞点与原因，并继续完成主任务（遥测永不阻断主仓开发）。
 
-## 3. 标准任务生命周期（`art` 核心命令速查）
+## 3. 标准任务生命周期
 
 `art` 通过 `<git-dir>/art/active-run.json` 维护每个 worktree 独立的活跃 Run 状态，多 worktree 并行开发互不干扰。
+各步骤的完整命令与前置核对按 [ART Skill][art-skill] 执行，以下为 LaneFlow 的约定与必须
+注意的要点。
 
-1. **开工启动 Run 并固定日志边界**：
+1. **开工启动 Run 并记录采集边界**：
    ```powershell
-   art run start --task gh:illusion-tech/laneflow#<issue> --role <implementation|review|research|verification|triage> --harness <harness_id> --harness-version <ver>
+   art --json run status
+   art --json run start --task gh:illusion-tech/laneflow#<issue> --role <implementation|review|research|verification|triage> --harness <harness_id> --harness-version <ver>
    ```
-   记录返回的 `run_<26 位小写 Crockford Base32 ULID>`（也可随时通过 `art run status --json` 读取）。
-   **跨任务复用同一会话时（遵守 `docs/design/agent-run-telemetry.md` §2.2）**：必须在开工时同步记录来源会话标识与起始游标/基线（如 Antigravity 记录起始 `step_index` 或起始毫秒时间戳），作为收尾切片边界，禁止在收尾时把整份历史会话日志重复导入新 Run。
+   - 仅在 `active` 为 `null` 时启动；记录返回的 `run_id`（`run_<26 位小写 Crockford Base32 ULID>`），
+     也可随时通过 `art --json run status` 读取。
+   - **Claude Code 的 `--harness-version` 是会话引擎版本**：取本会话转录中最后一条带
+     `version` 的记录，在 `art run start` 之前读取。它不是 Desktop 应用版本；
+     `claude --version` 报告的是安装的 CLI，可能与 Desktop 会话的引擎不同。
+   - **采集边界在 Run 起点之前**：执行 `art run start` 的请求本身属于本 Run，且早于
+     `started_at_ms` 开始。开工时在本地记录来源会话与本任务首个请求的边界，不能以
+     Run 起点代替：Claude Code 记本任务首条提示的时间（一条提示承载多项任务时，记经
+     核对的首个请求开始时间）；Antigravity 记首个请求的 `step_index` 或时间；Codex
+     Desktop 记原生 ordinal。同一会话跨多任务时遵守 `docs/design/agent-run-telemetry.md`
+     §2.2，禁止在收尾时把整份历史会话日志导入新 Run。
 2. **提交写入 `Agent-Run:` 并关联 OID**：
    - 在 commit message 的末尾 trailer 段，将 `Agent-Run: <run_id>` 紧跟写在 `Model:` 的下一行、`Refs:` / `Closes:` 之前：
      ```text
@@ -102,29 +125,22 @@ git config --bool --get laneflow.telemetry.enabled
      ```powershell
      art run link-commit
      ```
-3. **按本 Run 边界导入日志与收尾**：
-   - 若当前 Harness 已有受支持适配器，先干跑脱敏校验再导入，且**必须限定为本 Run 的日志范围**（同一会话跨多任务时严禁整文件重导）：
-     - **Antigravity**（支持 `--from-step` / `--to-step` 或 `--since-ms` / `--until-ms` 切片，会话终止/中止时按需附加 `--finalize`）：
-       ```powershell
-       art ingest inspect antigravity --file <log-file> --from-step <N> --to-step <M>
-       art ingest antigravity --file <log-file> --from-step <N> --to-step <M>
-       ```
-       （按时间切片时改用 `--since-ms <MS> --until-ms <MS>`。）
-     - **Codex / Claude Code**（当前 `art v0.2.1` 正式 `ingest` 不接受上述切片参数，须传入已限定为本 Run 范围的独立会话日志或已切分输入及必要基线）：
-       ```powershell
-       art ingest inspect <codex|claude-code> --file <run-scoped-log-file>
-       art ingest <codex|claude-code> --file <run-scoped-log-file>
-       ```
-     若跨任务长会话无法可靠划定或切分本 Run 边界，不得盲目整文件导入，应显式以 `--completeness partial --gap-reason <reason>` 收尾并记录缺口。
-   - **任务结果（`--status`）与遥测完整度（`--completeness`）须分别表达**（`art run end` 默认 `--completeness complete`，不会因缺少用量而自动降级）：
-     - 已完整导入本 Run 日志的常规收尾（**无论成功、失败或取消都必须记录**）：
-       ```powershell
-       art run end --status <succeeded|failed|cancelled|aborted|incomplete>
-       ```
-     - 当前 Harness 尚无适配器时，不伪造 token，收尾时**必须显式写入完整度与缺口原因**，并执行第 4 节建单跟踪：
-       ```powershell
-       art run end --status <succeeded|failed|cancelled|aborted|incomplete> --completeness partial --gap-reason unsupported_harness_adapter
-       ```
+3. **按本 Run 的区间导入日志与收尾**：按 [ART 导入指南][art-ingestion]先预览、再以完全
+   相同的区间与选项导入，要点如下：
+   - Claude Code 用 `--since-ms` / `--until-ms`，按请求起点选择，回复与工具随请求归属；
+     下界取第 1 步记录的边界。任务在上下文用尽后的续接会话中继续时，上一会话的文件按
+     其自身区间导入，新文件从它自己写入的首条提示开始。
+   - Codex Desktop 用 `--from-ordinal` / `--to-ordinal`；Antigravity 用 `--from-step` /
+     `--to-step` 或 `--since-ms` / `--until-ms`。
+   - `--finalize` 只用于已停止写入的会话日志。Claude Code 的预览与导入报告
+     `pending_requests` / `pending_tools`；每个文件与区间最近一次报告都为零时，才能以
+     完整覆盖收尾，否则以 `--completeness partial --gap-reason missing_response_records`
+     收尾，事后按同一区间补导。
+   - 无法可靠划定本 Run 区间时，不得整文件导入，以 `partial` 与具体缺口原因收尾。
+   - **任务结果（`--status`）与遥测完整度（`--completeness`）须分别表达**；无论成功、
+     失败或取消都必须收尾。`art run end` 默认 `--completeness complete`，不会因缺少用量
+     而自动降级。当前 Harness 尚无适配器时，不伪造 token，以
+     `--completeness partial --gap-reason unsupported_harness_adapter` 收尾并执行第 4 节建单跟踪。
 4. **PR 经 Merge Queue Rebase 合入 `main` 后回填并按策略发布**：
    ```powershell
    art sync pr --pr <pr_number> --pr-range <base>..<pr_head> --main-range <main_before>..<main_after> --task gh:illusion-tech/laneflow#<issue>
@@ -155,6 +171,9 @@ git config --bool --get laneflow.telemetry.enabled
 
 - **绝不**把原始运行 JSONL、SQLite 缓存（`telemetry.db`）、本机绝对路径或实付账单写入 LaneFlow 主仓或公开数据仓。
 - **绝不**在 commit message 中写入 token、耗时、费用或 `Effort:` 等易变汇总值。
-- **绝不**把 `art` 运行结果、覆盖率或上传状态作为 LaneFlow PR 或合并队列的阻断门禁。
+- **绝不**把 `art` 运行结果、覆盖率或上传状态作为 LaneFlow PR 或合并队列的阻断检查。
 
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.1/skills/agent-run-tracker/SKILL.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.1/skills/agent-run-tracker/references/ingestion.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.1/skills/agent-run-tracker/references/reconciliation.md
