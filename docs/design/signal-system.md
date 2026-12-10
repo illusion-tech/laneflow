@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-signal-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-10"
 summary = "定义固定时制信号、门控与车辆合规。"
 scope = "Signals 静态领域、fixed-time runtime、车辆合规与性能边界。静态信号数据由编译器 / 共享静态路网承载。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1723"]
 related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0009", "adr-0017", "adr-0028", "architecture", "design-parking-system", "design-road-junction-model", "design-route-system", "design-signalized-corridor-protected-turning", "design-traffic-runtime-integer-geometry", "design-vehicle-following", "roadmap"]
 +++
 
@@ -392,6 +392,7 @@ Signals 行为由 `TrafficWorld` 与编译器原生有类型模块覆盖。
 - 红灯掉头：在 StopLine 前的拓扑分叉，或由 policy 判断专用 ManeuverPath；
 - 右转专用通道：独立 edge/path，绑定独立 group、`none` 或显式让行策略；
 - 无保护左转/让行绿灯：permissive indication + conflict set + gap acceptance；
+- 同一信号组按相位切换保护与许可：门合规规则的[按相位解释][right-of-way-phased]，SignalAspect 不增加保护等级；
 - 无信号优先级：独立 priority/sign/jurisdiction policy，不伪装成 SignalGroup；
 - 中段 StopLine：未来扩展 `edgeProgress`，或继续通过拆 edge authoring。
 
@@ -424,3 +425,4 @@ group-controlled entry ManeuverGate 和 authoring compatibility matrix。该 pro
 [waiting-zone]: waiting-zone-conflict-right-of-way.md
 [waiting-zone-red-turn]: waiting-zone-conflict-right-of-way.md#621-中国机动车红灯右转的最小策略
 [protected-turning]: signalized-corridor-protected-turning.md
+[right-of-way-phased]: traffic-runtime-right-of-way-policy.md#34-按相位解释1723

@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-right-of-way-policy"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-10"
 summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723"]
 related = ["design-waiting-zone-conflict-right-of-way"]
 +++
 
@@ -17,6 +17,7 @@ related = ["design-waiting-zone-conflict-right-of-way"]
 ## 适用边界与依据
 
 本文定义路权策略与正式冲突仲裁。§3.3 的本拍有效法规决定已随 #1272 实现交付。
+§3.4 的按相位解释由 #1723 冻结，尚待实施。
 
 设计依据： ADR 0009、0019、0025、0028、0029；
 [`waiting-zone-conflict-right-of-way.md`][waiting-zone] §6
@@ -103,12 +104,12 @@ locator；两者同时缺失即编译失败。仅在策略中存在未被规则�
 
 ### 2.3 成员输入
 
-| 成员       | 字段                                                                                                   | 约束                                                                                    |
-| ---------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| 依据       | `evidenceKey, locator, description?`                                                                   | 只读来源；非空 locator 不触发网络抓取                                                   |
-| 间隙参数   | `profileKey, parameterVersion, minimumLeadGapMs, minimumLagGapMs, clearanceBufferMs`                   | 三项均为 `u64` 毫秒，允许零；无隐式数值默认                                             |
-| 通行流规则 | `ruleKey, stream, participantClasses?, priority:i32, yieldToStreams[], gapProfileKey?, evidenceKeys[]` | class 省略为 fallback、显式空集拒绝；yield 有项时必须绑定局部 gap profile，空时必须省略 |
-| 门合规规则 | `ruleKey, gate, participantClasses?, interpretation, prohibition, evidenceKeys[]`                      | class 同上；interpretation 与 prohibition 是 §3 的封闭枚举                              |
+| 成员       | 字段                                                                                                                       | 约束                                                                                      |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 依据       | `evidenceKey, locator, description?`                                                                                       | 只读来源；非空 locator 不触发网络抓取                                                     |
+| 间隙参数   | `profileKey, parameterVersion, minimumLeadGapMs, minimumLagGapMs, clearanceBufferMs`                                       | 三项均为 `u64` 毫秒，允许零；无隐式数值默认                                               |
+| 通行流规则 | `ruleKey, stream, participantClasses?, priority:i32, yieldToStreams[], gapProfileKey?, evidenceKeys[]`                     | class 省略为 fallback、显式空集拒绝；yield 有项时必须绑定局部 gap profile，空时必须省略   |
+| 门合规规则 | `ruleKey, gate, participantClasses?, interpretation, prohibition, evidenceKeys[], protectedPhases[]?, permissivePhases[]?` | class 同上；interpretation 与 prohibition 是 §3 的封闭枚举；两组相位只用于代码 6，见 §3.4 |
 
 所有集合拒绝重复引用；canonicalization 对集合按稳定身份或局部 key 排序。顺序不
 承载让行优先级。引用不存在、非法值、重复 key、来源未导入均按现行 compiler
@@ -130,6 +131,9 @@ Uncontrolled 候选，`D` 为 DenyAndStop。
 | 3    | `CnCircularRightTurn`        | Group，适用的普通圆形灯 | Y   | D   | Y   |
 | 4    | `DirectionalRightProtected`  | Group，适用的右转方向灯 | D   | D   | P   |
 | 5    | `DirectionalRightPermissive` | Group，适用的右转方向灯 | D   | D   | Y   |
+| 6    | `PhasedGroup`                | Group                   | D   | D   | P/Y |
+
+代码 6 的绿灯结果按 §3.4 逐相位取 P 或 Y，黄灯困境区沿用的保护等级同样按该节导出。
 
 当前 `MovementInput` 只有引道身份，没有转向分类。本次在两个正式来源及共同模块中
 增加可选机动方向（`ManeuverDirection`），闭合值为 `Straight=0, Left=1, Right=2,
@@ -144,7 +148,7 @@ UTurn=3`；缺字段表示未声明，不能推断为直行或右转。方向是
 灯型声明在同一共享静态路网的整个 Gate 范围内必须一致，不能按 policy 或车型改变物理事实。
 编译器汇总所有策略中指向该 Gate 的门规则，代码 3 声明圆形灯，代码 4/5 声明右转
 方向灯；两类声明并存即拒绝，即使分属不同 class、策略或被 specificity 遮蔽。
-代码 1/2 不声明灯型，也不能覆盖已有声明；代码 0 与 Group 绑定不相容，仍按绑定
+代码 1/2/6 不声明灯型，也不能覆盖已有声明；代码 0 与 Group 绑定不相容，仍按绑定
 检查拒绝。Protected/Permissive 与车型禁令可以不同，均不改变 Gate 的物理灯型。
 该校验独立于 protected coherence，在共同编译管线及受检 LFCA 的共享静态路网构建中执行；
 不新增灯具实体或另一份可与规则矛盾的持久化灯型表。
@@ -212,6 +216,96 @@ Waiting、ParkingStop、RouteEnd 或 no-overlap 约束。
 Permissive 的黄灯困境区车辆面对具有优先权、尚未占用冲突格的接近车辆时仍受
 让行间隙判定。清空与准入边界见 `signal-system.md` §6 与
 `traffic-runtime-vehicle-placement.md`。
+
+### 3.4 按相位解释（#1723）
+
+**问题。** 同一信号组在一个周期的不同绿灯相位，可以分别给出保护放行和许可放行，
+而可见灯色始终为绿。SUMO 来源以同一 link 在不同相位的 `G` 与 `g` 记录这种差别，
+不记录灯面形状。代码 1、2 对整个 Gate 固定一种保护等级，写成任一种都会改变来源
+语义：全写保护会让 `g` 时段跳过让行间隙求值，并被保护一致性检验拒绝；全写许可会丢失
+`G` 时段的保护等级。固定 LuST 的 2,341 条受控机动中有 411 条属于这种情况，其保护绿
+均为单段 6 s；各控制器的相位数最多为 14。来源统计与统一写许可的差异见
+[#1723 核实记录][issue-1723-verification]。
+
+**声明。** 代码 6 `PhasedGroup` 在门合规规则上携带两组信号相位引用：
+`protectedPhases` 与 `permissivePhases`。代码 6 必须同时携带两组且均非空；代码 0–5
+必须两组都省略。两组按 SignalPhase 稳定身份引用，必须满足：
+
+1. 每个相位都属于本 Gate 所绑定信号组的所属控制器；
+2. 该信号组在每个被引用相位中的灯态为绿；
+3. 两组之间无交集，组内无重复；
+4. 两组的并集恰为该信号组在其控制器中全部为绿的相位。
+
+全部绿灯相位同为保护或同为许可时，只能写代码 1 或 2，不接受只有一组的代码 6；
+同一语义因此只有一种规范表达。规则按策略集、Gate 与参与者类别作用，与代码 1、2
+相同；不同策略或类别可以给出不同的相位划分。代码 6 不声明灯型，灯型一致性检验
+按代码 1、2 处理；不新增灯具实体，SignalGroup 仍只提供灯色，SignalAspect 不增加
+保护等级。来源未记录灯面形状时，不以箭头灯推断保护时段。
+
+相位以稳定身份引用。重排控制器的相位不改变规则含义；删除、拆分或新增绿灯相位后，
+未同步更新的规则在编译时拒绝，不自动补齐或沿用旧划分。共同编译管线和受检 LFCA 的
+共享静态路网构建分别执行上述检查。
+
+**相位保护等级表。** 共享静态路网构建为每条代码 6 的解析规则派生一张按控制器相位
+位置索引的保护等级表，不写入 LFCA：
+
+- 绿灯相位取所在集合的等级；
+- 黄灯相位沿周期向前跳过连续黄灯，取最近一个绿灯相位的等级，作为 §3.3 困境区沿用的
+  保护等级；向前先遇到红灯的黄灯相位使该规则拒绝；
+- 红灯相位为 DenyAndStop，独立禁令照常生效。
+
+**运行时决定。** 代码 6 的门决定输入为解释类型、灯色，以及信号组所属控制器在求值
+时刻的相位位置。灯色与相位位置取自同一时刻；拍初与拍末决定、放行时刻预估、困境区
+判定、生成与恢复都遵守这一点。相位位置由已提交的时钟与静态时制重建，不新增每世界
+状态，运行时快照与存档内容不变。“灯色不变、保护等级改变”的相位切换必须得到与灯色
+变化同等的处理，任何按灯色变化失效的缓存或提前返回，都须同时以相位边界失效。
+
+**保护一致性。** 现行检验以“门 × 相位”为粒度：代码 1、4 的门在其信号组全部绿灯
+相位受保护，代码 6 的门只在 `protectedPhases` 中的相位受保护。同一冲突区内受保护的
+门须属同一控制器，且任一相位不得同时保护两个门；其余规则不变。
+
+**不改变的内容。** 通行流规则的让行关系仍是静态的；保护候选仍只跳过让行间隙求值，
+冲突占用、预约、下游空间与 no-overlap 照常生效。内部等候点的义务和已入场车辆的占用
+不随入口相位变化。来源在同相均为 `G` 时仍声明让行的机动（固定 LuST 中为 `-30132`
+请求 13 与 `-25286` 请求 15）不由本节处理；转换器不得为通过检验而静默改写这类关系，
+须按单独裁定处理。
+
+**线格式与版本。** 本节冻结以下增量，规范制品格式由实施 PR 同步回写：
+
+| 位置                                     | 增量                                                                                                                                                 |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LFCA `PolicyGateRule(0x0005)`            | `8:protectedPhases:OrdinalVectorU32:O, 9:permissivePhases:OrdinalVectorU32:O`；按 SignalPhase 稳定身份严格递增；`interpretation` 闭合值 `0..=6`      |
+| LFSD `GateRule` 成员值                   | `8:protectedPhases:Bytes?, 9:permissivePhases:Bytes?`，编码为 `count:u32_le \|\| StableRefV1[count]`，只允许 SignalPhase，按 StableId 字节序严格递增 |
+| LFRE `PolicyGateRule`                    | `6 protected_phases:[string]?, 7 permissive_phases:[string]?`，为 SignalPhase 引用；`GateInterpretation` 增加 `PhasedGroup = 6`                      |
+| LFSM container 44 `PolicyGateRule[0..7]` | 新增单步字段路径 `(0,44,6)`、`(0,44,7)`；不新增 container，成员内路径仍止于完整字段                                                                  |
+
+版本轴：`canonicalFormatVersion` 9→10、`constraintContractVersion` 3→4、
+`staticExecutionContractVersion` 5→6、LFSM 10→11、LFSD 8→9、LFRE 与道路编辑前端
+9→10、合成前端 6→7。Identity、NetworkRevision 派生和 LFCP 不变；不新增运行时状态，
+快照相关版本不因本节升级，实施时按[快照合同][runtime-snapshot]核对。旧读取器同批次
+替换，不写转换器、不双写，按 1.0 前规则重新生成参考制品。
+
+**已否决的表示。**
+
+- 在信号相位状态上携带保护等级：违反“信号组只提供灯色”的分层，并形成一份可与门
+  合规规则矛盾的持久化表。
+- 按左转箭头灯与圆形灯拆分信号组：来源没有灯面事实，会改变原信号程序与可见灯色的
+  对照关系。
+- 统一按许可表达混合机动：核实显示，389 条在保护时段起步时会受残留对手的间隙检查
+  推迟，`-30132` 请求 13 的让行位置改变，不是等价改写。
+
+**验收。**
+
+- 两前端对代码 6 输出同一规范结果；字段存在性、覆盖缺失、非绿相位、其他控制器的
+  相位、重复、交集、只有一组、黄灯前无绿灯均在编译和受检读回两处拒绝。
+- 同一冲突区的两个门在同一相位都受保护时拒绝，保护相位不重叠时通过。
+- 运行时用一个在保护与许可之间切换的入口门，覆盖同一接近对手在两种绿灯下的不同结果、
+  相位边界、灯色不变而保护等级改变的切换、黄灯可停与不可停时沿用的保护等级、红灯、
+  存档恢复和同修订回放。
+- LFSD 覆盖只改相位划分的 Modify 与相位重排后投影不变；LFSM 覆盖两条新增字段路径。
+- 正式编译入口出具并读回同时含保护绿与许可绿的 LFCA，按同一机动与来源相位核对
+  `-10130` 请求 12，以及 `joinedS_0` 相位 4→5、`joinedS_1` 相位 0→1 的同灯色换资格
+  样本。
 
 ## 4. LFCA 与共享静态路网
 
@@ -938,3 +1032,4 @@ GitHub 中对应的验收及合并证据为准。
 [corridor-population]: signalized-corridor-population.md
 [portable-artifact-fields]: portable-canonical-artifact.md#53-字段变化分类
 [runtime-snapshot]: traffic-runtime-snapshot.md
+[issue-1723-verification]: https://github.com/illusion-tech/laneflow/issues/1723#issuecomment-7565983873

@@ -657,6 +657,14 @@ definition = "交通参与单元、通行定义、控制器时钟、预约、占
 references = [{ document = "design-traffic-runtime-shared-consumption" }]
 
 [[terms]]
+id = "phased-gate-interpretation"
+name = "按相位解释"
+english_aliases = ["phased gate interpretation"]
+domains = ["runtime"]
+definition = "门合规规则按信号相位分别声明绿灯产生保护候选或许可候选的解释类型；同一信号组的可见灯色不变时保护等级也可随相位改变，不是灯色、灯面或灯具事实。"
+references = [{ document = "design-traffic-runtime-right-of-way-policy" }]
+
+[[terms]]
 id = "physical-row"
 name = "物理行"
 english_aliases = ["Physical Row"]
