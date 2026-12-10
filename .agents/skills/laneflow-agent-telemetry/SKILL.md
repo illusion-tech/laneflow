@@ -8,7 +8,7 @@ description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查
 本 Skill 只写 LaneFlow 的约定和容易出错的要点。命令的完整参数与前置核对以 ART
 自带的 Skill 为准：
 
-- [ART Skill][art-skill]（面向 `art 0.3.3`）、[导入指南][art-ingestion]、
+- [ART Skill][art-skill]（面向 `art 0.4.0`）、[导入指南][art-ingestion]、
   [核对指南][art-reconciliation]
 - `docs/design/agent-run-telemetry.md`：数据契约、`run_id` 语法、脱敏要求与仓库边界
 - `docs/reference/commit-convention.md` §6：`Harness:` / `Model:` / `Agent-Run:` 的顺序与格式
@@ -63,14 +63,14 @@ git config --bool --get laneflow.telemetry.enabled
 
 然后依次执行：
 
-1. **安装 `art`**：`art --version` 要求不低于 `0.3.3`。未安装或版本较旧时：
+1. **安装 `art`**：`art --version` 要求不低于 `0.4.0`。未安装或版本较旧时：
 
    ```powershell
-   cargo install agent-run-tracker --version 0.3.3 --locked
+   cargo install agent-run-tracker --version 0.4.0 --locked
    ```
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
-   Release。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.3.3` 标签
+   Release。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.4.0` 标签
    指向的提交再安装。
 2. **准备数据仓**：目录不存在时克隆
    `https://github.com/illusion-tech/laneflow-agent-runs`，或按开发人员指定的路径初始化。
@@ -203,6 +203,6 @@ art report doctor
 - 不把 `art` 的运行结果、覆盖率或发布状态作为 LaneFlow PR 或 Merge Queue 的阻断检查。
 
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.3/skills/agent-run-tracker/SKILL.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.3/skills/agent-run-tracker/references/ingestion.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.3.3/skills/agent-run-tracker/references/reconciliation.md
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.4.0/skills/agent-run-tracker/SKILL.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.4.0/skills/agent-run-tracker/references/ingestion.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.4.0/skills/agent-run-tracker/references/reconciliation.md
