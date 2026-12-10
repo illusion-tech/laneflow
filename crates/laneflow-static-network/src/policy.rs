@@ -375,6 +375,9 @@ impl<'a> PolicyView<'a> {
     /// `PhasedGroup` 换算为 `ProtectedGroup` 或 `PermissiveGroup`：绿灯相位取所在集合，
     /// 黄灯相位沿用向前最近绿灯相位的等级，红灯相位的结果不影响停车决定。其余解释原样
     /// 返回。位置超出该规则控制器的相位数时返回 `None`，调用方失败关闭。
+    ///
+    /// 前置条件：`rule` 须由本视图的 [`Self::gate`] 取得。规则只记录其保护标志在共享
+    /// 修订中的区间，传入另一修订或另一份策略的规则时结果没有意义。
     #[must_use]
     pub fn gate_interpretation_at(
         self,

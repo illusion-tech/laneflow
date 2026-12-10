@@ -10,24 +10,32 @@ pub(super) struct PhaseTables {
     pub(super) ranges: Vec<RangeU32>,
 }
 
+/// 组在相位中的灯态；按访问的状态条目逐项计入工作预算。
 fn aspect(
     traffic: &SharedTrafficNetwork,
     phase: SignalPhaseOrdinal,
     group: SignalGroupOrdinal,
+    budget: &mut Budget<'_>,
 ) -> Result<Option<SignalAspect>, BuildError> {
-    Ok(traffic
+    for (state_group, aspect) in traffic
         .relations()
         .signal_phase(phase)
         .ok_or(INVALID)?
         .states()
-        .find(|(g, _)| *g == group)
-        .map(|(_, aspect)| aspect))
+    {
+        budget.charge_work(1)?;
+        if state_group == group {
+            return Ok(Some(aspect));
+        }
+    }
+    Ok(None)
 }
 
 /// 检查两组相位的归属、灯色、相交、完整覆盖与黄灯前驱，并追加该规则的保护标志。
 ///
-/// 绿灯相位取所在集合；黄灯沿周期向前跳过连续黄灯，沿用最近绿灯；红灯记为不受保护。
-/// `marks` 为调用方复用的暂存，长度不小于控制器相位数。
+/// 每个相位的灯态只查找一次。绿灯相位取所在集合；黄灯沿周期向前跳过连续黄灯，沿用
+/// 最近绿灯；红灯记为不受保护。黄灯等级由沿周期的两遍顺序扫描导出，工作量与相位数
+/// 成线性。`marks` 为调用方复用的暂存，长度不小于控制器相位数。
 pub(super) fn append(
     traffic: &SharedTrafficNetwork,
     group: SignalGroupOrdinal,
@@ -47,52 +55,53 @@ pub(super) fn append(
         .signal_controller(controller)
         .ok_or(INVALID)?
         .phases();
-    let marks = marks.get_mut(..phases.len()).ok_or(INVALID)?;
+    let length = phases.len();
+    let marks = marks.get_mut(..length).ok_or(INVALID)?;
     marks.fill(0);
+    let mut aspects = budget.allocate(length as u64, true)?;
+    for phase in phases.iter() {
+        aspects.push(aspect(traffic, *phase, group, budget)?);
+    }
     for (tag, mark) in [(8, 1_u8), (9, 2_u8)] {
         for raw in ordinals(checked_ordinal_vector(row, tag, S)?) {
-            budget.charge_work(phases.len() as u64)?;
+            budget.charge_work(length as u64)?;
             let phase = SignalPhaseOrdinal::from_raw(raw);
             let position = phases
                 .iter()
                 .position(|p| *p == phase)
                 .ok_or_else(|| fail(policy, V::PhaseCoverage))?;
-            if aspect(traffic, phase, group)? != Some(SignalAspect::Green) || marks[position] != 0 {
+            if aspects[position] != Some(SignalAspect::Green) || marks[position] != 0 {
                 return Err(fail(policy, V::PhaseCoverage));
             }
             marks[position] = mark;
         }
     }
-    let length = phases.len();
-    let mut aspects = budget.allocate(length as u64, true)?;
-    for (position, phase) in phases.iter().enumerate() {
-        budget.charge_work(1)?;
-        let value = aspect(traffic, *phase, group)?;
-        if (value == Some(SignalAspect::Green)) != (marks[position] != 0) {
-            return Err(fail(policy, V::PhaseCoverage));
-        }
-        aspects.push(value);
-    }
     for position in 0..length {
         budget.charge_work(1)?;
+        if (aspects[position] == Some(SignalAspect::Green)) != (marks[position] != 0) {
+            return Err(fail(policy, V::PhaseCoverage));
+        }
+    }
+    // 第一遍确定进入周期时最近的非黄灯相位，第二遍按位置顺序写出标志。两组非空
+    // 保证周期内有绿灯，第二遍中每个黄灯的前驱都已被扫描。
+    let mut last_green = None;
+    for step in 0..length * 2 {
+        budget.charge_work(1)?;
+        let position = step % length;
         let protected = match aspects[position] {
-            Some(SignalAspect::Green) => marks[position] == 1,
-            Some(SignalAspect::Yellow) => {
-                // 两组非空保证周期内有绿灯，回溯必然终止。
-                let mut back = position;
-                loop {
-                    budget.charge_work(1)?;
-                    back = (back + length - 1) % length;
-                    match aspects[back] {
-                        Some(SignalAspect::Yellow) => continue,
-                        Some(SignalAspect::Green) => break marks[back] == 1,
-                        _ => return Err(fail(policy, V::YellowPredecessor)),
-                    }
-                }
+            Some(SignalAspect::Green) => {
+                last_green = Some(marks[position] == 1);
+                last_green
             }
-            _ => false,
+            Some(SignalAspect::Yellow) => last_green,
+            _ => {
+                last_green = None;
+                Some(false)
+            }
         };
-        flags.push(protected);
+        if step >= length {
+            flags.push(protected.ok_or_else(|| fail(policy, V::YellowPredecessor))?);
+        }
     }
     Ok(())
 }

@@ -43,7 +43,20 @@ fn ordered_unit(
     order: Option<&[usize]>,
     policy: impl FnOnce(&CompileProfile, &mut CompilationUnitBuilder) -> Result<(), DiagnosticBundle>,
 ) -> Result<CompilationOutput, DiagnosticBundle> {
-    let limits = CompileProfile::single_network_10k_stable_entities();
+    limited_unit(
+        CompileProfile::single_network_10k_stable_entities(),
+        phases,
+        order,
+        policy,
+    )
+}
+
+fn limited_unit(
+    limits: CompileProfile,
+    phases: &[[SignalAspect; 2]],
+    order: Option<&[usize]>,
+    policy: impl FnOnce(&CompileProfile, &mut CompilationUnitBuilder) -> Result<(), DiagnosticBundle>,
+) -> Result<CompilationOutput, DiagnosticBundle> {
     let topology = topology(&limits, phases, order);
     let mut unit = CompilationUnitBuilder::new(limits.clone());
     unit.add_road_editing_module(
@@ -114,6 +127,79 @@ pub(crate) fn phased_lfca() -> Box<[u8]> {
         .canonical_artifact()
         .bytes()
         .into()
+}
+
+/// 组 a 在 `phase`、`phase-2` 绿灯，其后接 `yellows` 个连续黄灯相位；组 b 在 `phase`、
+/// `phase-1` 绿灯，黄灯相位中为红灯。
+fn yellow_chain(yellows: usize) -> Vec<[SignalAspect; 2]> {
+    let mut phases = vec![[G, G], [R, G], [G, R]];
+    phases.resize(3 + yellows, [Y, R]);
+    phases
+}
+
+/// a 在 `phase-2`、b 在 `phase-1` 受保护，二者在 `phase` 许可。
+fn yellow_chain_rules() -> Mutate {
+    gates([
+        (P, Some(&["phase-2"]), Some(&["phase"])),
+        (P, Some(&["phase-1"]), Some(&["phase"])),
+    ])
+}
+
+fn yellow_chain_output(
+    yellows: usize,
+    limits: CompileProfile,
+) -> Result<CompilationOutput, DiagnosticBundle> {
+    let mutate = yellow_chain_rules();
+    limited_unit(limits, &yellow_chain(yellows), None, |limits, unit| {
+        unit.add_synthetic_module(synthetic_policy(limits, mutate)?)?;
+        Ok(())
+    })
+}
+
+/// 黄灯链程序的合法 LFCA，供共享静态路网核对读回的工作预算。
+pub(crate) fn yellow_chain_lfca(yellows: usize) -> Box<[u8]> {
+    let output = yellow_chain_output(
+        yellows,
+        CompileProfile::single_network_10k_stable_entities(),
+    )
+    .unwrap();
+    emit(&output, PortableDiffBase::Genesis)
+        .canonical_artifact()
+        .bytes()
+        .into()
+}
+
+#[test]
+fn phase_validation_work_is_linear_in_yellow_runs_and_fully_charged() {
+    let work = |yellows| {
+        yellow_chain_output(
+            yellows,
+            CompileProfile::single_network_10k_stable_entities(),
+        )
+        .unwrap()
+        .metrics()
+        .policy_validation_work_units()
+    };
+    let [w8, w16, w32] = [8, 16, 32].map(work);
+    // 黄灯前驱由线性扫描导出，每次灯态访问都计费：工作量随黄灯数等差增长。
+    assert!(w16 > w8);
+    assert_eq!(w32 - w16, 2 * (w16 - w8));
+    // 预算收紧一单位即拒绝，恰好等于实际工作量时接受。
+    let limited = |units: u64| {
+        CompileProfile::single_network_10k_stable_entities()
+            .with_test_policy_work_limit(u32::try_from(units).unwrap())
+    };
+    let Err(error) = yellow_chain_output(32, limited(w32 - 1)) else {
+        panic!("预算收紧后必须拒绝");
+    };
+    assert!(matches!(
+        error.diagnostics()[0].payload(),
+        DiagnosticPayload::CompileLimitExceeded {
+            dimension: CompileLimitDimension::PolicyValidationWorkUnits,
+            ..
+        }
+    ));
+    yellow_chain_output(32, limited(w32)).unwrap();
 }
 
 #[test]
