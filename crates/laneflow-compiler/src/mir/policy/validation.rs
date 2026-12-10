@@ -492,13 +492,18 @@ fn phased_violation(
     let phases = mir.signal_controllers[controller.index()]
         .phases
         .as_usize_range();
-    let aspect = |phase: usize| {
-        mir.signal_phase_states[mir.signal_phases[phase].states.as_usize_range()]
-            .iter()
-            .find(|state| state.signal_group == group)
-            .map(|state| state.aspect)
+    // 灯态查找按访问的状态条目逐项计费。
+    let aspect = |phase: usize, work: &mut WorkBudget| {
+        for state in &mir.signal_phase_states[mir.signal_phases[phase].states.as_usize_range()] {
+            work.charge(1)?;
+            if state.signal_group == group {
+                return Ok::<_, DiagnosticBundle>(Some(state.aspect));
+            }
+        }
+        Ok(None)
     };
-    work.charge((phases.len() as u64).saturating_mul(2) + rule.phase_count() as u64)?;
+    let length = phases.len();
+    work.charge((length as u64).saturating_mul(3) + rule.phase_count() as u64)?;
     for phase in rule
         .protected_phases
         .iter()
@@ -507,7 +512,7 @@ fn phased_violation(
     {
         let index = phase.index();
         if !phases.contains(&index)
-            || aspect(index) != Some(SignalAspect::Green)
+            || aspect(index, work)? != Some(SignalAspect::Green)
             || marks[index] == stamp
         {
             return Ok(Some(V::PhaseCoverage));
@@ -515,25 +520,24 @@ fn phased_violation(
         marks[index] = stamp;
     }
     for index in phases.clone() {
-        let green = aspect(index) == Some(SignalAspect::Green);
+        let green = aspect(index, work)? == Some(SignalAspect::Green);
         if green != (marks[index] == stamp) {
             return Ok(Some(V::PhaseCoverage));
         }
     }
-    // 黄灯沿周期向前跳过连续黄灯，须先遇到绿灯；两组非空保证循环内存在绿灯。
-    let length = phases.len();
-    for offset in 0..length {
-        if aspect(phases.start + offset) != Some(SignalAspect::Yellow) {
-            continue;
-        }
-        let mut back = offset;
-        loop {
-            back = (back + length - 1) % length;
-            match aspect(phases.start + back) {
-                Some(SignalAspect::Yellow) => continue,
-                Some(SignalAspect::Green) => break,
-                _ => return Ok(Some(V::YellowPredecessor)),
+    // 黄灯沿周期向前跳过连续黄灯，须先遇到绿灯。沿周期扫描两遍：第一遍确定进入周期
+    // 时最近的非黄灯相位，第二遍逐个检查黄灯，工作量与相位数成线性；两组非空保证
+    // 周期内有绿灯。
+    let mut after_green = false;
+    for step in 0..length * 2 {
+        match aspect(phases.start + step % length, work)? {
+            Some(SignalAspect::Green) => after_green = true,
+            Some(SignalAspect::Yellow) => {
+                if step >= length && !after_green {
+                    return Ok(Some(V::YellowPredecessor));
+                }
             }
+            _ => after_green = false,
         }
     }
     Ok(None)
