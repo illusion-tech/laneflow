@@ -809,7 +809,8 @@ fn check_road_fields(
     if primary.kind == 0 {
         return Ok(());
     }
-    let mut expected = [None; 7];
+    // 门规则最多 8 个贡献字段：key、gate、classes、两个枚举、evidence 与两组相位。
+    let mut expected = [None; 8];
     let count = if let Some(kind) = kind {
         let mut count = 0;
         // key 是来源 field 0；LFCA owner 不在成员贡献集合，tag 2.. 恰映射 field 0..。
@@ -834,7 +835,7 @@ fn check_road_fields(
             3
         }
     };
-    let mut seen = [false; 7];
+    let mut seen = [false; 8];
     for view in source.contributing_sources() {
         let field = source_key(view, documents)?;
         let index = expected[..count]

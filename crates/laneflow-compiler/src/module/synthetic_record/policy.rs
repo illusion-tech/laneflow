@@ -66,6 +66,15 @@ trait Sink {
             self.references(values);
         }
     }
+    fn phases(
+        &mut self,
+        values: &Option<Box<[OwnedEntityReference<laneflow_static_contract::SignalPhaseKind>]>>,
+    ) {
+        self.bytes(&[u8::from(values.is_some())]);
+        if let Some(values) = values {
+            self.references(values);
+        }
+    }
     fn evidence(&mut self, values: &[std::sync::Arc<str>]) {
         self.count(values.len());
         for value in values {
@@ -134,6 +143,8 @@ fn write(value: &RightOfWayPolicySetDeclaration, output: &mut impl Sink) {
         output.classes(&v.classes);
         output.bytes(&[v.interpretation.code(), v.prohibition.code()]);
         output.evidence(&v.evidence);
+        output.phases(&v.protected_phases);
+        output.phases(&v.permissive_phases);
         output.source(&v.source);
     }
 }

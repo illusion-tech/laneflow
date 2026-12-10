@@ -836,7 +836,7 @@ impl crate::kernel::state::WorldState {
         self.conflict_eligibility_valid_with_signals(
             state,
             eligibility,
-            &self.committed.signal_aspects,
+            self.read_view().committed_signals(),
         )
     }
 
@@ -845,10 +845,10 @@ impl crate::kernel::state::WorldState {
         &self,
         state: &VehicleState,
         eligibility: crate::ConflictEligibilityState,
-        signal_aspects: &[SignalAspect],
+        signals: crate::kernel::tick::gate_policy::SignalFrame<'_>,
     ) -> bool {
         self.read_view()
-            .conflict_eligibility_valid_with_signals(state, eligibility, signal_aspects)
+            .conflict_eligibility_valid_with_signals(state, eligibility, signals)
     }
 
     /// 按 exact occurrence 或跨修订稳定的 entry route occurrence 解析 maneuver/Gate。
@@ -3178,7 +3178,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         self,
         state: &VehicleState,
         eligibility: crate::ConflictEligibilityState,
-        signal_aspects: &[SignalAspect],
+        signals: crate::kernel::tick::gate_policy::SignalFrame<'_>,
     ) -> bool {
         let locator = eligibility.locator();
         if state.status != VehicleStatus::Active
@@ -3201,7 +3201,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             return false;
         };
         matches!(
-            self.gate_policy_decision_with_signals(gate, state.profile, signal_aspects),
+            self.gate_policy_decision_with_signals(gate, state.profile, signals),
             crate::GatePolicyDecision::Candidate(_)
         )
     }
@@ -3325,10 +3325,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         &self,
         state: &VehicleState,
         eligibility: crate::ConflictEligibilityState,
-        signal_aspects: &[SignalAspect],
+        signals: crate::kernel::tick::gate_policy::SignalFrame<'_>,
     ) -> bool {
         self.read_view()
-            .conflict_eligibility_valid_with_signals(state, eligibility, signal_aspects)
+            .conflict_eligibility_valid_with_signals(state, eligibility, signals)
     }
 
     /// 从 reservation 级 exact route/Gate/passage 证明构造 downstream 派生计划。
@@ -3506,19 +3506,10 @@ pub(crate) fn fill_signal_aspects(
         let Some(view) = relations.signal_controller(controller) else {
             continue;
         };
-        let cycle_ms = view.cycle_ms();
-        if cycle_ms == 0 || view.phases().is_empty() {
+        let Some(phase_index) = controller_phase_index(relations, view, time_ms) else {
             continue;
-        }
-        let position = u64::try_from(
-            (u128::from(time_ms) + u128::from(view.offset_ms())) % u128::from(cycle_ms),
-        )
-        .expect("cycle position fits u64");
-        let phases = view.phases();
-        let phase_index = phases.partition_point(|phase| {
-            relations.phase_end_offset_ms(*phase).unwrap_or(0) <= position
-        });
-        let Some(phase) = phases.get(phase_index).copied() else {
+        };
+        let Some(phase) = view.phases().get(phase_index).copied() else {
             continue;
         };
         let Some((groups, values)) = relations.phase_states(phase) else {
@@ -3530,6 +3521,27 @@ pub(crate) fn fill_signal_aspects(
             }
         }
     }
+}
+
+/// 控制器在 `time_ms` 所处相位在其相位序列中的位置；空程序为 `None`。
+///
+/// 灯色与按相位解释都经此求相位，保证同一时刻的二者一致。
+pub(crate) fn controller_phase_index(
+    relations: &laneflow_static_network::SharedRelationClosure,
+    view: laneflow_static_network::SignalControllerView<'_>,
+    time_ms: u64,
+) -> Option<usize> {
+    let cycle_ms = view.cycle_ms();
+    if cycle_ms == 0 || view.phases().is_empty() {
+        return None;
+    }
+    let position =
+        u64::try_from((u128::from(time_ms) + u128::from(view.offset_ms())) % u128::from(cycle_ms))
+            .expect("cycle position fits u64");
+    let index = view
+        .phases()
+        .partition_point(|phase| relations.phase_end_offset_ms(*phase).unwrap_or(0) <= position);
+    (index < view.phases().len()).then_some(index)
 }
 
 /// 校验信号控制器程序：周期与相位非空，相位时长不短于固定步长且为其整数倍。

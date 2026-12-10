@@ -176,17 +176,16 @@ pub enum GatePolicyDecision {
 }
 
 /// 按受检 gate rule 解释当前灯态。错误 binding 失败关闭。
+///
+/// `interpretation` 是该门在灯态同一时刻的有效解释：`PhasedGroup` 须先按相位位置
+/// 换算为受保护或许可组解释；未换算的 `PhasedGroup` 失败关闭。
 pub(crate) fn interpret_gate_policy(
     rule: ResolvedGatePolicy,
+    interpretation: GateInterpretation,
     signal_bound: bool,
     aspect: Option<SignalAspect>,
 ) -> Option<GatePolicyDecision> {
-    interpret_gate_declaration(
-        rule.interpretation(),
-        rule.prohibition(),
-        signal_bound,
-        aspect,
-    )
+    interpret_gate_declaration(interpretation, rule.prohibition(), signal_bound, aspect)
 }
 
 pub(super) fn interpret_gate_declaration(
@@ -198,7 +197,9 @@ pub(super) fn interpret_gate_declaration(
     if prohibition == GateProhibition::Always {
         return Some(GatePolicyDecision::DenyAndStop);
     }
-    if (interpretation == GateInterpretation::Uncontrolled) == signal_bound {
+    if (interpretation == GateInterpretation::Uncontrolled) == signal_bound
+        || interpretation == GateInterpretation::PhasedGroup
+    {
         return None;
     }
     if !signal_bound {

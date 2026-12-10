@@ -988,6 +988,274 @@ fn protected_green_skips_red_approach_gap_but_permissive_keeps_it() {
     }
 }
 
+/// 右转组在 100 ms 红灯后连续两个绿灯相位，一个受保护、一个许可（#1723）。
+fn phased_signal_world(phased: PhasedGreen) -> TrafficWorld {
+    phased_signal_world_from(phased, SignalAspect::Red, 100)
+}
+
+/// 首个相位为右转组的停止相位（灯色 `stop_aspect`，时长 `stop_ms`），其后两个绿灯相位。
+fn phased_signal_world_from(
+    phased: PhasedGreen,
+    stop_aspect: SignalAspect,
+    stop_ms: u64,
+) -> TrafficWorld {
+    let revision =
+        compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
+            2,
+            false,
+            true,
+            false,
+            13.0,
+            ConflictPolicyFixture {
+                yielding: true,
+                right_turn_signal: Some(GateInterpretation::PhasedGroup),
+                signal_cycle_ms: Some([stop_ms, 10_000]),
+                signal_stop_aspect: Some(stop_aspect),
+                phased_green: Some(phased),
+                ..Default::default()
+            },
+        ));
+    install_fixture(
+        revision,
+        WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
+            vehicle_capacity: 4,
+            route_capacity: 4,
+            route_edge_occurrence_capacity: 64,
+            route_conflict_occurrence_capacity: 4,
+            fixed_delta_time_ms: 100,
+        })
+        .expect("有效的交通配置"),
+    )
+    .unwrap()
+}
+
+/// 两个绿灯相位共同的灯态：右转组绿灯，优先方向红灯。
+fn assert_green_phase(world: &TrafficWorld) {
+    let mut aspects = world
+        .committed_signal_groups()
+        .as_slice()
+        .iter()
+        .map(|(_, aspect)| *aspect)
+        .collect::<Vec<_>>();
+    aspects.sort_by_key(|aspect| *aspect != SignalAspect::Green);
+    assert_eq!(aspects, [SignalAspect::Green, SignalAspect::Red]);
+}
+
+/// 被测车停在门前，优先方向的车在红灯前接近；返回 `(被测车, 对手)`。
+fn phased_contenders(world: &mut TrafficWorld) -> (VehicleHandle, VehicleHandle) {
+    let [subject_route, priority_route] = right_turn_routes(world);
+    let subject = at_gate(world, subject_route);
+    let target = world
+        .place_existing_active_vehicle(
+            VehicleSpawnInput::new(
+                VehicleProfileOrdinal::from_raw(0),
+                priority_route,
+                0,
+                calibration_gate(world, priority_route) - 2_000,
+                10_000,
+            )
+            .with_open_entrance(),
+        )
+        .unwrap();
+    (subject, target)
+}
+
+#[test]
+fn phased_green_switches_protection_with_the_phase_not_the_aspect() {
+    // 两个绿灯相位灯色相同；同一接近对手下，受保护相位跳过间隙检查，许可相位保留。
+    for (protected_first, expected) in [
+        (true, ConflictDecisionOutcome::Granted),
+        (
+            false,
+            ConflictDecisionOutcome::NoGrant(ConflictNoGrantReason::LeadGap),
+        ),
+    ] {
+        let mut world = phased_signal_world(PhasedGreen {
+            durations_ms: [10_000, 10_000],
+            protected_first,
+            yellow_ms: None,
+        });
+        world.step(TickInput::new(100)).unwrap();
+        let (subject, target) = phased_contenders(&mut world);
+        world.step(TickInput::new(100)).unwrap();
+        assert_green_phase(&world);
+        assert_eq!(calibration_outcome(&world, subject), expected);
+        assert_eq!(
+            world.conflict_reservation(subject).is_some(),
+            protected_first
+        );
+        assert!(world.conflict_reservation(target).is_none());
+    }
+}
+
+#[test]
+fn phased_gate_denies_red_and_yellow_inherits_the_preceding_green_level() {
+    // 红灯相位不在任何一组中：门拒绝，不进入冲突评估。
+    let mut world = phased_signal_world_from(
+        PhasedGreen {
+            durations_ms: [10_000, 10_000],
+            protected_first: true,
+            yellow_ms: None,
+        },
+        SignalAspect::Red,
+        10_000,
+    );
+    world.step(TickInput::new(100)).unwrap();
+    let (subject, _) = phased_contenders(&mut world);
+    world.step(TickInput::new(100)).unwrap();
+    assert_eq!(
+        calibration_outcome(&world, subject),
+        ConflictDecisionOutcome::NotEvaluated
+    );
+    assert!(world.conflict_reservation(subject).is_none());
+    assert_eq!(world.vehicle(subject).unwrap().route_edge_index(), 0);
+    // 两个绿灯相位各 100 ms，自 300 ms 起为黄灯相位，沿用 `green-late` 的等级。
+    for protected_first in [false, true] {
+        let world_at_yellow = |subject_speed_mm_s: u32| {
+            let mut world = phased_signal_world_from(
+                PhasedGreen {
+                    durations_ms: [100, 100],
+                    protected_first,
+                    yellow_ms: Some(10_000),
+                },
+                SignalAspect::Red,
+                100,
+            );
+            for _ in 0..3 {
+                world.step(TickInput::new(100)).unwrap();
+            }
+            let [route, _] = right_turn_routes(&mut world);
+            let subject = world
+                .place_existing_active_vehicle(
+                    VehicleSpawnInput::new(
+                        VehicleProfileOrdinal::from_raw(0),
+                        route,
+                        0,
+                        calibration_gate(&world, route),
+                        subject_speed_mm_s,
+                    )
+                    .with_open_entrance(),
+                )
+                .unwrap();
+            (world, subject)
+        };
+        let (mut world, subject) = world_at_yellow(10_000);
+        let revision = world.revision();
+        let relations = revision.traffic().relations();
+        let class = relations
+            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .unwrap()
+            .class();
+        let view = revision
+            .policy()
+            .policy(laneflow_static_contract::RightOfWayPolicySetOrdinal::from_raw(0))
+            .unwrap();
+        let rule = (0..)
+            .map(laneflow_static_contract::ManeuverGateOrdinal::from_raw)
+            .map_while(|gate| relations.maneuver_gate(gate).map(|_| gate))
+            .filter_map(|gate| view.gate(gate, class))
+            .find(|rule| rule.interpretation() == GateInterpretation::PhasedGroup)
+            .unwrap();
+        let level = |protected| {
+            Some(if protected {
+                GateInterpretation::ProtectedGroup
+            } else {
+                GateInterpretation::PermissiveGroup
+            })
+        };
+        // 相位位置依次为红、`green`、`green-late`、黄。
+        assert_eq!(
+            (1..4)
+                .map(|position| view.gate_interpretation_at(*rule, position))
+                .collect::<Vec<_>>(),
+            [
+                level(protected_first),
+                level(!protected_first),
+                level(!protected_first)
+            ]
+        );
+        // 停在线上停不住的车按沿用等级获得困境区许可，进入冲突评估。
+        world.step(TickInput::new(100)).unwrap();
+        let mut aspects = world
+            .committed_signal_groups()
+            .as_slice()
+            .iter()
+            .map(|(_, aspect)| *aspect)
+            .collect::<Vec<_>>();
+        aspects.sort_by_key(|aspect| *aspect != SignalAspect::Yellow);
+        assert_eq!(aspects, [SignalAspect::Yellow, SignalAspect::Red]);
+        assert_eq!(
+            calibration_outcome(&world, subject),
+            ConflictDecisionOutcome::Granted
+        );
+        // 停得住的车在黄灯下拒绝，不进入冲突评估。
+        let (mut world, subject) = world_at_yellow(0);
+        world.step(TickInput::new(100)).unwrap();
+        assert_eq!(
+            calibration_outcome(&world, subject),
+            ConflictDecisionOutcome::NotEvaluated
+        );
+        assert!(world.conflict_reservation(subject).is_none());
+    }
+}
+
+#[test]
+fn phased_green_grants_at_the_protected_phase_boundary_and_replays_after_restore() {
+    // 许可相位 300 ms 后进入受保护相位；灯色在边界前后都是绿灯。
+    let mut world = phased_signal_world(PhasedGreen {
+        durations_ms: [300, 10_000],
+        protected_first: false,
+        yellow_ms: None,
+    });
+    world.step(TickInput::new(100)).unwrap();
+    let (subject, _) = phased_contenders(&mut world);
+    let mut outcomes = Vec::new();
+    let mut replay = None;
+    for tick in 0..6 {
+        world.step(TickInput::new(100)).unwrap();
+        assert_green_phase(&world);
+        outcomes.push(calibration_outcome(&world, subject));
+        if tick == 0 {
+            // 许可相位内存档：恢复后的世界跨过同一相位边界，逐拍结果一致。
+            assert_snapshot_roundtrip(&world);
+            replay = Some(
+                restore_lfrs(
+                    &encode_lfrs(&world.capture_snapshot().unwrap()),
+                    world.revision(),
+                    world.committed_source().clone(),
+                    world.config(),
+                    laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
+                    SnapshotRestoreLimits::new(1_048_576, 1_024),
+                )
+                .unwrap()
+                .into_world(),
+            );
+        }
+        if world.conflict_reservation(subject).is_some() {
+            break;
+        }
+    }
+    let lead_gap = ConflictDecisionOutcome::NoGrant(ConflictNoGrantReason::LeadGap);
+    // 三拍起始于 100、200、300 ms 的许可相位；起始于 400 ms 的一拍首次落在受保护相位。
+    assert_eq!(
+        outcomes,
+        [
+            lead_gap,
+            lead_gap,
+            lead_gap,
+            ConflictDecisionOutcome::Granted
+        ]
+    );
+    let mut replay = replay.unwrap();
+    for _ in 1..outcomes.len() {
+        replay.step(TickInput::new(100)).unwrap();
+    }
+    assert_eq!(
+        deterministic_state_digest(&replay.capture_snapshot().unwrap()).unwrap(),
+        deterministic_state_digest(&world.capture_snapshot().unwrap()).unwrap()
+    );
+}
+
 #[test]
 fn protected_green_waits_for_reservation_and_occupancy_but_skips_clear_lag() {
     for (interpretation, expected) in [

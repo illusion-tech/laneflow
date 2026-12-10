@@ -1,6 +1,6 @@
 mod columnar_motion;
 mod conflict_stop;
-mod gate_policy;
+pub(crate) mod gate_policy;
 mod injection;
 mod kinematics;
 mod motion;

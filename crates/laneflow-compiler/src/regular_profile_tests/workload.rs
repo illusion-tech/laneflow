@@ -1053,6 +1053,8 @@ fn build_policy_module(limits: &CompileProfile, shape: WorkloadShape) -> Synthet
                 prohibition: GateProhibition::None,
                 evidence_keys: &evidence_refs,
                 source,
+                protected_phases: None,
+                permissive_phases: None,
             },
         )
         .collect();

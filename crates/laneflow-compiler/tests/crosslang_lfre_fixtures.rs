@@ -65,7 +65,7 @@ fn assert_fixed_module_semantics(fixture_name: &str, bytes: &[u8]) {
     let root = wire::size_prefixed_root_as_road_editing_source(bytes)
         .unwrap_or_else(|_| panic!("{fixture_name}: size-prefixed root 解码失败"));
 
-    assert_eq!(root.format_version(), 9, "{fixture_name}: format_version");
+    assert_eq!(root.format_version(), 10, "{fixture_name}: format_version");
     assert_fixture_vehicle(root);
     assert_eq!(
         root.geometry_accuracy_profile(),
@@ -313,7 +313,7 @@ fn assert_source_edge_ordinals(output: &laneflow_compiler::CompilationOutput) {
     )
     .unwrap();
     let bytes = candidate.source_map().bytes();
-    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 10);
+    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 11);
     let map = preflight_object_values(bytes, PortableObjectKind::SourceMap, FormatLimits::HARD)
         .unwrap()
         .registry_view();

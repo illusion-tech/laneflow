@@ -349,7 +349,7 @@ pub(super) struct FinalizeView<'a> {
     pub(super) grants: &'a [PreparedConflictGrant],
     pub(super) motion_by_vehicle: &'a [Option<ConflictMotionPlan>],
     pub(super) next_eligibility: &'a [Option<crate::ConflictEligibilityState>],
-    pub(super) signals: &'a [laneflow_static_contract::SignalAspect],
+    pub(super) signals: crate::kernel::tick::gate_policy::SignalFrame<'a>,
     pub(super) updates: &'a crate::kernel::motion_updates::MotionUpdates,
 }
 

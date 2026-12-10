@@ -44,8 +44,19 @@ pub enum PolicyBuildViolation {
     YieldPriority,
     /// 同一冲突区内的 protected 门绑定到不同信号 controller，或同一冲突区内
     /// 重复绑定同一绿灯 phase（跨冲突区的同 phase 不触发；
-    /// `build_shared_network_revision` 策略闭合）。
+    /// `build_shared_network_revision` 策略闭合）。`PhasedGroup` 的门只在其受保护
+    /// 相位计为 protected。
     ProtectedConflict,
+    /// 门规则的两组相位与解释不一致：`PhasedGroup` 未同时携带两组非空相位，或其他
+    /// 解释携带了相位（`build_shared_network_revision` 策略闭合）。
+    PhaseSets,
+    /// `PhasedGroup` 的相位不属于门所绑定信号组的控制器、该组在被引用相位不是绿灯、
+    /// 两组相交，或两组并集不等于该组全部绿灯相位（`build_shared_network_revision`
+    /// 策略闭合）。
+    PhaseCoverage,
+    /// `PhasedGroup` 门所绑定信号组的某个黄灯相位向前跳过连续黄灯后先遇到红灯
+    /// （`build_shared_network_revision` 策略闭合）。
+    YellowPredecessor,
 }
 
 /// 构建失败涉及的稳定结构分类。

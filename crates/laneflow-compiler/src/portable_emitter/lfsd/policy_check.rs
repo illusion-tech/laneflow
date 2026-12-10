@@ -332,6 +332,7 @@ fn reference_kind(kind: u8, tag: u16) -> Option<(EntityKind, bool)> {
         )),
         4 => Some((EntityKind::ParticipantClass, true)),
         6 if kind == 2 => Some((EntityKind::ParticipantStream, true)),
+        8 | 9 if kind == 3 => Some((EntityKind::SignalPhase, true)),
         _ => None,
     }
 }

@@ -808,8 +808,20 @@ fn validate_policy_fields(table: u16, row: RowRef<'_>, stable: bool) -> Result<(
                 }
                 8
             } else {
-                require_u8_range(row.required(5)?, 0, 5)?;
+                // 两组相位当且仅当按相位解释（代码 6）时出现，且各自非空。
+                let phased = require_u8_range(row.required(5)?, 0, 6)? == 6;
                 require_u8_range(row.required(6)?, 0, 2)?;
+                for tag in [8, 9] {
+                    match row.field(tag) {
+                        Some(phases) if phased => {
+                            if policy_reference_count(phases, stable)? == 0 {
+                                return Err(noncanonical(phases));
+                            }
+                        }
+                        None if !phased => {}
+                        _ => return Err(row_binding_mismatch()),
+                    }
+                }
                 7
             };
             let mut previous: Option<&[u8]> = None;
@@ -1218,7 +1230,7 @@ fn validate_lfsm_row(
             }
             require_exact_u32(row.required(5)?, 1)?;
             let frontend = row.required(6)?;
-            require_exact_u32(frontend, if language == 2 { 9 } else { 6 })?;
+            require_exact_u32(frontend, if language == 2 { 10 } else { 7 })?;
             visit_record_rows(row.required(12)?, |import| {
                 validate_identity_ascii_token(import.required(1)?, max_identity_ascii_bytes)
             })?;
@@ -1731,7 +1743,7 @@ fn table_edge_target(step: PropertyStep) -> Option<u16> {
 fn table_field_max(container: u16) -> Option<u16> {
     const MAX: [u16; 55] = [
         29, 3, 5, 0, 2, 4, 2, 3, 1, 11, 6, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2, 4, 2,
-        2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 5, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
+        2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
     ];
     MAX.get(usize::from(container)).copied()
 }
@@ -3933,7 +3945,7 @@ mod tests {
     fn every_registered_property_path_shape_accepts_and_invalid_compositions_fail_closed() {
         const TABLE_FIELD_MAX: [u16; 55] = [
             29, 3, 5, 0, 2, 4, 2, 3, 1, 11, 6, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2,
-            4, 2, 2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 5, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
+            4, 2, 2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
         ];
         const STRUCT_MEMBER_MAX: [u16; 5] = [0, 0, 2, 1, 1];
         const STRUCT_EDGES: &[(u16, u16, u16)] = &[

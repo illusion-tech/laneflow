@@ -1,6 +1,6 @@
 //! 可移植规范制品的 section/table/field 静态登记。
 //!
-//! 本模块逐项转录当前 LFCA 9、LFSM 10、LFSD 8 与 LFCP 的线格式形状。它是可供 emitter 与
+//! 本模块逐项转录当前 LFCA 10、LFSM 11、LFSD 9 与 LFCP 的线格式形状。它是可供 emitter 与
 //! 结构预检共享的只读数据，不包含序列化器、文件系统发布、
 //! 跨表语义验证或摘要信任判断。
 
@@ -764,6 +764,13 @@ const POLICY_GATE_RULE_FIELDS: &[PortableFieldSchema] = &[
     field(5, "interpretation", PortableFieldType::U8, R),
     field(6, "prohibition", PortableFieldType::U8, R),
     record_field(7, "evidenceKeys", R, &POLICY_EVIDENCE_KEY_ROW),
+    field(8, "protectedPhases", PortableFieldType::OrdinalVectorU32, O),
+    field(
+        9,
+        "permissivePhases",
+        PortableFieldType::OrdinalVectorU32,
+        O,
+    ),
 ];
 const POLICY_GATE_RULE_ROW: PortableRowSchema = PortableRowSchema {
     fields: POLICY_GATE_RULE_FIELDS,
@@ -1603,6 +1610,8 @@ const POLICY_GATE_VALUE: PortableRowSchema = PortableRowSchema {
         field(5, "interpretation", PortableFieldType::U8, R),
         field(6, "prohibition", PortableFieldType::U8, R),
         record_field(7, "evidenceKeys", R, &POLICY_EVIDENCE_KEY_ROW),
+        field(8, "protectedPhases", PortableFieldType::Bytes, O),
+        field(9, "permissivePhases", PortableFieldType::Bytes, O),
     ],
     shape: PortableRowShape::Uniform,
 };
@@ -1830,7 +1839,9 @@ mod tests {
         // LFCA 7 和 LFSD 6 逐项核对车型 tag 11 的九个字段和变更行的存在矩阵。
         // LFCA 8 逐字段核对表 1、2、5、6、8 的 13 个单位名称，标签、宽度和存在性不变。
         // LFCA 9 的间隔和支撑表字段与 §3.4 对照，两个表均只含必需字段。
-        assert_eq!(appendix_registry_fingerprint(), 0x59e7_b615_df42_267f);
+        // LFCA 10 的门合规规则 tag 8/9 与路权设计 §3.4 对照：两组 SignalPhase
+        // 有序向量均为可选 OrdinalVectorU32，其余表不变。
+        assert_eq!(appendix_registry_fingerprint(), 0x04da_4b1f_8b12_e051);
     }
 
     #[test]
@@ -1852,6 +1863,8 @@ mod tests {
                 (5, 1, true),
                 (6, 1, true),
                 (7, 12, true),
+                (8, 10, false),
+                (9, 10, false),
             ],
         ];
         for (kind, expected) in expected.iter().enumerate() {

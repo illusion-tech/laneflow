@@ -7,8 +7,12 @@ use laneflow_static_contract::{EntityKind, EntityKindMarker, FieldTag, RightOfWa
 use std::sync::Arc;
 
 /// 绑定到 HIR 阶段致密键的通行权策略集记录。
-pub(crate) type HirPolicy =
-    PolicyRecord<HirManeuverGateKey, HirParticipantStreamKey, HirParticipantClassKey>;
+pub(crate) type HirPolicy = PolicyRecord<
+    HirManeuverGateKey,
+    HirParticipantStreamKey,
+    HirParticipantClassKey,
+    HirSignalPhaseKey,
+>;
 struct Lookup<'a, K> {
     namespace: &'a str,
     owners: &'a [Arc<str>],
@@ -58,7 +62,7 @@ fn declaration_size(v: &RightOfWayPolicySetDeclaration) -> (u64, u64) {
             StreamRule<HirParticipantStreamKey, HirParticipantClassKey>,
         >() as u64))
         .saturating_add((v.gate_rules.len() as u64).saturating_mul(size_of::<
-            GateRule<HirManeuverGateKey, HirParticipantClassKey>,
+            GateRule<HirManeuverGateKey, HirParticipantClassKey, HirSignalPhaseKey>,
         >() as u64));
     let mut records = 1_u64
         .saturating_add(v.evidence.len() as u64)
@@ -75,7 +79,9 @@ fn declaration_size(v: &RightOfWayPolicySetDeclaration) -> (u64, u64) {
             .saturating_add(r.evidence.len() as u64);
     }
     for r in &v.gate_rules {
-        let refs = r.classes.as_ref().map_or(0, |v| v.len()) as u64;
+        let refs = r.classes.as_ref().map_or(0, |v| v.len()) as u64
+            + r.protected_phases.as_ref().map_or(0, |v| v.len()) as u64
+            + r.permissive_phases.as_ref().map_or(0, |v| v.len()) as u64;
         bytes = bytes
             .saturating_add(refs.saturating_mul(4))
             .saturating_add((r.evidence.len() as u64).saturating_mul(size_of::<Arc<str>>() as u64));
@@ -97,7 +103,7 @@ pub(super) struct PolicyBindPlan {
 }
 
 impl PolicyBindPlan {
-    /// 按策略声明与 HIR 机动门、参与者流、参与者类别的数量求出计划；不分配内存。
+    /// 按策略声明与 HIR 机动门、参与者流、参与者类别、信号相位的数量求出计划；不分配内存。
     ///
     /// 策略存储（记录表与记录内嵌的规则、证据与引用）随 HIR 存续，三张查找表只在绑定
     /// 期间存续。
@@ -114,6 +120,7 @@ impl PolicyBindPlan {
         gates: usize,
         streams: usize,
         classes: usize,
+        phases: usize,
     ) -> Self {
         let mut count = 0_usize;
         let mut owned = 0_u64;
@@ -135,6 +142,7 @@ impl PolicyBindPlan {
                 .array::<Lookup<'static, HirManeuverGateKey>>(gates)
                 .array::<Lookup<'static, HirParticipantStreamKey>>(streams)
                 .array::<Lookup<'static, HirParticipantClassKey>>(classes)
+                .array::<Lookup<'static, HirSignalPhaseKey>>(phases)
         };
         Self {
             count,
@@ -212,9 +220,20 @@ pub(super) fn bind(
                     value: HirParticipantClassKey::from_raw(i as u32),
                 }),
         )?;
+    // 相位按所属控制器的局部地址查找：所有者键链为控制器稳定键。
+    let mut phases = pass.collect(hir.signal_phases.iter().enumerate().map(|(i, v)| {
+        let controller = &hir.signal_controllers[v.controller.index()];
+        Lookup {
+            namespace: &hir.modules[v.module.index()].authoring_namespace_id,
+            owners: std::slice::from_ref(&controller.stable_key),
+            key: &v.stable_key,
+            value: HirSignalPhaseKey::from_raw(i as u32),
+        }
+    }))?;
     order(&mut gates);
     order(&mut streams);
     order(&mut classes);
+    order(&mut phases);
     // 记录表逐表授予；各策略动态数组从共同 payload owner 逐次取得真实 Layout。
     let record_bytes = crate::ledger::Plan::ZERO
         .array::<HirPolicy>(count)
@@ -293,6 +312,24 @@ pub(super) fn bind(
                             interpretation: v.interpretation,
                             prohibition: v.prohibition,
                             evidence: payloads.boxed(v.evidence.iter().cloned())?,
+                            protected_phases: v
+                                .protected_phases
+                                .as_ref()
+                                .map(|items| {
+                                    payloads.try_boxed(
+                                        items.iter().map(|v| resolve(&phases, v, source)),
+                                    )
+                                })
+                                .transpose()?,
+                            permissive_phases: v
+                                .permissive_phases
+                                .as_ref()
+                                .map(|items| {
+                                    payloads.try_boxed(
+                                        items.iter().map(|v| resolve(&phases, v, source)),
+                                    )
+                                })
+                                .transpose()?,
                         })?;
                     }
                     Ok(())
@@ -330,7 +367,7 @@ pub(super) fn bind(
         crate::policy::compare_identity_text(&a.value.namespace, &b.value.namespace)
             .then_with(|| crate::policy::compare_identity_text(&a.value.key, &b.value.key))
     });
-    drop((gates, streams, classes));
+    drop((gates, streams, classes, phases));
     let policies = policies.freeze()?;
     hir.policies = payloads.finish(policies)?;
     hir.hir_record_count = total_records;

@@ -10,7 +10,7 @@ use crate::{
     RoadEditingRootVectorKind, RoadEditingSourceViolation, RoadEditingTableKind, SourceLocation,
 };
 
-const FORMAT_VERSION: u32 = 9;
+const FORMAT_VERSION: u32 = 10;
 const MIN_SIZE_PREFIXED_LFRE_BYTES: usize = 12;
 const MAX_SCHEMA_TABLE_DEPTH: usize = 5;
 const APPARENT_SIZE_MULTIPLIER: usize = 16;
@@ -1571,7 +1571,7 @@ mod tests {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let buffer = source_buffer(&limits, "roads/main");
         let mut bytes = buffer.as_bytes().to_vec();
-        for old in [1, 4, 5, 6, 7, 8, 10] {
+        for old in [1, 4, 5, 6, 7, 8, 9, 11] {
             overwrite_format_version(&mut bytes, old);
             let input = RoadEditingModuleInput::try_new("roads/main", &bytes, None).expect("input");
 
@@ -1581,7 +1581,7 @@ mod tests {
                 first_diagnostic(&error).payload(),
                 DiagnosticPayload::InvalidRoadEditingSource {
                     violation: RoadEditingSourceViolation::UnsupportedFormatVersion {
-                        expected: 9,
+                        expected: 10,
                         actual
                     },
                     ..

@@ -720,7 +720,7 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         (RoadEditingTableKind::PolicyEvidence, 2),
         (RoadEditingTableKind::PolicyGapProfile, 4),
         (RoadEditingTableKind::PolicyStreamRule, 6),
-        (RoadEditingTableKind::PolicyGateRule, 5),
+        (RoadEditingTableKind::PolicyGateRule, 7),
         (RoadEditingTableKind::CircularArcSegment, 2),
         (RoadEditingTableKind::ClothoidSegment, 3),
         (RoadEditingTableKind::BoundaryExtent, 8),
@@ -822,7 +822,7 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
             RoadEditingTableKind::RightOfWayPolicySet,
             5,
             RoadEditingTableKind::PolicyGateRule,
-            5,
+            7,
         ),
         (
             RoadEditingTableKind::ModuleHeader,

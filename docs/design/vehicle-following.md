@@ -767,7 +767,7 @@ Private：
 - 一万到十万不得呈现 `O(V^2)` 趋势。
 
 [lane-change-contract]: lane-change-minimal-contract.md
-[artifact]: portable-canonical-artifact.md#3-lfca-9
+[artifact]: portable-canonical-artifact.md#3-lfca-10
 [geometry-format]: portable-canonical-artifact.md#vehicle-profile-geometry-format
 [handoff]: cross-section-stationing-and-lateral-geometry.md#41-从换道意图到一次路线交接
 [parking-system]: parking-system.md

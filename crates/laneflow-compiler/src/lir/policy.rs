@@ -7,7 +7,12 @@ use laneflow_static_contract::RightOfWayPolicySetOrdinal;
 pub(crate) struct LirPolicy {
     pub ordinal: RightOfWayPolicySetOrdinal,
     pub identity_fields: TableRange<LirIdentityField>,
-    pub value: PolicySet<ManeuverGateOrdinal, ParticipantStreamOrdinal, ParticipantClassOrdinal>,
+    pub value: PolicySet<
+        ManeuverGateOrdinal,
+        ParticipantStreamOrdinal,
+        ParticipantClassOrdinal,
+        SignalPhaseOrdinal,
+    >,
 }
 
 /// 按 HIR 已有的 Identity 原像顺序冻结全部路权策略集；规则内类别与让行目标重映射为 LIR 序号并按稳定标识排序。
@@ -30,6 +35,7 @@ pub(super) fn freeze(env: &mut FreezeEnv<'_>) -> Result<BoundedVec<LirPolicy>, D
             |g| env.orders.maneuver_gates.ordinal(g),
             |s| env.orders.participant_streams.ordinal(s),
             |c| env.orders.participant_classes.ordinal(c),
+            |phase| env.orders.signal_phases.ordinal(phase),
         )?;
         let class_id = |c: &ParticipantClassOrdinal| {
             let key = env
@@ -50,9 +56,22 @@ pub(super) fn freeze(env: &mut FreezeEnv<'_>) -> Result<BoundedVec<LirPolicy>, D
                 env.mir.participant_streams[key.index()].stable_id
             });
         }
+        let phase_id = |phase: &SignalPhaseOrdinal| {
+            let key = env
+                .orders
+                .signal_phases
+                .stage_key_at_lir_index(phase.raw() as usize);
+            env.mir.signal_phases[key.index()].stable_id
+        };
         for rule in &mut value.gates {
             if let Some(classes) = &mut rule.classes {
                 classes.sort_unstable_by_key(class_id);
+            }
+            for phases in [&mut rule.protected_phases, &mut rule.permissive_phases]
+                .into_iter()
+                .flatten()
+            {
+                phases.sort_unstable_by_key(phase_id);
             }
         }
         policies.push(LirPolicy {
@@ -81,14 +100,20 @@ pub(super) fn hash(hasher: &mut blake3::Hasher, policies: &[LirPolicy]) {
             hash_bytes(h, v.as_bytes());
         }
     }
-    fn classes(h: &mut blake3::Hasher, v: &Option<Box<[ParticipantClassOrdinal]>>) {
+    fn ordinals(h: &mut blake3::Hasher, v: Option<impl ExactSizeIterator<Item = u32>>) {
         h.update(&[u8::from(v.is_some())]);
         if let Some(v) = v {
             hash_u32(h, v.len() as u32);
-            for c in v {
-                hash_u32(h, c.raw());
+            for raw in v {
+                hash_u32(h, raw);
             }
         }
+    }
+    fn classes(h: &mut blake3::Hasher, v: &Option<Box<[ParticipantClassOrdinal]>>) {
+        ordinals(h, v.as_ref().map(|v| v.iter().map(|c| c.raw())));
+    }
+    fn phases(h: &mut blake3::Hasher, v: &Option<Box<[SignalPhaseOrdinal]>>) {
+        ordinals(h, v.as_ref().map(|v| v.iter().map(|p| p.raw())));
     }
     for record in policies {
         let p = &record.value;
@@ -138,6 +163,8 @@ pub(super) fn hash(hasher: &mut blake3::Hasher, policies: &[LirPolicy]) {
             for e in &r.evidence {
                 hash_bytes(hasher, e.as_bytes());
             }
+            phases(hasher, &r.protected_phases);
+            phases(hasher, &r.permissive_phases);
         }
     }
 }

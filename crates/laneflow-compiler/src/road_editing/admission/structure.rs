@@ -4,7 +4,7 @@
 //! 的元素，不再把每个 wire table、引用和关系都当作一个最大的声明 enum。
 
 use laneflow_static_contract::{
-    LaneEdgeKind, ParticipantClassKind, ParticipantStreamKind, SignalGroupKind,
+    LaneEdgeKind, ParticipantClassKind, ParticipantStreamKind, SignalGroupKind, SignalPhaseKind,
 };
 
 use super::*;
@@ -220,12 +220,20 @@ fn policy_backing_bytes(policy: wire::RightOfWayPolicySet<'_>) -> u64 {
             .saturating_add(bytes::<Arc<str>>(rule.evidence_keys().len()));
     }
     for rule in policy.gate_rules() {
+        let protected = rule.protected_phases();
+        let permissive = rule.permissive_phases();
         total = total
             .saturating_add(bytes::<SourceLocation>(
-                5 + usize::from(rule.participant_classes().is_some()),
+                5 + usize::from(rule.participant_classes().is_some())
+                    + usize::from(protected.is_some())
+                    + usize::from(permissive.is_some()),
             ))
             .saturating_add(bytes::<OwnedEntityReference<ParticipantClassKind>>(
                 rule.participant_classes().map_or(0, |values| values.len()),
+            ))
+            .saturating_add(bytes::<OwnedEntityReference<SignalPhaseKind>>(
+                protected.map_or(0, |values| values.len())
+                    + permissive.map_or(0, |values| values.len()),
             ))
             .saturating_add(bytes::<Arc<str>>(rule.evidence_keys().len()));
     }
@@ -358,6 +366,8 @@ pub(super) fn assert_matches_lowered(
                     total = total
                         .saturating_add(storage(&rule.source.contributing))
                         .saturating_add(storage(rule.classes.as_deref().unwrap_or(&[])))
+                        .saturating_add(storage(rule.protected_phases.as_deref().unwrap_or(&[])))
+                        .saturating_add(storage(rule.permissive_phases.as_deref().unwrap_or(&[])))
                         .saturating_add(storage(&rule.evidence));
                 }
                 total

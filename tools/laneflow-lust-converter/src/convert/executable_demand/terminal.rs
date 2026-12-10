@@ -12,6 +12,7 @@ const JUNCTION: &str = include_str!("../../../tests/fixtures/minimal/t-junction.
 const SIGNALS: &str = include_str!("../../../tests/fixtures/minimal/t-junction.tll.xml");
 
 mod arrival;
+mod phased;
 
 fn assert_registration(
     data: &StaticConversionArtifacts,

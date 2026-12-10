@@ -127,13 +127,18 @@ pub struct PolicyGateRuleInput {
     pub(crate) interpretation: GateInterpretation,
     pub(crate) prohibition: GateProhibition,
     pub(crate) evidence: Box<[Box<str>]>,
+    pub(crate) protected_phases: Option<Box<[SignalPhaseReference]>>,
+    pub(crate) permissive_phases: Option<Box<[SignalPhaseReference]>>,
 }
 impl PolicyGateRuleInput {
     /// 受检构造：校验规则键、参与者类别与依据键；解释与禁令枚举由调用方显式提供。
     ///
+    /// `PhasedGroup` 必须同时给出两组相位，只能经 [`Self::try_new_phased`] 构造。
+    ///
     /// # Errors
     ///
-    /// 任一构造校验失败时返回携带相应输入诊断的 [`DiagnosticBundle`]；不产生部分构造。
+    /// 任一构造校验失败，或解释为 `PhasedGroup` 时返回携带相应输入诊断的
+    /// [`DiagnosticBundle`]；不产生部分构造。
     pub fn try_new(
         key: impl Into<String>,
         gate: ManeuverGateReference,
@@ -145,6 +150,12 @@ impl PolicyGateRuleInput {
         let key = key.into();
         validate_token(&key, "policyGateRule.key")?;
         validate_classes(classes.as_deref())?;
+        if interpretation == GateInterpretation::PhasedGroup {
+            return Err(input_error(
+                "policyGateRule.interpretation",
+                RoadEditingInputViolation::InvalidCombination,
+            ));
+        }
         Ok(Self {
             key: key.into_boxed_str(),
             gate,
@@ -152,6 +163,47 @@ impl PolicyGateRuleInput {
             interpretation,
             prohibition,
             evidence: evidence_keys(evidence)?,
+            protected_phases: None,
+            permissive_phases: None,
+        })
+    }
+
+    /// 受检构造按相位解释的门规则：解释固定为 `PhasedGroup`，两组相位均须非空且
+    /// 各自无重复；相位归属、灯色、相交与完整覆盖在编译时检查。
+    ///
+    /// # Errors
+    ///
+    /// 任一构造校验失败时返回携带相应输入诊断的 [`DiagnosticBundle`]；不产生部分构造。
+    pub fn try_new_phased(
+        key: impl Into<String>,
+        gate: ManeuverGateReference,
+        classes: Option<Vec<ParticipantClassReference>>,
+        prohibition: GateProhibition,
+        protected_phases: Vec<SignalPhaseReference>,
+        permissive_phases: Vec<SignalPhaseReference>,
+        evidence: Vec<String>,
+    ) -> Result<Self, DiagnosticBundle> {
+        let key = key.into();
+        validate_token(&key, "policyGateRule.key")?;
+        validate_classes(classes.as_deref())?;
+        let phases = |mut values: Vec<SignalPhaseReference>, field| {
+            require_non_empty(&values, field)?;
+            require_unique(&values, field)?;
+            values.sort_unstable();
+            Ok::<_, DiagnosticBundle>(values.into_boxed_slice())
+        };
+        Ok(Self {
+            key: key.into_boxed_str(),
+            gate,
+            classes: classes.map(Vec::into_boxed_slice),
+            interpretation: GateInterpretation::PhasedGroup,
+            prohibition,
+            evidence: evidence_keys(evidence)?,
+            protected_phases: Some(phases(protected_phases, "policyGateRule.protectedPhases")?),
+            permissive_phases: Some(phases(
+                permissive_phases,
+                "policyGateRule.permissivePhases",
+            )?),
         })
     }
 }

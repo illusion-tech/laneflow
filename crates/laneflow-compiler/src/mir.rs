@@ -575,6 +575,7 @@ pub(crate) type MirPolicyRecord = crate::policy::model::PolicyRecord<
     MirManeuverGateKey,
     MirParticipantStreamKey,
     MirParticipantClassKey,
+    MirSignalPhaseKey,
 >;
 
 pub(crate) struct MirUnit {
@@ -1814,6 +1815,8 @@ pub(crate) fn lower_to_mir_in(
                     |g| maneuver_gate_mapping[g.index()],
                     |s| participant_stream_mapping[s.index()],
                     |c| participant_class_mapping[c.index()],
+                    // MIR 相位表按 HIR 相位表同序复制。
+                    |phase| MirSignalPhaseKey::from_raw(phase.raw()),
                 )?,
             })
         }))?;

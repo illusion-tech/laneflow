@@ -2,7 +2,12 @@
 use super::*;
 use crate::declaration::TypedAstDeclaration;
 use crate::policy::model::{PolicyRecord, StreamRule};
-type MirPolicy = PolicyRecord<MirManeuverGateKey, MirParticipantStreamKey, MirParticipantClassKey>;
+type MirPolicy = PolicyRecord<
+    MirManeuverGateKey,
+    MirParticipantStreamKey,
+    MirParticipantClassKey,
+    MirSignalPhaseKey,
+>;
 mod access;
 mod passages;
 mod protected;

@@ -2,7 +2,9 @@
 
 use super::{DeclarationHeader, EntityReference, OwnedEntityReference};
 use crate::{GateInterpretation, GateProhibition, RegulationIdentity, SourceLocation, SourceSpan};
-use laneflow_static_contract::{ManeuverGateKind, ParticipantClassKind, ParticipantStreamKind};
+use laneflow_static_contract::{
+    ManeuverGateKind, ParticipantClassKind, ParticipantStreamKind, SignalPhaseKind,
+};
 use std::sync::Arc;
 
 /// 保留已有有类型引用，同时显式携带目标来源的完整所有者键链。
@@ -98,6 +100,10 @@ pub struct PolicyGateRuleInput<'a> {
     pub prohibition: GateProhibition,
     /// 引用的策略依据条目键列表。
     pub evidence_keys: &'a [&'a str],
+    /// `PhasedGroup` 的受保护相位；所有者键链为所属信号控制器键。其余解释必须省略。
+    pub protected_phases: Option<&'a [OwnerQualifiedReference<'a, SignalPhaseKind>]>,
+    /// `PhasedGroup` 的许可相位；所有者键链为所属信号控制器键。其余解释必须省略。
+    pub permissive_phases: Option<&'a [OwnerQualifiedReference<'a, SignalPhaseKind>]>,
     /// 该规则的真实文本位置。
     pub source: PolicyInputSource<'a>,
 }
@@ -191,6 +197,10 @@ pub(crate) struct PolicyGateRuleDeclaration {
     pub prohibition: GateProhibition,
     /// 引用的策略依据条目键列表。
     pub evidence: Box<[Arc<str>]>,
+    /// `PhasedGroup` 的受保护相位，按引用规范顺序排列。
+    pub protected_phases: Option<Box<[OwnedEntityReference<SignalPhaseKind>]>>,
+    /// `PhasedGroup` 的许可相位，按引用规范顺序排列。
+    pub permissive_phases: Option<Box<[OwnedEntityReference<SignalPhaseKind>]>>,
     /// 该规则的来源记录。
     pub source: PolicyDeclarationSource,
 }
@@ -249,6 +259,12 @@ impl RightOfWayPolicySetDeclaration {
             super::try_visit_reference(&rule.gate, &mut visit)?;
             if let Some(classes) = &rule.classes {
                 super::try_visit_references(classes, &mut visit)?;
+            }
+            for phases in [&rule.protected_phases, &rule.permissive_phases]
+                .into_iter()
+                .flatten()
+            {
+                super::try_visit_references(phases, &mut visit)?;
             }
         }
         Ok(())

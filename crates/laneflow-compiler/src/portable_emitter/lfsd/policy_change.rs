@@ -158,6 +158,7 @@ fn reference(kind: u8, tag: u16) -> Option<(EntityKind, bool)> {
         (3, 3) => Some((EntityKind::ManeuverGate, false)),
         (2 | 3, 4) => Some((EntityKind::ParticipantClass, true)),
         (2, 6) => Some((EntityKind::ParticipantStream, true)),
+        (3, 8 | 9) => Some((EntityKind::SignalPhase, true)),
         _ => None,
     }
 }

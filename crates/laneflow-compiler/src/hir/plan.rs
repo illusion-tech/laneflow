@@ -220,6 +220,7 @@ impl HirBuildPlan {
             cap(plan.control.maneuver_gates),
             cap(plan.conflict.streams),
             cap(plan.access.participant_classes),
+            cap(plan.signal.phases),
         );
         let output = persistent.plus(Plan::of(policy.output_bytes()));
         let peak = persistent.plus(lookup).plus(scratch.max(policy.peak));

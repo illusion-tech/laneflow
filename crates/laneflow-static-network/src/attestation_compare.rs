@@ -478,7 +478,17 @@ fn cmp_resolved_gate_policy(
             &actual.interpretation,
         );
     }
-    named("prohibition", &expected.prohibition, &actual.prohibition)
+    if expected.prohibition != actual.prohibition {
+        return named("prohibition", &expected.prohibition, &actual.prohibition);
+    }
+    if expected.phases != actual.phases {
+        return Some((
+            "phases",
+            format!("{:?}", expected.phases),
+            format!("{:?}", actual.phases),
+        ));
+    }
+    None
 }
 
 fn cmp_yield_target_cell(
@@ -1240,6 +1250,7 @@ fn compare_policy(
     );
     cmp_column!(component, expected, actual, target_ranges, cmp_target_range);
     cmp_column!(component, expected, actual, targets, cmp_yield_target_cell);
+    cmp_column!(component, expected, actual, phase_protection, whole);
     Ok(())
 }
 

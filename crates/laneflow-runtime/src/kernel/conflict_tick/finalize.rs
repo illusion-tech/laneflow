@@ -702,7 +702,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         if !self.conflict_eligibility_valid_with_signals(
                             &next,
                             eligibility,
-                            &self.workspace.next_signal_aspects,
+                            self.read_view()
+                                .next_signals(&self.workspace.next_signal_aspects),
                         ) {
                             self.workspace.conflict_next_eligibility[slot] = None;
                         }
@@ -852,7 +853,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 grants: &self.workspace.conflict_grants,
                 motion_by_vehicle: &self.workspace.conflict_motion_by_vehicle,
                 next_eligibility: &self.workspace.conflict_next_eligibility,
-                signals: &self.workspace.next_signal_aspects,
+                signals: self
+                    .read_view()
+                    .next_signals(&self.workspace.next_signal_aspects),
                 updates: &*updates,
             };
             let view = &view;

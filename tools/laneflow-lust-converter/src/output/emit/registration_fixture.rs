@@ -31,6 +31,106 @@ pub(crate) fn withdraw_gap_support(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
 pub(crate) fn with_signal_policy(
     observation: &EmissionObservation,
 ) -> Result<(Vec<u8>, RightOfWayPolicySetId)> {
+    with_gate_rules(observation, |key, gate, group| {
+        Ok(re::PolicyGateRuleInput::try_new(
+            key,
+            gate,
+            None,
+            if group.is_some() {
+                GateInterpretation::ProtectedGroup
+            } else {
+                GateInterpretation::Uncontrolled
+            },
+            GateProhibition::None,
+            vec![],
+        )?)
+    })
+}
+
+/// 按来源相位状态给每道受控门写规则：全为 `G` 时整组保护，全为 `g` 时整组许可，
+/// 两者兼有时按相位解释，保护与许可相位分别取 `G` 与 `g` 所在相位。
+pub(crate) fn with_source_signal_policy(
+    observation: &EmissionObservation,
+) -> Result<(Vec<u8>, RightOfWayPolicySetId)> {
+    let signals = &observation
+        .traffic
+        .as_ref()
+        .expect("captured LuST network")
+        .signals;
+    with_gate_rules(observation, |key, gate, group| {
+        let Some(group) = group else {
+            return Ok(re::PolicyGateRuleInput::try_new(
+                key,
+                gate,
+                None,
+                GateInterpretation::Uncontrolled,
+                GateProhibition::None,
+                vec![],
+            )?);
+        };
+        let controller = signals
+            .controllers
+            .iter()
+            .find(|controller| controller.group_ids.iter().any(|id| id == group))
+            .expect("every signal group has a controller");
+        let controller_key = id_key(&controller.id);
+        let mut sets = [Vec::new(), Vec::new()];
+        for phase in &controller.phases {
+            let state = phase
+                .states
+                .iter()
+                .find(|state| state.group_id == group)
+                .expect("controller phase declares every group");
+            let set = match state.source_state {
+                'G' => &mut sets[0],
+                'g' => &mut sets[1],
+                _ => continue,
+            };
+            let phase_key = token(bare(&phase.id))
+                .strip_prefix(with_prefix(&controller_key).as_str())
+                .expect("phase prefix checked by the converter")
+                .to_owned();
+            set.push(re::SignalPhaseReference::imported(
+                LUST_NAMESPACE,
+                vec![controller_key.clone()],
+                phase_key,
+            )?);
+        }
+        let [protected, permissive] = sets;
+        let whole = |interpretation| {
+            re::PolicyGateRuleInput::try_new(
+                key.clone(),
+                gate.clone(),
+                None,
+                interpretation,
+                GateProhibition::None,
+                vec![],
+            )
+        };
+        Ok(match (protected.is_empty(), permissive.is_empty()) {
+            (false, true) => whole(GateInterpretation::ProtectedGroup)?,
+            (true, false) => whole(GateInterpretation::PermissiveGroup)?,
+            _ => re::PolicyGateRuleInput::try_new_phased(
+                key,
+                gate,
+                None,
+                GateProhibition::None,
+                protected,
+                permissive,
+                vec![],
+            )?,
+        })
+    })
+}
+
+fn with_gate_rules(
+    observation: &EmissionObservation,
+    mut rule: impl FnMut(
+        String,
+        re::ManeuverGateReference,
+        Option<&str>,
+    ) -> Result<re::PolicyGateRuleInput>,
+) -> Result<(Vec<u8>, RightOfWayPolicySetId)> {
     const NAMESPACE: &str = "lust-test-host";
     const DOCUMENT: &str = "test-signal-policy";
     let traffic = observation.traffic.as_ref().expect("captured LuST network");
@@ -56,13 +156,10 @@ pub(crate) fn with_signal_policy(
             keys.movement_key.clone(),
             keys.path_key.clone(),
         ];
-        rules.push(re::PolicyGateRuleInput::try_new(
+        rules.push(rule(
             id_key(&gate.id),
             re::ManeuverGateReference::imported(LUST_NAMESPACE, owners, "gate")?,
-            None,
-            GateInterpretation::ProtectedGroup,
-            GateProhibition::None,
-            vec![],
+            gate.signal_control.group_id(),
         )?);
     }
     builder.add_declaration(re::RoadEditingDeclaration::RightOfWayPolicySet(

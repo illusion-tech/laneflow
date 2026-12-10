@@ -66,6 +66,14 @@ pub(super) fn encode<'a>(
         let gate = create_reference(fbb, &v.gate);
         let classes = v.classes.as_ref().map(|v| references(fbb, v, namespace));
         let evidence_keys = strings(fbb, &v.evidence);
+        let protected_phases = v
+            .protected_phases
+            .as_ref()
+            .map(|v| references(fbb, v, namespace));
+        let permissive_phases = v
+            .permissive_phases
+            .as_ref()
+            .map(|v| references(fbb, v, namespace));
         gates.push(wire::PolicyGateRule::create(
             fbb,
             &wire::PolicyGateRuleArgs {
@@ -75,6 +83,8 @@ pub(super) fn encode<'a>(
                 interpretation: Some(wire::GateInterpretation(v.interpretation.code())),
                 prohibition: Some(wire::GateProhibition(v.prohibition.code())),
                 evidence_keys: Some(evidence_keys),
+                protected_phases,
+                permissive_phases,
             },
         ));
     }

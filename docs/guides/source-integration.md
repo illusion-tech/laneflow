@@ -29,7 +29,7 @@ registry 安装，也不把仓库相对路径写成安装后仍然有效。外�
 [当前能力与限制][capabilities]。首次 Alpha 的范围、稳定性、平台和
 公开支持矩阵不在这里写。
 
-可移植对象的现行版本是 LFCA 9 / LFSM 10 / LFSD 8 / LFCP 2。下面用到的文件名
+可移植对象的现行版本是 LFCA 10 / LFSM 11 / LFSD 9 / LFCP 2。下面用到的文件名
 `v0.2-signalized-corridor` 是检入场景制品名，不是格式版本。
 
 ## 先运行
@@ -60,7 +60,7 @@ asset=checked-in:v0.2-signalized-corridor
 catalog_version=0.4
 spatial=omitted
 policy=pinned
-network_revision=e76bf97f202e3d8667ef035cc74b1635092e0e63c41bc544c5a297a31c687c23
+network_revision=5fd40a5324084550fabdd058a447b3b4154164c05c9eb37a25fc414a7fdc007c
 attestation=pass
 source_revision_matches=true
 portal=portal-main-west
@@ -88,7 +88,7 @@ rejected_observation=FirstExportMustBeFull
 session_after_rejected_delta=empty
 observation=full
 observation_base=none
-observation_revision=e76bf97f202e3d8667ef035cc74b1635092e0e63c41bc544c5a297a31c687c23
+observation_revision=5fd40a5324084550fabdd058a447b3b4154164c05c9eb37a25fc414a7fdc007c
 observation_tick=64
 observation_world_matches=true
 observation_entries=66

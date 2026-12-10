@@ -57,8 +57,8 @@ use super::synthetic_record::{
 
 /// 当前合成领域专用语言 `LFSOURCE` 来源记录编码版本。
 ///
-/// 版本 6 在每个车型的来源记录中绑定构型、规范几何与转向限值。
-pub const SYNTHETIC_FRONTEND_VERSION: u32 = 6;
+/// 版本 7 在门合规规则的来源记录中绑定按相位解释的受保护相位与许可相位。
+pub const SYNTHETIC_FRONTEND_VERSION: u32 = 7;
 mod policy;
 
 /// 官方合成领域专用语言 `LFSOURCE` 的受检来源模块构建器。
