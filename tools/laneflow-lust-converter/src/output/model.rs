@@ -205,6 +205,11 @@ pub(crate) struct SignalPhase {
 pub(crate) struct SignalGroupState {
     pub group_id: String,
     pub aspect: &'static str,
+    /// 来源相位状态字符（`G` 保护绿、`g` 许可绿等）；只供宿主策略样例区分保护时段，
+    /// 不进入输出。
+    #[serde(skip)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub source_state: char,
 }
 
 #[derive(Clone, Debug, Serialize)]

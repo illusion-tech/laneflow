@@ -4,7 +4,7 @@ use crate::declaration::{
     PolicyGateRuleDeclaration, PolicyStreamRuleDeclaration, RightOfWayPolicySetDeclaration,
 };
 use crate::{DiagnosticBundle, GateInterpretation, GateProhibition, RegulationIdentity};
-use laneflow_static_contract::ParticipantStreamKind;
+use laneflow_static_contract::{ParticipantStreamKind, SignalPhaseKind};
 
 fn step(table: RoadEditingTableKind, field_id: u16) -> RoadEditingPropertyStep {
     RoadEditingPropertyStep::TableField { table, field_id }
@@ -71,6 +71,22 @@ fn classes(
         let mut values: Box<[_]> = values
             .iter()
             .map(|v| lower_reference(v, 1, namespace, source.clone()))
+            .collect();
+        crate::policy::sort_references(&mut values);
+        values
+    })
+}
+
+fn phases(
+    values: Option<runtime::Vector<'_, runtime::ForwardsUOffset<&str>>>,
+    namespace: &Arc<str>,
+    source: Option<&SourceLocation>,
+) -> Option<Box<[OwnedEntityReference<SignalPhaseKind>]>> {
+    values.map(|values| {
+        let source = source.expect("present vector has a source location");
+        let mut values: Box<[_]> = values
+            .iter()
+            .map(|v| lower_reference(v, 2, namespace, source.clone()))
             .collect();
         crate::policy::sort_references(&mut values);
         values
@@ -207,18 +223,27 @@ pub(in crate::road_editing) fn lower(
                 .into_iter()
                 .enumerate()
                 .map(|(index, v)| {
-                    let fields: &[u16] = if v.participant_classes().is_some() {
-                        &[0, 1, 2, 3, 4, 5]
-                    } else {
-                        &[0, 1, 3, 4, 5]
-                    };
+                    let mut fields = vec![0, 1];
+                    fields.extend(v.participant_classes().map(|_| 2));
+                    fields.extend([3, 4, 5]);
+                    fields.extend(v.protected_phases().map(|_| 6));
+                    fields.extend(v.permissive_phases().map(|_| 7));
                     let source = locations.member(
                         5,
                         RoadEditingTableKind::PolicyGateRule,
                         RoadEditingRelationKind::PolicyGateRule,
                         index,
-                        fields,
+                        &fields,
                     );
+                    let field_source = |field| {
+                        fields
+                            .iter()
+                            .position(|&id| id == field)
+                            .map(|position| &source.contributing[position])
+                    };
+                    let protected_phases = phases(v.protected_phases(), namespace, field_source(6));
+                    let permissive_phases =
+                        phases(v.permissive_phases(), namespace, field_source(7));
                     PolicyGateRuleDeclaration {
                         key: Arc::from(v.rule_key()),
                         gate: lower_reference(
@@ -240,6 +265,8 @@ pub(in crate::road_editing) fn lower(
                         )
                         .expect("preflight"),
                         evidence: evidence_keys(v.evidence_keys()),
+                        protected_phases,
+                        permissive_phases,
                         source,
                     }
                 })

@@ -1,4 +1,5 @@
 //! 从受检 wire 独立闭合策略，不依赖编译器，也不借用输入 backing 发布。
+mod phased;
 mod resolve;
 
 use crate::{
@@ -18,7 +19,7 @@ use laneflow_format::{
 use laneflow_static_contract::{
     EntityKind, GateInterpretation, GateProhibition, ManeuverDirection, ManeuverGateOrdinal,
     MovementOrdinal, ParticipantClassOrdinal, PolicyLocalMemberKind, RightOfWayPolicySetOrdinal,
-    StableId128,
+    SignalPhaseOrdinal, StableId128,
 };
 
 const S: BuildStructure = BuildStructure::Policy;
@@ -301,6 +302,32 @@ pub(crate) fn build(
                 key: budget.copy(r.key)?,
                 evidence: range(start, evidence_refs.len())?,
             });
+            if kind == PolicyLocalMemberKind::GateRule {
+                let phased = GateInterpretation::from_code(checked_u8(r.row, 5, S)?)
+                    .ok_or(INVALID)?
+                    == GateInterpretation::PhasedGroup;
+                for tag in [8, 9] {
+                    let present = r.row.field_by_tag(tag).is_some();
+                    if present != phased
+                        || (present && checked_ordinal_vector(r.row, tag, S)?.is_empty())
+                    {
+                        return Err(fail(r.policy, V::PhaseSets));
+                    }
+                    if present {
+                        validate_stable_references(
+                            ordinals(checked_ordinal_vector(r.row, tag, S)?),
+                            identity.entity_count(EntityKind::SignalPhase),
+                            r.policy,
+                            &mut budget,
+                            |raw| {
+                                identity
+                                    .stable_id(SignalPhaseOrdinal::from_raw(raw))
+                                    .map(|id| id.into_untyped())
+                            },
+                        )?;
+                    }
+                }
+            }
             if r.row.field_by_tag(4).is_some() {
                 let selectors = checked_ordinal_vector(r.row, 4, S)?;
                 if selectors.is_empty() {
@@ -320,7 +347,7 @@ pub(crate) fn build(
             }
         }
     }
-    validate_gates(view, traffic, &gates, &mut budget)?;
+    let phases = validate_gates(view, traffic, &gates, &mut budget)?;
     let resolved = resolve::build(
         traffic,
         conflict,
@@ -328,6 +355,7 @@ pub(crate) fn build(
         &streams,
         &gates,
         &gaps,
+        &phases,
         &mut policies,
         &mut budget,
     )?;
@@ -343,6 +371,7 @@ pub(crate) fn build(
         streams: resolved.streams.into_boxed_slice(),
         target_ranges: resolved.ranges.into_boxed_slice(),
         targets: resolved.targets.into_boxed_slice(),
+        phase_protection: phases.flags.into_boxed_slice(),
     })
 }
 
@@ -374,7 +403,7 @@ fn validate_gates(
     traffic: &SharedTrafficNetwork,
     gates: &[Local<'_>],
     budget: &mut Budget<'_>,
-) -> Result<(), BuildError> {
+) -> Result<phased::PhaseTables, BuildError> {
     let mut directions = budget.allocate(
         traffic.entity_counts().count(EntityKind::Movement).into(),
         true,
@@ -437,7 +466,48 @@ fn validate_gates(
             lamps[gate.index()] = lamp;
         }
     }
-    Ok(())
+    // 先计出按相位解释规则的保护标志总数，保留表按精确长度授予。
+    let mut flag_count = 0_u64;
+    for r in gates {
+        budget.charge_work(1)?;
+        if checked_u8(r.row, 5, S)? == GateInterpretation::PhasedGroup.code() {
+            let group = traffic
+                .relations()
+                .gate_signal_group(ManeuverGateOrdinal::from_raw(checked_u32(r.row, 3, S)?))
+                .ok_or(INVALID)?;
+            let controller = traffic
+                .relations()
+                .signal_group(group)
+                .ok_or(INVALID)?
+                .controller();
+            let phases = traffic
+                .relations()
+                .signal_controller(controller)
+                .ok_or(INVALID)?
+                .phases()
+                .len();
+            flag_count = flag_count.checked_add(phases as u64).ok_or(OVERFLOW)?;
+        }
+    }
+    let mut flags = budget.allocate(flag_count, false)?;
+    let mut ranges = budget.allocate(gates.len() as u64, true)?;
+    let phase_count = traffic.entity_counts().count(EntityKind::SignalPhase);
+    let mut marks = budget.allocate(u64::from(phase_count), true)?;
+    marks.resize(phase_count as usize, 0_u8);
+    for r in gates {
+        let start = flags.len();
+        if checked_u8(r.row, 5, S)? == GateInterpretation::PhasedGroup.code() {
+            let group = traffic
+                .relations()
+                .gate_signal_group(ManeuverGateOrdinal::from_raw(checked_u32(r.row, 3, S)?))
+                .ok_or(INVALID)?;
+            phased::append(
+                traffic, group, r.row, r.policy, &mut marks, &mut flags, budget,
+            )?;
+        }
+        ranges.push(range(start, flags.len())?);
+    }
+    Ok(phased::PhaseTables { flags, ranges })
 }
 
 fn ordinals(v: laneflow_format::RegistryCheckedOrdinalVectorView<'_>) -> impl Iterator<Item = u32> {

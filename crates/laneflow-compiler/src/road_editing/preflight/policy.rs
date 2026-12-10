@@ -192,7 +192,7 @@ pub(super) fn validate(
             );
         }
         for value in policy.gate_rules() {
-            closed(value._tab, 6, key)?;
+            closed(value._tab, 8, key)?;
             usage.charge_token(value.rule_key(), "policyGateRule.key", limits, key)?;
             usage.charge_reference(
                 value.gate(),
@@ -230,13 +230,58 @@ pub(super) fn validate(
             for evidence in value.evidence_keys() {
                 usage.charge_token(evidence, "policyGateRule.evidence", limits, key)?;
             }
+            let phased = value.interpretation().map(|v| v.0)
+                == Some(crate::GateInterpretation::PhasedGroup.code());
+            let protected = value.protected_phases();
+            let permissive = value.permissive_phases();
+            if phased != protected.is_some() || phased != permissive.is_some() {
+                return Err(semantic_error(
+                    "policyGateRule.phases",
+                    RoadEditingInputViolation::InvalidCombination,
+                    key,
+                ));
+            }
+            for (values, field) in [
+                (protected, "policyGateRule.protectedPhases"),
+                (permissive, "policyGateRule.permissivePhases"),
+            ] {
+                phases(usage, values, field, namespace, imports, limits, key)?;
+            }
+            let vector =
+                |v: Option<StringVector<'_>>| usize::from(v.is_some()) + v.map_or(0, |v| v.len());
             usage.charge_relation(
                 6 + usize::from(value.participant_classes().is_some())
                     + value
                         .participant_classes()
                         .map_or(0, |classes| classes.len())
-                    + value.evidence_keys().len(),
+                    + value.evidence_keys().len()
+                    + vector(protected)
+                    + vector(permissive),
             );
+        }
+    }
+    Ok(())
+}
+
+fn phases(
+    usage: &mut RoadEditingPreflightCounts,
+    values: Option<StringVector<'_>>,
+    field: &'static str,
+    namespace: &str,
+    imports: StringVector<'_>,
+    limits: &PreflightScratch<'_>,
+    key: &str,
+) -> Result<(), DiagnosticBundle> {
+    if let Some(values) = values {
+        if values.is_empty() {
+            return Err(semantic_error(
+                field,
+                RoadEditingInputViolation::EmptyCollection,
+                key,
+            ));
+        }
+        for value in values {
+            usage.charge_reference(value, 2, true, field, namespace, imports, limits, key)?;
         }
     }
     Ok(())

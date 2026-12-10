@@ -66,6 +66,8 @@ pub fn add_gate_policy(
             prohibition: GateProhibition::None,
             evidence_keys: &[],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         })
         .collect();
     builder

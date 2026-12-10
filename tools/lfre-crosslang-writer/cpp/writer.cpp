@@ -198,7 +198,7 @@ int main(int argc, char **argv) {
   const auto right_of_way_policy_set_rows = EmptyVectorOf<v1::RightOfWayPolicySet>(fbb);
   const auto root = v1::CreateRoadEditingSource(
       fbb,
-      /*format_version=*/9,
+      /*format_version=*/10,
       header,
       v1::GeometryAccuracyProfile_Fine2Cm,
       v1::GeometryDirectionProfile_Smooth1Deg,

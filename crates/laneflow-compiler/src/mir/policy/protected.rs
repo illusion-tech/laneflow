@@ -1,6 +1,9 @@
 //! 以每冲突区的绿灯相位成员判定保护冲突，不枚举门对或反复扫描 controller。
 use super::*;
-use super::{validation::Coverage, work::WorkBudget};
+use super::{
+    validation::{Coverage, GateProtection},
+    work::WorkBudget,
+};
 
 #[derive(Clone, Copy)]
 struct GreenPhase {
@@ -43,13 +46,16 @@ impl ProtectedIndex {
         })
     }
 
-    /// 判定同一冲突区内受保护门的信号是否相容：同区保护门须属同一信号控制器，且任一相位不得同时放行两组。
+    /// 判定同一冲突区内受保护门的信号是否相容：同区保护门须属同一信号控制器，且任一相位不得同时保护两门。
+    ///
+    /// `Phased` 门只在 `phased` 列出的 `(门, 相位)` 受保护；`phased` 按原始键升序且无重复。
     pub(super) fn coherent(
         &mut self,
         mir: &MirUnit,
         policy_index: u32,
         cells: &[Coverage],
-        protected: &[bool],
+        protected: &[GateProtection],
+        phased: &[(u32, u32)],
         work: &mut WorkBudget,
     ) -> Result<bool, DiagnosticBundle> {
         let mut zone = None;
@@ -60,7 +66,8 @@ impl ProtectedIndex {
                 zone = Some(cell.zone);
                 controller = None;
             }
-            if !protected[cell.gate.index()] {
+            let protection = protected[cell.gate.index()];
+            if protection == GateProtection::None {
                 continue;
             }
             let MirSignalControl::Group { signal_group, .. } =
@@ -81,6 +88,13 @@ impl ProtectedIndex {
             controller = Some(current);
             work.charge((end - start) as u64)?;
             for green in &self.green[start..end] {
+                if protection == GateProtection::Phased
+                    && phased
+                        .binary_search(&(cell.gate.raw(), green.phase))
+                        .is_err()
+                {
+                    continue;
+                }
                 let stamp = Some((policy_index, cell.zone));
                 let seen = &mut self.seen[green.phase as usize];
                 if *seen == stamp {
@@ -170,9 +184,16 @@ mod tests {
                     };
                 }
                 for protected_mask in 0..4 {
-                    let mut protected = vec![false; mir.maneuver_gates.len()];
-                    protected[a.index()] = protected_mask & 1 != 0;
-                    protected[b.index()] = protected_mask & 2 != 0;
+                    let flag = |on: bool| {
+                        if on {
+                            GateProtection::All
+                        } else {
+                            GateProtection::None
+                        }
+                    };
+                    let mut protected = vec![GateProtection::None; mir.maneuver_gates.len()];
+                    protected[a.index()] = flag(protected_mask & 1 != 0);
+                    protected[b.index()] = flag(protected_mask & 2 != 0);
                     let green = |phase, gate| mask & (1 << (phase * 2 + gate)) != 0;
                     let conflict = protected_mask == 3
                         && if independent {
@@ -191,6 +212,7 @@ mod tests {
                                     policy,
                                     &coverage,
                                     &protected,
+                                    &[],
                                     &mut WorkBudget::new(unit.limits.operation_budget())
                                 )
                                 .unwrap(),
@@ -211,6 +233,7 @@ mod tests {
                                 2,
                                 &separate,
                                 &protected,
+                                &[],
                                 &mut WorkBudget::new(unit.limits.operation_budget())
                             )
                             .unwrap()
@@ -250,7 +273,14 @@ mod tests {
         let mut work = WorkBudget::new(unit.limits.operation_budget());
         assert!(
             index
-                .coherent(&mir, 0, &coverage, &vec![true; count as usize], &mut work)
+                .coherent(
+                    &mir,
+                    0,
+                    &coverage,
+                    &vec![GateProtection::All; count as usize],
+                    &[],
+                    &mut work,
+                )
                 .unwrap()
         );
         assert_eq!(work.used(), u64::from(count));

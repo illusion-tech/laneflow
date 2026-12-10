@@ -108,16 +108,17 @@ impl ::flatbuffers::SimpleToVerifyInSlice for ManeuverDirection {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_GATE_INTERPRETATION: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_GATE_INTERPRETATION: u8 = 5;
+pub const ENUM_MAX_GATE_INTERPRETATION: u8 = 6;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_GATE_INTERPRETATION: [GateInterpretation; 6] = [
+pub const ENUM_VALUES_GATE_INTERPRETATION: [GateInterpretation; 7] = [
   GateInterpretation::Uncontrolled,
   GateInterpretation::ProtectedGroup,
   GateInterpretation::PermissiveGroup,
   GateInterpretation::CnCircularRightTurn,
   GateInterpretation::DirectionalRightProtected,
   GateInterpretation::DirectionalRightPermissive,
+  GateInterpretation::PhasedGroup,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -131,9 +132,10 @@ impl GateInterpretation {
   pub const CnCircularRightTurn: Self = Self(3);
   pub const DirectionalRightProtected: Self = Self(4);
   pub const DirectionalRightPermissive: Self = Self(5);
+  pub const PhasedGroup: Self = Self(6);
 
   pub const ENUM_MIN: u8 = 0;
-  pub const ENUM_MAX: u8 = 5;
+  pub const ENUM_MAX: u8 = 6;
   pub const ENUM_VALUES: &'static [Self] = &[
     Self::Uncontrolled,
     Self::ProtectedGroup,
@@ -141,6 +143,7 @@ impl GateInterpretation {
     Self::CnCircularRightTurn,
     Self::DirectionalRightProtected,
     Self::DirectionalRightPermissive,
+    Self::PhasedGroup,
   ];
   /// Returns the variant's name or "" if unknown.
   pub fn variant_name(self) -> Option<&'static str> {
@@ -151,6 +154,7 @@ impl GateInterpretation {
       Self::CnCircularRightTurn => Some("CnCircularRightTurn"),
       Self::DirectionalRightProtected => Some("DirectionalRightProtected"),
       Self::DirectionalRightPermissive => Some("DirectionalRightPermissive"),
+      Self::PhasedGroup => Some("PhasedGroup"),
       _ => None,
     }
   }
@@ -11331,6 +11335,8 @@ impl<'a> PolicyGateRule<'a> {
   pub const VT_INTERPRETATION: ::flatbuffers::VOffsetT = 10;
   pub const VT_PROHIBITION: ::flatbuffers::VOffsetT = 12;
   pub const VT_EVIDENCE_KEYS: ::flatbuffers::VOffsetT = 14;
+  pub const VT_PROTECTED_PHASES: ::flatbuffers::VOffsetT = 16;
+  pub const VT_PERMISSIVE_PHASES: ::flatbuffers::VOffsetT = 18;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -11342,6 +11348,8 @@ impl<'a> PolicyGateRule<'a> {
     args: &'args PolicyGateRuleArgs<'args>
   ) -> ::flatbuffers::WIPOffset<PolicyGateRule<'bldr>> {
     let mut builder = PolicyGateRuleBuilder::new(_fbb);
+    if let Some(x) = args.permissive_phases { builder.add_permissive_phases(x); }
+    if let Some(x) = args.protected_phases { builder.add_protected_phases(x); }
     if let Some(x) = args.evidence_keys { builder.add_evidence_keys(x); }
     if let Some(x) = args.participant_classes { builder.add_participant_classes(x); }
     if let Some(x) = args.gate { builder.add_gate(x); }
@@ -11394,6 +11402,21 @@ impl<'a> PolicyGateRule<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>(PolicyGateRule::VT_EVIDENCE_KEYS, None).unwrap()}
   }
+  /// 只用于 PhasedGroup：受保护相位与许可相位的 SignalPhase 来源键。
+  #[inline]
+  pub fn protected_phases(&self) -> Option<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>(PolicyGateRule::VT_PROTECTED_PHASES, None)}
+  }
+  #[inline]
+  pub fn permissive_phases(&self) -> Option<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>(PolicyGateRule::VT_PERMISSIVE_PHASES, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for PolicyGateRule<'_> {
@@ -11408,6 +11431,8 @@ impl ::flatbuffers::Verifiable for PolicyGateRule<'_> {
      .visit_field::<GateInterpretation>("interpretation", Self::VT_INTERPRETATION, false)?
      .visit_field::<GateProhibition>("prohibition", Self::VT_PROHIBITION, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<&'_ str>>>>("evidence_keys", Self::VT_EVIDENCE_KEYS, true)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<&'_ str>>>>("protected_phases", Self::VT_PROTECTED_PHASES, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<&'_ str>>>>("permissive_phases", Self::VT_PERMISSIVE_PHASES, false)?
      .finish();
     Ok(())
   }
@@ -11419,6 +11444,8 @@ pub struct PolicyGateRuleArgs<'a> {
     pub interpretation: Option<GateInterpretation>,
     pub prohibition: Option<GateProhibition>,
     pub evidence_keys: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>,
+    pub protected_phases: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>,
+    pub permissive_phases: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>,
 }
 impl<'a> Default for PolicyGateRuleArgs<'a> {
   #[inline]
@@ -11430,6 +11457,8 @@ impl<'a> Default for PolicyGateRuleArgs<'a> {
       interpretation: None,
       prohibition: None,
       evidence_keys: None, // required field
+      protected_phases: None,
+      permissive_phases: None,
     }
   }
 }
@@ -11464,6 +11493,14 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> PolicyGateRuleBuilder<'a, 'b,
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(PolicyGateRule::VT_EVIDENCE_KEYS, evidence_keys);
   }
   #[inline]
+  pub fn add_protected_phases(&mut self, protected_phases: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<&'b  str>>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(PolicyGateRule::VT_PROTECTED_PHASES, protected_phases);
+  }
+  #[inline]
+  pub fn add_permissive_phases(&mut self, permissive_phases: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<&'b  str>>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(PolicyGateRule::VT_PERMISSIVE_PHASES, permissive_phases);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> PolicyGateRuleBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     PolicyGateRuleBuilder {
@@ -11490,6 +11527,8 @@ impl ::core::fmt::Debug for PolicyGateRule<'_> {
       ds.field("interpretation", &self.interpretation());
       ds.field("prohibition", &self.prohibition());
       ds.field("evidence_keys", &self.evidence_keys());
+      ds.field("protected_phases", &self.protected_phases());
+      ds.field("permissive_phases", &self.permissive_phases());
       ds.finish()
   }
 }

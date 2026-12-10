@@ -1223,7 +1223,7 @@ fn signal_release_delay_ms(
             return None;
         }
         let phase = phases[cursor];
-        if gate_opens(read, gate, profile, phase, group) {
+        if gate_opens(read, gate, profile, phase, cursor, group) {
             return Some((wait, exemptible));
         }
         exemptible |= relations_phase_group_aspect(read, phase, group)
@@ -1253,11 +1253,13 @@ fn relations_phase_group_aspect(
         .unwrap_or(laneflow_static_contract::SignalAspect::Red)
 }
 
+/// `phase_position` 是 `phase` 在信号组所属控制器相位序列中的位置。
 fn gate_opens(
     read: StepReadView<'_>,
     gate: ManeuverGateOrdinal,
     profile: VehicleProfileOrdinal,
     phase: laneflow_static_contract::SignalPhaseOrdinal,
+    phase_position: usize,
     group: SignalGroupOrdinal,
 ) -> bool {
     let relations = read.binding.revision.traffic().relations();
@@ -1280,8 +1282,12 @@ fn gate_opens(
     let Some(rule) = read.policy().and_then(|policy| policy.gate(gate, class)) else {
         return false;
     };
+    let Some(interpretation) = read.gate_interpretation_at_phase(*rule, phase_position) else {
+        return false;
+    };
     !matches!(
-        interpret_gate_policy(*rule, true, Some(aspect)).unwrap_or(GatePolicyDecision::DenyAndStop),
+        interpret_gate_policy(*rule, interpretation, true, Some(aspect))
+            .unwrap_or(GatePolicyDecision::DenyAndStop),
         GatePolicyDecision::DenyAndStop
     )
 }

@@ -8,6 +8,7 @@ use laneflow_static_contract::{EntityKindMarker, ParticipantStreamKind};
 
 const TOPOLOGY: &str = "city/portable-full-spatial-conflict";
 const DOCUMENT: &str = "policy.document";
+pub(crate) mod phased;
 mod w3_shared_policy;
 const JUNCTION: &str = "conflict-junction";
 static VEHICLE_CLASSES: std::sync::LazyLock<[ParticipantClassReference<'static>; 1]> =
@@ -105,6 +106,8 @@ fn synthetic_policy(
             prohibition: GateProhibition::None,
             evidence_keys: &["basis"],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         },
         PolicyGateRuleInput {
             rule_key: "b",
@@ -114,6 +117,8 @@ fn synthetic_policy(
             prohibition: GateProhibition::None,
             evidence_keys: &["basis"],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         },
     ];
     mutate(&mut streams, &mut gates);
@@ -599,7 +604,7 @@ fn malformed_lfre_policy_is_rejected_and_admission_can_retry() {
         error.diagnostics()[0].payload(),
         DiagnosticPayload::InvalidRoadEditingSource {
             violation: RoadEditingSourceViolation::UnsupportedFormatVersion {
-                expected: 9,
+                expected: 10,
                 actual: 3
             },
             ..
@@ -1193,7 +1198,9 @@ fn compiler_retries_cleanly_after_policy_resource_exhaustion() {
 }
 
 /// 按各层 `Box` 的实际长度独立求出策略本体之外的拥有存储，不复用计划公式。
-fn policy_inner_allocation<G, S, C>(policy: &crate::policy::model::PolicySet<G, S, C>) -> u64 {
+fn policy_inner_allocation<G, S, C, P>(
+    policy: &crate::policy::model::PolicySet<G, S, C, P>,
+) -> u64 {
     use std::mem::size_of_val;
     let mut bytes = size_of_val(&*policy.evidence)
         + size_of_val(&*policy.gaps)
@@ -1288,7 +1295,7 @@ fn policy_mapping_rejects_an_underplanned_payload_before_allocation() {
         .unwrap();
     let mut payloads = pass.payloads(inner - 1).unwrap();
     let error = source
-        .map_granted(&mut payloads, |key| key, |key| key, |key| key)
+        .map_granted(&mut payloads, |key| key, |key| key, |key| key, |key| key)
         .err()
         .unwrap();
     assert!(matches!(

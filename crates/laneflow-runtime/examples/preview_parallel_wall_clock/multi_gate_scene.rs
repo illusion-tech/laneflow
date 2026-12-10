@@ -241,6 +241,8 @@ pub fn build_revision(count: usize) -> Arc<SharedNetworkRevision> {
             prohibition: laneflow_compiler::GateProhibition::None,
             evidence_keys: &[],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         })
         .collect();
     module

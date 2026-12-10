@@ -434,8 +434,12 @@ pub(super) fn gate_green_column_decision(
         .map(|p| p.class())?;
     let rule = read.policy().and_then(|policy| policy.gate(gate, class))?;
     let signal_group = gate_view.signal_group();
+    // 困境区发生在黄灯相位：按相位保护表沿用向前最近绿灯的等级。
+    let interpretation =
+        read.gate_interpretation_at_time(*rule, signal_group, read.committed.time_ms)?;
     crate::kernel::conflict::interpret_gate_policy(
         *rule,
+        interpretation,
         signal_group.is_some(),
         Some(laneflow_static_contract::SignalAspect::Green),
     )

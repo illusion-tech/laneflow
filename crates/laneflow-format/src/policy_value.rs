@@ -75,6 +75,7 @@ pub(crate) fn preflight_member_value(
             )?,
             4 => stable_vector(value, EntityKind::ParticipantClass, limits, budget)?,
             6 if kind == 2 => stable_vector(value, EntityKind::ParticipantStream, limits, budget)?,
+            8 | 9 if kind == 3 => stable_vector(value, EntityKind::SignalPhase, limits, budget)?,
             _ => {}
         }
         Ok(())

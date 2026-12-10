@@ -266,6 +266,8 @@ fn add_policy(b: &mut SyntheticModuleBuilder, gates: &[String]) -> Result<(), Er
             prohibition: GateProhibition::None,
             evidence_keys: &[],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         })
         .collect();
     b.add_right_of_way_policy_set(RightOfWayPolicySetInput {

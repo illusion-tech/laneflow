@@ -108,7 +108,7 @@ pub(super) fn stream_table(t: &TreeBuilder, lir: &LirUnit) -> TableRef {
 }
 
 /// 每份策略集的门合规规则逐条展开为 LFCA 关系表，含目标机动门、可选参与者类别、
-/// 解释与禁止代码及依据。
+/// 解释与禁止代码、依据，以及只用于按相位解释的两组相位。
 pub(super) fn gate_table(t: &TreeBuilder, lir: &LirUnit) -> TableRef {
     t.table(
         5,
@@ -125,6 +125,12 @@ pub(super) fn gate_table(t: &TreeBuilder, lir: &LirUnit) -> TableRef {
                     Some(field(5, Value::U8(v.interpretation.code()))),
                     Some(field(6, Value::U8(v.prohibition.code()))),
                     Some(field(7, evidence(t, &v.evidence))),
+                    v.protected_phases
+                        .as_ref()
+                        .map(|phases| field(8, t.ordinals_of(phases))),
+                    v.permissive_phases
+                        .as_ref()
+                        .map(|phases| field(9, t.ordinals_of(phases))),
                 ])
             })
         }),

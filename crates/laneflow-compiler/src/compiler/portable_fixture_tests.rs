@@ -364,6 +364,24 @@ pub(crate) fn policy_topology_variant(
     direction: Option<crate::ManeuverDirection>,
     aspects: Option<[SignalAspect; 2]>,
 ) -> editing::RoadEditingSourceModuleBuilder<'_> {
+    policy_topology_phases(
+        limits,
+        direction,
+        aspects.as_ref().map(std::slice::from_ref),
+        None,
+    )
+}
+
+/// 两组信号共用一个控制器；`phases` 依次给出每个 1 s 相位里组 a、b 的灯色。
+/// 首个相位键为 `phase`，其后为 `phase-1`、`phase-2`……；`order` 给出控制器中的
+/// 相位顺序（按上述序号），缺省为声明顺序。
+pub(crate) fn policy_topology_phases<'a>(
+    limits: &'a CompileProfile,
+    direction: Option<crate::ManeuverDirection>,
+    phases: Option<&[[SignalAspect; 2]]>,
+    order: Option<&[usize]>,
+) -> editing::RoadEditingSourceModuleBuilder<'a> {
+    let aspects = phases.map(|phases| phases[0]);
     const DOCUMENT_KEY: &str = "portable-full-spatial-conflict.document";
     const JUNCTION: &str = "conflict-junction";
     const ZONE: &str = "conflict-zone";
@@ -603,50 +621,65 @@ pub(crate) fn policy_topology_variant(
         )
         .unwrap();
 
-    if let Some(aspects) = aspects {
+    if let Some(phases) = phases {
         let mut groups = Vec::new();
-        let mut states = Vec::new();
-        for (suffix, aspect) in ["a", "b"].into_iter().zip(aspects) {
+        for suffix in ["a", "b"] {
             let key = format!("group-{suffix}");
             builder
                 .add_declaration(editing::RoadEditingDeclaration::SignalGroup(
                     editing::SignalGroupInput::try_new(&key).unwrap(),
                 ))
                 .unwrap();
-            let group = editing::SignalGroupReference::local(key).unwrap();
-            states.push(
-                editing::RoadEditingSignalPhaseState::try_new(group.clone(), aspect).unwrap(),
-            );
-            groups.push(group);
+            groups.push(editing::SignalGroupReference::local(key).unwrap());
         }
+        let phase_key = |index: usize| {
+            if index == 0 {
+                "phase".to_owned()
+            } else {
+                format!("phase-{index}")
+            }
+        };
         builder
             .add_declaration(editing::RoadEditingDeclaration::SignalController(
                 editing::SignalControllerInput::try_new(
                     "controller",
                     0,
-                    groups,
-                    vec![
-                        editing::SignalPhaseReference::owner_scoped(
-                            vec!["controller".into()],
-                            "phase",
-                        )
-                        .unwrap(),
-                    ],
+                    groups.clone(),
+                    order
+                        .map_or_else(|| (0..phases.len()).collect(), <[usize]>::to_vec)
+                        .into_iter()
+                        .map(|index| {
+                            editing::SignalPhaseReference::owner_scoped(
+                                vec!["controller".into()],
+                                phase_key(index),
+                            )
+                            .unwrap()
+                        })
+                        .collect(),
                 )
                 .unwrap(),
             ))
             .unwrap();
-        builder
-            .add_declaration(editing::RoadEditingDeclaration::SignalPhase(
-                editing::SignalPhaseInput::try_new(
-                    "phase",
-                    1000,
-                    states,
-                    editing::SignalControllerReference::local("controller").unwrap(),
-                )
-                .unwrap(),
-            ))
-            .unwrap();
+        for (index, aspects) in phases.iter().enumerate() {
+            let states = groups
+                .iter()
+                .zip(aspects)
+                .map(|(group, aspect)| {
+                    editing::RoadEditingSignalPhaseState::try_new(group.clone(), *aspect).unwrap()
+                })
+                .collect();
+            builder
+                .add_declaration(editing::RoadEditingDeclaration::SignalPhase(
+                    editing::SignalPhaseInput::try_new(
+                        phase_key(index),
+                        1000,
+                        states,
+                        editing::SignalControllerReference::local("controller").unwrap(),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+        }
     }
 
     builder
@@ -1099,6 +1132,8 @@ fn runtime_fixture_policy() -> SyntheticModule {
             prohibition: GateProhibition::None,
             evidence_keys: &[],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         },
     )
     .collect();

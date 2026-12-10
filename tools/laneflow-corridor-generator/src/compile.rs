@@ -683,6 +683,8 @@ fn add_protected_entry_policy(
             prohibition: GateProhibition::None,
             evidence_keys: &[],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         })
         .collect();
     builder

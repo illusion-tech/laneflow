@@ -284,3 +284,117 @@ fn shared_network_revision_independently_rejects_access_policy_regulation_mismat
         );
     }
 }
+
+#[test]
+fn shared_network_revision_independently_checks_phased_gate_rules() {
+    let input = crate::compiler::policy_tests::phased::phased_lfca();
+    build(&input, SpatialBuildOption::Omit, LIMITS).unwrap();
+    let object = own_object(&input, PortableObjectKind::CanonicalArtifact);
+    let ordinals =
+        |row: &OwnedRow, tag: u16| match &row.fields.iter().find(|f| f.tag == tag).unwrap().value {
+            OwnedValue::OrdinalVectorU32(values) => values.to_vec(),
+            _ => panic!("phase vector"),
+        };
+    // 门规则行按键排序：a 在 `phase-1` 受保护，b 在 `phase-3` 受保护，二者在 `phase` 许可。
+    let rules = &object.sections[3].tables[4].rows;
+    let [phase] = ordinals(&rules[0], 9)[..] else {
+        panic!()
+    };
+    let [a_protected] = ordinals(&rules[0], 8)[..] else {
+        panic!()
+    };
+    let [b_protected] = ordinals(&rules[1], 8)[..] else {
+        panic!()
+    };
+    // 相位向量按 SignalPhase 稳定身份的字节序排列。
+    let phase_kind = OwnedValue::U16(laneflow_static_contract::EntityKind::SignalPhase.code());
+    let stable_of = |ordinal: u32| {
+        object.sections[1].tables[0]
+            .rows
+            .iter()
+            .find(|row| {
+                row.fields[0].value == phase_kind && row.fields[1].value == OwnedValue::U32(ordinal)
+            })
+            .map(|row| match row.fields[2].value {
+                OwnedValue::StableId128(id) => id,
+                _ => panic!("stable id"),
+            })
+            .unwrap()
+    };
+    let set = |row: &mut OwnedRow, tag: u16, mut values: Vec<u32>| {
+        values.sort_unstable_by_key(|ordinal| stable_of(*ordinal));
+        *value(row, tag) = OwnedValue::OrdinalVectorU32(values.into());
+    };
+    // 只有一组、或代码 6 以外携带相位，在格式层的受检读回即拒绝。
+    let format_rejects = |mutate: &dyn Fn(&mut OwnedRow)| {
+        let mut object = own_object(&input, PortableObjectKind::CanonicalArtifact);
+        mutate(&mut object.sections[3].tables[4].rows[0]);
+        assert!(matches!(
+            laneflow_format::check_canonical_network_input(&*bytes(&object), FormatLimits::HARD),
+            Err(laneflow_format::CanonicalNetworkInputError::Format(
+                laneflow_format::FormatError::BindingMismatch { .. }
+            ))
+        ));
+    };
+    format_rejects(&|row| row.fields = row.fields.iter().filter(|f| f.tag != 8).cloned().collect());
+    format_rejects(&|row| *value(row, 5) = OwnedValue::U8(1));
+    // 两组相交；引用组 a 的红灯相位 `phase-3`。
+    for permissive in [vec![phase, a_protected], vec![phase, b_protected]] {
+        rejects_input(
+            &input,
+            |o| set(&mut o.sections[3].tables[4].rows[0], 9, permissive),
+            V::PhaseCoverage,
+        );
+    }
+    // 同一相位重复引用破坏严格递增。
+    rejects_input(
+        &input,
+        |o| {
+            *value(&mut o.sections[3].tables[4].rows[0], 9) =
+                OwnedValue::OrdinalVectorU32(vec![phase, phase].into())
+        },
+        V::Reference,
+    );
+    // 把某组红灯相位改成黄灯，其前一相位该组为红灯：黄灯前无绿灯可沿用。
+    rejects_input(
+        &input,
+        |o| {
+            let phases = &mut o.sections[2].tables[12].rows;
+            let row = phases
+                .iter_mut()
+                .find(|row| {
+                    let OwnedValue::RecordVector(states) = &row.fields[4].value else {
+                        panic!("phase states")
+                    };
+                    let mut aspects = states
+                        .iter()
+                        .map(|state| state.fields[1].value.clone())
+                        .collect::<Vec<_>>();
+                    aspects.sort_by_key(|aspect| format!("{aspect:?}"));
+                    aspects == [OwnedValue::U8(0), OwnedValue::U8(1)]
+                })
+                .expect("yellow phase");
+            let OwnedValue::RecordVector(states) = &mut row.fields[4].value else {
+                panic!("phase states")
+            };
+            for state in states.iter_mut() {
+                if state.fields[1].value == OwnedValue::U8(0) {
+                    state.fields[1].value = OwnedValue::U8(1);
+                }
+            }
+        },
+        V::YellowPredecessor,
+    );
+    // 两道门都在 `phase` 受保护。
+    rejects_input(
+        &input,
+        |o| {
+            let rows = &mut o.sections[3].tables[4].rows;
+            for (row, permissive) in rows.iter_mut().zip([a_protected, b_protected]) {
+                set(row, 8, vec![phase]);
+                set(row, 9, vec![permissive]);
+            }
+        },
+        V::ProtectedConflict,
+    );
+}

@@ -8,13 +8,13 @@ nominal_individuals = 10000
 fixed_step_ms = 16
 compile_limits = "LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES"
 format_limits = "FormatLimits::HARD"
-network_revision = "490598bea2a88ce25803d61673cf90fffb1a1b93b2f05ef9ba96d774e17eba50"
+network_revision = "8cdc0b53dd04eb85e7c3f5c123b710d3f0abb990b11edbec42eecf228f74b746"
 source_import_edges = ["workload/lf-cn-urban/v2 -> workload/lf-cn-urban/common/v2"]
 lir_logical_records = 410272
-compiler_output_logical_bytes = 11102374
-compiler_controlled_peak_bytes = 170601592
-shared_headless_retained_bytes = 3343512
-shared_spatial_retained_bytes = 9396280
+compiler_output_logical_bytes = 11107654
+compiler_controlled_peak_bytes = 170686248
+shared_headless_retained_bytes = 3364648
+shared_spatial_retained_bytes = 9417416
 resolved_policy_gate_rows = 2640
 resolved_policy_stream_rows = 2580
 hir_mir_counts = "unmeasured: private IR; accepted under the unchanged compiler profile"
@@ -41,7 +41,7 @@ max_scratch_bytes = 2147483648
 
 [files."common.lfre"]
 bytes = 1312
-sha256 = "677e401bff08e95f41a501b8c0d62619c1f7c61328b4b7ee40a9af63fba6459e"
+sha256 = "d5723c87aa794463364c6e166b1c9f4e5e96f9244cf10cf68a79f7879b17771d"
 
 [files."config.toml"]
 bytes = 1970
@@ -49,23 +49,23 @@ sha256 = "e1ac2e880fe6335e6322741ee4bbcf4e2cb52e0067e2fa0bd873de0a6e022566"
 
 [files."genesis.lfsd"]
 bytes = 48209298
-sha256 = "e7f068b22f2755861da43514ac1f55ccfb08991ffe4fa7b2d98270dadb937385"
+sha256 = "90e11bd8a9223c8d32cff97d952b3b7b1972ebc9b8ebfa61ed3a2bfee9a1405f"
 
 [files."network.lfca"]
 bytes = 44328619
-sha256 = "9d15c60186d5ffa75b9471f058e8bc7975ae0ca488a3c42f8c0d497444a28aeb"
+sha256 = "9cf7638e866c509c81d5056a7563b26ce0084188230b8537851c018c158072d4"
 
 [files."routes.toml"]
 bytes = 1914691
-sha256 = "d19e03cc98a95d4455cdfdb85cbf088885194a9e3ccd94ca7e63268b3f6447c8"
+sha256 = "62c38651c4b28696d264b15c62160825aa3345b08b30eafc3d5c5bdd64a6b5c9"
 
 [files."source-map.lfsm"]
 bytes = 62566213
-sha256 = "94234bbfef7eb780b543570f536e1d5c2e49494943ad41338f4ad5b006158b9b"
+sha256 = "b8c1751a13dbbcc8aed12d23efef9752d67b05a051c815702dae3102312f113e"
 
 [files."topology.lfre"]
 bytes = 8383632
-sha256 = "7e2bdf75faac897cac40335d289d59452b0d4086bc59f589e940a1b51e92a019"
+sha256 = "4cefddf5b163d41ae5f4fd4929762fc689f962ecb242daed58ef9eed129ab948"
 
 [source_declarations]
 canonical-frame = 1

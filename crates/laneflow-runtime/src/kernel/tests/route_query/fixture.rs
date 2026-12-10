@@ -169,6 +169,8 @@ pub fn revision(red: bool) -> Arc<SharedNetworkRevision> {
             prohibition: GateProhibition::None,
             evidence_keys: &[],
             source,
+            protected_phases: None,
+            permissive_phases: None,
         })
         .collect();
     let restricted = [ParticipantClassReference::local("restricted-user")];
@@ -183,6 +185,8 @@ pub fn revision(red: bool) -> Arc<SharedNetworkRevision> {
         prohibition: GateProhibition::Always,
         evidence_keys: &[],
         source,
+        protected_phases: None,
+        permissive_phases: None,
     });
     for policy_key in ["policy", "deny-policy"] {
         if policy_key == "deny-policy" {

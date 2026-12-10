@@ -783,6 +783,8 @@ pub(crate) fn build_mixed_network(shape: WorkloadShape, permuted: bool) -> Compi
                 prohibition: laneflow_compiler::GateProhibition::None,
                 evidence_keys: &[],
                 source,
+                protected_phases: None,
+                permissive_phases: None,
             });
         }
     }
@@ -810,6 +812,8 @@ pub(crate) fn build_mixed_network(shape: WorkloadShape, permuted: bool) -> Compi
                 prohibition: laneflow_compiler::GateProhibition::None,
                 evidence_keys: &[],
                 source,
+                protected_phases: None,
+                permissive_phases: None,
             });
         }
     }

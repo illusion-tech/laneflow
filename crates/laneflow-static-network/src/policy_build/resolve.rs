@@ -335,6 +335,7 @@ pub(super) fn build(
     stream_rules: &[Local<'_>],
     gate_rules: &[Local<'_>],
     gaps: &[Local<'_>],
+    phases: &super::phased::PhaseTables,
     policies: &mut [PolicyRecord],
     budget: &mut Budget<'_>,
 ) -> Result<Resolved, BuildError> {
@@ -487,14 +488,15 @@ pub(super) fn build(
     )?;
     protected_gates.resize(
         traffic.entity_counts().count(EntityKind::ManeuverGate) as usize,
-        false,
+        Protection::None,
     );
     for (p, policy) in policies.iter_mut().enumerate() {
         let p = raw(p)?;
         budget.charge_work(1 + minimum.len() as u64 + protected_gates.len() as u64)?;
         minimum.fill(None);
-        protected_gates.fill(false);
+        protected_gates.fill(Protection::None);
         let gs = result.gates.len();
+        let mut phased_count = 0_u64;
         for cell in &gate_rows {
             let rule = select(traffic, gate_rules, &gate_index, p, *cell, false, budget)?;
             let r = gate_rules[rule as usize];
@@ -502,18 +504,47 @@ pub(super) fn build(
                 GateInterpretation::from_code(checked_u8(r.row, 5, S)?).ok_or(INVALID)?;
             let prohibition =
                 GateProhibition::from_code(checked_u8(r.row, 6, S)?).ok_or(INVALID)?;
-            protected_gates[cell.owner as usize] |= matches!(
-                interpretation,
-                GateInterpretation::ProtectedGroup | GateInterpretation::DirectionalRightProtected
-            ) && prohibition != GateProhibition::Always;
+            if prohibition != GateProhibition::Always {
+                let slot = &mut protected_gates[cell.owner as usize];
+                match interpretation {
+                    GateInterpretation::ProtectedGroup
+                    | GateInterpretation::DirectionalRightProtected => *slot = Protection::All,
+                    GateInterpretation::PhasedGroup if *slot != Protection::All => {
+                        *slot = Protection::Phased;
+                        phased_count = phased_count
+                            .checked_add(checked_ordinal_vector(r.row, 8, S)?.len().into())
+                            .ok_or(OVERFLOW)?;
+                    }
+                    _ => {}
+                }
+            }
             result.gates.push(ResolvedGatePolicy {
                 class: cell.class,
                 rule: raw(stream_rules.len())?.checked_add(rule).ok_or(OVERFLOW)?,
                 interpretation,
                 prohibition,
+                phases: *phases.ranges.get(rule as usize).ok_or(INVALID)?,
             });
         }
         policy.gates = range(gs, result.gates.len())?;
+        // 同一门的不同类别可选中不同划分；任一类别受保护的相位都计为该门受保护。
+        let mut phased = budget.allocate(phased_count, true)?;
+        for (cell, resolved) in gate_rows.iter().zip(&result.gates[gs..]) {
+            if resolved.interpretation == GateInterpretation::PhasedGroup
+                && resolved.prohibition != GateProhibition::Always
+                && protected_gates[cell.owner as usize] == Protection::Phased
+            {
+                let rule = resolved.rule - raw(stream_rules.len())?;
+                for phase in
+                    super::ordinals(checked_ordinal_vector(gate_rules[rule as usize].row, 8, S)?)
+                {
+                    budget.charge_work(1)?;
+                    phased.push((cell.owner, phase));
+                }
+            }
+        }
+        phased.sort_unstable();
+        phased.dedup();
         let cells_start = result.streams.len();
         for cell in &stream_rows {
             let rule = select(traffic, stream_rules, &stream_index, p, *cell, true, budget)?;
@@ -540,7 +571,7 @@ pub(super) fn build(
                 }
             }
         }
-        protected.validate(traffic, p, &protected_gates, budget)?;
+        protected.validate(traffic, p, &protected_gates, &phased, budget)?;
     }
     Ok(result)
 }
@@ -603,6 +634,14 @@ fn owner_index(
 #[cfg(test)]
 #[path = "owner_index_tests.rs"]
 mod owner_index_tests;
+
+/// 门在一份策略中的保护范围：全部绿灯相位、只在部分相位，或不受保护。
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Protection {
+    None,
+    All,
+    Phased,
+}
 
 struct Protected {
     coverage: Vec<Coverage>,
@@ -673,7 +712,8 @@ impl Protected {
         &mut self,
         traffic: &SharedTrafficNetwork,
         policy: u32,
-        protected: &[bool],
+        protected: &[Protection],
+        phased: &[(u32, u32)],
         budget: &mut Budget<'_>,
     ) -> Result<(), BuildError> {
         let mut zone = None;
@@ -684,7 +724,8 @@ impl Protected {
                 zone = Some(c.zone);
                 controller = None;
             }
-            if !protected[c.gate.index()] {
+            let protection = protected[c.gate.index()];
+            if protection == Protection::None {
                 continue;
             }
             let group = traffic
@@ -707,6 +748,11 @@ impl Protected {
             controller = Some(current);
             for (_, phase) in &self.green[start..end] {
                 budget.charge_work(1)?;
+                if protection == Protection::Phased
+                    && phased.binary_search(&(c.gate.raw(), *phase)).is_err()
+                {
+                    continue;
+                }
                 let stamp = Some((policy, c.zone));
                 if self.seen[*phase as usize] == stamp {
                     return Err(fail(policy, V::ProtectedConflict));

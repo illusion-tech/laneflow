@@ -1015,6 +1015,17 @@ struct ConflictPolicyFixture {
     close_internal_m: f64,
     /// 0 表示排队容量仍是 1。
     waiting_capacity: u32,
+    /// 右转组的绿灯拆成 `green` 与 `green-late` 两个相位，门规则按相位解释。
+    phased_green: Option<PhasedGreen>,
+}
+
+/// 两个连续绿灯相位的时长，以及哪一个受保护；两者灯色相同。`yellow_ms` 存在时
+/// 其后追加右转组黄灯、优先方向红灯的相位。
+#[derive(Clone, Copy)]
+struct PhasedGreen {
+    durations_ms: [u64; 2],
+    protected_first: bool,
+    yellow_ms: Option<u64>,
 }
 
 fn conflict_road_editing_module_with_shape_and_speed(
@@ -1050,6 +1061,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
         late_claim_crosses,
         close_internal_m,
         waiting_capacity,
+        phased_green,
     } = policy_fixture;
     let span = if close_internal_m > 0.0 {
         close_internal_m
@@ -1092,6 +1104,12 @@ fn conflict_road_editing_module_with_shape_and_speed(
                 .unwrap();
             groups.push(priority_group.clone());
             phase_keys.push("green");
+            if let Some(phased) = phased_green {
+                phase_keys.push("green-late");
+                if phased.yellow_ms.is_some() {
+                    phase_keys.push("yellow");
+                }
+            }
         }
         module
             .add_declaration(lfre::RoadEditingDeclaration::SignalGroup(
@@ -1121,10 +1139,10 @@ fn conflict_road_editing_module_with_shape_and_speed(
             let mut states = vec![
                 lfre::RoadEditingSignalPhaseState::try_new(
                     group.clone(),
-                    if index == 0 {
-                        signal_stop_aspect.unwrap_or(SignalAspect::Red)
-                    } else {
-                        SignalAspect::Green
+                    match index {
+                        0 => signal_stop_aspect.unwrap_or(SignalAspect::Red),
+                        3 => SignalAspect::Yellow,
+                        _ => SignalAspect::Green,
                     },
                 )
                 .unwrap(),
@@ -1146,7 +1164,11 @@ fn conflict_road_editing_module_with_shape_and_speed(
                 .add_declaration(lfre::RoadEditingDeclaration::SignalPhase(
                     lfre::SignalPhaseInput::try_new(
                         key,
-                        signal_cycle_ms.map_or(1_000, |durations| durations[index]),
+                        match (phased_green, index) {
+                            (Some(phased), 1 | 2) => phased.durations_ms[index - 1],
+                            (Some(phased), 3) => phased.yellow_ms.expect("yellow phase"),
+                            _ => signal_cycle_ms.map_or(1_000, |durations| durations[index]),
+                        },
                         states,
                         lfre::SignalControllerReference::local("right-turn-controller").unwrap(),
                     )
@@ -1769,6 +1791,38 @@ fn conflict_road_editing_module_with_shape_and_speed(
     ]
     .iter()
     .map(|(movement, path, gate)| {
+        if *movement == "east-west"
+            && let Some(phased) = phased_green
+        {
+            let phase = |key: &str| {
+                vec![
+                    lfre::SignalPhaseReference::owner_scoped(
+                        vec!["right-turn-controller".into()],
+                        key,
+                    )
+                    .unwrap(),
+                ]
+            };
+            let (protected, permissive) = if phased.protected_first {
+                ("green", "green-late")
+            } else {
+                ("green-late", "green")
+            };
+            return lfre::PolicyGateRuleInput::try_new_phased(
+                *gate,
+                lfre::ManeuverGateReference::owner_scoped(
+                    vec!["crossing".into(), (*movement).into(), (*path).into()],
+                    *gate,
+                )
+                .unwrap(),
+                None,
+                laneflow_compiler::GateProhibition::None,
+                phase(protected),
+                phase(permissive),
+                vec![],
+            )
+            .unwrap();
+        }
         lfre::PolicyGateRuleInput::try_new(
             *gate,
             lfre::ManeuverGateReference::owner_scoped(

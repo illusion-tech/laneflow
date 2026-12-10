@@ -186,6 +186,8 @@ pub(crate) type HirWaitingZoneKey = ArenaKey<HirWaitingZoneTag>;
 pub(crate) type HirSignalGroupKey = ArenaKey<HirSignalGroupTag>;
 /// 仅在当前 `HirUnit` 信号控制器表内有效的致密键。
 pub(crate) type HirSignalControllerKey = ArenaKey<HirSignalControllerTag>;
+/// 仅在当前 `HirUnit` 信号相位表内有效的致密键。
+pub(crate) type HirSignalPhaseKey = ArenaKey<HirSignalPhaseTag>;
 /// 仅在当前 `HirUnit` 停车设施表内有效的致密键。
 pub(crate) type HirParkingFacilityKey = ArenaKey<HirParkingFacilityTag>;
 /// 仅在当前 `HirUnit` 停车位表内有效的致密键。

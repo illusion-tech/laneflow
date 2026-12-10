@@ -2,7 +2,7 @@
 use super::*;
 use crate::declaration::*;
 use crate::{OwnerQualifiedReference, PolicyViolation as V, RightOfWayPolicySetInput};
-use laneflow_static_contract::EntityKindMarker;
+use laneflow_static_contract::{EntityKindMarker, SignalPhaseKind};
 
 #[derive(Default)]
 struct Sizing {
@@ -216,6 +216,14 @@ impl SyntheticModuleBuilder {
                 check_key(evidence, member.source.primary)?;
                 size.text(evidence);
             }
+            for reference in [member.protected_phases, member.permissive_phases]
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                self.validate_policy_reference(*reference, member.source.primary)?;
+                size.qualified(*reference, &self.header.authoring_namespace_id);
+            }
         }
         let members = (input.evidence.len() as u64)
             .saturating_add(input.gap_profiles.len() as u64)
@@ -335,6 +343,19 @@ impl SyntheticModuleBuilder {
                 source: own_source(v.source),
             });
         }
+        let own_phases = |values: Option<&[OwnerQualifiedReference<'_, SignalPhaseKind>]>,
+                          span: &SourceSpan| {
+            values
+                .map(|values| -> Result<Box<[_]>, DiagnosticBundle> {
+                    let mut values: Box<[_]> = values
+                        .iter()
+                        .map(|r| self.own_policy_reference(*r, span))
+                        .collect::<Result<_, _>>()?;
+                    crate::policy::sort_references(&mut values);
+                    Ok(values)
+                })
+                .transpose()
+        };
         let mut gates = Vec::with_capacity(input.gate_rules.len());
         for v in input.gate_rules {
             gates.push(PolicyGateRuleDeclaration {
@@ -347,6 +368,8 @@ impl SyntheticModuleBuilder {
                 interpretation: v.interpretation,
                 prohibition: v.prohibition,
                 evidence: own_keys(v.evidence_keys),
+                protected_phases: own_phases(v.protected_phases, v.source.primary)?,
+                permissive_phases: own_phases(v.permissive_phases, v.source.primary)?,
                 source: own_source(v.source),
             });
         }

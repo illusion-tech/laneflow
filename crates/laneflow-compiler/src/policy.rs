@@ -86,9 +86,20 @@ pub enum PolicyViolation {
     /// 不一致（`Compiler::compile` 的 MIR 策略校验）。
     RegulationMismatch,
     /// 同一冲突区的保护放行门信号不相容：保护门分属不同信号控制器（任一信号
-    /// 组无绿灯相位时跳过该组比较），或同一信号相位会同时放行同区两组保护门
-    /// （`Compiler::compile` 的 MIR 策略校验）。
+    /// 组无绿灯相位时跳过该组比较），或同一信号相位会同时保护同区两个门；
+    /// `PhasedGroup` 的门只在其受保护相位计为保护（`Compiler::compile` 的 MIR
+    /// 策略校验）。
     ProtectedConflict,
+    /// 门规则的两组相位与解释不一致：`PhasedGroup` 未同时携带两组非空相位，
+    /// 或其他解释携带了相位（两个准入入口可达）。
+    PhaseSets,
+    /// `PhasedGroup` 的相位不属于门所绑定信号组的控制器、该组在被引用相位
+    /// 不是绿灯、两组相交，或两组并集不等于该组全部绿灯相位
+    /// （`Compiler::compile` 的 MIR 策略校验）。
+    PhaseCoverage,
+    /// `PhasedGroup` 门所绑定信号组的某个黄灯相位沿周期向前跳过连续黄灯后
+    /// 先遇到红灯，没有可沿用的保护等级（`Compiler::compile` 的 MIR 策略校验）。
+    YellowPredecessor,
 }
 
 /// 构造单条结构化策略违规诊断。
@@ -190,6 +201,21 @@ pub(crate) fn validate_local_declaration(
             .classes
             .as_ref()
             .is_some_and(|v| duplicate_references(v))
+        {
+            return Err(fail(V::DuplicateReference));
+        }
+        let phased = rule.interpretation == crate::GateInterpretation::PhasedGroup;
+        let present = |v: &Option<Box<[_]>>| v.as_deref().is_some_and(|v| !v.is_empty());
+        let absent = |v: &Option<Box<[_]>>| v.is_none();
+        if (phased && !(present(&rule.protected_phases) && present(&rule.permissive_phases)))
+            || (!phased && !(absent(&rule.protected_phases) && absent(&rule.permissive_phases)))
+        {
+            return Err(fail(V::PhaseSets));
+        }
+        if [&rule.protected_phases, &rule.permissive_phases]
+            .into_iter()
+            .flatten()
+            .any(|v| duplicate_references(v))
         {
             return Err(fail(V::DuplicateReference));
         }

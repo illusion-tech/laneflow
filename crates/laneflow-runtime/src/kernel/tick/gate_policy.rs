@@ -3,6 +3,13 @@ use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use laneflow_static_contract::VehicleProfileOrdinal;
 use laneflow_static_network::BoundedDistance;
 
+/// 同一时刻的信号组灯色与该时刻本身；按相位解释据此求相位，保证与灯色一致。
+#[derive(Clone, Copy)]
+pub(crate) struct SignalFrame<'a> {
+    pub(crate) aspects: &'a [laneflow_static_contract::SignalAspect],
+    pub(crate) time_ms: u64,
+}
+
 impl<'a> crate::kernel::phase::StepReadView<'a> {
     /// 沿实际有门的 hop 找这一拍够得到的最近拒绝门，含没有信号组的门。
     ///
@@ -73,7 +80,29 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         gate: laneflow_static_contract::ManeuverGateOrdinal,
         profile: VehicleProfileOrdinal,
     ) -> crate::GatePolicyDecision {
-        self.gate_policy_decision_with_signals(gate, profile, &self.committed.signal_aspects)
+        self.gate_policy_decision_with_signals(gate, profile, self.committed_signals())
+    }
+
+    /// 已提交时刻的信号视图。
+    pub(crate) fn committed_signals(self) -> SignalFrame<'a> {
+        SignalFrame {
+            aspects: &self.committed.signal_aspects,
+            time_ms: self.committed.time_ms,
+        }
+    }
+
+    /// 本拍定稿时下一提交时刻的信号视图；已提交时刻在定稿后才前进。
+    pub(crate) fn next_signals(
+        self,
+        aspects: &'a [laneflow_static_contract::SignalAspect],
+    ) -> SignalFrame<'a> {
+        SignalFrame {
+            aspects,
+            time_ms: self
+                .committed
+                .time_ms
+                .saturating_add(self.binding.config.fixed_delta_time_ms()),
+        }
     }
 
     /// 按调用方给定的信号时刻求值机动门的策略决定；未知门、未知配置或无适用规则失败关闭为 `DenyAndStop`。
@@ -81,14 +110,54 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         self,
         gate: laneflow_static_contract::ManeuverGateOrdinal,
         profile: VehicleProfileOrdinal,
-        signal_aspects: &[laneflow_static_contract::SignalAspect],
+        signals: SignalFrame<'_>,
     ) -> crate::GatePolicyDecision {
         let Some((rule, signal_group)) = self.gate_rule_and_group(gate, profile) else {
             return crate::GatePolicyDecision::DenyAndStop;
         };
-        let aspect = signal_group.and_then(|group| signal_aspects.get(group.index()).copied());
-        crate::kernel::conflict::interpret_gate_policy(rule, signal_group.is_some(), aspect)
-            .unwrap_or(crate::GatePolicyDecision::DenyAndStop)
+        let aspect = signal_group.and_then(|group| signals.aspects.get(group.index()).copied());
+        let Some(interpretation) =
+            self.gate_interpretation_at_time(rule, signal_group, signals.time_ms)
+        else {
+            return crate::GatePolicyDecision::DenyAndStop;
+        };
+        crate::kernel::conflict::interpret_gate_policy(
+            rule,
+            interpretation,
+            signal_group.is_some(),
+            aspect,
+        )
+        .unwrap_or(crate::GatePolicyDecision::DenyAndStop)
+    }
+
+    /// 门规则在 `time_ms` 的有效解释；只有 `PhasedGroup` 需要求信号组所属控制器的
+    /// 相位位置，其余解释原样返回。无法求得相位时为 `None`，调用方失败关闭。
+    pub(crate) fn gate_interpretation_at_time(
+        self,
+        rule: laneflow_static_network::ResolvedGatePolicy,
+        signal_group: Option<laneflow_static_contract::SignalGroupOrdinal>,
+        time_ms: u64,
+    ) -> Option<laneflow_static_contract::GateInterpretation> {
+        if rule.interpretation() != laneflow_static_contract::GateInterpretation::PhasedGroup {
+            return Some(rule.interpretation());
+        }
+        let relations = self.binding.revision.traffic().relations();
+        let controller = relations.signal_group(signal_group?)?.controller();
+        let view = relations.signal_controller(controller)?;
+        let position = crate::kernel::world::controller_phase_index(relations, view, time_ms)?;
+        self.policy()?.gate_interpretation_at(rule, position)
+    }
+
+    /// 门规则在信号组所属控制器的第 `phase_position` 个相位的有效解释。
+    pub(crate) fn gate_interpretation_at_phase(
+        self,
+        rule: laneflow_static_network::ResolvedGatePolicy,
+        phase_position: usize,
+    ) -> Option<laneflow_static_contract::GateInterpretation> {
+        if rule.interpretation() != laneflow_static_contract::GateInterpretation::PhasedGroup {
+            return Some(rule.interpretation());
+        }
+        self.policy()?.gate_interpretation_at(rule, phase_position)
     }
 
     /// 门规则与本门信号组；未知门、未知配置或无适用规则为 `None`，调用方
@@ -183,8 +252,15 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let Some((rule, signal_group)) = self.gate_rule_and_group(gate, profile) else {
             return crate::GatePolicyDecision::DenyAndStop;
         };
+        // 黄灯相位按相位保护表沿用向前最近绿灯的等级。
+        let Some(interpretation) =
+            self.gate_interpretation_at_time(rule, signal_group, self.committed.time_ms)
+        else {
+            return crate::GatePolicyDecision::DenyAndStop;
+        };
         crate::kernel::conflict::interpret_gate_policy(
             rule,
+            interpretation,
             signal_group.is_some(),
             Some(laneflow_static_contract::SignalAspect::Green),
         )

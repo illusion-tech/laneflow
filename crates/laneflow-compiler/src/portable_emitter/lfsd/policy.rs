@@ -78,6 +78,12 @@ pub(super) fn validate_policy_references(
                 if row.field_by_tag(7).is_some() {
                     require_local_key(&keys, 3, owner, checked_utf8(row, 7, mismatch)?, mismatch)?;
                 }
+            } else {
+                for tag in [8, 9] {
+                    if row.field_by_tag(tag).is_some() {
+                        validate_reference_set(index, row, tag, EntityKind::SignalPhase, mismatch)?;
+                    }
+                }
             }
             let evidence_tag = if is_stream_rule { 8 } else { 7 };
             let evidence_keys = checked_record_vector_with(row, evidence_tag, mismatch)?;

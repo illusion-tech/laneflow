@@ -7,7 +7,7 @@
 
 2026-12-02 用 `laneflow-urban-generator-v2` / `cn-urban-template-v2` 重建了
 [fixture](fixture/manifest.toml)、[10k](10k/manifest.toml) 和 [100k](100k/manifest.toml)。
-三个规模都从 LFRE 9 编制，输出 LFCA 9、LFSM 10 和 LFSD 8。来源、路线拓扑和三个车型的刚性双轴几何保持一致，路线目录采用新制品修订。各规模的当前修订、
+三个规模都从 LFRE 10 编制，输出 LFCA 10、LFSM 11 和 LFSD 9。来源、路线拓扑和三个车型的刚性双轴几何保持一致，路线目录采用新制品修订。各规模的当前修订、
 载荷大小及摘要见对应清单。生成器使用固定模板，三个规模共享同一份车型来源。
 
 以下实测记录对应 2026-10-22 在 #819 资源预算校准后的重建。相对 2026-10-04

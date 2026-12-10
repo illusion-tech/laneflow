@@ -30,19 +30,23 @@ pub(crate) struct StreamRule<S, C> {
     pub gap: Option<Arc<str>>,
     pub evidence: Box<[Arc<str>]>,
 }
-/// 机动门通行规则；`gate`、`classes` 的类型随编译阶段改写。
+/// 机动门通行规则；`gate`、`classes` 与两组相位的类型随编译阶段改写。
+///
+/// 两组相位只用于 `PhasedGroup`，其余解释必须同时省略。
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct GateRule<G, C> {
+pub(crate) struct GateRule<G, C, P> {
     pub key: Arc<str>,
     pub gate: G,
     pub classes: Option<Box<[C]>>,
     pub interpretation: GateInterpretation,
     pub prohibition: GateProhibition,
     pub evidence: Box<[Arc<str>]>,
+    pub protected_phases: Option<Box<[P]>>,
+    pub permissive_phases: Option<Box<[P]>>,
 }
-/// 一份完整的路权策略集；`G`/`S`/`C` 引用类型随编译阶段改写。
+/// 一份完整的路权策略集；`G`/`S`/`C`/`P` 引用类型随编译阶段改写。
 #[derive(Debug, PartialEq)]
-pub(crate) struct PolicySet<G, S, C> {
+pub(crate) struct PolicySet<G, S, C, P> {
     pub id: RightOfWayPolicySetId,
     pub namespace: Arc<str>,
     pub key: Arc<str>,
@@ -50,7 +54,7 @@ pub(crate) struct PolicySet<G, S, C> {
     pub evidence: Box<[Evidence]>,
     pub gaps: Box<[Gap]>,
     pub streams: Box<[StreamRule<S, C>]>,
-    pub gates: Box<[GateRule<G, C>]>,
+    pub gates: Box<[GateRule<G, C, P>]>,
 }
 /// 策略在编译单元内的来源序号（模块与声明下标）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,21 +64,23 @@ pub(crate) struct PolicyOrigin {
 }
 /// 策略集与其来源序号的绑定记录。
 #[derive(Debug, PartialEq)]
-pub(crate) struct PolicyRecord<G, S, C> {
-    pub value: PolicySet<G, S, C>,
+pub(crate) struct PolicyRecord<G, S, C, P> {
+    pub value: PolicySet<G, S, C, P>,
     pub origin: PolicyOrigin,
 }
 
-impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
+impl<G: Copy, S: Copy, C: Copy, P: Copy> PolicySet<G, S, C, P> {
     /// 按封闭规则估算策略的规范逻辑字节数（饱和算术）。
     pub(crate) fn logical_bytes(&self) -> u64 {
         let text = |s: &str| 4_u64.saturating_add(s.len() as u64);
         let strings = |v: &[Arc<str>]| v.iter().fold(4_u64, |n, s| n.saturating_add(text(s)));
-        let classes = |v: &Option<Box<[C]>>| {
-            1_u64.saturating_add(v.as_ref().map_or(0, |v| {
-                4_u64.saturating_add((v.len() as u64).saturating_mul(4))
+        let ordinals = |len: Option<usize>| {
+            1_u64.saturating_add(len.map_or(0, |len| {
+                4_u64.saturating_add((len as u64).saturating_mul(4))
             }))
         };
+        let classes = |v: &Option<Box<[C]>>| ordinals(v.as_ref().map(|v| v.len()));
+        let phases = |v: &Option<Box<[P]>>| ordinals(v.as_ref().map(|v| v.len()));
         let mut n = 4_u64
             + 16
             + 8
@@ -109,18 +115,21 @@ impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
                 .saturating_add(text(&v.key))
                 .saturating_add(classes(&v.classes))
                 .saturating_add(6)
-                .saturating_add(strings(&v.evidence));
+                .saturating_add(strings(&v.evidence))
+                .saturating_add(phases(&v.protected_phases))
+                .saturating_add(phases(&v.permissive_phases));
         }
         n
     }
-    /// 把 `gate`/`stream`/`class` 引用逐类映射到新类型，所有新数组由共同 payload 授予创建。
-    pub(crate) fn map_granted<G2, S2, C2>(
+    /// 把 `gate`/`stream`/`class`/`phase` 引用逐类映射到新类型，所有新数组由共同 payload 授予创建。
+    pub(crate) fn map_granted<G2, S2, C2, P2>(
         &self,
         payloads: &mut crate::ledger::PayloadGrant,
         gate: impl Fn(G) -> G2,
         stream: impl Fn(S) -> S2,
         class: impl Fn(C) -> C2,
-    ) -> Result<PolicySet<G2, S2, C2>, crate::ledger::LedgerError> {
+        phase: impl Fn(P) -> P2,
+    ) -> Result<PolicySet<G2, S2, C2, P2>, crate::ledger::LedgerError> {
         Ok(PolicySet {
             id: self.id,
             namespace: Arc::clone(&self.namespace),
@@ -164,6 +173,16 @@ impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
                             interpretation: v.interpretation,
                             prohibition: v.prohibition,
                             evidence: payloads.boxed(v.evidence.iter().cloned())?,
+                            protected_phases: v
+                                .protected_phases
+                                .as_ref()
+                                .map(|v| payloads.boxed(v.iter().map(|v| phase(*v))))
+                                .transpose()?,
+                            permissive_phases: v
+                                .permissive_phases
+                                .as_ref()
+                                .map(|v| payloads.boxed(v.iter().map(|v| phase(*v))))
+                                .transpose()?,
                         })?;
                     }
                     Ok(())
@@ -187,7 +206,8 @@ impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
         for v in &self.gates {
             count = count
                 .saturating_add(v.classes.as_ref().map_or(0, |v| v.len()) as u64)
-                .saturating_add(v.evidence.len() as u64);
+                .saturating_add(v.evidence.len() as u64)
+                .saturating_add(v.phase_count() as u64);
         }
         count
     }
@@ -206,7 +226,7 @@ impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
                 (self.streams.len() as u64).saturating_mul(size_of::<StreamRule<S, C>>() as u64),
             )
             .saturating_add(
-                (self.gates.len() as u64).saturating_mul(size_of::<GateRule<G, C>>() as u64),
+                (self.gates.len() as u64).saturating_mul(size_of::<GateRule<G, C, P>>() as u64),
             );
         for v in &self.streams {
             count = count
@@ -227,8 +247,17 @@ impl<G: Copy, S: Copy, C: Copy> PolicySet<G, S, C> {
                 )
                 .saturating_add(
                     (v.evidence.len() as u64).saturating_mul(size_of::<Arc<str>>() as u64),
-                );
+                )
+                .saturating_add((v.phase_count() as u64).saturating_mul(size_of::<P>() as u64));
         }
         count
+    }
+}
+
+impl<G, C, P> GateRule<G, C, P> {
+    /// 两组相位引用的总数；省略的组计零。
+    pub(crate) fn phase_count(&self) -> usize {
+        self.protected_phases.as_ref().map_or(0, |v| v.len())
+            + self.permissive_phases.as_ref().map_or(0, |v| v.len())
     }
 }

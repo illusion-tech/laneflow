@@ -1,8 +1,8 @@
-# 道路编辑来源缓冲区 v9 Schema
+# 道路编辑来源缓冲区 v10 Schema
 
-**状态**: 生产。`format_version = 9`；根表 field id 连续至 id 29。
+**状态**: 生产。`format_version = 10`；根表 field id 连续至 id 29。
 其它版本的 `LFRE` 在语义读取前失败关闭。<br>
-**格式标识**: `LF-ROAD-EDITING-SOURCE-v9`<br>
+**格式标识**: `LF-ROAD-EDITING-SOURCE-v10`<br>
 **机器事实来源**: [`road-editing.fbs`][road-editing-fbs]<br>
 **设计依据**:
 [`road-editing-source-and-geometry-frontend.md`][road-editing]、
@@ -22,7 +22,7 @@ file identifier。`.fbs` 冻结 wire shape；本文冻结不能只靠 verifier �
 
 - 一个逻辑来源模块恰好对应一个标准 size-prefixed FlatBuffer；根表是
   `RoadEditingSource`，file identifier 是 ASCII `LFRE`，默认扩展名是 `.lfre`。
-- `format_version` 必须精确为 `9`。其它值都在任何 LaneFlow 语义
+- `format_version` 必须精确为 `10`。其它值都在任何 LaneFlow 语义
   lowering 或按规模分配前拒绝。
 - `module_header`、`road_alignments`、24 个可构造 Identity 声明向量和 owner-local
   `conflict_zone_regions` 都必须在 wire 中存在；向量可以为空。根表无
@@ -187,7 +187,7 @@ production reader 接受任意物理顺序并在 HIR/MIR 中闭合完整身份�
   || provenance.frontend_options_digest: [u8; 32]
   ```
 
-  LFRE 9 对应道路编辑前端版本 9。几何语义版本 6 包含原生曲线、独立切边、
+  LFRE 10 对应道路编辑前端版本 10。几何语义版本 6 包含原生曲线、独立切边、
   横断面路幅、命名边界及车道间隔。摘要绑定该语义版本、两个几何档位及来源前端选项摘要。
   来源文档摘要取完整 LFRE 字节，实体稳定身份按 Identity v1 计算。
 
@@ -335,8 +335,10 @@ FlatBuffers scalar 的 wire 缺省值与显式写入同一默认值不可区分�
 
 根表 id 29 `right_of_way_policy_sets` 为 required vector，可为空。每份策略是
 模块级 kind 24 声明，包含共用 RegulationIdentity 值与 Evidence、GapProfile、
-StreamRule、GateRule 四种局部具名成员。成员不能跨模块追加，引用的 stream、Gate
-和 class 可以来自显式导入模块。成员按 key 排序产生来源 occurrence；策略及成员的
+StreamRule、GateRule 四种局部具名成员。成员不能跨模块追加，引用的 stream、Gate、
+class 和 SignalPhase 可以来自显式导入模块。GateRule 的 `protected_phases` 与
+`permissive_phases` 只用于 `PhasedGroup`：该解释必须同时提供两组非空向量，其余解释
+两组都必须缺失；向量元素是 SignalPhase 来源键，覆盖与相交规则见[按相位解释][right-of-way-phased]。成员按 key 排序产生来源 occurrence；策略及成员的
 全部已提供字段进入 LFSM 贡献位置，空集合与零数值仍保留。策略 canvas 的 None 和
 空字符串分别保留。业务日期和策略启用时机由宿主拥有。
 
@@ -354,6 +356,7 @@ StreamRule、GateRule 四种局部具名成员。成员不能跨模块追加，�
 [corridor-population-catalog]: ../../../docs/design/signalized-corridor-population.md#3-catalog-契约
 [right-of-way-lfsm]: ../../../docs/design/traffic-runtime-right-of-way-policy.md#44-lfsm-来源编码与闭合
 [right-of-way]: ../../../docs/design/traffic-runtime-right-of-way-policy.md
+[right-of-way-phased]: ../../../docs/design/traffic-runtime-right-of-way-policy.md#34-按相位解释1723
 
 [native-plan-curves]: ../../../docs/design/road-editing-source-and-geometry-frontend.md#native-plan-curves
 

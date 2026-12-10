@@ -473,8 +473,9 @@ fn map_direct_versions_languages_document_lengths_locations_and_derived_values_f
         .table(0)
         .unwrap();
     assert!(derived.row_count() > 0);
-    for tag in [5, 6] {
-        let bytes = mutate_u16(4, 0, 0, tag, 4);
+    // 派生规则版本只接受 1；约束契约版本 3 已被当前版本 4 取代。
+    for (tag, stale) in [(5, 4), (6, 3)] {
+        let bytes = mutate_u16(4, 0, 0, tag, stale);
         assert_eq!(
             preflight_object_values(&bytes, PortableObjectKind::SourceMap, FormatLimits::HARD,)
                 .unwrap_err()

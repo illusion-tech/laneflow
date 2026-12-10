@@ -17,7 +17,7 @@ related = ["design-waiting-zone-conflict-right-of-way"]
 ## 适用边界与依据
 
 本文定义路权策略与正式冲突仲裁。§3.3 的本拍有效法规决定已随 #1272 实现交付。
-§3.4 的按相位解释由 #1723 冻结，尚待实施。
+§3.4 的按相位解释已随 #1723 实现交付。
 
 设计依据： ADR 0009、0019、0025、0028、0029；
 [`waiting-zone-conflict-right-of-way.md`][waiting-zone] §6
@@ -270,7 +270,7 @@ Permissive 的黄灯困境区车辆面对具有优先权、尚未占用冲突格
 请求 13 与 `-25286` 请求 15）不由本节处理；转换器不得为通过检验而静默改写这类关系，
 须按单独裁定处理。
 
-**线格式与版本。** 本节冻结以下增量，规范制品格式由实施 PR 同步回写：
+**线格式与版本。** 本节冻结以下增量，规范制品格式已同步回写：
 
 | 位置                                     | 增量                                                                                                                                                 |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -304,8 +304,9 @@ Permissive 的黄灯困境区车辆面对具有优先权、尚未占用冲突格
   存档恢复和同修订回放。
 - LFSD 覆盖只改相位划分的 Modify 与相位重排后投影不变；LFSM 覆盖两条新增字段路径。
 - 正式编译入口出具并读回同时含保护绿与许可绿的 LFCA，按同一机动与来源相位核对
-  `-10130` 请求 12，以及 `joinedS_0` 相位 4→5、`joinedS_1` 相位 0→1 的同灯色换资格
-  样本。
+  `joinedS_0` 相位 4→5、`joinedS_1` 相位 0→1 的同灯色换资格直行样本。`-10130`
+  请求 12 的内部车道 `:-10130_12_0` 及上述两处的转弯内部车道在几何修复预算内不可
+  发射，转换器无法为其出具 LFCA，因此不纳入本项核对；几何修复能力覆盖这些车道后补核。
 
 ## 4. LFCA 与共享静态路网
 
@@ -315,13 +316,13 @@ Permissive 的黄灯困境区车辆面对具有优先权、尚未占用冲突格
 第二套发布载体。LFCA 5 仍为八个 section，逻辑表总数从 33 变为 38；既有 Movement
 表仅按 §3.1 扩展字段，新增五表如下。
 
-| section/table | 名称                  | 顺序字段（从 tag 1 起连续）                                                                                                                                  |
-| ------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 3/24          | `RightOfWayPolicySet` | `typedOrdinal:U32, stableId:StableId128, jurisdiction:Utf8, regulationVersion:Utf8, regulationSource?:Utf8`                                                  |
-| 4/2           | `PolicyEvidence`      | `policy:U32, key:Utf8, locator:Utf8, description?:Utf8`                                                                                                      |
-| 4/3           | `PolicyGapProfile`    | `policy:U32, key:Utf8, parameterVersion:Utf8, minimumLeadGapMs:U64, minimumLagGapMs:U64, clearanceBufferMs:U64`                                              |
-| 4/4           | `PolicyStreamRule`    | `policy:U32, key:Utf8, stream:U32, classes?:OrdinalVectorU32, priority:I32, yieldToStreams:OrdinalVectorU32, gapProfileKey?:Utf8, evidenceKeys:RecordVector` |
-| 4/5           | `PolicyGateRule`      | `policy:U32, key:Utf8, gate:U32, classes?:OrdinalVectorU32, interpretation:U8, prohibition:U8, evidenceKeys:RecordVector`                                    |
+| section/table | 名称                  | 顺序字段（从 tag 1 起连续）                                                                                                                                                                      |
+| ------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 3/24          | `RightOfWayPolicySet` | `typedOrdinal:U32, stableId:StableId128, jurisdiction:Utf8, regulationVersion:Utf8, regulationSource?:Utf8`                                                                                      |
+| 4/2           | `PolicyEvidence`      | `policy:U32, key:Utf8, locator:Utf8, description?:Utf8`                                                                                                                                          |
+| 4/3           | `PolicyGapProfile`    | `policy:U32, key:Utf8, parameterVersion:Utf8, minimumLeadGapMs:U64, minimumLagGapMs:U64, clearanceBufferMs:U64`                                                                                  |
+| 4/4           | `PolicyStreamRule`    | `policy:U32, key:Utf8, stream:U32, classes?:OrdinalVectorU32, priority:I32, yieldToStreams:OrdinalVectorU32, gapProfileKey?:Utf8, evidenceKeys:RecordVector`                                     |
+| 4/5           | `PolicyGateRule`      | `policy:U32, key:Utf8, gate:U32, classes?:OrdinalVectorU32, interpretation:U8, prohibition:U8, evidenceKeys:RecordVector, protectedPhases?:OrdinalVectorU32, permissivePhases?:OrdinalVectorU32` |
 
 `evidenceKeys` 的唯一 child row 为 `{tag1 key:Utf8}`，不嵌套 RecordVector。空 yield /
 evidence 集必须编码为空向量，不能用缺字段代替；evidence 为空仅在满足 §2.2 策略级
@@ -451,18 +452,18 @@ memberKind 是本节自有封闭代码，不能拿 LFSM role 33–36 当它的 w
 tag 沿用 LFCA 局部行的 `3..`，省略原 tag 1 的 policy ordinal 和 tag 2 的 key，
 二者由外层 K 表达。类型名称均为现有 FieldV1 登记，`?` 表示可选，其余必需。
 
-| memberKind   | 唯一字段（`tag:name:type`）                                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| 0 Evidence   | `3:locator:Utf8, 4:description:Utf8?`                                                                                          |
-| 1 GapProfile | `3:parameterVersion:Utf8, 4:minimumLeadGapMs:U64, 5:minimumLagGapMs:U64, 6:clearanceBufferMs:U64`                              |
-| 2 StreamRule | `3:stream:Bytes, 4:classes:Bytes?, 5:priority:I32, 6:yieldToStreams:Bytes, 7:gapProfileKey:Utf8?, 8:evidenceKeys:RecordVector` |
-| 3 GateRule   | `3:gate:Bytes, 4:classes:Bytes?, 5:interpretation:U8, 6:prohibition:U8, 7:evidenceKeys:RecordVector`                           |
+| memberKind   | 唯一字段（`tag:name:type`）                                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0 Evidence   | `3:locator:Utf8, 4:description:Utf8?`                                                                                                                     |
+| 1 GapProfile | `3:parameterVersion:Utf8, 4:minimumLeadGapMs:U64, 5:minimumLagGapMs:U64, 6:clearanceBufferMs:U64`                                                         |
+| 2 StreamRule | `3:stream:Bytes, 4:classes:Bytes?, 5:priority:I32, 6:yieldToStreams:Bytes, 7:gapProfileKey:Utf8?, 8:evidenceKeys:RecordVector`                            |
+| 3 GateRule   | `3:gate:Bytes, 4:classes:Bytes?, 5:interpretation:U8, 6:prohibition:U8, 7:evidenceKeys:RecordVector, 8:protectedPhases:Bytes?, 9:permissivePhases:Bytes?` |
 
 有类型稳定引用的 Bytes 精确复用 `StableRefV1 = entityKind:u16_le || stableId[16]`，
 共 18 bytes：stream 必须为 ParticipantStream，gate 必须为 ManeuverGate。
-classes 和 yieldToStreams 的 Bytes 为 `count:u32_le || StableRefV1[count]`；前者
-只允许 ParticipantClass，后者只允许 ParticipantStream，均按 StableId 字节序严格
-递增、无重复。必须先用对应侧 LFCA 的 Identity 表解析 ordinal，再编码和排序；
+classes、yieldToStreams 与两组相位的 Bytes 为 `count:u32_le || StableRefV1[count]`；
+classes 只允许 ParticipantClass，yieldToStreams 只允许 ParticipantStream，两组相位只
+允许 SignalPhase，均按 StableId 字节序严格递增、无重复。必须先用对应侧 LFCA 的 Identity 表解析 ordinal，再编码和排序；
 不把两侧相同数字的 ordinal 当成同一引用。
 
 evidenceKeys 复用唯一 child row `{tag1 key:Utf8}`，按 key 原字节严格排序、无重复。

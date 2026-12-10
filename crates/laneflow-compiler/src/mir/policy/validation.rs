@@ -168,6 +168,9 @@ pub(crate) fn validate_in(
     let mut work = WorkBudget::new(unit.limits.operation_budget());
     let passages = PassageIndex::build(ledger, mir)?;
     let mut lamps = scratch_filled(ledger, mir.maneuver_gates.len(), 0_u8)?;
+    // 逐规则以印记标出已覆盖的相位，避免为每条按相位规则单独分配。
+    let mut phase_marks = scratch_filled(ledger, mir.signal_phases.len(), u32::MAX)?;
+    let mut phased_rules = 0_u32;
     // HIR 已拒绝不同的 Access jurisdiction/version；只取唯一规范身份。
     let regulation = mir
         .access_rules
@@ -222,6 +225,22 @@ pub(crate) fn validate_in(
                 }
                 lamps[r.gate.index()] = lamp;
             }
+            if r.interpretation == I::PhasedGroup {
+                let MirSignalControl::Group { signal_group, .. } = gate.signal_control else {
+                    unreachable!("PhasedGroup binding validated");
+                };
+                if let Some(violation) = phased_violation(
+                    mir,
+                    signal_group,
+                    r,
+                    &mut phase_marks,
+                    phased_rules,
+                    &mut work,
+                )? {
+                    return Err(fail(unit, p, Some(RuleMember::Gate(&r.key)), violation));
+                }
+                phased_rules += 1;
+            }
         }
         for r in &p.value.streams {
             work.charge(1)?;
@@ -246,7 +265,7 @@ pub(crate) fn validate_in(
             }
         }
     }
-    drop(lamps);
+    drop((lamps, phase_marks));
     let access = AccessIndex::build(ledger, mir, &mut work)?;
     // 只收集实际配置使用的类别；线性标记后按 ordinal 顺序输出，避免重复解析同类配置。
     let classes = {
@@ -298,7 +317,8 @@ pub(crate) fn validate_in(
     }
     coverage.sort_unstable_by_key(|v| (v.zone, v.gate));
     coverage.dedup_by_key(|v| (v.zone, v.gate));
-    let mut protected_gates = scratch_filled(ledger, mir.maneuver_gates.len(), false)?;
+    let mut protected_gates =
+        scratch_filled(ledger, mir.maneuver_gates.len(), GateProtection::None)?;
     let mut minimum_stream_priority =
         scratch_filled(ledger, mir.participant_streams.len(), None::<i32>)?;
     // 每份规范工作量计数已消费 u32 有限工作量预算，行数因此可表示为 `usize`。
@@ -396,28 +416,127 @@ pub(crate) fn validate_in(
                 }
             }
         }
-        protected_gates.fill(false);
+        protected_gates.fill(GateProtection::None);
+        let mut phased_count = 0_usize;
         for cell in &gates {
             let r = &p.value.gates[cell.rule as usize];
-            if matches!(
-                r.interpretation,
-                I::ProtectedGroup | I::DirectionalRightProtected
-            ) && r.prohibition != P::Always
-            {
-                protected_gates[cell.gate.index()] = true;
+            if r.prohibition == P::Always {
+                continue;
+            }
+            let slot = &mut protected_gates[cell.gate.index()];
+            match r.interpretation {
+                I::ProtectedGroup | I::DirectionalRightProtected => {
+                    *slot = GateProtection::All;
+                }
+                I::PhasedGroup if *slot != GateProtection::All => {
+                    *slot = GateProtection::Phased;
+                    phased_count += r.protected_phases.as_ref().map_or(0, |v| v.len());
+                }
+                _ => {}
             }
         }
+        // 同一门的不同类别可选中不同划分；任一类别受保护的相位都计为该门受保护。
+        work.charge(phased_count as u64)?;
+        let mut phased = scratch(ledger, phased_count)?;
+        for cell in &gates {
+            let r = &p.value.gates[cell.rule as usize];
+            if r.prohibition != P::Always
+                && r.interpretation == I::PhasedGroup
+                && protected_gates[cell.gate.index()] == GateProtection::Phased
+            {
+                for phase in r.protected_phases.iter().flatten() {
+                    phased.push((cell.gate.raw(), phase.raw()))?;
+                }
+            }
+        }
+        phased.sort_unstable();
+        phased.dedup();
         if !protected.coherent(
             mir,
             policy_index as u32,
             &coverage,
             &protected_gates,
+            &phased,
             &mut work,
         )? {
             return Err(fail(unit, p, None, V::ProtectedConflict));
         }
     }
     Ok(work.used())
+}
+
+/// 门在一份策略中的保护范围：全部绿灯相位、只在部分相位，或不受保护。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum GateProtection {
+    None,
+    All,
+    Phased,
+}
+
+/// 检查 `PhasedGroup` 的两组相位：归属、灯色、相交、完整覆盖与黄灯前驱。
+///
+/// `marks` 以 `stamp` 标出本规则已出现的相位；返回首个违规。
+fn phased_violation(
+    mir: &MirUnit,
+    group: MirSignalGroupKey,
+    rule: &crate::policy::model::GateRule<
+        MirManeuverGateKey,
+        MirParticipantClassKey,
+        MirSignalPhaseKey,
+    >,
+    marks: &mut [u32],
+    stamp: u32,
+    work: &mut WorkBudget,
+) -> Result<Option<V>, DiagnosticBundle> {
+    let controller = mir.signal_groups[group.index()].controller;
+    let phases = mir.signal_controllers[controller.index()]
+        .phases
+        .as_usize_range();
+    let aspect = |phase: usize| {
+        mir.signal_phase_states[mir.signal_phases[phase].states.as_usize_range()]
+            .iter()
+            .find(|state| state.signal_group == group)
+            .map(|state| state.aspect)
+    };
+    work.charge((phases.len() as u64).saturating_mul(2) + rule.phase_count() as u64)?;
+    for phase in rule
+        .protected_phases
+        .iter()
+        .chain(rule.permissive_phases.iter())
+        .flatten()
+    {
+        let index = phase.index();
+        if !phases.contains(&index)
+            || aspect(index) != Some(SignalAspect::Green)
+            || marks[index] == stamp
+        {
+            return Ok(Some(V::PhaseCoverage));
+        }
+        marks[index] = stamp;
+    }
+    for index in phases.clone() {
+        let green = aspect(index) == Some(SignalAspect::Green);
+        if green != (marks[index] == stamp) {
+            return Ok(Some(V::PhaseCoverage));
+        }
+    }
+    // 黄灯沿周期向前跳过连续黄灯，须先遇到绿灯；两组非空保证循环内存在绿灯。
+    let length = phases.len();
+    for offset in 0..length {
+        if aspect(phases.start + offset) != Some(SignalAspect::Yellow) {
+            continue;
+        }
+        let mut back = offset;
+        loop {
+            back = (back + length - 1) % length;
+            match aspect(phases.start + back) {
+                Some(SignalAspect::Yellow) => continue,
+                Some(SignalAspect::Green) => break,
+                _ => return Ok(Some(V::YellowPredecessor)),
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn select(

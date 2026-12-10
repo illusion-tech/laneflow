@@ -53,6 +53,8 @@ pub enum GateInterpretation {
     DirectionalRightProtected,
     /// 右转方向灯的许可解释。
     DirectionalRightPermissive,
+    /// 信号组绿色按所在相位产生受保护或许可候选；两组相位由门规则携带。
+    PhasedGroup,
 }
 
 impl GateInterpretation {
@@ -66,6 +68,7 @@ impl GateInterpretation {
             Self::CnCircularRightTurn => 3,
             Self::DirectionalRightProtected => 4,
             Self::DirectionalRightPermissive => 5,
+            Self::PhasedGroup => 6,
         }
     }
 
@@ -79,6 +82,7 @@ impl GateInterpretation {
             3 => Some(Self::CnCircularRightTurn),
             4 => Some(Self::DirectionalRightProtected),
             5 => Some(Self::DirectionalRightPermissive),
+            6 => Some(Self::PhasedGroup),
             _ => None,
         }
     }
@@ -265,6 +269,7 @@ mod tests {
             (GateInterpretation::CnCircularRightTurn, 3),
             (GateInterpretation::DirectionalRightProtected, 4),
             (GateInterpretation::DirectionalRightPermissive, 5),
+            (GateInterpretation::PhasedGroup, 6),
         ] {
             assert_eq!(value.code(), code);
             assert_eq!(GateInterpretation::from_code(code), Some(value));
@@ -279,7 +284,7 @@ mod tests {
         }
         for code in 0..=u8::MAX {
             assert_eq!(ManeuverDirection::from_code(code).is_some(), code <= 3);
-            assert_eq!(GateInterpretation::from_code(code).is_some(), code <= 5);
+            assert_eq!(GateInterpretation::from_code(code).is_some(), code <= 6);
             assert_eq!(GateProhibition::from_code(code).is_some(), code <= 2);
         }
     }

@@ -450,6 +450,8 @@ fn ring_candidate(
                     prohibition: laneflow_compiler::GateProhibition::None,
                     evidence_keys: &[],
                     source,
+                    protected_phases: None,
+                    permissive_phases: None,
                 },
                 laneflow_compiler::PolicyGateRuleInput {
                     rule_key: "selected-release",
@@ -462,6 +464,8 @@ fn ring_candidate(
                     prohibition: laneflow_compiler::GateProhibition::None,
                     evidence_keys: &[],
                     source,
+                    protected_phases: None,
+                    permissive_phases: None,
                 },
             ],
             source,

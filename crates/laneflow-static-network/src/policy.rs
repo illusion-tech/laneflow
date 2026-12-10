@@ -147,6 +147,8 @@ pub struct ResolvedGatePolicy {
     pub(crate) rule: u32,
     pub(crate) interpretation: GateInterpretation,
     pub(crate) prohibition: GateProhibition,
+    /// `PhasedGroup` 在共享相位保护表中的区间，按控制器相位位置索引；其余解释为空。
+    pub(crate) phases: RangeU32,
 }
 
 impl ResolvedGatePolicy {
@@ -234,6 +236,8 @@ pub struct SharedPolicyNetwork {
     pub(crate) streams: Box<[ResolvedStreamPolicy]>,
     pub(crate) target_ranges: Box<[TargetRange]>,
     pub(crate) targets: Box<[YieldTargetCell]>,
+    /// 按相位解释规则的保护标志，按控制器相位位置排列。
+    pub(crate) phase_protection: Box<[bool]>,
 }
 
 /// 绑定共享路网修订生命周期的单策略视图。
@@ -258,6 +262,7 @@ impl SharedPolicyNetwork {
             streams: Box::new([]),
             target_ranges: Box::new([]),
             targets: Box::new([]),
+            phase_protection: Box::new([]),
         }
     }
 
@@ -290,6 +295,7 @@ impl SharedPolicyNetwork {
             + bytes(&self.streams)
             + bytes(&self.target_ranges)
             + bytes(&self.targets)
+            + bytes(&self.phase_protection)
             + self
                 .policies
                 .iter()
@@ -363,6 +369,30 @@ impl<'a> PolicyView<'a> {
             .binary_search_by_key(&class, |c| c.class)
             .ok()
             .map(|i| &cells[i])
+    }
+    /// 门规则在控制器相位位置 `phase_position` 的有效解释。
+    ///
+    /// `PhasedGroup` 换算为 `ProtectedGroup` 或 `PermissiveGroup`：绿灯相位取所在集合，
+    /// 黄灯相位沿用向前最近绿灯相位的等级，红灯相位的结果不影响停车决定。其余解释原样
+    /// 返回。位置超出该规则控制器的相位数时返回 `None`，调用方失败关闭。
+    #[must_use]
+    pub fn gate_interpretation_at(
+        self,
+        rule: ResolvedGatePolicy,
+        phase_position: usize,
+    ) -> Option<GateInterpretation> {
+        if rule.interpretation != GateInterpretation::PhasedGroup {
+            return Some(rule.interpretation);
+        }
+        let protected = *rule
+            .phases
+            .slice(&self.network.phase_protection)
+            .get(phase_position)?;
+        Some(if protected {
+            GateInterpretation::ProtectedGroup
+        } else {
+            GateInterpretation::PermissiveGroup
+        })
     }
     /// 按参与者流与参与者类别查询唯一解析的流规则。
     #[must_use]

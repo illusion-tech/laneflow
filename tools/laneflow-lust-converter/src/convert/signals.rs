@@ -282,6 +282,7 @@ pub fn convert_signals(
                 states.push(SignalGroupState {
                     group_id: group_id.clone(),
                     aspect: map_aspect(ch)?,
+                    source_state: ch,
                 });
             }
             phases.push(SignalPhase {

@@ -384,6 +384,8 @@ fn add_later_closed_gate(module: &mut SyntheticModuleBuilder) {
         prohibition: GateProhibition::Always,
         evidence_keys: &[],
         source,
+        protected_phases: None,
+        permissive_phases: None,
     }];
     module
         .add_right_of_way_policy_set(RightOfWayPolicySetInput {

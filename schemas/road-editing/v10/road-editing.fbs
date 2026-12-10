@@ -1,7 +1,7 @@
-// LaneFlow 道路编辑来源缓冲区 v9。
+// LaneFlow 道路编辑来源缓冲区 v10。
 //
 // 本 schema 只冻结 portable wire shape。字符串语法、引用闭包、数值范围、所有者
-// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 9`：
+// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 10`：
 // 根表 field id 连续；`canonical_frames`、`conflict_zones`、`participant_streams` 与
 // `conflict_zone_regions` 分别为 id 25、26、27、28。无 `static_routes` 字段。
 // file identifier 仍 `LFRE`。当前 exact version 的 table id / enum / union 判别值固定。
@@ -11,7 +11,8 @@ namespace LaneFlow.RoadEditing.V1;
 enum ManeuverDirection:ubyte { Straight = 0, Left = 1, Right = 2, UTurn = 3 }
 enum GateInterpretation:ubyte {
   Uncontrolled = 0, ProtectedGroup = 1, PermissiveGroup = 2,
-  CnCircularRightTurn = 3, DirectionalRightProtected = 4, DirectionalRightPermissive = 5
+  CnCircularRightTurn = 3, DirectionalRightProtected = 4, DirectionalRightPermissive = 5,
+  PhasedGroup = 6
 }
 enum GateProhibition:ubyte { None = 0, Always = 1, OnRed = 2 }
 
@@ -551,6 +552,9 @@ table PolicyGateRule {
   interpretation:GateInterpretation = null (id: 3);
   prohibition:GateProhibition = null (id: 4);
   evidence_keys:[string] (required, id: 5);
+  /// 只用于 PhasedGroup：受保护相位与许可相位的 SignalPhase 来源键。
+  protected_phases:[string] (id: 6);
+  permissive_phases:[string] (id: 7);
 }
 
 table RightOfWayPolicySet {
