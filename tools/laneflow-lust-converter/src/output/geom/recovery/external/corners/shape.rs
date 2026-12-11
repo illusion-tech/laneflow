@@ -30,6 +30,13 @@ fn endpoint(a: Vec3, b: Vec3, clamp: Option<Vec3>, params: Parameters, limits: L
     }
     let axis = normalized(sub(b, a));
     let delta = angle(axis, clamp).to_degrees();
+    if params.ends == Ends::BothChords {
+        // 短直边一端的横向修正会改变另一端弦。两端分别留出一弦，
+        // 用中间弦闭合。朝原弦靠拢至多 0.85°，留出规范坐标的舍入余量。
+        let turn = delta - delta.clamp(-0.85, 0.85);
+        points.push(add(a, scale(rotated(axis, turn.to_radians()), 0.1025)));
+        return points;
+    }
     if delta.abs() <= 0.86 {
         return points;
     }

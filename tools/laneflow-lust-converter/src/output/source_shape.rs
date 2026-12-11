@@ -115,8 +115,27 @@ impl Line {
 pub(super) fn measure(
     source: &[Point],
     candidate: &[Point],
-    mut anchors: &[[f64; 2]],
+    anchors: &[[f64; 2]],
 ) -> Result<Deviation, &'static str> {
+    compare(source, candidate, anchors, true).map(|(d, _)| d)
+}
+
+/// 识别原生超差只看同站位距离。方向异常不能单独授予替换资格。
+pub(super) fn native_distance(
+    source: &[Point],
+    published: &[Point],
+) -> Result<(Deviation, f64), &'static str> {
+    let (deviation, pad) = compare(source, published, &[], false)?;
+    let lower = (deviation.upper_m.next_down() - 2.0 * pad).next_down();
+    Ok((deviation, lower.max(0.)))
+}
+
+fn compare(
+    source: &[Point],
+    candidate: &[Point],
+    mut anchors: &[[f64; 2]],
+    require_forward: bool,
+) -> Result<(Deviation, f64), &'static str> {
     let mut a = Line::new(source)?;
     let mut b = Line::new(candidate)?;
     let pad = a.pad_m + b.pad_m;
@@ -153,7 +172,7 @@ pub(super) fn measure(
             let (u, v) = (a.chord(), b.chord());
             let magnitude = dot(u.map(f64::abs), v.map(f64::abs));
             let margin = 16.0 * f64::EPSILON * magnitude.max(f64::MIN_POSITIVE);
-            if !magnitude.is_finite() || dot(u, v) <= margin {
+            if require_forward && (!magnitude.is_finite() || dot(u, v) <= margin) {
                 return Err("source shape chords do not advance in the same direction");
             }
             let upper = distance(a.advance(pair[0]), b.advance(pair[1])) + pad;
@@ -172,7 +191,7 @@ pub(super) fn measure(
         }
         lo = hi;
     }
-    Ok(result)
+    Ok((result, pad))
 }
 
 fn paired_knot(lo: [f64; 2], hi: [f64; 2], next: [f64; 2]) -> [f64; 2] {

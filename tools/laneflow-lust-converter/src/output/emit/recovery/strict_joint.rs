@@ -35,6 +35,37 @@ fn same(a: &Candidate, b: &Candidate) -> bool {
 pub(super) struct Pending(BTreeMap<String, Vec<Candidate>>);
 
 impl Pending {
+    /// 只在本轮全部失败内边已固定为原严格赢家时暂存反证。
+    /// 若内边仍在枚举，原搜索可能自行消除交会变化，不能提前选定外边。
+    pub(super) fn frozen_alternatives<'a>(
+        &self,
+        collected: &BTreeMap<&'a str, Vec<Candidate>>,
+        internal: &HashSet<String>,
+    ) -> BTreeSet<&'a str> {
+        let mut alternatives = BTreeSet::new();
+        for (&id, pool) in collected {
+            if !internal.contains(id) {
+                continue;
+            }
+            let [winner] = pool.as_slice() else {
+                return BTreeSet::new();
+            };
+            let Some(original) = self.0.get(id) else {
+                return BTreeSet::new();
+            };
+            if !original.iter().any(|p| same(p, winner)) {
+                return BTreeSet::new();
+            }
+            if original
+                .iter()
+                .any(|p| p.repaired.program != winner.repaired.program)
+            {
+                alternatives.insert(id);
+            }
+        }
+        alternatives
+    }
+
     pub(super) fn remember(
         &mut self,
         id: &str,
@@ -166,7 +197,10 @@ impl StrictJoint {
         let groups = components(
             &variables,
             &issues,
-            |id| recovered.get(id).is_some_and(|c| !ordinary(c)),
+            |id| {
+                geometry.native_rejection(id).is_some()
+                    || recovered.get(id).is_some_and(|c| !ordinary(c))
+            },
             |component, added| shape::include_neighbors(traffic, geometry, component, added),
         )?;
         let corridors = corridors::parallel_groups(

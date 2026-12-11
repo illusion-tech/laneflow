@@ -67,6 +67,21 @@ fn paths() -> [ManeuverPath; 3] {
 }
 
 #[test]
+fn direct_chain_without_branches_has_no_geometry_users() {
+    let paths = (0..1_000)
+        .map(|i| {
+            path(
+                &i.to_string(),
+                &[&format!("lane{i}"), &format!("lane{}", i + 1)],
+            )
+        })
+        .collect::<Vec<_>>();
+    let branches = Branches::new(&paths, |_| true);
+    assert!(branches.groups.is_empty());
+    assert!(branches.users(&paths, None).unwrap().is_empty());
+}
+
+#[test]
 fn new_end_choices_belong_only_to_users_of_the_relaxed_road() {
     let paths = [
         path("turn", &["entry", "first", "last", "exit"]),
@@ -104,20 +119,27 @@ fn require_exact_users_at_both_ends_without_transitive_expansion() {
     full.push(path("next", &["out", "next-road"]));
     let branches = Branches::new(&full, |id| id == "b");
     assert_eq!(
-        branches.users(&local).unwrap(),
+        branches.users(&local, None).unwrap(),
         BTreeSet::from(["turn", "split", "merge"])
     );
-    assert!(branches.users(&local[1..]).is_err());
-    assert!(branches.users(&local[..2]).is_err());
+    assert!(branches.users(&local[1..], None).is_err());
+    let neighbors = RefCell::new(ArrivalNeighbors::default());
+    assert!(branches.users(&local[..1], Some(&neighbors)).is_err());
+    assert_eq!(
+        neighbors.into_inner().paths,
+        BTreeSet::from(["merge".into(), "split".into()])
+    );
     let mut wrong = local.clone();
     wrong[0].internal_edge_ids.reverse();
-    assert!(branches.users(&wrong).is_err());
+    let neighbors = RefCell::new(ArrivalNeighbors::default());
+    assert!(branches.users(&wrong[..1], Some(&neighbors)).is_err());
+    assert!(neighbors.into_inner().paths.is_empty());
     let mut wrong = local.clone();
     wrong[1].movement_id = "turn".into();
-    assert!(branches.users(&wrong).is_err());
+    assert!(branches.users(&wrong, None).is_err());
     let mut duplicate = local.to_vec();
     duplicate.push(local[1].clone());
-    assert!(branches.users(&duplicate).is_err());
+    assert!(branches.users(&duplicate, None).is_err());
 }
 
 #[test]
