@@ -46,7 +46,7 @@ const TRANSACTION: CutoverTransactionLimits = CutoverTransactionLimits {
     max_catch_up_lag_ticks: 8,
     max_records_per_pump: 4_096,
 };
-/// 日志字节上界压到首个武装步即溢出（镜像单测 `journal_overflow_abandons…` 的 63/64 量级）。
+/// 日志字节上界压到开启日志后的首步即溢出（镜像单测 `journal_overflow_abandons…` 的 63/64 量级）。
 const TINY_JOURNAL: CutoverTransactionLimits = CutoverTransactionLimits {
     max_journal_bytes: 64,
     max_catch_up_lag_ticks: 8,
@@ -782,7 +782,7 @@ fn multi_trial(
 /// baseline 的逐拍相等在跨切换场景下既不可能也非合同义务（单测恒等 oracle 比的
 /// 是逻辑面）。本见证采用两层逐拍 oracle 加场景级终态不变量：其一，事件前缀
 /// （首个事件 tick 之前的逐拍摘要与 baseline 逐位相等——证明恢复、前置拒绝、
-/// 失败放弃与日志武装对世界零扰动）；其二，同事件编排组内全等（事件落在同一
+/// 失败放弃与开启日志对世界零扰动）；其二，同事件编排组内全等（事件落在同一
 /// tick 的场景整窗摘要彼此相等）；终态由场景不变量承担（commit_window 在每次
 /// 切换前后比对逐车全量 VehicleState，终态字段逐场景落盘供人工比对）。
 /// 「未切换变体基线」（同一需求装在 v1 根上）在当前输入族不可构造：生成器

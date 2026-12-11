@@ -165,8 +165,8 @@ fn gate_scope_uses_current_vehicle_generation() {
     world.step(TickInput::new(100)).unwrap();
 }
 
-/// #792：故障注入按世界身份隔离，武装注入的测试世界必须独占身份；
-/// 本区间（708_xxx）保留给武装测试，禁止与其它测试共用。
+/// #792：故障注入按世界身份隔离，启用注入的测试世界必须独占身份；
+/// 本区间（708_xxx）保留给启用注入的测试，禁止与其它测试共用。
 const GATE_SCOPE_INJECT_WORLD: u64 = 708_001;
 const P2_EXCLUDED_INJECT_WORLD: u64 = 708_002;
 const ALLOCATION_EVIDENCE_INJECT_WORLD: u64 = 708_003;
@@ -1053,7 +1053,7 @@ fn conflict_slots_reserve_uses_additional_not_total() {
 ///   fill 也失败 ⇒ ConflictScratchAllocFailed（F4 义务先于 F4 后检查）；
 /// ② Obligated + F4 余量足够 + fill 失败 ⇒ ConflictInvariantViolation，
 ///   探针见证 F4 已访问且注入未触发；
-/// ③ PreFailed(Invariant) + F4 已武装 ⇒ ConflictInvariantViolation，
+/// ③ PreFailed(Invariant) + F4 注入已启用 ⇒ ConflictInvariantViolation，
 ///   探针见证 F4 完全未被访问。
 #[test]
 fn f4_consumption_three_branch_regression() {
@@ -1188,7 +1188,7 @@ fn f4_consumption_three_branch_regression() {
         );
     }
 
-    // ③ PreFailed(Invariant) + F4 已武装 ⇒ CIV，F4 未被访问。
+    // ③ PreFailed(Invariant) + F4 注入已启用 ⇒ CIV，F4 未被访问。
     {
         let (mut world, vehicle, state, mut resource, scratch) = build(&revision, 1);
         let world_id = world.state.binding.world_id;
@@ -1229,7 +1229,7 @@ fn f4_consumption_three_branch_regression() {
 /// ①资源发布——grants 被消费、changed_owners 非空的提交拍确实发生
 ///   （conflict_changed_owners + Granted decisions 双重见证），发布
 ///   窗口分配 ≤ 节点预算 + 有界首触、reallocations=0；
-/// ②journal 已武装且实际写入非空记录（written_bytes>0，资源转移的
+/// ②journal 已开启且实际写入非空记录（written_bytes>0，资源转移的
 ///   owner/eligibility delta 真实落日志），写路径分配在窗口内为零
 ///   （arena 预预留，非仅容量不变）；
 /// ③journal 溢出——世界成功完成 step、候选失效语义保留（既有
@@ -1314,7 +1314,7 @@ fn run_p7_publication_branch_evidence() {
         "普通资源发布的 commit 窗口必须零分配/零再分配"
     );
 
-    // ②journal 已武装：被测拍实际写入非空记录（written_bytes 严格增长）。
+    // ②journal 已开启：被测拍实际写入非空记录（written_bytes 严格增长）。
     let mut world = conflict_scale_world(Arc::clone(&revision), 16);
     world.state.arm_migration_journal(8 * 1_024).expect("arm");
     let mut samples: Vec<JournalSample> = Vec::new();
@@ -1337,13 +1337,13 @@ fn run_p7_publication_branch_evidence() {
             witnessed_tick = Some(tick);
         }
     }
-    let tick = witnessed_tick.expect("武装日志必须实际写入非空记录");
+    let tick = witnessed_tick.expect("已开启的日志必须实际写入非空记录");
     let window = samples[tick as usize].2.expect("commit 窗口探针");
     eprintln!("P7-B-DIAG armed tick={tick} window={window:?} samples={samples:?}");
     assert_eq!(
         window,
         (0, 0),
-        "journal 已武装的 commit 窗口必须零分配/零再分配"
+        "journal 已开启的 commit 窗口必须零分配/零再分配"
     );
     assert!(
         !world.state.migration_journal().expect("armed").overflowed(),

@@ -3726,7 +3726,7 @@ fn inject_allocation_failure() -> bool {
     })
 }
 
-/// 武装分配失败注入：此后第 `count` 次 `allocate_vec` 报 `AllocationFailure`。
+/// 启用分配失败注入：此后第 `count` 次 `allocate_vec` 报 `AllocationFailure`。
 #[cfg(test)]
 pub(crate) fn arm_allocation_failure_injection(count: u32) {
     ALLOCATION_FAILURE_COUNTDOWN.with(|countdown| countdown.set(count));

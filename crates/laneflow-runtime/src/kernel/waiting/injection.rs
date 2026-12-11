@@ -15,7 +15,7 @@ thread_local! {
             checked_zones: 0, staged_zones: 0, journal_zones: 0,
             committed_zones: 0, member_vehicles: 0,
         }) };
-    /// 可选并行暂存预留失败的注入开关；协调器线程本地，武装时强制走融合回退。
+    /// 可选并行暂存预留失败的注入开关；协调器线程本地，启用时强制走融合回退。
     pub(super) static PREVIEW_SLOT_RESERVE_FAILURE: core::cell::Cell<bool> =
         const { core::cell::Cell::new(false) };
     /// 缺失槽位注入：join 完成后把该 Active 位置的槽位改写为 `Pending`。
@@ -90,9 +90,9 @@ pub(super) fn waiting_reservation_injected_failure() -> bool {
 }
 
 /// P2 逐车预览的故障注入面（#705 验收）。错误/panic 注入在任务线程内被读取，
-/// 必须用进程级静态量并按下标武装；协调器侧钩子（暂存回退、缺失槽位、路径
+/// 必须用进程级静态量并按下标启用；协调器侧钩子（暂存回退、缺失槽位、路径
 /// 计数）保持线程本地。注入按「世界身份 + live 序」定位，各测试使用互不相同的
-/// 世界身份，避免并行测试互相观测到对方的武装状态。
+/// 世界身份，避免并行测试互相观测到对方的注入启用状态。
 #[cfg(test)]
 pub(super) mod preview_injection {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -150,7 +150,7 @@ impl Drop for PreviewInjectionGuard {
     }
 }
 
-/// 按逻辑位置（live 序）武装预览错误注入；`nonfinite`/`invariant` 分别在该
+/// 按逻辑位置（live 序）启用预览错误注入；`nonfinite`/`invariant` 分别在该
 /// 位置强制 `NonFiniteMotion`/`WaitingInvariantViolation`。
 #[cfg(test)]
 pub(crate) fn inject_preview_errors(
@@ -175,7 +175,7 @@ pub(crate) fn inject_preview_errors(
     guard
 }
 
-/// 在指定逻辑位置（live 序）武装 P2 计算 panic 注入。
+/// 在指定逻辑位置（live 序）启用 P2 计算 panic 注入。
 #[cfg(test)]
 pub(super) fn inject_preview_panic(
     world_id: crate::WorldId,

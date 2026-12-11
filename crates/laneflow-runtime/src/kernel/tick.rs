@@ -1159,7 +1159,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
         // 以下提交仅消费已预留、已验证的转移；没有可恢复错误出口。
         self.commit_conflict_transitions(&updates, time_ms);
         self.commit_waiting_removals(&updates);
-        // 武装期 TICK 记录在状态写回前开帧、写回后闭帧；无变化条目被过滤，
+        // 日志开启期间，TICK 记录在状态写回前开帧、写回后闭帧；无变化条目被过滤，
         // 零变化步进仍保留空记录（tick/时间是候选时钟与摘要头部的收敛依据）。
         let mut migration_journal = self.journal.take();
         if let Some(journal) = migration_journal.as_mut() {

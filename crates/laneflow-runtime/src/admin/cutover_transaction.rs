@@ -111,10 +111,10 @@ pub struct CutoverCommit {
 /// [`Self::pump`] → [`Self::commit`] 在固定步进安全边界（旧世界已停表）
 /// 静默提交；任一失败（含泵入途中）都整体放弃。事务绑定构造它的世界
 /// 身份与世代：`pump`/`commit`/`abandon` 传入其它世界按
-/// [`CutoverError::TransactionWorldMismatch`] 失败关闭，防止误解除他世界
+/// [`CutoverError::TransactionWorldMismatch`] 失败关闭，防止误关闭他世界
 /// 的在途日志。事务必须以 `commit` 或 `abandon` 结算——静默丢弃会使其
 /// 来源世界保持在途锁定（`InFlightTransaction`）；不实现 `Drop` 副作用，
-/// 解除日志武装始终显式发生在结算路径内。事务丢失后的世界级恢复入口为
+/// 关闭日志始终显式发生在结算路径内。事务丢失后的世界级恢复入口为
 /// [`TrafficWorld::abandon_in_flight_cutover`]。
 #[must_use = "未以 commit 或 abandon 结算的切换事务会使其来源世界保持在途锁定"]
 pub struct CutoverTransaction<'e> {
@@ -129,7 +129,7 @@ pub struct CutoverTransaction<'e> {
     next_world_generation: WorldGeneration,
     world_id: WorldId,
     prepare_world_generation: WorldGeneration,
-    /// prepare 时的日志武装轮次：世界级恢复后重新武装的新日志按配对
+    /// prepare 时的日志开启轮次：世界级恢复后重新开启的新日志按配对
     /// 失配失败关闭，旧事务不得认领后继日志。
     armed_epoch: u64,
     applied_records: u64,
@@ -145,10 +145,10 @@ pub struct CutoverTransaction<'e> {
 impl TrafficWorld {
     /// 跨修订直移切换事务的 Prepare（切换合同 §4）。
     ///
-    /// 在固定步进安全边界原子完成基准捕获与迁移增量日志武装（同一调用、
+    /// 在固定步进安全边界原子完成基准捕获并开启迁移增量日志（同一调用、
     /// 无窗口），随后从该基准构造候选并返回事务对象；旧世界恢复步进。
-    /// 构造失败即丢弃候选、解除武装，旧世界无感知。在途唯一：本世界已
-    /// 有武装日志（在途事务）时失败关闭。
+    /// 构造失败即丢弃候选、关闭日志，旧世界无感知。在途唯一：本世界已
+    /// 有已开启的日志（在途事务）时失败关闭。
     ///
     /// # Errors
     ///
@@ -161,8 +161,8 @@ impl TrafficWorld {
     /// 失败（长度/摘要/结构或 base/target 绑定不符，同为 `Descriptor`）、世界世代
     /// 耗尽、暂存分配失败、必需执行计划准备失败（[`CutoverError::ExecutionPlan`]），或候选构造
     /// （含路线重验证）失败时返回相应 [`CutoverError`]。已存在在途事务时
-    /// （`InFlightTransaction`）立即返回，既有武装事务保持不变；其余构造失败即
-    /// 丢弃候选并解除本次日志武装，旧世界无感知。
+    /// （`InFlightTransaction`）立即返回，既有在途事务保持不变；其余构造失败即
+    /// 丢弃候选并关闭本次开启的日志，旧世界无感知。
     ///
     /// # Panics
     ///
@@ -264,12 +264,12 @@ impl TrafficWorld {
             .world_generation
             .checked_next()
             .ok_or(CutoverError::WorldGenerationExhausted)?;
-        // 武装日志：以当前命令游标为半开覆盖区间下界，字节上界一次预留。
+        // 开启日志：以当前命令游标为半开覆盖区间下界，字节上界一次预留。
         self.state
             .arm_migration_journal(transaction_limits.max_journal_bytes)
             .map_err(|_| CutoverError::StagingAllocFailed)?;
         let armed_epoch = self.state.admin.migration_epoch;
-        // 基准捕获（结构克隆）+ 直移构造候选；失败即解除武装。
+        // 基准捕获（结构克隆）+ 直移构造候选；失败即关闭日志。
         let mut rebinding = match CrossRevisionRebinding::build(
             self.state.binding.revision.identity(),
             target_revision.identity(),
@@ -353,7 +353,7 @@ impl CutoverTransaction<'_> {
         }
     }
 
-    /// 事务与世界配对校验：身份、世代或日志武装轮次不符即失败关闭，
+    /// 事务与世界配对校验：身份、世代或日志开启轮次不符即失败关闭，
     /// 不触及任何一方（轮次比对覆盖世界级恢复后旧事务认领后继日志）。
     fn ensure_origin_world(&self, world: &TrafficWorld) -> Result<(), CutoverError> {
         world.execution.assert_usable();
@@ -368,7 +368,7 @@ impl CutoverTransaction<'_> {
         Ok(())
     }
 
-    /// 失败路径的统一收尾：解除世界日志武装、标记结算并**整体丢弃候选**
+    /// 失败路径的统一收尾：关闭世界的迁移增量日志、标记结算并**整体丢弃候选**
     /// （新旧根对象的任何 Arc、动态表与重绑表全部归还；已结算事务只剩
     /// Copy 字段，宿主保留事务变量不滞留净新增内存）。旧世界原样继续。
     fn settle_failure(&mut self, world: &mut TrafficWorld) {
@@ -425,7 +425,7 @@ impl CutoverTransaction<'_> {
     /// 事务已结算、世界不匹配时直接返回；健康检查失败（日志溢出
     /// `JournalOverflow` 或候选落后超过 `max_catch_up_lag_ticks`）与日志缺失（
     /// [`CutoverError::JournalMissing`]）、迁移记录应用失败一样先按失败结算事务
-    /// （丢弃候选、解除武装）再返回相应 [`CutoverError`]。
+    /// （丢弃候选、关闭日志）再返回相应 [`CutoverError`]。
     ///
     /// # Panics
     ///
@@ -506,8 +506,8 @@ impl CutoverTransaction<'_> {
     /// [`CutoverError::DigestMismatch`]）、事件批次分配失败、事件游标耗尽或必需执行
     /// 计划准备失败（[`CutoverError::ExecutionPlan`]）时返回相应
     /// [`CutoverError`]；任一失败整体放弃，旧世界从暂停点恢复步进。事务已结算或
-    /// 传入错误世界时按值消耗事务提前返回、不解除任何日志（源世界由
-    /// `abandon_in_flight_cutover` 恢复）；其余任一路径在返回前无条件解除日志武装。
+    /// 传入错误世界时按值消耗事务提前返回、不关闭任何日志（源世界由
+    /// `abandon_in_flight_cutover` 恢复）；其余任一路径在返回前无条件关闭日志。
     ///
     /// # Panics
     ///
@@ -762,13 +762,13 @@ impl CutoverTransaction<'_> {
         })
     }
 
-    /// 显式放弃：丢弃候选并解除日志武装；旧世界从暂停点恢复步进。
-    /// 已结算事务或错误世界按失败关闭返回，不解除任何日志。
+    /// 显式放弃：丢弃候选并关闭日志；旧世界从暂停点恢复步进。
+    /// 已结算事务或错误世界按失败关闭返回，不关闭任何日志。
     ///
     /// # Errors
     ///
     /// 事务已结算（[`CutoverError::TransactionSettled`]）或世界不匹配时返回，且
-    /// 不解除任何日志。
+    /// 不关闭任何日志。
     ///
     /// # Panics
     ///
@@ -4337,7 +4337,7 @@ mod tests {
             ORACLE_LFSD,
             &CutoverTransactionLimits::default(),
         );
-        // 另一个世界（不同 world_id）误用本事务：失败关闭且不解除任何
+        // 另一个世界（不同 world_id）误用本事务：失败关闭且不关闭任何
         // 一方的日志；原世界保持在途。
         let mut other = {
             let revision = revision(ORACLE_BASE);
@@ -4411,7 +4411,7 @@ mod tests {
         );
         assert!(
             cut.migration_journal_stats().is_none(),
-            "失败解除武装，不留下在途日志"
+            "失败即关闭日志，不留下在途日志"
         );
         cut.step(TickInput::new(100)).expect("world unaffected");
     }
@@ -4488,7 +4488,7 @@ mod tests {
         );
         assert!(
             cut.migration_journal_stats().is_none(),
-            "失败解除武装，不留下在途日志"
+            "失败即关闭日志，不留下在途日志"
         );
         cut.step(TickInput::new(100)).expect("world unaffected");
     }
@@ -4536,7 +4536,10 @@ mod tests {
             }
         );
         drop(other);
-        assert!(cut.migration_journal_stats().is_some(), "来源世界仍武装");
+        assert!(
+            cut.migration_journal_stats().is_some(),
+            "来源世界的日志仍开启"
+        );
         // 世界级恢复入口：显式放弃在途候选，旧世界从当前状态继续。
         cut.abandon_in_flight_cutover().expect("recover in-flight");
         assert!(cut.migration_journal_stats().is_none());
@@ -4588,7 +4591,7 @@ mod tests {
         );
         assert!(
             cut.migration_journal_stats().is_some(),
-            "新事务日志原样武装"
+            "新事务日志保持开启"
         );
         assert_eq!(
             stale.abandon(&mut cut).unwrap_err(),
@@ -5046,7 +5049,7 @@ mod tests {
         );
         assert!(
             cut.migration_journal_stats().is_none(),
-            "失败先于武装，不留下在途日志"
+            "失败先于开启日志，不留下在途日志"
         );
         cut.step(TickInput::new(100)).expect("world unaffected");
     }
@@ -5100,7 +5103,7 @@ mod tests {
         );
         assert!(
             cut.migration_journal_stats().is_none(),
-            "失败先于武装，不留下在途日志"
+            "失败先于开启日志，不留下在途日志"
         );
         cut.step(TickInput::new(600)).expect("world unaffected");
     }
@@ -5129,7 +5132,7 @@ mod tests {
         );
         assert!(
             cut.migration_journal_stats().is_none(),
-            "失败先于武装，不留下在途日志"
+            "失败先于开启日志，不留下在途日志"
         );
     }
 
@@ -5152,14 +5155,14 @@ mod tests {
         );
         cut.step(TickInput::new(100)).expect("silence step");
         tx.pump(&mut cut).expect("pump");
-        // 耗尽在任何换绑前失败关闭：旧世界原样、武装解除、游标不动。
+        // 耗尽在任何换绑前失败关闭：旧世界原样、日志关闭、游标不动。
         assert_eq!(
             tx.commit(&mut cut).unwrap_err(),
             CutoverError::EventCursorExhausted
         );
         assert_eq!(cut.state.committed.event_cursor, u64::MAX);
         assert_eq!(cut.world_generation(), before_generation);
-        assert!(cut.migration_journal_stats().is_none(), "结算解除武装");
+        assert!(cut.migration_journal_stats().is_none(), "结算关闭日志");
         cut.step(TickInput::new(100)).expect("world unaffected");
     }
 

@@ -603,8 +603,8 @@ pub enum CutoverError {
     /// 切换事务已结算（提交或放弃后不可继续泵入或提交）。
     #[error("切换事务已结算")]
     TransactionSettled,
-    /// 事务与世界的日志配对被破坏：世界未持有本事务武装的日志。
-    #[error("世界未武装迁移增量日志")]
+    /// 事务与世界的日志配对被破坏：世界未持有本事务开启的日志。
+    #[error("世界未开启迁移增量日志")]
     JournalMissing,
     /// 描述符事件基线游标与本世界已提交事件计数不一致（#513 C-4 部分：
     /// 事件批次通道引入后在签发入口收紧的轴）。
@@ -627,7 +627,7 @@ pub enum CutoverError {
         vehicle: u32,
     },
     /// 事务与其传入的世界不匹配：事务绑定构造它的世界身份与世代，
-    /// 传入其它世界按此失败关闭（防止误解除他世界的在途日志）。
+    /// 传入其它世界按此失败关闭（防止误关闭他世界的在途日志）。
     #[error("切换事务与传入世界不匹配（事务属世界 {expected_world}）")]
     TransactionWorldMismatch {
         /// 事务所属的世界身份。
@@ -728,7 +728,7 @@ impl TrafficWorld {
     /// 与占用索引按 target 修订重建。任一验证或构造失败都失败关闭：旧
     /// 世界原样继续、零可观察变化。
     ///
-    /// 事务边界说明（v1 同步形态）：基准捕获与「日志武装」在同一次调用
+    /// 事务边界说明（v1 同步形态）：基准捕获与「开启日志」在同一次调用
     /// 内完成——同修订换根不改变动态状态，迁移增量日志退化为空路径；
     /// 在途唯一性由同步入口保证（不存在并发候选）；世代复核由入口处对
     /// base 绑定的认证承担。旧根对象回收由 `Arc` 引用计数自然承担（最后
@@ -757,7 +757,7 @@ impl TrafficWorld {
         limits: &CutoverPreflightLimits,
     ) -> Result<CutoverEventBatch, CutoverError> {
         self.execution.assert_usable();
-        // 在途唯一：武装中的日志 ⟺ 存在在途切换事务（切换合同 §4）。
+        // 在途唯一：已开启的日志 ⟺ 存在在途切换事务（切换合同 §4）。
         if self.state.admin.migration_journal.is_some() {
             return Err(CutoverError::InFlightTransaction);
         }

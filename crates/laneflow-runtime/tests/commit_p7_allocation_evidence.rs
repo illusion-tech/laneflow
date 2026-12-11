@@ -6,8 +6,8 @@
 //! （#705/#706 既有证据），Rayon 任务节点残差随 Caller 消失；故测量窗内
 //! 的任何分配只能来自提交边界/事件处理。停车到达场景按到达观察次数
 //! 精确断言：增长发生在 P5 的到达观察预留（`parking_arrivals`），
-//! 不在 P7。journal 已武装/溢出场景的分配证据为 arena 容量不变性
-//! （`admin::migration_journal` 的 lib 测试：武装期稳态 tick 写入预留
+//! 不在 P7。journal 已开启/溢出场景的分配证据为 arena 容量不变性
+//! （`admin::migration_journal` 的 lib 测试：日志开启期间稳态 tick 写入预留
 //! arena、不新增分配；溢出粘性停写、不回滚）。
 
 #[path = "support/policy.rs"]

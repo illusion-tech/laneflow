@@ -48,7 +48,7 @@ fn conflict_workspace_record(world: &mut TrafficWorld) -> String {
 #[test]
 fn earlier_f2_failure_beats_later_downstream_invariant() {
     use crate::kernel::execution::RESOURCE_TEST_LOCK;
-    // #792：武装注入测试世界独占身份（708_xxx 保留区间）。
+    // #792：启用注入的测试世界独占身份（708_xxx 保留区间）。
     const INJECT_WORLD_ID: u64 = 708_010;
     let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
     let _force = force_conflict_dispatch();
@@ -106,7 +106,7 @@ fn earlier_f2_failure_beats_later_downstream_invariant() {
 #[test]
 fn earlier_f1_failure_beats_later_downstream_invariant() {
     use crate::kernel::execution::RESOURCE_TEST_LOCK;
-    // #792：武装注入测试世界独占身份（708_xxx 保留区间）。
+    // #792：启用注入的测试世界独占身份（708_xxx 保留区间）。
     const INJECT_WORLD_ID: u64 = 708_011;
     let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
     let _force = force_conflict_dispatch();
@@ -669,13 +669,13 @@ fn conflict_scratch_buffers_do_not_accumulate_across_ticks() {
 }
 
 /// R2+R4：F4 预留注入仅在真实必要增长时触发，且融合与分发两条路径
-/// 在同一逻辑检查点对拍——冷态（需增长）+ 武装 →
-/// ConflictScratchAllocFailed；热态（余量足够）+ 已武装 → 不得制造
+/// 在同一逻辑检查点对拍——冷态（需增长）+ 注入已启用 →
+/// ConflictScratchAllocFailed；热态（余量足够）+ 注入已启用 → 不得制造
 /// 错误；清注入同 tick 重试 == fresh。
 #[test]
 fn f4_reserve_injection_gated_by_real_growth_on_both_paths() {
     use crate::kernel::execution::RESOURCE_TEST_LOCK;
-    // #792：武装注入测试世界独占身份（708_xxx 保留区间）。
+    // #792：启用注入的测试世界独占身份（708_xxx 保留区间）。
     const INJECT_WORLD_ID: u64 = 708_013;
     let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
     let _force = force_conflict_dispatch();
@@ -687,7 +687,7 @@ fn f4_reserve_injection_gated_by_real_growth_on_both_paths() {
         let fresh_outcome = fresh.step(TickInput::new(4)).unwrap();
         let fresh_snapshot = fresh.capture_snapshot().unwrap();
 
-        // 冷态 + 武装：F4 真实增长失败（F4 义务先于 F4 后检查公开）。
+        // 冷态 + 注入已启用：F4 真实增长失败（F4 义务先于 F4 后检查公开）。
         let mut world =
             conflict_scale_world_with_identity(Arc::clone(&revision), 16, 1, INJECT_WORLD_ID);
         install_execution(&mut world, workers);
@@ -698,16 +698,16 @@ fn f4_reserve_injection_gated_by_real_growth_on_both_paths() {
         assert_eq!(
             result,
             Err(crate::StepError::ConflictScratchAllocFailed),
-            "workers={workers} 冷态 F4 需真实增长，武装注入必须先于 F4 后检查"
+            "workers={workers} 冷态 F4 需真实增长，已启用的注入必须先于 F4 后检查"
         );
         assert_eq!(world.capture_snapshot().unwrap(), before);
         let retry = world.step(TickInput::new(4)).unwrap();
         assert_eq!(retry, fresh_outcome, "workers={workers} 重试必须等于 fresh");
         assert_eq!(world.capture_snapshot().unwrap(), fresh_snapshot);
 
-        // 热态 + 已武装：余量足够不得伪造预留失败（W4：探针先清空；
-        // 候选周期内 F4 稀疏，持武装步进 12 拍全程不得公开错误，
-        // 且探针 fired 计数必须为零（余量足够+已武装 ⇒ 永不伪造失败）。
+        // 热态 + 注入已启用：余量足够不得伪造预留失败（W4：探针先清空；
+        // 候选周期内 F4 稀疏，保持注入启用步进 12 拍全程不得公开错误，
+        // 且探针 fired 计数必须为零（余量足够+注入已启用 ⇒ 永不伪造失败）。
         crate::kernel::conflict_tick::reset_conflict_reserve_probe_log();
         let guard = fail_conflict_downstream_work_reserve(world.state.binding.world_id);
         for _ in 0..12 {
@@ -717,14 +717,14 @@ fn f4_reserve_injection_gated_by_real_growth_on_both_paths() {
         let log = crate::kernel::conflict_tick::conflict_reserve_probe_log();
         assert_eq!(
             log.fired, 0,
-            "余量足够+已武装：任何 F 位都不得触发注入: {log:?}"
+            "余量足够+注入已启用：任何 F 位都不得触发注入: {log:?}"
         );
     }
 }
 
 /// R4+W4：预留探针记录逻辑检查点的可达性、真实需求与余量。每个
 /// case 测前清空日志；按 last + 各点位命中数双重断言：普通拍全点位
-/// 按序到达且 injected=false；武装 F1 的冷态拍失败后 CellWork 之后
+/// 按序到达且 injected=false；启用 F1 注入的冷态拍失败后 CellWork 之后
 /// 的点位本次命中数为零（不可达）。
 #[test]
 fn reserve_probe_records_site_reachability_and_growth() {
@@ -733,7 +733,7 @@ fn reserve_probe_records_site_reachability_and_growth() {
         reset_conflict_reserve_probe_log,
     };
     use crate::kernel::execution::RESOURCE_TEST_LOCK;
-    // #792：武装注入测试世界独占身份（708_xxx 保留区间）。
+    // #792：启用注入的测试世界独占身份（708_xxx 保留区间）。
     const INJECT_WORLD_ID: u64 = 708_014;
     let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
     let _force = force_conflict_dispatch();
@@ -768,7 +768,10 @@ fn reserve_probe_records_site_reachability_and_growth() {
         ConflictReserveSite::CellWork,
         "F1 失败后探针停在 CellWork"
     );
-    assert!(probe.injected, "冷态 F1 真实增长 + 武装必须触发: {probe:?}");
+    assert!(
+        probe.injected,
+        "冷态 F1 真实增长 + 注入已启用必须触发: {probe:?}"
+    );
     assert_eq!(
         log.hits[1..],
         [0, 0, 0],
@@ -777,8 +780,8 @@ fn reserve_probe_records_site_reachability_and_growth() {
 }
 
 /// R4（P5）：到达预留注入仅真实必要增长时触发——到达拍（观察 Vec 空、
-/// 首次增长）+ 武装 → 先公开 ParkingObservationAllocFailed，清注入重试
-/// 与 fresh 一致；其后的无到达拍 + 已武装 → 余量足够/未达检查点，不得
+/// 首次增长）+ 注入已启用 → 先公开 ParkingObservationAllocFailed，清注入重试
+/// 与 fresh 一致；其后的无到达拍 + 注入已启用 → 余量足够/未达检查点，不得
 /// 制造错误。（fixture 入口前空间只容一车排队，同拍多到达用每拍观察 Vec
 /// 重新开始的连续到达拍覆盖。）
 #[test]
@@ -832,12 +835,12 @@ fn parking_arrival_injection_requires_growth_per_step() {
     assert_eq!(
         result,
         Err(crate::StepError::ParkingObservationAllocFailed),
-        "到达拍观察 Vec 首次增长 + 武装必须先公开到达预留失败"
+        "到达拍观察 Vec 首次增长 + 注入已启用必须先公开到达预留失败"
     );
     let retry = world.step(TickInput::new(100)).unwrap();
     assert_eq!(retry, fresh_outcome, "清注入重试必须等于 fresh 首拍");
     assert_eq!(world.capture_snapshot().unwrap(), fresh_snapshot);
-    // 无到达拍 + 已武装：不得制造错误。
+    // 无到达拍 + 注入已启用：不得制造错误。
     let guard = fail_motion_arrival_reserve(world.state.binding.world_id);
     world.step(TickInput::new(100)).unwrap();
     world.step(TickInput::new(100)).unwrap();

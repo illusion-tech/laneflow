@@ -1,7 +1,7 @@
 //! 迁移增量日志（#302 切换合同 §5；#513 C-1 部分）：已提交变更流的有界物化。
 //!
-//! 日志在切换事务 Prepare 边界原子武装：arena 按字节上界一次预留，此后
-//! 旧世界每次提交把已提交变更写进预留空间——武装期稳态 tick 不因准备新增
+//! 日志在切换事务 Prepare 边界原子开启：arena 按字节上界一次预留，此后
+//! 旧世界每次提交把已提交变更写进预留空间——日志开启期间稳态 tick 不因准备新增
 //! 分配（切换合同 §9 在线准备干扰口径）。溢出是粘性失败：置位后丢弃后续
 //! 记录，旧世界步进不受影响；事务在下个边界观察到溢出即放弃候选，整个
 //! 日志随之废弃（不截断、不丢弃尾记录后续写、不降级为全量重放）。
@@ -34,7 +34,7 @@ use crate::{
 /// （合同 §9「迁移增量日志」行）。
 pub const DEFAULT_MIGRATION_DELTA_JOURNAL_BYTES: u64 = 8 * 1024 * 1024;
 
-/// 武装中迁移增量日志的宿主可观测统计快照（#513 C 部分：追赶滞后与
+/// 已开启迁移增量日志的宿主可观测统计快照（#513 C 部分：追赶滞后与
 /// 后台资源预算的观测面）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MigrationJournalStats {
@@ -46,7 +46,7 @@ pub struct MigrationJournalStats {
     pub record_count: u64,
     /// 是否已溢出（粘性）。
     pub overflowed: bool,
-    /// 武装后首条 TICK 记录的 tick 序号。
+    /// 开启后首条 TICK 记录的 tick 序号。
     pub first_tick: Option<u64>,
     /// 最近一条 TICK 记录的 tick 序号。
     pub last_tick: Option<u64>,
@@ -54,7 +54,7 @@ pub struct MigrationJournalStats {
     pub baseline_command_cursor: u64,
 }
 
-/// 日志武装失败（切换合同 §8 按「候选构造失败」处置：丢弃候选，旧世界无感知）。
+/// 日志开启失败（切换合同 §8 按「候选构造失败」处置：丢弃候选，旧世界无感知）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub(crate) enum MigrationJournalError {
     /// arena 预留失败（含上界超出本机 `usize` 可寻址范围）。
@@ -63,8 +63,8 @@ pub(crate) enum MigrationJournalError {
         /// 请求预留的字节数。
         requested: u64,
     },
-    /// 已存在武装中的日志（在途唯一：每世界至多一个在途切换事务）。
-    #[error("迁移增量日志已在武装中")]
+    /// 已有开启的日志（在途唯一：每世界至多一个在途切换事务）。
+    #[error("迁移增量日志已开启")]
     AlreadyArmed,
 }
 
@@ -725,7 +725,7 @@ impl MigrationDeltaJournal {
 }
 
 impl MigrationDeltaJournal {
-    /// 武装日志：按字节上界一次预留 arena。基线命令游标只作覆盖区间下界的
+    /// 开启日志：按字节上界一次预留 arena。基线命令游标只作覆盖区间下界的
     /// 登记与断言素材，不参与写入路径。
     pub(crate) fn arm(
         byte_bound: u64,
@@ -796,7 +796,7 @@ impl MigrationDeltaJournal {
         self.record_count
     }
 
-    /// 武装后首条 TICK 记录的 tick 序号。
+    /// 开启后首条 TICK 记录的 tick 序号。
     pub(crate) const fn first_tick(&self) -> Option<u64> {
         self.first_tick
     }
@@ -1660,9 +1660,9 @@ fn read_u64(bytes: &[u8], at: usize) -> u64 {
 }
 
 impl crate::kernel::state::WorldState {
-    /// 武装迁移增量日志（#513 C 部分）。只在切换事务 Prepare 边界调用：以
-    /// 当前命令游标为覆盖区间下界，按字节上界一次预留 arena（此后武装期
-    /// 稳态 tick 写入预留空间、不新增分配）。已有在途日志时武装失败。
+    /// 开启迁移增量日志（#513 C 部分）。只在切换事务 Prepare 边界调用：以
+    /// 当前命令游标为覆盖区间下界，按字节上界一次预留 arena（此后日志开启期间
+    /// 稳态 tick 写入预留空间、不新增分配）。已有在途日志时开启失败。
     pub(crate) fn arm_migration_journal(
         &mut self,
         byte_bound: u64,
@@ -1680,12 +1680,12 @@ impl crate::kernel::state::WorldState {
         Ok(())
     }
 
-    /// 解除并取回迁移增量日志（切换事务放弃或提交边界的收尾步骤）。
+    /// 关闭并取回迁移增量日志（切换事务放弃或提交边界的收尾步骤）。
     pub(crate) fn disarm_migration_journal(&mut self) -> Option<MigrationDeltaJournal> {
         self.admin.migration_journal.take()
     }
 
-    /// 世界级在途切换恢复入口：显式放弃武装中的迁移增量日志。
+    /// 世界级在途切换恢复入口：显式放弃已开启的迁移增量日志。
     ///
     /// 事务被静默丢弃、或以错世界结算（消耗形 `commit`/`abandon` 在
     /// [`crate::CutoverError::TransactionWorldMismatch`] 后丢弃事务对象）时，来源
@@ -1705,12 +1705,12 @@ impl crate::kernel::state::WorldState {
         }
     }
 
-    /// 武装中的日志只读视图（滞后、溢出与覆盖区间观测）。
+    /// 已开启日志的只读视图（滞后、溢出与覆盖区间观测）。
     pub(crate) fn migration_journal(&self) -> Option<&MigrationDeltaJournal> {
         self.admin.migration_journal.as_ref()
     }
 
-    /// 武装中迁移增量日志的统计快照；`None` = 无在途切换事务。宿主据此
+    /// 已开启迁移增量日志的统计快照；`None` = 无在途切换事务。宿主据此
     /// 观测追赶滞后（tick 距离）、字节占用与溢出，编排泵入节奏或在超限
     /// 前显式改用维护暂停模式重试。
     #[must_use]
@@ -1725,7 +1725,7 @@ impl crate::kernel::state::WorldState {
 }
 
 impl crate::TrafficWorld {
-    /// 世界级在途切换恢复入口：显式放弃武装中的迁移增量日志。
+    /// 世界级在途切换恢复入口：显式放弃已开启的迁移增量日志。
     ///
     /// 事务被静默丢弃、或以错世界结算（消耗形 `commit`/`abandon` 在
     /// [`crate::CutoverError::TransactionWorldMismatch`] 后丢弃事务对象）时，来源
@@ -1746,7 +1746,7 @@ impl crate::TrafficWorld {
         self.state.abandon_in_flight_cutover()
     }
 
-    /// 武装中迁移增量日志的统计快照；`None` = 无在途切换事务。宿主据此
+    /// 已开启迁移增量日志的统计快照；`None` = 无在途切换事务。宿主据此
     /// 观测追赶滞后（tick 距离）、字节占用与溢出，编排泵入节奏或在超限
     /// 前显式改用维护暂停模式重试。
     ///
@@ -2126,7 +2126,7 @@ mod tests {
             .relations()
             .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
             .expect("profile");
-        // 前车按 tick.rs 先例保持安全间距，后车在武装窗口内生成。
+        // 前车按 tick.rs 先例保持安全间距，后车在日志开启期间生成。
         let first = world
             .spawn_vehicle(
                 VehicleSpawnInput::new(
@@ -2446,8 +2446,8 @@ mod tests {
         assert_eq!(world.tick_index(), 5);
     }
 
-    /// #706 增量 E3：journal 分配证据——武装按字节上界一次预留 arena，
-    /// 武装期稳态 tick 的流式写入只进预留空间（容量不变 ⇒ 零分配/零再
+    /// #706 增量 E3：journal 分配证据——开启日志时按字节上界一次预留 arena，
+    /// 日志开启期间稳态 tick 的流式写入只进预留空间（容量不变 ⇒ 零分配/零再
     /// 分配）；溢出粘性停写同样不扩 arena、不回滚（语义见
     /// `overflowed_journal_keeps_world_stepping`）。
     #[test]
@@ -2471,12 +2471,15 @@ mod tests {
             world.step(TickInput::new(100)).expect("armed step");
         }
         let journal = world.state.migration_journal().expect("armed");
-        assert!(journal.written_bytes() > 0, "武装期稳态 tick 必须写入日志");
+        assert!(
+            journal.written_bytes() > 0,
+            "日志开启期间稳态 tick 必须写入日志"
+        );
         assert!(!journal.overflowed(), "8 KiB 上界不得在本场景溢出");
         assert_eq!(
             journal.retained_logical_bytes(),
             capacity_before,
-            "武装期稳态写入必须留在预留 arena（容量不变 = 零分配）"
+            "日志开启期间的稳态写入必须留在预留 arena（容量不变 = 零分配）"
         );
         world.state.disarm_migration_journal();
 

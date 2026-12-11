@@ -205,7 +205,7 @@ pub(crate) struct ConflictProbeLog {
     /// 自上次清空以来各点位的访问次数（W4：「更早失败使后续不可达」
     /// 按命中数为零断言，「本次确实访问/未触发注入」按 last + hits 双重断言）。
     pub(crate) hits: [u64; 4],
-    /// 自上次清空以来注入真实触发的累计次数（「余量足够+已武装不得
+    /// 自上次清空以来注入真实触发的累计次数（「余量足够+已启用不得
     /// 制造错误」按全程 fired==0 断言，与 F 位到达频率解耦）。
     pub(crate) fired: u64,
 }
@@ -222,7 +222,7 @@ thread_local! {
 #[cfg(test)]
 crate::kernel::execution::carry_hooks!(carry_test_hooks: CONFLICT_PATH_COUNTS, CONFLICT_FULL_SCAN, CONFLICT_FORCE_DISPATCH, CONFLICT_FORCE_FUSE, CONFLICT_SLOT_GAP, CONFLICT_WORK_DIAGNOSTICS, LAST_CONFLICT_DISPATCH_STATS, CONFLICT_RESERVE_PROBE);
 
-/// 记录一次 F 位检查点访问；当且仅当真实必要增长且注入已武装时返回
+/// 记录一次 F 位检查点访问；当且仅当真实必要增长且注入已启用时返回
 /// true（调用方映射 ConflictScratchAllocFailed）。
 #[cfg(test)]
 pub(super) fn conflict_reserve_probe(
@@ -307,7 +307,7 @@ impl Drop for ConflictNonfiniteGuard {
     }
 }
 
-/// 测试专用：按发现序位武装 P3 逐车 NonFiniteMotion 注入（horizon/预览
+/// 测试专用：按发现序位启用 P3 逐车 NonFiniteMotion 注入（horizon/预览
 /// 重算同原语位）。
 #[cfg(test)]
 pub(crate) fn inject_conflict_nonfinite(
@@ -336,7 +336,7 @@ impl Drop for ConflictInvariantGuard {
     }
 }
 
-/// 测试专用：按发现序位武装「同车更晚 downstream 检查 ConflictInvariantViolation」
+/// 测试专用：按发现序位启用「同车更晚 downstream 检查 ConflictInvariantViolation」
 /// 注入（D4 核心反例的下游侧）。
 #[cfg(test)]
 pub(crate) fn inject_conflict_invariant_downstream(
@@ -353,7 +353,7 @@ pub(crate) fn inject_conflict_invariant_downstream(
     )
 }
 
-/// 测试专用：武装世界下一次 cell 工作区真实预留（F1 位）强制失败（#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次 cell 工作区真实预留（F1 位）强制失败（#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_conflict_cell_work_reserve(world_id: WorldId) -> ConflictBoolGuard {
     swap_conflict_world(
@@ -362,13 +362,13 @@ pub(crate) fn fail_conflict_cell_work_reserve(world_id: WorldId) -> ConflictBool
     )
 }
 
-/// 测试专用：武装世界下一次 candidate_cells 真实预留（F2 位）强制失败（#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次 candidate_cells 真实预留（F2 位）强制失败（#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_conflict_cells_reserve(world_id: WorldId) -> ConflictBoolGuard {
     swap_conflict_world(&conflict_injection::CELLS_RESERVE_FAILURE_WORLD, world_id)
 }
 
-/// 测试专用：武装世界下一次 downstream 工作区真实预留（F4 位）强制失败（#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次 downstream 工作区真实预留（F4 位）强制失败（#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_conflict_downstream_work_reserve(world_id: WorldId) -> ConflictBoolGuard {
     swap_conflict_world(
@@ -377,7 +377,7 @@ pub(crate) fn fail_conflict_downstream_work_reserve(world_id: WorldId) -> Confli
     )
 }
 
-/// 测试专用：武装世界下一次 candidate_downstream 真实预留（F3b 位）强制失败（#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次 candidate_downstream 真实预留（F3b 位）强制失败（#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_conflict_downstream_pool_reserve(world_id: WorldId) -> ConflictBoolGuard {
     swap_conflict_world(
@@ -386,13 +386,13 @@ pub(crate) fn fail_conflict_downstream_pool_reserve(world_id: WorldId) -> Confli
     )
 }
 
-/// 测试专用：武装世界下一次 P3 输入表预留强制失败（冷态回退，#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次 P3 输入表预留强制失败（冷态回退，#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_conflict_input_reserve(world_id: WorldId) -> ConflictBoolGuard {
     swap_conflict_world(&conflict_injection::INPUT_RESERVE_FAILURE_WORLD, world_id)
 }
 
-/// 测试专用：武装世界下一次 P3 槽位预留强制失败（热态回退，#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次 P3 槽位预留强制失败（热态回退，#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_conflict_slot_reserve(world_id: WorldId) -> ConflictBoolGuard {
     swap_conflict_world(&conflict_injection::SLOT_RESERVE_FAILURE_WORLD, world_id)
@@ -414,7 +414,7 @@ pub(crate) fn drop_conflict_slot_at(position: usize) -> ConflictSlotGapGuard {
     ConflictSlotGapGuard(CONFLICT_SLOT_GAP.with(|gap| gap.replace(Some(position))))
 }
 
-/// P3 任务侧注入（进程级原子量，按世界身份 + 发现序位武装；与 P2/P5
+/// P3 任务侧注入（进程级原子量，按世界身份 + 发现序位启用；与 P2/P5
 /// 注入面相互独立）。
 #[cfg(test)]
 pub(super) mod conflict_injection {

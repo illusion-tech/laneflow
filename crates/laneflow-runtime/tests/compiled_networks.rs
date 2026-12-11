@@ -8242,7 +8242,7 @@ fn conflict_cutover_recompiles_same_and_rejects_target_extension_atomically() {
     );
 
     // 跨修订把同一 passage clearance 延长到路线终点；旧 Active 立即变为不安全。
-    // Prepare 必须整体失败并解除日志武装，不能替换 world 或推进任何游标。
+    // Prepare 必须整体失败并关闭日志，不能替换 world 或推进任何游标。
     let target_origin = *target_revision.canonical_origin();
     let cross_descriptor = NetworkRevisionCutoverDescriptor::new(
         LfcaOriginBinding::from_canonical_origin(*world.revision().canonical_origin()),
@@ -8278,7 +8278,7 @@ fn conflict_cutover_recompiles_same_and_rejects_target_extension_atomically() {
     );
     assert_eq!(world.vehicle(vehicle), before_vehicle);
 
-    // 再次 Prepare 仍得到领域失败而非 InFlightTransaction，证明失败路径已解除日志武装。
+    // 再次 Prepare 仍得到领域失败而非 InFlightTransaction，证明失败路径已关闭日志。
     let retry_source = published_source(&target_revision, "fixture://conflict-cross-retry");
     let retry = match world.prepare_cross_revision_cutover(
         target_revision,

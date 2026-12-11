@@ -4,8 +4,8 @@
 //! 合同 `traffic-runtime-revision-cutover.md` §9 度量协议：同机描述性基线，
 //! 量化部分登记初值。本文件是跨修订直移侧初值中分配维度的可复现证据：
 //!
-//! - 武装期在线准备干扰不变量：武装前后稳态 tick 分配账本相等（武装只
-//!   写入已预留 arena，不新增分配）——硬断言；
+//! - 日志开启期间的在线准备干扰不变量：开启日志前后稳态 tick 分配账本相等
+//!   （日志只写入已预留 arena，不新增分配）——硬断言；
 //! - 迁移增量日志字节口径：每 tick 精确 = TICK 头 37 字节 + 78 字节 ×
 //!   活跃车辆数（活跃车全速段每 tick 都变化）——结构性硬断言；
 //! - Prepare 与静默提交（排空 + 占用重建 + 全量重验证 + 摘要复核 + 原地
@@ -204,7 +204,7 @@ fn prepare_transaction(world: &mut TrafficWorld) -> laneflow_runtime::CutoverTra
         .expect("prepare")
 }
 fn cross_revision_cutover_budget_evidence() {
-    // —— 武装期在线准备干扰：武装前后稳态 tick 账本相等（硬断言）——
+    // —— 日志开启期间的在线准备干扰：开启日志前后稳态 tick 账本相等（硬断言）——
     let mut ledger = tick_ledger::TickLedger::new();
     let mut unarmed = world_with_fleet(&mut ledger);
     for index in 0..STEADY_TICKS {

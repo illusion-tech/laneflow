@@ -400,7 +400,7 @@ impl LaneFlowSession {
     /// Runtime `commit` 成功后只剩不可失败的配对替换。成功返回时当前
     /// 配对已指向目标根对象，不存在生产可见的「新世界 + 旧 Spatial」中间态。
     /// 事务对象由本方法独占持有，任一失败路径都不会遗留在途事务
-    /// （`commit` 按值消耗并无条件解除武装）。
+    /// （`commit` 按值消耗并无条件关闭迁移增量日志）。
     ///
     /// 调用时机：任意不处于 fixed step 执行中的宿主系统；推荐
     /// `LaneFlowOuterFrameSet::Administration`（零步进 outer frame 亦运行）。
