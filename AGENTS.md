@@ -20,7 +20,7 @@ LaneFlow 采用唯一事实来源管理 Agent 工作流。
 - `.agents/skills/laneflow-pre-1-0/SKILL.md`（1.0 前：一套正本，不为弯路堆兼容）
 - `.agents/skills/laneflow-agent-telemetry/SKILL.md`（可选 Agent 运行遥测 `art`）
 
-开工执行有明确产出的任务前，检查跨 worktree 共享的本地开关
+为某个工作项开始有明确产出的工作前，检查跨 worktree 共享的本地开关
 `git config --bool --get laneflow.telemetry.enabled`：返回 `true` 或未设置时，读取
 `.agents/skills/laneflow-agent-telemetry/SKILL.md` 按三态规则执行（未设置须向开发
 人员提供充分说明并询问，得到允许后全自主初始化）；返回 `false` 则静默跳过。
