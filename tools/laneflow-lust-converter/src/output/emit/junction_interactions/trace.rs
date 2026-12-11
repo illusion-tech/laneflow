@@ -469,6 +469,13 @@ impl SourceTraceSet {
     }
 }
 
+/// 来源连接：从进口接点到出口接点的来源参考几何。
+///
+/// 进口车道、各条内部边和出口车道必须首尾重合。Spatial 的接缝合同允许相接的两条
+/// 边端点相距至多一个容差，但交会与路幅比较要用一条连续的来源参考：给这段间隙
+/// 补线，或者把端点并在一起，都会改动来源的接触基准，原先分离的车道可能被当成
+/// 原本就有接触。带非零接缝的机动因此在这里拒绝，间距在容差之内和超出容差分别
+/// 报错。
 fn source_connector(
     entry: &TraceEdge,
     entry_cut: f64,
@@ -476,6 +483,11 @@ fn source_connector(
     exit: &TraceEdge,
     exit_cut: f64,
 ) -> Result<Vec<TraceEdge>> {
+    let mut before = entry;
+    for &after in middle.iter().chain(std::iter::once(&exit)) {
+        check_source_seam(before, after)?;
+        before = after;
+    }
     let mut result = Vec::with_capacity(middle.len() + 2);
     let end = source_interval(entry)[1];
     if entry_cut < end {
@@ -486,6 +498,41 @@ fn source_connector(
         result.push(crop_source(exit, [0.0, exit_cut])?);
     }
     Ok(result)
+}
+
+fn check_source_seam(before: &TraceEdge, after: &TraceEdge) -> Result<()> {
+    let (Some(&end), Some(&start)) = (before.points.last(), after.points.first()) else {
+        return Err(invalid(format!(
+            "missing source geometry on {:?} or {:?}",
+            before.edge_id, after.edge_id
+        )));
+    };
+    if end == start {
+        return Ok(());
+    }
+    if seam_gap(end, start) > laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS {
+        return Err(invalid(format!(
+            "discontinuous comparison chain at {:?}",
+            after.edge_id
+        )));
+    }
+    let gap_mm = (start[0] - end[0])
+        .hypot(start[1] - end[1])
+        .hypot(start[2] - end[2])
+        * 1000.0;
+    Err(invalid(format!(
+        "source seam of {gap_mm:.3} mm between {:?} and {:?} is within the join tolerance \
+         but is not supported by the interaction comparison",
+        before.edge_id, after.edge_id
+    )))
+}
+
+/// 相接两条边的端点在规范坐标下的距离，用来区分两种拒绝理由。算术与编译器判断
+/// 接缝时相同：坐标先取 `f32`，差和 `hypot` 都在 `f32` 上按 x、y、z 的次序计算，
+/// “在容差之内”的说法因此与编译器的结论一致。
+fn seam_gap(end: [f64; 3], start: [f64; 3]) -> f32 {
+    let [a, b] = [end, start].map(|point| point.map(|x| x as f32));
+    (b[0] - a[0]).hypot(b[1] - a[1]).hypot(b[2] - a[2])
 }
 
 pub(super) fn source_connector_for_attachments(
@@ -811,6 +858,96 @@ mod tests {
     use laneflow_compiler::GeometryDirectionProfile;
     use laneflow_static_network::SpatialBuildOption;
     use std::collections::HashSet;
+
+    fn lane(id: &str, points: &[[f64; 3]]) -> TraceEdge {
+        let length = points
+            .windows(2)
+            .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][2] - pair[0][2]))
+            .sum();
+        source_edge(id.to_owned(), points.to_vec(), length, 3.2).unwrap()
+    }
+
+    #[test]
+    fn source_connector_rejects_every_nonzero_source_seam() {
+        const UNSUPPORTED: &str = "not supported by the interaction comparison";
+        const DISCONTINUOUS: &str = "discontinuous comparison chain";
+        let entry = lane("in", &[[-20.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
+        let exit = lane("out", &[[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
+        let internal = |first: f64, last: f64| {
+            lane(
+                "via",
+                &[[first, 0.0, 0.0], [5.0, 0.0, 0.0], [last, 0.0, 0.0]],
+            )
+        };
+        let rejection = |middle: Vec<&TraceEdge>, exit: &TraceEdge| {
+            source_connector(&entry, 10.0, middle, exit, 5.0)
+                .unwrap_err()
+                .to_string()
+        };
+
+        // 端点重合时照常建立，各条边的点列不变。
+        let via = internal(0.0, 10.0);
+        let edges = source_connector(&entry, 10.0, vec![&via], &exit, 5.0).unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[1].points, via.points);
+
+        // 容差内的非零接缝不论出现在哪一处、朝哪个方向，都按不支持拒绝。
+        for (first, last) in [(0.001, 10.0), (-0.001, 10.0), (0.0, 9.998), (0.0, 10.002)] {
+            let error = rejection(vec![&internal(first, last)], &exit);
+            assert!(error.contains(UNSUPPORTED), "{first} {last}: {error}");
+        }
+        let halves = [
+            lane("via-a", &[[0.0, 0.0, 0.0], [4.999, 0.0, 0.0]]),
+            lane("via-b", &[[5.0, 0.0, 0.0], [10.0, 0.0, 0.0]]),
+        ];
+        let error = rejection(vec![&halves[0], &halves[1]], &exit);
+        assert!(
+            error.contains(UNSUPPORTED) && error.contains("via-a") && error.contains("via-b"),
+            "{error}"
+        );
+        let close = lane("out", &[[0.001, 0.0, 0.0], [20.0, 0.0, 0.0]]);
+        assert!(rejection(Vec::new(), &close).contains(UNSUPPORTED));
+        // 接点恰在进口末点和出口首点、来源连接里没有进口和出口片段时同样检查。
+        let error = source_connector(&entry, 20.0, vec![&internal(0.001, 10.0)], &exit, 0.0)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(UNSUPPORTED), "{error}");
+
+        // 进口和出口比内部边横向错开约 3.9 mm：并点会把整条内部边移向邻道，
+        // 来源的接触基准随之改变，这里直接拒绝。
+        let offset = 0.003_906_25;
+        let shifted_entry = lane("in", &[[-10.0, 0.0, offset], [0.0, 0.0, offset]]);
+        let shifted_exit = lane("out", &[[20.0, 0.0, offset], [30.0, 0.0, offset]]);
+        let straight = lane("via", &[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]]);
+        let error = source_connector(&shifted_entry, 5.0, vec![&straight], &shifted_exit, 0.0)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(UNSUPPORTED) && error.contains("3.906 mm"),
+            "{error}"
+        );
+
+        // 超出容差的间距按不连续拒绝。
+        assert!(rejection(vec![&internal(0.01, 10.0)], &exit).contains(DISCONTINUOUS));
+
+        // 两种理由的分界与编译器一致。两个端点相差 3 mm 和 4 mm 时，f32 上的距离
+        // 恰为容差，算作容差之内；后一个端点再远一个 f32 间隔就算不连续。
+        let tolerance = laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS;
+        let (end, start) = ([-0.033, 0.0, -0.010], [-0.030, 0.0, -0.006]);
+        let farther = f64::from(f32::from_bits((start[2] as f32).to_bits() - 1));
+        assert_eq!(seam_gap(end, start), tolerance);
+        let boundary_entry = lane("in", &[[-20.0, 0.0, end[2]], end]);
+        for (first, reason) in [
+            (start, UNSUPPORTED),
+            ([start[0], 0.0, farther], DISCONTINUOUS),
+        ] {
+            let via = lane("via", &[first, [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]]);
+            let error = source_connector(&boundary_entry, 0.0, vec![&via], &exit, 5.0)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
 
     const TURN: &str = "sumo:J:A-to-B::J_1_0.:J_2_0";
     const DIRECT: &str = "sumo:K:C-to-D:direct";

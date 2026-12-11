@@ -868,6 +868,24 @@ mod policy_gate_tests {
                 && error.to_string().contains("sumo:cross_0"),
             "{error}"
         );
+
+        // 来源内部车道的首点与进口车道的末点不重合时拒绝。相差 1 mm 在 Spatial 的
+        // 接缝容差之内，不论落在进口末点前方还是后方，都报交会比较不支持这类接缝；
+        // 相差 10 mm 超出容差，按不连续拒绝。
+        let seam =
+            |first: &str| xml.replace(r#"shape="-12,0 12,0""#, &format!(r#"shape="{first} 12,0""#));
+        let (ahead, behind, beyond) = (seam("-11.999,0"), seam("-12.001,0"), seam("-11.99,0"));
+        for (source, reason) in [
+            (&ahead, "not supported by the interaction comparison"),
+            (&behind, "not supported by the interaction comparison"),
+            (&beyond, "discontinuous comparison chain"),
+        ] {
+            let error = convert(source)
+                .err()
+                .expect("a nonzero source seam")
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]
