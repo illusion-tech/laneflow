@@ -154,7 +154,7 @@ Rust 代码除通过 `rustfmt` 和 Clippy 外，还应遵守 `docs/reference/rus
 - Wire toolchain audit：wire 工具链审计与运行时架构检查（仓库 cargo config 卫生、钉版、workspace unsafe 边界 hermetic 双特性编译与注入金丝雀），以独立 job 与 `Rust checks` 并行执行；非 Rust 路径跳过并显式记录 skip。
 - Placement fixture tests：`placement-fixtures` 空 feature 的全量重跑（clippy 与 nextest，覆盖运行时、情景包与 junction-generator），以独立 job 与 `Rust checks` 并行执行；非 Rust 路径跳过并显式记录 skip。
 - Urban harness tests：urban harness 套件（`-p laneflow-urban-harness --features adapter`）以独立 job 与 `Rust checks` 并行执行；非 Rust 路径跳过并显式记录 skip。
-- Dependency policy：cargo-deny 检查 RustSec advisories、许可证、wildcard dependency 和 crate 来源。
+- Dependency policy：cargo-deny 检查根 workspace 与 fuzz 包的 RustSec advisories、许可证、wildcard dependency 和 crate 来源；`cargo run --locked -p xtask -- check-fuzz-lockfile` 要求 `fuzz/Cargo.lock` 中与根锁文件共有的 crate 锁定同一版本。规则见 `docs/governance/dependency-security.md` §5.2。
 - Analyze (actions) / Analyze (rust)：advanced CodeQL。
 - Review conversation：未解决对话由 GitHub Ruleset 原生阻断；普通 Review 不由自定义 CI Check 计数或盖章。
 

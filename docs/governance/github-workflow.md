@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-11-29"
+revised_date = "2026-12-11"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -363,7 +363,9 @@ gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
   各跑三个包。PR 计划选中三包之一时，完整运行这两步（#748 P3）。
 - `Urban harness tests`：`cargo nextest run -p laneflow-urban-harness
   --features adapter`。PR 计划选中 urban-harness 时运行。
-- `Dependency policy`：cargo-deny。
+- `Dependency policy`：根 workspace 与 fuzz 包的 cargo-deny，以及 fuzz 锁文件跟随
+  根锁文件的检查（`xtask check-fuzz-lockfile`，规则见 `dependency-security.md` §5.2，
+  #1734）。
 - `Analyze (actions)` / `Analyze (rust)`：advanced CodeQL。PR 与 merge_group 上由
   `Detect CodeQL paths` job 判定适用源代码路径（与 Rust 路径过滤器同口径，
   `tools/**` 精确到实际输入，另含 `fuzz/**`），无适用路径时

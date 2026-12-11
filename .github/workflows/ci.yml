@@ -1044,6 +1044,13 @@ jobs:
         id: setup-rust
         uses: ./.github/actions/setup-rust
 
+      - name: Cache Rust dependencies for dependency policy checks
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: laneflow-msrv-${{ steps.setup-rust.outputs.toolchain }}-dependency-policy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-targets: true
+
       - name: Fetch cargo-deny 0.20.2
         id: cargo-deny-archive
         uses: ./.github/actions/fetch-verified-archive
@@ -1077,3 +1084,9 @@ jobs:
         run: >-
           cargo-deny --manifest-path fuzz/Cargo.toml --config deny.toml
           --locked --all-features check advisories bans licenses sources
+
+      # fuzz 是独立 workspace，Dependabot 只维护根目录；共有 crate 须锁定根锁文件
+      # 中的同一版本（#1734，dependency-security.md §5.2）。
+      - name: Check fuzz lockfile follows root lockfile
+        shell: bash
+        run: cargo run --locked -p xtask -- check-fuzz-lockfile

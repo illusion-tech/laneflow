@@ -3,11 +3,11 @@ schema_version = 1
 id = "governance-dependency-security"
 kind = "governance"
 status = "active"
-revised_date = "2026-11-24"
+revised_date = "2026-12-11"
 summary = "规定许可证、依赖安全与漏洞治理。"
 scope = "LaneFlow 公开仓库的源代码许可、Rust/Cargo 依赖许可证、漏洞、来源与持续更新治理"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/56"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1734"]
 +++
 
 # 许可证与依赖安全基线
@@ -147,6 +147,13 @@ CI job 名称固定为 `Dependency policy`，并由 `main` ruleset 的 required 
 
 Dependabot PR 仍必须通过测试与 cargo-deny，并按 `security-scanning.md` 与 `development-gates.md` 完成 CodeQL 和 GitHub 原生对话处理。包括精确满足 `dependabot-cargo-lock-only-v1` 的 PR 在内，都必须让 `Analyze (actions)` 与 `Analyze (rust)` 实际成功；该窄 profile 不再提供 CodeQL `not applicable`。自动生成不等于自动批准或自动合并。
 
+`fuzz/` 是独立 workspace（根 `Cargo.toml` 以 `exclude` 排除），自有 `fuzz/Cargo.lock`；`.github/dependabot.yml` 只覆盖根目录。fuzz 锁文件跟随根锁文件（#1734）：
+
+- fuzz 锁文件中的外部包（带 `source` 的条目）若在根锁文件中也有同名外部包，则同一条记录（版本、`source`、`checksum`）必须出现在根锁文件中；根锁文件有多个版本时，锁定其中任一即可。
+- 只有 fuzz 使用的 crate（当前为 `libfuzzer-sys`、`arbitrary`）与 path 包不受此约束，也不在 Dependabot 范围内。它们的公告、许可证与来源由 `Dependency policy` 中 fuzz 包的 cargo-deny 检查覆盖，需要升级时人工处理。
+- `Dependency policy` 运行 `cargo run --locked -p xtask -- check-fuzz-lockfile` 强制该规则。根锁文件升级共有 crate 时（包括 Dependabot PR），同一 PR 须追加提交同步 fuzz 锁文件，命令由检查输出给出（`cargo update --manifest-path fuzz/Cargo.toml -p <crate>@<旧版本> --precise <新版本>`）。
+- 不为 `/fuzz` 另开 Dependabot：version updates 默认只更新清单中显式声明的依赖，经 path crate 传递进 fuzz 的共有 crate 不在其中；同一 crate 的升级还会拆成根与 fuzz 两个互不同步的 PR，并占用每个 ecosystem 的 PR 上限。
+
 Dependabot 无法生成 LaneFlow 的完整治理正文，因此 commit 校验器仅对同时满足以下条件的机器提交提供窄例外：
 
 - Git author name 精确为 `dependabot[bot]`。
@@ -185,6 +192,8 @@ LaneFlow 固定 sccache `0.19.0` 作为 CI 编译缓存（内容寻址编译缓�
 ```powershell
 cargo metadata --locked --format-version 1
 cargo deny --locked --all-features check advisories bans licenses sources
+cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked --all-features check advisories bans licenses sources
+cargo run --locked -p xtask -- check-fuzz-lockfile
 cargo test --workspace --locked
 ```
 

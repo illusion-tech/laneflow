@@ -3,7 +3,7 @@ schema_version = 1
 id = "reference-validation-matrix"
 kind = "reference"
 status = "active"
-revised_date = "2026-11-26"
+revised_date = "2026-12-11"
 summary = "规定各任务类别的最低验证要求。"
 scope = "LaneFlow 各任务类别在合并前的最小验证要求，以及 CI 失败后的偶发签名判读"
 related = ["adr-0013", "adr-0026", "adr-0027", "governance-dependency-security", "governance-development-gates", "governance-github-workflow", "governance-security-scanning", "reference-commit-convention"]
@@ -90,7 +90,8 @@ GitHub 原生 `required_review_thread_resolution: true` 阻止入队。
 1. Adapter 代码把引擎依赖泄漏进 Traffic Runtime。
 2. 数据格式变化没有文档或版本说明。
 3. Traffic Runtime API 破坏性变化没有 ADR 或 design 依据。
-4. 新增或更新依赖违反 ADR 0002 或 `dependency-security.md`，或 cargo-deny 未通过。
+4. 新增或更新依赖违反 ADR 0002 或 `dependency-security.md`，或 cargo-deny 未通过，
+   或 `fuzz/Cargo.lock` 未跟随根锁文件（`xtask check-fuzz-lockfile`）。
 5. 必需验证未运行且没有原因说明。
 6. PR 声称完成父任务，但证据只覆盖子任务。
 7. `security-scanning.md` 要求的适用扫描仍为 pending、失败、无分析、已禁用或不可用。
