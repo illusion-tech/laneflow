@@ -563,6 +563,11 @@ fn convert_network_packages_inner(
             signals: &traffic.signals,
             source,
         };
+        #[cfg(test)]
+        crate::convert::junction::network_regeneration::geometry_survey::observe(
+            &planner,
+            (&traffic, &spatial),
+        );
         let (plan, window_baseline) =
             planner.plan(options.direction_profile, (&traffic, &spatial))?;
         let (artifacts, cuts, splice) = compile_full_network(

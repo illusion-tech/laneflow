@@ -2189,6 +2189,26 @@ fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve
 mod tests {
     use super::*;
 
+    #[test]
+    fn opposite_attachments_overlap_unless_the_arrival_is_before_the_departure() {
+        // 一条 20 m 的共用车道：上游连接在 arrival 处接回，下游连接从 departure 处接出。
+        let lane = [[-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let at = |fraction| JunctionStation { chord: 0, fraction };
+        assert_eq!(
+            overlapping_attachments(&lane, at(0.25), at(0.5), "lane").unwrap(),
+            None
+        );
+        assert_eq!(
+            overlapping_attachments(&lane, at(0.75), at(0.5), "lane").unwrap(),
+            Some(([15.0, 10.0], 20.0))
+        );
+        // 两个接点重合时，中间没有可保留的车道，同样算重叠。
+        assert_eq!(
+            overlapping_attachments(&lane, at(0.5), at(0.5), "lane").unwrap(),
+            Some(([10.0, 10.0], 20.0))
+        );
+    }
+
     fn source_yield_fixture(
         response: &str,
         cont: Option<bool>,
