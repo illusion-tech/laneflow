@@ -2108,6 +2108,64 @@ mod policy_gate_tests {
             };
             assert_eq!(streams(&Arrivals::default()), (0, 2));
             assert_eq!(streams(&entry_cut), (1, 2));
+
+            // 门离交点只有 0.5 m 时，车头停在门前，车身已经伸进对方的通行范围，
+            // 这道门不能用。进口车道上的到达切分不改变道路和门，结论也不应改变。
+            let near_gate = xml
+                .replace(
+                    r#"response="10" foes="10" cont="1""#,
+                    r#"response="10" foes="10" cont="0""#,
+                )
+                .replace(r#"shape="-20,0 -5,0""#, r#"shape="-15.5,0 -0.5,0""#)
+                .replace(
+                    r#"length="10" speed="5" shape="-5,0 5,0""#,
+                    r#"length="5.5" speed="5" shape="-0.5,0 5,0""#,
+                );
+            let source = crate::sumo::parse_sumo_network_xml(&near_gate).unwrap();
+            let topology = normalize_junctions(&source, &StubWeldGate::BlockedDomain).unwrap();
+            let binding = |from: &str, to: &str| {
+                topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
+            };
+            for arrivals in [&Arrivals::default(), &entry_cut] {
+                let trial = JunctionTrial {
+                    junctions: &["sumo:J"],
+                    gate_points: Default::default(),
+                    yield_policy: Some(TrialYield {
+                        version: "fixture-v1",
+                        lead_ms: 5_000,
+                        lag_ms: 2_000,
+                        clearance_ms: 500,
+                    }),
+                    yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                    yield_gate_transitions: Default::default(),
+                    occupancy_pairs: Vec::new(),
+                    excluded_paths: Default::default(),
+                    continuation_paths: Default::default(),
+                    replacements: Vec::new(),
+                };
+                let error = convert_network_packages_inner(
+                    &source,
+                    &[],
+                    &profiles,
+                    &TopologyConvertOptions::default(),
+                    ReportSource::unverified_unknown(),
+                    arrivals,
+                    Some((&topology, trial)),
+                )
+                .err()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "with {} arrival cuts the body waiting at this gate still overlaps the crossing vehicle",
+                        arrivals.positions.len()
+                    )
+                })
+                .to_string();
+                assert!(
+                    error.contains("first possible front contact"),
+                    "{} arrival cuts: {error}",
+                    arrivals.positions.len()
+                );
+            }
         }
 
         assert_route_storage_between_source_gates(&grazing_source, &profiles);
