@@ -4,6 +4,7 @@ mod diagnostics;
 mod digest_probe;
 mod doc_checks;
 mod format_derived;
+mod fuzz_lockfile;
 mod markdown_fence;
 mod markdown_tables;
 mod measurement;
@@ -48,6 +49,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         }
         Some("check-docs") => doc_checks::run(&args[1..]),
         Some("check-toolchain-pinning") => toolchain_pinning::run(),
+        Some("check-fuzz-lockfile") => fuzz_lockfile::run(),
         Some("generate-doc-indexes") => doc_checks::catalog::generate(&args[1..]),
         Some("generate-glossary") => doc_checks::terminology::generate(&args[1..]),
         Some("export-docs") => doc_checks::catalog::export(&args[1..]),
@@ -64,7 +66,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("classify-digest-probe") => digest_probe::run(&args[1..]),
         Some(command) => Err(format!("未知 xtask 命令: {command}")),
         None => Err(
-            "缺少 xtask 命令。可用命令: ci-plan, run-workspace-tests, audit-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe"
+            "缺少 xtask 命令。可用命令: ci-plan, run-workspace-tests, audit-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, check-fuzz-lockfile, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe"
                 .to_string(),
         ),
     }
