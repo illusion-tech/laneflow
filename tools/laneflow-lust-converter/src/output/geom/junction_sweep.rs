@@ -123,15 +123,46 @@ impl<'a> SweepSurface<'a> {
         {
             return Err(SweepRejection::InvalidInput);
         }
+        let rear = f64::from(geometry.rear_overhang_mm) / 1_000.0;
+        let front = f64::from(length_mm) / 1_000.0 - rear;
+        let half_width = f64::from(geometry.width_mm) / 2_000.0;
+        let envelope = Envelope {
+            wheelbase: f64::from(geometry.wheelbase_mm) / 1_000.0,
+            half_length: (front + rear) * 0.5,
+            body_center_offset: (front - rear) * 0.5,
+            half_width,
+            rear_axle_radius: front.max(rear).hypot(half_width),
+            max_steering: f64::from(geometry.max_steering_angle_rad),
+            max_rate: f64::from(geometry.max_steering_rate_rad_s),
+        };
+        self.sweep(controls, envelope, speed_m_s)
+            .interval(0.0, 1.0, 0, work)
+    }
+
+    /// 只核对五次曲线本身是否全程位于路面内。连接的几何资格不取决于车型，
+    /// 因此不施加转向限值，也不展开车身。
+    pub(crate) fn certify_centerline(
+        &self,
+        controls: [[f64; 3]; 6],
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        if controls
+            .iter()
+            .any(|p| p[1] != controls[0][1] || p.iter().any(|v| !v.is_finite()))
+        {
+            return Err(SweepRejection::InvalidInput);
+        }
+        self.sweep(controls, Envelope::CENTERLINE, 0.0)
+            .interval(0.0, 1.0, 0, work)
+    }
+
+    fn sweep(&self, controls: [[f64; 3]; 6], envelope: Envelope, speed_m_s: f64) -> Sweep<'_> {
         let points = controls.map(|p| [p[0], p[2]]);
         let velocity = derivative::<6, 5>(points);
         let acceleration = derivative::<5, 4>(velocity);
         let jerk = derivative::<4, 3>(acceleration);
         let snap = derivative::<3, 2>(jerk);
-        let rear = f64::from(geometry.rear_overhang_mm) / 1_000.0;
-        let front = f64::from(length_mm) / 1_000.0 - rear;
-        let half_width = f64::from(geometry.width_mm) / 2_000.0;
-        let sweep = Sweep {
+        Sweep {
             surface: self,
             points,
             velocity,
@@ -142,53 +173,15 @@ impl<'a> SweepSurface<'a> {
                 hull_radius(jerk),
                 hull_radius(snap),
             ],
-            wheelbase: f64::from(geometry.wheelbase_mm) / 1_000.0,
-            half_length: (front + rear) * 0.5,
-            body_center_offset: (front - rear) * 0.5,
-            half_width,
-            rear_axle_radius: front.max(rear).hypot(half_width),
-            max_steering: f64::from(geometry.max_steering_angle_rad),
-            max_rate: f64::from(geometry.max_steering_rate_rad_s),
+            wheelbase: envelope.wheelbase,
+            half_length: envelope.half_length,
+            body_center_offset: envelope.body_center_offset,
+            half_width: envelope.half_width,
+            rear_axle_radius: envelope.rear_axle_radius,
+            max_steering: envelope.max_steering,
+            max_rate: envelope.max_rate,
             speed_m_s,
-        };
-        sweep.interval(0.0, 1.0, 0, work)
-    }
-
-    /// 核验精确后轴点与切向上的车身矩形。该姿态不含折弦或移动包络。
-    ///
-    /// # Errors
-    ///
-    /// 无效输入、无法证明覆盖或额度不足时返回相应原因。只有
-    /// [SweepRejection::OutsideSurface] 证明该姿态的车身角点越界。
-    pub(crate) fn certify_endpoint_pose(
-        &self,
-        point: [f64; 3],
-        tangent: [f64; 3],
-        geometry: RoadVehicleGeometry,
-        length_mm: u32,
-        work: &mut usize,
-    ) -> Result<(), SweepRejection> {
-        if geometry.validate(length_mm).is_err()
-            || tangent[1] != 0.0
-            || point.into_iter().chain(tangent).any(|v| !v.is_finite())
-        {
-            return Err(SweepRejection::InvalidInput);
         }
-        let [x, _, z] = super::unit(tangent)
-            .filter(|axis| axis[0] != 0.0 || axis[2] != 0.0)
-            .ok_or(SweepRejection::InvalidInput)?;
-        let forward = [x, z];
-        let body = ChordBody::new(geometry, length_mm);
-        let pose = Pose {
-            center: add([point[0], point[2]], scale(forward, body.center_offset)),
-            forward,
-            left: [-z, x],
-            motion: 0.0,
-        };
-        if self.footprint(pose, body.half_length, body.half_width, work)? {
-            return Ok(());
-        }
-        Err(SweepRejection::Unproven)
     }
 
     /// 用编译器冻结平面折弦的 binary32 运算预检候选。实际发布后还须校验
@@ -200,10 +193,30 @@ impl<'a> SweepSurface<'a> {
         length_mm: u32,
         work: &mut usize,
     ) -> Result<(), SweepRejection> {
-        if points.len() < 2 || geometry.validate(length_mm).is_err() {
+        if geometry.validate(length_mm).is_err() {
             return Err(SweepRejection::InvalidInput);
         }
-        let body = ChordBody::new(geometry, length_mm);
+        self.candidate_chords(points, ChordBody::new(geometry, length_mm), work)
+    }
+
+    /// 以同一套 binary32 运算预检候选折弦的中心线。
+    pub(crate) fn certify_centerline_chords(
+        &self,
+        points: &[[f64; 3]],
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        self.candidate_chords(points, ChordBody::CENTERLINE, work)
+    }
+
+    fn candidate_chords(
+        &self,
+        points: &[[f64; 3]],
+        body: ChordBody,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        if points.len() < 2 {
+            return Err(SweepRejection::InvalidInput);
+        }
         let mut start = quantize_point(points[0])?;
         let mut cumulative = 0.0;
         for &point in &points[1..] {
@@ -226,13 +239,32 @@ impl<'a> SweepSurface<'a> {
         length_mm: u32,
         work: &mut usize,
     ) -> Result<(), SweepRejection> {
-        if points.len() < 2
-            || points.len() - 1 != segments.len()
-            || geometry.validate(length_mm).is_err()
-        {
+        if geometry.validate(length_mm).is_err() {
             return Err(SweepRejection::InvalidInput);
         }
-        let body = ChordBody::new(geometry, length_mm);
+        self.published_chords(points, segments, ChordBody::new(geometry, length_mm), work)
+    }
+
+    /// 核验制品中连接的规范中心线。每条弦连同两端都须落在授权路面内。
+    pub(crate) fn certify_published_centerline(
+        &self,
+        points: &[CanonicalPoint],
+        segments: &[SegmentGeometry],
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        self.published_chords(points, segments, ChordBody::CENTERLINE, work)
+    }
+
+    fn published_chords(
+        &self,
+        points: &[CanonicalPoint],
+        segments: &[SegmentGeometry],
+        body: ChordBody,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        if points.len() < 2 || points.len() - 1 != segments.len() {
+            return Err(SweepRejection::InvalidInput);
+        }
         let mut cumulative = 0.0;
         for (pair, &segment) in points.windows(2).zip(segments) {
             self.certify_sampled_chord([pair[0], pair[1]], segment, cumulative, body, work)?;
@@ -452,6 +484,31 @@ struct Pose {
     motion: f64,
 }
 
+/// 连续扫掠时随后轴轨迹移动的包络与转向限值。
+#[derive(Clone, Copy)]
+struct Envelope {
+    wheelbase: f64,
+    half_length: f64,
+    body_center_offset: f64,
+    half_width: f64,
+    rear_axle_radius: f64,
+    max_steering: f64,
+    max_rate: f64,
+}
+
+impl Envelope {
+    /// 没有车身、不受转向限制，只剩轨迹本身。
+    const CENTERLINE: Self = Self {
+        wheelbase: 0.0,
+        half_length: 0.0,
+        body_center_offset: 0.0,
+        half_width: 0.0,
+        rear_axle_radius: 0.0,
+        max_steering: f64::INFINITY,
+        max_rate: f64::INFINITY,
+    };
+}
+
 #[derive(Clone, Copy)]
 struct ChordBody {
     half_length: f64,
@@ -460,6 +517,12 @@ struct ChordBody {
 }
 
 impl ChordBody {
+    const CENTERLINE: Self = Self {
+        half_length: 0.0,
+        half_width: 0.0,
+        center_offset: 0.0,
+    };
+
     fn new(geometry: RoadVehicleGeometry, length_mm: u32) -> Self {
         let half_length = f64::from(length_mm) / 2_000.0;
         Self {
@@ -800,32 +863,61 @@ mod tests {
     }
 
     #[test]
-    fn exact_endpoint_pose_excludes_only_proven_outside_footprints() {
-        let road = [road(-2.0, 3.7, 1.6)];
-        let mut work = 10_000;
+    fn centerline_fits_a_road_too_narrow_for_the_body() {
+        let road = [road(-2.0, 9.0, 0.8)];
+        let mut work = 200_000;
         let surface = SweepSurface::prepare(&road, &mut work).expect("prepare surface");
-        let forward = [2.0, 0.0, 0.0];
         assert_eq!(
-            surface.certify_endpoint_pose([0.0, 0.0, 0.0], forward, CAR, 4_500, &mut work),
+            surface.certify(STRAIGHT, CAR, 4_500, 1.2, &mut work),
+            Err(SweepRejection::OutsideSurface)
+        );
+        assert_eq!(surface.certify_centerline(STRAIGHT, &mut work), Ok(()));
+        let chords = [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        assert_eq!(
+            surface.certify_centerline_chords(&chords, &mut work),
             Ok(())
         );
         assert_eq!(
-            surface.certify_endpoint_pose([0.1, 0.0, 0.0], forward, CAR, 4_500, &mut work),
-            Err(SweepRejection::Unproven)
-        );
-        assert_eq!(
-            surface.certify_endpoint_pose([0.15, 0.0, 0.0], forward, CAR, 4_500, &mut work),
-            Err(SweepRejection::OutsideSurface)
-        );
-        assert_eq!(
-            surface.certify_endpoint_pose([0.0, 0.0, 0.0], forward, CAR, 4_500, &mut 0),
+            surface.certify_centerline(STRAIGHT, &mut 0),
             Err(SweepRejection::WorkLimit)
         );
+    }
+
+    #[test]
+    fn centerline_that_leaves_the_road_is_rejected() {
+        let short = [road(-2.0, 4.0, 0.8)];
+        let mut work = 200_000;
+        let surface = SweepSurface::prepare(&short, &mut work).expect("prepare surface");
+        assert_eq!(
+            surface.certify_centerline(STRAIGHT, &mut work),
+            Err(SweepRejection::OutsideSurface)
+        );
+        let chords = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        assert_eq!(
+            surface.certify_centerline_chords(&chords, &mut work),
+            Err(SweepRejection::OutsideSurface)
+        );
+        // 路面的两部分之间留有缝隙时，中心线不能跨过去。
+        let split = [road(-2.0, 2.0, 0.8), road(2.5, 9.0, 0.8)];
+        let mut work = 200_000;
+        let surface = SweepSurface::prepare(&split, &mut work).expect("prepare surface");
+        assert_eq!(
+            surface.certify_centerline(STRAIGHT, &mut work),
+            Err(SweepRejection::OutsideSurface)
+        );
+    }
+
+    #[test]
+    fn candidate_chords_reject_a_body_past_the_road_end() {
+        let road = [road(-2.0, 3.7, 1.6)];
+        let mut work = 10_000;
+        let surface = SweepSurface::prepare(&road, &mut work).expect("prepare surface");
         let chord = [[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]];
         assert_eq!(
             surface.certify_candidate_chords(&chord, CAR, 4_500, &mut work),
             Err(SweepRejection::OutsideSurface)
         );
+        assert_eq!(surface.certify_centerline_chords(&chord, &mut work), Ok(()));
     }
 
     #[test]

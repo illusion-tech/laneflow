@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use laneflow_compiler::GeometryDirectionProfile;
-use laneflow_static_contract::RoadVehicleGeometry;
 
 use crate::{
     Result,
@@ -11,7 +10,7 @@ use crate::{
         emit::junction_regeneration::{JunctionReplacement, attachment_anchor},
         geom::{
             junction_curve::{Curve, longer_chord_candidates},
-            junction_sweep::{SweepSurface, vehicle_bodies},
+            junction_sweep::SweepSurface,
         },
         model::{SpatialPackage, TrafficPackage},
         proximity::{Lane, MergeProbe, Rejection, source_merge_start},
@@ -89,10 +88,6 @@ impl MergeRetry {
         else {
             return Ok(false);
         };
-        let bodies = vehicle_bodies(&traffic.vehicle_profiles)?;
-        if bodies.is_empty() {
-            return Ok(false);
-        }
         let mut ranking_work = WORK_LIMIT;
         let source = (traffic, spatial);
         let [left, right] = [a, b].map(|index| &replacements[index]);
@@ -140,10 +135,7 @@ impl MergeRetry {
         let mut attempts = 0;
         let mut selected = None;
         for (_, i, j) in ranked {
-            if right.candidates[j].proved == Some(false)
-                || !left.proves(i, &bodies)
-                || !right.proves(j, &bodies)
-            {
+            if right.candidates[j].proved == Some(false) || !left.proves(i) || !right.proves(j) {
                 continue;
             }
             let published = [
@@ -240,7 +232,6 @@ impl MergeRetry {
         Ok(Some(CandidatePool {
             candidates,
             surface,
-            speed_m_s: replacement.speed_m_s,
             work: *sweep_work,
         }))
     }
@@ -257,37 +248,24 @@ struct Candidate {
 struct CandidatePool<'a> {
     candidates: Vec<Candidate>,
     surface: SweepSurface<'a>,
-    speed_m_s: f64,
     work: usize,
 }
 
 impl CandidatePool<'_> {
-    fn proves(&mut self, index: usize, bodies: &[(u32, RoadVehicleGeometry)]) -> bool {
+    fn proves(&mut self, index: usize) -> bool {
         let candidate = &mut self.candidates[index];
         *candidate.proved.get_or_insert_with(|| {
-            bodies.iter().all(|&(length, body)| {
-                let budget = self.work.min(SWEEP_WORK_PER_PROOF);
-                let mut work = budget;
-                let proof = self
-                    .surface
-                    .certify(
-                        candidate.curve.controls(),
-                        body,
-                        length,
-                        self.speed_m_s,
-                        &mut work,
-                    )
-                    .and_then(|()| {
-                        self.surface.certify_candidate_chords(
-                            &candidate.points,
-                            body,
-                            length,
-                            &mut work,
-                        )
-                    });
-                self.work -= budget - work;
-                proof.is_ok()
-            })
+            let budget = self.work.min(SWEEP_WORK_PER_PROOF);
+            let mut work = budget;
+            let proof = self
+                .surface
+                .certify_centerline(candidate.curve.controls(), &mut work)
+                .and_then(|()| {
+                    self.surface
+                        .certify_centerline_chords(&candidate.points, &mut work)
+                });
+            self.work -= budget - work;
+            proof.is_ok()
         })
     }
 }

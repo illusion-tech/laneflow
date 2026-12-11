@@ -23,7 +23,7 @@ use crate::{
             Centerline, LaneEdge, ManeuverGate, ManeuverPath, Movement, SignalControl, Signals,
             SpatialEdge, SpatialPackage, StopLine, TrafficPackage,
         },
-        report::RegeneratedManeuver,
+        report::{RegeneratedManeuver, VehicleSweep},
         source_shape::measure_regenerated,
     },
 };
@@ -1329,7 +1329,7 @@ fn compile_regenerated(
             .into());
         }
     }
-    verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
+    let mut vehicle_sweeps = verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
     if let RegenerationScope::FullNetwork {
         traces,
         window_baseline,
@@ -1383,6 +1383,7 @@ fn compile_regenerated(
         .into_iter()
         .map(|(id, mut record)| {
             record.connectors.clone_from(&splice.connectors[&id]);
+            record.vehicle_sweeps = vehicle_sweeps.remove(&id).unwrap_or_default();
             (id, record)
         })
         .collect();
@@ -1599,13 +1600,14 @@ fn verify_published_connectors(
     traffic: &TrafficPackage,
     splice: &JunctionSplice,
     surfaces: &[(String, SourceSweepSurface)],
-) -> Result<()> {
+) -> Result<BTreeMap<String, BTreeMap<String, VehicleSweep>>> {
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
-    use crate::output::geom::junction_sweep::SweepSurface;
+    use crate::output::geom::junction_sweep::{SweepRejection, SweepSurface};
     use laneflow_static_network::SpatialBuildOption;
 
+    let mut records = BTreeMap::new();
     if splice.connector_speed_ceilings_mm_s.is_empty() && surfaces.is_empty() {
-        return Ok(());
+        return Ok(records);
     }
     let revision = checked_revision_with_spatial(
         &artifacts.network_lfca,
@@ -1630,7 +1632,7 @@ fn verify_published_connectors(
         }
     }
     if surfaces.is_empty() {
-        return Ok(());
+        return Ok(records);
     }
     let poses = revision
         .spatial()
@@ -1646,32 +1648,52 @@ fn verify_published_connectors(
             .connectors
             .get(path)
             .ok_or_else(|| invalid(path, "missing regenerated connector"))?;
+        let mut sweeps = BTreeMap::new();
         for id in connectors {
             let geometry = edge_ordinal(&revision, &edge_key(id))
                 .and_then(|edge| poses.lane_geometry(edge))
                 .ok_or_else(|| invalid(id, "missing published sweep geometry"))?;
-            for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
-                surface
-                    .certify_published_chords(
-                        geometry.points(),
-                        geometry.segments(),
-                        body.geometry,
-                        body.length_mm,
-                        &mut work,
+            // 连接能否发布只取决于规范中心线是否留在该机动的可用路面内。
+            surface
+                .certify_published_centerline(geometry.points(), geometry.segments(), &mut work)
+                .map_err(|rejection| {
+                    invalid(
+                        path,
+                        &format!("published centerline on {id:?}: {rejection:?}"),
                     )
-                    .map_err(|rejection| {
-                        invalid(
+                })?;
+            // 各车型的车身扫掠各用一份额度，结论只写入记录。
+            for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
+                let mut allowance = 7_000_000;
+                let sweep = match surface.certify_published_chords(
+                    geometry.points(),
+                    geometry.segments(),
+                    body.geometry,
+                    body.length_mm,
+                    &mut allowance,
+                ) {
+                    Ok(()) => VehicleSweep::Clear,
+                    Err(SweepRejection::OutsideSurface) => VehicleSweep::OutsideSurface,
+                    Err(SweepRejection::Unproven | SweepRejection::WorkLimit) => {
+                        VehicleSweep::Unproven
+                    }
+                    Err(rejection) => {
+                        return Err(invalid(
                             path,
                             &format!(
                                 "published sweep on {id:?} for {:?}: {rejection:?}",
                                 profile.id
                             ),
-                        )
-                    })?;
+                        ));
+                    }
+                };
+                let worst: &mut VehicleSweep = sweeps.entry(profile.id.clone()).or_insert(sweep);
+                *worst = (*worst).max(sweep);
             }
         }
+        records.insert(path.clone(), sweeps);
     }
-    Ok(())
+    Ok(records)
 }
 
 fn read_passage_edges<'r>(
@@ -1962,6 +1984,7 @@ fn compare_replacements(
                     source_length_m: arclength(&source),
                     published_length_m: arclength(&published),
                     source_deviation,
+                    vehicle_sweeps: BTreeMap::new(),
                 },
             ))
         })

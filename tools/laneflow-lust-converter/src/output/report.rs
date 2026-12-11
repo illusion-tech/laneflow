@@ -40,6 +40,20 @@ pub(crate) struct RegeneratedManeuver {
     pub(super) source_length_m: f64,
     pub(super) published_length_m: f64,
     pub(super) source_deviation: super::source_shape::Deviation,
+    /// 各具名车型的车身沿已发布连接扫掠的结果。只作记录，不决定连接能否发布。
+    pub(super) vehicle_sweeps: BTreeMap<String, VehicleSweep>,
+}
+
+/// 车身扫掠相对该机动可用路面的结论，按严重程度排序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum VehicleSweep {
+    /// 车身全程留在可用路面内。
+    Clear,
+    /// 资料或额度不足，未能证明。
+    Unproven,
+    /// 已证明车身越出可用路面。
+    OutsideSurface,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

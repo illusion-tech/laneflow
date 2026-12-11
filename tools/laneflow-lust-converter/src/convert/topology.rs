@@ -578,9 +578,7 @@ fn convert_network_packages_inner(
                 window_baseline: &window_baseline,
             },
             options.direction_profile,
-            |witness| {
-                planner.retry_fixed_external(witness, options.direction_profile, vehicle_profiles)
-            },
+            |witness| planner.retry_fixed_external(witness, options.direction_profile),
         )?;
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
