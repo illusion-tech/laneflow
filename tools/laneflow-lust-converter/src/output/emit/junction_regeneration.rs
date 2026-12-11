@@ -23,7 +23,7 @@ use crate::{
             Centerline, LaneEdge, ManeuverGate, ManeuverPath, Movement, SignalControl, Signals,
             SpatialEdge, SpatialPackage, StopLine, TrafficPackage,
         },
-        report::{DesignCurveCheck, RegeneratedManeuver, VehicleRecord, VehicleSweep},
+        report::{DesignCurveCheck, Excursion, RegeneratedManeuver, VehicleRecord, VehicleSweep},
         source_shape::measure_regenerated,
     },
 };
@@ -1304,7 +1304,8 @@ fn compile_regenerated(
             .into());
         }
     }
-    let mut vehicle_records = verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
+    let mut connector_records =
+        verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
     if let RegenerationScope::FullNetwork {
         traces,
         window_baseline,
@@ -1358,7 +1359,11 @@ fn compile_regenerated(
         .into_iter()
         .map(|(id, mut record)| {
             record.connectors.clone_from(&splice.connectors[&id]);
-            record.vehicles = vehicle_records.remove(&id).unwrap_or_default();
+            if let Some(readback) = connector_records.remove(&id) {
+                record.vehicles = readback.vehicles;
+                record.nominal_width_mm = readback.nominal_width_mm;
+                record.nominal_width_excursion = readback.nominal_width_excursion;
+            }
             (id, record)
         })
         .collect();
@@ -1570,14 +1575,36 @@ fn canonical_vehicle_bodies(
         .collect()
 }
 
+/// 一条机动的连接在读回时取得的记录。
+#[derive(Default)]
+struct ConnectorReadback {
+    vehicles: BTreeMap<String, VehicleRecord>,
+    nominal_width_mm: u32,
+    nominal_width_excursion: Option<Excursion>,
+}
+
+fn excursion_record(
+    sampled: Option<crate::output::geom::junction_sweep::SampledExcursion>,
+) -> Option<Excursion> {
+    let millimetres = |meters: f64, up: bool| {
+        let value = meters * 1_000.0;
+        (if up { value.ceil() } else { value.floor() }).clamp(0.0, f64::from(u32::MAX)) as u32
+    };
+    sampled.map(|row| Excursion {
+        from_mm: millimetres(row.from_m, false),
+        to_mm: millimetres(row.to_m, true),
+        max_mm: millimetres(row.max_m, true).max(1),
+    })
+}
+
 fn verify_published_connectors(
     artifacts: &super::TopologyArtifacts,
     traffic: &TrafficPackage,
     splice: &JunctionSplice,
     surfaces: &[(String, SourceSweepSurface, Vec<[Point; 6]>)],
-) -> Result<BTreeMap<String, BTreeMap<String, VehicleRecord>>> {
+) -> Result<BTreeMap<String, ConnectorReadback>> {
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
-    use crate::output::geom::junction_sweep::{SweepRejection, SweepSurface};
+    use crate::output::geom::junction_sweep::{SampledExcursion, SweepRejection, SweepSurface};
     use laneflow_static_network::SpatialBuildOption;
 
     // 每种车型、每段几何各用一份额度，结论互不影响。
@@ -1609,6 +1636,8 @@ fn verify_published_connectors(
             .get(path)
             .ok_or_else(|| invalid(path, "missing regenerated connector"))?;
         let mut speed_mm_s = u32::MAX;
+        let mut width_m = f64::INFINITY;
+        let mut offset_m = 0.0;
         let mut published = Vec::with_capacity(connectors.len());
         for id in connectors {
             let lane = edge_ordinal(&revision, &edge_key(id))
@@ -1626,8 +1655,29 @@ fn verify_published_connectors(
                     )
                 })?;
             speed_mm_s = speed_mm_s.min(limits[lane.index()]);
-            published.push((id, geometry));
+            width_m = traffic
+                .lane_graph
+                .edges
+                .iter()
+                .find(|edge| edge.id == *id)
+                .map_or(width_m, |edge| width_m.min(edge.width));
+            published.push((id, geometry, offset_m));
+            offset_m += geometry
+                .segments()
+                .last()
+                .map_or(0.0, |segment| f64::from(segment.cumulative_end_meters));
         }
+        if !width_m.is_finite() || width_m <= 0.0 {
+            return Err(invalid(path, "missing published connector width"));
+        }
+        // 路幅越出可用路面时不拒绝，只记录。
+        let nominal_width_excursion = published.iter().fold(None, |found, (_, geometry, at)| {
+            SampledExcursion::join(
+                found,
+                surface.sample_width_excursion(geometry.points(), geometry.segments(), width_m),
+                *at,
+            )
+        });
         let speed_m_s = f64::from(speed_mm_s) / 1_000.0;
         let mut rows = BTreeMap::new();
         for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
@@ -1641,7 +1691,7 @@ fn verify_published_connectors(
                 )
             };
             let mut published_sweep = VehicleSweep::Clear;
-            for (id, geometry) in &published {
+            for (id, geometry, _) in &published {
                 let mut allowance = RECORD_WORK;
                 let sweep = match surface.certify_published_chords(
                     geometry.points(),
@@ -1685,16 +1735,41 @@ fn verify_published_connectors(
                 };
                 design_curve = design_curve.max(check);
             }
+            // 扫掠已证明留在路面内时不必取样。
+            let published_excursion = if published_sweep == VehicleSweep::Clear {
+                None
+            } else {
+                published.iter().fold(None, |found, (_, geometry, at)| {
+                    SampledExcursion::join(
+                        found,
+                        surface.sample_vehicle_excursion(
+                            geometry.points(),
+                            geometry.segments(),
+                            body.geometry,
+                            body.length_mm,
+                        ),
+                        *at,
+                    )
+                })
+            };
             rows.insert(
                 profile.id.clone(),
                 VehicleRecord {
                     speed_mm_s,
                     design_curve,
                     published_sweep,
+                    published_excursion: excursion_record(published_excursion),
                 },
             );
         }
-        records.insert(path.clone(), rows);
+        records.insert(
+            path.clone(),
+            ConnectorReadback {
+                vehicles: rows,
+                nominal_width_mm: (width_m * 1_000.0).round() as u32,
+                nominal_width_excursion: excursion_record(nominal_width_excursion),
+            },
+        );
     }
     Ok(records)
 }
@@ -1988,6 +2063,8 @@ fn compare_replacements(
                     published_length_m: arclength(&published),
                     source_deviation,
                     vehicles: BTreeMap::new(),
+                    nominal_width_mm: 0,
+                    nominal_width_excursion: None,
                 },
             ))
         })

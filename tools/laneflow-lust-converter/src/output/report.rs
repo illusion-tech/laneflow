@@ -42,6 +42,24 @@ pub(crate) struct RegeneratedManeuver {
     pub(super) source_deviation: super::source_shape::Deviation,
     /// 各具名车型沿该连接的检查结论。只作记录，不决定连接能否发布。
     pub(super) vehicles: BTreeMap<String, VehicleRecord>,
+    /// 连接已发布的车道宽度。
+    pub(super) nominal_width_mm: u32,
+    /// 以连接为轴、按车道宽度展开的路幅越出可用路面的范围。没有越出时省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) nominal_width_excursion: Option<Excursion>,
+}
+
+/// 沿已发布折弦取样得到的越出范围。姿态取每条弦的两端，轮廓按固定间距取点，
+/// 属于估计。站位是参考点自该机动首条连接起点起算的弧长。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Excursion {
+    /// 首个越出姿态的站位，向下取整。
+    pub(super) from_mm: u32,
+    /// 末个越出姿态的站位，向上取整。
+    pub(super) to_mm: u32,
+    /// 取样点到可用路面的最大距离，向上取整。
+    pub(super) max_mm: u32,
 }
 
 /// 一种具名车型沿一条重新生成连接的记录。
@@ -54,6 +72,9 @@ pub(crate) struct VehicleRecord {
     pub(super) design_curve: DesignCurveCheck,
     /// 车身沿已发布折弦扫掠的结论。
     pub(super) published_sweep: VehicleSweep,
+    /// 车身越出可用路面的范围，站位取后轴中点。扫掠结论为留在路面内时省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) published_excursion: Option<Excursion>,
 }
 
 /// 沿设计曲线的连续检查结论，按严重程度排序。转向限值施加于每个前轮。
