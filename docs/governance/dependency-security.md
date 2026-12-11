@@ -152,7 +152,7 @@ Dependabot PR 仍必须通过测试与 cargo-deny，并按 `security-scanning.md
 - fuzz 锁文件中的外部包（带 `source` 的条目）若在根锁文件中也有同名外部包，则同一条记录（版本、`source`、`checksum`）必须出现在根锁文件中；根锁文件有多个版本时，锁定其中任一即可。
 - 只有 fuzz 使用的 crate（当前为 `libfuzzer-sys`、`arbitrary`）与 path 包不受此约束，也不在 Dependabot 范围内。它们的公告、许可证与来源由 `Dependency policy` 中 fuzz 包的 cargo-deny 检查覆盖，需要升级时人工处理。
 - `Dependency policy` 运行 `cargo run --locked -p xtask -- check-fuzz-lockfile` 强制该规则。根锁文件升级共有 crate 时（包括 Dependabot PR），同一 PR 须追加提交同步 fuzz 锁文件，命令由检查输出给出（`cargo update --manifest-path fuzz/Cargo.toml -p <crate>@<旧版本> --precise <新版本>`）。
-- 不为 `/fuzz` 另开 Dependabot：version updates 默认只更新清单中显式声明的依赖，经 path crate 传递进 fuzz 的共有 crate 不在其中；同一 crate 的升级还会拆成根与 fuzz 两个互不同步的 PR，并占用每个 ecosystem 的 PR 上限。
+- Dependabot 只保留根目录配置，这是本项目的取舍：由上述必过检查强制所有来源的 PR（Dependabot 或人工）保持共有依赖一致。Dependabot 支持把多个目录中同一依赖的版本更新合入一个 PR；未来若改用跨目录自动更新，须先验证经 path crate 传递进 fuzz 的间接依赖能否覆盖、按依赖名跨目录分组的配置，以及两侧版本约束不兼容时的处理。
 
 Dependabot 无法生成 LaneFlow 的完整治理正文，因此 commit 校验器仅对同时满足以下条件的机器提交提供窄例外：
 
