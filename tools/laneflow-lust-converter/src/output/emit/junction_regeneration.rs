@@ -856,6 +856,22 @@ fn read_yield_passages<'a>(
             .collect::<Result<Vec<_>>>()?;
         geometry.insert(id.as_str(), (edges, gate.transition_index + 1));
     }
+    // 到达切点把进口车道拆成普通接续的片段，原车道键只对应门前的末片。
+    // 等候的车身可以跨过这些接缝，储车长度要把同一车道上游的片段计入。
+    let upstream_mm = |id: &str| -> Result<u64> {
+        let path = traffic
+            .maneuver_paths
+            .iter()
+            .find(|path| path.id == id)
+            .ok_or_else(|| invalid(id, "gate has no maneuver"))?;
+        let mut total = 0_u64;
+        for cut in cuts.lane(&path.entry_edge_id) {
+            let ordinal = edge_ordinal(&revision, &cut.key)
+                .ok_or_else(|| invalid(&cut.key, "missing LFCA entry fragment"))?;
+            total += u64::from(lengths[ordinal.index()]);
+        }
+        Ok(total)
+    };
     let mut remaining = 4_000_000;
     let resolve = |id| {
         geometry
@@ -866,11 +882,12 @@ fn read_yield_passages<'a>(
     for (yielding, priority) in pairs {
         let (yielding_edges, yielding_gate) = resolve(yielding)?;
         let (priority_edges, priority_gate) = resolve(priority)?;
-        let held_length: u64 = yielding_edges
-            .iter()
-            .take(*yielding_gate as usize)
-            .map(|edge| u64::from(edge.length_mm))
-            .sum();
+        let held_length: u64 = upstream_mm(yielding)?
+            + yielding_edges
+                .iter()
+                .take(*yielding_gate as usize)
+                .map(|edge| u64::from(edge.length_mm))
+                .sum::<u64>();
         if vehicles
             .iter()
             .any(|vehicle| u64::from(vehicle.length_mm) >= held_length)
