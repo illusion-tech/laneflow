@@ -1,5 +1,8 @@
 //! 全网重生成的来源资格、完整使用方和接点规划。
 
+#[cfg(test)]
+pub(crate) mod geometry_survey;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use laneflow_compiler::GeometryDirectionProfile;
