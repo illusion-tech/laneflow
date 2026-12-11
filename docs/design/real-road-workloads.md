@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-04"
+revised_date = "2026-12-11"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
@@ -557,6 +557,57 @@ $R[\cos c-\cos(c+s/R)]$。在该前进距离检查横移范围，若到所有来
 LuST 约 13.6 × 11.5 km 的范围在重定中心后位于现有每轴
 `[-16_384, 16_384] m` canonical frame 边界内。超界不能通过缩放、分片或改变
 Spatial contract 在本 ID 下解决。
+
+<a id="lust-junction-regeneration"></a>
+#### 全城路口内部机动重新生成
+
+[#790 的 G1 裁定][lust-direction-decision]要求按完整机动重新生成固定 LuST 全部路口的内部连接，
+包含原先已能编译的机动，范围是 1,994 个路口的 14,098 条来源机动。本节冻结这类连接的
+几何验收口径，依据是[2026-12-11 的裁定][lust-geometry-ruling]，实现尚待交付。来源控制的
+资格、让行和信号绑定由 #790 另行回写，不在本节内。外部车道沿用本节之后的各项规则。
+
+**来源约束。** 机动身份、转向许可、入口车道、出口车道和使用方取自来源连接，重新生成
+不改变它们。来源内部点列只作几何对照，记录实际偏差。500 mm 来源偏差上限不适用于
+重新生成的内部连接。
+
+**可用路面。** 一条机动的可用路面是三部分的并集：来源路口轮廓（`junction@shape`，按上文
+空间坐标规则转换），以及入口车道和出口车道各自按车道宽度展开的条带。相邻车道和对向车道
+不计入。轮廓缺失、损坏或不能围成有效面时，报告该路口的边界证据缺口，不以其他材料补足。
+
+**几何资格。** 重新生成的连接同时满足下列各项才可发布：
+
+1. 接点位于入口车道和出口车道上。连接在接点处与车道的位置和切向一致，全程曲率连续。
+2. 规范中心线全程位于该机动的可用路面内。
+3. 满足所选方向档的规范弦规则：规范弦严格长于 100 mm，相邻弦转角不超过该档上限。
+4. 保留真实到达站位，偏差至多 50 mm。
+
+资格按完整机动判定，对所有车型相同。
+
+**方向档。** 全城重新生成的制品以显式 `direction_profile = "5deg"` 编制。转换配置的
+缺省值仍是 `"2deg"`。
+
+**名义路幅。** 机动之间的交会与路幅接触按车道宽度判定，沿用现行规则，不随车型改变。
+连接按车道宽度展开的路幅越出可用路面时不拒绝，越出的区间和最大越出量写入记录。
+
+**车型转向与车身扫掠。** 具名车型的转向需求和车身扫掠不决定连接能否发布。对每条发布的
+连接和六种具名车型，按[乘用车型工程几何][lust-vehicle-geometry]逐一计算并记录两项：所需
+转向角与转向角速率是否在该车型的限值内，车身扫掠越出可用路面的区间和最大越出量。
+重新生成的连接因此不保证各车型在运动学上可行。车型的几何通行证据仍按该文第 4 节逐车型
+取得，未取得的不得声明。
+
+车身扫掠继续用于两处：确定冲突通行段的范围，以及证明可以移除来源辅助来车让行关系的分离。
+两者都在已发布的规范中心线上计算，使用全部适用车型。
+
+**未取得连接的机动。** 完成条件不变：生产入口为全部机动编译出一件完整的全城 LFCA，并在
+同一修订读回。任一机动没有满足几何资格的连接时，按来源机动身份报告原因，全城制品不计为
+完成。这类机动的处置规则尚未确定，确定后回写本节。
+
+**依据。** 在固定来源上逐机动普查几何候选：以六种具名车型的转向和车身扫掠作为资格时，
+有候选的机动约占三分之一，右转和左转缺候选的比例在 95% 以上。来源右转在入口车道末端与
+出口车道起点之间可放下的相切圆弧，半径中位数为 3.14 m，各车型的最小转弯半径为 4.48 m 至
+6.57 m（[普查][lust-geometry-census]）。只核对中心线时，`"5deg"` 下有候选的机动为 13,677 条
+（97%），`"2deg"` 下为 12,094 条（86%），差距集中在右转（[对照][lust-geometry-centerline]）。
+借用相邻车道的转弯轨迹按抽样估计覆盖 58% 至 79%（[量化][lust-geometry-borrow]）。
 
 #### 固定焊接点下的机动几何恢复
 
@@ -1788,3 +1839,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [xxh3-review]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1029-lust-digest/xxh3-review.md
 [lust-bevy-population-control]: lust-bevy-population-control.md
 [laneflow-lust-converter]: ../../tools/laneflow-lust-converter/
+[lust-geometry-ruling]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7607390889
+[lust-geometry-census]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7600855931
+[lust-geometry-centerline]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7601703318
+[lust-geometry-borrow]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7606908651
