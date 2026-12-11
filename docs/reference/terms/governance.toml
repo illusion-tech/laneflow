@@ -1,6 +1,18 @@
 schema_version = 1
 
 [[terms]]
+id = "agent-run"
+name = "Agent 运行"
+english_aliases = ["Agent Run"]
+domains = ["governance"]
+definition = "一个执行框架会话对其关联工作项的一段连续工作，是 Agent 运行遥测的记录单位；可以关联一个或多个工作项。"
+short_forms = [{ name = "Run", scope = "Agent 运行遥测语境中已经明确所指对象。" }]
+symbols = [{ value = "run_id", kind = "field" }, { value = "Agent-Run", kind = "field" }]
+scope_notes = ["不简称“运行”；“单次运行”指测试或测量的一次执行。", "开始与结束的边界按工作项与执行框架会话等可核对的事实划定，不按“开始了新一轮工作”这类判断。"]
+references = [{ document = "design-agent-run-telemetry", anchor = "run-boundaries" }]
+related = ["work-item", "harness-session", "individual-run"]
+
+[[terms]]
 id = "area-label"
 name = "领域标签"
 english_aliases = ["area label"]
@@ -77,6 +89,17 @@ domains = ["governance"]
 definition = "LaneFlow 从立项、设计冻结到开工的人流程；合并由 required checks、GitHub 原生未解决对话阻断与 Merge Queue 承担。"
 symbols = [{ value = "G0–G2", kind = "notation" }]
 references = [{ document = "governance-github-workflow" }]
+
+[[terms]]
+id = "harness-session"
+name = "执行框架会话"
+english_aliases = ["harness session"]
+domains = ["governance"]
+definition = "执行框架中持续存在的一个交互会话或线程；可以承载关联不同工作项的多个 Agent 运行。"
+symbols = [{ value = "session_id", kind = "field" }, { value = "source_anchor", kind = "field" }]
+scope_notes = ["与宿主或空间层的会话不是同一概念。", "Agent 运行所属的执行框架会话以导入记录中的 `source_anchor` 为准。"]
+references = [{ document = "design-agent-run-telemetry", anchor = "entity-model" }]
+related = ["agent-run", "commit-harness-identifier", "session"]
 
 [[terms]]
 id = "harness-surface"
@@ -188,6 +211,17 @@ english_aliases = ["telemetry-only"]
 domains = ["governance"]
 definition = "只记录或观察状态、不发布 required 结论也不更新既有检查结论的运行方式。"
 references = [{ document = "governance-github-workflow" }]
+
+[[terms]]
+id = "work-item"
+name = "工作项"
+english_aliases = ["work item"]
+domains = ["governance"]
+definition = "Agent 运行遥测中投入产出的汇总单位：数据集所属仓库中有明确验收标准的一个 GitHub Issue，或没有对应 Issue 的 PR。"
+symbols = [{ value = "task_id", kind = "field" }]
+scope_notes = ["与 GitHub 原生 Issue 类型 `Task` 和 PR 任务类别不是同一概念；工作项可以是任何类型的 Issue。"]
+references = [{ document = "design-agent-run-telemetry", anchor = "work-item-links" }]
+related = ["agent-run", "issue-type", "task-category"]
 
 [[terms]]
 id = "work-mode-label"
