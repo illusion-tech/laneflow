@@ -199,8 +199,9 @@ required check 名称，PR 与 merge_group 使用相同执行入口。
 gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
 ```
 
-不得在 checks pending 时预先武装 auto-merge。禁止日常 `--admin`。`H_pr` 变了必须
-重跑适用检查；`main` 前进只重建 `H_mg` 并重跑机器检查。队列在 `H_mg` 上需要同名
+required checks 全部通过后才可运行上述入队命令。检查尚未全部通过时，不得打开 PR 的
+自动合并（auto-merge）开关；此时运行该命令，GitHub CLI 也会改为打开这一开关。禁止
+日常 `--admin`。`H_pr` 变了必须重跑适用检查；`main` 前进只重建 `H_mg` 并重跑机器检查。队列在 `H_mg` 上需要同名
 九项绿。owner bypass 的终态由 #493 独立治理。
 
 ## 7. 完成

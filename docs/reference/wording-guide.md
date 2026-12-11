@@ -3,7 +3,7 @@ schema_version = 1
 id = "reference-wording-guide"
 kind = "reference"
 status = "active"
-revised_date = "2026-11-17"
+revised_date = "2026-12-11"
 summary = "按语境区分口语、直译词和具体机制的表述。"
 scope = "正式文档、Agent 工作流与代码说明中的条件化措辞"
 related = ["governance-terminology-policy", "reference-glossary", "reference-terminology-catalog"]
@@ -36,6 +36,17 @@ related = ["governance-terminology-policy", "reference-glossary", "reference-ter
 例外与边界：英文别名 authority 与精确标识符保留。
 
 登记依据：[\#1229][issue-1229]。
+
+<a id="wording-auto-merge-arming"></a>
+## 武装 auto-merge / 预先武装
+
+适用语境：PR 自动合并（auto-merge）与合并队列入队语境。
+
+按实际动作写打开或关闭 PR 的自动合并（auto-merge）开关，并写明时机与所用命令。限制入队时机时说明：检查尚未全部通过时运行 `gh pr merge`，GitHub CLI 会改为打开该开关。
+
+例外与边界：迁移增量日志、故障注入等运行时语境中的“武装”不按本条改写，其措辞另行判定。
+
+登记依据：[\#1737][issue-1737]。
 
 <a id="wording-completion-language"></a>
 ## 收口 / 闭合 / 口径
@@ -298,6 +309,7 @@ SSOT 写唯一事实来源；一般来源写事实来源。
 [issue-1017]: https://github.com/illusion-tech/laneflow/issues/1017
 [issue-1229]: https://github.com/illusion-tech/laneflow/issues/1229
 [issue-1339]: https://github.com/illusion-tech/laneflow/issues/1339
+[issue-1737]: https://github.com/illusion-tech/laneflow/issues/1737
 [issue-985]: https://github.com/illusion-tech/laneflow/issues/985
 [term-additional-check]: glossary.md#term-additional-check
 [term-alternative-test-execution]: glossary.md#term-alternative-test-execution

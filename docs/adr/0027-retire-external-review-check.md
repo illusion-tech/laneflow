@@ -93,7 +93,7 @@ required approvals 或 CODEOWNERS，不再恢复自定义审阅 Check。
 gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
 ```
 
-不得在 checks pending 时预先武装 auto-merge，也不得日常使用 `--admin`。
+检查尚未全部通过时不得打开 PR 的自动合并（auto-merge）开关，也不得日常使用 `--admin`。
 
 ### 5. Ruleset 与 bypass 边界
 

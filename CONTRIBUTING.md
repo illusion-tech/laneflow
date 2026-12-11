@@ -76,7 +76,7 @@ footer 使用 `Refs: #<issue>`。
 LaneFlow 默认通过 **Merge Queue** 合入 `main`，队列最终使用 **Rebase** 保持线性历史。详见
 `docs/governance/github-workflow.md` 第 7 节。
 
-- 当前 exact head 的 required checks 完成后入队：`gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>`；不得在 pending 时预先武装 auto-merge
+- 当前 exact head 的 required checks 完成后入队：`gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>`；检查尚未全部通过时不得打开 PR 的自动合并（auto-merge）开关，此时运行该命令也会改为打开这一开关
 - `H_pr` 与真实 `H_mg` 都必须完成 `Commit message`、`Rust checks`、`Evidence fixture tests`、`Wire toolchain audit`、`Placement fixture tests`、`Urban harness tests`、`Dependency policy`、`Analyze (actions)`、`Analyze (rust)`；原生 CodeQL rule 不替代队列中的两个 `Analyze` checks
 - `main` 前进或队列重排只重建 Merge Group；未解决的 review conversation 继续由 GitHub 原生规则阻断
 - Ruleset 保留 required checks、关闭 strict up-to-date，由 Merge Group 验证最新 `main` 组合
