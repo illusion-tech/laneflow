@@ -6,66 +6,10 @@ use laneflow_static_contract::{
 };
 use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 
-use crate::{Error, Result as ConvertResult, output::model::VehicleProfile};
-
 type Point = [f64; 2];
 
 const GUARD: f64 = 1.0e-8;
 const MAX_TIME_DEPTH: u8 = 16;
-
-/// 先核对每个具名车型，再按车身尺寸排序，共用相同规范几何的证明。
-pub(crate) fn vehicle_bodies<'a>(
-    profiles: impl IntoIterator<Item = &'a VehicleProfile>,
-) -> ConvertResult<Vec<(u32, RoadVehicleGeometry)>> {
-    let mut bodies = profiles
-        .into_iter()
-        .map(|profile| {
-            let length = (profile.length * 1_000.0).round();
-            if !(1.0..=f64::from(u32::MAX)).contains(&length) {
-                return Err(Error::SumoModel(format!(
-                    "invalid regeneration vehicle length for {:?}",
-                    profile.id
-                )));
-            }
-            let length_mm = length as u32;
-            let body = profile
-                .geometry
-                .ok_or_else(|| {
-                    Error::SumoModel(format!(
-                        "missing regeneration vehicle geometry for {:?}",
-                        profile.id
-                    ))
-                })?
-                .canonical(length_mm)
-                .map_err(|error| {
-                    Error::SumoModel(format!(
-                        "invalid regeneration vehicle geometry for {:?}: {error}",
-                        profile.id
-                    ))
-                })?;
-            Ok((length_mm, body))
-        })
-        .collect::<ConvertResult<Vec<_>>>()?;
-    bodies.sort_by_key(|&(length_mm, body)| {
-        (
-            std::cmp::Reverse((
-                body.width_mm,
-                length_mm,
-                body.wheelbase_mm,
-                body.rear_overhang_mm,
-            )),
-            body.max_steering_angle_rad.to_bits(),
-            body.max_steering_rate_rad_s.to_bits(),
-        )
-    });
-    let mut distinct = Vec::with_capacity(bodies.len());
-    for body in bodies {
-        if !distinct.contains(&body) {
-            distinct.push(body);
-        }
-    }
-    Ok(distinct)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SweepRejection {
@@ -128,6 +72,7 @@ impl<'a> SweepSurface<'a> {
         let half_width = f64::from(geometry.width_mm) / 2_000.0;
         let envelope = Envelope {
             wheelbase: f64::from(geometry.wheelbase_mm) / 1_000.0,
+            half_track: f64::from(geometry.track_width_mm) / 2_000.0,
             half_length: (front + rear) * 0.5,
             body_center_offset: (front - rear) * 0.5,
             half_width,
@@ -174,6 +119,7 @@ impl<'a> SweepSurface<'a> {
                 hull_radius(snap),
             ],
             wheelbase: envelope.wheelbase,
+            half_track: envelope.half_track,
             half_length: envelope.half_length,
             body_center_offset: envelope.body_center_offset,
             half_width: envelope.half_width,
@@ -185,7 +131,8 @@ impl<'a> SweepSurface<'a> {
     }
 
     /// 用编译器冻结平面折弦的 binary32 运算预检候选。实际发布后还须校验
-    /// 读回值，因为切分车道边会重新累计局部弧长。
+    /// 读回值，因为切分车道边会重新累计局部弧长。现只用于对照预检与读回的单元测试。
+    #[cfg(test)]
     pub(crate) fn certify_candidate_chords(
         &self,
         points: &[[f64; 3]],
@@ -387,6 +334,7 @@ struct Sweep<'a> {
     jerk: [Point; 3],
     derivative_limits: [f64; 3],
     wheelbase: f64,
+    half_track: f64,
     half_length: f64,
     body_center_offset: f64,
     half_width: f64,
@@ -419,14 +367,16 @@ impl Sweep<'_> {
         let c = cross(v, a);
         let h = cross(v, j);
         let sample_curvature = c / velocity.powi(3);
-        let sample_steering = (self.wheelbase * sample_curvature).abs().atan();
-        if sample_steering > self.max_steering {
+        // 转向限值施加于每个前轮。内侧前轮的转角和角速率最大，须能向前滚动。
+        let sample_tangent = (self.wheelbase * sample_curvature).abs();
+        let sample_forward = 1.0 - self.half_track * sample_curvature.abs();
+        if sample_forward <= 0.0 || sample_tangent.atan2(sample_forward) > self.max_steering {
             return Err(SweepRejection::SteeringAngle);
         }
         // κ' 按弧长求导，约分后分母为 |v|⁶。
         let rate_numerator = h * vv - 3.0 * c * va;
         let sample_rate = rate_numerator.abs() / velocity.powi(6) * self.wheelbase * self.speed_m_s
-            / (1.0 + (self.wheelbase * sample_curvature).powi(2));
+            / (sample_forward.powi(2) + sample_tangent.powi(2));
         if sample_rate > self.max_rate {
             return Err(SweepRejection::SteeringRate);
         }
@@ -445,8 +395,11 @@ impl Sweep<'_> {
                 * self.wheelbase
                 * self.speed_m_s
                 / lower_speed.powi(6);
-            if (self.wheelbase * curvature).atan() + GUARD <= self.max_steering
-                && rate_bound + GUARD <= self.max_rate
+            // 以曲率上界取内侧前轮滚动分量的下界；角速率可用量只计这一分量，偏保守。
+            let forward = 1.0 - self.half_track * curvature;
+            if forward > GUARD
+                && (self.wheelbase * curvature).atan2(forward) + GUARD <= self.max_steering
+                && rate_bound + GUARD <= self.max_rate * forward * forward
             {
                 let yaw_rate_bound = (norm(a) + da) / lower_speed;
                 let motion = (velocity + dv + self.rear_axle_radius * yaw_rate_bound) * half;
@@ -488,6 +441,7 @@ struct Pose {
 #[derive(Clone, Copy)]
 struct Envelope {
     wheelbase: f64,
+    half_track: f64,
     half_length: f64,
     body_center_offset: f64,
     half_width: f64,
@@ -500,6 +454,7 @@ impl Envelope {
     /// 没有车身、不受转向限制，只剩轨迹本身。
     const CENTERLINE: Self = Self {
         wheelbase: 0.0,
+        half_track: 0.0,
         half_length: 0.0,
         body_center_offset: 0.0,
         half_width: 0.0,
@@ -859,6 +814,59 @@ mod tests {
         assert_eq!(
             certify_straight(&road, &mut 200_000),
             Err(SweepRejection::OutsideSurface)
+        );
+    }
+
+    /// 以两端的位置、切向和曲率拟合一段圆弧的五次曲线。
+    fn arc(radius: f64, angle: f64) -> [[f64; 3]; 6] {
+        let length = radius * angle;
+        let end = |phi: f64| {
+            let point = [radius * phi.sin(), 0.0, radius * (1.0 - phi.cos())];
+            let first = [length * phi.cos(), 0.0, length * phi.sin()];
+            let second = [
+                -length * length / radius * phi.sin(),
+                0.0,
+                length * length / radius * phi.cos(),
+            ];
+            (point, first, second)
+        };
+        let (p0, d0, a0) = end(0.0);
+        let (p1, d1, a1) = end(angle);
+        let combine = |p: [f64; 3], d: [f64; 3], a: [f64; 3], sign: f64, order: f64| {
+            std::array::from_fn(|i| {
+                p[i] + sign * order * d[i] / 5.0 + if order == 2.0 { a[i] / 20.0 } else { 0.0 }
+            })
+        };
+        [
+            p0,
+            combine(p0, d0, a0, 1.0, 1.0),
+            combine(p0, d0, a0, 1.0, 2.0),
+            combine(p1, d1, a1, -1.0, 2.0),
+            combine(p1, d1, a1, -1.0, 1.0),
+            p1,
+        ]
+    }
+
+    #[test]
+    fn steering_limit_applies_to_each_front_wheel() {
+        // 轴距 2.5 m、轮距 1.5 m、最大角 0.55 rad：单轨近似的最小半径约 4.08 m，
+        // 按内侧前轮计为 4.83 m。4.45 m 的弯只在后一种算法下超限。
+        let open = [road(-20.0, 20.0, 20.0)];
+        let mut work = 2_000_000;
+        let surface = SweepSurface::prepare(&open, &mut work).expect("prepare surface");
+        let angle = 30.0_f64.to_radians();
+        assert_eq!(
+            surface.certify(arc(4.45, angle), CAR, 4_500, 1.2, &mut work),
+            Err(SweepRejection::SteeringAngle)
+        );
+        assert_eq!(
+            surface.certify(arc(6.0, angle), CAR, 4_500, 1.2, &mut work),
+            Ok(())
+        );
+        // 中心线的资格与车型无关，同一条弯照常通过。
+        assert_eq!(
+            surface.certify_centerline(arc(4.45, angle), &mut work),
+            Ok(())
         );
     }
 

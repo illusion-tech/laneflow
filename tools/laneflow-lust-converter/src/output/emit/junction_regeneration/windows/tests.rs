@@ -147,6 +147,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             .map(|step| [-10.0 + step as f64 / 4.0, 0.0, z])
             .collect();
         JunctionReplacement {
+            curves: Vec::new(),
             path_id: path.id.clone(),
             entry: JunctionStation {
                 chord: 0,
@@ -157,7 +158,6 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 fraction: exit_fraction,
             },
             points,
-            speed_m_s: 1.2,
             sweep_surface: Some(std::array::from_fn(|_| {
                 vec![[-21., -8.], [22., -8.], [22., 11.], [-21., 11.]]
             })),

@@ -23,7 +23,7 @@ use crate::{
             Centerline, LaneEdge, ManeuverGate, ManeuverPath, Movement, SignalControl, Signals,
             SpatialEdge, SpatialPackage, StopLine, TrafficPackage,
         },
-        report::{RegeneratedManeuver, VehicleSweep},
+        report::{DesignCurveCheck, RegeneratedManeuver, VehicleRecord, VehicleSweep},
         source_shape::measure_regenerated,
     },
 };
@@ -50,7 +50,8 @@ pub(crate) struct JunctionReplacement {
     pub entry: JunctionStation,
     pub exit: JunctionStation,
     pub points: Vec<Point>,
-    pub speed_m_s: f64,
+    /// 生成该点列的连续设计曲线的控制点。未知时为空，逐车型的连续检查记为未证。
+    pub curves: Vec<[Point; 6]>,
     pub sweep_surface: Option<SourceSweepSurface>,
 }
 
@@ -59,7 +60,6 @@ pub(crate) struct JunctionSplice {
     pub connectors: BTreeMap<String, Vec<String>>,
     pub source_parts: BTreeMap<String, SourcePart>,
     pub(super) fork_approaches: BTreeMap<String, String>,
-    connector_speed_ceilings_mm_s: BTreeMap<String, u32>,
 }
 
 #[derive(Debug)]
@@ -80,21 +80,6 @@ struct Replay {
     arrival: Option<String>,
 }
 
-/// 曲线证明使用连续值。发布的毫米每秒限速必须不大于该值。
-fn certified_speed_ceiling_mm_s(speed_m_s: f64) -> Option<u32> {
-    use laneflow_static_contract::MAX_SPEED_MM_S;
-
-    if !speed_m_s.is_finite() || speed_m_s <= 0.0 {
-        return None;
-    }
-    // 取最近整数后用证明实际采用的米每秒表示核对上界。
-    let mut ceiling = (speed_m_s * 1_000.0).round().min(f64::from(MAX_SPEED_MM_S)) as u32;
-    if f64::from(ceiling) / 1_000.0 > speed_m_s {
-        ceiling = ceiling.checked_sub(1)?;
-    }
-    (ceiling > 0).then_some(ceiling)
-}
-
 /// 切开共享外车道后接合新机动。通过旧端点的使用方复用独立的原始延续，
 /// 以免把从车道断面派生的片段误作为路口内部边。
 pub(crate) fn splice(
@@ -113,8 +98,6 @@ pub(crate) fn splice(
             .map(|path| (path.id.as_str(), path))
             .collect();
         for replacement in replacements {
-            let ceiling = certified_speed_ceiling_mm_s(replacement.speed_m_s)
-                .ok_or_else(|| invalid(&replacement.path_id, "invalid certified speed"))?;
             let path = paths
                 .get(replacement.path_id.as_str())
                 .ok_or_else(|| invalid(&replacement.path_id, "unknown maneuver"))?;
@@ -131,10 +114,7 @@ pub(crate) fn splice(
                 replacement.exit,
                 &path.exit_edge_id,
             )?;
-            if planned
-                .insert(path.id.clone(), (replacement, ceiling))
-                .is_some()
-            {
+            if planned.insert(path.id.clone(), replacement).is_some() {
                 return Err(invalid(&path.id, "duplicate replacement"));
             }
         }
@@ -282,15 +262,13 @@ pub(crate) fn splice(
     let mut retired = HashSet::new();
     for i in 0..traffic.maneuver_paths.len() {
         let path = &traffic.maneuver_paths[i];
-        if let Some((replacement, ceiling)) = planned.remove(&path.id) {
+        if let Some(replacement) = planned.remove(&path.id) {
             let path_id = path.id.clone();
             let entry = &traffic.lane_graph.edges[index(&lane_indices, &path.entry_edge_id)?];
             let exit = &traffic.lane_graph.edges[index(&lane_indices, &path.exit_edge_id)?];
             let mut attributes = entry.clone();
-            attributes.speed_limit = attributes
-                .speed_limit
-                .min(exit.speed_limit)
-                .min(f64::from(ceiling) / 1_000.0);
+            // 连接限速取进出车道与来源内部车道的最小值，与车型无关。
+            attributes.speed_limit = attributes.speed_limit.min(exit.speed_limit);
             attributes.width = attributes.width.min(exit.width);
             attributes.passenger.allowed &= exit.passenger.allowed;
             for original in &path.internal_edge_ids {
@@ -319,9 +297,6 @@ pub(crate) fn splice(
                 chain.push(name);
             }
             traffic.maneuver_paths[i].internal_edge_ids = chain.clone();
-            outcome
-                .connector_speed_ceilings_mm_s
-                .insert(path_id.clone(), ceiling);
             outcome.connectors.insert(path_id, chain);
         } else {
             let path = &mut traffic.maneuver_paths[i];
@@ -1210,7 +1185,7 @@ fn compile_regenerated(
         .filter_map(|plan| {
             plan.sweep_surface
                 .take()
-                .map(|rings| (plan.path_id.clone(), rings))
+                .map(|rings| (plan.path_id.clone(), rings, plan.curves.clone()))
         })
         .collect();
     let original_arrival_geometry = original_arrival_geometry(traffic, spatial, source.arrivals);
@@ -1329,7 +1304,7 @@ fn compile_regenerated(
             .into());
         }
     }
-    let mut vehicle_sweeps = verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
+    let mut vehicle_records = verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
     if let RegenerationScope::FullNetwork {
         traces,
         window_baseline,
@@ -1383,7 +1358,7 @@ fn compile_regenerated(
         .into_iter()
         .map(|(id, mut record)| {
             record.connectors.clone_from(&splice.connectors[&id]);
-            record.vehicle_sweeps = vehicle_sweeps.remove(&id).unwrap_or_default();
+            record.vehicles = vehicle_records.remove(&id).unwrap_or_default();
             (id, record)
         })
         .collect();
@@ -1599,14 +1574,17 @@ fn verify_published_connectors(
     artifacts: &super::TopologyArtifacts,
     traffic: &TrafficPackage,
     splice: &JunctionSplice,
-    surfaces: &[(String, SourceSweepSurface)],
-) -> Result<BTreeMap<String, BTreeMap<String, VehicleSweep>>> {
+    surfaces: &[(String, SourceSweepSurface, Vec<[Point; 6]>)],
+) -> Result<BTreeMap<String, BTreeMap<String, VehicleRecord>>> {
     use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
     use crate::output::geom::junction_sweep::{SweepRejection, SweepSurface};
     use laneflow_static_network::SpatialBuildOption;
 
+    // 每种车型、每段几何各用一份额度，结论互不影响。
+    const RECORD_WORK: usize = 7_000_000;
+
     let mut records = BTreeMap::new();
-    if splice.connector_speed_ceilings_mm_s.is_empty() && surfaces.is_empty() {
+    if surfaces.is_empty() {
         return Ok(records);
     }
     let revision = checked_revision_with_spatial(
@@ -1616,30 +1594,12 @@ fn verify_published_connectors(
     let limits = revision
         .traffic()
         .lane_speed_limits_millimetres_per_second();
-    for (path, &ceiling) in &splice.connector_speed_ceilings_mm_s {
-        for id in &splice.connectors[path] {
-            let lane = edge_ordinal(&revision, &edge_key(id))
-                .ok_or_else(|| invalid(id, "missing LFCA connector for speed proof"))?;
-            if limits[lane.index()] > ceiling {
-                return Err(invalid(
-                    id,
-                    &format!(
-                        "published speed {} mm/s exceeds certified ceiling {ceiling} mm/s",
-                        limits[lane.index()],
-                    ),
-                ));
-            }
-        }
-    }
-    if surfaces.is_empty() {
-        return Ok(records);
-    }
     let poses = revision
         .spatial()
         .and_then(|spatial| spatial.lane_pose())
         .ok_or_else(|| invalid("sweep", "missing LFCA lane geometry"))?;
     let vehicles = canonical_vehicle_bodies(traffic)?;
-    for (path, rings) in surfaces {
+    for (path, rings, curves) in surfaces {
         let mut preparation = 1_000_000;
         let surface = SweepSurface::prepare(rings, &mut preparation)
             .map_err(|rejection| invalid(path, &format!("published surface: {rejection:?}")))?;
@@ -1648,10 +1608,13 @@ fn verify_published_connectors(
             .connectors
             .get(path)
             .ok_or_else(|| invalid(path, "missing regenerated connector"))?;
-        let mut sweeps = BTreeMap::new();
+        let mut speed_mm_s = u32::MAX;
+        let mut published = Vec::with_capacity(connectors.len());
         for id in connectors {
-            let geometry = edge_ordinal(&revision, &edge_key(id))
-                .and_then(|edge| poses.lane_geometry(edge))
+            let lane = edge_ordinal(&revision, &edge_key(id))
+                .ok_or_else(|| invalid(id, "missing published connector"))?;
+            let geometry = poses
+                .lane_geometry(lane)
                 .ok_or_else(|| invalid(id, "missing published sweep geometry"))?;
             // 连接能否发布只取决于规范中心线是否留在该机动的可用路面内。
             surface
@@ -1662,9 +1625,24 @@ fn verify_published_connectors(
                         &format!("published centerline on {id:?}: {rejection:?}"),
                     )
                 })?;
-            // 各车型的车身扫掠各用一份额度，结论只写入记录。
-            for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
-                let mut allowance = 7_000_000;
+            speed_mm_s = speed_mm_s.min(limits[lane.index()]);
+            published.push((id, geometry));
+        }
+        let speed_m_s = f64::from(speed_mm_s) / 1_000.0;
+        let mut rows = BTreeMap::new();
+        for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
+            let unexpected = |id: &str, rejection: SweepRejection| {
+                invalid(
+                    path,
+                    &format!(
+                        "vehicle record on {id:?} for {:?}: {rejection:?}",
+                        profile.id
+                    ),
+                )
+            };
+            let mut published_sweep = VehicleSweep::Clear;
+            for (id, geometry) in &published {
+                let mut allowance = RECORD_WORK;
                 let sweep = match surface.certify_published_chords(
                     geometry.points(),
                     geometry.segments(),
@@ -1677,21 +1655,46 @@ fn verify_published_connectors(
                     Err(SweepRejection::Unproven | SweepRejection::WorkLimit) => {
                         VehicleSweep::Unproven
                     }
-                    Err(rejection) => {
-                        return Err(invalid(
-                            path,
-                            &format!(
-                                "published sweep on {id:?} for {:?}: {rejection:?}",
-                                profile.id
-                            ),
-                        ));
-                    }
+                    Err(rejection) => return Err(unexpected(id, rejection)),
                 };
-                let worst: &mut VehicleSweep = sweeps.entry(profile.id.clone()).or_insert(sweep);
-                *worst = (*worst).max(sweep);
+                published_sweep = published_sweep.max(sweep);
             }
+            // 分段转弯等没有单条设计曲线的连接，连续检查留作未证。
+            let mut design_curve = if curves.is_empty() {
+                DesignCurveCheck::Unproven
+            } else {
+                DesignCurveCheck::Clear
+            };
+            for &controls in curves {
+                let mut allowance = RECORD_WORK;
+                let check = match surface.certify(
+                    controls,
+                    body.geometry,
+                    body.length_mm,
+                    speed_m_s,
+                    &mut allowance,
+                ) {
+                    Ok(()) => DesignCurveCheck::Clear,
+                    Err(SweepRejection::SteeringAngle) => DesignCurveCheck::SteeringAngle,
+                    Err(SweepRejection::SteeringRate) => DesignCurveCheck::SteeringRate,
+                    Err(SweepRejection::OutsideSurface) => DesignCurveCheck::OutsideSurface,
+                    Err(SweepRejection::Unproven | SweepRejection::WorkLimit) => {
+                        DesignCurveCheck::Unproven
+                    }
+                    Err(rejection) => return Err(unexpected("design curve", rejection)),
+                };
+                design_curve = design_curve.max(check);
+            }
+            rows.insert(
+                profile.id.clone(),
+                VehicleRecord {
+                    speed_mm_s,
+                    design_curve,
+                    published_sweep,
+                },
+            );
         }
-        records.insert(path.clone(), sweeps);
+        records.insert(path.clone(), rows);
     }
     Ok(records)
 }
@@ -1984,7 +1987,7 @@ fn compare_replacements(
                     source_length_m: arclength(&source),
                     published_length_m: arclength(&published),
                     source_deviation,
-                    vehicle_sweeps: BTreeMap::new(),
+                    vehicles: BTreeMap::new(),
                 },
             ))
         })
@@ -2026,13 +2029,6 @@ fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn certified_connector_limit_keeps_exact_millimetres_and_rejects_rounding_up() {
-        assert_eq!(certified_speed_ceiling_mm_s(1.001), Some(1_001));
-        assert_eq!(certified_speed_ceiling_mm_s(5.000_75), Some(5_000));
-        assert_eq!(certified_speed_ceiling_mm_s(0.000_75), None);
-    }
 
     fn source_yield_fixture(
         response: &str,
@@ -2196,6 +2192,7 @@ mod tests {
             internal_edge_ids: Vec::new(),
         });
         let replacement = |id: &str, with_surface: bool| JunctionReplacement {
+            curves: Vec::new(),
             path_id: id.to_owned(),
             entry: JunctionStation {
                 chord: 0,
@@ -2206,7 +2203,6 @@ mod tests {
                 fraction: 0.0,
             },
             points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
-            speed_m_s: 1.0,
             sweep_surface: with_surface
                 .then(|| std::array::from_fn(|_| vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])),
         };

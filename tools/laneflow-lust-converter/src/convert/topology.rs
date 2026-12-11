@@ -718,6 +718,7 @@ mod policy_gate_tests {
                 continuation_paths: Default::default(),
                 replacements: vec![JunctionReplacement {
                     path_id: turn.clone(),
+                    curves: Vec::new(),
                     sweep_surface: None,
                     entry: JunctionStation {
                         chord: 0,
@@ -728,7 +729,6 @@ mod policy_gate_tests {
                         fraction: 0.25,
                     },
                     points: vec![[-5.0, 0.0, 0.0], [3.0, 0.0, 0.0], [15.0, 0.0, 0.0]],
-                    speed_m_s: 5.0,
                 }],
             },
         )
@@ -908,6 +908,7 @@ mod policy_gate_tests {
                     continuation_paths: Default::default(),
                     replacements: vec![JunctionReplacement {
                         path_id: turn.clone(),
+                        curves: Vec::new(),
                         sweep_surface: None,
                         entry: JunctionStation {
                             chord: 0,
@@ -918,7 +919,6 @@ mod policy_gate_tests {
                             fraction: 0.0,
                         },
                         points: vec![[20.0 * (entry - 1.0), 0.0, 0.0], [10.0, 0.0, 0.0]],
-                        speed_m_s: 5.0,
                     }],
                 },
             )
@@ -1042,6 +1042,7 @@ mod policy_gate_tests {
             continuation_paths: Default::default(),
             replacements: vec![JunctionReplacement {
                 path_id: turn.clone(),
+                curves: Vec::new(),
                 sweep_surface: None,
                 entry: JunctionStation {
                     chord: 0,
@@ -1052,7 +1053,6 @@ mod policy_gate_tests {
                     fraction: 0.25,
                 },
                 points: vec![[-5.0, 0.0, 0.0], [15.0, 0.0, 0.0]],
-                speed_m_s: 5.0,
             }],
         };
         let demand_at = |range: std::ops::Range<u32>| {
@@ -1367,7 +1367,7 @@ mod policy_gate_tests {
                         chord: 0,
                         fraction: 0.2,
                     },
-                    speed_m_s: 8.0,
+                    curves: Vec::new(),
                     sweep_surface: None,
                 })
                 .into_iter()
@@ -1630,8 +1630,8 @@ mod policy_gate_tests {
           <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="15" speed="8" shape="5,0 20,0"/></edge>
           <edge id="S" from="s" to="J"><lane id="S_0" index="0" length="15" speed="8" shape="0,-20 0,-5"/></edge>
           <edge id="N" from="J" to="n"><lane id="N_0" index="0" length="15" speed="8" shape="0,5 0,20"/></edge>
-          <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="10" speed="8" shape="-5,0 5,0"/></edge>
-          <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="10" speed="8" shape="0,-5 0,5"/></edge>
+          <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="10" speed="5" shape="-5,0 5,0"/></edge>
+          <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="10" speed="5" shape="0,-5 0,5"/></edge>
           <junction id="w" type="dead_end" intLanes=""/><junction id="e" type="dead_end" intLanes=""/>
           <junction id="s" type="dead_end" intLanes=""/><junction id="n" type="dead_end" intLanes=""/>
           <junction id="J" type="priority" intLanes=":J_0_0 :J_1_0">
@@ -1670,6 +1670,7 @@ mod policy_gate_tests {
         );
         let replacement = |path_id, points| JunctionReplacement {
             path_id,
+            curves: Vec::new(),
             sweep_surface: None,
             points,
             entry: JunctionStation {
@@ -1680,7 +1681,6 @@ mod policy_gate_tests {
                 chord: 0,
                 fraction: 1.0 / 3.0,
             },
-            speed_m_s: 5.000_75,
         };
         let (artifact, splice) = convert_junction_trial(
             &source,
@@ -1738,6 +1738,7 @@ mod policy_gate_tests {
             .lane_speed_limits_millimetres_per_second();
         assert_eq!(limits[west[0].index()], 8_000);
         assert_eq!(limits[south[0].index()], 8_000);
+        // 连接沿用来源内部车道较低的限速，与车型无关。
         for id in splice.connectors.values().flatten() {
             let lane = compiled::edge_ordinal(&revision, id).expect("published connector");
             assert_eq!(limits[lane.index()], 5_000);
@@ -1796,7 +1797,7 @@ mod policy_gate_tests {
                 r#"length="20" speed="8" shape="0,0 20,0""#,
             )
             .replace(
-                r#"length="10" speed="8" shape="-5,0 5,0""#,
+                r#"length="10" speed="5" shape="-5,0 5,0""#,
                 r#"length="5" speed="8" shape="-5,0 0,0""#,
             )
             .replace(

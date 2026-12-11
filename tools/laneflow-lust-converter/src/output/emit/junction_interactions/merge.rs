@@ -150,8 +150,14 @@ impl MergeRetry {
             match compare_pair(lane_a, lane_b, self.published_widths, topology, &mut work) {
                 Ok(_) => {
                     selected = Some([
-                        std::mem::take(&mut left.candidates[i].points),
-                        std::mem::take(&mut right.candidates[j].points),
+                        (
+                            std::mem::take(&mut left.candidates[i].points),
+                            left.candidates[i].curve.controls(),
+                        ),
+                        (
+                            std::mem::take(&mut right.candidates[j].points),
+                            right.candidates[j].curve.controls(),
+                        ),
                     ]);
                     break;
                 }
@@ -165,11 +171,13 @@ impl MergeRetry {
         }
         remaining_sweep_work.insert(self.paths[0].clone(), left.work);
         remaining_sweep_work.insert(self.paths[1].clone(), right.work);
-        let Some([left_points, right_points]) = selected else {
+        let Some([left, right]) = selected else {
             return Ok(false);
         };
-        replacements[a].points = left_points;
-        replacements[b].points = right_points;
+        for (index, (points, curve)) in [(a, left), (b, right)] {
+            replacements[index].points = points;
+            replacements[index].curves = vec![curve];
+        }
         Ok(true)
     }
 

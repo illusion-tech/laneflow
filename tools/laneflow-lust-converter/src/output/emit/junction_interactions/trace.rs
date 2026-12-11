@@ -1029,7 +1029,7 @@ mod tests {
                     fraction: 0.25,
                 },
                 points: vec![[15.0, 0.0, 0.0], [25.0, 0.0, 0.0], [35.0, 0.0, 0.0]],
-                speed_m_s: 5.0,
+                curves: Vec::new(),
                 sweep_surface: None,
             }],
             &BTreeMap::new(),
