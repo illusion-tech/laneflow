@@ -325,12 +325,11 @@ mod tests {
                 fs::write(&file, listing(survey)).expect("write survey listing");
             }
         }
-        assert_eq!((compact.planned, compact.complete_groups), (14_021, 1_948));
-        assert_eq!((balanced.planned, balanced.complete_groups), (12_371, 851));
-        // 到达站位与方向档无关，两档下是同一批机动没有接点。
-        assert_eq!(
-            attachment_rejections(compact),
-            attachment_rejections(balanced)
-        );
+        assert_eq!((compact.planned, compact.complete_groups), (14_061, 1_967));
+        assert_eq!((balanced.planned, balanced.complete_groups), (12_407, 855));
+        // 到达站位与方向档无关。两档下都只剩一条 0.103 m 的短车道没有接点，
+        // 它两端的两个路口各有一条机动。
+        assert_eq!(attachment_rejections(compact), (2, 2));
+        assert_eq!(attachment_rejections(balanced), (2, 2));
     }
 }
