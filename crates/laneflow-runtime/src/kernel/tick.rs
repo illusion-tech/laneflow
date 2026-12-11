@@ -1356,7 +1356,17 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         drop(conflict_timer);
         #[cfg(feature = "execution-evidence")]
         drop(conflict_evidence);
-        let grants = self.grant_handoffs(requests, tick_index)?;
+        if !requests.is_empty() || !self.committed.handoffs.is_empty() {
+            // 每份路网只建一次。分配失败时保持未就绪，进入者检查改为逐车。
+            let _unready = self
+                .workspace
+                .occupancy_scratch
+                .ensure_maneuver_upstream(self.binding.revision.traffic());
+        }
+        let mut entrants = std::mem::take(&mut self.workspace.handoff_buffers.slots.entrants);
+        let grants = self.grant_handoffs(requests, tick_index, &mut entrants);
+        self.workspace.handoff_buffers.slots.entrants = entrants;
+        let grants = grants?;
         #[cfg(test)]
         injected_step_failure(StepFailpoint::AfterGrants)?;
         if !grants.records.is_empty() {

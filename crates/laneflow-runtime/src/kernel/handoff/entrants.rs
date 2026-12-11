@@ -11,6 +11,7 @@ use super::braking::{service_stop_distance_um, stop_from_cursor_mm};
 use super::execution::{
     ActiveRouteHandoff, HandoffGrants, HandoffProtection, PreparedRouteHandoff,
 };
+use crate::kernel::occupancy::OccupancyScratch;
 use crate::kernel::phase::StepReadView;
 use crate::kernel::state::WorldState;
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_progress};
@@ -308,7 +309,7 @@ pub(super) fn check_entrants(
     sides: [Option<&StationCandidates>; 2],
     work_limit: u32,
 ) -> Result<RouteHandoffEntrants, RouteHandoffEntrantError> {
-    check_other_entrants(state.read_view(), sides, work_limit, None, &[], None)
+    check_other_entrants(state.read_view(), sides, work_limit, None, &[], None, None)
 }
 
 fn protection_address(revision: &SharedNetworkRevision, p: &HandoffProtection) -> StationAddress {
@@ -442,6 +443,232 @@ pub(super) fn selected_entrant_blocks<'p>(
     Ok(false)
 }
 
+/// 步进内部进入者检查的可复用暂存：按边的上游距离表与候选车辆。
+#[derive(Debug, Default)]
+pub(crate) struct EntrantScratch {
+    /// 各边最近一次写入距离时的代次，与 `distance` 同长。
+    stamp: Vec<u32>,
+    /// 从该边起点到最近检查边起点的路网最短距离（毫米）。
+    distance: Vec<u64>,
+    generation: u32,
+    /// 已收入的边，按首次收入或距离变短的次序；可能重复。
+    queue: Vec<LaneEdgeOrdinal>,
+    candidates: Vec<(u32, VehicleHandle)>,
+}
+
+impl EntrantScratch {
+    #[cfg(any(test, feature = "execution-evidence"))]
+    pub(crate) fn retained_logical_bytes(&self) -> u64 {
+        crate::kernel::state::vec_bytes(&self.stamp)
+            + crate::kernel::state::vec_bytes(&self.distance)
+            + crate::kernel::state::vec_bytes(&self.queue)
+            + crate::kernel::state::vec_bytes(&self.candidates)
+    }
+
+    /// 取新代次并备好按边的表。分配失败时返回 None。
+    fn begin(&mut self, edges: usize) -> Option<()> {
+        if self.stamp.len() < edges {
+            self.stamp.try_reserve(edges - self.stamp.len()).ok()?;
+            self.distance
+                .try_reserve(edges.saturating_sub(self.distance.len()))
+                .ok()?;
+            self.stamp.resize(edges, 0);
+            self.distance.resize(edges, 0);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.stamp.fill(0);
+            self.generation = 1;
+        }
+        self.queue.clear();
+        self.candidates.clear();
+        Some(())
+    }
+
+    /// 收入一条边：首次收入或距离变短时写入并入队。分配失败或越界时返回 None。
+    fn relax(&mut self, edge: LaneEdgeOrdinal, distance: u64) -> Option<()> {
+        let index = edge.index();
+        let stamp = self.stamp.get_mut(index)?;
+        let old = self.distance.get_mut(index)?;
+        if *stamp == self.generation && *old <= distance {
+            return Some(());
+        }
+        *stamp = self.generation;
+        *old = distance;
+        self.queue.try_reserve(1).ok()?;
+        self.queue.push(edge);
+        Some(())
+    }
+
+    fn push(&mut self, candidate: (u32, VehicleHandle)) -> Option<()> {
+        self.candidates.try_reserve(1).ok()?;
+        self.candidates.push(candidate);
+        Some(())
+    }
+}
+
+/// 步进内部查找候选车所需的暂存与机动反向表。
+pub(super) struct EntrantSearch<'a> {
+    pub(super) scratch: &'a mut EntrantScratch,
+    pub(super) upstream: &'a OccupancyScratch,
+}
+
+/// 任一车辆仍可能不能证明停住的最远距离：拍初最大车速配合各车型的制动参数。
+/// 任一车型缺少有效制动参数，或上界超出整数毫米路长时返回 None。
+fn stopping_reach_mm(state: StepReadView<'_>) -> Option<u64> {
+    let dt = state.binding.config.fixed_delta_time_ms();
+    let speed = state.derived.occupancy.max_speed_mm_s();
+    let relations = state.binding.revision.traffic().relations();
+    let mut reach = 0u64;
+    let mut raw = 0;
+    while let Some(profile) = relations.vehicle_profile(
+        laneflow_static_contract::VehicleProfileOrdinal::from_raw(raw),
+    ) {
+        // 停车距离随速度单调增加；车头余数按最大值计入。
+        let stop = stop_from_cursor_mm(
+            service_stop_distance_um(speed, dt, profile.comfort_decel(), profile.min_gap_mm()),
+            999,
+        )?;
+        reach = reach.max(stop);
+        raw += 1;
+    }
+    (reach <= u64::from(u32::MAX)).then_some(reach)
+}
+
+/// 收集可能成为进入者的车辆并去重，次序确定：车身触及检查边或其下一边的车，车头在
+/// 上游且到检查边起点的路网最短距离不超过停车上界的车，以及选定了横移轨迹的车。
+///
+/// 路线相邻两边是车道后继或机动 transition。两种关系都向上游搜索，所以沿本车路线到
+/// 区间入口的距离不短于搜索得到的最短距离。占用检查边的车在该边上有占用记录；例外是
+/// 车尾恰在边末端，占用记录只从下一边的零进度开始，而区间的闭端仍判为占用。
+/// 因此可能返回阻挡的普通车都在候选内。前提不满足或分配失败时返回 None，
+/// 调用方改为逐车检查。
+fn collect_candidates(
+    state: StepReadView<'_>,
+    seeds: impl Iterator<Item = LaneEdgeOrdinal>,
+    search: EntrantSearch<'_>,
+) -> Option<()> {
+    let EntrantSearch { scratch, upstream } = search;
+    let occupancy = &state.derived.occupancy;
+    if !occupancy.built_from(
+        state.binding.world_generation,
+        state.committed.observation_state_sequence,
+    ) {
+        return None;
+    }
+    let reach = stopping_reach_mm(state)?;
+    let traffic = state.binding.revision.traffic();
+    let lengths = traffic.lane_lengths_millimetres();
+    if !upstream.maneuver_upstream_ready(lengths.len()) {
+        return None;
+    }
+    scratch.begin(lengths.len())?;
+    for edge in seeds {
+        scratch.relax(edge, 0)?;
+    }
+    let seed_count = scratch.queue.len();
+    let mut head = 0;
+    while let Some(&edge) = scratch.queue.get(head) {
+        head += 1;
+        // 前驱上的车头到本边起点至少还有这段距离；超出停车上界的前驱不必收入。
+        let ahead = scratch.distance[edge.index()];
+        if ahead > reach {
+            continue;
+        }
+        let lanes = traffic.predecessors(edge)?.iter().copied();
+        let maneuvers = upstream.maneuver_upstream(edge).iter();
+        for predecessor in lanes.chain(maneuvers.map(|&raw| LaneEdgeOrdinal::from_raw(raw))) {
+            let length = u64::from(*lengths.get(predecessor.index())?);
+            scratch.relax(predecessor, ahead + length)?;
+        }
+    }
+    // 车尾恰在检查边末端的车只在下一边上有记录。队列前段就是检查边；这里只取车辆，
+    // 不从下一边继续搜索。
+    for index in 0..seed_count {
+        let edge = scratch.queue[index];
+        let lanes = traffic.successors(edge)?.iter().copied();
+        let maneuvers = traffic.maneuvers().transition_candidates(edge)?.iter();
+        for next in lanes.chain(maneuvers.map(|candidate| candidate.successor())) {
+            for candidate in occupancy.edge_sequenced_vehicles(next) {
+                scratch.push(candidate)?;
+            }
+        }
+    }
+    for index in 0..scratch.queue.len() {
+        let edge = scratch.queue[index];
+        for candidate in occupancy.edge_sequenced_vehicles(edge) {
+            scratch.push(candidate)?;
+        }
+    }
+    let selected = state
+        .committed
+        .handoffs
+        .iter()
+        .chain(state.handoff_grants.into_iter().flat_map(|g| &g.records))
+        .map(|record| record.vehicle);
+    for vehicle in selected {
+        scratch.push((u32::MAX, vehicle))?;
+    }
+    let candidates = &mut scratch.candidates;
+    candidates.sort_unstable_by_key(|&(sequence, handle)| (handle.index(), sequence));
+    candidates.dedup_by(|later, earlier| later.1 == earlier.1);
+    candidates.sort_unstable_by_key(|&(sequence, handle)| (sequence, handle.index()));
+    Some(())
+}
+
+/// 检查一辆车能否妨碍两侧或下游保护，补上尚未找到的阻挡。
+fn check_vehicle(
+    state: StepReadView<'_>,
+    handle: VehicleHandle,
+    sides: [Option<&StationCandidates>; 2],
+    protections: &[HandoffProtection],
+    side_blockers: &mut [Option<RouteHandoffEntrant>; 2],
+    work: &mut Work,
+) -> Result<(), RouteHandoffEntrantError> {
+    let v = state
+        .committed
+        .vehicles
+        .state(handle)
+        .ok_or_else(|| work.invariant())?;
+    if v.status != VehicleStatus::Active {
+        return Ok(());
+    }
+    let approach = Approach::new(state, v, work)?;
+    let active = state
+        .selected_handoff(handle)
+        .map(|(r, p)| ActiveApproach::new(state, r, p, &approach, work))
+        .transpose()?;
+    for (blocker, side) in side_blockers.iter_mut().zip(sides) {
+        if blocker.is_none()
+            && let Some(side) = side
+        {
+            *blocker = approach.on_side(active.as_ref(), side, work)?;
+        }
+    }
+    if side_blockers[1].is_none() {
+        for p in protections.iter().filter(|p| p.role == 4) {
+            // 下游保护为非空半开区间；站位查询的上下界均包含在内。
+            if let Some(blocker) = approach.at(
+                active.as_ref(),
+                StationAddress {
+                    edge: p.edge,
+                    progress_mm: [p.start_mm, p.end_mm - 1],
+                },
+                work,
+            )? {
+                side_blockers[1] = Some(blocker);
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 检查除 `owner` 外的潜在进入者。
+///
+/// 给出 `search` 时只检查 [`collect_candidates`] 收集的候选车，`work` 只计实际访问。
+/// 各侧报告的阻挡车可能与逐车检查不同，步进内部只用阻挡是否存在。前提不满足时与
+/// 不给 `search` 相同，按 live 顺序逐车检查。
 pub(super) fn check_other_entrants(
     state: StepReadView<'_>,
     sides: [Option<&StationCandidates>; 2],
@@ -449,6 +676,7 @@ pub(super) fn check_other_entrants(
     owner: Option<VehicleHandle>,
     protections: &[HandoffProtection],
     prior: Option<&HandoffGrants>,
+    search: Option<EntrantSearch<'_>>,
 ) -> Result<RouteHandoffEntrants, RouteHandoffEntrantError> {
     let mut work = Work {
         used: 0,
@@ -459,57 +687,86 @@ pub(super) fn check_other_entrants(
         ..state
     };
     let mut side_blockers = [None; 2];
-    for &handle in &state.committed.live_order {
-        if (0..2).all(|i| {
-            (sides[i].is_none() && (i != 1 || protections.is_empty())) || side_blockers[i].is_some()
-        }) {
-            break;
+    let done = |blockers: &[Option<RouteHandoffEntrant>; 2]| {
+        (0..2).all(|i| {
+            (sides[i].is_none() && (i != 1 || protections.is_empty())) || blockers[i].is_some()
+        })
+    };
+    let sparse = search.and_then(|EntrantSearch { scratch, upstream }| {
+        let seeds = sides
+            .into_iter()
+            .flatten()
+            .flat_map(StationCandidates::addresses)
+            .map(|address| address.edge)
+            .chain(protections.iter().filter(|p| p.role == 4).map(|p| p.edge));
+        let search = EntrantSearch {
+            scratch: &mut *scratch,
+            upstream,
+        };
+        collect_candidates(state, seeds, search)?;
+        Some(&scratch.candidates)
+    });
+    #[cfg(test)]
+    let sparse_visits = sparse.map(Vec::len);
+    let mut visit = |handle: VehicleHandle| -> Result<bool, RouteHandoffEntrantError> {
+        if done(&side_blockers) {
+            return Ok(false);
         }
         work.charge(1)?;
-        if Some(handle) == owner {
-            continue;
+        if Some(handle) != owner {
+            check_vehicle(
+                state,
+                handle,
+                sides,
+                protections,
+                &mut side_blockers,
+                &mut work,
+            )?;
         }
-        let v = state
-            .committed
-            .vehicles
-            .state(handle)
-            .ok_or_else(|| work.invariant())?;
-        if v.status != VehicleStatus::Active {
-            continue;
-        }
-        let approach = Approach::new(state, v, &work)?;
-        let active = state
-            .selected_handoff(handle)
-            .map(|(r, p)| ActiveApproach::new(state, r, p, &approach, &mut work))
-            .transpose()?;
-        for (blocker, side) in side_blockers.iter_mut().zip(sides) {
-            if blocker.is_none()
-                && let Some(side) = side
-            {
-                *blocker = approach.on_side(active.as_ref(), side, &mut work)?;
+        Ok(true)
+    };
+    match sparse {
+        Some(candidates) => {
+            for &(_, handle) in candidates {
+                if !visit(handle)? {
+                    break;
+                }
             }
         }
-        if side_blockers[1].is_none() {
-            for p in protections.iter().filter(|p| p.role == 4) {
-                // 下游保护为非空半开区间；站位查询的上下界均包含在内。
-                if let Some(blocker) = approach.at(
-                    active.as_ref(),
-                    StationAddress {
-                        edge: p.edge,
-                        progress_mm: [p.start_mm, p.end_mm - 1],
-                    },
-                    &mut work,
-                )? {
-                    side_blockers[1] = Some(blocker);
+        None => {
+            for &handle in &state.committed.live_order {
+                if !visit(handle)? {
                     break;
                 }
             }
         }
     }
+    #[cfg(test)]
+    if let Some(candidates) = sparse_visits {
+        // 对照逐车检查：候选集必须覆盖每一侧的全部阻挡。
+        SPARSE_ENTRANT_CHECKS.with(|c| {
+            let (checks, total) = c.get();
+            c.set((checks + 1, total + candidates as u64));
+        });
+        let full = check_other_entrants(state, sides, work_limit, owner, protections, prior, None)
+            .expect("full entrant scan completes whenever the sparse check does");
+        assert_eq!(
+            full.side_blockers.map(|b| b.is_some()),
+            side_blockers.map(|b| b.is_some()),
+            "sparse entrant candidates missed a blocker"
+        );
+    }
     Ok(RouteHandoffEntrants {
         side_blockers,
         work: work.used,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 本线程走候选路径的检查次数与候选车辆总数。
+    pub(crate) static SPARSE_ENTRANT_CHECKS: core::cell::Cell<(u64, u64)> =
+        const { core::cell::Cell::new((0, 0)) };
 }
 
 #[cfg(test)]
@@ -703,5 +960,120 @@ mod tests {
             approach.at(None, address, &mut work),
             Err(RouteHandoffEntrantError::Budget { work: 9 })
         );
+    }
+
+    /// 把一辆车放到路线各处，逐车判为阻挡时，候选集必须含有它。返回判为阻挡的次数。
+    fn assert_candidates_cover_blockers(
+        revision: &std::sync::Arc<SharedNetworkRevision>,
+        namespace: &str,
+        keys: &[&str],
+        seeds: &[LaneEdgeOrdinal],
+    ) -> usize {
+        let traffic = revision.traffic();
+        let lengths = traffic.lane_lengths_millimetres();
+        let body = traffic
+            .relations()
+            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .unwrap()
+            .length_mm();
+        let mut blocked = 0;
+        for edge_index in 0..keys.len() as u32 {
+            for speed in [0, 5_000, 10_000] {
+                for progress in [0, 1, body - 1, body, body + 1, 7_000, 9_999, 10_000] {
+                    let mut world = install_dt(std::sync::Arc::clone(revision), 100);
+                    let route = register_named(&mut world, namespace, keys);
+                    let input = VehicleSpawnInput::new(
+                        VehicleProfileOrdinal::from_raw(0),
+                        route,
+                        edge_index,
+                        progress,
+                        speed,
+                    );
+                    if world.spawn_vehicle(input.with_open_entrance()).is_err() {
+                        continue;
+                    }
+                    world.state.rebuild_occupancy_index().unwrap();
+                    world
+                        .state
+                        .workspace
+                        .occupancy_scratch
+                        .ensure_maneuver_upstream(traffic)
+                        .unwrap();
+                    for &edge in seeds {
+                        let mut scratch = EntrantScratch::default();
+                        let view = world.state.read_view();
+                        collect_candidates(
+                            view,
+                            core::iter::once(edge),
+                            EntrantSearch {
+                                scratch: &mut scratch,
+                                upstream: &world.state.workspace.occupancy_scratch,
+                            },
+                        )
+                        .expect("sparse search is ready");
+                        let handle = view.committed.live_order[0];
+                        let vehicle = world.state.vehicle_state(handle).unwrap();
+                        let mut work = Work {
+                            used: 0,
+                            limit: u32::MAX,
+                        };
+                        let approach = Approach::new(view, vehicle, &work).unwrap();
+                        let length = lengths[edge.index()];
+                        for progress_mm in [[0, 0], [0, length], [length - 1, length], [500, 600]] {
+                            let address = StationAddress { edge, progress_mm };
+                            if approach.at(None, address, &mut work).unwrap().is_none() {
+                                continue;
+                            }
+                            blocked += 1;
+                            assert!(
+                                scratch.candidates.iter().any(|&(_, h)| h == handle),
+                                "missed vehicle on edge {edge_index} at {progress} mm, \
+                                 speed {speed}, checking {address:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        blocked
+    }
+
+    #[test]
+    fn candidates_cover_a_rear_resting_on_the_closed_end_of_the_checked_edge() {
+        let ns = "runtime/handoff-entrants";
+        // 末边不通回首边，检查首边时不会从上游搜索到下一边。
+        let revision = revision(ns, |module| {
+            for (key, next) in [("a", Some("b")), ("b", Some("c")), ("c", None)] {
+                let successors: Vec<_> = next.map(LaneEdgeReference::local).into_iter().collect();
+                module
+                    .add_lane_edge(LaneEdgeInput {
+                        lane_edge_key: key,
+                        length_meters: 10.0,
+                        speed_limit_meters_per_second: 10.0,
+                        successors: &successors,
+                    })
+                    .unwrap();
+            }
+        });
+        let seeds: Vec<_> = (0..3).map(LaneEdgeOrdinal::from_raw).collect();
+        let blocked = assert_candidates_cover_blockers(&revision, ns, &["a", "b", "c"], &seeds);
+        assert!(blocked > 100, "{blocked}");
+    }
+
+    #[test]
+    fn candidates_cover_blockers_across_a_junction() {
+        let ns = "runtime-fixture-policy";
+        let revision = revision(ns, |module| {
+            crate::kernel::placement_admission_tests::add_signal_corridor(
+                module,
+                laneflow_static_contract::SignalAspect::Green,
+            );
+        });
+        let keys = ["entry", "middle", "exit"];
+        let mut world = install_dt(std::sync::Arc::clone(&revision), 100);
+        let route = register_named(&mut world, ns, &keys);
+        let seeds = world.route_edges(route).unwrap().to_vec();
+        let blocked = assert_candidates_cover_blockers(&revision, ns, &keys, &seeds);
+        assert!(blocked > 50, "{blocked}");
     }
 }

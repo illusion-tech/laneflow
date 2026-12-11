@@ -108,6 +108,8 @@ pub(crate) struct HandoffSlots {
     pub(crate) pool: Vec<ActiveRouteHandoff>,
     /// 本拍物理保护区的暂存。
     pub(crate) protections: Vec<HandoffProtection>,
+    /// 授予与续行的进入者检查暂存。
+    pub(crate) entrants: super::entrants::EntrantScratch,
 }
 
 impl HandoffSlots {
@@ -167,6 +169,7 @@ impl HandoffBuffers {
             + records(&self.slots.pool)
             + crate::kernel::state::vec_bytes(&self.next_plans)
             + crate::kernel::state::vec_bytes(&self.slots.protections)
+            + self.slots.entrants.retained_logical_bytes()
     }
 }
 
@@ -287,6 +290,7 @@ struct HandoffAdvance<'a> {
     candidate: &'a ActiveRouteHandoff,
     out: &'a mut ActiveRouteHandoff,
     physical: &'a mut Vec<HandoffProtection>,
+    entrants: &'a mut super::entrants::EntrantScratch,
 }
 
 #[derive(Default)]
@@ -916,6 +920,7 @@ impl StepWorkspace<'_> {
         &self,
         requests: &[RouteHandoffRequest],
         tick: u64,
+        entrants: &mut super::entrants::EntrantScratch,
     ) -> Result<HandoffGrants, StepError> {
         let mut grants = HandoffGrants::default();
         if requests.is_empty() {
@@ -1038,6 +1043,10 @@ impl StepWorkspace<'_> {
                 Some(vehicle.handle),
                 &physical,
                 Some(&grants),
+                Some(super::entrants::EntrantSearch {
+                    scratch: &mut *entrants,
+                    upstream: &self.workspace.occupancy_scratch,
+                }),
             )
             .map_err(|_| StepError::HandoffUnproven)?;
             if entrants.side_blockers.iter().any(Option::is_some) {
@@ -1083,6 +1092,7 @@ impl StepWorkspace<'_> {
         let HandoffSlots {
             pool,
             protections: physical,
+            entrants,
         } = slots;
         if grants.records.is_empty() && self.committed.handoffs.is_empty() {
             return Ok(false);
@@ -1132,6 +1142,7 @@ impl StepWorkspace<'_> {
                         candidate,
                         out: &mut slot,
                         physical: &mut *physical,
+                        entrants: &mut *entrants,
                     },
                     existing,
                     grants,
@@ -1227,6 +1238,7 @@ impl StepWorkspace<'_> {
             candidate,
             out,
             physical,
+            entrants,
         } = advance;
         let world = self.read_view();
         let revision = &world.binding.revision;
@@ -1497,6 +1509,10 @@ impl StepWorkspace<'_> {
             Some(vehicle.handle),
             physical,
             Some(grants),
+            Some(super::entrants::EntrantSearch {
+                scratch: &mut *entrants,
+                upstream: &self.workspace.occupancy_scratch,
+            }),
         )
         .map_err(|_| StepError::HandoffUnproven)?;
         if entrants.side_blockers.iter().any(Option::is_some)
@@ -1625,6 +1641,7 @@ impl crate::kernel::state::WorldState {
                         u32::MAX,
                         Some(vehicle.handle),
                         &required,
+                        None,
                         None,
                     )
                     .ok()?;
