@@ -103,12 +103,35 @@ fn profile_view(revision: &SharedNetworkRevision, source: &str) -> Option<Vehicl
     revision.traffic().relations().vehicle_profile(ordinal)
 }
 
+/// 冲突清空目标相对当前片段末端的纵向位置，单位毫米。`None` 表示没有待清空的目标。
+/// 正值是驶到当前片段末端后还欠的距离，零或负值表示末端已经到达或越过目标。
+/// 保留负值是因为横移到更早结束的平行片段时，目标可能重新落到末端之后。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Clearance(Option<i64>);
+
+impl Clearance {
+    fn owed_mm(self) -> u64 {
+        self.0.map_or(0, |target| target.max(0).unsigned_abs())
+    }
+
+    fn is_met(self) -> bool {
+        self.owed_mm() == 0
+    }
+
+    /// 片段末端沿行驶方向前移 `mm`。横移到更早结束的片段时为负。
+    fn advance(&mut self, mm: i64) {
+        if let Some(target) = &mut self.0 {
+            *target = target.saturating_sub(mm);
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Path {
     edges: Vec<LaneEdgeOrdinal>,
     indices: Vec<u32>,
     windows: Vec<RouteWindow>,
-    clearance_left_mm: u64,
+    clearance: Clearance,
 }
 impl Path {
     fn compare(&self, other: &Self, revision: &SharedNetworkRevision) -> Ordering {
@@ -136,17 +159,23 @@ impl Path {
     }
 
     fn dominates(&self, other: &Self, revision: &SharedNetworkRevision) -> bool {
-        self.clearance_left_mm <= other.clearance_left_mm
-            && self.compare(other, revision) != Ordering::Greater
+        self.clearance <= other.clearance && self.compare(other, revision) != Ordering::Greater
     }
 
+    /// 沿普通后继或机动接续行驶：每条新边的全长都是新增的纵向距离。
     fn append_edges(&mut self, edges: &[LaneEdgeOrdinal], lengths: &[u32]) {
-        let available = edges
+        let available: i64 = edges
             .iter()
-            .map(|edge| u64::from(lengths[edge.index()]))
+            .map(|edge| i64::from(lengths[edge.index()]))
             .sum();
-        self.clearance_left_mm = self.clearance_left_mm.saturating_sub(available);
+        self.clearance.advance(available);
         self.edges.extend_from_slice(edges);
+    }
+
+    /// 横移到同一走廊的平行片段：纵向位置不变，只有两条片段末端站位之差算作新增距离。
+    fn append_handoff(&mut self, to: LaneEdgeOrdinal, end_advance_mm: i64) {
+        self.clearance.advance(end_advance_mm);
+        self.edges.push(to);
     }
 }
 
@@ -266,16 +295,17 @@ impl<'a> Network<'a> {
     fn clearance_after_maneuver(
         &self,
         path: ManeuverPathOrdinal,
-        preceding_clearance_mm: u64,
+        preceding: Clearance,
         vehicle_length_mm: u32,
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<Clearance>> {
         let conflict = self.revision.conflict();
         let streams = conflict
             .maneuver_path_participant_streams(path)
             .unwrap_or_default();
-        if streams.is_empty() && preceding_clearance_mm == 0 {
-            return Ok(Some(0));
+        if streams.is_empty() && preceding.0.is_none() {
+            return Ok(Some(Clearance(None)));
         }
+        let preceding_clearance_mm = preceding.owed_mm();
         let traffic = self.revision.traffic();
         let maneuver = traffic
             .maneuvers()
@@ -310,7 +340,13 @@ impl<'a> Network<'a> {
             return Ok(None);
         }
         let end = *bounds.last().unwrap();
-        let mut clearance = (bounds[1] + preceding_clearance_mm).saturating_sub(end);
+        let signed = |station: u64| i64::try_from(station).map_err(|_| bad_anchor());
+        let end_mm = signed(end)?;
+        // 先前的目标以机动首边末端为基准，换到机动末端。
+        let mut clearance = match preceding.0 {
+            Some(target) => Some(signed(bounds[1])?.saturating_add(target) - end_mm),
+            None => None,
+        };
         for &stream in streams {
             let stream = conflict
                 .participant_stream(stream)
@@ -331,10 +367,11 @@ impl<'a> Network<'a> {
                 if gates.get(next).is_some_and(|&station| target > station) {
                     return Ok(None);
                 }
-                clearance = clearance.max(target.saturating_sub(end));
+                let target = signed(target)? - end_mm;
+                clearance = Some(clearance.map_or(target, |previous| previous.max(target)));
             }
         }
-        Ok(Some(clearance))
+        Ok(Some(Clearance(clearance)))
     }
 
     pub(crate) fn catalog_route(
@@ -443,7 +480,7 @@ impl<'a> Network<'a> {
                     && fragment.cut.is_some_and(|(p, _)| p == position)
                     && can_end_on_external_lane(self.revision, edge)
                 {
-                    if path.clearance_left_mm == 0 {
+                    if path.clearance.is_met() {
                         // 对这个前缀，继续横移只会增加次数。其他前缀仍可换到合法终点。
                         path.keep_best(edge, &mut next, self.revision);
                         continue;
@@ -503,14 +540,14 @@ impl<'a> Network<'a> {
                     if let RouteStep::Maneuver { path: maneuver, .. } = step {
                         let Some(remaining) = self.clearance_after_maneuver(
                             maneuver,
-                            path.clearance_left_mm,
+                            path.clearance,
                             profile.length_mm(),
                         )?
                         else {
                             gate_before_clearance = true;
                             continue;
                         };
-                        candidate.clearance_left_mm = remaining;
+                        candidate.clearance = remaining;
                     }
                     candidate.indices.push(dest.index);
                     candidate.keep_best(exit, &mut next, self.revision);
@@ -564,8 +601,27 @@ impl<'a> Network<'a> {
                                 binding,
                             )
                             .ok_or_else(|| fail(occurrence, "missing stable boundary identity"))?;
+                            // 两条片段在同一走廊上，末端站位可以直接比较。
+                            let end_advance_mm = if path.clearance.0.is_some() {
+                                let map = self.revision.station_mapping();
+                                let end = |edge| {
+                                    map.edge_end_station_mm(edge)
+                                        .and_then(|station| i64::try_from(station).ok())
+                                        .ok_or_else(|| {
+                                            fail(occurrence, "missing lane end station at a window")
+                                        })
+                                };
+                                let advance = end(to)? - end(edge)?;
+                                if binding.increasing() {
+                                    advance
+                                } else {
+                                    -advance
+                                }
+                            } else {
+                                0
+                            };
                             let mut candidate = path.clone();
-                            candidate.append_edges(std::slice::from_ref(&to), lengths);
+                            candidate.append_handoff(to, end_advance_mm);
                             candidate.indices.push(dest.index);
                             candidate.windows.push(window.into());
                             work.push_back((to, reach, candidate));
@@ -780,6 +836,38 @@ mod tests {
             digest::sha256_digest, emit::junction_regeneration::SourcePart, geom::ReportSource,
         },
     };
+
+    #[test]
+    fn lateral_handoff_advances_clearance_only_by_the_end_station_difference() {
+        let edge = LaneEdgeOrdinal::from_raw(0);
+        // 清空目标在 11 m，当前片段在 10 m 结束，还欠 1 m。
+        let mut path = Path {
+            clearance: Clearance(Some(1_000)),
+            ..Path::default()
+        };
+        // 横移到同样在 10 m 结束的平行片段，没有新增纵向距离。
+        path.append_handoff(edge, 0);
+        assert_eq!(path.clearance.owed_mm(), 1_000);
+        assert!(!path.clearance.is_met());
+
+        // 目标片段晚 2 m 结束时才算清空；再横移回早结束的片段，目标重新落到末端之后。
+        let mut later = path.clone();
+        later.append_handoff(edge, 2_000);
+        assert!(later.clearance.is_met());
+        later.append_handoff(edge, -2_000);
+        assert_eq!(later.clearance.owed_mm(), 1_000);
+
+        // 普通后继按全长推进。
+        path.append_edges(&[edge], &[10_000]);
+        assert!(path.clearance.is_met());
+
+        // 没有待清空的目标时，横移不会凭空产生目标。
+        let mut free = Path::default();
+        free.append_handoff(edge, -5_000);
+        assert_eq!(free.clearance, Clearance(None));
+        assert!(free.clearance.is_met());
+        assert!(Clearance(None) < Clearance(Some(-1)));
+    }
 
     #[test]
     fn catalog_binds_generated_and_replayed_interiors_to_the_checked_revision() {
