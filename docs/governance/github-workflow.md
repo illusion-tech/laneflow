@@ -290,8 +290,9 @@ conversation 始终由 GitHub 原生规则判断。
 gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>
 ```
 
-不得在 pending 时预先武装 auto-merge，禁止日常 `--admin`。owner bypass 的终态由
-#493 独立治理；永久 bypass 不得被解释为 checks 已通过。
+required checks 全部通过后才可运行上述命令。检查尚未全部通过时，不得打开 PR 的自动
+合并（auto-merge）开关；此时运行该命令，GitHub CLI 也会改为打开这一开关。禁止日常
+`--admin`。owner bypass 的终态由 #493 独立治理；永久 bypass 不得被解释为 checks 已通过。
 
 最终 merge method 例外必须先通过治理 Issue 修改队列 / 分支规则：
 

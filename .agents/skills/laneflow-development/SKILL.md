@@ -63,7 +63,8 @@ description: 指导 LaneFlow 的 AI Agent 实现工作。适用于功能实现�
 5. 按任务类别运行对应检查。
 6. 记录验证结果、文档状态与剩余风险。
 7. PR 准备合并时，冻结 current exact head `H_pr` 并完成该 head 的 required checks 与适用 CodeQL；
-   未解决 review conversation 由 GitHub 原生规则阻断。全部 success 后才可运行入队命令，不得在 pending 时预先武装 auto-merge。`main` 要求通过
+   未解决 review conversation 由 GitHub 原生规则阻断。全部 success 后才可运行入队命令；检查尚未全部通过时不得打开 PR 的自动合并（auto-merge）开关，
+   此时运行入队命令也会改为打开这一开关。`main` 要求通过
    Merge Queue 入队，使用 `gh pr merge <number> --repo illusion-tech/laneflow --match-head-commit <H_pr>`，
    最终 Rebase 方式由队列规则控制。不得因 `main` 单纯前进手工 rebase；不得使用 `--admin` 绕过队列。
    集成结果由 GitHub 为最新目标分支组合生成的 `H_mg` 承载，`H_pr` 与真实 `H_mg` 都必须完成全部

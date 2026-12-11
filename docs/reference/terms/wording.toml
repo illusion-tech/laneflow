@@ -10,6 +10,14 @@ exceptions = ["英文别名 authority 与精确标识符保留。"]
 issues = [1229]
 
 [[wording_rules]]
+id = "auto-merge-arming"
+expressions = ["武装 auto-merge", "预先武装"]
+scope = "PR 自动合并（auto-merge）与合并队列入队语境。"
+guidance = "按实际动作写打开或关闭 PR 的自动合并（auto-merge）开关，并写明时机与所用命令。限制入队时机时说明：检查尚未全部通过时运行 `gh pr merge`，GitHub CLI 会改为打开该开关。"
+exceptions = ["迁移增量日志、故障注入等运行时语境中的“武装”不按本条改写，其措辞另行判定。"]
+issues = [1737]
+
+[[wording_rules]]
 id = "completion-language"
 expressions = ["收口", "闭合", "口径"]
 scope = "任务完成、治理检查、几何、集合或统计表述。"
