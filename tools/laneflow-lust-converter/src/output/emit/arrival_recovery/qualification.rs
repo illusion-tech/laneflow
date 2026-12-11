@@ -58,6 +58,21 @@ fn propose(
             scope == Scope::Pair,
         )?;
     }
+    // 重新生成路口的路网里，前两种调整都没有候选时，才对齐与相邻点共线的内点。
+    if proposal.is_none() && geometry.regeneration.is_some() {
+        let [from, to] = geometry.source_interval(edge);
+        let fractions = original_cuts
+            .lane(id)
+            .iter()
+            .map(|c| (f64::from(c.position_mm) / 1_000. - from) / (to - from))
+            .collect::<Vec<_>>();
+        proposal = geom::recovery::arrival::align_collinear(
+            source,
+            clamps,
+            &original.program,
+            &fractions,
+        )?;
+    }
     let Some(proposal) = proposal else {
         return Ok(None);
     };
