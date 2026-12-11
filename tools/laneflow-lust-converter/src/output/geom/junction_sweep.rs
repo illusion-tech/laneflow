@@ -9,6 +9,10 @@ use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 type Point = [f64; 2];
 
 const GUARD: f64 = 1.0e-8;
+/// 越出记录中轮廓取样点的最大间距。
+const EXCURSION_OUTLINE_STEP_METERS: f64 = 0.25;
+/// 小于该距离的越出视为面与面接缝处的数值误差。
+const EXCURSION_TOLERANCE_METERS: f64 = 1.0e-6;
 const MAX_TIME_DEPTH: u8 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +23,37 @@ pub(crate) enum SweepRejection {
     OutsideSurface,
     Unproven,
     WorkLimit,
+}
+
+/// 沿已发布折弦取样得到的越出范围。只作记录，不是证明：姿态取每条弦的两端，
+/// 轮廓按固定间距取点。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SampledExcursion {
+    /// 首个越出姿态在折弦上的累计弧长，单位米。
+    pub from_m: f64,
+    /// 末个越出姿态在折弦上的累计弧长，单位米。
+    pub to_m: f64,
+    /// 取样点到路面的最大距离，单位米。
+    pub max_m: f64,
+}
+
+impl SampledExcursion {
+    /// 合并同一连接上前后两段的结果，后一段的弧长先加上偏移。
+    pub(crate) fn join(earlier: Option<Self>, later: Option<Self>, offset_m: f64) -> Option<Self> {
+        let later = later.map(|row| Self {
+            from_m: row.from_m + offset_m,
+            to_m: row.to_m + offset_m,
+            max_m: row.max_m,
+        });
+        match (earlier, later) {
+            (Some(a), Some(b)) => Some(Self {
+                from_m: a.from_m.min(b.from_m),
+                to_m: a.to_m.max(b.to_m),
+                max_m: a.max_m.max(b.max_m),
+            }),
+            (row, None) | (None, row) => row,
+        }
+    }
 }
 
 /// 路面的外边界只依赖原始面。准备后可以在同一机动的候选和车型之间复用。
@@ -218,6 +253,99 @@ impl<'a> SweepSurface<'a> {
             cumulative = segment.cumulative_end_meters;
         }
         Ok(())
+    }
+
+    /// 取样估计车身沿已发布折弦越出路面的区间和最大越出量。
+    pub(crate) fn sample_vehicle_excursion(
+        &self,
+        points: &[CanonicalPoint],
+        segments: &[SegmentGeometry],
+        geometry: RoadVehicleGeometry,
+        length_mm: u32,
+    ) -> Option<SampledExcursion> {
+        self.sample_excursion(points, segments, ChordBody::new(geometry, length_mm))
+    }
+
+    /// 取样估计以折弦为轴、按给定宽度展开的路幅越出路面的区间和最大越出量。
+    pub(crate) fn sample_width_excursion(
+        &self,
+        points: &[CanonicalPoint],
+        segments: &[SegmentGeometry],
+        width_m: f64,
+    ) -> Option<SampledExcursion> {
+        let body = ChordBody {
+            half_length: 0.0,
+            half_width: width_m * 0.5,
+            center_offset: 0.0,
+        };
+        self.sample_excursion(points, segments, body)
+    }
+
+    fn sample_excursion(
+        &self,
+        points: &[CanonicalPoint],
+        segments: &[SegmentGeometry],
+        body: ChordBody,
+    ) -> Option<SampledExcursion> {
+        if points.len() < 2 || points.len() - 1 != segments.len() {
+            return None;
+        }
+        let outline = body.outline();
+        let mut found: Option<SampledExcursion> = None;
+        let mut station = 0.0;
+        for (pair, segment) in points.windows(2).zip(segments) {
+            let tangent = [f64::from(segment.tangent[0]), f64::from(segment.tangent[2])];
+            let length = norm(tangent);
+            let chord = f64::from(segment.length_meters);
+            if length > 0.0 && length.is_finite() && chord.is_finite() {
+                let forward = scale(tangent, 1.0 / length);
+                let left = [-forward[1], forward[0]];
+                for (end, at) in [(pair[0], station), (pair[1], station + chord)] {
+                    let center = add(
+                        [f64::from(end.x), f64::from(end.z)],
+                        scale(forward, body.center_offset),
+                    );
+                    let worst = outline
+                        .iter()
+                        .map(|&[along, across]| {
+                            self.outside_distance(add(
+                                add(center, scale(forward, along)),
+                                scale(left, across),
+                            ))
+                        })
+                        .fold(0.0, f64::max);
+                    if worst > EXCURSION_TOLERANCE_METERS {
+                        found = Some(found.map_or(
+                            SampledExcursion {
+                                from_m: at,
+                                to_m: at,
+                                max_m: worst,
+                            },
+                            |row| SampledExcursion {
+                                from_m: row.from_m.min(at),
+                                to_m: row.to_m.max(at),
+                                max_m: row.max_m.max(worst),
+                            },
+                        ));
+                    }
+                }
+            }
+            station += chord;
+        }
+        found
+    }
+
+    /// 点到路面并集的距离，位于任一面内时为零。
+    fn outside_distance(&self, point: Point) -> f64 {
+        let mut nearest = f64::INFINITY;
+        for ring in self.rings {
+            let (inside, distance) = polygon_distance(ring, point);
+            if inside {
+                return 0.0;
+            }
+            nearest = nearest.min(distance);
+        }
+        nearest
     }
 
     fn certify_sampled_chord(
@@ -477,6 +605,32 @@ impl ChordBody {
         half_width: 0.0,
         center_offset: 0.0,
     };
+
+    /// 矩形周界上的取样点，以矩形中心为原点，分量依次为纵向和横向。四角必取，
+    /// 其余按不超过固定间距均分。长度为零时退化为一条横向线段。
+    fn outline(self) -> Vec<Point> {
+        let spread = |half: f64| -> Vec<f64> {
+            let pieces = (2.0 * half / EXCURSION_OUTLINE_STEP_METERS).ceil().max(1.0) as usize;
+            (0..=pieces)
+                .map(|i| -half + 2.0 * half * i as f64 / pieces as f64)
+                .collect()
+        };
+        let across = spread(self.half_width);
+        if self.half_length == 0.0 {
+            return across.into_iter().map(|v| [0.0, v]).collect();
+        }
+        let along = spread(self.half_length);
+        let mut points = Vec::with_capacity(2 * (along.len() + across.len()));
+        for &u in &along {
+            points.push([u, -self.half_width]);
+            points.push([u, self.half_width]);
+        }
+        for &v in &across[1..across.len() - 1] {
+            points.push([-self.half_length, v]);
+            points.push([self.half_length, v]);
+        }
+        points
+    }
 
     fn new(geometry: RoadVehicleGeometry, length_mm: u32) -> Self {
         let half_length = f64::from(length_mm) / 2_000.0;
@@ -868,6 +1022,84 @@ mod tests {
             surface.certify_centerline(arc(4.45, angle), &mut work),
             Ok(())
         );
+    }
+
+    fn published(points: &[[f32; 3]]) -> (Vec<CanonicalPoint>, Vec<SegmentGeometry>) {
+        let points: Vec<_> = points
+            .iter()
+            .map(|&[x, y, z]| CanonicalPoint { x, y, z })
+            .collect();
+        let mut cumulative = 0.0;
+        let segments = points
+            .windows(2)
+            .map(|pair| {
+                let segment = candidate_segment(pair[0], pair[1], cumulative).expect("chord");
+                cumulative = segment.cumulative_end_meters;
+                segment
+            })
+            .collect();
+        (points, segments)
+    }
+
+    #[test]
+    fn sampled_excursion_reports_where_and_how_far_the_body_leaves_the_road() {
+        // 路面在 x 方向从 -2 m 到 9 m，半宽 0.8 m；车身半宽 0.9 m，车头在后轴前 3.6 m。
+        let narrow = [road(-2.0, 9.0, 0.8)];
+        let surface = SweepSurface::prepare(&narrow, &mut 200_000).expect("prepare surface");
+        let (points, segments) = published(&[[0.0, 0.0, 0.0], [2.5, 0.0, 0.0], [5.0, 0.0, 0.0]]);
+        let body = surface
+            .sample_vehicle_excursion(&points, &segments, CAR, 4_500)
+            .expect("body wider than the road");
+        assert_eq!((body.from_m, body.to_m), (0.0, 5.0));
+        assert!((body.max_m - 0.1).abs() < 1.0e-9, "{body:?}");
+
+        // 同一条折弦上，2 m 宽的路幅每侧越出 0.2 m，1.5 m 宽的路幅留在路面内。
+        let wide = surface
+            .sample_width_excursion(&points, &segments, 2.0)
+            .expect("band wider than the road");
+        assert!((wide.max_m - 0.2).abs() < 1.0e-9, "{wide:?}");
+        assert_eq!(
+            surface.sample_width_excursion(&points, &segments, 1.5),
+            None
+        );
+
+        // 路面够宽时，只有车头伸出路面尽头的那些姿态越出。
+        let short = [road(-2.0, 7.0, 1.6)];
+        let surface = SweepSurface::prepare(&short, &mut 200_000).expect("prepare surface");
+        let body = surface
+            .sample_vehicle_excursion(&points, &segments, CAR, 4_500)
+            .expect("front overhang past the road end");
+        assert_eq!((body.from_m, body.to_m), (5.0, 5.0));
+        assert!((body.max_m - 1.6).abs() < 1.0e-9, "{body:?}");
+    }
+
+    #[test]
+    fn sampled_excursions_join_along_one_connector() {
+        let first = SampledExcursion {
+            from_m: 1.0,
+            to_m: 2.0,
+            max_m: 0.3,
+        };
+        let second = SampledExcursion {
+            from_m: 0.5,
+            to_m: 0.75,
+            max_m: 0.5,
+        };
+        assert_eq!(
+            SampledExcursion::join(Some(first), Some(second), 4.0),
+            Some(SampledExcursion {
+                from_m: 1.0,
+                to_m: 4.75,
+                max_m: 0.5,
+            })
+        );
+        assert_eq!(
+            SampledExcursion::join(None, Some(second), 4.0)
+                .unwrap()
+                .from_m,
+            4.5
+        );
+        assert_eq!(SampledExcursion::join(Some(first), None, 4.0), Some(first));
     }
 
     #[test]
