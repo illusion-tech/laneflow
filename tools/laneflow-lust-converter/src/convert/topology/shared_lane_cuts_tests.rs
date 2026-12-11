@@ -77,16 +77,13 @@ fn verify_arrival(
 }
 
 #[test]
-fn regeneration_reselects_overlapping_shared_lane_cuts() {
+fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
     let network = parse_sumo_network_xml(NETWORK).unwrap();
-    // 所有测试车型共用同一车身，使两端的首选接点都是车道中点。
-    let profiles_xml = include_str!("../../../tests/fixtures/minimal/vtypes.add.xml");
-    let profiles_xml = ["4.5", "5.5", "6.0", "7.0"]
-        .into_iter()
-        .fold(profiles_xml.to_owned(), |xml, length| {
-            xml.replace(&format!("length=\"{length}\""), "length=\"5.0\"")
-        });
-    let profiles = VehicleProfiles::explicit_xml(&profiles_xml).unwrap();
+    // 上游连接在共用车道起点接回，下游连接从共用车道中点接出，两端不重叠。
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
     let short = parse_sumo_network_xml(
         &NETWORK
             .replace(
@@ -130,22 +127,21 @@ fn regeneration_reselects_overlapping_shared_lane_cuts() {
         let edge = edge_ordinal(&revision, "ab_0").unwrap();
         assert_eq!(
             revision.traffic().lane_lengths_millimetres()[edge.index()],
-            7_500
+            10_000
         );
         let index = revision.spatial().unwrap().lane_pose().unwrap();
         let lane = index.lane_geometry(edge).unwrap();
-        assert!((f64::from(lane.points().first().unwrap().x) - (-2.5)).abs() < 0.001);
-        assert!((f64::from(lane.points().last().unwrap().x) - 5.0).abs() < 0.001);
+        assert!((f64::from(lane.points().first().unwrap().x) - (-10.0)).abs() < 0.001);
+        assert!(f64::from(lane.points().last().unwrap().x).abs() < 0.001);
 
         // 共用车道自身也可作为真实终点，使用原绝对站位。
         let result = convert(&network, &local).unwrap();
         verify_arrival(&result, "ab_0", -10.0, shared_arrival);
 
-        let error = convert(&short, &through).unwrap_err();
+        // 共用车道剩余的一段短于规范弦下限时，仍按原规则拒绝。
+        let error = convert(&short, &through).unwrap_err().to_string();
         assert!(
-            error
-                .to_string()
-                .contains("arrival and departure attachments overlap"),
+            error.contains("sumo:ab_0") && error.contains("is not emittable"),
             "{error}"
         );
     }
