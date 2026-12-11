@@ -892,6 +892,26 @@ mod policy_gate_tests {
 
         let crossing = xml.replace(
             "length=\"24\" speed=\"5\" shape=\"-12,0 12,0\"",
+        // 这个右转由三段曲线拼成。各段的控制点随连接保留，车型的连续检查照常执行。
+        let turn = r#"<net>
+              <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
+              <edge id="W" from="w" to="J"><lane id="W_0" index="0" length="36" speed="5" shape="3.47,-27.78 0.99,-7.94 -0.99,7.94"/></edge>
+              <edge id="E" from="J" to="e"><lane id="E_0" index="0" length="35.41" speed="5" shape="12.45,15.94 17.25,17.33 27.25,20.23 46.46,25.80"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="20" speed="5" shape="-0.99,7.94 2.73,14.94 12.45,15.94"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="J" type="priority" intLanes=":J_0_0" shape="-12,-12 45,-12 45,35 -12,35">
+                <request index="0" response="0" foes="0" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+              <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+            </net>"#;
+        let (artifacts, _, _) = convert(turn).expect("right turn has a qualified connection");
+        let vehicle = &record(&artifacts)["vehicles"][profiles[0].id.as_str()];
+        // 修复前这里没有设计曲线可查，只能记为未证。5 m/s 下这辆车的转向角速率不够。
+        assert_eq!(vehicle["designCurve"], "steeringRate");
+        assert_eq!(vehicle["publishedSweep"], "clear");
+
             "length=\"29\" speed=\"5\" shape=\"-12,0 -7,0 -5,4 5,4 7,0 12,0\"",
         ).replace(
             "</net>",

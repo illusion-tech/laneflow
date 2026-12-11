@@ -208,13 +208,14 @@ pub(crate) fn may_try_piecewise_turn(start: Anchor, finish: Anchor) -> bool {
 
 /// 三段分别是连续曲率曲线；两处中间锚点的弧长曲率均为零，且位置和方向共享。
 /// 出口参考点只塑造第一段，最终接点仍取调用者给定的位置和方向。
+/// 返回三段各自的控制点和拼接后的点列。
 pub(crate) fn synthesize_piecewise_turn(
     start: Anchor,
     reference_exit: Vec3,
     finish: Anchor,
     direction: GeometryDirectionProfile,
     mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
-) -> Option<Vec<Vec3>> {
+) -> Option<(Vec<[Vec3; 6]>, Vec<Vec3>)> {
     let side = turn_side(start, finish)?;
     let chord = sub(reference_exit, start.point);
     let forward = unit(chord)?;
@@ -240,18 +241,20 @@ pub(crate) fn synthesize_piecewise_turn(
             curvature: [0.0; 3],
         };
         let mut joined = Vec::new();
+        let mut pieces = Vec::with_capacity(3);
         for [from, to] in [[start, middle], [middle, corner], [corner, finish]] {
-            let Some((_, points)) = synthesize(from, to, direction, |curve, points| {
+            let Some((curve, points)) = synthesize(from, to, direction, |curve, points| {
                 accepts_piece_join(direction, &joined, points) && accepts(curve, points)
             }) else {
                 joined.clear();
                 break;
             };
+            pieces.push(curve.controls());
             let skip = usize::from(!joined.is_empty());
             joined.extend_from_slice(&points[skip..]);
         }
         if !joined.is_empty() {
-            return Some(joined);
+            return Some((pieces, joined));
         }
     }
     None
@@ -466,15 +469,21 @@ mod tests {
         };
         let reference = [22.75, 0.0, -18.9275];
         let direction = GeometryDirectionProfile::Balanced2Deg;
-        let path = synthesize_piecewise_turn(start, reference, finish, direction, |_, _| true)
-            .expect("piecewise left turn");
+        let (pieces, path) =
+            synthesize_piecewise_turn(start, reference, finish, direction, |_, _| true)
+                .expect("piecewise left turn");
+        // 三段首尾相接，起点和终点就是两个接点。
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces[0][0], start.point);
+        assert_eq!(pieces[2][5], finish.point);
+        assert!(pieces.windows(2).all(|pair| pair[0][5] == pair[1][0]));
         let mirror = |[x, y, z]: Vec3| [x, y, -z];
         let mirror_anchor = |anchor: Anchor| Anchor {
             point: mirror(anchor.point),
             tangent: mirror(anchor.tangent),
             curvature: mirror(anchor.curvature),
         };
-        let mirrored = synthesize_piecewise_turn(
+        let (_, mirrored) = synthesize_piecewise_turn(
             mirror_anchor(start),
             mirror(reference),
             mirror_anchor(finish),
