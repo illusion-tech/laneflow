@@ -40,8 +40,36 @@ pub(crate) struct RegeneratedManeuver {
     pub(super) source_length_m: f64,
     pub(super) published_length_m: f64,
     pub(super) source_deviation: super::source_shape::Deviation,
-    /// 各具名车型的车身沿已发布连接扫掠的结果。只作记录，不决定连接能否发布。
-    pub(super) vehicle_sweeps: BTreeMap<String, VehicleSweep>,
+    /// 各具名车型沿该连接的检查结论。只作记录，不决定连接能否发布。
+    pub(super) vehicles: BTreeMap<String, VehicleRecord>,
+}
+
+/// 一种具名车型沿一条重新生成连接的记录。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VehicleRecord {
+    /// 连续检查采用的速度，即该连接已发布的限速。
+    pub(super) speed_mm_s: u32,
+    /// 以该速度沿设计曲线连续检查两侧前轮和车身时，最先不满足的一项。
+    pub(super) design_curve: DesignCurveCheck,
+    /// 车身沿已发布折弦扫掠的结论。
+    pub(super) published_sweep: VehicleSweep,
+}
+
+/// 沿设计曲线的连续检查结论，按严重程度排序。转向限值施加于每个前轮。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DesignCurveCheck {
+    /// 转角、转向角速率都在限值内，车身全程留在可用路面内。
+    Clear,
+    /// 没有设计曲线，或资料、额度不足，未能证明。
+    Unproven,
+    /// 车身越出可用路面。
+    OutsideSurface,
+    /// 前轮转向角速率超过限值。
+    SteeringRate,
+    /// 前轮转角超过限值，或内侧前轮无法向前滚动。
+    SteeringAngle,
 }
 
 /// 车身扫掠相对该机动可用路面的结论，按严重程度排序。

@@ -74,7 +74,6 @@ impl NetworkRegenerationSource<'_> {
                     self.network,
                     direction,
                     &paths,
-                    input.source_speed_limit()?,
                     SearchConstraints::new(&sites, &mut budgets),
                 )
                 .map_err(|error| invalid(owner, &error.to_string()))
@@ -155,13 +154,7 @@ impl NetworkRegenerationSource<'_> {
             return Ok(None);
         }
         let sites = self.departure_arrival_sites(&scope)?;
-        input.plan_fixed_external(
-            self.network,
-            direction,
-            input.source_speed_limit()?,
-            &sites,
-            witness,
-        )
+        input.plan_fixed_external(self.network, direction, &sites, witness)
     }
 
     fn scope(&self) -> Result<RegenerationScope> {

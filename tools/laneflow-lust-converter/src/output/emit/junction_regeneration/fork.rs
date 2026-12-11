@@ -14,10 +14,7 @@ use crate::{
             LaneCuts,
             junction_passages::{PassageGeometry, prove_fork_contact},
         },
-        geom::{
-            junction_curve::longer_chord_candidates,
-            junction_sweep::{SweepSurface, vehicle_bodies},
-        },
+        geom::{junction_curve::longer_chord_candidates, junction_sweep::SweepSurface},
         model::{ManeuverPath, SpatialPackage, TrafficPackage},
     },
 };
@@ -119,10 +116,6 @@ impl ForkRetry {
         }) else {
             return Ok(false);
         };
-        let bodies = vehicle_bodies(&traffic.vehicle_profiles)?;
-        if bodies.is_empty() {
-            return Ok(false);
-        }
         let mut qualified = Vec::with_capacity(2);
         for index in [a, b] {
             let replacement = &replacements[index];
@@ -155,34 +148,25 @@ impl ForkRetry {
                 if *work == 0 {
                     break;
                 }
-                if bodies.iter().all(|&(length, body)| {
-                    let available = (*work).min(SWEEP_WORK_PER_PROOF);
-                    let mut allowance = available;
-                    let result = surface
-                        .certify(
-                            curve.controls(),
-                            body,
-                            length,
-                            replacement.speed_m_s,
-                            &mut allowance,
-                        )
-                        .and_then(|()| {
-                            surface.certify_candidate_chords(&points, body, length, &mut allowance)
-                        });
-                    *work -= available - allowance;
-                    result.is_ok()
-                }) {
-                    selected = Some(points);
+                let available = (*work).min(SWEEP_WORK_PER_PROOF);
+                let mut allowance = available;
+                let result = surface
+                    .certify_centerline(curve.controls(), &mut allowance)
+                    .and_then(|()| surface.certify_centerline_chords(&points, &mut allowance));
+                *work -= available - allowance;
+                if result.is_ok() {
+                    selected = Some((points, curve.controls()));
                     break;
                 }
             }
-            let Some(points) = selected else {
+            let Some(candidate) = selected else {
                 return Ok(false);
             };
-            qualified.push(points);
+            qualified.push(candidate);
         }
-        for (index, points) in [a, b].into_iter().zip(qualified) {
+        for (index, (points, curve)) in [a, b].into_iter().zip(qualified) {
             replacements[index].points = points;
+            replacements[index].curves = vec![curve];
         }
         Ok(true)
     }
