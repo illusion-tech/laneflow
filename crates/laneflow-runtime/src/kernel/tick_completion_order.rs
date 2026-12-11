@@ -31,7 +31,7 @@ const WINDOW: usize = 3;
 const RING_TICKS: usize = 24;
 const CONFLICT_TICKS: usize = 32;
 /// 708_xxx 保留区间中本模块独占的世界身份：P2/P5 注入原子量按世界身份
-/// 武装（#792），武装注入的测试世界不得与其它不持资源锁的并行测试共用
+/// 启用（#792），启用注入的测试世界不得与其它不持资源锁的并行测试共用
 /// 默认身份 82。
 const RING_WORLD_ID: u64 = 708_030;
 const CONFLICT_WORLD_ID: u64 = 708_031;
@@ -119,7 +119,7 @@ fn dispatched_trace(
 }
 
 /// 每次被门作用的调用都真实换序：单元数不少于窗口、多线程参与、完成
-/// 放行序恰为武装模式的放行表（放行游标由完成者推进，完成序被物理强制）；
+/// 放行序恰为所设定模式的放行表（放行游标由完成者推进，完成序被物理强制）；
 /// 且每个入口在整个运行中至少有一次单元数超过窗口（窗口内外单元并存，
 /// 换序才有自然序可对照）。
 fn assert_forced_completion_orders(
@@ -186,13 +186,13 @@ fn whole_tick_state_matches_fused_reference_across_completion_orders() {
     }
 }
 
-/// 失败注入的两档：P2 多位置（P5 同时武装但不被触及）与 P5 多位置。
+/// 失败注入的两档：P2 多位置（P5 同时启用但不被触及）与 P5 多位置。
 /// 两档的首错都取最早逻辑位置，与各错误到达协调器的先后无关。
 fn inject_failure_case(case: &str, world: &mut TrafficWorld) -> StepError {
     let world_id = world.state.binding.world_id;
     match case {
         // live 序 2 的 WaitingInvariantViolation 早于 13 的 NonFiniteMotion；
-        // P5 注入同拍武装，覆盖「多个注入错误同时在场」。
+        // P5 注入同拍启用，覆盖「多个注入错误同时在场」。
         "preview-multi" => {
             let _p2 = inject_preview_errors(world_id, &[13], &[2]);
             let _p5 = inject_motion_nonfinite(world_id, &[5, 11]);

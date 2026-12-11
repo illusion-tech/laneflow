@@ -498,7 +498,7 @@ pub(crate) fn multi_gate_world(count: usize) -> TrafficWorld {
 }
 
 /// 与 [`multi_gate_world`] 相同构造，但使用指定世界身份。故障注入按世界
-/// 身份隔离（#792）：**武装注入的测试世界必须使用独占身份**（708_xxx
+/// 身份隔离（#792）：**启用注入的测试世界必须使用独占身份**（708_xxx
 /// 保留区间，见 `conflict_tick` 测试的常量表）；同测试内需要快照对拍的
 /// 多个世界共享同一身份。普通测试使用默认身份即可。
 pub(crate) fn multi_gate_world_with_id(count: usize, world_id: u64) -> TrafficWorld {

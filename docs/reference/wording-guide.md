@@ -44,7 +44,7 @@ related = ["governance-terminology-policy", "reference-glossary", "reference-ter
 
 按实际动作写打开或关闭 PR 的自动合并（auto-merge）开关，并写明时机与所用命令。限制入队时机时说明：检查尚未全部通过时运行 `gh pr merge`，GitHub CLI 会改为打开该开关。
 
-例外与边界：迁移增量日志、故障注入等运行时语境中的“武装”不按本条改写，其措辞另行判定。
+例外与边界：迁移增量日志与测试专用钩子语境中的“武装”不按本条改写，分别见本指南“日志武装”与“武装注入”两条规则。
 
 登记依据：[\#1737][issue-1737]。
 
@@ -186,6 +186,19 @@ related = ["governance-terminology-policy", "reference-glossary", "reference-ter
 
 登记依据：[\#1229][issue-1229]。
 
+<a id="wording-migration-journal-arming"></a>
+## 日志武装 / 解除武装 / 武装期 / 武装轮次 / 未武装
+
+适用语境：切换事务 Prepare 时开始记录、结算时撤下迁移增量日志的语境。
+
+开始记录写开启迁移增量日志，撤下写关闭日志；持续记录的时段写日志开启期间，`migration_epoch` 的计数写日志开启轮次，状态写已开启或未开启。不用“停用”，它是完整性停用的规范名。
+
+- [迁移增量日志][term-migration-delta-journal]：被开启或关闭的日志。
+
+例外与边界：`arm_migration_journal`、`disarm_migration_journal`、`armed_epoch`、`journal_armed` 与 `MigrationJournalError::AlreadyArmed` 等精确标识符保留。
+
+登记依据：[\#1740][issue-1740]。
+
 <a id="wording-preimage-label"></a>
 ## 前像
 
@@ -261,6 +274,19 @@ related = ["governance-terminology-policy", "reference-glossary", "reference-ter
 
 登记依据：[\#1229][issue-1229]。
 
+<a id="wording-test-hook-arming"></a>
+## 武装注入 / 已武装 / 武装世界 / 武装状态
+
+适用语境：测试专用的故障注入与强制池分发完成顺序钩子。
+
+故障注入写启用注入、注入已启用或未启用；注入按世界身份隔离时，被注入的世界写目标世界；完成顺序钩子写强制设定完成顺序或设定状态。
+
+- [故障注入][term-fault-injection]：在受检点强制返回受控失败的测试机制。
+
+例外与边界：`arm_*` 注入入口、`DispatchOrderArm` 与 `force_dispatch_completion_order` 等精确标识符保留。
+
+登记依据：[\#1740][issue-1740]。
+
 <a id="wording-timing-envelope"></a>
 ## 计时封套 / 执行封套
 
@@ -310,6 +336,7 @@ SSOT 写唯一事实来源；一般来源写事实来源。
 [issue-1229]: https://github.com/illusion-tech/laneflow/issues/1229
 [issue-1339]: https://github.com/illusion-tech/laneflow/issues/1339
 [issue-1737]: https://github.com/illusion-tech/laneflow/issues/1737
+[issue-1740]: https://github.com/illusion-tech/laneflow/issues/1740
 [issue-985]: https://github.com/illusion-tech/laneflow/issues/985
 [term-additional-check]: glossary.md#term-additional-check
 [term-alternative-test-execution]: glossary.md#term-alternative-test-execution
@@ -325,11 +352,13 @@ SSOT 写唯一事实来源；一般来源写事实来源。
 [term-experimental-variant]: glossary.md#term-experimental-variant
 [term-external-road-segment]: glossary.md#term-external-road-segment
 [term-fallback-path]: glossary.md#term-fallback-path
+[term-fault-injection]: glossary.md#term-fault-injection
 [term-file-digest-manifest]: glossary.md#term-file-digest-manifest
 [term-final-sort-key]: glossary.md#term-final-sort-key
 [term-individual-run]: glossary.md#term-individual-run
 [term-laneflow-traffic-runtime]: glossary.md#term-laneflow-traffic-runtime
 [term-measurement-record]: glossary.md#term-measurement-record
+[term-migration-delta-journal]: glossary.md#term-migration-delta-journal
 [term-outer-encoding-structure]: glossary.md#term-outer-encoding-structure
 [term-per-tick-timing-log]: glossary.md#term-per-tick-timing-log
 [term-placeholder-output]: glossary.md#term-placeholder-output

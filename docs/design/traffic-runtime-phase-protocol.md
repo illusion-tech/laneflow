@@ -128,7 +128,7 @@ TrafficWorld
 | `conflict_candidates`, `conflict_schedule`, `conflict_candidate_cells`, `conflict_candidate_downstream`                 | Workspace                                | 候选、顺序和候选资源输入                                                                                                                                                                                                           |
 | `conflict_cell_work`, `conflict_downstream_work`, `conflict_grants`, `conflict_motion_by_vehicle`                       | Workspace                                | 组合 reducer 工作集、grant 与 motion 定位                                                                                                                                                                                          |
 | `conflict_next_eligibility`, `conflict_passage_transitions`, `conflict_changed_owners`, `conflict_staged_decisions`     | Workspace                                | 拍后资格、实际资源转移、日志 owner 变化集与决策暂存                                                                                                                                                                                |
-| `migration_journal`, `migration_epoch`                                                                                  | Admin                                    | 日志内容随成功提交推进；epoch 只在武装事务时变化，不是 tick 序号                                                                                                                                                                   |
+| `migration_journal`, `migration_epoch`                                                                                  | Admin                                    | 日志内容随成功提交推进；epoch 只在开启日志时变化，不是 tick 序号                                                                                                                                                                   |
 
 原任务描述中的 `waiting_staged_events` 对应的现行统一字段是
 `staged_transition_events`；不恢复独立 Waiting 事件缓冲或兼容别名。
@@ -487,7 +487,7 @@ P7 内允许按现行依赖先提交 Conflict 转移、移除 Waiting 旧 member
   `observation_state_sequence`；`command_cursor`、`event_cursor`、world generation
   和 migration epoch 不因一次 tick 统一加一。`event_cursor` 仍只计切换事件批次，
   transition event batch 继续按 tick 标记。生命周期命令和观测导出各守原有合同。
-- `migration_journal` 武装后，每次成功 step 都记录已提交变化，零车辆变化仍有
+- `migration_journal` 开启后，每次成功 step 都记录已提交变化，零车辆变化仍有
   TICK 时钟帧。日志编码可在 P7 按预验证输入流式写入；不强制再保存一份全量 delta。
 - 迁移日志未开启时，可以省略日志专用的状态比较、路线定位和 delta 物化；车辆
   状态写回、资源提交及 tick/time 推进不依赖日志是否开启，不得一并跳过。
@@ -541,7 +541,7 @@ fresh replay 比较相同命令流产生的成功结果；经 snapshot 恢复的
 | 原子失败           | 现有分配故障点、grants 后和转移后故障、时间/计数耗尽及非法引用；对比所有 committed state、latest batches、日志和公开查询                     |
 | 首错               | 代表性的双错误组合，覆盖输入/时钟、Waiting/Conflict 准备和转移校验的跨阶段先后；不要求构造所有错误的笛卡尔积                                 |
 | 重试与回放         | 一次失败后重试 vs 同一拍初状态无故障执行；相同命令流的 fresh replay；snapshot/restore 后比较按现行映射归一化的逻辑身份                       |
-| 管理事务           | 日志未武装/武装/溢出、空变化 tick、Waiting/Conflict 变化的 catch-up；旧世界继续和候选失败的边界不变                                          |
+| 管理事务           | 日志未开启/已开启/溢出、空变化 tick、Waiting/Conflict 变化的 catch-up；旧世界继续和候选失败的边界不变                                        |
 | 生命周期与公开视图 | route/vehicle register、replace/despawn、park/unpark、restore/cutover、观测 session 失效；free list 与 live order 不因结构调整改变实例内结果 |
 | 资源成本           | 现有 Waiting/Conflict 暖机后零分配场景继续通过；其他路径无新增稳态分配/重分配或 retained 全量副本；停车到达等既有输出分配不被冒称原已零分配  |
 

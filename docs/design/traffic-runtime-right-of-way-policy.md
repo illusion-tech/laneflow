@@ -809,7 +809,7 @@ edge occurrence 序列，不能只比较仍可能相同的 boundaryIndex/pathEdg
 与车辆当前路径无关的 zone/stream/passage 插入不得因 dense ordinal 或表顺序变化丢失
 已有 reservation；迁移按 stream/zone StableId 找回 locator。相同 locator 的路径或
 entry/exit anchor 改变则原子拒绝，失败的 Prepare 必须保持旧 world、reservation 与日志
-武装状态不变且可重试。
+开启状态不变且可重试。
 
 已有 reservation 保留其既有 owner 和 acquired tick，不能按新规则重新授予。联合升版
 后还须保留授权终点的精确经过次数。以目标机动入口定位相对 hop，核验源与目标对应

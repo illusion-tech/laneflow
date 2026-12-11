@@ -42,7 +42,7 @@ pub fn perturb_edge_boundary_weight(root: &mut SharedNetworkRevision, index: usi
 /// 来源准备、比较器、来源复核与复算仍执行真实路径；不预制认证结果。
 ///
 /// # Panics
-/// 嵌套武装、空视图、认证使用不同根、比较次数不足或超量时 panic。
+/// 嵌套启用、空视图、认证使用不同根、比较次数不足或超量时 panic。
 pub fn with_root_comparisons<T>(
     root: &Arc<SharedNetworkRevision>,
     views: Vec<Arc<SharedNetworkRevision>>,

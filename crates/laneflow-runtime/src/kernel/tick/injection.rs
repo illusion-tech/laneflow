@@ -354,7 +354,7 @@ impl Drop for MotionNonfiniteGuard {
     }
 }
 
-/// 测试专用：按 Active 紧凑位置武装 P5 逐车 NonFiniteMotion 注入。
+/// 测试专用：按 Active 紧凑位置启用 P5 逐车 NonFiniteMotion 注入。
 #[cfg(test)]
 pub(crate) fn inject_motion_nonfinite(
     world_id: crate::WorldId,
@@ -368,7 +368,7 @@ pub(crate) fn inject_motion_nonfinite(
     )
 }
 
-/// 原子武装世界注入的复位守卫。
+/// 目标世界注入原子量的复位守卫。
 #[cfg(test)]
 pub(crate) struct MotionBoolGuard(&'static std::sync::atomic::AtomicU64, u64);
 
@@ -390,13 +390,13 @@ pub(super) fn swap_motion_world(
     )
 }
 
-/// 测试专用：武装世界下一次到达观察真实预留强制失败（#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次到达观察真实预留强制失败（#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_motion_arrival_reserve(world_id: crate::WorldId) -> MotionBoolGuard {
     swap_motion_world(&motion_injection::ARRIVAL_RESERVE_FAILURE_WORLD, world_id)
 }
 
-/// 测试专用：武装世界下一次结果槽位预留强制失败（冷态/增长回退测试，#792 按武装世界隔离）。
+/// 测试专用：令目标世界下一次结果槽位预留强制失败（冷态/增长回退测试，#792 按目标世界隔离）。
 #[cfg(test)]
 pub(crate) fn fail_motion_slot_reserve(world_id: crate::WorldId) -> MotionBoolGuard {
     swap_motion_world(&motion_injection::SLOT_RESERVE_FAILURE_WORLD, world_id)
@@ -439,7 +439,7 @@ pub(super) fn injected_step_failure(point: StepFailpoint) -> Result<(), StepErro
 }
 
 /// P5 任务侧错误/失败注入（进程级原子量，按世界身份 + Active 紧凑位置
-/// 武装；与 P2 的 preview_injection 相互独立，P2 融合首遍不会消费）。
+/// 启用；与 P2 的 preview_injection 相互独立，P2 融合首遍不会消费）。
 #[cfg(test)]
 pub(super) mod motion_injection {
     use std::sync::atomic::{AtomicU64, Ordering};

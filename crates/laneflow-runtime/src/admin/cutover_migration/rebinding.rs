@@ -15,7 +15,7 @@ use laneflow_static_contract::{
 use laneflow_static_network::{SharedIdentityIndex, SharedNetworkRevision};
 
 /// 切换暂存预留：分配失败统一收敛到 [`CutoverError::StagingAllocFailed`]，
-/// 由 Prepare 在解除日志武装后返回，旧世界保持可用。
+/// 由 Prepare 在关闭日志后返回，旧世界保持可用。
 pub(super) fn try_reserve_staging_exact<T>(
     values: &mut Vec<T>,
     capacity: usize,

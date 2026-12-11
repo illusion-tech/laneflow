@@ -722,7 +722,7 @@ pub(crate) fn conflict_scale_world_with_route_capacity(
 }
 
 /// 同 `conflict_scale_world_with_route_capacity`，但显式指定世界身份。
-/// 故障注入按世界身份隔离（#792）：武装注入的测试世界必须使用独占
+/// 故障注入按世界身份隔离（#792）：启用注入的测试世界必须使用独占
 /// 身份；同测试内需要快照对拍的多个世界共享同一身份。
 pub(crate) fn conflict_scale_world_with_identity(
     revision: Arc<SharedNetworkRevision>,

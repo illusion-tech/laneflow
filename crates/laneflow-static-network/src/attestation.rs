@@ -1439,12 +1439,12 @@ pub(crate) mod test_injection {
         }
     }
 
-    /// 武装来源准备阶段持续 panic（复算同样触发，用于同证据复算用例）。
+    /// 启用来源准备阶段持续 panic 注入（复算同样触发，用于同证据复算用例）。
     pub(crate) fn arm_source_preparation_panic() {
         SOURCE_PREPARATION_PANIC.with(|flag| flag.set(true));
     }
 
-    /// 武装来源准备阶段一次性 panic：首次触发后自动复位（用于复算恢复用例）。
+    /// 启用来源准备阶段一次性 panic 注入：首次触发后自动复位（用于复算恢复用例）。
     pub(crate) fn arm_source_preparation_panic_once() {
         SOURCE_PREPARATION_PANIC_ONCE.with(|flag| flag.set(true));
     }
@@ -1455,7 +1455,7 @@ pub(crate) mod test_injection {
         persistent || once
     }
 
-    /// 武装修订比较阶段 panic。
+    /// 启用修订比较阶段 panic 注入。
     pub(crate) fn arm_root_comparison_panic() {
         ROOT_COMPARISON_PANIC.with(|flag| flag.set(true));
     }

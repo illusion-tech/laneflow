@@ -248,13 +248,13 @@ pub(crate) enum DispatchEntry {
 }
 
 /// 完成顺序门等待的是线程调度事件而非性能；看门狗远超正常调度延迟，
-/// 只在门的武装前置被违反（单元数少于窗口）时触发并使失败响亮可见。
+/// 只在设定完成顺序的前提被违反（单元数少于窗口）时触发并使失败响亮可见。
 #[cfg(test)]
 const DISPATCH_ORDER_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 一次池分发的门状态：`schedule[i]` 是第 `i` 个放行的领取序号，窗口外单元
 /// （领取序号 ≥ 窗口长度）自然执行。窗口单元在放行前都由各自线程持有，
-/// 且武装时断言 `window < 参与线程数`，领取序靠前的单元被领取完毕前始终
+/// 且设定时断言 `window < 参与线程数`，领取序靠前的单元被领取完毕前始终
 /// 有空闲线程继续领取，因此任意置换都结构上无死锁。
 #[cfg(test)]
 struct DispatchOrderCall {
@@ -347,7 +347,7 @@ pub(crate) struct DispatchOrderCallLog {
     pub(crate) participating_threads: usize,
 }
 
-/// 武装状态：模式、窗口与逐调用日志；随拍经 `carry_hooks` 搬到池协调线程。
+/// 设定状态：模式、窗口与逐调用日志；随拍经 `carry_hooks` 搬到池协调线程。
 #[cfg(test)]
 struct DispatchOrderArm {
     mode: DispatchOrderMode,
@@ -361,7 +361,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// 复位完成顺序武装的守卫；Drop 后恢复自然调度。
+/// 复位完成顺序设定的守卫；Drop 后恢复自然调度。
 #[cfg(test)]
 pub(crate) struct DispatchOrderGuard;
 
@@ -372,9 +372,9 @@ impl Drop for DispatchOrderGuard {
     }
 }
 
-/// 测试专用：武装本线程后续整拍中 P2/P3/P5 的池分发完成顺序（#1278）。
+/// 测试专用：为本线程后续整拍强制设定 P2/P3/P5 的池分发完成顺序（#1278）。
 /// `threads` 是分发参与的池线程数；`window < threads` 保证窗口单元全部
-/// 被领取前始终有空闲线程继续领取（结构上无死锁）。武装前须确认场景
+/// 被领取前始终有空闲线程继续领取（结构上无死锁）。设定前须确认场景
 /// 在每个被门作用阶段都有不少于窗口的单元数，否则门内看门狗会终止等待。
 #[cfg(test)]
 pub(crate) fn force_dispatch_completion_order(
@@ -397,7 +397,7 @@ pub(crate) fn force_dispatch_completion_order(
     DispatchOrderGuard
 }
 
-/// 取走自武装以来每次池分发的完成顺序证据；未武装时为空。
+/// 取走自设定以来每次池分发的完成顺序证据；未设定时为空。
 #[cfg(test)]
 pub(crate) fn take_dispatch_order_calls() -> Vec<DispatchOrderCallLog> {
     DISPATCH_ORDER_ARM.with(|arm| {
@@ -415,7 +415,7 @@ pub(crate) fn take_dispatch_order_calls() -> Vec<DispatchOrderCallLog> {
     })
 }
 
-/// 分发入口（池协调线程）建门：未武装或本次调用单元数少于窗口时返回
+/// 分发入口（池协调线程）建门：未设定或本次调用单元数少于窗口时返回
 /// `None`（单元不足窗口的调用不换序也不记录，避免放行位指向不存在的
 /// 领取序号）。`units` 是本次调用的精确单元数（P3 为块数、P2 为迭代器
 /// 下界、P5 为票据总块数）。
