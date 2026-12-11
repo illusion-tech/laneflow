@@ -1362,6 +1362,7 @@ fn compile_regenerated(
             if let Some(readback) = connector_records.remove(&id) {
                 record.vehicles = readback.vehicles;
                 record.nominal_width_mm = readback.nominal_width_mm;
+                record.nominal_width_sweep = readback.nominal_width_sweep;
                 record.nominal_width_excursion = readback.nominal_width_excursion;
             }
             (id, record)
@@ -1580,6 +1581,7 @@ fn canonical_vehicle_bodies(
 struct ConnectorReadback {
     vehicles: BTreeMap<String, VehicleRecord>,
     nominal_width_mm: u32,
+    nominal_width_sweep: VehicleSweep,
     nominal_width_excursion: Option<Excursion>,
 }
 
@@ -1670,14 +1672,40 @@ fn verify_published_connectors(
         if !width_m.is_finite() || width_m <= 0.0 {
             return Err(invalid(path, "missing published connector width"));
         }
-        // 路幅越出可用路面时不拒绝，只记录。
-        let nominal_width_excursion = published.iter().fold(None, |found, (_, geometry, at)| {
-            SampledExcursion::join(
-                found,
-                surface.sample_width_excursion(geometry.points(), geometry.segments(), width_m),
-                *at,
-            )
-        });
+        // 路幅越出可用路面时不拒绝，只记录。取样采不到越出不等于没有越出，
+        // 所以先给出扫掠结论，只有结论不是留在路面内时才取样。
+        let mut nominal_width_sweep = VehicleSweep::Clear;
+        for (id, geometry, _) in &published {
+            let mut allowance = RECORD_WORK;
+            let sweep = match surface.certify_published_width(
+                geometry.points(),
+                geometry.segments(),
+                width_m,
+                &mut allowance,
+            ) {
+                Ok(()) => VehicleSweep::Clear,
+                Err(SweepRejection::OutsideSurface) => VehicleSweep::OutsideSurface,
+                Err(SweepRejection::Unproven | SweepRejection::WorkLimit) => VehicleSweep::Unproven,
+                Err(rejection) => {
+                    return Err(invalid(
+                        path,
+                        &format!("nominal width record on {id:?}: {rejection:?}"),
+                    ));
+                }
+            };
+            nominal_width_sweep = nominal_width_sweep.max(sweep);
+        }
+        let nominal_width_excursion = if nominal_width_sweep == VehicleSweep::Clear {
+            None
+        } else {
+            published.iter().fold(None, |found, (_, geometry, at)| {
+                SampledExcursion::join(
+                    found,
+                    surface.sample_width_excursion(geometry.points(), geometry.segments(), width_m),
+                    *at,
+                )
+            })
+        };
         let speed_m_s = f64::from(speed_mm_s) / 1_000.0;
         let mut rows = BTreeMap::new();
         for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
@@ -1767,6 +1795,7 @@ fn verify_published_connectors(
             ConnectorReadback {
                 vehicles: rows,
                 nominal_width_mm: (width_m * 1_000.0).round() as u32,
+                nominal_width_sweep,
                 nominal_width_excursion: excursion_record(nominal_width_excursion),
             },
         );
@@ -2146,6 +2175,7 @@ fn compare_replacements(
                     source_deviation,
                     vehicles: BTreeMap::new(),
                     nominal_width_mm: 0,
+                    nominal_width_sweep: VehicleSweep::default(),
                     nominal_width_excursion: None,
                 },
             ))

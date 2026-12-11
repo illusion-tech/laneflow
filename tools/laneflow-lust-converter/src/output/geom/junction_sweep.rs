@@ -13,6 +13,8 @@ const GUARD: f64 = 1.0e-8;
 const EXCURSION_OUTLINE_STEP_METERS: f64 = 0.25;
 /// 小于该距离的越出视为面与面接缝处的数值误差。
 const EXCURSION_TOLERANCE_METERS: f64 = 1.0e-6;
+/// 名义路幅的扫掠证明每侧内收的宽度。
+pub(crate) const WIDTH_PROOF_MARGIN_METERS: f64 = 0.01;
 const MAX_TIME_DEPTH: u8 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,8 +27,8 @@ pub(crate) enum SweepRejection {
     WorkLimit,
 }
 
-/// 沿已发布折弦取样得到的越出范围。只作记录，不是证明：姿态取每条弦的两端，
-/// 轮廓按固定间距取点。
+/// 沿已发布折弦取样得到的越出范围。只作记录，不是证明：姿态沿每条弦按固定间距
+/// 取点，轮廓也按固定间距取点，比间距窄的缺口可能采不到。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SampledExcursion {
     /// 首个越出姿态在折弦上的累计弧长，单位米。
@@ -266,6 +268,23 @@ impl<'a> SweepSurface<'a> {
         self.sample_excursion(points, segments, ChordBody::new(geometry, length_mm))
     }
 
+    /// 核验以折弦为轴、按给定宽度展开的路幅。每条弦扫过的整条带都须落在授权路面内。
+    /// 路幅与车道条带等宽，沿车道时两侧贴边，所以证明时每侧内收
+    /// [`WIDTH_PROOF_MARGIN_METERS`]，留给规范坐标的量化。
+    pub(crate) fn certify_published_width(
+        &self,
+        points: &[CanonicalPoint],
+        segments: &[SegmentGeometry],
+        width_m: f64,
+        work: &mut usize,
+    ) -> Result<(), SweepRejection> {
+        let proven = width_m - 2.0 * WIDTH_PROOF_MARGIN_METERS;
+        if !proven.is_finite() || proven <= 0.0 {
+            return Err(SweepRejection::InvalidInput);
+        }
+        self.published_chords(points, segments, ChordBody::band(proven), work)
+    }
+
     /// 取样估计以折弦为轴、按给定宽度展开的路幅越出路面的区间和最大越出量。
     pub(crate) fn sample_width_excursion(
         &self,
@@ -273,12 +292,7 @@ impl<'a> SweepSurface<'a> {
         segments: &[SegmentGeometry],
         width_m: f64,
     ) -> Option<SampledExcursion> {
-        let body = ChordBody {
-            half_length: 0.0,
-            half_width: width_m * 0.5,
-            center_offset: 0.0,
-        };
-        self.sample_excursion(points, segments, body)
+        self.sample_excursion(points, segments, ChordBody::band(width_m))
     }
 
     fn sample_excursion(
@@ -300,9 +314,15 @@ impl<'a> SweepSurface<'a> {
             if length > 0.0 && length.is_finite() && chord.is_finite() {
                 let forward = scale(tangent, 1.0 / length);
                 let left = [-forward[1], forward[0]];
-                for (end, at) in [(pair[0], station), (pair[1], station + chord)] {
+                let start = [f64::from(pair[0].x), f64::from(pair[0].z)];
+                let delta = sub([f64::from(pair[1].x), f64::from(pair[1].z)], start);
+                // 弦的两端之外，弦内部也按同一间距取姿态。
+                let steps = ((chord / EXCURSION_OUTLINE_STEP_METERS).ceil() as usize).max(1);
+                for step in 0..=steps {
+                    let fraction = step as f64 / steps as f64;
+                    let at = station + chord * fraction;
                     let center = add(
-                        [f64::from(end.x), f64::from(end.z)],
+                        add(start, scale(delta, fraction)),
                         scale(forward, body.center_offset),
                     );
                     let worst = outline
@@ -600,6 +620,15 @@ struct ChordBody {
 }
 
 impl ChordBody {
+    /// 没有长度、只有给定宽度的横截面。
+    fn band(width_m: f64) -> Self {
+        Self {
+            half_length: 0.0,
+            half_width: width_m * 0.5,
+            center_offset: 0.0,
+        }
+    }
+
     const CENTERLINE: Self = Self {
         half_length: 0.0,
         half_width: 0.0,
@@ -1063,14 +1092,64 @@ mod tests {
             None
         );
 
-        // 路面够宽时，只有车头伸出路面尽头的那些姿态越出。
+        // 路面够宽时，只有车头伸出路面尽头的那些姿态越出。车头在后轴前 3.6 m，
+        // 路面到 7 m 为止，弦内每 0.25 m 取一个姿态，从 3.5 m 起越出。
         let short = [road(-2.0, 7.0, 1.6)];
         let surface = SweepSurface::prepare(&short, &mut 200_000).expect("prepare surface");
         let body = surface
             .sample_vehicle_excursion(&points, &segments, CAR, 4_500)
             .expect("front overhang past the road end");
-        assert_eq!((body.from_m, body.to_m), (5.0, 5.0));
+        assert_eq!((body.from_m, body.to_m), (3.5, 5.0));
         assert!((body.max_m - 1.6).abs() < 1.0e-9, "{body:?}");
+    }
+
+    #[test]
+    fn a_notch_beside_the_chord_keeps_the_nominal_width_from_being_called_clear() {
+        // 0.65 m 的直弦，3.2 m 的路幅。路面在弦中段一侧有宽 0.25 m、深 0.125 m 的缺口，
+        // 没有碰到中心线，弦两端的横截面也都在路面内。
+        let notched = [vec![
+            [-1.0, -1.6],
+            [1.65, -1.6],
+            [1.65, 1.6],
+            [0.45, 1.6],
+            [0.45, 1.475],
+            [0.2, 1.475],
+            [0.2, 1.6],
+            [-1.0, 1.6],
+        ]];
+        let mut work = 200_000;
+        let surface = SweepSurface::prepare(&notched, &mut work).expect("prepare surface");
+        let (points, segments) = published(&[[0.0, 0.0, 0.0], [0.65, 0.0, 0.0]]);
+        assert_eq!(
+            surface.certify_published_centerline(&points, &segments, &mut work),
+            Ok(())
+        );
+        assert!(
+            surface
+                .certify_published_width(&points, &segments, 3.2, &mut work)
+                .is_err()
+        );
+        // 弦内部的姿态采到缺口，记录落在缺口所在的那一段。
+        let excursion = surface
+            .sample_width_excursion(&points, &segments, 3.2)
+            .expect("interior poses reach the notch");
+        assert!(
+            0.2 < excursion.from_m && excursion.to_m < 0.45,
+            "{excursion:?}"
+        );
+        assert!(excursion.max_m > 0.0);
+
+        // 没有缺口时路幅两侧只是贴边，证明成立。
+        let plain = [road(-1.0, 1.65, 1.6)];
+        let surface = SweepSurface::prepare(&plain, &mut work).expect("prepare surface");
+        assert_eq!(
+            surface.certify_published_width(&points, &segments, 3.2, &mut work),
+            Ok(())
+        );
+        assert_eq!(
+            surface.sample_width_excursion(&points, &segments, 3.2),
+            None
+        );
     }
 
     #[test]
