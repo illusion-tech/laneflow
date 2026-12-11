@@ -13,7 +13,7 @@ use crate::{
             JunctionTrialSource, SourceWindowBaseline, overlapping_attachments,
             qualify_full_network_source,
         },
-        model::{Signals, SpatialPackage, TrafficPackage, VehicleProfile},
+        model::{Signals, SpatialPackage, TrafficPackage},
     },
     sumo::{SUMO_ID_PREFIX, SumoNetwork},
 };
@@ -59,7 +59,6 @@ impl NetworkRegenerationSource<'_> {
 
         let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
         let mut extents = baseline.required_extents();
-        let profiles: Vec<_> = original.0.vehicle_profiles.iter().collect();
         let sites = self.departure_arrival_sites(&scope)?;
         let mut budgets = RegenerationBudgets::default();
         let mut plan_owner = |owner: &str, windows: &BTreeMap<&str, [f64; 2]>| {
@@ -74,7 +73,6 @@ impl NetworkRegenerationSource<'_> {
                 .plan_with_arrival_sites(
                     self.network,
                     direction,
-                    &profiles,
                     &paths,
                     input.source_speed_limit()?,
                     SearchConstraints::new(&sites, &mut budgets),
@@ -115,7 +113,6 @@ impl NetworkRegenerationSource<'_> {
         &self,
         witness: &FixedExternalContact,
         direction: GeometryDirectionProfile,
-        profiles: &[VehicleProfile],
     ) -> Result<Option<JunctionReplacement>> {
         let scope = self.scope()?;
         if !scope
@@ -157,12 +154,10 @@ impl NetworkRegenerationSource<'_> {
         }) {
             return Ok(None);
         }
-        let profiles: Vec<_> = profiles.iter().collect();
         let sites = self.departure_arrival_sites(&scope)?;
         input.plan_fixed_external(
             self.network,
             direction,
-            &profiles,
             input.source_speed_limit()?,
             &sites,
             witness,
