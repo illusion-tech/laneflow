@@ -811,7 +811,7 @@ fn attachment_stations(
             } else {
                 (attachment, arrival)
             };
-            supports_arrival_gap(points, &distances, before, after)
+            supports_arrival_gap(points, &distances, before, after, along)
         });
         if stations.is_empty() && exit_prefixes.is_none() {
             return Err(Error::SumoModel(format!(
@@ -904,12 +904,17 @@ fn source_arclength(points: &[[f64; 3]]) -> Vec<f64> {
     distances
 }
 
+/// 到达站位与接点之间须能留下长于规范弦下限的各段。来源折点距到达站位不足 101 mm 时，
+/// 外部车道的到达切点恢复会移去它，这里不把它算作一段的端点；发射和读回仍核对实际结果。
 fn supports_arrival_gap(
     points: &[[f64; 3]],
     distances: &[f64],
     before: JunctionStation,
     after: JunctionStation,
+    arrival_m: f64,
 ) -> bool {
+    const REMOVABLE_WITHIN_METERS: f64 = 0.101;
+
     let along = |station: JunctionStation| {
         let a = distances[station.chord];
         a + station.fraction * (distances[station.chord + 1] - a)
@@ -925,7 +930,10 @@ fn supports_arrival_gap(
                 .iter()
                 .zip(distances)
                 .filter_map(|(&point, &station)| {
-                    (low < station && station < high).then_some(point)
+                    (low < station
+                        && station < high
+                        && (station - arrival_m).abs() >= REMOVABLE_WITHIN_METERS)
+                        .then_some(point)
                 }),
         )
         .chain(std::iter::once(regeneration_anchor(points, after).point))
@@ -1302,6 +1310,7 @@ mod tests {
                 chord: 0,
                 fraction: 0.100_01
             },
+            0.0,
         ));
         assert!(supports_arrival_gap(
             &points,
@@ -1311,6 +1320,48 @@ mod tests {
                 chord: 0,
                 fraction: 0.101
             },
+            0.0,
+        ));
+    }
+
+    #[test]
+    fn arrival_site_next_to_a_source_vertex_still_leaves_room_for_the_attachment() {
+        // 到达站位在 5 m 处，下游的接点在车道末端。
+        let lane = |vertex: f64| {
+            [
+                [0.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [vertex, 0.0, 0.0],
+                [20.0, 0.0, 0.0],
+            ]
+        };
+        let arrival = JunctionStation {
+            chord: 1,
+            fraction: 0.0,
+        };
+        let end = JunctionStation {
+            chord: 2,
+            fraction: 1.0,
+        };
+        let supports = |vertex: f64| {
+            let points = lane(vertex);
+            supports_arrival_gap(&points, &source_arclength(&points), arrival, end, 5.0)
+        };
+        // 折点距到达站位 60 mm：到达切点恢复会移去它，不再挡住接点。
+        assert!(supports(5.06));
+        // 折点在 101 mm 之外时保留为一段的端点，两段都长于规范弦下限。
+        assert!(supports(5.15));
+        // 接点自己离到达站位不足一条规范弦时仍然不行。
+        let points = lane(5.06);
+        assert!(!supports_arrival_gap(
+            &points,
+            &source_arclength(&points),
+            arrival,
+            JunctionStation {
+                chord: 1,
+                fraction: 1.0,
+            },
+            5.0,
         ));
     }
 
