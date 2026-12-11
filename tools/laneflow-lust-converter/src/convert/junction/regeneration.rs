@@ -584,15 +584,14 @@ impl JunctionInput<'_> {
                                         fraction: exit_station.fraction - 0.025,
                                     },
                                 );
-                                if let Some(points) = synthesize_piecewise_turn(
+                                if let Some((curves, points)) = synthesize_piecewise_turn(
                                     start,
                                     reference.point,
                                     finish,
                                     direction,
                                     |curve, points| prove(curve, points, &mut turn_work),
                                 ) {
-                                    candidate =
-                                        Some((entry_station, exit_station, points, Vec::new()));
+                                    candidate = Some((entry_station, exit_station, points, curves));
                                     break;
                                 }
                             }

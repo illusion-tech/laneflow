@@ -1709,7 +1709,7 @@ fn verify_published_connectors(
                 };
                 published_sweep = published_sweep.max(sweep);
             }
-            // 分段转弯等没有单条设计曲线的连接，连续检查留作未证。
+            // 分段转弯逐段检查。没有保留设计曲线的连接，连续检查留作未证。
             let mut design_curve = if curves.is_empty() {
                 DesignCurveCheck::Unproven
             } else {
