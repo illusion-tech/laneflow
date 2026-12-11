@@ -146,3 +146,62 @@ fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
         );
     }
 }
+
+#[test]
+fn arrival_next_to_a_collinear_source_vertex_keeps_the_downstream_connection() {
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let (local, arrival) = trip(&["west", "ab"], 9_950..10_050, 20_000);
+    // 在到达点下游给共用车道加一个来源折点，落在到达点与下游路口的接点之间。
+    let convert = |offset_mm: u32, lateral: f64, direction_profile| {
+        let vertex = -10.0 + f64::from(arrival + offset_mm) / 1_000.0;
+        let network = parse_sumo_network_xml(&NETWORK.replace(
+            "shape=\"-10,0 10,0\"",
+            &format!("shape=\"-10,0 -5,0 {vertex},{lateral} 5,0 10,0\""),
+        ))
+        .unwrap();
+        convert_static_with_due(
+            &network,
+            &[],
+            &profiles,
+            std::slice::from_ref(&local),
+            &TopologyConvertOptions {
+                regenerate_junction_geometry: true,
+                direction_profile,
+                ..TopologyConvertOptions::default()
+            },
+            ReportSource::unverified_unknown(),
+        )
+    };
+    for direction_profile in [
+        GeometryDirectionProfile::Balanced2Deg,
+        GeometryDirectionProfile::Compact5Deg,
+    ] {
+        // 折点在 101 mm 之外，不需要调整。
+        let clear = convert(150, 0.0, direction_profile).unwrap();
+        verify_arrival(&clear, "ab_0", -10.0, arrival);
+        assert!(clear.topology.geometry_recovery.is_empty());
+
+        // 共线折点距到达点 60 mm：把它移到到达点上，车道形状不变。
+        let aligned = convert(60, 0.0, direction_profile).unwrap();
+        verify_arrival(&aligned, "ab_0", -10.0, arrival);
+        let record =
+            serde_json::to_value(&aligned.topology.geometry_recovery["sumo:ab_0"]).unwrap();
+        assert_eq!(record["arrivalKnot"]["collinearOffsetM"], 0.0, "{record}");
+        assert_eq!(
+            record["arrivalKnot"]["alignedKnots"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 折点偏出连线 20 mm 时不属共线，仍按原规则拒绝。
+        let error = convert(60, 0.02, direction_profile)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("DegenerateSegment"), "{error}");
+    }
+}
