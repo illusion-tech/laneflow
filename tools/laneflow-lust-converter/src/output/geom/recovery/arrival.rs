@@ -158,7 +158,7 @@ fn collinear_bound(points: &[Vec3]) -> f64 {
 }
 
 /// 把紧邻映射站位的原程序内点沿车道移到该站位上，端点弦的内侧端点也在其列。
-/// 只接受不改变规范几何的移动：新旧折点各自到对方折线的垂距都不超过量化界，
+/// 只接受在量化容差内近似共线的移动：新旧折点各自到对方折线的垂距都不超过量化界，
 /// 所以两端位置和端点弦方向不变，也不再与原程序比较拟合估计。
 pub(in crate::output) fn align_collinear(
     source: &[Vec3],
@@ -307,7 +307,7 @@ fn review(
     };
     let original_fit_m = fit(&old)?;
     let candidate_fit_m = fit(&new)?;
-    // 共线对齐不改变规范几何。估计器按整段对单条来源线段取上界，跨过来源折点时偏大，
+    // 共线对齐只在量化容差内改动折线。估计器按整段对单条来源线段取上界，跨过来源折点时偏大，
     // 这里只记录两份参照，不用它们否决。
     let unchanged = collinear_offset_m.is_some();
     if !unchanged && !candidate_fit_m.within(original_fit_m) {

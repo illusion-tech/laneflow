@@ -44,13 +44,16 @@ pub(crate) struct RegeneratedManeuver {
     pub(super) vehicles: BTreeMap<String, VehicleRecord>,
     /// 连接已发布的车道宽度。
     pub(super) nominal_width_mm: u32,
-    /// 以连接为轴、按车道宽度展开的路幅越出可用路面的范围。没有越出时省略。
+    /// 以连接为轴、按车道宽度展开的路幅沿已发布折弦扫掠的结论。
+    pub(super) nominal_width_sweep: VehicleSweep,
+    /// 路幅越出可用路面的范围。扫掠结论为留在路面内时省略；结论不是留在路面内
+    /// 而这里省略，只表示取样没有采到越出，不表示没有越出。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) nominal_width_excursion: Option<Excursion>,
 }
 
-/// 沿已发布折弦取样得到的越出范围。姿态取每条弦的两端，轮廓按固定间距取点，
-/// 属于估计。站位是参考点自该机动首条连接起点起算的弧长。
+/// 沿已发布折弦取样得到的越出范围。姿态沿每条弦按固定间距取点，轮廓同样按固定
+/// 间距取点，属于估计，最大越出量是下界。站位是参考点自该机动首条连接起点起算的弧长。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Excursion {
@@ -93,15 +96,16 @@ pub(crate) enum DesignCurveCheck {
     SteeringAngle,
 }
 
-/// 车身扫掠相对该机动可用路面的结论，按严重程度排序。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+/// 车身或名义路幅扫掠相对该机动可用路面的结论，按严重程度排序。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum VehicleSweep {
-    /// 车身全程留在可用路面内。
+    /// 全程留在可用路面内。
     Clear,
     /// 资料或额度不足，未能证明。
+    #[default]
     Unproven,
-    /// 已证明车身越出可用路面。
+    /// 已证明越出可用路面。
     OutsideSurface,
 }
 

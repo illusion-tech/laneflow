@@ -850,6 +850,8 @@ mod policy_gate_tests {
         };
         let straight = record(&artifacts);
         assert_eq!(straight["nominalWidthMm"], 3_200);
+        // 路幅与车道条带等宽，沿车道时两侧贴边，扫掠结论仍是留在路面内。
+        assert_eq!(straight["nominalWidthSweep"], "clear");
         assert!(straight.get("nominalWidthExcursion").is_none());
         let vehicle = &straight["vehicles"][profiles[0].id.as_str()];
         assert_eq!(vehicle["speedMmS"], 5_000);
@@ -890,8 +892,6 @@ mod policy_gate_tests {
         assert_eq!(vehicle["publishedExcursion"]["fromMm"], 0);
         assert_eq!(vehicle["publishedExcursion"]["toMm"], 38_000);
 
-        let crossing = xml.replace(
-            "length=\"24\" speed=\"5\" shape=\"-12,0 12,0\"",
         // 这个右转由三段曲线拼成。各段的控制点随连接保留，车型的连续检查照常执行。
         let turn = r#"<net>
               <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
@@ -912,6 +912,8 @@ mod policy_gate_tests {
         assert_eq!(vehicle["designCurve"], "steeringRate");
         assert_eq!(vehicle["publishedSweep"], "clear");
 
+        let crossing = xml.replace(
+            "length=\"24\" speed=\"5\" shape=\"-12,0 12,0\"",
             "length=\"29\" speed=\"5\" shape=\"-12,0 -7,0 -5,4 5,4 7,0 12,0\"",
         ).replace(
             "</net>",
