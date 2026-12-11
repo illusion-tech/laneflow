@@ -839,6 +839,51 @@ mod policy_gate_tests {
             convert(xml).expect("straight connection has a complete readback proof");
         assert_eq!(artifacts.junction_regeneration.len(), 1);
         compiled::checked_revision(&artifacts.network_lfca).expect("read accepted LFCA");
+        // 逐车型的记录随连接发布：直行连接上转向和车身都满足，路幅不越出。
+        let record = |artifacts: &crate::output::emit::TopologyArtifacts| {
+            serde_json::to_value(artifacts.junction_regeneration.values().next().unwrap()).unwrap()
+        };
+        let straight = record(&artifacts);
+        assert_eq!(straight["nominalWidthMm"], 3_200);
+        assert!(straight.get("nominalWidthExcursion").is_none());
+        let vehicle = &straight["vehicles"][profiles[0].id.as_str()];
+        assert_eq!(vehicle["speedMmS"], 5_000);
+        assert_eq!(vehicle["designCurve"], "clear");
+        assert_eq!(vehicle["publishedSweep"], "clear");
+        assert!(vehicle.get("publishedExcursion").is_none());
+
+        // 车身比车道宽时连接照常发布，越出的范围写入记录。
+        let mut wide = profiles.clone();
+        wide[0].geometry = Some(
+            RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 3.6,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        let (artifacts, _, _) = convert_network_packages(
+            &crate::sumo::parse_sumo_network_xml(xml).unwrap(),
+            &[],
+            &wide,
+            &options,
+            ReportSource::unverified_unknown(),
+            &Arrivals::default(),
+        )
+        .expect("vehicle evidence does not decide publication");
+        let vehicle = &record(&artifacts)["vehicles"][wide[0].id.as_str()];
+        assert_eq!(vehicle["designCurve"], "outsideSurface");
+        assert_eq!(vehicle["publishedSweep"], "outsideSurface");
+        // 车身每侧比车道带宽 0.2 m。连接从进口车道中点起，全长 38 m 的首尾都在车道带内。
+        assert_eq!(vehicle["publishedExcursion"]["maxMm"], 200);
+        assert_eq!(vehicle["publishedExcursion"]["fromMm"], 0);
+        assert_eq!(vehicle["publishedExcursion"]["toMm"], 38_000);
 
         let crossing = xml.replace(
             "length=\"24\" speed=\"5\" shape=\"-12,0 12,0\"",
