@@ -993,6 +993,7 @@ fn read_yield_passages<'a>(
     let lengths = revision.traffic().lane_lengths_millimetres();
     let vehicles = canonical_vehicle_bodies(traffic)?;
     let mut geometry = HashMap::new();
+    let mut shifts = HashMap::new();
     for gate in &traffic.signals.maneuver_gates {
         let id = &gate.maneuver_path_id;
         let path = traffic
@@ -1000,7 +1001,17 @@ fn read_yield_passages<'a>(
             .iter()
             .find(|path| path.id == *id)
             .ok_or_else(|| invalid(id, "gate has no maneuver"))?;
-        let keys = std::iter::once(edge_key(&path.entry_edge_id))
+        // 到达切点把进口车道拆成普通接续的片段，原车道键只对应门前的末片。
+        // 等候的车身可以跨过这些接缝，后轴也可能落在上游的片段上。储车长度和
+        // 门前的车身证明都从同一份前缀起算，前缀排在机动自己的边之前。
+        let approach = cuts.lane(&path.entry_edge_id);
+        let shift = u32::try_from(approach.len())
+            .map_err(|_| invalid(id, "conflict gate index overflow"))?;
+        shifts.insert(id.as_str(), shift);
+        let keys = approach
+            .iter()
+            .map(|cut| cut.key.clone())
+            .chain(std::iter::once(edge_key(&path.entry_edge_id)))
             .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
             .chain(std::iter::once(cuts.head_key(&path.exit_edge_id)));
         let edges = keys
@@ -1017,24 +1028,9 @@ fn read_yield_passages<'a>(
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        geometry.insert(id.as_str(), (edges, gate.transition_index + 1));
+        // 机动本地的边界下标加上前缀的片段数，才是这份边表里的下标。
+        geometry.insert(id.as_str(), (edges, gate.transition_index + 1 + shift));
     }
-    // 到达切点把进口车道拆成普通接续的片段，原车道键只对应门前的末片。
-    // 等候的车身可以跨过这些接缝，储车长度要把同一车道上游的片段计入。
-    let upstream_mm = |id: &str| -> Result<u64> {
-        let path = traffic
-            .maneuver_paths
-            .iter()
-            .find(|path| path.id == id)
-            .ok_or_else(|| invalid(id, "gate has no maneuver"))?;
-        let mut total = 0_u64;
-        for cut in cuts.lane(&path.entry_edge_id) {
-            let ordinal = edge_ordinal(&revision, &cut.key)
-                .ok_or_else(|| invalid(&cut.key, "missing LFCA entry fragment"))?;
-            total += u64::from(lengths[ordinal.index()]);
-        }
-        Ok(total)
-    };
     let mut remaining = 4_000_000;
     let resolve = |id| {
         geometry
@@ -1045,12 +1041,11 @@ fn read_yield_passages<'a>(
     for (yielding, priority) in pairs {
         let (yielding_edges, yielding_gate) = resolve(yielding)?;
         let (priority_edges, priority_gate) = resolve(priority)?;
-        let held_length: u64 = upstream_mm(yielding)?
-            + yielding_edges
-                .iter()
-                .take(*yielding_gate as usize)
-                .map(|edge| u64::from(edge.length_mm))
-                .sum::<u64>();
+        let held_length: u64 = yielding_edges
+            .iter()
+            .take(*yielding_gate as usize)
+            .map(|edge| u64::from(edge.length_mm))
+            .sum();
         if vehicles
             .iter()
             .any(|vehicle| u64::from(vehicle.length_mm) >= held_length)
@@ -1076,7 +1071,39 @@ fn read_yield_passages<'a>(
             &mut remaining,
         )?);
     }
+    // 证明用的边表带着进口车道的前缀。发布的锚点按机动自己的边编号。
+    for (conflict, (yielding, priority)) in conflicts.iter_mut().zip(pairs) {
+        localize_side(&mut conflict.yielding, shifts[yielding.as_str()])?;
+        localize_side(&mut conflict.priority, shifts[priority.as_str()])?;
+    }
     Ok(conflicts)
+}
+
+/// 把带前缀的边表里的锚点换回机动自己的编号。门后的通行段不会落在前缀上。
+fn localize_side(side: &mut super::junction_yield::ConflictSide<'_>, shift: u32) -> Result<()> {
+    use laneflow_compiler::road_editing::PathAnchorInput;
+
+    let id = side.path;
+    let outside = || {
+        invalid(
+            id,
+            "conflict passage reaches the approach before the maneuver",
+        )
+    };
+    for anchor in [&mut side.entry, &mut side.exit] {
+        match anchor {
+            PathAnchorInput::Gate(_) => {}
+            PathAnchorInput::EdgeBoundary { boundary_index } => {
+                *boundary_index = boundary_index.checked_sub(shift).ok_or_else(outside)?;
+            }
+            PathAnchorInput::Interior {
+                path_edge_index, ..
+            } => {
+                *path_edge_index = path_edge_index.checked_sub(shift).ok_or_else(outside)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn add_yield_policy(
