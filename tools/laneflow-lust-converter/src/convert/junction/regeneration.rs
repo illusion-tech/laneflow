@@ -201,7 +201,7 @@ impl JunctionInput<'_> {
         path_ids: &[&'p str],
         constraints: SearchConstraints<'_, 'p>,
     ) -> Result<Vec<JunctionReplacement>> {
-        let plan = self.search(network, direction, path_ids, constraints)?;
+        let plan = self.search_complete(network, direction, path_ids, constraints)?;
         if plan.rejected.is_empty() {
             return Ok(plan.replacements);
         }
@@ -211,6 +211,31 @@ impl JunctionInput<'_> {
             path_ids.len(),
             plan.rejected,
         )))
+    }
+
+    /// 供诊断统计使用：返回没有取得连接的机动。车道上没有可用接点时给出原因，否则给出
+    /// 候选因中心线越出可用路面、未能证明、输入无效和额度用尽而未通过的次数。
+    #[cfg(test)]
+    pub(super) fn survey<'p>(
+        &self,
+        network: &SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        path_ids: &[&'p str],
+        constraints: SearchConstraints<'_, 'p>,
+    ) -> Result<Vec<(&'p str, SurveyRejection)>> {
+        let plan = self.search_complete(network, direction, path_ids, constraints)?;
+        Ok(plan
+            .rejected
+            .into_iter()
+            .map(|(path, sweeps, _)| {
+                let [invalid, _, _, outside, unproven, work_limit] = sweeps.candidate_rejections;
+                let reason = match sweeps.attachment {
+                    Some(message) => Err(message),
+                    None => Ok([outside, unproven, invalid, work_limit]),
+                };
+                (path, reason)
+            })
+            .collect())
     }
 
     pub(super) fn plan_fixed_external(
@@ -239,6 +264,71 @@ impl JunctionInput<'_> {
         direction: laneflow_compiler::GeometryDirectionProfile,
         path_ids: &[&'p str],
         constraints: SearchConstraints<'_, 'p>,
+    ) -> Result<JunctionPlan<'p>> {
+        self.search_ordered(
+            network,
+            direction,
+            path_ids,
+            constraints,
+            CandidateOrder::Tuned,
+        )
+    }
+
+    /// 先按原顺序规划。路口内仍有机动没有连接时，按占用原车道最短的顺序重排一次；
+    /// 只有整个路口都取得连接才采用重排的结果，否则保留原顺序的结果。
+    fn search_complete<'p>(
+        &self,
+        network: &SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        path_ids: &[&'p str],
+        constraints: SearchConstraints<'_, 'p>,
+    ) -> Result<JunctionPlan<'p>> {
+        let SearchConstraints {
+            arrival_sites,
+            fixed_external,
+            budgets,
+        } = constraints;
+        let tuned = self.search_ordered(
+            network,
+            direction,
+            path_ids,
+            SearchConstraints {
+                arrival_sites,
+                fixed_external,
+                budgets: &mut *budgets,
+            },
+            CandidateOrder::Tuned,
+        )?;
+        if tuned.rejected.is_empty() || fixed_external.is_some() {
+            return Ok(tuned);
+        }
+        // 重排使用独立的额度，采用后才写回，原顺序用尽的额度不影响它。
+        let mut retry = RegenerationBudgets::default();
+        let nearest = self.search_ordered(
+            network,
+            direction,
+            path_ids,
+            SearchConstraints {
+                arrival_sites,
+                fixed_external,
+                budgets: &mut retry,
+            },
+            CandidateOrder::NearestFirst,
+        )?;
+        if !nearest.rejected.is_empty() {
+            return Ok(tuned);
+        }
+        budgets.0.extend(retry.0);
+        Ok(nearest)
+    }
+
+    fn search_ordered<'p>(
+        &self,
+        network: &SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
+        path_ids: &[&'p str],
+        constraints: SearchConstraints<'_, 'p>,
+        order: CandidateOrder,
     ) -> Result<JunctionPlan<'p>> {
         use crate::output::geom::{
             junction_curve::{
@@ -327,38 +417,71 @@ impl JunctionInput<'_> {
         let mut contact_work = 500_000;
         const NEAR_EXIT_PREFIXES: &[f64] = &[0.025, 0.05];
         for (path_id, maneuver, entry, exit, trial_surface, piecewise_turn) in pending {
-            let mut entry_stations = match departing.get(maneuver.entry.id.as_str()) {
-                Some(&station) => vec![station],
-                None => attachment_stations(
-                    maneuver.entry,
-                    &entry,
-                    constraints.arrival_sites.get(&maneuver.entry.id),
-                    true,
-                    false,
-                    None,
-                )?,
+            // 车道上的到达站位或原窗口不给接点留位置时，只有使用该车道的机动没有连接，
+            // 同一路口的其余机动照常规划。
+            let stations = (|| {
+                let mut entry_stations = match departing.get(maneuver.entry.id.as_str()) {
+                    Some(&station) => vec![station],
+                    None => attachment_stations(
+                        maneuver.entry,
+                        &entry,
+                        constraints.arrival_sites.get(&maneuver.entry.id),
+                        true,
+                        false,
+                        None,
+                    )?,
+                };
+                if self.fixed_departures.contains(&maneuver.path.entry_edge_id) {
+                    entry_stations.retain(|station| {
+                        station.chord + 2 == entry.len() && station.fraction == 1.0
+                    });
+                }
+                let mut exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
+                    Some(&station) => vec![station],
+                    None => attachment_stations(
+                        maneuver.exit,
+                        &exit,
+                        constraints.arrival_sites.get(&maneuver.exit.id),
+                        false,
+                        piecewise_turn,
+                        constraints.fixed_external.map(|_| NEAR_EXIT_PREFIXES),
+                    )?,
+                };
+                if let Some(&[_, latest]) = self.source_windows.get(&maneuver.path.entry_edge_id) {
+                    retain_source_window(
+                        &mut entry_stations,
+                        &entry,
+                        maneuver.entry,
+                        latest,
+                        true,
+                    )?;
+                }
+                if let Some(&[earliest, _]) = self.source_windows.get(&maneuver.path.exit_edge_id) {
+                    retain_source_window(
+                        &mut exit_stations,
+                        &exit,
+                        maneuver.exit,
+                        earliest,
+                        false,
+                    )?;
+                }
+                Ok::<_, Error>((entry_stations, exit_stations))
+            })();
+            let (entry_stations, exit_stations) = match stations {
+                Ok(stations) => stations,
+                Err(error) => {
+                    let remaining = constraints.budgets.0.entry(path_id).or_default().sweep_work;
+                    rejections.push((
+                        path_id,
+                        SweepResults {
+                            attachment: Some(error.to_string()),
+                            ..SweepResults::default()
+                        },
+                        remaining,
+                    ));
+                    continue;
+                }
             };
-            if self.fixed_departures.contains(&maneuver.path.entry_edge_id) {
-                entry_stations
-                    .retain(|station| station.chord + 2 == entry.len() && station.fraction == 1.0);
-            }
-            let mut exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
-                Some(&station) => vec![station],
-                None => attachment_stations(
-                    maneuver.exit,
-                    &exit,
-                    constraints.arrival_sites.get(&maneuver.exit.id),
-                    false,
-                    piecewise_turn,
-                    constraints.fixed_external.map(|_| NEAR_EXIT_PREFIXES),
-                )?,
-            };
-            if let Some(&[_, latest]) = self.source_windows.get(&maneuver.path.entry_edge_id) {
-                retain_source_window(&mut entry_stations, &entry, maneuver.entry, latest, true)?;
-            }
-            if let Some(&[earliest, _]) = self.source_windows.get(&maneuver.path.exit_edge_id) {
-                retain_source_window(&mut exit_stations, &exit, maneuver.exit, earliest, false)?;
-            }
             const PROOF_WORK_LIMIT: usize = 1_000_000;
             let mut sweeps = SweepResults::default();
             let ManeuverBudget { sweep_work: work } =
@@ -380,19 +503,37 @@ impl JunctionInput<'_> {
                 .iter()
                 .flat_map(|&entry| exit_stations.iter().map(move |&exit| (entry, exit)))
                 .collect();
-            // 先用两个入口弦的中点尝试保留出口，再尝试越过出口首弦。
-            // 同一对接点只试一次，其余候选保留旧顺序。
-            pairs.sort_by_key(|&(entry, exit)| {
-                if entry.fraction != 0.5 {
-                    2
-                } else if exit.chord == 0 && exit.fraction == 0.0 {
-                    0
-                } else if exit.chord == 1 && matches!(exit.fraction, 0.25 | 0.375) {
-                    1
-                } else {
-                    2
+            match order {
+                // 先用两个入口弦的中点尝试保留出口，再尝试越过出口首弦。
+                // 同一对接点只试一次，其余候选保留旧顺序。
+                CandidateOrder::Tuned => pairs.sort_by_key(|&(entry, exit)| {
+                    if entry.fraction != 0.5 {
+                        2
+                    } else if exit.chord == 0 && exit.fraction == 0.0 {
+                        0
+                    } else if exit.chord == 1 && matches!(exit.fraction, 0.25 | 0.375) {
+                        1
+                    } else {
+                        2
+                    }
+                }),
+                // 按占用原车道的长度从短到长：入口接点到车道末端的距离加上车道起点到
+                // 出口接点的距离。同长时保留原顺序。
+                CandidateOrder::NearestFirst => {
+                    let entry_stationing = source_arclength(&entry);
+                    let exit_stationing = source_arclength(&exit);
+                    let along = |stationing: &[f64], station: JunctionStation| {
+                        let start = stationing[station.chord];
+                        start + station.fraction * (stationing[station.chord + 1] - start)
+                    };
+                    let entry_length = entry_stationing[entry_stationing.len() - 1];
+                    let occupied = |&(entry, exit): &(JunctionStation, JunctionStation)| {
+                        entry_length - along(&entry_stationing, entry)
+                            + along(&exit_stationing, exit)
+                    };
+                    pairs.sort_by(|a, b| occupied(a).total_cmp(&occupied(b)));
                 }
-            });
+            }
             // 连接的几何资格只看规范中心线是否留在该机动的可用路面内，对所有车型相同。
             let mut prove = |curve: &Curve, points: &[[f64; 3]], work: &mut usize| {
                 if *work == 0 {
@@ -410,90 +551,130 @@ impl JunctionInput<'_> {
                 proof.is_ok()
             };
             let mut candidate = None;
-            // 分段搜索与单段共享原有总额度，先用最接近布局的站位。
-            if piecewise_turn && constraints.fixed_external.is_none() {
-                let allowance = (*work).min(4_000_000);
-                let mut turn_work = allowance;
-                for &(entry_station, exit_station) in pairs.iter().filter(|&&(entry, exit)| {
-                    (entry.fraction == 0.375 || single_entry) && exit.fraction == 0.575
-                }) {
-                    if turn_work == 0 {
-                        break;
+            // 原顺序先试分段转弯，重排时把它留作单段候选之后的后备。
+            let stages = match order {
+                CandidateOrder::Tuned => [Stage::Piecewise, Stage::Single],
+                CandidateOrder::NearestFirst => [Stage::Single, Stage::Piecewise],
+            };
+            for stage in stages {
+                match stage {
+                    Stage::Piecewise => {
+                        // 分段搜索与单段共享原有总额度，使用最接近布局的站位。
+                        if candidate.is_none()
+                            && piecewise_turn
+                            && constraints.fixed_external.is_none()
+                        {
+                            let allowance = (*work).min(4_000_000);
+                            let mut turn_work = allowance;
+                            for &(entry_station, exit_station) in
+                                pairs.iter().filter(|&&(entry, exit)| {
+                                    (entry.fraction == 0.375 || single_entry)
+                                        && exit.fraction == 0.575
+                                })
+                            {
+                                if turn_work == 0 {
+                                    break;
+                                }
+                                let start = regeneration_anchor(&entry, entry_station);
+                                let finish = regeneration_anchor(&exit, exit_station);
+                                let reference = regeneration_anchor(
+                                    &exit,
+                                    JunctionStation {
+                                        chord: exit_station.chord,
+                                        fraction: exit_station.fraction - 0.025,
+                                    },
+                                );
+                                if let Some(points) = synthesize_piecewise_turn(
+                                    start,
+                                    reference.point,
+                                    finish,
+                                    direction,
+                                    |curve, points| prove(curve, points, &mut turn_work),
+                                ) {
+                                    candidate =
+                                        Some((entry_station, exit_station, points, Vec::new()));
+                                    break;
+                                }
+                            }
+                            *work -= allowance - turn_work;
+                        }
                     }
-                    let start = regeneration_anchor(&entry, entry_station);
-                    let finish = regeneration_anchor(&exit, exit_station);
-                    let reference = regeneration_anchor(
-                        &exit,
-                        JunctionStation {
-                            chord: exit_station.chord,
-                            fraction: exit_station.fraction - 0.025,
-                        },
-                    );
-                    if let Some(points) = synthesize_piecewise_turn(
-                        start,
-                        reference.point,
-                        finish,
-                        direction,
-                        |curve, points| prove(curve, points, &mut turn_work),
-                    ) {
-                        candidate = Some((entry_station, exit_station, points, Vec::new()));
-                        break;
-                    }
-                }
-                *work -= allowance - turn_work;
-            }
-            let mut deferred = Vec::new();
-            for (entry_station, exit_station) in pairs {
-                if candidate.is_some()
-                    || *work == 0
-                    || (constraints.fixed_external.is_some() && contact_work == 0)
-                {
-                    break;
-                }
-                let start = regeneration_anchor(&entry, entry_station);
-                let finish = regeneration_anchor(&exit, exit_station);
-                let mut next = 0;
-                if let Some((curve, points)) =
-                    synthesize_from(start, finish, direction, &mut next, |curve, points| {
-                        prove(curve, points, work)
-                    })
-                {
-                    if constraints.fixed_external.is_some_and(|witness| {
-                        !witness.accepts(entry_station, exit_station, &points, &mut contact_work)
-                    }) {
-                        deferred.push((entry_station, exit_station, next));
-                        continue;
-                    }
-                    candidate = Some((entry_station, exit_station, points, vec![curve.controls()]));
-                    break;
-                }
-            }
-            // 先保留首轮按接点改选的顺序。首轮没有结果时，再核对接点相同的其他
-            // 曲线，沿用同一机动扫掠和邻道接触额度。
-            if let Some(witness) = constraints.fixed_external
-                && candidate.is_none()
-            {
-                for (entry_station, exit_station, mut next) in deferred {
-                    if *work == 0 || contact_work == 0 {
-                        break;
-                    }
-                    let start = regeneration_anchor(&entry, entry_station);
-                    let finish = regeneration_anchor(&exit, exit_station);
-                    if let Some((curve, points)) =
-                        synthesize_from(start, finish, direction, &mut next, |curve, points| {
-                            contact_work > 0
-                                && prove(curve, points, work)
-                                && witness.accepts(
+                    Stage::Single => {
+                        let mut deferred = Vec::new();
+                        for &(entry_station, exit_station) in &pairs {
+                            if candidate.is_some()
+                                || *work == 0
+                                || (constraints.fixed_external.is_some() && contact_work == 0)
+                            {
+                                break;
+                            }
+                            let start = regeneration_anchor(&entry, entry_station);
+                            let finish = regeneration_anchor(&exit, exit_station);
+                            let mut next = 0;
+                            if let Some((curve, points)) = synthesize_from(
+                                start,
+                                finish,
+                                direction,
+                                &mut next,
+                                |curve, points| prove(curve, points, work),
+                            ) {
+                                if constraints.fixed_external.is_some_and(|witness| {
+                                    !witness.accepts(
+                                        entry_station,
+                                        exit_station,
+                                        &points,
+                                        &mut contact_work,
+                                    )
+                                }) {
+                                    deferred.push((entry_station, exit_station, next));
+                                    continue;
+                                }
+                                candidate = Some((
                                     entry_station,
                                     exit_station,
                                     points,
-                                    &mut contact_work,
-                                )
-                        })
-                    {
-                        candidate =
-                            Some((entry_station, exit_station, points, vec![curve.controls()]));
-                        break;
+                                    vec![curve.controls()],
+                                ));
+                                break;
+                            }
+                        }
+                        // 先保留首轮按接点改选的顺序。首轮没有结果时，再核对接点相同的其他
+                        // 曲线，沿用同一机动扫掠和邻道接触额度。
+                        if let Some(witness) = constraints.fixed_external
+                            && candidate.is_none()
+                        {
+                            for (entry_station, exit_station, mut next) in deferred {
+                                if *work == 0 || contact_work == 0 {
+                                    break;
+                                }
+                                let start = regeneration_anchor(&entry, entry_station);
+                                let finish = regeneration_anchor(&exit, exit_station);
+                                if let Some((curve, points)) = synthesize_from(
+                                    start,
+                                    finish,
+                                    direction,
+                                    &mut next,
+                                    |curve, points| {
+                                        contact_work > 0
+                                            && prove(curve, points, work)
+                                            && witness.accepts(
+                                                entry_station,
+                                                exit_station,
+                                                points,
+                                                &mut contact_work,
+                                            )
+                                    },
+                                ) {
+                                    candidate = Some((
+                                        entry_station,
+                                        exit_station,
+                                        points,
+                                        vec![curve.controls()],
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -522,6 +703,25 @@ impl JunctionInput<'_> {
     }
 }
 
+/// 一条机动没有取得连接的原因：候选未通过的四项计数，或车道上没有可用接点的说明。
+#[cfg(test)]
+pub(super) type SurveyRejection = std::result::Result<[usize; 4], String>;
+
+/// 同一机动的候选按什么顺序尝试。
+#[derive(Clone, Copy)]
+enum CandidateOrder {
+    /// 为已核对的联合结果调定的顺序。
+    Tuned,
+    /// 占用原车道最短的接点在前。
+    NearestFirst,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Piecewise,
+    Single,
+}
+
 struct JunctionPlan<'p> {
     replacements: Vec<JunctionReplacement>,
     /// 机动、扫掠拒绝原因计数及剩余预算。
@@ -531,6 +731,8 @@ struct JunctionPlan<'p> {
 #[derive(Default)]
 struct SweepResults {
     candidate_rejections: [usize; 6],
+    /// 车道上没有可用接点的原因。此时没有候选可试。
+    attachment: Option<String>,
 }
 
 impl SweepResults {
@@ -558,6 +760,7 @@ impl std::fmt::Debug for SweepResults {
             .field("outside_surface", &self.candidate_rejections[3])
             .field("unproven", &self.candidate_rejections[4])
             .field("work_limit", &self.candidate_rejections[5])
+            .field("attachment", &self.attachment)
             .finish()
     }
 }
