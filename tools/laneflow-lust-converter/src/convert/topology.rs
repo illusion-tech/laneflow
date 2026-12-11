@@ -2046,6 +2046,70 @@ mod policy_gate_tests {
             }
         }
 
+        // 进口车道上的到达切点只把它拆成普通接续的片段，门和道路都没有动，
+        // 门前的等候空间不因切分而变小。
+        {
+            let source = crate::sumo::parse_sumo_network_xml(&cut_source).unwrap();
+            let topology = normalize_junctions(&source, &StubWeldGate::BlockedDomain).unwrap();
+            let binding = |from: &str, to: &str| {
+                topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
+            };
+            let streams = |arrivals: &Arrivals| {
+                let trial = JunctionTrial {
+                    junctions: &["sumo:J"],
+                    gate_points: Default::default(),
+                    yield_policy: Some(TrialYield {
+                        version: "fixture-v1",
+                        lead_ms: 5_000,
+                        lag_ms: 2_000,
+                        clearance_ms: 500,
+                    }),
+                    yield_pairs: vec![(binding("W", "E"), binding("S", "N"))],
+                    yield_gate_transitions: Default::default(),
+                    occupancy_pairs: Vec::new(),
+                    excluded_paths: Default::default(),
+                    continuation_paths: Default::default(),
+                    replacements: Vec::new(),
+                };
+                let (artifact, _, cuts, _) = convert_network_packages_inner(
+                    &source,
+                    &[],
+                    &profiles,
+                    &TopologyConvertOptions::default(),
+                    ReportSource::unverified_unknown(),
+                    arrivals,
+                    Some((&topology, trial)),
+                )
+                .expect("the yielding vehicle still waits on the same entry lane");
+                let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
+                (
+                    cuts.lane("sumo:W_0").len(),
+                    revision
+                        .traffic()
+                        .entity_counts()
+                        .count(EntityKind::ParticipantStream),
+                )
+            };
+            // 15 m 的进口车道在 14 m 处切开，原车道键只剩门前 1 m 的末片。
+            let entry_cut = Arrivals {
+                roads: [(
+                    "W".to_owned(),
+                    DestinationRoad {
+                        reference_lane: "W_0".to_owned(),
+                        length_mm: 15_000,
+                        vehicles_at: [(14_000, vec!["entry-cut".to_owned()])]
+                            .into_iter()
+                            .collect(),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                positions: vec![14_000],
+            };
+            assert_eq!(streams(&Arrivals::default()), (0, 2));
+            assert_eq!(streams(&entry_cut), (1, 2));
+        }
+
         assert_route_storage_between_source_gates(&grazing_source, &profiles);
 
         // 两路口的来源让行都位于入口，E 同时是 J 的出口和 K 的引道。
