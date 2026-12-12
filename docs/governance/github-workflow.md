@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-11"
+revised_date = "2026-12-12"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -314,10 +314,10 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   引用、无破折号分段、不超过 40 个字符）、`Refs` / `Closes`、必要时
   `BREAKING CHANGE:`，以及 AI 署名（禁止工具 `Co-authored-by`，`Harness:` /
   `Model:` 成对出现）。规则见 `../reference/commit-convention.md`。该 job 常驻执行不受路径门控制，同时承载
-  文档模型检查（`check-docs` 与 `doc_checks` 模块测试）、执行器/模型注册表校验
-  （`commit_harnesses` / `commit_models` 模块测试）与工具链钉版检查
+  文档模型检查（`check-docs` 与 `doc_checks` 模块测试）与工具链钉版检查
   （`check-toolchain-pinning` 与 `toolchain_pinning` 模块测试），因此 `xtask/data/**` 变更
-  不再触发重活（#1459）。
+  不再触发重活（#1459）。执行框架与模型目录随 `agent-run-registry` 依赖升级，按
+  `Cargo.lock` 变更运行完整检查。
 - `Markdown tables`：表格格式，只警告。
 - `Rust checks` 核对前置检查和并行的 `Rust default checks`、
   `Rust feature checks`。默认 job 执行 `cargo fmt`、

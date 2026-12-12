@@ -1776,9 +1776,8 @@ mod tests {
     fn xtask_data_files_are_not_applicable_and_yield_empty_tasks() {
         let workspace = fixture_workspace();
         for path in [
-            "xtask/data/model-registry.json",
-            "xtask/data/harness-registry.json",
             "xtask/data/doc-checks.toml",
+            "xtask/data/toolchain-pinning.toml",
         ] {
             assert_eq!(
                 workspace.package_of(path),

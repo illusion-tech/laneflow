@@ -63,11 +63,11 @@ jobs:
         shell: bash
         run: cargo test --locked -p xtask doc_checks
 
-      # 注册表数据的模块级校验测试（与 doc 域同模式：命令检查与它的测试同 job）。
+      # 豁免清单的模块级校验测试（与 doc 域同模式：命令检查与它的测试同 job）。
       # 测试二进制已由上一步编译，边际成本秒级；数据变更不再触发全量重活（#1459）。
-      - name: Test commit harness and model registries
+      - name: Test toolchain pinning checks
         shell: bash
-        run: cargo test --locked -p xtask -- commit_harnesses commit_models toolchain_pinning
+        run: cargo test --locked -p xtask toolchain_pinning
 
   markdown-tables:
     name: Markdown tables
@@ -119,7 +119,7 @@ jobs:
           filters: |
             rust:
               - 'crates/**'
-              # xtask 精确到 Rust 文件与 Cargo 清单（#1459）：xtask/data 的注册表
+              # xtask 精确到 Rust 文件与 Cargo 清单（#1459）：xtask/data 的豁免清单
               # 与文档检查数据由常驻 Commit message job 校验（命令检查 + 模块级
               # 测试），数据变更不再需要全量重活。crates/examples 维持目录级：
               # crate README 被 lib.rs 嵌入进 doctest，examples config/data 被

@@ -1,14 +1,13 @@
 //! 提交消息 trailer 与破坏性变更规则。
 //!
 //! 覆盖 `BREAKING CHANGE:`、`Refs:` / `Closes:`、受控键规范写法、未识别受控字段、
-//! AI 署名禁令、成对的 `Harness:` / `Model:` 注册表校验以及可选的 `Agent-Run:` 运行引用
+//! AI 署名禁令、成对的 `Harness:` / `Model:` 登记校验以及可选的 `Agent-Run:` 运行引用
 //! 校验；所有规则只消费 [`CommitDocument`]，直接通过 `doc.diagnostic_at(...)` 生成定位诊断。
 
 use crate::diagnostics::Diagnostic;
 
-use super::commit_harnesses;
-use super::commit_models;
 use super::document::{CommitDocument, GitTrailer, RawKeyedLine};
+use super::registered_ids;
 use super::title::title_has_breaking_bang;
 
 // 显示名与邮箱 local-part 按 ASCII 词边界匹配；不匹配域名，避免误伤 `@openai.com` 等人类地址（#933）。
@@ -360,7 +359,7 @@ fn harness_model_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
     }
     if let [position] = harness.as_slice()
         && !trailers[*position].value.is_empty()
-        && let Err(error) = commit_harnesses::validate_harness_id(&trailers[*position].value)
+        && let Err(error) = registered_ids::validate_harness_id(&trailers[*position].value)
     {
         errors.push(doc.diagnostic_at(
             trailers[*position].line,
@@ -370,7 +369,7 @@ fn harness_model_errors(doc: &CommitDocument) -> Vec<Diagnostic> {
     }
     if let [position] = model.as_slice()
         && !trailers[*position].value.is_empty()
-        && let Err(error) = commit_models::validate_model_id(&trailers[*position].value)
+        && let Err(error) = registered_ids::validate_model_id(&trailers[*position].value)
     {
         errors.push(doc.diagnostic_at(
             trailers[*position].line,

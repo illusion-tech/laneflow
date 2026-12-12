@@ -5,10 +5,9 @@
 //! 汇总各规则模块产出的通用 [`Diagnostic`] 并调用 `diagnostics` 渲染器。
 
 mod body;
-pub(crate) mod commit_harnesses;
-pub(crate) mod commit_models;
 mod document;
 mod git;
+mod registered_ids;
 mod title;
 mod trailers;
 
