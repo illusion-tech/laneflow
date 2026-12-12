@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-agent-run-telemetry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-11"
+revised_date = "2026-12-12"
 summary = "定义 AI Agent 运行归因与可信采集的数据契约：实体模型、Agent 运行边界与工作项关联、Agent-Run ID 格式、指标定义、去重不变量与主仓边界。"
 scope = "LaneFlow 提交运行引用（Agent-Run）与仓库外 Agent 运行采集、去重及按工作项/PR 汇总契约；不涉及交通仿真运行时。"
 applicability = "#applicability"
@@ -105,7 +105,7 @@ flowchart LR
 - `parent_run_id`：子 Agent 的记录与主 `Run` 同属一个执行框架会话时并入主 `Run`，
   不另建 `Run`；子 Agent 以独立 `Run` 记录时，通过该字段挂载到发起它的父 `Run`，形成
   有向无环树。顶层 `Run` 的 `parent_run_id` 为 `null`。
-- 环境快照元数据：`harness_id`（对应 [`xtask/data/harness-registry.json`][harness-registry]
+- 环境快照元数据：`harness_id`（[ART 执行框架目录][art-registry]中已登记的
   规范 ID）、`harness_version`、工作区起始基准提交 `base_oid`、技能与规则树摘要或版本、
   以及可选服务档位 `service_tier`。
 
@@ -444,10 +444,10 @@ $$
 - **检查边界**：即使在 `Agent-Run:` 接入后，该字段仍保持可选；采集覆盖率、`tok/s`、费用或
   外部数据仓上传均不作为 LaneFlow PR 或合并队列的阻断检查。
 
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/main/docs/registry.md
 [commit-convention]: ../reference/commit-convention.md
 [documentation-policy]: ../governance/documentation-policy.md
 [glossary]: ../reference/glossary.md
-[harness-registry]: ../../xtask/data/harness-registry.json
 [issue-1682]: https://github.com/illusion-tech/laneflow/issues/1682
 [issue-1683]: https://github.com/illusion-tech/laneflow/issues/1683
 [issue-1684]: https://github.com/illusion-tech/laneflow/issues/1684

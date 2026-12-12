@@ -266,7 +266,7 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
    ```
 
 3. 没有跟踪 Issue 时新建，写明：
-   - `harness_id`（见 `xtask/data/harness-registry.json`）、`harness_version`、入口形态
+   - `harness_id`（见 [ART 的执行框架目录][art-registry]）、`harness_version`、入口形态
      （`cli` / `desktop` / `ide` / `ide-extension` / `web`）与操作系统；
    - 已观测到的本地日志格式、OTel 导出能力或 CLI / SDK 接口；确认没有官方导出接口时注明；
    - 对照 `docs/design/agent-run-telemetry.md` 缺失的字段（token、effort、逐请求延迟、
@@ -286,5 +286,6 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
 [art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/skills/agent-run-tracker/SKILL.md
 [art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/skills/agent-run-tracker/references/ingestion.md
 [art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/skills/agent-run-tracker/references/reconciliation.md
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/docs/registry.md
 [art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries

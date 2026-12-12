@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-security-scanning"
 kind = "governance"
 status = "active"
-revised_date = "2026-11-07"
+revised_date = "2026-12-12"
 summary = "规定安全扫描的期望配置与发布边界。"
 scope = "LaneFlow 仓库的 Code Scanning、Secret Scanning、Dependabot 状态审计与公开发布阻断"
 applicability = "#applicability"
@@ -52,8 +52,8 @@ setup identity。冻结配置为：
   （CodeQL 侧只含 `.rs`——rust 库不含其他文件；CI 侧 tools 另含 Cargo 清单与
   锁文件及 tests/fixtures/evidence/licenses 内的嵌入与测试数据，xtask 另含
   Cargo 清单），依据全仓 100 目标编译期嵌入清点（#1293、#1298）。xtask/data
-  的注册表与文档检查数据不再触发重活：其校验由常驻 `Commit message` job 承载
-  （命令检查加 commit_harnesses / commit_models 模块级测试，#1459）。
+  的工具链钉版豁免清单与文档检查数据不再触发重活：其校验由常驻 `Commit message`
+  job 承载（命令检查加 toolchain_pinning / doc_checks 模块级测试，#1459）。
   `crates/**`、`examples/**` 维持目录级：crate README 被 lib.rs 嵌入进
   doctest，examples 的 config/data 被工具测试嵌入。另含 `fuzz/**`（CodeQL 的
   rust 库按仓库全部 Rust 文件构建，fuzz 独立包不在 workspace 但在扫描范围内）。
