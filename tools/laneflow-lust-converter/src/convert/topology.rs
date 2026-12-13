@@ -307,6 +307,28 @@ pub(crate) fn convert_network_packages(
     Ok((artifacts, health, cuts))
 }
 
+/// 与 [`convert_network_packages`] 相同，另外返回车道切分与路口接合的记录，
+/// 供制品读回后的独立校验把发布片段对回来源车道。
+pub(crate) fn convert_network_packages_with_splice(
+    network: &SumoNetwork,
+    tll_programs: &[SumoTlLogic],
+    vehicle_profiles: &[VehicleProfile],
+    options: &TopologyConvertOptions,
+    report_source: ReportSource,
+    arrivals: &Arrivals,
+) -> Result<(TopologyArtifacts, LaneCuts, Option<JunctionSplice>)> {
+    let (artifacts, _, cuts, splice) = convert_network_packages_inner(
+        network,
+        tll_programs,
+        vehicle_profiles,
+        options,
+        report_source,
+        arrivals,
+        None,
+    )?;
+    Ok((artifacts, cuts, splice))
+}
+
 /// 一个来源组：须联合重新生成的一组来源路口。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SourceGroup {

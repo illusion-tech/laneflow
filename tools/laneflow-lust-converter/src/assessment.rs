@@ -1,19 +1,20 @@
 //! 逐来源组核查。
 //!
 //! 整网转换在第一处拒绝停止，只能给出一个原因。这里把来源网络按来源组逐一裁出，
-//! 各自走一遍正式的转换流程，给出每个来源组的结果和拒绝类别。
+//! 各自走一遍正式的转换流程，给出每个来源组的结果和拒绝类别，并对转换成功的来源组
+//! 从制品读回车道几何，做独立于生成流程的校验。
 //!
 //! 结果只用于核查。裁剪后的网络缺少外围路口，跨来源组的车道对不参加核对，
 //! 所以转换成功的来源组数是整网结果的上界。
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use laneflow_static_network::SpatialBuildOption;
+use laneflow_static_network::{SharedNetworkRevision, SpatialBuildOption};
 use serde::Serialize;
 
 use crate::{
@@ -23,14 +24,25 @@ use crate::{
         arrival::Arrivals,
         inputs::VerifiedInputs,
         population::select_population,
-        routes::{compiled::checked_revision_with_spatial, validate_population_route_edges},
+        routes::{
+            compiled::{checked_revision_with_spatial, edge_ordinal_by_key},
+            validate_population_route_edges,
+        },
         topology::{
-            SourceGroup, TopologyConvertOptions, convert_network_packages, regeneration_groups,
+            SourceGroup, TopologyConvertOptions, convert_network_packages_with_splice,
+            regeneration_groups,
         },
     },
-    output::{emit::junction_regeneration::SourceControls, geom::ReportSource},
+    lane_checks::{self, Point},
+    output::{
+        emit::{
+            LaneCuts, SUMO_LANE_WIDTH_METERS, edge_key,
+            junction_regeneration::{JunctionSplice, SourceControls},
+        },
+        geom::ReportSource,
+    },
     source::recheck_source_revision,
-    sumo::{SUMO_ID_PREFIX, SumoNetwork, SumoTlLogic},
+    sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, SumoTlLogic},
     verify_source,
 };
 
@@ -66,6 +78,8 @@ pub struct GroupAssessmentOptions {
     /// 跳过来源控制检查，查看几何、交会与读回的结果。跳过后各组的制品不绑定让行，
     /// 只用于核查。只对重新生成的路口几何有意义。
     pub skip_source_controls: bool,
+    /// 外部车道的发布几何离来源折线的横向距离上限，单位毫米。给出后报告超限的车道数。
+    pub lane_deviation_limit_mm: Option<u32>,
 }
 
 /// 全部来源组的核查结果，按来源组的确定顺序排列。
@@ -77,6 +91,7 @@ pub struct GroupAssessment {
     junction_geometry: JunctionGeometry,
     source_controls: &'static str,
     summary: Summary,
+    lanes: LaneReport,
     groups: Vec<GroupOutcome>,
 }
 
@@ -95,6 +110,50 @@ struct Summary {
 struct Tally {
     groups: usize,
     maneuvers: usize,
+}
+
+/// 转换成功的来源组里，外部车道发布几何的独立校验结果。
+///
+/// 一条车道两端各属一个来源组，可能被读回两次，这里按车道标识合并，取较差的一次。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaneReport {
+    /// 读回了发布几何的外部车道数。
+    checked: usize,
+    /// 在制品里没有找到发布片段的外部车道数。
+    unresolved: usize,
+    /// 发布几何离来源折线的最大横向距离不小于各阈值的车道数。
+    deviation_at_least: BTreeMap<&'static str, usize>,
+    max_deviation_mm: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_mm: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    over_limit: Option<usize>,
+    /// 参加核对的车道对：同一道路的相邻车道，以及对向道路的内侧车道。
+    pairs_checked: usize,
+    /// 来源里路幅分离、发布后路幅重叠超过 10 mm 的车道对数。
+    new_overlaps: usize,
+    max_overlap_mm: u32,
+    /// 偏离不小于 50 mm 的车道，按车道标识排列。
+    deviations: Vec<LaneDeviation>,
+    overlaps: Vec<LaneOverlap>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaneDeviation {
+    lane: String,
+    deviation_mm: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaneOverlap {
+    lanes: [String; 2],
+    /// 来源里两条路幅之间的间隙。
+    source_gap_mm: u32,
+    /// 发布后两条路幅重叠的深度。
+    published_overlap_mm: u32,
 }
 
 /// 一个来源组的结果。
@@ -120,6 +179,15 @@ enum GroupResult {
     },
 }
 
+const DEVIATION_THRESHOLDS_MM: [(u32, &str); 4] = [
+    (50, "50mm"),
+    (300, "300mm"),
+    (500, "500mm"),
+    (1_000, "1000mm"),
+];
+/// 路幅重叠不超过这个深度不计为新增重叠，留给规范坐标的量化。
+const OVERLAP_TOLERANCE_MM: i64 = 10;
+
 impl GroupAssessment {
     /// 来源组总数。
     #[must_use]
@@ -140,6 +208,24 @@ impl GroupAssessment {
             .rejected
             .get(code.stable_name())
             .map_or(0, |tally| tally.groups)
+    }
+
+    /// 读回了发布几何的外部车道数。
+    #[must_use]
+    pub fn lanes_checked(&self) -> usize {
+        self.lanes.checked
+    }
+
+    /// 发布几何离来源折线的最大横向距离，单位毫米。
+    #[must_use]
+    pub fn max_lane_deviation_mm(&self) -> u32 {
+        self.lanes.max_deviation_mm
+    }
+
+    /// 来源里路幅分离、发布后路幅重叠的车道对数。
+    #[must_use]
+    pub fn new_lane_overlaps(&self) -> usize {
+        self.lanes.new_overlaps
     }
 }
 
@@ -186,6 +272,15 @@ pub(crate) struct Source<'a> {
     pub report_source: &'a ReportSource,
 }
 
+/// 一个来源组里读回的车道校验数据，合并前的原始行。
+#[derive(Default)]
+struct LaneRows {
+    deviations_mm: Vec<(String, u32)>,
+    unresolved: Vec<String>,
+    /// 车道对、来源路幅间隙、发布路幅间隙，单位毫米。负值是重叠。
+    gaps_mm: Vec<([String; 2], i64, i64)>,
+}
+
 pub(crate) fn assess_network(
     source: &Source<'_>,
     conversion: &TopologyConvertOptions,
@@ -213,7 +308,7 @@ pub(crate) fn assess_network(
         .map_or(1, usize::from)
         .min(groups.len().max(1));
     // 每个来源组独立转换，结果按来源组序号归位，与线程数和完成顺序无关。
-    let mut rows: Vec<GroupOutcome> = std::thread::scope(|threads| {
+    let mut rows: Vec<(GroupOutcome, LaneRows)> = std::thread::scope(|threads| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 threads.spawn(|| {
@@ -223,12 +318,16 @@ pub(crate) fn assess_network(
                         let Some(group) = groups.get(index) else {
                             break;
                         };
-                        rows.push(GroupOutcome {
-                            index,
-                            junctions: group.junctions.iter().cloned().collect(),
-                            maneuvers: group.maneuvers,
-                            result: assess_group(source, &conversion, group),
-                        });
+                        let (result, lanes) = assess_group(source, &conversion, group);
+                        rows.push((
+                            GroupOutcome {
+                                index,
+                                junctions: group.junctions.iter().cloned().collect(),
+                                maneuvers: group.maneuvers,
+                                result,
+                            },
+                            lanes,
+                        ));
                     }
                     rows
                 })
@@ -239,13 +338,15 @@ pub(crate) fn assess_network(
             .flat_map(|handle| handle.join().expect("assessment worker"))
             .collect()
     });
-    rows.sort_by_key(|outcome| outcome.index);
+    rows.sort_by_key(|(outcome, _)| outcome.index);
 
     let mut summary = Summary {
         groups: rows.len(),
         ..Summary::default()
     };
-    for outcome in &rows {
+    let mut lane_rows = Vec::with_capacity(rows.len());
+    let mut outcomes = Vec::with_capacity(rows.len());
+    for (outcome, lanes) in rows {
         summary.maneuvers += outcome.maneuvers;
         match &outcome.result {
             GroupResult::Converted { .. } => {
@@ -258,9 +359,11 @@ pub(crate) fn assess_network(
                 tally.maneuvers += outcome.maneuvers;
             }
         }
+        outcomes.push(outcome);
+        lane_rows.push(lanes);
     }
     Ok(GroupAssessment {
-        format_version: "0.1",
+        format_version: "0.2",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -269,15 +372,76 @@ pub(crate) fn assess_network(
             (_, SourceControls::SkippedForAssessment) => "skipped",
         },
         summary,
-        groups: rows,
+        lanes: lane_report(lane_rows, options.lane_deviation_limit_mm),
+        groups: outcomes,
     })
+}
+
+fn lane_report(rows: Vec<LaneRows>, limit_mm: Option<u32>) -> LaneReport {
+    let mut deviations: BTreeMap<String, u32> = BTreeMap::new();
+    let mut unresolved: HashSet<String> = HashSet::new();
+    let mut gaps: BTreeMap<[String; 2], (i64, i64)> = BTreeMap::new();
+    for group in rows {
+        for (lane, deviation) in group.deviations_mm {
+            let worst = deviations.entry(lane).or_default();
+            *worst = (*worst).max(deviation);
+        }
+        unresolved.extend(group.unresolved);
+        for (lanes, source_gap, published_gap) in group.gaps_mm {
+            let row = gaps.entry(lanes).or_insert((source_gap, published_gap));
+            if published_gap < row.1 {
+                *row = (source_gap, published_gap);
+            }
+        }
+    }
+    unresolved.retain(|lane| !deviations.contains_key(lane));
+    let overlaps: Vec<_> = gaps
+        .iter()
+        .filter(|(_, (source_gap, published_gap))| {
+            *source_gap >= 0 && *published_gap < -OVERLAP_TOLERANCE_MM
+        })
+        .map(|(lanes, (source_gap, published_gap))| LaneOverlap {
+            lanes: lanes.clone(),
+            source_gap_mm: u32::try_from(*source_gap).unwrap_or(u32::MAX),
+            published_overlap_mm: u32::try_from(-published_gap).unwrap_or(u32::MAX),
+        })
+        .collect();
+    LaneReport {
+        checked: deviations.len(),
+        unresolved: unresolved.len(),
+        deviation_at_least: DEVIATION_THRESHOLDS_MM
+            .iter()
+            .map(|&(threshold, name)| {
+                (
+                    name,
+                    deviations.values().filter(|&&d| d >= threshold).count(),
+                )
+            })
+            .collect(),
+        max_deviation_mm: deviations.values().copied().max().unwrap_or(0),
+        limit_mm,
+        over_limit: limit_mm.map(|limit| deviations.values().filter(|&&d| d > limit).count()),
+        pairs_checked: gaps.len(),
+        new_overlaps: overlaps.len(),
+        max_overlap_mm: overlaps
+            .iter()
+            .map(|row| row.published_overlap_mm)
+            .max()
+            .unwrap_or(0),
+        deviations: deviations
+            .into_iter()
+            .filter(|&(_, deviation)| deviation >= DEVIATION_THRESHOLDS_MM[0].0)
+            .map(|(lane, deviation_mm)| LaneDeviation { lane, deviation_mm })
+            .collect(),
+        overlaps,
+    }
 }
 
 fn assess_group(
     source: &Source<'_>,
     conversion: &TopologyConvertOptions,
     group: &SourceGroup,
-) -> GroupResult {
+) -> (GroupResult, LaneRows) {
     let mut network = source.network.clone();
     let junctions: Vec<&str> = group
         .junctions
@@ -304,7 +468,7 @@ fn assess_group(
 
     // 转换里的断言失败也只记在这个来源组上，其余来源组照常核查。
     let converted = catch_unwind(AssertUnwindSafe(|| {
-        let (artifacts, _, _) = convert_network_packages(
+        let (artifacts, cuts, splice) = convert_network_packages_with_splice(
             &network,
             &programs,
             source.profiles,
@@ -312,36 +476,206 @@ fn assess_group(
             source.report_source.clone(),
             &arrivals,
         )?;
-        checked_revision_with_spatial(
+        let revision = checked_revision_with_spatial(
             &artifacts.network_lfca,
             SpatialBuildOption::RetainAvailable,
         )?;
-        Ok::<_, crate::Error>(artifacts.counts.maneuver_paths)
+        let lanes = check_lanes(&network, &revision, &cuts, splice.as_ref())?;
+        Ok::<_, crate::Error>((artifacts.counts.maneuver_paths, lanes))
     }));
     match converted {
-        Ok(Ok(published_maneuvers)) => GroupResult::Converted {
-            published_maneuvers,
-        },
+        Ok(Ok((published_maneuvers, lanes))) => (
+            GroupResult::Converted {
+                published_maneuvers,
+            },
+            lanes,
+        ),
         Ok(Err(error)) => {
             let (code, subjects) = error.rejection();
+            (
+                GroupResult::Rejected {
+                    code,
+                    subjects: subjects.to_vec(),
+                    message: error.to_string(),
+                },
+                LaneRows::default(),
+            )
+        }
+        Err(panic) => (
             GroupResult::Rejected {
-                code,
-                subjects: subjects.to_vec(),
-                message: error.to_string(),
+                code: RejectionCode::Unclassified,
+                subjects: Vec::new(),
+                message: format!(
+                    "conversion panicked: {}",
+                    panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("no message")
+                ),
+            },
+            LaneRows::default(),
+        ),
+    }
+}
+
+/// 把来源组里每条外部车道的发布片段从制品读回，量它离来源的偏离，并核对
+/// 同一道路的相邻车道和对向道路的内侧车道之间的路幅间隙。
+fn check_lanes(
+    network: &SumoNetwork,
+    revision: &SharedNetworkRevision,
+    cuts: &LaneCuts,
+    splice: Option<&JunctionSplice>,
+) -> Result<LaneRows> {
+    let origin = network.location.canonical_origin()?;
+    let geometry = revision.spatial().and_then(|spatial| spatial.lane_pose());
+    let published_edge = |key: &str| -> Option<Vec<Point>> {
+        let points = geometry?
+            .lane_geometry(edge_ordinal_by_key(revision, key)?)?
+            .points();
+        Some(
+            points
+                .iter()
+                .map(|point| [f64::from(point.x), f64::from(point.z)])
+                .collect(),
+        )
+    };
+    // 一条来源车道的发布片段：到达站位切出的各段，以及路口重新生成后保留的各段。
+    let mut retained: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (fragment, part) in splice.iter().flat_map(|splice| &splice.source_parts) {
+        retained
+            .entry(part.lane.as_str())
+            .or_default()
+            .push(fragment.as_str());
+    }
+    let fragments = |lane_id: &str| -> Vec<Vec<Point>> {
+        let mut holders = vec![lane_id];
+        holders.extend(retained.get(lane_id).into_iter().flatten().copied());
+        let mut keys: Vec<String> = Vec::new();
+        for holder in holders {
+            keys.extend(cuts.lane(holder).iter().map(|cut| cut.key.clone()));
+            keys.push(edge_key(holder));
+        }
+        keys.sort();
+        keys.dedup();
+        keys.iter().filter_map(|key| published_edge(key)).collect()
+    };
+
+    struct Checked<'a> {
+        lane: &'a SumoLane,
+        source: Vec<Point>,
+        published: Vec<Vec<Point>>,
+        width_m: f64,
+    }
+    let mut rows = LaneRows::default();
+    let mut checked: Vec<Checked<'_>> = Vec::new();
+    for lane in network.lanes.iter().filter(|lane| !lane.function_internal) {
+        let id = lane.laneflow_id();
+        let published = fragments(&id);
+        if published.is_empty() {
+            rows.unresolved.push(id);
+            continue;
+        }
+        let source = lane
+            .shape
+            .iter()
+            .map(|&point| {
+                network
+                    .location
+                    .canonical_point(origin, point)
+                    .map(|[x, _, z]| [x, z])
+            })
+            .collect::<Result<Vec<Point>>>()?;
+        let deviation = lane_checks::lateral_deviation(&published, &source);
+        rows.deviations_mm.push((id, millimetres(deviation)));
+        checked.push(Checked {
+            lane,
+            source,
+            published,
+            width_m: lane
+                .width
+                .map(|width| width.to_f64())
+                .transpose()?
+                .unwrap_or(SUMO_LANE_WIDTH_METERS),
+        });
+    }
+
+    let ends: HashMap<&str, (Option<&str>, Option<&str>)> = network
+        .edges
+        .iter()
+        .map(|edge| {
+            (
+                edge.id.as_str(),
+                (
+                    edge.from_junction_id.as_deref(),
+                    edge.to_junction_id.as_deref(),
+                ),
+            )
+        })
+        .collect();
+    let mut by_road: BTreeMap<&str, Vec<&Checked<'_>>> = BTreeMap::new();
+    for row in &checked {
+        by_road
+            .entry(row.lane.edge_id.as_str())
+            .or_default()
+            .push(row);
+    }
+    for lanes in by_road.values_mut() {
+        lanes.sort_by_key(|row| row.lane.index);
+    }
+    let mut pairs: Vec<[&Checked<'_>; 2]> = Vec::new();
+    for (road, lanes) in &by_road {
+        pairs.extend(
+            lanes
+                .windows(2)
+                .filter(|pair| pair[0].lane.index + 1 == pair[1].lane.index)
+                .map(|pair| [pair[0], pair[1]]),
+        );
+        // 对向道路只取一次，并且只比较两侧最内侧的车道。
+        let Some(&(Some(from), Some(to))) = ends.get(road) else {
+            continue;
+        };
+        for (other, opposite) in &by_road {
+            if road < other
+                && ends.get(other) == Some(&(Some(to), Some(from)))
+                && let (Some(a), Some(b)) = (lanes.last(), opposite.last())
+            {
+                pairs.push([a, b]);
             }
         }
-        Err(panic) => GroupResult::Rejected {
-            code: RejectionCode::Unclassified,
-            subjects: Vec::new(),
-            message: format!(
-                "conversion panicked: {}",
-                panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                    .unwrap_or("no message")
-            ),
-        },
+    }
+    for [a, b] in pairs {
+        let reach = (a.width_m + b.width_m) * 0.5;
+        let source_gap = lane_checks::min_distance(
+            std::slice::from_ref(&a.source),
+            std::slice::from_ref(&b.source),
+        ) - reach;
+        let published_gap = lane_checks::min_distance(&a.published, &b.published) - reach;
+        let mut lanes = [a.lane.laneflow_id(), b.lane.laneflow_id()];
+        lanes.sort();
+        rows.gaps_mm.push((
+            lanes,
+            signed_millimetres(source_gap),
+            signed_millimetres(published_gap),
+        ));
+    }
+    Ok(rows)
+}
+
+fn millimetres(metres: f64) -> u32 {
+    // 偏离量非负；无法计算时记为最大值，使它出现在报告里。
+    if metres.is_finite() {
+        (metres * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+    } else {
+        u32::MAX
+    }
+}
+
+fn signed_millimetres(metres: f64) -> i64 {
+    if metres.is_finite() {
+        (metres * 1_000.0).round() as i64
+    } else {
+        i64::MAX
     }
 }
 
@@ -485,6 +819,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn converted_groups_have_their_external_lanes_read_back_and_checked() {
+        // 沿用来源的路口内部车道时两个路口都能转换，四条直线车道都贴着来源。
+        let source = assess_with(GroupAssessmentOptions {
+            junction_geometry: JunctionGeometry::Source,
+            lane_deviation_limit_mm: Some(10),
+            ..GroupAssessmentOptions::default()
+        });
+        assert_eq!(source.converted_groups(), 2);
+        assert_eq!(source.lanes_checked(), 6);
+        assert!(source.max_lane_deviation_mm() <= 1);
+        assert_eq!(source.new_lane_overlaps(), 0);
+        let report = serde_json::to_value(&source).expect("report");
+        assert_eq!(report["junctionGeometry"], "source");
+        assert_eq!(report["sourceControls"], "notApplicable");
+        assert_eq!(report["lanes"]["unresolved"], 0);
+        assert_eq!(report["lanes"]["limitMm"], 10);
+        assert_eq!(report["lanes"]["overLimit"], 0);
+        assert_eq!(report["lanes"]["deviationAtLeast"]["50mm"], 0);
+        assert!(
+            report["lanes"]["deviations"]
+                .as_array()
+                .expect("rows")
+                .is_empty()
+        );
+
+        // 重新生成时只有转换成功的来源组参加车道校验。
+        let regenerated = assess(false);
+        assert_eq!(regenerated.converted_groups(), 1);
+        assert_eq!(regenerated.lanes_checked(), 2);
+        assert!(regenerated.max_lane_deviation_mm() <= 1);
+        let report = serde_json::to_value(&regenerated).expect("report");
+        assert!(report["lanes"].get("limitMm").is_none());
+    }
+
     /// 固定来源上的逐来源组基线。数字只应随转换器的改进增加。
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
@@ -550,5 +919,53 @@ mod tests {
         for code in controls.map(|(code, _)| code) {
             assert_eq!(skipped.rejected_groups(code), 0, "{code:?}");
         }
+    }
+
+    /// 固定来源上沿用来源路口几何时的车道校验基线：偏离和重叠的数字只应随转换器的
+    /// 改进减少。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_source_junction_lane_baseline() {
+        let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let report = assess_groups(
+            &source,
+            GroupAssessmentOptions {
+                direction_profile: DirectionProfile::Compact5Deg,
+                junction_geometry: JunctionGeometry::Source,
+                lane_deviation_limit_mm: Some(500),
+                ..GroupAssessmentOptions::default()
+            },
+        )
+        .expect("fixed LuST assessment");
+        assert_eq!(
+            (
+                report.summary.converted_groups,
+                report.summary.converted_maneuvers
+            ),
+            (869, 4_942)
+        );
+        for (code, groups) in [
+            (RejectionCode::RecoveryExhausted, 814),
+            (RejectionCode::LaneNotEmittable, 302),
+            (RejectionCode::Validation, 7),
+            (RejectionCode::Unclassified, 0),
+        ] {
+            assert_eq!(report.rejected_groups(code), groups, "{code:?}");
+        }
+        let lanes = &report.lanes;
+        assert_eq!((lanes.checked, lanes.unresolved), (4_743, 0));
+        assert_eq!(
+            lanes.deviation_at_least,
+            BTreeMap::from([
+                ("50mm", 3_907),
+                ("300mm", 2_386),
+                ("500mm", 1_536),
+                ("1000mm", 577),
+            ])
+        );
+        assert_eq!(lanes.max_deviation_mm, 36_699);
+        assert_eq!(lanes.over_limit, Some(1_530));
+        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (2_892, 712));
+        assert_eq!(lanes.max_overlap_mm, 3_200);
     }
 }

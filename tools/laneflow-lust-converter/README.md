@@ -68,11 +68,20 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
 - `code` 是拒绝类别的稳定名称，以 `LF-LUST-` 开头。没有登记类别的报错归入
   `LF-LUST-UNCLASSIFIED`。每个来源组只记第一处拒绝。
 
+- `lanes` 是外部车道的独立校验。转换成功的来源组从制品读回每条外部车道的发布点列，
+  与来源折线比较，不依赖生成这些点列的代码。它给出读回的车道数、发布几何离来源的
+  最大横向距离不小于 50 mm、300 mm、500 mm、1 m 的车道数和最大值，以及来源里路幅
+  分离、发布后路幅重叠超过 10 mm 的车道对。参加核对的车道对是同一道路的相邻车道和
+  对向道路的内侧车道。`deviations` 列出偏离不小于 50 mm 的车道，`overlaps` 列出新增
+  重叠的车道对。
+
 `--skip-source-controls` 跳过来源控制检查，用来在来源控制尚不能表达时查看几何、交会
 与读回的结果。跳过后各组的制品不绑定让行，只在内存中核查，不写出。
 
 `--junction-geometry source` 沿用来源的路口内部车道，不重新生成，用来取得现行发射
-逻辑下各来源组的结果；缺省为 `regenerated`。
+逻辑下的车道校验数字；缺省为 `regenerated`。`--lane-deviation-limit-mm <毫米>` 给出
+偏离上限后，`lanes` 另外报告超限的车道数。偏离在发布顶点和各弦中点上取值，是真实
+最大值的下界。
 
 结果只用于核查，不是验收：各来源组单独转换，跨来源组的车道对不参加核对，裁剪后的
 网络缺少外围路口，所以转换成功的来源组数是整网结果的上界。单个来源组被拒不影响
@@ -97,10 +106,13 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored lust
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_lust_population_source_regression
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_passenger_material_round_trips_in_a_controlled_junction
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_group_assessment
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_source_junction_lane_baseline
 ```
 
 `fixed_lust_group_assessment` 记录显式 5° 下逐来源组核查的基线：转换成功的来源组数和各
-拒绝类别下的来源组数。转换器改进后在同一个改动里更新这些数字。
+拒绝类别下的来源组数。`fixed_lust_source_junction_lane_baseline` 记录沿用来源路口几何时
+车道校验的基线：偏离各阈值的车道数、最大偏离和新增重叠的车道对数。转换器改进后在同一个
+改动里更新这些数字。
 
 人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
 的整条行程和原始道路。该车使用来源车型 `passenger1`，在 `--32338_0` 的来源位置为
