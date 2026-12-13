@@ -263,3 +263,44 @@ fn benchmark_rendering(values: &[ExactDecimal]) {
         );
     }
 }
+
+#[test]
+fn malformed_tokens_report_which_part_is_wrong_with_the_trimmed_source_text() {
+    use crate::sumo::SourceFault;
+
+    let fault = |raw: &str| {
+        ExactDecimal::from_str(raw)
+            .expect_err(raw)
+            .source_fault()
+            .cloned()
+    };
+    let token = |text: &str| text.to_owned();
+    assert_eq!(fault("  "), Some(SourceFault::DecimalEmpty));
+    assert_eq!(
+        fault(" 1e3 "),
+        Some(SourceFault::DecimalCharacters {
+            token: token("1e3")
+        })
+    );
+    assert_eq!(
+        fault(".5"),
+        Some(SourceFault::DecimalIntegerPart { token: token(".5") })
+    );
+    assert_eq!(
+        fault("1.2.3"),
+        Some(SourceFault::DecimalFractionalPart {
+            token: token("1.2.3")
+        })
+    );
+    assert_eq!(
+        fault("0.1234567890123456789"),
+        Some(SourceFault::DecimalScaleTooLarge {
+            token: token("0.1234567890123456789")
+        })
+    );
+    let huge = "9".repeat(40);
+    assert_eq!(
+        fault(&huge),
+        Some(SourceFault::DecimalMagnitude { token: huge })
+    );
+}
