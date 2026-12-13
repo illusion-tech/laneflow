@@ -942,7 +942,8 @@ fn add_edges<'a>(
                     )
                 } else {
                     if !matches!(mode, RecoveryMode::Network) {
-                        return Err(Error::SumoModel(full));
+                        return Err(Error::SumoModel(full)
+                            .rejected(crate::RejectionCode::LaneNotEmittable, [edge.id.as_str()]));
                     }
                     // 同分量的其余失败边复用整组终验过的程序。
                     if !recovered.contains_key(&edge.id) {
@@ -955,7 +956,12 @@ fn add_edges<'a>(
                             &edge.id,
                             &mut joint,
                         )
-                        .map_err(|why| Error::SumoModel(format!("{full}; S1: {why}")))?;
+                        .map_err(|why| {
+                            Error::SumoModel(format!("{full}; S1: {why}")).rejected(
+                                crate::RejectionCode::LaneNotEmittable,
+                                [edge.id.as_str()],
+                            )
+                        })?;
                         for (id, choice) in assignment {
                             if let Some(existing) = recovered.get(&id)
                                 && (existing.observation != choice.observation

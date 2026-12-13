@@ -43,6 +43,8 @@ cargo run -p laneflow-lust-converter -- verify-source --source-dir <LuSTScenario
 cargo run -p laneflow-lust-converter -- convert --config <toml>
 
 cargo run --release -p laneflow-lust-converter -- audit-routes --source-dir <LuSTScenario根目录>
+
+cargo run --release -p laneflow-lust-converter -- assess-groups --source-dir <LuSTScenario根目录> --direction-profile 5deg
 ```
 
 `audit-routes` 先按固定人口的全部到达位置编译路网，再逐车展开、核对稳定窗口并在同一
@@ -55,6 +57,26 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
 `--step-ms <毫秒>` 指定宿主步长（默认 16）。如果世界无法安装，报告以
 `world_install_error` 给出原因，仍逐条计算静态展开。若完整 LFCA 无法编译或加载，
 命令在标准错误中给出前置失败原因，标准输出为空。正式制品仍通过 `convert` 交付。
+
+`assess-groups` 逐来源组核查全网路口重新生成。可执行转换在第一处拒绝停止，只给出一个
+原因；这个命令把来源网络按来源组逐一裁出，各自走一遍相同的转换流程。JSON 写到标准输出：
+
+- `summary` 给出来源组数、机动数、转换成功的来源组数和机动数，以及各拒绝类别下的
+  来源组数和机动数。
+- `groups` 按来源组的确定顺序排列。每项有来源路口、机动数和 `status`。转换成功的给出
+  发布的机动数，被拒的给出 `code`、`subjects` 和完整报错文字。
+- `code` 是拒绝类别的稳定名称，以 `LF-LUST-` 开头。没有登记类别的报错归入
+  `LF-LUST-UNCLASSIFIED`。每个来源组只记第一处拒绝。
+
+`--skip-source-controls` 跳过来源控制检查，用来在来源控制尚不能表达时查看几何、交会
+与读回的结果。跳过后各组的制品不绑定让行，只在内存中核查，不写出。
+
+`--junction-geometry source` 沿用来源的路口内部车道，不重新生成，用来取得现行发射
+逻辑下各来源组的结果；缺省为 `regenerated`。
+
+结果只用于核查，不是验收：各来源组单独转换，跨来源组的车道对不参加核对，裁剪后的
+网络缺少外围路口，所以转换成功的来源组数是整网结果的上界。单个来源组被拒不影响
+退出码。正式制品仍通过 `convert` 交付。
 
 可选全量集成（默认 `cargo test` 跳过；均需 pinned `c4bd5bd3` 的
 `LUST_SOURCE_DIR`，**按组用精确测试名运行**——多个测试共享输出目录变量且各自
@@ -74,7 +96,11 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored veri
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored lust_stub_weld_candidates_match_manifest
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_lust_population_source_regression
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_passenger_material_round_trips_in_a_controlled_junction
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_group_assessment
 ```
+
+`fixed_lust_group_assessment` 记录显式 5° 下逐来源组核查的基线：转换成功的来源组数和各
+拒绝类别下的来源组数。转换器改进后在同一个改动里更新这些数字。
 
 人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
 的整条行程和原始道路。该车使用来源车型 `passenger1`，在 `--32338_0` 的来源位置为

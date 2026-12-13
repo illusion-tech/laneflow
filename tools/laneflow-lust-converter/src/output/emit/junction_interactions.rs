@@ -232,7 +232,8 @@ impl From<ReadbackRejection> for crate::Error {
                 lanes: [left, right],
                 reason,
                 ..
-            } => invalid(&format!("{left:?} / {right:?}"), &format!("{reason:?}")),
+            } => invalid(&format!("{left:?} / {right:?}"), &format!("{reason:?}"))
+                .rejected(reason.code(), [left, right]),
         }
     }
 }

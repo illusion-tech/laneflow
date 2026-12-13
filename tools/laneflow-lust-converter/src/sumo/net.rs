@@ -186,6 +186,73 @@ pub struct SumoTlPhase {
 }
 
 impl SumoNetwork {
+    /// 把来源网络裁到所给路口：保留它们的进出道路、内部车道、连接和请求行，其余删去。
+    ///
+    /// 用于逐来源组核查和局部试编。裁剪后的网络缺少外围路口，边界上的车道只有一端
+    /// 带着连接，所以结果只用于核查，不能替代整网转换。
+    pub(crate) fn retain_junction_owners(&mut self, owners: &[&str]) {
+        use std::collections::HashSet;
+
+        let incoming: HashSet<_> = self
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.to_junction_id
+                    .as_deref()
+                    .is_some_and(|id| owners.contains(&id))
+            })
+            .map(|edge| edge.id.clone())
+            .collect();
+        let outgoing: HashSet<_> = self
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.from_junction_id
+                    .as_deref()
+                    .is_some_and(|id| owners.contains(&id))
+            })
+            .map(|edge| edge.id.clone())
+            .collect();
+        let internal: HashSet<_> = self
+            .edges
+            .iter()
+            .filter(|edge| edge.function_internal)
+            .map(|edge| edge.id.clone())
+            .collect();
+        self.connections.retain(|connection| {
+            outgoing.contains(&connection.to_edge_id)
+                && (incoming.contains(&connection.from_edge_id)
+                    || internal.contains(&connection.from_edge_id))
+        });
+        let through: HashSet<_> = self
+            .connections
+            .iter()
+            .map(|connection| connection.from_edge_id.as_str())
+            .collect();
+        let via: HashSet<_> = self
+            .connections
+            .iter()
+            .flat_map(|connection| connection.via_lane_ids.iter().map(String::as_str))
+            .collect();
+        let via_edges: HashSet<_> = self
+            .lanes
+            .iter()
+            .filter(|lane| via.contains(lane.id.as_str()))
+            .map(|lane| lane.edge_id.clone())
+            .collect();
+        self.edges.retain(|edge| {
+            incoming.contains(&edge.id)
+                || outgoing.contains(&edge.id)
+                || through.contains(edge.id.as_str())
+                || via_edges.contains(&edge.id)
+        });
+        let edges: HashSet<_> = self.edges.iter().map(|edge| edge.id.as_str()).collect();
+        self.lanes
+            .retain(|lane| edges.contains(lane.edge_id.as_str()));
+        self.junctions
+            .retain(|junction| owners.contains(&junction.id.as_str()));
+    }
+
     /// Count external (non-internal) lanes.
     pub fn external_lane_count(&self) -> usize {
         self.lanes

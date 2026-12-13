@@ -210,7 +210,11 @@ impl JunctionInput<'_> {
             plan.replacements.len(),
             path_ids.len(),
             plan.rejected,
-        )))
+        ))
+        .rejected(
+            crate::RejectionCode::ConnectionMissing,
+            plan.rejected.iter().map(|row| row.0),
+        ))
     }
 
     /// 供诊断统计使用：返回没有取得连接的机动。车道上没有可用接点时给出原因，否则给出
@@ -1982,68 +1986,9 @@ mod tests {
         }
     }
 
-    // 保留本例完整入口、出口、内部续链及请求行。这里的切片仅用于快速调查，
+    // 保留本例完整入口、出口、内部续链及请求行。这里的裁剪仅用于快速调查，
     // 全网读取、边界站位及编译回归仍走上面的固定来源整路口试验。
     fn slice_source_owners(network: &mut SumoNetwork, owners: &[&str]) {
-        let incoming: HashSet<_> = network
-            .edges
-            .iter()
-            .filter(|edge| {
-                edge.to_junction_id
-                    .as_deref()
-                    .is_some_and(|id| owners.contains(&id))
-            })
-            .map(|edge| edge.id.clone())
-            .collect();
-        let outgoing: HashSet<_> = network
-            .edges
-            .iter()
-            .filter(|edge| {
-                edge.from_junction_id
-                    .as_deref()
-                    .is_some_and(|id| owners.contains(&id))
-            })
-            .map(|edge| edge.id.clone())
-            .collect();
-        let internal: HashSet<_> = network
-            .edges
-            .iter()
-            .filter(|edge| edge.function_internal)
-            .map(|edge| edge.id.clone())
-            .collect();
-        network.connections.retain(|connection| {
-            outgoing.contains(&connection.to_edge_id)
-                && (incoming.contains(&connection.from_edge_id)
-                    || internal.contains(&connection.from_edge_id))
-        });
-        let through: HashSet<_> = network
-            .connections
-            .iter()
-            .map(|connection| connection.from_edge_id.as_str())
-            .collect();
-        let via: HashSet<_> = network
-            .connections
-            .iter()
-            .flat_map(|connection| connection.via_lane_ids.iter().map(String::as_str))
-            .collect();
-        let via_edges: HashSet<_> = network
-            .lanes
-            .iter()
-            .filter(|lane| via.contains(lane.id.as_str()))
-            .map(|lane| lane.edge_id.clone())
-            .collect();
-        network.edges.retain(|edge| {
-            incoming.contains(&edge.id)
-                || outgoing.contains(&edge.id)
-                || through.contains(edge.id.as_str())
-                || via_edges.contains(&edge.id)
-        });
-        let edges: HashSet<_> = network.edges.iter().map(|edge| edge.id.as_str()).collect();
-        network
-            .lanes
-            .retain(|lane| edges.contains(lane.edge_id.as_str()));
-        network
-            .junctions
-            .retain(|junction| owners.contains(&junction.id.as_str()));
+        network.retain_junction_owners(owners);
     }
 }
