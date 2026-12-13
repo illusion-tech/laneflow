@@ -696,6 +696,7 @@ impl JunctionTrial<'_> {
             &traffic.movements,
             &traffic.signals,
             pairs,
+            &mut stop_at_first,
         )?;
         traffic
             .lane_graph
@@ -783,6 +784,14 @@ struct RegenerationPlan<'a> {
     requests: Option<(&'a RequestBindings, bool)>,
 }
 
+/// 来源控制检查的一处发现交给它处理：返回错误就在这一处停止，返回 `Ok` 则继续检查。
+pub(crate) type SourceFindings<'f> = dyn FnMut(Error) -> Result<()> + 'f;
+
+/// 在第一处发现停止。交付流程使用。
+fn stop_at_first(error: Error) -> Result<()> {
+    Err(error)
+}
+
 /// 整网前检在生成前、发射前使用同一份完整来源控制证据。
 pub(crate) fn qualify_full_network_source(
     maneuver_paths: &[ManeuverPath],
@@ -792,8 +801,68 @@ pub(crate) fn qualify_full_network_source(
     requests: &RequestBindings,
     controls: SourceControls,
 ) -> Result<Vec<(String, String)>> {
+    examine_full_network_source(
+        maneuver_paths,
+        movements,
+        signals,
+        phase_authority,
+        requests,
+        controls,
+        &mut stop_at_first,
+    )
+}
+
+/// 不在第一处停止的来源控制检查结果。
+pub(crate) struct SourceControlSurvey {
+    /// 来源让行的成对义务：让行的机动和被让的机动。
+    pub yields: Vec<(String, String)>,
+    /// 全部发现，按检查的顺序排列。每项带着拒绝类别和所涉的机动。
+    pub findings: Vec<Error>,
+}
+
+/// 与 [`qualify_full_network_source`] 做同样的检查，但不在第一处停止：逐条机动的发现
+/// 全部收齐，连同来源让行的成对义务一并返回。信号范围本身不完整仍作为错误返回。
+pub(crate) fn survey_full_network_source(
+    maneuver_paths: &[ManeuverPath],
+    movements: &[Movement],
+    signals: &Signals,
+    phase_authority: &[SignalArmAuthority],
+    requests: &RequestBindings,
+) -> Result<SourceControlSurvey> {
+    let mut findings = Vec::new();
+    let yields = examine_full_network_source(
+        maneuver_paths,
+        movements,
+        signals,
+        phase_authority,
+        requests,
+        SourceControls::Enforced,
+        &mut |error| {
+            findings.push(error);
+            Ok(())
+        },
+    )?;
+    Ok(SourceControlSurvey { yields, findings })
+}
+
+fn examine_full_network_source(
+    maneuver_paths: &[ManeuverPath],
+    movements: &[Movement],
+    signals: &Signals,
+    phase_authority: &[SignalArmAuthority],
+    requests: &RequestBindings,
+    controls: SourceControls,
+    report: &mut SourceFindings<'_>,
+) -> Result<Vec<(String, String)>> {
     let paths: HashSet<_> = maneuver_paths.iter().map(|path| path.id.as_str()).collect();
-    check_source_signal_scope(signals, &paths, phase_authority, Some(requests), controls)?;
+    check_source_signal_scope(
+        signals,
+        &paths,
+        phase_authority,
+        Some(requests),
+        controls,
+        report,
+    )?;
     if controls == SourceControls::SkippedForAssessment {
         return Ok(Vec::new());
     }
@@ -802,16 +871,18 @@ pub(crate) fn qualify_full_network_source(
         let request = match requests.source_request(&path.id) {
             SourceRequestEvidence::Complete(request) => request,
             SourceRequestEvidence::MissingRequest => {
-                return Err(invalid(&path.id, "missing source request row").rejected(
+                report(invalid(&path.id, "missing source request row").rejected(
                     crate::RejectionCode::SourceRequestUnbound,
                     [path.id.as_str()],
-                ));
+                ))?;
+                continue;
             }
             SourceRequestEvidence::UnboundRequest => {
-                return Err(invalid(&path.id, "unbound source request matrix").rejected(
+                report(invalid(&path.id, "unbound source request matrix").rejected(
                     crate::RejectionCode::SourceRequestUnbound,
                     [path.id.as_str()],
-                ));
+                ))?;
+                continue;
             }
             SourceRequestEvidence::Asymmetric(request) => {
                 let pair = request
@@ -819,83 +890,94 @@ pub(crate) fn qualify_full_network_source(
                     .iter()
                     .find(|pair| pair.source_foe != pair.target_foe)
                     .expect("asymmetric evidence contains an asymmetric pair");
-                return Err(invalid(
-                    &path.id,
-                    &format!(
-                        "asymmetric source foes with {:?} at {:?}/{}: {} versus {}",
-                        pair.target_path_id,
-                        request.binding.junction_id,
-                        request.binding.index,
-                        pair.source_foe,
-                        pair.target_foe,
+                report(
+                    invalid(
+                        &path.id,
+                        &format!(
+                            "asymmetric source foes with {:?} at {:?}/{}: {} versus {}",
+                            pair.target_path_id,
+                            request.binding.junction_id,
+                            request.binding.index,
+                            pair.source_foe,
+                            pair.target_foe,
+                        ),
+                    )
+                    .rejected(
+                        crate::RejectionCode::SourceRequestAsymmetric,
+                        [path.id.as_str()],
                     ),
-                )
-                .rejected(
-                    crate::RejectionCode::SourceRequestAsymmetric,
-                    [path.id.as_str()],
-                ));
+                )?;
+                continue;
             }
         };
         if !matches!(
             request.junction_type,
             "priority" | "traffic_light" | "unregulated"
         ) {
-            return Err(invalid(
-                &path.id,
-                &format!(
-                    "unsupported source junction control {:?}",
-                    request.junction_type
+            report(
+                invalid(
+                    &path.id,
+                    &format!(
+                        "unsupported source junction control {:?}",
+                        request.junction_type
+                    ),
+                )
+                .rejected(
+                    crate::RejectionCode::SourceControlUnsupported,
+                    [path.id.as_str()],
                 ),
-            )
-            .rejected(
-                crate::RejectionCode::SourceControlUnsupported,
-                [path.id.as_str()],
-            ));
+            )?;
         }
         let first_yield = yields.len();
         for pair in request.pairs {
             if !paths.contains(pair.target_path_id) {
-                return Err(invalid(
-                    &path.id,
-                    &format!("missing source request peer {:?}", pair.target_path_id),
-                )
-                .rejected(
-                    crate::RejectionCode::SourceRequestUnbound,
-                    [path.id.as_str()],
-                ));
+                report(
+                    invalid(
+                        &path.id,
+                        &format!("missing source request peer {:?}", pair.target_path_id),
+                    )
+                    .rejected(
+                        crate::RejectionCode::SourceRequestUnbound,
+                        [path.id.as_str()],
+                    ),
+                )?;
+                continue;
             }
             if pair.source_yields {
                 if !pair.source_foe || !pair.target_foe || pair.target_yields {
-                    return Err(invalid(
-                        &path.id,
-                        &format!(
-                            "source yield to {:?} lacks a unilateral paired conflict",
-                            pair.target_path_id
+                    report(
+                        invalid(
+                            &path.id,
+                            &format!(
+                                "source yield to {:?} lacks a unilateral paired conflict",
+                                pair.target_path_id
+                            ),
+                        )
+                        .rejected(
+                            crate::RejectionCode::SourceYieldNotUnilateral,
+                            [path.id.as_str()],
                         ),
-                    )
-                    .rejected(
-                        crate::RejectionCode::SourceYieldNotUnilateral,
-                        [path.id.as_str()],
-                    ));
+                    )?;
+                    continue;
                 }
                 yields.push((path.id.clone(), pair.target_path_id.to_owned()));
             }
         }
-        validate_source_continuation(
+        if let Err(error) = validate_source_continuation(
             &path.id,
             request.binding.cont,
             requests,
             &yields[first_yield..],
-        )
-        .map_err(|error| {
-            error.rejected(crate::RejectionCode::SourceContinuation, [path.id.as_str()])
-        })?;
+        ) {
+            report(error.rejected(crate::RejectionCode::SourceContinuation, [path.id.as_str()]))?;
+        }
     }
     require_separate_yield_owners(
         maneuver_paths,
         movements,
         signals,
         yields.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+        report,
     )?;
     Ok(yields)
 }
@@ -963,6 +1045,7 @@ fn require_separate_yield_owners<'a>(
     movements: &[Movement],
     signals: &Signals,
     pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+    report: &mut SourceFindings<'_>,
 ) -> Result<()> {
     let mut pairs = pairs.into_iter().peekable();
     if pairs.peek().is_none() || signals.maneuver_gates.is_empty() {
@@ -989,11 +1072,13 @@ fn require_separate_yield_owners<'a>(
         let from = owner(yielding)?;
         let to = owner(priority)?;
         if from != to || signal_owners.contains(from) {
-            return Err(invalid(
-                yielding,
-                "source yield is not isolated from a source signal at its junction",
-            )
-            .rejected(crate::RejectionCode::SourceYieldAtSignal, [yielding]));
+            report(
+                invalid(
+                    yielding,
+                    "source yield is not isolated from a source signal at its junction",
+                )
+                .rejected(crate::RejectionCode::SourceYieldAtSignal, [yielding]),
+            )?;
         }
     }
     Ok(())
@@ -1426,6 +1511,7 @@ fn check_source_signal_scope(
     phase_authority: &[SignalArmAuthority],
     requests: Option<&RequestBindings>,
     controls: SourceControls,
+    report: &mut SourceFindings<'_>,
 ) -> Result<(HashSet<String>, HashSet<String>)> {
     let mut stop_ids = HashSet::new();
     let mut group_ids = HashSet::new();
@@ -1488,6 +1574,7 @@ fn check_source_signal_scope(
             &group_ids,
             phase_authority,
             requests,
+            report,
         )?;
     }
 
@@ -1500,8 +1587,14 @@ fn retain_source_signals(
     phase_authority: &[SignalArmAuthority],
     controls: SourceControls,
 ) -> Result<()> {
-    let (stop_ids, group_ids) =
-        check_source_signal_scope(signals, paths, phase_authority, None, controls)?;
+    let (stop_ids, group_ids) = check_source_signal_scope(
+        signals,
+        paths,
+        phase_authority,
+        None,
+        controls,
+        &mut stop_at_first,
+    )?;
     signals
         .maneuver_gates
         .retain(|gate| paths.contains(gate.maneuver_path_id.as_str()));

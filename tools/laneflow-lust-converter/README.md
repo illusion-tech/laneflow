@@ -74,6 +74,17 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   分离、发布后路幅重叠超过 10 mm 的车道对。参加核对的车道对是同一道路的相邻车道和
   对向道路的内侧车道。`deviations` 列出偏离不小于 50 mm 的车道，`overlaps` 列出新增
   重叠的车道对。
+- `maneuvers` 是整网逐条机动的核查，只在核查重新生成的路口几何时给出。它在不裁剪的
+  来源网络上取得，与逐来源组的转换结果相互独立，也不受 `--skip-source-controls` 影响。
+  `rows` 里每条机动一项：所属路口、来源组在 `groups` 里的序号、转向、连接规划的结果
+  `connection`，以及来源控制检查在它上面的全部发现 `sourceControls`。连接规划不经来源
+  控制检查；没有取得连接的给出原因：`junction` 是所属路口在规划前即被拒绝，
+  `attachment` 是进出车道上没有可用的接点，`candidates` 是候选都未通过，并列出各原因
+  的次数。来源控制检查不在第一处停止，一条机动可以有多类发现；有来源让行义务的机动
+  记为 `LF-LUST-SOURCE-YIELD-WITHOUT-PLAN`。请求行缺失、无法绑定或冲突关系不对称的机动
+  没有可用的请求证据，只记这一项，不再检查它的让行和续行。汇总给出取得连接的机动数、各类发现所涉的
+  机动数，以及全部机动都取得连接、都没有发现的来源组数。这项核查只到连接规划为止，
+  不发射几何，不做制品读回的交会核对。
 
 `--skip-source-controls` 跳过来源控制检查，用来在来源控制尚不能表达时查看几何、交会
 与读回的结果。跳过后各组的制品不绑定让行，只在内存中核查，不写出。
@@ -108,10 +119,14 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinn
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_group_assessment
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_source_junction_lane_baseline
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_slices_keep_source_continuation_evidence
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_connection_coverage_at_2deg
 ```
 
 `fixed_lust_group_assessment` 记录显式 5° 下逐来源组核查的基线：转换成功的来源组数和各
-拒绝类别下的来源组数。`fixed_lust_source_junction_lane_baseline` 记录沿用来源路口几何时
+拒绝类别下的来源组数，以及整网逐条机动的核查里取得连接的机动数和各类来源控制发现所涉
+的机动数。它还核对两种取数方式一致：逐条机动都没有发现的来源组，正是逐组转换里没有被
+来源控制拒绝的来源组。`fixed_lust_connection_coverage_at_2deg` 记录默认 2° 下取得连接的
+机动数。`fixed_lust_source_junction_lane_baseline` 记录沿用来源路口几何时
 车道校验的基线：偏离各阈值的车道数、最大偏离和新增重叠的车道对数。转换器改进后在同一个
 改动里更新这些数字。
 

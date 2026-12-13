@@ -155,33 +155,44 @@ fn same_phase_targets(
     )
 }
 
+/// 来源许可绿没有可执行的相位准入。每条这样的机动交给 `report` 一次，由它决定是否
+/// 在这一处停止。
 pub(super) fn require_executable_admission(
     signals: &Signals,
     retained_groups: &HashSet<String>,
     phase_authority: &[SignalArmAuthority],
     requests: Option<&RequestBindings>,
+    report: &mut dyn FnMut(crate::Error) -> Result<()>,
 ) -> Result<()> {
     let arms = bind_arms(signals, retained_groups, phase_authority)?;
     // 沿原控制源的顺序诊断，避免索引查找顺序改变首个阻断。
-    let Some(subject) = phase_authority
+    for subject in phase_authority
         .iter()
         .filter_map(|source| arms.get(source.maneuver_path_id.as_str()))
-        .find(|arm| {
+        .filter(|arm| {
             arm.phases
                 .iter()
                 .any(|phase| phase.aspect == PhaseAspect::PermissiveGreen)
         })
-    else {
-        return Ok(());
-    };
+    {
+        report(permissive_green(subject, &arms, requests))?;
+    }
+    Ok(())
+}
+
+fn permissive_green(
+    subject: &BoundArm<'_>,
+    arms: &HashMap<&str, BoundArm<'_>>,
+    requests: Option<&RequestBindings>,
+) -> crate::Error {
     let path = &subject.source.maneuver_path_id;
     let mut reason = format!(
         "source permissive green requires executable phase admission authority (controller {:?}, link {}, source green phases)",
         subject.source.controller_id, subject.source.link_index,
     );
     let Some(requests) = requests else {
-        return Err(invalid(path, &reason)
-            .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()]));
+        return invalid(path, &reason)
+            .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()]);
     };
     let continuation = requests.source_continuation(path);
     let parent_targets = match requests.source_request(path) {
@@ -209,7 +220,7 @@ pub(super) fn require_executable_admission(
     }) {
         let parent = parent_targets.as_ref().map_or_else(
             || "unbound".to_owned(),
-            |targets| same_phase_targets(&arms, subject, index, targets),
+            |targets| same_phase_targets(arms, subject, index, targets),
         );
         let _ = write!(
             reason,
@@ -223,7 +234,7 @@ pub(super) fn require_executable_admission(
                     .iter()
                     .map(String::as_str)
                     .collect::<Vec<_>>();
-                let approaches = same_phase_targets(&arms, subject, index, &paths);
+                let approaches = same_phase_targets(arms, subject, index, &paths);
                 let _ = write!(
                     reason,
                     ", interior {:?} approaches {approaches}",
@@ -250,8 +261,7 @@ pub(super) fn require_executable_admission(
         }
         SourceContinuationEvidence::Absent => {}
     }
-    Err(invalid(path, &reason)
-        .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()]))
+    invalid(path, &reason).rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()])
 }
 
 #[cfg(test)]
