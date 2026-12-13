@@ -204,6 +204,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         let arrivals =
             Arrivals::from_population(&net, &select_population(&vehicles, true).unwrap()).unwrap();
         check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
+        check_corridor_cap_arrival(&traffic, fixed_geometry, &internal, &arrivals);
         check_independent_sibling_users(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_angle_component(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_bearing_component(&traffic, fixed_geometry, &internal, &arrivals);
@@ -726,6 +727,81 @@ fn check_independent_sibling_users(
     assert!(run(&broken, GeometryDirectionProfile::Compact5Deg).is_err());
 }
 
+/// 历史走廊起点一侧的独立接头内只有一个到达站位，按原接头切开会留下约 16 mm 的过短余段。
+/// 接头沿端弦缩短至该站位后可以发布；到达切点恢复仍不调整这条多车道路段。
+fn check_corridor_cap_arrival(
+    traffic: &TrafficPackage,
+    geometry: EdgeGeometry<'_>,
+    internal: &HashSet<String>,
+    arrivals: &Arrivals,
+) {
+    use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
+    let station_mm = 101;
+    assert!(
+        arrivals.roads["-30384#4"]
+            .vehicles_at
+            .keys()
+            .eq(&[station_mm])
+    );
+    let mut component = Component {
+        paths: BTreeSet::from(["sumo:-27034:-30384#4_1-to--30384#5_1::-27034_0_1"]),
+        ..Default::default()
+    }
+    .expand(traffic, |id| geometry.repair(id).is_err())
+    .unwrap();
+    component.include_road_lanes(traffic);
+    let part = component.clip(traffic);
+    let (artifacts, cuts) =
+        arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).unwrap();
+    assert!(artifacts.geometry_recovery.is_empty());
+    let revision = checked_revision_with_spatial(
+        &artifacts.network_lfca,
+        laneflow_static_network::SpatialBuildOption::RetainAvailable,
+    )
+    .unwrap();
+    let poses = revision.spatial().and_then(|s| s.lane_pose()).unwrap();
+    for id in ["sumo:-30384#4_0", "sumo:-30384#4_1"] {
+        // 两条车道都保留历史布局的两端接头和中央段。
+        let rows = cuts.lane(id);
+        assert_eq!(
+            rows.iter()
+                .map(|c| (c.position_mm, c.is_arrival))
+                .collect::<Vec<_>>(),
+            [(station_mm, true), (5_001, false), (10_003, false)]
+        );
+        let lane = part.lane_graph.edges.iter().find(|e| e.id == id).unwrap();
+        let fraction =
+            arrival::source_fraction(station_mm, geometry.source_interval(lane)).unwrap();
+        let expected = arrival::StationMap::source_at(geometry.curves[id], fraction).unwrap();
+        let fragment = |key: &str| {
+            let ordinal = edge_ordinal(&revision, key).unwrap();
+            let points = poses.lane_geometry(ordinal).unwrap().points().to_vec();
+            (
+                revision.traffic().lane_lengths_millimetres()[ordinal.index()],
+                points,
+            )
+        };
+        // 到达片段是一条长度等于来源站位的弦，终点偏差在接头的 5 mm 界内。
+        let (length_mm, points) = fragment(&rows[0].key);
+        assert_eq!((length_mm, points.len()), (station_mm, 2));
+        let end = points[1];
+        let error = (expected[0] - f64::from(end.x))
+            .hypot(expected[1] - f64::from(end.y))
+            .hypot(expected[2] - f64::from(end.z));
+        assert!(
+            error <= f64::from(laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS),
+            "{id}: arrival is {error} m from the source position"
+        );
+        // 切开后接头余下的首弦长于规范弦下限。
+        let (_, rest) = fragment(&rows[1].key);
+        let chord = f64::from(rest[1].x - rest[0].x).hypot(f64::from(rest[1].z - rest[0].z));
+        assert!(
+            chord > f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS),
+            "{id}: first chord after the arrival is {chord} m"
+        );
+    }
+}
+
 fn check_source_arrival_components(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -752,11 +828,6 @@ fn check_source_arrival_components(
             "--32386#1",
             14_270,
             "sumo:-15532:--32386#1_0-to---32386#0_0::-15532_3_0",
-        ),
-        (
-            "-30384#4",
-            101,
-            "sumo:-27034:-30384#4_1-to--30384#5_1::-27034_0_1",
         ),
         (
             "-31648#3",
