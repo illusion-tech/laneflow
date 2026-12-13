@@ -184,6 +184,9 @@ fn run() -> Result<(), String> {
                 report.max_lane_deviation_mm(),
                 report.new_lane_overlaps()
             );
+            if let Some((connected, total)) = report.maneuvers_connected() {
+                eprintln!("assess-groups: {connected} of {total} maneuvers have a connection");
+            }
             Ok(())
         }
         "convert" => {

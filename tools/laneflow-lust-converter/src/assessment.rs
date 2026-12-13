@@ -2,7 +2,8 @@
 //!
 //! 整网转换在第一处拒绝停止，只能给出一个原因。这里把来源网络按来源组逐一裁出，
 //! 各自走一遍正式的转换流程，给出每个来源组的结果和拒绝类别，并对转换成功的来源组
-//! 从制品读回车道几何，做独立于生成流程的校验。
+//! 从制品读回车道几何，做独立于生成流程的校验。另在不裁剪的整网上逐条机动核查连接
+//! 规划和来源控制，每条机动列出全部发现。
 //!
 //! 结果只用于核查。裁剪后的网络缺少外围路口，跨来源组的车道对不参加核对，
 //! 所以转换成功的来源组数是整网结果的上界。
@@ -23,6 +24,9 @@ use crate::{
     convert::{
         arrival::Arrivals,
         inputs::VerifiedInputs,
+        junction::network_regeneration::maneuver_survey::{
+            ManeuverRow as SurveyRow, ManeuverSurvey, MissingReason, Turn,
+        },
         population::select_population,
         routes::{
             compiled::{checked_revision_with_spatial, edge_ordinal_by_key},
@@ -30,7 +34,7 @@ use crate::{
         },
         topology::{
             SourceGroup, TopologyConvertOptions, convert_network_packages_with_splice,
-            regeneration_groups,
+            regeneration_groups, survey_maneuvers,
         },
     },
     lane_checks::{self, Point},
@@ -92,7 +96,144 @@ pub struct GroupAssessment {
     source_controls: &'static str,
     summary: Summary,
     lanes: LaneReport,
+    /// 整网逐条机动的核查。只在核查重新生成的路口几何时给出。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maneuvers: Option<ManeuverReport>,
     groups: Vec<GroupOutcome>,
+}
+
+/// 整网逐条机动的核查结果。它在不裁剪的来源网络上取得，与逐来源组的转换结果相互独立：
+/// 连接规划不经来源控制前检，来源控制检查不在第一处停止。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManeuverReport {
+    total: usize,
+    /// 取得满足几何资格的连接的机动数。
+    connected: usize,
+    /// 没有取得连接的机动数，按原因。
+    without_connection: BTreeMap<&'static str, usize>,
+    /// 来源控制检查的各类发现所涉的机动数。一条机动可以有多类发现。
+    source_control_findings: BTreeMap<&'static str, usize>,
+    /// 来源控制检查没有发现的机动数。
+    without_source_control_findings: usize,
+    /// 取得连接且来源控制检查没有发现的机动数。
+    clear: usize,
+    /// 全部机动都取得连接的来源组数。
+    connected_groups: usize,
+    /// 全部机动的来源控制检查都没有发现的来源组数。
+    groups_without_source_control_findings: usize,
+    /// 全部机动都取得连接且来源控制检查没有发现的来源组数。
+    clear_groups: usize,
+    rows: Vec<ManeuverOutcome>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManeuverOutcome {
+    id: String,
+    junction: String,
+    /// 所属来源组在 `groups` 里的序号。
+    group: usize,
+    turn: Turn,
+    connection: Connection,
+    source_controls: Vec<RejectionCode>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum Connection {
+    Planned,
+    #[serde(rename_all = "camelCase")]
+    Missing {
+        /// `junction`：所属路口在规划前即被拒绝；`attachment`：进出车道上没有可用的接点；
+        /// `candidates`：候选都未通过。
+        reason: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        candidates: Option<CandidateRejections>,
+    },
+}
+
+/// 候选未通过的次数，按原因。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateRejections {
+    outside_surface: usize,
+    unproven: usize,
+    invalid: usize,
+    work_limit: usize,
+}
+
+impl ManeuverReport {
+    fn new(survey: ManeuverSurvey) -> Self {
+        let connected = |row: &SurveyRow| row.missing.is_none();
+        let unremarked = |row: &SurveyRow| row.source_controls.is_empty();
+        let mut report = Self {
+            total: survey.maneuvers.len(),
+            connected: survey.planned(),
+            without_connection: BTreeMap::new(),
+            source_control_findings: BTreeMap::new(),
+            without_source_control_findings: survey
+                .maneuvers
+                .iter()
+                .filter(|row| unremarked(row))
+                .count(),
+            clear: survey
+                .maneuvers
+                .iter()
+                .filter(|row| connected(row) && unremarked(row))
+                .count(),
+            connected_groups: survey.groups_where(connected),
+            groups_without_source_control_findings: survey.groups_where(unremarked),
+            clear_groups: survey.groups_where(|row| connected(row) && unremarked(row)),
+            rows: Vec::with_capacity(survey.maneuvers.len()),
+        };
+        for row in survey.maneuvers {
+            for code in &row.source_controls {
+                *report
+                    .source_control_findings
+                    .entry(code.stable_name())
+                    .or_default() += 1;
+            }
+            let connection = match row.missing {
+                None => Connection::Planned,
+                Some(reason) => {
+                    let (reason, message, candidates) = match reason {
+                        MissingReason::Owner(message) => ("junction", Some(message), None),
+                        MissingReason::Attachment(message) => ("attachment", Some(message), None),
+                        MissingReason::Candidates(
+                            [outside_surface, unproven, invalid, work_limit],
+                        ) => (
+                            "candidates",
+                            None,
+                            Some(CandidateRejections {
+                                outside_surface,
+                                unproven,
+                                invalid,
+                                work_limit,
+                            }),
+                        ),
+                    };
+                    *report.without_connection.entry(reason).or_default() += 1;
+                    Connection::Missing {
+                        reason,
+                        message,
+                        candidates,
+                    }
+                }
+            };
+            report.rows.push(ManeuverOutcome {
+                id: row.path_id,
+                junction: row.owner,
+                group: row.group,
+                turn: row.turn,
+                connection,
+                source_controls: row.source_controls.into_iter().collect(),
+            });
+        }
+        report
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -227,6 +368,26 @@ impl GroupAssessment {
     pub fn new_lane_overlaps(&self) -> usize {
         self.lanes.new_overlaps
     }
+
+    /// 整网逐条机动的核查里，机动总数和取得连接的机动数。没有做这项核查时为 `None`。
+    #[must_use]
+    pub fn maneuvers_connected(&self) -> Option<(usize, usize)> {
+        self.maneuvers
+            .as_ref()
+            .map(|report| (report.connected, report.total))
+    }
+
+    /// 来源控制检查有某一类发现的机动数。
+    #[must_use]
+    pub fn maneuvers_with_finding(&self, code: RejectionCode) -> usize {
+        self.maneuvers.as_ref().map_or(0, |report| {
+            report
+                .source_control_findings
+                .get(code.stable_name())
+                .copied()
+                .unwrap_or(0)
+        })
+    }
 }
 
 /// 核验固定 LuST 输入，逐来源组走转换流程并出具结果。
@@ -302,6 +463,17 @@ pub(crate) fn assess_network(
         source.report_source,
         source.arrivals,
     )?;
+    let maneuvers = match options.junction_geometry {
+        JunctionGeometry::Regenerated => Some(ManeuverReport::new(survey_maneuvers(
+            source.network,
+            source.signals,
+            source.profiles,
+            &conversion,
+            source.report_source,
+            source.arrivals,
+        )?)),
+        JunctionGeometry::Source => None,
+    };
 
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
@@ -363,7 +535,7 @@ pub(crate) fn assess_network(
         lane_rows.push(lanes);
     }
     Ok(GroupAssessment {
-        format_version: "0.2",
+        format_version: "0.3",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -373,6 +545,7 @@ pub(crate) fn assess_network(
         },
         summary,
         lanes: lane_report(lane_rows, options.lane_deviation_limit_mm),
+        maneuvers,
         groups: outcomes,
     })
 }
@@ -798,6 +971,63 @@ mod tests {
     }
 
     #[test]
+    fn every_maneuver_lists_its_connection_and_all_source_control_findings() {
+        let enforced = assess(false);
+        assert_eq!(enforced.maneuvers_connected(), Some((3, 3)));
+        assert_eq!(
+            enforced.maneuvers_with_finding(RejectionCode::SourceYieldWithoutPlan),
+            1
+        );
+        let report = serde_json::to_value(&enforced).expect("report");
+        let maneuvers = &report["maneuvers"];
+        assert_eq!(maneuvers["total"], 3);
+        assert_eq!(maneuvers["withoutSourceControlFindings"], 2);
+        assert_eq!(maneuvers["clear"], 2);
+        assert_eq!(maneuvers["connectedGroups"], 2);
+        assert_eq!(maneuvers["groupsWithoutSourceControlFindings"], 1);
+        assert_eq!(maneuvers["clearGroups"], 1);
+        let rows = maneuvers["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            assert_eq!(row["connection"]["status"], "planned");
+            assert_eq!(row["turn"], "straight");
+        }
+        // 只有让行的那条机动有发现；它所在的来源组正是逐组转换里被拒的那一组。
+        let found: Vec<_> = rows
+            .iter()
+            .filter(|row| !row["sourceControls"].as_array().expect("codes").is_empty())
+            .collect();
+        let [yielding] = found.as_slice() else {
+            panic!("one maneuver with source control findings");
+        };
+        assert_eq!(yielding["junction"], "sumo:K");
+        assert_eq!(
+            yielding["sourceControls"],
+            serde_json::json!(["LF-LUST-SOURCE-YIELD-WITHOUT-PLAN"])
+        );
+        let group = yielding["group"].as_u64().expect("group") as usize;
+        assert_eq!(report["groups"][group]["status"], "rejected");
+        assert_eq!(report["groups"][group]["subjects"][0], yielding["id"]);
+
+        // 跳过来源控制检查只影响逐组转换，逐条机动的核查不变。
+        let skipped = serde_json::to_value(assess(true)).expect("report");
+        assert_eq!(skipped["maneuvers"], report["maneuvers"]);
+
+        // 沿用来源的路口内部车道时不做这项核查。
+        let source = assess_with(GroupAssessmentOptions {
+            junction_geometry: JunctionGeometry::Source,
+            ..GroupAssessmentOptions::default()
+        });
+        assert_eq!(source.maneuvers_connected(), None);
+        assert!(
+            serde_json::to_value(&source)
+                .expect("report")
+                .get("maneuvers")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn skipping_source_controls_exposes_the_next_rejection_without_converting_the_group() {
         let skipped = assess(true);
         assert_eq!(skipped.groups(), 2);
@@ -919,6 +1149,105 @@ mod tests {
         for code in controls.map(|(code, _)| code) {
             assert_eq!(skipped.rejected_groups(code), 0, "{code:?}");
         }
+
+        // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
+        // 发现只应减少。
+        let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 14_061));
+        assert_eq!(
+            maneuvers.without_connection,
+            BTreeMap::from([("attachment", 2), ("candidates", 35)])
+        );
+        let findings = [
+            (RejectionCode::SourceYieldWithoutPlan, 6_065),
+            (RejectionCode::SourceContinuation, 1_686),
+            (RejectionCode::SourceYieldAtSignal, 1_047),
+            (RejectionCode::SourcePermissiveGreen, 414),
+            (RejectionCode::SourceRequestAsymmetric, 125),
+        ];
+        for (code, count) in findings {
+            assert_eq!(enforced.maneuvers_with_finding(code), count, "{code:?}");
+        }
+        assert_eq!(maneuvers.source_control_findings.len(), findings.len());
+        assert_eq!(
+            (maneuvers.without_source_control_findings, maneuvers.clear),
+            (7_888, 7_863)
+        );
+        assert_eq!(
+            (
+                maneuvers.connected_groups,
+                maneuvers.groups_without_source_control_findings,
+                maneuvers.clear_groups
+            ),
+            (1_967, 183, 176)
+        );
+        assert_eq!(skipped.maneuvers.as_ref(), Some(maneuvers));
+
+        // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
+        // 正是逐组转换里没有被来源控制拒绝的那些；被来源控制拒绝的来源组，它记下的类别
+        // 在所涉机动的发现之内。
+        let found: HashMap<_, _> = maneuvers
+            .rows
+            .iter()
+            .map(|row| (row.id.as_str(), &row.source_controls))
+            .collect();
+        let mut by_group: BTreeMap<usize, bool> = BTreeMap::new();
+        for row in &maneuvers.rows {
+            *by_group.entry(row.group).or_insert(true) &= row.source_controls.is_empty();
+        }
+        let source_codes = controls.map(|(code, _)| code);
+        for group in &enforced.groups {
+            match &group.result {
+                GroupResult::Rejected { code, subjects, .. } if source_codes.contains(code) => {
+                    assert!(!by_group[&group.index], "group {}", group.index);
+                    assert!(
+                        subjects
+                            .iter()
+                            .any(|subject| found[subject.as_str()].contains(code)),
+                        "group {} {code:?}",
+                        group.index
+                    );
+                }
+                _ => assert!(by_group[&group.index], "group {}", group.index),
+            }
+        }
+    }
+
+    /// 固定来源上默认 2° 方向档的连接规划覆盖。5° 的数字由
+    /// `fixed_lust_group_assessment` 记录。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_connection_coverage_at_2deg() {
+        let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let verified = verify_source(&source).expect("fixed LuST source");
+        let mut input = VerifiedInputs::read(
+            &verified,
+            Delivery::Executable,
+            DirectionProfile::Balanced2Deg,
+            SourceShapeRecovery::default(),
+        )
+        .expect("fixed LuST inputs");
+        input.options.regenerate_junction_geometry = true;
+        let population =
+            select_population(&input.vehicles, input.options.require_lust_population_count)
+                .expect("population");
+        let arrivals = Arrivals::from_population(&input.network, &population).expect("arrivals");
+        let report = ManeuverReport::new(
+            survey_maneuvers(
+                &input.network,
+                &input.signals,
+                input.profiles.rows(),
+                &input.options,
+                &input.source,
+                &arrivals,
+            )
+            .expect("maneuver survey"),
+        );
+        assert_eq!((report.total, report.connected), (14_098, 12_407));
+        assert_eq!(report.connected_groups, 855);
+        // 到达站位与方向档无关。两档下都只剩一条 0.103 m 的短车道没有接点，
+        // 它两端的两个路口各有一条机动。
+        assert_eq!(report.without_connection["attachment"], 2);
     }
 
     /// 固定来源上，每个来源组裁剪后重新绑定的续行证据与整网相同。

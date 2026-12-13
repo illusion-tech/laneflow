@@ -11,7 +11,8 @@ use crate::{
     convert::{
         arrival::{Arrivals, DERIVATION_ID},
         junction::{
-            NormalizedTopology, RequestBindings, network_regeneration::NetworkRegenerationSource,
+            NormalizedTopology, RequestBindings,
+            network_regeneration::{NetworkRegenerationSource, maneuver_survey::ManeuverSurvey},
             normalize_junctions,
         },
         population::{
@@ -329,6 +330,64 @@ pub(crate) fn convert_network_packages_with_splice(
     Ok((artifacts, cuts, splice))
 }
 
+/// 全网逐条机动的核查：连接规划的结果和来源控制检查的发现。不发射几何，不产出制品。
+///
+/// # Errors
+/// 选项没有要求全网路口重新生成，或来源在规划之前即被拒绝时返回错误。
+pub(crate) fn survey_maneuvers(
+    network: &SumoNetwork,
+    tll_programs: &[SumoTlLogic],
+    vehicle_profiles: &[VehicleProfile],
+    options: &TopologyConvertOptions,
+    report_source: &ReportSource,
+    arrivals: &Arrivals,
+) -> Result<ManeuverSurvey> {
+    require_location_anchors(network, options)?;
+    let SourcePackages {
+        regeneration_topology,
+        requests,
+        signal_health,
+        traffic,
+        spatial,
+        ..
+    } = source_packages(
+        network,
+        tll_programs,
+        vehicle_profiles,
+        options,
+        report_source,
+        None,
+    )?;
+    let (Some(topology), Some(requests)) = (regeneration_topology, requests) else {
+        return Err(Error::SumoModel(
+            "maneuver survey requires whole-network junction regeneration".to_owned(),
+        ));
+    };
+    NetworkRegenerationSource {
+        network,
+        topology: &topology,
+        requests: &requests,
+        signals: &traffic.signals,
+        source: JunctionTrialSource {
+            arrivals,
+            phase_authority: &signal_health.source_authority,
+            pinned_layout: report_source.is_verified(),
+            source_controls: options.source_controls,
+        },
+    }
+    .survey(options.direction_profile, (&traffic, &spatial))
+}
+
+fn require_location_anchors(network: &SumoNetwork, options: &TopologyConvertOptions) -> Result<()> {
+    if options.require_lust_location_anchors && !network.location.matches_lust_anchors() {
+        return Err(Error::SumoModel(format!(
+            "SUMO <location> does not match pinned LuST anchors (netOffset={:?}, convBoundary={:?})",
+            network.location.net_offset_raw, network.location.conv_boundary_raw
+        )));
+    }
+    Ok(())
+}
+
 /// 一个来源组：须联合重新生成的一组来源路口。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SourceGroup {
@@ -436,40 +495,32 @@ pub(crate) fn convert_junction_trial(
     Ok((artifacts, splice.expect("trial supplied a splice")))
 }
 
-fn convert_network_packages_inner(
+/// 来源网络归一化并装成交通包与空间包之后、几何发射之前的中间结果。
+struct SourcePackages {
+    /// 全网路口重新生成时保留的归一化拓扑。
+    regeneration_topology: Option<NormalizedTopology>,
+    requests: Option<RequestBindings>,
+    enable_shape: bool,
+    signal_health: SignalHealth,
+    stub_weld_records: Vec<crate::convert::junction::StubWeldRecord>,
+    traffic: TrafficPackage,
+    spatial: SpatialPackage,
+    internal_lanes: std::collections::HashSet<String>,
+}
+
+fn source_packages(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
     vehicle_profiles: &[VehicleProfile],
     options: &TopologyConvertOptions,
-    report_source: ReportSource,
-    arrivals: &Arrivals,
-    trial: Option<(&NormalizedTopology, JunctionTrial<'_>)>,
-) -> Result<(
-    TopologyArtifacts,
-    SignalHealth,
-    LaneCuts,
-    Option<JunctionSplice>,
-)> {
-    if options.require_lust_location_anchors && !network.location.matches_lust_anchors() {
-        return Err(Error::SumoModel(format!(
-            "SUMO <location> does not match pinned LuST anchors (netOffset={:?}, convBoundary={:?})",
-            network.location.net_offset_raw, network.location.conv_boundary_raw
-        )));
-    }
-
-    if options.regenerate_junction_geometry
-        && (options.emit_infeasibility_report || trial.is_some())
-    {
-        return Err(Error::SumoModel(
-            "whole-network junction regeneration requires the executable conversion".to_owned(),
-        ));
-    }
-
+    report_source: &ReportSource,
+    trial_topology: Option<&NormalizedTopology>,
+) -> Result<SourcePackages> {
     let origin = network.location.canonical_origin()?;
 
-    let topology = match &trial {
-        Some((topology, _)) => (*topology).clone(),
-        None => normalize_junctions(network, &stub_weld_gate(options, &report_source))?,
+    let topology = match trial_topology {
+        Some(topology) => topology.clone(),
+        None => normalize_junctions(network, &stub_weld_gate(options, report_source))?,
     };
     let enable_shape = options
         .source_shape_recovery
@@ -575,7 +626,7 @@ fn convert_network_packages_inner(
     let regeneration_topology = options
         .regenerate_junction_geometry
         .then(|| topology.clone());
-    let mut traffic = TrafficPackage {
+    let traffic = TrafficPackage {
         format_version: "0.8",
         units: Units {
             distance: "meter",
@@ -593,7 +644,7 @@ fn convert_network_packages_inner(
         },
         dropped_point_stub_edges: topology.dropped_stub_lane_ids.len() as u64,
     };
-    let mut spatial = SpatialPackage {
+    let spatial = SpatialPackage {
         format_version: "0.1",
         frame_id: LUST_FRAME_ID.to_owned(),
         edges: spatial_edges,
@@ -601,12 +652,65 @@ fn convert_network_packages_inner(
 
     // #253 Q6：诊断条目的 internal/authored 分类按正本 function 元数据
     // （P4 已证 pinned 两法 0 不一致，survey 字节不变）。
-    let mut internal_lanes: std::collections::HashSet<String> = network
+    let internal_lanes: std::collections::HashSet<String> = network
         .lanes
         .iter()
         .filter(|lane| lane.function_internal)
         .map(|lane| lane.laneflow_id())
         .collect();
+    Ok(SourcePackages {
+        regeneration_topology,
+        requests,
+        enable_shape,
+        signal_health,
+        stub_weld_records,
+        traffic,
+        spatial,
+        internal_lanes,
+    })
+}
+
+fn convert_network_packages_inner(
+    network: &SumoNetwork,
+    tll_programs: &[SumoTlLogic],
+    vehicle_profiles: &[VehicleProfile],
+    options: &TopologyConvertOptions,
+    report_source: ReportSource,
+    arrivals: &Arrivals,
+    trial: Option<(&NormalizedTopology, JunctionTrial<'_>)>,
+) -> Result<(
+    TopologyArtifacts,
+    SignalHealth,
+    LaneCuts,
+    Option<JunctionSplice>,
+)> {
+    require_location_anchors(network, options)?;
+
+    if options.regenerate_junction_geometry
+        && (options.emit_infeasibility_report || trial.is_some())
+    {
+        return Err(Error::SumoModel(
+            "whole-network junction regeneration requires the executable conversion".to_owned(),
+        ));
+    }
+
+    let SourcePackages {
+        regeneration_topology,
+        requests,
+        enable_shape,
+        signal_health,
+        stub_weld_records,
+        mut traffic,
+        mut spatial,
+        mut internal_lanes,
+    } = source_packages(
+        network,
+        tll_programs,
+        vehicle_profiles,
+        options,
+        &report_source,
+        trial.as_ref().map(|(topology, _)| *topology),
+    )?;
     let source = JunctionTrialSource {
         arrivals,
         phase_authority: &signal_health.source_authority,
@@ -622,11 +726,6 @@ fn convert_network_packages_inner(
             signals: &traffic.signals,
             source,
         };
-        #[cfg(test)]
-        crate::convert::junction::network_regeneration::geometry_survey::observe(
-            &planner,
-            (&traffic, &spatial),
-        );
         let (plan, window_baseline) =
             planner.plan(options.direction_profile, (&traffic, &spatial))?;
         let (artifacts, cuts, splice) = compile_full_network(

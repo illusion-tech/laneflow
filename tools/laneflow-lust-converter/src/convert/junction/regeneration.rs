@@ -217,9 +217,8 @@ impl JunctionInput<'_> {
         ))
     }
 
-    /// 供诊断统计使用：返回没有取得连接的机动。车道上没有可用接点时给出原因，否则给出
-    /// 候选因中心线越出可用路面、未能证明、输入无效和额度用尽而未通过的次数。
-    #[cfg(test)]
+    /// 供逐条机动的核查使用：返回没有取得连接的机动。车道上没有可用接点时给出原因，
+    /// 否则给出候选因中心线越出可用路面、未能证明、输入无效和额度用尽而未通过的次数。
     pub(super) fn survey<'p>(
         &self,
         network: &SumoNetwork,
@@ -707,7 +706,6 @@ impl JunctionInput<'_> {
 }
 
 /// 一条机动没有取得连接的原因：候选未通过的四项计数，或车道上没有可用接点的说明。
-#[cfg(test)]
 pub(super) type SurveyRejection = std::result::Result<[usize; 4], String>;
 
 /// 同一机动的候选按什么顺序尝试。
