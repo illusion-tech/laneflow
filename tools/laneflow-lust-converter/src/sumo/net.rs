@@ -186,7 +186,8 @@ pub struct SumoTlPhase {
 }
 
 impl SumoNetwork {
-    /// 把来源网络裁到所给路口：保留它们的进出道路、内部车道、连接和请求行，其余删去。
+    /// 把来源网络裁到所给路口：保留它们的进出道路、内部车道、内部结点、连接和请求行，
+    /// 其余删去。
     ///
     /// 用于逐来源组核查和局部试编。裁剪后的网络缺少外围路口，边界上的车道只有一端
     /// 带着连接，所以结果只用于核查，不能替代整网转换。
@@ -249,8 +250,18 @@ impl SumoNetwork {
         let edges: HashSet<_> = self.edges.iter().map(|edge| edge.id.as_str()).collect();
         self.lanes
             .retain(|lane| edges.contains(lane.edge_id.as_str()));
-        self.junctions
-            .retain(|junction| owners.contains(&junction.id.as_str()));
+        // 内部结点与它所在的内部车道同名，随车道保留。它带着续行控制的声明，
+        // 少了它，裁剪后重新绑定的续行证据会与整网不同。
+        let helpers: HashSet<_> = self
+            .lanes
+            .iter()
+            .filter(|lane| lane.function_internal)
+            .map(|lane| lane.id.as_str())
+            .collect();
+        self.junctions.retain(|junction| {
+            owners.contains(&junction.id.as_str())
+                || (junction.junction_type == "internal" && helpers.contains(junction.id.as_str()))
+        });
     }
 
     /// Count external (non-internal) lanes.
