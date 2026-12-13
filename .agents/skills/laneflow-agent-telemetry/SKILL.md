@@ -8,7 +8,7 @@ description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查
 本 Skill 只写 LaneFlow 的约定和容易出错的要点。命令的完整参数与前置核对以 ART
 自带的 Skill 为准：
 
-- [ART Skill][art-skill]（面向 `art 0.5.1`）、[导入指南][art-ingestion]、
+- [ART Skill][art-skill]（面向 `art 0.5.2`）、[导入指南][art-ingestion]、
   [核对指南][art-reconciliation]
 - `docs/design/agent-run-telemetry.md`：数据契约、Agent 运行的边界、工作项关联、
   `run_id` 语法、脱敏要求与仓库边界
@@ -72,15 +72,15 @@ git config --bool --get laneflow.telemetry.enabled
 
 然后依次执行：
 
-1. **安装 `art`**：`art --version` 要求不低于 `0.5.1`，`art publish` 自该版本起提供。
+1. **安装 `art`**：`art --version` 要求不低于 `0.5.2`，第 3.5 节的待定计数按该版本说明。
    未安装或版本较旧时：
 
    ```powershell
-   cargo install agent-run-tracker --version 0.5.1 --locked
+   cargo install agent-run-tracker --version 0.5.2 --locked
    ```
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
-   Release。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.5.1` 标签
+   Release。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.5.2` 标签
    指向的提交再安装。`0.5` 起只读写 Schema 3：由 `0.4` 开始、尚未结束的 Run，先按
    [ART 的转换说明][art-schema-v3]转换为 Schema 3 再继续写入。
 2. **准备数据仓**：目录不存在时克隆
@@ -196,7 +196,8 @@ rebase 后提交 ID 改变时，对新提交再关联一次。
 - **待定计数**：Claude Code 的预览与导入报告 `pending_requests` / `pending_tools`。
   每个文件、每个区间最近一次报告都为零，才能以完整覆盖收尾；否则以
   `--completeness partial --gap-reason missing_response_records` 收尾，之后按同一区间
-  补导。被重发的请求尝试在重发写入后即视为结束，不计为待定。
+  补导。没有回复的请求尝试，在同一执行框架会话写入下一条请求后即视为结束，不计为
+  待定。
 - **`--finalize`**：只用于已停止写入的会话日志。
 - **无法划定区间**：不导入，以 `partial` 和具体的缺口原因收尾。
 
@@ -283,9 +284,9 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
 - 不把 `art` 的运行结果、覆盖率或发布状态作为 LaneFlow PR 或 Merge Queue 的阻断检查。
 
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/skills/agent-run-tracker/SKILL.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/skills/agent-run-tracker/references/ingestion.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/skills/agent-run-tracker/references/reconciliation.md
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/docs/registry.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.1/docs/architecture.md#67-schema-version-and-existing-data
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/skills/agent-run-tracker/SKILL.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/skills/agent-run-tracker/references/ingestion.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/skills/agent-run-tracker/references/reconciliation.md
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/docs/registry.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
