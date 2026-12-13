@@ -23,6 +23,7 @@
 //! 修复只动切向与内部形状：所有原始端点位置保持不变，maneuver 边界的位置
 //! 连续性（DiscontinuousJoin）不受影响。
 
+use crate::ModelFault;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) mod junction_curve;
@@ -786,9 +787,10 @@ pub(crate) fn boundary_clamps(
     // 2. 每个对的候选目标方向。
     let chord = |edge_id: &str, side: Side| -> Result<Option<Vec3>> {
         let spatial = curve_by_edge.get(edge_id).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "maneuver path edge {edge_id:?} has no spatial centerline"
-            ))
+            ModelFault::LaneCenterlineMissing.at(
+                [edge_id.to_string()],
+                format!("maneuver path edge {edge_id:?} has no spatial centerline"),
+            )
         })?;
         Ok(end_chord_dir(&spatial.centerline.points, side))
     };
@@ -947,9 +949,8 @@ pub(crate) fn repair_curve(
         }
     }
     let Some((&first, rest)) = pts.split_first() else {
-        return Err(Error::SumoModel(
-            "spatial edge centerline must hold at least one point".to_owned(),
-        ));
+        return Err(ModelFault::CenterlineDegenerate
+            .because("spatial edge centerline must hold at least one point".to_owned()));
     };
     if rest.is_empty() {
         // 真实 LuST 有 15 条零长内部 lane（shape 两点相同）。compiler 不接受空
@@ -959,9 +960,8 @@ pub(crate) fn repair_curve(
             (Some(start), Some(finish)) => mean_dir(start, finish, finish),
             (Some(only), None) | (None, Some(only)) => only,
             (None, None) => {
-                return Err(Error::SumoModel(
-                    "degenerate single-point centerline is not part of any maneuver path"
-                        .to_owned(),
+                return Err(ModelFault::CenterlineDegenerate.because(
+                    "degenerate single-point centerline is not part of any maneuver path",
                 ));
             }
         };
@@ -1001,7 +1001,7 @@ pub(crate) fn repair_curve(
                 // 以区分 converter 引入的弯（边界钳制均值/跟随）与源数据自身的
                 // authored 折角；几何裁决数字（弦长/转角/片数）在内层错误里。
                 let chord = norm(sub(span.to.point, span.from.point));
-                Error::SumoModel(format!(
+                ModelFault::SpanNotEmittable.because(format!(
                     "span {}/{} (chord {chord:.4} m) is not emittable: {}; \
                      start tangent: {}; finish tangent: {}",
                     j + 1,
@@ -1080,7 +1080,7 @@ fn repair_spans(pts: &[Vec3]) -> Result<Vec<Span>> {
                     gap = fillet_corner_gap(t1, t2, handle, u, w, v);
                 }
                 if gap > FILLET_DEVIATION_MAX_METERS + 1e-9 {
-                    return Err(Error::SumoModel(format!(
+                    return Err(ModelFault::FilletDeviation.because(format!(
                         "fillet arc deviates {gap:.3} m from the original corner at \
                          ({}, {}, {}), exceeding the {FILLET_DEVIATION_MAX_METERS} m budget",
                         v[0], v[1], v[2]
@@ -1284,7 +1284,7 @@ impl EmissionSink {
         // 与 HIR 冻结同一算术：f32 差分 + hypot。
         let length_f32 = quantized_chord_meters(self.prev_point, quantized);
         if length_f32 <= QUANTIZED_MIN_SEGMENT_METERS {
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::CurveDegenerateSegment.because(format!(
                 "repaired curve emits a degenerate canonical segment: quantized length \
                  {length_f32} m <= {QUANTIZED_MIN_SEGMENT_METERS} m at ({}, {}, {})",
                 quantized[0], quantized[1], quantized[2]
@@ -1298,7 +1298,7 @@ impl EmissionSink {
                 _ => (profile.max_runtime_direction_jump_degrees() - 0.05).to_radians(),
             };
             if turn > max_turn {
-                return Err(Error::SumoModel(format!(
+                return Err(ModelFault::CurveWeldBudget.because(format!(
                     "repaired curve exceeds the quantized weld budget: {:.2} deg > {:.2} deg \
                      at ({}, {}, {}); local curvature is infeasible under the {} deg full-angle \
                      acceptance with f32 endpoint quantization",
@@ -1385,9 +1385,7 @@ fn span_curve(
     let Some(cu) = unit(cv) else {
         // 防御：零长段不应出现（去重与倒圆守卫下）；链式语义下静默跳过会
         // 破坏段间位置连续性，fail-closed。
-        return Err(Error::SumoModel(
-            "repaired curve contains a zero-length span".to_owned(),
-        ));
+        return Err(ModelFault::CurveZeroSpan.because("repaired curve contains a zero-length span"));
     };
     let len = norm(cv);
     let (dir_a, dir_b) = if span.arc_handle.is_some() {
@@ -1565,7 +1563,7 @@ fn sample_cubic_impl(
         if turn <= WELD_SAFE_TURN_RAD {
             return sink.push(b);
         }
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::CurveCurvatureInfeasible.because(format!(
             "repaired curve curvature is infeasible under the quantized weld budget: \
              span arc {span_len:.4} m (chord {chord_len:.4} m) turns {:.2} deg > {:.2} deg \
              at ({}, {}, {}); splitting finer would breach the {SAMPLE_MIN_CHORD_METERS} m \
@@ -1579,7 +1577,7 @@ fn sample_cubic_impl(
     }
     let n = n_quality.min(n_floor);
     if n > f64::from(SAMPLE_MAX_PIECES) {
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::CurveSamplingDensity.because(format!(
             "repaired curve requires pathological sampling density: {n:.0} pieces for a \
              {chord_len:.4} m chord at ({}, {}, {})",
             b[0], b[1], b[2]
@@ -1589,7 +1587,7 @@ fn sample_cubic_impl(
         // R9 审计（质量目标预检，非硬预算证明）：n 被 floor(arc/0.105) 压住，
         // 0.105 是采样质量目标而非硬下限 0.1——「n 片每片超 1.9°」不证明
         // 硬预算无解（0.1 m 硬下限允许更多片）。分类为 PreCheckRejected。
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::CurveCurvatureInfeasible.because(format!(
             "repaired curve curvature is infeasible under the quantized weld budget: \
              {n:.0} pieces (chord floor) each turn {:.2} deg > {:.2} deg at ({}, {}, {})",
             (turn / n).to_degrees(),
@@ -1626,7 +1624,7 @@ fn sample_cubic_impl(
             Err(error) => {
                 sink.restore(&checkpoint);
                 if round == SAMPLE_BACKTRACK_ROUNDS {
-                    return Err(Error::SumoModel(format!(
+                    return Err(ModelFault::CurveSamplingExhausted.because(format!(
                         "repaired curve sampling exhausted: {n} pieces breach the quantized \
                          weld budget under uniform and tangent-angle partitions at \
                          ({}, {}, {}); last error: {error}",
@@ -1706,9 +1704,8 @@ fn emit_uniform_pieces(span: &BezierSpan, n: u32, sink: &mut EmissionSink) -> Re
 /// 常规采样。片数与初始候选相同（受 n_floor 约束），只重排参数分布。
 fn emit_angle_pieces(span: &BezierSpan, n: u32, sink: &mut EmissionSink) -> Result<()> {
     let params = tangent_angle_split_params(span, n).ok_or_else(|| {
-        Error::SumoModel(
-            "tangent-angle partition unavailable: near-zero turn or degenerate tangent".to_owned(),
-        )
+        ModelFault::TangentPartitionUnavailable
+            .because("tangent-angle partition unavailable: near-zero turn or degenerate tangent")
     })?;
     let mut rem = (span.a, span.c1, span.c2, span.dir_a);
     let mut prev_t = 0.0_f64;
@@ -2285,9 +2282,10 @@ mod tests {
         let mut sink = EmissionSink::new(a);
         let error = sample_cubic(a, c1, c2, b, dir_a, dir_b, &mut sink)
             .expect_err("quality-floor precheck rejects the counterexample");
-        assert!(
-            error.to_string().contains("curvature is infeasible"),
-            "unexpected error: {error}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::CurveCurvatureInfeasible),
+            "{error}"
         );
         // 走实际清单分类路径（span 包装 + 切向来源与发射层一致）。
         let wrapped = format!(

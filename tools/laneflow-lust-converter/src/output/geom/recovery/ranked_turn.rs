@@ -1,5 +1,6 @@
 //! 原有候选为空时，将规范弦的长度、转角和端向偏差纳入支撑线候选的排序。
 use super::*;
+use crate::ModelFault;
 use source_turn::{Frame, bearing, coarse_fit_ratio, wrapped};
 
 mod parameters;
@@ -298,7 +299,8 @@ pub(super) fn search(
         }
     }
     stop.or_else(|| {
-        transition_limit
-            .then(|| Error::SumoModel("budget_stopped: ranked turn metric transitions".into()))
+        transition_limit.then(|| {
+            ModelFault::BudgetRankedTurn.because("budget_stopped: ranked turn metric transitions")
+        })
     })
 }

@@ -1,6 +1,7 @@
 //! 按首末切向构造相切双圆弧的三次近似。粗网格只参与排序，资格仍由完整拟合决定。
 
 use super::*;
+use crate::ModelFault;
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 
 mod refined;
@@ -122,7 +123,7 @@ impl Shape {
         budget
             .fit
             .take(distances as u64)
-            .ok_or_else(|| Error::SumoModel("budget_stopped: source fit".into()))?;
+            .ok_or_else(|| ModelFault::BudgetSourceFit.because("budget_stopped: source fit"))?;
         let mut grid = Vec::with_capacity(samples);
         for curve in &self.curves {
             grid.extend((0..8).map(|k| point(curve, f64::from(k) / 8.0)));
@@ -393,12 +394,11 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(
-            shape
-                .rank(&[start, end], &mut budget)
-                .unwrap_err()
-                .to_string()
-                .contains("budget_stopped: source fit")
+        let error = shape.rank(&[start, end], &mut budget).unwrap_err();
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::BudgetSourceFit),
+            "{error}"
         );
     }
 }

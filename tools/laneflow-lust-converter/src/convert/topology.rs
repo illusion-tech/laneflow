@@ -1233,8 +1233,9 @@ mod policy_gate_tests {
         assert_eq!(read_program(&regenerated), read_program(&original));
 
         let error = compile(0.75, Default::default(), &tll).unwrap_err();
-        assert!(
-            error.to_string().contains("move a source signal stop line"),
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::StopLineWouldMove),
             "{error}"
         );
         let error = compile(1.0, [other.clone()].into(), &tll).unwrap_err();
@@ -1247,8 +1248,9 @@ mod policy_gate_tests {
 
         let permissive = crate::sumo::parse_tll_static_xml(&tll_xml.replace("Gr", "gr")).unwrap();
         let error = compile(1.0, Default::default(), &permissive).unwrap_err();
-        assert!(
-            error.to_string().contains("source permissive green"),
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::PermissiveGreenUnqualified),
             "{error}"
         );
     }
@@ -2404,10 +2406,10 @@ mod policy_gate_tests {
         let omitted =
             topology.path_by_connection[&("KS".to_owned(), 0, "KN".to_owned(), 0)].clone();
         let error = compile([omitted].into()).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("exclude a maneuver involved in source yield")
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::TrialExcludesYieldManeuver),
+            "{error}"
         );
 
         let signal_xml = adjoining
@@ -2444,8 +2446,9 @@ mod policy_gate_tests {
         overlap.tl_logics.clone_from(&programs);
         let topology = normalize_junctions(&overlap, &StubWeldGate::BlockedDomain).unwrap();
         let error = qualify(&overlap, &topology).unwrap_err();
-        assert!(
-            error.to_string().contains("source yield is not isolated"),
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::YieldConflictAtSignal),
             "{error}"
         );
 

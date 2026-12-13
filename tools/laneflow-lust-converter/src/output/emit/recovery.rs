@@ -1,5 +1,6 @@
 //! 几何恢复分量的生产验收。编译分量沿用全网的边界切向和机动路径身份。
 
+use crate::ModelFault;
 use std::collections::BTreeSet;
 
 use super::*;
@@ -104,7 +105,10 @@ impl<'a> Component<'a> {
             }
             for g in &traffic.signals.maneuver_gates {
                 let &stop = stops.get(g.stop_line_id.as_str()).ok_or_else(|| {
-                    Error::SumoModel(format!("unresolved stop line {:?}", g.stop_line_id))
+                    ModelFault::StopLineUnresolved.at(
+                        [g.stop_line_id.to_string()],
+                        format!("unresolved stop line {:?}", g.stop_line_id),
+                    )
                 })?;
                 let group = g.signal_control.group_id();
                 if self.failed.contains(stop)

@@ -1,6 +1,7 @@
 //! 两条分支的等角弦链可能用了几乎相同的端向。只移动一个辅助点，
 //! 让靠近钳制边界的端弦向来源方向多转一点。仍须由同件读回验证分支。
 use super::*;
+use crate::ModelFault;
 use source_turn::{bearing, wrapped};
 use std::collections::BTreeSet;
 
@@ -102,9 +103,10 @@ impl EndpointRetry {
         {
             return (
                 out,
-                Some(Error::SumoModel(
-                    "heading endpoint source or eligibility changed".into(),
-                )),
+                Some(
+                    ModelFault::HeadingEndpointChanged
+                        .because("heading endpoint source or eligibility changed"),
+                ),
             );
         }
         let mut review = b.resume(source, &self.reference);
@@ -115,9 +117,10 @@ impl EndpointRetry {
             }
             for seed in originals {
                 if !review.has_slots() {
-                    stop = Some(Error::SumoModel(
-                        "review_budget_stopped: internal candidate slots".into(),
-                    ));
+                    stop = Some(
+                        ModelFault::ReviewBudgetCandidateSlots
+                            .because("review_budget_stopped: internal candidate slots"),
+                    );
                     break 'ends;
                 }
                 match review.endpoint(seed, &mut self.search, clamps, side) {

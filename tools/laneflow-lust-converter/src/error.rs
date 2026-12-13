@@ -138,7 +138,7 @@ impl Error {
         }
     }
 
-    /// 这条报错违反的约定和涉及的对象。经外层补充上下文之后不再保留。
+    /// 这条报错违反的约定和涉及的对象。
     #[cfg(test)]
     pub(crate) fn model_fault(&self) -> Option<(crate::ModelFault, Vec<&str>)> {
         match self {
@@ -170,8 +170,21 @@ impl Error {
     }
 
     /// 在外层补充上下文并归为来源模型报错，保留已登记的类别和对象。
+    ///
+    /// 带内部类别的报错保持原变体，只换说明文字：它的类别是缺省值，调用方随后用
+    /// [`Error::rejected`] 登记的类别和对象仍然生效。
     pub(crate) fn in_model_context(self, describe: impl FnOnce(&str) -> String) -> Self {
         let text = self.to_string();
+        if let Self::Model {
+            fault, subjects, ..
+        } = self
+        {
+            return Self::Model {
+                fault,
+                subjects,
+                text: describe(&text),
+            };
+        }
         let outer = Self::SumoModel(describe(&text));
         match self.rejection() {
             (crate::RejectionCode::Unclassified, _) => outer,

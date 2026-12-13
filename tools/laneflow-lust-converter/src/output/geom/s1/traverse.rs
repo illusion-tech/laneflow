@@ -1,4 +1,5 @@
 use super::*;
+use crate::ModelFault;
 
 pub(super) fn sample(
     state: &mut Search,
@@ -189,9 +190,7 @@ pub(super) fn sample(
         return Ok(());
     }
     state.failed_at = Some(index);
-    Err(Error::SumoModel(format!(
-        "S1 有限划分族耗尽：cubic {index}"
-    )))
+    Err(ModelFault::S1Exhausted.because(format!("S1 有限划分族耗尽：cubic {index}")))
 }
 
 fn gentle_control() -> [Vec3; 6] {

@@ -72,8 +72,10 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   （`LF-LUST-SOURCE-DOCUMENT`、`LF-LUST-SOURCE-NUMBER`），来源路网、信号和车辆不符合
   转换器的约定（`LF-LUST-SOURCE-TOPOLOGY`、`LF-LUST-SOURCE-SIGNAL`、
   `LF-LUST-SOURCE-DEMAND`），接点保不住来源站位（`LF-LUST-ATTACHMENT-UNAVAILABLE`），
-  局部试编的选择不成立（`LF-LUST-TRIAL-SELECTION`），以及转换器自身的一致性检查
-  （`LF-LUST-CONVERTER-INVARIANT`）。固定来源不触发这些类别。
+  局部试编的选择不成立（`LF-LUST-TRIAL-SELECTION`），形状恢复用完搜索额度
+  （`LF-LUST-RECOVERY-BUDGET`），发布的连接没有通过路面与扫掠核验
+  （`LF-LUST-CONNECTOR-CERTIFICATION`），以及转换器自身的一致性检查
+  （`LF-LUST-CONVERTER-INVARIANT`）。固定来源上没有来源组因这些类别被拒。
 
 - `lanes` 是外部车道的独立校验。转换成功的来源组从制品读回每条外部车道的发布点列，
   与来源折线比较，不依赖生成这些点列的代码。它给出读回的车道数、发布几何离来源的

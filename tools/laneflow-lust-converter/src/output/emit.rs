@@ -4,6 +4,7 @@
 //! fail-closed by `laneflow-compiler`, then emitted as `network.lfca` (Road Editing v4).
 //! 对照来源核验编译后的机动与信号绑定，再从发布的 LFCA 读回相同的绑定。
 
+use crate::ModelFault;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -766,10 +767,13 @@ fn add_profiles(
             if survey_only {
                 continue;
             }
-            return Err(Error::SumoModel(format!(
-                "vType {}: missing laneflow.geometry.configuration and vehicle geometry",
-                profile.id
-            )));
+            return Err(ModelFault::VehicleGeometryMissing.at(
+                [profile.id.to_string()],
+                format!(
+                    "vType {}: missing laneflow.geometry.configuration and vehicle geometry",
+                    profile.id
+                ),
+            ));
         };
         builder.add_declaration(re::RoadEditingDeclaration::VehicleProfile(
             re::VehicleProfileInput::try_new(
@@ -820,7 +824,10 @@ impl<'a> EdgeGeometry<'a> {
             return Ok(program.repaired.clone());
         }
         let spatial = self.curves.get(id).ok_or_else(|| {
-            Error::SumoModel(format!("lane edge {id:?} has no spatial centerline"))
+            ModelFault::LaneCenterlineMissing.at(
+                [id.to_string()],
+                format!("lane edge {id:?} has no spatial centerline"),
+            )
         })?;
         geom::repair_curve(
             &spatial.centerline.points,
@@ -881,7 +888,10 @@ fn add_edges<'a>(
     for edge in &traffic.lane_graph.edges {
         let key = edge_key(&edge.id);
         let spatial = curve_by_edge.get(edge.id.as_str()).ok_or_else(|| {
-            Error::SumoModel(format!("lane edge {:?} has no spatial centerline", edge.id))
+            ModelFault::LaneCenterlineMissing.at(
+                [edge.id.to_string()],
+                format!("lane edge {:?} has no spatial centerline", edge.id),
+            )
         })?;
         let override_candidate = match mode {
             RecoveryMode::Recheck { choices, .. } => choices.get(&edge.id),
@@ -942,7 +952,8 @@ fn add_edges<'a>(
                     )
                 } else {
                     if !matches!(mode, RecoveryMode::Network) {
-                        return Err(Error::SumoModel(full)
+                        return Err(ModelFault::LaneRepairFailed
+                            .at([edge.id.to_string()], full)
                             .rejected(crate::RejectionCode::LaneNotEmittable, [edge.id.as_str()]));
                     }
                     // 同分量的其余失败边复用整组终验过的程序。
@@ -957,10 +968,12 @@ fn add_edges<'a>(
                             &mut joint,
                         )
                         .map_err(|why| {
-                            Error::SumoModel(format!("{full}; S1: {why}")).rejected(
-                                crate::RejectionCode::LaneNotEmittable,
-                                [edge.id.as_str()],
-                            )
+                            ModelFault::LaneRepairFailed
+                                .at([edge.id.to_string()], format!("{full}; S1: {why}"))
+                                .rejected(
+                                    crate::RejectionCode::LaneNotEmittable,
+                                    [edge.id.as_str()],
+                                )
                         })?;
                         for (id, choice) in assignment {
                             if let Some(existing) = recovered.get(&id)
@@ -968,9 +981,12 @@ fn add_edges<'a>(
                                     || geom::recovery::line_points(&existing.repaired.program)
                                         != geom::recovery::line_points(&choice.repaired.program))
                             {
-                                return Err(Error::SumoModel(format!(
-                                    "{id}: overlapping components selected different programs"
-                                )));
+                                return Err(ModelFault::RecoveryProgramsDisagree.at(
+                                    [id.to_string()],
+                                    format!(
+                                        "{id}: overlapping components selected different programs"
+                                    ),
+                                ));
                             }
                             recovered.insert(id, choice);
                         }
@@ -990,11 +1006,14 @@ fn add_edges<'a>(
             // 漂移使紧校验不存在，本检查只拒灾难级错配。
             let delta = (edge.length - arc).abs();
             if delta > DECLARED_ARC_DIVERGENCE_CEILING_METERS {
-                return Err(Error::SumoModel(format!(
-                    "lane {:?} declared length {:.5} m diverges from the emitted canonical \
+                return Err(ModelFault::LaneLengthDiverges.at(
+                    [edge.id.to_string()],
+                    format!(
+                        "lane {:?} declared length {:.5} m diverges from the emitted canonical \
                      arc {:.5} m by {:.5} m, beyond the {:.0} m catastrophe ceiling",
-                    edge.id, edge.length, arc, delta, DECLARED_ARC_DIVERGENCE_CEILING_METERS
-                )));
+                        edge.id, edge.length, arc, delta, DECLARED_ARC_DIVERGENCE_CEILING_METERS
+                    ),
+                ));
             }
             if length_debug && delta > 0.005 {
                 eprintln!(
@@ -1143,7 +1162,7 @@ fn movement_key(junction_key: &str, movement_id: &str) -> Result<String> {
     let with_prefix = format!("{junction_key}:");
     let bare_id = token(bare(movement_id));
     let local = bare_id.strip_prefix(with_prefix.as_str()).ok_or_else(|| {
-        Error::SumoModel(format!(
+        ModelFault::MovementIdPrefix.at([movement_id.to_string()], format!(
             "movement id {movement_id:?} does not start with its junction prefix {with_prefix:?}"
         ))
     })?;
@@ -1171,10 +1190,13 @@ fn path_keys(traffic: &TrafficPackage) -> Result<HashMap<String, PathKeys>> {
         let junction_key = junction_by_movement
             .get(path.movement_id.as_str())
             .ok_or_else(|| {
-                Error::SumoModel(format!(
-                    "ManeuverPath {:?} references unknown movement {:?}",
-                    path.id, path.movement_id
-                ))
+                ModelFault::ManeuverMovementUnknown.at(
+                    [path.id.to_string()],
+                    format!(
+                        "ManeuverPath {:?} references unknown movement {:?}",
+                        path.id, path.movement_id
+                    ),
+                )
             })?
             .to_string();
         let movement_key = movement_key(&junction_key, &path.movement_id)?;
@@ -1276,9 +1298,8 @@ fn aspect(value: &str) -> Result<SignalAspect> {
         "green" => Ok(SignalAspect::Green),
         "yellow" => Ok(SignalAspect::Yellow),
         "red" => Ok(SignalAspect::Red),
-        other => Err(Error::SumoModel(format!(
-            "unsupported signal aspect {other:?}"
-        ))),
+        other => Err(ModelFault::SignalAspectUnsupported
+            .because(format!("unsupported signal aspect {other:?}"))),
     }
 }
 
@@ -1289,9 +1310,10 @@ fn first_gate_transitions(gates: &[ManeuverGate]) -> Result<HashMap<&str, u32>> 
         let path = gate.maneuver_path_id.as_str();
         let transition = gate.transition_index;
         if !transitions.insert((path, transition)) {
-            return Err(Error::SumoModel(format!(
-                "ManeuverPath {path:?} has more than one gate at transition {transition}"
-            )));
+            return Err(ModelFault::ManeuverGateRepeated.at(
+                [path.to_string()],
+                format!("ManeuverPath {path:?} has more than one gate at transition {transition}"),
+            ));
         }
         first
             .entry(path)
@@ -1329,9 +1351,8 @@ fn add_signals(
                     .any(|gate| gate.stop_line_id == stop.id)
             }))
     {
-        return Err(Error::SumoModel(
-            "signals declare signal control or an unbound stop line without any controller"
-                .to_owned(),
+        return Err(ModelFault::SignalsWithoutController.because(
+            "signals declare signal control or an unbound stop line without any controller",
         ));
     }
 
@@ -1355,10 +1376,13 @@ fn add_signals(
             let phase_key = phase_bare
                 .strip_prefix(with_prefix(&controller_key).as_str())
                 .ok_or_else(|| {
-                    Error::SumoModel(format!(
-                        "signal phase id {:?} does not start with its controller prefix",
-                        phase.id
-                    ))
+                    ModelFault::SignalPhaseIdPrefix.at(
+                        [phase.id.to_string()],
+                        format!(
+                            "signal phase id {:?} does not start with its controller prefix",
+                            phase.id
+                        ),
+                    )
                 })?;
             let states = phase
                 .states
@@ -1408,10 +1432,13 @@ fn add_signals(
 
     for gate in &signals.maneuver_gates {
         let keys = path_keys.get(&gate.maneuver_path_id).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "ManeuverGate {:?} references unknown ManeuverPath {:?}",
-                gate.id, gate.maneuver_path_id
-            ))
+            ModelFault::GateManeuverUnknown.at(
+                [gate.id.to_string()],
+                format!(
+                    "ManeuverGate {:?} references unknown ManeuverPath {:?}",
+                    gate.id, gate.maneuver_path_id
+                ),
+            )
         })?;
         let gate_key = maneuver_gate_key(
             first_transitions[gate.maneuver_path_id.as_str()],

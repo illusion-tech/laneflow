@@ -1,5 +1,6 @@
 //! 来源让行与占用互斥的 LFRE 出具。冲突区和路径站位必须先经几何核验。
 
+use crate::ModelFault;
 use std::collections::{BTreeMap, BTreeSet};
 
 use laneflow_compiler::{GateInterpretation, GateProhibition, road_editing as re};
@@ -94,8 +95,8 @@ impl Stream<'_> {
     }
 }
 
-fn invalid(reason: impl Into<String>) -> Error {
-    Error::SumoModel(format!("unsignalized junction yield: {}", reason.into()))
+fn invalid(fault: ModelFault, reason: impl Into<String>) -> Error {
+    fault.because(format!("unsignalized junction yield: {}", reason.into()))
 }
 
 fn identity(prefix: &str, source: &str) -> String {
@@ -112,24 +113,30 @@ fn position(anchor: &re::PathAnchorInput) -> Result<(u32, f64)> {
         } if progress_meters.is_finite() && *progress_meters > 0.0 => {
             Ok((*path_edge_index, *progress_meters))
         }
-        _ => Err(invalid("expected an explicit conflict station")),
+        _ => Err(invalid(
+            ModelFault::ConflictGateInvalid,
+            "expected an explicit conflict station",
+        )),
     }
 }
 
 fn validate_passage(side: &ConflictSide<'_>, path: &YieldPath<'_>) -> Result<()> {
     let gate_boundary = path.transition_index.checked_add(1).ok_or_else(|| {
-        invalid(format!(
-            "gate transition overflow for {:?}",
-            side.stage.path
-        ))
+        invalid(
+            ModelFault::ConflictGateInvalid,
+            format!("gate transition overflow for {:?}", side.stage.path),
+        )
     })?;
     let entry = position(&side.entry)?;
     let exit = position(&side.exit)?;
     if entry.0 < gate_boundary || entry >= exit {
-        return Err(invalid(format!(
-            "invalid conflict interval on {:?} after gate at edge {:?}",
-            side.stage.path, path.gate_edge
-        )));
+        return Err(invalid(
+            ModelFault::ConflictGateInvalid,
+            format!(
+                "invalid conflict interval on {:?} after gate at edge {:?}",
+                side.stage.path, path.gate_edge
+            ),
+        ));
     }
     Ok(())
 }
@@ -152,14 +159,18 @@ pub(super) fn add_junction_yield(
         let first = pair.passages.first.stage;
         let second = pair.passages.second.stage;
         if !seen.insert((first.min(second), first.max(second))) {
-            return Err(invalid(format!(
-                "duplicate or opposing conflict {first:?} / {second:?}"
-            )));
+            return Err(invalid(
+                ModelFault::YieldPolicyInconsistent,
+                format!("duplicate or opposing conflict {first:?} / {second:?}"),
+            ));
         }
         zones.push(bind_conflict(&mut streams, frame, pair)?);
     }
     if zones.is_empty() {
-        return Err(invalid("missing source conflicts"));
+        return Err(invalid(
+            ModelFault::YieldPolicyInconsistent,
+            "missing source conflicts",
+        ));
     }
     assign_priorities(&mut streams)?;
     let policy = build_policy(&streams, gap)?;
@@ -189,7 +200,10 @@ fn collect_streams<'a>(
     let mut streams = BTreeMap::new();
     for path in paths {
         if path.source_id.is_empty() || path.gate_edge.is_empty() {
-            return Err(invalid("missing source path identity or gate edge"));
+            return Err(invalid(
+                ModelFault::YieldPolicyInconsistent,
+                "missing source path identity or gate edge",
+            ));
         }
         let stage = ConflictStage {
             path: path.source_id,
@@ -216,7 +230,10 @@ fn collect_streams<'a>(
             },
         );
         if old.is_some() {
-            return Err(invalid(format!("duplicate path stage {stage:?}")));
+            return Err(invalid(
+                ModelFault::YieldPolicyInconsistent,
+                format!("duplicate path stage {stage:?}"),
+            ));
         }
     }
     Ok(streams)
@@ -231,22 +248,27 @@ fn bind_conflict<'a>(
     let from = pair.first.stage;
     let to = pair.second.stage;
     let get = |id| {
-        streams
-            .get(&id)
-            .ok_or_else(|| invalid(format!("missing gated path {id:?}")))
+        streams.get(&id).ok_or_else(|| {
+            invalid(
+                ModelFault::YieldPolicyInconsistent,
+                format!("missing gated path {id:?}"),
+            )
+        })
     };
     let yielding = get(from)?;
     let priority = get(to)?;
     let junction = &yielding.path.keys.junction_key;
     if yielding.path.signal_bound || priority.path.signal_bound {
-        return Err(invalid(format!(
-            "conflict {from:?} -> {to:?} uses a source signal gate"
-        )));
+        return Err(invalid(
+            ModelFault::YieldConflictAtSignal,
+            format!("conflict {from:?} -> {to:?} uses a source signal gate"),
+        ));
     }
     if from.path == to.path || junction != &priority.path.keys.junction_key {
-        return Err(invalid(format!(
-            "conflict {from:?} -> {to:?} lacks a shared junction"
-        )));
+        return Err(invalid(
+            ModelFault::YieldPolicyInconsistent,
+            format!("conflict {from:?} -> {to:?} lacks a shared junction"),
+        ));
     }
     validate_passage(&pair.first, yielding.path)?;
     validate_passage(&pair.second, priority.path)?;
@@ -303,10 +325,12 @@ fn assign_priorities<'a>(streams: &mut BTreeMap<ConflictStage<'a>, Stream<'a>>) 
     let mut assigned = 0;
     while let Some(path) = ready.pop_first() {
         let current = &streams[&path];
-        let next_priority = current
-            .priority
-            .checked_add(1)
-            .ok_or_else(|| invalid("priority rank overflow"))?;
+        let next_priority = current.priority.checked_add(1).ok_or_else(|| {
+            invalid(
+                ModelFault::YieldPolicyInconsistent,
+                "priority rank overflow",
+            )
+        })?;
         let targets: Vec<_> = current.targets.iter().copied().collect();
         for target in targets {
             let next = streams
@@ -323,7 +347,10 @@ fn assign_priorities<'a>(streams: &mut BTreeMap<ConflictStage<'a>, Stream<'a>>) 
     if assigned == streams.len() {
         Ok(())
     } else {
-        Err(invalid("cyclic source yield obligations"))
+        Err(invalid(
+            ModelFault::YieldObligationsCyclic,
+            "cyclic source yield obligations",
+        ))
     }
 }
 
@@ -333,7 +360,12 @@ fn build_policy(
 ) -> Result<re::RightOfWayPolicySetInput> {
     let directed = streams.values().any(|stream| !stream.targets.is_empty());
     let gap_profiles = if directed {
-        let gap = gap.ok_or_else(|| invalid("directed yield requires a gap profile"))?;
+        let gap = gap.ok_or_else(|| {
+            invalid(
+                ModelFault::SourceYieldUnqualified,
+                "directed yield requires a gap profile",
+            )
+        })?;
         vec![re::PolicyGapProfileInput::try_new(
             GAP_KEY,
             gap.version,

@@ -1,5 +1,6 @@
 //! 同一入口分流的共用车道、接合点与占用准入资格。
 
+use crate::ModelFault;
 use std::collections::{BTreeMap, HashSet};
 
 use laneflow_compiler::GeometryDirectionProfile;
@@ -130,7 +131,13 @@ impl ForkRetry {
                     .edges
                     .iter()
                     .find(|row| row.traffic_edge_id == id)
-                    .ok_or_else(|| invalid(id, "missing fork attachment lane"))?;
+                    .ok_or_else(|| {
+                        invalid(
+                            ModelFault::RegenerationPlanInconsistent,
+                            id,
+                            "missing fork attachment lane",
+                        )
+                    })?;
                 attachment_anchor(&edge.centerline.points, at, id)
             };
             let entry = anchor(&path.entry_edge_id, replacement.entry)?;
@@ -185,21 +192,41 @@ impl ForkRetry {
             .edges
             .iter()
             .position(|lane| &lane.id == id)
-            .ok_or_else(|| invalid(id, "missing fork approach lane"))?;
+            .ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    id,
+                    "missing fork approach lane",
+                )
+            })?;
         let spatial_index = spatial
             .edges
             .iter()
             .position(|edge| &edge.traffic_edge_id == id)
-            .ok_or_else(|| invalid(id, "missing fork approach geometry"))?;
+            .ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    id,
+                    "missing fork approach geometry",
+                )
+            })?;
         let lane = traffic.lane_graph.edges[lane_index].clone();
-        let road = lane
-            .road
-            .as_ref()
-            .ok_or_else(|| invalid(id, "fork approach must be external"))?;
+        let road = lane.road.as_ref().ok_or_else(|| {
+            invalid(
+                ModelFault::AttachmentInvalid,
+                id,
+                "fork approach must be external",
+            )
+        })?;
         let points = &spatial.edges[spatial_index].centerline.points;
         let total = arclength(points);
-        let station = station_before_end(points, total, self.offset_m)
-            .ok_or_else(|| invalid(id, "no upstream fork gate station"))?;
+        let station = station_before_end(points, total, self.offset_m).ok_or_else(|| {
+            invalid(
+                ModelFault::AttachmentInvalid,
+                id,
+                "no upstream fork gate station",
+            )
+        })?;
         let gate = locate(points, station, id)?;
         let first = locate(
             points,
@@ -228,7 +255,11 @@ impl ForkRetry {
             .and_then(|row| row.vehicles_at.last_key_value())
             .is_some_and(|(&position, _)| f64::from(position) / 1_000.0 >= gate_m)
         {
-            return Err(invalid(id, "fork gate would omit a source arrival"));
+            return Err(invalid(
+                ModelFault::AttachmentInvalid,
+                id,
+                "fork gate would omit a source arrival",
+            ));
         }
         let before = cut_polyline(points, first, gate);
         let after = cut_polyline(points, gate, last);

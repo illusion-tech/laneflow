@@ -1,5 +1,6 @@
 //! 连续两条缺失内边共享一个方向目标。来源参考始终使用原钳制。
 use super::*;
+use crate::ModelFault;
 use crate::output::source_shape;
 use source_turn::{bearing, wrapped};
 
@@ -211,7 +212,9 @@ fn search(
                 continue;
             };
             if work.reviews == POOL {
-                return Err(Error::SumoModel("paired_budget_stopped: reviews".into()));
+                return Err(
+                    ModelFault::PairedBudgetReviews.because("paired_budget_stopped: reviews")
+                );
             }
             work.reviews += 1;
             let mut first = halves[0].review.select([(vec![a], None)], true)?;
@@ -285,16 +288,22 @@ pub(in crate::output) fn candidates(
     let stopped = match search(&mut halves, &mut work, &mut result) {
         Ok(()) => None,
         Err(e) if result.is_empty() => return Err(e),
-        Err(Error::SumoModel(reason)) if reason == "paired_budget_stopped: reviews" => {
-            Some("reviews")
-        }
-        Err(Error::SumoModel(reason)) if reason == "paired_budget_stopped: partitions" => {
-            Some("partitions")
-        }
-        Err(Error::SumoModel(reason)) if reason == "budget_stopped: sampling" => Some("sampling"),
-        Err(Error::SumoModel(reason)) if reason == "review_budget_stopped: source fit" => {
-            Some("source fit")
-        }
+        Err(Error::Model {
+            fault: ModelFault::PairedBudgetReviews,
+            ..
+        }) => Some("reviews"),
+        Err(Error::Model {
+            fault: ModelFault::PairedBudgetPartitions,
+            ..
+        }) => Some("partitions"),
+        Err(Error::Model {
+            fault: ModelFault::BudgetSampling,
+            ..
+        }) => Some("sampling"),
+        Err(Error::Model {
+            fault: ModelFault::ReviewBudgetSourceFit,
+            ..
+        }) => Some("source fit"),
         Err(e) => return Err(e),
     };
     for (i, pair) in result.iter_mut().enumerate() {

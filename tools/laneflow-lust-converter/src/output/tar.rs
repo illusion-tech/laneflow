@@ -1,6 +1,7 @@
 //! Deterministic uncompressed POSIX ustar writer (§8).
 
-use crate::{Error, Result};
+use crate::ModelFault;
+use crate::Result;
 
 const BLOCK: usize = 512;
 const MODE_REGULAR: u64 = 0o644;
@@ -16,17 +17,19 @@ pub struct TarMember {
 /// `.` / 空组件（防写出解压目录逃逸）。
 fn validate_member_path(path: &str) -> Result<()> {
     if path.is_empty() || path.starts_with('/') || path.starts_with('\\') {
-        return Err(Error::SumoModel(format!(
-            "tar member path {path:?} is not a relative path"
-        )));
+        return Err(ModelFault::ArchivePathInvalid.at(
+            [path.to_string()],
+            format!("tar member path {path:?} is not a relative path"),
+        ));
     }
     if path
         .split('/')
         .any(|component| component.is_empty() || component == "." || component == "..")
     {
-        return Err(Error::SumoModel(format!(
-            "tar member path {path:?} contains a non-canonical component"
-        )));
+        return Err(ModelFault::ArchivePathInvalid.at(
+            [path.to_string()],
+            format!("tar member path {path:?} contains a non-canonical component"),
+        ));
     }
     Ok(())
 }
@@ -45,10 +48,10 @@ pub fn write_deterministic_ustar(members: &[TarMember]) -> Result<Vec<u8>> {
     ordered.sort_by(|left, right| left.path.as_bytes().cmp(right.path.as_bytes()));
     for window in ordered.windows(2) {
         if window[0].path == window[1].path {
-            return Err(Error::SumoModel(format!(
-                "duplicate tar member path {:?}",
-                window[0].path
-            )));
+            return Err(ModelFault::ArchivePathDuplicate.at(
+                [window[0].path.to_string()],
+                format!("duplicate tar member path {:?}", window[0].path),
+            ));
         }
     }
 
@@ -63,7 +66,9 @@ pub fn write_deterministic_ustar(members: &[TarMember]) -> Result<Vec<u8>> {
         ]
         .into_iter()
         .try_fold(total, usize::checked_add)
-        .ok_or_else(|| Error::SumoModel("tar archive size overflowed usize".to_owned()))?;
+        .ok_or_else(|| {
+            ModelFault::ArchiveSizeOverflow.because("tar archive size overflowed usize")
+        })?;
     }
     let mut out = Vec::with_capacity(total);
     for member in &ordered {
@@ -79,24 +84,25 @@ pub fn write_deterministic_ustar(members: &[TarMember]) -> Result<Vec<u8>> {
 
 fn validate_path(path: &str) -> Result<()> {
     if path.is_empty() {
-        return Err(Error::SumoModel(
-            "tar member path must not be empty".to_owned(),
-        ));
+        return Err(ModelFault::ArchivePathInvalid.because("tar member path must not be empty"));
     }
     if path.as_bytes().contains(&0) {
-        return Err(Error::SumoModel(format!(
-            "tar member path contains NUL: {path:?}"
-        )));
+        return Err(ModelFault::ArchivePathInvalid.at(
+            [path.to_string()],
+            format!("tar member path contains NUL: {path:?}"),
+        ));
     }
     if path.starts_with('/') || path.contains('\\') {
-        return Err(Error::SumoModel(format!(
-            "tar member path must be relative POSIX: {path:?}"
-        )));
+        return Err(ModelFault::ArchivePathInvalid.at(
+            [path.to_string()],
+            format!("tar member path must be relative POSIX: {path:?}"),
+        ));
     }
     if path.len() > 100 {
-        return Err(Error::SumoModel(format!(
-            "tar member path exceeds ustar 100-byte name field: {path:?}"
-        )));
+        return Err(ModelFault::ArchivePathInvalid.at(
+            [path.to_string()],
+            format!("tar member path exceeds ustar 100-byte name field: {path:?}"),
+        ));
     }
     Ok(())
 }
@@ -130,13 +136,11 @@ fn write_bytes(dest: &mut [u8], bytes: &[u8]) {
 fn write_octal(dest: &mut [u8], value: u64, digits: usize) -> Result<()> {
     // classic tar: `digits` octal digits, then NUL (field may be longer)
     if dest.len() < digits + 1 {
-        return Err(Error::SumoModel(
-            "internal tar octal field too small".to_owned(),
-        ));
+        return Err(ModelFault::ArchiveOctalField.because("internal tar octal field too small"));
     }
     let encoded = format!("{value:0digits$o}");
     if encoded.len() > digits {
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::ArchiveOctalField.because(format!(
             "tar octal value {value} does not fit in {digits} digits"
         )));
     }

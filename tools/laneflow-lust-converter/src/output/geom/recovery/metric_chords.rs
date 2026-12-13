@@ -1,5 +1,6 @@
 //! 在先前筛选过的水平支撑线折线上按米制偏移选择规范点。
 use super::*;
+use crate::ModelFault;
 
 pub(super) const TRANSITIONS: u64 = 450_000;
 
@@ -103,7 +104,9 @@ pub(super) fn search(
             );
         }
     }
-    Ok(stopped.then(|| Error::SumoModel("budget_stopped: metric chord transitions".into())))
+    Ok(stopped.then(|| {
+        ModelFault::BudgetMetricChords.because("budget_stopped: metric chord transitions")
+    }))
 }
 
 #[cfg(test)]

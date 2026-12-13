@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::ModelFault;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::Bound::{Excluded, Included},
@@ -178,6 +179,7 @@ fn require_coverage(reference: &Windows<'_>, comparison: &Windows<'_>, reason: &
             .is_none_or(|actual| !actual.covers(expected))
         {
             return Err(invalid(
+                ModelFault::LaneChangeWindowDiffers,
                 from,
                 &format!("published lane-change window to {to:?} {reason} for {profile:?}"),
             ));
@@ -279,7 +281,13 @@ fn read<'a>(
         .map(|profile| {
             profile_class(revision, &profile.id)
                 .map(|class| (profile.id.as_str(), class))
-                .ok_or_else(|| invalid(&profile.id, "missing lane-change profile in checked LFCA"))
+                .ok_or_else(|| {
+                    invalid(
+                        ModelFault::PublishedReadbackIncomplete,
+                        &profile.id,
+                        "missing lane-change profile in checked LFCA",
+                    )
+                })
         })
         .collect::<Result<Vec<_>>>()?;
     let mut by_edge = BTreeMap::new();
@@ -294,8 +302,13 @@ fn read<'a>(
             .map(|cut| cut.key.as_str())
             .chain([tail.as_str()])
         {
-            let edge = edge_ordinal(revision, key)
-                .ok_or_else(|| invalid(&lane.id, "missing LFCA lane-change fragment"))?;
+            let edge = edge_ordinal(revision, key).ok_or_else(|| {
+                invalid(
+                    ModelFault::PublishedReadbackIncomplete,
+                    &lane.id,
+                    "missing LFCA lane-change fragment",
+                )
+            })?;
             by_edge.insert(edge, (lane.id.as_str(), domain));
         }
     }
@@ -307,11 +320,18 @@ fn read<'a>(
                 Err(HandoffTargetsError::Unavailable | HandoffTargetsError::SourceDenied) => {
                     continue;
                 }
-                Err(_) => return Err(invalid(from, "cannot read LFCA lane-change targets")),
+                Err(_) => {
+                    return Err(invalid(
+                        ModelFault::PublishedReadbackIncomplete,
+                        from,
+                        "cannot read LFCA lane-change targets",
+                    ));
+                }
             };
             for target in targets {
                 let (to, target_domain) = by_edge.get(&target.edges()[1]).ok_or_else(|| {
                     invalid(
+                        ModelFault::LaneChangeWindowDiffers,
                         from,
                         "LFCA lane-change target is outside the source sibling set",
                     )
@@ -322,7 +342,13 @@ fn read<'a>(
                             revision.network_revision(),
                             target.window(interval),
                         )
-                        .map_err(|_| invalid(from, "cannot bind LFCA lane-change window"))?;
+                        .map_err(|_| {
+                            invalid(
+                                ModelFault::PublishedReadbackIncomplete,
+                                from,
+                                "cannot bind LFCA lane-change window",
+                            )
+                        })?;
                     let domain = revision
                         .station_mapping()
                         .corridor_domain(binding.corridor())
@@ -331,7 +357,13 @@ fn read<'a>(
                                 && domain.length_mm() > 0
                                 && binding.increasing()
                         })
-                        .ok_or_else(|| invalid(from, "unproved lane-change station axis"))?;
+                        .ok_or_else(|| {
+                            invalid(
+                                ModelFault::LaneChangeWindowUnproven,
+                                from,
+                                "unproved lane-change station axis",
+                            )
+                        })?;
                     let axes = SourceAxes {
                         members: [*source_domain, *target_domain],
                         length_mm: domain.length_mm(),
@@ -345,17 +377,28 @@ fn read<'a>(
                             });
                     if coverage.axes != axes {
                         return Err(invalid(
+                            ModelFault::LaneChangeWindowUnproven,
                             from,
                             "more than one axis for a source lane-change pair",
                         ));
                     }
                     let [Included(lo), high] = binding.common_stations_mm() else {
-                        return Err(invalid(from, "unproved lane-change start station"));
+                        return Err(invalid(
+                            ModelFault::LaneChangeWindowUnproven,
+                            from,
+                            "unproved lane-change start station",
+                        ));
                     };
                     let (hi, open_end) = match high {
                         Included(hi) => (hi, false),
                         Excluded(hi) => (hi, true),
-                        _ => return Err(invalid(from, "unproved lane-change end station")),
+                        _ => {
+                            return Err(invalid(
+                                ModelFault::LaneChangeWindowUnproven,
+                                from,
+                                "unproved lane-change end station",
+                            ));
+                        }
                     };
                     coverage.intervals.push(Interval { lo, hi, open_end });
                 }

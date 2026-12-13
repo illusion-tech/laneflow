@@ -71,10 +71,13 @@ model_faults! {
         SourceJunctionMissing,
         SourceContourMissing,
         ArrivalLaneLengthInvalid,
+        LaneWidthInvalid,
     }
     /// 来源文件的结构或取值。
     SourceDocument {
         LocationAnchorMismatch,
+        VerifiedFileMissing,
+        VerifiedFileNotUtf8,
     }
     /// 来源信号方案与受控连接。
     SourceSignal {
@@ -95,6 +98,9 @@ model_faults! {
         SignalStateTooShort,
         StopLineDestinationUnknown,
         StopLineConnectionWithoutManeuver,
+        SignalAspectUnsupported,
+        SignalsWithoutController,
+        SourceSignalEvidence,
     }
     /// 来源的车辆、车型或路线。
     SourceDemand {
@@ -129,12 +135,16 @@ model_faults! {
         MaterialLengthDiffers,
         MaterialGeometryInvalid,
         MaterialPhysicalMargin,
+        VehicleGeometryMissing,
+        VehicleBodyInvalid,
     }
     /// 接点位置保不住来源的到达站位或窗口站位。
     AttachmentUnavailable {
         ArrivalRangeInvalid,
         AttachmentLosesArrival,
         AttachmentLosesStation,
+        AttachmentInvalid,
+        StopLineWouldMove,
     }
     /// 重新生成的路口没有为全部机动取得连接。
     ConnectionMissing {
@@ -143,6 +153,8 @@ model_faults! {
     /// 来源的让行义务还没有门位与间隙方案。
     SourceYieldWithoutPlan {
         YieldObligationsWithoutPlan,
+        SourceYieldUnqualified,
+        YieldObligationsCyclic,
     }
     /// 局部试编选择的路口或机动不成立。
     TrialSelection {
@@ -150,6 +162,86 @@ model_faults! {
         TrialExcludesYieldManeuver,
         TrialContinuationUnqualified,
         TrialWithoutYield,
+        TrialScopeInvalid,
+    }
+    /// 来源让行与同一路口的信号没有分开。
+    SourceYieldAtSignal {
+        EntryStopConflict,
+        YieldConflictAtSignal,
+    }
+    /// 来源请求行缺失或无法绑定。
+    SourceRequestUnbound {
+        SourceRequestEvidence,
+    }
+    /// 来源的续行不能用现有的门表达。
+    SourceContinuation {
+        SourceContinuationUnqualified,
+    }
+    /// 许可绿没有可执行的相位准入。
+    SourcePermissiveGreen {
+        PermissiveGreenUnqualified,
+    }
+    /// 车道的发布几何不能发射。
+    LaneNotEmittable {
+        LaneRepairFailed,
+        LaneLengthDiverges,
+        CenterlineDegenerate,
+        SpanNotEmittable,
+        FilletDeviation,
+        CurveDegenerateSegment,
+        CurveWeldBudget,
+        CurveZeroSpan,
+        CurveCurvatureInfeasible,
+        CurveSamplingDensity,
+        CurveSamplingExhausted,
+        TangentPartitionUnavailable,
+    }
+    /// 形状恢复没有找到可用的候选。
+    RecoveryExhausted {
+        RecoveryComponentRejected,
+        PairedNeedsNeighbors,
+        PairingUnavailable,
+        StrictBranchRejected,
+    }
+    /// 形状恢复用完了搜索额度。
+    RecoveryBudget {
+        AssignmentBudget,
+        PairingBudget,
+        BudgetPartitions,
+        BudgetSourceFit,
+        BudgetSampling,
+        BudgetTangentScan,
+        BudgetAdjacentCoordinates,
+        BudgetInternalAllocation,
+        BudgetMetricChords,
+        BudgetSharedTurn,
+        BudgetStopsCombined,
+        BudgetArrivalFit,
+        BudgetRankedTurn,
+        PairedBudgetReviews,
+        PairedBudgetPartitions,
+        ReviewBudgetSourceFit,
+        ReviewBudgetCandidateSlots,
+        S1Budget,
+        S1Exhausted,
+    }
+    /// 让行冲突通道。
+    ConflictPassage {
+        ConflictGateInvalid,
+        PublishedPassagesChanged,
+    }
+    /// 门前的车道放不下车辆。
+    GateStorage {
+        GateStorageShort,
+    }
+    /// 发布的连接没有通过路面与扫掠核验。
+    ConnectorCertification {
+        ConnectorOffSurface,
+    }
+    /// 发布的换道窗口相对来源站位有增减，或无法证明。
+    LaneChangeWindowChanged {
+        LaneChangeWindowDiffers,
+        LaneChangeWindowUnproven,
     }
     /// 转换器自身的一致性检查，或调用方式不成立。
     ConverterInvariant {
@@ -166,6 +258,24 @@ model_faults! {
         SharedLaneGeometryMissing,
         SharedLaneLengthMissing,
         InjectedFailure,
+        LaneCenterlineMissing,
+        RecoveryProgramsDisagree,
+        MovementIdPrefix,
+        ManeuverMovementUnknown,
+        ManeuverGateRepeated,
+        SignalPhaseIdPrefix,
+        GateManeuverUnknown,
+        StopLineUnresolved,
+        StrictParticipantMissing,
+        StrictSelectionMissing,
+        HeadingEndpointChanged,
+        ArchivePathInvalid,
+        ArchivePathDuplicate,
+        ArchiveSizeOverflow,
+        ArchiveOctalField,
+        RegenerationPlanInconsistent,
+        PublishedReadbackIncomplete,
+        YieldPolicyInconsistent,
     }
 }
 

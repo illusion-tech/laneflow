@@ -2,6 +2,7 @@
 use super::chord_lengths::{self, Chord, axis};
 use super::source_turn::{bearing, wrapped};
 use super::*;
+use crate::ModelFault;
 
 const RANKED: usize = 12;
 const REFIT_STEPS: u8 = 6;
@@ -431,9 +432,10 @@ pub(super) fn search(
             Err(stopped) => return Ok(Some(stopped)),
         };
         let Some(fit) = quality::fit(&controls, source, &mut budget.fit) else {
-            return Ok(Some(Error::SumoModel(
-                "budget_stopped: internal allocation final source fit".into(),
-            )));
+            return Ok(Some(
+                ModelFault::BudgetInternalAllocation
+                    .because("budget_stopped: internal allocation final source fit"),
+            ));
         };
         if fit.within(old) {
             let parameters = Parameters {
@@ -459,7 +461,7 @@ pub(super) fn search(
             Resource::Sampling => "sampling",
             Resource::SourceFit => "source fit",
         };
-        Error::SumoModel(format!(
+        ModelFault::BudgetInternalAllocation.because(format!(
             "budget_stopped: internal allocation search window ({domain})"
         ))
     }))

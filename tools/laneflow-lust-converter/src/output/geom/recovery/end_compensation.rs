@@ -1,6 +1,7 @@
 //! 两点来源的端弦方向可能偏离直线。用两组反向的弦抵消侧移，
 //! 使两端各自接回来源直线，其间保留一条正向弦。
 use super::*;
+use crate::ModelFault;
 
 const CHORD: f64 = 0.102;
 const ROUNDING_WINDOW: u64 = 100_000;
@@ -188,7 +189,7 @@ pub(super) fn search(
                             } else {
                                 "end-compensation window"
                             };
-                            return Err(Error::SumoModel(format!(
+                            return Err(ModelFault::BudgetAdjacentCoordinates.because(format!(
                                 "budget_stopped: {limit}, adjacent coordinates"
                             )));
                         }
@@ -319,10 +320,10 @@ mod tests {
         let mut pool = ProposalPool::default();
         let error =
             search(&source, clamps, 4.51, fit, &mut budget, &mut pool, Some(0)).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("remaining edge budget, adjacent coordinates")
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::BudgetAdjacentCoordinates),
+            "{error}"
         );
         assert!(pool.programs.is_empty());
     }

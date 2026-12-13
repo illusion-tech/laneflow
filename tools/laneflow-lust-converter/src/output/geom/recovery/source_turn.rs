@@ -1,5 +1,6 @@
 //! 以来源弦方向细分固定转向，用各方向的支撑线分配超过最短弦长的位移。
 use super::*;
+use crate::ModelFault;
 
 const fn end_offsets(limit: f64) -> [[f64; 2]; 8] {
     [
@@ -465,9 +466,8 @@ pub(super) fn search(
                     &mut stopped,
                 )?;
                 if stopped {
-                    return Err(Error::SumoModel(
-                        "budget_stopped: remaining edge budget, adjacent coordinates".into(),
-                    ));
+                    return Err(ModelFault::BudgetAdjacentCoordinates
+                        .because("budget_stopped: remaining edge budget, adjacent coordinates"));
                 }
                 path
             } else {

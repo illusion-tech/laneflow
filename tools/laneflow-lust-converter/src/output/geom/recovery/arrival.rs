@@ -1,6 +1,7 @@
 //! 保留原始端点弦及其切向，删除或对齐紧邻真实到达站位的发射折点。
 
 use super::*;
+use crate::ModelFault;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -302,8 +303,9 @@ fn review(
     let mut budget =
         Units(8_448 * (source.len() - 1) as u64 * (dense.len() + old.len() + 2 * new.len()) as u64);
     let mut fit = |p: &[Vec3]| {
-        quality::review_fit(&line_controls(p), source, &mut budget)
-            .ok_or_else(|| Error::SumoModel("arrival source fit budget exhausted".into()))
+        quality::review_fit(&line_controls(p), source, &mut budget).ok_or_else(|| {
+            ModelFault::BudgetArrivalFit.because("arrival source fit budget exhausted")
+        })
     };
     let original_fit_m = fit(&old)?;
     let candidate_fit_m = fit(&new)?;
@@ -317,8 +319,9 @@ fn review(
     if !unchanged && !candidate_fit_m.within(reference_fit_m) {
         return Ok(None);
     }
-    let absolute_fit_m = quality::polyline_fit(&new, source, &mut budget)
-        .ok_or_else(|| Error::SumoModel("arrival absolute fit budget exhausted".into()))?;
+    let absolute_fit_m = quality::polyline_fit(&new, source, &mut budget).ok_or_else(|| {
+        ModelFault::BudgetArrivalFit.because("arrival absolute fit budget exhausted")
+    })?;
     Ok(Some(ArrivalProgram {
         repaired,
         evidence: ArrivalKnotEvidence {

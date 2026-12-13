@@ -1,6 +1,7 @@
 //! 在一个来源弦的内部选取共享接点与切向，两侧分别拟合后再验证整条内部边。
 use super::source_turn::{Frame, SourceDirections, bearing, directions, wrapped};
 use super::*;
+use crate::ModelFault;
 
 mod branch;
 pub(super) use branch::Alternatives;
@@ -80,7 +81,7 @@ impl Stop {
             Limit::SharedTurnWindow => "shared-turn window",
             Limit::RemainingEdgeBudget => "remaining edge budget for shared turn",
         };
-        Error::SumoModel(format!("budget_stopped: {limit}, {domain}"))
+        ModelFault::BudgetSharedTurn.because(format!("budget_stopped: {limit}, {domain}"))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]

@@ -1,5 +1,6 @@
 //! 在共享出入口上接合已核验的机动曲线，并保留未替换机动的来源延续。
 
+use crate::ModelFault;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{
@@ -98,9 +99,13 @@ pub(crate) fn splice(
             .map(|path| (path.id.as_str(), path))
             .collect();
         for replacement in replacements {
-            let path = paths
-                .get(replacement.path_id.as_str())
-                .ok_or_else(|| invalid(&replacement.path_id, "unknown maneuver"))?;
+            let path = paths.get(replacement.path_id.as_str()).ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    &replacement.path_id,
+                    "unknown maneuver",
+                )
+            })?;
             assign_join(
                 &mut joins
                     .entry(path.entry_edge_id.clone())
@@ -115,13 +120,21 @@ pub(crate) fn splice(
                 &path.exit_edge_id,
             )?;
             if planned.insert(path.id.clone(), replacement).is_some() {
-                return Err(invalid(&path.id, "duplicate replacement"));
+                return Err(invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    &path.id,
+                    "duplicate replacement",
+                ));
             }
         }
     }
 
     if let Some(id) = gate_points.keys().find(|id| !planned.contains_key(*id)) {
-        return Err(invalid(id, "gate point has no regenerated maneuver"));
+        return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
+            id,
+            "gate point has no regenerated maneuver",
+        ));
     }
 
     let mut keys: HashSet<_> = traffic
@@ -160,7 +173,11 @@ pub(crate) fn splice(
         let spatial_index = index(&spatial_indices, &id)?;
         let source = traffic.lane_graph.edges[lane_index].clone();
         if source.road.is_none() {
-            return Err(invalid(&id, "attachment lane is not external"));
+            return Err(invalid(
+                ModelFault::AttachmentInvalid,
+                &id,
+                "attachment lane is not external",
+            ));
         }
         let points = &spatial.edges[spatial_index].centerline.points;
         let first = JunctionStation {
@@ -168,20 +185,31 @@ pub(crate) fn splice(
             fraction: 0.0,
         };
         let last = JunctionStation {
-            chord: points
-                .len()
-                .checked_sub(2)
-                .ok_or_else(|| invalid(&id, "external lane has no chord"))?,
+            chord: points.len().checked_sub(2).ok_or_else(|| {
+                invalid(
+                    ModelFault::AttachmentInvalid,
+                    &id,
+                    "external lane has no chord",
+                )
+            })?,
             fraction: 1.0,
         };
         let before = locate(points, joins.arriving.unwrap_or(first), &id)?;
         let after = locate(points, joins.departing.unwrap_or(last), &id)?;
         if before.along >= after.along {
-            return Err(invalid(&id, "arrival and departure attachments overlap"));
+            return Err(invalid(
+                ModelFault::AttachmentInvalid,
+                &id,
+                "arrival and departure attachments overlap",
+            ));
         }
         let total = arclength(points);
         if !total.is_finite() || total <= 0.0 {
-            return Err(invalid(&id, "invalid source length"));
+            return Err(invalid(
+                ModelFault::AttachmentInvalid,
+                &id,
+                "invalid source length",
+            ));
         }
         let scaled = |distance: f64| distance / total * source.length;
         let prefix_cut = before.along > 0.0;
@@ -199,6 +227,7 @@ pub(crate) fn splice(
                     .any(|stop| stop.edge_id == id)
             {
                 return Err(invalid(
+                    ModelFault::StopLineWouldMove,
                     &id,
                     "moved departure would move a source signal stop line",
                 ));
@@ -341,7 +370,11 @@ fn split_connector(
         return Ok(vec![(first, points)]);
     };
     if !(1..points.len().saturating_sub(1)).contains(&index) {
-        return Err(invalid(id, "gate must be at an interior connector point"));
+        return Err(invalid(
+            ModelFault::AttachmentInvalid,
+            id,
+            "gate must be at an interior connector point",
+        ));
     }
     // 复用已核验弦端。编译与读回检查两个片段的全部规范点。
     let tail = points.split_off(index);
@@ -356,6 +389,7 @@ fn assign_join(
 ) -> Result<()> {
     if slot.is_some_and(|existing| existing != station) {
         return Err(invalid(
+            ModelFault::AttachmentInvalid,
             id,
             "maneuvers chose different attachments on a shared lane",
         ));
@@ -374,7 +408,7 @@ fn index(indices: &HashMap<String, usize>, id: &str) -> Result<usize> {
     indices
         .get(id)
         .copied()
-        .ok_or_else(|| invalid(id, "missing lane"))
+        .ok_or_else(|| invalid(ModelFault::RegenerationPlanInconsistent, id, "missing lane"))
 }
 
 fn append_fragment(
@@ -388,10 +422,15 @@ fn append_fragment(
 ) -> Result<()> {
     let length = arclength(&points);
     if points.len() < 2 || !length.is_finite() || length <= 0.0 {
-        return Err(invalid(id, "invalid connector geometry"));
+        return Err(invalid(
+            ModelFault::AttachmentInvalid,
+            id,
+            "invalid connector geometry",
+        ));
     }
     if !keys.insert(edge_key(id)) {
         return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
             id,
             "generated lane identity collides with an existing lane",
         ));
@@ -423,9 +462,19 @@ fn locate(points: &[Point], station: JunctionStation, id: &str) -> Result<Locate
         .chord
         .checked_add(1)
         .filter(|&i| i < points.len())
-        .ok_or_else(|| invalid(id, "attachment chord is out of range"))?;
+        .ok_or_else(|| {
+            invalid(
+                ModelFault::AttachmentInvalid,
+                id,
+                "attachment chord is out of range",
+            )
+        })?;
     if !(0.0..=1.0).contains(&station.fraction) {
-        return Err(invalid(id, "attachment fraction is out of range"));
+        return Err(invalid(
+            ModelFault::AttachmentInvalid,
+            id,
+            "attachment fraction is out of range",
+        ));
     }
     let a = points[after - 1];
     let b = points[after];
@@ -515,6 +564,7 @@ fn check_seams(
         || !same(exit.centerline.points.first(), points.last())
     {
         return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
             &path.id,
             "replacement does not meet its canonical attachments",
         ));
@@ -522,8 +572,8 @@ fn check_seams(
     Ok(())
 }
 
-fn invalid(id: &str, reason: &str) -> Error {
-    Error::SumoModel(format!("junction regeneration {id:?}: {reason}"))
+fn invalid(fault: ModelFault, id: &str, reason: &str) -> Error {
+    fault.at([id], format!("junction regeneration {id:?}: {reason}"))
 }
 
 #[derive(Clone, Copy)]
@@ -584,18 +634,24 @@ impl JunctionTrial<'_> {
         source: JunctionTrialSource<'_>,
         direction: laneflow_compiler::GeometryDirectionProfile,
     ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
-        let junction = self
-            .junctions
-            .first()
-            .copied()
-            .ok_or_else(|| invalid("scope", "no source junction selected"))?;
+        let junction = self.junctions.first().copied().ok_or_else(|| {
+            invalid(
+                ModelFault::TrialScopeInvalid,
+                "scope",
+                "no source junction selected",
+            )
+        })?;
         if let Some(&unknown) = self.junctions.iter().find(|&&id| {
             !traffic
                 .movements
                 .iter()
                 .any(|movement| movement.junction_id == id)
         }) {
-            return Err(invalid(unknown, "unknown junction or no source maneuvers"));
+            return Err(invalid(
+                ModelFault::TrialScopeInvalid,
+                unknown,
+                "unknown junction or no source maneuvers",
+            ));
         }
         let moves: HashSet<_> = traffic
             .movements
@@ -620,10 +676,17 @@ impl JunctionTrial<'_> {
                     .maneuver_paths
                     .iter()
                     .find(|path| path.id == *id)
-                    .ok_or_else(|| invalid(id, "unknown source continuation"))?;
+                    .ok_or_else(|| {
+                        invalid(
+                            ModelFault::TrialScopeInvalid,
+                            id,
+                            "unknown source continuation",
+                        )
+                    })?;
                 if !exits.contains(path.entry_edge_id.as_str()) || self.excluded_paths.contains(id)
                 {
                     return Err(invalid(
+                        ModelFault::TrialScopeInvalid,
                         id,
                         "continuation does not follow an admitted source exit",
                     ));
@@ -644,7 +707,11 @@ impl JunctionTrial<'_> {
             .maneuver_paths
             .retain(|path| !self.excluded_paths.contains(&path.id));
         if traffic.maneuver_paths.is_empty() {
-            return Err(invalid(junction, "no maneuver in selected junctions"));
+            return Err(invalid(
+                ModelFault::TrialScopeInvalid,
+                junction,
+                "no maneuver in selected junctions",
+            ));
         }
         let used_movements: HashSet<_> = traffic
             .maneuver_paths
@@ -714,6 +781,7 @@ impl JunctionTrial<'_> {
                 .find(|plan| plan.sweep_surface.is_none())
         {
             return Err(invalid(
+                ModelFault::RegenerationPlanInconsistent,
                 &plan.path_id,
                 "missing source surface for published sweep",
             ));
@@ -871,17 +939,31 @@ fn examine_full_network_source(
         let request = match requests.source_request(&path.id) {
             SourceRequestEvidence::Complete(request) => request,
             SourceRequestEvidence::MissingRequest => {
-                report(invalid(&path.id, "missing source request row").rejected(
-                    crate::RejectionCode::SourceRequestUnbound,
-                    [path.id.as_str()],
-                ))?;
+                report(
+                    invalid(
+                        ModelFault::SourceRequestEvidence,
+                        &path.id,
+                        "missing source request row",
+                    )
+                    .rejected(
+                        crate::RejectionCode::SourceRequestUnbound,
+                        [path.id.as_str()],
+                    ),
+                )?;
                 continue;
             }
             SourceRequestEvidence::UnboundRequest => {
-                report(invalid(&path.id, "unbound source request matrix").rejected(
-                    crate::RejectionCode::SourceRequestUnbound,
-                    [path.id.as_str()],
-                ))?;
+                report(
+                    invalid(
+                        ModelFault::SourceRequestEvidence,
+                        &path.id,
+                        "unbound source request matrix",
+                    )
+                    .rejected(
+                        crate::RejectionCode::SourceRequestUnbound,
+                        [path.id.as_str()],
+                    ),
+                )?;
                 continue;
             }
             SourceRequestEvidence::Asymmetric(request) => {
@@ -892,6 +974,7 @@ fn examine_full_network_source(
                     .expect("asymmetric evidence contains an asymmetric pair");
                 report(
                     invalid(
+                        ModelFault::SourceRequestEvidence,
                         &path.id,
                         &format!(
                             "asymmetric source foes with {:?} at {:?}/{}: {} versus {}",
@@ -916,6 +999,7 @@ fn examine_full_network_source(
         ) {
             report(
                 invalid(
+                    ModelFault::SourceRequestEvidence,
                     &path.id,
                     &format!(
                         "unsupported source junction control {:?}",
@@ -933,6 +1017,7 @@ fn examine_full_network_source(
             if !paths.contains(pair.target_path_id) {
                 report(
                     invalid(
+                        ModelFault::SourceRequestEvidence,
                         &path.id,
                         &format!("missing source request peer {:?}", pair.target_path_id),
                     )
@@ -947,6 +1032,7 @@ fn examine_full_network_source(
                 if !pair.source_foe || !pair.target_foe || pair.target_yields {
                     report(
                         invalid(
+                            ModelFault::SourceRequestEvidence,
                             &path.id,
                             &format!(
                                 "source yield to {:?} lacks a unilateral paired conflict",
@@ -992,7 +1078,11 @@ fn validate_source_continuation(
     let stages = match requests.source_continuation(path) {
         SourceContinuationEvidence::Absent => return Ok(()),
         SourceContinuationEvidence::Unbound => {
-            return Err(invalid(path, "unbound source interior continuation"));
+            return Err(invalid(
+                ModelFault::SourceContinuationUnqualified,
+                path,
+                "unbound source interior continuation",
+            ));
         }
         SourceContinuationEvidence::Complete(stages) => stages,
     };
@@ -1004,12 +1094,14 @@ fn validate_source_continuation(
     }
     if permits_advance != Some(true) {
         return Err(invalid(
+            ModelFault::SourceContinuationUnqualified,
             path,
             "source maneuver needs both entry and interior continuation authority",
         ));
     }
     let [stage] = stages else {
         return Err(invalid(
+            ModelFault::SourceContinuationUnqualified,
             path,
             "source maneuver needs separate interior continuation stages",
         ));
@@ -1026,6 +1118,7 @@ fn validate_source_continuation(
         .collect();
     if parent != approaching || parent != occupied {
         return Err(invalid(
+            ModelFault::SourceContinuationUnqualified,
             path,
             &format!(
                 "source interior continuation {:?} requires separate approach and occupancy authority (parent targets {}, approaching paths {}, occupied paths {}, occupied lanes {})",
@@ -1061,7 +1154,13 @@ fn require_separate_yield_owners<'a>(
             .get(id)
             .and_then(|path| movement_owners.get(path.movement_id.as_str()))
             .copied()
-            .ok_or_else(|| invalid(id, "missing source control owner"))
+            .ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    id,
+                    "missing source control owner",
+                )
+            })
     };
     let signal_owners = signals
         .maneuver_gates
@@ -1074,6 +1173,7 @@ fn require_separate_yield_owners<'a>(
         if from != to || signal_owners.contains(from) {
             report(
                 invalid(
+                    ModelFault::YieldConflictAtSignal,
                     yielding,
                     "source yield is not isolated from a source signal at its junction",
                 )
@@ -1113,10 +1213,13 @@ pub(crate) fn compile_full_network(
     let yield_policy = if yield_pairs.is_empty() {
         None
     } else {
-        Some(
-            plan.yield_policy
-                .ok_or_else(|| invalid("full network", "source yield has no qualified timing"))?,
-        )
+        Some(plan.yield_policy.ok_or_else(|| {
+            invalid(
+                ModelFault::SourceYieldUnqualified,
+                "full network",
+                "source yield has no qualified timing",
+            )
+        })?)
     };
     validate_yield_gate_stages(&yield_pairs, &plan.gate_points, requests.0)?;
     let traces = junction_interactions::SourceTraceSet::collect(traffic, spatial, network, welds)?;
@@ -1205,6 +1308,7 @@ pub(crate) fn compile_full_network(
         {
             if replacement.path_id != slot.path_id || replacement.sweep_surface.is_none() {
                 return Err(invalid(
+                    ModelFault::RegenerationPlanInconsistent,
                     &slot.path_id,
                     "replan changed source identity or lacks sweep surface",
                 ));
@@ -1224,20 +1328,26 @@ fn validate_yield_gate_stages(
 ) -> Result<()> {
     let yielding_paths: BTreeSet<_> = yield_pairs.iter().map(|pair| pair.0.as_str()).collect();
     for path in yielding_paths.iter().copied() {
-        let row = requests
-            .binding(path)
-            .ok_or_else(|| invalid(path, "missing source request for yield gate"))?;
+        let row = requests.binding(path).ok_or_else(|| {
+            invalid(
+                ModelFault::SourceRequestEvidence,
+                path,
+                "missing source request for yield gate",
+            )
+        })?;
         // SUMO 0.27 对已绑定请求缺省 cont 时采用入口准入。原字段仍保留在来源证据。
         match (row.cont.unwrap_or(false), gate_points.contains_key(path)) {
             (true, true) | (false, false) => {}
             (true, false) => {
                 return Err(invalid(
+                    ModelFault::SourceContinuationUnqualified,
                     path,
                     "source continuation needs a qualified interior yield gate",
                 ));
             }
             (false, true) => {
                 return Err(invalid(
+                    ModelFault::SourceContinuationUnqualified,
                     path,
                     "interior yield gate lacks source continuation authority",
                 ));
@@ -1249,6 +1359,7 @@ fn validate_yield_gate_stages(
         .find(|path| !yielding_paths.contains(path.as_str()))
     {
         return Err(invalid(
+            ModelFault::SourceContinuationUnqualified,
             path,
             "interior yield gate has no source yield obligation",
         ));
@@ -1261,11 +1372,16 @@ fn validate_complete_replacements(
     replacements: &[JunctionReplacement],
 ) -> Result<()> {
     if paths.is_empty() {
-        return Err(invalid("full network", "no source maneuvers"));
+        return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
+            "full network",
+            "no source maneuvers",
+        ));
     }
     let mut incoming: HashSet<_> = paths.iter().map(|path| path.id.as_str()).collect();
     if incoming.len() != paths.len() {
         return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
             "full network",
             "duplicate source maneuver identity",
         ));
@@ -1274,20 +1390,36 @@ fn validate_complete_replacements(
     for replacement in replacements {
         let id = replacement.path_id.as_str();
         if !seen.insert(id) {
-            return Err(invalid(id, "duplicate replacement"));
+            return Err(invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                id,
+                "duplicate replacement",
+            ));
         }
         if !incoming.remove(id) {
-            return Err(invalid(id, "replacement has no source maneuver"));
+            return Err(invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                id,
+                "replacement has no source maneuver",
+            ));
         }
         if replacement.sweep_surface.is_none() {
-            return Err(invalid(id, "missing source surface for published sweep"));
+            return Err(invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                id,
+                "missing source surface for published sweep",
+            ));
         }
     }
     if let Some(path) = paths
         .iter()
         .find(|path| incoming.contains(path.id.as_str()))
     {
-        return Err(invalid(&path.id, "missing full-network replacement"));
+        return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
+            &path.id,
+            "missing full-network replacement",
+        ));
     }
     Ok(())
 }
@@ -1331,10 +1463,20 @@ fn compile_regenerated(
     }
     add_split_gates(traffic, &splice, &gate_points)?;
     if !yield_pairs.is_empty() && yield_policy.is_none() {
-        return Err(invalid(scope.label(), "source yield requires explicit gap timing").into());
+        return Err(invalid(
+            ModelFault::SourceYieldUnqualified,
+            scope.label(),
+            "source yield requires explicit gap timing",
+        )
+        .into());
     }
     if yield_pairs.is_empty() && yield_policy.is_some() {
-        return Err(invalid(scope.label(), "missing source yield conflicts").into());
+        return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
+            scope.label(),
+            "missing source yield conflicts",
+        )
+        .into());
     }
     let mut control_pairs: Vec<_> = yield_pairs
         .into_iter()
@@ -1372,6 +1514,7 @@ fn compile_regenerated(
     }
     if let Some((pair, _)) = yield_gate_transitions.first_key_value() {
         return Err(invalid(
+            ModelFault::RegenerationPlanInconsistent,
             scope.label(),
             &format!("gate stages were supplied for unbound source yield {pair:?}"),
         )
@@ -1432,6 +1575,7 @@ fn compile_regenerated(
         let published = read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs)?;
         if published != conflicts {
             return Err(invalid(
+                ModelFault::PublishedPassagesChanged,
                 scope.label(),
                 "conflict passages changed in the published LFCA",
             )
@@ -1525,6 +1669,7 @@ fn check_source_signal_scope(
         }
         if gate.transition_index != 0 {
             return Err(invalid(
+                ModelFault::SourceSignalEvidence,
                 &gate.id,
                 "source signal gate has no verified position in the regenerated connector",
             ));
@@ -1533,6 +1678,7 @@ fn check_source_signal_scope(
         if let Some(group) = gate.signal_control.group_id() {
             if !source_arms.contains(&(gate.maneuver_path_id.as_str(), group)) {
                 return Err(invalid(
+                    ModelFault::SourceSignalEvidence,
                     &gate.id,
                     "missing source signal phase authority for gate",
                 ));
@@ -1550,6 +1696,7 @@ fn check_source_signal_scope(
                     .is_some_and(|id| group_ids.contains(id)))
         {
             return Err(invalid(
+                ModelFault::TrialScopeInvalid,
                 &gate.maneuver_path_id,
                 "trial is missing a source signal or shared stop user",
             ));
@@ -1563,6 +1710,7 @@ fn check_source_signal_scope(
             .count();
         if retained != 0 && retained != controller.group_ids.len() {
             return Err(invalid(
+                ModelFault::TrialScopeInvalid,
                 &controller.id,
                 "trial is missing source controller groups",
             ));
@@ -1615,7 +1763,11 @@ fn add_split_gates(
 ) -> Result<()> {
     for path in gate_points.keys() {
         let [before, _] = splice.connectors[path].as_slice() else {
-            return Err(invalid(path, "missing connector edge before gate"));
+            return Err(invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                path,
+                "missing connector edge before gate",
+            ));
         };
         let stop_line_id = fragment_id("stop", before);
         traffic.signals.stop_lines.push(StopLine {
@@ -1660,9 +1812,13 @@ fn add_conflict_entry_gates(traffic: &mut TrafficPackage, pairs: &[ControlPair])
         .flat_map(|pair| &pair.gates)
         .filter(|(_, transition)| *transition == 0)
     {
-        let path = paths
-            .get(id.as_str())
-            .ok_or_else(|| invalid(id, "missing source conflict maneuver"))?;
+        let path = paths.get(id.as_str()).ok_or_else(|| {
+            invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                id,
+                "missing source conflict maneuver",
+            )
+        })?;
         if !gated.contains(id.as_str()) {
             entry_stops
                 .entry(path.entry_edge_id.as_str())
@@ -1676,6 +1832,7 @@ fn add_conflict_entry_gates(traffic: &mut TrafficPackage, pairs: &[ControlPair])
         };
         if gated.contains(path.id.as_str()) {
             return Err(invalid(
+                ModelFault::EntryStopConflict,
                 &path.id,
                 "shared entry stop conflicts with an existing entry gate",
             ));
@@ -1711,15 +1868,27 @@ fn canonical_vehicle_bodies(
         .map(|profile| {
             let length = (profile.length * 1_000.0).round();
             if !(1.0..=f64::from(u32::MAX)).contains(&length) {
-                return Err(invalid(&profile.id, "invalid vehicle length"));
+                return Err(invalid(
+                    ModelFault::VehicleBodyInvalid,
+                    &profile.id,
+                    "invalid vehicle length",
+                ));
             }
             let length_mm = length as u32;
-            let body = profile
-                .geometry
-                .ok_or_else(|| invalid(&profile.id, "missing vehicle body for junction sweep"))?;
-            let geometry = body
-                .canonical(length_mm)
-                .map_err(|error| invalid(&profile.id, &error.to_string()))?;
+            let body = profile.geometry.ok_or_else(|| {
+                invalid(
+                    ModelFault::VehicleBodyInvalid,
+                    &profile.id,
+                    "missing vehicle body for junction sweep",
+                )
+            })?;
+            let geometry = body.canonical(length_mm).map_err(|error| {
+                invalid(
+                    ModelFault::VehicleBodyInvalid,
+                    &profile.id,
+                    &error.to_string(),
+                )
+            })?;
             Ok(PassageVehicle {
                 geometry,
                 length_mm,
@@ -1778,32 +1947,56 @@ fn verify_published_connectors(
     let poses = revision
         .spatial()
         .and_then(|spatial| spatial.lane_pose())
-        .ok_or_else(|| invalid("sweep", "missing LFCA lane geometry"))?;
+        .ok_or_else(|| {
+            invalid(
+                ModelFault::PublishedReadbackIncomplete,
+                "sweep",
+                "missing LFCA lane geometry",
+            )
+        })?;
     let vehicles = canonical_vehicle_bodies(traffic)?;
     for (path, rings, curves) in surfaces {
         let mut preparation = 1_000_000;
-        let surface = SweepSurface::prepare(rings, &mut preparation)
-            .map_err(|rejection| invalid(path, &format!("published surface: {rejection:?}")))?;
+        let surface = SweepSurface::prepare(rings, &mut preparation).map_err(|rejection| {
+            invalid(
+                ModelFault::ConnectorOffSurface,
+                path,
+                &format!("published surface: {rejection:?}"),
+            )
+        })?;
         let mut work = 7_000_000 + preparation;
-        let connectors = splice
-            .connectors
-            .get(path)
-            .ok_or_else(|| invalid(path, "missing regenerated connector"))?;
+        let connectors = splice.connectors.get(path).ok_or_else(|| {
+            invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                path,
+                "missing regenerated connector",
+            )
+        })?;
         let mut speed_mm_s = u32::MAX;
         let mut width_m = f64::INFINITY;
         let mut offset_m = 0.0;
         let mut published = Vec::with_capacity(connectors.len());
         for id in connectors {
-            let lane = edge_ordinal(&revision, &edge_key(id))
-                .ok_or_else(|| invalid(id, "missing published connector"))?;
-            let geometry = poses
-                .lane_geometry(lane)
-                .ok_or_else(|| invalid(id, "missing published sweep geometry"))?;
+            let lane = edge_ordinal(&revision, &edge_key(id)).ok_or_else(|| {
+                invalid(
+                    ModelFault::PublishedReadbackIncomplete,
+                    id,
+                    "missing published connector",
+                )
+            })?;
+            let geometry = poses.lane_geometry(lane).ok_or_else(|| {
+                invalid(
+                    ModelFault::PublishedReadbackIncomplete,
+                    id,
+                    "missing published sweep geometry",
+                )
+            })?;
             // 连接能否发布只取决于规范中心线是否留在该机动的可用路面内。
             surface
                 .certify_published_centerline(geometry.points(), geometry.segments(), &mut work)
                 .map_err(|rejection| {
                     invalid(
+                        ModelFault::ConnectorOffSurface,
                         path,
                         &format!("published centerline on {id:?}: {rejection:?}"),
                     )
@@ -1822,7 +2015,11 @@ fn verify_published_connectors(
                 .map_or(0.0, |segment| f64::from(segment.cumulative_end_meters));
         }
         if !width_m.is_finite() || width_m <= 0.0 {
-            return Err(invalid(path, "missing published connector width"));
+            return Err(invalid(
+                ModelFault::PublishedReadbackIncomplete,
+                path,
+                "missing published connector width",
+            ));
         }
         // 路幅越出可用路面时不拒绝，只记录。取样采不到越出不等于没有越出，
         // 所以先给出扫掠结论，只有结论不是留在路面内时才取样。
@@ -1840,6 +2037,7 @@ fn verify_published_connectors(
                 Err(SweepRejection::Unproven | SweepRejection::WorkLimit) => VehicleSweep::Unproven,
                 Err(rejection) => {
                     return Err(invalid(
+                        ModelFault::ConnectorOffSurface,
                         path,
                         &format!("nominal width record on {id:?}: {rejection:?}"),
                     ));
@@ -1863,6 +2061,7 @@ fn verify_published_connectors(
         for (profile, body) in traffic.vehicle_profiles.iter().zip(&vehicles) {
             let unexpected = |id: &str, rejection: SweepRejection| {
                 invalid(
+                    ModelFault::ConnectorOffSurface,
                     path,
                     &format!(
                         "vehicle record on {id:?} for {:?}: {rejection:?}",
@@ -1966,7 +2165,13 @@ fn read_passage_edges<'r>(
     let poses = revision
         .spatial()
         .and_then(|s| s.lane_pose())
-        .ok_or_else(|| invalid("yield", "missing LFCA lane geometry"))?;
+        .ok_or_else(|| {
+            invalid(
+                ModelFault::PublishedReadbackIncomplete,
+                "yield",
+                "missing LFCA lane geometry",
+            )
+        })?;
     let lengths = revision.traffic().lane_lengths_millimetres();
     std::iter::once(edge_key(&path.entry_edge_id))
         .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
@@ -1978,11 +2183,20 @@ fn read_passage_edges<'r>(
         )
         .chain(std::iter::once(edge_key(&path.exit_edge_id)))
         .map(|key| {
-            let ordinal = edge_ordinal(revision, &key)
-                .ok_or_else(|| invalid(&key, "missing LFCA path edge"))?;
-            let pose = poses
-                .lane_geometry(ordinal)
-                .ok_or_else(|| invalid(&key, "missing LFCA path geometry"))?;
+            let ordinal = edge_ordinal(revision, &key).ok_or_else(|| {
+                invalid(
+                    ModelFault::PublishedReadbackIncomplete,
+                    &key,
+                    "missing LFCA path edge",
+                )
+            })?;
+            let pose = poses.lane_geometry(ordinal).ok_or_else(|| {
+                invalid(
+                    ModelFault::PublishedReadbackIncomplete,
+                    &key,
+                    "missing LFCA path geometry",
+                )
+            })?;
             Ok(PassageEdge {
                 ordinal: Some(ordinal),
                 points: pose.points(),
@@ -2005,16 +2219,31 @@ fn read_approach_edges<'r>(
     let poses = revision
         .spatial()
         .and_then(|s| s.lane_pose())
-        .ok_or_else(|| invalid("yield", "missing LFCA lane geometry"))?;
+        .ok_or_else(|| {
+            invalid(
+                ModelFault::PublishedReadbackIncomplete,
+                "yield",
+                "missing LFCA lane geometry",
+            )
+        })?;
     let lengths = revision.traffic().lane_lengths_millimetres();
     cuts.lane(&path.entry_edge_id)
         .iter()
         .map(|cut| {
-            let ordinal = edge_ordinal(revision, &cut.key)
-                .ok_or_else(|| invalid(&cut.key, "missing LFCA entry fragment"))?;
-            let pose = poses
-                .lane_geometry(ordinal)
-                .ok_or_else(|| invalid(&cut.key, "missing LFCA entry fragment geometry"))?;
+            let ordinal = edge_ordinal(revision, &cut.key).ok_or_else(|| {
+                invalid(
+                    ModelFault::PublishedReadbackIncomplete,
+                    &cut.key,
+                    "missing LFCA entry fragment",
+                )
+            })?;
+            let pose = poses.lane_geometry(ordinal).ok_or_else(|| {
+                invalid(
+                    ModelFault::PublishedReadbackIncomplete,
+                    &cut.key,
+                    "missing LFCA entry fragment geometry",
+                )
+            })?;
             Ok(PassageEdge {
                 ordinal: Some(ordinal),
                 points: pose.points(),
@@ -2032,6 +2261,7 @@ fn localize_side(side: &mut super::junction_yield::ConflictSide<'_>, shift: u32)
     let id = side.stage.path;
     let outside = || {
         invalid(
+            ModelFault::ConflictGateInvalid,
             id,
             "conflict passage reaches the approach before the maneuver",
         )
@@ -2106,43 +2336,66 @@ fn read_conflict_passages<'a>(
     }
     let mut remaining = 4_000_000;
     let resolve = |(id, transition): &'a (String, u32), needs_storage: bool| {
-        let (edges, maneuver_end_boundary, approach) = geometry
-            .get(id.as_str())
-            .ok_or_else(|| invalid(id, "missing geometry for conflict maneuver"))?;
+        let (edges, maneuver_end_boundary, approach) =
+            geometry.get(id.as_str()).ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    id,
+                    "missing geometry for conflict maneuver",
+                )
+            })?;
         let transitions = gates
             .get(id.as_str())
             .map(Vec::as_slice)
             .unwrap_or_default();
         let index = transitions.binary_search(transition).map_err(|_| {
             invalid(
+                ModelFault::RegenerationPlanInconsistent,
                 id,
                 &format!("missing adopted gate at transition {transition}"),
             )
         })?;
         // 机动本地的边界下标加上前缀的片段数，才是这份边表里的下标。
-        let shift =
-            u32::try_from(*approach).map_err(|_| invalid(id, "conflict gate index overflow"))?;
+        let shift = u32::try_from(*approach).map_err(|_| {
+            invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                id,
+                "conflict gate index overflow",
+            )
+        })?;
         let boundary = transition
             .checked_add(1)
             .and_then(|local| local.checked_add(shift))
-            .ok_or_else(|| invalid(id, "conflict gate index overflow"))?;
+            .ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    id,
+                    "conflict gate index overflow",
+                )
+            })?;
         // 第一道门的储车从前缀的起点算起，后续各道门从上一道门之后算起。
         let previous = index
             .checked_sub(1)
             .map_or(0, |index| transitions[index] as usize + 1 + approach);
-        let buffer = edges
-            .get(previous..boundary as usize)
-            .ok_or_else(|| invalid(id, "conflict gate outside path"))?;
+        let buffer = edges.get(previous..boundary as usize).ok_or_else(|| {
+            invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                id,
+                "conflict gate outside path",
+            )
+        })?;
         if needs_storage {
             let available: u64 = buffer.iter().map(|edge| u64::from(edge.length_mm)).sum();
             if vehicles
                 .iter()
                 .any(|vehicle| u64::from(vehicle.length_mm) >= available)
             {
-                return Err(
-                    invalid(id, "vehicle does not fit upstream of its adopted gate")
-                        .rejected(crate::RejectionCode::GateStorage, [id]),
-                );
+                return Err(invalid(
+                    ModelFault::GateStorageShort,
+                    id,
+                    "vehicle does not fit upstream of its adopted gate",
+                )
+                .rejected(crate::RejectionCode::GateStorage, [id]));
             }
         }
         Ok((
@@ -2208,13 +2461,23 @@ pub(super) fn add_yield_policy(
             let id = gate.maneuver_path_id.as_str();
             Ok(YieldPath {
                 source_id: id,
-                keys: keys
-                    .get(id)
-                    .ok_or_else(|| invalid(id, "missing LFRE maneuver identity"))?,
+                keys: keys.get(id).ok_or_else(|| {
+                    invalid(
+                        ModelFault::RegenerationPlanInconsistent,
+                        id,
+                        "missing LFRE maneuver identity",
+                    )
+                })?,
                 gate_edge: stops
                     .get(gate.stop_line_id.as_str())
                     .copied()
-                    .ok_or_else(|| invalid(id, "gate has no stop line"))?,
+                    .ok_or_else(|| {
+                        invalid(
+                            ModelFault::RegenerationPlanInconsistent,
+                            id,
+                            "gate has no stop line",
+                        )
+                    })?,
                 transition_index: gate.transition_index,
                 first_transition: first[id],
                 signal_bound: gate.signal_control.group_id().is_some(),
@@ -2278,15 +2541,25 @@ fn compare_replacements(
             .get(id)
             .copied()
             .filter(|points| points.len() >= 2)
-            .ok_or_else(|| invalid(id, "missing source geometry for comparison"))
+            .ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    id,
+                    "missing source geometry for comparison",
+                )
+            })
     };
     replacements
         .iter()
         .map(|replacement| {
             let id = &replacement.path_id;
-            let path = paths
-                .get(id.as_str())
-                .ok_or_else(|| invalid(id, "unknown maneuver"))?;
+            let path = paths.get(id.as_str()).ok_or_else(|| {
+                invalid(
+                    ModelFault::RegenerationPlanInconsistent,
+                    id,
+                    "unknown maneuver",
+                )
+            })?;
             let entry = points(&path.entry_edge_id)?;
             let exit = points(&path.exit_edge_id)?;
             let end = JunctionStation {
@@ -2316,8 +2589,8 @@ fn compare_replacements(
                 .iter()
                 .map(|p| p.map(|x| f64::from(x as f32)))
                 .collect();
-            let source_deviation =
-                measure_regenerated(&source, &published).map_err(|reason| invalid(id, reason))?;
+            let source_deviation = measure_regenerated(&source, &published)
+                .map_err(|reason| invalid(ModelFault::RegenerationPlanInconsistent, id, reason))?;
             Ok((
                 id.clone(),
                 RegeneratedManeuver {
@@ -2338,9 +2611,13 @@ fn compare_replacements(
 fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve> {
     use laneflow_compiler::road_editing as re;
 
-    let (&first, rest) = points
-        .split_first()
-        .ok_or_else(|| invalid("curve", "empty connector"))?;
+    let (&first, rest) = points.split_first().ok_or_else(|| {
+        invalid(
+            ModelFault::RegenerationPlanInconsistent,
+            "curve",
+            "empty connector",
+        )
+    })?;
     let segments = rest
         .iter()
         .map(|&p| {

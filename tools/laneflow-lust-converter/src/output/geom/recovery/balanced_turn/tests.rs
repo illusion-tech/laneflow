@@ -182,9 +182,9 @@ fn extra_length_in_the_middle_closes_an_asymmetric_turn() {
 #[test]
 fn balance_spends_only_the_remaining_partition_sample_and_fit_allowances() {
     for (partitions, sampling, fit, reason) in [
-        (0, 32000000, 32000000, "partitions"),
-        (400, 0, 32000000, "sampling"),
-        (400, 32000000, 0, "source fit"),
+        (0, 32000000, 32000000, crate::ModelFault::BudgetPartitions),
+        (400, 0, 32000000, crate::ModelFault::BudgetSampling),
+        (400, 32000000, 0, crate::ModelFault::BudgetSourceFit),
     ] {
         let mut budget = SearchBudget {
             partitions: Units(partitions),
@@ -192,7 +192,7 @@ fn balance_spends_only_the_remaining_partition_sample_and_fit_allowances() {
             fit: Units(fit),
         };
         let e = search(&SOURCE, clamps(), &mut budget, &mut ProposalPool::default()).unwrap_err();
-        assert!(e.to_string().contains(&format!("budget_stopped: {reason}")));
+        assert_eq!(e.model_fault().map(|(fault, _)| fault), Some(reason), "{e}");
     }
 }
 
@@ -225,7 +225,11 @@ fn partition_stop_preserves_the_retained_pool_and_remaining_review_slots() {
     };
     let reason = "budget_stopped: partitions";
     let error = balanced_candidates(&points, ends, &mut budget, &mut review, false).unwrap_err();
-    assert!(error.to_string().contains(reason));
+    assert_eq!(
+        error.model_fault().map(|(fault, _)| fault),
+        Some(crate::ModelFault::BudgetPartitions),
+        "{error}"
+    );
     // 第 300 次划分失败时前八项已有资格。沿用此前未花费的复核名额。
     budget.partitions = Units(299);
     let items = balanced_candidates(&points, ends, &mut budget, &mut review, false).unwrap();
