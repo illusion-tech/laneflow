@@ -44,6 +44,19 @@ pub(crate) struct Arrivals {
 }
 
 impl Arrivals {
+    /// 只保留所给道路上的到达站位。人口序位不随裁剪保留，结果不能用于生成路线。
+    pub(crate) fn on_roads(&self, keep: impl Fn(&str) -> bool) -> Self {
+        Self {
+            roads: self
+                .roads
+                .iter()
+                .filter(|(road, _)| keep(road))
+                .map(|(road, destination)| (road.clone(), destination.clone()))
+                .collect(),
+            positions: Vec::new(),
+        }
+    }
+
     pub fn from_population(network: &SumoNetwork, population: &[PopulationRecord]) -> Result<Self> {
         let mut references = HashMap::new();
         for lane in network

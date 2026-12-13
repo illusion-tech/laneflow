@@ -20,6 +20,25 @@ pub(in crate::output::emit) enum PairRejection {
     UnprovenSourceCrossing,
 }
 
+impl PairRejection {
+    /// 这类拒绝在报告中的稳定类别。
+    pub(in crate::output::emit) fn code(self) -> crate::RejectionCode {
+        use crate::RejectionCode as Code;
+        match self {
+            Self::Geometry(Rejection::CreatedContact) => Code::InteractionCreatedContact,
+            Self::Geometry(Rejection::NewOverlap) => Code::InteractionNewOverlap,
+            Self::Geometry(Rejection::ChangedMeetings) => Code::InteractionChangedMeetings,
+            Self::Geometry(Rejection::ChangedCoverage) => Code::InteractionChangedCoverage,
+            Self::Geometry(Rejection::Unproven) | Self::UnprovenEndpoint(_) => {
+                Code::InteractionUnproven
+            }
+            Self::Geometry(Rejection::Budget) => Code::InteractionBudget,
+            Self::Geometry(Rejection::InvalidGeometry) => Code::InteractionInvalidGeometry,
+            Self::UnprovenSourceCrossing => Code::InteractionUnprovenCrossing,
+        }
+    }
+}
+
 fn spend(work: &mut usize, count: usize) -> Result<(), PairRejection> {
     *work = work
         .checked_sub(count)

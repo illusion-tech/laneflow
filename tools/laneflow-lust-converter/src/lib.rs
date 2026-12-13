@@ -3,15 +3,20 @@
 //! [`verify_source`] 核验固定源集，[`convert`] 按配置交付诊断报告或可执行制品。
 //! 工作负载宿主用 [`read_route_catalog`] 读取与已安装路网配对的路线登记输入。
 
+mod assessment;
 mod audit;
 mod catalog;
 mod config;
 mod convert;
 mod error;
 mod output;
+mod rejection;
 mod source;
 mod sumo;
 
+pub use assessment::{
+    GroupAssessment, GroupAssessmentOptions, GroupOutcome, JunctionGeometry, assess_groups,
+};
 pub use audit::{
     RouteAudit, RouteAuditHost, audit_routes, audit_routes_with_geometry, audit_routes_with_profile,
 };
@@ -19,6 +24,7 @@ pub use catalog::read_route_catalog;
 pub use config::{DirectionProfile, SourceShapeRecovery};
 pub use error::Error;
 pub(crate) use error::Result;
+pub use rejection::RejectionCode;
 pub use source::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, VerifiedSourceSet};
 
 use std::path::Path;

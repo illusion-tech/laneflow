@@ -550,11 +550,24 @@ pub(crate) struct JunctionTrial<'a> {
     pub continuation_paths: std::collections::BTreeSet<String>,
 }
 
+/// 来源控制检查是否执行。
+///
+/// 交付制品的转换始终执行。逐来源组核查可以跳过，用来在来源控制尚不能表达时查看
+/// 几何、交会与读回的结果；跳过后得到的制品不绑定让行，不能交付。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum SourceControls {
+    #[default]
+    Enforced,
+    /// 不核对相位准入、请求矩阵、内部续行和让行。信号绑定的范围仍然核对。
+    SkippedForAssessment,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct JunctionTrialSource<'a> {
     pub arrivals: &'a Arrivals,
     pub phase_authority: &'a [SignalArmAuthority],
     pub pinned_layout: bool,
+    pub source_controls: SourceControls,
 }
 
 impl JunctionTrial<'_> {
@@ -663,7 +676,12 @@ impl JunctionTrial<'_> {
                     .chain(std::iter::once(path.exit_edge_id.as_str()))
             })
             .collect();
-        retain_source_signals(&mut traffic.signals, &paths, source.phase_authority)?;
+        retain_source_signals(
+            &mut traffic.signals,
+            &paths,
+            source.phase_authority,
+            source.source_controls,
+        )?;
         let pairs = self
             .yield_pairs
             .iter()
@@ -772,18 +790,28 @@ pub(crate) fn qualify_full_network_source(
     signals: &Signals,
     phase_authority: &[SignalArmAuthority],
     requests: &RequestBindings,
+    controls: SourceControls,
 ) -> Result<Vec<(String, String)>> {
     let paths: HashSet<_> = maneuver_paths.iter().map(|path| path.id.as_str()).collect();
-    check_source_signal_scope(signals, &paths, phase_authority, Some(requests))?;
+    check_source_signal_scope(signals, &paths, phase_authority, Some(requests), controls)?;
+    if controls == SourceControls::SkippedForAssessment {
+        return Ok(Vec::new());
+    }
     let mut yields = Vec::new();
     for path in maneuver_paths {
         let request = match requests.source_request(&path.id) {
             SourceRequestEvidence::Complete(request) => request,
             SourceRequestEvidence::MissingRequest => {
-                return Err(invalid(&path.id, "missing source request row"));
+                return Err(invalid(&path.id, "missing source request row").rejected(
+                    crate::RejectionCode::SourceRequestUnbound,
+                    [path.id.as_str()],
+                ));
             }
             SourceRequestEvidence::UnboundRequest => {
-                return Err(invalid(&path.id, "unbound source request matrix"));
+                return Err(invalid(&path.id, "unbound source request matrix").rejected(
+                    crate::RejectionCode::SourceRequestUnbound,
+                    [path.id.as_str()],
+                ));
             }
             SourceRequestEvidence::Asymmetric(request) => {
                 let pair = request
@@ -801,6 +829,10 @@ pub(crate) fn qualify_full_network_source(
                         pair.source_foe,
                         pair.target_foe,
                     ),
+                )
+                .rejected(
+                    crate::RejectionCode::SourceRequestAsymmetric,
+                    [path.id.as_str()],
                 ));
             }
         };
@@ -814,6 +846,10 @@ pub(crate) fn qualify_full_network_source(
                     "unsupported source junction control {:?}",
                     request.junction_type
                 ),
+            )
+            .rejected(
+                crate::RejectionCode::SourceControlUnsupported,
+                [path.id.as_str()],
             ));
         }
         let first_yield = yields.len();
@@ -822,6 +858,10 @@ pub(crate) fn qualify_full_network_source(
                 return Err(invalid(
                     &path.id,
                     &format!("missing source request peer {:?}", pair.target_path_id),
+                )
+                .rejected(
+                    crate::RejectionCode::SourceRequestUnbound,
+                    [path.id.as_str()],
                 ));
             }
             if pair.source_yields {
@@ -832,6 +872,10 @@ pub(crate) fn qualify_full_network_source(
                             "source yield to {:?} lacks a unilateral paired conflict",
                             pair.target_path_id
                         ),
+                    )
+                    .rejected(
+                        crate::RejectionCode::SourceYieldNotUnilateral,
+                        [path.id.as_str()],
                     ));
                 }
                 yields.push((path.id.clone(), pair.target_path_id.to_owned()));
@@ -842,7 +886,10 @@ pub(crate) fn qualify_full_network_source(
             request.binding.cont,
             requests,
             &yields[first_yield..],
-        )?;
+        )
+        .map_err(|error| {
+            error.rejected(crate::RejectionCode::SourceContinuation, [path.id.as_str()])
+        })?;
     }
     require_separate_yield_owners(
         maneuver_paths,
@@ -945,7 +992,8 @@ fn require_separate_yield_owners<'a>(
             return Err(invalid(
                 yielding,
                 "source yield is not isolated from a source signal at its junction",
-            ));
+            )
+            .rejected(crate::RejectionCode::SourceYieldAtSignal, [yielding]));
         }
     }
     Ok(())
@@ -975,6 +1023,7 @@ pub(crate) fn compile_full_network(
         &traffic.signals,
         trial_source.phase_authority,
         requests.0,
+        trial_source.source_controls,
     )?;
     let yield_policy = if yield_pairs.is_empty() {
         None
@@ -1376,6 +1425,7 @@ fn check_source_signal_scope(
     paths: &HashSet<&str>,
     phase_authority: &[SignalArmAuthority],
     requests: Option<&RequestBindings>,
+    controls: SourceControls,
 ) -> Result<(HashSet<String>, HashSet<String>)> {
     let mut stop_ids = HashSet::new();
     let mut group_ids = HashSet::new();
@@ -1432,7 +1482,14 @@ fn check_source_signal_scope(
             ));
         }
     }
-    phase_evidence::require_executable_admission(signals, &group_ids, phase_authority, requests)?;
+    if controls == SourceControls::Enforced {
+        phase_evidence::require_executable_admission(
+            signals,
+            &group_ids,
+            phase_authority,
+            requests,
+        )?;
+    }
 
     Ok((stop_ids, group_ids))
 }
@@ -1441,8 +1498,10 @@ fn retain_source_signals(
     signals: &mut Signals,
     paths: &HashSet<&str>,
     phase_authority: &[SignalArmAuthority],
+    controls: SourceControls,
 ) -> Result<()> {
-    let (stop_ids, group_ids) = check_source_signal_scope(signals, paths, phase_authority, None)?;
+    let (stop_ids, group_ids) =
+        check_source_signal_scope(signals, paths, phase_authority, None, controls)?;
     signals
         .maneuver_gates
         .retain(|gate| paths.contains(gate.maneuver_path_id.as_str()));
@@ -2307,6 +2366,7 @@ mod tests {
             },
             &[],
             requests,
+            SourceControls::Enforced,
         )
     }
 

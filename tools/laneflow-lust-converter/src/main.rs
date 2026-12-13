@@ -4,8 +4,9 @@ use std::{
 };
 
 use laneflow_lust_converter::{
-    DirectionProfile, LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, RouteAuditHost, SourceShapeRecovery,
-    audit_routes_with_geometry, convert, verify_source,
+    DirectionProfile, GroupAssessmentOptions, LUST_COMMIT, LUST_REPOSITORY, LUST_TAG,
+    RouteAuditHost, SourceShapeRecovery, assess_groups, audit_routes_with_geometry, convert,
+    verify_source,
 };
 
 fn main() {
@@ -119,6 +120,60 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
+        "assess-groups" => {
+            if arguments.next().as_deref() != Some(std::ffi::OsStr::new("--source-dir")) {
+                return Err(usage());
+            }
+            let path = arguments.next().map(PathBuf::from).ok_or_else(usage)?;
+            let mut options = GroupAssessmentOptions::default();
+            let mut direction = false;
+            let mut source_shape = false;
+            let mut junction_geometry = false;
+            while let Some(flag) = arguments.next() {
+                let mut value = || {
+                    arguments
+                        .next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or_else(usage)
+                };
+                match flag.to_str() {
+                    Some("--direction-profile") if !direction => {
+                        direction = true;
+                        options.direction_profile = value()?
+                            .parse()
+                            .map_err(|e| format!("invalid direction profile: {e}"))?;
+                    }
+                    Some("--source-shape-recovery") if !source_shape => {
+                        source_shape = true;
+                        options.source_shape_recovery = value()?
+                            .parse()
+                            .map_err(|e| format!("invalid source shape recovery: {e}"))?;
+                    }
+                    Some("--junction-geometry") if !junction_geometry => {
+                        junction_geometry = true;
+                        options.junction_geometry = value()?
+                            .parse()
+                            .map_err(|e| format!("invalid junction geometry: {e}"))?;
+                    }
+                    Some("--skip-source-controls") if !options.skip_source_controls => {
+                        options.skip_source_controls = true;
+                    }
+                    _ => return Err(usage()),
+                }
+            }
+            let report = assess_groups(&path, options).map_err(|e| e.to_string())?;
+            let mut output = io::BufWriter::new(io::stdout().lock());
+            serde_json::to_writer(&mut output, &report).map_err(|e| e.to_string())?;
+            writeln!(output)
+                .and_then(|()| output.flush())
+                .map_err(|e| e.to_string())?;
+            eprintln!(
+                "assess-groups: {} of {} source groups converted",
+                report.converted_groups(),
+                report.groups()
+            );
+            Ok(())
+        }
         "convert" => {
             let flag = arguments
                 .next()
@@ -164,6 +219,6 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | convert --config <path>>"
+    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | assess-groups --source-dir <path> [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] [--junction-geometry <regenerated|source>] [--skip-source-controls] | convert --config <path>>"
         .to_owned()
 }

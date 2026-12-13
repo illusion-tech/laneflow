@@ -44,6 +44,8 @@ pub(crate) struct DiagnosticError {
 
 impl DiagnosticError {
     fn from_error(error: Error) -> Self {
+        // 类别不进入路线诊断：这里按原变体和原文字记录。
+        let error = error.without_rejection();
         let variant = match &error {
             Error::Io { .. } => "Io",
             Error::Toml(_) => "Toml",
@@ -59,6 +61,7 @@ impl DiagnosticError {
             Error::Json { .. } => "Json",
             Error::TomlSerialize { .. } => "TomlSerialize",
             Error::Validation { .. } => "Validation",
+            Error::Rejected { .. } => unreachable!("rejection category was removed above"),
         };
         let message = match error {
             Error::SumoModel(message) => message,

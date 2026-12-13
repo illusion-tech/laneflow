@@ -939,6 +939,10 @@ pub(super) fn qualify_joint<'a>(
             "strict branch recovery {:?}: {why}",
             trial.violations
         ))
+        .rejected(
+            crate::RejectionCode::RecoveryExhausted,
+            std::iter::empty::<String>(),
+        )
     })
 }
 

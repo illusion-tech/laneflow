@@ -159,7 +159,11 @@ impl StrictJoint {
             if mutable.is_empty() {
                 return Err(Error::SumoModel(format!(
                     "strict branch recovery {pair:?}: retained_pool_rejected: no alternative strict program"
-                )));
+                ))
+                .rejected(
+                    crate::RejectionCode::RecoveryExhausted,
+                    std::iter::empty::<String>(),
+                ));
             }
             issues.push(mutable);
         }

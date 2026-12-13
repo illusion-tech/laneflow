@@ -180,7 +180,8 @@ pub(super) fn require_executable_admission(
         subject.source.controller_id, subject.source.link_index,
     );
     let Some(requests) = requests else {
-        return Err(invalid(path, &reason));
+        return Err(invalid(path, &reason)
+            .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()]));
     };
     let continuation = requests.source_continuation(path);
     let parent_targets = match requests.source_request(path) {
@@ -249,7 +250,8 @@ pub(super) fn require_executable_admission(
         }
         SourceContinuationEvidence::Absent => {}
     }
-    Err(invalid(path, &reason))
+    Err(invalid(path, &reason)
+        .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()]))
 }
 
 #[cfg(test)]

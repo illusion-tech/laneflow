@@ -169,6 +169,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             arrivals,
             phase_authority: &[],
             pinned_layout: true,
+            source_controls: Default::default(),
         };
         let (plan, window_baseline) = if let Some(fractions) = fractions {
             let plan = FullJunctionRegeneration {
@@ -306,6 +307,7 @@ fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
         arrivals: &arrivals,
         phase_authority: &[],
         pinned_layout: true,
+        source_controls: Default::default(),
     };
     let planner = NetworkRegenerationSource {
         network: &network,

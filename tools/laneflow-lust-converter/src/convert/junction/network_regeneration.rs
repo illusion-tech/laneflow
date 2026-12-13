@@ -48,16 +48,24 @@ impl NetworkRegenerationSource<'_> {
             self.signals,
             self.source.phase_authority,
             self.requests,
-        ).map_err(|error| Error::SumoModel(format!(
-            "whole-network regeneration source coverage: {} maneuvers across {} junctions; {error}",
+            self.source.source_controls,
+        )
+        .map_err(|error| {
+            error.in_model_context(|inner| format!(
+            "whole-network regeneration source coverage: {} maneuvers across {} junctions; {inner}",
             self.topology.maneuver_paths.len(), scope.owners.len(),
-        )))?;
+        ))
+        })?;
         if !obligations.is_empty() {
             return Err(Error::SumoModel(format!(
                 "whole-network regeneration has {} source yield obligations without a qualified network gate and gap plan; first: {:?}",
                 obligations.len(),
                 obligations[0],
-            )));
+            ))
+            .rejected(
+                crate::RejectionCode::SourceYieldWithoutPlan,
+                [obligations[0].0.as_str()],
+            ));
         }
 
         let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
@@ -79,7 +87,11 @@ impl NetworkRegenerationSource<'_> {
                     &paths,
                     SearchConstraints::new(&sites, &mut budgets),
                 )
-                .map_err(|error| invalid(owner, &error.to_string()))
+                .map_err(|error| {
+                    error.in_model_context(|inner| {
+                        format!("whole-network regeneration {owner:?}: {inner}")
+                    })
+                })
         };
         let owners: Vec<_> = scope
             .components(&BTreeSet::new())?

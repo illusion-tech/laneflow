@@ -158,8 +158,14 @@ impl<'a> SourceWindowBaseline<'a> {
         published_cuts: &LaneCuts,
     ) -> Result<()> {
         let after = read(published, published_cuts, &self.affected, self.profiles)?;
-        require_coverage(&self.windows, &after, "lost source station coverage")?;
-        require_coverage(&after, &self.windows, "added source station coverage")
+        require_coverage(&self.windows, &after, "lost source station coverage")
+            .and_then(|()| require_coverage(&after, &self.windows, "added source station coverage"))
+            .map_err(|error| {
+                error.rejected(
+                    crate::RejectionCode::LaneChangeWindowChanged,
+                    std::iter::empty::<String>(),
+                )
+            })
     }
 }
 

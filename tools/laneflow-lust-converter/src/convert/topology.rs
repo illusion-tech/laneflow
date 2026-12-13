@@ -57,6 +57,8 @@ pub struct TopologyConvertOptions {
     /// 记录）；默认 false 保持 fail-fast 行为不变。
     pub emit_infeasibility_report: bool,
     pub(crate) regenerate_junction_geometry: bool,
+    /// 来源控制检查是否执行。只有逐来源组核查可以改为跳过。
+    pub(crate) source_controls: crate::output::emit::junction_regeneration::SourceControls,
     /// stub 删焊授权域策略（#253 R8；默认 `Auto` = G1 授权域三条件）：
     /// `AllowUnrestricted` 仅限 fixture/单测，生产入口必须 Auto。
     pub stub_weld_policy: crate::convert::junction::StubWeldPolicy,
@@ -71,6 +73,7 @@ impl Default for TopologyConvertOptions {
             require_lust_population_count: false,
             emit_infeasibility_report: false,
             regenerate_junction_geometry: false,
+            source_controls: crate::output::emit::junction_regeneration::SourceControls::Enforced,
             stub_weld_policy: crate::convert::junction::StubWeldPolicy::Auto,
         }
     }
@@ -302,6 +305,39 @@ pub(crate) fn convert_network_packages(
         None,
     )?;
     Ok((artifacts, health, cuts))
+}
+
+/// 一个来源组：须联合重新生成的一组来源路口。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SourceGroup {
+    pub junctions: std::collections::BTreeSet<String>,
+    pub maneuvers: usize,
+}
+
+/// 按整网重新生成的规则划分来源组，顺序确定。
+///
+/// # Errors
+/// 路口归一化、信号转换或来源索引被拒绝时返回错误。
+pub(crate) fn regeneration_groups(
+    network: &SumoNetwork,
+    tll_programs: &[SumoTlLogic],
+    options: &TopologyConvertOptions,
+    report_source: &ReportSource,
+    arrivals: &Arrivals,
+) -> Result<Vec<SourceGroup>> {
+    let topology = normalize_junctions(network, &stub_weld_gate(options, report_source))?;
+    let signals = convert_signals(network, tll_programs, &topology.path_by_connection)?.signals;
+    let scope = crate::convert::junction::regeneration_scope::RegenerationScope::from_normalized(
+        network, &topology, &signals, arrivals,
+    )?;
+    Ok(scope
+        .components(&std::collections::BTreeSet::new())?
+        .into_values()
+        .map(|component| SourceGroup {
+            maneuvers: component.path_ids.len(),
+            junctions: component.owner_ids,
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -553,6 +589,7 @@ fn convert_network_packages_inner(
         arrivals,
         phase_authority: &signal_health.source_authority,
         pinned_layout: report_source.is_verified(),
+        source_controls: options.source_controls,
     };
     if let Some(regeneration_topology) = regeneration_topology {
         let requests = requests.as_ref().expect("source requests indexed");
@@ -2272,6 +2309,7 @@ mod policy_gate_tests {
                 &converted.signals,
                 &converted.phase_authority,
                 &RequestBindings::new(source, normalized),
+                crate::output::emit::junction_regeneration::SourceControls::Enforced,
             )
         };
         let mut overlap = crate::sumo::parse_sumo_network_xml(&signal_xml).unwrap();
