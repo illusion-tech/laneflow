@@ -352,14 +352,14 @@ fn gate_boundary_index(id: &str, edges: usize, boundary: u32) -> Result<usize> {
 
 fn invalid(id: &str, reason: &str) -> Error {
     Error::Validation {
-        stage: "junction conflict passage",
+        stage: crate::rejection::stage::CONFLICT_PASSAGE,
         message: format!("maneuver {id:?}: {reason}"),
     }
 }
 
 fn budget() -> Error {
     Error::Validation {
-        stage: "junction conflict passage",
+        stage: crate::rejection::stage::CONFLICT_PASSAGE,
         message: "swept contact work limit reached".to_owned(),
     }
 }

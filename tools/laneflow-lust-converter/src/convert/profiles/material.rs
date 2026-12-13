@@ -2,7 +2,7 @@
 
 use super::{LUST_PASSENGER_VTYPE_IDS, normalize};
 use crate::{
-    Error, Result,
+    Error, ModelFault, Result,
     output::model::VehicleProfile,
     sumo::{ExactDecimal, vtype::SumoVType},
 };
@@ -114,18 +114,31 @@ fn bind_rows(vtypes: &[SumoVType], rows: &[Row]) -> Result<Vec<VehicleProfile>> 
     let mut by_id = BTreeMap::new();
     for row in rows {
         if !LUST_PASSENGER_VTYPE_IDS.contains(&row.id) {
-            return Err(invalid(row.id, "unexpected geometry material row"));
+            return Err(invalid(
+                ModelFault::MaterialRowUnexpected,
+                row.id,
+                "unexpected geometry material row",
+            ));
         }
         if by_id.insert(row.id, row).is_some() {
-            return Err(invalid(row.id, "duplicate geometry material row"));
+            return Err(invalid(
+                ModelFault::MaterialRowDuplicate,
+                row.id,
+                "duplicate geometry material row",
+            ));
         }
     }
     normalize(vtypes, |vtype| {
-        let row = by_id
-            .get(vtype.id.as_str())
-            .ok_or_else(|| invalid(&vtype.id, "missing geometry material row"))?;
+        let row = by_id.get(vtype.id.as_str()).ok_or_else(|| {
+            invalid(
+                ModelFault::MaterialRowMissing,
+                &vtype.id,
+                "missing geometry material row",
+            )
+        })?;
         if let Some(key) = vtype.geometry_parameters.keys().next() {
             return Err(invalid(
+                ModelFault::MaterialExplicitGeometry,
                 row.id,
                 format!("conflicting explicit laneflow.geometry.{key}"),
             ));
@@ -133,6 +146,7 @@ fn bind_rows(vtypes: &[SumoVType], rows: &[Row]) -> Result<Vec<VehicleProfile>> 
         let expected = ExactDecimal::from_millimetres(row.length_mm);
         if vtype.length != expected {
             return Err(invalid(
+                ModelFault::MaterialLengthDiffers,
                 row.id,
                 format!(
                     "source length {} m differs from material {expected} m",
@@ -143,7 +157,7 @@ fn bind_rows(vtypes: &[SumoVType], rows: &[Row]) -> Result<Vec<VehicleProfile>> 
         let g = row
             .geometry
             .canonical(row.length_mm)
-            .map_err(|e| invalid(row.id, e))?;
+            .map_err(|e| invalid(ModelFault::MaterialGeometryInvalid, row.id, e))?;
         // 共用规范化入口已保证轴距和后悬之和不大于车长。固定材料另要求正的物理余量。
         let violation = if g.rear_overhang_mm == 0 {
             Some("rear overhang must be positive")
@@ -159,12 +173,12 @@ fn bind_rows(vtypes: &[SumoVType], rows: &[Row]) -> Result<Vec<VehicleProfile>> 
             None
         };
         if let Some(rule) = violation {
-            return Err(invalid(row.id, rule));
+            return Err(invalid(ModelFault::MaterialPhysicalMargin, row.id, rule));
         }
         Ok(Some(RoadVehicleGeometryInput::RigidTwoAxle(row.geometry)))
     })
 }
 
-fn invalid(id: &str, reason: impl std::fmt::Display) -> Error {
-    Error::SumoModel(format!("vType sumo:{id} ({DERIVATION_ID}): {reason}"))
+fn invalid(fault: ModelFault, id: &str, reason: impl std::fmt::Display) -> Error {
+    fault.at([id], format!("vType sumo:{id} ({DERIVATION_ID}): {reason}"))
 }

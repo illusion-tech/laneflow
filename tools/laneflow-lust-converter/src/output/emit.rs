@@ -432,7 +432,7 @@ fn compile_graph(
             plan.record(&cuts, &bundle);
         }
         Error::Validation {
-            stage: "compile",
+            stage: crate::rejection::stage::COMPILE,
             message: cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges),
         }
     })?;
@@ -1490,7 +1490,7 @@ fn diagnostics(bundle: &laneflow_compiler::DiagnosticBundle) -> String {
 impl From<laneflow_compiler::DiagnosticBundle> for Error {
     fn from(value: laneflow_compiler::DiagnosticBundle) -> Self {
         Self::Validation {
-            stage: "road-editing source",
+            stage: crate::rejection::stage::ROAD_EDITING_SOURCE,
             message: diagnostics(&value),
         }
     }

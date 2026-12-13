@@ -2139,10 +2139,10 @@ fn read_conflict_passages<'a>(
                 .iter()
                 .any(|vehicle| u64::from(vehicle.length_mm) >= available)
             {
-                return Err(invalid(
-                    id,
-                    "vehicle does not fit upstream of its adopted gate",
-                ));
+                return Err(
+                    invalid(id, "vehicle does not fit upstream of its adopted gate")
+                        .rejected(crate::RejectionCode::GateStorage, [id]),
+                );
             }
         }
         Ok((

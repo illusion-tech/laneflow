@@ -10,6 +10,7 @@ mod config;
 mod convert;
 mod error;
 mod lane_checks;
+mod model_fault;
 mod output;
 mod rejection;
 mod source;
@@ -25,6 +26,7 @@ pub use catalog::read_route_catalog;
 pub use config::{DirectionProfile, SourceShapeRecovery};
 pub use error::Error;
 pub(crate) use error::Result;
+pub use model_fault::ModelFault;
 pub use rejection::RejectionCode;
 pub use source::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG, VerifiedSourceSet};
 
@@ -63,7 +65,8 @@ pub fn verify_source(source_dir: &Path) -> Result<VerifiedSourceSet> {
 ///   `Error::SourceDigestMismatch` / `Error::SourceChangedAfterVerification`
 ///   / `Error::SourceRevisionUnknown` / `Error::SourceRevisionMismatch`：
 ///   pinned LuST source 集验证或消费期 TOCTOU 重校验失败。
-/// - `Error::XmlParse` / `Error::SumoModel`：SUMO 网络解析失败。
+/// - `Error::XmlParse` / `Error::SourceContent`：来源文件解析失败。
+/// - `Error::Model` / `Error::SumoModel`：来源内容不符合转换器的约定，或转换失败。
 /// - `Error::Validation`：拓扑转换验收失败，或 publish 事务失败（含中断
 ///   恢复 fail-closed 与回滚不完整）。
 /// - `Error::Json` / `Error::TomlSerialize`：report / manifest /

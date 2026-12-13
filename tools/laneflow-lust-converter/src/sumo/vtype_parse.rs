@@ -6,7 +6,7 @@ use roxmltree::{Document, Node};
 
 use crate::{
     Error, Result,
-    sumo::{decimal::ExactDecimal, vtype::SumoVType},
+    sumo::{SourceFault, decimal::ExactDecimal, vtype::SumoVType},
 };
 
 /// Parse a SUMO routes/additional file containing `<vType>` definitions.
@@ -15,17 +15,15 @@ pub fn parse_vtypes_xml(xml: &str) -> Result<Vec<SumoVType>> {
     let mut vtypes = Vec::new();
     collect_vtypes(document.root_element(), &mut vtypes)?;
     if vtypes.is_empty() {
-        return Err(Error::SumoModel(
-            "vtypes file contains no <vType> elements".to_owned(),
-        ));
+        return Err(SourceFault::NoVTypes.into());
     }
     vtypes.sort_by(|left, right| left.id.cmp(&right.id));
     for window in vtypes.windows(2) {
         if window[0].id == window[1].id {
-            return Err(Error::SumoModel(format!(
-                "duplicate vType id {:?}",
-                window[0].id
-            )));
+            return Err(SourceFault::DuplicateVType {
+                id: window[0].id.clone(),
+            }
+            .into());
         }
     }
     Ok(vtypes)
@@ -49,16 +47,21 @@ fn parse_vtype(node: Node<'_, '_>) -> Result<SumoVType> {
             .attribute("key")
             .and_then(|k| k.strip_prefix("laneflow.geometry."))
         {
-            let value = param
-                .attribute("value")
-                .ok_or_else(|| Error::SumoModel(format!("vType {id}: missing value for {key}")))?;
+            let value = param.attribute("value").ok_or_else(|| {
+                SourceFault::VTypeParameterWithoutValue {
+                    id: id.clone(),
+                    key: key.to_owned(),
+                }
+            })?;
             if geometry_parameters
                 .insert(key.to_owned(), value.to_owned())
                 .is_some()
             {
-                return Err(Error::SumoModel(format!(
-                    "vType {id}: duplicate geometry field {key}"
-                )));
+                return Err(SourceFault::VTypeGeometryRepeated {
+                    id,
+                    key: key.to_owned(),
+                }
+                .into());
             }
         }
     }
@@ -76,9 +79,10 @@ fn parse_vtype(node: Node<'_, '_>) -> Result<SumoVType> {
 
 fn required_attr(node: Node<'_, '_>, name: &str) -> Result<String> {
     node.attribute(name).map(str::to_owned).ok_or_else(|| {
-        Error::SumoModel(format!(
-            "<{}> missing required attribute @{name}",
-            node.tag_name().name()
-        ))
+        SourceFault::AttributeMissing {
+            element: node.tag_name().name().to_owned(),
+            attribute: name.to_owned(),
+        }
+        .into()
     })
 }

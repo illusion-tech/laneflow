@@ -476,15 +476,18 @@ impl TraceBounds {
 }
 
 fn spend(work: &mut usize, amount: usize) -> crate::Result<()> {
-    *work = work
-        .checked_sub(amount)
-        .ok_or_else(|| invalid("network", "interaction work limit reached"))?;
+    *work = work.checked_sub(amount).ok_or_else(|| {
+        invalid("network", "interaction work limit reached").rejected(
+            crate::RejectionCode::InteractionBudget,
+            Vec::<String>::new(),
+        )
+    })?;
     Ok(())
 }
 
 fn invalid(id: &str, reason: &str) -> crate::Error {
     crate::Error::Validation {
-        stage: "junction interaction readback",
+        stage: crate::rejection::stage::INTERACTION_READBACK,
         message: format!("{id}: {reason}"),
     }
 }

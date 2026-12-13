@@ -6,7 +6,7 @@ use roxmltree::{Document, Node};
 
 use crate::{
     Error, Result,
-    sumo::{decimal::ExactDecimal, due::DueVehicle},
+    sumo::{SourceFault, decimal::ExactDecimal, due::DueVehicle},
 };
 
 /// Parse one DUE routes file, materializing `<route>` edges only for records
@@ -23,9 +23,10 @@ pub fn parse_due_routes_xml_filtered(
     keep_edges: impl Fn(&str, &ExactDecimal) -> bool,
 ) -> Result<Vec<DueVehicle>> {
     if source_file_ordinal > 2 {
-        return Err(Error::SumoModel(format!(
-            "DUE source_file_ordinal must be 0..=2, got {source_file_ordinal}"
-        )));
+        return Err(SourceFault::DueFileOrdinal {
+            ordinal: source_file_ordinal,
+        }
+        .into());
     }
     let document = Document::parse(xml).map_err(|source| Error::XmlParse(source.to_string()))?;
     let mut vehicles = Vec::new();
@@ -56,7 +57,7 @@ fn collect_vehicles(
         )?);
         *ordinal = ordinal
             .checked_add(1)
-            .ok_or_else(|| Error::SumoModel("DUE vehicle ordinal overflowed u64".to_owned()))?;
+            .ok_or(SourceFault::DueVehicleOrdinalOverflow)?;
         return Ok(());
     }
     for child in node.children().filter(Node::is_element) {
@@ -98,16 +99,12 @@ fn parse_vehicle(
         });
     };
     if routes.next().is_some() {
-        return Err(Error::SumoModel(format!(
-            "DUE vehicle {id:?} declares multiple inline <route> elements"
-        )));
+        return Err(SourceFault::DueRouteRepeated { vehicle: id }.into());
     }
     let edges_raw = required_attr(route, "edges")?;
     // 空 edges 是结构形态问题，对全部记录解析期拒绝（与物化与否无关）。
     if edges_raw.split_whitespace().next().is_none() {
-        return Err(Error::SumoModel(format!(
-            "DUE vehicle {id:?} route has no edges"
-        )));
+        return Err(SourceFault::DueRouteEmpty { vehicle: id }.into());
     }
     let road_edge_ids = if keep_edges(&type_id, &depart) {
         edges_raw
@@ -131,15 +128,18 @@ fn parse_vehicle(
 
 fn required_attr(node: Node<'_, '_>, name: &str) -> Result<String> {
     node.attribute(name).map(str::to_owned).ok_or_else(|| {
-        Error::SumoModel(format!(
-            "<{}> missing required attribute @{name}",
-            node.tag_name().name()
-        ))
+        SourceFault::AttributeMissing {
+            element: node.tag_name().name().to_owned(),
+            attribute: name.to_owned(),
+        }
+        .into()
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::sumo::SourceFault;
+
     #[test]
     fn multiple_inline_routes_fail_closed() {
         // #253 Q9：一个 vehicle 多个内联 <route> 不再静默取首个。
@@ -151,9 +151,11 @@ mod tests {
 </routes>"#;
         let error = super::parse_due_routes_xml_filtered(xml, 0, |_, _| true)
             .expect_err("multiple inline routes must fail");
-        assert!(
-            error.to_string().contains("multiple inline <route>"),
-            "{error}"
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DueRouteRepeated {
+                vehicle: "v0".to_owned()
+            })
         );
     }
 
@@ -185,7 +187,12 @@ mod tests {
 </routes>"#;
         let error =
             super::parse_due_routes_xml_filtered(empty_edges, 0, |_, _| false).expect_err("empty");
-        assert!(error.to_string().contains("no edges"), "{error}");
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DueRouteEmpty {
+                vehicle: "x".to_owned()
+            })
+        );
 
         let multi = r#"<routes>
   <vehicle id="y" type="bus" depart="28800">
@@ -195,9 +202,11 @@ mod tests {
 </routes>"#;
         let error =
             super::parse_due_routes_xml_filtered(multi, 0, |_, _| false).expect_err("multi");
-        assert!(
-            error.to_string().contains("multiple inline <route>"),
-            "{error}"
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DueRouteRepeated {
+                vehicle: "y".to_owned()
+            })
         );
     }
 
@@ -228,6 +237,11 @@ mod tests {
 </routes>"#;
         let error = super::parse_due_routes_xml_filtered(empty_edges, 0, |_, _| true)
             .expect_err("empty edges fail");
-        assert!(error.to_string().contains("no edges"), "{error}");
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DueRouteEmpty {
+                vehicle: "v2".to_owned()
+            })
+        );
     }
 }

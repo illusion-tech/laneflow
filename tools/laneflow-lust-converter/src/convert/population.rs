@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use twox_hash::XxHash3_64;
 
 use crate::{
-    Error, Result,
+    ModelFault, Result,
     convert::profiles::LUST_PASSENGER_VTYPE_IDS,
     sumo::{decimal::ExactDecimal, due::DueVehicle},
 };
@@ -102,7 +102,7 @@ pub fn select_population(
     }
 
     if require_lust_candidate_count && candidates.len() != POPULATION_CANDIDATE_COUNT {
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::PopulationCandidateCount.because(format!(
             "LuST population candidate count mismatch: expected {POPULATION_CANDIDATE_COUNT}, got {}",
             candidates.len()
         )));
@@ -112,7 +112,7 @@ pub fn select_population(
     sort_population_candidates(&mut candidates, |id| population_digest(id, &mut preimage));
 
     if require_lust_candidate_count && candidates.len() < POPULATION_SELECTED_COUNT {
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::PopulationTooSmall.because(format!(
             "not enough population candidates to select {POPULATION_SELECTED_COUNT}"
         )));
     }
@@ -128,43 +128,52 @@ pub fn select_population(
     let mut seen_ids = HashSet::new();
     for (rank, vehicle) in candidates.into_iter().take(selected_len).enumerate() {
         if !seen_ids.insert(vehicle.id.as_str()) {
-            return Err(Error::SumoModel(format!(
-                "duplicate DUE vehicle id {:?} within the selected population",
-                vehicle.id
-            )));
+            return Err(ModelFault::VehicleIdDuplicate.at(
+                [vehicle.id.to_string()],
+                format!(
+                    "duplicate DUE vehicle id {:?} within the selected population",
+                    vehicle.id
+                ),
+            ));
         }
         // #253 T1/U3：空 id、unknown vtype 与重复 id 同属入选集失败域
         // （K3(a) 契约口径），截断尾部不参与判定。passenger 过滤保证入选
         // 者必在 known 集内，vtype 检查为防御性（两集若未来分叉即在此拦截）。
         if vehicle.id.is_empty() {
-            return Err(Error::SumoModel(
+            return Err(ModelFault::VehicleIdEmpty.because(
                 "DUE vehicle id must not be empty within the selected population".to_owned(),
             ));
         }
         if !known.contains(vehicle.type_id.as_str()) {
-            return Err(Error::SumoModel(format!(
-                "unknown DUE vtype {:?} for selected vehicle {:?}",
-                vehicle.type_id, vehicle.id
-            )));
+            return Err(ModelFault::VehicleTypeUnknown.at(
+                [vehicle.id.to_string(), vehicle.type_id.to_string()],
+                format!(
+                    "unknown DUE vtype {:?} for selected vehicle {:?}",
+                    vehicle.type_id, vehicle.id
+                ),
+            ));
         }
         // #253 U5：departPos 必须存在且为 `random`（契约），失败域在入选集。
         if vehicle.depart_pos.as_deref() != Some("random") {
-            return Err(Error::SumoModel(format!(
-                "selected vehicle {:?} has departPos {:?}, expected \"random\"",
-                vehicle.id, vehicle.depart_pos
-            )));
+            return Err(ModelFault::VehicleDepartPosition.at(
+                [vehicle.id.to_string()],
+                format!(
+                    "selected vehicle {:?} has departPos {:?}, expected \"random\"",
+                    vehicle.id, vehicle.depart_pos
+                ),
+            ));
         }
         // #253 W1：缺内联 <route> 的失败域限在入选集（K3(a) 契约口径，与空
         // id、departPos 一致）——解析期原样保留（缺失也收），入选者缺失即
         // fail-closed；Q9 的多个 route 仍由解析期拒绝（结构形态问题）。
         if vehicle.road_edge_ids.is_empty() {
-            return Err(Error::SumoModel(format!(
-                "selected vehicle {:?} missing inline <route>",
-                vehicle.id
-            )));
+            return Err(ModelFault::VehicleRouteMissing.at(
+                [vehicle.id.to_string()],
+                format!("selected vehicle {:?} missing inline <route>", vehicle.id),
+            ));
         }
         if !vehicle.random_arrival_on_any_lane {
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::VehicleArrival.at([vehicle.id.to_string()], format!(
                 "selected vehicle {:?} requires arrivalPos=\"random\" and an omitted arrivalLane",
                 vehicle.id
             )));
@@ -241,19 +250,31 @@ mod tests {
         let mut bad_id = vehicle("", "passenger1", "28800", &["west", "east"]);
         bad_id.depart_pos = Some("random".to_owned());
         let error = select_population(&[bad_id], false).expect_err("selected empty id fails");
-        assert!(error.to_string().contains("must not be empty"), "{error}");
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::VehicleIdEmpty, vec![])),
+            "{error}"
+        );
 
         let mut bad_pos = vehicle("v", "passenger1", "28800", &["west", "east"]);
         bad_pos.depart_pos = Some("free".to_owned());
         let error =
             select_population(&[bad_pos], false).expect_err("selected non-random departPos fails");
-        assert!(error.to_string().contains("departPos"), "{error}");
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::VehicleDepartPosition, vec!["v"])),
+            "{error}"
+        );
 
         let mut missing_pos = vehicle("v2", "passenger1", "28800", &["west", "east"]);
         missing_pos.depart_pos = None;
         let error =
             select_population(&[missing_pos], false).expect_err("selected missing departPos fails");
-        assert!(error.to_string().contains("departPos"), "{error}");
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::VehicleDepartPosition, vec!["v2"])),
+            "{error}"
+        );
     }
 
     #[test]
@@ -274,8 +295,9 @@ mod tests {
         let mut missing = vehicle("v", "passenger1", "28800", &["west"]);
         missing.road_edge_ids = Vec::new();
         let error = select_population(&[missing], false).expect_err("selected missing route fails");
-        assert!(
-            error.to_string().contains("missing inline <route>"),
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::VehicleRouteMissing, vec!["v"])),
             "{error}"
         );
     }
@@ -292,8 +314,9 @@ mod tests {
         assert_eq!(records.len(), 1);
         vehicles.push(vehicle("keep", "passenger1", "28801", &["west", "east"]));
         let error = select_population(&vehicles, false).expect_err("selected duplicate fails");
-        assert!(
-            error.to_string().contains("duplicate DUE vehicle id"),
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::VehicleIdDuplicate, vec!["keep"])),
             "{error}"
         );
     }
@@ -393,6 +416,10 @@ mod tests {
             .unwrap();
         vehicles.push(vehicles[selected].clone());
         let error = select_population(&vehicles, false).expect_err("selected duplicate fails");
-        assert!(error.to_string().contains("duplicate DUE vehicle id"));
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::VehicleIdDuplicate),
+            "{error}"
+        );
     }
 }

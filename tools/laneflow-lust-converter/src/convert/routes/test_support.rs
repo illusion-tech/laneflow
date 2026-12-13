@@ -355,6 +355,14 @@ pub(crate) fn error_evidence(error: Error) -> ErrorEvidence {
             variant: "SumoModel",
             message,
         },
+        Error::Model { text, .. } => ErrorEvidence {
+            variant: "SumoModel",
+            message: text,
+        },
+        Error::SourceContent(fault) => ErrorEvidence {
+            variant: "SumoModel",
+            message: fault.to_string(),
+        },
         other => ErrorEvidence {
             variant: "other",
             message: other.to_string(),

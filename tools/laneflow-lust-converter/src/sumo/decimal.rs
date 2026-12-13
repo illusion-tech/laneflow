@@ -3,7 +3,10 @@
 use core::fmt::NumBuffer;
 use std::{cmp::Ordering, fmt, str::FromStr};
 
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    sumo::{DecimalStep, SourceFault},
+};
 
 /// Exact decimal `digits / 10^scale` used before a single binary64 conversion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,9 +38,9 @@ impl ExactDecimal {
         let scale = self.scale.max(rhs.scale);
         let left = self.rescale(scale)?;
         let right = rhs.rescale(scale)?;
-        let digits = left.checked_sub(right).ok_or_else(|| {
-            Error::SumoModel("exact decimal subtraction overflowed i128".to_owned())
-        })?;
+        let digits = left
+            .checked_sub(right)
+            .ok_or_else(|| overflow(DecimalStep::Subtraction))?;
         Ok(Self { digits, scale }.normalized())
     }
 
@@ -48,7 +51,7 @@ impl ExactDecimal {
         let right = rhs.rescale(scale)?;
         let digits = left
             .checked_add(right)
-            .ok_or_else(|| Error::SumoModel("exact decimal addition overflowed i128".to_owned()))?;
+            .ok_or_else(|| overflow(DecimalStep::Addition))?;
         Ok(Self { digits, scale }.normalized())
     }
 
@@ -62,7 +65,7 @@ impl ExactDecimal {
         // Equivalent: value = digits / 10^sum.scale / 2 = digits / 10^(sum.scale+1) * 5
         let digits = digits
             .checked_mul(5)
-            .ok_or_else(|| Error::SumoModel("exact decimal midpoint overflowed i128".to_owned()))?;
+            .ok_or_else(|| overflow(DecimalStep::Midpoint))?;
         Ok(Self { digits, scale }.normalized())
     }
 
@@ -71,10 +74,9 @@ impl ExactDecimal {
     /// `-0.0` is normalized to `+0.0`.
     pub fn to_f64(self) -> Result<f64> {
         let text = self.to_plain_string();
-        let value = f64::from_str(&text).map_err(|source| {
-            Error::SumoModel(format!(
-                "failed to convert exact decimal {text:?} to binary64: {source}"
-            ))
+        let value = f64::from_str(&text).map_err(|source| SourceFault::DecimalNotBinary64 {
+            text: text.clone(),
+            reason: source.to_string(),
         })?;
         if value == 0.0 { Ok(0.0) } else { Ok(value) }
     }
@@ -84,27 +86,24 @@ impl ExactDecimal {
     /// Fails unless the value is strictly positive and exactly representable in whole milliseconds.
     pub fn to_strict_positive_millis(self) -> Result<u64> {
         if self.digits <= 0 {
-            return Err(Error::SumoModel(
-                "duration/offset must be a strictly positive exact decimal".to_owned(),
-            ));
+            return Err(SourceFault::DurationNotPositive.into());
         }
         let millis_digits = if self.scale <= 3 {
             let factor = pow10(3 - self.scale)?;
-            self.digits.checked_mul(factor).ok_or_else(|| {
-                Error::SumoModel("duration/offset millisecond conversion overflowed".to_owned())
-            })?
+            self.digits
+                .checked_mul(factor)
+                .ok_or(SourceFault::DurationOverflow)?
         } else {
             let divisor = pow10(self.scale - 3)?;
             if self.digits % divisor != 0 {
-                return Err(Error::SumoModel(format!(
-                    "duration/offset {self} is not an exact integer number of milliseconds"
-                )));
+                return Err(SourceFault::DurationNotWholeMillis {
+                    value: self.to_string(),
+                }
+                .into());
             }
             self.digits / divisor
         };
-        u64::try_from(millis_digits).map_err(|_| {
-            Error::SumoModel("duration/offset millisecond value does not fit in u64".to_owned())
-        })
+        u64::try_from(millis_digits).map_err(|_| SourceFault::DurationTooLarge.into())
     }
 
     /// Convert a non-negative exact decimal number of seconds into integer milliseconds.
@@ -112,7 +111,7 @@ impl ExactDecimal {
     /// Zero is allowed (controller offsets).
     pub fn to_non_negative_millis(self) -> Result<u64> {
         if self.digits < 0 {
-            return Err(Error::SumoModel("offset must not be negative".to_owned()));
+            return Err(SourceFault::OffsetNegative.into());
         }
         if self.digits == 0 {
             return Ok(0);
@@ -141,15 +140,13 @@ impl ExactDecimal {
     fn rescale(self, scale: u32) -> Result<i128> {
         match scale.cmp(&self.scale) {
             Ordering::Equal => Ok(self.digits),
-            Ordering::Less => Err(Error::SumoModel(
-                "internal exact decimal rescale requested a smaller scale".to_owned(),
-            )),
+            Ordering::Less => Err(SourceFault::DecimalRescaleSmaller.into()),
             Ordering::Greater => {
                 let delta = scale - self.scale;
                 let factor = pow10(delta)?;
-                self.digits.checked_mul(factor).ok_or_else(|| {
-                    Error::SumoModel("exact decimal rescale overflowed i128".to_owned())
-                })
+                self.digits
+                    .checked_mul(factor)
+                    .ok_or_else(|| overflow(DecimalStep::Rescale))
             }
         }
     }
@@ -202,40 +199,31 @@ impl FromStr for ExactDecimal {
     fn from_str(input: &str) -> Result<Self> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
-            return Err(Error::SumoModel(
-                "exact decimal token must not be empty".to_owned(),
-            ));
+            return Err(SourceFault::DecimalEmpty.into());
         }
+        let token = trimmed.to_owned();
         let negative = trimmed.starts_with('-');
         let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
         if unsigned.is_empty() || !unsigned.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-            return Err(Error::SumoModel(format!(
-                "invalid exact decimal token {trimmed:?}"
-            )));
+            return Err(SourceFault::DecimalCharacters { token }.into());
         }
         let (int_part, frac_part) = match unsigned.split_once('.') {
             Some((int_part, frac_part)) => (int_part, frac_part),
             None => (unsigned, ""),
         };
         if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Error::SumoModel(format!(
-                "invalid exact decimal integer part in {trimmed:?}"
-            )));
+            return Err(SourceFault::DecimalIntegerPart { token }.into());
         }
         if !frac_part.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Error::SumoModel(format!(
-                "invalid exact decimal fractional part in {trimmed:?}"
-            )));
+            return Err(SourceFault::DecimalFractionalPart { token }.into());
         }
         if frac_part.len() > 18 {
-            return Err(Error::SumoModel(format!(
-                "exact decimal fractional scale too large in {trimmed:?}"
-            )));
+            return Err(SourceFault::DecimalScaleTooLarge { token }.into());
         }
         let combined = format!("{int_part}{frac_part}");
-        let mut digits: i128 = combined.parse().map_err(|_| {
-            Error::SumoModel(format!("exact decimal magnitude overflow in {trimmed:?}"))
-        })?;
+        let mut digits: i128 = combined
+            .parse()
+            .map_err(|_| SourceFault::DecimalMagnitude { token })?;
         if negative {
             digits = -digits;
         }
@@ -256,7 +244,11 @@ impl fmt::Display for ExactDecimal {
 fn pow10(exponent: u32) -> Result<i128> {
     10_i128
         .checked_pow(exponent)
-        .ok_or_else(|| Error::SumoModel("exact decimal pow10 overflowed i128".to_owned()))
+        .ok_or_else(|| overflow(DecimalStep::Pow10))
+}
+
+fn overflow(step: DecimalStep) -> Error {
+    SourceFault::DecimalOverflow { step }.into()
 }
 
 #[cfg(test)]

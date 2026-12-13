@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
-    Error, Result,
+    ModelFault, Result,
     output::model::{
         ManeuverGate, SignalControl, SignalController, SignalGroup, SignalGroupState, SignalPhase,
         Signals, StopLine,
@@ -40,10 +40,13 @@ pub(crate) fn validate_weld_signal_bindings(
     }
     for stop_line in &signals.stop_lines {
         if dropped_stub_lane_ids.contains(&stop_line.edge_id) {
-            return Err(Error::SumoModel(format!(
-                "point-stub weld removed internal lane still bound as stop line {:?}",
-                stop_line.id
-            )));
+            return Err(ModelFault::StubStillStopLine.at(
+                [stop_line.id.to_string()],
+                format!(
+                    "point-stub weld removed internal lane still bound as stop line {:?}",
+                    stop_line.id
+                ),
+            ));
         }
     }
     for gate in &signals.maneuver_gates {
@@ -55,7 +58,7 @@ pub(crate) fn validate_weld_signal_bindings(
                 .split([':', '.'])
                 .any(|part| part == token)
             {
-                return Err(Error::SumoModel(format!(
+                return Err(ModelFault::StubStillGated.at([stub.to_string(), gate.id.to_string()], format!(
                     "point-stub weld removed internal lane {stub:?} still bound by maneuver gate {:?}",
                     gate.id
                 )));
@@ -110,7 +113,7 @@ pub(crate) fn convert_signals(
     let controlled = collect_controlled_links(network)?;
     if controlled.is_empty() {
         if !tll_programs.is_empty() {
-            return Err(Error::SumoModel(
+            return Err(ModelFault::SignalProgramsWithoutLinks.because(
                 "tll.static.xml declares controllers but network has no tl/linkIndex connections"
                     .to_owned(),
             ));
@@ -120,9 +123,12 @@ pub(crate) fn convert_signals(
         // controller id。
         let declared = network.net_tl_logic_ids();
         if !declared.is_empty() {
-            return Err(Error::SumoModel(format!(
-                "network declares tlLogic controllers {declared:?} but has no controlled tl/linkIndex connections"
-            )));
+            return Err(ModelFault::SignalProgramsWithoutLinks.at(
+                &declared,
+                format!(
+                    "network declares tlLogic controllers {declared:?} but has no controlled tl/linkIndex connections"
+                ),
+            ));
         }
         return Ok(SignalConversion {
             signals: empty_signals(),
@@ -138,7 +144,7 @@ pub(crate) fn convert_signals(
         .collect::<Vec<_>>();
     tll_ids.sort();
     if net_ids != tll_ids {
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::SignalProgramSetsDiffer.because(format!(
             "network tlLogic IDs and tll.static.xml IDs do not close exactly: net={net_ids:?} tll={tll_ids:?}"
         )));
     }
@@ -166,22 +172,25 @@ pub(crate) fn convert_signals(
         .filter(|id| !bound.contains(id))
         .collect::<Vec<_>>();
     if !unbound.is_empty() {
-        return Err(Error::SumoModel(format!(
-            "tlLogic controllers {unbound:?} declared but with no controlled tl/linkIndex connections"
-        )));
+        return Err(ModelFault::SignalControllerUnbound.at(
+            &unbound,
+            format!("tlLogic controllers {unbound:?} declared but with no controlled tl/linkIndex connections"),
+        ));
     }
     for (tl_id, links) in &links_by_tl {
         if !program_by_id.contains_key(tl_id) {
-            return Err(Error::SumoModel(format!(
-                "controlled connections reference unknown controller {tl_id:?}"
-            )));
+            return Err(ModelFault::SignalControllerUnknown.at(
+                [tl_id.to_string()],
+                format!("controlled connections reference unknown controller {tl_id:?}"),
+            ));
         }
         let mut indices = links.iter().map(|link| link.link_index).collect::<Vec<_>>();
         indices.sort_unstable();
         if indices.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(Error::SumoModel(format!(
-                "controller {tl_id:?} has duplicate linkIndex values"
-            )));
+            return Err(ModelFault::SignalLinkIndexDuplicate.at(
+                [tl_id.to_string()],
+                format!("controller {tl_id:?} has duplicate linkIndex values"),
+            ));
         }
     }
 
@@ -199,10 +208,13 @@ pub(crate) fn convert_signals(
     for link in &controlled {
         let key = (link.from_road_edge_id.as_str(), link.from_lane_index);
         let lane = lane_by_edge_index.get(&key).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "controlled link from lane {}:{} not found among parsed lanes",
-                key.0, key.1
-            ))
+            ModelFault::SignalLinkLaneUnknown.at(
+                [key.0.to_string()],
+                format!(
+                    "controlled link from lane {}:{} not found among parsed lanes",
+                    key.0, key.1
+                ),
+            )
         })?;
         stop_by_lane.entry(key).or_insert_with(|| StopLine {
             id: format!("{SUMO_ID_PREFIX}stop:{}_{}", key.0, key.1),
@@ -224,10 +236,13 @@ pub(crate) fn convert_signals(
             .copied()
             .expect("controller presence checked");
         if program.logic_type != "static" {
-            return Err(Error::SumoModel(format!(
-                "tll program {tl_id:?} type must be static, got {:?}",
-                program.logic_type
-            )));
+            return Err(ModelFault::SignalProgramNotStatic.at(
+                [tl_id.to_string()],
+                format!(
+                    "tll program {tl_id:?} type must be static, got {:?}",
+                    program.logic_type
+                ),
+            ));
         }
         validate_program_states(program, &links)?;
         // K4a：相位向量中无受控 link 认领的位置（声明的相位状态位置）不 fail，收集为
@@ -274,13 +289,19 @@ pub(crate) fn convert_signals(
                     link.to_lane_index,
                 ))
                 .ok_or_else(|| {
-                    Error::SumoModel(format!(
-                        "controlled connection {:?}/{}->{:?}/{} has no unique ManeuverPath",
-                        link.from_road_edge_id,
-                        link.from_lane_index,
-                        link.to_road_edge_id,
-                        link.to_lane_index
-                    ))
+                    ModelFault::SignalLinkWithoutManeuver.at(
+                        [
+                            link.from_road_edge_id.to_string(),
+                            link.to_road_edge_id.to_string(),
+                        ],
+                        format!(
+                            "controlled connection {:?}/{}->{:?}/{} has no unique ManeuverPath",
+                            link.from_road_edge_id,
+                            link.from_lane_index,
+                            link.to_road_edge_id,
+                            link.to_lane_index
+                        ),
+                    )
                 })?;
             let stop_line = &stop_by_lane[&(link.from_road_edge_id.as_str(), link.from_lane_index)];
             let group_index = group_index_by_link[link];
@@ -353,7 +374,7 @@ pub(crate) fn convert_signals(
         let exit = lane_by_edge_index
             .get(&(connection.to_edge_id.as_str(), connection.to_lane))
             .ok_or_else(|| {
-                Error::SumoModel(format!(
+                ModelFault::StopLineDestinationUnknown.at([stop.id.to_string()], format!(
                     "connection from stop line {:?} references unknown destination lane {:?}/{}",
                     stop.id, connection.to_edge_id, connection.to_lane
                 ))
@@ -368,10 +389,13 @@ pub(crate) fn convert_signals(
             connection.to_lane,
         );
         let path = path_by_connection.get(&key).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "uncontrolled connection {key:?} at stop line {:?} has no unique ManeuverPath",
-                stop.id
-            ))
+            ModelFault::StopLineConnectionWithoutManeuver.at(
+                [stop.id.to_string()],
+                format!(
+                    "uncontrolled connection {key:?} at stop line {:?} has no unique ManeuverPath",
+                    stop.id
+                ),
+            )
         })?;
         gates.push(ManeuverGate {
             id: format!("{path}:gate-none"),
@@ -416,22 +440,28 @@ fn collect_controlled_links(network: &SumoNetwork) -> Result<Vec<ControlledLink>
             continue;
         };
         let from_edge = network.edge(&connection.from_edge_id).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "signalized connection from unknown edge {:?}",
-                connection.from_edge_id
-            ))
+            ModelFault::ConnectionEdgeUnknown.at(
+                [connection.from_edge_id.to_string()],
+                format!(
+                    "signalized connection from unknown edge {:?}",
+                    connection.from_edge_id
+                ),
+            )
         })?;
         let to_edge = network.edge(&connection.to_edge_id).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "signalized connection to unknown edge {:?}",
-                connection.to_edge_id
-            ))
+            ModelFault::ConnectionEdgeUnknown.at(
+                [connection.to_edge_id.to_string()],
+                format!(
+                    "signalized connection to unknown edge {:?}",
+                    connection.to_edge_id
+                ),
+            )
         })?;
         // #253 U4：带 tl/linkIndex 的 connection 端点为 internal edge 此前
         // 被静默跳过——其相位位置会被误报为 unclaimed arm（pinned 探针 0
         // 实例），fail-closed 报 controller 与 connection。
         if from_edge.function_internal || to_edge.function_internal {
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::SignalLinkInternal.at([connection.from_edge_id.to_string(), connection.to_edge_id.to_string()], format!(
                 "signalized connection {:?}/{} -> {:?}/{} under controller {tl_id:?} resolves to internal edges",
                 connection.from_edge_id,
                 connection.from_lane,
@@ -440,10 +470,16 @@ fn collect_controlled_links(network: &SumoNetwork) -> Result<Vec<ControlledLink>
             )));
         }
         let link_index = connection.link_index.ok_or_else(|| {
-            Error::SumoModel(format!(
-                "signalized connection {:?}->{:?} missing linkIndex",
-                connection.from_edge_id, connection.to_edge_id
-            ))
+            ModelFault::SignalLinkIndexMissing.at(
+                [
+                    connection.from_edge_id.to_string(),
+                    connection.to_edge_id.to_string(),
+                ],
+                format!(
+                    "signalized connection {:?}->{:?} missing linkIndex",
+                    connection.from_edge_id, connection.to_edge_id
+                ),
+            )
         })?;
         links.push(ControlledLink {
             tl_id: tl_id.clone(),
@@ -471,15 +507,18 @@ fn validate_program_states(program: &SumoTlLogic, links: &[&ControlledLink]) -> 
     if let Some(&first) = widths.first()
         && widths.iter().any(|&width| width != first)
     {
-        return Err(Error::SumoModel(format!(
-            "tlLogic {:?} phase states have inconsistent widths {widths:?}",
-            program.id
-        )));
+        return Err(ModelFault::SignalStateWidths.at(
+            [program.id.to_string()],
+            format!(
+                "tlLogic {:?} phase states have inconsistent widths {widths:?}",
+                program.id
+            ),
+        ));
     }
     for (phase_index, phase) in program.phases.iter().enumerate() {
         for (position, ch) in phase.state.chars().enumerate() {
             if !SIGNAL_ALPHABET.contains(&ch) {
-                return Err(Error::SumoModel(format!(
+                return Err(ModelFault::SignalStateCharacter.at([program.id.to_string()], format!(
                     "tlLogic {:?} phase {phase_index} has unsupported signal state character {ch:?} at index {position}",
                     program.id
                 )));
@@ -493,10 +532,13 @@ fn validate_program_states(program: &SumoTlLogic, links: &[&ControlledLink]) -> 
         .expect("controller has links");
     for phase in &program.phases {
         if phase.state.chars().count() <= max_index as usize {
-            return Err(Error::SumoModel(format!(
-                "tlLogic {:?} phase state {:?} is shorter than linkIndex {max_index}",
-                program.id, phase.state
-            )));
+            return Err(ModelFault::SignalStateTooShort.at(
+                [program.id.to_string()],
+                format!(
+                    "tlLogic {:?} phase state {:?} is shorter than linkIndex {max_index}",
+                    program.id, phase.state
+                ),
+            ));
         }
         for link in links {
             let _ = phase_state_char(phase, link.link_index)?;
@@ -532,7 +574,7 @@ fn build_groups<'a>(
 
 fn phase_state_char(phase: &crate::sumo::net::SumoTlPhase, link_index: u32) -> Result<char> {
     phase.state.chars().nth(link_index as usize).ok_or_else(|| {
-        Error::SumoModel(format!(
+        ModelFault::SignalStateTooShort.because(format!(
             "phase state {:?} missing linkIndex {link_index}",
             phase.state
         ))
@@ -544,9 +586,8 @@ fn map_aspect(ch: char) -> Result<&'static str> {
         'G' | 'g' => Ok("green"),
         'y' | 'u' => Ok("yellow"),
         'r' | 'o' | 'O' => Ok("red"),
-        other => Err(Error::SumoModel(format!(
-            "unsupported SUMO signal state character {other:?}"
-        ))),
+        other => Err(ModelFault::SignalStateCharacter
+            .because(format!("unsupported SUMO signal state character {other:?}"))),
     }
 }
 
@@ -575,9 +616,10 @@ mod tests {
         let network = parse_sumo_network_xml(net).expect("parse net");
         let error = super::convert_signals(&network, &[], &Default::default())
             .expect_err("declared controller without links must fail closed");
-        assert!(
-            error.to_string().contains("\"J\""),
-            "error must name the controller: {error}"
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::SignalProgramsWithoutLinks, vec!["J"])),
+            "{error}"
         );
     }
 
@@ -610,8 +652,9 @@ mod tests {
         .expect("parse tll");
         let error = super::convert_signals(&network, &tll, &topology.path_by_connection)
             .expect_err("unsupported phase alphabet char must fail");
-        assert!(
-            error.to_string().contains("unsupported signal state"),
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::SignalStateCharacter),
             "{error}"
         );
     }
@@ -709,7 +752,11 @@ mod tests {
         .expect("parse tll");
         let error = super::convert_signals(&network, &tll, &topology.path_by_connection)
             .expect_err("inconsistent phase widths must fail closed");
-        assert!(error.to_string().contains("inconsistent widths"), "{error}");
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::SignalStateWidths),
+            "{error}"
+        );
     }
 
     #[test]
@@ -788,7 +835,11 @@ mod tests {
         .expect("parse tll");
         let error = super::convert_signals(&network, &tll, &topology.path_by_connection)
             .expect_err("link index beyond phase vector must fail");
-        assert!(error.to_string().contains("linkIndex 3"), "{error}");
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::SignalStateTooShort),
+            "{error}"
+        );
     }
 
     #[test]
@@ -980,9 +1031,10 @@ mod w4_binding_tests {
         let tll = parse_tll_static_xml(TLL).expect("parse tll");
         let error = super::convert_signals(&network, &tll, &std::collections::HashMap::new())
             .expect_err("unbound declared controller must fail closed");
-        let message = error.to_string();
-        assert!(message.contains("no controlled tl/linkIndex"), "{message}");
-        assert!(message.contains("\"B\""), "{message}");
-        assert!(!message.contains("\"A\""), "{message}");
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::SignalControllerUnbound, vec!["B"])),
+            "{error}"
+        );
     }
 }

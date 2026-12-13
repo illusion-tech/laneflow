@@ -5,7 +5,7 @@ mod material;
 mod publication;
 
 use crate::{
-    Error, Result,
+    ModelFault, Result,
     config::Delivery,
     output::model::VehicleProfile,
     source::{VerifiedSourceSet, read_verified},
@@ -77,10 +77,10 @@ pub fn select_passenger_vtypes(vtypes: &[SumoVType]) -> Result<Vec<SumoVType>> {
             "passenger" => passengers.push(vtype.clone()),
             "bus" if !LUST_PASSENGER_VTYPE_IDS.contains(&vtype.id.as_str()) => {}
             other => {
-                return Err(Error::SumoModel(format!(
-                    "unexpected vType class {other:?} for id {:?}",
-                    vtype.id
-                )));
+                return Err(ModelFault::VTypeClassUnexpected.at(
+                    [vtype.id.to_string()],
+                    format!("unexpected vType class {other:?} for id {:?}", vtype.id),
+                ));
             }
         }
     }
@@ -104,10 +104,13 @@ fn normalize(
         match vtype.v_class.as_str() {
             "passenger" => {
                 if !LUST_PASSENGER_VTYPE_IDS.contains(&vtype.id.as_str()) {
-                    return Err(Error::SumoModel(format!(
-                        "unknown passenger vType id {:?} (not in pinned LuST set)",
-                        vtype.id
-                    )));
+                    return Err(ModelFault::VTypeNotPinned.at(
+                        [vtype.id.to_string()],
+                        format!(
+                            "unknown passenger vType id {:?} (not in pinned LuST set)",
+                            vtype.id
+                        ),
+                    ));
                 }
                 profiles.push(VehicleProfile {
                     id: format!("{SUMO_ID_PREFIX}{}", vtype.id),
@@ -123,32 +126,36 @@ fn normalize(
                 });
             }
             "bus" => {
-                return Err(Error::SumoModel(format!(
-                    "vType {:?} has class bus in LuST passenger profiles",
-                    vtype.id
-                )));
+                return Err(ModelFault::VTypeClassBus.at(
+                    [vtype.id.to_string()],
+                    format!(
+                        "vType {:?} has class bus in LuST passenger profiles",
+                        vtype.id
+                    ),
+                ));
             }
             other => {
-                return Err(Error::SumoModel(format!(
-                    "unknown vType class {other:?} for id {:?}",
-                    vtype.id
-                )));
+                return Err(ModelFault::VTypeClassUnexpected.at(
+                    [vtype.id.to_string()],
+                    format!("unknown vType class {other:?} for id {:?}", vtype.id),
+                ));
             }
         }
     }
 
     profiles.sort_by(|left, right| left.id.cmp(&right.id));
     if let Some(pair) = profiles.windows(2).find(|pair| pair[0].id == pair[1].id) {
-        return Err(Error::SumoModel(format!(
-            "duplicate passenger vType {}",
-            pair[0].id
-        )));
+        return Err(ModelFault::VTypeDuplicate.at(
+            [pair[0].id.trim_start_matches(SUMO_ID_PREFIX)],
+            format!("duplicate passenger vType {}", pair[0].id),
+        ));
     }
     for &expected in LUST_PASSENGER_VTYPE_IDS {
         if !vtypes.iter().any(|vtype| vtype.id == expected) {
-            return Err(Error::SumoModel(format!(
-                "missing passenger vType {SUMO_ID_PREFIX}{expected}"
-            )));
+            return Err(ModelFault::VTypeMissing.at(
+                [expected.to_string()],
+                format!("missing passenger vType {SUMO_ID_PREFIX}{expected}"),
+            ));
         }
     }
     Ok(profiles)
@@ -164,10 +171,10 @@ fn geometry(source: &SumoVType) -> Result<Option<laneflow_compiler::RoadVehicleG
     }
     let field = |name: &str| {
         values.get(name).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "vType {}: missing geometry field {name}",
-                source.id
-            ))
+            ModelFault::VTypeGeometryFieldMissing.at(
+                [source.id.to_string()],
+                format!("vType {}: missing geometry field {name}", source.id),
+            )
         })
     };
     let code = field("configuration")?;
@@ -176,17 +183,20 @@ fn geometry(source: &SumoVType) -> Result<Option<laneflow_compiler::RoadVehicleG
         .ok()
         .and_then(RoadVehicleConfiguration::from_code);
     if configuration != Some(RoadVehicleConfiguration::RigidTwoAxle) {
-        return Err(Error::SumoModel(format!(
-            "vType {}: unsupported geometry configuration {code}",
-            source.id
-        )));
+        return Err(ModelFault::VTypeGeometryConfiguration.at(
+            [source.id.to_string()],
+            format!(
+                "vType {}: unsupported geometry configuration {code}",
+                source.id
+            ),
+        ));
     }
     let number = |name: &str| -> Result<f64> {
         field(name)?.parse().map_err(|_| {
-            Error::SumoModel(format!(
-                "vType {}: invalid geometry field {name}",
-                source.id
-            ))
+            ModelFault::VTypeGeometryFieldInvalid.at(
+                [source.id.to_string()],
+                format!("vType {}: invalid geometry field {name}", source.id),
+            )
         })
     };
     Ok(Some(RoadVehicleGeometryInput::RigidTwoAxle(
@@ -227,6 +237,10 @@ mod tests {
         let xml = include_str!("../../tests/fixtures/minimal/vtypes.add.xml");
         let vtypes = parse_vtypes_xml(xml).expect("parse");
         let error = convert_vehicle_profiles(&vtypes).expect_err("bus");
-        assert!(error.to_string().contains("bus"));
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::VTypeClassBus),
+            "{error}"
+        );
     }
 }

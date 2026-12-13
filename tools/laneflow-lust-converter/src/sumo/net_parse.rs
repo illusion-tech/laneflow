@@ -7,6 +7,7 @@ use roxmltree::{Document, Node};
 use crate::{
     Error, Result,
     sumo::{
+        SourceFault,
         decimal::ExactDecimal,
         net::{
             SumoConnection, SumoEdge, SumoJunction, SumoLane, SumoLocation, SumoNetwork,
@@ -20,10 +21,10 @@ pub fn parse_sumo_network_xml(xml: &str) -> Result<SumoNetwork> {
     let document = Document::parse(xml).map_err(|source| Error::XmlParse(source.to_string()))?;
     let root = document.root_element();
     if root.tag_name().name() != "net" {
-        return Err(Error::SumoModel(format!(
-            "expected root <net>, found <{}>",
-            root.tag_name().name()
-        )));
+        return Err(SourceFault::UnexpectedRoot {
+            found: root.tag_name().name().to_owned(),
+        }
+        .into());
     }
 
     let location = parse_location(root)?;
@@ -42,10 +43,11 @@ pub fn parse_sumo_network_xml(xml: &str) -> Result<SumoNetwork> {
                 // 后者静默覆盖前者会让归属按 XML 序绑定歧义拓扑。
                 if let Some(previous) = junctions.iter().find(|existing| existing.id == junction.id)
                 {
-                    return Err(Error::SumoModel(format!(
-                        "duplicate junction id {:?}: earlier declaration type={:?}                          conflicts with this one",
-                        junction.id, previous.junction_type
-                    )));
+                    return Err(SourceFault::DuplicateJunction {
+                        id: junction.id,
+                        earlier_type: previous.junction_type.clone(),
+                    }
+                    .into());
                 }
                 junctions.push(junction);
             }
@@ -56,11 +58,11 @@ pub fn parse_sumo_network_xml(xml: &str) -> Result<SumoNetwork> {
                 // tll.static.xml 做 exact-closure 比对，不查重会静默塌缩歧义
                 // controller 声明（外部 TLL 与 junction/edge/lane id 已同策）。
                 if let Some(previous) = tl_logics.iter().find(|existing| existing.id == logic.id) {
-                    return Err(Error::SumoModel(format!(
-                        "duplicate tlLogic id {:?}: earlier declaration type={:?} \
-                         conflicts with this one",
-                        logic.id, previous.logic_type
-                    )));
+                    return Err(SourceFault::DuplicateTlLogic {
+                        id: logic.id,
+                        earlier_type: previous.logic_type.clone(),
+                    }
+                    .into());
                 }
                 tl_logics.push(logic);
             }
@@ -69,9 +71,7 @@ pub fn parse_sumo_network_xml(xml: &str) -> Result<SumoNetwork> {
     }
 
     if lanes.is_empty() {
-        return Err(Error::SumoModel(
-            "SUMO network contains no <lane> elements".to_owned(),
-        ));
+        return Err(SourceFault::NoLanes.into());
     }
 
     // #253 Q1：lane id 全局查重——id 跨 (edge,index) 唯一是 `SumoNetwork::lane`
@@ -80,10 +80,10 @@ pub fn parse_sumo_network_xml(xml: &str) -> Result<SumoNetwork> {
         let mut seen = std::collections::HashSet::with_capacity(lanes.len());
         for lane in &lanes {
             if !seen.insert(lane.id.as_str()) {
-                return Err(Error::SumoModel(format!(
-                    "duplicate lane id {:?} declared on multiple (edge, index) addresses",
-                    lane.id
-                )));
+                return Err(SourceFault::DuplicateLane {
+                    id: lane.id.clone(),
+                }
+                .into());
             }
         }
     }
@@ -105,14 +105,10 @@ fn parse_location(root: Node<'_, '_>) -> Result<SumoLocation> {
         .children()
         .filter(|child| child.is_element() && child.tag_name().name() == "location");
     let Some(node) = location_nodes.next() else {
-        return Err(Error::SumoModel(
-            "SUMO network missing <location>".to_owned(),
-        ));
+        return Err(SourceFault::LocationMissing.into());
     };
     if location_nodes.next().is_some() {
-        return Err(Error::SumoModel(
-            "SUMO network declares multiple <location> elements".to_owned(),
-        ));
+        return Err(SourceFault::LocationRepeated.into());
     }
     let net_offset_raw = required_attr(node, "netOffset")?;
     let conv_boundary_raw = required_attr(node, "convBoundary")?;
@@ -135,10 +131,11 @@ fn parse_edge(
     // #253 L4：重复 edge id  fail-closed——id 是全局寻址键，后者静默覆盖前者
     // 会让 connection/寻址按 XML 序绑定歧义拓扑。
     if let Some(previous) = edges.iter().find(|existing| existing.id == edge_id) {
-        return Err(Error::SumoModel(format!(
-            "duplicate edge id {edge_id:?}: earlier declaration function={:?}              conflicts with this one",
-            previous.function_internal
-        )));
+        return Err(SourceFault::DuplicateEdge {
+            id: edge_id,
+            earlier_internal: previous.function_internal,
+        }
+        .into());
     }
     let function_internal = edge.attribute("function") == Some("internal");
     edges.push(SumoEdge {
@@ -184,9 +181,7 @@ fn parse_edge(
             change_right: crossing("changeRight"),
         };
         if shape.len() < 2 {
-            return Err(Error::SumoModel(format!(
-                "lane {id:?} shape must contain at least two points"
-            )));
+            return Err(SourceFault::LaneShapeTooShort { id }.into());
         }
         lanes.push(SumoLane {
             id,
@@ -266,9 +261,11 @@ fn parse_connection(node: Node<'_, '_>) -> Result<SumoConnection> {
         None => None,
     };
     if tl_id.is_some() != link_index.is_some() {
-        return Err(Error::SumoModel(format!(
-            "connection {from_edge_id:?}->{to_edge_id:?} must set both @tl and @linkIndex or neither"
-        )));
+        return Err(SourceFault::ConnectionSignalHalfSet {
+            from_edge: from_edge_id,
+            to_edge: to_edge_id,
+        }
+        .into());
     }
     Ok(SumoConnection {
         from_edge_id,
@@ -298,9 +295,7 @@ pub(crate) fn parse_tl_logic(node: Node<'_, '_>) -> Result<SumoTlLogic> {
         });
     }
     if phases.is_empty() {
-        return Err(Error::SumoModel(format!(
-            "tlLogic {id:?} has no <phase> children"
-        )));
+        return Err(SourceFault::TlLogicWithoutPhases { id }.into());
     }
     Ok(SumoTlLogic {
         id,
@@ -319,9 +314,9 @@ pub(super) fn parse_shape(raw: &str) -> Result<Vec<(ExactDecimal, ExactDecimal)>
 }
 
 fn parse_pair(raw: &str) -> Result<(ExactDecimal, ExactDecimal)> {
-    let (x, y) = raw
-        .split_once(',')
-        .ok_or_else(|| Error::SumoModel(format!("expected comma-separated pair, got {raw:?}")))?;
+    let (x, y) = raw.split_once(',').ok_or_else(|| SourceFault::NotPair {
+        raw: raw.to_owned(),
+    })?;
     Ok((
         ExactDecimal::from_str(x.trim())?,
         ExactDecimal::from_str(y.trim())?,
@@ -331,9 +326,10 @@ fn parse_pair(raw: &str) -> Result<(ExactDecimal, ExactDecimal)> {
 fn parse_quad(raw: &str) -> Result<(ExactDecimal, ExactDecimal, ExactDecimal, ExactDecimal)> {
     let parts: Vec<&str> = raw.split(',').collect();
     if parts.len() != 4 {
-        return Err(Error::SumoModel(format!(
-            "expected four comma-separated decimals, got {raw:?}"
-        )));
+        return Err(SourceFault::NotQuad {
+            raw: raw.to_owned(),
+        }
+        .into());
     }
     Ok((
         ExactDecimal::from_str(parts[0].trim())?,
@@ -345,20 +341,28 @@ fn parse_quad(raw: &str) -> Result<(ExactDecimal, ExactDecimal, ExactDecimal, Ex
 
 fn required_attr(node: Node<'_, '_>, name: &str) -> Result<String> {
     node.attribute(name).map(str::to_owned).ok_or_else(|| {
-        Error::SumoModel(format!(
-            "<{}> missing required attribute @{name}",
-            node.tag_name().name()
-        ))
+        SourceFault::AttributeMissing {
+            element: node.tag_name().name().to_owned(),
+            attribute: name.to_owned(),
+        }
+        .into()
     })
 }
 
 fn parse_u32(raw: String, field: &str) -> Result<u32> {
-    raw.parse::<u32>()
-        .map_err(|_| Error::SumoModel(format!("invalid u32 for {field}: {raw:?}")))
+    raw.parse::<u32>().map_err(|_| {
+        SourceFault::NotU32 {
+            field: field.to_owned(),
+            raw: raw.clone(),
+        }
+        .into()
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::sumo::SourceFault;
+
     #[test]
     fn junction_shape_preserves_source_vertices() {
         let input = r#"<net>
@@ -409,7 +413,10 @@ mod tests {
         let network = crate::sumo::parse_sumo_network_xml(input).expect("parse topology");
         let error = network.junctions[0].shape().expect_err("invalid contour");
         assert!(
-            error.to_string().contains("junction \"J\" shape"),
+            matches!(
+                error.source_fault(),
+                Some(SourceFault::JunctionShape { junction, .. }) if junction == "J"
+            ),
             "{error}"
         );
     }
@@ -425,7 +432,12 @@ mod tests {
   <edge id="b" from="B" to="C"><lane id="shared_0" index="0" speed="13.89" length="10.00" shape="0,5 10,5"/></edge>
 </net>"#;
         let error = crate::sumo::parse_sumo_network_xml(xml).expect_err("duplicate lane id");
-        assert!(error.to_string().contains("duplicate lane id"), "{error}");
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DuplicateLane {
+                id: "shared_0".to_owned()
+            })
+        );
     }
 
     #[test]
@@ -437,7 +449,7 @@ mod tests {
   <location netOffset="1,1" convBoundary="0,0,50,50"/>
 </net>"#;
         let error = crate::sumo::parse_sumo_network_xml(xml).expect_err("multiple locations");
-        assert!(error.to_string().contains("multiple <location>"), "{error}");
+        assert_eq!(error.source_fault(), Some(&SourceFault::LocationRepeated));
     }
 
     #[test]
@@ -451,11 +463,13 @@ mod tests {
   <junction id="dup" type="traffic_light" intLanes=""/>
 </net>"#;
         let error = crate::sumo::parse_sumo_network_xml(xml).expect_err("duplicate junction id");
-        assert!(
-            error.to_string().contains("duplicate junction id"),
-            "{error}"
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DuplicateJunction {
+                id: "dup".to_owned(),
+                earlier_type: "priority".to_owned(),
+            })
         );
-        assert!(error.to_string().contains("dup"), "{error}");
     }
 
     #[test]
@@ -468,8 +482,13 @@ mod tests {
   <edge id="dup" from="C" to="D"><lane id="dup_0" index="0" speed="13.89" length="10.00" shape="0,5 10,5"/></edge>
 </net>"#;
         let error = crate::sumo::parse_sumo_network_xml(xml).expect_err("duplicate edge id");
-        assert!(error.to_string().contains("duplicate edge id"), "{error}");
-        assert!(error.to_string().contains("dup"), "{error}");
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DuplicateEdge {
+                id: "dup".to_owned(),
+                earlier_internal: false,
+            })
+        );
     }
 
     #[test]
@@ -485,10 +504,12 @@ mod tests {
   <tlLogic id="dup" type="static" programID="1" offset="5"><phase duration="20" state="r"/></tlLogic>
 </net>"#;
         let error = crate::sumo::parse_sumo_network_xml(xml).expect_err("duplicate tlLogic id");
-        assert!(
-            error.to_string().contains("duplicate tlLogic id"),
-            "{error}"
+        assert_eq!(
+            error.source_fault(),
+            Some(&SourceFault::DuplicateTlLogic {
+                id: "dup".to_owned(),
+                earlier_type: "static".to_owned(),
+            })
         );
-        assert!(error.to_string().contains("dup"), "{error}");
     }
 }

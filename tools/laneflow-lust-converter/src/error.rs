@@ -62,6 +62,19 @@ pub enum Error {
     #[error("invalid SUMO network model: {0}")]
     SumoModel(String),
 
+    /// 转换阶段的报错：违反的约定、涉及的对象和说明文字。显示的文字与 `SumoModel`
+    /// 的写法相同。
+    #[error("invalid SUMO network model: {text}")]
+    Model {
+        fault: crate::ModelFault,
+        subjects: Vec<String>,
+        text: String,
+    },
+
+    /// 来源文件的内容不符合转换器的约定。显示的文字与 `SumoModel` 的写法相同。
+    #[error("invalid SUMO network model: {0}")]
+    SourceContent(#[from] crate::sumo::SourceFault),
+
     #[error("could not serialize {document} JSON: {source}")]
     Json {
         document: &'static str,
@@ -109,13 +122,41 @@ impl Error {
         }
     }
 
-    /// 这条报错的类别和对象。没有登记的归入未分类，校验阶段的拒绝归入校验。
+    /// 这条报错的类别和对象。没有登记的归入未分类，校验阶段的拒绝按阶段归类。
     #[must_use]
-    pub fn rejection(&self) -> (crate::RejectionCode, &[String]) {
+    pub fn rejection(&self) -> (crate::RejectionCode, Vec<String>) {
         match self {
-            Self::Rejected { code, subjects, .. } => (*code, subjects),
-            Self::Validation { .. } => (crate::RejectionCode::Validation, &[]),
-            _ => (crate::RejectionCode::Unclassified, &[]),
+            Self::Rejected { code, subjects, .. } => (*code, subjects.clone()),
+            Self::Model {
+                fault, subjects, ..
+            } => (fault.code(), subjects.clone()),
+            Self::SourceContent(fault) => (fault.code(), fault.subjects()),
+            Self::Validation { stage, .. } => {
+                (crate::RejectionCode::of_validation_stage(stage), Vec::new())
+            }
+            _ => (crate::RejectionCode::Unclassified, Vec::new()),
+        }
+    }
+
+    /// 这条报错违反的约定和涉及的对象。经外层补充上下文之后不再保留。
+    #[cfg(test)]
+    pub(crate) fn model_fault(&self) -> Option<(crate::ModelFault, Vec<&str>)> {
+        match self {
+            Self::Model {
+                fault, subjects, ..
+            } => Some((*fault, subjects.iter().map(String::as_str).collect())),
+            Self::Rejected { source, .. } => source.model_fault(),
+            _ => None,
+        }
+    }
+
+    /// 这条报错指出的来源内容问题。经外层补充上下文之后不再保留。
+    #[cfg(test)]
+    pub(crate) fn source_fault(&self) -> Option<&crate::sumo::SourceFault> {
+        match self {
+            Self::SourceContent(fault) => Some(fault),
+            Self::Rejected { source, .. } => source.source_fault(),
+            _ => None,
         }
     }
 
@@ -132,13 +173,13 @@ impl Error {
     pub(crate) fn in_model_context(self, describe: impl FnOnce(&str) -> String) -> Self {
         let text = self.to_string();
         let outer = Self::SumoModel(describe(&text));
-        match self {
-            Self::Rejected { code, subjects, .. } => Self::Rejected {
+        match self.rejection() {
+            (crate::RejectionCode::Unclassified, _) => outer,
+            (code, subjects) => Self::Rejected {
                 code,
                 subjects,
                 source: Box::new(outer),
             },
-            _ => outer,
         }
     }
 }

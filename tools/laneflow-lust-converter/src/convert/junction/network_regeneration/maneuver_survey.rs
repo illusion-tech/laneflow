@@ -116,7 +116,7 @@ impl NetworkRegenerationSource<'_> {
         for finding in &checked.findings {
             let (code, subjects) = finding.rejection();
             for subject in subjects {
-                found.entry(subject.clone()).or_default().insert(code);
+                found.entry(subject).or_default().insert(code);
             }
         }
         for (yielding, _) in checked.yields {

@@ -8,8 +8,10 @@ pub(crate) mod regeneration_scope;
 pub(crate) mod requests;
 pub(crate) use requests::RequestBindings;
 
+#[cfg(test)]
+use crate::Error;
 use crate::{
-    Error, Result,
+    ModelFault, Result,
     output::model::{Junction, ManeuverPath, Movement},
     sumo::{ExactDecimal, SUMO_ID_PREFIX, SumoConnection, SumoLane, SumoNetwork},
 };
@@ -107,16 +109,16 @@ fn normalize_junctions_impl(
     }
     for connection in &network.connections {
         let from_edge = network.edge(&connection.from_edge_id).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "connection from unknown edge {:?}",
-                connection.from_edge_id
-            ))
+            ModelFault::ConnectionEdgeUnknown.at(
+                [connection.from_edge_id.to_string()],
+                format!("connection from unknown edge {:?}", connection.from_edge_id),
+            )
         })?;
         let to_edge = network.edge(&connection.to_edge_id).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "connection to unknown edge {:?}",
-                connection.to_edge_id
-            ))
+            ModelFault::ConnectionEdgeUnknown.at(
+                [connection.to_edge_id.to_string()],
+                format!("connection to unknown edge {:?}", connection.to_edge_id),
+            )
         })?;
         if from_edge.function_internal || to_edge.function_internal {
             continue;
@@ -133,21 +135,31 @@ fn normalize_junctions_impl(
             connection.to_lane,
         )?;
         if entry.function_internal || exit.function_internal {
-            return Err(Error::SumoModel(format!(
-                "external connection {:?}->{:?} resolved to internal lane endpoints",
-                connection.from_edge_id, connection.to_edge_id
-            )));
+            return Err(ModelFault::ConnectionEndpointInternal.at(
+                [
+                    connection.from_edge_id.to_string(),
+                    connection.to_edge_id.to_string(),
+                ],
+                format!(
+                    "external connection {:?}->{:?} resolved to internal lane endpoints",
+                    connection.from_edge_id, connection.to_edge_id
+                ),
+            ));
         }
 
         let mut internal_lane_ids = Vec::with_capacity(connection.via_lane_ids.len());
         for via_id in &connection.via_lane_ids {
             let via = network.lane(via_id).ok_or_else(|| {
-                Error::SumoModel(format!("connection via references unknown lane {via_id:?}"))
+                ModelFault::ConnectionViaUnknown.at(
+                    [via_id.to_string()],
+                    format!("connection via references unknown lane {via_id:?}"),
+                )
             })?;
             if !via.function_internal {
-                return Err(Error::SumoModel(format!(
-                    "connection via {via_id:?} is not an internal lane"
-                )));
+                return Err(ModelFault::ConnectionViaNotInternal.at(
+                    [via_id.to_string()],
+                    format!("connection via {via_id:?} is not an internal lane"),
+                ));
             }
             internal_lane_ids.push(via_id.clone());
         }
@@ -183,10 +195,13 @@ fn normalize_junctions_impl(
             let stub_lane = network.lane(stub_id).expect("via lane checked");
             if lane_shape_span_meters(stub_lane)? < POINT_STUB_MAX_METERS {
                 if internal_lane_ids.len() > 1 {
-                    return Err(Error::SumoModel(format!(
-                        "point-stub internal lane {stub_id:?} with continuation segments \
+                    return Err(ModelFault::PointStubWithContinuation.at(
+                        [stub_id.to_string()],
+                        format!(
+                            "point-stub internal lane {stub_id:?} with continuation segments \
                          is unsupported: dropping it would swallow real continuation geometry"
-                    )));
+                        ),
+                    ));
                 }
                 // G1 六条件门控（位移 → 局部性 → 拓扑形态 → 共享入口）统一由
                 // evaluate_stub_candidate 评估；welded 时应用焊接并落记录。
@@ -228,7 +243,7 @@ fn normalize_junctions_impl(
                             let dx = previous.0.checked_sub(target.0)?.to_f64()?;
                             let dy = previous.1.checked_sub(target.1)?.to_f64()?;
                             if dx * dx + dy * dy > 1e-6 {
-                                return Err(Error::SumoModel(format!(
+                                return Err(ModelFault::PointStubWeldConflict.at([entry.id.to_string()], format!(
                                     "entry lane {:?} welded to conflicting targets by point-stub removal",
                                     entry.id
                                 )));
@@ -247,7 +262,7 @@ fn normalize_junctions_impl(
             for via_id in &internal_lane_ids {
                 let lane = network.lane(via_id).expect("via lane checked");
                 if lane_shape_span_meters(lane)? < POINT_STUB_MAX_METERS {
-                    return Err(Error::SumoModel(format!(
+                    return Err(ModelFault::PointStubInChain.at([via_id.to_string()], format!(
                         "point-stub internal lane {via_id:?} inside a multi-internal chain is unsupported"
                     )));
                 }
@@ -294,7 +309,7 @@ fn normalize_junctions_impl(
             traversal.exit_lane_id.as_str(),
         );
         if !signatures.insert(signature) {
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::ManeuverDuplicate.at([traversal.entry_lane_id.to_string(), traversal.exit_lane_id.to_string()], format!(
                 "duplicate ManeuverPath traversal signature entry={:?} internals={:?} exit={:?}",
                 traversal.entry_lane_id, traversal.key.internal_lane_ids, traversal.exit_lane_id
             )));
@@ -338,10 +353,13 @@ fn normalize_junctions_impl(
                 to_road_edge_id: traversal.key.to_road_edge_id.clone(),
             }),
             Some(previous) if previous != source => {
-                return Err(Error::SumoModel(format!(
-                    "movement id {movement_id:?} collides between distinct movements \
+                return Err(ModelFault::MovementIdCollision.at(
+                    [movement_id.to_string()],
+                    format!(
+                        "movement id {movement_id:?} collides between distinct movements \
                      {previous:?} and {source:?}; delimiter-ambiguous SUMO edge ids"
-                )));
+                    ),
+                ));
             }
             Some(_) => {}
         }
@@ -377,7 +395,7 @@ fn normalize_junctions_impl(
                 path.internal_edge_ids.join("."),
             );
             if let Some(previous) = path_sources.insert(path.id.clone(), source.clone()) {
-                return Err(Error::SumoModel(format!(
+                return Err(ModelFault::ManeuverIdCollision.at([path.id.to_string()], format!(
                     "maneuver path id {:?} collides between {:?} and {:?}; delimiter-ambiguous SUMO ids",
                     path.id, previous, source
                 )));
@@ -396,7 +414,7 @@ fn normalize_junctions_impl(
                 )
                 .is_some()
             {
-                return Err(Error::SumoModel(format!(
+                return Err(ModelFault::ConnectionMappingAmbiguous.at([traversal.key.from_road_edge_id.to_string(), traversal.key.to_road_edge_id.to_string()], format!(
                     "duplicate connection mapping {:?}/{} -> {:?}/{} resolves to \
                      multiple maneuver paths",
                     traversal.key.from_road_edge_id,
@@ -414,18 +432,16 @@ fn normalize_junctions_impl(
             .iter()
             .any(|movement| movement.junction_id == junction.id)
     }) {
-        return Err(Error::SumoModel(
-            "emitted Junction without Movement after normalization".to_owned(),
-        ));
+        return Err(ModelFault::JunctionWithoutMovement
+            .because("emitted Junction without Movement after normalization".to_owned()));
     }
     if movements.iter().any(|movement| {
         !maneuver_paths
             .iter()
             .any(|path| path.movement_id == movement.id)
     }) {
-        return Err(Error::SumoModel(
-            "emitted Movement without ManeuverPath after normalization".to_owned(),
-        ));
+        return Err(ModelFault::MovementWithoutManeuver
+            .because("emitted Movement without ManeuverPath after normalization".to_owned()));
     }
 
     Ok(NormalizedTopology {
@@ -542,15 +558,18 @@ fn extend_internal_chain(
                     match network.lane(lane) {
                         Some(via_lane) if via_lane.function_internal => {}
                         _ => {
-                            return Err(Error::SumoModel(format!(
+                            return Err(ModelFault::ChainLaneNotInternal.at([lane.to_string()], format!(
                                 "internal connection chain references non-internal lane {lane:?} (to {to_edge_id:?})"
                             )));
                         }
                     }
                     if visited.contains(lane) {
-                        return Err(Error::SumoModel(format!(
-                            "internal connection chain cycles at {lane:?} (to {to_edge_id:?})"
-                        )));
+                        return Err(ModelFault::ChainCycle.at(
+                            [lane.to_string()],
+                            format!(
+                                "internal connection chain cycles at {lane:?} (to {to_edge_id:?})"
+                            ),
+                        ));
                     }
                     visited.insert(lane.clone());
                     chain.push(lane.clone());
@@ -559,26 +578,35 @@ fn extend_internal_chain(
             0 => {
                 if !matching.is_empty() {
                     // 匹配目的的带 via 候选全部已访问：回环。
-                    return Err(Error::SumoModel(format!(
-                        "internal connection chain cycles back to visited lanes \
+                    return Err(ModelFault::ChainCycle.at(
+                        [last.to_string()],
+                        format!(
+                            "internal connection chain cycles back to visited lanes \
                          from {last:?} to {to_edge_id:?} lane {to_lane}"
-                    )));
+                        ),
+                    ));
                 }
                 require_terminal(terminals, &last, to_edge_id, to_lane)?;
                 break;
             }
             _ => {
-                return Err(Error::SumoModel(format!(
-                    "ambiguous internal connection continuations from {last:?} \
+                return Err(ModelFault::ChainAmbiguous.at(
+                    [last.to_string()],
+                    format!(
+                        "ambiguous internal connection continuations from {last:?} \
                      to {to_edge_id:?} lane {to_lane}"
-                )));
+                    ),
+                ));
             }
         }
         if chain.len() > 8 {
-            return Err(Error::SumoModel(format!(
-                "internal connection chain from {:?} exceeds depth 8",
-                chain.first()
-            )));
+            return Err(ModelFault::ChainTooDeep.at(
+                chain.first(),
+                format!(
+                    "internal connection chain from {:?} exceeds depth 8",
+                    chain.first()
+                ),
+            ));
         }
     }
     Ok(chain)
@@ -597,15 +625,21 @@ fn require_terminal(
     if terminals.contains(&(last_lane.to_owned(), to_edge_id.to_owned(), to_lane)) {
         Ok(())
     } else if any_target {
-        Err(Error::SumoModel(format!(
-            "internal terminal connection from {last_lane:?} reaches {to_edge_id:?} \
+        Err(ModelFault::ChainTerminalLaneMismatch.at(
+            [last_lane.to_string(), to_edge_id.to_string()],
+            format!(
+                "internal terminal connection from {last_lane:?} reaches {to_edge_id:?} \
              but with a different toLane than the maneuver exit"
-        )))
+            ),
+        ))
     } else {
-        Err(Error::SumoModel(format!(
-            "internal connection chain lacks the terminal exit-link connection \
+        Err(ModelFault::ChainTerminalMissing.at(
+            [last_lane.to_string(), to_edge_id.to_string()],
+            format!(
+                "internal connection chain lacks the terminal exit-link connection \
              from {last_lane:?} to {to_edge_id:?}"
-        )))
+            ),
+        ))
     }
 }
 
@@ -632,14 +666,18 @@ fn evaluate_stub_candidate(
     let span = lane_shape_span_meters(stub_lane)?;
     let shape_len = lane_shape_length_meters(stub_lane)?;
     let locality = lane_shape_locality_meters(stub_lane)?;
-    let target = exit
-        .shape
-        .first()
-        .ok_or_else(|| Error::SumoModel(format!("exit lane {:?} has empty shape", exit.id)))?;
-    let entry_end = entry
-        .shape
-        .last()
-        .ok_or_else(|| Error::SumoModel(format!("entry lane {:?} has empty shape", entry.id)))?;
+    let target = exit.shape.first().ok_or_else(|| {
+        ModelFault::LaneShapeEmpty.at(
+            [exit.id.to_string()],
+            format!("exit lane {:?} has empty shape", exit.id),
+        )
+    })?;
+    let entry_end = entry.shape.last().ok_or_else(|| {
+        ModelFault::LaneShapeEmpty.at(
+            [entry.id.to_string()],
+            format!("entry lane {:?} has empty shape", entry.id),
+        )
+    })?;
     let dx = target.0.checked_sub(entry_end.0)?.to_f64()?;
     let dy = target.1.checked_sub(entry_end.1)?.to_f64()?;
     let displacement = (dx * dx + dy * dy).sqrt();
@@ -772,9 +810,10 @@ fn evaluate_stub_candidate(
         }
         let (successor_desc, successor_start) = if let Some(via) = other.via_lane_ids.first() {
             let lane = network.lane(via).ok_or_else(|| {
-                Error::SumoModel(format!(
-                    "shared-entry connection via references unknown lane {via:?}"
-                ))
+                ModelFault::ConnectionViaUnknown.at(
+                    [via.to_string()],
+                    format!("shared-entry connection via references unknown lane {via:?}"),
+                )
             })?;
             (via.clone(), lane.shape.first().copied())
         } else {
@@ -782,9 +821,10 @@ fn evaluate_stub_candidate(
             (lane.id.clone(), lane.shape.first().copied())
         };
         let Some(start) = successor_start else {
-            return Err(Error::SumoModel(format!(
-                "shared-entry successor lane {successor_desc:?} has empty shape"
-            )));
+            return Err(ModelFault::LaneShapeEmpty.at(
+                [successor_desc.to_string()],
+                format!("shared-entry successor lane {successor_desc:?} has empty shape"),
+            ));
         };
         let gx = target.0.checked_sub(start.0)?.to_f64()?;
         let gy = target.1.checked_sub(start.1)?.to_f64()?;
@@ -1185,7 +1225,10 @@ fn approved_stub_set() -> Result<&'static ApprovedStubSet> {
         })
     })
     .as_ref()
-    .map_err(|message| Error::SumoModel(format!("approved stub manifest parse failed: {message}")))
+    .map_err(|message| {
+        ModelFault::StubManifestUnreadable
+            .because(format!("approved stub manifest parse failed: {message}"))
+    })
 }
 
 /// 内边形状首末点距离（米）。
@@ -1272,20 +1315,25 @@ fn resolve_owner(
         .expect("from road edge checked");
     let to_edge = network.edge(to_road_edge_id).expect("to road edge checked");
     let from_to = from_edge.to_junction_id.as_deref().ok_or_else(|| {
-        Error::SumoModel(format!(
-            "external from-edge {from_road_edge_id:?} missing @to junction"
-        ))
+        ModelFault::EdgeJunctionMissing.at(
+            [from_road_edge_id.to_string()],
+            format!("external from-edge {from_road_edge_id:?} missing @to junction"),
+        )
     })?;
     let to_from = to_edge.from_junction_id.as_deref().ok_or_else(|| {
-        Error::SumoModel(format!(
-            "external to-edge {to_road_edge_id:?} missing @from junction"
-        ))
+        ModelFault::EdgeJunctionMissing.at(
+            [to_road_edge_id.to_string()],
+            format!("external to-edge {to_road_edge_id:?} missing @from junction"),
+        )
     })?;
     if from_to != to_from {
-        return Err(Error::SumoModel(format!(
-            "junction owner mismatch: from-edge {from_road_edge_id:?}@to={from_to:?} \
+        return Err(ModelFault::JunctionOwnerMismatch.at(
+            [from_road_edge_id.to_string(), to_road_edge_id.to_string()],
+            format!(
+                "junction owner mismatch: from-edge {from_road_edge_id:?}@to={from_to:?} \
              vs to-edge {to_road_edge_id:?}@from={to_from:?}"
-        )));
+            ),
+        ));
     }
 
     let mut int_owners = HashSet::new();
@@ -1298,36 +1346,49 @@ fn resolve_owner(
             // #253 W6：孤儿成员资格实际参与规范化拓扑即 fail-closed——该
             // lane 只被无 road-junction 簇的 internal helper junction 声明，
             // 端点派生 owner 会把 helper 归属的不一致静默放行。
-            return Err(Error::SumoModel(format!(
-                "internal lane {lane_id:?} is claimed only by orphan internal junction \
+            return Err(ModelFault::InternalLaneOrphan.at(
+                [lane_id.to_string()],
+                format!(
+                    "internal lane {lane_id:?} is claimed only by orphan internal junction \
                  {helper:?} outside any road-junction cluster (traversal \
                  {from_road_edge_id:?} -> {to_road_edge_id:?})"
-            )));
+                ),
+            ));
         }
     }
     if !int_owners.is_empty() {
         if int_owners.len() != 1 {
-            return Err(Error::SumoModel(format!(
-                "internal lanes {:?} span multiple junction owners {:?}",
-                internal_lane_ids, int_owners
-            )));
+            return Err(ModelFault::InternalLanesSpanOwners.at(
+                internal_lane_ids.iter(),
+                format!(
+                    "internal lanes {:?} span multiple junction owners {:?}",
+                    internal_lane_ids, int_owners
+                ),
+            ));
         }
         let int_owner = int_owners.into_iter().next().expect("one owner");
         if int_owner != from_to {
-            return Err(Error::SumoModel(format!(
-                "intLanes owner {int_owner:?} disagrees with edge endpoints {from_to:?}"
-            )));
+            return Err(ModelFault::InternalLaneOwnerDisagrees.at(
+                [int_owner.to_string(), from_to.to_string()],
+                format!("intLanes owner {int_owner:?} disagrees with edge endpoints {from_to:?}"),
+            ));
         }
     }
 
-    let junction = network
-        .junction(from_to)
-        .ok_or_else(|| Error::SumoModel(format!("unknown junction owner {from_to:?}")))?;
+    let junction = network.junction(from_to).ok_or_else(|| {
+        ModelFault::JunctionUnknown.at(
+            [from_to.to_string()],
+            format!("unknown junction owner {from_to:?}"),
+        )
+    })?;
     if !junction.can_own_road_junction() {
-        return Err(Error::SumoModel(format!(
-            "junction {from_to:?} type {:?} cannot own road ManeuverPath traversals",
-            junction.junction_type
-        )));
+        return Err(ModelFault::JunctionCannotOwn.at(
+            [from_to.to_string()],
+            format!(
+                "junction {from_to:?} type {:?} cannot own road ManeuverPath traversals",
+                junction.junction_type
+            ),
+        ));
     }
     Ok(from_to.to_owned())
 }
@@ -1365,7 +1426,7 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
                 (Some(lane), _) if lane.function_internal => {}
                 (_, Some(nested)) if nested.junction_type == "internal" => {}
                 _ => {
-                    return Err(Error::SumoModel(format!(
+                    return Err(ModelFault::IntLaneNotInternal.at([junction.id.to_string(), member.to_string()], format!(
                         "junction {:?} intLanes member {member:?} is not internal (no function=internal / non-internal junction id)",
                         junction.id
                     )));
@@ -1386,10 +1447,13 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
                 cluster_parent.insert(lane_id.as_str(), junction.id.as_str());
             }
             if let Some(previous) = owners.insert(lane_id.as_str(), junction.id.as_str()) {
-                return Err(Error::SumoModel(format!(
-                    "internal lane {lane_id:?} listed in both junction {previous:?} and {:?}",
-                    junction.id
-                )));
+                return Err(ModelFault::InternalLaneOwnerConflict.at(
+                    [lane_id.to_string()],
+                    format!(
+                        "internal lane {lane_id:?} listed in both junction {previous:?} and {:?}",
+                        junction.id
+                    ),
+                ));
             }
         }
     }
@@ -1413,7 +1477,7 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
                         // #253 P5：两个已归属 cluster 节点列出同一嵌套节点且父
                         // 不同——此前按 XML 序静默跳过（归属取决于文件顺序），
                         // fail-closed 报节点与两个父。
-                        return Err(Error::SumoModel(format!(
+                        return Err(ModelFault::NestedJunctionConflict.at([lane_id.to_string()], format!(
                             "nested internal junction {lane_id:?} has conflicting cluster                              parents {existing:?} and {parent:?} (via internal junction {:?})",
                             junction.id
                         )));
@@ -1445,11 +1509,14 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
             }
             match owners.insert(lane_id.as_str(), parent) {
                 Some(previous) if previous != parent => {
-                    return Err(Error::SumoModel(format!(
-                        "internal lane {lane_id:?} resolves to conflicting junction owners \
+                    return Err(ModelFault::InternalLaneOwnerConflict.at(
+                        [lane_id.to_string()],
+                        format!(
+                            "internal lane {lane_id:?} resolves to conflicting junction owners \
                          {previous:?} and {parent:?} (via internal junction {:?})",
-                        junction.id
-                    )));
+                            junction.id
+                        ),
+                    ));
                 }
                 _ => {}
             }
@@ -1506,9 +1573,10 @@ fn build_lane_adjacency(
         for via_id in &connection.via_lane_ids {
             if network.lane(via_id).is_none() {
                 *failure_kind = NormalizationFailureKind::SourceReference;
-                return Err(Error::SumoModel(format!(
-                    "connection via references unknown lane {via_id:?}"
-                )));
+                return Err(ModelFault::ConnectionViaUnknown.at(
+                    [via_id.to_string()],
+                    format!("connection via references unknown lane {via_id:?}"),
+                ));
             }
             chain.push(via_id.clone());
         }
@@ -1523,10 +1591,13 @@ fn build_lane_adjacency(
         // 邻接表需同步提供该直达边供 validate_sequence_connected 使用。
         if connection.via_lane_ids.len() == 1 {
             let via = network.lane(&connection.via_lane_ids[0]).ok_or_else(|| {
-                Error::SumoModel(format!(
-                    "connection via references unknown lane {:?}",
-                    connection.via_lane_ids[0]
-                ))
+                ModelFault::ConnectionViaUnknown.at(
+                    [connection.via_lane_ids[0].to_string()],
+                    format!(
+                        "connection via references unknown lane {:?}",
+                        connection.via_lane_ids[0]
+                    ),
+                )
             })?;
             if lane_shape_span_meters(via)? < POINT_STUB_MAX_METERS {
                 adjacency
@@ -1548,10 +1619,13 @@ fn validate_sequence_connected(
             .get(&window[0])
             .is_some_and(|next| next.contains(&window[1]));
         if !connected {
-            return Err(Error::SumoModel(format!(
-                "ManeuverPath sequence is not connected between {:?} and {:?}",
-                window[0], window[1]
-            )));
+            return Err(ModelFault::ManeuverDisconnected.at(
+                [window[0].to_string(), window[1].to_string()],
+                format!(
+                    "ManeuverPath sequence is not connected between {:?} and {:?}",
+                    window[0], window[1]
+                ),
+            ));
         }
     }
     Ok(())
@@ -1561,9 +1635,10 @@ fn validate_no_cycle(sequence: &[String]) -> Result<()> {
     let mut seen = HashSet::new();
     for lane_id in sequence {
         if !seen.insert(lane_id.as_str()) {
-            return Err(Error::SumoModel(format!(
-                "ManeuverPath sequence contains a cycle at {lane_id:?}"
-            )));
+            return Err(ModelFault::ManeuverCycle.at(
+                [lane_id.to_string()],
+                format!("ManeuverPath sequence contains a cycle at {lane_id:?}"),
+            ));
         }
     }
     Ok(())
@@ -1586,7 +1661,7 @@ fn build_lane_index(network: &SumoNetwork) -> Result<HashMap<(String, u32), &Sum
         if let Some(previous) = index.insert((lane.edge_id.clone(), lane.index), lane)
             && previous.id != lane.id
         {
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::LaneAddressDuplicate.at([previous.id.to_string(), lane.id.to_string()], format!(
                 "duplicate lane address: edge {:?} lane index {} declared as both {:?} and {:?}",
                 lane.edge_id, lane.index, previous.id, lane.id
             )));
@@ -1604,9 +1679,10 @@ fn resolve_lane<'a>(
         .get(&(edge_id.to_owned(), lane_index))
         .copied()
         .ok_or_else(|| {
-            Error::SumoModel(format!(
-                "connection references unknown lane edge={edge_id:?} index={lane_index}"
-            ))
+            ModelFault::ConnectionLaneUnknown.at(
+                [edge_id.to_string()],
+                format!("connection references unknown lane edge={edge_id:?} index={lane_index}"),
+            )
         })
 }
 
@@ -1714,9 +1790,10 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("stub with continuation must fail");
-        assert!(
-            error.to_string().contains("continuation"),
-            "unexpected error: {error}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::PointStubWithContinuation),
+            "{error}"
         );
     }
 
@@ -1823,9 +1900,10 @@ mod tests {
         let network = parse_sumo_network_xml(&xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("middle-hop toLane mismatch must fail");
-        assert!(
-            error.to_string().contains("terminal"),
-            "unexpected error: {error}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ChainTerminalMissing),
+            "{error}"
         );
     }
 
@@ -1862,9 +1940,10 @@ mod tests {
         let network = parse_sumo_network_xml(&xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("cycle must fail closed");
-        assert!(
-            error.to_string().contains("cycles"),
-            "unexpected error: {error}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ChainCycle),
+            "{error}"
         );
     }
 
@@ -1878,9 +1957,10 @@ mod tests {
         let network = parse_sumo_network_xml(&xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("missing terminal must fail closed");
-        assert!(
-            error.to_string().contains("terminal"),
-            "unexpected error: {error}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ChainTerminalMissing),
+            "{error}"
         );
     }
 
@@ -1895,9 +1975,10 @@ mod tests {
         let network = parse_sumo_network_xml(&xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("toLane mismatch must fail closed");
-        assert!(
-            error.to_string().contains("toLane"),
-            "unexpected error: {error}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ChainTerminalLaneMismatch),
+            "{error}"
         );
     }
 
@@ -2129,9 +2210,10 @@ mod tests {
         let network = parse_sumo_network_xml(&xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("duplicate connection mapping must fail closed");
-        assert!(
-            error.to_string().contains("duplicate connection mapping"),
-            "unexpected error: {error}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ConnectionMappingAmbiguous),
+            "{error}"
         );
     }
 
@@ -2150,11 +2232,13 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("duplicate lane address must fail closed");
-        let message = error.to_string();
-        assert!(message.contains("duplicate lane address"), "{message}");
-        assert!(
-            message.contains("west_0") && message.contains("west_alt"),
-            "{message}"
+        assert_eq!(
+            error.model_fault(),
+            Some((
+                crate::ModelFault::LaneAddressDuplicate,
+                vec!["west_0", "west_alt"]
+            )),
+            "{error}"
         );
     }
 
@@ -2181,14 +2265,10 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("delimiter collision must fail closed");
-        let message = error.to_string();
-        assert!(
-            message.contains("collides between distinct movements"),
-            "{message}"
-        );
-        assert!(
-            message.contains("a-to-b") && message.contains("b-to-c"),
-            "{message}"
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::MovementIdCollision),
+            "{error}"
         );
     }
 
@@ -2256,11 +2336,10 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("conflicting nested parents must fail closed");
-        let message = error.to_string();
-        assert!(message.contains("conflicting cluster"), "{message}");
-        assert!(
-            message.contains("\"N\"") && message.contains("R1") && message.contains("R2"),
-            "{message}"
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::NestedJunctionConflict, vec!["N"])),
+            "{error}"
         );
     }
 
@@ -2277,7 +2356,11 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("non-internal lane member must fail");
-        assert!(error.to_string().contains("is not internal"), "{error}");
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::IntLaneNotInternal),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2303,8 +2386,11 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("path id collision must fail");
-        let message = error.to_string();
-        assert!(message.contains("collides between"), "{message}");
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ManeuverIdCollision),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2325,7 +2411,11 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("non-internal continuation lane must fail");
-        assert!(error.to_string().contains("non-internal"), "{error}");
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ChainLaneNotInternal),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2342,9 +2432,14 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("dangling intLanes member must fail");
-        let message = error.to_string();
-        assert!(message.contains("is not internal"), "{message}");
-        assert!(message.contains("typo_lane_0"), "{message}");
+        assert_eq!(
+            error.model_fault(),
+            Some((
+                crate::ModelFault::IntLaneNotInternal,
+                vec!["J", "typo_lane_0"]
+            )),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2360,7 +2455,11 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error =
             normalize_junctions(&network, &StubWeldGate::Unrestricted).expect_err("dangling via");
-        assert!(error.to_string().contains("unknown lane"));
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::ConnectionViaUnknown, vec![":missing_0"])),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2410,10 +2509,11 @@ mod tests {
         let network = parse_sumo_network_xml(xml).expect("parse");
         let error = normalize_junctions(&network, &StubWeldGate::Unrestricted)
             .expect_err("orphan member in traversal must fail");
-        let message = error.to_string();
-        assert!(message.contains("orphan internal junction"), "{message}");
-        assert!(message.contains("\":h\""), "{message}");
-        assert!(message.contains("\":h_0\""), "{message}");
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::InternalLaneOrphan, vec![":h_0"])),
+            "{error}"
+        );
     }
 }
 
