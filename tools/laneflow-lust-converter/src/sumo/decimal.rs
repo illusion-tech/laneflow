@@ -201,29 +201,30 @@ impl FromStr for ExactDecimal {
         if trimmed.is_empty() {
             return Err(SourceFault::DecimalEmpty.into());
         }
-        let token = trimmed.to_owned();
+        // 报错才需要原文的副本，合法数值不为它分配。
+        let token = || trimmed.to_owned();
         let negative = trimmed.starts_with('-');
         let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
         if unsigned.is_empty() || !unsigned.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-            return Err(SourceFault::DecimalCharacters { token }.into());
+            return Err(SourceFault::DecimalCharacters { token: token() }.into());
         }
         let (int_part, frac_part) = match unsigned.split_once('.') {
             Some((int_part, frac_part)) => (int_part, frac_part),
             None => (unsigned, ""),
         };
         if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(SourceFault::DecimalIntegerPart { token }.into());
+            return Err(SourceFault::DecimalIntegerPart { token: token() }.into());
         }
         if !frac_part.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(SourceFault::DecimalFractionalPart { token }.into());
+            return Err(SourceFault::DecimalFractionalPart { token: token() }.into());
         }
         if frac_part.len() > 18 {
-            return Err(SourceFault::DecimalScaleTooLarge { token }.into());
+            return Err(SourceFault::DecimalScaleTooLarge { token: token() }.into());
         }
         let combined = format!("{int_part}{frac_part}");
         let mut digits: i128 = combined
             .parse()
-            .map_err(|_| SourceFault::DecimalMagnitude { token })?;
+            .map_err(|_| SourceFault::DecimalMagnitude { token: token() })?;
         if negative {
             digits = -digits;
         }
