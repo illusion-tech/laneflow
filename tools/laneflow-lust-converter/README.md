@@ -107,12 +107,16 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinn
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_passenger_material_round_trips_in_a_controlled_junction
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_group_assessment
 cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_source_junction_lane_baseline
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_slices_keep_source_continuation_evidence
 ```
 
 `fixed_lust_group_assessment` 记录显式 5° 下逐来源组核查的基线：转换成功的来源组数和各
 拒绝类别下的来源组数。`fixed_lust_source_junction_lane_baseline` 记录沿用来源路口几何时
 车道校验的基线：偏离各阈值的车道数、最大偏离和新增重叠的车道对数。转换器改进后在同一个
 改动里更新这些数字。
+
+`fixed_lust_slices_keep_source_continuation_evidence` 核对每个来源组裁剪后重新绑定的续行
+证据与整网相同。
 
 人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
 的整条行程和原始道路。该车使用来源车型 `passenger1`，在 `--32338_0` 的来源位置为

@@ -884,8 +884,8 @@ mod tests {
         );
         assert_eq!(enforced.rejected_groups(RejectionCode::Unclassified), 0);
         let controls = [
-            (RejectionCode::SourceContinuation, 1_301),
-            (RejectionCode::SourceYieldWithoutPlan, 261),
+            (RejectionCode::SourceContinuation, 1_174),
+            (RejectionCode::SourceYieldWithoutPlan, 388),
             (RejectionCode::SourcePermissiveGreen, 181),
             (RejectionCode::SourceRequestAsymmetric, 52),
             (RejectionCode::SourceYieldAtSignal, 14),
@@ -919,6 +919,79 @@ mod tests {
         for code in controls.map(|(code, _)| code) {
             assert_eq!(skipped.rejected_groups(code), 0, "{code:?}");
         }
+    }
+
+    /// 固定来源上，每个来源组裁剪后重新绑定的续行证据与整网相同。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_slices_keep_source_continuation_evidence() {
+        use crate::convert::junction::{RequestBindings, StubWeldGate, normalize_junctions};
+
+        let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let verified = verify_source(&source).expect("fixed LuST source");
+        let input = VerifiedInputs::read(
+            &verified,
+            Delivery::Executable,
+            DirectionProfile::Compact5Deg,
+            SourceShapeRecovery::default(),
+        )
+        .expect("fixed LuST inputs");
+        let population =
+            select_population(&input.vehicles, input.options.require_lust_population_count)
+                .expect("population");
+        let arrivals = Arrivals::from_population(&input.network, &population).expect("arrivals");
+        let groups = regeneration_groups(
+            &input.network,
+            &input.signals,
+            &input.options,
+            &input.source,
+            &arrivals,
+        )
+        .expect("source groups");
+        assert_eq!(groups.len(), 1_992);
+
+        let gate = StubWeldGate::VerifiedDomain {
+            net_digest: input.source.net_digest().map(str::to_owned),
+        };
+        let bind = |network: &SumoNetwork| {
+            let topology = normalize_junctions(network, &gate).expect("normalize");
+            let requests = RequestBindings::new(network, &topology);
+            (topology, requests)
+        };
+        let (_, whole) = bind(&input.network);
+
+        let (mut paths, mut continuing, mut staged) = (0, 0, 0);
+        let mut changed = Vec::new();
+        for group in &groups {
+            let junctions: Vec<&str> = group
+                .junctions
+                .iter()
+                .map(|id| id.strip_prefix(SUMO_ID_PREFIX).unwrap_or(id))
+                .collect();
+            let mut network = input.network.clone();
+            network.retain_junction_owners(&junctions);
+            let (topology, sliced) = bind(&network);
+            for path in &topology.maneuver_paths {
+                paths += 1;
+                continuing +=
+                    usize::from(sliced.binding(&path.id).and_then(|row| row.cont) == Some(true));
+                let found = format!("{:?}", sliced.source_continuation(&path.id));
+                staged += usize::from(found.starts_with("Complete"));
+                if found != format!("{:?}", whole.source_continuation(&path.id)) {
+                    changed.push(path.id.clone());
+                }
+            }
+        }
+        assert_eq!(paths, 14_098);
+        // 固定来源有 1,855 条来源允许内部续行的机动，整网上全部绑定完整。
+        assert_eq!(continuing, 1_855);
+        assert!(staged >= continuing, "{staged} staged of {continuing}");
+        assert!(
+            changed.is_empty(),
+            "{} maneuvers changed continuation evidence after slicing: {:?}",
+            changed.len(),
+            &changed[..changed.len().min(20)]
+        );
     }
 
     /// 固定来源上沿用来源路口几何时的车道校验基线：偏离和重叠的数字只应随转换器的

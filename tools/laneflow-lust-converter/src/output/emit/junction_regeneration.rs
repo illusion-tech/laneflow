@@ -2306,8 +2306,27 @@ mod tests {
         crate::convert::junction::NormalizedTopology,
         RequestBindings,
     ) {
+        bind_source(&source_yield_network(response, cont, helper))
+    }
+
+    fn bind_source(
+        network: &crate::sumo::SumoNetwork,
+    ) -> (
+        crate::convert::junction::NormalizedTopology,
+        RequestBindings,
+    ) {
         use crate::convert::junction::{StubWeldGate, normalize_junctions};
 
+        let topology = normalize_junctions(network, &StubWeldGate::Unrestricted).unwrap();
+        let requests = RequestBindings::new(network, &topology);
+        (topology, requests)
+    }
+
+    fn source_yield_network(
+        response: &str,
+        cont: Option<bool>,
+        helper: Option<&str>,
+    ) -> crate::sumo::SumoNetwork {
         let cont = cont.map_or(String::new(), |enabled| {
             format!(r#" cont="{}""#, u8::from(enabled))
         });
@@ -2345,10 +2364,7 @@ mod tests {
                        <connection from=":J_0" to="east" fromLane="0" toLane="0" via=":J_2_0""#,
                 );
         }
-        let network = crate::sumo::parse_sumo_network_xml(&xml).unwrap();
-        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted).unwrap();
-        let requests = RequestBindings::new(&network, &topology);
-        (topology, requests)
+        crate::sumo::parse_sumo_network_xml(&xml).unwrap()
     }
 
     fn qualify_fixture(
@@ -2449,6 +2465,65 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    /// 逐来源组核查在裁剪后的网络上重新绑定来源控制。裁到一个路口时，它的内部结点
+    /// 随它保留，续行证据和资格结果与裁剪前相同。
+    #[test]
+    fn slicing_to_a_junction_keeps_its_source_continuation_evidence() {
+        let observe = |network: &crate::sumo::SumoNetwork| {
+            let (topology, requests) = bind_source(network);
+            let continuations: Vec<_> = topology
+                .maneuver_paths
+                .iter()
+                .map(|path| {
+                    (
+                        path.id.clone(),
+                        format!("{:?}", requests.source_continuation(&path.id)),
+                    )
+                })
+                .collect();
+            let qualified =
+                qualify_fixture(&topology, &requests).map_err(|error| error.to_string());
+            (continuations, qualified)
+        };
+        let helper = Some(":J_0_0 west_0");
+        for (cont, helper, evidence, qualifies) in [
+            // 来源允许驶入并在内部续行：证据完整，资格通过。
+            (Some(true), helper, "Complete", true),
+            // 有内部续行义务而来源不允许驶入：证据完整，资格被拒。
+            (Some(false), helper, "Complete", false),
+            // 没有内部结点：没有续行。
+            (Some(false), None, "Absent", true),
+        ] {
+            let network = source_yield_network("10", cont, helper);
+            let mut sliced = network.clone();
+            sliced.retain_junction_owners(&["J"]);
+            assert_eq!(
+                sliced
+                    .junctions
+                    .iter()
+                    .filter(|junction| junction.junction_type == "internal")
+                    .count(),
+                usize::from(helper.is_some())
+            );
+
+            let whole = observe(&network);
+            let (continuations, qualified) = &whole;
+            assert!(
+                continuations
+                    .iter()
+                    .any(|(path, found)| path.contains("to-east") && found.starts_with(evidence)),
+                "{continuations:?}"
+            );
+            assert_eq!(qualified.is_ok(), qualifies, "{qualified:?}");
+            assert_eq!(observe(&sliced), whole);
+        }
+
+        // 其他路口的内部结点不随所选路口保留。
+        let mut elsewhere = source_yield_network("10", Some(true), helper);
+        elsewhere.retain_junction_owners(&["not-a-junction"]);
+        assert!(elsewhere.junctions.is_empty());
     }
 
     #[test]
