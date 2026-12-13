@@ -51,7 +51,33 @@ pub enum RejectionCode {
     InteractionInvalidGeometry,
     /// 发布的换道窗口相对来源站位有增减。
     LaneChangeWindowChanged,
-    /// 编译或读回校验拒绝，阶段见报错文字。
+    /// 读回核对的前提不成立，例如来源与发布的接点对不上。
+    InteractionPrecondition,
+    /// 门前的车道放不下车辆。
+    GateStorage,
+    /// 让行冲突通道未通过校验。
+    ConflictPassage,
+    /// 道路编制来源未通过编译器的校验，诊断代码见报错文字。
+    RoadEditingSource,
+    /// 编译器拒绝了交给它的路网，诊断代码见报错文字。
+    CompilerRejected,
+    /// 来源文件的结构或取值不符合转换器的约定。
+    SourceDocument,
+    /// 来源数值不能按精确十进制处理。
+    SourceNumber,
+    /// 来源路网的连接、内部车道或路口归属不符合转换器的约定。
+    SourceTopology,
+    /// 来源信号方案与受控连接不符合转换器的约定。
+    SourceSignal,
+    /// 来源的车辆、车型或路线不符合转换器的约定。
+    SourceDemand,
+    /// 接点位置保不住来源的到达站位或窗口站位。
+    AttachmentUnavailable,
+    /// 局部试编选择的路口或机动不成立。
+    TrialSelection,
+    /// 转换器自身的一致性检查没有通过，或调用方式不成立。
+    ConverterInvariant,
+    /// 其余校验阶段的拒绝，阶段见报错文字。
     Validation,
     /// 尚未登记类别。
     Unclassified,
@@ -82,10 +108,42 @@ impl RejectionCode {
             Self::InteractionBudget => "LF-LUST-INTERACTION-BUDGET",
             Self::InteractionInvalidGeometry => "LF-LUST-INTERACTION-INVALID-GEOMETRY",
             Self::LaneChangeWindowChanged => "LF-LUST-LANE-CHANGE-WINDOW-CHANGED",
+            Self::InteractionPrecondition => "LF-LUST-INTERACTION-PRECONDITION",
+            Self::GateStorage => "LF-LUST-GATE-STORAGE",
+            Self::ConflictPassage => "LF-LUST-CONFLICT-PASSAGE",
+            Self::RoadEditingSource => "LF-LUST-ROAD-EDITING-SOURCE",
+            Self::CompilerRejected => "LF-LUST-COMPILER-REJECTED",
+            Self::SourceDocument => "LF-LUST-SOURCE-DOCUMENT",
+            Self::SourceNumber => "LF-LUST-SOURCE-NUMBER",
+            Self::SourceTopology => "LF-LUST-SOURCE-TOPOLOGY",
+            Self::SourceSignal => "LF-LUST-SOURCE-SIGNAL",
+            Self::SourceDemand => "LF-LUST-SOURCE-DEMAND",
+            Self::AttachmentUnavailable => "LF-LUST-ATTACHMENT-UNAVAILABLE",
+            Self::TrialSelection => "LF-LUST-TRIAL-SELECTION",
+            Self::ConverterInvariant => "LF-LUST-CONVERTER-INVARIANT",
             Self::Validation => "LF-LUST-VALIDATION",
             Self::Unclassified => "LF-LUST-UNCLASSIFIED",
         }
     }
+
+    /// 校验阶段的拒绝按阶段归类。没有单列的阶段归入 [`RejectionCode::Validation`]。
+    pub(crate) fn of_validation_stage(stage: &str) -> Self {
+        match stage {
+            stage::COMPILE => Self::CompilerRejected,
+            stage::ROAD_EDITING_SOURCE => Self::RoadEditingSource,
+            stage::CONFLICT_PASSAGE => Self::ConflictPassage,
+            stage::INTERACTION_READBACK => Self::InteractionPrecondition,
+            _ => Self::Validation,
+        }
+    }
+}
+
+/// 有单列类别的校验阶段。报错处和归类表共用这些名称，改名不会让归类悄悄失效。
+pub(crate) mod stage {
+    pub(crate) const COMPILE: &str = "compile";
+    pub(crate) const ROAD_EDITING_SOURCE: &str = "road-editing source";
+    pub(crate) const CONFLICT_PASSAGE: &str = "junction conflict passage";
+    pub(crate) const INTERACTION_READBACK: &str = "junction interaction readback";
 }
 
 impl From<RejectionCode> for &'static str {
@@ -107,7 +165,7 @@ mod tests {
         assert_eq!(classified.to_string(), text);
         assert_eq!(
             classified.rejection(),
-            (RejectionCode::LaneNotEmittable, &["a".to_owned()][..])
+            (RejectionCode::LaneNotEmittable, vec!["a".to_owned()])
         );
 
         let wrapped = classified.in_model_context(|inner| format!("group 3: {inner}"));
@@ -123,7 +181,7 @@ mod tests {
         let unclassified = Error::SumoModel("something else".to_owned());
         assert_eq!(unclassified.rejection().0, RejectionCode::Unclassified);
         let validation = Error::Validation {
-            stage: "compile",
+            stage: "publish",
             message: "x".to_owned(),
         };
         assert_eq!(validation.rejection().0, RejectionCode::Validation);
@@ -133,6 +191,33 @@ mod tests {
             "invalid SUMO network model: outer: invalid SUMO network model: something else"
         );
         assert_eq!(context.rejection().0, RejectionCode::Unclassified);
+    }
+
+    #[test]
+    fn validation_stages_with_their_own_category_keep_their_text() {
+        for (stage, code) in [
+            (super::stage::COMPILE, RejectionCode::CompilerRejected),
+            (
+                super::stage::ROAD_EDITING_SOURCE,
+                RejectionCode::RoadEditingSource,
+            ),
+            (
+                super::stage::CONFLICT_PASSAGE,
+                RejectionCode::ConflictPassage,
+            ),
+            (
+                super::stage::INTERACTION_READBACK,
+                RejectionCode::InteractionPrecondition,
+            ),
+        ] {
+            let error = Error::Validation {
+                stage,
+                message: "x".to_owned(),
+            };
+            assert_eq!(error.rejection(), (code, Vec::new()), "{stage}");
+            assert_eq!(error.to_string(), format!("{stage} validation failed: x"));
+            assert!(matches!(error, Error::Validation { .. }));
+        }
     }
 
     #[test]
@@ -158,6 +243,19 @@ mod tests {
             RejectionCode::InteractionBudget,
             RejectionCode::InteractionInvalidGeometry,
             RejectionCode::LaneChangeWindowChanged,
+            RejectionCode::InteractionPrecondition,
+            RejectionCode::GateStorage,
+            RejectionCode::ConflictPassage,
+            RejectionCode::RoadEditingSource,
+            RejectionCode::CompilerRejected,
+            RejectionCode::SourceDocument,
+            RejectionCode::SourceNumber,
+            RejectionCode::SourceTopology,
+            RejectionCode::SourceSignal,
+            RejectionCode::SourceDemand,
+            RejectionCode::AttachmentUnavailable,
+            RejectionCode::TrialSelection,
+            RejectionCode::ConverterInvariant,
             RejectionCode::Validation,
             RejectionCode::Unclassified,
         ];

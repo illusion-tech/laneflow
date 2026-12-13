@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::{
-    Error, Result,
+    Error, ModelFault, Result,
     output::{
         emit::junction_regeneration::{
             FixedExternalContact, JunctionReplacement, JunctionStation, source_station_at,
@@ -124,10 +124,13 @@ impl<'a> JunctionInput<'a> {
             id.strip_prefix(SUMO_ID_PREFIX)
                 .and_then(|id| lanes_by_id.get(id).copied())
                 .ok_or_else(|| {
-                    Error::SumoModel(format!(
-                        "junction {:?} maneuver references an unknown approach lane {id:?}",
-                        junction.id
-                    ))
+                    ModelFault::ApproachLaneUnknown.at(
+                        [junction.id.to_string(), id.to_string()],
+                        format!(
+                            "junction {:?} maneuver references an unknown approach lane {id:?}",
+                            junction.id
+                        ),
+                    )
                 })
         };
         let maneuvers = topology
@@ -205,16 +208,17 @@ impl JunctionInput<'_> {
         if plan.rejected.is_empty() {
             return Ok(plan.replacements);
         }
-        Err(Error::SumoModel(format!(
-            "qualified {}/{} regeneration maneuvers; missing: {:?}",
-            plan.replacements.len(),
-            path_ids.len(),
-            plan.rejected,
-        ))
-        .rejected(
-            crate::RejectionCode::ConnectionMissing,
-            plan.rejected.iter().map(|row| row.0),
-        ))
+        Err(ModelFault::ConnectionsUnqualified
+            .because(format!(
+                "qualified {}/{} regeneration maneuvers; missing: {:?}",
+                plan.replacements.len(),
+                path_ids.len(),
+                plan.rejected,
+            ))
+            .rejected(
+                crate::RejectionCode::ConnectionMissing,
+                plan.rejected.iter().map(|row| row.0),
+            ))
     }
 
     /// 供逐条机动的核查使用：返回没有取得连接的机动。车道上没有可用接点时给出原因，
@@ -364,14 +368,18 @@ impl JunctionInput<'_> {
         let mut entry_users = HashMap::<&str, usize>::new();
         for (index, &path_id) in path_ids.iter().enumerate() {
             if original_order.insert(path_id, index).is_some() {
-                return Err(Error::SumoModel(format!(
-                    "duplicate regeneration maneuver {path_id:?}"
-                )));
+                return Err(ModelFault::RegenerationManeuverDuplicate.at(
+                    [path_id.to_string()],
+                    format!("duplicate regeneration maneuver {path_id:?}"),
+                ));
             }
             let maneuver = movements.get(path_id).ok_or_else(|| {
-                Error::SumoModel(format!(
-                    "regeneration maneuver {path_id:?} does not belong to selected junction"
-                ))
+                ModelFault::RegenerationManeuverForeign.at(
+                    [path_id.to_string()],
+                    format!(
+                        "regeneration maneuver {path_id:?} does not belong to selected junction"
+                    ),
+                )
             })?;
             let entry = points(maneuver.entry)?;
             let exit = points(maneuver.exit)?;
@@ -767,9 +775,10 @@ impl std::fmt::Debug for SweepResults {
 }
 
 fn invalid_strip(id: &str) -> Error {
-    Error::SumoModel(format!(
-        "invalid approach strip for junction regeneration lane {id:?}"
-    ))
+    ModelFault::ApproachStripInvalid.at(
+        [id.to_string()],
+        format!("invalid approach strip for junction regeneration lane {id:?}"),
+    )
 }
 
 fn attachment_stations(
@@ -794,10 +803,13 @@ fn attachment_stations(
         let distances = source_arclength(points);
         let total = distances[chords];
         if first == 0 || u64::from(last) >= length_mm || !total.is_finite() || total <= 0.0 {
-            return Err(Error::SumoModel(format!(
-                "invalid absolute arrival range [{first}, {last}] mm on {:?}",
-                lane.id
-            )));
+            return Err(ModelFault::ArrivalRangeInvalid.at(
+                [lane.id.to_string()],
+                format!(
+                    "invalid absolute arrival range [{first}, {last}] mm on {:?}",
+                    lane.id
+                ),
+            ));
         }
         let position = if entry { last } else { first };
         let along = f64::from(position) / length_mm as f64 * total;
@@ -815,10 +827,13 @@ fn attachment_stations(
             supports_arrival_gap(points, &distances, before, after, along)
         });
         if stations.is_empty() && exit_prefixes.is_none() {
-            return Err(Error::SumoModel(format!(
-                "no attachment station preserving arrival {position} mm on {:?}",
-                lane.id
-            )));
+            return Err(ModelFault::AttachmentLosesArrival.at(
+                [lane.id.to_string()],
+                format!(
+                    "no attachment station preserving arrival {position} mm on {:?}",
+                    lane.id
+                ),
+            ));
         }
     }
     Ok(stations)
@@ -842,10 +857,13 @@ fn retain_source_window(
     }
     if retained.is_empty() && !stations.is_empty() {
         let end = if departure { "departure" } else { "arrival" };
-        return Err(Error::SumoModel(format!(
-            "no {end} attachment preserving required source station {limit_m:.3} m on {:?}",
-            lane.id
-        )));
+        return Err(ModelFault::AttachmentLosesStation.at(
+            [lane.id.to_string()],
+            format!(
+                "no {end} attachment preserving required source station {limit_m:.3} m on {:?}",
+                lane.id
+            ),
+        ));
     }
     *stations = retained;
     Ok(())

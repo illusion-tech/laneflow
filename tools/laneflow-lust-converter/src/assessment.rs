@@ -668,7 +668,7 @@ fn assess_group(
             (
                 GroupResult::Rejected {
                     code,
-                    subjects: subjects.to_vec(),
+                    subjects,
                     message: error.to_string(),
                 },
                 LaneRows::default(),
@@ -1084,6 +1084,24 @@ mod tests {
         assert!(report["lanes"].get("limitMm").is_none());
     }
 
+    /// 各拒绝类别下的来源组数，只含出现过的类别。
+    fn rejected(report: &GroupAssessment) -> BTreeMap<&'static str, usize> {
+        report
+            .summary
+            .rejected
+            .iter()
+            .map(|(&name, tally)| (name, tally.groups))
+            .collect()
+    }
+
+    fn expected(
+        rows: impl IntoIterator<Item = (RejectionCode, usize)>,
+    ) -> BTreeMap<&'static str, usize> {
+        rows.into_iter()
+            .map(|(code, groups)| (code.stable_name(), groups))
+            .collect()
+    }
+
     /// 固定来源上的逐来源组基线。数字只应随转换器的改进增加。
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
@@ -1112,7 +1130,6 @@ mod tests {
             ),
             (41, 137)
         );
-        assert_eq!(enforced.rejected_groups(RejectionCode::Unclassified), 0);
         let controls = [
             (RejectionCode::SourceContinuation, 1_174),
             (RejectionCode::SourceYieldWithoutPlan, 388),
@@ -1120,9 +1137,25 @@ mod tests {
             (RejectionCode::SourceRequestAsymmetric, 52),
             (RejectionCode::SourceYieldAtSignal, 14),
         ];
-        for (code, groups) in controls {
-            assert_eq!(enforced.rejected_groups(code), groups, "{code:?}");
-        }
+        // 每张表都是完整的：没有列出的类别，包括未归类和笼统的校验类，都是 0 组。
+        assert_eq!(
+            rejected(&enforced),
+            expected(
+                controls
+                    .into_iter()
+                    .chain([
+                        (RejectionCode::InteractionCreatedContact, 41),
+                        (RejectionCode::InteractionNewOverlap, 33),
+                        (RejectionCode::InteractionUnproven, 33),
+                        (RejectionCode::LaneNotEmittable, 16),
+                        (RejectionCode::InteractionChangedMeetings, 10),
+                        (RejectionCode::ConnectionMissing, 7),
+                        (RejectionCode::ConflictPassage, 1),
+                        (RejectionCode::InteractionPrecondition, 1),
+                    ])
+                    .collect::<Vec<_>>()
+            )
+        );
 
         let skipped = assess(true);
         assert_eq!(
@@ -1132,23 +1165,23 @@ mod tests {
             ),
             (47, 151)
         );
-        let geometry = [
-            (RejectionCode::InteractionCreatedContact, 781),
-            (RejectionCode::InteractionUnproven, 592),
-            (RejectionCode::InteractionNewOverlap, 265),
-            (RejectionCode::LaneNotEmittable, 176),
-            (RejectionCode::InteractionChangedMeetings, 74),
-            (RejectionCode::ConnectionMissing, 25),
-            (RejectionCode::Validation, 19),
-            (RejectionCode::InteractionUnprovenCrossing, 12),
-            (RejectionCode::Unclassified, 1),
-        ];
-        for (code, groups) in geometry {
-            assert_eq!(skipped.rejected_groups(code), groups, "{code:?}");
-        }
-        for code in controls.map(|(code, _)| code) {
-            assert_eq!(skipped.rejected_groups(code), 0, "{code:?}");
-        }
+        assert_eq!(
+            rejected(&skipped),
+            expected([
+                (RejectionCode::InteractionCreatedContact, 781),
+                (RejectionCode::InteractionUnproven, 592),
+                (RejectionCode::InteractionNewOverlap, 265),
+                (RejectionCode::LaneNotEmittable, 176),
+                (RejectionCode::InteractionChangedMeetings, 74),
+                (RejectionCode::ConnectionMissing, 25),
+                (RejectionCode::CompilerRejected, 14),
+                (RejectionCode::InteractionUnprovenCrossing, 12),
+                (RejectionCode::ConflictPassage, 2),
+                (RejectionCode::InteractionPrecondition, 2),
+                (RejectionCode::GateStorage, 1),
+                (RejectionCode::RoadEditingSource, 1),
+            ])
+        );
 
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
@@ -1346,14 +1379,15 @@ mod tests {
             ),
             (869, 4_942)
         );
-        for (code, groups) in [
-            (RejectionCode::RecoveryExhausted, 814),
-            (RejectionCode::LaneNotEmittable, 302),
-            (RejectionCode::Validation, 7),
-            (RejectionCode::Unclassified, 0),
-        ] {
-            assert_eq!(report.rejected_groups(code), groups, "{code:?}");
-        }
+        assert_eq!(
+            rejected(&report),
+            expected([
+                (RejectionCode::RecoveryExhausted, 814),
+                (RejectionCode::LaneNotEmittable, 302),
+                (RejectionCode::CompilerRejected, 6),
+                (RejectionCode::RoadEditingSource, 1),
+            ])
+        );
         let lanes = &report.lanes;
         assert_eq!((lanes.checked, lanes.unresolved), (4_743, 0));
         assert_eq!(

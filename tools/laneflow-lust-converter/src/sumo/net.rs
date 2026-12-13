@@ -146,7 +146,11 @@ impl SumoJunction {
             .map(super::net_parse::parse_shape)
             .transpose()
             .map_err(|error| {
-                crate::Error::SumoModel(format!("junction {:?} shape: {error}", self.id))
+                super::SourceFault::JunctionShape {
+                    junction: self.id.clone(),
+                    reason: error.to_string(),
+                }
+                .into()
             })
     }
 

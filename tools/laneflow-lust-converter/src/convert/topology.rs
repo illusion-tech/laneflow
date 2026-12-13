@@ -7,7 +7,7 @@
 mod shared_lane_cuts_tests;
 
 use crate::{
-    Error, Result,
+    Error, ModelFault, Result,
     convert::{
         arrival::{Arrivals, DERIVATION_ID},
         junction::{
@@ -359,9 +359,8 @@ pub(crate) fn survey_maneuvers(
         None,
     )?;
     let (Some(topology), Some(requests)) = (regeneration_topology, requests) else {
-        return Err(Error::SumoModel(
-            "maneuver survey requires whole-network junction regeneration".to_owned(),
-        ));
+        return Err(ModelFault::SurveyNeedsRegeneration
+            .because("maneuver survey requires whole-network junction regeneration".to_owned()));
     };
     NetworkRegenerationSource {
         network,
@@ -380,7 +379,7 @@ pub(crate) fn survey_maneuvers(
 
 fn require_location_anchors(network: &SumoNetwork, options: &TopologyConvertOptions) -> Result<()> {
     if options.require_lust_location_anchors && !network.location.matches_lust_anchors() {
-        return Err(Error::SumoModel(format!(
+        return Err(ModelFault::LocationAnchorMismatch.because(format!(
             "SUMO <location> does not match pinned LuST anchors (netOffset={:?}, convBoundary={:?})",
             network.location.net_offset_raw, network.location.conv_boundary_raw
         )));
@@ -446,7 +445,10 @@ pub(crate) fn convert_junction_trial(
             .filter(|path| moves.contains(path.movement_id.as_str()))
         {
             let control = bindings.source_yield(&path.id).ok_or_else(|| {
-                Error::SumoModel(format!("missing source yield evidence for {:?}", path.id))
+                ModelFault::TrialYieldEvidenceMissing.at(
+                    [path.id.to_string()],
+                    format!("missing source yield evidence for {:?}", path.id),
+                )
             })?;
             trial.yield_pairs.extend(
                 control
@@ -458,24 +460,23 @@ pub(crate) fn convert_junction_trial(
         if trial.yield_pairs.iter().any(|(yielding, priority)| {
             trial.excluded_paths.contains(yielding) || trial.excluded_paths.contains(priority)
         }) {
-            return Err(Error::SumoModel(
-                "trial would exclude a maneuver involved in source yield".to_owned(),
-            ));
+            return Err(ModelFault::TrialExcludesYieldManeuver
+                .because("trial would exclude a maneuver involved in source yield".to_owned()));
         }
         for id in &trial.continuation_paths {
             if !bindings
                 .source_yield(id)
                 .is_some_and(|row| row.yield_to.is_empty())
             {
-                return Err(Error::SumoModel(format!(
-                    "trial continuation {id:?} requires source control qualification"
-                )));
+                return Err(ModelFault::TrialContinuationUnqualified.at(
+                    [id.to_string()],
+                    format!("trial continuation {id:?} requires source control qualification"),
+                ));
             }
         }
         if trial.yield_pairs.is_empty() {
-            return Err(Error::SumoModel(
-                "no source yield relationships in selected junction".to_owned(),
-            ));
+            return Err(ModelFault::TrialWithoutYield
+                .because("no source yield relationships in selected junction".to_owned()));
         }
     }
     let options = TopologyConvertOptions {
@@ -570,16 +571,19 @@ fn source_packages(
         let length = lane.length.to_f64()?;
         let speed_limit = lane.speed.to_f64()?;
         if length <= 0.0 {
-            return Err(Error::SumoModel(format!(
-                "lane {:?} length must be positive, got {length}",
-                lane.id
-            )));
+            return Err(ModelFault::LaneLengthNotPositive.at(
+                [lane.id.to_string()],
+                format!("lane {:?} length must be positive, got {length}", lane.id),
+            ));
         }
         if speed_limit <= 0.0 {
-            return Err(Error::SumoModel(format!(
-                "lane {:?} speed must be positive, got {speed_limit}",
-                lane.id
-            )));
+            return Err(ModelFault::LaneSpeedNotPositive.at(
+                [lane.id.to_string()],
+                format!(
+                    "lane {:?} speed must be positive, got {speed_limit}",
+                    lane.id
+                ),
+            ));
         }
         // 编译器规定路口穿越由 ManeuverPath 独占裁决权：路径链不写 LaneEdge 后继
         // （涉及 internal 边的转移只能由 ManeuverPath 边序承载），因此 successor
@@ -611,7 +615,10 @@ fn source_packages(
         {
             let point = network.location.canonical_point(origin, weld)?;
             let last = points.last_mut().ok_or_else(|| {
-                Error::SumoModel(format!("welded entry lane {:?} has empty shape", lane.id))
+                ModelFault::LaneShapeEmpty.at(
+                    [lane.id.to_string()],
+                    format!("welded entry lane {:?} has empty shape", lane.id),
+                )
             })?;
             source_end_before_weld = Some(*last);
             *last = point;
@@ -689,7 +696,7 @@ fn convert_network_packages_inner(
     if options.regenerate_junction_geometry
         && (options.emit_infeasibility_report || trial.is_some())
     {
-        return Err(Error::SumoModel(
+        return Err(ModelFault::RegenerationNeedsExecutable.because(
             "whole-network junction regeneration requires the executable conversion".to_owned(),
         ));
     }
@@ -2579,7 +2586,11 @@ mod policy_gate_tests {
             ReportSource::unverified_unknown(),
         )
         .expect_err("diagnostic mode must reject unknown route edges");
-        assert!(error.to_string().contains("unknown road edge"), "{error}");
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::RouteEdgeUnknown),
+            "{error}"
+        );
 
         let due_internal = r#"<routes>
   <vehicle id="v1" type="passenger1" depart="28800" departPos="random" arrivalPos="random">
@@ -2595,6 +2606,10 @@ mod policy_gate_tests {
             ReportSource::unverified_unknown(),
         )
         .expect_err("diagnostic mode must reject internal route edges");
-        assert!(error.to_string().contains("internal edge"), "{error}");
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::RouteEdgeInternal),
+            "{error}"
+        );
     }
 }

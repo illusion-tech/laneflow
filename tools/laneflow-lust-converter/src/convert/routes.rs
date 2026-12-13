@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 pub(crate) mod compiled;
 
-use crate::{Error, Result, convert::population::PopulationRecord, sumo::SumoNetwork};
+use crate::{ModelFault, Result, convert::population::PopulationRecord, sumo::SumoNetwork};
 #[cfg(test)]
 use crate::{
     convert::junction::NormalizedTopology,
@@ -130,18 +130,20 @@ fn expand_road_route_with_observer(
     observer: &mut impl RouteObserver,
 ) -> Result<Vec<String>> {
     if road_edge_ids.is_empty() {
-        return Err(Error::SumoModel(
-            "road-level route must contain at least one edge".to_owned(),
-        ));
+        return Err(ModelFault::RouteEmpty
+            .because("road-level route must contain at least one edge".to_owned()));
     }
 
     let start_lanes = lanes_by_edge
         .get(road_edge_ids[0].as_str())
         .ok_or_else(|| {
-            Error::SumoModel(format!(
-                "road route starts on unknown or non-external edge {:?}",
-                road_edge_ids[0]
-            ))
+            ModelFault::RouteStartUnknown.at(
+                [road_edge_ids[0].to_string()],
+                format!(
+                    "road route starts on unknown or non-external edge {:?}",
+                    road_edge_ids[0]
+                ),
+            )
         })?;
     observer.start_lanes(start_lanes);
 
@@ -168,9 +170,10 @@ fn expand_road_route_with_observer(
         }
     }
 
-    Err(Error::SumoModel(format!(
-        "no complete lane-level path for road route {road_edge_ids:?}"
-    )))
+    Err(ModelFault::RouteWithoutLanePath.at(
+        road_edge_ids.iter(),
+        format!("no complete lane-level path for road route {road_edge_ids:?}"),
+    ))
 }
 
 /// #1053：诊断完整入选集合，复用索引但逐条执行生产校验与展开；不跳过或补位。
@@ -251,7 +254,7 @@ fn materialize_path_with_observer(
     observer.materialize_entry(start_lane);
     #[cfg(test)]
     if observer.inject_materialize_failure() {
-        return Err(Error::SumoModel("injected materialize failure".to_owned()));
+        return Err(ModelFault::InjectedFailure.because("injected materialize failure".to_owned()));
     }
     let mut lane_edge_ids = vec![lane_laneflow_id(network, &road_edge_ids[0], start_lane)?];
     let mut current_lane = start_lane;
@@ -260,9 +263,10 @@ fn materialize_path_with_observer(
         let from = &road_edge_ids[edge_index];
         let to = &road_edge_ids[edge_index + 1];
         let options = hops.get(&(from.clone(), to.clone())).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "no ManeuverPath hop from road edge {from:?} to {to:?}"
-            ))
+            ModelFault::RouteHopMissing.at(
+                [from.to_string(), to.to_string()],
+                format!("no ManeuverPath hop from road edge {from:?} to {to:?}"),
+            )
         })?;
 
         let mut chosen: Option<&HopOption> = None;
@@ -281,7 +285,7 @@ fn materialize_path_with_observer(
             }
         }
         let hop = chosen.ok_or_else(|| {
-            Error::SumoModel(format!(
+            ModelFault::RouteHopAmbiguous.at([from.to_string(), to.to_string()], format!(
                 "ambiguous or incomplete ManeuverPath expansion at {from:?} lane {current_lane} -> {to:?}"
             ))
         })?;
@@ -359,14 +363,16 @@ fn validate_known_edges(
 ) -> Result<()> {
     for edge_id in road_edge_ids {
         let edge = network.edge(edge_id).ok_or_else(|| {
-            Error::SumoModel(format!(
-                "DUE vehicle {vehicle_id:?} references unknown road edge {edge_id:?}"
-            ))
+            ModelFault::RouteEdgeUnknown.at(
+                [vehicle_id.to_string(), edge_id.to_string()],
+                format!("DUE vehicle {vehicle_id:?} references unknown road edge {edge_id:?}"),
+            )
         })?;
         if edge.function_internal {
-            return Err(Error::SumoModel(format!(
-                "DUE vehicle {vehicle_id:?} route references internal edge {edge_id:?}"
-            )));
+            return Err(ModelFault::RouteEdgeInternal.at(
+                [vehicle_id.to_string(), edge_id.to_string()],
+                format!("DUE vehicle {vehicle_id:?} route references internal edge {edge_id:?}"),
+            ));
         }
     }
     Ok(())
@@ -387,16 +393,22 @@ pub(crate) fn validate_population_route_edges(
             match roads.get(id.as_str()) {
                 Some(false) => {}
                 Some(true) => {
-                    return Err(Error::SumoModel(format!(
-                        "DUE vehicle {:?} route references internal edge {id:?}",
-                        record.vehicle_id
-                    )));
+                    return Err(ModelFault::RouteEdgeInternal.at(
+                        [record.vehicle_id.to_string(), id.to_string()],
+                        format!(
+                            "DUE vehicle {:?} route references internal edge {id:?}",
+                            record.vehicle_id
+                        ),
+                    ));
                 }
                 None => {
-                    return Err(Error::SumoModel(format!(
-                        "DUE vehicle {:?} references unknown road edge {id:?}",
-                        record.vehicle_id
-                    )));
+                    return Err(ModelFault::RouteEdgeUnknown.at(
+                        [record.vehicle_id.to_string(), id.to_string()],
+                        format!(
+                            "DUE vehicle {:?} references unknown road edge {id:?}",
+                            record.vehicle_id
+                        ),
+                    ));
                 }
             }
         }
@@ -412,9 +424,10 @@ fn lane_laneflow_id(network: &SumoNetwork, edge_id: &str, lane_index: u32) -> Re
         .find(|lane| lane.edge_id == edge_id && lane.index == lane_index && !lane.function_internal)
         .map(crate::sumo::SumoLane::laneflow_id)
         .ok_or_else(|| {
-            Error::SumoModel(format!(
-                "missing external lane edge={edge_id:?} index={lane_index}"
-            ))
+            ModelFault::RouteLaneMissing.at(
+                [edge_id.to_string()],
+                format!("missing external lane edge={edge_id:?} index={lane_index}"),
+            )
         })
 }
 
@@ -527,11 +540,19 @@ mod tests {
         let error =
             super::validate_population_route_edges(&network, &[record("v", &["west", "ghost"])])
                 .expect_err("unknown edge rejected");
-        assert!(error.to_string().contains("unknown road edge"), "{error}");
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::RouteEdgeUnknown, vec!["v", "ghost"])),
+            "{error}"
+        );
         let error =
             super::validate_population_route_edges(&network, &[record("v", &["west", ":J_0"])])
                 .expect_err("internal edge rejected");
-        assert!(error.to_string().contains("internal edge"), "{error}");
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::RouteEdgeInternal, vec!["v", ":J_0"])),
+            "{error}"
+        );
     }
 
     #[test]

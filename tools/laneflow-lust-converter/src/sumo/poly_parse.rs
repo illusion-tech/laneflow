@@ -17,8 +17,7 @@ pub fn parse_parking_polygon_count(xml: &str) -> Result<u64> {
         .filter(|node| node.has_tag_name("poly"))
         .filter(|node| node.attribute("type") == Some("parking"))
         .count();
-    u64::try_from(count)
-        .map_err(|_| Error::SumoModel("parking polygon count overflows u64".to_owned()))
+    u64::try_from(count).map_err(|_| crate::sumo::SourceFault::ParkingCountOverflow.into())
 }
 
 #[cfg(test)]

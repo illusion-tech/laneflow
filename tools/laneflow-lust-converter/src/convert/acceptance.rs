@@ -1047,7 +1047,12 @@ fn rebind_verified_source(
             .iter()
             .find(|pinned| pinned.relative_path == relative_path)
             .map(|pinned| pinned.sha256_hex)
-            .ok_or_else(|| Error::SumoModel(format!("pinned entry missing {relative_path}")))
+            .ok_or_else(|| {
+                crate::ModelFault::PinnedEntryMissing.at(
+                    [relative_path.to_string()],
+                    format!("pinned entry missing {relative_path}"),
+                )
+            })
     };
     // ① net 摘要与记录一致性（None 视为失配）：记录必须描述本次消费字节。
     let net_hex = crate::output::digest::hex_sha256(net_xml.as_bytes());

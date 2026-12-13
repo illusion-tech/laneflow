@@ -8,7 +8,7 @@ use laneflow_compiler::GeometryDirectionProfile;
 use laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS;
 
 use crate::{
-    Error, Result,
+    Error, ModelFault, Result,
     output::{
         emit::junction_regeneration::{
             FixedExternalContact, FullJunctionRegeneration, JunctionReplacement,
@@ -56,7 +56,7 @@ impl NetworkRegenerationSource<'_> {
         ))
         })?;
         if !obligations.is_empty() {
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::YieldObligationsWithoutPlan.because(format!(
                 "whole-network regeneration has {} source yield obligations without a qualified network gate and gap plan; first: {:?}",
                 obligations.len(),
                 obligations[0],
@@ -181,16 +181,29 @@ impl NetworkRegenerationSource<'_> {
     }
 
     fn owner_input(&self, scope: &RegenerationScope, owner: &str) -> Result<JunctionInput<'_>> {
-        let source_id = owner
-            .strip_prefix(SUMO_ID_PREFIX)
-            .ok_or_else(|| invalid(owner, "junction identity has no source namespace"))?;
-        let junction = self
-            .network
-            .junction(source_id)
-            .ok_or_else(|| invalid(owner, "missing source junction"))?;
+        let source_id = owner.strip_prefix(SUMO_ID_PREFIX).ok_or_else(|| {
+            invalid(
+                ModelFault::JunctionNamespaceMissing,
+                owner,
+                "junction identity has no source namespace",
+            )
+        })?;
+        let junction = self.network.junction(source_id).ok_or_else(|| {
+            invalid(
+                ModelFault::SourceJunctionMissing,
+                owner,
+                "missing source junction",
+            )
+        })?;
         let mut input =
             JunctionInput::from_source(self.network, self.topology, self.requests, junction)?
-                .ok_or_else(|| invalid(owner, "missing source road contour"))?;
+                .ok_or_else(|| {
+                    invalid(
+                        ModelFault::SourceContourMissing,
+                        owner,
+                        "missing source road contour",
+                    )
+                })?;
         let paths = &scope.owners[owner].path_ids;
         if input.maneuvers.len() != paths.len()
             || input.maneuvers.iter().any(|maneuver| {
@@ -202,6 +215,7 @@ impl NetworkRegenerationSource<'_> {
             })
         {
             return Err(invalid(
+                ModelFault::RegenerationCoverageIncomplete,
                 owner,
                 "incomplete maneuver and source request coverage",
             ));
@@ -237,7 +251,11 @@ impl NetworkRegenerationSource<'_> {
             }
             let length_m = lane.length.to_f64()?;
             if !length_m.is_finite() || length_m <= 0.0 {
-                return Err(invalid(&lane.id, "invalid arrival lane length"));
+                return Err(invalid(
+                    ModelFault::ArrivalLaneLengthInvalid,
+                    &lane.id,
+                    "invalid arrival lane length",
+                ));
             }
             let within: BTreeSet<_> = road
                 .arrival_stations_mm
@@ -289,13 +307,23 @@ fn keep_clear_of_overlapping_attachments<'a>(
             end.and_then(|end| end.path_ids.first())
                 .and_then(|path| by_path.get(path.as_str()))
                 .copied()
-                .ok_or_else(|| invalid(lane, "missing endpoint maneuver plan"))
+                .ok_or_else(|| {
+                    invalid(
+                        ModelFault::EndpointPlanMissing,
+                        lane,
+                        "missing endpoint maneuver plan",
+                    )
+                })
         };
         let arriving = plan_for(ends.arrivals.as_ref())?;
         let departing = plan_for(ends.departures.as_ref())?;
-        let points = geometry
-            .get(lane)
-            .ok_or_else(|| invalid(lane, "missing shared lane geometry"))?;
+        let points = geometry.get(lane).ok_or_else(|| {
+            invalid(
+                ModelFault::SharedLaneGeometryMissing,
+                lane,
+                "missing shared lane geometry",
+            )
+        })?;
         let Some(([before, after], physical_length)) =
             overlapping_attachments(points, arriving.exit, departing.entry, lane)?
         else {
@@ -305,9 +333,13 @@ fn keep_clear_of_overlapping_attachments<'a>(
         if physical_length <= minimum {
             continue;
         }
-        let length = lengths
-            .get(lane)
-            .ok_or_else(|| invalid(lane, "missing shared lane length"))?;
+        let length = lengths.get(lane).ok_or_else(|| {
+            invalid(
+                ModelFault::SharedLaneLengthMissing,
+                lane,
+                "missing shared lane length",
+            )
+        })?;
         // 在见证重叠的中点两侧预留一条弦的空间。量化与全部使用方仍由终验核对。
         let half = 0.5 * (minimum + 0.002).min(physical_length);
         let midpoint = before.midpoint(after).clamp(half, physical_length - half);
@@ -321,6 +353,9 @@ fn keep_clear_of_overlapping_attachments<'a>(
     Ok(affected)
 }
 
-fn invalid(owner: &str, reason: &str) -> Error {
-    Error::SumoModel(format!("whole-network regeneration {owner:?}: {reason}"))
+fn invalid(fault: ModelFault, owner: &str, reason: &str) -> Error {
+    fault.at(
+        [owner],
+        format!("whole-network regeneration {owner:?}: {reason}"),
+    )
 }
