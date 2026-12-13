@@ -9,6 +9,7 @@ mod catalog;
 mod config;
 mod convert;
 mod error;
+mod lane_checks;
 mod output;
 mod rejection;
 mod source;

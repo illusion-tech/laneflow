@@ -155,6 +155,15 @@ fn run() -> Result<(), String> {
                             .parse()
                             .map_err(|e| format!("invalid junction geometry: {e}"))?;
                     }
+                    Some("--lane-deviation-limit-mm")
+                        if options.lane_deviation_limit_mm.is_none() =>
+                    {
+                        options.lane_deviation_limit_mm = Some(
+                            value()?
+                                .parse()
+                                .map_err(|e| format!("invalid lane deviation limit: {e}"))?,
+                        );
+                    }
                     Some("--skip-source-controls") if !options.skip_source_controls => {
                         options.skip_source_controls = true;
                     }
@@ -168,9 +177,12 @@ fn run() -> Result<(), String> {
                 .and_then(|()| output.flush())
                 .map_err(|e| e.to_string())?;
             eprintln!(
-                "assess-groups: {} of {} source groups converted",
+                "assess-groups: {} of {} source groups converted; {} external lanes read back, largest deviation {} mm, {} newly overlapping lane pairs",
                 report.converted_groups(),
-                report.groups()
+                report.groups(),
+                report.lanes_checked(),
+                report.max_lane_deviation_mm(),
+                report.new_lane_overlaps()
             );
             Ok(())
         }
@@ -219,6 +231,6 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | assess-groups --source-dir <path> [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] [--junction-geometry <regenerated|source>] [--skip-source-controls] | convert --config <path>>"
+    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | assess-groups --source-dir <path> [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] [--junction-geometry <regenerated|source>] [--lane-deviation-limit-mm <mm>] [--skip-source-controls] | convert --config <path>>"
         .to_owned()
 }

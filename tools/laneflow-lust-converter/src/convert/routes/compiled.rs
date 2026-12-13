@@ -69,8 +69,15 @@ pub(crate) fn edge_ordinal(
     revision: &SharedNetworkRevision,
     source: &str,
 ) -> Option<LaneEdgeOrdinal> {
-    let id = derive_canonical_stable_id_v1(EntityKind::LaneEdge, LUST_NAMESPACE, &edge_key(source))
-        .ok()?;
+    edge_ordinal_by_key(revision, &edge_key(source))
+}
+
+/// 按编制键查找发布的车道边。切分得到的片段有各自的键。
+pub(crate) fn edge_ordinal_by_key(
+    revision: &SharedNetworkRevision,
+    key: &str,
+) -> Option<LaneEdgeOrdinal> {
+    let id = derive_canonical_stable_id_v1(EntityKind::LaneEdge, LUST_NAMESPACE, key).ok()?;
     revision.identity().ordinal(LaneEdgeId::from_untyped(id))
 }
 
