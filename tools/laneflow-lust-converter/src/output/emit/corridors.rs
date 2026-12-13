@@ -1,7 +1,8 @@
 //! LuST 平行直线车道共用走廊。只有来源全段与派生中心线吻合时才提供跨越许可。
 
 use super::{EdgeGeometry, LaneCuts, edge_key, edge_ref, geom, re};
-use crate::{Error, Result, output::model::LaneEdge};
+use crate::ModelFault;
+use crate::{Result, output::model::LaneEdge};
 use laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS;
 use std::collections::{BTreeMap, HashMap};
 
@@ -135,10 +136,10 @@ pub(super) fn parallel_groups<'a>(
     let mut roads = BTreeMap::<&str, Vec<&LaneEdge>>::new();
     for edge in edges {
         if !edge.width.is_finite() || edge.width <= 0. {
-            return Err(Error::SumoModel(format!(
-                "lane {:?} has invalid width {}",
-                edge.id, edge.width
-            )));
+            return Err(ModelFault::LaneWidthInvalid.at(
+                [edge.id.to_string()],
+                format!("lane {:?} has invalid width {}", edge.id, edge.width),
+            ));
         }
         if let Some(road) = &edge.road {
             roads.entry(road).or_default().push(edge);

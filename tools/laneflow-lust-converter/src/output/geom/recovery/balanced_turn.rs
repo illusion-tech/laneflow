@@ -1,6 +1,7 @@
 //! 原短内边候选池为空后尝试非单调转弯。相对端点连线表示航向，
 //! 先以两端限角，再平衡横向位移，最后以纵向位移确定弦长。
 use super::*;
+use crate::ModelFault;
 use crate::output::source_shape;
 use source_turn::{bearing, wrapped};
 
@@ -259,7 +260,7 @@ fn offer(
     budget
         .fit
         .take(2 * size)
-        .ok_or_else(|| Error::SumoModel("budget_stopped: source fit".into()))?;
+        .ok_or_else(|| ModelFault::BudgetSourceFit.because("budget_stopped: source fit"))?;
     let Ok(deviation) = source_shape::measure(points, &path, &[]) else {
         return Ok(());
     };

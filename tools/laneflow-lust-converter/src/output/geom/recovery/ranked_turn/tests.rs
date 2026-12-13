@@ -71,13 +71,21 @@ fn depleted_enumeration_still_qualifies_retained_programs_in_remaining_domains()
     let mut zero = budget(0);
     let mut pool = ProposalPool::default();
     let stop = search(&source, ends, 8., fit, &mut zero, &mut pool).unwrap();
-    assert!(stop.to_string().contains("partitions"));
+    assert_eq!(
+        stop.model_fault().map(|(fault, _)| fault),
+        Some(crate::ModelFault::BudgetPartitions),
+        "{stop}"
+    );
     assert_eq!(zero.sampling.0, 32_000_000);
     assert_eq!(zero.fit.0, 32_000_000);
     assert!(pool.programs.is_empty());
     let mut first = budget(Grid::Fixed.size() as u64);
     let stop = search(&source, ends, 8., fit, &mut first, &mut pool).unwrap();
-    assert!(stop.to_string().contains("partitions"));
+    assert_eq!(
+        stop.model_fault().map(|(fault, _)| fault),
+        Some(crate::ModelFault::BudgetPartitions),
+        "{stop}"
+    );
     assert!(!pool.programs.is_empty());
     assert_eq!(first.partitions.0, 0);
 }
@@ -91,13 +99,19 @@ fn a_closed_turn_requires_both_source_fit_and_work_for_qualification() {
         source_to_curve_estimate_m: 1.5,
     };
     let mut pool = ProposalPool::default();
-    for (samples, distances, domain) in [(0, 32_000_000, "sampling"), (32_000_000, 0, "source fit")]
-    {
+    for (samples, distances, domain) in [
+        (0, 32_000_000, crate::ModelFault::BudgetSampling),
+        (32_000_000, 0, crate::ModelFault::BudgetSourceFit),
+    ] {
         let mut work = budget(320);
         work.sampling.0 = samples;
         work.fit.0 = distances;
         let stop = search(&source, ends, 8., generous, &mut work, &mut pool).unwrap();
-        assert!(stop.to_string().contains(domain));
+        assert_eq!(
+            stop.model_fault().map(|(fault, _)| fault),
+            Some(domain),
+            "{stop}"
+        );
         assert!(pool.programs.is_empty());
     }
     let mut work = budget(320);

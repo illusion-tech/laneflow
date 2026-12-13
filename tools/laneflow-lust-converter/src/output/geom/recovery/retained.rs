@@ -309,6 +309,10 @@ mod tests {
             );
         }
         let error = paths(&straight, [None; 2], &mut Units(514)).unwrap_err();
-        assert!(error.to_string().contains("budget_stopped: sampling"));
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::BudgetSampling),
+            "{error}"
+        );
     }
 }

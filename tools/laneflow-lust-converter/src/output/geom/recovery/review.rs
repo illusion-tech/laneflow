@@ -1,5 +1,6 @@
 //! 所有短边候选共用一次稠密来源基准与同一份资格预算。
 use super::*;
+use crate::ModelFault;
 use crate::output::source_shape::{self, Deviation, MAX_ANCHOR_M, MAX_DEVIATION_M};
 
 mod endpoint;
@@ -41,7 +42,7 @@ pub(in crate::output) fn observe_reviews<T>(run: impl FnOnce() -> T) -> (T, Revi
 }
 
 fn review_stopped() -> Error {
-    Error::SumoModel("review_budget_stopped: source fit".into())
+    ModelFault::ReviewBudgetSourceFit.because("review_budget_stopped: source fit")
 }
 
 struct Checked {
@@ -486,8 +487,10 @@ impl<'a> Review<'a> {
             }
         }
         if added.is_empty() && !sparse.is_empty() {
-            let slots_exhausted =
-                || Error::SumoModel("review_budget_stopped: internal candidate slots".into());
+            let slots_exhausted = || {
+                ModelFault::ReviewBudgetCandidateSlots
+                    .because("review_budget_stopped: internal candidate slots")
+            };
             if self.remaining == 0 {
                 return Err(combine_stops(stopped, Some(slots_exhausted())).unwrap());
             }
@@ -948,7 +951,11 @@ mod tests {
             1
         );
         let error = run(std::iter::repeat_with(rejected).take(8).collect()).unwrap_err();
-        assert!(error.to_string().contains("internal candidate slots"));
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::ReviewBudgetCandidateSlots),
+            "{error}"
+        );
     }
 
     #[test]

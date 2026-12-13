@@ -1,6 +1,7 @@
 //! #1107：固定参数网格上的量化弦状态搜索；不进入生产采样。
 
 use super::*;
+use crate::ModelFault;
 
 const STEPS: usize = 512;
 const STATE_LIMIT: usize = 65_536;
@@ -330,7 +331,7 @@ impl GridSearch {
 
     fn fail(&mut self, reason: &'static str) -> Error {
         self.stop = Some(reason);
-        Error::SumoModel(format!("S1 网格研究预算停止：{reason}"))
+        ModelFault::S1Budget.because(format!("S1 网格研究预算停止：{reason}"))
     }
 
     fn reserve_work(&mut self, amount: u64) -> Result<()> {
@@ -648,7 +649,7 @@ fn sample(
         let frame = &mut state.frames[index];
         let Some(path) = frame.paths.get(frame.next) else {
             state.failed_at = Some(index);
-            return Err(Error::SumoModel(format!("S1 网格代表耗尽：cubic {index}")));
+            return Err(ModelFault::S1Exhausted.because(format!("S1 网格代表耗尽：cubic {index}")));
         };
         let rank = frame.next;
         let params = path

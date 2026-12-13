@@ -1,5 +1,6 @@
 //! #1093：固定 cubic 的扫描复用、精确去重与有界前缀回溯；仅用于测试研究。
 
+use crate::ModelFault;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,7 +145,7 @@ impl Search {
     fn truncate(&mut self, reason: &'static str) -> Error {
         self.truncated = true;
         self.truncation_reason = Some(reason);
-        Error::SumoModel(format!("S1 研究预算截断：{reason}"))
+        ModelFault::S1Budget.because(format!("S1 研究预算截断：{reason}"))
     }
 }
 

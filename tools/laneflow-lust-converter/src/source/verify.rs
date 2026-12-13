@@ -465,7 +465,12 @@ pub(crate) fn read_verified(verified: &VerifiedSourceSet, relative_path: &str) -
         .files
         .iter()
         .find(|file| file.relative_path == relative_path)
-        .ok_or_else(|| Error::SumoModel(format!("verified set missing {relative_path}")))?;
+        .ok_or_else(|| {
+            crate::ModelFault::VerifiedFileMissing.at(
+                [relative_path],
+                format!("verified set missing {relative_path}"),
+            )
+        })?;
     let bytes = std::fs::read(&file.absolute_path).map_err(|source| Error::Io {
         path: file.absolute_path.clone(),
         source,
@@ -478,8 +483,12 @@ pub(crate) fn read_verified(verified: &VerifiedSourceSet, relative_path: &str) -
             actual,
         });
     }
-    String::from_utf8(bytes)
-        .map_err(|_| Error::SumoModel(format!("verified {relative_path} is not UTF-8")))
+    String::from_utf8(bytes).map_err(|_| {
+        crate::ModelFault::VerifiedFileNotUtf8.at(
+            [relative_path],
+            format!("verified {relative_path} is not UTF-8"),
+        )
+    })
 }
 
 /// 诊断清单模式的已验证输入（#253 R2）：`prepare_verified_lust_inputs`
@@ -727,12 +736,14 @@ mod read_verified_tests {
         let snapshot = snapshot_with(&root, "scenario/lust.net.xml", b"<net/>");
         let error = read_verified(&snapshot, "scenario/tll.static.xml")
             .expect_err("unverified file must not be consumed");
-        match error {
-            Error::SumoModel(message) => {
-                assert!(message.contains("scenario/tll.static.xml"), "{message}");
-            }
-            other => panic!("unexpected error: {other}"),
-        }
+        assert_eq!(
+            error.model_fault(),
+            Some((
+                crate::ModelFault::VerifiedFileMissing,
+                vec!["scenario/tll.static.xml"]
+            )),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

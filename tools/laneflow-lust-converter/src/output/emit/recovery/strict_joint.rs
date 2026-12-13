@@ -1,6 +1,7 @@
 //! 初次整件读回出现分支反证时，只从当时已经通过逐边资格的普通严格池改选。
 
 use super::*;
+use crate::ModelFault;
 use geom::recovery::Candidate;
 
 #[derive(Default)]
@@ -131,7 +132,10 @@ impl StrictJoint {
             let mut mutable = BTreeSet::new();
             for name in pair {
                 let &id = ids.get(name.as_str()).ok_or_else(|| {
-                    Error::SumoModel(format!("{name}: missing strict branch participant"))
+                    ModelFault::StrictParticipantMissing.at(
+                        [name.to_string()],
+                        format!("{name}: missing strict branch participant"),
+                    )
                 })?;
                 let Some(saved) = self.original.get(id) else {
                     continue;
@@ -145,7 +149,10 @@ impl StrictJoint {
                             && saved.pool.iter().any(|p| same(c, p))
                     })
                     .ok_or_else(|| {
-                        Error::SumoModel(format!("{id}: missing original strict selection"))
+                        ModelFault::StrictSelectionMissing.at(
+                            [id.to_string()],
+                            format!("{id}: missing original strict selection"),
+                        )
                     })?;
                 if saved
                     .pool
@@ -157,7 +164,7 @@ impl StrictJoint {
                 }
             }
             if mutable.is_empty() {
-                return Err(Error::SumoModel(format!(
+                return Err(ModelFault::StrictBranchRejected.because(format!(
                     "strict branch recovery {pair:?}: retained_pool_rejected: no alternative strict program"
                 ))
                 .rejected(

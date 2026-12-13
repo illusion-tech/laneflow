@@ -1,6 +1,7 @@
 //! 保持焊接点与端点切向的内部边几何恢复，使用与参考发射相同的规范坐标。
 
 use super::*;
+use crate::ModelFault;
 pub(in crate::output) mod arrival;
 mod balanced_turn;
 mod biarc;
@@ -112,12 +113,12 @@ impl SearchBudget {
     fn partition(&mut self) -> Result<()> {
         self.partitions
             .take(1)
-            .ok_or_else(|| Error::SumoModel("budget_stopped: partitions".into()))
+            .ok_or_else(|| ModelFault::BudgetPartitions.because("budget_stopped: partitions"))
     }
 
     fn fit(&mut self, controls: &[Control], source: &[Vec3]) -> Result<quality::Fit> {
         quality::fit(controls, source, &mut self.fit)
-            .ok_or_else(|| Error::SumoModel("budget_stopped: source fit".into()))
+            .ok_or_else(|| ModelFault::BudgetSourceFit.because("budget_stopped: source fit"))
     }
 }
 
@@ -129,7 +130,7 @@ impl Units {
 
     fn sample(&mut self, n: u64) -> Result<()> {
         self.take(n)
-            .ok_or_else(|| Error::SumoModel("budget_stopped: sampling".into()))
+            .ok_or_else(|| ModelFault::BudgetSampling.because("budget_stopped: sampling"))
     }
 }
 
@@ -881,7 +882,9 @@ impl ReviewPolicy<'_> {
 
 fn combine_stops(previous: Option<Error>, current: Option<Error>) -> Option<Error> {
     match (previous, current) {
-        (Some(previous), Some(current)) => Some(Error::SumoModel(format!("{previous}; {current}"))),
+        (Some(previous), Some(current)) => {
+            Some(ModelFault::BudgetStopsCombined.because(format!("{previous}; {current}")))
+        }
         (previous, current) => previous.or(current),
     }
 }
@@ -910,7 +913,9 @@ fn search(
             budget
                 .sampling
                 .take((SCAN_STEPS + 1) as u64)
-                .ok_or_else(|| Error::SumoModel("budget_stopped: tangent scan".into()))?;
+                .ok_or_else(|| {
+                    ModelFault::BudgetTangentScan.because("budget_stopped: tangent scan")
+                })?;
             let (table, _) = scan(&BezierSpan {
                 a: c[0],
                 c1: c[1],

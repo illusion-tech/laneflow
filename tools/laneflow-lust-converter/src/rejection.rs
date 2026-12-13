@@ -75,6 +75,10 @@ pub enum RejectionCode {
     AttachmentUnavailable,
     /// 局部试编选择的路口或机动不成立。
     TrialSelection,
+    /// 形状恢复用完了搜索额度。
+    RecoveryBudget,
+    /// 发布的连接没有通过路面与扫掠核验。
+    ConnectorCertification,
     /// 转换器自身的一致性检查没有通过，或调用方式不成立。
     ConverterInvariant,
     /// 其余校验阶段的拒绝，阶段见报错文字。
@@ -120,6 +124,8 @@ impl RejectionCode {
             Self::SourceDemand => "LF-LUST-SOURCE-DEMAND",
             Self::AttachmentUnavailable => "LF-LUST-ATTACHMENT-UNAVAILABLE",
             Self::TrialSelection => "LF-LUST-TRIAL-SELECTION",
+            Self::RecoveryBudget => "LF-LUST-RECOVERY-BUDGET",
+            Self::ConnectorCertification => "LF-LUST-CONNECTOR-CERTIFICATION",
             Self::ConverterInvariant => "LF-LUST-CONVERTER-INVARIANT",
             Self::Validation => "LF-LUST-VALIDATION",
             Self::Unclassified => "LF-LUST-UNCLASSIFIED",
@@ -255,6 +261,8 @@ mod tests {
             RejectionCode::SourceDemand,
             RejectionCode::AttachmentUnavailable,
             RejectionCode::TrialSelection,
+            RejectionCode::RecoveryBudget,
+            RejectionCode::ConnectorCertification,
             RejectionCode::ConverterInvariant,
             RejectionCode::Validation,
             RejectionCode::Unclassified,

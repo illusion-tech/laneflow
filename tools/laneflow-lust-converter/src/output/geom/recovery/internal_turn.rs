@@ -1,6 +1,7 @@
 //! 固定水平端点和端弦方向，在单向转弯中分配各条弦长。
 //! 弦长由最短长度和额外延伸量组成。每组可行延伸量的向量和等于剩余端点位移。
 use super::*;
+use crate::ModelFault;
 
 const MIN_LENGTH: f64 = 0.1017;
 const MAX_ITERATIONS: usize = 18;
@@ -210,7 +211,7 @@ impl Headings {
 pub(super) fn directed(a: &[Vec3], b: &[Vec3], samples: u32, budget: &mut Units) -> Result<f64> {
     budget
         .take((a.len() - 1) as u64 * (b.len() - 1) as u64 * u64::from(samples + 1))
-        .ok_or_else(|| Error::SumoModel("budget_stopped: source fit".into()))?;
+        .ok_or_else(|| ModelFault::BudgetSourceFit.because("budget_stopped: source fit"))?;
     let mut worst = 0.0_f64;
     for window in a.windows(2) {
         for k in 0..=samples {

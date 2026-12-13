@@ -1,5 +1,6 @@
 //! 将原连接的通行权与实际信号相位、同相来车及内门占用证据绑定。
 
+use crate::ModelFault;
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
@@ -55,12 +56,14 @@ fn bind_arms<'a>(
             .filter(|controller| controller.group_ids.contains(&arm.signal_group_id))
             .ok_or_else(|| {
                 invalid(
+                    ModelFault::SourceSignalEvidence,
                     path,
                     "source arm signal group does not belong to its controller",
                 )
             })?;
         if controller.phases.len() != arm.phase_green_authority.len() {
             return Err(invalid(
+                ModelFault::SourceSignalEvidence,
                 path,
                 "source arm does not cover the controller's phases",
             ));
@@ -83,6 +86,7 @@ fn bind_arms<'a>(
                 (Some("red"), None) => PhaseAspect::Red,
                 _ => {
                     return Err(invalid(
+                        ModelFault::SourceSignalEvidence,
                         path,
                         &format!(
                             "source green authority does not match the adopted lamp in phase {:?}",
@@ -93,6 +97,7 @@ fn bind_arms<'a>(
             };
             if matching.next().is_some() {
                 return Err(invalid(
+                    ModelFault::SourceSignalEvidence,
                     path,
                     &format!("duplicate group state in phase {:?}", phase.id),
                 ));
@@ -114,6 +119,7 @@ fn bind_arms<'a>(
             .is_some()
         {
             return Err(invalid(
+                ModelFault::SourceSignalEvidence,
                 path,
                 "duplicate source phase authority for maneuver",
             ));
@@ -191,7 +197,7 @@ fn permissive_green(
         subject.source.controller_id, subject.source.link_index,
     );
     let Some(requests) = requests else {
-        return invalid(path, &reason)
+        return invalid(ModelFault::PermissiveGreenUnqualified, path, &reason)
             .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()]);
     };
     let continuation = requests.source_continuation(path);
@@ -261,7 +267,8 @@ fn permissive_green(
         }
         SourceContinuationEvidence::Absent => {}
     }
-    invalid(path, &reason).rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()])
+    invalid(ModelFault::PermissiveGreenUnqualified, path, &reason)
+        .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()])
 }
 
 #[cfg(test)]

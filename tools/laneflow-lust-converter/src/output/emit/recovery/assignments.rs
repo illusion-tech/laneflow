@@ -1,4 +1,5 @@
 use super::*;
+use crate::ModelFault;
 
 const MAX_ASSIGNMENTS: usize = 256;
 
@@ -96,7 +97,7 @@ impl AssignmentBudget {
             return Err(error);
         }
         if self.used == MAX_ASSIGNMENTS {
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::AssignmentBudget.because(format!(
                 "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, source shape recovery remains unvisited; {error}"
             )));
         }
@@ -193,7 +194,8 @@ fn select_component<'a>(
         component.failed.len(),
         component.failed
     );
-    let reject = |why: &str| Error::SumoModel(format!("{context}; {why}"));
+    let reject =
+        |why: &str| ModelFault::RecoveryComponentRejected.because(format!("{context}; {why}"));
     let supported = |component: &Component<'_>| {
         let has_external = component.failed.iter().any(|id| !internal.contains(*id));
         let limited_to_pair =
@@ -572,9 +574,10 @@ fn pairing_neighbors<'a, T>(
         // 两端完整邻域所需的新缺边没有池。不能裁掉它或重新搜索。
         if let Some(id) = component.failed.difference(&retained).next() {
             budget.stop = Stop::PairingUnavailable;
-            return Err(Error::SumoModel(format!(
-                "paired recovery needs additional failed neighbors: {id}"
-            )));
+            return Err(ModelFault::PairedNeedsNeighbors.at(
+                [id.to_string()],
+                format!("paired recovery needs additional failed neighbors: {id}"),
+            ));
         }
         return Err(mismatch("paired recovery", "candidate pool order"));
     }
@@ -666,7 +669,7 @@ fn select_pairings<'a, T>(
         result
     };
     let assignment_stopped = |error: &Error| {
-        Error::SumoModel(format!(
+        ModelFault::AssignmentBudget.because(format!(
             "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, mixed pairings remain unvisited; {error}"
         ))
     };
@@ -776,7 +779,7 @@ fn select_pairings<'a, T>(
             if !has_next {
                 if let Some(reason) = last_missing {
                     budget.stop = Stop::PairingUnavailable;
-                    return Err(Error::SumoModel(format!(
+                    return Err(ModelFault::PairingUnavailable.because(format!(
                         "pairing_unavailable: {unavailable}/{checked} subsets lack a complete neighborhood; {reason}"
                     )));
                 }
@@ -787,7 +790,7 @@ fn select_pairings<'a, T>(
                 return Err(assignment_stopped(&error));
             }
             budget.stop = Stop::Other;
-            return Err(Error::SumoModel(format!(
+            return Err(ModelFault::PairingBudget.because(format!(
                 "pairing_budget_stopped: checked {checked}/{MAX_PAIRING_SUBSETS} subsets, {unavailable} unavailable, mixed pairings remain unvisited; {error}"
             )));
         }
@@ -935,14 +938,15 @@ pub(super) fn qualify_joint<'a>(
         violations: &trial.violations,
     };
     qualify.select(geometry, component, &trial.pools, |why| {
-        Error::SumoModel(format!(
-            "strict branch recovery {:?}: {why}",
-            trial.violations
-        ))
-        .rejected(
-            crate::RejectionCode::RecoveryExhausted,
-            std::iter::empty::<String>(),
-        )
+        ModelFault::StrictBranchRejected
+            .because(format!(
+                "strict branch recovery {:?}: {why}",
+                trial.violations
+            ))
+            .rejected(
+                crate::RejectionCode::RecoveryExhausted,
+                std::iter::empty::<String>(),
+            )
     })
 }
 

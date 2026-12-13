@@ -1,5 +1,6 @@
 //! 各端沿给定方向开始用等长小弦转向，再以中间的一条弦连接。
 use super::*;
+use crate::ModelFault;
 
 #[derive(Clone, Copy)]
 struct Ramp {
@@ -74,9 +75,9 @@ pub(super) fn paths(
             length,
         };
         let mut through = |supports: &[(Vec3, f64)]| {
-            work.partitions
-                .take(1)
-                .ok_or_else(|| Error::SumoModel("paired_budget_stopped: partitions".into()))?;
+            work.partitions.take(1).ok_or_else(|| {
+                ModelFault::PairedBudgetPartitions.because("paired_budget_stopped: partitions")
+            })?;
             let mut from = first;
             let mut path = vec![first.0];
             for &to in supports.iter().chain([&last]) {
