@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-agent-development-guide"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-04"
+revised_date = "2026-12-14"
 summary = "规定 Agent 开发工作流与交付要求。"
 scope = "使用 AI Agent 参与 LaneFlow 的设计、开发、测试、文档和治理工作"
 +++
@@ -61,7 +61,8 @@ Agent 不得用实现方便、临时用途或 G1 不适用自行豁免。
 `Agent-Run: <run_id>`，初始化与完整流程见 `.agents/skills/laneflow-agent-telemetry/SKILL.md`。
 不要用 `Co-authored-by` 或 `Made-with:` 标注工具或模型。`Model` 须使用实际模型对应的已登记规范 ID，`Harness`
 须使用实际产品与入口对应的已登记 `<发布者>/<产品>/<入口形态>`；别名、模糊名称和
-未知 ID 均拒绝。登记与目录更新见 `docs/reference/commit-convention.md` 第 6.1、6.2 节。
+未知 ID 均拒绝。提交前可按 `.agents/skills/laneflow-governance/SKILL.md` 核对身份，
+无需启用遥测。登记与目录更新见 `docs/reference/commit-convention.md` 第 6 节。
 
 修改 Rust 代码时还应读取 `docs/reference/rust-code-style.md`。其中无法由 `rustfmt`
 表达的规则只约束本次触及范围；不得在无关功能 PR 中顺带重排历史格式。

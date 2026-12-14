@@ -97,7 +97,40 @@ footer 使用 `Refs: #<id>`；标题带 `!` 时必须有 `BREAKING CHANGE:`。�
 取值非空，`Harness:` 的下一行就是 `Model:`。`Model` 填提交时实际模型对应的已登记规范 ID，
 不要照抄工具自动生成的值。`Harness` 填实际产品与入口对应的已登记
 `<发布者>/<产品>/<入口形态>`；CLI/TUI、Web、Desktop、IDE 扩展与完整 IDE 分别登记。
-别名、模糊名称和未知 ID 均拒绝，登记规则见 `docs/reference/commit-convention.md` 第 6.1、6.2 节。
+别名、模糊名称和未知 ID 均拒绝，登记与升级见 `docs/reference/commit-convention.md` 第 6 节。
+
+### 提交前核对身份
+
+只核对身份时，无论遥测开关如何，都可以用 [ART 0.6.0 的离线查询][art-identity]。
+无需初始化、读取日志、启动 Run、克隆 ART 或另行下载目录。下面用 MiniMax Code
+演示。实际提交时将示例替换为已核实的入口和模型。
+
+```powershell
+art --json registry lookup --harness "MiniMax Code" --model MiniMax-M4
+art --json registry check --harness minimax/minimax-code/desktop --model minimax/MiniMax-M4
+```
+
+1. 按需查执行框架、模型或两者。`lookup` 成功只说明查询完成。分别看 `match` 和
+   `candidates`，有 `refine` 时缩小查询范围。即便提示、短名或别名只命中一项，也要
+   核对主会话实际入口和提交时的实际模型后才用第二条命令。`Codex` 有多个入口，
+   Desktop 调用终端仍属 Desktop。不能由产品、模型系列、子 Agent 或请求次数推定归属。
+2. `check` 只校验各 ID 在本机目录中的精确拼写与登记状态。要求退出码为 `0` 且
+   各项 `valid: true`。退出码 `2` 时读标准错误中的校验详情，`1` 表示运行失败。
+   它不证明两个 ID 的实际组合、采集能力或提交合规。归属不明时先核实，不代选。
+3. 对照返回的 `registry_version` 和本工作树 `Cargo.lock` 中的 `agent-run-registry`。
+   未安装、版本过旧、查询失败或目录版本不同时，直接用已缓存的锁定依赖离线核对
+   拟提交的完整说明（含 trailer）。可从该 crate 的 `data/` 查原始登记值。
+   下面的 `$messageFile` 指向拟提交的说明文件。
+
+   ```powershell
+   cargo run --offline --locked -p xtask -- check-commit-message-file "$messageFile"
+   ```
+
+   缺依赖时先按仓库流程准备锁定依赖。最终以本工作树的 `xtask`、`commit-msg` 和
+   CI 为准。新 CLI 认可但锁定目录拒绝时，按提交规范 §6.3 登记或升级，不自动改写
+   ID、跳过 hook 或放宽校验。
+
+### 提交格式与本地设置
 
 ```text
 <type>[optional scope][optional !]: <description>
@@ -139,3 +172,5 @@ git config core.hooksPath .githooks
 - 更新了哪些文档或 GitHub 模板
 - PR 合并路径（默认 Merge Queue）与 `H_pr` / `H_mg` 检查
 - 还有哪些必须在 GitHub 上手动完成的设置
+
+[art-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/SKILL.md#check-identity-offline

@@ -8,7 +8,7 @@ description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查
 本 Skill 只写 LaneFlow 的约定和容易出错的要点。命令的完整参数与前置核对以 ART
 自带的 Skill 为准：
 
-- [ART Skill][art-skill]（面向 `art 0.5.2`）、[导入指南][art-ingestion]、
+- [ART Skill][art-skill]（面向 `art 0.6.0`）、[导入指南与来源索引][art-ingestion]、
   [核对指南][art-reconciliation]
 - `docs/design/agent-run-telemetry.md`：数据契约、Agent 运行的边界、工作项关联、
   `run_id` 语法、脱敏要求与仓库边界
@@ -33,11 +33,14 @@ git config --bool --get laneflow.telemetry.enabled
 开关存在 `<git-common-dir>/config`，不入仓，主工作树与所有 `git worktree add`
 子工作树共享。
 
-| 结果 | 处理 |
-| :--- | :--- |
-| `true` | 按第 2 节确认环境就绪，再按第 3 节记录 Agent 运行 |
-| `false` | 静默跳过，不再询问 |
-| 未设置（退出码 `1`） | 按下文询问；不得默认跳过，也不得擅自开启 |
+| 结果                 | 处理                                              |
+| :------------------- | :------------------------------------------------ |
+| `true`               | 按第 2 节确认环境就绪，再按第 3 节记录 Agent 运行 |
+| `false`              | 静默跳过，不再询问、初始化、读日志、记录或发布    |
+| 未设置（退出码 `1`） | 按下文询问；不得默认跳过，也不得擅自开启          |
+
+只核对提交身份时按 `.agents/skills/laneflow-governance/SKILL.md` 操作。目录查询
+与预检独立于遥测开关，不授予读取会话或写入数据的权限。
 
 **询问时一次说清三点：**
 
@@ -64,23 +67,24 @@ git config --bool --get laneflow.telemetry.enabled
    `<workspace-parent>/laneflow-agent-runs`），还是使用开发人员指定的本机或私有仓。
 2. **发布方式**（`git config laneflow.telemetry.publish`）：
 
-   | 值 | 适用 | 发布 |
-   | :--- | :--- | :--- |
-   | `pr` | 公开数据仓 | `art publish --via pr --auto-merge`：开出数据 PR 并打开它的自动合并开关，数据仓的检查通过后经合并队列合入 |
-   | `push` | 私有仓 | `art publish --via push`：校验通过后直接推送到数据仓的默认分支 |
-   | `local` | 只在本机保存 | 不调用 `art publish` |
+| 值      | 适用         | 发布                                                                                                      |
+| :------ | :----------- | :-------------------------------------------------------------------------------------------------------- |
+| `pr`    | 公开数据仓   | `art publish --via pr --auto-merge`：开出数据 PR 并打开它的自动合并开关，数据仓的检查通过后经合并队列合入 |
+| `push`  | 私有仓       | `art publish --via push`：校验通过后直接推送到数据仓的默认分支                                            |
+| `local` | 只在本机保存 | 不调用 `art publish`                                                                                      |
 
 然后依次执行：
 
-1. **安装 `art`**：`art --version` 要求不低于 `0.5.2`，第 3.5 节的待定计数按该版本说明。
-   未安装或版本较旧时：
+1. **核对工具版本**。用 `art --version` 确认本机版本。下文命令需要 `0.6.0` 或
+   支持相同参数的更新版本。未安装或版本较旧时可安装已验收版本。已有旧版时，
+   可用 `--root` 单独安装并指定新程序路径，避免覆盖原有工具。
 
    ```powershell
-   cargo install agent-run-tracker --version 0.5.2 --locked
+   cargo install agent-run-tracker --version '=0.6.0' --locked
    ```
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
-   Release。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.5.2` 标签
+   [Release][art-release]。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.6.0` 标签
    指向的提交再安装。`0.5` 起只读写 Schema 3：由 `0.4` 开始、尚未结束的 Run，先按
    [ART 的转换说明][art-schema-v3]转换为 Schema 3 再继续写入。
 2. **准备数据仓**：目录不存在时克隆
@@ -110,39 +114,48 @@ git config --bool --get laneflow.telemetry.enabled
 边界只依据工作项、执行框架会话身份，以及续接、分叉、子 Agent 等能从记录核对的事实
 划定，不依据“开始了新一轮工作”这类判断（契约 [§2.2][contract-run-boundaries]）：
 
-| 情形 | 处理 |
-| :--- | :--- |
-| 同一执行框架会话继续处理同样的工作项 | 沿用当前 Run；等待回复多久都不切分 |
-| 执行框架会话改为处理其他工作项 | 结束当前 Run，开新 Run；之后回到原工作项也开新 Run |
-| 开工时确定一起处理的一批工作项 | 一个 Run 关联这一批工作项，按第 3.3 节声明 |
+| 情形                                                       | 处理                                               |
+| :--------------------------------------------------------- | :------------------------------------------------- |
+| 同一执行框架会话继续处理同样的工作项                       | 沿用当前 Run；等待回复多久都不切分                 |
+| 执行框架会话改为处理其他工作项                             | 结束当前 Run，开新 Run；之后回到原工作项也开新 Run |
+| 开工时确定一起处理的一批工作项                             | 一个 Run 关联这一批工作项，按第 3.3 节声明         |
 | 上下文用尽后，由执行框架记录为接续上一会话的新执行框架会话 | 沿用当前 Run，各执行框架会话的文件按各自的区间导入 |
-| 人另开新的执行框架会话继续同一工作项 | 开新 Run |
-| 分叉出的执行框架会话 | 开新 Run |
-| 执行框架会话内的子 Agent | 并入主 Run，不另开 |
-| 同一 Run 中从调研转为实现 | 不切分，`--role` 保持开工时的值 |
+| 人另开新的执行框架会话继续同一工作项                       | 开新 Run                                           |
+| 分叉出的执行框架会话                                       | 开新 Run                                           |
+| 执行框架会话内的子 Agent                                   | 并入主 Run，不另开                                 |
+| 同一 Run 中从调研转为实现                                  | 不切分，`--role` 保持开工时的值                    |
+| 同一执行框架会话只切换模型或 `effort`                      | 不切分，提交时重新核对主会话模型                   |
 
 Run 结束后不再续写；之后再处理同一工作项，开新 Run。
 
 ### 3.2 开工
 
-1. **记录采集起点**，在启动 Run 之前完成。执行 `art run start` 的那个请求本身属于本
-   Run，且早于 Run 的起点，所以起点不能用 Run 的开始时间代替：
+1. **查询本机能力**。按治理 Skill 核实主会话入口，将规范 ID 赋给 `$harness`。
 
-   | 来源 | 起点 |
-   | :--- | :--- |
-   | Claude Code | 本 Run 首条提示的时间；这条提示同时涉及上一个 Run 的收尾时，取经核对的本 Run 首个请求开始时间 |
-   | Antigravity | 首个请求的 `step_index` 或时间 |
-   | Codex Desktop | 首个请求的原生 ordinal |
+   ```powershell
+   art --json ingest capabilities --harness "$harness"
+   ```
 
-2. **确定 `--harness-version`**。Claude Code 取本会话转录中最后一条带 `version` 的
-   记录，即会话引擎版本；不用 Desktop 应用版本，也不用 `claude --version`（它报告
-   安装的 CLI，可能与 Desktop 会话的引擎不同）。
-3. **启动**：`active` 为 `null` 时才启动，保存返回的 `run_id`。开工时已知的每个工作项
-   各给一个 `--task`：
+   核对 `art_version`、`registry_version` 和 `harness_id`。成功返回
+   `supported: false` 时转第 4 节，跳过来源选择和预览。未登记或拼写不规范时按提交规范
+   §6 核对，工具过旧或查询失败时按第 2 节处理，均不据此建单。
+   `supported: true` 只说明本机工具支持读取某些格式，不会查找文件或证明日志可用。
+2. **保存采集起点**。按实际格式选择 `sources` 中的一项，结合 `required_args`、
+   `ranges`、`guidance` 和[对应来源说明][art-ingestion]，在 `run start` 前保存
+   本 Run 首个请求在来源中的位置。执行 `run start` 的请求本身已属本 Run，不能
+   拿 `started_at_ms` 代替起点。只访问已获准且核实属于当前执行框架会话的文件。
+   文件不可用时跳过预览和导入，记录缺口，不借用其他会话。
+3. **预览并核对版本**。可在启动 Run 前按第 3.5 节预览已核实的区间。按来源的
+   `version_source` 和 `identity.harness_version` 核对本会话引擎版本。值为
+   `null` 时查看 `identity.version_reason`，无可靠证据就省略 `--harness-version`，
+   不用客户端、另装的 CLI 或协议版本代填。
+4. **启动**。先核对所在工作树和数据仓，`active` 为 `null` 时才启动，保存返回的
+   `run_id`。已有活跃 Run 时核对身份与工作项，有冲突就停止遥测操作。
+   开工时已知的每个工作项各给一个 `--task`。
 
    ```powershell
    art --json run status
-   art --json run start --task gh:illusion-tech/laneflow#<issue> [--task gh:illusion-tech/laneflow#<issue> ...] --role <implementation|review|research|verification|triage> --harness <harness_id> --harness-version <version>
+   art --json run start --task gh:illusion-tech/laneflow#<issue> [--task gh:illusion-tech/laneflow#<issue> ...] --role <implementation|review|research|verification|triage> --harness <harness_id> [--harness-version <version>]
    ```
 
    开工时还没有对应的 Issue 时，可以先不带 `--task` 启动，按第 3.3 节补充关联。
@@ -164,7 +177,9 @@ Run 结束后不再续写；之后再处理同一工作项，开新 Run。
 
 ### 3.4 提交
 
-在 trailer 段的 `Model:` 之后、`Refs:` / `Closes:` 之前写 `Agent-Run:`，提交后关联：
+按治理 Skill 重新核对提交时主会话的入口与实际模型，不从预览结果自动选取。
+有已核实的 Run 时，在 trailer 段的 `Model:` 之后、`Refs:` / `Closes:` 之前写
+`Agent-Run:`，提交后关联。无 Run 时省略这行。
 
 ```text
 Harness: <已登记规范 ID>
@@ -181,29 +196,49 @@ rebase 后提交 ID 改变时，对新提交再关联一次。
 
 ### 3.5 导入与收尾
 
-按 [导入指南][art-ingestion]先预览，再以相同的区间与选项导入。只导入本 Run 的区间；
-同一执行框架会话承载多个 Run 时遵守 `docs/design/agent-run-telemetry.md` 的边界规则，
-不得整文件导入。
+按[导入指南][art-ingestion]固定本 Run 的上下界。保留原文件及累计基线，区间预览
+也可能读取前缀。一个执行框架会话承载多个 Run 时，各区间不得重叠，不得整文件导入。
 
-| 来源 | 区间参数 | 下界 |
-| :--- | :--- | :--- |
-| Claude Code | `--since-ms` / `--until-ms`（按请求起点选择，回复与工具随请求归属） | 3.2 记录的起点 |
-| Codex Desktop | `--from-ordinal` / `--to-ordinal` | 3.2 记录的 ordinal |
-| Antigravity | `--from-step` / `--to-step` 或 `--since-ms` / `--until-ms` | 3.2 记录的 step 或时间 |
+下面两种预览展示不同的区间单位，按实际来源选用。
+
+```powershell
+art --json ingest inspect mcode --file "$log" --since-ms "$start" --until-ms "$end"
+art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordinal "$last"
+```
+
+- [MiniMax Code][art-minimax] 以首末请求的创建时间 `message.timestamp` 取毫秒闭区间，
+  核对 `range.first_request_at_ms` 和 `range.last_request_at_ms`，工具随请求归属。
+  `mcode` 是 ART 的适配器参数，无需另装同名命令。
+- [Codex Desktop][art-codex] 以原生记录序号取闭区间。无显式编号时从零计非空记录。
+  核对 `range.first_ordinal` 和 `range.last_ordinal`，顶层序号描述整个文件。
+  CLI 与 Desktop 即使都使用 `codex`，也要分别按来源说明选区间。
+
+**写入前逐项核对。**
+
+1. 要求预览退出码为 `0`、`ok: true`、`dry_run: true`、无 `redaction_violations`，
+   且 `identity.source` 与所选来源相符。将 `range.requested`、实际首末位置与独立核实的
+   工作项边界比对。空区间、缺少时间或位置不符时先查原因。预览成功不能证明归属或覆盖完整。
+2. 核对 `identity.observed_models` 各项的 `canonical_id` 和请求数。多个拼写可能指向
+   同一模型，未知文本可能被隐藏。各项请求数加 `identity.unattributed_requests` 应等于
+   `requests`。单独核对 `usage_summaries`，不把汇总算作请求。
+3. 检查来源声明的 `pending_fields`、`incomplete_tail` 和 `gap_reasons`。文件增长后
+   重新预览最终区间。用 `art --json run status` 核实数据仓、活跃 Run 和工作项后，
+   从对应预览命令中仅去掉 `inspect`，保持适配器、文件、会话、执行 ID、上下界与
+   选项一致。核对返回的 `run_id`、`events_written` 和 `events_skipped_duplicate`。
+   归属冲突时停止，重试也不得放宽范围。
 
 - **续接的执行框架会话**：Run 在上下文用尽后的续接执行框架会话中继续时，上一执行
   框架会话的文件按它自己的区间导入；新文件从它自己写入的首条提示开始。
-- **待定计数**：Claude Code 的预览与导入报告 `pending_requests` / `pending_tools`。
-  每个文件、每个区间最近一次报告都为零，才能以完整覆盖收尾；否则以
-  `--completeness partial --gap-reason missing_response_records` 收尾，之后按同一区间
-  补导。没有回复的请求尝试，在同一执行框架会话写入下一条请求后即视为结束，不计为
-  待定。
-- **`--finalize`**：只用于已停止写入的会话日志。
-- **无法划定区间**：不导入，以 `partial` 和具体的缺口原因收尾。
+- **待定与缺口**。按来源逐文件、逐区间看最近一次报告。`pending_requests` 或
+  `pending_tools` 仍非零时，用
+  `--completeness partial --gap-reason missing_response_records` 收尾，之后按原区间
+  补导。日志仍在写入时保留待定项，只有停止写入后才能在预览和导入中同时用 `--finalize`。
+- **无法划定区间**。跳过导入，用 `partial` 和 `uncertain_run_boundary` 记录。
+  日志不可用、用量缺失等其他已知缺口按实际原因记录，如 `missing_usage`。不得补猜。
 
 收尾时分别给出 Agent 运行的结果（`--status`）与遥测完整度（`--completeness`）。成功、
 失败、取消都要收尾。`art run end` 默认 `--completeness complete`，不会因缺少用量
-自动降级。
+自动降级。仅在确认所有区间覆盖完整后使用 `complete`。
 
 ### 3.6 合并后回填与发布
 
@@ -256,7 +291,9 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
 
 ## 4. 无适配器的 Harness
 
-开关开启，而当前已登记的 `harness_id` 没有 `art ingest` 适配器时：
+仅在开关开启、入口已登记，且按第 3.2 节用当前正式版确认 `supported: false`、
+`sources` 为空时执行。版本过旧、查询报错、无文件或无权限、格式不符、空预览与
+不完整预览均不能据此认定缺少适配器。
 
 1. 照常执行第 3 节，收尾使用
    `--completeness partial --gap-reason unsupported_harness_adapter`，不伪造 token。
@@ -267,7 +304,7 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
    ```
 
 3. 没有跟踪 Issue 时新建，写明：
-   - `harness_id`（见 [ART 的执行框架目录][art-registry]）、`harness_version`、入口形态
+   - `harness_id`（见 [ART 的执行框架目录][art-registry]）、有证据的 `harness_version`、入口形态
      （`cli` / `desktop` / `ide` / `ide-extension` / `web`）与操作系统；
    - 已观测到的本地日志格式、OTel 导出能力或 CLI / SDK 接口；确认没有官方导出接口时注明；
    - 对照 `docs/design/agent-run-telemetry.md` 缺失的字段（token、effort、逐请求延迟、
@@ -284,9 +321,12 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
 - 不把 `art` 的运行结果、覆盖率或发布状态作为 LaneFlow PR 或 Merge Queue 的阻断检查。
 
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/skills/agent-run-tracker/SKILL.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/skills/agent-run-tracker/references/ingestion.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/skills/agent-run-tracker/references/reconciliation.md
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/docs/registry.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.5.2/docs/architecture.md#67-schema-version-and-existing-data
+[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.6.0
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/SKILL.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/ingestion.md
+[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
+[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/reconciliation.md
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/docs/registry.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
