@@ -7,7 +7,7 @@ use laneflow_static_contract::{EntityKind, JunctionId, LaneEdgeOrdinal, Maneuver
 use laneflow_static_network::{LanePoseNetwork, SharedNetworkRevision};
 
 use crate::{
-    Error, Result,
+    CheckFault, Error, Result,
     convert::{
         junction::{STUB_WELD_RULE_VERSION, StubWeldDisposition, StubWeldRecord},
         routes::compiled::edge_ordinal,
@@ -102,23 +102,25 @@ impl SourceTraceSet {
             .map(|edge| (edge.traffic_edge_id.as_str(), edge))
             .collect();
         if curves.len() != spatial.edges.len() {
-            return Err(invalid("duplicate source geometry"));
+            return Err(CheckFault::TraceBindingInconsistent.because("duplicate source geometry"));
         }
         let mut lanes = BTreeMap::new();
         let mut external_users = BTreeMap::new();
         for lane in &traffic.lane_graph.edges {
-            let curve = curves
-                .get(lane.id.as_str())
-                .ok_or_else(|| invalid(format!("missing source geometry {:?}", lane.id)))?;
+            let curve = curves.get(lane.id.as_str()).ok_or_else(|| {
+                CheckFault::TraceBindingInconsistent
+                    .at([&lane.id], format!("missing source geometry {:?}", lane.id))
+            })?;
             let mut points = curve.centerline.points.clone();
             if let Some(endpoint) = curve.source_end_before_weld {
-                *points
-                    .last_mut()
-                    .ok_or_else(|| invalid("empty pre-weld source edge"))? = endpoint;
+                *points.last_mut().ok_or_else(|| {
+                    CheckFault::TraceBindingInconsistent.because("empty pre-weld source edge")
+                })? = endpoint;
             }
             let edge = source_edge(lane.id.clone(), points, lane.length, lane.width)?;
             if lanes.insert(lane.id.clone(), edge).is_some() {
-                return Err(invalid(format!("duplicate source lane {:?}", lane.id)));
+                return Err(CheckFault::TraceBindingInconsistent
+                    .at([&lane.id], format!("duplicate source lane {:?}", lane.id)));
             }
             if lane.road.is_some() {
                 external_users.insert(lane.id.clone(), BTreeSet::new());
@@ -135,7 +137,10 @@ impl SourceTraceSet {
             let raw = raw_lanes
                 .get(weld.stub_lane_id.as_str())
                 .filter(|lane| lane.function_internal)
-                .ok_or_else(|| invalid(format!("missing original welded lane {id:?}")))?;
+                .ok_or_else(|| {
+                    CheckFault::TraceBindingInconsistent
+                        .at([&id], format!("missing original welded lane {id:?}"))
+                })?;
             let points = raw
                 .shape
                 .iter()
@@ -162,7 +167,9 @@ impl SourceTraceSet {
                     )
                     .is_some()
             {
-                return Err(invalid("duplicate legacy weld identity"));
+                return Err(
+                    CheckFault::TraceBindingInconsistent.because("duplicate legacy weld identity")
+                );
             }
         }
         let movement_owners: HashMap<_, _> = traffic
@@ -174,16 +181,25 @@ impl SourceTraceSet {
         for path in &traffic.maneuver_paths {
             let owner = movement_owners
                 .get(path.movement_id.as_str())
-                .ok_or_else(|| invalid(format!("missing source owner for {:?}", path.id)))?;
+                .ok_or_else(|| {
+                    CheckFault::TraceBindingInconsistent.at(
+                        [&path.id],
+                        format!("missing source owner for {:?}", path.id),
+                    )
+                })?;
             for lane in [&path.entry_edge_id, &path.exit_edge_id] {
                 external_users
                     .get_mut(lane)
-                    .ok_or_else(|| invalid(format!("missing source approach {lane:?}")))?
+                    .ok_or_else(|| {
+                        CheckFault::TraceBindingInconsistent
+                            .at([&lane], format!("missing source approach {lane:?}"))
+                    })?
                     .insert(path.id.clone());
             }
             for id in &path.internal_edge_ids {
                 if !lanes.contains_key(id) || external_users.contains_key(id) {
-                    return Err(invalid(format!("invalid source internal edge {id:?}")));
+                    return Err(CheckFault::TraceBindingInconsistent
+                        .at([&id], format!("invalid source internal edge {id:?}")));
                 }
             }
             let stub = match stub_ids.remove(&(
@@ -194,10 +210,13 @@ impl SourceTraceSet {
                     if super::super::bare(owner) != super::super::bare(weld_owner)
                         || !path.internal_edge_ids.is_empty()
                     {
-                        return Err(invalid(format!(
-                            "wrong owner or internal edges for welded source path {:?}",
-                            path.id,
-                        )));
+                        return Err(CheckFault::TraceBindingInconsistent.at(
+                            [&path.id],
+                            format!(
+                                "wrong owner or internal edges for welded source path {:?}",
+                                path.id,
+                            ),
+                        ));
                     }
                     Some(stub)
                 }
@@ -214,11 +233,14 @@ impl SourceTraceSet {
                 )
                 .is_some()
             {
-                return Err(invalid(format!("duplicate source path {:?}", path.id)));
+                return Err(CheckFault::TraceBindingInconsistent
+                    .at([&path.id], format!("duplicate source path {:?}", path.id)));
             }
         }
         if !stub_ids.is_empty() {
-            return Err(invalid("legacy weld lost its source path"));
+            return Err(
+                CheckFault::TraceBindingInconsistent.because("legacy weld lost its source path")
+            );
         }
         Ok(Self {
             lanes,
@@ -238,7 +260,9 @@ impl SourceTraceSet {
         let poses = revision
             .spatial()
             .and_then(|spatial| spatial.lane_pose())
-            .ok_or_else(|| invalid("missing LFCA lane geometry"))?;
+            .ok_or_else(|| {
+                CheckFault::TraceBindingInconsistent.because("missing LFCA lane geometry")
+            })?;
         let traffic_view = revision.traffic();
         let mut compiled = HashMap::new();
         for index in 0..traffic_view.entity_counts().count(EntityKind::ManeuverPath) {
@@ -246,9 +270,13 @@ impl SourceTraceSet {
             let path = traffic_view
                 .maneuvers()
                 .maneuver_path(ordinal)
-                .ok_or_else(|| invalid("missing LFCA maneuver"))?;
+                .ok_or_else(|| {
+                    CheckFault::TraceBindingInconsistent.because("missing LFCA maneuver")
+                })?;
             if compiled.insert(path.edges(), path.movement()).is_some() {
-                return Err(invalid("ambiguous LFCA maneuver chain"));
+                return Err(
+                    CheckFault::TraceBindingInconsistent.because("ambiguous LFCA maneuver chain")
+                );
             }
         }
         let published_lanes: HashMap<_, _> = traffic
@@ -269,24 +297,31 @@ impl SourceTraceSet {
                 .get(id)
                 .is_some_and(|part| part.lane != *id)
             {
-                return Err(invalid(format!(
-                    "retained source lane {id:?} changed identity"
-                )));
+                return Err(CheckFault::TraceBindingInconsistent.at(
+                    [&id],
+                    format!("retained source lane {id:?} changed identity"),
+                ));
             }
             let clipped = crop_source(source, interval)?;
             let lane = published_lanes
                 .get(id.as_str())
                 .filter(|lane| lane.road.is_some())
-                .ok_or_else(|| invalid(format!("missing published external lane {id:?}")))?;
+                .ok_or_else(|| {
+                    CheckFault::TraceBindingInconsistent
+                        .at([&id], format!("missing published external lane {id:?}"))
+                })?;
             let mut published = Vec::new();
             let mut from = interval[0];
             for cut in cuts.lane(id) {
                 let to = f64::from(cut.position_mm) / 1_000.0;
                 if to <= from || to >= interval[1] {
-                    return Err(invalid(format!(
-                        "source cut {} is outside lane {id:?} interval",
-                        cut.position_mm
-                    )));
+                    return Err(CheckFault::TraceBindingInconsistent.at(
+                        [&id],
+                        format!(
+                            "source cut {} is outside lane {id:?} interval",
+                            cut.position_mm
+                        ),
+                    ));
                 }
                 published.push(read_edge(
                     revision,
@@ -310,9 +345,10 @@ impl SourceTraceSet {
                     .successors(a)
                     .is_some_and(|edges| edges.contains(&b))
                 {
-                    return Err(invalid(format!(
-                        "LFCA lane {id:?} has a missing cut successor"
-                    )));
+                    return Err(CheckFault::TraceBindingInconsistent.at(
+                        [&id],
+                        format!("LFCA lane {id:?} has a missing cut successor"),
+                    ));
                 }
             }
             externals.insert(
@@ -326,19 +362,19 @@ impl SourceTraceSet {
         }
         let mut maneuvers = BTreeMap::new();
         for path in &traffic.maneuver_paths {
-            let original = self
-                .paths
-                .get(&path.id)
-                .ok_or_else(|| invalid(format!("unknown emitted path {:?}", path.id)))?;
+            let original = self.paths.get(&path.id).ok_or_else(|| {
+                CheckFault::TraceBindingInconsistent
+                    .at([&path.id], format!("unknown emitted path {:?}", path.id))
+            })?;
             let src = &original.path;
             if path.movement_id != src.movement_id
                 || path.entry_edge_id != src.entry_edge_id
                 || path.exit_edge_id != src.exit_edge_id
             {
-                return Err(invalid(format!(
-                    "emitted path {:?} changed source identity",
-                    path.id
-                )));
+                return Err(CheckFault::TraceBindingInconsistent.at(
+                    [&path.id],
+                    format!("emitted path {:?} changed source identity", path.id),
+                ));
             }
             let entry = &externals[&src.entry_edge_id].published;
             let exit = &externals[&src.exit_edge_id].published;
@@ -350,7 +386,10 @@ impl SourceTraceSet {
                     generated_edges = generated_edges
                         .strip_prefix(std::slice::from_ref(shared_edge))
                         .ok_or_else(|| {
-                            invalid(format!("missing shared approach on {:?}", path.id))
+                            CheckFault::TraceBindingInconsistent.at(
+                                [&path.id],
+                                format!("missing shared approach on {:?}", path.id),
+                            )
                         })?;
                     let retained = &externals[&src.entry_edge_id].source;
                     let original_lane = &self.lanes[&src.entry_edge_id];
@@ -364,13 +403,19 @@ impl SourceTraceSet {
                                 && part.to_m <= source_interval(original_lane)[1]
                         })
                         .ok_or_else(|| {
-                            invalid(format!("invalid retained approach {shared_edge:?}"))
+                            CheckFault::TraceBindingInconsistent.at(
+                                [&shared_edge],
+                                format!("invalid retained approach {shared_edge:?}"),
+                            )
                         })?;
                     let lane = published_lanes
                         .get(shared_edge.as_str())
                         .filter(|lane| lane.road.is_none())
                         .ok_or_else(|| {
-                            invalid(format!("missing published approach {shared_edge:?}"))
+                            CheckFault::TraceBindingInconsistent.at(
+                                [&shared_edge],
+                                format!("missing published approach {shared_edge:?}"),
+                            )
                         })?;
                     let interval = [part.from_m, part.to_m];
                     let borrowed = read_edge(
@@ -386,17 +431,20 @@ impl SourceTraceSet {
                         || borrowed.points.last().copied() != source.points.last().map(canonical)
                         || borrowed.width_m != original_lane.width_m
                     {
-                        return Err(invalid(format!(
-                            "retained approach changed endpoint or width on {shared_edge:?}"
-                        )));
+                        return Err(CheckFault::TraceBindingInconsistent.at(
+                            [&shared_edge],
+                            format!(
+                                "retained approach changed endpoint or width on {shared_edge:?}"
+                            ),
+                        ));
                     }
                     middle.push(borrowed);
                 }
                 if connector.as_slice() != generated_edges || connector.is_empty() {
-                    return Err(invalid(format!(
-                        "wrong emitted connector for {:?}",
-                        path.id
-                    )));
+                    return Err(CheckFault::TraceBindingInconsistent.at(
+                        [&path.id],
+                        format!("wrong emitted connector for {:?}", path.id),
+                    ));
                 }
             } else {
                 check_replay(
@@ -410,7 +458,10 @@ impl SourceTraceSet {
                 let lane = published_lanes
                     .get(id.as_str())
                     .filter(|lane| lane.road.is_none())
-                    .ok_or_else(|| invalid(format!("missing emitted path edge {id:?}")))?;
+                    .ok_or_else(|| {
+                        CheckFault::TraceBindingInconsistent
+                            .at([&id], format!("missing emitted path edge {id:?}"))
+                    })?;
                 let origin = if new_connector.is_some() {
                     EdgeOrigin::Regenerated {
                         path_id: path.id.clone(),
@@ -421,7 +472,10 @@ impl SourceTraceSet {
                 } else {
                     self.lanes
                         .get(id)
-                        .ok_or_else(|| invalid(format!("missing original internal edge {id:?}")))?
+                        .ok_or_else(|| {
+                            CheckFault::TraceBindingInconsistent
+                                .at([&id], format!("missing original internal edge {id:?}"))
+                        })?
                         .origin
                         .clone()
                 };
@@ -435,10 +489,10 @@ impl SourceTraceSet {
                 .map(published_ordinal)
                 .collect::<Result<Vec<_>>>()?;
             let movement = compiled.remove(expected.as_slice()).ok_or_else(|| {
-                invalid(format!(
-                    "missing exact LFCA chain for source path {:?}",
-                    path.id
-                ))
+                CheckFault::TraceBindingInconsistent.at(
+                    [&path.id],
+                    format!("missing exact LFCA chain for source path {:?}", path.id),
+                )
             })?;
             let junction_id = derive_canonical_stable_id_v1(
                 EntityKind::Junction,
@@ -446,18 +500,21 @@ impl SourceTraceSet {
                 &id_key(&original.owner_id),
             )
             .map(JunctionId::from_untyped)
-            .map_err(|error| invalid(format!("invalid source junction identity: {error:?}")))?;
+            .map_err(|error| {
+                CheckFault::TraceBindingInconsistent
+                    .because(format!("invalid source junction identity: {error:?}"))
+            })?;
             let junction = revision.identity().ordinal(junction_id).ok_or_else(|| {
-                invalid(format!(
-                    "missing LFCA source junction {:?}",
-                    original.owner_id
-                ))
+                CheckFault::TraceBindingInconsistent.at(
+                    [&original.owner_id],
+                    format!("missing LFCA source junction {:?}", original.owner_id),
+                )
             })?;
             if Some(junction) != traffic_view.relations().movement_junction(movement) {
-                return Err(invalid(format!(
-                    "LFCA path {:?} changed source junction",
-                    path.id
-                )));
+                return Err(CheckFault::TraceBindingInconsistent.at(
+                    [&path.id],
+                    format!("LFCA path {:?} changed source junction", path.id),
+                ));
             }
             let original_middle: Vec<_> = src
                 .internal_edge_ids
@@ -497,7 +554,8 @@ impl SourceTraceSet {
                 )
                 .is_some()
             {
-                return Err(invalid(format!("duplicate emitted path {:?}", path.id)));
+                return Err(CheckFault::TraceBindingInconsistent
+                    .at([&path.id], format!("duplicate emitted path {:?}", path.id)));
             }
         }
         if maneuvers.len() != self.paths.len()
@@ -507,7 +565,8 @@ impl SourceTraceSet {
                 .keys()
                 .any(|id| !maneuvers.contains_key(id))
         {
-            return Err(invalid("source and LFCA maneuver populations differ"));
+            return Err(CheckFault::TraceBindingInconsistent
+                .because("source and LFCA maneuver populations differ"));
         }
         Ok(InteractionTraces {
             maneuvers,
@@ -549,29 +608,35 @@ fn source_connector(
 
 fn check_source_seam(before: &TraceEdge, after: &TraceEdge) -> Result<()> {
     let (Some(&end), Some(&start)) = (before.points.last(), after.points.first()) else {
-        return Err(invalid(format!(
-            "missing source geometry on {:?} or {:?}",
-            before.edge_id, after.edge_id
-        )));
+        return Err(CheckFault::TraceBindingInconsistent.at(
+            [&before.edge_id, &after.edge_id],
+            format!(
+                "missing source geometry on {:?} or {:?}",
+                before.edge_id, after.edge_id
+            ),
+        ));
     };
     if end == start {
         return Ok(());
     }
     if seam_gap(end, start) > laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS {
-        return Err(invalid(format!(
-            "discontinuous comparison chain at {:?}",
-            after.edge_id
-        )));
+        return Err(CheckFault::ComparisonChainDiscontinuous.at(
+            [&after.edge_id],
+            format!("discontinuous comparison chain at {:?}", after.edge_id),
+        ));
     }
     let gap_mm = (start[0] - end[0])
         .hypot(start[1] - end[1])
         .hypot(start[2] - end[2])
         * 1000.0;
-    Err(invalid(format!(
-        "source seam of {gap_mm:.3} mm between {:?} and {:?} is within the join tolerance \
+    Err(CheckFault::SourceSeamUnsupported.at(
+        [&before.edge_id, &after.edge_id],
+        format!(
+            "source seam of {gap_mm:.3} mm between {:?} and {:?} is within the join tolerance \
          but is not supported by the interaction comparison",
-        before.edge_id, after.edge_id
-    )))
+            before.edge_id, after.edge_id
+        ),
+    ))
 }
 
 /// 相接两条边的端点在规范坐标下的距离，用来区分两种拒绝理由。算术与编译器判断
@@ -590,7 +655,9 @@ pub(super) fn source_connector_for_attachments(
     use super::super::junction_regeneration::source_station_at;
 
     let [entry, middle @ .., exit] = source else {
-        return Err(invalid("missing original approach or departure"));
+        return Err(
+            CheckFault::TraceBindingInconsistent.because("missing original approach or departure")
+        );
     };
     let entry_cut = source_station_at(
         &entry.points,
@@ -679,10 +746,10 @@ fn check_replay(
     let exit = splice.source_parts.get(&source.exit_edge_id);
     if let Some(retained) = entry.filter(|part| part.to_m < entry_length_m) {
         let (id, remaining) = inner.split_first().ok_or_else(|| {
-            invalid(format!(
-                "missing source departure replay for {:?}",
-                source.id
-            ))
+            CheckFault::TraceBindingInconsistent.at(
+                [&source.id],
+                format!("missing source departure replay for {:?}", source.id),
+            )
         })?;
         let valid = splice.source_parts.get(id).is_some_and(|part| {
             part.lane == source.entry_edge_id
@@ -690,33 +757,39 @@ fn check_replay(
                 && part.to_m == entry_length_m
         });
         if !valid {
-            return Err(invalid(format!(
-                "wrong source departure replay for {:?}",
-                source.id
-            )));
+            return Err(CheckFault::TraceBindingInconsistent.at(
+                [&source.id],
+                format!("wrong source departure replay for {:?}", source.id),
+            ));
         }
         inner = remaining;
     }
     if let Some(retained) = exit.filter(|part| part.from_m > 0.0) {
-        let (id, remaining) = inner
-            .split_last()
-            .ok_or_else(|| invalid(format!("missing source arrival replay for {:?}", source.id)))?;
+        let (id, remaining) = inner.split_last().ok_or_else(|| {
+            CheckFault::TraceBindingInconsistent.at(
+                [&source.id],
+                format!("missing source arrival replay for {:?}", source.id),
+            )
+        })?;
         let valid = splice.source_parts.get(id).is_some_and(|part| {
             part.lane == source.exit_edge_id && part.to_m == retained.from_m && part.from_m == 0.0
         });
         if !valid {
-            return Err(invalid(format!(
-                "wrong source arrival replay for {:?}",
-                source.id
-            )));
+            return Err(CheckFault::TraceBindingInconsistent.at(
+                [&source.id],
+                format!("wrong source arrival replay for {:?}", source.id),
+            ));
         }
         inner = remaining;
     }
     if inner != source.internal_edge_ids {
-        return Err(invalid(format!(
-            "emitted path {:?} lost its native internal chain",
-            source.id
-        )));
+        return Err(CheckFault::TraceBindingInconsistent.at(
+            [&source.id],
+            format!(
+                "emitted path {:?} lost its native internal chain",
+                source.id
+            ),
+        ));
     }
     Ok(())
 }
@@ -729,7 +802,8 @@ fn source_edge(id: String, points: Vec<[f64; 3]>, length: f64, width_m: f64) -> 
         || !width_m.is_finite()
         || width_m <= 0.0
     {
-        return Err(invalid(format!("invalid source trace edge {id:?}")));
+        return Err(CheckFault::TraceBindingInconsistent
+            .at([&id], format!("invalid source trace edge {id:?}")));
     }
     let origin = source_origin(&id, [0.0, length]);
     Ok(TraceEdge {
@@ -750,13 +824,16 @@ fn read_edge(
     origin: EdgeOrigin,
 ) -> Result<TraceEdge> {
     if !width_m.is_finite() || width_m <= 0.0 {
-        return Err(invalid(format!("invalid emitted width {id:?}")));
+        return Err(
+            CheckFault::TraceBindingInconsistent.at([&id], format!("invalid emitted width {id:?}"))
+        );
     }
-    let ordinal =
-        edge_ordinal(revision, id).ok_or_else(|| invalid(format!("missing LFCA edge {id:?}")))?;
-    let geometry = poses
-        .lane_geometry(ordinal)
-        .ok_or_else(|| invalid(format!("missing LFCA geometry for {id:?}")))?;
+    let ordinal = edge_ordinal(revision, id).ok_or_else(|| {
+        CheckFault::TraceBindingInconsistent.at([&id], format!("missing LFCA edge {id:?}"))
+    })?;
+    let geometry = poses.lane_geometry(ordinal).ok_or_else(|| {
+        CheckFault::TraceBindingInconsistent.at([&id], format!("missing LFCA geometry for {id:?}"))
+    })?;
     let footprint = revision
         .traffic()
         .relations()
@@ -771,9 +848,8 @@ fn read_edge(
             || (published_width - width_m).abs()
                 > (2.0 * f64::from(footprint.error_mm) + 1.0) / 1_000.0
         {
-            return Err(invalid(format!(
-                "unexpected LFCA lane footprint for {id:?}"
-            )));
+            return Err(CheckFault::TraceBindingInconsistent
+                .at([&id], format!("unexpected LFCA lane footprint for {id:?}")));
         }
         published_width
     } else {
@@ -795,8 +871,12 @@ fn read_edge(
 }
 
 fn published_ordinal(edge: &TraceEdge) -> Result<LaneEdgeOrdinal> {
-    edge.ordinal
-        .ok_or_else(|| invalid(format!("missing LFCA ordinal for {:?}", edge.edge_id)))
+    edge.ordinal.ok_or_else(|| {
+        CheckFault::TraceBindingInconsistent.at(
+            [&edge.edge_id],
+            format!("missing LFCA ordinal for {:?}", edge.edge_id),
+        )
+    })
 }
 
 fn source_origin(id: &str, stations_m: [f64; 2]) -> EdgeOrigin {
@@ -816,10 +896,10 @@ fn source_interval(source: &TraceEdge) -> [f64; 2] {
 fn crop_source(source: &TraceEdge, [low, high]: [f64; 2]) -> Result<TraceEdge> {
     let [_, length] = source_interval(source);
     if !low.is_finite() || !high.is_finite() || low < 0.0 || high <= low || high > length {
-        return Err(invalid(format!(
-            "invalid source interval on {:?}",
-            source.edge_id
-        )));
+        return Err(CheckFault::TraceBindingInconsistent.at(
+            [&source.edge_id],
+            format!("invalid source interval on {:?}", source.edge_id),
+        ));
     }
     if low == 0.0 && high == length {
         return Ok(source.clone());
@@ -856,10 +936,10 @@ fn crop_source(source: &TraceEdge, [low, high]: [f64; 2]) -> Result<TraceEdge> {
         walked = next;
     }
     if points.len() < 2 {
-        return Err(invalid(format!(
-            "empty source interval on {:?}",
-            source.edge_id
-        )));
+        return Err(CheckFault::TraceBindingInconsistent.at(
+            [&source.edge_id],
+            format!("empty source interval on {:?}", source.edge_id),
+        ));
     }
     Ok(TraceEdge {
         edge_id: source.edge_id.clone(),
@@ -869,13 +949,6 @@ fn crop_source(source: &TraceEdge, [low, high]: [f64; 2]) -> Result<TraceEdge> {
         width_read_from_lfca: false,
         origin: source_origin(&source.edge_id, [low, high]),
     })
-}
-
-fn invalid(reason: impl Into<String>) -> Error {
-    Error::Validation {
-        stage: "junction interaction trace",
-        message: reason.into(),
-    }
 }
 
 #[cfg(test)]
@@ -916,8 +989,6 @@ mod tests {
 
     #[test]
     fn source_connector_rejects_every_nonzero_source_seam() {
-        const UNSUPPORTED: &str = "not supported by the interaction comparison";
-        const DISCONTINUOUS: &str = "discontinuous comparison chain";
         let entry = lane("in", &[[-20.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
         let exit = lane("out", &[[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
         let internal = |first: f64, last: f64| {
@@ -927,10 +998,11 @@ mod tests {
             )
         };
         let rejection = |middle: Vec<&TraceEdge>, exit: &TraceEdge| {
-            source_connector(&entry, 10.0, middle, exit, 5.0)
-                .unwrap_err()
-                .to_string()
+            source_connector(&entry, 10.0, middle, exit, 5.0).unwrap_err()
         };
+        let kind = |error: &Error| error.check_fault().map(|(fault, _)| fault);
+        let unsupported = Some(CheckFault::SourceSeamUnsupported);
+        let discontinuous = Some(CheckFault::ComparisonChainDiscontinuous);
 
         // 端点重合时照常建立，各条边的点列不变。
         let via = internal(0.0, 10.0);
@@ -941,24 +1013,24 @@ mod tests {
         // 容差内的非零接缝不论出现在哪一处、朝哪个方向，都按不支持拒绝。
         for (first, last) in [(0.001, 10.0), (-0.001, 10.0), (0.0, 9.998), (0.0, 10.002)] {
             let error = rejection(vec![&internal(first, last)], &exit);
-            assert!(error.contains(UNSUPPORTED), "{first} {last}: {error}");
+            assert_eq!(kind(&error), unsupported, "{first} {last}: {error}");
         }
         let halves = [
             lane("via-a", &[[0.0, 0.0, 0.0], [4.999, 0.0, 0.0]]),
             lane("via-b", &[[5.0, 0.0, 0.0], [10.0, 0.0, 0.0]]),
         ];
         let error = rejection(vec![&halves[0], &halves[1]], &exit);
-        assert!(
-            error.contains(UNSUPPORTED) && error.contains("via-a") && error.contains("via-b"),
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::SourceSeamUnsupported, vec!["via-a", "via-b"])),
             "{error}"
         );
         let close = lane("out", &[[0.001, 0.0, 0.0], [20.0, 0.0, 0.0]]);
-        assert!(rejection(Vec::new(), &close).contains(UNSUPPORTED));
+        assert_eq!(kind(&rejection(Vec::new(), &close)), unsupported);
         // 接点恰在进口末点和出口首点、来源连接里没有进口和出口片段时同样检查。
-        let error = source_connector(&entry, 20.0, vec![&internal(0.001, 10.0)], &exit, 0.0)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(UNSUPPORTED), "{error}");
+        let error =
+            source_connector(&entry, 20.0, vec![&internal(0.001, 10.0)], &exit, 0.0).unwrap_err();
+        assert_eq!(kind(&error), unsupported, "{error}");
 
         // 进口和出口比内部边横向错开约 3.9 mm：并点会把整条内部边移向邻道，
         // 来源的接触基准随之改变，这里直接拒绝。
@@ -966,16 +1038,17 @@ mod tests {
         let shifted_entry = lane("in", &[[-10.0, 0.0, offset], [0.0, 0.0, offset]]);
         let shifted_exit = lane("out", &[[20.0, 0.0, offset], [30.0, 0.0, offset]]);
         let straight = lane("via", &[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]]);
-        let error = source_connector(&shifted_entry, 5.0, vec![&straight], &shifted_exit, 0.0)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains(UNSUPPORTED) && error.contains("3.906 mm"),
-            "{error}"
-        );
+        let error =
+            source_connector(&shifted_entry, 5.0, vec![&straight], &shifted_exit, 0.0).unwrap_err();
+        assert_eq!(kind(&error), unsupported, "{error}");
+        // 报错须给出实际的错开量。
+        assert!(error.to_string().contains("3.906 mm"), "{error}");
 
         // 超出容差的间距按不连续拒绝。
-        assert!(rejection(vec![&internal(0.01, 10.0)], &exit).contains(DISCONTINUOUS));
+        assert_eq!(
+            kind(&rejection(vec![&internal(0.01, 10.0)], &exit)),
+            discontinuous
+        );
 
         // 两种理由的分界与编译器一致。两个端点相差 3 mm 和 4 mm 时，f32 上的距离
         // 恰为容差，算作容差之内；后一个端点再远一个 f32 间隔就算不连续。
@@ -985,14 +1058,12 @@ mod tests {
         assert_eq!(seam_gap(end, start), tolerance);
         let boundary_entry = lane("in", &[[-20.0, 0.0, end[2]], end]);
         for (first, reason) in [
-            (start, UNSUPPORTED),
-            ([start[0], 0.0, farther], DISCONTINUOUS),
+            (start, unsupported),
+            ([start[0], 0.0, farther], discontinuous),
         ] {
             let via = lane("via", &[first, [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]]);
-            let error = source_connector(&boundary_entry, 0.0, vec![&via], &exit, 5.0)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains(reason), "{error}");
+            let error = source_connector(&boundary_entry, 0.0, vec![&via], &exit, 5.0).unwrap_err();
+            assert_eq!(kind(&error), reason, "{error}");
         }
     }
 

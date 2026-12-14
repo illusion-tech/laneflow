@@ -351,11 +351,7 @@ pub(crate) fn expected_final_chain() -> Vec<String> {
 
 pub(crate) fn error_evidence(error: Error) -> ErrorEvidence {
     match error {
-        Error::SumoModel(message) => ErrorEvidence {
-            variant: "SumoModel",
-            message,
-        },
-        Error::Model { text, .. } => ErrorEvidence {
+        Error::Context { text, .. } | Error::Model { text, .. } => ErrorEvidence {
             variant: "SumoModel",
             message: text,
         },

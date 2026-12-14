@@ -53,11 +53,8 @@ pub(super) struct Plan<'a> {
     rejected: RefCell<BTreeSet<String>>,
 }
 
-fn invalid(reason: &str) -> Error {
-    Error::Validation {
-        stage: "arrival recovery",
-        message: reason.to_owned(),
-    }
+fn invalid(lane: &str, reason: &str) -> Error {
+    CheckFault::ArrivalReadbackMismatch.at([lane], reason)
 }
 
 impl<'a> Plan<'a> {
@@ -127,7 +124,7 @@ impl<'a> Plan<'a> {
                 .road
                 .as_ref()
                 .and_then(|r| arrivals.roads.get(r))
-                .ok_or_else(|| invalid("recovered lane has no source requests"))?;
+                .ok_or_else(|| invalid(&edge.id, "recovered lane has no source requests"))?;
             let rows = cuts.lane(&edge.id);
             let interval = geometry.source_interval(edge);
             let expected = requests
@@ -143,6 +140,7 @@ impl<'a> Plan<'a> {
                     .eq(expected)
             {
                 return Err(invalid(
+                    &edge.id,
                     "compiled arrival positions differ from the source requests",
                 ));
             }
@@ -151,22 +149,27 @@ impl<'a> Plan<'a> {
                 let compiled = recovery::lane(output, &cut.key)?;
                 total = total
                     .checked_add(compiled.length_mm())
-                    .ok_or_else(|| invalid("arrival lane length overflow"))?;
+                    .ok_or_else(|| invalid(&edge.id, "arrival lane length overflow"))?;
                 let actual = compiled
                     .spatial_geometry()
                     .and_then(|g| g.points().last())
-                    .ok_or_else(|| invalid("compiled cut has no spatial endpoint"))?;
+                    .ok_or_else(|| invalid(&edge.id, "compiled cut has no spatial endpoint"))?;
                 let fraction = arrival::source_fraction(cut.position_mm, interval)
-                    .ok_or_else(|| invalid("published cut is outside source interval"))?;
+                    .ok_or_else(|| invalid(&edge.id, "published cut is outside source interval"))?;
                 let [x, y, z] =
                     arrival::StationMap::source_at(geometry.curves[edge.id.as_str()], fraction)
-                        .ok_or_else(|| invalid("missing source position for published cut"))?;
+                        .ok_or_else(|| {
+                            invalid(&edge.id, "missing source position for published cut")
+                        })?;
                 if (x - f64::from(actual.x))
                     .hypot(y - f64::from(actual.y))
                     .hypot(z - f64::from(actual.z))
                     > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()
                 {
-                    return Err(invalid("published cut is outside source position accuracy"));
+                    return Err(invalid(
+                        &edge.id,
+                        "published cut is outside source position accuracy",
+                    ));
                 }
             }
             report.insert(
@@ -232,7 +235,10 @@ pub(super) fn revision_windows(
         .map(|p| {
             profile_class(revision, &p.id)
                 .map(|c| (p.id.as_str(), c))
-                .ok_or_else(|| invalid("missing vehicle profile in checked revision"))
+                .ok_or_else(|| {
+                    CheckFault::ArrivalReadbackMismatch
+                        .at([&p.id], "missing vehicle profile in checked revision")
+                })
         })
         .collect::<Result<Vec<_>>>()?;
     let stop_edges = traffic
@@ -256,11 +262,12 @@ pub(super) fn revision_windows(
             .chain(std::iter::once(tail.as_str()))
         {
             let edge = edge_ordinal(revision, key)
-                .ok_or_else(|| invalid("missing published lane fragment"))?;
+                .ok_or_else(|| invalid(&lane.id, "missing published lane fragment"))?;
             if let Some(prev) = previous
                 && revision.traffic().successors(prev) != Some(&[edge])
             {
                 return Err(invalid(
+                    &lane.id,
                     "arrival fragments have a different published order",
                 ));
             }
@@ -272,7 +279,10 @@ pub(super) fn revision_windows(
                 .is_some()
                 != (key == tail && stops)
             {
-                return Err(invalid("stop line moved between published fragments"));
+                return Err(invalid(
+                    &lane.id,
+                    "stop line moved between published fragments",
+                ));
             }
             for &(profile, class) in &profiles {
                 match revision.handoff_targets(edge, Some(class)) {
@@ -286,11 +296,13 @@ pub(super) fn revision_windows(
                                     )
                                     .map_err(|_| {
                                         invalid(
+                                            &lane.id,
                                             "published handoff window failed same-revision binding",
                                         )
                                     })?;
                                 if changed.contains_key(&lane.id) {
                                     return Err(invalid(
+                                        &lane.id,
                                         "recovered independent lane acquired a handoff window",
                                     ));
                                 }
@@ -299,13 +311,16 @@ pub(super) fn revision_windows(
                                         revision, 0, binding,
                                     )
                                     .ok_or_else(|| {
-                                        invalid("handoff window lacks stable owner or members")
+                                        invalid(
+                                            &lane.id,
+                                            "handoff window lacks stable owner or members",
+                                        )
                                     })?;
                                 let destination = revision
                                     .identity()
                                     .stable_id(target.edges()[1])
                                     .ok_or_else(|| {
-                                        invalid("missing destination fragment identity")
+                                        invalid(&lane.id, "missing destination fragment identity")
                                     })?;
                                 windows.insert((
                                     key.to_owned(),
@@ -320,6 +335,7 @@ pub(super) fn revision_windows(
                     Err(HandoffTargetsError::SourceDenied) if !lane.passenger.allowed => {}
                     _ => {
                         return Err(invalid(
+                            &lane.id,
                             "handoff query differs from source access on published fragment",
                         ));
                     }

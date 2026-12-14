@@ -4,7 +4,7 @@ mod tests;
 pub(crate) mod world;
 
 use crate::{
-    Error, Result,
+    CheckFault, Error, Result,
     catalog::registration_input,
     config::{Delivery, DirectionProfile, SourceShapeRecovery},
     convert::{
@@ -165,12 +165,16 @@ pub(crate) fn audit_population(
     source: ReportSource,
     host: RouteAuditHost,
 ) -> Result<RouteAudit> {
-    let unavailable = |err: Error| Error::Validation {
-        stage: "route audit",
-        message: format!(
+    // 类别和对象取自没有取得路网的原因。原因没有登记类别时，归入审计自身的类别。
+    let unavailable = |err: Error| {
+        let error = CheckFault::AuditNetworkUnavailable.because(format!(
             "no checked network for {} selected vehicles; expansion and registration not attempted: {err}",
             population.len()
-        ),
+        ));
+        match err.rejection() {
+            (crate::RejectionCode::Unclassified, _) => error,
+            (code, subjects) => error.rejected(code, subjects),
+        }
     };
     let arrivals = Arrivals::from_population(network, population).map_err(unavailable)?;
     let (topology, _, cuts) = convert_network_packages(
@@ -287,9 +291,9 @@ fn register(
             });
         }
     };
-    world.remove_route(handle).map_err(|e| Error::Validation {
-        stage: "route audit",
-        message: format!("could not release registered route: {e:?}"),
+    world.remove_route(handle).map_err(|e| {
+        CheckFault::AuditRouteReleaseFailed
+            .because(format!("could not release registered route: {e:?}"))
     })?;
     Ok(Registration::Registered)
 }

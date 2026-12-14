@@ -57,15 +57,14 @@ impl DiagnosticError {
             Error::SourceRevisionUnknown { .. } => "SourceRevisionUnknown",
             Error::SourceRevisionMismatch { .. } => "SourceRevisionMismatch",
             Error::XmlParse(_) => "XmlParse",
-            Error::SumoModel(_) | Error::Model { .. } | Error::SourceContent(_) => "SumoModel",
+            Error::Context { .. } | Error::Model { .. } | Error::SourceContent(_) => "SumoModel",
             Error::Json { .. } => "Json",
             Error::TomlSerialize { .. } => "TomlSerialize",
             Error::Validation { .. } => "Validation",
             Error::Rejected { .. } => unreachable!("rejection category was removed above"),
         };
         let message = match error {
-            Error::SumoModel(message) => message,
-            Error::Model { text, .. } => text,
+            Error::Context { text, .. } | Error::Model { text, .. } => text,
             Error::SourceContent(fault) => fault.to_string(),
             other => other.to_string(),
         };

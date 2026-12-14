@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use laneflow_compiler::GeometryDirectionProfile;
 
 use crate::{
-    Result,
+    CheckFault, Result,
     output::{
         emit::junction_regeneration::{JunctionReplacement, attachment_anchor},
         geom::{
@@ -204,13 +204,25 @@ impl MergeRetry {
             .maneuver_paths
             .iter()
             .find(|path| path.id == replacement.path_id)
-            .ok_or_else(|| invalid(&replacement.path_id, "missing merge path"))?;
+            .ok_or_else(|| {
+                invalid(
+                    CheckFault::ReadbackIncomplete,
+                    &replacement.path_id,
+                    "missing merge path",
+                )
+            })?;
         let anchor = |id: &str, station| {
             let lane = spatial
                 .edges
                 .iter()
                 .find(|edge| edge.traffic_edge_id == id)
-                .ok_or_else(|| invalid(id, "missing merge attachment"))?;
+                .ok_or_else(|| {
+                    invalid(
+                        CheckFault::ReadbackIncomplete,
+                        id,
+                        "missing merge attachment",
+                    )
+                })?;
             attachment_anchor(&lane.centerline.points, station, id)
         };
         let start = anchor(&path.entry_edge_id, replacement.entry)?;

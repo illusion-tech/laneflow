@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::{Error, Result};
+use crate::{CheckFault, Error, Result};
 use laneflow_compiler::road_editing as re;
 use laneflow_static_contract::{LaneEdgeOrdinal, RoadVehicleGeometry};
 use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
@@ -153,6 +153,7 @@ fn plan_conflict_for_stages<'a>(
         gate_boundary_index(path.id, path.maneuver_end_boundary, path.gate_boundary)?;
         if path.maneuver_end_boundary > path.edges.len() {
             return Err(invalid(
+                CheckFault::PassageInputIncomplete,
                 path.id,
                 "missing swept geometry inside the maneuver",
             ));
@@ -212,6 +213,7 @@ pub(super) fn prove_fork_contact<'a>(
         .count();
     if shared == 0 || shared == a.edges.len().min(b.edges.len()) {
         return Err(invalid(
+            CheckFault::PassageInputIncomplete,
             a.id,
             "missing common approach or distinct branches",
         ));
@@ -222,7 +224,13 @@ pub(super) fn prove_fork_contact<'a>(
 }
 
 fn require_contact<'a>(id: &str, proof: Option<ContactProof<'a>>) -> Result<ContactProof<'a>> {
-    proof.ok_or_else(|| invalid(id, "no contact for the source yield relation"))
+    proof.ok_or_else(|| {
+        invalid(
+            CheckFault::ContactMissing,
+            id,
+            "no contact for the source yield relation",
+        )
+    })
 }
 
 fn prove_prepared<'a>(
@@ -303,6 +311,7 @@ fn prove_prepared<'a>(
                         .intersection(right.bounds(domains[1]))
                         .ok_or_else(|| {
                             invalid(
+                                CheckFault::PassageGeometryInvalid,
                                 paths[0].stations.id,
                                 "contact region did not bound the projection",
                             )
@@ -343,6 +352,7 @@ fn gate_boundary_index(id: &str, edges: usize, boundary: u32) -> Result<usize> {
     let gate = boundary as usize;
     if gate == 0 || gate >= edges {
         return Err(invalid(
+            CheckFault::PassageInputIncomplete,
             id,
             "missing gate, path geometry or vehicle evidence",
         ));
@@ -350,18 +360,12 @@ fn gate_boundary_index(id: &str, edges: usize, boundary: u32) -> Result<usize> {
     Ok(gate)
 }
 
-fn invalid(id: &str, reason: &str) -> Error {
-    Error::Validation {
-        stage: crate::rejection::stage::CONFLICT_PASSAGE,
-        message: format!("maneuver {id:?}: {reason}"),
-    }
+fn invalid(fault: CheckFault, id: &str, reason: &str) -> Error {
+    fault.at([id], format!("maneuver {id:?}: {reason}"))
 }
 
 fn budget() -> Error {
-    Error::Validation {
-        stage: crate::rejection::stage::CONFLICT_PASSAGE,
-        message: "swept contact work limit reached".to_owned(),
-    }
+    CheckFault::PassageBudget.because("swept contact work limit reached")
 }
 
 fn spend(remaining: &mut usize, work: usize) -> Result<()> {
@@ -379,6 +383,7 @@ impl<'a> Prepared<'a> {
     fn new(path: PassageGeometry<'a, '_>, remaining: &mut usize) -> Result<Self> {
         if path.edges.is_empty() || path.vehicles.is_empty() {
             return Err(invalid(
+                CheckFault::PassageInputIncomplete,
                 path.id,
                 "missing path geometry or vehicle evidence",
             ));
@@ -410,7 +415,11 @@ impl<'a> Prepared<'a> {
                 edge.points.last(),
                 edge.segments.last(),
             ) else {
-                return Err(invalid(path.id, "missing canonical chords"));
+                return Err(invalid(
+                    CheckFault::PassageGeometryInvalid,
+                    path.id,
+                    "missing canonical chords",
+                ));
             };
             if previous_end.is_some_and(|p| p != *first)
                 || edge.points.len() != edge.segments.len() + 1
@@ -419,6 +428,7 @@ impl<'a> Prepared<'a> {
                 || finish.cumulative_end_meters <= 0.0
             {
                 return Err(invalid(
+                    CheckFault::PassageGeometryInvalid,
                     path.id,
                     "disconnected or invalid canonical geometry",
                 ));
@@ -438,7 +448,11 @@ impl<'a> Prepared<'a> {
                     || !segment.cumulative_end_meters.is_finite()
                     || f64::from(segment.cumulative_end_meters) <= previous_m
                 {
-                    return Err(invalid(path.id, "uncertified planar pose geometry"));
+                    return Err(invalid(
+                        CheckFault::PassageGeometryInvalid,
+                        path.id,
+                        "uncertified planar pose geometry",
+                    ));
                 }
                 let start = [f64::from(pair[0].x), f64::from(pair[0].z)];
                 let end = [f64::from(pair[1].x), f64::from(pair[1].z)];
@@ -446,7 +460,11 @@ impl<'a> Prepared<'a> {
                 let tangent = [f64::from(segment.tangent[0]), f64::from(segment.tangent[2])];
                 let norm = tangent[0].hypot(tangent[1]);
                 if !(0.99..=1.01).contains(&norm) || dot(delta, tangent) <= 0.0 {
-                    return Err(invalid(path.id, "invalid canonical chord tangent"));
+                    return Err(invalid(
+                        CheckFault::PassageGeometryInvalid,
+                        path.id,
+                        "invalid canonical chord tangent",
+                    ));
                 }
                 let tangent = tangent.map(|x| x / norm);
                 // 包住规范累计站位、线性插值和位姿基的 f32 运算误差。
@@ -516,6 +534,7 @@ impl<'a> PathStations<'a> {
         let gate_mm = self.boundaries[gate];
         if bumpers.first_front_mm <= gate_mm {
             return Err(invalid(
+                CheckFault::PassageReachesGate,
                 self.id,
                 &format!(
                     "first possible front contact at {} mm reaches the admission gate at {gate_mm} mm; {}; passage lower bound {start} mm at {}; latest-rear bound {} mm",
@@ -530,7 +549,11 @@ impl<'a> PathStations<'a> {
         // 仅在全部车头接触下界都在门之后时，将重叠的入口抬到门后的第一毫米。
         let entry = start.max(gate_mm.checked_add(1).ok_or_else(budget)?);
         if entry > bumpers.first_front_mm || end < bumpers.last_rear_mm {
-            return Err(invalid(self.id, "nonpositive or unbounded contact passage"));
+            return Err(invalid(
+                CheckFault::PassageUnbounded,
+                self.id,
+                "nonpositive or unbounded contact passage",
+            ));
         }
         let swept_end = self.boundaries[self.boundaries.len() - 1];
         let maneuver_end = self.boundaries[stage.maneuver_end_boundary];
@@ -543,6 +566,7 @@ impl<'a> PathStations<'a> {
         };
         if end >= swept_end {
             return Err(invalid(
+                CheckFault::PassageUnbounded,
                 self.id,
                 &format!(
                     "nonpositive or unbounded contact passage; {}",
@@ -553,6 +577,7 @@ impl<'a> PathStations<'a> {
         // 接触包络上端可来自车头。出口切片只能在全程车尾上界严格早于边界时缩短。
         if end > maneuver_end && bumpers.last_rear_mm >= maneuver_end {
             return Err(invalid(
+                CheckFault::PassagePastExit,
                 self.id,
                 &format!(
                     "yield conflict passage extends past the first published exit fragment; {}",
@@ -562,7 +587,11 @@ impl<'a> PathStations<'a> {
         }
         let end = end.min(maneuver_end);
         if entry >= end {
-            return Err(invalid(self.id, "nonpositive or unbounded contact passage"));
+            return Err(invalid(
+                CheckFault::PassageUnbounded,
+                self.id,
+                "nonpositive or unbounded contact passage",
+            ));
         }
         if let Some(next) = next_gate_boundary {
             let next = gate_boundary_index(self.id, stage.maneuver_end_boundary, next)?;
@@ -572,10 +601,17 @@ impl<'a> PathStations<'a> {
                 .iter()
                 .map(|body| u64::from(body.length_mm))
                 .max()
-                .ok_or_else(|| invalid(self.id, "missing vehicle evidence"))?;
+                .ok_or_else(|| {
+                    invalid(
+                        CheckFault::PassageInputIncomplete,
+                        self.id,
+                        "missing vehicle evidence",
+                    )
+                })?;
             // 运行时用车头站位约束下一道门，先前通行段按车尾清空。
             if next <= gate || end.saturating_add(longest) > next_mm {
                 return Err(invalid(
+                    CheckFault::PassageBlocksNextGate,
                     self.id,
                     &format!(
                         "passage at {end} mm and up to {longest} mm of vehicle stock do not clear before next gate at {next_mm} mm"
@@ -653,6 +689,7 @@ impl Body {
             .validate(vehicle.length_mm)
             .map_err(|field| {
                 invalid(
+                    CheckFault::PassageInputIncomplete,
                     id,
                     &format!("invalid canonical vehicle evidence: {field:?}"),
                 )
@@ -1035,7 +1072,10 @@ mod tests {
         let Err(separation) = plan_conflict(path("a", &a), path("b", &b), &mut 64) else {
             panic!("parallel chassis are separated by 8.sqrt() metres between axes");
         };
-        assert!(separation.to_string().contains("no contact"));
+        assert_eq!(
+            separation.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::ContactMissing)
+        );
     }
 
     #[test]
@@ -1058,13 +1098,13 @@ mod tests {
             let (mut yielding, mut priority) = (path("yielding", &left), path("priority", &right));
             yielding.maneuver_end_boundary = 3;
             priority.maneuver_end_boundary = 3;
-            let error = plan_conflict(yielding, priority, &mut 128)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("extends past the first published exit fragment"),
+            let error = plan_conflict(yielding, priority, &mut 128).unwrap_err();
+            assert_eq!(
+                error.check_fault(),
+                Some((CheckFault::PassagePastExit, vec!["yielding"])),
                 "{error}"
             );
+            let error = error.to_string();
             assert!(error.contains("latest-rear bound"), "{error}");
             assert!(
                 error.contains("path \"yielding\" edge 3 chord 0"),
@@ -1091,10 +1131,9 @@ mod tests {
         let Err(unsafe_gate) = crossing_at_gate(-0.5, &mut 64) else {
             panic!("the vehicle at the gate can already contact priority traffic");
         };
-        assert!(
-            unsafe_gate
-                .to_string()
-                .contains("reaches the admission gate")
+        assert_eq!(
+            unsafe_gate.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::PassageReachesGate)
         );
     }
 
@@ -1113,7 +1152,10 @@ mod tests {
                 .is_none()
         );
         let stopped = classify_contact(a.geometry(), b.geometry(), &mut 0).unwrap_err();
-        assert!(stopped.to_string().contains("swept contact work limit"));
+        assert_eq!(
+            stopped.check_fault(),
+            Some((CheckFault::PassageBudget, vec![]))
+        );
         let missing = PassageGeometry {
             vehicles: &[],
             ..b.geometry()
@@ -1161,12 +1203,14 @@ mod tests {
                 [None; 2],
                 false,
             )
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("reaches the admission gate at 14500 mm"),
+            .unwrap_err();
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::PassageReachesGate, vec!["left"])),
             "{error}"
         );
+        let error = error.to_string();
+        assert!(error.contains("at 14500 mm"), "{error}");
         assert!(
             error.contains("path \"left\" edge 1 chord 0 profile 0"),
             "{error}"
@@ -1296,11 +1340,9 @@ mod tests {
                 assert_eq!(clipped.second, full.second);
                 assert_eq!(clipped.region, full.region);
             } else {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .to_string()
-                        .contains("extends past the first published exit fragment")
+                assert_eq!(
+                    result.unwrap_err().check_fault().map(|(fault, _)| fault),
+                    Some(CheckFault::PassagePastExit)
                 );
             }
         }
@@ -1313,7 +1355,11 @@ mod tests {
         crossing_at_gate(-7.0, &mut exact).expect("all charged comparisons fit");
         assert_eq!(exact, 0);
         let error = crossing_at_gate(-7.0, &mut 22).unwrap_err();
-        assert!(error.to_string().contains("work limit"));
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::PassageBudget, vec![])),
+            "{error}"
+        );
     }
 
     #[test]

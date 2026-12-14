@@ -266,9 +266,13 @@ impl Contacts {
                     continue;
                 }
                 let ids = [a.as_str(), b.as_str()];
-                let area = context
-                    .survey(ids, work)
-                    .map_err(|e| mismatch(a, &format!("contact with {b}: {e:?}")))?;
+                let area = context.survey(ids, work).map_err(|e| {
+                    mismatch(
+                        CheckFault::RecoveredShapeRejected,
+                        a,
+                        &format!("contact with {b}: {e:?}"),
+                    )
+                })?;
                 self.add(ids, &area);
             }
         }
@@ -292,7 +296,13 @@ impl Contacts {
                     continue;
                 }
                 let ids = [id.as_str(), other];
-                let fail = |e| mismatch(id, &format!("contact with {other}: {e:?}"));
+                let fail = |e| {
+                    mismatch(
+                        CheckFault::RecoveredShapeRejected,
+                        id,
+                        &format!("contact with {other}: {e:?}"),
+                    )
+                };
                 // 排除来源与读回都确定分离的边对。其余必须证明接触域，
                 // 不能用中心线交会是否维持来替代。
                 match proximity::pair(lane.view(), neighbor.view(), work) {
@@ -313,7 +323,13 @@ impl Contacts {
                 .remove(&id)
                 .expect("adjusted lane")
                 .fit(&context.traces[id.as_str()])
-                .map_err(|e| mismatch(&id, &format!("contact correspondence: {e:?}")))?;
+                .map_err(|e| {
+                    mismatch(
+                        CheckFault::RecoveredShapeRejected,
+                        &id,
+                        &format!("contact correspondence: {e:?}"),
+                    )
+                })?;
             for (lane, q) in reports.iter_mut() {
                 if *lane == id
                     || q.neighbors.contains_key(&id)

@@ -31,7 +31,13 @@ impl FixedGeometry {
         let poses = revision
             .spatial()
             .and_then(|s| s.lane_pose())
-            .ok_or_else(|| mismatch("corridor", "LFCA spatial geometry"))?;
+            .ok_or_else(|| {
+                mismatch_in(
+                    CheckFault::PublishedGeometryMismatch,
+                    "corridor",
+                    "LFCA spatial geometry",
+                )
+            })?;
         let mut fragments = BTreeMap::new();
         for &id in members {
             let tail = edge_key(id);
@@ -42,10 +48,20 @@ impl FixedGeometry {
                 .chain(std::iter::once(tail.as_str()))
             {
                 let ordinal = crate::convert::routes::compiled::edge_ordinal(&revision, key)
-                    .ok_or_else(|| mismatch(key, "corridor fragment"))?;
-                let geometry = poses
-                    .lane_geometry(ordinal)
-                    .ok_or_else(|| mismatch(key, "corridor geometry"))?;
+                    .ok_or_else(|| {
+                        mismatch(
+                            CheckFault::PublishedGeometryMismatch,
+                            key,
+                            "corridor fragment",
+                        )
+                    })?;
+                let geometry = poses.lane_geometry(ordinal).ok_or_else(|| {
+                    mismatch(
+                        CheckFault::PublishedGeometryMismatch,
+                        key,
+                        "corridor geometry",
+                    )
+                })?;
                 fragments.insert(
                     key.to_owned(),
                     (
@@ -562,14 +578,24 @@ fn pairing_neighbors<'a, T>(
     budget: &mut AssignmentBudget,
 ) -> Result<Component<'a>> {
     let component = extended.inspect_err(|err| {
-        if matches!(err, Error::Validation { stage, .. } if *stage == shape::MISSING_NEIGHBOR) {
+        if matches!(
+            err,
+            Error::Validation {
+                fault: CheckFault::LocalNeighborMissing,
+                ..
+            }
+        ) {
             budget.stop = Stop::PairingUnavailable;
         }
     })?;
     if !component.failed.iter().eq(pools.iter().map(|(id, _)| id)) {
         let retained: BTreeSet<_> = pools.iter().map(|&(id, _)| id).collect();
         if !retained.is_subset(&component.failed) {
-            return Err(mismatch("paired recovery", "original failed neighbors"));
+            return Err(mismatch_in(
+                CheckFault::RecoveryInputInconsistent,
+                "paired recovery",
+                "original failed neighbors",
+            ));
         }
         // 两端完整邻域所需的新缺边没有池。不能裁掉它或重新搜索。
         if let Some(id) = component.failed.difference(&retained).next() {
@@ -579,7 +605,11 @@ fn pairing_neighbors<'a, T>(
                 format!("paired recovery needs additional failed neighbors: {id}"),
             ));
         }
-        return Err(mismatch("paired recovery", "candidate pool order"));
+        return Err(mismatch_in(
+            CheckFault::RecoveryInputInconsistent,
+            "paired recovery",
+            "candidate pool order",
+        ));
     }
     Ok(component)
 }
@@ -881,7 +911,11 @@ fn freeze_neighbors<'a, T>(
     while let Some(&seed) = pending.first() {
         let original = discover(seed)?;
         if !original.failed.contains(seed) || !original.failed.is_subset(&pending) {
-            return Err(mismatch(seed, "original component partition"));
+            return Err(mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                seed,
+                "original component partition",
+            ));
         }
         for id in &original.failed {
             pending.remove(id);
@@ -896,9 +930,13 @@ fn freeze_neighbors<'a, T>(
             .collect();
         let mut selected = qualify(original, &independent)?;
         for (id, _) in independent {
-            let winner = selected
-                .remove(id)
-                .ok_or_else(|| mismatch(id, "strict neighbor winner"))?;
+            let winner = selected.remove(id).ok_or_else(|| {
+                mismatch(
+                    CheckFault::RecoveryInputInconsistent,
+                    id,
+                    "strict neighbor winner",
+                )
+            })?;
             pools.insert(id, vec![winner]);
         }
     }
@@ -977,10 +1015,8 @@ impl<'a> Qualification<'a, '_> {
                     .any(|(id, c)| pair.contains(id) && c.observation.strict_branch)
             }) {
                 // 同件读回已经证明该对有交会变化。仍按完整赋值计费。
-                return Err(Error::Validation {
-                    stage: shape::BRANCH_MEETINGS,
-                    message: format!("unchanged branch programs {pair:?}"),
-                });
+                return Err(CheckFault::BranchMeetingsChanged
+                    .at(pair, format!("unchanged branch programs {pair:?}")));
             }
             compile(&RecoveryMode::Assignment(choices))
         })
@@ -1060,7 +1096,7 @@ fn select_retained<T: Clone>(
             && matches!(
                 error,
                 Error::Validation {
-                    stage: shape::BRANCH_MEETINGS,
+                    fault: CheckFault::BranchMeetingsChanged,
                     ..
                 }
             )

@@ -66,8 +66,7 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
 - `groups` 按来源组的确定顺序排列。每项有来源路口、机动数和 `status`。转换成功的给出
   发布的机动数，被拒的给出 `code`、`subjects` 和完整报错文字。
 - `code` 是拒绝类别的稳定名称，以 `LF-LUST-` 开头。没有登记类别的报错归入
-  `LF-LUST-UNCLASSIFIED`，没有单列类别的校验阶段归入 `LF-LUST-VALIDATION`；固定来源上
-  这两类都是 0 组。每个来源组只记第一处拒绝。
+  `LF-LUST-UNCLASSIFIED`，固定来源上是 0 组。每个来源组只记第一处拒绝。
 - 来源文件解析和转换阶段的报错各带一个类别：来源文件的结构与数值
   （`LF-LUST-SOURCE-DOCUMENT`、`LF-LUST-SOURCE-NUMBER`），来源路网、信号和车辆不符合
   转换器的约定（`LF-LUST-SOURCE-TOPOLOGY`、`LF-LUST-SOURCE-SIGNAL`、
@@ -76,6 +75,8 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   （`LF-LUST-RECOVERY-BUDGET`），发布的连接没有通过路面与扫掠核验
   （`LF-LUST-CONNECTOR-CERTIFICATION`），以及转换器自身的一致性检查
   （`LF-LUST-CONVERTER-INVARIANT`）。固定来源上没有来源组因这些类别被拒。
+  `convert` 的输出目录不可用，或制品没有完整写入时，类别是
+  `LF-LUST-OUTPUT-TRANSACTION`；`assess-groups` 不写输出目录，不会得到这个类别。
 
 - `lanes` 是外部车道的独立校验。转换成功的来源组从制品读回每条外部车道的发布点列，
   与来源折线比较，不依赖生成这些点列的代码。它给出读回的车道数、发布几何离来源的

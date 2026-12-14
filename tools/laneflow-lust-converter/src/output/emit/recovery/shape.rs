@@ -15,15 +15,10 @@ mod contact;
 mod meetings;
 pub(super) use branches::branch_ends;
 type Point = [f64; 3];
-pub(super) const BRANCH_MEETINGS: &str = "maneuver branch meetings";
 const GEOMETRY_BUDGET: usize = 32_000_000;
-pub(super) const MISSING_NEIGHBOR: &str = "missing local neighbor";
 
 fn missing_neighbor(id: &str, field: &str) -> Error {
-    Error::Validation {
-        stage: MISSING_NEIGHBOR,
-        message: format!("{id}: {field} mismatch"),
-    }
+    CheckFault::LocalNeighborMissing.at([id], format!("{id}: {field} mismatch"))
 }
 
 /// 资格初筛按两侧都可能移动计算。最终核验另以实际发布路幅和中心线检索。
@@ -114,7 +109,13 @@ fn require_mapping_neighbors(
             let lane = &traces[id.as_str()];
             let radius = lane.width_m * 0.5 + source_shape::MAX_DEVIATION_M;
             let bounds = Bounds::new(lane.source.iter().chain(&lane.published).copied(), radius)
-                .ok_or_else(|| mismatch(id, "mapped contact extent"))?;
+                .ok_or_else(|| {
+                    mismatch(
+                        CheckFault::RecoveryInputInconsistent,
+                        id,
+                        "mapped contact extent",
+                    )
+                })?;
             Ok((id, lane, bounds))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -124,16 +125,25 @@ fn require_mapping_neighbors(
         if traces.contains_key(other.id.as_str()) {
             continue;
         }
-        let curve = geometry
-            .curves
-            .get(other.id.as_str())
-            .ok_or_else(|| mismatch(&other.id, "source centerline"))?;
+        let curve = geometry.curves.get(other.id.as_str()).ok_or_else(|| {
+            mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                &other.id,
+                "source centerline",
+            )
+        })?;
         let envelope = Envelope::new(
             &curve.centerline.points,
             curve.source_end_before_weld,
             other.width,
         )
-        .ok_or_else(|| mismatch(&other.id, "source extent"))?;
+        .ok_or_else(|| {
+            mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                &other.id,
+                "source extent",
+            )
+        })?;
         for (id, lane, bounds) in &mapped {
             if bounds.intersects(envelope.bounds)
                 && [&lane.source, &lane.published].into_iter().any(|points| {
@@ -166,7 +176,11 @@ fn neighbor_path<'a>(
         .get(path.id.as_str())
         .ok_or_else(|| missing_neighbor(&path.id, "neighbor maneuver"))?;
     if selected.movement_id != path.movement_id || !path_edges(selected).eq(path_edges(path)) {
-        return Err(mismatch(&path.id, "neighbor maneuver identity"));
+        return Err(mismatch(
+            CheckFault::RecoveryInputInconsistent,
+            &path.id,
+            "neighbor maneuver identity",
+        ));
     }
     Ok(&selected.id)
 }
@@ -218,19 +232,32 @@ pub(super) fn include_neighbors<'a>(
         .map(|e| (e.id.as_str(), e))
         .collect();
     let bounds_for = |edge: &LaneEdge| {
-        let curve = geometry
-            .curves
-            .get(edge.id.as_str())
-            .ok_or_else(|| mismatch(&edge.id, "source centerline"))?;
+        let curve = geometry.curves.get(edge.id.as_str()).ok_or_else(|| {
+            mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                &edge.id,
+                "source centerline",
+            )
+        })?;
         if edge.width <= 0. {
-            return Err(mismatch(&edge.id, "source width"));
+            return Err(mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                &edge.id,
+                "source width",
+            ));
         }
         Envelope::new(
             &curve.centerline.points,
             curve.source_end_before_weld,
             edge.width,
         )
-        .ok_or_else(|| mismatch(&edge.id, "source extent"))
+        .ok_or_else(|| {
+            mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                &edge.id,
+                "source extent",
+            )
+        })
     };
     let active = added
         .iter()
@@ -275,7 +302,13 @@ pub(super) fn include_neighbors<'a>(
             junctions
                 .get(p.movement_id.as_str())
                 .copied()
-                .ok_or_else(|| mismatch(&p.id, "movement owner"))
+                .ok_or_else(|| {
+                    mismatch(
+                        CheckFault::RecoveryInputInconsistent,
+                        &p.id,
+                        "movement owner",
+                    )
+                })
         })
         .collect::<Result<_>>()?;
     for path in &geometry.full_traffic.maneuver_paths {
@@ -325,7 +358,13 @@ impl Trace {
         shared: bool,
     ) -> Result<Self> {
         let id = lane.id.as_str();
-        let fail = || mismatch(id, "neighbor LFCA geometry or footprint");
+        let fail = || {
+            mismatch(
+                CheckFault::PublishedGeometryMismatch,
+                id,
+                "neighbor LFCA geometry or footprint",
+            )
+        };
         if !lane.width.is_finite() || lane.width <= 0. {
             return Err(fail());
         }
@@ -367,7 +406,11 @@ impl Trace {
                         .authoring_section(owner)
                         .and_then(|s| rel.section_lanes(s));
                     if members != Some(std::slice::from_ref(&owner)) {
-                        return Err(mismatch(key, "required corridor footprint"));
+                        return Err(mismatch(
+                            CheckFault::PublishedGeometryMismatch,
+                            key,
+                            "required corridor footprint",
+                        ));
                     }
                 }
                 // add_single_lane 编制两端同宽的独立车道，没有声明完整横断面。
@@ -387,7 +430,11 @@ impl Trace {
             if let Some(previous) = published.last()
                 && points.next().as_ref() != Some(previous)
             {
-                return Err(mismatch(key, "neighbor fragment continuity"));
+                return Err(mismatch(
+                    CheckFault::PublishedGeometryMismatch,
+                    key,
+                    "neighbor fragment continuity",
+                ));
             }
             published.extend(points);
         }
@@ -411,7 +458,13 @@ fn paired_readback(
     context: &contact::Context<'_>,
     recovered: &BTreeMap<String, geom::recovery::Candidate>,
 ) -> Result<Box<PairedEvidence>> {
-    let fail = || mismatch(id, "paired turn owner or publication");
+    let fail = || {
+        mismatch(
+            CheckFault::RecoveryInputInconsistent,
+            id,
+            "paired turn owner or publication",
+        )
+    };
     let (path, ids) = super::paired::owner(context.full, id).ok_or_else(fail)?;
     let (local, edges) = super::paired::owner(context.local, id).ok_or_else(fail)?;
     if path.id != local.id || edges != ids || !path_edges(path).eq(path_edges(local)) {
@@ -448,10 +501,13 @@ fn read_traces<'a>(
 ) -> Result<BTreeMap<&'a str, Trace>> {
     let mut traces = BTreeMap::new();
     for edge in lanes {
-        let spatial = geometry
-            .curves
-            .get(edge.id.as_str())
-            .ok_or_else(|| mismatch(&edge.id, "neighbor source"))?;
+        let spatial = geometry.curves.get(edge.id.as_str()).ok_or_else(|| {
+            mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                &edge.id,
+                "neighbor source",
+            )
+        })?;
         traces.insert(
             edge.id.as_str(),
             Trace::read(
@@ -475,9 +531,13 @@ pub(in crate::output::emit) fn strict_conflicts(
     active: &BTreeSet<String>,
     shared: &HashSet<&str>,
 ) -> Result<Vec<BTreeSet<String>>> {
-    let requests = geometry
-        .requests
-        .ok_or_else(|| mismatch("strict branches", "missing request bindings"))?;
+    let requests = geometry.requests.ok_or_else(|| {
+        mismatch_in(
+            CheckFault::RecoveryInputInconsistent,
+            "strict branches",
+            "missing request bindings",
+        )
+    })?;
     let branches = branches::Branches::new(&geometry.full_traffic.maneuver_paths, |id| {
         active.contains(id)
     });
@@ -519,9 +579,13 @@ pub(in crate::output::emit) fn check(
     recovered: &BTreeMap<String, geom::recovery::Candidate>,
     shared: &HashSet<&str>,
 ) -> Result<BTreeMap<String, Box<ShapeReadback>>> {
-    let requests = geometry
-        .requests
-        .ok_or_else(|| mismatch("source shape", "explicit selection"))?;
+    let requests = geometry.requests.ok_or_else(|| {
+        mismatch_in(
+            CheckFault::RecoveryInputInconsistent,
+            "source shape",
+            "explicit selection",
+        )
+    })?;
     let traces = read_traces(
         traffic.lane_graph.edges.iter(),
         geometry,
@@ -551,46 +615,67 @@ pub(in crate::output::emit) fn check(
     });
     branches.users(context.local)?;
     for (id, candidate) in recovered.iter().filter(|(id, c)| checks_shape(id, c)) {
-        let trace = traces
-            .get(id.as_str())
-            .ok_or_else(|| mismatch(id, "shape publication"))?;
+        let trace = traces.get(id.as_str()).ok_or_else(|| {
+            mismatch(
+                CheckFault::PublishedGeometryMismatch,
+                id,
+                "shape publication",
+            )
+        })?;
         let mut deviation = source_shape::measure(&trace.source, &trace.published, &[])
-            .map_err(|e| mismatch(id, e))?;
+            .map_err(|e| mismatch(CheckFault::RecoveredShapeRejected, id, e))?;
         if let Some(length) = trace.external_length_m {
             // 两端及全程按弧长分数核对。真实到达点对应 LFCA 片段的末点，
             // 量化后它在整条折线上的分数可能与送编时不同。
             let mut anchors = Vec::new();
             for cut in cuts.lane(id).iter().filter(|c| c.is_arrival) {
                 let ordinal = crate::convert::routes::compiled::edge_ordinal(revision, &cut.key)
-                    .ok_or_else(|| mismatch(&cut.key, "arrival fragment"))?;
+                    .ok_or_else(|| {
+                        mismatch(
+                            CheckFault::PublishedGeometryMismatch,
+                            &cut.key,
+                            "arrival fragment",
+                        )
+                    })?;
                 let point = revision
                     .spatial()
                     .and_then(|s| s.lane_pose())
                     .and_then(|pose| pose.lane_geometry(ordinal))
                     .and_then(|g| g.points().last().map(|p| [p.x, p.y, p.z].map(f64::from)))
-                    .ok_or_else(|| mismatch(&cut.key, "arrival fragment endpoint"))?;
+                    .ok_or_else(|| {
+                        mismatch(
+                            CheckFault::PublishedGeometryMismatch,
+                            &cut.key,
+                            "arrival fragment endpoint",
+                        )
+                    })?;
                 anchors.push((f64::from(cut.position_mm) / 1_000. / length, point));
             }
             if !anchors.is_empty() {
                 let upper = source_shape::interior_anchor_upper_m(&trace.source, &anchors)
-                    .map_err(|e| mismatch(id, e))?;
+                    .map_err(|e| mismatch(CheckFault::RecoveredShapeRejected, id, e))?;
                 deviation.anchor_upper_m = deviation.anchor_upper_m.max(upper);
             }
         }
         let authored = geom::recovery::line_points(&candidate.repaired.program)
-            .ok_or_else(|| mismatch(id, "shape program"))?;
+            .ok_or_else(|| mismatch(CheckFault::RecoveryInputInconsistent, id, "shape program"))?;
         let source = &geometry.curves[id.as_str()].centerline.points;
         if authored.first() != source.first()
             || authored.last() != source.last()
             || deviation.upper_m > source_shape::MAX_DEVIATION_M
             || deviation.anchor_upper_m > source_shape::MAX_ANCHOR_M
         {
-            return Err(mismatch(id, "shape or endpoint bound"));
+            return Err(mismatch(
+                CheckFault::RecoveredShapeRejected,
+                id,
+                "shape or endpoint bound",
+            ));
         }
         let strict_branch = candidate.observation.strict_branch;
         let is_paired = paired_turn::is_paired(&candidate.observation);
         if strict_branch && (is_paired || candidate.observation.source_deviation.is_some()) {
             return Err(mismatch(
+                CheckFault::RecoveryInputInconsistent,
                 id,
                 "strict branch candidate outside original pool",
             ));
@@ -606,7 +691,11 @@ pub(in crate::output::emit) fn check(
                         trace.published.last().copied(),
                     ])
         {
-            return Err(mismatch(id, "internal recovery endpoints or profile"));
+            return Err(mismatch(
+                CheckFault::RecoveryInputInconsistent,
+                id,
+                "internal recovery endpoints or profile",
+            ));
         }
         let paired = if is_paired {
             Some(paired_readback(id, &context, recovered)?)
@@ -629,8 +718,13 @@ pub(in crate::output::emit) fn check(
         });
         // 单边领域内的连续核验单独计费。达到上限时不签发该项。
         let mut remaining = GEOMETRY_BUDGET;
-        proximity::same_lane(trace.view(), &mut remaining)
-            .map_err(|err| mismatch(id, &format!("self proximity: {err:?}")))?;
+        proximity::same_lane(trace.view(), &mut remaining).map_err(|err| {
+            mismatch(
+                CheckFault::RecoveredShapeRejected,
+                id,
+                &format!("self proximity: {err:?}"),
+            )
+        })?;
         let end = sorted.partition_point(|(_, b)| b.bounds.x[0] <= trace.bounds.x[1]);
         for &(&other, b) in &sorted[..end] {
             if other == id || !trace.bounds.intersects(b.bounds) {
@@ -738,8 +832,14 @@ pub(in crate::output::emit) fn check(
             {
                 continue;
             }
-            let events = proximity::fixed_events(trace.view(), b.view(), &mut remaining)
-                .map_err(|err| mismatch(&id, &format!("fixed event with {other}: {err:?}")))?;
+            let events =
+                proximity::fixed_events(trace.view(), b.view(), &mut remaining).map_err(|err| {
+                    mismatch(
+                        CheckFault::RecoveredShapeRejected,
+                        &id,
+                        &format!("fixed event with {other}: {err:?}"),
+                    )
+                })?;
             for event in events {
                 topology.record_station(&id, other, &event);
             }

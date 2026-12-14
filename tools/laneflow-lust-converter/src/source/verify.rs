@@ -10,7 +10,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Error, Result,
+    CheckFault, Error, Result,
     source::pinned::{LUST_COMMIT, PINNED_SOURCE_FILES, PinnedSourceFile},
 };
 
@@ -102,12 +102,11 @@ pub fn verify_source_dir(source_dir: &Path) -> Result<VerifiedSourceSet> {
     // 产出 `\\?\` 前缀的 verbatim 路径，`git -C` 无法进入（checkout_revision
     // 的 revision 校验会误失败）；absolute 不触碰文件系统、只消除 cwd 依赖，
     // 来源真实性仍由 pinned digest 与 HEAD 校验绑定。
-    let source_dir = &std::path::absolute(source_dir).map_err(|source| Error::Validation {
-        stage: "verify-source",
-        message: format!(
+    let source_dir = &std::path::absolute(source_dir).map_err(|source| {
+        CheckFault::SourceDirUnresolved.because(format!(
             "could not anchor source_dir {} against the process current directory: {source}",
             source_dir.display()
-        ),
+        ))
     })?;
     let mut files = Vec::with_capacity(PINNED_SOURCE_FILES.len());
     for pinned in PINNED_SOURCE_FILES {

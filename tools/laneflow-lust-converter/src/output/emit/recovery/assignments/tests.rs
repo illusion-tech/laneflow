@@ -9,7 +9,7 @@ fn pools(first: u8) -> [(&'static str, Vec<u8>); 3] {
 }
 
 fn reject(why: &str) -> Error {
-    Error::SumoModel(why.to_owned())
+    ModelFault::RecoveryComponentRejected.because(why)
 }
 
 fn trial_number(choices: &[(&str, &u8)]) -> usize {
@@ -59,10 +59,7 @@ fn a_first_branch_failure_can_change_slow_indices_within_the_remaining_budget() 
             if a == 1 {
                 Ok(vec![1])
             } else {
-                Err(Error::Validation {
-                    stage: shape::BRANCH_MEETINGS,
-                    message: "changed split".to_owned(),
-                })
+                Err(CheckFault::BranchMeetingsChanged.because("changed split"))
             }
         },
     )
@@ -89,10 +86,7 @@ fn failed_branch_search_distinguishes_exhaustion_from_unvisited_choices() {
                 if first == 4 {
                     assert_eq!(number, seen.len());
                 }
-                Err(Error::Validation {
-                    stage: shape::BRANCH_MEETINGS,
-                    message: "changed merge".to_owned(),
-                })
+                Err(CheckFault::BranchMeetingsChanged.because("changed merge"))
             },
         )
         .unwrap_err()
@@ -467,22 +461,16 @@ fn failed_full_external_search_is_not_retried() {
         ..Default::default()
     };
     assert!(matches!(
-        budget.allow_shape_retry(Error::Validation {
-            stage: "source fit",
-            message: "bounded edge search".into(),
-        }),
+        budget.allow_shape_retry(CheckFault::RecoveredShapeBudget.because("bounded edge search")),
         Err(Error::Validation {
-            stage: "source fit",
+            fault: CheckFault::RecoveredShapeBudget,
             ..
         })
     ));
 }
 
 fn missing_lane() -> Error {
-    Error::Validation {
-        stage: shape::MISSING_NEIGHBOR,
-        message: "outside".into(),
-    }
+    CheckFault::LocalNeighborMissing.because("outside")
 }
 
 #[test]
@@ -849,7 +837,11 @@ fn pairing_identity_and_verification_errors_do_not_try_another_subset() {
             |_| {
                 checks += 1;
                 if !verify {
-                    return Err(mismatch("a", "neighbor maneuver identity"));
+                    return Err(mismatch(
+                        CheckFault::RecoveryInputInconsistent,
+                        "a",
+                        "neighbor maneuver identity",
+                    ));
                 }
                 Ok(Component {
                     failed: ids.into(),
@@ -872,9 +864,17 @@ fn pairing_identity_and_verification_errors_do_not_try_another_subset() {
         assert_eq!(budget.used, usize::from(verify));
         if verify {
             assert!(budget.stop == Stop::VerificationFailed);
-            assert_eq!(error.to_string(), missing_lane().to_string());
+            assert_eq!(
+                error.check_fault(),
+                Some((CheckFault::LocalNeighborMissing, vec![])),
+                "{error}"
+            );
         } else {
-            assert!(error.to_string().contains("neighbor maneuver identity"));
+            assert_eq!(
+                error.check_fault(),
+                Some((CheckFault::RecoveryInputInconsistent, vec!["a"])),
+                "{error}"
+            );
         }
     }
 }

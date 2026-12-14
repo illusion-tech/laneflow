@@ -1,7 +1,7 @@
 //! 沿 DUE 的道路出现序列求解。路口和物理交接只读取同一份受检修订。
 
 use crate::{
-    Error, Result,
+    CheckFault, Result,
     convert::{arrival::Arrivals, population::PopulationRecord},
     output::{
         emit::{LUST_NAMESPACE, LaneCuts, edge_key, id_key, junction_regeneration::JunctionSplice},
@@ -35,19 +35,14 @@ pub(crate) fn checked_revision_with_spatial(
     bytes: &[u8],
     spatial: SpatialBuildOption,
 ) -> Result<Arc<SharedNetworkRevision>> {
-    let checked = check_canonical_network_input(bytes, FormatLimits::HARD)
-        .map_err(|e| invalid(format!("invalid network.lfca: {e:?}")))?;
+    let checked = check_canonical_network_input(bytes, FormatLimits::HARD).map_err(|e| {
+        CheckFault::NetworkUnreadable.because(format!("invalid network.lfca: {e:?}"))
+    })?;
     let options =
         SharedNetworkBuildOptions::new(spatial, SharedNetworkBuildLimits::new(2 << 30, 512 << 20));
-    build_shared_network_revision(checked, options)
-        .map_err(|e| invalid(format!("cannot build shared network: {e:?}")))
-}
-
-pub(crate) fn invalid(message: String) -> Error {
-    Error::Validation {
-        stage: "routes",
-        message,
-    }
+    build_shared_network_revision(checked, options).map_err(|e| {
+        CheckFault::NetworkUnreadable.because(format!("cannot build shared network: {e:?}"))
+    })
 }
 
 /// 统一成沿行驶方向递增的站位，以最早可达值保留后续全部可选站位。
@@ -227,21 +222,27 @@ impl<'a> Network<'a> {
                 if lane.function_internal {
                     continue;
                 }
-                return Err(invalid(format!("missing compiled lane {:?}", lane.id)));
+                return Err(CheckFault::CompiledRouteBindingInconsistent
+                    .at([&lane.id], format!("missing compiled lane {:?}", lane.id)));
             };
             let mut head = tail;
             for cut in cuts.lane(&source_id).iter().rev() {
                 if let Some(part) = splice.and_then(|plan| plan.source_parts.get(&source_id)) {
                     let station_m = f64::from(cut.position_mm) / 1_000.0;
                     if station_m <= part.from_m || station_m >= part.to_m {
-                        return Err(invalid(format!(
-                            "source cut {station_m} m is outside retained lane {source_id:?} interval"
-                        )));
+                        return Err(CheckFault::CompiledRouteBindingInconsistent.at(
+                            [&source_id],
+                            format!(
+                                "source cut {station_m} m is outside retained lane {source_id:?} interval"
+                            ),
+                        ));
                     }
                 }
                 let id = format!("{SUMO_ID_PREFIX}{}", cut.key);
-                let edge = edge_ordinal(revision, &id)
-                    .ok_or_else(|| invalid(format!("missing compiled cut {id:?}")))?;
+                let edge = edge_ordinal(revision, &id).ok_or_else(|| {
+                    CheckFault::CompiledRouteBindingInconsistent
+                        .at([&id], format!("missing compiled cut {id:?}"))
+                })?;
                 if cut.is_arrival {
                     mapped.insert((lane.id.as_str(), cut.position_mm));
                 }
@@ -251,7 +252,10 @@ impl<'a> Network<'a> {
                     cut: Some((cut.position_mm, head)),
                 };
                 if fragments.insert(edge, fragment).is_some() {
-                    return Err(invalid(format!("ambiguous compiled cut on {source_id:?}")));
+                    return Err(CheckFault::CompiledRouteBindingInconsistent.at(
+                        [&source_id],
+                        format!("ambiguous compiled cut on {source_id:?}"),
+                    ));
                 }
                 head = edge;
             }
@@ -266,7 +270,8 @@ impl<'a> Network<'a> {
                 )
                 .is_some()
             {
-                return Err(invalid(format!("ambiguous compiled lane {:?}", lane.id)));
+                return Err(CheckFault::CompiledRouteBindingInconsistent
+                    .at([&lane.id], format!("ambiguous compiled lane {:?}", lane.id)));
             }
             if !lane.function_internal {
                 roads.entry(&lane.edge_id).or_default().push(head);
@@ -292,8 +297,10 @@ impl<'a> Network<'a> {
 
     fn profile(&self, record: &PopulationRecord) -> Result<(String, VehicleProfileView)> {
         let id = format!("{SUMO_ID_PREFIX}{}", record.type_id);
-        let profile = profile_view(self.revision, &id)
-            .ok_or_else(|| invalid(format!("unknown vehicle profile {id:?}")))?;
+        let profile = profile_view(self.revision, &id).ok_or_else(|| {
+            CheckFault::CompiledRouteBindingInconsistent
+                .at([&id], format!("unknown vehicle profile {id:?}"))
+        })?;
         Ok((id, profile))
     }
 
@@ -314,16 +321,21 @@ impl<'a> Network<'a> {
         }
         let preceding_clearance_mm = preceding.owed_mm();
         let traffic = self.revision.traffic();
-        let maneuver = traffic
-            .maneuvers()
-            .maneuver_path(path)
-            .ok_or_else(|| invalid(format!("missing published maneuver {path:?}")))?;
+        let maneuver = traffic.maneuvers().maneuver_path(path).ok_or_else(|| {
+            CheckFault::CompiledRouteBindingInconsistent
+                .at([&path], format!("missing published maneuver {path:?}"))
+        })?;
         let lengths = traffic.lane_lengths_millimetres();
         let mut bounds = vec![0];
         for edge in maneuver.edges() {
             bounds.push(bounds.last().unwrap() + u64::from(lengths[edge.index()]));
         }
-        let bad_anchor = || invalid(format!("invalid published clearance anchor on {path:?}"));
+        let bad_anchor = || {
+            CheckFault::CompiledRouteBindingInconsistent.at(
+                [&path],
+                format!("invalid published clearance anchor on {path:?}"),
+            )
+        };
         let gate_station = |gate| {
             let gate = traffic
                 .relations()
@@ -355,9 +367,10 @@ impl<'a> Network<'a> {
             None => None,
         };
         for &stream in streams {
-            let stream = conflict
-                .participant_stream(stream)
-                .ok_or_else(|| invalid(format!("missing published stream {stream:?}")))?;
+            let stream = conflict.participant_stream(stream).ok_or_else(|| {
+                CheckFault::CompiledRouteBindingInconsistent
+                    .at([&stream], format!("missing published stream {stream:?}"))
+            })?;
             for passage in stream.passages() {
                 let station = |index| bounds.get(index).copied().ok_or_else(bad_anchor);
                 let exit = match passage.exit() {
@@ -395,7 +408,10 @@ impl<'a> Network<'a> {
                     .map(|fragment| &fragment.id)
                     .or_else(|| self.generated_ids.get(edge))
                     .cloned()
-                    .ok_or_else(|| invalid(format!("unknown compiled route edge {edge:?}")))
+                    .ok_or_else(|| {
+                        CheckFault::CompiledRouteBindingInconsistent
+                            .at([&edge], format!("unknown compiled route edge {edge:?}"))
+                    })
             })
             .collect::<Result<_>>()?;
         Ok(Route {
@@ -429,11 +445,14 @@ impl<'a> Network<'a> {
         let lengths = self.revision.traffic().lane_lengths_millimetres();
         let roads = &record.road_edge_ids;
         let fail = |index: usize, reason: &str| {
-            invalid(format!(
-                "vehicle {:?}, road occurrence {index} {:?}: {reason}",
-                record.vehicle_id,
-                roads.get(index)
-            ))
+            CheckFault::VehicleRouteUnresolved.at(
+                [&record.vehicle_id],
+                format!(
+                    "vehicle {:?}, road occurrence {index} {:?}: {reason}",
+                    record.vehicle_id,
+                    roads.get(index)
+                ),
+            )
         };
         let first = roads.first().ok_or_else(|| fail(0, "empty road route"))?;
         let mut arrived = HashMap::new();
@@ -704,9 +723,10 @@ fn generated_route_ids(
     let mut generated = HashMap::new();
     let mut insert = |id: &str, edge| {
         if !internal(edge) || fragments.contains_key(&edge) {
-            return Err(invalid(format!(
-                "generated interior edge {id:?} has the wrong role or identity"
-            )));
+            return Err(CheckFault::CompiledRouteBindingInconsistent.at(
+                [&id],
+                format!("generated interior edge {id:?} has the wrong role or identity"),
+            ));
         }
         // 路线目录要求 sumo: 命名空间。LFRE 边键已独立于此前缀。
         let catalog_id = if id.starts_with(SUMO_ID_PREFIX) {
@@ -715,9 +735,8 @@ fn generated_route_ids(
             format!("{SUMO_ID_PREFIX}{id}")
         };
         if generated.insert(edge, catalog_id).is_some() {
-            return Err(invalid(format!(
-                "duplicate generated route identity {id:?}"
-            )));
+            return Err(CheckFault::CompiledRouteBindingInconsistent
+                .at([&id], format!("duplicate generated route identity {id:?}")));
         }
         Ok(())
     };
@@ -726,7 +745,12 @@ fn generated_route_ids(
             .lane
             .strip_prefix(SUMO_ID_PREFIX)
             .and_then(|id| source_lanes.get(id))
-            .ok_or_else(|| invalid(format!("unknown fragment source lane {:?}", part.lane)))?;
+            .ok_or_else(|| {
+                CheckFault::CompiledRouteBindingInconsistent.at(
+                    [&part.lane],
+                    format!("unknown fragment source lane {:?}", part.lane),
+                )
+            })?;
         let length = lane.length.to_f64()?;
         if !part.from_m.is_finite()
             || !part.to_m.is_finite()
@@ -734,27 +758,31 @@ fn generated_route_ids(
             || part.to_m <= part.from_m
             || part.to_m > length
         {
-            return Err(invalid(format!(
-                "invalid source station interval for {id:?}"
-            )));
+            return Err(CheckFault::CompiledRouteBindingInconsistent
+                .at([&id], format!("invalid source station interval for {id:?}")));
         }
-        let edge = edge_ordinal(revision, id)
-            .ok_or_else(|| invalid(format!("missing compiled source fragment {id:?}")))?;
+        let edge = edge_ordinal(revision, id).ok_or_else(|| {
+            CheckFault::CompiledRouteBindingInconsistent
+                .at([&id], format!("missing compiled source fragment {id:?}"))
+        })?;
         if id == &part.lane {
             if internal(edge)
                 || fragments
                     .get(&edge)
                     .is_none_or(|fragment| fragment.lane.id != lane.id)
             {
-                return Err(invalid(format!("invalid retained source lane {id:?}")));
+                return Err(CheckFault::CompiledRouteBindingInconsistent
+                    .at([&id], format!("invalid retained source lane {id:?}")));
             }
         } else {
             insert(id, edge)?;
         }
     }
     for id in splice.connectors.values().flatten() {
-        let edge = edge_ordinal(revision, id)
-            .ok_or_else(|| invalid(format!("missing compiled connector {id:?}")))?;
+        let edge = edge_ordinal(revision, id).ok_or_else(|| {
+            CheckFault::CompiledRouteBindingInconsistent
+                .at([&id], format!("missing compiled connector {id:?}"))
+        })?;
         insert(id, edge)?;
     }
     Ok(generated)
