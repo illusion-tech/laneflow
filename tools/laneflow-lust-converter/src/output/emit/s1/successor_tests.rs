@@ -128,12 +128,15 @@ fn production_direct_and_internal_paths_keep_complete_signal_closure() {
 #[test]
 fn direct_successor_does_not_bypass_spatial_join_validation() {
     let (traffic, spatial, internal) = mixed_paths(false);
-    let error = compile_network_lfca(&traffic, &spatial, &internal)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("DiscontinuousJoin"), "{error}");
+    let error = compile_network_lfca(&traffic, &spatial, &internal).unwrap_err();
     assert!(
-        !error.contains("LF-COMP-DISCONNECTED-MANEUVER-PATH"),
+        error
+            .violations()
+            .contains(&crate::error::Violation::DiscontinuousJoin),
+        "{error}"
+    );
+    assert!(
+        !error.has_diagnostic(laneflow_compiler::DiagnosticCode::DisconnectedManeuverPath),
         "{error}"
     );
 }

@@ -5,6 +5,18 @@ use crate::convert::{
 };
 use crate::output::geom::ReportSource;
 
+/// 切点留下的短弦或不收敛的逼近使整路被拒。
+fn assert_arrival_rejected(error: &crate::Error) {
+    use crate::error::Violation;
+    assert!(
+        error.violations().iter().any(|violation| matches!(
+            violation,
+            Violation::DegenerateSegment | Violation::ApproximationNotConverged
+        )),
+        "{error}"
+    );
+}
+
 #[test]
 fn regeneration_restores_unmapped_true_arrival_on_an_independent_external_lane() {
     check_unmapped_external_arrival(0);
@@ -265,11 +277,7 @@ fn compact_preserves_sibling_arrivals_and_rejects_a_partially_shared_road() {
     }
     // C_0 的形状不变。3 m 间距使 C_1 和 C_2 共用走廊，整路必须拒绝。
     for (profile, x) in [(Balanced2Deg, 8024), (Compact5Deg, 8023)] {
-        let message = run(profile, x).unwrap_err().to_string();
-        assert!(
-            message.contains("DegenerateSegment") || message.contains("ApproximationNotConverged"),
-            "{message}"
-        );
+        assert_arrival_rejected(&run(profile, x).unwrap_err());
     }
 }
 
@@ -336,11 +344,7 @@ fn paired_midpoints_require_exactly_two_independent_lanes_and_compact_profile() 
         assert!(compiled::edge_ordinal(&revision, &cut_key(&raw, 13_895)).is_some());
     }
     for (profile, extra) in [(Balanced2Deg, false), (Compact5Deg, true)] {
-        let error = run(profile, extra).unwrap_err().to_string();
-        assert!(
-            error.contains("DegenerateSegment") || error.contains("ApproximationNotConverged"),
-            "{error}"
-        );
+        assert_arrival_rejected(&run(profile, extra).unwrap_err());
     }
 }
 
@@ -408,9 +412,5 @@ fn independent_cut_repairs_accumulate_and_joint_controller_repairs_require_a_wit
     }
     let both = run(false, &[a, b]).unwrap();
     assert_eq!(both.topology.geometry_recovery.len(), 2);
-    let message = run(true, &[a, b]).unwrap_err().to_string();
-    assert!(
-        message.contains("ApproximationNotConverged") || message.contains("DegenerateSegment"),
-        "{message}"
-    );
+    assert_arrival_rejected(&run(true, &[a, b]).unwrap_err());
 }

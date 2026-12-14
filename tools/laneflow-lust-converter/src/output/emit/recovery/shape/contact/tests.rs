@@ -59,9 +59,11 @@ fn compilation_adds_the_contacts_of_a_mapped_fixed_turn() {
         assert!(b.knots.iter().any(|k| (k[1] - fraction).abs() < 1e-6));
     }
     // C 的投影抵达 1.9 m，与 A 的新投影相交，无法按同一对应容纳。
-    let error = compile("0.9").err().unwrap().to_string();
-    assert!(
-        error.contains("contact correspondence: NewOverlap"),
+    let error = compile("0.9").err().unwrap();
+    let trial = error.cause().expect("last trial");
+    assert_eq!(
+        trial.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::RecoveredOverlapNew),
         "{error}"
     );
 }

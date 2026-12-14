@@ -1,8 +1,8 @@
 use crate::{CheckFault, Result};
 use laneflow_runtime::{
     ClearanceSpeedCurve, ClearanceSpeedPoint, CommittedNetworkSource, ExecutionConfig,
-    HandoffDrivingConfig, PublishedLfcaReference, TrafficWorld, WorldConfig, WorldConfigInput,
-    WorldId, WorldInstallInput, WorldPolicySelection,
+    HandoffDrivingConfig, InstallError, PublishedLfcaReference, TrafficWorld, WorldConfig,
+    WorldConfigInput, WorldId, WorldInstallInput, WorldPolicySelection,
 };
 use laneflow_static_contract::MAX_SPEED_MM_S;
 use laneflow_static_network::SharedNetworkRevision;
@@ -49,5 +49,11 @@ pub(crate) fn install(
         world_id: WorldId::new(1),
         policy_selection,
     })
-    .map_err(|e| error(format!("install: {e:?}")))
+    .map_err(|e| {
+        let fault = match e {
+            InstallError::PolicyRequired => CheckFault::AuditPolicyMissing,
+            _ => CheckFault::AuditWorldRejected,
+        };
+        fault.because(format!("install: {e:?}"))
+    })
 }

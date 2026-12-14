@@ -146,13 +146,26 @@ fn signal_policy_controls_registration_while_static_expansion_remains_available(
         (3, 2, 0)
     );
     assert!(!report.all_registered());
-    assert!(
-        report
-            .world_install_error
-            .as_deref()
-            .unwrap()
-            .contains("PolicyRequired")
+    // 路网需要路权策略而没有给出：审计照常展开路线，报告写明世界装不上的原因。
+    let config = WorldConfigInput {
+        vehicle_capacity: 0,
+        route_capacity: 1,
+        route_edge_occurrence_capacity: 1,
+        route_conflict_occurrence_capacity: 0,
+        fixed_delta_time_ms: 8,
+    };
+    let refused = world::install(
+        &checked_revision(&topology.network_lfca).unwrap(),
+        WorldPolicySelection::NotRequired,
+        config,
+    )
+    .err()
+    .expect("a signalized network requires a policy");
+    assert_eq!(
+        refused.check_fault().map(|(fault, _)| fault),
+        Some(crate::CheckFault::AuditPolicyMissing)
     );
+    assert_eq!(report.world_install_error, Some(refused.to_string()));
     assert!(
         report
             .rows

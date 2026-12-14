@@ -134,7 +134,11 @@ model_faults! {
         MaterialExplicitGeometry,
         MaterialLengthDiffers,
         MaterialGeometryInvalid,
-        MaterialPhysicalMargin,
+        MaterialRearOverhang,
+        MaterialFrontOverhang,
+        MaterialGroundClearance,
+        MaterialSteeringAngle,
+        MaterialSteeringRate,
         VehicleGeometryMissing,
         VehicleBodyInvalid,
     }
@@ -296,6 +300,7 @@ impl ModelFault {
             fault: self,
             subjects: subjects.into_iter().map(|s| s.to_string()).collect(),
             text: text.into(),
+            cause: None,
         }
     }
 

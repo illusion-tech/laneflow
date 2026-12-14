@@ -203,9 +203,12 @@ fn arrival_next_to_a_collinear_source_vertex_keeps_the_downstream_connection() {
         );
 
         // 折点偏出连线 20 mm 时不属共线，仍按原规则拒绝。
-        let error = convert(60, 0.02, direction_profile)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("DegenerateSegment"), "{error}");
+        let error = convert(60, 0.02, direction_profile).unwrap_err();
+        assert!(
+            error
+                .violations()
+                .contains(&crate::error::Violation::DegenerateSegment),
+            "{error}"
+        );
     }
 }

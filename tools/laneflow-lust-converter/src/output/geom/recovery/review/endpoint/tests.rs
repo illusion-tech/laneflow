@@ -102,7 +102,21 @@ fn last_review_slot_preserves_candidate_and_both_stop_reasons() {
     retry.balance.remaining = 1;
     let (items, stop) = retry.candidates(&SOURCE, CLAMPS, [true, true], &pool);
     assert_eq!(items.len(), 1);
-    let reason = items[0].observation.shape_budget_stop.as_ref().unwrap();
-    assert!(reason.contains("shared-turn window"));
-    assert!(reason.contains(&stop.unwrap().to_string()));
+    let stop = stop.unwrap();
+    assert_eq!(
+        stop.model_fault().map(|(fault, _)| fault),
+        Some(crate::ModelFault::ReviewBudgetCandidateSlots)
+    );
+    let Some(RecoveryMethod::HeadingEndpoint { seed, .. }) = items[0].observation.method else {
+        panic!()
+    };
+    let before = pool
+        .iter()
+        .find(|c| c.observation.method == Some(RecoveryMethod::HeadingChain(seed)))
+        .and_then(|c| c.observation.shape_budget_stop.as_ref())
+        .expect("the seed already carries a stop reason");
+    assert_eq!(
+        items[0].observation.shape_budget_stop,
+        Some(format!("{before} / {stop}"))
+    );
 }

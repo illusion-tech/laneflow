@@ -309,12 +309,9 @@ fn stopped_departures_share_a_component_even_without_a_signal_group_or_geometry_
     assert_eq!(part.signals.maneuver_gates.len(), 1);
     let result = compile_part(&traffic, &path, &part, &originals, None);
     assert!(
-        result["diagnostics"]
+        result["codes"]
             .as_array()
-            .is_some_and(|errors| errors.iter().any(|d| d
-                .as_str()
-                .unwrap()
-                .contains("LF-COMP-MISSING-MANEUVER-GATE-COVERAGE"))),
+            .is_some_and(|codes| codes.contains(&json!("LF-COMP-MISSING-MANEUVER-GATE-COVERAGE"))),
         "{result}"
     );
     traffic.signals.maneuver_gates.clear();

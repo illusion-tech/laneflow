@@ -7,7 +7,8 @@ macro_rules! check_faults {
         /// 校验阶段的一条报错没有通过的是哪一项校验。
         ///
         /// 每一类属于一个校验阶段，阶段名出现在报错文字里。同一类可以含有多条具体原因，
-        /// 由说明文字区分。这里的名称只在 crate 内部使用，可以改名。
+        /// 说明文字写明是哪一条；代码或测试需要区分时，拆成单独的类别。这里的名称只在
+        /// crate 内部使用，可以改名。
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum CheckFault {
             $($(
@@ -159,7 +160,7 @@ check_faults! {
         ArrivalReferenceInvalid,
     }
     "route audit" => ConverterInvariant { AuditNetworkUnavailable, AuditRouteReleaseFailed }
-    "route audit world" => ConverterInvariant { AuditWorldRejected }
+    "route audit world" => ConverterInvariant { AuditWorldRejected, AuditPolicyMissing }
 }
 
 impl CheckFault {
@@ -173,6 +174,19 @@ impl CheckFault {
             fault: self,
             subjects: subjects.into_iter().map(|s| s.to_string()).collect(),
             message: message.into(),
+        }
+    }
+
+    /// 出具编译器拒绝输入的报错，保留编译器的诊断。
+    pub(crate) fn diagnosed(
+        self,
+        diagnostics: laneflow_compiler::DiagnosticBundle,
+        message: impl Into<String>,
+    ) -> Error {
+        Error::Compiler {
+            fault: self,
+            message: message.into(),
+            diagnostics: Box::new(diagnostics),
         }
     }
 

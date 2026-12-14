@@ -63,7 +63,7 @@ impl DiagnosticError {
             | Error::Curve(_) => "SumoModel",
             Error::Json { .. } => "Json",
             Error::TomlSerialize { .. } => "TomlSerialize",
-            Error::Validation { .. } => "Validation",
+            Error::Validation { .. } | Error::Compiler { .. } => "Validation",
             Error::Rejected { .. } => unreachable!("rejection category was removed above"),
         };
         let message = match error {

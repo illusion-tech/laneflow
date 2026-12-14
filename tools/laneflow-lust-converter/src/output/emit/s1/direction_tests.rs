@@ -81,10 +81,9 @@ fn same_controlled_maneuver_with_a_three_and_a_half_degree_join_requires_compact
         )
     };
     let strict = run(GeometryDirectionProfile::Balanced2Deg);
-    assert!(
-        strict["diagnostics"]
-            .to_string()
-            .contains("DirectionDiscontinuity"),
+    assert_eq!(
+        strict["violations"],
+        json!(["DirectionDiscontinuity"]),
         "{strict}"
     );
     let compact = run(GeometryDirectionProfile::Compact5Deg);

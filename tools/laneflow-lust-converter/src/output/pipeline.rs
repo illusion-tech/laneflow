@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    CheckFault, Error, Result,
+    CheckFault, ConfigFault, Error, Result,
     config::LustConverterConfig,
     convert::{DEFAULT_FIXED_DELTA_MS, inputs::VerifiedInputs, topology::convert_static_with_due},
     output::{
@@ -89,9 +89,7 @@ pub fn convert_with_config(
     // bytes→config 单一路径构造）。
     let reparsed: LustConverterConfig = toml::from_slice(config_toml_bytes).map_err(Error::Toml)?;
     if reparsed != *config {
-        return Err(Error::Config(
-            "config_toml_bytes does not match the LustConverterConfig passed to convert".to_owned(),
-        ));
+        return Err(ConfigFault::BytesMismatch.into());
     }
     // 中断恢复先于一切可失败操作：source 验证、转换、provenance、staging
     // 任一失败都到不了 publish——上次运行在 swap 中途被杀时，在此恢复
@@ -1167,9 +1165,7 @@ fn pinned_rust_toolchain_channel() -> Result<&'static str> {
                 .and_then(|value| value.strip_suffix('"'))
         })
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            Error::Config("embedded rust-toolchain.toml lacks toolchain.channel".to_owned())
-        })
+        .ok_or_else(|| ConfigFault::ToolchainChannelMissing.into())
 }
 
 /// 记录的 converter commit 锚定源码 checkout 的实时 HEAD：config/env 的
@@ -1193,10 +1189,7 @@ fn resolve_converter_commit(config: &LustConverterConfig) -> Result<String> {
     if let Some(supplied) = supplied
         && !supplied.eq_ignore_ascii_case(&head)
     {
-        return Err(Error::Config(format!(
-            "converter_commit {supplied:?} does not match converter checkout HEAD {head:?} — \
-             fix the stale/typo value (build provenance must identify the actual source)"
-        )));
+        return Err(ConfigFault::CommitMismatch { supplied, head }.into());
     }
     Ok(head)
 }
@@ -1274,7 +1267,7 @@ mod tests {
     };
     #[cfg(unix)]
     use super::{output_anchor, staging_dir, write_staging_owner_marker};
-    use crate::{CheckFault, Error};
+    use crate::{CheckFault, ConfigFault, Error};
 
     #[test]
     fn publish_outputs_replaces_files_and_clears_excluded() {
@@ -2572,10 +2565,9 @@ mod tests {
         };
         let error = resolve_converter_commit(&config).expect_err("stale commit must fail");
         match error {
-            Error::Config(message) => assert!(
-                message.contains("does not match converter checkout HEAD"),
-                "{message}"
-            ),
+            Error::Config(ConfigFault::CommitMismatch { supplied, .. }) => {
+                assert_eq!(supplied, "0".repeat(40));
+            }
             other => panic!("unexpected error: {other}"),
         }
     }
@@ -2596,7 +2588,7 @@ mod tests {
         };
         let error = convert_with_config(&config, b"").expect_err("empty output_dir");
         match error {
-            Error::Config(message) => assert!(message.contains("output_dir"), "{message}"),
+            Error::Config(fault) => assert_eq!(fault, ConfigFault::OutputDirEmpty),
             other => panic!("unexpected error: {other}"),
         }
     }
@@ -2620,9 +2612,7 @@ output_dir = 'E:/nonexistent-out'
 ";
         let error = convert_with_config(&config, mismatched).expect_err("mismatched config bytes");
         match error {
-            Error::Config(message) => {
-                assert!(message.contains("does not match"), "{message}")
-            }
+            Error::Config(fault) => assert_eq!(fault, ConfigFault::BytesMismatch),
             other => panic!("unexpected error: {other}"),
         }
     }
@@ -2651,10 +2641,29 @@ output_dir = 'E:/nonexistent-out'
     )))]
     const PINNED_WRAPPER_BINARY_SHA256: Option<&str> = None;
 
+    /// 包装器没有通过核验的原因。
+    #[derive(Debug, thiserror::Error)]
+    enum WrapperFault {
+        #[error("包装器未验明正身：路径不可解析（{0:?}），检查 fail-closed")]
+        Unresolved(std::ffi::OsString),
+        #[error("包装器未验明正身：无法读取文件（{0}），检查 fail-closed")]
+        Unreadable(std::io::Error),
+        #[error(
+            "包装器未验明正身：文件 SHA-256 与仓库钉版常量不匹配（实际 {actual}），检查 fail-closed"
+        )]
+        DigestMismatch { actual: String },
+        #[error("包装器未验明正身：无法执行 --version（{0}），检查 fail-closed")]
+        NotRunnable(std::io::Error),
+        #[error(
+            "包装器未验明正身：自报版本与钉版 {expected} 不一致（{report:?}），检查 fail-closed"
+        )]
+        VersionMismatch { expected: String, report: String },
+    }
+
     /// 解析包装器文件路径：带路径分隔符按路径取，裸名按 PATH 扫描（Windows 依次
     /// 尝试原名与 `.exe`/`.cmd`/`.bat` 变体）。不可解析即 `Err`（ADR 0034 §2 第 1 步
     /// fail-closed，不猜测、不降级）。
-    fn resolve_wrapper_file(wrapper: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    fn resolve_wrapper_file(wrapper: &std::ffi::OsStr) -> Result<PathBuf, WrapperFault> {
         let raw = Path::new(wrapper);
         let direct = if raw.components().count() > 1 || raw.is_absolute() {
             raw.is_file().then(|| raw.to_path_buf())
@@ -2675,9 +2684,7 @@ output_dir = 'E:/nonexistent-out'
                 })
             })
         };
-        direct.ok_or_else(|| {
-            format!("包装器未验明正身：路径不可解析（{wrapper:?}），检查 fail-closed")
-        })
+        direct.ok_or_else(|| WrapperFault::Unresolved(wrapper.to_os_string()))
     }
 
     /// 验明正身（ADR 0034 §2 第 1–3 步）：解析路径 → 文件 SHA-256 对仓库钉版常量 →
@@ -2688,28 +2695,23 @@ output_dir = 'E:/nonexistent-out'
         wrapper: &std::ffi::OsStr,
         expected_sha256: &str,
         expected_version: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), WrapperFault> {
         let path = resolve_wrapper_file(wrapper)?;
-        let bytes = std::fs::read(&path).map_err(|error| {
-            format!("包装器未验明正身：无法读取文件（{error}），检查 fail-closed")
-        })?;
+        let bytes = std::fs::read(&path).map_err(WrapperFault::Unreadable)?;
         let actual = crate::output::digest::hex_sha256(&bytes);
         if actual != expected_sha256 {
-            return Err(format!(
-                "包装器未验明正身：文件 SHA-256 与仓库钉版常量不匹配（实际 {actual}），检查 fail-closed"
-            ));
+            return Err(WrapperFault::DigestMismatch { actual });
         }
         let output = std::process::Command::new(&path)
             .arg("--version")
             .output()
-            .map_err(|error| {
-                format!("包装器未验明正身：无法执行 --version（{error}），检查 fail-closed")
-            })?;
+            .map_err(WrapperFault::NotRunnable)?;
         let report = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() || report.trim() != expected_version {
-            return Err(format!(
-                "包装器未验明正身：自报版本与钉版 {expected_version} 不一致（{report:?}），检查 fail-closed"
-            ));
+            return Err(WrapperFault::VersionMismatch {
+                expected: expected_version.to_owned(),
+                report: report.into_owned(),
+            });
         }
         Ok(())
     }
@@ -2786,7 +2788,7 @@ output_dir = 'E:/nonexistent-out'
             PINNED_WRAPPER_VERSION,
         )
         .expect_err("unresolvable wrapper must fail closed");
-        assert!(error.contains("路径不可解析"), "{error}");
+        assert!(matches!(error, WrapperFault::Unresolved(_)), "{error}");
     }
 
     #[test]
@@ -2800,7 +2802,10 @@ output_dir = 'E:/nonexistent-out'
             PINNED_WRAPPER_VERSION,
         )
         .expect_err("digest mismatch must fail closed");
-        assert!(error.contains("SHA-256"), "{error}");
+        assert!(
+            matches!(error, WrapperFault::DigestMismatch { .. }),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2813,7 +2818,10 @@ output_dir = 'E:/nonexistent-out'
         let own = crate::output::digest::hex_sha256(&bytes);
         let error = verify_pinned_wrapper(wrapper.as_os_str(), &own, PINNED_WRAPPER_VERSION)
             .expect_err("version mismatch must fail closed");
-        assert!(error.contains("版本"), "{error}");
+        assert!(
+            matches!(error, WrapperFault::VersionMismatch { .. }),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

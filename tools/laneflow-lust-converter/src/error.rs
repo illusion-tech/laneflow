@@ -14,7 +14,7 @@ pub enum Error {
     Toml(#[from] toml::de::Error),
 
     #[error("invalid LuST converter configuration: {0}")]
-    Config(String),
+    Config(#[from] crate::ConfigFault),
 
     #[error("LuST source file missing: {relative_path} (expected under {source_dir})")]
     MissingSourceFile {
@@ -69,6 +69,9 @@ pub enum Error {
         fault: crate::ModelFault,
         subjects: Vec<String>,
         text: String,
+        /// 直接引起这条报错的另一条报错，例如候选组合都被拒时最后一次试编的报错。
+        #[source]
+        cause: Option<Box<Error>>,
     },
 
     /// 来源文件的内容不符合转换器的约定。显示的文字与 `Model` 的写法相同。
@@ -99,6 +102,14 @@ pub enum Error {
         fault: crate::CheckFault,
         subjects: Vec<String>,
         message: String,
+    },
+
+    /// 编译器拒绝了输入。显示的文字与 `Validation` 的写法相同，诊断原样保留。
+    #[error("{} validation failed: {message}", .fault.stage())]
+    Compiler {
+        fault: crate::CheckFault,
+        message: String,
+        diagnostics: Box<laneflow_compiler::DiagnosticBundle>,
     },
 
     /// 带稳定类别的拒绝。显示的文字与 `source` 相同，类别和对象供统计使用。
@@ -141,8 +152,53 @@ impl Error {
             Self::Validation {
                 fault, subjects, ..
             } => (fault.code(), subjects.clone()),
+            Self::Compiler { fault, .. } => (fault.code(), Vec::new()),
             Self::Context { inner, .. } => inner.rejection(),
             _ => (crate::RejectionCode::Unclassified, Vec::new()),
+        }
+    }
+
+    /// 编译器给出的诊断。不是编译器拒绝时为空。
+    pub(crate) fn compiler_diagnostics(&self) -> &[laneflow_compiler::Diagnostic] {
+        match self {
+            Self::Compiler { diagnostics, .. } => diagnostics.diagnostics(),
+            Self::Rejected { source: inner, .. } | Self::Context { inner, .. } => {
+                inner.compiler_diagnostics()
+            }
+            _ => &[],
+        }
+    }
+
+    /// 编译器诊断指出的几何违规。
+    #[cfg(test)]
+    pub(crate) fn violations(&self) -> Vec<Violation> {
+        self.compiler_diagnostics()
+            .iter()
+            .filter_map(|d| Violation::of(d.payload()))
+            .collect()
+    }
+
+    /// 编译器诊断里有没有这个代码。
+    #[cfg(test)]
+    pub(crate) fn has_diagnostic(&self, code: laneflow_compiler::DiagnosticCode) -> bool {
+        self.compiler_diagnostics().iter().any(|d| d.code() == code)
+    }
+
+    /// 记下引起这条报错的另一条报错。说明文字不变。
+    pub(crate) fn caused_by(mut self, error: Self) -> Self {
+        if let Self::Model { cause, .. } = &mut self {
+            *cause = Some(Box::new(error));
+        }
+        self
+    }
+
+    /// 引起这条报错的另一条报错。
+    #[cfg(test)]
+    pub(crate) fn cause(&self) -> Option<&Self> {
+        match self {
+            Self::Model { cause, .. } => cause.as_deref(),
+            Self::Rejected { source: inner, .. } | Self::Context { inner, .. } => inner.cause(),
+            _ => None,
         }
     }
 
@@ -178,6 +234,7 @@ impl Error {
             Self::Validation {
                 fault, subjects, ..
             } => Some((*fault, subjects.iter().map(String::as_str).collect())),
+            Self::Compiler { fault, .. } => Some((*fault, Vec::new())),
             Self::Rejected { source: inner, .. } | Self::Context { inner, .. } => {
                 inner.check_fault()
             }
@@ -221,13 +278,17 @@ impl Error {
     pub(crate) fn in_model_context(self, describe: impl FnOnce(&str) -> String) -> Self {
         let text = self.to_string();
         if let Self::Model {
-            fault, subjects, ..
+            fault,
+            subjects,
+            cause,
+            ..
         } = self
         {
             return Self::Model {
                 fault,
                 subjects,
                 text: describe(&text),
+                cause,
             };
         }
         let rejection = self.rejection();
@@ -239,6 +300,43 @@ impl Error {
                 subjects,
                 source: Box::new(outer),
             },
+        }
+    }
+}
+
+/// 测试关心的几何违规。编译器在冻结道路编辑源和核对规范几何时都可能报出同名的违规。
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Violation {
+    DegenerateSegment,
+    ApproximationNotConverged,
+    DirectionDiscontinuity,
+    DiscontinuousJoin,
+}
+
+#[cfg(test)]
+impl Violation {
+    pub(crate) fn of(payload: &laneflow_compiler::DiagnosticPayload) -> Option<Self> {
+        use laneflow_compiler::{
+            DiagnosticPayload, RoadEditingNumericViolation as Numeric, RoadEditingSourceViolation,
+            SpatialGeometryViolation as Spatial,
+        };
+        match payload {
+            DiagnosticPayload::InvalidSpatialGeometry { violation, .. } => match violation {
+                Spatial::DegenerateSegment { .. } => Some(Self::DegenerateSegment),
+                Spatial::DirectionDiscontinuity { .. } => Some(Self::DirectionDiscontinuity),
+                Spatial::DiscontinuousJoin { .. } => Some(Self::DiscontinuousJoin),
+                _ => None,
+            },
+            DiagnosticPayload::InvalidRoadEditingSource {
+                violation: RoadEditingSourceViolation::NumericFreeze(numeric),
+                ..
+            } => match numeric {
+                Numeric::ApproximationNotConverged => Some(Self::ApproximationNotConverged),
+                Numeric::DirectionDiscontinuity => Some(Self::DirectionDiscontinuity),
+                _ => None,
+            },
+            _ => None,
         }
     }
 }

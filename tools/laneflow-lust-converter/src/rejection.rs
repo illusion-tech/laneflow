@@ -57,9 +57,9 @@ pub enum RejectionCode {
     GateStorage,
     /// 让行冲突通道未通过校验。
     ConflictPassage,
-    /// 道路编制来源未通过编译器的校验，诊断代码见报错文字。
+    /// 道路编制来源未通过编译器的校验，报告另给出诊断代码。
     RoadEditingSource,
-    /// 编译器拒绝了交给它的路网，诊断代码见报错文字。
+    /// 编译器拒绝了交给它的路网，报告另给出诊断代码。
     CompilerRejected,
     /// 来源文件的结构或取值不符合转换器的约定。
     SourceDocument,
