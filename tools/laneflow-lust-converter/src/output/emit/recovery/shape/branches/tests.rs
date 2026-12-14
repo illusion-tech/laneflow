@@ -49,7 +49,7 @@ fn a_footprint_failure_preserves_a_proven_change_on_any_branch_segment() {
             matches!(
                 error,
                 Error::Validation {
-                    stage: BRANCH_MEETINGS,
+                    fault: CheckFault::BranchMeetingsChanged,
                     ..
                 }
             ),
@@ -305,25 +305,25 @@ fn dense_reversals_share_the_branch_budget_and_finish_needs_only_one_witness() {
         let (topology, mut budgets) = verify(spent);
         assert_eq!(budgets[owner], 0);
         let error = topology.order_conflicts(&mut budgets).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("crossing order work budget exhausted")
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::RecoveredShapeBudget),
+            "{error}"
         );
 
         // 余量够排序和验证一项反证，装不下 130,816 组反转。
         let (topology, mut budgets) = verify(spent + 40_000);
         let error = topology.order_conflicts(&mut budgets).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("crossing order work budget exhausted")
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::RecoveredShapeBudget),
+            "{error}"
         );
         let (topology, mut budgets) = verify(spent + 40_000);
         assert!(matches!(
             topology.finish(&mut budgets),
             Err(Error::Validation {
-                stage: BRANCH_MEETINGS,
+                fault: CheckFault::BranchMeetingsChanged,
                 ..
             })
         ));

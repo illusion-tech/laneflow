@@ -70,13 +70,21 @@ impl StrictJoint {
                 .get(id)
                 .is_some_and(|c| pool.iter().any(|p| same(c, p)))
             {
-                return Err(mismatch(id, "original strict winner"));
+                return Err(mismatch(
+                    CheckFault::RecoveryInputInconsistent,
+                    id,
+                    "original strict winner",
+                ));
             }
             if let Some(old) = self.original.get(id)
                 && (old.pool.len() != pool.len()
                     || !old.pool.iter().zip(pool).all(|(a, b)| same(a, b)))
             {
-                return Err(mismatch(id, "original strict pools"));
+                return Err(mismatch(
+                    CheckFault::RecoveryInputInconsistent,
+                    id,
+                    "original strict pools",
+                ));
             }
         }
         for (id, pool) in pending.0 {

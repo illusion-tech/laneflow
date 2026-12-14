@@ -117,7 +117,11 @@ impl<'a> Branches<'a> {
                 || path.movement_id != original.movement_id
                 || !path_edges(path).eq(path_edges(original))
             {
-                return Err(mismatch(id, "split or merge maneuver"));
+                return Err(mismatch(
+                    CheckFault::RecoveryInputInconsistent,
+                    id,
+                    "split or merge maneuver",
+                ));
             }
         }
         if let Some(&id) = self.paths.keys().find(|id| !users.contains(**id)) {
@@ -176,12 +180,14 @@ impl<'a> Branches<'a> {
                 Err(proximity::Rejection::ChangedMeetings)
             )
         {
-            return Error::Validation {
-                stage: BRANCH_MEETINGS,
-                message: format!("{a}: neighbor {b}: ChangedMeetings"),
-            };
+            return CheckFault::BranchMeetingsChanged
+                .at([a, b], format!("{a}: neighbor {b}: ChangedMeetings"));
         }
-        mismatch(a, &format!("neighbor {b}: {error:?}"))
+        mismatch(
+            CheckFault::RecoveredShapeRejected,
+            a,
+            &format!("neighbor {b}: {error:?}"),
+        )
     }
 
     pub(super) fn check(
@@ -214,10 +220,20 @@ impl<'a> Branches<'a> {
     ) -> Result<()> {
         for (&(side, stem), group) in &self.groups {
             for (&a, &owner) in &group.active {
-                let remaining = budgets
-                    .get_mut(owner)
-                    .ok_or_else(|| mismatch(owner, "missing branch budget"))?;
-                let exhausted = || mismatch(owner, "branch work budget exhausted");
+                let remaining = budgets.get_mut(owner).ok_or_else(|| {
+                    mismatch(
+                        CheckFault::RecoveryInputInconsistent,
+                        owner,
+                        "missing branch budget",
+                    )
+                })?;
+                let exhausted = || {
+                    mismatch(
+                        CheckFault::RecoveredShapeBudget,
+                        owner,
+                        "branch work budget exhausted",
+                    )
+                };
                 let left = members(&group.all[a], remaining).ok_or_else(exhausted)?;
                 for (&b, tails) in &group.all {
                     if a == b || b < a && group.active.contains_key(b) {
@@ -231,7 +247,11 @@ impl<'a> Branches<'a> {
                                 continue;
                             }
                             let [Some(x), Some(y)] = [u, v].map(|id| traces.get(id)) else {
-                                return Err(mismatch(stem, "missing split or merge geometry"));
+                                return Err(mismatch(
+                                    CheckFault::RecoveredShapeRejected,
+                                    stem,
+                                    "missing split or merge geometry",
+                                ));
                             };
                             let common = u == a && v == b;
                             if !common && !x.bounds.intersects(y.bounds) {
@@ -243,7 +263,7 @@ impl<'a> Branches<'a> {
                             ) {
                                 (
                                     Err(Error::Validation {
-                                        stage: BRANCH_MEETINGS,
+                                        fault: CheckFault::BranchMeetingsChanged,
                                         ..
                                     }),
                                     Some(clashes),
@@ -255,6 +275,7 @@ impl<'a> Branches<'a> {
                             };
                             if common && !side.present(ends) {
                                 return Err(mismatch(
+                                    CheckFault::RecoveredShapeRejected,
                                     stem,
                                     "missing common split or merge endpoint",
                                 ));
@@ -284,12 +305,9 @@ fn compare(
     let events = proximity::fixed_events(x, y, remaining).map_err(|error| {
         let reason = format!("split or merge {b}: {error:?}");
         if error == proximity::Rejection::ChangedMeetings {
-            Error::Validation {
-                stage: BRANCH_MEETINGS,
-                message: format!("{a}: {reason}"),
-            }
+            CheckFault::BranchMeetingsChanged.at([a, b], format!("{a}: {reason}"))
         } else {
-            mismatch(a, &reason)
+            mismatch(CheckFault::RecoveredShapeRejected, a, &reason)
         }
     })?;
     let ends = topology.anchors(owner, ids, &events);

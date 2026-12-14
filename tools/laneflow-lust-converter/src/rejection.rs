@@ -81,8 +81,8 @@ pub enum RejectionCode {
     ConnectorCertification,
     /// 转换器自身的一致性检查没有通过，或调用方式不成立。
     ConverterInvariant,
-    /// 其余校验阶段的拒绝，阶段见报错文字。
-    Validation,
+    /// 输出目录不可用，或制品没有完整地写入输出目录。
+    OutputTransaction,
     /// 尚未登记类别。
     Unclassified,
 }
@@ -127,29 +127,10 @@ impl RejectionCode {
             Self::RecoveryBudget => "LF-LUST-RECOVERY-BUDGET",
             Self::ConnectorCertification => "LF-LUST-CONNECTOR-CERTIFICATION",
             Self::ConverterInvariant => "LF-LUST-CONVERTER-INVARIANT",
-            Self::Validation => "LF-LUST-VALIDATION",
+            Self::OutputTransaction => "LF-LUST-OUTPUT-TRANSACTION",
             Self::Unclassified => "LF-LUST-UNCLASSIFIED",
         }
     }
-
-    /// 校验阶段的拒绝按阶段归类。没有单列的阶段归入 [`RejectionCode::Validation`]。
-    pub(crate) fn of_validation_stage(stage: &str) -> Self {
-        match stage {
-            stage::COMPILE => Self::CompilerRejected,
-            stage::ROAD_EDITING_SOURCE => Self::RoadEditingSource,
-            stage::CONFLICT_PASSAGE => Self::ConflictPassage,
-            stage::INTERACTION_READBACK => Self::InteractionPrecondition,
-            _ => Self::Validation,
-        }
-    }
-}
-
-/// 有单列类别的校验阶段。报错处和归类表共用这些名称，改名不会让归类悄悄失效。
-pub(crate) mod stage {
-    pub(crate) const COMPILE: &str = "compile";
-    pub(crate) const ROAD_EDITING_SOURCE: &str = "road-editing source";
-    pub(crate) const CONFLICT_PASSAGE: &str = "junction conflict passage";
-    pub(crate) const INTERACTION_READBACK: &str = "junction interaction readback";
 }
 
 impl From<RejectionCode> for &'static str {
@@ -165,7 +146,7 @@ mod tests {
 
     #[test]
     fn a_classified_error_reads_the_same_and_keeps_its_code_through_added_context() {
-        let plain = Error::SumoModel("lane edge \"a\": span 1/2 is not emittable".to_owned());
+        let plain = Error::XmlParse("lane edge \"a\": span 1/2 is not emittable".to_owned());
         let text = plain.to_string();
         let classified = plain.rejected(RejectionCode::LaneNotEmittable, ["a"]);
         assert_eq!(classified.to_string(), text);
@@ -184,46 +165,14 @@ mod tests {
 
     #[test]
     fn errors_without_a_registered_category_are_reported_as_such() {
-        let unclassified = Error::SumoModel("something else".to_owned());
+        let unclassified = Error::XmlParse("something else".to_owned());
         assert_eq!(unclassified.rejection().0, RejectionCode::Unclassified);
-        let validation = Error::Validation {
-            stage: "publish",
-            message: "x".to_owned(),
-        };
-        assert_eq!(validation.rejection().0, RejectionCode::Validation);
         let context = unclassified.in_model_context(|inner| format!("outer: {inner}"));
         assert_eq!(
             context.to_string(),
-            "invalid SUMO network model: outer: invalid SUMO network model: something else"
+            "invalid SUMO network model: outer: failed to parse SUMO XML: something else"
         );
         assert_eq!(context.rejection().0, RejectionCode::Unclassified);
-    }
-
-    #[test]
-    fn validation_stages_with_their_own_category_keep_their_text() {
-        for (stage, code) in [
-            (super::stage::COMPILE, RejectionCode::CompilerRejected),
-            (
-                super::stage::ROAD_EDITING_SOURCE,
-                RejectionCode::RoadEditingSource,
-            ),
-            (
-                super::stage::CONFLICT_PASSAGE,
-                RejectionCode::ConflictPassage,
-            ),
-            (
-                super::stage::INTERACTION_READBACK,
-                RejectionCode::InteractionPrecondition,
-            ),
-        ] {
-            let error = Error::Validation {
-                stage,
-                message: "x".to_owned(),
-            };
-            assert_eq!(error.rejection(), (code, Vec::new()), "{stage}");
-            assert_eq!(error.to_string(), format!("{stage} validation failed: x"));
-            assert!(matches!(error, Error::Validation { .. }));
-        }
     }
 
     #[test]
@@ -264,7 +213,7 @@ mod tests {
             RejectionCode::RecoveryBudget,
             RejectionCode::ConnectorCertification,
             RejectionCode::ConverterInvariant,
-            RejectionCode::Validation,
+            RejectionCode::OutputTransaction,
             RejectionCode::Unclassified,
         ];
         let names: std::collections::BTreeSet<_> =

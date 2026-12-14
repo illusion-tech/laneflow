@@ -1,7 +1,7 @@
 //! 按固定人口和末道路 0 号车道派生来源坐标。
 
-use super::{population::PopulationRecord, routes::compiled::invalid};
-use crate::{Result, output::digest::hex_encode, sumo::SumoNetwork};
+use super::population::PopulationRecord;
+use crate::{CheckFault, Result, output::digest::hex_encode, sumo::SumoNetwork};
 use std::collections::{BTreeMap, HashMap};
 use twox_hash::XxHash3_64;
 
@@ -76,10 +76,13 @@ impl Arrivals {
                 .last()
                 .expect("validated population route");
             let error = |reason: &str| {
-                invalid(format!(
-                    "vehicle {:?}, destination road {road:?}: {reason}",
-                    record.vehicle_id
-                ))
+                CheckFault::ArrivalReferenceInvalid.at(
+                    [&record.vehicle_id, road],
+                    format!(
+                        "vehicle {:?}, destination road {road:?}: {reason}",
+                        record.vehicle_id
+                    ),
+                )
             };
             let destination = match arrivals.roads.entry(road.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),

@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{CheckFault, Result};
 use laneflow_runtime::{
     ClearanceSpeedCurve, ClearanceSpeedPoint, CommittedNetworkSource, ExecutionConfig,
     HandoffDrivingConfig, PublishedLfcaReference, TrafficWorld, WorldConfig, WorldConfigInput,
@@ -14,10 +14,7 @@ pub(crate) fn install(
     policy_selection: WorldPolicySelection,
     config: WorldConfigInput,
 ) -> Result<TrafficWorld> {
-    let error = |message| Error::Validation {
-        stage: "route audit world",
-        message,
-    };
+    let error = |message| CheckFault::AuditWorldRejected.because(message);
     let driving = HandoffDrivingConfig {
         curve: ClearanceSpeedCurve::try_new(vec![
             ClearanceSpeedPoint {

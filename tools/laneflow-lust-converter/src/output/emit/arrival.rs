@@ -2,10 +2,10 @@
 
 use super::{edge_key, edge_ref, junction_regeneration::SourcePart, re};
 use crate::{
-    Result,
+    CheckFault, Result,
     convert::{
         arrival::{Arrivals, cut_key},
-        routes::compiled::{edge_ordinal, invalid},
+        routes::compiled::edge_ordinal,
     },
     output::model::{LaneEdge, SpatialEdge},
     sumo::SUMO_ID_PREFIX,
@@ -131,7 +131,7 @@ impl LaneCuts {
                                 laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS,
                             )
                     {
-                        return Err(invalid(format!(
+                        return Err(CheckFault::ArrivalCutsIncompatible.at([&lane.id], format!(
                             "incompatible arrival cuts on {raw:?} in part {part}: {p} mm {vehicles:?}, gap {gap} m"
                         )));
                     }
@@ -214,10 +214,10 @@ impl LaneCuts {
             || part.from_m < 0.0
             || part.to_m <= part.from_m
         {
-            return Err(invalid(format!(
-                "{}: invalid retained source interval",
-                lane.id
-            )));
+            return Err(CheckFault::PublishedArrivalMismatch.at(
+                [&lane.id],
+                format!("{}: invalid retained source interval", lane.id),
+            ));
         }
         let Some(mapping) = StationMap::measure(spatial, alignment, offset) else {
             return Ok(());
@@ -258,10 +258,13 @@ impl LaneCuts {
         if let (Some(before), Some(end)) = (spatial.source_end_before_weld, source.last_mut()) {
             *end = before;
         }
-        let fitted = super::geom::recovery::line_points(alignment)
-            .ok_or_else(|| invalid(format!("{key}: expected an independent polyline")))?;
-        let proof = source_shape::measure(&source, &fitted, &anchors)
-            .map_err(|why| invalid(format!("{key}: {why}")))?;
+        let fitted = super::geom::recovery::line_points(alignment).ok_or_else(|| {
+            CheckFault::PublishedArrivalMismatch
+                .at([&key], format!("{key}: expected an independent polyline"))
+        })?;
+        let proof = source_shape::measure(&source, &fitted, &anchors).map_err(|why| {
+            CheckFault::ArrivalGeometryRejected.at([&key], format!("{key}: {why}"))
+        })?;
         let pad = fitted
             .iter()
             .map(|p| distance(*p, [0.; 3]))
@@ -271,9 +274,10 @@ impl LaneCuts {
         let error = proof.anchor_upper_m + pad;
         if proof.upper_m + pad > source_shape::MAX_DEVIATION_M || error > source_shape::MAX_ANCHOR_M
         {
-            return Err(invalid(format!(
-                "{key}: source or arrival position exceeds its bound"
-            )));
+            return Err(CheckFault::ArrivalGeometryRejected.at(
+                [&key],
+                format!("{key}: source or arrival position exceeds its bound"),
+            ));
         }
         let length = fitted.windows(2).map(|w| distance(w[0], w[1])).sum();
         // 两个锚点的误差和至多 100 mm。取两倍最大锚点误差不改变严格 >100 mm 的判定。
@@ -312,16 +316,19 @@ impl LaneCuts {
                 let previous = cuts
                     .last()
                     .map(|c| (c.position_mm, &requests[&c.position_mm]));
-                return Err(invalid(format!(
+                return Err(CheckFault::ArrivalCutsIncompatible.at([&lane.id], format!(
                     "incompatible arrival cuts on {raw:?}: {previous:?}, {p} mm {vehicles:?}; station {station_m} m, gap {gap} m, mapping error {} m",
                     mapping.error
                 )));
             }
             let key = cut_key(raw, p);
             edge_ref(&key).map_err(|err| {
-                invalid(format!(
-                    "invalid arrival key for lane {raw:?}, {p} mm, vehicles {vehicles:?}: {err}"
-                ))
+                CheckFault::ArrivalCutsIncompatible.at(
+                    [&lane.id],
+                    format!(
+                        "invalid arrival key for lane {raw:?}, {p} mm, vehicles {vehicles:?}: {err}"
+                    ),
+                )
             })?;
             cuts.push(Cut {
                 position_mm: p,
@@ -361,26 +368,38 @@ impl LaneCuts {
                 .filter(|(length, spatial)| {
                     length.is_finite() && *length >= part.to_m && spatial.traffic_edge_id == id
                 })
-                .ok_or_else(|| invalid(format!("{id}: missing original arrival geometry")))?;
+                .ok_or_else(|| {
+                    CheckFault::PublishedArrivalMismatch
+                        .at([id], format!("{id}: missing original arrival geometry"))
+                })?;
             for cut in cuts.iter().filter(|cut| cut.is_arrival) {
                 let station_m = f64::from(cut.position_mm) / 1_000.0;
                 if !(station_m > part.from_m && station_m < part.to_m) {
-                    return Err(invalid(format!(
-                        "{id}: arrival {station_m} m is outside its retained source interval"
-                    )));
+                    return Err(CheckFault::PublishedArrivalMismatch.at(
+                        [id],
+                        format!(
+                            "{id}: arrival {station_m} m is outside its retained source interval"
+                        ),
+                    ));
                 }
-                let expected = StationMap::source_at(spatial, station_m / length)
-                    .ok_or_else(|| invalid(format!("{id}: cannot locate arrival {station_m} m")))?;
+                let expected =
+                    StationMap::source_at(spatial, station_m / length).ok_or_else(|| {
+                        CheckFault::PublishedArrivalMismatch
+                            .at([id], format!("{id}: cannot locate arrival {station_m} m"))
+                    })?;
                 let endpoint = edge_ordinal(revision, &cut.key)
                     .and_then(|ordinal| poses?.lane_geometry(ordinal))
                     .and_then(|shape| shape.points().last())
-                    .ok_or_else(|| invalid(format!("{id}: missing LFCA arrival {}", cut.key)))?;
+                    .ok_or_else(|| {
+                        CheckFault::PublishedArrivalMismatch
+                            .at([id], format!("{id}: missing LFCA arrival {}", cut.key))
+                    })?;
                 let error = distance(
                     expected,
                     [endpoint.x, endpoint.y, endpoint.z].map(f64::from),
                 );
                 if !error.is_finite() || error > limit {
-                    return Err(invalid(format!(
+                    return Err(CheckFault::PublishedArrivalMismatch.at([id], format!(
                         "{id}: LFCA arrival {station_m} m is {error} m from the original position (limit {limit} m)"
                     )));
                 }
@@ -679,7 +698,13 @@ mod tests {
             .insert(4_050, vec!["too-close-to-the-new-start".to_owned()]);
         match map(&arrivals) {
             Ok(_) => panic!("the retained arrival slice must stay longer than 100 mm"),
-            Err(error) => assert!(error.to_string().contains("incompatible arrival cuts")),
+            Err(error) => {
+                assert_eq!(
+                    error.check_fault(),
+                    Some((CheckFault::ArrivalCutsIncompatible, vec!["sumo:A_0"])),
+                    "{error}"
+                );
+            }
         }
     }
 
@@ -815,7 +840,11 @@ mod tests {
             ..original.clone()
         };
         let error = verify(&outside).expect_err("51 mm to the unwelded source must be rejected");
-        assert!(error.to_string().contains("LFCA arrival 10 m"));
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::PublishedArrivalMismatch, vec!["sumo:A_0"])),
+            "{error}"
+        );
 
         // 共享走廊沿首车道发布。另一条车道的批准程序若与实际切片不同，仍须拒绝。
         approved.insert(

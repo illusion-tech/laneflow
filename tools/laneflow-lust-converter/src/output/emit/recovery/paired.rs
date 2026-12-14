@@ -99,9 +99,13 @@ pub(super) fn propose<'a>(
             }),
         )
     });
-    let candidates = candidates
-        .as_ref()
-        .map_err(|e| mismatch(first, &format!("paired turn: {e}")))?;
+    let candidates = candidates.as_ref().map_err(|e| {
+        mismatch(
+            CheckFault::RecoveredShapeRejected,
+            first,
+            &format!("paired turn: {e}"),
+        )
+    })?;
     Ok((!candidates.is_empty()).then(|| Pool {
         ids,
         candidates: candidates.clone(),

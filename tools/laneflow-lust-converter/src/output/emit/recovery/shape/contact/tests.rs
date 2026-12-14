@@ -184,14 +184,12 @@ fn continuation_failure_is_attributed_to_the_changed_branch_edge_pair() {
             CheckError::Continuation(["a", "d"], Rejection::ChangedMeetings)
         ));
         let error = rejection.neighbor_error(initial, &context, &branches, &mut remaining);
-        let Error::Validation { stage, message } = error else {
-            panic!("unexpected contact error: {error}");
+        let expected = if shared_entry {
+            (CheckFault::BranchMeetingsChanged, vec!["a", "d"])
+        } else {
+            (CheckFault::RecoveredShapeRejected, vec!["a"])
         };
-        assert_eq!(stage == BRANCH_MEETINGS, shared_entry);
-        assert!(
-            message.contains("a: neighbor d: ChangedMeetings"),
-            "{message}"
-        );
+        assert_eq!(error.check_fault(), Some(expected), "{error}");
     }
 }
 

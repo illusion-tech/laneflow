@@ -29,7 +29,11 @@ pub(in crate::output::emit) fn check_published_bindings(
                     && p.maneuver_gates() == path.maneuver_gates()
             })
         {
-            return Err(mismatch("LFCA", "maneuver path"));
+            return Err(mismatch_in(
+                CheckFault::PublishedBindingMismatch,
+                "LFCA",
+                "maneuver path",
+            ));
         }
     }
     for stop in lir.stop_lines() {
@@ -38,7 +42,11 @@ pub(in crate::output::emit) fn check_published_bindings(
                 .stop_line(stop.ordinal())
                 .is_some_and(|s| s.edge() == stop.lane_edge() && s.gates() == stop.maneuver_gates())
         {
-            return Err(mismatch("LFCA", "stop line"));
+            return Err(mismatch_in(
+                CheckFault::PublishedBindingMismatch,
+                "LFCA",
+                "stop line",
+            ));
         }
     }
     for gate in lir.maneuver_gates() {
@@ -51,12 +59,20 @@ pub(in crate::output::emit) fn check_published_bindings(
                     && g.signal_group() == group
             })
         {
-            return Err(mismatch("LFCA", "maneuver gate"));
+            return Err(mismatch_in(
+                CheckFault::PublishedBindingMismatch,
+                "LFCA",
+                "maneuver gate",
+            ));
         }
     }
     for group in lir.signal_groups() {
         if identity.stable_id(group.ordinal()) != Some(group.stable_id()) {
-            return Err(mismatch("LFCA", "signal group identity"));
+            return Err(mismatch_in(
+                CheckFault::PublishedBindingMismatch,
+                "LFCA",
+                "signal group identity",
+            ));
         }
     }
     for controller in lir.signal_controllers() {
@@ -70,12 +86,16 @@ pub(in crate::output::emit) fn check_published_bindings(
                         && c.cycle_ms() == controller.cycle_duration_ms()
                 })
         {
-            return Err(mismatch("LFCA", "controller program"));
+            return Err(mismatch_in(
+                CheckFault::PublishedBindingMismatch,
+                "LFCA",
+                "controller program",
+            ));
         }
         for &id in controller.phases() {
-            let phase = lir
-                .signal_phase(id)
-                .ok_or_else(|| mismatch("LFRE", "phase"))?;
+            let phase = lir.signal_phase(id).ok_or_else(|| {
+                mismatch_in(CheckFault::PublishedBindingMismatch, "LFRE", "phase")
+            })?;
             if identity.stable_id(id) != Some(phase.stable_id())
                 || !relations.signal_phase(id).is_some_and(|p| {
                     p.controller() == controller.ordinal()
@@ -84,7 +104,11 @@ pub(in crate::output::emit) fn check_published_bindings(
                             .eq(phase.states().map(|s| (s.signal_group(), s.aspect())))
                 })
             {
-                return Err(mismatch("LFCA", "phase states"));
+                return Err(mismatch_in(
+                    CheckFault::PublishedBindingMismatch,
+                    "LFCA",
+                    "phase states",
+                ));
             }
         }
     }
@@ -98,7 +122,11 @@ pub(in crate::output::emit) fn check_published_bindings(
         (EntityKind::SignalPhase, lir.signal_phases().len()),
     ] {
         if counts.count(kind) as usize != expected {
-            return Err(mismatch("LFCA", &format!("{} count", kind.slug())));
+            return Err(mismatch_in(
+                CheckFault::PublishedBindingMismatch,
+                "LFCA",
+                &format!("{} count", kind.slug()),
+            ));
         }
     }
     Ok(())
@@ -115,7 +143,13 @@ pub(in crate::output::emit) fn check_external_geometry(
 ) -> Result<u32> {
     let id = &edge.id;
     let expected = geom::recovery::line_points(program)
-        .ok_or_else(|| mismatch(id, "external line program"))?
+        .ok_or_else(|| {
+            mismatch(
+                CheckFault::PublishedGeometryMismatch,
+                id,
+                "external line program",
+            )
+        })?
         .into_iter()
         .map(|p| p.map(|v| f64::from(v as f32)))
         .collect::<Vec<_>>();
@@ -135,12 +169,22 @@ pub(in crate::output::emit) fn check_external_geometry(
         .map(|c| c.position_mm)
         .eq(stations)
     {
-        return Err(mismatch(id, "published source stations"));
+        return Err(mismatch(
+            CheckFault::PublishedGeometryMismatch,
+            id,
+            "published source stations",
+        ));
     }
     let poses = revision
         .spatial()
         .and_then(|s| s.lane_pose())
-        .ok_or_else(|| mismatch(id, "LFCA spatial geometry"))?;
+        .ok_or_else(|| {
+            mismatch(
+                CheckFault::PublishedGeometryMismatch,
+                id,
+                "LFCA spatial geometry",
+            )
+        })?;
     let tail = edge_key(id);
     let mut next = 0;
     let mut previous_cut = None;
@@ -152,20 +196,35 @@ pub(in crate::output::emit) fn check_external_geometry(
         .chain(std::iter::once(tail.as_str()))
         .enumerate()
     {
-        let ordinal = edge_ordinal(revision, key).ok_or_else(|| mismatch(key, "LFCA lane"))?;
-        let shape = poses
-            .lane_geometry(ordinal)
-            .ok_or_else(|| mismatch(key, "LFCA lane points"))?;
+        let ordinal = edge_ordinal(revision, key)
+            .ok_or_else(|| mismatch(CheckFault::PublishedGeometryMismatch, key, "LFCA lane"))?;
+        let shape = poses.lane_geometry(ordinal).ok_or_else(|| {
+            mismatch(
+                CheckFault::PublishedGeometryMismatch,
+                key,
+                "LFCA lane points",
+            )
+        })?;
         length = length
             .checked_add(revision.traffic().lane_lengths_millimetres()[ordinal.index()])
-            .ok_or_else(|| mismatch(id, "summed fragment length"))?;
+            .ok_or_else(|| {
+                mismatch(
+                    CheckFault::PublishedGeometryMismatch,
+                    id,
+                    "summed fragment length",
+                )
+            })?;
         let points = shape.points();
         let cut = fragments.get(i);
         for (j, point) in points.iter().enumerate() {
             let p = [point.x, point.y, point.z].map(f64::from);
             if j == 0 && i > 0 {
                 if previous_cut != Some(p) {
-                    return Err(mismatch(key, "fragment continuity"));
+                    return Err(mismatch(
+                        CheckFault::PublishedGeometryMismatch,
+                        key,
+                        "fragment continuity",
+                    ));
                 }
                 continue;
             }
@@ -177,31 +236,65 @@ pub(in crate::output::emit) fn check_external_geometry(
                 next += 1;
                 last_fraction = 0.;
             } else if boundary.is_some() && next > 0 && next < expected.len() {
-                let fraction = on_chord(expected[next - 1], expected[next], p)
-                    .ok_or_else(|| mismatch(key, "cut on original chord"))?;
+                let fraction =
+                    on_chord(expected[next - 1], expected[next], p).ok_or_else(|| {
+                        mismatch(
+                            CheckFault::PublishedGeometryMismatch,
+                            key,
+                            "cut on original chord",
+                        )
+                    })?;
                 if fraction <= last_fraction {
-                    return Err(mismatch(key, "cut order on chord"));
+                    return Err(mismatch(
+                        CheckFault::PublishedGeometryMismatch,
+                        key,
+                        "cut order on chord",
+                    ));
                 }
                 last_fraction = fraction;
             } else {
-                return Err(mismatch(key, "canonical point sequence"));
+                return Err(mismatch(
+                    CheckFault::PublishedGeometryMismatch,
+                    key,
+                    "canonical point sequence",
+                ));
             }
             if let Some(c) = boundary {
                 let fraction = arrival::source_fraction(c.position_mm, source_interval)
-                    .ok_or_else(|| mismatch(key, "source interval for cut"))?;
-                let source = arrival::StationMap::source_at(spatial, fraction)
-                    .ok_or_else(|| mismatch(key, "source position"))?;
+                    .ok_or_else(|| {
+                        mismatch(
+                            CheckFault::PublishedGeometryMismatch,
+                            key,
+                            "source interval for cut",
+                        )
+                    })?;
+                let source =
+                    arrival::StationMap::source_at(spatial, fraction).ok_or_else(|| {
+                        mismatch(
+                            CheckFault::PublishedGeometryMismatch,
+                            key,
+                            "source position",
+                        )
+                    })?;
                 if distance(source, p)
                     > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()
                 {
-                    return Err(mismatch(key, "source position accuracy"));
+                    return Err(mismatch(
+                        CheckFault::PublishedGeometryMismatch,
+                        key,
+                        "source position accuracy",
+                    ));
                 }
                 previous_cut = Some(p);
             }
         }
     }
     if next != expected.len() {
-        return Err(mismatch(id, "missing canonical points"));
+        return Err(mismatch(
+            CheckFault::PublishedGeometryMismatch,
+            id,
+            "missing canonical points",
+        ));
     }
     Ok(length)
 }

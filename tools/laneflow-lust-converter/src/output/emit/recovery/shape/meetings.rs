@@ -110,22 +110,30 @@ impl<'a> Check<'a> {
                 MeetingKind::Split => common(&self.predecessors),
                 MeetingKind::Crossing => {
                     let Some((paths, others)) = self.paths.get(a).zip(self.paths.get(b)) else {
-                        return Err(mismatch(a, "crossing without complete source maneuvers"));
+                        return Err(mismatch(
+                            CheckFault::RecoveryInputInconsistent,
+                            a,
+                            "crossing without complete source maneuvers",
+                        ));
                     };
                     for &x in paths {
                         for &y in others {
                             // 来源冲突仅旁证这一对既有交会，无任何运行时路权推断。
                             if self.requests.foes(x, y) != Some(true) {
                                 return Err(mismatch(
+                                    CheckFault::RecoveredShapeRejected,
                                     x,
                                     &format!("unproven source crossing with {y}"),
                                 ));
                             }
                             for id in [x, y] {
-                                let binding = self
-                                    .requests
-                                    .binding(id)
-                                    .ok_or_else(|| mismatch(id, "road request"))?;
+                                let binding = self.requests.binding(id).ok_or_else(|| {
+                                    mismatch(
+                                        CheckFault::RecoveryInputInconsistent,
+                                        id,
+                                        "road request",
+                                    )
+                                })?;
                                 report.requests.insert(id.to_owned(), binding.clone());
                             }
                         }
@@ -135,6 +143,7 @@ impl<'a> Check<'a> {
             };
             if !matched {
                 return Err(mismatch(
+                    CheckFault::RecoveredShapeRejected,
                     a,
                     &format!("no matching source {:?} with {b}", m.kind),
                 ));
@@ -206,7 +215,11 @@ impl<'a> Check<'a> {
                         .get(id)
                         .is_some_and(|paths| paths.contains(path.id.as_str()))
                     {
-                        return Err(mismatch(&path.id, "missing user of a crossing lane"));
+                        return Err(mismatch(
+                            CheckFault::RecoveryInputInconsistent,
+                            &path.id,
+                            "missing user of a crossing lane",
+                        ));
                     }
                 }
             }
@@ -228,10 +241,8 @@ impl<'a> Check<'a> {
             Ok(())
         })?;
         if let Some(edges) = first {
-            return Err(Error::Validation {
-                stage: BRANCH_MEETINGS,
-                message: format!("crossing order reversed across {edges:?}"),
-            });
+            return Err(CheckFault::BranchMeetingsChanged
+                .because(format!("crossing order reversed across {edges:?}")));
         }
         Ok(())
     }
@@ -283,14 +294,22 @@ impl<'a> Check<'a> {
             } else {
                 &lane.owner
             };
-            let remaining = budgets
-                .get_mut(owner)
-                .ok_or_else(|| mismatch(&id, "missing crossing order budget"))?;
+            let remaining = budgets.get_mut(owner).ok_or_else(|| {
+                mismatch(
+                    CheckFault::RecoveryInputInconsistent,
+                    &id,
+                    "missing crossing order budget",
+                )
+            })?;
             // 为两版排序、线性检查与索引先扣额度，然后才分配排序工作空间。
             let sort_levels = (count - 1).ilog2() as usize + 1;
             spend_order(&id, remaining, count.saturating_mul(2 * sort_levels + 2))?;
             let order = CrossingOrder::new(&mut lane.stations).ok_or_else(|| {
-                mismatch(&id, "unproven order of crossings with different neighbors")
+                mismatch(
+                    CheckFault::RecoveredShapeRejected,
+                    &id,
+                    "unproven order of crossings with different neighbors",
+                )
             })?;
             if let Some(pair) = order
                 .reversal(|neighbor| {
@@ -298,7 +317,13 @@ impl<'a> Check<'a> {
                         .get(&lane_pair(&id, neighbor))
                         .is_some_and(|ends| ends.branch)
                 })
-                .map_err(|()| mismatch(&id, "crossing order reversed across neighbors"))?
+                .map_err(|()| {
+                    mismatch(
+                        CheckFault::RecoveredShapeRejected,
+                        &id,
+                        "crossing order reversed across neighbors",
+                    )
+                })?
             {
                 visit(&id, &order, pair, remaining)?;
             }
@@ -308,9 +333,13 @@ impl<'a> Check<'a> {
 }
 
 fn spend_order(id: &str, remaining: &mut usize, work: usize) -> Result<()> {
-    *remaining = remaining
-        .checked_sub(work)
-        .ok_or_else(|| mismatch(id, "crossing order work budget exhausted"))?;
+    *remaining = remaining.checked_sub(work).ok_or_else(|| {
+        mismatch(
+            CheckFault::RecoveredShapeBudget,
+            id,
+            "crossing order work budget exhausted",
+        )
+    })?;
     Ok(())
 }
 
@@ -541,19 +570,16 @@ mod tests {
         assert!(matches!(
             check(true).finish(&mut budget("a")),
             Err(Error::Validation {
-                stage: BRANCH_MEETINGS,
+                fault: CheckFault::BranchMeetingsChanged,
                 ..
             })
         ));
         let error = check(false).finish(&mut budget("a")).unwrap_err();
         assert!(error.to_string().contains("crossing order reversed"));
-        assert!(!matches!(
-            error,
-            Error::Validation {
-                stage: BRANCH_MEETINGS,
-                ..
-            }
-        ));
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::RecoveredShapeRejected)
+        );
         let mut mixed = check(true);
         for (neighbor, source, published) in [("x", 0.2, 0.4), ("y", 0.4, 0.2)] {
             mixed.anchors(
@@ -570,13 +596,10 @@ mod tests {
         }
         let error = mixed.finish(&mut budget("a")).unwrap_err();
         assert!(error.to_string().contains("z: crossing order reversed"));
-        assert!(!matches!(
-            error,
-            Error::Validation {
-                stage: BRANCH_MEETINGS,
-                ..
-            }
-        ));
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::RecoveredShapeRejected)
+        );
     }
 
     #[test]

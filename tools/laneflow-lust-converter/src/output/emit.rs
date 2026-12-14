@@ -4,7 +4,7 @@
 //! fail-closed by `laneflow-compiler`, then emitted as `network.lfca` (Road Editing v4).
 //! 对照来源核验编译后的机动与信号绑定，再从发布的 LFCA 读回相同的绑定。
 
-use crate::ModelFault;
+use crate::{CheckFault, ModelFault};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -416,12 +416,8 @@ fn compile_graph(
     }
     let mut unit = CompilationUnitBuilder::new(limits.clone());
     unit.add_road_editing_module(
-        re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, buffer.as_bytes(), None).map_err(
-            |error| Error::Validation {
-                stage: "module input",
-                message: format!("{error:?}"),
-            },
-        )?,
+        re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, buffer.as_bytes(), None)
+            .map_err(|error| CheckFault::ModuleInputInvalid.because(format!("{error:?}")))?,
     )
     .inspect_err(|bundle| {
         if let Some(plan) = geometry.arrival_programs {
@@ -432,10 +428,11 @@ fn compile_graph(
         if let Some(plan) = geometry.arrival_programs {
             plan.record(&cuts, &bundle);
         }
-        Error::Validation {
-            stage: crate::rejection::stage::COMPILE,
-            message: cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges),
-        }
+        CheckFault::CompilationRejected.because(cuts.compile_error(
+            &bundle,
+            arrivals,
+            &traffic.lane_graph.edges,
+        ))
     })?;
     recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
     let network_lfca = emit_lfca(&output)?;
@@ -498,13 +495,10 @@ fn compile_graph(
         )?;
         if !conflicts.is_empty() {
             if !matches!(mode, RecoveryMode::Network) {
-                return Err(Error::Validation {
-                    stage: "strict branch readback",
-                    message: format!(
-                        "split or merge changed after joint selection: {:?}",
-                        conflicts[0]
-                    ),
-                });
+                return Err(CheckFault::StrictBranchChanged.because(format!(
+                    "split or merge changed after joint selection: {:?}",
+                    conflicts[0]
+                )));
             }
             // 初次整件仅用来发现反证。释放大块制品，再逐组实编并对原范围做一次完整终验。
             drop((revision, network_lfca, output, programs, geometry_recovery));
@@ -631,10 +625,10 @@ fn check_approved_curves(
                 .map(|p| [p.x, p.y, p.z].map(f32::to_bits))
                 .eq(points.iter().map(|p| p.map(|c| (c as f32).to_bits())))
         }) {
-            return Err(Error::Validation {
-                stage: "regenerated LFCA geometry",
-                message: format!("approved connector {key:?} differs in LFCA"),
-            });
+            return Err(CheckFault::RegeneratedGeometryChanged.at(
+                [&key],
+                format!("approved connector {key:?} differs in LFCA"),
+            ));
         }
     }
     Ok(())
@@ -1468,22 +1462,15 @@ fn with_prefix(owner: &str) -> String {
 }
 
 fn emit_lfca(output: &CompilationOutput) -> Result<Vec<u8>> {
-    let provenance = PortableEmissionProvenance::try_new(COMPILER_BUILD_ID).map_err(|error| {
-        Error::Validation {
-            stage: "portable provenance",
-            message: format!("{error:?}"),
-        }
-    })?;
+    let provenance = PortableEmissionProvenance::try_new(COMPILER_BUILD_ID)
+        .map_err(|error| CheckFault::ProvenanceInvalid.because(format!("{error:?}")))?;
     let candidate = emit_portable_candidate(
         output,
         &provenance,
         FormatLimits::HARD,
         PortableDiffBase::Genesis,
     )
-    .map_err(|error| Error::Validation {
-        stage: "emit LFCA",
-        message: format!("{error:?}"),
-    })?;
+    .map_err(|error| CheckFault::LfcaEmissionRejected.because(format!("{error:?}")))?;
     check_post_emission_bundle(
         candidate.canonical_artifact().bytes(),
         candidate.source_map().bytes(),
@@ -1491,10 +1478,7 @@ fn emit_lfca(output: &CompilationOutput) -> Result<Vec<u8>> {
         candidate.expected_semantic_diff_base(),
         FormatLimits::HARD,
     )
-    .map_err(|error| Error::Validation {
-        stage: "post-emission",
-        message: format!("{error:?}"),
-    })?;
+    .map_err(|error| CheckFault::LfcaPostCheckRejected.because(format!("{error:?}")))?;
     Ok(candidate.canonical_artifact().bytes().to_vec())
 }
 
@@ -1516,10 +1500,7 @@ fn diagnostics(bundle: &laneflow_compiler::DiagnosticBundle) -> String {
 
 impl From<laneflow_compiler::DiagnosticBundle> for Error {
     fn from(value: laneflow_compiler::DiagnosticBundle) -> Self {
-        Self::Validation {
-            stage: crate::rejection::stage::ROAD_EDITING_SOURCE,
-            message: diagnostics(&value),
-        }
+        CheckFault::RoadEditingSourceRejected.because(diagnostics(&value))
     }
 }
 

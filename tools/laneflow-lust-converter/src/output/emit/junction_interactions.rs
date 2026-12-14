@@ -9,7 +9,7 @@ pub(crate) use fixed_external::FixedExternalContact;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Result,
+    CheckFault, Result,
     output::proximity::{Lane, MeetingKind},
 };
 pub(super) use pair::PairRejection;
@@ -40,6 +40,7 @@ impl TraceGeometry {
         for edge in edges {
             if edge.points.len() < 2 || !edge.width_m.is_finite() || edge.width_m <= 0.0 {
                 return Err(invalid(
+                    CheckFault::ReadbackIncomplete,
                     id,
                     &format!(
                         "invalid geometry or {} width on {:?}",
@@ -57,6 +58,7 @@ impl TraceGeometry {
                 .is_some_and(|last| edge.points.first() != Some(last))
             {
                 return Err(invalid(
+                    CheckFault::ReadbackChainDiscontinuous,
                     id,
                     &format!("discontinuous comparison chain at {:?}", edge.edge_id),
                 ));
@@ -92,7 +94,11 @@ struct InteractionTrace<'a> {
 impl<'a> InteractionTrace<'a> {
     fn from_maneuver(id: &'a str, maneuver: &'a trace::ManeuverTrace) -> Result<Self> {
         if maneuver.source.is_empty() || maneuver.published.is_empty() {
-            return Err(invalid(id, "missing complete maneuver identity chain"));
+            return Err(invalid(
+                CheckFault::ReadbackIncomplete,
+                id,
+                "missing complete maneuver identity chain",
+            ));
         }
         let published = &maneuver.published_connector;
         let generated = match published.first() {
@@ -112,11 +118,16 @@ impl<'a> InteractionTrace<'a> {
                     if path_id == id && *piece == index)
             })
         {
-            return Err(invalid(id, "published connector identity is incomplete"));
+            return Err(invalid(
+                CheckFault::ReadbackIncomplete,
+                id,
+                "published connector identity is incomplete",
+            ));
         }
         let source = TraceGeometry::new(id, &maneuver.source_connector)?;
         if source.points.len() < 2 {
             return Err(invalid(
+                CheckFault::ReadbackIncomplete,
                 id,
                 &format!(
                     "no source connector interval for interaction comparison in {:?}",
@@ -144,7 +155,11 @@ impl<'a> InteractionTrace<'a> {
             edge.ordinal.is_none()
                 || !matches!(&edge.origin, trace::EdgeOrigin::Source { lane_id, .. } if lane_id == id)
         }) {
-            return Err(invalid(id, "published external identity is incomplete"));
+            return Err(invalid(
+                CheckFault::ReadbackIncomplete,
+                id,
+                "published external identity is incomplete",
+            ));
         }
         Ok(Self {
             id,
@@ -159,8 +174,13 @@ impl<'a> InteractionTrace<'a> {
 
     fn bounds(&self) -> Result<TraceBounds> {
         let bounds = |geometry: &TraceGeometry| {
-            Bounds::expanded(&geometry.points, geometry.width)
-                .ok_or_else(|| invalid(self.id, "missing finite interaction bounds"))
+            Bounds::expanded(&geometry.points, geometry.width).ok_or_else(|| {
+                invalid(
+                    CheckFault::ReadbackIncomplete,
+                    self.id,
+                    "missing finite interaction bounds",
+                )
+            })
         };
         Ok(TraceBounds {
             source: bounds(&self.source)?,
@@ -232,7 +252,8 @@ impl From<ReadbackRejection> for crate::Error {
                 lanes: [left, right],
                 reason,
                 ..
-            } => invalid(&format!("{left:?} / {right:?}"), &format!("{reason:?}"))
+            } => CheckFault::PairRejected
+                .at([&left, &right], format!("{left:?} / {right:?}: {reason:?}"))
                 .rejected(reason.code(), [left, right]),
         }
     }
@@ -250,7 +271,12 @@ pub(super) fn verify(
                 .get(lane_id)
                 .is_some_and(|lane| lane.path_ids.contains(id))
             {
-                return Err(invalid(id, &format!("missing external use on {lane_id:?}")).into());
+                return Err(invalid(
+                    CheckFault::ReadbackIncomplete,
+                    id,
+                    &format!("missing external use on {lane_id:?}"),
+                )
+                .into());
             }
         }
         rows.push(InteractionTrace::from_maneuver(id, maneuver)?);
@@ -270,6 +296,7 @@ pub(super) fn verify(
                 .is_some_and(|existing| existing != geometry)
             {
                 return Err(invalid(
+                    CheckFault::AttachmentMismatch,
                     row.id,
                     &format!("source or published attachment does not match {end:?}"),
                 )
@@ -293,7 +320,13 @@ pub(super) fn verify(
                 },
                 work,
             )
-            .map_err(|reason| invalid(row.id, &format!("published self-contact: {reason:?}")))?;
+            .map_err(|reason| {
+                invalid(
+                    CheckFault::PublishedSelfContact,
+                    row.id,
+                    &format!("published self-contact: {reason:?}"),
+                )
+            })?;
         }
     }
     let mut index_work = WORK_LIMIT;
@@ -305,11 +338,15 @@ pub(super) fn verify(
             .into_iter()
             .any(|shape| !shape.uniform_width)
         {
-            return Err(invalid(
-                &format!("{:?} / {:?}", left.id, right.id),
-                "piecewise lane width requires a contact comparison",
-            )
-            .into());
+            return Err(CheckFault::PiecewiseWidthUnsupported
+                .at(
+                    [left.id, right.id],
+                    format!(
+                        "{:?} / {:?}: piecewise lane width requires a contact comparison",
+                        left.id, right.id,
+                    ),
+                )
+                .into());
         }
         let allowance = row_work[a].min(row_work[b]);
         let mut work = allowance;
@@ -477,19 +514,13 @@ impl TraceBounds {
 
 fn spend(work: &mut usize, amount: usize) -> crate::Result<()> {
     *work = work.checked_sub(amount).ok_or_else(|| {
-        invalid("network", "interaction work limit reached").rejected(
-            crate::RejectionCode::InteractionBudget,
-            Vec::<String>::new(),
-        )
+        CheckFault::ReadbackBudget.because("network: interaction work limit reached")
     })?;
     Ok(())
 }
 
-fn invalid(id: &str, reason: &str) -> crate::Error {
-    crate::Error::Validation {
-        stage: crate::rejection::stage::INTERACTION_READBACK,
-        message: format!("{id}: {reason}"),
-    }
+fn invalid(fault: CheckFault, id: &str, reason: &str) -> crate::Error {
+    fault.at([id], format!("{id}: {reason}"))
 }
 
 /// 只在两版均可排除空间相交时跳过，包含原有接触后来消失的邻道。
@@ -551,10 +582,15 @@ fn check_crossing_order(
     for pair in anchors.windows(2) {
         let [a, b] = [pair[0], pair[1]];
         if a.source + a.source_error >= b.source - b.source_error {
-            return Err(invalid(id, "source crossing order cannot be proven"));
+            return Err(invalid(
+                CheckFault::CrossingOrderUnproven,
+                id,
+                "source crossing order cannot be proven",
+            ));
         }
         if a.published + a.published_error >= b.published - b.published_error {
             return Err(invalid(
+                CheckFault::CrossingOrderUnproven,
                 id,
                 "published crossing order changed or cannot be proven",
             ));

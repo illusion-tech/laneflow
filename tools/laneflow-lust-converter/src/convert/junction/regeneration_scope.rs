@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Error, Result,
+    CheckFault, Result,
     convert::arrival::Arrivals,
     output::model::Signals,
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::Crossing},
@@ -110,10 +110,10 @@ impl RegenerationScope {
     ) -> Result<BTreeMap<String, ComponentScope>> {
         let mut links = self.required_links.clone();
         for dependency in confirmed {
-            let owners = self
-                .pending
-                .get(dependency)
-                .ok_or_else(|| invalid(format!("unknown confirmed dependency {dependency:?}")))?;
+            let owners = self.pending.get(dependency).ok_or_else(|| {
+                CheckFault::RegenerationScopeInconsistent
+                    .because(format!("unknown confirmed dependency {dependency:?}"))
+            })?;
             link_owners(&mut links, owners);
         }
         let mut remaining: BTreeSet<_> = self.owners.keys().cloned().collect();
@@ -147,9 +147,10 @@ impl RegenerationScope {
                     .insert(group.as_str(), controller.id.as_str())
                     .is_some()
                 {
-                    return Err(invalid(format!(
-                        "signal group {group:?} has multiple controllers"
-                    )));
+                    return Err(CheckFault::RegenerationScopeInconsistent.at(
+                        [&group],
+                        format!("signal group {group:?} has multiple controllers"),
+                    ));
                 }
             }
         }
@@ -159,25 +160,35 @@ impl RegenerationScope {
             .map(|stop| (stop.id.as_str(), stop.edge_id.as_str()))
             .collect();
         if stop_lanes.len() != signals.stop_lines.len() {
-            return Err(invalid("duplicate source stop line".to_owned()));
+            return Err(
+                CheckFault::RegenerationScopeInconsistent.because("duplicate source stop line")
+            );
         }
         for gate in &signals.maneuver_gates {
             let path = gate.maneuver_path_id.as_str();
-            let owner = path_owners
-                .get(path)
-                .ok_or_else(|| invalid(format!("missing gate path {path:?}")))?;
-            let lane = stop_lanes
-                .get(gate.stop_line_id.as_str())
-                .ok_or_else(|| invalid(format!("missing gate stop {:?}", gate.stop_line_id)))?;
+            let owner = path_owners.get(path).ok_or_else(|| {
+                CheckFault::RegenerationScopeInconsistent
+                    .at([&path], format!("missing gate path {path:?}"))
+            })?;
+            let lane = stop_lanes.get(gate.stop_line_id.as_str()).ok_or_else(|| {
+                CheckFault::RegenerationScopeInconsistent.at(
+                    [&gate.stop_line_id],
+                    format!("missing gate stop {:?}", gate.stop_line_id),
+                )
+            })?;
             let departures = self
                 .lanes
                 .get(*lane)
                 .and_then(|lane| lane.departures.as_ref())
-                .ok_or_else(|| invalid(format!("missing stop approach {lane:?}")))?;
+                .ok_or_else(|| {
+                    CheckFault::RegenerationScopeInconsistent
+                        .at([&lane], format!("missing stop approach {lane:?}"))
+                })?;
             if !departures.path_ids.contains(path) || departures.owner_id != *owner {
-                return Err(invalid(format!(
-                    "gate path {path:?} does not depart from stop lane {lane:?}"
-                )));
+                return Err(CheckFault::RegenerationScopeInconsistent.at(
+                    [path, lane],
+                    format!("gate path {path:?} does not depart from stop lane {lane:?}"),
+                ));
             }
             self.stop_lines
                 .entry(gate.stop_line_id.clone())
@@ -189,9 +200,10 @@ impl RegenerationScope {
             let Some(group) = gate.signal_control.group_id() else {
                 continue;
             };
-            let controller = group_controllers
-                .get(group)
-                .ok_or_else(|| invalid(format!("unknown controller for group {group:?}")))?;
+            let controller = group_controllers.get(group).ok_or_else(|| {
+                CheckFault::RegenerationScopeInconsistent
+                    .at([&group], format!("unknown controller for group {group:?}"))
+            })?;
             let scope = self
                 .controllers
                 .entry((*controller).to_owned())
@@ -297,22 +309,33 @@ fn index_paths<'src>(
     let mut path_owners = BTreeMap::new();
     let mut internal_users: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for path in &topology.maneuver_paths {
-        let movement = movements
-            .get(path.movement_id.as_str())
-            .ok_or_else(|| invalid(format!("missing movement {:?}", path.movement_id)))?;
+        let movement = movements.get(path.movement_id.as_str()).ok_or_else(|| {
+            CheckFault::RegenerationScopeInconsistent.at(
+                [&path.movement_id],
+                format!("missing movement {:?}", path.movement_id),
+            )
+        })?;
         let owner = movement.junction_id.as_str();
-        let raw_owner = owner
-            .strip_prefix(SUMO_ID_PREFIX)
-            .ok_or_else(|| invalid(format!("invalid source junction {owner:?}")))?;
+        let raw_owner = owner.strip_prefix(SUMO_ID_PREFIX).ok_or_else(|| {
+            CheckFault::RegenerationScopeInconsistent
+                .at([&owner], format!("invalid source junction {owner:?}"))
+        })?;
         if path_owners.insert(path.id.as_str(), owner).is_some() {
-            return Err(invalid(format!("duplicate source path {:?}", path.id)));
+            return Err(CheckFault::RegenerationScopeInconsistent
+                .at([&path.id], format!("duplicate source path {:?}", path.id)));
         }
-        let entry = source_lanes
-            .get(&path.entry_edge_id)
-            .ok_or_else(|| invalid(format!("unknown approach {:?}", path.entry_edge_id)))?;
-        let exit = source_lanes
-            .get(&path.exit_edge_id)
-            .ok_or_else(|| invalid(format!("unknown exit {:?}", path.exit_edge_id)))?;
+        let entry = source_lanes.get(&path.entry_edge_id).ok_or_else(|| {
+            CheckFault::RegenerationScopeInconsistent.at(
+                [&path.entry_edge_id],
+                format!("unknown approach {:?}", path.entry_edge_id),
+            )
+        })?;
+        let exit = source_lanes.get(&path.exit_edge_id).ok_or_else(|| {
+            CheckFault::RegenerationScopeInconsistent.at(
+                [&path.exit_edge_id],
+                format!("unknown exit {:?}", path.exit_edge_id),
+            )
+        })?;
         let key = (
             entry.edge_id.clone(),
             entry.index,
@@ -331,10 +354,13 @@ fn index_paths<'src>(
                 != Some(raw_owner)
             || topology.path_by_connection.get(&key) != Some(&path.id)
         {
-            return Err(invalid(format!(
-                "invalid source connection binding {key:?} for {:?}",
-                path.id
-            )));
+            return Err(CheckFault::RegenerationScopeInconsistent.at(
+                [&path.id],
+                format!(
+                    "invalid source connection binding {key:?} for {:?}",
+                    path.id
+                ),
+            ));
         }
         let owner_scope = owners.entry(owner.to_owned()).or_default();
         owner_scope.path_ids.insert(path.id.clone());
@@ -357,9 +383,10 @@ fn index_paths<'src>(
                 path_ids: BTreeSet::new(),
             });
             if ends.owner_id != owner {
-                return Err(invalid(format!(
-                    "one end of lane {id:?} belongs to multiple source junctions"
-                )));
+                return Err(CheckFault::LaneEndSharedByJunctions.at(
+                    [&id],
+                    format!("one end of lane {id:?} belongs to multiple source junctions"),
+                ));
             }
             ends.path_ids.insert(path.id.clone());
         }
@@ -382,15 +409,14 @@ fn index_paths<'src>(
                 connection.to_lane,
             );
             if !topology.path_by_connection.contains_key(&key) {
-                return Err(invalid(format!(
-                    "missing normalized source connection {key:?}"
-                )));
+                return Err(CheckFault::RegenerationScopeInconsistent
+                    .because(format!("missing normalized source connection {key:?}")));
             }
             source_count += 1;
         }
     }
     if source_count != path_owners.len() || path_owners.len() != topology.path_by_connection.len() {
-        return Err(invalid(format!(
+        return Err(CheckFault::RegenerationScopeInconsistent.because(format!(
             "source coverage mismatch: {source_count} connections, {} normalized paths, {} connection bindings",
             path_owners.len(),
             topology.path_by_connection.len()
@@ -445,13 +471,6 @@ fn link_owners(links: &mut BTreeMap<String, BTreeSet<String>>, owners: &BTreeSet
             .entry(other.clone())
             .or_default()
             .insert(first.clone());
-    }
-}
-
-fn invalid(reason: String) -> Error {
-    Error::Validation {
-        stage: "junction regeneration scope",
-        message: reason,
     }
 }
 

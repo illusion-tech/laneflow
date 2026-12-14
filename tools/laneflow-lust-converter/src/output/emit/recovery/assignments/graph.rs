@@ -60,7 +60,7 @@ pub(super) fn prepare<'a>(
             if matches!(
                 &trial,
                 Err(Error::Validation {
-                    stage: shape::MISSING_NEIGHBOR,
+                    fault: CheckFault::LocalNeighborMissing,
                     ..
                 })
             ) && !missing.is_empty()
@@ -73,7 +73,8 @@ pub(super) fn prepare<'a>(
                 )?;
                 // 每次严格增加边数，且只恢复已有赋值的读回范围，不增加搜索变量。
                 if next.edges.len() <= component.edges.len() || next.failed != component.failed {
-                    return Err(mismatch(
+                    return Err(mismatch_in(
+                        CheckFault::RecoveryInputInconsistent,
                         "contact neighbors",
                         "additional failed or unavailable lane",
                     ));

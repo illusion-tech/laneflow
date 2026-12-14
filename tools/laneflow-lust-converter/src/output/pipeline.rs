@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    Error, Result,
+    CheckFault, Error, Result,
     config::LustConverterConfig,
     convert::{DEFAULT_FIXED_DELTA_MS, inputs::VerifiedInputs, topology::convert_static_with_due},
     output::{
@@ -103,23 +103,21 @@ pub fn convert_with_config(
             .collect();
     // 持锁前把 output_dir 锚定到稳定绝对路径：入口 cwd 是绝对化回退的
     // 基准，避免相对 output_dir 被进程级 set_current_dir 漂移改指。
-    let entry_cwd = std::env::current_dir().map_err(|source| Error::Validation {
-        stage: "anchor",
-        message: format!("could not determine the process current directory: {source}"),
+    let entry_cwd = std::env::current_dir().map_err(|source| {
+        CheckFault::WorkingDirectoryUnavailable.because(format!(
+            "could not determine the process current directory: {source}"
+        ))
     })?;
     let anchor = output_anchor(&config.output_dir, &entry_cwd);
     // 解析后的锚点也必须是具名目录：词法校验只拒字面根路径，output_dir
     // 可以是指向 `/`/`C:\` 的 symlink——锚点无文件名时锁与事务目录会
     // 退化为 cwd 相对（不同 cwd 的转换各持各锁却发布进同一根）。
     if anchor.file_name().is_none() {
-        return Err(Error::Validation {
-            stage: "anchor",
-            message: format!(
-                "output_dir {} resolves to filesystem root {} — refusing to transact at a root",
-                config.output_dir.display(),
-                anchor.display()
-            ),
-        });
+        return Err(CheckFault::OutputAtFilesystemRoot.because(format!(
+            "output_dir {} resolves to filesystem root {} — refusing to transact at a root",
+            config.output_dir.display(),
+            anchor.display()
+        )));
     }
     // 排他锁覆盖 恢复→发布 全程：两进程并发同 output_dir 时，后者会把
     // 前者的在途备份误判为中断事务并恢复，造成新旧产物混杂。进程退出
@@ -308,7 +306,7 @@ fn convert_verified(
     let staging = staging_dir(anchor);
     // 排他新建：同名路径（pid 复用残留/撞名/symlink）必是外来物——
     // 本 converter 的带标记残留已在入口清掉。
-    create_dir_exclusive(&staging, "staging")?;
+    create_dir_exclusive(&staging, CheckFault::StagingPathOccupied)?;
     // 所有权标记先于一切产物写入：残留 staging 目录据此认证
     // （remove_stale_staging 不删无标记的撞名目录）。
     write_staging_owner_marker(&staging)?;
@@ -364,15 +362,12 @@ fn convert_verified(
     // fail-closed 并指明实际落位。
     let current_anchor = output_anchor(&config.output_dir, entry_cwd);
     if current_anchor != *anchor {
-        return Err(Error::Validation {
-            stage: "publish",
-            message: format!(
-                "delivery published at locked anchor {}, but output_dir {} now resolves to {} — reconcile the symlink before consuming the outputs",
-                anchor.display(),
-                config.output_dir.display(),
-                current_anchor.display()
-            ),
-        });
+        return Err(CheckFault::OutputAnchorMoved.because(format!(
+            "delivery published at locked anchor {}, but output_dir {} now resolves to {} — reconcile the symlink before consuming the outputs",
+            anchor.display(),
+            config.output_dir.display(),
+            current_anchor.display()
+        )));
     }
 
     // 成功路径的清理失败不得静默（与备份清理同策：不在成功路径静默
@@ -381,13 +376,10 @@ fn convert_verified(
     // 排他新建处撞上同名路径——first caller 必须立即知道位置。排在
     // 漂移复检之后：交付落位争议的优先级高于事务目录清理。
     if !staging_removed {
-        return Err(Error::Validation {
-            stage: "cleanup",
-            message: format!(
-                "delivery published, but staging cleanup failed; staging preserved at {} — remove it manually if the next run cannot clear it",
-                staging.display()
-            ),
-        });
+        return Err(CheckFault::StagingLeftBehind.because(format!(
+            "delivery published, but staging cleanup failed; staging preserved at {} — remove it manually if the next run cannot clear it",
+            staging.display()
+        )));
     }
 
     let paths = ConvertOutputPaths {
@@ -457,14 +449,11 @@ fn acquire_output_lock(anchor: &Path) -> Result<fs::File> {
             path: lock_path.clone(),
             source,
         },
-        std::fs::TryLockError::WouldBlock => Error::Validation {
-            stage: "lock",
-            message: format!(
-                "another convert process holds the output lock for {} (lock file: {})",
-                anchor.display(),
-                lock_path.display()
-            ),
-        },
+        std::fs::TryLockError::WouldBlock => CheckFault::OutputLocked.because(format!(
+            "another convert process holds the output lock for {} (lock file: {})",
+            anchor.display(),
+            lock_path.display()
+        )),
     })?;
     Ok(file)
 }
@@ -551,15 +540,12 @@ fn txn_name(output_dir: &Path) -> String {
 /// 入口的恢复与清理已清掉本 converter 的带标记残留，走到这里的同名
 /// 路径必是外来物。symlink_metadata 预检给出明确报错；create_dir 的
 /// AlreadyExists 错误用于拒绝预检之后、创建之前出现的同名路径。
-fn create_dir_exclusive(path: &Path, stage: &'static str) -> Result<()> {
+fn create_dir_exclusive(path: &Path, fault: CheckFault) -> Result<()> {
     if path.symlink_metadata().is_ok() {
-        return Err(Error::Validation {
-            stage,
-            message: format!(
-                "transaction directory {} already exists — refusing to adopt an unowned path; inspect and remove it manually",
-                path.display()
-            ),
-        });
+        return Err(fault.because(format!(
+            "transaction directory {} already exists — refusing to adopt an unowned path; inspect and remove it manually",
+            path.display()
+        )));
     }
     fs::create_dir(path).map_err(|source| Error::Io {
         path: path.to_path_buf(),
@@ -657,7 +643,7 @@ fn publish_outputs(
     let backup = backup_dir(anchor);
     // 排他新建：同名路径（pid 复用残留/撞名/symlink）必是外来物——
     // 恢复已处理或拒绝了本 converter 的带标记残留。
-    create_dir_exclusive(&backup, "publish")?;
+    create_dir_exclusive(&backup, CheckFault::BackupPathOccupied)?;
     let mut installed = Vec::new();
     let publish_error = match swap_outputs(staging, anchor, &backup, staged, &mut installed) {
         Ok(()) => {
@@ -667,13 +653,10 @@ fn publish_outputs(
             if clear_backup(&backup, staged) {
                 return Ok(());
             }
-            return Err(Error::Validation {
-                stage: "cleanup",
-                message: format!(
-                    "delivery published, but backup cleanup failed; backup preserved at {} — inspect and remove it manually before the next run",
-                    backup.display()
-                ),
-            });
+            return Err(CheckFault::BackupLeftBehind.because(format!(
+                "delivery published, but backup cleanup failed; backup preserved at {} — inspect and remove it manually before the next run",
+                backup.display()
+            )));
         }
         Err(error) => error,
     };
@@ -686,23 +669,17 @@ fn publish_outputs(
             if clear_backup(&backup, staged) {
                 return Err(publish_error);
             }
-            Err(Error::Validation {
-                stage: "cleanup",
-                message: format!(
-                    "publication failed: {publish_error}; rollback succeeded but backup cleanup \
-                     failed; backup preserved at {} — inspect and remove it manually before \
-                     the next run",
-                    backup.display()
-                ),
-            })
-        }
-        Err(failures) => Err(Error::Validation {
-            stage: "publish",
-            message: format!(
-                "publication failed: {publish_error}; rollback incomplete ({failures}); backup preserved at {} (next run retries recovery)",
+            Err(CheckFault::RolledBackBackupLeftBehind.because(format!(
+                "publication failed: {publish_error}; rollback succeeded but backup cleanup \
+                 failed; backup preserved at {} — inspect and remove it manually before \
+                 the next run",
                 backup.display()
-            ),
-        }),
+            )))
+        }
+        Err(failures) => Err(CheckFault::RollbackIncomplete.because(format!(
+            "publication failed: {publish_error}; rollback incomplete ({failures}); backup preserved at {} (next run retries recovery)",
+            backup.display()
+        ))),
     }
 }
 
@@ -834,13 +811,10 @@ fn ensure_regular_managed_artifacts(output_dir: &Path, managed: &[&'static str])
             Err(source) => return Err(Error::Io { path, source }),
         };
         if !metadata.file_type().is_file() {
-            return Err(Error::Validation {
-                stage: "publish",
-                message: format!(
-                    "managed deliverable {} is not a regular file (symlink or directory) — refusing to publish; resolve it manually before re-running",
-                    path.display()
-                ),
-            });
+            return Err(CheckFault::ManagedOutputNotRegular.because(format!(
+                "managed deliverable {} is not a regular file (symlink or directory) — refusing to publish; resolve it manually before re-running",
+                path.display()
+            )));
         }
     }
     Ok(())
@@ -865,18 +839,15 @@ fn recover_interrupted_publish(
         source,
     })?;
     if stale.len() > 1 {
-        return Err(Error::Validation {
-            stage: "publish",
-            message: format!(
-                "multiple stale backup directories next to {}: {} — resolve manually before re-running",
-                output_dir.display(),
-                stale
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        });
+        return Err(CheckFault::MultipleStaleBackups.because(format!(
+            "multiple stale backup directories next to {}: {} — resolve manually before re-running",
+            output_dir.display(),
+            stale
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
     }
     let backup = &stale[0];
     // 认证残留目录是本 converter 的事务：命名形态撞车的无关目录（可能
@@ -887,13 +858,10 @@ fn recover_interrupted_publish(
         .map(|bytes| bytes != BACKUP_OWNER_MAGIC)
         .unwrap_or(true)
     {
-        return Err(Error::Validation {
-            stage: "publish",
-            message: format!(
-                "{} matches the backup naming pattern but carries no converter ownership marker — not touching it; inspect and remove it manually",
-                backup.display()
-            ),
-        });
+        return Err(CheckFault::BackupUnowned.because(format!(
+            "{} matches the backup naming pattern but carries no converter ownership marker — not touching it; inspect and remove it manually",
+            backup.display()
+        )));
     }
     // 备份条目是恢复的 copy 源：symlink 条目会被 copy 穿透——把 symlink
     // 目标（可能在 output_dir 之外）的字节作为常规文件写回交付集。发现
@@ -914,14 +882,11 @@ fn recover_interrupted_publish(
             }
         };
         if is_symlink {
-            return Err(Error::Validation {
-                stage: "publish",
-                message: format!(
-                    "stale backup entry {} is a symlink; automatic recovery would follow it — inspect and resolve {} manually before re-running",
-                    entry.display(),
-                    backup.display()
-                ),
-            });
+            return Err(CheckFault::BackupEntrySymlink.because(format!(
+                "stale backup entry {} is a symlink; automatic recovery would follow it — inspect and resolve {} manually before re-running",
+                entry.display(),
+                backup.display()
+            )));
         }
     }
     let marker = backup.join(BACKUP_COMPLETE_MARKER);
@@ -946,34 +911,27 @@ fn recover_interrupted_publish(
         if contains_all_outputs(output_dir, staged.iter().map(|&(name, _)| name))?
             || contains_all_outputs(output_dir, deliverable_names(!retry_is_diagnostic))?
         {
-            return Err(Error::Validation {
-                stage: "publish",
-                message: format!(
-                    "stale backup {} coexists with a complete output set; cannot tell an interrupted publish from a failed cleanup — inspect and remove the backup manually",
-                    backup.display()
-                ),
-            });
+            return Err(CheckFault::BackupAmbiguous.because(format!(
+                "stale backup {} coexists with a complete output set; cannot tell an interrupted publish from a failed cleanup — inspect and remove the backup manually",
+                backup.display()
+            )));
         }
         // 标记保证所有旧受管文件均已备份。恢复时检查两种模式的并集，
         // 有备份的归还旧字节，其余仍在 output 中的受管文件均来自中断的装入。
         restore_backup(output_dir, backup, staged, &managed_names(staged)).map_err(|failures| {
-            Error::Validation {
-                stage: "publish",
-                message: format!(
-                    "recovery from interrupted publish incomplete ({failures}); backup preserved at {}",
-                    backup.display()
-                ),
-            }
+            CheckFault::PublishRecoveryIncomplete.because(format!(
+                "recovery from interrupted publish incomplete ({failures}); backup preserved at {}",
+                backup.display()
+            ))
         })?;
     } else {
         // 中断于备份阶段：装入从未发生，只恢复备份内容，output_dir 里
         // 尚未备份的旧文件原样保留。
-        restore_backup(output_dir, backup, staged, &[]).map_err(|failures| Error::Validation {
-            stage: "publish",
-            message: format!(
+        restore_backup(output_dir, backup, staged, &[]).map_err(|failures| {
+            CheckFault::BackupRecoveryIncomplete.because(format!(
                 "recovery from interrupted backup incomplete ({failures}); backup preserved at {}",
                 backup.display()
-            ),
+            ))
         })?;
     }
     let _ = fs::remove_file(&marker);
@@ -1316,7 +1274,7 @@ mod tests {
     };
     #[cfg(unix)]
     use super::{output_anchor, staging_dir, write_staging_owner_marker};
-    use crate::Error;
+    use crate::{CheckFault, Error};
 
     #[test]
     fn publish_outputs_replaces_files_and_clears_excluded() {
@@ -1518,11 +1476,9 @@ mod tests {
                 let retry: Vec<_> = original.iter().map(|&name| (name, name)).collect();
                 let result = super::recover_interrupted_publish(&output, &retry);
                 if complete {
-                    assert!(
-                        result
-                            .unwrap_err()
-                            .to_string()
-                            .contains("complete output set")
+                    assert_eq!(
+                        result.unwrap_err().check_fault(),
+                        Some((CheckFault::BackupAmbiguous, vec![]))
                     );
                     assert!(backup.join(BACKUP_OWNER_MARKER).exists());
                     assert_eq!(std::fs::read(output.join(exclusive)).unwrap(), b"new");
@@ -1644,7 +1600,11 @@ mod tests {
 
         let result = publish_outputs(&staging, &output, &[(MANIFEST_NAME, MANIFEST_NAME)]);
         let message = match result {
-            Err(Error::Validation { message, .. }) => message,
+            Err(Error::Validation {
+                fault: CheckFault::MultipleStaleBackups,
+                message,
+                ..
+            }) => message,
             other => panic!("expected validation error, got {other:?}"),
         };
         assert!(message.contains(".backup-99999991-out"), "{message}");
@@ -1678,11 +1638,12 @@ mod tests {
         std::fs::write(stale.join(BACKUP_COMPLETE_MARKER), b"").expect("marker");
 
         let result = publish_outputs(&staging, &output, &[(MANIFEST_NAME, MANIFEST_NAME)]);
-        let message = match result {
-            Err(Error::Validation { message, .. }) => message,
-            other => panic!("expected validation error, got {other:?}"),
-        };
-        assert!(message.contains("complete output set"), "{message}");
+        let error = result.expect_err("publication must fail closed");
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::BackupAmbiguous, vec![])),
+            "{error}"
+        );
         assert_eq!(
             std::fs::read(output.join("manifest.toml")).expect("read"),
             b"current-manifest",
@@ -1713,13 +1674,11 @@ mod tests {
 
         let error = publish_outputs(&staging, &output, &[(MANIFEST_NAME, MANIFEST_NAME)])
             .expect_err("unauthenticated backup dir must fail closed");
-        match &error {
-            Error::Validation { stage, message } => {
-                assert_eq!(*stage, "publish");
-                assert!(message.contains("ownership marker"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::BackupUnowned, vec![])),
+            "{error}"
+        );
         assert_eq!(
             std::fs::read(foreign.join("unrelated.txt")).expect("read"),
             b"keep me",
@@ -1755,11 +1714,12 @@ mod tests {
             &output,
             &[(MANIFEST_NAME, MANIFEST_NAME), (SURVEY_NAME, SURVEY_NAME)],
         );
-        let message = match result {
-            Err(Error::Validation { message, .. }) => message,
-            other => panic!("expected validation error, got {other:?}"),
-        };
-        assert!(message.contains("backup preserved"), "{message}");
+        let error = result.expect_err("publication must fail closed");
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::RollbackIncomplete, vec![])),
+            "{error}"
+        );
         let backup = backup_dir(&output);
         assert_eq!(
             std::fs::read(backup.join("manifest.toml")).expect("read"),
@@ -1800,11 +1760,12 @@ mod tests {
             &output,
             &[(MANIFEST_NAME, MANIFEST_NAME), (REPORT_NAME, REPORT_NAME)],
         );
-        let message = match result {
-            Err(Error::Validation { message, .. }) => message,
-            other => panic!("expected validation error, got {other:?}"),
-        };
-        assert!(message.contains("rollback incomplete"), "{message}");
+        let error = result.expect_err("publication must fail closed");
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::RollbackIncomplete, vec![])),
+            "{error}"
+        );
 
         let backup = backup_dir(&output);
         assert_eq!(
@@ -1929,7 +1890,13 @@ mod tests {
         );
         let result = convert_with_config(&config, toml.as_bytes());
         assert!(
-            matches!(&result, Err(Error::Validation { stage: "lock", .. })),
+            matches!(
+                &result,
+                Err(Error::Validation {
+                    fault: CheckFault::OutputLocked,
+                    ..
+                })
+            ),
             "持锁冲突必须 fail-closed: {result:?}"
         );
         drop(guard);
@@ -1952,13 +1919,11 @@ mod tests {
 
         let error = publish_outputs(&staging, &output, &staged)
             .expect_err("non-regular artifact must fail closed");
-        match &error {
-            Error::Validation { stage, message } => {
-                assert_eq!(*stage, "publish");
-                assert!(message.contains("not a regular file"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::ManagedOutputNotRegular, vec![])),
+            "{error}"
+        );
         assert!(output.join(MANIFEST_NAME).is_dir(), "原现场不被破坏");
         assert!(
             !backup_dir(&output).exists(),
@@ -2150,15 +2115,13 @@ mod tests {
         std::fs::create_dir_all(&existing).expect("existing");
         std::fs::write(existing.join("keep.txt"), b"keep").expect("keep");
 
-        let error =
-            create_dir_exclusive(&existing, "staging").expect_err("existing path must fail closed");
-        match &error {
-            Error::Validation { stage, message } => {
-                assert_eq!(*stage, "staging");
-                assert!(message.contains("already exists"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
+        let error = create_dir_exclusive(&existing, CheckFault::StagingPathOccupied)
+            .expect_err("existing path must fail closed");
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::StagingPathOccupied, vec![])),
+            "{error}"
+        );
         assert_eq!(
             std::fs::read(existing.join("keep.txt")).expect("read"),
             b"keep",
@@ -2166,7 +2129,7 @@ mod tests {
         );
 
         let fresh = root.join("fresh");
-        create_dir_exclusive(&fresh, "staging").expect("fresh path creates");
+        create_dir_exclusive(&fresh, CheckFault::StagingPathOccupied).expect("fresh path creates");
         assert!(fresh.is_dir());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2359,15 +2322,13 @@ mod tests {
         std::fs::write(real.join("keep.txt"), b"keep").expect("keep");
         std::os::unix::fs::symlink(&real, &link).expect("symlink");
 
-        let error =
-            create_dir_exclusive(&link, "publish").expect_err("symlink path must fail closed");
-        match &error {
-            Error::Validation { stage, message } => {
-                assert_eq!(*stage, "publish");
-                assert!(message.contains("already exists"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
+        let error = create_dir_exclusive(&link, CheckFault::BackupPathOccupied)
+            .expect_err("symlink path must fail closed");
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::BackupPathOccupied, vec![])),
+            "{error}"
+        );
         assert_eq!(
             std::fs::read(real.join("keep.txt")).expect("read"),
             b"keep",
@@ -2397,13 +2358,11 @@ mod tests {
 
         let error = publish_outputs(&staging, &output, &[(MANIFEST_NAME, MANIFEST_NAME)])
             .expect_err("symlinked backup path must fail closed");
-        match &error {
-            Error::Validation { stage, message } => {
-                assert_eq!(*stage, "publish");
-                assert!(message.contains("already exists"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::BackupPathOccupied, vec![])),
+            "{error}"
+        );
         assert_eq!(
             std::fs::read(foreign.join("unrelated.txt")).expect("read"),
             b"keep me",
@@ -2445,13 +2404,11 @@ mod tests {
         );
         let error = convert_with_config(&config, toml.as_bytes())
             .expect_err("root anchor must fail closed");
-        match error {
-            Error::Validation { stage, message } => {
-                assert_eq!(stage, "anchor");
-                assert!(message.contains("filesystem root"), "{message}");
-            }
-            other => panic!("unexpected error: {other}"),
-        }
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::OutputAtFilesystemRoot, vec![])),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2895,13 +2852,11 @@ output_dir = 'E:/nonexistent-out'
 
         let error = publish_outputs(&staging, &output, &staged)
             .expect_err("symlink artifact must fail closed");
-        match &error {
-            Error::Validation { stage, message } => {
-                assert_eq!(*stage, "publish");
-                assert!(message.contains("not a regular file"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::ManagedOutputNotRegular, vec![])),
+            "{error}"
+        );
         assert!(
             output
                 .join(MANIFEST_NAME)
@@ -2943,13 +2898,11 @@ output_dir = 'E:/nonexistent-out'
 
         let error = publish_outputs(&staging, &output, &[(MANIFEST_NAME, MANIFEST_NAME)])
             .expect_err("symlink backup entry must fail closed");
-        match &error {
-            Error::Validation { stage, message } => {
-                assert_eq!(*stage, "publish");
-                assert!(message.contains("is a symlink"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert_eq!(
+            error.check_fault(),
+            Some((CheckFault::BackupEntrySymlink, vec![])),
+            "{error}"
+        );
         assert!(
             stale.join(BACKUP_COMPLETE_MARKER).exists(),
             "备份保留待人工处置"

@@ -59,11 +59,11 @@ pub enum Error {
     #[error("failed to parse SUMO XML: {0}")]
     XmlParse(String),
 
-    #[error("invalid SUMO network model: {0}")]
-    SumoModel(String),
+    /// 外层给一条报错补充上下文后的文字，`inner` 是原报错。
+    #[error("invalid SUMO network model: {text}")]
+    Context { text: String, inner: Box<Error> },
 
-    /// 转换阶段的报错：违反的约定、涉及的对象和说明文字。显示的文字与 `SumoModel`
-    /// 的写法相同。
+    /// 转换阶段的报错：违反的约定、涉及的对象和说明文字。
     #[error("invalid SUMO network model: {text}")]
     Model {
         fault: crate::ModelFault,
@@ -71,7 +71,7 @@ pub enum Error {
         text: String,
     },
 
-    /// 来源文件的内容不符合转换器的约定。显示的文字与 `SumoModel` 的写法相同。
+    /// 来源文件的内容不符合转换器的约定。显示的文字与 `Model` 的写法相同。
     #[error("invalid SUMO network model: {0}")]
     SourceContent(#[from] crate::sumo::SourceFault),
 
@@ -89,9 +89,11 @@ pub enum Error {
         source: toml::ser::Error,
     },
 
-    #[error("{stage} validation failed: {message}")]
+    /// 校验阶段的报错：没有通过的校验、涉及的对象和说明文字。阶段名由 `fault` 决定。
+    #[error("{} validation failed: {message}", .fault.stage())]
     Validation {
-        stage: &'static str,
+        fault: crate::CheckFault,
+        subjects: Vec<String>,
         message: String,
     },
 
@@ -122,7 +124,7 @@ impl Error {
         }
     }
 
-    /// 这条报错的类别和对象。没有登记的归入未分类，校验阶段的拒绝按阶段归类。
+    /// 这条报错的类别和对象。没有登记的归入未分类。
     #[must_use]
     pub fn rejection(&self) -> (crate::RejectionCode, Vec<String>) {
         match self {
@@ -131,9 +133,10 @@ impl Error {
                 fault, subjects, ..
             } => (fault.code(), subjects.clone()),
             Self::SourceContent(fault) => (fault.code(), fault.subjects()),
-            Self::Validation { stage, .. } => {
-                (crate::RejectionCode::of_validation_stage(stage), Vec::new())
-            }
+            Self::Validation {
+                fault, subjects, ..
+            } => (fault.code(), subjects.clone()),
+            Self::Context { inner, .. } => inner.rejection(),
             _ => (crate::RejectionCode::Unclassified, Vec::new()),
         }
     }
@@ -145,17 +148,35 @@ impl Error {
             Self::Model {
                 fault, subjects, ..
             } => Some((*fault, subjects.iter().map(String::as_str).collect())),
-            Self::Rejected { source, .. } => source.model_fault(),
+            Self::Rejected { source: inner, .. } | Self::Context { inner, .. } => {
+                inner.model_fault()
+            }
             _ => None,
         }
     }
 
-    /// 这条报错指出的来源内容问题。经外层补充上下文之后不再保留。
+    /// 这条报错没有通过的校验和涉及的对象。
+    #[cfg(test)]
+    pub(crate) fn check_fault(&self) -> Option<(crate::CheckFault, Vec<&str>)> {
+        match self {
+            Self::Validation {
+                fault, subjects, ..
+            } => Some((*fault, subjects.iter().map(String::as_str).collect())),
+            Self::Rejected { source: inner, .. } | Self::Context { inner, .. } => {
+                inner.check_fault()
+            }
+            _ => None,
+        }
+    }
+
+    /// 这条报错指出的来源内容问题。
     #[cfg(test)]
     pub(crate) fn source_fault(&self) -> Option<&crate::sumo::SourceFault> {
         match self {
             Self::SourceContent(fault) => Some(fault),
-            Self::Rejected { source, .. } => source.source_fault(),
+            Self::Rejected { source: inner, .. } | Self::Context { inner, .. } => {
+                inner.source_fault()
+            }
             _ => None,
         }
     }
@@ -185,8 +206,12 @@ impl Error {
                 text: describe(&text),
             };
         }
-        let outer = Self::SumoModel(describe(&text));
-        match self.rejection() {
+        let rejection = self.rejection();
+        let outer = Self::Context {
+            text: describe(&text),
+            inner: Box::new(self),
+        };
+        match rejection {
             (crate::RejectionCode::Unclassified, _) => outer,
             (code, subjects) => Self::Rejected {
                 code,

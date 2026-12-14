@@ -359,7 +359,8 @@ pub(super) fn qualify(
     }
     let (confirmed, _) = run(&users, &trial, arrivals)?;
     if confirmed.network_lfca != qualified.network_lfca {
-        return Err(invalid("all-user LFCA changed during qualification"));
+        return Err(CheckFault::ArrivalReadbackMismatch
+            .because("all-user LFCA changed during qualification"));
     }
     Ok(Some(approved))
 }

@@ -1,10 +1,10 @@
 //! 从工作负载清单配对的路线目录准备同修订登记输入。
 use crate::{
-    Result,
+    CheckFault, Result,
     convert::{
         arrival::{DERIVATION_ID, arrival_key, cut_key, station_mm},
         routes::compiled::{
-            can_end_on_external_lane, edge_ordinal, invalid, profile_class, reachable_station,
+            can_end_on_external_lane, edge_ordinal, profile_class, reachable_station,
         },
     },
     output::{
@@ -56,7 +56,7 @@ pub fn read_route_catalog(
 ) -> Result<BTreeMap<String, RouteRegisterInput>> {
     let manifest: Manifest = toml::from_slice(manifest)?;
     if manifest.manifest_version != 1 {
-        return Err(invalid(format!(
+        return Err(CheckFault::RouteCatalogInvalid.because(format!(
             "unsupported manifest version {}",
             manifest.manifest_version
         )));
@@ -79,18 +79,20 @@ pub fn read_route_catalog(
             .get(name)
             .is_some_and(|row| row.bytes == length && row.sha256 == digest)
         {
-            return Err(invalid(format!("manifest does not match {name}")));
+            return Err(
+                CheckFault::RouteCatalogInvalid.because(format!("manifest does not match {name}"))
+            );
         }
     }
     let catalog: Catalog = toml::from_slice(routes)?;
     if catalog.format_version != "0.3" {
-        return Err(invalid(format!(
+        return Err(CheckFault::RouteCatalogInvalid.because(format!(
             "unsupported routes.toml version {:?}",
             catalog.format_version
         )));
     }
     if catalog.selection.arrival_derivation_id != DERIVATION_ID {
-        return Err(invalid(format!(
+        return Err(CheckFault::RouteCatalogInvalid.because(format!(
             "unsupported arrival derivation {:?}",
             catalog.selection.arrival_derivation_id
         )));
@@ -102,9 +104,8 @@ pub fn read_route_catalog(
         || routes != manifest.counts.routes
         || routes != catalog.selection.route_catalog_count
     {
-        return Err(invalid(
-            "manifest, selection and catalog counts do not match".into(),
-        ));
+        return Err(CheckFault::RouteCatalogInvalid
+            .because("manifest, selection and catalog counts do not match"));
     }
     let mut users = BTreeMap::<&str, BTreeSet<ParticipantClassOrdinal>>::new();
     let mut ids = BTreeSet::new();
@@ -120,16 +121,18 @@ pub fn read_route_catalog(
             || record.vehicle_id.is_empty()
             || !ids.insert(record.vehicle_id.as_str())
         {
-            return Err(invalid(format!(
-                "invalid population rank or vehicle id at {rank}"
-            )));
+            return Err(CheckFault::RouteCatalogInvalid
+                .because(format!("invalid population rank or vehicle id at {rank}")));
         }
         let arrival = &record.arrival;
         let error = |reason: &str| {
-            invalid(format!(
-                "population {rank} vehicle {:?}, route {:?}: {reason}",
-                record.vehicle_id, record.route_id
-            ))
+            CheckFault::RouteCatalogInvalid.at(
+                [&record.vehicle_id, &record.route_id],
+                format!(
+                    "population {rank} vehicle {:?}, route {:?}: {reason}",
+                    record.vehicle_id, record.route_id
+                ),
+            )
         };
         if record.source_file_ordinal >= 3
             || !ordinals.insert((record.source_file_ordinal, record.source_vehicle_ordinal))
@@ -179,31 +182,33 @@ pub fn read_route_catalog(
             return Err(error("terminal cut does not belong to its source lane"));
         }
         if !record.vehicle_profile_id.starts_with("sumo:") {
-            return Err(invalid(format!(
-                "invalid SUMO profile id {:?}",
-                record.vehicle_profile_id
-            )));
+            return Err(CheckFault::RouteCatalogInvalid.at(
+                [&record.vehicle_profile_id],
+                format!("invalid SUMO profile id {:?}", record.vehicle_profile_id),
+            ));
         }
         let class = profile_class(revision, &record.vehicle_profile_id).ok_or_else(|| {
-            invalid(format!(
-                "unknown vehicle profile {:?}",
-                record.vehicle_profile_id
-            ))
+            CheckFault::RouteCatalogInvalid.at(
+                [&record.vehicle_profile_id],
+                format!("unknown vehicle profile {:?}", record.vehicle_profile_id),
+            )
         })?;
         users.entry(&record.route_id).or_default().insert(class);
     }
     let mut result = BTreeMap::new();
     for row in catalog.routes {
-        let classes = users
-            .remove(row.id.as_str())
-            .ok_or_else(|| invalid(format!("duplicate or unreferenced route {:?}", row.id)))?;
+        let classes = users.remove(row.id.as_str()).ok_or_else(|| {
+            CheckFault::RouteCatalogInvalid.at(
+                [&row.id],
+                format!("duplicate or unreferenced route {:?}", row.id),
+            )
+        })?;
         let input = registration_input(revision, &row, classes)?;
         result.insert(row.id, input);
     }
     if let Some((id, _)) = users.first_key_value() {
-        return Err(invalid(format!(
-            "population references unknown route {id:?}"
-        )));
+        return Err(CheckFault::RouteCatalogInvalid
+            .at([id], format!("population references unknown route {id:?}")));
     }
     Ok(result)
 }
@@ -219,9 +224,12 @@ pub(crate) fn registration_input(
         .iter()
         .map(|id| {
             if !id.starts_with("sumo:") {
-                return Err(invalid(format!("invalid SUMO lane id {id:?}")));
+                return Err(CheckFault::RouteCatalogInvalid
+                    .at([id], format!("invalid SUMO lane id {id:?}")));
             }
-            edge_ordinal(revision, id).ok_or_else(|| invalid(format!("unknown lane {id:?}")))
+            edge_ordinal(revision, id).ok_or_else(|| {
+                CheckFault::RouteCatalogInvalid.at([id], format!("unknown lane {id:?}"))
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     if edges.is_empty()
@@ -230,15 +238,18 @@ pub(crate) fn registration_input(
             .windows(2)
             .any(|w| w[0].source_index >= w[1].source_index)
     {
-        return Err(invalid(format!(
-            "empty route or unordered windows in {:?}",
-            row.id
-        )));
+        return Err(CheckFault::RouteCatalogInvalid.at(
+            [&row.id],
+            format!("empty route or unordered windows in {:?}", row.id),
+        ));
     }
     let mut classes = classes.into_iter();
-    let first = classes
-        .next()
-        .ok_or_else(|| invalid(format!("no vehicle class for route {:?}", row.id)))?;
+    let first = classes.next().ok_or_else(|| {
+        CheckFault::RouteCatalogInvalid.at(
+            [&row.id],
+            format!("no vehicle class for route {:?}", row.id),
+        )
+    })?;
     let occurrences = read_occurrences(revision, row, &edges, first)?;
     for class in classes {
         read_occurrences(revision, row, &edges, class)?;
@@ -294,10 +305,13 @@ fn read_occurrences(
     class: ParticipantClassOrdinal,
 ) -> Result<Vec<RouteHandoffOccurrence>> {
     let error = |index: usize| {
-        invalid(format!(
-            "route {:?} has invalid occurrence {index} for this vehicle class",
-            row.id
-        ))
+        CheckFault::RouteCatalogInvalid.at(
+            [&row.id],
+            format!(
+                "route {:?} has invalid occurrence {index} for this vehicle class",
+                row.id
+            ),
+        )
     };
     let mut windows = row.handoffs.iter().peekable();
     let mut result = Vec::with_capacity(row.handoffs.len());
@@ -311,10 +325,13 @@ fn read_occurrences(
             .map_err(|_| error(index))?;
         if index + 1 == edges.len() {
             if !can_end_on_external_lane(revision, from) {
-                return Err(invalid(format!(
-                    "route {:?} ends on a stop line at occurrence {index}, lane {:?}",
-                    row.id, row.edge_ids[index]
-                )));
+                return Err(CheckFault::RouteCatalogInvalid.at(
+                    [&row.id],
+                    format!(
+                        "route {:?} ends on a stop line at occurrence {index}, lane {:?}",
+                        row.id, row.edge_ids[index]
+                    ),
+                ));
             }
             break;
         }
