@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-12"
+revised_date = "2026-12-14"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -417,8 +417,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   差异则回退全量。合并组的影子 job 非必查。merge_group 和 main push
   按原 Rust 路径门决定是否运行完整默认套件和各专项。
 
-除 `Evidence`（无 `pull_request` 触发）外，各 workflow 均设 `concurrency` 分组：
-`pull_request` 事件按「workflow 名 + PR 号」分组，推送新 head 即取消同 PR 未完成的
+除 `Evidence` 与 `LuST baseline`（均无 `pull_request` 触发）外，各 workflow 均设
+`concurrency` 分组：`pull_request` 事件按「workflow 名 + PR 号」分组，推送新 head 即取消同 PR 未完成的
 旧运行；merge_group、push、调度与手工事件以 `run_id` 兜底分组（唯一），永不互相
 取消——merge queue 的每个候选必须完整执行检查，安全基线运行不受 PR 推送影响
 （#1463）。
@@ -428,6 +428,14 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 `--run-ignored ignored-only --no-capture`）每日运行并可手动触发；不参与合并检查（#748）。
 它运行在共享 runner 上，不构成安静测量窗口，其中的时间数字不算正式结果
 （`development-gates.md` §5.1）。
+
+固定 LuST 路网上的转换基线由 `LuST baseline` workflow（`schedule` +
+`workflow_dispatch`）每周运行两次，不参与合并检查（#1756）。四条基线测试记录转换成功的
+来源组数、各拒绝类别的来源组数等数字，结果与入库数字不一致即失败；转换器改进使数字
+变化时，在同一个 PR 里更新基线。每次运行按固定提交号从上游检出来源，并以
+`cache-mode: none` 禁止读写 Actions 缓存。PR 可能影响转换结果时，合并前选择其分支手动
+触发。定时运行失败后，在其间的提交上建临时分支，逐个选择这些分支手动触发，找出引起
+变化的改动。各条测试的内容见 `../../tools/laneflow-lust-converter/README.md`。
 
 GitHub CodeQL、Secret Scanning 和 Dependabot 见 `security-scanning.md`。
 

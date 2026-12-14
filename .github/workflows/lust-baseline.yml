@@ -1,0 +1,51 @@
+name: LuST baseline
+
+# 固定 LuST 路网上的转换基线（#1756）。测试要处理整张路网，耗时长，所以不随 PR
+# 运行，也不参与合并检查；每周运行两次，并可手动触发。
+# cron 按 UTC 计：周日、周三 15:43 即 UTC+9 的周一、周四 00:43。GitHub 的定时任务
+# 常延迟数小时，取这个时刻可使实际运行仍落在当天。
+# 手动触发只检查所选分支，不提供指定提交的输入：在默认分支上运行另外检出的代码时，
+# 该代码能写入默认分支的缓存。
+on:
+  schedule:
+    - cron: '43 15 * * 0,3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    name: LuST baseline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    # 来源与编译结果都不缓存，以免挤占 PR 检查的缓存额度。
+    cache-mode: none
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # 提交号与转换器的 `LUST_COMMIT` 一致。转换器读取前核对检出的提交号和各输入文件
+      # 的 SHA-256，不一致即报错。
+      - name: Checkout pinned LuST source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lcodeca/LuSTScenario
+          ref: c4bd5bd3751d426d42a9a1749c815e47ea188549
+          path: lust-source
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Build converter tests
+        run: cargo test -p laneflow-lust-converter --locked --release --lib --no-run
+
+      # 按名称前缀选取全部基线。测试内部已按核数并行，各条依次运行；一条失败不影响
+      # 其余各条。
+      - name: Run baseline tests
+        env:
+          LUST_SOURCE_DIR: ${{ github.workspace }}/lust-source
+        run: >-
+          cargo test -p laneflow-lust-converter --locked --release --lib --
+          --ignored --test-threads 1 assessment::tests::fixed_lust_

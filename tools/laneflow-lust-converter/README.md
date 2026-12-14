@@ -150,6 +150,10 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixe
 `fixed_lust_slices_keep_source_continuation_evidence` 核对每个来源组裁剪后重新绑定的续行
 证据与整网相同。
 
+以上四条由 `LuST baseline` workflow（`.github/workflows/lust-baseline.yml`）每周运行两次，
+也可手动触发。流程按前缀 `assessment::tests::fixed_lust_` 选取测试，匹配不到时 cargo 仍报
+成功，所以基线测试须放在 `assessment.rs` 并保留这个名称前缀。
+
 人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
 的整条行程和原始道路。该车使用来源车型 `passenger1`，在 `--32338_0` 的来源位置为
 51,235 毫米。读回目录并登记后，该车在编译车道的 51,236 毫米处完成。受控路口回归另行
