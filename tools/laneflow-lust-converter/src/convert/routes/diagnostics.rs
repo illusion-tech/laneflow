@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, time::Instant};
 
 use crate::{
-    Error,
+    Error, ModelFault,
     convert::{
         junction::{NormalizationFailure, NormalizationFailureKind, NormalizedTopology},
         population::PopulationRecord,
@@ -39,6 +39,7 @@ pub(crate) enum RouteDiagnosticStage {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DiagnosticError {
     pub variant: &'static str,
+    pub fault: Option<ModelFault>,
     pub message: String,
 }
 
@@ -46,6 +47,7 @@ impl DiagnosticError {
     fn from_error(error: Error) -> Self {
         // 类别不进入路线诊断：这里按原变体和原文字记录。
         let error = error.without_rejection();
+        let fault = error.model_fault().map(|(fault, _)| fault);
         let variant = match &error {
             Error::Io { .. } => "Io",
             Error::Toml(_) => "Toml",
@@ -72,7 +74,11 @@ impl DiagnosticError {
             Error::Curve(fault) => fault.to_string(),
             other => other.to_string(),
         };
-        Self { variant, message }
+        Self {
+            variant,
+            fault,
+            message,
+        }
     }
 }
 
@@ -477,9 +483,10 @@ mod tests {
         &report.records[0]
     }
 
-    fn assert_original(record: &RouteDiagnostic, message: &str) {
+    fn assert_original(record: &RouteDiagnostic, fault: ModelFault, message: &str) {
         let error = record.original_error.as_ref().expect("original error");
         assert_eq!(error.variant, "SumoModel");
+        assert_eq!(error.fault, Some(fault));
         assert_eq!(error.message, message);
     }
 
@@ -549,7 +556,11 @@ mod tests {
                 &[0],
                 &[1],
             );
-            assert_original(record, NO_COMPLETE_ROUTE_ERROR);
+            assert_original(
+                record,
+                ModelFault::RouteWithoutLanePath,
+                NO_COMPLETE_ROUTE_ERROR,
+            );
             let candidates = &record.first_gap.as_ref().unwrap().candidates;
             assert_eq!(candidates.len(), 1);
             assert_path(
@@ -569,7 +580,11 @@ mod tests {
         for record in &missing_report.records {
             assert_gap(record, RouteDiagnosticKind::RoadHopMissing, 1, 2, &[0], &[]);
             assert!(record.first_gap.as_ref().unwrap().candidates.is_empty());
-            assert_original(record, NO_COMPLETE_ROUTE_ERROR);
+            assert_original(
+                record,
+                ModelFault::RouteWithoutLanePath,
+                NO_COMPLETE_ROUTE_ERROR,
+            );
         }
         assert_eq!(
             report.formal.as_ref().expect_err("gap formal error"),
@@ -652,6 +667,7 @@ mod tests {
         );
         assert_original(
             record,
+            ModelFault::RouteWithoutLanePath,
             "no complete lane-level path for road route [\"B\", \"C\"]",
         );
         assert_eq!(report.metrics.expansion_calls, 1);
@@ -699,6 +715,7 @@ mod tests {
             );
             assert_original(
                 record,
+                ModelFault::RouteWithoutLanePath,
                 "no complete lane-level path for road route [\"A\", \"B\", \"C\", \"B\", \"C\"]",
             );
             let candidates = &record.first_gap.as_ref().unwrap().candidates;
@@ -727,6 +744,7 @@ mod tests {
         assert!(record.first_gap.is_none());
         assert_original(
             record,
+            ModelFault::RouteEdgeUnknown,
             "DUE vehicle \"unknown-road\" references unknown road edge \"GHOST\"",
         );
         assert_eq!(record.population.as_ref().unwrap().population_rank, 0);
@@ -741,6 +759,7 @@ mod tests {
         assert_eq!(record.stage, RouteDiagnosticStage::SourceValidation);
         assert_original(
             record,
+            ModelFault::RouteEdgeInternal,
             "DUE vehicle \"internal-road\" route references internal edge \":J2_0\"",
         );
         assert_eq!(report.metrics.expansion_calls, 0);
@@ -759,6 +778,7 @@ mod tests {
         assert!(record.road_edge_ids.is_empty());
         assert_original(
             &record,
+            ModelFault::ConnectionLaneUnknown,
             "connection references unknown lane edge=\"B\" index=9",
         );
 
@@ -768,7 +788,11 @@ mod tests {
         assert_eq!(record.kind, RouteDiagnosticKind::Unclassified);
         assert_eq!(record.stage, RouteDiagnosticStage::RouteExpansion);
         assert!(record.first_gap.is_none());
-        assert_original(record, "road-level route must contain at least one edge");
+        assert_original(
+            record,
+            ModelFault::RouteEmpty,
+            "road-level route must contain at least one edge",
+        );
         assert_eq!(report.metrics.expansion_calls, 1);
 
         let population = vec![population_record("single", &["B"])];
@@ -828,7 +852,11 @@ mod tests {
             assert!(record.injected);
             assert!(record.first_gap.is_none());
             assert!(record.route.is_none());
-            assert_original(record, "injected materialize failure");
+            assert_original(
+                record,
+                ModelFault::InjectedFailure,
+                "injected materialize failure",
+            );
         }
     }
 

@@ -9,8 +9,9 @@
 
 use laneflow_compiler::road_editing as re;
 use laneflow_compiler::{
-    CompilationOutput, CompilationUnitBuilder, CompileProfile, Compiler, DiagnosticBundle,
-    GeometryAccuracyProfile, GeometryDirectionProfile,
+    CompilationOutput, CompilationUnitBuilder, CompileProfile, Compiler, Diagnostic,
+    DiagnosticBundle, DiagnosticPayload, GeometryAccuracyProfile, GeometryDirectionProfile,
+    RoadEditingNumericViolation, RoadEditingSourceViolation, SpatialGeometryViolation,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -205,7 +206,7 @@ enum CompileVerdict {
     Accepted(CompiledPath),
     Rejected {
         stage: Stage,
-        diagnostics: Vec<String>,
+        diagnostics: Vec<Diagnostic>,
     },
 }
 
@@ -214,11 +215,12 @@ impl CompileVerdict {
         matches!(self, CompileVerdict::Accepted(_))
     }
 
-    fn rejected_with(&self, stage: Stage, needle: &str) -> bool {
+    /// 在 `stage` 被拒，且有一条诊断符合 `expected`。
+    fn rejected_with(&self, stage: Stage, expected: impl Fn(&DiagnosticPayload) -> bool) -> bool {
         matches!(
             self,
             CompileVerdict::Rejected { stage: s, diagnostics }
-                if *s == stage && diagnostics.iter().any(|d| d.contains(needle))
+                if *s == stage && diagnostics.iter().any(|d| expected(d.payload()))
         )
     }
 }
@@ -226,19 +228,31 @@ impl CompileVerdict {
 fn rejected(stage: Stage, bundle: &DiagnosticBundle) -> CompileVerdict {
     CompileVerdict::Rejected {
         stage,
-        diagnostics: bundle
-            .diagnostics()
-            .iter()
-            .map(|d| {
-                format!(
-                    "{} {:?}: {:?}",
-                    d.code().as_str(),
-                    d.stable_key(),
-                    d.payload()
-                )
-            })
-            .collect(),
+        diagnostics: bundle.diagnostics().to_vec(),
     }
+}
+
+/// 研究报告里一条诊断的写法。
+pub(super) fn diagnostic_text(diagnostic: &Diagnostic) -> String {
+    format!(
+        "{} {:?}: {:?}",
+        diagnostic.code().as_str(),
+        diagnostic.stable_key(),
+        diagnostic.payload()
+    )
+}
+
+/// 准入阶段冻结数值时，规范弦的方向变化超过所选方向档。
+pub(super) fn is_frozen_direction_jump(payload: &DiagnosticPayload) -> bool {
+    matches!(
+        payload,
+        DiagnosticPayload::InvalidRoadEditingSource {
+            violation: RoadEditingSourceViolation::NumericFreeze(
+                RoadEditingNumericViolation::DirectionDiscontinuity
+            ),
+            ..
+        }
+    )
 }
 
 fn line_program(points: &[Vec3]) -> re::RoadEditingCurveProgram {
@@ -517,7 +531,7 @@ fn verdict_json(verdict: &CompileVerdict, expected_internal: &[[f32; 3]]) -> Val
         CompileVerdict::Rejected { stage, diagnostics } => json!({
             "result": "rejected",
             "stage": stage.label(),
-            "diagnostics": diagnostics,
+            "diagnostics": diagnostics.iter().map(diagnostic_text).collect::<Vec<_>>(),
         }),
     }
 }
@@ -769,10 +783,7 @@ fn s0_c_coordinate_offsets_layered_verdicts() {
             );
             for verdict in [&record.edge_interior, &record.full_path] {
                 assert!(
-                    verdict.rejected_with(
-                        Stage::ModuleAdmission,
-                        "NumericFreeze(DirectionDiscontinuity)"
-                    ),
+                    verdict.rejected_with(Stage::ModuleAdmission, is_frozen_direction_jump),
                     "{}: {}",
                     expectation.sample,
                     verdict_json(verdict, &obs.points)
@@ -827,11 +838,18 @@ fn s0_d_short_chord_rejected_by_sink_and_compiler() {
     // 0.1 m 下限在 HIR 空间冻结执行（道路编辑准入只拒零长弦）。
     for verdict in [&record.edge_interior, &record.full_path] {
         assert!(
-            verdict.rejected_with(
-                Stage::Compile,
-                "lane_edge_key: \"internal\", related_lane_edge_key: None, \
-                 violation: DegenerateSegment { segment_index: 0"
-            ),
+            verdict.rejected_with(Stage::Compile, |payload| matches!(
+                payload,
+                DiagnosticPayload::InvalidSpatialGeometry {
+                    lane_edge_key,
+                    related_lane_edge_key: None,
+                    violation: SpatialGeometryViolation::DegenerateSegment {
+                        segment_index: 0,
+                        ..
+                    },
+                    ..
+                } if &**lane_edge_key == INTERNAL_KEY
+            )),
             "{}",
             verdict_json(verdict, &obs.points)
         );
@@ -852,10 +870,7 @@ fn s0_e_over_turn_rejected_by_sink_and_compiler() {
     // 入/出口边各为单段直线，准入阶段的方向不连续只能来自内部边两段之间。
     for verdict in [&record.edge_interior, &record.full_path] {
         assert!(
-            verdict.rejected_with(
-                Stage::ModuleAdmission,
-                "NumericFreeze(DirectionDiscontinuity)"
-            ),
+            verdict.rejected_with(Stage::ModuleAdmission, is_frozen_direction_jump),
             "{}",
             verdict_json(verdict, &obs.points)
         );

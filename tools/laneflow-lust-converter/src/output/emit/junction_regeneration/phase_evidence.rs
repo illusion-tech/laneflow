@@ -365,6 +365,11 @@ mod tests {
         let error = bind_arms(&converted.signals, &groups, &altered_authority)
             .err()
             .expect("yellow accepted a green authority");
-        assert!(error.to_string().contains("sumo:-10130:phase-3"));
+        assert_eq!(
+            error.model_fault(),
+            Some((ModelFault::SourceSignalEvidence, vec![path.as_str()])),
+            "{error}"
+        );
+        assert!(error.to_string().contains("sumo:-10130:phase-3"), "{error}");
     }
 }

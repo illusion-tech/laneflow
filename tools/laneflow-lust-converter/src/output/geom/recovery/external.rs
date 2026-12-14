@@ -18,7 +18,7 @@ mod tests;
 pub(in crate::output) use budget::BudgetStop;
 #[cfg(test)]
 pub(in crate::output) use budget::observe_sampling;
-use budget::{Budget, Resource};
+use budget::{Budget, Resource, stage};
 pub(super) use corners::Parameters as SourceCorners;
 pub(in crate::output) use lateral::Neighbor;
 use quality::Fit;
@@ -151,7 +151,7 @@ fn qualify(
     };
     // 连续偏差证明已计入沿线和切点费用。仅在实际执行原站位映射时扣费。
     if source_deviation.is_none() {
-        budget.stage = "published station mapping";
+        budget.stage = stage::STATION_MAPPING;
         budget.take(
             Resource::Sampling,
             mapping_samples(points.len() + source.len()),
@@ -475,7 +475,7 @@ fn adjust_arrivals(
                 source_arc: evidence.source_shape_m,
             };
             for &action in actions {
-                budget.stage = "arrival knot adjustment";
+                budget.stage = stage::KNOT_ADJUSTMENT;
                 budget.take(Resource::Attempts, 1)?;
                 let charge = |samples, distances| {
                     budget.take(Resource::Distance, distances)?;

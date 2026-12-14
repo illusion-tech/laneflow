@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use laneflow_compiler::road_editing as re;
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, DiagnosticBundle, DiagnosticPayload,
-    GeometryAccuracyProfile, GeometryDirectionProfile, SpatialGeometryViolation,
+    CompilationUnitBuilder, CompileProfile, Compiler, Diagnostic, DiagnosticBundle,
+    DiagnosticPayload, GeometryAccuracyProfile, GeometryDirectionProfile, SpatialGeometryViolation,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -26,7 +26,9 @@ use super::super::{
     BudgetOutcome, InfeasibilityMechanism, Vec3, add, angle_rad, point3, quantize_vec3, scale, sub,
     unit,
 };
-use super::witness::{FRAME_KEY, Stage, approach_declarations};
+use super::witness::{
+    FRAME_KEY, Stage, approach_declarations, diagnostic_text, is_frozen_direction_jump,
+};
 use crate::output::emit::observe::{EdgeEmission, EmissionObservation};
 use crate::output::model::{ManeuverPath, Movement};
 
@@ -229,15 +231,15 @@ enum TargetVerdict {
         points_match: bool,
     },
     JoinPositionFailed {
-        diagnostic: String,
+        diagnostic: Box<Diagnostic>,
     },
     DirectionFailed {
-        diagnostic: String,
+        diagnostic: Box<Diagnostic>,
     },
     /// 编译失败但没有指向目标边对的连接诊断。
     NotCompleted {
         stage: Stage,
-        diagnostics: Vec<String>,
+        diagnostics: Vec<Diagnostic>,
     },
 }
 
@@ -250,15 +252,6 @@ impl TargetVerdict {
             TargetVerdict::NotCompleted { .. } => "target_check_not_completed",
         }
     }
-}
-
-fn diagnostic_text(diagnostic: &laneflow_compiler::Diagnostic) -> String {
-    format!(
-        "{} {:?}: {:?}",
-        diagnostic.code().as_str(),
-        diagnostic.stable_key(),
-        diagnostic.payload()
-    )
 }
 
 fn classify_rejection(stage: Stage, bundle: &DiagnosticBundle) -> TargetVerdict {
@@ -276,12 +269,12 @@ fn classify_rejection(stage: Stage, bundle: &DiagnosticBundle) -> TargetVerdict 
                 match violation {
                     SpatialGeometryViolation::DiscontinuousJoin { .. } => {
                         return TargetVerdict::JoinPositionFailed {
-                            diagnostic: diagnostic_text(diagnostic),
+                            diagnostic: Box::new(diagnostic.clone()),
                         };
                     }
                     SpatialGeometryViolation::DirectionDiscontinuity { .. } => {
                         return TargetVerdict::DirectionFailed {
-                            diagnostic: diagnostic_text(diagnostic),
+                            diagnostic: Box::new(diagnostic.clone()),
                         };
                     }
                     _ => {}
@@ -291,7 +284,7 @@ fn classify_rejection(stage: Stage, bundle: &DiagnosticBundle) -> TargetVerdict 
     }
     TargetVerdict::NotCompleted {
         stage,
-        diagnostics: bundle.diagnostics().iter().map(diagnostic_text).collect(),
+        diagnostics: bundle.diagnostics().to_vec(),
     }
 }
 
@@ -675,15 +668,16 @@ fn verdict_json(outcome: &PairOutcome) -> Value {
             }),
             TargetVerdict::JoinPositionFailed { diagnostic } => json!({
                 "checked": true, "compiler": "join_position_failed", "stage": "compile",
-                "diagnostic": diagnostic,
+                "diagnostic": diagnostic_text(diagnostic),
             }),
             TargetVerdict::DirectionFailed { diagnostic } => json!({
                 "checked": true, "compiler": "direction_failed", "stage": "compile",
-                "diagnostic": diagnostic,
+                "diagnostic": diagnostic_text(diagnostic),
             }),
             TargetVerdict::NotCompleted { stage, diagnostics } => json!({
                 "checked": false, "reason": "target_check_not_completed",
-                "stage": stage.label(), "diagnostics": diagnostics,
+                "stage": stage.label(),
+                "diagnostics": diagnostics.iter().map(diagnostic_text).collect::<Vec<_>>(),
             }),
         },
     }
@@ -1121,7 +1115,12 @@ fn s0f_seam_turn_over_two_degrees_is_localized_direction_failure() {
     );
     assert!(
         matches!(&target.outcome, PairOutcome::Compiled(TargetVerdict::DirectionFailed { diagnostic })
-            if diagnostic.contains("lane_edge_key: \"left\", related_lane_edge_key: Some(\"right\")")),
+            if matches!(diagnostic.payload(), DiagnosticPayload::InvalidSpatialGeometry {
+                lane_edge_key,
+                related_lane_edge_key: Some(related),
+                violation: SpatialGeometryViolation::DirectionDiscontinuity { .. },
+                ..
+            } if &**lane_edge_key == LEFT_KEY && &**related == RIGHT_KEY)),
         "{:?}",
         target.outcome
     );
@@ -1153,7 +1152,10 @@ fn s0f_seam_gap_is_join_position_failure_not_direction_failure() {
     );
     assert!(
         matches!(&target.outcome, PairOutcome::Compiled(TargetVerdict::JoinPositionFailed { diagnostic })
-            if diagnostic.contains("DiscontinuousJoin")),
+        if matches!(diagnostic.payload(), DiagnosticPayload::InvalidSpatialGeometry {
+            violation: SpatialGeometryViolation::DiscontinuousJoin { .. },
+            ..
+        })),
         "{:?}",
         target.outcome
     );
@@ -1248,7 +1250,7 @@ fn s0f_prerequisite_failure_is_not_counted_as_direction_failure() {
     );
     assert!(
         matches!(&target.outcome, PairOutcome::Compiled(TargetVerdict::NotCompleted { stage: Stage::ModuleAdmission, diagnostics })
-            if diagnostics.iter().any(|d| d.contains("NumericFreeze(DirectionDiscontinuity)"))),
+            if diagnostics.iter().any(|d| is_frozen_direction_jump(d.payload()))),
         "{:?}",
         target.outcome
     );

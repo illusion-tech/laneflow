@@ -491,7 +491,7 @@ fn continuous_proof_pays_for_anchors_without_a_second_station_mapping() {
             (direction, deviation),
         );
         assert_eq!(result.is_some(), expected);
-        assert_eq!(budget.stage == "published station mapping", !expected);
+        assert_eq!(budget.stage == stage::STATION_MAPPING, !expected);
     }
 }
 

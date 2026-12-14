@@ -10,6 +10,11 @@ use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml};
 
 /// 车道 `lane` 发不出几何，原因是它所在的一组车道里有一条没有合格的恢复候选。
 fn assert_no_candidate(error: &Error, lane: &str) {
+    assert_not_recovered(error, lane, ModelFault::RecoveryCandidateMissing);
+}
+
+/// 车道不能发射，原因是形状恢复以 `cause` 告终。
+fn assert_not_recovered(error: &Error, lane: &str, cause: ModelFault) {
     assert_eq!(
         error.rejection(),
         (
@@ -20,7 +25,7 @@ fn assert_no_candidate(error: &Error, lane: &str) {
     );
     assert_eq!(
         error.model_fault().map(|(fault, _)| fault),
-        Some(ModelFault::RecoveryCandidateMissing),
+        Some(cause),
         "{error}"
     );
 }
@@ -337,9 +342,14 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 None,
             )
             .err()
-            .expect("cropping removes a boundary direction")
-            .to_string();
-            assert!(err.contains(external) && err.contains("2 failed"), "{err}");
+            .expect("cropping removes a boundary direction");
+            assert_no_candidate(&err, seed);
+            // 没有候选的是裁剪后失去边界方向的外部车道，说明文字须指明它。
+            let text = err.to_string();
+            assert!(
+                text.contains(external) && text.contains("2 failed"),
+                "{err}"
+            );
         }
     }
     let err = compile_with_arrivals(
@@ -352,8 +362,10 @@ fn pinned_signal_components_recover_through_executable_emission() {
         None,
     )
     .err()
-    .unwrap()
-    .to_string();
+    .unwrap();
+    assert_not_recovered(&err, "sumo::-1000_2_0", ModelFault::RecoveryCandidateBudget);
+    // 说明文字列出整组的规模和没有通过的车道。
+    let err = err.to_string();
     assert!(
         err.contains("sumo::-1000_2_0")
             && err.contains("span 2/2")

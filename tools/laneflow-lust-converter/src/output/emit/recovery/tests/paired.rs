@@ -36,10 +36,8 @@ fn strict_compact_recovers_adjacent_internal_edges_as_one_turn() {
             geom::ReportSource::unverified_unknown(),
         )
     };
-    let default = run(&TopologyConvertOptions::default())
-        .unwrap_err()
-        .to_string();
-    assert!(default.contains("sumo::J_"), "{default}");
+    let default = run(&TopologyConvertOptions::default()).unwrap_err();
+    assert_no_candidate(&default, "sumo::J_0_0");
     let compact = TopologyConvertOptions {
         direction_profile: GeometryDirectionProfile::Compact5Deg,
         ..Default::default()
@@ -151,8 +149,8 @@ fn mixed_approach_can_use_an_original_fit_internal_pair() {
             geom::ReportSource::unverified_unknown(),
         )
     };
-    let original = run(SourceShapeRecovery::default()).unwrap_err().to_string();
-    assert!(original.contains("sumo:B_0"), "{original}");
+    let original = run(SourceShapeRecovery::default()).unwrap_err();
+    assert_not_recovered(&original, "sumo:B_0", ModelFault::RecoveryCandidateBudget);
     let ((result, sampling), reviews) = geom::recovery::observe_reviews(|| {
         geom::recovery::external::observe_sampling(|| run(SourceShapeRecovery::Within50Cm))
     });

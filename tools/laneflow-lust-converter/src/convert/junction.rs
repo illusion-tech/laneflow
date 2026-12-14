@@ -698,6 +698,7 @@ fn evaluate_stub_candidate(
         controlled,
         shared_traversal_count: 0,
         shared_traversals: Vec::new(),
+        blocked_by: None,
         detail: String::new(),
     };
     // R8 授权域门控先于几何门控：0.5 m 例外只对 pinned 批准域生效；不满足
@@ -706,17 +707,7 @@ fn evaluate_stub_candidate(
         #[cfg(test)]
         StubWeldGate::Unrestricted => {}
         StubWeldGate::BlockedDomain => {
-            let detail = "stub weld blocked: source is not verify-source verified; \
-                          the 0.5 m displacement exception is limited to the pinned \
-                          approved domain"
-                .to_owned();
-            let mut record = base.clone();
-            record.disposition = StubWeldDisposition::BlockedOutOfDomain;
-            record.detail = detail.clone();
-            return Ok(StubEvaluation {
-                disposition: StubWeldDisposition::BlockedOutOfDomain,
-                record,
-            });
+            return Ok(blocked(base, StubWeldBlock::SourceUnverified));
         }
         StubWeldGate::VerifiedDomain { net_digest } => {
             let approved = approved_stub_set()?;
@@ -726,18 +717,11 @@ fn evaluate_stub_candidate(
                     .identities
                     .contains(&(stub_id, entry.id.as_str(), exit.id.as_str()));
             if !digest_ok || !identity_ok {
-                let detail = format!(
-                    "stub weld blocked: candidate outside the approved pinned domain \
-                     (net digest matches manifest: {digest_ok}, identity in approved set: \
-                     {identity_ok})"
-                );
-                let mut record = base.clone();
-                record.disposition = StubWeldDisposition::BlockedOutOfDomain;
-                record.detail = detail.clone();
-                return Ok(StubEvaluation {
-                    disposition: StubWeldDisposition::BlockedOutOfDomain,
-                    record,
-                });
+                let block = StubWeldBlock::NotApproved {
+                    digest_ok,
+                    identity_ok,
+                };
+                return Ok(blocked(base, block));
             }
         }
     }
@@ -1089,8 +1073,26 @@ pub struct StubWeldRecord {
     pub shared_traversal_count: usize,
     /// 关联穿越明细：(出口 lane, 后继 lane, 重验间隙 m)。
     pub shared_traversals: Vec<(String, String, f64)>,
+    /// 处置为 `BlockedOutOfDomain` 时的原因。清单和报告只写 `detail`。
+    #[serde(skip)]
+    pub blocked_by: Option<StubWeldBlock>,
     /// 拒绝处置的诊断摘要（welded 为空串；G1 §5 记录诊断）。
     pub detail: String,
+}
+
+/// 候选不在焊接授权域内的原因。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum StubWeldBlock {
+    #[error(
+        "stub weld blocked: source is not verify-source verified; the 0.5 m displacement \
+         exception is limited to the pinned approved domain"
+    )]
+    SourceUnverified,
+    #[error(
+        "stub weld blocked: candidate outside the approved pinned domain (net digest matches \
+         manifest: {digest_ok}, identity in approved set: {identity_ok})"
+    )]
+    NotApproved { digest_ok: bool, identity_ok: bool },
 }
 
 /// 候选处置结果（manifest disposition 与 normalize 报错共用同一推导）。
@@ -1140,6 +1142,18 @@ struct StubEvaluationContext<'a> {
 struct StubEvaluation {
     disposition: StubWeldDisposition,
     record: StubWeldRecord,
+}
+
+/// 候选不在授权域内：保留原始连接，记下原因。
+fn blocked(mut record: StubWeldRecord, block: StubWeldBlock) -> StubEvaluation {
+    let disposition = StubWeldDisposition::BlockedOutOfDomain;
+    record.disposition = disposition;
+    record.detail = block.to_string();
+    record.blocked_by = Some(block);
+    StubEvaluation {
+        disposition,
+        record,
+    }
 }
 
 /// stub 删焊策略（`TopologyConvertOptions.stub_weld_policy`，#253 R8）：0.5 m
@@ -2155,7 +2169,7 @@ mod tests {
         assert_eq!(topology.stub_weld_records.len(), 1);
         let record = &topology.stub_weld_records[0];
         assert_eq!(record.disposition, StubWeldDisposition::BlockedOutOfDomain);
-        assert!(record.detail.contains("not verify-source verified"));
+        assert_eq!(record.blocked_by, Some(StubWeldBlock::SourceUnverified));
     }
 
     #[test]
@@ -2184,14 +2198,13 @@ mod tests {
         assert_eq!(topology.stub_weld_records.len(), 1);
         let record = &topology.stub_weld_records[0];
         assert_eq!(record.disposition, StubWeldDisposition::BlockedOutOfDomain);
-        assert!(
-            record.detail.contains("outside the approved pinned domain"),
-            "unexpected detail: {}",
-            record.detail
-        );
-        assert!(
-            record.detail.contains("identity in approved set: false"),
-            "unexpected detail: {}",
+        assert_eq!(
+            record.blocked_by,
+            Some(StubWeldBlock::NotApproved {
+                digest_ok: true,
+                identity_ok: false
+            }),
+            "{}",
             record.detail
         );
     }

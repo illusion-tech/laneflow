@@ -64,7 +64,7 @@ pub(super) fn proposals(
     budget.stage = if compensation.is_some() {
         "source bearing boundary compensation"
     } else {
-        "source bearing mesh"
+        stage::BEARING_MESH
     };
     let mut retained = Vec::with_capacity(POOL);
     if compensation.is_some() {
