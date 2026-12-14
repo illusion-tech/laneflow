@@ -2412,6 +2412,7 @@ mod tests {
             controlled: true,
             shared_traversal_count: 0,
             shared_traversals: Vec::new(),
+            blocked_by: None,
             detail: String::new(),
         }];
         let report = InfeasibilityReport::render(

@@ -36,6 +36,13 @@ struct Counters {
     index: usize,
 }
 
+/// 测试要认出的步骤名。生产代码和测试共用，测试不重复写文字。
+pub(super) mod stage {
+    pub(in super::super) const BEARING_MESH: &str = "source bearing mesh";
+    pub(in super::super) const KNOT_ADJUSTMENT: &str = "arrival knot adjustment";
+    pub(in super::super) const STATION_MAPPING: &str = "published station mapping";
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::output) struct BudgetStop {

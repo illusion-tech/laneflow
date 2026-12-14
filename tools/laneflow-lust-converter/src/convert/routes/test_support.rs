@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::{
-    Error,
+    Error, ModelFault,
     convert::{
         junction::{NormalizedTopology, StubWeldGate, normalize_junctions},
         population::{PopulationOrdinal, PopulationRecord, select_population},
@@ -21,7 +21,19 @@ const VTYPES: &str = include_str!("../../../tests/fixtures/minimal/vtypes.add.xm
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct ErrorEvidence {
     pub variant: &'static str,
+    /// 违反的约定。证据文件只记原变体和原文字，不写这一项。
+    #[serde(skip)]
+    pub fault: Option<ModelFault>,
     pub message: String,
+}
+
+/// 来源模型报错应有的证据。
+pub(crate) fn model_error(fault: ModelFault, message: &str) -> ErrorEvidence {
+    ErrorEvidence {
+        variant: "SumoModel",
+        fault: Some(fault),
+        message: message.to_owned(),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -350,23 +362,17 @@ pub(crate) fn expected_final_chain() -> Vec<String> {
 }
 
 pub(crate) fn error_evidence(error: Error) -> ErrorEvidence {
-    match error {
-        Error::Context { text, .. } | Error::Model { text, .. } => ErrorEvidence {
-            variant: "SumoModel",
-            message: text,
-        },
-        Error::SourceContent(fault) => ErrorEvidence {
-            variant: "SumoModel",
-            message: fault.to_string(),
-        },
-        Error::Curve(fault) => ErrorEvidence {
-            variant: "SumoModel",
-            message: fault.to_string(),
-        },
-        other => ErrorEvidence {
-            variant: "other",
-            message: other.to_string(),
-        },
+    let fault = error.model_fault().map(|(fault, _)| fault);
+    let (variant, message) = match error {
+        Error::Context { text, .. } | Error::Model { text, .. } => ("SumoModel", text),
+        Error::SourceContent(fault) => ("SumoModel", fault.to_string()),
+        Error::Curve(fault) => ("SumoModel", fault.to_string()),
+        other => ("other", other.to_string()),
+    };
+    ErrorEvidence {
+        variant,
+        fault,
+        message,
     }
 }
 
@@ -959,7 +965,8 @@ mod evidence {
             3
         );
 
-        assert_error(case("direct-gap"), NO_COMPLETE_ROUTE_ERROR);
+        let no_lane_path = ModelFault::RouteWithoutLanePath;
+        assert_error(case("direct-gap"), no_lane_path, NO_COMPLETE_ROUTE_ERROR);
         assert_eq!(case("direct-gap").stage, "direct-route-expansion");
         assert!(
             case("fail-fast-gap")
@@ -1000,24 +1007,29 @@ mod evidence {
 
         assert_error(
             case("unknown-lane-normalization"),
+            ModelFault::ConnectionLaneUnknown,
             "connection references unknown lane edge=\"B\" index=9",
         );
         assert_eq!(case("unknown-lane-normalization").stage, "normalization");
         assert_error(
             case("unknown-road-direct"),
+            ModelFault::RouteEdgeUnknown,
             "DUE vehicle \"unknown-road\" references unknown road edge \"GHOST\"",
         );
         assert_error(
             case("internal-road-direct"),
+            ModelFault::RouteEdgeInternal,
             "DUE vehicle \"internal-road\" route references internal edge \":J2_0\"",
         );
-        for (name, expected) in [
+        for (name, fault, expected) in [
             (
                 "unknown-road-diagnostic",
+                ModelFault::RouteEdgeUnknown,
                 "references unknown road edge \"GHOST\"",
             ),
             (
                 "internal-road-diagnostic",
+                ModelFault::RouteEdgeInternal,
                 "route references internal edge \":J2_0\"",
             ),
         ] {
@@ -1025,20 +1037,18 @@ mod evidence {
             let id = case.population[0]["vehicleId"]
                 .as_str()
                 .expect("vehicle ID");
-            assert_error(case, &format!("DUE vehicle {id:?} {expected}"));
+            assert_error(case, fault, &format!("DUE vehicle {id:?} {expected}"));
         }
 
         let missing_hop = case("missing-hop-direct");
-        assert_error(missing_hop, NO_COMPLETE_ROUTE_ERROR);
+        assert_error(missing_hop, no_lane_path, NO_COMPLETE_ROUTE_ERROR);
         assert_eq!(missing_hop.details["hopPresent"], json!(false));
         assert_eq!(missing_hop.details["sameErrorAsGap"], json!(true));
     }
 
-    fn assert_error(case: &CaseEvidence, expected_message: &str) {
-        let error = case.error.as_ref().expect("expected rejected case");
+    fn assert_error(case: &CaseEvidence, fault: ModelFault, message: &str) {
         assert_eq!(case.outcome, "rejected");
-        assert_eq!(error.variant, "SumoModel");
-        assert_eq!(error.message, expected_message);
+        assert_eq!(case.error, Some(model_error(fault, message)));
     }
 
     fn export_metadata() -> Value {

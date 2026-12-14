@@ -300,10 +300,14 @@ fn origin_lane_and_shared_catalog_follow_complete_demand() {
     )
     .unwrap();
     assert_eq!((same.route_count, same.population_record_count), (1, 2));
-    let error = convert(NET, &DUE.replace("A B C", "A B C B"))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("road occurrence 2"), "{error}");
+    let error = convert(NET, &DUE.replace("A B C", "A B C B")).unwrap_err();
+    assert_eq!(
+        error.check_fault(),
+        Some((CheckFault::RouteConnectionMissing, vec!["commuter"])),
+        "{error}"
+    );
+    // 说明文字指明断在第几段道路。
+    assert!(error.to_string().contains("road occurrence 2"), "{error}");
 }
 
 #[test]

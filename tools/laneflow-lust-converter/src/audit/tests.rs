@@ -200,7 +200,7 @@ fn signal_policy_controls_registration_while_static_expansion_remains_available(
         register(Some(&mut world), Ok(RouteRegisterInput::new(vec![edge]))).unwrap()
     };
     assert!(
-        matches!(check("sumo:west_0"), Registration::Rejected { reason } if reason == "ManeuverMismatch")
+        matches!(check("sumo:west_0"), Registration::Rejected { reason } if reason == format!("{:?}", laneflow_runtime::RouteError::ManeuverMismatch))
     );
     assert!(matches!(check("sumo:east_0"), Registration::Registered));
 }

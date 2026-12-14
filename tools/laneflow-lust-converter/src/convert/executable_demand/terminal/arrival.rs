@@ -1,5 +1,6 @@
 use super::{JUNCTION, SIGNALS};
 use crate::{
+    CheckFault,
     convert::{
         executable_demand::{DUE, build_manifest_toml, convert_with_signals, install_world},
         routes::compiled::{checked_revision, edge_ordinal},
@@ -305,11 +306,15 @@ fn an_unrepresentable_pair_of_cuts_rejects_the_fixture_delivery() {
         "length=\"44.00\" shape=\"6786.88",
     );
     let due = demand(&[("near-38", "west"), ("near-12", "west")]);
-    let error = convert_with_signals(&net, SIGNALS, &due)
-        .unwrap_err()
-        .to_string();
+    let error = convert_with_signals(&net, SIGNALS, &due).unwrap_err();
+    assert_eq!(
+        error.check_fault(),
+        Some((CheckFault::ArrivalCutsIncompatible, vec!["sumo:west_0"])),
+        "{error}"
+    );
+    // 说明文字给出车道、两个切点和两辆车。
     for detail in ["west_0", "5778", "5981", "near-38", "near-12"] {
-        assert!(error.contains(detail), "{error}");
+        assert!(error.to_string().contains(detail), "{error}");
     }
 }
 

@@ -375,6 +375,14 @@ fn full_lust_net_topology_matches_external_lane_anchor() {
     eprintln!("verified parallel geometry (roads, groups, boundaries) = {counts:?}");
     let fail_fast =
         fail_fast.expect_err("default mode must fail fast at the first infeasible lane");
+    assert_eq!(
+        fail_fast.rejection(),
+        (
+            crate::RejectionCode::LaneNotEmittable,
+            vec!["sumo::-1000_2_0".to_owned()]
+        ),
+        "{fail_fast}"
+    );
     let message = fail_fast.to_string();
     assert!(
         message.contains("sumo::-1000_2_0") && message.contains("span 2/2"),
@@ -403,8 +411,8 @@ fn diagnostic_mode_skips_route_expansion_but_keeps_population() {
     use crate::convert::routes::{
         build_routes_and_bind_population,
         test_support::{
-            ErrorEvidence, NO_COMPLETE_ROUTE_ERROR, RouteFixture, RouteFixtureKind,
-            diagnostic_options, error_evidence, expected_ordinals,
+            NO_COMPLETE_ROUTE_ERROR, RouteFixture, RouteFixtureKind, diagnostic_options,
+            error_evidence, expected_ordinals, model_error,
         },
     };
 
@@ -435,16 +443,23 @@ fn diagnostic_mode_skips_route_expansion_but_keeps_population() {
     let direct_error = error_evidence(direct_error);
     assert_eq!(
         direct_error,
-        ErrorEvidence {
-            variant: "SumoModel",
-            message: NO_COMPLETE_ROUTE_ERROR.to_owned(),
-        }
+        model_error(
+            crate::ModelFault::RouteWithoutLanePath,
+            NO_COMPLETE_ROUTE_ERROR
+        )
     );
 
     let fail_fast = fixture
         .combined(&TopologyConvertOptions::default())
         .expect_err("unemittable junction must fail before route planning");
-    assert!(error_evidence(fail_fast).message.contains("sumo::J2_0_0"));
+    assert_eq!(
+        fail_fast.rejection(),
+        (
+            crate::RejectionCode::LaneNotEmittable,
+            vec!["sumo::J2_0_0".to_owned()]
+        ),
+        "{fail_fast}"
+    );
 
     let expected_ordinals = expected_ordinals(&population);
     let first = fixture

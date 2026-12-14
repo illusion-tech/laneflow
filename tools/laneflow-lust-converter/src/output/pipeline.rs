@@ -2246,7 +2246,12 @@ mod tests {
         let staged = [(MANIFEST_NAME, MANIFEST_NAME)];
         let failures = restore_backup(&output, &backup, &staged, &[MANIFEST_NAME])
             .expect_err("metadata error must fail");
-        assert!(failures.contains("inspect"), "{failures}");
+        // 失败记录指明查不动的是备份条目；删除和恢复的失败记录写的是输出文件。
+        let entry = backup.join(MANIFEST_NAME);
+        assert!(
+            failures.contains(&entry.display().to_string()),
+            "{failures}"
+        );
         assert_eq!(
             std::fs::read(output.join(MANIFEST_NAME)).expect("read"),
             b"new-manifest",

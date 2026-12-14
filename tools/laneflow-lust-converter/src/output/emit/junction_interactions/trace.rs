@@ -1194,6 +1194,7 @@ mod tests {
             controlled: false,
             shared_traversal_count: 0,
             shared_traversals: Vec::new(),
+            blocked_by: None,
             detail: String::new(),
         };
         (traffic, spatial, network, vec![weld])

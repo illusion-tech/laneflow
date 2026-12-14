@@ -438,8 +438,8 @@ pub(crate) mod test_support;
 mod tests {
     use super::{
         test_support::{
-            ErrorEvidence, NO_COMPLETE_ROUTE_ERROR, PathEvidence, RouteFixture, RouteFixtureKind,
-            diagnostic_options, error_evidence, expected_final_chain, path_evidence,
+            NO_COMPLETE_ROUTE_ERROR, PathEvidence, RouteFixture, RouteFixtureKind,
+            diagnostic_options, error_evidence, expected_final_chain, model_error, path_evidence,
             population_record,
         },
         *,
@@ -645,10 +645,7 @@ mod tests {
             .expect_err("the real B0/B1 gap must fail route expansion");
         assert_eq!(
             error_evidence(error),
-            ErrorEvidence {
-                variant: "SumoModel",
-                message: NO_COMPLETE_ROUTE_ERROR.to_owned(),
-            }
+            model_error(ModelFault::RouteWithoutLanePath, NO_COMPLETE_ROUTE_ERROR)
         );
     }
 
@@ -710,36 +707,34 @@ mod tests {
         .expect_err("unknown connection lane must fail normalization");
         assert_eq!(
             error_evidence(error),
-            ErrorEvidence {
-                variant: "SumoModel",
-                message: "connection references unknown lane edge=\"B\" index=9".to_owned(),
-            }
+            model_error(
+                ModelFault::ConnectionLaneUnknown,
+                "connection references unknown lane edge=\"B\" index=9",
+            )
         );
 
         let fixture = RouteFixture::new(RouteFixtureKind::Gap);
         let network = fixture.network();
         let topology = fixture.normalized_topology(&network);
         let unknown_road = population_record("unknown-road", &["A", "B", "GHOST"]);
-        let expected_unknown_road = ErrorEvidence {
-            variant: "SumoModel",
-            message: "DUE vehicle \"unknown-road\" references unknown road edge \"GHOST\""
-                .to_owned(),
-        };
+        let expected_unknown_road = model_error(
+            ModelFault::RouteEdgeUnknown,
+            "DUE vehicle \"unknown-road\" references unknown road edge \"GHOST\"",
+        );
         let error = build_routes_and_bind_population(&network, &topology, &[unknown_road])
             .expect_err("unknown road must fail route-edge validation");
         assert_eq!(error_evidence(error), expected_unknown_road);
 
         let internal_road = population_record("internal-road", &["A", "B", ":J2_0"]);
-        let expected_internal_road = ErrorEvidence {
-            variant: "SumoModel",
-            message: "DUE vehicle \"internal-road\" route references internal edge \":J2_0\""
-                .to_owned(),
-        };
+        let expected_internal_road = model_error(
+            ModelFault::RouteEdgeInternal,
+            "DUE vehicle \"internal-road\" route references internal edge \":J2_0\"",
+        );
         let error = build_routes_and_bind_population(&network, &topology, &[internal_road])
             .expect_err("internal DUE road must fail route-edge validation");
         assert_eq!(error_evidence(error), expected_internal_road);
 
-        let reject_in_diagnostic = |roads: &[&str], expected: fn(&str) -> String| {
+        let reject_in_diagnostic = |roads: &[&str], fault, expected: fn(&str) -> String| {
             let fixture = RouteFixture::new(RouteFixtureKind::Gap);
             let first_id = fixture.selected_population()[0].vehicle_id.clone();
             let fixture = fixture.with_route_override(&first_id, roads);
@@ -748,16 +743,13 @@ mod tests {
                 .expect_err("diagnostic mode must retain route-edge validation");
             assert_eq!(
                 error_evidence(error),
-                ErrorEvidence {
-                    variant: "SumoModel",
-                    message: expected(&first_id),
-                }
+                model_error(fault, &expected(&first_id))
             );
         };
-        reject_in_diagnostic(&["A", "B", "GHOST"], |id| {
+        reject_in_diagnostic(&["A", "B", "GHOST"], ModelFault::RouteEdgeUnknown, |id| {
             format!("DUE vehicle {id:?} references unknown road edge \"GHOST\"")
         });
-        reject_in_diagnostic(&["A", "B", ":J2_0"], |id| {
+        reject_in_diagnostic(&["A", "B", ":J2_0"], ModelFault::RouteEdgeInternal, |id| {
             format!("DUE vehicle {id:?} route references internal edge \":J2_0\"")
         });
     }
@@ -792,10 +784,7 @@ mod tests {
                 build_routes_and_bind_population(&network, &topology, &population)
                     .expect_err("repeated missing road hop must fail")
             ),
-            ErrorEvidence {
-                variant: "SumoModel",
-                message: NO_COMPLETE_ROUTE_ERROR.to_owned(),
-            }
+            model_error(ModelFault::RouteWithoutLanePath, NO_COMPLETE_ROUTE_ERROR)
         );
     }
 }

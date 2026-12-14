@@ -158,7 +158,7 @@ fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
     );
     assert_eq!(
         budget.stopped.unwrap().cause(),
-        ("source bearing mesh", Resource::Sampling)
+        (stage::BEARING_MESH, Resource::Sampling)
     );
 }
 
@@ -292,7 +292,7 @@ fn arrival_adjustment_keeps_a_clear_pool_and_stops_before_unfunded_work() {
     assert!(try_cut(20.73 / 52.42, &mut exhausted).is_none());
     assert_eq!(
         exhausted.reported_stop().unwrap().cause(),
-        ("arrival knot adjustment", Resource::Attempts)
+        (stage::KNOT_ADJUSTMENT, Resource::Attempts)
     );
 }
 
