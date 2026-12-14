@@ -32,9 +32,10 @@ fn middle_failure_preserves_ranks_registers_later_handoffs_and_keeps_delivery_at
             ReportSource::unverified_unknown(),
         )
     };
-    let first_error = convert(&vehicles).unwrap_err().to_string();
-    assert!(
-        first_error.contains("missing source connection") && first_error.contains("车辆-1"),
+    let first_error = convert(&vehicles).unwrap_err();
+    assert_eq!(
+        first_error.check_fault(),
+        Some((crate::CheckFault::RouteConnectionMissing, vec!["车辆-1"])),
         "{first_error}"
     );
 
@@ -70,7 +71,7 @@ fn middle_failure_preserves_ranks_registers_later_handoffs_and_keeps_delivery_at
         assert_eq!(rows[rank]["registration"]["status"], "registered");
     }
     assert_eq!(rows[1]["expansion"]["status"], "failed");
-    assert_eq!(rows[1]["expansion"]["reason"], first_error);
+    assert_eq!(rows[1]["expansion"]["reason"], first_error.to_string());
     assert_eq!(rows[1]["registration"]["status"], "not_attempted");
 
     // 修复道路续行不改变任一来源到达位置；正式交付须绑定完全相同的 LFCA。

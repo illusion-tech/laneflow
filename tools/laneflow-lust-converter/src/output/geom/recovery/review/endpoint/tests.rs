@@ -76,10 +76,9 @@ fn disabled_or_exhausted_endpoint_does_not_gain_fresh_credit() {
     retry.search.partitions = Units(0);
     let (items, stop) = retry.candidates(&SOURCE, CLAMPS, [true, false], &pool);
     assert!(items.is_empty());
-    assert!(
-        stop.unwrap()
-            .to_string()
-            .contains("budget_stopped: partitions")
+    assert_eq!(
+        stop.unwrap().model_fault().map(|(fault, _)| fault),
+        Some(crate::ModelFault::BudgetPartitions)
     );
 
     let (pool, mut retry) = original();

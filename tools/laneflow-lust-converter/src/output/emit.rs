@@ -937,7 +937,7 @@ fn add_edges<'a>(
                 if let Some(diagnostics) = diagnostics.as_mut() {
                     diagnostics.push(geom::classify_infeasible(
                         &edge.id,
-                        error.to_string(),
+                        &error,
                         internal_lanes.contains(edge.id.as_str()),
                     ));
                     (
@@ -946,8 +946,8 @@ fn add_edges<'a>(
                     )
                 } else {
                     if !matches!(mode, RecoveryMode::Network) {
-                        return Err(ModelFault::LaneRepairFailed
-                            .at([edge.id.to_string()], full)
+                        return Err(error
+                            .within(full)
                             .rejected(crate::RejectionCode::LaneNotEmittable, [edge.id.as_str()]));
                     }
                     // 同分量的其余失败边复用整组终验过的程序。
@@ -962,12 +962,11 @@ fn add_edges<'a>(
                             &mut joint,
                         )
                         .map_err(|why| {
-                            ModelFault::LaneRepairFailed
-                                .at([edge.id.to_string()], format!("{full}; S1: {why}"))
-                                .rejected(
-                                    crate::RejectionCode::LaneNotEmittable,
-                                    [edge.id.as_str()],
-                                )
+                            let text = format!("{full}; S1: {why}");
+                            why.within(text).rejected(
+                                crate::RejectionCode::LaneNotEmittable,
+                                [edge.id.as_str()],
+                            )
                         })?;
                         for (id, choice) in assignment {
                             if let Some(existing) = recovered.get(&id)
@@ -1526,14 +1525,18 @@ pub(crate) mod observe {
     /// 一条车道图边的真实发射结果。
     pub(crate) enum EdgeEmission {
         Emitted(re::RoadEditingCurveProgram),
-        Failed(String),
+        Failed {
+            message: String,
+            mechanism: super::geom::InfeasibilityMechanism,
+            budget_outcome: super::geom::BudgetOutcome,
+        },
     }
 
     /// 一条边 `repair_curve` 的原样输入：规范坐标中心线与首/末边界钳制方向。
     pub(crate) struct EdgeInput {
         pub(crate) points: Vec<[f64; 3]>,
         pub(crate) clamps: [Option<[f64; 3]>; 2],
-        pub(crate) clamp_sources: [Option<super::geom::ClampSource>; 2],
+        pub(crate) clamp_sources: [Option<crate::ClampSource>; 2],
     }
 
     /// 一次转换的观察记录；边按发射顺序记录，`inputs` 与 `edges` 同序。
@@ -1636,14 +1639,22 @@ pub(crate) mod observe {
         edge_id: &str,
         points: &[[f64; 3]],
         clamps: [Option<[f64; 3]>; 2],
-        clamp_sources: [Option<&super::geom::ClampSource>; 2],
+        clamp_sources: [Option<&crate::ClampSource>; 2],
         result: std::result::Result<&re::RoadEditingCurveProgram, &crate::Error>,
     ) {
         ACTIVE.with(|slot| {
             if let Some(observation) = slot.borrow_mut().as_mut() {
                 let emission = match result {
                     Ok(program) => EdgeEmission::Emitted(program.clone()),
-                    Err(error) => EdgeEmission::Failed(error.to_string()),
+                    Err(error) => {
+                        // 只取几何裁决，内外车道的归属由读取方按来源判断。
+                        let found = super::geom::classify_infeasible(edge_id, error, false);
+                        EdgeEmission::Failed {
+                            message: error.to_string(),
+                            mechanism: found.mechanism,
+                            budget_outcome: found.budget_outcome,
+                        }
+                    }
                 };
                 observation.edges.push((edge_id.to_owned(), emission));
                 observation.inputs.push(EdgeInput {

@@ -8,8 +8,16 @@ fn pools(first: u8) -> [(&'static str, Vec<u8>); 3] {
     ]
 }
 
-fn reject(why: &str) -> Error {
+fn reject(fault: ModelFault, why: &str) -> Error {
+    fault.because(why)
+}
+
+fn failed(why: &str) -> Error {
     ModelFault::RecoveryComponentRejected.because(why)
+}
+
+fn kind(error: &Error) -> ModelFault {
+    error.model_fault().expect("model fault").0
 }
 
 fn trial_number(choices: &[(&str, &u8)]) -> usize {
@@ -89,16 +97,56 @@ fn failed_branch_search_distinguishes_exhaustion_from_unvisited_choices() {
                 Err(CheckFault::BranchMeetingsChanged.because("changed merge"))
             },
         )
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
         assert_eq!(budget.used, MAX_ASSIGNMENTS);
         assert_eq!(budget.stop == Stop::PoolRejected, first == 4);
-        assert_eq!(error.contains("assignment_budget_stopped"), first == 5);
-        assert_eq!(error.contains("retained_pool_rejected"), first == 4);
+        let expected = if first == 4 {
+            ModelFault::RecoveryPoolRejected
+        } else {
+            ModelFault::AssignmentBudget
+        };
+        assert_eq!(kind(&error), expected);
     }
 }
 
-fn first_256_fail(first: u8) -> String {
+#[test]
+fn a_pool_with_an_undecided_assignment_is_not_reported_as_exhausted() {
+    for (trial, fault, code) in [
+        (
+            CheckFault::RecoveredOverlapNew,
+            ModelFault::RecoveryPoolRejected,
+            crate::RejectionCode::RecoveryExhausted,
+        ),
+        (
+            CheckFault::RecoveredShapeBudget,
+            ModelFault::RecoveryPoolUndecided,
+            crate::RejectionCode::RecoveryBudget,
+        ),
+    ] {
+        let mut budget = AssignmentBudget::default();
+        let mut first = true;
+        let error = select_retained(
+            &[("a", vec![0, 1])],
+            &BTreeMap::new(),
+            &mut budget,
+            reject,
+            |_| {
+                // 只有第一个赋值没有结论，最后一个赋值是确定的拒绝。
+                if std::mem::take(&mut first) {
+                    Err(trial.because("first"))
+                } else {
+                    Err(CheckFault::RecoveredShapeUnproven.because("second"))
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(budget.stop == Stop::PoolRejected);
+        assert_eq!(kind(&error), fault);
+        assert_eq!(error.rejection().0, code);
+    }
+}
+
+fn first_256_fail(first: u8) -> Error {
     let mut calls = 0;
     let mut budget = AssignmentBudget::default();
     let error = select_retained(
@@ -112,29 +160,29 @@ fn first_256_fail(first: u8) -> String {
             if calls == 257 {
                 Ok(vec![1, 2, 3])
             } else {
-                Err(reject(&format!("short chord in trial {calls}")))
+                Err(failed(&format!("short chord in trial {calls}")))
             }
         },
     )
     .unwrap_err();
     assert_eq!(calls, 256);
     assert_eq!(budget.stop == Stop::PoolRejected, first == 4);
-    error.to_string()
+    error
 }
 
 #[test]
 fn exactly_256_failed_assignments_exhaust_the_retained_pool() {
-    let message = first_256_fail(4);
-    assert!(message.contains("retained_pool_rejected: all 256 complete assignments failed"));
-    assert!(message.ends_with("short chord in trial 256"));
+    let error = first_256_fail(4);
+    assert_eq!(kind(&error), ModelFault::RecoveryPoolRejected);
+    // 说明文字带上最后一次试编的原因。
+    assert!(error.to_string().ends_with("short chord in trial 256"));
 }
 
 #[test]
 fn budget_stops_before_an_unvisited_successful_assignment() {
-    let message = first_256_fail(8);
-    assert!(message.contains("assignment_budget_stopped: tried 256/256 complete assignments"));
-    assert!(message.contains("unvisited combinations remain"));
-    assert!(message.ends_with("short chord in trial 256"));
+    let error = first_256_fail(8);
+    assert_eq!(kind(&error), ModelFault::AssignmentBudget);
+    assert!(error.to_string().ends_with("short chord in trial 256"));
 }
 
 #[test]
@@ -152,7 +200,7 @@ fn last_allowed_assignment_is_qualified_and_verified() {
             if trial == 256 {
                 Ok(vec![1, 2, 3])
             } else {
-                Err(reject("short chord"))
+                Err(failed("short chord"))
             }
         },
     )
@@ -195,7 +243,7 @@ fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
                         if a == 1 && d == 0 {
                             Ok(vec![a, d])
                         } else {
-                            Err(reject("original trial"))
+                            Err(failed("original trial"))
                         }
                     },
                 )
@@ -215,7 +263,7 @@ fn joint_search_cannot_change_a_neighbors_independent_strict_winner() {
             if a == 0 || d == 1 || b == 1 {
                 Ok(vec![a, b, c, d])
             } else {
-                Err(reject("joint trial"))
+                Err(failed("joint trial"))
             }
         })
         .unwrap();
@@ -254,11 +302,7 @@ fn independent_qualification_spends_the_same_assignment_budget() {
         |_| panic!("joint search must not replenish the assignment budget"),
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("assignment_budget_stopped: tried 256/256")
-    );
+    assert_eq!(kind(&error), ModelFault::AssignmentBudget);
 }
 
 #[test]
@@ -277,7 +321,7 @@ fn paired_choices_advance_together_across_independent_edges() {
             if a == 7 && b == 7 {
                 Ok(vec![1])
             } else {
-                Err(reject("next pair"))
+                Err(failed("next pair"))
             }
         },
     )
@@ -297,7 +341,7 @@ fn paired_retry_uses_the_remaining_budget_and_never_hides_verification_drift() {
         &BTreeMap::new(),
         &mut budget,
         reject,
-        |_| Err(reject("original assignment")),
+        |_| Err(failed("original assignment")),
     )
     .unwrap_err();
     assert!(budget.stop == Stop::PoolRejected);
@@ -305,11 +349,10 @@ fn paired_retry_uses_the_remaining_budget_and_never_hides_verification_drift() {
     let followers = BTreeMap::from([("b", "a")]);
     let error = select_retained(&pairs, &followers, &mut budget, reject, |choices| {
         assert_eq!(choices, [("a", &0), ("b", &0)]);
-        Err(reject("first pair"))
+        Err(failed("first pair"))
     })
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("assignment_budget_stopped"));
+    .unwrap_err();
+    assert_eq!(kind(&error), ModelFault::AssignmentBudget);
     assert!(budget.stop != Stop::PoolRejected);
 
     let mut budget = AssignmentBudget::default();
@@ -318,9 +361,8 @@ fn paired_retry_uses_the_remaining_budget_and_never_hides_verification_drift() {
         bytes += 1;
         Ok(vec![bytes])
     })
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("LFCA changed"));
+    .unwrap_err();
+    assert_eq!(kind(&error), ModelFault::RecoveryResultUnstable);
     assert!(budget.stop == Stop::VerificationFailed);
 }
 
@@ -383,7 +425,7 @@ fn each_optional_pair_can_remain_independent_with_the_same_assignment_budget() {
                     if sides == winner {
                         Ok(vec![1])
                     } else {
-                        Err(reject("wrong pairing"))
+                        Err(failed("wrong pairing"))
                     }
                 })
             },
@@ -392,20 +434,10 @@ fn each_optional_pair_can_remain_independent_with_the_same_assignment_budget() {
         assert_eq!(visited, [[1, 2], [1, 0], [0, 2]][..attempts]);
         assert_eq!(budget.used, MAX_ASSIGNMENTS - remaining + attempts);
         if remaining == 2 {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("assignment_budget_stopped")
-            );
+            assert_eq!(kind(&result.unwrap_err()), ModelFault::AssignmentBudget);
             assert!(budget.stop != Stop::PoolRejected);
         } else if winner == [0, 0] {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("retained_pool_rejected")
-            );
+            assert_eq!(kind(&result.unwrap_err()), ModelFault::RecoveryPoolRejected);
             assert!(budget.stop == Stop::PoolRejected);
         } else {
             let selected = result.unwrap();
@@ -439,7 +471,7 @@ fn strict_recompilation_failures_propagate_before_shape_retry_even_on_the_last_a
                 } else if drift {
                     Ok(vec![2])
                 } else {
-                    Err(reject("recompile error"))
+                    Err(failed("recompile error"))
                 }
             },
         )
@@ -511,7 +543,7 @@ fn missing_pair_neighbors_do_not_spend_the_last_assignment_or_prove_exhaustion()
                     if succeeds {
                         Ok(vec![1])
                     } else {
-                        Err(reject("rejected"))
+                        Err(failed("rejected"))
                     }
                 })
             },
@@ -523,12 +555,9 @@ fn missing_pair_neighbors_do_not_spend_the_last_assignment_or_prove_exhaustion()
         } else {
             assert_eq!(calls, 1);
             assert!(budget.stop == Stop::PairingUnavailable);
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("pairing_unavailable: 2/3")
-            );
+            let error = result.unwrap_err();
+            assert_eq!(kind(&error), ModelFault::PairingUnavailable);
+            assert!(error.to_string().contains(": 2/3 subsets"), "{error}");
         }
     }
 }
@@ -809,17 +838,15 @@ fn pairing_subset_checks_are_bounded_even_when_none_can_compile() {
         |_, pools, followers, budget| {
             select_retained(pools, followers, budget, reject, |_| {
                 attempts += 1;
-                Err(reject("qualified assignment rejected"))
+                Err(failed("qualified assignment rejected"))
             })
         },
     )
-    .unwrap_err()
-    .to_string();
+    .unwrap_err();
     assert_eq!(checks, MAX_PAIRING_SUBSETS);
     assert!(attempts > 0);
     assert_eq!(budget.used, attempts);
-    assert!(error.contains("pairing_budget_stopped"));
-    assert!(!error.contains("assignment_budget_stopped"));
+    assert_eq!(kind(&error), ModelFault::PairingBudget);
 }
 
 #[test]

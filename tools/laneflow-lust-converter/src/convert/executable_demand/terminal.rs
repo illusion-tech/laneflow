@@ -58,11 +58,10 @@ fn selected_arrivals_require_the_fixed_source_rule() {
         let mixed = DUE
             .replace("A B C", "west east")
             .replace("</routes>", due.strip_prefix("<routes>").unwrap());
-        let error = convert_with_signals(JUNCTION, SIGNALS, &mixed)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("end-at-west") && error.contains("arrivalPos"),
+        let error = convert_with_signals(JUNCTION, SIGNALS, &mixed).unwrap_err();
+        assert_eq!(
+            error.model_fault(),
+            Some((crate::ModelFault::VehicleArrival, vec!["end-at-west"])),
             "{error}"
         );
     }
@@ -101,12 +100,15 @@ fn catalog_accepts_the_complete_maneuver_and_rejects_its_stop_line_as_a_destinat
         .truncate(1);
     data.routes_toml = Some(toml::to_string(&doc).unwrap().into_bytes());
     let paired = build_manifest_toml(&data, false).unwrap();
-    let err = read_route_catalog(&revision, &paired, data.routes_toml.as_ref().unwrap())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("sumo:route-0") && err.contains("commuter") && err.contains("terminal cut"),
-        "{err}"
+    let error =
+        read_route_catalog(&revision, &paired, data.routes_toml.as_ref().unwrap()).unwrap_err();
+    assert_eq!(
+        error.check_fault(),
+        Some((
+            crate::CheckFault::RouteTerminalInvalid,
+            vec!["commuter", "sumo:route-0"]
+        )),
+        "{error}"
     );
 }
 

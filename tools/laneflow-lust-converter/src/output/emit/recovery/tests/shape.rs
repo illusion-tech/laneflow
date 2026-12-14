@@ -76,12 +76,8 @@ fn wide_bend_uses_remaining_budget_to_clear_a_fixed_neighbor() {
 #[test]
 fn shape_recovery_keeps_the_actual_destination_within_five_centimetres() {
     let strict = convert(NET, DUE, SourceShapeRecovery::default())
-        .expect_err("strict source shape must reject the short bend")
-        .to_string();
-    assert!(
-        strict.contains("sumo:B_0") && strict.contains("candidate"),
-        "{strict}"
-    );
+        .expect_err("strict source shape must reject the short bend");
+    assert_no_candidate(&strict, "sumo:B_0");
 
     let data = convert(NET, DUE, SourceShapeRecovery::Within50Cm).unwrap();
     let report = data.topology.geometry_recovery["sumo:B_0"]
@@ -132,12 +128,8 @@ fn shape_recovery_rejects_an_actual_arrival_near_the_bend() {
         &DUE.replace("车辆-1", "128"),
         SourceShapeRecovery::Within50Cm,
     )
-    .expect_err("the arrival anchor still requires five centimetres")
-    .to_string();
-    assert!(
-        error.contains("no qualified candidate for \"sumo:B_0\""),
-        "{error}"
-    );
+    .expect_err("the arrival anchor still requires five centimetres");
+    assert_no_candidate(&error, "sumo:B_0");
 }
 
 #[test]

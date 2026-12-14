@@ -489,7 +489,7 @@ impl SourceTraceSet {
                 .map(published_ordinal)
                 .collect::<Result<Vec<_>>>()?;
             let movement = compiled.remove(expected.as_slice()).ok_or_else(|| {
-                CheckFault::TraceBindingInconsistent.at(
+                CheckFault::PublishedChainMissing.at(
                     [&path.id],
                     format!("missing exact LFCA chain for source path {:?}", path.id),
                 )
@@ -1356,8 +1356,9 @@ mod tests {
         let error = wrong_cut_map
             .read_published(&traffic, &revision, &splice, &LaneCuts::default())
             .unwrap_err();
-        assert!(
-            error.to_string().contains("missing exact LFCA chain"),
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::PublishedChainMissing),
             "{error}"
         );
     }

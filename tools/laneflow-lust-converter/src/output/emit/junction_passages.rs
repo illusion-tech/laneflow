@@ -689,7 +689,7 @@ impl Body {
             .validate(vehicle.length_mm)
             .map_err(|field| {
                 invalid(
-                    CheckFault::PassageInputIncomplete,
+                    CheckFault::PassageVehicleInvalid,
                     id,
                     &format!("invalid canonical vehicle evidence: {field:?}"),
                 )
@@ -1392,10 +1392,10 @@ mod tests {
             ..CAR
         };
         let error = crossing_with_vehicles(-7.0, &[CAR, invalid_duplicate], &mut 64).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("invalid canonical vehicle evidence")
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::PassageVehicleInvalid),
+            "{error}"
         );
     }
 

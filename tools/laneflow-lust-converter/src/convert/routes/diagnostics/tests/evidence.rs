@@ -352,7 +352,7 @@ fn combined_observation(
             ordinary_diagnostic_calls,
         },
         Err(error) => {
-            let geometry = error.to_string().contains("repaired curve");
+            let geometry = error.rejection().0 == crate::RejectionCode::LaneNotEmittable;
             CombinedObservation {
                 stage: if geometry {
                     "geometry-repair"
@@ -475,12 +475,7 @@ fn validate_cases(cases: &[CaseEvidence]) {
     assert_eq!(combined.ordinary_diagnostic_calls, 0);
     assert!(combined.network_lfca_bytes.is_none());
     assert!(combined.routes_toml_bytes.is_none());
-    assert!(
-        combined.error.as_ref().expect("geometry error")["message"]
-            .as_str()
-            .expect("geometry message")
-            .contains("repaired curve")
-    );
+    assert!(combined.error.is_some());
     let cost = observe_cost();
     assert_eq!(cost.ordinary_diagnostic_calls_before, 0);
     assert_eq!(cost.diagnostic_calls_after, 1);

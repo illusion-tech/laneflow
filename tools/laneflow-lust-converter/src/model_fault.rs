@@ -163,6 +163,7 @@ model_faults! {
         TrialContinuationUnqualified,
         TrialWithoutYield,
         TrialScopeInvalid,
+        TrialSignalUsersMissing,
     }
     /// 来源让行与同一路口的信号没有分开。
     SourceYieldAtSignal {
@@ -175,7 +176,13 @@ model_faults! {
     }
     /// 来源的续行不能用现有的门表达。
     SourceContinuation {
-        SourceContinuationUnqualified,
+        ContinuationUnbound,
+        ContinuationNeedsBothStages,
+        ContinuationStagesMerged,
+        ContinuationNeedsSeparateAuthority,
+        ContinuationGateMissing,
+        InteriorGateWithoutContinuation,
+        InteriorGateWithoutYield,
     }
     /// 许可绿没有可执行的相位准入。
     SourcePermissiveGreen {
@@ -183,29 +190,22 @@ model_faults! {
     }
     /// 车道的发布几何不能发射。
     LaneNotEmittable {
-        LaneRepairFailed,
         LaneLengthDiverges,
-        CenterlineDegenerate,
-        SpanNotEmittable,
-        FilletDeviation,
-        CurveDegenerateSegment,
-        CurveWeldBudget,
-        CurveZeroSpan,
-        CurveCurvatureInfeasible,
-        CurveSamplingDensity,
-        CurveSamplingExhausted,
-        TangentPartitionUnavailable,
     }
     /// 形状恢复没有找到可用的候选。
     RecoveryExhausted {
         RecoveryComponentRejected,
+        RecoveryComponentUnsupported,
+        RecoveryCandidateMissing,
+        RecoveryPoolRejected,
         PairedNeedsNeighbors,
         PairingUnavailable,
-        StrictBranchRejected,
     }
     /// 形状恢复用完了搜索额度。
     RecoveryBudget {
         AssignmentBudget,
+        RecoveryCandidateBudget,
+        RecoveryPoolUndecided,
         PairingBudget,
         BudgetPartitions,
         BudgetSourceFit,
@@ -240,7 +240,8 @@ model_faults! {
     }
     /// 发布的换道窗口相对来源站位有增减，或无法证明。
     LaneChangeWindowChanged {
-        LaneChangeWindowDiffers,
+        LaneChangeWindowLost,
+        LaneChangeWindowAdded,
         LaneChangeWindowUnproven,
     }
     /// 转换器自身的一致性检查，或调用方式不成立。
@@ -260,6 +261,7 @@ model_faults! {
         InjectedFailure,
         LaneCenterlineMissing,
         RecoveryProgramsDisagree,
+        RecoveryResultUnstable,
         MovementIdPrefix,
         ManeuverMovementUnknown,
         ManeuverGateRepeated,
@@ -274,6 +276,10 @@ model_faults! {
         ArchiveSizeOverflow,
         ArchiveOctalField,
         RegenerationPlanInconsistent,
+        ReplacementMissing,
+        ReplacementDuplicate,
+        ReplacementWithoutManeuver,
+        SweepSurfaceMissing,
         PublishedReadbackIncomplete,
         YieldPolicyInconsistent,
     }

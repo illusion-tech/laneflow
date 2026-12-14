@@ -8,6 +8,23 @@ use crate::output::model::{Centerline, SpatialEdge};
 use crate::source::verify::prepare_verified_lust_inputs;
 use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml};
 
+/// 车道 `lane` 发不出几何，原因是它所在的一组车道里有一条没有合格的恢复候选。
+fn assert_no_candidate(error: &Error, lane: &str) {
+    assert_eq!(
+        error.rejection(),
+        (
+            crate::RejectionCode::LaneNotEmittable,
+            vec![lane.to_owned()]
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.model_fault().map(|(fault, _)| fault),
+        Some(ModelFault::RecoveryCandidateMissing),
+        "{error}"
+    );
+}
+
 mod paired;
 mod shape;
 mod strict;
@@ -286,8 +303,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
             }
             crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
         } else {
-            let err = compiled.unwrap_err().to_string();
-            assert!(err.contains(seed) && err.contains("no qualified"), "{err}");
+            assert_no_candidate(&compiled.unwrap_err(), seed);
         }
         if seed == "sumo::-10046_0_0" {
             let local = SpatialPackage {
@@ -419,11 +435,13 @@ fn executable_pair_preserves_both_arrivals_and_rejects_an_incomplete_controller(
             .unwrap();
     assert_eq!(routes.len(), 2);
     let kink = NET.replace("6734.43,7388.14", "6736.00,7388.14");
-    let error = run(&kink, false)
-        .expect_err("second turn cannot be recovered")
-        .to_string();
+    let error = run(&kink, false).expect_err("second turn cannot be recovered");
+    assert_no_candidate(&error, "sumo::J_0_0");
+    // 没有候选的是同组的第二个转弯，说明文字须指明它。
     assert!(
-        error.contains("no qualified") && error.contains("sumo::J_1_0"),
+        error
+            .to_string()
+            .contains("no qualified candidate for \"sumo::J_1_0\""),
         "{error}"
     );
 }
@@ -451,11 +469,10 @@ fn compact_compiles_three_failed_turns_with_their_shared_signal_controller() {
             geom::ReportSource::unverified_unknown(),
         )
     };
-    let strict = run(GeometryDirectionProfile::Balanced2Deg)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        strict.contains("3 failed") && strict.contains("unsupported recovery component"),
+    let strict = run(GeometryDirectionProfile::Balanced2Deg).unwrap_err();
+    assert_eq!(
+        strict.model_fault().map(|(fault, _)| fault),
+        Some(ModelFault::RecoveryComponentUnsupported),
         "{strict}"
     );
 

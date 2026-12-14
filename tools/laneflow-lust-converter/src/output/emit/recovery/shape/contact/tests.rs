@@ -187,7 +187,7 @@ fn continuation_failure_is_attributed_to_the_changed_branch_edge_pair() {
         let expected = if shared_entry {
             (CheckFault::BranchMeetingsChanged, vec!["a", "d"])
         } else {
-            (CheckFault::RecoveredShapeRejected, vec!["a"])
+            (CheckFault::RecoveredMeetingsChanged, vec!["a"])
         };
         assert_eq!(error.check_fault(), Some(expected), "{error}");
     }
@@ -266,10 +266,10 @@ fn fixed_lane_mapping_includes_contacts_with_other_fixed_lanes() {
     };
     // 另一接触在 5.6–7.6 m，不能与第一个接触共用一份严格递增的对应。
     traces.insert("c", trace([6.6, -2.], [6.6, 2.]));
-    assert!(
-        check(contacts, &traces)
-            .unwrap_err()
-            .to_string()
-            .contains("NewOverlap")
+    let error = check(contacts, &traces).unwrap_err();
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::RecoveredOverlapNew),
+        "{error}"
     );
 }

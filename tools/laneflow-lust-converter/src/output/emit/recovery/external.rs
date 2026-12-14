@@ -30,7 +30,7 @@ pub(in crate::output::emit) fn check_published_bindings(
             })
         {
             return Err(mismatch_in(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedPathMismatch,
                 "LFCA",
                 "maneuver path",
             ));
@@ -43,7 +43,7 @@ pub(in crate::output::emit) fn check_published_bindings(
                 .is_some_and(|s| s.edge() == stop.lane_edge() && s.gates() == stop.maneuver_gates())
         {
             return Err(mismatch_in(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedGateMismatch,
                 "LFCA",
                 "stop line",
             ));
@@ -60,7 +60,7 @@ pub(in crate::output::emit) fn check_published_bindings(
             })
         {
             return Err(mismatch_in(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedGateMismatch,
                 "LFCA",
                 "maneuver gate",
             ));
@@ -69,7 +69,7 @@ pub(in crate::output::emit) fn check_published_bindings(
     for group in lir.signal_groups() {
         if identity.stable_id(group.ordinal()) != Some(group.stable_id()) {
             return Err(mismatch_in(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedSignalMismatch,
                 "LFCA",
                 "signal group identity",
             ));
@@ -87,14 +87,14 @@ pub(in crate::output::emit) fn check_published_bindings(
                 })
         {
             return Err(mismatch_in(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedProgramMismatch,
                 "LFCA",
                 "controller program",
             ));
         }
         for &id in controller.phases() {
             let phase = lir.signal_phase(id).ok_or_else(|| {
-                mismatch_in(CheckFault::PublishedBindingMismatch, "LFRE", "phase")
+                mismatch_in(CheckFault::PublishedProgramMismatch, "LFRE", "phase")
             })?;
             if identity.stable_id(id) != Some(phase.stable_id())
                 || !relations.signal_phase(id).is_some_and(|p| {
@@ -105,7 +105,7 @@ pub(in crate::output::emit) fn check_published_bindings(
                 })
             {
                 return Err(mismatch_in(
-                    CheckFault::PublishedBindingMismatch,
+                    CheckFault::PublishedProgramMismatch,
                     "LFCA",
                     "phase states",
                 ));
@@ -123,7 +123,7 @@ pub(in crate::output::emit) fn check_published_bindings(
     ] {
         if counts.count(kind) as usize != expected {
             return Err(mismatch_in(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedCountMismatch,
                 "LFCA",
                 &format!("{} count", kind.slug()),
             ));
@@ -239,14 +239,14 @@ pub(in crate::output::emit) fn check_external_geometry(
                 let fraction =
                     on_chord(expected[next - 1], expected[next], p).ok_or_else(|| {
                         mismatch(
-                            CheckFault::PublishedGeometryMismatch,
+                            CheckFault::PublishedCutMismatch,
                             key,
                             "cut on original chord",
                         )
                     })?;
                 if fraction <= last_fraction {
                     return Err(mismatch(
-                        CheckFault::PublishedGeometryMismatch,
+                        CheckFault::PublishedCutMismatch,
                         key,
                         "cut order on chord",
                     ));
@@ -263,24 +263,20 @@ pub(in crate::output::emit) fn check_external_geometry(
                 let fraction = arrival::source_fraction(c.position_mm, source_interval)
                     .ok_or_else(|| {
                         mismatch(
-                            CheckFault::PublishedGeometryMismatch,
+                            CheckFault::PublishedCutMismatch,
                             key,
                             "source interval for cut",
                         )
                     })?;
                 let source =
                     arrival::StationMap::source_at(spatial, fraction).ok_or_else(|| {
-                        mismatch(
-                            CheckFault::PublishedGeometryMismatch,
-                            key,
-                            "source position",
-                        )
+                        mismatch(CheckFault::PublishedCutMismatch, key, "source position")
                     })?;
                 if distance(source, p)
                     > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()
                 {
                     return Err(mismatch(
-                        CheckFault::PublishedGeometryMismatch,
+                        CheckFault::PublishedCutMismatch,
                         key,
                         "source position accuracy",
                     ));

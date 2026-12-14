@@ -139,9 +139,13 @@ fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
         verify_arrival(&result, "ab_0", -10.0, shared_arrival);
 
         // 共用车道剩余的一段短于规范弦下限时，仍按原规则拒绝。
-        let error = convert(&short, &through).unwrap_err().to_string();
-        assert!(
-            error.contains("sumo:ab_0") && error.contains("is not emittable"),
+        let error = convert(&short, &through).unwrap_err();
+        assert_eq!(
+            error.rejection(),
+            (
+                crate::RejectionCode::LaneNotEmittable,
+                vec!["sumo:ab_0".to_owned()]
+            ),
             "{error}"
         );
     }

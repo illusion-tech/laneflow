@@ -854,8 +854,9 @@ mod tests {
         let Err(error) = compile(&approved) else {
             panic!("the approved geometry differs from the published lane");
         };
-        assert!(
-            error.to_string().contains("cut on original chord"),
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::PublishedCutMismatch),
             "{error}"
         );
     }

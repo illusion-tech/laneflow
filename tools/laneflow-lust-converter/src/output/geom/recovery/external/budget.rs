@@ -46,6 +46,14 @@ pub(in crate::output) struct BudgetStop {
     requested: usize,
 }
 
+#[cfg(test)]
+impl BudgetStop {
+    /// 停在哪一步，缺哪一种额度。
+    pub(super) fn cause(&self) -> (&'static str, Resource) {
+        (self.stage, self.resource)
+    }
+}
+
 impl fmt::Display for BudgetStop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

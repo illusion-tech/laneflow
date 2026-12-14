@@ -317,20 +317,29 @@ mod tests {
     }
 
     #[test]
-    fn sink_sub_reason_taxonomy_maps_error_messages() {
-        assert_eq!(
-            sink_reject_sub_reason(
-                "repaired curve emits a degenerate canonical segment: quantized length 0.05 m"
+    fn sink_sub_reason_taxonomy_maps_curve_faults() {
+        for (fault, expected) in [
+            (
+                CurveFault::DegenerateSegment {
+                    length_m: 0.05,
+                    floor_m: 0.1,
+                    quantized: [0.0; 3],
+                },
+                "degenerate_chord",
             ),
-            "degenerate_chord"
-        );
-        assert_eq!(
-            sink_reject_sub_reason(
-                "repaired curve exceeds the quantized weld budget: 2.10 deg > 1.95 deg"
+            (
+                CurveFault::WeldBudget {
+                    turn_deg: 2.1,
+                    limit_deg: 1.95,
+                    profile_deg: 2.0,
+                    quantized: [0.0; 3],
+                },
+                "weld_turn",
             ),
-            "weld_turn"
-        );
-        assert_eq!(sink_reject_sub_reason("other"), "sink_other");
+            (CurveFault::ZeroSpan, "sink_other"),
+        ] {
+            assert_eq!(sink_reject_sub_reason(&fault.into()), expected);
+        }
     }
 
     #[test]

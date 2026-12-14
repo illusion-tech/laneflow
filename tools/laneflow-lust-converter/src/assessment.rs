@@ -1382,7 +1382,8 @@ mod tests {
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::RecoveryExhausted, 814),
+                (RejectionCode::RecoveryExhausted, 793),
+                (RejectionCode::RecoveryBudget, 21),
                 (RejectionCode::LaneNotEmittable, 302),
                 (RejectionCode::CompilerRejected, 6),
                 (RejectionCode::RoadEditingSource, 1),

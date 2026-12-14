@@ -623,7 +623,7 @@ pub(in crate::output::emit) fn check(
             )
         })?;
         let mut deviation = source_shape::measure(&trace.source, &trace.published, &[])
-            .map_err(|e| mismatch(CheckFault::RecoveredShapeRejected, id, e))?;
+            .map_err(|e| mismatch(CheckFault::RecoveredGeometryInvalid, id, e))?;
         if let Some(length) = trace.external_length_m {
             // 两端及全程按弧长分数核对。真实到达点对应 LFCA 片段的末点，
             // 量化后它在整条折线上的分数可能与送编时不同。
@@ -653,7 +653,7 @@ pub(in crate::output::emit) fn check(
             }
             if !anchors.is_empty() {
                 let upper = source_shape::interior_anchor_upper_m(&trace.source, &anchors)
-                    .map_err(|e| mismatch(CheckFault::RecoveredShapeRejected, id, e))?;
+                    .map_err(|e| mismatch(CheckFault::RecoveredGeometryInvalid, id, e))?;
                 deviation.anchor_upper_m = deviation.anchor_upper_m.max(upper);
             }
         }
@@ -666,7 +666,7 @@ pub(in crate::output::emit) fn check(
             || deviation.anchor_upper_m > source_shape::MAX_ANCHOR_M
         {
             return Err(mismatch(
-                CheckFault::RecoveredShapeRejected,
+                CheckFault::RecoveredShapeOutOfBounds,
                 id,
                 "shape or endpoint bound",
             ));
@@ -720,7 +720,7 @@ pub(in crate::output::emit) fn check(
         let mut remaining = GEOMETRY_BUDGET;
         proximity::same_lane(trace.view(), &mut remaining).map_err(|err| {
             mismatch(
-                CheckFault::RecoveredShapeRejected,
+                proximity_fault(err),
                 id,
                 &format!("self proximity: {err:?}"),
             )
@@ -835,7 +835,7 @@ pub(in crate::output::emit) fn check(
             let events =
                 proximity::fixed_events(trace.view(), b.view(), &mut remaining).map_err(|err| {
                     mismatch(
-                        CheckFault::RecoveredShapeRejected,
+                        proximity_fault(err),
                         &id,
                         &format!("fixed event with {other}: {err:?}"),
                     )
@@ -847,6 +847,19 @@ pub(in crate::output::emit) fn check(
     }
     topology.finish(&mut budgets)?;
     Ok(result)
+}
+
+/// 恢复形状的邻近核对没有通过时的类别。额度用完表示核对没有做完，不是形状不合格。
+fn proximity_fault(rejection: proximity::Rejection) -> CheckFault {
+    match rejection {
+        proximity::Rejection::InvalidGeometry => CheckFault::RecoveredGeometryInvalid,
+        proximity::Rejection::Unproven => CheckFault::RecoveredShapeUnproven,
+        proximity::Rejection::CreatedContact => CheckFault::RecoveredContactCreated,
+        proximity::Rejection::NewOverlap => CheckFault::RecoveredOverlapNew,
+        proximity::Rejection::ChangedMeetings => CheckFault::RecoveredMeetingsChanged,
+        proximity::Rejection::ChangedCoverage => CheckFault::RecoveredCoverageChanged,
+        proximity::Rejection::Budget => CheckFault::RecoveredShapeBudget,
+    }
 }
 
 #[cfg(test)]

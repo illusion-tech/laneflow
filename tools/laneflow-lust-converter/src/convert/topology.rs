@@ -1091,11 +1091,8 @@ mod policy_gate_tests {
         let error = convert(&crossing)
             .err()
             .expect("a new crossing with an unused road must fail");
-        assert!(
-            error.to_string().contains("junction interaction readback")
-                && error.to_string().contains("sumo:cross_0"),
-            "{error}"
-        );
+        let (_, subjects) = error.rejection();
+        assert!(subjects.iter().any(|id| id == "sumo:cross_0"), "{error}");
 
         // 来源内部车道的首点与进口车道的末点不重合时拒绝。相差 1 mm 在 Spatial 的
         // 接缝容差之内，不论落在进口末点前方还是后方，都报交会比较不支持这类接缝；
@@ -1103,16 +1100,17 @@ mod policy_gate_tests {
         let seam =
             |first: &str| xml.replace(r#"shape="-12,0 12,0""#, &format!(r#"shape="{first} 12,0""#));
         let (ahead, behind, beyond) = (seam("-11.999,0"), seam("-12.001,0"), seam("-11.99,0"));
-        for (source, reason) in [
-            (&ahead, "not supported by the interaction comparison"),
-            (&behind, "not supported by the interaction comparison"),
-            (&beyond, "discontinuous comparison chain"),
+        for (source, expected) in [
+            (&ahead, crate::CheckFault::SourceSeamUnsupported),
+            (&behind, crate::CheckFault::SourceSeamUnsupported),
+            (&beyond, crate::CheckFault::ComparisonChainDiscontinuous),
         ] {
-            let error = convert(source)
-                .err()
-                .expect("a nonzero source seam")
-                .to_string();
-            assert!(error.contains(reason), "{error}");
+            let error = convert(source).err().expect("a nonzero source seam");
+            assert_eq!(
+                error.check_fault().map(|(fault, _)| fault),
+                Some(expected),
+                "{error}"
+            );
         }
     }
 
@@ -1239,10 +1237,9 @@ mod policy_gate_tests {
             "{error}"
         );
         let error = compile(1.0, [other.clone()].into(), &tll).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("missing a source signal or shared stop user"),
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(crate::ModelFault::TrialSignalUsersMissing),
             "{error}"
         );
 
@@ -1389,10 +1386,9 @@ mod policy_gate_tests {
 
         let (vehicle, removed) = demand_at(500..4_500);
         let error = convert(vehicle).expect_err("removed source station is unreachable");
-        assert!(
-            error
-                .to_string()
-                .contains("missing verified arrival station mapping"),
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(crate::CheckFault::ArrivalStationUnmapped),
             "{error}"
         );
         assert!(
@@ -1505,8 +1501,9 @@ mod policy_gate_tests {
                 route.expect("a farther next gate provides storage");
             } else {
                 let error = route.expect_err("the next gate caps available storage");
-                assert!(
-                    error.to_string().contains("next gate is too close"),
+                assert_eq!(
+                    error.check_fault().map(|(fault, _)| fault),
+                    Some(crate::CheckFault::NextGateBeforeClearance),
                     "{error}"
                 );
             }
@@ -1662,13 +1659,17 @@ mod policy_gate_tests {
         };
         if staged && !entry_yield {
             for (gate_x, expected) in [
-                (14.0, "do not clear before next gate"),
-                (42.0, "reaches the admission gate"),
+                (14.0, crate::CheckFault::PassageBlocksNextGate),
+                (42.0, crate::CheckFault::PassageReachesGate),
             ] {
                 let error = compile(Some(gate_x))
                     .err()
                     .unwrap_or_else(|| panic!("unsafe stage at {gate_x} m was accepted"));
-                assert!(error.to_string().contains(expected), "{error}");
+                assert_eq!(
+                    error.check_fault().map(|(fault, _)| fault),
+                    Some(expected),
+                    "{error}"
+                );
             }
         }
         let (artifact, _) =
@@ -2195,7 +2196,11 @@ mod policy_gate_tests {
                     let Err(error) = routes.expand_record(&record, position) else {
                         panic!("a vehicle finishing at its clearance anchor cannot clear the gate");
                     };
-                    assert!(error.to_string().contains("requested arrival ends before there is enough room for conflict clearance"), "{error}");
+                    assert_eq!(
+                        error.check_fault().map(|(fault, _)| fault),
+                        Some(crate::CheckFault::ArrivalBeforeClearance),
+                        "{error}"
+                    );
                     assert!(routes.expand_record(&record, farther).is_ok());
                     record.road_edge_ids.remove(0);
                     assert!(routes.expand_record(&record, position).is_ok());
@@ -2204,10 +2209,9 @@ mod policy_gate_tests {
                 let error = result
                     .err()
                     .expect("published maneuver cannot express this clearance");
-                assert!(
-                    error.to_string().contains(
-                        "yield conflict passage extends past the first published exit fragment"
-                    ),
+                assert_eq!(
+                    error.check_fault().map(|(fault, _)| fault),
+                    Some(crate::CheckFault::PassagePastExit),
                     "{error}"
                 );
             }
@@ -2325,10 +2329,10 @@ mod policy_gate_tests {
                         "with {} arrival cuts the body waiting at this gate still overlaps the crossing vehicle",
                         arrivals.positions.len()
                     )
-                })
-                .to_string();
-                assert!(
-                    error.contains("first possible front contact"),
+                });
+                assert_eq!(
+                    error.check_fault().map(|(fault, _)| fault),
+                    Some(crate::CheckFault::PassageReachesGate),
                     "{} arrival cuts: {error}",
                     arrivals.positions.len()
                 );

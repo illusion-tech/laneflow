@@ -101,7 +101,7 @@ pub(crate) fn splice(
         for replacement in replacements {
             let path = paths.get(replacement.path_id.as_str()).ok_or_else(|| {
                 invalid(
-                    ModelFault::RegenerationPlanInconsistent,
+                    ModelFault::ReplacementWithoutManeuver,
                     &replacement.path_id,
                     "unknown maneuver",
                 )
@@ -121,7 +121,7 @@ pub(crate) fn splice(
             )?;
             if planned.insert(path.id.clone(), replacement).is_some() {
                 return Err(invalid(
-                    ModelFault::RegenerationPlanInconsistent,
+                    ModelFault::ReplacementDuplicate,
                     &path.id,
                     "duplicate replacement",
                 ));
@@ -781,7 +781,7 @@ impl JunctionTrial<'_> {
                 .find(|plan| plan.sweep_surface.is_none())
         {
             return Err(invalid(
-                ModelFault::RegenerationPlanInconsistent,
+                ModelFault::SweepSurfaceMissing,
                 &plan.path_id,
                 "missing source surface for published sweep",
             ));
@@ -1079,7 +1079,7 @@ fn validate_source_continuation(
         SourceContinuationEvidence::Absent => return Ok(()),
         SourceContinuationEvidence::Unbound => {
             return Err(invalid(
-                ModelFault::SourceContinuationUnqualified,
+                ModelFault::ContinuationUnbound,
                 path,
                 "unbound source interior continuation",
             ));
@@ -1094,14 +1094,14 @@ fn validate_source_continuation(
     }
     if permits_advance != Some(true) {
         return Err(invalid(
-            ModelFault::SourceContinuationUnqualified,
+            ModelFault::ContinuationNeedsBothStages,
             path,
             "source maneuver needs both entry and interior continuation authority",
         ));
     }
     let [stage] = stages else {
         return Err(invalid(
-            ModelFault::SourceContinuationUnqualified,
+            ModelFault::ContinuationStagesMerged,
             path,
             "source maneuver needs separate interior continuation stages",
         ));
@@ -1118,7 +1118,7 @@ fn validate_source_continuation(
         .collect();
     if parent != approaching || parent != occupied {
         return Err(invalid(
-            ModelFault::SourceContinuationUnqualified,
+            ModelFault::ContinuationNeedsSeparateAuthority,
             path,
             &format!(
                 "source interior continuation {:?} requires separate approach and occupancy authority (parent targets {}, approaching paths {}, occupied paths {}, occupied lanes {})",
@@ -1340,14 +1340,14 @@ fn validate_yield_gate_stages(
             (true, true) | (false, false) => {}
             (true, false) => {
                 return Err(invalid(
-                    ModelFault::SourceContinuationUnqualified,
+                    ModelFault::ContinuationGateMissing,
                     path,
                     "source continuation needs a qualified interior yield gate",
                 ));
             }
             (false, true) => {
                 return Err(invalid(
-                    ModelFault::SourceContinuationUnqualified,
+                    ModelFault::InteriorGateWithoutContinuation,
                     path,
                     "interior yield gate lacks source continuation authority",
                 ));
@@ -1359,7 +1359,7 @@ fn validate_yield_gate_stages(
         .find(|path| !yielding_paths.contains(path.as_str()))
     {
         return Err(invalid(
-            ModelFault::SourceContinuationUnqualified,
+            ModelFault::InteriorGateWithoutYield,
             path,
             "interior yield gate has no source yield obligation",
         ));
@@ -1391,21 +1391,21 @@ fn validate_complete_replacements(
         let id = replacement.path_id.as_str();
         if !seen.insert(id) {
             return Err(invalid(
-                ModelFault::RegenerationPlanInconsistent,
+                ModelFault::ReplacementDuplicate,
                 id,
                 "duplicate replacement",
             ));
         }
         if !incoming.remove(id) {
             return Err(invalid(
-                ModelFault::RegenerationPlanInconsistent,
+                ModelFault::ReplacementWithoutManeuver,
                 id,
                 "replacement has no source maneuver",
             ));
         }
         if replacement.sweep_surface.is_none() {
             return Err(invalid(
-                ModelFault::RegenerationPlanInconsistent,
+                ModelFault::SweepSurfaceMissing,
                 id,
                 "missing source surface for published sweep",
             ));
@@ -1416,7 +1416,7 @@ fn validate_complete_replacements(
         .find(|path| incoming.contains(path.id.as_str()))
     {
         return Err(invalid(
-            ModelFault::RegenerationPlanInconsistent,
+            ModelFault::ReplacementMissing,
             &path.id,
             "missing full-network replacement",
         ));
@@ -1696,7 +1696,7 @@ fn check_source_signal_scope(
                     .is_some_and(|id| group_ids.contains(id)))
         {
             return Err(invalid(
-                ModelFault::TrialScopeInvalid,
+                ModelFault::TrialSignalUsersMissing,
                 &gate.maneuver_path_id,
                 "trial is missing a source signal or shared stop user",
             ));
@@ -1710,7 +1710,7 @@ fn check_source_signal_scope(
             .count();
         if retained != 0 && retained != controller.group_ids.len() {
             return Err(invalid(
-                ModelFault::TrialScopeInvalid,
+                ModelFault::TrialSignalUsersMissing,
                 &controller.id,
                 "trial is missing source controller groups",
             ));
@@ -2648,6 +2648,10 @@ fn approved_curve(points: &[Point]) -> Result<crate::output::geom::RepairedCurve
 mod tests {
     use super::*;
 
+    fn kind(error: &Error) -> ModelFault {
+        error.model_fault().expect("model fault").0
+    }
+
     #[test]
     fn opposite_attachments_overlap_unless_the_arrival_is_before_the_departure() {
         // 一条 20 m 的共用车道：上游连接在 arrival 处接回，下游连接从 departure 处接出。
@@ -2777,12 +2781,12 @@ mod tests {
                 if interior == needs_interior {
                     result.unwrap();
                 } else {
-                    assert!(
-                        result
-                            .unwrap_err()
-                            .to_string()
-                            .contains("interior yield gate")
-                    );
+                    let expected = if interior {
+                        ModelFault::InteriorGateWithoutContinuation
+                    } else {
+                        ModelFault::ContinuationGateMissing
+                    };
+                    assert_eq!(kind(&result.unwrap_err()), expected);
                 }
             }
             let error = validate_yield_gate_stages(
@@ -2791,45 +2795,40 @@ mod tests {
                 &requests,
             )
             .unwrap_err();
-            assert!(error.to_string().contains(if needs_interior {
-                "source continuation needs a qualified interior yield gate"
+            let expected = if needs_interior {
+                ModelFault::ContinuationGateMissing
             } else {
-                "no source yield obligation"
-            }));
+                ModelFault::InteriorGateWithoutYield
+            };
+            assert_eq!(kind(&error), expected);
         }
     }
 
     #[test]
     fn full_network_rejects_unbound_or_distinct_interior_obligations() {
         let (topology, requests) = source_yield_fixture("10", Some(true), None);
-        let error = qualify_fixture(&topology, &requests)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("unbound source interior continuation"),
-            "{error}"
-        );
+        let error = qualify_fixture(&topology, &requests).unwrap_err();
+        assert_eq!(kind(&error), ModelFault::ContinuationUnbound, "{error}");
 
         let (topology, requests) = source_yield_fixture("10", Some(false), Some(":J_0_0 west_0"));
-        let error = qualify_fixture(&topology, &requests)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("needs both entry and interior continuation authority"),
+        let error = qualify_fixture(&topology, &requests).unwrap_err();
+        assert_eq!(
+            kind(&error),
+            ModelFault::ContinuationNeedsBothStages,
             "{error}"
         );
 
         for (response, incoming, approaching) in [("00", ":J_0_0 west_0", 1), ("10", ":J_0_0", 0)] {
             let (topology, requests) = source_yield_fixture(response, Some(true), Some(incoming));
-            let error = qualify_fixture(&topology, &requests)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("requires separate approach and occupancy authority"),
+            let error = qualify_fixture(&topology, &requests).unwrap_err();
+            assert_eq!(
+                kind(&error),
+                ModelFault::ContinuationNeedsSeparateAuthority,
                 "{error}"
             );
+            // 说明文字给出各类义务的数量。
             assert!(
-                error.contains(&format!(
+                error.to_string().contains(&format!(
                     "approaching paths {approaching}, occupied paths 1"
                 )),
                 "{error}"
@@ -2920,26 +2919,26 @@ mod tests {
             sweep_surface: with_surface
                 .then(|| std::array::from_fn(|_| vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])),
         };
-        for (plans, reason) in [
+        for (plans, expected) in [
             (
                 vec![replacement("path-a", true)],
-                "missing full-network replacement",
+                ModelFault::ReplacementMissing,
             ),
             (
                 vec![replacement("path-a", true), replacement("path-a", true)],
-                "duplicate replacement",
+                ModelFault::ReplacementDuplicate,
             ),
             (
                 vec![replacement("path-a", true), replacement("extra", true)],
-                "replacement has no source maneuver",
+                ModelFault::ReplacementWithoutManeuver,
             ),
             (
                 vec![replacement("path-a", true), replacement("path-b", false)],
-                "missing source surface for published sweep",
+                ModelFault::SweepSurfaceMissing,
             ),
         ] {
             let error = validate_complete_replacements(&paths, &plans).unwrap_err();
-            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(kind(&error), expected, "{error}");
         }
         let plans = [replacement("path-b", true), replacement("path-a", true)];
         validate_complete_replacements(&paths, &plans).unwrap();

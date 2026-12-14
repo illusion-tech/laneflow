@@ -63,6 +63,12 @@ fn emit_with_gates(
     compile_network_lfca(traffic, &spatial, &internal)
 }
 
+fn mismatch_kind(result: Result<()>) -> CheckFault {
+    let error = result.unwrap_err();
+    let (kind, _) = error.check_fault().expect("published binding mismatch");
+    kind
+}
+
 #[test]
 fn valid_lfca_with_changed_signal_semantics_fails_the_original_source_check() {
     let (original, observation) = observe::capture_source(|| compile(NET, TLL));
@@ -71,11 +77,9 @@ fn valid_lfca_with_changed_signal_semantics_fails_the_original_source_check() {
     check(&original.topology.network_lfca).unwrap();
     let color = |xml: &str| xml.replace(r#"state="Gr""#, r#"state="rr""#);
     let wrong = compile(&color(NET), &color(TLL));
-    assert!(
-        check(&wrong.topology.network_lfca)
-            .unwrap_err()
-            .to_string()
-            .contains("phase states")
+    assert_eq!(
+        mismatch_kind(check(&wrong.topology.network_lfca)),
+        CheckFault::PublishedProgramMismatch
     );
     let swapped = NET
         .replace(r#"linkIndex="0""#, r#"linkIndex="second""#)
@@ -110,11 +114,9 @@ fn published_bindings_reject_an_extra_path_when_both_networks_have_no_gates() {
     assert_eq!(original.topology.counts.maneuver_gates, 0);
     assert_eq!(extra.topology.counts.maneuver_gates, 0);
     let revision = checked_revision(&extra.topology.network_lfca).unwrap();
-    assert!(
-        check_published_bindings(&output, &revision)
-            .unwrap_err()
-            .to_string()
-            .contains("path count")
+    assert_eq!(
+        mismatch_kind(check_published_bindings(&output, &revision)),
+        CheckFault::PublishedCountMismatch
     );
 }
 
@@ -133,19 +135,15 @@ fn each_gate_keeps_its_source_group_or_explicit_none() {
         second.signal_control.group_id()
     );
     std::mem::swap(&mut first.signal_control, &mut second.signal_control);
-    assert!(
-        check_bindings(&controlled_lir, &expected, &keys, &cuts)
-            .unwrap_err()
-            .to_string()
-            .contains("signal binding")
+    assert_eq!(
+        mismatch_kind(check_bindings(&controlled_lir, &expected, &keys, &cuts)),
+        CheckFault::PublishedSignalMismatch
     );
     let swapped = emit_with_gates(&expected, &source).unwrap();
     let swapped = checked_revision(&swapped.network_lfca).unwrap();
-    assert!(
-        check_published_bindings(&controlled_lir, &swapped)
-            .unwrap_err()
-            .to_string()
-            .contains("maneuver gate")
+    assert_eq!(
+        mismatch_kind(check_published_bindings(&controlled_lir, &swapped)),
+        CheckFault::PublishedGateMismatch
     );
 
     let mixed_net = NET.replace(r#" tl="J" linkIndex="1""#, "");
@@ -172,38 +170,30 @@ fn each_gate_keeps_its_source_group_or_explicit_none() {
         (&controlled_lir, &mixed_revision),
         (&mixed_lir, &controlled_revision),
     ] {
-        assert!(
-            check_published_bindings(lir, revision)
-                .unwrap_err()
-                .to_string()
-                .contains("maneuver gate")
+        assert_eq!(
+            mismatch_kind(check_published_bindings(lir, revision)),
+            CheckFault::PublishedGateMismatch
         );
     }
     let group = expected.signals.maneuver_gates[controlled_gate]
         .signal_control
         .clone();
     expected.signals.maneuver_gates[uncontrolled].signal_control = group.clone();
-    assert!(
-        check_bindings(&mixed_lir, &expected, &keys, &cuts)
-            .unwrap_err()
-            .to_string()
-            .contains("signal binding")
+    assert_eq!(
+        mismatch_kind(check_bindings(&mixed_lir, &expected, &keys, &cuts)),
+        CheckFault::PublishedSignalMismatch
     );
     expected.signals.maneuver_gates[uncontrolled].signal_control = SignalControl::None;
     expected.signals.maneuver_gates[controlled_gate].signal_control = SignalControl::None;
-    assert!(
-        check_bindings(&mixed_lir, &expected, &keys, &cuts)
-            .unwrap_err()
-            .to_string()
-            .contains("signal binding")
+    assert_eq!(
+        mismatch_kind(check_bindings(&mixed_lir, &expected, &keys, &cuts)),
+        CheckFault::PublishedSignalMismatch
     );
     expected.signals.maneuver_gates[controlled_gate].signal_control = group;
     expected.signals.maneuver_gates.remove(uncontrolled);
-    assert!(
-        check_bindings(&mixed_lir, &expected, &keys, &cuts)
-            .unwrap_err()
-            .to_string()
-            .contains("control anchor or path count")
+    assert_eq!(
+        mismatch_kind(check_bindings(&mixed_lir, &expected, &keys, &cuts)),
+        CheckFault::PublishedCountMismatch
     );
     assert!(
         emit_with_gates(&expected, &source)
@@ -299,19 +289,20 @@ fn distinct_transitions_keep_both_gate_bindings_in_published_lfca() {
         .clone();
     traffic.signals.maneuver_gates[internal_gate].signal_control = group;
     let keys = path_keys(&traffic).unwrap();
-    assert!(
-        check_bindings(&output, &traffic, &keys, &LaneCuts::default())
-            .unwrap_err()
-            .to_string()
-            .contains("signal binding")
+    assert_eq!(
+        mismatch_kind(check_bindings(
+            &output,
+            &traffic,
+            &keys,
+            &LaneCuts::default()
+        )),
+        CheckFault::PublishedSignalMismatch
     );
     let changed = emit_with_gates(&traffic, &base).unwrap();
     let changed = checked_revision(&changed.network_lfca).unwrap();
-    assert!(
-        check_published_bindings(&output, &changed)
-            .unwrap_err()
-            .to_string()
-            .contains("maneuver gate")
+    assert_eq!(
+        mismatch_kind(check_published_bindings(&output, &changed)),
+        CheckFault::PublishedGateMismatch
     );
 }
 
@@ -324,10 +315,9 @@ fn duplicate_gate_on_one_transition_is_rejected() {
     duplicate.id = "sumo:gate:duplicate".to_owned();
     traffic.signals.maneuver_gates.push(duplicate);
     let error = emit_with_gates(&traffic, &base).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("more than one gate at transition 1"),
+    assert_eq!(
+        error.model_fault().map(|(fault, _)| fault),
+        Some(crate::ModelFault::ManeuverGateRepeated),
         "{error}"
     );
 }
