@@ -378,8 +378,13 @@ fn pinned_signal_components_recover_through_executable_emission() {
             })
             .unwrap();
         let part = super::super::s1::clip_paths(&traffic, HashSet::from([path.id.as_str()]));
-        let error = run(&part).unwrap_err().to_string();
-        assert!(error.contains("DirectionDiscontinuity"), "{error}");
+        let error = run(&part).unwrap_err();
+        assert!(
+            error
+                .violations()
+                .contains(&crate::error::Violation::DirectionDiscontinuity),
+            "{error}"
+        );
     }
 }
 

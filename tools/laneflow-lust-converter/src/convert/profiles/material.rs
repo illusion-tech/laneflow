@@ -160,20 +160,35 @@ fn bind_rows(vtypes: &[SumoVType], rows: &[Row]) -> Result<Vec<VehicleProfile>> 
             .map_err(|e| invalid(ModelFault::MaterialGeometryInvalid, row.id, e))?;
         // 共用规范化入口已保证轴距和后悬之和不大于车长。固定材料另要求正的物理余量。
         let violation = if g.rear_overhang_mm == 0 {
-            Some("rear overhang must be positive")
+            Some((
+                ModelFault::MaterialRearOverhang,
+                "rear overhang must be positive",
+            ))
         } else if row.length_mm - g.rear_overhang_mm == g.wheelbase_mm {
-            Some("front overhang must be positive")
+            Some((
+                ModelFault::MaterialFrontOverhang,
+                "front overhang must be positive",
+            ))
         } else if i64::from(g.reference_height_mm) + i64::from(g.bottom_height_mm) <= 0 {
-            Some("ground clearance must be positive")
+            Some((
+                ModelFault::MaterialGroundClearance,
+                "ground clearance must be positive",
+            ))
         } else if g.max_steering_angle_rad == 0. {
-            Some("max steering angle must be positive")
+            Some((
+                ModelFault::MaterialSteeringAngle,
+                "max steering angle must be positive",
+            ))
         } else if g.max_steering_rate_rad_s == 0. {
-            Some("max steering rate must be positive")
+            Some((
+                ModelFault::MaterialSteeringRate,
+                "max steering rate must be positive",
+            ))
         } else {
             None
         };
-        if let Some(rule) = violation {
-            return Err(invalid(ModelFault::MaterialPhysicalMargin, row.id, rule));
+        if let Some((fault, rule)) = violation {
+            return Err(invalid(fault, row.id, rule));
         }
         Ok(Some(RoadVehicleGeometryInput::RigidTwoAxle(row.geometry)))
     })

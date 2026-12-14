@@ -320,11 +320,16 @@ fn a_cut_too_close_to_a_source_vertex_reports_its_vehicle() {
         "6786.88,5727.52 6794.68,5727.53 6806.88,5727.52",
     );
     let due = demand(&[("veh_000001", "west")]);
-    let error = convert_with_signals(&net, SIGNALS, &due)
-        .unwrap_err()
-        .to_string();
-    for detail in ["DegenerateSegment", "west_0", "7777", "veh_000001"] {
-        assert!(error.contains(detail), "{error}");
+    let error = convert_with_signals(&net, SIGNALS, &due).unwrap_err();
+    assert!(
+        error
+            .violations()
+            .contains(&crate::error::Violation::DegenerateSegment),
+        "{error}"
+    );
+    // 说明文字给出车道、切点和车辆。
+    for detail in ["west_0", "7777", "veh_000001"] {
+        assert!(error.to_string().contains(detail), "{error}");
     }
 }
 

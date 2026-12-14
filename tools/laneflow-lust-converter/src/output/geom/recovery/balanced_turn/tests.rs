@@ -223,7 +223,6 @@ fn partition_stop_preserves_the_retained_pool_and_remaining_review_slots() {
         sampling: Units(32_000_000),
         fit: Units(32_000_000),
     };
-    let reason = "budget_stopped: partitions";
     let error = balanced_candidates(&points, ends, &mut budget, &mut review, false).unwrap_err();
     assert_eq!(
         error.model_fault().map(|(fault, _)| fault),
@@ -238,7 +237,7 @@ fn partition_stop_preserves_the_retained_pool_and_remaining_review_slots() {
     assert!(!review.has_slots());
     for item in items {
         let obs = item.observation;
-        assert!(obs.shape_budget_stop.unwrap().contains(reason));
+        assert_eq!(obs.shape_budget_stop, Some(error.to_string()));
         assert!(obs.source_deviation.is_none());
         assert!(obs.candidate_fit_m.within(obs.reference_fit_m));
         assert!(obs.authored_fit_m.unwrap().within(obs.reference_fit_m));

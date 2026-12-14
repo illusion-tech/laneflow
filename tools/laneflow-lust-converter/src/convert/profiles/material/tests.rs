@@ -72,30 +72,44 @@ fn material_and_source_identity_fail_closed() {
 #[test]
 fn rejects_nonphysical_values_after_wire_quantization() {
     let src = source_rows();
-    // 同一类别下违反的是哪一条规则，由说明文字区分。
-    let check = |update: fn(&mut RigidTwoAxleGeometryInput), fault, rule: &str| {
+    let check = |update: fn(&mut RigidTwoAxleGeometryInput), fault| {
         let mut material = ROWS.to_vec();
         update(&mut material[1].geometry);
-        let error = rejected(&src, &material, fault, "passenger2a");
-        assert!(error.to_string().contains(rule), "{error}");
+        rejected(&src, &material, fault, "passenger2a");
+        material[1]
     };
-    let (margin, geometry) = (
-        ModelFault::MaterialPhysicalMargin,
-        ModelFault::MaterialGeometryInvalid,
+    check(
+        |g| g.rear_overhang_m = 0.000_4,
+        ModelFault::MaterialRearOverhang,
     );
-    check(|g| g.rear_overhang_m = 0.000_4, margin, "rear overhang");
-    check(|g| g.wheelbase_m = 3.601_9, margin, "front overhang");
-    check(|g| g.bottom_height_m = -0.319_9, margin, "ground clearance");
-    check(|g| g.width_m = 1., geometry, "width");
-    check(|g| g.wheelbase_m = f64::NAN, geometry, "wheelbase");
+    check(
+        |g| g.wheelbase_m = 3.601_9,
+        ModelFault::MaterialFrontOverhang,
+    );
+    check(
+        |g| g.bottom_height_m = -0.319_9,
+        ModelFault::MaterialGroundClearance,
+    );
     check(
         |g| g.max_steering_angle_rad = f64::MIN_POSITIVE,
-        margin,
-        "max steering angle",
+        ModelFault::MaterialSteeringAngle,
     );
     check(
         |g| g.max_steering_rate_rad_s = 0.,
-        margin,
-        "max steering rate",
+        ModelFault::MaterialSteeringRate,
     );
+    // 共用规范化入口拒绝的，由它指明字段。
+    for (update, field) in [
+        (
+            (|g| g.width_m = 1.) as fn(&mut RigidTwoAxleGeometryInput),
+            "width",
+        ),
+        (|g| g.wheelbase_m = f64::NAN, "wheelbase"),
+    ] {
+        let row = check(update, ModelFault::MaterialGeometryInvalid);
+        assert_eq!(
+            row.geometry.canonical(row.length_mm).unwrap_err().field(),
+            field
+        );
+    }
 }

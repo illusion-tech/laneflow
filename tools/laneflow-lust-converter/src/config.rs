@@ -103,14 +103,43 @@ impl std::str::FromStr for SourceShapeRecovery {
     }
 }
 
+/// 配置不成立的原因。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigFault {
+    #[error("source_dir must not be empty")]
+    SourceDirEmpty,
+    #[error("output_dir must not be empty")]
+    OutputDirEmpty,
+    #[error("output_dir must not contain '..' components: {}", .0.display())]
+    OutputDirHasParent(PathBuf),
+    #[error(
+        "output_dir must name a directory (filesystem root or '.' is not allowed): {}",
+        .0.display()
+    )]
+    OutputDirUnnamed(PathBuf),
+    #[error("converter config {} is not valid UTF-8", .0.display())]
+    NotUtf8(PathBuf),
+    /// 传入的 TOML 字节与生效的配置不一致。
+    #[error("config_toml_bytes does not match the LustConverterConfig passed to convert")]
+    BytesMismatch,
+    #[error("embedded rust-toolchain.toml lacks toolchain.channel")]
+    ToolchainChannelMissing,
+    /// 给出的转换器提交号与源码检出的 HEAD 不符。
+    #[error(
+        "converter_commit {supplied:?} does not match converter checkout HEAD {head:?} — \
+         fix the stale/typo value (build provenance must identify the actual source)"
+    )]
+    CommitMismatch { supplied: String, head: String },
+}
+
 impl LustConverterConfig {
     /// Validate required fields after TOML deserialize.
     pub fn validate(&self) -> Result<()> {
         if self.source_dir.as_os_str().is_empty() {
-            return Err(Error::Config("source_dir must not be empty".to_owned()));
+            return Err(ConfigFault::SourceDirEmpty.into());
         }
         if self.output_dir.as_os_str().is_empty() {
-            return Err(Error::Config("output_dir must not be empty".to_owned()));
+            return Err(ConfigFault::OutputDirEmpty.into());
         }
         // #253：output_dir 拒绝 `..` 组件——发布锚点按词法拼回尚不存在的
         // 缺失组件，含 `..` 的词法锚点与发布后的 canonical 路径必然不等
@@ -122,20 +151,14 @@ impl LustConverterConfig {
             .components()
             .any(|component| matches!(component, Component::ParentDir))
         {
-            return Err(Error::Config(format!(
-                "output_dir must not contain '..' components: {}",
-                self.output_dir.display()
-            )));
+            return Err(ConfigFault::OutputDirHasParent(self.output_dir.clone()).into());
         }
         // #253：文件系统根（`/`、`C:\` 等）与 `.` 没有文件名——锁/staging/
         // 备份会退化为 cwd 相对的 `.lock-output` 等路径，不同 cwd 启动的
         // 两个转换各持各锁却发布进同一目录，事务位置失去意义（rename 还
         // 可能跨文件系统）。fail-closed，请命名一个具体目录。
         if self.output_dir.file_name().is_none() {
-            return Err(Error::Config(format!(
-                "output_dir must name a directory (filesystem root or '.' is not allowed): {}",
-                self.output_dir.display()
-            )));
+            return Err(ConfigFault::OutputDirUnnamed(self.output_dir.clone()).into());
         }
         Ok(())
     }
@@ -162,12 +185,7 @@ pub fn load_config_with_bytes(path: &Path) -> Result<(LustConverterConfig, Vec<u
         path: path.to_path_buf(),
         source,
     })?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
-        Error::Config(format!(
-            "converter config {} is not valid UTF-8",
-            path.display()
-        ))
-    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| ConfigFault::NotUtf8(path.to_path_buf()))?;
     let config: LustConverterConfig = toml::from_str(text)?;
     config.validate()?;
     Ok((config, bytes))
@@ -177,7 +195,7 @@ pub fn load_config_with_bytes(path: &Path) -> Result<(LustConverterConfig, Vec<u
 mod tests {
     use std::path::PathBuf;
 
-    use super::LustConverterConfig;
+    use super::{ConfigFault, LustConverterConfig};
     use crate::Error;
 
     #[test]
@@ -246,7 +264,10 @@ mod tests {
         };
         let error = config.validate().expect_err("'..' must fail validation");
         match error {
-            Error::Config(message) => assert!(message.contains("'..'"), "{message}"),
+            Error::Config(fault) => assert_eq!(
+                fault,
+                ConfigFault::OutputDirHasParent(PathBuf::from("new/../out"))
+            ),
             other => panic!("unexpected error: {other}"),
         }
     }
@@ -271,9 +292,10 @@ mod tests {
                 Ok(()) => panic!("{output_dir:?} must fail validation"),
             };
             match error {
-                Error::Config(message) => {
-                    assert!(message.contains("must name a directory"), "{message}")
-                }
+                Error::Config(fault) => assert_eq!(
+                    fault,
+                    ConfigFault::OutputDirUnnamed(PathBuf::from(output_dir))
+                ),
                 other => panic!("unexpected error: {other}"),
             }
         }

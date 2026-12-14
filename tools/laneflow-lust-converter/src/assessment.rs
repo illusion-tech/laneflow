@@ -316,8 +316,30 @@ enum GroupResult {
     Rejected {
         code: RejectionCode,
         subjects: Vec<String>,
+        /// 编译器给出的诊断代码，按出现次序，不重复。
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        diagnostics: Vec<&'static str>,
         message: String,
     },
+}
+
+impl GroupResult {
+    fn rejected(error: &crate::Error) -> Self {
+        let (code, subjects) = error.rejection();
+        let mut diagnostics = Vec::new();
+        for diagnostic in error.compiler_diagnostics() {
+            let name = diagnostic.code().as_str();
+            if !diagnostics.contains(&name) {
+                diagnostics.push(name);
+            }
+        }
+        Self::Rejected {
+            code,
+            subjects,
+            diagnostics,
+            message: error.to_string(),
+        }
+    }
 }
 
 const DEVIATION_THRESHOLDS_MM: [(u32, &str); 4] = [
@@ -535,7 +557,7 @@ pub(crate) fn assess_network(
         lane_rows.push(lanes);
     }
     Ok(GroupAssessment {
-        format_version: "0.3",
+        format_version: "0.4",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -663,21 +685,12 @@ fn assess_group(
             },
             lanes,
         ),
-        Ok(Err(error)) => {
-            let (code, subjects) = error.rejection();
-            (
-                GroupResult::Rejected {
-                    code,
-                    subjects,
-                    message: error.to_string(),
-                },
-                LaneRows::default(),
-            )
-        }
+        Ok(Err(error)) => (GroupResult::rejected(&error), LaneRows::default()),
         Err(panic) => (
             GroupResult::Rejected {
                 code: RejectionCode::Unclassified,
                 subjects: Vec::new(),
+                diagnostics: Vec::new(),
                 message: format!(
                     "conversion panicked: {}",
                     panic
@@ -968,6 +981,22 @@ mod tests {
 
         // 结果与线程调度无关。
         assert_eq!(assess(false), enforced);
+    }
+
+    #[test]
+    fn a_compiler_rejection_lists_the_diagnostic_codes_it_carries() {
+        let bundle = laneflow_compiler::road_editing::CanonicalFrameInput::try_new("").unwrap_err();
+        let code = bundle.diagnostics()[0].code().as_str();
+        // 外层补充上下文不影响诊断代码。
+        let error = crate::Error::from(bundle).in_model_context(|inner| format!("group: {inner}"));
+        let row = serde_json::to_value(GroupResult::rejected(&error)).expect("row");
+        assert_eq!(row["code"], "LF-LUST-ROAD-EDITING-SOURCE");
+        assert_eq!(row["diagnostics"], serde_json::json!([code]));
+
+        // 不是编译器拒绝的，没有这一项。
+        let error = crate::CheckFault::ContactMissing.at(["m"], "no contact");
+        let row = serde_json::to_value(GroupResult::rejected(&error)).expect("row");
+        assert!(row.get("diagnostics").is_none(), "{row}");
     }
 
     #[test]

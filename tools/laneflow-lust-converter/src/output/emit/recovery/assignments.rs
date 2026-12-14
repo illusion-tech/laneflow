@@ -1135,20 +1135,16 @@ fn select_retained<T: Clone>(
             } else {
                 ModelFault::RecoveryPoolRejected
             };
-            return Err(reject(
-                fault,
-                &format!(
-                    "retained_pool_rejected: all {attempted} complete assignments failed; last trial: {error}"
-                ),
-            ));
+            let why = format!(
+                "retained_pool_rejected: all {attempted} complete assignments failed; last trial: {error}"
+            );
+            return Err(reject(fault, &why).caused_by(error));
         };
         if *total == MAX_ASSIGNMENTS {
-            return Err(reject(
-                ModelFault::AssignmentBudget,
-                &format!(
-                    "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain; last trial: {error}"
-                ),
-            ));
+            let why = format!(
+                "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain; last trial: {error}"
+            );
+            return Err(reject(ModelFault::AssignmentBudget, &why).caused_by(error));
         }
         if attempted == 1
             && matches!(

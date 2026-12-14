@@ -725,13 +725,9 @@ mod tests {
         review.budget = Units(0);
         review.append_branches(&mut items, || (vec![outside()], None));
         assert_eq!(items.len(), 1);
-        assert!(
-            items[0]
-                .observation
-                .shape_budget_stop
-                .as_ref()
-                .unwrap()
-                .contains("review_budget_stopped")
+        assert_eq!(
+            items[0].observation.shape_budget_stop,
+            Some(review_stopped().to_string())
         );
         review.remaining = 0;
         review.append_branches(&mut items, || panic!("no slots"));
@@ -863,20 +859,15 @@ mod tests {
         };
         let first = expanded(batches(), 10_000, direction).unwrap();
         assert_eq!(first.len(), 1);
-        assert!(
-            first[0]
-                .observation
-                .shape_budget_stop
-                .as_ref()
-                .unwrap()
-                .contains("sampling")
-        );
+        let stopped = expanded(batches(), 0, direction).unwrap_err();
         assert_eq!(
-            expanded(batches(), 0, direction)
-                .unwrap_err()
-                .model_fault()
-                .map(|(fault, _)| fault),
+            stopped.model_fault().map(|(fault, _)| fault),
             Some(crate::ModelFault::BudgetSampling)
+        );
+        // 有候选合格时，停止原因记在候选上。
+        assert_eq!(
+            first[0].observation.shape_budget_stop,
+            Some(stopped.to_string())
         );
         let strict = expanded(
             [(

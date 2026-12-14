@@ -143,7 +143,13 @@ fn shape_recovery_checks_the_crossing_road_outside_the_maneuver() {
         DUE,
         SourceShapeRecovery::Within50Cm,
     )
-    .expect_err("the disconnected crossing road C must also be checked")
-    .to_string();
-    assert!(error.contains("neighbor sumo:C_0: NewOverlap"), "{error}");
+    .expect_err("the disconnected crossing road C must also be checked");
+    let trial = error.cause().expect("last trial");
+    assert_eq!(
+        trial.check_fault(),
+        Some((CheckFault::RecoveredOverlapNew, vec!["sumo:B_0"])),
+        "{error}"
+    );
+    // 说明文字指明重叠的是哪条邻近车道。
+    assert!(trial.to_string().contains("neighbor sumo:C_0"), "{error}");
 }

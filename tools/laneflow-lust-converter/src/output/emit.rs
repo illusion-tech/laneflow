@@ -428,11 +428,8 @@ fn compile_graph(
         if let Some(plan) = geometry.arrival_programs {
             plan.record(&cuts, &bundle);
         }
-        CheckFault::CompilationRejected.because(cuts.compile_error(
-            &bundle,
-            arrivals,
-            &traffic.lane_graph.edges,
-        ))
+        let message = cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges);
+        CheckFault::CompilationRejected.diagnosed(bundle, message)
     })?;
     recovery::check_bindings(&output, traffic, geometry.keys, &cuts)?;
     let network_lfca = emit_lfca(&output)?;
@@ -1499,7 +1496,8 @@ fn diagnostics(bundle: &laneflow_compiler::DiagnosticBundle) -> String {
 
 impl From<laneflow_compiler::DiagnosticBundle> for Error {
     fn from(value: laneflow_compiler::DiagnosticBundle) -> Self {
-        CheckFault::RoadEditingSourceRejected.because(diagnostics(&value))
+        let message = diagnostics(&value);
+        CheckFault::RoadEditingSourceRejected.diagnosed(value, message)
     }
 }
 

@@ -195,11 +195,10 @@ fn each_gate_keeps_its_source_group_or_explicit_none() {
         mismatch_kind(check_bindings(&mixed_lir, &expected, &keys, &cuts)),
         CheckFault::PublishedCountMismatch
     );
+    let error = emit_with_gates(&expected, &source).unwrap_err();
     assert!(
-        emit_with_gates(&expected, &source)
-            .unwrap_err()
-            .to_string()
-            .contains("LF-COMP-MISSING-MANEUVER-GATE-COVERAGE")
+        error.has_diagnostic(laneflow_compiler::DiagnosticCode::MissingManeuverGateCoverage),
+        "{error}"
     );
 }
 

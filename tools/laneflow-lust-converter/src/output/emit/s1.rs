@@ -154,7 +154,10 @@ fn rejected(stage: &str, bundle: &DiagnosticBundle, path: &ManeuverPath) -> Valu
         }
     }
     json!({"status":status,"stage":stage,"diagnostics":bundle.diagnostics().iter().map(|d|
-        format!("{} {:?}: {:?}",d.code().as_str(),d.stable_key(),d.payload())).collect::<Vec<_>>()})
+        format!("{} {:?}: {:?}",d.code().as_str(),d.stable_key(),d.payload())).collect::<Vec<_>>(),
+        "codes":bundle.diagnostics().iter().map(|d|d.code().as_str()).collect::<Vec<_>>(),
+        "violations":bundle.diagnostics().iter().filter_map(|d|crate::error::Violation::of(d.payload()))
+            .map(|v|format!("{v:?}")).collect::<Vec<_>>()})
 }
 
 fn compile_path(
@@ -552,10 +555,9 @@ fn real_compiler_separates_seam_failure_from_geometry_prerequisite() {
     let admission = compile_path(traffic, path, &programs);
     assert_eq!(admission["status"], "target_check_not_completed");
     assert_eq!(admission["stage"], "compile");
-    assert!(
-        admission["diagnostics"]
-            .to_string()
-            .contains("DegenerateSegment"),
+    assert_eq!(
+        admission["violations"],
+        json!(["DegenerateSegment"]),
         "{admission}"
     );
 }

@@ -440,8 +440,13 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
         [0., a, a + d, a + 2. * d, 0.625, length].map(|x| [10000. + 3. * x, 0., 10000. + 4. * x]);
     let adjust = |action| knot::adjust(&points, &cuts, action, 1, |_, _| Some(())).unwrap();
     let (removed, _) = adjust(knot::Action::Remove);
-    let error = compile(removed.clone()).err().unwrap().to_string();
-    assert!(error.contains("DegenerateSegment"), "{error}");
+    let error = compile(removed.clone()).err().unwrap();
+    assert!(
+        error
+            .violations()
+            .contains(&crate::error::Violation::DegenerateSegment),
+        "{error}"
+    );
     let (aligned, edits) = adjust(knot::Action::AlignRun);
     let mut budget = Budget::default();
     let clamps = [None, unit([3.09, 0., 4.])];
@@ -533,8 +538,13 @@ fn arrival_adjustment_relocates_quantized_short_fragments_after_each_edit() {
     for u in [cuts[1], cuts[9]] {
         assert!(!knot::blocked(&partial, &cuts));
         assert!(matches!(knot::clearance(&partial, &cuts), knot::Clearance::Short(v, 1) if v == u));
-        let error = compile(partial.clone()).err().unwrap().to_string();
-        assert!(error.contains("DegenerateSegment"), "{error}");
+        let error = compile(partial.clone()).err().unwrap();
+        assert!(
+            error
+                .violations()
+                .contains(&crate::error::Violation::DegenerateSegment),
+            "{error}"
+        );
         partial.remove(1);
     }
 
