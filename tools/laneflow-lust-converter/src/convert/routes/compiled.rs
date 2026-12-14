@@ -444,8 +444,8 @@ impl<'a> Network<'a> {
         let class = profile.class();
         let lengths = self.revision.traffic().lane_lengths_millimetres();
         let roads = &record.road_edge_ids;
-        let fail = |index: usize, reason: &str| {
-            CheckFault::VehicleRouteUnresolved.at(
+        let fail_as = |fault: CheckFault, index: usize, reason: &str| {
+            fault.at(
                 [&record.vehicle_id],
                 format!(
                     "vehicle {:?}, road occurrence {index} {:?}: {reason}",
@@ -454,6 +454,7 @@ impl<'a> Network<'a> {
                 ),
             )
         };
+        let fail = |index, reason: &str| fail_as(CheckFault::VehicleRouteUnresolved, index, reason);
         let first = roads.first().ok_or_else(|| fail(0, "empty road route"))?;
         let mut arrived = HashMap::new();
         for &edge in self.roads.get(first.as_str()).into_iter().flatten() {
@@ -475,14 +476,19 @@ impl<'a> Network<'a> {
             }
         }
         if arrived.is_empty() {
-            return Err(fail(0, "no permitted departure lane"));
+            return Err(fail_as(
+                CheckFault::DepartureLaneForbidden,
+                0,
+                "no permitted departure lane",
+            ));
         }
         for (occurrence, road) in roads.iter().enumerate() {
             let next_road = roads.get(occurrence + 1);
             if let Some(dest) = next_road
                 && !self.connections.contains(&(road.as_str(), dest.as_str()))
             {
-                return Err(fail(
+                return Err(fail_as(
+                    CheckFault::RouteConnectionMissing,
                     occurrence,
                     &format!("missing source connection to {dest:?}"),
                 ));
@@ -671,22 +677,44 @@ impl<'a> Network<'a> {
                 }
             }
             if next.is_empty() {
-                let reason = if arrival_before_clearance {
-                    "requested arrival ends before there is enough room for conflict clearance"
+                let (fault, reason) = if arrival_before_clearance {
+                    (
+                        CheckFault::ArrivalBeforeClearance,
+                        "requested arrival ends before there is enough room for conflict clearance",
+                    )
                 } else if gate_before_clearance {
-                    "next gate is too close to clear the preceding conflict"
+                    (
+                        CheckFault::NextGateBeforeClearance,
+                        "next gate is too close to clear the preceding conflict",
+                    )
                 } else if missing_arrival {
-                    "missing verified arrival station mapping"
+                    (
+                        CheckFault::ArrivalStationUnmapped,
+                        "missing verified arrival station mapping",
+                    )
                 } else if unrepresented_rule {
-                    "class-specific crossing permission cannot be represented"
+                    (
+                        CheckFault::CrossingRuleUnrepresented,
+                        "class-specific crossing permission cannot be represented",
+                    )
                 } else if missing_material {
-                    "missing verified lane geometry or station mapping"
+                    (
+                        CheckFault::LaneChangeUnmapped,
+                        "missing verified lane geometry or station mapping",
+                    )
                 } else if next_road.is_none() {
-                    "no permitted path to the requested arrival cut"
+                    (
+                        CheckFault::ArrivalLaneUnreachable,
+                        "no permitted path to the requested arrival cut",
+                    )
                 } else {
-                    "no permitted transition to the next road"
+                    (
+                        CheckFault::RoadTransitionForbidden,
+                        "no permitted transition to the next road",
+                    )
                 };
-                return Err(fail(
+                return Err(fail_as(
+                    fault,
                     occurrence,
                     &format!("{reason} (arrival {position} mm)"),
                 ));
@@ -723,7 +751,7 @@ fn generated_route_ids(
     let mut generated = HashMap::new();
     let mut insert = |id: &str, edge| {
         if !internal(edge) || fragments.contains_key(&edge) {
-            return Err(CheckFault::CompiledRouteBindingInconsistent.at(
+            return Err(CheckFault::GeneratedEdgeMismatch.at(
                 [&id],
                 format!("generated interior edge {id:?} has the wrong role or identity"),
             ));
@@ -758,7 +786,7 @@ fn generated_route_ids(
             || part.to_m <= part.from_m
             || part.to_m > length
         {
-            return Err(CheckFault::CompiledRouteBindingInconsistent
+            return Err(CheckFault::SourceFragmentInvalid
                 .at([&id], format!("invalid source station interval for {id:?}")));
         }
         let edge = edge_ordinal(revision, id).ok_or_else(|| {
@@ -986,10 +1014,10 @@ mod tests {
             Ok(_) => panic!("replay must stay within the authored station domain"),
             Err(error) => error,
         };
-        assert!(
-            error
-                .to_string()
-                .contains("invalid source station interval")
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::SourceFragmentInvalid),
+            "{error}"
         );
 
         splice.source_parts.get_mut(":J1_0_0").expect("replay").to_m = 20.0;
@@ -1000,6 +1028,10 @@ mod tests {
             Ok(_) => panic!("an exterior edge cannot become a connector alias"),
             Err(error) => error,
         };
-        assert!(error.to_string().contains("wrong role or identity"));
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::GeneratedEdgeMismatch),
+            "{error}"
+        );
     }
 }

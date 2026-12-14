@@ -100,11 +100,11 @@ pub(super) fn propose<'a>(
         )
     });
     let candidates = candidates.as_ref().map_err(|e| {
-        mismatch(
-            CheckFault::RecoveredShapeRejected,
-            first,
-            &format!("paired turn: {e}"),
-        )
+        let fault = match e.rejection() {
+            (crate::RejectionCode::RecoveryBudget, _) => CheckFault::RecoveredShapeBudget,
+            _ => CheckFault::RecoveredShapeRejected,
+        };
+        mismatch(fault, first, &format!("paired turn: {e}"))
     })?;
     Ok((!candidates.is_empty()).then(|| Pool {
         ids,

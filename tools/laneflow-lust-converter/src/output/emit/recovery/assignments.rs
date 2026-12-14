@@ -210,17 +210,20 @@ fn select_component<'a>(
         component.failed.len(),
         component.failed
     );
-    let reject =
-        |why: &str| ModelFault::RecoveryComponentRejected.because(format!("{context}; {why}"));
+    let reject = |fault: ModelFault, why: &str| fault.because(format!("{context}; {why}"));
     let supported = |component: &Component<'_>| {
         let has_external = component.failed.iter().any(|id| !internal.contains(*id));
         let limited_to_pair =
             !has_external && geometry.direction != GeometryDirectionProfile::Compact5Deg;
         if component.paths.is_empty() || (limited_to_pair && component.failed.len() > 2) {
-            return Err(reject("unsupported recovery component"));
+            return Err(reject(
+                ModelFault::RecoveryComponentUnsupported,
+                "unsupported recovery component",
+            ));
         }
         if component.failed.iter().any(|id| corridors.contains_key(id)) {
             return Err(reject(
+                ModelFault::RecoveryComponentUnsupported,
                 "component contains a shared road corridor requiring geometry recovery",
             ));
         }
@@ -252,14 +255,19 @@ fn select_component<'a>(
             if collected.contains_key(id) {
                 continue;
             }
-            let spatial = geometry
-                .curves
-                .get(id)
-                .ok_or_else(|| reject("missing spatial edge"))?;
+            let spatial = geometry.curves.get(id).ok_or_else(|| {
+                reject(
+                    ModelFault::RecoveryComponentRejected,
+                    "missing spatial edge",
+                )
+            })?;
             let clamps = [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)];
             let mut candidates = if internal.contains(id) {
                 if geometry.approaches.contains(id) {
-                    return Err(reject("internal approach geometry"));
+                    return Err(reject(
+                        ModelFault::RecoveryComponentRejected,
+                        "internal approach geometry",
+                    ));
                 }
                 let shape = (geometry.enable_shape && spatial.source_end_before_weld.is_none())
                     .then(|| {
@@ -325,7 +333,10 @@ fn select_component<'a>(
                     .iter()
                     .find(|e| e.id == id && e.road.is_some())
                 else {
-                    return Err(reject("external lane has no source road"));
+                    return Err(reject(
+                        ModelFault::RecoveryComponentRejected,
+                        "external lane has no source road",
+                    ));
                 };
                 // 与 LaneCuts::map_lane 使用同一批真实终点及该车道的声明长度。
                 let stations = arrival_fractions(lane, arrivals);
@@ -383,14 +394,18 @@ fn select_component<'a>(
                 if pool.candidates.is_empty()
                     && let Some(stop) = pool.stopped
                 {
-                    return Err(reject(&format!(
-                        "no qualified external-edge candidate for {id:?}: {stop}"
-                    )));
+                    return Err(reject(
+                        ModelFault::RecoveryCandidateBudget,
+                        &format!("no qualified external-edge candidate for {id:?}: {stop}"),
+                    ));
                 }
                 pool.candidates
             };
             if candidates.is_empty() {
-                return Err(reject(&format!("no qualified candidate for {id:?}")));
+                return Err(reject(
+                    ModelFault::RecoveryCandidateMissing,
+                    &format!("no qualified candidate for {id:?}"),
+                ));
             }
             // 首批只替换没有任何原合格程序的边。存在原合格程序时，完整保留其顺序与选择。
             if candidates
@@ -441,14 +456,17 @@ fn select_component<'a>(
                     || !original.paths.is_subset(&component.paths)
                     || !original.groups.is_subset(&component.groups)
                 {
-                    return Err(reject("incomplete original neighbor component"));
+                    return Err(reject(
+                        ModelFault::RecoveryComponentRejected,
+                        "incomplete original neighbor component",
+                    ));
                 }
                 Ok(original)
             },
             |original, pools| {
                 supported(&original)?;
-                qualification.select(strict, original, pools, |why| {
-                    reject(&format!("strict neighbor {}: {why}", pools[0].0))
+                qualification.select(strict, original, pools, |fault, why| {
+                    reject(fault, &format!("strict neighbor {}: {why}", pools[0].0))
                 })
             },
         )?;
@@ -460,15 +478,19 @@ fn select_component<'a>(
         });
     let retry = mixed.then(|| component.clone());
     let mut pools = collected.into_iter().collect::<Vec<_>>();
-    let primary = qualification.select(geometry, component, &pools, |why| {
+    let primary = qualification.select(geometry, component, &pools, |fault, why| {
         if expanded.is_empty() {
-            reject(why)
+            reject(fault, why)
         } else if !followers.is_empty() {
-            reject(&format!("paired internal recovery {followers:?}: {why}"))
+            reject(
+                fault,
+                &format!("paired internal recovery {followers:?}: {why}"),
+            )
         } else {
-            reject(&format!(
-                "original pool empty on {expanded:?}; source shape recovery: {why}"
-            ))
+            reject(
+                fault,
+                &format!("original pool empty on {expanded:?}; source shape recovery: {why}"),
+            )
         }
     });
     let (component, error) = match (retry, primary) {
@@ -490,32 +512,44 @@ fn select_component<'a>(
             shape::branch_ends(&geometry.full_traffic.maneuver_paths, &expanded).get(id)
     {
         if qualification.budget.used == MAX_ASSIGNMENTS {
-            return Err(reject(&format!(
-                "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, branch endpoint recovery remains unvisited; {error}"
-            )));
+            return Err(reject(
+                ModelFault::AssignmentBudget,
+                &format!(
+                    "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, branch endpoint recovery remains unvisited; {error}"
+                ),
+            ));
         }
         let (_, pool) = pools
             .iter_mut()
             .find(|(key, _)| *key == id)
-            .ok_or_else(|| reject("missing branch candidate pool"))?;
+            .ok_or_else(|| {
+                reject(
+                    ModelFault::RecoveryComponentRejected,
+                    "missing branch candidate pool",
+                )
+            })?;
         let (extra, stop) = retry.candidates(
             &geometry.curves[id].centerline.points,
             [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
             sides,
             pool,
         );
-        let failure = |why: &str| {
+        let failure = |fault: ModelFault, why: &str| {
             let reason = stop.as_ref().map(|s| format!("; {s}")).unwrap_or_default();
-            reject(&format!(
-                "branch endpoint recovery: {why}{reason}; original: {error}"
-            ))
+            reject(
+                fault,
+                &format!("branch endpoint recovery: {why}{reason}; original: {error}"),
+            )
         };
         if !extra.is_empty() {
             *pool = extra;
             return qualification.select(geometry, component, &pools, failure);
         }
         if stop.is_some() {
-            return Err(failure("no additional endpoint candidate"));
+            return Err(failure(
+                ModelFault::RecoveryCandidateBudget,
+                "no additional endpoint candidate",
+            ));
         }
         return Err(error);
     }
@@ -536,9 +570,12 @@ fn select_component<'a>(
             continue;
         };
         if search.budget.used == MAX_ASSIGNMENTS {
-            return Err(reject(&format!(
-                "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, paired internal recovery remains unvisited; {error}"
-            )));
+            return Err(reject(
+                ModelFault::AssignmentBudget,
+                &format!(
+                    "assignment_budget_stopped: tried {MAX_ASSIGNMENTS}/{MAX_ASSIGNMENTS} complete assignments, paired internal recovery remains unvisited; {error}"
+                ),
+            ));
         }
         install_pair(pair, &mut paired_pools, &mut optional);
     }
@@ -562,10 +599,13 @@ fn select_component<'a>(
                 violations: &[],
                 budget,
             };
-            qualification.select(geometry, extended, pools, |why| {
-                reject(&format!(
-                    "paired internal recovery after source shape rejection {followers:?}: {why}"
-                ))
+            qualification.select(geometry, extended, pools, |fault, why| {
+                reject(
+                    fault,
+                    &format!(
+                        "paired internal recovery after source shape rejection {followers:?}: {why}"
+                    ),
+                )
             })
         },
     )
@@ -975,16 +1015,11 @@ pub(super) fn qualify_joint<'a>(
         followers: &BTreeMap::new(),
         violations: &trial.violations,
     };
-    qualify.select(geometry, component, &trial.pools, |why| {
-        ModelFault::StrictBranchRejected
-            .because(format!(
-                "strict branch recovery {:?}: {why}",
-                trial.violations
-            ))
-            .rejected(
-                crate::RejectionCode::RecoveryExhausted,
-                std::iter::empty::<String>(),
-            )
+    qualify.select(geometry, component, &trial.pools, |fault, why| {
+        fault.because(format!(
+            "strict branch recovery {:?}: {why}",
+            trial.violations
+        ))
     })
 }
 
@@ -996,7 +1031,7 @@ impl<'a> Qualification<'a, '_> {
         geometry: EdgeGeometry<'_>,
         component: Component<'a>,
         pools: &[(&str, Vec<geom::recovery::Candidate>)],
-        reject: impl Fn(&str) -> Error,
+        reject: impl Fn(ModelFault, &str) -> Error,
     ) -> Result<BTreeMap<String, geom::recovery::Candidate>> {
         self.budget.stop = Stop::Other;
         let mut compile = graph::prepare(
@@ -1027,15 +1062,18 @@ fn select_retained<T: Clone>(
     pools: &[(&str, Vec<T>)],
     followers: &BTreeMap<&str, &str>,
     budget: &mut AssignmentBudget,
-    reject: impl Fn(&str) -> Error,
+    reject: impl Fn(ModelFault, &str) -> Error,
     mut compile: impl FnMut(&[(&str, &T)]) -> Result<Vec<u8>>,
 ) -> Result<BTreeMap<String, T>> {
     budget.stop = Stop::Other;
     let total = &mut budget.used;
     if *total >= MAX_ASSIGNMENTS {
-        return Err(reject(&format!(
-            "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain"
-        )));
+        return Err(reject(
+            ModelFault::AssignmentBudget,
+            &format!(
+                "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain"
+            ),
+        ));
     }
     // 两条内边共享一个枚举位。地理方向由候选记录，轮换顺序按边 ID。
     let mut positions = Vec::with_capacity(pools.len());
@@ -1045,7 +1083,12 @@ fn select_retained<T: Clone>(
             let j = pools[..i]
                 .iter()
                 .position(|(k, v)| *k == leader && v.len() == pool.len())
-                .ok_or_else(|| reject("incomplete paired candidate pool"))?;
+                .ok_or_else(|| {
+                    reject(
+                        ModelFault::RecoveryComponentRejected,
+                        "incomplete paired candidate pool",
+                    )
+                })?;
             positions.push(positions[j]);
         } else {
             positions.push(sizes.len());
@@ -1055,6 +1098,8 @@ fn select_retained<T: Clone>(
     let mut indices = vec![0; sizes.len()];
     let mut by_rank_sum = false;
     let mut attempted = 0;
+    // 有赋值因核对用完额度而没有结论。全部赋值都被拒也不算搜索穷尽。
+    let mut undecided = false;
     loop {
         attempted += 1;
         *total += 1;
@@ -1069,6 +1114,7 @@ fn select_retained<T: Clone>(
                 budget.stop = Stop::VerificationFailed;
                 if compile(&choices)? != trial || compile(&choices)? != trial {
                     return Err(reject(
+                        ModelFault::RecoveryResultUnstable,
                         "component LFCA changed on qualification or verification",
                     ));
                 }
@@ -1080,17 +1126,29 @@ fn select_retained<T: Clone>(
             }
             Err(error) => error,
         };
+        undecided |= error.rejection().0 == crate::RejectionCode::RecoveryBudget;
         // 两种次序的最后一项都是全部索引取最大值。
         let Some(i) = (0..sizes.len()).rev().find(|&i| indices[i] + 1 < sizes[i]) else {
             budget.stop = Stop::PoolRejected;
-            return Err(reject(&format!(
-                "retained_pool_rejected: all {attempted} complete assignments failed; last trial: {error}"
-            )));
+            let fault = if undecided {
+                ModelFault::RecoveryPoolUndecided
+            } else {
+                ModelFault::RecoveryPoolRejected
+            };
+            return Err(reject(
+                fault,
+                &format!(
+                    "retained_pool_rejected: all {attempted} complete assignments failed; last trial: {error}"
+                ),
+            ));
         };
         if *total == MAX_ASSIGNMENTS {
-            return Err(reject(&format!(
-                "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain; last trial: {error}"
-            )));
+            return Err(reject(
+                ModelFault::AssignmentBudget,
+                &format!(
+                    "assignment_budget_stopped: tried {total}/{MAX_ASSIGNMENTS} complete assignments, unvisited combinations remain; last trial: {error}"
+                ),
+            ));
         }
         if attempted == 1
             && matches!(

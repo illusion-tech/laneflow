@@ -71,12 +71,18 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   （`LF-LUST-SOURCE-DOCUMENT`、`LF-LUST-SOURCE-NUMBER`），来源路网、信号和车辆不符合
   转换器的约定（`LF-LUST-SOURCE-TOPOLOGY`、`LF-LUST-SOURCE-SIGNAL`、
   `LF-LUST-SOURCE-DEMAND`），接点保不住来源站位（`LF-LUST-ATTACHMENT-UNAVAILABLE`），
-  局部试编的选择不成立（`LF-LUST-TRIAL-SELECTION`），形状恢复用完搜索额度
-  （`LF-LUST-RECOVERY-BUDGET`），发布的连接没有通过路面与扫掠核验
-  （`LF-LUST-CONNECTOR-CERTIFICATION`），以及转换器自身的一致性检查
-  （`LF-LUST-CONVERTER-INVARIANT`）。固定来源上没有来源组因这些类别被拒。
+  局部试编的选择不成立（`LF-LUST-TRIAL-SELECTION`），发布的连接没有通过路面与扫掠核验
+  （`LF-LUST-CONNECTOR-CERTIFICATION`），以及转换器自身的一致性检查没有通过或调用方式
+  不成立（`LF-LUST-CONVERTER-INVARIANT`），例如把不同次转换的 LFCA、清单和路线目录混在
+  一起读取。固定来源上没有来源组因这些类别被拒。
   `convert` 的输出目录不可用，或制品没有完整写入时，类别是
   `LF-LUST-OUTPUT-TRANSACTION`；`assess-groups` 不写输出目录，不会得到这个类别。
+- 形状恢复没有取得合格几何时有两个类别。`LF-LUST-RECOVERY-EXHAUSTED` 表示已取得的候选
+  都没有通过核对、没有候选，或这组车道不在恢复范围内。`LF-LUST-RECOVERY-BUDGET` 表示
+  候选搜索、组合试编或邻近核对用完了额度，还有组合没有试到或没有结论，不能据此断定
+  没有合格的几何。车道本身发不出几何、恢复也没有成功的，仍记为
+  `LF-LUST-LANE-NOT-EMITTABLE`。固定来源上，沿用来源路口几何核查时，有 793 组是前一类、
+  21 组是后一类；重新生成路口几何时没有来源组是后一类。
 
 - `lanes` 是外部车道的独立校验。转换成功的来源组从制品读回每条外部车道的发布点列，
   与来源折线比较，不依赖生成这些点列的代码。它给出读回的车道数、发布几何离来源的

@@ -89,10 +89,13 @@ fn missing_vehicle_geometry_blocks_publication_and_allows_the_road_survey() {
     };
     let error =
         convert(TopologyConvertOptions::default()).expect_err("missing geometry must reject LFCA");
-    assert!(
-        error
-            .to_string()
-            .contains("passenger1: missing laneflow.geometry.configuration")
+    assert_eq!(
+        error.model_fault(),
+        Some((
+            crate::ModelFault::VehicleGeometryMissing,
+            vec!["sumo:passenger1"]
+        )),
+        "{error}"
     );
     let survey = convert(TopologyConvertOptions {
         emit_infeasibility_report: true,
@@ -142,9 +145,11 @@ fn declared_length_beyond_catastrophe_ceiling_fails_closed() {
         &TopologyConvertOptions::default(),
     )
     .expect_err("catastrophic declared length must fail closed");
-    let message = error.to_string();
-    assert!(message.contains("declared length"), "{message}");
-    assert!(message.contains("west_0"), "{message}");
+    assert_eq!(
+        error.model_fault(),
+        Some((crate::ModelFault::LaneLengthDiverges, vec!["sumo:west_0"])),
+        "{error}"
+    );
 }
 
 #[test]

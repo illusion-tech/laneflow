@@ -156,12 +156,9 @@ fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
         )
         .is_none()
     );
-    assert!(
-        budget
-            .stopped
-            .unwrap()
-            .to_string()
-            .contains("source bearing mesh (Sampling")
+    assert_eq!(
+        budget.stopped.unwrap().cause(),
+        ("source bearing mesh", Resource::Sampling)
     );
 }
 
@@ -293,8 +290,10 @@ fn arrival_adjustment_keeps_a_clear_pool_and_stops_before_unfunded_work() {
         .take(Resource::Attempts, Resource::Attempts.limit())
         .unwrap();
     assert!(try_cut(20.73 / 52.42, &mut exhausted).is_none());
-    let stop = exhausted.reported_stop().unwrap().to_string();
-    assert!(stop.contains("arrival knot adjustment") && stop.contains("Attempts"));
+    assert_eq!(
+        exhausted.reported_stop().unwrap().cause(),
+        ("arrival knot adjustment", Resource::Attempts)
+    );
 }
 
 #[test]
@@ -604,7 +603,7 @@ fn exhausted_fit_retains_only_the_fully_checked_prefix() {
     );
     assert_eq!(pool.len(), 1);
     let stopped = budget.stopped.unwrap();
-    assert!(stopped.to_string().contains("Distance"));
+    assert_eq!(stopped.cause().1, Resource::Distance);
     assert!(budget.take(Resource::Sampling, 1).is_none());
 }
 

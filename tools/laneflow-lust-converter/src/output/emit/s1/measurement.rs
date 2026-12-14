@@ -1,7 +1,7 @@
 //! #1093：固定真实输入的串行研究计时入口；包含候选诊断，排除全网准备。
 
 use super::*;
-use crate::output::geom::ClampSource;
+use crate::ClampSource;
 
 fn source_value(source: &Option<ClampSource>) -> Value {
     match source {

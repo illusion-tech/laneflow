@@ -172,13 +172,9 @@ impl StrictJoint {
                 }
             }
             if mutable.is_empty() {
-                return Err(ModelFault::StrictBranchRejected.because(format!(
+                return Err(ModelFault::RecoveryPoolRejected.because(format!(
                     "strict branch recovery {pair:?}: retained_pool_rejected: no alternative strict program"
-                ))
-                .rejected(
-                    crate::RejectionCode::RecoveryExhausted,
-                    std::iter::empty::<String>(),
-                ));
+                )));
             }
             issues.push(mutable);
         }

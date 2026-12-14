@@ -476,7 +476,7 @@ fn identity<'a>(
         .find_map(|f| std::str::from_utf8(f.value_bytes()).ok().map(str::to_owned))
         .ok_or_else(|| {
             mismatch_in(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedIdentityMismatch,
                 "compiled identity",
                 &format!("{tag:?}"),
             )
@@ -490,7 +490,7 @@ fn signal_group(
         laneflow_compiler::CanonicalSignalControl::Group(group) => Ok(Some(group)),
         laneflow_compiler::CanonicalSignalControl::None => Ok(None),
         _ => Err(mismatch_in(
-            CheckFault::PublishedBindingMismatch,
+            CheckFault::PublishedSignalMismatch,
             "maneuver gate",
             "signal control kind",
         )),
@@ -509,7 +509,7 @@ pub(super) fn check_bindings(
         || lir.maneuver_paths().len() != traffic.maneuver_paths.len()
     {
         return Err(mismatch_in(
-            CheckFault::PublishedBindingMismatch,
+            CheckFault::PublishedCountMismatch,
             "network",
             "control anchor or path count",
         ));
@@ -529,7 +529,7 @@ pub(super) fn check_bindings(
     let first_transitions = first_gate_transitions(&traffic.signals.maneuver_gates)?;
     if lir.maneuver_gates().len() != traffic.signals.maneuver_gates.len() {
         return Err(mismatch_in(
-            CheckFault::PublishedBindingMismatch,
+            CheckFault::PublishedCountMismatch,
             "network",
             "maneuver gate count",
         ));
@@ -550,10 +550,10 @@ pub(super) fn check_bindings(
     for path in lir.maneuver_paths() {
         let movement = lir
             .movement(path.movement())
-            .ok_or_else(|| mismatch_in(CheckFault::PublishedBindingMismatch, "path", "movement"))?;
+            .ok_or_else(|| mismatch_in(CheckFault::PublishedPathMismatch, "path", "movement"))?;
         let junction = lir
             .junction(movement.junction())
-            .ok_or_else(|| mismatch_in(CheckFault::PublishedBindingMismatch, "path", "junction"))?;
+            .ok_or_else(|| mismatch_in(CheckFault::PublishedPathMismatch, "path", "junction"))?;
         let key = (
             identity(junction.identity_fields(), FieldTag::JunctionKey)?,
             identity(movement.identity_fields(), FieldTag::MovementKey)?,
@@ -561,7 +561,7 @@ pub(super) fn check_bindings(
         );
         let source = paths
             .remove(&key)
-            .ok_or_else(|| mismatch(CheckFault::PublishedBindingMismatch, &key.2, "path owner"))?;
+            .ok_or_else(|| mismatch(CheckFault::PublishedPathMismatch, &key.2, "path owner"))?;
         let expected = std::iter::once(edge_key(&source.entry_edge_id))
             .chain(source.internal_edge_ids.iter().map(|i| edge_key(i)))
             .chain(std::iter::once(cuts.head_key(&source.exit_edge_id)));
@@ -571,18 +571,14 @@ pub(super) fn check_bindings(
             .map(|&e| {
                 lir.lane_edge(e)
                     .ok_or_else(|| {
-                        mismatch(
-                            CheckFault::PublishedBindingMismatch,
-                            &source.id,
-                            "path edge",
-                        )
+                        mismatch(CheckFault::PublishedPathMismatch, &source.id, "path edge")
                     })
                     .and_then(|e| identity(e.identity_fields(), FieldTag::LaneEdgeKey))
             })
             .collect::<Result<Vec<_>>>()?;
         if !actual.into_iter().eq(expected) {
             return Err(mismatch(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedPathMismatch,
                 &source.id,
                 "complete path",
             ));
@@ -590,7 +586,7 @@ pub(super) fn check_bindings(
         for &ordinal in path.maneuver_gates() {
             let gate = lir.maneuver_gate(ordinal).ok_or_else(|| {
                 mismatch(
-                    CheckFault::PublishedBindingMismatch,
+                    CheckFault::PublishedGateMismatch,
                     &source.id,
                     "maneuver gate",
                 )
@@ -600,29 +596,25 @@ pub(super) fn check_bindings(
                 .remove(&(source.id.as_str(), transition))
                 .ok_or_else(|| {
                     mismatch(
-                        CheckFault::PublishedBindingMismatch,
+                        CheckFault::PublishedGateMismatch,
                         &source.id,
                         "gate transition",
                     )
                 })?;
             let key = maneuver_gate_key(first_transitions[source.id.as_str()], transition);
-            let stop = lir.stop_line(gate.stop_line()).ok_or_else(|| {
-                mismatch(CheckFault::PublishedBindingMismatch, &g.id, "stop line")
-            })?;
+            let stop = lir
+                .stop_line(gate.stop_line())
+                .ok_or_else(|| mismatch(CheckFault::PublishedGateMismatch, &g.id, "stop line"))?;
             let source_stop = stops.get(g.stop_line_id.as_str()).ok_or_else(|| {
-                mismatch(
-                    CheckFault::PublishedBindingMismatch,
-                    &g.id,
-                    "source stop line",
-                )
+                mismatch(CheckFault::PublishedGateMismatch, &g.id, "source stop line")
             })?;
-            let edge = lir.lane_edge(stop.lane_edge()).ok_or_else(|| {
-                mismatch(CheckFault::PublishedBindingMismatch, &g.id, "stop edge")
-            })?;
+            let edge = lir
+                .lane_edge(stop.lane_edge())
+                .ok_or_else(|| mismatch(CheckFault::PublishedGateMismatch, &g.id, "stop edge"))?;
             let group = signal_group(gate.signal_control())?
                 .map(|id| {
                     let group = lir.signal_group(id).ok_or_else(|| {
-                        mismatch(CheckFault::PublishedBindingMismatch, &g.id, "group")
+                        mismatch(CheckFault::PublishedSignalMismatch, &g.id, "group")
                     })?;
                     identity(group.identity_fields(), FieldTag::SignalGroupKey)
                 })
@@ -637,7 +629,7 @@ pub(super) fn check_bindings(
                 || group != g.signal_control.group_id().map(id_key)
             {
                 return Err(mismatch(
-                    CheckFault::PublishedBindingMismatch,
+                    CheckFault::PublishedSignalMismatch,
                     &g.id,
                     "signal binding",
                 ));
@@ -646,7 +638,7 @@ pub(super) fn check_bindings(
     }
     if !paths.is_empty() || !gates.is_empty() {
         return Err(mismatch_in(
-            CheckFault::PublishedBindingMismatch,
+            CheckFault::PublishedCountMismatch,
             "network",
             "remaining path or gate",
         ));
@@ -675,7 +667,7 @@ fn check_controllers(output: &CompilationOutput, traffic: &TrafficPackage) -> Re
         || groups.len() != traffic.signals.groups.len()
     {
         return Err(mismatch_in(
-            CheckFault::PublishedBindingMismatch,
+            CheckFault::PublishedCountMismatch,
             "network",
             "controller or group count",
         ));
@@ -684,7 +676,7 @@ fn check_controllers(output: &CompilationOutput, traffic: &TrafficPackage) -> Re
         let id = identity(c.identity_fields(), FieldTag::SignalControllerKey)?;
         let source = expected
             .get(&id)
-            .ok_or_else(|| mismatch(CheckFault::PublishedBindingMismatch, &id, "controller"))?;
+            .ok_or_else(|| mismatch(CheckFault::PublishedProgramMismatch, &id, "controller"))?;
         let expected_groups = source
             .group_ids
             .iter()
@@ -700,21 +692,21 @@ fn check_controllers(output: &CompilationOutput, traffic: &TrafficPackage) -> Re
             || c.phases().len() != source.phases.len()
         {
             return Err(mismatch(
-                CheckFault::PublishedBindingMismatch,
+                CheckFault::PublishedProgramMismatch,
                 &id,
                 "controller program",
             ));
         }
         for (&ordinal, phase) in c.phases().iter().zip(&source.phases) {
             let actual = lir.signal_phase(ordinal).ok_or_else(|| {
-                mismatch(CheckFault::PublishedBindingMismatch, &phase.id, "phase")
+                mismatch(CheckFault::PublishedProgramMismatch, &phase.id, "phase")
             })?;
             let name = identity(actual.identity_fields(), FieldTag::PhaseKey)?;
             if with_prefix(&id) + &name != token(bare(&phase.id))
                 || actual.duration_ms() != phase.duration_ms
             {
                 return Err(mismatch(
-                    CheckFault::PublishedBindingMismatch,
+                    CheckFault::PublishedProgramMismatch,
                     &phase.id,
                     "phase order or duration",
                 ));
@@ -727,14 +719,14 @@ fn check_controllers(output: &CompilationOutput, traffic: &TrafficPackage) -> Re
             for state in actual.states() {
                 let group = groups.get(&state.signal_group()).ok_or_else(|| {
                     mismatch(
-                        CheckFault::PublishedBindingMismatch,
+                        CheckFault::PublishedProgramMismatch,
                         &phase.id,
                         "phase group",
                     )
                 })?;
                 if states.remove(group) != Some(state.aspect()) {
                     return Err(mismatch(
-                        CheckFault::PublishedBindingMismatch,
+                        CheckFault::PublishedProgramMismatch,
                         &phase.id,
                         "group aspect",
                     ));
@@ -742,7 +734,7 @@ fn check_controllers(output: &CompilationOutput, traffic: &TrafficPackage) -> Re
             }
             if !states.is_empty() {
                 return Err(mismatch(
-                    CheckFault::PublishedBindingMismatch,
+                    CheckFault::PublishedProgramMismatch,
                     &phase.id,
                     "missing phase group",
                 ));

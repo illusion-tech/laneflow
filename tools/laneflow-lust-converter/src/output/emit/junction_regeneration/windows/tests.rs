@@ -69,8 +69,8 @@ fn rejects_new_windows_and_preserves_paired_source_axes() {
         },
     )]);
     let absent = BTreeMap::new();
-    assert!(require_coverage(&absent, &created, "lost source station coverage").is_ok());
-    assert!(require_coverage(&created, &absent, "added source station coverage").is_err());
+    assert!(require_coverage(&absent, &created, LOST).is_ok());
+    assert!(require_coverage(&created, &absent, ADDED).is_err());
 }
 
 #[test]
@@ -236,9 +236,10 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             let error = compile(direction, Some([0.05, 0.0]), &no_arrivals)
                 .err()
                 .expect("candidate introduced lane-change windows");
-            assert!(
-                error.to_string().contains("added source station coverage"),
-                "{error:?}"
+            assert_eq!(
+                error.model_fault().map(|(fault, _)| fault),
+                Some(crate::ModelFault::LaneChangeWindowAdded),
+                "{error}"
             );
             continue;
         }
@@ -267,9 +268,10 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 let error = compile(direction, Some(crop), arrivals)
                     .err()
                     .expect("lost source window");
-                assert!(
-                    error.to_string().contains("lost source station coverage"),
-                    "{error:?}"
+                assert_eq!(
+                    error.model_fault().map(|(fault, _)| fault),
+                    Some(crate::ModelFault::LaneChangeWindowLost),
+                    "{error}"
                 );
             }
         }

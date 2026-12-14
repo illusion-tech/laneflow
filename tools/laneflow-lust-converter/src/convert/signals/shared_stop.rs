@@ -102,11 +102,11 @@ fn shared_stop_requires_the_exact_source_lane_and_normalized_path() {
     );
     assert_eq!(permuted.phase_authority, expected.phase_authority);
     paths.remove(&through).unwrap();
-    assert!(
-        convert_signals(&network, &tll, &paths)
-            .unwrap_err()
-            .to_string()
-            .contains("no unique ManeuverPath")
+    let error = convert_signals(&network, &tll, &paths).unwrap_err();
+    assert_eq!(
+        error.model_fault().map(|(fault, _)| fault),
+        Some(crate::ModelFault::StopLineConnectionWithoutManeuver),
+        "{error}"
     );
 
     let mut neighbor = network.lane("west_0").unwrap().clone();

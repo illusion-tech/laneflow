@@ -306,7 +306,7 @@ impl<'a> Check<'a> {
             spend_order(&id, remaining, count.saturating_mul(2 * sort_levels + 2))?;
             let order = CrossingOrder::new(&mut lane.stations).ok_or_else(|| {
                 mismatch(
-                    CheckFault::RecoveredShapeRejected,
+                    CheckFault::RecoveredOrderUnproven,
                     &id,
                     "unproven order of crossings with different neighbors",
                 )
@@ -319,7 +319,7 @@ impl<'a> Check<'a> {
                 })
                 .map_err(|()| {
                     mismatch(
-                        CheckFault::RecoveredShapeRejected,
+                        CheckFault::RecoveredOrderReversed,
                         &id,
                         "crossing order reversed across neighbors",
                     )
@@ -575,10 +575,9 @@ mod tests {
             })
         ));
         let error = check(false).finish(&mut budget("a")).unwrap_err();
-        assert!(error.to_string().contains("crossing order reversed"));
         assert_eq!(
-            error.check_fault().map(|(fault, _)| fault),
-            Some(CheckFault::RecoveredShapeRejected)
+            error.check_fault(),
+            Some((CheckFault::RecoveredOrderReversed, vec!["a"]))
         );
         let mut mixed = check(true);
         for (neighbor, source, published) in [("x", 0.2, 0.4), ("y", 0.4, 0.2)] {
@@ -595,10 +594,9 @@ mod tests {
             );
         }
         let error = mixed.finish(&mut budget("a")).unwrap_err();
-        assert!(error.to_string().contains("z: crossing order reversed"));
         assert_eq!(
-            error.check_fault().map(|(fault, _)| fault),
-            Some(CheckFault::RecoveredShapeRejected)
+            error.check_fault(),
+            Some((CheckFault::RecoveredOrderReversed, vec!["z"]))
         );
     }
 

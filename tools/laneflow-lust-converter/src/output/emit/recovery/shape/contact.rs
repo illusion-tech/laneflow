@@ -267,11 +267,7 @@ impl Contacts {
                 }
                 let ids = [a.as_str(), b.as_str()];
                 let area = context.survey(ids, work).map_err(|e| {
-                    mismatch(
-                        CheckFault::RecoveredShapeRejected,
-                        a,
-                        &format!("contact with {b}: {e:?}"),
-                    )
+                    mismatch(proximity_fault(e), a, &format!("contact with {b}: {e:?}"))
                 })?;
                 self.add(ids, &area);
             }
@@ -298,7 +294,7 @@ impl Contacts {
                 let ids = [id.as_str(), other];
                 let fail = |e| {
                     mismatch(
-                        CheckFault::RecoveredShapeRejected,
+                        proximity_fault(e),
                         id,
                         &format!("contact with {other}: {e:?}"),
                     )
@@ -325,7 +321,7 @@ impl Contacts {
                 .fit(&context.traces[id.as_str()])
                 .map_err(|e| {
                     mismatch(
-                        CheckFault::RecoveredShapeRejected,
+                        proximity_fault(e),
                         &id,
                         &format!("contact correspondence: {e:?}"),
                     )

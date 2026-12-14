@@ -42,7 +42,7 @@ fn same_controlled_maneuver_with_a_three_and_a_half_degree_join_requires_compact
         .into_iter()
         .filter_map(|(id, outcome)| match outcome {
             observe::EdgeEmission::Emitted(program) => Some((id, program)),
-            observe::EdgeEmission::Failed(_) => None,
+            observe::EdgeEmission::Failed { .. } => None,
         })
         .collect::<BTreeMap<_, _>>();
     let straight = program_points(&programs[inner]);

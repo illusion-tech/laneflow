@@ -184,7 +184,7 @@ impl<'a> Branches<'a> {
                 .at([a, b], format!("{a}: neighbor {b}: ChangedMeetings"));
         }
         mismatch(
-            CheckFault::RecoveredShapeRejected,
+            proximity_fault(error),
             a,
             &format!("neighbor {b}: {error:?}"),
         )
@@ -307,7 +307,7 @@ fn compare(
         if error == proximity::Rejection::ChangedMeetings {
             CheckFault::BranchMeetingsChanged.at([a, b], format!("{a}: {reason}"))
         } else {
-            mismatch(CheckFault::RecoveredShapeRejected, a, &reason)
+            mismatch(proximity_fault(error), a, &reason)
         }
     })?;
     let ends = topology.anchors(owner, ids, &events);

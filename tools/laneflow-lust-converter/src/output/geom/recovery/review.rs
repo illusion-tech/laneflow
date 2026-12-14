@@ -871,11 +871,12 @@ mod tests {
                 .unwrap()
                 .contains("sampling")
         );
-        assert!(
+        assert_eq!(
             expanded(batches(), 0, direction)
                 .unwrap_err()
-                .to_string()
-                .contains("sampling")
+                .model_fault()
+                .map(|(fault, _)| fault),
+            Some(crate::ModelFault::BudgetSampling)
         );
         let strict = expanded(
             [(

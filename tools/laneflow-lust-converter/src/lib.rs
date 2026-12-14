@@ -9,6 +9,7 @@ mod catalog;
 mod check_fault;
 mod config;
 mod convert;
+mod curve_fault;
 mod error;
 mod lane_checks;
 mod model_fault;
@@ -26,6 +27,7 @@ pub use audit::{
 pub use catalog::read_route_catalog;
 pub use check_fault::CheckFault;
 pub use config::{DirectionProfile, SourceShapeRecovery};
+pub use curve_fault::{ClampSource, CurveFault, TangentSource};
 pub use error::Error;
 pub(crate) use error::Result;
 pub use model_fault::ModelFault;
@@ -69,6 +71,7 @@ pub fn verify_source(source_dir: &Path) -> Result<VerifiedSourceSet> {
 ///   pinned LuST source 集验证或消费期 TOCTOU 重校验失败。
 /// - `Error::XmlParse` / `Error::SourceContent`：来源文件解析失败。
 /// - `Error::Model`：来源内容不符合转换器的约定，或转换失败。
+/// - `Error::Curve`：车道的修复曲线不能发射。
 /// - `Error::Validation`：拓扑转换验收失败，或 publish 事务失败（含中断
 ///   恢复 fail-closed 与回滚不完整）。
 /// - `Error::Context`：外层给以上报错补充了上下文。

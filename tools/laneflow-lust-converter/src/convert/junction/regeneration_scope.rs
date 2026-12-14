@@ -409,14 +409,14 @@ fn index_paths<'src>(
                 connection.to_lane,
             );
             if !topology.path_by_connection.contains_key(&key) {
-                return Err(CheckFault::RegenerationScopeInconsistent
+                return Err(CheckFault::SourceConnectionUncovered
                     .because(format!("missing normalized source connection {key:?}")));
             }
             source_count += 1;
         }
     }
     if source_count != path_owners.len() || path_owners.len() != topology.path_by_connection.len() {
-        return Err(CheckFault::RegenerationScopeInconsistent.because(format!(
+        return Err(CheckFault::SourceConnectionUncovered.because(format!(
             "source coverage mismatch: {source_count} connections, {} normalized paths, {} connection bindings",
             path_owners.len(),
             topology.path_by_connection.len()
@@ -589,10 +589,10 @@ mod tests {
             .retain(|_, id| *id != omitted.id);
         let error = RegenerationScope::from_normalized(&network, &topology, &signals(), &arrivals)
             .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("missing normalized source connection")
+        assert_eq!(
+            error.check_fault().map(|(fault, _)| fault),
+            Some(CheckFault::SourceConnectionUncovered),
+            "{error}"
         );
     }
 

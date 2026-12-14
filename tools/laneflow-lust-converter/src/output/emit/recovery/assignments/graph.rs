@@ -9,7 +9,7 @@ pub(super) fn prepare<'a>(
     arrivals: &Arrivals,
     corridors: &Groups<'a>,
     component: Component<'a>,
-    reject: &impl Fn(&str) -> Error,
+    reject: &impl Fn(ModelFault, &str) -> Error,
 ) -> Result<impl FnMut(&RecoveryMode<'_>) -> Result<Vec<u8>>> {
     let build = move |mut component: Component<'a>| {
         let fixed = members(corridors, &component.edges);
@@ -19,7 +19,10 @@ pub(super) fn prepare<'a>(
         let part = component.clip(traffic);
         let local_groups = corridors::parallel_groups(&part.lane_graph.edges, geometry, arrivals)?;
         if members(&local_groups, &component.edges) != fixed {
-            return Err(reject("fixed corridor membership changed in the component"));
+            return Err(reject(
+                ModelFault::RecoveryComponentRejected,
+                "fixed corridor membership changed in the component",
+            ));
         }
         let control = if fixed_ids.is_empty() {
             None
@@ -86,7 +89,10 @@ pub(super) fn prepare<'a>(
             if let Some(before) = control {
                 let after = FixedGeometry::read(part, fixed_ids, &artifact, &cuts)?;
                 if before != &after {
-                    return Err(reject("fixed corridor geometry or handoff windows changed"));
+                    return Err(reject(
+                        ModelFault::RecoveryComponentRejected,
+                        "fixed corridor geometry or handoff windows changed",
+                    ));
                 }
             }
             if let Some(qualified) = extended {

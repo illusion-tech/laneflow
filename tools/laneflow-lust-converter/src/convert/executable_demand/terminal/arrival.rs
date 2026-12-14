@@ -142,10 +142,12 @@ fn originally_failed_external_lane_preserves_a_stop_and_a_required_handoff() {
     assert!(routes.values().all(|r| r.handoffs().len() == 1));
     super::assert_registration(&data, &source, "sumo:C_0");
     let denied = net.replace(r#"<lane id="B_0""#, r#"<lane id="B_0" changeLeft="bus""#);
-    let error = convert_with_signals(&denied, signals, &due)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("no permitted transition"), "{error}");
+    let error = convert_with_signals(&denied, signals, &due).unwrap_err();
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(crate::CheckFault::RoadTransitionForbidden),
+        "{error}"
+    );
 }
 
 #[test]

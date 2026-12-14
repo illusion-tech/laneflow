@@ -159,8 +159,8 @@ impl<'a> SourceWindowBaseline<'a> {
         published_cuts: &LaneCuts,
     ) -> Result<()> {
         let after = read(published, published_cuts, &self.affected, self.profiles)?;
-        require_coverage(&self.windows, &after, "lost source station coverage")
-            .and_then(|()| require_coverage(&after, &self.windows, "added source station coverage"))
+        require_coverage(&self.windows, &after, LOST)
+            .and_then(|()| require_coverage(&after, &self.windows, ADDED))
             .map_err(|error| {
                 error.rejected(
                     crate::RejectionCode::LaneChangeWindowChanged,
@@ -172,14 +172,30 @@ impl<'a> SourceWindowBaseline<'a> {
 
 type Windows<'a> = BTreeMap<[&'a str; 3], Coverage>;
 
-fn require_coverage(reference: &Windows<'_>, comparison: &Windows<'_>, reason: &str) -> Result<()> {
+/// 来源有、发布后缺失的换道窗口。
+const LOST: (ModelFault, &str) = (
+    ModelFault::LaneChangeWindowLost,
+    "lost source station coverage",
+);
+/// 来源没有、发布后多出的换道窗口。
+const ADDED: (ModelFault, &str) = (
+    ModelFault::LaneChangeWindowAdded,
+    "added source station coverage",
+);
+
+/// `comparison` 的换道窗口须覆盖 `reference` 的全部站位，否则按给出的类别报错。
+fn require_coverage(
+    reference: &Windows<'_>,
+    comparison: &Windows<'_>,
+    (fault, reason): (ModelFault, &str),
+) -> Result<()> {
     for (key @ [from, to, profile], expected) in reference {
         if comparison
             .get(key)
             .is_none_or(|actual| !actual.covers(expected))
         {
             return Err(invalid(
-                ModelFault::LaneChangeWindowDiffers,
+                fault,
                 from,
                 &format!("published lane-change window to {to:?} {reason} for {profile:?}"),
             ));
@@ -331,7 +347,7 @@ fn read<'a>(
             for target in targets {
                 let (to, target_domain) = by_edge.get(&target.edges()[1]).ok_or_else(|| {
                     invalid(
-                        ModelFault::LaneChangeWindowDiffers,
+                        ModelFault::LaneChangeWindowAdded,
                         from,
                         "LFCA lane-change target is outside the source sibling set",
                     )

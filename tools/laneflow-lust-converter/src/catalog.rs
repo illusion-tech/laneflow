@@ -125,8 +125,8 @@ pub fn read_route_catalog(
                 .because(format!("invalid population rank or vehicle id at {rank}")));
         }
         let arrival = &record.arrival;
-        let error = |reason: &str| {
-            CheckFault::RouteCatalogInvalid.at(
+        let error_as = |fault: CheckFault, reason: &str| {
+            fault.at(
                 [&record.vehicle_id, &record.route_id],
                 format!(
                     "population {rank} vehicle {:?}, route {:?}: {reason}",
@@ -134,6 +134,8 @@ pub fn read_route_catalog(
                 ),
             )
         };
+        let error = |reason: &str| error_as(CheckFault::RouteCatalogInvalid, reason);
+        let terminal_error = |reason: &str| error_as(CheckFault::RouteTerminalInvalid, reason);
         if record.source_file_ordinal >= 3
             || !ordinals.insert((record.source_file_ordinal, record.source_vehicle_ordinal))
         {
@@ -174,12 +176,16 @@ pub fn read_route_catalog(
         }
         let terminal_id = format!("sumo:{}", cut_key(&arrival.lane_id, arrival.position_mm));
         if terminals.get(record.route_id.as_str()).copied().flatten() != Some(&terminal_id) {
-            return Err(error(&format!("expected terminal cut {terminal_id:?}")));
+            return Err(terminal_error(&format!(
+                "expected terminal cut {terminal_id:?}"
+            )));
         }
-        let terminal =
-            edge_ordinal(revision, &terminal_id).ok_or_else(|| error("unknown terminal cut"))?;
+        let terminal = edge_ordinal(revision, &terminal_id)
+            .ok_or_else(|| terminal_error("unknown terminal cut"))?;
         if terminal == tail || !belongs_to_source_lane(revision, &arrival.lane_id, terminal, tail) {
-            return Err(error("terminal cut does not belong to its source lane"));
+            return Err(terminal_error(
+                "terminal cut does not belong to its source lane",
+            ));
         }
         if !record.vehicle_profile_id.starts_with("sumo:") {
             return Err(CheckFault::RouteCatalogInvalid.at(

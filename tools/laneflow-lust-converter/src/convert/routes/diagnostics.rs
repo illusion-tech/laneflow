@@ -57,7 +57,10 @@ impl DiagnosticError {
             Error::SourceRevisionUnknown { .. } => "SourceRevisionUnknown",
             Error::SourceRevisionMismatch { .. } => "SourceRevisionMismatch",
             Error::XmlParse(_) => "XmlParse",
-            Error::Context { .. } | Error::Model { .. } | Error::SourceContent(_) => "SumoModel",
+            Error::Context { .. }
+            | Error::Model { .. }
+            | Error::SourceContent(_)
+            | Error::Curve(_) => "SumoModel",
             Error::Json { .. } => "Json",
             Error::TomlSerialize { .. } => "TomlSerialize",
             Error::Validation { .. } => "Validation",
@@ -66,6 +69,7 @@ impl DiagnosticError {
         let message = match error {
             Error::Context { text, .. } | Error::Model { text, .. } => text,
             Error::SourceContent(fault) => fault.to_string(),
+            Error::Curve(fault) => fault.to_string(),
             other => other.to_string(),
         };
         Self { variant, message }

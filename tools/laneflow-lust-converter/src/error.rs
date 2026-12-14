@@ -75,6 +75,10 @@ pub enum Error {
     #[error("invalid SUMO network model: {0}")]
     SourceContent(#[from] crate::sumo::SourceFault),
 
+    /// 车道的修复曲线不能发射。显示的文字与 `Model` 的写法相同。
+    #[error("invalid SUMO network model: {0}")]
+    Curve(Box<crate::CurveFault>),
+
     #[error("could not serialize {document} JSON: {source}")]
     Json {
         document: &'static str,
@@ -133,11 +137,23 @@ impl Error {
                 fault, subjects, ..
             } => (fault.code(), subjects.clone()),
             Self::SourceContent(fault) => (fault.code(), fault.subjects()),
+            Self::Curve(fault) => (fault.code(), Vec::new()),
             Self::Validation {
                 fault, subjects, ..
             } => (fault.code(), subjects.clone()),
             Self::Context { inner, .. } => inner.rejection(),
             _ => (crate::RejectionCode::Unclassified, Vec::new()),
+        }
+    }
+
+    /// 这条报错指出的曲线问题。
+    pub(crate) fn curve_fault(&self) -> Option<&crate::CurveFault> {
+        match self {
+            Self::Curve(fault) => Some(fault),
+            Self::Rejected { source: inner, .. } | Self::Context { inner, .. } => {
+                inner.curve_fault()
+            }
+            _ => None,
         }
     }
 
@@ -190,6 +206,14 @@ impl Error {
         }
     }
 
+    /// 换用外层写好的说明文字，保留原报错供查询。没有另行登记时，类别和对象取自原报错。
+    pub(crate) fn within(self, text: String) -> Self {
+        Self::Context {
+            text,
+            inner: Box::new(self),
+        }
+    }
+
     /// 在外层补充上下文并归为来源模型报错，保留已登记的类别和对象。
     ///
     /// 带内部类别的报错保持原变体，只换说明文字：它的类别是缺省值，调用方随后用
@@ -207,10 +231,7 @@ impl Error {
             };
         }
         let rejection = self.rejection();
-        let outer = Self::Context {
-            text: describe(&text),
-            inner: Box::new(self),
-        };
+        let outer = self.within(describe(&text));
         match rejection {
             (crate::RejectionCode::Unclassified, _) => outer,
             (code, subjects) => Self::Rejected {

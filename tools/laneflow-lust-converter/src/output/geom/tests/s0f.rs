@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::{
-    Vec3, add, angle_rad, classify_infeasible, point3, quantize_vec3, scale, sub, unit,
+    BudgetOutcome, InfeasibilityMechanism, Vec3, add, angle_rad, point3, quantize_vec3, scale, sub,
+    unit,
 };
 use super::witness::{FRAME_KEY, Stage, approach_declarations};
 use crate::output::emit::observe::{EdgeEmission, EmissionObservation};
@@ -176,7 +177,12 @@ fn sampling_samples(observation: &EmissionObservation) -> String {
                 json!({"status": "emitted", "program": program_record(&repaired.program),
                     "quantized_arc_f64_bits": repaired.quantized_arc_meters.to_bits()})
             }
-            (EdgeEmission::Failed(original), Err(error)) => {
+            (
+                EdgeEmission::Failed {
+                    message: original, ..
+                },
+                Err(error),
+            ) => {
                 assert_eq!(*original, error.to_string());
                 json!({"status": "emission_failed", "error": original})
             }
@@ -505,7 +511,7 @@ struct SurveyResult {
 fn side_state(edges: &HashMap<&str, &EdgeEmission>, id: &str) -> (SideState, Option<EdgeGeometry>) {
     match edges.get(id) {
         None => (SideState::MissingRecord, None),
-        Some(EdgeEmission::Failed(_)) => (SideState::EmissionFailed, None),
+        Some(EdgeEmission::Failed { .. }) => (SideState::EmissionFailed, None),
         Some(EdgeEmission::Emitted(program)) => match edge_geometry(program) {
             Some(geometry) => (SideState::Emitted, Some(geometry)),
             None => (SideState::NonLineGeometry, None),
@@ -812,7 +818,7 @@ fn pinned_lust_path_adjacency_survey() {
     let failed = observation
         .edges
         .iter()
-        .filter(|(_, e)| matches!(e, EdgeEmission::Failed(_)))
+        .filter(|(_, e)| matches!(e, EdgeEmission::Failed { .. }))
         .count();
     assert_eq!(failed, report.total());
     assert_eq!(
@@ -838,7 +844,7 @@ fn pinned_lust_path_adjacency_survey() {
         .edges
         .iter()
         .filter_map(|(id, e)| match e {
-            EdgeEmission::Failed(message) => Some((id.as_str(), message.as_str())),
+            EdgeEmission::Failed { message, .. } => Some((id.as_str(), message.as_str())),
             EdgeEmission::Emitted(_) => None,
         })
         .collect::<HashMap<_, _>>();
@@ -907,15 +913,16 @@ fn pinned_lust_path_adjacency_survey() {
                         "last_point_bits": geometry.as_ref().map(|g| bits(g.points[g.points.len() - 1])),
                     })
                 }
-                EdgeEmission::Failed(message) => {
-                    let diagnosis = classify_infeasible(id, message.clone(), internal);
-                    json!({
-                        "status": "emission_failed",
-                        "budget_outcome": diagnosis.budget_outcome.label(),
-                        "mechanism": diagnosis.mechanism.label(),
-                        "error": message,
-                    })
-                }
+                EdgeEmission::Failed {
+                    message,
+                    mechanism,
+                    budget_outcome,
+                } => json!({
+                    "status": "emission_failed",
+                    "budget_outcome": budget_outcome.label(),
+                    "mechanism": mechanism.label(),
+                    "error": message,
+                }),
             };
             (
                 id.clone(),
@@ -1157,7 +1164,11 @@ fn s0f_failed_edge_is_excluded_not_compiled() {
     let mut edges = straight_chain(0.0);
     edges[1] = (
         "internal",
-        EdgeEmission::Failed("sampling exhausted".to_owned()),
+        EdgeEmission::Failed {
+            message: "sampling exhausted".to_owned(),
+            mechanism: InfeasibilityMechanism::InteriorCurvature,
+            budget_outcome: BudgetOutcome::SamplerExhausted,
+        },
     );
     let obs = fixture_observation(
         vec![fixture_path("p", "entry", &["internal"], "exit")],

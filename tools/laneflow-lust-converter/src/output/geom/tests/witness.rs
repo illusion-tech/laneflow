@@ -15,6 +15,8 @@ use laneflow_compiler::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::CurveFault;
+
 use super::super::{
     EmissionSink, Vec3, add, angle_rad, point3, quantize_vec3, quantized_chord_meters, scale, sub,
     unit,
@@ -132,24 +134,32 @@ fn bits(point: [f32; 3]) -> [u32; 3] {
     point.map(f32::to_bits)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum SinkVerdict {
     Accepted,
     /// `push_index` 为被拒弦在候选中的零基序号。
     Rejected {
         push_index: usize,
-        message: String,
+        error: crate::Error,
     },
+}
+
+impl SinkVerdict {
+    /// 第 `index` 条弦被 sink 以这一条几何裁决拒绝。
+    fn rejected_at(&self, index: usize, expected: impl Fn(&CurveFault) -> bool) -> bool {
+        matches!(
+            self,
+            Self::Rejected { push_index, error }
+                if *push_index == index && error.curve_fault().is_some_and(expected)
+        )
+    }
 }
 
 fn sink_verdict(points: &[Vec3]) -> SinkVerdict {
     let mut sink = EmissionSink::new(points[0]);
     for (push_index, &end) in points[1..].iter().enumerate() {
         if let Err(error) = sink.push(end) {
-            return SinkVerdict::Rejected {
-                push_index,
-                message: error.to_string(),
-            };
+            return SinkVerdict::Rejected { push_index, error };
         }
     }
     SinkVerdict::Accepted
@@ -529,10 +539,9 @@ fn evaluate(candidate: &Candidate) -> Record {
     };
     let sink = match &record.sink {
         SinkVerdict::Accepted => json!({ "result": "accepted" }),
-        SinkVerdict::Rejected {
-            push_index,
-            message,
-        } => json!({ "result": "rejected", "push_index": push_index, "message": message }),
+        SinkVerdict::Rejected { push_index, error } => json!({
+            "result": "rejected", "push_index": push_index, "message": error.to_string()
+        }),
     };
     let entry = json!({
         "case": candidate.case,
@@ -551,7 +560,7 @@ fn evaluate(candidate: &Candidate) -> Record {
     });
     println!("S0-JSON {entry}");
     // 分层蕴含：sink 接受 ⇒ 同一组规范点的 compiler 边内硬门接受。
-    if record.sink == SinkVerdict::Accepted {
+    if matches!(record.sink, SinkVerdict::Accepted) {
         assert!(
             record.edge_interior.accepted(),
             "sink accepted but compiler edge-interior rejected: {} {}",
@@ -605,7 +614,7 @@ fn s0_a_origin_witness_two_pieces_through_sink() {
     }
     assert_eq!(obs.turns_deg.len(), 1);
     assert_close(obs.turns_deg[0], 1.849_517_821_845_084_3, 1e-9, "turn");
-    assert_eq!(record.sink, SinkVerdict::Accepted);
+    assert!(matches!(record.sink, SinkVerdict::Accepted));
 }
 
 #[test]
@@ -740,7 +749,11 @@ fn s0_c_coordinate_offsets_layered_verdicts() {
             expectation.sample,
         );
         if expectation.accepted {
-            assert_eq!(record.sink, SinkVerdict::Accepted, "{}", expectation.sample);
+            assert!(
+                matches!(record.sink, SinkVerdict::Accepted),
+                "{}",
+                expectation.sample
+            );
             assert_same_points(&record.edge_interior, obs);
             assert_same_points(&record.full_path, obs);
         } else {
@@ -748,11 +761,9 @@ fn s0_c_coordinate_offsets_layered_verdicts() {
             // 同一准入阶段先行失败，未到达跨边检查。
             assert!(obs.turns_deg[0] > 2.0, "{}", expectation.sample);
             assert!(
-                matches!(
-                    &record.sink,
-                    SinkVerdict::Rejected { push_index: 1, message }
-                        if message.contains("quantized weld budget")
-                ),
+                record
+                    .sink
+                    .rejected_at(1, |fault| matches!(fault, CurveFault::WeldBudget { .. })),
                 "{}",
                 expectation.sample
             );
@@ -780,10 +791,11 @@ fn s0_c2_conservative_band_sink_rejects_compiler_accepts() {
     let turn = obs.turns_deg[0];
     assert!(turn > 1.95 && turn < 2.0, "quantized turn {turn}");
     assert!(obs.chords.iter().all(|&c| c > 0.5));
-    assert!(matches!(
-        &record.sink,
-        SinkVerdict::Rejected { push_index: 1, message } if message.contains("quantized weld budget")
-    ));
+    assert!(
+        record
+            .sink
+            .rejected_at(1, |fault| matches!(fault, CurveFault::WeldBudget { .. }))
+    );
     assert_same_points(&record.edge_interior, obs);
     assert_same_points(&record.full_path, obs);
     let CompileVerdict::Accepted(path) = &record.full_path else {
@@ -808,10 +820,10 @@ fn s0_d_short_chord_rejected_by_sink_and_compiler() {
         obs.chords
     );
     assert!(obs.turns_deg[0] < 1.95);
-    assert!(matches!(
-        &record.sink,
-        SinkVerdict::Rejected { push_index: 0, message } if message.contains("degenerate canonical segment")
-    ));
+    assert!(record.sink.rejected_at(0, |fault| matches!(
+        fault,
+        CurveFault::DegenerateSegment { .. }
+    )));
     // 0.1 m 下限在 HIR 空间冻结执行（道路编辑准入只拒零长弦）。
     for verdict in [&record.edge_interior, &record.full_path] {
         assert!(
@@ -832,10 +844,11 @@ fn s0_e_over_turn_rejected_by_sink_and_compiler() {
     let obs = &record.observation;
     assert!(obs.turns_deg[0] > 2.0);
     assert!(obs.chords.iter().all(|&c| c > 0.5));
-    assert!(matches!(
-        &record.sink,
-        SinkVerdict::Rejected { push_index: 1, message } if message.contains("quantized weld budget")
-    ));
+    assert!(
+        record
+            .sink
+            .rejected_at(1, |fault| matches!(fault, CurveFault::WeldBudget { .. }))
+    );
     // 入/出口边各为单段直线，准入阶段的方向不连续只能来自内部边两段之间。
     for verdict in [&record.edge_interior, &record.full_path] {
         assert!(

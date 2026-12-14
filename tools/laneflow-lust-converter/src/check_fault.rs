@@ -71,10 +71,14 @@ check_faults! {
     "regenerated LFCA geometry" => ConverterInvariant { RegeneratedGeometryChanged }
 
     // 读回核对。
-    "junction regeneration scope" => ConverterInvariant { RegenerationScopeInconsistent }
+    "junction regeneration scope" => ConverterInvariant {
+        RegenerationScopeInconsistent,
+        SourceConnectionUncovered,
+    }
     "junction regeneration scope" => SourceTopology { LaneEndSharedByJunctions }
     "junction interaction trace" => InteractionPrecondition {
         TraceBindingInconsistent,
+        PublishedChainMissing,
         ComparisonChainDiscontinuous,
         SourceSeamUnsupported,
     }
@@ -90,6 +94,7 @@ check_faults! {
     "junction interaction readback" => InteractionBudget { ReadbackBudget }
     "junction conflict passage" => ConflictPassage {
         PassageInputIncomplete,
+        PassageVehicleInvalid,
         PassageGeometryInvalid,
         ContactMissing,
         PassageReachesGate,
@@ -102,11 +107,28 @@ check_faults! {
     // 形状恢复。
     "arrival recovery" => ConverterInvariant { ArrivalReadbackMismatch }
     "S1 qualification" => ConverterInvariant {
-        PublishedBindingMismatch,
+        PublishedIdentityMismatch,
+        PublishedPathMismatch,
+        PublishedGateMismatch,
+        PublishedSignalMismatch,
+        PublishedProgramMismatch,
+        PublishedCountMismatch,
         PublishedGeometryMismatch,
+        PublishedCutMismatch,
         RecoveryInputInconsistent,
     }
-    "S1 qualification" => RecoveryExhausted { RecoveredShapeRejected }
+    "S1 qualification" => RecoveryExhausted {
+        RecoveredShapeRejected,
+        RecoveredShapeOutOfBounds,
+        RecoveredGeometryInvalid,
+        RecoveredShapeUnproven,
+        RecoveredContactCreated,
+        RecoveredOverlapNew,
+        RecoveredMeetingsChanged,
+        RecoveredCoverageChanged,
+        RecoveredOrderUnproven,
+        RecoveredOrderReversed,
+    }
     "S1 qualification" => RecoveryBudget { RecoveredShapeBudget }
     "missing local neighbor" => RecoveryExhausted { LocalNeighborMissing }
     "maneuver branch meetings" => InteractionChangedMeetings { BranchMeetingsChanged }
@@ -116,11 +138,26 @@ check_faults! {
     "routes" => ConverterInvariant {
         NetworkUnreadable,
         CompiledRouteBindingInconsistent,
+        SourceFragmentInvalid,
+        GeneratedEdgeMismatch,
         RouteCatalogInvalid,
+        RouteTerminalInvalid,
         PublishedArrivalMismatch,
     }
     "routes" => LaneNotEmittable { ArrivalCutsIncompatible, ArrivalGeometryRejected }
-    "routes" => SourceDemand { VehicleRouteUnresolved, ArrivalReferenceInvalid }
+    "routes" => SourceDemand {
+        VehicleRouteUnresolved,
+        DepartureLaneForbidden,
+        RouteConnectionMissing,
+        RoadTransitionForbidden,
+        CrossingRuleUnrepresented,
+        LaneChangeUnmapped,
+        NextGateBeforeClearance,
+        ArrivalBeforeClearance,
+        ArrivalStationUnmapped,
+        ArrivalLaneUnreachable,
+        ArrivalReferenceInvalid,
+    }
     "route audit" => ConverterInvariant { AuditNetworkUnavailable, AuditRouteReleaseFailed }
     "route audit world" => ConverterInvariant { AuditWorldRejected }
 }

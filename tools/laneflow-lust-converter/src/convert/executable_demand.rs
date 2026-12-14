@@ -1,5 +1,5 @@
 use crate::{
-    Result,
+    CheckFault, Result,
     convert::{
         profiles::VehicleProfiles,
         routes::compiled::checked_revision,
@@ -239,6 +239,16 @@ fn restore_at_corner_contact(
     restored.into_world()
 }
 
+/// 车辆 `commuter` 的路线因 `expected` 走不通。
+fn assert_unresolved<T>(result: crate::Result<T>, expected: CheckFault) {
+    let error = result.err().expect("the route has no passage");
+    assert_eq!(
+        error.check_fault(),
+        Some((expected, vec!["commuter"])),
+        "{error}"
+    );
+}
+
 #[test]
 fn source_direction_and_passenger_access_gate_lateral_transitions() {
     for attr in ["changeLeft=\"bus\"", "disallow=\"passenger\""] {
@@ -251,11 +261,7 @@ fn source_direction_and_passenger_access_gate_lateral_transitions() {
             &format!("id=\"{id}\" index"),
             &format!("id=\"{id}\" {attr} index"),
         );
-        let error = convert(&net, DUE).unwrap_err().to_string();
-        assert!(
-            error.contains("commuter") && error.contains("no permitted transition"),
-            "{error}"
-        );
+        assert_unresolved(convert(&net, DUE), CheckFault::RoadTransitionForbidden);
     }
     let reverse_only = NET.replace("id=\"B_1\" index", "id=\"B_1\" changeRight=\"bus\" index");
     assert!(convert(&reverse_only, DUE).is_ok());
@@ -263,25 +269,17 @@ fn source_direction_and_passenger_access_gate_lateral_transitions() {
         "id=\"B_0\" index",
         "id=\"B_0\" changeLeft=\"passenger\" index",
     );
-    assert!(
-        convert(&conditional, DUE)
-            .unwrap_err()
-            .to_string()
-            .contains("class-specific crossing")
+    assert_unresolved(
+        convert(&conditional, DUE),
+        CheckFault::CrossingRuleUnrepresented,
     );
     // SUMO 0.26 的 3.30 m 中心间距与两个 3.20 m 车道的直接共边不同。
     for y in ["5730.82", "5731.72"] {
         let separated = NET.replace("5730.72", y);
-        let error = convert(&separated, DUE).unwrap_err().to_string();
-        assert!(error.contains("missing verified lane geometry"), "{error}");
+        assert_unresolved(convert(&separated, DUE), CheckFault::LaneChangeUnmapped);
     }
     let short = NET.replace("length=\"120\"", "length=\"119\"");
-    assert!(
-        convert(&short, DUE)
-            .unwrap_err()
-            .to_string()
-            .contains("missing verified lane geometry")
-    );
+    assert_unresolved(convert(&short, DUE), CheckFault::LaneChangeUnmapped);
 }
 
 #[test]
@@ -403,11 +401,14 @@ fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
         99_667
     );
     let missing = net.replace("id=\"straight\"", "id=\"straight\" disallow=\"passenger\"");
-    let error = convert(&missing, &due).unwrap_err().to_string();
-    assert!(
-        error.contains("missing verified arrival station mapping") && error.contains("90606"),
+    let error = convert(&missing, &due).unwrap_err();
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::ArrivalStationUnmapped),
         "{error}"
     );
+    // 说明文字给出没有映射的到达站位。
+    assert!(error.to_string().contains("90606"), "{error}");
 }
 
 #[test]
@@ -523,8 +524,10 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
     ] {
         let mut doc = original.clone();
         doc["records"][0]["arrival"][field] = value;
-        let error = mutated(&doc).unwrap_err().to_string();
-        assert!(error.contains("commuter"), "{field}: {error}");
+        let error = mutated(&doc).unwrap_err();
+        let (code, subjects) = error.rejection();
+        assert_eq!(code, crate::RejectionCode::ConverterInvariant);
+        assert_eq!(subjects, ["commuter", "sumo:route-0"], "{field}: {error}");
     }
     let mut doc = original.clone();
     doc["selection"]["arrival_derivation_id"] = "unknown".into();

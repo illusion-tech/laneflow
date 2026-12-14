@@ -34,6 +34,7 @@ use laneflow_compiler::{GeometryDirectionProfile, road_editing as re};
 
 use crate::{
     Error, Result,
+    curve_fault::{ClampSource, CurveFault, TangentSource},
     output::model::{SpatialEdge, TrafficPackage},
     source::{LUST_COMMIT, PINNED_SOURCE_FILES},
     sumo::SUMO_ID_PREFIX,
@@ -66,8 +67,8 @@ impl InfeasibilityMechanism {
 
 /// 发射预算裁决（#253 G1 六条件之重新验收；R9 审计拆分）：
 /// - `SamplerExhausted`：等 t 与等切向角划分均失败（R6 回溯轮取尽）。
-/// - `PreCheckRejected`：质量目标预检拒绝——`sample_cubic` 两处
-///   "curvature is infeasible" 文案均由 0.105 m **采样质量目标**（非硬下限
+/// - `PreCheckRejected`：质量目标预检拒绝——`CurveFault::SpanTooShort` 和
+///   `CurveFault::PiecesTooSharp` 均由 0.105 m **采样质量目标**（非硬下限
 ///   0.1 m）驱动的候选搜索前预检产生，不构成硬预算无解证明（复审数值反例：
 ///   预检拒绝的曲线在原点两段划分后通过 sink 与 compiler，见
 ///   `quality_floor_precheck_is_not_proven_conflict` 与 `tests::witness`）。
@@ -99,7 +100,7 @@ impl BudgetOutcome {
 }
 
 /// 一条不可行 lane 的确定性诊断记录。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InfeasibilityDiagnosis {
     pub lane_id: String,
     /// SUMO 内车道（`sumo:` 前缀后的原始 id 以 `:` 开头）。
@@ -110,8 +111,22 @@ pub struct InfeasibilityDiagnosis {
     pub mechanism: InfeasibilityMechanism,
     /// 发射预算裁决（采样候选耗尽 / 已证预算冲突 / 非预算类）。
     pub budget_outcome: BudgetOutcome,
-    /// 单行规范诊断：span j/n、弦长、单片/均转角、坐标、start/finish 切向来源。
-    pub entry: String,
+    /// 失败跨段的位置与几何裁决。报错没有指明跨段时为 `None`。
+    pub span: Option<SpanDiagnosis>,
+}
+
+/// 失败跨段的诊断字段，按清单的列给出。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpanDiagnosis {
+    /// 跨段在车道内的序号，从 1 起，以及跨段总数。
+    pub number: usize,
+    pub count: usize,
+    pub chord_m: f64,
+    /// 质量目标预检给出的单片或平均转角。其余裁决没有这一项。
+    pub turn_deg: Option<f64>,
+    pub location: Option<String>,
+    pub start: TangentSource,
+    pub finish: TangentSource,
 }
 
 /// 总量基数的千分位分组渲染（清单文本形态与 pinned 基线一致）。
@@ -149,39 +164,68 @@ pub(crate) fn internal_lane_junction(lane_id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// 由 lane id 与发射层规范错误串构造诊断记录（纯函数；收集由调用方持有，
-/// 无跨转换全局状态）。
-/// 由调用方按正本元数据（`SumoLane::function_internal`）解析好的
-/// internal 标记（#253 Q6：id 前缀只是 LuST 命名习惯）。
+/// 由 lane id 与发射层报错构造诊断记录（纯函数；收集由调用方持有，
+/// 无跨转换全局状态）。`is_internal` 由调用方按正本元数据
+/// （`SumoLane::function_internal`）解析（#253 Q6：id 前缀只是 LuST 命名习惯）。
 pub(crate) fn classify_infeasible(
     lane_id: &str,
-    entry: String,
+    error: &Error,
     is_internal: bool,
 ) -> InfeasibilityDiagnosis {
-    let junction = internal_lane_junction(lane_id);
-    let mechanism = if entry.matches("fillet arc tangent (prescribed)").count() >= 2 {
-        InfeasibilityMechanism::HardCornerFillet
-    } else if entry.contains("boundary clamp") {
-        InfeasibilityMechanism::BoundaryClamp
-    } else {
-        InfeasibilityMechanism::InteriorCurvature
+    let (verdict, span) = match error.curve_fault() {
+        Some(CurveFault::Span {
+            number,
+            count,
+            chord_m,
+            start,
+            finish,
+            cause,
+        }) => {
+            let verdict = cause.curve_fault();
+            let span = SpanDiagnosis {
+                number: *number,
+                count: *count,
+                chord_m: *chord_m,
+                turn_deg: verdict.and_then(CurveFault::precheck_turn_deg),
+                location: verdict.and_then(CurveFault::location),
+                start: start.clone(),
+                finish: finish.clone(),
+            };
+            (verdict, Some(span))
+        }
+        verdict => (verdict, None),
     };
-    let budget_outcome = if entry.contains("sampling exhausted") {
-        BudgetOutcome::SamplerExhausted
-    } else if entry.contains("curvature is infeasible") {
-        // R9 审计：该文案只有质量目标预检一个来源（见 sample_cubic 两处
-        // 注释），不是硬预算无解证明。
-        BudgetOutcome::PreCheckRejected
-    } else {
-        BudgetOutcome::NotBudget
+    let mechanism = match &span {
+        Some(span) => match (&span.start, &span.finish) {
+            (TangentSource::Fillet, TangentSource::Fillet) => {
+                InfeasibilityMechanism::HardCornerFillet
+            }
+            (TangentSource::Clamp(_), _) | (_, TangentSource::Clamp(_)) => {
+                InfeasibilityMechanism::BoundaryClamp
+            }
+            _ => InfeasibilityMechanism::InteriorCurvature,
+        },
+        None => InfeasibilityMechanism::InteriorCurvature,
+    };
+    let budget_outcome = match verdict {
+        Some(CurveFault::SamplingExhausted { .. }) => BudgetOutcome::SamplerExhausted,
+        // R9 审计：前两条是质量目标预检（见 sample_cubic 两处注释），不是硬预算无解
+        // 证明。相邻弦转角超限由量化终检给出，不是预检；已验收的清单基线
+        // （#253 G1）把它计入预检拒绝，固定来源上有 2 条，这里沿用。
+        Some(
+            CurveFault::SpanTooShort { .. }
+            | CurveFault::PiecesTooSharp { .. }
+            | CurveFault::WeldBudget { .. },
+        ) => BudgetOutcome::PreCheckRejected,
+        _ => BudgetOutcome::NotBudget,
     };
     InfeasibilityDiagnosis {
         lane_id: lane_id.to_owned(),
         is_internal,
-        junction,
+        junction: internal_lane_junction(lane_id),
         mechanism,
         budget_outcome,
-        entry,
+        span,
     }
 }
 
@@ -203,36 +247,20 @@ pub(crate) fn survey_fallback_program(points: &[Vec3]) -> Result<re::RoadEditing
     )?)
 }
 
-/// lane 是否为 SUMO 内车道（`sumo:` 前缀后的原始 id 以 `:` 开头）。
-/// 从发射层规范错误串解析诊断字段。格式由本模块的错误构造唯一产生；
-/// 任何字段缺失时落 `"?"`，不影响清单的确定性。
-fn parse_diagnosis_fields(entry: &str) -> (String, String, String, String, String, String) {
-    fn between<'a>(text: &'a str, pre: &str, post: &str) -> Option<&'a str> {
-        text.split_once(pre)
-            .and_then(|(_, tail)| tail.split_once(post))
-            .map(|(mid, _)| mid)
-    }
-    let span = between(entry, "span ", " (chord").unwrap_or("?").to_owned();
-    let chord = between(entry, "(chord ", " m)").unwrap_or("?").to_owned();
-    let turn = entry
-        .split_once("each turn ")
-        .and_then(|(_, tail)| between(tail, "", " deg"))
-        .or_else(|| {
-            entry
-                .split_once("turns ")
-                .and_then(|(_, tail)| between(tail, "", " deg >"))
-        })
-        .unwrap_or("?")
-        .to_owned();
-    let coord = between(entry, "at (", ");").unwrap_or("?").to_owned();
-    let start = between(entry, "start tangent: ", "; finish tangent:")
-        .unwrap_or("?")
-        .to_owned();
-    let finish = entry
-        .split_once("finish tangent: ")
-        .map(|(_, tail)| tail.trim().to_owned())
-        .unwrap_or_else(|| "?".to_owned());
-    (span, chord, turn, coord, start, finish)
+/// 清单里失败跨段的各列：span、弦长、转角、坐标、两端切向。没有的列写 `?`。
+fn span_columns(span: Option<&SpanDiagnosis>) -> [String; 6] {
+    let Some(span) = span else {
+        return std::array::from_fn(|_| "?".to_owned());
+    };
+    let or_unknown = |text: Option<String>| text.unwrap_or_else(|| "?".to_owned());
+    [
+        format!("{}/{}", span.number, span.count),
+        format!("{:.4}", span.chord_m),
+        or_unknown(span.turn_deg.map(|deg| format!("{deg:.2}"))),
+        or_unknown(span.location.clone()),
+        span.start.to_string(),
+        span.finish.to_string(),
+    ]
 }
 
 /// 诊断清单的来源声明：实际参与转换的输入 net XML 字节摘要与独立校验状态。
@@ -323,7 +351,7 @@ pub struct SurveyBaseCounts {
 
 /// 确定性诊断清单（验收重划后的正式交付物，见 #253 G1 补充记录）：
 /// 同一输入下两次运行的 `rendered` 逐字节一致。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InfeasibilityReport {
     pub entries: Vec<InfeasibilityDiagnosis>,
     /// 逐字节稳定的 Markdown 渲染（诊断清单交付格式）。
@@ -542,7 +570,7 @@ impl InfeasibilityReport {
         );
         for (index, e) in entries.iter().enumerate() {
             let i = index + 1;
-            let (span, chord, turn, coord, start, finish) = parse_diagnosis_fields(&e.entry);
+            let [span, chord, turn, coord, start, finish] = span_columns(e.span.as_ref());
             let cls = if e.is_internal {
                 "SUMO 内车道"
             } else {
@@ -695,36 +723,6 @@ pub(crate) struct BoundaryClamps {
     start_source: HashMap<String, ClampSource>,
     /// 末点钳制的产生机制（fail-closed 诊断用）。
     finish_source: HashMap<String, ClampSource>,
-}
-
-/// 边界钳制的产生机制。fail-closed 报错时说明该端点切向由哪种机制产生，
-/// 以区分 converter 引入的弯（钳制均值/跟随）与源数据自身的 authored 折角。
-#[derive(Clone, Debug)]
-pub(crate) enum ClampSource {
-    /// 相邻对的候选目标（两侧端弦的角均值）。
-    PairTarget,
-    /// 扇出端的全部候选角均值；记录参与的 pair（"a->b" 边序）。
-    FanOutMean(Vec<String>),
-    /// 独占端跟随对端钳制；记录对端 edge id。
-    PartnerFollow(String),
-}
-
-impl std::fmt::Display for ClampSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ClampSource::PairTarget => {
-                write!(f, "pair target (angular mean of both end chords)")
-            }
-            ClampSource::FanOutMean(pairs) => write!(
-                f,
-                "fan-out mean over maneuver boundary pairs [{}]",
-                pairs.join(", ")
-            ),
-            ClampSource::PartnerFollow(partner) => {
-                write!(f, "follows the clamp of partner edge {partner:?}")
-            }
-        }
-    }
 }
 
 impl BoundaryClamps {
@@ -949,8 +947,7 @@ pub(crate) fn repair_curve(
         }
     }
     let Some((&first, rest)) = pts.split_first() else {
-        return Err(ModelFault::CenterlineDegenerate
-            .because("spatial edge centerline must hold at least one point".to_owned()));
+        return Err(CurveFault::CenterlineEmpty.into());
     };
     if rest.is_empty() {
         // 真实 LuST 有 15 条零长内部 lane（shape 两点相同）。compiler 不接受空
@@ -960,9 +957,7 @@ pub(crate) fn repair_curve(
             (Some(start), Some(finish)) => mean_dir(start, finish, finish),
             (Some(only), None) | (None, Some(only)) => only,
             (None, None) => {
-                return Err(ModelFault::CenterlineDegenerate.because(
-                    "degenerate single-point centerline is not part of any maneuver path",
-                ));
+                return Err(CurveFault::PointWithoutPath.into());
             }
         };
         let end = add(first, scale(dir, DEGENERATE_SEGMENT_METERS));
@@ -1001,27 +996,20 @@ pub(crate) fn repair_curve(
                 // 以区分 converter 引入的弯（边界钳制均值/跟随）与源数据自身的
                 // authored 折角；几何裁决数字（弦长/转角/片数）在内层错误里。
                 let chord = norm(sub(span.to.point, span.from.point));
-                ModelFault::SpanNotEmittable.because(format!(
-                    "span {}/{} (chord {chord:.4} m) is not emittable: {}; \
-                     start tangent: {}; finish tangent: {}",
-                    j + 1,
-                    spans.len(),
-                    error,
-                    tangent_source_desc(
-                        &spans,
-                        j,
-                        Side::Start,
-                        clamp_start,
-                        clamp_start_source,
-                    ),
-                    tangent_source_desc(
+                Error::from(CurveFault::Span {
+                    number: j + 1,
+                    count: spans.len(),
+                    chord_m: chord,
+                    start: tangent_source(&spans, j, Side::Start, clamp_start, clamp_start_source),
+                    finish: tangent_source(
                         &spans,
                         j,
                         Side::Finish,
                         clamp_finish,
                         clamp_finish_source,
                     ),
-                ))
+                    cause: Box::new(error),
+                })
             },
         )?;
     }
@@ -1080,11 +1068,12 @@ fn repair_spans(pts: &[Vec3]) -> Result<Vec<Span>> {
                     gap = fillet_corner_gap(t1, t2, handle, u, w, v);
                 }
                 if gap > FILLET_DEVIATION_MAX_METERS + 1e-9 {
-                    return Err(ModelFault::FilletDeviation.because(format!(
-                        "fillet arc deviates {gap:.3} m from the original corner at \
-                         ({}, {}, {}), exceeding the {FILLET_DEVIATION_MAX_METERS} m budget",
-                        v[0], v[1], v[2]
-                    )));
+                    return Err(CurveFault::FilletDeviation {
+                        gap_m: gap,
+                        corner: v,
+                        limit_m: FILLET_DEVIATION_MAX_METERS,
+                    }
+                    .into());
                 }
                 let n1 = Node {
                     point: t1,
@@ -1284,11 +1273,12 @@ impl EmissionSink {
         // 与 HIR 冻结同一算术：f32 差分 + hypot。
         let length_f32 = quantized_chord_meters(self.prev_point, quantized);
         if length_f32 <= QUANTIZED_MIN_SEGMENT_METERS {
-            return Err(ModelFault::CurveDegenerateSegment.because(format!(
-                "repaired curve emits a degenerate canonical segment: quantized length \
-                 {length_f32} m <= {QUANTIZED_MIN_SEGMENT_METERS} m at ({}, {}, {})",
-                quantized[0], quantized[1], quantized[2]
-            )));
+            return Err(CurveFault::DegenerateSegment {
+                length_m: length_f32,
+                floor_m: QUANTIZED_MIN_SEGMENT_METERS,
+                quantized,
+            }
+            .into());
         }
         let direction = unit(delta).expect("nonzero chord after length check");
         if let Some(prev) = self.prev_dir {
@@ -1298,17 +1288,13 @@ impl EmissionSink {
                 _ => (profile.max_runtime_direction_jump_degrees() - 0.05).to_radians(),
             };
             if turn > max_turn {
-                return Err(ModelFault::CurveWeldBudget.because(format!(
-                    "repaired curve exceeds the quantized weld budget: {:.2} deg > {:.2} deg \
-                     at ({}, {}, {}); local curvature is infeasible under the {} deg full-angle \
-                     acceptance with f32 endpoint quantization",
-                    turn.to_degrees(),
-                    max_turn.to_degrees(),
-                    quantized[0],
-                    quantized[1],
-                    quantized[2],
-                    profile.max_runtime_direction_jump_degrees()
-                )));
+                return Err(CurveFault::WeldBudget {
+                    turn_deg: turn.to_degrees(),
+                    limit_deg: max_turn.to_degrees(),
+                    profile_deg: profile.max_runtime_direction_jump_degrees(),
+                    quantized,
+                }
+                .into());
             }
         }
         // 弧长计量只随成功发射累计（失败路径在上游 return，不回溯污染）。
@@ -1385,7 +1371,7 @@ fn span_curve(
     let Some(cu) = unit(cv) else {
         // 防御：零长段不应出现（去重与倒圆守卫下）；链式语义下静默跳过会
         // 破坏段间位置连续性，fail-closed。
-        return Err(ModelFault::CurveZeroSpan.because("repaired curve contains a zero-length span"));
+        return Err(CurveFault::ZeroSpan.into());
     };
     let len = norm(cv);
     let (dir_a, dir_b) = if span.arc_handle.is_some() {
@@ -1449,40 +1435,38 @@ fn tangent_dir(spans: &[Span], j: usize, side: Side, clamp: Option<Vec3>, chord:
     unit(sub(next_point, prev_point)).unwrap_or(chord)
 }
 
-/// 段端点切向的产生机制描述（与 `tangent_dir` 同一优先级；仅诊断用）。
-fn tangent_source_desc(
+/// 段端点切向的来源（与 `tangent_dir` 同一优先级；仅诊断用）。
+fn tangent_source(
     spans: &[Span],
     j: usize,
     side: Side,
     clamp: Option<Vec3>,
     clamp_source: Option<&ClampSource>,
-) -> String {
+) -> TangentSource {
     let node = match side {
         Side::Start => &spans[j].from,
         Side::Finish => &spans[j].to,
     };
     if node.prescribed.is_some() {
-        return "fillet arc tangent (prescribed)".to_owned();
+        return TangentSource::Fillet;
     }
     let at_end = match side {
         Side::Start => j == 0,
         Side::Finish => j + 1 == spans.len(),
     };
-    if at_end {
-        let chord = unit(sub(spans[j].to.point, spans[j].from.point));
-        let guard_ok = match (clamp, chord) {
-            (Some(dir), Some(chord)) => angle_rad(dir, chord) <= CLAMP_GUARD_RAD,
-            _ => false,
-        };
-        if guard_ok {
-            return match clamp_source {
-                Some(source) => format!("boundary clamp ({source})"),
-                None => "boundary clamp".to_owned(),
-            };
-        }
-        return "natural chord direction (no clamp accepted)".to_owned();
+    if !at_end {
+        return TangentSource::Interior;
     }
-    "interior Catmull-Rom tangent".to_owned()
+    let chord = unit(sub(spans[j].to.point, spans[j].from.point));
+    let guard_ok = match (clamp, chord) {
+        (Some(dir), Some(chord)) => angle_rad(dir, chord) <= CLAMP_GUARD_RAD,
+        _ => false,
+    };
+    if guard_ok {
+        TangentSource::Clamp(clamp_source.cloned())
+    } else {
+        TangentSource::NaturalChord
+    }
 }
 
 /// 三次 Bezier 在 t 处的点（弧长估计用）。
@@ -1515,7 +1499,7 @@ fn cubic_arc_len(a: Vec3, c1: Vec3, c2: Vec3, b: Vec3) -> f64 {
 ///
 /// 片数按局部几何一次选定（质量目标 × 弧长容量下界），初始候选为等 t 参数
 /// 划分；局部失败时回溯一轮做等切向角重划分（见 emit_angle_pieces），两轮
-/// 都找不到合格候选报「sampling exhausted」（与已证预算冲突文案区分）。
+/// 都找不到合格候选报 `CurveFault::SamplingExhausted`，不与已证预算冲突混同。
 fn sample_cubic_impl(
     a: Vec3,
     c1: Vec3,
@@ -1557,51 +1541,48 @@ fn sample_cubic_impl(
         // 不排除「两段各 ≥0.1 m 且 ≤1.9°」的合法划分（复审数值反例：
         // arc 0.2066 m 预检拒绝，原点两段量化弦 0.1033 m > 0.1、weld
         // 1.8495° < 1.95°，sink 与 compiler 均通过；LuST 坐标量级下同一划分
-        // 可超 2°，见 `tests::witness`）。此处报 "curvature is infeasible" 仅宣告
+        // 可超 2°，见 `tests::witness`）。此处报 `SpanTooShort` 仅宣告
         // 质量目标预检拒绝，清单分类为 PreCheckRejected。单片在安全转角内
         // 仍发射（sink 量化终检），否则 fail-closed 报精确位置。
         if turn <= WELD_SAFE_TURN_RAD {
             return sink.push(b);
         }
-        return Err(ModelFault::CurveCurvatureInfeasible.because(format!(
-            "repaired curve curvature is infeasible under the quantized weld budget: \
-             span arc {span_len:.4} m (chord {chord_len:.4} m) turns {:.2} deg > {:.2} deg \
-             at ({}, {}, {}); splitting finer would breach the {SAMPLE_MIN_CHORD_METERS} m \
-             chord floor",
-            turn.to_degrees(),
-            WELD_SAFE_TURN_RAD.to_degrees(),
-            b[0],
-            b[1],
-            b[2]
-        )));
+        return Err(CurveFault::SpanTooShort {
+            arc_m: span_len,
+            chord_m: chord_len,
+            turn_deg: turn.to_degrees(),
+            limit_deg: WELD_SAFE_TURN_RAD.to_degrees(),
+            floor_m: SAMPLE_MIN_CHORD_METERS,
+            end: b,
+        }
+        .into());
     }
     let n = n_quality.min(n_floor);
     if n > f64::from(SAMPLE_MAX_PIECES) {
-        return Err(ModelFault::CurveSamplingDensity.because(format!(
-            "repaired curve requires pathological sampling density: {n:.0} pieces for a \
-             {chord_len:.4} m chord at ({}, {}, {})",
-            b[0], b[1], b[2]
-        )));
+        return Err(CurveFault::SamplingDensity {
+            pieces: n,
+            chord_m: chord_len,
+            end: b,
+        }
+        .into());
     }
     if n < n_quality && turn / n > WELD_SAFE_TURN_RAD {
         // R9 审计（质量目标预检，非硬预算证明）：n 被 floor(arc/0.105) 压住，
         // 0.105 是采样质量目标而非硬下限 0.1——「n 片每片超 1.9°」不证明
         // 硬预算无解（0.1 m 硬下限允许更多片）。分类为 PreCheckRejected。
-        return Err(ModelFault::CurveCurvatureInfeasible.because(format!(
-            "repaired curve curvature is infeasible under the quantized weld budget: \
-             {n:.0} pieces (chord floor) each turn {:.2} deg > {:.2} deg at ({}, {}, {})",
-            (turn / n).to_degrees(),
-            WELD_SAFE_TURN_RAD.to_degrees(),
-            b[0],
-            b[1],
-            b[2]
-        )));
+        return Err(CurveFault::PiecesTooSharp {
+            pieces: n,
+            turn_deg: (turn / n).to_degrees(),
+            limit_deg: WELD_SAFE_TURN_RAD.to_degrees(),
+            end: b,
+        }
+        .into());
     }
     // 候选划分序列（R6 复审）：round 0 等 t 初始候选（R6 初修路径，既有
     // 行为字节级不变）；round 1..=SAMPLE_BACKTRACK_ROUNDS 等切向角重划分——
     // 等 t 划分与非均匀曲率错配会让个别片切向超 1.9°（r=3.26 m 90° 倒圆
     // 48 片局部 1.9349°），而等切向角 48 片每片恰 1.875° 全预算内。轮数取尽
-    // 仍失败报「sampling exhausted」（与已证预算冲突文案区分）；0 禁用回溯
+    // 仍失败报 `SamplingExhausted`，不与已证预算冲突混同；0 禁用回溯
     // （均匀划分的归因对照）。完全确定：固定轮次、固定容差、无随机/时钟。
     let n = n as u32;
     let span = BezierSpan {
@@ -1624,12 +1605,12 @@ fn sample_cubic_impl(
             Err(error) => {
                 sink.restore(&checkpoint);
                 if round == SAMPLE_BACKTRACK_ROUNDS {
-                    return Err(ModelFault::CurveSamplingExhausted.because(format!(
-                        "repaired curve sampling exhausted: {n} pieces breach the quantized \
-                         weld budget under uniform and tangent-angle partitions at \
-                         ({}, {}, {}); last error: {error}",
-                        b[0], b[1], b[2]
-                    )));
+                    return Err(CurveFault::SamplingExhausted {
+                        pieces: n,
+                        end: b,
+                        last: Box::new(error),
+                    }
+                    .into());
                 }
             }
         }
@@ -1703,10 +1684,8 @@ fn emit_uniform_pieces(span: &BezierSpan, n: u32, sink: &mut EmissionSink) -> Re
 /// 按累计切向角等分选切分参数（确定性），de Casteljau 切 n 片后逐片走
 /// 常规采样。片数与初始候选相同（受 n_floor 约束），只重排参数分布。
 fn emit_angle_pieces(span: &BezierSpan, n: u32, sink: &mut EmissionSink) -> Result<()> {
-    let params = tangent_angle_split_params(span, n).ok_or_else(|| {
-        ModelFault::TangentPartitionUnavailable
-            .because("tangent-angle partition unavailable: near-zero turn or degenerate tangent")
-    })?;
+    let params = tangent_angle_split_params(span, n)
+        .ok_or_else(|| Error::from(CurveFault::TangentPartitionUnavailable))?;
     let mut rem = (span.a, span.c1, span.c2, span.dir_a);
     let mut prev_t = 0.0_f64;
     for &t in &params[1..params.len() - 1] {
@@ -1791,6 +1770,14 @@ mod tests {
 
     fn pt(x: f64, y: f64) -> Vec3 {
         [x, y, 0.0]
+    }
+
+    /// 失败跨段的几何裁决。
+    fn span_cause(error: &Error) -> &CurveFault {
+        match error.curve_fault() {
+            Some(CurveFault::Span { cause, .. }) => cause.curve_fault().expect("curve verdict"),
+            _ => panic!("not a span failure: {error}"),
+        }
     }
 
     fn seg_ends(program: &re::RoadEditingCurveProgram) -> usize {
@@ -1898,10 +1885,9 @@ mod tests {
         let points = [pt(0.0, 0.0), pt(20.0, 0.0), pt(20.0, 4.0)];
         let err =
             repair_curve(&points, None, None, None, None).expect_err("tight fillet must fail");
-        let message = err.to_string();
         assert!(
-            message.contains("weld budget"),
-            "error must name the weld budget, got: {message}"
+            matches!(span_cause(&err), CurveFault::PiecesTooSharp { .. }),
+            "{err}"
         );
     }
 
@@ -2063,10 +2049,9 @@ mod tests {
         ];
         let err = repair_curve(&points, None, None, None, None)
             .expect_err("150 deg fillet must fail closed");
-        let message = err.to_string();
         assert!(
-            message.contains("weld budget"),
-            "expected weld-budget infeasibility, got: {message}"
+            matches!(span_cause(&err), CurveFault::PiecesTooSharp { .. }),
+            "{err}"
         );
     }
 
@@ -2184,10 +2169,9 @@ mod tests {
         ];
         let err = repair_curve(&points, None, None, None, None)
             .expect_err("140 deg fillet is infeasible under the joint budgets");
-        let message = err.to_string();
         assert!(
-            message.contains("weld budget") || message.contains("deviates"),
-            "unexpected failure mode: {message}"
+            matches!(span_cause(&err), CurveFault::PiecesTooSharp { .. }),
+            "{err}"
         );
     }
 
@@ -2203,24 +2187,21 @@ mod tests {
         let source = ClampSource::FanOutMean(vec!["sibling->exit".to_owned()]);
         let err = repair_curve(&points, None, Some(sweep_clamp), None, Some(&source))
             .expect_err("overloaded trailing span must fail");
-        let message = err.to_string();
+        let Some(CurveFault::Span {
+            number: 2,
+            count: 2,
+            start: TangentSource::Interior,
+            finish: TangentSource::Clamp(Some(ClampSource::FanOutMean(pairs))),
+            cause,
+            ..
+        }) = err.curve_fault()
+        else {
+            panic!("unexpected failure: {err}");
+        };
+        assert_eq!(pairs, &["sibling->exit".to_owned()]);
         assert!(
-            message.contains("span 2/2"),
-            "error must name the failing span, got: {message}"
-        );
-        assert!(
-            message.contains("weld budget"),
-            "error must name the weld budget, got: {message}"
-        );
-        assert!(
-            message.contains(
-                "boundary clamp (fan-out mean over maneuver boundary pairs [sibling->exit])"
-            ),
-            "error must name the clamp provenance, got: {message}"
-        );
-        assert!(
-            message.contains("interior Catmull-Rom tangent"),
-            "error must name the start tangent source, got: {message}"
+            matches!(cause.curve_fault(), Some(CurveFault::PiecesTooSharp { .. })),
+            "{err}"
         );
     }
 
@@ -2233,34 +2214,132 @@ mod tests {
         assert_eq!(seg_ends(&program), 1);
     }
 
+    /// 唯一跨段因 `cause` 不能发射，两端都是内部折点切向。
+    fn failed_span(cause: CurveFault) -> Error {
+        CurveFault::Span {
+            number: 1,
+            count: 1,
+            chord_m: 1.0,
+            start: TangentSource::Interior,
+            finish: TangentSource::Interior,
+            cause: Box::new(cause.into()),
+        }
+        .into()
+    }
+
+    fn exhausted() -> CurveFault {
+        CurveFault::SamplingExhausted {
+            pieces: 2,
+            end: [1.0, 0.0, 2.0],
+            last: Box::new(CurveFault::TangentPartitionUnavailable.into()),
+        }
+    }
+
     #[test]
     fn classify_distinguishes_budget_outcomes() {
         // G1 六条件之重新验收：清单逐条如实区分「采样候选耗尽」与「已证预算
-        // 冲突」（R6 错误文案拆分），其余失败为非预算类。
-        let exhausted = classify_infeasible(
-            "sumo::-1000_2_0",
-            "span 1/1 (chord 1.0 m) is not emittable: repaired curve sampling exhausted: 2 pieces breach the quantized weld budget under uniform and tangent-angle partitions at (1, 0, 2); last error: x; start tangent: interior Catmull-Rom tangent; finish tangent: interior Catmull-Rom tangent"
-                .to_owned(),
-            true,
-        );
-        assert_eq!(exhausted.budget_outcome, BudgetOutcome::SamplerExhausted);
-        // R9："curvature is infeasible" 只有质量目标预检一个来源 → 预检拒绝，
-        // 不再冒充已证预算冲突（ProvenBudgetConflict 审计后当前无发射点）。
-        let precheck = classify_infeasible(
-            "sumo::-1000_2_0",
-            "span 1/1 (chord 1.0 m) is not emittable: repaired curve curvature is infeasible under the quantized weld budget: span arc 0.11 m turns 1.93 deg at (1, 0, 2); start tangent: interior Catmull-Rom tangent; finish tangent: interior Catmull-Rom tangent"
-                .to_owned(),
-            true,
-        );
-        assert_eq!(precheck.budget_outcome, BudgetOutcome::PreCheckRejected);
-        assert_ne!(precheck.budget_outcome, BudgetOutcome::ProvenBudgetConflict);
-        let other = classify_infeasible(
-            "sumo::-1000_2_0",
-            "span 1/1 (chord 1.0 m) is not emittable: fillet arc deviates 5.1 m from the original corner at (1, 0, 2), exceeding the 5.0 m budget; start tangent: interior Catmull-Rom tangent; finish tangent: interior Catmull-Rom tangent"
-                .to_owned(),
-            true,
-        );
-        assert_eq!(other.budget_outcome, BudgetOutcome::NotBudget);
+        // 冲突」，其余失败为非预算类。R9：两条质量目标预检都归预检拒绝，不冒充
+        // 已证预算冲突（ProvenBudgetConflict 审计后当前无发射点）。
+        let end = [1.0, 0.0, 2.0];
+        for (cause, expected, turn) in [
+            (exhausted(), BudgetOutcome::SamplerExhausted, "?"),
+            (
+                CurveFault::SpanTooShort {
+                    arc_m: 0.11,
+                    chord_m: 0.11,
+                    turn_deg: 1.93,
+                    limit_deg: 1.9,
+                    floor_m: 0.105,
+                    end,
+                },
+                BudgetOutcome::PreCheckRejected,
+                "1.93",
+            ),
+            (
+                CurveFault::PiecesTooSharp {
+                    pieces: 3.0,
+                    turn_deg: 2.5,
+                    limit_deg: 1.9,
+                    end,
+                },
+                BudgetOutcome::PreCheckRejected,
+                "2.50",
+            ),
+            (
+                CurveFault::WeldBudget {
+                    turn_deg: 2.1,
+                    limit_deg: 1.95,
+                    profile_deg: 2.0,
+                    quantized: [1.0, 0.0, 2.0],
+                },
+                BudgetOutcome::PreCheckRejected,
+                "?",
+            ),
+            (
+                CurveFault::DegenerateSegment {
+                    length_m: 0.05,
+                    floor_m: 0.1,
+                    quantized: [1.0, 0.0, 2.0],
+                },
+                BudgetOutcome::NotBudget,
+                "?",
+            ),
+        ] {
+            let found = classify_infeasible("sumo::-1000_2_0", &failed_span(cause), true);
+            assert_eq!(found.budget_outcome, expected);
+            assert_eq!(found.mechanism, InfeasibilityMechanism::InteriorCurvature);
+            assert_eq!(
+                span_columns(found.span.as_ref()),
+                [
+                    "1/1",
+                    "1.0000",
+                    turn,
+                    "1, 0, 2",
+                    "interior Catmull-Rom tangent",
+                    "interior Catmull-Rom tangent",
+                ]
+            );
+        }
+
+        // 倒圆偏离在分段之前就失败，没有跨段可报。
+        let fillet = CurveFault::FilletDeviation {
+            gap_m: 5.1,
+            corner: end,
+            limit_m: 5.0,
+        };
+        let found = classify_infeasible("sumo::-1000_2_0", &fillet.into(), true);
+        assert_eq!(found.budget_outcome, BudgetOutcome::NotBudget);
+        assert_eq!(found.span, None);
+        assert_eq!(span_columns(None), ["?"; 6]);
+    }
+
+    #[test]
+    fn classify_reads_the_mechanism_from_the_failed_span_ends() {
+        use InfeasibilityMechanism::{BoundaryClamp, HardCornerFillet, InteriorCurvature};
+        use TangentSource::{Clamp, Fillet, Interior, NaturalChord};
+
+        for (start, finish, expected) in [
+            (Fillet, Fillet, HardCornerFillet),
+            (Fillet, Clamp(None), BoundaryClamp),
+            (
+                Clamp(Some(ClampSource::PairTarget)),
+                Interior,
+                BoundaryClamp,
+            ),
+            (Fillet, Interior, InteriorCurvature),
+            (NaturalChord, NaturalChord, InteriorCurvature),
+        ] {
+            let error = CurveFault::Span {
+                number: 1,
+                count: 2,
+                chord_m: 1.0,
+                start,
+                finish,
+                cause: Box::new(exhausted().into()),
+            };
+            let found = classify_infeasible("sumo::-1000_2_0", &error.into(), true);
+            assert_eq!(found.mechanism, expected);
+        }
     }
 
     #[test]
@@ -2282,17 +2361,21 @@ mod tests {
         let mut sink = EmissionSink::new(a);
         let error = sample_cubic(a, c1, c2, b, dir_a, dir_b, &mut sink)
             .expect_err("quality-floor precheck rejects the counterexample");
-        assert_eq!(
-            error.model_fault().map(|(fault, _)| fault),
-            Some(crate::ModelFault::CurveCurvatureInfeasible),
+        assert!(
+            matches!(error.curve_fault(), Some(CurveFault::SpanTooShort { .. })),
             "{error}"
         );
-        // 走实际清单分类路径（span 包装 + 切向来源与发射层一致）。
-        let wrapped = format!(
-            "span 1/1 (chord 0.2065 m) is not emittable: {error}; start tangent: interior \
-             Catmull-Rom tangent; finish tangent: interior Catmull-Rom tangent"
-        );
-        let diagnosis = classify_infeasible("sumo::counterexample_0", wrapped, true);
+        // 走实际清单分类路径（跨段包装与发射层一致）。
+        let error = CurveFault::Span {
+            number: 1,
+            count: 1,
+            chord_m: 0.2065,
+            start: TangentSource::Interior,
+            finish: TangentSource::Interior,
+            cause: Box::new(error),
+        }
+        .into();
+        let diagnosis = classify_infeasible("sumo::counterexample_0", &error, true);
         assert_eq!(
             diagnosis.budget_outcome,
             BudgetOutcome::PreCheckRejected,
@@ -2310,8 +2393,7 @@ mod tests {
         // stub 删焊处置记录附录与「未支持-未评估」说明。
         let entries = vec![classify_infeasible(
             "sumo::lane_0",
-            "span 1/1 (chord 1.0 m) is not emittable: repaired curve sampling exhausted: 2 pieces breach the quantized weld budget; start tangent: interior Catmull-Rom tangent; finish tangent: interior Catmull-Rom tangent"
-                .to_owned(),
+            &failed_span(exhausted()),
             true,
         )];
         let records = vec![crate::convert::junction::StubWeldRecord {
@@ -2369,8 +2451,7 @@ mod tests {
         let pinned = || format!("sha256:{pinned_digest}");
         let entries = vec![classify_infeasible(
             "sumo::lane_0",
-            "span 1/1 (chord 1.0 m) is not emittable: repaired curve sampling exhausted: 2 pieces breach the quantized weld budget; start tangent: interior Catmull-Rom tangent; finish tangent: interior Catmull-Rom tangent"
-                .to_owned(),
+            &failed_span(exhausted()),
             true,
         )];
         let report = InfeasibilityReport::render(

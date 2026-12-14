@@ -214,13 +214,11 @@ enum Attempt {
 }
 
 /// sink 拒绝子原因分类（task-11 taxonomy：degenerate_chord / weld_turn）。
-fn sink_reject_sub_reason(message: &str) -> &'static str {
-    if message.contains("degenerate canonical segment") {
-        "degenerate_chord"
-    } else if message.contains("weld budget") {
-        "weld_turn"
-    } else {
-        "sink_other"
+fn sink_reject_sub_reason(error: &Error) -> &'static str {
+    match error.curve_fault() {
+        Some(CurveFault::DegenerateSegment { .. }) => "degenerate_chord",
+        Some(CurveFault::WeldBudget { .. }) => "weld_turn",
+        _ => "sink_other",
     }
 }
 
@@ -268,12 +266,11 @@ fn attempt(
                 return Attempt::Rejected("sampling_deviation", None);
             }
             if let Err(error) = sink.push(end) {
-                let message = error.to_string();
                 return Attempt::Rejected(
                     "sink",
                     Some(SinkRejection {
-                        reason: sink_reject_sub_reason(&message),
-                        message,
+                        reason: sink_reject_sub_reason(&error),
+                        message: error.to_string(),
                     }),
                 );
             }

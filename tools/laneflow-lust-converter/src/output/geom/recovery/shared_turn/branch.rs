@@ -289,15 +289,19 @@ mod tests {
                 BTreeSet::new(),
             )
         };
-        for (sampling, fit, why) in [(0, u64::MAX, "sampling"), (u64::MAX, 0, "source fit")] {
+        let kind = |stop: Option<Error>| stop.unwrap().model_fault().expect("budget stop").0;
+        for (sampling, fit, expected) in [
+            (0, u64::MAX, ModelFault::BudgetSampling),
+            (u64::MAX, 0, ModelFault::BudgetSourceFit),
+        ] {
             let (items, stop) = emit(sampling, fit);
             assert!(items.is_empty());
-            assert!(stop.unwrap().to_string().contains(why));
+            assert_eq!(kind(stop), expected);
         }
         // 首端恰可比较、去重、发射。另一端停止时仍保留先前合格项。
         let (items, stop) = emit(14 + 4 + 7, u64::MAX);
         assert_eq!(items.len(), 1);
-        assert!(stop.unwrap().to_string().contains("sampling"));
+        assert_eq!(kind(stop), ModelFault::BudgetSampling);
         let (items, stop) = emit(u64::MAX, u64::MAX);
         assert_eq!(items.len(), 1);
         assert!(stop.is_none());
