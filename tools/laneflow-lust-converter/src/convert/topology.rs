@@ -330,12 +330,27 @@ pub(crate) fn convert_network_packages_with_splice(
     Ok((artifacts, cuts, splice))
 }
 
+/// 按转换选项归一化整网路口。[`regeneration_groups`] 和 [`survey_maneuvers`] 共用这份结果，
+/// 同一次核查只归一化一次。
+///
+/// # Errors
+/// 路口归一化被拒绝时返回错误。
+pub(crate) fn normalize_network(
+    network: &SumoNetwork,
+    options: &TopologyConvertOptions,
+    report_source: &ReportSource,
+) -> Result<NormalizedTopology> {
+    normalize_junctions(network, &stub_weld_gate(options, report_source))
+}
+
 /// 全网逐条机动的核查：连接规划的结果和来源控制检查的发现。不发射几何，不产出制品。
+/// `topology` 是同一来源、同一选项下 [`normalize_network`] 的结果。
 ///
 /// # Errors
 /// 选项没有要求全网路口重新生成，或来源在规划之前即被拒绝时返回错误。
 pub(crate) fn survey_maneuvers(
     network: &SumoNetwork,
+    topology: &NormalizedTopology,
     tll_programs: &[SumoTlLogic],
     vehicle_profiles: &[VehicleProfile],
     options: &TopologyConvertOptions,
@@ -356,7 +371,7 @@ pub(crate) fn survey_maneuvers(
         vehicle_profiles,
         options,
         report_source,
-        None,
+        Some(topology),
     )?;
     let (Some(topology), Some(requests)) = (regeneration_topology, requests) else {
         return Err(ModelFault::SurveyNeedsRegeneration
@@ -394,21 +409,20 @@ pub(crate) struct SourceGroup {
     pub maneuvers: usize,
 }
 
-/// 按整网重新生成的规则划分来源组，顺序确定。
+/// 按整网重新生成的规则划分来源组，顺序确定。`topology` 是同一来源下
+/// [`normalize_network`] 的结果。
 ///
 /// # Errors
-/// 路口归一化、信号转换或来源索引被拒绝时返回错误。
+/// 信号转换或来源索引被拒绝时返回错误。
 pub(crate) fn regeneration_groups(
     network: &SumoNetwork,
+    topology: &NormalizedTopology,
     tll_programs: &[SumoTlLogic],
-    options: &TopologyConvertOptions,
-    report_source: &ReportSource,
     arrivals: &Arrivals,
 ) -> Result<Vec<SourceGroup>> {
-    let topology = normalize_junctions(network, &stub_weld_gate(options, report_source))?;
     let signals = convert_signals(network, tll_programs, &topology.path_by_connection)?.signals;
     let scope = crate::convert::junction::regeneration_scope::RegenerationScope::from_normalized(
-        network, &topology, &signals, arrivals,
+        network, topology, &signals, arrivals,
     )?;
     Ok(scope
         .components(&std::collections::BTreeSet::new())?
@@ -509,19 +523,20 @@ struct SourcePackages {
     internal_lanes: std::collections::HashSet<String>,
 }
 
+/// `normalized` 给出已经取得的归一化结果；没有给出时在这里归一化。
 fn source_packages(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
     vehicle_profiles: &[VehicleProfile],
     options: &TopologyConvertOptions,
     report_source: &ReportSource,
-    trial_topology: Option<&NormalizedTopology>,
+    normalized: Option<&NormalizedTopology>,
 ) -> Result<SourcePackages> {
     let origin = network.location.canonical_origin()?;
 
-    let topology = match trial_topology {
+    let topology = match normalized {
         Some(topology) => topology.clone(),
-        None => normalize_junctions(network, &stub_weld_gate(options, report_source))?,
+        None => normalize_network(network, options, report_source)?,
     };
     let enable_shape = options
         .source_shape_recovery
