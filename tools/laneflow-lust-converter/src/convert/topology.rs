@@ -349,20 +349,28 @@ pub(crate) fn normalize_network(
     normalize_junctions(network, &stub_weld_gate(options, report_source))
 }
 
+/// 核查一个路网所用的来源。
+pub(crate) struct NetworkSource<'a> {
+    pub network: &'a SumoNetwork,
+    pub signals: &'a [SumoTlLogic],
+    pub profiles: &'a [VehicleProfile],
+    pub arrivals: &'a Arrivals,
+    pub report_source: &'a ReportSource,
+}
+
 /// 全网逐条机动的核查：连接规划的结果和来源控制检查的发现。不发射几何，不产出制品。
 /// `topology` 是同一来源、同一选项下 [`normalize_network`] 的结果。
+/// `groups` 是要核查的来源组的序号；来源仍按整网归一化，所以结果与核查全部来源组时相同。
 ///
 /// # Errors
 /// 选项没有要求全网路口重新生成，或来源在规划之前即被拒绝时返回错误。
 pub(crate) fn survey_maneuvers(
-    network: &SumoNetwork,
+    source: &NetworkSource<'_>,
     topology: &NormalizedTopology,
-    tll_programs: &[SumoTlLogic],
-    vehicle_profiles: &[VehicleProfile],
     options: &TopologyConvertOptions,
-    report_source: &ReportSource,
-    arrivals: &Arrivals,
+    groups: &[usize],
 ) -> Result<ManeuverSurvey> {
+    let network = source.network;
     require_location_anchors(network, options)?;
     let SourcePackages {
         regeneration_topology,
@@ -373,10 +381,10 @@ pub(crate) fn survey_maneuvers(
         ..
     } = source_packages(
         network,
-        tll_programs,
-        vehicle_profiles,
+        source.signals,
+        source.profiles,
         options,
-        report_source,
+        source.report_source,
         Some(topology),
     )?;
     let (Some(topology), Some(requests)) = (regeneration_topology, requests) else {
@@ -389,13 +397,13 @@ pub(crate) fn survey_maneuvers(
         requests: &requests,
         signals: &traffic.signals,
         source: JunctionTrialSource {
-            arrivals,
+            arrivals: source.arrivals,
             phase_authority: &signal_health.source_authority,
-            pinned_layout: report_source.is_verified(),
+            pinned_layout: source.report_source.is_verified(),
             source_controls: options.source_controls,
         },
     }
-    .survey(options.direction_profile, (&traffic, &spatial))
+    .survey(options.direction_profile, (&traffic, &spatial), groups)
 }
 
 fn require_location_anchors(network: &SumoNetwork, options: &TopologyConvertOptions) -> Result<()> {

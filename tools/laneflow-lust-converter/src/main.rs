@@ -167,6 +167,9 @@ fn run() -> Result<(), String> {
                     Some("--skip-source-controls") if !options.skip_source_controls => {
                         options.skip_source_controls = true;
                     }
+                    Some("--junction") => {
+                        options.junctions.insert(value()?);
+                    }
                     _ => return Err(usage()),
                 }
             }
@@ -176,6 +179,12 @@ fn run() -> Result<(), String> {
             writeln!(output)
                 .and_then(|()| output.flush())
                 .map_err(|e| e.to_string())?;
+            if let Some(total) = report.partial_of() {
+                eprintln!(
+                    "assess-groups: partial assessment, {} of {total} source groups selected; counts do not describe the whole network",
+                    report.groups()
+                );
+            }
             eprintln!(
                 "assess-groups: {} of {} source groups converted; {} external lanes read back, largest deviation {} mm, {} newly overlapping lane pairs",
                 report.converted_groups(),
@@ -183,6 +192,10 @@ fn run() -> Result<(), String> {
                 report.lanes_checked(),
                 report.max_lane_deviation_mm(),
                 report.new_lane_overlaps()
+            );
+            let (positions, roads) = report.missing_arrivals();
+            eprintln!(
+                "assess-groups: {positions} requested arrival positions on {roads} roads have no published lane"
             );
             if let Some((connected, total)) = report.maneuvers_connected() {
                 eprintln!("assess-groups: {connected} of {total} maneuvers have a connection");
@@ -234,6 +247,6 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | assess-groups --source-dir <path> [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] [--junction-geometry <regenerated|source>] [--lane-deviation-limit-mm <mm>] [--skip-source-controls] | convert --config <path>>"
+    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | assess-groups --source-dir <path> [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] [--junction-geometry <regenerated|source>] [--lane-deviation-limit-mm <mm>] [--skip-source-controls] [--junction <id>]... | convert --config <path>>"
         .to_owned()
 }
