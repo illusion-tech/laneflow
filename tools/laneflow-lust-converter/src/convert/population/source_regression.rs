@@ -28,7 +28,7 @@ const FROZEN_POPULATION_SHA256: &str =
     "4a8b759fa1bf91526e1e95a2c3efd86597591c05a10ff84e6c2cfef32e746cdd";
 // 同一固定来源的诊断交付报告包含共享停止线上无灯直行的门和来源路径。
 const FROZEN_CONVERSION_REPORT_SHA256: &str =
-    "ece18e453248b7be68e36e6725870278a14ba000f3a277e953379b3e014566b0";
+    "825885f2094cd7e3cbfa3f547c8330dc39d4382a17b491b802e02b1cae4633ae";
 
 fn population_bytes(records: &[PopulationRecord]) -> Vec<u8> {
     let rows = records

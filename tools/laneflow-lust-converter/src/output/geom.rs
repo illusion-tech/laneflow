@@ -1,27 +1,32 @@
 //! 几何修复：SUMO 折线中心线 → Road Editing 曲线程序。
 //!
-//! 依据 #253 G1 修订（几何修复策略，issuecomment-5853823447）：维持 Balanced2Deg
-//! 不变，修复全部落在 converter 发射层，compiler / ADR 不动：
+//! 发布几何维持 Balanced2Deg，修复全部落在 converter 发射层，compiler 和 ADR 不动。
+//! 外部车道和路口内车道各有一套画法（#1755）：
 //!
-//! 1. **平滑重拟合**：软折点（弦间方向变化 ≤ 30°，SUMO 粗采样伪影）构成的运行段
-//!    用 Catmull-Rom 式切向构造 C1 连续参考曲线，再以 ≤1.2°/弦 + 矢高 ≤1cm +
-//!    弦长下限 0.105m 采样为致密 Line 链发射，发射时按 f32 量化后的真实弦
-//!    逐段预检 HIR 退化段下限（>0.1m）与 weld 全角预算（≤1.95° < 2°）；
-//! 2. **边界切向对齐**：maneuver 路径完整边序列中相邻边的端点切向钳制到边界
-//!    两侧原始弦方向的角均值；扇出端（被多条路径共享，如入口边末端）取全部
-//!    候选的角均值，独占端跟随对端钳制值，保证每一边界对跳变 ≈ 0；
-//! 3. **硬角倒圆**：弦间方向变化 > 30° 的真实折角（OSM 源几何）按有界半径
-//!    r ≤ 5.0 m 倒圆，回切不超过相邻弦长的 45%，偏离原折点 ≤ 5.0 m。
+//! 1. **外部车道逐个折点倒圆**（[`Corners::Rounded`]）：每个折点在它旁边用一段圆弧替换，
+//!    圆弧两端与相邻弦相切，回切不超过相邻弦长的 45%，半径不超过约 5 m，偏离原折点
+//!    不超过 5.0 m；折点紧邻车道端点、这样的回切放不下可发射的圆弧时，端弦上的回切
+//!    可以用到端弦只剩一小段。切点之间严格沿来源弦，车道两端保持自己的端弦方向。转角
+//!    不超过 1.2° 的折点原样保留。转角不超过 1.9°、相邻弦又放不下可发射圆弧的折点也
+//!    原样保留，来源本身就是密集折线时属于这种情况。
+//! 2. **路口内车道平滑重拟合**（[`Corners::Smoothed`]）：方向变化不超过 30° 的折点用
+//!    Catmull-Rom 式切向构造 C1 连续的参考曲线，超过 30° 的按 r ≤ 5.0 m 倒圆。
+//! 3. **路口内车道跟随外部车道的端向**（[`boundary_clamps`]）：路口内车道接外部车道的
+//!    一端取外部车道的端弦方向；两条路口内车道相接处取两侧端弦的角均值。外部车道不因
+//!    路口而改向。
 //!
-//! 发射形态说明（G1 修订的实现级修正）：初版按 G1 字面以三次 Bezier 段发射，
-//! 但 compiler 对 Bezier 的 candidate 验收含"端点切向 vs 弦"半角检查
-//! （Balanced2Deg 半角 1°，对齐参考 Smooth1Deg 半角 0.5°），细分端点经 f32
-//! 量化——在 |坐标| ~7000 的 LuST 全网上 ulp ≈ 0.49mm，半径 < ~10 m 的弯道
-//! 验收窗口不存在，必然 ApproximationNotConverged。Line 段恒在 depth 0 验收、
-//! 段间只做全角 weld 检查，致密折线发射在同样语义下稳定通过。
+//! 两种画法都采样成致密的 Line 链发射：每弦转角 ≤ 1.2°、矢高 ≤ 1 cm、弦长下限 0.105 m，
+//! 发射时按 f32 量化后的真实弦逐段预检 HIR 退化段下限（> 0.1 m）和 weld 全角预算
+//! （≤ 1.95° < 2°）。
 //!
-//! 修复只动切向与内部形状：所有原始端点位置保持不变，maneuver 边界的位置
-//! 连续性（DiscontinuousJoin）不受影响。
+//! 不直接发射三次 Bezier 段的原因：compiler 对 Bezier 的 candidate 验收含“端点切向
+//! 对弦”的半角检查（Balanced2Deg 半角 1°，对齐参考 Smooth1Deg 半角 0.5°），细分端点经
+//! f32 量化后，在 |坐标| 约 7000 的 LuST 全网上 ulp ≈ 0.49 mm，半径小于约 10 m 的弯道
+//! 没有验收窗口，必然 ApproximationNotConverged。Line 段恒在 depth 0 验收，段间只做
+//! 全角 weld 检查，致密折线在同样语义下稳定通过。
+//!
+//! 修复只动切向和内部形状：所有原始端点位置保持不变，maneuver 边界的位置连续性
+//! （DiscontinuousJoin）不受影响。
 
 use crate::ModelFault;
 use std::collections::{HashMap, HashSet};
@@ -35,7 +40,7 @@ use laneflow_compiler::{GeometryDirectionProfile, road_editing as re};
 use crate::{
     Error, Result,
     curve_fault::{ClampSource, CurveFault, TangentSource},
-    output::model::{SpatialEdge, TrafficPackage},
+    output::model::{ManeuverPath, SpatialEdge},
     source::{LUST_COMMIT, PINNED_SOURCE_FILES},
     sumo::SUMO_ID_PREFIX,
 };
@@ -641,7 +646,8 @@ impl InfeasibilityReport {
 /// 方向连续性由构造保证。
 const DEGENERATE_SEGMENT_METERS: f64 = SAMPLE_MIN_CHORD_METERS;
 
-/// 软/硬折点分界（度）：≤ 30° 视为采样伪影走平滑；> 30° 视为真实硬角走倒圆。
+/// 路口内车道的软/硬折点分界（度）：≤ 30° 视为连接曲线的取样点，走平滑；> 30° 走倒圆。
+/// 外部车道不分软硬，见 [`Corners`]。
 const SOFT_KINK_MAX_DEG: f64 = 30.0;
 /// 倒圆半径上限（米，G1 修订冻结值）。
 const FILLET_RADIUS_MAX_METERS: f64 = 5.0;
@@ -659,6 +665,11 @@ const FILLET_DEVIATION_MAX_METERS: f64 = 5.0;
 const FILLET_DEVIATION_SAMPLES: usize = 256;
 /// 单侧回切占相邻弦长比例上限，防止相邻倒圆互相吞没中间弦。
 const FILLET_CUTBACK_FRACTION: f64 = 0.45;
+/// 外部车道上转角不超过这个值的折点原样保留为折线顶点：它本身就是合格的规范折线接点。
+/// 转角在这个值和 [`WELD_SAFE_TURN_RAD`] 之间时，放得下圆弧就倒圆，放不下也原样保留。
+const JOINT_MAX_TURN_RAD: f64 = SAMPLE_MAX_TURN_RAD;
+/// 外部车道倒圆圆弧每一段的最短弧长（米）：比采样弦长下限多 1%，留给弧长估计的误差。
+const ROAD_FILLET_PIECE_METERS: f64 = 1.01 * SAMPLE_MIN_CHORD_METERS;
 /// 直线判定阈值（弧度）：两端切向与弦的方向差均小于此值时直接发单条 `Line`。
 const STRAIGHT_EPS_RAD: f64 = 1e-6;
 /// 钳制方向与弦方向夹角超过 90° 时放弃钳制（回退自然弦向），避免 Bezier 打圈。
@@ -709,7 +720,7 @@ fn point3(value: Vec3) -> Result<re::RoadEditingPoint3> {
 }
 
 // ---------------------------------------------------------------------------
-// 边界切向钳制（策略 2）
+// 路口内车道的端向钳制
 // ---------------------------------------------------------------------------
 
 /// maneuver 边界端点切向钳制表，按 LaneEdge id 索引。
@@ -723,6 +734,10 @@ pub(crate) struct BoundaryClamps {
     start_source: HashMap<String, ClampSource>,
     /// 末点钳制的产生机制（fail-closed 诊断用）。
     finish_source: HashMap<String, ClampSource>,
+    /// 外部车道首点所接路口内车道的端弦方向（多条时取角均值）。
+    junction_start: HashMap<String, Vec3>,
+    /// 外部车道末点所接路口内车道的端弦方向（多条时取角均值）。
+    junction_finish: HashMap<String, Vec3>,
 }
 
 impl BoundaryClamps {
@@ -732,6 +747,17 @@ impl BoundaryClamps {
 
     pub(crate) fn at_finish(&self, edge_id: &str) -> Option<Vec3> {
         self.finish.get(edge_id).copied()
+    }
+
+    /// 外部车道首点所接路口内车道的方向。外部车道自身不因它改向；共享走廊据此判断
+    /// 车道端部能否留在走廊内。
+    pub(crate) fn junction_at_start(&self, edge_id: &str) -> Option<Vec3> {
+        self.junction_start.get(edge_id).copied()
+    }
+
+    /// 外部车道末点所接路口内车道的方向，含义同 [`Self::junction_at_start`]。
+    pub(crate) fn junction_at_finish(&self, edge_id: &str) -> Option<Vec3> {
+        self.junction_finish.get(edge_id).copied()
     }
 
     pub(crate) fn source_at_start(&self, edge_id: &str) -> Option<&ClampSource> {
@@ -759,18 +785,27 @@ fn end_chord_dir(points: &[Vec3], side: Side) -> Option<Vec3> {
 
 /// 从 maneuver 路径的完整边序列收集边界钳制。
 ///
-/// 对每个有序相邻对 (a, b)：候选目标 = a 末弦与 b 首弦的角均值。随后：
-/// - 扇出端（出现在多个对中，如被多条路径共享的入口边末端）：钳制 = 全部候选的角均值；
-/// - 独占端（只出现在一个对中）：跟随对端钳制值（对端扇出时）或候选目标（两端均独占时），
-///   保证每一对的两侧钳制严格相等，边界跳变 ≈ 0。
+/// 外部车道（路径的入口边和出口边）不设钳制：两端保持自身端弦方向，不因所接的路口
+/// 改向。钳制只落在路口内车道的端点上。对每个有序相邻对 (a, b)，候选目标为：
+/// - 一侧是外部车道：该外部车道在接点处的端弦方向；
+/// - 两侧都是路口内车道：a 末弦与 b 首弦的角均值；
+/// - 两侧都是外部车道：没有目标，两条车道各自保持原方向。
+///
+/// 随后对路口内车道的每个端点：
+/// - 扇出端（出现在多个对中）：钳制 = 全部候选的角均值；
+/// - 独占端（只出现在一个对中）：跟随对端钳制值（对端扇出时）或候选目标（对端独占或
+///   是外部车道时），保证每一对的两侧方向严格相等，边界跳变 ≈ 0。
 pub(crate) fn boundary_clamps(
-    traffic: &TrafficPackage,
+    paths: &[ManeuverPath],
     curve_by_edge: &HashMap<&str, &SpatialEdge>,
 ) -> Result<BoundaryClamps> {
     // 1. 去重后的有序相邻对。
     let mut pairs: Vec<(&str, &str)> = Vec::new();
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
-    for path in &traffic.maneuver_paths {
+    let mut external: HashSet<&str> = HashSet::new();
+    for path in paths {
+        external.insert(path.entry_edge_id.as_str());
+        external.insert(path.exit_edge_id.as_str());
         let mut chain: Vec<&str> = Vec::with_capacity(path.internal_edge_ids.len() + 2);
         chain.push(path.entry_edge_id.as_str());
         chain.extend(path.internal_edge_ids.iter().map(String::as_str));
@@ -793,27 +828,45 @@ pub(crate) fn boundary_clamps(
         Ok(end_chord_dir(&spatial.centerline.points, side))
     };
     let mut targets: Vec<Option<Vec3>> = Vec::with_capacity(pairs.len());
+    let mut junction_sides: HashMap<(&str, Side), Vec3> = HashMap::new();
     for &(a, b) in &pairs {
         let ua = chord(a, Side::Finish)?;
         let ub = chord(b, Side::Start)?;
-        // 一侧零长（如 LuST 的 15 条点状内部 lane）时没有自有弦向，
-        // 取非零侧弦向为目标——零长边的合成微段将沿该方向发出，边界自然对齐。
-        targets.push(match (ua, ub) {
-            (Some(ua), Some(ub)) => Some(mean_dir(ua, ub, ub)),
-            (Some(only), None) | (None, Some(only)) => Some(only),
-            (None, None) => None,
+        // 外部车道端点记下对侧车道的端弦方向，同一端接多条时累加，最后取单位方向。
+        for (end, facing) in [((a, Side::Finish), ub), ((b, Side::Start), ua)] {
+            if let Some(facing) = facing.filter(|_| external.contains(end.0)) {
+                let sum = junction_sides.entry(end).or_insert([0.0; 3]);
+                *sum = add(*sum, facing);
+            }
+        }
+        targets.push(match (external.contains(a), external.contains(b)) {
+            (true, true) => None,
+            // 外部车道自身没有弦向（全部点重合）时，退回路口内车道的弦向。
+            (true, false) => ua.or(ub),
+            (false, true) => ub.or(ua),
+            // 一侧零长（如 LuST 的 15 条点状内部 lane）时没有自有弦向，
+            // 取非零侧弦向为目标——零长边的合成微段将沿该方向发出，边界自然对齐。
+            (false, false) => match (ua, ub) {
+                (Some(ua), Some(ub)) => Some(mean_dir(ua, ub, ub)),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            },
         });
     }
 
-    // 3. 端点 → 对索引。
+    // 3. 路口内车道的端点 → 对索引。
     let mut ends: HashMap<(String, Side), Vec<usize>> = HashMap::new();
     for (index, &(a, b)) in pairs.iter().enumerate() {
-        ends.entry((a.to_owned(), Side::Finish))
-            .or_default()
-            .push(index);
-        ends.entry((b.to_owned(), Side::Start))
-            .or_default()
-            .push(index);
+        if !external.contains(a) {
+            ends.entry((a.to_owned(), Side::Finish))
+                .or_default()
+                .push(index);
+        }
+        if !external.contains(b) {
+            ends.entry((b.to_owned(), Side::Start))
+                .or_default()
+                .push(index);
+        }
     }
 
     // 4. 扇出端先定：全部候选的角均值。
@@ -844,7 +897,7 @@ pub(crate) fn boundary_clamps(
         }
     }
 
-    // 5. 独占端跟随：对端扇出则取对端钳制（严格相等），两端均独占则取候选目标。
+    // 5. 独占端跟随：对端扇出则取对端钳制（严格相等），否则取候选目标。
     for (key, pair_indices) in &ends {
         if pair_indices.len() != 1 || clamp_of.contains_key(key) {
             continue;
@@ -868,18 +921,24 @@ pub(crate) fn boundary_clamps(
                         .get(&partner)
                         .cloned()
                         .unwrap_or(ClampSource::PartnerFollow(partner.0)),
+                    None if external.contains(partner.0.as_str()) => {
+                        ClampSource::ExternalLane(partner.0)
+                    }
                     None => ClampSource::PairTarget,
                 },
             );
         }
     }
 
-    let mut clamps = BoundaryClamps {
-        start: HashMap::new(),
-        finish: HashMap::new(),
-        start_source: HashMap::new(),
-        finish_source: HashMap::new(),
-    };
+    let mut clamps = BoundaryClamps::default();
+    for ((edge_id, side), sum) in junction_sides {
+        if let Some(dir) = unit(sum) {
+            match side {
+                Side::Start => clamps.junction_start.insert(edge_id.to_owned(), dir),
+                Side::Finish => clamps.junction_finish.insert(edge_id.to_owned(), dir),
+            };
+        }
+    }
     for ((edge_id, side), dir) in clamp_of {
         let source = source_of.remove(&(edge_id.clone(), side));
         match side {
@@ -901,13 +960,35 @@ pub(crate) fn boundary_clamps(
 }
 
 // ---------------------------------------------------------------------------
-// 单条中心线的曲线修复（策略 1 + 3）
+// 单条中心线的曲线修复（折点的两种画法）
 // ---------------------------------------------------------------------------
+
+/// 折点的处理方式，由来源折线的性质决定。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Corners {
+    /// 外部车道：来源折线是道路走向，弦本身是直线。每个折点在两侧各回切一小段，
+    /// 中间画圆弧；回切点之间严格沿来源弦。
+    Rounded,
+    /// 路口内车道：来源折线是连接曲线的取样点。不超过 30° 的折点由平滑曲线穿过，
+    /// 更大的折点倒圆。
+    Smoothed,
+}
+
+impl Corners {
+    pub(crate) fn of(external_lane: bool) -> Self {
+        if external_lane {
+            Self::Rounded
+        } else {
+            Self::Smoothed
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Node {
     point: Vec3,
-    /// 预设切向（单位方向）：倒圆切点专用；普通折点为 `None`（取 CR 方向）。
+    /// 预设切向（单位方向）：倒圆切点和原样保留的折线顶点使用；平滑穿过的折点为
+    /// `None`（取 CR 方向）。
     prescribed: Option<Vec3>,
 }
 
@@ -934,6 +1015,7 @@ pub(crate) struct RepairedCurve {
 
 pub(crate) fn repair_curve(
     points: &[Vec3],
+    corners: Corners,
     clamp_start: Option<Vec3>,
     clamp_finish: Option<Vec3>,
     clamp_start_source: Option<&ClampSource>,
@@ -974,7 +1056,7 @@ pub(crate) fn repair_curve(
         });
     }
 
-    let spans = repair_spans(&pts)?;
+    let spans = repair_spans(&pts, corners)?;
 
     // 逐段发射：所有曲线统一采样为致密折线（Line 链）。
     //
@@ -990,6 +1072,19 @@ pub(crate) fn repair_curve(
     for (j, span) in spans.iter().enumerate() {
         #[cfg(test)]
         sampling_observation::outer_span(j, spans.len());
+        // 外部车道上相邻倒圆之间剩下的直线可能不足一条规范弦：不单独发射，并入后一段的首弦。
+        // 来源自己的短弦（两端是原样保留的折点）照常发射。
+        if corners == Corners::Rounded
+            && span.arc_handle.is_none()
+            && norm(sub(span.to.point, span.from.point)) < SAMPLE_MIN_CHORD_METERS
+            && j > 0
+            && spans[j - 1].arc_handle.is_some()
+            && spans
+                .get(j + 1)
+                .is_some_and(|next| next.arc_handle.is_some())
+        {
+            continue;
+        }
         emit_sampled_span(j, span, clamp_start, clamp_finish, &spans, &mut sink).map_err(
             |error| {
                 // fail-closed 诊断：报出失败跨段的位置与两端切向的产生机制，
@@ -1019,7 +1114,7 @@ pub(crate) fn repair_curve(
     })
 }
 
-fn repair_spans(pts: &[Vec3]) -> Result<Vec<Span>> {
+fn repair_spans(pts: &[Vec3], corners: Corners) -> Result<Vec<Span>> {
     // 弦与折点角。
     let n = pts.len();
     let chords: Vec<Vec3> = pts.windows(2).map(|w| sub(w[1], w[0])).collect();
@@ -1030,8 +1125,11 @@ fn repair_spans(pts: &[Vec3]) -> Result<Vec<Span>> {
         .map(|(c, l)| scale(*c, 1.0 / l))
         .collect();
 
-    // 构建段序列：硬折点倒圆，其余保留。
-    let soft_max_rad = SOFT_KINK_MAX_DEG.to_radians();
+    // 构建段序列。外部车道的每个折点都倒圆；路口内车道只倒圆硬折点，其余由平滑曲线穿过。
+    let round_above = match corners {
+        Corners::Rounded => JOINT_MAX_TURN_RAD,
+        Corners::Smoothed => SOFT_KINK_MAX_DEG.to_radians(),
+    };
     let mut spans: Vec<Span> = Vec::with_capacity(n);
     let mut prev = Node {
         point: pts[0],
@@ -1042,11 +1140,31 @@ fn repair_spans(pts: &[Vec3]) -> Result<Vec<Span>> {
         let u = chord_units[i - 1];
         let w = chord_units[i];
         let theta = angle_rad(u, w);
-        if theta > soft_max_rad {
+        if theta > round_above {
             let d_limit = FILLET_CUTBACK_FRACTION * chord_lens[i - 1].min(chord_lens[i]);
-            let radius = fillet_radius(theta, d_limit);
-            if radius > 1e-6 {
-                let mut radius = radius;
+            let radius_cap = match corners {
+                Corners::Rounded => road_fillet_radius_cap(theta),
+                Corners::Smoothed => FILLET_RADIUS_MAX_METERS,
+            };
+            let mut radius = fillet_radius(theta, d_limit, radius_cap);
+            if corners == Corners::Rounded && !road_fillet_emittable(radius, theta) {
+                // 折点紧邻车道端点：端弦的另一头没有折点，回切可以用到端弦只剩一小段。
+                // 只在 45% 的回切放不下可发射的圆弧时放宽，已能发射的折点不变。
+                let room = |chord: usize| {
+                    if chord == 0 || chord == n - 2 {
+                        chord_lens[chord] - ROAD_FILLET_PIECE_METERS
+                    } else {
+                        FILLET_CUTBACK_FRACTION * chord_lens[chord]
+                    }
+                };
+                radius = radius.max(fillet_radius(theta, room(i - 1).min(room(i)), radius_cap));
+            }
+            // 外部车道上相邻弦太短、放不下可发射的圆弧，而转角仍在单个接头的方向预算内：
+            // 原样保留折点（来源本身就是一条密集折线）。
+            let kept_as_joint = corners == Corners::Rounded
+                && theta <= WELD_SAFE_TURN_RAD
+                && radius * theta < road_fillet_pieces(theta) * SAMPLE_MIN_CHORD_METERS;
+            if radius > 1e-6 && !kept_as_joint {
                 let mut d = radius * (theta * 0.5).tan();
                 let mut t1 = add(v, scale(u, -d));
                 let mut t2 = add(v, scale(w, d));
@@ -1098,15 +1216,23 @@ fn repair_spans(pts: &[Vec3]) -> Result<Vec<Span>> {
             }
             // 弦长过短无法倒圆：保留原折点，由 compiler 对该病态数据亮诊断。
         }
+        // 外部车道上未倒圆的折点原样保留，两侧各沿自己的弦；路口内车道取 CR 方向。
+        let (arrive, leave) = match corners {
+            Corners::Rounded => (Some(u), Some(w)),
+            Corners::Smoothed => (None, None),
+        };
         spans.push(Span {
             from: prev,
             to: Node {
                 point: v,
-                prescribed: None,
+                prescribed: arrive,
             },
             arc_handle: None,
         });
-        prev = spans.last().expect("just pushed").to.clone();
+        prev = Node {
+            point: v,
+            prescribed: leave,
+        };
     }
     spans.push(Span {
         from: prev,
@@ -1162,7 +1288,7 @@ const QUANTIZED_MIN_SEGMENT_METERS: f32 = 0.1;
 /// 用作约束会把 θ∈(约 94°, 134°) 的合规弯误压到 weld 容量可行半径下限
 /// （≈3.19 m）之下（复审修正）。sec 界随 θ→180° 自然趋 0，无解边界在
 /// 5/(sec(θ/2)−1) 低于可行下限处（约 θ ≳ 134°）。
-fn fillet_radius(theta_rad: f64, cutback_limit: f64) -> f64 {
+fn fillet_radius(theta_rad: f64, cutback_limit: f64, radius_cap: f64) -> f64 {
     let half = theta_rad * 0.5;
     let tan_half = half.tan();
     // 5/(sec(θ/2)−1) = 5·cos(θ/2)/(1−cos(θ/2))；用 sin² 半角恒等式
@@ -1170,9 +1296,28 @@ fn fillet_radius(theta_rad: f64, cutback_limit: f64) -> f64 {
     let cos_half = half.cos();
     let sagitta_cap =
         FILLET_DEVIATION_MAX_METERS * cos_half / (2.0 * (theta_rad * 0.25).sin().powi(2));
-    (cutback_limit / tan_half)
-        .min(FILLET_RADIUS_MAX_METERS)
-        .min(sagitta_cap)
+    (cutback_limit / tan_half).min(radius_cap).min(sagitta_cap)
+}
+
+/// 外部车道倒圆的半径上限：5 m 起，并保证圆弧能分成每段转角不超过
+/// [`SAMPLE_MAX_TURN_RAD`]、每段不短于 [`ROAD_FILLET_PIECE_METERS`] 的若干段。
+///
+/// 5 m 圆弧在下限弦上每段恰好转 1.2°，转角不是 1.2° 的整数倍时分出的段数少一段，
+/// 每段转角随之变大；只有两三段时会超过量化后的方向预算。按段数放大半径后，转角
+/// 30° 以上放大不超过 5%，转角刚过 1.2° 时放大到约 10 m。
+fn road_fillet_radius_cap(theta_rad: f64) -> f64 {
+    FILLET_RADIUS_MAX_METERS
+        .max(road_fillet_pieces(theta_rad) * ROAD_FILLET_PIECE_METERS / theta_rad)
+}
+
+/// 这个半径的圆弧按采样弦长下限分段后，每段转角是否都在量化后的方向预算内。
+fn road_fillet_emittable(radius: f64, theta_rad: f64) -> bool {
+    (radius * theta_rad / SAMPLE_MIN_CHORD_METERS).floor() * WELD_SAFE_TURN_RAD >= theta_rad
+}
+
+/// 外部车道倒圆的圆弧至少分成的段数：每段转角不超过 [`SAMPLE_MAX_TURN_RAD`]。
+fn road_fillet_pieces(theta_rad: f64) -> f64 {
+    (theta_rad / SAMPLE_MAX_TURN_RAD).ceil()
 }
 
 /// 倒圆 cubic（t1→t2，端点切向 u/w，控制柄 handle）到原折点 v 的最近距离
@@ -1765,6 +1910,7 @@ fn cubic_tangent_at(a: Vec3, c1: Vec3, c2: Vec3, b: Vec3, t: f64) -> Vec3 {
 mod tests {
     use super::*;
 
+    mod road_lanes;
     mod s0f;
     mod witness;
 
@@ -1787,7 +1933,7 @@ mod tests {
     #[test]
     fn straight_polyline_stays_line_segments() {
         let points = [pt(0.0, 0.0), pt(10.0, 0.0), pt(20.0, 0.0)];
-        let program = repair_curve(&points, None, None, None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("repair")
             .program;
         assert_eq!(seg_ends(&program), 2);
@@ -1807,7 +1953,7 @@ mod tests {
             let a = (k as f64 * 10.0).to_radians();
             points.push(pt(10.0 * a.sin(), 10.0 * (1.0 - a.cos())));
         }
-        let program = repair_curve(&points, None, None, None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("repair")
             .program;
         // 90° 总转角按 1.2°/弦采样：段数应远多于原折点链（9），且全部为 Line。
@@ -1844,7 +1990,7 @@ mod tests {
     fn hard_corner_gets_bounded_fillet() {
         // 90° 硬角，两侧弦足够长：r 取满 5.0 m，回切 d = r·tan(45°) = 5.0。
         let points = [pt(0.0, 0.0), pt(20.0, 0.0), pt(20.0, 20.0)];
-        let program = repair_curve(&points, None, None, None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("repair")
             .program;
         // 倒圆弧经采样后为多段 Line；弧段终点 T2 = V + w·d = (20, 5) 必须是
@@ -1864,7 +2010,7 @@ mod tests {
         // 90° 硬角，引出弦 10 m：d ≤ 0.45·10 = 4.5 < 5.0 上限 → r = 4.5，
         // 仍高于量化 weld 的可行半径阈值（最坏约 4.7m 以下的典型区），采样可通过。
         let points = [pt(0.0, 0.0), pt(20.0, 0.0), pt(20.0, 10.0)];
-        let program = repair_curve(&points, None, None, None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("repair")
             .program;
         let has_t2 = program.segments().iter().any(|segment| {
@@ -1883,8 +2029,8 @@ mod tests {
         // 发射时的量化 weld 预检必须 fail-closed 并报出方向预算，而不是把
         // 病态几何交给 compiler 在深处冻结。
         let points = [pt(0.0, 0.0), pt(20.0, 0.0), pt(20.0, 4.0)];
-        let err =
-            repair_curve(&points, None, None, None, None).expect_err("tight fillet must fail");
+        let err = repair_curve(&points, Corners::Smoothed, None, None, None, None)
+            .expect_err("tight fillet must fail");
         assert!(
             matches!(span_cause(&err), CurveFault::PiecesTooSharp { .. }),
             "{err}"
@@ -1897,7 +2043,7 @@ mod tests {
         // 钳制与弦共线：单条 Line。
         let points = [pt(0.0, 0.0), pt(10.0, 0.0)];
         let tilt = unit([1.0, 0.1, 0.0]).expect("unit");
-        let program = repair_curve(&points, None, Some(tilt), None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, Some(tilt), None, None)
             .expect("repair")
             .program;
         assert!(seg_ends(&program) >= 1);
@@ -1908,9 +2054,16 @@ mod tests {
         };
         // 端点位置不变；末弦与钳制的夹角应显著小于原弦与钳制的夹角（5.7°）。
         assert!((end.x() - 10.0).abs() < 1e-9 && end.y().abs() < 1e-9);
-        let program = repair_curve(&points, None, Some([1.0, 0.0, 0.0]), None, None)
-            .expect("repair")
-            .program;
+        let program = repair_curve(
+            &points,
+            Corners::Smoothed,
+            None,
+            Some([1.0, 0.0, 0.0]),
+            None,
+            None,
+        )
+        .expect("repair")
+        .program;
         assert_eq!(seg_ends(&program), 1);
         assert!(matches!(
             program.segments()[0].geometry(),
@@ -1922,9 +2075,16 @@ mod tests {
     fn clamp_guard_rejects_opposite_direction() {
         // 钳制与弦近对径（> 90°）：回退自然弦向，保持 Line。
         let points = [pt(0.0, 0.0), pt(10.0, 0.0)];
-        let program = repair_curve(&points, None, Some([-1.0, 0.0, 0.0]), None, None)
-            .expect("repair")
-            .program;
+        let program = repair_curve(
+            &points,
+            Corners::Smoothed,
+            None,
+            Some([-1.0, 0.0, 0.0]),
+            None,
+            None,
+        )
+        .expect("repair")
+        .program;
         assert!(matches!(
             program.segments()[0].geometry(),
             re::RoadEditingCurveSegmentGeometry::Line { .. }
@@ -2028,10 +2188,22 @@ mod tests {
         // 会把 θ∈(约 94°, 134°) 的合规弯误压到 weld 容量下限之下。
         let big = 1.0e9;
         let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
-        assert!(near(fillet_radius(std::f64::consts::FRAC_PI_2, big), 5.0));
-        assert!(near(fillet_radius(100.0_f64.to_radians(), big), 5.0));
-        assert!(near(fillet_radius(120.0_f64.to_radians(), big), 5.0));
-        assert!(near(fillet_radius(150.0_f64.to_radians(), big), 1.7460));
+        assert!(near(
+            fillet_radius(std::f64::consts::FRAC_PI_2, big, FILLET_RADIUS_MAX_METERS),
+            5.0
+        ));
+        assert!(near(
+            fillet_radius(100.0_f64.to_radians(), big, FILLET_RADIUS_MAX_METERS),
+            5.0
+        ));
+        assert!(near(
+            fillet_radius(120.0_f64.to_radians(), big, FILLET_RADIUS_MAX_METERS),
+            5.0
+        ));
+        assert!(near(
+            fillet_radius(150.0_f64.to_radians(), big, FILLET_RADIUS_MAX_METERS),
+            1.7460
+        ));
     }
 
     #[test]
@@ -2047,7 +2219,7 @@ mod tests {
             pt(25.0, 0.0),
             pt(25.0 + 25.0 * c150.cos(), 25.0 * c150.sin()),
         ];
-        let err = repair_curve(&points, None, None, None, None)
+        let err = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect_err("150 deg fillet must fail closed");
         assert!(
             matches!(span_cause(&err), CurveFault::PiecesTooSharp { .. }),
@@ -2066,7 +2238,7 @@ mod tests {
             pt(25.0, 0.0),
             pt(25.0 + 25.0 * c100.cos(), 25.0 * c100.sin()),
         ];
-        let program = repair_curve(&points, None, None, None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("100 deg fillet emits within budget")
             .program;
         // 倒圆几何（原 lane 两个端点除外）到原折点的最近距离：切削深度。
@@ -2103,7 +2275,7 @@ mod tests {
             pt(25.0, 0.0),
             pt(25.0 + 25.0 * c120.cos(), 25.0 * c120.sin()),
         ];
-        let program = repair_curve(&points, None, None, None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("120 deg boundary fillet emits at full radius")
             .program;
         let d = FILLET_RADIUS_MAX_METERS * (c120 * 0.5).tan();
@@ -2167,7 +2339,7 @@ mod tests {
             pt(25.0, 0.0),
             pt(25.0 + 25.0 * c140.cos(), 25.0 * c140.sin()),
         ];
-        let err = repair_curve(&points, None, None, None, None)
+        let err = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect_err("140 deg fillet is infeasible under the joint budgets");
         assert!(
             matches!(span_cause(&err), CurveFault::PiecesTooSharp { .. }),
@@ -2185,8 +2357,15 @@ mod tests {
         let points = [pt(0.0, 0.0), pt(2.0, 0.5), pt(2.448, 0.876)];
         let sweep_clamp = unit([-0.1736, 0.9848, 0.0]).expect("unit"); // 100°
         let source = ClampSource::FanOutMean(vec!["sibling->exit".to_owned()]);
-        let err = repair_curve(&points, None, Some(sweep_clamp), None, Some(&source))
-            .expect_err("overloaded trailing span must fail");
+        let err = repair_curve(
+            &points,
+            Corners::Smoothed,
+            None,
+            Some(sweep_clamp),
+            None,
+            Some(&source),
+        )
+        .expect_err("overloaded trailing span must fail");
         let Some(CurveFault::Span {
             number: 2,
             count: 2,
@@ -2208,7 +2387,7 @@ mod tests {
     #[test]
     fn duplicate_points_are_deduplicated() {
         let points = [pt(0.0, 0.0), pt(0.0, 0.0), pt(10.0, 0.0)];
-        let program = repair_curve(&points, None, None, None, None)
+        let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("repair")
             .program;
         assert_eq!(seg_ends(&program), 1);
@@ -2545,6 +2724,7 @@ mod tests {
         let points = [pt(5.0, 5.0), pt(5.0, 5.0)];
         let repaired = repair_curve(
             &points,
+            Corners::Smoothed,
             Some([1.0, 0.0, 0.0]),
             Some([1.0, 0.0, 0.0]),
             None,
@@ -2563,6 +2743,6 @@ mod tests {
         assert!((end.x() - 5.0 - DEGENERATE_SEGMENT_METERS).abs() < 1e-9);
         assert!((end.y() - 5.0).abs() < 1e-9);
         // 不在任何 maneuver 路径中的零长边：fail-closed。
-        assert!(repair_curve(&points, None, None, None, None).is_err());
+        assert!(repair_curve(&points, Corners::Smoothed, None, None, None, None).is_err());
     }
 }

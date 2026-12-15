@@ -30,8 +30,8 @@ impl Clip {
         arrivals: &Arrivals,
         gap: f64,
     ) -> Option<Self> {
-        let EdgeGeometry { curves, clamps, .. } = inputs;
-        let source_at = |lane, s| {
+        let EdgeGeometry { curves, .. } = inputs;
+        let source_at = |lane: &LaneEdge, s: f64| {
             let [from, to] = inputs.source_interval(lane);
             from + s / line.length * (to - from)
         };
@@ -44,6 +44,24 @@ impl Clip {
             ]
         };
         // 外端预留 5 m 修复空间。避免让物理分段与已选人口终点进入同一条最短弦。
+        let clear_of_arrivals = |lane: &LaneEdge, s: f64| {
+            lane.road
+                .as_ref()
+                .and_then(|r| arrivals.roads.get(r))
+                .is_none_or(|r| {
+                    let source_mm = source_at(lane, s) * 1000.;
+                    let half_width = 2.
+                        * f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS)
+                        * 1000.;
+                    r.vehicles_at
+                        .range(
+                            (source_mm - half_width).max(0.) as u32
+                                ..=(source_mm + half_width).ceil() as u32,
+                        )
+                        .next()
+                        .is_none()
+                })
+        };
         let choose = |near_start: bool| {
             (0..=20)
                 .map(|n| {
@@ -53,34 +71,14 @@ impl Clip {
                         (line.length - 5.).floor() - f64::from(n) * 0.25
                     }
                 })
-                .find(|s| {
-                    lanes.iter().all(|l| {
-                        l.road
-                            .as_ref()
-                            .and_then(|r| arrivals.roads.get(r))
-                            .is_none_or(|r| {
-                                let source_mm = source_at(l, *s) * 1000.;
-                                let half_width =
-                                    2. * f64::from(
-                                        laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS,
-                                    ) * 1000.;
-                                r.vehicles_at
-                                    .range(
-                                        (source_mm - half_width).max(0.) as u32
-                                            ..=(source_mm + half_width).ceil() as u32,
-                                    )
-                                    .next()
-                                    .is_none()
-                            })
-                    })
-                })
+                .find(|s| lanes.iter().all(|l| clear_of_arrivals(l, *s)))
         };
         let [lo, hi] = [choose(true)?, choose(false)?];
         if hi - lo <= f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS) {
             return None;
         }
         let inner = [at(lo, 0.), at(hi, 0.)];
-        let middle = geom::repair_curve(&inner, None, None, None, None)
+        let middle = geom::repair_curve(&inner, geom::Corners::Rounded, None, None, None, None)
             .ok()?
             .program;
         let mut parts = Vec::new();
@@ -117,39 +115,26 @@ impl Clip {
                 } else {
                     [at(s, offset), last]
                 };
-                // 两条端弦保留各自的来源钳制，过渡仅落在外段。逐折点验证整个线性位置包络。
+                // 端点旁的一小段保留来源端弦，过渡仅落在外段。逐折点验证整个线性位置包络。
                 let raw = section([raw_at(s), raw_at(e)]);
                 let original = [0.35, 0.7, 1.4]
                     .into_iter()
                     .filter(|v| *v < e - s)
                     .find_map(|reach| {
-                        let near = if start {
-                            raw_at(s + reach)
-                        } else {
-                            raw_at(e - reach)
-                        };
+                        let station = if start { s + reach } else { e - reach };
+                        // 这个折点原样发射，到达点不得与它落进同一条最短弦。
+                        if !clear_of_arrivals(lane, station) {
+                            return None;
+                        }
+                        let near = raw_at(station);
+                        // 外部车道的端点保持来源端弦的方向；接走廊的一端沿走廊方向。
                         let fit = geom::repair_curve(
                             &[points[0], near, points[1]],
-                            if start {
-                                clamps.at_start(&lane.id)
-                            } else {
-                                Some([dx, 0., dz])
-                            },
-                            if start {
-                                Some([dx, 0., dz])
-                            } else {
-                                clamps.at_finish(&lane.id)
-                            },
-                            if start {
-                                clamps.source_at_start(&lane.id)
-                            } else {
-                                None
-                            },
-                            if start {
-                                None
-                            } else {
-                                clamps.source_at_finish(&lane.id)
-                            },
+                            geom::Corners::Rounded,
+                            (!start).then_some([dx, 0., dz]),
+                            start.then_some([dx, 0., dz]),
+                            None,
+                            None,
                         )
                         .ok()?;
                         let map = StationMap::measure(&raw, &fit.program, 0.)?;

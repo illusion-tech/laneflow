@@ -485,6 +485,7 @@ fn search_impl(
         });
         let repaired = repair_curve(
             &input.points,
+            Corners::Smoothed,
             input.clamps[0],
             input.clamps[1],
             input.clamp_sources[0].as_ref(),

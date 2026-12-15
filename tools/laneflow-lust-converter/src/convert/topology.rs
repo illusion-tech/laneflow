@@ -178,7 +178,13 @@ fn convert_static_with_plan(
     let (route_count, routes_toml) = if options.emit_infeasibility_report {
         (0, None)
     } else {
-        let revision = compiled::checked_revision(&topology.network_lfca)?;
+        let revision = compiled::checked_revision_with_spatial(
+            &topology.network_lfca,
+            laneflow_static_network::SpatialBuildOption::RetainAvailable,
+        )?;
+        // 交付前从制品读回车道几何：新增的路幅重叠一律拒绝。
+        crate::lane_checks::readback::read_back(network, &revision, &cuts, splice.as_ref())?
+            .reject_new_overlaps()?;
         let (routes, records) = compiled::build(
             network,
             &revision,

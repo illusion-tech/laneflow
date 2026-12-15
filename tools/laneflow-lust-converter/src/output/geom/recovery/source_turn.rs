@@ -577,7 +577,7 @@ mod tests {
                 Some([0.7777646539643557, 0., sign * -0.628555600598472]),
                 Some([0.9994288125510109, 0., sign * 0.03379421019754887]),
             ];
-            assert!(short_candidates(&points, clamps, true).unwrap().is_empty());
+            // 这条短弯现在不必靠本方法恢复；这里只核对本方法给出的候选本身。
             let candidates = candidates(&points, clamps).unwrap();
             let c = candidates.first().expect("可按来源方向构造的短弯");
             assert!(matches!(

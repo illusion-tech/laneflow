@@ -2,7 +2,6 @@
 
 use super::*;
 
-pub(crate) mod fixed_seams;
 pub(crate) mod quality;
 mod tests;
 
@@ -74,6 +73,7 @@ pub(crate) fn reference_with_curve_cap(input: &EdgeInput, max_curves: usize) -> 
     // 观察模式不向 sink 写入点，末尾空程序不作为研究候选返回。
     let _discarded = repair_curve(
         &input.points,
+        Corners::Smoothed,
         input.clamps[0],
         input.clamps[1],
         input.clamp_sources[0].as_ref(),

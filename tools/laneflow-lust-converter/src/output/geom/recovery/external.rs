@@ -73,7 +73,7 @@ fn mapping_samples(points: usize) -> usize {
 fn reference(points: &[Vec3], clamps: [Option<Vec3>; 2], budget: &mut Budget) -> Option<Reference> {
     budget.stage = "source reference";
     budget.take(Resource::Sampling, points.len() * 4)?;
-    let spans = repair_spans(points).ok()?;
+    let spans = repair_spans(points, Corners::Rounded).ok()?;
     budget.take(Resource::ReferenceChords, spans.len() * SCAN_STEPS)?;
     budget.take(Resource::Sampling, spans.len() * REFERENCE_SAMPLES_PER_SPAN)?;
     let curves = spans

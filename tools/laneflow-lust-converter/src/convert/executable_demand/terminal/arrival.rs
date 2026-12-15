@@ -2,8 +2,11 @@ use super::{JUNCTION, SIGNALS};
 use crate::{
     CheckFault,
     convert::{
-        executable_demand::{DUE, build_manifest_toml, convert_with_signals, install_world},
+        executable_demand::{
+            DUE, build_manifest_toml, convert_with_options, convert_with_signals, install_world,
+        },
         routes::compiled::{checked_revision, edge_ordinal},
+        topology::TopologyConvertOptions,
     },
     output::emit::{LUST_NAMESPACE, observe, registration_fixture},
     read_route_catalog,
@@ -32,21 +35,28 @@ fn demand(trips: &[(&str, &str)]) -> String {
 }
 
 #[test]
-fn arrival_refit_preserves_the_controlled_lane_and_the_upstream_handoff() {
+fn an_arrival_beside_a_corner_preserves_the_controlled_lane_and_the_upstream_handoff() {
     use crate::convert::routes::compiled::profile_class;
 
-    // C_0 的首弦和入口方向复现固定来源的中点切分。A 只接 B_0，只有 B_1 能进入 C。
-    // 一辆车在 C 内结束，另一辆越过 C 末端的停止线，进入 D。
-    let net = include_str!("../../../../tests/fixtures/minimal/arrival-refit.net.xml");
+    // C_0 在中点有 2° 的折点。7,403 mm 的到达点远离折点；13,895 mm 的到达点落在倒圆圆弧的
+    // 折点旁，发射时设为折点。两种情形都没有恢复记录，受控车道和上游换道窗口相同。
+    // A 只接 B_0，只有 B_1 能进入 C。一辆车在 C 内结束，另一辆越过 C 末端的停止线，进入 D。
+    let net = include_str!("../../../../tests/fixtures/minimal/arrival-corner.net.xml");
     let signals = r#"<additional><tlLogic id="J3" type="static" programID="1" offset="0"><phase duration="30" state="G"/><phase duration="30" state="r"/></tlLogic></additional>"#;
     let mut windows = Vec::new();
-    for (id, station, recovered) in [("carIn30171:1", 7_403, false), ("h66789c1:1", 13_895, true)] {
+    for (id, station) in [("carIn30171:1", 7_403), ("h66789c1:1", 13_895)] {
         let due = demand(&[(id, "A B C"), ("through", "A B C D")]);
-        let data = convert_with_signals(net, signals, &due).unwrap();
-        assert_eq!(
-            data.topology.geometry_recovery.contains_key("sumo:C_0"),
-            recovered
-        );
+        let data = convert_with_options(
+            net,
+            signals,
+            &due,
+            &TopologyConvertOptions {
+                direction_profile: laneflow_compiler::GeometryDirectionProfile::Compact5Deg,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(data.topology.geometry_recovery.is_empty());
         let revision = checked_revision(&data.topology.network_lfca).unwrap();
         let routes = read_route_catalog(
             &revision,
@@ -121,7 +131,7 @@ fn originally_failed_external_lane_preserves_a_stop_and_a_required_handoff() {
         ["sumo:C_0"]
     );
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
-    let cut = edge_ordinal(&revision, "sumo:arrival.435f30.18114").unwrap();
+    let cut = edge_ordinal(&revision, "sumo:arrival.435f30.18325").unwrap();
     let tail = edge_ordinal(&revision, "sumo:C_0").unwrap();
     assert_eq!(revision.traffic().successors(cut), Some(&[tail][..]));
     let relations = revision.traffic().relations();
@@ -319,12 +329,20 @@ fn an_unrepresentable_pair_of_cuts_rejects_the_fixture_delivery() {
 }
 
 #[test]
-fn a_cut_too_close_to_a_source_vertex_reports_its_vehicle() {
+fn a_cut_that_cannot_become_a_knot_reports_its_vehicle() {
+    use crate::convert::arrival::{arrival_key, station_mm};
+    // west_0 的首弦长 0.25 m，与其后的直线成 1°。303 mm 的到达点在折点后 53 mm。
+    // 把它设为折点要移去首弦的内侧端点，首弦方向会改变约 0.17°，超出 0.1° 的上限，
+    // 于是按原折点送编，切点留下 53 mm 的短弦。
     let net = JUNCTION.replace(
         "6786.88,5727.52 6806.88,5727.52",
-        "6786.88,5727.52 6794.68,5727.53 6806.88,5727.52",
+        "6786.88,5727.5156 6787.13,5727.52 6806.88,5727.52",
     );
-    let due = demand(&[("veh_000001", "west")]);
+    let vehicle = (0..10_000)
+        .map(|i| format!("near-start-{i}"))
+        .find(|id| station_mm(arrival_key(id), 20_000) == Some(303))
+        .unwrap();
+    let due = demand(&[(&vehicle, "west")]);
     let error = convert_with_signals(&net, SIGNALS, &due).unwrap_err();
     assert!(
         error
@@ -333,7 +351,7 @@ fn a_cut_too_close_to_a_source_vertex_reports_its_vehicle() {
         "{error}"
     );
     // 说明文字给出车道、切点和车辆。
-    for detail in ["west_0", "7777", "veh_000001"] {
+    for detail in ["west_0", "303", &vehicle] {
         assert!(error.to_string().contains(detail), "{error}");
     }
 }

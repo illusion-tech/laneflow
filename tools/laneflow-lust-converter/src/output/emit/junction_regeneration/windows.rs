@@ -63,7 +63,14 @@ impl<'a> SourceWindowBaseline<'a> {
             .iter()
             .map(|edge| (edge.traffic_edge_id.as_str(), edge))
             .collect();
-        let clamps = geom::boundary_clamps(original, &curves)?;
+        let clamps = geom::boundary_clamps(&original.maneuver_paths, &curves)?;
+        let internal_lanes: HashSet<String> = original
+            .lane_graph
+            .edges
+            .iter()
+            .filter(|lane| lane.road.is_none())
+            .map(|lane| lane.id.clone())
+            .collect();
         let geometry = EdgeGeometry {
             mapping_neighbors: None,
             full_traffic: original,
@@ -72,6 +79,7 @@ impl<'a> SourceWindowBaseline<'a> {
             curves: &curves,
             regeneration: None,
             approaches: &approaches,
+            internal_lanes: &internal_lanes,
             clamps: &clamps,
             keys: &HashMap::new(),
             arrival_programs: None,

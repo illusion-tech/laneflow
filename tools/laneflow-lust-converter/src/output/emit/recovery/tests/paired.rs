@@ -2,10 +2,10 @@ use super::*;
 use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
 use crate::convert::topology::convert_static_from_inputs;
 
-// 将真实转弯的两条内边平移到局部坐标。入口复现原边界方向，出口沿末弦延伸。
+// 将真实转弯的两条内边平移到局部坐标。入口车道沿原来的边界方向，出口沿末弦延伸。
 const NET: &str = r#"<net>
 <location netOffset="0,0" convBoundary="-50,-50,50,50"/>
-<edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="30" shape="2.75,29.87 0,0"/></edge>
+<edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="30" shape="-0.454816,29.992875 0,0"/></edge>
 <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="5.23" shape="0,0 0.34,-2.77 1.51,-4.79 1.60,-4.84"/></edge>
 <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" speed="3" length="5.10" shape="1.60,-4.84 3.49,-6.05 6.30,-6.57"/></edge>
 <edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="30" shape="6.30,-6.57 35.80,-12.03"/></edge>
@@ -100,7 +100,7 @@ fn strict_compact_recovers_adjacent_internal_edges_as_one_turn() {
     );
 }
 
-// B 的外部弯道需要放宽来源偏差，J 的两条相连内边仍能满足原双向拟合。
+// B 的外部弯道逐个折点倒圆后即可发射，J 的两条相连内边按一个转弯成对恢复。
 const MIXED: &str = r#"<net>
 <location netOffset="-285448.66,-5492398.13" convBoundary="0,0,13613.76,11455.04"/>
 <edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="13.89" length="48.33" shape="5023.27,6687.83 4975.12,6683.57"/></edge>
@@ -129,7 +129,7 @@ const MIXED: &str = r#"<net>
 </net>"#;
 
 #[test]
-fn mixed_approach_can_use_an_original_fit_internal_pair() {
+fn internal_pair_recovers_beside_an_external_bend_that_needs_no_recovery() {
     use crate::config::SourceShapeRecovery;
     let profiles = VehicleProfiles::explicit_xml(include_str!(
         "../../../../../tests/fixtures/minimal/vtypes.add.xml"
@@ -148,35 +148,22 @@ fn mixed_approach_can_use_an_original_fit_internal_pair() {
             },
             geom::ReportSource::unverified_unknown(),
         )
+        .unwrap()
+        .geometry_recovery
     };
-    let original = run(SourceShapeRecovery::default()).unwrap_err();
-    assert_not_recovered(&original, "sumo:B_0", ModelFault::RecoveryCandidateBudget);
-    let ((result, sampling), reviews) = geom::recovery::observe_reviews(|| {
-        geom::recovery::external::observe_sampling(|| run(SourceShapeRecovery::Within50Cm))
-    });
-    let charged: Vec<_> = sampling
-        .iter()
-        .filter_map(|(lane, units)| (lane == "sumo:B_0").then_some(*units))
-        .collect();
-    assert_eq!(charged.len(), 1, "B_0 sampling budgets: {charged:?}");
+    let (reports, sampling) =
+        geom::recovery::external::observe_sampling(|| run(SourceShapeRecovery::default()));
+    // 外部车道不需要恢复，也没有进入外部车道的候选搜索；放宽到 500 mm 不改变任何一条车道的结果。
+    assert!(!reports.contains_key("sumo:B_0"));
     assert!(
-        (1..=4_000_000).contains(&charged[0]),
-        "B_0 sampling units: {}",
-        charged[0]
+        sampling.iter().all(|(lane, _)| lane != "sumo:B_0"),
+        "{sampling:?}"
     );
-    let lane = [[-1831.76, 0., 956.05], [-1836.28, 0., 956.8]];
-    let charged = reviews
-        .independent
-        .iter()
-        .filter(|ends| **ends == lane)
-        .count();
-    // 这条内边会用完独立复核名额。切换到 500 mm 时仍共用同一份预算。
-    assert_eq!(charged, 8, "J_0_0 reviews: {reviews:?}");
-    assert!(reviews.shape > 0, "{reviews:?}");
-    let result = result.unwrap();
-    let reports = result.geometry_recovery;
-    let outer = reports["sumo:B_0"].shape_readback.as_ref().unwrap();
-    assert!(outer.paired.is_none() && (0.05..=0.50).contains(&outer.deviation.upper_m));
+    let relaxed = run(SourceShapeRecovery::Within50Cm);
+    assert_eq!(
+        reports.keys().collect::<Vec<_>>(),
+        relaxed.keys().collect::<Vec<_>>()
+    );
     let keys = ["sumo::J_2_0", "sumo::J_3_0"];
     let pair = keys.map(|key| {
         reports[key]

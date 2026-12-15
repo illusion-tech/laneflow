@@ -82,6 +82,7 @@ pub(in super::super) fn replay_span_controls(
     let (_result, calls) = geom::sampling_observation::capture(|| {
         geom::repair_curve(
             &input.points,
+            geom::Corners::Smoothed,
             input.clamps[0],
             input.clamps[1],
             input.clamp_sources[0].as_ref(),

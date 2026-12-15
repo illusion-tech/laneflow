@@ -340,8 +340,10 @@ fn select_component<'a>(
                 };
                 // 与 LaneCuts::map_lane 使用同一批真实终点及该车道的声明长度。
                 let stations = arrival_fractions(lane, arrivals);
+                let requested = arrival_fractions(lane, arrivals).collect::<Vec<_>>();
                 let station = |curve: &geom::RepairedCurve| {
-                    arrival::StationMap::measure(spatial, &curve.program, 0.).is_some()
+                    arrival::StationMap::locate(spatial, &curve.program, 0., requested.clone())
+                        .is_some()
                 };
                 let pool = if let Some(pool) =
                     search.external.as_mut().and_then(|pools| pools.remove(id))

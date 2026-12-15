@@ -152,7 +152,7 @@ fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
 }
 
 #[test]
-fn arrival_next_to_a_collinear_source_vertex_keeps_the_downstream_connection() {
+fn arrival_next_to_a_source_vertex_keeps_the_downstream_connection() {
     let profiles = VehicleProfiles::explicit_xml(include_str!(
         "../../../tests/fixtures/minimal/vtypes.add.xml"
     ))
@@ -188,27 +188,12 @@ fn arrival_next_to_a_collinear_source_vertex_keeps_the_downstream_connection() {
         verify_arrival(&clear, "ab_0", -10.0, arrival);
         assert!(clear.topology.geometry_recovery.is_empty());
 
-        // 共线折点距到达点 60 mm：把它移到到达点上，车道形状不变。
-        let aligned = convert(60, 0.0, direction_profile).unwrap();
-        verify_arrival(&aligned, "ab_0", -10.0, arrival);
-        let record =
-            serde_json::to_value(&aligned.topology.geometry_recovery["sumo:ab_0"]).unwrap();
-        assert_eq!(record["arrivalKnot"]["collinearOffsetM"], 0.0, "{record}");
-        assert_eq!(
-            record["arrivalKnot"]["alignedKnots"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // 折点偏出连线 20 mm 时不属共线，仍按原规则拒绝。
-        let error = convert(60, 0.02, direction_profile).unwrap_err();
-        assert!(
-            error
-                .violations()
-                .contains(&crate::error::Violation::DegenerateSegment),
-            "{error}"
-        );
+        // 折点距到达点 60 mm：发射时把到达站位设为折点并移去这个折点，不产生恢复记录。
+        // 折点共线时车道形状不变；偏出连线 20 mm 时，它离新折线不到 1 mm。
+        for lateral in [0.0, 0.02] {
+            let adjusted = convert(60, lateral, direction_profile).unwrap();
+            verify_arrival(&adjusted, "ab_0", -10.0, arrival);
+            assert!(adjusted.topology.geometry_recovery.is_empty());
+        }
     }
 }

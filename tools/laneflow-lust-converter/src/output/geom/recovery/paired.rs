@@ -257,8 +257,8 @@ pub(in crate::output) fn candidates(
         return Ok(vec![]);
     }
     let [Some(first), Some(second)] = [
-        short_reference(a, clamps[0], true)?,
-        short_reference(b, clamps[1], true)?,
+        short_reference(a, clamps[0], true, Corners::Smoothed)?,
+        short_reference(b, clamps[1], true, Corners::Smoothed)?,
     ] else {
         return Ok(vec![]);
     };

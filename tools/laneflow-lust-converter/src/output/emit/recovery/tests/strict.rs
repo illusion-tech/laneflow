@@ -1,15 +1,14 @@
 use super::*;
 use crate::config::SourceShapeRecovery;
-use crate::output::report::RecoveryMeasurement;
 
 // 合流点位于规范坐标 (-1024, -1024)。该处量化后，初选在合流前横穿。
 const MERGE: &str = r#"<net>
 <location netOffset="0,0" convBoundary="-50,-50,2098,2098"/>
-<edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="10" shape="-12.989,-4.066 -4.27,0.83"/></edge>
-<edge id="C" from="Y" to="J"><lane id="C_0" index="0" speed="3" length="10" shape="-2.240,17.839 -3.43,7.91"/></edge>
+<edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="10" shape="-13.306563,-3.451625 -4.27,0.83"/></edge>
+<edge id="C" from="Y" to="J"><lane id="C_0" index="0" speed="3" length="10" shape="-3.046731,17.902710 -3.43,7.91"/></edge>
 <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="4.80" shape="-4.27,0.83 -3.07,1.30 -1.96,1.32 -0.93,0.88 0,0"/></edge>
 <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" speed="3" length="8.94" shape="-3.43,7.91 -3.32,5.33 -2.77,3.60 -1.69,2.05 0,0"/></edge>
-<edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="10" shape="0,0 6.263,-7.796"/></edge>
+<edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="10" shape="0,0 6.548761,-7.557547"/></edge>
 <junction id="X" type="dead_end" incLanes="" intLanes=""/>
 <junction id="Y" type="dead_end" incLanes="" intLanes=""/>
 <junction id="J" type="priority" incLanes="A_0 C_0" intLanes=":J_0_0 :J_1_0">
@@ -50,9 +49,7 @@ fn compact_reselects_a_strict_merge_without_a_relaxed_candidate() {
     for table in [&first.geometry_recovery, &optional.geometry_recovery] {
         let mut selected = 0;
         for (id, e) in table {
-            let RecoveryMeasurement::Curve(obs) = &e.measurement else {
-                unreachable!()
-            };
+            let obs = &e.measurement;
             assert!(obs.source_deviation.is_none());
             if obs.strict_branch {
                 selected += 1;

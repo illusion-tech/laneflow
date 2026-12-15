@@ -1,6 +1,6 @@
 <net version="0.27">
-  <!-- C uses the source lane ending at the 13,895 mm arrival. B and its straight connector
-       share the heading that reproduces C's original entry tangent at J2. -->
+  <!-- C has a 2 degree corner at its midpoint, where the 13,895 mm arrival lands: the rounded
+       corner puts a knot within 100 mm of the cut. -->
   <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
   <edge id="A" from="X" to="J1">
     <lane id="A_0" index="0" speed="3" length="40" shape="7972.235289268,9680.642341576 7979.299998978,9641.271160787"/>
@@ -10,7 +10,7 @@
     <lane id="B_1" index="1" speed="3" length="120" shape="7983.332782155,9636.914939965 8004.526911286,9518.801397599"/>
   </edge>
   <edge id="C" from="J2" to="J3">
-    <lane id="C_0" index="0" speed="3" length="27.79" shape="8005.41,9513.88 8010.87,9486.63"/>
+    <lane id="C_0" index="0" speed="3" length="27.79" shape="8005.41,9513.88 8008.378,9500.303 8010.87,9486.63"/>
   </edge>
   <edge id=":J1_0" function="internal">
     <lane id=":J1_0_0" index="0" speed="3" length="5" shape="7979.299998978,9641.271160787 7980.183087692,9636.349763188"/>

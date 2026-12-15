@@ -1,23 +1,148 @@
-//! 保留原始端点弦及其切向，删除或对齐紧邻真实到达站位的发射折点。
+//! 到达站位紧邻发射折点时，把站位设为折点。
 
 use super::*;
-use crate::ModelFault;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ArrivalKnotEvidence {
-    pub(crate) removed_program_knots: Vec<usize>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    aligned_knots: Vec<knot::Edit>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(in crate::output) paired_lane: Option<String>,
-    /// 按共线对齐时，新旧折点到对方折线的最大垂距（规范坐标）。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    collinear_offset_m: Option<f64>,
-    original_fit_m: quality::Fit,
-    reference_fit_m: quality::Fit,
-    candidate_fit_m: quality::Fit,
-    absolute_fit_m: quality::Fit,
+/// 把到达站位设为折点时，被移去的原折点到新折线的垂距上限。
+const REMOVED_KNOT_OFFSET_MAX_METERS: f64 = 0.01;
+
+/// 把到达站位设为折点时，车道首末两条弦方向变化的上限（0.1°）。路口内车道的端向取自
+/// 来源端弦，这个量与短弦上坐标量化带来的方向误差同一量级。
+const END_CHORD_TURN_MAX_RAD: f64 = 0.1 * std::f64::consts::PI / 180.0;
+
+/// 站位与折点相距不超过这个长度时视为落在折点上，与切点登记的吸附距离一致。
+const ON_KNOT_METERS: f64 = 1e-6;
+
+/// 把紧邻折点的到达站位设为折点，并移去离它不足一条规范弦的原折点。
+///
+/// 新折点都取在原折线上，所以新折线不会离开原折线；被移去的原折点到新折线的垂距
+/// 不超过 [`REMOVED_KNOT_OFFSET_MAX_METERS`]。车道两端的位置不变，首末两条弦的方向
+/// 变化不超过 [`END_CHORD_TURN_MAX_RAD`]。`stations` 返回一个程序上全部到达切点的站位
+/// （吸附到折点之前），与切点登记用同一套对应关系；折点位置按它迭代到与站位重合。
+pub(in crate::output) fn station_knots(
+    original: &re::RoadEditingCurveProgram,
+    profile: GeometryDirectionProfile,
+    stations: impl Fn(&re::RoadEditingCurveProgram) -> Option<Vec<f64>>,
+) -> Result<Option<RepairedCurve>> {
+    let Some(points) = line_points(original).filter(|p| p.len() >= 3) else {
+        return Ok(None);
+    };
+    let Some(targets) = stations(original) else {
+        return Ok(None);
+    };
+    let minimum = f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS);
+    // 规范最小弦长，另留量化和取弦缩短的余量。
+    let clear = minimum + 0.002;
+    let prefix = |points: &[Vec3]| {
+        let mut station = 0.0;
+        std::iter::once(0.0)
+            .chain(points.windows(2).map(|w| {
+                station += norm(sub(w[1], w[0]));
+                station
+            }))
+            .collect::<Vec<_>>()
+    };
+    let gap = |knots: &[f64], station: f64| {
+        let i = knots.partition_point(|&k| k < station);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|k| knots.get(k))
+            .map(|k| (k - station).abs())
+            .fold(f64::INFINITY, f64::min)
+    };
+    let old = prefix(&points);
+    let blocked = targets
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, station)| {
+            let gap = gap(&old, station);
+            gap > ON_KNOT_METERS && gap < clear
+        })
+        .collect::<Vec<_>>();
+    if blocked.is_empty() {
+        return Ok(None);
+    }
+    let near = |j: usize| blocked.iter().any(|&(_, s)| (old[j] - s).abs() < clear);
+    let last = points.len() - 1;
+    if near(0) || near(last) {
+        return Ok(None);
+    }
+    let removed = (1..last).filter(|&j| near(j)).collect::<Vec<_>>();
+    // 原折线上给定站位处的点。
+    let at = |station: f64| {
+        let i = old.partition_point(|&k| k < station).clamp(1, last);
+        let t = (station - old[i - 1]) / (old[i] - old[i - 1]);
+        add(points[i - 1], scale(sub(points[i], points[i - 1]), t))
+    };
+    let mut positions = blocked.iter().map(|&(_, s)| s).collect::<Vec<_>>();
+    for _ in 0..6 {
+        // 保留的原折点和站位折点按沿原折线的位置归并。
+        let mut merged = (0..points.len())
+            .filter(|j| !removed.contains(j))
+            .map(|j| (old[j], points[j], None))
+            .chain(
+                positions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &s)| (s, at(s), Some(i))),
+            )
+            .collect::<Vec<_>>();
+        merged.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let line = merged.iter().map(|m| m.1).collect::<Vec<_>>();
+        let mut sink = EmissionSink::new(line[0]);
+        if line[1..]
+            .iter()
+            .any(|&point| sink.push_for_profile(point, profile).is_err())
+        {
+            return Ok(None);
+        }
+        let repaired = RepairedCurve {
+            program: re::RoadEditingCurveProgram::try_new(point3(line[0])?, sink.segments)?,
+            quantized_arc_meters: sink.total_arc_meters,
+        };
+        let Some(mapped) = stations(&repaired.program).filter(|m| m.len() == targets.len()) else {
+            return Ok(None);
+        };
+        let new = prefix(&line);
+        let mut residual = 0.0_f64;
+        for (k, m) in merged.iter().enumerate() {
+            if let Some(i) = m.2 {
+                let shift = mapped[blocked[i].0] - new[k];
+                positions[i] += shift;
+                residual = residual.max(shift.abs());
+            }
+        }
+        if residual > 1e-9 {
+            continue;
+        }
+        // 其余切点仍须离新折点足够远，或正好落在折点上。
+        if mapped.iter().any(|&station| {
+            let gap = gap(&new, station);
+            gap > ON_KNOT_METERS && gap < minimum + 0.001
+        }) {
+            return Ok(None);
+        }
+        let outside = removed.iter().any(|&j| {
+            let k = merged
+                .partition_point(|m| m.0 < old[j])
+                .clamp(1, line.len() - 1);
+            distance_to_chord(points[j], line[k - 1], line[k]) > REMOVED_KNOT_OFFSET_MAX_METERS
+        });
+        // 首末弦的内侧端点被移去时，端弦换了终点，方向只允许有量化量级的变化。
+        let end_chord = |p: &[Vec3], at: usize| unit(sub(p[at + 1], p[at]));
+        let turned =
+            [(0, 0), (last - 1, line.len() - 2)]
+                .into_iter()
+                .any(|(before, after)| {
+                    match (end_chord(&points, before), end_chord(&line, after)) {
+                        (Some(u), Some(v)) => angle_rad(u, v) > END_CHORD_TURN_MAX_RAD,
+                        _ => true,
+                    }
+                });
+        return Ok((!outside && !turned).then_some(repaired));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -25,314 +150,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mapped_midpoint_retains_both_endpoint_chords_and_both_reference_fits() {
-        let source = [[1198.53, 0., 3786.36], [1203.99, 0., 3759.11]];
-        let clamp = Some([0.18654943776919908, 0., -0.9824455747103733]);
-        let original = repair_curve(&source, clamp, None, None, None).unwrap();
+    fn a_station_inside_an_arc_becomes_a_knot_on_the_original_line() {
+        let source = [[0., 0., 0.], [60., 0., 0.], [60., 0., 40.]];
+        let original = repair_curve(&source, Corners::Rounded, None, None, None, None).unwrap();
         let line = line_points(&original.program).unwrap();
-        let length = line.windows(2).map(|w| norm(sub(w[1], w[0]))).sum::<f64>();
-        let proposal = refit(&source, [clamp, None], &original.program, &[length / 2.])
+        let length = |p: &[Vec3]| p.windows(2).map(|w| norm(sub(w[1], w[0]))).sum::<f64>();
+        let profile = GeometryDirectionProfile::Balanced2Deg;
+        let propose = |station: f64| {
+            let fraction = station / length(&line);
+            station_knots(&original.program, profile, |program| {
+                Some(vec![fraction * length(&line_points(program)?)])
+            })
             .unwrap()
-            .unwrap();
-        let new = line_points(&proposal.repaired.program).unwrap();
+        };
+
+        // 站位在圆弧中部，离前一个折点 40 mm。
+        let middle = line.len() / 2;
+        let station = length(&line[..=middle]) + 0.04;
+        let proposal = propose(station).unwrap();
+        let new = line_points(&proposal.program).unwrap();
         assert_eq!(line[..2], new[..2]);
         assert_eq!(line[line.len() - 2..], new[new.len() - 2..]);
+        // 站位两侧的原折点被移去，站位成为折点。
         assert_eq!(new.len() + 1, line.len());
-        assert!(
-            proposal
-                .evidence
-                .candidate_fit_m
-                .within(proposal.evidence.original_fit_m)
-        );
-        assert!(
-            proposal
-                .evidence
-                .candidate_fit_m
-                .within(proposal.evidence.reference_fit_m)
-        );
-        assert!(
-            refit(&source, [clamp, None], &original.program, &[0.2])
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn collinear_knot_on_an_endpoint_chord_moves_onto_the_station() {
-        let program = |points: &[Vec3]| {
-            let mut sink = EmissionSink::new(points[0]);
-            for &point in &points[1..] {
-                sink.push(point).unwrap();
-            }
-            re::RoadEditingCurveProgram::try_new(point3(points[0]).unwrap(), sink.segments).unwrap()
-        };
-        // 站位在 5 m，内点在 5.0625 m，它同时是两条端点弦的内侧端点。
-        let straight = [[-5., 0., 0.], [0.0625, 0., 0.], [7.5, 0., 0.]];
-        let fraction = [5. / 12.5];
-        let original = program(&straight);
-        assert!(
-            refit(&straight, [None; 2], &original, &[5.])
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            align(&straight, [None; 2], &original, &fraction, false)
-                .unwrap()
-                .is_none()
-        );
-        let proposal = align_collinear(&straight, [None; 2], &original, &fraction)
-            .unwrap()
-            .unwrap();
-        let moved = line_points(&proposal.repaired.program).unwrap();
-        assert_eq!(moved, [straight[0], [0.; 3], straight[2]]);
-        assert_eq!(proposal.evidence.collinear_offset_m, Some(0.));
-        assert_eq!(proposal.evidence.aligned_knots.len(), 1);
-
-        // 内点偏出连线 5 mm 时，移动它会改变规范几何，不在这条规则之内。
-        let bent = [[-5., 0., 0.], [0.0625, 0., 0.005], [7.5, 0., 0.]];
-        assert!(
-            align_collinear(&bent, [None; 2], &program(&bent), &fraction)
-                .unwrap()
-                .is_none()
-        );
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::output) struct ArrivalProgram {
-    pub(in crate::output) repaired: RepairedCurve,
-    pub(in crate::output) evidence: ArrivalKnotEvidence,
-}
-
-pub(in crate::output) fn refit(
-    source: &[Vec3],
-    clamps: [Option<Vec3>; 2],
-    original: &re::RoadEditingCurveProgram,
-    stations: &[f64],
-) -> Result<Option<ArrivalProgram>> {
-    if !(2..=MAX_SPANS + 1).contains(&source.len())
-        || source.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
-    {
-        return Ok(None);
-    }
-    let Some(points) = line_points(original) else {
-        return Ok(None);
-    };
-    let mut sink = EmissionSink::new(points[0]);
-    let mut removed_program_knots = Vec::new();
-    let mut arc = 0.;
-    // 规范最小弦长及两个站位端点各半毫米的舍入余量。
-    let near = f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS) + 0.001;
-    for (i, pair) in points.windows(2).enumerate() {
-        let [dx, dy, dz] = sub(pair[1], pair[0]);
-        arc += dx.hypot(dy).hypot(dz);
-        let index = i + 1;
-        if index >= 2 && index + 2 < points.len() && stations.iter().any(|s| (s - arc).abs() < near)
-        {
-            removed_program_knots.push(index);
-        } else if sink.push(pair[1]).is_err() {
-            return Ok(None);
+        assert_eq!(line[..middle], new[..middle]);
+        assert_eq!(line[middle + 2..], new[middle + 1..]);
+        let residual = length(&new[..=middle]) - station / length(&line) * length(&new);
+        assert!(residual.abs() < 1e-9, "{residual}");
+        // 新折点在原折线上，被移去的两个折点离新折线不到 2 mm。
+        assert!(distance_to_chord(new[middle], line[middle], line[middle + 1]) < 1e-9);
+        for removed in [line[middle], line[middle + 1]] {
+            let offset = distance_to_chord(removed, new[middle - 1], new[middle])
+                .min(distance_to_chord(removed, new[middle], new[middle + 1]));
+            assert!(offset < 0.002, "{offset}");
         }
-    }
-    if removed_program_knots.is_empty() {
-        return Ok(None);
-    }
-    review(
-        source,
-        clamps,
-        points,
-        sink,
-        removed_program_knots,
-        Vec::new(),
-        None,
-    )
-}
 
-/// 单个规范坐标的 `f32` 量化界。到相邻保留点连线的垂距不超过它的点，
-/// 在规范坐标的分辨率内与该连线共线。
-fn collinear_bound(points: &[Vec3]) -> f64 {
-    points
-        .iter()
-        .flatten()
-        .fold(0.0_f64, |bound, coordinate| bound.max(coordinate.abs()))
-        * f64::from(f32::EPSILON)
-}
-
-/// 把紧邻映射站位的原程序内点沿车道移到该站位上，端点弦的内侧端点也在其列。
-/// 只接受在量化容差内近似共线的移动：新旧折点各自到对方折线的垂距都不超过量化界，
-/// 所以两端位置和端点弦方向不变，也不再与原程序比较拟合估计。
-pub(in crate::output) fn align_collinear(
-    source: &[Vec3],
-    clamps: [Option<Vec3>; 2],
-    original: &re::RoadEditingCurveProgram,
-    fractions: &[f64],
-) -> Result<Option<ArrivalProgram>> {
-    if !(2..=MAX_ALIGNED_SPANS + 1).contains(&source.len())
-        || source.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
-    {
-        return Ok(None);
+        // 站位离折点超过一条规范弦时不需要调整。
+        assert!(propose(20.).is_none());
+        // 紧邻首弦内侧端点的站位：端点被移去，首弦改到站位为止，方向基本不变。
+        let first = propose(length(&line[..2]) + 0.04).unwrap();
+        let new = line_points(&first.program).unwrap();
+        assert_eq!(new[0], line[0]);
+        assert!(norm(sub(new[1], line[1])) > 0.03);
+        let direction = |p: &[Vec3]| unit(sub(p[1], p[0])).unwrap();
+        assert!(angle_rad(direction(&line), direction(&new)) < 1e-5);
+        // 站位在车道起点 0.1 m 以内时没有可调整的折点。
+        assert!(propose(0.05).is_none());
     }
-    let Some(points) = line_points(original).filter(|p| p.len() <= 512) else {
-        return Ok(None);
-    };
-    let Some((adjusted, edits)) =
-        knot::adjust(&points, fractions, knot::Action::AlignKnot, 1, |_, _| {
-            Some(())
-        })
-    else {
-        return Ok(None);
-    };
-    let canonical = |points: &[Vec3]| {
-        points
-            .iter()
-            .map(|&p| quantize_vec3(p).map(f64::from))
-            .collect::<Vec<_>>()
-    };
-    let (old, new) = (canonical(&points), canonical(&adjusted));
-    let to_polyline = |p: Vec3, line: &[Vec3], k: usize| {
-        distance_to_chord(p, line[k - 1], line[k]).min(distance_to_chord(p, line[k], line[k + 1]))
-    };
-    let mut offset = 0.0_f64;
-    for k in 1..old.len() - 1 {
-        if old[k] != new[k] {
-            offset = offset
-                .max(to_polyline(old[k], &new, k))
-                .max(to_polyline(new[k], &old, k));
-        }
-    }
-    if offset > collinear_bound(&old) {
-        return Ok(None);
-    }
-    let mut sink = EmissionSink::new(points[0]);
-    if adjusted[1..].iter().any(|&point| sink.push(point).is_err()) {
-        return Ok(None);
-    }
-    review(
-        source,
-        clamps,
-        points,
-        sink,
-        Vec::new(),
-        edits,
-        Some(offset),
-    )
-}
-
-const MAX_ALIGNED_SPANS: usize = 12;
-
-pub(in crate::output) fn align(
-    source: &[Vec3],
-    clamps: [Option<Vec3>; 2],
-    original: &re::RoadEditingCurveProgram,
-    fractions: &[f64],
-    paired: bool,
-) -> Result<Option<ArrivalProgram>> {
-    if !(2..=MAX_ALIGNED_SPANS + 1).contains(&source.len())
-        || source.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
-    {
-        return Ok(None);
-    }
-    let Some(points) = line_points(original).filter(|p| p.len() <= 512) else {
-        return Ok(None);
-    };
-    let actions =
-        std::iter::once(knot::Action::AlignKnot).chain(paired.then_some(knot::Action::ClearKnot));
-    for action in actions {
-        let Some((adjusted, edits)) = knot::adjust(&points, fractions, action, 2, |_, _| Some(()))
-        else {
-            continue;
-        };
-        let mut sink = EmissionSink::new(points[0]);
-        if adjusted[1..].iter().any(|&point| {
-            sink.push_for_profile(point, GeometryDirectionProfile::Compact5Deg)
-                .is_err()
-        }) {
-            continue;
-        }
-        if let Some(candidate) = review(
-            source,
-            clamps,
-            points.clone(),
-            sink,
-            Vec::new(),
-            edits,
-            None,
-        )? {
-            return Ok(Some(candidate));
-        }
-    }
-    Ok(None)
-}
-
-fn review(
-    source: &[Vec3],
-    clamps: [Option<Vec3>; 2],
-    points: Vec<Vec3>,
-    sink: EmissionSink,
-    removed_program_knots: Vec<usize>,
-    aligned_knots: Vec<knot::Edit>,
-    collinear_offset_m: Option<f64>,
-) -> Result<Option<ArrivalProgram>> {
-    let repaired = RepairedCurve {
-        program: re::RoadEditingCurveProgram::try_new(point3(points[0])?, sink.segments)?,
-        quantized_arc_meters: sink.total_arc_meters,
-    };
-    let spans = repair_spans(source)?;
-    let limit = if aligned_knots.is_empty() {
-        MAX_SPANS
-    } else {
-        MAX_ALIGNED_SPANS
-    };
-    if spans.len() > limit {
-        return Ok(None);
-    }
-    let controls = spans
-        .iter()
-        .enumerate()
-        .map(|(i, s)| span_curve(i, s, clamps[0], clamps[1], &spans).map(controls))
-        .collect::<Result<Vec<_>>>()?;
-    let dense = reference_points(&controls);
-    let canonical = |points: Vec<Vec3>| {
-        points
-            .into_iter()
-            .map(|p| quantize_vec3(p).map(f64::from))
-            .collect::<Vec<_>>()
-    };
-    let old = canonical(points);
-    let new = canonical(line_points(&repaired.program).expect("line program"));
-    let mut budget =
-        Units(8_448 * (source.len() - 1) as u64 * (dense.len() + old.len() + 2 * new.len()) as u64);
-    let mut fit = |p: &[Vec3]| {
-        quality::review_fit(&line_controls(p), source, &mut budget).ok_or_else(|| {
-            ModelFault::BudgetArrivalFit.because("arrival source fit budget exhausted")
-        })
-    };
-    let original_fit_m = fit(&old)?;
-    let candidate_fit_m = fit(&new)?;
-    // 共线对齐只在量化容差内改动折线。估计器按整段对单条来源线段取上界，跨过来源折点时偏大，
-    // 这里只记录两份参照，不用它们否决。
-    let unchanged = collinear_offset_m.is_some();
-    if !unchanged && !candidate_fit_m.within(original_fit_m) {
-        return Ok(None);
-    }
-    let reference_fit_m = fit(&dense)?;
-    if !unchanged && !candidate_fit_m.within(reference_fit_m) {
-        return Ok(None);
-    }
-    let absolute_fit_m = quality::polyline_fit(&new, source, &mut budget).ok_or_else(|| {
-        ModelFault::BudgetArrivalFit.because("arrival absolute fit budget exhausted")
-    })?;
-    Ok(Some(ArrivalProgram {
-        repaired,
-        evidence: ArrivalKnotEvidence {
-            removed_program_knots,
-            aligned_knots,
-            paired_lane: None,
-            collinear_offset_m,
-            original_fit_m,
-            reference_fit_m,
-            candidate_fit_m,
-            absolute_fit_m,
-        },
-    }))
 }

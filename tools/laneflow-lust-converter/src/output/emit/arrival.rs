@@ -23,11 +23,24 @@ pub(super) fn source_fraction(position_mm: u32, [from, to]: [f64; 2]) -> Option<
         .then(|| (station - from) / (to - from))
 }
 
+/// 一条道路的到达请求落在保留区间内的来源比例，按站位升序。
+pub(super) fn arrival_fractions(
+    requests: &BTreeMap<u32, Vec<String>>,
+    interval: [f64; 2],
+) -> Vec<f64> {
+    requests
+        .keys()
+        .filter_map(|&position_mm| source_fraction(position_mm, interval))
+        .collect()
+}
+
 #[derive(PartialEq)]
 pub(crate) struct Cut {
     pub position_mm: u32,
     pub key: String,
     pub(super) station_m: f64,
+    /// 切点在所属参考线上的比例，即吸附到折点之前的站位除以参考线全长。
+    pub(super) fraction: f64,
     part: usize,
     pub is_arrival: bool,
 }
@@ -139,6 +152,7 @@ impl LaneCuts {
                         position_mm: p,
                         key: cut_key(raw, p),
                         station_m,
+                        fraction: station_m / lengths[part],
                         part,
                         is_arrival: true,
                     });
@@ -150,6 +164,7 @@ impl LaneCuts {
                     position_mm: (hi * 1000.).round() as u32,
                     key: layout_key(&lane.id, part),
                     station_m: lengths[part],
+                    fraction: 1.0,
                     part,
                     is_arrival: false,
                 });
@@ -181,16 +196,16 @@ impl LaneCuts {
         if !lane.passenger.allowed {
             return Ok(());
         }
-        let Some(mapping) = StationMap::measure(spatial, alignment, lateral_offset) else {
+        let interval = [0.0, lane.length];
+        let Some(mapping) = StationMap::locate(
+            spatial,
+            alignment,
+            lateral_offset,
+            arrival_fractions(&road.vehicles_at, interval),
+        ) else {
             return Ok(());
         };
-        self.insert_cuts(
-            &road.vehicles_at,
-            lane,
-            alignment_key,
-            mapping,
-            [0.0, lane.length],
-        )
+        self.insert_cuts(&road.vehicles_at, lane, alignment_key, mapping, interval)
     }
 
     /// 到达键保留原车道的绝对站位，LFRE 切点使用保留片段内的局部站位。
@@ -219,16 +234,16 @@ impl LaneCuts {
                 format!("{}: invalid retained source interval", lane.id),
             ));
         }
-        let Some(mapping) = StationMap::measure(spatial, alignment, offset) else {
+        let interval = [part.from_m, part.to_m];
+        let Some(mapping) = StationMap::locate(
+            spatial,
+            alignment,
+            offset,
+            arrival_fractions(&road.vehicles_at, interval),
+        ) else {
             return Ok(());
         };
-        self.insert_cuts(
-            &road.vehicles_at,
-            lane,
-            alignment_key,
-            mapping,
-            [part.from_m, part.to_m],
-        )
+        self.insert_cuts(&road.vehicles_at, lane, alignment_key, mapping, interval)
     }
 
     /// 独立失败边专用。沿线误差可以较大，切点和两端仍须逐个证明在 50 mm 内。
@@ -285,7 +300,12 @@ impl LaneCuts {
             &road.vehicles_at,
             lane,
             key,
-            StationMap { length, error },
+            StationMap {
+                length,
+                error,
+                anchors: Vec::new(),
+                knots: Vec::new(),
+            },
             [0.0, lane.length],
         )
     }
@@ -307,7 +327,8 @@ impl LaneCuts {
             let Some(fraction) = source_fraction(p, source_interval) else {
                 continue;
             };
-            let station_m = fraction * mapping.length;
+            let fraction = mapping.fraction(fraction);
+            let station_m = mapping.snap(fraction * mapping.length);
             let previous = cuts.last().map_or(0.0, |c: &Cut| c.station_m);
             let gap = (station_m - previous).min(mapping.length - station_m);
             if gap <= 2.0 * mapping.error
@@ -334,6 +355,7 @@ impl LaneCuts {
                 position_mm: p,
                 key,
                 station_m,
+                fraction,
                 part: 0,
                 is_arrival: true,
             });
@@ -520,23 +542,35 @@ impl Polyline {
 pub(super) struct StationMap {
     pub(super) length: f64,
     pub(super) error: f64,
+    /// 来源比例和参考线比例的对应点，按升序，不含两端。为空时两者按同一比例对应。
+    anchors: Vec<[f64; 2]>,
+    /// 参考线各折点的站位，按编译器逐弦累加的算法求得。
+    knots: Vec<f64>,
 }
 
-impl StationMap {
-    pub(super) fn source_at(spatial: &SpatialEdge, fraction: f64) -> Option<Point> {
-        let mut points = spatial.centerline.points.clone();
-        if let Some(end) = spatial.source_end_before_weld {
-            *points.last_mut()? = end;
-        }
-        Some(Polyline::new(points)?.at(fraction))
-    }
-    pub(super) fn measure(
+/// 发射折线的折点落在来源折线上的判定距离。倒圆的切点由来源弦上的点算得，
+/// 只有浮点舍入的差别。
+const ON_SOURCE_METERS: f64 = 1e-6;
+
+/// 站位与参考线折点相距不超过这个长度时取折点的站位。编译器只在站位完全相等时
+/// 复用折点，否则会在折点旁切出一条短于规范下限的线段。
+const KNOT_SNAP_METERS: f64 = 1e-6;
+
+struct Frames {
+    source: Polyline,
+    fitted: Polyline,
+    length: f64,
+    quantization: f64,
+    knots: Vec<f64>,
+}
+
+impl Frames {
+    fn of(
         spatial: &SpatialEdge,
         alignment: &re::RoadEditingCurveProgram,
         offset: f64,
     ) -> Option<Self> {
-        let raw = &spatial.centerline.points;
-        let mut source_points = raw.clone();
+        let mut source_points = spatial.centerline.points.clone();
         if let Some(end) = spatial.source_end_before_weld {
             *source_points.last_mut()? = end;
         }
@@ -555,6 +589,14 @@ impl StationMap {
             .windows(2)
             .map(|pair| distance(pair[0], pair[1]))
             .sum::<f64>();
+        let mut knots = Vec::with_capacity(fitted.len());
+        let mut station = 0.0;
+        knots.push(station);
+        for pair in fitted.windows(2) {
+            let d: Point = std::array::from_fn(|i| pair[1][i] - pair[0][i]);
+            station += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            knots.push(station);
+        }
         if offset != 0.0 {
             // 共享走廊只由 parallel_groups 接受完整平行直道，宽度恒定。
             let start = fitted[0];
@@ -576,20 +618,179 @@ impl StationMap {
             .fold(0.0_f64, f64::max)
             * f64::from(f32::EPSILON)
             + 0.0005;
-        let fitted = Polyline::new(fitted)?;
-        let mut fractions: Vec<_> = source
+        Some(Self {
+            source,
+            fitted: Polyline::new(fitted)?,
+            length,
+            quantization,
+            knots,
+        })
+    }
+
+    /// 每段离开来源折线的发射折点两侧，最近的两个仍在来源折线上的折点。
+    /// 倒圆把折点换成圆弧，车道因此变短；这些点是两条折线上的同一物理点。
+    fn anchors(&self) -> Option<Vec<[f64; 2]>> {
+        let source = &self.source.points;
+        let mut chord = 0;
+        let mut on_source = Vec::with_capacity(self.fitted.points.len());
+        for &(_, point) in &self.fitted.points {
+            let found = (chord..source.len() - 1).find_map(|c| {
+                let ((from, a), (to, b)) = (source[c], source[c + 1]);
+                let (t, gap) = project(point, a, b);
+                (gap <= ON_SOURCE_METERS).then_some((c, from + t * (to - from)))
+            });
+            if let Some((c, _)) = found {
+                chord = c;
+            }
+            on_source.push(found.map(|(_, fraction)| fraction));
+        }
+        let mut anchors = Vec::new();
+        for (j, pair) in on_source.windows(2).enumerate() {
+            let knot = match pair {
+                [Some(fraction), None] => [*fraction, self.fitted.points[j].0],
+                [None, Some(fraction)] => [*fraction, self.fitted.points[j + 1].0],
+                _ => continue,
+            };
+            let last = anchors.last().copied().unwrap_or([0.0; 2]);
+            if knot == last || knot == [1.0; 2] {
+                continue;
+            }
+            if !(0..2).all(|i| last[i] < knot[i] && knot[i] < 1.0) {
+                return None;
+            }
+            anchors.push(knot);
+        }
+        Some(anchors)
+    }
+}
+
+/// 点到线段的最近位置（沿线段的比例）和距离。
+fn project(p: Point, a: Point, b: Point) -> (f64, f64) {
+    let d: Point = std::array::from_fn(|i| b[i] - a[i]);
+    let square = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let t = if square > 0.0 {
+        ((0..3).map(|i| (p[i] - a[i]) * d[i]).sum::<f64>() / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (t, distance(p, std::array::from_fn(|i| a[i] + t * d[i])))
+}
+
+/// 沿对应点分段线性换算；`from`、`to` 取 0（来源比例）或 1（参考线比例）。
+fn interpolate(anchors: &[[f64; 2]], value: f64, from: usize, to: usize) -> f64 {
+    if anchors.is_empty() {
+        return value;
+    }
+    let mut lo = [0.0; 2];
+    for hi in anchors.iter().copied().chain(std::iter::once([1.0; 2])) {
+        if value <= hi[from] {
+            return lo[to] + (value - lo[from]) / (hi[from] - lo[from]) * (hi[to] - lo[to]);
+        }
+        lo = hi;
+    }
+    1.0
+}
+
+impl StationMap {
+    pub(super) fn source_at(spatial: &SpatialEdge, fraction: f64) -> Option<Point> {
+        let mut points = spatial.centerline.points.clone();
+        if let Some(end) = spatial.source_end_before_weld {
+            *points.last_mut()? = end;
+        }
+        Some(Polyline::new(points)?.at(fraction))
+    }
+
+    /// 来源比例对应的参考线比例。
+    pub(super) fn fraction(&self, source: f64) -> f64 {
+        interpolate(&self.anchors, source, 0, 1)
+    }
+
+    /// 来源比例对应的站位，吸附到折点之前。
+    pub(super) fn station(&self, source: f64) -> f64 {
+        self.fraction(source) * self.length
+    }
+
+    fn snap(&self, station_m: f64) -> f64 {
+        let i = self.knots.partition_point(|&knot| knot < station_m);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|k| self.knots.get(k).copied())
+            .find(|knot| (knot - station_m).abs() <= KNOT_SNAP_METERS)
+            .unwrap_or(station_m)
+    }
+
+    /// 整条车道按同一比例对应时的最大偏离。走廊接头用它核对整段几何。
+    pub(super) fn measure(
+        spatial: &SpatialEdge,
+        alignment: &re::RoadEditingCurveProgram,
+        offset: f64,
+    ) -> Option<Self> {
+        let frames = Frames::of(spatial, alignment, offset)?;
+        let deviation = frames.deviation(&[], None)?;
+        let error = deviation + frames.quantization;
+        (error <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()).then_some(
+            Self {
+                length: frames.length,
+                error,
+                anchors: Vec::new(),
+                knots: frames.knots,
+            },
+        )
+    }
+
+    /// 到达站位的对应关系。来源折线和发射折线先按倒圆两侧的共同点分段对应，
+    /// 再只在 `arrivals`（来源比例）处核对两条折线的距离：折点倒圆的偏离只影响
+    /// 落在圆弧范围内的到达点，不影响同一车道上的其他到达点。
+    pub(super) fn locate(
+        spatial: &SpatialEdge,
+        alignment: &re::RoadEditingCurveProgram,
+        offset: f64,
+        arrivals: Vec<f64>,
+    ) -> Option<Self> {
+        let frames = Frames::of(spatial, alignment, offset)?;
+        let anchors = frames.anchors()?;
+        let deviation = frames.deviation(&anchors, Some(&arrivals))?;
+        let error = deviation + frames.quantization;
+        (error <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()).then_some(
+            Self {
+                length: frames.length,
+                error,
+                anchors,
+                knots: frames.knots,
+            },
+        )
+    }
+}
+
+impl Frames {
+    /// 两条折线按 `anchors` 对应时的距离上界。`only` 给出时只计这些来源比例处的距离，
+    /// 否则计整条车道。两种情形都要求对应点沿两条折线同向前进。
+    fn deviation(&self, anchors: &[[f64; 2]], only: Option<&[f64]>) -> Option<f64> {
+        let mut fractions: Vec<_> = self
+            .source
             .points
             .iter()
-            .chain(&fitted.points)
             .map(|(s, _)| *s)
+            .chain(
+                self.fitted
+                    .points
+                    .iter()
+                    .map(|(s, _)| interpolate(anchors, *s, 1, 0)),
+            )
             .collect();
         fractions.sort_unstable_by(f64::total_cmp);
         fractions.dedup();
+        let pair = |fraction: f64| {
+            (
+                self.source.at(fraction),
+                self.fitted.at(interpolate(anchors, fraction, 0, 1)),
+            )
+        };
         let mut deviation = 0.0_f64;
         let mut previous: Option<(Point, Point)> = None;
         for fraction in fractions {
-            let a = source.at(fraction);
-            let b = fitted.at(fraction);
+            let (a, b) = pair(fraction);
             // 两折线按累计弧长同向对应。在相邻折点间差是仿射的，距离上界取在端点。
             if let Some((pa, pb)) = previous
                 && (0..3).map(|i| (a[i] - pa[i]) * (b[i] - pb[i])).sum::<f64>() < 0.0
@@ -597,11 +798,15 @@ impl StationMap {
                 return None;
             }
             previous = Some((a, b));
+            if only.is_none() {
+                deviation = deviation.max(distance(a, b));
+            }
+        }
+        for &fraction in only.unwrap_or_default() {
+            let (a, b) = pair(fraction);
             deviation = deviation.max(distance(a, b));
         }
-        let error = deviation + quantization;
-        (error <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters())
-            .then_some(Self { length, error })
+        Some(deviation)
     }
 }
 
@@ -614,7 +819,7 @@ mod tests {
     use crate::{
         convert::{arrival::DestinationRoad, routes::compiled::checked_revision_with_spatial},
         output::{
-            geom::repair_curve,
+            geom::{Corners, repair_curve},
             model::{
                 Centerline, LaneGraph, Parking, Signals, SpatialPackage, TrafficPackage, Units,
             },
@@ -624,6 +829,56 @@ mod tests {
     use laneflow_compiler::GeometryDirectionProfile;
     use laneflow_static_network::SpatialBuildOption;
     use std::collections::{HashMap, HashSet};
+
+    fn spatial(points: &[[f64; 3]]) -> SpatialEdge {
+        SpatialEdge {
+            traffic_edge_id: "sumo:A_0".to_owned(),
+            centerline: Centerline {
+                points: points.to_vec(),
+            },
+            source_end_before_weld: None,
+        }
+    }
+
+    #[test]
+    fn a_rounded_corner_only_affects_arrivals_inside_its_arc() {
+        // 直行 60 m 后转 90°，再走 40 m。折点倒圆后车道比来源折线短约 2 m。
+        let points = [[0.0, 0.0, 0.0], [60.0, 0.0, 0.0], [60.0, 0.0, 40.0]];
+        let source = spatial(&points);
+        let program = repair_curve(&points, Corners::Rounded, None, None, None, None)
+            .unwrap()
+            .program;
+        // 整条车道按同一比例对应时，直线部分也沿车道错开，超过 50 mm。
+        assert!(StationMap::measure(&source, &program, 0.0).is_none());
+
+        // 直线部分的到达点对应到同一物理点。
+        let map = StationMap::locate(&source, &program, 0.0, vec![0.3, 0.8]).unwrap();
+        assert!(map.error < 0.001, "{}", map.error);
+        let fitted = Frames::of(&source, &program, 0.0).unwrap().fitted;
+        let at = |fraction: f64| fitted.at(map.fraction(fraction));
+        assert!(distance(at(0.3), [30.0, 0.0, 0.0]) < 1e-9);
+        assert!(distance(at(0.8), [60.0, 0.0, 20.0]) < 1e-9);
+
+        // 折点处的到达点落在圆弧范围内，离来源折线约 2 m。
+        assert!(StationMap::locate(&source, &program, 0.0, vec![0.3, 0.6]).is_none());
+        // 没有到达请求时，折点不影响这条车道。
+        assert!(StationMap::locate(&source, &program, 0.0, Vec::new()).is_some());
+    }
+
+    #[test]
+    fn a_station_within_a_micrometre_of_a_knot_takes_the_knot_station() {
+        // 共线的来源折点原样保留为折点，站位 5 m。
+        let points = [[0.0, 0.0, 0.0], [3.0, 0.0, 4.0], [6.0, 0.0, 8.0]];
+        let program = repair_curve(&points, Corners::Rounded, None, None, None, None)
+            .unwrap()
+            .program;
+        let map = StationMap::locate(&spatial(&points), &program, 0.0, Vec::new()).unwrap();
+        assert_eq!(map.knots, [0.0, 5.0, 10.0]);
+        assert_eq!(map.snap(5.000_000_4), 5.0);
+        assert_eq!(map.snap(4.999_999_6), 5.0);
+        assert_eq!(map.snap(5.000_01), 5.000_01);
+        assert_eq!(map.snap(2.5), 2.5);
+    }
 
     fn retained_lane() -> (LaneEdge, SourcePart, SpatialEdge, Arrivals) {
         let lane = LaneEdge {
@@ -770,7 +1025,9 @@ mod tests {
             ("sumo:A_0".to_owned(), (20.0, original.clone())),
             ("sumo:A_1".to_owned(), (22.0, parallel_original.clone())),
         ]);
-        let program = |points: &[[f64; 3]]| repair_curve(points, None, None, None, None).unwrap();
+        let program = |points: &[[f64; 3]]| {
+            repair_curve(points, Corners::Rounded, None, None, None, None).unwrap()
+        };
         let mut approved = spatial
             .edges
             .iter()

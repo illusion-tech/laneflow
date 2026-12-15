@@ -924,7 +924,7 @@ fn source_arclength(points: &[[f64; 3]]) -> Vec<f64> {
 }
 
 /// 到达站位与接点之间须能留下长于规范弦下限的各段。来源折点距到达站位不足 101 mm 时，
-/// 外部车道的到达切点恢复会移去它，这里不把它算作一段的端点；发射和读回仍核对实际结果。
+/// 发射时把到达站位设为折点会移去它，这里不把它算作一段的端点；发射和读回仍核对实际结果。
 fn supports_arrival_gap(
     points: &[[f64; 3]],
     distances: &[f64],
@@ -1366,7 +1366,7 @@ mod tests {
             let points = lane(vertex);
             supports_arrival_gap(&points, &source_arclength(&points), arrival, end, 5.0)
         };
-        // 折点距到达站位 60 mm：到达切点恢复会移去它，不再挡住接点。
+        // 折点距到达站位 60 mm：发射时把站位设为折点会移去它，不再挡住接点。
         assert!(supports(5.06));
         // 折点在 101 mm 之外时保留为一段的端点，两段都长于规范弦下限。
         assert!(supports(5.15));

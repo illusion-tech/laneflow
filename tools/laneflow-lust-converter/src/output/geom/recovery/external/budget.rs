@@ -191,7 +191,9 @@ impl Budget {
         let mapping = super::POOL * (super::mapping_samples(2 * points) + 64 * points);
         let remaining = remaining.checked_sub(8 * points + mapping)?;
         self.take(Resource::Sampling, 4 * points)?;
-        let spans = super::repair_spans(source).ok()?.len();
+        let spans = super::repair_spans(source, super::Corners::Rounded)
+            .ok()?
+            .len();
         let available = remaining.checked_sub(spans * super::REFERENCE_SAMPLES_PER_SPAN)?;
         let mut allowance = self.corner_allowance();
         allowance.0[1] = available * 3 / 4;

@@ -470,7 +470,7 @@ mod tests {
             let direction = unit(source_span).unwrap();
             let normal = [-direction[2], 0., direction[0]];
             // 候选的接点属于两侧同一条折线，法向偏移相对于未量化参考曲线的拟合限额。
-            let spans = repair_spans(&source).unwrap();
+            let spans = repair_spans(&source, Corners::Smoothed).unwrap();
             let reference = spans
                 .iter()
                 .enumerate()
@@ -546,7 +546,7 @@ mod tests {
             let (z, x) = angle.to_radians().sin_cos();
             Some([x, 0., z])
         });
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         let reference = spans
             .iter()
             .enumerate()

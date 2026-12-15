@@ -6,8 +6,10 @@ use crate::{Error, RejectionCode};
 /// 引入的弯（钳制均值或跟随）与源数据自身的 authored 折角。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClampSource {
-    /// 相邻对的候选目标（两侧端弦的角均值）。
+    /// 两条路口内车道相接的候选目标（两侧端弦的角均值）。
     PairTarget,
+    /// 路口内车道的端点跟随所接外部车道的端弦方向；记录该外部车道的 edge id。
+    ExternalLane(String),
     /// 扇出端的全部候选角均值；记录参与的 pair（"a->b" 边序）。
     FanOutMean(Vec<String>),
     /// 独占端跟随对端钳制；记录对端 edge id。
@@ -25,6 +27,9 @@ impl std::fmt::Display for ClampSource {
             ),
             Self::PartnerFollow(partner) => {
                 write!(f, "follows the clamp of partner edge {partner:?}")
+            }
+            Self::ExternalLane(lane) => {
+                write!(f, "follows the end direction of external lane {lane:?}")
             }
         }
     }
