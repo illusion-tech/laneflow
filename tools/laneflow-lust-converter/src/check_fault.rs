@@ -105,6 +105,9 @@ check_faults! {
         PassageBudget,
     }
 
+    // 制品读回后的车道校验。
+    "lane readback" => LaneNewOverlap { LaneOverlapNew }
+
     // 形状恢复。
     "arrival recovery" => ConverterInvariant { ArrivalReadbackMismatch }
     "S1 qualification" => ConverterInvariant {

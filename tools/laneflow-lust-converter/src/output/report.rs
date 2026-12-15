@@ -25,7 +25,7 @@ struct ReportUnclaimedArm {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RecoveredEdge {
     #[serde(flatten)]
-    pub(super) measurement: RecoveryMeasurement,
+    pub(super) measurement: Box<super::geom::recovery::GeometryObservation>,
     pub(super) source_length_m: f64,
     pub(super) compiled_length_mm: u32,
     pub(super) source_length_delta_m: f64,
@@ -170,16 +170,6 @@ pub(super) struct BridgeReadback {
     pub edges: [String; 3],
     /// 按行驶方向记录两个接点的机动使用方。
     pub paths: [String; 2],
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
-pub(super) enum RecoveryMeasurement {
-    Curve(Box<super::geom::recovery::GeometryObservation>),
-    Arrival {
-        #[serde(rename = "arrivalKnot")]
-        arrival_knot: super::geom::recovery::arrival::ArrivalKnotEvidence,
-    },
 }
 
 /// Inputs used to build a conversion report.

@@ -160,7 +160,7 @@ mod tests {
         let source = [[0.; 3], [50., 0., 0.]];
         let bend = |z| vec![source[0], [25., 0., z], source[1]];
         let reference = line_controls(&bend(0.14));
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         let mut review = review::Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
         let mut budget = SearchBudget {
             partitions: Units(0),

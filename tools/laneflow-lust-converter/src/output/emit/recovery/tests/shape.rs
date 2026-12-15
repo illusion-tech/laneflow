@@ -4,11 +4,12 @@ use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordin
 use crate::convert::topology::{StaticConversionArtifacts, convert_static_from_inputs};
 
 // B 全长 20 m，最后 2 m 折向 (3, 4)。到达点来自车辆身份，未手动指定切点。
+// 折向后的 2 m 上有一个共线顶点，折点旁的弦因此不是端弦，基础规则放不下倒圆。
 const NET: &str = r#"<net>
 <location netOffset="0,0" convBoundary="-50,-50,50,50"/>
 <edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="30" shape="-35,0 -5,0"/></edge>
 <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="5" shape="-5,0 0,0"/></edge>
-<edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="20" shape="0,0 18,0 19.2,1.6"/></edge>
+<edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="20" shape="0,0 18,0 19.02,1.36 19.2,1.6"/></edge>
 <junction id="X" type="dead_end" incLanes="" intLanes=""/>
 <junction id="J" type="priority" incLanes="A_0" intLanes=":J_0_0"/>
 <junction id="Z" type="dead_end" incLanes="B_0" intLanes=""/>

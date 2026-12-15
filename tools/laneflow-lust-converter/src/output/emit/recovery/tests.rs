@@ -56,7 +56,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
             files.report_source().clone(),
         )
     });
-    assert_eq!(survey.unwrap().infeasibility_report.unwrap().total(), 8_230);
+    assert_eq!(survey.unwrap().infeasibility_report.unwrap().total(), 7_510);
     let mut traffic = obs.traffic.unwrap();
     let executable = VehicleProfiles::read_verified(files.source(), Delivery::Executable).unwrap();
     traffic.vehicle_profiles = executable.rows().to_vec();
@@ -86,8 +86,15 @@ fn pinned_signal_components_recover_through_executable_emission() {
         .iter()
         .flat_map(|p| [p.entry_edge_id.as_str(), p.exit_edge_id.as_str()])
         .collect();
-    let clamps = geom::boundary_clamps(&traffic, &curves).unwrap();
+    let clamps = geom::boundary_clamps(&traffic.maneuver_paths, &curves).unwrap();
     let keys = path_keys(&traffic).unwrap();
+    let internal: HashSet<String> = traffic
+        .lane_graph
+        .edges
+        .iter()
+        .filter(|e| e.road.is_none())
+        .map(|e| e.id.clone())
+        .collect();
     let geometry = EdgeGeometry {
         mapping_neighbors: None,
         full_traffic: &traffic,
@@ -97,18 +104,12 @@ fn pinned_signal_components_recover_through_executable_emission() {
         curves: &curves,
         regeneration: None,
         approaches: &approaches,
+        internal_lanes: &internal,
         clamps: &clamps,
         keys: &keys,
         pinned_layout: false,
         direction: GeometryDirectionProfile::Balanced2Deg,
     };
-    let internal = traffic
-        .lane_graph
-        .edges
-        .iter()
-        .filter(|e| e.road.is_none())
-        .map(|e| e.id.clone())
-        .collect();
     let run = |part: &TrafficPackage| {
         compile_graph(
             part,
@@ -144,7 +145,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         let evidence = &a.geometry_recovery[seed];
         assert_eq!(
             evidence.compiled_length_mm,
-            if counts[0] == 4 { 3_630 } else { 16_094 }
+            if counts[0] == 4 { 3_631 } else { 16_183 }
         );
         assert_eq!(
             evidence.source_length_m,
@@ -228,16 +229,44 @@ fn pinned_signal_components_recover_through_executable_emission() {
         check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
         check_corridor_cap_arrival(&traffic, fixed_geometry, &internal, &arrivals);
         check_independent_sibling_users(&traffic, fixed_geometry, &internal, &arrivals);
-        check_source_angle_component(&traffic, fixed_geometry, &internal, &arrivals);
+        check_cornered_lane_arrivals(&traffic, fixed_geometry, &internal, &arrivals);
         check_source_bearing_component(&traffic, fixed_geometry, &internal, &arrivals);
-        check_arrival_corner_component(&traffic, fixed_geometry, &internal, &arrivals);
-        check_arrival_fillet_users(&traffic, fixed_geometry, &internal, &arrivals);
+        check_arrival_at_a_sharp_corner(&traffic, fixed_geometry, &internal, &arrivals);
+        check_arrival_users(&traffic, fixed_geometry, &internal, &arrivals);
     }
-    for (pair, paths, controllers, needs_biarc) in [
-        (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1, false),
-        (["sumo::-10666_5_0", "sumo::-10666_8_0"], 1, 0, true),
-        (["sumo::-13682_7_0", "sumo::-13682_8_0"], 1, 0, false),
-        (["sumo::-6418_11_0", "sumo::-6418_3_0"], 1, 0, false),
+    // 这一对路口内车道没有合格的恢复候选。
+    {
+        let pair = ["sumo::-13682_7_0", "sumo::-13682_8_0"];
+        let component = Component::discover(&traffic, fixed_geometry, pair[1]).unwrap();
+        assert_eq!(component.failed, BTreeSet::from(pair));
+        let part = component.clip(&traffic);
+        assert_eq!(
+            (part.maneuver_paths.len(), part.lane_graph.edges.len()),
+            (1, 4)
+        );
+        let error = compile_graph(
+            &part,
+            fixed_geometry,
+            None,
+            &[],
+            &RecoveryMode::Network,
+            &internal,
+            &Arrivals::default(),
+        )
+        .err()
+        .unwrap();
+        assert_no_candidate(&error, pair[0]);
+        // 说明文字列出整组的规模和没有通过的车道。
+        let text = error.to_string();
+        assert!(
+            text.contains("1 paths, 4 edges, 2 failed") && text.contains(pair[1]),
+            "{error}"
+        );
+    }
+    for (pair, paths, controllers) in [
+        (["sumo::-16136_4_0", "sumo::-16136_4_1"], 9, 1),
+        (["sumo::-10666_5_0", "sumo::-10666_8_0"], 1, 0),
+        (["sumo::-6418_11_0", "sumo::-6418_3_0"], 1, 0),
     ] {
         let component = Component::discover(&traffic, fixed_geometry, pair[1]).unwrap();
         assert_eq!(component.failed, BTreeSet::from(pair));
@@ -261,18 +290,16 @@ fn pinned_signal_components_recover_through_executable_emission() {
                 .map(String::as_str)
                 .eq(pair)
         );
-        let first = serde_json::to_value(&artifacts.geometry_recovery[pair[0]]).unwrap();
-        assert_eq!(first.get("tangentBiarc").is_some(), needs_biarc);
         crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
     }
-    for (seed, length_mm, local_segments, refit_segments) in [
-        ("sumo::-10046_0_0", Some(5_577), None, None),
-        ("sumo::-16484_0_0", Some(4_061), None, None),
-        ("sumo::-10246_2_0", Some(5_460), Some(15), None),
-        ("sumo::-22374_4_0", Some(5_179), Some(12), None),
-        ("sumo::-29582_4_0", Some(5_381), None, Some(21)),
-        ("sumo::-11478_7_0", Some(5_472), None, Some(15)),
-        ("sumo::-1008_5_0", None, None, None),
+    // 每行：车道、编制长度、局部重拟合的段数、是否保留参考折点。
+    for (seed, length_mm, refit_segments, retained) in [
+        ("sumo::-10046_0_0", 5_581, None, false),
+        ("sumo::-10246_2_0", 5_477, Some(30), true),
+        ("sumo::-22374_4_0", 5_194, Some(13), true),
+        ("sumo::-29582_4_0", 5_389, Some(26), true),
+        ("sumo::-11478_7_0", 5_482, Some(33), true),
+        ("sumo::-1008_5_0", 5_412, None, true),
     ] {
         let component = Component::discover(&traffic, fixed_geometry, seed).unwrap();
         assert_eq!(component.failed, BTreeSet::from([seed]));
@@ -292,65 +319,20 @@ fn pinned_signal_components_recover_through_executable_emission() {
             &Arrivals::default(),
         )
         .map(|(artifacts, _)| artifacts);
-        if let Some(length) = length_mm {
-            let artifacts = compiled.unwrap();
-            let evidence = &artifacts.geometry_recovery[seed];
-            assert_eq!(evidence.compiled_length_mm, length);
-            let report = serde_json::to_value(evidence).unwrap();
-            assert!(report["retainedReferenceKnot"].as_u64().is_some());
-            assert_eq!(report["localSampling"]["segments"].as_u64(), local_segments);
-            assert_eq!(report["localRefit"]["segments"].as_u64(), refit_segments);
-            for direction in ["curve_to_source_estimate_m", "source_to_curve_estimate_m"] {
-                assert!(
-                    report["candidateFitM"][direction].as_f64().unwrap()
-                        <= report["referenceFitM"][direction].as_f64().unwrap()
-                );
-            }
-            crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
-        } else {
-            assert_no_candidate(&compiled.unwrap_err(), seed);
-        }
-        if seed == "sumo::-10046_0_0" {
-            let local = SpatialPackage {
-                frame_id: LUST_FRAME_ID.into(),
-                format_version: "1",
-                edges: part
-                    .lane_graph
-                    .edges
-                    .iter()
-                    .map(|e| (*curves[e.id.as_str()]).clone())
-                    .collect(),
-            };
-            let external = "sumo:-32414#2_0";
-            let clipped_curves = local
-                .edges
-                .iter()
-                .map(|e| (e.traffic_edge_id.as_str(), e))
-                .collect();
-            let clipped = geom::boundary_clamps(&part, &clipped_curves).unwrap();
-            assert_ne!(
-                (clamps.at_start(external), clamps.at_finish(external)),
-                (clipped.at_start(external), clipped.at_finish(external))
-            );
-            let err = compile_with_arrivals(
-                &part,
-                &local,
-                &internal,
-                &Arrivals::default(),
-                true,
-                GeometryDirectionProfile::Balanced2Deg,
-                None,
-            )
-            .err()
-            .expect("cropping removes a boundary direction");
-            assert_no_candidate(&err, seed);
-            // 没有候选的是裁剪后失去边界方向的外部车道，说明文字须指明它。
-            let text = err.to_string();
+        let artifacts = compiled.unwrap();
+        let evidence = &artifacts.geometry_recovery[seed];
+        assert_eq!(evidence.compiled_length_mm, length_mm);
+        let report = serde_json::to_value(evidence).unwrap();
+        assert_eq!(report["retainedReferenceKnot"].as_u64().is_some(), retained);
+        assert_eq!(report["sourceTurn"].is_object(), !retained);
+        assert_eq!(report["localRefit"]["segments"].as_u64(), refit_segments);
+        for direction in ["curve_to_source_estimate_m", "source_to_curve_estimate_m"] {
             assert!(
-                text.contains(external) && text.contains("2 failed"),
-                "{err}"
+                report["candidateFitM"][direction].as_f64().unwrap()
+                    <= report["referenceFitM"][direction].as_f64().unwrap()
             );
         }
+        crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
     }
     let err = compile_with_arrivals(
         &traffic,
@@ -363,17 +345,14 @@ fn pinned_signal_components_recover_through_executable_emission() {
     )
     .err()
     .unwrap();
-    assert_not_recovered(&err, "sumo::-1000_2_0", ModelFault::RecoveryCandidateBudget);
-    // 说明文字列出整组的规模和没有通过的车道。
+    assert_not_recovered(&err, "sumo::-1000_5_0", ModelFault::BudgetSharedTurn);
+    // 说明文字给出停在哪一项额度上。
     let err = err.to_string();
     assert!(
-        err.contains("sumo::-1000_2_0")
-            && err.contains("span 2/2")
-            && err.contains("4 paths, 9 edges, 5 failed")
-            && err.contains("sumo:-32592#0_0")
-            && err.contains("sumo::-29388_3_0"),
+        err.contains("sumo::-1000_5_0") && err.contains("budget_stopped: shared-turn window"),
         "{err}"
     );
+    // 路口内车道的端向取所接外部车道的端弦方向，这三处接缝不再超出方向限制，也不需要恢复。
     for (a, b) in [
         ("sumo:--32668#0_0", "sumo::-19726_1_0"),
         ("sumo:-32668#0_0", "sumo::-25490_3_0"),
@@ -390,13 +369,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
             })
             .unwrap();
         let part = super::super::s1::clip_paths(&traffic, HashSet::from([path.id.as_str()]));
-        let error = run(&part).unwrap_err();
-        assert!(
-            error
-                .violations()
-                .contains(&crate::error::Violation::DirectionDiscontinuity),
-            "{error}"
-        );
+        assert!(run(&part).unwrap().geometry_recovery.is_empty());
     }
 }
 
@@ -534,7 +507,10 @@ fn compact_compiles_three_failed_turns_with_their_shared_signal_controller() {
     assert_eq!(traffic.successors(cut), Some(&[tail][..]));
 }
 
-fn check_arrival_corner_component(
+/// `-32414#0` 的两条车道各有七个约 22.6° 的折点，49,622 mm 的到达站位离其中一个不到 0.1 m。
+/// 两条车道都按基础规则发射。倒圆在折点处偏离来源约 0.1 m，超出到达点的 50 mm 上限，
+/// 所以两条车道都不提供到达位置；所在分量照常编译。
+fn check_arrival_at_a_sharp_corner(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
     internal: &HashSet<String>,
@@ -544,45 +520,32 @@ fn check_arrival_corner_component(
         direction: GeometryDirectionProfile::Compact5Deg,
         ..geometry
     };
-    for (edge, failed, paths, chord_only) in [
-        ("sumo:-32414#0_0", 6, 7, None),
-        ("sumo:-32414#0_1", 11, 12, Some(true)),
+    assert!(arrivals.roads["-32414#0"].vehicles_at.contains_key(&49_622));
+    for (edge, recovered) in [
+        (
+            "sumo:-32414#0_0",
+            &["sumo::-16866_0_0", "sumo::-6448_0_0"][..],
+        ),
+        ("sumo:-32414#0_1", &[][..]),
     ] {
-        let component = Component::discover(traffic, compact, edge).unwrap();
-        let part = component.clip(traffic);
-        assert_eq!(component.failed.len(), failed);
-        assert_eq!(part.maneuver_paths.len(), paths);
+        assert!(compact.repair(edge).is_ok());
+        let part = Component::discover(traffic, compact, edge)
+            .unwrap()
+            .clip(traffic);
         let (artifact, cuts) =
-            arrival_recovery::compile(&part, traffic, compact, &[], internal, arrivals).unwrap();
-        let evidence = serde_json::to_value(&artifact.geometry_recovery[edge]).unwrap();
-        let adjustment = &evidence["externalSourceCorners"]["arrivalAdjustment"];
-        assert!(adjustment["scale"].as_f64().unwrap() > 1.);
-        assert_eq!(
-            adjustment
-                .get("chordOnly")
-                .and_then(serde_json::Value::as_bool),
-            chord_only
-        );
-        assert_eq!(
-            cuts.lane(edge)
-                .iter()
-                .map(|c| c.position_mm)
-                .collect::<Vec<_>>(),
-            [41_941, 49_622]
-        );
-        let revision =
-            crate::convert::routes::compiled::checked_revision(&artifact.network_lfca).unwrap();
-        for cut in cuts.lane(edge) {
-            assert!(cut.is_arrival);
-            assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
-        }
+            arrival_recovery::compile(&part, compact, &[], internal, arrivals).unwrap();
         assert!(
-            arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).is_err()
+            artifact
+                .geometry_recovery
+                .keys()
+                .map(String::as_str)
+                .eq(recovered.iter().copied())
         );
+        assert!(cuts.lane(edge).is_empty());
     }
 }
 
-fn check_arrival_fillet_users(
+fn check_arrival_users(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
     internal: &HashSet<String>,
@@ -592,24 +555,27 @@ fn check_arrival_fillet_users(
         direction: GeometryDirectionProfile::Compact5Deg,
         ..geometry
     };
-    let original = "sumo:--32386#1_0";
-    let fillet = "sumo:--30422_0";
-    let users = arrival_users(traffic, original, compact, |_| false).unwrap();
+    // 两条外部车道都按基础规则发射，紧邻折点的到达站位在发射时设为折点。
+    // 完整使用方里只有两条路口内车道需要恢复。
+    let lane = "sumo:--32386#1_0";
+    let neighbor = "sumo:--30422_0";
+    let users = arrival_users(traffic, lane, compact, |_| false).unwrap();
     assert_eq!(
         (users.maneuver_paths.len(), users.lane_graph.edges.len()),
-        (21, 46)
+        (5, 12)
     );
     let (artifact, cuts) =
-        arrival_recovery::compile(&users, traffic, compact, &[], internal, arrivals).unwrap();
-    assert!(matches!(
-        artifact.geometry_recovery[original].measurement,
-        crate::output::report::RecoveryMeasurement::Arrival { .. }
-    ));
-    let info = serde_json::to_value(&artifact.geometry_recovery[fillet]).unwrap();
-    assert!(info["externalFillet"]["arrivalAdjustment"].is_object());
+        arrival_recovery::compile(&users, compact, &[], internal, arrivals).unwrap();
+    assert!(
+        artifact
+            .geometry_recovery
+            .keys()
+            .map(String::as_str)
+            .eq(["sumo::-15532_2_0", "sumo::-16024_0_0"])
+    );
     let revision =
         crate::convert::routes::compiled::checked_revision(&artifact.network_lfca).unwrap();
-    for (id, position) in [(original, 14_270), (fillet, 18_099)] {
+    for (id, position) in [(lane, 14_270), (neighbor, 18_099)] {
         let cut = cuts
             .lane(id)
             .iter()
@@ -619,24 +585,26 @@ fn check_arrival_fillet_users(
     }
 }
 
-fn check_source_angle_component(
+/// 这条车道的 23 个来源折点里最大的 16.4°，按基础规则直接发射。到达站位都不在倒圆
+/// 偏离超过 50 mm 的范围内，12 个站位全部发布。
+fn check_cornered_lane_arrivals(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
     internal: &HashSet<String>,
     arrivals: &Arrivals,
 ) {
     let id = "sumo:--31910#0_1";
-    let component = Component::discover(traffic, geometry, id).unwrap();
-    assert_eq!(component.failed, BTreeSet::from([id]));
-    let part = component.clip(traffic);
+    assert!(geometry.repair(id).is_ok());
+    let part = Component::discover(traffic, geometry, id)
+        .unwrap()
+        .clip(traffic);
     assert_eq!(
         (part.maneuver_paths.len(), part.lane_graph.edges.len()),
         (3, 7)
     );
     let (artifacts, cuts) =
-        arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).unwrap();
-    let report = serde_json::to_value(&artifacts.geometry_recovery[id]).unwrap();
-    assert!(report["externalFillet"]["chordM"].as_f64().is_some());
+        arrival_recovery::compile(&part, geometry, &[], internal, arrivals).unwrap();
+    assert!(artifacts.geometry_recovery.is_empty());
     let expected = &arrivals.roads["--31910#0"].vehicles_at;
     assert_eq!(expected.len(), 12);
     assert!(cuts.lane(id).iter().all(|cut| cut.is_arrival));
@@ -648,7 +616,7 @@ fn check_source_angle_component(
     );
     let revision =
         crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
-    assert_eq!(artifacts.counts.lane_edges, 19);
+    assert_eq!(artifacts.counts.lane_edges, 25);
     for cut in cuts.lane(id) {
         assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
     }
@@ -691,30 +659,36 @@ fn check_source_bearing_component(
     internal: &HashSet<String>,
     arrivals: &Arrivals,
 ) {
+    // #4_1 按基础规则直接发射；#5_1 不能，由来源方位网格恢复。分量内的到达站位全部发布。
     let external = ["sumo:-32764#4_1", "sumo:-32764#5_1"];
+    assert!(geometry.repair(external[0]).is_ok());
     let component = Component::discover(traffic, geometry, external[0]).unwrap();
-    assert_eq!(
-        component.failed,
-        BTreeSet::from([external[0], external[1], "sumo::-17188_5_1"])
-    );
+    assert_eq!(component.failed, BTreeSet::from(external));
     let part = component.clip(traffic);
     assert_eq!(part.maneuver_paths.len(), 8);
     assert_eq!(part.lane_graph.edges.len(), 17);
     let (artifacts, cuts) =
-        arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).unwrap();
-    for id in external {
-        let report = serde_json::to_value(&artifacts.geometry_recovery[id]).unwrap();
-        assert!(report["externalBearingMesh"].is_object());
-    }
+        arrival_recovery::compile(&part, geometry, &[], internal, arrivals).unwrap();
+    assert!(
+        artifacts
+            .geometry_recovery
+            .keys()
+            .map(String::as_str)
+            .eq([external[1]])
+    );
+    let report = serde_json::to_value(&artifacts.geometry_recovery[external[1]]).unwrap();
+    assert!(report["externalBearingMesh"].is_object());
     let revision =
         crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca).unwrap();
     let arrivals: Vec<_> = cuts
         .mapped_arrivals()
         .flat_map(|(_, rows)| rows.iter().filter(|row| row.is_arrival))
         .collect();
-    assert_eq!(arrivals.len(), 1);
-    assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &arrivals[0].key).is_some());
-    assert_eq!(artifacts.counts.lane_edges, 18);
+    assert_eq!(arrivals.len(), 163);
+    for row in arrivals {
+        assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &row.key).is_some());
+    }
+    assert_eq!(artifacts.counts.lane_edges, 180);
 }
 
 fn check_independent_sibling_users(
@@ -723,13 +697,16 @@ fn check_independent_sibling_users(
     internal: &HashSet<String>,
     arrivals: &Arrivals,
 ) {
+    // 多车道路段上的一条独立车道，三个到达站位里有紧邻折点的。两档都在发射时把站位设为折点，
+    // 不区分同路其他车道，也不产生恢复记录。
     let id = "sumo:-31818#16_0";
-    let sibling = "sumo:-31818#16_1";
-    let part = arrival_lane(traffic, id);
-    let run = |source: &TrafficPackage, direction| {
-        arrival_recovery::compile(
+    let part = Component::seed(id).clip(traffic);
+    for direction in [
+        GeometryDirectionProfile::Balanced2Deg,
+        GeometryDirectionProfile::Compact5Deg,
+    ] {
+        let (artifact, cuts) = arrival_recovery::compile(
             &part,
-            source,
             EdgeGeometry {
                 direction,
                 ..geometry
@@ -738,31 +715,20 @@ fn check_independent_sibling_users(
             internal,
             arrivals,
         )
-    };
-    // 局部只有一条边，准入及完整使用方仍按全网原始成员判断。
-    assert!(run(traffic, GeometryDirectionProfile::Balanced2Deg).is_err());
-    let (artifact, cuts) = run(traffic, GeometryDirectionProfile::Compact5Deg).unwrap();
-    assert!(artifact.geometry_recovery.contains_key(id));
-    assert_eq!(
-        cuts.lane(id)
-            .iter()
-            .map(|c| c.position_mm)
-            .collect::<Vec<_>>(),
-        [2_735, 33_531, 53_183]
-    );
-    let mut broken = traffic.clone();
-    broken
-        .maneuver_paths
-        .iter_mut()
-        .find(|p| p.exit_edge_id == sibling)
-        .unwrap()
-        .internal_edge_ids
-        .clear();
-    assert!(run(&broken, GeometryDirectionProfile::Compact5Deg).is_err());
+        .unwrap();
+        assert!(artifact.geometry_recovery.is_empty());
+        assert_eq!(
+            cuts.lane(id)
+                .iter()
+                .map(|c| c.position_mm)
+                .collect::<Vec<_>>(),
+            [2_735, 33_531, 53_183]
+        );
+    }
 }
 
 /// 历史走廊起点一侧的独立接头内只有一个到达站位，按原接头切开会留下约 16 mm 的过短余段。
-/// 接头沿端弦缩短至该站位后可以发布；到达切点恢复仍不调整这条多车道路段。
+/// 接头沿端弦缩短至该站位后可以发布。
 fn check_corridor_cap_arrival(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -786,7 +752,7 @@ fn check_corridor_cap_arrival(
     component.include_road_lanes(traffic);
     let part = component.clip(traffic);
     let (artifacts, cuts) =
-        arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals).unwrap();
+        arrival_recovery::compile(&part, geometry, &[], internal, arrivals).unwrap();
     assert!(artifacts.geometry_recovery.is_empty());
     let revision = checked_revision_with_spatial(
         &artifacts.network_lfca,
@@ -842,6 +808,8 @@ fn check_source_arrival_components(
     internal: &HashSet<String>,
     arrivals: &Arrivals,
 ) {
+    // 这些到达站位都紧邻所在车道的发射折点。发射时把站位设为折点，所在分量直接编译，
+    // 到达车道没有恢复记录。
     for (road, station, path) in [
         (
             "--30528#10",
@@ -893,46 +861,16 @@ fn check_source_arrival_components(
         .unwrap();
         component.include_road_lanes(traffic);
         let part = component.clip(traffic);
-        let result = arrival_recovery::compile(&part, traffic, geometry, &[], internal, arrivals);
-        if road != "--32938" {
-            assert!(
-                result.is_err(),
-                "unexpected recovery on {road} at {station}"
-            );
-            continue;
-        }
-        let (artifacts, cuts) = result.unwrap();
-        let id = "sumo:--32938_0";
-        assert_eq!(
-            cuts.lane(id)
+        let (artifacts, cuts) = arrival_recovery::compile(&part, geometry, &[], internal, arrivals)
+            .unwrap_or_else(|error| panic!("{road} at {station}: {error}"));
+        let lane = format!("sumo:{road}_0");
+        assert!(
+            cuts.lane(&lane)
                 .iter()
-                .map(|c| c.position_mm)
-                .collect::<Vec<_>>(),
-            [7_403, 10_649, 13_895, 18_966, 24_848]
+                .any(|c| c.is_arrival && c.position_mm == station),
+            "{road} at {station}"
         );
-        assert!(matches!(
-            artifacts.geometry_recovery[id].measurement,
-            crate::output::report::RecoveryMeasurement::Arrival { .. }
-        ));
-        let users = arrival_users(traffic, id, geometry, |_| false).unwrap();
-        assert_eq!(
-            (users.maneuver_paths.len(), users.lane_graph.edges.len()),
-            (2, 6)
-        );
-        let (both, _) =
-            arrival_recovery::compile(&users, traffic, geometry, &[], internal, arrivals).unwrap();
-        assert_eq!(both.geometry_recovery[id], artifacts.geometry_recovery[id]);
-        assert!(both.geometry_recovery.contains_key("sumo::-13668_4_0"));
-        // 同一旧分量可单独编译，但完整来源中的另一条机动失效后必须拒绝。
-        let mut broken = traffic.clone();
-        let other = broken
-            .maneuver_paths
-            .iter_mut()
-            .find(|p| p.exit_edge_id == id && p.id != path)
-            .unwrap();
-        other.internal_edge_ids.clear();
-        let only = arrival_recovery::compile(&part, &broken, geometry, &[], internal, arrivals);
-        assert!(only.is_err(), "failed user outside the old component");
+        assert!(!artifacts.geometry_recovery.contains_key(&lane), "{road}");
     }
 }
 

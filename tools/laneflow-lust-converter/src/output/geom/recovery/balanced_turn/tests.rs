@@ -209,7 +209,9 @@ fn partition_stop_preserves_the_retained_pool_and_remaining_review_slots() {
         unit([0.517465205, 0., 0.855704249]),
         unit([0.530256594, 0., 0.847837216]),
     ];
-    let (spans, reference) = short_reference(&points, ends, true).unwrap().unwrap();
+    let (spans, reference) = short_reference(&points, ends, true, Corners::Smoothed)
+        .unwrap()
+        .unwrap();
     let mut review = review::Review::new(
         &points,
         &reference,

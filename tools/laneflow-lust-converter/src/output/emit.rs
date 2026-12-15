@@ -239,7 +239,7 @@ fn compile_network_lfca_inner(
         .collect();
     // G1 修订（几何修复）：maneuver 边界端点切向钳制，配合 repair_curve 的
     // Bezier 重拟合与硬角倒圆，保证 numeric freeze 的方向连续性。
-    let clamps = geom::boundary_clamps(traffic, &curve_by_edge)?;
+    let clamps = geom::boundary_clamps(&traffic.maneuver_paths, &curve_by_edge)?;
     let keys = path_keys(traffic)?;
     let geometry = EdgeGeometry {
         mapping_neighbors: None,
@@ -249,6 +249,7 @@ fn compile_network_lfca_inner(
         curves: &curve_by_edge,
         regeneration,
         approaches: &approach_edges,
+        internal_lanes,
         clamps: &clamps,
         keys: &keys,
         arrival_programs: None,
@@ -265,14 +266,7 @@ fn compile_network_lfca_inner(
                 selected,
             );
         }
-        return arrival_recovery::compile(
-            traffic,
-            traffic,
-            geometry,
-            &[],
-            internal_lanes,
-            arrivals,
-        );
+        return arrival_recovery::compile(traffic, geometry, &[], internal_lanes, arrivals);
     }
     let weld_records = report.as_ref().map_or(&[][..], |r| r.weld_records);
     compile_graph(
@@ -418,16 +412,8 @@ fn compile_graph(
     unit.add_road_editing_module(
         re::RoadEditingModuleInput::try_new(DOCUMENT_KEY, buffer.as_bytes(), None)
             .map_err(|error| CheckFault::ModuleInputInvalid.because(format!("{error:?}")))?,
-    )
-    .inspect_err(|bundle| {
-        if let Some(plan) = geometry.arrival_programs {
-            plan.record(&cuts, bundle);
-        }
-    })?;
+    )?;
     let output = Compiler::new().compile(unit.build()?).map_err(|bundle| {
-        if let Some(plan) = geometry.arrival_programs {
-            plan.record(&cuts, &bundle);
-        }
         let message = cuts.compile_error(&bundle, arrivals, &traffic.lane_graph.edges);
         CheckFault::CompilationRejected.diagnosed(bundle, message)
     })?;
@@ -548,9 +534,7 @@ fn compile_graph(
                     edge.id.clone(),
                     super::report::RecoveredEdge {
                         shape_readback: shape_readback.remove(&edge.id),
-                        measurement: super::report::RecoveryMeasurement::Curve(Box::new(
-                            candidate.observation,
-                        )),
+                        measurement: Box::new(candidate.observation),
                         source_length_m: edge.length,
                         compiled_length_mm: length_mm,
                         source_length_delta_m: f64::from(length_mm) / 1_000.0 - edge.length,
@@ -787,6 +771,7 @@ struct EdgeGeometry<'a> {
     curves: &'a HashMap<&'a str, &'a crate::output::model::SpatialEdge>,
     regeneration: Option<RegeneratedGeometry<'a>>,
     approaches: &'a HashSet<&'a str>,
+    internal_lanes: &'a HashSet<String>,
     clamps: &'a geom::BoundaryClamps,
     keys: &'a HashMap<String, PathKeys>,
     arrival_programs: Option<&'a arrival_recovery::Plan<'a>>,
@@ -822,11 +807,34 @@ impl<'a> EdgeGeometry<'a> {
         })?;
         geom::repair_curve(
             &spatial.centerline.points,
+            geom::Corners::of(!self.internal_lanes.contains(id)),
             self.clamps.at_start(id),
             self.clamps.at_finish(id),
             self.clamps.source_at_start(id),
             self.clamps.source_at_finish(id),
         )
+    }
+
+    /// 车道的发射程序。有到达请求的外部车道，在 [`Self::repair`] 的结果上把紧邻折点的
+    /// 到达站位设为折点；站位建立不了对应或调整不成立时保持原程序。
+    fn program(&self, lane: &LaneEdge, arrivals: &Arrivals) -> Result<geom::RepairedCurve> {
+        let base = self.repair(&lane.id)?;
+        let Some(road) = lane.road.as_ref().and_then(|road| arrivals.roads.get(road)) else {
+            return Ok(base);
+        };
+        let Some(spatial) = self.curves.get(lane.id.as_str()) else {
+            return Ok(base);
+        };
+        let requested = arrival::arrival_fractions(&road.vehicles_at, self.source_interval(lane));
+        if !lane.passenger.allowed || requested.is_empty() {
+            return Ok(base);
+        }
+        let adjusted =
+            geom::recovery::arrival::station_knots(&base.program, self.direction, |program| {
+                let map = arrival::StationMap::locate(spatial, program, 0., requested.clone())?;
+                Some(requested.iter().map(|&f| map.station(f)).collect())
+            })?;
+        Ok(adjusted.unwrap_or(base))
     }
 }
 
@@ -897,7 +905,7 @@ fn add_edges<'a>(
                 recovered.insert(edge.id.clone(), candidate.clone());
                 Ok(candidate.repaired.clone())
             }
-            None => geometry_sources.repair(&edge.id),
+            None => geometry_sources.program(edge, arrivals),
         };
         let (geometry, quantized_arc) = match base {
             Ok(repaired) => {
@@ -1036,20 +1044,15 @@ fn add_edges<'a>(
             }
             continue;
         }
-        if !geometry_sources
-            .arrival_programs
-            .is_some_and(|p| p.uncut.contains(&edge.id.as_str()))
+        if let Some(part) = geometry_sources.retained_part(&edge.id) {
+            cuts.map_retained_lane(arrivals, edge, spatial, (&geometry, &key, 0.0), part)?;
+        } else if recovered
+            .get(&edge.id)
+            .is_some_and(|c| c.observation.source_deviation.is_some())
         {
-            if let Some(part) = geometry_sources.retained_part(&edge.id) {
-                cuts.map_retained_lane(arrivals, edge, spatial, (&geometry, &key, 0.0), part)?;
-            } else if recovered
-                .get(&edge.id)
-                .is_some_and(|c| c.observation.source_deviation.is_some())
-            {
-                cuts.map_recovered_lane(arrivals, edge, spatial, &geometry, &key)?;
-            } else {
-                cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
-            }
+            cuts.map_recovered_lane(arrivals, edge, spatial, &geometry, &key)?;
+        } else {
+            cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
         }
         // 外部边从走廊取得坐标系，包括没有进出机动或没有可信终点映射的车道。
         // 只有机动内部的显式几何可以从入口及出口推导坐标系。

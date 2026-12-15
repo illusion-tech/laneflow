@@ -7,11 +7,12 @@ use crate::{
     },
 };
 
+/// 车道起点只有 0.45 m 的短弦，紧接着就是折点：放不下常规倒圆。外部车道的端部不设钳制。
 fn bearing_example(first_turn: f64, last_turn: f64) -> (SpatialEdge, [Option<Vec3>; 2]) {
     let heading = |d: f64| [d.to_radians().cos(), 0., d.to_radians().sin()];
     let mut position = [0.; 3];
     let mut points = vec![position];
-    for (meters, degrees) in [(0.45, 0.), (3., first_turn), (5., last_turn)] {
+    for (meters, degrees) in [(0.31, 0.), (3., first_turn), (5., last_turn)] {
         position = add(position, scale(heading(degrees), meters));
         points.push(position);
     }
@@ -21,13 +22,14 @@ fn bearing_example(first_turn: f64, last_turn: f64) -> (SpatialEdge, [Option<Vec
             centerline: Centerline { points },
             source_end_before_weld: None,
         },
-        [Some(heading(-3.)), Some(heading(last_turn))],
+        [None, None],
     )
 }
 
 #[test]
 fn source_bearing_mesh_closes_an_s_bend_and_preserves_the_reference() {
-    let (edge, clamps) = bearing_example(-2.2, 2.2);
+    let (edge, clamps) = bearing_example(12., 24.);
+    assert!(base_rule(&edge).is_err());
     let pool = candidates(&edge, clamps, |_| true).unwrap();
     assert!(pool.stopped.is_none());
     assert!(!pool.candidates.is_empty());
@@ -125,23 +127,15 @@ fn boundary_compensation_requires_two_forward_source_spans_and_a_heading_differe
 
 #[test]
 fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
-    let (edge, clamps) = bearing_example(2.2, 3.3);
-    let mut earlier = Vec::new();
-    fill(
-        &edge,
-        clamps,
-        &edge.centerline.points,
-        &mut Budget::default(),
-        &mut earlier,
-        &|_| true,
+    let (edge, clamps) = bearing_example(8., 12.);
+    assert!(base_rule(&edge).is_err());
+    // 这组转角下方位网格没有候选，别的方法也没有。
+    assert!(
+        candidates(&edge, clamps, |_| true)
+            .unwrap()
+            .candidates
+            .is_empty()
     );
-    assert!(earlier.is_empty());
-    let recovered = candidates(&edge, clamps, |_| true).unwrap().candidates;
-    assert!(!recovered.is_empty());
-    assert!(recovered.iter().all(|c| matches!(
-        c.observation.method,
-        Some(RecoveryMethod::ExternalSourceCorners(_))
-    )));
     let mut budget = Budget::default();
     budget
         .take(Resource::Sampling, Resource::Sampling.limit() - 1)
@@ -160,6 +154,34 @@ fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
         budget.stopped.unwrap().cause(),
         (stage::BEARING_MESH, Resource::Sampling)
     );
+}
+
+fn base_rule(edge: &SpatialEdge) -> Result<RepairedCurve> {
+    repair_curve(
+        &edge.centerline.points,
+        Corners::Rounded,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// 两个约 10° 的折点，第二个折点后只剩 0.62 m 的端弦。基础规则把回切用到端弦只剩
+/// 一小段后可以直接发射这条车道；这里用它核对固定半径倒圆候选本身。
+fn stub_road(y: f64) -> SpatialEdge {
+    SpatialEdge {
+        traffic_edge_id: "example".into(),
+        centerline: Centerline {
+            points: vec![
+                [3915.88, y, 1564.21],
+                [3923.56, y, 1569.50],
+                [3931.43, y, 1577.29],
+                [3931.79, y, 1577.80],
+            ],
+        },
+        source_end_before_weld: None,
+    }
 }
 
 fn road(y: f64) -> (SpatialEdge, [Option<Vec3>; 2]) {
@@ -184,14 +206,14 @@ fn road(y: f64) -> (SpatialEdge, [Option<Vec3>; 2]) {
 
 #[test]
 fn fillet_keeps_fixed_endpoints_source_fit_and_stations() {
-    let (edge, clamps) = road(0.);
-    assert!(repair_curve(&edge.centerline.points, clamps[0], clamps[1], None, None).is_err());
+    let edge = stub_road(0.);
+    let clamps = [None, None];
     let pool = candidates(&edge, clamps, |_| true).unwrap();
-    assert_eq!(pool.candidates.len(), 2);
+    assert_eq!(pool.candidates.len(), 3);
     assert!(pool.stopped.is_none());
     let best = &pool.candidates[0];
     let points = line_points(&best.repaired.program).unwrap();
-    assert_eq!(points.len(), 18);
+    assert_eq!(points.len(), 16);
     assert_eq!(points.first(), edge.centerline.points.first());
     assert_eq!(points.last(), edge.centerline.points.last());
     let o = &best.observation;
@@ -203,14 +225,14 @@ fn fillet_keeps_fixed_endpoints_source_fit_and_stations() {
     assert!(fields.get("stepDegrees").is_none());
     assert!(o.authored_fit_m.unwrap().within(o.reference_fit_m));
     assert!(o.candidate_fit_m.within(o.reference_fit_m));
-    assert!((o.canonical_arc_m - 52.40785577148199).abs() < 1e-9);
+    assert!((o.canonical_arc_m - 21.0202304571867).abs() < 1e-9);
     assert!(
         candidates(&edge, clamps, |_| false)
             .unwrap()
             .candidates
             .is_empty()
     );
-    let (elevated, clamps) = road(120.);
+    let elevated = stub_road(120.);
     assert!(
         candidates(&elevated, clamps, |_| true)
             .unwrap()
@@ -331,7 +353,7 @@ fn arrival_adjustment_skips_a_removal_only_legal_after_quantization() {
         unit(sub(points[5], points[4])),
     ];
     let reference = reference(&points, clamps, &mut budget).unwrap();
-    let seed = qualify(
+    let mut seed = qualify(
         &search::Shape {
             points: points.clone(),
             method: RecoveryMethod::ExternalArrival { seed: 0 },
@@ -345,6 +367,12 @@ fn arrival_adjustment_skips_a_removal_only_legal_after_quantization() {
         (direction, None),
     )
     .unwrap();
+    // 这里只考察动作的取舍。来源取候选折线自身时基准曲线与它相差不到 2 mm，
+    // 任何移动折点的调整都会被拟合比较拒绝，所以给种子记一个 5 cm 的基准偏差。
+    seed.observation.reference_fit_m = quality::Fit {
+        curve_to_source_estimate_m: 0.05,
+        source_to_curve_estimate_m: 0.05,
+    };
     let candidate =
         adjust_arrivals(&[seed], &points, clamps, &cuts, &|_| true, &mut budget).unwrap();
     assert_eq!(candidate.observation.arrival_knot_edits, edits);
@@ -440,13 +468,10 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
         [0., a, a + d, a + 2. * d, 0.625, length].map(|x| [10000. + 3. * x, 0., 10000. + 4. * x]);
     let adjust = |action| knot::adjust(&points, &cuts, action, 1, |_, _| Some(())).unwrap();
     let (removed, _) = adjust(knot::Action::Remove);
-    let error = compile(removed.clone()).err().unwrap();
-    assert!(
-        error
-            .violations()
-            .contains(&crate::error::Violation::DegenerateSegment),
-        "{error}"
-    );
+    assert!(matches!(
+        knot::clearance(&removed, &cuts),
+        knot::Clearance::Short(..)
+    ));
     let (aligned, edits) = adjust(knot::Action::AlignRun);
     let mut budget = Budget::default();
     let clamps = [None, unit([3.09, 0., 4.])];
@@ -538,13 +563,6 @@ fn arrival_adjustment_relocates_quantized_short_fragments_after_each_edit() {
     for u in [cuts[1], cuts[9]] {
         assert!(!knot::blocked(&partial, &cuts));
         assert!(matches!(knot::clearance(&partial, &cuts), knot::Clearance::Short(v, 1) if v == u));
-        let error = compile(partial.clone()).err().unwrap();
-        assert!(
-            error
-                .violations()
-                .contains(&crate::error::Violation::DegenerateSegment),
-            "{error}"
-        );
         partial.remove(1);
     }
 
@@ -597,10 +615,11 @@ fn arrival_adjustment_relocates_quantized_short_fragments_after_each_edit() {
 
 #[test]
 fn exhausted_fit_retains_only_the_fully_checked_prefix() {
-    let (edge, clamps) = road(0.);
+    let edge = stub_road(0.);
+    let clamps = [None, None];
     let mut budget = Budget::default();
     budget
-        .take(Resource::Distance, Resource::Distance.limit() - 320_000)
+        .take(Resource::Distance, Resource::Distance.limit() - 500_000)
         .unwrap();
     let mut pool = vec![];
     fill(

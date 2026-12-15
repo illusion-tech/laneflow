@@ -63,7 +63,7 @@ impl Straight {
             }
             last = Some(station);
         }
-        // 各段及路口钳制均与基线平行；排除折角或修复曲线在两个采样点之间偏转。
+        // 各段及所接路口内车道均与基线平行；排除折角或路口连接在车道端点处偏转。
         let Some(end) = points.last() else {
             return false;
         };
@@ -75,10 +75,13 @@ impl Straight {
             && points
                 .windows(2)
                 .all(|p| self.parallel(std::array::from_fn(|i| p[1][i] - p[0][i])))
-            && [clamps.at_start(&lane.id), clamps.at_finish(&lane.id)]
-                .into_iter()
-                .flatten()
-                .all(|v| self.parallel(v))
+            && [
+                clamps.junction_at_start(&lane.id),
+                clamps.junction_at_finish(&lane.id),
+            ]
+            .into_iter()
+            .flatten()
+            .all(|v| self.parallel(v))
     }
 }
 
@@ -192,10 +195,13 @@ pub(super) fn parallel_groups<'a>(
                 let lanes = &rest[..n];
                 let clip = if gap > 0.
                     && lanes.iter().any(|lane| {
-                        [clamps.at_start(&lane.id), clamps.at_finish(&lane.id)]
-                            .into_iter()
-                            .flatten()
-                            .any(|v| !line.parallel(v))
+                        [
+                            clamps.junction_at_start(&lane.id),
+                            clamps.junction_at_finish(&lane.id),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|v| !line.parallel(v))
                     }) {
                     let Some(clip) = Clip::fit(&line, lanes, inputs, arrivals, gap) else {
                         continue;

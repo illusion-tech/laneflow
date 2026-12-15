@@ -682,6 +682,7 @@ fn qualify_signal_group_pairs(pair_count: u32, usable: std::ops::Range<u32>) -> 
         curves: &curves,
         regeneration: None,
         approaches: &HashSet::new(),
+        internal_lanes: &HashSet::new(),
         clamps: &geom::BoundaryClamps::default(),
         keys: &HashMap::new(),
         arrival_programs: None,

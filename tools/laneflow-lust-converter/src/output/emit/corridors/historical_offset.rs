@@ -61,9 +61,9 @@ fn historical_offset_at_original_junctions() {
         .map(|edge| (edge.traffic_edge_id.as_str(), edge))
         .collect();
     let mut traffic = observed.traffic.unwrap();
-    let ends = geom::boundary_clamps(&traffic, &curves).unwrap();
+    let ends = geom::boundary_clamps(&traffic.maneuver_paths, &curves).unwrap();
     traffic.maneuver_paths.clear();
-    let raw = geom::boundary_clamps(&traffic, &curves).unwrap();
+    let raw = geom::boundary_clamps(&traffic.maneuver_paths, &curves).unwrap();
     let mut roads = BTreeMap::<&str, Vec<&LaneEdge>>::new();
     for lane in &traffic.lane_graph.edges {
         if let Some(road) = lane.road.as_deref() {
@@ -103,12 +103,14 @@ fn historical_offset_at_original_junctions() {
             match (road, a.index) {
                 ("--30528#28", 1) => {
                     assert!(raw_fit && !end_fit);
-                    let v = ends.at_finish(&a.id).expect("original exit maneuver");
+                    let v = ends
+                        .junction_at_finish(&a.id)
+                        .expect("original exit maneuver");
                     let [x, z] = line.heading;
                     let angle = (x * v[2] - z * v[0])
                         .atan2(x * v[0] + z * v[2])
                         .to_degrees();
-                    assert!((1.425..1.426).contains(&angle));
+                    assert!((2.850..2.851).contains(&angle));
                 }
                 ("--31056#2", 0) => {
                     assert!(!raw_fit);

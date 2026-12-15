@@ -506,7 +506,7 @@ fn separation_requires_every_deferred_shape_to_intrude_and_keeps_ends() {
         source_end_before_weld: None,
     };
     let fixed = &spatial.centerline.points;
-    let program = repair_curve(fixed, None, None, None, None).unwrap();
+    let program = repair_curve(fixed, Corners::Rounded, None, None, None, None).unwrap();
     let at = |u| Neighbor::new(&spatial, &program.program, 3.2, std::iter::once(u)).unwrap();
     let neighbor = || at(0.25);
     let close = vec![source[0], [12., 0., 0.22], source[1]];

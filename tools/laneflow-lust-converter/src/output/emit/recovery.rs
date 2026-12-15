@@ -244,10 +244,6 @@ impl<'a> Component<'a> {
     }
 }
 
-pub(super) fn arrival_lane(traffic: &TrafficPackage, id: &str) -> TrafficPackage {
-    Component::seed(id).clip(traffic)
-}
-
 pub(super) fn arrival_users<'a>(
     traffic: &'a TrafficPackage,
     id: &'a str,
@@ -317,7 +313,7 @@ fn mismatch_in(fault: CheckFault, part: &str, field: &str) -> Error {
     fault.because(format!("{part}: {field} mismatch"))
 }
 
-/// 仅在首次核对恢复边时校验本轮 LFRE，供缺边与到达切点恢复共用。
+/// 仅在首次核对恢复边时校验本轮 LFRE，供缺边恢复和到达车道的恢复程序共用。
 pub(super) struct SourcePrograms<'a> {
     bytes: &'a [u8],
     limits: &'a CompileProfile,

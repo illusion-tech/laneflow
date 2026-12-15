@@ -307,7 +307,7 @@ fn full_lust_net_topology_matches_external_lane_anchor() {
     // evidence/lust-infeasible-survey.md（固定提交可追溯），独立于当次运行。
     assert_eq!(
         crate::output::digest::sha256_digest(report.rendered.as_bytes()),
-        "sha256:7d4f8243ee23fb06199986fd8f103ff0558a23992caadbc256d1c545f21fff6c",
+        "sha256:ae95e39c530901cacd55a65cc1babf34403b8a7ef0808ecce0a327d9a422f998",
         "diagnostic survey digest drifted from the frozen baseline (fixed-commit copy retired with #1386)"
     );
     // R2：验收输入即 pinned 基线字节，清单头必须如实标注「一致」+「verify-source
@@ -335,29 +335,29 @@ fn full_lust_net_topology_matches_external_lane_anchor() {
 
     // 锁定诊断清单（pinned c4bd5bd3 基线，G1 @2 重锁；数字随源数据或发射
     // 语义变化而更新；清单两次运行逐字节一致）。
-    assert_eq!(report.total(), 8_230);
-    assert_eq!(report.internal_count(), 7_533);
-    assert_eq!(report.external_count(), 697);
+    assert_eq!(report.total(), 7_510);
+    assert_eq!(report.internal_count(), 7_368);
+    assert_eq!(report.external_count(), 142);
     assert_eq!(report.junction_count(), 1_854);
     assert_eq!(
         report.internal_mechanism_count(InfeasibilityMechanism::BoundaryClamp),
-        4_253
+        3_740
     );
     assert_eq!(
         report.internal_mechanism_count(InfeasibilityMechanism::InteriorCurvature),
-        2_777
+        3_213
     );
     assert_eq!(
         report.internal_mechanism_count(InfeasibilityMechanism::HardCornerFillet),
-        503
+        415
     );
     // 发射预算裁决分布（G1 重新验收口径 + R9 审计：curvature is infeasible
     // 均为 0.105 m 质量目标预检 → 预检拒绝；已证预算冲突审计后无发射点为 0；
     // 4 条保留 stub 亦为预检拒绝）。
-    assert_eq!(report.outcome_count(BudgetOutcome::SamplerExhausted), 5_613);
-    assert_eq!(report.outcome_count(BudgetOutcome::PreCheckRejected), 2_599);
+    assert_eq!(report.outcome_count(BudgetOutcome::SamplerExhausted), 4_413);
+    assert_eq!(report.outcome_count(BudgetOutcome::PreCheckRejected), 3_070);
     assert_eq!(report.outcome_count(BudgetOutcome::ProvenBudgetConflict), 0);
-    assert_eq!(report.outcome_count(BudgetOutcome::NotBudget), 18);
+    assert_eq!(report.outcome_count(BudgetOutcome::NotBudget), 27);
     let anchor_first = &report.entries[0].lane_id;
     let anchor_second = &report.entries[1].lane_id;
     assert_eq!(anchor_first, "sumo::-1000_2_0", "first infeasible lane");
@@ -400,7 +400,7 @@ fn full_lust_net_topology_matches_external_lane_anchor() {
     // G3 固定摘要锁：与主验收同源的独立固定预期（全量正本已退役，#1386）。
     assert_eq!(
         crate::output::digest::sha256_digest(report.rendered.as_bytes()),
-        "sha256:7d4f8243ee23fb06199986fd8f103ff0558a23992caadbc256d1c545f21fff6c",
+        "sha256:ae95e39c530901cacd55a65cc1babf34403b8a7ef0808ecce0a327d9a422f998",
         "diagnostic survey digest drifted from the frozen baseline (fixed-commit copy retired with #1386)"
     );
 }
@@ -598,7 +598,7 @@ output_dir = {:?}
     .expect("read survey");
     assert_eq!(
         crate::output::digest::sha256_digest(&survey),
-        "sha256:7d4f8243ee23fb06199986fd8f103ff0558a23992caadbc256d1c545f21fff6c",
+        "sha256:ae95e39c530901cacd55a65cc1babf34403b8a7ef0808ecce0a327d9a422f998",
         "survey digest drifted from the frozen baseline"
     );
     // 不产出排除产物。

@@ -138,7 +138,7 @@ fn program_record(program: &re::RoadEditingCurveProgram) -> Value {
 }
 
 fn sampling_samples(observation: &EmissionObservation) -> String {
-    use super::super::{repair_curve, sampling_observation};
+    use super::super::{Corners, repair_curve, sampling_observation};
 
     let selected = [
         "sumo::-10046_0_0",
@@ -159,6 +159,17 @@ fn sampling_samples(observation: &EmissionObservation) -> String {
         "sumo::-8018_0_1",
         "sumo:-32770#1_1",
     ];
+    // 外部车道逐个折点倒圆，路口内车道平滑重拟合；重放须与发射用同一种处理。
+    let internal: std::collections::HashSet<&str> = observation
+        .traffic
+        .as_ref()
+        .expect("observed traffic")
+        .lane_graph
+        .edges
+        .iter()
+        .filter(|lane| lane.road.is_none())
+        .map(|lane| lane.id.as_str())
+        .collect();
     let mut rows = Vec::new();
     for ((edge, original), input) in observation.edges.iter().zip(&observation.inputs) {
         if !selected.contains(&edge.as_str()) {
@@ -167,6 +178,7 @@ fn sampling_samples(observation: &EmissionObservation) -> String {
         let (replay, calls) = sampling_observation::capture(|| {
             repair_curve(
                 &input.points,
+                Corners::of(!internal.contains(edge.as_str())),
                 input.clamps[0],
                 input.clamps[1],
                 input.clamp_sources[0].as_ref(),
@@ -806,7 +818,7 @@ fn pinned_lust_path_adjacency_survey() {
     //（全量正本已退役，#1386）。
     assert_eq!(
         crate::output::digest::sha256_digest(report.rendered.as_bytes()),
-        "sha256:7d4f8243ee23fb06199986fd8f103ff0558a23992caadbc256d1c545f21fff6c",
+        "sha256:ae95e39c530901cacd55a65cc1babf34403b8a7ef0808ecce0a327d9a422f998",
         "observed survey digest drifted from the frozen baseline"
     );
     let failed = observation

@@ -9,6 +9,7 @@ fn source_value(source: &Option<ClampSource>) -> Value {
         Some(ClampSource::PairTarget) => json!({"kind":"pair"}),
         Some(ClampSource::FanOutMean(pairs)) => json!({"kind":"fan_out","pairs":pairs}),
         Some(ClampSource::PartnerFollow(partner)) => json!({"kind":"partner","partner":partner}),
+        Some(ClampSource::ExternalLane(lane)) => json!({"kind":"external","lane":lane}),
     }
 }
 
@@ -21,6 +22,9 @@ fn source(value: &Value) -> Option<ClampSource> {
         )),
         Some("partner") => Some(ClampSource::PartnerFollow(
             value["partner"].as_str().unwrap().to_owned(),
+        )),
+        Some("external") => Some(ClampSource::ExternalLane(
+            value["lane"].as_str().unwrap().to_owned(),
         )),
         _ => panic!("input clamp source"),
     }

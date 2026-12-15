@@ -53,6 +53,8 @@ pub enum RejectionCode {
     LaneChangeWindowChanged,
     /// 读回核对的前提不成立，例如来源与发布的接点对不上。
     InteractionPrecondition,
+    /// 来源里路幅分离的相邻车道或对向内侧车道，发布后路幅重叠。
+    LaneNewOverlap,
     /// 门前的车道放不下车辆。
     GateStorage,
     /// 让行冲突通道未通过校验。
@@ -113,6 +115,7 @@ impl RejectionCode {
             Self::InteractionInvalidGeometry => "LF-LUST-INTERACTION-INVALID-GEOMETRY",
             Self::LaneChangeWindowChanged => "LF-LUST-LANE-CHANGE-WINDOW-CHANGED",
             Self::InteractionPrecondition => "LF-LUST-INTERACTION-PRECONDITION",
+            Self::LaneNewOverlap => "LF-LUST-LANE-NEW-OVERLAP",
             Self::GateStorage => "LF-LUST-GATE-STORAGE",
             Self::ConflictPassage => "LF-LUST-CONFLICT-PASSAGE",
             Self::RoadEditingSource => "LF-LUST-ROAD-EDITING-SOURCE",
@@ -199,6 +202,7 @@ mod tests {
             RejectionCode::InteractionInvalidGeometry,
             RejectionCode::LaneChangeWindowChanged,
             RejectionCode::InteractionPrecondition,
+            RejectionCode::LaneNewOverlap,
             RejectionCode::GateStorage,
             RejectionCode::ConflictPassage,
             RejectionCode::RoadEditingSource,

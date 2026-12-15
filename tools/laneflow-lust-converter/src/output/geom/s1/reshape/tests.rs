@@ -110,7 +110,15 @@ fn reference_capture_recovers_the_frozen_real_controls_without_a_program() {
         );
         assert!(!capture_if_active(control()), "capture state reset");
         assert!(
-            repair_curve(&input.points, input.clamps[0], input.clamps[1], None, None).is_err(),
+            repair_curve(
+                &input.points,
+                Corners::Smoothed,
+                input.clamps[0],
+                input.clamps[1],
+                None,
+                None
+            )
+            .is_err(),
             "original rejection retained"
         );
     }

@@ -287,17 +287,8 @@ fn check_source_catalog(network: &SumoNetwork, source: &ReportSource) {
             source.clone(),
         )
     };
-    // #27 上的路口修复曲线没有通过来源到达站位证明。完整机动可行驶，人口到达点另行核验。
-    let failure = convert(&vehicles[..1]).unwrap_err();
-    assert_eq!(
-        failure.check_fault(),
-        Some((
-            crate::CheckFault::ArrivalStationUnmapped,
-            vec!["cross-both"]
-        )),
-        "{failure}"
-    );
-    assert!(failure.to_string().contains("--30528#27"), "{failure}");
+    // 外部车道严格沿来源直线，#27 上的到达点能映射到来源站位。
+    convert(&vehicles[..1]).expect("the arrival on --30528#27 maps to its source station");
     let artifacts = convert(&vehicles[1..]).unwrap();
     let revision = super::checked_revision(&artifacts.topology.network_lfca).unwrap();
     let manifest = super::build_manifest_toml(&artifacts, false).unwrap();

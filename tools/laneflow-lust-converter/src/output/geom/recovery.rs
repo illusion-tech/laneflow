@@ -548,6 +548,7 @@ fn short_reference(
     points: &[Vec3],
     clamps: [Option<Vec3>; 2],
     compact: bool,
+    corners: Corners,
 ) -> Result<Option<(Vec<Span>, Vec<Control>)>> {
     if !(2..=MAX_SPANS + 1).contains(&points.len())
         || points.windows(2).any(|w| norm(sub(w[1], w[0])) <= 1e-9)
@@ -562,7 +563,7 @@ fn short_reference(
     } else {
         MAX_SPANS
     };
-    let spans = repair_spans(points)?;
+    let spans = repair_spans(points, corners)?;
     if spans.len() > reference_limit {
         return Ok(None);
     }
@@ -585,7 +586,8 @@ fn select_short_candidates(
 ) -> Result<Vec<Candidate>> {
     *retries = None;
     let compact = !external_lane && direction == GeometryDirectionProfile::Compact5Deg;
-    let Some((spans, reference)) = short_reference(points, clamps, compact)? else {
+    let corners = Corners::of(external_lane);
+    let Some((spans, reference)) = short_reference(points, clamps, compact, corners)? else {
         return Ok(Vec::new());
     };
     let old_length = length_estimates(&reference);

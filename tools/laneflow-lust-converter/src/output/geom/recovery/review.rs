@@ -620,7 +620,7 @@ mod tests {
         ];
         let clamps = [unit([-0.77, 0., -0.64]), Some([0., 0., 1.])];
         let compact = GeometryDirectionProfile::Compact5Deg;
-        assert_eq!(repair_spans(&source).unwrap().len(), 7);
+        assert_eq!(repair_spans(&source, Corners::Smoothed).unwrap().len(), 7);
         assert!(candidates(&source, clamps).unwrap().is_empty());
         assert!(
             short_candidates_for_profile(&source, clamps, true, compact)
@@ -634,7 +634,7 @@ mod tests {
         assert!(item.observation.candidate_fit_m.within(fit));
 
         source[2][2] = -1.21;
-        assert_eq!(repair_spans(&source).unwrap().len(), 8);
+        assert_eq!(repair_spans(&source, Corners::Smoothed).unwrap().len(), 8);
         assert!(
             candidates_for_profile(&source, clamps, compact)
                 .unwrap()
@@ -646,7 +646,7 @@ mod tests {
     fn postponed_batches_preserve_the_first_candidate_with_one_slot() {
         let source = [[0.; 3], [25., 0., 0.], [50., 0., 0.]];
         let reference = line_controls(&source);
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
         review.retain_shape_rejects();
         review.assess(proposal(source[1])).unwrap();
@@ -705,7 +705,7 @@ mod tests {
     fn branch_review_needs_an_original_winner_and_never_defers_rejects() {
         let source = [[0.; 3], [50., 0., 0.]];
         let reference = line_controls(&source);
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
         review.retain_shape_rejects();
         let outside = || proposal([25., 0., 0.3]);
@@ -740,7 +740,7 @@ mod tests {
         let mut reference = line_controls(&source);
         reference[0][1][2] = 0.25;
         reference[0][2][2] = 0.25;
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         Review::new(&source, &reference, [50.; 2], &spans, false, POOL).select(batches, true)
     }
 
@@ -753,7 +753,7 @@ mod tests {
         let mut reference = line_controls(&source);
         reference[0][1][2] = 0.25;
         reference[0][2][2] = 0.25;
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
         review.retain_shape_rejects();
         let strict = review.select(batches, direction == GeometryDirectionProfile::Compact5Deg);
@@ -770,7 +770,7 @@ mod tests {
     fn shape_completion_reuses_all_eight_dense_reviews_without_new_slots() {
         let source = [[0.; 3], [50., 0., 0.]];
         let reference = line_controls(&source);
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         let (pool, reviews) = observe_reviews(|| {
             let mut review = Review::new(&source, &reference, [50.; 2], &spans, false, POOL);
             review.track_independent();
@@ -903,7 +903,7 @@ mod tests {
         let mut reference = line_controls(&source);
         reference[0][1][2] = 0.25;
         reference[0][2][2] = 0.25;
-        let spans = repair_spans(&source).unwrap();
+        let spans = repair_spans(&source, Corners::Smoothed).unwrap();
         let run = |original: Vec<Proposal>| {
             let mut unvisited = ProposalPool {
                 sparse_rejects: Some(Vec::new()),

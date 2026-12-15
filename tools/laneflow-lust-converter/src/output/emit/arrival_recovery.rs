@@ -1,21 +1,13 @@
-//! 独立参考线的到达切点恢复。用固定全网边界验证恢复程序和全部使用方。
+//! 带到达切点的编译，以及建立不了到达站位对应的独立外部车道的恢复程序和验证。
 
 use super::*;
-use crate::convert::routes::compiled::{checked_revision, edge_ordinal, profile_class};
-use crate::output::geom::recovery::arrival::{ArrivalProgram, refit};
-use crate::output::{
-    model::RouteWindow,
-    report::{RecoveredEdge, RecoveryMeasurement},
-};
-use laneflow_compiler::{
-    DiagnosticBundle, DiagnosticPayload, RoadEditingNumericViolation, RoadEditingSourceViolation,
-    SpatialGeometryViolation,
-};
+use crate::convert::routes::compiled::{edge_ordinal, profile_class};
+use crate::output::{model::RouteWindow, report::RecoveredEdge};
 use laneflow_static_network::vehicle::HandoffTargetsError;
-use std::{cell::RefCell, collections::BTreeSet};
+use std::collections::BTreeSet;
 
 mod qualification;
-use qualification::{Scope, qualify, qualify_unmapped};
+use qualification::qualify_unmapped;
 
 #[cfg(test)]
 mod tests;
@@ -25,18 +17,7 @@ pub(super) type Programs = BTreeMap<String, Selection>;
 #[derive(Clone)]
 pub(super) struct Selection {
     pub(super) repaired: geom::RepairedCurve,
-    measurement: RecoveryMeasurement,
-}
-
-impl From<ArrivalProgram> for Selection {
-    fn from(program: ArrivalProgram) -> Self {
-        Self {
-            repaired: program.repaired,
-            measurement: RecoveryMeasurement::Arrival {
-                arrival_knot: program.evidence,
-            },
-        }
-    }
+    measurement: Box<geom::recovery::GeometryObservation>,
 }
 
 pub(super) type Windows = BTreeSet<(
@@ -48,9 +29,6 @@ pub(super) type Windows = BTreeSet<(
 
 pub(super) struct Plan<'a> {
     pub(super) selected: &'a Programs,
-    /// 仅对照编译略过被复原车道的切点，其他车道继续使用原请求。
-    pub(super) uncut: &'a [&'a str],
-    rejected: RefCell<BTreeSet<String>>,
 }
 
 fn invalid(lane: &str, reason: &str) -> Error {
@@ -59,41 +37,7 @@ fn invalid(lane: &str, reason: &str) -> Error {
 
 impl<'a> Plan<'a> {
     fn new(selected: &'a Programs) -> Self {
-        Self {
-            selected,
-            uncut: &[],
-            rejected: RefCell::default(),
-        }
-    }
-
-    pub(super) fn record(&self, cuts: &LaneCuts, bundle: &DiagnosticBundle) {
-        let mut rejected = self.rejected.borrow_mut();
-        for diagnostic in bundle.diagnostics() {
-            match diagnostic.payload() {
-                DiagnosticPayload::InvalidSpatialGeometry {
-                    lane_edge_key,
-                    violation: SpatialGeometryViolation::DegenerateSegment { .. },
-                    ..
-                } => {
-                    for (id, rows) in cuts.mapped_arrivals() {
-                        if edge_key(id) == lane_edge_key.as_ref()
-                            || rows.iter().any(|r| r.key == lane_edge_key.as_ref())
-                        {
-                            rejected.insert(id.to_owned());
-                        }
-                    }
-                }
-                // Numeric freeze 可只指向模块；后续须复现该车道有/无真实切点的差异。
-                DiagnosticPayload::InvalidRoadEditingSource {
-                    violation:
-                        RoadEditingSourceViolation::NumericFreeze(
-                            RoadEditingNumericViolation::ApproximationNotConverged,
-                        ),
-                    ..
-                } => rejected.extend(cuts.mapped_arrivals().map(|(id, _)| id.to_owned())),
-                _ => {}
-            }
-        }
+        Self { selected }
     }
 
     pub(super) fn verify(
@@ -195,9 +139,7 @@ impl<'a> Plan<'a> {
         geometry: EdgeGeometry<'_>,
     ) -> Result<()> {
         for edge in &traffic.lane_graph.edges {
-            if let Some(program) = self.selected.get(&edge.id)
-                && matches!(&program.measurement, RecoveryMeasurement::Curve(_))
-            {
+            if let Some(program) = self.selected.get(&edge.id) {
                 recovery::check_external_geometry(
                     revision,
                     edge,
@@ -211,16 +153,6 @@ impl<'a> Plan<'a> {
         }
         Ok(())
     }
-}
-
-pub(super) fn check_revision(
-    traffic: &TrafficPackage,
-    cuts: &LaneCuts,
-    lfca: &[u8],
-    changed: &BTreeMap<String, RecoveredEdge>,
-) -> Result<Windows> {
-    let revision = checked_revision(lfca)?;
-    revision_windows(traffic, cuts, &revision, changed)
 }
 
 pub(super) fn revision_windows(
@@ -348,20 +280,22 @@ pub(super) fn revision_windows(
 
 pub(super) fn compile(
     traffic: &TrafficPackage,
-    full_traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
     weld_records: &[crate::convert::junction::StubWeldRecord],
     internal: &HashSet<String>,
     arrivals: &Arrivals,
 ) -> Result<(TopologyArtifacts, LaneCuts)> {
-    compile_selecting(
+    compile_graph(
         traffic,
-        full_traffic,
-        geometry,
+        EdgeGeometry {
+            arrival_programs: Some(&Plan::new(&Programs::new())),
+            ..geometry
+        },
+        None,
         weld_records,
+        &RecoveryMode::Network,
         internal,
         arrivals,
-        &mut Programs::new(),
     )
 }
 
@@ -394,15 +328,7 @@ pub(super) fn compile_regeneration(
         return run(selected);
     }
 
-    let (initial, cuts) = compile_selecting(
-        traffic,
-        traffic,
-        geometry,
-        &[],
-        internal,
-        arrivals,
-        selected,
-    )?;
+    let (initial, cuts) = run(selected)?;
     let mut changed = false;
     for edge in &traffic.lane_graph.edges {
         if !cuts.lane(&edge.id).iter().any(|cut| cut.is_arrival)
@@ -419,63 +345,5 @@ pub(super) fn compile_regeneration(
         run(selected)
     } else {
         Ok((initial, cuts))
-    }
-}
-
-fn compile_selecting(
-    traffic: &TrafficPackage,
-    full_traffic: &TrafficPackage,
-    geometry: EdgeGeometry<'_>,
-    weld_records: &[crate::convert::junction::StubWeldRecord],
-    internal: &HashSet<String>,
-    arrivals: &Arrivals,
-    selected: &mut Programs,
-) -> Result<(TopologyArtifacts, LaneCuts)> {
-    loop {
-        let plan = Plan::new(selected);
-        let result = compile_graph(
-            traffic,
-            EdgeGeometry {
-                arrival_programs: Some(&plan),
-                ..geometry
-            },
-            None,
-            weld_records,
-            &RecoveryMode::Network,
-            internal,
-            arrivals,
-        );
-        let error = match result {
-            Ok(ok) => return Ok(ok),
-            Err(e) => e,
-        };
-        let rejected = plan.rejected.into_inner();
-        let mut advanced = false;
-        // 优先沿用已经能逐条通过的方案。整轮未前进时才尝试独立双车道。
-        for scope in [Scope::Single, Scope::Pair] {
-            for id in &rejected {
-                if selected.contains_key(id) {
-                    continue;
-                }
-                if let Some(approved) = qualify(
-                    full_traffic,
-                    geometry,
-                    id,
-                    selected,
-                    internal,
-                    arrivals,
-                    scope,
-                )? {
-                    selected.extend(approved);
-                    advanced = true;
-                }
-            }
-            if advanced {
-                break;
-            }
-        }
-        if !advanced {
-            return Err(error);
-        }
     }
 }

@@ -34,12 +34,21 @@ fn convert(net: &str, due: &str) -> Result<StaticConversionArtifacts> {
 }
 
 fn convert_with_signals(net: &str, tll: &str, due: &str) -> Result<StaticConversionArtifacts> {
+    convert_with_options(net, tll, due, &TopologyConvertOptions::default())
+}
+
+fn convert_with_options(
+    net: &str,
+    tll: &str,
+    due: &str,
+    options: &TopologyConvertOptions,
+) -> Result<StaticConversionArtifacts> {
     convert_static_from_inputs(
         net,
         tll,
         &VehicleProfiles::explicit_xml(VTYPES)?,
         [due, "<routes/>", "<routes/>"],
-        &TopologyConvertOptions::default(),
+        options,
         ReportSource::xml_unverified(sha256_digest(net.as_bytes())),
     )
 }
@@ -376,10 +385,12 @@ fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
         .unwrap();
     let net = format!(
         r#"<net>{location}<edge id="road" from="x" to="y">
-        <lane id="curved" index="0" speed="3" length="120" shape="6806.88,5727.52 6866.88,5727.52 6926.88,5735.52"/>
+        <lane id="curved" index="0" speed="3" length="120" shape="6806.88,5727.52 6897.486,5727.52 6922.942,5712.823"/>
         <lane id="straight" index="1" speed="3" length="100" shape="6806.88,5730.72 6916.88,5730.72"/>
         </edge></net>"#
     );
+    // curved 的 30° 折点正好在到达点处（沿车道 90.606 m）。倒圆的圆弧在这里离来源折线
+    // 约 0.17 m，超出到达点的 50 mm；折点以外的到达点不受影响。
     let due = DUE.replace("A B C", "road").replace("commuter", "1");
     let data = convert(&net, &due).unwrap();
     let bytes = data.routes_toml.as_ref().unwrap();

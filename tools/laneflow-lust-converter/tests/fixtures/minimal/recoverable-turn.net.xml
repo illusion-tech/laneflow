@@ -3,10 +3,10 @@
 <net>
   <location netOffset="-285448.66,-5492398.13" convBoundary="0.00,0.00,13613.76,11455.04"/>
   <edge id="in" from="A" to="J">
-    <lane id="in_0" index="0" speed="13.89" length="24.16" shape="6662.68,7363.36 6669.81,7386.44"/>
+    <lane id="in_0" index="0" speed="13.89" length="24.16" shape="6662.526951,7363.407838 6669.810000,7386.440000"/>
   </edge>
   <edge id="out" from="J" to="B">
-    <lane id="out_0" index="0" speed="13.89" length="28.61" shape="6671.54,7389.58 6690.22,7411.25"/>
+    <lane id="out_0" index="0" speed="13.89" length="28.61" shape="6671.540000,7389.580000 6690.025530,7411.416128"/>
   </edge>
   <edge id=":J_0" function="internal">
     <lane id=":J_0_0" index="0" speed="15.28" length="3.64" shape="6669.81,7386.44 6670.14,7387.46 6670.43,7388.14 6670.85,7388.75 6671.54,7389.58"/>
