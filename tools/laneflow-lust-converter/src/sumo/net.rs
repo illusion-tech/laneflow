@@ -297,6 +297,7 @@ impl SumoNetwork {
     }
 
     /// Look up a lane by id.
+    #[cfg(test)]
     pub fn lane(&self, lane_id: &str) -> Option<&SumoLane> {
         self.lanes.iter().find(|lane| lane.id == lane_id)
     }

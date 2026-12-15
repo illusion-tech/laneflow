@@ -34,7 +34,7 @@ use crate::{
         },
         topology::{
             SourceGroup, TopologyConvertOptions, convert_network_packages_with_splice,
-            regeneration_groups, survey_maneuvers,
+            normalize_network, regeneration_groups, survey_maneuvers,
         },
     },
     lane_checks::{self, Point},
@@ -478,16 +478,12 @@ pub(crate) fn assess_network(
     } else {
         SourceControls::Enforced
     };
-    let groups = regeneration_groups(
-        source.network,
-        source.signals,
-        &conversion,
-        source.report_source,
-        source.arrivals,
-    )?;
+    let topology = normalize_network(source.network, &conversion, source.report_source)?;
+    let groups = regeneration_groups(source.network, &topology, source.signals, source.arrivals)?;
     let maneuvers = match options.junction_geometry {
         JunctionGeometry::Regenerated => Some(ManeuverReport::new(survey_maneuvers(
             source.network,
+            &topology,
             source.signals,
             source.profiles,
             &conversion,
@@ -1294,9 +1290,12 @@ mod tests {
             select_population(&input.vehicles, input.options.require_lust_population_count)
                 .expect("population");
         let arrivals = Arrivals::from_population(&input.network, &population).expect("arrivals");
+        let topology = normalize_network(&input.network, &input.options, &input.source)
+            .expect("normalized source");
         let report = ManeuverReport::new(
             survey_maneuvers(
                 &input.network,
+                &topology,
                 &input.signals,
                 input.profiles.rows(),
                 &input.options,
@@ -1316,7 +1315,7 @@ mod tests {
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
     fn fixed_lust_slices_keep_source_continuation_evidence() {
-        use crate::convert::junction::{RequestBindings, StubWeldGate, normalize_junctions};
+        use crate::convert::junction::RequestBindings;
 
         let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
         let verified = verify_source(&source).expect("fixed LuST source");
@@ -1331,25 +1330,16 @@ mod tests {
             select_population(&input.vehicles, input.options.require_lust_population_count)
                 .expect("population");
         let arrivals = Arrivals::from_population(&input.network, &population).expect("arrivals");
-        let groups = regeneration_groups(
-            &input.network,
-            &input.signals,
-            &input.options,
-            &input.source,
-            &arrivals,
-        )
-        .expect("source groups");
-        assert_eq!(groups.len(), 1_992);
-
-        let gate = StubWeldGate::VerifiedDomain {
-            net_digest: input.source.net_digest().map(str::to_owned),
-        };
         let bind = |network: &SumoNetwork| {
-            let topology = normalize_junctions(network, &gate).expect("normalize");
+            let topology =
+                normalize_network(network, &input.options, &input.source).expect("normalize");
             let requests = RequestBindings::new(network, &topology);
             (topology, requests)
         };
-        let (_, whole) = bind(&input.network);
+        let (topology, whole) = bind(&input.network);
+        let groups = regeneration_groups(&input.network, &topology, &input.signals, &arrivals)
+            .expect("source groups");
+        assert_eq!(groups.len(), 1_992);
 
         let (mut paths, mut continuing, mut staged) = (0, 0, 0);
         let mut changed = Vec::new();

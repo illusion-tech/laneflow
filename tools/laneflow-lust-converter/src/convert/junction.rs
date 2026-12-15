@@ -13,7 +13,10 @@ use crate::Error;
 use crate::{
     ModelFault, Result,
     output::model::{Junction, ManeuverPath, Movement},
-    sumo::{ExactDecimal, SUMO_ID_PREFIX, SumoConnection, SumoLane, SumoNetwork},
+    sumo::{
+        ExactDecimal, SUMO_ID_PREFIX, SumoConnection, SumoLane, SumoNetwork,
+        net::{SumoEdge, SumoJunction},
+    },
 };
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -31,6 +34,58 @@ struct NormalizedTraversal {
     key: TraversalKey,
     entry_lane_id: String,
     exit_lane_id: String,
+}
+
+/// 归一化期间按标识查找来源对象的索引。
+///
+/// 归一化要为每条连接查找多次，每条点状 stub 重验共享入口时还要为全部连接各查一次道路，
+/// 逐次扫描 `SumoNetwork` 的列表在整网上过慢。这些列表是公开字段，裁剪等处会改动它们，
+/// 所以索引不放进 `SumoNetwork`，只在归一化入口建一次，并在使用期间借用来源网络。
+/// 标识重复时取列表中的第一项，与 `SumoNetwork::edge` 等查找相同。
+struct SourceIndex<'a> {
+    network: &'a SumoNetwork,
+    edges: HashMap<&'a str, &'a SumoEdge>,
+    junctions: HashMap<&'a str, &'a SumoJunction>,
+    lanes: HashMap<&'a str, &'a SumoLane>,
+}
+
+impl<'a> SourceIndex<'a> {
+    fn new(network: &'a SumoNetwork) -> Self {
+        Self {
+            network,
+            edges: first_by_id(&network.edges, |edge| &edge.id),
+            junctions: first_by_id(&network.junctions, |junction| &junction.id),
+            lanes: first_by_id(&network.lanes, |lane| &lane.id),
+        }
+    }
+
+    fn edge(&self, edge_id: &str) -> Option<&'a SumoEdge> {
+        self.edges.get(edge_id).copied()
+    }
+
+    fn junction(&self, junction_id: &str) -> Option<&'a SumoJunction> {
+        self.junctions.get(junction_id).copied()
+    }
+
+    fn lane(&self, lane_id: &str) -> Option<&'a SumoLane> {
+        self.lanes.get(lane_id).copied()
+    }
+
+    /// #253 P4：internal 判定以 parser 记录的 `SumoEdge::function_internal` 为准——
+    /// id 的 ':' 前缀只是 LuST 的习惯命名，不是规范保证；未知 edge 按非 internal
+    /// （与此前前缀法对无前缀 id 的语义一致）。
+    fn is_internal_edge(&self, edge_id: &str) -> bool {
+        self.edge(edge_id)
+            .is_some_and(|edge| edge.function_internal)
+    }
+}
+
+fn first_by_id<'a, T>(rows: &'a [T], id: impl Fn(&'a T) -> &'a str) -> HashMap<&'a str, &'a T> {
+    let mut index = HashMap::with_capacity(rows.len());
+    for row in rows {
+        index.entry(id(row)).or_insert(row);
+    }
+    index
 }
 
 /// Emit Junction / Movement / ManeuverPath aggregates for a SUMO network.
@@ -75,19 +130,20 @@ fn normalize_junctions_impl(
     stub_weld_gate: &StubWeldGate,
     failure_kind: &mut NormalizationFailureKind,
 ) -> Result<NormalizedTopology> {
+    let source = &SourceIndex::new(network);
     let lane_by_edge_index = build_lane_index(network)?;
-    let adjacency = build_lane_adjacency(network, &lane_by_edge_index, failure_kind)?;
+    let adjacency = build_lane_adjacency(source, &lane_by_edge_index, failure_kind)?;
     let IntLaneOwnership {
         owners: owners_by_int_lane,
         orphan_members,
-    } = build_int_lane_owners(network)?;
+    } = build_int_lane_owners(source)?;
 
     let mut dropped_stub_lane_ids = HashSet::new();
     let mut stub_welds: HashMap<String, (ExactDecimal, ExactDecimal)> = HashMap::new();
     let mut stub_weld_records = Vec::new();
     let mut traversals = Vec::new();
-    let continuations = internal_continuations(network, &lane_by_edge_index)?;
-    let terminals = internal_terminals(network, &lane_by_edge_index)?;
+    let continuations = internal_continuations(source, &lane_by_edge_index)?;
+    let terminals = internal_terminals(source, &lane_by_edge_index)?;
     // G1 六条件之拓扑形态：stub 的多重引用计数（via 引用 + internal from 引用）。
     let mut via_ref_count: HashMap<&str, usize> = HashMap::new();
     let mut internal_from_count: HashMap<String, usize> = HashMap::new();
@@ -95,7 +151,7 @@ fn normalize_junctions_impl(
         for via in &connection.via_lane_ids {
             *via_ref_count.entry(via.as_str()).or_default() += 1;
         }
-        if is_internal_edge(network, &connection.from_edge_id) {
+        if source.is_internal_edge(&connection.from_edge_id) {
             // 键必须取声明 lane id：stub 查找（evaluate_stub_candidate）按
             // 声明 stub_id 进行；捏造 `{edge}_{index}` 约定 id 会在非约定
             // 命名下漏计（from_refs=0 误拒），甚至撞名误归因。
@@ -108,13 +164,13 @@ fn normalize_junctions_impl(
         }
     }
     for connection in &network.connections {
-        let from_edge = network.edge(&connection.from_edge_id).ok_or_else(|| {
+        let from_edge = source.edge(&connection.from_edge_id).ok_or_else(|| {
             ModelFault::ConnectionEdgeUnknown.at(
                 [connection.from_edge_id.to_string()],
                 format!("connection from unknown edge {:?}", connection.from_edge_id),
             )
         })?;
-        let to_edge = network.edge(&connection.to_edge_id).ok_or_else(|| {
+        let to_edge = source.edge(&connection.to_edge_id).ok_or_else(|| {
             ModelFault::ConnectionEdgeUnknown.at(
                 [connection.to_edge_id.to_string()],
                 format!("connection to unknown edge {:?}", connection.to_edge_id),
@@ -149,7 +205,7 @@ fn normalize_junctions_impl(
 
         let mut internal_lane_ids = Vec::with_capacity(connection.via_lane_ids.len());
         for via_id in &connection.via_lane_ids {
-            let via = network.lane(via_id).ok_or_else(|| {
+            let via = source.lane(via_id).ok_or_else(|| {
                 ModelFault::ConnectionViaUnknown.at(
                     [via_id.to_string()],
                     format!("connection via references unknown lane {via_id:?}"),
@@ -171,7 +227,7 @@ fn normalize_junctions_impl(
         // 再进 stub 处置。点状 stub 若为首段且续链后带真续接段，删焊会吞掉有真实
         // 几何的续接段，fail-closed（R1 焊接门控只授权恰一条 stub 的删焊）。
         internal_lane_ids = extend_internal_chain(
-            network,
+            source,
             &continuations,
             &terminals,
             internal_lane_ids,
@@ -187,12 +243,12 @@ fn normalize_junctions_impl(
         // 恰为单段 stub 时按焊接位移门控（STUB_WELD_MAX_DISPLACEMENT_M）决定删焊
         // 或 fail-closed；其余链含 stub 即 fail-closed。
         let first_is_stub = internal_lane_ids.first().is_some_and(|id| {
-            lane_shape_span_meters(network.lane(id).expect("via lane checked"))
+            lane_shape_span_meters(source.lane(id).expect("via lane checked"))
                 .is_ok_and(|span| span < POINT_STUB_MAX_METERS)
         });
         if connection.via_lane_ids.len() == 1 && first_is_stub {
             let stub_id = &internal_lane_ids[0];
-            let stub_lane = network.lane(stub_id).expect("via lane checked");
+            let stub_lane = source.lane(stub_id).expect("via lane checked");
             if lane_shape_span_meters(stub_lane)? < POINT_STUB_MAX_METERS {
                 if internal_lane_ids.len() > 1 {
                     return Err(ModelFault::PointStubWithContinuation.at(
@@ -206,7 +262,7 @@ fn normalize_junctions_impl(
                 // G1 六条件门控（位移 → 局部性 → 拓扑形态 → 共享入口）统一由
                 // evaluate_stub_candidate 评估；welded 时应用焊接并落记录。
                 let junction_id = resolve_owner(
-                    network,
+                    source,
                     &connection.from_edge_id,
                     &connection.to_edge_id,
                     &[],
@@ -221,7 +277,7 @@ fn normalize_junctions_impl(
                     gate: stub_weld_gate,
                 };
                 let evaluation = evaluate_stub_candidate(
-                    network,
+                    source,
                     connection,
                     entry,
                     exit,
@@ -260,7 +316,7 @@ fn normalize_junctions_impl(
             }
         } else {
             for via_id in &internal_lane_ids {
-                let lane = network.lane(via_id).expect("via lane checked");
+                let lane = source.lane(via_id).expect("via lane checked");
                 if lane_shape_span_meters(lane)? < POINT_STUB_MAX_METERS {
                     return Err(ModelFault::PointStubInChain.at([via_id.to_string()], format!(
                         "point-stub internal lane {via_id:?} inside a multi-internal chain is unsupported"
@@ -277,7 +333,7 @@ fn normalize_junctions_impl(
         validate_no_cycle(&sequence)?;
 
         let junction_id = resolve_owner(
-            network,
+            source,
             &connection.from_edge_id,
             &connection.to_edge_id,
             &internal_lane_ids,
@@ -463,12 +519,12 @@ type ContinuationCandidates = Vec<(String, u32, Vec<String>)>;
 /// 解析到的**声明 lane id**（#253 W5 归因修正）——此前按 `{edge}_{index}` 约定
 /// 重构，声明 id 不符约定的内 lane 会查不到续接/终端而误报 missing terminal。
 fn internal_continuations(
-    network: &SumoNetwork,
+    source: &SourceIndex<'_>,
     lane_by_edge_index: &HashMap<(String, u32), &SumoLane>,
 ) -> Result<HashMap<String, ContinuationCandidates>> {
     let mut map: HashMap<String, ContinuationCandidates> = HashMap::new();
-    for connection in &network.connections {
-        if !is_internal_edge(network, &connection.from_edge_id) {
+    for connection in &source.network.connections {
+        if !source.is_internal_edge(&connection.from_edge_id) {
             continue;
         }
         let from_lane = resolve_lane(
@@ -489,12 +545,12 @@ fn internal_continuations(
 /// 以完整目的 lane 身份 (from_lane, to_edge, to_lane) 索引；from_lane 同为
 /// 解析到的声明 lane id（#253 W5，与续接键同口径）。
 fn internal_terminals(
-    network: &SumoNetwork,
+    source: &SourceIndex<'_>,
     lane_by_edge_index: &HashMap<(String, u32), &SumoLane>,
 ) -> Result<HashSet<(String, String, u32)>> {
     let mut terminals = HashSet::new();
-    for connection in &network.connections {
-        if !(is_internal_edge(network, &connection.from_edge_id)
+    for connection in &source.network.connections {
+        if !(source.is_internal_edge(&connection.from_edge_id)
             && connection.via_lane_ids.is_empty())
         {
             continue;
@@ -522,7 +578,7 @@ fn internal_terminals(
 ///   connection（SUMO 官方要求），缺失或 toLane 不符分别报错；
 /// - 深度越界 fail-closed。
 fn extend_internal_chain(
-    network: &SumoNetwork,
+    source: &SourceIndex<'_>,
     continuations: &HashMap<String, ContinuationCandidates>,
     terminals: &HashSet<(String, String, u32)>,
     mut chain: Vec<String>,
@@ -555,7 +611,7 @@ fn extend_internal_chain(
                 for lane in &usable[0].2 {
                     // #253 V8：续接 via lane 与原始 via 同标准——非 internal
                     // 即 fail-closed（外部对象混入 internal 链是歧义拓扑）。
-                    match network.lane(lane) {
+                    match source.lane(lane) {
                         Some(via_lane) if via_lane.function_internal => {}
                         _ => {
                             return Err(ModelFault::ChainLaneNotInternal.at([lane.to_string()], format!(
@@ -654,7 +710,7 @@ struct StubReferenceCounts<'a> {
 /// 位移 → 局部性 → 拓扑形态（via 多重引用 / internal from 引用数）→ 共享
 /// 入口影响重验；首个触发项决定处置，其余度量仍全部计入记录。
 fn evaluate_stub_candidate(
-    network: &SumoNetwork,
+    source: &SourceIndex<'_>,
     connection: &SumoConnection,
     entry: &SumoLane,
     exit: &SumoLane,
@@ -662,7 +718,7 @@ fn evaluate_stub_candidate(
     junction_id: &str,
     context: &StubEvaluationContext<'_>,
 ) -> Result<StubEvaluation> {
-    let stub_lane = network.lane(stub_id).expect("via lane checked");
+    let stub_lane = source.lane(stub_id).expect("via lane checked");
     let span = lane_shape_span_meters(stub_lane)?;
     let shape_len = lane_shape_length_meters(stub_lane)?;
     let locality = lane_shape_locality_meters(stub_lane)?;
@@ -781,11 +837,11 @@ fn evaluate_stub_candidate(
     }
     // 共享入口影响重验：所有以 entry 为入口的其他穿越，焊接后首段 join 间隙
     // = |目标 T − 后继首点|，超 compiler join 容差即破坏该穿越。
-    let lane_by_edge_index = build_lane_index(network)?;
+    let lane_by_edge_index = build_lane_index(source.network)?;
     let mut record = base;
     let mut broken: Option<String> = None;
-    for other in &network.connections {
-        if std::ptr::eq(other, connection) || is_internal_edge(network, &other.from_edge_id) {
+    for other in &source.network.connections {
+        if std::ptr::eq(other, connection) || source.is_internal_edge(&other.from_edge_id) {
             continue;
         }
         if other.from_edge_id != connection.from_edge_id || other.from_lane != connection.from_lane
@@ -793,7 +849,7 @@ fn evaluate_stub_candidate(
             continue;
         }
         let (successor_desc, successor_start) = if let Some(via) = other.via_lane_ids.first() {
-            let lane = network.lane(via).ok_or_else(|| {
+            let lane = source.lane(via).ok_or_else(|| {
                 ModelFault::ConnectionViaUnknown.at(
                     [via.to_string()],
                     format!("shared-entry connection via references unknown lane {via:?}"),
@@ -858,6 +914,7 @@ fn evaluate_stub_candidate(
 /// 评估门控处置）。
 #[cfg(test)]
 pub fn scan_stub_weld_candidates(network: &SumoNetwork) -> Result<Vec<StubWeldRecord>> {
+    let source = &SourceIndex::new(network);
     let lane_by_edge_index = build_lane_index(network)?;
     let mut via_ref_count: HashMap<&str, usize> = HashMap::new();
     let mut internal_from_count: HashMap<String, usize> = HashMap::new();
@@ -865,7 +922,7 @@ pub fn scan_stub_weld_candidates(network: &SumoNetwork) -> Result<Vec<StubWeldRe
         for via in &connection.via_lane_ids {
             *via_ref_count.entry(via.as_str()).or_default() += 1;
         }
-        if is_internal_edge(network, &connection.from_edge_id) {
+        if source.is_internal_edge(&connection.from_edge_id) {
             // 与 normalize 同口径：键取声明 lane id（resolve_lane），不捏造
             // `{edge}_{index}` 约定 id。
             let from_lane = resolve_lane(
@@ -879,17 +936,17 @@ pub fn scan_stub_weld_candidates(network: &SumoNetwork) -> Result<Vec<StubWeldRe
     let IntLaneOwnership {
         owners: owners_by_int_lane,
         orphan_members,
-    } = build_int_lane_owners(network)?;
-    let continuations = internal_continuations(network, &lane_by_edge_index)?;
-    let terminals = internal_terminals(network, &lane_by_edge_index)?;
+    } = build_int_lane_owners(source)?;
+    let continuations = internal_continuations(source, &lane_by_edge_index)?;
+    let terminals = internal_terminals(source, &lane_by_edge_index)?;
     let mut candidates = Vec::new();
     for connection in &network.connections {
-        if is_internal_edge(network, &connection.from_edge_id) {
+        if source.is_internal_edge(&connection.from_edge_id) {
             continue;
         }
         let (Some(from_edge), Some(to_edge)) = (
-            network.edge(&connection.from_edge_id),
-            network.edge(&connection.to_edge_id),
+            source.edge(&connection.from_edge_id),
+            source.edge(&connection.to_edge_id),
         ) else {
             continue;
         };
@@ -900,7 +957,7 @@ pub fn scan_stub_weld_candidates(network: &SumoNetwork) -> Result<Vec<StubWeldRe
             continue;
         }
         let stub_id = &connection.via_lane_ids[0];
-        let Some(stub_lane) = network.lane(stub_id) else {
+        let Some(stub_lane) = source.lane(stub_id) else {
             continue;
         };
         if !stub_lane.function_internal
@@ -912,7 +969,7 @@ pub fn scan_stub_weld_candidates(network: &SumoNetwork) -> Result<Vec<StubWeldRe
         // 候选；扫描只认「完整展开后恰一条 stub」的形态（检查其无贡献新 lane
         // 的续接伴随项）。
         let chain = extend_internal_chain(
-            network,
+            source,
             &continuations,
             &terminals,
             vec![stub_id.clone()],
@@ -933,7 +990,7 @@ pub fn scan_stub_weld_candidates(network: &SumoNetwork) -> Result<Vec<StubWeldRe
             connection.to_lane,
         )?;
         let junction_id = resolve_owner(
-            network,
+            source,
             &connection.from_edge_id,
             &connection.to_edge_id,
             &[],
@@ -948,7 +1005,7 @@ pub fn scan_stub_weld_candidates(network: &SumoNetwork) -> Result<Vec<StubWeldRe
             gate: &StubWeldGate::Unrestricted,
         };
         let evaluation = evaluate_stub_candidate(
-            network,
+            source,
             connection,
             entry,
             exit,
@@ -1317,17 +1374,17 @@ pub struct NormalizedTopology {
 }
 
 fn resolve_owner(
-    network: &SumoNetwork,
+    source: &SourceIndex<'_>,
     from_road_edge_id: &str,
     to_road_edge_id: &str,
     internal_lane_ids: &[String],
     owners_by_int_lane: &HashMap<&str, &str>,
     orphan_members: &HashMap<&str, &str>,
 ) -> Result<String> {
-    let from_edge = network
+    let from_edge = source
         .edge(from_road_edge_id)
         .expect("from road edge checked");
-    let to_edge = network.edge(to_road_edge_id).expect("to road edge checked");
+    let to_edge = source.edge(to_road_edge_id).expect("to road edge checked");
     let from_to = from_edge.to_junction_id.as_deref().ok_or_else(|| {
         ModelFault::EdgeJunctionMissing.at(
             [from_road_edge_id.to_string()],
@@ -1389,7 +1446,7 @@ fn resolve_owner(
         }
     }
 
-    let junction = network.junction(from_to).ok_or_else(|| {
+    let junction = source.junction(from_to).ok_or_else(|| {
         ModelFault::JunctionUnknown.at(
             [from_to.to_string()],
             format!("unknown junction owner {from_to:?}"),
@@ -1416,7 +1473,7 @@ struct IntLaneOwnership<'a> {
     orphan_members: HashMap<&'a str, &'a str>,
 }
 
-fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> {
+fn build_int_lane_owners<'a>(source: &SourceIndex<'a>) -> Result<IntLaneOwnership<'a>> {
     // SUMO 路口簇模型（LuST 有 1855 个 type="internal" 内部节点）：
     // - road junction 的 @intLanes 直接列出部分内边，同时把内部节点 id
     //   以"lane 同名"的形式一并列出；
@@ -1424,7 +1481,7 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
     //   :-11042_16_0 的 @intLanes，road junction -11042 并不列它）。
     // 归属裁决只在 road junction：内部节点先归并到簇，再间接解析内边归属。
     let is_internal = |id: &str| {
-        network
+        source
             .junction(id)
             .is_some_and(|junction| junction.junction_type == "internal")
     };
@@ -1432,11 +1489,11 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
     // #253 T4：intLanes 成员存在性——拼错的 id（既非 lane 也非 internal
     // helper junction）此前被无检查记为 owner 并在无人提及时静默忽略，
     // fail-closed 报 junction id 与 dangling 成员。
-    for junction in &network.junctions {
+    for junction in &source.network.junctions {
         for member in &junction.int_lane_ids {
             // #253 V2：成员限 internal——lane 须 function_internal，junction
             // 须 type="internal"；外部对象混入 intLanes 会让归属静默错位。
-            match (network.lane(member), network.junction(member)) {
+            match (source.lane(member), source.junction(member)) {
                 (Some(lane), _) if lane.function_internal => {}
                 (_, Some(nested)) if nested.junction_type == "internal" => {}
                 _ => {
@@ -1452,7 +1509,7 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
     // 第一遍：road junction 直接列出的内边 + 内部节点 → 簇的父映射种子。
     let mut owners: HashMap<&str, &str> = HashMap::new();
     let mut cluster_parent: HashMap<&str, &str> = HashMap::new();
-    for junction in &network.junctions {
+    for junction in &source.network.junctions {
         if !junction.can_own_road_junction() {
             continue;
         }
@@ -1475,7 +1532,7 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
     // 第二遍：嵌套内部节点的父映射不动点（内部节点再列出内部节点）。
     loop {
         let mut changed = false;
-        for junction in &network.junctions {
+        for junction in &source.network.junctions {
             if junction.junction_type != "internal" {
                 continue;
             }
@@ -1510,7 +1567,7 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
     }
 
     // 第三遍：只被内部节点列出的内边，经簇父映射间接归并到 road junction。
-    for junction in &network.junctions {
+    for junction in &source.network.junctions {
         if junction.junction_type != "internal" {
             continue;
         }
@@ -1543,7 +1600,7 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
     // 实际参与规范化拓扑时由 resolve_owner fail-closed（端点派生 owner 会把
     // helper 归属的不一致静默放行）。
     let mut orphan_members: HashMap<&str, &str> = HashMap::new();
-    for junction in &network.junctions {
+    for junction in &source.network.junctions {
         if junction.junction_type != "internal" {
             continue;
         }
@@ -1564,12 +1621,12 @@ fn build_int_lane_owners(network: &SumoNetwork) -> Result<IntLaneOwnership<'_>> 
 }
 
 fn build_lane_adjacency(
-    network: &SumoNetwork,
+    source: &SourceIndex<'_>,
     lane_by_edge_index: &HashMap<(String, u32), &SumoLane>,
     failure_kind: &mut NormalizationFailureKind,
 ) -> Result<HashMap<String, HashSet<String>>> {
     let mut adjacency: HashMap<String, HashSet<String>> = HashMap::new();
-    for connection in &network.connections {
+    for connection in &source.network.connections {
         let from_lane = resolve_lane(
             lane_by_edge_index,
             &connection.from_edge_id,
@@ -1585,7 +1642,7 @@ fn build_lane_adjacency(
         let mut chain = Vec::with_capacity(connection.via_lane_ids.len() + 2);
         chain.push(from_lane.id.clone());
         for via_id in &connection.via_lane_ids {
-            if network.lane(via_id).is_none() {
+            if source.lane(via_id).is_none() {
                 *failure_kind = NormalizationFailureKind::SourceReference;
                 return Err(ModelFault::ConnectionViaUnknown.at(
                     [via_id.to_string()],
@@ -1604,7 +1661,7 @@ fn build_lane_adjacency(
         // 点状 stub 穿越在 normalize_junctions 中被移除并焊接为 from→to 直达，
         // 邻接表需同步提供该直达边供 validate_sequence_connected 使用。
         if connection.via_lane_ids.len() == 1 {
-            let via = network.lane(&connection.via_lane_ids[0]).ok_or_else(|| {
+            let via = source.lane(&connection.via_lane_ids[0]).ok_or_else(|| {
                 ModelFault::ConnectionViaUnknown.at(
                     [connection.via_lane_ids[0].to_string()],
                     format!(
@@ -1656,15 +1713,6 @@ fn validate_no_cycle(sequence: &[String]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// #253 P4：internal 判定以 parser 记录的 `SumoEdge::function_internal` 为准——
-/// id 的 ':' 前缀只是 LuST 的习惯命名，不是规范保证；未知 edge 按非 internal
-/// （与此前前缀法对无前缀 id 的语义一致）。
-fn is_internal_edge(network: &SumoNetwork, edge_id: &str) -> bool {
-    network
-        .edge(edge_id)
-        .is_some_and(|edge| edge.function_internal)
 }
 
 /// 按 (edge_id, index) 收集 lane 地址索引（#253 M3：同地址声明不同 lane id
@@ -1720,6 +1768,34 @@ fn maneuver_path_id(traversal: &NormalizedTraversal) -> String {
 mod tests {
     use super::*;
     use crate::sumo::parse_sumo_network_xml;
+
+    /// 解析阶段拒绝重复标识，但列表是公开字段，直接改动后仍可能重复。索引须与
+    /// `SumoNetwork` 的查找一样取第一项。
+    #[test]
+    fn source_index_finds_the_same_rows_as_the_network() {
+        let xml = include_str!("../../tests/fixtures/minimal/t-junction.net.xml");
+        let mut network = parse_sumo_network_xml(xml).expect("parse");
+        network.edges.extend(network.edges.clone());
+        network.junctions.extend(network.junctions.clone());
+        network.lanes.extend(network.lanes.clone());
+
+        let index = SourceIndex::new(&network);
+        for edge in &network.edges {
+            let (found, expected) = (index.edge(&edge.id), network.edge(&edge.id));
+            assert!(std::ptr::eq(found.unwrap(), expected.unwrap()));
+        }
+        for junction in &network.junctions {
+            let (found, expected) = (index.junction(&junction.id), network.junction(&junction.id));
+            assert!(std::ptr::eq(found.unwrap(), expected.unwrap()));
+        }
+        for lane in &network.lanes {
+            let (found, expected) = (index.lane(&lane.id), network.lane(&lane.id));
+            assert!(std::ptr::eq(found.unwrap(), expected.unwrap()));
+        }
+        assert!(index.edge("missing").is_none());
+        assert!(index.junction("missing").is_none());
+        assert!(index.lane("missing").is_none());
+    }
 
     #[test]
     fn fixture_emits_one_junction_two_movements_two_paths() {
