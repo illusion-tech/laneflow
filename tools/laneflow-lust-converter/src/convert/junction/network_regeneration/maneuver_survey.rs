@@ -54,9 +54,10 @@ pub(crate) struct ManeuverRow {
     pub(crate) source_controls: BTreeSet<RejectionCode>,
 }
 
-/// 全网逐条机动的核查结果，按来源组、路口和机动的确定顺序排列。
+/// 逐条机动的核查结果，按来源组、路口和机动的确定顺序排列。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ManeuverSurvey {
+    /// 参加核查的来源组数。
     pub(crate) groups: usize,
     pub(crate) owners: usize,
     /// 来源里有可执行换道窗口的车道数。这些车道上的接点不得进入原窗口的范围。
@@ -86,7 +87,7 @@ impl ManeuverSurvey {
 }
 
 impl NetworkRegenerationSource<'_> {
-    /// 逐条机动核查连接规划和来源控制。
+    /// 逐条机动核查连接规划和来源控制，只核查序号在 `groups` 里的来源组。
     ///
     /// # Errors
     /// 来源范围、来源窗口或信号范围不可用时返回错误。单条机动、单个路口的拒绝保留在
@@ -95,8 +96,9 @@ impl NetworkRegenerationSource<'_> {
         &self,
         direction: GeometryDirectionProfile,
         original: (&TrafficPackage, &SpatialPackage),
+        groups: &[usize],
     ) -> Result<ManeuverSurvey> {
-        let mut survey = self.survey_connections(direction, original)?;
+        let mut survey = self.survey_connections(direction, original, groups)?;
         let mut findings = self.source_control_findings()?;
         for row in &mut survey.maneuvers {
             row.source_controls = findings.remove(&row.path_id).unwrap_or_default();
@@ -134,10 +136,15 @@ impl NetworkRegenerationSource<'_> {
         &self,
         direction: GeometryDirectionProfile,
         original: (&TrafficPackage, &SpatialPackage),
+        groups: &[usize],
     ) -> Result<ManeuverSurvey> {
         let scope = self.scope()?;
         let components = scope.components(&BTreeSet::new())?;
-        let groups: Vec<_> = components.values().collect();
+        let groups: Vec<_> = components
+            .values()
+            .enumerate()
+            .filter(|(index, _)| groups.contains(index))
+            .collect();
         let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
         let windows = baseline.required_extents();
         let sites = self.departure_arrival_sites(&scope)?;
@@ -152,8 +159,8 @@ impl NetworkRegenerationSource<'_> {
                     threads.spawn(|| {
                         let mut rows = Vec::new();
                         loop {
-                            let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(group) = groups.get(index) else {
+                            let next = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&(index, group)) = groups.get(next) else {
                                 break;
                             };
                             let mut budgets = RegenerationBudgets::default();
@@ -221,7 +228,7 @@ impl NetworkRegenerationSource<'_> {
         rows.sort_by_key(|row| row.group);
         Ok(ManeuverSurvey {
             groups: groups.len(),
-            owners: groups.iter().map(|group| group.owner_ids.len()).sum(),
+            owners: groups.iter().map(|(_, group)| group.owner_ids.len()).sum(),
             window_lanes: windows.len(),
             maneuvers: rows,
         })

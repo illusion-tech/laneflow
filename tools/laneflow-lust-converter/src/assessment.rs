@@ -9,7 +9,7 @@
 //! 所以转换成功的来源组数是整网结果的上界。
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
@@ -19,7 +19,7 @@ use laneflow_static_network::SpatialBuildOption;
 use serde::Serialize;
 
 use crate::{
-    DirectionProfile, RejectionCode, Result, SourceShapeRecovery,
+    DirectionProfile, ModelFault, RejectionCode, Result, SourceShapeRecovery,
     config::Delivery,
     convert::{
         arrival::Arrivals,
@@ -30,14 +30,18 @@ use crate::{
         population::select_population,
         routes::{compiled::checked_revision_with_spatial, validate_population_route_edges},
         topology::{
-            SourceGroup, TopologyConvertOptions, convert_network_packages_with_splice,
-            normalize_network, regeneration_groups, survey_maneuvers,
+            NetworkSource, SourceGroup, TopologyConvertOptions,
+            convert_network_packages_with_splice, normalize_network, regeneration_groups,
+            survey_maneuvers,
         },
     },
-    lane_checks::readback::{self, LaneRows},
-    output::{emit::junction_regeneration::SourceControls, geom::ReportSource},
+    lane_checks::{
+        arrivals::{self, RoadArrivals},
+        readback::{self, LaneRows},
+    },
+    output::emit::junction_regeneration::SourceControls,
     source::recheck_source_revision,
-    sumo::{SUMO_ID_PREFIX, SumoNetwork, SumoTlLogic},
+    sumo::{SUMO_ID_PREFIX, SumoTlLogic},
     verify_source,
 };
 
@@ -65,7 +69,7 @@ impl std::str::FromStr for JunctionGeometry {
 }
 
 /// 逐来源组核查的选项。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct GroupAssessmentOptions {
     pub direction_profile: DirectionProfile,
     pub source_shape_recovery: SourceShapeRecovery,
@@ -75,9 +79,12 @@ pub struct GroupAssessmentOptions {
     pub skip_source_controls: bool,
     /// 外部车道的发布几何离来源折线的横向距离上限，单位毫米。给出后报告超限的车道数。
     pub lane_deviation_limit_mm: Option<u32>,
+    /// 只评估这些路口所在的来源组，供开发中快速核对。留空评估全部来源组。路口标识用来源
+    /// 的写法或报告里带前缀的写法都可以。
+    pub junctions: BTreeSet<String>,
 }
 
-/// 全部来源组的核查结果，按来源组的确定顺序排列。
+/// 逐来源组的核查结果，按来源组的确定顺序排列。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupAssessment {
@@ -85,15 +92,36 @@ pub struct GroupAssessment {
     direction_profile: DirectionProfile,
     junction_geometry: JunctionGeometry,
     source_controls: &'static str,
+    scope: Scope,
     summary: Summary,
     lanes: LaneReport,
+    arrivals: ArrivalReport,
     /// 整网逐条机动的核查。只在核查重新生成的路口几何时给出。
     #[serde(skip_serializing_if = "Option::is_none")]
     maneuvers: Option<ManeuverReport>,
     groups: Vec<GroupOutcome>,
 }
 
-/// 整网逐条机动的核查结果。它在不裁剪的来源网络上取得，与逐来源组的转换结果相互独立：
+/// 评估范围。只评估一部分来源组时，报告里的各项数量都只统计这一部分，不代表全网。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Scope {
+    coverage: Coverage,
+    /// 来源网络的来源组总数。
+    source_groups: usize,
+    /// 用来指定来源组的路口。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    junctions: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Coverage {
+    AllGroups,
+    SelectedGroups,
+}
+
+/// 逐条机动的核查结果。它在不裁剪的来源网络上取得，与逐来源组的转换结果相互独立：
 /// 连接规划不经来源控制前检，来源控制检查不在第一处停止。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,7 +154,7 @@ struct ManeuverReport {
 struct ManeuverOutcome {
     id: String,
     junction: String,
-    /// 所属来源组在 `groups` 里的序号。
+    /// 所属来源组的序号，即 `groups` 里的 `index`。
     group: usize,
     turn: Turn,
     connection: Connection,
@@ -293,10 +321,40 @@ struct LaneOverlap {
     published_overlap_mm: u32,
 }
 
+/// 固定人口的到达位置在完成转换的来源组里的提供情况。
+///
+/// 一个到达位置只要有一条车道在某个完成转换的来源组里发布了到达切点，就算已提供。
+/// 没有提供不使来源组被拒：车道照常发布，以该处为终点的行程在登记路线时才会失败。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArrivalReport {
+    /// 有到达请求的外部道路数。
+    roads: usize,
+    /// 这些道路上不同的到达位置数。
+    positions: usize,
+    /// 已提供的到达位置数。
+    published: usize,
+    /// 没有车道提供任何到达位置的道路数。
+    roads_without_lane: usize,
+    /// 有到达位置没有提供的道路，按道路标识排列。
+    missing: Vec<MissingArrivals>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MissingArrivals {
+    road: String,
+    /// 没有提供的到达位置，是来源坐标里离道路起点的距离。
+    positions_mm: Vec<u32>,
+    /// 以这些位置为终点的行程数。
+    trips: usize,
+}
+
 /// 一个来源组的结果。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupOutcome {
+    /// 来源组在全网确定顺序里的序号，不随评估范围变化。
     index: usize,
     junctions: Vec<String>,
     maneuvers: usize,
@@ -346,10 +404,16 @@ const DEVIATION_THRESHOLDS_MM: [(u32, &str); 4] = [
 ];
 
 impl GroupAssessment {
-    /// 来源组总数。
+    /// 评估的来源组数。
     #[must_use]
     pub fn groups(&self) -> usize {
         self.summary.groups
+    }
+
+    /// 只评估了一部分来源组时，来源网络的来源组总数；评估全部来源组时为 `None`。
+    #[must_use]
+    pub fn partial_of(&self) -> Option<usize> {
+        (self.scope.coverage == Coverage::SelectedGroups).then_some(self.scope.source_groups)
     }
 
     /// 转换成功并通过读回的来源组数。
@@ -385,6 +449,15 @@ impl GroupAssessment {
         self.lanes.new_overlaps
     }
 
+    /// 完成转换的来源组里，没有车道提供的到达位置数，和它们所在的道路数。
+    #[must_use]
+    pub fn missing_arrivals(&self) -> (usize, usize) {
+        (
+            self.arrivals.positions - self.arrivals.published,
+            self.arrivals.missing.len(),
+        )
+    }
+
     /// 整网逐条机动的核查里，机动总数和取得连接的机动数。没有做这项核查时为 `None`。
     #[must_use]
     pub fn maneuvers_connected(&self) -> Option<(usize, usize)> {
@@ -410,8 +483,8 @@ impl GroupAssessment {
 ///
 /// # Errors
 ///
-/// 来源、人口或到达站位不可用，或来源组无法划分时返回错误。单个来源组的拒绝
-/// 保留在结果中，不作为错误返回。
+/// 来源、人口或到达站位不可用，来源组无法划分，或指定的路口不属于任何来源组时返回
+/// 错误。单个来源组的拒绝保留在结果中，不作为错误返回。
 pub fn assess_groups(
     source_dir: &Path,
     options: GroupAssessmentOptions,
@@ -429,7 +502,7 @@ pub fn assess_groups(
     validate_population_route_edges(&input.network, &population)?;
     let arrivals = Arrivals::from_population(&input.network, &population)?;
     assess_network(
-        &Source {
+        &NetworkSource {
             network: &input.network,
             signals: &input.signals,
             profiles: input.profiles.rows(),
@@ -441,16 +514,33 @@ pub fn assess_groups(
     )
 }
 
-pub(crate) struct Source<'a> {
-    pub network: &'a SumoNetwork,
-    pub signals: &'a [SumoTlLogic],
-    pub profiles: &'a [crate::output::model::VehicleProfile],
-    pub arrivals: &'a Arrivals,
-    pub report_source: &'a ReportSource,
+/// 所给路口所在的来源组，连同它们在全网确定顺序里的序号。没有给出路口时取全部来源组。
+fn select_groups(
+    groups: Vec<SourceGroup>,
+    junctions: &BTreeSet<String>,
+) -> Result<Vec<(usize, SourceGroup)>> {
+    let holds = |group: &SourceGroup, junction: &String| group.junctions.contains(junction);
+    let unknown: Vec<&String> = junctions
+        .iter()
+        .filter(|junction| !groups.iter().any(|group| holds(group, junction)))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(ModelFault::AssessmentJunctionUnknown.at(
+            &unknown,
+            format!("junctions are not in any source group: {unknown:?}"),
+        ));
+    }
+    Ok(groups
+        .into_iter()
+        .enumerate()
+        .filter(|(_, group)| {
+            junctions.is_empty() || junctions.iter().any(|junction| holds(group, junction))
+        })
+        .collect())
 }
 
 pub(crate) fn assess_network(
-    source: &Source<'_>,
+    source: &NetworkSource<'_>,
     conversion: &TopologyConvertOptions,
     options: GroupAssessmentOptions,
 ) -> Result<GroupAssessment> {
@@ -465,15 +555,31 @@ pub(crate) fn assess_network(
     };
     let topology = normalize_network(source.network, &conversion, source.report_source)?;
     let groups = regeneration_groups(source.network, &topology, source.signals, source.arrivals)?;
+    let junctions: BTreeSet<String> = options
+        .junctions
+        .iter()
+        .map(|id| {
+            let id = id.strip_prefix(SUMO_ID_PREFIX).unwrap_or(id);
+            format!("{SUMO_ID_PREFIX}{id}")
+        })
+        .collect();
+    let scope = Scope {
+        coverage: if junctions.is_empty() {
+            Coverage::AllGroups
+        } else {
+            Coverage::SelectedGroups
+        },
+        source_groups: groups.len(),
+        junctions: junctions.iter().cloned().collect(),
+    };
+    let groups = select_groups(groups, &junctions)?;
+    let indices: Vec<usize> = groups.iter().map(|&(index, _)| index).collect();
     let maneuvers = match options.junction_geometry {
         JunctionGeometry::Regenerated => Some(ManeuverReport::new(survey_maneuvers(
-            source.network,
+            source,
             &topology,
-            source.signals,
-            source.profiles,
             &conversion,
-            source.report_source,
-            source.arrivals,
+            &indices,
         )?)),
         JunctionGeometry::Source => None,
     };
@@ -483,17 +589,17 @@ pub(crate) fn assess_network(
         .map_or(1, usize::from)
         .min(groups.len().max(1));
     // 每个来源组独立转换，结果按来源组序号归位，与线程数和完成顺序无关。
-    let mut rows: Vec<(GroupOutcome, LaneRows)> = std::thread::scope(|threads| {
+    let mut rows: Vec<(GroupOutcome, ReadBack)> = std::thread::scope(|threads| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 threads.spawn(|| {
                     let mut rows = Vec::new();
                     loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(group) = groups.get(index) else {
+                        let next = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(index, ref group)) = groups.get(next) else {
                             break;
                         };
-                        let (result, lanes) = assess_group(source, &conversion, group);
+                        let (result, read) = assess_group(source, &conversion, group);
                         rows.push((
                             GroupOutcome {
                                 index,
@@ -501,7 +607,7 @@ pub(crate) fn assess_network(
                                 maneuvers: group.maneuvers,
                                 result,
                             },
-                            lanes,
+                            read,
                         ));
                     }
                     rows
@@ -520,13 +626,15 @@ pub(crate) fn assess_network(
         ..Summary::default()
     };
     let mut lane_rows = Vec::with_capacity(rows.len());
+    let mut arrival_rows = Vec::new();
     let mut outcomes = Vec::with_capacity(rows.len());
-    for (outcome, lanes) in rows {
+    for (outcome, read) in rows {
         summary.maneuvers += outcome.maneuvers;
         match &outcome.result {
             GroupResult::Converted { .. } => {
                 summary.converted_groups += 1;
                 summary.converted_maneuvers += outcome.maneuvers;
+                arrival_rows.push(read.arrivals);
             }
             GroupResult::Rejected { code, .. } => {
                 let tally = summary.rejected.entry(code.stable_name()).or_default();
@@ -535,10 +643,10 @@ pub(crate) fn assess_network(
             }
         }
         outcomes.push(outcome);
-        lane_rows.push(lanes);
+        lane_rows.push(read.lanes);
     }
     Ok(GroupAssessment {
-        format_version: "0.4",
+        format_version: "0.5",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -546,8 +654,10 @@ pub(crate) fn assess_network(
             (_, SourceControls::Enforced) => "enforced",
             (_, SourceControls::SkippedForAssessment) => "skipped",
         },
+        scope,
         summary,
         lanes: lane_report(lane_rows, options.lane_deviation_limit_mm),
+        arrivals: arrival_report(arrival_rows),
         maneuvers,
         groups: outcomes,
     })
@@ -618,11 +728,46 @@ fn lane_report(rows: Vec<LaneRows>, limit_mm: Option<u32>) -> LaneReport {
     }
 }
 
+/// 一条道路两端各属一个来源组，可能被读回两次，这里按道路合并。
+fn arrival_report(rows: Vec<BTreeMap<String, RoadArrivals>>) -> ArrivalReport {
+    let mut roads: BTreeMap<String, RoadArrivals> = BTreeMap::new();
+    for (id, row) in rows.into_iter().flatten() {
+        let road = roads.entry(id).or_default();
+        road.requested.extend(row.requested);
+        road.published.extend(row.published);
+    }
+    ArrivalReport {
+        roads: roads.len(),
+        positions: roads.values().map(|road| road.requested.len()).sum(),
+        published: roads.values().map(|road| road.published.len()).sum(),
+        roads_without_lane: roads
+            .values()
+            .filter(|road| road.published.is_empty())
+            .count(),
+        missing: roads
+            .iter()
+            .filter(|(_, road)| road.missing().next().is_some())
+            .map(|(id, road)| MissingArrivals {
+                road: format!("{SUMO_ID_PREFIX}{id}"),
+                positions_mm: road.missing().map(|(position, _)| position).collect(),
+                trips: road.missing().map(|(_, trips)| trips).sum(),
+            })
+            .collect(),
+    }
+}
+
+/// 从一个来源组的制品读回的数据。
+#[derive(Default)]
+struct ReadBack {
+    lanes: LaneRows,
+    arrivals: BTreeMap<String, RoadArrivals>,
+}
+
 fn assess_group(
-    source: &Source<'_>,
+    source: &NetworkSource<'_>,
     conversion: &TopologyConvertOptions,
     group: &SourceGroup,
-) -> (GroupResult, LaneRows) {
+) -> (GroupResult, ReadBack) {
     let mut network = source.network.clone();
     let junctions: Vec<&str> = group
         .junctions
@@ -661,21 +806,24 @@ fn assess_group(
             &artifacts.network_lfca,
             SpatialBuildOption::RetainAvailable,
         )?;
-        let lanes = readback::read_back(&network, &revision, &cuts, splice.as_ref())?;
-        Ok::<_, crate::Error>((artifacts.counts.maneuver_paths, lanes))
+        let read = ReadBack {
+            lanes: readback::read_back(&network, &revision, &cuts, splice.as_ref())?,
+            arrivals: arrivals::read_back(&network, &revision, &arrivals),
+        };
+        Ok::<_, crate::Error>((artifacts.counts.maneuver_paths, read))
     }));
     match converted {
         // 新增路幅重叠的来源组被拒，读回的车道数据照常进入报告，重叠的车道对因此留在清单里。
-        Ok(Ok((published_maneuvers, lanes))) => match lanes.reject_new_overlaps() {
+        Ok(Ok((published_maneuvers, read))) => match read.lanes.reject_new_overlaps() {
             Ok(()) => (
                 GroupResult::Converted {
                     published_maneuvers,
                 },
-                lanes,
+                read,
             ),
-            Err(error) => (GroupResult::rejected(&error), lanes),
+            Err(error) => (GroupResult::rejected(&error), read),
         },
-        Ok(Err(error)) => (GroupResult::rejected(&error), LaneRows::default()),
+        Ok(Err(error)) => (GroupResult::rejected(&error), ReadBack::default()),
         Err(panic) => (
             GroupResult::Rejected {
                 code: RejectionCode::Unclassified,
@@ -690,7 +838,7 @@ fn assess_group(
                         .unwrap_or("no message")
                 ),
             },
-            LaneRows::default(),
+            ReadBack::default(),
         ),
     }
 }
@@ -702,7 +850,11 @@ mod tests {
     use laneflow_compiler::RigidTwoAxleGeometryInput;
 
     use super::*;
-    use crate::convert::profiles::VehicleProfiles;
+    use crate::{
+        convert::{arrival::DestinationRoad, profiles::VehicleProfiles},
+        output::geom::ReportSource,
+        sumo::SumoNetwork,
+    };
 
     /// 两个互不相连的路口：`J` 只有一条直行；`K` 有两条相交的直行，其中一条让行。
     const NETWORK: &str = r#"<net>
@@ -745,6 +897,34 @@ mod tests {
     }
 
     fn assess_with(options: GroupAssessmentOptions) -> GroupAssessment {
+        assess_arrivals(options, &Arrivals::default())
+    }
+
+    /// 在所给道路的站位上各有若干行程结束。两条道路都只有 0 号车道，长 28 m。
+    fn arrivals(roads: &[(&str, &[(u32, usize)])]) -> Arrivals {
+        Arrivals {
+            roads: roads
+                .iter()
+                .map(|&(road, positions)| {
+                    let destination = DestinationRoad {
+                        reference_lane: format!("{road}_0"),
+                        length_mm: 28_000,
+                        vehicles_at: positions
+                            .iter()
+                            .map(|&(position, trips)| {
+                                let trip = |index| format!("{road}-{position}-{index}");
+                                (position, (0..trips).map(trip).collect())
+                            })
+                            .collect(),
+                    };
+                    (road.to_owned(), destination)
+                })
+                .collect(),
+            positions: Vec::new(),
+        }
+    }
+
+    fn fixture() -> (SumoNetwork, Vec<crate::output::model::VehicleProfile>) {
         let network = crate::sumo::parse_sumo_network_xml(NETWORK).expect("network");
         let mut profiles =
             VehicleProfiles::explicit_xml(include_str!("../tests/fixtures/minimal/vtypes.add.xml"))
@@ -765,13 +945,18 @@ mod tests {
             }
             .into(),
         );
+        (network, profiles)
+    }
+
+    fn assess_arrivals(options: GroupAssessmentOptions, arrivals: &Arrivals) -> GroupAssessment {
+        let (network, profiles) = fixture();
         let report_source = ReportSource::unverified_unknown();
         assess_network(
-            &Source {
+            &NetworkSource {
                 network: &network,
                 signals: &[],
                 profiles: &profiles,
-                arrivals: &Arrivals::default(),
+                arrivals,
                 report_source: &report_source,
             },
             &TopologyConvertOptions::default(),
@@ -945,6 +1130,181 @@ mod tests {
         assert!(report["lanes"].get("limitMm").is_none());
     }
 
+    /// 指定来源组的结果与全网评估里的同一组逐项相同：结论、拒绝代码、涉及的对象和文字，
+    /// 以及逐条机动的核查。
+    fn assert_same_outcomes(partial: &GroupAssessment, whole: &GroupAssessment, groups: &[usize]) {
+        let selected: Vec<_> = groups.iter().map(|&index| &whole.groups[index]).collect();
+        assert_eq!(partial.groups.iter().collect::<Vec<_>>(), selected);
+        assert_eq!(partial.partial_of(), Some(whole.groups()));
+        assert_eq!(partial.summary.groups, groups.len());
+        assert_eq!(partial.maneuvers.is_some(), whole.maneuvers.is_some());
+        if let (Some(partial), Some(whole)) = (&partial.maneuvers, &whole.maneuvers) {
+            let rows: Vec<_> = whole
+                .rows
+                .iter()
+                .filter(|row| groups.contains(&row.group))
+                .collect();
+            assert_eq!(partial.rows.iter().collect::<Vec<_>>(), rows);
+            assert_eq!(partial.kept_window_lanes, whole.kept_window_lanes);
+        }
+    }
+
+    #[test]
+    fn a_selected_source_group_gets_the_same_outcome_as_in_the_whole_assessment() {
+        for options in [
+            GroupAssessmentOptions::default(),
+            GroupAssessmentOptions {
+                skip_source_controls: true,
+                ..GroupAssessmentOptions::default()
+            },
+            GroupAssessmentOptions {
+                junction_geometry: JunctionGeometry::Source,
+                ..GroupAssessmentOptions::default()
+            },
+        ] {
+            let whole = assess_with(options.clone());
+            assert_eq!(whole.partial_of(), None);
+            // 来源的写法和报告里带前缀的写法都可以；`K` 的序号仍是它在全网里的序号。
+            for (junction, index) in [("J", 0), ("sumo:K", 1)] {
+                let partial = assess_with(GroupAssessmentOptions {
+                    junctions: BTreeSet::from([junction.to_owned()]),
+                    ..options.clone()
+                });
+                assert_same_outcomes(&partial, &whole, &[index]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_states_which_source_groups_it_covers() {
+        let whole = serde_json::to_value(assess(false)).expect("report");
+        assert_eq!(
+            whole["scope"],
+            serde_json::json!({ "coverage": "allGroups", "sourceGroups": 2 })
+        );
+        let partial = assess_with(GroupAssessmentOptions {
+            junctions: BTreeSet::from(["K".to_owned()]),
+            ..GroupAssessmentOptions::default()
+        });
+        let partial = serde_json::to_value(&partial).expect("report");
+        assert_eq!(
+            partial["scope"],
+            serde_json::json!({
+                "coverage": "selectedGroups", "sourceGroups": 2, "junctions": ["sumo:K"]
+            })
+        );
+        assert_eq!(partial["summary"]["groups"], 1);
+    }
+
+    #[test]
+    fn junctions_select_whole_source_groups_and_unknown_ones_are_rejected() {
+        let group = |junctions: &[&str]| SourceGroup {
+            junctions: junctions.iter().map(|&id| id.to_owned()).collect(),
+            maneuvers: 1,
+        };
+        let groups = || vec![group(&["a"]), group(&["b", "c"]), group(&["d"])];
+        let select = |junctions: &[&str]| {
+            let junctions = junctions.iter().map(|&id| id.to_owned()).collect();
+            select_groups(groups(), &junctions)
+                .map(|rows| rows.into_iter().map(|(index, _)| index).collect::<Vec<_>>())
+        };
+        assert_eq!(select(&[]).expect("all"), [0, 1, 2]);
+        // 同一来源组的两个路口只选出一组，组里的其余路口随之参加。
+        assert_eq!(select(&["c", "b"]).expect("one group"), [1]);
+        assert_eq!(select(&["d", "a"]).expect("two groups"), [0, 2]);
+        // 有一个路口不属于任何来源组就整次拒绝，不悄悄缩小范围。
+        let error = select(&["a", "x", "y"]).unwrap_err();
+        assert_eq!(
+            error.rejection(),
+            (
+                RejectionCode::ConverterInvariant,
+                vec!["x".to_owned(), "y".to_owned()]
+            )
+        );
+    }
+
+    #[test]
+    fn arrival_positions_count_only_where_the_source_group_converts() {
+        let requested = arrivals(&[("E", &[(10_000, 2), (16_000, 1)]), ("KE", &[(10_000, 1)])]);
+        // 沿用来源的路口内部车道时两个来源组都能转换，三个到达位置都从制品里找到。
+        let source = assess_arrivals(
+            GroupAssessmentOptions {
+                junction_geometry: JunctionGeometry::Source,
+                ..GroupAssessmentOptions::default()
+            },
+            &requested,
+        );
+        assert_eq!(source.converted_groups(), 2);
+        assert_eq!(source.missing_arrivals(), (0, 0));
+        let report = serde_json::to_value(&source).expect("report");
+        assert_eq!(
+            report["arrivals"],
+            serde_json::json!({
+                "roads": 2, "positions": 3, "published": 3, "roadsWithoutLane": 0, "missing": []
+            })
+        );
+        // 重新生成时 `KE` 所在的来源组被拒，它的到达位置不计入。
+        let regenerated = assess_arrivals(GroupAssessmentOptions::default(), &requested);
+        assert_eq!(regenerated.converted_groups(), 1);
+        let counted = &regenerated.arrivals;
+        assert_eq!(
+            (counted.roads, counted.positions, counted.published),
+            (1, 2, 2)
+        );
+    }
+
+    #[test]
+    fn an_arrival_position_the_artifact_does_not_hold_is_missing() {
+        // 制品按一个到达位置编译，再按两个到达位置核对：多出的一个在制品里没有切点。
+        let (network, profiles) = fixture();
+        let compiled = arrivals(&[("E", &[(10_000, 2)])]);
+        let (artifacts, ..) = convert_network_packages_with_splice(
+            &network,
+            &[],
+            &profiles,
+            &TopologyConvertOptions::default(),
+            ReportSource::unverified_unknown(),
+            &compiled,
+        )
+        .expect("artifacts");
+        let revision = checked_revision_with_spatial(
+            &artifacts.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )
+        .expect("revision");
+        let requested = arrivals(&[("E", &[(10_000, 2), (16_000, 3)])]);
+        let rows = arrivals::read_back(&network, &revision, &requested);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows["E"].missing().collect::<Vec<_>>(), [(16_000, 3)]);
+    }
+
+    #[test]
+    fn missing_arrivals_are_merged_by_road_and_listed_with_their_trips() {
+        let row = |requested: &[(u32, usize)], published: &[u32]| RoadArrivals {
+            requested: requested.iter().copied().collect(),
+            published: published.iter().copied().collect(),
+        };
+        // `A` 在两个来源组里各读回一次，各提供一个位置；`B` 没有提供任何位置。
+        let a = [(5_000, 2), (7_000, 1), (9_000, 4)];
+        let report = arrival_report(vec![
+            BTreeMap::from([("A".to_owned(), row(&a, &[5_000]))]),
+            BTreeMap::from([
+                ("A".to_owned(), row(&a, &[7_000])),
+                ("B".to_owned(), row(&[(3_000, 3), (8_000, 1)], &[])),
+            ]),
+        ]);
+        assert_eq!(
+            serde_json::to_value(&report).expect("report"),
+            serde_json::json!({
+                "roads": 2, "positions": 5, "published": 2, "roadsWithoutLane": 1,
+                "missing": [
+                    { "road": "sumo:A", "positionsMm": [9_000], "trips": 4 },
+                    { "road": "sumo:B", "positionsMm": [3_000, 8_000], "trips": 4 },
+                ]
+            })
+        );
+    }
+
     /// 各拒绝类别下的来源组数，只含出现过的类别。
     fn rejected(report: &GroupAssessment) -> BTreeMap<&'static str, usize> {
         report
@@ -963,23 +1323,60 @@ mod tests {
             .collect()
     }
 
+    /// 每种结果各取机动最少的一个来源组单独评估，结果须与全网评估相同。用完候选额度的
+    /// 来源组单独就要几分钟，不取。
+    fn assert_selected_groups_match(
+        source: &Path,
+        whole: &GroupAssessment,
+        options: &GroupAssessmentOptions,
+    ) {
+        let mut picked: BTreeMap<&str, &GroupOutcome> = BTreeMap::new();
+        for group in &whole.groups {
+            let kind = match &group.result {
+                GroupResult::Converted { .. } => "converted",
+                GroupResult::Rejected {
+                    code: RejectionCode::RecoveryBudget,
+                    ..
+                } => continue,
+                GroupResult::Rejected { code, .. } => code.stable_name(),
+            };
+            let slot = picked.entry(kind).or_insert(group);
+            if group.maneuvers < slot.maneuvers {
+                *slot = group;
+            }
+        }
+        assert!(picked.len() > 1 && picked.contains_key("converted"));
+        let mut groups: Vec<usize> = picked.values().map(|group| group.index).collect();
+        groups.sort_unstable();
+        let partial = assess_groups(
+            source,
+            GroupAssessmentOptions {
+                junctions: picked
+                    .values()
+                    .map(|group| group.junctions[0].clone())
+                    .collect(),
+                ..options.clone()
+            },
+        )
+        .expect("partial assessment");
+        assert_same_outcomes(&partial, whole, &groups);
+    }
+
     /// 固定来源上的逐来源组基线。数字只应随转换器的改进增加。
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
     fn fixed_lust_group_assessment() {
         let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let options = |skip_source_controls| GroupAssessmentOptions {
+            direction_profile: DirectionProfile::Compact5Deg,
+            skip_source_controls,
+            ..GroupAssessmentOptions::default()
+        };
         let assess = |skip_source_controls| {
-            assess_groups(
-                &source,
-                GroupAssessmentOptions {
-                    direction_profile: DirectionProfile::Compact5Deg,
-                    skip_source_controls,
-                    ..GroupAssessmentOptions::default()
-                },
-            )
-            .expect("fixed LuST assessment")
+            assess_groups(&source, options(skip_source_controls)).expect("fixed LuST assessment")
         };
         let enforced = assess(false);
+        assert_selected_groups_match(&source, &enforced, &options(false));
         assert_eq!(
             (enforced.summary.groups, enforced.summary.maneuvers),
             (1_992, 14_098)
@@ -1132,13 +1529,16 @@ mod tests {
             .expect("normalized source");
         let report = ManeuverReport::new(
             survey_maneuvers(
-                &input.network,
+                &NetworkSource {
+                    network: &input.network,
+                    signals: &input.signals,
+                    profiles: input.profiles.rows(),
+                    arrivals: &arrivals,
+                    report_source: &input.source,
+                },
                 &topology,
-                &input.signals,
-                input.profiles.rows(),
                 &input.options,
-                &input.source,
-                &arrivals,
+                &(0..1_992).collect::<Vec<_>>(),
             )
             .expect("maneuver survey"),
         );
@@ -1243,16 +1643,14 @@ mod tests {
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
     fn fixed_lust_source_junction_lane_baseline() {
         let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
-        let report = assess_groups(
-            &source,
-            GroupAssessmentOptions {
-                direction_profile: DirectionProfile::Compact5Deg,
-                junction_geometry: JunctionGeometry::Source,
-                lane_deviation_limit_mm: Some(500),
-                ..GroupAssessmentOptions::default()
-            },
-        )
-        .expect("fixed LuST assessment");
+        let options = GroupAssessmentOptions {
+            direction_profile: DirectionProfile::Compact5Deg,
+            junction_geometry: JunctionGeometry::Source,
+            lane_deviation_limit_mm: Some(500),
+            ..GroupAssessmentOptions::default()
+        };
+        let report = assess_groups(&source, options.clone()).expect("fixed LuST assessment");
+        assert_selected_groups_match(&source, &report, &options);
         assert_eq!(
             (
                 report.summary.converted_groups,
@@ -1287,5 +1685,17 @@ mod tests {
         // 新增重叠的来源组被拒，所以这里只能是 0。
         assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_469, 0));
         assert_eq!(lanes.max_overlap_mm, 0);
+
+        // 到达位置的提供情况。已提供的只应增加；没有车道提供到达位置的道路，按报告里的
+        // 清单逐条查原因。
+        let arrivals = &report.arrivals;
+        assert_eq!(
+            (arrivals.roads, arrivals.positions, arrivals.published),
+            (1_574, 5_191, 5_119)
+        );
+        assert_eq!(
+            (arrivals.roads_without_lane, arrivals.missing.len()),
+            (21, 21)
+        );
     }
 }

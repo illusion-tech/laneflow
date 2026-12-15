@@ -255,6 +255,7 @@ model_faults! {
         StubManifestUnreadable,
         PinnedEntryMissing,
         SurveyNeedsRegeneration,
+        AssessmentJunctionUnknown,
         RegenerationNeedsExecutable,
         RegenerationManeuverDuplicate,
         RegenerationManeuverForeign,
