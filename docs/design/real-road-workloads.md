@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-15"
+revised_date = "2026-12-16"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
@@ -1883,7 +1883,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-arrival-cuts]: #lust-arrival-cuts
 [lust-lateral-support]: #lust-lateral-support
 [lust-seam-study]: https://github.com/illusion-tech/laneflow/issues/1664
-[lane-emission-rules]: https://github.com/illusion-tech/laneflow/issues/1755
+[lane-emission-rules]: https://github.com/illusion-tech/laneflow/issues/1755#issuecomment-7749568942
 [source-shape]: #source-shape-recovery
 [lust-lateral-issue]: https://github.com/illusion-tech/laneflow/issues/1652
 [lust-travel-budget]: https://github.com/illusion-tech/laneflow/issues/1668
