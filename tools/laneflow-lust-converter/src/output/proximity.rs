@@ -365,6 +365,11 @@ fn compare(
 }
 
 /// 无中心线事件的既有接触须在每条轨迹的两种里程尺度下都收在来源内。
+///
+/// 发布折线上落在来源折线上的折点是两条折线的共同点。有共同点时，两种尺度都只在
+/// 接触端点两侧相邻的共同点之间换算：折点倒圆让车道在别处变短，不改变这一段内
+/// 发布站位与来源站位的对应。没有共同点时这两个点取车道首末，即整条车道按比例、
+/// 按米数各比一次。
 fn contain_unassigned(
     lanes: [Lane<'_>; 2],
     before: [[f64; 2]; 2],
@@ -376,7 +381,8 @@ fn contain_unassigned(
         if old[0] >= old[1] || new[0] >= new[1] {
             return Err(Rejection::Unproven);
         }
-        if new[0] < old[0] || new[1] > old[1] {
+        let common = CommonStations::of(lane, remaining)?;
+        if common.rows.is_empty() && (new[0] < old[0] || new[1] > old[1]) {
             return Err(Rejection::NewOverlap);
         }
 
@@ -395,11 +401,115 @@ fn contain_unassigned(
         if old_start >= old_end {
             return Err(Rejection::Unproven);
         }
-        if new_start < old_start || new_end > old_end {
+        if common.rows.is_empty() {
+            if new_start < old_start || new_end > old_end {
+                return Err(Rejection::NewOverlap);
+            }
+            continue;
+        }
+        let ends = [new_length[1], old_length[0]];
+        // 接触到达车道首末端时，两版的首末端是同一处，不必换算。
+        let starts_inside =
+            new[0] == 0. && old[0] == 0. || common.source_range(new_start, ends)[0] >= old_start;
+        let ends_inside =
+            new[1] == 1. && old[1] == 1. || common.source_range(new_end, ends)[1] <= old_end;
+        if !starts_inside || !ends_inside {
             return Err(Rejection::NewOverlap);
         }
     }
     Ok(())
+}
+
+/// 发布折线与来源折线的共同点。
+struct CommonStations {
+    /// 每个共同点的 [发布站位, 来源站位]，按升序，不含车道首末。
+    rows: Vec<[f64; 2]>,
+    /// 共同点来源站位的误差上界。
+    slack: f64,
+}
+
+impl CommonStations {
+    /// 发布折点到来源折线的距离不超过坐标量化的误差时，认定它落在来源折线上。
+    /// 共同点须沿两条折线同向前进，否则不认定任何共同点。
+    fn of(lane: Lane<'_>, remaining: &mut usize) -> Result<Self, Rejection> {
+        let Lane {
+            source, published, ..
+        } = lane;
+        let radius = published
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |radius, c| radius.max(c.abs()));
+        // 发布坐标是 f32；每个坐标的舍入误差不超过半个末位。
+        let tolerance = 3.0_f64.sqrt() * radius * f64::from(f32::EPSILON);
+        let none = Self {
+            rows: Vec::new(),
+            slack: 2. * tolerance,
+        };
+        if source.len() < 2 || published.len() < 3 {
+            return Ok(none);
+        }
+        let length = |pair: &[Point]| {
+            (pair[1][0] - pair[0][0])
+                .hypot(pair[1][1] - pair[0][1])
+                .hypot(pair[1][2] - pair[0][2])
+        };
+        let mut starts = Vec::with_capacity(source.len());
+        let mut total = 0.;
+        for pair in source.windows(2) {
+            starts.push(total);
+            total += length(pair);
+        }
+        let mut rows: Vec<[f64; 2]> = Vec::new();
+        let (mut chord, mut station) = (0, 0.);
+        for pair in published.windows(2).take(published.len() - 2) {
+            station += length(pair);
+            let point = pair[1];
+            for c in chord..source.len() - 1 {
+                spend(remaining, 1)?;
+                let (a, b) = (source[c], source[c + 1]);
+                let d: Point = std::array::from_fn(|i| b[i] - a[i]);
+                let square = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                if square == 0. {
+                    continue;
+                }
+                let t =
+                    ((0..3).map(|i| (point[i] - a[i]) * d[i]).sum::<f64>() / square).clamp(0., 1.);
+                let foot: Point = std::array::from_fn(|i| a[i] + t * d[i]);
+                if length(&[point, foot]) > tolerance {
+                    continue;
+                }
+                let row = [station, starts[c] + t * square.sqrt()];
+                let last = rows.last().copied().unwrap_or([0.; 2]);
+                if row[0] <= last[0] || row[1] <= last[1] || row[1] >= total {
+                    return Ok(none);
+                }
+                rows.push(row);
+                chord = c;
+                break;
+            }
+        }
+        Ok(Self { rows, ..none })
+    }
+
+    /// 发布站位对应的来源站位范围：在它两侧相邻的共同点之间，按比例和按米数各
+    /// 换算一次，取两者的下界和上界，并计入共同点的误差。`ends` 是车道末端的
+    /// [发布站位, 来源站位]。
+    fn source_range(&self, station: f64, ends: [f64; 2]) -> [f64; 2] {
+        let after = self.rows.partition_point(|row| row[0] <= station);
+        let from = after.checked_sub(1).map_or([0.; 2], |i| self.rows[i]);
+        let to = self.rows.get(after).copied().unwrap_or(ends);
+        let along = station - from[0];
+        let metric = from[1] + along;
+        let proportional = if to[0] > from[0] {
+            from[1] + along * (to[1] - from[1]) / (to[0] - from[0])
+        } else {
+            from[1]
+        };
+        [
+            metric.min(proportional) - self.slack,
+            metric.max(proportional) + self.slack,
+        ]
+    }
 }
 
 fn arclength_bounds(points: &[Point], remaining: &mut usize) -> Result<[f64; 2], Rejection> {

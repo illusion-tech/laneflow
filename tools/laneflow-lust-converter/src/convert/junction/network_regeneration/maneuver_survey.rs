@@ -59,6 +59,8 @@ pub(crate) struct ManeuverRow {
 pub(crate) struct ManeuverSurvey {
     pub(crate) groups: usize,
     pub(crate) owners: usize,
+    /// 来源里有可执行换道窗口的车道数。这些车道上的接点不得进入原窗口的范围。
+    pub(crate) window_lanes: usize,
     pub(crate) maneuvers: Vec<ManeuverRow>,
 }
 
@@ -220,6 +222,7 @@ impl NetworkRegenerationSource<'_> {
         Ok(ManeuverSurvey {
             groups: groups.len(),
             owners: groups.iter().map(|group| group.owner_ids.len()).sum(),
+            window_lanes: windows.len(),
             maneuvers: rows,
         })
     }

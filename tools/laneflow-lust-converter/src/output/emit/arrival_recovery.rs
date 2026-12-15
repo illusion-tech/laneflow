@@ -278,30 +278,12 @@ pub(super) fn revision_windows(
     Ok(windows)
 }
 
+/// 带到达切点编译。原程序在到达点上建立不了站位对应的外部车道，先试编一次，再逐条
+/// 尝试严格候选，选定后整体重编。`selected` 带入已选定的程序，返回时含本次新选的。
 pub(super) fn compile(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
     weld_records: &[crate::convert::junction::StubWeldRecord],
-    internal: &HashSet<String>,
-    arrivals: &Arrivals,
-) -> Result<(TopologyArtifacts, LaneCuts)> {
-    compile_graph(
-        traffic,
-        EdgeGeometry {
-            arrival_programs: Some(&Plan::new(&Programs::new())),
-            ..geometry
-        },
-        None,
-        weld_records,
-        &RecoveryMode::Network,
-        internal,
-        arrivals,
-    )
-}
-
-pub(super) fn compile_regeneration(
-    traffic: &TrafficPackage,
-    geometry: EdgeGeometry<'_>,
     internal: &HashSet<String>,
     arrivals: &Arrivals,
     selected: &mut Programs,
@@ -314,7 +296,7 @@ pub(super) fn compile_regeneration(
                 ..geometry
             },
             None,
-            &[],
+            weld_records,
             &RecoveryMode::Network,
             internal,
             arrivals,
@@ -334,7 +316,7 @@ pub(super) fn compile_regeneration(
         if !cuts.lane(&edge.id).iter().any(|cut| cut.is_arrival)
             && !selected.contains_key(&edge.id)
             && let Some(program) =
-                qualify_unmapped(traffic, geometry, edge, selected, internal, arrivals)?
+                qualify_unmapped(traffic, geometry, edge, selected, internal, arrivals)
         {
             selected.insert(edge.id.clone(), program);
             changed = true;

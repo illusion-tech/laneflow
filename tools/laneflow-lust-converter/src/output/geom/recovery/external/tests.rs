@@ -127,9 +127,18 @@ fn boundary_compensation_requires_two_forward_source_spans_and_a_heading_differe
 
 #[test]
 fn source_bearing_mesh_rejects_the_same_lengths_with_unqualified_turns() {
+    // 转角 8° 和 4°：方位网格没有候选，合格的候选来自别的方法。
     let (edge, clamps) = bearing_example(8., 12.);
     assert!(base_rule(&edge).is_err());
-    // 这组转角下方位网格没有候选，别的方法也没有。
+    let pool = candidates(&edge, clamps, |_| true).unwrap();
+    assert!(!pool.candidates.is_empty());
+    assert!(pool.candidates.iter().all(|candidate| !matches!(
+        candidate.observation.method,
+        Some(RecoveryMethod::ExternalBearingMesh(_))
+    )));
+    // 转角 12° 和 4°：所有方法都没有候选。
+    let (edge, clamps) = bearing_example(12., 16.);
+    assert!(base_rule(&edge).is_err());
     assert!(
         candidates(&edge, clamps, |_| true)
             .unwrap()

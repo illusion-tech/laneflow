@@ -115,6 +115,9 @@ struct ManeuverReport {
     groups_without_source_control_findings: usize,
     /// 全部机动都取得连接且来源控制检查没有发现的来源组数。
     clear_groups: usize,
+    /// 来源里有可执行换道窗口的车道数。连接的接点不得进入这些车道上原窗口的范围，
+    /// 所以这个数变大时取得连接的机动数可能变小。
+    kept_window_lanes: usize,
     rows: Vec<ManeuverOutcome>,
 }
 
@@ -178,6 +181,7 @@ impl ManeuverReport {
             connected_groups: survey.groups_where(connected),
             groups_without_source_control_findings: survey.groups_where(unremarked),
             clear_groups: survey.groups_where(|row| connected(row) && unremarked(row)),
+            kept_window_lanes: survey.window_lanes,
             rows: Vec::with_capacity(survey.maneuvers.len()),
         };
         for row in survey.maneuvers {
@@ -552,30 +556,35 @@ pub(crate) fn assess_network(
 fn lane_report(rows: Vec<LaneRows>, limit_mm: Option<u32>) -> LaneReport {
     let mut deviations: BTreeMap<String, u32> = BTreeMap::new();
     let mut unresolved: HashSet<String> = HashSet::new();
-    let mut gaps: BTreeMap<[String; 2], (i64, i64)> = BTreeMap::new();
+    let mut gaps: BTreeMap<[String; 2], readback::LaneGap> = BTreeMap::new();
     for group in rows {
         for (lane, deviation) in group.deviations_mm {
             let worst = deviations.entry(lane).or_default();
             *worst = (*worst).max(deviation);
         }
         unresolved.extend(group.unresolved);
-        for (lanes, source_gap, published_gap) in group.gaps_mm {
-            let row = gaps.entry(lanes).or_insert((source_gap, published_gap));
-            if published_gap < row.1 {
-                *row = (source_gap, published_gap);
+        for gap in group.gaps {
+            // 同一对车道在多个来源组里出现时，取发布间隙最小的一次。
+            match gaps.entry(gap.lanes.clone()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(gap);
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    if gap.published_m < slot.get().published_m {
+                        slot.insert(gap);
+                    }
+                }
             }
         }
     }
     unresolved.retain(|lane| !deviations.contains_key(lane));
     let overlaps: Vec<_> = gaps
-        .iter()
-        .filter(|(_, (source_gap, published_gap))| {
-            readback::is_new_overlap(*source_gap, *published_gap)
-        })
-        .map(|(lanes, (source_gap, published_gap))| LaneOverlap {
-            lanes: lanes.clone(),
-            source_gap_mm: u32::try_from(*source_gap).unwrap_or(u32::MAX),
-            published_overlap_mm: u32::try_from(-published_gap).unwrap_or(u32::MAX),
+        .values()
+        .filter(|gap| gap.is_new_overlap())
+        .map(|gap| LaneOverlap {
+            lanes: gap.lanes.clone(),
+            source_gap_mm: gap.source_gap_mm(),
+            published_overlap_mm: gap.published_overlap_mm(),
         })
         .collect();
     LaneReport {
@@ -980,7 +989,7 @@ mod tests {
                 enforced.summary.converted_groups,
                 enforced.summary.converted_maneuvers
             ),
-            (44, 146)
+            (45, 148)
         );
         let controls = [
             (RejectionCode::SourceContinuation, 1_174),
@@ -997,7 +1006,7 @@ mod tests {
                     .into_iter()
                     .chain([
                         (RejectionCode::InteractionNewOverlap, 40),
-                        (RejectionCode::InteractionCreatedContact, 39),
+                        (RejectionCode::InteractionCreatedContact, 38),
                         (RejectionCode::InteractionUnproven, 30),
                         (RejectionCode::LaneNotEmittable, 10),
                         (RejectionCode::InteractionChangedMeetings, 9),
@@ -1016,20 +1025,20 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (51, 162)
+            (52, 164)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::InteractionCreatedContact, 879),
-                (RejectionCode::InteractionUnproven, 492),
-                (RejectionCode::InteractionNewOverlap, 309),
+                (RejectionCode::InteractionCreatedContact, 878),
+                (RejectionCode::InteractionUnproven, 494),
+                (RejectionCode::InteractionNewOverlap, 308),
                 (RejectionCode::LaneNotEmittable, 124),
                 (RejectionCode::InteractionChangedMeetings, 88),
                 (RejectionCode::ConnectionMissing, 25),
                 (RejectionCode::InteractionUnprovenCrossing, 14),
                 (RejectionCode::ConflictPassage, 3),
-                (RejectionCode::RoadEditingSource, 3),
+                (RejectionCode::RoadEditingSource, 2),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
                 (RejectionCode::CompilerRejected, 2),
                 (RejectionCode::AttachmentUnavailable, 1),
@@ -1135,6 +1144,30 @@ mod tests {
         );
         assert_eq!((report.total, report.connected), (14_098, 12_398));
         assert_eq!(report.connected_groups, 854);
+        // 直道的端向不因所接路口改变，端向一致的多车道直道都按共享走廊发射，来源里能
+        // 执行的换道窗口随之进入基线；这些车道上的接点须留在原窗口之外。只保留其中
+        // 按路口改向时也成走廊的 55 条车道的窗口时，取得连接的是 12,407 条、855 组。
+        assert_eq!(report.kept_window_lanes, 178);
+        // 右转 `-32282#1_0` → `-32822_0`：入口车道的原窗口到 48.998 m 为止，剩下的两个
+        // 候选都越出可用路面。
+        let kept = report
+            .rows
+            .iter()
+            .find(|row| row.id == "sumo:-12840:-32282#1_0-to--32822_0::-12840_2_0")
+            .expect("maneuver row");
+        assert_eq!(
+            kept.connection,
+            Connection::Missing {
+                reason: "candidates",
+                message: None,
+                candidates: Some(CandidateRejections {
+                    outside_surface: 2,
+                    unproven: 0,
+                    invalid: 0,
+                    work_limit: 0,
+                }),
+            }
+        );
         // 到达站位与方向档无关。两档下都只剩一条 0.103 m 的短车道没有接点，
         // 它两端的两个路口各有一条机动。
         assert_eq!(report.without_connection["attachment"], 2);
@@ -1225,25 +1258,25 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_037, 6_301)
+            (1_040, 6_318)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::RecoveryExhausted, 565),
-                (RejectionCode::LaneNotEmittable, 375),
+                (RejectionCode::RecoveryExhausted, 567),
+                (RejectionCode::LaneNotEmittable, 370),
                 (RejectionCode::RecoveryBudget, 12),
                 (RejectionCode::CompilerRejected, 2),
                 (RejectionCode::RoadEditingSource, 1),
             ])
         );
         let lanes = &report.lanes;
-        assert_eq!((lanes.checked, lanes.unresolved), (5_615, 0));
+        assert_eq!((lanes.checked, lanes.unresolved), (5_635, 0));
         assert_eq!(
             lanes.deviation_at_least,
             BTreeMap::from([
-                ("50mm", 1_469),
-                ("300mm", 379),
+                ("50mm", 1_465),
+                ("300mm", 378),
                 ("500mm", 267),
                 ("1000mm", 155),
             ])
@@ -1252,7 +1285,7 @@ mod tests {
         assert_eq!(lanes.max_deviation_mm, 1_701);
         assert_eq!(lanes.over_limit, Some(267));
         // 新增重叠的来源组被拒，所以这里只能是 0。
-        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_456, 0));
+        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_469, 0));
         assert_eq!(lanes.max_overlap_mm, 0);
     }
 }

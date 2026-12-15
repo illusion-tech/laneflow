@@ -508,8 +508,9 @@ fn compact_compiles_three_failed_turns_with_their_shared_signal_controller() {
 }
 
 /// `-32414#0` 的两条车道各有七个约 22.6° 的折点，49,622 mm 的到达站位离其中一个不到 0.1 m。
-/// 两条车道都按基础规则发射。倒圆在折点处偏离来源约 0.1 m，超出到达点的 50 mm 上限，
-/// 所以两条车道都不提供到达位置；所在分量照常编译。
+/// 两条车道都能按基础规则发射，但倒圆在折点处偏离来源约 0.1 m，超出到达点的 50 mm 上限，
+/// 原程序上建立不了到达站位的对应。5° 方向档下各自改用折点处更贴近来源的严格候选，
+/// 两个到达位置都发布并能从制品读回；2° 方向档下没有合格候选，车道照常发布但不提供到达位置。
 fn check_arrival_at_a_sharp_corner(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -521,27 +522,59 @@ fn check_arrival_at_a_sharp_corner(
         ..geometry
     };
     assert!(arrivals.roads["-32414#0"].vehicles_at.contains_key(&49_622));
-    for (edge, recovered) in [
-        (
-            "sumo:-32414#0_0",
-            &["sumo::-16866_0_0", "sumo::-6448_0_0"][..],
-        ),
-        ("sumo:-32414#0_1", &[][..]),
-    ] {
+    for edge in ["sumo:-32414#0_0", "sumo:-32414#0_1"] {
         assert!(compact.repair(edge).is_ok());
         let part = Component::discover(traffic, compact, edge)
             .unwrap()
             .clip(traffic);
-        let (artifact, cuts) =
-            arrival_recovery::compile(&part, compact, &[], internal, arrivals).unwrap();
+        let lane = part.lane_graph.edges.iter().find(|e| e.id == edge).unwrap();
         assert!(
-            artifact
-                .geometry_recovery
-                .keys()
-                .map(String::as_str)
-                .eq(recovered.iter().copied())
+            compact
+                .arrival_stations(lane, arrivals, &compact.repair(edge).unwrap().program)
+                .is_none()
         );
-        assert!(cuts.lane(edge).is_empty());
+        let (artifact, cuts) = arrival_recovery::compile(
+            &part,
+            compact,
+            &[],
+            internal,
+            arrivals,
+            &mut Default::default(),
+        )
+        .unwrap();
+        let evidence = serde_json::to_value(&artifact.geometry_recovery[edge]).unwrap();
+        let adjustment = &evidence["externalSourceCorners"]["arrivalAdjustment"];
+        assert!(adjustment["scale"].as_f64().unwrap() > 1., "{evidence}");
+        assert_eq!(
+            cuts.lane(edge)
+                .iter()
+                .map(|c| c.position_mm)
+                .collect::<Vec<_>>(),
+            [41_941, 49_622]
+        );
+        let revision =
+            crate::convert::routes::compiled::checked_revision(&artifact.network_lfca).unwrap();
+        for cut in cuts.lane(edge) {
+            assert!(cut.is_arrival);
+            assert!(crate::convert::routes::compiled::edge_ordinal(&revision, &cut.key).is_some());
+        }
+        let balanced = arrival_recovery::compile(
+            &part,
+            geometry,
+            &[],
+            internal,
+            arrivals,
+            &mut Default::default(),
+        );
+        if edge == "sumo:-32414#0_0" {
+            // 2° 方向档下这个分量有路口内车道发射不出，与到达位置无关。
+            assert!(balanced.is_err());
+        } else {
+            // 2° 方向档下折点处没有偏离在 50 mm 以内的候选：车道照常发布，不提供到达位置。
+            let (artifact, cuts) = balanced.unwrap();
+            assert!(!artifact.geometry_recovery.contains_key(edge));
+            assert!(cuts.lane(edge).is_empty());
+        }
     }
 }
 
@@ -564,8 +597,15 @@ fn check_arrival_users(
         (users.maneuver_paths.len(), users.lane_graph.edges.len()),
         (5, 12)
     );
-    let (artifact, cuts) =
-        arrival_recovery::compile(&users, compact, &[], internal, arrivals).unwrap();
+    let (artifact, cuts) = arrival_recovery::compile(
+        &users,
+        compact,
+        &[],
+        internal,
+        arrivals,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert!(
         artifact
             .geometry_recovery
@@ -602,8 +642,15 @@ fn check_cornered_lane_arrivals(
         (part.maneuver_paths.len(), part.lane_graph.edges.len()),
         (3, 7)
     );
-    let (artifacts, cuts) =
-        arrival_recovery::compile(&part, geometry, &[], internal, arrivals).unwrap();
+    let (artifacts, cuts) = arrival_recovery::compile(
+        &part,
+        geometry,
+        &[],
+        internal,
+        arrivals,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert!(artifacts.geometry_recovery.is_empty());
     let expected = &arrivals.roads["--31910#0"].vehicles_at;
     assert_eq!(expected.len(), 12);
@@ -667,8 +714,15 @@ fn check_source_bearing_component(
     let part = component.clip(traffic);
     assert_eq!(part.maneuver_paths.len(), 8);
     assert_eq!(part.lane_graph.edges.len(), 17);
-    let (artifacts, cuts) =
-        arrival_recovery::compile(&part, geometry, &[], internal, arrivals).unwrap();
+    let (artifacts, cuts) = arrival_recovery::compile(
+        &part,
+        geometry,
+        &[],
+        internal,
+        arrivals,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert!(
         artifacts
             .geometry_recovery
@@ -714,6 +768,7 @@ fn check_independent_sibling_users(
             &[],
             internal,
             arrivals,
+            &mut Default::default(),
         )
         .unwrap();
         assert!(artifact.geometry_recovery.is_empty());
@@ -751,8 +806,15 @@ fn check_corridor_cap_arrival(
     .unwrap();
     component.include_road_lanes(traffic);
     let part = component.clip(traffic);
-    let (artifacts, cuts) =
-        arrival_recovery::compile(&part, geometry, &[], internal, arrivals).unwrap();
+    let (artifacts, cuts) = arrival_recovery::compile(
+        &part,
+        geometry,
+        &[],
+        internal,
+        arrivals,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert!(artifacts.geometry_recovery.is_empty());
     let revision = checked_revision_with_spatial(
         &artifacts.network_lfca,
@@ -861,8 +923,15 @@ fn check_source_arrival_components(
         .unwrap();
         component.include_road_lanes(traffic);
         let part = component.clip(traffic);
-        let (artifacts, cuts) = arrival_recovery::compile(&part, geometry, &[], internal, arrivals)
-            .unwrap_or_else(|error| panic!("{road} at {station}: {error}"));
+        let (artifacts, cuts) = arrival_recovery::compile(
+            &part,
+            geometry,
+            &[],
+            internal,
+            arrivals,
+            &mut Default::default(),
+        )
+        .unwrap_or_else(|error| panic!("{road} at {station}: {error}"));
         let lane = format!("sumo:{road}_0");
         assert!(
             cuts.lane(&lane)

@@ -4,9 +4,10 @@
 //! 外部车道和路口内车道各有一套画法（#1755）：
 //!
 //! 1. **外部车道逐个折点倒圆**（[`Corners::Rounded`]）：每个折点在它旁边用一段圆弧替换，
-//!    圆弧两端与相邻弦相切，回切不超过相邻弦长的 45%，半径不超过约 5 m，偏离原折点
-//!    不超过 5.0 m；折点紧邻车道端点、这样的回切放不下可发射的圆弧时，端弦上的回切
-//!    可以用到端弦只剩一小段。切点之间严格沿来源弦，车道两端保持自己的端弦方向。转角
+//!    圆弧两端与相邻弦相切，回切不超过相邻弦长的 45%。半径取折点处偏离不超过 35 mm 的
+//!    最大值，转角约 13° 以上、这样的半径小于约 5 m 时按可发射的约 5 m 取
+//!    （`road_fillet_radius_cap`），相邻弦放不下时按回切上限取更小的半径；折点紧邻车道端点、这样的回切放不下可发射的圆弧时，端弦上的
+//!    回切可以用到端弦只剩一小段。切点之间严格沿来源弦，车道两端保持自己的端弦方向。转角
 //!    不超过 1.2° 的折点原样保留。转角不超过 1.9°、相邻弦又放不下可发射圆弧的折点也
 //!    原样保留，来源本身就是密集折线时属于这种情况。
 //! 2. **路口内车道平滑重拟合**（[`Corners::Smoothed`]）：方向变化不超过 30° 的折点用
@@ -668,6 +669,10 @@ const FILLET_CUTBACK_FRACTION: f64 = 0.45;
 /// 外部车道上转角不超过这个值的折点原样保留为折线顶点：它本身就是合格的规范折线接点。
 /// 转角在这个值和 [`WELD_SAFE_TURN_RAD`] 之间时，放得下圆弧就倒圆，放不下也原样保留。
 const JOINT_MAX_TURN_RAD: f64 = SAMPLE_MAX_TURN_RAD;
+/// 外部车道折点处的圆弧离来源折点的目标距离（米）：在这个距离内半径取得尽量大，车道
+/// 方向的变化尽量平缓。比到达位置的 50 mm 上限少 15 mm，留给圆弧采样成直线段的矢高
+/// （[`SAMPLE_MAX_SAGITTA_METERS`]）和坐标量化。
+const ROAD_FILLET_DEVIATION_METERS: f64 = 0.035;
 /// 外部车道倒圆圆弧每一段的最短弧长（米）：比采样弦长下限多 1%，留给弧长估计的误差。
 const ROAD_FILLET_PIECE_METERS: f64 = 1.01 * SAMPLE_MIN_CHORD_METERS;
 /// 直线判定阈值（弧度）：两端切向与弦的方向差均小于此值时直接发单条 `Line`。
@@ -1289,25 +1294,28 @@ const QUANTIZED_MIN_SEGMENT_METERS: f32 = 0.1;
 /// （≈3.19 m）之下（复审修正）。sec 界随 θ→180° 自然趋 0，无解边界在
 /// 5/(sec(θ/2)−1) 低于可行下限处（约 θ ≳ 134°）。
 fn fillet_radius(theta_rad: f64, cutback_limit: f64, radius_cap: f64) -> f64 {
-    let half = theta_rad * 0.5;
-    let tan_half = half.tan();
-    // 5/(sec(θ/2)−1) = 5·cos(θ/2)/(1−cos(θ/2))；用 sin² 半角恒等式
-    // （1−cos x = 2 sin²(x/2)）避免小角相消。
-    let cos_half = half.cos();
-    let sagitta_cap =
-        FILLET_DEVIATION_MAX_METERS * cos_half / (2.0 * (theta_rad * 0.25).sin().powi(2));
-    (cutback_limit / tan_half).min(radius_cap).min(sagitta_cap)
+    (cutback_limit / (theta_rad * 0.5).tan())
+        .min(radius_cap)
+        .min(corner_cut_radius(theta_rad, FILLET_DEVIATION_MAX_METERS))
 }
 
-/// 外部车道倒圆的半径上限：5 m 起，并保证圆弧能分成每段转角不超过
-/// [`SAMPLE_MAX_TURN_RAD`]、每段不短于 [`ROAD_FILLET_PIECE_METERS`] 的若干段。
+/// 外部车道倒圆的半径上限，取下面两个半径中较大的一个：
 ///
-/// 5 m 圆弧在下限弦上每段恰好转 1.2°，转角不是 1.2° 的整数倍时分出的段数少一段，
-/// 每段转角随之变大；只有两三段时会超过量化后的方向预算。按段数放大半径后，转角
-/// 30° 以上放大不超过 5%，转角刚过 1.2° 时放大到约 10 m。
+/// - 折点处离来源折点 [`ROAD_FILLET_DEVIATION_METERS`] 的半径。转角越小，它越大。
+/// - 可发射的半径：不小于 5 m，且圆弧能分成每段转角不超过 [`SAMPLE_MAX_TURN_RAD`]、
+///   每段不短于 [`ROAD_FILLET_PIECE_METERS`] 的若干段。转角约 13° 以上时它更大，折点处的
+///   偏离随转角增大。5 m 圆弧在下限弦上每段恰好转 1.2°，转角不是 1.2° 的整数倍时分出的
+///   段数少一段，每段转角随之变大，所以按段数放大半径。
 fn road_fillet_radius_cap(theta_rad: f64) -> f64 {
-    FILLET_RADIUS_MAX_METERS
-        .max(road_fillet_pieces(theta_rad) * ROAD_FILLET_PIECE_METERS / theta_rad)
+    let emittable = FILLET_RADIUS_MAX_METERS
+        .max(road_fillet_pieces(theta_rad) * ROAD_FILLET_PIECE_METERS / theta_rad);
+    emittable.max(corner_cut_radius(theta_rad, ROAD_FILLET_DEVIATION_METERS))
+}
+
+/// 圆弧到折点的距离恰为 `deviation` 的倒圆半径：deviation/(sec(θ/2)−1)。
+fn corner_cut_radius(theta_rad: f64, deviation: f64) -> f64 {
+    // 等于 deviation·cos(θ/2)/(1−cos(θ/2))；用 1−cos x = 2 sin²(x/2) 避免小角相消。
+    deviation * (theta_rad * 0.5).cos() / (2.0 * (theta_rad * 0.25).sin().powi(2))
 }
 
 /// 这个半径的圆弧按采样弦长下限分段后，每段转角是否都在量化后的方向预算内。
@@ -1928,6 +1936,41 @@ mod tests {
 
     fn seg_ends(program: &re::RoadEditingCurveProgram) -> usize {
         program.segments().len()
+    }
+
+    #[test]
+    fn road_fillet_radius_follows_the_corner_deviation_until_the_arc_would_not_emit() {
+        // 约 13° 以下按折点处偏离 35 mm 取；更大的转角按段数取：段数是转角除以 1.2° 向上
+        // 取整，半径是段数乘 0.106 m 再除以转角，且不小于 5 m。
+        let radius = |degrees: f64| road_fillet_radius_cap(degrees.to_radians());
+        for (degrees, expected) in [
+            (1.21, 627.787),
+            (5., 36.738),
+            (10., 9.163),
+            (15.7, 5.418),
+            (30., 5.063),
+            (30.01, 5.264),
+            (120., 5.063),
+        ] {
+            assert!(
+                (radius(degrees) - expected).abs() < 0.001,
+                "{degrees}: {}",
+                radius(degrees)
+            );
+        }
+        // 每段的转角都不超过 1.2°，每段都不短于采样弦长下限。
+        for tenths in 13..1_200 {
+            let theta = (f64::from(tenths) / 10.).to_radians();
+            let pieces = road_fillet_pieces(theta);
+            assert!(theta / pieces <= SAMPLE_MAX_TURN_RAD * (1. + 1e-12));
+            assert!(radius(theta.to_degrees()) * theta / pieces >= SAMPLE_MIN_CHORD_METERS);
+        }
+        // 折点处的偏离到 13° 都是 35 mm，在约 15.6° 越过到达点的 50 mm 上限。
+        let depth = |degrees: f64| radius(degrees) * (1. / (degrees.to_radians() * 0.5).cos() - 1.);
+        for degrees in 2..=13 {
+            assert!((depth(f64::from(degrees)) - ROAD_FILLET_DEVIATION_METERS).abs() < 1e-9);
+        }
+        assert!(depth(15.6) < 0.05 && depth(15.7) > 0.05);
     }
 
     #[test]

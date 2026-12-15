@@ -388,6 +388,75 @@ mod tests {
         );
     }
 
+    /// 上游有一个折点的车道：从 (-6, 12) 直行到 (-6, 2)，折向 (0, 0.4)，再到 (6, 2)。
+    /// 发布时只把这个折点倒圆，回切 2 m；之后的两条弦与来源重合。
+    fn lane_with_a_rounded_upstream_corner() -> ([[f64; 3]; 4], Vec<[f64; 3]>) {
+        let source = [p(-6., 12.), p(-6., 2.), p(0., 0.4), p(6., 2.)];
+        let cutback = 2.;
+        let leg = (6_f64.powi(2) + 1.6_f64.powi(2)).sqrt();
+        let out = [6. / leg, -1.6 / leg];
+        let turn = (-out[1]).acos();
+        let radius = cutback / (turn * 0.5).tan();
+        let center = [-6. + radius, 2. + cutback];
+        let mut published = vec![source[0], p(-6., 2. + cutback)];
+        published.extend((1..4).map(|k| {
+            let angle = std::f64::consts::PI + turn * f64::from(k) / 4.;
+            p(
+                center[0] + radius * angle.cos(),
+                center[1] + radius * angle.sin(),
+            )
+        }));
+        published.push(p(-6. + cutback * out[0], 2. + cutback * out[1]));
+        published.extend([source[2], source[3]]);
+        (source, published)
+    }
+
+    #[test]
+    fn contact_after_a_rounded_corner_is_compared_between_the_common_points() {
+        let a = [p(-8., 0.), p(8., 0.)];
+        let a = lane(&a, &a);
+        let (source, published) = lane_with_a_rounded_upstream_corner();
+        let b = lane(&source, &published);
+        // 倒圆让车道在接触之前变短约 0.6 m。按整条车道换算时，发布的接触起点在比例上
+        // 和米数上都早于来源的接触起点。
+        let length = |points: &[[f64; 3]]| {
+            points
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
+                .sum::<f64>()
+        };
+        assert!(length(&source) - length(&published) > 0.5);
+        let projected = proximity::single_contact([a, b], &mut 60_000).unwrap();
+        let [old, new] = [projected.source[1], projected.published[1]];
+        assert!(new[0] < old[0] && new[0] * length(&published) < old[0] * length(&source));
+        // 接触落在与来源重合的两条弦上。路幅收窄后接触区间在这两条弦上缩小，
+        // 在相邻共同点之间换算后落在来源的接触区间内。
+        assert!(
+            compare_pair(a, b, [1., 0.9], PairTopology::default(), &mut 60_000)
+                .unwrap()
+                .is_empty()
+        );
+        // 同一份点列，路幅加宽后接触区间在这两条弦上扩大。
+        assert_eq!(
+            compare_pair(a, b, [1., 1.2], PairTopology::default(), &mut 60_000),
+            Err(PairRejection::Geometry(Rejection::NewOverlap))
+        );
+        // 倒圆之后的折点向对侧移近 0.2 m：这个折点不再是共同点，接触区间实际扩大。
+        let mut closer = published.clone();
+        let knot = closer.len() - 2;
+        closer[knot] = p(0., 0.2);
+        assert_eq!(
+            compare_pair(
+                a,
+                lane(&source, &closer),
+                [1., 1.],
+                PairTopology::default(),
+                &mut 60_000
+            ),
+            Err(PairRejection::Geometry(Rejection::NewOverlap))
+        );
+    }
+
     #[test]
     fn unchanged_points_do_not_hide_wider_nominal_contact() {
         let a = [p(-8., 0.), p(0., 0.)];

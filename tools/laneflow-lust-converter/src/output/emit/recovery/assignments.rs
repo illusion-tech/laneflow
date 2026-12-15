@@ -338,16 +338,14 @@ fn select_component<'a>(
                         "external lane has no source road",
                     ));
                 };
-                // 与 LaneCuts::map_lane 使用同一批真实终点及该车道的声明长度。
-                let stations = arrival_fractions(lane, arrivals);
-                let requested = arrival_fractions(lane, arrivals).collect::<Vec<_>>();
+                // 与切点登记使用同一批到达请求、同一个保留区间和同一套站位对应。
+                let stations = geometry.arrival_requests(lane, arrivals).into_iter();
                 let station = |curve: &geom::RepairedCurve| {
-                    arrival::StationMap::locate(spatial, &curve.program, 0., requested.clone())
-                        .is_some()
+                    geometry.maps_strict_candidate(lane, arrivals, &curve.program)
                 };
-                let pool = if let Some(pool) =
-                    search.external.as_mut().and_then(|pools| pools.remove(id))
-                {
+                let cached = search.external.as_mut().and_then(|pools| pools.remove(id));
+                let fresh = cached.is_none();
+                let mut pool = if let Some(pool) = cached {
                     pool
                 } else if geometry.enable_shape || search.external.is_some() {
                     geom::recovery::external::candidates_with_shape_recovery(
@@ -374,6 +372,10 @@ fn select_component<'a>(
                         station,
                     )?
                 };
+                // 新生成的池在这里按实际切点筛选并调整一次；取回的整池已经处理过。
+                if fresh {
+                    geometry.settle_strict_candidates(lane, arrivals, &mut pool.candidates);
+                }
                 // 外边生成内部已先搜原拟合，再用同一份预算补审 500 mm。
                 // 严格赋值只接收原拟合项，下一轮直接取出整池，不再生成该边。
                 let pool = if !geometry.enable_shape
@@ -869,24 +871,6 @@ fn select_pairings<'a, T>(
     }
 }
 
-fn arrival_fractions<'a>(
-    lane: &'a crate::output::model::LaneEdge,
-    arrivals: &'a Arrivals,
-) -> impl Iterator<Item = f64> + 'a {
-    lane.road
-        .as_ref()
-        .filter(|_| lane.passenger.allowed)
-        .and_then(|road| arrivals.roads.get(road))
-        .into_iter()
-        .flat_map(|r| {
-            r.vehicles_at
-                .range(1..)
-                .map(|(&mm, _)| f64::from(mm) / 1_000.)
-        })
-        .take_while(|&m| m < lane.length)
-        .map(|m| m / lane.length)
-}
-
 // 两端都在相邻路幅附近的独立外边必须唯一。构造时使用该邻边的真实切口。
 fn fixed_neighbor(
     geometry: EdgeGeometry<'_>,
@@ -925,7 +909,7 @@ fn fixed_neighbor(
         geometry.curves.get(other.id.as_str())?,
         &geometry.repair(&other.id).ok()?.program,
         radius,
-        arrival_fractions(other, arrivals),
+        geometry.arrival_requests(other, arrivals).into_iter(),
     )
 }
 

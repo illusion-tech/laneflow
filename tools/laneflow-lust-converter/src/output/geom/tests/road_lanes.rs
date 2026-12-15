@@ -112,23 +112,29 @@ fn a_turn_within_the_joint_limit_keeps_the_source_vertex() {
 }
 
 #[test]
-fn a_gentle_turn_gets_an_arc_long_enough_to_emit() {
-    // 3° 的折点按 5 m 半径只有 0.26 m 弧长，分不出三段规范弦；半径放大到约 6.1 m。
+fn a_gentle_turn_is_rounded_as_widely_as_its_chords_and_deviation_allow() {
     let turn = 3.0_f64.to_radians();
-    let points = [
-        pt(0.0, 0.0),
-        pt(50.0, 0.0),
-        pt(50.0 + 50.0 * turn.cos(), 50.0 * turn.sin()),
-    ];
-    let emitted = road(&points);
-    assert_eq!(emitted.len(), 6, "two chords and three arc pieces");
-    let radius = 3.0 * ROAD_FILLET_PIECE_METERS / turn;
-    assert!((radius - road_fillet_radius_cap(turn)).abs() < 1e-12);
-    let cutback = radius * (turn * 0.5).tan();
-    for &p in &emitted {
-        let lateral = distance_to_polyline(p, &points);
-        assert!(lateral <= radius * (1.0 - (turn * 0.5).cos()) + 1e-9);
-        assert!(norm(sub(p, points[1])) <= cutback + 1e-6 || lateral < 1e-9);
+    let corner = |chord: f64| {
+        [
+            pt(0.0, 0.0),
+            pt(chord, 0.0),
+            pt(chord + chord * turn.cos(), chord * turn.sin()),
+        ]
+    };
+    // 相邻弦长 50 m：半径约 102 m，折点处离来源 35 mm，采样成直线段后至多再多出一个矢高。
+    // 相邻弦长 1 m：回切 0.45 m 先到上限，半径约 17 m，偏离更小。
+    for (chord, cutback, deviation) in [(50.0, 2.674, 0.035), (1.0, 0.45, 0.0059)] {
+        let points = corner(chord);
+        let emitted = road(&points);
+        assert_eq!(emitted.len(), 6, "two chords and three arc pieces");
+        for end in [emitted[1], emitted[4]] {
+            assert!((norm(sub(end, points[1])) - cutback).abs() < 1e-3);
+        }
+        for &p in &emitted {
+            assert!(distance_to_polyline(p, &points) <= deviation + 1e-4);
+        }
+        let cut = distance_to_polyline(points[1], &emitted);
+        assert!((deviation - 1e-4..=deviation + SAMPLE_MAX_SAGITTA_METERS).contains(&cut));
     }
 }
 
