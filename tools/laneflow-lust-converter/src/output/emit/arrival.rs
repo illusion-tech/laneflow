@@ -761,6 +761,27 @@ impl StationMap {
             },
         )
     }
+
+    /// 严格恢复候选的站位对应。与 [`Self::locate`] 用同一套共同点分段对应，但整条车道上
+    /// 对应点之间的距离都计入上限，而不只是到达点：候选离开了发射规则，沿线也须贴近来源。
+    pub(super) fn locate_along(
+        spatial: &SpatialEdge,
+        alignment: &re::RoadEditingCurveProgram,
+        offset: f64,
+    ) -> Option<Self> {
+        let frames = Frames::of(spatial, alignment, offset)?;
+        let anchors = frames.anchors()?;
+        let deviation = frames.deviation(&anchors, None)?;
+        let error = deviation + frames.quantization;
+        (error <= GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()).then_some(
+            Self {
+                length: frames.length,
+                error,
+                anchors,
+                knots: frames.knots,
+            },
+        )
+    }
 }
 
 impl Frames {
@@ -829,6 +850,145 @@ mod tests {
     use laneflow_compiler::GeometryDirectionProfile;
     use laneflow_static_network::SpatialBuildOption;
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn an_arrival_at_a_corner_the_fillet_leaves_by_more_than_50_mm_needs_a_closer_program() {
+        // 两侧各 50 m、转角 15.7°。发射规则把圆弧分成 14 段，半径约 5.42 m，圆弧在折点处
+        // 离来源约 51 mm：到达点正在折点上时，原程序上建立不了站位对应。
+        let bend = 15.7_f64.to_radians();
+        let points = [
+            [0., 0., 0.],
+            [50., 0., 0.],
+            [50. + 50. * bend.cos(), 0., 50. * bend.sin()],
+        ];
+        let source = spatial(&points);
+        let native = repair_curve(&points, Corners::Rounded, None, None, None, None).unwrap();
+        assert!(StationMap::locate(&source, &native.program, 0., vec![0.5]).is_none());
+        // 圆弧之外的到达点不受影响。
+        assert!(StationMap::locate(&source, &native.program, 0., vec![0.25, 0.75]).is_some());
+        // 严格候选在折点处离来源不到 50 mm，整条车道也在 50 mm 以内。
+        let pool = crate::output::geom::recovery::external::candidates_for_profile(
+            &source,
+            [None, None],
+            GeometryDirectionProfile::Balanced2Deg,
+            std::iter::once(0.5),
+            |candidate| StationMap::locate_along(&source, &candidate.program, 0.).is_some(),
+        )
+        .unwrap();
+        assert!(!pool.candidates.is_empty());
+        for candidate in &pool.candidates {
+            let program = &candidate.repaired.program;
+            assert!(StationMap::locate(&source, program, 0., vec![0.5]).is_some());
+        }
+    }
+
+    #[test]
+    fn a_candidate_is_judged_by_the_cuts_the_formal_mapping_makes() {
+        // 20 m 的车道按 0°、14°、28° 依次走 15.557、0.930、3.513 m，首段在 2、4、6、8 m
+        // 有共线点。候选在两个折点各用 8 根 102 mm 的弦相切，第一个相切点在 15.146942 m。
+        let leg = |degrees: f64, meters: f64| {
+            let angle = degrees.to_radians();
+            [meters * angle.cos(), 0., meters * angle.sin()]
+        };
+        let add = |a: Point, b: Point| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        let corners = [[15.557, 0., 0.], add([15.557, 0., 0.], leg(14., 0.930))];
+        let end = add(corners[1], leg(28., 3.513));
+        let mut source = vec![[0.; 3]];
+        source.extend([2., 4., 6., 8.].map(|x| [x, 0., 0.]));
+        source.extend([corners[0], corners[1], end]);
+
+        let cutback = 0.102 / (2. * 0.875_f64.to_radians().sin()) * 7_f64.to_radians().tan();
+        assert!((15.557 - cutback - 15.146_942).abs() < 1e-6);
+        let mut candidate = source[..5].to_vec();
+        for (corner, heading) in corners.iter().zip([0., 14.]) {
+            let mut point = add(*corner, leg(heading + 180., cutback));
+            candidate.push(point);
+            for chord in 0..8 {
+                point = add(point, leg(heading + 1.75 * (f64::from(chord) + 0.5), 0.102));
+                candidate.push(point);
+            }
+        }
+        candidate.push(end);
+        let program = re::RoadEditingCurveProgram::try_new(
+            re::RoadEditingPoint3::try_new(0., 0., 0.).unwrap(),
+            candidate[1..]
+                .iter()
+                .map(|p| {
+                    re::RoadEditingCurveSegment::line(
+                        re::RoadEditingPoint3::try_new(p[0], p[1], p[2]).unwrap(),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+        let length: f64 = candidate.windows(2).map(|w| distance(w[0], w[1])).sum();
+
+        // 车辆到达 15.050 m。按来源比例乘候选全长估算时，切点离第一个相切点 103.137 mm。
+        let request = 15.050 / 20.;
+        let estimated = 15.557 - cutback - request * length;
+        assert!((estimated - 0.103_137).abs() < 1e-6, "{estimated}");
+        // 正式对应以第一个相切点为共同点，切点在 15.050 m，离它只有 96.942 mm。
+        let source = spatial(&source);
+        let map = StationMap::locate(&source, &program, 0., vec![request]).unwrap();
+        let station = map.station(request);
+        assert!((station - 15.050).abs() < 1e-9, "{station}");
+        assert!((15.557 - cutback - station - 0.096_942).abs() < 1e-6);
+        // 候选资格按正式对应的切点判定：这个候选切出不足 100 mm 的线段，不得入选。
+        assert!(!crate::output::geom::recovery::arrival::cuts_clear(
+            &program,
+            &[station]
+        ));
+        // 入选前的调整与发射规则是同一项。5° 档下它把 15.050 m 设为折点并移去相切点，
+        // 调整后的程序切点合格、整条车道仍在 50 mm 内；2° 档下移去相切点后的转角不合格，
+        // 不调整，这个候选不入选。
+        let stations = |program: &re::RoadEditingCurveProgram| {
+            let map = StationMap::locate(&source, program, 0., vec![request])?;
+            Some(vec![map.station(request)])
+        };
+        let adjust = |profile| {
+            crate::output::geom::recovery::arrival::station_knots(&program, profile, stations)
+                .unwrap()
+        };
+        assert!(adjust(GeometryDirectionProfile::Balanced2Deg).is_none());
+        let adjusted = adjust(GeometryDirectionProfile::Compact5Deg).unwrap();
+        let cut = stations(&adjusted.program).unwrap();
+        assert!((cut[0] - 15.050).abs() < 1e-9);
+        assert!(crate::output::geom::recovery::arrival::cuts_clear(
+            &adjusted.program,
+            &cut
+        ));
+        assert!(StationMap::locate_along(&source, &adjusted.program, 0.).is_some());
+        let knots = crate::output::geom::recovery::line_points(&adjusted.program).unwrap();
+        assert!((knots[5][0] - 15.050).abs() < 1e-9 && knots[6][0] > 15.2);
+        // 到达 14.9 m 时切点离相切点 247 mm，同一候选合格。
+        let request = 14.9 / 20.;
+        let map = StationMap::locate(&source, &program, 0., vec![request]).unwrap();
+        assert!(crate::output::geom::recovery::arrival::cuts_clear(
+            &program,
+            &[map.station(request)]
+        ));
+    }
+
+    #[test]
+    fn requests_outside_the_retained_interval_are_not_arrival_points() {
+        // 120 m 的保留区间取自原车道的 20 m 到 140 m。到达请求按原车道的绝对站位给出。
+        let requests: BTreeMap<u32, Vec<String>> =
+            [10_000, 20_000, 25_151, 68_787, 139_000, 140_000]
+                .into_iter()
+                .map(|mm| (mm, Vec::new()))
+                .collect();
+        // 10 m 已被裁去；20 m 是保留段的起点，那里是接缝，不再切一次；140 m 是末端。
+        // 其余三个按保留段内的位置换算：68.787 m 是保留段的 48.787 m。
+        assert_eq!(
+            arrival_fractions(&requests, [20., 140.]),
+            [25.151, 68.787, 139.].map(|station| (station - 20.) / 120.)
+        );
+        // 不裁剪时起点的请求仍然排除末端。
+        assert_eq!(
+            arrival_fractions(&requests, [0., 140.]).len(),
+            requests.len() - 1
+        );
+    }
 
     fn spatial(points: &[[f64; 3]]) -> SpatialEdge {
         SpatialEdge {

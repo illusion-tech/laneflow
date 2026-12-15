@@ -34,9 +34,13 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
     let slope = 3.6_f64.to_radians().tan();
     // C_0 的 18° 折点正在到达位置上。按常规半径倒圆后，圆弧离折点约 62 mm，超出到达点的
     // 50 mm 上限，原程序上建立不了站位对应；半径更小的严格候选离折点不到 40 mm。
+    // 折点之前另有五个共线点。5.05 m 的共线点离 5.151 m 的到达位置 101 mm，不足发射规则
+    // 给切点留的 102 mm：候选在入选前按同一项调整，把到达站位设为折点并移去这个
+    // 共线点。登记、发射和读回用的都是调整后的程序。
     let bend = 18_f64.to_radians();
     let corner = 48.787;
     let after_bend = |meters: f64| [corner + meters * bend.cos(), 0., meters * bend.sin()];
+    let collinear = [5.05, 10., 20., 30., 40.].map(|x| [x, 0., 0.]);
     let lanes = [
         (
             "sumo:A_0",
@@ -47,7 +51,10 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
         (
             "sumo:C_0",
             Some("C"),
-            vec![[0.; 3], [corner, 0., 0.], after_bend(120. - corner)],
+            std::iter::once([0.; 3])
+                .chain(collinear)
+                .chain([[corner, 0., 0.], after_bend(120. - corner)])
+                .collect(),
         ),
     ];
     let profiles = VehicleProfiles::explicit_xml(include_str!(
@@ -129,8 +136,14 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
     assert_eq!(f64::from(local_position), corner * 1_000.);
     let position = local_position + removed_mm;
     let length_mm = 120_000 + removed_mm;
-    let mut expected = vec![position];
-    let mut requests = BTreeMap::from([(position, vec![vehicle.to_owned()])]);
+    let beside_knot = "veh-650";
+    let beside_knot_mm = station_mm(arrival_key(beside_knot), 120_000).unwrap();
+    assert_eq!(beside_knot_mm, 5_151);
+    let mut expected = vec![beside_knot_mm + removed_mm, position];
+    let mut requests = BTreeMap::from([
+        (beside_knot_mm + removed_mm, vec![beside_knot.to_owned()]),
+        (position, vec![vehicle.to_owned()]),
+    ]);
     let lane_id = "sumo:C_0";
     let mut source_parts = BTreeMap::new();
     let mut original_arrival_geometry = BTreeMap::new();
@@ -188,17 +201,41 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
             },
         )
     };
-    // 不选用恢复程序时，这条车道不提供到达位置。
-    let (baseline, baseline_cuts) = compile(None).unwrap();
-    assert!(baseline_cuts.lane(lane_id).is_empty());
-    let baseline =
-        crate::convert::routes::compiled::checked_revision(&baseline.network_lfca).unwrap();
-    let key = cut_key("C_0", position);
-    assert!(edge_ordinal(&baseline, &key).is_none());
+    // 按发射规则得到的原程序在 18° 折点处的到达位置上建立不了站位对应。
+    let native = geom::repair_curve(
+        &spatial.edges[2].centerline.points,
+        geom::Corners::Rounded,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let interval = [
+        f64::from(removed_mm) / 1_000.,
+        f64::from(length_mm) / 1_000.,
+    ];
+    let fractions = arrival::arrival_fractions(&arrivals.roads["C"].vehicles_at, interval);
+    assert_eq!(fractions.len(), expected.len());
+    assert!(
+        arrival::StationMap::locate(&spatial.edges[2], &native.program, 0., fractions).is_none()
+    );
 
     let mut selected = Programs::new();
     let (artifacts, cuts) = compile(Some(&mut selected)).unwrap();
     assert!(selected.contains_key(lane_id));
+    // 选定的程序已经调整过：到达站位是折点，5.05 m 的共线点已移去。发射不再改动它。
+    let chosen = geom::recovery::line_points(&selected[lane_id].repaired.program).unwrap();
+    let has_knot = |x: f64| chosen.iter().any(|p| (p[0] - x).hypot(p[2]) < 1e-6);
+    assert!(has_knot(5.151) && !has_knot(5.05) && has_knot(10.));
+    assert_eq!(
+        artifacts.geometry_recovery.keys().collect::<Vec<_>>(),
+        [lane_id]
+    );
+    // 不带入已选程序的调用也按同一规则选定。
+    let (again, again_cuts) = compile(None).unwrap();
+    assert_eq!(again.network_lfca, artifacts.network_lfca);
+    assert!(again_cuts.lane(lane_id) == cuts.lane(lane_id));
     let rows = cuts.lane(lane_id);
     assert!(rows.iter().all(|cut| cut.is_arrival));
     assert_eq!(

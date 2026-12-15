@@ -257,16 +257,15 @@ fn compile_network_lfca_inner(
         direction,
     };
     if report.is_none() && !arrivals.roads.is_empty() {
-        if let Some(selected) = arrival_selection {
-            return arrival_recovery::compile_regeneration(
-                traffic,
-                geometry,
-                internal_lanes,
-                arrivals,
-                selected,
-            );
-        }
-        return arrival_recovery::compile(traffic, geometry, &[], internal_lanes, arrivals);
+        let mut local = arrival_recovery::Programs::new();
+        return arrival_recovery::compile(
+            traffic,
+            geometry,
+            &[],
+            internal_lanes,
+            arrivals,
+            arrival_selection.unwrap_or(&mut local),
+        );
     }
     let weld_records = report.as_ref().map_or(&[][..], |r| r.weld_records);
     compile_graph(
@@ -449,7 +448,9 @@ fn compile_graph(
         RecoveryMode::Recheck { active, .. } => (*active).clone(),
         _ => BTreeSet::new(),
     };
+    // 已选定的到达候选要从制品读回发布几何，逐条核对。
     let spatial = if has_external_repair
+        || has_arrival_repair
         || has_shape_repair
         || !strict.is_empty()
         || geometry.regeneration.is_some()
@@ -815,26 +816,117 @@ impl<'a> EdgeGeometry<'a> {
         )
     }
 
-    /// 车道的发射程序。有到达请求的外部车道，在 [`Self::repair`] 的结果上把紧邻折点的
-    /// 到达站位设为折点；站位建立不了对应或调整不成立时保持原程序。
+    /// 车道的发射程序。有到达请求的外部车道，在原程序上把紧邻折点的到达站位设为折点；
+    /// 站位建立不了对应或调整不成立时保持原程序。
+    ///
+    /// 重新生成方案批准的程序和已选定的恢复程序在登记前已经按同一套站位核对过，
+    /// 这里原样取用：选定、试编、发射和读回用的是同一份程序。
     fn program(&self, lane: &LaneEdge, arrivals: &Arrivals) -> Result<geom::RepairedCurve> {
         let base = self.repair(&lane.id)?;
-        let Some(road) = lane.road.as_ref().and_then(|road| arrivals.roads.get(road)) else {
-            return Ok(base);
-        };
-        let Some(spatial) = self.curves.get(lane.id.as_str()) else {
-            return Ok(base);
-        };
-        let requested = arrival::arrival_fractions(&road.vehicles_at, self.source_interval(lane));
-        if !lane.passenger.allowed || requested.is_empty() {
+        let registered = self
+            .regeneration
+            .is_some_and(|plan| plan.curves.contains_key(&lane.id))
+            || self
+                .arrival_programs
+                .is_some_and(|plan| plan.selected.contains_key(&lane.id));
+        if registered {
             return Ok(base);
         }
         let adjusted =
             geom::recovery::arrival::station_knots(&base.program, self.direction, |program| {
-                let map = arrival::StationMap::locate(spatial, program, 0., requested.clone())?;
-                Some(requested.iter().map(|&f| map.station(f)).collect())
+                self.arrival_stations(lane, arrivals, program)
+                    .filter(|stations| !stations.is_empty())
             })?;
         Ok(adjusted.unwrap_or(base))
+    }
+
+    /// 一条车道在保留区间内的到达请求，以来源比例表示，按站位升序。
+    fn arrival_requests(&self, lane: &LaneEdge, arrivals: &Arrivals) -> Vec<f64> {
+        lane.road
+            .as_ref()
+            .filter(|_| lane.passenger.allowed)
+            .and_then(|road| arrivals.roads.get(road))
+            .map(|road| arrival::arrival_fractions(&road.vehicles_at, self.source_interval(lane)))
+            .unwrap_or_default()
+    }
+
+    /// 一个程序上全部到达切点的站位（吸附到折点之前），与切点登记用同一套对应关系。
+    /// 车道没有到达请求时为空；程序在到达点上建立不了对应时为 `None`。
+    fn arrival_stations(
+        &self,
+        lane: &LaneEdge,
+        arrivals: &Arrivals,
+        program: &re::RoadEditingCurveProgram,
+    ) -> Option<Vec<f64>> {
+        let requested = self.arrival_requests(lane, arrivals);
+        if requested.is_empty() {
+            return Some(Vec::new());
+        }
+        let spatial = self.curves.get(lane.id.as_str())?;
+        let map = arrival::StationMap::locate(spatial, program, 0., requested.clone())?;
+        Some(requested.iter().map(|&f| map.station(f)).collect())
+    }
+
+    /// 严格恢复候选在生成阶段的位置资格，所有候选生成方式共用：整条车道按共同点分段
+    /// 对应后离来源至多 50 mm，并且每个到达点上都能建立对应。
+    ///
+    /// 切点切出的线段是否合法不在这里判定：生成器自己的到达调整要从切点尚不合法的候选
+    /// 出发。生成结束后由 [`Self::settle_strict_candidates`] 按实际切点筛选。
+    fn maps_strict_candidate(
+        &self,
+        lane: &LaneEdge,
+        arrivals: &Arrivals,
+        program: &re::RoadEditingCurveProgram,
+    ) -> bool {
+        self.curves.get(lane.id.as_str()).is_some_and(|spatial| {
+            arrival::StationMap::locate_along(spatial, program, 0.).is_some()
+        }) && self.arrival_stations(lane, arrivals, program).is_some()
+    }
+
+    /// 严格恢复候选入选前的站位调整和资格判定，所有候选生成方式共用。
+    ///
+    /// 到达站位紧邻折点时，按发射规则的同一项调整把站位设为折点
+    /// （[`geom::recovery::arrival::station_knots`]）。调整后的程序须整条车道按共同点
+    /// 分段对应后离来源至多 50 mm，并且每个到达切点切出的线段都长于规范下限。登记、
+    /// 试编、发射和读回用的都是调整后的程序，[`Self::program`] 不再改动它。
+    fn settle_strict_candidate(
+        &self,
+        lane: &LaneEdge,
+        arrivals: &Arrivals,
+        candidate: &geom::RepairedCurve,
+    ) -> Option<geom::RepairedCurve> {
+        let spatial = self.curves.get(lane.id.as_str())?;
+        let adjusted =
+            geom::recovery::arrival::station_knots(&candidate.program, self.direction, |program| {
+                self.arrival_stations(lane, arrivals, program)
+                    .filter(|stations| !stations.is_empty())
+            })
+            .ok()?;
+        let settled = adjusted.unwrap_or_else(|| candidate.clone());
+        arrival::StationMap::locate_along(spatial, &settled.program, 0.)?;
+        self.arrival_stations(lane, arrivals, &settled.program)
+            .is_some_and(|stations| {
+                geom::recovery::arrival::cuts_clear(&settled.program, &stations)
+            })
+            .then_some(settled)
+    }
+
+    /// 生成结束后按实际切点筛选候选池：严格候选换成调整后的程序，调整后切点仍不合法的
+    /// 移出。500 mm 来源偏差的候选有自己的配对和切点处理，不在这里改动。
+    fn settle_strict_candidates(
+        &self,
+        lane: &LaneEdge,
+        arrivals: &Arrivals,
+        candidates: &mut Vec<geom::recovery::Candidate>,
+    ) {
+        candidates.retain_mut(|candidate| {
+            if candidate.observation.source_deviation.is_some() {
+                return true;
+            }
+            self.settle_strict_candidate(lane, arrivals, &candidate.repaired)
+                .map(|settled| candidate.repaired = settled)
+                .is_some()
+        });
     }
 }
 
