@@ -91,16 +91,20 @@ git config --bool --get laneflow.telemetry.enabled
    `https://github.com/illusion-tech/laneflow-agent-runs`，或按开发人员指定的路径初始化。
    数据仓须含数据集声明 `data/v1/datasets.json`；公开数据仓已声明 `laneflow` 数据集，
    自建的数据仓由其维护者写入同样的声明。
-3. **写入配置**（`~/.config/art/config.json`，不在仓库内）：
+3. **绑定数据仓**。将已获准使用、核实过的业务仓外数据仓根目录绝对路径保存为 `$data`。
+   `--repo laneflow` 只选择数据集。非空 `ART_DATA_REPO` 优先于已保存的默认路径，
+   显式 `--data-repo "$data"` 又优先于环境变量。即使已初始化，也要对读取或写入
+   数据仓的命令显式指定两项。只有需要保存默认值时才执行 `art init`。
 
    ```powershell
-   art init --data-repo <telemetry-root> --repo laneflow
+   art init --repo laneflow --data-repo "$data"
    git config laneflow.telemetry.enabled true
    git config laneflow.telemetry.publish <pr|push|local>
    ```
 
-4. **确认就绪**：`art validate` 与 `art --json run status` 均成功。发布方式为 `pr` 时，
-   `gh auth status --hostname github.com` 也须成功。
+4. **确认就绪**。运行 `art --repo laneflow --data-repo "$data" validate` 与第 3.2 节的
+   `run status`，确认均成功。发布方式为 `pr` 时，`gh auth status --hostname github.com`
+   也须成功。
 
 某一步因网络、权限等原因无法完成时，说明阻塞点与原因，继续主工作。遥测从不阻断
 主仓开发。
@@ -140,22 +144,22 @@ Run 结束后不再续写；之后再处理同一工作项，开新 Run。
    `supported: false` 时转第 4 节，跳过来源选择和预览。未登记或拼写不规范时按提交规范
    §6 核对，工具过旧或查询失败时按第 2 节处理，均不据此建单。
    `supported: true` 只说明本机工具支持读取某些格式，不会查找文件或证明日志可用。
-2. **保存采集起点**。按实际格式选择 `sources` 中的一项，结合 `required_args`、
-   `ranges`、`guidance` 和[对应来源说明][art-ingestion]，在 `run start` 前保存
-   本 Run 首个请求在来源中的位置。执行 `run start` 的请求本身已属本 Run，不能
-   拿 `started_at_ms` 代替起点。只访问已获准且核实属于当前执行框架会话的文件。
+2. **保存采集起点**。先按第 3.5 节核实读取授权。按实际格式选择 `sources` 中的一项，
+   结合 `required_args`、`ranges`、`guidance` 和[对应来源说明][art-ingestion]，
+   在 `run start` 前保存本 Run 首个请求在来源中的位置。执行 `run start` 的请求已属
+   本 Run，不能拿 `started_at_ms` 代替起点。只访问已获准且核实属于本会话的文件。
    文件不可用时跳过预览和导入，记录缺口，不借用其他会话。
 3. **预览并核对版本**。可在启动 Run 前按第 3.5 节预览已核实的区间。按来源的
    `version_source` 和 `identity.harness_version` 核对本会话引擎版本。值为
    `null` 时查看 `identity.version_reason`，无可靠证据就省略 `--harness-version`，
    不用客户端、另装的 CLI 或协议版本代填。
-4. **启动**。先核对所在工作树和数据仓，`active` 为 `null` 时才启动，保存返回的
-   `run_id`。已有活跃 Run 时核对身份与工作项，有冲突就停止遥测操作。
-   开工时已知的每个工作项各给一个 `--task`。
+4. **启动**。只获准预览时不启动 Run。获准采集后，核对所在工作树与第 2 节的
+   `$data`。`active` 为 `null` 时才启动，保存返回的 `run_id`。已有活跃 Run 时核对
+   数据仓、身份与工作项，有冲突就停止遥测操作。每个已知工作项各给一个 `--task`。
 
    ```powershell
-   art --json run status
-   art --json run start --task gh:illusion-tech/laneflow#<issue> [--task gh:illusion-tech/laneflow#<issue> ...] --role <implementation|review|research|verification|triage> --harness <harness_id> [--harness-version <version>]
+   art --json --repo laneflow --data-repo "$data" run status
+   art --json --repo laneflow --data-repo "$data" run start --task gh:illusion-tech/laneflow#<issue> [--task gh:illusion-tech/laneflow#<issue> ...] --role <implementation|review|research|verification|triage> --harness <harness_id> [--harness-version <version>]
    ```
 
    开工时还没有对应的 Issue 时，可以先不带 `--task` 启动，按第 3.3 节补充关联。
@@ -169,7 +173,7 @@ Run 结束后不再续写；之后再处理同一工作项，开新 Run。
   加入新的工作项时同样补充：
 
   ```powershell
-  art --json run link-task --task gh:illusion-tech/laneflow#<issue>
+  art --json --repo laneflow --data-repo "$data" run link-task --task gh:illusion-tech/laneflow#<issue>
   ```
 
 - 关联只增不删；Run 结束后不能再补充。
@@ -189,16 +193,23 @@ Refs: #<issue>
 ```
 
 ```powershell
-art --json run link-commit
+art --json --repo laneflow --data-repo "$data" run link-commit
 ```
 
 rebase 后提交 ID 改变时，对新提交再关联一次。
 
 ### 3.5 导入与收尾
 
-**先确定可读范围。** 只获准访问已知文件时直接用 `--file`。只有已独立核实原生会话
-ID、获准读取指定目录内的候选日志，且第 3.2 节所选来源的 `locate.supported` 为
-`true` 时，才可按[桌面会话定位][art-locating]查询。启用遥测本身不授予目录读取权限。
+**先核对来源会读取哪些文件。** 启用遥测不授予目录读取权限。区间只限制选取的记录，
+预览也可能读取文件前缀。
+
+- **已知文件**。用 `--file` 跳过目录搜索。MiniMax Code 预览和导入都会尝试读取
+  `messages.jsonl` 解析到的实际路径旁的 `manifest.json`，即使指定 `--source-anchor`
+  也会核对清单中的 `sessionId`。须先确认两者都在授权范围内。只获准读日志正文时，
+  跳过该来源的定位、预览和导入。已启动的 Run 按实际缺口以 `partial` 收尾。
+- **目录定位**。仅当已独立核实原生会话 ID、来源的 `locate.supported` 为 `true`，
+  且获准枚举指定目录并读取候选日志时，才按[桌面会话定位][art-locating]查询。
+  MiniMax Code 还须获准读取所有候选会话的相邻清单，包括最终未匹配的候选。
 
 MiniMax Code、Codex Desktop、Claude Code Desktop 分别按来源说明确定根目录和
 区间。对唯一匹配，把 `art --json ingest locate --local` 的结果直接交给
@@ -206,8 +217,8 @@ MiniMax Code、Codex Desktop、Claude Code Desktop 分别按来源说明确定�
 定位时指定来源，预览时给出本 Run 的区间。无匹配、多份副本或凭据失效时先复核，
 不选最新文件、不扩大目录。本地定位结果含路径与绑定信息，不写进提交、Issue、PR 或数据仓。
 
-按[导入指南][art-ingestion]固定本 Run 的上下界。保留原文件及累计基线，区间预览
-也可能读取前缀。一个执行框架会话承载多个 Run 时，各区间不得重叠，不得整文件导入。
+按[导入指南][art-ingestion]固定本 Run 的上下界。保留原文件及累计基线。一个执行框架
+会话承载多个 Run 时，各区间不得重叠，不得整文件导入。
 
 下面两种预览展示不同的区间单位，按实际来源选用。
 
@@ -232,11 +243,13 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
    同一模型，未知文本可能被隐藏。各项请求数加 `identity.unattributed_requests` 应等于
    `requests`。单独核对 `usage_summaries`，不把汇总算作请求。
 3. 检查来源声明的 `pending_fields`、`incomplete_tail` 和 `gap_reasons`。文件增长后
-   重新预览最终区间。用 `art --json run status` 核实数据仓、活跃 Run 和工作项后，
-   用已核实的显式 `--file` 导入。`--located-stdin` 仅供预览，定位后须先用
-   `--file` 重做同范围预览并核对结果。只从文件预览命令中去掉 `inspect`，
-   保持适配器、文件、会话、执行 ID、上下界与选项一致。核对返回的 `run_id`、
-   `events_written` 和 `events_skipped_duplicate`。归属冲突时停止，不放宽范围。
+   重新预览最终区间。**只获准预览时到此停止，不写入 Run。**
+4. **获准导入后**，按第 3.2 节用 `run status` 核实数据仓、活跃 Run 和工作项。
+   `--located-stdin` 仅供预览。定位后须按上述读取权限用显式 `--file` 重做同范围预览，
+   核对结果一致。导入时从文件预览命令中去掉 `inspect`，加上
+   `--repo laneflow --data-repo "$data"`，保持适配器、文件、会话、执行 ID、上下界
+   与选项一致。核对 `run_id`、`events_written` 和 `events_skipped_duplicate`。
+   归属冲突时停止，不放宽范围。
 
 - **续接的执行框架会话**：Run 在上下文用尽后的续接执行框架会话中继续时，上一执行
   框架会话的文件按它自己的区间导入；新文件从它自己写入的首条提示开始。
@@ -253,40 +266,74 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
 
 ### 3.6 按需查询
 
-先核对数据仓、`--repo laneflow` 和缓存路径。报告可能重建旧版专用 SQLite 缓存
+按第 2 节核对 `$data` 和数据集，再核对缓存路径。报告可能重建旧版专用 SQLite 缓存
 （布局 22 升至 23）。无默认数据库时可用内存。已有配置时按[核对指南][art-reconciliation]
 为每次查询指定已核实、可丢弃的专用 `--db`，不指向源数据或共享数据库。
 
-给人看用默认 Pretty。Agent 快速浏览可用 `art --repo laneflow report task "$task" --compact`。
+给人看用默认 Pretty。Agent 快速浏览已核实的工作项 `$task` 时可用 Compact。
+
+```powershell
+art --repo laneflow --data-repo "$data" report task "$task" --compact
+```
+
 文本摘要只列代表 Run。核算用 `--json --minify`，与 `--json` 返回相同的完整查询结果。
 只查一个 Run、分析 Token 与时间、核对返工重试或比较工作项时，再读
 [报告选用与效率分析][report-guide]。无需为每次提交生成报告。
 
 ### 3.7 合并后回填与发布
 
-工作项的 PR 经 Merge Queue rebase 合入 `main` 后回填提交映射：
+**先保护已有映射。** ART 0.7.0 的 `sync pr` 会先替换记录，再返回核对结果，
+没有 `--dry-run`。即使退出码为 `0`，也可能写入 `main_oid = null`。
+
+1. 确认 PR 经 Merge Queue rebase 合入 `main`。在 LaneFlow 工作树中按
+   [归因契约][contract-mapping] §3.3 用完整 OID 固定最终入队的 `$prRange`（`base..pr_head`）
+   和实际合入的 `$mainRange`（`main_before..main_after`），排除相邻合并。核对两边
+   提交数相等且非零，按序逐条确认补丁唯一对应、完整消息和 `Agent-Run:` 一致。
+2. 写入前检查 `$data` 中的 `data/v1/repos/laneflow/prs/<分桶>/pr-<编号>.json`。
+   已有记录时保留原文，核实 `commit_mappings`、全部工作项和评审事实。以下示例用
+   `$pr` 表示 PR 编号，`$task` 表示工作项 ID。
+   多个工作项逐个传 `--task`。有证据时带上 `--rework-rounds` 和
+   `--first-review-passed`，重同步时也要传入所有已知值，省略会写成 `null`。
+3. **重同步先在副本试跑**，即使只补评审字段也一样。将完整数据（含未提交记录）
+   复制到获准使用的本机隔离目录 `$trial`，确认绝对路径与文件都独立于 `$data`。
+   范围存疑时也只在副本排查。
+
+   ```powershell
+   art --json --repo laneflow --data-repo "$trial" sync pr --pr "$pr" --pr-range "$prRange" --main-range "$mainRange" --task "$task"
+   ```
+
+4. 要求 `total_commits` 和 `resolved` 都等于预期提交数。读取返回的 `path` 所指记录，
+   按 `original_oid` 比对每个已有的非空 `main_oid`，并核对新映射与实际合入序列。
+   **核对失败就停止覆盖和发布**。即使数量相符，也不得丢失或改变已确认的映射和事实。
+   有歧义时检查 `unresolved_reason` 和两端历史，不猜填 SHA。
+5. 首次回填须已核实范围。重同步还须通过副本核对，并确认原记录自核对以来未变。
+   在同一业务工作树将上述命令的 `"$trial"` 换为 `"$data"`，保持其余参数一致。
+   按第 4 步复核实际记录，再按第 3.6 节核对缓存并执行
+   `art --repo laneflow --data-repo "$data" report doctor`。有异常时停止发布。
+
+没有 PR 时，先确认 Issue 关闭并核对已有记录，再用实际编号 `$issue` 执行
+`art --json --repo laneflow --data-repo "$data" sync task --issue "$issue" --task "$task"`。
+
+**发布前预览。** 用 `git config --get laneflow.telemetry.publish` 核对发布方式，
+未设置时询问并写入。`local` 不发布。其他方式先确认本机远端跟踪分支已更新，
+将选定的 `pr` 或 `push` 保存为 `$via`，预览全部待共享文件。
 
 ```powershell
-art sync pr --pr <pr_number> --pr-range <base>..<pr_head> --main-range <main_before>..<main_after> --task gh:illusion-tech/laneflow#<issue>
-art report doctor
+art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$via" --dry-run
 ```
-
-仅在有证据时为 `sync pr` 补充 `--rework-rounds`、`--first-review-passed`，重新同步时
-带上已知值。核对 `total_commits` 与预期一致，检查 `resolved` 和未解析原因。
-没有 PR 的工作项在确认 Issue 关闭后用 `art sync task`。按
-`git config --get laneflow.telemetry.publish` 选择发布方式（未设置时询问并写入）。
-`local` 不发布。其他方式先用相同工作项、`--via` 和 `--dry-run` 预览全部待共享文件。
-预览使用本机远端跟踪分支，先核对基线是否最新。
 
 按工作项发布会带上该工作项的可选关联文件 `links-<编号>.json`。共享前须确认
 数据仓的读取、校验和发布工具均已支持该格式，并另获共享授权。条件未满足时保留
 在本机，停止本次发布。只发布单个 Run 不含工作项关联文件，不以此绕过核对。
 
+核对预览内容并获准发布后，保持数据仓、数据集、工作项和发布方式与预览一致，
+只执行对应的一条命令。
+
 ```powershell
 # pr
-art --json publish --task gh:illusion-tech/laneflow#<issue> --via pr --auto-merge
+art --json --repo laneflow --data-repo "$data" publish --task "$task" --via pr --auto-merge
 # push
-art --json publish --task gh:illusion-tech/laneflow#<issue> --via push
+art --json --repo laneflow --data-repo "$data" publish --task "$task" --via push
 ```
 
 `art publish` 选出关联该工作项的全部 Run（包括同时关联其他工作项的
@@ -361,3 +408,4 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
 [art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/registry.md
 [art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
+[contract-mapping]: ../../../docs/design/agent-run-telemetry.md
