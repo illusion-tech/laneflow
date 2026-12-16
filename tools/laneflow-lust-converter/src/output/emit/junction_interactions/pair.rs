@@ -521,6 +521,78 @@ mod tests {
     }
 
     #[test]
+    fn contact_growth_is_judged_alike_wherever_the_network_lies() {
+        // 两条车道全长相互接触。发布时 `b` 中间插入两个点，弧长增加 1.465 mm；全部坐标
+        // 都能用 f32 精确表示，没有舍入误差。6 km 处 f32 的末位是 0.49 mm。
+        for east in [0., 6_000., 12_000.] {
+            let at = |points: &[[f64; 2]]| -> Vec<_> {
+                points.iter().map(|[x, z]| p(x + east, *z)).collect()
+            };
+            let a = at(&[[0., 0.], [1., 0.], [13., 0.], [14., 0.]]);
+            let b = at(&[[0., 3.], [1., 3.], [13., 3.], [14., 3.]]);
+            let longer = at(&[
+                [0., 3.],
+                [1., 3.],
+                [4., 3.046_875],
+                [10., 2.953_125],
+                [13., 3.],
+                [14., 3.],
+            ]);
+            assert!(longer.iter().flatten().all(|v| f64::from(*v as f32) == *v));
+            assert_eq!(
+                compare_contact([&a, &a], [&b, &longer]),
+                Err(PairRejection::Geometry(Rejection::NewOverlap)),
+                "{east}"
+            );
+            assert_eq!(compare_contact([&a, &a], [&longer, &b]), Ok(()), "{east}");
+        }
+    }
+
+    #[test]
+    fn rounding_published_coordinates_is_not_contact_growth() {
+        // 两条全长接触的车道，发布点列就是来源点列舍入到 f32。12 km 处各坐标的误差可达
+        // 0.49 mm，弧长随之增减，接触没有变化。
+        let mut longer = 0;
+        for k in 0..200 {
+            let [east, north] = [
+                12_000.013 + 0.037 * f64::from(k),
+                9_000.029 + 0.053 * f64::from(k),
+            ];
+            let line = |side: f64| {
+                [
+                    [0., 0.],
+                    [17.31, 0.4],
+                    [30.77, 2.9],
+                    [41.13, 2.1],
+                    [60.59, 7.3],
+                ]
+                .map(|[x, z]| p(x + east, z + north + side))
+            };
+            let rounded = |points: &[[f64; 3]]| -> Vec<_> {
+                points
+                    .iter()
+                    .map(|q| q.map(|v| f64::from(v as f32)))
+                    .collect()
+            };
+            let length = |points: &[[f64; 3]]| {
+                points
+                    .windows(2)
+                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
+                    .sum::<f64>()
+            };
+            let [a, b] = [line(0.), line(3.)];
+            let [a_published, b_published] = [rounded(&a), rounded(&b)];
+            longer += usize::from(length(&b_published) > length(&b) + 1e-4);
+            assert_eq!(
+                compare_contact([&a, &a_published], [&b, &b_published]),
+                Ok(()),
+                "{k}"
+            );
+        }
+        assert!(longer > 20, "{longer}");
+    }
+
+    #[test]
     fn unchanged_points_do_not_hide_wider_nominal_contact() {
         let a = [p(-8., 0.), p(0., 0.)];
         let crossing = [p(-3., -8.), p(-3., 8.)];
