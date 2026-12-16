@@ -393,6 +393,6 @@ git config core.hooksPath .githooks
 ```
 
 [conventional-commits]: https://www.conventionalcommits.org/zh-hans/v1.0.0/
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/docs/registry.md
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/registry.md
 [governance-skill]: ../../.agents/skills/laneflow-governance/SKILL.md
 [agent-run-telemetry]: ../design/agent-run-telemetry.md

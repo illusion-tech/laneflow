@@ -1,6 +1,6 @@
 ---
 name: laneflow-agent-telemetry
-description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查跨 worktree 的本地开关；开关未设置时说明并询问，同意后自主初始化；按契约划定 Agent 运行并关联工作项（开工、Agent-Run trailer、按区间导入、收尾、合并后回填，经 art publish 发布）；为无适配器的 Harness 建单跟踪。
+description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查跨 worktree 的本地开关；开关未设置时说明并询问，同意后自主初始化；按契约划定 Agent 运行并关联工作项（开工、Agent-Run trailer、按区间导入、收尾、核对 Token 与时间、合并后回填，经 art publish 发布）；为无适配器的 Harness 建单跟踪。
 ---
 
 # LaneFlow Agent 运行遥测（`art`）
@@ -8,8 +8,8 @@ description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查
 本 Skill 只写 LaneFlow 的约定和容易出错的要点。命令的完整参数与前置核对以 ART
 自带的 Skill 为准：
 
-- [ART Skill][art-skill]（面向 `art 0.6.0`）、[导入指南与来源索引][art-ingestion]、
-  [核对指南][art-reconciliation]
+- [ART Skill][art-skill]（面向 `art 0.7.0`）、[导入指南与来源索引][art-ingestion]、
+  [桌面会话定位][art-locating]、[核对指南][art-reconciliation]
 - `docs/design/agent-run-telemetry.md`：数据契约、Agent 运行的边界、工作项关联、
   `run_id` 语法、脱敏要求与仓库边界
 - `docs/reference/commit-convention.md` §6：`Harness:` / `Model:` / `Agent-Run:` 的顺序与格式
@@ -75,16 +75,16 @@ git config --bool --get laneflow.telemetry.enabled
 
 然后依次执行：
 
-1. **核对工具版本**。用 `art --version` 确认本机版本。下文命令需要 `0.6.0` 或
-   支持相同参数的更新版本。未安装或版本较旧时可安装已验收版本。已有旧版时，
-   可用 `--root` 单独安装并指定新程序路径，避免覆盖原有工具。
+1. **核对工具版本**。用 `art --version` 和子命令的 `--help` 确认能力。下文按
+   `art 0.7.0` 与同版 ART Skill 编写。安装时固定已验收版本。需要保留已有安装时，
+   用 `--root` 单独安装并指定新程序路径。
 
    ```powershell
-   cargo install agent-run-tracker --version '=0.6.0' --locked
+   cargo install agent-run-tracker --version '=0.7.0' --locked
    ```
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
-   [Release][art-release]。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.6.0` 标签
+   [Release][art-release]。须从核对过的提交构建时，按 [ART Skill][art-skill] 检出 `v0.7.0` 标签
    指向的提交再安装。`0.5` 起只读写 Schema 3：由 `0.4` 开始、尚未结束的 Run，先按
    [ART 的转换说明][art-schema-v3]转换为 Schema 3 再继续写入。
 2. **准备数据仓**：目录不存在时克隆
@@ -196,6 +196,16 @@ rebase 后提交 ID 改变时，对新提交再关联一次。
 
 ### 3.5 导入与收尾
 
+**先确定可读范围。** 只获准访问已知文件时直接用 `--file`。只有已独立核实原生会话
+ID、获准读取指定目录内的候选日志，且第 3.2 节所选来源的 `locate.supported` 为
+`true` 时，才可按[桌面会话定位][art-locating]查询。启用遥测本身不授予目录读取权限。
+
+MiniMax Code、Codex Desktop、Claude Code Desktop 分别按来源说明确定根目录和
+区间。对唯一匹配，把 `art --json ingest locate --local` 的结果直接交给
+`art --json ingest inspect <适配器> --located-stdin`。两端使用相同入口、根目录和会话 ID，
+定位时指定来源，预览时给出本 Run 的区间。无匹配、多份副本或凭据失效时先复核，
+不选最新文件、不扩大目录。本地定位结果含路径与绑定信息，不写进提交、Issue、PR 或数据仓。
+
 按[导入指南][art-ingestion]固定本 Run 的上下界。保留原文件及累计基线，区间预览
 也可能读取前缀。一个执行框架会话承载多个 Run 时，各区间不得重叠，不得整文件导入。
 
@@ -223,9 +233,10 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
    `requests`。单独核对 `usage_summaries`，不把汇总算作请求。
 3. 检查来源声明的 `pending_fields`、`incomplete_tail` 和 `gap_reasons`。文件增长后
    重新预览最终区间。用 `art --json run status` 核实数据仓、活跃 Run 和工作项后，
-   从对应预览命令中仅去掉 `inspect`，保持适配器、文件、会话、执行 ID、上下界与
-   选项一致。核对返回的 `run_id`、`events_written` 和 `events_skipped_duplicate`。
-   归属冲突时停止，重试也不得放宽范围。
+   用已核实的显式 `--file` 导入。`--located-stdin` 仅供预览，定位后须先用
+   `--file` 重做同范围预览并核对结果。只从文件预览命令中去掉 `inspect`，
+   保持适配器、文件、会话、执行 ID、上下界与选项一致。核对返回的 `run_id`、
+   `events_written` 和 `events_skipped_duplicate`。归属冲突时停止，不放宽范围。
 
 - **续接的执行框架会话**：Run 在上下文用尽后的续接执行框架会话中继续时，上一执行
   框架会话的文件按它自己的区间导入；新文件从它自己写入的首条提示开始。
@@ -240,7 +251,18 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
 失败、取消都要收尾。`art run end` 默认 `--completeness complete`，不会因缺少用量
 自动降级。仅在确认所有区间覆盖完整后使用 `complete`。
 
-### 3.6 合并后回填与发布
+### 3.6 按需查询
+
+先核对数据仓、`--repo laneflow` 和缓存路径。报告可能重建旧版专用 SQLite 缓存
+（布局 22 升至 23）。无默认数据库时可用内存。已有配置时按[核对指南][art-reconciliation]
+为每次查询指定已核实、可丢弃的专用 `--db`，不指向源数据或共享数据库。
+
+给人看用默认 Pretty。Agent 快速浏览可用 `art --repo laneflow report task "$task" --compact`。
+文本摘要只列代表 Run。核算用 `--json --minify`，与 `--json` 返回相同的完整查询结果。
+只查一个 Run、分析 Token 与时间、核对返工重试或比较工作项时，再读
+[报告选用与效率分析][report-guide]。无需为每次提交生成报告。
+
+### 3.7 合并后回填与发布
 
 工作项的 PR 经 Merge Queue rebase 合入 `main` 后回填提交映射：
 
@@ -249,9 +271,16 @@ art sync pr --pr <pr_number> --pr-range <base>..<pr_head> --main-range <main_bef
 art report doctor
 ```
 
-没有 PR 的工作项（如纯调研、评审）改用 `art sync task`。然后按
-`git config --get laneflow.telemetry.publish` 的发布方式发布该工作项（未设置时询问并
-写入）：
+仅在有证据时为 `sync pr` 补充 `--rework-rounds`、`--first-review-passed`，重新同步时
+带上已知值。核对 `total_commits` 与预期一致，检查 `resolved` 和未解析原因。
+没有 PR 的工作项在确认 Issue 关闭后用 `art sync task`。按
+`git config --get laneflow.telemetry.publish` 选择发布方式（未设置时询问并写入）。
+`local` 不发布。其他方式先用相同工作项、`--via` 和 `--dry-run` 预览全部待共享文件。
+预览使用本机远端跟踪分支，先核对基线是否最新。
+
+按工作项发布会带上该工作项的可选关联文件 `links-<编号>.json`。共享前须确认
+数据仓的读取、校验和发布工具均已支持该格式，并另获共享授权。条件未满足时保留
+在本机，停止本次发布。只发布单个 Run 不含工作项关联文件，不以此绕过核对。
 
 ```powershell
 # pr
@@ -260,8 +289,8 @@ art --json publish --task gh:illusion-tech/laneflow#<issue> --via pr --auto-merg
 art --json publish --task gh:illusion-tech/laneflow#<issue> --via push
 ```
 
-`local` 不发布。`art publish` 选出关联该工作项的全部 Run（包括同时关联其他工作项的
-Run）及其 PR、Task 记录，在临时 worktree 中对照数据仓的远端基线校验后提交，不改动
+`art publish` 选出关联该工作项的全部 Run（包括同时关联其他工作项的
+Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓的远端基线校验后提交，不改动
 数据仓的工作树；不要再在数据仓中手工建分支、暂存、提交或推送。关联多个工作项的 Run
 随每个工作项发布，与基线相同的文件不会重复发布。
 
@@ -320,13 +349,15 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
 - 不绕过 `art publish` 手工发布，不改写或删除已发布的记录。
 - 不把 `art` 的运行结果、覆盖率或发布状态作为 LaneFlow PR 或 Merge Queue 的阻断检查。
 
+[report-guide]: references/reports.md
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.6.0
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/SKILL.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/ingestion.md
-[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
-[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/skills/agent-run-tracker/references/reconciliation.md
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/docs/registry.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.6.0/docs/architecture.md#67-schema-version-and-existing-data
+[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.7.0
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/skills/agent-run-tracker/SKILL.md
+[art-locating]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/skills/agent-run-tracker/references/locating.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/skills/agent-run-tracker/references/ingestion.md
+[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
+[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/skills/agent-run-tracker/references/reconciliation.md
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/registry.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
