@@ -867,53 +867,21 @@ impl<'a> EdgeGeometry<'a> {
         Some(requested.iter().map(|&f| map.station(f)).collect())
     }
 
-    /// 严格恢复候选在生成阶段的位置资格，所有候选生成方式共用：整条车道按共同点分段
-    /// 对应后离来源至多 50 mm，并且每个到达点上都能建立对应。
+    /// 严格恢复候选的位置资格，所有候选生成方式共用：整条车道按共同点分段对应后离来源
+    /// 至多 50 mm，并且每个到达点上都能建立对应。合格时返回全部到达切点的站位。
     ///
     /// 切点切出的线段是否合法不在这里判定：生成器自己的到达调整要从切点尚不合法的候选
-    /// 出发。生成结束时由 [`Self::settle_strict_candidate`] 按实际切点定稿和筛选。
-    fn maps_strict_candidate(
+    /// 出发。生成器随后按这些站位给候选定稿；登记、试编、发射和读回用的都是定稿后的程序，
+    /// [`Self::program`] 不再改动它。
+    fn locate_strict_candidate(
         &self,
         lane: &LaneEdge,
         arrivals: &Arrivals,
         program: &re::RoadEditingCurveProgram,
-    ) -> bool {
-        self.curves.get(lane.id.as_str()).is_some_and(|spatial| {
-            arrival::StationMap::locate_along(spatial, program, 0.).is_some()
-        }) && self.arrival_stations(lane, arrivals, program).is_some()
-    }
-
-    /// 严格恢复候选入选前的站位调整和资格判定，所有候选生成方式共用。
-    ///
-    /// 到达站位紧邻折点时，按发射规则的同一项调整把站位设为折点
-    /// （[`geom::recovery::arrival::station_knots`]）。调整后的程序须整条车道按共同点
-    /// 分段对应后离来源至多 50 mm，并且每个到达切点切出的线段都长于规范下限。点列有变化
-    /// 时，生成器按定稿后的点列重新核验来源拟合并更新测量记录。登记、试编、发射和读回
-    /// 用的都是定稿后的程序，[`Self::program`] 不再改动它。
-    fn settle_strict_candidate(
-        &self,
-        lane: &LaneEdge,
-        arrivals: &Arrivals,
-        candidate: &geom::RepairedCurve,
-    ) -> geom::recovery::external::Settled {
-        use geom::recovery::{arrival::cuts_clear, external::Settled};
-        let qualified = |program: &re::RoadEditingCurveProgram| {
-            self.curves.get(lane.id.as_str()).is_some_and(|spatial| {
-                arrival::StationMap::locate_along(spatial, program, 0.).is_some()
-            }) && self
-                .arrival_stations(lane, arrivals, program)
-                .is_some_and(|stations| cuts_clear(program, &stations))
-        };
-        let adjusted =
-            geom::recovery::arrival::station_knots(&candidate.program, self.direction, |program| {
-                self.arrival_stations(lane, arrivals, program)
-                    .filter(|stations| !stations.is_empty())
-            });
-        match adjusted {
-            Ok(Some(settled)) if qualified(&settled.program) => Settled::Adjusted(settled),
-            Ok(None) if qualified(&candidate.program) => Settled::Unchanged,
-            _ => Settled::Rejected,
-        }
+    ) -> Option<Vec<f64>> {
+        let spatial = self.curves.get(lane.id.as_str())?;
+        arrival::StationMap::locate_along(spatial, program, 0.)?;
+        self.arrival_stations(lane, arrivals, program)
     }
 }
 

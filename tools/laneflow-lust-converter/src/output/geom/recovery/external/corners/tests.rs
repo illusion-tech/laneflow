@@ -24,8 +24,7 @@ fn half_depth_corner_can_pass_strict_station_fit_at_a_sharp_turn() {
         clamps,
         GeometryDirectionProfile::Compact5Deg,
         std::iter::empty(),
-        |_| true,
-        |_| Settled::Unchanged,
+        Placement::ANYWHERE,
     )
     .unwrap();
     let candidate = &pool.candidates[0];
@@ -61,8 +60,7 @@ fn compact_centered_steps_fit_two_opposing_corners_with_a_clamped_approach() {
             clamps,
             profile,
             std::iter::empty(),
-            |_| true,
-            |_| Settled::Unchanged,
+            Placement::ANYWHERE,
         )
         .unwrap()
         .candidates
@@ -260,9 +258,12 @@ fn shifted_and_reversed_source_bends_keep_both_welds_and_station_fit() {
         let run = || {
             let mut budget = Budget::default();
             let mut pool = Vec::new();
-            let mode = SearchMode::original(GeometryDirectionProfile::Balanced2Deg, &budget);
-            fill(&edge, clamps, p, &mut budget, &mut pool, &|_| true, mode);
-            pool.into_iter()
+            let direction = GeometryDirectionProfile::Balanced2Deg;
+            let mode = SearchMode::original(direction, &budget);
+            let placed = (Placement::ANYWHERE, direction);
+            fill(&edge, clamps, p, &mut budget, &mut pool, placed, mode);
+            finish(pool)
+                .into_iter()
                 .map(|c| {
                     let vertices = line_points(&c.repaired.program).unwrap();
                     assert_eq!(vertices.first(), p.first());
@@ -319,7 +320,7 @@ fn stopped_search_reserves_qualification_and_rejects_an_infeasible_reversal() {
         &edge.centerline.points,
         &mut budget,
         &mut pool,
-        &|_| true,
+        (Placement::ANYWHERE, GeometryDirectionProfile::Balanced2Deg),
         mode,
     );
     assert!(pool.is_empty());
@@ -460,10 +461,10 @@ fn expensive_neighbor_probes_leave_screened_shapes_for_review() {
             source,
             &mut budget,
             &mut pool,
-            &|_| true,
+            (Placement::ANYWHERE, GeometryDirectionProfile::Compact5Deg),
             mode,
         );
-        (pool, budget.stopped)
+        (finish(pool), budget.stopped)
     };
 
     let (baseline, stop) = run(&|| None);
@@ -487,7 +488,6 @@ fn continuous_proof_pays_for_anchors_without_a_second_station_mapping() {
     let mut budget = Budget::default();
     let reference = reference(&source, clamps, &mut budget).unwrap();
     let proof = shape_proof(&source, &source, &[[0.5; 2]], direction, &mut budget).unwrap();
-    let strict_station = |_: &RepairedCurve| false;
     for (deviation, expected) in [(None, false), (Some(proof), true)] {
         let result = qualify(
             &seed(source.to_vec()),
@@ -495,7 +495,7 @@ fn continuous_proof_pays_for_anchors_without_a_second_station_mapping() {
             clamps,
             &reference,
             &mut budget,
-            &strict_station,
+            (Placement::NOWHERE, direction),
             (direction, deviation),
         );
         assert_eq!(result.is_some(), expected);

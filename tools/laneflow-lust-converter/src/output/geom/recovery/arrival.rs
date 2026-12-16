@@ -62,6 +62,7 @@ fn long_enough(from: Vec3, to: Vec3, minimum: f64) -> bool {
 /// 不超过 [`REMOVED_KNOT_OFFSET_MAX_METERS`]。车道两端的位置不变，首末两条弦的方向
 /// 变化不超过 [`END_CHORD_TURN_MAX_RAD`]。`stations` 返回一个程序上全部到达切点的站位
 /// （吸附到折点之前），与切点登记用同一套对应关系；折点位置按它迭代到与站位重合。
+/// 返回调整后的程序时，最后一次调用 `stations` 用的就是这个程序。
 ///
 /// 车道两端不是可调整的折点。紧邻端点的站位按它切出的首末段量化后的长度判断：
 /// 长于规范下限时这个站位不需要调整，也不妨碍其他站位的调整；不长于下限时整条
@@ -69,7 +70,7 @@ fn long_enough(from: Vec3, to: Vec3, minimum: f64) -> bool {
 pub(in crate::output) fn station_knots(
     original: &re::RoadEditingCurveProgram,
     profile: GeometryDirectionProfile,
-    stations: impl Fn(&re::RoadEditingCurveProgram) -> Option<Vec<f64>>,
+    mut stations: impl FnMut(&re::RoadEditingCurveProgram) -> Option<Vec<f64>>,
 ) -> Result<Option<RepairedCurve>> {
     let Some(points) = line_points(original).filter(|p| p.len() >= 3) else {
         return Ok(None);

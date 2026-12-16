@@ -66,8 +66,10 @@ pub(super) fn qualify_unmapped(
         [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
         geometry.direction,
         fractions.iter().copied(),
-        |p| geometry.maps_strict_candidate(edge, arrivals, &p.program),
-        |p| geometry.settle_strict_candidate(edge, arrivals, p),
+        geom::recovery::external::Placement {
+            locate: &|curve| geometry.locate_strict_candidate(edge, arrivals, &curve.program),
+            stations: &|program| geometry.arrival_stations(edge, arrivals, program),
+        },
     )
     .ok()?;
     let mut trial = selected.clone();
