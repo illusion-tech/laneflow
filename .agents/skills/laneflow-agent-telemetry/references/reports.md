@@ -1,14 +1,18 @@
 # 报告选用与效率分析
 
-按[遥测 Skill][telemetry]先核对开关、数据仓和缓存。下例采用已配置的数据仓和内存
-缓存。`$task` 是已核实的工作项 ID（如 `gh:illusion-tech/laneflow#42`），`$run` 是完整
-Run ID。只选回答当前问题所需的查询。口径见[指标定义与可信度约束][contract]。
+按[遥测 Skill][telemetry]第 2、3.6 节先核对开关、目标和缓存。将获准查询的数据仓
+根目录绝对路径保存为 `$data`。即使多个仓都有 `laneflow` 数据集和相同工作项，也只查
+指定的仓。下例假设未配置默认数据库，使用内存缓存。若已有默认数据库，每条查询都加
+`--db "$cache"` 指定可重建的专用缓存。
+
+`$task` 是已核实的工作项 ID（如 `gh:illusion-tech/laneflow#42`），`$run` 是完整 Run ID。
+只选回答当前问题所需的查询。口径见[指标定义与可信度约束][contract]。
 
 ## 查总量还是明细
 
 ```powershell
-art --json --minify --repo laneflow report task "$task"
-art --json --minify --repo laneflow report runs "$task" --run "$run"
+art --json --minify --repo laneflow --data-repo "$data" report task "$task"
+art --json --minify --repo laneflow --data-repo "$data" report runs "$task" --run "$run"
 ```
 
 工作项总量取 `task`。已知 Run 时直接用 `runs`。查覆盖缺口或失败、取消、中止时，
@@ -18,7 +22,7 @@ art --json --minify --repo laneflow report runs "$task" --run "$run"
 ## Token 花在哪里，时间是否重叠
 
 ```powershell
-art --json --minify --repo laneflow report breakdown "$task" --by model
+art --json --minify --repo laneflow --data-repo "$data" report breakdown "$task" --by model
 ```
 
 用 [`breakdown`][art-breakdown] 选择一个维度。`--by` 可选 `role`（默认）、`harness`、
@@ -35,7 +39,7 @@ art --json --minify --repo laneflow report breakdown "$task" --by model
 ## 哪些投入有返工或重试证据
 
 ```powershell
-art --json --minify --repo laneflow report links "$task"
+art --json --minify --repo laneflow --data-repo "$data" report links "$task"
 ```
 
 按 [`links`][art-links] 读取已核实范围，合计取并集 `linked.union`，避免重复计算交集。
@@ -47,7 +51,7 @@ art --json --minify --repo laneflow report links "$task"
 ## 比较同类工作项
 
 ```powershell
-art --json --minify --repo laneflow report compare --cohort "$cohort"
+art --json --minify --repo laneflow --data-repo "$data" report compare --cohort "$cohort"
 ```
 
 `$cohort` 指向数据仓外的本地样本清单。按 [`compare`][art-compare] 核实入组规则、
