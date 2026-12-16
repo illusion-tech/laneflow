@@ -336,7 +336,8 @@ pub(super) fn include_neighbors<'a>(
 struct Trace {
     source: Vec<Point>,
     published: Vec<Point>,
-    external_length_m: Option<f64>,
+    /// 外部车道的发布片段对应的来源区间，按原车道的绝对站位，单位米。内部车道没有。
+    external_interval: Option<[f64; 2]>,
     width_m: f64,
     bounds: Bounds,
 }
@@ -355,7 +356,7 @@ impl Trace {
         lane: &LaneEdge,
         spatial: &SpatialEdge,
         cuts: &LaneCuts,
-        shared: bool,
+        (shared, source_interval): (bool, [f64; 2]),
     ) -> Result<Self> {
         let id = lane.id.as_str();
         let fail = || {
@@ -446,7 +447,7 @@ impl Trace {
         Ok(Self {
             source,
             published,
-            external_length_m: lane.road.as_ref().map(|_| lane.length),
+            external_interval: lane.road.as_ref().map(|_| source_interval),
             width_m,
             bounds,
         })
@@ -515,7 +516,10 @@ fn read_traces<'a>(
                 edge,
                 spatial,
                 cuts,
-                shared.contains(edge.id.as_str()),
+                (
+                    shared.contains(edge.id.as_str()),
+                    geometry.source_interval(edge),
+                ),
             )?,
         );
     }
@@ -624,9 +628,10 @@ pub(in crate::output::emit) fn check(
         })?;
         let mut deviation = source_shape::measure(&trace.source, &trace.published, &[])
             .map_err(|e| mismatch(CheckFault::RecoveredGeometryInvalid, id, e))?;
-        if let Some(length) = trace.external_length_m {
+        if let Some(interval) = trace.external_interval {
             // 两端及全程按弧长分数核对。真实到达点对应 LFCA 片段的末点，
-            // 量化后它在整条折线上的分数可能与送编时不同。
+            // 量化后它在整条折线上的分数可能与送编时不同。来源折线只含保留的区间，
+            // 到达站位先换成区间内的比例。
             let mut anchors = Vec::new();
             for cut in cuts.lane(id).iter().filter(|c| c.is_arrival) {
                 let ordinal = crate::convert::routes::compiled::edge_ordinal(revision, &cut.key)
@@ -649,7 +654,15 @@ pub(in crate::output::emit) fn check(
                             "arrival fragment endpoint",
                         )
                     })?;
-                anchors.push((f64::from(cut.position_mm) / 1_000. / length, point));
+                let fraction =
+                    arrival::source_fraction(cut.position_mm, interval).ok_or_else(|| {
+                        mismatch(
+                            CheckFault::PublishedCutMismatch,
+                            &cut.key,
+                            "source interval for cut",
+                        )
+                    })?;
+                anchors.push((fraction, point));
             }
             if !anchors.is_empty() {
                 let upper = source_shape::interior_anchor_upper_m(&trace.source, &anchors)
@@ -681,7 +694,7 @@ pub(in crate::output::emit) fn check(
             ));
         }
         if (is_paired || strict_branch)
-            && (trace.external_length_m.is_some()
+            && (trace.external_interval.is_some()
                 || shared.contains(id.as_str())
                 || geometry.direction != GeometryDirectionProfile::Compact5Deg
                 || [source.first(), source.last()]
@@ -767,7 +780,7 @@ pub(in crate::output::emit) fn check(
                     (check, None, None, Some(domain))
                 }
                 Err(proximity::Rejection::NewOverlap | proximity::Rejection::Unproven)
-                    if trace.external_length_m.is_none() || b.external_length_m.is_none() =>
+                    if trace.external_interval.is_none() || b.external_interval.is_none() =>
                 {
                     let (check, witness) = contacts
                         .check([id, other], &context, &mut remaining)

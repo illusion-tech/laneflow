@@ -74,7 +74,7 @@ fn trace(a: [f64; 2], b: [f64; 2]) -> Trace {
         bounds: Bounds::new(source.iter().copied(), 1.).unwrap(),
         published: source.clone(),
         source,
-        external_length_m: None,
+        external_interval: None,
         width_m: 1.,
     }
 }
@@ -229,7 +229,7 @@ fn internal_correspondence_obeys_all_projections_and_the_absolute_bound() {
     let mut distant = bounds();
     distant.add(&area([0.3, 0.7], [0.18, 0.82]), 0);
     assert!(distant.fit(&lane).is_err());
-    lane.external_length_m = Some(10.);
+    lane.external_interval = Some([0., 10.]);
     assert_eq!(bounds().fit(&lane).unwrap_err(), Rejection::NewOverlap);
 }
 

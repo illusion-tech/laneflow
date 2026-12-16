@@ -871,7 +871,7 @@ impl<'a> EdgeGeometry<'a> {
     /// 对应后离来源至多 50 mm，并且每个到达点上都能建立对应。
     ///
     /// 切点切出的线段是否合法不在这里判定：生成器自己的到达调整要从切点尚不合法的候选
-    /// 出发。生成结束后由 [`Self::settle_strict_candidates`] 按实际切点筛选。
+    /// 出发。生成结束时由 [`Self::settle_strict_candidate`] 按实际切点定稿和筛选。
     fn maps_strict_candidate(
         &self,
         lane: &LaneEdge,
@@ -887,46 +887,33 @@ impl<'a> EdgeGeometry<'a> {
     ///
     /// 到达站位紧邻折点时，按发射规则的同一项调整把站位设为折点
     /// （[`geom::recovery::arrival::station_knots`]）。调整后的程序须整条车道按共同点
-    /// 分段对应后离来源至多 50 mm，并且每个到达切点切出的线段都长于规范下限。登记、
-    /// 试编、发射和读回用的都是调整后的程序，[`Self::program`] 不再改动它。
+    /// 分段对应后离来源至多 50 mm，并且每个到达切点切出的线段都长于规范下限。点列有变化
+    /// 时，生成器按定稿后的点列重新核验来源拟合并更新测量记录。登记、试编、发射和读回
+    /// 用的都是定稿后的程序，[`Self::program`] 不再改动它。
     fn settle_strict_candidate(
         &self,
         lane: &LaneEdge,
         arrivals: &Arrivals,
         candidate: &geom::RepairedCurve,
-    ) -> Option<geom::RepairedCurve> {
-        let spatial = self.curves.get(lane.id.as_str())?;
+    ) -> geom::recovery::external::Settled {
+        use geom::recovery::{arrival::cuts_clear, external::Settled};
+        let qualified = |program: &re::RoadEditingCurveProgram| {
+            self.curves.get(lane.id.as_str()).is_some_and(|spatial| {
+                arrival::StationMap::locate_along(spatial, program, 0.).is_some()
+            }) && self
+                .arrival_stations(lane, arrivals, program)
+                .is_some_and(|stations| cuts_clear(program, &stations))
+        };
         let adjusted =
             geom::recovery::arrival::station_knots(&candidate.program, self.direction, |program| {
                 self.arrival_stations(lane, arrivals, program)
                     .filter(|stations| !stations.is_empty())
-            })
-            .ok()?;
-        let settled = adjusted.unwrap_or_else(|| candidate.clone());
-        arrival::StationMap::locate_along(spatial, &settled.program, 0.)?;
-        self.arrival_stations(lane, arrivals, &settled.program)
-            .is_some_and(|stations| {
-                geom::recovery::arrival::cuts_clear(&settled.program, &stations)
-            })
-            .then_some(settled)
-    }
-
-    /// 生成结束后按实际切点筛选候选池：严格候选换成调整后的程序，调整后切点仍不合法的
-    /// 移出。500 mm 来源偏差的候选有自己的配对和切点处理，不在这里改动。
-    fn settle_strict_candidates(
-        &self,
-        lane: &LaneEdge,
-        arrivals: &Arrivals,
-        candidates: &mut Vec<geom::recovery::Candidate>,
-    ) {
-        candidates.retain_mut(|candidate| {
-            if candidate.observation.source_deviation.is_some() {
-                return true;
-            }
-            self.settle_strict_candidate(lane, arrivals, &candidate.repaired)
-                .map(|settled| candidate.repaired = settled)
-                .is_some()
-        });
+            });
+        match adjusted {
+            Ok(Some(settled)) if qualified(&settled.program) => Settled::Adjusted(settled),
+            Ok(None) if qualified(&candidate.program) => Settled::Unchanged,
+            _ => Settled::Rejected,
+        }
     }
 }
 
@@ -1136,13 +1123,14 @@ fn add_edges<'a>(
             }
             continue;
         }
-        if let Some(part) = geometry_sources.retained_part(&edge.id) {
-            cuts.map_retained_lane(arrivals, edge, spatial, (&geometry, &key, 0.0), part)?;
-        } else if recovered
+        if recovered
             .get(&edge.id)
             .is_some_and(|c| c.observation.source_deviation.is_some())
         {
-            cuts.map_recovered_lane(arrivals, edge, spatial, &geometry, &key)?;
+            let interval = geometry_sources.source_interval(edge);
+            cuts.map_recovered_lane(arrivals, edge, spatial, (&geometry, &key), interval)?;
+        } else if let Some(part) = geometry_sources.retained_part(&edge.id) {
+            cuts.map_retained_lane(arrivals, edge, spatial, (&geometry, &key, 0.0), part)?;
         } else {
             cuts.map_lane(arrivals, edge, spatial, &geometry, &key, 0.0)?;
         }

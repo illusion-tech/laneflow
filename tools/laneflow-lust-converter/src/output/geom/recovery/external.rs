@@ -53,6 +53,16 @@ enum Radius {
     SourceAngle { step_degrees: f64, chord_m: f64 },
 }
 
+/// 一个严格候选按到达站位定稿的结果。
+pub(in crate::output) enum Settled {
+    /// 到达切点都合法，点列不变。
+    Unchanged,
+    /// 紧邻折点的到达站位改设为折点之后的程序。
+    Adjusted(RepairedCurve),
+    /// 切点不合法，也调整不成。
+    Rejected,
+}
+
 pub(in crate::output) struct Pool {
     pub(in crate::output) candidates: Vec<Candidate>,
     pub(in crate::output) stopped: Option<BudgetStop>,
@@ -94,16 +104,24 @@ fn arc(points: &[Vec3]) -> f64 {
     points.windows(2).map(|w| norm(sub(w[1], w[0]))).sum()
 }
 
-fn qualify(
-    shape: &search::Shape,
+/// 一份点列通过资格核验后的程序和测量值。
+struct Measured {
+    repaired: RepairedCurve,
+    authored_fit_m: Fit,
+    candidate_fit_m: Fit,
+    absolute_fit_m: Fit,
+}
+
+/// 核验一份点列能否发射、端向和来源拟合是否合格。`strict` 为假时拟合只记录，不作上限。
+fn measure(
+    points: &[Vec3],
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     reference: &Reference,
     budget: &mut Budget,
     station: &impl Fn(&RepairedCurve) -> bool,
-    (direction, source_deviation): (GeometryDirectionProfile, Option<source_shape::Deviation>),
-) -> Option<Candidate> {
-    let points = &shape.points;
+    (direction, strict): (GeometryDirectionProfile, bool),
+) -> Option<Measured> {
     budget.stage = "emission";
     budget.take(Resource::Sampling, points.len() * 4)?;
     if points.first() != source.first() || points.last() != source.last() {
@@ -132,12 +150,12 @@ fn qualify(
         .collect::<Vec<_>>();
     budget.stage = "canonical fit";
     let candidate_fit_m = fit::indexed_fit(&line_controls(&canonical), source, budget)?;
-    if source_deviation.is_none() && !candidate_fit_m.within(reference.fit) {
+    if strict && !candidate_fit_m.within(reference.fit) {
         return None;
     }
     budget.stage = "authored fit";
     let authored_fit_m = fit::indexed_fit(&line_controls(points), source, budget)?;
-    if source_deviation.is_none() && !authored_fit_m.within(reference.fit) {
+    if strict && !authored_fit_m.within(reference.fit) {
         return None;
     }
     budget.stage = "absolute fit";
@@ -150,7 +168,7 @@ fn qualify(
         quantized_arc_meters: sink.total_arc_meters,
     };
     // 连续偏差证明已计入沿线和切点费用。仅在实际执行原站位映射时扣费。
-    if source_deviation.is_none() {
+    if strict {
         budget.stage = stage::STATION_MAPPING;
         budget.take(
             Resource::Sampling,
@@ -160,6 +178,38 @@ fn qualify(
             return None;
         }
     }
+    Some(Measured {
+        repaired,
+        authored_fit_m,
+        candidate_fit_m,
+        absolute_fit_m,
+    })
+}
+
+fn qualify(
+    shape: &search::Shape,
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    reference: &Reference,
+    budget: &mut Budget,
+    station: &impl Fn(&RepairedCurve) -> bool,
+    (direction, source_deviation): (GeometryDirectionProfile, Option<source_shape::Deviation>),
+) -> Option<Candidate> {
+    let points = &shape.points;
+    let Measured {
+        repaired,
+        authored_fit_m,
+        candidate_fit_m,
+        absolute_fit_m,
+    } = measure(
+        points,
+        source,
+        clamps,
+        reference,
+        budget,
+        station,
+        (direction, source_deviation.is_none()),
+    )?;
     let observation = GeometryObservation {
         strict_branch: false,
         arrival_knot_edits: Vec::new(),
@@ -268,17 +318,28 @@ pub(in crate::output) fn candidates(
         GeometryDirectionProfile::Balanced2Deg,
         std::iter::empty(),
         station,
+        |_| Settled::Unchanged,
     )
 }
 
+/// `station` 判定一份程序的位置资格，搜索中逐个候选使用；`settle` 在搜索结束后按实际的
+/// 到达切点给入选的严格候选定稿。
 pub(in crate::output) fn candidates_for_profile(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
     station: impl Fn(&RepairedCurve) -> bool,
+    settle: impl Fn(&RepairedCurve) -> Settled,
 ) -> Result<Pool> {
-    options(spatial, clamps, direction, arrival_fractions, station, None)
+    options(
+        spatial,
+        clamps,
+        direction,
+        arrival_fractions,
+        (station, settle),
+        None,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -293,6 +354,7 @@ pub(in crate::output) fn candidates_with_shape_recovery(
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
     station: impl Fn(&RepairedCurve) -> bool,
+    settle: impl Fn(&RepairedCurve) -> Settled,
     neighbor: &dyn Fn() -> Option<Neighbor>,
 ) -> Result<Pool> {
     let cuts: Vec<_> = arrival_fractions.map(|u| [u, u]).collect();
@@ -301,7 +363,7 @@ pub(in crate::output) fn candidates_with_shape_recovery(
         clamps,
         direction,
         cuts.iter().map(|u| u[0]),
-        station,
+        (station, settle),
         Some(ShapeRecovery {
             anchors: &cuts,
             neighbor,
@@ -314,7 +376,10 @@ fn options(
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
-    station: impl Fn(&RepairedCurve) -> bool,
+    (station, settle): (
+        impl Fn(&RepairedCurve) -> bool,
+        impl Fn(&RepairedCurve) -> Settled,
+    ),
     shape_recovery: Option<ShapeRecovery<'_>>,
 ) -> Result<Pool> {
     let cuts: Vec<_> = if direction == GeometryDirectionProfile::Compact5Deg {
@@ -412,6 +477,26 @@ fn options(
         pool.insert(0, adjusted);
         pool.truncate(POOL);
     }
+    pool.retain_mut(|candidate| {
+        // 500 mm 来源偏差的候选有自己的配对和切点处理，不在这里改动。
+        if candidate.observation.source_deviation.is_some() {
+            return true;
+        }
+        match settle(&candidate.repaired) {
+            Settled::Unchanged => true,
+            Settled::Rejected => false,
+            Settled::Adjusted(settled) => remeasure(
+                candidate,
+                &settled,
+                points,
+                clamps,
+                direction,
+                &station,
+                &mut budget,
+            )
+            .is_some(),
+        }
+    });
     #[cfg(test)]
     budget.record_sampling(&spatial.traffic_edge_id);
     let stopped = budget.reported_stop();
@@ -424,6 +509,42 @@ fn options(
         candidates: pool,
         stopped,
     })
+}
+
+/// 定稿改动了点列的候选，按原来的参考重新核验拟合，并把测量记录换成定稿后的数值。
+/// 费用计入同一条边的额度；不合格或额度不足时返回 `None`，候选不入选。
+fn remeasure(
+    candidate: &mut Candidate,
+    settled: &RepairedCurve,
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    direction: GeometryDirectionProfile,
+    station: &impl Fn(&RepairedCurve) -> bool,
+    budget: &mut Budget,
+) -> Option<()> {
+    let points = line_points(&settled.program)?;
+    let evidence = &mut candidate.observation;
+    let reference = Reference {
+        fit: evidence.reference_fit_m,
+        lengths: evidence.reference_length_estimates_m,
+        source_arc: evidence.source_shape_m,
+    };
+    let measured = measure(
+        &points,
+        source,
+        clamps,
+        &reference,
+        budget,
+        station,
+        (direction, true),
+    )?;
+    evidence.candidate_length_estimates_m = [arc(&points); 2];
+    evidence.authored_fit_m = Some(measured.authored_fit_m);
+    evidence.candidate_fit_m = measured.candidate_fit_m;
+    evidence.absolute_fit_m = measured.absolute_fit_m;
+    evidence.canonical_arc_m = measured.repaired.quantized_arc_meters;
+    candidate.repaired = measured.repaired;
+    Some(())
 }
 
 fn adjust_arrivals(

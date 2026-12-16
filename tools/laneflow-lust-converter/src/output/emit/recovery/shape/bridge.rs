@@ -130,7 +130,7 @@ mod tests {
                 bounds: Bounds::new(source.iter().copied(), 1.6).unwrap(),
                 published: source.clone(),
                 source,
-                external_length_m: Some(end - start),
+                external_interval: Some([0., end - start]),
                 width_m: 3.2,
             }
         };
