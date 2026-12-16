@@ -60,7 +60,8 @@ pub(crate) struct ManeuverSurvey {
     /// 参加核查的来源组数。
     pub(crate) groups: usize,
     pub(crate) owners: usize,
-    /// 来源里有可执行换道窗口的车道数。这些车道上的接点不得进入原窗口的范围。
+    /// 参加核查的机动的进出车道里，来源有可执行换道窗口的车道数，每条车道只计一次。
+    /// 这些车道上的接点不得进入原窗口的范围。
     pub(crate) window_lanes: usize,
     pub(crate) maneuvers: Vec<ManeuverRow>,
 }
@@ -226,10 +227,21 @@ impl NetworkRegenerationSource<'_> {
         });
         // 各线程按来源组序号领取任务，组内顺序已定；稳定排序把来源组归位。
         rows.sort_by_key(|row| row.group);
+        // 窗口在整网上收集，规划时全部作为约束；这里只计参加核查的机动用到的车道。
+        let surveyed: BTreeSet<&str> = rows.iter().map(|row| row.path_id.as_str()).collect();
+        let window_lanes = self
+            .topology
+            .maneuver_paths
+            .iter()
+            .filter(|path| surveyed.contains(path.id.as_str()))
+            .flat_map(|path| [path.entry_edge_id.as_str(), path.exit_edge_id.as_str()])
+            .filter(|lane| windows.contains_key(lane))
+            .collect::<BTreeSet<_>>()
+            .len();
         Ok(ManeuverSurvey {
             groups: groups.len(),
             owners: groups.iter().map(|(_, group)| group.owner_ids.len()).sum(),
-            window_lanes: windows.len(),
+            window_lanes,
             maneuvers: rows,
         })
     }
