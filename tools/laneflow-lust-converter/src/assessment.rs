@@ -143,8 +143,8 @@ struct ManeuverReport {
     groups_without_source_control_findings: usize,
     /// 全部机动都取得连接且来源控制检查没有发现的来源组数。
     clear_groups: usize,
-    /// 来源里有可执行换道窗口的车道数。连接的接点不得进入这些车道上原窗口的范围，
-    /// 所以这个数变大时取得连接的机动数可能变小。
+    /// 所核查机动的进出车道里，来源有可执行换道窗口的车道数，每条车道只计一次。连接的
+    /// 接点不得进入这些车道上原窗口的范围，所以这个数变大时取得连接的机动数可能变小。
     kept_window_lanes: usize,
     rows: Vec<ManeuverOutcome>,
 }
@@ -1225,7 +1225,8 @@ mod tests {
                 .filter(|row| groups.contains(&row.group))
                 .collect();
             assert_eq!(partial.rows.iter().collect::<Vec<_>>(), rows);
-            assert_eq!(partial.kept_window_lanes, whole.kept_window_lanes);
+            // 只计所选来源组用到的车道。
+            assert!(partial.kept_window_lanes <= whole.kept_window_lanes);
         }
     }
 
@@ -1253,6 +1254,111 @@ mod tests {
                 assert_same_outcomes(&partial, &whole, &[index]);
             }
         }
+    }
+
+    #[test]
+    fn kept_window_lanes_count_only_the_lanes_of_the_selected_groups() {
+        // `J` 的进出道路各有一条车道，没有换道窗口；`K` 的进出道路各有两条平行车道，
+        // 可以相互换道。
+        let edge = |id: &str, from: &str, to: &str, x: f64, lanes: u32| {
+            let rows: String = (0..lanes)
+                .map(|index| {
+                    let z = 3.2 * f64::from(index);
+                    format!(
+                        r#"<lane id="{id}_{index}" index="{index}" length="80" speed="10" shape="{x},{z} {},{z}"/>"#,
+                        x + 80.
+                    )
+                })
+                .collect();
+            format!(r#"<edge id="{id}" from="{from}" to="{to}">{rows}</edge>"#)
+        };
+        let junction = |id: &str, x: f64, lanes: u32, entry: &str, exit: &str| {
+            let inner = |index| format!(":{id}_0_{index}");
+            let rows: String = (0..lanes)
+                .map(|index| {
+                    let z = 3.2 * f64::from(index);
+                    format!(
+                        r#"<lane id="{}" index="{index}" length="20" speed="10" shape="{x},{z} {},{z}"/>"#,
+                        inner(index),
+                        x + 20.
+                    )
+                })
+                .collect();
+            let names: Vec<_> = (0..lanes).map(inner).collect();
+            let requests: String = (0..lanes)
+                .map(|index| {
+                    let none = "0".repeat(lanes as usize);
+                    format!(
+                        r#"<request index="{index}" response="{none}" foes="{none}" cont="0"/>"#
+                    )
+                })
+                .collect();
+            let connections: String = (0..lanes)
+                .map(|index| {
+                    format!(
+                        r#"<connection from="{entry}" to="{exit}" fromLane="{index}" toLane="{index}" via="{}"/><connection from=":{id}_0" to="{exit}" fromLane="{index}" toLane="{index}"/>"#,
+                        inner(index)
+                    )
+                })
+                .collect();
+            (
+                format!(r#"<edge id=":{id}_0" function="internal">{rows}</edge>"#),
+                format!(
+                    r#"<junction id="{id}" type="priority" intLanes="{}" shape="{},-6 {},-6 {},12 {},12">{requests}</junction>"#,
+                    names.join(" "),
+                    x - 1.,
+                    x + 21.,
+                    x + 21.,
+                    x - 1.
+                ),
+                connections,
+            )
+        };
+        let (j_edge, j_node, j_links) = junction("J", 0., 1, "JW", "JE");
+        let (k_edge, k_node, k_links) = junction("K", 300., 2, "KW", "KE");
+        let ends: String = ["jw", "je", "kw", "ke"]
+            .map(|id| format!(r#"<junction id="{id}" type="dead_end" intLanes=""/>"#))
+            .concat();
+        let xml = [
+            r#"<net><location netOffset="0,0" convBoundary="-500,-500,500,500"/>"#.to_owned(),
+            edge("JW", "jw", "J", -80., 1),
+            edge("JE", "J", "je", 20., 1),
+            edge("KW", "kw", "K", 220., 2),
+            edge("KE", "K", "ke", 320., 2),
+            j_edge,
+            k_edge,
+            ends,
+            j_node,
+            k_node,
+            j_links,
+            k_links,
+            "</net>".to_owned(),
+        ]
+        .concat();
+        let network = crate::sumo::parse_sumo_network_xml(&xml).expect("network");
+        let (_, profiles) = fixture();
+        let kept = |junctions: &[&str]| {
+            let report = assess_network(
+                &NetworkSource {
+                    network: &network,
+                    signals: &[],
+                    profiles: &profiles,
+                    arrivals: &Arrivals::default(),
+                    report_source: &ReportSource::unverified_unknown(),
+                },
+                &TopologyConvertOptions::default(),
+                GroupAssessmentOptions {
+                    junctions: junctions.iter().map(|id| (*id).to_owned()).collect(),
+                    ..GroupAssessmentOptions::default()
+                },
+            )
+            .expect("assessment");
+            report.maneuvers.expect("maneuver survey").kept_window_lanes
+        };
+        assert_eq!(kept(&[]), 4);
+        assert_eq!(kept(&["J"]), 0);
+        assert_eq!(kept(&["K"]), 4);
+        assert_eq!(kept(&["J", "K"]), 4);
     }
 
     #[test]
@@ -1777,5 +1883,8 @@ mod tests {
             (arrivals.roads_without_lane, arrivals.missing.len()),
             (21, 21)
         );
+        // 同一位置可以是多条行程的终点，所以行程数单独固定。
+        let trips: usize = arrivals.missing.iter().map(|row| row.trips).sum();
+        assert_eq!(trips, 72);
     }
 }
