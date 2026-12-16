@@ -260,6 +260,14 @@ fn fillet_keeps_fixed_endpoints_source_fit_and_stations() {
     );
 }
 
+/// 候选池里不需要调整的一项。
+fn entry(seed: Candidate) -> Entry {
+    Entry {
+        settled: Some(seed.clone()),
+        seed,
+    }
+}
+
 #[test]
 fn compact_arrival_replaces_only_qualified_fillet_slots() {
     let (edge, clamps) = road(0.);
@@ -268,18 +276,23 @@ fn compact_arrival_replaces_only_qualified_fillet_slots() {
     let run = |admit| {
         let mut budget = Budget::default();
         let mode = corners::SearchMode::with_arrivals(std::iter::once(fraction), &mut budget);
-        let mut pool = original.clone();
+        let mut pool: Vec<_> = original.iter().cloned().map(entry).collect();
+        let placement = if admit {
+            Placement::ANYWHERE
+        } else {
+            Placement::NOWHERE
+        };
         corners::fill(
             &edge,
             clamps,
             &edge.centerline.points,
             &mut budget,
             &mut pool,
-            &|_| admit,
+            (placement, GeometryDirectionProfile::Compact5Deg),
             mode,
         );
         assert_eq!(pool.len(), original.len());
-        pool
+        finish(pool)
     };
     let kept = run(false);
     for (before, after) in original.iter().zip(&kept) {
@@ -303,6 +316,7 @@ fn compact_arrival_replaces_only_qualified_fillet_slots() {
 fn arrival_adjustment_keeps_a_clear_pool_and_stops_before_unfunded_work() {
     let (edge, clamps) = road(0.);
     let pool = candidates(&edge, clamps, |_| true).unwrap().candidates;
+    let pool: Vec<_> = pool.into_iter().map(entry).collect();
     let mut budget = Budget::default();
     let try_cut = |fraction, budget: &mut Budget| {
         adjust_arrivals(
@@ -310,7 +324,7 @@ fn arrival_adjustment_keeps_a_clear_pool_and_stops_before_unfunded_work() {
             &edge.centerline.points,
             clamps,
             &[fraction],
-            &|_| true,
+            (Placement::ANYWHERE, GeometryDirectionProfile::Compact5Deg),
             budget,
         )
     };
@@ -372,18 +386,20 @@ fn arrival_adjustment_skips_a_removal_only_legal_after_quantization() {
         clamps,
         &reference,
         &mut budget,
-        &|_| true,
+        (Placement::ANYWHERE, direction),
         (direction, None),
     )
     .unwrap();
     // 这里只考察动作的取舍。来源取候选折线自身时基准曲线与它相差不到 2 mm，
     // 任何移动折点的调整都会被拟合比较拒绝，所以给种子记一个 5 cm 的基准偏差。
-    seed.observation.reference_fit_m = quality::Fit {
+    seed.seed.observation.reference_fit_m = quality::Fit {
         curve_to_source_estimate_m: 0.05,
         source_to_curve_estimate_m: 0.05,
     };
-    let candidate =
-        adjust_arrivals(&[seed], &points, clamps, &cuts, &|_| true, &mut budget).unwrap();
+    let placed = (Placement::ANYWHERE, direction);
+    let candidate = adjust_arrivals(&[seed], &points, clamps, &cuts, placed, &mut budget)
+        .unwrap()
+        .seed;
     assert_eq!(candidate.observation.arrival_knot_edits, edits);
     assert_eq!(line_points(&candidate.repaired.program).unwrap(), aligned);
 }
@@ -491,7 +507,14 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
         },
         source_end_before_weld: None,
     };
-    let station = |c: &RepairedCurve| emit::observe::accepts_arrival_mapping(&source, &c.program);
+    let locate = |c: &RepairedCurve| {
+        emit::observe::accepts_arrival_mapping(&source, &c.program).then(Vec::new)
+    };
+    let placement = Placement {
+        locate: &locate,
+        ..Placement::ANYWHERE
+    };
+    let placed = (placement, GeometryDirectionProfile::Compact5Deg);
     assert!(matches!(
         knot::clearance(&aligned, &cuts),
         knot::Clearance::Clear
@@ -508,7 +531,7 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
             clamps,
             &reference,
             &mut budget,
-            &station,
+            placed,
             (direction, None),
         )
         .unwrap()
@@ -518,8 +541,9 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
     assert!(knot::adjust(&removed, &cuts, knot::Action::Remove, 2, |_, _| Some(())).is_none());
     let short = qualify_seed(removed);
     let seed = qualify_seed(points.to_vec());
-    let candidate =
-        adjust_arrivals(&[seed], &points, clamps, &cuts, &station, &mut budget).unwrap();
+    let candidate = adjust_arrivals(&[seed], &points, clamps, &cuts, placed, &mut budget)
+        .unwrap()
+        .seed;
     assert_eq!(candidate.observation.arrival_knot_edits, edits);
     let selected = line_points(&candidate.repaired.program).unwrap();
     assert_eq!(selected, aligned);
@@ -545,8 +569,9 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
     let distance = (at.x - before.x).hypot(at.z - before.z);
     assert!((distance - 0.109571).abs() < 1e-6);
     // 未修改种子本身也可能遇到同一类量化短弦。
-    let from_short =
-        adjust_arrivals(&[short], &points, clamps, &cuts, &station, &mut budget).unwrap();
+    let from_short = adjust_arrivals(&[short], &points, clamps, &cuts, placed, &mut budget)
+        .unwrap()
+        .seed;
     compile(line_points(&from_short.repaired.program).unwrap()).unwrap();
 }
 
@@ -582,7 +607,14 @@ fn arrival_adjustment_relocates_quantized_short_fragments_after_each_edit() {
         },
         source_end_before_weld: None,
     };
-    let station = |c: &RepairedCurve| emit::observe::accepts_arrival_mapping(&source, &c.program);
+    let locate = |c: &RepairedCurve| {
+        emit::observe::accepts_arrival_mapping(&source, &c.program).then(Vec::new)
+    };
+    let placement = Placement {
+        locate: &locate,
+        ..Placement::ANYWHERE
+    };
+    let placed = (placement, GeometryDirectionProfile::Compact5Deg);
     let clamps = [None, unit([3.09, 0., 4.])];
     let mut budget = Budget::default();
     let original = &source.centerline.points;
@@ -597,12 +629,13 @@ fn arrival_adjustment_relocates_quantized_short_fragments_after_each_edit() {
         clamps,
         &reference,
         &mut budget,
-        &station,
+        placed,
         (GeometryDirectionProfile::Compact5Deg, None),
     )
     .unwrap();
-    let candidate =
-        adjust_arrivals(&[seed], original, clamps, &cuts, &station, &mut budget).unwrap();
+    let candidate = adjust_arrivals(&[seed], original, clamps, &cuts, placed, &mut budget)
+        .unwrap()
+        .seed;
     assert_eq!(candidate.observation.arrival_knot_edits.len(), 2);
     let selected = line_points(&candidate.repaired.program).unwrap();
     assert_eq!(selected, partial);
@@ -637,7 +670,7 @@ fn exhausted_fit_retains_only_the_fully_checked_prefix() {
         &search::station_source(&edge).unwrap(),
         &mut budget,
         &mut pool,
-        &|_| true,
+        (Placement::ANYWHERE, GeometryDirectionProfile::Balanced2Deg),
     );
     assert_eq!(pool.len(), 1);
     let stopped = budget.stopped.unwrap();
@@ -653,6 +686,68 @@ fn indexed_fit_matches_exhaustive_bidirectional_distance() {
         fit::indexed_fit(&controls, &source, &mut Budget::default()),
         quality::fit(&controls, &source, &mut Units(u64::MAX))
     );
+}
+
+#[test]
+fn settling_stops_at_the_allowance_and_keeps_the_candidates_already_checked() {
+    let edge = SpatialEdge {
+        traffic_edge_id: "example".into(),
+        centerline: Centerline {
+            points: vec![[0., 0., 0.], [20., 0., 0.], [40., 0., 4.]],
+        },
+        source_end_before_weld: None,
+    };
+    let declared = search::station_source(&edge).unwrap();
+    // 四个候选的切点都紧邻折点，各须移动折点并重新核验。
+    let moves = std::cell::Cell::new(0);
+    let cut = || Some(vec![19.575]);
+    let placement = Placement {
+        locate: &|_| cut(),
+        stations: &|_| {
+            moves.set(moves.get() + 1);
+            cut()
+        },
+    };
+    let placed = (placement, GeometryDirectionProfile::Balanced2Deg);
+    // 采样只剩 `left` 时的候选池、停止原因和用掉的采样。
+    let run = |left: usize| {
+        let mut budget = Budget::default();
+        let sampling = Resource::Sampling;
+        budget.take(sampling, sampling.limit() - left).unwrap();
+        let mut pool = Vec::new();
+        fill(&edge, [None; 2], &declared, &mut budget, &mut pool, placed);
+        let used = left - budget.remaining(sampling);
+        (pool, budget.stopped.map(|stop| stop.cause()), used)
+    };
+    let points = |candidate: &Candidate| line_points(&candidate.repaired.program).unwrap();
+    let (full, stop, mut left) = run(Resource::Sampling.limit());
+    assert_eq!((full.len(), stop), (4, None));
+    assert!(moves.get() >= full.len());
+    let full: Vec<_> = finish(full).iter().map(points).collect();
+    assert_eq!(full.len(), 4);
+
+    // 依次停在每一次扣费之前，直到一个候选也没有。核验完的候选全部留下，正在定稿的
+    // 那一个不入选。
+    let mut kept = full.len();
+    let mut interrupted = 0;
+    while kept > 0 {
+        let (pool, stop, used) = run(left - 1);
+        let (_, resource) = stop.unwrap();
+        assert_eq!(resource, Resource::Sampling);
+        let settling = pool.last().is_some_and(|entry| entry.settled.is_none());
+        let seeds = pool.len();
+        let pool = finish(pool);
+        assert_eq!(seeds, pool.len() + usize::from(settling));
+        assert!(pool.len() == kept || pool.len() + 1 == kept);
+        assert!(
+            pool.iter()
+                .map(points)
+                .eq(full[..pool.len()].iter().cloned())
+        );
+        interrupted += usize::from(settling);
+        (kept, left) = (pool.len(), used);
+    }
+    assert!(interrupted > full.len());
 }
 
 #[test]
@@ -823,7 +918,7 @@ fn source_angle_fillets_screen_generated_bends_in_both_directions() {
                     clamps,
                     &old,
                     &mut budget,
-                    &|_| true,
+                    (Placement::ANYWHERE, GeometryDirectionProfile::Balanced2Deg),
                     (GeometryDirectionProfile::Balanced2Deg, None)
                 )
                 .is_some()),

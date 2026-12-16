@@ -53,14 +53,36 @@ enum Radius {
     SourceAngle { step_degrees: f64, chord_m: f64 },
 }
 
-/// 一个严格候选按到达站位定稿的结果。
-pub(in crate::output) enum Settled {
-    /// 到达切点都合法，点列不变。
-    Unchanged,
-    /// 紧邻折点的到达站位改设为折点之后的程序。
-    Adjusted(RepairedCurve),
-    /// 切点不合法，也调整不成。
-    Rejected,
+/// 严格候选在车道上的位置判定，由持有来源折线和到达请求的调用方提供。
+#[derive(Clone, Copy)]
+pub(in crate::output) struct Placement<'a> {
+    /// 一份程序的位置资格。合格时返回全部到达切点的站位，与切点登记用同一套对应关系；
+    /// 车道没有到达请求时为空。
+    pub(in crate::output) locate: &'a dyn Fn(&RepairedCurve) -> Option<Vec<f64>>,
+    /// 只计算到达切点的站位，定稿时移动折点之后使用。
+    pub(in crate::output) stations: &'a dyn Fn(&re::RoadEditingCurveProgram) -> Option<Vec<f64>>,
+}
+
+#[cfg(test)]
+impl Placement<'static> {
+    /// 没有到达请求，任何程序的位置都合格。
+    pub(in crate::output) const ANYWHERE: Self = Self {
+        locate: &|_| Some(Vec::new()),
+        stations: &|_| None,
+    };
+    /// 任何程序的位置都不合格。
+    const NOWHERE: Self = Self {
+        locate: &|_| None,
+        stations: &|_| None,
+    };
+}
+
+/// 候选池的一项。
+struct Entry {
+    /// 已取得单边资格、尚未按到达站位调整的候选。生成器自己的到达调整从它出发。
+    seed: Candidate,
+    /// 定稿后的候选。切点不合法、调整后不合格或额度不足以定稿时没有，不入选。
+    settled: Option<Candidate>,
 }
 
 pub(in crate::output) struct Pool {
@@ -107,6 +129,8 @@ fn arc(points: &[Vec3]) -> f64 {
 /// 一份点列通过资格核验后的程序和测量值。
 struct Measured {
     repaired: RepairedCurve,
+    /// 全部到达切点的站位。只在 `strict` 时计算。
+    stations: Vec<f64>,
     authored_fit_m: Fit,
     candidate_fit_m: Fit,
     absolute_fit_m: Fit,
@@ -119,7 +143,7 @@ fn measure(
     clamps: [Option<Vec3>; 2],
     reference: &Reference,
     budget: &mut Budget,
-    station: &impl Fn(&RepairedCurve) -> bool,
+    placement: Placement<'_>,
     (direction, strict): (GeometryDirectionProfile, bool),
 ) -> Option<Measured> {
     budget.stage = "emission";
@@ -168,36 +192,40 @@ fn measure(
         quantized_arc_meters: sink.total_arc_meters,
     };
     // 连续偏差证明已计入沿线和切点费用。仅在实际执行原站位映射时扣费。
+    let mut stations = Vec::new();
     if strict {
         budget.stage = stage::STATION_MAPPING;
         budget.take(
             Resource::Sampling,
             mapping_samples(points.len() + source.len()),
         )?;
-        if !station(&repaired) {
-            return None;
-        }
+        stations = (placement.locate)(&repaired)?;
     }
     Some(Measured {
         repaired,
+        stations,
         authored_fit_m,
         candidate_fit_m,
         absolute_fit_m,
     })
 }
 
+/// 核验一份点列的单边资格并随即定稿。`direction` 是构造这份点列用的方向档，`emitted` 是
+/// 这条车道发射用的方向档。
 fn qualify(
     shape: &search::Shape,
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     reference: &Reference,
     budget: &mut Budget,
-    station: &impl Fn(&RepairedCurve) -> bool,
+    (placement, emitted): (Placement<'_>, GeometryDirectionProfile),
     (direction, source_deviation): (GeometryDirectionProfile, Option<source_shape::Deviation>),
-) -> Option<Candidate> {
+) -> Option<Entry> {
     let points = &shape.points;
+    let strict = source_deviation.is_none();
     let Measured {
         repaired,
+        stations,
         authored_fit_m,
         candidate_fit_m,
         absolute_fit_m,
@@ -207,8 +235,8 @@ fn qualify(
         clamps,
         reference,
         budget,
-        station,
-        (direction, source_deviation.is_none()),
+        placement,
+        (direction, strict),
     )?;
     let observation = GeometryObservation {
         strict_branch: false,
@@ -229,10 +257,17 @@ fn qualify(
         absolute_fit_m,
         canonical_arc_m: repaired.quantized_arc_meters,
     };
-    Some(Candidate {
+    let seed = Candidate {
         repaired,
         observation,
-    })
+    };
+    // 500 mm 来源偏差的候选有自己的配对和切点处理，不在这里改动。
+    let settled = if strict {
+        settle(&seed, stations, source, clamps, emitted, placement, budget)
+    } else {
+        Some(seed.clone())
+    };
+    Some(Entry { seed, settled })
 }
 
 fn fill(
@@ -240,8 +275,8 @@ fn fill(
     clamps: [Option<Vec3>; 2],
     stations: &[Vec3],
     budget: &mut Budget,
-    pool: &mut Vec<Candidate>,
-    station: &impl Fn(&RepairedCurve) -> bool,
+    pool: &mut Vec<Entry>,
+    placed: (Placement<'_>, GeometryDirectionProfile),
 ) {
     let Some(ends) = search::prepare(spatial, clamps, stations, budget) else {
         return;
@@ -284,16 +319,16 @@ fn fill(
             }
             let Some(reference) = &original else { return };
             for proposal in proposals {
-                if let Some(candidate) = qualify(
+                if let Some(entry) = qualify(
                     &proposal,
                     points,
                     clamps,
                     reference,
                     budget,
-                    station,
+                    placed,
                     (GeometryDirectionProfile::Balanced2Deg, None),
                 ) {
-                    pool.push(candidate);
+                    pool.push(entry);
                 }
                 if pool.len() == POOL || budget.stopped.is_some() {
                     return;
@@ -317,27 +352,28 @@ pub(in crate::output) fn candidates(
         clamps,
         GeometryDirectionProfile::Balanced2Deg,
         std::iter::empty(),
-        station,
-        |_| Settled::Unchanged,
+        Placement {
+            locate: &|curve| station(curve).then(Vec::new),
+            stations: &|_| None,
+        },
     )
 }
 
-/// `station` 判定一份程序的位置资格，搜索中逐个候选使用；`settle` 在搜索结束后按实际的
-/// 到达切点给入选的严格候选定稿。
+/// 搜索一条外部车道的候选。每个严格候选取得单边资格后，随即按实际的到达切点定稿，
+/// 再核验下一个；费用都计入这条边的额度。
 pub(in crate::output) fn candidates_for_profile(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
-    station: impl Fn(&RepairedCurve) -> bool,
-    settle: impl Fn(&RepairedCurve) -> Settled,
+    placement: Placement<'_>,
 ) -> Result<Pool> {
     options(
         spatial,
         clamps,
         direction,
         arrival_fractions,
-        (station, settle),
+        placement,
         None,
     )
 }
@@ -353,8 +389,7 @@ pub(in crate::output) fn candidates_with_shape_recovery(
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
-    station: impl Fn(&RepairedCurve) -> bool,
-    settle: impl Fn(&RepairedCurve) -> Settled,
+    placement: Placement<'_>,
     neighbor: &dyn Fn() -> Option<Neighbor>,
 ) -> Result<Pool> {
     let cuts: Vec<_> = arrival_fractions.map(|u| [u, u]).collect();
@@ -363,7 +398,7 @@ pub(in crate::output) fn candidates_with_shape_recovery(
         clamps,
         direction,
         cuts.iter().map(|u| u[0]),
-        (station, settle),
+        placement,
         Some(ShapeRecovery {
             anchors: &cuts,
             neighbor,
@@ -376,12 +411,10 @@ fn options(
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
     arrival_fractions: impl Iterator<Item = f64>,
-    (station, settle): (
-        impl Fn(&RepairedCurve) -> bool,
-        impl Fn(&RepairedCurve) -> Settled,
-    ),
+    placement: Placement<'_>,
     shape_recovery: Option<ShapeRecovery<'_>>,
 ) -> Result<Pool> {
+    let placed = (placement, direction);
     let cuts: Vec<_> = if direction == GeometryDirectionProfile::Compact5Deg {
         arrival_fractions.take(knot::MAX_CUTS + 1).collect()
     } else {
@@ -391,6 +424,9 @@ fn options(
     budget.stage = "source input";
     let points = &spatial.centerline.points;
     let mut pool = Vec::new();
+    // 已经用掉的资格名额。没有核验的 500 mm 点列为 `None` 时，还没有搜索过。
+    let mut reviewed = 0;
+    let mut deferred = None;
     let finite = |p: Vec3| p.into_iter().all(|v| (v as f32).is_finite());
     if points.len() >= 2
         && budget
@@ -409,36 +445,55 @@ fn options(
         // 短边搜索的资源耗尽后，独立圆角候选仍使用自己的预算。
         let short_error = match short_candidates(points, clamps, true) {
             Ok(candidates) => {
-                pool = candidates;
+                pool.extend(candidates.into_iter().filter_map(|seed| {
+                    let stations = (placement.locate)(&seed.repaired)?;
+                    let settled = settle(
+                        &seed,
+                        stations,
+                        points,
+                        clamps,
+                        direction,
+                        placement,
+                        &mut budget,
+                    );
+                    Some(Entry { seed, settled })
+                }));
                 None
             }
             Err(error) => Some(error),
         };
-        pool.retain(|c| station(&c.repaired));
+        reviewed = pool.len();
         if pool.len() < POOL
             && let Some(stations) = search::station_source(spatial)
         {
-            fill(spatial, clamps, &stations, &mut budget, &mut pool, &station);
+            fill(spatial, clamps, &stations, &mut budget, &mut pool, placed);
+            reviewed = pool.len();
             if pool.is_empty() && budget.reported_stop().is_none() {
                 let mut mode =
                     corners::SearchMode::original(GeometryDirectionProfile::Balanced2Deg, &budget);
                 mode.shape_recovery =
                     shape_recovery.filter(|_| direction == GeometryDirectionProfile::Balanced2Deg);
-                corners::fill(
+                let relaxes = mode.shape_recovery.is_some();
+                let filled = corners::fill(
                     spatial,
                     clamps,
                     &stations,
                     &mut budget,
                     &mut pool,
-                    &station,
+                    placed,
                     mode,
                 );
+                if relaxes {
+                    (reviewed, deferred) = (filled.reviewed, Some(filled.deferred));
+                } else {
+                    reviewed = pool.len();
+                }
             }
             if budget.stopped.is_none()
                 && direction == GeometryDirectionProfile::Compact5Deg
-                && pool.iter().all(|c| {
+                && pool.iter().all(|entry| {
                     matches!(
-                        c.observation.method,
+                        entry.seed.observation.method,
                         Some(
                             RecoveryMethod::ExternalFillet(_)
                                 | RecoveryMethod::ExternalSourceCorners(_)
@@ -450,15 +505,20 @@ fn options(
                 let mut mode =
                     corners::SearchMode::with_arrivals(cuts.iter().copied(), &mut budget);
                 mode.shape_recovery = shape_recovery;
-                corners::fill(
+                let searched = pool.is_empty();
+                let filled = corners::fill(
                     spatial,
                     clamps,
                     &stations,
                     &mut budget,
                     &mut pool,
-                    &station,
+                    placed,
                     mode,
                 );
+                reviewed += filled.reviewed;
+                if searched {
+                    deferred = Some(filled.deferred);
+                }
             }
         }
         if pool.is_empty()
@@ -472,31 +532,62 @@ fn options(
     }
     if !pool.is_empty()
         && (1..=knot::MAX_CUTS).contains(&cuts.len())
-        && let Some(adjusted) = adjust_arrivals(&pool, points, clamps, &cuts, &station, &mut budget)
+        && let Some(adjusted) = adjust_arrivals(&pool, points, clamps, &cuts, placed, &mut budget)
     {
         pool.insert(0, adjusted);
         pool.truncate(POOL);
+        reviewed += 1;
     }
-    pool.retain_mut(|candidate| {
-        // 500 mm 来源偏差的候选有自己的配对和切点处理，不在这里改动。
-        if candidate.observation.source_deviation.is_some() {
-            return true;
-        }
-        match settle(&candidate.repaired) {
-            Settled::Unchanged => true,
-            Settled::Rejected => false,
-            Settled::Adjusted(settled) => remeasure(
-                candidate,
-                &settled,
-                points,
+    let retry = !pool.is_empty();
+    let mut pool = finish(pool);
+    // 定稿后没有原拟合合格项，才补试 500 mm 来源偏差。额度和资格名额都接着原来的用。
+    if let Some(recovery) = shape_recovery.filter(|_| retry && pool.is_empty())
+        && let Some(declared) = search::station_source(spatial)
+    {
+        let mut trial = Vec::new();
+        if deferred.is_none() && budget.stopped.is_none() && reviewed < POOL {
+            // 原拟合候选来自别的构造方式，折角还没有搜索过。
+            let mut mode = if direction == GeometryDirectionProfile::Compact5Deg {
+                corners::SearchMode::with_arrivals(cuts.iter().copied(), &mut budget)
+            } else {
+                corners::SearchMode::original(direction, &budget)
+            };
+            mode.shape_recovery = Some(recovery);
+            mode.slots = POOL - reviewed;
+            let filled = corners::fill(
+                spatial,
                 clamps,
-                direction,
-                &station,
+                &declared,
                 &mut budget,
-            )
-            .is_some(),
+                &mut trial,
+                placed,
+                mode,
+            );
+            reviewed += filled.reviewed;
+            deferred = Some(filled.deferred);
+            pool = finish(std::mem::take(&mut trial));
         }
-    });
+        if pool.is_empty()
+            && let Some(deferred) = deferred
+        {
+            let review = corners::Review {
+                source: points,
+                clamps,
+                declared: &declared,
+                direction,
+                recovery: Some(recovery),
+                placed,
+                original: None,
+            };
+            deferred.fill(
+                review,
+                POOL.saturating_sub(reviewed),
+                &mut budget,
+                &mut trial,
+            );
+            pool = finish(trial);
+        }
+    }
     #[cfg(test)]
     budget.record_sampling(&spatial.traffic_edge_id);
     let stopped = budget.reported_stop();
@@ -511,19 +602,69 @@ fn options(
     })
 }
 
+/// 候选池里定稿后合格的候选，保持原顺序。
+fn finish(pool: Vec<Entry>) -> Vec<Candidate> {
+    pool.into_iter().filter_map(|entry| entry.settled).collect()
+}
+
+/// 按到达站位给一个严格候选定稿，所有候选生成方式共用。`stations` 是它的位置资格核验
+/// 得出的切点站位，不再重算。
+///
+/// 到达站位紧邻折点时，按发射规则的同一项调整把站位设为折点
+/// （[`super::arrival::station_knots`]）；每个到达切点切出的线段都须长于规范下限。移动
+/// 折点之后每次计算站位之前先扣费，额度不足时不移动，按原来的切点判断。
+fn settle(
+    seed: &Candidate,
+    stations: Vec<f64>,
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    direction: GeometryDirectionProfile,
+    placement: Placement<'_>,
+    budget: &mut Budget,
+) -> Option<Candidate> {
+    use super::arrival::{cuts_clear, station_knots};
+    let program = &seed.repaired.program;
+    if stations.is_empty() {
+        return Some(seed.clone());
+    }
+    let mut known = Some(stations.clone());
+    let mut latest = None;
+    let adjusted = station_knots(program, direction, |program| {
+        if let Some(stations) = known.take() {
+            return Some(stations);
+        }
+        budget.stage = stage::STATION_MAPPING;
+        budget.take(
+            Resource::Sampling,
+            mapping_samples(program.segments().len() + 1 + source.len()),
+        )?;
+        let stations = (placement.stations)(program)?;
+        latest = Some(stations.clone());
+        Some(stations)
+    })
+    .ok()?;
+    match adjusted {
+        Some(settled) => {
+            cuts_clear(&settled.program, &latest?).then_some(())?;
+            remeasure(seed, &settled, source, clamps, direction, placement, budget)
+        }
+        None => cuts_clear(program, &stations).then(|| seed.clone()),
+    }
+}
+
 /// 定稿改动了点列的候选，按原来的参考重新核验拟合，并把测量记录换成定稿后的数值。
 /// 费用计入同一条边的额度；不合格或额度不足时返回 `None`，候选不入选。
 fn remeasure(
-    candidate: &mut Candidate,
+    seed: &Candidate,
     settled: &RepairedCurve,
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     direction: GeometryDirectionProfile,
-    station: &impl Fn(&RepairedCurve) -> bool,
+    placement: Placement<'_>,
     budget: &mut Budget,
-) -> Option<()> {
+) -> Option<Candidate> {
     let points = line_points(&settled.program)?;
-    let evidence = &mut candidate.observation;
+    let mut evidence = seed.observation.clone();
     let reference = Reference {
         fit: evidence.reference_fit_m,
         lengths: evidence.reference_length_estimates_m,
@@ -535,7 +676,7 @@ fn remeasure(
         clamps,
         &reference,
         budget,
-        station,
+        placement,
         (direction, true),
     )?;
     evidence.candidate_length_estimates_m = [arc(&points); 2];
@@ -543,25 +684,33 @@ fn remeasure(
     evidence.candidate_fit_m = measured.candidate_fit_m;
     evidence.absolute_fit_m = measured.absolute_fit_m;
     evidence.canonical_arc_m = measured.repaired.quantized_arc_meters;
-    candidate.repaired = measured.repaired;
-    Some(())
+    Some(Candidate {
+        repaired: measured.repaired,
+        observation: evidence,
+    })
 }
 
 fn adjust_arrivals(
-    pool: &[Candidate],
+    pool: &[Entry],
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     cuts: &[f64],
-    station: &impl Fn(&RepairedCurve) -> bool,
+    placed: (Placement<'_>, GeometryDirectionProfile),
     budget: &mut Budget,
-) -> Option<Candidate> {
+) -> Option<Entry> {
     if cuts.iter().any(|&u| !u.is_finite() || u <= 0. || u >= 1.) {
         return None;
     }
     // 原拟合规则有候选时，赋值阶段只使用这部分池。全部被真实到达点阻塞才尝试调整。
     let mut seeds = Vec::with_capacity(pool.len());
     budget.stage = "arrival knot clearance";
-    for (seed, candidate) in pool.iter().enumerate() {
+    for (
+        seed,
+        Entry {
+            seed: candidate, ..
+        },
+    ) in pool.iter().enumerate()
+    {
         if candidate.observation.source_deviation.is_some() {
             continue;
         }
@@ -589,7 +738,7 @@ fn adjust_arrivals(
         &[Action::AlignTerminalRun][..],
     ] {
         for (seed, points) in &seeds {
-            let evidence = &pool[*seed].observation;
+            let evidence = &pool[*seed].seed.observation;
             let reference = Reference {
                 fit: evidence.reference_fit_m,
                 lengths: evidence.reference_length_estimates_m,
@@ -624,17 +773,20 @@ fn adjust_arrivals(
                     method: RecoveryMethod::ExternalArrival { seed: *seed },
                     station_error_m: 0.,
                 };
-                if let Some(mut candidate) = qualify(
+                if let Some(mut entry) = qualify(
                     &shape,
                     source,
                     clamps,
                     &reference,
                     budget,
-                    station,
+                    placed,
                     (direction, None),
                 ) {
-                    candidate.observation.arrival_knot_edits = edits;
-                    return Some(candidate);
+                    if let Some(settled) = &mut entry.settled {
+                        settled.observation.arrival_knot_edits.clone_from(&edits);
+                    }
+                    entry.seed.observation.arrival_knot_edits = edits;
+                    return Some(entry);
                 }
             }
         }

@@ -836,6 +836,7 @@ mod tests {
         CompileGeometry, LUST_FRAME_ID, RegeneratedGeometry, compile_network_lfca_inner,
     };
     use super::*;
+    use crate::output::geom::recovery::external::Placement;
     use crate::{
         convert::{arrival::DestinationRoad, routes::compiled::checked_revision_with_spatial},
         output::{
@@ -871,8 +872,12 @@ mod tests {
             [None, None],
             GeometryDirectionProfile::Balanced2Deg,
             std::iter::once(0.5),
-            |candidate| StationMap::locate_along(&source, &candidate.program, 0.).is_some(),
-            |_| crate::output::geom::recovery::external::Settled::Unchanged,
+            Placement {
+                locate: &|candidate| {
+                    StationMap::locate_along(&source, &candidate.program, 0.).map(|_| Vec::new())
+                },
+                ..Placement::ANYWHERE
+            },
         )
         .unwrap();
         assert!(!pool.candidates.is_empty());
@@ -987,10 +992,7 @@ mod tests {
     #[test]
     fn a_settled_candidate_is_measured_again_and_kept_only_within_the_reference_fit() {
         use crate::output::geom::recovery::{
-            arrival::{cuts_clear, station_knots},
-            external::{Settled, candidates_for_profile},
-            line_points,
-            quality::polyline_fit,
+            arrival::station_knots, line_points, quality::polyline_fit,
         };
         struct Unlimited;
         impl crate::output::geom::recovery::quality::DistanceBudget for Unlimited {
@@ -1000,39 +1002,23 @@ mod tests {
         }
         let source = lane_with_two_close_corners();
         let profile = GeometryDirectionProfile::Compact5Deg;
-        // 车辆到达 `at` 米时的候选池，以及各候选定稿后、重新核验前的点列。
-        let search = |at: f64, settle: bool| {
-            let stations = |program: &re::RoadEditingCurveProgram| {
-                let map = StationMap::locate(&source, program, 0., vec![at / 20.])?;
-                Some(vec![map.station(at / 20.)])
-            };
-            let adjusted = std::cell::RefCell::new(Vec::new());
-            let pool = candidates_for_profile(
-                &source,
-                [None, None],
-                profile,
-                std::iter::once(at / 20.),
-                |curve| {
-                    StationMap::locate_along(&source, &curve.program, 0.).is_some()
-                        && stations(&curve.program).is_some()
-                },
-                |curve| {
-                    if !settle {
-                        return Settled::Unchanged;
-                    }
-                    let settled = station_knots(&curve.program, profile, stations)
-                        .unwrap()
-                        .expect("the arrival lies beside a knot of every candidate");
-                    let cuts = stations(&settled.program).unwrap();
-                    assert!(cuts_clear(&settled.program, &cuts));
-                    let points = line_points(&settled.program).unwrap();
-                    adjusted.borrow_mut().push(points);
-                    Settled::Adjusted(settled)
-                },
-            )
-            .unwrap();
-            assert!(pool.stopped.is_none());
-            (pool.candidates, adjusted.into_inner())
+        // 车辆到达 `at` 米时定稿前和定稿后的候选池，以及各候选移动折点后、重新核验前的点列。
+        let search = |at: f64| {
+            let passes = std::cell::RefCell::default();
+            let run = |settle| settled_pool(&source, at, profile, (false, settle), &passes).0;
+            let (before, after) = (run(false), run(true));
+            let adjusted: Vec<_> = before
+                .iter()
+                .map(|candidate| {
+                    let moved = station_knots(&candidate.repaired.program, profile, |program| {
+                        stations_at(&source, at, program)
+                    });
+                    let moved = moved.unwrap();
+                    let moved = moved.expect("the arrival lies beside a knot of every candidate");
+                    line_points(&moved.program).unwrap()
+                })
+                .collect();
+            (before, after, adjusted)
         };
         let report = |candidate: &crate::output::geom::recovery::Candidate| {
             serde_json::to_value(&candidate.observation).unwrap()
@@ -1041,8 +1027,7 @@ mod tests {
 
         // 到达 15.050 m：第一个相切点由 15.146942 m 移到 15.050 m，定稿后仍合格。
         // 弧长和绝对偏差按定稿后的点列报告，构造方式和参考不变。
-        let (before, _) = search(15.050, false);
-        let (after, adjusted) = search(15.050, true);
+        let (before, after, adjusted) = search(15.050);
         let ([old], [new], [points]) = (&before[..], &after[..], &adjusted[..]) else {
             panic!("one candidate");
         };
@@ -1075,10 +1060,8 @@ mod tests {
         assert!(absolute(&was) - absolute(&now) > 0.009);
 
         // 到达 15.460 m：候选定稿后切点合法，但离来源比原发射策略的参考更远，全部移出。
-        let (before, _) = search(15.460, false);
-        let (after, adjusted) = search(15.460, true);
+        let (before, after, adjusted) = search(15.460);
         assert!(!before.is_empty() && after.is_empty());
-        assert_eq!(adjusted.len(), before.len());
         for (candidate, points) in before.iter().zip(&adjusted) {
             let row = report(candidate);
             let bound = |side: &str| number(&row["referenceFitM"][side]);
@@ -1093,6 +1076,156 @@ mod tests {
                 "{fit:?} {row}"
             );
         }
+    }
+
+    /// `at` 米在 `source` 上的弧长分数。
+    fn fraction_at(source: &SpatialEdge, at: f64) -> f64 {
+        let points = &source.centerline.points;
+        let length: f64 = points.windows(2).map(|w| distance(w[0], w[1])).sum();
+        at / length
+    }
+
+    /// 来源 `at` 米处的到达切点在 `program` 上的站位。
+    fn stations_at(
+        source: &SpatialEdge,
+        at: f64,
+        program: &re::RoadEditingCurveProgram,
+    ) -> Option<Vec<f64>> {
+        let request = fraction_at(source, at);
+        let map = StationMap::locate(source, program, 0., vec![request])?;
+        Some(vec![map.station(request)])
+    }
+
+    /// 车辆到达 `at` 米时 `source` 的恢复候选池，和这条车道的采样计数。`relaxed` 启用
+    /// 500 mm 来源偏差；`settle` 为假时只核验位置资格，不按切点定稿。`passes` 收集移动
+    /// 折点之后每次站位映射的点数，包括来源的点。
+    fn settled_pool(
+        source: &SpatialEdge,
+        at: f64,
+        direction: GeometryDirectionProfile,
+        (relaxed, settle): (bool, bool),
+        passes: &std::cell::RefCell<Vec<usize>>,
+    ) -> (Vec<crate::output::geom::recovery::Candidate>, usize) {
+        use crate::output::geom::recovery::external::{
+            candidates_for_profile, candidates_with_shape_recovery, observe_sampling,
+        };
+        let points = &source.centerline.points;
+        let placement = Placement {
+            locate: &|curve| {
+                StationMap::locate_along(source, &curve.program, 0.)?;
+                let stations = stations_at(source, at, &curve.program)?;
+                Some(if settle { stations } else { Vec::new() })
+            },
+            stations: &|program| {
+                passes
+                    .borrow_mut()
+                    .push(program.segments().len() + 1 + points.len());
+                stations_at(source, at, program)
+            },
+        };
+        let (ends, requests) = ([None, None], std::iter::once(fraction_at(source, at)));
+        let (pool, samples) = observe_sampling(|| {
+            if relaxed {
+                let alone = || None;
+                candidates_with_shape_recovery(source, ends, direction, requests, placement, &alone)
+            } else {
+                candidates_for_profile(source, ends, direction, requests, placement)
+            }
+        });
+        let pool = pool.unwrap();
+        assert!(pool.stopped.is_none());
+        let [(_, samples)] = samples[..] else {
+            panic!("one lane");
+        };
+        (pool.candidates, samples)
+    }
+
+    #[test]
+    fn settling_charges_every_station_mapping_to_the_lane() {
+        use GeometryDirectionProfile::{Balanced2Deg, Compact5Deg};
+        let source = lane_with_two_close_corners();
+        let declared = source.centerline.points.len();
+        let mapping =
+            |points: usize| points * (16 + 8 * points.next_power_of_two().ilog2() as usize);
+        // 到达站位、方向档，定稿前后的候选数，以及移动折点的候选数。
+        for (at, direction, pool, moved) in [
+            // 切点远离折点，不移动，直接用位置资格核验得出的站位。
+            (10., Compact5Deg, [1, 1], 0),
+            // 移动后重新核验，仍合格。
+            (15.050, Compact5Deg, [1, 1], 1),
+            // 移动后离来源比参考更远，移出。
+            (15.460, Compact5Deg, [2, 0], 2),
+            // 移动后的点列在 2° 档不能发射，移出，没有再次映射。
+            (15.050, Balanced2Deg, [1, 0], 0),
+        ] {
+            let passes = std::cell::RefCell::default();
+            let (before, searched) = settled_pool(&source, at, direction, (false, false), &passes);
+            assert!(passes.borrow().is_empty());
+            let (after, settled) = settled_pool(&source, at, direction, (false, true), &passes);
+            assert_eq!([before.len(), after.len()], pool);
+            let passes = passes.into_inner();
+            // 移动折点后的每次映射；重新核验时的发射检查，合格的再做一次位置资格核验。
+            let mut expected: usize = passes.iter().copied().map(mapping).sum();
+            if moved > 0 {
+                let points = passes.last().unwrap() - declared;
+                expected += moved * 4 * points + after.len() * mapping(points + declared);
+            }
+            assert_eq!(
+                settled - searched,
+                expected,
+                "{at} {direction:?} {passes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_emptied_strict_pool_continues_with_the_500_mm_candidates() {
+        const SLOTS: usize = 8;
+        let direction = GeometryDirectionProfile::Compact5Deg;
+        let passes = std::cell::RefCell::default();
+        let relaxed = |pool: &[crate::output::geom::recovery::Candidate]| {
+            pool.iter()
+                .filter(|c| c.observation.source_deviation.is_some())
+                .count()
+        };
+
+        // 15 m 直道之后先转 40°，1.7 m 后再转 10°。折角搜索留下两个严格候选，到达 15.050 m
+        // 的切点使它们在定稿时全部移出。没有启用 500 mm 时到此为止；启用时核验同一次搜索
+        // 记下的点列，连同两个严格候选共用八个名额，不重新搜索。
+        let after = |from: Point, degrees: f64, meters: f64| {
+            let angle = degrees.to_radians();
+            [
+                from[0] + meters * angle.cos(),
+                0.,
+                from[2] + meters * angle.sin(),
+            ]
+        };
+        let first = [15., 0., 0.];
+        let second = after(first, 40., 1.7);
+        let source = spatial(&[[0.; 3], first, second, after(second, 50., 3.5)]);
+        let run = |mode| settled_pool(&source, 15.050, direction, mode, &passes);
+        let (strict, _) = run((true, false));
+        assert_eq!((strict.len(), relaxed(&strict)), (2, 0));
+        let (stopped, samples) = run((false, true));
+        assert!(stopped.is_empty());
+        let (retried, retried_samples) = run((true, true));
+        assert_eq!((retried.len(), relaxed(&retried)), (SLOTS - 2, SLOTS - 2));
+        assert!(samples < retried_samples && retried_samples < samples + samples / 10);
+
+        // 严格候选来自相切圆弧，折角还没有搜索过：到达 15.460 m 时定稿移出全部候选，
+        // 之后才搜索折角。这条车道上没有合格的 500 mm 候选。
+        let source = lane_with_two_close_corners();
+        let run = |at, mode| settled_pool(&source, at, direction, mode, &passes);
+        let (strict, samples) = run(15.460, (false, true));
+        assert!(strict.is_empty());
+        let (retried, retried_samples) = run(15.460, (true, true));
+        assert!(retried.is_empty() && retried_samples > 2 * samples);
+
+        // 定稿后仍有严格候选时不补试。
+        let (strict, samples) = run(15.050, (false, true));
+        let (kept, kept_samples) = run(15.050, (true, true));
+        assert_eq!((strict.len(), kept.len(), relaxed(&kept)), (1, 1, 0));
+        assert_eq!(samples, kept_samples);
     }
 
     #[test]

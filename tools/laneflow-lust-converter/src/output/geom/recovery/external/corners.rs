@@ -106,6 +106,23 @@ pub(super) struct SearchMode<'a> {
     direction: GeometryDirectionProfile,
     allowance: budget::CornerAllowance,
     arrivals: Vec<f64>,
+    /// 这次搜索可以逐项核验资格的点列数。
+    pub(super) slots: usize,
+}
+
+/// 一次折角搜索用掉的资格名额，和没有核验的 500 mm 来源偏差的点列。
+#[derive(Default)]
+pub(super) struct Filled {
+    pub(super) reviewed: usize,
+    pub(super) deferred: Deferred,
+}
+
+/// 已有原拟合合格项，所以没有核验的 500 mm 来源偏差的点列，按偏差由小到大排列。
+#[derive(Default)]
+pub(super) struct Deferred {
+    proposals: Vec<search::Shape>,
+    /// 已经付费构造的稠密参考。
+    original: Option<Reference>,
 }
 
 impl SearchMode<'_> {
@@ -115,6 +132,7 @@ impl SearchMode<'_> {
             direction,
             allowance: budget.corner_allowance(),
             arrivals: Vec::new(),
+            slots: POOL,
         }
     }
 
@@ -144,7 +162,7 @@ impl SearchMode<'_> {
 }
 
 fn adjust_retained(
-    pool: &[Candidate],
+    pool: &[Entry],
     source: &[Vec3],
     clamps: [Option<Vec3>; 2],
     declared: &[Vec3],
@@ -159,7 +177,10 @@ fn adjust_retained(
     let mut local = mode.allowance;
     let limits = Limits::new(mode.direction);
     let mut seeds = Vec::with_capacity(pool.len());
-    for candidate in pool {
+    for Entry {
+        seed: candidate, ..
+    } in pool
+    {
         let program = &candidate.repaired.program;
         let count = program.segments().len() + 1;
         local.take(budget, "arrival original program", [0, 2 * count + 2, 0])?;
@@ -185,18 +206,79 @@ fn adjust_retained(
     ))
 }
 
+/// 逐项核验折角点列的单边资格。稠密参考在第一次需要时构造，各点列共用。
+pub(super) struct Review<'a> {
+    pub(super) source: &'a [Vec3],
+    pub(super) clamps: [Option<Vec3>; 2],
+    pub(super) declared: &'a [Vec3],
+    pub(super) direction: GeometryDirectionProfile,
+    pub(super) recovery: Option<ShapeRecovery<'a>>,
+    pub(super) placed: (Placement<'a>, GeometryDirectionProfile),
+    pub(super) original: Option<Reference>,
+}
+
+impl Review<'_> {
+    /// 外层为 `None` 时核验无法继续；内层为 `None` 时这份点列不合格。
+    fn candidate(
+        &mut self,
+        proposal: &search::Shape,
+        relaxed: bool,
+        budget: &mut Budget,
+    ) -> Option<Option<Entry>> {
+        budget.take(Resource::CandidatePoints, proposal.points.len())?;
+        budget.stage = "source corner station";
+        let Some(Some(error)) = station::error(&proposal.points, self.declared, budget) else {
+            return Some(None);
+        };
+        let proof = if relaxed {
+            if error > source_shape::MAX_DEVIATION_M {
+                return Some(None);
+            }
+            let ShapeRecovery { anchors, .. } = self.recovery?;
+            let Some(deviation) = shape_proof(
+                &proposal.points,
+                self.declared,
+                anchors,
+                self.direction,
+                budget,
+            ) else {
+                return Some(None);
+            };
+            Some(deviation)
+        } else {
+            if error > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters() {
+                return Some(None);
+            }
+            None
+        };
+        if self.original.is_none() {
+            self.original = reference(self.source, self.clamps, budget);
+        }
+        Some(qualify(
+            proposal,
+            self.source,
+            self.clamps,
+            self.original.as_ref()?,
+            budget,
+            self.placed,
+            (self.direction, proof),
+        ))
+    }
+}
+
 pub(super) fn fill(
     spatial: &SpatialEdge,
     clamps: [Option<Vec3>; 2],
     declared: &[Vec3],
     budget: &mut Budget,
-    pool: &mut Vec<Candidate>,
-    station: &impl Fn(&RepairedCurve) -> bool,
+    pool: &mut Vec<Entry>,
+    placed: (Placement<'_>, GeometryDirectionProfile),
     mode: SearchMode<'_>,
-) {
+) -> Filled {
     let source = &spatial.centerline.points;
     let direction = mode.direction;
     let recovery = mode.shape_recovery;
+    let slots = mode.slots;
     let proposals = if pool.is_empty() {
         optimize::Search::new(budget, Limits::new(direction), mode, source.len())
             .proposals(source, clamps, declared)
@@ -204,14 +286,14 @@ pub(super) fn fill(
         adjust_retained(pool, source, clamps, declared, budget, mode).map(|v| (v, Vec::new()))
     };
     let Some((proposals, deferred)) = proposals else {
-        return;
+        return Filled::default();
     };
     if proposals.is_empty() && deferred.is_empty() {
-        return;
+        return Filled::default();
     }
     let retained = std::mem::take(pool);
     let limit = if retained.is_empty() {
-        POOL
+        slots
     } else {
         retained.len()
     };
@@ -223,103 +305,37 @@ pub(super) fn fill(
                 && direction == GeometryDirectionProfile::Compact5Deg
         })
         .and_then(|recovery| (recovery.neighbor)().map(|fixed| (recovery, fixed)));
-    let mut original = None;
+    let mut review = Review {
+        source,
+        clamps,
+        declared,
+        direction,
+        recovery,
+        placed,
+        original: None,
+    };
     if clearance.is_some() {
         // 原点列与退让点列共用同一份稠密参考，探测前先付实际构造费用。
-        original = reference(source, clamps, budget);
-        if original.is_none() {
-            return;
+        review.original = reference(source, clamps, budget);
+        if review.original.is_none() {
+            return Filled::default();
         }
     }
-    let mut review = |proposal: &search::Shape, relaxed, budget: &mut Budget| {
-        budget.take(Resource::CandidatePoints, proposal.points.len())?;
-        budget.stage = "source corner station";
-        let Some(Some(error)) = station::error(&proposal.points, declared, budget) else {
-            return Some(None);
-        };
-        let proof = if relaxed {
-            if error > source_shape::MAX_DEVIATION_M {
-                return Some(None);
-            }
-            let ShapeRecovery { anchors, .. } = recovery?;
-            let Some(deviation) =
-                shape_proof(&proposal.points, declared, anchors, direction, budget)
-            else {
-                return Some(None);
-            };
-            Some(deviation)
-        } else {
-            if error > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters() {
-                return Some(None);
-            }
-            None
-        };
-        if original.is_none() {
-            original = reference(source, clamps, budget);
-        }
-        Some(qualify(
-            proposal,
-            source,
-            clamps,
-            original.as_ref()?,
-            budget,
-            station,
-            (direction, proof),
-        ))
-    };
 
     if let Some((recovery, fixed)) = clearance {
-        // 原提案先逐项完成资格并扣除实际费用，留一个名额尝试退让。
-        let mut first_qualified = false;
-        for (i, proposal) in deferred.iter().take(POOL - 1).enumerate() {
-            let Some(candidate) = review(proposal, true, budget) else {
-                return;
-            };
-            first_qualified |= i == 0 && candidate.is_some();
-            pool.extend(candidate);
-            if budget.stopped.is_some() {
-                return;
-            }
-        }
-
-        // 尚未复核的末项在可选探测期间保留自己的额度。
-        let last = deferred.get(POOL - 1);
-        let reserve = last.map_or_else(lateral::Reserve::default, |proposal| {
-            review_reserve(
-                proposal,
-                source.len(),
-                declared.len(),
-                recovery.anchors.len(),
-            )
-        });
-        if let Some(adjusted) = lateral::adjust(declared, &deferred, fixed, budget, reserve) {
-            // 只有全部原提案都已被证明侵入固定邻边，才用这个资格名额尝试退让。
-            if let Some(candidate) =
-                budget.optional(|budget| review(&adjusted, true, budget).flatten())
-            {
-                if first_qualified {
-                    pool[0] = candidate;
-                } else {
-                    pool.insert(0, candidate);
-                }
-            }
-        } else if let Some(Some(candidate)) =
-            last.and_then(|proposal| review(proposal, true, budget))
-        {
-            pool.push(candidate);
-        }
-        return;
+        fill_clear_of(fixed, recovery, &deferred, slots, &mut review, budget, pool);
+        return Filled {
+            reviewed: slots.min(deferred.len()),
+            deferred: Deferred::default(),
+        };
     }
 
     // 初筛有结果仍可能在独立资格时全部失败。只用未花费的名额补审，且不得
     // 用较大来源偏差覆盖任何原合格项。
-    let original_count = proposals.len();
-    for (i, proposal) in proposals.iter().chain(&deferred).take(POOL).enumerate() {
-        let relaxed = i >= original_count;
-        if relaxed && i == original_count && (!pool.is_empty() || !retained.is_empty()) {
-            break;
-        }
-        let Some(candidate) = review(proposal, relaxed, budget) else {
+    let mut filled = Filled::default();
+    for proposal in proposals.iter().take(slots) {
+        filled.reviewed += 1;
+        let Some(candidate) = review.candidate(proposal, false, budget) else {
             break;
         };
         pool.extend(candidate);
@@ -327,8 +343,97 @@ pub(super) fn fill(
             break;
         }
     }
+    filled.deferred = Deferred {
+        proposals: deferred,
+        original: review.original.take(),
+    };
+    if pool.is_empty() && retained.is_empty() {
+        filled.reviewed += std::mem::take(&mut filled.deferred).fill(
+            review,
+            slots - filled.reviewed,
+            budget,
+            pool,
+        );
+    }
     // 同一笛卡尔积：仅用已经独立复核的程序替换，余下槽位按原顺序补齐。
     pool.extend(retained.into_iter().take(limit - pool.len()));
+    filled
+}
+
+impl Deferred {
+    /// 没有原拟合合格项时，用余下的名额和额度核验这些点列。返回用掉的名额。
+    pub(super) fn fill(
+        self,
+        mut review: Review<'_>,
+        slots: usize,
+        budget: &mut Budget,
+        pool: &mut Vec<Entry>,
+    ) -> usize {
+        review.original = review.original.or(self.original);
+        let mut reviewed = 0;
+        for proposal in self.proposals.iter().take(slots) {
+            if budget.stopped.is_some() {
+                break;
+            }
+            reviewed += 1;
+            let Some(candidate) = review.candidate(proposal, true, budget) else {
+                break;
+            };
+            pool.extend(candidate);
+        }
+        reviewed
+    }
+}
+
+/// 较大偏差的点列都侵入同一固定邻边时，把首项改为绕开邻边的点列。
+fn fill_clear_of(
+    fixed: Neighbor,
+    recovery: ShapeRecovery<'_>,
+    deferred: &[search::Shape],
+    slots: usize,
+    review: &mut Review<'_>,
+    budget: &mut Budget,
+    pool: &mut Vec<Entry>,
+) {
+    // 原提案先逐项完成资格并扣除实际费用，留一个名额尝试退让。
+    let mut first_qualified = false;
+    for (i, proposal) in deferred.iter().take(slots - 1).enumerate() {
+        let Some(candidate) = review.candidate(proposal, true, budget) else {
+            return;
+        };
+        first_qualified |= i == 0 && candidate.is_some();
+        pool.extend(candidate);
+        if budget.stopped.is_some() {
+            return;
+        }
+    }
+
+    // 尚未复核的末项在可选探测期间保留自己的额度。
+    let last = deferred.get(slots - 1);
+    let reserve = last.map_or_else(lateral::Reserve::default, |proposal| {
+        review_reserve(
+            proposal,
+            review.source.len(),
+            review.declared.len(),
+            recovery.anchors.len(),
+        )
+    });
+    if let Some(adjusted) = lateral::adjust(review.declared, deferred, fixed, budget, reserve) {
+        // 只有全部原提案都已被证明侵入固定邻边，才用这个资格名额尝试退让。
+        if let Some(candidate) =
+            budget.optional(|budget| review.candidate(&adjusted, true, budget).flatten())
+        {
+            if first_qualified {
+                pool[0] = candidate;
+            } else {
+                pool.insert(0, candidate);
+            }
+        }
+    } else if let Some(Some(candidate)) =
+        last.and_then(|proposal| review.candidate(proposal, true, budget))
+    {
+        pool.push(candidate);
+    }
 }
 
 fn review_reserve(

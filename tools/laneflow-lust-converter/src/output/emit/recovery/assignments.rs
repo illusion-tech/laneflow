@@ -340,11 +340,11 @@ fn select_component<'a>(
                 };
                 // 与切点登记使用同一批到达请求、同一个保留区间和同一套站位对应。
                 let stations = geometry.arrival_requests(lane, arrivals).into_iter();
-                let station = |curve: &geom::RepairedCurve| {
-                    geometry.maps_strict_candidate(lane, arrivals, &curve.program)
-                };
-                let settle = |curve: &geom::RepairedCurve| {
-                    geometry.settle_strict_candidate(lane, arrivals, curve)
+                let placement = geom::recovery::external::Placement {
+                    locate: &|curve| {
+                        geometry.locate_strict_candidate(lane, arrivals, &curve.program)
+                    },
+                    stations: &|program| geometry.arrival_stations(lane, arrivals, program),
                 };
                 let cached = search.external.as_mut().and_then(|pools| pools.remove(id));
                 let pool = if let Some(pool) = cached {
@@ -355,8 +355,7 @@ fn select_component<'a>(
                         clamps,
                         geometry.direction,
                         stations,
-                        station,
-                        settle,
+                        placement,
                         &|| {
                             let shape = EdgeGeometry {
                                 enable_shape: true,
@@ -372,8 +371,7 @@ fn select_component<'a>(
                         clamps,
                         geometry.direction,
                         stations,
-                        station,
-                        settle,
+                        placement,
                     )?
                 };
                 // 外边生成内部已先搜原拟合，再用同一份预算补审 500 mm。

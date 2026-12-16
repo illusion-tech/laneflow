@@ -467,7 +467,10 @@ fn oversized_corner_layouts_and_exhausted_layout_trials_report_separate_resource
             &edge.centerline.points,
             budget,
             &mut pool,
-            &|_| true,
+            (
+                super::Placement::ANYWHERE,
+                GeometryDirectionProfile::Balanced2Deg,
+            ),
             mode,
         );
         assert!(pool.is_empty());
