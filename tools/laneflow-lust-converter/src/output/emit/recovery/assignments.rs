@@ -343,9 +343,11 @@ fn select_component<'a>(
                 let station = |curve: &geom::RepairedCurve| {
                     geometry.maps_strict_candidate(lane, arrivals, &curve.program)
                 };
+                let settle = |curve: &geom::RepairedCurve| {
+                    geometry.settle_strict_candidate(lane, arrivals, curve)
+                };
                 let cached = search.external.as_mut().and_then(|pools| pools.remove(id));
-                let fresh = cached.is_none();
-                let mut pool = if let Some(pool) = cached {
+                let pool = if let Some(pool) = cached {
                     pool
                 } else if geometry.enable_shape || search.external.is_some() {
                     geom::recovery::external::candidates_with_shape_recovery(
@@ -354,6 +356,7 @@ fn select_component<'a>(
                         geometry.direction,
                         stations,
                         station,
+                        settle,
                         &|| {
                             let shape = EdgeGeometry {
                                 enable_shape: true,
@@ -370,12 +373,9 @@ fn select_component<'a>(
                         geometry.direction,
                         stations,
                         station,
+                        settle,
                     )?
                 };
-                // 新生成的池在这里按实际切点筛选并调整一次；取回的整池已经处理过。
-                if fresh {
-                    geometry.settle_strict_candidates(lane, arrivals, &mut pool.candidates);
-                }
                 // 外边生成内部已先搜原拟合，再用同一份预算补审 500 mm。
                 // 严格赋值只接收原拟合项，下一轮直接取出整池，不再生成该边。
                 let pool = if !geometry.enable_shape

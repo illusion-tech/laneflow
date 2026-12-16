@@ -162,7 +162,7 @@ impl Contacts {
         };
         if root.meeting.is_some() {
             for id in ids {
-                if context.trace(id)?.external_length_m.is_none() {
+                if context.trace(id)?.external_interval.is_none() {
                     context.path(id, [false, false], remaining)?;
                 }
             }

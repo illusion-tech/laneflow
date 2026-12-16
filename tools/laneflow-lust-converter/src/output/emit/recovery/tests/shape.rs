@@ -154,3 +154,148 @@ fn shape_recovery_checks_the_crossing_road_outside_the_maneuver() {
     // 说明文字指明重叠的是哪条邻近车道。
     assert!(trial.to_string().contains("neighbor sumo:C_0"), "{error}");
 }
+
+/// 入口前缀已被裁去的出口车道选中 500 mm 来源偏差的候选时，候选资格、切点和读回都按到达
+/// 站位在保留区间内的比例对应。B 的 20 m 来自原车道的 `removed_mm` 到 `removed_mm + 20 m`。
+#[test]
+fn shape_recovery_reads_back_absolute_arrivals_on_a_trimmed_lane() {
+    use crate::convert::{
+        arrival::{DestinationRoad, cut_key},
+        junction::RequestBindings,
+        topology::normalize_network,
+    };
+    use crate::output::emit::junction_regeneration::SourcePart;
+
+    // 直道上 1 m 和 10 m 处各有一个共线点。候选经过前一个点后才离开来源，所以按共同点
+    // 分段对应和按全长比例对应得出的切点相差近 1 mm。这个候选按全长比例取得资格。
+    let network = parse_sumo_network_xml(&NET.replace("0,0 18,0 ", "0,0 1,0 10,0 18,0 ")).unwrap();
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let direction = GeometryDirectionProfile::Compact5Deg;
+    let options = TopologyConvertOptions {
+        direction_profile: direction,
+        source_shape_recovery: SourceShapeRecovery::Within50Cm,
+        ..Default::default()
+    };
+    let source = geom::ReportSource::unverified_unknown();
+    let topology = normalize_network(&network, &options, &source).unwrap();
+    let requests = RequestBindings::new(&network, &topology);
+    let (converted, observed) = observe::capture(|| {
+        convert_network_topology_with_tll_and_profiles(
+            &network,
+            &[],
+            profiles.rows(),
+            &options,
+            source.clone(),
+        )
+    });
+    converted.unwrap();
+    let traffic = observed.traffic.unwrap();
+    let spatial = SpatialPackage {
+        frame_id: LUST_FRAME_ID.into(),
+        format_version: "1",
+        edges: observed
+            .edges
+            .into_iter()
+            .zip(observed.inputs)
+            .map(|((id, _), input)| SpatialEdge {
+                traffic_edge_id: id,
+                centerline: Centerline {
+                    points: input.points,
+                },
+                source_end_before_weld: None,
+            })
+            .collect(),
+    };
+    let lane = "sumo:B_0";
+    let retained = spatial
+        .edges
+        .iter()
+        .find(|edge| edge.traffic_edge_id == lane)
+        .unwrap();
+    for removed_mm in [5_000, 20_000] {
+        let [from_m, to_m] = [removed_mm, removed_mm + 20_000].map(|mm| f64::from(mm) / 1_000.);
+        let mut original = retained.clone();
+        original.centerline.points[0][0] -= from_m;
+        // 前两个请求在裁去的前缀里和接缝上，不产生切点。
+        let local_mm = [2_323, 12_000];
+        let arrivals = Arrivals {
+            positions: Vec::new(),
+            roads: BTreeMap::from([(
+                "B".to_owned(),
+                DestinationRoad {
+                    reference_lane: "B_0".to_owned(),
+                    length_mm: removed_mm + 20_000,
+                    vehicles_at: [removed_mm / 2, removed_mm]
+                        .into_iter()
+                        .chain(local_mm.map(|mm| removed_mm + mm))
+                        .map(|mm| (mm, vec![format!("veh-{mm}")]))
+                        .collect(),
+                },
+            )]),
+        };
+        let (artifacts, cuts) = compile_network_lfca_inner(
+            &traffic,
+            &spatial,
+            None,
+            &HashSet::from(["sumo::J_0_0".to_owned()]),
+            &arrivals,
+            false,
+            CompileGeometry {
+                direction,
+                requests: Some((&requests, true)),
+                arrival_selection: None,
+                regeneration: Some(RegeneratedGeometry {
+                    curves: &HashMap::new(),
+                    source_parts: &BTreeMap::from([(
+                        lane.to_owned(),
+                        SourcePart {
+                            lane: lane.to_owned(),
+                            from_m,
+                            to_m,
+                        },
+                    )]),
+                    original_arrival_geometry: &BTreeMap::from([(
+                        lane.to_owned(),
+                        (to_m, original),
+                    )]),
+                    yield_policy: None,
+                }),
+            },
+        )
+        .unwrap();
+        let recovery = &artifacts.geometry_recovery[lane];
+        assert!(recovery.measurement.source_deviation.is_some());
+        let deviation = &recovery.shape_readback.as_ref().unwrap().deviation;
+        assert!(deviation.upper_m > 0.05 && deviation.upper_m <= 0.5);
+        assert!(deviation.anchor_upper_m <= 0.05);
+        // 切点保留原车道的绝对站位，位置是保留区间内同一比例处的来源点。
+        let revision = checked_revision_with_spatial(
+            &artifacts.network_lfca,
+            laneflow_static_network::SpatialBuildOption::RetainAvailable,
+        )
+        .unwrap();
+        let poses = revision.spatial().unwrap().lane_pose().unwrap();
+        let rows = cuts.lane(lane);
+        assert_eq!(rows.len(), local_mm.len());
+        for (cut, local_mm) in rows.iter().zip(local_mm) {
+            assert!(cut.is_arrival);
+            assert_eq!(cut.position_mm, removed_mm + local_mm);
+            assert_eq!(cut.key, cut_key("B_0", cut.position_mm));
+            assert!((cut.fraction - f64::from(local_mm) / 20_000.).abs() < 1e-12);
+            let ordinal = edge_ordinal(&revision, &cut.key).unwrap();
+            let end = *poses
+                .lane_geometry(ordinal)
+                .unwrap()
+                .points()
+                .last()
+                .unwrap();
+            let error_m = (f64::from(end.x) - f64::from(local_mm) / 1_000.)
+                .hypot(f64::from(end.y))
+                .hypot(f64::from(end.z));
+            assert!(error_m <= 0.05, "{} mm: {error_m}", cut.position_mm);
+        }
+    }
+}

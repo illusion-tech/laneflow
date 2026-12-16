@@ -53,7 +53,7 @@ pub enum RejectionCode {
     LaneChangeWindowChanged,
     /// 读回核对的前提不成立，例如来源与发布的接点对不上。
     InteractionPrecondition,
-    /// 来源里路幅分离的相邻车道或对向内侧车道，发布后路幅重叠。
+    /// 来源里路幅分离或恰好相接的相邻车道或对向内侧车道，发布后路幅重叠。
     LaneNewOverlap,
     /// 门前的车道放不下车辆。
     GateStorage,

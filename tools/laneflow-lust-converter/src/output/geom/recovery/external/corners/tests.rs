@@ -25,6 +25,7 @@ fn half_depth_corner_can_pass_strict_station_fit_at_a_sharp_turn() {
         GeometryDirectionProfile::Compact5Deg,
         std::iter::empty(),
         |_| true,
+        |_| Settled::Unchanged,
     )
     .unwrap();
     let candidate = &pool.candidates[0];
@@ -55,9 +56,16 @@ fn compact_centered_steps_fit_two_opposing_corners_with_a_clamped_approach() {
     };
     let clamps = [Some(direction(-7.)), Some(direction(0.))];
     let search = |profile| {
-        candidates_for_profile(&edge, clamps, profile, std::iter::empty(), |_| true)
-            .unwrap()
-            .candidates
+        candidates_for_profile(
+            &edge,
+            clamps,
+            profile,
+            std::iter::empty(),
+            |_| true,
+            |_| Settled::Unchanged,
+        )
+        .unwrap()
+        .candidates
     };
     assert!(search(GeometryDirectionProfile::Balanced2Deg).is_empty());
     let pool = search(GeometryDirectionProfile::Compact5Deg);

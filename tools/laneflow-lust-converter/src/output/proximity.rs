@@ -370,6 +370,9 @@ fn compare(
 /// 接触端点两侧相邻的共同点之间换算：折点倒圆让车道在别处变短，不改变这一段内
 /// 发布站位与来源站位的对应。没有共同点时这两个点取车道首末，即整条车道按比例、
 /// 按米数各比一次。
+///
+/// 两端各自换算，会把接触区间里面的共同点之间增加的弧长也扣掉。所以有共同点时另比较
+/// 接触区间本身的弧长，不得比来源长；允许的差只有区间两端发布坐标的舍入误差。
 fn contain_unassigned(
     lanes: [Lane<'_>; 2],
     before: [[f64; 2]; 2],
@@ -413,7 +416,8 @@ fn contain_unassigned(
             new[0] == 0. && old[0] == 0. || common.source_range(new_start, ends)[0] >= old_start;
         let ends_inside =
             new[1] == 1. && old[1] == 1. || common.source_range(new_end, ends)[1] <= old_end;
-        if !starts_inside || !ends_inside {
+        let growth = (new_end - new_start).next_up() - (old_end - old_start).next_down();
+        if !starts_inside || !ends_inside || growth > common.slack {
             return Err(Rejection::NewOverlap);
         }
     }
@@ -424,7 +428,7 @@ fn contain_unassigned(
 struct CommonStations {
     /// 每个共同点的 [发布站位, 来源站位]，按升序，不含车道首末。
     rows: Vec<[f64; 2]>,
-    /// 共同点来源站位的误差上界。
+    /// 共同点来源站位的误差上界，也是一段发布弧长两端舍入误差之和的上界。
     slack: f64,
 }
 

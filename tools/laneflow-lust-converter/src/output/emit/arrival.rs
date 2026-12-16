@@ -246,14 +246,16 @@ impl LaneCuts {
         self.insert_cuts(&road.vehicles_at, lane, alignment_key, mapping, interval)
     }
 
-    /// 独立失败边专用。沿线误差可以较大，切点和两端仍须逐个证明在 50 mm 内。
+    /// 500 mm 来源偏差的候选专用。沿线误差可以较大，切点和两端仍须逐个证明在 50 mm 内。
+    /// 切点与候选资格用同一种对应：到达站位在 `source_interval` 内的比例，就是切点在
+    /// 候选全长上的比例。
     pub(super) fn map_recovered_lane(
         &mut self,
         requests: &Arrivals,
         lane: &LaneEdge,
         spatial: &SpatialEdge,
-        alignment: &re::RoadEditingCurveProgram,
-        key: &str,
+        (alignment, key): (&re::RoadEditingCurveProgram, &str),
+        source_interval: [f64; 2],
     ) -> Result<()> {
         use crate::output::source_shape;
         let Some(road) = lane.road.as_ref().and_then(|r| requests.roads.get(r)) else {
@@ -262,12 +264,9 @@ impl LaneCuts {
         if !lane.passenger.allowed {
             return Ok(());
         }
-        let anchors: Vec<_> = road
-            .vehicles_at
-            .keys()
-            .map(|&p| f64::from(p) / 1_000.0)
-            .take_while(|s| *s < lane.length)
-            .map(|s| [s / lane.length; 2])
+        let anchors: Vec<_> = arrival_fractions(&road.vehicles_at, source_interval)
+            .into_iter()
+            .map(|fraction| [fraction; 2])
             .collect();
         let mut source = spatial.centerline.points.clone();
         if let (Some(before), Some(end)) = (spatial.source_end_before_weld, source.last_mut()) {
@@ -306,7 +305,7 @@ impl LaneCuts {
                 anchors: Vec::new(),
                 knots: Vec::new(),
             },
-            [0.0, lane.length],
+            source_interval,
         )
     }
 
@@ -873,6 +872,7 @@ mod tests {
             GeometryDirectionProfile::Balanced2Deg,
             std::iter::once(0.5),
             |candidate| StationMap::locate_along(&source, &candidate.program, 0.).is_some(),
+            |_| crate::output::geom::recovery::external::Settled::Unchanged,
         )
         .unwrap();
         assert!(!pool.candidates.is_empty());
@@ -884,22 +884,19 @@ mod tests {
 
     #[test]
     fn a_candidate_is_judged_by_the_cuts_the_formal_mapping_makes() {
-        // 20 m 的车道按 0°、14°、28° 依次走 15.557、0.930、3.513 m，首段在 2、4、6、8 m
-        // 有共线点。候选在两个折点各用 8 根 102 mm 的弦相切，第一个相切点在 15.146942 m。
+        // 候选在两个折点各用 8 根 102 mm 的弦相切，第一个相切点在 15.146942 m。
         let leg = |degrees: f64, meters: f64| {
             let angle = degrees.to_radians();
             [meters * angle.cos(), 0., meters * angle.sin()]
         };
         let add = |a: Point, b: Point| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-        let corners = [[15.557, 0., 0.], add([15.557, 0., 0.], leg(14., 0.930))];
-        let end = add(corners[1], leg(28., 3.513));
-        let mut source = vec![[0.; 3]];
-        source.extend([2., 4., 6., 8.].map(|x| [x, 0., 0.]));
-        source.extend([corners[0], corners[1], end]);
+        let source = lane_with_two_close_corners();
+        let points = &source.centerline.points;
+        let (corners, end) = ([points[5], points[6]], points[7]);
 
         let cutback = 0.102 / (2. * 0.875_f64.to_radians().sin()) * 7_f64.to_radians().tan();
         assert!((15.557 - cutback - 15.146_942).abs() < 1e-6);
-        let mut candidate = source[..5].to_vec();
+        let mut candidate = points[..5].to_vec();
         for (corner, heading) in corners.iter().zip([0., 14.]) {
             let mut point = add(*corner, leg(heading + 180., cutback));
             candidate.push(point);
@@ -928,7 +925,6 @@ mod tests {
         let estimated = 15.557 - cutback - request * length;
         assert!((estimated - 0.103_137).abs() < 1e-6, "{estimated}");
         // 正式对应以第一个相切点为共同点，切点在 15.050 m，离它只有 96.942 mm。
-        let source = spatial(&source);
         let map = StationMap::locate(&source, &program, 0., vec![request]).unwrap();
         let station = map.station(request);
         assert!((station - 15.050).abs() < 1e-9, "{station}");
@@ -967,6 +963,136 @@ mod tests {
             &program,
             &[map.station(request)]
         ));
+    }
+
+    /// 20 m 的车道按 0°、14°、28° 依次走 15.557、0.930、3.513 m，首段在 2、4、6、8 m
+    /// 有共线点。
+    fn lane_with_two_close_corners() -> SpatialEdge {
+        let after = |from: Point, degrees: f64, meters: f64| {
+            let angle = degrees.to_radians();
+            [
+                from[0] + meters * angle.cos(),
+                0.,
+                from[2] + meters * angle.sin(),
+            ]
+        };
+        let first = [15.557, 0., 0.];
+        let second = after(first, 14., 0.930);
+        let mut points = vec![[0.; 3]];
+        points.extend([2., 4., 6., 8.].map(|x| [x, 0., 0.]));
+        points.extend([first, second, after(second, 28., 3.513)]);
+        spatial(&points)
+    }
+
+    #[test]
+    fn a_settled_candidate_is_measured_again_and_kept_only_within_the_reference_fit() {
+        use crate::output::geom::recovery::{
+            arrival::{cuts_clear, station_knots},
+            external::{Settled, candidates_for_profile},
+            line_points,
+            quality::polyline_fit,
+        };
+        struct Unlimited;
+        impl crate::output::geom::recovery::quality::DistanceBudget for Unlimited {
+            fn charge(&mut self, _: u64) -> bool {
+                true
+            }
+        }
+        let source = lane_with_two_close_corners();
+        let profile = GeometryDirectionProfile::Compact5Deg;
+        // 车辆到达 `at` 米时的候选池，以及各候选定稿后、重新核验前的点列。
+        let search = |at: f64, settle: bool| {
+            let stations = |program: &re::RoadEditingCurveProgram| {
+                let map = StationMap::locate(&source, program, 0., vec![at / 20.])?;
+                Some(vec![map.station(at / 20.)])
+            };
+            let adjusted = std::cell::RefCell::new(Vec::new());
+            let pool = candidates_for_profile(
+                &source,
+                [None, None],
+                profile,
+                std::iter::once(at / 20.),
+                |curve| {
+                    StationMap::locate_along(&source, &curve.program, 0.).is_some()
+                        && stations(&curve.program).is_some()
+                },
+                |curve| {
+                    if !settle {
+                        return Settled::Unchanged;
+                    }
+                    let settled = station_knots(&curve.program, profile, stations)
+                        .unwrap()
+                        .expect("the arrival lies beside a knot of every candidate");
+                    let cuts = stations(&settled.program).unwrap();
+                    assert!(cuts_clear(&settled.program, &cuts));
+                    let points = line_points(&settled.program).unwrap();
+                    adjusted.borrow_mut().push(points);
+                    Settled::Adjusted(settled)
+                },
+            )
+            .unwrap();
+            assert!(pool.stopped.is_none());
+            (pool.candidates, adjusted.into_inner())
+        };
+        let report = |candidate: &crate::output::geom::recovery::Candidate| {
+            serde_json::to_value(&candidate.observation).unwrap()
+        };
+        let number = |value: &serde_json::Value| value.as_f64().unwrap();
+
+        // 到达 15.050 m：第一个相切点由 15.146942 m 移到 15.050 m，定稿后仍合格。
+        // 弧长和绝对偏差按定稿后的点列报告，构造方式和参考不变。
+        let (before, _) = search(15.050, false);
+        let (after, adjusted) = search(15.050, true);
+        let ([old], [new], [points]) = (&before[..], &after[..], &adjusted[..]) else {
+            panic!("one candidate");
+        };
+        assert_eq!(&line_points(&new.repaired.program).unwrap(), points);
+        let knot = |candidate: &crate::output::geom::recovery::Candidate| {
+            line_points(&candidate.repaired.program).unwrap()[5][0]
+        };
+        assert!((knot(old) - 15.146_942).abs() < 1e-6);
+        assert!((knot(new) - 15.050).abs() < 1e-9);
+        let (was, now) = (report(old), report(new));
+        assert_eq!(was["externalFillet"], now["externalFillet"]);
+        assert_eq!(was["referenceFitM"], now["referenceFitM"]);
+        let arc = |row: &serde_json::Value| number(&row["canonicalArcM"]);
+        assert_eq!(arc(&now), new.repaired.quantized_arc_meters);
+        assert!((arc(&was) - arc(&now) - 5.797e-6).abs() < 1e-9);
+        let length: f64 = points.windows(2).map(|w| distance(w[0], w[1])).sum();
+        assert!((number(&now["candidateLengthEstimatesM"][0]) - length).abs() < 1e-12);
+        let quantized: Vec<Point> = points
+            .iter()
+            .map(|p| p.map(|value| f64::from(value as f32)))
+            .collect();
+        let reverse = |points: &[Point]| {
+            polyline_fit(points, &source.centerline.points, &mut Unlimited)
+                .unwrap()
+                .source_to_curve_estimate_m
+        };
+        let absolute =
+            |row: &serde_json::Value| number(&row["absoluteFitM"]["source_to_curve_estimate_m"]);
+        assert_eq!(absolute(&now), reverse(&quantized));
+        assert!(absolute(&was) - absolute(&now) > 0.009);
+
+        // 到达 15.460 m：候选定稿后切点合法，但离来源比原发射策略的参考更远，全部移出。
+        let (before, _) = search(15.460, false);
+        let (after, adjusted) = search(15.460, true);
+        assert!(!before.is_empty() && after.is_empty());
+        assert_eq!(adjusted.len(), before.len());
+        for (candidate, points) in before.iter().zip(&adjusted) {
+            let row = report(candidate);
+            let bound = |side: &str| number(&row["referenceFitM"][side]);
+            assert!(
+                number(&row["authoredFitM"]["curve_to_source_estimate_m"])
+                    <= bound("curve_to_source_estimate_m")
+            );
+            let fit = polyline_fit(points, &source.centerline.points, &mut Unlimited).unwrap();
+            assert!(
+                fit.curve_to_source_estimate_m > bound("curve_to_source_estimate_m")
+                    || fit.source_to_curve_estimate_m > bound("source_to_curve_estimate_m"),
+                "{fit:?} {row}"
+            );
+        }
     }
 
     #[test]

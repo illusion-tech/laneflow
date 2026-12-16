@@ -17,7 +17,7 @@ fn trace(points: &[[f64; 2]]) -> Trace {
         bounds: Bounds::new(source.iter().copied(), 1.).unwrap(),
         published: source.clone(),
         source,
-        external_length_m: None,
+        external_interval: None,
         width_m: 1.,
     }
 }

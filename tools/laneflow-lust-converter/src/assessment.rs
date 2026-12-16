@@ -296,7 +296,7 @@ struct LaneReport {
     over_limit: Option<usize>,
     /// 参加核对的车道对：同一道路的相邻车道，以及对向道路的内侧车道。
     pairs_checked: usize,
-    /// 来源里路幅分离、发布后路幅重叠超过 10 mm 的车道对数。所在来源组被拒。
+    /// 来源里路幅分离或恰好相接、发布后路幅重叠超过 10 mm 的车道对数。所在来源组被拒。
     new_overlaps: usize,
     max_overlap_mm: u32,
     /// 偏离不小于 50 mm 的车道，按车道标识排列。
@@ -443,7 +443,7 @@ impl GroupAssessment {
         self.lanes.max_deviation_mm
     }
 
-    /// 来源里路幅分离、发布后路幅重叠的车道对数。
+    /// 来源里路幅分离或恰好相接、发布后路幅重叠的车道对数。
     #[must_use]
     pub fn new_lane_overlaps(&self) -> usize {
         self.lanes.new_overlaps
@@ -1130,6 +1130,86 @@ mod tests {
         assert!(report["lanes"].get("limitMm").is_none());
     }
 
+    /// 一条两车道的道路接到一个直行路口。两条车道在来源里路幅恰好相接，折点错开 0.16 m，
+    /// 外侧车道的折点前有一条 0.6 m 的短弦，倒圆半径因此较小。全部坐标向北平移 `north` 米。
+    fn touching_lanes_before_a_bend(north: f64) -> GroupAssessment {
+        let shape = |points: &[[f64; 2]]| {
+            points
+                .iter()
+                .map(|[x, y]| format!("{x:.2},{:.2}", y + north))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let lane = |id: &str, index: u32, points: &[[f64; 2]]| {
+            let length: f64 = points
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum();
+            format!(
+                r#"<lane id="{id}" index="{index}" length="{length:.2}" speed="10" shape="{}"/>"#,
+                shape(points)
+            )
+        };
+        let xml = format!(
+            r#"<net>
+              <location netOffset="0,0" convBoundary="-200,-200,200,200"/>
+              <edge id="W" from="w" to="J">{}{}</edge>
+              <edge id="E" from="J" to="e">{}{}</edge>
+              <edge id=":J_0" function="internal">{}{}</edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="J" type="priority" intLanes=":J_0_0 :J_0_1" shape="{}">
+                <request index="0" response="00" foes="00" cont="0"/>
+                <request index="1" response="00" foes="00" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+              <connection from="W" to="E" fromLane="1" toLane="1" via=":J_0_1"/>
+              <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+              <connection from=":J_0" to="E" fromLane="1" toLane="1"/>
+            </net>"#,
+            lane("W_0", 0, &[[0., 0.], [25., 0.], [50., 2.5]]),
+            lane(
+                "W_1",
+                1,
+                &[[0., 3.2], [24.24, 3.2], [24.84, 3.2], [49.84, 5.7]]
+            ),
+            lane("E_0", 0, &[[70., 4.5], [100., 7.5]]),
+            lane("E_1", 1, &[[69.84, 7.7], [99.84, 10.7]]),
+            lane(":J_0_0", 0, &[[50., 2.5], [70., 4.5]]),
+            lane(":J_0_1", 1, &[[49.84, 5.7], [69.84, 7.7]]),
+            shape(&[[49., 0.], [71., 2.], [70., 10.], [48., 8.]]),
+        );
+        let network = crate::sumo::parse_sumo_network_xml(&xml).expect("network");
+        let (_, profiles) = fixture();
+        assess_network(
+            &NetworkSource {
+                network: &network,
+                signals: &[],
+                profiles: &profiles,
+                arrivals: &Arrivals::default(),
+                report_source: &ReportSource::unverified_unknown(),
+            },
+            &TopologyConvertOptions::default(),
+            GroupAssessmentOptions {
+                junction_geometry: JunctionGeometry::Source,
+                ..GroupAssessmentOptions::default()
+            },
+        )
+        .expect("assessment")
+    }
+
+    #[test]
+    fn lanes_that_touch_in_the_source_are_judged_alike_wherever_the_network_lies() {
+        for north in [0., 20.] {
+            let report = touching_lanes_before_a_bend(north);
+            let text = serde_json::to_string_pretty(&report).expect("report");
+            assert_eq!(report.lanes.new_overlaps, 1, "{north}: {text}");
+            let row = &report.lanes.overlaps[0];
+            assert_eq!(row.lanes, ["sumo:W_0", "sumo:W_1"]);
+            assert_eq!((row.source_gap_mm, row.published_overlap_mm), (0, 26));
+        }
+    }
+
     /// 指定来源组的结果与全网评估里的同一组逐项相同：结论、拒绝代码、涉及的对象和文字，
     /// 以及逐条机动的核查。
     fn assert_same_outcomes(partial: &GroupAssessment, whole: &GroupAssessment, groups: &[usize]) {
@@ -1427,10 +1507,10 @@ mod tests {
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::InteractionCreatedContact, 878),
+                (RejectionCode::InteractionCreatedContact, 877),
                 (RejectionCode::InteractionUnproven, 494),
                 (RejectionCode::InteractionNewOverlap, 308),
-                (RejectionCode::LaneNotEmittable, 124),
+                (RejectionCode::LaneNotEmittable, 125),
                 (RejectionCode::InteractionChangedMeetings, 88),
                 (RejectionCode::ConnectionMissing, 25),
                 (RejectionCode::InteractionUnprovenCrossing, 14),
@@ -1656,20 +1736,20 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_040, 6_318)
+            (1_039, 6_307)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::RecoveryExhausted, 567),
-                (RejectionCode::LaneNotEmittable, 370),
+                (RejectionCode::RecoveryExhausted, 566),
+                (RejectionCode::LaneNotEmittable, 372),
                 (RejectionCode::RecoveryBudget, 12),
                 (RejectionCode::CompilerRejected, 2),
                 (RejectionCode::RoadEditingSource, 1),
             ])
         );
         let lanes = &report.lanes;
-        assert_eq!((lanes.checked, lanes.unresolved), (5_635, 0));
+        assert_eq!((lanes.checked, lanes.unresolved), (5_623, 0));
         assert_eq!(
             lanes.deviation_at_least,
             BTreeMap::from([
@@ -1683,7 +1763,7 @@ mod tests {
         assert_eq!(lanes.max_deviation_mm, 1_701);
         assert_eq!(lanes.over_limit, Some(267));
         // 新增重叠的来源组被拒，所以这里只能是 0。
-        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_469, 0));
+        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_459, 0));
         assert_eq!(lanes.max_overlap_mm, 0);
 
         // 到达位置的提供情况。已提供的只应增加；没有车道提供到达位置的道路，按报告里的
@@ -1691,7 +1771,7 @@ mod tests {
         let arrivals = &report.arrivals;
         assert_eq!(
             (arrivals.roads, arrivals.positions, arrivals.published),
-            (1_574, 5_191, 5_119)
+            (1_570, 5_174, 5_102)
         );
         assert_eq!(
             (arrivals.roads_without_lane, arrivals.missing.len()),

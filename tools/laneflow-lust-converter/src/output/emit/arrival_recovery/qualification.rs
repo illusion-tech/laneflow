@@ -61,15 +61,15 @@ pub(super) fn qualify_unmapped(
     };
     let (baseline, baseline_cuts) = run(selected).ok()?;
     let control = recovery::FixedGeometry::read(&users, &fixed, &baseline, &baseline_cuts).ok()?;
-    let mut pool = geom::recovery::external::candidates_for_profile(
+    let pool = geom::recovery::external::candidates_for_profile(
         spatial,
         [geometry.clamps.at_start(id), geometry.clamps.at_finish(id)],
         geometry.direction,
         fractions.iter().copied(),
         |p| geometry.maps_strict_candidate(edge, arrivals, &p.program),
+        |p| geometry.settle_strict_candidate(edge, arrivals, p),
     )
     .ok()?;
-    geometry.settle_strict_candidates(edge, arrivals, &mut pool.candidates);
     let mut trial = selected.clone();
     for candidate in pool.candidates {
         trial.insert(

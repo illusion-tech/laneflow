@@ -24,13 +24,14 @@ pub(crate) const OVERLAP_TOLERANCE_METERS: f64 = 0.010;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LaneGap {
     pub(crate) lanes: [String; 2],
+    /// 来源路幅恰好相接时为 0，见 [`source_width_gap`]。
     pub(crate) source_m: f64,
     pub(crate) published_m: f64,
 }
 
 impl LaneGap {
-    /// 来源里路幅分离、发布后路幅重叠超过容差。按量得的米数判定；报告里的整数毫米
-    /// 只用于展示，不参与判定。
+    /// 来源里路幅分离或恰好相接、发布后路幅重叠超过容差。按量得的米数判定；报告里的
+    /// 整数毫米只用于展示，不参与判定。
     pub(crate) fn is_new_overlap(&self) -> bool {
         self.source_m >= 0.0 && self.published_m < -OVERLAP_TOLERANCE_METERS
     }
@@ -56,6 +57,25 @@ fn width_gap(a: &[Vec<Point>], b: &[Vec<Point>], reach: f64) -> f64 {
     super::min_distance(a, b) - reach
 }
 
+/// 来源折线的路幅间隙。在舍入误差之内的间隙记为 0，即路幅恰好相接。
+///
+/// 来源坐标是十进制数，换成 f64 时各舍入一次，量距离时再舍入若干次。路幅恰好相接的
+/// 两条车道因此会量出正负不定的极小间隙，而且随路网在坐标系里的位置变化。误差的上界
+/// 与坐标的量级成正比：各次舍入合计不超过 64 个机器精度，坐标为 10 km 时约 0.14 nm。
+fn source_width_gap(a: &[Point], b: &[Point], reach: f64) -> f64 {
+    let gap = width_gap(&[a.to_vec()], &[b.to_vec()], reach);
+    let scale = a
+        .iter()
+        .chain(b)
+        .flatten()
+        .fold(reach, |scale, value| scale.max(value.abs()));
+    if gap.abs() <= 64.0 * f64::EPSILON * scale {
+        0.0
+    } else {
+        gap
+    }
+}
+
 /// 一个来源组里读回的车道校验数据，合并前的原始行。
 #[derive(Debug, Default)]
 pub(crate) struct LaneRows {
@@ -68,8 +88,8 @@ impl LaneRows {
     /// 有新增路幅重叠时拒绝，报出重叠最深的一对。
     ///
     /// # Errors
-    /// 任一对车道在来源里路幅分离、发布后重叠超过 [`OVERLAP_TOLERANCE_METERS`] 时返回
-    /// [`CheckFault::LaneOverlapNew`]。
+    /// 任一对车道在来源里路幅分离或恰好相接、发布后重叠超过 [`OVERLAP_TOLERANCE_METERS`]
+    /// 时返回 [`CheckFault::LaneOverlapNew`]。
     pub(crate) fn reject_new_overlaps(&self) -> Result<()> {
         let new: Vec<_> = self
             .gaps
@@ -227,11 +247,7 @@ pub(crate) fn read_back(
         lanes.sort();
         rows.gaps.push(LaneGap {
             lanes,
-            source_m: width_gap(
-                std::slice::from_ref(&a.source),
-                std::slice::from_ref(&b.source),
-                reach,
-            ),
+            source_m: source_width_gap(&a.source, &b.source, reach),
             published_m: width_gap(&a.published, &b.published, reach),
         });
     }
@@ -295,7 +311,7 @@ mod tests {
             .map(|line| vec![line.into_iter().map(quantized).collect::<Vec<_>>()]);
         LaneGap {
             lanes: ["sumo:a_0".to_owned(), "sumo:b_0".to_owned()],
-            source_m: width_gap(&[first], &[second], 3.20),
+            source_m: source_width_gap(&first, &second, 3.20),
             published_m: width_gap(&published[0], &published[1], 3.20),
         }
     }
@@ -320,6 +336,26 @@ mod tests {
         assert!(!within.is_new_overlap());
         // 来源里已经重叠 0.4 mm：四舍五入成 0 会被当成来源分离。
         assert!(!rows(&[(-0.0004, -0.5)]).gaps[0].is_new_overlap());
+    }
+
+    #[test]
+    fn a_source_gap_within_the_rounding_of_its_coordinates_counts_as_touching() {
+        // 两条车道的中心线恰好相距一个路幅。直接相减时，结果随坐标位置为零、为正或为负。
+        let gap = |north: f64, spacing: f64| {
+            let line = |z: f64| vec![[0.0, z], [50.0, z]];
+            source_width_gap(&line(north), &line(north + spacing), 3.20)
+        };
+        let lines = [20.0, 23.2].map(|z| vec![vec![[0.0, z], [50.0, z]]]);
+        assert!(width_gap(&lines[0], &lines[1], 3.20) < 0.0);
+        for north in [0.0, 20.0, 6_789.13, -13_500.07] {
+            assert_eq!(gap(north, 3.20), 0.0, "{north}");
+        }
+        // 实际的重叠和间隙不受影响，哪怕只有 1 微米。
+        for north in [20.0, -13_500.07] {
+            assert!((gap(north, 3.199_999) + 1e-6).abs() < 1e-10, "{north}");
+            assert!((gap(north, 3.200_001) - 1e-6).abs() < 1e-10, "{north}");
+            assert!((gap(north, 3.1996) + 4e-4).abs() < 1e-10, "{north}");
+        }
     }
 
     #[test]

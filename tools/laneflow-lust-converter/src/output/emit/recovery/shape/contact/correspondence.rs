@@ -34,7 +34,7 @@ impl Limits {
     }
 
     pub(super) fn fit(self, trace: &Trace) -> Checked<ContactMap> {
-        if trace.external_length_m.is_some() {
+        if trace.external_interval.is_some() {
             return Err(Rejection::NewOverlap);
         }
         let mut bounds = self.bounds;

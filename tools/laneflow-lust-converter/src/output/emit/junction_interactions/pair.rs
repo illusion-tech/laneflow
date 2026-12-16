@@ -457,6 +457,69 @@ mod tests {
         );
     }
 
+    /// 两条等宽 3.2 m 的车道，按各自的来源和发布点列比较既有的路幅接触。
+    fn compare_contact(
+        [a_source, a_published]: [&[[f64; 3]]; 2],
+        [b_source, b_published]: [&[[f64; 3]]; 2],
+    ) -> Result<(), PairRejection> {
+        let wide = |source, published| Lane {
+            width_m: 3.2,
+            ..lane(source, published)
+        };
+        compare_pair(
+            wide(a_source, a_published),
+            wide(b_source, b_published),
+            [3.2, 3.2],
+            PairTopology::default(),
+            &mut 60_000,
+        )
+        .map(|meetings| assert!(meetings.is_empty()))
+    }
+
+    #[test]
+    fn a_contact_over_whole_lanes_may_not_grow_after_the_last_common_point() {
+        // 两条车道全长相互接触，发布后仍是全长。`b` 在最后一个共同点之后绕远 40 mm，
+        // 接触区间两端的比例都没有变。
+        let a = [p(0., 0.), p(10., 0.), p(60., 0.)];
+        let b = [p(0., 3.), p(10., 3.), p(60., 3.)];
+        let detour = [b[0], b[1], p(35., 2.), b[2]];
+        assert_eq!(
+            compare_contact([&a, &a], [&b, &detour]),
+            Err(PairRejection::Geometry(Rejection::NewOverlap))
+        );
+        // 反过来由绕远变直时接触变短。
+        assert_eq!(compare_contact([&a, &a], [&detour, &b]), Ok(()));
+    }
+
+    #[test]
+    fn a_contact_may_not_grow_between_the_common_points_inside_it() {
+        // 接触从第一条斜弦上开始，到最后一条斜弦上结束。发布后两端各向内移约 0.1 mm，
+        // 中间绕远约 40 mm：两端各自在相邻共同点之间换算后都在来源的接触区间内，
+        // 接触本身变长约 24 mm。
+        let a = [p(-20., 0.), p(0., 0.), p(50., 0.), p(70., 0.)];
+        let b = [
+            p(-20., 4.),
+            p(-10., 3.5),
+            p(0., 3.),
+            p(50., 3.),
+            p(60., 3.5),
+            p(70., 4.),
+        ];
+        let quantized = |x: f64, z: f64| p(f64::from(x as f32), f64::from(z as f32));
+        let knots = |middle: Option<[f64; 3]>| {
+            let mut points = vec![b[0], quantized(-10., 3.501), b[2]];
+            points.extend(middle);
+            points.extend([b[3], quantized(60., 3.501), b[5]]);
+            points
+        };
+        assert_eq!(
+            compare_contact([&a, &a], [&b, &knots(Some(p(25., 2.)))]),
+            Err(PairRejection::Geometry(Rejection::NewOverlap))
+        );
+        // 中间不绕远时，同样移动的两端使接触变短。
+        assert_eq!(compare_contact([&a, &a], [&b, &knots(None)]), Ok(()));
+    }
+
     #[test]
     fn unchanged_points_do_not_hide_wider_nominal_contact() {
         let a = [p(-8., 0.), p(0., 0.)];
