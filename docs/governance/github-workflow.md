@@ -408,6 +408,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `PR verification plan` 按 PR 合并快照对其 base 父提交的完整差异生成计划
   （#1464）。base 取合并快照自身，不取事件载荷的 `pull_request.base.sha`：载荷
   可能滞后于 base 分支，滞后时会把两次提交之间合入主干的变更算进本 PR（#1641）。
+  成员 `Cargo.toml` 按内容分级，计划器之外的 xtask 源码以 xtask 包为种子
+  （#1784），规则见 `../design/ci-affected-verification-plan.md` 第 6 节。
   计划在 Actions summary 记录逐文件归类、受影响包、任务与回退原因。`Rust checks`、
   Evidence、Placement 与 Urban 四个 required job 核对计划与实际工作步骤的结果，
   workspace 默认测试还核对成功覆盖的包。计划计算失败时选中全部七项，
