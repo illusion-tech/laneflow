@@ -1,0 +1,8 @@
+# CodeQL 的自定义配置（security-scanning.md §2.1）。不指定 queries，仍用默认查询套件；
+# 只把测试类路径排除出分析（#1779 测量，#1781 落地）。这两条模式只匹配测试代码：
+# 包根下的集成测试目录，以及只经 #[cfg(test)] 引入的模块。新增测试代码若放在这两条
+# 之外的位置，仍在扫描范围内。
+name: LaneFlow CodeQL
+paths-ignore:
+  - "**/tests/**"
+  - "**/tests.rs"
