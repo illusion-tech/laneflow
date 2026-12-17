@@ -320,7 +320,7 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   `Cargo.lock` 变更运行完整检查。
 - `Markdown tables`：表格格式，只警告。
 - `Rust checks` 核对前置检查和并行的 `Rust default checks`、
-  `Rust feature checks`。默认 job 执行 `cargo fmt`、
+  `Rust feature checks` 与 `Format derived check`。默认 job 执行 `cargo fmt`、
   `cargo clippy --workspace --all-targets --locked -D warnings` 与默认测试。
   PR 上按计划用 nextest 精确选择受影响包，保留原工作区的默认配置。
   两个 Urban 包和走廊 smoke 由 Evidence 负责。空计划跳过默认测试。
@@ -347,11 +347,13 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `Wire toolchain audit`：`xtask check-wire-audit` 与
   `xtask check-runtime-architecture`，覆盖仓库 cargo config 卫生、依赖与生成物
   钉版、workspace unsafe 边界（含 `laneflow-os-probe` 受审计例外）的 hermetic
-  双特性编译与注入金丝雀、format-derived fixture/摘要/源码钉版只读闭合，
-  以及运行时模块架构检查（#1061）。Wire 审计与
+  双特性编译与注入金丝雀，以及运行时模块架构检查（#1061）。Wire 审计与
   Schema Codegen 共用手写源码检查，扫描两个 wire 包中除各自钉版生成物外的所有
   `.rs` 文件，包括未接入模块树的文件。与 `Rust checks` 并行执行，压缩合并
   路径关键路径；非 Rust 路径变更时以 skip 模式成功完成。
+- `Format derived check`：独立 job 执行 `xtask format-derived --check`（#1785）。
+  触发条件与 `Wire toolchain audit` 相同，与它并行，不是 required check，
+  由 `Rust checks` 核对它的结果。
 - `Evidence fixture tests` 与 `Rust checks` 的 workspace 步分别负责专项和其余测试
   （#1108）。在 PR 上，计划分别选择 urban-harness 与 urban-generator 两包的完整
   测试，以及 bevy 的 `corridor_traffic_smoke` 目标。`RUSTC_WRAPPER` 与 sccache
