@@ -880,8 +880,10 @@ impl<'a> EdgeGeometry<'a> {
         program: &re::RoadEditingCurveProgram,
     ) -> Option<Vec<f64>> {
         let spatial = self.curves.get(lane.id.as_str())?;
-        arrival::StationMap::locate_along(spatial, program, 0.)?;
-        self.arrival_stations(lane, arrivals, program)
+        let map = arrival::StationMap::locate_along(spatial, program, 0.)?;
+        // 整条车道都在上限之内，其中的到达点也在，不必再建立一次对应。
+        let requested = self.arrival_requests(lane, arrivals);
+        Some(requested.iter().map(|&f| map.station(f)).collect())
     }
 }
 

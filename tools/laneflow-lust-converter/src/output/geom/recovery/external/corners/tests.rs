@@ -402,6 +402,110 @@ fn scoring_matches_the_compiler_arithmetic_on_both_sides_of_the_chord_floor() {
     }
 }
 
+#[test]
+fn an_unsettled_replacement_never_displaces_a_settled_candidate() {
+    let direction = GeometryDirectionProfile::Compact5Deg;
+    let line = |stops: &[f64]| -> Vec<Vec3> { stops.iter().map(|&x| [x, 0., 0.]).collect() };
+    let edge = SpatialEdge {
+        traffic_edge_id: "straight".into(),
+        centerline: Centerline {
+            points: line(&[0., 8.]),
+        },
+        source_end_before_weld: None,
+    };
+    let source = &edge.centerline.points;
+    let clamps = [Some([1., 0., 0.]); 2];
+    // 到达 4 m 的切点离两侧折点都不到 100 mm。原候选把站位设为折点后合格。
+    let cut = Placement {
+        locate: &|_| Some(vec![4.]),
+        stations: &|_| Some(vec![4.]),
+    };
+    let original = || {
+        let mut budget = Budget::default();
+        let reference = reference(source, clamps, &mut budget).unwrap();
+        let shape = seed(line(&[0., 3.94, 4.041, 4.142, 8.]));
+        let placed = (cut, direction);
+        qualify(
+            &shape,
+            source,
+            clamps,
+            &reference,
+            &mut budget,
+            placed,
+            (direction, None),
+        )
+        .unwrap()
+    };
+    let program = |candidate: &Candidate| line_points(&candidate.repaired.program).unwrap();
+    let settled = program(original().settled.as_ref().unwrap());
+    assert_eq!(settled, line(&[0., 4., 4.142, 8.]));
+
+    // 采样只剩 `left` 时，用避开切点的点列替换原候选。返回替换后的唯一一项、
+    // 取得单边资格的替代项数、是否停止和用掉的采样。
+    let run = |locate: &dyn Fn(&RepairedCurve) -> Option<Vec<f64>>,
+               stations: &dyn Fn(&re::RoadEditingCurveProgram) -> Option<Vec<f64>>,
+               left: usize| {
+        let located = std::cell::Cell::new(0);
+        let counted = |curve: &RepairedCurve| {
+            located.set(located.get() + 1);
+            locate(curve)
+        };
+        let placement = Placement {
+            locate: &counted,
+            stations,
+        };
+        let mut budget = Budget::default();
+        let sampling = Resource::Sampling;
+        budget.take(sampling, sampling.limit() - left).unwrap();
+        let mode = SearchMode::with_arrivals(std::iter::once(0.5), &mut budget);
+        let mut pool = vec![original()];
+        fill(
+            &edge,
+            clamps,
+            source,
+            &mut budget,
+            &mut pool,
+            (placement, direction),
+            mode,
+        );
+        let pool = finish(pool);
+        assert_eq!(pool.len(), 1, "{left}");
+        let used = left - budget.remaining(sampling);
+        (
+            program(&pool[0]),
+            located.get(),
+            budget.stopped.is_some(),
+            used,
+        )
+    };
+
+    // 替代项的切点离车道起点 50 mm，不能定稿：逐项试过之后仍是原候选。
+    let full = Resource::Sampling.limit();
+    let short = || Some(vec![0.05]);
+    let (kept, located, stopped, _) = run(&|_| short(), &|_| short(), full);
+    assert_eq!((kept, stopped), (settled.clone(), false));
+    assert!(located > 1);
+
+    // 替代项也要把站位设为折点：额度足够时替换原候选，停在中途任何一次扣费时保留原候选。
+    let target = std::cell::Cell::new(0.);
+    let beside_a_knot = |curve: &RepairedCurve| {
+        target.set(line_points(&curve.program)?[1][0] + 0.05);
+        Some(vec![target.get()])
+    };
+    let same = |_: &re::RoadEditingCurveProgram| Some(vec![target.get()]);
+    let (replaced, _, stopped, mut left) = run(&beside_a_knot, &same, full);
+    assert!(replaced != settled && !stopped);
+    let mut interrupted = 0;
+    while left > 1 {
+        let (kept, located, stopped, used) = run(&beside_a_knot, &same, left - 1);
+        assert_eq!(kept, settled, "{left}");
+        // 替代项已取得单边资格，停在定稿当中。
+        interrupted += usize::from(located > 0 && stopped);
+        left = used;
+    }
+    assert!(interrupted > 0);
+}
+
 fn seed(points: Path) -> search::Shape {
     search::Shape {
         points,
