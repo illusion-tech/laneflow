@@ -396,6 +396,13 @@ jobs:
         shell: bash
         run: cargo clippy --locked -p laneflow-bevy --examples --features native-example -- -D warnings
 
+      # adapter、pose-profiling 等可选特性下的代码不在默认配置的范围内。一次开启全部特性，
+      # 以后新增的特性也自动纳入。
+      - name: Check clippy lints with all features
+        if: needs.changes.outputs.rust == 'true'
+        shell: bash
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
       - &rust-sccache-stats
         name: Show sccache statistics
         if: ${{ !cancelled() && steps.configure_sccache.outcome == 'success' }}

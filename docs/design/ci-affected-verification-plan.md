@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-ci-affected-verification-plan"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-01"
+revised_date = "2026-12-18"
 decision_date = "2026-11-19"
 summary = "定义按变更影响生成 CI 验证计划的合同：影响模型、变更三态归类、可靠性规则、全量时机与过渡策略。"
 scope = "CI 各项检查的执行范围选择机制；不改变检查自身的验证语义与 required check 接口。"
@@ -43,7 +43,8 @@ PR 全量跑了 2,712 项 workspace 测试与全部专项 job；一次合并至�
 一个验证任务的身份是「包或目标 × feature 配置 × 平台 × 检查类型」，
 不是一条测试命令。现行任务举例：runtime 默认配置、runtime 开启
 `placement-fixtures`、runtime 开启 `execution-evidence`、urban-harness
-开启 `adapter`、bevy `native-example` 示例编译、wire 审计、cargo-deny。
+开启 `adapter`、bevy `native-example` 示例编译、工作区默认配置与全特性的
+Clippy、wire 审计、cargo-deny。
 
 - **配置是身份的一部分**。`placement-fixtures` 空特征全量重跑是 feature
   副作用护栏，不因测试名与其他配置重叠而合并、删减或跳过；某配置受影响
