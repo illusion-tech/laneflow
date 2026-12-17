@@ -1572,7 +1572,7 @@ mod tests {
                 enforced.summary.converted_groups,
                 enforced.summary.converted_maneuvers
             ),
-            (45, 148)
+            (47, 156)
         );
         let controls = [
             (RejectionCode::SourceContinuation, 1_174),
@@ -1588,7 +1588,7 @@ mod tests {
                 controls
                     .into_iter()
                     .chain([
-                        (RejectionCode::InteractionNewOverlap, 40),
+                        (RejectionCode::InteractionNewOverlap, 38),
                         (RejectionCode::InteractionCreatedContact, 38),
                         (RejectionCode::InteractionUnproven, 30),
                         (RejectionCode::LaneNotEmittable, 10),
@@ -1608,14 +1608,14 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (52, 164)
+            (54, 172)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::InteractionCreatedContact, 877),
-                (RejectionCode::InteractionUnproven, 494),
-                (RejectionCode::InteractionNewOverlap, 308),
+                (RejectionCode::InteractionCreatedContact, 878),
+                (RejectionCode::InteractionUnproven, 495),
+                (RejectionCode::InteractionNewOverlap, 304),
                 (RejectionCode::LaneNotEmittable, 123),
                 (RejectionCode::InteractionChangedMeetings, 90),
                 (RejectionCode::ConnectionMissing, 25),

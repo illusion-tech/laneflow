@@ -366,13 +366,12 @@ fn compare(
 
 /// 无中心线事件的既有接触须在每条轨迹的两种里程尺度下都收在来源内。
 ///
-/// 发布折线上落在来源折线上的折点是两条折线的共同点。有共同点时，两种尺度都只在
-/// 接触端点两侧相邻的共同点之间换算：折点倒圆让车道在别处变短，不改变这一段内
-/// 发布站位与来源站位的对应。没有共同点时这两个点取车道首末，即整条车道按比例、
-/// 按米数各比一次。
+/// 两种尺度都只在接触端点两侧相邻的共同点之间换算，见 [`CommonStations`]：折点倒圆让车道在
+/// 别处变短，不改变这一段内发布站位与来源站位的对应。车道首末总是共同点，所以内部没有
+/// 共同点时就是整条车道按比例、按米数各比一次。
 ///
-/// 两端各自换算，会把接触区间里面的共同点之间增加的弧长也扣掉。所以有共同点时另比较
-/// 接触区间本身的弧长，不得比来源长，见 [`CommonStations::contact_growth`]。
+/// 两端各自换算，会把接触区间里面的共同点之间增加的弧长也扣掉。所以另比较接触区间本身的
+/// 弧长，不得比来源长，见 [`CommonStations::contact_before_rounding`]。
 fn contain_unassigned(
     lanes: [Lane<'_>; 2],
     before: [[f64; 2]; 2],
@@ -384,11 +383,6 @@ fn contain_unassigned(
         if old[0] >= old[1] || new[0] >= new[1] {
             return Err(Rejection::Unproven);
         }
-        let common = CommonStations::of(lane, remaining)?;
-        if common.points.is_empty() && (new[0] < old[0] || new[1] > old[1]) {
-            return Err(Rejection::NewOverlap);
-        }
-
         let old_length = arclength_bounds(lane.source, remaining)?;
         let new_length = arclength_bounds(lane.published, remaining)?;
         // 来源接触取内界，制品接触取外界。用最不利弧长并逐项外向舍入，
@@ -404,22 +398,16 @@ fn contain_unassigned(
         if old_start >= old_end {
             return Err(Rejection::Unproven);
         }
-        if common.points.is_empty() {
-            if new_start < old_start || new_end > old_end {
-                return Err(Rejection::NewOverlap);
-            }
-            continue;
-        }
-        let ends = [new_length[1], old_length[0]];
-        // 接触到达车道首末端时，两版的首末端是同一处，不必换算。
+        let common = CommonStations::of(lane, remaining)?;
+        let slack = common.slack;
+        // 来源接触到达车道首末端时，发布接触不会超出这一端。
         let starts_inside =
-            new[0] == 0. && old[0] == 0. || common.source_range(new_start, ends)[0] >= old_start;
-        let ends_inside =
-            new[1] == 1. && old[1] == 1. || common.source_range(new_end, ends)[1] <= old_end;
+            old[0] == 0. || common.source_stations(new_start)[0] - slack >= old_start;
+        let ends_inside = old[1] == 1. || common.source_stations(new_end)[1] + slack <= old_end;
         if !starts_inside
             || !ends_inside
-            || common.contact_growth(lane, [new_start, new_end], [old_start, old_end], remaining)?
-                > 0.
+            || common.contact_before_rounding(lane.published, [new_start, new_end], remaining)?
+                > old_end - old_start + slack
         {
             return Err(Rejection::NewOverlap);
         }
@@ -428,215 +416,208 @@ fn contain_unassigned(
 }
 
 /// 发布折线与来源折线的共同点。
-struct CommonPoint {
-    /// 在发布点列里的下标。
-    knot: usize,
-    /// [发布站位, 来源站位]。
-    stations: [f64; 2],
-    /// 舍入到这个发布折点的来源位置。它们是来源折线上的一段，以两端和中间的来源折点表示。
-    places: Vec<Point>,
-}
-
+///
+/// 发布坐标是 f32，来源折线经过一个发布折点的舍入区间时，这个折点落在来源折线上，是共同点，
+/// 见 [`rounds_to`]。车道首末总是共同点。
 struct CommonStations {
-    /// 按站位升序，不含车道首末。
-    points: Vec<CommonPoint>,
-    /// 共同点来源站位的误差上界。
+    /// 共同点的 [发布站位, 来源站位]，按站位升序，首项和末项是车道首末。
+    stations: Vec<[f64; 2]>,
+    /// 落在来源折线上的发布折点在来源折线上的位置，逐个发布折点给出。
+    places: Vec<Option<Point>>,
+    /// 站位和弧长按 f64 逐项累加的误差上界，城市尺度上不到 1 μm。
     slack: f64,
 }
 
 impl CommonStations {
-    /// 来源折线经过发布折点的舍入区间时，认定它落在来源折线上，见 [`rounds_to`]。
-    /// 共同点须沿两条折线同向前进，否则不认定任何共同点。
+    /// 来源站位和位置取来源折线上离发布折点最近的一处，不随同一条直线上另有多少折点改变。
+    /// 内部折点须沿两条折线同向前进，否则一个也不认定。
     fn of(lane: Lane<'_>, remaining: &mut usize) -> Result<Self, Rejection> {
         let Lane {
             source, published, ..
         } = lane;
-        let radius = published
-            .iter()
-            .flatten()
-            .fold(0.0_f64, |radius, c| radius.max(c.abs()));
-        let none = Self {
-            points: Vec::new(),
-            slack: 2. * 3.0_f64.sqrt() * radius * f64::from(f32::EPSILON),
-        };
-        if source.len() < 2 || published.len() < 3 {
-            return Ok(none);
-        }
+        spend(remaining, source.len() + published.len())?;
         let mut starts = Vec::with_capacity(source.len());
-        let mut total = 0.;
+        let mut old_total = 0.;
         for pair in source.windows(2) {
-            starts.push(total);
-            total += length(pair);
+            starts.push(old_total);
+            old_total += length(pair);
         }
-        let mut points: Vec<CommonPoint> = Vec::new();
-        let (mut chord, mut station) = (0, 0.);
-        for (i, pair) in published.windows(2).take(published.len() - 2).enumerate() {
-            station += length(pair);
-            let point = pair[1];
-            for c in chord..source.len() - 1 {
+        let new_total: f64 = published.windows(2).map(length).sum();
+        let last = published.len() - 1;
+        let mut chords = source.windows(2).filter(|pair| pair[0] != pair[1]);
+        let first_chord = chords.next().unwrap_or(source);
+        let last_chord = chords.next_back().unwrap_or(first_chord);
+        // 发布端点舍入后可以沿端弦落在来源端点之外，来源站位因此可以略小于 0 或略大于全长。
+        let end = |point: Point, place: Point, chord: &[Point]| {
+            let heading = direction(chord);
+            rounds_to(point, [place, place]).map(|_| {
+                let offset: f64 = (0..3).map(|i| (point[i] - place[i]) * heading[i]).sum();
+                (offset, place)
+            })
+        };
+        let first = end(published[0], source[0], first_chord);
+        let finish = end(published[last], source[source.len() - 1], last_chord);
+        let ends = [
+            [0., first.map_or(0., |(offset, _)| offset)],
+            [
+                new_total,
+                old_total + finish.map_or(0., |(offset, _)| offset),
+            ],
+        ];
+        let count = (source.len() + published.len()) as f64;
+        let scale = source
+            .iter()
+            .chain(published)
+            .flatten()
+            .fold(old_total.max(new_total), |scale, c| scale.max(c.abs()));
+
+        let mut places = vec![None; published.len()];
+        let mut stations = vec![ends[0]];
+        let (mut from, mut station) = (0, 0.);
+        for knot in 1..last {
+            station += length(&published[knot - 1..=knot]);
+            let point = published[knot];
+            // 离发布折点最近的一处：[距离, 来源站位]、所在的弦和位置。
+            let mut nearest: Option<([f64; 2], usize, Point)> = None;
+            for c in from..source.len() - 1 {
                 spend(remaining, 1)?;
-                let (a, b) = (source[c], source[c + 1]);
-                let d: Point = std::array::from_fn(|i| b[i] - a[i]);
-                let square = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-                if square == 0. {
-                    continue;
-                }
-                let Some([from, to]) = rounds_to(point, [a, b]) else {
-                    continue;
-                };
-                let t = ((0..3).map(|i| (point[i] - a[i]) * d[i]).sum::<f64>() / square)
-                    .clamp(from, to);
-                let stations = [station, starts[c] + t * square.sqrt()];
-                let last = points.last().map_or([0.; 2], |last| last.stations);
-                if stations[0] <= last[0] || stations[1] <= last[1] || stations[1] >= total {
-                    return Ok(none);
-                }
-                let at = |t: f64| -> Point { std::array::from_fn(|i| a[i] + t * d[i]) };
-                let mut places = vec![at(from), if to == 1. { b } else { at(to) }];
-                // 来源折点也在舍入区间里时，后面的弦还有一段在区间里。
-                let mut inside = to == 1.;
-                for next in source[c + 1..].windows(2) {
-                    if !inside {
+                let chord = [source[c], source[c + 1]];
+                let Some([low, high]) = rounds_to(point, chord) else {
+                    if nearest.is_some() {
                         break;
                     }
-                    spend(remaining, 1)?;
-                    let Some([_, to]) = rounds_to(point, [next[0], next[1]]) else {
-                        break;
-                    };
-                    places.push(std::array::from_fn(|i| {
-                        next[0][i] + to * (next[1][i] - next[0][i])
-                    }));
-                    inside = to == 1.;
+                    continue;
+                };
+                let t = foot(point, chord).clamp(low, high);
+                let place = along(chord, t);
+                let distance = length(&[point, place]);
+                if nearest.is_none_or(|([best, _], ..)| distance < best) {
+                    nearest = Some(([distance, starts[c] + t * length(&chord)], c, place));
                 }
-                points.push(CommonPoint {
-                    knot: i + 1,
-                    stations,
-                    places,
-                });
-                chord = c;
+                // 来源折点也在舍入区间里时，后面的弦还有一段在区间里。
+                if high < 1. {
+                    break;
+                }
+            }
+            let Some(([_, at], c, place)) = nearest else {
+                continue;
+            };
+            let previous = stations[stations.len() - 1];
+            if station <= previous[0] || at <= previous[1] || at >= ends[1][1] {
+                places.fill(None);
+                stations.truncate(1);
                 break;
             }
+            from = c;
+            places[knot] = Some(place);
+            stations.push([station, at]);
         }
-        Ok(Self { points, ..none })
+        places[0] = first.map(|(_, place)| place);
+        places[last] = finish.map(|(_, place)| place);
+        stations.push(ends[1]);
+        Ok(Self {
+            stations,
+            places,
+            slack: 16. * count * f64::EPSILON * scale,
+        })
     }
 
-    /// 接触区间发布后比来源至少增加的弧长；不大于 0 表示增加的部分都可以由坐标舍入
-    /// 解释。`now` 和 `before` 是发布和来源的接触区间，单位米。
+    /// 发布站位对应的来源站位：在它两侧相邻的共同点之间，按米数和按比例各换算一次，返回
+    /// 两者中较小和较大的一个。
+    fn source_stations(&self, station: f64) -> [f64; 2] {
+        let after = self
+            .stations
+            .partition_point(|at| at[0] <= station)
+            .clamp(1, self.stations.len() - 1);
+        let [from, to] = [self.stations[after - 1], self.stations[after]];
+        let passed = station - from[0];
+        let metric = from[1] + passed;
+        let proportional = from[1] + passed * (to[1] - from[1]) / (to[0] - from[0]);
+        [metric.min(proportional), metric.max(proportional)]
+    }
+
+    /// 发布的接触区间去掉坐标舍入之后的弧长。`now` 是发布的接触区间，长度单位米。
     ///
-    /// 弧长是折点坐标的凸函数：把发布折点移回舍入之前的位置，弧长减少的量不超过各折点
-    /// 的位移与两侧弦单位方向之差的内积之和。共同点和没有移动的车道首末，舍入之前就在
-    /// 来源折线上，位移由来源折线确定；其余折点的每个坐标至多移动半个末位。位移逐点、
-    /// 逐坐标取值，一个坐标的大小不放宽另一个坐标，也不放宽别的折点。
-    fn contact_growth(
+    /// 落在来源折线上的折点换回它在来源折线上的位置，这样得到的折线舍入后正是发布点列。只经过
+    /// 舍入的点列因此换回来源折线上的点，不会变长。其余折点是改动过的点，按发布坐标计。
+    fn contact_before_rounding(
         &self,
-        lane: Lane<'_>,
+        published: &[Point],
         now: [f64; 2],
-        before: [f64; 2],
         remaining: &mut usize,
     ) -> Result<f64, Rejection> {
-        let Lane {
-            source, published, ..
-        } = lane;
-        spend(remaining, source.len() + published.len())?;
-        let last = published.len() - 1;
-        let mut growth = (now[1] - now[0]) - (before[1] - before[0]);
-        let mut common = self.points.iter().peekable();
-        let mut station = 0.;
-        for (knot, &point) in published.iter().enumerate() {
-            let mut turn = [0.; 3];
-            if knot > 0 {
-                let chord = &published[knot - 1..=knot];
-                station += length(chord);
-                turn = direction(chord);
-            }
-            if knot < last {
-                let out = direction(&published[knot..=knot + 1]);
-                turn = std::array::from_fn(|i| turn[i] - out[i]);
-            }
-            let end = match knot {
-                0 => source.first(),
-                _ if knot == last => source.last(),
-                _ => None,
-            };
-            let places = match common.next_if(|common| common.knot == knot) {
-                Some(common) => common.places.as_slice(),
-                None => end
-                    .filter(|&&end| rounds_to(point, [end, end]).is_some())
-                    .map(std::slice::from_ref)
-                    .unwrap_or_default(),
-            };
-            if station < now[0] || station > now[1] {
-                continue;
-            }
-            growth -= if places.is_empty() {
-                (0..3).map(|i| half_ulp(point[i]) * turn[i].abs()).sum()
-            } else {
-                places
-                    .iter()
-                    .map(|place| (0..3).map(|i| (point[i] - place[i]) * turn[i]).sum())
-                    .fold(f64::NEG_INFINITY, f64::max)
-            };
+        spend(remaining, published.len())?;
+        let (mut station, mut contact) = (0., 0.);
+        for (chord, places) in published.windows(2).zip(self.places.windows(2)) {
+            let chord = [chord[0], chord[1]];
+            let before = [0, 1].map(|i| places[i].unwrap_or(chord[i]));
+            let run = length(&chord);
+            // 接触端点在弦的中间时，取发布折线上的这一点在换回后的弦上的垂足。
+            let [from, to] = now.map(|at| {
+                if at <= station + self.slack {
+                    0.
+                } else if at >= station + run - self.slack {
+                    1.
+                } else {
+                    foot(along(chord, (at - station) / run), before).clamp(0., 1.)
+                }
+            });
+            contact += (to - from).max(0.) * length(&before);
+            station += run;
         }
-        // 以上按 f64 逐项累加，另计这些运算的舍入，城市尺度上不到 1 μm。
-        let count = (source.len() + published.len()) as f64;
-        let scale = published
-            .iter()
-            .flatten()
-            .fold(now[1] + before[1], |scale, c| scale.max(c.abs()));
-        Ok(growth - 16. * count * f64::EPSILON * scale)
-    }
-
-    /// 发布站位对应的来源站位范围：在它两侧相邻的共同点之间，按比例和按米数各
-    /// 换算一次，取两者的下界和上界，并计入共同点的误差。`ends` 是车道末端的
-    /// [发布站位, 来源站位]。
-    fn source_range(&self, station: f64, ends: [f64; 2]) -> [f64; 2] {
-        let after = self.points.partition_point(|p| p.stations[0] <= station);
-        let from = after
-            .checked_sub(1)
-            .map_or([0.; 2], |i| self.points[i].stations);
-        let to = self.points.get(after).map_or(ends, |p| p.stations);
-        let along = station - from[0];
-        let metric = from[1] + along;
-        let proportional = if to[0] > from[0] {
-            from[1] + along * (to[1] - from[1]) / (to[0] - from[0])
-        } else {
-            from[1]
-        };
-        [
-            metric.min(proportional) - self.slack,
-            metric.max(proportional) + self.slack,
-        ]
+        Ok(contact)
     }
 }
 
 /// 弦上舍入后得到发布折点 `point` 的部分，以弦上的比例表示。
 ///
-/// 发布坐标是 f32：舍入之前，每个坐标离 `point` 的这个坐标至多半个末位。弦上的点按 f64
+/// 发布坐标是 f32，舍入之前的每个坐标都在 [`half_steps`] 给出的范围里。弦上的点按 f64
 /// 算得，另计这一步的舍入。
 fn rounds_to(point: Point, [a, b]: [Point; 2]) -> Option<[f64; 2]> {
     let mut range = [0.0_f64, 1.0_f64];
     for i in 0..3 {
         let scale = a[i].abs().max(b[i].abs()).max(point[i].abs());
-        let reach = half_ulp(point[i]) + 16. * f64::EPSILON * scale;
+        let pad = 16. * f64::EPSILON * scale;
+        let [down, up] = half_steps(point[i]);
         let offset = point[i] - a[i];
+        let [low, high] = [offset - down - pad, offset + up + pad];
         let d = b[i] - a[i];
         if d == 0. {
-            if offset.abs() > reach {
+            if low > 0. || high < 0. {
                 return None;
             }
             continue;
         }
-        let bounds = [(offset - reach) / d, (offset + reach) / d];
+        let bounds = [low / d, high / d];
         range[0] = range[0].max(bounds[0].min(bounds[1]));
         range[1] = range[1].min(bounds[0].max(bounds[1]));
     }
     (range[0] <= range[1]).then_some(range)
 }
 
-/// f32 坐标在 `value` 处的半个末位。
-fn half_ulp(value: f64) -> f64 {
-    let value = (value as f32).abs();
-    f64::from(value.next_up() - value) / 2.
+/// 舍入后得到 f32 坐标 `value` 的数，最多比它小多少、大多少。
+///
+/// 两侧各取到相邻 f32 距离的一半。2 的整数次幂两侧的间距不同，不能用一侧代替另一侧。
+fn half_steps(value: f64) -> [f64; 2] {
+    let value = value as f32;
+    [value.next_down(), value.next_up()].map(|next| (f64::from(next) - f64::from(value)).abs() / 2.)
+}
+
+/// 点到弦所在直线的垂足，以弦上的比例表示；弦长为零时为 0。
+fn foot(point: Point, [a, b]: [Point; 2]) -> f64 {
+    let d: Point = std::array::from_fn(|i| b[i] - a[i]);
+    let square: f64 = d.iter().map(|v| v * v).sum();
+    if square == 0. {
+        return 0.;
+    }
+    (0..3).map(|i| (point[i] - a[i]) * d[i]).sum::<f64>() / square
+}
+
+fn along([a, b]: [Point; 2], t: f64) -> Point {
+    if t == 1. {
+        return b;
+    }
+    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
 }
 
 fn length(pair: &[Point]) -> f64 {
