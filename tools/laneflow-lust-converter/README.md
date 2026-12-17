@@ -78,10 +78,15 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   局部试编的选择不成立（`LF-LUST-TRIAL-SELECTION`），发布的连接没有通过路面与扫掠核验
   （`LF-LUST-CONNECTOR-CERTIFICATION`），以及转换器自身的一致性检查没有通过或调用方式
   不成立（`LF-LUST-CONVERTER-INVARIANT`），例如把不同次转换的 LFCA、清单和路线目录混在
-  一起读取。固定来源上，跳过来源控制核查时有 1 组因接点保不住来源站位被拒，没有来源组
-  因其余类别被拒。
+  一起读取。固定来源上没有来源组因这些类别被拒。
   `convert` 的输出目录不可用，或制品没有完整写入时，类别是
   `LF-LUST-OUTPUT-TRANSACTION`；`assess-groups` 不写输出目录，不会得到这个类别。
+- 重新生成的路口连接有五个类别。`LF-LUST-CONNECTION-WEAVE` 表示可用路面内的候选来回拐都
+  超过 10°，`LF-LUST-CONNECTION-NEAR-LANE` 表示连接与路口外的其他车道新靠近到 2.5 m 以内，
+  找不到可用的候选、又不全是前两种原因的记为 `LF-LUST-CONNECTION-MISSING`。两条连接的
+  中心线近于 2.5 m、来源没有给出先后时须加占用互斥：机动受来源信号控制、互斥不能成立的
+  记为 `LF-LUST-OCCUPANCY-AT-SIGNAL`，读回制品时仍没有保护的记为
+  `LF-LUST-CONNECTION-UNPROTECTED`。
 - 形状恢复没有取得合格几何时有两个类别。`LF-LUST-RECOVERY-EXHAUSTED` 表示已取得的候选
   都没有通过核对、没有候选，或这组车道不在恢复范围内。`LF-LUST-RECOVERY-BUDGET` 表示
   候选搜索、组合试编或邻近核对用完了额度，还有组合没有试到或没有结论，不能据此断定
@@ -110,7 +115,11 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   `connection`，以及来源控制检查在它上面的全部发现 `sourceControls`。连接规划不经来源
   控制检查；没有取得连接的给出原因：`junction` 是所属路口在规划前即被拒绝，
   `attachment` 是进出车道上没有可用的接点，`candidates` 是候选都未通过，并列出各原因
-  的次数。来源控制检查不在第一处停止，一条机动可以有多类发现；有来源让行义务的机动
+  的次数。取得连接的给出 `minRadiusMm` 和 `weaveMillidegrees`：前者是约 1 m 长度内的平均
+  转弯半径的最小值，超过 1 km 时省略；后者是来回拐，即各处转角的绝对值之和减去首尾方向
+  之差的绝对值，单位千分之一度。最小半径不到 6 m 的机动照常转换，`belowTargetRadius`
+  按半径从小到大列出它们。
+  来源控制检查不在第一处停止，一条机动可以有多类发现；有来源让行义务的机动
   记为 `LF-LUST-SOURCE-YIELD-WITHOUT-PLAN`。请求行缺失、无法绑定或冲突关系不对称的机动
   没有可用的请求证据，只记这一项，不再检查它的让行和续行。汇总给出取得连接的机动数、各类发现所涉的
   机动数，以及全部机动都取得连接、都没有发现的来源组数。这项核查只到连接规划为止，

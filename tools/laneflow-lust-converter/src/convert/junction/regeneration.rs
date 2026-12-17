@@ -1,20 +1,24 @@
 //! 从同一个来源路口取得整组内连接再生成的输入。
 
+mod planner;
+mod stations;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::{
     Error, ModelFault, Result,
     output::{
-        emit::junction_regeneration::{
-            FixedExternalContact, JunctionReplacement, JunctionStation, source_station_at,
-        },
+        clearance::Extent,
+        emit::junction_regeneration::JunctionReplacement,
+        geom::junction_curve::ConnectionShape,
         model::{ManeuverPath, Movement},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
 };
-use laneflow_static_contract::hypot_rte_f32;
 
 use super::{NormalizedTopology, RequestBindings, requests::RequestBinding};
+use planner::Planner;
+pub(crate) use planner::{CandidateCounts, MissingConnection};
 
 pub(crate) struct JunctionInput<'a> {
     /// 按来源环顺序投影到与车道一致的规范坐标。
@@ -34,48 +38,65 @@ pub(crate) struct ManeuverInput<'a> {
     pub request: Option<&'a RequestBinding>,
 }
 
-/// 机动重选共用首轮还未消耗的资格额度。
-#[derive(Default)]
-pub(super) struct RegenerationBudgets<'p>(BTreeMap<&'p str, ManeuverBudget>);
-
-impl RegenerationBudgets<'_> {
-    pub(super) fn into_remaining_sweep_work(self) -> BTreeMap<String, usize> {
-        self.0
-            .into_iter()
-            .map(|(id, budget)| (id.to_owned(), budget.sweep_work))
-            .collect()
-    }
-}
-
-struct ManeuverBudget {
-    sweep_work: usize,
-}
-
-impl Default for ManeuverBudget {
-    fn default() -> Self {
-        Self {
-            sweep_work: 8_000_000,
-        }
-    }
-}
-
-pub(super) struct SearchConstraints<'a, 'p> {
+/// 规划所需的整网来源资料。
+pub(super) struct PlanningSource<'a> {
+    network: &'a SumoNetwork,
+    direction: laneflow_compiler::GeometryDirectionProfile,
+    /// 各车道上须保留的到达站位，来源毫米。
     arrival_sites: &'a BTreeMap<String, BTreeSet<u32>>,
-    fixed_external: Option<&'a FixedExternalContact>,
-    budgets: &'a mut RegenerationBudgets<'p>,
+    external: Vec<ExternalLane>,
+    motorways: HashSet<&'a str>,
 }
 
-impl<'a, 'p> SearchConstraints<'a, 'p> {
+/// 路口外的一条来源车道。
+struct ExternalLane {
+    id: String,
+    points: Vec<[f64; 3]>,
+    extent: Extent,
+}
+
+impl<'a> PlanningSource<'a> {
+    /// # Errors
+    /// 来源坐标不能换算时返回错误。
     pub(super) fn new(
+        network: &'a SumoNetwork,
+        direction: laneflow_compiler::GeometryDirectionProfile,
         arrival_sites: &'a BTreeMap<String, BTreeSet<u32>>,
-        budgets: &'a mut RegenerationBudgets<'p>,
-    ) -> Self {
-        Self {
-            arrival_sites,
-            fixed_external: None,
-            budgets,
+    ) -> Result<Self> {
+        let mut external = Vec::new();
+        for lane in network.lanes.iter().filter(|lane| !lane.function_internal) {
+            let points = canonical_points(network, lane)?;
+            external.push(ExternalLane {
+                id: lane.id.clone(),
+                extent: Extent::of(&points),
+                points,
+            });
         }
+        Ok(Self {
+            network,
+            direction,
+            arrival_sites,
+            external,
+            motorways: network
+                .edges
+                .iter()
+                .filter(|edge| {
+                    edge.road_type
+                        .as_deref()
+                        .is_some_and(|kind| kind.starts_with("highway.motorway"))
+                })
+                .map(|edge| edge.id.as_str())
+                .collect(),
+        })
     }
+}
+
+fn canonical_points(network: &SumoNetwork, lane: &SumoLane) -> Result<Vec<[f64; 3]>> {
+    let origin = network.location.canonical_origin()?;
+    lane.shape
+        .iter()
+        .map(|&point| network.location.canonical_point(origin, point))
+        .collect()
 }
 
 impl<'a> JunctionInput<'a> {
@@ -179,34 +200,18 @@ impl JunctionInput<'_> {
         }
     }
 
-    /// 为显式选择的来源机动计算接合方案。共享车道在同一方向只取一个接点。
-    /// 有限候选失败只表示本轮找不到已核验的接合，不能当成全局无解。
-    #[cfg(test)]
-    pub(crate) fn plan(
+    /// 为显式选择的来源机动计算连接。共享车道在同一方向只取一个接点。
+    /// 有限候选失败只表示本轮找不到已核验的连接，不能当成全局无解。
+    ///
+    /// # Errors
+    /// 来源几何无效，或有机动没有取得连接时返回错误。
+    pub(super) fn plan(
         &self,
-        network: &SumoNetwork,
-        direction: laneflow_compiler::GeometryDirectionProfile,
+        source: &PlanningSource<'_>,
         path_ids: &[&str],
     ) -> Result<Vec<JunctionReplacement>> {
-        self.plan_with_arrival_sites(
-            network,
-            direction,
-            path_ids,
-            SearchConstraints::new(&BTreeMap::new(), &mut RegenerationBudgets::default()),
-        )
-    }
-
-    /// 站位按原始非内部车道标识和绝对来源毫米提供。
-    /// 此处只保留站位的几何空间，路线仍由编译和读回核对。
-    pub(super) fn plan_with_arrival_sites<'p>(
-        &self,
-        network: &SumoNetwork,
-        direction: laneflow_compiler::GeometryDirectionProfile,
-        path_ids: &[&'p str],
-        constraints: SearchConstraints<'_, 'p>,
-    ) -> Result<Vec<JunctionReplacement>> {
-        let plan = self.search_complete(network, direction, path_ids, constraints)?;
-        if plan.rejected.is_empty() {
+        let plan = Planner::new(self, source, path_ids)?.plan();
+        if plan.missing.is_empty() {
             return Ok(plan.replacements);
         }
         Err(ModelFault::ConnectionsUnqualified
@@ -214,564 +219,35 @@ impl JunctionInput<'_> {
                 "qualified {}/{} regeneration maneuvers; missing: {:?}",
                 plan.replacements.len(),
                 path_ids.len(),
-                plan.rejected,
+                plan.missing,
             ))
             .rejected(
-                crate::RejectionCode::ConnectionMissing,
-                plan.rejected.iter().map(|row| row.0),
+                MissingConnection::shared_code(plan.missing.iter().map(|(_, reason)| reason)),
+                plan.missing.iter().map(|row| row.0),
             ))
     }
 
-    /// 供逐条机动的核查使用：返回没有取得连接的机动。车道上没有可用接点时给出原因，
-    /// 否则给出候选因中心线越出可用路面、未能证明、输入无效和额度用尽而未通过的次数。
+    /// 供逐条机动的核查使用：取得连接的机动给出连接的形状，其余给出原因。
+    ///
+    /// # Errors
+    /// 来源几何无效时返回错误。
     pub(super) fn survey<'p>(
         &self,
-        network: &SumoNetwork,
-        direction: laneflow_compiler::GeometryDirectionProfile,
+        source: &PlanningSource<'_>,
         path_ids: &[&'p str],
-        constraints: SearchConstraints<'_, 'p>,
-    ) -> Result<Vec<(&'p str, SurveyRejection)>> {
-        let plan = self.search_complete(network, direction, path_ids, constraints)?;
-        Ok(plan
-            .rejected
+    ) -> Result<BTreeMap<&'p str, std::result::Result<ConnectionShape, MissingConnection>>> {
+        let plan = Planner::new(self, source, path_ids)?.plan();
+        let mut rows: BTreeMap<_, _> = plan
+            .missing
             .into_iter()
-            .map(|(path, sweeps, _)| {
-                let [invalid, _, _, outside, unproven, work_limit] = sweeps.candidate_rejections;
-                let reason = match sweeps.attachment {
-                    Some(message) => Err(message),
-                    None => Ok([outside, unproven, invalid, work_limit]),
-                };
-                (path, reason)
-            })
-            .collect())
-    }
-
-    pub(super) fn plan_fixed_external(
-        &self,
-        network: &SumoNetwork,
-        direction: laneflow_compiler::GeometryDirectionProfile,
-        arrival_sites: &BTreeMap<String, BTreeSet<u32>>,
-        witness: &FixedExternalContact,
-    ) -> Result<Option<JunctionReplacement>> {
-        let plan = self.search(
-            network,
-            direction,
-            &[witness.path_id.as_str()],
-            SearchConstraints {
-                arrival_sites,
-                fixed_external: Some(witness),
-                budgets: &mut RegenerationBudgets::default(),
-            },
-        )?;
-        Ok(plan.replacements.into_iter().next())
-    }
-
-    fn search<'p>(
-        &self,
-        network: &SumoNetwork,
-        direction: laneflow_compiler::GeometryDirectionProfile,
-        path_ids: &[&'p str],
-        constraints: SearchConstraints<'_, 'p>,
-    ) -> Result<JunctionPlan<'p>> {
-        self.search_ordered(
-            network,
-            direction,
-            path_ids,
-            constraints,
-            CandidateOrder::Tuned,
-        )
-    }
-
-    /// 先按原顺序规划。路口内仍有机动没有连接时，按占用原车道最短的顺序重排一次；
-    /// 只有整个路口都取得连接才采用重排的结果，否则保留原顺序的结果。
-    fn search_complete<'p>(
-        &self,
-        network: &SumoNetwork,
-        direction: laneflow_compiler::GeometryDirectionProfile,
-        path_ids: &[&'p str],
-        constraints: SearchConstraints<'_, 'p>,
-    ) -> Result<JunctionPlan<'p>> {
-        let SearchConstraints {
-            arrival_sites,
-            fixed_external,
-            budgets,
-        } = constraints;
-        let tuned = self.search_ordered(
-            network,
-            direction,
-            path_ids,
-            SearchConstraints {
-                arrival_sites,
-                fixed_external,
-                budgets: &mut *budgets,
-            },
-            CandidateOrder::Tuned,
-        )?;
-        if tuned.rejected.is_empty() || fixed_external.is_some() {
-            return Ok(tuned);
-        }
-        // 重排使用独立的额度，采用后才写回，原顺序用尽的额度不影响它。
-        let mut retry = RegenerationBudgets::default();
-        let nearest = self.search_ordered(
-            network,
-            direction,
-            path_ids,
-            SearchConstraints {
-                arrival_sites,
-                fixed_external,
-                budgets: &mut retry,
-            },
-            CandidateOrder::NearestFirst,
-        )?;
-        if !nearest.rejected.is_empty() {
-            return Ok(tuned);
-        }
-        budgets.0.extend(retry.0);
-        Ok(nearest)
-    }
-
-    fn search_ordered<'p>(
-        &self,
-        network: &SumoNetwork,
-        direction: laneflow_compiler::GeometryDirectionProfile,
-        path_ids: &[&'p str],
-        constraints: SearchConstraints<'_, 'p>,
-        order: CandidateOrder,
-    ) -> Result<JunctionPlan<'p>> {
-        use crate::output::geom::{
-            junction_curve::{
-                Curve, may_try_piecewise_turn, synthesize_from, synthesize_piecewise_turn,
-            },
-            junction_sweep::SweepSurface,
-        };
-
-        let origin = network.location.canonical_origin()?;
-        let points = |lane: &SumoLane| {
-            lane.shape
-                .iter()
-                .map(|&point| network.location.canonical_point(origin, point))
-                .collect::<Result<Vec<_>>>()
-        };
-        let width = |lane: &SumoLane| -> Result<f64> {
-            Ok(lane
-                .width
-                .map(|width| width.to_f64())
-                .transpose()?
-                .unwrap_or(crate::output::emit::SUMO_LANE_WIDTH_METERS))
-        };
-        let movements: HashMap<_, _> = self
-            .maneuvers
-            .iter()
-            .map(|maneuver| (maneuver.path.id.as_str(), maneuver))
+            .map(|(path, reason)| (path, Err(reason)))
             .collect();
-        let mut pending = Vec::with_capacity(path_ids.len());
-        let mut original_order = HashMap::with_capacity(path_ids.len());
-        let mut entry_users = HashMap::<&str, usize>::new();
-        for (index, &path_id) in path_ids.iter().enumerate() {
-            if original_order.insert(path_id, index).is_some() {
-                return Err(ModelFault::RegenerationManeuverDuplicate.at(
-                    [path_id.to_string()],
-                    format!("duplicate regeneration maneuver {path_id:?}"),
-                ));
+        for &path in path_ids {
+            if let Some(replacement) = plan.replacements.iter().find(|row| row.path_id == path) {
+                rows.insert(path, Ok(ConnectionShape::measure(&replacement.points)));
             }
-            let maneuver = movements.get(path_id).ok_or_else(|| {
-                ModelFault::RegenerationManeuverForeign.at(
-                    [path_id.to_string()],
-                    format!(
-                        "regeneration maneuver {path_id:?} does not belong to selected junction"
-                    ),
-                )
-            })?;
-            let entry = points(maneuver.entry)?;
-            let exit = points(maneuver.exit)?;
-            let trial_surface = [
-                self.contour.iter().map(|&[x, _, z]| [x, z]).collect(),
-                regeneration_strip(&entry, width(maneuver.entry)?, true)
-                    .ok_or_else(|| invalid_strip(&maneuver.entry.id))?,
-                regeneration_strip(&exit, width(maneuver.exit)?, false)
-                    .ok_or_else(|| invalid_strip(&maneuver.exit.id))?,
-            ];
-            let piecewise_turn = may_try_piecewise_turn(
-                regeneration_anchor(
-                    &entry,
-                    JunctionStation {
-                        chord: entry.len() - 2,
-                        fraction: 1.0,
-                    },
-                ),
-                regeneration_anchor(
-                    &exit,
-                    JunctionStation {
-                        chord: 0,
-                        fraction: 0.0,
-                    },
-                ),
-            );
-            *entry_users.entry(maneuver.entry.id.as_str()).or_default() += 1;
-            pending.push((
-                path_id,
-                *maneuver,
-                entry,
-                exit,
-                trial_surface,
-                piecewise_turn,
-            ));
         }
-        // 共享入口先给需要较多接点约束的转向定站，再尝试同车道的其他机动。
-        pending.sort_by_key(|(_, maneuver, _, _, _, piecewise_turn)| {
-            !(*piecewise_turn && entry_users[maneuver.entry.id.as_str()] > 1)
-        });
-
-        let mut departing = HashMap::new();
-        let mut arriving = HashMap::new();
-        let mut replacements = Vec::with_capacity(path_ids.len());
-        let mut rejections = Vec::new();
-        let mut contact_work = 500_000;
-        const NEAR_EXIT_PREFIXES: &[f64] = &[0.025, 0.05];
-        for (path_id, maneuver, entry, exit, trial_surface, piecewise_turn) in pending {
-            // 车道上的到达站位或原窗口不给接点留位置时，只有使用该车道的机动没有连接，
-            // 同一路口的其余机动照常规划。
-            let stations = (|| {
-                let mut entry_stations = match departing.get(maneuver.entry.id.as_str()) {
-                    Some(&station) => vec![station],
-                    None => attachment_stations(
-                        maneuver.entry,
-                        &entry,
-                        constraints.arrival_sites.get(&maneuver.entry.id),
-                        true,
-                        false,
-                        None,
-                    )?,
-                };
-                if self.fixed_departures.contains(&maneuver.path.entry_edge_id) {
-                    entry_stations.retain(|station| {
-                        station.chord + 2 == entry.len() && station.fraction == 1.0
-                    });
-                }
-                let mut exit_stations = match arriving.get(maneuver.exit.id.as_str()) {
-                    Some(&station) => vec![station],
-                    None => attachment_stations(
-                        maneuver.exit,
-                        &exit,
-                        constraints.arrival_sites.get(&maneuver.exit.id),
-                        false,
-                        piecewise_turn,
-                        constraints.fixed_external.map(|_| NEAR_EXIT_PREFIXES),
-                    )?,
-                };
-                if let Some(&[_, latest]) = self.source_windows.get(&maneuver.path.entry_edge_id) {
-                    retain_source_window(
-                        &mut entry_stations,
-                        &entry,
-                        maneuver.entry,
-                        latest,
-                        true,
-                    )?;
-                }
-                if let Some(&[earliest, _]) = self.source_windows.get(&maneuver.path.exit_edge_id) {
-                    retain_source_window(
-                        &mut exit_stations,
-                        &exit,
-                        maneuver.exit,
-                        earliest,
-                        false,
-                    )?;
-                }
-                Ok::<_, Error>((entry_stations, exit_stations))
-            })();
-            let (entry_stations, exit_stations) = match stations {
-                Ok(stations) => stations,
-                Err(error) => {
-                    let remaining = constraints.budgets.0.entry(path_id).or_default().sweep_work;
-                    rejections.push((
-                        path_id,
-                        SweepResults {
-                            attachment: Some(error.to_string()),
-                            ..SweepResults::default()
-                        },
-                        remaining,
-                    ));
-                    continue;
-                }
-            };
-            const PROOF_WORK_LIMIT: usize = 1_000_000;
-            let mut sweeps = SweepResults::default();
-            let ManeuverBudget { sweep_work: work } =
-                constraints.budgets.0.entry(path_id).or_default();
-            let preparation_work = (*work).min(PROOF_WORK_LIMIT);
-            let mut proof_limit = preparation_work;
-            let surface = SweepSurface::prepare(&trial_surface, &mut proof_limit);
-            *work -= preparation_work - proof_limit;
-            let surface = match surface {
-                Ok(surface) => surface,
-                Err(rejection) => {
-                    sweeps.record(rejection);
-                    rejections.push((path_id, sweeps, *work));
-                    continue;
-                }
-            };
-            let single_entry = entry_stations.len() == 1;
-            let mut pairs: Vec<_> = entry_stations
-                .iter()
-                .flat_map(|&entry| exit_stations.iter().map(move |&exit| (entry, exit)))
-                .collect();
-            match order {
-                // 先用两个入口弦的中点尝试保留出口，再尝试越过出口首弦。
-                // 同一对接点只试一次，其余候选保留旧顺序。
-                CandidateOrder::Tuned => pairs.sort_by_key(|&(entry, exit)| {
-                    if entry.fraction != 0.5 {
-                        2
-                    } else if exit.chord == 0 && exit.fraction == 0.0 {
-                        0
-                    } else if exit.chord == 1 && matches!(exit.fraction, 0.25 | 0.375) {
-                        1
-                    } else {
-                        2
-                    }
-                }),
-                // 按占用原车道的长度从短到长：入口接点到车道末端的距离加上车道起点到
-                // 出口接点的距离。同长时保留原顺序。
-                CandidateOrder::NearestFirst => {
-                    let entry_stationing = source_arclength(&entry);
-                    let exit_stationing = source_arclength(&exit);
-                    let along = |stationing: &[f64], station: JunctionStation| {
-                        let start = stationing[station.chord];
-                        start + station.fraction * (stationing[station.chord + 1] - start)
-                    };
-                    let entry_length = entry_stationing[entry_stationing.len() - 1];
-                    let occupied = |&(entry, exit): &(JunctionStation, JunctionStation)| {
-                        entry_length - along(&entry_stationing, entry)
-                            + along(&exit_stationing, exit)
-                    };
-                    pairs.sort_by(|a, b| occupied(a).total_cmp(&occupied(b)));
-                }
-            }
-            // 连接的几何资格只看规范中心线是否留在该机动的可用路面内，对所有车型相同。
-            let mut prove = |curve: &Curve, points: &[[f64; 3]], work: &mut usize| {
-                if *work == 0 {
-                    return false;
-                }
-                let mut allowance = (*work).min(proof_limit);
-                let before = allowance;
-                let proof = surface
-                    .certify_centerline(curve.controls(), &mut allowance)
-                    .and_then(|()| surface.certify_centerline_chords(points, &mut allowance));
-                *work -= before - allowance;
-                if let Err(rejection) = proof {
-                    sweeps.record(rejection);
-                }
-                proof.is_ok()
-            };
-            let mut candidate = None;
-            // 原顺序先试分段转弯，重排时把它留作单段候选之后的后备。
-            let stages = match order {
-                CandidateOrder::Tuned => [Stage::Piecewise, Stage::Single],
-                CandidateOrder::NearestFirst => [Stage::Single, Stage::Piecewise],
-            };
-            for stage in stages {
-                match stage {
-                    Stage::Piecewise => {
-                        // 分段搜索与单段共享原有总额度，使用最接近布局的站位。
-                        if candidate.is_none()
-                            && piecewise_turn
-                            && constraints.fixed_external.is_none()
-                        {
-                            let allowance = (*work).min(4_000_000);
-                            let mut turn_work = allowance;
-                            for &(entry_station, exit_station) in
-                                pairs.iter().filter(|&&(entry, exit)| {
-                                    (entry.fraction == 0.375 || single_entry)
-                                        && exit.fraction == 0.575
-                                })
-                            {
-                                if turn_work == 0 {
-                                    break;
-                                }
-                                let start = regeneration_anchor(&entry, entry_station);
-                                let finish = regeneration_anchor(&exit, exit_station);
-                                let reference = regeneration_anchor(
-                                    &exit,
-                                    JunctionStation {
-                                        chord: exit_station.chord,
-                                        fraction: exit_station.fraction - 0.025,
-                                    },
-                                );
-                                if let Some((curves, points)) = synthesize_piecewise_turn(
-                                    start,
-                                    reference.point,
-                                    finish,
-                                    direction,
-                                    |curve, points| prove(curve, points, &mut turn_work),
-                                ) {
-                                    candidate = Some((entry_station, exit_station, points, curves));
-                                    break;
-                                }
-                            }
-                            *work -= allowance - turn_work;
-                        }
-                    }
-                    Stage::Single => {
-                        let mut deferred = Vec::new();
-                        for &(entry_station, exit_station) in &pairs {
-                            if candidate.is_some()
-                                || *work == 0
-                                || (constraints.fixed_external.is_some() && contact_work == 0)
-                            {
-                                break;
-                            }
-                            let start = regeneration_anchor(&entry, entry_station);
-                            let finish = regeneration_anchor(&exit, exit_station);
-                            let mut next = 0;
-                            if let Some((curve, points)) = synthesize_from(
-                                start,
-                                finish,
-                                direction,
-                                &mut next,
-                                |curve, points| prove(curve, points, work),
-                            ) {
-                                if constraints.fixed_external.is_some_and(|witness| {
-                                    !witness.accepts(
-                                        entry_station,
-                                        exit_station,
-                                        &points,
-                                        &mut contact_work,
-                                    )
-                                }) {
-                                    deferred.push((entry_station, exit_station, next));
-                                    continue;
-                                }
-                                candidate = Some((
-                                    entry_station,
-                                    exit_station,
-                                    points,
-                                    vec![curve.controls()],
-                                ));
-                                break;
-                            }
-                        }
-                        // 先保留首轮按接点改选的顺序。首轮没有结果时，再核对接点相同的其他
-                        // 曲线，沿用同一机动扫掠和邻道接触额度。
-                        if let Some(witness) = constraints.fixed_external
-                            && candidate.is_none()
-                        {
-                            for (entry_station, exit_station, mut next) in deferred {
-                                if *work == 0 || contact_work == 0 {
-                                    break;
-                                }
-                                let start = regeneration_anchor(&entry, entry_station);
-                                let finish = regeneration_anchor(&exit, exit_station);
-                                if let Some((curve, points)) = synthesize_from(
-                                    start,
-                                    finish,
-                                    direction,
-                                    &mut next,
-                                    |curve, points| {
-                                        contact_work > 0
-                                            && prove(curve, points, work)
-                                            && witness.accepts(
-                                                entry_station,
-                                                exit_station,
-                                                points,
-                                                &mut contact_work,
-                                            )
-                                    },
-                                ) {
-                                    candidate = Some((
-                                        entry_station,
-                                        exit_station,
-                                        points,
-                                        vec![curve.controls()],
-                                    ));
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let Some((entry, exit, points, curves)) = candidate else {
-                rejections.push((path_id, sweeps, *work));
-                continue;
-            };
-            let replacement = JunctionReplacement {
-                path_id: path_id.to_owned(),
-                entry,
-                exit,
-                points,
-                curves,
-                sweep_surface: Some(trial_surface),
-            };
-            departing.insert(maneuver.entry.id.as_str(), replacement.entry);
-            arriving.insert(maneuver.exit.id.as_str(), replacement.exit);
-            replacements.push(replacement);
-        }
-        replacements.sort_by_key(|plan| original_order[plan.path_id.as_str()]);
-        rejections.sort_by_key(|(id, _, _)| original_order[id]);
-        Ok(JunctionPlan {
-            replacements,
-            rejected: rejections,
-        })
-    }
-}
-
-/// 一条机动没有取得连接的原因：候选未通过的四项计数，或车道上没有可用接点的说明。
-pub(super) type SurveyRejection = std::result::Result<[usize; 4], String>;
-
-/// 同一机动的候选按什么顺序尝试。
-#[derive(Clone, Copy)]
-enum CandidateOrder {
-    /// 为已核对的联合结果调定的顺序。
-    Tuned,
-    /// 占用原车道最短的接点在前。
-    NearestFirst,
-}
-
-#[derive(Clone, Copy)]
-enum Stage {
-    Piecewise,
-    Single,
-}
-
-struct JunctionPlan<'p> {
-    replacements: Vec<JunctionReplacement>,
-    /// 机动、扫掠拒绝原因计数及剩余预算。
-    rejected: Vec<(&'p str, SweepResults, usize)>,
-}
-
-#[derive(Default)]
-struct SweepResults {
-    candidate_rejections: [usize; 6],
-    /// 车道上没有可用接点的原因。此时没有候选可试。
-    attachment: Option<String>,
-}
-
-impl SweepResults {
-    fn record(&mut self, rejection: crate::output::geom::junction_sweep::SweepRejection) {
-        use crate::output::geom::junction_sweep::SweepRejection;
-
-        let index = match rejection {
-            SweepRejection::InvalidInput => 0,
-            SweepRejection::SteeringAngle => 1,
-            SweepRejection::SteeringRate => 2,
-            SweepRejection::OutsideSurface => 3,
-            SweepRejection::Unproven => 4,
-            SweepRejection::WorkLimit => 5,
-        };
-        self.candidate_rejections[index] += 1;
-    }
-}
-
-impl std::fmt::Debug for SweepResults {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("sweep rejections")
-            .field("invalid", &self.candidate_rejections[0])
-            .field("steering_angle", &self.candidate_rejections[1])
-            .field("steering_rate", &self.candidate_rejections[2])
-            .field("outside_surface", &self.candidate_rejections[3])
-            .field("unproven", &self.candidate_rejections[4])
-            .field("work_limit", &self.candidate_rejections[5])
-            .field("attachment", &self.attachment)
-            .finish()
+        Ok(rows)
     }
 }
 
@@ -780,215 +256,6 @@ fn invalid_strip(id: &str) -> Error {
         [id.to_string()],
         format!("invalid approach strip for junction regeneration lane {id:?}"),
     )
-}
-
-fn attachment_stations(
-    lane: &SumoLane,
-    points: &[[f64; 3]],
-    sites: Option<&BTreeSet<u32>>,
-    entry: bool,
-    piecewise_turn: bool,
-    exit_prefixes: Option<&[f64]>,
-) -> Result<Vec<JunctionStation>> {
-    let chords = points.len() - 1;
-    let mut stations = if let Some(fractions) = exit_prefixes {
-        fractions
-            .iter()
-            .map(|&fraction| JunctionStation { chord: 0, fraction })
-            .collect()
-    } else {
-        standard_attachment_stations(chords, entry, piecewise_turn)
-    };
-    if let Some((&first, &last)) = sites.and_then(|sites| sites.first().zip(sites.last())) {
-        let length_mm = lane.length.to_strict_positive_millis()?;
-        let distances = source_arclength(points);
-        let total = distances[chords];
-        if first == 0 || u64::from(last) >= length_mm || !total.is_finite() || total <= 0.0 {
-            return Err(ModelFault::ArrivalRangeInvalid.at(
-                [lane.id.to_string()],
-                format!(
-                    "invalid absolute arrival range [{first}, {last}] mm on {:?}",
-                    lane.id
-                ),
-            ));
-        }
-        let position = if entry { last } else { first };
-        let along = f64::from(position) / length_mm as f64 * total;
-        let chord = distances.partition_point(|&knot| knot <= along) - 1;
-        let arrival = JunctionStation {
-            chord,
-            fraction: (along - distances[chord]) / (distances[chord + 1] - distances[chord]),
-        };
-        stations.retain(|&attachment| {
-            let (before, after) = if entry {
-                (arrival, attachment)
-            } else {
-                (attachment, arrival)
-            };
-            supports_arrival_gap(points, &distances, before, after, along)
-        });
-        if stations.is_empty() && exit_prefixes.is_none() {
-            return Err(ModelFault::AttachmentLosesArrival.at(
-                [lane.id.to_string()],
-                format!(
-                    "no attachment station preserving arrival {position} mm on {:?}",
-                    lane.id
-                ),
-            ));
-        }
-    }
-    Ok(stations)
-}
-
-/// 仅排除裁切必然移除原窗口站位的接点。保留候选仍须通过完整制品读回。
-fn retain_source_window(
-    stations: &mut Vec<JunctionStation>,
-    points: &[[f64; 3]],
-    lane: &SumoLane,
-    limit_m: f64,
-    departure: bool,
-) -> Result<()> {
-    let length_m = lane.length.to_f64()?;
-    let mut retained = Vec::with_capacity(stations.len());
-    for &station in stations.iter() {
-        let position = source_station_at(points, length_m, station, &lane.id)?;
-        if (departure && position >= limit_m) || (!departure && position <= limit_m) {
-            retained.push(station);
-        }
-    }
-    if retained.is_empty() && !stations.is_empty() {
-        let end = if departure { "departure" } else { "arrival" };
-        return Err(ModelFault::AttachmentLosesStation.at(
-            [lane.id.to_string()],
-            format!(
-                "no {end} attachment preserving required source station {limit_m:.3} m on {:?}",
-                lane.id
-            ),
-        ));
-    }
-    *stations = retained;
-    Ok(())
-}
-
-fn standard_attachment_stations(
-    chords: usize,
-    entry: bool,
-    piecewise_turn: bool,
-) -> Vec<JunctionStation> {
-    let mut stations = Vec::new();
-    if !entry && chords > 1 {
-        if piecewise_turn {
-            stations.push(JunctionStation {
-                chord: 1,
-                fraction: 0.575,
-            });
-        }
-        stations.push(JunctionStation {
-            chord: 1,
-            fraction: 0.25,
-        });
-        stations.push(JunctionStation {
-            chord: 1,
-            fraction: 0.625,
-        });
-    }
-    for offset in 0..chords.min(2) {
-        let chord = if entry { chords - 1 - offset } else { offset };
-        for fraction in [0.5, 0.375, 0.75] {
-            stations.push(JunctionStation { chord, fraction });
-        }
-    }
-    stations.push(if entry {
-        JunctionStation {
-            chord: chords - 1,
-            fraction: 1.0,
-        }
-    } else {
-        JunctionStation {
-            chord: 0,
-            fraction: 0.0,
-        }
-    });
-    stations
-}
-
-fn source_arclength(points: &[[f64; 3]]) -> Vec<f64> {
-    let mut distances = vec![0.0];
-    for pair in points.windows(2) {
-        let chord = (0..3)
-            .map(|i| pair[1][i] - pair[0][i])
-            .map(|d| d * d)
-            .sum::<f64>()
-            .sqrt();
-        distances.push(distances.last().expect("distance origin") + chord);
-    }
-    distances
-}
-
-/// 到达站位与接点之间须能留下长于规范弦下限的各段。来源折点距到达站位不足 101 mm 时，
-/// 发射时把到达站位设为折点会移去它，这里不把它算作一段的端点；发射和读回仍核对实际结果。
-fn supports_arrival_gap(
-    points: &[[f64; 3]],
-    distances: &[f64],
-    before: JunctionStation,
-    after: JunctionStation,
-    arrival_m: f64,
-) -> bool {
-    const REMOVABLE_WITHIN_METERS: f64 = 0.101;
-
-    let along = |station: JunctionStation| {
-        let a = distances[station.chord];
-        a + station.fraction * (distances[station.chord + 1] - a)
-    };
-    let low = along(before);
-    let high = along(after);
-    if high - low <= 0.1 {
-        return false;
-    }
-    let mut vertices = std::iter::once(regeneration_anchor(points, before).point)
-        .chain(
-            points
-                .iter()
-                .zip(distances)
-                .filter_map(|(&point, &station)| {
-                    (low < station
-                        && station < high
-                        && (station - arrival_m).abs() >= REMOVABLE_WITHIN_METERS)
-                        .then_some(point)
-                }),
-        )
-        .chain(std::iter::once(regeneration_anchor(points, after).point))
-        .map(|point| point.map(|coordinate| coordinate as f32));
-    let mut previous = vertices.next().expect("lower station");
-    vertices.all(|point| {
-        let chord = hypot_rte_f32(
-            hypot_rte_f32(point[0] - previous[0], point[1] - previous[1]),
-            point[2] - previous[2],
-        );
-        previous = point;
-        chord > 0.1
-    })
-}
-
-fn regeneration_anchor(
-    points: &[[f64; 3]],
-    station: JunctionStation,
-) -> crate::output::geom::junction_curve::Anchor {
-    use crate::output::geom::junction_curve::Anchor;
-
-    let start = points[station.chord];
-    let end = points[station.chord + 1];
-    let tangent = std::array::from_fn(|i| end[i] - start[i]);
-    let point = match station.fraction {
-        0.0 => start,
-        1.0 => end,
-        fraction => std::array::from_fn(|i| start[i] + tangent[i] * fraction),
-    };
-    Anchor {
-        point,
-        tangent,
-        curvature: [0.0; 3],
-    }
 }
 
 // 名义车道条带的 30 mm 接缝重叠只沿切向，覆盖来源边界的厘米级拼接误差。
@@ -1030,10 +297,9 @@ fn regeneration_strip(points: &[[f64; 3]], width: f64, entry: bool) -> Option<Ve
     left.extend(right.into_iter().rev());
     Some(left)
 }
+
 #[cfg(test)]
 mod tests {
-    mod fixed_contact;
-    mod shared_fork;
     use super::*;
     use crate::{
         config::Delivery,
@@ -1045,84 +311,6 @@ mod tests {
         sumo::parse_sumo_network_xml,
     };
     use laneflow_compiler::GeometryDirectionProfile;
-
-    #[test]
-    fn source_window_limits_allow_cuts_outside_the_window() {
-        let network = parse_sumo_network_xml(include_str!(
-            "../../../tests/fixtures/minimal/t-junction.net.xml"
-        ))
-        .unwrap();
-        let lane = network.lane("west_0").unwrap();
-        let length = lane.length.to_f64().unwrap();
-        let points = [[0.0, 0.0, 0.0], [0.0, 4.0, 3.0]];
-        let candidates = [0.25, 0.5, 0.75].map(|fraction| JunctionStation { chord: 0, fraction });
-        for (departure, keep) in [(false, 0), (true, 2)] {
-            let mut stations = candidates.to_vec();
-            retain_source_window(
-                &mut stations,
-                &points,
-                lane,
-                length * candidates[keep].fraction,
-                departure,
-            )
-            .unwrap();
-            assert_eq!(stations, [candidates[keep]]);
-        }
-    }
-
-    #[test]
-    fn reselection_keeps_spent_maneuver_budget() {
-        let network = parse_sumo_network_xml(include_str!(
-            "../../../tests/fixtures/minimal/shared-lane-cuts.net.xml"
-        ))
-        .unwrap();
-        let topology = normalize_junctions(&network, &StubWeldGate::BlockedDomain).unwrap();
-        let requests = RequestBindings::new(&network, &topology);
-        let mut input = JunctionInput::from_source(
-            &network,
-            &topology,
-            &requests,
-            network.junction("A").unwrap(),
-        )
-        .unwrap()
-        .unwrap();
-        let path_id = input.maneuvers[0].path.id.as_str();
-        let paths = [path_id];
-        let direction = GeometryDirectionProfile::Balanced2Deg;
-        let sites = BTreeMap::new();
-        let mut budgets = RegenerationBudgets::default();
-        let first = input
-            .plan_with_arrival_sites(
-                &network,
-                direction,
-                &paths,
-                SearchConstraints::new(&sites, &mut budgets),
-            )
-            .unwrap();
-        // 中心线在出口车道起点即可接回，不必越过出口首弦。
-        assert_eq!(
-            (first[0].entry.fraction, first[0].exit.fraction),
-            (0.5, 0.0)
-        );
-        let initial = ManeuverBudget::default();
-        let spent = budgets.0.get_mut(path_id).unwrap();
-        assert!(spent.sweep_work < initial.sweep_work);
-        spent.sweep_work = 0;
-        input.keep_source_windows(&BTreeMap::from([("sumo:ab_0", [9.949, 10.051])]));
-        let retry = input
-            .search(
-                &network,
-                direction,
-                &paths,
-                SearchConstraints::new(&sites, &mut budgets),
-            )
-            .unwrap();
-        assert!(retry.replacements.is_empty());
-        assert_eq!(retry.rejected.len(), 1);
-        assert_eq!(retry.rejected[0].0, path_id);
-        assert_eq!(retry.rejected[0].1.candidate_rejections[5], 1);
-        assert_eq!(retry.rejected[0].2, 0);
-    }
 
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
@@ -1205,303 +393,11 @@ mod tests {
             obligations.yield_to.into_iter().collect::<HashSet<_>>(),
             expected
         );
-
-        let plans = input
-            .plan(&network, GeometryDirectionProfile::Balanced2Deg, &[turn_id])
-            .expect("qualify the pinned-source left turn");
-        let [left] = plans.as_slice() else {
-            panic!("expected one left-turn plan");
-        };
-        assert_eq!(left.path_id, *turn_id);
-        assert!(left.entry.fraction < 1.0);
-        assert!(left.exit.chord > 0 || left.exit.fraction > 0.0);
-    }
-
-    #[test]
-    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; geometry-only owner search"]
-    fn lust_158_scoped_geometry_search() {
-        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
-        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
-        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
-        slice_source_owners(&mut network, &["-158"]);
-        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted)
-            .expect("normalize the source owner");
-        let requests = RequestBindings::new(&network, &topology);
-        let input = JunctionInput::from_source(
-            &network,
-            &topology,
-            &requests,
-            network.junction("-158").expect("source junction"),
-        )
-        .expect("source owner")
-        .expect("source contour");
-        assert_eq!(input.maneuvers.len(), 8);
-        assert_eq!(input.approaches.len(), 14);
-
-        let mut ordered: Vec<_> = input.maneuvers.iter().collect();
-        ordered.sort_by_key(|maneuver| match maneuver.request.map(|row| row.index) {
-            Some(3) => 0,
-            Some(4) => 1,
-            Some(index) => index + 2,
-            None => usize::MAX,
-        });
-        let ids: Vec<_> = ordered.iter().map(|row| row.path.id.as_str()).collect();
-        let search = input
-            .search(
-                &network,
-                GeometryDirectionProfile::Balanced2Deg,
-                &ids,
-                SearchConstraints::new(&BTreeMap::new(), &mut RegenerationBudgets::default()),
-            )
-            .expect("search all geometry in the sliced source owner");
-        eprintln!(
-            "-158 qualified {} of 8 by geometry; missing: {:?}",
-            search.replacements.len(),
-            search.rejected
-        );
-        assert_eq!(search.replacements.len() + search.rejected.len(), 8);
-        assert!(search.replacements.len() >= 7);
-        let current_gap = ordered
-            .iter()
-            .find(|row| row.path.internal_edge_ids == ["sumo::-158_4_0"])
-            .expect("source right turn");
-        assert!(
-            search
-                .rejected
-                .iter()
-                .all(|(path_id, _, _)| *path_id == current_gap.path.id)
-        );
-
-        for internal in [
-            ":-158_0_0",
-            ":-158_0_1",
-            ":-158_0_2",
-            ":-158_5_0",
-            ":-158_5_1",
-            ":-158_5_2",
-        ] {
-            assert!(
-                search
-                    .replacements
-                    .iter()
-                    .any(|plan| plan.path_id.ends_with(internal)),
-                "straight connection missing {internal}"
-            );
-        }
-        let left = search
-            .replacements
-            .iter()
-            .find(|plan| plan.path_id == ordered[0].path.id)
-            .expect("source left turn");
-        let through = search
-            .replacements
-            .iter()
-            .find(|plan| plan.path_id.ends_with(":-158_0_2"))
-            .expect("shared-entry through movement");
-        assert_eq!(left.entry, through.entry);
-        assert_eq!(left.points[0], through.points[0]);
-        let reversed = input
-            .plan(
-                &network,
-                GeometryDirectionProfile::Balanced2Deg,
-                &[through.path_id.as_str(), left.path_id.as_str()],
-            )
-            .expect("left and through can share a source station in either request order");
-        assert_eq!(reversed[0].path_id, through.path_id);
-        assert_eq!(reversed[1].path_id, left.path_id);
-        assert_eq!(reversed[0].entry, left.entry);
-        assert_eq!(reversed[1].points, left.points);
-        for (path_id, sweeps, remaining) in &search.rejected {
-            eprintln!("  {path_id}: {sweeps:?}, {remaining} work remaining");
-        }
-        for path in &search.replacements {
-            eprintln!(
-                "  {}: entry {:?}, exit {:?}",
-                path.path_id, path.entry, path.exit
-            );
-        }
-    }
-
-    #[test]
-    fn arrival_site_clearance_uses_the_quantized_chord() {
-        let points = [[4_096.000_26, 0.0, 0.0], [4_097.000_26, 0.0, 0.0]];
-        let distances = source_arclength(&points);
-        let arrival = JunctionStation {
-            chord: 0,
-            fraction: 0.0,
-        };
-        assert!(!supports_arrival_gap(
-            &points,
-            &distances,
-            arrival,
-            JunctionStation {
-                chord: 0,
-                fraction: 0.100_01
-            },
-            0.0,
-        ));
-        assert!(supports_arrival_gap(
-            &points,
-            &distances,
-            arrival,
-            JunctionStation {
-                chord: 0,
-                fraction: 0.101
-            },
-            0.0,
-        ));
-    }
-
-    #[test]
-    fn arrival_site_next_to_a_source_vertex_still_leaves_room_for_the_attachment() {
-        // 到达站位在 5 m 处，下游的接点在车道末端。
-        let lane = |vertex: f64| {
-            [
-                [0.0, 0.0, 0.0],
-                [5.0, 0.0, 0.0],
-                [vertex, 0.0, 0.0],
-                [20.0, 0.0, 0.0],
-            ]
-        };
-        let arrival = JunctionStation {
-            chord: 1,
-            fraction: 0.0,
-        };
-        let end = JunctionStation {
-            chord: 2,
-            fraction: 1.0,
-        };
-        let supports = |vertex: f64| {
-            let points = lane(vertex);
-            supports_arrival_gap(&points, &source_arclength(&points), arrival, end, 5.0)
-        };
-        // 折点距到达站位 60 mm：发射时把站位设为折点会移去它，不再挡住接点。
-        assert!(supports(5.06));
-        // 折点在 101 mm 之外时保留为一段的端点，两段都长于规范弦下限。
-        assert!(supports(5.15));
-        // 接点自己离到达站位不足一条规范弦时仍然不行。
-        let points = lane(5.06);
-        assert!(!supports_arrival_gap(
-            &points,
-            &source_arclength(&points),
-            arrival,
-            JunctionStation {
-                chord: 1,
-                fraction: 1.0,
-            },
-            5.0,
-        ));
-    }
-
-    #[test]
-    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; absolute source arrival station"]
-    fn lust_158_preserves_preassigned_arrival_at_3965_mm() {
-        use crate::convert::arrival::{arrival_key, station_mm};
-
-        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
-        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
-        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
-        slice_source_owners(&mut network, &["-158"]);
-        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted)
-            .expect("normalize source owner");
-        let requests = RequestBindings::new(&network, &topology);
-        let input = JunctionInput::from_source(
-            &network,
-            &topology,
-            &requests,
-            network.junction("-158").expect("source junction"),
-        )
-        .expect("source owner")
-        .expect("source contour");
-        let through = input
-            .maneuvers
-            .iter()
-            .find(|movement| movement.path.internal_edge_ids == ["sumo::-158_0_0"])
-            .expect("independent through lane");
-        let left = input
-            .maneuvers
-            .iter()
-            .find(|movement| {
-                movement.path.internal_edge_ids == ["sumo::-158_3_0", "sumo::-158_8_0"]
-            })
-            .expect("source left turn");
-        assert_eq!(through.entry.id, "-30892#2_0");
-        assert_eq!(left.entry.id, "-30892#2_2");
-        let source_length = u32::try_from(
-            through
-                .entry
-                .length
-                .to_strict_positive_millis()
-                .expect("exact source length"),
-        )
-        .expect("reference length");
-        let position = station_mm(arrival_key("h39525c1:1"), source_length)
-            .expect("pinned population arrival station");
-        assert_eq!(position, 3965);
-
-        let selected = [left.path.id.as_str(), through.path.id.as_str()];
-        let direction = GeometryDirectionProfile::Balanced2Deg;
-        let baseline = input
-            .plan(&network, direction, &selected)
-            .expect("unrestricted junction plans");
-        assert_eq!(
-            baseline[1].entry,
-            JunctionStation {
-                chord: 0,
-                fraction: 0.5
-            }
-        );
-        assert_eq!(source_length / 2, 3660);
-        let sites = BTreeMap::from([(through.entry.id.clone(), BTreeSet::from([position]))]);
-        let planned = input
-            .plan_with_arrival_sites(
-                &network,
-                direction,
-                &selected,
-                SearchConstraints::new(&sites, &mut RegenerationBudgets::default()),
-            )
-            .expect("reserve the exact site on the independent through lane");
-        assert_eq!(planned[0].entry, baseline[0].entry);
-        assert_eq!(planned[0].points, baseline[0].points);
-        let departure = planned[1].entry;
-        assert_eq!(departure.chord, 0);
-        assert!(departure.fraction * f64::from(source_length) > f64::from(position) + 100.0);
-        eprintln!(
-            "-158 source arrival {position} mm: passenger1 departs {} at {:.3} m, original left retained",
-            through.entry.id,
-            departure.fraction * f64::from(source_length) / 1000.0,
-        );
-
-        let passenger3 = input
-            .plan_with_arrival_sites(
-                &network,
-                direction,
-                &[through.path.id.as_str()],
-                SearchConstraints::new(&sites, &mut RegenerationBudgets::default()),
-            )
-            .expect("qualify the named passenger3 on the assigned through lane");
-        let departure = passenger3[0].entry;
-        assert_eq!(departure.chord, 0);
-        assert!(departure.fraction * f64::from(source_length) > f64::from(position) + 100.0);
-        eprintln!(
-            "-158 named passenger3 independently qualifies the assigned through lane at {:.3} m",
-            departure.fraction * f64::from(source_length) / 1000.0,
-        );
     }
 
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; scoped yield control trial"]
     fn lust_158_scoped_seven_compile_with_source_yield() {
-        scoped_158_source_yield(false);
-    }
-
-    #[test]
-    #[ignore = "requires LUST_SOURCE_DIR at fixed LuST source; joint six-profile trial"]
-    fn lust_158_scoped_six_profile_compile_and_yield() {
-        scoped_158_source_yield(true);
-    }
-
-    fn scoped_158_source_yield(all_six: bool) {
         use crate::output::{
             emit::junction_regeneration::{JunctionTrial, TrialYield},
             geom::ReportSource,
@@ -1536,9 +432,8 @@ mod tests {
         let left = by_request(3);
         let unresolved = by_request(4);
         assert_eq!(unresolved.path.internal_edge_ids, ["sumo::-158_4_0"]);
-        let continuation_lanes: &[u32] = if all_six { &[0, 1, 2] } else { &[2] };
-        let mut continuations = Vec::with_capacity(continuation_lanes.len());
-        for &lane in continuation_lanes {
+        let mut continuations = Vec::with_capacity(3);
+        for lane in 0..3 {
             let continuation_id = &topology.path_by_connection
                 [&("--30892#2".to_owned(), lane, "--30892#1".to_owned(), lane)];
             let continuation = topology
@@ -1572,13 +467,9 @@ mod tests {
             .find(|profile| profile.id == "sumo:passenger1")
             .expect("passenger1");
         let direction = GeometryDirectionProfile::Balanced2Deg;
-        let trial_profiles = if all_six {
-            profiles.rows()
-        } else {
-            std::slice::from_ref(passenger)
-        };
+        let trial_profiles = std::slice::from_ref(passenger);
         let mut arrival_sites = BTreeMap::new();
-        if all_six {
+        {
             use crate::convert::arrival::{arrival_key, station_mm};
             // h39525c1:1 在此车道结束，完整前驱链已独立按来源核实。
             let lane = by_request(1).entry;
@@ -1593,11 +484,9 @@ mod tests {
             arrival_sites.insert(lane.id.clone(), BTreeSet::from([station]));
         }
         let replacements = input
-            .plan_with_arrival_sites(
-                &network,
-                direction,
+            .plan(
+                &PlanningSource::new(&network, direction, &arrival_sites).expect("source lanes"),
                 &ordered,
-                SearchConstraints::new(&arrival_sites, &mut RegenerationBudgets::default()),
             )
             .expect("jointly qualified connection curves from the general planner");
         let left_plan = replacements
@@ -1623,7 +512,7 @@ mod tests {
             .map(|p| distance(p[0], p[1]))
             .sum::<f64>()
             + distance(retained[retained.len() - 1], left_plan.points[0]);
-        let holding = if all_six { 7.25 } else { 5.5 };
+        let holding = 5.5;
         let gate = left_plan
             .points
             .windows(2)
@@ -1792,225 +681,6 @@ mod tests {
             }
         }
     }
-    #[test]
-    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
-    fn lust_16224_complete_contact_retention_readback() {
-        use crate::convert::{
-            routes::compiled::{checked_revision_with_spatial, edge_ordinal},
-            topology::{TopologyConvertOptions, convert_static_with_due},
-        };
-        use laneflow_static_contract::{EntityKind, ManeuverPathOrdinal};
-        use laneflow_static_network::{CanonicalPoint, SpatialBuildOption};
-
-        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
-        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
-        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
-        slice_source_owners(&mut network, &["-16224"]);
-        assert!(network.connections.iter().all(|row| row.tl_id.is_none()));
-        network.tl_logics.clear();
-        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
-            .expect("profiles");
-        assert_eq!(profiles.rows().len(), 6);
-        let normalized = normalize_junctions(
-            &network,
-            &StubWeldGate::VerifiedDomain {
-                net_digest: source.report_source().net_digest().map(str::to_owned),
-            },
-        )
-        .expect("normalized source network");
-        assert_eq!(normalized.maneuver_paths.len(), 2);
-        assert!(
-            normalized
-                .maneuver_paths
-                .iter()
-                .all(|path| path.internal_edge_ids.is_empty())
-        );
-
-        let origin = network.location.canonical_origin().expect("source origin");
-        let lane_points = |id: &str| -> Vec<_> {
-            network
-                .lane(
-                    id.strip_prefix(SUMO_ID_PREFIX)
-                        .expect("source lane identity"),
-                )
-                .expect("source lane")
-                .shape
-                .iter()
-                .map(|&point| {
-                    network
-                        .location
-                        .canonical_point(origin, point)
-                        .expect("canonical source lane point")
-                })
-                .collect()
-        };
-        let canonical = |[x, y, z]: [f64; 3]| CanonicalPoint {
-            x: x as f32,
-            y: y as f32,
-            z: z as f32,
-        };
-        for direction_profile in [
-            GeometryDirectionProfile::Balanced2Deg,
-            GeometryDirectionProfile::Compact5Deg,
-        ] {
-            let options = TopologyConvertOptions {
-                direction_profile,
-                require_lust_location_anchors: true,
-                regenerate_junction_geometry: true,
-                ..Default::default()
-            };
-            let data = convert_static_with_due(
-                &network,
-                &[],
-                &profiles,
-                &[],
-                &options,
-                source.report_source().clone(),
-            )
-            .expect("complete source junction with a qualified alternative");
-            let artifact = data.topology;
-            let revision = checked_revision_with_spatial(
-                &artifact.network_lfca,
-                SpatialBuildOption::RetainAvailable,
-            )
-            .expect("same published LFCA");
-            let traffic = revision.traffic();
-            assert_eq!(traffic.entity_counts().count(EntityKind::ManeuverPath), 2);
-            assert_eq!(traffic.entity_counts().count(EntityKind::VehicleProfile), 6);
-            assert_eq!(artifact.junction_regeneration.len(), 2);
-            let geometry = revision.spatial().unwrap().lane_pose().unwrap();
-            for path in &normalized.maneuver_paths {
-                assert!(artifact.junction_regeneration.contains_key(&path.id));
-                let entry = edge_ordinal(&revision, &path.entry_edge_id).unwrap();
-                let exit = edge_ordinal(&revision, &path.exit_edge_id).unwrap();
-                let compiled = (0..2)
-                    .filter_map(|i| {
-                        traffic
-                            .maneuvers()
-                            .maneuver_path(ManeuverPathOrdinal::from_raw(i))
-                    })
-                    .find(|row| {
-                        row.edges().first() == Some(&entry) && row.edges().last() == Some(&exit)
-                    })
-                    .expect("same source lane chain");
-                let [_, connector, _] = compiled.edges() else {
-                    panic!("expected one complete regenerated connector");
-                };
-                let connector_points = geometry.lane_geometry(*connector).unwrap().points();
-                let (entry_fraction, exit_fraction) = match path.entry_edge_id.as_str() {
-                    "sumo:--31444#1_0" => (0.75, 0.05),
-                    "sumo:-31444#0_0" => (0.5, 0.0),
-                    id => panic!("unexpected source lane {id}"),
-                };
-                let entry_points = lane_points(&path.entry_edge_id);
-                let exit_points = lane_points(&path.exit_edge_id);
-                let entry_station = JunctionStation {
-                    chord: entry_points.len() - 2,
-                    fraction: entry_fraction,
-                };
-                let exit_station = JunctionStation {
-                    chord: 0,
-                    fraction: exit_fraction,
-                };
-                assert_eq!(
-                    connector_points[0],
-                    canonical(regeneration_anchor(&entry_points, entry_station).point),
-                );
-                assert_eq!(
-                    *connector_points.last().unwrap(),
-                    canonical(regeneration_anchor(&exit_points, exit_station).point),
-                );
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
-    fn lust_28494_fixed_merge_readback() {
-        use crate::convert::{
-            routes::compiled::{checked_revision_with_spatial, edge_ordinal},
-            topology::{TopologyConvertOptions, convert_static_with_due},
-        };
-        use laneflow_static_contract::{EntityKind, ManeuverPathOrdinal};
-        use laneflow_static_network::{CanonicalPoint, SpatialBuildOption};
-
-        let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
-        let source = prepare_verified_lust_inputs(&root).expect("verified LuST source");
-        let mut network = parse_sumo_network_xml(source.net_xml()).expect("source network");
-        slice_source_owners(&mut network, &["-28494"]);
-        assert!(network.connections.iter().all(|row| row.tl_id.is_none()));
-        network.tl_logics.clear();
-        let profiles = VehicleProfiles::read_verified(source.source(), Delivery::Executable)
-            .expect("profiles");
-        for direction_profile in [
-            GeometryDirectionProfile::Balanced2Deg,
-            GeometryDirectionProfile::Compact5Deg,
-        ] {
-            let options = TopologyConvertOptions {
-                direction_profile,
-                require_lust_location_anchors: true,
-                regenerate_junction_geometry: true,
-                ..Default::default()
-            };
-            let artifact = convert_static_with_due(
-                &network,
-                &[],
-                &profiles,
-                &[],
-                &options,
-                source.report_source().clone(),
-            )
-            .expect("qualified joint merge through production entry point")
-            .topology;
-            let revision = checked_revision_with_spatial(
-                &artifact.network_lfca,
-                SpatialBuildOption::RetainAvailable,
-            )
-            .expect("same published LFCA");
-            let traffic = revision.traffic();
-            assert_eq!(traffic.entity_counts().count(EntityKind::ManeuverPath), 2);
-            assert_eq!(traffic.entity_counts().count(EntityKind::VehicleProfile), 6);
-            assert_eq!(artifact.junction_regeneration.len(), 2);
-            let geometry = revision.spatial().unwrap().lane_pose().unwrap();
-            let exit = edge_ordinal(&revision, "sumo:-32754_0").unwrap();
-            for (entry_id, start_x, start_z) in [
-                ("sumo:-32342_0", 118.555, -1961.895),
-                ("sumo:-32942#1_0", 111.675, -1967.16),
-            ] {
-                let entry = edge_ordinal(&revision, entry_id).unwrap();
-                let path = (0..2)
-                    .find_map(|i| {
-                        traffic
-                            .maneuvers()
-                            .maneuver_path(ManeuverPathOrdinal::from_raw(i))
-                            .filter(|path| path.edges().first() == Some(&entry))
-                    })
-                    .expect("same source entrance");
-                let [_, connector, destination] = path.edges() else {
-                    panic!("expected a complete merge connection");
-                };
-                assert_eq!(*destination, exit);
-                let points = geometry.lane_geometry(*connector).unwrap().points();
-                assert_eq!(
-                    points[0],
-                    CanonicalPoint {
-                        x: start_x,
-                        y: 0.0,
-                        z: start_z
-                    }
-                );
-                assert_eq!(
-                    points.last(),
-                    Some(&CanonicalPoint {
-                        x: 42.98,
-                        y: 0.0,
-                        z: -1978.9
-                    })
-                );
-            }
-        }
-    }
-
     // 保留本例完整入口、出口、内部续链及请求行。这里的裁剪仅用于快速调查，
     // 全网读取、边界站位及编译回归仍走上面的固定来源整路口试验。
     fn slice_source_owners(network: &mut SumoNetwork, owners: &[&str]) {

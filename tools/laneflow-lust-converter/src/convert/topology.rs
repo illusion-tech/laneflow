@@ -777,7 +777,6 @@ fn convert_network_packages_inner(
                 window_baseline: &window_baseline,
             },
             options.direction_profile,
-            |witness| planner.retry_fixed_external(witness, options.direction_profile),
         )?;
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
@@ -1047,6 +1046,9 @@ mod policy_gate_tests {
         // 路幅与车道条带等宽，沿车道时两侧贴边，扫掠结论仍是留在路面内。
         assert_eq!(straight["nominalWidthSweep"], "clear");
         assert!(straight.get("nominalWidthExcursion").is_none());
+        // 直行连接没有转弯，最小半径省略。
+        assert!(straight.get("minRadiusMm").is_none());
+        assert_eq!(straight["weaveMillidegrees"], 0);
         let vehicle = &straight["vehicles"][profiles[0].id.as_str()];
         assert_eq!(vehicle["speedMmS"], 5_000);
         assert_eq!(vehicle["designCurve"], "clear");
@@ -1081,10 +1083,10 @@ mod policy_gate_tests {
         let vehicle = &record(&artifacts)["vehicles"][wide[0].id.as_str()];
         assert_eq!(vehicle["designCurve"], "outsideSurface");
         assert_eq!(vehicle["publishedSweep"], "outsideSurface");
-        // 车身每侧比车道带宽 0.2 m。连接从进口车道中点起，全长 38 m 的首尾都在车道带内。
+        // 车身每侧比车道带宽 0.2 m。连接不占用进出车道，全长 24 m 的首尾都在车道带内。
         assert_eq!(vehicle["publishedExcursion"]["maxMm"], 200);
         assert_eq!(vehicle["publishedExcursion"]["fromMm"], 0);
-        assert_eq!(vehicle["publishedExcursion"]["toMm"], 38_000);
+        assert_eq!(vehicle["publishedExcursion"]["toMm"], 24_000);
 
         // 这个右转由三段曲线拼成。各段的控制点随连接保留，车型的连续检查照常执行。
         let turn = r#"<net>
@@ -1101,7 +1103,10 @@ mod policy_gate_tests {
               <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
             </net>"#;
         let (artifacts, _, _) = convert(turn).expect("right turn has a qualified connection");
-        let vehicle = &record(&artifacts)["vehicles"][profiles[0].id.as_str()];
+        let turn = record(&artifacts);
+        assert!(turn["minRadiusMm"].as_u64().unwrap() >= 6_000, "{turn}");
+        assert_eq!(turn["weaveMillidegrees"], 0);
+        let vehicle = &turn["vehicles"][profiles[0].id.as_str()];
         // 修复前这里没有设计曲线可查，只能记为未证。5 m/s 下这辆车的转向角速率不够。
         assert_eq!(vehicle["designCurve"], "steeringRate");
         assert_eq!(vehicle["publishedSweep"], "clear");
@@ -1109,7 +1114,11 @@ mod policy_gate_tests {
         let crossing = xml.replace(
             "length=\"24\" speed=\"5\" shape=\"-12,0 12,0\"",
             "length=\"29\" speed=\"5\" shape=\"-12,0 -7,0 -5,4 5,4 7,0 12,0\"",
-        ).replace(
+        )
+        // 进出车道很短，可试的接点不多。
+        .replace("length=\"28\" speed=\"5\" shape=\"-40,0", "length=\"4\" speed=\"5\" shape=\"-16,0")
+        .replace("length=\"28\" speed=\"5\" shape=\"12,0 40,0", "length=\"4\" speed=\"5\" shape=\"12,0 16,0")
+        .replace(
             "</net>",
             r#"
               <edge id="cross" from="n1" to="n2"><lane id="cross_0" index="0" length="4" speed="5" width="0.3" shape="0,-3 0,1"/></edge>
@@ -1120,8 +1129,11 @@ mod policy_gate_tests {
         let error = convert(&crossing)
             .err()
             .expect("a new crossing with an unused road must fail");
-        let (_, subjects) = error.rejection();
-        assert!(subjects.iter().any(|id| id == "sumo:cross_0"), "{error}");
+        assert_eq!(
+            error.rejection().0,
+            crate::RejectionCode::ConnectionNearLane,
+            "{error}"
+        );
 
         // 来源内部车道的首点与进口车道的末点不重合时拒绝。相差 1 mm 在 Spatial 的
         // 接缝容差之内，不论落在进口末点前方还是后方，都报交会比较不支持这类接缝；
@@ -1141,6 +1153,80 @@ mod policy_gate_tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn crossing_connections_without_a_source_conflict_get_an_exclusion() {
+        use laneflow_static_contract::EntityKind;
+
+        // 两条直行连接在路口内垂直相交，来源请求矩阵没有声明冲突。
+        let xml = r#"<net>
+              <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
+              <edge id="W" from="w" to="K"><lane id="W_0" index="0" length="28" speed="5" shape="-40,0 -12,0"/></edge>
+              <edge id="E" from="K" to="e"><lane id="E_0" index="0" length="28" speed="5" shape="12,0 40,0"/></edge>
+              <edge id="N" from="n" to="K"><lane id="N_0" index="0" length="28" speed="5" shape="0,40 0,12"/></edge>
+              <edge id="S" from="K" to="s"><lane id="S_0" index="0" length="28" speed="5" shape="0,-12 0,-40"/></edge>
+              <edge id=":K_0" function="internal"><lane id=":K_0_0" index="0" length="24" speed="5" shape="-12,0 12,0"/></edge>
+              <edge id=":K_1" function="internal"><lane id=":K_1_0" index="0" length="24" speed="5" shape="0,12 0,-12"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="n" type="dead_end" intLanes=""/>
+              <junction id="s" type="dead_end" intLanes=""/>
+              <junction id="K" type="priority" intLanes=":K_0_0 :K_1_0" shape="-13,-13 13,-13 13,13 -13,13">
+                <request index="0" response="00" foes="00" cont="0"/>
+                <request index="1" response="00" foes="00" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":K_0_0"/>
+              <connection from=":K_0" to="E" fromLane="0" toLane="0"/>
+              <connection from="N" to="S" fromLane="0" toLane="0" via=":K_1_0"/>
+              <connection from=":K_1" to="S" fromLane="0" toLane="0"/>
+            </net>"#;
+        let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap()
+        .rows()[..1]
+            .to_vec();
+        profiles[0].geometry = Some(
+            laneflow_compiler::RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 1.8,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        let zones = |xml: &str| {
+            let (artifacts, _, _) = convert_network_packages(
+                &crate::sumo::parse_sumo_network_xml(xml).unwrap(),
+                &[],
+                &profiles,
+                &TopologyConvertOptions {
+                    regenerate_junction_geometry: true,
+                    ..TopologyConvertOptions::default()
+                },
+                ReportSource::unverified_unknown(),
+                &Arrivals::default(),
+            )
+            .unwrap();
+            let revision = compiled::checked_revision(&artifacts.network_lfca).unwrap();
+            let counts = revision.traffic().entity_counts();
+            [EntityKind::ParticipantStream, EntityKind::ConflictZone].map(|kind| counts.count(kind))
+        };
+        assert_eq!(zones(xml), [2, 1]);
+        // 南北向移到 30 m 外，两条连接不再相近，不加互斥。
+        let apart = xml
+            .replace("0,40 0,12", "30,40 30,12")
+            .replace("0,-12 0,-40", "30,-12 30,-40")
+            .replace("0,12 0,-12", "30,12 30,-12")
+            .replace("-13,-13 13,-13 13,13 -13,13", "-13,-13 33,-13 33,13 -13,13")
+            .replace("12,0 40,0", "12,0 20,0");
+        assert_eq!(zones(&apart), [0, 0]);
     }
 
     #[test]

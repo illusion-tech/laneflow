@@ -29,6 +29,14 @@ pub enum RejectionCode {
     SourceContinuation,
     /// 有机动没有取得满足几何资格的连接。
     ConnectionMissing,
+    /// 留在可用路面内的连接都来回拐得过多。
+    ConnectionWeave,
+    /// 连接与路口外的其他车道新靠近到车身可能相碰。
+    ConnectionNearLane,
+    /// 两条连接近到车身可能相碰，来源没有给出先后，也没有占用互斥。
+    ConnectionUnprotected,
+    /// 须补占用互斥的机动受来源信号控制，现有的门不能同时表达二者。
+    OccupancyAtSignal,
     /// 车道发不出规范几何。
     LaneNotEmittable,
     /// 发射失败后的恢复搜索没有取得合格的几何。
@@ -103,6 +111,10 @@ impl RejectionCode {
             Self::SourceYieldWithoutPlan => "LF-LUST-SOURCE-YIELD-WITHOUT-PLAN",
             Self::SourceContinuation => "LF-LUST-SOURCE-CONTINUATION",
             Self::ConnectionMissing => "LF-LUST-CONNECTION-MISSING",
+            Self::ConnectionWeave => "LF-LUST-CONNECTION-WEAVE",
+            Self::ConnectionNearLane => "LF-LUST-CONNECTION-NEAR-LANE",
+            Self::ConnectionUnprotected => "LF-LUST-CONNECTION-UNPROTECTED",
+            Self::OccupancyAtSignal => "LF-LUST-OCCUPANCY-AT-SIGNAL",
             Self::LaneNotEmittable => "LF-LUST-LANE-NOT-EMITTABLE",
             Self::RecoveryExhausted => "LF-LUST-RECOVERY-EXHAUSTED",
             Self::InteractionCreatedContact => "LF-LUST-INTERACTION-CREATED-CONTACT",
@@ -190,6 +202,10 @@ mod tests {
             RejectionCode::SourceYieldWithoutPlan,
             RejectionCode::SourceContinuation,
             RejectionCode::ConnectionMissing,
+            RejectionCode::ConnectionWeave,
+            RejectionCode::ConnectionNearLane,
+            RejectionCode::ConnectionUnprotected,
+            RejectionCode::OccupancyAtSignal,
             RejectionCode::LaneNotEmittable,
             RejectionCode::RecoveryExhausted,
             RejectionCode::InteractionCreatedContact,
