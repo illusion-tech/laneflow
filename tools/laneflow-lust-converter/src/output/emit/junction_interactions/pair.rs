@@ -522,8 +522,9 @@ mod tests {
 
     #[test]
     fn contact_growth_is_judged_alike_wherever_the_network_lies() {
-        // 两条车道全长相互接触，全部坐标都能用 f32 精确表示，没有舍入误差。6 km 处 f32 的
-        // 末位是 0.49 mm。每个算例是 `a` 的点列，以及 `b` 的来源和发布点列。
+        // 全部坐标都能用 f32 精确表示，没有舍入误差。前两个算例全长相互接触。6 km 处 f32 的
+        // 末位是 0.49 mm。每个算例是 `a` 的点列，以及 `b` 的来源和发布点列；发布点列在每条
+        // 弦的中点多加一个折点时，形状和结论都不变。
         let flat = |z: f64| vec![[0., z], [1., z], [13., z], [14., z]];
         let mut bulged = flat(3.);
         bulged.splice(2..2, [[4., 3.046_875], [10., 2.953_125]]);
@@ -541,31 +542,55 @@ mod tests {
             // 直道中间插入两个点，弧长增加 1.465 mm。
             (flat(0.), flat(3.), bulged),
             (bend(0., 0.), bend(3., 0.), bend(3., 5. / 4096.)),
+            // 接触在最后一条弦上结束。这条弦的起点后移 1.95 mm，接触变长 1.17 mm。
+            (
+                vec![[0., 0.], [10., 0.], [20., 0.]],
+                vec![[0., 3.], [10. - 2. / 1024., 3.], [20., 3.5]],
+                vec![[0., 3.], [10., 3.], [20., 3.5]],
+            ),
         ];
+        let halved = |points: &[[f64; 3]]| -> Vec<_> {
+            let middles = points
+                .windows(2)
+                .flat_map(|w| [w[0], std::array::from_fn(|i| (w[0][i] + w[1][i]) / 2.)]);
+            middles.chain(points.last().copied()).collect()
+        };
         for (case, (a, source, longer)) in cases.iter().enumerate() {
             for east in [0., 6_000., 12_000.] {
                 let at = |points: &[[f64; 2]]| -> Vec<_> {
                     points.iter().map(|[x, z]| p(x + east, *z)).collect()
                 };
                 let [a, b, longer] = [a, source, longer].map(|points| at(points));
-                assert!(longer.iter().flatten().all(|v| f64::from(*v as f32) == *v));
-                assert_eq!(
-                    compare_contact([&a, &a], [&b, &longer]),
-                    Err(PairRejection::Geometry(Rejection::NewOverlap)),
-                    "{case} {east}"
-                );
-                assert_eq!(
-                    compare_contact([&a, &a], [&longer, &b]),
-                    Ok(()),
-                    "{case} {east}"
-                );
+                for (source, published, verdict) in [
+                    (
+                        &b,
+                        &longer,
+                        Err(PairRejection::Geometry(Rejection::NewOverlap)),
+                    ),
+                    (&longer, &b, Ok(())),
+                ] {
+                    for published in [published.clone(), halved(published)] {
+                        assert!(
+                            published
+                                .iter()
+                                .flatten()
+                                .all(|v| f64::from(*v as f32) == *v)
+                        );
+                        assert_eq!(
+                            compare_contact([&a, &a], [source, &published]),
+                            verdict,
+                            "{case} {east} {}",
+                            published.len()
+                        );
+                    }
+                }
             }
         }
     }
 
     #[test]
     fn rounding_published_coordinates_is_not_contact_growth() {
-        // 两条全长接触的车道，发布点列是来源点列在每条弦上加一个切点，再舍入到 f32。
+        // 两条全长接触的车道，发布点列是来源点列舍入到 f32，或先在每条弦上加一个切点再舍入。
         // 12 km 处各坐标的误差可达 0.49 mm，弧长随之增减，接触没有变化。
         let mut longer = 0;
         for k in 0..200 {
@@ -583,9 +608,10 @@ mod tests {
                 ]
                 .map(|[x, z]| p(x + east, z + north + side))
             };
-            let rounded = |points: &[[f64; 3]]| -> Vec<_> {
+            let rounded = |points: &[[f64; 3]], cuts: &[f64]| -> Vec<_> {
                 let cuts = points.windows(2).flat_map(|w| {
-                    [0., 0.37].map(|t| std::array::from_fn(|i| w[0][i] + t * (w[1][i] - w[0][i])))
+                    let cut = |t: &f64| std::array::from_fn(|i| w[0][i] + t * (w[1][i] - w[0][i]));
+                    cuts.iter().map(cut)
                 });
                 cuts.chain(points.last().copied())
                     .map(|q: [f64; 3]| q.map(|v| f64::from(v as f32)))
@@ -598,15 +624,108 @@ mod tests {
                     .sum::<f64>()
             };
             let [a, b] = [line(0.), line(3.)];
-            let [a_published, b_published] = [rounded(&a), rounded(&b)];
-            longer += usize::from(length(&b_published) > length(&b) + 1e-4);
-            assert_eq!(
-                compare_contact([&a, &a_published], [&b, &b_published]),
-                Ok(()),
-                "{k}"
-            );
+            for cuts in [&[0.][..], &[0., 0.37]] {
+                let [a_published, b_published] = [&a, &b].map(|points| rounded(points, cuts));
+                longer += usize::from(length(&b_published) > length(&b) + 1e-4);
+                assert_eq!(
+                    compare_contact([&a, &a_published], [&b, &b_published]),
+                    Ok(()),
+                    "{k} {cuts:?}"
+                );
+            }
         }
-        assert!(longer > 20, "{longer}");
+        assert!(longer > 40, "{longer}");
+    }
+
+    #[test]
+    fn a_collinear_knot_does_not_change_the_contact_verdict() {
+        // 直线车道全长接触，来源两端不在 f32 上。舍入使它变长 0.46875 mm。
+        let a = [p(6_000., 0.), p(6_007., 0.), p(6_014., 0.)];
+        let b = [p(6_000.01, 3.), p(6_013.99, 3.)];
+        let step = 2.0_f64.powi(-11);
+        let rounded = [p(6_000.009_765_625, 3.), p(6_013.990_234_375, 3.)];
+        for (ulps, verdict) in [
+            (0., Ok(())),
+            // 再各伸长一个或两个末位，来源端点就不可能舍入到这里。
+            (1., Err(PairRejection::Geometry(Rejection::NewOverlap))),
+            (2., Err(PairRejection::Geometry(Rejection::NewOverlap))),
+        ] {
+            let [start, end] = [
+                p(rounded[0][0] - ulps * step, 3.),
+                p(rounded[1][0] + ulps * step, 3.),
+            ];
+            for published in [vec![start, end], vec![start, p(6_007., 3.), end]] {
+                assert!(
+                    published
+                        .iter()
+                        .flatten()
+                        .all(|v| f64::from(*v as f32) == *v)
+                );
+                assert_eq!(
+                    compare_contact([&a, &a], [&b, &published]),
+                    verdict,
+                    "{ulps} {published:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_rounded_lane_end_stays_where_the_source_lane_ends() {
+        // `b` 从起点起逐渐离开 `a`，接触在中途结束。起点舍入后前移 0.23 mm，接触终点的站位
+        // 随之增加，终点本身没有后移。
+        let a = [p(6_000., 0.), p(6_010., 0.), p(6_020., 0.)];
+        let b = [p(6_000.01, 3.), p(6_020., 3.5)];
+        for (ulps, verdict) in [
+            (0., Ok(())),
+            // 再前移两个末位，来源起点就不可能舍入到这里。
+            (2., Err(PairRejection::Geometry(Rejection::NewOverlap))),
+        ] {
+            let start = p(6_000.009_765_625 - ulps * 2.0_f64.powi(-11), 3.);
+            let middle = p((start[0] + 6_020.) / 2., 3.25);
+            for published in [vec![start, b[1]], vec![start, middle, b[1]]] {
+                assert!(
+                    published
+                        .iter()
+                        .flatten()
+                        .all(|v| f64::from(*v as f32) == *v)
+                );
+                assert_eq!(
+                    compare_contact([&a, &a], [&b, &published]),
+                    verdict,
+                    "{ulps} {published:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rounding_is_bounded_on_each_side_of_a_power_of_two() {
+        // f32 在 8192 以下的末位是以上的一半。来源折点是紧邻 8192 的另一个 f32，不会舍入到
+        // 8192；它移到 8192 使弧长增加 0.015 mm。
+        for (side, z) in [(1., 0.), (1., 8_192.), (-1., 0.), (-1., -8_192.)] {
+            let line = |offsets: [f64; 5]| -> Vec<_> {
+                (0..5)
+                    .map(|i| p(f64::from(4 * i as i32), z - side * offsets[i]))
+                    .collect()
+            };
+            let a = line([3.; 5]);
+            let [source, longer] =
+                [1. / 2_048., 0.].map(|apex| line([1. / 8., 1. / 16., apex, 1. / 16., 1. / 8.]));
+            assert!(
+                [&source, &longer]
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .all(|v| f64::from(*v as f32) == *v)
+            );
+            assert_eq!(
+                compare_contact([&a, &a], [&source, &longer]),
+                Err(PairRejection::Geometry(Rejection::NewOverlap)),
+                "{z}"
+            );
+            assert_eq!(compare_contact([&a, &a], [&longer, &source]), Ok(()), "{z}");
+        }
     }
 
     #[test]
