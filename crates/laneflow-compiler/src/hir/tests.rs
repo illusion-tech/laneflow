@@ -54,6 +54,13 @@ fn spatial_join_distance_uses_the_canonical_f32_predicate() {
 
     assert_eq!(canonical_point_distance(end, start), 0.005_f32);
     assert!(canonical_point_distance(end, start) <= SPATIAL_JOIN_POSITION_TOLERANCE_METERS);
+
+    // 精确距离略大于 5 mm；先求 f64 距离再收窄会得到恰好 5 mm。静态建网的
+    // `lane_connections_reject_a_gap_just_above_the_tolerance` 使用同一组坐标。
+    let [x, y, z] = [0x3b80_0072, 0x35b5_0544, 0x3b4c_8a1b].map(f32::from_bits);
+    let distance = canonical_point_distance(end, HirCanonicalPoint3F32 { x, y, z });
+    assert_eq!(distance.to_bits(), 0x3ba3_d70b);
+    assert!(distance > SPATIAL_JOIN_POSITION_TOLERANCE_METERS);
 }
 
 fn module(
@@ -315,6 +322,46 @@ fn compiled_junction_unit(conflicting_frames: bool) -> CompilationUnit {
         },
     );
     unit
+}
+
+#[test]
+fn committed_lane_length_rounds_the_exact_chord_once() {
+    let limits = CompileProfile::single_network_10k_stable_entities();
+    let mut roads = SyntheticModuleBuilder::new(header("city/roads"), &limits).unwrap();
+    roads
+        .add_canonical_frame(CanonicalFrameInput {
+            canonical_frame_key: "world",
+            lane_edge_geometries: &[],
+        })
+        .unwrap()
+        .add_lane_edge(LaneEdgeInput {
+            lane_edge_key: "edge",
+            length_meters: 1_066.877,
+            speed_limit_meters_per_second: 10.0,
+            successors: &[],
+        })
+        .unwrap();
+    let mut unit = unit([roads.finish().unwrap()]);
+    install_compiled_lane_geometries(
+        &mut unit,
+        "city/roads",
+        GeometryCompilationProfiles {
+            accuracy: GeometryAccuracyProfile::Balanced5Cm,
+            direction: GeometryDirectionProfile::Balanced2Deg,
+        },
+        |_| {
+            (
+                Some(("city/roads", "world")),
+                vec![point(0.0, 0.0, 0.0), point(1_062.96, 0.0, 91.344)],
+            )
+        },
+    );
+
+    let hir = build_hir(&unit).unwrap();
+    // 少舍入一个 f32 间隔时，提交的长度是 1_066_877 mm。
+    let length = hir.lane_edge_geometries[0].arc_length_meters;
+    assert_eq!(length.to_bits(), 0x4485_5c15);
+    assert_eq!(hir.lane_edges[0].length_mm, 1_066_878);
 }
 
 #[test]

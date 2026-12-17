@@ -30,6 +30,7 @@
 //! （DiscontinuousJoin）不受影响。
 
 use crate::ModelFault;
+use laneflow_static_contract::hypot_rte_f32;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) mod junction_curve;
@@ -1468,12 +1469,10 @@ fn quantize_vec3(p: Vec3) -> [f32; 3] {
 
 /// 量化弦长：与 HIR 冻结同一算术（f32 端点差分 + hypot）。
 fn quantized_chord_meters(from: [f32; 3], to: [f32; 3]) -> f32 {
-    hypot_f32(hypot_f32(to[0] - from[0], to[1] - from[1]), to[2] - from[2])
-}
-
-/// 提升到 `f64` 求值再收窄，与编译器一致；`libm::hypotf` 的中间舍入会改变末位。
-pub(crate) fn hypot_f32(x: f32, y: f32) -> f32 {
-    libm::hypot(f64::from(x), f64::from(y)) as f32
+    hypot_rte_f32(
+        hypot_rte_f32(to[0] - from[0], to[1] - from[1]),
+        to[2] - from[2],
+    )
 }
 
 /// 将一个逻辑段（直线 / CR 平滑 / 倒圆弧 / 钳制边界）采样发射为 Line 链。

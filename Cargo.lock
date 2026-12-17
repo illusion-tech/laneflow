@@ -3331,6 +3331,9 @@ dependencies = [
 [[package]]
 name = "laneflow-static-contract"
 version = "0.0.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "laneflow-static-network"
@@ -3356,7 +3359,6 @@ dependencies = [
  "laneflow-runtime",
  "laneflow-static-contract",
  "laneflow-static-network",
- "libm",
  "serde",
  "serde_json",
  "sha2",

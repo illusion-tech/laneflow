@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-portable-canonical-artifact"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-02"
+revised_date = "2026-12-18"
 summary = "定义可移植规范制品、分块和容量合同。"
 scope = "LFCA、LFSM、LFSD、LFCP 的规范格式、规范排序、跨对象绑定、 失败关闭与格式安全天花板"
 applicability = "#applicability"
@@ -1018,6 +1018,7 @@ LFCA provenance、LFSM bindings 与 LFCP source-map binding 中重复的
 `minY < maxY`。min/max Y 与 ring 坐标必须有限、使用 bit-exact 正零并位于
 `[-16384, 16384] m`。region 只服务验证、调试与表现，缺失时 headless 冲突行为保持完整。
 
+<a id="canonical-geometry-numerics"></a>
 #### 3.7.1 规范几何数值闭合
 
 预计算 segment/basis 不能成为点表之外的第二正本。`LaneEdgeGeometry.points` 至少两项，
@@ -1031,7 +1032,8 @@ length           = HypotRteF32(HypotRteF32(delta.x, delta.y), delta.z)
 
 `Exact` 把 binary32 无损提升为精确实数，`RN32` 只在末尾执行 IEEE 754
 roundTiesToEven。三维长度按上式左结合，不能用精度未冻结的平台 `hypotf`/`f32::hypot`、
-FMA、重结合或额外精度改变位模式。每段 length 必须严格大于 `0.1f32 m`；
+FMA、重结合或额外精度改变位模式。仓库内唯一的实现是 `laneflow-static-contract` 的
+`hypot_rte_f32`，由编译器、静态建网、空间层和转换器共用。每段 length 必须严格大于 `0.1f32 m`；
 `cumulativeEndMeters` 从正零开始逐段做 binary32 加法，有限且严格递增，末项与
 `arcLengthMeters` 位模式相同。令
 `declared = f64(lengthMillimetres) / 1000`、`arc = f64(arcLengthMeters)`，必须满足：

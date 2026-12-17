@@ -5,7 +5,7 @@ use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_runtime::*;
 use laneflow_static_contract::{
     EntityKind, LaneEdgeId, ParkingSpaceId, RightOfWayPolicySetId, SignalControllerId,
-    VehicleProfileId,
+    VehicleProfileId, hypot_rte_f32,
 };
 use laneflow_static_network::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
@@ -107,8 +107,10 @@ fn geometry_covers_all_cells_with_exact_split_and_disjoint_bands() {
                     .sum();
                 assert_eq!(length, 5_130.0, "axis aligned telescoping length");
                 let committed_arc = edge.windows(2).fold(0.0_f32, |sum, p| {
-                    let hypot = |x: f32, y: f32| libm::hypot(f64::from(x), f64::from(y)) as f32;
-                    sum + hypot(hypot(p[1].x - p[0].x, p[1].y - p[0].y), p[1].z - p[0].z)
+                    sum + hypot_rte_f32(
+                        hypot_rte_f32(p[1].x - p[0].x, p[1].y - p[0].y),
+                        p[1].z - p[0].z,
+                    )
                 });
                 assert_eq!(committed_arc, 5_130.0, "production f32 arc accumulation");
                 for point in edge {

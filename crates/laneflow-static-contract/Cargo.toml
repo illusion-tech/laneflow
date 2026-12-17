@@ -12,5 +12,8 @@ publish = false
 name = "laneflow_static_contract"
 path = "src/lib.rs"
 
+[dependencies]
+libm = "0.2.16"
+
 [lints]
 workspace = true

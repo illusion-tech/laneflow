@@ -236,7 +236,7 @@ fn historical_layout_original_maneuvers() {
         let p = from.points().last().unwrap();
         let q = to.points().first().unwrap();
         assert!(
-            crate::output::geom::hypot_f32(p.x - q.x, p.z - q.z)
+            laneflow_static_contract::hypot_rte_f32(p.x - q.x, p.z - q.z)
                 <= SPATIAL_JOIN_POSITION_TOLERANCE_METERS
         );
         let a = from.segments().last().unwrap().tangent;

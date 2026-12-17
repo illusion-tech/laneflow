@@ -25,12 +25,12 @@ blake3 = "1.8"
 laneflow-format = { version = "0.0.0", path = "../laneflow-format", features = ["std"] }
 laneflow-static-contract = { version = "0.0.0", path = "../laneflow-static-contract" }
 laneflow-road-editing-wire = { version = "0.0.0", path = "../laneflow-road-editing-wire" }
-libm = "0.2.16"
 sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 laneflow-artifact-inspect = { version = "0.0.0", path = "../../tools/laneflow-artifact-inspect" }
 laneflow-static-network = { version = "0.0.0", path = "../laneflow-static-network" }
+libm = "0.2.16"
 stats_alloc = "=0.1.10"
 
 [lints]

@@ -960,7 +960,7 @@ mod tests {
     impl FixtureEdge {
         fn new(start: [f32; 2], finish: [f32; 2]) -> Self {
             let [dx, dz] = [finish[0] - start[0], finish[1] - start[1]];
-            let length = crate::output::geom::hypot_f32(dx, dz);
+            let length = laneflow_static_contract::hypot_rte_f32(dx, dz);
             Self {
                 points: [start, finish].map(|[x, z]| CanonicalPoint { x, y: 0.0, z }),
                 segments: [SegmentGeometry {

@@ -6,6 +6,7 @@ use laneflow_compiler::{
     PortableEmissionProvenance, PortablePublicationCandidate, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_canonical_network_input};
+use laneflow_static_contract::hypot_rte_f32;
 use laneflow_static_network::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
     build_shared_network_revision,
@@ -294,8 +295,7 @@ fn compile(bytes: &OwnedRoadEditingSourceBuffer) -> Result<Vec<Chord>, Diagnosti
             .map(|p| {
                 let a = p[0];
                 let b = p[1];
-                let hypot = |x: f32, y: f32| libm::hypot(f64::from(x), f64::from(y)) as f32;
-                hypot(hypot(b.x - a.x, b.y - a.y), b.z - a.z)
+                hypot_rte_f32(hypot_rte_f32(b.x - a.x, b.y - a.y), b.z - a.z)
             })
             .sum::<f32>();
         assert_eq!(
