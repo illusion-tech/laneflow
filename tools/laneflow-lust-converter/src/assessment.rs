@@ -1572,7 +1572,7 @@ mod tests {
                 enforced.summary.converted_groups,
                 enforced.summary.converted_maneuvers
             ),
-            (47, 156)
+            (52, 168)
         );
         let controls = [
             (RejectionCode::SourceContinuation, 1_174),
@@ -1588,9 +1588,9 @@ mod tests {
                 controls
                     .into_iter()
                     .chain([
-                        (RejectionCode::InteractionNewOverlap, 38),
-                        (RejectionCode::InteractionCreatedContact, 38),
-                        (RejectionCode::InteractionUnproven, 30),
+                        (RejectionCode::InteractionCreatedContact, 40),
+                        (RejectionCode::InteractionUnproven, 32),
+                        (RejectionCode::InteractionNewOverlap, 29),
                         (RejectionCode::LaneNotEmittable, 10),
                         (RejectionCode::InteractionChangedMeetings, 9),
                         (RejectionCode::ConnectionMissing, 7),
@@ -1608,18 +1608,18 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (54, 172)
+            (59, 184)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::InteractionCreatedContact, 878),
-                (RejectionCode::InteractionUnproven, 495),
-                (RejectionCode::InteractionNewOverlap, 304),
+                (RejectionCode::InteractionCreatedContact, 884),
+                (RejectionCode::InteractionUnproven, 503),
+                (RejectionCode::InteractionNewOverlap, 283),
                 (RejectionCode::LaneNotEmittable, 123),
-                (RejectionCode::InteractionChangedMeetings, 90),
+                (RejectionCode::InteractionChangedMeetings, 91),
                 (RejectionCode::ConnectionMissing, 25),
-                (RejectionCode::InteractionUnprovenCrossing, 14),
+                (RejectionCode::InteractionUnprovenCrossing, 15),
                 (RejectionCode::ConflictPassage, 3),
                 (RejectionCode::RoadEditingSource, 2),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
