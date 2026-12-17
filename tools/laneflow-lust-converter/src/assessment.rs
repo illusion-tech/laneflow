@@ -501,29 +501,44 @@ pub fn assess_groups(
     source_dir: &Path,
     options: GroupAssessmentOptions,
 ) -> Result<GroupAssessment> {
-    let verified = verify_source(source_dir)?;
-    let input = VerifiedInputs::read(
-        &verified,
-        Delivery::Executable,
-        options.direction_profile,
-        options.source_shape_recovery,
-    )?;
-    recheck_source_revision(verified.source_dir())?;
-    let population =
-        select_population(&input.vehicles, input.options.require_lust_population_count)?;
-    validate_population_route_edges(&input.network, &population)?;
-    let arrivals = Arrivals::from_population(&input.network, &population)?;
-    assess_network(
-        &NetworkSource {
-            network: &input.network,
-            signals: &input.signals,
-            profiles: input.profiles.rows(),
-            arrivals: &arrivals,
-            report_source: &input.source,
-        },
-        &input.options,
-        options,
-    )
+    let inputs = AssessmentInputs::read(source_dir, &options)?;
+    assess_network(&inputs.source(), &inputs.verified.options, options)
+}
+
+/// 已核验的固定来源和到达站位。
+struct AssessmentInputs {
+    verified: VerifiedInputs,
+    arrivals: Arrivals,
+}
+
+impl AssessmentInputs {
+    fn read(source_dir: &Path, options: &GroupAssessmentOptions) -> Result<Self> {
+        let source = verify_source(source_dir)?;
+        let verified = VerifiedInputs::read(
+            &source,
+            Delivery::Executable,
+            options.direction_profile,
+            options.source_shape_recovery,
+        )?;
+        recheck_source_revision(source.source_dir())?;
+        let population = select_population(
+            &verified.vehicles,
+            verified.options.require_lust_population_count,
+        )?;
+        validate_population_route_edges(&verified.network, &population)?;
+        let arrivals = Arrivals::from_population(&verified.network, &population)?;
+        Ok(Self { verified, arrivals })
+    }
+
+    fn source(&self) -> NetworkSource<'_> {
+        NetworkSource {
+            network: &self.verified.network,
+            signals: &self.verified.signals,
+            profiles: self.verified.profiles.rows(),
+            arrivals: &self.arrivals,
+            report_source: &self.verified.source,
+        }
+    }
 }
 
 /// 所给路口所在的来源组，连同它们在全网确定顺序里的序号。没有给出路口时取全部来源组。
@@ -556,6 +571,23 @@ pub(crate) fn assess_network(
     conversion: &TopologyConvertOptions,
     options: GroupAssessmentOptions,
 ) -> Result<GroupAssessment> {
+    let survey = survey_network(source, conversion, &options)?;
+    Ok(assess_surveyed(source, conversion, &options, survey))
+}
+
+/// 在不裁剪的整网上取得的部分：要评估的来源组，以及逐条机动的核查。不受是否跳过来源控制
+/// 影响，其余选项相同的两次评估可以共用。
+#[derive(Clone)]
+struct NetworkSurvey {
+    scope: Scope,
+    groups: Vec<(usize, SourceGroup)>,
+    maneuvers: Option<ManeuverReport>,
+}
+
+fn assessment_conversion(
+    conversion: &TopologyConvertOptions,
+    options: &GroupAssessmentOptions,
+) -> TopologyConvertOptions {
     let mut conversion = conversion.clone();
     conversion.emit_infeasibility_report = false;
     conversion.regenerate_junction_geometry =
@@ -565,6 +597,15 @@ pub(crate) fn assess_network(
     } else {
         SourceControls::Enforced
     };
+    conversion
+}
+
+fn survey_network(
+    source: &NetworkSource<'_>,
+    conversion: &TopologyConvertOptions,
+    options: &GroupAssessmentOptions,
+) -> Result<NetworkSurvey> {
+    let conversion = assessment_conversion(conversion, options);
     let topology = normalize_network(source.network, &conversion, source.report_source)?;
     let groups = regeneration_groups(source.network, &topology, source.signals, source.arrivals)?;
     let junctions: BTreeSet<String> = options
@@ -595,9 +636,26 @@ pub(crate) fn assess_network(
         )?)),
         JunctionGeometry::Source => None,
     };
-    // 各来源组裁剪后各自归一化，不再用整网的结果；并行转换前释放。
-    drop(topology);
+    Ok(NetworkSurvey {
+        scope,
+        groups,
+        maneuvers,
+    })
+}
 
+/// 逐来源组裁剪、转换并读回。各组裁剪后各自归一化，不用整网的归一化结果。
+fn assess_surveyed(
+    source: &NetworkSource<'_>,
+    conversion: &TopologyConvertOptions,
+    options: &GroupAssessmentOptions,
+    survey: NetworkSurvey,
+) -> GroupAssessment {
+    let conversion = assessment_conversion(conversion, options);
+    let NetworkSurvey {
+        scope,
+        groups,
+        maneuvers,
+    } = survey;
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -659,7 +717,7 @@ pub(crate) fn assess_network(
         outcomes.push(outcome);
         lane_rows.push(read.lanes);
     }
-    Ok(GroupAssessment {
+    GroupAssessment {
         format_version: "0.5",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
@@ -674,7 +732,7 @@ pub(crate) fn assess_network(
         arrivals: arrival_report(arrival_rows),
         maneuvers,
         groups: outcomes,
-    })
+    }
 }
 
 fn lane_report(rows: Vec<LaneRows>, limit_mm: Option<u32>) -> LaneReport {
@@ -1561,13 +1619,12 @@ mod tests {
         assert_same_outcomes(&partial, whole, &groups);
     }
 
-    /// 运行一次全网评估。设了 `LUST_ASSESSMENT_OUTPUT_DIR` 时把报告写成该目录下的
+    /// 取得一份全网评估。设了 `LUST_ASSESSMENT_OUTPUT_DIR` 时把报告写成该目录下的
     /// `<name>.json`，供核对转换器改动时直接使用，不必再用 `assess-groups` 重算。
     /// 报告在核对基线数字之前写出，数字变化时也能取得。
     fn assess_and_keep(
-        source: &Path,
-        options: &GroupAssessmentOptions,
         name: &str,
+        assess: impl FnOnce() -> Result<GroupAssessment>,
     ) -> GroupAssessment {
         let output = std::env::var_os("LUST_ASSESSMENT_OUTPUT_DIR")
             .map(|directory| Path::new(&directory).join(format!("{name}.json")));
@@ -1575,7 +1632,7 @@ mod tests {
         if let Some(path) = &output {
             assert!(!path.exists(), "report exists: {}", path.display());
         }
-        let report = assess_groups(source, options.clone()).expect("fixed LuST assessment");
+        let report = assess().expect("fixed LuST assessment");
         if let Some(path) = &output {
             std::fs::create_dir_all(path.parent().expect("report directory"))
                 .expect("create report directory");
@@ -1597,12 +1654,22 @@ mod tests {
             skip_source_controls,
             ..GroupAssessmentOptions::default()
         };
-        let enforced = assess_and_keep(&source, &options(false), "5deg-regenerated");
-        let skipped = assess_and_keep(
-            &source,
-            &options(true),
-            "5deg-regenerated-skip-source-controls",
-        );
+        // 整网核查耗时长，两种配置共用一份。它与来源控制选项无关，由
+        // `every_maneuver_lists_its_connection_and_all_source_control_findings` 核对。
+        let inputs = AssessmentInputs::read(&source, &options(false)).expect("fixed LuST inputs");
+        let (network, conversion) = (inputs.source(), &inputs.verified.options);
+        let survey = survey_network(&network, conversion, &options(false)).expect("survey");
+        let assess = |skip| {
+            let survey = survey.clone();
+            Ok(assess_surveyed(
+                &network,
+                conversion,
+                &options(skip),
+                survey,
+            ))
+        };
+        let enforced = assess_and_keep("5deg-regenerated", || assess(false));
+        let skipped = assess_and_keep("5deg-regenerated-skip-source-controls", || assess(true));
         assert_selected_groups_match(&source, &enforced, &options(false));
         assert_eq!(
             (enforced.summary.groups, enforced.summary.maneuvers),
@@ -1700,7 +1767,6 @@ mod tests {
             ),
             (1_967, 183, 176)
         );
-        assert_eq!(skipped.maneuvers.as_ref(), Some(maneuvers));
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
         // 正是逐组转换里没有被来源控制拒绝的那些；被来源控制拒绝的来源组，它记下的类别
@@ -1874,7 +1940,7 @@ mod tests {
             lane_deviation_limit_mm: Some(500),
             ..GroupAssessmentOptions::default()
         };
-        let report = assess_and_keep(&source, &options, "5deg-source");
+        let report = assess_and_keep("5deg-source", || assess_groups(&source, options.clone()));
         assert_selected_groups_match(&source, &report, &options);
         assert_eq!(
             (
