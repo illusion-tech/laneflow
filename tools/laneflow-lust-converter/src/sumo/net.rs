@@ -75,6 +75,8 @@ pub struct SumoEdge {
     pub id: String,
     pub from_junction_id: Option<String>,
     pub to_junction_id: Option<String>,
+    /// 来源的道路类型，例如 `highway.motorway`。
+    pub road_type: Option<String>,
     pub function_internal: bool,
 }
 

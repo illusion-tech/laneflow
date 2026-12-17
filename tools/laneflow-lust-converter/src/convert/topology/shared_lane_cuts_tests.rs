@@ -78,8 +78,16 @@ fn verify_arrival(
 
 #[test]
 fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
-    let network = parse_sumo_network_xml(NETWORK).unwrap();
-    // 上游连接在共用车道起点接回，下游连接从共用车道中点接出，两端不重叠。
+    // 两侧道路各偏开 0.7 m。渐变段约长 16.8 m，超出 8 m 路口的部分由进出车道平分，两个
+    // 路口各占用共用车道约 4.4 m。
+    let network = parse_sumo_network_xml(
+        &NETWORK
+            .replace("-48,0 -18,0", "-48,0.7 -18,0.7")
+            .replace("-18,0 -10,0", "-18,0.7 -10,0")
+            .replace("10,0 18,0", "10,0 18,0.7")
+            .replace("18,0 48,0", "18,0.7 48,0.7"),
+    )
+    .unwrap();
     let profiles = VehicleProfiles::explicit_xml(include_str!(
         "../../../tests/fixtures/minimal/vtypes.add.xml"
     ))
@@ -125,14 +133,14 @@ fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
         let revision = verify_arrival(&result, "east_0", 18.0, east_arrival);
         assert_eq!(revision.traffic().maneuvers().maneuver_path_count(), 2);
         let edge = edge_ordinal(&revision, "ab_0").unwrap();
-        assert_eq!(
-            revision.traffic().lane_lengths_millimetres()[edge.index()],
-            10_000
-        );
+        let kept_mm = revision.traffic().lane_lengths_millimetres()[edge.index()];
+        assert!((11_150..11_250).contains(&kept_mm), "{kept_mm}");
         let index = revision.spatial().unwrap().lane_pose().unwrap();
         let lane = index.lane_geometry(edge).unwrap();
-        assert!((f64::from(lane.points().first().unwrap().x) - (-10.0)).abs() < 0.001);
-        assert!(f64::from(lane.points().last().unwrap().x).abs() < 0.001);
+        let [first, last] =
+            [lane.points().first(), lane.points().last()].map(|point| f64::from(point.unwrap().x));
+        assert!((-5.65..-5.55).contains(&first), "{first}");
+        assert!((5.55..5.65).contains(&last), "{last}");
 
         // 共用车道自身也可作为真实终点，使用原绝对站位。
         let result = convert(&network, &local).unwrap();

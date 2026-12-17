@@ -103,15 +103,6 @@ impl Line {
         })
     }
 
-    pub(super) fn at_station(&self, station: f64) -> Vector {
-        let next = self
-            .chords
-            .partition_point(|chord| chord.stations[1] < station);
-        let chord = self.chords[next.min(self.chords.len() - 1)];
-        let [first, last] = chord.stations;
-        chord.point(((station - first) / (last - first)).clamp(0., 1.))
-    }
-
     /// 离 `point` 最近的一处的归一化站位。
     fn nearest_station(&self, point: Vector) -> f64 {
         let mut best = (f64::INFINITY, 0.);
@@ -389,21 +380,5 @@ impl Chord {
             }
         }
         Err(Rejection::Unproven)
-    }
-
-    pub(super) fn declared_split(self, b: Self) -> Result<Contact, Rejection> {
-        if self.points[0] != b.points[0] || !self.unfolded(b) {
-            return Err(Rejection::Unproven);
-        }
-        Ok(Contact {
-            distance: 0.,
-            closest: [0., 0.],
-            event: Some(Encounter {
-                kind: MeetingKind::Split,
-                direction: cross(self.vector(), b.vector()) > 0.,
-                at: [self.stations[0], b.stations[0]],
-                error: [0.; 2],
-            }),
-        })
     }
 }

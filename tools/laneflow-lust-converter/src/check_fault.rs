@@ -90,8 +90,9 @@ check_faults! {
         PublishedSelfContact,
         PiecewiseWidthUnsupported,
         PairRejected,
-        CrossingOrderUnproven,
     }
+    "junction interaction readback" => ConnectionNearLane { ConnectionNearLane }
+    "junction interaction readback" => ConnectionUnprotected { PairUnprotected }
     "junction interaction readback" => InteractionBudget { ReadbackBudget }
     "junction conflict passage" => ConflictPassage {
         PassageInputIncomplete,
