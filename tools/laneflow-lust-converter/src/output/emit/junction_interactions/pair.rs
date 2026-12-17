@@ -361,7 +361,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_new_metric_contact_stations_inside_the_old_fractional_range() {
+    fn a_detour_outside_the_contact_does_not_widen_it() {
+        // `b` 在接触之外绕远 5 m，里程变长；接触本身变浅，没有外扩。
         let a = [p(-8., 0.), p(8., 0.)];
         let b = [p(-6., 2.), p(0., 0.4), p(6., 2.)];
         let longer = [
@@ -376,15 +377,10 @@ mod tests {
             b[2],
         ];
         let a = lane(&a, &a);
-        let b = lane(&b, &longer);
-        let projected = proximity::single_contact([a, b], &mut 30_000).unwrap();
-        assert!(projected.meeting.is_none());
-        for (old, new) in projected.source.into_iter().zip(projected.published) {
-            assert!(old[0] < new[0] && new[1] < old[1]);
-        }
-        assert_eq!(
-            compare_same_width(a, b, PairTopology::default(), &mut 30_000),
-            Err(PairRejection::Geometry(Rejection::NewOverlap))
+        assert!(
+            compare_same_width(a, lane(&b, &longer), PairTopology::default(), &mut 30_000)
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -412,36 +408,28 @@ mod tests {
     }
 
     #[test]
-    fn contact_after_a_rounded_corner_is_compared_between_the_common_points() {
+    fn rounding_an_upstream_corner_does_not_widen_the_contact() {
         let a = [p(-8., 0.), p(8., 0.)];
         let a = lane(&a, &a);
         let (source, published) = lane_with_a_rounded_upstream_corner();
         let b = lane(&source, &published);
-        // 倒圆让车道在接触之前变短约 0.6 m。按整条车道换算时，发布的接触起点在比例上
-        // 和米数上都早于来源的接触起点。
-        let length = |points: &[[f64; 3]]| {
-            points
-                .windows(2)
-                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
-                .sum::<f64>()
-        };
-        assert!(length(&source) - length(&published) > 0.5);
+        // 倒圆让车道在接触之前变短约 0.6 m，接触的里程提前，位置不变。
         let projected = proximity::single_contact([a, b], &mut 60_000).unwrap();
-        let [old, new] = [projected.source[1], projected.published[1]];
-        assert!(new[0] < old[0] && new[0] * length(&published) < old[0] * length(&source));
-        // 接触落在与来源重合的两条弦上。路幅收窄后接触区间在这两条弦上缩小，
-        // 在相邻共同点之间换算后落在来源的接触区间内。
-        assert!(
-            compare_pair(a, b, [1., 0.9], PairTopology::default(), &mut 60_000)
-                .unwrap()
-                .is_empty()
-        );
-        // 同一份点列，路幅加宽后接触区间在这两条弦上扩大。
-        assert_eq!(
-            compare_pair(a, b, [1., 1.2], PairTopology::default(), &mut 60_000),
-            Err(PairRejection::Geometry(Rejection::NewOverlap))
-        );
-        // 倒圆之后的折点向对侧移近 0.2 m：这个折点不再是共同点，接触区间实际扩大。
+        assert!(projected.published[1][0] < projected.source[1][0]);
+        for (width, verdict) in [
+            (0.9, Ok(())),
+            (1., Ok(())),
+            // 路幅加宽 0.2 m，同一份点列的重叠加深 0.1 m。
+            (1.2, Err(PairRejection::Geometry(Rejection::NewOverlap))),
+        ] {
+            assert_eq!(
+                compare_pair(a, b, [1., width], PairTopology::default(), &mut 60_000)
+                    .map(|meetings| assert!(meetings.is_empty())),
+                verdict,
+                "{width}"
+            );
+        }
+        // 倒圆之后的折点向对侧移近 0.2 m。
         let mut closer = published.clone();
         let knot = closer.len() - 2;
         closer[knot] = p(0., 0.2);
@@ -457,7 +445,8 @@ mod tests {
         );
     }
 
-    /// 两条等宽 3.2 m 的车道，按各自的来源和发布点列比较既有的路幅接触。
+    /// 两条等宽 3.2 m 的车道，按各自的来源和发布点列比较既有的路幅接触。交换两条车道，
+    /// 结论须相同。
     fn compare_contact(
         [a_source, a_published]: [&[[f64; 3]]; 2],
         [b_source, b_published]: [&[[f64; 3]]; 2],
@@ -466,145 +455,127 @@ mod tests {
             width_m: 3.2,
             ..lane(source, published)
         };
-        compare_pair(
-            wide(a_source, a_published),
-            wide(b_source, b_published),
-            [3.2, 3.2],
-            PairTopology::default(),
-            &mut 60_000,
-        )
-        .map(|meetings| assert!(meetings.is_empty()))
+        let a = wide(a_source, a_published);
+        let b = wide(b_source, b_published);
+        let [verdict, swapped] = [[a, b], [b, a]].map(|[a, b]| {
+            let topology = PairTopology::default();
+            compare_pair(a, b, [3.2, 3.2], topology, &mut 200_000)
+                .map(|meetings| assert!(meetings.is_empty()))
+        });
+        assert_eq!(verdict, swapped);
+        verdict
+    }
+
+    const WIDER: Result<(), PairRejection> = Err(PairRejection::Geometry(Rejection::NewOverlap));
+
+    /// 把 `(x, z)` 点列移到离原点 `at` 米处，并舍入到发布用的 `f32`。
+    fn placed(points: &[[f64; 2]], at: f64, rounded: bool) -> Vec<[f64; 3]> {
+        let round = |v: f64| if rounded { f64::from(v as f32) } else { v };
+        points
+            .iter()
+            .map(|[x, z]| p(round(x + at), round(z + at)))
+            .collect()
     }
 
     #[test]
-    fn a_contact_over_whole_lanes_may_not_grow_after_the_last_common_point() {
-        // 两条车道全长相互接触，发布后仍是全长。`b` 在最后一个共同点之后绕远 40 mm，
-        // 接触区间两端的比例都没有变。
-        let a = [p(0., 0.), p(10., 0.), p(60., 0.)];
-        let b = [p(0., 3.), p(10., 3.), p(60., 3.)];
-        let detour = [b[0], b[1], p(35., 2.), b[2]];
-        assert_eq!(
-            compare_contact([&a, &a], [&b, &detour]),
-            Err(PairRejection::Geometry(Rejection::NewOverlap))
-        );
-        // 反过来由绕远变直时接触变短。
-        assert_eq!(compare_contact([&a, &a], [&detour, &b]), Ok(()));
-    }
-
-    #[test]
-    fn a_contact_may_not_grow_between_the_common_points_inside_it() {
-        // 接触从第一条斜弦上开始，到最后一条斜弦上结束。发布后两端各向内移约 0.1 mm，
-        // 中间绕远约 40 mm：两端各自在相邻共同点之间换算后都在来源的接触区间内，
-        // 接触本身变长约 24 mm。
-        let a = [p(-20., 0.), p(0., 0.), p(50., 0.), p(70., 0.)];
-        let b = [
-            p(-20., 4.),
-            p(-10., 3.5),
-            p(0., 3.),
-            p(50., 3.),
-            p(60., 3.5),
-            p(70., 4.),
-        ];
-        let quantized = |x: f64, z: f64| p(f64::from(x as f32), f64::from(z as f32));
-        let knots = |middle: Option<[f64; 3]>| {
-            let mut points = vec![b[0], quantized(-10., 3.501), b[2]];
-            points.extend(middle);
-            points.extend([b[3], quantized(60., 3.501), b[5]]);
-            points
-        };
-        assert_eq!(
-            compare_contact([&a, &a], [&b, &knots(Some(p(25., 2.)))]),
-            Err(PairRejection::Geometry(Rejection::NewOverlap))
-        );
-        // 中间不绕远时，同样移动的两端使接触变短。
-        assert_eq!(compare_contact([&a, &a], [&b, &knots(None)]), Ok(()));
-    }
-
-    #[test]
-    fn contact_growth_is_judged_alike_wherever_the_network_lies() {
-        // 全部坐标都能用 f32 精确表示，没有舍入误差。前两个算例全长相互接触。6 km 处 f32 的
-        // 末位是 0.49 mm。每个算例是 `a` 的点列，以及 `b` 的来源和发布点列；发布点列在每条
-        // 弦的中点多加一个折点时，形状和结论都不变。
-        let flat = |z: f64| vec![[0., z], [1., z], [13., z], [14., z]];
-        let mut bulged = flat(3.);
-        bulged.splice(2..2, [[4., 3.046_875], [10., 2.953_125]]);
-        // 弯道的中间 29 个折点各移动 1.2 mm，只改变 z；弧长增加 1.008 mm。
-        let bend = |side: f64, shift: f64| -> Vec<_> {
-            (0..=32)
-                .map(|i| {
-                    let z = f64::from((i - 16) * (i - 16)) / 32. + side;
-                    let moved = (2..=30).contains(&i);
-                    [f64::from(2 * i), if moved { z - shift } else { z }]
-                })
-                .collect()
-        };
-        let cases = [
-            // 直道中间插入两个点，弧长增加 1.465 mm。
-            (flat(0.), flat(3.), bulged),
-            (bend(0., 0.), bend(3., 0.), bend(3., 5. / 4096.)),
-            // 接触在最后一条弦上结束。这条弦的起点后移 1.95 mm，接触变长 1.17 mm。
-            (
-                vec![[0., 0.], [10., 0.], [20., 0.]],
-                vec![[0., 3.], [10. - 2. / 1024., 3.], [20., 3.5]],
-                vec![[0., 3.], [10., 3.], [20., 3.5]],
-            ),
-        ];
-        let halved = |points: &[[f64; 3]]| -> Vec<_> {
-            let middles = points
-                .windows(2)
-                .flat_map(|w| [w[0], std::array::from_fn(|i| (w[0][i] + w[1][i]) / 2.)]);
-            middles.chain(points.last().copied()).collect()
-        };
-        for (case, (a, source, longer)) in cases.iter().enumerate() {
-            for east in [0., 6_000., 12_000.] {
-                let at = |points: &[[f64; 2]]| -> Vec<_> {
-                    points.iter().map(|[x, z]| p(x + east, *z)).collect()
-                };
-                let [a, b, longer] = [a, source, longer].map(|points| at(points));
-                for (source, published, verdict) in [
-                    (
-                        &b,
-                        &longer,
-                        Err(PairRejection::Geometry(Rejection::NewOverlap)),
-                    ),
-                    (&longer, &b, Ok(())),
-                ] {
-                    for published in [published.clone(), halved(published)] {
-                        assert!(
-                            published
-                                .iter()
-                                .flatten()
-                                .all(|v| f64::from(*v as f32) == *v)
-                        );
-                        assert_eq!(
-                            compare_contact([&a, &a], [source, &published]),
-                            verdict,
-                            "{case} {east} {}",
-                            published.len()
-                        );
-                    }
+    fn an_existing_contact_may_deepen_by_at_most_ten_millimetres() {
+        // 全长接触、相距 3 m 的两条直车道，来源重叠 200 mm。`b` 整体或只在中间移动。
+        let a = [[0., 0.], [60., 0.]];
+        let b = [[0., 3.], [60., 3.]];
+        for at in [0., 6_000., 8_192.] {
+            let source = [placed(&a, at, false), placed(&b, at, false)];
+            let published = placed(&a, at, true);
+            for (closer, verdict) in [(-0.1, Ok(())), (0.008, Ok(())), (0.012, WIDER), (2., WIDER)]
+            {
+                let whole = [[0., 3. - closer], [60., 3. - closer]];
+                let middle = [b[0], [30., 3. - closer], b[1]];
+                for moved in [&whole[..], &middle] {
+                    assert_eq!(
+                        compare_contact(
+                            [&source[0], &published],
+                            [&source[1], &placed(moved, at, true)]
+                        ),
+                        verdict,
+                        "{at} {closer} {}",
+                        moved.len()
+                    );
                 }
             }
         }
     }
 
     #[test]
-    fn rounding_published_coordinates_is_not_contact_growth() {
-        // 两条全长接触的车道，发布点列是来源点列舍入到 f32，或先在每条弦上加一个切点再舍入。
-        // 12 km 处各坐标的误差可达 0.49 mm，弧长随之增减，接触没有变化。
-        let mut longer = 0;
+    fn a_contact_may_not_overlap_past_ten_millimetres_where_the_source_is_apart() {
+        // `b` 在 x = 20 到 40 之间与 `a` 重叠 200 mm，两侧各退到路幅相距 0.5 mm，来源在那里
+        // 没有接触。发布时一侧或两侧移近到重叠 `depth`，最深处不变。
+        let a = [[0., 0.], [60., 0.]];
+        let apart = 3.2005;
+        let line = |start: f64, end: f64| {
+            [
+                [0., start],
+                [10., start],
+                [20., 3.],
+                [40., 3.],
+                [50., end],
+                [60., end],
+            ]
+        };
+        for at in [0., 6_000., 8_192.] {
+            let a_source = placed(&a, at, false);
+            let b_source = placed(&line(apart, apart), at, false);
+            let a_published = placed(&a, at, true);
+            for (depth, verdict) in [(-0.005, Ok(())), (0.008, Ok(())), (0.012, WIDER)] {
+                let near = 3.2 - depth;
+                for moved in [line(near, apart), line(apart, near), line(near, near)] {
+                    assert_eq!(
+                        compare_contact(
+                            [&a_source, &a_published],
+                            [&b_source, &placed(&moved, at, true)]
+                        ),
+                        verdict,
+                        "{at} {depth} {moved:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deep_parts_of_one_contact_are_each_kept_inside_the_source_contact() {
+        // 来源全长重叠 20 mm。发布后中间只重叠 5 mm，两侧仍是 20 mm：超过 10 mm 的部分断成两段。
+        let a = [p(0., 0.), p(60., 0.)];
+        let b = [p(0., 3.18), p(60., 3.18)];
+        let split = [b[0], p(20., 3.18), p(30., 3.195), p(40., 3.18), b[1]];
+        assert_eq!(compare_contact([&a, &a], [&b, &split]), Ok(()));
+        // 来源只在前半程重叠 20 mm。发布后前半程不变，后半程另有一段重叠 15 mm。
+        let half = [b[0], p(20., 3.18), p(24., 3.21), p(60., 3.21)];
+        let again = [
+            half[0],
+            half[1],
+            p(24., 3.195),
+            p(40., 3.195),
+            p(50., 3.185),
+            p(60., 3.195),
+        ];
+        assert_eq!(compare_contact([&a, &a], [&half, &again]), WIDER);
+    }
+
+    #[test]
+    fn rounding_published_coordinates_does_not_widen_a_contact() {
+        // 发布点列是来源点列舍入到 f32，或先在每条弦上加一个切点再舍入。12 km 处各坐标的
+        // 误差可达 0.49 mm。`b` 全长接触，或在中途离开 `a`。
         for k in 0..200 {
             let [east, north] = [
                 12_000.013 + 0.037 * f64::from(k),
                 9_000.029 + 0.053 * f64::from(k),
             ];
-            let line = |side: f64| {
+            let line = |side: f64, leave: f64| {
                 [
                     [0., 0.],
                     [17.31, 0.4],
                     [30.77, 2.9],
                     [41.13, 2.1],
-                    [60.59, 7.3],
+                    [60.59, 7.3 + leave],
                 ]
                 .map(|[x, z]| p(x + east, z + north + side))
             };
@@ -617,114 +588,66 @@ mod tests {
                     .map(|q: [f64; 3]| q.map(|v| f64::from(v as f32)))
                     .collect()
             };
-            let length = |points: &[[f64; 3]]| {
-                points
-                    .windows(2)
-                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
-                    .sum::<f64>()
-            };
-            let [a, b] = [line(0.), line(3.)];
-            for cuts in [&[0.][..], &[0., 0.37]] {
-                let [a_published, b_published] = [&a, &b].map(|points| rounded(points, cuts));
-                longer += usize::from(length(&b_published) > length(&b) + 1e-4);
-                assert_eq!(
-                    compare_contact([&a, &a_published], [&b, &b_published]),
-                    Ok(()),
-                    "{k} {cuts:?}"
-                );
-            }
-        }
-        assert!(longer > 40, "{longer}");
-    }
-
-    #[test]
-    fn a_collinear_knot_does_not_change_the_contact_verdict() {
-        // 直线车道全长接触，来源两端不在 f32 上。舍入使它变长 0.46875 mm。
-        let a = [p(6_000., 0.), p(6_007., 0.), p(6_014., 0.)];
-        let b = [p(6_000.01, 3.), p(6_013.99, 3.)];
-        let step = 2.0_f64.powi(-11);
-        let rounded = [p(6_000.009_765_625, 3.), p(6_013.990_234_375, 3.)];
-        for (ulps, verdict) in [
-            (0., Ok(())),
-            // 再各伸长一个或两个末位，来源端点就不可能舍入到这里。
-            (1., Err(PairRejection::Geometry(Rejection::NewOverlap))),
-            (2., Err(PairRejection::Geometry(Rejection::NewOverlap))),
-        ] {
-            let [start, end] = [
-                p(rounded[0][0] - ulps * step, 3.),
-                p(rounded[1][0] + ulps * step, 3.),
-            ];
-            for published in [vec![start, end], vec![start, p(6_007., 3.), end]] {
-                assert!(
-                    published
-                        .iter()
-                        .flatten()
-                        .all(|v| f64::from(*v as f32) == *v)
-                );
-                assert_eq!(
-                    compare_contact([&a, &a], [&b, &published]),
-                    verdict,
-                    "{ulps} {published:?}"
-                );
+            for leave in [0., 0.6, 3.] {
+                let [a, b] = [line(0., 0.), line(3., leave)];
+                for cuts in [&[0.][..], &[0., 0.37]] {
+                    let [a_published, b_published] = [&a, &b].map(|points| rounded(points, cuts));
+                    assert_eq!(
+                        compare_contact([&a, &a_published], [&b, &b_published]),
+                        Ok(()),
+                        "{k} {leave} {cuts:?}"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn a_rounded_lane_end_stays_where_the_source_lane_ends() {
-        // `b` 从起点起逐渐离开 `a`，接触在中途结束。起点舍入后前移 0.23 mm，接触终点的站位
-        // 随之增加，终点本身没有后移。
+    fn a_knot_on_the_source_line_does_not_change_the_contact_verdict() {
+        // `b` 逐渐离开 `a`，接触在中途结束。发布只在同一条直线上多一个点。
         let a = [p(6_000., 0.), p(6_010., 0.), p(6_020., 0.)];
-        let b = [p(6_000.01, 3.), p(6_020., 3.5)];
-        for (ulps, verdict) in [
-            (0., Ok(())),
-            // 再前移两个末位，来源起点就不可能舍入到这里。
-            (2., Err(PairRejection::Geometry(Rejection::NewOverlap))),
-        ] {
-            let start = p(6_000.009_765_625 - ulps * 2.0_f64.powi(-11), 3.);
-            let middle = p((start[0] + 6_020.) / 2., 3.25);
-            for published in [vec![start, b[1]], vec![start, middle, b[1]]] {
-                assert!(
-                    published
-                        .iter()
-                        .flatten()
-                        .all(|v| f64::from(*v as f32) == *v)
-                );
-                assert_eq!(
-                    compare_contact([&a, &a], [&b, &published]),
-                    verdict,
-                    "{ulps} {published:?}"
-                );
-            }
+        let b = [p(6_000., 3.), p(6_020., 3.5)];
+        for x in [6_005., 6_010., 6_016.] {
+            let knot = p(x, 3. + (x - 6_000.) / 40.);
+            assert_eq!(
+                compare_contact([&a, &a], [&b, &[b[0], knot, b[1]]]),
+                Ok(()),
+                "{x}"
+            );
         }
     }
 
     #[test]
-    fn rounding_is_bounded_on_each_side_of_a_power_of_two() {
-        // f32 在 8192 以下的末位是以上的一半。来源折点是紧邻 8192 的另一个 f32，不会舍入到
-        // 8192；它移到 8192 使弧长增加 0.015 mm。
-        for (side, z) in [(1., 0.), (1., 8_192.), (-1., 0.), (-1., -8_192.)] {
-            let line = |offsets: [f64; 5]| -> Vec<_> {
-                (0..5)
-                    .map(|i| p(f64::from(4 * i as i32), z - side * offsets[i]))
-                    .collect()
-            };
-            let a = line([3.; 5]);
-            let [source, longer] =
-                [1. / 2_048., 0.].map(|apex| line([1. / 8., 1. / 16., apex, 1. / 16., 1. / 8.]));
-            assert!(
-                [&source, &longer]
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .all(|v| f64::from(*v as f32) == *v)
-            );
+    fn a_contact_is_judged_by_depth_and_not_by_chainage() {
+        // `b` 的里程终点越过来源 1 mm，位置没有越出；两条车道在接触里面靠近，重叠加深 34 mm。
+        let side = 205. / 16_384.;
+        let a = [p(-2., 0.), p(8., 0.)];
+        let a_published = [
+            a[0],
+            p(-1., -1. / 32.),
+            p(1., -1. / 32.),
+            p(4., -side),
+            p(7., -side),
+            a[1],
+        ];
+        let b = [p(0., 3.1875), p(6., 3.1875)];
+        let b_published = [b[0], p(1.5, 3.140_625), p(4.5, 3.140_625), b[1]];
+        assert_eq!(
+            compare_contact([&a, &a_published], [&b, &b_published]),
+            WIDER
+        );
+        // 斜向直线的中点移动不到 1 mm，里程增加 0.003 mm。在原点和 8.2 km 处结论相同。
+        for at in [0., 8_200.] {
+            let a = [-6., 6.].map(|t| p(at + t + 2.125, at + t - 2.125));
+            let b = [-6., 6.].map(|t| p(at + t, at + t));
+            let near = [-0.125, 0.125].map(|t| p(at + t, at + t));
+            let moved = p(at, at + 1. / 1_024.);
+            let b_published = [b[0], near[0], moved, near[1], b[1]];
             assert_eq!(
-                compare_contact([&a, &a], [&source, &longer]),
-                Err(PairRejection::Geometry(Rejection::NewOverlap)),
-                "{z}"
+                compare_contact([&a, &a], [&b, &b_published]),
+                Ok(()),
+                "{at}"
             );
-            assert_eq!(compare_contact([&a, &a], [&longer, &source]), Ok(()), "{z}");
         }
     }
 

@@ -105,6 +105,18 @@ impl Line {
         let [first, last] = chord.stations;
         chord.point(((station - first) / (last - first)).clamp(0., 1.))
     }
+
+    /// 离 `point` 最近的一处的归一化站位。
+    pub(super) fn nearest_station(&self, point: Vector) -> f64 {
+        let mut best = (f64::INFINITY, 0.);
+        for chord in &self.chords {
+            let (distance, t) = chord.nearest(point);
+            if distance < best.0 {
+                best = (distance, chord.station(t));
+            }
+        }
+        best.1
+    }
 }
 
 impl Chord {
