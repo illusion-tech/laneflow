@@ -2005,6 +2005,6 @@ mod tests {
     // 保留本例完整入口、出口、内部续链及请求行。这里的裁剪仅用于快速调查，
     // 全网读取、边界站位及编译回归仍走上面的固定来源整路口试验。
     fn slice_source_owners(network: &mut SumoNetwork, owners: &[&str]) {
-        network.retain_junction_owners(owners);
+        *network = network.for_junction_owners(owners);
     }
 }

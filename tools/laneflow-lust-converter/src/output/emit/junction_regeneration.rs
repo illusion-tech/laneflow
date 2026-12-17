@@ -2866,8 +2866,7 @@ mod tests {
             (Some(false), None, "Absent", true),
         ] {
             let network = source_yield_network("10", cont, helper);
-            let mut sliced = network.clone();
-            sliced.retain_junction_owners(&["J"]);
+            let sliced = network.for_junction_owners(&["J"]);
             assert_eq!(
                 sliced
                     .junctions
@@ -2890,8 +2889,8 @@ mod tests {
         }
 
         // 其他路口的内部结点不随所选路口保留。
-        let mut elsewhere = source_yield_network("10", Some(true), helper);
-        elsewhere.retain_junction_owners(&["not-a-junction"]);
+        let elsewhere =
+            source_yield_network("10", Some(true), helper).for_junction_owners(&["not-a-junction"]);
         assert!(elsewhere.junctions.is_empty());
     }
 

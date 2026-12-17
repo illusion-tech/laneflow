@@ -770,13 +770,12 @@ fn assess_group(
     conversion: &TopologyConvertOptions,
     group: &SourceGroup,
 ) -> (GroupResult, ReadBack) {
-    let mut network = source.network.clone();
     let junctions: Vec<&str> = group
         .junctions
         .iter()
         .map(|id| id.strip_prefix(SUMO_ID_PREFIX).unwrap_or(id))
         .collect();
-    network.retain_junction_owners(&junctions);
+    let mut network = source.network.for_junction_owners(&junctions);
     let controllers: HashSet<String> = network
         .connections
         .iter()
@@ -1799,8 +1798,7 @@ mod tests {
                 .iter()
                 .map(|id| id.strip_prefix(SUMO_ID_PREFIX).unwrap_or(id))
                 .collect();
-            let mut network = input.network.clone();
-            network.retain_junction_owners(&junctions);
+            let network = input.network.for_junction_owners(&junctions);
             let (topology, sliced) = bind(&network);
             for path in &topology.maneuver_paths {
                 paths += 1;
