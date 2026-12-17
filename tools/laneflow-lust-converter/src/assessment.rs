@@ -10,6 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
+    io::{self, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
@@ -404,6 +405,17 @@ const DEVIATION_THRESHOLDS_MM: [(u32, &str); 4] = [
 ];
 
 impl GroupAssessment {
+    /// 把报告写成一行 JSON，以换行结尾。`assess-groups` 的标准输出和基线测试写出的报告都经
+    /// 这里，选项相同时内容相同。
+    ///
+    /// # Errors
+    /// 写入 `output` 失败时返回错误。
+    pub fn write_json(&self, mut output: impl Write) -> io::Result<()> {
+        serde_json::to_writer(&mut output, self)?;
+        writeln!(output)?;
+        output.flush()
+    }
+
     /// 评估的来源组数。
     #[must_use]
     pub fn groups(&self) -> usize {
@@ -1549,6 +1561,32 @@ mod tests {
         assert_same_outcomes(&partial, whole, &groups);
     }
 
+    /// 运行一次全网评估。设了 `LUST_ASSESSMENT_OUTPUT_DIR` 时把报告写成该目录下的
+    /// `<name>.json`，供核对转换器改动时直接使用，不必再用 `assess-groups` 重算。
+    /// 报告在核对基线数字之前写出，数字变化时也能取得。
+    fn assess_and_keep(
+        source: &Path,
+        options: &GroupAssessmentOptions,
+        name: &str,
+    ) -> GroupAssessment {
+        let output = std::env::var_os("LUST_ASSESSMENT_OUTPUT_DIR")
+            .map(|directory| Path::new(&directory).join(format!("{name}.json")));
+        // 已有的报告可能出自另一份代码，不覆盖；评估耗时长，先查再算。
+        if let Some(path) = &output {
+            assert!(!path.exists(), "report exists: {}", path.display());
+        }
+        let report = assess_groups(source, options.clone()).expect("fixed LuST assessment");
+        if let Some(path) = &output {
+            std::fs::create_dir_all(path.parent().expect("report directory"))
+                .expect("create report directory");
+            let file = std::fs::File::create_new(path).expect("create report");
+            report
+                .write_json(io::BufWriter::new(file))
+                .expect("write report");
+        }
+        report
+    }
+
     /// 固定来源上的逐来源组基线。数字只应随转换器的改进增加。
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
@@ -1559,10 +1597,12 @@ mod tests {
             skip_source_controls,
             ..GroupAssessmentOptions::default()
         };
-        let assess = |skip_source_controls| {
-            assess_groups(&source, options(skip_source_controls)).expect("fixed LuST assessment")
-        };
-        let enforced = assess(false);
+        let enforced = assess_and_keep(&source, &options(false), "5deg-regenerated");
+        let skipped = assess_and_keep(
+            &source,
+            &options(true),
+            "5deg-regenerated-skip-source-controls",
+        );
         assert_selected_groups_match(&source, &enforced, &options(false));
         assert_eq!(
             (enforced.summary.groups, enforced.summary.maneuvers),
@@ -1603,7 +1643,6 @@ mod tests {
             )
         );
 
-        let skipped = assess(true);
         assert_eq!(
             (
                 skipped.summary.converted_groups,
@@ -1835,7 +1874,7 @@ mod tests {
             lane_deviation_limit_mm: Some(500),
             ..GroupAssessmentOptions::default()
         };
-        let report = assess_groups(&source, options.clone()).expect("fixed LuST assessment");
+        let report = assess_and_keep(&source, &options, "5deg-source");
         assert_selected_groups_match(&source, &report, &options);
         assert_eq!(
             (

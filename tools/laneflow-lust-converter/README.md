@@ -170,6 +170,25 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixe
 `fixed_lust_slices_keep_source_continuation_evidence` 核对每个来源组裁剪后重新绑定的续行
 证据与整网相同。
 
+`fixed_lust_group_assessment` 和 `fixed_lust_source_junction_lane_baseline` 各自运行整网评估，
+合计三种 5° 配置。复测转换器改动时，设置 `LUST_ASSESSMENT_OUTPUT_DIR` 可在核对基线的同时
+取得这三份报告，不必再用 `assess-groups` 重算相同的配置：
+
+```text
+set LUST_ASSESSMENT_OUTPUT_DIR=<输出目录的绝对路径>
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --test-threads 1 fixed_lust_group_assessment fixed_lust_source_junction_lane_baseline
+```
+
+| 报告                                         | 写出它的测试                               | 相同配置的 `assess-groups` 选项                                                     |
+| :------------------------------------------- | :----------------------------------------- | :---------------------------------------------------------------------------------- |
+| `5deg-regenerated.json`                      | `fixed_lust_group_assessment`              | `--direction-profile 5deg`                                                          |
+| `5deg-regenerated-skip-source-controls.json` | `fixed_lust_group_assessment`              | `--direction-profile 5deg --skip-source-controls`                                   |
+| `5deg-source.json`                           | `fixed_lust_source_junction_lane_baseline` | `--direction-profile 5deg --junction-geometry source --lane-deviation-limit-mm 500` |
+
+报告与 `assess-groups` 的标准输出格式相同，在核对数字之前写出，所以基线数字变化、测试
+失败时也能取得。已有同名报告时测试在评估之前报错，不覆盖旧报告。没有设置这个变量时
+只核对数字。
+
 以上四条由 `LuST baseline` workflow（`.github/workflows/lust-baseline.yml`）每周运行两次，
 也可手动触发。流程按前缀 `assessment::tests::fixed_lust_` 选取测试，匹配不到时 cargo 仍报
 成功，所以基线测试须放在 `assessment.rs` 并保留这个名称前缀。
