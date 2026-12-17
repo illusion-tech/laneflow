@@ -916,7 +916,7 @@ fn assess_group(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, path::PathBuf};
 
     use laneflow_compiler::RigidTwoAxleGeometryInput;
 
@@ -1619,21 +1619,14 @@ mod tests {
         assert_same_outcomes(&partial, whole, &groups);
     }
 
-    /// 取得一份全网评估。设了 `LUST_ASSESSMENT_OUTPUT_DIR` 时把报告写成该目录下的
-    /// `<name>.json`，供核对转换器改动时直接使用，不必再用 `assess-groups` 重算。
-    /// 报告在核对基线数字之前写出，数字变化时也能取得。
-    fn assess_and_keep(
-        name: &str,
-        assess: impl FnOnce() -> Result<GroupAssessment>,
-    ) -> GroupAssessment {
-        let output = std::env::var_os("LUST_ASSESSMENT_OUTPUT_DIR")
-            .map(|directory| Path::new(&directory).join(format!("{name}.json")));
-        // 已有的报告可能出自另一份代码，不覆盖；评估耗时长，先查再算。
-        if let Some(path) = &output {
-            assert!(!path.exists(), "report exists: {}", path.display());
-        }
-        let report = assess().expect("fixed LuST assessment");
-        if let Some(path) = &output {
+    /// 一份全网评估报告的写出位置。没有指定目录时不写。
+    struct ReportOutput(Option<PathBuf>);
+
+    impl ReportOutput {
+        fn write(self, report: &GroupAssessment) {
+            let Some(path) = self.0 else {
+                return;
+            };
             std::fs::create_dir_all(path.parent().expect("report directory"))
                 .expect("create report directory");
             let file = std::fs::File::create_new(path).expect("create report");
@@ -1641,35 +1634,90 @@ mod tests {
                 .write_json(io::BufWriter::new(file))
                 .expect("write report");
         }
-        report
+    }
+
+    /// `LUST_ASSESSMENT_OUTPUT_DIR` 指定的目录。设了它，基线测试就把报告写成该目录下的
+    /// `<name>.json`，供核对转换器改动时直接使用，不必再用 `assess-groups` 重算。
+    fn report_directory() -> Option<PathBuf> {
+        std::env::var_os("LUST_ASSESSMENT_OUTPUT_DIR").map(PathBuf::from)
+    }
+
+    /// 先检查全部报告都没有重名，再读取来源和评估。已有的报告可能出自另一份代码，既不
+    /// 覆盖，也不让两次运行的报告混在一个目录里。
+    fn with_reports<const N: usize, T>(
+        directory: Option<&Path>,
+        names: [&str; N],
+        assess: impl FnOnce([ReportOutput; N]) -> T,
+    ) -> T {
+        assess(names.map(|name| {
+            let path = directory.map(|directory| directory.join(format!("{name}.json")));
+            if let Some(path) = &path {
+                assert!(!path.exists(), "report exists: {}", path.display());
+            }
+            ReportOutput(path)
+        }))
+    }
+
+    #[test]
+    fn a_leftover_report_stops_the_baseline_before_it_assesses_anything() {
+        let directory =
+            std::env::temp_dir().join(format!("lust-assessment-reports-{}", std::process::id()));
+        std::fs::create_dir(&directory).expect("report directory");
+        let [first, second] = ["first.json", "second.json"].map(|file| directory.join(file));
+        std::fs::write(&second, "earlier run").expect("leftover report");
+        let mut assessed = false;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            with_reports(Some(&directory), ["first", "second"], |_| {
+                assessed = true;
+            });
+        }));
+        assert!(outcome.is_err());
+        assert!(!assessed);
+        assert!(!first.exists());
+        let kept = std::fs::read_to_string(&second).expect("leftover report");
+        assert_eq!(kept, "earlier run");
+
+        // 没有重名时两份都写出，内容与 `assess-groups` 的输出相同。
+        std::fs::remove_file(&second).expect("remove leftover report");
+        let report = assess(false);
+        with_reports(Some(&directory), ["first", "second"], |outputs| {
+            for output in outputs {
+                output.write(&report);
+            }
+        });
+        let mut expected = Vec::new();
+        report.write_json(&mut expected).expect("report");
+        for path in [first, second] {
+            assert_eq!(std::fs::read(path).expect("report"), expected);
+        }
+        std::fs::remove_dir_all(&directory).expect("remove report directory");
     }
 
     /// 固定来源上的逐来源组基线。数字只应随转换器的改进增加。
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
     fn fixed_lust_group_assessment() {
-        let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
         let options = |skip_source_controls| GroupAssessmentOptions {
             direction_profile: DirectionProfile::Compact5Deg,
             skip_source_controls,
             ..GroupAssessmentOptions::default()
         };
-        // 整网核查耗时长，两种配置共用一份。它与来源控制选项无关，由
-        // `every_maneuver_lists_its_connection_and_all_source_control_findings` 核对。
-        let inputs = AssessmentInputs::read(&source, &options(false)).expect("fixed LuST inputs");
-        let (network, conversion) = (inputs.source(), &inputs.verified.options);
-        let survey = survey_network(&network, conversion, &options(false)).expect("survey");
-        let assess = |skip| {
-            let survey = survey.clone();
-            Ok(assess_surveyed(
-                &network,
-                conversion,
-                &options(skip),
-                survey,
-            ))
-        };
-        let enforced = assess_and_keep("5deg-regenerated", || assess(false));
-        let skipped = assess_and_keep("5deg-regenerated-skip-source-controls", || assess(true));
+        let names = ["5deg-regenerated", "5deg-regenerated-skip-source-controls"];
+        let directory = report_directory();
+        let (enforced, skipped) = with_reports(directory.as_deref(), names, |[first, second]| {
+            let inputs =
+                AssessmentInputs::read(&source, &options(false)).expect("fixed LuST inputs");
+            let (network, conversion) = (inputs.source(), &inputs.verified.options);
+            // 整网核查耗时长，两种配置共用一份。它与来源控制选项无关，由
+            // `every_maneuver_lists_its_connection_and_all_source_control_findings` 核对。
+            let survey = survey_network(&network, conversion, &options(false)).expect("survey");
+            let enforced = assess_surveyed(&network, conversion, &options(false), survey.clone());
+            first.write(&enforced);
+            let skipped = assess_surveyed(&network, conversion, &options(true), survey);
+            second.write(&skipped);
+            (enforced, skipped)
+        });
         assert_selected_groups_match(&source, &enforced, &options(false));
         assert_eq!(
             (enforced.summary.groups, enforced.summary.maneuvers),
@@ -1803,7 +1851,7 @@ mod tests {
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
     fn fixed_lust_connection_coverage_at_2deg() {
-        let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
         let verified = verify_source(&source).expect("fixed LuST source");
         let mut input = VerifiedInputs::read(
             &verified,
@@ -1871,7 +1919,7 @@ mod tests {
     fn fixed_lust_slices_keep_source_continuation_evidence() {
         use crate::convert::junction::RequestBindings;
 
-        let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
         let verified = verify_source(&source).expect("fixed LuST source");
         let input = VerifiedInputs::read(
             &verified,
@@ -1933,14 +1981,19 @@ mod tests {
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
     fn fixed_lust_source_junction_lane_baseline() {
-        let source = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
         let options = GroupAssessmentOptions {
             direction_profile: DirectionProfile::Compact5Deg,
             junction_geometry: JunctionGeometry::Source,
             lane_deviation_limit_mm: Some(500),
             ..GroupAssessmentOptions::default()
         };
-        let report = assess_and_keep("5deg-source", || assess_groups(&source, options.clone()));
+        let directory = report_directory();
+        let report = with_reports(directory.as_deref(), ["5deg-source"], |[output]| {
+            let report = assess_groups(&source, options.clone()).expect("fixed LuST assessment");
+            output.write(&report);
+            report
+        });
         assert_selected_groups_match(&source, &report, &options);
         assert_eq!(
             (
