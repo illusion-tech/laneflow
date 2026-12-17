@@ -164,6 +164,7 @@ jobs:
               - 'examples/data/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'clippy.toml'
               - '.github/workflows/ci.yml'
 
   # PR 按计划选择工作步骤。队列独立运行影子计划。
@@ -389,13 +390,11 @@ jobs:
         shell: bash
         run: cargo test --workspace --doc --locked
 
-      - name: Compile Bevy native examples
+      # 原生示例需要 native-example 特性，不在上面工作区 Clippy 的范围内。
+      - name: Check Bevy native example lints
         if: needs.changes.outputs.bevy == 'true'
         shell: bash
-        run: >-
-          cargo check --locked -p laneflow-bevy
-          --example quickstart --example corridor_traffic --example junction_debug --example culling_extraction --example parking_lifecycle --example revision_cutover
-          --features native-example
+        run: cargo clippy --locked -p laneflow-bevy --examples --features native-example -- -D warnings
 
       - &rust-sccache-stats
         name: Show sccache statistics

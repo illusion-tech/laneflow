@@ -52,5 +52,6 @@ disallowed-methods = [
     { path = "f32::log", reason = "改用 `libm::logf` 相除" },
     { path = "f32::powi", reason = "改用乘法，指数为变量时用 `libm::powf`" },
     { path = "f64::hypot", reason = "改用 `libm::hypot`" },
-    { path = "f32::hypot", reason = "提升到 f64，用 `libm::hypot` 求值再收窄" },
+    { path = "f32::hypot", reason = "改用 `laneflow_static_contract::hypot_rte_f32`" },
+    { path = "libm::hypotf", reason = "改用 `laneflow_static_contract::hypot_rte_f32`" },
 ]
