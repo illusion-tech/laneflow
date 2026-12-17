@@ -1,0 +1,658 @@
+//! 成员清单按内容分级（合同 §3.1、§6，#1784）。
+//!
+//! 分级只回答一个问题：这次改动是否只由可收窄的追加构成。可收窄的
+//! 追加只改变改动包自己的构建——新增非默认 feature（只引用既有的 feature
+//! 与依赖，不带来新的依赖声明，也不与可选依赖的隐式 feature 同名）、新增
+//! 测试 / 示例 / 基准目标、白名单内的包元数据键。既有键的任何改动或
+//! 删除、首次出现的 `default`、依赖声明、`[lib]`、二进制目标，以及解析
+//! 不清的情况，一律判全量。允许哪些键是注册表数据。
+//!
+//! 判定只看结构：基线清单必须原样包含在候选清单里，数组只允许在末尾追加。
+//! 新增的叶子再逐个对照可收窄的范围。写法差异（行内表与标准表、键的
+//! 先后）不影响结论。
+
+use std::collections::BTreeSet;
+
+use toml::{Table, Value};
+
+use super::ManifestRules;
+
+/// 新增目标里可以收窄的类型；其余（bin、lib）写进注册表也无效。
+pub(super) const NARROWABLE_TARGET_KINDS: &[&str] = &["test", "example", "bench"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ManifestGrade {
+    /// 只含可收窄的追加；内容是逐条说明，写进计划 summary。
+    Narrowable(Vec<String>),
+    /// 仍然全量；内容是哪一处导致。
+    Full(String),
+}
+
+pub(super) fn grade(rules: &ManifestRules, base: &str, head: &str) -> ManifestGrade {
+    let old: Table = match toml::from_str(base) {
+        Ok(value) => value,
+        Err(error) => return ManifestGrade::Full(format!("基线清单无法解析：{error}")),
+    };
+    let new: Table = match toml::from_str(head) {
+        Ok(value) => value,
+        Err(error) => return ManifestGrade::Full(format!("候选清单无法解析：{error}")),
+    };
+    let mut additions = Vec::new();
+    if let Err(reason) = retain_old(&old, &new, &[], &mut additions) {
+        return ManifestGrade::Full(reason);
+    }
+    let mut notes = Vec::with_capacity(additions.len());
+    for (path, value) in &additions {
+        match classify_addition(rules, &old, path, value) {
+            Ok(note) => notes.push(note),
+            Err(reason) => return ManifestGrade::Full(reason),
+        }
+    }
+    ManifestGrade::Narrowable(notes)
+}
+
+/// 新增叶子在清单里的位置：表键，或数组下标。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seg {
+    Key(String),
+    Index(usize),
+}
+
+fn show(path: &[Seg]) -> String {
+    let mut out = String::new();
+    for seg in path {
+        match seg {
+            Seg::Key(key) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(key);
+            }
+            Seg::Index(index) => out.push_str(&format!("[{index}]")),
+        }
+    }
+    out
+}
+
+fn child(prefix: &[Seg], seg: Seg) -> Vec<Seg> {
+    let mut path = prefix.to_vec();
+    path.push(seg);
+    path
+}
+
+/// 基线表必须原样包含在候选表里；多出来的键记入 `additions`。
+fn retain_old(
+    old: &Table,
+    new: &Table,
+    prefix: &[Seg],
+    additions: &mut Vec<(Vec<Seg>, Value)>,
+) -> Result<(), String> {
+    for (key, before) in old.iter() {
+        let Some(after) = new.get(key) else {
+            return Err(format!(
+                "删除了 `{}`",
+                show(&child(prefix, Seg::Key(key.to_owned())))
+            ));
+        };
+        retain_value(before, after, prefix, key, additions)?;
+    }
+    for (key, value) in new.iter() {
+        if !old.contains_key(key) {
+            additions.push((child(prefix, Seg::Key(key.to_owned())), value.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn retain_value(
+    before: &Value,
+    after: &Value,
+    prefix: &[Seg],
+    key: &str,
+    additions: &mut Vec<(Vec<Seg>, Value)>,
+) -> Result<(), String> {
+    let path = child(prefix, Seg::Key(key.to_owned()));
+    match (before, after) {
+        (Value::Table(a), Value::Table(b)) => retain_old(a, b, &path, additions),
+        // 数组只允许在末尾追加：既有元素逐位不变，顺序调换也算改动。
+        (Value::Array(a), Value::Array(b))
+            if a.len() <= b.len() && a.iter().zip(b).all(|(x, y)| x == y) =>
+        {
+            for (index, extra) in b.iter().enumerate().skip(a.len()) {
+                additions.push((child(&path, Seg::Index(index)), extra.clone()));
+            }
+            Ok(())
+        }
+        _ if before == after => Ok(()),
+        _ => Err(format!("改动了既有的 `{}`", show(&path))),
+    }
+}
+
+/// 清单里的依赖表：根上的三张，加各 target 段里的三张。
+fn dependency_tables(manifest: &Table) -> Vec<&Table> {
+    const SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let mut roots = vec![manifest];
+    if let Some(Value::Table(targets)) = manifest.get("target") {
+        roots.extend(targets.values().filter_map(Value::as_table));
+    }
+    let mut tables = Vec::new();
+    for root in roots {
+        for section in SECTIONS {
+            if let Some(Value::Table(table)) = root.get(section) {
+                tables.push(table);
+            }
+        }
+    }
+    tables
+}
+
+/// 清单里声明的依赖名，用于核对新 feature 的引用是否指向既有依赖。
+/// 重命名的依赖按清单里的键名计。
+fn declared_dependencies(manifest: &Table) -> BTreeSet<String> {
+    dependency_tables(manifest)
+        .into_iter()
+        .flat_map(|table| table.keys().cloned())
+        .collect()
+}
+
+/// 可选依赖的键名。Cargo 为每个可选依赖生成同名隐式 feature（清单里出现
+/// `dep:` 时不生成）；新 feature 与它同名就改写了依赖方已经在启用的
+/// feature，不再只是改动包自己的构建。
+fn optional_dependencies(manifest: &Table) -> BTreeSet<String> {
+    dependency_tables(manifest)
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| {
+            value
+                .as_table()
+                .and_then(|table| table.get("optional"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// feature 列表的一项是否只指向既有的东西：既有 feature、既有的可选依赖
+/// （`dep:x`）、既有依赖的某个 feature（`x/f`、`x?/f`）。
+fn references_existing(item: &str, features: &Table, dependencies: &BTreeSet<String>) -> bool {
+    if features.contains_key(item) {
+        return true;
+    }
+    if let Some(dependency) = item.strip_prefix("dep:") {
+        return dependencies.contains(dependency);
+    }
+    match item.split_once('/') {
+        Some((dependency, _)) => dependencies.contains(dependency.trim_end_matches('?')),
+        None => false,
+    }
+}
+
+fn classify_addition(
+    rules: &ManifestRules,
+    old: &Table,
+    path: &[Seg],
+    value: &Value,
+) -> Result<String, String> {
+    // 既有的 feature 与 `default` 都没动（动了在 `retain_old` 已判全量），
+    // 所以落到 `features` 下的新增键一定是新 feature，也不会被默认启用——
+    // 首次出现的 `default` 除外。同名的隐式 feature 也除外：那等于改写
+    // 依赖方已经在启用的 feature。两种情况都会波及闭包之外共享依赖的包。
+    let new_feature = |old: &Table, name: &str, value: &Value| -> Result<String, String> {
+        if name == "default" {
+            return Err("新增了 `features.default`".to_owned());
+        }
+        if optional_dependencies(old).contains(name) {
+            return Err(format!(
+                "新增的 feature `{name}` 与既有可选依赖的隐式 feature 同名"
+            ));
+        }
+        let items = value
+            .as_array()
+            .ok_or_else(|| format!("新增的 feature `{name}` 不是列表"))?;
+        let empty = Table::new();
+        let features = old
+            .get("features")
+            .and_then(Value::as_table)
+            .unwrap_or(&empty);
+        let dependencies = declared_dependencies(old);
+        for item in items {
+            let Some(item) = item.as_str() else {
+                return Err(format!("新增的 feature `{name}` 含非字符串项"));
+            };
+            if !references_existing(item, features, &dependencies) {
+                return Err(format!(
+                    "新增的 feature `{name}` 引用了 `{item}`，它不是既有的 feature 或依赖"
+                ));
+            }
+        }
+        Ok(format!("新增非默认 feature `{name}`"))
+    };
+    let narrowable_kind = |kind: &str| rules.new_target_kinds.iter().any(|allowed| allowed == kind);
+    match path {
+        // 既有的 `[[test]]` 这类数组在末尾多出的一个目标。
+        [Seg::Key(kind), Seg::Index(_)] if narrowable_kind(kind) => new_target(rules, kind, value),
+        // 清单里第一次出现的目标数组：逐个元素核对。
+        [Seg::Key(kind)] if narrowable_kind(kind) => {
+            let items = value
+                .as_array()
+                .ok_or_else(|| format!("`{kind}` 不是目标数组"))?;
+            let mut notes = Vec::new();
+            for item in items {
+                notes.push(new_target(rules, kind, item)?);
+            }
+            Ok(notes.join("、"))
+        }
+        [Seg::Key(section), Seg::Key(name)] if section == "features" => {
+            new_feature(old, name, value)
+        }
+        // 清单里第一次出现 features 表：里面的键都是新 feature，彼此不能引用。
+        [Seg::Key(section)] if section == "features" => {
+            let features = value.as_table().ok_or("新增的 features 不是表")?;
+            let mut notes = Vec::new();
+            for (name, list) in features {
+                notes.push(new_feature(old, name, list)?);
+            }
+            Ok(notes.join("、"))
+        }
+        [Seg::Key(package), rest @ ..] if package == "package" => {
+            let allowed = match rest.first() {
+                Some(Seg::Key(key)) if key == "metadata" => true,
+                Some(Seg::Key(key)) => rules.package_metadata_keys.iter().any(|k| k == key),
+                _ => false,
+            };
+            if allowed {
+                Ok(format!("新增包元数据 `{}`", show(path)))
+            } else {
+                Err(format!("新增了 `{}`", show(path)))
+            }
+        }
+        _ => Err(format!("新增了 `{}`", show(path))),
+    }
+}
+
+/// 一个新增目标的核对：必须是表，键都在白名单内。
+fn new_target(rules: &ManifestRules, kind: &str, value: &Value) -> Result<String, String> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| format!("`[{kind}]` 的新增元素不是目标表"))?;
+    if let Some(unlisted) = table.keys().find(|key| {
+        !rules
+            .target_keys
+            .iter()
+            .any(|allowed| allowed.as_str() == *key)
+    }) {
+        return Err(format!(
+            "新增的 `{kind}` 目标带了未列入白名单的键 `{unlisted}`"
+        ));
+    }
+    let name = table
+        .get("name")
+        .or_else(|| table.get("path"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| "(未命名)".to_owned());
+    Ok(format!("新增{kind}目标 `{name}`"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules() -> ManifestRules {
+        super::super::Registry::parse(super::super::REGISTRY_TOML)
+            .expect("内置注册表须可解析")
+            .manifest
+    }
+
+    const BASE: &str = r#"
+[package]
+name = "laneflow-leaf"
+version = "0.1.0"
+edition = "2021"
+description = "leaf"
+
+[features]
+default = ["std"]
+std = []
+allocation = ["dep:stats_alloc", "laneflow-runtime/execution-evidence"]
+
+[dependencies]
+laneflow-runtime = { path = "../runtime" }
+stats_alloc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "allow"
+"#;
+
+    fn grade(base: &str, head: &str) -> ManifestGrade {
+        super::grade(&rules(), base, head)
+    }
+
+    fn narrow(head: impl AsRef<str>) -> Vec<String> {
+        match grade(BASE, head.as_ref()) {
+            ManifestGrade::Narrowable(notes) => notes,
+            ManifestGrade::Full(reason) => panic!("应可收窄，却判了全量：{reason}"),
+        }
+    }
+
+    fn full(head: impl AsRef<str>, expected: &str) {
+        match grade(BASE, head.as_ref()) {
+            ManifestGrade::Full(reason) => assert!(reason.contains(expected), "{reason}"),
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
+    }
+
+    #[test]
+    fn unchanged_manifest_has_no_additions() {
+        assert_eq!(grade(BASE, BASE), ManifestGrade::Narrowable(Vec::new()));
+    }
+
+    #[test]
+    fn new_non_default_feature_narrows_only_when_it_references_existing_things() {
+        // #1481 的形态：新 feature 只启用既有的可选依赖。
+        assert_eq!(
+            narrow(BASE.replace(
+                "[features]\n",
+                "[features]\nverification-cost-counts = [\"dep:stats_alloc\"]\n"
+            )),
+            ["新增非默认 feature `verification-cost-counts`"]
+        );
+        let head = BASE.replace(
+            "[features]\n",
+            "[features]\ntracing = [\"std\", \"laneflow-runtime/motion-trace\", \"stats_alloc?/detailed\"]\n",
+        );
+        assert_eq!(narrow(head), ["新增非默认 feature `tracing`"]);
+        // 既不是既有 feature，也不是 `x/f` 形态的依赖引用。
+        let head = BASE.replace("[features]\n", "[features]\nbad = [\"laneflow-runtime\"]\n");
+        full(&head, "引用了 `laneflow-runtime`");
+        let head = BASE.replace("[features]\n", "[features]\nbad = [\"not-a-feature\"]\n");
+        full(&head, "引用了 `not-a-feature`");
+    }
+
+    #[test]
+    fn new_feature_with_a_new_dependency_declaration_stays_full() {
+        let head = BASE
+            .replace(
+                "stats_alloc = { version = \"0.2\", optional = true }",
+                "stats_alloc = { version = \"0.2\", optional = true }\nnew-crate = { version = \"1\", optional = true }",
+            )
+            .replace("allocation = [", "with-new = [\"dep:new-crate\"]\nallocation = [");
+        full(&head, "新增了 `dependencies.new-crate`");
+    }
+
+    #[test]
+    fn first_default_and_implicit_feature_override_stay_full() {
+        // 原先没有 default：首次出现就改变了默认配置，共享依赖的 feature
+        // 合并结果随之而变。
+        let no_default = BASE.replace("default = [\"std\"]\n", "");
+        assert!(!no_default.contains("default"), "{no_default}");
+        let head = no_default.replace("std = []", "std = []\ndefault = [\"allocation\"]");
+        match super::grade(&rules(), &no_default, &head) {
+            ManifestGrade::Full(reason) => assert_eq!(reason, "新增了 `features.default`"),
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
+        let without_features = BASE.replace(
+            "[features]\ndefault = [\"std\"]\nstd = []\nallocation = [\"dep:stats_alloc\", \"laneflow-runtime/execution-evidence\"]\n",
+            "",
+        );
+        assert!(!without_features.contains("features"), "{without_features}");
+        let head = without_features.clone() + "\n[features]\ndefault = [\"std\"]\nstd = []\n";
+        match super::grade(&rules(), &without_features, &head) {
+            ManifestGrade::Full(reason) => assert_eq!(reason, "新增了 `features.default`"),
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
+        // stats_alloc 是既有的可选依赖：新 feature 与它的隐式 feature 同名，
+        // 依赖方清单里写着的 `x/stats_alloc` 会连带启用别的东西。
+        full(
+            BASE.replace(
+                "[features]\n",
+                "[features]\nstats_alloc = [\"laneflow-runtime/execution-evidence\"]\n",
+            ),
+            "隐式 feature 同名",
+        );
+    }
+
+    /// #1784 的验收样本：#1501 整单因 workflow 与计划器同改而全量，这里
+    /// 只看它两份清单差异里相关的段，都应是可收窄的追加。
+    #[test]
+    fn issue_1501_manifest_diffs_are_narrowable_additions() {
+        let runtime_base = "[features]\nplacement-fixtures = []\nmotion-kernel-evidence = []\nexecution-evidence = []\n\n[dependencies]\nblake3 = \"1.8\"\n";
+        let runtime_head = runtime_base.replace(
+            "execution-evidence = []\n",
+            "execution-evidence = []\n# 默认关闭。#1500 只读运动诊断，记录选定车辆的停止查询与运动求值；宿主构建不要打开。\nmotion-trace = []\n",
+        );
+        assert_eq!(
+            grade(runtime_base, &runtime_head),
+            ManifestGrade::Narrowable(vec!["新增非默认 feature `motion-trace`".to_owned()])
+        );
+        let scenario_base = "[features]\nplacement-fixtures = [\"laneflow-runtime/placement-fixtures\"]\n\n[dependencies]\nlaneflow-runtime = { version = \"0.0.0\", path = \"../laneflow-runtime\" }\n";
+        let scenario_head = scenario_base.replace(
+            "[features]\nplacement-fixtures = [\"laneflow-runtime/placement-fixtures\"]\n",
+            "[features]\nplacement-fixtures = [\"laneflow-runtime/placement-fixtures\"]\nmotion-trace = [\"laneflow-runtime/motion-trace\"]\n\n[[test]]\nname = \"signalized_corridor_yellow_trace\"\nrequired-features = [\"motion-trace\"]\n",
+        );
+        assert_eq!(
+            grade(scenario_base, &scenario_head),
+            ManifestGrade::Narrowable(vec![
+                "新增非默认 feature `motion-trace`".to_owned(),
+                "新增test目标 `signalized_corridor_yellow_trace`".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn first_ever_target_array_and_features_table_are_graded_element_by_element() {
+        // 清单里原先没有 `[[bench]]`。
+        assert_eq!(
+            narrow(BASE.to_owned() + "\n[[bench]]\nname = \"speed\"\nharness = false\n"),
+            ["新增bench目标 `speed`"]
+        );
+        full(
+            BASE.to_owned() + "\n[[test]]\nname = \"odd\"\ncrate-type = [\"bin\"]\n",
+            "未列入白名单的键 `crate-type`",
+        );
+        // 原先没有 features 表：新 feature 只能引用既有依赖，彼此不能引用。
+        let without_features = BASE.replace(
+            "[features]\ndefault = [\"std\"]\nstd = []\nallocation = [\"dep:stats_alloc\", \"laneflow-runtime/execution-evidence\"]\n",
+            "",
+        );
+        assert!(!without_features.contains("features"), "{without_features}");
+        let added = "\n[features]\ncosts = [\"dep:stats_alloc\"]\n";
+        let head = without_features.clone() + added;
+        assert_eq!(
+            super::grade(&rules(), &without_features, &head),
+            ManifestGrade::Narrowable(vec!["新增非默认 feature `costs`".to_owned()])
+        );
+        let head = head + "full = [\"costs\"]\n";
+        match super::grade(&rules(), &without_features, &head) {
+            ManifestGrade::Full(reason) => assert!(reason.contains("引用了 `costs`"), "{reason}"),
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
+    }
+
+    #[test]
+    fn new_test_example_and_bench_targets_narrow_but_bin_and_lib_do_not() {
+        // #1481 的形态：既有的 `[[test]]` 之后再追加一个。
+        let one_test = BASE.replace(
+            "[lints.rust]",
+            "[[test]]\nname = \"harness\"\npath = \"src/harness_tests.rs\"\n\n[lints.rust]",
+        );
+        let two_tests = one_test.replace(
+            "[lints.rust]",
+            "[[test]]\nname = \"verification_cost\"\npath = \"src/verification_cost_tests.rs\"\n\n[lints.rust]",
+        );
+        assert_eq!(
+            super::grade(&rules(), &one_test, &two_tests),
+            ManifestGrade::Narrowable(vec!["新增test目标 `verification_cost`".to_owned()])
+        );
+        assert_eq!(
+            narrow(
+                BASE.to_owned()
+                    + "\n[[example]]\nname = \"demo\"\nrequired-features = [\"allocation\"]\n"
+            ),
+            ["新增example目标 `demo`"]
+        );
+        assert_eq!(
+            narrow(BASE.to_owned() + "\n[[bench]]\nname = \"speed\"\nharness = false\n"),
+            ["新增bench目标 `speed`"]
+        );
+        full(
+            BASE.to_owned() + "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n",
+            "新增了 `bin",
+        );
+        full(
+            BASE.to_owned() + "\n[lib]\ndoctest = false\n",
+            "新增了 `lib",
+        );
+        // 目标带了白名单之外的键。
+        full(
+            BASE.to_owned() + "\n[[test]]\nname = \"odd\"\ncrate-type = [\"bin\"]\n",
+            "未列入白名单的键 `crate-type`",
+        );
+    }
+
+    #[test]
+    fn whitelisted_package_metadata_narrows() {
+        // 评审给的反例形态：在文件末尾追加 metadata（原先没有这一张表）。
+        assert_eq!(
+            narrow(BASE.to_owned() + "\n[package.metadata.docs.rs]\nall-features = true\n"),
+            ["新增包元数据 `package.metadata`"]
+        );
+        assert_eq!(
+            narrow(BASE.replace(
+                "description = \"leaf\"",
+                "description = \"leaf\"\nkeywords = [\"a\", \"b\"]\ncategories = [\"simulation\"]"
+            )),
+            [
+                "新增包元数据 `package.categories`",
+                "新增包元数据 `package.keywords`"
+            ]
+        );
+    }
+
+    #[test]
+    fn edits_to_existing_keys_and_build_configuration_stay_full() {
+        full(
+            BASE.replace("version = \"0.1.0\"", "version = \"0.2.0\""),
+            "改动了既有的 `package.version`",
+        );
+        full(
+            BASE.replace("edition = \"2021\"", "edition = \"2024\""),
+            "改动了既有的 `package.edition`",
+        );
+        full(
+            BASE.replace("description = \"leaf\"", "description = \"leaf tool\""),
+            "改动了既有的 `package.description`",
+        );
+        full(
+            BASE.replace("default = [\"std\"]", "default = [\"std\", \"allocation\"]"),
+            "新增了 `features.default[1]`",
+        );
+        full(
+            BASE.replace(
+                "laneflow-runtime = { path = \"../runtime\" }",
+                "laneflow-runtime = { path = \"../runtime\", features = [\"execution-evidence\"] }",
+            ),
+            "新增了 `dependencies.laneflow-runtime.features`",
+        );
+        let with_dev = BASE.replace(
+            "[dev-dependencies]\nserde_json = \"1\"",
+            "[dev-dependencies]\nserde_json = \"1\"\nserde = \"1\"",
+        );
+        full(&with_dev, "新增了 `dev-dependencies.serde`");
+        full(
+            BASE.replace("unsafe_code = \"allow\"\n", ""),
+            "删除了 `lints.rust.unsafe_code`",
+        );
+        full(
+            BASE.replace("stats_alloc = { version = \"0.2\", optional = true }\n", ""),
+            "删除了 `dependencies.stats_alloc`",
+        );
+        // 元数据键白名单之外的 package 键。
+        full(
+            BASE.replace(
+                "description = \"leaf\"",
+                "description = \"leaf\"\nbuild = \"build.rs\"",
+            ),
+            "新增了 `package.build`",
+        );
+        full(
+            BASE.replace(
+                "description = \"leaf\"",
+                "description = \"leaf\"\nrust-version = \"1.85\"",
+            ),
+            "新增了 `package.rust-version`",
+        );
+    }
+
+    #[test]
+    fn unparseable_or_non_table_manifests_stay_full() {
+        full("this is not toml", "候选清单无法解析");
+        match grade("x = [", BASE) {
+            ManifestGrade::Full(reason) => assert!(reason.contains("基线清单无法解析"), "{reason}"),
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
+        match grade(BASE, "[package]\nname = \"x\"\nname = \"y\"") {
+            ManifestGrade::Full(reason) => assert!(reason.contains("候选清单无法解析"), "{reason}"),
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
+        // 基线是空文档而候选有内容：全部算新增，逐个对照。
+        match grade("", "a = 1") {
+            ManifestGrade::Full(reason) => assert_eq!(reason, "新增了 `a`"),
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
+    }
+
+    #[test]
+    fn registry_cannot_widen_target_kinds_to_bin_or_lib() {
+        let text = super::super::REGISTRY_TOML.replace(
+            "new_target_kinds = [\"test\", \"example\", \"bench\"]",
+            "new_target_kinds = [\"test\", \"bin\"]",
+        );
+        assert_ne!(text, super::super::REGISTRY_TOML, "测试依赖注册表里的写法");
+        match super::super::Registry::parse(&text) {
+            Err(error) => assert!(error.contains("manifest.new_target_kinds"), "{error}"),
+            Ok(_) => panic!("bin 不可收窄，注册表应判无效"),
+        }
+    }
+
+    #[test]
+    fn formatting_and_key_order_do_not_change_the_grade() {
+        // 同一份内容换个写法：键的先后、多出的空行与注释。
+        let rewritten = r#"
+# 说明
+[package]
+edition = "2021"
+name = "laneflow-leaf"
+description = "leaf"
+version = "0.1.0"
+
+[lints.rust]
+unsafe_code = "allow"
+
+[dev-dependencies]
+serde_json = "1"
+
+[features]
+allocation = ["dep:stats_alloc", "laneflow-runtime/execution-evidence"]
+default = ["std"]
+std = []
+
+[dependencies]
+laneflow-runtime = { path = "../runtime" }
+stats_alloc = { version = "0.2", optional = true }
+"#;
+        assert_eq!(
+            grade(BASE, rewritten),
+            ManifestGrade::Narrowable(Vec::new())
+        );
+        // 数组顺序调换不算追加。
+        full(
+            BASE.replace("default = [\"std\"]", "default = [\"allocation\", \"std\"]"),
+            "改动了既有的 `features.default`",
+        );
+    }
+}

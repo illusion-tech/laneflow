@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 mod fuzz_comparison;
+mod manifest_grade;
 mod specialists;
 pub(crate) mod workspace_test_reuse;
 mod workspace_tests;
@@ -42,6 +43,12 @@ struct RegistryFile {
     reviewed_unparsed_includes: Vec<String>,
     #[serde(default)]
     triggers: TriggerSection,
+    /// 计划器代码及其依赖的路径模式（合同 §6）：一变就全量。
+    #[serde(default)]
+    planner: PlannerSection,
+    /// 成员 `Cargo.toml` 按内容分级时可收窄的范围（合同 §6，#1784）。
+    #[serde(default)]
+    manifest: ManifestRules,
     #[serde(default)]
     embed: Vec<EmbedEntry>,
     /// 运行时读取声明（`std::fs::read` 等非编译期嵌入的仓库文件依赖）：
@@ -61,6 +68,26 @@ struct TriggerSection {
     not_applicable: Vec<String>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PlannerSection {
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+/// 成员清单可收窄的追加范围。代码守住边界：新增目标只认测试、示例与
+/// 基准，二进制与 lib 目标写进来也判注册表无效。
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ManifestRules {
+    #[serde(default)]
+    new_target_kinds: Vec<String>,
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    package_metadata_keys: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmbedEntry {
@@ -75,6 +102,10 @@ type EmbedMap = BTreeMap<String, BTreeSet<String>>;
 struct Registry {
     full: Vec<String>,
     not_applicable: Vec<String>,
+    /// 计划器代码及其依赖：归类时等同全量触发器，单列是为了能用测试核对
+    /// 它对计划器源码的 crate 内引用是闭合的。
+    planner_paths: Vec<String>,
+    manifest: ManifestRules,
     /// 跨包嵌入图原始表：计划生成前与全仓清点对账（归类走合并后的
     /// `inputs`）。
     embed: EmbedMap,
@@ -99,6 +130,29 @@ impl Registry {
             ));
         }
         reviewed_unparsed.sort();
+        for pattern in &file.planner.paths {
+            if pattern.is_empty() {
+                return Err(format!("{REGISTRY_PATH} planner.paths 含空模式"));
+            }
+        }
+        let manifest = file.manifest;
+        if let Some(kind) = manifest
+            .new_target_kinds
+            .iter()
+            .find(|kind| !manifest_grade::NARROWABLE_TARGET_KINDS.contains(&kind.as_str()))
+        {
+            return Err(format!(
+                "{REGISTRY_PATH} manifest.new_target_kinds 含不可收窄的目标类型 `{kind}`"
+            ));
+        }
+        if let Some(key) = manifest
+            .target_keys
+            .iter()
+            .chain(&manifest.package_metadata_keys)
+            .find(|key| key.is_empty())
+        {
+            return Err(format!("{REGISTRY_PATH} manifest 的键白名单含空键 `{key}`"));
+        }
         let mut embed = BTreeMap::new();
         for entry in &file.embed {
             if entry.path.is_empty() || entry.consumers.is_empty() {
@@ -136,6 +190,8 @@ impl Registry {
         Ok(Self {
             full: file.triggers.full,
             not_applicable: file.triggers.not_applicable,
+            planner_paths: file.planner.paths,
+            manifest,
             embed,
             reviewed_unparsed,
             inputs,
@@ -262,15 +318,18 @@ impl Workspace {
             .map(|(name, _)| name.as_str())
     }
 
-    /// 成员清单的算法规则（合同 §3.1 前提守护）：任何成员的 `Cargo.toml`
-    /// 变更会改写 feature 合并结果，直接全量。
-    fn is_member_manifest(&self, path: &str) -> bool {
-        self.roots.values().any(|root| {
-            path.len() == root.len() + "/Cargo.toml".len() && {
-                let (head, tail) = path.split_at(root.len());
-                head == root && tail == "/Cargo.toml"
-            }
-        })
+    /// 成员清单：按内容分级（合同 §3.1、§6）。是否可收窄要比较两版清单，
+    /// 由 [`build_plan_with`] 结合基线判定；只凭路径无法下结论。
+    fn member_manifest_of(&self, path: &str) -> Option<&str> {
+        self.roots
+            .iter()
+            .find(|(_, root)| {
+                path.len() == root.len() + "/Cargo.toml".len() && {
+                    let (head, tail) = path.split_at(root.len());
+                    head == root.as_str() && tail == "/Cargo.toml"
+                }
+            })
+            .map(|(name, _)| name.as_str())
     }
 
     /// 传递反向闭包：种子自身 ∪ 全部传递消费者。
@@ -331,7 +390,15 @@ enum FileState {
         owner: Option<String>,
         consumers: Vec<String>,
     },
-    /// 命中全量触发器（模式名或成员清单规则）。
+    /// 成员清单里可收窄的追加（合同 §6，#1784）：只改变改动包自己的构建。
+    /// 种子 = 改动包 ∪ 注册表登记的这份清单的消费者；`additions` 是追加
+    /// 了什么的说明，供 summary 审计。
+    Manifest {
+        owner: String,
+        consumers: Vec<String>,
+        additions: Vec<String>,
+    },
+    /// 命中全量触发器（模式名、计划器路径或成员清单规则）。
     FullTrigger(String),
     /// 有明确依据不适用（命中的模式）。
     NotApplicable(String),
@@ -339,10 +406,13 @@ enum FileState {
     Unknown,
 }
 
+/// 只凭路径的归类。成员清单在这里恒为全量——按内容分级需要基线版本，
+/// 由 [`build_plan_with`] 在能拿到基线时改判。
 fn classify(path: &str, workspace: &Workspace, registry: &Registry) -> FileState {
-    // 顺序即优先级：全量触发与成员清单规则先于输入边（成员 manifest 的跨包
-    // 读取不得吞掉 feature 合并前提守护）；显式不适用规则先于通用包目录归属
-    // ——xtask/data 等包内数据由常驻校验承载（#1459），包归属不得复活重活。
+    // 顺序即优先级：全量触发与计划器路径先于一切；成员清单先于输入边
+    // （拿不到基线时它的全量不得被输入边稀释）；显式不适用规则先于通用包
+    // 目录归属——xtask/data 等包内数据由常驻校验承载（#1459），包归属不得
+    // 复活重活。
     if let Some(pattern) = registry
         .full
         .iter()
@@ -350,8 +420,15 @@ fn classify(path: &str, workspace: &Workspace, registry: &Registry) -> FileState
     {
         return FileState::FullTrigger(pattern.clone());
     }
-    if workspace.is_member_manifest(path) {
-        return FileState::FullTrigger("成员 Cargo.toml（feature 合并前提守护）".to_owned());
+    if let Some(pattern) = registry
+        .planner_paths
+        .iter()
+        .find(|pattern| glob_match(pattern, path))
+    {
+        return FileState::FullTrigger(format!("计划器代码及其依赖（{pattern}）"));
+    }
+    if workspace.member_manifest_of(path).is_some() {
+        return FileState::FullTrigger("成员 Cargo.toml（未按内容分级）".to_owned());
     }
     if let Some(consumers) = registry.inputs.get(path) {
         let owner = workspace.package_of(path).map(str::to_owned);
@@ -371,6 +448,149 @@ fn classify(path: &str, workspace: &Workspace, registry: &Registry) -> FileState
         return FileState::Package(name.to_owned());
     }
     FileState::Unknown
+}
+
+/// 成员清单分级要比较的两个版本（合同 §6）：基线取差异基线提交里的版本，
+/// 候选取被验证的版本。取不到时返回 `Err`，调用方按全量处理。
+trait ManifestSource {
+    fn base(&self, path: &str) -> Result<Option<String>, String>;
+    fn head(&self, path: &str) -> Result<Option<String>, String>;
+}
+
+/// 没有差异基线（例如只给了文件清单）：成员清单无法按内容分级，恒全量。
+struct NoBase;
+
+impl ManifestSource for NoBase {
+    fn base(&self, _path: &str) -> Result<Option<String>, String> {
+        Err("没有差异基线，无法按内容分级".to_owned())
+    }
+
+    fn head(&self, path: &str) -> Result<Option<String>, String> {
+        read_working_tree_file(path)
+    }
+}
+
+/// `<base>..<head>` 的两端。
+fn rev_range_ends(range: &str) -> Result<(&str, &str), String> {
+    let (base, head) = range
+        .split_once("..")
+        .ok_or_else(|| format!("ci-plan: --rev-range 须写成 <base>..<head>，收到 `{range}`"))?;
+    if base.is_empty() || head.is_empty() || head.starts_with('.') {
+        return Err(format!(
+            "ci-plan: --rev-range 须写成 <base>..<head>，收到 `{range}`"
+        ));
+    }
+    Ok((base, head))
+}
+
+/// 基线取 `base` 提交里的版本；候选默认取工作树（CI 里就是被验证的
+/// 快照），也可以指定提交。
+struct ManifestVersions<'a> {
+    repo: &'a Path,
+    base: &'a str,
+    head: Option<&'a str>,
+}
+
+impl ManifestSource for ManifestVersions<'_> {
+    fn base(&self, path: &str) -> Result<Option<String>, String> {
+        self.at(self.base, path)
+    }
+
+    fn head(&self, path: &str) -> Result<Option<String>, String> {
+        match self.head {
+            Some(rev) => self.at(rev, path),
+            None => read_working_tree_file(path),
+        }
+    }
+}
+
+impl ManifestVersions<'_> {
+    /// `rev:path` 的内容；该提交里没有这个文件时返回 `None`。
+    fn at(&self, rev: &str, path: &str) -> Result<Option<String>, String> {
+        let object = format!("{rev}:{path}");
+        let exists = std::process::Command::new("git")
+            .current_dir(self.repo)
+            .args(["cat-file", "-e", &object])
+            .output()
+            .map_err(|error| format!("ci-plan: 无法启动 git cat-file：{error}"))?;
+        if !exists.status.success() {
+            return Ok(None);
+        }
+        let output = std::process::Command::new("git")
+            .current_dir(self.repo)
+            .args(["show", &object])
+            .output()
+            .map_err(|error| format!("ci-plan: 无法启动 git show：{error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ci-plan: git show {object} 失败：{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        String::from_utf8(output.stdout)
+            .map(Some)
+            .map_err(|error| format!("ci-plan: {object} 不是 UTF-8：{error}"))
+    }
+}
+
+fn read_working_tree_file(path: &str) -> Result<Option<String>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| format!("候选清单不是 UTF-8：{error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法读取候选清单 `{path}`：{error}")),
+    }
+}
+
+/// 归类；拿得到两版清单时，成员清单按内容分级，其余路径沿用 [`classify`]。
+/// 取版本或分级出错都按全量处理，计划不因单个清单而失败。
+fn classify_with_manifest(
+    path: &str,
+    workspace: &Workspace,
+    registry: &Registry,
+    source: Option<&dyn ManifestSource>,
+) -> FileState {
+    // 全量触发器与计划器路径先于分级，顺序与 [`classify`] 一致。
+    if registry
+        .full
+        .iter()
+        .any(|pattern| glob_match(pattern, path))
+        || registry
+            .planner_paths
+            .iter()
+            .any(|pattern| glob_match(pattern, path))
+    {
+        return classify(path, workspace, registry);
+    }
+    let Some(owner) = workspace.member_manifest_of(path) else {
+        return classify(path, workspace, registry);
+    };
+    let Some(source) = source else {
+        return classify(path, workspace, registry);
+    };
+    let full = |reason: String| FileState::FullTrigger(format!("成员 Cargo.toml（{reason}）"));
+    let pair = source
+        .base(path)
+        .and_then(|base| source.head(path).map(|head| (base, head)));
+    match pair {
+        Ok((Some(base), Some(head))) => {
+            match manifest_grade::grade(&registry.manifest, &base, &head) {
+                manifest_grade::ManifestGrade::Narrowable(additions) => FileState::Manifest {
+                    owner: owner.to_owned(),
+                    consumers: registry
+                        .inputs
+                        .get(path)
+                        .map(|consumers| consumers.iter().cloned().collect())
+                        .unwrap_or_default(),
+                    additions,
+                },
+                manifest_grade::ManifestGrade::Full(reason) => full(reason),
+            }
+        }
+        Ok(_) => full("基线或候选里没有这份清单".to_owned()),
+        Err(error) => full(error),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -520,11 +740,27 @@ struct TaskPlan {
     note: &'static str,
 }
 
+/// 不带清单版本的入口：成员清单恒全量。计划入口一律走
+/// [`build_plan_with`]；这里只供只关心路径归类的测试使用。
+#[cfg(test)]
 fn build_plan(
     files: &BTreeSet<String>,
     workspace: &Workspace,
     registry: &Registry,
     registry_check: RegistryCheck,
+) -> Plan {
+    build_plan_with(files, workspace, registry, registry_check, None)
+}
+
+/// `source` 为 `None` 时成员清单不分级（恒全量）。有基线时，成员清单
+/// 只含可收窄的追加才收窄：种子是改动包 ∪ 注册表登记的这份清单的消费者
+/// （合同 §3.2 的并集），再沿 Cargo 图传播。
+fn build_plan_with(
+    files: &BTreeSet<String>,
+    workspace: &Workspace,
+    registry: &Registry,
+    registry_check: RegistryCheck,
+    source: Option<&dyn ManifestSource>,
 ) -> Plan {
     let mut reasons = Vec::new();
     // 对账不一致：受影响计划的前提不成立，差异逐条入原因并因此全量。
@@ -539,7 +775,7 @@ fn build_plan(
     let mut classification = Vec::with_capacity(files.len());
 
     for path in files {
-        let state = classify(path, workspace, registry);
+        let state = classify_with_manifest(path, workspace, registry, source);
         match &state {
             FileState::Package(name) => {
                 seeds.insert(name.clone());
@@ -548,6 +784,14 @@ fn build_plan(
                 if let Some(owner) = owner {
                     seeds.insert(owner.clone());
                 }
+                seeds.extend(consumers.iter().cloned());
+            }
+            FileState::Manifest {
+                owner,
+                consumers,
+                additions: _,
+            } => {
+                seeds.insert(owner.clone());
                 seeds.extend(consumers.iter().cloned());
             }
             FileState::FullTrigger(reason) => {
@@ -952,6 +1196,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let mut rev_range: Option<&str> = None;
     let mut files_path: Option<&str> = None;
+    // 只给文件清单时用它们指定差异的两端：成员清单按内容分级要比较两版。
+    // 候选端缺省取工作树。
+    let mut base_rev: Option<&str> = None;
+    let mut head_rev: Option<&str> = None;
     let mut metadata_path: Option<&str> = None;
     let mut dump_embed_map = false;
     let mut shadow = false;
@@ -966,6 +1214,14 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             "--files" => {
                 index += 1;
                 files_path = Some(args.get(index).ok_or("ci-plan: --files 缺少值")?);
+            }
+            "--base" => {
+                index += 1;
+                base_rev = Some(args.get(index).ok_or("ci-plan: --base 缺少值")?);
+            }
+            "--head" => {
+                index += 1;
+                head_rev = Some(args.get(index).ok_or("ci-plan: --head 缺少值")?);
             }
             "--metadata" => {
                 index += 1;
@@ -983,7 +1239,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
 
     if shadow {
-        if rev_range.is_some() || files_path.is_some() || metadata_path.is_some() || dump_embed_map
+        if rev_range.is_some()
+            || files_path.is_some()
+            || base_rev.is_some()
+            || head_rev.is_some()
+            || metadata_path.is_some()
+            || dump_embed_map
         {
             return Err("ci-plan: --shadow 不与其他输入参数并用".to_owned());
         }
@@ -1013,9 +1274,41 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let files = match (rev_range, files_path) {
-        (Some(range), None) => changed_files(&repo_root, range)?,
-        (None, Some(path)) => read_files_list(path)?,
+    let (files, source): (BTreeSet<String>, Box<dyn ManifestSource>) = match (rev_range, files_path)
+    {
+        (Some(range), None) => {
+            if base_rev.is_some() || head_rev.is_some() {
+                return Err("ci-plan: --base / --head 须与 --files 并用".to_owned());
+            }
+            let (base, head) = rev_range_ends(range)?;
+            let files = changed_files(&repo_root, range)?;
+            (
+                files,
+                Box::new(ManifestVersions {
+                    repo: &repo_root,
+                    base,
+                    head: Some(head),
+                }),
+            )
+        }
+        (None, Some(path)) => {
+            let files = read_files_list(path)?;
+            match (base_rev, head_rev) {
+                // 没给基线也能出计划，只是成员清单一律全量。
+                (Some(base), head) => (
+                    files,
+                    Box::new(ManifestVersions {
+                        repo: &repo_root,
+                        base,
+                        head,
+                    }) as Box<dyn ManifestSource>,
+                ),
+                (None, None) => (files, Box::new(NoBase)),
+                (None, Some(_)) => {
+                    return Err("ci-plan: --head 须与 --base 并用".to_owned());
+                }
+            }
+        }
         _ => {
             return Err(
                 "ci-plan: 需要 --rev-range <base>..<head> 或 --files <清单文件> 之一".to_owned(),
@@ -1024,7 +1317,13 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     };
 
     let registry_check = check_registry(&workspace, &repo_root, &registry)?;
-    let plan = build_plan(&files, &workspace, &registry, registry_check);
+    let plan = build_plan_with(
+        &files,
+        &workspace,
+        &registry,
+        registry_check,
+        Some(source.as_ref()),
+    );
     match format {
         "json" => print_json(&plan),
         "summary" => print_summary(&plan),
@@ -1123,6 +1422,16 @@ fn state_json(state: &FileState) -> serde_json::Value {
             "state": "input",
             "owner": owner,
             "consumers": consumers,
+        }),
+        FileState::Manifest {
+            owner,
+            consumers,
+            additions,
+        } => serde_json::json!({
+            "state": "manifest",
+            "package": owner,
+            "consumers": consumers,
+            "additions": additions,
         }),
         FileState::FullTrigger(reason) => {
             serde_json::json!({"state": "full-trigger", "reason": reason})
@@ -1225,6 +1534,19 @@ fn plan_summary_text(plan: &Plan) -> String {
                     .unwrap_or_default()
             ),
             FileState::FullTrigger(_) => "全量触发".to_owned(),
+            FileState::Manifest {
+                owner,
+                consumers,
+                additions,
+            } => format!(
+                "成员清单可收窄的追加（包 {owner}{}；{}）",
+                if consumers.is_empty() {
+                    String::new()
+                } else {
+                    format!("；注册表消费者 {}", consumers.join(","))
+                },
+                additions.join("、")
+            ),
             FileState::NotApplicable(_) => "不适用".to_owned(),
             FileState::Unknown => "未知→全量".to_owned(),
         };
@@ -1291,11 +1613,23 @@ fn append_step_outputs(outputs: &str) -> Result<(), String> {
 
 fn event_plan(event_name: &str) -> Result<Plan, String> {
     let repo = repo_root()?;
-    let files = event_changed_files(event_name, &repo, &event_path()?)?;
+    let base = event_base_for_diff(event_name, &repo, &event_path()?)?;
+    let source = ManifestVersions {
+        repo: &repo,
+        base: &base,
+        head: None,
+    };
+    let files = changed_files(&repo, &format!("{base}..HEAD"))?;
     let workspace = Workspace::parse(&cargo_metadata()?)?;
     let registry = Registry::parse(REGISTRY_TOML)?;
     let registry_check = check_registry(&workspace, &repo, &registry)?;
-    Ok(build_plan(&files, &workspace, &registry, registry_check))
+    Ok(build_plan_with(
+        &files,
+        &workspace,
+        &registry,
+        registry_check,
+        Some(&source),
+    ))
 }
 
 /// 事件载荷文件（runner 提供）。
@@ -1305,15 +1639,22 @@ fn event_path() -> Result<PathBuf, String> {
         .map_err(|_| "GITHUB_EVENT_PATH 未设置".to_owned())
 }
 
-/// 事件的完整差异（合同 §5 输入语义）：合并快照 / 组头对其 base 提交对象的
-/// 差异。merge_group 的 base 取载荷的 `base_sha`；pull_request 的 base 取
-/// 合并快照自身的 base 父提交——载荷的 `pull_request.base.sha` 不保证跟上
-/// base 分支，滞后时差异会混进两次提交之间合入主干的变更（#1641）。
+/// 事件的完整差异（合同 §5 输入语义）；基线的取法见 [`event_base_for_diff`]。
 fn event_changed_files(
     event_name: &str,
     repo: &Path,
     event_path: &Path,
 ) -> Result<BTreeSet<String>, String> {
+    let base = event_base_for_diff(event_name, repo, event_path)?;
+    changed_files(repo, &format!("{base}..HEAD"))
+}
+
+/// 事件的差异基线，并把该提交取到本地：合并快照 / 组头对其 base 提交
+/// 对象的差异。merge_group 的 base 取载荷的 `base_sha`；pull_request 的
+/// base 取合并快照自身的 base 父提交——载荷的 `pull_request.base.sha` 不
+/// 保证跟上 base 分支，滞后时差异会混进两次提交之间合入主干的变更
+/// （#1641）。
+fn event_base_for_diff(event_name: &str, repo: &Path, event_path: &Path) -> Result<String, String> {
     let payload_text = std::fs::read_to_string(event_path)
         .map_err(|error| format!("无法读取事件载荷 `{}`：{error}", event_path.display()))?;
     let payload: serde_json::Value = serde_json::from_str(&payload_text)
@@ -1331,7 +1672,7 @@ fn event_changed_files(
         payload_base
     };
     git_text(repo, &["fetch", "--no-tags", "origin", &base])?;
-    changed_files(repo, &format!("{base}..HEAD"))
+    Ok(base)
 }
 
 /// PR 合并快照的第一父提交，即快照所合并进的 base 提交。
@@ -1497,10 +1838,71 @@ mod tests {
         assert_eq!(workspace.package_of("crates"), None);
     }
 
-    /// 边界验收用例一（G1 审阅 P2-1）：成员清单变更必须全量，即使该成员是
-    /// 反向闭包为空的叶子。
+    /// 内存里的清单版本：路径 → (基线, 候选)。
+    struct MemManifests(BTreeMap<String, (String, String)>);
+
+    impl MemManifests {
+        fn new(entries: &[(&str, &str, &str)]) -> Self {
+            Self(
+                entries
+                    .iter()
+                    .map(|(path, base, head)| {
+                        ((*path).to_owned(), ((*base).to_owned(), (*head).to_owned()))
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    impl ManifestSource for MemManifests {
+        fn base(&self, path: &str) -> Result<Option<String>, String> {
+            self.0
+                .get(path)
+                .map(|(base, _)| Some(base.clone()))
+                .ok_or_else(|| format!("测试没有登记 `{path}` 的版本"))
+        }
+
+        fn head(&self, path: &str) -> Result<Option<String>, String> {
+            self.0
+                .get(path)
+                .map(|(_, head)| Some(head.clone()))
+                .ok_or_else(|| format!("测试没有登记 `{path}` 的版本"))
+        }
+    }
+
+    fn real_workspace() -> Workspace {
+        Workspace::parse(&cargo_metadata().expect("cargo metadata 须可运行"))
+            .expect("真实 metadata 须可解析")
+    }
+
+    /// 真实仓库里某成员清单在 HEAD 的文本。
+    fn manifest_at_head(path: &str) -> String {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let repo = repo.canonicalize().expect("仓库根可规范化");
+        ManifestVersions {
+            repo: &repo,
+            base: "HEAD",
+            head: Some("HEAD"),
+        }
+        .base(path)
+        .expect("git 须可用")
+        .unwrap_or_else(|| panic!("HEAD 里没有 {path}"))
+    }
+
+    fn plan_with(files: &[&str], workspace: &Workspace, source: &dyn ManifestSource) -> Plan {
+        build_plan_with(
+            &self::files(files),
+            workspace,
+            &registry(),
+            consistent(),
+            Some(source),
+        )
+    }
+
+    /// 边界验收用例一在分级之后仍成立的一半（G1 审阅 P2-1）：拿不到基线
+    /// 时成员清单恒全量，即使该成员是反向闭包为空的叶子。
     #[test]
-    fn member_manifest_change_forces_full_plan() {
+    fn member_manifest_without_base_stays_full() {
         let workspace = fixture_workspace();
         let plan = build_plan(
             &files(&["tools/leaf/Cargo.toml"]),
@@ -1512,8 +1914,253 @@ mod tests {
         assert!(
             plan.reasons
                 .iter()
-                .any(|reason| reason.contains("feature 合并前提守护"))
+                .any(|reason| reason.contains("未按内容分级"))
         );
+        let plan = plan_with(&["tools/leaf/Cargo.toml"], &workspace, &NoBase);
+        assert!(plan.full);
+        assert!(
+            plan.reasons
+                .iter()
+                .any(|reason| reason.contains("没有差异基线"))
+        );
+    }
+
+    /// 合同 §6：成员清单只有可收窄的追加才收窄；种子是改动包 ∪ 注册表
+    /// 登记的这份清单的消费者。后一段是评审给的反例：motion-kernel 清单
+    /// 末尾追加 metadata，xtask 嵌入了这份清单，必须被选中。
+    #[test]
+    fn narrowable_manifest_addition_seeds_package_and_registered_consumers() {
+        let workspace = real_workspace();
+        let synth = "tools/laneflow-synth-harness/Cargo.toml";
+        let base = manifest_at_head(synth);
+        let head = base.replace(
+            "[features]\n",
+            "[features]\nverification-cost-counts-2 = [\"dep:stats_alloc\"]\n",
+        );
+        assert!(
+            head.contains("verification-cost-counts-2"),
+            "前提：清单里有 [features] 段"
+        );
+        let plan = plan_with(
+            &[synth],
+            &workspace,
+            &MemManifests::new(&[(synth, &base, &head)]),
+        );
+        assert!(!plan.full, "{:?}", plan.reasons);
+        assert_eq!(plan.seeds, names(&["laneflow-synth-harness"]));
+        assert!(plan_summary_text(&plan).contains("成员清单可收窄的追加"));
+
+        let kernel = "crates/laneflow-motion-kernel/Cargo.toml";
+        let base = manifest_at_head(kernel);
+        let head = base.clone() + "\n[package.metadata.docs.rs]\nall-features = true\n";
+        let plan = plan_with(
+            &[kernel],
+            &workspace,
+            &MemManifests::new(&[(kernel, &base, &head)]),
+        );
+        assert!(!plan.full, "{:?}", plan.reasons);
+        assert!(
+            plan.seeds.contains("xtask"),
+            "注册表登记的清单消费者 xtask 必须被选中：{:?}",
+            plan.seeds
+        );
+        assert!(plan.seeds.contains("laneflow-motion-kernel"));
+        assert!(matches!(
+            &plan.classification[..],
+            [(_, FileState::Manifest { consumers, .. })] if consumers == &["xtask"]
+        ));
+
+        // 依赖声明一变仍然全量。
+        let head = manifest_at_head(synth).replace(
+            "[dev-dependencies]\n",
+            "[dev-dependencies]\nserde = \"1\"\n",
+        );
+        assert!(
+            head.contains("serde = \"1\""),
+            "前提：清单里有 [dev-dependencies] 段"
+        );
+        let plan = plan_with(
+            &[synth],
+            &workspace,
+            &MemManifests::new(&[(synth, &manifest_at_head(synth), &head)]),
+        );
+        assert!(plan.full);
+        assert!(
+            plan.reasons
+                .iter()
+                .any(|reason| reason.contains("新增了 `dev-dependencies.serde`")),
+            "{:?}",
+            plan.reasons
+        );
+    }
+
+    /// 合同 §6 的恒全量场合不因分级而松动：xtask 自身的清单与根清单是
+    /// 全量触发器，拿得到两版也不分级；`default` 有变的成员清单全量；锁
+    /// 文件分级未启用，任何锁文件变化都全量。
+    #[test]
+    fn full_triggers_survive_manifest_grading() {
+        let workspace = real_workspace();
+        let xtask = "xtask/Cargo.toml";
+        let base = manifest_at_head(xtask);
+        let appended = format!("{base}\n[package.metadata.docs.rs]\nall-features = true\n");
+        let plan = plan_with(
+            &[xtask],
+            &workspace,
+            &MemManifests::new(&[(xtask, &base, &appended)]),
+        );
+        assert!(plan.full, "{:?}", plan.reasons);
+        assert!(
+            matches!(
+                &plan.classification[..],
+                [(_, FileState::FullTrigger(reason))] if reason == "xtask/Cargo.toml"
+            ),
+            "{:?}",
+            plan.classification
+        );
+        for path in ["Cargo.toml", "Cargo.lock"] {
+            let plan = plan_with(&[path], &workspace, &NoBase);
+            assert!(plan.full, "{path}：{:?}", plan.reasons);
+        }
+
+        // 首次出现的 default：synth-harness 的清单原先没有。
+        let synth = "tools/laneflow-synth-harness/Cargo.toml";
+        let base = manifest_at_head(synth);
+        assert!(!base.contains("default ="), "{base}");
+        let head = base.replace(
+            "verification-cost-counts = [\"dep:stats_alloc\"]\n",
+            "verification-cost-counts = [\"dep:stats_alloc\"]\ndefault = [\"allocation\"]\n",
+        );
+        assert_ne!(head, base, "前提：清单里有 verification-cost-counts");
+        let plan = plan_with(
+            &[synth],
+            &workspace,
+            &MemManifests::new(&[(synth, &base, &head)]),
+        );
+        assert!(plan.full, "{:?}", plan.reasons);
+        assert!(
+            plan.reasons
+                .iter()
+                .any(|reason| reason.contains("新增了 `features.default`")),
+            "{:?}",
+            plan.reasons
+        );
+    }
+
+    /// 合同 §6：xtask 源码里只有计划器代码及其依赖（注册表的计划器路径）
+    /// 全量，其余以 xtask 包为种子。
+    #[test]
+    fn xtask_sources_outside_the_planner_seed_the_package() {
+        let workspace = real_workspace();
+        for path in [
+            "xtask/src/wire_audit.rs",
+            "xtask/src/main.rs",
+            "xtask/src/format_derived.rs",
+        ] {
+            let plan = build_plan(&files(&[path]), &workspace, &registry(), consistent());
+            assert!(!plan.full, "{path} 不应全量：{:?}", plan.reasons);
+            assert_eq!(plan.seeds, names(&["xtask"]), "{path}");
+        }
+        for path in [
+            "xtask/src/ci_plan.rs",
+            "xtask/src/ci_plan/manifest_grade.rs",
+            "xtask/src/ci_plan/specialists.rs",
+        ] {
+            let plan = build_plan(&files(&[path]), &workspace, &registry(), consistent());
+            assert!(plan.full, "{path} 须全量");
+            assert!(
+                plan.reasons
+                    .iter()
+                    .any(|reason| reason.contains("计划器代码及其依赖")),
+                "{path}"
+            );
+        }
+    }
+
+    /// 注册表的计划器路径须对计划器源码引用的 crate 内模块闭合：有人给
+    /// 计划器加了别的模块的依赖而没补路径时，这里先红。
+    #[test]
+    fn planner_paths_close_over_crate_modules_used_by_planner_sources() {
+        use syn::visit::Visit as _;
+
+        struct CrateRefs(BTreeSet<String>);
+        impl<'ast> syn::visit::Visit<'ast> for CrateRefs {
+            fn visit_path(&mut self, path: &'ast syn::Path) {
+                let mut segments = path.segments.iter();
+                if let Some(first) = segments.next()
+                    && first.ident == "crate"
+                    && let Some(second) = segments.next()
+                {
+                    self.0.insert(second.ident.to_string());
+                }
+                syn::visit::visit_path(self, path);
+            }
+        }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let repo = repo.canonicalize().expect("仓库根可规范化");
+        let registry = registry();
+        let mut sources = vec![repo.join("xtask/src/ci_plan.rs")];
+        walk_sources(&repo.join("xtask/src/ci_plan"), &mut |file| {
+            sources.push(file.to_path_buf());
+            Ok(())
+        })
+        .expect("计划器源码目录须可遍历");
+        let mut used = BTreeSet::new();
+        for file in &sources {
+            let relative = repo_relative(&repo, file).expect("计划器源码在仓库内");
+            assert!(
+                registry
+                    .planner_paths
+                    .iter()
+                    .any(|pattern| glob_match(pattern, &relative)),
+                "{relative} 不在注册表的计划器路径里"
+            );
+            let text = std::fs::read_to_string(file).expect("计划器源码可读");
+            let parsed = syn::parse_file(&text).expect("计划器源码可解析");
+            let mut refs = CrateRefs(BTreeSet::new());
+            refs.visit_file(&parsed);
+            used.extend(refs.0);
+        }
+        for module in &used {
+            let single = format!("xtask/src/{module}.rs");
+            let directory = repo.join("xtask/src").join(module);
+            let mut covered = registry
+                .planner_paths
+                .iter()
+                .any(|pattern| glob_match(pattern, &single));
+            if directory.is_dir() {
+                walk_sources(&directory, &mut |file| {
+                    let relative = repo_relative(&repo, file)?;
+                    covered |= registry
+                        .planner_paths
+                        .iter()
+                        .any(|pattern| glob_match(pattern, &relative));
+                    Ok(())
+                })
+                .expect("模块目录须可遍历");
+            }
+            assert!(
+                covered,
+                "计划器引用了 crate::{module}，注册表 planner.paths 须覆盖它的源码文件"
+            );
+        }
+    }
+
+    /// #1784：跨语言 LFRE 写入器的参考实现只被 Schema Codegen 消费，登记为
+    /// 不适用后不再触发重活。
+    #[test]
+    fn crosslang_writer_references_are_not_applicable() {
+        let workspace = real_workspace();
+        let plan = build_plan(
+            &files(&[
+                "tools/lfre-crosslang-writer/README.md",
+                "tools/lfre-crosslang-writer/cpp/writer.cpp",
+            ]),
+            &workspace,
+            &registry(),
+            consistent(),
+        );
+        assert!(!plan.full, "{:?}", plan.reasons);
+        assert!(plan.seeds.is_empty());
     }
 
     #[test]
