@@ -1616,8 +1616,8 @@ mod tests {
                 (RejectionCode::InteractionCreatedContact, 877),
                 (RejectionCode::InteractionUnproven, 494),
                 (RejectionCode::InteractionNewOverlap, 308),
-                (RejectionCode::LaneNotEmittable, 125),
-                (RejectionCode::InteractionChangedMeetings, 88),
+                (RejectionCode::LaneNotEmittable, 123),
+                (RejectionCode::InteractionChangedMeetings, 90),
                 (RejectionCode::ConnectionMissing, 25),
                 (RejectionCode::InteractionUnprovenCrossing, 14),
                 (RejectionCode::ConflictPassage, 3),
@@ -1842,24 +1842,24 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_039, 6_307)
+            (1_040, 6_315)
         );
         assert_eq!(
             rejected(&report),
             expected([
                 (RejectionCode::RecoveryExhausted, 566),
-                (RejectionCode::LaneNotEmittable, 372),
+                (RejectionCode::LaneNotEmittable, 371),
                 (RejectionCode::RecoveryBudget, 12),
                 (RejectionCode::CompilerRejected, 2),
                 (RejectionCode::RoadEditingSource, 1),
             ])
         );
         let lanes = &report.lanes;
-        assert_eq!((lanes.checked, lanes.unresolved), (5_623, 0));
+        assert_eq!((lanes.checked, lanes.unresolved), (5_627, 0));
         assert_eq!(
             lanes.deviation_at_least,
             BTreeMap::from([
-                ("50mm", 1_465),
+                ("50mm", 1_468),
                 ("300mm", 378),
                 ("500mm", 267),
                 ("1000mm", 155),
@@ -1869,7 +1869,7 @@ mod tests {
         assert_eq!(lanes.max_deviation_mm, 1_701);
         assert_eq!(lanes.over_limit, Some(267));
         // 新增重叠的来源组被拒，所以这里只能是 0。
-        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_459, 0));
+        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_462, 0));
         assert_eq!(lanes.max_overlap_mm, 0);
 
         // 到达位置的提供情况。已提供的只应增加；没有车道提供到达位置的道路，按报告里的
@@ -1877,7 +1877,7 @@ mod tests {
         let arrivals = &report.arrivals;
         assert_eq!(
             (arrivals.roads, arrivals.positions, arrivals.published),
-            (1_570, 5_174, 5_102)
+            (1_571, 5_176, 5_104)
         );
         assert_eq!(
             (arrivals.roads_without_lane, arrivals.missing.len()),

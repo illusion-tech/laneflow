@@ -102,6 +102,23 @@ fn mapping_samples(points: usize) -> usize {
     points * (16 + 8 * points.next_power_of_two().ilog2() as usize)
 }
 
+/// 一次站位映射的费用。每次映射之前都先扣除。
+fn charge_mapping(points: usize, source: &[Vec3], budget: &mut Budget) -> Option<()> {
+    budget.stage = stage::STATION_MAPPING;
+    budget.take(Resource::Sampling, mapping_samples(points + source.len()))
+}
+
+/// 扣费后核验一份程序的位置资格。合格时返回全部到达切点的站位。
+fn locate(
+    repaired: &RepairedCurve,
+    source: &[Vec3],
+    placement: Placement<'_>,
+    budget: &mut Budget,
+) -> Option<Vec<f64>> {
+    charge_mapping(repaired.program.segments().len() + 1, source, budget)?;
+    (placement.locate)(repaired)
+}
+
 fn reference(points: &[Vec3], clamps: [Option<Vec3>; 2], budget: &mut Budget) -> Option<Reference> {
     budget.stage = "source reference";
     budget.take(Resource::Sampling, points.len() * 4)?;
@@ -192,15 +209,11 @@ fn measure(
         quantized_arc_meters: sink.total_arc_meters,
     };
     // 连续偏差证明已计入沿线和切点费用。仅在实际执行原站位映射时扣费。
-    let mut stations = Vec::new();
-    if strict {
-        budget.stage = stage::STATION_MAPPING;
-        budget.take(
-            Resource::Sampling,
-            mapping_samples(points.len() + source.len()),
-        )?;
-        stations = (placement.locate)(&repaired)?;
-    }
+    let stations = if strict {
+        locate(&repaired, source, placement, budget)?
+    } else {
+        Vec::new()
+    };
     Some(Measured {
         repaired,
         stations,
@@ -424,8 +437,11 @@ fn options(
     budget.stage = "source input";
     let points = &spatial.centerline.points;
     let mut pool = Vec::new();
-    // 已经用掉的资格名额。没有核验的 500 mm 点列为 `None` 时，还没有搜索过。
+    // 补试 500 mm 来源偏差之前已用掉的名额：各构造取得单边资格的候选，加上所选方向档的
+    // 折角搜索核验过的点列，没有取得资格的也算。显式 5° 时先做的那一轮 2° 折角搜索另有
+    // 自己的八个名额，其中没有取得资格的不计入；调整已有候选也不另占名额。
     let mut reviewed = 0;
+    // 没有核验的 500 mm 点列。为 `None` 时，所选方向档的折角还没有搜索过。
     let mut deferred = None;
     let finite = |p: Vec3| p.into_iter().all(|v| (v as f32).is_finite());
     if points.len() >= 2
@@ -443,21 +459,9 @@ fn options(
             .all(|c| finite(c) && c[1] == 0. && (norm(c) - 1.).abs() < 1e-9)
     {
         // 短边搜索的资源耗尽后，独立圆角候选仍使用自己的预算。
-        let short_error = match short_candidates(points, clamps, true) {
-            Ok(candidates) => {
-                pool.extend(candidates.into_iter().filter_map(|seed| {
-                    let stations = (placement.locate)(&seed.repaired)?;
-                    let settled = settle(
-                        &seed,
-                        stations,
-                        points,
-                        clamps,
-                        direction,
-                        placement,
-                        &mut budget,
-                    );
-                    Some(Entry { seed, settled })
-                }));
+        let short_error = match short_entries(points, clamps, placed, &mut budget) {
+            Ok(entries) => {
+                pool = entries;
                 None
             }
             Err(error) => Some(error),
@@ -515,8 +519,8 @@ fn options(
                     placed,
                     mode,
                 );
-                reviewed += filled.reviewed;
                 if searched {
+                    reviewed = filled.reviewed;
                     deferred = Some(filled.deferred);
                 }
             }
@@ -530,16 +534,12 @@ fn options(
             return Err(error);
         }
     }
-    if !pool.is_empty()
-        && (1..=knot::MAX_CUTS).contains(&cuts.len())
-        && let Some(adjusted) = adjust_arrivals(&pool, points, clamps, &cuts, placed, &mut budget)
-    {
-        pool.insert(0, adjusted);
-        pool.truncate(POOL);
-        reviewed += 1;
-    }
     let retry = !pool.is_empty();
-    let mut pool = finish(pool);
+    let adjusted = (retry && (1..=knot::MAX_CUTS).contains(&cuts.len()))
+        .then(|| adjust_arrivals(&pool, points, clamps, &cuts, placed, &mut budget))
+        .flatten();
+    let mut pool: Vec<_> = adjusted.into_iter().chain(finish(pool)).collect();
+    pool.truncate(POOL);
     // 定稿后没有原拟合合格项，才补试 500 mm 来源偏差。额度和资格名额都接着原来的用。
     if let Some(recovery) = shape_recovery.filter(|_| retry && pool.is_empty())
         && let Some(declared) = search::station_source(spatial)
@@ -602,6 +602,26 @@ fn options(
     })
 }
 
+/// 短边搜索的合格候选。搜索用它自己的预算，位置资格和定稿计入这条边的额度。
+fn short_entries(
+    source: &[Vec3],
+    clamps: [Option<Vec3>; 2],
+    (placement, direction): (Placement<'_>, GeometryDirectionProfile),
+    budget: &mut Budget,
+) -> Result<Vec<Entry>> {
+    let found = short_candidates(source, clamps, true)?;
+    Ok(found
+        .into_iter()
+        .filter_map(|seed| {
+            let stations = locate(&seed.repaired, source, placement, budget)?;
+            let settled = settle(
+                &seed, stations, source, clamps, direction, placement, budget,
+            );
+            Some(Entry { seed, settled })
+        })
+        .collect())
+}
+
 /// 候选池里定稿后合格的候选，保持原顺序。
 fn finish(pool: Vec<Entry>) -> Vec<Candidate> {
     pool.into_iter().filter_map(|entry| entry.settled).collect()
@@ -633,11 +653,7 @@ fn settle(
         if let Some(stations) = known.take() {
             return Some(stations);
         }
-        budget.stage = stage::STATION_MAPPING;
-        budget.take(
-            Resource::Sampling,
-            mapping_samples(program.segments().len() + 1 + source.len()),
-        )?;
+        charge_mapping(program.segments().len() + 1, source, budget)?;
         let stations = (placement.stations)(program)?;
         latest = Some(stations.clone());
         Some(stations)
@@ -690,6 +706,8 @@ fn remeasure(
     })
 }
 
+/// 整池都被真实到达切点阻塞时，逐项调整各候选附近的折点。返回首个定稿后合格的候选；
+/// 调整后没有定稿的不算成功，继续试下一种。
 fn adjust_arrivals(
     pool: &[Entry],
     source: &[Vec3],
@@ -697,7 +715,7 @@ fn adjust_arrivals(
     cuts: &[f64],
     placed: (Placement<'_>, GeometryDirectionProfile),
     budget: &mut Budget,
-) -> Option<Entry> {
+) -> Option<Candidate> {
     if cuts.iter().any(|&u| !u.is_finite() || u <= 0. || u >= 1.) {
         return None;
     }
@@ -773,7 +791,7 @@ fn adjust_arrivals(
                     method: RecoveryMethod::ExternalArrival { seed: *seed },
                     station_error_m: 0.,
                 };
-                if let Some(mut entry) = qualify(
+                let entry = qualify(
                     &shape,
                     source,
                     clamps,
@@ -781,12 +799,10 @@ fn adjust_arrivals(
                     budget,
                     placed,
                     (direction, None),
-                ) {
-                    if let Some(settled) = &mut entry.settled {
-                        settled.observation.arrival_knot_edits.clone_from(&edits);
-                    }
-                    entry.seed.observation.arrival_knot_edits = edits;
-                    return Some(entry);
+                );
+                if let Some(mut settled) = entry.and_then(|entry| entry.settled) {
+                    settled.observation.arrival_knot_edits = edits;
+                    return Some(settled);
                 }
             }
         }

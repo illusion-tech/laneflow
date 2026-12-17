@@ -338,7 +338,8 @@ pub(super) fn fill(
         let Some(candidate) = review.candidate(proposal, false, budget) else {
             break;
         };
-        pool.extend(candidate);
+        // 替换原池时只用定稿后合格的项。空池时没有定稿的项也留下，供后面的到达调整使用。
+        pool.extend(candidate.filter(|entry| retained.is_empty() || entry.settled.is_some()));
         if pool.len() == limit || budget.stopped.is_some() {
             break;
         }
@@ -355,8 +356,15 @@ pub(super) fn fill(
             pool,
         );
     }
-    // 同一笛卡尔积：仅用已经独立复核的程序替换，余下槽位按原顺序补齐。
-    pool.extend(retained.into_iter().take(limit - pool.len()));
+    // 同一笛卡尔积：替换后的项数不变，余下槽位按原顺序补齐。先让出没有定稿的项。
+    let mut kept = retained;
+    for _ in 0..pool.len() {
+        let unsettled = kept.iter().rposition(|entry| entry.settled.is_none());
+        if let Some(out) = unsettled.or(kept.len().checked_sub(1)) {
+            kept.remove(out);
+        }
+    }
+    pool.extend(kept);
     filled
 }
 

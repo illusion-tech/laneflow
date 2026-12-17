@@ -1059,8 +1059,8 @@ mod tests {
         assert_eq!(absolute(&now), reverse(&quantized));
         assert!(absolute(&was) - absolute(&now) > 0.009);
 
-        // 到达 15.460 m：候选定稿后切点合法，但离来源比原发射策略的参考更远，全部移出。
-        let (before, after, adjusted) = search(15.460);
+        // 到达 16.420 m：候选定稿后切点合法，但离来源比原发射策略的参考更远，移出。
+        let (before, after, adjusted) = search(16.420);
         assert!(!before.is_empty() && after.is_empty());
         for (candidate, points) in before.iter().zip(&adjusted) {
             let row = report(candidate);
@@ -1154,7 +1154,7 @@ mod tests {
             // 移动后重新核验，仍合格。
             (15.050, Compact5Deg, [1, 1], 1),
             // 移动后离来源比参考更远，移出。
-            (15.460, Compact5Deg, [2, 0], 2),
+            (16.420, Compact5Deg, [1, 0], 1),
             // 移动后的点列在 2° 档不能发射，移出，没有再次映射。
             (15.050, Balanced2Deg, [1, 0], 0),
         ] {
@@ -1212,13 +1212,13 @@ mod tests {
         assert_eq!((retried.len(), relaxed(&retried)), (SLOTS - 2, SLOTS - 2));
         assert!(samples < retried_samples && retried_samples < samples + samples / 10);
 
-        // 严格候选来自相切圆弧，折角还没有搜索过：到达 15.460 m 时定稿移出全部候选，
+        // 严格候选来自相切圆弧，折角还没有搜索过：到达 16.420 m 时定稿移出全部候选，
         // 之后才搜索折角。这条车道上没有合格的 500 mm 候选。
         let source = lane_with_two_close_corners();
         let run = |at, mode| settled_pool(&source, at, direction, mode, &passes);
-        let (strict, samples) = run(15.460, (false, true));
+        let (strict, samples) = run(16.420, (false, true));
         assert!(strict.is_empty());
-        let (retried, retried_samples) = run(15.460, (true, true));
+        let (retried, retried_samples) = run(16.420, (true, true));
         assert!(retried.is_empty() && retried_samples > 2 * samples);
 
         // 定稿后仍有严格候选时不补试。
