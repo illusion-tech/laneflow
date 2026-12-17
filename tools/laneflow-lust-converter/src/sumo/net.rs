@@ -190,52 +190,45 @@ pub struct SumoTlPhase {
 }
 
 impl SumoNetwork {
-    /// 把来源网络裁到所给路口：保留它们的进出道路、内部车道、内部结点、连接和请求行，
-    /// 其余删去。
+    /// 裁到所给路口的来源网络：只含它们的进出道路、内部车道、内部结点、连接和请求行，
+    /// 各行保持原来的顺序。信号程序不裁剪。
     ///
     /// 用于逐来源组核查和局部试编。裁剪后的网络缺少外围路口，边界上的车道只有一端
     /// 带着连接，所以结果只用于核查，不能替代整网转换。
-    pub(crate) fn retain_junction_owners(&mut self, owners: &[&str]) {
+    pub(crate) fn for_junction_owners(&self, owners: &[&str]) -> Self {
         use std::collections::HashSet;
 
-        let incoming: HashSet<_> = self
-            .edges
-            .iter()
-            .filter(|edge| {
-                edge.to_junction_id
-                    .as_deref()
-                    .is_some_and(|id| owners.contains(&id))
-            })
-            .map(|edge| edge.id.clone())
-            .collect();
-        let outgoing: HashSet<_> = self
-            .edges
-            .iter()
-            .filter(|edge| {
-                edge.from_junction_id
-                    .as_deref()
-                    .is_some_and(|id| owners.contains(&id))
-            })
-            .map(|edge| edge.id.clone())
-            .collect();
-        let internal: HashSet<_> = self
-            .edges
-            .iter()
-            .filter(|edge| edge.function_internal)
-            .map(|edge| edge.id.clone())
-            .collect();
-        self.connections.retain(|connection| {
-            outgoing.contains(&connection.to_edge_id)
-                && (incoming.contains(&connection.from_edge_id)
-                    || internal.contains(&connection.from_edge_id))
-        });
-        let through: HashSet<_> = self
+        let owned = |id: &Option<String>| id.as_deref().is_some_and(|id| owners.contains(&id));
+        let mut incoming = HashSet::new();
+        let mut outgoing = HashSet::new();
+        let mut internal = HashSet::new();
+        for edge in &self.edges {
+            let id = edge.id.as_str();
+            if owned(&edge.to_junction_id) {
+                incoming.insert(id);
+            }
+            if owned(&edge.from_junction_id) {
+                outgoing.insert(id);
+            }
+            if edge.function_internal {
+                internal.insert(id);
+            }
+        }
+        let connections: Vec<_> = self
             .connections
+            .iter()
+            .filter(|connection| {
+                let from = connection.from_edge_id.as_str();
+                outgoing.contains(connection.to_edge_id.as_str())
+                    && (incoming.contains(from) || internal.contains(from))
+            })
+            .cloned()
+            .collect();
+        let through: HashSet<_> = connections
             .iter()
             .map(|connection| connection.from_edge_id.as_str())
             .collect();
-        let via: HashSet<_> = self
-            .connections
+        let via: HashSet<_> = connections
             .iter()
             .flat_map(|connection| connection.via_lane_ids.iter().map(String::as_str))
             .collect();
@@ -243,29 +236,52 @@ impl SumoNetwork {
             .lanes
             .iter()
             .filter(|lane| via.contains(lane.id.as_str()))
-            .map(|lane| lane.edge_id.clone())
+            .map(|lane| lane.edge_id.as_str())
             .collect();
-        self.edges.retain(|edge| {
-            incoming.contains(&edge.id)
-                || outgoing.contains(&edge.id)
-                || through.contains(edge.id.as_str())
-                || via_edges.contains(&edge.id)
-        });
-        let edges: HashSet<_> = self.edges.iter().map(|edge| edge.id.as_str()).collect();
-        self.lanes
-            .retain(|lane| edges.contains(lane.edge_id.as_str()));
+        let kept = |id: &str| {
+            incoming.contains(id)
+                || outgoing.contains(id)
+                || through.contains(id)
+                || via_edges.contains(id)
+        };
+        let edges: Vec<_> = self
+            .edges
+            .iter()
+            .filter(|edge| kept(&edge.id))
+            .cloned()
+            .collect();
+        let edge_ids: HashSet<_> = edges.iter().map(|edge| edge.id.as_str()).collect();
+        let lanes: Vec<_> = self
+            .lanes
+            .iter()
+            .filter(|lane| edge_ids.contains(lane.edge_id.as_str()))
+            .cloned()
+            .collect();
         // 内部结点与它所在的内部车道同名，随车道保留。它带着续行控制的声明，
         // 少了它，裁剪后重新绑定的续行证据会与整网不同。
-        let helpers: HashSet<_> = self
-            .lanes
+        let helpers: HashSet<_> = lanes
             .iter()
             .filter(|lane| lane.function_internal)
             .map(|lane| lane.id.as_str())
             .collect();
-        self.junctions.retain(|junction| {
-            owners.contains(&junction.id.as_str())
-                || (junction.junction_type == "internal" && helpers.contains(junction.id.as_str()))
-        });
+        let junctions = self
+            .junctions
+            .iter()
+            .filter(|junction| {
+                owners.contains(&junction.id.as_str())
+                    || (junction.junction_type == "internal"
+                        && helpers.contains(junction.id.as_str()))
+            })
+            .cloned()
+            .collect();
+        Self {
+            location: self.location.clone(),
+            edges,
+            lanes,
+            junctions,
+            connections,
+            tl_logics: self.tl_logics.clone(),
+        }
     }
 
     /// Count external (non-internal) lanes.
