@@ -50,7 +50,7 @@ jobs:
 
       # 过滤器与 ci.yml 的 rust 过滤器同口径，宁可多跑不少跑；`.github/workflows/**`
       # 同时覆盖 actions 语言的扫描对象；`fuzz/**` 不在 workspace，但 CodeQL 的
-      # rust 库按仓库全部 Rust 文件构建，fuzz 独立包仍在扫描范围内（#1284 评审）；
+      # rust 库按仓库全部非测试 Rust 文件构建，fuzz 独立包仍在扫描范围内（#1284 评审）；
       # `tools/**` 与 `xtask/**` 精确到 Rust 文件：工具文档与 xtask 数据不改变
       # rust 库扫描集（#1293、#1298、#1459）。
       - name: Detect CodeQL-applicable path changes
@@ -107,12 +107,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # 配置文件只排除测试类路径，查询套件不变（security-scanning.md §2.1，#1781）。
+      # 路径检测过滤器不变：只改测试类路径的 PR 照常走到这里。
       - name: Initialize CodeQL
         if: needs.changes.outputs.analyze == 'true'
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           build-mode: ${{ matrix.build-mode }}
           languages: ${{ matrix.language }}
+          config-file: ./.github/codeql/config.yml
 
       - name: Analyze
         if: needs.changes.outputs.analyze == 'true'

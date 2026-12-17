@@ -3,11 +3,11 @@ schema_version = 1
 id = "governance-security-scanning"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-14"
+revised_date = "2026-12-18"
 summary = "规定安全扫描的期望配置与发布边界。"
 scope = "LaneFlow 仓库的 Code Scanning、Secret Scanning、Dependabot 状态审计与公开发布阻断"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/451", "https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/88"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/451", "https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/88", "https://github.com/illusion-tech/laneflow/issues/1779", "https://github.com/illusion-tech/laneflow/issues/1781"]
 +++
 
 # 安全扫描基线
@@ -15,7 +15,7 @@ issues = ["https://github.com/illusion-tech/laneflow/issues/451", "https://githu
 <a id="applicability"></a>
 ## 适用边界与依据
 
-关联 Issue： `#88`、`#56`、`#451`
+关联 Issue： `#88`、`#56`、`#451`、`#1779`、`#1781`
 
 ## 1. 目标
 
@@ -39,6 +39,16 @@ setup identity。冻结配置为：
 
 - 显式分析 `actions` 与 `rust`，使用 `default` query suite、GitHub-hosted Ubuntu runner 和
   `none` build mode。
+- init 步骤带 `config-file: ./.github/codeql/config.yml`（#1781）：不指定查询套件，仍为
+  `default`；`paths-ignore` 把测试类路径排除出分析——`**/tests/**`（含包根下的集成
+  测试目录）与 `**/tests.rs`。依据是 #1779 的对照测量：排除测试类路径后 `Analyze`
+  步骤中位耗时少约两成，SARIF 结果与基线逐条相同；基线的全部结果都在
+  `tools/laneflow-lust-converter`，已按误报处置。这两条模式只匹配测试代码：集成测试
+  目录、Cargo 测试目标的根文件、只经 `#[cfg(test)]` 引入的模块，落地时逐个核对并记在
+  #1781。按文件名后缀排除的 `**/*_tests.rs` 不采用：它只多占 Rust 源码字节的 2%，
+  却会带走名字像测试的生产模块。再排除 `tools/**`、`xtask/**`、`fuzz/**` 会丢掉基线
+  的唯一结果，同样不在基线内。路径检测过滤器不随之收窄：只改测试类路径的 PR 照常
+  触发分析。
 - workflow 覆盖 targeting `main` 的 `pull_request`、`main` 的 `push`、每周调度、手工
   dispatch 和 `merge_group/checks_requested`；矩阵检查名称固定为 `Analyze (actions)` 与
   `Analyze (rust)`。PR 与 `merge_group` 上按累计差异做适用源代码路径检测（#1283）：
@@ -56,7 +66,7 @@ setup identity。冻结配置为：
   job 承载（命令检查加 toolchain_pinning / doc_checks 模块级测试，#1459）。
   `crates/**`、`examples/**` 维持目录级：crate README 被 lib.rs 嵌入进
   doctest，examples 的 config/data 被工具测试嵌入。另含 `fuzz/**`（CodeQL 的
-  rust 库按仓库全部 Rust 文件构建，fuzz 独立包不在 workspace 但在扫描范围内）。
+  rust 库按仓库全部非测试 Rust 文件构建，fuzz 独立包不在 workspace 但在扫描范围内）。
   过滤器是枚举输入的白名单，宁可多跑不少跑；但未列入清单的路径**不会**自动
   回退到全量——路径检测成功而无匹配时，重型检查照常跳过。目录级条目
   （crates/examples）内的未知新输入由目录通配兜底触发全量；`**/tests/**` 与
