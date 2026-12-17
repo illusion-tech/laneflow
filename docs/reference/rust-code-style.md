@@ -3,8 +3,8 @@ schema_version = 1
 id = "reference-rust-code-style"
 kind = "reference"
 status = "active"
-revised_date = "2026-09-16"
-summary = "规定 Rust 可读性、注释与契约文档约定。"
+revised_date = "2026-12-18"
+summary = "规定 Rust 可读性、注释、契约文档与浮点数学函数约定。"
 scope = "LaneFlow workspace 中的 Rust 源码、测试、基准和治理工具"
 +++
 
@@ -12,7 +12,7 @@ scope = "LaneFlow workspace 中的 Rust 源码、测试、基准和治理工具"
 
 ## 1. 目标
 
-本文记录 `rustfmt` 无法表达、但需要在 LaneFlow 中保持一致的 Rust 可读性约定。通用格式仍以 `rustfmt` 和 Clippy 为基础；本文件只补充仓库级规则，不替代 Rust 语言或工具链规范。
+本文记录 `rustfmt` 无法表达、但需要在 LaneFlow 中保持一致的 Rust 可读性约定，以及浮点数学函数的选用规则。通用格式仍以 `rustfmt` 和 Clippy 为基础；本文件只补充仓库级规则，不替代 Rust 语言或工具链规范。
 
 ### 1.1 外部审阅参考
 
@@ -146,7 +146,36 @@ borrowed reference 重复统计目标对象。拥有 `Vec`、`String`、`IndexMa
 owner 的场景应在可稳定判断时断言为零。常规 PR 运行 complete retained-memory
 smoke，一万/十万 matrix 继续作为对应 Delivery/G3 的显式验证。
 
-## 7. 工具与执行
+<a id="floating-point-math-functions"></a>
+## 7. 浮点数学函数
+
+三角函数、反三角函数、双曲函数、指数、对数、幂、立方根和 `hypot` 一律使用 `libm` crate，
+不调用标准库 `f32` / `f64` 的同名方法。标准库把这些方法交给各系统的数学库，同一输入的末位
+可以不同；末位差异经排序、去重或阈值比较放大后，同一来源在两个系统上会产生不同的结果。
+契约见 [数值表示与精度][numeric-determinism]。
+
+| 需要的运算 | 写法 |
+| --- | --- |
+| `f64` 的上述函数 | `libm::sin(x)`、`libm::atan2(y, x)`、`libm::hypot(x, y)` 等；同时要正弦和余弦时用 `libm::sincos(x)` |
+| `f32` 的上述函数，`hypot` 除外 | 带 `f` 后缀的版本，例如 `libm::sinf(x)` |
+| `f32` 的 `hypot` | `libm::hypot(f64::from(x), f64::from(y)) as f32` |
+| 指数为常数的整数幂 | 写成乘法，例如 `x * x`；测试中的对照公式可以用 `libm::pow` |
+| 2 的整数幂 | `libm::ldexp(1.0, n)` |
+| 指数为变量的幂 | `libm::pow(x, y)` |
+
+不使用 `libm::hypotf`：它先把平方和收窄到 `f32` 再开方，末位与编译器发布的弦长不同。
+
+四则运算、`sqrt`、`mul_add`、取整、`abs`、`to_radians` 和 `to_degrees` 的结果由 IEEE 754
+运算唯一确定，继续使用标准库。`mul_add` 只舍入一次，与先乘后加的结果不同，两者不得互相替换。
+
+规则适用于工作区内的生产代码、测试、基准和示例，由仓库根的 `clippy.toml` 通过
+`disallowed_methods` 检查。引擎数学库（如 `bevy_math`）的内部实现不在此限，其结果只用于
+画面表现，不得写回交通状态或静态制品。
+
+`libm` 的版本由 `Cargo.lock` 固定。升级 `libm` 可能改变编译器和转换器输出的末位，须作为
+单独的变更提交，并复测受影响制品的基线。
+
+## 8. 工具与执行
 
 - `rustfmt` 不负责统一数字分组，不能把 `cargo fmt` 通过解释为本规则已经满足。
 - Clippy 的 `clippy::unreadable_literal` 可以发现部分较长字面量，但不覆盖本规则关注的四位数 `1000`，只能作为补充检查。
@@ -159,7 +188,7 @@ smoke，一万/十万 matrix 继续作为对应 Delivery/G3 的显式验证。
 
 Rust 对数字字面量下划线的语言语义见 [Rust Reference: Literal expressions][rust-literal-expr]；Clippy 补充检查见 [`unreadable_literal`][clippy-unreadable-literal]。
 
-## 8. Review 检查
+## 9. Review 检查
 
 Review Rust 变更时：
 
@@ -176,6 +205,7 @@ Review Rust 变更时：
    `Result` 无关）；对新增 `#[must_use]` 公开返回类型核对其义务在包装层未丢失
    （见 5.3）。
 
+[numeric-determinism]: ../design/numeric-representation.md#determinism-and-errors
 [rust-api-guidelines]: https://rust-lang.github.io/api-guidelines/
 [rust-patterns]: https://rust-unofficial.github.io/patterns/intro.html
 [rust-design-principles]: https://rust-unofficial.github.io/patterns/additional_resources/design-principles.html
