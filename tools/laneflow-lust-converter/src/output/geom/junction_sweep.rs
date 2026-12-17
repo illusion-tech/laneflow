@@ -9,6 +9,8 @@ use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 type Point = [f64; 2];
 
 const GUARD: f64 = 1.0e-8;
+/// 判定边界离车身足够远、不必逐段求距离时留出的余量。
+const FAR_EDGE_SLACK_METERS: f64 = 1.0e-3;
 /// 越出记录中轮廓取样点的最大间距。
 const EXCURSION_OUTLINE_STEP_METERS: f64 = 0.25;
 /// 小于该距离的越出视为面与面接缝处的数值误差。
@@ -61,8 +63,31 @@ impl SampledExcursion {
 /// 路面的外边界只依赖原始面。准备后可以在同一机动的候选和车型之间复用。
 pub(crate) struct SweepSurface<'a> {
     rings: &'a [Vec<Point>],
-    boundary: Vec<(Point, Point)>,
+    boundary: Vec<BoundaryEdge>,
     ring_edges: usize,
+}
+
+/// 外边界的一条边，连同包住它的圆。
+struct BoundaryEdge {
+    ends: (Point, Point),
+    middle: Point,
+    radius: f64,
+}
+
+impl BoundaryEdge {
+    fn new(ends: (Point, Point)) -> Self {
+        let (a, b) = ends;
+        Self {
+            ends,
+            middle: scale(add(a, b), 0.5),
+            radius: norm(sub(b, a)) * 0.5,
+        }
+    }
+
+    /// 整条边到 `center` 的距离是否都大于 `reach`。余量远大于坐标的舍入误差。
+    fn beyond(&self, center: Point, reach: f64) -> bool {
+        norm(sub(center, self.middle)) > reach + self.radius + FAR_EDGE_SLACK_METERS
+    }
 }
 
 impl<'a> SweepSurface<'a> {
@@ -80,7 +105,10 @@ impl<'a> SweepSurface<'a> {
         }
         Ok(Self {
             rings,
-            boundary: exposed_edges(rings, work)?,
+            boundary: exposed_edges(rings, work)?
+                .into_iter()
+                .map(BoundaryEdge::new)
+                .collect(),
             ring_edges: rings.iter().map(Vec::len).sum(),
         })
     }
@@ -459,7 +487,13 @@ impl<'a> SweepSurface<'a> {
             dot(relative, pose.forward).abs() <= half_length + GUARD
                 && dot(relative, pose.left).abs() <= half_width + GUARD
         };
-        for &(a, b) in &self.boundary {
+        let reach = half_length.hypot(half_width) + pose.motion;
+        for edge in &self.boundary {
+            // 额度已按全部边界扣除。够不到车身的边既不在车身内，也不会与周长接触。
+            if edge.beyond(pose.center, reach) {
+                continue;
+            }
+            let (a, b) = edge.ends;
             // 外部边界整体落入车身的反例不一定会与车身周长相交。
             if in_body(a) || in_body(b) {
                 return Ok(false);
@@ -1305,6 +1339,31 @@ mod tests {
             surface.certify_candidate_chords(&chord, CAR, 4_500, &mut work),
             Err(SweepRejection::Unproven)
         );
+    }
+
+    /// 判为够不到的边界，逐段求得的距离都大于所给范围；贴着范围的边界不跳过。
+    #[test]
+    fn a_skipped_boundary_edge_is_out_of_reach() {
+        let mut skipped = 0;
+        for n in 0..2_000 {
+            let t = f64::from(n);
+            let center = [7_000.0 + 9.0 * (t * 0.7).sin(), -3_000.0 + 9.0 * t.cos()];
+            let a = [
+                7_000.0 + 14.0 * (t * 1.3).cos(),
+                -3_000.0 + 11.0 * (t * 2.1).sin(),
+            ];
+            let length = 6.0 * (t * 0.37).sin().abs();
+            let b = add(a, [length * (t * 0.9).cos(), length * (t * 0.9).sin()]);
+            let edge = BoundaryEdge::new((a, b));
+            let distance = point_segment_distance(center, a, b);
+            let reach = 2.5 + 2.0 * (t * 0.11).sin();
+            if edge.beyond(center, reach) {
+                skipped += 1;
+                assert!(distance > reach, "case {n}: {distance} {reach}");
+            }
+            assert!(!edge.beyond(center, distance), "case {n}");
+        }
+        assert!((500..2_000).contains(&skipped), "{skipped}");
     }
 
     #[test]
