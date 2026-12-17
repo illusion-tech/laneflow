@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-numeric-representation"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-26"
+revised_date = "2026-12-18"
 summary = "定义编制、交通与空间数值表示的分层。"
 scope = "数值分层、误差预算、compiler 前端几何正本，以及已提交整数毫米合同"
 applicability = "#applicability"
@@ -120,6 +120,7 @@ route 总长、制动距离、候选行程、硬投影加速度和查询视距�
 - subdivision acceptance 与最终 canonical direction 检查把已量化的 `f32` 弦端点经 `promote_point` 无损提升回 `f64` 后做 distance/direction test（ADR 0022 246–280），保证判定阈值与 authoring numeric freeze 共享同一 binary64 `cos²`；这不授权在 road-editing analytic 子表示之外使用 `f32` 正本或未受检窄化。
 - corridor station 端点（`s0/s1`）与宽度端点（`w_i`）从 wire 到有类型抽象语法树（typed AST）全程保持 `f64`（ADR 0022 166–190）；offset 求值 `O(t) = B(t) + d(s(t))·L(t)` 在 `f64` 完成后才经 `quantize_point` 量化，不在 offset 中间量提前窄化。
 
+<a id="determinism-and-errors"></a>
 ## 5. 确定性与错误语义
 
 精度变更不得降低以下现有保证：
@@ -132,7 +133,13 @@ route 总长、制动距离、候选行程、硬投影加速度和查询视距�
 - 车辆/事件/更新顺序不依赖哈希迭代或浮点排序不稳定性；
 - 边界、约束和投影的离散决策有明确且领域化的容差。
 
-跨平台位级确定性不属于当前承诺。若数值表示改变事件、edge 跨越、前车或约束决策，即使最终位置误差很小，也视为行为差异，必须单独解释或阻断。
+编译器、转换器和生成器的输出不得依赖运行它们的系统：相同来源、配置和工具版本在受支持的
+系统上产生逐字节相同的可移植制品（ADR 0020）。标准库的三角、指数、对数、幂和 `hypot` 方法
+由各系统的数学库实现，同一输入的末位可以不同，因此全工作区统一使用 `libm` crate 的纯 Rust
+实现。具体写法、例外和静态检查见 [Rust 代码风格][rust-math-functions] 第 7 节。ADR 0022 对
+回旋曲线求值规定的多项式和运算次序不变。
+
+运行时的跨平台位级确定性不属于当前承诺，统一数学函数实现不扩大这项承诺。若数值表示改变事件、edge 跨越、前车或约束决策，即使最终位置误差很小，也视为行为差异，必须单独解释或阻断。
 
 ## 6. 跨层转换边界
 
@@ -175,6 +182,7 @@ Traffic Runtime 标量、接受范围、舍入、诊断或线格式规范化的�
 [godot-vector3]: https://docs.godotengine.org/en/stable/classes/class_vector3.html
 [three-vector3]: https://threejs.org/docs/pages/Vector3.html
 [babylon-vector3]: https://doc.babylonjs.com/typedoc/classes/BABYLON.Vector3
+[rust-math-functions]: ../reference/rust-code-style.md#floating-point-math-functions
 [profile-geometry-format]: portable-canonical-artifact.md#vehicle-profile-geometry-format
 
 [shared-station]: cross-section-stationing-and-lateral-geometry.md

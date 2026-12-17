@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-17"
+revised_date = "2026-12-18"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
@@ -456,6 +456,11 @@ DUE 记录单独编译，来源位置为 51,235 毫米。使用来源车型 `pas
 仍由 #806 验收。[设计任务][lust-arrival-issue] · [生产实现][lust-arrival-implementation]
 
 ### 3.2 Spatial geometry
+
+转换中的三角函数、反三角函数、指数、幂和 `hypot` 使用 `libm`，规则见
+[数值表示与精度][numeric-determinism]。候选按拟合分数排名、去重，末位差异足以改变入选的
+候选，所以同一来源和配置在 Windows 与 Linux 上的逐来源组结果、拒绝信息和制品字节都须相同，
+基线不按系统分别记录。
 
 - external 与 internal lane 的 `shape` 都生成对应 LaneEdge 的 Spatial centerline；
 - source shape 坐标、`netOffset` 与 `convBoundary` 的 lexical decimal 都按精确
@@ -1900,6 +1905,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [sumo-026-arrival]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSBaseVehicle.cpp#L312-L338
 [sumo-026-arrived]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSVehicle.cpp#L526-L531
 [sumo-026-lane-position]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSLane.h#L296-L315
+[numeric-determinism]: numeric-representation.md#determinism-and-errors
 [lust-arrival-issue]: https://github.com/illusion-tech/laneflow/issues/1655
 [lust-arrival-implementation]: https://github.com/illusion-tech/laneflow/issues/1658
 [lust-arrival-cuts]: #lust-arrival-cuts

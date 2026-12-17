@@ -122,6 +122,8 @@ description: 指导 LaneFlow 的 AI Agent 实现工作。适用于功能实现�
   Delay）换吞吐；Adapter LOD 和多世界吞吐也不能冒充 Traffic Runtime 保真度或
   单世界扩展。
 - Rust 数字字面量等仓库级可读性规则只应用于本次触及范围；历史格式问题应单独跟踪。
+- 三角、指数、对数、幂和 `hypot` 等浮点数学函数使用 `libm`，不调用标准库的同名方法；写法与例外
+  见 `docs/reference/rust-code-style.md` §7，由仓库根的 `clippy.toml` 检查。
 - 注释按功能分层（`docs/reference/rust-code-style.md` §5）：注释只写代码无法自表达
   的契约（不变量、失败语义、成本、治理锚点），可进类型或属性的不得降级为注释；
   新增公开可失败 API 必须带 `# Errors`，存在 panic 路径的公开 API 加 `# Panics`

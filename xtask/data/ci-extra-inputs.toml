@@ -43,6 +43,7 @@ full = [
     ".cargo/**",
     "rust-toolchain*",
     "deny.toml",
+    "clippy.toml",
     ".config/nextest.toml",
     ".github/workflows/**",
     ".github/actions/**",
