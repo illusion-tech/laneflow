@@ -243,8 +243,9 @@ impl JunctionInput<'_> {
             .map(|(path, reason)| (path, Err(reason)))
             .collect();
         for &path in path_ids {
-            if let Some(replacement) = plan.replacements.iter().find(|row| row.path_id == path) {
-                rows.insert(path, Ok(ConnectionShape::measure(&replacement.points)));
+            let found = plan.replacements.iter().zip(&plan.shapes);
+            if let Some((_, &shape)) = found.into_iter().find(|(row, _)| row.path_id == path) {
+                rows.insert(path, Ok(shape));
             }
         }
         Ok(rows)
