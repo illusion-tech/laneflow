@@ -174,10 +174,8 @@ fn run() -> Result<(), String> {
                 }
             }
             let report = assess_groups(&path, options).map_err(|e| e.to_string())?;
-            let mut output = io::BufWriter::new(io::stdout().lock());
-            serde_json::to_writer(&mut output, &report).map_err(|e| e.to_string())?;
-            writeln!(output)
-                .and_then(|()| output.flush())
+            report
+                .write_json(io::BufWriter::new(io::stdout().lock()))
                 .map_err(|e| e.to_string())?;
             if let Some(total) = report.partial_of() {
                 eprintln!(
