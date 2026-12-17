@@ -1,19 +1,20 @@
 //! 按来源机动与车道核对最终制品的空间关系。
 
-mod fixed_external;
-mod merge;
 mod pair;
 
-pub(crate) use fixed_external::FixedExternalContact;
-
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::{
     CheckFault, Result,
-    output::proximity::{Lane, MeetingKind},
+    output::{
+        clearance::{BODY_CONTACT_METERS, may_touch},
+        proximity::Lane,
+    },
 };
-pub(super) use pair::PairRejection;
-use pair::{PairTopology, compare_pair};
+use pair::compare_lanes;
+
+use super::junction_exclusions::{PairRelation, ProtectedPairs};
+use crate::output::model::ManeuverPath;
 
 pub(super) use trace::SourceTraceSet;
 mod trace;
@@ -87,7 +88,6 @@ struct InteractionTrace<'a> {
     start: Attachment<'a>,
     end: Attachment<'a>,
     source: TraceGeometry,
-    welded_source: Option<TraceGeometry>,
     published: TraceGeometry,
 }
 
@@ -140,11 +140,6 @@ impl<'a> InteractionTrace<'a> {
             maneuver: true,
             start: (&maneuver.entry_lane_id, LaneEnd::Tail),
             end: (&maneuver.exit_lane_id, LaneEnd::Head),
-            welded_source: maneuver
-                .welded_source_connector
-                .as_ref()
-                .map(|edges| TraceGeometry::new(id, edges))
-                .transpose()?,
             source,
             published: TraceGeometry::new(id, &maneuver.published_connector)?,
         })
@@ -167,7 +162,6 @@ impl<'a> InteractionTrace<'a> {
             start: (id, LaneEnd::Head),
             end: (id, LaneEnd::Tail),
             source: TraceGeometry::new(id, std::slice::from_ref(&lane.source))?,
-            welded_source: None,
             published: TraceGeometry::new(id, &lane.published)?,
         })
     }
@@ -188,24 +182,11 @@ impl<'a> InteractionTrace<'a> {
         })
     }
 
-    fn source_for(&self, peer: &Self) -> &TraceGeometry {
-        let own_entry = peer.id == self.start.0 && peer.end == self.start;
-        let own_exit = peer.id == self.end.0 && self.end == peer.start;
-        if self.maneuver
-            && !peer.maneuver
-            && own_entry != own_exit
-            && let Some(welded) = &self.welded_source
-        {
-            return welded;
-        }
-        &self.source
-    }
-
-    fn lane<'b>(&'b self, source: &'b TraceGeometry) -> Lane<'b> {
+    fn lane(&self) -> Lane<'_> {
         Lane {
-            source: &source.points,
+            source: &self.source.points,
             published: &self.published.points,
-            width_m: source.width,
+            width_m: self.source.width,
         }
     }
 
@@ -226,43 +207,16 @@ impl<'a> InteractionTrace<'a> {
     }
 }
 
-#[derive(Debug)]
-pub(super) enum ReadbackRejection {
-    Invalid(crate::Error),
-    Pair {
-        lanes: [String; 2],
-        reason: PairRejection,
-        fixed_external: Option<Box<FixedExternalContact>>,
-        merge: Option<Box<merge::MergeRetry>>,
-        fork: Option<Box<super::junction_regeneration::fork::ForkRetry>>,
-    },
-}
-
-impl From<crate::Error> for ReadbackRejection {
-    fn from(error: crate::Error) -> Self {
-        Self::Invalid(error)
-    }
-}
-
-impl From<ReadbackRejection> for crate::Error {
-    fn from(error: ReadbackRejection) -> Self {
-        match error {
-            ReadbackRejection::Invalid(error) => error,
-            ReadbackRejection::Pair {
-                lanes: [left, right],
-                reason,
-                ..
-            } => CheckFault::PairRejected
-                .at([&left, &right], format!("{left:?} / {right:?}: {reason:?}"))
-                .rejected(reason.code(), [left, right]),
-        }
-    }
-}
-
+/// 按来源关系分三类核对读回的空间关系：
+///
+/// - 外部车道之间比较路幅接触，既有接触不得加深或外扩，也不得新增接触；
+/// - 连接与不属于它的外部车道，中心距不得新小于车身接触距离；
+/// - 两条连接的中心距小于车身接触距离时，须已有通行保护。
 pub(super) fn verify(
     traces: &trace::InteractionTraces,
-    yield_pairs: &[(String, String)],
-) -> std::result::Result<(), ReadbackRejection> {
+    paths: &[ManeuverPath],
+    protected: &ProtectedPairs,
+) -> Result<()> {
     let mut rows = Vec::with_capacity(traces.maneuvers.len() + traces.externals.len());
     for (id, maneuver) in &traces.maneuvers {
         for lane_id in [&maneuver.entry_lane_id, &maneuver.exit_lane_id] {
@@ -275,8 +229,7 @@ pub(super) fn verify(
                     CheckFault::ReadbackIncomplete,
                     id,
                     &format!("missing external use on {lane_id:?}"),
-                )
-                .into());
+                ));
             }
         }
         rows.push(InteractionTrace::from_maneuver(id, maneuver)?);
@@ -299,14 +252,12 @@ pub(super) fn verify(
                     CheckFault::AttachmentMismatch,
                     row.id,
                     &format!("source or published attachment does not match {end:?}"),
-                )
-                .into());
+                ));
             }
         }
     }
-    // 仅实际发射并复核过让行通道的源机动对有横穿资格。
-    let controlled: BTreeSet<_> = yield_pairs.iter().map(|(a, b)| ordered_ids(a, b)).collect();
-    let mut contacts = vec![Vec::new(); rows.len()];
+    let paths: BTreeMap<_, _> = paths.iter().map(|path| (path.id.as_str(), path)).collect();
+    let related = RelatedLanes::collect(traces);
     let mut row_work = vec![WORK_LIMIT; rows.len()];
     for (row, work) in rows.iter().zip(&mut row_work) {
         if row.maneuver {
@@ -333,119 +284,118 @@ pub(super) fn verify(
     visit_neighbor_pairs(&bounds, &mut index_work, |a, b| {
         let left = &rows[a];
         let right = &rows[b];
-        let source = [left.source_for(right), right.source_for(left)];
-        if [source[0], &left.published, source[1], &right.published]
-            .into_iter()
-            .any(|shape| !shape.uniform_width)
-        {
-            return Err(CheckFault::PiecewiseWidthUnsupported
-                .at(
-                    [left.id, right.id],
-                    format!(
-                        "{:?} / {:?}: piecewise lane width requires a contact comparison",
-                        left.id, right.id,
-                    ),
-                )
-                .into());
-        }
-        let allowance = row_work[a].min(row_work[b]);
-        let mut work = allowance;
-        let shared_approach_chords = if left.maneuver
-            && right.maneuver
-            && left.start == right.start
-            && left.end != right.end
-        {
-            shared_approach_chords(&traces.maneuvers[left.id], &traces.maneuvers[right.id])
-        } else {
-            [0; 2]
-        };
-        let topology = PairTopology {
-            shared_start: left.start == right.start,
-            shared_end: left.end == right.end,
-            a_then_b: left.end == right.start,
-            b_then_a: right.end == left.start,
-            source_conflict: left.maneuver
-                && right.maneuver
-                && controlled.contains(&ordered_ids(left.id, right.id)),
-            shared_approach_chords,
-        };
-        let events = compare_pair(
-            left.lane(source[0]),
-            right.lane(source[1]),
-            [left.published.width, right.published.width],
-            topology,
-            &mut work,
-        )
-        .map_err(|reason| ReadbackRejection::Pair {
-            lanes: [left.id.to_owned(), right.id.to_owned()],
-            reason,
-            fixed_external: if reason
-                == PairRejection::Geometry(crate::output::proximity::Rejection::CreatedContact)
-            {
-                FixedExternalContact::from_readback(traces, left, right).map(Box::new)
-            } else {
-                None
-            },
-            merge: merge::MergeRetry::from_readback([left, right], source, topology, reason)
-                .map(Box::new),
-            fork: None,
-        })?;
-        let used = allowance - work;
-        row_work[a] -= used;
-        row_work[b] -= used;
-        for event in events
-            .into_iter()
-            .filter(|event| event.kind == MeetingKind::Crossing)
-        {
-            for (axis, row, peer) in [(0, a, b), (1, b, a)] {
-                contacts[row].push(OrderAnchor {
-                    peer,
-                    source: event.source[axis],
-                    published: event.published[axis],
-                    source_error: event.source_error[axis],
-                    published_error: event.published_error[axis],
-                });
+        match (left.maneuver, right.maneuver) {
+            (true, true) => {
+                let pair = [left, right].map(|row| paths[row.id]);
+                if PairRelation::between(pair[0], pair[1]) == PairRelation::Independent
+                    && !protected.contains(left.id, right.id)
+                    && may_touch(&left.published.points, &right.published.points)
+                {
+                    return Err(CheckFault::PairUnprotected.at(
+                        [left.id, right.id],
+                        format!(
+                            "{:?} / {:?}: connections may touch without a source conflict or an exclusion",
+                            left.id, right.id,
+                        ),
+                    ));
+                }
+                Ok(())
+            }
+            (false, false) => compare_externals([left, right], [a, b], &mut row_work),
+            (maneuver, _) => {
+                let (connection, lane) = if maneuver {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                if !related.contains(connection, lane.id)
+                    && may_touch(&connection.published.points, &lane.published.points)
+                    && !may_touch(&connection.source.points, &lane.source.points)
+                {
+                    return Err(CheckFault::ConnectionNearLane.at(
+                        [connection.id, lane.id],
+                        format!(
+                            "{:?} / {:?}: connection newly comes close enough to touch the lane",
+                            connection.id, lane.id,
+                        ),
+                    ));
+                }
+                Ok(())
             }
         }
-        Ok::<_, ReadbackRejection>(())
+    })
+}
+
+/// 进出车道，以及同一入口分出、同一出口汇入的其他机动的进出车道。
+struct RelatedLanes<'a> {
+    exits: BTreeMap<&'a str, Vec<&'a str>>,
+    entries: BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> RelatedLanes<'a> {
+    fn collect(traces: &'a trace::InteractionTraces) -> Self {
+        let mut exits = BTreeMap::<_, Vec<_>>::new();
+        let mut entries = BTreeMap::<_, Vec<_>>::new();
+        for maneuver in traces.maneuvers.values() {
+            let (entry, exit) = (
+                maneuver.entry_lane_id.as_str(),
+                maneuver.exit_lane_id.as_str(),
+            );
+            exits.entry(entry).or_default().push(exit);
+            entries.entry(exit).or_default().push(entry);
+        }
+        Self { exits, entries }
+    }
+
+    fn contains(&self, connection: &InteractionTrace<'_>, lane: &str) -> bool {
+        self.exits[connection.start.0].contains(&lane)
+            || self.entries[connection.end.0].contains(&lane)
+    }
+}
+
+fn compare_externals(
+    lanes: [&InteractionTrace<'_>; 2],
+    rows: [usize; 2],
+    row_work: &mut [usize],
+) -> Result<()> {
+    let [left, right] = lanes;
+    if [
+        &left.source,
+        &left.published,
+        &right.source,
+        &right.published,
+    ]
+    .into_iter()
+    .any(|shape| !shape.uniform_width)
+    {
+        return Err(CheckFault::PiecewiseWidthUnsupported.at(
+            [left.id, right.id],
+            format!(
+                "{:?} / {:?}: piecewise lane width requires a contact comparison",
+                left.id, right.id,
+            ),
+        ));
+    }
+    let allowance = row_work[rows[0]].min(row_work[rows[1]]);
+    let mut work = allowance;
+    compare_lanes(
+        left.lane(),
+        right.lane(),
+        [left.published.width, right.published.width],
+        &mut work,
+    )
+    .map_err(|reason| {
+        CheckFault::PairRejected
+            .at(
+                [left.id, right.id],
+                format!("{:?} / {:?}: {reason:?}", left.id, right.id),
+            )
+            .rejected(reason.code(), [left.id, right.id])
     })?;
-    for (row, anchors) in contacts.iter_mut().enumerate() {
-        check_crossing_order(rows[row].id, anchors, &mut row_work[row])?;
+    for row in rows {
+        row_work[row] -= allowance - work;
     }
     Ok(())
-}
-
-fn ordered_ids<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
-    if a <= b { (a, b) } else { (b, a) }
-}
-
-fn shared_approach_chords(a: &trace::ManeuverTrace, b: &trace::ManeuverTrace) -> [usize; 2] {
-    let chord_count = |a: &[trace::TraceEdge], b: &[trace::TraceEdge]| {
-        a.iter()
-            .zip(b)
-            .take_while(|(a, b)| {
-                matches!(a.origin, trace::EdgeOrigin::Source { .. })
-                    && a.origin == b.origin
-                    && a.ordinal == b.ordinal
-                    && a.points == b.points
-                    && a.width_m == b.width_m
-            })
-            .map(|(edge, _)| {
-                edge.points
-                    .windows(2)
-                    .filter(|points| points[0] != points[1])
-                    .count()
-            })
-            .sum()
-    };
-    let published = chord_count(&a.published_connector, &b.published_connector);
-    if published == 0 {
-        return [0; 2];
-    }
-    [
-        chord_count(&a.source_connector, &b.source_connector),
-        published,
-    ]
 }
 
 const WORK_LIMIT: usize = 32_000_000;
@@ -475,9 +425,10 @@ impl Bounds {
             }
         }
         for axis in 0..2 {
-            // 只用于排除，两版都留出几何比较的数值余量。
-            let pad =
-                width * 0.5 + 0.001 + 32.0 * f64::EPSILON * low[axis].abs().max(high[axis].abs());
+            // 只用于排除，两版都留出几何比较的数值余量。窄车道也要留够车身接触距离。
+            let pad = (width * 0.5).max(BODY_CONTACT_METERS * 0.5)
+                + 0.001
+                + 32.0 * f64::EPSILON * low[axis].abs().max(high[axis].abs());
             low[axis] -= pad;
             high[axis] += pad;
         }
@@ -524,11 +475,11 @@ fn invalid(fault: CheckFault, id: &str, reason: &str) -> crate::Error {
 }
 
 /// 只在两版均可排除空间相交时跳过，包含原有接触后来消失的邻道。
-fn visit_neighbor_pairs<E: From<crate::Error>>(
+fn visit_neighbor_pairs(
     bounds: &[TraceBounds],
     work: &mut usize,
-    mut compare: impl FnMut(usize, usize) -> std::result::Result<(), E>,
-) -> std::result::Result<(), E> {
+    mut compare: impl FnMut(usize, usize) -> Result<()>,
+) -> Result<()> {
     spend(
         work,
         bounds
@@ -557,85 +508,180 @@ fn visit_neighbor_pairs<E: From<crate::Error>>(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-struct OrderAnchor {
-    peer: usize,
-    source: f64,
-    published: f64,
-    source_error: f64,
-    published_error: f64,
-}
-
-/// 单对机动可能各自保留交点，沿同一条机动仍可能交换两个不同邻道的次序。
-fn check_crossing_order(
-    id: &str,
-    anchors: &mut [OrderAnchor],
-    work: &mut usize,
-) -> crate::Result<()> {
-    spend(
-        work,
-        anchors
-            .len()
-            .saturating_mul(anchors.len().max(1).ilog2() as usize + 1),
-    )?;
-    anchors.sort_unstable_by(|a, b| a.source.total_cmp(&b.source).then(a.peer.cmp(&b.peer)));
-    for pair in anchors.windows(2) {
-        let [a, b] = [pair[0], pair[1]];
-        if a.source + a.source_error >= b.source - b.source_error {
-            return Err(invalid(
-                CheckFault::CrossingOrderUnproven,
-                id,
-                "source crossing order cannot be proven",
-            ));
-        }
-        if a.published + a.published_error >= b.published - b.published_error {
-            return Err(invalid(
-                CheckFault::CrossingOrderUnproven,
-                id,
-                "published crossing order changed or cannot be proven",
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use laneflow_static_contract::LaneEdgeOrdinal;
+
     use super::*;
+    use trace::{EdgeOrigin, ExternalTrace, InteractionTraces, ManeuverTrace, TraceEdge};
+
+    /// 一条车道或连接的来源点列和发布点列。
+    type Shapes = [Vec<[f64; 2]>; 2];
+
+    fn unchanged(points: &[[f64; 2]]) -> Shapes {
+        [points.to_vec(), points.to_vec()]
+    }
+
+    fn edge(id: &str, points: &[[f64; 2]], origin: EdgeOrigin) -> TraceEdge {
+        TraceEdge {
+            edge_id: id.to_owned(),
+            ordinal: Some(LaneEdgeOrdinal::from_raw(0)),
+            points: points.iter().map(|&[x, z]| [x, 0.0, z]).collect(),
+            width_m: 3.2,
+            width_read_from_lfca: false,
+            origin,
+        }
+    }
+
+    /// 机动按（编号，入口车道，出口车道，连接）给出。进出车道各长 10 m，沿 x 方向接到
+    /// 连接两端。
+    fn verified(
+        maneuvers: &[(&str, &str, &str, Shapes)],
+        others: &[(&str, Shapes)],
+        protected: &[[&str; 2]],
+    ) -> Result<()> {
+        let mut traces = InteractionTraces {
+            maneuvers: BTreeMap::new(),
+            externals: BTreeMap::new(),
+        };
+        let mut add_lane = |id: &str, [source, published]: &Shapes, path: Option<&str>| {
+            let origin = || EdgeOrigin::Source {
+                lane_id: id.to_owned(),
+                stations_m: [0.0, 10.0],
+            };
+            traces
+                .externals
+                .entry(id.to_owned())
+                .or_insert_with(|| ExternalTrace {
+                    source: edge(id, source, origin()),
+                    published: vec![edge(id, published, origin())],
+                    path_ids: BTreeSet::new(),
+                })
+                .path_ids
+                .extend(path.map(str::to_owned));
+        };
+        for (id, shapes) in others {
+            add_lane(id, shapes, None);
+        }
+        for (id, entry, exit, shapes) in maneuvers {
+            let ends = shapes
+                .each_ref()
+                .map(|points| [points[0], points[points.len() - 1]]);
+            let before = ends.map(|[[x, z], _]| vec![[x - 10.0, z], [x, z]]);
+            let after = ends.map(|[_, [x, z]]| vec![[x, z], [x + 10.0, z]]);
+            add_lane(entry, &before, Some(id));
+            add_lane(exit, &after, Some(id));
+        }
+        for (id, entry, exit, [source, published]) in maneuvers {
+            let origin = || EdgeOrigin::Regenerated {
+                path_id: (*id).to_owned(),
+                piece: 0,
+            };
+            let [source, published] =
+                [source, published].map(|points| vec![edge(id, points, origin())]);
+            traces.maneuvers.insert(
+                (*id).to_owned(),
+                ManeuverTrace {
+                    owner_id: "J".to_owned(),
+                    entry_lane_id: (*entry).to_owned(),
+                    exit_lane_id: (*exit).to_owned(),
+                    source: source.clone(),
+                    published: published.clone(),
+                    source_connector: source,
+                    published_connector: published,
+                },
+            );
+        }
+        let paths: Vec<_> = maneuvers
+            .iter()
+            .map(|(id, entry, exit, _)| ManeuverPath {
+                id: (*id).to_owned(),
+                movement_id: String::new(),
+                entry_edge_id: (*entry).to_owned(),
+                internal_edge_ids: Vec::new(),
+                exit_edge_id: (*exit).to_owned(),
+            })
+            .collect();
+        let mut pairs = ProtectedPairs::default();
+        for [a, b] in protected {
+            pairs.insert(a, b);
+        }
+        verify(&traces, &paths, &pairs)
+    }
+
+    fn fault(result: Result<()>) -> Option<CheckFault> {
+        result
+            .err()
+            .map(|error| error.check_fault().expect("a readback check").0)
+    }
 
     #[test]
-    fn weld_baseline_is_only_used_for_the_maneuvers_own_external_joins() {
-        let line = |end| TraceGeometry {
-            points: vec![[0.0, 0.0, 0.0], [end, 0.0, 0.0]],
-            width: 3.2,
-            uniform_width: true,
-        };
-        let main = InteractionTrace {
-            id: "turn",
-            maneuver: true,
-            start: ("inlet", LaneEnd::Tail),
-            end: ("outlet", LaneEnd::Head),
-            source: line(2.0),
-            welded_source: Some(line(1.0)),
-            published: line(1.0),
-        };
-        let outside = |id| InteractionTrace {
-            id,
-            maneuver: false,
-            start: (id, LaneEnd::Head),
-            end: (id, LaneEnd::Tail),
-            source: line(2.0),
-            welded_source: None,
-            published: line(2.0),
-        };
-        assert_eq!(main.source_for(&outside("inlet")).points[1][0], 1.0);
-        assert_eq!(main.source_for(&outside("outlet")).points[1][0], 1.0);
-        assert_eq!(main.source_for(&outside("adjacent")).points[1][0], 2.0);
-        let same_end_other_path = InteractionTrace {
-            maneuver: true,
-            ..outside("outlet")
-        };
-        assert_eq!(main.source_for(&same_end_other_path).points[1][0], 2.0);
+    fn connections_that_may_touch_need_protection_whatever_the_source_contact_was() {
+        // 来源两条连接相距 6 m，发布后交叉。
+        let a = [[0.0, 0.0], [20.0, 0.0]];
+        let apart = vec![[0.0, 6.0], [20.0, 6.0]];
+        let crossing = vec![[0.0, 6.0], [20.0, -6.0]];
+        let a = ("a", "west-0", "east-0", unchanged(&a));
+        let b = ("b", "west-1", "east-1", [apart, crossing]);
+        let pair = [a.clone(), b.clone()];
+        assert_eq!(
+            fault(verified(&pair, &[], &[])),
+            Some(CheckFault::PairUnprotected)
+        );
+        assert_eq!(fault(verified(&pair, &[], &[["b", "a"]])), None);
+        // 同一入口车道分出的两条连接由交通运行时处理。
+        let split = (
+            "b",
+            "west-0",
+            "east-1",
+            unchanged(&[[0.0, 0.0], [10.0, 1.0], [20.0, 6.0]]),
+        );
+        assert_eq!(fault(verified(&[a, split], &[], &[])), None);
+    }
+
+    #[test]
+    fn a_connection_may_not_newly_near_a_lane_that_is_not_its_own() {
+        let straight = [[0.0, 0.0], [20.0, 0.0]];
+        let a = ("a", "west-0", "east-0", unchanged(&straight));
+        let lane = |z: f64| vec![[8.0, z], [12.0, z]];
+        for (source, published, expected) in [
+            (2.6, 2.6, None),
+            (2.6, 2.4, Some(CheckFault::ConnectionNearLane)),
+            // 来源本来就相距不到 2.5 m。
+            (2.4, 1.0, None),
+        ] {
+            let other = ("other", [lane(source), lane(published)]);
+            assert_eq!(
+                fault(verified(std::slice::from_ref(&a), &[other], &[])),
+                expected,
+                "{source} {published}"
+            );
+        }
+        // 同一入口分出的另一条机动的出口车道贴近连接时不查。
+        let b = (
+            "b",
+            "west-0",
+            "east-1",
+            [
+                vec![[0.0, 0.0], [20.0, 6.0]],
+                vec![[0.0, 0.0], [3.0, 0.3], [6.0, 2.4]],
+            ],
+        );
+        assert_eq!(fault(verified(&[a, b], &[], &[])), None);
+    }
+
+    #[test]
+    fn external_lanes_may_not_gain_contact() {
+        let lane = |z: f64| vec![[0.0, z], [20.0, z]];
+        for (published, expected) in [(3.3, None), (3.0, Some(CheckFault::PairRejected))] {
+            let others = [
+                ("one", unchanged(&lane(0.0))),
+                ("two", [lane(3.3), lane(published)]),
+            ];
+            assert_eq!(fault(verified(&[], &others, &[])), expected, "{published}");
+        }
     }
 
     fn bounds(x: f64, z: f64) -> Bounds {
@@ -664,38 +710,13 @@ mod tests {
         ];
         let mut found = Vec::new();
         let mut work = 100;
-        visit_neighbor_pairs::<crate::Error>(&rows, &mut work, |a, b| {
+        visit_neighbor_pairs(&rows, &mut work, |a, b| {
             found.push((a, b));
             Ok(())
         })
         .unwrap();
         assert_eq!(found, [(0, 1), (0, 2)]);
         let used = 100 - work;
-        assert!(
-            visit_neighbor_pairs::<crate::Error>(&rows, &mut (used - 1), |_, _| Ok(())).is_err()
-        );
-    }
-
-    #[test]
-    fn order_check_detects_a_reversal_between_distinct_neighbors() {
-        let first = OrderAnchor {
-            peer: 3,
-            source: 0.2,
-            published: 0.3,
-            source_error: 0.01,
-            published_error: 0.01,
-        };
-        let second = OrderAnchor {
-            peer: 1,
-            source: 0.8,
-            published: 0.6,
-            ..first
-        };
-        check_crossing_order("movement", &mut [second, first], &mut 100).unwrap();
-        let reversed = OrderAnchor {
-            published: 0.2,
-            ..second
-        };
-        assert!(check_crossing_order("movement", &mut [first, reversed], &mut 100).is_err());
+        assert!(visit_neighbor_pairs(&rows, &mut (used - 1), |_, _| Ok(())).is_err());
     }
 }

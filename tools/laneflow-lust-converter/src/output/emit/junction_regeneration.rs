@@ -4,7 +4,9 @@ use crate::ModelFault;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{
-    edge_key, junction_interactions,
+    edge_key,
+    junction_exclusions::{ProtectedPairs, plan_exclusions},
+    junction_interactions,
     junction_yield::{ConflictRelation, JunctionConflict, YieldGap},
 };
 
@@ -20,6 +22,7 @@ use crate::{
     },
     output::{
         digest::hex_sha256,
+        geom::junction_curve::ConnectionShape,
         model::{
             Centerline, LaneEdge, ManeuverGate, ManeuverPath, Movement, SignalControl, Signals,
             SpatialEdge, SpatialPackage, StopLine, TrafficPackage,
@@ -28,9 +31,7 @@ use crate::{
         source_shape::measure_regenerated,
     },
 };
-pub(crate) use junction_interactions::FixedExternalContact;
 
-pub(super) mod fork;
 mod phase_evidence;
 mod windows;
 
@@ -60,7 +61,6 @@ pub(crate) struct JunctionReplacement {
 pub(crate) struct JunctionSplice {
     pub connectors: BTreeMap<String, Vec<String>>,
     pub source_parts: BTreeMap<String, SourcePart>,
-    pub(super) fork_approaches: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -491,30 +491,6 @@ fn locate(points: &[Point], station: JunctionStation, id: &str) -> Result<Locate
     })
 }
 
-pub(super) fn attachment_anchor(
-    points: &[Point],
-    station: JunctionStation,
-    id: &str,
-) -> Result<crate::output::geom::junction_curve::Anchor> {
-    let location = locate(points, station, id)?;
-    let from = points[location.after - 1];
-    let to = points[location.after];
-    Ok(crate::output::geom::junction_curve::Anchor {
-        point: location.point,
-        tangent: std::array::from_fn(|axis| to[axis] - from[axis]),
-        curvature: [0.0; 3],
-    })
-}
-
-pub(crate) fn source_station_at(
-    points: &[Point],
-    declared_length: f64,
-    station: JunctionStation,
-    id: &str,
-) -> Result<f64> {
-    Ok(locate(points, station, id)?.along / arclength(points) * declared_length)
-}
-
 /// 两端裁切重叠时提供实际弧长和来源总弧长，使用与接合相同的定位。
 ///
 /// # Errors
@@ -793,7 +769,6 @@ impl JunctionTrial<'_> {
         compile_regenerated(
             RegenerationPlan {
                 scope: RegenerationScope::Trial(junction),
-                forks: &BTreeMap::new(),
                 replacements: self.replacements,
                 gate_points: self.gate_points,
                 yield_policy: self.yield_policy,
@@ -808,13 +783,11 @@ impl JunctionTrial<'_> {
             source,
             direction,
         )
-        .map_err(Into::into)
     }
 }
 
 pub(crate) struct FullJunctionRegeneration<'a> {
     pub replacements: Vec<JunctionReplacement>,
-    pub remaining_sweep_work: BTreeMap<String, usize>,
     pub gate_points: BTreeMap<String, usize>,
     pub yield_policy: Option<TrialYield<'a>>,
 }
@@ -831,6 +804,7 @@ enum RegenerationScope<'a> {
     Trial(&'a str),
     FullNetwork {
         traces: &'a junction_interactions::SourceTraceSet,
+        protected: &'a ProtectedPairs,
         window_baseline: &'a SourceWindowBaseline<'a>,
     },
 }
@@ -846,7 +820,6 @@ impl RegenerationScope<'_> {
 
 struct RegenerationPlan<'a> {
     scope: RegenerationScope<'a>,
-    forks: &'a BTreeMap<String, fork::ForkRetry>,
     replacements: Vec<JunctionReplacement>,
     gate_points: BTreeMap<String, usize>,
     yield_policy: Option<TrialYield<'a>>,
@@ -1196,7 +1169,6 @@ pub(crate) fn compile_full_network(
     internal: &HashSet<String>,
     source: FullJunctionSource<'_>,
     direction: laneflow_compiler::GeometryDirectionProfile,
-    replan: impl FnOnce(&FixedExternalContact) -> Result<Option<JunctionReplacement>>,
 ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
     let FullJunctionSource {
         trial_source,
@@ -1227,101 +1199,38 @@ pub(crate) fn compile_full_network(
     };
     validate_yield_gate_stages(&yield_pairs, &plan.gate_points, requests.0)?;
     let traces = junction_interactions::SourceTraceSet::collect(traffic, spatial, network, welds)?;
-    let compile = |replacements, forks: &BTreeMap<String, fork::ForkRetry>| {
-        compile_regenerated(
-            RegenerationPlan {
-                scope: RegenerationScope::FullNetwork {
-                    traces: &traces,
-                    window_baseline,
-                },
-                forks,
-                replacements,
-                gate_points: plan.gate_points.clone(),
-                yield_policy,
-                yield_pairs: yield_pairs.clone(),
-                yield_gate_transitions: BTreeMap::new(),
-                occupancy_pairs: Vec::new(),
-                requests: Some(requests),
-            },
-            &mut traffic.clone(),
-            &mut spatial.clone(),
-            &mut internal.clone(),
-            trial_source,
-            direction,
-        )
-    };
-    let mut replacements = plan.replacements;
-    let mut sweep_work = plan.remaining_sweep_work;
-    let mut forks = BTreeMap::new();
-    let mut tried_merges = BTreeSet::new();
-    let mut replan_fixed_external = Some(replan);
-    loop {
-        let mut rejection = match compile(replacements.clone(), &forks) {
-            Ok(qualified) => return Ok(qualified),
-            Err(rejection) => rejection,
-        };
-        let junction_interactions::ReadbackRejection::Pair {
-            fork,
-            merge,
-            fixed_external,
-            ..
-        } = &mut rejection
-        else {
-            return Err(rejection.into());
-        };
-        // 每一对或入口只重选一次。保留之前的调整，最后统一编译和读回。
-        if let Some(fork) = fork.take()
-            && !forks.contains_key(&fork.entry_lane)
-            && fork.replan(
-                &mut replacements,
-                traffic,
-                spatial,
-                direction,
-                &mut sweep_work,
-            )?
-        {
-            forks.insert(fork.entry_lane.clone(), *fork);
-            continue;
-        }
-        if let Some(merge) = merge
-            && merge
-                .paths
-                .iter()
-                .all(|id| !plan.gate_points.contains_key(id))
-        {
-            let mut pair = merge.paths.clone();
-            pair.sort_unstable();
-            if tried_merges.insert(pair)
-                && merge.replan(
-                    &mut replacements,
-                    traffic,
-                    spatial,
-                    direction,
-                    &mut sweep_work,
-                )?
-            {
-                continue;
-            }
-        }
-        if let Some(witness) = fixed_external
-            && let Some(replan) = replan_fixed_external.take()
-            && let Some(replacement) = replan(witness)?
-            && let Some(slot) = replacements
-                .iter_mut()
-                .find(|row| row.path_id == witness.path_id)
-        {
-            if replacement.path_id != slot.path_id || replacement.sweep_surface.is_none() {
-                return Err(invalid(
-                    ModelFault::RegenerationPlanInconsistent,
-                    &slot.path_id,
-                    "replan changed source identity or lacks sweep surface",
-                ));
-            }
-            *slot = replacement;
-            continue;
-        }
-        return Err(rejection.into());
+    let mut protected = ProtectedPairs::from_source(&traffic.maneuver_paths, requests.0);
+    let occupancy_pairs = plan_exclusions(
+        &traffic.maneuver_paths,
+        &traffic.movements,
+        &traffic.signals,
+        &plan.replacements,
+        &protected,
+    )?;
+    for [(a, _), (b, _)] in &occupancy_pairs {
+        protected.insert(a, b);
     }
+    compile_regenerated(
+        RegenerationPlan {
+            scope: RegenerationScope::FullNetwork {
+                traces: &traces,
+                protected: &protected,
+                window_baseline,
+            },
+            replacements: plan.replacements,
+            gate_points: plan.gate_points,
+            yield_policy,
+            yield_pairs,
+            yield_gate_transitions: BTreeMap::new(),
+            occupancy_pairs,
+            requests: Some(requests),
+        },
+        &mut traffic.clone(),
+        &mut spatial.clone(),
+        &mut internal.clone(),
+        trial_source,
+        direction,
+    )
 }
 
 /// 核对来源候让阶段。实际门位置由规范几何及车身通道继续核验。
@@ -1431,7 +1340,6 @@ fn validate_complete_replacements(
 fn compile_regenerated(
     RegenerationPlan {
         scope,
-        forks,
         mut replacements,
         gate_points,
         yield_policy,
@@ -1445,10 +1353,7 @@ fn compile_regenerated(
     internal: &mut HashSet<String>,
     source: JunctionTrialSource<'_>,
     direction: laneflow_compiler::GeometryDirectionProfile,
-) -> std::result::Result<
-    (super::TopologyArtifacts, super::LaneCuts, JunctionSplice),
-    junction_interactions::ReadbackRejection,
-> {
+) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
     let comparison = compare_replacements(traffic, spatial, &replacements)?;
     let surfaces: Vec<_> = replacements
         .iter_mut()
@@ -1459,30 +1364,23 @@ fn compile_regenerated(
         })
         .collect();
     let original_arrival_geometry = original_arrival_geometry(traffic, spatial, source.arrivals);
-    let mut splice = splice(traffic, spatial, internal, replacements, &gate_points)?;
-    for (entry, fork) in forks {
-        let approach =
-            fork.retain_approach(traffic, spatial, internal, &mut splice, source.arrivals)?;
-        splice.fork_approaches.insert(entry.clone(), approach);
-    }
+    let splice = splice(traffic, spatial, internal, replacements, &gate_points)?;
     add_split_gates(traffic, &splice, &gate_points)?;
     if !yield_pairs.is_empty() && yield_policy.is_none() {
         return Err(invalid(
             ModelFault::SourceYieldUnqualified,
             scope.label(),
             "source yield requires explicit gap timing",
-        )
-        .into());
+        ));
     }
     if yield_pairs.is_empty() && yield_policy.is_some() {
         return Err(invalid(
             ModelFault::RegenerationPlanInconsistent,
             scope.label(),
             "missing source yield conflicts",
-        )
-        .into());
+        ));
     }
-    let mut control_pairs: Vec<_> = yield_pairs
+    let control_pairs: Vec<_> = yield_pairs
         .into_iter()
         .map(|pair| {
             let explicit = yield_gate_transitions.remove(&pair);
@@ -1497,7 +1395,6 @@ fn compile_regenerated(
             ControlPair {
                 gates,
                 relation: ConflictRelation::Yield,
-                shared_approach: false,
             }
         })
         .chain(occupancy_pairs.into_iter().map(|mut gates| {
@@ -1505,24 +1402,15 @@ fn compile_regenerated(
             ControlPair {
                 gates,
                 relation: ConflictRelation::OccupancyOnly,
-                shared_approach: false,
             }
         }))
         .collect();
-    for fork in forks.values() {
-        control_pairs.push(ControlPair {
-            gates: fork.paths.clone().map(|path| (path, 0)),
-            relation: ConflictRelation::OccupancyOnly,
-            shared_approach: true,
-        });
-    }
     if let Some((pair, _)) = yield_gate_transitions.first_key_value() {
         return Err(invalid(
             ModelFault::RegenerationPlanInconsistent,
             scope.label(),
             &format!("gate stages were supplied for unbound source yield {pair:?}"),
-        )
-        .into());
+        ));
     }
     if !control_pairs.is_empty() {
         add_conflict_entry_gates(traffic, &control_pairs)?;
@@ -1582,14 +1470,14 @@ fn compile_regenerated(
                 ModelFault::PublishedPassagesChanged,
                 scope.label(),
                 "conflict passages changed in the published LFCA",
-            )
-            .into());
+            ));
         }
     }
     let mut connector_records =
         verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
     if let RegenerationScope::FullNetwork {
         traces,
+        protected,
         window_baseline,
     } = scope
     {
@@ -1601,39 +1489,7 @@ fn compile_regenerated(
             SpatialBuildOption::RetainAvailable,
         )?;
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
-        let certified_pairs = control_pairs
-            .into_iter()
-            .filter(|pair| !pair.shared_approach)
-            .map(
-                |ControlPair {
-                     gates: [(a, _), (b, _)],
-                     ..
-                 }| (a, b),
-            )
-            .collect::<Vec<_>>();
-        if let Err(mut failure) = junction_interactions::verify(&published, &certified_pairs) {
-            if let junction_interactions::ReadbackRejection::Pair {
-                lanes,
-                reason,
-                fork: witness,
-                ..
-            } = &mut failure
-                && matches!(
-                    reason,
-                    junction_interactions::PairRejection::Geometry(
-                        crate::output::proximity::Rejection::Unproven
-                            | crate::output::proximity::Rejection::ChangedMeetings
-                            | crate::output::proximity::Rejection::NewOverlap
-                    )
-                )
-            {
-                *witness = fork::ForkRetry::from_readback(lanes, traffic, &revision, &cuts)
-                    .ok()
-                    .flatten()
-                    .map(Box::new);
-            }
-            return Err(failure);
-        }
+        junction_interactions::verify(&published, &traffic.maneuver_paths, protected)?;
         window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
@@ -1793,7 +1649,6 @@ fn add_split_gates(
 struct ControlPair {
     gates: [(String, u32); 2],
     relation: ConflictRelation,
-    shared_approach: bool,
 }
 
 fn add_conflict_entry_gates(traffic: &mut TrafficPackage, pairs: &[ControlPair]) -> Result<()> {
@@ -2297,7 +2152,7 @@ fn read_conflict_passages<'a>(
     traffic: &TrafficPackage,
     pairs: &'a [ControlPair],
 ) -> Result<Vec<JunctionConflict<'a>>> {
-    use super::junction_passages::{PassagePath, plan_fork_conflict, plan_staged_conflict};
+    use super::junction_passages::{PassagePath, plan_staged_conflict};
 
     use crate::convert::routes::compiled::checked_revision_with_spatial;
     use laneflow_static_network::SpatialBuildOption;
@@ -2421,16 +2276,11 @@ fn read_conflict_passages<'a>(
     for ControlPair {
         gates: [a, b],
         relation,
-        shared_approach,
     } in pairs
     {
         let (a, next_a, shift_a) = resolve(a, true)?;
         let (b, next_b, shift_b) = resolve(b, *relation == ConflictRelation::OccupancyOnly)?;
-        let mut passages = if *shared_approach {
-            plan_fork_conflict(a, b, [next_a, next_b], &mut remaining)?
-        } else {
-            plan_staged_conflict(a, b, [next_a, next_b], &mut remaining)?
-        };
+        let mut passages = plan_staged_conflict(a, b, [next_a, next_b], &mut remaining)?;
         // 证明用的边表带着进口车道的前缀。发布的门和锚点按机动自己的边编号。
         localize_side(&mut passages.first, shift_a)?;
         localize_side(&mut passages.second, shift_b)?;
@@ -2602,6 +2452,7 @@ fn compare_replacements(
                     source_length_m: arclength(&source),
                     published_length_m: arclength(&published),
                     source_deviation,
+                    shape: ConnectionShape::measure(&replacement.points).into(),
                     vehicles: BTreeMap::new(),
                     nominal_width_mm: 0,
                     nominal_width_sweep: VehicleSweep::default(),

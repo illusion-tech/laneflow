@@ -181,7 +181,6 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                         make(path, fractions[lane])
                     })
                     .collect(),
-                remaining_sweep_work: BTreeMap::new(),
                 gate_points: BTreeMap::new(),
                 yield_policy: None,
             };
@@ -209,15 +208,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             welds: &[],
             requests: (&requests, false),
         };
-        compile_full_network(
-            plan,
-            &traffic,
-            &spatial,
-            &internal,
-            source,
-            direction,
-            |_| panic!("aligned replacements do not need a contact replan"),
-        )
+        compile_full_network(plan, &traffic, &spatial, &internal, source, direction)
     };
     let lanes: Vec<_> = traffic
         .lane_graph
@@ -280,7 +271,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
 
 #[test]
 #[ignore = "requires pinned LuST"]
-fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
+fn fixed_lust_736_preserves_windows() {
     let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
     let fixed = prepare_verified_lust_inputs(&root).unwrap();
     let profiles = VehicleProfiles::read_verified(fixed.source(), Delivery::Executable).unwrap();
@@ -335,8 +326,8 @@ fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
             assert_eq!(
                 replacement.exit,
                 JunctionStation {
-                    chord: 1,
-                    fraction: 0.25
+                    chord: 0,
+                    fraction: 0.0
                 }
             );
         }
@@ -353,7 +344,6 @@ fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
                 requests: (&requests, false),
             },
             direction,
-            |_| panic!("fixed source approach should not need a contact retry"),
         )
         .unwrap();
         let revision = checked_revision(&artifact.network_lfca).unwrap();
