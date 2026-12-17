@@ -385,7 +385,7 @@ fn contain_unassigned(
             return Err(Rejection::Unproven);
         }
         let common = CommonStations::of(lane, remaining)?;
-        if common.rows.is_empty() && (new[0] < old[0] || new[1] > old[1]) {
+        if common.points.is_empty() && (new[0] < old[0] || new[1] > old[1]) {
             return Err(Rejection::NewOverlap);
         }
 
@@ -404,7 +404,7 @@ fn contain_unassigned(
         if old_start >= old_end {
             return Err(Rejection::Unproven);
         }
-        if common.rows.is_empty() {
+        if common.points.is_empty() {
             if new_start < old_start || new_end > old_end {
                 return Err(Rejection::NewOverlap);
             }
@@ -428,19 +428,24 @@ fn contain_unassigned(
 }
 
 /// 发布折线与来源折线的共同点。
+struct CommonPoint {
+    /// 在发布点列里的下标。
+    knot: usize,
+    /// [发布站位, 来源站位]。
+    stations: [f64; 2],
+    /// 舍入到这个发布折点的来源位置。它们是来源折线上的一段，以两端和中间的来源折点表示。
+    places: Vec<Point>,
+}
+
 struct CommonStations {
-    /// 每个共同点的 [发布站位, 来源站位]，按升序，不含车道首末。
-    rows: Vec<[f64; 2]>,
-    /// 每个共同点在发布点列里的下标，与 `rows` 一一对应。
-    knots: Vec<usize>,
-    /// 认定共同点时，发布折点到来源折线的距离上限。
-    tolerance: f64,
+    /// 按站位升序，不含车道首末。
+    points: Vec<CommonPoint>,
     /// 共同点来源站位的误差上界。
     slack: f64,
 }
 
 impl CommonStations {
-    /// 发布折点到来源折线的距离不超过坐标量化的误差时，认定它落在来源折线上。
+    /// 来源折线经过发布折点的舍入区间时，认定它落在来源折线上，见 [`rounds_to`]。
     /// 共同点须沿两条折线同向前进，否则不认定任何共同点。
     fn of(lane: Lane<'_>, remaining: &mut usize) -> Result<Self, Rejection> {
         let Lane {
@@ -450,13 +455,9 @@ impl CommonStations {
             .iter()
             .flatten()
             .fold(0.0_f64, |radius, c| radius.max(c.abs()));
-        // 发布坐标是 f32；每个坐标的舍入误差不超过半个末位。
-        let tolerance = 3.0_f64.sqrt() * radius * f64::from(f32::EPSILON);
         let none = Self {
-            rows: Vec::new(),
-            knots: Vec::new(),
-            tolerance,
-            slack: 2. * tolerance,
+            points: Vec::new(),
+            slack: 2. * 3.0_f64.sqrt() * radius * f64::from(f32::EPSILON),
         };
         if source.len() < 2 || published.len() < 3 {
             return Ok(none);
@@ -467,10 +468,9 @@ impl CommonStations {
             starts.push(total);
             total += length(pair);
         }
-        let mut rows: Vec<[f64; 2]> = Vec::new();
-        let mut knots = Vec::new();
+        let mut points: Vec<CommonPoint> = Vec::new();
         let (mut chord, mut station) = (0, 0.);
-        for (knot, pair) in published.windows(2).take(published.len() - 2).enumerate() {
+        for (i, pair) in published.windows(2).take(published.len() - 2).enumerate() {
             station += length(pair);
             let point = pair[1];
             for c in chord..source.len() - 1 {
@@ -481,39 +481,52 @@ impl CommonStations {
                 if square == 0. {
                     continue;
                 }
-                let t =
-                    ((0..3).map(|i| (point[i] - a[i]) * d[i]).sum::<f64>() / square).clamp(0., 1.);
-                let foot: Point = std::array::from_fn(|i| a[i] + t * d[i]);
-                if length(&[point, foot]) > tolerance {
+                let Some([from, to]) = rounds_to(point, [a, b]) else {
                     continue;
-                }
-                let row = [station, starts[c] + t * square.sqrt()];
-                let last = rows.last().copied().unwrap_or([0.; 2]);
-                if row[0] <= last[0] || row[1] <= last[1] || row[1] >= total {
+                };
+                let t = ((0..3).map(|i| (point[i] - a[i]) * d[i]).sum::<f64>() / square)
+                    .clamp(from, to);
+                let stations = [station, starts[c] + t * square.sqrt()];
+                let last = points.last().map_or([0.; 2], |last| last.stations);
+                if stations[0] <= last[0] || stations[1] <= last[1] || stations[1] >= total {
                     return Ok(none);
                 }
-                rows.push(row);
-                knots.push(knot + 1);
+                let at = |t: f64| -> Point { std::array::from_fn(|i| a[i] + t * d[i]) };
+                let mut places = vec![at(from), if to == 1. { b } else { at(to) }];
+                // 来源折点也在舍入区间里时，后面的弦还有一段在区间里。
+                let mut inside = to == 1.;
+                for next in source[c + 1..].windows(2) {
+                    if !inside {
+                        break;
+                    }
+                    spend(remaining, 1)?;
+                    let Some([_, to]) = rounds_to(point, [next[0], next[1]]) else {
+                        break;
+                    };
+                    places.push(std::array::from_fn(|i| {
+                        next[0][i] + to * (next[1][i] - next[0][i])
+                    }));
+                    inside = to == 1.;
+                }
+                points.push(CommonPoint {
+                    knot: i + 1,
+                    stations,
+                    places,
+                });
                 chord = c;
                 break;
             }
         }
-        Ok(Self {
-            rows,
-            knots,
-            ..none
-        })
+        Ok(Self { points, ..none })
     }
 
-    /// 接触区间发布后比来源增加的弧长，已扣除坐标舍入能造成的部分；不大于 0 表示没有
-    /// 增加。`now` 和 `before` 是发布和来源的接触区间，单位米。
+    /// 接触区间发布后比来源至少增加的弧长；不大于 0 表示增加的部分都可以由坐标舍入
+    /// 解释。`now` 和 `before` 是发布和来源的接触区间，单位米。
     ///
-    /// 接触区间里的共同点和车道首末在两版里是同一处，来源路径改为经过它们的发布坐标，
-    /// 这些点的舍入误差就不会算成增长。相邻两点之间的发布折点不在来源折线上，舍入只能
-    /// 使弧长增加到有限的程度：弧长是各折点坐标的凸函数，增量不超过每个折点的舍入误差
-    /// 乘以两侧弦的单位方向之差。两项都只取决于折点本身的坐标，不随整条车道的最大坐标
-    /// 放大。接触区间端点到最近一个共同点的两段直接相减；[`Self::source_range`] 已要求
-    /// 换算后的端点留有余量。
+    /// 弧长是折点坐标的凸函数：把发布折点移回舍入之前的位置，弧长减少的量不超过各折点
+    /// 的位移与两侧弦单位方向之差的内积之和。共同点和没有移动的车道首末，舍入之前就在
+    /// 来源折线上，位移由来源折线确定；其余折点的每个坐标至多移动半个末位。位移逐点、
+    /// 逐坐标取值，一个坐标的大小不放宽另一个坐标，也不放宽别的折点。
     fn contact_growth(
         &self,
         lane: Lane<'_>,
@@ -525,80 +538,63 @@ impl CommonStations {
             source, published, ..
         } = lane;
         spend(remaining, source.len() + published.len())?;
-        let total = |points: &[Point]| points.windows(2).map(length).sum::<f64>();
-        let lengths = [total(published), total(source)];
         let last = published.len() - 1;
-        // 接触区间里的 [发布站位, 来源站位] 和发布折点下标。
-        let marks: Vec<_> = std::iter::once(([0.; 2], 0))
-            .chain(self.rows.iter().copied().zip(self.knots.iter().copied()))
-            .chain(std::iter::once((lengths, last)))
-            .filter(|(row, _)| now[0] <= row[0] && row[0] <= now[1])
-            .collect();
         let mut growth = (now[1] - now[0]) - (before[1] - before[0]);
-        let (Some((first, _)), Some((end, _))) = (marks.first(), marks.last()) else {
-            return Ok(growth);
-        };
-        growth += (end[1] - first[1]) - (end[0] - first[0]);
-
-        // 首末端偏离来源超过坐标舍入时不是同一处，来源路径仍取来源端点。
-        let shared = |knot: usize| {
-            let point = published[knot];
+        let mut common = self.points.iter().peekable();
+        let mut station = 0.;
+        for (knot, &point) in published.iter().enumerate() {
+            let mut turn = [0.; 3];
+            if knot > 0 {
+                let chord = &published[knot - 1..=knot];
+                station += length(chord);
+                turn = direction(chord);
+            }
+            if knot < last {
+                let out = direction(&published[knot..=knot + 1]);
+                turn = std::array::from_fn(|i| turn[i] - out[i]);
+            }
             let end = match knot {
-                0 => source[0],
-                _ if knot == last => source[source.len() - 1],
-                _ => return point,
+                0 => source.first(),
+                _ if knot == last => source.last(),
+                _ => None,
             };
-            if length(&[point, end]) <= self.tolerance {
-                point
+            let places = match common.next_if(|common| common.knot == knot) {
+                Some(common) => common.places.as_slice(),
+                None => end
+                    .filter(|&&end| rounds_to(point, [end, end]).is_some())
+                    .map(std::slice::from_ref)
+                    .unwrap_or_default(),
+            };
+            if station < now[0] || station > now[1] {
+                continue;
+            }
+            growth -= if places.is_empty() {
+                (0..3).map(|i| half_ulp(point[i]) * turn[i].abs()).sum()
             } else {
-                end
-            }
-        };
-        let mut vertices = source
-            .windows(2)
-            .scan(0., |station, pair| {
-                *station += length(pair);
-                Some((*station, pair[1]))
-            })
-            .peekable();
-        for pair in marks.windows(2) {
-            let ([(from, a), (to, b)], mut path) = ([pair[0], pair[1]], vec![shared(pair[0].1)]);
-            while let Some((station, vertex)) = vertices.next_if(|(station, _)| *station < to[1]) {
-                // 来源折点与共同点相距不超过坐标舍入时是同一处，不重复经过。
-                if station > from[1]
-                    && [a, b]
-                        .iter()
-                        .all(|&knot| length(&[shared(knot), vertex]) > self.tolerance)
-                {
-                    path.push(vertex);
-                }
-            }
-            path.push(shared(b));
-            let piece = &published[a..=b];
-            let rounding: f64 = piece
-                .windows(3)
-                .map(|w| {
-                    let [x, y, z] = w[1];
-                    // f32 的舍入误差不超过坐标的半个机器精度。
-                    let error = x.hypot(y).hypot(z) * f64::from(f32::EPSILON) / 2.;
-                    let [u, v] = [direction(&w[..2]), direction(&w[1..])];
-                    error * length(&[u, v])
-                })
-                .sum();
-            growth += total(piece) - total(&path) - rounding;
+                places
+                    .iter()
+                    .map(|place| (0..3).map(|i| (point[i] - place[i]) * turn[i]).sum())
+                    .fold(f64::NEG_INFINITY, f64::max)
+            };
         }
-        // 弧长按 f64 逐弦累加，另计这些运算的舍入。
+        // 以上按 f64 逐项累加，另计这些运算的舍入，城市尺度上不到 1 μm。
         let count = (source.len() + published.len()) as f64;
-        Ok(growth - 8. * count * f64::EPSILON * (lengths[0] + lengths[1]))
+        let scale = published
+            .iter()
+            .flatten()
+            .fold(now[1] + before[1], |scale, c| scale.max(c.abs()));
+        Ok(growth - 16. * count * f64::EPSILON * scale)
     }
 
     /// 发布站位对应的来源站位范围：在它两侧相邻的共同点之间，按比例和按米数各
     /// 换算一次，取两者的下界和上界，并计入共同点的误差。`ends` 是车道末端的
     /// [发布站位, 来源站位]。
     fn source_range(&self, station: f64, ends: [f64; 2]) -> [f64; 2] {
-        let after = self.rows.partition_point(|row| row[0] <= station);
-        let from = after.checked_sub(1).map_or([0.; 2], |i| self.rows[i]);
-        let to = self.rows.get(after).copied().unwrap_or(ends);
+        let after = self.points.partition_point(|p| p.stations[0] <= station);
+        let from = after
+            .checked_sub(1)
+            .map_or([0.; 2], |i| self.points[i].stations);
+        let to = self.points.get(after).map_or(ends, |p| p.stations);
         let along = station - from[0];
         let metric = from[1] + along;
         let proportional = if to[0] > from[0] {
@@ -611,6 +607,36 @@ impl CommonStations {
             metric.max(proportional) + self.slack,
         ]
     }
+}
+
+/// 弦上舍入后得到发布折点 `point` 的部分，以弦上的比例表示。
+///
+/// 发布坐标是 f32：舍入之前，每个坐标离 `point` 的这个坐标至多半个末位。弦上的点按 f64
+/// 算得，另计这一步的舍入。
+fn rounds_to(point: Point, [a, b]: [Point; 2]) -> Option<[f64; 2]> {
+    let mut range = [0.0_f64, 1.0_f64];
+    for i in 0..3 {
+        let scale = a[i].abs().max(b[i].abs()).max(point[i].abs());
+        let reach = half_ulp(point[i]) + 16. * f64::EPSILON * scale;
+        let offset = point[i] - a[i];
+        let d = b[i] - a[i];
+        if d == 0. {
+            if offset.abs() > reach {
+                return None;
+            }
+            continue;
+        }
+        let bounds = [(offset - reach) / d, (offset + reach) / d];
+        range[0] = range[0].max(bounds[0].min(bounds[1]));
+        range[1] = range[1].min(bounds[0].max(bounds[1]));
+    }
+    (range[0] <= range[1]).then_some(range)
+}
+
+/// f32 坐标在 `value` 处的半个末位。
+fn half_ulp(value: f64) -> f64 {
+    let value = (value as f32).abs();
+    f64::from(value.next_up() - value) / 2.
 }
 
 fn length(pair: &[Point]) -> f64 {
