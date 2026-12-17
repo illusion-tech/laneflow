@@ -583,6 +583,8 @@ pub(crate) fn assess_network(
         )?)),
         JunctionGeometry::Source => None,
     };
+    // 各来源组裁剪后各自归一化，不再用整网的结果；并行转换前释放。
+    drop(topology);
 
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
