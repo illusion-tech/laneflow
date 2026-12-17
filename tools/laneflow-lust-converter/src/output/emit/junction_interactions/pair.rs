@@ -652,6 +652,85 @@ mod tests {
     }
 
     #[test]
+    fn a_sliver_split_off_by_rounding_is_not_a_second_contact() {
+        const UNPROVEN: Result<(), PairRejection> =
+            Err(PairRejection::Geometry(Rejection::Unproven));
+        // 来源 `b` 全长接触，末端只重叠 0.04 mm。发布点列由来源舍入到 f32，或先在直线上加一个
+        // 切点再舍入。切点处两条车道分离 0.14 mm，它后面的一段自成一个接触域，只重叠 0.14 mm。
+        let a = [p(0., 5_000.), p(50., 5_000.25)];
+        let source = [p(0., 5_003.19), p(40., 5_003.4)];
+        let start = p(0., 5_003.189_941_406_25);
+        let knot = p(39.75, 5_003.398_925_781_25);
+        // 车道反向后，浅接触域先于主接触域出现。
+        let reversed = |points: &[[f64; 3]]| -> Vec<_> {
+            points.iter().rev().map(|q| p(50. - q[0], q[2])).collect()
+        };
+        let rounded = [start, p(40., 5_003.399_902_343_75)];
+        assert_eq!(compare_contact([&a, &a], [&source, &rounded]), Ok(()));
+        for (end, verdict) in [
+            (5_003.399_902_343_75, Ok(())),
+            (5_003.399_414_062_5, Ok(())),
+            // 末段重叠 1.1 mm。
+            (5_003.398_925_781_25, UNPROVEN),
+        ] {
+            let end = p(40., end);
+            let with_knot = [start, knot, end];
+            assert_eq!(
+                compare_contact([&a, &a], [&source, &with_knot]),
+                verdict,
+                "{end:?}"
+            );
+            let [a, source, with_knot] = [&a[..], &source, &with_knot].map(reversed);
+            assert_eq!(
+                compare_contact([&a, &a], [&source, &with_knot]),
+                verdict,
+                "{end:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shallow_contact_is_only_ignored_beside_an_existing_contact() {
+        // `b` 在 x = 50 处下探到与 `a` 重叠 `depth`，来源在那里相距 10 mm。
+        let a = [p(0., 0.), p(60., 0.)];
+        let dip = |head: [[f64; 3]; 3], depth: f64| {
+            let tail = [p(40., 3.21), p(50., 3.2 - depth), p(60., 3.21)];
+            [&head[..], &tail].concat()
+        };
+        // 来源另有一段既有接触时，不超过 1 mm 的一段不计。
+        let contact = [p(0., 3.18), p(20., 3.18), p(24., 3.21)];
+        for (depth, verdict) in [
+            (0.0005, Ok(())),
+            (0.0015, Err(PairRejection::Geometry(Rejection::Unproven))),
+        ] {
+            let source = dip(contact, -0.01);
+            let published = dip(contact, depth);
+            assert_eq!(
+                compare_contact([&a, &a], [&source, &published]),
+                verdict,
+                "{depth}"
+            );
+        }
+        // 来源没有接触，或者只有中心线交叉时，同样深的一段仍按原规则拒绝。
+        let apart = [p(0., 3.21), p(20., 3.21), p(24., 3.21)];
+        let another = [p(0., 3.21), p(20., 3.1995), p(24., 3.21)];
+        let crossing = [p(0., -10.), p(10., 10.), p(24., 10.)];
+        for ([source, published], rejection) in [
+            ([apart, apart], Rejection::CreatedContact),
+            ([apart, another], Rejection::Unproven),
+            ([crossing, crossing], Rejection::Unproven),
+        ] {
+            let source = dip(source, -0.01);
+            let published = dip(published, 0.0005);
+            assert_eq!(
+                compare_contact([&a, &a], [&source, &published]),
+                Err(PairRejection::Geometry(rejection)),
+                "{rejection:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_source_that_doubles_back_does_not_hide_a_new_overlap() {
         // 来源 `b` 在 x = 0 附近折返，发布改成直线。直线上 x = 0.25 处重叠 20 mm，来源在最近的
         // 一处相距 94 mm；重叠区间的两端却都对应到来源的接触里。

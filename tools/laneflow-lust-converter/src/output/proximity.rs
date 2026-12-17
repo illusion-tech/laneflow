@@ -114,7 +114,7 @@ struct Survey {
     gap: f64,
     pad: f64,
     regions: Vec<Region>,
-    /// 唯一连通、且在本次比较范围内没有中心线事件的接触域。
+    /// 在本次比较范围内没有中心线事件的接触域，除可以不计的浅接触域外只有这一个。
     unassigned: Option<[[f64; 2]; 2]>,
 }
 
@@ -291,28 +291,33 @@ fn compare(
     let complete = matches!(mode, ComparisonMode::CompleteFootprints);
     let source_widths = [a.width_m, b.width_m];
     let same_widths = source_widths == published_widths;
-    let inspect =
-        |points: [&[Point]; 2], [width_a, width_b]: [f64; 2], inner: bool, work: &mut usize| {
-            let radius = (width_a + width_b) * 0.5;
-            let lines = [
-                Line::new(points[0], width_a, work)?,
-                Line::new(points[1], width_b, work)?,
-            ];
-            let prefix = shared_approach[usize::from(!inner)];
-            let checked =
-                survey_with_shared_approach(&lines, radius, footprints, inner, prefix, work)?;
-            if !complete && checked.unassigned.is_some() {
-                return Err(Rejection::Unproven);
-            }
-            Ok(checked)
-        };
-    let source = inspect([a.source, b.source], source_widths, true, remaining)?;
+    let inspect = |points: [&[Point]; 2],
+                   [width_a, width_b]: [f64; 2],
+                   inner: bool,
+                   shallow: f64,
+                   work: &mut usize| {
+        let radius = (width_a + width_b) * 0.5;
+        let lines = [
+            Line::new(points[0], width_a, work)?,
+            Line::new(points[1], width_b, work)?,
+        ];
+        let prefix = shared_approach[usize::from(!inner)];
+        let checked =
+            survey_with_shared_approach(&lines, radius, footprints, inner, prefix, shallow, work)?;
+        if !complete && checked.unassigned.is_some() {
+            return Err(Rejection::Unproven);
+        }
+        Ok(checked)
+    };
+    let source = inspect([a.source, b.source], source_widths, true, 0., remaining)?;
     let identical = same_widths
         && a.source == a.published
         && b.source == b.published
         && shared_approach[0] == shared_approach[1];
     // 点列和宽度完全相同才可复用来源边界。
     let published;
+    // 坐标舍入可使既有接触断开，多出的浅接触域不计。来源没有这样的接触时不放宽。
+    let shallow = source.unassigned.map_or(0., |_| ROUNDING_OVERLAP_METERS);
     let after = if identical {
         &source
     } else {
@@ -320,12 +325,13 @@ fn compare(
             [a.published, b.published],
             published_widths,
             false,
+            shallow,
             remaining,
         )?;
         &published
     };
     match (source.unassigned, after.unassigned) {
-        // survey 仅在唯一的连通域没有中心线事件时给出 unassigned。
+        // survey 仅在各接触域都没有中心线事件、需要计的只有一个时给出 unassigned。
         // 点列与宽度都相同时，同一实际接触域直接构成数学同一性证明。
         (Some(before), Some(_)) if !identical => {
             // 两次量测的误差不计为加深，恰好加深到容差时结论不随折点数量改变。
@@ -384,6 +390,9 @@ fn compare(
 ///
 /// 发布车道上的一处对应来源中心线上离它最近的一处，越出多少沿来源中心线量取，不按发布车道的
 /// 里程换算：别处的折角倒圆、同一条直线上多一个折点都不改变对应关系。
+///
+/// 两端的位置含计算误差，两条车道接近平行时误差沿车道放大。误差使越出多少不能确定时，按超出
+/// 处理。
 fn contain_unassigned(
     [a, b]: [Lane<'_>; 2],
     [width_a, width_b]: [f64; 2],
@@ -486,15 +495,17 @@ fn survey(
     inner: bool,
     remaining: &mut usize,
 ) -> Result<Survey, Rejection> {
-    survey_with_shared_approach(lines, radius, footprints, inner, 0, remaining)
+    survey_with_shared_approach(lines, radius, footprints, inner, 0, 0., remaining)
 }
 
+/// 各接触域都没有中心线事件时，可以证明重叠处处不超过 `shallow` 米的附加接触域不计。
 fn survey_with_shared_approach(
     lines: &[Line; 2],
     radius: f64,
     footprints: bool,
     inner: bool,
     shared: usize,
+    shallow: f64,
     remaining: &mut usize,
 ) -> Result<Survey, Rejection> {
     let pad = lines[0].pad + lines[1].pad;
@@ -569,14 +580,18 @@ fn survey_with_shared_approach(
             near.insert([i, j], hit);
         }
     }
+    // 没有中心线事件的接触域里最深的一个：最深处的净距和站位范围。
+    let mut unassigned: Option<(f64, [[f64; 2]; 2])> = None;
     while let Some(first) = near.pop_first() {
         let mut event = None;
+        let mut deepest = f64::INFINITY;
         let mut spans = [[1.0_f64, 0.0_f64]; 2];
         let mut extent = [[usize::MAX, 0]; 2];
         let mut end_gaps = [[f64::INFINITY; 2]; 2];
         let mut todo = vec![first];
         while let Some((cell, hit)) = todo.pop() {
             let chords = [lines[0].chords[cell[0]], lines[1].chords[cell[1]]];
+            deepest = deepest.min(hit.distance - radius);
             if let Some(found) = hit.event
                 && event.replace(found).is_some()
             {
@@ -632,17 +647,19 @@ fn survey_with_shared_approach(
             }
         }
         let Some(event) = event else {
-            if !regions.is_empty() || !near.is_empty() {
+            let other = unassigned.map_or(f64::INFINITY, |(gap, _)| gap);
+            // 两个接触域中较浅的一个须可以不计。
+            if !regions.is_empty() || deepest.max(other) < pad - shallow {
                 return Err(Rejection::Unproven);
             }
-            return Ok(Survey {
-                clearance: smallest_gap - pad,
-                gap: smallest_gap,
-                pad,
-                regions,
-                unassigned: Some(spans),
-            });
+            if deepest < other {
+                unassigned = Some((deepest, spans));
+            }
+            continue;
         };
+        if unassigned.is_some() {
+            return Err(Rejection::Unproven);
+        }
         let radial_join =
             event.kind == MeetingKind::Join && radial_join(lines, extent, event, remaining)?;
         let whole = [0, 1].map(|axis| {
@@ -679,7 +696,7 @@ fn survey_with_shared_approach(
         gap: smallest_gap,
         pad,
         regions,
-        unassigned: None,
+        unassigned: unassigned.map(|(_, spans)| spans),
     })
 }
 
