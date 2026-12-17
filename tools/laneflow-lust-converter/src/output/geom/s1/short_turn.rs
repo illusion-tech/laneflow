@@ -60,18 +60,19 @@ pub(in crate::output) fn reverse_bound(
     let source_height_m = high.max(-low);
     let half_turn = WELD_MAX_TURN_RAD.max(2_f64.to_radians()) / 2.0;
     let radius =
-        (f64::from(QUANTIZED_MIN_SEGMENT_METERS) - CHORD_SLACK_M) / (2.0 * half_turn.tan());
-    let fillet_gap = radius * (1.0 / half_turn.cos() - 1.0);
+        (f64::from(QUANTIZED_MIN_SEGMENT_METERS) - CHORD_SLACK_M) / (2.0 * libm::tan(half_turn));
+    let fillet_gap = radius * (1.0 / libm::cos(half_turn) - 1.0);
     let strip = high - low + 2.0 * (forward_limit_m + fillet_gap + DISTANCE_SLACK_M);
     let entry_angle = angle_rad(frame.axis, unit(entry)?) + END_DEGREES.to_radians();
     if entry_angle >= std::f64::consts::FRAC_PI_2
-        || strip >= radius * entry_angle.cos()
+        || strip >= radius * libm::cos(entry_angle)
         || frame.span >= 2.0 * radius
     {
         return None;
     }
     let half_span = frame.span / 2.0;
-    let sagitta = half_span.powi(2) / (radius + (radius.powi(2) - half_span.powi(2)).sqrt());
+    let half_span_squared = half_span * half_span;
+    let sagitta = half_span_squared / (radius + (radius * radius - half_span_squared).sqrt());
     Some(TurnBound {
         source_height_m,
         reverse_lower_m: (source_height_m - sagitta - fillet_gap - DISTANCE_SLACK_M).max(0.0),
@@ -80,13 +81,13 @@ pub(in crate::output) fn reverse_bound(
 
 fn arc(frame: &ChordFrame, height: f64, pieces: usize) -> Vec<Vec3> {
     let half_span = frame.span / 2.0;
-    let radius = (half_span.powi(2) + height.powi(2)) / (2.0 * height.abs());
-    let half_angle = 2.0 * (height.abs() / half_span).atan();
+    let radius = (half_span * half_span + height * height) / (2.0 * height.abs());
+    let half_angle = 2.0 * libm::atan(height.abs() / half_span);
     (0..=pieces)
         .map(|i| {
             let angle = half_angle * (2.0 * i as f64 / pieces as f64 - 1.0);
-            let along = half_span + radius * angle.sin();
-            let across = height.signum() * radius * (angle.cos() - half_angle.cos());
+            let along = half_span + radius * libm::sin(angle);
+            let across = height.signum() * radius * (libm::cos(angle) - libm::cos(half_angle));
             add(
                 frame.start,
                 add(scale(frame.axis, along), scale(frame.normal, across)),

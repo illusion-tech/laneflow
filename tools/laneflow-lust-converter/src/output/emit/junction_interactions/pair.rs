@@ -389,17 +389,17 @@ mod tests {
     fn lane_with_a_rounded_upstream_corner() -> ([[f64; 3]; 4], Vec<[f64; 3]>) {
         let source = [p(-6., 12.), p(-6., 2.), p(0., 0.4), p(6., 2.)];
         let cutback = 2.;
-        let leg = (6_f64.powi(2) + 1.6_f64.powi(2)).sqrt();
+        let leg = (6_f64 * 6. + 1.6 * 1.6).sqrt();
         let out = [6. / leg, -1.6 / leg];
-        let turn = (-out[1]).acos();
-        let radius = cutback / (turn * 0.5).tan();
+        let turn = libm::acos(-out[1]);
+        let radius = cutback / libm::tan(turn * 0.5);
         let center = [-6. + radius, 2. + cutback];
         let mut published = vec![source[0], p(-6., 2. + cutback)];
         published.extend((1..4).map(|k| {
             let angle = std::f64::consts::PI + turn * f64::from(k) / 4.;
             p(
-                center[0] + radius * angle.cos(),
-                center[1] + radius * angle.sin(),
+                center[0] + radius * libm::cos(angle),
+                center[1] + radius * libm::sin(angle),
             )
         }));
         published.push(p(-6. + cutback * out[0], 2. + cutback * out[1]));

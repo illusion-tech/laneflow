@@ -44,7 +44,8 @@ pub fn raw_proposal(input: &ProposalInput) -> Option<(f32, f32)> {
     if input.leader_m.is_some_and(|gap| gap <= 0.0) {
         return Some((0.0, 0.0));
     }
-    let squared = (speed / desired).max(0.0).powi(2);
+    let ratio = (speed / desired).max(0.0);
+    let squared = ratio * ratio;
     let speed_term = if desired <= 0.0 {
         1.0
     } else {
@@ -59,7 +60,8 @@ pub fn raw_proposal(input: &ProposalInput) -> Option<(f32, f32)> {
             input.max_accel,
             input.comfort_decel,
         );
-        (s_star / gap).max(0.0).powi(2)
+        let ratio = (s_star / gap).max(0.0);
+        ratio * ratio
     });
     // vehicle-following §9：舒适加速度夹到 `[-b, a]`（上界由 `1 - 项 ≤ 1` 自然成立）。
     let accel = (input.max_accel * (1.0 - speed_term - gap_term)).max(-input.comfort_decel);

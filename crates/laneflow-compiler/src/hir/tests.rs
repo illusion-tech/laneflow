@@ -111,7 +111,7 @@ fn install_compiled_lane_geometries(
                 let x = f64::from(pair[1].x) - f64::from(pair[0].x);
                 let y = f64::from(pair[1].y) - f64::from(pair[0].y);
                 let z = f64::from(pair[1].z) - f64::from(pair[0].z);
-                x.hypot(y).hypot(z)
+                libm::hypot(libm::hypot(x, y), z)
             })
             .sum::<f64>();
         edge.geometry_authority =
@@ -150,7 +150,7 @@ fn install_compiled_facility_geometry(
             let x = f64::from(pair[1].x) - f64::from(pair[0].x);
             let y = f64::from(pair[1].y) - f64::from(pair[0].y);
             let z = f64::from(pair[1].z) - f64::from(pair[0].z);
-            x.hypot(y).hypot(z)
+            libm::hypot(libm::hypot(x, y), z)
         })
         .sum::<f64>();
     let module = unit

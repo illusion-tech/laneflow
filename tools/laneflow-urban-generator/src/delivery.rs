@@ -445,7 +445,7 @@ pub fn generate(
             .values()
             .filter(|e| is_reference_arm(&e.key))
             .map(|e| {
-                ((e.end[0] - e.start[0]).hypot(e.end[1] - e.start[1]) * 1_000.0).round() as u64
+                (libm::hypot(e.end[0] - e.start[0], e.end[1] - e.start[1]) * 1_000.0).round() as u64
             })
             .sum(),
         bounds_min_meters: min,

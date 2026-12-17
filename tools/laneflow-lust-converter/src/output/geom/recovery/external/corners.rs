@@ -82,7 +82,7 @@ fn authored_joins_fit(
 }
 
 fn length(v: Vec3) -> f64 {
-    v[0].hypot(v[2])
+    libm::hypot(v[0], v[2])
 }
 fn normalized(v: Vec3) -> Vec3 {
     scale(v, 1. / length(v))
@@ -91,13 +91,13 @@ fn cross(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[2] - a[2] * b[0]
 }
 fn angle(a: Vec3, b: Vec3) -> f64 {
-    cross(a, b).atan2(dot(a, b))
+    libm::atan2(cross(a, b), dot(a, b))
 }
 fn normal(v: Vec3) -> Vec3 {
     [-v[2], 0., v[0]]
 }
 fn rotated(v: Vec3, radians: f64) -> Vec3 {
-    let (s, c) = radians.sin_cos();
+    let (s, c) = libm::sincos(radians);
     add(scale(v, c), scale(normal(v), s))
 }
 

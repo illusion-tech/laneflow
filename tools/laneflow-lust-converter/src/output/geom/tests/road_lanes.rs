@@ -35,7 +35,7 @@ fn distance_to_polyline(p: Vec3, polyline: &[Vec3]) -> f64 {
 fn bend(chord: f64, turn_deg: f64, chords: usize, offset: f64) -> Vec<Vec3> {
     let heading = |k: usize| {
         let a = (k as f64 * turn_deg).to_radians();
-        [a.cos(), a.sin(), 0.0]
+        [libm::cos(a), libm::sin(a), 0.0]
     };
     let left = |k: usize| {
         let h = heading(k);
@@ -55,7 +55,7 @@ fn bend(chord: f64, turn_deg: f64, chords: usize, offset: f64) -> Vec<Vec3> {
                 add(axis[k], scale(left(k - 1), offset))
             } else {
                 let bisector = unit(add(left(k - 1), left(k))).expect("bisector");
-                add(axis[k], scale(bisector, offset / half.cos()))
+                add(axis[k], scale(bisector, offset / libm::cos(half)))
             }
         })
         .collect()
@@ -68,7 +68,7 @@ fn a_corner_is_rounded_next_to_the_vertex_and_both_chords_stay_straight() {
     let points = [
         pt(0.0, 0.0),
         pt(113.0, 0.0),
-        pt(113.0 + 20.0 * turn.cos(), 20.0 * turn.sin()),
+        pt(113.0 + 20.0 * libm::cos(turn), 20.0 * libm::sin(turn)),
     ];
     let emitted = road(&points);
     assert_eq!(emitted.first(), Some(&points[0]));
@@ -76,7 +76,7 @@ fn a_corner_is_rounded_next_to_the_vertex_and_both_chords_stay_straight() {
 
     let radius = road_fillet_radius_cap(turn);
     assert!((5.0..5.25).contains(&radius), "{radius}");
-    let cutback = radius * (turn * 0.5).tan();
+    let cutback = radius * libm::tan(turn * 0.5);
     let mut deepest = 0.0_f64;
     for &p in &emitted {
         let lateral = distance_to_polyline(p, &points);
@@ -86,7 +86,7 @@ fn a_corner_is_rounded_next_to_the_vertex_and_both_chords_stay_straight() {
         deepest = deepest.max(lateral);
     }
     // 圆弧最深处离来源折线 r·(1 − cos(θ/2)) ≈ 0.143 m；取样点不一定落在最深处。
-    let expected = radius * (1.0 - (turn * 0.5).cos());
+    let expected = radius * (1.0 - libm::cos(turn * 0.5));
     assert!(deepest <= expected + 1e-6, "{deepest} m > {expected} m");
     assert!(
         deepest > expected - 0.02,
@@ -106,7 +106,7 @@ fn a_turn_within_the_joint_limit_keeps_the_source_vertex() {
     let points = [
         pt(0.0, 0.0),
         pt(50.0, 0.0),
-        pt(50.0 + 50.0 * turn.cos(), 50.0 * turn.sin()),
+        pt(50.0 + 50.0 * libm::cos(turn), 50.0 * libm::sin(turn)),
     ];
     assert_eq!(road(&points), points);
 }
@@ -118,7 +118,7 @@ fn a_gentle_turn_is_rounded_as_widely_as_its_chords_and_deviation_allow() {
         [
             pt(0.0, 0.0),
             pt(chord, 0.0),
-            pt(chord + chord * turn.cos(), chord * turn.sin()),
+            pt(chord + chord * libm::cos(turn), chord * libm::sin(turn)),
         ]
     };
     // 相邻弦长 50 m：半径约 102 m，折点处离来源 35 mm，采样成直线段后至多再多出一个矢高。
@@ -257,7 +257,11 @@ fn clamps(edges: &[SpatialEdge], paths: &[ManeuverPath]) -> BoundaryClamps {
 }
 
 fn heading(degrees: f64) -> Vec3 {
-    [degrees.to_radians().cos(), degrees.to_radians().sin(), 0.0]
+    [
+        libm::cos(degrees.to_radians()),
+        libm::sin(degrees.to_radians()),
+        0.0,
+    ]
 }
 
 fn same(a: Option<Vec3>, b: Vec3) -> bool {

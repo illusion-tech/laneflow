@@ -113,9 +113,10 @@ fn shape_recovery_keeps_the_actual_destination_within_five_centimetres() {
     let end = *poses.lane_geometry(cut).unwrap().points().last().unwrap();
     let start = poses.lane_geometry(tail).unwrap().points()[0];
     assert_eq!([start.x, start.y, start.z], [end.x, end.y, end.z]);
-    let error_m = (f64::from(end.x) - 2.323)
-        .hypot(f64::from(end.y))
-        .hypot(f64::from(end.z));
+    let error_m = libm::hypot(
+        libm::hypot(f64::from(end.x) - 2.323, f64::from(end.y)),
+        f64::from(end.z),
+    );
     assert!(error_m <= 0.05, "{error_m}");
 }
 
@@ -292,9 +293,13 @@ fn shape_recovery_reads_back_absolute_arrivals_on_a_trimmed_lane() {
                 .points()
                 .last()
                 .unwrap();
-            let error_m = (f64::from(end.x) - f64::from(local_mm) / 1_000.)
-                .hypot(f64::from(end.y))
-                .hypot(f64::from(end.z));
+            let error_m = libm::hypot(
+                libm::hypot(
+                    f64::from(end.x) - f64::from(local_mm) / 1_000.,
+                    f64::from(end.y),
+                ),
+                f64::from(end.z),
+            );
             assert!(error_m <= 0.05, "{} mm: {error_m}", cut.position_mm);
         }
     }

@@ -30,6 +30,7 @@ use super::witness::{
     FRAME_KEY, Stage, approach_declarations, diagnostic_text, is_frozen_direction_jump,
 };
 use crate::output::emit::observe::{EdgeEmission, EmissionObservation};
+use crate::output::geom::hypot_f32;
 use crate::output::model::{ManeuverPath, Movement};
 
 /// fixture 前后补边长度（米）。
@@ -229,9 +230,7 @@ fn chord_dir(from: [f32; 3], to: [f32; 3]) -> Vec3 {
 }
 
 fn f32_distance(from: [f32; 3], to: [f32; 3]) -> f32 {
-    (to[0] - from[0])
-        .hypot(to[1] - from[1])
-        .hypot(to[2] - from[2])
+    hypot_f32(hypot_f32(to[0] - from[0], to[1] - from[1]), to[2] - from[2])
 }
 
 /// 目标边对的真实 compiler 裁决。
@@ -1034,7 +1033,7 @@ fn program(points: &[Vec3]) -> re::RoadEditingCurveProgram {
 
 fn heading(deg: f64) -> Vec3 {
     let r = deg.to_radians();
-    [r.cos(), 0.0, r.sin()]
+    [libm::cos(r), 0.0, libm::sin(r)]
 }
 
 fn fixture_path(id: &str, entry: &str, internals: &[&str], exit: &str) -> ManeuverPath {

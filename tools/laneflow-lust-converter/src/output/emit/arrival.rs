@@ -500,7 +500,7 @@ pub(crate) fn layout_key(lane_id: &str, part: usize) -> String {
 type Point = [f64; 3];
 
 fn distance(a: Point, b: Point) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+    libm::hypot(libm::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2])
 }
 
 struct Polyline {
@@ -601,7 +601,7 @@ impl Frames {
             let start = fitted[0];
             let end = fitted.last()?;
             let (dx, dz) = (end[0] - start[0], end[2] - start[2]);
-            let length = dx.hypot(dz);
+            let length = libm::hypot(dx, dz);
             if length == 0.0 {
                 return None;
             }
@@ -859,7 +859,7 @@ mod tests {
         let points = [
             [0., 0., 0.],
             [50., 0., 0.],
-            [50. + 50. * bend.cos(), 0., 50. * bend.sin()],
+            [50. + 50. * libm::cos(bend), 0., 50. * libm::sin(bend)],
         ];
         let source = spatial(&points);
         let native = repair_curve(&points, Corners::Rounded, None, None, None, None).unwrap();
@@ -892,14 +892,15 @@ mod tests {
         // 候选在两个折点各用 8 根 102 mm 的弦相切，第一个相切点在 15.146942 m。
         let leg = |degrees: f64, meters: f64| {
             let angle = degrees.to_radians();
-            [meters * angle.cos(), 0., meters * angle.sin()]
+            [meters * libm::cos(angle), 0., meters * libm::sin(angle)]
         };
         let add = |a: Point, b: Point| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
         let source = lane_with_two_close_corners();
         let points = &source.centerline.points;
         let (corners, end) = ([points[5], points[6]], points[7]);
 
-        let cutback = 0.102 / (2. * 0.875_f64.to_radians().sin()) * 7_f64.to_radians().tan();
+        let cutback =
+            0.102 / (2. * libm::sin(0.875_f64.to_radians())) * libm::tan(7_f64.to_radians());
         assert!((15.557 - cutback - 15.146_942).abs() < 1e-6);
         let mut candidate = points[..5].to_vec();
         for (corner, heading) in corners.iter().zip([0., 14.]) {
@@ -976,9 +977,9 @@ mod tests {
         let after = |from: Point, degrees: f64, meters: f64| {
             let angle = degrees.to_radians();
             [
-                from[0] + meters * angle.cos(),
+                from[0] + meters * libm::cos(angle),
                 0.,
-                from[2] + meters * angle.sin(),
+                from[2] + meters * libm::sin(angle),
             ]
         };
         let first = [15.557, 0., 0.];
@@ -1195,9 +1196,9 @@ mod tests {
         let after = |from: Point, degrees: f64, meters: f64| {
             let angle = degrees.to_radians();
             [
-                from[0] + meters * angle.cos(),
+                from[0] + meters * libm::cos(angle),
                 0.,
-                from[2] + meters * angle.sin(),
+                from[2] + meters * libm::sin(angle),
             ]
         };
         let first = [15., 0., 0.];

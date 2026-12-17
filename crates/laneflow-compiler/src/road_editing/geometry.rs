@@ -9,6 +9,7 @@ use laneflow_static_contract::{
 };
 
 use crate::declaration::{CanonicalPoint3F32Input, CurvePointRole};
+use crate::spatial_freeze::hypot_f32;
 use crate::{GeometryAccuracyProfile, GeometryDirectionProfile};
 
 const MAX_SUBDIVISION_DEPTH: u8 = 20;
@@ -587,9 +588,10 @@ pub(super) fn point_distance(left: Point3, right: Point3) -> Result<f64, Numeric
 
 /// 计算两个规范近似点的 f32 欧氏距离。
 pub(super) fn canonical_point_distance(left: ApproximationPoint, right: ApproximationPoint) -> f32 {
-    (right.x - left.x)
-        .hypot(right.y - left.y)
-        .hypot(right.z - left.z)
+    hypot_f32(
+        hypot_f32(right.x - left.x, right.y - left.y),
+        right.z - left.z,
+    )
 }
 
 fn point_lerp(start: Point3, end: Point3, parameter: f64) -> Result<Point3, NumericFreezeError> {
@@ -1129,7 +1131,7 @@ mod tests {
     fn authored_line_join_includes_the_profile_limit() {
         let profile = GeometryDirectionProfile::Balanced2Deg;
         let incoming = [1., 0., 0.];
-        let outgoing = |degrees: f64| [1., 0., degrees.to_radians().tan()];
+        let outgoing = |degrees: f64| [1., 0., libm::tan(degrees.to_radians())];
         assert!(accepts_line_join(profile, incoming, outgoing(2.0)));
         assert!(accepts_line_join(profile, incoming, outgoing(-2.0)));
         assert!(!accepts_line_join(profile, incoming, outgoing(2.000_001)));

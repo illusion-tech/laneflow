@@ -567,7 +567,7 @@ fn case<'n>(
             let heading = r.pick(&HEADINGS_RAD);
             RearAxleTrace::Line(RearAxleLine {
                 start_xz_m: [offset(r, built.road, half_width), start_mm as f64 / 1_000.],
-                heading_xz: [heading.sin(), heading.cos()],
+                heading_xz: [libm::sin(heading), libm::cos(heading)],
                 length_mm: span.min(hi - start_mm),
             })
         }
@@ -841,7 +841,7 @@ fn reference_ranges(trace: RearAxleTrace, samples: [f64; 2], length: u64) -> Opt
 fn sub_trace(trace: RearAxleTrace, [a, b]: [u64; 2]) -> Option<RearAxleTrace> {
     match trace {
         RearAxleTrace::Line(line) => {
-            let norm = line.heading_xz[0].hypot(line.heading_xz[1]);
+            let norm = libm::hypot(line.heading_xz[0], line.heading_xz[1]);
             let unit = line.heading_xz.map(|v| v / norm);
             let start = std::array::from_fn(|i| line.start_xz_m[i] + unit[i] * a as f64 / 1_000.);
             Some(RearAxleTrace::Line(RearAxleLine {
@@ -930,7 +930,7 @@ fn assert_rear_axle_enclosed(case: &Case<'_>, full: &GeometryReport<'_>, length:
     else {
         return;
     };
-    let norm = line.heading_xz[0].hypot(line.heading_xz[1]);
+    let norm = libm::hypot(line.heading_xz[0], line.heading_xz[1]);
     for u in [0., 0.5, 1., case.samples[0]] {
         let s = (length as f64 * u).floor() / 1_000.;
         let x = line.start_xz_m[0] + line.heading_xz[0] / norm * s;

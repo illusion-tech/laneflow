@@ -362,8 +362,8 @@ fn a_repeated_road_traverses_its_cut_before_returning_to_finish() {
         (start..=start + 180)
             .map(|degree| {
                 let angle = f64::from(degree).to_radians();
-                let x = 6800.0 + 100.0 * angle.cos();
-                let y = 5700.0 + 100.0 * angle.sin();
+                let x = 6800.0 + 100.0 * libm::cos(angle);
+                let y = 5700.0 + 100.0 * libm::sin(angle);
                 format!("{x:.6},{y:.6}")
             })
             .collect::<Vec<_>>()

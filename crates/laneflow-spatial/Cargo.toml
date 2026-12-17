@@ -18,6 +18,7 @@ pose-profiling = []
 [dependencies]
 laneflow-static-contract = { version = "0.0.0", path = "../laneflow-static-contract" }
 laneflow-static-network = { version = "0.0.0", path = "../laneflow-static-network" }
+libm = "0.2.16"
 
 [dev-dependencies]
 laneflow-format = { version = "0.0.0", path = "../laneflow-format" }

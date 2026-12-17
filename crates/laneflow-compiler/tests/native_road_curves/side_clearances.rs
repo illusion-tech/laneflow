@@ -185,7 +185,7 @@ fn a_bend_retains_a_side_rail_until_the_rear_overhang_moves_beyond_its_cap() {
     assert_eq!(still_alongside.boundary.key, Some("bend"));
     // 用来源圆弧在后轴切向、法向坐标中直接定位 1 米护栏末端。
     // 车身右侧与端帽同纵坐标处的一对实点给出真实最小距离的上界。
-    let (sin, cos) = ((12.0_f64 - 15.25) / 35.).sin_cos();
+    let (sin, cos) = libm::sincos((12.0_f64 - 15.25) / 35.);
     let cap_forward = 37. * sin + cos;
     let cap_left = 35. - 37. * cos + sin;
     assert!(cap_forward < -BODY.rear_overhang_m && cap_forward > -extended.rear_overhang_m);

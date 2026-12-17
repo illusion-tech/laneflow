@@ -76,9 +76,9 @@ fn strict_compact_recovers_adjacent_internal_edges_as_one_turn() {
     assert_eq!(*b.last().unwrap(), [6.30_f32, 0., -6.57].map(f64::from));
     assert_eq!(join, [1.60_f32, 0., -4.84].map(f64::from));
     assert_eq!(join, b[0]);
-    let incoming = (join[2] - before[2]).atan2(join[0] - before[0]);
-    let outgoing = (b[1][2] - join[2]).atan2(b[1][0] - join[0]);
-    let original = ((-0.05_f64).atan2(0.09) + (-1.21_f64).atan2(1.89)) * 0.5;
+    let incoming = libm::atan2(join[2] - before[2], join[0] - before[0]);
+    let outgoing = libm::atan2(b[1][2] - join[2], b[1][0] - join[0]);
+    let original = (libm::atan2(-0.05_f64, 0.09) + libm::atan2(-1.21_f64, 1.89)) * 0.5;
     for heading in [incoming, outgoing] {
         assert!((heading - original).abs().to_degrees() <= 5.);
     }

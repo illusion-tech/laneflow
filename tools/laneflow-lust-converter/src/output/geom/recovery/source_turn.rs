@@ -47,11 +47,11 @@ pub(super) struct Parameters {
 }
 
 pub(super) fn bearing(direction: Vec3) -> f64 {
-    direction[2].atan2(direction[0])
+    libm::atan2(direction[2], direction[0])
 }
 
 pub(super) fn wrapped(angle: f64) -> f64 {
-    angle.sin().atan2(angle.cos())
+    libm::atan2(libm::sin(angle), libm::cos(angle))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -141,7 +141,7 @@ pub(super) struct Frame {
 impl Frame {
     pub(super) fn new(points: &[Vec3], angles: &[f64], sign: f64) -> Option<Self> {
         let mid = (angles[0] + angles.last()?) * 0.5;
-        let axis = [mid.cos(), 0., mid.sin()];
+        let axis = [libm::cos(mid), 0., libm::sin(mid)];
         let transverse = [-sign * axis[2], 0., sign * axis[0]];
         let points = points
             .iter()
@@ -153,7 +153,7 @@ impl Frame {
         let mut lines = Vec::with_capacity(angles.len());
         let mut previous_slope = f64::NEG_INFINITY;
         for &a in angles {
-            let direction = [a.cos(), 0., a.sin()];
+            let direction = [libm::cos(a), 0., libm::sin(a)];
             let cosine = dot(direction, axis);
             let slope = dot(direction, transverse) / cosine;
             if cosine < 0.02 || !slope.is_finite() || slope <= previous_slope {
@@ -546,7 +546,7 @@ mod tests {
     fn compact_nonuniform_grid_keeps_welds_and_passes_both_dense_fits() {
         let points = [[0., 1., 0.], [1.6, 1., 1.27], [1.98, 1., 2.27]];
         let clamps = [20.2_f64, 68.9].map(|t| {
-            let (z, x) = t.to_radians().sin_cos();
+            let (z, x) = libm::sincos(t.to_radians());
             Some([x, 0., z])
         });
         let compact = GeometryDirectionProfile::Compact5Deg;

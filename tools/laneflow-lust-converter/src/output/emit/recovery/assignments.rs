@@ -894,7 +894,7 @@ fn fixed_neighbor(
             let [c, d] = ends(id)?;
             let radius = (lane.width + other.width) * 0.5;
             let near = |p: [f64; 3], q: [f64; 3]| {
-                let gap = (p[0] - q[0]).hypot(p[2] - q[2]) - radius;
+                let gap = libm::hypot(p[0] - q[0], p[2] - q[2]) - radius;
                 gap > 0. && gap < crate::output::source_shape::MAX_DEVIATION_M
             };
             ((near(a, c) && near(b, d)) || (near(a, d) && near(b, c))).then_some((other, radius))

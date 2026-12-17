@@ -137,12 +137,12 @@ fn certificate_recompute() -> CertificateComputed {
         .flatten()
         .map(|bits| f64::from_bits(*bits).abs())
         .fold(0.0_f64, f64::max);
-    let ulp = 2f64.powi(max_coord.log2().floor() as i32 - 23);
+    let ulp = libm::ldexp(1., libm::log2(max_coord).floor() as i32 - 23);
     let quantization_margin = 3f64.sqrt() * ulp;
     let eval_roundoff_margin = 128.0 * f64::EPSILON * max_coord;
     let total_margin = quantization_margin + eval_roundoff_margin;
     let chord_pair_lower =
-        2.0 * legal_chord_floor * (weld_max_turn_deg / 2.0_f64).to_radians().cos();
+        2.0 * legal_chord_floor * libm::cos((weld_max_turn_deg / 2.0_f64).to_radians());
 
     // 结点与固定端点 cubic 形态的端距。
     let (e3, e6) = (0, 1);
@@ -193,7 +193,7 @@ fn certificate_recompute() -> CertificateComputed {
     let mut worst_hull = 0.0_f64;
     for degrees in [-12.0_f64, -6.0, 0.0, 6.0, 12.0] {
         let radians = degrees.to_radians();
-        let t1_rotated = add(scale(t1, radians.cos()), scale(w, radians.sin()));
+        let t1_rotated = add(scale(t1, libm::cos(radians)), scale(w, libm::sin(radians)));
         let controls4 = [
             a,
             add(a, scale(t0, handle)),
@@ -1108,7 +1108,10 @@ fn s1_rotation_plane(
 /// 切向旋转 t' = t·cos δ + w·sin δ（w 已单位化；δ=0 时与 t 逐位一致）。
 fn rotate_tangent(t: Vec3f, w: Vec3f, delta_deg: f64) -> Vec3f {
     let radians = delta_deg.to_radians();
-    v_add(v_scale(t, radians.cos()), v_scale(w, radians.sin()))
+    v_add(
+        v_scale(t, libm::cos(radians)),
+        v_scale(w, libm::sin(radians)),
+    )
 }
 
 /// keep 分段的 S1 控制点构造：柄 = 各 cubic 自身弦长 / 3（不乘因子），
@@ -1252,14 +1255,14 @@ fn k4_synthetic_positive_and_negative_cases() {
     let arc = synthetic_input(vec![
         [0.0, 0.0, 0.0],
         [
-            3.0 * (10.0_f64.to_radians()).sin(),
+            3.0 * libm::sin(10.0_f64.to_radians()),
             0.0,
-            3.0 * (1.0 - (10.0_f64.to_radians()).cos()),
+            3.0 * (1.0 - libm::cos(10.0_f64.to_radians())),
         ],
         [
-            3.0 * (20.0_f64.to_radians()).sin(),
+            3.0 * libm::sin(20.0_f64.to_radians()),
             0.0,
-            3.0 * (1.0 - (20.0_f64.to_radians()).cos()),
+            3.0 * (1.0 - libm::cos(20.0_f64.to_radians())),
         ],
     ]);
     let (rows, _) = replay_old_family(&arc, 2);

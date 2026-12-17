@@ -68,7 +68,7 @@ pub(super) fn short(v: Box2) -> bool {
     let x = Interval::point(v[0].max_abs());
     let y = Interval::point(v[1].max_abs());
     // 比真实 0.1 m 规则更宽松，留下远大于 f32 hypot 舍入误差的间隔。
-    x.mul(x).add(y.mul(y)).hi < 0.099_999_f64.powi(2)
+    x.mul(x).add(y.mul(y)).hi < 0.099_999 * 0.099_999
 }
 
 pub(super) fn angle_excluded(a: Box2, b: Box2, tangent_upper: f64) -> bool {
@@ -178,7 +178,7 @@ fn narrow_enclosures_cover_machine_evaluation_at_extrema_and_float_boundaries() 
     ];
     for c in cases {
         for power in [10, 24, 40, 48] {
-            let width = 2.0_f64.powi(-power);
+            let width = libm::ldexp(1.0, -power);
             for center in [0.0, 0.001, 0.25, 0.5, 0.726_552_963_256_836, 0.999, 1.0] {
                 let t = Interval {
                     lo: (center - width).max(0.0),

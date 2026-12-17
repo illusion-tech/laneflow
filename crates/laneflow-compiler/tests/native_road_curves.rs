@@ -294,7 +294,8 @@ fn compile(bytes: &OwnedRoadEditingSourceBuffer) -> Result<Vec<Chord>, Diagnosti
             .map(|p| {
                 let a = p[0];
                 let b = p[1];
-                (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z)
+                let hypot = |x: f32, y: f32| libm::hypot(f64::from(x), f64::from(y)) as f32;
+                hypot(hypot(b.x - a.x, b.y - a.y), b.z - a.z)
             })
             .sum::<f32>();
         assert_eq!(
@@ -554,7 +555,7 @@ fn oblique_grade_seam_publishes_both_one_sided_surface_derivatives() {
             let error = expected
                 .into_iter()
                 .zip(&jet[3..6])
-                .map(|(source, &stored)| (source - f64::from(stored)).powi(2))
+                .map(|(source, &stored)| libm::pow(source - f64::from(stored), 2.))
                 .sum::<f64>()
                 .sqrt();
             assert!(error <= f64::from(row.derivative_errors[1]));
@@ -589,7 +590,7 @@ fn rounded_grade_seam_preserves_the_true_source_endpoint_and_one_sided_derivativ
         assert!((f64::from(jet[2]) - seam_z).abs() <= f64::from(row.derivative_errors[0]));
         let h = (row.stations_mm[1].0 - row.stations_mm[0].0) as f64 / 1_000.;
         assert!(
-            (f64::from(jet[4]) - rise / h).hypot(f64::from(jet[5]) - run / h)
+            libm::hypot(f64::from(jet[4]) - rise / h, f64::from(jet[5]) - run / h)
                 <= f64::from(row.derivative_errors[1])
         );
     }
@@ -772,7 +773,7 @@ fn curved_bezier_offset_travel_matches_analytic_length() {
     use laneflow_static_network::{StationObservation, StationQuery};
     // (x', z') = (12t, 48 − 0.75t²)，速率为 48 + 0.75t²，转角为 2 atan(t/8)。
     // 右偏车道的全长为参考线长加上偏移距离乘以总转角。
-    let source_lengths = [48.25, 48.25 + 7.0 * 0.125_f64.atan()];
+    let source_lengths = [48.25, 48.25 + 7.0 * libm::atan(0.125_f64)];
     let (root, [reference, outer]) = publish_bezier(
         [p(0.0, 0.0, 16.0), p(2.0, 0.0, 32.0), p(6.0, 0.0, 47.75)],
         source_lengths,
@@ -808,7 +809,7 @@ fn integrate(length: f64, k0: f64, k1: f64, heading: f64, u: f64) -> ([f64; 2], 
     let angle = |v: f64| heading + k0 * v + 0.5 * slope * v * v;
     let mut sum = [0.0; 2];
     for i in 0..=N {
-        let (x, z) = angle(i as f64 * h).sin_cos();
+        let (x, z) = libm::sincos(angle(i as f64 * h));
         let w = if i == 0 || i == N {
             1.0
         } else if i % 2 == 0 {
@@ -821,7 +822,8 @@ fn integrate(length: f64, k0: f64, k1: f64, heading: f64, u: f64) -> ([f64; 2], 
     }
     let k = k0.abs().max(k1.abs());
     let d = slope.abs();
-    let truncation = u * h.powi(4) * (k.powi(4) + 6.0 * k * k * d + 3.0 * d * d) / 180.0;
+    let truncation =
+        u * libm::pow(h, 4.) * (libm::pow(k, 4.) + 6.0 * k * k * d + 3.0 * d * d) / 180.0;
     // 测试域 |θ|<4，有限次 binary64 求角、求和和三角对照的保守余量。
     let error = truncation + u * 1e-12;
     (sum.map(|v| v * h / 3.0), error)
@@ -853,9 +855,9 @@ fn chain(entry: f64, radius: f64) -> (Program, [f64; 2]) {
                     .unwrap()
                     .with_smooth_entry(true),
                 Segment::line(p(
-                    end[0] + 10.0 * heading.sin(),
+                    end[0] + 10.0 * libm::sin(heading),
                     0.0,
-                    end[1] + 10.0 * heading.cos(),
+                    end[1] + 10.0 * libm::cos(heading),
                 ))
                 .with_smooth_entry(true),
             ],
@@ -893,7 +895,7 @@ fn edit_saved_parameters_and_recompile_the_complete_smooth_chain() {
             .rfind(|v| v.key == "inner-0" && v.segment == 3)
             .unwrap()
             .points[1];
-        assert!((f64::from(last[0]) - end[0]).hypot(f64::from(last[2]) - end[1]) < 1e-5);
+        assert!(libm::hypot(f64::from(last[0]) - end[0], f64::from(last[2]) - end[1]) < 1e-5);
         segments[3] = segments[3]
             .clone()
             .with_fixed_end(p(old_end[0], 0.0, old_end[1]))
@@ -961,16 +963,16 @@ fn alternating_smooth_bends_preserve_the_inherited_direction() {
         let (delta, error) = integrate(length, k0, k1, heading, u);
         let dx = start[0] + delta[0] - c.bounds.midpoint[0];
         let dz = start[1] + delta[1] - c.bounds.midpoint[2];
-        assert!(dx.hypot(dz) <= oracle_error + error + c.bounds.midpoint_error);
+        assert!(libm::hypot(dx, dz) <= oracle_error + error + c.bounds.midpoint_error);
         let chord_x = f64::from(c.points[1][0]) - f64::from(c.points[0][0]);
         let chord_z = f64::from(c.points[1][2]) - f64::from(c.points[0][2]);
-        let chord_length = chord_x.hypot(chord_z);
+        let chord_length = libm::hypot(chord_x, chord_z);
         for t in c.t {
             let u = length * t;
             let theta = heading + k0 * u + 0.5 * (k1 - k0) * u * u / length;
-            let (x, z) = theta.sin_cos();
+            let (x, z) = libm::sincos(theta);
             assert!(
-                (x - chord_x / chord_length).hypot(z - chord_z / chord_length)
+                libm::hypot(x - chord_x / chord_length, z - chord_z / chord_length)
                     <= c.bounds.heading_error + 1e-12
             );
         }
@@ -1021,8 +1023,9 @@ fn continuous_bounds_cover_reverse_bends_mirror_and_adjacent_curvatures() {
             let u = length * (c.t[0] + c.t[1]) * 0.5;
             let (xz, oracle) = integrate(length, k0, k1, 0.0, u);
             let mid = [xz[0], g * u, xz[1]];
-            let diff =
-                |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+            let diff = |a: [f64; 3], b: [f64; 3]| {
+                libm::hypot(libm::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2])
+            };
             assert!(diff(mid, c.bounds.midpoint) <= oracle + c.bounds.midpoint_error);
             let chord_mid = std::array::from_fn(|i| {
                 0.5 * (f64::from(c.points[0][i]) + f64::from(c.points[1][i]))
@@ -1030,16 +1033,16 @@ fn continuous_bounds_cover_reverse_bends_mirror_and_adjacent_curvatures() {
             assert!(diff(mid, chord_mid) <= oracle + c.bounds.position_error);
             let delta =
                 std::array::from_fn(|i| f64::from(c.points[1][i]) - f64::from(c.points[0][i]));
-            let unit = |d: [f64; 3]| d.map(|v| v / d[0].hypot(d[1]).hypot(d[2]));
+            let unit = |d: [f64; 3]| d.map(|v| v / libm::hypot(libm::hypot(d[0], d[1]), d[2]));
             for t in c.t {
                 let u = t * length;
                 let angle = k0 * u + 0.5 * (k1 - k0) * u * u / length;
                 assert!(
-                    diff(unit([angle.sin(), g, angle.cos()]), unit(delta))
+                    diff(unit([libm::sin(angle), g, libm::cos(angle)]), unit(delta))
                         <= c.bounds.direction_error + 1e-12
                 );
             }
-            let travel = length * (c.t[1] - c.t[0]) * g.hypot(1.0);
+            let travel = length * (c.t[1] - c.t[0]) * libm::hypot(g, 1.0);
             assert!(c.bounds.travel_distance[0] <= travel && travel <= c.bounds.travel_distance[1]);
         }
     }
@@ -1070,7 +1073,7 @@ fn both_foreign_writers_restore_editable_geometry_that_reaches_lir() {
 #[test]
 fn graded_station_cuts_use_each_lanes_own_surface_distance() {
     for g in [40.0_f64 / 399.0, 0.0] {
-        let scale = 1.0_f64.hypot(g);
+        let scale = libm::hypot(1.0_f64, g);
         for (cuts, lane, idx, origin) in [
             (vec![50.0], "inner", 1, 50.0),
             (vec![70.0], "outer", 0, 0.0),
@@ -1111,7 +1114,7 @@ fn graded_station_cuts_use_each_lanes_own_surface_distance() {
                     let start = (origin - 40.0_f64).max(0.0);
                     assert!((first.t[0] * 45.0 - start).abs() < 1e-12);
                     let speed = if lane == "outer" {
-                        1.1_f64.hypot(g)
+                        libm::hypot(1.1_f64, g)
                     } else {
                         scale
                     };
@@ -1131,7 +1134,8 @@ fn graded_station_cuts_use_each_lanes_own_surface_distance() {
                             let delta = std::array::from_fn::<_, 3, _>(|i| {
                                 f64::from(q[i]) - f64::from(p[i])
                             });
-                            poly += width / (b - a) * delta[0].hypot(delta[1]).hypot(delta[2]);
+                            poly += width / (b - a)
+                                * libm::hypot(libm::hypot(delta[0], delta[1]), delta[2]);
                         }
                     }
                     assert!(low - 1e-11 <= expected && expected <= high + 1e-11);
@@ -1168,9 +1172,9 @@ fn continuous_clearance_and_compile_hard_limits_are_distinct() {
     assert_eq!(chord.t, [0.0, 1.0]);
     assert_eq!(chord.bounds.integration_blocks, 1);
     let phi = 0.5_f64 / 35.0;
-    let sag = 35.0 * (1.0 - phi.cos());
-    let n = [phi.cos(), -phi.sin()];
-    let analytic_mid = [sag, 35.0 * phi.sin()];
+    let sag = 35.0 * (1.0 - libm::cos(phi));
+    let n = [libm::cos(phi), -libm::sin(phi)];
+    let analytic_mid = [sag, 35.0 * libm::sin(phi)];
     let gap =
         |p: [f64; 3]| (p[0] - analytic_mid[0]) * n[0] + (p[2] - analytic_mid[1]) * n[1] - 0.001;
     let chord_gap = chord

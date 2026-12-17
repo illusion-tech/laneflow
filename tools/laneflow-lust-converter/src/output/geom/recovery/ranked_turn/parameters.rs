@@ -69,7 +69,7 @@ impl Grid {
             p = best;
             let n = index - 112;
             let sign = if n % 12 < 6 { 1. } else { -1. };
-            let scale = sign * 0.65_f64.powi((n / 12) as i32);
+            let scale = sign * libm::pow(0.65, (n / 12) as f64);
             let (value, step, min, max) = match n % 6 {
                 0 => (
                     &mut p.turn_relative_end_offsets_degrees[0],

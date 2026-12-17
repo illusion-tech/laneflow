@@ -30,7 +30,7 @@ fn vertices(p: Vec3) -> Vec<Vec3> {
 fn turn(from: [f64; 2], to: [f64; 2]) -> f64 {
     let cross = from[0] * to[1] - from[1] * to[0];
     let dot = from[0] * to[0] + from[1] * to[1];
-    cross.atan2(dot).abs()
+    libm::atan2(cross, dot).abs()
 }
 
 #[derive(Clone, Copy)]
@@ -172,7 +172,7 @@ fn solve<const WIDTH: usize>(
                 // 候选弦长、入弦转角、出端钳制及位移代价共预扣四个单位。
                 budget.sample(4)?;
                 let chord = [point[0] - from[0], point[2] - from[2]];
-                if chord[0].hypot(chord[1]) <= 0.100_001
+                if libm::hypot(chord[0], chord[1]) <= 0.100_001
                     || turn(parent.chord, chord) > turn_limit
                     || (i == last && turn(chord, exit) > END_ANGLE)
                 {
@@ -264,7 +264,7 @@ mod tests {
     fn chooses_earlier_vertices_to_keep_the_last_turn_feasible() {
         let mut raw = vec![[8193.0125, 0., 7767.8163]];
         let directions = [1.0_f64, 2.94, 4.88].map(|degrees| {
-            let (z, x) = degrees.to_radians().sin_cos();
+            let (z, x) = libm::sincos(degrees.to_radians());
             [x, 0., z]
         });
         for direction in directions {

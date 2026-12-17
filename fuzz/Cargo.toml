@@ -15,6 +15,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+libm = "0.2.16"
 laneflow-compiler = { path = "../crates/laneflow-compiler", version = "0.0.0" }
 laneflow-format = { path = "../crates/laneflow-format", version = "0.0.0", features = ["std"] }
 laneflow-runtime = { path = "../crates/laneflow-runtime", version = "0.0.0" }

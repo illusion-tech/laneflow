@@ -71,8 +71,8 @@ impl Turn<'_> {
                 let fraction = (*heading - start) / span;
                 *heading += span
                     * p.heading_modulation
-                    * ((fraction - p.phase_turns) * std::f64::consts::TAU).sin()
-                    * (fraction * std::f64::consts::PI).sin();
+                    * libm::sin((fraction - p.phase_turns) * std::f64::consts::TAU)
+                    * libm::sin(fraction * std::f64::consts::PI);
             }
             if angles
                 .windows(2)

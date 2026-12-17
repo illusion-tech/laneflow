@@ -1214,7 +1214,7 @@ mod tests {
         let lane = |id: &str, index: u32, points: &[[f64; 2]]| {
             let length: f64 = points
                 .windows(2)
-                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .map(|w| libm::hypot(w[1][0] - w[0][0], w[1][1] - w[0][1]))
                 .sum();
             format!(
                 r#"<lane id="{id}" index="{index}" length="{length:.2}" speed="10" shape="{}"/>"#,

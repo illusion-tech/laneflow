@@ -543,7 +543,7 @@ mod tests {
     fn compact_dense_reference_accepts_a_shared_turn_rejected_by_the_sparse_reference() {
         let source = [[0., 2., 0.], [13.4, 2., 1.2], [14.15, 2., 1.54]];
         let clamps = [3.9_f64, 24.3].map(|angle| {
-            let (z, x) = angle.to_radians().sin_cos();
+            let (z, x) = libm::sincos(angle.to_radians());
             Some([x, 0., z])
         });
         let spans = repair_spans(&source, Corners::Smoothed).unwrap();

@@ -156,7 +156,7 @@ mod tests {
         // 三个正交速度分量为 30+60t、3、4。对 sqrt((30+60t)²+25) 直接求原函数。
         let primitive = |t: f64| {
             let v = 30.0 + 60.0 * t;
-            (v * v.hypot(5.0) + 25.0 * (v / 5.0).asinh()) / 120.0
+            (v * libm::hypot(v, 5.0) + 25.0 * libm::asinh(v / 5.0)) / 120.0
         };
         let expected = primitive(b) - primitive(a);
         let (_, refined) = curve.measure([a, b], budget).unwrap();

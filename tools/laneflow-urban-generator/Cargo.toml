@@ -18,6 +18,7 @@ laneflow-runtime = { version = "0.0.0", path = "../../crates/laneflow-runtime" }
 laneflow-static-contract = { version = "0.0.0", path = "../../crates/laneflow-static-contract" }
 laneflow-static-network = { version = "0.0.0", path = "../../crates/laneflow-static-network" }
 laneflow-spatial = { version = "0.0.0", path = "../../crates/laneflow-spatial" }
+libm = "0.2.16"
 serde = { version = "1.0", features = ["derive"] }
 sha2 = { version = "0.11", default-features = false }
 thiserror = "2.0"

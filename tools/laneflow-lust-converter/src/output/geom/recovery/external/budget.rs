@@ -451,7 +451,7 @@ fn oversized_corner_layouts_and_exhausted_layout_trials_report_separate_resource
     for i in 0..62 {
         let angle = if i % 2 == 0 { 80_f64 } else { -80_f64 }.to_radians();
         let p = *points.last().unwrap();
-        points.push([p[0] + angle.cos(), 0., p[2] + angle.sin()]);
+        points.push([p[0] + libm::cos(angle), 0., p[2] + libm::sin(angle)]);
     }
     let edge = SpatialEdge {
         traffic_edge_id: "alternating bends".into(),

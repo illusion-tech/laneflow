@@ -105,10 +105,10 @@ impl<'a> Plan<'a> {
                         .ok_or_else(|| {
                             invalid(&edge.id, "missing source position for published cut")
                         })?;
-                if (x - f64::from(actual.x))
-                    .hypot(y - f64::from(actual.y))
-                    .hypot(z - f64::from(actual.z))
-                    > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()
+                if libm::hypot(
+                    libm::hypot(x - f64::from(actual.x), y - f64::from(actual.y)),
+                    z - f64::from(actual.z),
+                ) > GeometryAccuracyProfile::Balanced5Cm.position_error_target_meters()
                 {
                     return Err(invalid(
                         &edge.id,

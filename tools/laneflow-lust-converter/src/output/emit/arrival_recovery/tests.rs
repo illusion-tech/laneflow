@@ -31,7 +31,7 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
     };
     use laneflow_static_network::SpatialBuildOption;
 
-    let slope = 3.6_f64.to_radians().tan();
+    let slope = libm::tan(3.6_f64.to_radians());
     // C_0 的 18° 折点正在到达位置上。按常规半径倒圆后，圆弧离折点约 62 mm，超出到达点的
     // 50 mm 上限，原程序上建立不了站位对应；半径更小的严格候选离折点不到 40 mm。
     // 折点之前另有五个共线点。5.05 m 的共线点离 5.151 m 的到达位置 101 mm，不足发射规则
@@ -39,7 +39,13 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
     // 共线点。登记、发射和读回用的都是调整后的程序。
     let bend = 18_f64.to_radians();
     let corner = 48.787;
-    let after_bend = |meters: f64| [corner + meters * bend.cos(), 0., meters * bend.sin()];
+    let after_bend = |meters: f64| {
+        [
+            corner + meters * libm::cos(bend),
+            0.,
+            meters * libm::sin(bend),
+        ]
+    };
     let collinear = [5.05, 10., 20., 30., 40.].map(|x| [x, 0., 0.]);
     let lanes = [
         (
@@ -74,7 +80,7 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
                     id: (*id).to_owned(),
                     length: points
                         .windows(2)
-                        .map(|w| f64::hypot(w[1][0] - w[0][0], w[1][2] - w[0][2]))
+                        .map(|w| libm::hypot(w[1][0] - w[0][0], w[1][2] - w[0][2]))
                         .sum(),
                     speed_limit: 8.,
                     road: road.map(str::to_owned),
@@ -226,7 +232,7 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
     assert!(selected.contains_key(lane_id));
     // 选定的程序已经调整过：到达站位是折点，5.05 m 的共线点已移去。发射不再改动它。
     let chosen = geom::recovery::line_points(&selected[lane_id].repaired.program).unwrap();
-    let has_knot = |x: f64| chosen.iter().any(|p| (p[0] - x).hypot(p[2]) < 1e-6);
+    let has_knot = |x: f64| chosen.iter().any(|p| libm::hypot(p[0] - x, p[2]) < 1e-6);
     assert!(has_knot(5.151) && !has_knot(5.05) && has_knot(10.));
     assert_eq!(
         artifacts.geometry_recovery.keys().collect::<Vec<_>>(),
@@ -264,7 +270,7 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
             after_bend(local_m - corner)
         };
         assert!(
-            f64::hypot(f64::from(p.x) - expected[0], f64::from(p.z) - expected[2]) <= 0.05,
+            libm::hypot(f64::from(p.x) - expected[0], f64::from(p.z) - expected[2]) <= 0.05,
             "{} mm published at ({}, {})",
             cut.position_mm,
             p.x,

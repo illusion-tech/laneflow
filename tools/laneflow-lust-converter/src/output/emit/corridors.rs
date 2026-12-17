@@ -21,7 +21,7 @@ impl Straight {
         let end = points.last()?;
         let dx = end[0] - origin[0];
         let dz = end[2] - origin[2];
-        let length = dx.hypot(dz);
+        let length = libm::hypot(dx, dz);
         (length > 0.0).then(|| Self {
             origin,
             heading: [dx / length, dz / length],
@@ -31,10 +31,10 @@ impl Straight {
 
     fn parallel(&self, delta: [f64; 3]) -> bool {
         let [dx, dz] = self.heading;
-        let norm = delta[0].hypot(delta[2]);
+        let norm = libm::hypot(delta[0], delta[2]);
         norm > 0.
             && delta[0] * dx + delta[2] * dz > 0.
-            && (delta[2] * dx - delta[0] * dz).hypot(delta[1]) <= norm * 1e-9
+            && libm::hypot(delta[2] * dx - delta[0] * dz, delta[1]) <= norm * 1e-9
     }
 
     fn matches(
@@ -55,9 +55,9 @@ impl Straight {
             let z = point[2] - self.origin[2];
             let station = x * dx + z * dz;
             let lateral_error = z * dx - x * dz - offset;
-            if lateral_error.hypot(point[1] - self.origin[1]) > tolerance
+            if libm::hypot(lateral_error, point[1] - self.origin[1]) > tolerance
                 || last.is_some_and(|previous| station <= previous)
-                || (last.is_none() && station.abs().hypot(lateral_error) > tolerance)
+                || (last.is_none() && libm::hypot(station.abs(), lateral_error) > tolerance)
             {
                 return false;
             }
@@ -71,7 +71,7 @@ impl Straight {
             self.origin[0] + dx * self.length - dz * offset,
             self.origin[2] + dz * self.length + dx * offset,
         ];
-        (end[0] - expected[0]).hypot(end[2] - expected[1]) <= tolerance
+        libm::hypot(end[0] - expected[0], end[2] - expected[1]) <= tolerance
             && points
                 .windows(2)
                 .all(|p| self.parallel(std::array::from_fn(|i| p[1][i] - p[0][i])))

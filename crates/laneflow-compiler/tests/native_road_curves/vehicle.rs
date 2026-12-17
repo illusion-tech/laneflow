@@ -92,15 +92,15 @@ fn enclosed(bounds: [f64; 2], exact: f64) {
 fn crest_pose(x: f64, z: f64, sin: f64, cos: f64) -> ([[f64; 3]; 4], f64) {
     let b = AXLES.half_track_m;
     let axle = |z: f64| {
-        let a = -(z - b * sin).powi(2) / 2_000.;
-        let c = -(z + b * sin).powi(2) / 2_000.;
+        let a = -libm::pow(z - b * sin, 2.) / 2_000.;
+        let c = -libm::pow(z + b * sin, 2.) / 2_000.;
         ((a + c) * 0.5, a - c)
     };
     let (rear, diff_r) = axle(z);
     let (mut lo, mut hi) = (0., AXLES.wheelbase_m);
     for _ in 0..60 {
         let d = 0.5 * (lo + hi);
-        if d.hypot(axle(z + d * cos).0 - rear) < AXLES.wheelbase_m {
+        if libm::hypot(d, axle(z + d * cos).0 - rear) < AXLES.wheelbase_m {
             lo = d;
         } else {
             hi = d;
@@ -112,7 +112,7 @@ fn crest_pose(x: f64, z: f64, sin: f64, cos: f64) -> ([[f64; 3]; 4], f64) {
     let raw = [2. * b * cos, 0.5 * (diff_r + diff_f), -2. * b * sin];
     let dot: f64 = raw.into_iter().zip(t).map(|(a, b)| a * b).sum();
     let left = std::array::from_fn::<_, 3, _>(|i| raw[i] - dot * t[i]);
-    let norm = left[0].hypot(left[1]).hypot(left[2]);
+    let norm = libm::hypot(libm::hypot(left[0], left[1]), left[2]);
     let left = left.map(|v| v / norm);
     let up = [
         t[1] * left[2] - t[2] * left[1],
@@ -334,7 +334,10 @@ fn spiral_checks_both_steering_rates_and_the_committed_join() {
                 assert!((16.0..=48.0).contains(&at));
                 let k = direction * (at - 16.) / 2560.;
                 let b = if wheel == Wheel::FrontLeft { 0.8 } else { -0.8 };
-                assert!(20. * 2.6 / 2560. / ((1. - b * k).powi(2) + (2.6 * k).powi(2)) > 0.020);
+                assert!(
+                    20. * 2.6 / 2560. / (libm::pow(1. - b * k, 2.) + libm::pow(2.6 * k, 2.))
+                        > 0.020
+                );
             }
         }
         results.push((n.network_revision(), reports));
@@ -476,12 +479,12 @@ fn with_boundaries(
 // 这个对照只使用来源半径、纵坡和给定车型。
 fn arc_body(bias: f64, u: f64, [a, b, c]: [f64; 3]) -> [f64; 3] {
     let g = 40. / 399.;
-    let rise = |d: f64, side: f64| g * 35. * d.atan2(35. + bias - side);
+    let rise = |d: f64, side: f64| g * 35. * libm::atan2(d, 35. + bias - side);
     let mut interval = [0., AXLES.wheelbase_m];
     for _ in 0..60 {
         let d = (interval[0] + interval[1]) * 0.5;
         let dy = (rise(d, 0.8) + rise(d, -0.8)) * 0.5;
-        if d.hypot(dy) < AXLES.wheelbase_m {
+        if libm::hypot(d, dy) < AXLES.wheelbase_m {
             interval[0] = d;
         } else {
             interval[1] = d;
@@ -492,11 +495,11 @@ fn arc_body(bias: f64, u: f64, [a, b, c]: [f64; 3]) -> [f64; 3] {
     let t = [0., dy / 2.6, d / 2.6];
     let side = (rise(d, 0.8) - rise(d, -0.8)) * 0.5;
     let raw = [1.6, side * (1. - t[1] * t[1]), -side * t[1] * t[2]];
-    let length = raw[0].hypot(raw[1]).hypot(raw[2]);
+    let length = libm::hypot(libm::hypot(raw[0], raw[1]), raw[2]);
     let l = raw.map(|v| v / length);
     let n = [t[1] * l[2] - t[2] * l[1], t[2] * l[0], -t[1] * l[0]];
     let [x, y, z] = std::array::from_fn(|i| a * t[i] + b * l[i] + c * n[i]);
-    let (sn, cs) = ((u - 12.) / 35.).sin_cos();
+    let (sn, cs) = libm::sincos((u - 12.) / 35.);
     let radial = 35. + bias - x;
     // x 沿端帽截面的径向向外，z 随站位增加。轴线为 z∈[-2,0]。
     [
@@ -574,7 +577,7 @@ fn graded_guardrail_caps_and_vertical_clearance_share_one_pose() {
                     let u = (stations_mm[0] + distance_mm) as f64 / (h * 1000.);
                     let [x, y, z] = arc_body(bias, u, body_point_m);
                     assert!(
-                        x.hypot(z - z.clamp(-2., 0.)) <= 0.15 && (0.30..=0.85).contains(&y),
+                        libm::hypot(x, z - z.clamp(-2., 0.)) <= 0.15 && (0.30..=0.85).contains(&y),
                         "{u} {:?}",
                         [x, y, z]
                     );
@@ -587,12 +590,12 @@ fn graded_guardrail_caps_and_vertical_clearance_share_one_pose() {
             } if expected == 0 => {
                 assert_eq!(id.key, Some("rail"));
                 let [x, y, z] = arc_body(bias, 12., [3.4, -0.95, 0.]);
-                let outer = (35. + 19. / 12. + x).hypot(z);
+                let outer = libm::hypot(35. + 19. / 12. + x, z);
                 let gap = 35. + 19. / 12. - outer - 0.15;
                 assert!(
                     gap.abs() < error
                         && (0.30..=0.85).contains(
-                            &(y - (40. / 399.) * 35. * (z / (35. + 19. / 12. + x)).atan())
+                            &(y - (40. / 399.) * 35. * libm::atan(z / (35. + 19. / 12. + x)))
                         )
                 );
             }
@@ -855,7 +858,7 @@ fn oblique_curb_clearance_is_proven_at_a_single_pose_and_in_motion() {
         .unwrap();
         let artifact = with_boundaries(straight, 3.5, vec![curb.clone()]);
         let network = load_network(&artifact, SpatialBuildOption::Omit);
-        let norm = dx.hypot(dz);
+        let norm = libm::hypot(dx, dz);
         let drive = |right_m: f64, length_mm| {
             let mut input = query(
                 &network,
@@ -966,9 +969,9 @@ fn straight_front_handoff_mm(start_mm: u64) -> [u64; 2] {
     assert_eq!(BODY.front_from_rear_m, 3.40);
     let front = |x: f64| {
         let u = x / 30.;
-        let y = 3.5 * u.powi(3) * (10. - 15. * u + 6. * u * u);
-        let dy_dx = 3.5 * u.powi(2) * (1. - u).powi(2);
-        let along = BODY.front_from_rear_m / dy_dx.hypot(1.);
+        let y = 3.5 * libm::pow(u, 3.) * (10. - 15. * u + 6. * u * u);
+        let dy_dx = 3.5 * libm::pow(u, 2.) * libm::pow(1. - u, 2.);
+        let along = BODY.front_from_rear_m / libm::hypot(dy_dx, 1.);
         (x + along, y + along * dy_dx)
     };
     let (mut lo, mut hi) = (0., 15.);
@@ -1109,7 +1112,7 @@ fn lane_change_geometry_crosses_independent_edge_cuts() {
     let stations_mm = [10_000, 40_000];
     let handoff_mm = straight_front_handoff_mm(stations_mm[0]);
     let limits = SteeringLimits {
-        max_angle_rad: 0.75_f64.atan(),
+        max_angle_rad: libm::atan(0.75_f64),
         max_rate_rad_s: 0.6,
         speed_m_s: 1.,
     };

@@ -305,7 +305,7 @@ impl SpatialSession {
                 operation: "parking position",
                 source: Box::new(source),
             })?;
-        let (sin_heading, cos_heading) = heading.sin_cos();
+        let (sin_heading, cos_heading) = libm::sincosf(heading);
         let forward = anchor
             .tangent()
             .as_vector()

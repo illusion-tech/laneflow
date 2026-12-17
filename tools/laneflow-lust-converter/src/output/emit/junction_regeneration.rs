@@ -545,7 +545,11 @@ fn arclength(points: &[Point]) -> f64 {
 }
 
 fn chord(a: Point, b: Point) -> f64 {
-    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    (0..3)
+        .map(|i| a[i] - b[i])
+        .map(|d| d * d)
+        .sum::<f64>()
+        .sqrt()
 }
 
 fn check_seams(

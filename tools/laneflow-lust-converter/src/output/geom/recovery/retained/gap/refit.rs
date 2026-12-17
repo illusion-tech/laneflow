@@ -56,7 +56,7 @@ impl Interval<'_> {
         let half = (n - 1) as f64 * 0.5;
         work.sample(n as u64 + 1)?;
         let headings = (0..n)
-            .map(|k| ((k as f64 - half) * step).sin_cos())
+            .map(|k| libm::sincos((k as f64 - half) * step))
             .collect::<Vec<_>>();
         let chord = self.length / headings.iter().map(|(_, cos)| cos).sum::<f64>();
         if chord <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
@@ -175,7 +175,7 @@ impl Interval<'_> {
             .iter()
             .map(|&i| {
                 let d = paths.nodes[i].chord.direction;
-                (i, dot(d, self.lateral).atan2(dot(d, self.axis)))
+                (i, libm::atan2(dot(d, self.lateral), dot(d, self.axis)))
             })
             .collect::<Vec<_>>();
         headings.sort_by(|a, b| {

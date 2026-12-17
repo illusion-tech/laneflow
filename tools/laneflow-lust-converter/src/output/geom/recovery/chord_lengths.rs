@@ -15,7 +15,7 @@ pub(super) struct Chord {
 }
 
 pub(super) fn axis(angle: f64) -> Vec3 {
-    [angle.cos(), 0., angle.sin()]
+    [libm::cos(angle), 0., libm::sin(angle)]
 }
 
 pub(super) fn mesh(
@@ -48,7 +48,7 @@ pub(super) fn mesh(
             let fraction = i as f64 / pieces as f64;
             let source_bearing = i == pieces;
             if !source_bearing {
-                projected += (turn * (fraction - 0.5)).cos() * floor;
+                projected += libm::cos(turn * (fraction - 0.5)) * floor;
             }
             chords.push(Chord {
                 axis: axis(previous + turn * fraction),
@@ -57,7 +57,7 @@ pub(super) fn mesh(
             });
         }
         // 等长中间弦的合位移沿角平分线，在两条来源方向上各扣去相同长度。
-        let displacement = projected / (2. * (turn / 2.).cos());
+        let displacement = projected / (2. * libm::cos(turn / 2.));
         chords[start].target_length -= displacement;
         chords.last_mut()?.target_length -= displacement;
         previous = bearing;

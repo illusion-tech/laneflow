@@ -31,7 +31,7 @@ fn curved_seam_can_cut_the_body_even_with_every_corner_on_the_target_side() {
     // 起始后轴在半径 64 m 参考车道的中心，车体沿圆的切线。共边在半径
     // 65.75 m 处。前、后端的最内角都在共边外，但车身纵向中截面全在共边内。
     let seam_radius = radius + 1.75;
-    assert!((radius - wide.half_width_m).hypot(wide.front_from_rear_m) > seam_radius);
+    assert!(libm::hypot(radius - wide.half_width_m, wide.front_from_rear_m) > seam_radius);
     assert!(radius + wide.half_width_m < seam_radius);
     let r = n.handoff_body_side(&q, w, wide, rear_range([start; 2]), SWEEP_WORK_LIMIT);
     assert_eq!(r.side, Ok(HandoffBodySide::Straddling), "{r:?}");
@@ -92,9 +92,9 @@ fn odd_width_gap_transfers_the_front_at_the_midline_and_clears_at_the_target_fac
         // 平面五次横移的解析位置与切向。以来源毫米重新求前杠和最靠源侧的车身位置。
         let station = |lateral: f64, front: bool| {
             let coordinate = |u: f64| {
-                let offset = sign * 3.301 * u.powi(3) * (10. + u * (-15. + 6. * u));
-                let slope = sign * 3.301 * u.powi(2) * (1. - u).powi(2);
-                let normal = 1.0f64.hypot(slope);
+                let offset = sign * 3.301 * libm::pow(u, 3.) * (10. + u * (-15. + 6. * u));
+                let slope = sign * 3.301 * libm::pow(u, 2.) * libm::pow(1. - u, 2.);
+                let normal = libm::hypot(1.0f64, slope);
                 start
                     + offset
                     + if front {
@@ -298,9 +298,9 @@ fn straight_road(
 // 解析比较点不依赖生产路面投影或侧别判据。
 fn flat_footprint(start: f64, sign: f64, advance: f64) -> (f64, [Option<[f64; 2]>; 2]) {
     let u = advance / 30.;
-    let lateral = 3.5 * u.powi(3) * (10. + u * (-15. + 6. * u));
-    let slope = 3.5 * u.powi(2) * (1. - u).powi(2);
-    let cos = 1. / slope.hypot(1.);
+    let lateral = 3.5 * libm::pow(u, 3.) * (10. + u * (-15. + 6. * u));
+    let slope = 3.5 * libm::pow(u, 2.) * libm::pow(1. - u, 2.);
+    let cos = 1. / libm::hypot(slope, 1.);
     let point = |a: f64, b: f64| {
         [
             start + sign * (advance + cos * (a - b * slope)),
@@ -484,10 +484,11 @@ fn handoff_footprint_projects_the_front_and_witnessed_body_to_independently_cut_
                 // 距起点 5 m 时，靠目标侧的前车角恰好触到共边，另一外缘仍有余量。
                 // 共边接触与严格留在源侧需要不同证据。
                 let u = 5.0_f64 / 30.;
-                let y = 3.5 * u.powi(3) * (10. + u * (-15. + 6. * u));
-                let slope = 3.5 * u.powi(2) * (1. - u).powi(2);
+                let y = 3.5 * libm::pow(u, 3.) * (10. + u * (-15. + 6. * u));
+                let slope = 3.5 * libm::pow(u, 2.) * libm::pow(1. - u, 2.);
                 let touching = BodyEnvelope {
-                    half_width_m: (1.75 - y) * slope.hypot(1.) - BODY.front_from_rear_m * slope,
+                    half_width_m: (1.75 - y) * libm::hypot(slope, 1.)
+                        - BODY.front_from_rear_m * slope,
                     ..BODY
                 };
                 let s = at(5);

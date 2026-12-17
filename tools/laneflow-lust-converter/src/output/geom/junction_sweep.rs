@@ -1,5 +1,6 @@
 //! 连续连接曲线的车型与可行驶面资格。此处只使用明确提供的路面。
 
+use super::hypot_f32;
 use laneflow_static_contract::{
     CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS,
     RoadVehicleGeometry, SPATIAL_MIN_SEGMENT_LENGTH_METERS,
@@ -141,7 +142,7 @@ impl<'a> SweepSurface<'a> {
             half_length: (front + rear) * 0.5,
             body_center_offset: (front - rear) * 0.5,
             half_width,
-            rear_axle_radius: front.max(rear).hypot(half_width),
+            rear_axle_radius: libm::hypot(front.max(rear), half_width),
             max_steering: f64::from(geometry.max_steering_angle_rad),
             max_rate: f64::from(geometry.max_steering_rate_rad_s),
         };
@@ -444,7 +445,7 @@ impl<'a> SweepSurface<'a> {
             ),
             forward,
             left,
-            motion: error_x.hypot(error_z),
+            motion: libm::hypot(error_x, error_z),
         };
         // 同时覆盖数学单位轴与直接采用 binary32 方向分量的矩形。
         let axis_scale = tangent_length.max(1.0);
@@ -487,7 +488,7 @@ impl<'a> SweepSurface<'a> {
             dot(relative, pose.forward).abs() <= half_length + GUARD
                 && dot(relative, pose.left).abs() <= half_width + GUARD
         };
-        let reach = half_length.hypot(half_width) + pose.motion;
+        let reach = libm::hypot(half_length, half_width) + pose.motion;
         for edge in &self.boundary {
             // 额度已按全部边界扣除。够不到车身的边既不在车身内，也不会与周长接触；与车身
             // 周长近乎平行的远边，逐段求交时会因舍入得到相交，在这里一并排除。
@@ -549,17 +550,19 @@ impl Sweep<'_> {
         let va = dot(v, a);
         let c = cross(v, a);
         let h = cross(v, j);
-        let sample_curvature = c / velocity.powi(3);
+        let sample_curvature = c / cube(velocity);
         // 转向限值施加于每个前轮。内侧前轮的转角和角速率最大，须能向前滚动。
         let sample_tangent = (self.wheelbase * sample_curvature).abs();
         let sample_forward = 1.0 - self.half_track * sample_curvature.abs();
-        if sample_forward <= 0.0 || sample_tangent.atan2(sample_forward) > self.max_steering {
+        if sample_forward <= 0.0 || libm::atan2(sample_tangent, sample_forward) > self.max_steering
+        {
             return Err(SweepRejection::SteeringAngle);
         }
         // κ' 按弧长求导，约分后分母为 |v|⁶。
         let rate_numerator = h * vv - 3.0 * c * va;
-        let sample_rate = rate_numerator.abs() / velocity.powi(6) * self.wheelbase * self.speed_m_s
-            / (sample_forward.powi(2) + sample_tangent.powi(2));
+        let sample_rate =
+            rate_numerator.abs() / sixth_power(velocity) * self.wheelbase * self.speed_m_s
+                / (sample_forward * sample_forward + sample_tangent * sample_tangent);
         if sample_rate > self.max_rate {
             return Err(SweepRejection::SteeringRate);
         }
@@ -571,17 +574,17 @@ impl Sweep<'_> {
             let evv = product_error(velocity, velocity, dv, dv);
             let eva = product_error(velocity, norm(a), dv, da);
             let eh = product_error(velocity, norm(j), dv, dj);
-            let curvature = (c.abs() + eva) / lower_speed.powi(3);
+            let curvature = (c.abs() + eva) / cube(lower_speed);
             let rate_bound = (rate_numerator.abs()
                 + product_error(h.abs(), vv, eh, evv)
                 + 3.0 * product_error(c.abs(), va.abs(), eva, eva))
                 * self.wheelbase
                 * self.speed_m_s
-                / lower_speed.powi(6);
+                / sixth_power(lower_speed);
             // 以曲率上界取内侧前轮滚动分量的下界；角速率可用量只计这一分量，偏保守。
             let forward = 1.0 - self.half_track * curvature;
             if forward > GUARD
-                && (self.wheelbase * curvature).atan2(forward) + GUARD <= self.max_steering
+                && libm::atan2(self.wheelbase * curvature, forward) + GUARD <= self.max_steering
                 && rate_bound + GUARD <= self.max_rate * forward * forward
             {
                 let yaw_rate_bound = (norm(a) + da) / lower_speed;
@@ -733,7 +736,7 @@ fn candidate_segment(
         return Err(SweepRejection::InvalidInput);
     }
     let delta = [end.x - start.x, end.y - start.y, end.z - start.z].map(canonical_zero);
-    let length_meters = delta[0].hypot(delta[1]).hypot(delta[2]);
+    let length_meters = hypot_f32(hypot_f32(delta[0], delta[1]), delta[2]);
     if length_meters <= SPATIAL_MIN_SEGMENT_LENGTH_METERS {
         return Err(SweepRejection::InvalidInput);
     }
@@ -754,8 +757,17 @@ fn normalize_f32(vector: [f32; 3]) -> Result<[f32; 3], SweepRejection> {
         return Err(SweepRejection::InvalidInput);
     }
     let scaled = vector.map(|v| v / max_axis);
-    let length = scaled[0].hypot(scaled[1]).hypot(scaled[2]);
+    let length = hypot_f32(hypot_f32(scaled[0], scaled[1]), scaled[2]);
     Ok(scaled.map(|v| canonical_zero(v / length)))
+}
+
+fn cube(x: f64) -> f64 {
+    x * x * x
+}
+
+fn sixth_power(x: f64) -> f64 {
+    let square = x * x;
+    square * (square * square)
 }
 
 fn canonical_zero(value: f32) -> f32 {
@@ -951,7 +963,7 @@ fn cross(a: Point, b: Point) -> f64 {
 }
 
 fn norm(a: Point) -> f64 {
-    a[0].hypot(a[1])
+    libm::hypot(a[0], a[1])
 }
 
 #[cfg(test)]
@@ -1039,12 +1051,16 @@ mod tests {
     fn arc(radius: f64, angle: f64) -> [[f64; 3]; 6] {
         let length = radius * angle;
         let end = |phi: f64| {
-            let point = [radius * phi.sin(), 0.0, radius * (1.0 - phi.cos())];
-            let first = [length * phi.cos(), 0.0, length * phi.sin()];
-            let second = [
-                -length * length / radius * phi.sin(),
+            let point = [
+                radius * libm::sin(phi),
                 0.0,
-                length * length / radius * phi.cos(),
+                radius * (1.0 - libm::cos(phi)),
+            ];
+            let first = [length * libm::cos(phi), 0.0, length * libm::sin(phi)];
+            let second = [
+                -length * length / radius * libm::sin(phi),
+                0.0,
+                length * length / radius * libm::cos(phi),
             ];
             (point, first, second)
         };
@@ -1348,16 +1364,22 @@ mod tests {
         let mut skipped = 0;
         for n in 0..2_000 {
             let t = f64::from(n);
-            let center = [7_000.0 + 9.0 * (t * 0.7).sin(), -3_000.0 + 9.0 * t.cos()];
-            let a = [
-                7_000.0 + 14.0 * (t * 1.3).cos(),
-                -3_000.0 + 11.0 * (t * 2.1).sin(),
+            let center = [
+                7_000.0 + 9.0 * libm::sin(t * 0.7),
+                -3_000.0 + 9.0 * libm::cos(t),
             ];
-            let length = 6.0 * (t * 0.37).sin().abs();
-            let b = add(a, [length * (t * 0.9).cos(), length * (t * 0.9).sin()]);
+            let a = [
+                7_000.0 + 14.0 * libm::cos(t * 1.3),
+                -3_000.0 + 11.0 * libm::sin(t * 2.1),
+            ];
+            let length = 6.0 * libm::sin(t * 0.37).abs();
+            let b = add(
+                a,
+                [length * libm::cos(t * 0.9), length * libm::sin(t * 0.9)],
+            );
             let edge = BoundaryEdge::new((a, b));
             let distance = point_segment_distance(center, a, b);
-            let reach = 2.5 + 2.0 * (t * 0.11).sin();
+            let reach = 2.5 + 2.0 * libm::sin(t * 0.11);
             if edge.beyond(center, reach) {
                 skipped += 1;
                 assert!(distance > reach, "case {n}: {distance} {reach}");

@@ -6,6 +6,7 @@ use laneflow_compiler::derive_canonical_stable_id_v1;
 use laneflow_static_contract::{EntityKind, JunctionId, LaneEdgeOrdinal, ManeuverPathOrdinal};
 use laneflow_static_network::{LanePoseNetwork, SharedNetworkRevision};
 
+use crate::output::geom::hypot_f32;
 use crate::{
     CheckFault, Error, Result,
     convert::{
@@ -625,10 +626,10 @@ fn check_source_seam(before: &TraceEdge, after: &TraceEdge) -> Result<()> {
             format!("discontinuous comparison chain at {:?}", after.edge_id),
         ));
     }
-    let gap_mm = (start[0] - end[0])
-        .hypot(start[1] - end[1])
-        .hypot(start[2] - end[2])
-        * 1000.0;
+    let gap_mm = libm::hypot(
+        libm::hypot(start[0] - end[0], start[1] - end[1]),
+        start[2] - end[2],
+    ) * 1000.0;
     Err(CheckFault::SourceSeamUnsupported.at(
         [&before.edge_id, &after.edge_id],
         format!(
@@ -644,7 +645,7 @@ fn check_source_seam(before: &TraceEdge, after: &TraceEdge) -> Result<()> {
 /// “在容差之内”的说法因此与编译器的结论一致。
 fn seam_gap(end: [f64; 3], start: [f64; 3]) -> f32 {
     let [a, b] = [end, start].map(|point| point.map(|x| x as f32));
-    (b[0] - a[0]).hypot(b[1] - a[1]).hypot(b[2] - a[2])
+    hypot_f32(hypot_f32(b[0] - a[0], b[1] - a[1]), b[2] - a[2])
 }
 
 pub(super) fn source_connector_for_attachments(
@@ -904,7 +905,8 @@ fn crop_source(source: &TraceEdge, [low, high]: [f64; 2]) -> Result<TraceEdge> {
     if low == 0.0 && high == length {
         return Ok(source.clone());
     }
-    let distance = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+    let distance =
+        |a: [f64; 3], b: [f64; 3]| libm::hypot(libm::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
     let total: f64 = source
         .points
         .windows(2)
@@ -982,7 +984,7 @@ mod tests {
     fn lane(id: &str, points: &[[f64; 3]]) -> TraceEdge {
         let length = points
             .windows(2)
-            .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][2] - pair[0][2]))
+            .map(|pair| libm::hypot(pair[1][0] - pair[0][0], pair[1][2] - pair[0][2]))
             .sum();
         source_edge(id.to_owned(), points.to_vec(), length, 3.2).unwrap()
     }

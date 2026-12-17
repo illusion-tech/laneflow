@@ -87,7 +87,10 @@ pub fn build(surface: &LaneFlowRoadSurface<'_>) -> Option<DisplayGeometry> {
                     for i in 0..=8 {
                         let angle = std::f32::consts::PI * i as f32 / 8.;
                         ring.push(
-                            center + sign * radius * (normal * angle.cos() + heading * angle.sin()),
+                            center
+                                + sign
+                                    * radius
+                                    * (normal * libm::cosf(angle) + heading * libm::sinf(angle)),
                         );
                     }
                 }

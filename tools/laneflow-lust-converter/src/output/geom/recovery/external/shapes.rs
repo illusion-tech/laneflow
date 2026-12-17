@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) const RAD: f64 = std::f64::consts::PI / 180.;
 fn signed(a: Vec3, b: Vec3) -> f64 {
-    (a[0] * b[2] - a[2] * b[0]).atan2(a[0] * b[0] + a[2] * b[2])
+    libm::atan2(a[0] * b[2] - a[2] * b[0], a[0] * b[0] + a[2] * b[2])
 }
 // 输入在搜索前已校验全部来源弦非零。
 fn normalized(a: Vec3) -> Vec3 {
@@ -117,8 +117,8 @@ pub(super) fn pieces(p: &[Vec3], radius: Radius, budget: &mut Budget) -> Option<
         }
         let n = (turn / (step * RAD)).ceil() as usize;
         let theta = turn / n as f64;
-        let r = floor.max(chord / (2. * (theta / 2.).sin()));
-        let back = r * (turn / 2.).tan();
+        let r = floor.max(chord / (2. * libm::sin(theta / 2.)));
+        let back = r * libm::tan(turn / 2.);
         if back >= norm(sub(w[1], w[0])).min(norm(sub(w[2], w[1]))) {
             return Some(None);
         }
@@ -131,7 +131,7 @@ pub(super) fn pieces(p: &[Vec3], radius: Radius, budget: &mut Budget) -> Option<
         budget.take(Resource::Sampling, n + 1)?;
         let mut path = vec![start];
         for i in 1..n {
-            let (s, c) = (a * i as f64 / n as f64).sin_cos();
+            let (s, c) = libm::sincos(a * i as f64 / n as f64);
             path.push(add(
                 center,
                 [ray[0] * c - ray[2] * s, 0., ray[0] * s + ray[2] * c],
@@ -142,7 +142,7 @@ pub(super) fn pieces(p: &[Vec3], radius: Radius, budget: &mut Budget) -> Option<
             .iter()
             .map(|&v| norm(sub(quant(v), v)))
             .fold(0., f64::max);
-        let error = r * (1. - (theta / 2.).cos()) + rounding;
+        let error = r * (1. - libm::cos(theta / 2.)) + rounding;
         if error > CHORD_ERROR_METERS {
             return Some(None);
         }

@@ -31,9 +31,9 @@ impl Orbit {
         self.yaw = (self.yaw - rotate.x * 0.004).rem_euclid(std::f32::consts::TAU);
         self.elevation = (self.elevation + rotate.y * 0.004).clamp(0.18, 1.48);
         self.distance =
-            (self.distance * (-scroll_lines * 0.12).exp()).clamp(12.0, self.extent * 4.0);
-        let right = Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
-        let forward = Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos());
+            (self.distance * libm::expf(-scroll_lines * 0.12)).clamp(12.0, self.extent * 4.0);
+        let right = Vec3::new(libm::cosf(self.yaw), 0.0, -libm::sinf(self.yaw));
+        let forward = Vec3::new(-libm::sinf(self.yaw), 0.0, -libm::cosf(self.yaw));
         self.focus += (-pan.x * right + pan.y * forward) * (self.distance * 0.0012);
         self.focus = self.focus.clamp(
             Vec3::splat(-self.extent * 4.0),
@@ -43,13 +43,13 @@ impl Orbit {
     }
 
     pub fn transform(&self) -> Transform {
-        let planar = self.distance * self.elevation.cos();
+        let planar = self.distance * libm::cosf(self.elevation);
         Transform::from_translation(
             self.focus
                 + Vec3::new(
-                    planar * self.yaw.sin(),
-                    self.distance * self.elevation.sin(),
-                    planar * self.yaw.cos(),
+                    planar * libm::sinf(self.yaw),
+                    self.distance * libm::sinf(self.elevation),
+                    planar * libm::cosf(self.yaw),
                 ),
         )
         .looking_at(self.focus, Vec3::Y)

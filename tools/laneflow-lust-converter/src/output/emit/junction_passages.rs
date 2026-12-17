@@ -458,7 +458,7 @@ impl<'a> Prepared<'a> {
                 let end = [f64::from(pair[1].x), f64::from(pair[1].z)];
                 let delta = sub(end, start);
                 let tangent = [f64::from(segment.tangent[0]), f64::from(segment.tangent[2])];
-                let norm = tangent[0].hypot(tangent[1]);
+                let norm = libm::hypot(tangent[0], tangent[1]);
                 if !(0.99..=1.01).contains(&norm) || dot(delta, tangent) <= 0.0 {
                     return Err(invalid(
                         CheckFault::PassageGeometryInvalid,
@@ -960,7 +960,7 @@ mod tests {
     impl FixtureEdge {
         fn new(start: [f32; 2], finish: [f32; 2]) -> Self {
             let [dx, dz] = [finish[0] - start[0], finish[1] - start[1]];
-            let length = dx.hypot(dz);
+            let length = crate::output::geom::hypot_f32(dx, dz);
             Self {
                 points: [start, finish].map(|[x, z]| CanonicalPoint { x, y: 0.0, z }),
                 segments: [SegmentGeometry {
