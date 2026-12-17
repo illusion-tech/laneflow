@@ -48,7 +48,8 @@ setup identity。冻结配置为：
   #1781。按文件名后缀排除的 `**/*_tests.rs` 不采用：它只多占 Rust 源码字节的 2%，
   却会带走名字像测试的生产模块。再排除 `tools/**`、`xtask/**`、`fuzz/**` 会丢掉基线
   的唯一结果，同样不在基线内。路径检测过滤器不随之收窄：只改测试类路径的 PR 照常
-  触发分析。
+  触发分析；配置文件自身列在过滤器里（`.github/codeql/**`），只改它的 PR 与合并组
+  必须真实分析。
 - workflow 覆盖 targeting `main` 的 `pull_request`、`main` 的 `push`、每周调度、手工
   dispatch 和 `merge_group/checks_requested`；矩阵检查名称固定为 `Analyze (actions)` 与
   `Analyze (rust)`。PR 与 `merge_group` 上按累计差异做适用源代码路径检测（#1283）：

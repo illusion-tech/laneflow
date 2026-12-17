@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-14"
+revised_date = "2026-12-18"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -369,7 +369,7 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   #1734）。
 - `Analyze (actions)` / `Analyze (rust)`：advanced CodeQL。PR 与 merge_group 上由
   `Detect CodeQL paths` job 判定适用源代码路径（与 Rust 路径过滤器同口径，
-  `tools/**` 精确到实际输入，另含 `fuzz/**`），无适用路径时
+  `tools/**` 精确到实际输入，另含 `fuzz/**` 与 `.github/codeql/**`），无适用路径时
   两个 job 以显式 skip 模式成功完成，且 PR 的 skip 分支另上传不含告警的 SARIF
   以满足原生 `code_scanning` 规则（仅 `pull_request` 事件，不构成扫描证据），
   检测失败时失败关闭；main push、每周调度与手工 dispatch 恒全量
