@@ -83,6 +83,44 @@ fn both_fit_directions_match_exhaustive_reduction_bit_for_bit() {
     }
 }
 
+/// 曲线多、离来源有远有近时，复核按块跳过大部分弦，数值仍与全枚举逐位相同。
+#[test]
+fn review_fit_skips_distant_curves_without_changing_either_direction() {
+    for n in 0..24 {
+        let phase = f64::from(n) * 0.61;
+        // 路网坐标约在 14 km 以内；来源来回折返，使相距较远的曲线段也可能成为最近目标。
+        let origin = [f64::from(n % 3) * 7_000.0, f64::from(n % 2) * -40.0, 900.0];
+        let path = |steps: u32, wobble: f64| -> Vec<Vec3> {
+            (0..=steps)
+                .map(|i| {
+                    let s = f64::from(i) / f64::from(steps);
+                    let turn = (s * 9.0 + phase).sin();
+                    add(
+                        origin,
+                        [
+                            30.0 * turn,
+                            0.2 * s,
+                            6.0 * s + wobble * (s * 53.0 + phase).cos(),
+                        ],
+                    )
+                })
+                .collect()
+        };
+        let source = path(5 + n % 4, 0.0);
+        let mut curves = line_controls(&path(37, 0.15 * f64::from(n % 5)));
+        curves[7][1][2] += phase.cos();
+        curves.push([source[2]; 6]);
+        let actual = review_fit(&curves, &source, &mut Units(u64::MAX)).unwrap();
+        let expected = exhaustive_fit(&curves, &source);
+        assert_eq!(
+            actual.score().map(f64::to_bits),
+            expected.score().map(f64::to_bits),
+            "case {n}"
+        );
+        assert_eq!(actual, expected, "case {n}");
+    }
+}
+
 #[test]
 fn underflowing_nonzero_chords_preserve_one_and_two_nan_endpoint_distances() {
     let tiny = line_controls(&[[0.0; 3], [1e-200, 0.0, 0.0]]);
