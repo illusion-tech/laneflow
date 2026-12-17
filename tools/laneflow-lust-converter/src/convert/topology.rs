@@ -1201,10 +1201,12 @@ mod policy_gate_tests {
             }
             .into(),
         );
-        let zones = |xml: &str| {
-            let (artifacts, _, _) = convert_network_packages(
-                &crate::sumo::parse_sumo_network_xml(xml).unwrap(),
-                &[],
+        let convert = |xml: &str, programs: &[SumoTlLogic]| {
+            let mut network = crate::sumo::parse_sumo_network_xml(xml).unwrap();
+            network.tl_logics = programs.to_vec();
+            convert_network_packages(
+                &network,
+                programs,
                 &profiles,
                 &TopologyConvertOptions {
                     regenerate_junction_geometry: true,
@@ -1213,12 +1215,14 @@ mod policy_gate_tests {
                 ReportSource::unverified_unknown(),
                 &Arrivals::default(),
             )
-            .unwrap();
+        };
+        let zones = |xml: &str, programs: &[SumoTlLogic]| {
+            let (artifacts, _, _) = convert(xml, programs).unwrap();
             let revision = compiled::checked_revision(&artifacts.network_lfca).unwrap();
             let counts = revision.traffic().entity_counts();
             [EntityKind::ParticipantStream, EntityKind::ConflictZone].map(|kind| counts.count(kind))
         };
-        assert_eq!(zones(xml), [2, 1]);
+        assert_eq!(zones(xml, &[]), [2, 1]);
         // 南北向移到 30 m 外，两条连接不再相近，不加互斥。
         let apart = xml
             .replace("0,40 0,12", "30,40 30,12")
@@ -1226,7 +1230,50 @@ mod policy_gate_tests {
             .replace("0,12 0,-12", "30,12 30,-12")
             .replace("-13,-13 13,-13 13,13 -13,13", "-13,-13 33,-13 33,13 -13,13")
             .replace("12,0 40,0", "12,0 20,0");
-        assert_eq!(zones(&apart), [0, 0]);
+        assert_eq!(zones(&apart, &[]), [0, 0]);
+
+        // 信号路口声明了冲突，双方都不让行。只有相位把两侧分开时才算已有先后；同时放行或
+        // 只有一侧受控时须加互斥，而信号门不能再表达互斥，因此拒绝。
+        let signal = xml
+            .replace(
+                r#"id="K" type="priority""#,
+                r#"id="K" type="traffic_light""#,
+            )
+            .replace(
+                r#"index="0" response="00" foes="00""#,
+                r#"index="0" response="00" foes="10""#,
+            )
+            .replace(
+                r#"index="1" response="00" foes="00""#,
+                r#"index="1" response="00" foes="01""#,
+            )
+            .replace(r#"via=":K_0_0""#, r#"via=":K_0_0" tl="K" linkIndex="0""#);
+        let both = signal.replace(r#"via=":K_1_0""#, r#"via=":K_1_0" tl="K" linkIndex="1""#);
+        let programs = |states: &[&str]| {
+            let phases: String = states
+                .iter()
+                .map(|state| format!(r#"<phase duration="5" state="{state}"/>"#))
+                .collect();
+            crate::sumo::parse_tll_static_xml(&format!(
+                r#"<additional><tlLogic id="K" type="static" programID="0" offset="0">{phases}</tlLogic></additional>"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(zones(&both, &programs(&["Gr", "yr", "rG", "ry"])), [0, 0]);
+        for (xml, states) in [
+            (&both, &["GG", "yy", "rr"][..]),
+            (&both, &["Gr", "yG", "ry"]),
+            (&signal, &["G", "y", "r"]),
+        ] {
+            let error = convert(xml, &programs(states))
+                .err()
+                .unwrap_or_else(|| panic!("{states:?} leaves both maneuvers open"));
+            assert_eq!(
+                error.rejection().0,
+                crate::RejectionCode::OccupancyAtSignal,
+                "{states:?}: {error}"
+            );
+        }
     }
 
     #[test]

@@ -1755,7 +1755,7 @@ mod tests {
                 enforced.summary.converted_groups,
                 enforced.summary.converted_maneuvers
             ),
-            (151, 498)
+            (154, 505)
         );
         let controls = [
             (RejectionCode::SourceContinuation, 1_174),
@@ -1771,13 +1771,14 @@ mod tests {
                 controls
                     .into_iter()
                     .chain([
-                        (RejectionCode::ConnectionMissing, 8),
                         (RejectionCode::LaneNotEmittable, 8),
-                        (RejectionCode::InteractionNewOverlap, 6),
-                        (RejectionCode::ConnectionNearLane, 3),
+                        (RejectionCode::InteractionNewOverlap, 7),
+                        (RejectionCode::ConnectionMissing, 4),
                         (RejectionCode::InteractionUnproven, 3),
+                        (RejectionCode::ConnectionNearLane, 2),
                         (RejectionCode::CompilerRejected, 1),
                         (RejectionCode::ConflictPassage, 1),
+                        (RejectionCode::ConnectionWeave, 1),
                         (RejectionCode::LaneChangeWindowChanged, 1),
                         (RejectionCode::RoadEditingSource, 1),
                     ])
@@ -1790,20 +1791,20 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_620, 10_926)
+            (1_626, 10_951)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 110),
-                (RejectionCode::LaneChangeWindowChanged, 56),
-                (RejectionCode::ConnectionMissing, 47),
-                (RejectionCode::ConnectionWeave, 44),
-                (RejectionCode::OccupancyAtSignal, 43),
-                (RejectionCode::ConflictPassage, 27),
-                (RejectionCode::ConnectionNearLane, 11),
+                (RejectionCode::LaneNotEmittable, 114),
+                (RejectionCode::LaneChangeWindowChanged, 58),
+                (RejectionCode::ConnectionWeave, 47),
+                (RejectionCode::OccupancyAtSignal, 45),
+                (RejectionCode::ConnectionMissing, 29),
+                (RejectionCode::ConflictPassage, 26),
+                (RejectionCode::ConnectionNearLane, 12),
                 (RejectionCode::InteractionUnproven, 11),
-                (RejectionCode::InteractionNewOverlap, 9),
+                (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionPrecondition, 7),
                 (RejectionCode::GateStorage, 4),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
@@ -1815,10 +1816,10 @@ mod tests {
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
         let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
-        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_954));
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_972));
         assert_eq!(
             maneuvers.without_connection,
-            BTreeMap::from([("attachment", 2), ("candidates", 142)])
+            BTreeMap::from([("attachment", 2), ("candidates", 124)])
         );
         // 取不到 6 m 半径的机动照常转换，逐条列出，最急的在前。
         let tightest = &maneuvers.below_target_radius[0];
@@ -1828,7 +1829,7 @@ mod tests {
                 tightest.id.as_str(),
                 tightest.min_radius_mm
             ),
-            (1_549, "sumo:-6114:-32742#5_0-to--30422_0::-6114_6_0", 1_356)
+            (1_321, "sumo:-6114:-32742#5_0-to--30422_0::-6114_6_0", 1_356)
         );
         let findings = [
             (RejectionCode::SourceYieldWithoutPlan, 6_065),
@@ -1843,7 +1844,7 @@ mod tests {
         assert_eq!(maneuvers.source_control_findings.len(), findings.len());
         assert_eq!(
             (maneuvers.without_source_control_findings, maneuvers.clear),
-            (7_888, 7_823)
+            (7_888, 7_830)
         );
         assert_eq!(
             (
@@ -1851,7 +1852,7 @@ mod tests {
                 maneuvers.groups_without_source_control_findings,
                 maneuvers.clear_groups
             ),
-            (1_890, 183, 172)
+            (1_904, 183, 176)
         );
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
@@ -1933,7 +1934,7 @@ mod tests {
                 report.kept_window_lanes,
                 report.without_connection["attachment"]
             ),
-            (14_098, 13_544, 1_644, 178, 2)
+            (14_098, 13_570, 1_663, 178, 2)
         );
     }
 

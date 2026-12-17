@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{
     edge_key,
+    junction_conflict_readback::Conflicts,
     junction_exclusions::{ProtectedPairs, plan_exclusions},
     junction_interactions,
     junction_yield::{ConflictRelation, JunctionConflict, YieldGap},
@@ -804,7 +805,8 @@ enum RegenerationScope<'a> {
     Trial(&'a str),
     FullNetwork {
         traces: &'a junction_interactions::SourceTraceSet,
-        protected: &'a ProtectedPairs,
+        /// 来源已给出先后的机动对。
+        protected: ProtectedPairs,
         window_baseline: &'a SourceWindowBaseline<'a>,
     },
 }
@@ -1199,7 +1201,8 @@ pub(crate) fn compile_full_network(
     };
     validate_yield_gate_stages(&yield_pairs, &plan.gate_points, requests.0)?;
     let traces = junction_interactions::SourceTraceSet::collect(traffic, spatial, network, welds)?;
-    let mut protected = ProtectedPairs::from_source(&traffic.maneuver_paths, requests.0);
+    let protected =
+        ProtectedPairs::from_source(&traffic.maneuver_paths, requests.0, &traffic.signals);
     let occupancy_pairs = plan_exclusions(
         &traffic.maneuver_paths,
         &traffic.movements,
@@ -1207,14 +1210,11 @@ pub(crate) fn compile_full_network(
         &plan.replacements,
         &protected,
     )?;
-    for [(a, _), (b, _)] in &occupancy_pairs {
-        protected.insert(a, b);
-    }
     compile_regenerated(
         RegenerationPlan {
             scope: RegenerationScope::FullNetwork {
                 traces: &traces,
-                protected: &protected,
+                protected,
                 window_baseline,
             },
             replacements: plan.replacements,
@@ -1455,6 +1455,7 @@ fn compile_regenerated(
         )
     };
     let (mut artifacts, mut cuts) = compile(None, &mut selected)?;
+    let mut exclusions = ProtectedPairs::default();
     if !control_pairs.is_empty() {
         let conflicts = read_conflict_passages(&artifacts, &cuts, traffic, &control_pairs)?;
         let gap = yield_policy.map(|timing| YieldGap {
@@ -1472,12 +1473,15 @@ fn compile_regenerated(
                 "conflict passages changed in the published LFCA",
             ));
         }
+        let published = read_conflicts(&artifacts, &cuts, traffic, &control_pairs)?;
+        published.verify(&Conflicts::planned(&conflicts)?)?;
+        exclusions = published.exclusions();
     }
     let mut connector_records =
         verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
     if let RegenerationScope::FullNetwork {
         traces,
-        protected,
+        mut protected,
         window_baseline,
     } = scope
     {
@@ -1489,7 +1493,9 @@ fn compile_regenerated(
             SpatialBuildOption::RetainAvailable,
         )?;
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
-        junction_interactions::verify(&published, &traffic.maneuver_paths, protected)?;
+        // 占用互斥只认从制品读出的。
+        protected.extend(exclusions);
+        junction_interactions::verify(&published, &traffic.maneuver_paths, &protected)?;
         window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
@@ -2013,13 +2019,41 @@ fn verify_published_connectors(
     Ok(records)
 }
 
+/// 机动从门前末片到出口车道末端依次经过的车道边。
+fn passage_edge_keys<'a>(
+    cuts: &'a super::LaneCuts,
+    path: &'a ManeuverPath,
+) -> impl Iterator<Item = String> + 'a {
+    std::iter::once(edge_key(&path.entry_edge_id))
+        .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
+        // 到达切点只拆分出口。后续片段仍可能承载车身及控制清空。
+        .chain(
+            cuts.lane(&path.exit_edge_id)
+                .iter()
+                .map(|cut| cut.key.clone()),
+        )
+        .chain(std::iter::once(edge_key(&path.exit_edge_id)))
+}
+
+fn published_edge(
+    revision: &laneflow_static_network::SharedNetworkRevision,
+    key: &str,
+) -> Result<laneflow_static_contract::LaneEdgeOrdinal> {
+    crate::convert::routes::compiled::edge_ordinal(revision, key).ok_or_else(|| {
+        invalid(
+            ModelFault::PublishedReadbackIncomplete,
+            key,
+            "missing LFCA path edge",
+        )
+    })
+}
+
 fn read_passage_edges<'r>(
     revision: &'r laneflow_static_network::SharedNetworkRevision,
     cuts: &super::LaneCuts,
     path: &ManeuverPath,
 ) -> Result<Vec<super::junction_passages::PassageEdge<'r>>> {
     use super::junction_passages::PassageEdge;
-    use crate::convert::routes::compiled::edge_ordinal;
 
     let poses = revision
         .spatial()
@@ -2032,23 +2066,9 @@ fn read_passage_edges<'r>(
             )
         })?;
     let lengths = revision.traffic().lane_lengths_millimetres();
-    std::iter::once(edge_key(&path.entry_edge_id))
-        .chain(path.internal_edge_ids.iter().map(|id| edge_key(id)))
-        // 到达切点只拆分出口。后续片段仍可能承载车身及控制清空。
-        .chain(
-            cuts.lane(&path.exit_edge_id)
-                .iter()
-                .map(|cut| cut.key.clone()),
-        )
-        .chain(std::iter::once(edge_key(&path.exit_edge_id)))
+    passage_edge_keys(cuts, path)
         .map(|key| {
-            let ordinal = edge_ordinal(revision, &key).ok_or_else(|| {
-                invalid(
-                    ModelFault::PublishedReadbackIncomplete,
-                    &key,
-                    "missing LFCA path edge",
-                )
-            })?;
+            let ordinal = published_edge(revision, &key)?;
             let pose = poses.lane_geometry(ordinal).ok_or_else(|| {
                 invalid(
                     ModelFault::PublishedReadbackIncomplete,
@@ -2144,6 +2164,39 @@ fn localize_side(side: &mut super::junction_yield::ConflictSide<'_>, shift: u32)
         }
     }
     Ok(())
+}
+
+fn read_conflicts<'a>(
+    artifacts: &super::TopologyArtifacts,
+    cuts: &super::LaneCuts,
+    traffic: &TrafficPackage,
+    pairs: &'a [ControlPair],
+) -> Result<Conflicts<'a>> {
+    use crate::convert::routes::compiled::checked_revision;
+
+    let revision = checked_revision(&artifacts.network_lfca)?;
+    let sources: HashMap<_, _> = traffic
+        .maneuver_paths
+        .iter()
+        .map(|path| (path.id.as_str(), path))
+        .collect();
+    let mut paths = HashMap::new();
+    for (id, _) in pairs.iter().flat_map(|pair| &pair.gates) {
+        let path = sources.get(id.as_str()).ok_or_else(|| {
+            invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                id,
+                "missing conflict maneuver",
+            )
+        })?;
+        // 出口车道切分后，机动自己只到第一个片段。
+        let edges = passage_edge_keys(cuts, path)
+            .take(path.internal_edge_ids.len() + 2)
+            .map(|key| published_edge(&revision, &key))
+            .collect::<Result<Vec<_>>>()?;
+        paths.insert(edges, id.as_str());
+    }
+    Conflicts::published(&revision, &paths)
 }
 
 fn read_conflict_passages<'a>(
@@ -2443,6 +2496,14 @@ fn compare_replacements(
                 .iter()
                 .map(|p| p.map(|x| f64::from(x as f32)))
                 .collect();
+            let direction = |points: &[Point], station: JunctionStation| {
+                let [from, to] = [0, 1].map(|end| points[station.chord + end]);
+                std::array::from_fn(|axis| to[axis] - from[axis])
+            };
+            let ends = [
+                direction(entry, replacement.entry),
+                direction(exit, replacement.exit),
+            ];
             let source_deviation = measure_regenerated(&source, &published)
                 .map_err(|reason| invalid(ModelFault::RegenerationPlanInconsistent, id, reason))?;
             Ok((
@@ -2452,7 +2513,7 @@ fn compare_replacements(
                     source_length_m: arclength(&source),
                     published_length_m: arclength(&published),
                     source_deviation,
-                    shape: ConnectionShape::measure(&replacement.points).into(),
+                    shape: ConnectionShape::measure(&replacement.points, ends).into(),
                     vehicles: BTreeMap::new(),
                     nominal_width_mm: 0,
                     nominal_width_sweep: VehicleSweep::default(),
