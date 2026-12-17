@@ -1,11 +1,14 @@
 # CI 受影响验证计划的额外输入注册表（#1464，设计合同 §3.2）。
 #
-# 四个职责：
+# 六个职责：
 # - triggers.full：命中即扩大到完整适用套件的路径模式（全局构建配置、工具链、
-#   workflow、计划器自身等；workspace 成员的 Cargo.toml 由算法规则内置，不在此列）。
+#   workflow、计划器所在的包的清单与本注册表等）。workspace 成员的 Cargo.toml
+#   按内容分级，规则见 manifest 一节。
 # - triggers.not_applicable：有明确依据不适用重活检查的路径模式（治理文档、
 #   编辑器配置、由其他 workflow 承载的 schema 与 fuzz 等）。白名单制：未落入
 #   任何规则的路径走「未知」态扩大为全量，不静默跳过。
+# - planner.paths：计划器代码及其依赖，命中即全量。
+# - manifest：成员 Cargo.toml 按内容分级时可收窄的范围。
 # - embed：跨包编译期嵌入图（被嵌入文件 → 嵌入方包名全集；同包嵌入不需要
 #   条目，嵌入文件所属包经所有者规则自动成为种子）。每次生成计划前，ci-plan
 #   对全仓 include_str! / include_bytes! 清点（含嵌在其他宏实参里的形态）并与
@@ -46,7 +49,6 @@ full = [
     ".config/nextest.toml",
     ".github/workflows/**",
     ".github/actions/**",
-    "xtask/**/*.rs",
     "xtask/Cargo.toml",
     "xtask/data/ci-extra-inputs.toml",
 ]
@@ -68,8 +70,33 @@ not_applicable = [
     "assets/**",
     "schemas/**",
     "fuzz/**",
+    # 跨语言 LFRE 写入器的参考实现与说明，只被 Schema Codegen 的跨语言对拍消费；
+    # Rust 测试读的是 compiler 自己的 lfre fixture（#1784）。
+    "tools/lfre-crosslang-writer/**",
     "xtask/data/**",
 ]
+
+# 计划器代码及其依赖（合同 §6）：这些文件一变，计划本身的正确性就没有保证，
+# 命中即全量。xtask 其余源码以 xtask 包为种子。测试核对计划器源码引用的
+# crate 内模块都落在这份清单里，新增依赖时同步补上。
+[planner]
+paths = [
+    "xtask/src/ci_plan.rs",
+    "xtask/src/ci_plan/**",
+]
+
+# 成员 Cargo.toml 按内容分级时可收窄的追加（合同 §6，#1784）：它们只改变改动包
+# 自己的构建，种子是改动包与注册表登记的这份清单的消费者。除此之外的改动
+# ——依赖声明、default（改动或首次出现）、与可选依赖隐式 feature 同名的新
+# feature、resolver、[lib]、已有目标的定义、二进制目标、包名与版本，以及键或
+# 归属解析不清的改动——一律全量。
+[manifest]
+# 可收窄的新增目标只有这三类；bin 与 lib 写进来注册表即无效。
+new_target_kinds = ["test", "example", "bench"]
+# 新增目标里允许出现的键。
+target_keys = ["name", "path", "harness", "test", "doctest", "doc", "bench", "edition", "required-features"]
+# package 下可收窄的新增键；package.metadata.** 整体可收窄。
+package_metadata_keys = ["description", "documentation", "homepage", "repository", "keywords", "categories", "authors", "readme", "license", "license-file", "exclude", "include", "publish"]
 
 # 只用于 Fuzz 选测对照。来源为 Cargo 测试入口及核对过的私有模块。
 [[fuzz_comparison_test]]

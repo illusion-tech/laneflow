@@ -1449,6 +1449,16 @@ mod tests {
     }
 
     #[test]
+    fn audited_motion_manifest_accepts_appended_package_metadata() {
+        // #1784 的反例：末尾追加包元数据不触碰数值边界登记的任何一项，本
+        // 检查放行，拦不住它。这类追加会波及嵌入这份清单的 xtask，由 CI
+        // 计划按注册表登记的消费者选种（见 ci_plan 的清单分级测试）。
+        let manifest = include_str!("../../crates/laneflow-motion-kernel/Cargo.toml");
+        let appended = format!("{manifest}\n[package.metadata.docs.rs]\nall-features = true\n");
+        check_audited_motion_manifest(&appended).unwrap();
+    }
+
+    #[test]
     fn audited_motion_manifest_rejects_multiline_lint_spoofs() {
         for delimiter in ["\"\"\"", "'''"] {
             for real_lint in [
