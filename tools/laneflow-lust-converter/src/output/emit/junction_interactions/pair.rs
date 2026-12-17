@@ -522,36 +522,51 @@ mod tests {
 
     #[test]
     fn contact_growth_is_judged_alike_wherever_the_network_lies() {
-        // 两条车道全长相互接触。发布时 `b` 中间插入两个点，弧长增加 1.465 mm；全部坐标
-        // 都能用 f32 精确表示，没有舍入误差。6 km 处 f32 的末位是 0.49 mm。
-        for east in [0., 6_000., 12_000.] {
-            let at = |points: &[[f64; 2]]| -> Vec<_> {
-                points.iter().map(|[x, z]| p(x + east, *z)).collect()
-            };
-            let a = at(&[[0., 0.], [1., 0.], [13., 0.], [14., 0.]]);
-            let b = at(&[[0., 3.], [1., 3.], [13., 3.], [14., 3.]]);
-            let longer = at(&[
-                [0., 3.],
-                [1., 3.],
-                [4., 3.046_875],
-                [10., 2.953_125],
-                [13., 3.],
-                [14., 3.],
-            ]);
-            assert!(longer.iter().flatten().all(|v| f64::from(*v as f32) == *v));
-            assert_eq!(
-                compare_contact([&a, &a], [&b, &longer]),
-                Err(PairRejection::Geometry(Rejection::NewOverlap)),
-                "{east}"
-            );
-            assert_eq!(compare_contact([&a, &a], [&longer, &b]), Ok(()), "{east}");
+        // 两条车道全长相互接触，全部坐标都能用 f32 精确表示，没有舍入误差。6 km 处 f32 的
+        // 末位是 0.49 mm。每个算例是 `a` 的点列，以及 `b` 的来源和发布点列。
+        let flat = |z: f64| vec![[0., z], [1., z], [13., z], [14., z]];
+        let mut bulged = flat(3.);
+        bulged.splice(2..2, [[4., 3.046_875], [10., 2.953_125]]);
+        // 弯道的中间 29 个折点各移动 1.2 mm，只改变 z；弧长增加 1.008 mm。
+        let bend = |side: f64, shift: f64| -> Vec<_> {
+            (0..=32)
+                .map(|i| {
+                    let z = f64::from((i - 16) * (i - 16)) / 32. + side;
+                    let moved = (2..=30).contains(&i);
+                    [f64::from(2 * i), if moved { z - shift } else { z }]
+                })
+                .collect()
+        };
+        let cases = [
+            // 直道中间插入两个点，弧长增加 1.465 mm。
+            (flat(0.), flat(3.), bulged),
+            (bend(0., 0.), bend(3., 0.), bend(3., 5. / 4096.)),
+        ];
+        for (case, (a, source, longer)) in cases.iter().enumerate() {
+            for east in [0., 6_000., 12_000.] {
+                let at = |points: &[[f64; 2]]| -> Vec<_> {
+                    points.iter().map(|[x, z]| p(x + east, *z)).collect()
+                };
+                let [a, b, longer] = [a, source, longer].map(|points| at(points));
+                assert!(longer.iter().flatten().all(|v| f64::from(*v as f32) == *v));
+                assert_eq!(
+                    compare_contact([&a, &a], [&b, &longer]),
+                    Err(PairRejection::Geometry(Rejection::NewOverlap)),
+                    "{case} {east}"
+                );
+                assert_eq!(
+                    compare_contact([&a, &a], [&longer, &b]),
+                    Ok(()),
+                    "{case} {east}"
+                );
+            }
         }
     }
 
     #[test]
     fn rounding_published_coordinates_is_not_contact_growth() {
-        // 两条全长接触的车道，发布点列就是来源点列舍入到 f32。12 km 处各坐标的误差可达
-        // 0.49 mm，弧长随之增减，接触没有变化。
+        // 两条全长接触的车道，发布点列是来源点列在每条弦上加一个切点，再舍入到 f32。
+        // 12 km 处各坐标的误差可达 0.49 mm，弧长随之增减，接触没有变化。
         let mut longer = 0;
         for k in 0..200 {
             let [east, north] = [
@@ -569,9 +584,11 @@ mod tests {
                 .map(|[x, z]| p(x + east, z + north + side))
             };
             let rounded = |points: &[[f64; 3]]| -> Vec<_> {
-                points
-                    .iter()
-                    .map(|q| q.map(|v| f64::from(v as f32)))
+                let cuts = points.windows(2).flat_map(|w| {
+                    [0., 0.37].map(|t| std::array::from_fn(|i| w[0][i] + t * (w[1][i] - w[0][i])))
+                });
+                cuts.chain(points.last().copied())
+                    .map(|q: [f64; 3]| q.map(|v| f64::from(v as f32)))
                     .collect()
             };
             let length = |points: &[[f64; 3]]| {
