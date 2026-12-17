@@ -6,6 +6,7 @@ use laneflow_scenario::signalized_corridor::{
     CATALOG_VERSION, CorridorCatalog, PORTAL_IDS, PortalCatalogEntry, PortalLaneCatalogEntry,
     RouteCatalogEntry, SpawnSlotCatalogEntry, WeightedRouteChoiceCatalogEntry, validate,
 };
+use laneflow_static_contract::hypot_rte_f32;
 
 use crate::Error;
 use crate::compile::{COMPILER_BUILD_ID, compile_corridor};
@@ -1631,9 +1632,7 @@ fn edge_length(start: [f32; 3], end: [f32; 3]) -> f64 {
     let dx = end[0] - start[0];
     let dy = end[1] - start[1];
     let dz = end[2] - start[2];
-    // 与编译器累计弧长的 f32 运算一致：提升到 f64 求值再收窄。
-    let hypot = |x: f32, y: f32| libm::hypot(f64::from(x), f64::from(y)) as f32;
-    f64::from(hypot(hypot(dx, dy), dz))
+    f64::from(hypot_rte_f32(hypot_rte_f32(dx, dy), dz))
 }
 
 fn kilometers_per_hour_to_meters_per_second(value: f64) -> f64 {

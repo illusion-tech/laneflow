@@ -6,7 +6,6 @@ use laneflow_compiler::derive_canonical_stable_id_v1;
 use laneflow_static_contract::{EntityKind, JunctionId, LaneEdgeOrdinal, ManeuverPathOrdinal};
 use laneflow_static_network::{LanePoseNetwork, SharedNetworkRevision};
 
-use crate::output::geom::hypot_f32;
 use crate::{
     CheckFault, Error, Result,
     convert::{
@@ -22,6 +21,7 @@ use crate::{
     },
     sumo::{SUMO_ID_PREFIX, SumoNetwork},
 };
+use laneflow_static_contract::hypot_rte_f32;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::output::emit) enum EdgeOrigin {
@@ -645,7 +645,7 @@ fn check_source_seam(before: &TraceEdge, after: &TraceEdge) -> Result<()> {
 /// “在容差之内”的说法因此与编译器的结论一致。
 fn seam_gap(end: [f64; 3], start: [f64; 3]) -> f32 {
     let [a, b] = [end, start].map(|point| point.map(|x| x as f32));
-    hypot_f32(hypot_f32(b[0] - a[0], b[1] - a[1]), b[2] - a[2])
+    hypot_rte_f32(hypot_rte_f32(b[0] - a[0], b[1] - a[1]), b[2] - a[2])
 }
 
 pub(super) fn source_connector_for_attachments(

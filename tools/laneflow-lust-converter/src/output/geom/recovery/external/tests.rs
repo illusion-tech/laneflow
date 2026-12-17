@@ -562,7 +562,7 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
     let pose = revision.spatial().unwrap().lane_pose().unwrap();
     let geometry = pose.lane_geometry(edge).unwrap();
     let [before, at] = geometry.points().last_chunk::<2>().unwrap();
-    let distance = hypot_f32(at.x - before.x, at.z - before.z);
+    let distance = hypot_rte_f32(at.x - before.x, at.z - before.z);
     assert!((distance - 0.109571).abs() < 1e-6);
     // 未修改种子本身也可能遇到同一类量化短弦。
     let from_short =

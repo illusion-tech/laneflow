@@ -10,7 +10,6 @@ mod builder;
 mod conflict;
 mod error;
 mod identity;
-mod numeric;
 mod origin;
 mod policy;
 mod policy_build;

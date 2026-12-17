@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::output::geom::hypot_f32;
 use crate::{
     Error, ModelFault, Result,
     output::{
@@ -13,6 +12,7 @@ use crate::{
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
 };
+use laneflow_static_contract::hypot_rte_f32;
 
 use super::{NormalizedTopology, RequestBindings, requests::RequestBinding};
 
@@ -961,8 +961,8 @@ fn supports_arrival_gap(
         .map(|point| point.map(|coordinate| coordinate as f32));
     let mut previous = vertices.next().expect("lower station");
     vertices.all(|point| {
-        let chord = hypot_f32(
-            hypot_f32(point[0] - previous[0], point[1] - previous[1]),
+        let chord = hypot_rte_f32(
+            hypot_rte_f32(point[0] - previous[0], point[1] - previous[1]),
             point[2] - previous[2],
         );
         previous = point;

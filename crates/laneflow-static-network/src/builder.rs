@@ -15,7 +15,7 @@ use laneflow_static_contract::{
     JunctionOrdinal, LaneEdgeOrdinal, MAX_CONFLICT_ZONE_REGION_RING_POINTS, ManeuverGateOrdinal,
     ManeuverPathOrdinal, MovementOrdinal, NETWORK_REVISION_DERIVATION_VERSION,
     ParticipantStreamOrdinal, SPATIAL_JOIN_POSITION_TOLERANCE_METERS,
-    STATIC_EXECUTION_CONTRACT_VERSION, StableId128, WaitingZoneOrdinal,
+    STATIC_EXECUTION_CONTRACT_VERSION, StableId128, WaitingZoneOrdinal, hypot_rte_f32,
 };
 
 use crate::{
@@ -27,7 +27,6 @@ use crate::{
         allocate_forward_identity, build_identity_order, identity_sort_entry_bytes, kind_index,
         seal_forward_identity,
     },
-    numeric::hypot_rte_f32,
     spatial::{ConflictZoneRegionEntry, FacilityGeometryEntry},
 };
 
@@ -4368,6 +4367,31 @@ mod tests {
                 predecessor: 0,
                 successor: 1,
                 gap_meters: above_tolerance,
+                tolerance_meters: SPATIAL_JOIN_POSITION_TOLERANCE_METERS,
+            })
+        );
+    }
+
+    #[test]
+    fn lane_connections_reject_a_gap_just_above_the_tolerance() {
+        // 与编译器 `spatial_join_distance_uses_the_canonical_f32_predicate` 使用同一组坐标。
+        let frames = [CanonicalFrameOrdinal::from_raw(0); 2];
+        let endpoint = |[x, y, z]: [f32; 3]| LaneGeometryEndpoints {
+            first: CanonicalPoint { x, y, z },
+            last: CanonicalPoint { x, y, z },
+        };
+        assert_eq!(
+            validate_lane_geometry_pair(
+                &frames,
+                LaneEdgeOrdinal::from_raw(0),
+                LaneEdgeOrdinal::from_raw(1),
+                endpoint([0.0; 3]),
+                endpoint([0x3b80_0072, 0x35b5_0544, 0x3b4c_8a1b].map(f32::from_bits)),
+            ),
+            Err(BuildError::SpatialJoinGapMismatch {
+                predecessor: 0,
+                successor: 1,
+                gap_meters: f32::from_bits(0x3ba3_d70b),
                 tolerance_meters: SPATIAL_JOIN_POSITION_TOLERANCE_METERS,
             })
         );

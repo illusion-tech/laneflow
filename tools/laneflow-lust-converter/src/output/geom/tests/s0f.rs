@@ -30,8 +30,8 @@ use super::witness::{
     FRAME_KEY, Stage, approach_declarations, diagnostic_text, is_frozen_direction_jump,
 };
 use crate::output::emit::observe::{EdgeEmission, EmissionObservation};
-use crate::output::geom::hypot_f32;
 use crate::output::model::{ManeuverPath, Movement};
+use laneflow_static_contract::hypot_rte_f32;
 
 /// fixture 前后补边长度（米）。
 const LEAD_METERS: f64 = 2.0;
@@ -230,7 +230,10 @@ fn chord_dir(from: [f32; 3], to: [f32; 3]) -> Vec3 {
 }
 
 fn f32_distance(from: [f32; 3], to: [f32; 3]) -> f32 {
-    hypot_f32(hypot_f32(to[0] - from[0], to[1] - from[1]), to[2] - from[2])
+    hypot_rte_f32(
+        hypot_rte_f32(to[0] - from[0], to[1] - from[1]),
+        to[2] - from[2],
+    )
 }
 
 /// 目标边对的真实 compiler 裁决。

@@ -8,7 +8,7 @@ use laneflow_static_contract::{
     CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS,
     MAX_CONFLICT_ZONE_REGION_RING_POINTS, SPATIAL_LENGTH_ABS_TOLERANCE_METERS,
     SPATIAL_LENGTH_REL_TOLERANCE, SPATIAL_MIN_PROJECTED_UP_LENGTH,
-    SPATIAL_MIN_SEGMENT_LENGTH_METERS,
+    SPATIAL_MIN_SEGMENT_LENGTH_METERS, hypot_rte_f32,
 };
 
 use core::cmp::Ordering;
@@ -564,7 +564,7 @@ where
         }
         if let Some(segments) = segments.as_deref_mut() {
             let tangent = normalize_spatial_vector(delta);
-            let projected_up = hypot_f32(tangent[0], tangent[2]);
+            let projected_up = hypot_rte_f32(tangent[0], tangent[2]);
             if projected_up < SPATIAL_MIN_PROJECTED_UP_LENGTH {
                 return Err(SpatialGeometryViolation::DegenerateProjectedUp {
                     segment_index: u32::try_from(segment_index).unwrap_or(u32::MAX),
@@ -659,18 +659,12 @@ fn normalize_spatial_vector(vector: [f32; 3]) -> [f32; 3] {
     let scale = vector[0].abs().max(vector[1].abs()).max(vector[2].abs());
     debug_assert!(scale > 0.0, "validated spatial direction must be non-zero");
     let scaled = [vector[0] / scale, vector[1] / scale, vector[2] / scale];
-    let scaled_length = hypot_f32(hypot_f32(scaled[0], scaled[1]), scaled[2]);
+    let scaled_length = hypot_rte_f32(hypot_rte_f32(scaled[0], scaled[1]), scaled[2]);
     [
         canonicalize_spatial_zero(scaled[0] / scaled_length),
         canonicalize_spatial_zero(scaled[1] / scaled_length),
         canonicalize_spatial_zero(scaled[2] / scaled_length),
     ]
-}
-
-/// 两个 `f32` 分量的平方和的平方根。提升到 `f64` 求值再收窄；`libm::hypotf` 的中间
-/// 舍入会改变末位。
-pub(crate) fn hypot_f32(x: f32, y: f32) -> f32 {
-    libm::hypot(f64::from(x), f64::from(y)) as f32
 }
 
 const fn canonicalize_spatial_zero(value: f32) -> f32 {
@@ -687,7 +681,7 @@ pub(crate) fn canonical_spatial_chord(
         canonicalize_spatial_zero(b.y - a.y),
         canonicalize_spatial_zero(b.z - a.z),
     ];
-    let length = hypot_f32(hypot_f32(delta[0], delta[1]), delta[2]);
+    let length = hypot_rte_f32(hypot_rte_f32(delta[0], delta[1]), delta[2]);
     (delta, length)
 }
 

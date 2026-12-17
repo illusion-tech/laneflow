@@ -79,7 +79,7 @@ pub use values::{
     PARKING_HEADING_OFFSET_MINIMUM_RADIANS, SPATIAL_JOIN_POSITION_TOLERANCE_METERS,
     SPATIAL_LENGTH_ABS_TOLERANCE_METERS, SPATIAL_LENGTH_REL_TOLERANCE,
     SPATIAL_MIN_PROJECTED_UP_LENGTH, SPATIAL_MIN_SEGMENT_LENGTH_METERS, SignalAspect,
-    heading_f32_from_si, heading_f32_in_legal_closure, millimetres_from_si,
+    heading_f32_from_si, heading_f32_in_legal_closure, hypot_rte_f32, millimetres_from_si,
     millimetres_i32_from_si,
 };
 pub use vehicle_geometry::{RoadVehicleGeometry, RoadVehicleGeometryField};

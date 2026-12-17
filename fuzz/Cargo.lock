@@ -198,7 +198,6 @@ dependencies = [
  "laneflow-format",
  "laneflow-road-editing-wire",
  "laneflow-static-contract",
- "libm",
  "sha2",
 ]
 
@@ -270,6 +269,9 @@ dependencies = [
 [[package]]
 name = "laneflow-static-contract"
 version = "0.0.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "laneflow-static-network"

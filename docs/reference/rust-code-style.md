@@ -158,19 +158,24 @@ smoke，一万/十万 matrix 继续作为对应 Delivery/G3 的显式验证。
 | --- | --- |
 | `f64` 的上述函数 | `libm::sin(x)`、`libm::atan2(y, x)`、`libm::hypot(x, y)` 等；同时要正弦和余弦时用 `libm::sincos(x)` |
 | `f32` 的上述函数，`hypot` 除外 | 带 `f` 后缀的版本，例如 `libm::sinf(x)` |
-| `f32` 的 `hypot` | `libm::hypot(f64::from(x), f64::from(y)) as f32` |
+| `f32` 的 `hypot` | `laneflow_static_contract::hypot_rte_f32(x, y)`；三维长度写成 `hypot_rte_f32(hypot_rte_f32(x, y), z)` |
 | 指数为常数的整数幂 | 写成乘法，例如 `x * x`；测试中的对照公式可以用 `libm::pow` |
 | 2 的整数幂 | `libm::ldexp(1.0, n)` |
 | 指数为变量的幂 | `libm::pow(x, y)` |
 
-不使用 `libm::hypotf`：它先把平方和收窄到 `f32` 再开方，末位与编译器发布的弦长不同。
+规范几何的长度和归一化以 `f32` 计算，定义见[规范几何数值闭合][canonical-geometry-numerics]：
+平方和按精确值求平方根，只在末尾舍入一次。各 crate 共用 `hypot_rte_f32`，不得另写实现。
+`libm::hypotf` 先把平方和收窄到 `f32`，`libm::hypot(…) as f32` 在 `f64` 和 `f32` 上各舍入
+一次，都不符合定义，可能使提交的车道长度相差 1 mm，或使编译器与静态建网对接缝的判断相反。
+`f64` 的 `libm::hypot` 用于规范几何以外的计算，结果不得收窄后当作规范长度。
 
 四则运算、`sqrt`、`mul_add`、取整、`abs`、`to_radians` 和 `to_degrees` 的结果由 IEEE 754
 运算唯一确定，继续使用标准库。`mul_add` 只舍入一次，与先乘后加的结果不同，两者不得互相替换。
 
-规则适用于工作区内的生产代码、测试、基准和示例，由仓库根的 `clippy.toml` 通过
-`disallowed_methods` 检查。引擎数学库（如 `bevy_math`）的内部实现不在此限，其结果只用于
-画面表现，不得写回交通状态或静态制品。
+规则适用于工作区内的生产代码、测试、基准和示例。仓库根的 `clippy.toml` 通过
+`disallowed_methods` 拦截标准库的同名方法和 `libm::hypotf`；`libm::hypot(…) as f32` 无法自动
+拦截，由评审检查。引擎数学库（如 `bevy_math`）的内部实现不在此限，其结果只用于画面表现，
+不得写回交通状态或静态制品。
 
 `libm` 的版本由 `Cargo.lock` 固定。升级 `libm` 可能改变编译器和转换器输出的末位，须作为
 单独的变更提交，并复测受影响制品的基线。
@@ -205,6 +210,7 @@ Review Rust 变更时：
    `Result` 无关）；对新增 `#[must_use]` 公开返回类型核对其义务在包装层未丢失
    （见 5.3）。
 
+[canonical-geometry-numerics]: ../design/portable-canonical-artifact.md#canonical-geometry-numerics
 [numeric-determinism]: ../design/numeric-representation.md#determinism-and-errors
 [rust-api-guidelines]: https://rust-lang.github.io/api-guidelines/
 [rust-patterns]: https://rust-unofficial.github.io/patterns/intro.html

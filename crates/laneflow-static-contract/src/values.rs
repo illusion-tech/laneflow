@@ -109,6 +109,49 @@ pub const PARKING_HEADING_OFFSET_MINIMUM_RADIANS: f64 = -core::f64::consts::PI;
 /// 停车位朝向偏移的排他上界，单位为弧度。
 pub const PARKING_HEADING_OFFSET_MAXIMUM_RADIANS: f64 = core::f64::consts::PI;
 
+/// 规范几何的二元长度 `RN32(sqrt(Exact(x)² + Exact(y)²))`：平方和按精确值求平方根，只在
+/// 末尾舍入到 `f32`，中点取偶。三维长度为 `hypot_rte_f32(hypot_rte_f32(x, y), z)`。
+///
+/// 定义见可移植规范制品 §3.7.1。先求 `f64` 结果再收窄不符合该定义：略偏离两个 `f32`
+/// 中点的值会先舍到中点，第二次舍入可能选错。
+///
+/// 分量与结果须在 `f32` 的有限范围内。
+#[must_use]
+pub fn hypot_rte_f32(x: f32, y: f32) -> f32 {
+    let x = f64::from(x);
+    let y = f64::from(y);
+    // `f32` 的平方在 `f64` 中精确。`sum + error` 等于精确的平方和。
+    let (x_squared, y_squared) = (x * x, y * y);
+    let (large, small) = if x_squared < y_squared {
+        (y_squared, x_squared)
+    } else {
+        (x_squared, y_squared)
+    };
+    let sum = large + small;
+    let error = small - (sum - large);
+
+    // 中点及其平方在 `f64` 中精确，舍入又保持大小次序，所以 `root` 与精确平方根总在中点的
+    // 同一侧。只有 `root` 恰为中点时，才须由精确平方和与中点平方之差决定取哪一边。
+    let root = libm::sqrt(sum);
+    let nearest = root as f32;
+    let neighbor = if f64::from(nearest) < root {
+        nearest.next_up()
+    } else {
+        nearest.next_down()
+    };
+    if f64::from(nearest) + f64::from(neighbor) != 2.0 * root {
+        return nearest;
+    }
+    let excess = (sum - root * root) + error;
+    if excess > 0.0 {
+        nearest.max(neighbor)
+    } else if excess < 0.0 {
+        nearest.min(neighbor)
+    } else {
+        nearest
+    }
+}
+
 /// 把编制 SI 米量化为毫米：×1000 后 `round_ties_even`。非有限、越出 `u32` 或为负时返回 `None`。
 #[must_use]
 pub fn millimetres_from_si(meters: f64) -> Option<u32> {
@@ -199,5 +242,43 @@ mod millimetre_quantize_tests {
         let folded = heading_f32_from_si(-0.0).expect("finite heading");
         assert_eq!(folded.to_bits(), 0.0_f32.to_bits());
         assert!(heading_f32_in_legal_closure(folded));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hypot_rte_f32;
+
+    fn assert_bits(x: f32, y: f32, expected: u32) {
+        for (x, y) in [(x, y), (y, x), (-x, y), (x, -y)] {
+            assert_eq!(hypot_rte_f32(x, y).to_bits(), expected, "{x:e} {y:e}");
+        }
+    }
+
+    #[test]
+    fn hypot_rte_f32_handles_exact_values_and_subnormals() {
+        assert_bits(3.0, 4.0, 5.0_f32.to_bits());
+        assert_bits(0.0, 0.0, 0);
+        assert_bits(f32::from_bits(1), 0.0, 1);
+        assert_bits(f32::from_bits(1), f32::from_bits(1), 1);
+        assert_bits(f32::MAX, 0.0, f32::MAX.to_bits());
+    }
+
+    #[test]
+    fn hypot_rte_f32_rounds_ties_to_even() {
+        // (16_777_215, 8_192, 16_777_217) / 1_024 是精确勾股三元组；斜边正好位于
+        // 16_384.0 与其下一 binary32 之间。
+        let leg = 16_384.0_f32.next_down();
+        assert_bits(leg, 8.0, 16_384.0_f32.to_bits());
+        assert_bits(leg, 8.0_f32.next_up(), 16_384.0_f32.to_bits() + 1);
+        assert_bits(leg, 8.0_f32.next_down(), 16_384.0_f32.to_bits());
+    }
+
+    #[test]
+    fn hypot_rte_f32_rounds_the_exact_sum_once() {
+        // 精确平方和比中点平方大 2^-34，先收窄到 f64 会落在中点上并舍到 0x44855c14。
+        assert_bits(1_062.96, 91.344, 0x4485_5c15);
+        // `libm::hypotf` 先把平方和收窄到 f32，得到 0.1_f32 = 0x3dcccccd。
+        assert_bits(0.0342, 0.093_97, 0x3dcc_ccce);
     }
 }

@@ -5,11 +5,10 @@
 //! 共同 Typed AST 组装由后续任务组合，避免在数值内核中建立第二套拓扑或资源裁决权。
 
 use laneflow_static_contract::{
-    CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS,
+    CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS, hypot_rte_f32,
 };
 
 use crate::declaration::{CanonicalPoint3F32Input, CurvePointRole};
-use crate::spatial_freeze::hypot_f32;
 use crate::{GeometryAccuracyProfile, GeometryDirectionProfile};
 
 const MAX_SUBDIVISION_DEPTH: u8 = 20;
@@ -588,8 +587,8 @@ pub(super) fn point_distance(left: Point3, right: Point3) -> Result<f64, Numeric
 
 /// 计算两个规范近似点的 f32 欧氏距离。
 pub(super) fn canonical_point_distance(left: ApproximationPoint, right: ApproximationPoint) -> f32 {
-    hypot_f32(
-        hypot_f32(right.x - left.x, right.y - left.y),
+    hypot_rte_f32(
+        hypot_rte_f32(right.x - left.x, right.y - left.y),
         right.z - left.z,
     )
 }

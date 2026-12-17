@@ -1,9 +1,8 @@
 //! 连续连接曲线的车型与可行驶面资格。此处只使用明确提供的路面。
 
-use super::hypot_f32;
 use laneflow_static_contract::{
     CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS,
-    RoadVehicleGeometry, SPATIAL_MIN_SEGMENT_LENGTH_METERS,
+    RoadVehicleGeometry, SPATIAL_MIN_SEGMENT_LENGTH_METERS, hypot_rte_f32,
 };
 use laneflow_static_network::{CanonicalPoint, SegmentGeometry};
 
@@ -736,7 +735,7 @@ fn candidate_segment(
         return Err(SweepRejection::InvalidInput);
     }
     let delta = [end.x - start.x, end.y - start.y, end.z - start.z].map(canonical_zero);
-    let length_meters = hypot_f32(hypot_f32(delta[0], delta[1]), delta[2]);
+    let length_meters = hypot_rte_f32(hypot_rte_f32(delta[0], delta[1]), delta[2]);
     if length_meters <= SPATIAL_MIN_SEGMENT_LENGTH_METERS {
         return Err(SweepRejection::InvalidInput);
     }
@@ -757,7 +756,7 @@ fn normalize_f32(vector: [f32; 3]) -> Result<[f32; 3], SweepRejection> {
         return Err(SweepRejection::InvalidInput);
     }
     let scaled = vector.map(|v| v / max_axis);
-    let length = hypot_f32(hypot_f32(scaled[0], scaled[1]), scaled[2]);
+    let length = hypot_rte_f32(hypot_rte_f32(scaled[0], scaled[1]), scaled[2]);
     Ok(scaled.map(|v| canonical_zero(v / length)))
 }
 

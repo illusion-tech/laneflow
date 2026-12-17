@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-compiler-foundation"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-18"
 summary = "定义编译器中间表示、前端接入与编译基础合同。"
 scope = "laneflow-static-contract、laneflow-compiler、有类型抽象语法树（Typed Abstract Syntax Tree， Typed AST）→高层中间表示（High-level Intermediate Representation，HIR）→中层 中间表示（Mid-level Intermediate Representation，MIR）→已验证规范低层中间表示 （Validated Canonical Low-level Intermediate Representation，Canonical LIR）、 合成领域专用语言前端（Synthetic Domain-specific Language Frontend，Synthetic DSL Frontend）、标识 v1（Identity v1）首次实现、确定性（Determinism）编译、诊断 （Diagnostic）与正本来源投影"
 applicability = "#applicability"
@@ -93,7 +93,7 @@ laneflow-compiler -------------> laneflow-format
 
 | 包                         | 拥有职责                                                                         | 禁止职责 / 依赖                                           |
 | -------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `laneflow-static-contract` | `StableId128`、实体种类 / 字段标签登记、标识版本、有类型逻辑序号和值级公共常量   | `Serde`、文件系统、编译遍、运行时、空间层、编译器标识实现 |
+| `laneflow-static-contract` | `StableId128`、实体种类 / 字段标签登记、标识版本、有类型逻辑序号、值级公共常量和规范几何长度函数 | `Serde`、文件系统、编译遍、运行时、空间层、编译器标识实现 |
 | `laneflow-compiler`        | 正本来源模块图、中间表示、官方前端、编译遍、诊断、标识实现、制品发射与发布前编排 | 运行时 / 空间层对象图、文件安装策略、持久化运行时内存布局 |
 
 `laneflow-static-contract` 使用 `#![no_std]`，只保存跨编译器、格式、镜像与运行时的
