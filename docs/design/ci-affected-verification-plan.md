@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-ci-affected-verification-plan"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-01"
+revised_date = "2026-12-18"
 decision_date = "2026-11-19"
 summary = "定义按变更影响生成 CI 验证计划的合同：影响模型、变更三态归类、可靠性规则、全量时机与过渡策略。"
 scope = "CI 各项检查的执行范围选择机制；不改变检查自身的验证语义与 required check 接口。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1464"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1464", "https://github.com/illusion-tech/laneflow/issues/1784"]
 related = ["governance-github-workflow", "governance-development-gates", "adr-0034"]
 +++
 
@@ -110,10 +110,12 @@ Actions summary 记录收窄结果或回退原因。
   合并。修改任何 workspace 成员的 `Cargo.toml` 依赖声明（例如叶子包给
   共同依赖追加 feature），就可能改变该依赖及其全部消费者在
   `--workspace` 命令下的被测配置，而这些包未必位于改动包的反向闭包
-  内。第一阶段因此把**全部 workspace 成员的 `Cargo.toml` 变更列入恒
-  全量**（见第 6 节）；此后如需收窄，须以「解析后有效配置发生变化的
-  依赖包及其受影响任务」扩充种子，且从 `--workspace` 收窄为 `-p` 时
-  保持所选验证任务原有的有效 feature 语义。具体解析算法归 G2。
+  内。成员 `Cargo.toml` 的变更因此按内容分级（#1784）：只有不改变任何
+  包有效构建配置的改动，才以改动包自身为种子——此时「解析后有效配置
+  发生变化的包」恰为它自己；依赖声明、`default` feature、`resolver`、
+  目标定义等其余改动仍列入恒全量（见第 6 节）。从 `--workspace` 收窄为
+  `-p` 时保持所选验证任务原有的有效 feature 语义。判定所依据的字段
+  清单是注册表数据，具体解析算法归 G2。
 - 核对单个集成测试目标时，可保留原命令的 workspace 包选择及排除项，再用
   `--test` 限定目标。核对对象是该目标及其传递构建单元的 feature、平台、
   profile 与依赖边。将这种选择用于 CI 前，还须确认变更文件的所有消费目标。
@@ -194,10 +196,19 @@ Cargo 图之外的输入关系集中在一个机器可校验的注册表中，�
 
 **恒全量的场合**：
 
-- 全局构建配置（workspace 根清单与**全部成员的 `Cargo.toml`**、锁文件、
-  `.cargo/**`、工具链文件、nextest / deny 配置；其中成员 `Cargo.toml`
-  变更会改写 feature 合并结果，前提守护见 3.1）、workflow 自身、
-  计划器代码与注册表自身的变更；
+- 全局构建配置（workspace 根清单、`.cargo/**`、工具链文件、nextest /
+  deny 配置）、workflow 自身、计划器代码与注册表自身的变更；
+- 成员 `Cargo.toml` 里会改变有效构建配置的改动：依赖声明、`default`
+  feature、`resolver`、`[lib]` 的 `crate-type` 与 `proc-macro`。只新增
+  非默认 feature、测试 / 示例 / 二进制目标或包元数据时，以该包为种子
+  （#1784，前提守护见 3.1）；
+- `Cargo.lock` 里无法归属的变化：被移除的包、workspace 成员自身的
+  条目、`[[package]]` 以外的段落。其余变化以「版本或依赖边发生变化的
+  第三方包」在 workspace 内的反向依赖闭包为种子，图取全 feature、全
+  平台（#1784）；
+- xtask 源码里属于计划器及其依赖的部分；其余 xtask 源码以 xtask 包为
+  种子——xtask 是 Cargo 叶子，它驱动的各项检查在有 Rust 种子时都会
+  执行（#1784）；
 - 三态归类的「未知」；
 - 注册表与全仓清点对账不一致；
 - 周期性主干全量回归——发现选测规则遗漏与环境变化的安全网；
