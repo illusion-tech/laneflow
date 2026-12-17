@@ -118,22 +118,23 @@ pub const PARKING_HEADING_OFFSET_MAXIMUM_RADIANS: f64 = core::f64::consts::PI;
 /// 分量与结果须在 `f32` 的有限范围内。
 #[must_use]
 pub fn hypot_rte_f32(x: f32, y: f32) -> f32 {
+    /// `f64` 收窄到规格化 `f32` 时舍去的低位；恰为其最高位时，原值是两个 `f32` 的中点。
+    const DISCARDED_BITS: u64 = (1 << 29) - 1;
+    const MIDPOINT_BITS: u64 = 1 << 28;
+
     let x = f64::from(x);
     let y = f64::from(y);
-    // `f32` 的平方在 `f64` 中精确。`sum + error` 等于精确的平方和。
+    // `f32` 的平方在 `f64` 中精确。
     let (x_squared, y_squared) = (x * x, y * y);
-    let (large, small) = if x_squared < y_squared {
-        (y_squared, x_squared)
-    } else {
-        (x_squared, y_squared)
-    };
-    let sum = large + small;
-    let error = small - (sum - large);
+    let sum = x_squared + y_squared;
 
-    // 中点及其平方在 `f64` 中精确，舍入又保持大小次序，所以 `root` 与精确平方根总在中点的
-    // 同一侧。只有 `root` 恰为中点时，才须由精确平方和与中点平方之差决定取哪一边。
+    // 中点及其平方在 `f64` 中精确，舍入又保持大小次序，所以 `root` 不是中点时，它与精确平方根
+    // 在每个中点的同一侧，直接收窄即为所求。非规格化结果舍去的位数不同，交给下面的通用判断。
     let root = libm::sqrt(sum);
     let nearest = root as f32;
+    if root.to_bits() & DISCARDED_BITS != MIDPOINT_BITS && root >= f64::from(f32::MIN_POSITIVE) {
+        return nearest;
+    }
     let neighbor = if f64::from(nearest) < root {
         nearest.next_up()
     } else {
@@ -142,6 +143,9 @@ pub fn hypot_rte_f32(x: f32, y: f32) -> f32 {
     if f64::from(nearest) + f64::from(neighbor) != 2.0 * root {
         return nearest;
     }
+
+    // `root` 恰为中点，由精确平方和与中点平方之差决定取哪一边。`sum + error` 等于精确平方和。
+    let error = x_squared.min(y_squared) - (sum - x_squared.max(y_squared));
     let excess = (sum - root * root) + error;
     if excess > 0.0 {
         nearest.max(neighbor)
