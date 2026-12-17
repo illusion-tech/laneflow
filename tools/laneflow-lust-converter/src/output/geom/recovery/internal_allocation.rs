@@ -141,7 +141,10 @@ fn chords(
     // 将每段长度按与各弦方向的角距分布，避免在一个角格中放置整段长度。
     for (heading, length) in spans {
         let center = ((heading - start) / turn * pieces as f64).clamp(0., pieces as f64);
-        let weight = |i: usize| (-0.07 * (center - i as f64).powi(2)).exp();
+        let weight = |i: usize| {
+            let offset = center - i as f64;
+            libm::exp(-0.07 * (offset * offset))
+        };
         let total: f64 = (0..=pieces).map(weight).sum();
         for (i, chord) in chords.iter_mut().enumerate() {
             chord.target_length += length * weight(i) / total;

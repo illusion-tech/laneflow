@@ -15,7 +15,7 @@ const MM: u64 = 1_000;
 fn oracle(distance_along_corridor: f64) -> [f64; 2] {
     let speed = |s: f64| {
         let u = s / 30.;
-        (3.5 * (u * (1. - u)).powi(2)).hypot(1.)
+        libm::hypot(3.5 * libm::pow(u * (1. - u), 2.), 1.)
     };
     let mut bounds = [0., 0.];
     for s in [

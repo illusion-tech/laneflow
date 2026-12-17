@@ -352,7 +352,7 @@ fn spawn_lane_arrows(
         // 导向箭头全部走 ribbon_mesh（已验证的渲染路径）：箭杆一条竖带，
         // 直行头为人字两斜带，转向头为横杆 + 侧向人字两斜带。
         let position = end - tangent * ARROW_SETBACK_METERS;
-        let rotation = Quat::from_rotation_y(tangent.x.atan2(tangent.z));
+        let rotation = Quat::from_rotation_y(libm::atan2f(tangent.x, tangent.z));
         let mut strips: Vec<([Vec3; 2], f32)> = Vec::new();
         strips.push(([Vec3::new(0.0, 0.0, -1.3), Vec3::new(0.0, 0.0, 0.4)], 0.3));
         if bits & 0b001 != 0 {

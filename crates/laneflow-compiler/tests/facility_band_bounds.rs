@@ -336,15 +336,15 @@ fn check_graded_arc_surface(row: &laneflow_static_network::RoadSurfaceSpan, orig
         let s = a + (b - a) * t;
         for order in 0..=4 {
             let angle = s * rate + order as f64 * std::f64::consts::FRAC_PI_2;
-            let scale = 35.0 * rate.powi(order as i32);
+            let scale = 35.0 * libm::pow(rate, order as f64);
             let source = [
-                if order == 0 { 35.0 } else { 0.0 } - scale * angle.cos(),
+                if order == 0 { 35.0 } else { 0.0 } - scale * libm::cos(angle),
                 match order {
                     0 => s * 40.0 / 401.0,
                     1 => 40.0 / 401.0,
                     _ => 0.0,
                 },
-                scale * angle.sin(),
+                scale * libm::sin(angle),
             ];
             let mut squared = 0.0;
             for (axis, actual) in source.into_iter().enumerate() {
@@ -367,14 +367,16 @@ fn check_graded_arc_surface(row: &laneflow_static_network::RoadSurfaceSpan, orig
                 let derived: f64 = (order..6)
                     .map(|i| {
                         let factor = (0..order).fold(1, |p, k| p * (i - k));
-                        coeff[i] * factor as f64 * t.powi((i - order) as i32)
+                        coeff[i] * factor as f64 * libm::pow(t, (i - order) as f64)
                     })
                     .sum();
-                squared += (actual * station_scale.powi(order as i32)
-                    - derived / h.powi(order as i32))
-                .powi(2);
+                squared += libm::pow(
+                    actual * libm::pow(station_scale, order as f64)
+                        - derived / libm::pow(h, order as f64),
+                    2.,
+                );
             }
-            let oracle_roundoff = 5e-12 * (1.0 + h.powi(-(order as i32)));
+            let oracle_roundoff = 5e-12 * (1.0 + libm::pow(h, -(order as f64)));
             assert!(
                 squared.sqrt() <= f64::from(row.derivative_errors[order]) + oracle_roundoff,
                 "s={s} order={order} observed={} bound={}",

@@ -18,7 +18,7 @@ use crate::geometry_profile::GeometryCompilationProfiles;
 use crate::identity::{IdentityFieldInput, IdentityRegistry};
 use crate::spatial_freeze::{
     FreezeFailure, check_spatial_direction, freeze_canonical_polyline, freeze_conflict_zone_region,
-    freeze_spatial_polyline,
+    freeze_spatial_polyline, hypot_f32,
 };
 use crate::{
     CompilationUnit, Diagnostic, DiagnosticBundle, SourceLocation, SpatialGeometryViolation,
@@ -1295,7 +1295,7 @@ fn validate_spatial_connection(
 
 /// 两个规范三维点之间的欧氏距离（米）。
 pub(crate) fn canonical_point_distance(a: HirCanonicalPoint3F32, b: HirCanonicalPoint3F32) -> f32 {
-    (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z)
+    hypot_f32(hypot_f32(b.x - a.x, b.y - a.y), b.z - a.z)
 }
 
 fn push_geometry_source_ranges(

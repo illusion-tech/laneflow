@@ -113,10 +113,10 @@ fn check_endpoints(revision: &SharedNetworkRevision, net: &SumoNetwork) {
             let dx = f64::from(actual.x) - (raw.0.to_f64().unwrap() - 6806.88);
             let dz = f64::from(actual.z) - (raw.1.to_f64().unwrap() - 5727.52);
             assert!(
-                dx.hypot(dz) <= f64::from(SPATIAL_JOIN_POSITION_TOLERANCE_METERS),
+                libm::hypot(dx, dz) <= f64::from(SPATIAL_JOIN_POSITION_TOLERANCE_METERS),
                 "{} endpoint error: {} m",
                 lane.id,
-                dx.hypot(dz)
+                libm::hypot(dx, dz)
             );
         }
     }
@@ -235,10 +235,13 @@ fn historical_layout_original_maneuvers() {
         let to = lines.lane_geometry(pair[1]).unwrap();
         let p = from.points().last().unwrap();
         let q = to.points().first().unwrap();
-        assert!((p.x - q.x).hypot(p.z - q.z) <= SPATIAL_JOIN_POSITION_TOLERANCE_METERS);
+        assert!(
+            crate::output::geom::hypot_f32(p.x - q.x, p.z - q.z)
+                <= SPATIAL_JOIN_POSITION_TOLERANCE_METERS
+        );
         let a = from.segments().last().unwrap().tangent;
         let b = to.segments().first().unwrap().tangent;
-        let turn = (a[0] * b[2] - a[2] * b[0]).atan2(a[0] * b[0] + a[2] * b[2]);
+        let turn = libm::atan2f(a[0] * b[2] - a[2] * b[0], a[0] * b[0] + a[2] * b[2]);
         assert!(turn.to_degrees().abs() <= 2.0);
     }
     let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
@@ -383,7 +386,7 @@ fn interior(source: &SumoNetwork, frame: Frame) -> SumoNetwork {
     };
     let heading = |start: [f64; 2], end: [f64; 2]| {
         let (x, z) = (end[0] - start[0], end[1] - start[1]);
-        let length = x.hypot(z);
+        let length = libm::hypot(x, z);
         assert!(length > 46.0);
         [x / length, z / length]
     };
@@ -677,7 +680,7 @@ fn historical_layout_interior_support_control() {
             let q = line.points().last().unwrap();
             let dx = f64::from(q.x - p.x);
             let dz = f64::from(q.z - p.z);
-            let length = dx.hypot(dz);
+            let length = libm::hypot(dx, dz);
             assert!((length - 41.0).abs() < 0.005);
             let mut prev = -1.0;
             for knot in line.points() {

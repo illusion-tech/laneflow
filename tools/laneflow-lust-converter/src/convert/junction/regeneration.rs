@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::output::geom::hypot_f32;
 use crate::{
     Error, ModelFault, Result,
     output::{
@@ -915,7 +916,8 @@ fn source_arclength(points: &[[f64; 3]]) -> Vec<f64> {
     let mut distances = vec![0.0];
     for pair in points.windows(2) {
         let chord = (0..3)
-            .map(|i| (pair[1][i] - pair[0][i]).powi(2))
+            .map(|i| pair[1][i] - pair[0][i])
+            .map(|d| d * d)
             .sum::<f64>()
             .sqrt();
         distances.push(distances.last().expect("distance origin") + chord);
@@ -959,9 +961,10 @@ fn supports_arrival_gap(
         .map(|point| point.map(|coordinate| coordinate as f32));
     let mut previous = vertices.next().expect("lower station");
     vertices.all(|point| {
-        let chord = (point[0] - previous[0])
-            .hypot(point[1] - previous[1])
-            .hypot(point[2] - previous[2]);
+        let chord = hypot_f32(
+            hypot_f32(point[0] - previous[0], point[1] - previous[1]),
+            point[2] - previous[2],
+        );
         previous = point;
         chord > 0.1
     })
@@ -998,7 +1001,7 @@ fn regeneration_strip(points: &[[f64; 3]], width: f64, entry: bool) -> Option<Ve
         .windows(2)
         .map(|pair| {
             let [x, z] = [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]];
-            let length = x.hypot(z);
+            let length = libm::hypot(x, z);
             (length.is_finite() && length > 0.0).then_some([x / length, z / length])
         })
         .collect::<Option<_>>()?;
@@ -1607,7 +1610,7 @@ mod tests {
                     .expect("canonical point")
             })
             .collect::<Vec<_>>();
-        let distance = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let distance = |a: [f64; 3], b: [f64; 3]| libm::hypot(a[0] - b[0], a[2] - b[2]);
         let retained = &entry[..=left_plan.entry.chord];
         let mut progress = retained
             .windows(2)

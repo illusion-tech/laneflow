@@ -115,7 +115,7 @@ fn common_gap(
             if !area.ends[0][i] || !area.ends[1][j] {
                 continue;
             }
-            let distance = |a: Point, b: Point| (a[0] - b[0]).hypot(a[2] - b[2]);
+            let distance = |a: Point, b: Point| libm::hypot(a[0] - b[0], a[2] - b[2]);
             let d = distance(source[0][i], source[1][j])
                 .max(distance(published[0][i], published[1][j]));
             let gap = (d - radius + area.pad).next_up();

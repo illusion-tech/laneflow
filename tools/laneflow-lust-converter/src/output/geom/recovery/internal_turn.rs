@@ -59,10 +59,10 @@ fn cross(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[2] - a[2] * b[0]
 }
 fn signed_turn(a: Vec3, b: Vec3) -> f64 {
-    cross(a, b).atan2(dot(a, b))
+    libm::atan2(cross(a, b), dot(a, b))
 }
 fn bearing(p: Vec3) -> f64 {
-    p[2].atan2(p[0])
+    libm::atan2(p[2], p[0])
 }
 
 struct Headings {
@@ -91,7 +91,7 @@ impl Headings {
         let direction = (0..n)
             .map(|i| {
                 let a = start + turn * i as f64 / (n - 1) as f64;
-                [a.cos(), 0., a.sin()]
+                [libm::cos(a), 0., libm::sin(a)]
             })
             .collect::<Vec<_>>();
         let mut remaining = sub(*points.last().unwrap(), points[0]);
@@ -319,7 +319,7 @@ mod tests {
     fn compact_heading_chain_can_qualify_against_the_dense_reference() {
         let source = [[0., 1., 0.], [4.4, 1., 0.36], [4.6, 1., 0.45]];
         let clamps = [0.9_f64, 25.5].map(|angle| {
-            let (z, x) = angle.to_radians().sin_cos();
+            let (z, x) = libm::sincos(angle.to_radians());
             Some([x, 0., z])
         });
         let compact =

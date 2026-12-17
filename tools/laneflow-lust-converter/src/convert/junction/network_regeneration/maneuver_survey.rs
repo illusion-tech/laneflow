@@ -264,7 +264,7 @@ fn turn_of(entry: &crate::sumo::SumoLane, exit: &crate::sumo::SumoLane) -> Turn 
     };
     let cross = from[0] * to[1] - from[1] * to[0];
     let dot = from[0] * to[0] + from[1] * to[1];
-    if cross.atan2(dot).abs() < 30.0_f64.to_radians() {
+    if libm::atan2(cross, dot).abs() < 30.0_f64.to_radians() {
         Turn::Straight
     } else if cross > 0.0 {
         Turn::Left

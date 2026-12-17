@@ -23,6 +23,7 @@ thiserror = "2.0"
 
 [dev-dependencies]
 laneflow-runtime = { version = "0.0.0", path = "../../crates/laneflow-runtime" }
+libm = "0.2.16"
 tempfile = "3.27"
 
 [lints]

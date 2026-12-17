@@ -58,10 +58,14 @@ fn exhaustive_fit(curves: &[Control], source: &[Vec3]) -> Fit {
 fn both_fit_directions_match_exhaustive_reduction_bit_for_bit() {
     for n in 0..16 {
         let t = f64::from(n) * 0.37;
-        let source = [[0.0; 3], [1.1, t.sin(), 0.6], [2.2, 0.0, (t + 0.3).cos()]];
+        let source = [
+            [0.0; 3],
+            [1.1, libm::sin(t), 0.6],
+            [2.2, 0.0, libm::cos(t + 0.3)],
+        ];
         let mut curves = line_controls(&source);
-        curves[0][1][1] += t.sin();
-        curves[1][2][2] -= t.cos();
+        curves[0][1][1] += libm::sin(t);
+        curves[1][2][2] -= libm::cos(t);
         // 同点控制段也参与反向距离的全枚举。
         curves.push([source[2]; 6]);
         let expected = exhaustive_fit(&curves, &source);
@@ -94,13 +98,13 @@ fn review_fit_skips_distant_curves_without_changing_either_direction() {
             (0..=steps)
                 .map(|i| {
                     let s = f64::from(i) / f64::from(steps);
-                    let turn = (s * 9.0 + phase).sin();
+                    let turn = libm::sin(s * 9.0 + phase);
                     add(
                         origin,
                         [
                             30.0 * turn,
                             0.2 * s,
-                            6.0 * s + wobble * (s * 53.0 + phase).cos(),
+                            6.0 * s + wobble * libm::cos(s * 53.0 + phase),
                         ],
                     )
                 })
@@ -108,7 +112,7 @@ fn review_fit_skips_distant_curves_without_changing_either_direction() {
         };
         let source = path(5 + n % 4, 0.0);
         let mut curves = line_controls(&path(37, 0.15 * f64::from(n % 5)));
-        curves[7][1][2] += phase.cos();
+        curves[7][1][2] += libm::cos(phase);
         curves.push([source[2]; 6]);
         let actual = review_fit(&curves, &source, &mut Units(u64::MAX)).unwrap();
         let expected = exhaustive_fit(&curves, &source);

@@ -847,16 +847,23 @@ fn check_corridor_cap_arrival(
         let (length_mm, points) = fragment(&rows[0].key);
         assert_eq!((length_mm, points.len()), (station_mm, 2));
         let end = points[1];
-        let error = (expected[0] - f64::from(end.x))
-            .hypot(expected[1] - f64::from(end.y))
-            .hypot(expected[2] - f64::from(end.z));
+        let error = libm::hypot(
+            libm::hypot(
+                expected[0] - f64::from(end.x),
+                expected[1] - f64::from(end.y),
+            ),
+            expected[2] - f64::from(end.z),
+        );
         assert!(
             error <= f64::from(laneflow_static_contract::SPATIAL_JOIN_POSITION_TOLERANCE_METERS),
             "{id}: arrival is {error} m from the source position"
         );
         // 切开后接头余下的首弦长于规范弦下限。
         let (_, rest) = fragment(&rows[1].key);
-        let chord = f64::from(rest[1].x - rest[0].x).hypot(f64::from(rest[1].z - rest[0].z));
+        let chord = libm::hypot(
+            f64::from(rest[1].x - rest[0].x),
+            f64::from(rest[1].z - rest[0].z),
+        );
         assert!(
             chord > f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS),
             "{id}: first chord after the arrival is {chord} m"

@@ -52,11 +52,12 @@ fn historical_layout_travel_budget() {
     });
     let near = |a: [f64; 2], b: [f64; 2]| {
         assert!(
-            (a[0] - b[0]).hypot(a[1] - b[1]) <= f64::from(SPATIAL_JOIN_POSITION_TOLERANCE_METERS),
+            libm::hypot(a[0] - b[0], a[1] - b[1])
+                <= f64::from(SPATIAL_JOIN_POSITION_TOLERANCE_METERS),
             "{a:?} vs {b:?}"
         );
     };
-    assert!(original.0[0].hypot(original.0[1]) > 1_000.);
+    assert!(libm::hypot(original.0[0], original.0[1]) > 1_000.);
     assert!(original.1[0] < 0. && original.1[1] > 0.);
     near(translated.0, [0.; 2]);
     near(translated.1, original.1);

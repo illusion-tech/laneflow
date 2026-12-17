@@ -133,12 +133,14 @@ pub(super) fn indexed_fit(curves: &[Control], source: &[Vec3], budget: &mut Budg
             let mut best = value(chords[previous]);
             for (j, sb) in superboxes.iter().enumerate() {
                 budget.take(Resource::Index, 2)?;
-                if sb.lower2(a).max(sb.lower2(b)) > (best + 1e-7).powi(2) {
+                let limit = best + 1e-7;
+                if sb.lower2(a).max(sb.lower2(b)) > limit * limit {
                     continue;
                 }
                 for (index, bb) in boxes.iter().enumerate().skip(j * 32).take(32) {
                     budget.take(Resource::Index, 2)?;
-                    if bb.lower2(a).max(bb.lower2(b)) > (best + 1e-7).powi(2) {
+                    let limit = best + 1e-7;
+                    if bb.lower2(a).max(bb.lower2(b)) > limit * limit {
                         continue;
                     }
                     budget.take(Resource::Distance, 2 * STEPS)?;

@@ -52,7 +52,7 @@ fn endpoint(a: Vec3, b: Vec3, clamp: Option<Vec3>, params: Parameters, limits: L
         let lateral = dot(sub(tip, a), normal(axis));
         let back = -limits.direction_degrees() * 0.42 * lateral.signum();
         if back != 0. && (back - heading).abs() <= limits.direction_degrees() - 0.15 {
-            let distance = (lateral / back.to_radians().sin()).abs();
+            let distance = (lateral / libm::sin(back.to_radians())).abs();
             if distance > 0.101 && distance < 0.8 * length(sub(b, a)) {
                 points.push(add(tip, scale(rotated(axis, back.to_radians()), distance)));
             }

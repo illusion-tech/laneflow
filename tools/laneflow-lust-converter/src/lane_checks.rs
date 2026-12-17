@@ -60,7 +60,10 @@ fn distance_to_line(point: Point, from: Point, to: Point, low: f64, high: f64) -
     } else {
         (((point[0] - from[0]) * dx + (point[1] - from[1]) * dy) / squared).clamp(low, high)
     };
-    (point[0] - from[0] - along * dx).hypot(point[1] - from[1] - along * dy)
+    libm::hypot(
+        point[0] - from[0] - along * dx,
+        point[1] - from[1] - along * dy,
+    )
 }
 
 fn segment_distance(a: [Point; 2], b: [Point; 2]) -> f64 {
@@ -102,7 +105,7 @@ mod tests {
         assert!(lateral_deviation(&extended, &source) < 1e-6);
         // 折点内侧 12.5 m 处的一个顶点：离第二条弦所在直线更近。
         let inside = vec![vec![[100.0, 12.5]]];
-        let to_second_chord = 12.5 * 100.0 / 100.0_f64.hypot(50.0);
+        let to_second_chord = 12.5 * 100.0 / libm::hypot(100.0_f64, 50.0);
         assert!((lateral_deviation(&inside, &source) - to_second_chord).abs() < 1e-9);
         // 两个顶点都在来源上、中间削掉折角的一条弦，由弦中点量出偏离。
         let cut = vec![vec![[50.0, 0.0], [150.0, 25.0]]];

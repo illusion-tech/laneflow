@@ -148,7 +148,7 @@ impl Frame {
             for (i, angle) in angles.iter_mut().enumerate() {
                 let (lo, hi) = ranges[i];
                 *angle = (ideal[i] + shift).clamp(lo, hi);
-                let (sin, cos) = angle.sin_cos();
+                let (sin, cos) = libm::sincos(*angle);
                 x += cos;
                 y += sin;
                 if *angle > lo && *angle < hi {
@@ -162,9 +162,9 @@ impl Frame {
             // 分配剩余纵向距离 R，横向残差为 h·Σsin+R·tan(shift)。
             let (length, extra) = if let Placement::ExtendMiddle(h) = param.placement {
                 let rest = self.width - h * x;
-                y = h * y + rest * shift.tan();
-                slope = (h * f64::from(free) + rest / shift.cos()) / shift.cos();
-                (h, rest / shift.cos() / f64::from(free.max(1)))
+                y = h * y + rest * libm::tan(shift);
+                slope = (h * f64::from(free) + rest / libm::cos(shift)) / libm::cos(shift);
+                (h, rest / libm::cos(shift) / f64::from(free.max(1)))
             } else {
                 (self.width / x, 0.)
             };
@@ -176,7 +176,7 @@ impl Frame {
                 let mut points = vec![at];
                 for pair in angles.windows(2) {
                     let d = length + if pair[0] == shift { extra } else { 0. };
-                    let (sin, cos) = (self.axis + pair[0]).sin_cos();
+                    let (sin, cos) = libm::sincos(self.axis + pair[0]);
                     at = add(at, scale([cos, 0., sin], d));
                     if pair[0] != pair[1] {
                         points.push(at);

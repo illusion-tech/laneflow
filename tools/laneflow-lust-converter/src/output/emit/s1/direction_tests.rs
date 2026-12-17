@@ -53,7 +53,7 @@ fn same_controlled_maneuver_with_a_three_and_a_half_degree_join_requires_compact
     // 保持两端及端向，中央两段各偏 1.75°，在接缝处相差 3.5°。
     let end_points = [
         [mid - 0.5, y, z],
-        [mid, y, z + 0.5 * 1.75_f64.to_radians().tan()],
+        [mid, y, z + 0.5 * libm::tan(1.75_f64.to_radians())],
         [mid + 0.5, y, z],
         end,
     ];

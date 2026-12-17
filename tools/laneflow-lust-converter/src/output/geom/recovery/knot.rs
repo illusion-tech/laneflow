@@ -34,7 +34,7 @@ struct Arcs {
 }
 
 fn mapped_length(delta: Vec3) -> f64 {
-    delta[0].hypot(delta[1]).hypot(delta[2])
+    libm::hypot(libm::hypot(delta[0], delta[1]), delta[2])
 }
 
 impl Arcs {

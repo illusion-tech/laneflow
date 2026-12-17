@@ -476,7 +476,7 @@ mod tests {
             } else {
                 (0.0, 1.0)
             };
-            assert!((next.x - x).hypot(next.z - z) <= next.radius);
+            assert!(libm::hypot(next.x - x, next.z - z) <= next.radius);
             heading = next;
         }
         assert!(initial >= 1e-5);

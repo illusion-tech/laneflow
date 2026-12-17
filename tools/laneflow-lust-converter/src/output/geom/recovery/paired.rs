@@ -29,7 +29,7 @@ pub(super) struct Parameters {
 }
 
 fn direction(radians: f64) -> Vec3 {
-    [radians.cos(), 0., radians.sin()]
+    [libm::cos(radians), 0., libm::sin(radians)]
 }
 
 fn ends(points: &[Vec3]) -> Option<[Vec3; 2]> {

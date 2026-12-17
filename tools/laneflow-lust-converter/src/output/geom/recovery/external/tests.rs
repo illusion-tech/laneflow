@@ -9,7 +9,7 @@ use crate::{
 
 /// 车道起点只有 0.45 m 的短弦，紧接着就是折点：放不下常规倒圆。外部车道的端部不设钳制。
 fn bearing_example(first_turn: f64, last_turn: f64) -> (SpatialEdge, [Option<Vec3>; 2]) {
-    let heading = |d: f64| [d.to_radians().cos(), 0., d.to_radians().sin()];
+    let heading = |d: f64| [libm::cos(d.to_radians()), 0., libm::sin(d.to_radians())];
     let mut position = [0.; 3];
     let mut points = vec![position];
     for (meters, degrees) in [(0.31, 0.), (3., first_turn), (5., last_turn)] {
@@ -74,7 +74,7 @@ fn source_bearing_mesh_closes_an_s_bend_and_preserves_the_reference() {
 
 #[test]
 fn boundary_compensation_recovers_station_fit_and_preserves_endpoint_clamps() {
-    let heading = |d: f64| [d.to_radians().cos(), 0., d.to_radians().sin()];
+    let heading = |d: f64| [libm::cos(d.to_radians()), 0., libm::sin(d.to_radians())];
     let points = vec![[0., 0., 0.], [0.74, 0., -2.32], [3.50, 0., -6.01]];
     let clamps = [Some(heading(-65.18)), Some(heading(-55.16))];
     let edge = SpatialEdge {
@@ -562,7 +562,7 @@ fn arrival_adjustment_skips_a_removal_that_quantizes_to_a_short_fragment() {
     let pose = revision.spatial().unwrap().lane_pose().unwrap();
     let geometry = pose.lane_geometry(edge).unwrap();
     let [before, at] = geometry.points().last_chunk::<2>().unwrap();
-    let distance = (at.x - before.x).hypot(at.z - before.z);
+    let distance = hypot_f32(at.x - before.x, at.z - before.z);
     assert!((distance - 0.109571).abs() < 1e-6);
     // 未修改种子本身也可能遇到同一类量化短弦。
     let from_short =
@@ -907,7 +907,7 @@ fn an_adjustment_that_cannot_settle_yields_to_the_next_one() {
 fn each_direction_profile_reviews_its_own_eight_corner_programs() {
     // 先转 8°、3 m 后再转 10°。两个方向档的折角搜索各提出八个点列。
     let after = |from: Vec3, degrees: f64, meters: f64| {
-        let (z, x) = degrees.to_radians().sin_cos();
+        let (z, x) = libm::sincos(degrees.to_radians());
         [from[0] + meters * x, 0., from[2] + meters * z]
     };
     let first = [8., 0., 0.];
@@ -1046,7 +1046,7 @@ fn source_angle_fillet_touches_both_source_rays_at_equal_distance() {
     let source = [
         [-4., 0., 0.],
         [0., 0., 0.],
-        [4. * turn.cos(), 0., 4. * turn.sin()],
+        [4. * libm::cos(turn), 0., 4. * libm::sin(turn)],
     ];
     let radius = Radius::SourceAngle {
         step_degrees: 1.78,
@@ -1060,7 +1060,12 @@ fn source_angle_fillet_touches_both_source_rays_at_equal_distance() {
     let outward = arc.last().unwrap();
     let cut = norm(*inward);
     assert!(inward[0] < 0. && inward[2] == 0.);
-    assert!(norm(sub(*outward, [cut * turn.cos(), 0., cut * turn.sin()])) < 1e-12);
+    assert!(
+        norm(sub(
+            *outward,
+            [cut * libm::cos(turn), 0., cut * libm::sin(turn)]
+        )) < 1e-12
+    );
     assert!(
         arc.windows(2)
             .all(|pair| (norm(sub(pair[1], pair[0])) - 0.103).abs() < 1e-12)
@@ -1080,7 +1085,7 @@ fn source_angle_fillets_screen_generated_bends_in_both_directions() {
         chord_m: 0.1012,
     };
     let heading = |degrees: f64| {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = libm::sincos(degrees.to_radians());
         [cos, 0., sin]
     };
     for (turn, spacing, expected) in [(13., 1.5, true), (13., 6., true), (60., 1.5, false)] {

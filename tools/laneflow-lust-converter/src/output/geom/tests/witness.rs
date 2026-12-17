@@ -77,7 +77,7 @@ fn witness_candidate(case: &'static str, sample: &str, offset: Vec3) -> Candidat
 /// 完整路径的声明切向即两条弦方向。
 fn bend_candidate(case: &'static str, sample: &str, chord: f64, turn_deg: f64) -> Candidate {
     let turn = turn_deg.to_radians();
-    let dir_out = [turn.cos(), 0.0, turn.sin()];
+    let dir_out = [libm::cos(turn), 0.0, libm::sin(turn)];
     let p1 = [chord, 0.0, 0.0];
     Candidate {
         case,

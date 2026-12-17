@@ -201,6 +201,6 @@ fn selected_lane_and_parking_sources_sample_in_caller_order() {
     // 泊位从 +X 朝 −Z 旋转 0.25 rad；按空间几何设计中的 0.5° 切线角误差验收。
     let tangent = parking.pose().tangent();
     assert_eq!(tangent.y(), 0.0);
-    let heading = f64::from(-tangent.z()).atan2(f64::from(tangent.x()));
+    let heading = libm::atan2(f64::from(-tangent.z()), f64::from(tangent.x()));
     assert!((heading - 0.25).abs() <= 0.5_f64.to_radians(), "{heading}");
 }

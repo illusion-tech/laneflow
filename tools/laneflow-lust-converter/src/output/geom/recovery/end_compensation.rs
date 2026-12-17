@@ -38,7 +38,9 @@ fn ends(
     budget: &mut SearchBudget,
 ) -> Result<Vec<End>> {
     let normal = [-axis[2], 0., axis[0]];
-    let delta = clamp.map_or(0., |c| dot(c, normal).atan2(dot(c, axis)).to_degrees());
+    let delta = clamp.map_or(0., |c| {
+        libm::atan2(dot(c, normal), dot(c, axis)).to_degrees()
+    });
     if delta.abs() < 0.83 {
         return Ok(vec![End {
             points: vec![start],
@@ -61,7 +63,7 @@ fn ends(
             angle -= step;
         }
         let last = positive[positive.len() - 1];
-        let rise: f64 = positive.iter().map(|a| a.to_radians().sin()).sum();
+        let rise: f64 = positive.iter().map(|a| libm::sin(a.to_radians())).sum();
         for fraction in [0.22, 0.40, 0.56, 0.72, 0.87] {
             let first = step * fraction;
             if last + first > degrees - 0.14 {
@@ -77,7 +79,7 @@ fn ends(
                 let returning = (0..count)
                     .chain((0..count - 1).rev())
                     .map(|i| first + i as f64 * step);
-                let fall: f64 = returning.clone().map(|a| a.to_radians().sin()).sum();
+                let fall: f64 = returning.clone().map(|a| libm::sin(a.to_radians())).sum();
                 // rise * outward == fall * inward。至少一组采用最短设计弦，
                 // 限制另一组的长度，以免把局部的端向补偿延伸到来源另一端。
                 let outward = CHORD * (fall / rise).max(1.);
@@ -94,7 +96,7 @@ fn ends(
                     .map(|&a| (a, outward))
                     .chain(returning.map(|a| (-a, inward)))
                 {
-                    let (sin, cos) = angle.to_radians().sin_cos();
+                    let (sin, cos) = libm::sincos(angle.to_radians());
                     run += length * cos;
                     lateral += length * sin * delta.signum();
                     points.push(add(add(start, scale(axis, run)), scale(normal, lateral)));
@@ -238,7 +240,7 @@ mod tests {
     use super::*;
 
     fn heading(degrees: f64) -> Vec3 {
-        let (z, x) = degrees.to_radians().sin_cos();
+        let (z, x) = libm::sincos(degrees.to_radians());
         [x, 0., z]
     }
 

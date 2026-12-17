@@ -107,9 +107,7 @@ fn historical_offset_at_original_junctions() {
                         .junction_at_finish(&a.id)
                         .expect("original exit maneuver");
                     let [x, z] = line.heading;
-                    let angle = (x * v[2] - z * v[0])
-                        .atan2(x * v[0] + z * v[2])
-                        .to_degrees();
+                    let angle = libm::atan2(x * v[2] - z * v[0], x * v[0] + z * v[2]).to_degrees();
                     assert!((2.850..2.851).contains(&angle));
                 }
                 ("--31056#2", 0) => {

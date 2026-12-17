@@ -296,7 +296,7 @@ pub(in crate::output::emit) fn check_external_geometry(
 }
 
 fn distance(a: Point, b: Point) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+    libm::hypot(libm::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2])
 }
 
 fn on_chord(a: Point, b: Point, p: Point) -> Option<f64> {

@@ -464,7 +464,7 @@ fn traffic_and_spatial_lengths_match_independently_for_all_66_edges() {
                 let dx = f64::from(pair[1].x - pair[0].x);
                 let dy = f64::from(pair[1].y - pair[0].y);
                 let dz = f64::from(pair[1].z - pair[0].z);
-                dx.hypot(dy).hypot(dz)
+                libm::hypot(libm::hypot(dx, dy), dz)
             })
             .sum::<f64>();
         let traffic_m = f64::from(edge.length_mm()) / 1_000.0;

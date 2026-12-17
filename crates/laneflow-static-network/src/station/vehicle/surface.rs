@@ -182,7 +182,7 @@ impl crate::SharedStationMapping {
         let middle = |v: Interval| v.lo.midpoint(v.hi);
         let center = patch.derivative(t, 0).map(middle);
         let [x, _, z] = patch.derivative(t, 1).map(middle);
-        let norm = x.hypot(z);
+        let norm = libm::hypot(x, z);
         (center.iter().all(|v| v.is_finite()) && norm.is_finite() && norm > 0.)
             .then(|| (center, [x / norm, z / norm]))
     }

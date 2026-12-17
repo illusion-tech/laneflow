@@ -455,7 +455,7 @@ mod tests {
         assert_eq!(braking_distance_to_speed_um(3, 2, f32::MAX), 1);
         // b=2^-42 的精确结果仍可表示，b=2^-149 则饱和。
         assert_eq!(
-            braking_distance_to_speed_um(3, 2, 2.0_f32.powi(-42)),
+            braking_distance_to_speed_um(3, 2, 1.0 / (1_u64 << 42) as f32),
             5_u64 << 41
         );
         assert_eq!(

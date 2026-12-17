@@ -168,9 +168,9 @@ fn corner(layout: RoadLayout, sx: f32, sz: f32, main_end: f32, secondary_end: f3
     for index in 0..=32 {
         let angle = (index as f32 / 32.0) * std::f32::consts::FRAC_PI_2;
         line.push(Vec3::new(
-            sx * (s + r - r * angle.sin()),
+            sx * (s + r - r * libm::sinf(angle)),
             ROAD_Y,
-            sz * (m + r - r * angle.cos()),
+            sz * (m + r - r * libm::cosf(angle)),
         ));
     }
     line.push(Vec3::new(sx * s, ROAD_Y, sz * secondary_end));
@@ -326,7 +326,7 @@ fn median(
         for index in 0..=24 {
             let theta = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * index as f32 / 24.0;
             outline.push(at_height(
-                center + (along * theta.cos() + normal * theta.sin()) * sign * radius,
+                center + (along * libm::cosf(theta) + normal * libm::sinf(theta)) * sign * radius,
                 WALK_Y,
             ));
         }

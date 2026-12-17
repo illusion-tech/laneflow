@@ -968,13 +968,13 @@ fn connector_points(key: PathKey, start: [f32; 3], end: [f32; 3]) -> Result<Vec<
                         let angle = std::f64::consts::FRAC_PI_2 * t;
                         if key.approach.is_main() {
                             (
-                                start_x + (end_x - start_x) * angle.sin(),
-                                end_z + (start_z - end_z) * angle.cos(),
+                                start_x + (end_x - start_x) * libm::sin(angle),
+                                end_z + (start_z - end_z) * libm::cos(angle),
                             )
                         } else {
                             (
-                                end_x + (start_x - end_x) * angle.cos(),
-                                start_z + (end_z - start_z) * angle.sin(),
+                                end_x + (start_x - end_x) * libm::cos(angle),
+                                start_z + (end_z - start_z) * libm::sin(angle),
                             )
                         }
                     }
@@ -1631,7 +1631,9 @@ fn edge_length(start: [f32; 3], end: [f32; 3]) -> f64 {
     let dx = end[0] - start[0];
     let dy = end[1] - start[1];
     let dz = end[2] - start[2];
-    f64::from(dx.hypot(dy).hypot(dz))
+    // 与编译器累计弧长的 f32 运算一致：提升到 f64 求值再收窄。
+    let hypot = |x: f32, y: f32| libm::hypot(f64::from(x), f64::from(y)) as f32;
+    f64::from(hypot(hypot(dx, dy), dz))
 }
 
 fn kilometers_per_hour_to_meters_per_second(value: f64) -> f64 {

@@ -118,7 +118,7 @@ fn strict_fit_is_possible_for_a_turn_with_heading_reversals() {
 fn original_winners_bypass_the_new_search() {
     let points = [[0., 1., 0.], [4.4, 1., 0.36], [4.6, 1., 0.45]];
     let ends = [0.9_f64, 25.5].map(|d| {
-        let (z, x) = d.to_radians().sin_cos();
+        let (z, x) = libm::sincos(d.to_radians());
         Some([x, 0., z])
     });
     let pool = internal_candidates(

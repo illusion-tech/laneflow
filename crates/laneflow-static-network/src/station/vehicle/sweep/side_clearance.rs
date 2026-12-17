@@ -166,7 +166,7 @@ mod tests {
             (0.009_f64.next_up(), 9),
             (1_f64.next_down(), 999),
             (1., 1_000),
-            (2_f64.powi(52), u32::MAX),
+            ((1_u64 << 52) as f64, u32::MAX),
             (f64::MAX, u32::MAX),
         ] {
             let evidence = Clearance {

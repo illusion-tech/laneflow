@@ -73,9 +73,10 @@ impl StepKinematics {
             }
             // stop_distance_um 是向上取整的准入上界。这里提交物理行程的最近格，
             // 避免将证明用的上界逐拍累加为位置。
-            RouteHandoffBrakingMotion::InTickStop => (f64::from(self.current).powi(2)
-                / (2. * f64::from(self.decel)))
-            .round_ties_even() as u64,
+            RouteHandoffBrakingMotion::InTickStop => {
+                let speed = f64::from(self.current);
+                (speed * speed / (2. * f64::from(self.decel))).round_ties_even() as u64
+            }
         }
     }
 

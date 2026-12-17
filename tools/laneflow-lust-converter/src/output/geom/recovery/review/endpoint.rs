@@ -194,7 +194,10 @@ impl Review<'_> {
         budget.sampling.sample(64 * points.len() as u64)?;
         let degrees = source.signum() * TARGET;
         let angle = axis + degrees.to_radians();
-        let adjacent = add(end, scale([angle.cos(), 0., angle.sin()], norm(ray)));
+        let adjacent = add(
+            end,
+            scale([libm::cos(angle), 0., libm::sin(angle)], norm(ray)),
+        );
         if !within_shift(points[index], adjacent) {
             return Ok(None);
         }

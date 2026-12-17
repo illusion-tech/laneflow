@@ -710,7 +710,7 @@ fn unit(a: Vec3) -> Option<Vec3> {
 
 /// 两个单位向量的夹角（弧度）。
 fn angle_rad(u: Vec3, v: Vec3) -> f64 {
-    dot(u, v).clamp(-1.0, 1.0).acos()
+    libm::acos(dot(u, v).clamp(-1.0, 1.0))
 }
 
 /// 角均值：单位向量和的方向。近对径（和近零）时回退到 `fallback`。
@@ -1170,11 +1170,11 @@ fn repair_spans(pts: &[Vec3], corners: Corners) -> Result<Vec<Span>> {
                 && theta <= WELD_SAFE_TURN_RAD
                 && radius * theta < road_fillet_pieces(theta) * SAMPLE_MIN_CHORD_METERS;
             if radius > 1e-6 && !kept_as_joint {
-                let mut d = radius * (theta * 0.5).tan();
+                let mut d = radius * libm::tan(theta * 0.5);
                 let mut t1 = add(v, scale(u, -d));
                 let mut t2 = add(v, scale(w, d));
                 // 圆弧的三次 Bezier 拟合：控制柄 (4/3)·r·tan(θ/4)，端点严格相切。
-                let mut handle = (4.0 / 3.0) * radius * (theta * 0.25).tan();
+                let mut handle = (4.0 / 3.0) * radius * libm::tan(theta * 0.25);
                 // 偏离预算终检（#253 R7）：cubic 弧到原折点的最近距离（切削
                 // 深度，理想值 r·(sec(θ/2)−1)）。注意不是 max|p−v|——那量到的
                 // 是回切端点距离 r·tan(θ/2)（恒更大），等于复现 tan 帽误拒。
@@ -1184,10 +1184,10 @@ fn repair_spans(pts: &[Vec3], corners: Corners) -> Result<Vec<Span>> {
                     // 偏差可使实测略超预算。固定 θ 下深度 ≈ r·(sec(θ/2)−1) 对 r
                     // 线性，按预算比例回缩一次再终检（确定性）；仍超才 fail-closed。
                     radius *= FILLET_DEVIATION_MAX_METERS / gap;
-                    d = radius * (theta * 0.5).tan();
+                    d = radius * libm::tan(theta * 0.5);
                     t1 = add(v, scale(u, -d));
                     t2 = add(v, scale(w, d));
-                    handle = (4.0 / 3.0) * radius * (theta * 0.25).tan();
+                    handle = (4.0 / 3.0) * radius * libm::tan(theta * 0.25);
                     gap = fillet_corner_gap(t1, t2, handle, u, w, v);
                 }
                 if gap > FILLET_DEVIATION_MAX_METERS + 1e-9 {
@@ -1294,7 +1294,7 @@ const QUANTIZED_MIN_SEGMENT_METERS: f32 = 0.1;
 /// （≈3.19 m）之下（复审修正）。sec 界随 θ→180° 自然趋 0，无解边界在
 /// 5/(sec(θ/2)−1) 低于可行下限处（约 θ ≳ 134°）。
 fn fillet_radius(theta_rad: f64, cutback_limit: f64, radius_cap: f64) -> f64 {
-    (cutback_limit / (theta_rad * 0.5).tan())
+    (cutback_limit / libm::tan(theta_rad * 0.5))
         .min(radius_cap)
         .min(corner_cut_radius(theta_rad, FILLET_DEVIATION_MAX_METERS))
 }
@@ -1315,7 +1315,8 @@ fn road_fillet_radius_cap(theta_rad: f64) -> f64 {
 /// 圆弧到折点的距离恰为 `deviation` 的倒圆半径：deviation/(sec(θ/2)−1)。
 fn corner_cut_radius(theta_rad: f64, deviation: f64) -> f64 {
     // 等于 deviation·cos(θ/2)/(1−cos(θ/2))；用 1−cos x = 2 sin²(x/2) 避免小角相消。
-    deviation * (theta_rad * 0.5).cos() / (2.0 * (theta_rad * 0.25).sin().powi(2))
+    let quarter_sin = libm::sin(theta_rad * 0.25);
+    deviation * libm::cos(theta_rad * 0.5) / (2.0 * (quarter_sin * quarter_sin))
 }
 
 /// 这个半径的圆弧按采样弦长下限分段后，每段转角是否都在量化后的方向预算内。
@@ -1467,9 +1468,12 @@ fn quantize_vec3(p: Vec3) -> [f32; 3] {
 
 /// 量化弦长：与 HIR 冻结同一算术（f32 端点差分 + hypot）。
 fn quantized_chord_meters(from: [f32; 3], to: [f32; 3]) -> f32 {
-    (to[0] - from[0])
-        .hypot(to[1] - from[1])
-        .hypot(to[2] - from[2])
+    hypot_f32(hypot_f32(to[0] - from[0], to[1] - from[1]), to[2] - from[2])
+}
+
+/// 提升到 `f64` 求值再收窄，与编译器一致；`libm::hypotf` 的中间舍入会改变末位。
+pub(crate) fn hypot_f32(x: f32, y: f32) -> f32 {
+    libm::hypot(f64::from(x), f64::from(y)) as f32
 }
 
 /// 将一个逻辑段（直线 / CR 平滑 / 倒圆弧 / 钳制边界）采样发射为 Line 链。
@@ -1966,7 +1970,8 @@ mod tests {
             assert!(radius(theta.to_degrees()) * theta / pieces >= SAMPLE_MIN_CHORD_METERS);
         }
         // 折点处的偏离到 13° 都是 35 mm，在约 15.6° 越过到达点的 50 mm 上限。
-        let depth = |degrees: f64| radius(degrees) * (1. / (degrees.to_radians() * 0.5).cos() - 1.);
+        let depth =
+            |degrees: f64| radius(degrees) * (1. / libm::cos(degrees.to_radians() * 0.5) - 1.);
         for degrees in 2..=13 {
             assert!((depth(f64::from(degrees)) - ROAD_FILLET_DEVIATION_METERS).abs() < 1e-9);
         }
@@ -1994,7 +1999,7 @@ mod tests {
         let mut points = vec![pt(0.0, 0.0)];
         for k in 1..=9 {
             let a = (k as f64 * 10.0).to_radians();
-            points.push(pt(10.0 * a.sin(), 10.0 * (1.0 - a.cos())));
+            points.push(pt(10.0 * libm::sin(a), 10.0 * (1.0 - libm::cos(a))));
         }
         let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("repair")
@@ -2143,7 +2148,7 @@ mod tests {
         // （Python 镜像：52 片最短量化弦 ≈ 0.103352 m，落在这两限之间）。
         let a = [16.5, 0.0, 0.0];
         let b = [20.0, 0.0, 3.5];
-        let h = (4.0 / 3.0) * 3.5 * (std::f64::consts::FRAC_PI_8).tan();
+        let h = (4.0 / 3.0) * 3.5 * libm::tan(std::f64::consts::FRAC_PI_8);
         let c1 = add(a, scale([1.0, 0.0, 0.0], h));
         let c2 = sub(b, scale([0.0, 0.0, 1.0], h));
         let mut sink = EmissionSink::new(a);
@@ -2190,7 +2195,7 @@ mod tests {
         let r = 3.26;
         let a = [20.0 - r, 0.0, 0.0];
         let b = [20.0, 0.0, r];
-        let h = (4.0 / 3.0) * r * (std::f64::consts::FRAC_PI_8).tan();
+        let h = (4.0 / 3.0) * r * libm::tan(std::f64::consts::FRAC_PI_8);
         let c1 = add(a, scale([1.0, 0.0, 0.0], h));
         let c2 = sub(b, scale([0.0, 0.0, 1.0], h));
         let mut sink = EmissionSink::new(a);
@@ -2260,7 +2265,7 @@ mod tests {
         let points = [
             pt(0.0, 0.0),
             pt(25.0, 0.0),
-            pt(25.0 + 25.0 * c150.cos(), 25.0 * c150.sin()),
+            pt(25.0 + 25.0 * libm::cos(c150), 25.0 * libm::sin(c150)),
         ];
         let err = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect_err("150 deg fillet must fail closed");
@@ -2279,7 +2284,7 @@ mod tests {
         let points = [
             pt(0.0, 0.0),
             pt(25.0, 0.0),
-            pt(25.0 + 25.0 * c100.cos(), 25.0 * c100.sin()),
+            pt(25.0 + 25.0 * libm::cos(c100), 25.0 * libm::sin(c100)),
         ];
         let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("100 deg fillet emits within budget")
@@ -2316,18 +2321,18 @@ mod tests {
         let points = [
             pt(0.0, 0.0),
             pt(25.0, 0.0),
-            pt(25.0 + 25.0 * c120.cos(), 25.0 * c120.sin()),
+            pt(25.0 + 25.0 * libm::cos(c120), 25.0 * libm::sin(c120)),
         ];
         let program = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect("120 deg boundary fillet emits at full radius")
             .program;
-        let d = FILLET_RADIUS_MAX_METERS * (c120 * 0.5).tan();
+        let d = FILLET_RADIUS_MAX_METERS * libm::tan(c120 * 0.5);
         let has_t2 = program.segments().iter().any(|segment| {
             let re::RoadEditingCurveSegmentGeometry::Line { end } = segment.geometry() else {
                 return false;
             };
-            let expected_x = 25.0 + c120.cos() * d;
-            let expected_y = c120.sin() * d;
+            let expected_x = 25.0 + libm::cos(c120) * d;
+            let expected_y = libm::sin(c120) * d;
             (end.x() - expected_x).abs() < 1e-6 && (end.y() - expected_y).abs() < 1e-6
         });
         assert!(
@@ -2343,18 +2348,18 @@ mod tests {
         let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
         let gap_at = |theta_deg: f64, r: f64| {
             let theta = theta_deg.to_radians();
-            let d = r * (theta * 0.5).tan();
+            let d = r * libm::tan(theta * 0.5);
             let u = unit([1.0, 0.0, 0.0]).expect("unit");
-            let w = [theta.cos(), 0.0, theta.sin()];
+            let w = [libm::cos(theta), 0.0, libm::sin(theta)];
             let v = [0.0, 0.0, 0.0];
             let t1 = add(v, scale(u, -d));
             let t2 = add(v, scale(w, d));
-            let handle = (4.0 / 3.0) * r * (theta * 0.25).tan();
+            let handle = (4.0 / 3.0) * r * libm::tan(theta * 0.25);
             fillet_corner_gap(t1, t2, handle, u, w, v)
         };
         let ideal = |theta_deg: f64, r: f64| {
             let half = theta_deg.to_radians() * 0.5;
-            r * (half.cos().recip() - 1.0)
+            r * (libm::cos(half).recip() - 1.0)
         };
         for (theta, r) in [(90.0, 5.0), (120.0, 5.0), (150.0, 1.7460)] {
             let gap = gap_at(theta, r);
@@ -2364,7 +2369,7 @@ mod tests {
                 ideal(theta, r)
             );
             assert!(
-                gap < r * (theta.to_radians() * 0.5).tan(),
+                gap < r * libm::tan(theta.to_radians() * 0.5),
                 "gap must be cut depth, not cutback distance"
             );
         }
@@ -2380,7 +2385,7 @@ mod tests {
         let points = [
             pt(0.0, 0.0),
             pt(25.0, 0.0),
-            pt(25.0 + 25.0 * c140.cos(), 25.0 * c140.sin()),
+            pt(25.0 + 25.0 * libm::cos(c140), 25.0 * libm::sin(c140)),
         ];
         let err = repair_curve(&points, Corners::Smoothed, None, None, None, None)
             .expect_err("140 deg fillet is infeasible under the joint budgets");

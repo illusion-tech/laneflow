@@ -203,7 +203,7 @@ impl CanonicalUnitVector3F32 {
         let scaled_x = vector.x / scale;
         let scaled_y = vector.y / scale;
         let scaled_z = vector.z / scale;
-        let scaled_length = scaled_x.hypot(scaled_y).hypot(scaled_z);
+        let scaled_length = hypot(hypot(scaled_x, scaled_y), scaled_z);
         let normalized = CanonicalVector3F32::try_new(
             scaled_x / scaled_length,
             scaled_y / scaled_length,
@@ -281,6 +281,11 @@ fn checked_point_components(x: f32, y: f32, z: f32) -> Result<[f32; 3], SpatialE
     }
 
     Ok(components)
+}
+
+/// 提升到 `f64` 求值再收窄；`libm::hypotf` 的中间舍入会改变末位。
+fn hypot(x: f32, y: f32) -> f32 {
+    libm::hypot(f64::from(x), f64::from(y)) as f32
 }
 
 fn normalize_signed_zero(value: f32) -> f32 {
