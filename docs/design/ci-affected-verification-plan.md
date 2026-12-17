@@ -43,7 +43,8 @@ PR 全量跑了 2,712 项 workspace 测试与全部专项 job；一次合并至�
 一个验证任务的身份是「包或目标 × feature 配置 × 平台 × 检查类型」，
 不是一条测试命令。现行任务举例：runtime 默认配置、runtime 开启
 `placement-fixtures`、runtime 开启 `execution-evidence`、urban-harness
-开启 `adapter`、bevy `native-example` 示例编译、wire 审计、cargo-deny。
+开启 `adapter`、bevy `native-example` 示例编译、工作区默认配置与全特性的
+Clippy、wire 审计、cargo-deny。
 
 - **配置是身份的一部分**。`placement-fixtures` 空特征全量重跑是 feature
   副作用护栏，不因测试名与其他配置重叠而合并、删减或跳过；某配置受影响
