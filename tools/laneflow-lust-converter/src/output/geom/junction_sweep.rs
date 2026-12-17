@@ -489,7 +489,8 @@ impl<'a> SweepSurface<'a> {
         };
         let reach = half_length.hypot(half_width) + pose.motion;
         for edge in &self.boundary {
-            // 额度已按全部边界扣除。够不到车身的边既不在车身内，也不会与周长接触。
+            // 额度已按全部边界扣除。够不到车身的边既不在车身内，也不会与周长接触；与车身
+            // 周长近乎平行的远边，逐段求交时会因舍入得到相交，在这里一并排除。
             if edge.beyond(pose.center, reach) {
                 continue;
             }
@@ -1364,6 +1365,31 @@ mod tests {
             assert!(!edge.beyond(center, distance), "case {n}");
         }
         assert!((500..2_000).contains(&skipped), "{skipped}");
+    }
+
+    /// 22 m 外的边界与这条弦近乎平行，`segment_distance` 的行列式和两个分子都只剩舍入误差，
+    /// 得到距离为零。它够不到中心线，不能据此拒绝；额度仍按全部边界扣除。
+    #[test]
+    fn a_distant_nearly_parallel_edge_does_not_reject_the_chord() {
+        let far = ([8.55, 20.52], [10.3, 24.72]);
+        let rings = [vec![
+            [-2.0, -2.0],
+            [-2.0, 22.0],
+            far.0,
+            far.1,
+            [12.0, 25.0],
+            [12.0, -2.0],
+        ]];
+        let end = [5.0 / 87.0, 12.0 / 87.0];
+        let chord = [[0.0; 3], [end[0], 0.0, end[1]]];
+        assert!(point_segment_distance(end, far.0, far.1) > 22.0);
+
+        let mut work = 10_000;
+        let surface = SweepSurface::prepare(&rings, &mut work).expect("prepare surface");
+        assert_eq!(surface.boundary.len(), 6);
+        let prepared = work;
+        assert_eq!(surface.certify_centerline_chords(&chord, &mut work), Ok(()));
+        assert_eq!(prepared - work, 1 + (6 + 6) * 4);
     }
 
     #[test]
