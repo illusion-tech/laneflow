@@ -1,6 +1,6 @@
 //! 近到车身可能相碰、来源又没有给出先后关系的机动对。它们须加占用互斥。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::junction_regeneration::JunctionReplacement;
 use crate::{
@@ -39,9 +39,14 @@ impl PairRelation {
 pub(super) struct ProtectedPairs(BTreeSet<(String, String)>);
 
 impl ProtectedPairs {
-    /// 来源声明冲突，并以让行或信号相位给出先后的机动对。只声明冲突、双方都不让行也不受
-    /// 信号控制时，来源没有给出先后，不算在内。
-    pub(super) fn from_source(paths: &[ManeuverPath], requests: &RequestBindings) -> Self {
+    /// 来源声明冲突，并以让行或信号相位给出先后的机动对。只声明冲突、双方都不让行，信号又
+    /// 不能把两侧分开时，来源没有给出先后，不算在内。
+    pub(super) fn from_source(
+        paths: &[ManeuverPath],
+        requests: &RequestBindings,
+        signals: &Signals,
+    ) -> Self {
+        let groups = signal_groups(signals);
         let mut protected = Self::default();
         for path in paths {
             let (SourceRequestEvidence::Complete(request)
@@ -53,7 +58,7 @@ impl ProtectedPairs {
                 if (pair.source_foe || pair.target_foe)
                     && (pair.source_yields
                         || pair.target_yields
-                        || request.junction_type == "traffic_light")
+                        || signals_separate(signals, &groups, &path.id, pair.target_path_id))
                 {
                     protected.insert(&path.id, pair.target_path_id);
                 }
@@ -66,9 +71,42 @@ impl ProtectedPairs {
         self.0.insert((a.min(b).to_owned(), a.max(b).to_owned()));
     }
 
+    pub(super) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
     pub(super) fn contains(&self, a: &str, b: &str) -> bool {
         self.0.contains(&(a.min(b).to_owned(), a.max(b).to_owned()))
     }
+}
+
+/// 各机动的门所用的信号组。
+fn signal_groups(signals: &Signals) -> HashMap<&str, &str> {
+    signals
+        .maneuver_gates
+        .iter()
+        .filter_map(|gate| {
+            let group = gate.signal_control.group_id()?;
+            Some((gate.maneuver_path_id.as_str(), group))
+        })
+        .collect()
+}
+
+/// 两条机动由同一控制器控制，并且每个相位都至少有一侧是红灯。黄灯时车辆仍可驶入，不算红灯。
+fn signals_separate(signals: &Signals, groups: &HashMap<&str, &str>, a: &str, b: &str) -> bool {
+    let (Some(a), Some(b)) = (groups.get(a), groups.get(b)) else {
+        return false;
+    };
+    signals.controllers.iter().any(|controller| {
+        [a, b]
+            .iter()
+            .all(|group| controller.group_ids.iter().any(|id| id.as_str() == **group))
+            && controller.phases.iter().all(|phase| {
+                phase.states.iter().any(|state| {
+                    state.aspect == "red" && [*a, *b].contains(&state.group_id.as_str())
+                })
+            })
+    })
 }
 
 /// 同一路口里须加占用互斥的机动对，各取入口处的门。距离按发布所用的规范坐标计算。
@@ -111,12 +149,7 @@ pub(super) fn plan_exclusions(
             .or_default()
             .insert(&replacement.path_id, points);
     }
-    let signalled: HashSet<_> = signals
-        .maneuver_gates
-        .iter()
-        .filter(|gate| gate.signal_control.group_id().is_some())
-        .map(|gate| gate.maneuver_path_id.as_str())
-        .collect();
+    let signalled = signal_groups(signals);
     let mut exclusions = Vec::new();
     for connections in junctions.values() {
         let rows: Vec<_> = connections.iter().collect();
@@ -128,7 +161,7 @@ pub(super) fn plan_exclusions(
                 {
                     continue;
                 }
-                if signalled.contains(**a) || signalled.contains(**b) {
+                if [**a, **b].iter().any(|id| signalled.contains_key(id)) {
                     return Err(ModelFault::ExclusionAtSignal
                         .at(
                             [**a, **b],

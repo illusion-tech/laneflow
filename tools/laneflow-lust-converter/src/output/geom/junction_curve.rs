@@ -146,12 +146,12 @@ impl Curve {
     }
 
     /// 在等分参数处取点估计形状，用于给候选排序。
-    fn shape(self) -> ConnectionShape {
+    fn shape(self, ends: [Vec3; 2]) -> ConnectionShape {
         const PIECES: usize = 48;
         let points: Vec<_> = (0..=PIECES)
             .map(|i| self.at(i as f64 / PIECES as f64))
             .collect();
-        ConnectionShape::measure(&points)
+        ConnectionShape::measure(&points, ends)
     }
 }
 
@@ -160,35 +160,38 @@ impl Curve {
 pub(crate) struct ConnectionShape {
     /// 约 1 m 长度内的平均转弯半径的最小值。没有转弯时为无穷大。
     pub(crate) min_radius_m: f64,
-    /// 来回拐：各处转角的绝对值之和，减去首尾方向之差的绝对值。
+    /// 来回拐：从入口车道到出口车道各处转角的绝对值之和，减去两条车道方向之差的绝对值。
     pub(crate) weave_rad: f64,
 }
 
 impl ConnectionShape {
-    pub(crate) fn measure(points: &[Vec3]) -> Self {
+    /// `ends` 是两端车道在接点处的方向。首弦和末弦相对它们的转角同样计入。
+    pub(crate) fn measure(points: &[Vec3], [entry, exit]: [Vec3; 2]) -> Self {
         const WINDOW_METERS: f64 = 1.0;
-        let chords: Vec<_> = points
+        let chords = points
             .windows(2)
             .map(|pair| sub(pair[1], pair[0]))
-            .filter(|chord| norm(*chord) > 0.0)
-            .collect();
-        // 各弦中点的里程，和从首弦累计的有向转角。
-        let mut middle = Vec::with_capacity(chords.len());
-        let mut heading = Vec::with_capacity(chords.len());
+            .filter(|chord| norm(*chord) > 0.0);
+        // 各弦中点的里程，和从入口车道累计的有向转角。两端车道各占一项，里程在接点处。
+        let (mut middle, mut heading) = (vec![0.0], vec![0.0]);
         let (mut along, mut turned, mut absolute) = (0.0, 0.0_f64, 0.0);
-        for (i, chord) in chords.iter().enumerate() {
-            if i > 0 {
-                let from = chords[i - 1];
-                let cross = from[0] * chord[2] - from[2] * chord[0];
-                let turn = libm::atan2(cross, dot(from, *chord));
-                turned += turn;
-                absolute += turn.abs();
-            }
-            let length = norm(*chord);
+        let mut from = entry;
+        let mut turn_to = |to: Vec3| {
+            let cross = from[0] * to[2] - from[2] * to[0];
+            let turn = libm::atan2(cross, dot(from, to));
+            turned += turn;
+            absolute += turn.abs();
+            from = to;
+            turned
+        };
+        for chord in chords {
+            let length = norm(chord);
             middle.push(along + length / 2.0);
-            heading.push(turned);
+            heading.push(turn_to(chord));
             along += length;
         }
+        middle.push(along);
+        heading.push(turn_to(exit));
         let mut min_radius_m = f64::INFINITY;
         let mut far = 0;
         for near in 0..middle.len() {
@@ -216,6 +219,7 @@ impl ConnectionShape {
 pub(crate) struct Connection {
     pub(crate) curves: Vec<[Vec3; 6]>,
     pub(crate) points: Vec<Vec3>,
+    pub(crate) shape: ConnectionShape,
 }
 
 /// 先沿入口方向直行，再一次转过去，最后沿出口方向直行接入。控制多边形是凸的，
@@ -282,23 +286,26 @@ fn turn_at_corner(
     };
     let arc = sample(bend, from, to, direction)?;
     let lead = |from: Vec3, to: Vec3| (from != to).then(|| (straight(from, to), vec![from, to]));
-    let mut connection = Connection {
-        curves: Vec::with_capacity(3),
-        points: Vec::with_capacity(arc.len() + 2),
-    };
-    for (curve, points) in lead(start.point, from.point)
+    let mut curves = Vec::with_capacity(3);
+    let mut points = Vec::with_capacity(arc.len() + 2);
+    for (curve, piece) in lead(start.point, from.point)
         .into_iter()
         .chain([(bend, arc)])
         .chain(lead(to.point, finish.point))
     {
-        if !accepts(&curve, &points) {
+        if !accepts(&curve, &piece) {
             return None;
         }
-        connection.curves.push(curve.controls);
-        let joined = usize::from(!connection.points.is_empty());
-        connection.points.extend_from_slice(&points[joined..]);
+        curves.push(curve.controls);
+        let joined = usize::from(!points.is_empty());
+        points.extend_from_slice(&piece[joined..]);
     }
-    Some(connection)
+    let shape = ConnectionShape::measure(&points, [start.tangent, finish.tangent]);
+    Some(Connection {
+        curves,
+        points,
+        shape,
+    })
 }
 
 fn straight(from: Vec3, to: Vec3) -> Curve {
@@ -307,15 +314,15 @@ fn straight(from: Vec3, to: Vec3) -> Curve {
     }
 }
 
-/// 用一条五次曲线直接连接两端，用于近似直行、横移和取不出转角的机动。来回拐不超过
-/// `weave_limit_rad` 的构形按最小半径从大到小尝试，取第一条被接受的。有限候选池为空时，
-/// 返回值不构成无解证明。
+/// 用一条五次曲线直接连接两端，用于近似直行、横移和取不出转角的机动。估计的来回拐不超过
+/// `weave_limit_rad` 的构形按最小半径从大到小尝试，取第一条被接受的；离散后的形状交给
+/// `accepts` 复核。有限候选池为空时，返回值不构成无解证明。
 pub(crate) fn single_curve(
     start: Anchor,
     finish: Anchor,
     weave_limit_rad: f64,
     direction: GeometryDirectionProfile,
-    mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
+    mut accepts: impl FnMut(&Curve, &[Vec3], &ConnectionShape) -> bool,
 ) -> std::result::Result<Connection, SingleCurveRejection> {
     let (Some(start), Some(finish)) = (start.normalized(), finish.normalized()) else {
         return Err(SingleCurveRejection::NoCandidate);
@@ -324,8 +331,9 @@ pub(crate) fn single_curve(
     if !span.is_finite() || span <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
         return Err(SingleCurveRejection::NoCandidate);
     }
+    let ends = [start.tangent, finish.tangent];
     let mut candidates: Vec<_> = control_candidates(start, finish, span)
-        .map(|curve| (curve.shape(), curve))
+        .map(|curve| (curve.shape(ends), curve))
         .collect();
     candidates.retain(|(shape, _)| shape.weave_rad <= weave_limit_rad);
     if candidates.is_empty() {
@@ -335,12 +343,15 @@ pub(crate) fn single_curve(
     let gentle = |shape: &ConnectionShape| shape.min_radius_m.min(1_000.0);
     candidates.sort_by(|(a, _), (b, _)| gentle(b).total_cmp(&gentle(a)));
     for (_, curve) in candidates {
-        if let Some(points) = sample(curve, start, finish, direction)
-            && accepts(&curve, &points)
-        {
+        let Some(points) = sample(curve, start, finish, direction) else {
+            continue;
+        };
+        let shape = ConnectionShape::measure(&points, ends);
+        if accepts(&curve, &points, &shape) {
             return Ok(Connection {
                 curves: vec![curve.controls],
                 points,
+                shape,
             });
         }
     }
@@ -604,9 +615,8 @@ mod tests {
                 })
                 .collect();
             assert!(turns.iter().all(|&turn| turn > -1e-9) && turns.iter().any(|&turn| turn > 1.0));
-            let shape = ConnectionShape::measure(&turn.points);
-            assert!(shape.min_radius_m >= TARGET_RADIUS_METERS);
-            assert!(shape.weave_rad < 1e-9);
+            assert!(turn.shape.min_radius_m >= TARGET_RADIUS_METERS);
+            assert!(turn.shape.weave_rad < 1e-9);
             assert_canonical(direction, &turn.points);
 
             let opposite = single_turn(
@@ -649,7 +659,7 @@ mod tests {
                 |_, _| true,
             )
             .expect("a turn with exactly the required tangent length");
-            let radius = ConnectionShape::measure(&turn.points).min_radius_m;
+            let radius = turn.shape.min_radius_m;
             assert!(radius >= TARGET_RADIUS_METERS, "{degrees}: {radius}");
         }
     }
@@ -664,10 +674,10 @@ mod tests {
             .iter()
             .filter_map(|&step| single_turn(start, finish, step, direction, |_, _| true))
             .collect();
-        let radius = ConnectionShape::measure(&found[0].points).min_radius_m;
+        let radius = found[0].shape.min_radius_m;
         assert!((4.4..4.8).contains(&radius), "{radius}");
         assert_eq!(found[0].curves.len(), 1);
-        let reduced = ConnectionShape::measure(&found[1].points).min_radius_m;
+        let reduced = found[1].shape.min_radius_m;
         assert!(reduced < radius);
         assert_eq!(found.len(), 5);
     }
@@ -678,13 +688,25 @@ mod tests {
         let start = anchor(0.0, 0.0, 0.0);
         assert!(Corner::between(start, anchor(80.0, 3.3, 0.0)).is_none());
         for direction in DIRECTIONS {
-            let long = single_curve(start, anchor(80.0, 3.3, 0.0), limit, direction, |_, _| true)
-                .expect("80 m carries a one-lane shift");
-            let shape = ConnectionShape::measure(&long.points);
-            assert!(shape.weave_rad <= limit && shape.weave_rad > 0.05);
+            let long = single_curve(
+                start,
+                anchor(80.0, 3.3, 0.0),
+                limit,
+                direction,
+                |_, _, _| true,
+            )
+            .expect("80 m carries a one-lane shift");
+            assert!(long.shape.weave_rad <= limit && long.shape.weave_rad > 0.05);
             assert_canonical(direction, &long.points);
             assert_eq!(
-                single_curve(start, anchor(12.0, 3.3, 0.0), limit, direction, |_, _| true).err(),
+                single_curve(
+                    start,
+                    anchor(12.0, 3.3, 0.0),
+                    limit,
+                    direction,
+                    |_, _, _| true
+                )
+                .err(),
                 Some(SingleCurveRejection::Weave)
             );
         }
@@ -698,14 +720,19 @@ mod tests {
                 [8.0 * libm::sin(angle), 0.0, 8.0 * (1.0 - libm::cos(angle))]
             })
             .collect();
-        let shape = ConnectionShape::measure(&arc);
+        let east = [1.0, 0.0, 0.0];
+        let shape = ConnectionShape::measure(&arc, [east, [0.0, 0.0, 1.0]]);
         assert!((shape.min_radius_m - 8.0).abs() < 0.01);
         assert!(shape.weave_rad < 1e-9);
-        // 向一侧转 45° 再转回来：来回拐是 90°。
+        // 向一侧转 45° 再转回来：来回拐是 90°。去掉两端的直行段，转角就全在接点处，
+        // 结果不变。
         let zigzag = [[0.0; 3], [5.0, 0.0, 0.0], [8.0, 0.0, 3.0], [13.0, 0.0, 3.0]];
-        let shape = ConnectionShape::measure(&zigzag);
-        assert!((shape.weave_rad.to_degrees() - 90.0).abs() < 1e-9);
-        let line = ConnectionShape::measure(&[[0.0; 3], [0.2, 0.0, 0.0], [9.0, 0.0, 0.0]]);
+        for points in [&zigzag[..], &zigzag[1..3]] {
+            let shape = ConnectionShape::measure(points, [east; 2]);
+            assert!((shape.weave_rad.to_degrees() - 90.0).abs() < 1e-9);
+        }
+        let straight = [[0.0; 3], [0.2, 0.0, 0.0], [9.0, 0.0, 0.0]];
+        let line = ConnectionShape::measure(&straight, [east; 2]);
         assert_eq!((line.min_radius_m, line.weave_rad), (f64::INFINITY, 0.0));
     }
 }
