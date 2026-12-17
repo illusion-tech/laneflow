@@ -24,6 +24,8 @@ fn cross(a: Vector, b: Vector) -> f64 {
 
 pub(super) struct Line {
     pub(super) chords: Vec<Chord>,
+    /// 全长，单位米。弦上的站位按它归一化。
+    pub(super) length: f64,
     pub(super) pad: f64,
 }
 
@@ -94,7 +96,11 @@ impl Line {
                 return Err(Rejection::Unproven);
             }
         }
-        Ok(Line { chords, pad })
+        Ok(Line {
+            chords,
+            length,
+            pad,
+        })
     }
 
     pub(super) fn at_station(&self, station: f64) -> Vector {
@@ -107,7 +113,7 @@ impl Line {
     }
 
     /// 离 `point` 最近的一处的归一化站位。
-    pub(super) fn nearest_station(&self, point: Vector) -> f64 {
+    fn nearest_station(&self, point: Vector) -> f64 {
         let mut best = (f64::INFINITY, 0.);
         for chord in &self.chords {
             let (distance, t) = chord.nearest(point);
@@ -116,6 +122,54 @@ impl Line {
             }
         }
         best.1
+    }
+
+    /// 直线段 `segment` 上每一点在本折线上的最近处，站位是否都在 `allowed` 内。
+    ///
+    /// 沿直线段先后取两点，它们的位移与各自最近处的位移内积非负。可能含最近处的各弦，连同它们
+    /// 之间的弦，若都与直线段同向，最近处就沿本折线单调前进，核对两端便足够。本折线在附近折返时
+    /// 不满足这一条件，除非这些弦整个在 `allowed` 内，否则返回 `Unproven`。
+    pub(super) fn nearest_within(
+        &self,
+        segment: [Vector; 2],
+        allowed: [f64; 2],
+    ) -> Result<bool, Rejection> {
+        let outside = |station: f64| station < allowed[0] || station > allowed[1];
+        if segment.iter().any(|&p| outside(self.nearest_station(p))) {
+            return Ok(false);
+        }
+        if segment[0] == segment[1] {
+            return Ok(true);
+        }
+        // 点到弦的距离是凸函数，在直线段的端点取最大。直线段上任一点离本折线不超过 `bound`。
+        let farthest = |c: &Chord| c.nearest(segment[0]).0.max(c.nearest(segment[1]).0);
+        let bound = self
+            .chords
+            .iter()
+            .map(farthest)
+            .fold(f64::INFINITY, f64::min)
+            + self.pad;
+        let travel = Chord {
+            points: segment,
+            stations: [0., 1.],
+            fraction_pad: 0.,
+        };
+        let candidate = |c: &Chord| c.distance(travel) <= bound;
+        let first = self.chords.iter().position(candidate);
+        let last = self.chords.iter().rposition(candidate);
+        let (Some(first), Some(last)) = (first, last) else {
+            return Err(Rejection::Unproven);
+        };
+        let [from, to] = [
+            self.chords[first].stations[0],
+            self.chords[last].stations[1],
+        ];
+        let monotone = || self.chords[first..=last].iter().all(|c| c.forward(travel));
+        if (!outside(from) && !outside(to)) || monotone() {
+            Ok(true)
+        } else {
+            Err(Rejection::Unproven)
+        }
     }
 }
 
@@ -171,6 +225,25 @@ impl Chord {
         }
         let v = self.vector();
         [self.points[0][0] + t * v[0], self.points[0][1] + t * v[1]]
+    }
+
+    /// 弦落在归一化站位区间 `span` 内的部分。两者不相交时缩成离区间较近的端点。
+    pub(super) fn clipped(self, span: [f64; 2]) -> [Vector; 2] {
+        let [first, last] = self.stations;
+        span.map(|station| self.point(((station - first) / (last - first)).clamp(0., 1.)))
+    }
+
+    /// 两条弦的最小距离，相交时为 0。
+    fn distance(self, b: Self) -> f64 {
+        let across = |c: Self, d: Self| {
+            let [p, q] = d.points.map(|p| cross(c.vector(), delta(p, c.points[0])));
+            p * q < 0.
+        };
+        if across(self, b) && across(b, self) {
+            return 0.;
+        }
+        let ends = [(self, b), (b, self)].map(|(c, d)| d.points.map(|p| c.nearest(p).0));
+        ends.into_iter().flatten().fold(f64::INFINITY, f64::min)
     }
 
     fn station(self, t: f64) -> f64 {

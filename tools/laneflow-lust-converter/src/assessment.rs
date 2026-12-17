@@ -1589,8 +1589,8 @@ mod tests {
                     .into_iter()
                     .chain([
                         (RejectionCode::InteractionCreatedContact, 40),
-                        (RejectionCode::InteractionUnproven, 32),
-                        (RejectionCode::InteractionNewOverlap, 29),
+                        (RejectionCode::InteractionUnproven, 31),
+                        (RejectionCode::InteractionNewOverlap, 30),
                         (RejectionCode::LaneNotEmittable, 10),
                         (RejectionCode::InteractionChangedMeetings, 9),
                         (RejectionCode::ConnectionMissing, 7),
@@ -1614,12 +1614,12 @@ mod tests {
             rejected(&skipped),
             expected([
                 (RejectionCode::InteractionCreatedContact, 884),
-                (RejectionCode::InteractionUnproven, 503),
-                (RejectionCode::InteractionNewOverlap, 283),
+                (RejectionCode::InteractionUnproven, 499),
+                (RejectionCode::InteractionNewOverlap, 288),
                 (RejectionCode::LaneNotEmittable, 123),
                 (RejectionCode::InteractionChangedMeetings, 91),
                 (RejectionCode::ConnectionMissing, 25),
-                (RejectionCode::InteractionUnprovenCrossing, 15),
+                (RejectionCode::InteractionUnprovenCrossing, 14),
                 (RejectionCode::ConflictPassage, 3),
                 (RejectionCode::RoadEditingSource, 2),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。

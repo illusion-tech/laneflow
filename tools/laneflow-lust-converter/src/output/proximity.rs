@@ -18,6 +18,10 @@ type Point = [f64; 3];
 type Cell = [usize; 2];
 const MAX_CONTACTS: usize = 32_768;
 
+/// 重叠不超过这个深度（米）的部分可以全部由坐标舍入造成，不计入接触范围。规范坐标在 8,192 m
+/// 以内时，`f32` 舍入使两条车道的间距改变不到 0.7 mm。
+const ROUNDING_OVERLAP_METERS: f64 = 0.001;
+
 #[derive(Clone, Copy)]
 pub(super) struct Lane<'a> {
     pub source: &'a [Point],
@@ -104,7 +108,11 @@ struct Region {
 }
 
 struct Survey {
+    /// 名义路幅净距的保守下界，等于 `gap - pad`。
     clearance: f64,
+    /// 量得的名义路幅净距，以及它的误差上界。
+    gap: f64,
+    pad: f64,
     regions: Vec<Region>,
     /// 唯一连通、且在本次比较范围内没有中心线事件的接触域。
     unassigned: Option<[[f64; 2]; 2]>,
@@ -170,7 +178,7 @@ pub(super) fn pair(
 }
 
 /// 用各版实际宽度独立核对连续的名义路幅接触范围。整条轨迹的唯一无事件
-/// 接触域按重叠深度判定，见 [`contain_unassigned`]。
+/// 接触域不得比来源加深或越出来源接触区间超过容差，见 [`contain_unassigned`]。
 pub(super) fn pair_with_widths(
     a: Lane<'_>,
     b: Lane<'_>,
@@ -320,8 +328,12 @@ fn compare(
         // survey 仅在唯一的连通域没有中心线事件时给出 unassigned。
         // 点列与宽度都相同时，同一实际接触域直接构成数学同一性证明。
         (Some(before), Some(_)) if !identical => {
-            let deepened = source.clearance - after.clearance;
-            contain_unassigned([a, b], published_widths, before, deepened, remaining)?;
+            // 两次量测的误差不计为加深，恰好加深到容差时结论不随折点数量改变。
+            let error = source.pad + after.pad;
+            if source.gap - after.gap > OVERLAP_TOLERANCE_METERS + error {
+                return Err(Rejection::NewOverlap);
+            }
+            contain_unassigned([a, b], published_widths, before, remaining)?;
         }
         (Some(_), Some(_)) | (None, None) => {}
         (None, Some(_)) if source.regions.is_empty() && source.clearance > 0. => {
@@ -367,53 +379,68 @@ fn compare(
     })
 }
 
-/// 无中心线事件的既有接触，发布后不得扩大：来源没有接触的地方，重叠不得超过
-/// [`OVERLAP_TOLERANCE_METERS`]；最深处的重叠也不得比来源加深超过同一数值。`before` 是来源
-/// 接触在两条车道上的归一化区间，`deepened_m` 是最深处加深的米数。
+/// 无中心线事件的既有接触，发布后在每条车道上都不得越出来源接触区间 `before` 两端超过
+/// [`OVERLAP_TOLERANCE_METERS`]。重叠不超过 [`ROUNDING_OVERLAP_METERS`] 的部分不计。
 ///
-/// 发布车道上的一处对应来源中心线上离它最近的一处，不按里程换算：别处的折角倒圆、同一条直线
-/// 上多一个折点都不改变对应关系。来源和发布的对应两处相距都不到容差的一半时，来源没有接触的
-/// 地方发布后不会重叠超过容差，坐标舍入因此不影响结论。
+/// 发布车道上的一处对应来源中心线上离它最近的一处，越出多少沿来源中心线量取，不按发布车道的
+/// 里程换算：别处的折角倒圆、同一条直线上多一个折点都不改变对应关系。
 fn contain_unassigned(
-    lanes: [Lane<'_>; 2],
-    published_widths: [f64; 2],
+    [a, b]: [Lane<'_>; 2],
+    [width_a, width_b]: [f64; 2],
     before: [[f64; 2]; 2],
-    deepened_m: f64,
     remaining: &mut usize,
 ) -> Result<(), Rejection> {
-    if deepened_m > OVERLAP_TOLERANCE_METERS {
-        return Err(Rejection::NewOverlap);
+    // 来源全长接触的车道没有可以越出的地方。
+    if before == [[0., 1.]; 2] {
+        return Ok(());
     }
-    let [a, b] = lanes;
     let source = [
         Line::new(a.source, a.width_m, remaining)?,
         Line::new(b.source, b.width_m, remaining)?,
     ];
-    let [width_a, width_b] = published_widths;
     let published = [
         Line::new(a.published, width_a, remaining)?,
         Line::new(b.published, width_b, remaining)?,
     ];
-    // 中心线距离小于这个值的地方，重叠超过容差。
-    let radius = (width_a + width_b) * 0.5 - OVERLAP_TOLERANCE_METERS;
+    // 中心线距离小于这个值的地方，重叠超过坐标舍入。
+    let radius = (width_a + width_b) * 0.5 - ROUNDING_OVERLAP_METERS;
     let pad = published[0].pad + published[1].pad;
-    for &x in &published[0].chords {
+    let mut overlaps: Vec<(Cell, [f64; 2])> = Vec::new();
+    for (i, &x) in published[0].chords.iter().enumerate() {
         spend(remaining, published[1].chords.len())?;
-        for &y in &published[1].chords {
+        for (j, &y) in published[1].chords.iter().enumerate() {
             let hit = x.contact(y, pad)?;
-            if hit.distance - radius >= -2. * pad {
+            if hit.distance - radius < -2. * pad {
+                overlaps.push(([i, j], hit.closest));
+            }
+        }
+    }
+    for axis in 0..2 {
+        if before[axis] == [0., 1.] {
+            continue;
+        }
+        let chords = overlaps.iter().map(|(cell, _)| cell[axis]);
+        let (Some(first), Some(last)) = (chords.clone().min(), chords.max()) else {
+            return Ok(());
+        };
+        // 重叠区间的两端在首末两条有重叠的弦上。
+        let mut span = [1.0_f64, 0.0_f64];
+        for (cell, closest) in &overlaps {
+            if cell[axis] != first && cell[axis] != last {
                 continue;
             }
-            // 弦上重叠超过容差的部分是一个区间，两端都须对应到来源的接触区间内。
-            for (axis, [chord, other]) in [[x, y], [y, x]].into_iter().enumerate() {
-                let near = hit.closest[axis];
-                for station in reach(chord, other, near, radius, pad, false, remaining)? {
-                    spend(remaining, source[axis].chords.len())?;
-                    let at = source[axis].nearest_station(published[axis].at_station(station));
-                    if at < before[axis][0] || at > before[axis][1] {
-                        return Err(Rejection::NewOverlap);
-                    }
-                }
+            let chord = published[axis].chords[cell[axis]];
+            let other = published[1 - axis].chords[cell[1 - axis]];
+            let [low, high] = reach(chord, other, closest[axis], radius, pad, false, remaining)?;
+            span = [span[0].min(low), span[1].max(high)];
+        }
+        let line = &source[axis];
+        let margin = (OVERLAP_TOLERANCE_METERS + line.pad + pad) / line.length;
+        let allowed = [before[axis][0] - margin, before[axis][1] + margin];
+        for chord in &published[axis].chords[first..=last] {
+            spend(remaining, 4 * line.chords.len())?;
+            if !line.nearest_within(chord.clipped(span), allowed)? {
+                return Err(Rejection::NewOverlap);
             }
         }
     }
@@ -484,7 +511,7 @@ fn survey_with_shared_approach(
             return Err(Rejection::Unproven);
         }
     }
-    let mut clearance = f64::INFINITY;
+    let mut smallest_gap = f64::INFINITY;
     let mut near = BTreeMap::<Cell, Contact>::new();
     let mut regions = Vec::new();
     for (i, &a) in lines[0].chords.iter().enumerate() {
@@ -513,7 +540,7 @@ fn survey_with_shared_approach(
                 a.contact(b, pad)?
             };
             let gap = hit.distance - radius;
-            clearance = clearance.min(gap - pad);
+            smallest_gap = smallest_gap.min(gap);
             if !footprints {
                 if let Some(event) = hit.event {
                     if regions.len() == MAX_CONTACTS {
@@ -609,7 +636,9 @@ fn survey_with_shared_approach(
                 return Err(Rejection::Unproven);
             }
             return Ok(Survey {
-                clearance,
+                clearance: smallest_gap - pad,
+                gap: smallest_gap,
+                pad,
                 regions,
                 unassigned: Some(spans),
             });
@@ -646,7 +675,9 @@ fn survey_with_shared_approach(
         }
     }
     Ok(Survey {
-        clearance,
+        clearance: smallest_gap - pad,
+        gap: smallest_gap,
+        pad,
         regions,
         unassigned: None,
     })

@@ -505,9 +505,87 @@ mod tests {
     }
 
     #[test]
-    fn a_contact_may_not_overlap_past_ten_millimetres_where_the_source_is_apart() {
+    fn deepening_by_exactly_the_tolerance_does_not_depend_on_extra_knots() {
+        // 全长接触，`b` 的中段由 3.01 m 移到 3 m 附近。3 m 时恰好加深 10 mm。
+        let a = [p(0., 0.), p(60., 0.)];
+        let line = |middle: f64| {
+            let z = [3.125, 3.125, middle, middle, 3.125, 3.125];
+            [0., 10., 20., 40., 50., 60.]
+                .into_iter()
+                .zip(z)
+                .map(|(x, z)| p(x, z))
+                .collect::<Vec<_>>()
+        };
+        let source = line(3.01);
+        for (middle, verdict) in [
+            (3_f32.next_up(), Ok(())),
+            (3., Ok(())),
+            (3_f32.next_down(), WIDER),
+        ] {
+            let published = line(middle.into());
+            let mut with_knot = published.clone();
+            with_knot.insert(3, p(30., middle.into()));
+            for published in [published, with_knot] {
+                assert_eq!(
+                    compare_contact([&a, &a], [&source, &published]),
+                    verdict,
+                    "{middle:?} {}",
+                    published.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deepening_short_of_the_deepest_overlap_is_not_compared() {
+        // 两版都全长接触，最深重叠都是 1.45 m。发布后 x = 36 到 52 一段加深 500 mm，没有超过
+        // 最深处。
+        let a = [p(0., 0.), p(70., 0.)];
+        let x = [0., 2., 18., 20., 36., 52., 68., 70.];
+        let line = |z: [f64; 8]| std::array::from_fn::<_, 8, _>(|i| p(x[i], z[i]));
+        let source = line([1.75, 1.75, 2.25, 2.25, 2.25, 2.25, 2.25, 2.25]);
+        let published = line([1.75, 1.75, 2.25, 2.25, 1.75, 1.75, 2.25, 2.25]);
+        assert_eq!(compare_contact([&a, &a], [&source, &published]), Ok(()));
+    }
+
+    #[test]
+    fn a_contact_may_extend_along_the_lane_by_at_most_ten_millimetres() {
+        // `b` 在 x = 20 到 40 之间与 `a` 重叠 200 mm，两侧以 1:2 的坡度离开。发布时一侧或两侧
+        // 的坡向外平移 `shift`，最深处不变。
+        let a = [[0., 0.], [60., 0.]];
+        let line = |start: f64, end: f64| {
+            [
+                [0., 3.5],
+                [19. - start, 3.5],
+                [20. - start, 3.],
+                [40. + end, 3.],
+                [41. + end, 3.5],
+                [60., 3.5],
+            ]
+        };
+        for at in [0., 6_000., 8_000.] {
+            let a_source = placed(&a, at, false);
+            let b_source = placed(&line(0., 0.), at, false);
+            let a_published = placed(&a, at, true);
+            for (shift, verdict) in [(-0.02, Ok(())), (0.008, Ok(())), (0.018, WIDER)] {
+                for moved in [line(shift, 0.), line(0., shift), line(shift, shift)] {
+                    assert_eq!(
+                        compare_contact(
+                            [&a_source, &a_published],
+                            [&b_source, &placed(&moved, at, true)]
+                        ),
+                        verdict,
+                        "{at} {shift} {moved:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shallow_overlap_may_not_extend_over_a_lane_that_was_apart() {
         // `b` 在 x = 20 到 40 之间与 `a` 重叠 200 mm，两侧各退到路幅相距 0.5 mm，来源在那里
-        // 没有接触。发布时一侧或两侧移近到重叠 `depth`，最深处不变。
+        // 没有接触。发布时一侧或两侧的 10 m 移近到重叠 `depth`。不超过坐标舍入的重叠不计。
         let a = [[0., 0.], [60., 0.]];
         let apart = 3.2005;
         let line = |start: f64, end: f64| {
@@ -520,11 +598,16 @@ mod tests {
                 [60., end],
             ]
         };
-        for at in [0., 6_000., 8_192.] {
+        for at in [0., 6_000., 8_000.] {
             let a_source = placed(&a, at, false);
             let b_source = placed(&line(apart, apart), at, false);
             let a_published = placed(&a, at, true);
-            for (depth, verdict) in [(-0.005, Ok(())), (0.008, Ok(())), (0.012, WIDER)] {
+            for (depth, verdict) in [
+                (-0.005, Ok(())),
+                (0., Ok(())),
+                (0.003, WIDER),
+                (0.008, WIDER),
+            ] {
                 let near = 3.2 - depth;
                 for moved in [line(near, apart), line(apart, near), line(near, near)] {
                     assert_eq!(
@@ -541,33 +624,101 @@ mod tests {
     }
 
     #[test]
-    fn deep_parts_of_one_contact_are_each_kept_inside_the_source_contact() {
-        // 来源全长重叠 20 mm。发布后中间只重叠 5 mm，两侧仍是 20 mm：超过 10 mm 的部分断成两段。
+    fn a_contact_broken_into_parts_stays_inside_the_source_contact() {
+        // 来源只在前半程重叠 20 mm。
         let a = [p(0., 0.), p(60., 0.)];
-        let b = [p(0., 3.18), p(60., 3.18)];
-        let split = [b[0], p(20., 3.18), p(30., 3.195), p(40., 3.18), b[1]];
-        assert_eq!(compare_contact([&a, &a], [&b, &split]), Ok(()));
-        // 来源只在前半程重叠 20 mm。发布后前半程不变，后半程另有一段重叠 15 mm。
-        let half = [b[0], p(20., 3.18), p(24., 3.21), p(60., 3.21)];
-        let again = [
-            half[0],
-            half[1],
-            p(24., 3.195),
-            p(40., 3.195),
-            p(50., 3.185),
-            p(60., 3.195),
+        let source = [p(0., 3.18), p(20., 3.18), p(24., 3.21), p(60., 3.21)];
+        // 发布后 x = 10 处只重叠 0.5 mm，其余不变。
+        let split = [
+            source[0],
+            p(8., 3.18),
+            p(10., 3.1995),
+            p(12., 3.18),
+            source[1],
+            source[2],
+            source[3],
         ];
-        assert_eq!(compare_contact([&a, &a], [&half, &again]), WIDER);
+        assert_eq!(compare_contact([&a, &a], [&source, &split]), Ok(()));
+        // 发布后前半程不变，后半程另有一段重叠 15 mm。
+        let again = [
+            source[0],
+            source[1],
+            p(24., 3.1995),
+            p(40., 3.1995),
+            p(50., 3.185),
+            p(60., 3.1995),
+        ];
+        assert_eq!(compare_contact([&a, &a], [&source, &again]), WIDER);
+    }
+
+    #[test]
+    fn a_source_that_doubles_back_does_not_hide_a_new_overlap() {
+        // 来源 `b` 在 x = 0 附近折返，发布改成直线。直线上 x = 0.25 处重叠 20 mm，来源在最近的
+        // 一处相距 94 mm；重叠区间的两端却都对应到来源的接触里。
+        let a = [p(-18., 0.), p(14., 0.)];
+        let source = [
+            p(-18., 3.75),
+            p(-10., 3.5),
+            p(-0.1, 3.65),
+            p(0.1, 3.45),
+            p(-0.1, 3.05),
+            p(0.15, 2.8),
+            p(6., 3.),
+            p(14., 2.75),
+        ];
+        let straight = [source[0], source[1], source[6], source[7]];
+        assert_eq!(
+            compare_contact([&a, &a], [&source, &straight]),
+            Err(PairRejection::Geometry(Rejection::Unproven))
+        );
+        let with_knot = [
+            source[0],
+            source[1],
+            p(0.25, 3.179_687_5),
+            source[6],
+            source[7],
+        ];
+        assert_eq!(compare_contact([&a, &a], [&source, &with_knot]), WIDER);
+    }
+
+    #[test]
+    fn densely_sampled_lanes_fit_the_readback_budget() {
+        // 250 m 长的两条车道每 0.25 m 一个折点，发布点列只把来源舍入到 f32。`b` 全长接触，
+        // 或在最后 50 m 离开 `a`。
+        let line = |z: &dyn Fn(f64) -> f64| {
+            (0..=1_000)
+                .map(|i| p(f64::from(i) / 4., z(f64::from(i) / 4.)))
+                .collect::<Vec<_>>()
+        };
+        let a = line(&|_| 0.);
+        for leave in [0., 0.021] {
+            let b = |x: f64| 3.01 + leave * (x - 200.).max(0.);
+            let source = line(&b);
+            let published = line(&|x| f64::from(b(x) as f32));
+            let wide = |source, published| Lane {
+                width_m: 3.2,
+                ..lane(source, published)
+            };
+            let mut work = super::super::WORK_LIMIT;
+            let meetings = compare_pair(
+                wide(&a, &a),
+                wide(&source, &published),
+                [3.2, 3.2],
+                PairTopology::default(),
+                &mut work,
+            );
+            assert_eq!(meetings, Ok(Vec::new()), "{leave}");
+        }
     }
 
     #[test]
     fn rounding_published_coordinates_does_not_widen_a_contact() {
-        // 发布点列是来源点列舍入到 f32，或先在每条弦上加一个切点再舍入。12 km 处各坐标的
-        // 误差可达 0.49 mm。`b` 全长接触，或在中途离开 `a`。
+        // 发布点列是来源点列舍入到 f32，或先在每条弦上加一个切点再舍入。7 km 处各坐标的
+        // 误差可达 0.24 mm。`b` 全长接触，或在中途离开 `a`。
         for k in 0..200 {
             let [east, north] = [
-                12_000.013 + 0.037 * f64::from(k),
-                9_000.029 + 0.053 * f64::from(k),
+                7_000.013 + 0.037 * f64::from(k),
+                5_000.029 + 0.053 * f64::from(k),
             ];
             let line = |side: f64, leave: f64| {
                 [
