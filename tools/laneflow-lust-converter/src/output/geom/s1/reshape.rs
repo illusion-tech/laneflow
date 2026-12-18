@@ -344,10 +344,6 @@ pub(crate) fn policy_with_curve_cap(max_curves: usize) -> Value {
         "scope":"test research; ordinary f64 estimates are not continuous certificates or production acceptance"})
 }
 
-pub(crate) fn search(input: &EdgeInput) -> EdgeSearch {
-    search_with_curve_cap(input, MAX_CURVES)
-}
-
 /// 同 `search()`；`max_curves` 为该边冻结的段容量 s（流 B 参数化，候选族、筛选
 /// 顺序、排序与停止口径逐值不变）。
 pub(crate) fn search_with_curve_cap(input: &EdgeInput, max_curves: usize) -> EdgeSearch {

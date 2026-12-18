@@ -44,7 +44,7 @@ fn pinned_stop_line_partition_includes_every_departing_maneuver() {
         .into_iter()
         .filter_map(|(id, emission)| match emission {
             observe::EdgeEmission::Emitted(program) => Some((id, program)),
-            observe::EdgeEmission::Failed { .. } => None,
+            observe::EdgeEmission::Failed => None,
         })
         .collect();
     let traffic = observation.traffic.unwrap();
@@ -93,7 +93,7 @@ fn pinned_short_internal_turns_use_the_same_source_fit_bound() {
         let Some((lower_floor, reference_ceiling)) = targets.remove(id.as_str()) else {
             continue;
         };
-        assert!(matches!(emission, observe::EdgeEmission::Failed { .. }));
+        assert!(matches!(emission, observe::EdgeEmission::Failed));
         let reference = reference_emitted_polyline(&input, 3 * input.points.len());
         let limits = sampler::reshape::quality::fit_with_handle(
             &polyline_as_controls(&reference),

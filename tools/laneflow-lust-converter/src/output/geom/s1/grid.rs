@@ -435,10 +435,6 @@ pub(crate) fn search_guided_with_budget(
     search_impl(input, true, Some(guide), None, budget)
 }
 
-pub(crate) fn local_probe(control: [Vec3; 6], start_clamp: Option<Vec3>) -> Value {
-    audit::probe(control, start_clamp)
-}
-
 fn parameter_override(state: &GridSearch, control: [Vec3; 6]) -> Option<(Vec<f64>, &'static str)> {
     let bits = control.map(|p| p.map(f64::to_bits));
     if let Some(guide) = &state.guide

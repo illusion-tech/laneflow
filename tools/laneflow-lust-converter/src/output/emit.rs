@@ -1576,11 +1576,7 @@ pub(crate) mod observe {
     /// 一条车道图边的真实发射结果。
     pub(crate) enum EdgeEmission {
         Emitted(re::RoadEditingCurveProgram),
-        Failed {
-            message: String,
-            mechanism: super::geom::InfeasibilityMechanism,
-            budget_outcome: super::geom::BudgetOutcome,
-        },
+        Failed,
     }
 
     /// 一条边 `repair_curve` 的原样输入：规范坐标中心线与首/末边界钳制方向。
@@ -1697,15 +1693,7 @@ pub(crate) mod observe {
             if let Some(observation) = slot.borrow_mut().as_mut() {
                 let emission = match result {
                     Ok(program) => EdgeEmission::Emitted(program.clone()),
-                    Err(error) => {
-                        // 只取几何裁决，内外车道的归属由读取方按来源判断。
-                        let found = super::geom::classify_infeasible(edge_id, error, false);
-                        EdgeEmission::Failed {
-                            message: error.to_string(),
-                            mechanism: found.mechanism,
-                            budget_outcome: found.budget_outcome,
-                        }
-                    }
+                    Err(_) => EdgeEmission::Failed,
                 };
                 observation.edges.push((edge_id.to_owned(), emission));
                 observation.inputs.push(EdgeInput {

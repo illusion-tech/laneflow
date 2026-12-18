@@ -14,11 +14,3 @@ pub(super) fn candidates(search: &sampler::EdgeSearch) -> Value {
             .collect::<Vec<_>>()
     )
 }
-
-pub(super) fn write_json(out: &std::path::Path, name: &str, value: &Value) {
-    fs::write(
-        out.join(name),
-        format!("{}\n", serde_json::to_string_pretty(value).unwrap()),
-    )
-    .unwrap();
-}
