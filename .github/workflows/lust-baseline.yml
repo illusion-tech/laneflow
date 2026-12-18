@@ -42,8 +42,10 @@ jobs:
       - name: Build converter tests
         run: cargo test -p laneflow-lust-converter --locked --release --lib --no-run
 
-      # 运行转换器的全部按需测试，只排除手动生成诊断清单的一条，新增的按需测试随之
-      # 每周运行。需要固定来源以外输入的测试须在这里逐条排除，并在 README 写明理由。
+      # 运行转换器 lib 中的全部按需测试，只排除手动生成诊断清单的一条；新增在 lib 中的
+      # 按需测试随之每周运行。放在 `tests/` 或其他测试目标中的按需测试不会自动纳入，
+      # 须在这里另行登记。需要固定来源以外输入的测试须在这里逐条排除，并在 README 写明
+      # 理由。
       # 测试内部已按核数并行，各条依次运行；一条失败不影响其余各条。
       - name: Run fixed-source tests
         env:

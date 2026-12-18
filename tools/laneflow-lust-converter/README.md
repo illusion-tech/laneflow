@@ -138,10 +138,15 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
 ### 按需测试
 
 转换器的按需测试都在 `--lib` 中，标记为 `#[ignore]`，默认的 `cargo test` 不运行。它们都要求
-`LUST_SOURCE_DIR` 指向固定提交 `c4bd5bd3` 的 LuSTScenario 检出，读取前核对提交号和各输入
-文件的 SHA-256。除下文的 stub 候选诊断清单外，全部由 `LuST baseline` workflow
-（`.github/workflows/lust-baseline.yml`）每周运行两次，也可手动触发。新增的按需测试同样随之
-运行；需要固定来源以外输入的，须在流程中逐条排除，并在本节写明理由。
+`LUST_SOURCE_DIR` 指向固定提交 `c4bd5bd3` 的 LuSTScenario 检出。除两条 stub 测试外，读取前
+都核对提交号和各输入文件的 SHA-256。两条 stub 测试直接读取 `scenario/lust.net.xml`，不核对
+提交号和其他文件：`lust_stub_weld_candidates_match_manifest` 只把网图摘要与批准集合记录的
+摘要比对，`regenerate_lust_stub_weld_candidates_manifest` 把读到的网图摘要写进诊断清单。
+除下文的 stub 候选诊断清单外，全部由 `LuST baseline` workflow
+（`.github/workflows/lust-baseline.yml`）按固定提交号检出来源后每周运行两次，也可手动触发。
+流程只运行 `--lib` 中的测试：新增在 lib 中的按需测试随之运行，放在 `tests/` 或其他测试目标
+中的不会自动纳入，须在流程中另行登记。需要固定来源以外输入的，须在流程中逐条排除，并在本节
+写明理由。
 
 本机运行全部按需测试，或只运行名称含指定文字的测试：
 
