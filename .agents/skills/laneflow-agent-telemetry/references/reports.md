@@ -35,6 +35,14 @@ art --json --minify --repo laneflow --data-repo "$data" report breakdown "$task"
   时钟可比时加 `--same-clock`。先看 `timing.unavailable_reason` 和冲突，再区分
   区间并集 `union_ms`、首末跨度 `span_ms` 与并行时长 `parallel_ms`。
   并行时长不能推算节省的时间，Run 墙钟之和也不能代替交付历时。
+- **费用**。`agent-run-registry` `0.8.0` 内置公开参考价格表（可用
+  `art registry pricelist` 离线查看），报告查询阶段只读重算，不改写 Run JSONL 或
+  v1 Task link 文件。原生请求费用优先；不同 `cost_basis`（`sdk_estimated`、
+  `pricelist_recomputed`、`billed_actual`、历史或无版本的 `unknown`）严格隔离，
+  混合口径标 `mixed`、顶层金额置 `null` 并通过 `cost_by_basis` 拆分。区分精确
+  `estimated_cost_usd` 与下界 `observed_estimated_cost_usd`，一并核对 `pricing_gaps`、
+  `pricelist_versions` 与 `pricelist.registry_version`；订阅制按公开单价重算仍标
+  `pricelist_recomputed`，不得标为 `billed_actual`。
 
 ## 哪些投入有返工或重试证据
 
@@ -63,11 +71,12 @@ Token 口径、独立验收证据、观察窗口和截止点冻结的数据。�
 - **投入**。每个验收通过工作项的投入取 `all.per_accepted`，分子保留失败、取消和
   放弃的尝试。共享 Run 只计一次，不累加各组或各工作项小计。确认验收数为零或
   验收结果未知时不算均值。分母已知且为正、投入不完整时只报告有依据的下界。
+  跨调价日比较时保留 `pricelist_entry_mismatch` 告警，不将单价变化误判为效率变化。
 - **交付**。使用已核实的开始和验收时间。分别报告质量、投入和交付历时，不合成总分。
 
 [telemetry]: ../SKILL.md
 [contract]: ../../../../docs/design/agent-run-telemetry.md
-[art-breakdown]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/cli-design.md#work-item-breakdown
-[art-links]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/cli-design.md#repair-and-retry-evidence
-[art-link-write]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/skills/agent-run-tracker/references/reconciliation.md#record-a-verified-link
-[art-compare]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.7.0/docs/cli-design.md#comparing-work-items
+[art-breakdown]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.8.0/docs/cli-design.md#work-item-breakdown
+[art-links]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.8.0/docs/cli-design.md#repair-and-retry-evidence
+[art-link-write]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.8.0/skills/agent-run-tracker/references/reconciliation.md#record-a-verified-link
+[art-compare]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.8.0/docs/cli-design.md#comparing-work-items
