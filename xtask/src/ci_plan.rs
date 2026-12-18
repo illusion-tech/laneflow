@@ -20,6 +20,8 @@ use serde::Deserialize;
 
 mod fuzz_comparison;
 mod manifest_grade;
+#[cfg(test)]
+mod planner_closure;
 mod specialists;
 pub(crate) mod workspace_test_reuse;
 mod workspace_tests;
@@ -2076,73 +2078,26 @@ mod tests {
         }
     }
 
-    /// 注册表的计划器路径须对计划器源码引用的 crate 内模块闭合：有人给
-    /// 计划器加了别的模块的依赖而没补路径时，这里先红。
+    /// 注册表的计划器路径须覆盖计划器的全部依赖（合同 §6）：有人给计划器
+    /// 加了别的模块的依赖而没补路径时，这里先红。引用写法与拒绝用例的
+    /// 细节见 `planner_closure` 的单测。
     #[test]
-    fn planner_paths_close_over_crate_modules_used_by_planner_sources() {
-        use syn::visit::Visit as _;
-
-        struct CrateRefs(BTreeSet<String>);
-        impl<'ast> syn::visit::Visit<'ast> for CrateRefs {
-            fn visit_path(&mut self, path: &'ast syn::Path) {
-                let mut segments = path.segments.iter();
-                if let Some(first) = segments.next()
-                    && first.ident == "crate"
-                    && let Some(second) = segments.next()
-                {
-                    self.0.insert(second.ident.to_string());
-                }
-                syn::visit::visit_path(self, path);
-            }
-        }
+    fn planner_paths_close_over_planner_dependencies() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let repo = repo.canonicalize().expect("仓库根可规范化");
-        let registry = registry();
-        let mut sources = vec![repo.join("xtask/src/ci_plan.rs")];
-        walk_sources(&repo.join("xtask/src/ci_plan"), &mut |file| {
-            sources.push(file.to_path_buf());
+        let mut sources = BTreeMap::new();
+        walk_sources(&repo.join("xtask/src"), &mut |file| {
+            let relative = repo_relative(&repo, file)?;
+            let text = std::fs::read_to_string(file)
+                .map_err(|error| format!("无法读取 {}: {error}", file.display()))?;
+            sources.insert(relative, text);
             Ok(())
         })
-        .expect("计划器源码目录须可遍历");
-        let mut used = BTreeSet::new();
-        for file in &sources {
-            let relative = repo_relative(&repo, file).expect("计划器源码在仓库内");
-            assert!(
-                registry
-                    .planner_paths
-                    .iter()
-                    .any(|pattern| glob_match(pattern, &relative)),
-                "{relative} 不在注册表的计划器路径里"
-            );
-            let text = std::fs::read_to_string(file).expect("计划器源码可读");
-            let parsed = syn::parse_file(&text).expect("计划器源码可解析");
-            let mut refs = CrateRefs(BTreeSet::new());
-            refs.visit_file(&parsed);
-            used.extend(refs.0);
-        }
-        for module in &used {
-            let single = format!("xtask/src/{module}.rs");
-            let directory = repo.join("xtask/src").join(module);
-            let mut covered = registry
-                .planner_paths
-                .iter()
-                .any(|pattern| glob_match(pattern, &single));
-            if directory.is_dir() {
-                walk_sources(&directory, &mut |file| {
-                    let relative = repo_relative(&repo, file)?;
-                    covered |= registry
-                        .planner_paths
-                        .iter()
-                        .any(|pattern| glob_match(pattern, &relative));
-                    Ok(())
-                })
-                .expect("模块目录须可遍历");
-            }
-            assert!(
-                covered,
-                "计划器引用了 crate::{module}，注册表 planner.paths 须覆盖它的源码文件"
-            );
-        }
+        .expect("xtask 源码目录须可遍历");
+        let registry = registry();
+        let errors =
+            planner_closure::closure_errors(&registry.planner_paths, &registry.full, &sources);
+        assert!(errors.is_empty(), "\n{}", errors.join("\n"));
     }
 
     /// #1784：跨语言 LFRE 写入器的参考实现只被 Schema Codegen 消费，登记为
