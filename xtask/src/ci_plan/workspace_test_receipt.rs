@@ -1,0 +1,462 @@
+//! 主干默认测试复用的两份事实与前置判定（#1786）。
+//!
+//! [`SuccessReceipt`] 是成功回执：一次成功的完整默认测试的来源身份、有效配置与
+//! 完整结果。[`ExpectedEvidence`] 是预期证据：不执行测试也能得到的本轮有效配置与
+//! 可执行测试清单。[`judge`] 只比较这两者，不读日志、不访问网络——影子阶段的预期
+//! 证据取自 `main` 已完成的默认测试日志，前置判定启用后取自本轮环境与
+//! `cargo nextest list`，判定本身不变。任何一项对不上都是回退，不产出部分成立的结论。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub(super) const RECEIPT_FORMAT: &str = "laneflow.workspace-default-tests-receipt";
+pub(super) const RECEIPT_SCHEMA: u32 = 1;
+/// 回执允许的来源事件。只有合并组会在与 `main` 相同的提交上跑过完整默认测试。
+pub(super) const ALLOWED_EVENTS: [&str; 1] = ["merge_group"];
+
+/// 完整默认测试的范围：包选择、Cargo 构建参数与 nextest 过滤条件。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Scope {
+    /// 步骤环境 `WORKSPACE_PACKAGES`，完整默认测试恒为 `*`。
+    pub packages: String,
+    /// `cargo nextest` 的构建参数。
+    pub cargo_args: Vec<String>,
+    /// nextest 的过滤表达式。
+    pub nextest_filter: String,
+}
+
+/// 回执与预期证据必须逐项一致的有效配置。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Configuration {
+    /// runner 镜像与版本，取自 runner 初始化日志的 `Image:` 与 `Version:` 两行。
+    pub runner: [String; 2],
+    /// 实际执行的 rustc 与 Cargo 的版本行。
+    pub rustc: String,
+    pub cargo: String,
+    /// 实际安装并使用的 cargo-nextest 版本。
+    pub nextest: String,
+    /// 默认测试步骤的启动命令行。
+    pub command: String,
+    pub scope: Scope,
+    /// 步骤环境里以 `RUST`、`CARGO_`、`NEXTEST_` 开头的变量。
+    pub environment: BTreeMap<String, String>,
+}
+
+/// 回执的来源：哪个 workflow run 的哪次尝试、哪个 job、在哪个检出上产出。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Source {
+    pub repository: String,
+    /// workflow 文件在仓库里的路径。
+    pub workflow_path: String,
+    pub workflow_id: u64,
+    pub run_id: u64,
+    pub run_attempt: u64,
+    /// 触发这次运行的事件。
+    pub event: String,
+    /// 实际检出的提交，40 位十六进制。
+    pub head_sha: String,
+    /// 运行所在的分支；合并组是 `gh-readonly-queue/main/…`。
+    pub head_branch: String,
+    pub job_id: u64,
+}
+
+/// 完整默认测试的结果。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct TestResults {
+    /// 逐项通过的用例，按字典序且不重复。
+    pub passed: Vec<String>,
+    /// 未执行的用例数量。
+    pub skipped: usize,
+    /// 实际执行秒数，只用于报告，不参与比较。
+    pub elapsed_seconds: f64,
+}
+
+/// 一次成功的完整默认测试（成功回执）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct SuccessReceipt {
+    pub format: String,
+    pub schema: u32,
+    pub source: Source,
+    pub configuration: Configuration,
+    pub results: TestResults,
+}
+
+impl SuccessReceipt {
+    pub(super) fn new(source: Source, configuration: Configuration, results: TestResults) -> Self {
+        Self {
+            format: RECEIPT_FORMAT.to_owned(),
+            schema: RECEIPT_SCHEMA,
+            source,
+            configuration,
+            results,
+        }
+    }
+}
+
+/// 不执行测试也能得到的预期证据：本轮的有效配置与可执行测试清单。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct ExpectedEvidence {
+    pub repository: String,
+    pub workflow_path: String,
+    pub head_sha: String,
+    pub configuration: Configuration,
+    /// 可执行的用例清单；回执的通过清单必须与它逐项一致。
+    pub executable: Vec<String>,
+    /// 不执行的用例数量。
+    pub skipped: usize,
+}
+
+/// 回退的原因。每项对应一处必须一致的事实，报告与后续度量按它归类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Reason {
+    Format,
+    Repository,
+    Workflow,
+    Event,
+    HeadSha,
+    RunnerImage,
+    Rustc,
+    Cargo,
+    Nextest,
+    Command,
+    Scope,
+    Environment,
+    PassedCases,
+    SkippedCount,
+}
+
+impl Reason {
+    pub(super) fn describe(self) -> &'static str {
+        match self {
+            Self::Format => "回执格式或版本",
+            Self::Repository => "仓库",
+            Self::Workflow => "workflow",
+            Self::Event => "来源事件",
+            Self::HeadSha => "检出提交",
+            Self::RunnerImage => "runner 镜像或版本",
+            Self::Rustc => "rustc 版本",
+            Self::Cargo => "Cargo 版本",
+            Self::Nextest => "nextest 版本",
+            Self::Command => "默认测试命令",
+            Self::Scope => "默认测试范围（包、Cargo 参数或过滤条件）",
+            Self::Environment => "构建与测试环境",
+            Self::PassedCases => "通过用例清单",
+            Self::SkippedCount => "跳过用例数量",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Reusable,
+    Fallback(Vec<Reason>),
+}
+
+impl Configuration {
+    pub(super) fn differences(&self, other: &Self) -> Vec<Reason> {
+        [
+            (Reason::RunnerImage, self.runner != other.runner),
+            (Reason::Rustc, self.rustc != other.rustc),
+            (Reason::Cargo, self.cargo != other.cargo),
+            (Reason::Nextest, self.nextest != other.nextest),
+            (Reason::Command, self.command != other.command),
+            (Reason::Scope, self.scope != other.scope),
+            (Reason::Environment, self.environment != other.environment),
+        ]
+        .into_iter()
+        .filter_map(|(reason, differs)| differs.then_some(reason))
+        .collect()
+    }
+}
+
+/// 前置判定：回执格式有效、来源事件在允许范围内，且与预期证据逐项一致，才是可复用。
+pub(super) fn judge(receipt: &SuccessReceipt, expected: &ExpectedEvidence) -> Verdict {
+    let mut reasons = Vec::new();
+    if receipt.format != RECEIPT_FORMAT || receipt.schema != RECEIPT_SCHEMA {
+        reasons.push(Reason::Format);
+    }
+    if receipt.source.repository != expected.repository {
+        reasons.push(Reason::Repository);
+    }
+    if receipt.source.workflow_path != expected.workflow_path {
+        reasons.push(Reason::Workflow);
+    }
+    if !ALLOWED_EVENTS.contains(&receipt.source.event.as_str()) {
+        reasons.push(Reason::Event);
+    }
+    if receipt.source.head_sha != expected.head_sha {
+        reasons.push(Reason::HeadSha);
+    }
+    reasons.extend(receipt.configuration.differences(&expected.configuration));
+    if receipt.results.passed != expected.executable {
+        reasons.push(Reason::PassedCases);
+    }
+    if receipt.results.skipped != expected.skipped {
+        reasons.push(Reason::SkippedCount);
+    }
+    if reasons.is_empty() {
+        Verdict::Reusable
+    } else {
+        Verdict::Fallback(reasons)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source() -> Source {
+        Source {
+            repository: "illusion-tech/laneflow".to_owned(),
+            workflow_path: ".github/workflows/ci.yml".to_owned(),
+            workflow_id: 7,
+            run_id: 100,
+            run_attempt: 1,
+            event: "merge_group".to_owned(),
+            head_sha: "0ebc8a2f1cf5d31120038cc9963df4ae3b866b20".to_owned(),
+            head_branch: "gh-readonly-queue/main/pr-1-abc".to_owned(),
+            job_id: 500,
+        }
+    }
+
+    fn configuration() -> Configuration {
+        Configuration {
+            runner: [
+                "Image: ubuntu-26.04".to_owned(),
+                "Version: 20261116.88.1".to_owned(),
+            ],
+            rustc: "rustc 1.99.1 (58cf8f9c3 2026-10-13)".to_owned(),
+            cargo: "cargo 1.99.1 (5f94df478 2026-08-27)".to_owned(),
+            nextest: "0.9.145".to_owned(),
+            command: "##[group]Run cargo run --quiet --locked -p xtask -- run-workspace-tests"
+                .to_owned(),
+            scope: Scope {
+                packages: "*".to_owned(),
+                cargo_args: vec!["--workspace".to_owned()],
+                nextest_filter: "not (binary(corridor_traffic_smoke))".to_owned(),
+            },
+            environment: [(
+                "RUSTFLAGS".to_owned(),
+                "-C link-arg=-fuse-ld=lld".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    fn receipt() -> SuccessReceipt {
+        SuccessReceipt::new(
+            source(),
+            configuration(),
+            TestResults {
+                passed: vec!["a test::first".to_owned(), "b test::second".to_owned()],
+                skipped: 118,
+                elapsed_seconds: 319.483,
+            },
+        )
+    }
+
+    fn expected() -> ExpectedEvidence {
+        ExpectedEvidence {
+            repository: "illusion-tech/laneflow".to_owned(),
+            workflow_path: ".github/workflows/ci.yml".to_owned(),
+            head_sha: "0ebc8a2f1cf5d31120038cc9963df4ae3b866b20".to_owned(),
+            configuration: configuration(),
+            executable: vec!["a test::first".to_owned(), "b test::second".to_owned()],
+            skipped: 118,
+        }
+    }
+
+    #[test]
+    fn judge_reuses_only_when_every_fact_matches() {
+        assert_eq!(judge(&receipt(), &expected()), Verdict::Reusable);
+        // 执行秒数只用于报告：两边不同不影响判定。
+        let mut slower = receipt();
+        slower.results.elapsed_seconds = 999.0;
+        assert_eq!(judge(&slower, &expected()), Verdict::Reusable);
+        // 回执里记下来的 run、attempt、分支与 job 不参与比较：它们是来源的身份，
+        // 由产出回执时经 Actions 查证，不是两边要一致的事实。
+        let mut elsewhere = receipt();
+        elsewhere.source.run_id = 200;
+        elsewhere.source.run_attempt = 3;
+        elsewhere.source.job_id = 900;
+        assert_eq!(judge(&elsewhere, &expected()), Verdict::Reusable);
+        // 回执自身的资格：格式或版本不认识、来源事件不在允许范围内，都不复用。
+        let mut other_schema = receipt();
+        other_schema.schema = RECEIPT_SCHEMA + 1;
+        assert_eq!(
+            judge(&other_schema, &expected()),
+            Verdict::Fallback(vec![Reason::Format])
+        );
+        let mut other_format = receipt();
+        other_format.format = "laneflow.something-else".to_owned();
+        assert_eq!(
+            judge(&other_format, &expected()),
+            Verdict::Fallback(vec![Reason::Format])
+        );
+        for event in ["push", "pull_request", "schedule", ""] {
+            let mut wrong_event = receipt();
+            wrong_event.source.event = event.to_owned();
+            assert_eq!(
+                judge(&wrong_event, &expected()),
+                Verdict::Fallback(vec![Reason::Event]),
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn judge_names_each_mismatch_and_collects_all_of_them() {
+        type Change = Box<dyn Fn(&mut ExpectedEvidence)>;
+        let cases: Vec<(&str, Change, Vec<Reason>)> = vec![
+            (
+                "仓库",
+                Box::new(|e: &mut ExpectedEvidence| e.repository = "someone/laneflow".to_owned()),
+                vec![Reason::Repository],
+            ),
+            (
+                "workflow",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.workflow_path = ".github/workflows/other.yml".to_owned()
+                }),
+                vec![Reason::Workflow],
+            ),
+            (
+                "检出提交",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.head_sha = "6ed1fe7d54f6646b6a9f984effad57ad1e5d7f97".to_owned()
+                }),
+                vec![Reason::HeadSha],
+            ),
+            (
+                "runner 镜像或版本",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.configuration.runner[1] = "Version: 20261130.1.1".to_owned()
+                }),
+                vec![Reason::RunnerImage],
+            ),
+            (
+                "rustc",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.configuration.rustc = "rustc 1.100.0 (a)".to_owned()
+                }),
+                vec![Reason::Rustc],
+            ),
+            (
+                "Cargo",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.configuration.cargo = "cargo 1.100.0 (b)".to_owned()
+                }),
+                vec![Reason::Cargo],
+            ),
+            (
+                "nextest",
+                Box::new(|e: &mut ExpectedEvidence| e.configuration.nextest = "0.9.146".to_owned()),
+                vec![Reason::Nextest],
+            ),
+            (
+                "命令",
+                Box::new(|e: &mut ExpectedEvidence| e.configuration.command.push(' ')),
+                vec![Reason::Command],
+            ),
+            (
+                "范围",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.configuration.scope.packages = "laneflow-runtime".to_owned()
+                }),
+                vec![Reason::Scope],
+            ),
+            (
+                "环境",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.configuration
+                        .environment
+                        .insert("NEXTEST_TEST_THREADS".to_owned(), "1".to_owned());
+                }),
+                vec![Reason::Environment],
+            ),
+            (
+                "通过清单多一项",
+                Box::new(|e: &mut ExpectedEvidence| e.executable.push("c test::third".to_owned())),
+                vec![Reason::PassedCases],
+            ),
+            (
+                "通过清单少一项",
+                Box::new(|e: &mut ExpectedEvidence| {
+                    e.executable.pop();
+                }),
+                vec![Reason::PassedCases],
+            ),
+            (
+                "通过清单换一项",
+                Box::new(|e: &mut ExpectedEvidence| e.executable[1] = "b test::other".to_owned()),
+                vec![Reason::PassedCases],
+            ),
+            (
+                "跳过数量",
+                Box::new(|e: &mut ExpectedEvidence| e.skipped = 117),
+                vec![Reason::SkippedCount],
+            ),
+        ];
+        for (label, change, reasons) in cases {
+            let mut changed = expected();
+            change(&mut changed);
+            assert_eq!(
+                judge(&receipt(), &changed),
+                Verdict::Fallback(reasons.clone()),
+                "{label}"
+            );
+        }
+        // 报告按原因归类时用到的名字。
+        assert_eq!(
+            [
+                Reason::Format,
+                Reason::Event,
+                Reason::Scope,
+                Reason::PassedCases,
+            ]
+            .map(Reason::describe),
+            [
+                "回执格式或版本",
+                "来源事件",
+                "默认测试范围（包、Cargo 参数或过滤条件）",
+                "通过用例清单"
+            ]
+        );
+        // 多处同时不同：逐项列出，不只剩第一条。
+        let mut several = expected();
+        several.head_sha = "6ed1fe7d54f6646b6a9f984effad57ad1e5d7f97".to_owned();
+        several.configuration.nextest = "0.9.146".to_owned();
+        several.skipped = 0;
+        assert_eq!(
+            judge(&receipt(), &several),
+            Verdict::Fallback(vec![Reason::HeadSha, Reason::Nextest, Reason::SkippedCount])
+        );
+    }
+
+    #[test]
+    fn receipt_carries_its_format_schema_and_facts_through_json() {
+        let receipt = receipt();
+        let json = serde_json::to_value(&receipt).expect("回执可序列化");
+        assert_eq!(json["format"], RECEIPT_FORMAT);
+        assert_eq!(json["schema"], RECEIPT_SCHEMA);
+        assert_eq!(json["source"]["event"], "merge_group");
+        assert_eq!(
+            json["source"]["head_sha"],
+            "0ebc8a2f1cf5d31120038cc9963df4ae3b866b20"
+        );
+        assert_eq!(json["configuration"]["scope"]["packages"], "*");
+        assert_eq!(json["results"]["passed"].as_array().map(Vec::len), Some(2));
+        let back: SuccessReceipt = serde_json::from_value(json).expect("回执可反序列化");
+        assert_eq!(back, receipt);
+    }
+
+    #[test]
+    fn reasons_are_stable_snake_case_names() {
+        let json =
+            serde_json::to_value([Reason::RunnerImage, Reason::PassedCases]).expect("可序列化");
+        assert_eq!(json, serde_json::json!(["runner_image", "passed_cases"]));
+    }
+}
