@@ -340,14 +340,14 @@ mod tests {
             (
                 "rustc",
                 Box::new(|e: &mut ExpectedEvidence| {
-                    e.configuration.rustc = "rustc 1.100.0 (a)".to_owned()
+                    e.configuration.rustc = "rustc 1.99.0 (a)".to_owned()
                 }),
                 vec![Reason::Rustc],
             ),
             (
                 "Cargo",
                 Box::new(|e: &mut ExpectedEvidence| {
-                    e.configuration.cargo = "cargo 1.100.0 (b)".to_owned()
+                    e.configuration.cargo = "cargo 1.99.0 (b)".to_owned()
                 }),
                 vec![Reason::Cargo],
             ),
