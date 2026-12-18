@@ -2000,34 +2000,34 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_040, 6_315)
+            (1_045, 6_365)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::RecoveryExhausted, 566),
-                (RejectionCode::LaneNotEmittable, 371),
+                (RejectionCode::RecoveryExhausted, 559),
+                (RejectionCode::LaneNotEmittable, 373),
                 (RejectionCode::RecoveryBudget, 12),
                 (RejectionCode::CompilerRejected, 2),
                 (RejectionCode::RoadEditingSource, 1),
             ])
         );
         let lanes = &report.lanes;
-        assert_eq!((lanes.checked, lanes.unresolved), (5_627, 0));
+        assert_eq!((lanes.checked, lanes.unresolved), (5_670, 0));
         assert_eq!(
             lanes.deviation_at_least,
             BTreeMap::from([
-                ("50mm", 1_468),
-                ("300mm", 378),
-                ("500mm", 267),
+                ("50mm", 1_464),
+                ("300mm", 380),
+                ("500mm", 269),
                 ("1000mm", 155),
             ])
         );
         // 偏离只出现在折点的倒圆处，最大值在约 90° 的折点上。
         assert_eq!(lanes.max_deviation_mm, 1_701);
-        assert_eq!(lanes.over_limit, Some(267));
+        assert_eq!(lanes.over_limit, Some(269));
         // 新增重叠的来源组被拒，所以这里只能是 0。
-        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_462, 0));
+        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_499, 0));
         assert_eq!(lanes.max_overlap_mm, 0);
 
         // 到达位置的提供情况。已提供的只应增加；没有车道提供到达位置的道路，按报告里的
@@ -2035,7 +2035,7 @@ mod tests {
         let arrivals = &report.arrivals;
         assert_eq!(
             (arrivals.roads, arrivals.positions, arrivals.published),
-            (1_571, 5_176, 5_104)
+            (1_585, 5_298, 5_226)
         );
         assert_eq!(
             (arrivals.roads_without_lane, arrivals.missing.len()),

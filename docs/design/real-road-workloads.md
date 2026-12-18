@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-18"
+revised_date = "2026-12-19"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-spatial-geometry", "governance-dependency-security"]
 +++
 
@@ -458,9 +458,11 @@ DUE 记录单独编译，来源位置为 51,235 毫米。使用来源车型 `pas
 ### 3.2 Spatial geometry
 
 转换中的三角函数、反三角函数、指数、幂和 `hypot` 使用 `libm`，规则见
-[数值表示与精度][numeric-determinism]。候选按拟合分数排名、去重，末位差异足以改变入选的
-候选，所以同一来源和配置在 Windows 与 Linux 上的逐来源组结果、拒绝信息和制品字节都须相同，
-基线不按系统分别记录。
+[数值表示与精度][numeric-determinism]。形状恢复的候选名单按拟合分数升序取前若干项。分数按
+2⁻³⁰ 分档，同一档只保留最先枚举的一项，点列相同的候选也由此排除：只改端偏角、角增量或预留
+弦长的候选常共用最差拟合处，分数相等或只差末位，分档后有限的名额才能覆盖不同的形状。分数
+跨过档界时，末位差异仍会改变入选的候选，所以同一来源和配置在 Windows 与 Linux 上的逐来源组
+结果、拒绝信息和制品字节都须相同，基线不按系统分别记录。
 
 - external 与 internal lane 的 `shape` 都生成对应 LaneEdge 的 Spatial centerline；
 - source shape 坐标、`netOffset` 与 `convBoundary` 的 lexical decimal 都按精确

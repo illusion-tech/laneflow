@@ -68,8 +68,7 @@ pub(super) fn search(
         if !score.is_finite() || score > 1.12 {
             continue;
         }
-        let pos = best.partition_point(|(s, _, _, _, _)| *s < score);
-        if pos < 4 && best.get(pos).is_none_or(|(s, _, _, _, _)| *s != score) {
+        if let Some(pos) = ranked_slot(&best, |(s, _, _, _, _)| *s, score, 4) {
             best.insert(
                 pos,
                 (

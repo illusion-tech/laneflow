@@ -129,32 +129,26 @@ impl<'a> Search<'a> {
             return Some(f64::INFINITY);
         };
         // 只转交已经展开的点列所有权，不再扫描、复制或减少原搜索的余额。
-        // 同误差取最早的一项。未通过原始方向、真实切点与连续偏差复核前不可选用。
+        // 同一误差档取最早的一项。未通过原始方向、真实切点与连续偏差复核前不可选用。
         if score.shape_only
             && let Some(deferred) = &mut self.deferred
+            && let Some(i) = ranked_slot(deferred, |p| p.station_error_m, score.station_m, POOL)
         {
-            let i = deferred.partition_point(|p| p.station_error_m < score.station_m);
-            if i < POOL
-                && !deferred
-                    .get(i)
-                    .is_some_and(|p| p.station_error_m == score.station_m)
-            {
-                let spare = if deferred.len() == POOL {
-                    deferred.pop()?.points
-                } else {
-                    Vec::new()
-                };
-                let mut params = s.parameters;
-                params.evaluation = self.evaluations;
-                deferred.insert(
-                    i,
-                    search::Shape {
-                        points: std::mem::replace(&mut self.points, spare),
-                        station_error_m: score.station_m,
-                        method: RecoveryMethod::ExternalSourceCorners(params),
-                    },
-                );
-            }
+            let spare = if deferred.len() == POOL {
+                deferred.pop()?.points
+            } else {
+                Vec::new()
+            };
+            let mut params = s.parameters;
+            params.evaluation = self.evaluations;
+            deferred.insert(
+                i,
+                search::Shape {
+                    points: std::mem::replace(&mut self.points, spare),
+                    station_error_m: score.station_m,
+                    method: RecoveryMethod::ExternalSourceCorners(params),
+                },
+            );
         }
         let competitive = score.eligible
             && (self.pool.len() < POOL
