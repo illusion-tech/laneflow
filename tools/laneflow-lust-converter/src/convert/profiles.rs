@@ -64,6 +64,18 @@ impl VehicleProfiles {
     pub(crate) fn explicit_xml(xml: &str) -> Result<Self> {
         Self::declared(&select_passenger_vtypes(&parse_vtypes_xml(xml)?)?)
     }
+
+    /// 树内 fixture 的六款乘用车按固定来源的规则派生工程几何，供不读固定来源的测试使用。
+    /// fixture 另带显式几何参数，派生前去掉，使输入与固定来源的车型记录一致。
+    #[cfg(test)]
+    pub(crate) fn engineered_fixture() -> Result<Self> {
+        let xml = include_str!("../../tests/fixtures/minimal/vtypes.add.xml");
+        let mut vtypes = select_passenger_vtypes(&parse_vtypes_xml(xml)?)?;
+        for vtype in &mut vtypes {
+            vtype.geometry_parameters.clear();
+        }
+        Self::engineered(&vtypes)
+    }
 }
 
 /// Select only passenger vTypes from a parsed vtypes file (drops bus for health-aware callers).

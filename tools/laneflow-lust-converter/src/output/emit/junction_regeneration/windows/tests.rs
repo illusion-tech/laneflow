@@ -73,12 +73,10 @@ fn rejects_new_windows_and_preserves_paired_source_axes() {
     assert!(require_coverage(&created, &absent, ADDED).is_err());
 }
 
+/// 六款车型取自树内 fixture，与固定来源派生的车型逐项相同（见 `profiles::publication`）。
 #[test]
-#[ignore = "reads the six vehicle profiles from the fixed LuST source"]
 fn full_network_preserves_source_lane_change_windows() {
-    let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
-    let fixed = prepare_verified_lust_inputs(&root).unwrap();
-    let profiles = VehicleProfiles::read_verified(fixed.source(), Delivery::Executable).unwrap();
+    let profiles = VehicleProfiles::engineered_fixture().unwrap();
     check_full_network(profiles.rows(), false);
     check_full_network(profiles.rows(), true);
 }
