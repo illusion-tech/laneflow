@@ -2002,6 +2002,19 @@ mod tests {
             ),
             (1_045, 6_365)
         );
+        // 路口 -12 的来源组须完成转换（#1800）。只看总数时，另一组补上相同的数量
+        // 就会掩盖它被拒。
+        let junction = format!("{SUMO_ID_PREFIX}-12");
+        let group = report
+            .groups
+            .iter()
+            .find(|group| group.junctions.contains(&junction))
+            .expect("source group of junction -12");
+        assert!(
+            matches!(group.result, GroupResult::Converted { .. }),
+            "junction -12: {:?}",
+            group.result
+        );
         assert_eq!(
             rejected(&report),
             expected([
