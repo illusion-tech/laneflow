@@ -32,6 +32,8 @@ const CHORD_TARGETS_METERS: [f64; 6] = [0.15, 0.13, 0.11, 0.18, 0.21, 0.24];
 pub(crate) const TARGET_RADIUS_METERS: f64 = 6.0;
 /// 来回拐的上限。
 pub(crate) const WEAVE_LIMIT_DEGREES: f64 = 10.0;
+/// 高速公路出入口的渐变段连同路口内的部分至少应有的长度。
+pub(crate) const MOTORWAY_TAPER_METERS: f64 = 80.0;
 /// 弯道两端各三个控制点中，中间一个和内侧一个离接点的距离占切线长的比例。内侧一个随转角
 /// 的平方减小，使各种转角的最小半径都接近同一切线长的圆弧。
 const OUTER_HANDLE: f64 = 0.15;

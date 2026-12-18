@@ -799,6 +799,24 @@ pub(crate) struct FullJunctionSource<'a> {
     pub welds: &'a [crate::convert::junction::StubWeldRecord],
     pub requests: (&'a RequestBindings, bool),
     pub window_baseline: &'a SourceWindowBaseline<'a>,
+    /// 读回发现有连接新靠近外部车道时，把该车道记在这里。
+    pub near_lanes: &'a mut ReadbackLanes,
+}
+
+/// 读回时发现有连接新靠近的外部车道，和它们在制品中的中心线。选连接时这些车道还没有
+/// 发射，只能按来源折线预估；重选时按这里的中心线核对。
+#[derive(Default)]
+pub(crate) struct ReadbackLanes(BTreeMap<String, Vec<Point>>);
+
+impl ReadbackLanes {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// 按车道在制品中的标识取它的中心线。
+    pub(crate) fn get(&self, lane_id: &str) -> Option<&[Point]> {
+        self.0.get(lane_id).map(Vec::as_slice)
+    }
 }
 
 enum RegenerationScope<'a> {
@@ -808,6 +826,7 @@ enum RegenerationScope<'a> {
         /// 来源已给出先后的机动对。
         protected: ProtectedPairs,
         window_baseline: &'a SourceWindowBaseline<'a>,
+        near_lanes: &'a mut ReadbackLanes,
     },
 }
 
@@ -1178,6 +1197,7 @@ pub(crate) fn compile_full_network(
         welds,
         requests,
         window_baseline,
+        near_lanes,
     } = source;
     validate_complete_replacements(&traffic.maneuver_paths, &plan.replacements)?;
     let yield_pairs = qualify_full_network_source(
@@ -1216,6 +1236,7 @@ pub(crate) fn compile_full_network(
                 traces: &traces,
                 protected,
                 window_baseline,
+                near_lanes,
             },
             replacements: plan.replacements,
             gate_points: plan.gate_points,
@@ -1483,6 +1504,7 @@ fn compile_regenerated(
         traces,
         mut protected,
         window_baseline,
+        near_lanes,
     } = scope
     {
         use crate::convert::routes::compiled::checked_revision_with_spatial;
@@ -1495,7 +1517,17 @@ fn compile_regenerated(
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
         // 占用互斥只认从制品读出的。
         protected.extend(exclusions);
-        junction_interactions::verify(&published, &traffic.maneuver_paths, &protected)?;
+        if let Err(error) =
+            junction_interactions::verify(&published, &traffic.maneuver_paths, &protected)
+        {
+            if let (crate::RejectionCode::ConnectionNearLane, [_, lane]) =
+                (error.rejection().0, error.rejection().1.as_slice())
+                && let Some(points) = junction_interactions::published_lane(&published, lane)
+            {
+                near_lanes.0.entry(lane.clone()).or_insert(points);
+            }
+            return Err(error);
+        }
         window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。

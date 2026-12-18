@@ -9,8 +9,7 @@ use crate::{
     Error, ModelFault, Result,
     output::{
         clearance::Extent,
-        emit::junction_regeneration::JunctionReplacement,
-        geom::junction_curve::ConnectionShape,
+        emit::junction_regeneration::{JunctionReplacement, ReadbackLanes},
         model::{ManeuverPath, Movement},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
@@ -18,7 +17,7 @@ use crate::{
 
 use super::{NormalizedTopology, RequestBindings, requests::RequestBinding};
 use planner::Planner;
-pub(crate) use planner::{CandidateCounts, MissingConnection};
+pub(crate) use planner::{CandidateCounts, MissingConnection, PlannedShape};
 
 pub(crate) struct JunctionInput<'a> {
     /// 按来源环顺序投影到与车道一致的规范坐标。
@@ -52,6 +51,8 @@ pub(super) struct PlanningSource<'a> {
 struct ExternalLane {
     id: String,
     points: Vec<[f64; 3]>,
+    /// 上一次读回发现有连接新靠近它时，它在制品中的中心线。
+    published: Option<Vec<[f64; 3]>>,
     extent: Extent,
 }
 
@@ -70,6 +71,7 @@ impl<'a> PlanningSource<'a> {
                 id: lane.id.clone(),
                 extent: Extent::of(&points),
                 points,
+                published: None,
             });
         }
         Ok(Self {
@@ -88,6 +90,19 @@ impl<'a> PlanningSource<'a> {
                 .map(|edge| edge.id.as_str())
                 .collect(),
         })
+    }
+}
+
+impl PlanningSource<'_> {
+    /// 读回过的外部车道另按它们在制品中的中心线核对。
+    pub(super) fn with_readback(mut self, lanes: &ReadbackLanes) -> Self {
+        for lane in &mut self.external {
+            if let Some(points) = lanes.get(&format!("{SUMO_ID_PREFIX}{}", lane.id)) {
+                lane.extent = Extent::of(lane.points.iter().chain(points));
+                lane.published = Some(points.to_vec());
+            }
+        }
+        self
     }
 }
 
@@ -235,7 +250,7 @@ impl JunctionInput<'_> {
         &self,
         source: &PlanningSource<'_>,
         path_ids: &[&'p str],
-    ) -> Result<BTreeMap<&'p str, std::result::Result<ConnectionShape, MissingConnection>>> {
+    ) -> Result<BTreeMap<&'p str, std::result::Result<PlannedShape, MissingConnection>>> {
         let plan = Planner::new(self, source, path_ids)?.plan();
         let mut rows: BTreeMap<_, _> = plan
             .missing
