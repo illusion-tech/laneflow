@@ -156,6 +156,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 fraction: exit_fraction,
             },
             points,
+            motorway_taper: false,
             sweep_surface: Some(std::array::from_fn(|_| {
                 vec![[-21., -8.], [22., -8.], [22., 11.], [-21., 11.]]
             })),

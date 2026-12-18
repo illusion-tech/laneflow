@@ -68,8 +68,8 @@ pub(crate) struct ConnectionRecord {
     /// 来回拐：从入口车道到出口车道途中各处转角的绝对值之和，减去两条车道方向之差的
     /// 绝对值。单位千分之一度，向上取整。
     pub(super) weave_millidegrees: u32,
-    /// 高速公路出入口的渐变段连同路口内的部分按发布坐标量得的长度，向下取整。只在逐条
-    /// 机动的核查里给出。
+    /// 高速公路出入口的渐变段连同路口内的部分按发布坐标量得的长度，向下取整。其他连接
+    /// 没有这一项。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) taper_length_mm: Option<u32>,
 }

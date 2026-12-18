@@ -28,7 +28,10 @@ use crate::{
             Centerline, LaneEdge, ManeuverGate, ManeuverPath, Movement, SignalControl, Signals,
             SpatialEdge, SpatialPackage, StopLine, TrafficPackage,
         },
-        report::{DesignCurveCheck, Excursion, RegeneratedManeuver, VehicleRecord, VehicleSweep},
+        report::{
+            ConnectionRecord, DesignCurveCheck, Excursion, RegeneratedManeuver, VehicleRecord,
+            VehicleSweep,
+        },
         source_shape::measure_regenerated,
     },
 };
@@ -55,6 +58,8 @@ pub(crate) struct JunctionReplacement {
     pub points: Vec<Point>,
     /// 生成该点列的连续设计曲线的控制点。未知时为空，逐车型的连续检查记为未证。
     pub curves: Vec<[Point; 6]>,
+    /// 高速公路出入口的渐变段，适用 80 m 的长度目标。
+    pub motorway_taper: bool,
     pub sweep_surface: Option<SourceSweepSurface>,
 }
 
@@ -1517,17 +1522,20 @@ fn compile_regenerated(
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
         // 占用互斥只认从制品读出的。
         protected.extend(exclusions);
-        if let Err(error) =
-            junction_interactions::verify(&published, &traffic.maneuver_paths, &protected)
-        {
-            if let (crate::RejectionCode::ConnectionNearLane, [_, lane]) =
-                (error.rejection().0, error.rejection().1.as_slice())
-                && let Some(points) = junction_interactions::published_lane(&published, lane)
-            {
-                near_lanes.0.entry(lane.clone()).or_insert(points);
+        let mut near = Vec::new();
+        let verified = junction_interactions::verify(
+            &published,
+            &traffic.maneuver_paths,
+            &protected,
+            &mut near,
+        );
+        // 这一轮新靠近的车道全部记下，重选时一并核对。
+        for lane in near {
+            if let Some(points) = junction_interactions::published_lane(&published, &lane) {
+                near_lanes.0.entry(lane).or_insert(points);
             }
-            return Err(error);
         }
+        verified?;
         window_baseline.verify(&revision, &cuts)?;
     }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
@@ -2538,14 +2546,17 @@ fn compare_replacements(
             ];
             let source_deviation = measure_regenerated(&source, &published)
                 .map_err(|reason| invalid(ModelFault::RegenerationPlanInconsistent, id, reason))?;
+            let published_length_m = arclength(&published);
+            let shape = ConnectionRecord::from(ConnectionShape::measure(&replacement.points, ends))
+                .with_taper(replacement.motorway_taper.then_some(published_length_m));
             Ok((
                 id.clone(),
                 RegeneratedManeuver {
                     connectors: Vec::new(),
                     source_length_m: arclength(&source),
-                    published_length_m: arclength(&published),
+                    published_length_m,
                     source_deviation,
-                    shape: ConnectionShape::measure(&replacement.points, ends).into(),
+                    shape,
                     vehicles: BTreeMap::new(),
                     nominal_width_mm: 0,
                     nominal_width_sweep: VehicleSweep::default(),
@@ -2863,6 +2874,7 @@ mod tests {
                 fraction: 0.0,
             },
             points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            motorway_taper: false,
             sweep_surface: with_surface
                 .then(|| std::array::from_fn(|_| vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])),
         };
