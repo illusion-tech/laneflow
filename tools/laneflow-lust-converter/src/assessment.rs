@@ -152,7 +152,18 @@ struct ManeuverReport {
     kept_window_lanes: usize,
     /// 连接的最小半径小于目标的机动，按半径从小到大排列。
     below_target_radius: Vec<TightTurn>,
+    /// 取得连接的高速公路出入口渐变段数。
+    motorway_tapers: usize,
+    /// 短于目标长度的高速公路出入口渐变段，按长度从小到大排列。
+    below_target_taper: Vec<ShortTaper>,
     rows: Vec<ManeuverOutcome>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShortTaper {
+    id: String,
+    length_mm: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -241,6 +252,8 @@ impl ManeuverReport {
             clear_groups: survey.groups_where(|row| connected(row) && unremarked(row)),
             kept_window_lanes: survey.window_lanes,
             below_target_radius: Vec::new(),
+            motorway_tapers: 0,
+            below_target_taper: Vec::new(),
             rows: Vec::with_capacity(survey.maneuvers.len()),
         };
         for row in survey.maneuvers {
@@ -252,11 +265,18 @@ impl ManeuverReport {
             }
             let connection = match row.connection {
                 Ok(shape) => {
-                    let record = ConnectionRecord::from(shape);
+                    let record = ConnectionRecord::from(shape.curve).with_taper(shape.taper_m);
                     if let Some(min_radius_mm) = record.below_target_radius() {
                         report.below_target_radius.push(TightTurn {
                             id: row.path_id.clone(),
                             min_radius_mm,
+                        });
+                    }
+                    report.motorway_tapers += usize::from(shape.taper_m.is_some());
+                    if let Some(length_mm) = record.below_target_taper() {
+                        report.below_target_taper.push(ShortTaper {
+                            id: row.path_id.clone(),
+                            length_mm,
                         });
                     }
                     Connection::Planned(record)
@@ -291,6 +311,9 @@ impl ManeuverReport {
         report
             .below_target_radius
             .sort_by(|a, b| (a.min_radius_mm, &a.id).cmp(&(b.min_radius_mm, &b.id)));
+        report
+            .below_target_taper
+            .sort_by(|a, b| (a.length_mm, &a.id).cmp(&(b.length_mm, &b.id)));
         report
     }
 }
@@ -1791,22 +1814,22 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_626, 10_951)
+            (1_626, 10_937)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 114),
+                (RejectionCode::LaneNotEmittable, 120),
                 (RejectionCode::LaneChangeWindowChanged, 58),
-                (RejectionCode::ConnectionWeave, 47),
                 (RejectionCode::OccupancyAtSignal, 45),
-                (RejectionCode::ConnectionMissing, 29),
-                (RejectionCode::ConflictPassage, 26),
-                (RejectionCode::ConnectionNearLane, 12),
+                (RejectionCode::ConnectionWeave, 44),
+                (RejectionCode::ConnectionMissing, 27),
+                (RejectionCode::ConflictPassage, 25),
+                (RejectionCode::ConnectionNearLane, 11),
                 (RejectionCode::InteractionUnproven, 11),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionPrecondition, 7),
-                (RejectionCode::GateStorage, 4),
+                (RejectionCode::GateStorage, 5),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
                 (RejectionCode::CompilerRejected, 2),
                 (RejectionCode::RoadEditingSource, 1),
@@ -1816,10 +1839,10 @@ mod tests {
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
         let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
-        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_972));
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_979));
         assert_eq!(
             maneuvers.without_connection,
-            BTreeMap::from([("attachment", 2), ("candidates", 124)])
+            BTreeMap::from([("attachment", 2), ("candidates", 117)])
         );
         // 取不到 6 m 半径的机动照常转换，逐条列出，最急的在前。
         let tightest = &maneuvers.below_target_radius[0];
@@ -1829,8 +1852,28 @@ mod tests {
                 tightest.id.as_str(),
                 tightest.min_radius_mm
             ),
-            (1_321, "sumo:-6114:-32742#5_0-to--30422_0::-6114_6_0", 1_356)
+            (1_305, "sumo:-6114:-32742#5_0-to--30422_0::-6114_6_0", 1_356)
         );
+        // 取得连接的高速公路出入口渐变段都达到 80 m，包括 `-31622#4-AddedOnRampNode` 上
+        // 两条并排的车道：它们在两端各占约 39.5 m 的接点上取得连接。
+        assert_eq!(
+            (
+                maneuvers.motorway_tapers,
+                maneuvers.below_target_taper.as_slice()
+            ),
+            (77, [].as_slice())
+        );
+        let ramp = "sumo:-31622#4-AddedOnRampNode:";
+        let lengths: Vec<_> = maneuvers
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with(ramp))
+            .filter_map(|row| match row.connection {
+                Connection::Planned(record) => record.taper_length_mm(),
+                Connection::Missing { .. } => None,
+            })
+            .collect();
+        assert_eq!(lengths, [82_051, 82_049]);
         let findings = [
             (RejectionCode::SourceYieldWithoutPlan, 6_065),
             (RejectionCode::SourceContinuation, 1_686),
@@ -1844,7 +1887,7 @@ mod tests {
         assert_eq!(maneuvers.source_control_findings.len(), findings.len());
         assert_eq!(
             (maneuvers.without_source_control_findings, maneuvers.clear),
-            (7_888, 7_830)
+            (7_888, 7_831)
         );
         assert_eq!(
             (
@@ -1852,7 +1895,7 @@ mod tests {
                 maneuvers.groups_without_source_control_findings,
                 maneuvers.clear_groups
             ),
-            (1_904, 183, 176)
+            (1_910, 183, 176)
         );
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
@@ -1934,7 +1977,7 @@ mod tests {
                 report.kept_window_lanes,
                 report.without_connection["attachment"]
             ),
-            (14_098, 13_570, 1_663, 178, 2)
+            (14_098, 13_577, 1_670, 178, 2)
         );
     }
 

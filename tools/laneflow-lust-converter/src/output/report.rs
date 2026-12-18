@@ -11,7 +11,7 @@ use crate::{
     },
     output::{
         digest::sha256_digest,
-        geom::junction_curve::{ConnectionShape, TARGET_RADIUS_METERS},
+        geom::junction_curve::{ConnectionShape, MOTORWAY_TAPER_METERS, TARGET_RADIUS_METERS},
         json_bytes,
     },
     source::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG},
@@ -65,9 +65,13 @@ pub(crate) struct ConnectionRecord {
     /// 约 1 m 长度内的平均转弯半径的最小值，向下取整。超过 1 km 时按直线省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) min_radius_mm: Option<u32>,
-    /// 来回拐：中心线各处转角的绝对值之和，减去首尾方向之差的绝对值。单位千分之一度，
-    /// 向上取整。
+    /// 来回拐：从入口车道到出口车道途中各处转角的绝对值之和，减去两条车道方向之差的
+    /// 绝对值。单位千分之一度，向上取整。
     pub(super) weave_millidegrees: u32,
+    /// 高速公路出入口的渐变段连同路口内的部分按发布坐标量得的长度，向下取整。只在逐条
+    /// 机动的核查里给出。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) taper_length_mm: Option<u32>,
 }
 
 impl From<ConnectionShape> for ConnectionRecord {
@@ -76,11 +80,30 @@ impl From<ConnectionShape> for ConnectionRecord {
             min_radius_mm: (shape.min_radius_m < 1_000.0)
                 .then_some((shape.min_radius_m * 1_000.0) as u32),
             weave_millidegrees: (shape.weave_rad.to_degrees() * 1_000.0 - 1e-6).ceil() as u32,
+            taper_length_mm: None,
         }
     }
 }
 
 impl ConnectionRecord {
+    pub(crate) fn with_taper(self, metres: Option<f64>) -> Self {
+        Self {
+            taper_length_mm: metres.map(|metres| (metres * 1_000.0) as u32),
+            ..self
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn taper_length_mm(self) -> Option<u32> {
+        self.taper_length_mm
+    }
+
+    /// 渐变段短于目标时给出它的长度。
+    pub(crate) fn below_target_taper(self) -> Option<u32> {
+        self.taper_length_mm
+            .filter(|&length| f64::from(length) < MOTORWAY_TAPER_METERS * 1_000.0)
+    }
+
     /// 最小半径小于目标时给出它。
     pub(crate) fn below_target_radius(self) -> Option<u32> {
         self.min_radius_mm

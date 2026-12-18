@@ -207,6 +207,12 @@ impl<'a> InteractionTrace<'a> {
     }
 }
 
+/// 一条外部车道在制品中的中心线。
+pub(super) fn published_lane(traces: &trace::InteractionTraces, id: &str) -> Option<Vec<Point>> {
+    let lane = traces.externals.get(id)?;
+    Some(TraceGeometry::new(id, &lane.published).ok()?.points)
+}
+
 /// 按来源关系分三类核对读回的空间关系：
 ///
 /// - 外部车道之间比较路幅接触，既有接触不得加深或外扩，也不得新增接触；

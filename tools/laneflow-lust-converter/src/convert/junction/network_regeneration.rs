@@ -11,7 +11,7 @@ use crate::{
     Error, ModelFault, Result,
     output::{
         emit::junction_regeneration::{
-            FullJunctionRegeneration, JunctionReplacement, JunctionTrialSource,
+            FullJunctionRegeneration, JunctionReplacement, JunctionTrialSource, ReadbackLanes,
             SourceWindowBaseline, overlapping_attachments, qualify_full_network_source,
         },
         model::{Signals, SpatialPackage, TrafficPackage},
@@ -38,6 +38,7 @@ impl NetworkRegenerationSource<'_> {
         &self,
         direction: GeometryDirectionProfile,
         original: (&'a TrafficPackage, &SpatialPackage),
+        readback: &ReadbackLanes,
     ) -> Result<(FullJunctionRegeneration<'static>, SourceWindowBaseline<'a>)> {
         let scope = self.scope()?;
         let obligations = qualify_full_network_source(
@@ -69,7 +70,7 @@ impl NetworkRegenerationSource<'_> {
         let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
         let mut extents = baseline.required_extents();
         let sites = self.departure_arrival_sites(&scope)?;
-        let source = PlanningSource::new(self.network, direction, &sites)?;
+        let source = PlanningSource::new(self.network, direction, &sites)?.with_readback(readback);
         let plan_owner = |owner: &str, windows: &BTreeMap<&str, [f64; 2]>| {
             let mut input = self.owner_input(&scope, owner)?;
             input.keep_source_windows(windows);

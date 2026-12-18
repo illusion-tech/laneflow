@@ -29,7 +29,7 @@ use crate::{
             LaneCuts, compile_with_arrivals,
             junction_regeneration::{
                 FullJunctionSource, JunctionSplice, JunctionTrial, JunctionTrialSource,
-                compile_full_network,
+                ReadbackLanes, compile_full_network,
             },
         },
         geom::ReportSource,
@@ -706,6 +706,9 @@ fn source_packages(
     })
 }
 
+/// 读回发现有连接新靠近外部车道后，重选连接的次数上限。
+const NEAR_LANE_RESELECTIONS: usize = 2;
+
 fn convert_network_packages_inner(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
@@ -762,22 +765,31 @@ fn convert_network_packages_inner(
             signals: &traffic.signals,
             source,
         };
-        let (plan, window_baseline) =
-            planner.plan(options.direction_profile, (&traffic, &spatial))?;
-        let (artifacts, cuts, splice) = compile_full_network(
-            plan,
-            &traffic,
-            &spatial,
-            &internal_lanes,
-            FullJunctionSource {
-                trial_source: source,
-                network,
-                welds: &stub_weld_records,
-                requests: (requests, enable_shape),
-                window_baseline: &window_baseline,
-            },
-            options.direction_profile,
-        )?;
+        // 读回发现有连接新靠近外部车道时，按该车道在制品中的中心线重选连接。
+        let mut near_lanes = ReadbackLanes::default();
+        let (artifacts, cuts, splice) = loop {
+            let (plan, window_baseline) =
+                planner.plan(options.direction_profile, (&traffic, &spatial), &near_lanes)?;
+            let known = near_lanes.len();
+            let compiled = compile_full_network(
+                plan,
+                &traffic,
+                &spatial,
+                &internal_lanes,
+                FullJunctionSource {
+                    trial_source: source,
+                    network,
+                    welds: &stub_weld_records,
+                    requests: (requests, enable_shape),
+                    window_baseline: &window_baseline,
+                    near_lanes: &mut near_lanes,
+                },
+                options.direction_profile,
+            );
+            if compiled.is_ok() || near_lanes.len() == known || known == NEAR_LANE_RESELECTIONS {
+                break compiled?;
+            }
+        };
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
     if let Some((_, trial)) = trial {
@@ -1153,6 +1165,64 @@ mod policy_gate_tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_connection_is_reselected_when_a_shaped_lane_comes_too_close() {
+        // 选连接时车道 N 还没有发射，按来源折线与首选的连接相距 2.5035 m。N 的折点倒圆后，
+        // 制品里两者只相距 2.4942 m。按 N 在制品中的中心线重选后取到另一条连接。
+        let xml = r#"<net>
+              <location netOffset="0,0" convBoundary="-7000,-6000,7000,6000"/>
+              <edge id="W" from="w" to="J" type="highway.secondary"><lane id="W_0" index="0" length="20" speed="5" shape="4968,5000 4988,5000"/></edge>
+              <edge id="E" from="J" to="e" type="highway.secondary"><lane id="E_0" index="0" length="20" speed="5" shape="5000,5012 5000,5032"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="19.3137" speed="5" shape="4988,5000 4992,5000 5000,5008 5000,5012"/></edge>
+              <edge id="N" from="a" to="b"><lane id="N_0" index="0" length="4.2441" speed="5" shape="4997.292,4999.708 4998.832,5001.168 5000.292,5002.708"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="a" type="dead_end" intLanes=""/>
+              <junction id="b" type="dead_end" intLanes=""/>
+              <junction id="J" type="priority" intLanes=":J_0_0" shape="4987,4999 5001,4999 5001,5013 4999,5013 4987,5001">
+                <request index="0" response="0" foes="0" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+              <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+            </net>"#;
+        let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap()
+        .rows()[..1]
+            .to_vec();
+        profiles[0].geometry = Some(
+            laneflow_compiler::RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 1.8,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        let (artifacts, _, _) = convert_network_packages(
+            &crate::sumo::parse_sumo_network_xml(xml).unwrap(),
+            &[],
+            &profiles,
+            &TopologyConvertOptions {
+                regenerate_junction_geometry: true,
+                direction_profile: laneflow_compiler::GeometryDirectionProfile::Compact5Deg,
+                ..TopologyConvertOptions::default()
+            },
+            ReportSource::unverified_unknown(),
+            &Arrivals::default(),
+        )
+        .expect("another connection keeps clear of the shaped lane");
+        let record =
+            serde_json::to_value(artifacts.junction_regeneration.values().next().unwrap()).unwrap();
+        assert!(record["minRadiusMm"].as_u64().unwrap() >= 6_000, "{record}");
     }
 
     #[test]
