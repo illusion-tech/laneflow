@@ -2,11 +2,12 @@
 //!
 //! 分级只回答一个问题：这次改动是否只由可收窄的追加构成。可收窄的
 //! 追加只改变改动包自己的构建——新增非默认 feature（只引用既有的 feature
-//! 与依赖，不带来新的依赖声明，也不与可选依赖的隐式 feature 同名）、新增
-//! 测试 / 示例 / 基准目标（不顶替基线里已有的目标，含 Cargo 自动发现的）、
-//! 白名单内的包元数据键。既有键的任何改动或删除、首次出现的 `default`、
-//! 依赖声明、`[lib]`、二进制目标，以及解析不清的情况，一律判全量。允许
-//! 哪些键是注册表数据。
+//! 与依赖，不带来新的依赖声明；不与可选依赖同名，也不首次用 `dep:x` 引用
+//! 可选依赖，那会让 Cargo 不再生成它的隐式 feature）、新增测试 / 示例 /
+//! 基准目标（不顶替基线里已有的目标，含 Cargo 自动发现的）、白名单内的
+//! 包元数据键。既有键的任何改动或删除、首次出现的 `default`、依赖声明、
+//! `[lib]`、二进制目标，以及解析不清的情况，一律判全量。允许哪些键是
+//! 注册表数据。
 //!
 //! 判定只看结构：基线清单必须原样包含在候选清单里，数组只允许在末尾追加。
 //! 新增的叶子再逐个对照可收窄的范围。写法差异（行内表与标准表、键的
@@ -65,6 +66,17 @@ pub(super) fn grade(
             Ok(note) => notes.push(note),
             Err(reason) => return ManifestGrade::Full(reason),
         }
+    }
+    // 基线里的隐式 feature 一个都不能少。追加的内容里能让它消失的只有一种
+    // 写法还没被上面拦下：新 feature 首次用 `dep:x` 引用某个可选依赖。
+    // （同名的新 feature 在 `new_feature` 里判全量。）
+    if let Some(name) = implicit_features(&old)
+        .difference(&implicit_features(&new))
+        .next()
+    {
+        return ManifestGrade::Full(format!(
+            "基线里的隐式 feature `{name}` 在候选清单里消失了：features 表里新增了对它的 `dep:{name}` 引用，依赖方的 `{name}/…` 引用与已有目标的 `required-features` 随之失效"
+        ));
     }
     ManifestGrade::Narrowable(notes)
 }
@@ -173,9 +185,7 @@ fn declared_dependencies(manifest: &Table) -> BTreeSet<String> {
         .collect()
 }
 
-/// 可选依赖的键名。Cargo 为每个可选依赖生成同名隐式 feature（清单里出现
-/// `dep:` 时不生成）；新 feature 与它同名就改写了依赖方已经在启用的
-/// feature，不再只是改动包自己的构建。
+/// 可选依赖的键名。
 fn optional_dependencies(manifest: &Table) -> BTreeSet<String> {
     dependency_tables(manifest)
         .into_iter()
@@ -188,6 +198,29 @@ fn optional_dependencies(manifest: &Table) -> BTreeSet<String> {
                 == Some(true)
         })
         .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Cargo 会为清单生成的隐式 feature：每个可选依赖一个同名的，除非已有同名
+/// 的显式 feature，或 features 表里任何地方用 `dep:x` 引用过它。`x?/f` 这类
+/// 弱引用不算。两版清单的这一集合要一样多：少一个，依赖方的 `x/…` 引用与
+/// 已有目标的 `required-features` 就失效了， Cargo 会跳过那些目标。
+fn implicit_features(manifest: &Table) -> BTreeSet<String> {
+    let empty = Table::new();
+    let features = manifest
+        .get("features")
+        .and_then(Value::as_table)
+        .unwrap_or(&empty);
+    let referenced: BTreeSet<&str> = features
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|item| item.strip_prefix("dep:"))
+        .collect();
+    optional_dependencies(manifest)
+        .into_iter()
+        .filter(|name| !features.contains_key(name) && !referenced.contains(name.as_str()))
         .collect()
 }
 
@@ -238,15 +271,16 @@ fn classify_addition(
 ) -> Result<String, String> {
     // 既有的 feature 与 `default` 都没动（动了在 `retain_old` 已判全量），
     // 所以落到 `features` 下的新增键一定是新 feature，也不会被默认启用——
-    // 首次出现的 `default` 除外。同名的隐式 feature 也除外：那等于改写
-    // 依赖方已经在启用的 feature。两种情况都会波及闭包之外共享依赖的包。
+    // 首次出现的 `default` 除外。与可选依赖同名也除外：基线里有隐式 feature 时
+    // 等于改写依赖方已经在启用的 feature；没有时本可收窄，保守起见一律全量。
+    // 这些都会波及闭包之外共享依赖的包。
     let new_feature = |old: &Table, name: &str, value: &Value| -> Result<String, String> {
         if name == "default" {
             return Err("新增了 `features.default`".to_owned());
         }
         if optional_dependencies(old).contains(name) {
             return Err(format!(
-                "新增的 feature `{name}` 与既有可选依赖的隐式 feature 同名"
+                "新增的 feature `{name}` 与既有可选依赖同名：基线里有隐式 feature 时等于改写依赖方可能已在启用的 feature"
             ));
         }
         // 基线里已有目标的 required-features 引用着这个名字（悬空引用）：新
@@ -425,7 +459,8 @@ fn check_new_target(
         .iter()
         .find(|(allowed, _)| *allowed == kind)
         .ok_or_else(|| format!("的种类 `{kind}` 不在可收窄的范围里"))?;
-    let flag = format!("auto{kind}s");
+    // 自动发现开关按目录名拼：autotests、autoexamples、autobenches。
+    let flag = format!("auto{directory}");
     let autodiscover = old
         .get("package")
         .and_then(|package| package.get(&flag))
@@ -575,7 +610,7 @@ unsafe_code = "allow"
         around(base, head, &[], Ok("2024"))
     }
 
-    fn reason(graded: ManifestGrade) -> String {
+    fn full_reason(graded: ManifestGrade) -> String {
         match graded {
             ManifestGrade::Full(reason) => reason,
             ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
@@ -655,15 +690,105 @@ unsafe_code = "allow"
             ManifestGrade::Full(reason) => assert_eq!(reason, "新增了 `features.default`"),
             ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
         }
-        // stats_alloc 是既有的可选依赖：新 feature 与它的隐式 feature 同名，
-        // 依赖方清单里写着的 `x/stats_alloc` 会连带启用别的东西。
-        full(
-            BASE.replace(
-                "[features]\n",
-                "[features]\nstats_alloc = [\"laneflow-runtime/execution-evidence\"]\n",
-            ),
-            "隐式 feature 同名",
+        // 与可选依赖同名的新 feature 一律全量。基线里有隐式 feature 时（features
+        // 表没有用 `dep:` 引用过它）等于改写它：依赖方清单里写着的
+        // `x/stats_alloc` 会连带启用别的东西。
+        let implicit = BASE.replace("\"dep:stats_alloc\"", "\"stats_alloc\"");
+        assert_ne!(implicit, BASE);
+        assert!(!implicit.contains("dep:"), "{implicit}");
+        let head = implicit.replace(
+            "[features]\n",
+            "[features]\nstats_alloc = [\"laneflow-runtime/execution-evidence\"]\n",
         );
+        let why = full_reason(around(&implicit, &head, &[], Ok("2024")));
+        assert!(why.contains("与既有可选依赖同名"), "{why}");
+        // 已被 `dep:` 引用过、没有隐式 feature 的可选依赖，起同名也保守判全量。
+        let head = BASE.replace(
+            "[features]\n",
+            "[features]\nstats_alloc = [\"laneflow-runtime/execution-evidence\"]\n",
+        );
+        let why = full_reason(around(BASE, &head, &[], Ok("2024")));
+        assert!(why.contains("与既有可选依赖同名"), "{why}");
+    }
+
+    /// 评审给的反例：可选依赖在基线里有隐式 feature，已有目标的
+    /// required-features 引用它。新 feature 首次写入 `dep:x`，Cargo 就不再
+    /// 生成这个隐式 feature，那个目标即使没启用新 feature 也会被跳过。
+    #[test]
+    fn dep_reference_that_retires_an_implicit_feature_stays_full() {
+        let leaf = "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nserde = { version = \"1\", optional = true }\n\n[[test]]\nname = \"roundtrip\"\nrequired-features = [\"serde\"]\n\n[features]\ndefault = [\"serde/derive\"]\n";
+        let head = leaf.replace("[features]\n", "[features]\njson = [\"dep:serde\"]\n");
+        let reason = full_reason(around(leaf, &head, &[], Ok("2024")));
+        assert!(
+            reason.contains("隐式 feature `serde` 在候选清单里消失了"),
+            "{reason}"
+        );
+        // features 表是这次才出现的：逐个元素核对过之后同样要查隐式 feature。
+        let bare = leaf.replace("[features]\ndefault = [\"serde/derive\"]\n", "");
+        assert!(!bare.contains("[features]"), "{bare}");
+        let head = bare.to_owned() + "\n[features]\njson = [\"dep:serde\"]\n";
+        let reason = full_reason(around(&bare, &head, &[], Ok("2024")));
+        assert!(reason.contains("隐式 feature `serde`"), "{reason}");
+        // 基线里的弱引用 `serde?/…` 不取消隐式 feature，挡不住这次消失。
+        let weak = leaf.replace(
+            "default = [\"serde/derive\"]\n",
+            "default = [\"serde/derive\"]\ncheap = [\"serde?/alloc\"]\n",
+        );
+        let head = weak.replace("[features]\n", "[features]\njson = [\"dep:serde\"]\n");
+        let reason = full_reason(around(&weak, &head, &[], Ok("2024")));
+        assert!(reason.contains("隐式 feature `serde`"), "{reason}");
+        // 对照：基线里已经用过 `dep:serde`，隐式 feature 本来就不存在，再引用
+        // 一次、或追加一个不同名的 feature，都不改变什么。
+        let used = leaf.replace(
+            "default = [\"serde/derive\"]\n",
+            "default = [\"serde/derive\"]\nfast = [\"dep:serde\"]\n",
+        );
+        let head = used.replace("[features]\n", "[features]\njson = [\"dep:serde\"]\n");
+        assert_eq!(
+            around(&used, &head, &[], Ok("2024")),
+            ManifestGrade::Narrowable(vec!["新增非默认 feature `json`".to_owned()])
+        );
+        let head = used.replace("[features]\n", "[features]\nyaml = [\"serde/derive\"]\n");
+        assert_eq!(
+            around(&used, &head, &[], Ok("2024")),
+            ManifestGrade::Narrowable(vec!["新增非默认 feature `yaml`".to_owned()])
+        );
+    }
+
+    /// 三种目标的自动发现开关：autotests、autoexamples、autobenches。开关名
+    /// 按目录名拼，拼错会把关掉自动发现的新目标误报成顶替已有目标。
+    #[test]
+    fn autodiscovery_switches_are_read_for_every_target_kind() {
+        let files: &[(&str, &[&str])] = &[
+            ("tests", &["tests/adapter.rs"]),
+            ("examples", &["examples/demo.rs"]),
+            ("benches", &["benches/speed.rs"]),
+        ];
+        for (kind, flag, name, path) in [
+            ("test", "autotests", "adapter", "tests/adapter.rs"),
+            ("example", "autoexamples", "demo", "examples/demo.rs"),
+            ("bench", "autobenches", "speed", "benches/speed.rs"),
+        ] {
+            let declared = format!("[[{kind}]]\nname = \"{name}\"\npath = \"{path}\"\n");
+            // 基线关掉了自动发现：显式声明顶替不了谁。
+            let off = format!(
+                "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{flag} = false\n"
+            );
+            assert_eq!(
+                around(&off, &format!("{off}{declared}"), files, Ok("2024")),
+                ManifestGrade::Narrowable(vec![format!("新增{kind}目标 `{name}`")]),
+                "{kind}：基线关掉了自动发现"
+            );
+            // 开关显式打开：同名同路径的显式目标顶替自动发现的那个。
+            let on = format!(
+                "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{flag} = true\n"
+            );
+            let reason = full_reason(around(&on, &format!("{on}{declared}"), files, Ok("2024")));
+            assert!(
+                reason.contains(&format!("自动发现的 `{kind}` 目标 `{name}`")),
+                "{kind}：{reason}"
+            );
+        }
     }
 
     /// 基线里已有目标的 required-features 悬空引用着某个名字（Cargo 只警告）：
@@ -676,7 +801,7 @@ unsafe_code = "allow"
         );
         assert_ne!(gated, BASE);
         let head = gated.replace("[features]\n", "[features]\nflag = [\"std\"]\n");
-        let reason = reason(around(&gated, &head, &[], Ok("2024")));
+        let reason = full_reason(around(&gated, &head, &[], Ok("2024")));
         assert!(
             reason.contains("required-features 已经引用的名字"),
             "{reason}"
@@ -728,12 +853,14 @@ unsafe_code = "allow"
             "未列入白名单的键 `crate-type`",
         );
         // 原先没有 features 表：新 feature 只能引用既有依赖，彼此不能引用。
+        // 这份基线里 stats_alloc 有隐式 feature，新 feature 只能引用依赖的某个
+        // feature；写 `dep:stats_alloc` 会让隐式 feature 消失，见下。
         let without_features = BASE.replace(
             "[features]\ndefault = [\"std\"]\nstd = []\nallocation = [\"dep:stats_alloc\", \"laneflow-runtime/execution-evidence\"]\n",
             "",
         );
         assert!(!without_features.contains("features"), "{without_features}");
-        let added = "\n[features]\ncosts = [\"dep:stats_alloc\"]\n";
+        let added = "\n[features]\ncosts = [\"laneflow-runtime/execution-evidence\"]\n";
         let head = without_features.clone() + added;
         assert_eq!(
             grade(&without_features, &head),
@@ -744,6 +871,12 @@ unsafe_code = "allow"
             ManifestGrade::Full(reason) => assert!(reason.contains("引用了 `costs`"), "{reason}"),
             ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
         }
+        let head = without_features.clone() + "\n[features]\ncosts = [\"dep:stats_alloc\"]\n";
+        let why = full_reason(around(&without_features, &head, &[], Ok("2024")));
+        assert!(
+            why.contains("隐式 feature `stats_alloc` 在候选清单里消失了"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -844,7 +977,7 @@ unsafe_code = "allow"
             ),
         ] {
             let graded = around(URBAN, &appended(table), URBAN_FILES, Ok("2024"));
-            let reason = reason(graded);
+            let reason = full_reason(graded);
             assert!(reason.contains(expected), "{table}：{reason}");
         }
         // 真正的新目标照旧可收窄（#1481 的形态：`src/` 下的测试入口）。
@@ -887,7 +1020,7 @@ unsafe_code = "allow"
         // 没写 edition（Cargo 按 2015 算），或写了 2015。
         for base in [bare, &format!("{bare}edition = \"2015\"\n")] {
             let graded = around(base, &append(base), files, Ok("2024"));
-            let reason = reason(graded);
+            let reason = full_reason(graded);
             assert!(reason.contains("2015 edition"), "{base}：{reason}");
         }
         // 显式打开自动发现，或基线里已有显式声明的目标：其余自动发现的本来
@@ -912,9 +1045,9 @@ unsafe_code = "allow"
             ManifestGrade::Narrowable(vec!["新增test目标 `new`".to_owned()])
         );
         let graded = around(&inherit, &append(&inherit), files, Ok("2015"));
-        assert!(reason(graded).contains("2015 edition"));
+        assert!(full_reason(graded).contains("2015 edition"));
         let graded = around(&inherit, &append(&inherit), files, Err("没有差异基线"));
-        assert!(reason(graded).contains("没有差异基线"));
+        assert!(full_reason(graded).contains("没有差异基线"));
         // 目录清单读不到：说不清就全量。
         let list = |_directory: &str| Err::<BTreeSet<String>, String>("没有差异基线".to_owned());
         let edition = || Ok::<Option<String>, String>(Some("2024".to_owned()));
@@ -927,7 +1060,7 @@ unsafe_code = "allow"
                 workspace_edition: &edition,
             },
         );
-        let reason = reason(graded);
+        let reason = full_reason(graded);
         assert!(reason.contains("基线目录清单读不到"), "{reason}");
         assert!(reason.contains("没有差异基线"), "{reason}");
     }

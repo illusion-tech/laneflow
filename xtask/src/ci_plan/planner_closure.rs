@@ -28,6 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
+use syn::parse::Parser;
 use syn::visit::Visit;
 
 use super::{UNPARSED_INCLUDE, collect_file_inputs, glob_match};
@@ -383,9 +384,9 @@ impl<'a> References<'a> {
     }
 
     /// 宏实参或属性列表的 token 流 syn 不解析，在 token 层补查三样：
-    /// `extern crate`、以 `crate` / `super` 开头的整条路径、字符串形式的
-    /// 路径属性。
-    fn note_tokens(&mut self, tokens: &proc_macro2::TokenStream) {
+    /// `extern crate`、以 `crate` / `super` 开头的整条路径、Serde 属性里写成
+    /// 字符串的路径。`attribute` 是所在属性的路径，宏实参没有。
+    fn note_tokens(&mut self, tokens: &proc_macro2::TokenStream, attribute: Option<&syn::Path>) {
         if has_extern_crate(tokens) {
             self.problems.push(
                 "声明了 `extern crate`：改名的 crate 路径不经过 `crate::`，本检查看不到".to_owned(),
@@ -393,7 +394,11 @@ impl<'a> References<'a> {
         }
         let mut paths = Vec::new();
         rooted_paths_in_tokens(tokens, &mut paths);
-        rooted_paths_in_string_values(tokens, &mut paths);
+        if attribute.is_some_and(|path| path.is_ident("serde")) {
+            serde_argument_paths(tokens, &mut paths);
+        } else {
+            rooted_paths_in_serde(tokens, &mut paths);
+        }
         for segments in paths {
             self.note(&segments);
         }
@@ -470,7 +475,7 @@ impl<'ast> Visit<'ast> for References<'_> {
             self.problems
                 .push("`include!` 引入的源码不在本检查的约定里".to_owned());
         }
-        self.note_tokens(&macro_item.tokens);
+        self.note_tokens(&macro_item.tokens, None);
     }
 
     fn visit_meta_list(&mut self, meta: &'ast syn::MetaList) {
@@ -478,7 +483,7 @@ impl<'ast> Visit<'ast> for References<'_> {
             self.problems
                 .push("`include!` 引入的源码不在本检查的约定里".to_owned());
         }
-        self.note_tokens(&meta.tokens);
+        self.note_tokens(&meta.tokens, Some(&meta.path));
         syn::visit::visit_meta_list(self, meta);
     }
 }
@@ -587,9 +592,9 @@ fn rooted_paths_in_tokens(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec
 
 /// Serde 把这些属性的字符串值当路径用：函数（`deserialize_with`、
 /// `serialize_with`、`with` 指向的模块、带值的 `default`、
-/// `skip_serializing_if`）、类型（`from`、`into`、`try_from`、`remote`），以及
-/// 含路径的约束串（`bound`）。过程宏拿到的字符串 syn 不解析；其中以
-/// `crate` / `super` 开头的路径与写在代码里的一样是依赖。
+/// `skip_serializing_if`、远程派生的 `getter`）、类型（`from`、`into`、
+/// `try_from`、`try_into`、`remote`），以及含路径的约束串（`bound`）。
+/// 其中以 `crate` / `super` 开头的路径与写在代码里的一样是依赖。
 const PATH_VALUED_ATTRIBUTES: &[&str] = &[
     "deserialize_with",
     "serialize_with",
@@ -599,40 +604,110 @@ const PATH_VALUED_ATTRIBUTES: &[&str] = &[
     "from",
     "into",
     "try_from",
+    "try_into",
     "remote",
     "crate",
     "bound",
+    "getter",
 ];
 
-/// token 流里形如 `<路径属性> = "字符串"` 的值，把字符串按 Rust 记号读出
-/// 后收集其中以 `crate` / `super` 开头的路径，递归进各个分组。字符串读不成
-/// 记号时跳过：路径总能读成记号，读不成的东西不是路径。
-fn rooted_paths_in_string_values(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec<String>>) {
+/// token 流里的 `serde(…)`：`cfg_attr` 转发出来的，或写在宏实参里的
+/// `#[serde(…)]`。只认名字是 `serde` 的属性，别的属性与宏实参里的
+/// `键 = 字符串` 不在此列（`format!("{from}", from = "crate::helper")` 只是
+/// 文字）。递归进各个分组。
+fn rooted_paths_in_serde(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec<String>>) {
     let tokens: Vec<proc_macro2::TokenTree> = tokens.clone().into_iter().collect();
-    for triple in tokens.windows(3) {
-        let (
-            proc_macro2::TokenTree::Ident(key),
-            proc_macro2::TokenTree::Punct(equal),
-            proc_macro2::TokenTree::Literal(literal),
-        ) = (&triple[0], &triple[1], &triple[2])
-        else {
-            continue;
-        };
-        if equal.as_char() != '=' || !PATH_VALUED_ATTRIBUTES.iter().any(|name| key == *name) {
-            continue;
-        }
-        let value = match syn::parse_str::<syn::Lit>(&literal.to_string()) {
-            Ok(syn::Lit::Str(text)) => text.value(),
-            _ => continue,
-        };
-        if let Ok(stream) = value.parse::<proc_macro2::TokenStream>() {
-            rooted_paths_in_tokens(&stream, paths);
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            proc_macro2::TokenTree::Group(group) => {
+                rooted_paths_in_serde(&group.stream(), paths);
+            }
+            proc_macro2::TokenTree::Ident(ident) if *ident == "serde" => {
+                if let Some(proc_macro2::TokenTree::Group(group)) = tokens.get(index + 1)
+                    && group.delimiter() == proc_macro2::Delimiter::Parenthesis
+                {
+                    serde_argument_paths(&group.stream(), paths);
+                }
+            }
+            _ => {}
         }
     }
-    for token in &tokens {
-        if let proc_macro2::TokenTree::Group(group) = token {
-            rooted_paths_in_string_values(&group.stream(), paths);
+}
+
+/// `serde(…)` 的实参按属性元数据解析。`键 = "字符串"` 只取键在
+/// [`PATH_VALUED_ATTRIBUTES`] 里的；`bound(deserialize = "…", serialize = "…")`
+/// 是分方向的约束，两个都取；`rename(deserialize = "…")` 是普通名字，不取。
+/// 实参解析不了时，里面的每个字符串都按可能的路径收。
+fn serde_argument_paths(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec<String>>) {
+    type Arguments = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
+    let Ok(arguments) = Arguments::parse_terminated.parse2(tokens.clone()) else {
+        return every_string_path(tokens, paths);
+    };
+    for argument in &arguments {
+        match argument {
+            syn::Meta::NameValue(pair) => {
+                if pair
+                    .path
+                    .get_ident()
+                    .is_some_and(|key| PATH_VALUED_ATTRIBUTES.iter().any(|name| key == *name))
+                    && let Some(text) = string_literal(&pair.value)
+                {
+                    paths_from_string(&text.value(), paths);
+                }
+            }
+            syn::Meta::List(list) if list.path.is_ident("bound") => {
+                match list.parse_args_with(Arguments::parse_terminated) {
+                    Ok(parts) => {
+                        for part in &parts {
+                            if let syn::Meta::NameValue(pair) = part
+                                && let Some(text) = string_literal(&pair.value)
+                            {
+                                paths_from_string(&text.value(), paths);
+                            }
+                        }
+                    }
+                    Err(_) => every_string_path(&list.tokens, paths),
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+/// 表达式里的字符串字面量。
+fn string_literal(expression: &syn::Expr) -> Option<syn::LitStr> {
+    match expression {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(text),
+            ..
+        }) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// token 流里的每个字符串字面量都按可能的路径收，递归进各个分组。分不清
+/// 哪个是路径时用，宁可误报。
+fn every_string_path(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec<String>>) {
+    for token in tokens.clone() {
+        match token {
+            proc_macro2::TokenTree::Group(group) => {
+                every_string_path(&group.stream(), paths);
+            }
+            proc_macro2::TokenTree::Literal(literal) => {
+                if let Ok(syn::Lit::Str(text)) = syn::parse_str::<syn::Lit>(&literal.to_string()) {
+                    paths_from_string(&text.value(), paths);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 字符串按 Rust 记号读出后收集其中以 `crate` / `super` 开头的路径。读不成
+/// 记号时跳过：路径总能读成记号，读不成的东西不是路径。
+fn paths_from_string(value: &str, paths: &mut Vec<Vec<String>>) {
+    if let Ok(stream) = value.parse::<proc_macro2::TokenStream>() {
+        rooted_paths_in_tokens(&stream, paths);
     }
 }
 
@@ -1055,50 +1130,64 @@ mod tests {
     #[test]
     fn paths_written_as_attribute_strings_count_as_references() {
         // Serde 把这些属性的字符串值当路径用，路径指向的模块同样是依赖。
-        let with_field = |attribute: &str| {
+        // 容器属性写在 struct 前，字段属性写在字段前。
+        let rule = |container: &str, field: &str| {
             format!(
-                "#[derive(serde::Deserialize)]\nstruct Rule {{\n    {attribute}\n    paths: Vec<String>,\n}}\n"
+                "#[derive(serde::Deserialize)]\n{container}struct Rule {{\n    {field}\n    paths: Vec<String>,\n}}\n"
             )
         };
-        for attribute in [
-            "#[serde(default, deserialize_with = \"crate::helper::parse_paths\")]",
-            r##"#[serde(deserialize_with = "crate::helper::parse_paths")]"##,
-            "#[serde(with = \"crate::helper\")]",
-            "#[serde(default = \"crate::helper::default_paths()\")]",
-            "#[serde(from = \"crate::helper::Raw\")]",
-            "#[serde(skip_serializing_if = \"crate::helper::is_empty\")]",
-            "#[serde(bound = \"T: crate::helper::Bound\")]",
-            "#[cfg_attr(unix, serde(deserialize_with = \"crate::helper::parse_paths\"))]",
+        let with_field = |attribute: &str| rule("", attribute);
+        for source in [
+            with_field("#[serde(default, deserialize_with = \"crate::helper::parse_paths\")]"),
+            with_field(r##"#[serde(deserialize_with = "crate::helper::parse_paths")]"##),
+            with_field("#[serde(with = \"crate::helper\")]"),
+            with_field("#[serde(default = \"crate::helper::default_paths()\")]"),
+            with_field("#[serde(from = \"crate::helper::Raw\")]"),
+            with_field("#[serde(skip_serializing_if = \"crate::helper::is_empty\")]"),
+            with_field("#[serde(getter = \"crate::helper::name\")]"),
+            with_field(
+                "#[cfg_attr(unix, serde(deserialize_with = \"crate::helper::parse_paths\"))]",
+            ),
+            // 约束：平铺的写法与分方向的写法都取。
+            rule("#[serde(bound = \"T: crate::helper::Bound\")]\n", ""),
+            rule(
+                "#[serde(bound(deserialize = \"T: serde::Deserialize<'de> + crate::helper::Allowed\"))]\n",
+                "",
+            ),
+            rule(
+                "#[serde(bound(serialize = \"T: crate::helper::Allowed\"))]\n",
+                "",
+            ),
+            "#[serde(try_into = \"crate::helper::View\")]\nstruct Rule;\n".to_owned(),
+            // 写在宏实参里的 #[serde(…)]。
+            "some_macro! {\n    #[derive(serde::Deserialize)]\n    struct Inner {\n        #[serde(deserialize_with = \"crate::helper::parse_paths\")]\n        paths: Vec<String>,\n    }\n}\n".to_owned(),
+            // 实参不是合法的属性元数据：分不清哪个是路径，字符串一律按路径收。
+            "#[serde(\"crate::helper::OPAQUE\")]\nstruct Rule;\n".to_owned(),
         ] {
-            let errors = closure_errors(
-                &paths(ONLY_PLANNER),
-                NO_TRIGGERS,
-                &fixture(&with_field(attribute)),
-            );
-            assert_eq!(errors, vec![uncovered("helper")], "{attribute}");
+            let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &fixture(&source));
+            assert_eq!(errors, vec![uncovered("helper")], "{source}");
         }
         // 对照：普通字符串属性、不是路径的字符串、短名（经 use 导入，由 use
-        // 一侧收）都不报。
-        for attribute in [
-            "#[serde(rename = \"crate::helper\")]",
-            "#[doc = \"crate::helper\"]",
-            "#[serde(default = \"unknown paths, not code\")]",
-            "#[serde(default = \"Default::default()\")]",
-            "#[serde(deserialize_with = \"parse_paths\")]",
-            "#[serde(default = \"3\")]",
+        // 一侧收）、分方向的重命名，以及宏实参里同形的 `键 = 字符串` 都不报。
+        for source in [
+            with_field("#[serde(rename = \"crate::helper\")]"),
+            with_field("#[serde(rename(deserialize = \"crate::helper\"))]"),
+            "#[doc = \"crate::helper\"]\nstruct Rule;\n".to_owned(),
+            with_field("#[serde(default = \"unknown paths, not code\")]"),
+            with_field("#[serde(default = \"Default::default()\")]"),
+            with_field("#[serde(deserialize_with = \"parse_paths\")]"),
+            with_field("#[serde(default = \"3\")]"),
+            "pub fn f() -> String { format!(\"{from}\", from = \"crate::helper\") }\n".to_owned(),
         ] {
-            let errors = closure_errors(
-                &paths(ONLY_PLANNER),
-                NO_TRIGGERS,
-                &fixture(&with_field(attribute)),
-            );
-            assert_eq!(errors, Vec::<String>::new(), "{attribute}");
+            let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &fixture(&source));
+            assert_eq!(errors, Vec::<String>::new(), "{source}");
         }
         // 登记之后通过。
         let errors = closure_errors(
             &paths(REGISTERED),
             NO_TRIGGERS,
-            &fixture(&with_field(
+            &fixture(&rule(
+                "#[serde(bound(deserialize = \"T: crate::helper::Allowed\"))]\n",
                 "#[serde(deserialize_with = \"crate::helper::parse_paths\")]",
             )),
         );

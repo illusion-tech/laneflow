@@ -88,10 +88,11 @@ paths = [
 
 # 成员 Cargo.toml 按内容分级时可收窄的追加（合同 §6，#1784）：它们只改变改动包
 # 自己的构建，种子是改动包与注册表登记的这份清单的消费者。除此之外的改动
-# ——依赖声明、default（改动或首次出现）、与可选依赖隐式 feature 同名的新
-# feature、resolver、[lib]、已有目标的定义（含 Cargo 自动发现的目标：追加的
-# 目标表与它们同名或同路径就是顶替）、二进制目标、包名与版本，以及键或
-# 归属解析不清的改动——一律全量。
+# ——依赖声明、default（改动或首次出现）、与可选依赖同名的新 feature、首次用
+# dep:x 引用可选依赖的新 feature（Cargo 会因此取消该隐式 feature）、与既有
+# 目标悬空的 required-features 同名的新 feature、resolver、[lib]、已有目标
+# 的定义（含 Cargo 自动发现的目标：追加的目标表与它们同名或同路径就是
+# 顶替）、二进制目标、包名与版本，以及键或归属解析不清的改动——一律全量。
 [manifest]
 # 可收窄的新增目标只有这三类；bin 与 lib 写进来注册表即无效。
 new_target_kinds = ["test", "example", "bench"]
