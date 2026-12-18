@@ -1,7 +1,8 @@
 name: LuST baseline
 
-# 固定 LuST 路网上的转换基线（#1756）。测试要处理整张路网，耗时长，所以不随 PR
-# 运行，也不参与合并检查；每周运行两次，并可手动触发。
+# 固定 LuST 路网上的转换基线（#1756）与转换器的其余按需测试（#1799）。测试要读取
+# 固定来源，多数处理整张路网，所以不随 PR 运行，也不参与合并检查；每周运行两次，
+# 并可手动触发。
 # cron 按 UTC 计：周日、周三 15:43 即 UTC+9 的周一、周四 00:43。GitHub 的定时任务
 # 常延迟数小时，取这个时刻可使实际运行仍落在当天。
 # 手动触发只检查所选分支，不提供指定提交的输入：在默认分支上运行另外检出的代码时，
@@ -41,11 +42,13 @@ jobs:
       - name: Build converter tests
         run: cargo test -p laneflow-lust-converter --locked --release --lib --no-run
 
-      # 按名称前缀选取全部基线。测试内部已按核数并行，各条依次运行；一条失败不影响
-      # 其余各条。
-      - name: Run baseline tests
+      # 运行转换器的全部按需测试，只排除手动生成诊断清单的一条，新增的按需测试随之
+      # 每周运行。需要固定来源以外输入的测试须在这里逐条排除，并在 README 写明理由。
+      # 测试内部已按核数并行，各条依次运行；一条失败不影响其余各条。
+      - name: Run fixed-source tests
         env:
           LUST_SOURCE_DIR: ${{ github.workspace }}/lust-source
         run: >-
           cargo test -p laneflow-lust-converter --locked --release --lib --
-          --ignored --test-threads 1 assessment::tests::fixed_lust_
+          --ignored --test-threads 1
+          --skip convert::junction::stub_weld_manifest_tests::regenerate_lust_stub_weld_candidates_manifest

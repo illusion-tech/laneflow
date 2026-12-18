@@ -135,29 +135,29 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
 网络缺少外围路口，所以转换成功的来源组数是整网结果的上界。单个来源组被拒不影响
 退出码。正式制品仍通过 `convert` 交付。
 
-可选全量集成（默认 `cargo test` 跳过；均需 pinned `c4bd5bd3` 的
-`LUST_SOURCE_DIR`，**按组用精确测试名运行**——多个测试共享输出目录变量且各自
-要求 fresh 目录，全量 `--ignored` 并发会互相踩目录， regenerate 也会写
-`target/`）：
+### 按需测试
 
-真实源回归（只需 `LUST_SOURCE_DIR`；诊断清单落
-`target/issue253-infeasible-survey.md`，人口回归可用
-`LUST_POPULATION_REGRESSION_OUTPUT_DIR` 改输出目录）：
+转换器的按需测试都在 `--lib` 中，标记为 `#[ignore]`，默认的 `cargo test` 不运行。它们都要求
+`LUST_SOURCE_DIR` 指向固定提交 `c4bd5bd3` 的 LuSTScenario 检出，读取前核对提交号和各输入
+文件的 SHA-256。除下文的 stub 候选诊断清单外，全部由 `LuST baseline` workflow
+（`.github/workflows/lust-baseline.yml`）每周运行两次，也可手动触发。新增的按需测试同样随之
+运行；需要固定来源以外输入的，须在流程中逐条排除，并在本节写明理由。
+
+本机运行全部按需测试，或只运行名称含指定文字的测试：
 
 ```text
 set LUST_SOURCE_DIR=<LuSTScenario根目录>
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored full_lust_net_topology_matches_external_lane_anchor
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored full_lust_convert_cli_end_to_end
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored full_lust_source_verification_precedes_diagnostic_convert
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored verified_record_with_tampered_bytes_fails_closed
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored lust_stub_weld_candidates_match_manifest
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_lust_population_source_regression
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_passenger_material_round_trips_in_a_controlled_junction
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_group_assessment
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_source_junction_lane_baseline
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_slices_keep_source_continuation_evidence
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_lust_connection_coverage_at_2deg
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --test-threads 1 --skip regenerate_lust_stub_weld_candidates_manifest
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored <测试名>
 ```
+
+测试内部已按核数并行，`--test-threads 1` 让各条依次运行。
+`full_lust_net_topology_matches_external_lane_anchor` 把诊断清单写到
+`target/issue253-infeasible-survey.md`。`pinned_lust_population_source_regression` 缺省在本
+crate 的 `target/` 下新建 `lust-population-regression-<进程号>` 目录，可用
+`LUST_POPULATION_REGRESSION_OUTPUT_DIR` 改为另一个尚不存在的目录。
+
+#### 评估基线
 
 `fixed_lust_group_assessment` 记录显式 5° 下逐来源组核查的基线：转换成功的来源组数和各
 拒绝类别下的来源组数，以及整网逐条机动的核查里取得连接的机动数和各类来源控制发现所涉
@@ -189,42 +189,58 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --te
 失败时也能取得。已有同名报告时测试在评估之前报错，不覆盖旧报告。没有设置这个变量时
 只核对数字。
 
-以上四条由 `LuST baseline` workflow（`.github/workflows/lust-baseline.yml`）每周运行两次，
-也可手动触发。流程按前缀 `assessment::tests::fixed_lust_` 选取测试，匹配不到时 cargo 仍报
-成功，所以基线测试须放在 `assessment.rs` 并保留这个名称前缀。
+#### 其余固定来源回归
+
+| 测试                                                               | 核对内容                                                                                     |
+| :----------------------------------------------------------------- | :------------------------------------------------------------------------------------------- |
+| `full_lust_net_topology_matches_external_lane_anchor`              | 诊断转换两次结果逐字节相同，诊断清单摘要、发射失败的分类、点状 stub 处置和默认模式的首条报错 |
+| `full_lust_convert_cli_end_to_end`                                 | `convert` 命令在诊断模式下的输出文件、清单与报告健康项，不产出 LFCA                          |
+| `verified_record_with_tampered_bytes_fails_closed`                 | 核验后改动输入字节，组合入口在解析前拒绝                                                     |
+| `full_lust_source_verification_precedes_diagnostic_convert`        | 提交号不符、没有仓库、同尺寸改写都在转换前拒绝                                               |
+| `lust_stub_weld_candidates_match_manifest`                         | 重新扫描的 stub 候选与 `approved_stub_weld.json` 一致，处置分布不变                          |
+| `pinned_lust_population_source_regression`                         | 一万辆人口的选取、来源到达位置和具名行程，诊断转换报告与来源绑定                             |
+| `pinned_passenger_material_round_trips_in_a_controlled_junction`   | 六款来源车型的毫米尺寸、转向上限和路线绑定，并与树内 fixture 派生的车型逐项相同              |
+| `pinned_lust_decimal_rendering_matches_reference`                  | 真实十进制值的渲染与参考实现逐项相同，见下文                                                 |
+| `historical_layout_original_maneuvers`                             | 经过 `--30528#28_1` 的两次完整直行机动、0.10 m 间隔支撑、目录登记与端点位置                  |
+| `historical_layout_interior_support_control`                       | 三种坐标系下内部支撑的编译、物理共域和反向跨越许可的读回                                     |
+| `historical_layout_travel_budget`                                  | 公里级原坐标下双向交接的行程预算                                                             |
+| `historical_offset_at_original_junctions`                          | 整网相邻外部车道对的数量、两点描述的对数和平移后通过的对数                                   |
+| `pinned_lust_mixed_greens_compile_and_read_back_by_phase`          | 同为绿灯、保护等级改变的直行机动按相位编译并读回                                             |
+| `lust_158_has_one_input_for_all_eight_source_maneuvers`            | `-158` 八条来源机动的输入与请求绑定、左转对三条对向直行的让行                                |
+| `lust_158_scoped_geometry_search`                                  | `-158` 裁剪后的几何搜索，左转与同入口直行可共用来源站位                                      |
+| `lust_158_preserves_preassigned_arrival_at_3965_mm`                | 直行车道上 3,965 mm 处的人口到达站位在重新生成后保留                                         |
+| `lust_158_scoped_seven_compile_with_source_yield`                  | `-158` 七条重新生成的机动带来源让行编译，一款车型                                            |
+| `lust_158_scoped_six_profile_compile_and_yield`                    | 同上，六款车型联合核对                                                                       |
+| `lust_16224_complete_contact_retention_readback`                   | `-16224` 按 LFCA 接触证据改选接点后的完整连接                                                |
+| `lust_28494_fixed_merge_readback`                                  | `-28494` 两条合流连接的起止规范点                                                            |
+| `lust_6338_fork_and_28494_merge_readback`                          | `-6338` 分流与 `-28494` 合流联合编译，两条分支的路径和车身接触回放                           |
+| `pinned_lust_continuations_distinguish_approach_and_occupancy`     | 内部续行的来车与占用分别绑定，逐路口核对具名续行                                             |
+| `fixed_source_keeps_the_distinct_10130_lamps_and_admission_phases` | `-10130` 各灯位的灯色与逐相位准入证据                                                        |
+| `fixed_lust_736_preserves_windows_without_fixing_the_exit`         | `-736` 重新生成后保留原换道窗口                                                              |
+| `pinned_signal_components_recover_through_executable_emission`     | 若干信号分量和路口内车道对的恢复、拒绝原因与编制长度                                         |
+| `pinned_stop_line_partition_includes_every_departing_maneuver`     | 共享停止线的分组包含从该入口出发的全部机动                                                   |
+| `pinned_short_internal_turns_use_the_same_source_fit_bound`        | 两条短路口内车道按公布的来源拟合界判定                                                       |
+| `pinned_internal_seams_compile_with_their_emitted_programs`        | 三处原先方向不连续的接缝按发射的程序直接通过编译                                             |
 
 人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
 的整条行程和原始道路。该车使用来源车型 `passenger1`，在 `--32338_0` 的来源位置为
 51,235 毫米。读回目录并登记后，该车在编译车道的 51,236 毫米处完成。受控路口回归另行
 读回六款固定源车型的毫米尺寸、转向上限与各自的路线绑定。
 
-S0F 邻接普查（另需**不存在**的 `S0F_OUTPUT_DIR`）：
+#### stub 候选诊断清单
+
+`regenerate_lust_stub_weld_candidates_manifest` 不做检查，只把完整候选诊断清单写到
+`target/issue253-stub-weld-candidates.json`，不覆写任何入库文件，流程中排除。候选身份、
+度量或阈值变化后手动运行：
 
 ```text
-set S0F_OUTPUT_DIR=<尚不存在的目录>
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored pinned_lust_path_adjacency_survey
+set LUST_SOURCE_DIR=<LuSTScenario根目录>
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --exact convert::junction::stub_weld_manifest_tests::regenerate_lust_stub_weld_candidates_manifest
 ```
 
-局部诊断（各自需**不存在**的 `GRID_CALIBRATION_OUTPUT_DIR` 或
-`CURVE_DESIGN_OUTPUT_DIR`，每个入口独立分配路径）：
-
-```text
-set GRID_CALIBRATION_OUTPUT_DIR=<尚不存在的目录>
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_signal_seam_feasibility
-:: 其余同组入口：fixed_signal_guided_recovery / fixed_signal_endpoint_feasibility /
-:: fixed_grid_calibration / fixed_signal_span_probe —— 每个换一个新目录
-set CURVE_DESIGN_OUTPUT_DIR=<尚不存在的目录>
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored fixed_stream_a_curve_design
-:: 其余同组入口：fixed_c12_curve_design / fixed_c17_bilateral_design /
-:: fixed_single_edge_design_reuse / fixed_failed_curve_design —— 每个换一个新目录
-```
-
-两个 stub 相关 ignored 测试已随 #1386 分离：`regenerate` 只把完整候选诊断
-manifest 写到 `target/issue253-stub-weld-candidates.json`（不覆写任何入库
-文件，可与防漂移比对并发）；生产批准集合是 `src/convert/approved_stub_weld.json`
-（net digest + 84 身份三元组，含 4 个 rejected-shared-entry），防漂移测试对
-pinned 源重扫比对身份集合——批准域变更须先回 #253 走 G1 裁定并手工更新该
-文件，不以 regenerate 覆写。
+生产批准集合是 `src/convert/approved_stub_weld.json`（net digest + 84 身份三元组，含 4 个
+rejected-shared-entry），`lust_stub_weld_candidates_match_manifest` 对固定来源重扫比对身份
+集合。批准范围变更须先回 #253 裁定并手工更新该文件，不以诊断清单覆写。
 
 历史 pinned 重放入口与 `PINNED_RESEARCH_ROOT` 外部数据依赖已随 #1385 退役；
 仍有效的最小回归输入已按文档边界归位到 `tests/fixtures/`（#1411 起信号闭合
@@ -232,7 +248,7 @@ pinned 源重扫比对身份集合——批准域变更须先回 #253 走 G1 裁
 输出来源字段中的
 `research/...` 路径以含数据冻结提交 checkout 为根，正本在该提交可查。
 
-### 精确十进制渲染回归与局部测量
+#### 精确十进制渲染回归与局部测量
 
 `sumo::decimal::tests::pinned_lust_decimal_rendering_matches_reference` 先通过
 固定源集校验，再逐项比较参考实现与当前实现的字符串及 binary64 位模式。
@@ -240,8 +256,7 @@ pinned 源重扫比对身份集合——批准域变更须先回 #253 走 G1 裁
 差分、信号时长、车辆参数及全部 DUE 出发时间；普通测试另覆盖 i128 边界与
 重复求中点产生的高精度小数。
 
-这项回归**不在上面的全量集成命令内**，需按下方命令单独运行；局部性能测量在
-此基础上再设置 `LUST_DECIMAL_BENCH=1`：
+这项回归随其余按需测试每周运行。局部性能测量须单独运行它，并设置 `LUST_DECIMAL_BENCH=1`：
 
 ```text
 cargo test --release --locked -p laneflow-lust-converter --lib sumo::decimal::tests::pinned_lust_decimal_rendering_matches_reference -- --exact --ignored --nocapture
@@ -251,7 +266,7 @@ cargo test --release --locked -p laneflow-lust-converter --lib sumo::decimal::te
 同一输入集两遍，分别输出纯渲染和渲染后解析 binary64 的毫秒数组。源校验、XML
 解析和输入集构造不计时。这是固定真实输入分布下的十进制局部微基准，不能据此
 宣称全量转换或 Traffic Runtime 的端到端加速。完成后清除 `LUST_DECIMAL_BENCH`，
-避免普通 ignored 回归意外进入 release 专用测量。
+避免一并运行按需测试时进入 release 专用测量。
 
 ### 转换配置
 
