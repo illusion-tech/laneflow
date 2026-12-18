@@ -457,6 +457,9 @@ fn classify(path: &str, workspace: &Workspace, registry: &Registry) -> FileState
 trait ManifestSource {
     fn base(&self, path: &str) -> Result<Option<String>, String>;
     fn head(&self, path: &str) -> Result<Option<String>, String>;
+    /// 基线提交里某个目录（仓库相对路径）下的文件，仓库相对路径。Cargo 从
+    /// 包的 `tests/` 等目录自动发现目标，追加的目标表要与它们核对。
+    fn base_files(&self, directory: &str) -> Result<BTreeSet<String>, String>;
 }
 
 /// 没有差异基线（例如只给了文件清单）：成员清单无法按内容分级，恒全量。
@@ -469,6 +472,10 @@ impl ManifestSource for NoBase {
 
     fn head(&self, path: &str) -> Result<Option<String>, String> {
         read_working_tree_file(path)
+    }
+
+    fn base_files(&self, _directory: &str) -> Result<BTreeSet<String>, String> {
+        Err("没有差异基线，无法按内容分级".to_owned())
     }
 }
 
@@ -503,6 +510,36 @@ impl ManifestSource for ManifestVersions<'_> {
             Some(rev) => self.at(rev, path),
             None => read_working_tree_file(path),
         }
+    }
+
+    fn base_files(&self, directory: &str) -> Result<BTreeSet<String>, String> {
+        let output = std::process::Command::new("git")
+            .current_dir(self.repo)
+            .args([
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                self.base,
+                "--",
+                directory,
+            ])
+            .output()
+            .map_err(|error| format!("ci-plan: 无法启动 git ls-tree：{error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ci-plan: git ls-tree {} -- {directory} 失败：{}",
+                self.base,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let names = String::from_utf8(output.stdout)
+            .map_err(|error| format!("ci-plan: git ls-tree 的输出不是 UTF-8：{error}"))?;
+        Ok(names
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 }
 
@@ -545,6 +582,22 @@ fn read_working_tree_file(path: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// 根清单 `[workspace.package] edition` 的值；成员写 `edition.workspace = true`
+/// 时 edition 继承自它。
+fn workspace_edition(source: &dyn ManifestSource) -> Result<Option<String>, String> {
+    let Some(root) = source.base("Cargo.toml")? else {
+        return Ok(None);
+    };
+    let root: toml::Table =
+        toml::from_str(&root).map_err(|error| format!("ci-plan: 基线的根清单无法解析：{error}"))?;
+    Ok(root
+        .get("workspace")
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(|package| package.get("edition"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned))
+}
+
 /// 归类；拿得到两版清单时，成员清单按内容分级，其余路径沿用 [`classify`]。
 /// 取版本或分级出错都按全量处理，计划不因单个清单而失败。
 fn classify_with_manifest(
@@ -575,9 +628,30 @@ fn classify_with_manifest(
     let pair = source
         .base(path)
         .and_then(|base| source.head(path).map(|head| (base, head)));
+    // 新增目标要对照的基线事实：包目录下有哪些文件（包内相对路径）、
+    // workspace 的 edition。
+    let directory = path.strip_suffix("/Cargo.toml").unwrap_or_default();
+    let prefix = format!("{directory}/");
+    let files = |sub: &str| {
+        source.base_files(&format!("{prefix}{sub}")).map(|names| {
+            names
+                .into_iter()
+                .filter_map(|name| {
+                    name.strip_prefix(&prefix)
+                        .filter(|inner| !inner.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+    };
+    let edition = || workspace_edition(source);
+    let facts = manifest_grade::BaseFacts {
+        files: &files,
+        workspace_edition: &edition,
+    };
     match pair {
         Ok((Some(base), Some(head))) => {
-            match manifest_grade::grade(&registry.manifest, &base, &head) {
+            match manifest_grade::grade(&registry.manifest, &base, &head, &facts) {
                 manifest_grade::ManifestGrade::Narrowable(additions) => FileState::Manifest {
                     owner: owner.to_owned(),
                     consumers: registry
@@ -1840,35 +1914,59 @@ mod tests {
         assert_eq!(workspace.package_of("crates"), None);
     }
 
-    /// 内存里的清单版本：路径 → (基线, 候选)。
-    struct MemManifests(BTreeMap<String, (String, String)>);
+    /// 内存里的清单版本：路径 → (基线, 候选)；基线里包目录下的文件按目录登记。
+    struct MemManifests {
+        versions: BTreeMap<String, (String, String)>,
+        /// 基线目录（仓库相对路径）→ 目录下的文件（仓库相对路径）。
+        files: BTreeMap<String, BTreeSet<String>>,
+    }
 
     impl MemManifests {
         fn new(entries: &[(&str, &str, &str)]) -> Self {
-            Self(
-                entries
+            Self::with_files(entries, &[])
+        }
+
+        fn with_files(entries: &[(&str, &str, &str)], files: &[(&str, &[&str])]) -> Self {
+            Self {
+                versions: entries
                     .iter()
                     .map(|(path, base, head)| {
                         ((*path).to_owned(), ((*base).to_owned(), (*head).to_owned()))
                     })
                     .collect(),
-            )
+                files: files
+                    .iter()
+                    .map(|(directory, names)| {
+                        (
+                            (*directory).to_owned(),
+                            names.iter().map(|name| (*name).to_owned()).collect(),
+                        )
+                    })
+                    .collect(),
+            }
         }
     }
 
     impl ManifestSource for MemManifests {
         fn base(&self, path: &str) -> Result<Option<String>, String> {
-            self.0
+            self.versions
                 .get(path)
                 .map(|(base, _)| Some(base.clone()))
                 .ok_or_else(|| format!("测试没有登记 `{path}` 的版本"))
         }
 
         fn head(&self, path: &str) -> Result<Option<String>, String> {
-            self.0
+            self.versions
                 .get(path)
                 .map(|(_, head)| Some(head.clone()))
                 .ok_or_else(|| format!("测试没有登记 `{path}` 的版本"))
+        }
+
+        fn base_files(&self, directory: &str) -> Result<BTreeSet<String>, String> {
+            self.files
+                .get(directory)
+                .cloned()
+                .ok_or_else(|| format!("测试没有登记基线目录 `{directory}`"))
         }
     }
 
@@ -1927,6 +2025,11 @@ mod tests {
         );
     }
 
+    /// 合同 §6 用例里 Synth 的清单：真实包，文本固定。这份清单没有登记
+    /// xtask 这个消费者，只改它的 PR 不会跑 xtask 的测试，用例不能依赖它在
+    /// HEAD 的写法（按整行替换的前提一变，断言就会误触）。
+    const SYNTH_MANIFEST: &str = "[package]\nname = \"laneflow-synth-harness\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nallocation = [\"dep:stats_alloc\"]\nverification-cost-counts = [\"dep:stats_alloc\"]\n\n[dependencies]\nstats_alloc = { version = \"0.1\", optional = true }\n";
+
     /// 合同 §6：成员清单只有可收窄的追加才收窄；种子是改动包 ∪ 注册表
     /// 登记的这份清单的消费者。后一段是评审给的反例：motion-kernel 清单
     /// 末尾追加 metadata，xtask 嵌入了这份清单，必须被选中。
@@ -1934,19 +2037,16 @@ mod tests {
     fn narrowable_manifest_addition_seeds_package_and_registered_consumers() {
         let workspace = real_workspace();
         let synth = "tools/laneflow-synth-harness/Cargo.toml";
-        let base = manifest_at_head(synth);
-        let head = base.replace(
+        // #1481 的形态：新 feature 只启用既有的可选依赖。
+        let head = SYNTH_MANIFEST.replace(
             "[features]\n",
             "[features]\nverification-cost-counts-2 = [\"dep:stats_alloc\"]\n",
         );
-        assert!(
-            head.contains("verification-cost-counts-2"),
-            "前提：清单里有 [features] 段"
-        );
+        assert_ne!(head, SYNTH_MANIFEST, "前提：清单里有 [features] 段");
         let plan = plan_with(
             &[synth],
             &workspace,
-            &MemManifests::new(&[(synth, &base, &head)]),
+            &MemManifests::new(&[(synth, SYNTH_MANIFEST, &head)]),
         );
         assert!(!plan.full, "{:?}", plan.reasons);
         assert_eq!(plan.seeds, names(&["laneflow-synth-harness"]));
@@ -1973,26 +2073,110 @@ mod tests {
         ));
 
         // 依赖声明一变仍然全量。
-        let head = manifest_at_head(synth).replace(
-            "[dev-dependencies]\n",
-            "[dev-dependencies]\nserde = \"1\"\n",
-        );
-        assert!(
-            head.contains("serde = \"1\""),
-            "前提：清单里有 [dev-dependencies] 段"
-        );
+        let head = SYNTH_MANIFEST.to_owned() + "\n[dev-dependencies]\nserde = \"1\"\n";
         let plan = plan_with(
             &[synth],
             &workspace,
-            &MemManifests::new(&[(synth, &manifest_at_head(synth), &head)]),
+            &MemManifests::new(&[(synth, SYNTH_MANIFEST, &head)]),
         );
         assert!(plan.full);
         assert!(
             plan.reasons
                 .iter()
-                .any(|reason| reason.contains("新增了 `dev-dependencies.serde`")),
+                .any(|reason| reason.contains("新增了 `dev-dependencies")),
             "{:?}",
             plan.reasons
+        );
+    }
+
+    /// 合同 §6：追加的目标表与基线里 Cargo 自动发现的目标同名或同路径时，
+    /// 顶替的是已有目标，判全量；读不到基线的目录清单也判全量。反例是
+    /// Urban 的 `tests/adapter.rs`，规则细节见 `manifest_grade`。
+    #[test]
+    fn appended_target_overriding_an_autodiscovered_target_stays_full() {
+        let workspace = real_workspace();
+        let urban = "tools/laneflow-urban-harness/Cargo.toml";
+        let base = "[package]\nname = \"laneflow-urban-harness\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[test]]\nname = \"harness\"\npath = \"src/harness_tests.rs\"\n";
+        let tests = "tools/laneflow-urban-harness/tests";
+        let files = [(
+            tests,
+            &["tools/laneflow-urban-harness/tests/adapter.rs"][..],
+        )];
+        let head = base.to_owned()
+            + "\n[[test]]\nname = \"adapter\"\npath = \"tests/adapter.rs\"\nrequired-features = [\"allocation\"]\n";
+        let plan = plan_with(
+            &[urban],
+            &workspace,
+            &MemManifests::with_files(&[(urban, base, &head)], &files),
+        );
+        assert!(plan.full, "{:?}", plan.reasons);
+        assert!(
+            plan.reasons
+                .iter()
+                .any(|reason| reason.contains("自动发现的 `test` 目标 `adapter`")),
+            "{:?}",
+            plan.reasons
+        );
+        // 基线的目录清单读不到：说不清就全量。
+        let plan = plan_with(
+            &[urban],
+            &workspace,
+            &MemManifests::new(&[(urban, base, &head)]),
+        );
+        assert!(plan.full, "{:?}", plan.reasons);
+        assert!(
+            plan.reasons
+                .iter()
+                .any(|reason| reason.contains("基线目录清单读不到")),
+            "{:?}",
+            plan.reasons
+        );
+        // 真正的新目标照旧收窄：种子是改动包与注册表登记的消费者。
+        let head = base.to_owned()
+            + "\n[[test]]\nname = \"cost_curves\"\npath = \"src/cost_curves_tests.rs\"\n";
+        let plan = plan_with(
+            &[urban],
+            &workspace,
+            &MemManifests::with_files(&[(urban, base, &head)], &files),
+        );
+        assert!(!plan.full, "{:?}", plan.reasons);
+        assert!(
+            plan.seeds.contains("laneflow-urban-harness"),
+            "{:?}",
+            plan.seeds
+        );
+    }
+
+    /// 基线的目录清单取自差异基线提交：这里对 HEAD 跑 `git ls-tree`。
+    #[test]
+    fn base_files_come_from_the_base_commit() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let repo = repo.canonicalize().expect("仓库根可规范化");
+        let source = ManifestVersions {
+            repo: &repo,
+            base: "HEAD",
+            head: Some("HEAD"),
+        };
+        let files = source
+            .base_files("xtask/src/ci_plan")
+            .expect("git ls-tree 须可用");
+        assert!(
+            files.contains("xtask/src/ci_plan/manifest_grade.rs"),
+            "{files:?}"
+        );
+        assert!(
+            files.contains("xtask/src/ci_plan/workspace_tests/build.rs"),
+            "递归到子目录：{files:?}"
+        );
+        assert!(
+            !files.contains("xtask/src/ci_plan.rs"),
+            "只列目录下的文件：{files:?}"
+        );
+        assert!(
+            source
+                .base_files("xtask/src/does-not-exist")
+                .expect("目录不存在时是空集")
+                .is_empty()
         );
     }
 
@@ -2024,19 +2208,21 @@ mod tests {
             assert!(plan.full, "{path}：{:?}", plan.reasons);
         }
 
-        // 首次出现的 default：synth-harness 的清单原先没有。
+        // 首次出现的 default：这份清单原先没有。
         let synth = "tools/laneflow-synth-harness/Cargo.toml";
-        let base = manifest_at_head(synth);
-        assert!(!base.contains("default ="), "{base}");
-        let head = base.replace(
+        assert!(!SYNTH_MANIFEST.contains("default"), "{SYNTH_MANIFEST}");
+        let head = SYNTH_MANIFEST.replace(
             "verification-cost-counts = [\"dep:stats_alloc\"]\n",
             "verification-cost-counts = [\"dep:stats_alloc\"]\ndefault = [\"allocation\"]\n",
         );
-        assert_ne!(head, base, "前提：清单里有 verification-cost-counts");
+        assert_ne!(
+            head, SYNTH_MANIFEST,
+            "前提：清单里有 verification-cost-counts"
+        );
         let plan = plan_with(
             &[synth],
             &workspace,
-            &MemManifests::new(&[(synth, &base, &head)]),
+            &MemManifests::new(&[(synth, SYNTH_MANIFEST, &head)]),
         );
         assert!(plan.full, "{:?}", plan.reasons);
         assert!(

@@ -13,12 +13,16 @@
 //!   `ident` 与子树，`use` 的路径不会进入 `visit_path`，须单独摊平。
 //! - 宏实参里的路径 syn 不解析，在 token 层补查其中以 `crate` 或 `super`
 //!   开头的整条路径。
-//! - `pub(crate)` 这类可见性里的 `crate` 不是引用。
+//! - 属性与宏实参里以字符串写出、被过程宏当路径用的值（Serde 的
+//!   `deserialize_with` 这类属性）同样在 token 层取出路径。
+//! - `pub(crate)`、`pub(super)` 这类可见性里单独的 `crate` / `super` 不是
+//!   引用：开头的 `crate` / `super` 须紧跟 `::` 才算路径。
 //!
 //! 下面几样按路径闭合不了，出现即判违例：指向 crate 根里非模块条目的
 //! 路径与根上的内联模块（内容在 `main.rs` 里）、`#[path]`（含 `cfg_attr`
 //! 转发）、`include!`、根模块里的宏定义、`#[macro_use]`（含 `cfg_attr`
-//! 转发）与 `extern crate`。`include_str!` / `include_bytes!` 的目标文件
+//! 转发）与 `extern crate`（`extern crate self as x` 给当前 crate 起了
+//! 不经过 `crate::` 的别名）。`include_str!` / `include_bytes!` 的目标文件
 //! 须在计划器路径或全量触发器里。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -377,6 +381,23 @@ impl<'a> References<'a> {
         segments.push(name.to_string());
         self.note(&segments);
     }
+
+    /// 宏实参或属性列表的 token 流 syn 不解析，在 token 层补查三样：
+    /// `extern crate`、以 `crate` / `super` 开头的整条路径、字符串形式的
+    /// 路径属性。
+    fn note_tokens(&mut self, tokens: &proc_macro2::TokenStream) {
+        if has_extern_crate(tokens) {
+            self.problems.push(
+                "声明了 `extern crate`：改名的 crate 路径不经过 `crate::`，本检查看不到".to_owned(),
+            );
+        }
+        let mut paths = Vec::new();
+        rooted_paths_in_tokens(tokens, &mut paths);
+        rooted_paths_in_string_values(tokens, &mut paths);
+        for segments in paths {
+            self.note(&segments);
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for References<'_> {
@@ -394,6 +415,18 @@ impl<'ast> Visit<'ast> for References<'_> {
 
     fn visit_visibility(&mut self, _visibility: &'ast syn::Visibility) {
         // `pub(crate)`、`pub(in …)` 是可见性，不是对 crate 根的引用。
+    }
+
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        // 模块里也能给当前 crate 起别名（`extern crate self as x`），之后的
+        // `x::helper::…` 不经过 `crate::`，本检查看不到。
+        let name = match &item.rename {
+            Some((_, rename)) => format!("{} as {rename}", item.ident),
+            None => item.ident.to_string(),
+        };
+        self.problems.push(format!(
+            "声明了 `extern crate {name}`：改名的 crate 路径不经过 `crate::`，本检查看不到"
+        ));
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
@@ -437,11 +470,7 @@ impl<'ast> Visit<'ast> for References<'_> {
             self.problems
                 .push("`include!` 引入的源码不在本检查的约定里".to_owned());
         }
-        let mut paths = Vec::new();
-        rooted_paths_in_tokens(&macro_item.tokens, &mut paths);
-        for segments in paths {
-            self.note(&segments);
-        }
+        self.note_tokens(&macro_item.tokens);
     }
 
     fn visit_meta_list(&mut self, meta: &'ast syn::MetaList) {
@@ -449,11 +478,7 @@ impl<'ast> Visit<'ast> for References<'_> {
             self.problems
                 .push("`include!` 引入的源码不在本检查的约定里".to_owned());
         }
-        let mut paths = Vec::new();
-        rooted_paths_in_tokens(&meta.tokens, &mut paths);
-        for segments in paths {
-            self.note(&segments);
-        }
+        self.note_tokens(&meta.tokens);
         syn::visit::visit_meta_list(self, meta);
     }
 }
@@ -490,10 +515,26 @@ fn has_bare_include(tokens: &proc_macro2::TokenStream) -> bool {
     false
 }
 
+/// token 流里有没有 `extern crate …`（标识符 `extern` 紧跟 `crate`），递归进
+/// 各个分组。宏可以展开成 `extern crate self as x`。
+fn has_extern_crate(tokens: &proc_macro2::TokenStream) -> bool {
+    let tokens: Vec<proc_macro2::TokenTree> = tokens.clone().into_iter().collect();
+    let declared = tokens.windows(2).any(|pair| {
+        matches!(&pair[0], proc_macro2::TokenTree::Ident(ident) if *ident == "extern")
+            && matches!(&pair[1], proc_macro2::TokenTree::Ident(ident) if *ident == "crate")
+    });
+    declared
+        || tokens.iter().any(|token| {
+            matches!(token, proc_macro2::TokenTree::Group(group) if has_extern_crate(&group.stream()))
+        })
+}
+
 /// token 流里每一条以 `crate` 或 `super` 开头的完整路径（`ident(::ident)*`），
 /// 递归进各个分组。宏实参与属性列表里的路径 syn 不解析，到达 crate 根的
-/// `super` 链和 `crate::` 路径一样要收；`crate::{…}` 这类没有紧随名字的
-/// 写法不在此列。
+/// `super` 链和 `crate::` 路径一样要收。开头的 `crate` / `super` 须紧跟
+/// `::`：单独的关键字是 `pub(crate)`、`pub(super)` 这类可见性，不是引用。
+/// `::` 后面不是标识符时（`crate::*`、`crate::{…}`）路径到此为止，按「crate
+/// 根整体」交给调用方；`crate as x` 是给 crate 根起别名，同样按整体收。
 fn rooted_paths_in_tokens(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec<String>>) {
     let tokens: Vec<proc_macro2::TokenTree> = tokens.clone().into_iter().collect();
     let ident_at = |index: usize| match tokens.get(index) {
@@ -513,9 +554,18 @@ fn rooted_paths_in_tokens(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec
                 rooted_paths_in_tokens(&group.stream(), paths);
                 index += 1;
             }
-            proc_macro2::TokenTree::Ident(_) => {
-                let mut segments = Vec::new();
-                let mut cursor = index;
+            proc_macro2::TokenTree::Ident(ident) if *ident == "crate" || *ident == "super" => {
+                if !(is_colon(index + 1) && is_colon(index + 2)) {
+                    if ident_at(index + 1).as_deref() == Some("as") {
+                        paths.push(vec![ident.to_string()]);
+                        index += 2;
+                    } else {
+                        index += 1;
+                    }
+                    continue;
+                }
+                let mut segments = vec![ident.to_string()];
+                let mut cursor = index + 3;
                 while let Some(segment) = ident_at(cursor) {
                     segments.push(segment);
                     if is_colon(cursor + 1)
@@ -524,20 +574,64 @@ fn rooted_paths_in_tokens(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec
                     {
                         cursor += 3;
                     } else {
-                        cursor += 1;
                         break;
                     }
                 }
-                let rooted = matches!(
-                    segments.first().map(String::as_str),
-                    Some("crate" | "super")
-                );
-                if rooted {
-                    paths.push(segments);
-                }
+                paths.push(segments);
                 index = cursor;
             }
             _ => index += 1,
+        }
+    }
+}
+
+/// Serde 把这些属性的字符串值当路径用：函数（`deserialize_with`、
+/// `serialize_with`、`with` 指向的模块、带值的 `default`、
+/// `skip_serializing_if`）、类型（`from`、`into`、`try_from`、`remote`），以及
+/// 含路径的约束串（`bound`）。过程宏拿到的字符串 syn 不解析；其中以
+/// `crate` / `super` 开头的路径与写在代码里的一样是依赖。
+const PATH_VALUED_ATTRIBUTES: &[&str] = &[
+    "deserialize_with",
+    "serialize_with",
+    "with",
+    "skip_serializing_if",
+    "default",
+    "from",
+    "into",
+    "try_from",
+    "remote",
+    "crate",
+    "bound",
+];
+
+/// token 流里形如 `<路径属性> = "字符串"` 的值，把字符串按 Rust 记号读出
+/// 后收集其中以 `crate` / `super` 开头的路径，递归进各个分组。字符串读不成
+/// 记号时跳过：路径总能读成记号，读不成的东西不是路径。
+fn rooted_paths_in_string_values(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec<String>>) {
+    let tokens: Vec<proc_macro2::TokenTree> = tokens.clone().into_iter().collect();
+    for triple in tokens.windows(3) {
+        let (
+            proc_macro2::TokenTree::Ident(key),
+            proc_macro2::TokenTree::Punct(equal),
+            proc_macro2::TokenTree::Literal(literal),
+        ) = (&triple[0], &triple[1], &triple[2])
+        else {
+            continue;
+        };
+        if equal.as_char() != '=' || !PATH_VALUED_ATTRIBUTES.iter().any(|name| key == *name) {
+            continue;
+        }
+        let value = match syn::parse_str::<syn::Lit>(&literal.to_string()) {
+            Ok(syn::Lit::Str(text)) => text.value(),
+            _ => continue,
+        };
+        if let Ok(stream) = value.parse::<proc_macro2::TokenStream>() {
+            rooted_paths_in_tokens(&stream, paths);
+        }
+    }
+    for token in &tokens {
+        if let proc_macro2::TokenTree::Group(group) = token {
+            rooted_paths_in_string_values(&group.stream(), paths);
         }
     }
 }
@@ -875,6 +969,140 @@ mod tests {
         ]));
         let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &sources);
         assert_eq!(errors, vec![uncovered("helper")]);
+    }
+
+    #[test]
+    fn visibility_keywords_inside_macro_arguments_are_not_references() {
+        // 宏实参里的 `pub(crate)`、`pub(super)`：单独的 crate / super 是可见性。
+        let errors = closure_errors(
+            &paths(ONLY_PLANNER),
+            NO_TRIGGERS,
+            &fixture(
+                "std::thread_local! {\n    pub(crate) static FLAG: std::cell::Cell<bool> =\n        const { std::cell::Cell::new(false) };\n}\npub fn run() -> bool { FLAG.get() }\n",
+            ),
+        );
+        assert_eq!(errors, Vec::<String>::new());
+        let mut sources = fixture("mod a;\n");
+        sources.insert(
+            "xtask/src/ci_plan/a.rs".to_owned(),
+            "std::thread_local! {\n    pub(super) static FLAG: std::cell::Cell<u8> =\n        const { std::cell::Cell::new(0) };\n}\npub fn a() -> u8 { FLAG.get() }\n"
+                .to_owned(),
+        );
+        assert_eq!(
+            closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &sources),
+            Vec::<String>::new()
+        );
+        // 同一个宏里真正的根引用照样收。
+        let errors = closure_errors(
+            &paths(ONLY_PLANNER),
+            NO_TRIGGERS,
+            &fixture(
+                "pub(crate) fn local() {}\nstd::thread_local! {\n    pub(crate) static FLAG: std::cell::Cell<bool> =\n        const { crate::helper::ENABLED };\n}\n",
+            ),
+        );
+        assert_eq!(errors, vec![uncovered("helper")]);
+        // `crate::*`、给 crate 根起别名这类实际根引用仍判违例。
+        for planner in [
+            "some_macro! { use crate::*; }\n",
+            "some_macro! { use crate as xtask_root; }\n",
+        ] {
+            let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &fixture(planner));
+            assert_eq!(
+                errors,
+                vec![format!(
+                    "{PLANNER_ROOT}：引用了 crate 根的整体（`crate::*`），根模块 `xtask/src/main.rs` 须在计划器路径里"
+                )],
+                "{planner}"
+            );
+        }
+    }
+
+    #[test]
+    fn extern_crate_in_planner_sources_is_rejected() {
+        // 别名声明写在计划器模块里，或由宏展开出来：之后的
+        // `xtask_root::helper::…` 不经过 `crate::`。
+        for planner in [
+            "extern crate self as xtask_root;\npub fn run() { xtask_root::helper::calculate(); }\n",
+            "extern crate self;\n",
+            "some_macro! {\n    extern crate self as xtask_root;\n}\npub fn run() { xtask_root::helper::calculate(); }\n",
+        ] {
+            let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &fixture(planner));
+            assert_eq!(errors.len(), 1, "{planner}：{errors:?}");
+            assert!(errors[0].contains("`extern crate"), "{planner}：{errors:?}");
+        }
+        // 声明本身就是违例：把 helper 登记进来也不会通过。
+        let planner =
+            "extern crate self as xtask_root;\npub fn run() { xtask_root::helper::calculate(); }\n";
+        assert!(
+            closure_errors(&paths(REGISTERED), NO_TRIGGERS, &fixture(planner))
+                .iter()
+                .any(|error| error.contains("`extern crate"))
+        );
+        // `use` 给 crate 根起别名同样判违例，语法树一侧与宏实参一侧都一样。
+        for planner in [
+            "use crate as xtask_root;\n",
+            "some_macro! { use crate as xtask_root; }\n",
+        ] {
+            let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &fixture(planner));
+            assert_eq!(errors.len(), 1, "{planner}：{errors:?}");
+            assert!(
+                errors[0].contains("crate 根的整体"),
+                "{planner}：{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn paths_written_as_attribute_strings_count_as_references() {
+        // Serde 把这些属性的字符串值当路径用，路径指向的模块同样是依赖。
+        let with_field = |attribute: &str| {
+            format!(
+                "#[derive(serde::Deserialize)]\nstruct Rule {{\n    {attribute}\n    paths: Vec<String>,\n}}\n"
+            )
+        };
+        for attribute in [
+            "#[serde(default, deserialize_with = \"crate::helper::parse_paths\")]",
+            r##"#[serde(deserialize_with = "crate::helper::parse_paths")]"##,
+            "#[serde(with = \"crate::helper\")]",
+            "#[serde(default = \"crate::helper::default_paths()\")]",
+            "#[serde(from = \"crate::helper::Raw\")]",
+            "#[serde(skip_serializing_if = \"crate::helper::is_empty\")]",
+            "#[serde(bound = \"T: crate::helper::Bound\")]",
+            "#[cfg_attr(unix, serde(deserialize_with = \"crate::helper::parse_paths\"))]",
+        ] {
+            let errors = closure_errors(
+                &paths(ONLY_PLANNER),
+                NO_TRIGGERS,
+                &fixture(&with_field(attribute)),
+            );
+            assert_eq!(errors, vec![uncovered("helper")], "{attribute}");
+        }
+        // 对照：普通字符串属性、不是路径的字符串、短名（经 use 导入，由 use
+        // 一侧收）都不报。
+        for attribute in [
+            "#[serde(rename = \"crate::helper\")]",
+            "#[doc = \"crate::helper\"]",
+            "#[serde(default = \"unknown paths, not code\")]",
+            "#[serde(default = \"Default::default()\")]",
+            "#[serde(deserialize_with = \"parse_paths\")]",
+            "#[serde(default = \"3\")]",
+        ] {
+            let errors = closure_errors(
+                &paths(ONLY_PLANNER),
+                NO_TRIGGERS,
+                &fixture(&with_field(attribute)),
+            );
+            assert_eq!(errors, Vec::<String>::new(), "{attribute}");
+        }
+        // 登记之后通过。
+        let errors = closure_errors(
+            &paths(REGISTERED),
+            NO_TRIGGERS,
+            &fixture(&with_field(
+                "#[serde(deserialize_with = \"crate::helper::parse_paths\")]",
+            )),
+        );
+        assert_eq!(errors, Vec::<String>::new());
     }
 
     #[test]

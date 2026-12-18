@@ -3,9 +3,10 @@
 //! 分级只回答一个问题：这次改动是否只由可收窄的追加构成。可收窄的
 //! 追加只改变改动包自己的构建——新增非默认 feature（只引用既有的 feature
 //! 与依赖，不带来新的依赖声明，也不与可选依赖的隐式 feature 同名）、新增
-//! 测试 / 示例 / 基准目标、白名单内的包元数据键。既有键的任何改动或
-//! 删除、首次出现的 `default`、依赖声明、`[lib]`、二进制目标，以及解析
-//! 不清的情况，一律判全量。允许哪些键是注册表数据。
+//! 测试 / 示例 / 基准目标（不顶替基线里已有的目标，含 Cargo 自动发现的）、
+//! 白名单内的包元数据键。既有键的任何改动或删除、首次出现的 `default`、
+//! 依赖声明、`[lib]`、二进制目标，以及解析不清的情况，一律判全量。允许
+//! 哪些键是注册表数据。
 //!
 //! 判定只看结构：基线清单必须原样包含在候选清单里，数组只允许在末尾追加。
 //! 新增的叶子再逐个对照可收窄的范围。写法差异（行内表与标准表、键的
@@ -28,7 +29,24 @@ pub(super) enum ManifestGrade {
     Full(String),
 }
 
-pub(super) fn grade(rules: &ManifestRules, base: &str, head: &str) -> ManifestGrade {
+/// 判断新增目标时要用到的基线事实，按需读取；读不到时返回 `Err`，
+/// 调用方判全量。
+pub(super) struct BaseFacts<'a> {
+    /// 基线提交里包目录下某个子目录（`tests`、`examples`、`benches`）里的
+    /// 文件，包内相对路径（`tests/x.rs`、`tests/x/main.rs`）。Cargo 从这些
+    /// 目录自动发现目标。
+    pub files: &'a dyn Fn(&str) -> Result<BTreeSet<String>, String>,
+    /// 根清单 `[workspace.package] edition`；成员写 `edition.workspace = true`
+    /// 时 edition 继承自它。
+    pub workspace_edition: &'a dyn Fn() -> Result<Option<String>, String>,
+}
+
+pub(super) fn grade(
+    rules: &ManifestRules,
+    base: &str,
+    head: &str,
+    facts: &BaseFacts,
+) -> ManifestGrade {
     let old: Table = match toml::from_str(base) {
         Ok(value) => value,
         Err(error) => return ManifestGrade::Full(format!("基线清单无法解析：{error}")),
@@ -43,7 +61,7 @@ pub(super) fn grade(rules: &ManifestRules, base: &str, head: &str) -> ManifestGr
     }
     let mut notes = Vec::with_capacity(additions.len());
     for (path, value) in &additions {
-        match classify_addition(rules, &old, path, value) {
+        match classify_addition(rules, &old, path, value, facts) {
             Ok(note) => notes.push(note),
             Err(reason) => return ManifestGrade::Full(reason),
         }
@@ -188,11 +206,35 @@ fn references_existing(item: &str, features: &Table, dependencies: &BTreeSet<Str
     }
 }
 
+/// 基线清单里所有目标（lib、bin、test、example、bench）的 `required-features`
+/// 引用到的名字。
+fn required_feature_names(manifest: &Table) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut collect = |target: &Table| {
+        if let Some(Value::Array(required)) = target.get("required-features") {
+            names.extend(required.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+    };
+    for kind in ["lib", "bin", "test", "example", "bench"] {
+        match manifest.get(kind) {
+            Some(Value::Table(target)) => collect(target),
+            Some(Value::Array(targets)) => {
+                for target in targets.iter().filter_map(Value::as_table) {
+                    collect(target);
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 fn classify_addition(
     rules: &ManifestRules,
     old: &Table,
     path: &[Seg],
     value: &Value,
+    facts: &BaseFacts,
 ) -> Result<String, String> {
     // 既有的 feature 与 `default` 都没动（动了在 `retain_old` 已判全量），
     // 所以落到 `features` 下的新增键一定是新 feature，也不会被默认启用——
@@ -205,6 +247,13 @@ fn classify_addition(
         if optional_dependencies(old).contains(name) {
             return Err(format!(
                 "新增的 feature `{name}` 与既有可选依赖的隐式 feature 同名"
+            ));
+        }
+        // 基线里已有目标的 required-features 引用着这个名字（悬空引用）：新
+        // feature 一出现，那个目标就从「不满足」变成可能运行。
+        if required_feature_names(old).contains(name) {
+            return Err(format!(
+                "新增的 feature `{name}` 是基线里某个目标的 required-features 已经引用的名字，那个目标的运行条件会变"
             ));
         }
         let items = value
@@ -231,7 +280,9 @@ fn classify_addition(
     let narrowable_kind = |kind: &str| rules.new_target_kinds.iter().any(|allowed| allowed == kind);
     match path {
         // 既有的 `[[test]]` 这类数组在末尾多出的一个目标。
-        [Seg::Key(kind), Seg::Index(_)] if narrowable_kind(kind) => new_target(rules, kind, value),
+        [Seg::Key(kind), Seg::Index(_)] if narrowable_kind(kind) => {
+            new_target(rules, old, kind, value, facts)
+        }
         // 清单里第一次出现的目标数组：逐个元素核对。
         [Seg::Key(kind)] if narrowable_kind(kind) => {
             let items = value
@@ -239,7 +290,7 @@ fn classify_addition(
                 .ok_or_else(|| format!("`{kind}` 不是目标数组"))?;
             let mut notes = Vec::new();
             for item in items {
-                notes.push(new_target(rules, kind, item)?);
+                notes.push(new_target(rules, old, kind, item, facts)?);
             }
             Ok(notes.join("、"))
         }
@@ -271,8 +322,22 @@ fn classify_addition(
     }
 }
 
-/// 一个新增目标的核对：必须是表，键都在白名单内。
-fn new_target(rules: &ManifestRules, kind: &str, value: &Value) -> Result<String, String> {
+/// 可收窄的目标种类，以及 Cargo 自动发现它们的包目录。
+const TARGET_DIRECTORIES: [(&str, &str); 3] = [
+    ("test", "tests"),
+    ("example", "examples"),
+    ("bench", "benches"),
+];
+
+/// 一个新增目标的核对：必须是表，键都在白名单内，并且不与基线里已有的
+/// 目标（显式声明的、Cargo 自动发现的）同名或同路径。
+fn new_target(
+    rules: &ManifestRules,
+    old: &Table,
+    kind: &str,
+    value: &Value,
+    facts: &BaseFacts,
+) -> Result<String, String> {
     let table = value
         .as_table()
         .ok_or_else(|| format!("`[{kind}]` 的新增元素不是目标表"))?;
@@ -286,17 +351,159 @@ fn new_target(rules: &ManifestRules, kind: &str, value: &Value) -> Result<String
             "新增的 `{kind}` 目标带了未列入白名单的键 `{unlisted}`"
         ));
     }
-    let name = table
-        .get("name")
-        .or_else(|| table.get("path"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| "(未命名)".to_owned());
-    Ok(format!("新增{kind}目标 `{name}`"))
+    let name = table.get("name").and_then(Value::as_str);
+    let path = match table.get("path").and_then(Value::as_str) {
+        Some(path) => Some(package_path(path).ok_or_else(|| {
+            format!("新增的 `{kind}` 目标的 path `{path}` 含 `..` 或反斜杠，无法确认它是不是新目标")
+        })?),
+        None => None,
+    };
+    if name.is_none() && path.is_none() {
+        return Err(format!(
+            "新增的 `{kind}` 目标既没有 name 也没有 path，无法确认它是不是新目标"
+        ));
+    }
+    let label = name.or(path.as_deref()).unwrap_or("(未命名)");
+    check_new_target(old, kind, name, path.as_deref(), facts)
+        .map_err(|reason| format!("新增的 `{kind}` 目标 `{label}` {reason}"))?;
+    Ok(format!("新增{kind}目标 `{label}`"))
+}
+
+/// 目标的 `path` 归一成包内相对路径：`/` 分隔，去掉空段与 `.`。Cargo 比较
+/// 路径时按分量比，`..` 比不出结果，反斜杠只在 Windows 上算分隔符：这两种
+/// 写法返回 `None`，调用方判全量。
+fn package_path(path: &str) -> Option<String> {
+    if path.contains('\\') || path.split('/').any(|segment| segment == "..") {
+        return None;
+    }
+    Some(
+        path.split('/')
+            .filter(|segment| !segment.is_empty() && *segment != ".")
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// Cargo 在包的 `tests` / `examples` / `benches` 目录下自动发现的目标：只看
+/// 这一层，`<名字>.rs` 与含 `main.rs` 的 `<名字>/`，点开头的条目不算。
+/// 返回（名称，包内相对路径）。
+fn inferred_targets(directory: &str, files: &BTreeSet<String>) -> Vec<(String, String)> {
+    let prefix = format!("{directory}/");
+    files
+        .iter()
+        .filter_map(|path| {
+            let inner = path.strip_prefix(&prefix)?;
+            let mut rest = inner.split('/');
+            let first = rest.next()?;
+            if first.starts_with('.') {
+                return None;
+            }
+            match (rest.next(), rest.next()) {
+                (None, None) => first
+                    .strip_suffix(".rs")
+                    .map(|name| (name.to_owned(), path.clone())),
+                (Some("main.rs"), None) => Some((first.to_owned(), path.clone())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// 新增的显式目标不能是基线里已有的目标（合同 §6：已有目标的定义不变）。
+/// Cargo 按种类把显式声明与自动发现的目标合并，同名或同路径的自动目标被
+/// 显式的顶替，运行条件（`required-features`、`test`）随之而变；与基线里
+/// 显式声明的目标重名则是 Cargo 直接报错。2015 edition 下显式声明一出现，
+/// 其余自动发现的目标会全部关掉。
+fn check_new_target(
+    old: &Table,
+    kind: &str,
+    name: Option<&str>,
+    path: Option<&str>,
+    facts: &BaseFacts,
+) -> Result<(), String> {
+    let (_, directory) = *TARGET_DIRECTORIES
+        .iter()
+        .find(|(allowed, _)| *allowed == kind)
+        .ok_or_else(|| format!("的种类 `{kind}` 不在可收窄的范围里"))?;
+    let flag = format!("auto{kind}s");
+    let autodiscover = old
+        .get("package")
+        .and_then(|package| package.get(&flag))
+        .and_then(Value::as_bool);
+    let explicit: Vec<(Option<&str>, Option<String>)> = old
+        .get(kind)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_table)
+        .map(|target| {
+            (
+                target.get("name").and_then(Value::as_str),
+                target
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .and_then(package_path),
+            )
+        })
+        .collect();
+    for (existing_name, existing_path) in &explicit {
+        if name.is_some_and(|name| Some(name) == *existing_name)
+            || path.is_some_and(|path| Some(path) == existing_path.as_deref())
+        {
+            return Err("与基线里显式声明的目标同名或同路径".to_owned());
+        }
+    }
+    let inferred = if autodiscover == Some(false) {
+        Vec::new()
+    } else {
+        let files = (facts.files)(directory)
+            .map_err(|error| format!("所在包的基线目录清单读不到：{error}"))?;
+        inferred_targets(directory, &files)
+    };
+    for (existing_name, existing_path) in &inferred {
+        if name == Some(existing_name) || path == Some(existing_path) {
+            return Err(format!(
+                "与基线里 Cargo 自动发现的 `{kind}` 目标 `{existing_name}`（`{existing_path}`）同名或同路径，显式声明会顶替它"
+            ));
+        }
+    }
+    if explicit.is_empty()
+        && autodiscover.is_none()
+        && !inferred.is_empty()
+        && legacy_edition(old, facts)?
+    {
+        return Err(
+            "所在包是 2015 edition：显式声明一出现，Cargo 就不再自动发现其余目标".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// 基线清单所在的包是不是 2015 edition；没写 edition 时 Cargo 按 2015 算。
+fn legacy_edition(old: &Table, facts: &BaseFacts) -> Result<bool, String> {
+    let edition = match old
+        .get("package")
+        .and_then(|package| package.get("edition"))
+    {
+        None => return Ok(true),
+        Some(Value::String(edition)) => edition.clone(),
+        Some(Value::Table(inherit))
+            if inherit.get("workspace").and_then(Value::as_bool) == Some(true) =>
+        {
+            (facts.workspace_edition)()?.ok_or_else(|| {
+                "的 edition 继承自 workspace，基线的根清单里没有 `workspace.package.edition`"
+                    .to_owned()
+            })?
+        }
+        Some(_) => return Err("的 `package.edition` 写法无法确认".to_owned()),
+    };
+    Ok(edition == "2015")
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn rules() -> ManifestRules {
@@ -328,8 +535,51 @@ serde_json = "1"
 unsafe_code = "allow"
 "#;
 
+    /// 按给定的基线事实分级：包目录里有这些文件（包内相对路径），
+    /// workspace 的 edition 是这个值（或读不到）。
+    fn around(
+        base: &str,
+        head: &str,
+        files: &[(&str, &[&str])],
+        workspace_edition: Result<&str, &str>,
+    ) -> ManifestGrade {
+        let files: BTreeMap<&str, BTreeSet<String>> = files
+            .iter()
+            .map(|(directory, names)| {
+                (
+                    *directory,
+                    names.iter().map(|name| (*name).to_owned()).collect(),
+                )
+            })
+            .collect();
+        let list = move |directory: &str| {
+            Ok::<BTreeSet<String>, String>(files.get(directory).cloned().unwrap_or_default())
+        };
+        let edition = move || match workspace_edition {
+            Ok(edition) => Ok::<Option<String>, String>(Some(edition.to_owned())),
+            Err(error) => Err(error.to_owned()),
+        };
+        super::grade(
+            &rules(),
+            base,
+            head,
+            &BaseFacts {
+                files: &list,
+                workspace_edition: &edition,
+            },
+        )
+    }
+
+    /// 基线里没有会被自动发现的文件，workspace 是 2024 edition。
     fn grade(base: &str, head: &str) -> ManifestGrade {
-        super::grade(&rules(), base, head)
+        around(base, head, &[], Ok("2024"))
+    }
+
+    fn reason(graded: ManifestGrade) -> String {
+        match graded {
+            ManifestGrade::Full(reason) => reason,
+            ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
+        }
     }
 
     fn narrow(head: impl AsRef<str>) -> Vec<String> {
@@ -391,7 +641,7 @@ unsafe_code = "allow"
         let no_default = BASE.replace("default = [\"std\"]\n", "");
         assert!(!no_default.contains("default"), "{no_default}");
         let head = no_default.replace("std = []", "std = []\ndefault = [\"allocation\"]");
-        match super::grade(&rules(), &no_default, &head) {
+        match grade(&no_default, &head) {
             ManifestGrade::Full(reason) => assert_eq!(reason, "新增了 `features.default`"),
             ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
         }
@@ -401,7 +651,7 @@ unsafe_code = "allow"
         );
         assert!(!without_features.contains("features"), "{without_features}");
         let head = without_features.clone() + "\n[features]\ndefault = [\"std\"]\nstd = []\n";
-        match super::grade(&rules(), &without_features, &head) {
+        match grade(&without_features, &head) {
             ManifestGrade::Full(reason) => assert_eq!(reason, "新增了 `features.default`"),
             ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
         }
@@ -413,6 +663,29 @@ unsafe_code = "allow"
                 "[features]\nstats_alloc = [\"laneflow-runtime/execution-evidence\"]\n",
             ),
             "隐式 feature 同名",
+        );
+    }
+
+    /// 基线里已有目标的 required-features 悬空引用着某个名字（Cargo 只警告）：
+    /// 新 feature 与它同名，那个目标就从「不满足」变成可能运行，运行条件变了。
+    #[test]
+    fn new_feature_named_by_an_existing_targets_required_features_stays_full() {
+        let gated = BASE.replace(
+            "[lints.rust]",
+            "[[test]]\nname = \"gated\"\npath = \"src/gated.rs\"\nrequired-features = [\"flag\"]\n\n[[bench]]\nname = \"curve\"\nharness = false\nrequired-features = [\"flag\"]\n\n[lints.rust]",
+        );
+        assert_ne!(gated, BASE);
+        let head = gated.replace("[features]\n", "[features]\nflag = [\"std\"]\n");
+        let reason = reason(around(&gated, &head, &[], Ok("2024")));
+        assert!(
+            reason.contains("required-features 已经引用的名字"),
+            "{reason}"
+        );
+        // 对照：新 feature 与既有目标的 required-features 无关时照旧可收窄。
+        let head = gated.replace("[features]\n", "[features]\nunrelated = [\"std\"]\n");
+        assert_eq!(
+            around(&gated, &head, &[], Ok("2024")),
+            ManifestGrade::Narrowable(vec!["新增非默认 feature `unrelated`".to_owned()])
         );
     }
 
@@ -463,11 +736,11 @@ unsafe_code = "allow"
         let added = "\n[features]\ncosts = [\"dep:stats_alloc\"]\n";
         let head = without_features.clone() + added;
         assert_eq!(
-            super::grade(&rules(), &without_features, &head),
+            grade(&without_features, &head),
             ManifestGrade::Narrowable(vec!["新增非默认 feature `costs`".to_owned()])
         );
         let head = head + "full = [\"costs\"]\n";
-        match super::grade(&rules(), &without_features, &head) {
+        match grade(&without_features, &head) {
             ManifestGrade::Full(reason) => assert!(reason.contains("引用了 `costs`"), "{reason}"),
             ManifestGrade::Narrowable(notes) => panic!("应判全量，却收窄了：{notes:?}"),
         }
@@ -485,7 +758,7 @@ unsafe_code = "allow"
             "[[test]]\nname = \"verification_cost\"\npath = \"src/verification_cost_tests.rs\"\n\n[lints.rust]",
         );
         assert_eq!(
-            super::grade(&rules(), &one_test, &two_tests),
+            grade(&one_test, &two_tests),
             ManifestGrade::Narrowable(vec!["新增test目标 `verification_cost`".to_owned()])
         );
         assert_eq!(
@@ -512,6 +785,151 @@ unsafe_code = "allow"
             BASE.to_owned() + "\n[[test]]\nname = \"odd\"\ncrate-type = [\"bin\"]\n",
             "未列入白名单的键 `crate-type`",
         );
+    }
+
+    /// Urban harness 的形态：两个显式声明的测试目标，`tests/` 下另有 Cargo
+    /// 自动发现的测试文件。
+    const URBAN: &str = "[package]\nname = \"laneflow-urban-harness\"\nversion = \"0.0.0\"\nedition.workspace = true\n\n[[test]]\nname = \"harness\"\npath = \"src/harness_tests.rs\"\n\n[[test]]\nname = \"verification_cost\"\npath = \"src/verification_cost_tests.rs\"\n";
+    const URBAN_FILES: &[(&str, &[&str])] = &[(
+        "tests",
+        &[
+            "tests/adapter.rs",
+            "tests/save_resume.rs",
+            "tests/sustained.rs",
+        ],
+    )];
+
+    /// 评审给的反例：追加的 `[[test]]` 与 Cargo 自动发现的 `tests/adapter.rs`
+    /// 同名同路径，键都在白名单内，但 `required-features` 让专项用的
+    /// `--features adapter` 跑不到它。已有目标的运行条件变了，判全量。
+    #[test]
+    fn appended_target_that_replaces_an_existing_target_stays_full() {
+        let appended = |table: &str| format!("{URBAN}\n{table}");
+        for (table, expected) in [
+            (
+                "[[test]]\nname = \"adapter\"\npath = \"tests/adapter.rs\"\nrequired-features = [\"allocation\"]\n",
+                "自动发现的 `test` 目标 `adapter`",
+            ),
+            // 没有 path：按名字顶替。
+            (
+                "[[test]]\nname = \"adapter\"\nrequired-features = [\"allocation\"]\n",
+                "自动发现的 `test` 目标 `adapter`",
+            ),
+            // 换了名字、同一个文件：按路径顶替。
+            (
+                "[[test]]\nname = \"adapter_suite\"\npath = \"tests/adapter.rs\"\n",
+                "自动发现的 `test` 目标 `adapter`",
+            ),
+            (
+                "[[test]]\npath = \"./tests/adapter.rs\"\n",
+                "自动发现的 `test` 目标 `adapter`",
+            ),
+            // 与基线里显式声明的目标重名、同路径：Cargo 直接报错。
+            (
+                "[[test]]\nname = \"harness\"\npath = \"src/other.rs\"\n",
+                "与基线里显式声明的目标同名或同路径",
+            ),
+            (
+                "[[test]]\nname = \"harness_again\"\npath = \"src/harness_tests.rs\"\n",
+                "与基线里显式声明的目标同名或同路径",
+            ),
+            // 说不清的：既没有 name 也没有 path；路径带 `..`。
+            (
+                "[[test]]\nrequired-features = [\"allocation\"]\n",
+                "既没有 name 也没有 path",
+            ),
+            (
+                "[[test]]\nname = \"elsewhere\"\npath = \"tests/../tests/adapter.rs\"\n",
+                "含 `..` 或反斜杠",
+            ),
+        ] {
+            let graded = around(URBAN, &appended(table), URBAN_FILES, Ok("2024"));
+            let reason = reason(graded);
+            assert!(reason.contains(expected), "{table}：{reason}");
+        }
+        // 真正的新目标照旧可收窄（#1481 的形态：`src/` 下的测试入口）。
+        assert_eq!(
+            around(
+                URBAN,
+                &appended(
+                    "[[test]]\nname = \"cost_curves\"\npath = \"src/cost_curves_tests.rs\"\n"
+                ),
+                URBAN_FILES,
+                Ok("2024"),
+            ),
+            ManifestGrade::Narrowable(vec!["新增test目标 `cost_curves`".to_owned()])
+        );
+        // 基线关掉了自动发现：显式声明顶替不了谁。
+        let no_auto = URBAN.replace(
+            "edition.workspace = true\n",
+            "edition.workspace = true\nautotests = false\n",
+        );
+        assert_ne!(no_auto, URBAN);
+        assert_eq!(
+            around(
+                &no_auto,
+                &format!("{no_auto}\n[[test]]\nname = \"adapter\"\npath = \"tests/adapter.rs\"\n"),
+                URBAN_FILES,
+                Ok("2024"),
+            ),
+            ManifestGrade::Narrowable(vec!["新增test目标 `adapter`".to_owned()])
+        );
+    }
+
+    /// 2015 edition 下显式声明一出现，其余自动发现的目标全部关掉；目录清单
+    /// 与 workspace 的 edition 读不到时也判全量。
+    #[test]
+    fn first_explicit_target_in_a_2015_package_and_unreadable_facts_stay_full() {
+        let files: &[(&str, &[&str])] = &[("tests", &["tests/a.rs"])];
+        let append =
+            |base: &str| format!("{base}\n[[test]]\nname = \"new\"\npath = \"src/new_tests.rs\"\n");
+        let bare = "[package]\nname = \"old\"\nversion = \"0.1.0\"\n";
+        // 没写 edition（Cargo 按 2015 算），或写了 2015。
+        for base in [bare, &format!("{bare}edition = \"2015\"\n")] {
+            let graded = around(base, &append(base), files, Ok("2024"));
+            let reason = reason(graded);
+            assert!(reason.contains("2015 edition"), "{base}：{reason}");
+        }
+        // 显式打开自动发现，或基线里已有显式声明的目标：其余自动发现的本来
+        // 就在，不受影响。
+        for base in [
+            format!("{bare}edition = \"2015\"\nautotests = true\n"),
+            format!(
+                "{bare}edition = \"2015\"\n\n[[test]]\nname = \"first\"\npath = \"src/first.rs\"\n"
+            ),
+        ] {
+            assert_eq!(
+                around(&base, &append(&base), files, Ok("2024")),
+                ManifestGrade::Narrowable(vec!["新增test目标 `new`".to_owned()]),
+                "{base}"
+            );
+        }
+        // edition 继承 workspace：根清单是 2024 就不受影响；是 2015、或读不到，
+        // 判全量。
+        let inherit = format!("{bare}edition.workspace = true\n");
+        assert_eq!(
+            around(&inherit, &append(&inherit), files, Ok("2024")),
+            ManifestGrade::Narrowable(vec!["新增test目标 `new`".to_owned()])
+        );
+        let graded = around(&inherit, &append(&inherit), files, Ok("2015"));
+        assert!(reason(graded).contains("2015 edition"));
+        let graded = around(&inherit, &append(&inherit), files, Err("没有差异基线"));
+        assert!(reason(graded).contains("没有差异基线"));
+        // 目录清单读不到：说不清就全量。
+        let list = |_directory: &str| Err::<BTreeSet<String>, String>("没有差异基线".to_owned());
+        let edition = || Ok::<Option<String>, String>(Some("2024".to_owned()));
+        let graded = super::grade(
+            &rules(),
+            &inherit,
+            &append(&inherit),
+            &BaseFacts {
+                files: &list,
+                workspace_edition: &edition,
+            },
+        );
+        let reason = reason(graded);
+        assert!(reason.contains("基线目录清单读不到"), "{reason}");
+        assert!(reason.contains("没有差异基线"), "{reason}");
     }
 
     #[test]
