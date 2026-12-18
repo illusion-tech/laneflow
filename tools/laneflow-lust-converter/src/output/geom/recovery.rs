@@ -97,6 +97,8 @@ const MAX_SPANS: usize = 6;
 const MAX_PIECES: u32 = 96;
 const FACTORS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 const POOL: usize = 8;
+/// 候选名单的得分档宽为 2⁻³⁰。
+const SCORE_BUCKETS_PER_UNIT: f64 = (1_u64 << 30) as f64;
 const CHORD_ERROR_METERS: f64 = 0.01;
 const END_CLAMP_DEGREES: f64 = 0.95;
 type Control = [Vec3; 6];
@@ -356,6 +358,28 @@ struct Proposal {
     kept_knot: Option<usize>,
     factors: [f64; 2],
     score: [f64; 2],
+}
+
+/// 新候选在按得分升序排列、至多 `limit` 项的名单中的插入位置；落到名单之外，或得分与已有项
+/// 同档时为 `None`。
+///
+/// 只改端偏角、角增量或预留弦长的候选常共用最差拟合处，得分相等或只差末位。同一档只留最先
+/// 枚举的一项，有限的名额才能覆盖不同的形状；点列相同的候选得分相同，也由此排除。末位差异
+/// 只在得分跨过档界时改变取舍。
+fn ranked_slot<T>(
+    list: &[T],
+    score: impl Fn(&T) -> f64,
+    candidate: f64,
+    limit: usize,
+) -> Option<usize> {
+    let bucket = |s: f64| (s * SCORE_BUCKETS_PER_UNIT).round();
+    let index = list.partition_point(|item| score(item) < candidate);
+    // 档号随得分单调，同档的项只可能紧挨插入位置。
+    let same = |i: usize| {
+        list.get(i)
+            .is_some_and(|item| bucket(score(item)) == bucket(candidate))
+    };
+    (index < limit && !same(index) && !index.checked_sub(1).is_some_and(same)).then_some(index)
 }
 
 #[derive(Default)]
@@ -1049,4 +1073,36 @@ fn search(
         stopped
     };
     Ok((pool, stopped, transitions_left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEP: f64 = 1.0 / SCORE_BUCKETS_PER_UNIT;
+
+    #[test]
+    fn ranked_slot_keeps_one_candidate_per_score_bucket() {
+        let list = [0.25, 0.5, 0.75];
+        let slot = |candidate| ranked_slot(&list, |s| *s, candidate, 4);
+        // 恰好相等或只差末位的候选落在已有项的档内，不再入选。
+        assert_eq!(slot(0.5), None);
+        assert_eq!(slot(0.5 + 1e-12), None);
+        assert_eq!(slot(0.5 - 1e-12), None);
+        // 相邻档各自保留，按得分插入。
+        assert_eq!(slot(0.5 - STEP), Some(1));
+        assert_eq!(slot(0.5 + STEP), Some(2));
+        assert_eq!(slot(0.125), Some(0));
+        assert_eq!(slot(0.875), Some(3));
+    }
+
+    #[test]
+    fn ranked_slot_respects_the_list_limit() {
+        let list = [0.25, 0.5];
+        assert_eq!(ranked_slot(&list, |s| *s, 0.75, 2), None);
+        assert_eq!(ranked_slot(&list, |s| *s, 0.375, 2), Some(1));
+        let empty: [f64; 0] = [];
+        assert_eq!(ranked_slot(&empty, |s| *s, 0.5, 0), None);
+        assert_eq!(ranked_slot(&empty, |s| *s, 0.5, 1), Some(0));
+    }
 }
