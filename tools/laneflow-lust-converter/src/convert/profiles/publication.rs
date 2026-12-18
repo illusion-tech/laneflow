@@ -179,8 +179,11 @@ fn controlled_publication_distinguishes_engineered_and_explicit_profiles() {
     for vtype in &mut source {
         vtype.geometry_parameters.clear();
     }
-    let engineered = VehicleProfiles::engineered(&source).unwrap();
-    check_delivery(&engineered, Delivery::Executable, Some(EXPECTED_DERIVATION));
+    check_delivery(
+        &VehicleProfiles::engineered_fixture().unwrap(),
+        Delivery::Executable,
+        Some(EXPECTED_DERIVATION),
+    );
     check_delivery(
         &VehicleProfiles::declared(&source).unwrap(),
         Delivery::Diagnostic,
@@ -193,10 +196,13 @@ fn controlled_publication_distinguishes_engineered_and_explicit_profiles() {
 fn pinned_passenger_material_round_trips_in_a_controlled_junction() {
     let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").unwrap());
     let verified = crate::verify_source(&root).unwrap();
-    check_delivery(
-        &VehicleProfiles::read_verified(&verified, Delivery::Executable).unwrap(),
-        Delivery::Executable,
-        Some(EXPECTED_DERIVATION),
+    let executable = VehicleProfiles::read_verified(&verified, Delivery::Executable).unwrap();
+    check_delivery(&executable, Delivery::Executable, Some(EXPECTED_DERIVATION));
+    // 常规测试用树内 fixture 派生的车型代替固定来源，两者须逐项相同。
+    let fixture = VehicleProfiles::engineered_fixture().unwrap();
+    assert_eq!(
+        format!("{:?}", executable.rows()),
+        format!("{:?}", fixture.rows())
     );
     check_delivery(
         &VehicleProfiles::read_verified(&verified, Delivery::Diagnostic).unwrap(),
