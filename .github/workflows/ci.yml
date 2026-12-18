@@ -8,10 +8,17 @@ on:
   push:
     branches:
       - main
+  # 周期性主干全量回归（#1795）：设计合同第 6 节的恒全量场合，用来发现选测
+  # 规则遗漏与环境变化。每周对 main 跑一次完整套件，不看路径门也不生成计划；
+  # 手工触发是同一入口，可以指定分支。
+  schedule:
+    - cron: "37 21 * * 0"
+  workflow_dispatch:
 
 # #1463：同一 PR 推送新 head 时取消未完成的旧运行。分组限定同一 workflow、
-# 同一 PR；merge_group / push 以 run_id 兜底（唯一分组），永不互相取消——
-# merge queue 的 checks_requested 依赖每个候选的检查完整执行。
+# 同一 PR；merge_group / push / schedule / workflow_dispatch 以 run_id 兜底
+# （唯一分组），永不互相取消——merge queue 的 checks_requested 依赖每个候选的
+# 检查完整执行。
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
@@ -47,7 +54,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-targets: true
 
+      # 定时与手工事件没有新推送的提交，提交信息已在 PR、合并组与 main push 上
+      # 检查过；check-commit-messages 也不支持从这两类事件推导提交区间（#1795）。
+      # 本 job 其余的文档与工具链检查照常执行。
       - name: Check commit messages
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         shell: bash
         run: cargo run --locked -p xtask -- check-commit-messages
 
@@ -106,13 +117,20 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      bevy: ${{ steps.filter.outputs.bevy }}
+      # 定时与手工事件没有可比的变更基线，两个输出恒为真（#1795）；其余事件
+      # 原样透传路径检测的结果。
+      rust: >-
+        ${{ (steps.filter.outputs.rust == 'true' || github.event_name == 'schedule' ||
+            github.event_name == 'workflow_dispatch') && 'true' || steps.filter.outputs.rust }}
+      bevy: >-
+        ${{ (steps.filter.outputs.bevy == 'true' || github.event_name == 'schedule' ||
+            github.event_name == 'workflow_dispatch') && 'true' || steps.filter.outputs.bevy }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Detect Rust and Bevy path changes
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
@@ -253,7 +271,8 @@ jobs:
       covered_packages: ${{ steps.workspace_tests.outcome == 'skipped' && env.WORKSPACE_PACKAGES || steps.workspace_tests.outputs.covered_packages }}
     # #1074：测试构建使用 sccache 内容寻址编译缓存（GHA 原生后端）。
     # Wire 审计的 hermetic 子编译经 env 剔除不触碰
-    # 包装器，审计器引导构建不经缓存。写只在 main push，PR 与 merge_group 只读。
+    # 包装器，审计器引导构建不经缓存。写只在 main（push、定时与手工，#1795），
+    # PR 与 merge_group 只读。
     env: &rust-test-env
       WORKSPACE_PACKAGES: >-
         ${{ (github.event_name != 'pull_request' && (needs.changes.outputs.rust == 'true' && '*' || '[]')) ||
@@ -271,7 +290,7 @@ jobs:
       # 存储降级只读、写入静默全拒（main 首跑 641/641）；设置后走 Twirp 端点，
       # 与 sccache-action「Force the github action v2」同一机制。零逻辑分支。
       ACTIONS_CACHE_SERVICE_V2: "on"
-      # PR 与 merge_group 只读，main push 读写（#1071 威胁模型：写只在默认分支）。
+      # PR 与 merge_group 只读，main 上读写（#1071 威胁模型：写只在默认分支）。
       SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
       # #1094：CI 链接器用 lld。稳态实测关键路径 -29%（Rust checks 631s→445s，
       # workspace tests 441s→296s）。RUSTFLAGS 参与指纹与 sccache 键，变更即换代。
@@ -491,14 +510,25 @@ jobs:
     # 工作 job 失败或意外跳过时由同名必查报告失败。已取消的运行一起停止。
     if: ${{ !cancelled() }}
     permissions: {}
+    env:
+      # 周期性与手工运行恒全量（#1795）。这两类事件没有计划可核对，核对的是
+      # 路径门两个输出为真、默认测试步骤实际执行成功。
+      FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       # 格式派生值检查 job 以步骤级 skip 处理非 Rust 路径，job 结论恒为 success。
+      # 定时与手工运行在五段之后多核对三段：路径门的两个输出若没有置为真，重活
+      # 步骤会全部跳过而 job 结论仍是成功，只看前五段会把「什么都没跑」判成符合
+      # 预期。
       - name: Verify required Rust jobs
         env:
           EXPECTED: >-
             success/${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}/success/${{
-              (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped' }}/success
-          OBSERVED: ${{ needs.changes.result }}/${{ needs.pr-plan.result }}/${{ needs.rust-defaults.result }}/${{ needs.rust-features.result }}/${{ needs.format-derived.result }}
+              (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped' }}/success${{
+              env.FULL_RUN == 'true' && '/true/true/success' || '' }}
+          OBSERVED: >-
+            ${{ needs.changes.result }}/${{ needs.pr-plan.result }}/${{ needs.rust-defaults.result }}/${{
+              needs.rust-features.result }}/${{ needs.format-derived.result }}${{
+              env.FULL_RUN == 'true' && format('/{0}/{1}/{2}', needs.changes.outputs.rust, needs.changes.outputs.bevy, needs.rust-defaults.outputs.workspace_tests) || '' }}
         run: test "$EXPECTED" = "$OBSERVED"
 
       - name: Verify planned Rust steps and default test packages
@@ -832,7 +862,7 @@ jobs:
       # 存储降级只读、写入静默全拒（main 首跑 641/641）；设置后走 Twirp 端点，
       # 与 sccache-action「Force the github action v2」同一机制。零逻辑分支。
       ACTIONS_CACHE_SERVICE_V2: "on"
-      # PR 与 merge_group 只读，main push 读写（#1071 威胁模型：写只在默认分支）。
+      # PR 与 merge_group 只读，main 上读写（#1071 威胁模型：写只在默认分支）。
       SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
       # #1094：CI 链接器用 lld。稳态实测关键路径 -29%（Rust checks 631s→445s，
       # workspace tests 441s→296s）。RUSTFLAGS 参与指纹与 sccache 键，变更即换代。
@@ -981,7 +1011,7 @@ jobs:
       # 存储降级只读、写入静默全拒（main 首跑 641/641）；设置后走 Twirp 端点，
       # 与 sccache-action「Force the github action v2」同一机制。零逻辑分支。
       ACTIONS_CACHE_SERVICE_V2: "on"
-      # PR 与 merge_group 只读，main push 读写（#1071 威胁模型：写只在默认分支）。
+      # PR 与 merge_group 只读，main 上读写（#1071 威胁模型：写只在默认分支）。
       SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
       # #1094：CI 链接器用 lld。稳态实测关键路径 -29%（Rust checks 631s→445s，
       # workspace tests 441s→296s）。RUSTFLAGS 参与指纹与 sccache 键，变更即换代。

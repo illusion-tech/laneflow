@@ -21,10 +21,15 @@ on:
       - "Cargo.lock"
       - ".github/actions/**"
       - ".github/workflows/portable-exact-bytes.yml"
+  # 周期性主干全量回归（#1795）：与 CI、Schema Codegen 同一时间触发。
+  # 定时与手工运行不看路径门，完整执行。
+  schedule:
+    - cron: "37 21 * * 0"
   workflow_dispatch:
 
 # #1463：同一 PR 推送新 head 时取消未完成的旧运行。分组限定同一 workflow、
-# 同一 PR；push / 手工以 run_id 兜底（唯一分组），永不互相取消。
+# 同一 PR；push / schedule / workflow_dispatch 以 run_id 兜底（唯一分组），
+# 永不互相取消。
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
