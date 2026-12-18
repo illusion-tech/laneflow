@@ -1078,6 +1078,7 @@ mod tests {
                 },
                 points: vec![[15.0, 0.0, 0.0], [25.0, 0.0, 0.0], [35.0, 0.0, 0.0]],
                 curves: Vec::new(),
+                motorway_taper: false,
                 sweep_surface: None,
             }],
             &BTreeMap::new(),

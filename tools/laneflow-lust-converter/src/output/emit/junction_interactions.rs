@@ -218,10 +218,14 @@ pub(super) fn published_lane(traces: &trace::InteractionTraces, id: &str) -> Opt
 /// - 外部车道之间比较路幅接触，既有接触不得加深或外扩，也不得新增接触；
 /// - 连接与不属于它的外部车道，中心距不得新小于车身接触距离；
 /// - 两条连接的中心距小于车身接触距离时，须已有通行保护。
+///
+/// 连接新靠近外部车道的各处在其他核对都通过后一并报告：错误指向其中第一处，涉及的全部
+/// 外部车道写入 `near_lanes`，调用方据此重选连接。
 pub(super) fn verify(
     traces: &trace::InteractionTraces,
     paths: &[ManeuverPath],
     protected: &ProtectedPairs,
+    near_lanes: &mut Vec<String>,
 ) -> Result<()> {
     let mut rows = Vec::with_capacity(traces.maneuvers.len() + traces.externals.len());
     for (id, maneuver) in &traces.maneuvers {
@@ -287,6 +291,7 @@ pub(super) fn verify(
         }
     }
     let mut index_work = WORK_LIMIT;
+    let mut near: Vec<[&str; 2]> = Vec::new();
     visit_neighbor_pairs(&bounds, &mut index_work, |a, b| {
         let left = &rows[a];
         let right = &rows[b];
@@ -318,18 +323,20 @@ pub(super) fn verify(
                     && may_touch(&connection.published.points, &lane.published.points)
                     && !may_touch(&connection.source.points, &lane.source.points)
                 {
-                    return Err(CheckFault::ConnectionNearLane.at(
-                        [connection.id, lane.id],
-                        format!(
-                            "{:?} / {:?}: connection newly comes close enough to touch the lane",
-                            connection.id, lane.id,
-                        ),
-                    ));
+                    near.push([connection.id, lane.id]);
                 }
                 Ok(())
             }
         }
-    })
+    })?;
+    let Some(&[connection, lane]) = near.first() else {
+        return Ok(());
+    };
+    near_lanes.extend(near.iter().map(|pair| pair[1].to_owned()));
+    Err(CheckFault::ConnectionNearLane.at(
+        [connection, lane],
+        format!("{connection:?} / {lane:?}: connection newly comes close enough to touch the lane"),
+    ))
 }
 
 /// 进出车道，以及同一入口分出、同一出口汇入的其他机动的进出车道。
@@ -614,7 +621,7 @@ mod tests {
         for [a, b] in protected {
             pairs.insert(a, b);
         }
-        verify(&traces, &paths, &pairs)
+        verify(&traces, &paths, &pairs, &mut Vec::new())
     }
 
     fn fault(result: Result<()>) -> Option<CheckFault> {

@@ -57,6 +57,9 @@ pub(crate) const RADIUS_STEPS_METERS: [[f64; 2]; 9] = [
 const CORNER_TURN_RADIANS: std::ops::RangeInclusive<f64> = 0.17..=2.8;
 /// 弯道与接点之间不足这个长度时，弯道直接接到接点，不另留直行段。
 const MIN_LEAD_METERS: f64 = 0.5;
+/// 按实测求所需切线长时，在目标半径之上留的余量，也是切线长的求解精度。接点落位和坐标
+/// 换算的误差都远小于它。
+const MEASURED_MARGIN_METERS: f64 = 1e-3;
 
 /// 外部车道的接续约束。接点处车道是直的，曲率为零。
 #[derive(Clone, Copy)]
@@ -120,9 +123,57 @@ impl Corner {
         })
     }
 
-    /// 该转角取得给定最小半径所需的切线长。
+    /// 该转角取得给定最小半径所需的切线长，按各种转角都成立的比例估算，不会偏短。
     pub(crate) fn tangent_length(self, radius_m: f64) -> f64 {
         radius_m * libm::tan(self.turn_rad / 2.0) / EASED_RADIUS_SHARE
+    }
+
+    /// 该转角的弯道实测取得给定最小半径所需的切线长，两端等长。
+    /// [`Self::tangent_length`] 的估算对多数转角偏长，照它定接点会多占原车道；这里按这个
+    /// 转角构造弯道来量，求出够用的最短长度。量不到目标时取估算值。
+    pub(crate) fn measured_tangent_length(
+        self,
+        radius_m: f64,
+        [start, finish]: [Anchor; 2],
+        direction: GeometryDirectionProfile,
+    ) -> f64 {
+        let estimate = self.tangent_length(radius_m);
+        let (Some(start), Some(finish)) = (start.normalized(), finish.normalized()) else {
+            return estimate;
+        };
+        let apex = add(start.point, scale(start.tangent, self.before_m));
+        let reaches = |length: f64| {
+            let corner = Self {
+                before_m: length,
+                after_m: length,
+                ..self
+            };
+            let from = Anchor {
+                point: add(apex, scale(start.tangent, -length)),
+                ..start
+            };
+            let to = Anchor {
+                point: add(apex, scale(finish.tangent, length)),
+                ..finish
+            };
+            let radius = corner.radius_limit();
+            turn_at_corner(from, to, corner, radius, direction, &mut |_, _| true)
+                .is_some_and(|turn| turn.shape.min_radius_m >= radius_m + MEASURED_MARGIN_METERS)
+        };
+        if !reaches(estimate) {
+            return estimate;
+        }
+        // 同一切线长的圆弧半径是弯道最小半径的上限，比它更短的切线长一定不够。
+        let (mut short, mut long) = (estimate * EASED_RADIUS_SHARE, estimate);
+        while long - short > MEASURED_MARGIN_METERS {
+            let middle = (short + long) / 2.0;
+            if reaches(middle) {
+                long = middle;
+            } else {
+                short = middle;
+            }
+        }
+        long
     }
 
     /// 两端切线长允许的最大的最小半径。
@@ -226,6 +277,9 @@ pub(crate) struct Connection {
 
 /// 先沿入口方向直行，再一次转过去，最后沿出口方向直行接入。控制多边形是凸的，
 /// 连接不会来回拐。最小半径不小于 `lowest`、不大于 `highest`，取得不了时返回 `None`。
+///
+/// 有上限的各级按名义半径划分，名义半径保证实测不小于它。没有上限的一级按实测划分：
+/// 名义上够不到 `lowest` 的接点，弯道实测够到时也算这一级。
 pub(crate) fn single_turn(
     start: Anchor,
     finish: Anchor,
@@ -237,8 +291,16 @@ pub(crate) fn single_turn(
     let (start, finish) = (start.normalized()?, finish.normalized()?);
     // 接点按所需切线长定下时，算得的上限可以因舍入略小于该级半径。
     let limit = corner.radius_limit();
-    if limit < lowest * (1.0 - 1e-6) {
-        return None;
+    let nominal = limit >= lowest * (1.0 - 1e-6);
+    if !nominal {
+        // 同一切线长的圆弧也够不到时不必再量。
+        let measured = !highest.is_finite()
+            && limit >= lowest * EASED_RADIUS_SHARE
+            && turn_at_corner(start, finish, corner, limit, direction, &mut |_, _| true)
+                .is_some_and(|turn| turn.shape.min_radius_m >= lowest);
+        if !measured {
+            return None;
+        }
     }
     // 没有上限时，接点已定，半径再大也不多占车道，先试更缓的弯。有上限时只有接点本身
     // 取不到上限，才值得试接点允许的最大值。

@@ -1796,12 +1796,11 @@ mod tests {
                     .chain([
                         (RejectionCode::LaneNotEmittable, 8),
                         (RejectionCode::InteractionNewOverlap, 7),
-                        (RejectionCode::ConnectionMissing, 4),
+                        (RejectionCode::ConnectionMissing, 5),
                         (RejectionCode::InteractionUnproven, 3),
                         (RejectionCode::ConnectionNearLane, 2),
                         (RejectionCode::CompilerRejected, 1),
                         (RejectionCode::ConflictPassage, 1),
-                        (RejectionCode::ConnectionWeave, 1),
                         (RejectionCode::LaneChangeWindowChanged, 1),
                         (RejectionCode::RoadEditingSource, 1),
                     ])
@@ -1814,21 +1813,21 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_626, 10_937)
+            (1_631, 10_978)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 120),
+                (RejectionCode::LaneNotEmittable, 117),
                 (RejectionCode::LaneChangeWindowChanged, 58),
+                (RejectionCode::ConnectionWeave, 47),
                 (RejectionCode::OccupancyAtSignal, 45),
-                (RejectionCode::ConnectionWeave, 44),
-                (RejectionCode::ConnectionMissing, 27),
                 (RejectionCode::ConflictPassage, 25),
-                (RejectionCode::ConnectionNearLane, 11),
-                (RejectionCode::InteractionUnproven, 11),
+                (RejectionCode::ConnectionMissing, 24),
                 (RejectionCode::InteractionNewOverlap, 10),
-                (RejectionCode::InteractionPrecondition, 7),
+                (RejectionCode::InteractionUnproven, 10),
+                (RejectionCode::ConnectionNearLane, 9),
+                (RejectionCode::InteractionPrecondition, 8),
                 (RejectionCode::GateStorage, 5),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
                 (RejectionCode::CompilerRejected, 2),
@@ -1839,10 +1838,10 @@ mod tests {
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
         let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
-        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_979));
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_982));
         assert_eq!(
             maneuvers.without_connection,
-            BTreeMap::from([("attachment", 2), ("candidates", 117)])
+            BTreeMap::from([("attachment", 2), ("candidates", 114)])
         );
         // 取不到 6 m 半径的机动照常转换，逐条列出，最急的在前。
         let tightest = &maneuvers.below_target_radius[0];
@@ -1852,7 +1851,11 @@ mod tests {
                 tightest.id.as_str(),
                 tightest.min_radius_mm
             ),
-            (1_305, "sumo:-6114:-32742#5_0-to--30422_0::-6114_6_0", 1_356)
+            (
+                1_172,
+                "sumo:-27536:-31496#7_0-to---31974_0::-27536_7_0",
+                1_406
+            )
         );
         // 取得连接的高速公路出入口渐变段都达到 80 m，包括 `-31622#4-AddedOnRampNode` 上
         // 两条并排的车道：它们在两端各占约 39.5 m 的接点上取得连接。
@@ -1895,7 +1898,7 @@ mod tests {
                 maneuvers.groups_without_source_control_findings,
                 maneuvers.clear_groups
             ),
-            (1_910, 183, 176)
+            (1_912, 183, 176)
         );
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
@@ -1977,7 +1980,7 @@ mod tests {
                 report.kept_window_lanes,
                 report.without_connection["attachment"]
             ),
-            (14_098, 13_577, 1_670, 178, 2)
+            (14_098, 13_585, 1_675, 178, 2)
         );
     }
 
