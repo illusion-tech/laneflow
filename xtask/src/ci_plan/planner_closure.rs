@@ -11,13 +11,15 @@
 //!   等于所在模块的深度，内联模块块每层加一）。
 //! - `use` 树的普通、分组、别名与通配写法。syn 的访问器对 `UsePath` 只走
 //!   `ident` 与子树，`use` 的路径不会进入 `visit_path`，须单独摊平。
-//! - 宏实参里的路径 syn 不解析，在 token 层补查其中的 `crate::名字`。
+//! - 宏实参里的路径 syn 不解析，在 token 层补查其中以 `crate` 或 `super`
+//!   开头的整条路径。
 //! - `pub(crate)` 这类可见性里的 `crate` 不是引用。
 //!
 //! 下面几样按路径闭合不了，出现即判违例：指向 crate 根里非模块条目的
-//! 路径与根上的内联模块（内容在 `main.rs` 里）、`#[path]`、`include!`、
-//! 根模块里的宏定义与 `#[macro_use]`。`include_str!` / `include_bytes!` 的
-//! 目标文件须在计划器路径或全量触发器里。
+//! 路径与根上的内联模块（内容在 `main.rs` 里）、`#[path]`（含 `cfg_attr`
+//! 转发）、`include!`、根模块里的宏定义、`#[macro_use]`（含 `cfg_attr`
+//! 转发）与 `extern crate`。`include_str!` / `include_bytes!` 的目标文件
+//! 须在计划器路径或全量触发器里。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -180,14 +182,29 @@ struct RootChecks {
 
 impl<'ast> Visit<'ast> for RootChecks {
     fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
-        if attribute.path().is_ident("macro_use") {
-            self.problems.push(format!(
-                "{CRATE_ROOT} 用了 `#[macro_use]`：宏按文本作用域对其后声明的模块可见，闭合不了"
-            ));
+        let mut kinds = Vec::new();
+        forwarded_kinds(&attribute.meta, &mut kinds);
+        for kind in kinds {
+            let problem = match kind {
+                "macro_use" => {
+                    format!(
+                        "{CRATE_ROOT} 用了 `#[macro_use]`（含 `cfg_attr` 转发）：宏按文本作用域对其后声明的模块可见，闭合不了"
+                    )
+                }
+                "path" => {
+                    format!(
+                        "{CRATE_ROOT} 用 `#[path]` 声明模块（含 `cfg_attr` 转发）：模块文件的位置不在本检查的约定里"
+                    )
+                }
+                _ => format!("{CRATE_ROOT} 的 `cfg_attr` 内容无法解析，闭合不了"),
+            };
+            self.problems.push(problem);
         }
-        if attribute.path().is_ident("path") {
+        if let syn::Meta::List(list) = &attribute.meta
+            && has_bare_include(&list.tokens)
+        {
             self.problems.push(format!(
-                "{CRATE_ROOT} 用 `#[path]` 声明模块：模块文件的位置不在本检查的约定里"
+                "{CRATE_ROOT} 里用了 `include!`：引入的源码按文本作用域生效，闭合不了"
             ));
         }
     }
@@ -196,6 +213,30 @@ impl<'ast> Visit<'ast> for RootChecks {
         if item.ident.is_some() {
             self.problems.push(format!(
                 "{CRATE_ROOT} 里定义了宏：按文本作用域对其后声明的模块可见，闭合不了"
+            ));
+        }
+        syn::visit::visit_item_macro(self, item);
+    }
+
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        let name = match &item.rename {
+            Some((_, rename)) => format!("{} as {rename}", item.ident),
+            None => item.ident.to_string(),
+        };
+        self.problems.push(format!(
+            "{CRATE_ROOT} 里声明了 `extern crate {name}`：改名的 crate 路径不经过 `crate::`，本检查看不到"
+        ));
+    }
+
+    fn visit_macro(&mut self, macro_item: &'ast syn::Macro) {
+        let is_include = macro_item
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "include");
+        if is_include || has_bare_include(&macro_item.tokens) {
+            self.problems.push(format!(
+                "{CRATE_ROOT} 里用了 `include!`：引入的源码按文本作用域生效，闭合不了"
             ));
         }
     }
@@ -209,6 +250,42 @@ impl<'ast> Visit<'ast> for RootChecks {
             self.inline_modules.insert(name);
         } else {
             self.modules.insert(name);
+        }
+    }
+}
+
+/// 一条属性元数据里直接出现、或经 `cfg_attr` 转发出来的 `path` 与
+/// `macro_use`。`#[cfg_attr(unix, path = "x.rs")]` 在 Linux 上就是
+/// `#[path]`，按同样的理由处理；`cfg_attr` 可以嵌套。转发内容解析不了时
+/// 记 `unparsed`。
+fn forwarded_kinds(meta: &syn::Meta, kinds: &mut Vec<&'static str>) {
+    match meta {
+        syn::Meta::Path(path) => {
+            if path.is_ident("macro_use") {
+                kinds.push("macro_use");
+            }
+        }
+        syn::Meta::NameValue(name_value) => {
+            if name_value.path.is_ident("path") {
+                kinds.push("path");
+            }
+        }
+        syn::Meta::List(list) => {
+            if list.path.is_ident("macro_use") {
+                kinds.push("macro_use");
+            }
+            if list.path.is_ident("cfg_attr") {
+                match list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                ) {
+                    Ok(forwarded) => {
+                        for meta in forwarded {
+                            forwarded_kinds(&meta, kinds);
+                        }
+                    }
+                    Err(_) => kinds.push("unparsed"),
+                }
+            }
         }
     }
 }
@@ -304,9 +381,13 @@ impl<'a> References<'a> {
 
 impl<'ast> Visit<'ast> for References<'_> {
     fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
-        if attribute.path().is_ident("path") {
-            self.problems
-                .push("`#[path]` 引入的模块不在本检查的约定里，改用常规 `mod` 声明".to_owned());
+        let mut kinds = Vec::new();
+        forwarded_kinds(&attribute.meta, &mut kinds);
+        if kinds.contains(&"path") {
+            self.problems.push(
+                "`#[path]`（含 `cfg_attr` 转发）引入的模块不在本检查的约定里，改用常规 `mod` 声明"
+                    .to_owned(),
+            );
         }
         syn::visit::visit_attribute(self, attribute);
     }
@@ -356,10 +437,10 @@ impl<'ast> Visit<'ast> for References<'_> {
             self.problems
                 .push("`include!` 引入的源码不在本检查的约定里".to_owned());
         }
-        let mut names = Vec::new();
-        crate_names_in_tokens(&macro_item.tokens, &mut names);
-        for name in names {
-            self.note(&["crate".to_owned(), name]);
+        let mut paths = Vec::new();
+        rooted_paths_in_tokens(&macro_item.tokens, &mut paths);
+        for segments in paths {
+            self.note(&segments);
         }
     }
 
@@ -368,10 +449,10 @@ impl<'ast> Visit<'ast> for References<'_> {
             self.problems
                 .push("`include!` 引入的源码不在本检查的约定里".to_owned());
         }
-        let mut names = Vec::new();
-        crate_names_in_tokens(&meta.tokens, &mut names);
-        for name in names {
-            self.note(&["crate".to_owned(), name]);
+        let mut paths = Vec::new();
+        rooted_paths_in_tokens(&meta.tokens, &mut paths);
+        for segments in paths {
+            self.note(&segments);
         }
         syn::visit::visit_meta_list(self, meta);
     }
@@ -409,10 +490,16 @@ fn has_bare_include(tokens: &proc_macro2::TokenStream) -> bool {
     false
 }
 
-/// token 流里每一处 `crate::名字`，递归进各个分组。宏实参与属性列表里的
-/// 路径 syn 不解析；`crate::{…}` 与 `crate::*` 没有紧随的名字，不在此列。
-fn crate_names_in_tokens(tokens: &proc_macro2::TokenStream, names: &mut Vec<String>) {
+/// token 流里每一条以 `crate` 或 `super` 开头的完整路径（`ident(::ident)*`），
+/// 递归进各个分组。宏实参与属性列表里的路径 syn 不解析，到达 crate 根的
+/// `super` 链和 `crate::` 路径一样要收；`crate::{…}` 这类没有紧随名字的
+/// 写法不在此列。
+fn rooted_paths_in_tokens(tokens: &proc_macro2::TokenStream, paths: &mut Vec<Vec<String>>) {
     let tokens: Vec<proc_macro2::TokenTree> = tokens.clone().into_iter().collect();
+    let ident_at = |index: usize| match tokens.get(index) {
+        Some(proc_macro2::TokenTree::Ident(ident)) => Some(ident.to_string()),
+        _ => None,
+    };
     let is_colon = |index: usize| {
         matches!(
             tokens.get(index),
@@ -423,17 +510,30 @@ fn crate_names_in_tokens(tokens: &proc_macro2::TokenStream, names: &mut Vec<Stri
     while index < tokens.len() {
         match &tokens[index] {
             proc_macro2::TokenTree::Group(group) => {
-                crate_names_in_tokens(&group.stream(), names);
+                rooted_paths_in_tokens(&group.stream(), paths);
                 index += 1;
             }
-            proc_macro2::TokenTree::Ident(ident) if *ident == "crate" => {
-                let mut cursor = index + 1;
-                if is_colon(cursor) && is_colon(cursor + 1) {
-                    cursor += 2;
-                    if let Some(proc_macro2::TokenTree::Ident(name)) = tokens.get(cursor) {
-                        names.push(name.to_string());
+            proc_macro2::TokenTree::Ident(_) => {
+                let mut segments = Vec::new();
+                let mut cursor = index;
+                while let Some(segment) = ident_at(cursor) {
+                    segments.push(segment);
+                    if is_colon(cursor + 1)
+                        && is_colon(cursor + 2)
+                        && ident_at(cursor + 3).is_some()
+                    {
+                        cursor += 3;
+                    } else {
                         cursor += 1;
+                        break;
                     }
+                }
+                let rooted = matches!(
+                    segments.first().map(String::as_str),
+                    Some("crate" | "super")
+                );
+                if rooted {
+                    paths.push(segments);
                 }
                 index = cursor;
             }
@@ -629,7 +729,33 @@ mod tests {
             ),
             (
                 "#[path = \"planner/ci_plan.rs\"]\nmod ci_plan;\nfn main() {}\n",
-                "`#[path]`",
+                "`#[path]` 声明模块（含 `cfg_attr` 转发）",
+            ),
+            // `cfg_attr` 转发出来的 path / macro_use 与直接写等同，可以嵌套。
+            (
+                "#[cfg_attr(unix, path = \"helper_unix.rs\")]\nmod helper;\nmod ci_plan;\nfn main() {}\n",
+                "`#[path]` 声明模块（含 `cfg_attr` 转发）",
+            ),
+            (
+                "#[cfg_attr(all(unix, debug_assertions), cfg_attr(feature = \"x\", path = \"helper_unix.rs\"))]\nmod helper;\nmod ci_plan;\nfn main() {}\n",
+                "`#[path]` 声明模块（含 `cfg_attr` 转发）",
+            ),
+            (
+                "#[cfg_attr(unix, macro_use)]\nmod helper;\nmod ci_plan;\nfn main() {}\n",
+                "`#[macro_use]`（含 `cfg_attr` 转发）",
+            ),
+            // 根上的 include!：引入的宏对随后声明的模块生效。
+            (
+                "include!(\"macros.rs\");\nmod ci_plan;\nmod helper;\nfn main() {}\n",
+                "`include!`",
+            ),
+            (
+                "#[cfg_attr(unix, doc = include!(\"macros.rs\"))]\nmod helper;\nmod ci_plan;\nfn main() {}\n",
+                "`include!`",
+            ),
+            (
+                "extern crate self as xtask_root;\nmod ci_plan;\nmod helper;\nfn main() {}\n",
+                "`extern crate self as xtask_root`",
             ),
         ] {
             let mut sources = fixture("pub fn run() {}\n");
@@ -640,13 +766,16 @@ mod tests {
                 "{root}：{errors:?}"
             );
         }
-        // 干净的根模块不产生违例。
-        let errors = closure_errors(
-            &paths(REGISTERED),
-            NO_TRIGGERS,
-            &fixture("pub fn run() {}\n"),
-        );
-        assert_eq!(errors, Vec::<String>::new());
+        // 干净的根模块，以及只转发与闭合无关属性的 cfg_attr，都不产生违例。
+        for root in [
+            "mod ci_plan;\nmod helper;\nmod other;\nfn main() {}\n",
+            "#[cfg_attr(unix, doc = \"unix only\")]\n#[cfg_attr(all(unix, feature = \"path\"), allow(dead_code))]\nmod helper;\nmod ci_plan;\nmod other;\nfn main() {}\n",
+        ] {
+            let mut sources = fixture("use crate::helper::calculate;\n");
+            sources.insert(CRATE_ROOT.to_owned(), root.to_owned());
+            let errors = closure_errors(&paths(REGISTERED), NO_TRIGGERS, &sources);
+            assert_eq!(errors, Vec::<String>::new(), "{root}");
+        }
     }
 
     #[test]
@@ -667,7 +796,11 @@ mod tests {
         for (text, expected) in [
             (
                 "#[path = \"../helper.rs\"]\nmod helper;\n",
-                "`#[path]` 引入的模块不在本检查的约定里",
+                "`#[path]`（含 `cfg_attr` 转发）引入的模块不在本检查的约定里",
+            ),
+            (
+                "#[cfg_attr(unix, path = \"unix.rs\")]\nmod platform;\n",
+                "`#[path]`（含 `cfg_attr` 转发）引入的模块不在本检查的约定里",
             ),
             (
                 "mod wrapped {\n    include!(\"../helper.rs\");\n}\n",
@@ -715,6 +848,33 @@ mod tests {
         );
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].contains(CRATE_ROOT), "{errors:?}");
+    }
+
+    #[test]
+    fn super_paths_inside_macro_arguments_count_as_references() {
+        // 深度 1 的计划器根模块：一个 super 就到 crate 根，内联块里要两个。
+        for planner in [
+            "pub fn run() -> String { format!(\"{}\", super::helper::enabled()) }\n",
+            "pub fn run() { assert!(super::helper::calculate() > 0); }\n",
+            "mod wrapped {\n    pub fn f() -> bool { super::super::helper::enabled() }\n}\n",
+        ] {
+            let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &fixture(planner));
+            assert_eq!(errors, vec![uncovered("helper")], "{planner}");
+        }
+        // 深度 2 的文件要两个 super 才到根；只有一个的留在计划器内部，不算引用。
+        let mut sources = fixture("mod a;\nmod b;\n");
+        sources.extend(texts(&[
+            (
+                "xtask/src/ci_plan/a.rs",
+                "pub fn a() -> String { format!(\"{}\", super::super::helper::enabled()) }\n",
+            ),
+            (
+                "xtask/src/ci_plan/b.rs",
+                "pub fn b() -> bool { assert!(super::STAYS_INSIDE); }\n",
+            ),
+        ]));
+        let errors = closure_errors(&paths(ONLY_PLANNER), NO_TRIGGERS, &sources);
+        assert_eq!(errors, vec![uncovered("helper")]);
     }
 
     #[test]
