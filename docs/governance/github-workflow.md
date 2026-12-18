@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-18"
+revised_date = "2026-12-19"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -317,7 +317,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   文档模型检查（`check-docs` 与 `doc_checks` 模块测试）与工具链钉版检查
   （`check-toolchain-pinning` 与 `toolchain_pinning` 模块测试），因此 `xtask/data/**` 变更
   不再触发重活（#1459）。执行框架与模型目录随 `agent-run-registry` 依赖升级，按
-  `Cargo.lock` 变更运行完整检查。
+  `Cargo.lock` 变更运行完整检查。定时与手工运行上跳过提交信息检查，原因见下文
+  周期性主干全量回归（#1795）。
 - `Markdown tables`：表格格式，只警告。
 - `Rust checks` 核对前置检查和并行的 `Rust default checks`、
   `Rust feature checks` 与 `Format derived check`。默认 job 执行 `cargo fmt`、
@@ -340,6 +341,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   `schemas/road-editing/` 由独立 Codegen workflow 覆盖，不因 `.fbs` 变更拉起整仓
   Rust 测试。Bevy native example 在 Adapter/Runtime/Spatial/scenario、format、
   static-contract、static-network、compiler 或 `examples/data/` 变更时编译。
+  定时与手工运行上，汇总步另核对路径门输出为真且默认测试步骤实际执行成功
+  （#1795）。
 - `Workspace default test reuse shadow` 仅在 main push 的默认检查结束后发布
   复用影子报告，逐项核对合并组的提交、配置与实际通过的用例。报告独立于
   `Rust checks`，默认测试按原路径门完整执行。证据规则见
@@ -398,7 +401,7 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   Cargo 清单 / 锁、xtask 源码、工具链、`.github/**` 与 crosslang 工具 / fixture）；
   merge_group 由 `Detect codegen path changes` job 按累计 diff 判定同口径路径，
   纯文档合并组不拉起 Windows runner 与 crosslang 构建；检测失败时失败关闭——
-  照常全跑（#1363）。非必查。
+  照常全跑（#1363）。定时与手工运行不看路径门（#1795）。非必查。
 
   线格式或编译输出升级后的派生值由
   `cargo run --locked -p xtask -- format-derived --check` 统一只读复核；
@@ -419,7 +422,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `Shadow plan` 在 merge_group 上独立计算计划并报告差异。PR 和合并组生成
   计划前均核对注册表与全仓 `include_str!` / `include_bytes!` 输入，发现
   差异则回退全量。合并组的影子 job 非必查。merge_group 和 main push
-  按原 Rust 路径门决定是否运行完整默认套件和各专项。
+  按原 Rust 路径门决定是否运行完整默认套件和各专项；定时与手工运行恒执行完整
+  套件，见下文周期性主干全量回归。
 
 除 `Evidence` 与 `LuST baseline`（均无 `pull_request` 触发）外，各 workflow 均设
 `concurrency` 分组：`pull_request` 事件按「workflow 名 + PR 号」分组，推送新 head 即取消同 PR 未完成的
@@ -440,6 +444,19 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 `cache-mode: none` 禁止读写 Actions 缓存。PR 可能影响转换结果时，合并前选择其分支手动
 触发。定时运行失败后，在其间的提交上建临时分支，逐个选择这些分支手动触发，找出引起
 变化的改动。各条测试的内容见 `../../tools/laneflow-lust-converter/README.md`。
+
+周期性主干全量回归（#1795）由 `CI`、`Schema Codegen` 与 `Portable exact bytes`
+三个 workflow 的 `schedule` 与 `workflow_dispatch` 承担：每周日 21:37 UTC（周一
+06:37 JST）对 `main` 各运行一次，也可以对任意分支手动触发，不参与合并检查。
+设计合同把它列为恒全量的场合（`../design/ci-affected-verification-plan.md`
+第 6 节），用来发现选测规则遗漏与环境变化。定时与手工运行不看路径门。`CI` 在
+这两类事件上跳过路径检测，`rust`、`bevy` 两个输出恒为真，下游按「非 PR 事件且
+`rust` 为真」执行完整套件，不生成验证计划；`Rust checks` 的汇总步核对两个输出
+为真、默认测试步骤实际执行成功，否则运行失败。提交信息检查在这两类事件上
+跳过：没有新推送的提交，`check-commit-messages` 也不支持从中推导提交区间。
+缓存仍只在默认分支写。定时运行失败后，处理办法同 `LuST baseline`：在其间的
+提交上建临时分支，逐个选择这些分支手动触发，找出引起变化的改动。CodeQL 有
+自己的每周调度，Fuzz 只保留 PR 与手动触发，都不在这组回归里。
 
 GitHub CodeQL、Secret Scanning 和 Dependabot 见 `security-scanning.md`。
 
