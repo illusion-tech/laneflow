@@ -23,6 +23,7 @@ mod manifest_grade;
 #[cfg(test)]
 mod planner_closure;
 mod specialists;
+mod workspace_test_receipt;
 pub(crate) mod workspace_test_reuse;
 mod workspace_tests;
 

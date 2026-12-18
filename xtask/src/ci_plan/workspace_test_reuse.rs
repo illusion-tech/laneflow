@@ -1,16 +1,25 @@
-//! 主干默认测试的只读影子对照。CI 仍照常执行该步骤。
+//! 主干默认测试的复用判定与只读影子对照（#1786）。
+//!
+//! [`SuccessReceipt`]（成功回执）由合并组一侧经 Actions 查证后产出；
+//! [`ExpectedEvidence`]（预期证据）在影子阶段取自 `main` 已完成的默认测试日志，
+//! 前置判定启用后取自本轮环境与可执行测试清单；[`judge`] 比较两者。
+//! CI 仍照常执行默认测试，本命令只出报告。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::process::Command;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::workspace_test_receipt::{
+    Configuration, ExpectedEvidence, Scope, Source, SuccessReceipt, TestResults, Verdict, judge,
+};
 use super::{append_step_summary, workspace_tests};
 
 const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
 const DEFAULT_JOB: &str = "Rust default checks";
 const TEST_STEP: &str = "Run workspace tests";
+const ENV_PREFIXES: [&str; 3] = ["RUST", "CARGO_", "NEXTEST_"];
 
 #[derive(Deserialize)]
 struct Repository {
@@ -102,16 +111,18 @@ struct Jobs {
     jobs: Vec<Job>,
 }
 
-struct Github<'a> {
-    repository: &'a str,
+/// 读取 GitHub API 的一条路径。生产经 GitHub CLI；测试给固定应答。
+trait Transport {
+    fn get(&self, endpoint: &str, subject: &str) -> Result<String, String>;
 }
 
-impl Github<'_> {
-    fn get(&self, path: &str, subject: &str) -> Result<String, String> {
-        let endpoint = format!("repos/{}/{path}", self.repository);
+struct GhCli;
+
+impl Transport for GhCli {
+    fn get(&self, endpoint: &str, subject: &str) -> Result<String, String> {
         let mut command = Command::new("gh");
-        command.args(["api", &endpoint]);
-        if path.ends_with("/logs") {
+        command.args(["api", endpoint]);
+        if endpoint.ends_with("/logs") {
             // Runner 日志含终端颜色控制序列，子进程输出只供解析。
             command.arg("--allow-escape-sequences");
         }
@@ -123,6 +134,18 @@ impl Github<'_> {
             return Err(format!("GitHub API 无法读取{subject}"));
         }
         String::from_utf8(result.stdout).map_err(|_| format!("{subject}不是有效的 UTF-8"))
+    }
+}
+
+struct Github<'a> {
+    repository: &'a str,
+    transport: &'a dyn Transport,
+}
+
+impl Github<'_> {
+    fn get(&self, path: &str, subject: &str) -> Result<String, String> {
+        self.transport
+            .get(&format!("repos/{}/{}", self.repository, path), subject)
     }
 
     fn json<T: DeserializeOwned>(&self, path: &str, subject: &str) -> Result<T, String> {
@@ -154,36 +177,20 @@ impl Github<'_> {
         }
         Ok(job)
     }
-}
 
-struct Configuration<'a> {
-    runner: [&'a str; 2],
-    rustc: &'a str,
-    cargo: &'a str,
-    command: &'a str,
-    environment: BTreeMap<&'a str, &'a str>,
-}
-
-impl Configuration<'_> {
-    fn differences(&self, other: &Self) -> Vec<&'static str> {
-        [
-            ("runner 镜像或版本", self.runner != other.runner),
-            ("rustc 版本", self.rustc != other.rustc),
-            ("Cargo 版本", self.cargo != other.cargo),
-            ("默认测试命令", self.command != other.command),
-            ("构建与测试环境", self.environment != other.environment),
-        ]
-        .into_iter()
-        .filter_map(|(field, differs)| differs.then_some(field))
-        .collect()
+    fn job_log(&self, job: &Job) -> Result<String, String> {
+        let path = format!("actions/jobs/{}/logs", job.id);
+        let subject = format!(" job {} 的日志", job.id);
+        // 下载日志偶发瞬时失败，重试一次。
+        self.get(&path, &subject)
+            .or_else(|_| self.get(&path, &subject))
     }
 }
 
-struct WorkspaceLog<'a> {
-    configuration: Configuration<'a>,
-    passed: BTreeSet<&'a str>,
-    skipped: usize,
-    elapsed: f64,
+/// 一份完整的 job 日志里能读到的事实：有效配置与测试结果。
+struct LogFacts {
+    configuration: Configuration,
+    results: TestResults,
 }
 
 fn runner_line(line: &str) -> &str {
@@ -196,8 +203,11 @@ fn field<'a>(lines: &[&'a str], prefix: &str) -> Option<&'a str> {
     values.next().is_none().then_some(first)
 }
 
-impl<'a> WorkspaceLog<'a> {
-    fn parse(log: &'a str, sha: &str) -> Result<Self, &'static str> {
+const FULL_SCOPE: &str = "Cargo 参数或 nextest 过滤条件未证明完整默认测试范围";
+
+impl LogFacts {
+    /// `nextest` 取自经 Actions 查证的安装步骤：日志本身不记它实际使用的版本。
+    fn parse(log: &str, sha: &str, nextest: &str) -> Result<Self, &'static str> {
         let lines: Vec<_> = log.lines().map(runner_line).collect();
         let start = lines
             .iter()
@@ -230,108 +240,163 @@ impl<'a> WorkspaceLog<'a> {
             .position(|line| *line == "##[endgroup]")
             .ok_or("缺少默认测试的步骤环境")?;
         let (env, output) = (&step[..env_end], &step[env_end + 1..]);
-        if field(env, "WORKSPACE_PACKAGES: ") != Some(workspace_tests::ALL) {
-            return Err("默认测试步骤的包范围不是完整 workspace");
-        }
+        let packages = field(env, "WORKSPACE_PACKAGES: ")
+            .filter(|packages| *packages == workspace_tests::ALL)
+            .ok_or("默认测试步骤的包范围不是完整 workspace")?;
         let output = output
             .split(|line| line.starts_with("##[group]Run "))
             .next()
             .ok_or("缺少默认测试输出")?;
-        if field(output, "workspace 默认测试的 Cargo 构建参数：")
-            != Some(workspace_tests::workspace_args().join(" ").as_str())
-            || field(output, "workspace 默认测试的 nextest 过滤条件：")
-                != Some(workspace_tests::DEFAULT_FILTER)
-        {
-            return Err("Cargo 参数或 nextest 过滤条件未证明完整默认测试范围");
-        }
+        let cargo_args = workspace_tests::workspace_args().join(" ");
+        let cargo_args = field(output, "workspace 默认测试的 Cargo 构建参数：")
+            .filter(|args| *args == cargo_args.as_str())
+            .ok_or(FULL_SCOPE)?;
+        let nextest_filter = field(output, "workspace 默认测试的 nextest 过滤条件：")
+            .filter(|filter| *filter == workspace_tests::DEFAULT_FILTER)
+            .ok_or(FULL_SCOPE)?;
         let environment = env
             .iter()
             .filter_map(|line| line.split_once(": "))
-            .filter(|(name, _)| {
-                ["RUST", "CARGO_", "NEXTEST_"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-            })
+            .filter(|(name, _)| ENV_PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .collect();
-        let results = TestResults::parse(output)?;
+        let results = parse_results(output)?;
         Ok(Self {
             configuration: Configuration {
-                runner: image,
-                rustc,
-                cargo,
-                command: lines[start],
+                runner: [image[0].to_owned(), image[1].to_owned()],
+                rustc: format!("rustc 1.{rustc}"),
+                cargo: format!("cargo 1.{cargo}"),
+                nextest: nextest.to_owned(),
+                command: lines[start].to_owned(),
+                scope: Scope {
+                    packages: packages.to_owned(),
+                    cargo_args: cargo_args.split_whitespace().map(str::to_owned).collect(),
+                    nextest_filter: nextest_filter.to_owned(),
+                },
                 environment,
             },
-            passed: results.passed,
-            skipped: results.skipped,
-            elapsed: results.elapsed,
+            results,
         })
     }
 }
 
-struct TestResults<'a> {
-    passed: BTreeSet<&'a str>,
-    skipped: usize,
-    elapsed: f64,
+fn parse_results(output: &[&str]) -> Result<TestResults, &'static str> {
+    let incomplete = "缺少完整且成功的 nextest 测试结果";
+    let summary = field(output, "Summary [").ok_or(incomplete)?;
+    let (elapsed, counts) = summary.split_once("s]").ok_or(incomplete)?;
+    let elapsed = elapsed.trim().parse::<f64>().map_err(|_| incomplete)?;
+    let (total, result) = counts.trim().split_once(" tests run: ").ok_or(incomplete)?;
+    let total = total.parse::<usize>().map_err(|_| incomplete)?;
+    let (passed, rest) = result.split_once(" passed").ok_or(incomplete)?;
+    if total == 0 || passed.parse::<usize>() != Ok(total) || !elapsed.is_finite() || elapsed < 0.0 {
+        return Err(incomplete);
+    }
+    let rest = if let Some(slow) = rest.strip_prefix(" (") {
+        let (count, rest) = slow.split_once(" slow)").ok_or(incomplete)?;
+        count.parse::<usize>().map_err(|_| incomplete)?;
+        rest
+    } else {
+        rest
+    };
+    let skipped = if rest.is_empty() {
+        0
+    } else {
+        rest.strip_prefix(", ")
+            .and_then(|rest| rest.strip_suffix(" skipped"))
+            .and_then(|count| count.parse::<usize>().ok())
+            .ok_or(incomplete)?
+    };
+    let mut cases = BTreeSet::new();
+    for (index, line) in output
+        .iter()
+        .filter_map(|line| line.strip_prefix("PASS ["))
+        .enumerate()
+    {
+        let (_, verdict) = line.split_once("] (").ok_or(incomplete)?;
+        let (ordinal, case) = verdict.split_once(") ").ok_or(incomplete)?;
+        let (number, reported_total) = ordinal.split_once('/').ok_or(incomplete)?;
+        if number.trim().parse::<usize>() != Ok(index + 1)
+            || reported_total.trim().parse::<usize>() != Ok(total)
+            || case.split_once(' ').is_none()
+            || !cases.insert(case)
+        {
+            return Err(incomplete);
+        }
+    }
+    if cases.len() != total {
+        return Err(incomplete);
+    }
+    Ok(TestResults {
+        passed: cases.into_iter().map(str::to_owned).collect(),
+        skipped,
+        elapsed_seconds: elapsed,
+    })
 }
 
-impl<'a> TestResults<'a> {
-    fn parse(output: &[&'a str]) -> Result<Self, &'static str> {
-        let incomplete = "缺少完整且成功的 nextest 测试结果";
-        let summary = field(output, "Summary [").ok_or(incomplete)?;
-        let (elapsed, counts) = summary.split_once("s]").ok_or(incomplete)?;
-        let elapsed = elapsed.trim().parse::<f64>().map_err(|_| incomplete)?;
-        let (total, result) = counts.trim().split_once(" tests run: ").ok_or(incomplete)?;
-        let total = total.parse::<usize>().map_err(|_| incomplete)?;
-        let (passed, rest) = result.split_once(" passed").ok_or(incomplete)?;
-        if total == 0
-            || passed.parse::<usize>() != Ok(total)
-            || !elapsed.is_finite()
-            || elapsed < 0.0
-        {
-            return Err(incomplete);
-        }
-        let rest = if let Some(slow) = rest.strip_prefix(" (") {
-            let (count, rest) = slow.split_once(" slow)").ok_or(incomplete)?;
-            count.parse::<usize>().map_err(|_| incomplete)?;
-            rest
-        } else {
-            rest
-        };
-        let skipped = if rest.is_empty() {
-            0
-        } else {
-            rest.strip_prefix(", ")
-                .and_then(|rest| rest.strip_suffix(" skipped"))
-                .and_then(|count| count.parse::<usize>().ok())
-                .ok_or(incomplete)?
-        };
-        let mut cases = BTreeSet::new();
-        for (index, line) in output
-            .iter()
-            .filter_map(|line| line.strip_prefix("PASS ["))
-            .enumerate()
-        {
-            let (_, verdict) = line.split_once("] (").ok_or(incomplete)?;
-            let (ordinal, case) = verdict.split_once(") ").ok_or(incomplete)?;
-            let (number, reported_total) = ordinal.split_once('/').ok_or(incomplete)?;
-            if number.trim().parse::<usize>() != Ok(index + 1)
-                || reported_total.trim().parse::<usize>() != Ok(total)
-                || case.split_once(' ').is_none()
-                || !cases.insert(case)
-            {
-                return Err(incomplete);
-            }
-        }
-        if cases.len() != total {
-            return Err(incomplete);
-        }
-        Ok(Self {
-            passed: cases,
-            skipped,
-            elapsed,
-        })
+/// 合并组一侧：经 Actions 查证来源，再从它的日志取成功回执。
+/// 任何一项不成立都不产出回执。
+fn source_receipt(github: &Github<'_>, main: &Run) -> Result<(SuccessReceipt, Job), String> {
+    let candidates: Runs = github.json(
+        &format!(
+            "actions/workflows/{}/runs?event=merge_group&head_sha={}&per_page=2",
+            main.workflow_id, main.head_sha,
+        ),
+        "同提交的合并组运行",
+    )?;
+    if candidates.total_count == 0 {
+        return Err("未找到同提交的合并组 CI".to_owned());
     }
+    let [group] = candidates.workflow_runs.as_slice() else {
+        return Err("同提交的合并组 CI 无法唯一确认".to_owned());
+    };
+    if candidates.total_count != 1 || !group.is_source_for(main, github.repository) {
+        return Err("合并组 CI 尚未成功或仓库、工作流、提交身份不符".to_owned());
+    }
+    let job = github.default_job(group, "合并组")?;
+    if job.step(TEST_STEP) != Some("success") {
+        return Err("合并组的默认测试步骤没有成功记录".to_owned());
+    }
+    let nextest = job.nextest().ok_or("无法确认合并组的 nextest 版本")?;
+    let facts = LogFacts::parse(&github.job_log(&job)?, &group.head_sha, nextest)
+        .map_err(|error| format!("合并组{error}"))?;
+    let source = Source {
+        repository: github.repository.to_owned(),
+        workflow_path: WORKFLOW_PATH.to_owned(),
+        workflow_id: group.workflow_id,
+        run_id: group.id,
+        run_attempt: group.run_attempt,
+        event: group.event.clone(),
+        head_sha: group.head_sha.clone(),
+        head_branch: group.head_branch.clone(),
+        job_id: job.id,
+    };
+    Ok((
+        SuccessReceipt::new(source, facts.configuration, facts.results),
+        job,
+    ))
+}
+
+/// `main` 一侧的预期证据。影子阶段取自本次已完成的默认测试日志；前置判定启用后
+/// 改为取自本轮环境与可执行测试清单，比较与报告不变。
+fn observed_evidence(
+    github: &Github<'_>,
+    main: &Run,
+    job: &Job,
+) -> Result<(ExpectedEvidence, TestResults), String> {
+    let nextest = job.nextest().ok_or("无法确认 main 的 nextest 版本")?;
+    let facts = LogFacts::parse(&github.job_log(job)?, &main.head_sha, nextest)
+        .map_err(|error| format!("main {error}"))?;
+    Ok((
+        ExpectedEvidence {
+            repository: github.repository.to_owned(),
+            workflow_path: WORKFLOW_PATH.to_owned(),
+            head_sha: main.head_sha.clone(),
+            configuration: facts.configuration,
+            executable: facts.results.passed.clone(),
+            skipped: facts.results.skipped,
+        },
+        facts.results,
+    ))
 }
 
 fn audit(
@@ -363,64 +428,40 @@ fn audit(
         Some("success") => {}
         _ => return Err("main 的默认测试步骤没有成功记录".to_owned()),
     }
-    let candidates: Runs = github.json(
-        &format!(
-            "actions/workflows/{}/runs?event=merge_group&head_sha={}&per_page=2",
-            main.workflow_id, main.head_sha,
-        ),
-        "同提交的合并组运行",
-    )?;
-    if candidates.total_count == 0 {
-        return Err("未找到同提交的合并组 CI".to_owned());
-    }
-    let [group] = candidates.workflow_runs.as_slice() else {
-        return Err("同提交的合并组 CI 无法唯一确认".to_owned());
-    };
-    if candidates.total_count != 1 || !group.is_source_for(&main, github.repository) {
-        return Err("合并组 CI 尚未成功或仓库、工作流、提交身份不符".to_owned());
-    }
-    let group_job = github.default_job(group, "合并组")?;
+    let (receipt, group_job) = source_receipt(github, &main)?;
     details.push(format!(
         "- [合并组默认检查](https://github.com/{}/actions/runs/{}/job/{})（第 {} 次尝试）。",
-        github.repository, group.id, group_job.id, group.run_attempt,
+        github.repository, receipt.source.run_id, group_job.id, receipt.source.run_attempt
     ));
-    if group_job.step(TEST_STEP) != Some("success") {
-        return Err("合并组的默认测试步骤没有成功记录".to_owned());
+    let (expected, results) = observed_evidence(github, &main, &main_job)?;
+    match judge(&receipt, &expected) {
+        Verdict::Reusable => {
+            details.push(format!(
+                "- 镜像及版本、Rust / Cargo、nextest {}、完整包范围、过滤条件和日志中的构建与测试环境一致。",
+                receipt.configuration.nextest
+            ));
+            details.push(format!(
+                "- 通过的 {} 项用例逐项一致，两边均跳过 {} 项。main 实际测试执行 {:.3} 秒。",
+                expected.executable.len(),
+                expected.skipped,
+                results.elapsed_seconds
+            ));
+            Ok("可复用。提交、观测到的配置和完整默认测试结果一致。")
+        }
+        Verdict::Fallback(reasons) => {
+            let names = reasons
+                .iter()
+                .map(|reason| reason.describe())
+                .collect::<Vec<_>>()
+                .join("、");
+            Err(format!("{names}与本次预期不一致或无法确认。"))
+        }
     }
-    let nextest = main_job.nextest().ok_or("无法确认 main 的 nextest 版本")?;
-    if group_job.nextest() != Some(nextest) {
-        return Err("两边的 nextest 安装记录或版本不同".to_owned());
-    }
-    let load_log = |job: &Job| {
-        let path = format!("actions/jobs/{}/logs", job.id);
-        let subject = format!(" job {} 的日志", job.id);
-        github
-            .get(&path, &subject)
-            .or_else(|_| github.get(&path, &subject))
-    };
-    let main_log = load_log(&main_job)?;
-    let group_log = load_log(&group_job)?;
-    let main =
-        WorkspaceLog::parse(&main_log, &main.head_sha).map_err(|error| format!("main {error}"))?;
-    let group = WorkspaceLog::parse(&group_log, &group.head_sha)
-        .map_err(|error| format!("合并组{error}"))?;
-    let differences = main.configuration.differences(&group.configuration);
-    if !differences.is_empty() {
-        return Err(format!("两边的 {} 不同", differences.join("、")));
-    }
-    if main.passed != group.passed || main.skipped != group.skipped {
-        return Err("通过用例清单或跳过用例数量不同".to_owned());
-    }
-    details.push(format!(
-        "- 镜像及版本、Rust / Cargo、nextest {nextest}、完整包范围、过滤条件和日志中的构建与测试环境一致。"
-    ));
-    details.push(format!(
-        "- 通过的 {} 项用例逐项一致，两边均跳过 {} 项。main 实际测试执行 {:.3} 秒。",
-        main.passed.len(),
-        main.skipped,
-        main.elapsed,
-    ));
-    Ok("可复用。提交、观测到的配置和完整默认测试结果一致。")
+}
+
+/// 报告首行：可复用或不适用照写，其余一律以「回退」开头并保留原因。
+fn framed(decision: Result<&'static str, String>) -> String {
+    decision.map_or_else(|reason| format!("回退。{reason}"), str::to_owned)
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
@@ -436,12 +477,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let repository = std::env::var("GITHUB_REPOSITORY").map_err(|_| "缺少 GITHUB_REPOSITORY")?;
     let github = Github {
         repository: &repository,
+        transport: &GhCli,
     };
     let mut details = Vec::new();
-    let decision = match audit(&github, run_id, attempt, &mut details) {
-        Ok(decision) => decision.to_owned(),
-        Err(reason) => format!("回退。{reason}。"),
-    };
+    let decision = framed(audit(&github, run_id, attempt, &mut details));
     if std::env::var_os("GITHUB_STEP_SUMMARY").is_some() {
         println!("{decision}");
     }
@@ -454,9 +493,16 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use super::super::workspace_test_receipt::Reason;
     use super::*;
 
+    const REPOSITORY: &str = "illusion-tech/laneflow";
+    const PREFIX: &str = "repos/illusion-tech/laneflow/";
     const SHA: &str = "0ebc8a2f1cf5d31120038cc9963df4ae3b866b20";
+    const OTHER_SHA: &str = "6ed1fe7d54f6646b6a9f984effad57ad1e5d7f97";
+    const NEXTEST: &str = "0.9.145";
     const LOG: &str = "\
 Image: ubuntu-26.04
 Version: 20261116.88.1
@@ -482,27 +528,34 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
     #[test]
     fn workspace_logs_compare_config_and_passed_cases() {
         let main = LOG.replace("READ_ONLY", "READ_WRITE");
-        let group = WorkspaceLog::parse(LOG, SHA).unwrap();
-        assert_eq!(group.passed.len(), 2);
-        assert_eq!(group.skipped, 91);
-        let log = WorkspaceLog::parse(&main, SHA).unwrap();
+        let group = LogFacts::parse(LOG, SHA, NEXTEST).unwrap();
+        assert_eq!(group.results.passed.len(), 2);
+        assert_eq!(group.results.skipped, 91);
+        let log = LogFacts::parse(&main, SHA, NEXTEST).unwrap();
         assert!(
             group
                 .configuration
                 .differences(&log.configuration)
                 .is_empty()
         );
-        assert_eq!(group.passed, log.passed);
+        assert_eq!(group.results.passed, log.results.passed);
+        // 缓存读写模式按事件不同，不在比较范围内。
+        assert!(
+            !group
+                .configuration
+                .environment
+                .contains_key("SCCACHE_GHA_RW_MODE")
+        );
 
         let changed = main.replace("Version: 20261116.88.1", "Version: 20261116.202.1");
-        let log = WorkspaceLog::parse(&changed, SHA).unwrap();
+        let log = LogFacts::parse(&changed, SHA, NEXTEST).unwrap();
         assert_eq!(
             group.configuration.differences(&log.configuration),
-            ["runner 镜像或版本"]
+            [Reason::RunnerImage]
         );
         let changed = main.replace("test::second", "test::third");
-        let log = WorkspaceLog::parse(&changed, SHA).unwrap();
-        assert_ne!(group.passed, log.passed);
+        let log = LogFacts::parse(&changed, SHA, NEXTEST).unwrap();
+        assert_ne!(group.results.passed, log.results.passed);
     }
 
     #[test]
@@ -516,11 +569,525 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             ("test::second", "test::first"),
             ("PASS [   1.000s]", "FAIL [   1.000s]"),
             ("2 passed (1 slow)", "1 passed, 1 failed"),
-            (SHA, "6ed1fe7d54f6646b6a9f984effad57ad1e5d7f97"),
+            (SHA, OTHER_SHA),
         ] {
             assert!(
-                WorkspaceLog::parse(&LOG.replace(from, to), SHA).is_err(),
+                LogFacts::parse(&LOG.replace(from, to), SHA, NEXTEST).is_err(),
                 "{from}"
+            );
+        }
+    }
+
+    /// 只认登记过的路径的 GitHub API。
+    struct Canned<'a> {
+        responses: &'a BTreeMap<String, String>,
+    }
+
+    impl Transport for Canned<'_> {
+        fn get(&self, endpoint: &str, subject: &str) -> Result<String, String> {
+            let path = endpoint.strip_prefix(PREFIX).expect("只读本仓库");
+            self.responses
+                .get(path)
+                .cloned()
+                .ok_or_else(|| format!("GitHub API 无法读取{subject}"))
+        }
+    }
+
+    type Responses = BTreeMap<String, String>;
+
+    const MAIN_RUN: &str = "actions/runs/900/attempts/1";
+    const MAIN_JOBS: &str = "actions/runs/900/attempts/1/jobs?per_page=100";
+    const CANDIDATES: &str = "actions/workflows/7/runs?event=merge_group&head_sha=0ebc8a2f1cf5d31120038cc9963df4ae3b866b20&per_page=2";
+    const GROUP_JOBS: &str = "actions/runs/100/attempts/1/jobs?per_page=100";
+    const MAIN_LOG: &str = "actions/jobs/501/logs";
+    const GROUP_LOG: &str = "actions/jobs/500/logs";
+    const STEPS: [(&str, &str); 3] = [
+        ("Install cargo-nextest 0.9.145", "success"),
+        ("Fetch cargo-nextest 0.9.145", "success"),
+        ("Run workspace tests", "success"),
+    ];
+
+    fn run_body(
+        id: u64,
+        event: &str,
+        sha: &str,
+        branch: &str,
+        conclusion: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "run_attempt": 1,
+            "workflow_id": 7,
+            "event": event,
+            "path": WORKFLOW_PATH,
+            "head_sha": sha,
+            "head_branch": branch,
+            "repository": {"full_name": REPOSITORY},
+            "head_repository": {"full_name": REPOSITORY},
+            "conclusion": conclusion,
+        })
+    }
+
+    fn job_body(id: u64, run_id: u64, sha: &str, steps: &[(&str, &str)]) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": sha,
+            "name": DEFAULT_JOB,
+            "conclusion": "success",
+            "steps": steps
+                .iter()
+                .map(|(name, conclusion)| {
+                    serde_json::json!({"name": name, "conclusion": conclusion})
+                })
+                .collect::<Vec<_>>(),
+        })
+    }
+
+    fn jobs_body(job: serde_json::Value) -> String {
+        serde_json::json!({"jobs": [job]}).to_string()
+    }
+
+    fn group_run() -> serde_json::Value {
+        run_body(
+            100,
+            "merge_group",
+            SHA,
+            "gh-readonly-queue/main/pr-1-abc",
+            "success",
+        )
+    }
+
+    fn candidates_body(runs: &[serde_json::Value]) -> String {
+        serde_json::json!({"total_count": runs.len(), "workflow_runs": runs}).to_string()
+    }
+
+    fn responses() -> Responses {
+        Responses::from([
+            (
+                MAIN_RUN.to_owned(),
+                run_body(900, "push", SHA, "main", "success").to_string(),
+            ),
+            (
+                MAIN_JOBS.to_owned(),
+                jobs_body(job_body(501, 900, SHA, &STEPS)),
+            ),
+            (CANDIDATES.to_owned(), candidates_body(&[group_run()])),
+            (
+                GROUP_JOBS.to_owned(),
+                jobs_body(job_body(500, 100, SHA, &STEPS)),
+            ),
+            (MAIN_LOG.to_owned(), LOG.replace("READ_ONLY", "READ_WRITE")),
+            (GROUP_LOG.to_owned(), LOG.to_owned()),
+        ])
+    }
+
+    fn audit_with(responses: &Responses) -> (Result<&'static str, String>, Vec<String>) {
+        let github = Github {
+            repository: REPOSITORY,
+            transport: &Canned { responses },
+        };
+        let mut details = Vec::new();
+        let decision = audit(&github, 900, 1, &mut details);
+        (decision, details)
+    }
+
+    #[test]
+    fn audit_reuses_when_the_merge_group_receipt_matches_the_main_run() {
+        let (decision, details) = audit_with(&responses());
+        assert_eq!(
+            decision,
+            Ok("可复用。提交、观测到的配置和完整默认测试结果一致。")
+        );
+        let report = details.join("\n");
+        assert!(report.contains("actions/runs/900/job/501"), "{report}");
+        assert!(report.contains("actions/runs/100/job/500"), "{report}");
+        assert!(report.contains("nextest 0.9.145、完整包范围"), "{report}");
+        assert!(
+            report.contains(
+                "通过的 2 项用例逐项一致，两边均跳过 91 项。main 实际测试执行 3.000 秒。"
+            ),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn audit_reports_not_applicable_when_main_skipped_the_default_tests() {
+        let mut responses = responses();
+        let steps = [
+            ("Install cargo-nextest 0.9.145", "success"),
+            ("Fetch cargo-nextest 0.9.145", "success"),
+            ("Run workspace tests", "skipped"),
+        ];
+        responses.insert(
+            MAIN_JOBS.to_owned(),
+            jobs_body(job_body(501, 900, SHA, &steps)),
+        );
+        assert_eq!(
+            audit_with(&responses).0,
+            Ok("不适用。本次 main 默认测试步骤已由路径门跳过。")
+        );
+    }
+
+    #[test]
+    fn audit_rejects_unverifiable_runs_and_inconsistent_evidence() {
+        type Change = Box<dyn Fn(&mut Responses)>;
+        let not_main = "输入运行不是本仓库 CI 的 main push";
+        let not_source = "合并组 CI 尚未成功或仓库、工作流、提交身份不符";
+        let cases: Vec<(&str, Change, &str)> = vec![
+            (
+                "输入运行是定时全量",
+                Box::new(|r| {
+                    r.insert(
+                        MAIN_RUN.to_owned(),
+                        run_body(900, "schedule", SHA, "main", "success").to_string(),
+                    );
+                }),
+                not_main,
+            ),
+            (
+                "输入运行不在 main",
+                Box::new(|r| {
+                    r.insert(
+                        MAIN_RUN.to_owned(),
+                        run_body(900, "push", SHA, "ci/x", "success").to_string(),
+                    );
+                }),
+                not_main,
+            ),
+            (
+                "输入运行属于别的 workflow",
+                Box::new(|r| {
+                    let mut other = run_body(900, "push", SHA, "main", "success");
+                    other["path"] = serde_json::json!(".github/workflows/other.yml");
+                    r.insert(MAIN_RUN.to_owned(), other.to_string());
+                }),
+                not_main,
+            ),
+            (
+                "输入运行来自别的仓库",
+                Box::new(|r| {
+                    let mut fork = run_body(900, "push", SHA, "main", "success");
+                    fork["repository"] = serde_json::json!({"full_name": "someone/laneflow"});
+                    r.insert(MAIN_RUN.to_owned(), fork.to_string());
+                }),
+                not_main,
+            ),
+            (
+                "输入运行的 head 在 fork 上",
+                Box::new(|r| {
+                    let mut fork = run_body(900, "push", SHA, "main", "success");
+                    fork["head_repository"] = serde_json::json!({"full_name": "someone/laneflow"});
+                    r.insert(MAIN_RUN.to_owned(), fork.to_string());
+                }),
+                not_main,
+            ),
+            (
+                "main 的默认测试 job 失败",
+                Box::new(|r| {
+                    let mut job = job_body(501, 900, SHA, &STEPS);
+                    job["conclusion"] = serde_json::json!("failure");
+                    r.insert(MAIN_JOBS.to_owned(), jobs_body(job));
+                }),
+                "main的默认测试 job 没有成功记录",
+            ),
+            (
+                "main 有两个同名 job",
+                Box::new(|r| {
+                    r.insert(
+                        MAIN_JOBS.to_owned(),
+                        serde_json::json!({"jobs": [job_body(501, 900, SHA, &STEPS), job_body(502, 900, SHA, &STEPS)]}).to_string(),
+                    );
+                }),
+                "main的默认测试 job 身份无法确认",
+            ),
+            (
+                "main 的 job 属于别的提交",
+                Box::new(|r| {
+                    r.insert(
+                        MAIN_JOBS.to_owned(),
+                        jobs_body(job_body(501, 900, OTHER_SHA, &STEPS)),
+                    );
+                }),
+                "main的默认测试 job 身份无法确认",
+            ),
+            (
+                "main 的 job 属于别的运行",
+                Box::new(|r| {
+                    r.insert(
+                        MAIN_JOBS.to_owned(),
+                        jobs_body(job_body(501, 901, SHA, &STEPS)),
+                    );
+                }),
+                "main的默认测试 job 身份无法确认",
+            ),
+            (
+                "main 的默认测试步骤失败",
+                Box::new(|r| {
+                    let steps = [
+                        ("Install cargo-nextest 0.9.145", "success"),
+                        ("Fetch cargo-nextest 0.9.145", "success"),
+                        ("Run workspace tests", "failure"),
+                    ];
+                    r.insert(
+                        MAIN_JOBS.to_owned(),
+                        jobs_body(job_body(501, 900, SHA, &steps)),
+                    );
+                }),
+                "main 的默认测试步骤没有成功记录",
+            ),
+            (
+                "main 的 nextest 安装步骤没有成功",
+                Box::new(|r| {
+                    let steps = [
+                        ("Install cargo-nextest 0.9.145", "failure"),
+                        ("Fetch cargo-nextest 0.9.145", "success"),
+                        ("Run workspace tests", "success"),
+                    ];
+                    r.insert(
+                        MAIN_JOBS.to_owned(),
+                        jobs_body(job_body(501, 900, SHA, &steps)),
+                    );
+                }),
+                "无法确认 main 的 nextest 版本",
+            ),
+            (
+                "main 的 nextest 没有取回",
+                Box::new(|r| {
+                    let steps = [
+                        ("Install cargo-nextest 0.9.145", "success"),
+                        ("Fetch cargo-nextest 0.9.145", "skipped"),
+                        ("Run workspace tests", "success"),
+                    ];
+                    r.insert(
+                        MAIN_JOBS.to_owned(),
+                        jobs_body(job_body(501, 900, SHA, &steps)),
+                    );
+                }),
+                "无法确认 main 的 nextest 版本",
+            ),
+            (
+                "没有同提交的合并组 CI",
+                Box::new(|r| {
+                    r.insert(CANDIDATES.to_owned(), candidates_body(&[]));
+                }),
+                "未找到同提交的合并组 CI",
+            ),
+            (
+                "同提交的合并组 CI 有两个",
+                Box::new(|r| {
+                    r.insert(
+                        CANDIDATES.to_owned(),
+                        candidates_body(&[group_run(), group_run()]),
+                    );
+                }),
+                "同提交的合并组 CI 无法唯一确认",
+            ),
+            (
+                "合并组 CI 没有成功",
+                Box::new(|r| {
+                    r.insert(
+                        CANDIDATES.to_owned(),
+                        candidates_body(&[run_body(
+                            100,
+                            "merge_group",
+                            SHA,
+                            "gh-readonly-queue/main/pr-1-abc",
+                            "failure",
+                        )]),
+                    );
+                }),
+                not_source,
+            ),
+            (
+                "合并组 CI 被取消",
+                Box::new(|r| {
+                    r.insert(
+                        CANDIDATES.to_owned(),
+                        candidates_body(&[run_body(
+                            100,
+                            "merge_group",
+                            SHA,
+                            "gh-readonly-queue/main/pr-1-abc",
+                            "",
+                        )]),
+                    );
+                }),
+                not_source,
+            ),
+            (
+                "同提交的是 PR 运行",
+                Box::new(|r| {
+                    r.insert(
+                        CANDIDATES.to_owned(),
+                        candidates_body(&[run_body(100, "pull_request", SHA, "ci/x", "success")]),
+                    );
+                }),
+                not_source,
+            ),
+            (
+                "合并组运行的提交不同",
+                Box::new(|r| {
+                    r.insert(
+                        CANDIDATES.to_owned(),
+                        candidates_body(&[run_body(
+                            100,
+                            "merge_group",
+                            OTHER_SHA,
+                            "gh-readonly-queue/main/pr-1-abc",
+                            "success",
+                        )]),
+                    );
+                }),
+                not_source,
+            ),
+            (
+                "合并组运行不在队列分支",
+                Box::new(|r| {
+                    r.insert(
+                        CANDIDATES.to_owned(),
+                        candidates_body(&[run_body(100, "merge_group", SHA, "main", "success")]),
+                    );
+                }),
+                not_source,
+            ),
+            (
+                "合并组运行属于别的 workflow",
+                Box::new(|r| {
+                    let mut other = group_run();
+                    other["workflow_id"] = serde_json::json!(8);
+                    r.insert(CANDIDATES.to_owned(), candidates_body(&[other]));
+                }),
+                not_source,
+            ),
+            (
+                "合并组运行来自 fork",
+                Box::new(|r| {
+                    let mut fork = group_run();
+                    fork["head_repository"] = serde_json::json!({"full_name": "someone/laneflow"});
+                    r.insert(CANDIDATES.to_owned(), candidates_body(&[fork]));
+                }),
+                not_source,
+            ),
+            (
+                "合并组 job 的默认测试步骤失败",
+                Box::new(|r| {
+                    let steps = [
+                        ("Install cargo-nextest 0.9.145", "success"),
+                        ("Fetch cargo-nextest 0.9.145", "success"),
+                        ("Run workspace tests", "failure"),
+                    ];
+                    r.insert(
+                        GROUP_JOBS.to_owned(),
+                        jobs_body(job_body(500, 100, SHA, &steps)),
+                    );
+                }),
+                "合并组的默认测试步骤没有成功记录",
+            ),
+            (
+                "合并组 job 属于别的运行",
+                Box::new(|r| {
+                    r.insert(
+                        GROUP_JOBS.to_owned(),
+                        jobs_body(job_body(500, 101, SHA, &STEPS)),
+                    );
+                }),
+                "合并组的默认测试 job 身份无法确认",
+            ),
+            (
+                "合并组的 nextest 版本不同",
+                Box::new(|r| {
+                    let steps = [
+                        ("Install cargo-nextest 0.9.146", "success"),
+                        ("Fetch cargo-nextest 0.9.146", "success"),
+                        ("Run workspace tests", "success"),
+                    ];
+                    r.insert(
+                        GROUP_JOBS.to_owned(),
+                        jobs_body(job_body(500, 100, SHA, &steps)),
+                    );
+                }),
+                "nextest 版本与本次预期不一致或无法确认。",
+            ),
+            (
+                "合并组日志的 runner 版本不同",
+                Box::new(|r| {
+                    r.insert(
+                        GROUP_LOG.to_owned(),
+                        LOG.replace("Version: 20261116.88.1", "Version: 20261116.202.1"),
+                    );
+                }),
+                "runner 镜像或版本与本次预期不一致或无法确认。",
+            ),
+            (
+                "合并组日志的 rustc 不同",
+                Box::new(|r| {
+                    r.insert(
+                        GROUP_LOG.to_owned(),
+                        LOG.replace("rustc 1.99.1 (58cf8f9c3 2026-10-13)", "rustc 1.99.0 (a)"),
+                    );
+                }),
+                "rustc 版本与本次预期不一致或无法确认。",
+            ),
+            (
+                "合并组日志的环境不同",
+                Box::new(|r| {
+                    r.insert(
+                        GROUP_LOG.to_owned(),
+                        LOG.replace("-C link-arg=-fuse-ld=lld", "-C link-arg=-fuse-ld=gold"),
+                    );
+                }),
+                "构建与测试环境与本次预期不一致或无法确认。",
+            ),
+            (
+                "合并组日志的通过用例不同",
+                Box::new(|r| {
+                    r.insert(
+                        GROUP_LOG.to_owned(),
+                        LOG.replace("test::second", "test::third"),
+                    );
+                }),
+                "通过用例清单与本次预期不一致或无法确认。",
+            ),
+            (
+                "合并组日志的跳过数量不同",
+                Box::new(|r| {
+                    r.insert(
+                        GROUP_LOG.to_owned(),
+                        LOG.replace("91 skipped", "90 skipped"),
+                    );
+                }),
+                "跳过用例数量与本次预期不一致或无法确认。",
+            ),
+            (
+                "合并组日志属于别的提交",
+                Box::new(|r| {
+                    r.insert(GROUP_LOG.to_owned(), LOG.replace(SHA, OTHER_SHA));
+                }),
+                "合并组checkout 日志无法确认与 Actions 运行相同的提交",
+            ),
+            (
+                "合并组日志读不到",
+                Box::new(|r| drop(r.remove(GROUP_LOG))),
+                "GitHub API 无法读取 job 500 的日志",
+            ),
+            (
+                "main 日志读不到",
+                Box::new(|r| drop(r.remove(MAIN_LOG))),
+                "GitHub API 无法读取 job 501 的日志",
+            ),
+        ];
+        for (label, change, expected) in cases {
+            let mut responses = responses();
+            change(&mut responses);
+            let (decision, details) = audit_with(&responses);
+            assert_eq!(decision, Err(expected.to_owned()), "{label}");
+            // 报告首行一律以「回退」开头并保留原因。
+            assert_eq!(framed(decision), format!("回退。{expected}"), "{label}");
+            assert!(
+                !details.iter().any(|line| line.contains("项用例逐项一致")),
+                "{label}"
             );
         }
     }
