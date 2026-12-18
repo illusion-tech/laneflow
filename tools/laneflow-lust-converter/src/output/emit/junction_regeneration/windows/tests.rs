@@ -1,6 +1,6 @@
 use super::super::{
     FullJunctionRegeneration, FullJunctionSource, JunctionReplacement, JunctionStation,
-    RequestBindings, compile_full_network,
+    ReadbackLanes, RequestBindings, compile_full_network,
 };
 use super::*;
 use crate::{
@@ -193,7 +193,8 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 signals: &traffic.signals,
                 source: trial_source,
             };
-            let (plan, baseline) = planner.plan(direction, (&traffic, &spatial))?;
+            let (plan, baseline) =
+                planner.plan(direction, (&traffic, &spatial), &ReadbackLanes::default())?;
             assert!(plan.replacements.iter().all(|replacement| {
                 replacement.entry.fraction == 1.0 && replacement.exit.fraction == 0.0
             }));
@@ -205,6 +206,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             network: &network,
             welds: &[],
             requests: (&requests, false),
+            near_lanes: &mut ReadbackLanes::default(),
         };
         compile_full_network(plan, &traffic, &spatial, &internal, source, direction)
     };
@@ -311,7 +313,9 @@ fn fixed_lust_736_preserves_windows() {
         GeometryDirectionProfile::Balanced2Deg,
         GeometryDirectionProfile::Compact5Deg,
     ] {
-        let (plan, baseline) = planner.plan(direction, (&traffic, &spatial)).unwrap();
+        let (plan, baseline) = planner
+            .plan(direction, (&traffic, &spatial), &ReadbackLanes::default())
+            .unwrap();
         assert_eq!(baseline.required_extents().len(), 2);
         for replacement in &plan.replacements {
             assert_eq!(
@@ -340,6 +344,7 @@ fn fixed_lust_736_preserves_windows() {
                 network: &network,
                 welds: &[],
                 requests: (&requests, false),
+                near_lanes: &mut ReadbackLanes::default(),
             },
             direction,
         )

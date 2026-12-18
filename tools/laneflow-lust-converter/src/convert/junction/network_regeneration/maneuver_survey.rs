@@ -17,11 +17,8 @@ use super::{
 };
 use crate::{
     RejectionCode, Result,
-    convert::junction::regeneration::MissingConnection,
-    output::{
-        emit::junction_regeneration::survey_full_network_source,
-        geom::junction_curve::ConnectionShape,
-    },
+    convert::junction::regeneration::{MissingConnection, PlannedShape},
+    output::emit::junction_regeneration::survey_full_network_source,
 };
 
 /// 机动按进出车道端向的夹角分类，阈值 30°。
@@ -50,7 +47,7 @@ pub(crate) struct ManeuverRow {
     pub(crate) path_id: String,
     pub(crate) turn: Turn,
     /// 所取得连接的形状，或者没有取得连接的原因。
-    pub(crate) connection: std::result::Result<ConnectionShape, MissingReason>,
+    pub(crate) connection: std::result::Result<PlannedShape, MissingReason>,
     /// 来源控制检查在这条机动上的全部发现。
     pub(crate) source_controls: BTreeSet<RejectionCode>,
 }
