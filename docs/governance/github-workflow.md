@@ -438,12 +438,14 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 （`development-gates.md` §5.1）。
 
 固定 LuST 路网上的转换基线由 `LuST baseline` workflow（`schedule` +
-`workflow_dispatch`）每周运行两次，不参与合并检查（#1756）。四条基线测试记录转换成功的
-来源组数、各拒绝类别的来源组数等数字，结果与入库数字不一致即失败；转换器改进使数字
-变化时，在同一个 PR 里更新基线。每次运行按固定提交号从上游检出来源，并以
-`cache-mode: none` 禁止读写 Actions 缓存。PR 可能影响转换结果时，合并前选择其分支手动
-触发。定时运行失败后，在其间的提交上建临时分支，逐个选择这些分支手动触发，找出引起
-变化的改动。各条测试的内容见 `../../tools/laneflow-lust-converter/README.md`。
+`workflow_dispatch`）每周运行两次，不参与合并检查（#1756）。它运行转换器的全部按需
+测试，只排除手动生成诊断清单的一条（#1799）。其中四条基线测试记录转换成功的来源组数、
+各拒绝类别的来源组数等数字，其余各条核对全网验收、人口和具名路口等固定来源上的结果；
+结果与入库数字不一致即失败；转换器改进使数字变化时，在同一个 PR 里更新。每次运行按
+固定提交号从上游检出来源，并以 `cache-mode: none` 禁止读写 Actions 缓存。PR 可能影响
+转换结果时，合并前选择其分支手动触发。定时运行失败后，在其间的提交上建临时分支，逐个
+选择这些分支手动触发，找出引起变化的改动。各条测试的内容见
+`../../tools/laneflow-lust-converter/README.md`。
 
 周期性主干全量回归（#1795）由 `CI`、`Schema Codegen` 与 `Portable exact bytes`
 三个 workflow 的 `schedule` 与 `workflow_dispatch` 承担：每周日 21:37 UTC（周一
