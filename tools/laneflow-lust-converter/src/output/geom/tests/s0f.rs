@@ -22,13 +22,8 @@ use laneflow_compiler::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::super::{
-    BudgetOutcome, InfeasibilityMechanism, Vec3, add, angle_rad, point3, quantize_vec3, scale, sub,
-    unit,
-};
-use super::witness::{
-    FRAME_KEY, Stage, approach_declarations, diagnostic_text, is_frozen_direction_jump,
-};
+use super::super::{Vec3, add, angle_rad, point3, quantize_vec3, scale, sub, unit};
+use super::witness::{FRAME_KEY, Stage, approach_declarations, is_frozen_direction_jump};
 use crate::output::emit::observe::{EdgeEmission, EmissionObservation};
 use crate::output::model::{ManeuverPath, Movement};
 use laneflow_static_contract::hypot_rte_f32;
@@ -136,87 +131,6 @@ fn program_record(program: &re::RoadEditingCurveProgram) -> Value {
         record["initial_tangent_xz_f64_bits"] = json!(tangent.map(f64::to_bits));
     }
     record
-}
-
-fn sampling_samples(observation: &EmissionObservation) -> String {
-    use super::super::{Corners, repair_curve, sampling_observation};
-
-    let selected = [
-        "sumo::-10046_0_0",
-        "sumo:--30452_0",
-        "sumo::-10004_3_0",
-        "sumo:--30316_0",
-        "sumo::-10564_6_0",
-        "sumo:--30358#12_1",
-        "sumo::-1000_2_0",
-        "sumo::-10004_5_1",
-        "sumo:--30266_0",
-        "sumo::-10004_0_0",
-        "sumo:--30244#0_0",
-        "sumo:--32668#0_0",
-        "sumo::-19726_1_0",
-        "sumo:-32668#0_0",
-        "sumo::-25490_3_0",
-        "sumo::-8018_0_1",
-        "sumo:-32770#1_1",
-    ];
-    // 外部车道逐个折点倒圆，路口内车道平滑重拟合；重放须与发射用同一种处理。
-    let internal: std::collections::HashSet<&str> = observation
-        .traffic
-        .as_ref()
-        .expect("observed traffic")
-        .lane_graph
-        .edges
-        .iter()
-        .filter(|lane| lane.road.is_none())
-        .map(|lane| lane.id.as_str())
-        .collect();
-    let mut rows = Vec::new();
-    for ((edge, original), input) in observation.edges.iter().zip(&observation.inputs) {
-        if !selected.contains(&edge.as_str()) {
-            continue;
-        }
-        let (replay, calls) = sampling_observation::capture(|| {
-            repair_curve(
-                &input.points,
-                Corners::of(!internal.contains(edge.as_str())),
-                input.clamps[0],
-                input.clamps[1],
-                input.clamp_sources[0].as_ref(),
-                input.clamp_sources[1].as_ref(),
-            )
-        });
-        let outcome = match (original, replay) {
-            (EdgeEmission::Emitted(original), Ok(repaired)) => {
-                assert_eq!(program_record(original), program_record(&repaired.program));
-                json!({"status": "emitted", "program": program_record(&repaired.program),
-                    "quantized_arc_f64_bits": repaired.quantized_arc_meters.to_bits()})
-            }
-            (
-                EdgeEmission::Failed {
-                    message: original, ..
-                },
-                Err(error),
-            ) => {
-                assert_eq!(*original, error.to_string());
-                json!({"status": "emission_failed", "error": original})
-            }
-            _ => panic!("sampling replay changed original outcome: {edge}"),
-        };
-        rows.push((edge, json!({"edge": edge, "original_replay_equal": true,
-            "input_points_f64_bits": input.points.iter().map(|p| p.map(f64::to_bits)).collect::<Vec<_>>(),
-            "clamps_f64_bits": input.clamps.map(|p| p.map(|p| p.map(f64::to_bits))),
-            "outcome": outcome, "sample_cubic_calls": calls})));
-    }
-    assert_eq!(
-        rows.len(),
-        selected.len(),
-        "all selected real samples observed"
-    );
-    rows.sort_by(|a, b| a.0.cmp(b.0));
-    rows.into_iter()
-        .map(|(_, row)| format!("{row}\n"))
-        .collect()
 }
 
 /// 量化弦的 f64 促升单位方向（与 sink 同一算术）。
@@ -518,7 +432,7 @@ struct SurveyResult {
 fn side_state(edges: &HashMap<&str, &EdgeEmission>, id: &str) -> (SideState, Option<EdgeGeometry>) {
     match edges.get(id) {
         None => (SideState::MissingRecord, None),
-        Some(EdgeEmission::Failed { .. }) => (SideState::EmissionFailed, None),
+        Some(EdgeEmission::Failed) => (SideState::EmissionFailed, None),
         Some(EdgeEmission::Emitted(program)) => match edge_geometry(program) {
             Some(geometry) => (SideState::Emitted, Some(geometry)),
             None => (SideState::NonLineGeometry, None),
@@ -673,30 +587,6 @@ fn run_survey(observation: &EmissionObservation, workers: usize) -> SurveyResult
     SurveyResult { pairs, positions }
 }
 
-fn verdict_json(outcome: &PairOutcome) -> Value {
-    match outcome {
-        PairOutcome::NotChecked { reason } => json!({ "checked": false, "reason": reason }),
-        PairOutcome::Compiled(verdict) => match verdict {
-            TargetVerdict::Accepted { points_match } => json!({
-                "checked": true, "compiler": "accepted", "frozen_points_match_emission": points_match,
-            }),
-            TargetVerdict::JoinPositionFailed { diagnostic } => json!({
-                "checked": true, "compiler": "join_position_failed", "stage": "compile",
-                "diagnostic": diagnostic_text(diagnostic),
-            }),
-            TargetVerdict::DirectionFailed { diagnostic } => json!({
-                "checked": true, "compiler": "direction_failed", "stage": "compile",
-                "diagnostic": diagnostic_text(diagnostic),
-            }),
-            TargetVerdict::NotCompleted { stage, diagnostics } => json!({
-                "checked": false, "reason": "target_check_not_completed",
-                "stage": stage.label(),
-                "diagnostics": diagnostics.iter().map(diagnostic_text).collect::<Vec<_>>(),
-            }),
-        },
-    }
-}
-
 /// 两类计数：按结局标签分组，并核对守恒。
 fn counts(result: &SurveyResult) -> Value {
     let mut by_pair: BTreeMap<String, usize> = BTreeMap::new();
@@ -732,246 +622,6 @@ fn counts(result: &SurveyResult) -> Value {
         "path_positions": summarize(&by_position, result.positions.len()),
         "distinct_directed_pairs": summarize(&by_pair, result.pairs.len()),
     })
-}
-
-fn pair_json(
-    pair: &PairRecord,
-    sources: &HashMap<String, (String, String, bool)>,
-    emission_errors: &HashMap<&str, &str>,
-) -> Value {
-    let source = |id: &str| {
-        sources.get(id).map(|(lane, road, internal)| {
-            json!({ "lane": lane, "road": road, "function_internal": internal })
-        })
-    };
-    json!({
-        "left": pair.left,
-        "right": pair.right,
-        "left_source": source(&pair.left),
-        "right_source": source(&pair.right),
-        "left_emission": pair.left_state.label(),
-        "right_emission": pair.right_state.label(),
-        "left_emission_error": emission_errors.get(pair.left.as_str()),
-        "right_emission_error": emission_errors.get(pair.right.as_str()),
-        "positions": pair.positions.iter().map(|k| json!({
-            "junction": k.junction, "movement": k.movement, "path": k.path, "position": k.position,
-        })).collect::<Vec<_>>(),
-        "seam": pair.observation,
-        "outcome": pair.outcome.label(),
-        "verdict": verdict_json(&pair.outcome),
-    })
-}
-
-#[test]
-#[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3 and S0F_OUTPUT_DIR (fresh directory)"]
-fn pinned_lust_path_adjacency_survey() {
-    use std::fs;
-    use std::path::PathBuf;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-    use crate::convert::profiles::{convert_vehicle_profiles, select_passenger_vtypes};
-    use crate::convert::topology::{
-        TopologyConvertOptions, convert_network_topology_with_tll_and_profiles,
-    };
-    use crate::source::pinned::{LUST_COMMIT, PINNED_SOURCE_FILES};
-    use crate::source::verify::prepare_verified_lust_inputs;
-    use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml, parse_vtypes_xml};
-
-    let started = Instant::now();
-    let root = PathBuf::from(std::env::var("LUST_SOURCE_DIR").expect("LUST_SOURCE_DIR"));
-    let output_dir = PathBuf::from(std::env::var("S0F_OUTPUT_DIR").expect("S0F_OUTPUT_DIR"));
-    if output_dir.exists() {
-        assert!(
-            fs::read_dir(&output_dir)
-                .expect("read output dir")
-                .next()
-                .is_none(),
-            "S0F_OUTPUT_DIR must be a fresh directory: {}",
-            output_dir.display()
-        );
-    }
-    fs::create_dir_all(&output_dir).expect("create output dir");
-
-    // 与全量验收同一来源准备：revision + 全部 pinned 摘要，消费时重哈希。
-    let prepared = prepare_verified_lust_inputs(&root).expect("verified LuST inputs");
-    let network = parse_sumo_network_xml(prepared.net_xml()).expect("parse net");
-    let tll = parse_tll_static_xml(prepared.tll_xml()).expect("parse tll");
-    let vtypes = parse_vtypes_xml(prepared.vtypes_xml()).expect("parse vtypes");
-    let profiles =
-        convert_vehicle_profiles(&select_passenger_vtypes(&vtypes).expect("passenger vtypes"))
-            .expect("profiles");
-    let options = TopologyConvertOptions {
-        require_lust_location_anchors: true,
-        emit_infeasibility_report: true,
-        ..TopologyConvertOptions::default()
-    };
-    let (artifacts, observation) = crate::output::emit::observe::capture(|| {
-        convert_network_topology_with_tll_and_profiles(
-            &network,
-            &tll,
-            &profiles,
-            &options,
-            prepared.report_source().clone(),
-        )
-    });
-    let artifacts = artifacts.expect("diagnostic conversion");
-    let report = artifacts.infeasibility_report.as_ref().expect("report");
-    // 观察的发射与检入清单是同一状态：失败集合计数一致；清单以固定摘要锁
-    //（全量正本已退役，#1386）。
-    assert_eq!(
-        crate::output::digest::sha256_digest(report.rendered.as_bytes()),
-        "sha256:ae95e39c530901cacd55a65cc1babf34403b8a7ef0808ecce0a327d9a422f998",
-        "observed survey digest drifted from the frozen baseline"
-    );
-    let failed = observation
-        .edges
-        .iter()
-        .filter(|(_, e)| matches!(e, EdgeEmission::Failed { .. }))
-        .count();
-    assert_eq!(failed, report.total());
-    assert_eq!(
-        observation.edges.len(),
-        artifacts.counts.lane_edges as usize
-    );
-
-    let sources = network
-        .lanes
-        .iter()
-        .map(|lane| {
-            (
-                lane.laneflow_id(),
-                (
-                    lane.id.clone(),
-                    lane.edge_id.clone(),
-                    lane.function_internal,
-                ),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-    let emission_errors = observation
-        .edges
-        .iter()
-        .filter_map(|(id, e)| match e {
-            EdgeEmission::Failed { message, .. } => Some((id.as_str(), message.as_str())),
-            EdgeEmission::Emitted(_) => None,
-        })
-        .collect::<HashMap<_, _>>();
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let survey_started = Instant::now();
-    let result = run_survey(&observation, workers);
-    let survey_seconds = survey_started.elapsed().as_secs_f64();
-    let counts = counts(&result);
-
-    let summary = json!({
-        "schema": "laneflow-1084-s0f-summary",
-        "source": {
-            "lust_commit": LUST_COMMIT,
-            "net_digest": prepared.report_source().net_digest(),
-            "pinned_files": PINNED_SOURCE_FILES.iter().map(|f| json!({
-                "path": f.relative_path, "bytes": f.bytes, "sha256": f.sha256_hex,
-            })).collect::<Vec<_>>(),
-        },
-        "geometry_profile": "Balanced5Cm + Balanced2Deg",
-        "fixture": {
-            "layout": "lead-in -> left -> right -> lead-out (left/right = emitted programs as direct-geometry internal edges)",
-            "lead_meters": LEAD_METERS,
-        },
-        "edges": {
-            "recorded": observation.edges.len(),
-            "emitted": observation.edges.len() - failed,
-            "emission_failed": failed,
-        },
-        "maneuver_paths": observation.maneuver_paths.len(),
-        "counts": counts,
-    });
-    let mut pairs_text = String::new();
-    for pair in &result.pairs {
-        pairs_text.push_str(&pair_json(pair, &sources, &emission_errors).to_string());
-        pairs_text.push('\n');
-    }
-    let mut positions_text = String::new();
-    for (key, index) in &result.positions {
-        let pair = &result.pairs[*index];
-        positions_text.push_str(
-            &json!({
-                "junction": key.junction, "movement": key.movement, "path": key.path,
-                "position": key.position, "left": pair.left, "right": pair.right,
-                "outcome": pair.outcome.label(),
-            })
-            .to_string(),
-        );
-        positions_text.push('\n');
-    }
-    // 每条边的真实发射结果与 `repair_curve` 原样输入（S1 可复现样本来源）。
-    assert_eq!(observation.inputs.len(), observation.edges.len());
-    let mut edge_rows = observation
-        .edges
-        .iter()
-        .zip(&observation.inputs)
-        .map(|((id, emission), input)| {
-            let (lane, road, internal) = sources.get(id).cloned().expect("source lane");
-            let emission = match emission {
-                EdgeEmission::Emitted(program) => {
-                    let geometry = edge_geometry(program);
-                    json!({
-                        "status": if geometry.is_some() { "emitted" } else { "emitted_non_line" },
-                        "segments": program.segments().len(),
-                        "full_program": program_record(program),
-                        "first_point_bits": geometry.as_ref().map(|g| bits(g.points[0])),
-                        "last_point_bits": geometry.as_ref().map(|g| bits(g.points[g.points.len() - 1])),
-                    })
-                }
-                EdgeEmission::Failed {
-                    message,
-                    mechanism,
-                    budget_outcome,
-                } => json!({
-                    "status": "emission_failed",
-                    "budget_outcome": budget_outcome.label(),
-                    "mechanism": mechanism.label(),
-                    "error": message,
-                }),
-            };
-            (
-                id.clone(),
-                json!({
-                    "edge": id, "lane": lane, "road": road, "function_internal": internal,
-                    "input_points": input.points, "clamp_start": input.clamps[0],
-                    "clamp_finish": input.clamps[1], "emission": emission,
-                }),
-            )
-        })
-        .collect::<Vec<_>>();
-    edge_rows.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut edges_text = String::new();
-    for (_, row) in &edge_rows {
-        edges_text.push_str(&row.to_string());
-        edges_text.push('\n');
-    }
-    fs::write(output_dir.join("edge-emissions.jsonl"), &edges_text).expect("edges");
-    fs::write(
-        output_dir.join("sampling-samples.jsonl"),
-        sampling_samples(&observation),
-    )
-    .expect("sampling samples");
-    let summary_text = serde_json::to_string_pretty(&summary).expect("summary json");
-    fs::write(output_dir.join("summary.json"), format!("{summary_text}\n")).expect("summary");
-    fs::write(output_dir.join("pairs.jsonl"), &pairs_text).expect("pairs");
-    fs::write(output_dir.join("positions.jsonl"), &positions_text).expect("positions");
-    let meta = json!({
-        "unix_seconds": SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_secs(),
-        "total_seconds": started.elapsed().as_secs_f64(),
-        "survey_compile_seconds": survey_seconds,
-        "workers": workers,
-        "source_dir_env": "LUST_SOURCE_DIR",
-        "output_dir_env": "S0F_OUTPUT_DIR",
-    });
-    fs::write(
-        output_dir.join("run-meta.json"),
-        format!("{}\n", serde_json::to_string_pretty(&meta).expect("meta")),
-    )
-    .expect("meta");
-    println!("S0F-SUMMARY {summary_text}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1178,14 +828,7 @@ fn s0f_seam_gap_is_join_position_failure_not_direction_failure() {
 #[test]
 fn s0f_failed_edge_is_excluded_not_compiled() {
     let mut edges = straight_chain(0.0);
-    edges[1] = (
-        "internal",
-        EdgeEmission::Failed {
-            message: "sampling exhausted".to_owned(),
-            mechanism: InfeasibilityMechanism::InteriorCurvature,
-            budget_outcome: BudgetOutcome::SamplerExhausted,
-        },
-    );
+    edges[1] = ("internal", EdgeEmission::Failed);
     let obs = fixture_observation(
         vec![fixture_path("p", "entry", &["internal"], "exit")],
         edges,

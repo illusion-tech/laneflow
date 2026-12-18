@@ -610,7 +610,6 @@ fn edge_family_configs(
                 specs.push(GeometrySpec {
                     config_index,
                     group: "keep",
-                    factors: factors.to_vec(),
                     cubics: grouped_cubics(knots, &t, &groups, &factors),
                     preclassified: None,
                 });
@@ -627,7 +626,6 @@ fn edge_family_configs(
                 specs.push(GeometrySpec {
                     config_index,
                     group: "pair-L",
-                    factors: pair_l_factors.to_vec(),
                     cubics: grouped_cubics(knots, &t, &pair_l_groups, &pair_l_factors),
                     preclassified: None,
                 });
@@ -644,7 +642,6 @@ fn edge_family_configs(
                             specs.push(GeometrySpec {
                                 config_index,
                                 group: "pair-L",
-                                factors: factors.to_vec(),
                                 cubics: grouped_cubics(knots, tangents, &pair_l_groups, &factors),
                                 preclassified: skip.then_some("skipped_old_family_overlap"),
                             });
@@ -667,7 +664,6 @@ fn edge_family_configs(
                     specs.push(GeometrySpec {
                         config_index,
                         group: "keep",
-                        factors: keep_factors.to_vec(),
                         cubics: grouped_cubics(knots, &t, &keep_groups, &keep_factors),
                         preclassified: None,
                     });
@@ -685,7 +681,6 @@ fn edge_family_configs(
                             specs.push(GeometrySpec {
                                 config_index,
                                 group: "pair-R",
-                                factors: factors.to_vec(),
                                 cubics: grouped_cubics(knots, tangents, &pair_r_groups, &factors),
                                 preclassified: None,
                             });
@@ -732,73 +727,6 @@ fn knots_tangents_from(controls: &[[[u64; 3]; 6]]) -> (Vec<Vec3f>, Vec<Vec3f>) {
         tangents.push(control[5].map(f64::from_bits));
     }
     (knots, tangents)
-}
-
-/// 两边缘 S1/S2 新族搜索（冻结计划 §3/§4；每边独立三分量预算共享先到即停）。
-fn run_c17_new_family(inputs: &Value) -> (serde_json::Value, serde_json::Value) {
-    let mut searches = BTreeMap::new();
-    let mut timing = BTreeMap::new();
-    for (edge_index, (id, s, cap)) in C17_EDGES.into_iter().enumerate() {
-        assert_eq!(96 * s + 1, cap, "frozen temp program point cap");
-        let input = measurement::input(&inputs[id]);
-        let (knots, tangents) = frozen_knots_tangents(edge_index, s);
-        let (config_table, specs) = edge_family_configs(&knots, &tangents, s);
-        let started = Instant::now();
-        let mut budget = crate::output::geom::s1::grid::WorkBudget::per_edge_default();
-        let (rows, retained) = crate::output::geom::s1::reshape::custom::search_custom_geometries(
-            &input,
-            s,
-            &specs,
-            &mut budget,
-        );
-        timing.insert(id, started.elapsed().as_secs_f64());
-        let json_rows = rows
-            .iter()
-            .map(|row| {
-                serde_json::json!({"geometry":row.geometry_index,"description":row.description,
-                    "status":row.status,"partition_rejections":row.partition_rejections,
-                    "successful_partitions":row.successful_partitions,
-                    "source_fit":row.source_fit,"controls_f64_bits":row.controls_f64_bits,
-                    "arc_m":row.arc_m,"source_length_estimate":row.source_length_estimate})
-            })
-            .collect::<Vec<_>>();
-        let json_candidates = retained
-            .iter()
-            .map(|entry| {
-                serde_json::json!({"program":program_bits(&entry.candidate.repaired.program),
-                    "arc_m":entry.candidate.repaired.quantized_arc_meters,
-                    "spans":entry.candidate.spans,"score":entry.score,"order":entry.order,
-                    "canonical_source_fit":entry.canonical_source_fit,
-                    "observation_complete":entry.observation_complete,
-                    "curves_f64_bits":entry.curves.iter().map(|c| c.map(|p| p.map(f64::to_bits))).collect::<Vec<_>>()})
-            })
-            .collect::<Vec<_>>();
-        searches.insert(
-            id,
-            serde_json::json!({"config_table":config_table,"geometries":json_rows,
-                "candidates":json_candidates,
-                "frozen_segment_capacity":{"reference_cubics_s":s,"temp_program_points_cap":cap},
-                "budget":{"partitions":budget.partitions_consumed,
-                    "sampling_work":budget.grid_work_consumed,
-                    "source_fit_evals":budget.source_fit_consumed}}),
-        );
-    }
-    (
-        serde_json::to_value(searches).unwrap(),
-        serde_json::to_value(timing).unwrap(),
-    )
-}
-
-/// 候选冻结入口（先跑；`c17-searches.json` 作 `CURVE_DESIGN_FROZEN_RESULT`）。
-#[test]
-#[ignore = "requires fresh CURVE_DESIGN_OUTPUT_DIR"]
-fn fixed_c17_bilateral_design() {
-    let out = PathBuf::from(std::env::var("CURVE_DESIGN_OUTPUT_DIR").unwrap());
-    assert!(!out.exists(), "fresh c17 curve design output");
-    fs::create_dir_all(&out).unwrap();
-    let (searches, timing) = run_c17_new_family(&frozen_calibration_inputs());
-    recovery::write_json(&out, "c17-searches.json", &searches);
-    recovery::write_json(&out, "c17-timing.json", &timing);
 }
 
 #[test]
@@ -959,7 +887,6 @@ fn k1b_known_positives_replay_through_custom_driver() {
     let specs3 = [GeometrySpec {
         config_index: 80,
         group: "pair",
-        factors: vec![[1.5, 1.0]],
         cubics: grouped_cubics(&knots3, &tangents3, &[(0, 1)], &[[1.5, 1.0]]),
         preclassified: None,
     }];
@@ -1000,7 +927,6 @@ fn k1b_known_positives_replay_through_custom_driver() {
             .map(|(config_index, factors)| GeometrySpec {
                 config_index,
                 group: "whole",
-                factors: factors.to_vec(),
                 cubics: grouped_cubics(&knots, &tangents, &[(0, s - 1)], factors),
                 preclassified: None,
             })

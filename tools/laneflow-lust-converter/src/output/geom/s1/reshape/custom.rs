@@ -14,32 +14,26 @@ pub(crate) struct GeometrySpec {
     pub(crate) config_index: usize,
     /// 组标签（keep / pair-L / pair-R / whole）。
     pub(crate) group: &'static str,
-    /// 每组一对 (f_start, f_finish)（按组序；S2 pair-L 两组各一对）。
-    pub(crate) factors: Vec<[f64; 2]>,
     /// 候选 cubic 链（f64 原控制点域）。
     pub(crate) cubics: Vec<[[f64; 3]; 6]>,
     /// 使用方预分类标签命中即行落标签、零预算（负对照/跳过语义）。
     pub(crate) preclassified: Option<&'static str>,
 }
 
-/// 逐配置行（B 冻结形态：六字段 + source_fit/arc_m/source_length_estimate 补齐）。
+/// 逐配置行（B 冻结形态的状态与计数，另记 source_fit/arc_m）。
 ///
 /// **词汇映射（D/B 复核建议 2/3，防跨机器汇总错位）**：本驱动
 /// `backtracking_rejected` ≡ 旧机 `backtracking_control_rejected`、
 /// `completed_finite_family` ≡ 旧机 `completed_finite_geometry_family`
 /// ——语义同、字面异；对照列取冻结记录不碰撞。
 pub(crate) struct AttemptRow {
-    pub(crate) geometry_index: usize,
-    pub(crate) description: Value,
     pub(crate) status: &'static str,
     /// 拒绝阶段计数（含 sink 子原因 degenerate_chord / weld_turn）。
     pub(crate) partition_rejections: BTreeMap<String, u64>,
     /// 成功 (族, n) 记录（族 0=等分 t、1=切向角 512）。
     pub(crate) successful_partitions: Vec<Value>,
     pub(crate) source_fit: Option<quality::Fit>,
-    pub(crate) controls_f64_bits: Vec<[[u64; 3]; 6]>,
     pub(crate) arc_m: f64,
-    pub(crate) source_length_estimate: f64,
 }
 
 /// §2.J 排序保留结果（截前 8；既有候选不占名额由使用方层处理）。
@@ -47,7 +41,6 @@ pub(crate) struct RetainedEntry {
     pub(crate) score: [f64; 3],
     pub(crate) order: [usize; 3],
     pub(crate) candidate: Candidate,
-    pub(crate) curves: Vec<Control>,
     /// 最终保留程序的规范折线→来源双向观察（计入来源拟合工作预算；
     /// 预算尽时为 `None` 且 `observation_complete=false`，未完成观察保留）。
     pub(crate) canonical_source_fit: Option<quality::Fit>,
@@ -87,7 +80,7 @@ fn retained_compare(a: &RetainedEntry, b: &RetainedEntry) -> std::cmp::Ordering 
 }
 
 /// 自定义几何集逐配置搜索驱动（B 驱动）：每配置每族取首个完整程序；三分量预算
-/// 自句柄预投影/回扣。`source_length_estimate` = 原参考弦长估计（§2.J |差| 键）。
+/// 自句柄预投影/回扣。保留排序的第三键是与原参考弦长估计之差的绝对值（§2.J）。
 pub(crate) fn search_custom_geometries(
     input: &EdgeInput,
     max_curves: usize,
@@ -111,22 +104,12 @@ pub(crate) fn search_custom_geometries(
     let mut pool: Vec<RetainedEntry> = Vec::new();
     let mut seen = ExactSeen::default();
     for spec in geometries {
-        let controls_f64_bits = spec
-            .cubics
-            .iter()
-            .map(|c| c.map(|p| p.map(f64::to_bits)))
-            .collect::<Vec<_>>();
         let mut row = AttemptRow {
-            geometry_index: spec.config_index,
-            description: json!({"group":spec.group,"handle_factors":spec.factors,
-                "config_index":spec.config_index}),
             status: "pending",
             partition_rejections: BTreeMap::new(),
             successful_partitions: Vec::new(),
             source_fit: None,
-            controls_f64_bits,
             arc_m: 0.0,
-            source_length_estimate: reference_arc,
         };
         if let Some(label) = spec.preclassified {
             row.status = label;
@@ -207,7 +190,6 @@ pub(crate) fn search_custom_geometries(
                                     ],
                                     order: [spec.config_index, family, n as usize],
                                     candidate,
-                                    curves: curves.clone(),
                                     canonical_source_fit: None,
                                     observation_complete: false,
                                 });
@@ -359,7 +341,6 @@ mod tests {
         let tiny = GeometrySpec {
             config_index: 0,
             group: "whole",
-            factors: vec![[1.0, 1.0]],
             cubics: vec![[
                 [0.0, 0.0, 0.0],
                 [0.01, 0.0, 0.0],
@@ -396,7 +377,6 @@ mod tests {
         let specs = [GeometrySpec {
             config_index: 0,
             group: "whole",
-            factors: vec![[1.0, 1.0]],
             cubics: vec![[
                 [0.0, 0.0, 0.0],
                 [1.0, 0.0, 0.0],

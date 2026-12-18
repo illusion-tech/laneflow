@@ -385,46 +385,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3"]
-    fn fixed_lust_left_turn_yields_to_three_opposing_through_paths() {
-        let source = std::env::var_os("LUST_SOURCE_DIR").expect("LUST_SOURCE_DIR");
-        let xml =
-            std::fs::read_to_string(std::path::PathBuf::from(source).join("scenario/lust.net.xml"))
-                .expect("read fixed LuST network");
-        let network = parse_sumo_network_xml(&xml).expect("parse fixed LuST network");
-        let topology = normalize_junctions(&network, &StubWeldGate::Unrestricted)
-            .expect("normalize fixed LuST junctions");
-        let path = |from: &str, from_lane, to: &str, to_lane| {
-            topology.path_by_connection[&(from.to_owned(), from_lane, to.to_owned(), to_lane)]
-                .as_str()
-        };
-        let left = path("-30892#2", 2, "-30298", 1);
-        let through = path("-30892#2", 2, "-30892#3", 2);
-        let opponents: Vec<_> = (0..3)
-            .map(|lane| path("--30892#3", lane, "--30892#2", lane))
-            .collect();
-
-        let requests = RequestBindings::new(&network, &topology);
-        let row = requests.binding(left).expect("left turn binding");
-        assert_eq!(row.internal_lane_id, "sumo::-158_8_0");
-        assert_eq!(row.index, 3);
-        assert_eq!(
-            requests.source_yield(left),
-            Some(SourceYield {
-                yield_to: opponents,
-                cont: Some(true),
-            })
-        );
-        assert_eq!(
-            requests.source_yield(through),
-            Some(SourceYield {
-                yield_to: Vec::new(),
-                cont: Some(false),
-            })
-        );
-    }
-
-    #[test]
     fn request_evidence_keeps_all_peers_and_both_sides_of_asymmetric_foes() {
         let extra = r#"
             <edge id="north" from="N" to="J" priority="2">

@@ -1176,6 +1176,12 @@ mod tests {
             .find(|maneuver| maneuver.entry.id == turn.entry.id && maneuver.exit.id == "-30892#3_2")
             .expect("shared-entry through maneuver");
         assert_eq!(requests.foes(&turn.path.id, &through.path.id), Some(false));
+        // 同入口直行没有来源让行义务，也不允许驶入路口候让。
+        let through_yield = requests
+            .source_yield(&through.path.id)
+            .expect("through source yield");
+        assert!(through_yield.yield_to.is_empty());
+        assert_eq!(through_yield.cont, Some(false));
         let opposite: Vec<_> = input
             .maneuvers
             .iter()
