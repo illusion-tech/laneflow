@@ -456,7 +456,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 跳过：没有新推送的提交，`check-commit-messages` 也不支持从中推导提交区间。
 缓存仍只在默认分支写。定时运行失败后，处理办法同 `LuST baseline`：在其间的
 提交上建临时分支，逐个选择这些分支手动触发，找出引起变化的改动。CodeQL 有
-自己的每周调度，Fuzz 只保留 PR 与手动触发，都不在这组回归里。
+自己的每周调度，不在这组回归里。Fuzz 保留 PR、合并组和手动触发，不纳入本次
+每周回归。
 
 GitHub CodeQL、Secret Scanning 和 Dependabot 见 `security-scanning.md`。
 
