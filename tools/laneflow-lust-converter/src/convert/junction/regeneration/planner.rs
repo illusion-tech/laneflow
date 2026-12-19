@@ -949,6 +949,10 @@ fn wanted_lengths(
 /// 转弯的占用长度按路口一端的车道方向求得。接点越过车道折点后，接点处的车道方向变了，
 /// 需要的长度可能更短。这时两端按同一比例缩短，取在实际接点上仍能达到 6 m 的最短占用。
 /// 原定的接点上也达不到时保持原值，由改选处理。
+///
+/// 越过的折点不止一个时，方向可能转回去，能达到 6 m 的比例可以分成几段。两端的折点把
+/// 比例分成若干区间，区间内两端接点各在一条弦上，比例越大越容易达到。由短到长检查各区间
+/// 的上端，在第一个达到的区间内二分。
 fn shortest_turn(
     source: &PlanningSource<'_>,
     ends: [&LaneEnd<'_>; 2],
@@ -978,17 +982,40 @@ fn shortest_turn(
     if !reaches(1.0) {
         return wanted;
     }
+    // 各区间的上端取在折点之前，接点还在靠路口的一条弦上。
+    let mut tops: Vec<f64> = [0, 1]
+        .into_iter()
+        .flat_map(|side| {
+            let metres = wanted[side];
+            ends[side]
+                .vertex_distances()
+                .into_iter()
+                .filter(move |&vertex| vertex < metres)
+                .map(move |vertex| (vertex - SHORTENING_PRECISION_METERS) / metres)
+        })
+        .filter(|&share| share > 0.0)
+        .collect();
+    tops.push(1.0);
+    tops.sort_by(f64::total_cmp);
     let longest = wanted[0].max(wanted[1]);
-    let (mut short, mut long) = (0.0, 1.0);
-    while (long - short) * longest > SHORTENING_PRECISION_METERS {
-        let middle = (short + long) / 2.0;
-        if reaches(middle) {
-            long = middle;
-        } else {
-            short = middle;
+    let mut short = 0.0;
+    for top in tops {
+        if top <= short || !reaches(top) {
+            short = short.max(top);
+            continue;
         }
+        let mut long = top;
+        while (long - short) * longest > SHORTENING_PRECISION_METERS {
+            let middle = (short + long) / 2.0;
+            if reaches(middle) {
+                long = middle;
+            } else {
+                short = middle;
+            }
+        }
+        return wanted.map(|metres| metres * long);
     }
-    wanted.map(|metres| metres * long)
+    wanted
 }
 
 /// 两端方向大致相同时，终点相对起点沿平均方向的横移和前进距离。
@@ -1402,8 +1429,9 @@ mod tests {
     /// 规划 `J` 的唯一一条机动，给出连接、形状和进出车道上的占用长度。
     fn plan_occupying(
         network: &SumoNetwork,
+        stop_lines: bool,
     ) -> (JunctionReplacement, ConnectionShape, [f64; 2], [Point; 2]) {
-        with_planner(network, false, |planner| {
+        with_planner(network, stop_lines, |planner| {
             let mut plan = planner.plan();
             assert!(plan.missing.is_empty());
             let connection = plan.replacements.remove(0);
@@ -1432,7 +1460,7 @@ mod tests {
             "-2,-3 10,-3 10,5 -2,5",
             "",
         );
-        let (connection, shape, occupied, ends) = plan_occupying(&network);
+        let (connection, shape, occupied, ends) = plan_occupying(&network, false);
         let mut pieces = vec![connection.points[0]];
         for pair in connection.points.windows(2) {
             let count = (length_m(pair) / 0.15).ceil();
@@ -1464,13 +1492,71 @@ mod tests {
             "-4,-2 2,-2 2,4 -4,4",
             "",
         );
-        let (_, shape, occupied, _) = plan_occupying(&network);
+        let (_, shape, occupied, _) = plan_occupying(&network, false);
         assert!(
             occupied.iter().all(|metres| (2.8..2.9).contains(metres)),
             "{occupied:?}"
         );
         assert!(
             (TARGET_RADIUS_METERS..TARGET_RADIUS_METERS + 0.01).contains(&shape.min_radius_m),
+            "{shape:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_past_two_lane_vertices_finds_the_shorter_reach() {
+        // 两端离路口 1 m 和约 3.14 m 处各有一个折点。中间一段的方向偏向转弯，越过第二个折点
+        // 又转回原方向。按同一比例缩短时，接点在中间一段上和越过第二个折点后都能达到 6 m，
+        // 前者每端约占 2.64 m，后者约占 3.92 m。
+        let network = one_maneuver(
+            "highway.secondary",
+            [
+                "-30.10,-0.40 -5.10,-0.40 -3.00,0 -2,0",
+                "-2,0 -1,0.3 -0.3,1 0,2",
+                "0,2 0,3.00 0.40,5.10 0.40,30.10",
+            ],
+            "-7,-3 3,-3 3,8 -7,8",
+            "",
+        );
+        let (_, shape, occupied, _) = plan_occupying(&network, false);
+        assert!(occupied.iter().all(|&metres| metres < 2.7), "{occupied:?}");
+        assert!(shape.min_radius_m >= TARGET_RADIUS_METERS, "{shape:?}");
+    }
+
+    #[test]
+    fn a_station_pair_keeps_its_own_turn_that_reaches_the_target() {
+        // 两端都留在车道端点时，接点允许的最大半径 5.56 m 只余 0.48 m，出口不另留直行段，
+        // 实测 5.63 m；名义 5.5 m 余 0.51 m，留出直行段后实测达到 6 m，不必再占用出口。
+        let network = one_maneuver(
+            "highway.secondary",
+            [
+                "-27.6,0 -2.6,0",
+                "-2.6,0 -1,0 0.7,0.7 2.18,2.18",
+                "2.18,2.18 22.18,22.18",
+            ],
+            "-4,-3 4,-3 4,4 -4,4",
+            "",
+        );
+        let (_, shape, occupied, _) = plan_occupying(&network, false);
+        assert_eq!(occupied, [0.0; 2]);
+        assert!(shape.min_radius_m >= TARGET_RADIUS_METERS, "{shape:?}");
+    }
+
+    #[test]
+    fn a_station_pair_keeps_its_own_curve_that_reaches_the_target() {
+        // 入口留在停止线上，出口也不占用时，直接连接的曲线按估计半径排第一的实测不到 6 m，
+        // 后面的构形达到 6 m，不必再占用出口。
+        let network = one_maneuver(
+            "highway.secondary",
+            ["-25.6,0 -0.6,0", "-0.6,0 27,20.25", "27,20.25 47,35.25"],
+            "-3,-4 32,-4 32,26 -3,26",
+            "",
+        );
+        let (_, shape, occupied, _) = plan_occupying(&network, true);
+        assert_eq!(occupied, [0.0; 2]);
+        assert!(shape.min_radius_m >= TARGET_RADIUS_METERS, "{shape:?}");
+        assert!(
+            shape.weave_rad <= WEAVE_LIMIT_DEGREES.to_radians(),
             "{shape:?}"
         );
     }

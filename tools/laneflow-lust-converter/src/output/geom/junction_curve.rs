@@ -162,8 +162,8 @@ impl Corner {
                 ..finish
             };
             let radius = corner.radius_limit();
-            turn_at_corner(from, to, corner, radius, direction, &mut |_, _| true)
-                .is_some_and(|turn| turn.shape.min_radius_m >= radius_m + MEASURED_MARGIN_METERS)
+            let floor = radius_m + MEASURED_MARGIN_METERS;
+            turn_at_corner(from, to, corner, radius, direction, floor, &mut |_, _| true).is_some()
         };
         if !reaches(estimate) {
             return estimate;
@@ -305,6 +305,9 @@ pub(crate) struct Connection {
 ///
 /// 有上限的各级按名义半径划分，名义半径保证实测不小于它。没有上限的一级按实测划分：
 /// 名义上够不到 `lowest` 的接点，弯道实测够到时也算这一级。
+///
+/// 同一对接点在一级内有几个名义半径可试。实测和名义值不一致，取第一个实测达到目标半径的；
+/// 都达不到时取实测半径最大的。
 pub(crate) fn single_turn(
     start: Anchor,
     finish: Anchor,
@@ -317,42 +320,65 @@ pub(crate) fn single_turn(
     // 接点按所需切线长定下时，算得的上限可以因舍入略小于该级半径。
     let limit = corner.radius_limit();
     let nominal = limit >= lowest * (1.0 - 1e-6);
-    if !nominal {
-        // 同一切线长的圆弧也够不到时不必再量。
-        let measured = !highest.is_finite()
-            && limit >= lowest * EASED_RADIUS_SHARE
-            && turn_at_corner(start, finish, corner, limit, direction, &mut |_, _| true)
-                .is_some_and(|turn| turn.shape.min_radius_m >= lowest);
-        if !measured {
-            return None;
-        }
-    }
-    // 没有上限时，接点已定，半径再大也不多占车道，先试更缓的弯。有上限时只有接点本身
-    // 取不到上限，才值得试接点允许的最大值。
-    let mut radii = if highest.is_finite() {
+    let mut radii = if nominal && highest.is_finite() {
+        // 有上限时只有接点本身取不到上限，才值得试接点允许的最大值。
         vec![if limit < highest { limit } else { lowest }, lowest]
-    } else {
+    } else if nominal {
+        // 没有上限时，接点已定，半径再大也不多占车道，先试更缓的弯。
         [1.5, 1.25, 1.0]
             .map(|share| (lowest * share).min(limit))
             .to_vec()
+    } else if !highest.is_finite() && limit >= lowest * EASED_RADIUS_SHARE {
+        // 按实测归入这一级时，试接点允许的最大值，以及下面各级中同一切线长的圆弧还够得到
+        // `lowest` 的名义半径。弯道短到两端能留出直行段时，实测可以反而更大。
+        let mut radii = vec![limit];
+        radii.extend(
+            RADIUS_STEPS_METERS
+                .iter()
+                .map(|&[low, _]| low)
+                .filter(|&low| low < limit && low >= lowest * EASED_RADIUS_SHARE),
+        );
+        radii
+    } else {
+        // 同一切线长的圆弧也够不到时不必再量。
+        return None;
     };
     radii.dedup();
+    let floor = if nominal { 0.0 } else { lowest };
+    let mut best: Option<Connection> = None;
     for radius in radii {
-        if let Some(connection) =
-            turn_at_corner(start, finish, corner, radius, direction, &mut accepts)
-        {
+        let Some(connection) = turn_at_corner(
+            start,
+            finish,
+            corner,
+            radius,
+            direction,
+            floor,
+            &mut accepts,
+        ) else {
+            continue;
+        };
+        if connection.shape.min_radius_m >= TARGET_RADIUS_METERS {
             return Some(connection);
         }
+        if best
+            .as_ref()
+            .is_none_or(|kept| connection.shape.min_radius_m > kept.shape.min_radius_m)
+        {
+            best = Some(connection);
+        }
     }
-    None
+    best
 }
 
+/// 按名义半径 `radius` 在转角处构造转弯。实测最小半径小于 `floor` 时不交给 `accepts`。
 fn turn_at_corner(
     start: Anchor,
     finish: Anchor,
     corner: Corner,
     radius: f64,
     direction: GeometryDirectionProfile,
+    floor: f64,
     accepts: &mut impl FnMut(&Curve, &[Vec3]) -> bool,
 ) -> Option<Connection> {
     let length = corner.tangent_length(radius);
@@ -375,21 +401,22 @@ fn turn_at_corner(
     };
     let arc = sample(bend, from, to, direction)?;
     let lead = |from: Vec3, to: Vec3| (from != to).then(|| (straight(from, to), vec![from, to]));
-    let mut curves = Vec::with_capacity(3);
-    let mut points = Vec::with_capacity(arc.len() + 2);
-    for (curve, piece) in lead(start.point, from.point)
+    let pieces: Vec<_> = lead(start.point, from.point)
         .into_iter()
         .chain([(bend, arc)])
         .chain(lead(to.point, finish.point))
-    {
-        if !accepts(&curve, &piece) {
-            return None;
-        }
+        .collect();
+    let mut curves = Vec::with_capacity(pieces.len());
+    let mut points = Vec::with_capacity(pieces.iter().map(|(_, piece)| piece.len()).sum());
+    for (curve, piece) in &pieces {
         curves.push(curve.controls);
         let joined = usize::from(!points.is_empty());
         points.extend_from_slice(&piece[joined..]);
     }
     let shape = ConnectionShape::measure(&points, [start.tangent, finish.tangent]);
+    if shape.min_radius_m < floor || !pieces.iter().all(|(curve, piece)| accepts(curve, piece)) {
+        return None;
+    }
     Some(Connection {
         curves,
         points,
@@ -404,8 +431,9 @@ fn straight(from: Vec3, to: Vec3) -> Curve {
 }
 
 /// 用一条五次曲线直接连接两端，用于近似直行、横移和取不出转角的机动。估计的来回拐不超过
-/// `weave_limit_rad` 的构形按最小半径从大到小尝试，取第一条被接受的；离散后的形状交给
-/// `accepts` 复核。有限候选池为空时，返回值不构成无解证明。
+/// `weave_limit_rad` 的构形按估计的最小半径从大到小尝试，离散后的形状交给 `accepts` 复核。
+/// 估计和实测不一致，取第一条实测达到目标半径的；都达不到时取实测半径最大的。有限候选池
+/// 为空时，返回值不构成无解证明。
 pub(crate) fn single_curve(
     start: Anchor,
     finish: Anchor,
@@ -431,20 +459,31 @@ pub(crate) fn single_curve(
     // 半径超过 1 km 时与直线没有区别，保留原有次序。
     let gentle = |shape: &ConnectionShape| shape.min_radius_m.min(1_000.0);
     candidates.sort_by(|(a, _), (b, _)| gentle(b).total_cmp(&gentle(a)));
+    let mut best: Option<Connection> = None;
     for (_, curve) in candidates {
         let Some(points) = sample(curve, start, finish, direction) else {
             continue;
         };
         let shape = ConnectionShape::measure(&points, ends);
-        if accepts(&curve, &points, &shape) {
-            return Ok(Connection {
-                curves: vec![curve.controls],
-                points,
-                shape,
-            });
+        if !accepts(&curve, &points, &shape) {
+            continue;
+        }
+        let connection = Connection {
+            curves: vec![curve.controls],
+            points,
+            shape,
+        };
+        if shape.min_radius_m >= TARGET_RADIUS_METERS {
+            return Ok(connection);
+        }
+        if best
+            .as_ref()
+            .is_none_or(|kept| shape.min_radius_m > kept.shape.min_radius_m)
+        {
+            best = Some(connection);
         }
     }
-    Err(SingleCurveRejection::NoCandidate)
+    best.ok_or(SingleCurveRejection::NoCandidate)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

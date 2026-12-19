@@ -59,12 +59,14 @@ fn closer_than(a: &[Point], b: &[Point], gap: f64) -> bool {
         let chord = Extent::of(p);
         chord.within(all, gap)
             && b.windows(2).any(|q| {
-                chord.within(Extent::of(q), gap) && chord_distance([p[0], p[1]], [q[0], q[1]]) < gap
+                chord.within(Extent::of(q), gap) && chords_closer([p[0], p[1]], [q[0], q[1]], gap)
             })
     })
 }
 
-fn chord_distance(a: [Point; 2], b: [Point; 2]) -> f64 {
+/// 两段弦最近处是否比 `gap` 近。只比较平方，不求垂足坐标，免得恰好相距 `gap` 时因舍入
+/// 算得更近。
+fn chords_closer(a: [Point; 2], b: [Point; 2], gap: f64) -> bool {
     let flat = |[x, _, z]: Point| [x, z];
     let [a, b] = [a.map(flat), b.map(flat)];
     let side = |p: [f64; 2], [from, to]: [[f64; 2]; 2]| {
@@ -72,24 +74,27 @@ fn chord_distance(a: [Point; 2], b: [Point; 2]) -> f64 {
     };
     let apart = |x: f64, y: f64| (x > 0.0 && y < 0.0) || (x < 0.0 && y > 0.0);
     if apart(side(a[0], b), side(a[1], b)) && apart(side(b[0], a), side(b[1], a)) {
-        return 0.0;
+        return true;
     }
-    let to_chord = |p: [f64; 2], [from, to]: [[f64; 2]; 2]| {
+    let limit = gap * gap;
+    let near = |p: [f64; 2], [from, to]: [[f64; 2]; 2]| {
         let along = [to[0] - from[0], to[1] - from[1]];
         let offset = [p[0] - from[0], p[1] - from[1]];
         let squared = along[0] * along[0] + along[1] * along[1];
-        let t = if squared > 0.0 {
-            ((offset[0] * along[0] + offset[1] * along[1]) / squared).clamp(0.0, 1.0)
+        let projection = offset[0] * along[0] + offset[1] * along[1];
+        if squared == 0.0 || projection <= 0.0 {
+            offset[0] * offset[0] + offset[1] * offset[1] < limit
+        } else if projection >= squared {
+            let beyond = [p[0] - to[0], p[1] - to[1]];
+            beyond[0] * beyond[0] + beyond[1] * beyond[1] < limit
         } else {
-            0.0
-        };
-        libm::hypot(offset[0] - t * along[0], offset[1] - t * along[1])
+            // 垂足在弦内：垂距平方等于叉积平方除以弦长平方。
+            let cross = along[0] * offset[1] - along[1] * offset[0];
+            cross * cross < limit * squared
+        }
     };
     // 不相交的两段，最近处必在某一端点上。
-    to_chord(a[0], b)
-        .min(to_chord(a[1], b))
-        .min(to_chord(b[0], a))
-        .min(to_chord(b[1], a))
+    near(a[0], b) || near(a[1], b) || near(b[0], a) || near(b[1], a)
 }
 
 #[cfg(test)]
@@ -131,5 +136,19 @@ mod tests {
             &line([-2.0, 2.5], [2.0, 2.5])
         ));
         assert!(sources_touch(&low, &line([-2.0, 4.09], [2.0, 4.09])));
+    }
+
+    #[test]
+    fn a_published_line_exactly_at_the_contact_distance_does_not_touch() {
+        // 斜线 4x − 3y = 12.5 与原点恰好相距 2.5 m，垂足落在弦内；坐标在二进制下都能精确表示。
+        let connection = line([0.0, 0.0], [3.0, 9.0]);
+        let lane = line([-13.75, -22.5], [3.5, 0.5]);
+        let split = [lane[0], [-4.75, 0.0, -10.5], lane[1]];
+        let reversed = [lane[1], lane[0]];
+        assert!(!may_touch(&connection, &lane));
+        assert!(!may_touch(&connection, &split));
+        assert!(!may_touch(&connection, &reversed));
+        assert!(!may_touch(&lane, &connection));
+        assert!(may_touch(&connection, &line([-13.75, -22.49], [3.5, 0.51])));
     }
 }
