@@ -256,7 +256,7 @@ GitHub API 版本或返回结构变化时，应在验证脚本或命令中固定
 
 ```powershell
 cargo run --locked -p xtask -- codeql-receipt run --run <运行号> --repo illusion-tech/laneflow
-cargo run --locked -p xtask -- codeql-receipt compare --pull <已合并 PR 号> --markdown --repo illusion-tech/laneflow
+cargo run --locked -p xtask -- codeql-receipt compare --pull <已合并 PR 号> --languages rust,actions --markdown --repo illusion-tech/laneflow
 cargo run --locked -p xtask -- codeql-receipt summarize --input <逐 PR 一行的 JSONL>
 ```
 
@@ -267,12 +267,15 @@ cargo run --locked -p xtask -- codeql-receipt summarize --input <逐 PR 一行�
   runner 镜像的版本；查询包与加载的查询；代码扫描里挂在检出提交上的分析。只有两步都
   成功、日志里有加载的查询和上传结果才产出回执。skip 分支、失败、取消、读不出事实、
   空的代码扫描分析都不产出回执，只留下不产出的原因。
-- `compare` 比较一个已合并 PR 的两侧：PR 头提交上最后一次 `pull_request` 运行，与合并
-  提交上的 `merge_group` 运行。逐语言先比源码树，再比回执；哪一侧没有运行、没有这个
-  语言的 job 或没有回执，判不等价并写明缺的是哪一样。两侧同树时分析方式仍有两处
-  不同：PR 事件多做一步按 diff 的分析，并往生效配置里追加一段过滤；合并组算了基线。
-  这两处单列，不算回执不一致。两侧的代码扫描记录都在时再对一下结果数与规则数，
-  不同也单列，不改变判定。
+- `compare` 比较一个已合并 PR 的两侧，没合并的 PR 不比：PR 一侧取头提交上最后一次
+  属于这个 PR 的 `pull_request` 运行（运行清单只按头提交筛，归属认 job 日志里检出命令
+  拉的 `refs/pull/<号>/merge`），合并组一侧取合并提交上的 `merge_group` 运行。
+  `--languages` 是 workflow 应当分析的语言，清单里两侧运行都没有的语言也各占一行，
+  记成两侧都没有。逐语言先比源码树，再比回执；哪一侧没有运行、运行不属于这个 PR、
+  没有这个语言的 job 或没有回执，判不等价并写明缺的是哪一样。两侧同树时分析方式
+  仍有两处不同：PR 事件多做一步按 diff 的分析，并往生效配置里追加一段过滤；合并组
+  算了基线。这两处单列，不算回执不一致。两侧的代码扫描记录都在时再对一下结果数与
+  规则数，不同也单列，不改变判定。
 - 合并组的分析挂在组合分支下，PR 合并后分支随之删除，代码扫描里可能查不到这次分析。
   查不到不等于没上传：回执照出，代码扫描一项留空，结果对照不比。
 - `summarize` 汇总一批 PR 的比较结果：同树、不同树、不等价各多少，不等价按缺的是
