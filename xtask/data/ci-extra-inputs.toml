@@ -4,6 +4,9 @@
 # - triggers.full：命中即扩大到完整适用套件的路径模式（全局构建配置、工具链、
 #   workflow、计划器所在的包的清单与本注册表等）。workspace 成员的 Cargo.toml
 #   按内容分级，规则见 manifest 一节。
+# - triggers.independent_workflows：已核实与 CI 的 Rust 检查无关的 workflow 文件，
+#   被普通修改时判为不适用（#1802）；新增、删除、改名不豁免。full 里的
+#   .github/workflows/** 保留，兜住没有列出的 workflow（含以后新增或改名的）。
 # - triggers.not_applicable：有明确依据不适用重活检查的路径模式（治理文档、
 #   编辑器配置、由其他 workflow 承载的 schema 与 fuzz 等）。白名单制：未落入
 #   任何规则的路径走「未知」态扩大为全量，不静默跳过。
@@ -52,6 +55,23 @@ full = [
     ".github/actions/**",
     "xtask/Cargo.toml",
     "xtask/data/ci-extra-inputs.toml",
+]
+# 已核实独立的 workflow（合同 §6「workflow 自身」按字面落实，#1802）：改它们的内容
+# 不改变 CI 的 Rust 检查怎么跑，计划器与 xtask 的其他命令也不读它们。豁免只认
+# 普通修改——核实的是现有文件的内容，新增、删除、改名仍然全量。ci.yml 自身、
+# 它直接或间接引用的本地 workflow 与 composite action（.github/actions/**）、被
+# Fuzz 选测对照读取的 fuzz.yml，以及没有列出的任何 workflow 也仍然全量。
+#
+# 登记条件：逐个核对没有本地 workflow 互相调用；ci.yml 的路径门用同样的清单做
+# 排除，同样只排除普通修改（守卫测试核对两边一致，并核对 ci.yml 的本地调用闭包
+# ——经 workflow 与 composite action——不在这里）。只写字面路径，新增 workflow 要
+# 收窄时先证明独立再登记；改名或删除后同步改这里。
+independent_workflows = [
+    ".github/workflows/codeql.yml",
+    ".github/workflows/evidence.yml",
+    ".github/workflows/lust-baseline.yml",
+    ".github/workflows/portable-exact-bytes.yml",
+    ".github/workflows/schema-codegen.yml",
 ]
 not_applicable = [
     "docs/**",
