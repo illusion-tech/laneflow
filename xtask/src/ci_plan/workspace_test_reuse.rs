@@ -334,8 +334,13 @@ fn parse_results(output: &[&str]) -> Result<TestResults, &'static str> {
 }
 
 /// 合并组一侧：经 Actions 查证来源，再从它的日志取成功回执。
-/// 任何一项不成立都不产出回执。
-fn source_receipt(github: &Github<'_>, main: &Run) -> Result<(SuccessReceipt, Job), String> {
+/// 任何一项不成立都不产出回执。来源身份一经确认就先把 job 链接记进报告：
+/// 后面的证据不足时，回退报告里仍有可以直接定位的来源。
+fn source_receipt(
+    github: &Github<'_>,
+    main: &Run,
+    details: &mut Vec<String>,
+) -> Result<SuccessReceipt, String> {
     let candidates: Runs = github.json(
         &format!(
             "actions/workflows/{}/runs?event=merge_group&head_sha={}&per_page=2",
@@ -353,6 +358,10 @@ fn source_receipt(github: &Github<'_>, main: &Run) -> Result<(SuccessReceipt, Jo
         return Err("合并组 CI 尚未成功或仓库、工作流、提交身份不符".to_owned());
     }
     let job = github.default_job(group, "合并组")?;
+    details.push(format!(
+        "- [合并组默认检查](https://github.com/{}/actions/runs/{}/job/{})（第 {} 次尝试）。",
+        github.repository, group.id, job.id, group.run_attempt
+    ));
     if job.step(TEST_STEP) != Some("success") {
         return Err("合并组的默认测试步骤没有成功记录".to_owned());
     }
@@ -370,9 +379,10 @@ fn source_receipt(github: &Github<'_>, main: &Run) -> Result<(SuccessReceipt, Jo
         head_branch: group.head_branch.clone(),
         job_id: job.id,
     };
-    Ok((
-        SuccessReceipt::new(source, facts.configuration, facts.results),
-        job,
+    Ok(SuccessReceipt::new(
+        source,
+        facts.configuration,
+        facts.results,
     ))
 }
 
@@ -428,11 +438,7 @@ fn audit(
         Some("success") => {}
         _ => return Err("main 的默认测试步骤没有成功记录".to_owned()),
     }
-    let (receipt, group_job) = source_receipt(github, &main)?;
-    details.push(format!(
-        "- [合并组默认检查](https://github.com/{}/actions/runs/{}/job/{})（第 {} 次尝试）。",
-        github.repository, receipt.source.run_id, group_job.id, receipt.source.run_attempt
-    ));
+    let receipt = source_receipt(github, &main, details)?;
     let (expected, results) = observed_evidence(github, &main, &main_job)?;
     match judge(&receipt, &expected) {
         Verdict::Reusable => {
@@ -1078,6 +1084,23 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
                 "GitHub API 无法读取 job 501 的日志",
             ),
         ];
+        // 来源身份一经确认就写进报告：后面证据不足而回退时，合并组 job 的链接仍在；
+        // 停在确认之前（找不到、不唯一、身份不符、job 身份无法确认）的没有链接可写。
+        let confirmed = [
+            "合并组 job 的默认测试步骤失败",
+            "合并组的 nextest 版本不同",
+            "合并组日志的 runner 版本不同",
+            "合并组日志的 rustc 不同",
+            "合并组日志的环境不同",
+            "合并组日志的通过用例不同",
+            "合并组日志的跳过数量不同",
+            "合并组日志属于别的提交",
+            "合并组日志读不到",
+            // main 一侧的 nextest 与日志在来源确认之后才核对。
+            "main 的 nextest 安装步骤没有成功",
+            "main 的 nextest 没有取回",
+            "main 日志读不到",
+        ];
         for (label, change, expected) in cases {
             let mut responses = responses();
             change(&mut responses);
@@ -1088,6 +1111,14 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             assert!(
                 !details.iter().any(|line| line.contains("项用例逐项一致")),
                 "{label}"
+            );
+            let linked = details
+                .iter()
+                .any(|line| line.contains("/actions/runs/100/job/500"));
+            assert_eq!(
+                linked,
+                confirmed.contains(&label),
+                "{label}：已确认来源的回退报告须保留合并组 job 链接"
             );
         }
     }
