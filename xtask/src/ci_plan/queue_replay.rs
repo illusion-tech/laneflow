@@ -6,20 +6,25 @@
 //! 输入——基线取事件载荷的 `merge_group.base_sha`，现行执行取本次运行的 job
 //! 结论——拿不到 PR 事件的计划输出。
 //!
-//! 现行执行由承载 job 与步骤的结论合成。步骤的 `skipped` 有两种来历，接口里
-//! 长得一样：步骤自己的条件不成立（路径门没选），或 job 里别的步骤先失败、
-//! 超时、取消，后面的步骤被带过。所以合成时带着 job 的结论，分清三种没跑完的
-//! 情形：
+//! 现行执行由承载 job 的结论、任务的步骤结论与步骤在 job 里的位置合成。步骤的
+//! `skipped` 有两种来历，接口里长得一样：步骤自己的条件不成立（路径门没选），
+//! 或 job 里别的步骤先失败、超时、取消，后面的步骤被带过。接口按执行顺序列出
+//! 步骤：排在出事那一步之前的被跳过，只能是条件不成立；排在它之后的，算被
+//! 带过。据此分清四种没跑完的情形：
 //!
-//! - 路径门跳过：job 成功结束而任务的步骤都被跳过，或整个 job 没被路径门选中；
-//! - 没执行到：job 里有步骤先失败、超时或取消；
+//! - 路径门跳过：job 成功结束而任务的步骤都被跳过，或整个 job 没被路径门选中，
+//!   或任务在出事之前就被条件跳过；
+//! - 没执行到：job 里有步骤先出事，任务的步骤排在它后面而被带过；
+//! - 出事后没跑完：任务的某一步失败、超时或取消，同任务里排在它后面的步骤
+//!   没执行到。出事的那一步有定论，没执行到的不算数；
 //! - 部分执行：任务的步骤组里有的成功、有的被跳过。
 //!
-//! 后两种与确认不了的一样比不了；同一失败 job 里已经执行且有结论的任务照常
-//! 单列。候选跳过的任务里，现行执行的那一步若是失败或取消，记为漏选。候选
-//! 收窄而现行全量执行失败、超时或取消时，步骤级的结论分不出失败在保留的还是
-//! 省掉的包里，单列为覆盖未证实。漏选、覆盖未证实与比不了是切换裁决要的数据；
-//! 有后两种的运行不计入零漏选的有效样本。
+//! 没执行到、部分执行与确认不了的一样比不了；出事后没跑完的不记作全量一致；
+//! 同一失败 job 里有定论的任务照常单列。候选跳过的任务里，现行执行的那一步
+//! 若是失败或取消，记为漏选。候选收窄而现行全量执行失败、超时或取消时，步骤
+//! 级的结论分不出失败在保留的还是省掉的包里，单列为覆盖未证实。漏选、覆盖
+//! 未证实、没跑完与比不了是切换裁决要的数据；有后三种的运行不计入零漏选的
+//! 有效样本。
 //!
 //! 计划任务表给一个任务列的包是触发范围：任务要不要跑由这些包决定。跑起来
 //! 之后做多大范围是执行范围，要看承载它的命令收不收包参数；收不了的，选中就
@@ -340,7 +345,7 @@ struct StepDoc {
     conclusion: Option<String>,
 }
 
-/// 一次运行里各 job 的状态、结论与步骤结论。
+/// 一次运行里各 job 的状态、结论与步骤结论。步骤按执行顺序列出。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Observed {
     jobs: Vec<ObservedJob>,
@@ -411,21 +416,6 @@ fn find_job<'a>(observed: &'a Observed, name: &str) -> Result<&'a ObservedJob, S
     }
 }
 
-/// 一个步骤的结论；确认不了时返回原因。同名的步骤出现多个算有歧义。
-fn step_conclusion<'a>(
-    observed: &'a Observed,
-    job: &str,
-    step: &str,
-) -> Result<Option<&'a str>, String> {
-    let found = find_job(observed, job)?;
-    let mut steps = found.steps.iter().filter(|found| found.name == step);
-    match (steps.next(), steps.next()) {
-        (Some(found), None) => Ok(found.conclusion.as_deref()),
-        (None, _) => Err(format!("「{job}」里没有步骤「{step}」")),
-        (Some(_), Some(_)) => Err(format!("步骤「{step}」出现多个，结果有歧义")),
-    }
-}
-
 /// job 里让后面的步骤被带过的结局。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -454,7 +444,7 @@ impl Outcome {
 }
 
 /// 承载 job 的状态。任务步骤的 `skipped` 分不清是条件不成立还是被前面的失败
-/// 带过，靠它来分。
+/// 带过，靠它和步骤的位置来分。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum JobState {
     /// 成功结束：没有步骤失败，被跳过的步骤只能是条件不成立。
@@ -485,15 +475,28 @@ fn job_state(observed: &Observed, name: &str) -> Result<JobState, String> {
         });
     };
     // 接口按执行顺序列出步骤，最先出事的就是让后面被带过的那一步。
-    let (step, outcome) = found
-        .steps
-        .iter()
-        .find_map(|step| {
-            let outcome = step.conclusion.as_deref().and_then(Outcome::of)?;
-            Some((step.name.clone(), outcome))
-        })
-        .unwrap_or_else(|| ("步骤结论里找不到出事的那一步".to_owned(), outcome));
+    let broke_at = break_at(&found.steps);
+    let (step, outcome) = match broke_at.map(|at| &found.steps[at]) {
+        Some(step) => (
+            step.name.clone(),
+            step.conclusion
+                .as_deref()
+                .and_then(Outcome::of)
+                .unwrap_or(outcome),
+        ),
+        None => (String::new(), outcome),
+    };
     Ok(JobState::Broke { outcome, step })
+}
+
+/// job 里最先出事的那一步（失败、超时或取消）在步骤序列里的位置；找不到返回
+/// 空，这时哪些跳过是被带过的确认不了。
+fn break_at(steps: &[ObservedStep]) -> Option<usize> {
+    steps.iter().position(|step| {
+        step.conclusion
+            .as_deref()
+            .is_some_and(|c| Outcome::of(c).is_some())
+    })
 }
 
 /// 路径检测 job 成功结束。这时重活 job 自己的条件不成立，只能是路径门的决定
@@ -506,18 +509,63 @@ fn path_detection_succeeded(observed: &Observed) -> bool {
 // 逐任务结论
 // ---------------------------------------------------------------------------
 
-/// 现行执行：由承载 job 与步骤的结论合成。
+/// 一步在 job 步骤序列里的位置与结论。接口按执行顺序列出步骤，位置就是先后。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Placed<'a> {
+    name: &'a str,
+    at: usize,
+    conclusion: Option<&'a str>,
+}
+
+/// 给定名字的每一步在 job 步骤序列里的位置与结论。同名的步骤出现多个算有歧义。
+fn placed_steps<'a>(
+    observed: &'a Observed,
+    job: &str,
+    steps: &[&'a str],
+) -> Result<Vec<Placed<'a>>, String> {
+    let all = &find_job(observed, job)?.steps;
+    steps
+        .iter()
+        .map(|step| {
+            let mut found = all
+                .iter()
+                .enumerate()
+                .filter(|(_, found)| found.name == *step);
+            match (found.next(), found.next()) {
+                (Some((at, found)), None) => Ok(Placed {
+                    name: step,
+                    at,
+                    conclusion: found.conclusion.as_deref(),
+                }),
+                (None, _) => Err(format!("「{job}」里没有步骤「{step}」")),
+                (Some(_), Some(_)) => Err(format!("步骤「{step}」出现多个，结果有歧义")),
+            }
+        })
+        .collect()
+}
+
+/// 现行执行：由承载 job 的结论、任务的步骤结论与步骤的位置合成。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Current {
-    /// 步骤都成功：任务完整执行了。
+    /// 每一步都成功：任务完整执行了。
     Executed,
-    /// 有步骤失败或超时；记下是哪几步。
-    Failed(Vec<String>),
-    /// 有步骤被取消；记下是哪几步。
-    Cancelled(Vec<String>),
+    /// 有步骤失败或超时；记下是哪几步。`not_run` 是出事之后没执行到的步骤
+    /// （出事的那一步在步骤结论里找不到时，被跳过的步骤都记在这里，确认不了
+    /// 是不是被带过的）；`skipped` 是出事之前就被条件跳过的步骤。
+    Failed {
+        steps: Vec<String>,
+        not_run: Vec<String>,
+        skipped: Vec<String>,
+    },
+    /// 有步骤被取消；记下是哪几步，其余同上。
+    Cancelled {
+        steps: Vec<String>,
+        not_run: Vec<String>,
+        skipped: Vec<String>,
+    },
     /// 路径门没选它。`whole_job` 为真表示整个 job 没被选中。
     GateSkipped { whole_job: bool },
-    /// 没执行到：job 里别的步骤先失败、超时或取消，任务的步骤被带过。
+    /// 没执行到：job 里别的步骤先出事，任务的步骤被带过。
     NotRun(String),
     /// 部分执行：步骤组里有的成功、有的被跳过，范围与候选对不上。
     Partial {
@@ -529,14 +577,25 @@ enum Current {
 }
 
 impl Current {
-    /// 现行执行把这个任务完整跑了一遍：跑过才谈得上漏选。
+    /// 现行执行把这个任务完整跑了一遍：跑过才谈得上漏选。部分执行的不算。
     fn ran(&self) -> bool {
-        matches!(self, Self::Executed | Self::Failed(_) | Self::Cancelled(_))
+        matches!(
+            self,
+            Self::Executed | Self::Failed { .. } | Self::Cancelled { .. }
+        )
     }
 
     /// 跑过且没有成功：失败、超时或取消。
     fn broke(&self) -> bool {
-        matches!(self, Self::Failed(_) | Self::Cancelled(_))
+        matches!(self, Self::Failed { .. } | Self::Cancelled { .. })
+    }
+
+    /// 出事之后任务没跑完：有步骤没执行到。出事的步骤有定论，没执行到的不算。
+    fn incomplete(&self) -> bool {
+        match self {
+            Self::Failed { not_run, .. } | Self::Cancelled { not_run, .. } => !not_run.is_empty(),
+            _ => false,
+        }
     }
 
     /// 没执行到、部分执行或确认不了：与候选比不了。
@@ -555,19 +614,42 @@ impl Current {
     }
 
     fn text(&self) -> String {
+        let list = |steps: &[String]| steps.join("、");
         match self {
             Self::Executed => "执行成功".to_owned(),
-            Self::Failed(steps) => format!("失败：{}", steps.join("、")),
-            Self::Cancelled(steps) => format!("取消：{}", steps.join("、")),
+            Self::Failed {
+                steps,
+                not_run,
+                skipped,
+            }
+            | Self::Cancelled {
+                steps,
+                not_run,
+                skipped,
+            } => {
+                let label = if matches!(self, Self::Cancelled { .. }) {
+                    "取消"
+                } else {
+                    "失败"
+                };
+                let mut notes = Vec::new();
+                if !skipped.is_empty() {
+                    notes.push(format!("{} 被条件跳过", list(skipped)));
+                }
+                if !not_run.is_empty() {
+                    notes.push(format!("{} 没执行到", list(not_run)));
+                }
+                if notes.is_empty() {
+                    format!("{label}：{}", list(steps))
+                } else {
+                    format!("{label}：{}（{}）", list(steps), notes.join("；"))
+                }
+            }
             Self::GateSkipped { whole_job: false } => "跳过：步骤条件不成立".to_owned(),
             Self::GateSkipped { whole_job: true } => "跳过：整个 job 的条件不成立".to_owned(),
             Self::NotRun(reason) => format!("没执行到：{reason}"),
             Self::Partial { ran, skipped } => {
-                format!(
-                    "部分执行：跑了 {}，跳过 {}",
-                    ran.join("、"),
-                    skipped.join("、")
-                )
+                format!("部分执行：跑了 {}，跳过 {}", list(ran), list(skipped))
             }
             Self::Unknown(reason) => format!("无法确认：{reason}"),
         }
@@ -601,66 +683,112 @@ fn task_current(observed: &Observed, task: &ReplayTask) -> Current {
             _ => Current::Unknown("job 被跳过，却列出了步骤，确认不了".to_owned()),
         };
     }
-    let steps = task
-        .steps
-        .iter()
-        .map(|step| step_conclusion(observed, task.job, step).map(|found| (*step, found)))
-        .collect::<Result<Vec<_>, _>>();
-    match (state, steps) {
-        (Ok(state), Ok(steps)) => summarize(&state, &steps),
+    let placed = placed_steps(observed, task.job, task.steps);
+    let broke_at = find_job(observed, task.job)
+        .map(|found| break_at(&found.steps))
+        .unwrap_or_default();
+    match (state, placed) {
+        (Ok(state), Ok(steps)) => summarize(&state, &steps, broke_at),
         (Err(reason), _) | (_, Err(reason)) => Current::Unknown(reason),
     }
 }
 
-/// 把一组步骤的结论连同承载 job 的状态合成现行执行的结论。
-fn summarize(job: &JobState, steps: &[(&str, Option<&str>)]) -> Current {
+/// 被跳过的步骤按位置分两边：出事那一步之前的是条件不成立，之后的是没执行到。
+/// 出事的那一步找不到时全算没执行到。
+fn split_skipped(steps: &[Placed<'_>], broke_at: Option<usize>) -> (Vec<String>, Vec<String>) {
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for step in steps
+        .iter()
+        .filter(|step| step.conclusion == Some("skipped"))
+    {
+        if broke_at.is_some_and(|at| step.at < at) {
+            before.push(step.name.to_owned());
+        } else {
+            after.push(step.name.to_owned());
+        }
+    }
+    (before, after)
+}
+
+/// 把任务的步骤连同承载 job 的状态合成现行执行的结论。
+fn summarize(job: &JobState, steps: &[Placed<'_>], broke_at: Option<usize>) -> Current {
     if steps.is_empty() {
         return Current::Unknown("任务没有步骤".to_owned());
+    }
+    if let Some(reason) = steps.iter().find_map(|step| match step.conclusion {
+        None => Some(format!("步骤「{}」没有结论", step.name)),
+        Some("success" | "skipped" | "failure" | "cancelled" | "timed_out") => None,
+        Some(other) => Some(format!("步骤「{}」的结论无法识别：{other}", step.name)),
+    }) {
+        return Current::Unknown(reason);
     }
     let named = |wanted: &[&str]| {
         steps
             .iter()
-            .filter(|(_, found)| found.is_some_and(|found| wanted.contains(&found)))
-            .map(|(name, _)| (*name).to_owned())
+            .filter(|step| step.conclusion.is_some_and(|found| wanted.contains(&found)))
+            .map(|step| step.name.to_owned())
             .collect::<Vec<_>>()
     };
-    if let Some(reason) = steps.iter().find_map(|(name, found)| match *found {
-        None => Some(format!("步骤「{name}」没有结论")),
-        Some("success" | "skipped" | "failure" | "cancelled" | "timed_out") => None,
-        Some(other) => Some(format!("步骤「{name}」的结论无法识别：{other}")),
-    }) {
-        return Current::Unknown(reason);
-    }
     let failed = named(&["failure", "timed_out"]);
-    if !failed.is_empty() {
-        return Current::Failed(failed);
-    }
     let cancelled = named(&["cancelled"]);
-    if !cancelled.is_empty() {
-        return Current::Cancelled(cancelled);
+    if !failed.is_empty() || !cancelled.is_empty() {
+        // 出事的步骤有定论；同任务里被跳过的步骤按位置分。
+        let (skipped, not_run) = split_skipped(steps, broke_at);
+        let current = if failed.is_empty() {
+            Current::Cancelled {
+                steps: cancelled,
+                not_run,
+                skipped,
+            }
+        } else {
+            Current::Failed {
+                steps: failed,
+                not_run,
+                skipped,
+            }
+        };
+        return current;
     }
     let skipped = named(&["skipped"]);
-    if skipped.len() == steps.len() {
-        // 步骤全被跳过：job 成功结束就是条件不成立；job 里有步骤出事就是被
-        // 带过；job 自己没跑或没结束，要看 job 的结论。
-        return match job {
-            JobState::Success => Current::GateSkipped { whole_job: false },
-            JobState::Broke { outcome, step } => {
-                Current::NotRun(format!("job 在「{step}」{}", outcome.label()))
-            }
-            JobState::Skipped => Current::Unknown("job 被跳过，却列出了步骤，确认不了".to_owned()),
-            JobState::Unclear(reason) => Current::Unknown(reason.clone()),
-        };
-    }
     if skipped.is_empty() {
         return Current::Executed;
     }
-    let ran = steps
-        .iter()
-        .filter(|(_, found)| *found == Some("success"))
-        .map(|(name, _)| (*name).to_owned())
-        .collect();
-    Current::Partial { ran, skipped }
+    let ran = named(&["success"]);
+    if !ran.is_empty() {
+        return Current::Partial { ran, skipped };
+    }
+    // 步骤全被跳过：job 成功结束就是条件不成立；job 里有步骤出事，要看任务
+    // 排在出事的那一步之前还是之后；job 自己没跑或没结束，要看 job 的结论。
+    match job {
+        JobState::Success => Current::GateSkipped { whole_job: false },
+        JobState::Broke { outcome, step } => match broke_at {
+            Some(at) if steps.iter().all(|step| step.at < at) => {
+                Current::GateSkipped { whole_job: false }
+            }
+            Some(at) => {
+                let before: Vec<&str> = steps
+                    .iter()
+                    .filter(|step| step.at < at)
+                    .map(|step| step.name)
+                    .collect();
+                let mut reason = format!("job 在「{step}」{}", outcome.label());
+                if !before.is_empty() {
+                    reason.push_str(&format!(
+                        "；排在它前面的 {} 是被条件跳过的",
+                        before.join("、")
+                    ));
+                }
+                Current::NotRun(reason)
+            }
+            None => Current::Unknown(format!(
+                "job 的结论是{}，但步骤结论里找不到出事的那一步，确认不了这些跳过是不是被它带过的",
+                outcome.label()
+            )),
+        },
+        JobState::Skipped => Current::Unknown("job 被跳过，却列出了步骤，确认不了".to_owned()),
+        JobState::Unclear(reason) => Current::Unknown(reason.clone()),
+    }
 }
 
 /// 候选选测：计划选中这个任务后，实际会执行的范围。
@@ -808,7 +936,7 @@ impl Reuse {
 /// 现行执行与候选选测的差异。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Difference {
-    /// 两边范围相同：都全量，或都不跑。
+    /// 两边范围相同，现行执行的每一步都有定论：都全量，或都不跑。
     Same,
     /// 现行全量，候选只选了一部分，现行执行成功或失败落在保留的范围内。
     Narrowed,
@@ -820,6 +948,9 @@ enum Difference {
     CandidateSkipped,
     /// 现行被路径门跳过，候选要选：路径门比候选模型松。
     CurrentSkipped,
+    /// 候选与现行同为全量，但现行执行出事之后任务没跑完：出事的步骤有定论，
+    /// 没执行到的不算，不记作全量一致。
+    Unfinished,
     /// 现行执行没执行到、部分执行或确认不了，比不了。
     Incomparable,
 }
@@ -833,6 +964,9 @@ fn difference(current: &Current, candidate: &Candidate, attribution: Attribution
         }
         (current, _) if !current.ran() => Difference::Same,
         (_, Candidate::NotSelected) => Difference::CandidateSkipped,
+        (current, Candidate::Full | Candidate::WholeWorkspace(_)) if current.incomplete() => {
+            Difference::Unfinished
+        }
         (_, Candidate::Full | Candidate::WholeWorkspace(_)) => Difference::Same,
         (current, Candidate::Narrowed(_)) if !current.broke() => Difference::Narrowed,
         (_, Candidate::Narrowed(_)) => match attribution {
@@ -859,11 +993,12 @@ impl Row {
             || (self.difference == Difference::CandidateSkipped && self.current.broke())
     }
 
-    /// 证据完整，能计入样本：没有覆盖未证实，也比得了。漏不漏选都有定论。
+    /// 证据完整，能计入样本：没有覆盖未证实，没有出事后没跑完，也比得了。
+    /// 漏不漏选都有定论。
     fn evidenced(&self) -> bool {
         !matches!(
             self.difference,
-            Difference::CoverageUnproven | Difference::Incomparable
+            Difference::CoverageUnproven | Difference::Unfinished | Difference::Incomparable
         )
     }
 
@@ -891,6 +1026,16 @@ impl Row {
             }
             Difference::CandidateSkipped => "候选跳过：现行执行了".to_owned(),
             Difference::CurrentSkipped => "现行漏跑：路径门没跑，候选要选".to_owned(),
+            Difference::Unfinished => {
+                let label = if matches!(self.current, Current::Cancelled { .. }) {
+                    "取消"
+                } else {
+                    "失败"
+                };
+                format!(
+                    "现行执行{label}后没跑完：出事的步骤有定论，后面的步骤没执行到，不记作全量一致"
+                )
+            }
             Difference::Incomparable => self.current.incomparable_text(),
         }
     }
@@ -968,7 +1113,7 @@ fn render_rows(rows: &[Row], observed: &Observed) -> String {
         String::new()
     };
     let mut out = format!(
-        "{TITLE}\n\n现行执行取本次运行各 job 与步骤的结论。逐任务 {} 项：一致 {}、收窄 {}、覆盖未证实 {}、候选跳过 {}（其中漏选 {}）、现行漏跑 {}、比不了 {}{breakdown}。\n\n",
+        "{TITLE}\n\n现行执行取本次运行各 job 与步骤的结论和步骤的位置。逐任务 {} 项：一致 {}、收窄 {}、覆盖未证实 {}、候选跳过 {}（其中漏选 {}）、现行漏跑 {}、没跑完 {}、比不了 {}{breakdown}。\n\n",
         rows.len(),
         count(Difference::Same),
         count(Difference::Narrowed),
@@ -976,6 +1121,7 @@ fn render_rows(rows: &[Row], observed: &Observed) -> String {
         count(Difference::CandidateSkipped),
         missed.len(),
         count(Difference::CurrentSkipped),
+        count(Difference::Unfinished),
         incomparable,
     );
     if !missed.is_empty() {
@@ -988,7 +1134,7 @@ fn render_rows(rows: &[Row], observed: &Observed) -> String {
         ));
     }
     if rows.iter().any(|row| !row.evidenced()) {
-        out.push_str("有覆盖未证实或比不了的任务，这次运行不计入零漏选的有效样本。\n\n");
+        out.push_str("有覆盖未证实、没跑完或比不了的任务，这次运行不计入零漏选的有效样本。\n\n");
     }
     out.push_str("| 任务 | 现行执行 | 候选选测 | 候选复用 | 差异原因 |\n");
     out.push_str("| --- | --- | --- | --- | --- |\n");
@@ -1023,12 +1169,14 @@ fn render_rows(rows: &[Row], observed: &Observed) -> String {
 
 /// 计划任务之外的一项检查在现行执行里的结论。
 fn other_check_current(observed: &Observed, job: &str, step: &str) -> Current {
+    let broke_at = find_job(observed, job)
+        .map(|found| break_at(&found.steps))
+        .unwrap_or_default();
     match (
         job_state(observed, job),
-        step_conclusion(observed, job, step),
+        placed_steps(observed, job, &[step]),
     ) {
-        (Ok(state), Ok(Some(found))) => summarize(&state, &[(step, Some(found))]),
-        (_, Ok(None)) => Current::Unknown(format!("步骤「{step}」没有结论")),
+        (Ok(state), Ok(steps)) => summarize(&state, &steps, broke_at),
         (Err(reason), _) | (_, Err(reason)) => Current::Unknown(reason),
     }
 }
@@ -1283,6 +1431,88 @@ mod tests {
         );
     }
 
+    /// 直接改 job 的结论，不动步骤。用来构造步骤结论与 job 结论对不上的观测。
+    fn set_job_conclusion(observation: &mut Observed, job_name: &str, conclusion: &str) {
+        let job = observation
+            .jobs
+            .iter_mut()
+            .find(|found| found.name == job_name)
+            .unwrap_or_else(|| panic!("观测里没有「{job_name}」"));
+        job.conclusion = Some(conclusion.to_owned());
+    }
+
+    fn names(steps: &[&str]) -> Vec<String> {
+        steps.iter().map(|step| (*step).to_owned()).collect()
+    }
+
+    /// 任务出事，每一步都有定论。
+    fn failed(steps: &[&str]) -> Current {
+        Current::Failed {
+            steps: names(steps),
+            not_run: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
+
+    /// 任务出事，同任务里排在后面的步骤没执行到。
+    fn failed_after(steps: &[&str], not_run: &[&str]) -> Current {
+        Current::Failed {
+            steps: names(steps),
+            not_run: names(not_run),
+            skipped: Vec::new(),
+        }
+    }
+
+    /// 任务被取消，同任务里排在后面的步骤没执行到。
+    fn cancelled_after(steps: &[&str], not_run: &[&str]) -> Current {
+        Current::Cancelled {
+            steps: names(steps),
+            not_run: names(not_run),
+            skipped: Vec::new(),
+        }
+    }
+
+    /// 一个步骤的结论；确认不了时返回原因。只在用例里直接取单步的结论，
+    /// 生产路径走 `placed_steps`。
+    fn step_conclusion<'a>(
+        observed: &'a Observed,
+        job: &str,
+        step: &str,
+    ) -> Result<Option<&'a str>, String> {
+        let found = find_job(observed, job)?;
+        let mut steps = found.steps.iter().filter(|found| found.name == step);
+        match (steps.next(), steps.next()) {
+            (Some(found), None) => Ok(found.conclusion.as_deref()),
+            (None, _) => Err(format!("「{job}」里没有步骤「{step}」")),
+            (Some(_), Some(_)) => Err(format!("步骤「{step}」出现多个，结果有歧义")),
+        }
+    }
+
+    /// 按给定顺序排列的几步，位置就是下标。
+    fn placed(conclusions: &'static [(&'static str, &'static str)]) -> Vec<Placed<'static>> {
+        conclusions
+            .iter()
+            .enumerate()
+            .map(|(at, (name, conclusion))| Placed {
+                name,
+                at,
+                conclusion: Some(*conclusion),
+            })
+            .collect()
+    }
+
+    /// 几步各在 job 步骤序列里的位置、名字与结论。
+    fn placed_at(steps: &'static [(usize, &'static str, &'static str)]) -> Vec<Placed<'static>> {
+        steps
+            .iter()
+            .map(|(at, name, conclusion)| Placed {
+                name,
+                at: *at,
+                conclusion: Some(*conclusion),
+            })
+            .collect()
+    }
+
     fn run() -> RunIdentity {
         RunIdentity {
             repository: "octo/repo".to_owned(),
@@ -1438,7 +1668,7 @@ mod tests {
 
     /// 合并组运行 45953789580 的形状：默认检查的 Clippy、特性检查的执行证据
     /// lint、placement 的 lint 与 Wire 审计失败，排在它们后面的步骤都被带过；
-    /// 证据与 urban 两个 job 成功。步骤名取现行 ci.yml 的。
+    /// 证据与 urban 两个 job 成功。步骤名与顺序取现行 ci.yml 的。
     fn clippy_failure_run() -> Observed {
         const READY: &[(&str, &str)] = &[
             ("Set up job", "success"),
@@ -1537,6 +1767,27 @@ mod tests {
                 ],
             ),
         ])
+    }
+
+    /// 全特性 Clippy 失败的运行：在 Clippy 失败的那次运行上，让 Clippy、workspace
+    /// 测试与 doctest 都成功，只有排在最后的全特性 Clippy 失败。Bevy 那一步排在
+    /// 它前面，仍然被跳过。
+    fn all_features_clippy_failure_run() -> Observed {
+        let mut observation = clippy_failure_run();
+        for step in [
+            "Check clippy lints",
+            "Run workspace tests",
+            "Run workspace doctests",
+        ] {
+            set_step(&mut observation, DEFAULTS, step, "success");
+        }
+        set_step(
+            &mut observation,
+            DEFAULTS,
+            "Check clippy lints with all features",
+            "failure",
+        );
+        observation
     }
 
     fn row<'a>(rows: &'a [Row], name: &str) -> &'a Row {
@@ -2027,21 +2278,36 @@ mod tests {
             Attribution::Unknown,
         );
 
-        // 有结论的任务照常单列：失败的那一步就是任务的步骤。
-        for (name, step) in [
-            ("clippy-default", "Check clippy lints"),
+        // 有结论的任务照常单列：出事的那一步就是任务的步骤；两步骤的任务里
+        // 排在它后面的那一步记为没执行到。
+        for (name, expected) in [
+            (
+                "clippy-default",
+                failed_after(
+                    &["Check clippy lints"],
+                    &["Check clippy lints with all features"],
+                ),
+            ),
             (
                 "clippy-execution-evidence",
-                "Check execution evidence lints",
+                failed(&["Check execution evidence lints"]),
             ),
-            ("placement-fixtures", "Check placement fixture lints"),
-            ("wire-audit", "Check wire toolchain audit"),
+            (
+                "placement-fixtures",
+                failed_after(
+                    &["Check placement fixture lints"],
+                    &["Run placement fixture tests"],
+                ),
+            ),
+            (
+                "wire-audit",
+                failed_after(
+                    &["Check wire toolchain audit"],
+                    &["Check runtime architecture"],
+                ),
+            ),
         ] {
-            assert_eq!(
-                row(&rows, name).current,
-                Current::Failed(vec![step.to_owned()]),
-                "{name}"
-            );
+            assert_eq!(row(&rows, name).current, expected, "{name}");
         }
         // 被带过的步骤不是路径门跳过，而是没执行到；记下 job 在哪一步出的事。
         // 接口里它们与非 Rust 合并组上被跳过的步骤形状相同，见上一个用例。
@@ -2068,7 +2334,10 @@ mod tests {
                 row.difference_text(),
                 format!("比不了：没执行到（job 在「{broke}」失败）")
             );
-            assert!(!row.current.ran() && !row.missed() && !row.evidenced());
+            assert!(
+                !row.current.ran() && !row.missed() && !row.evidenced(),
+                "{name}"
+            );
         }
         // 成功 job 里的任务不受别的 job 失败的影响。
         for name in [
@@ -2103,7 +2372,7 @@ mod tests {
 
         let text = render(&plan(false, selected), &members(), &observation);
         assert!(text.contains(&format!(
-            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 6（其中漏选 3）、现行漏跑 0、比不了 6（没执行到 6、部分执行 0、无法确认 0）。",
+            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 6（其中漏选 3）、现行漏跑 0、没跑完 0、比不了 6（没执行到 6、部分执行 0、无法确认 0）。",
             TASKS.len()
         )));
         assert!(
@@ -2114,6 +2383,257 @@ mod tests {
         ));
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
         assert!(text.contains("| `test-default` | 没执行到：job 在「Check clippy lints」失败 |"));
+        assert!(text.contains(
+            "| `clippy-default` | 失败：Check clippy lints（Check clippy lints with all features 没执行到） |"
+        ));
+    }
+
+    #[test]
+    fn a_gate_skip_before_a_later_failure_is_not_blamed_on_that_failure() {
+        // 评审给的情形：默认检查里 Bevy 那一步先因自己的路径门跳过，排在最后的
+        // 全特性 Clippy 才失败。后一步解释不了前一步的跳过。
+        let observation = all_features_clippy_failure_run();
+        let bevy_selected: &[(&str, &[&str])] = &[("compile-bevy-examples", &["laneflow-bevy"])];
+        let rows = replay(
+            &plan(false, bevy_selected),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        let bevy = row(&rows, "compile-bevy-examples");
+        assert_eq!(
+            bevy.current,
+            Current::GateSkipped { whole_job: false },
+            "job 走到过这一步，跳过只能是它自己的条件"
+        );
+        assert_eq!(bevy.candidate, Candidate::Full);
+        assert_eq!(bevy.difference, Difference::CurrentSkipped);
+        assert_eq!(bevy.difference_text(), "现行漏跑：路径门没跑，候选要选");
+        // 候选也不选它：两边都不跑，是一致。
+        let rows = replay(
+            &plan(false, &[]),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        assert_eq!(
+            row(&rows, "compile-bevy-examples").difference,
+            Difference::Same
+        );
+        // 同一个 job 里别的任务：排在出事那一步之前、执行了的步骤有定论。任务
+        // 自己的每一步都有结论时照常比较，全量对全量记一致。
+        let rows = replay(
+            &plan(true, &[]),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        let clippy = row(&rows, "clippy-default");
+        assert_eq!(
+            clippy.current,
+            failed(&["Check clippy lints with all features"])
+        );
+        assert!(!clippy.current.incomplete());
+        assert_eq!(clippy.difference, Difference::Same);
+        assert_eq!(clippy.difference_text(), "一致：全量");
+        for name in ["test-default", "test-doctest"] {
+            assert_eq!(row(&rows, name).current, Current::Executed, "{name}");
+        }
+        // 特性检查那边的失败与它无关，照旧。
+        assert_eq!(
+            row(&rows, "clippy-execution-evidence").difference,
+            Difference::Same
+        );
+    }
+
+    #[test]
+    fn a_task_that_broke_before_finishing_is_not_a_full_match() {
+        // 同一任务第一步出事、第二步被带过：出事的那一步有定论，没执行到的那
+        // 一步不算，不能因为候选也是全量就记成「一致：全量」。
+        let observation = clippy_failure_run();
+        let rows = replay(
+            &plan(true, &[]),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        for (name, broke, not_run) in [
+            (
+                "clippy-default",
+                "Check clippy lints",
+                "Check clippy lints with all features",
+            ),
+            (
+                "placement-fixtures",
+                "Check placement fixture lints",
+                "Run placement fixture tests",
+            ),
+            (
+                "wire-audit",
+                "Check wire toolchain audit",
+                "Check runtime architecture",
+            ),
+        ] {
+            let row = row(&rows, name);
+            assert_eq!(row.current, failed_after(&[broke], &[not_run]), "{name}");
+            assert_eq!(
+                row.current.text(),
+                format!("失败：{broke}（{not_run} 没执行到）")
+            );
+            assert!(row.current.incomplete() && row.current.broke(), "{name}");
+            assert_eq!(row.candidate, Candidate::Full, "{name}");
+            assert_eq!(row.difference, Difference::Unfinished, "{name}");
+            assert_eq!(
+                row.difference_text(),
+                "现行执行失败后没跑完：出事的步骤有定论，后面的步骤没执行到，不记作全量一致",
+                "{name}"
+            );
+            assert!(!row.evidenced() && !row.missed(), "{name}");
+        }
+        // 同形的通过用例：只有一步的任务出了事，那一步就是它的全部，有定论。
+        let evidence = row(&rows, "clippy-execution-evidence");
+        assert_eq!(
+            evidence.current,
+            failed(&["Check execution evidence lints"])
+        );
+        assert!(!evidence.current.incomplete());
+        assert_eq!(evidence.difference, Difference::Same);
+        assert_eq!(evidence.difference_text(), "一致：全量");
+        assert!(evidence.evidenced());
+
+        // 整项被候选省掉时，出事的那一步仍记漏选；只选一部分时是覆盖未证实。
+        let narrowed: &[(&str, &[&str])] = &[("clippy-default", &["laneflow-runtime"])];
+        let rows = replay(
+            &plan(false, narrowed),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        assert_eq!(
+            row(&rows, "clippy-default").difference,
+            Difference::CoverageUnproven
+        );
+        for name in ["placement-fixtures", "wire-audit"] {
+            let row = row(&rows, name);
+            assert_eq!(row.difference, Difference::CandidateSkipped, "{name}");
+            assert!(row.missed(), "{name}");
+            assert_eq!(
+                row.difference_text(),
+                "候选跳过，而现行执行没有成功：漏选",
+                "{name}"
+            );
+        }
+
+        // summary：单列没跑完，不计入零漏选的有效样本，不报漏选。
+        let text = render(&plan(true, &[]), &members(), &observation);
+        assert!(text.contains(&format!(
+            "逐任务 {} 项：一致 4、收窄 0、覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 3、比不了 6（没执行到 6、部分执行 0、无法确认 0）。",
+            TASKS.len()
+        )));
+        assert!(text.contains("这次运行不计入零漏选的有效样本"));
+        assert!(!text.contains("⚠️"));
+        assert!(text.contains(
+            "| `wire-audit` | 失败：Check wire toolchain audit（Check runtime architecture 没执行到） | 全量 | 不复用：没有回执来源 | 现行执行失败后没跑完：出事的步骤有定论，后面的步骤没执行到，不记作全量一致 |"
+        ));
+        // 取消同理。
+        let mut cancelled_run = all_successful();
+        set_step(
+            &mut cancelled_run,
+            WIRE,
+            "Check wire toolchain audit",
+            "cancelled",
+        );
+        set_step(
+            &mut cancelled_run,
+            WIRE,
+            "Check runtime architecture",
+            "skipped",
+        );
+        let rows = replay(
+            &plan(true, &[]),
+            &members(),
+            &cancelled_run,
+            Attribution::Unknown,
+        );
+        let wire = row(&rows, "wire-audit");
+        assert_eq!(
+            wire.current,
+            cancelled_after(
+                &["Check wire toolchain audit"],
+                &["Check runtime architecture"],
+            )
+        );
+        assert_eq!(
+            wire.current.text(),
+            "取消：Check wire toolchain audit（Check runtime architecture 没执行到）"
+        );
+        assert_eq!(wire.difference, Difference::Unfinished);
+        assert_eq!(
+            wire.difference_text(),
+            "现行执行取消后没跑完：出事的步骤有定论，后面的步骤没执行到，不记作全量一致"
+        );
+    }
+
+    #[test]
+    fn when_the_broken_step_cannot_be_found_skips_in_that_job_are_unconfirmed() {
+        // job 的结论是失败，步骤结论里却找不到出事的那一步：这些跳过是不是被
+        // 它带过的，确认不了，不猜成路径门跳过，也不猜成没执行到。
+        let mut observation = all_features_clippy_failure_run();
+        set_step(
+            &mut observation,
+            DEFAULTS,
+            "Check clippy lints with all features",
+            "skipped",
+        );
+        set_job_conclusion(&mut observation, DEFAULTS, "failure");
+        let bevy_selected: &[(&str, &[&str])] = &[("compile-bevy-examples", &["laneflow-bevy"])];
+        let rows = replay(
+            &plan(false, bevy_selected),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        let bevy = row(&rows, "compile-bevy-examples");
+        assert!(matches!(
+            &bevy.current,
+            Current::Unknown(reason) if reason.contains("找不到出事的那一步")
+        ));
+        assert_eq!(bevy.difference, Difference::Incomparable);
+        assert!(!bevy.evidenced());
+        // 有结论的步骤不受影响；一步成功一步被跳过的任务，跳过的来历说不清，
+        // 是部分执行。
+        assert_eq!(row(&rows, "test-default").current, Current::Executed);
+        let clippy = row(&rows, "clippy-default");
+        assert_eq!(
+            clippy.current,
+            Current::Partial {
+                ran: names(&["Check clippy lints"]),
+                skipped: names(&["Check clippy lints with all features"]),
+            }
+        );
+        assert_eq!(clippy.difference, Difference::Incomparable);
+
+        // 同一个 job 里有两步出事时，以最先出事的为准：排在它后面的 workspace
+        // 测试是被带过的；任务自己的两步都出了事，两步都有定论。
+        let mut failed_run = all_features_clippy_failure_run();
+        set_step(&mut failed_run, DEFAULTS, "Check clippy lints", "failure");
+        set_step(&mut failed_run, DEFAULTS, "Run workspace tests", "skipped");
+        // 仍有一处失败（全特性 Clippy），出事的位置找得到：Clippy 那一步先出事，
+        // 排在它后面的 workspace 测试是被带过的。
+        let rows = replay(
+            &plan(true, &[]),
+            &members(),
+            &failed_run,
+            Attribution::Unknown,
+        );
+        assert_eq!(
+            row(&rows, "test-default").current,
+            Current::NotRun("job 在「Check clippy lints」失败".to_owned())
+        );
+        assert_eq!(
+            row(&rows, "clippy-default").current,
+            failed(&["Check clippy lints", "Check clippy lints with all features"])
+        );
     }
 
     #[test]
@@ -2153,7 +2673,7 @@ mod tests {
         );
         assert!(!placement.missed() && !placement.evidenced());
         let text = render(&plan(true, &[]), &members(), &observation);
-        assert!(text.contains("比不了 1（没执行到 0、部分执行 1、无法确认 0）"));
+        assert!(text.contains("没跑完 0、比不了 1（没执行到 0、部分执行 1、无法确认 0）"));
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
     }
 
@@ -2169,21 +2689,18 @@ mod tests {
             &observation,
             Attribution::Unknown,
         );
-        let failed = row(&unknown, "test-default");
+        let failed_row = row(&unknown, "test-default");
+        assert_eq!(failed_row.current, failed(&["Run workspace tests"]));
         assert_eq!(
-            failed.current,
-            Current::Failed(vec!["Run workspace tests".to_owned()])
-        );
-        assert_eq!(
-            failed.candidate,
+            failed_row.candidate,
             Candidate::Narrowed(vec!["laneflow-runtime".to_owned()])
         );
-        assert_eq!(failed.difference, Difference::CoverageUnproven);
+        assert_eq!(failed_row.difference, Difference::CoverageUnproven);
         assert_eq!(
-            failed.difference_text(),
+            failed_row.difference_text(),
             "覆盖未证实：现行全量执行失败、超时或取消，分不出失败在保留的还是省掉的包里"
         );
-        assert!(!failed.missed() && !failed.evidenced());
+        assert!(!failed_row.missed() && !failed_row.evidenced());
 
         // 归属的三种取值。生产路径只读到步骤级的结论，一律分不出。
         assert_eq!(attribution(), Attribution::Unknown);
@@ -2300,10 +2817,7 @@ mod tests {
             Attribution::Unknown,
         );
         let urban = row(&rows, "test-urban-adapter");
-        assert_eq!(
-            urban.current,
-            Current::Failed(vec!["Run urban Adapter harness tests".to_owned()])
-        );
+        assert_eq!(urban.current, failed(&["Run urban Adapter harness tests"]));
         assert!(urban.missed());
         assert_eq!(
             urban.difference_text(),
@@ -2551,90 +3065,159 @@ mod tests {
     }
 
     #[test]
-    fn step_groups_are_summarized_by_their_worst_step_and_the_job_state() {
+    fn step_groups_are_summarized_by_their_worst_step_their_positions_and_the_job_state() {
         let success = JobState::Success;
-        let cases = [
-            (
-                &success,
-                &[("a", Some("success")), ("b", Some("success"))][..],
-                Current::Executed,
-            ),
-            (
-                &success,
-                &[("a", Some("skipped")), ("b", Some("skipped"))][..],
-                Current::GateSkipped { whole_job: false },
-            ),
-            (
-                &success,
-                &[("a", Some("success")), ("b", Some("skipped"))][..],
-                Current::Partial {
-                    ran: vec!["a".to_owned()],
-                    skipped: vec!["b".to_owned()],
-                },
-            ),
-            (
-                &success,
-                &[("a", Some("skipped")), ("b", Some("failure"))][..],
-                Current::Failed(vec!["b".to_owned()]),
-            ),
-            (
-                &success,
-                &[("a", Some("timed_out")), ("b", Some("failure"))][..],
-                Current::Failed(vec!["a".to_owned(), "b".to_owned()]),
-            ),
-            (
-                &success,
-                &[("a", Some("cancelled")), ("b", Some("success"))][..],
-                Current::Cancelled(vec!["a".to_owned()]),
-            ),
-            (
-                &JobState::Broke {
-                    outcome: Outcome::Failed,
-                    step: "别的步骤".to_owned(),
-                },
-                &[("a", Some("skipped")), ("b", Some("skipped"))][..],
-                Current::NotRun("job 在「别的步骤」失败".to_owned()),
-            ),
-            (
-                &JobState::Broke {
-                    outcome: Outcome::Cancelled,
-                    step: "别的步骤".to_owned(),
-                },
-                &[("a", Some("success")), ("b", Some("skipped"))][..],
-                Current::Partial {
-                    ran: vec!["a".to_owned()],
-                    skipped: vec!["b".to_owned()],
-                },
-            ),
-            (
-                &JobState::Skipped,
-                &[("a", Some("skipped"))][..],
-                Current::Unknown("job 被跳过，却列出了步骤，确认不了".to_owned()),
-            ),
-        ];
-        for (job, steps, expected) in cases {
-            assert_eq!(summarize(job, steps), expected, "{steps:?}");
-        }
-        // 失败的 job 里，任务的步骤已经执行且有结论：以步骤为准。
         let broke = JobState::Broke {
             outcome: Outcome::Failed,
             step: "别的步骤".to_owned(),
         };
+        let cases = [
+            // job 成功结束：跳过只能是条件不成立。
+            (
+                &success,
+                placed(&[("a", "success"), ("b", "success")]),
+                None,
+                Current::Executed,
+            ),
+            (
+                &success,
+                placed(&[("a", "skipped"), ("b", "skipped")]),
+                None,
+                Current::GateSkipped { whole_job: false },
+            ),
+            (
+                &success,
+                placed(&[("a", "success"), ("b", "skipped")]),
+                None,
+                Current::Partial {
+                    ran: names(&["a"]),
+                    skipped: names(&["b"]),
+                },
+            ),
+            // 出事的步骤是任务的步骤：它有定论；同任务里排在它之前的跳过是
+            // 条件不成立，排在它之后的是没执行到。
+            (
+                &broke,
+                placed(&[("a", "skipped"), ("b", "failure")]),
+                Some(1),
+                Current::Failed {
+                    steps: names(&["b"]),
+                    not_run: Vec::new(),
+                    skipped: names(&["a"]),
+                },
+            ),
+            (
+                &broke,
+                placed(&[("a", "failure"), ("b", "skipped")]),
+                Some(0),
+                failed_after(&["a"], &["b"]),
+            ),
+            (
+                &broke,
+                placed(&[("a", "cancelled"), ("b", "skipped")]),
+                Some(0),
+                Current::Cancelled {
+                    steps: names(&["a"]),
+                    not_run: names(&["b"]),
+                    skipped: Vec::new(),
+                },
+            ),
+            (
+                &broke,
+                placed(&[("a", "timed_out"), ("b", "failure")]),
+                Some(0),
+                failed(&["a", "b"]),
+            ),
+            // 出事的步骤不在任务里：任务的步骤全排在它之前，是路径门跳过；有
+            // 排在它之后的，是没执行到，并写明前面的那些是被条件跳过的。
+            (
+                &broke,
+                placed_at(&[(0, "a", "skipped"), (1, "b", "skipped")]),
+                Some(5),
+                Current::GateSkipped { whole_job: false },
+            ),
+            (
+                &broke,
+                placed_at(&[(3, "a", "skipped"), (4, "b", "skipped")]),
+                Some(2),
+                Current::NotRun("job 在「别的步骤」失败".to_owned()),
+            ),
+            (
+                &broke,
+                placed_at(&[(1, "a", "skipped"), (3, "b", "skipped")]),
+                Some(2),
+                Current::NotRun(
+                    "job 在「别的步骤」失败；排在它前面的 a 是被条件跳过的".to_owned(),
+                ),
+            ),
+            (
+                &broke,
+                placed_at(&[(1, "a", "success"), (3, "b", "skipped")]),
+                Some(5),
+                Current::Partial {
+                    ran: names(&["a"]),
+                    skipped: names(&["b"]),
+                },
+            ),
+            // 出事的那一步在步骤结论里找不到：跳过是不是被带过的确认不了；任务
+            // 自己有一步失败时，失败有定论，被跳过的记为没执行到。
+            (
+                &broke,
+                placed(&[("a", "skipped"), ("b", "skipped")]),
+                None,
+                Current::Unknown(
+                    "job 的结论是失败，但步骤结论里找不到出事的那一步，确认不了这些跳过是不是被它带过的"
+                        .to_owned(),
+                ),
+            ),
+            (
+                &broke,
+                placed(&[("a", "failure"), ("b", "skipped")]),
+                None,
+                failed_after(&["a"], &["b"]),
+            ),
+            // job 被跳过却列出了步骤，确认不了。
+            (
+                &JobState::Skipped,
+                placed(&[("a", "skipped")]),
+                None,
+                Current::Unknown("job 被跳过，却列出了步骤，确认不了".to_owned()),
+            ),
+        ];
+        for (job, steps, broke_at, expected) in cases {
+            assert_eq!(summarize(job, &steps, broke_at), expected, "{steps:?}");
+        }
+        // 失败的 job 里，任务的步骤已经执行且有结论：以步骤为准。
         assert_eq!(
-            summarize(&broke, &[("a", Some("success"))]),
+            summarize(&broke, &placed(&[("a", "success")]), Some(9)),
             Current::Executed
         );
         assert_eq!(
-            summarize(&broke, &[("a", Some("failure"))]),
-            Current::Failed(vec!["a".to_owned()])
+            summarize(&broke, &placed(&[("a", "failure")]), Some(0)),
+            failed(&["a"])
         );
         assert_eq!(
             summarize(
                 &JobState::Unclear("job 没有结论".to_owned()),
-                &[("a", Some("success"))]
+                &placed(&[("a", "success")]),
+                None
             ),
             Current::Executed
         );
+        assert_eq!(
+            summarize(&success, &[], None),
+            Current::Unknown("任务没有步骤".to_owned())
+        );
+        // 出事的位置取自 job 自己的步骤序列：成功的运行里没有，Clippy 失败的
+        // 运行里是默认检查的第 7 步。
+        assert_eq!(break_at(&all_successful().jobs[0].steps), None);
+        let failed_run = clippy_failure_run();
+        let defaults = failed_run
+            .jobs
+            .iter()
+            .find(|job| job.name == DEFAULTS)
+            .expect("观测里有默认检查");
+        assert_eq!(break_at(&defaults.steps), Some(6));
     }
 
     #[test]
@@ -2688,13 +3271,19 @@ mod tests {
             step_conclusion(&observed, PLACEMENT, "Run placement fixture tests"),
             Ok(Some("failure"))
         );
-        // job 的状态：没跑完的 job 里最先出事的步骤，就是让后面被带过的那一步。
+        // job 的状态：没跑完的 job 里最先出事的步骤，就是让后面被带过的那一步；
+        // 它的位置单独取。
         assert_eq!(
             job_state(&observed, DEFAULTS),
             Ok(JobState::Broke {
                 outcome: Outcome::Failed,
                 step: "Check clippy lints".to_owned()
             })
+        );
+        assert_eq!(
+            break_at(&observed.jobs[0].steps),
+            Some(1),
+            "步骤按执行顺序列出，排在出事那一步之前的 skipped 不是被它带过的"
         );
         assert_eq!(
             job_state(&observed, "Detect path changes"),
@@ -2741,7 +3330,11 @@ mod tests {
         let quiet = render(&plan(true, &[]), &members(), &all_successful());
         assert!(quiet.starts_with(TITLE));
         assert!(quiet.contains(&format!("逐任务 {} 项：一致 {}", TASKS.len(), TASKS.len())));
-        assert!(quiet.contains("覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、比不了 0。"));
+        assert!(
+            quiet.contains(
+                "覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 0、比不了 0。"
+            )
+        );
         assert!(quiet.contains("| 任务 | 现行执行 | 候选选测 | 候选复用 | 差异原因 |"));
         assert!(!quiet.contains("⚠️"));
         assert!(!quiet.contains("不计入"));
