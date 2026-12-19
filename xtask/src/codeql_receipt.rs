@@ -3244,6 +3244,13 @@ mod tests {
             receipt.code_scanning_note.as_deref(),
             Some("读不到这个 job 的时间窗，确认不了是哪一次上传")
         );
+        // 记录的时间带小数秒：按秒比，不因为小数点排在字母前面就判成窗口之外。
+        let fresh = format!(
+            "[{}]",
+            record(14, "/language:rust", "2026-12-18T21:03:18.900Z")
+        );
+        let receipt = scan_of(with_scans(real_job_doc(), &[(1, &fresh)]));
+        assert_eq!(receipt.code_scanning.as_ref().map(|scan| scan.id), Some(14));
     }
 
     #[test]
@@ -4353,6 +4360,63 @@ mod tests {
                 SCANS_GROUP.to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn a_tie_on_created_time_is_broken_by_the_larger_run_id() {
+        // 清单里另有一次创建时间相同的 CodeQL 运行，运行号更小、排在前面：取运行号
+        // 大的那次，两侧都是。
+        let tied_pull = run_doc_at(
+            PULL_RUN - 1,
+            "pull_request",
+            PULL_BRANCH,
+            "2026-12-18T21:00:00Z",
+            WORKFLOW,
+        );
+        let tied_group = run_doc_at(
+            GROUP_RUN - 1,
+            "merge_group",
+            GROUP_BRANCH,
+            "2026-12-18T22:00:00Z",
+            WORKFLOW,
+        );
+        let mut responses = merged();
+        let own_pull = pull_runs_doc(&[]).replace("[", &format!("[{tied_pull},"));
+        let own_group = format!(
+            r#"{{"workflow_runs":[{},{}]}}"#,
+            tied_group,
+            run_doc_at(
+                GROUP_RUN,
+                "merge_group",
+                GROUP_BRANCH,
+                "2026-12-18T22:00:00Z",
+                WORKFLOW
+            )
+        );
+        for (path, body) in &mut responses {
+            if path == PULL_RUNS {
+                *body = Ok(own_pull.clone());
+            }
+            if path == GROUP_RUNS {
+                *body = Ok(own_group.clone());
+            }
+        }
+        let comparison = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap();
+        assert_eq!(
+            comparison.pull_run,
+            Some(RunRef {
+                id: PULL_RUN,
+                attempt: 1
+            })
+        );
+        assert_eq!(
+            comparison.group_run,
+            Some(RunRef {
+                id: GROUP_RUN,
+                attempt: 1
+            })
+        );
+        assert_eq!(comparison.verdict, Verdict::SameTree);
     }
 
     #[test]
