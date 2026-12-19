@@ -170,6 +170,14 @@ impl<'a> LaneEnd<'a> {
         self.occupied_to(self.along(station))
     }
 
+    /// 两端之间各来源折点到路口一端的距离，由近到远。
+    pub(super) fn vertex_distances(&self) -> Vec<f64> {
+        let inner = &self.stationing[1..self.stationing.len() - 1];
+        let mut distances: Vec<_> = inner.iter().map(|&along| self.occupied_to(along)).collect();
+        distances.sort_by(f64::total_cmp);
+        distances
+    }
+
     fn at(&self, metres: f64) -> JunctionStation {
         let along = match self.side {
             Side::Entry => self.length_m() - metres,

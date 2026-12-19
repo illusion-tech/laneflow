@@ -227,16 +227,10 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --te
 | `historical_offset_at_original_junctions`                          | 整网相邻外部车道对的数量、两点描述的对数和平移后通过的对数                                   |
 | `pinned_lust_mixed_greens_compile_and_read_back_by_phase`          | 同为绿灯、保护等级改变的直行机动按相位编译并读回                                             |
 | `lust_158_has_one_input_for_all_eight_source_maneuvers`            | `-158` 八条来源机动的输入与请求绑定、左转对三条对向直行的让行                                |
-| `lust_158_scoped_geometry_search`                                  | `-158` 裁剪后的几何搜索，左转与同入口直行可共用来源站位                                      |
-| `lust_158_preserves_preassigned_arrival_at_3965_mm`                | 直行车道上 3,965 mm 处的人口到达站位在重新生成后保留                                         |
 | `lust_158_scoped_seven_compile_with_source_yield`                  | `-158` 七条重新生成的机动带来源让行编译，一款车型                                            |
-| `lust_158_scoped_six_profile_compile_and_yield`                    | 同上，六款车型联合核对                                                                       |
-| `lust_16224_complete_contact_retention_readback`                   | `-16224` 按 LFCA 接触证据改选接点后的完整连接                                                |
-| `lust_28494_fixed_merge_readback`                                  | `-28494` 两条合流连接的起止规范点                                                            |
-| `lust_6338_fork_and_28494_merge_readback`                          | `-6338` 分流与 `-28494` 合流联合编译，两条分支的路径和车身接触回放                           |
 | `pinned_lust_continuations_distinguish_approach_and_occupancy`     | 内部续行的来车与占用分别绑定，逐路口核对具名续行                                             |
 | `fixed_source_keeps_the_distinct_10130_lamps_and_admission_phases` | `-10130` 各灯位的灯色与逐相位准入证据                                                        |
-| `fixed_lust_736_preserves_windows_without_fixing_the_exit`         | `-736` 重新生成后保留原换道窗口                                                              |
+| `fixed_lust_736_preserves_windows`                                 | `-736` 重新生成后保留原换道窗口                                                              |
 | `pinned_signal_components_recover_through_executable_emission`     | 若干信号分量和路口内车道对的恢复、拒绝原因与编制长度                                         |
 | `pinned_stop_line_partition_includes_every_departing_maneuver`     | 共享停止线的分组包含从该入口出发的全部机动                                                   |
 | `pinned_short_internal_turns_use_the_same_source_fit_bound`        | 两条短路口内车道按公布的来源拟合界判定                                                       |
