@@ -23,12 +23,7 @@ fn rank(list: &mut Vec<Ranked>, limit: usize, item: Ranked) {
     if !item.score.is_finite() {
         return;
     }
-    let index = list.partition_point(|other| other.score < item.score);
-    if index < limit
-        && list
-            .get(index)
-            .is_none_or(|other| other.score != item.score)
-    {
+    if let Some(index) = ranked_slot(list, |other| other.score, item.score, limit) {
         if list.len() == limit {
             list.pop();
         }

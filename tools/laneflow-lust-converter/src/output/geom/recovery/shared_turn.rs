@@ -303,9 +303,7 @@ fn collect(
                                 score,
                                 method,
                             };
-                            let index = ranked.partition_point(|c| c.score < score);
-                            if index < RANKED && ranked.get(index).is_none_or(|c| c.score != score)
-                            {
+                            if let Some(index) = ranked_slot(ranked, |c| c.score, score, RANKED) {
                                 ranked.insert(index, candidate);
                                 if ranked.len() > RANKED {
                                     branches.retain(ranked.pop().unwrap());

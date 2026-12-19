@@ -370,10 +370,9 @@ fn shortlist(
                     if !score.is_finite() || score > 1.13 {
                         continue;
                     }
-                    let index = ranked.partition_point(|p| p.score < score);
-                    if index == SHORTLIST || ranked.get(index).is_some_and(|p| p.score == score) {
+                    let Some(index) = ranked_slot(&ranked, |p| p.score, score, SHORTLIST) else {
                         continue;
-                    }
+                    };
                     let parameters = Parameters {
                         end_chord_offsets_degrees: offsets.map(|degrees| sign * degrees),
                         max_heading_increment_degrees: gap,
