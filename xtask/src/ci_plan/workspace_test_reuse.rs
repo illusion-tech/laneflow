@@ -6,15 +6,14 @@
 //! CI 仍照常执行默认测试，本命令只出报告。
 
 use std::collections::BTreeSet;
-use std::process::Command;
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 
 use super::workspace_test_receipt::{
     Configuration, ExpectedEvidence, Scope, Source, SuccessReceipt, TestResults, Verdict, judge,
 };
 use super::{append_step_summary, workspace_tests};
+use crate::github_api::{GhCli, Github};
 
 const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
 const DEFAULT_JOB: &str = "Rust default checks";
@@ -111,80 +110,30 @@ struct Jobs {
     jobs: Vec<Job>,
 }
 
-/// 读取 GitHub API 的一条路径。生产经 GitHub CLI；测试给固定应答。
-trait Transport {
-    fn get(&self, endpoint: &str, subject: &str) -> Result<String, String>;
-}
-
-struct GhCli;
-
-impl Transport for GhCli {
-    fn get(&self, endpoint: &str, subject: &str) -> Result<String, String> {
-        let mut command = Command::new("gh");
-        command.args(["api", endpoint]);
-        if endpoint.ends_with("/logs") {
-            // Runner 日志含终端颜色控制序列，子进程输出只供解析。
-            command.arg("--allow-escape-sequences");
-        }
-        let result = command
-            .output()
-            .map_err(|_| "无法启动 GitHub CLI".to_owned())?;
-        // 下载日志时 HTTP 错误可携带有时限的下载地址。
-        if !result.status.success() {
-            return Err(format!("GitHub API 无法读取{subject}"));
-        }
-        String::from_utf8(result.stdout).map_err(|_| format!("{subject}不是有效的 UTF-8"))
+/// 合并组或 main 那次运行里承担默认测试的 job：恰有一个，身份对得上，并且成功。
+fn default_job(github: &Github<'_>, run: &Run, event: &str) -> Result<Job, String> {
+    let jobs: Jobs = github.json(
+        &format!(
+            "actions/runs/{}/attempts/{}/jobs?per_page=100",
+            run.id, run.run_attempt
+        ),
+        &format!("{event}的 job"),
+    )?;
+    let mut defaults = jobs.jobs.into_iter().filter(|job| job.name == DEFAULT_JOB);
+    let job = defaults
+        .next()
+        .ok_or_else(|| format!("{event}缺少独立的默认测试 job"))?;
+    if defaults.next().is_some()
+        || job.run_id != run.id
+        || job.run_attempt != run.run_attempt
+        || job.head_sha != run.head_sha
+    {
+        return Err(format!("{event}的默认测试 job 身份无法确认"));
     }
-}
-
-struct Github<'a> {
-    repository: &'a str,
-    transport: &'a dyn Transport,
-}
-
-impl Github<'_> {
-    fn get(&self, path: &str, subject: &str) -> Result<String, String> {
-        self.transport
-            .get(&format!("repos/{}/{}", self.repository, path), subject)
+    if job.conclusion.as_deref() != Some("success") {
+        return Err(format!("{event}的默认测试 job 没有成功记录"));
     }
-
-    fn json<T: DeserializeOwned>(&self, path: &str, subject: &str) -> Result<T, String> {
-        serde_json::from_str(&self.get(path, subject)?)
-            .map_err(|_| format!("{subject}的 Actions 元数据格式无法识别"))
-    }
-
-    fn default_job(&self, run: &Run, event: &str) -> Result<Job, String> {
-        let jobs: Jobs = self.json(
-            &format!(
-                "actions/runs/{}/attempts/{}/jobs?per_page=100",
-                run.id, run.run_attempt
-            ),
-            &format!("{event}的 job"),
-        )?;
-        let mut defaults = jobs.jobs.into_iter().filter(|job| job.name == DEFAULT_JOB);
-        let job = defaults
-            .next()
-            .ok_or_else(|| format!("{event}缺少独立的默认测试 job"))?;
-        if defaults.next().is_some()
-            || job.run_id != run.id
-            || job.run_attempt != run.run_attempt
-            || job.head_sha != run.head_sha
-        {
-            return Err(format!("{event}的默认测试 job 身份无法确认"));
-        }
-        if job.conclusion.as_deref() != Some("success") {
-            return Err(format!("{event}的默认测试 job 没有成功记录"));
-        }
-        Ok(job)
-    }
-
-    fn job_log(&self, job: &Job) -> Result<String, String> {
-        let path = format!("actions/jobs/{}/logs", job.id);
-        let subject = format!(" job {} 的日志", job.id);
-        // 下载日志偶发瞬时失败，重试一次。
-        self.get(&path, &subject)
-            .or_else(|_| self.get(&path, &subject))
-    }
+    Ok(job)
 }
 
 /// 一份完整的 job 日志里能读到的事实：有效配置与测试结果。
@@ -357,7 +306,7 @@ fn source_receipt(
     if candidates.total_count != 1 || !group.is_source_for(main, github.repository) {
         return Err("合并组 CI 尚未成功或仓库、工作流、提交身份不符".to_owned());
     }
-    let job = github.default_job(group, "合并组")?;
+    let job = default_job(github, group, "合并组")?;
     details.push(format!(
         "- [合并组默认检查](https://github.com/{}/actions/runs/{}/job/{})（第 {} 次尝试）。",
         github.repository, group.id, job.id, group.run_attempt
@@ -366,7 +315,7 @@ fn source_receipt(
         return Err("合并组的默认测试步骤没有成功记录".to_owned());
     }
     let nextest = job.nextest().ok_or("无法确认合并组的 nextest 版本")?;
-    let facts = LogFacts::parse(&github.job_log(&job)?, &group.head_sha, nextest)
+    let facts = LogFacts::parse(&github.job_log(job.id)?, &group.head_sha, nextest)
         .map_err(|error| format!("合并组{error}"))?;
     let source = Source {
         repository: github.repository.to_owned(),
@@ -394,7 +343,7 @@ fn observed_evidence(
     job: &Job,
 ) -> Result<(ExpectedEvidence, TestResults), String> {
     let nextest = job.nextest().ok_or("无法确认 main 的 nextest 版本")?;
-    let facts = LogFacts::parse(&github.job_log(job)?, &main.head_sha, nextest)
+    let facts = LogFacts::parse(&github.job_log(job.id)?, &main.head_sha, nextest)
         .map_err(|error| format!("main {error}"))?;
     Ok((
         ExpectedEvidence {
@@ -428,7 +377,7 @@ fn audit(
         return Err("输入运行不是本仓库 CI 的 main push".to_owned());
     }
     details.push(format!("- 提交 `{}`。", main.head_sha));
-    let main_job = github.default_job(&main, "main")?;
+    let main_job = default_job(github, &main, "main")?;
     details.push(format!(
         "- [main 默认检查](https://github.com/{}/actions/runs/{run_id}/job/{})（第 {attempt} 次尝试）。",
         github.repository, main_job.id
@@ -503,6 +452,7 @@ mod tests {
 
     use super::super::workspace_test_receipt::Reason;
     use super::*;
+    use crate::github_api::Transport;
 
     const REPOSITORY: &str = "illusion-tech/laneflow";
     const PREFIX: &str = "repos/illusion-tech/laneflow/";

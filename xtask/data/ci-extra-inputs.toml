@@ -84,6 +84,7 @@ not_applicable = [
 paths = [
     "xtask/src/ci_plan.rs",
     "xtask/src/ci_plan/**",
+    "xtask/src/github_api.rs",
 ]
 
 # 成员 Cargo.toml 按内容分级时可收窄的追加（合同 §6，#1784）：它们只改变改动包

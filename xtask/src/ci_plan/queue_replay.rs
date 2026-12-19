@@ -34,11 +34,11 @@
 //! 规则先在这里定下并有用例，来源由后续批次接入。
 
 use std::collections::BTreeSet;
-use std::process::Command;
 
 use serde::Deserialize;
 
 use super::{Plan, TASKS, TaskDef, TaskPackages};
+use crate::github_api::{GhCli, Transport};
 
 /// 回放只认的事件：队列按自己的 base 与 head 重算，不读 PR 事件的计划输出。
 const EVENT: &str = "merge_group";
@@ -253,7 +253,9 @@ pub(super) fn replays(event: &str) -> bool {
 /// 逐任务回放的 markdown。任何一步确认不了现行执行都只降级成说明，不让
 /// job 失败：影子不改门禁行为。
 pub(super) fn replay_markdown(plan: &Plan, members: &BTreeSet<String>) -> String {
-    match run_identity().and_then(|run| observe_from(&gh_api, &run)) {
+    match run_identity()
+        .and_then(|run| observe_from(&|endpoint| GhCli.get(endpoint, "本次运行的 job"), &run))
+    {
         Ok(observed) => render(plan, members, &observed),
         Err(reason) => render_without_observation(plan, members, &reason),
     }
@@ -295,20 +297,6 @@ fn run_identity() -> Result<RunIdentity, String> {
         run_id,
         attempt,
     })
-}
-
-/// 经 GitHub CLI 读一个 API 端点。`workspace_test_reuse` 里有一份同样的调用，
-/// 回执来源接入后合并成一处。
-fn gh_api(endpoint: &str) -> Result<String, String> {
-    let output = Command::new("gh")
-        .args(["api", endpoint])
-        .output()
-        .map_err(|_| "无法启动 GitHub CLI".to_owned())?;
-    if !output.status.success() {
-        let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(format!("GitHub API 读取失败：{reason}"));
-    }
-    String::from_utf8(output.stdout).map_err(|_| "GitHub API 返回的不是有效的 UTF-8".to_owned())
 }
 
 /// 读本次运行（指定尝试）的全部 job 与步骤结论。`fetch` 单独拆出来供测试顶替。
