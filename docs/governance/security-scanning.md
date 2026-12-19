@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-security-scanning"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-18"
+revised_date = "2026-12-20"
 summary = "规定安全扫描的期望配置与发布边界。"
 scope = "LaneFlow 仓库的 Code Scanning、Secret Scanning、Dependabot 状态审计与公开发布阻断"
 applicability = "#applicability"
@@ -249,6 +249,35 @@ cargo deny --locked --all-features check advisories bans licenses sources
 - 命令失败、权限不足或 plan 限制，以及对应显式例外。
 
 GitHub API 版本或返回结构变化时，应在验证脚本或命令中固定当前受支持版本，并通过治理 PR 更新本文；不得靠忽略字段或错误保持表面通过。
+
+### 5.1 单次分析的回执与两侧同树比较
+
+`xtask codeql-receipt` 是只读的离线工具（#1804 第一批），不接入门禁，用已认证的 `gh` 取数：
+
+```powershell
+cargo run --locked -p xtask -- codeql-receipt run --run <运行号> --repo illusion-tech/laneflow
+cargo run --locked -p xtask -- codeql-receipt compare --pull <已合并 PR 号> --markdown --repo illusion-tech/laneflow
+cargo run --locked -p xtask -- codeql-receipt summarize --input <逐 PR 一行的 JSONL>
+```
+
+- `run` 读一次 CodeQL 运行，按语言各出一份回执。回执里的事实全部取自接口与 job 日志，
+  不读 workflow 文件去推断：实际检出的提交（检出后 `git log -1 --format=%H` 的下一行，
+  不是运行接口里的 `head_sha`）与它的源码树；`Initialize CodeQL` 与 `Analyze` 两步的结论
+  和实际输入；两步各自固定的 action 提交号；日志里生效的配置；CodeQL CLI、action、
+  runner 镜像的版本；查询包与加载的查询；代码扫描里挂在检出提交上的分析。只有两步都
+  成功、日志里有加载的查询和上传结果才产出回执。skip 分支、失败、取消、读不出事实、
+  空的代码扫描分析都不产出回执，只留下不产出的原因。
+- `compare` 比较一个已合并 PR 的两侧：PR 头提交上最后一次 `pull_request` 运行，与合并
+  提交上的 `merge_group` 运行。逐语言先比源码树，再比回执；哪一侧没有运行、没有这个
+  语言的 job 或没有回执，判不等价并写明缺的是哪一样。两侧同树时分析方式仍有两处
+  不同：PR 事件多做一步按 diff 的分析，并往生效配置里追加一段过滤；合并组算了基线。
+  这两处单列，不算回执不一致。两侧的代码扫描记录都在时再对一下结果数与规则数，
+  不同也单列，不改变判定。
+- 合并组的分析挂在组合分支下，PR 合并后分支随之删除，代码扫描里可能查不到这次分析。
+  查不到不等于没上传：回执照出，代码扫描一项留空，结果对照不比。
+- `summarize` 汇总一批 PR 的比较结果：同树、不同树、不等价各多少，不等价按缺的是
+  哪一样分开，回执不一致的字段按语言计数，两侧代码扫描记录都在的同树语言里结果
+  一致与不一致各多少，比较失败的 PR 逐个列出。
 
 ## 6. 配置变更治理
 
