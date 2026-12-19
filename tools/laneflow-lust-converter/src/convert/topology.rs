@@ -1153,6 +1153,52 @@ mod policy_gate_tests {
             "{error}"
         );
 
+        // 来源内部车道离无关的车道 N 在十进制下恰好 2.50 m，浮点相减略小于 2.5 m。发布的
+        // 连接拉直到进出车道所在的 y = 1.70，离 N 只有 2.40 m，按新靠近拒绝；整体平移后
+        // 结论相同。N 再近 1 cm 时来源本来就相距不到 2.5 m，不再要求。
+        let beside = |shift: f64, lane: f64| {
+            let y = |value: f64| format!("{:.2}", value + shift);
+            let (side, middle) = (y(1.70), y(1.60));
+            xml.replace(
+                r#"length="24" speed="5" shape="-12,0 12,0""#,
+                &format!(
+                    r#"length="24" speed="5" shape="-12,{side} -6,{middle} 6,{middle} 12,{side}""#
+                ),
+            )
+            .replace(
+                r#"length="28" speed="5" shape="-40,0 -12,0""#,
+                &format!(r#"length="4" speed="5" shape="-16,{side} -12,{side}""#),
+            )
+            .replace(
+                r#"length="28" speed="5" shape="12,0 40,0""#,
+                &format!(r#"length="4" speed="5" shape="12,{side} 16,{side}""#),
+            )
+            .replace(
+                "</net>",
+                &format!(
+                    r#"
+              <edge id="N" from="n1" to="n2"><lane id="N_0" index="0" length="4" speed="5" shape="-2,{lane} 2,{lane}"/></edge>
+              <junction id="n1" type="dead_end" intLanes=""/>
+              <junction id="n2" type="dead_end" intLanes=""/>
+            </net>"#,
+                    lane = y(lane),
+                ),
+            )
+        };
+        let exact = [0.0, -1.60].map(|shift| (shift, beside(shift, 4.10)));
+        for (shift, network) in &exact {
+            let error = convert(network)
+                .err()
+                .expect("sources exactly 2.5 m apart keep their distance");
+            assert_eq!(
+                error.rejection().0,
+                crate::RejectionCode::ConnectionNearLane,
+                "{shift}: {error}"
+            );
+        }
+        let closer = beside(0.0, 4.09);
+        convert(&closer).expect("sources already closer than 2.5 m");
+
         // 来源内部车道的首点与进口车道的末点不重合时拒绝。相差 1 mm 在 Spatial 的
         // 接缝容差之内，不论落在进口末点前方还是后方，都报交会比较不支持这类接缝；
         // 相差 10 mm 超出容差，按不连续拒绝。

@@ -1813,7 +1813,7 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_631, 10_978)
+            (1_633, 10_997)
         );
         assert_eq!(
             rejected(&skipped),
@@ -1822,13 +1822,13 @@ mod tests {
                 (RejectionCode::LaneChangeWindowChanged, 58),
                 (RejectionCode::ConnectionWeave, 47),
                 (RejectionCode::OccupancyAtSignal, 45),
-                (RejectionCode::ConflictPassage, 25),
                 (RejectionCode::ConnectionMissing, 24),
+                (RejectionCode::ConflictPassage, 24),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 10),
                 (RejectionCode::ConnectionNearLane, 9),
                 (RejectionCode::InteractionPrecondition, 8),
-                (RejectionCode::GateStorage, 5),
+                (RejectionCode::GateStorage, 4),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
                 (RejectionCode::CompilerRejected, 2),
                 (RejectionCode::RoadEditingSource, 1),
@@ -1852,7 +1852,7 @@ mod tests {
                 tightest.min_radius_mm
             ),
             (
-                1_172,
+                1_171,
                 "sumo:-27536:-31496#7_0-to---31974_0::-27536_7_0",
                 1_406
             )

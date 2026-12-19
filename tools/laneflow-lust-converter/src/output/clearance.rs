@@ -4,6 +4,9 @@ type Point = [f64; 3];
 
 /// 两辆宽 2.5 m 的公交车并行时刚好相接的中心距。中心线比它近时车身可能相碰。
 pub(crate) const BODY_CONTACT_METERS: f64 = 2.5;
+/// 来源坐标给到厘米，读成浮点后相减的误差在 1e-12 m 量级。两条来源中心线算得的距离比
+/// [`BODY_CONTACT_METERS`] 小不到这个值时，按恰好相距 2.5 m 处理。
+const SOURCE_ROUNDING_METERS: f64 = 1e-6;
 
 /// 折线的平面外包框。
 #[derive(Clone, Copy, Debug)]
@@ -37,7 +40,17 @@ impl Extent {
 
 /// 两条中心线最近处的平面距离是否小于 [`BODY_CONTACT_METERS`]。按弦精确计算，不取样。
 pub(crate) fn may_touch(a: &[Point], b: &[Point]) -> bool {
-    let gap = BODY_CONTACT_METERS;
+    closer_than(a, b, BODY_CONTACT_METERS)
+}
+
+/// 两条来源中心线是否确实相距不到 [`BODY_CONTACT_METERS`]。来源恰好相距 2.5 m 的两条线，
+/// 读成浮点后可能算得略小于 2.5 m；差在 [`SOURCE_ROUNDING_METERS`] 以内的按不接触处理，
+/// 发布后仍不得比 2.5 m 更近。
+pub(crate) fn sources_touch(a: &[Point], b: &[Point]) -> bool {
+    closer_than(a, b, BODY_CONTACT_METERS - SOURCE_ROUNDING_METERS)
+}
+
+fn closer_than(a: &[Point], b: &[Point], gap: f64) -> bool {
     if !Extent::of(a).within(Extent::of(b), gap) {
         return false;
     }
@@ -102,5 +115,21 @@ mod tests {
             &line([0.0, 0.0], [20.0, 20.0]),
             &line([8.0, 0.0], [28.0, 20.0])
         ));
+    }
+
+    #[test]
+    fn sources_exactly_at_the_contact_distance_do_not_touch() {
+        // 十进制下恰好相距 2.50 m，浮点相减得 2.4999999999999996 m。
+        let (low, high) = (
+            line([-6.0, 1.60], [6.0, 1.60]),
+            line([-2.0, 4.10], [2.0, 4.10]),
+        );
+        assert!(may_touch(&low, &high));
+        assert!(!sources_touch(&low, &high));
+        assert!(!sources_touch(
+            &line([-6.0, 0.0], [6.0, 0.0]),
+            &line([-2.0, 2.5], [2.0, 2.5])
+        ));
+        assert!(sources_touch(&low, &line([-2.0, 4.09], [2.0, 4.09])));
     }
 }
