@@ -460,18 +460,29 @@ enum FileState {
     Unknown,
 }
 
-/// 只凭路径的归类。成员清单在这里恒为全量——按内容分级需要基线版本，
-/// 由 [`build_plan_with`] 在能拿到基线时改判。
-fn classify(path: &str, workspace: &Workspace, registry: &Registry) -> FileState {
-    // 已核实独立的 workflow 先于全量触发（#1802）：目录级的 .github/workflows/**
-    // 留在 triggers.full 里兜底，没有列出的 workflow 照常全量。
-    if let Some(listed) = registry
+/// 已核实独立的 workflow 的豁免（#1802）：只认普通修改。豁免的依据是「改它的
+/// 内容不改变 CI 的 Rust 检查怎么跑」，新增、删除、改名、复制、类型变化都没有
+/// 这份依据；没有状态证据的路径清单（`--files`）同样不豁免。不豁免的路径落回
+/// `triggers.full` 里的 `.github/workflows/**`。
+fn independent_if_modified<'a>(
+    path: &str,
+    status: Option<&str>,
+    registry: &'a Registry,
+) -> Option<&'a str> {
+    if status != Some("M") {
+        return None;
+    }
+    registry
         .independent_workflows
         .iter()
         .find(|listed| path == *listed)
-    {
-        return FileState::NotApplicable(format!("已核实独立的 workflow（{listed}）"));
-    }
+        .map(String::as_str)
+}
+
+/// 只凭路径的归类。成员清单在这里恒为全量——按内容分级需要基线版本，
+/// 由 [`build_plan_with`] 在能拿到基线时改判。独立 workflow 的豁免要看变更
+/// 状态，由 [`classify_with_manifest`] 在调用本函数之前处理。
+fn classify(path: &str, workspace: &Workspace, registry: &Registry) -> FileState {
     // 顺序即优先级：全量触发与计划器路径先于一切；成员清单先于输入边
     // （拿不到基线时它的全量不得被输入边稀释）；显式不适用规则先于通用包
     // 目录归属——xtask/data 等包内数据由常驻校验承载（#1459），包归属不得
@@ -660,13 +671,21 @@ fn workspace_edition(source: &dyn ManifestSource) -> Result<Option<String>, Stri
 }
 
 /// 归类；拿得到两版清单时，成员清单按内容分级，其余路径沿用 [`classify`]。
-/// 取版本或分级出错都按全量处理，计划不因单个清单而失败。
+/// 取版本或分级出错都按全量处理，计划不因单个清单而失败。`status` 是这个
+/// 路径的变更状态（`git diff --name-status` 的字母），拿不到时为 `None`。
 fn classify_with_manifest(
     path: &str,
+    status: Option<&str>,
     workspace: &Workspace,
     registry: &Registry,
     source: Option<&dyn ManifestSource>,
 ) -> FileState {
+    // 已核实独立的 workflow 只在普通修改时豁免，且先于全量触发：目录级的
+    // .github/workflows/** 留在 triggers.full 里兜底，没有列出的或不是普通
+    // 修改的 workflow 照常全量。
+    if let Some(listed) = independent_if_modified(path, status, registry) {
+        return FileState::NotApplicable(format!("已核实独立的 workflow（普通修改）：{listed}"));
+    }
     // 全量触发器与计划器路径先于分级，顺序与 [`classify`] 一致。
     if registry
         .full
@@ -877,8 +896,8 @@ struct TaskPlan {
     note: &'static str,
 }
 
-/// 不带清单版本的入口：成员清单恒全量。计划入口一律走
-/// [`build_plan_with`]；这里只供只关心路径归类的测试使用。
+/// 不带清单版本的入口：成员清单恒全量，也不带变更状态（独立 workflow 不豁免）。
+/// 计划入口一律走 [`build_plan_with`]；这里只供只关心路径归类的测试使用。
 #[cfg(test)]
 fn build_plan(
     files: &BTreeSet<String>,
@@ -886,18 +905,27 @@ fn build_plan(
     registry: &Registry,
     registry_check: RegistryCheck,
 ) -> Plan {
-    build_plan_with(files, workspace, registry, registry_check, None)
+    build_plan_with(
+        files,
+        workspace,
+        registry,
+        registry_check,
+        None,
+        &Statuses::new(),
+    )
 }
 
 /// `source` 为 `None` 时成员清单不分级（恒全量）。有基线时，成员清单
 /// 只含可收窄的追加才收窄：种子是改动包 ∪ 注册表登记的这份清单的消费者
-/// （合同 §3.2 的并集），再沿 Cargo 图传播。
+/// （合同 §3.2 的并集），再沿 Cargo 图传播。`statuses` 是每个路径的变更状态；
+/// 没有登记的路径按拿不到状态处理（已核实独立的 workflow 不豁免）。
 fn build_plan_with(
     files: &BTreeSet<String>,
     workspace: &Workspace,
     registry: &Registry,
     registry_check: RegistryCheck,
     source: Option<&dyn ManifestSource>,
+    statuses: &Statuses,
 ) -> Plan {
     let mut reasons = Vec::new();
     // 对账不一致：受影响计划的前提不成立，差异逐条入原因并因此全量。
@@ -912,7 +940,8 @@ fn build_plan_with(
     let mut classification = Vec::with_capacity(files.len());
 
     for path in files {
-        let state = classify_with_manifest(path, workspace, registry, source);
+        let status = statuses.get(path).map(String::as_str);
+        let state = classify_with_manifest(path, status, workspace, registry, source);
         match &state {
             FileState::Package(name) => {
                 seeds.insert(name.clone());
@@ -1411,47 +1440,51 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let (files, source): (BTreeSet<String>, Box<dyn ManifestSource>) = match (rev_range, files_path)
-    {
-        (Some(range), None) => {
-            if base_rev.is_some() || head_rev.is_some() {
-                return Err("ci-plan: --base / --head 须与 --files 并用".to_owned());
-            }
-            let (base, head) = rev_range_ends(range)?;
-            let files = changed_files(&repo_root, range)?;
-            (
-                files,
-                Box::new(ManifestVersions {
-                    repo: &repo_root,
-                    base,
-                    head: Some(head),
-                }),
-            )
-        }
-        (None, Some(path)) => {
-            let files = read_files_list(path)?;
-            match (base_rev, head_rev) {
-                // 没给基线也能出计划，只是成员清单一律全量。
-                (Some(base), head) => (
+    let (files, statuses, source): (BTreeSet<String>, Statuses, Box<dyn ManifestSource>) =
+        match (rev_range, files_path) {
+            (Some(range), None) => {
+                if base_rev.is_some() || head_rev.is_some() {
+                    return Err("ci-plan: --base / --head 须与 --files 并用".to_owned());
+                }
+                let (base, head) = rev_range_ends(range)?;
+                let (files, statuses) = changed_files_with_status(&repo_root, range)?;
+                (
                     files,
+                    statuses,
                     Box::new(ManifestVersions {
                         repo: &repo_root,
                         base,
-                        head,
-                    }) as Box<dyn ManifestSource>,
-                ),
-                (None, None) => (files, Box::new(NoBase)),
-                (None, Some(_)) => {
-                    return Err("ci-plan: --head 须与 --base 并用".to_owned());
+                        head: Some(head),
+                    }),
+                )
+            }
+            (None, Some(path)) => {
+                let files = read_files_list(path)?;
+                // 路径清单不带变更状态：没有状态证据的路径不享受只认普通修改的豁免。
+                match (base_rev, head_rev) {
+                    // 没给基线也能出计划，只是成员清单一律全量。
+                    (Some(base), head) => (
+                        files,
+                        Statuses::new(),
+                        Box::new(ManifestVersions {
+                            repo: &repo_root,
+                            base,
+                            head,
+                        }) as Box<dyn ManifestSource>,
+                    ),
+                    (None, None) => (files, Statuses::new(), Box::new(NoBase)),
+                    (None, Some(_)) => {
+                        return Err("ci-plan: --head 须与 --base 并用".to_owned());
+                    }
                 }
             }
-        }
-        _ => {
-            return Err(
-                "ci-plan: 需要 --rev-range <base>..<head> 或 --files <清单文件> 之一".to_owned(),
-            );
-        }
-    };
+            _ => {
+                return Err(
+                    "ci-plan: 需要 --rev-range <base>..<head> 或 --files <清单文件> 之一"
+                        .to_owned(),
+                );
+            }
+        };
 
     let registry_check = check_registry(&workspace, &repo_root, &registry)?;
     let plan = build_plan_with(
@@ -1460,6 +1493,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         &registry,
         registry_check,
         Some(source.as_ref()),
+        &statuses,
     );
     match format {
         "json" => print_json(&plan),
@@ -1495,9 +1529,16 @@ fn cargo_metadata() -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|error| format!("ci-plan: metadata 非 UTF-8：{error}"))
 }
 
+/// 每个变更路径的状态字母（`git diff --name-status`）：`A`、`M`、`D`、`T`，
+/// 重命名与复制记 `R`、`C`，新旧两侧各一条。路径清单输入没有状态，不入表。
+type Statuses = BTreeMap<String, String>;
+
 /// 完整补丁集（合同 §5 输入语义）：`--name-status -z` 逐 token 解析，
-/// 重命名 / 复制的新旧两侧都参与归类。
-fn changed_files(repo: &Path, rev_range: &str) -> Result<BTreeSet<String>, String> {
+/// 重命名 / 复制的新旧两侧都参与归类。状态另行返回，供只认普通修改的豁免使用。
+fn changed_files_with_status(
+    repo: &Path,
+    rev_range: &str,
+) -> Result<(BTreeSet<String>, Statuses), String> {
     let output = std::process::Command::new("git")
         .current_dir(repo)
         .args(["diff", "--name-status", "-z", rev_range])
@@ -1513,14 +1554,19 @@ fn changed_files(repo: &Path, rev_range: &str) -> Result<BTreeSet<String>, Strin
         .map_err(|error| format!("ci-plan: git diff 路径不是 UTF-8：{error}"))?;
     let tokens: Vec<&str> = text.split('\0').filter(|token| !token.is_empty()).collect();
     let mut files = BTreeSet::new();
+    let mut statuses = Statuses::new();
     let mut index = 0;
+    fn record(files: &mut BTreeSet<String>, statuses: &mut Statuses, path: &str, status: &str) {
+        files.insert(path.to_owned());
+        statuses.insert(path.to_owned(), status.to_owned());
+    }
     while index < tokens.len() {
         let status = tokens[index];
         if matches!(status, "A" | "M" | "D" | "T") {
             let path = *tokens
                 .get(index + 1)
                 .ok_or("ci-plan: git diff -z 输出不完整")?;
-            files.insert(path.to_owned());
+            record(&mut files, &mut statuses, path, status);
             index += 2;
         } else if status.starts_with('R') || status.starts_with('C') {
             let new_path = *tokens
@@ -1529,8 +1575,10 @@ fn changed_files(repo: &Path, rev_range: &str) -> Result<BTreeSet<String>, Strin
             let old_path = *tokens
                 .get(index + 2)
                 .ok_or("ci-plan: git diff -z 输出不完整")?;
-            files.insert(new_path.to_owned());
-            files.insert(old_path.to_owned());
+            // 相似度不进状态：豁免只认普通修改，R 与 C 一律不豁免。
+            let letter = &status[..1];
+            record(&mut files, &mut statuses, new_path, letter);
+            record(&mut files, &mut statuses, old_path, letter);
             index += 3;
         } else {
             return Err(format!(
@@ -1538,7 +1586,12 @@ fn changed_files(repo: &Path, rev_range: &str) -> Result<BTreeSet<String>, Strin
             ));
         }
     }
-    Ok(files)
+    Ok((files, statuses))
+}
+
+/// 只要路径集的调用方（Fuzz 选测对照、事件差异）。
+fn changed_files(repo: &Path, rev_range: &str) -> Result<BTreeSet<String>, String> {
+    changed_files_with_status(repo, rev_range).map(|(files, _)| files)
 }
 
 fn read_files_list(path: &str) -> Result<BTreeSet<String>, String> {
@@ -1764,11 +1817,18 @@ fn event_plan(event_name: &str) -> Result<(Plan, BTreeSet<String>), String> {
         base: &base,
         head: None,
     };
-    let files = changed_files(&repo, &format!("{base}..HEAD"))?;
+    let (files, statuses) = changed_files_with_status(&repo, &format!("{base}..HEAD"))?;
     let workspace = Workspace::parse(&cargo_metadata()?)?;
     let registry = Registry::parse(REGISTRY_TOML)?;
     let registry_check = check_registry(&workspace, &repo, &registry)?;
-    let plan = build_plan_with(&files, &workspace, &registry, registry_check, Some(&source));
+    let plan = build_plan_with(
+        &files,
+        &workspace,
+        &registry,
+        registry_check,
+        Some(&source),
+        &statuses,
+    );
     Ok((plan, workspace.roots.keys().cloned().collect()))
 }
 
@@ -2060,6 +2120,7 @@ mod tests {
             &registry(),
             consistent(),
             Some(source),
+            &Statuses::new(),
         )
     }
 
@@ -2385,24 +2446,79 @@ mod tests {
         assert!(plan.full, "未登记路径必须落入未知态扩大为全量");
     }
 
-    /// #1802：已核实独立的 workflow 不再触发重活；没有列出的（CI 自身、被 Fuzz 选测
-    /// 对照读取的 fuzz.yml、新增或改名的）与 composite action 照常全量，独立 workflow
-    /// 也不稀释同一变更里的全量触发器。
+    /// 给一组路径登记变更状态（`git diff --name-status` 的字母）。
+    fn statuses(entries: &[(&str, &str)]) -> Statuses {
+        entries
+            .iter()
+            .map(|(path, status)| ((*path).to_owned(), (*status).to_owned()))
+            .collect()
+    }
+
+    fn plan_with_statuses(
+        paths: &[&str],
+        statuses: &Statuses,
+        workspace: &Workspace,
+        registry: &Registry,
+    ) -> Plan {
+        build_plan_with(
+            &files(paths),
+            workspace,
+            registry,
+            consistent(),
+            None,
+            statuses,
+        )
+    }
+
+    /// #1802：已核实独立的 workflow 只在普通修改时不再触发重活。新增、删除、改名、
+    /// 复制、类型变化与没有状态证据的路径清单都不豁免；没有列出的 workflow（CI
+    /// 自身、被 Fuzz 选测对照读取的 fuzz.yml、新增或改名的）与 composite action 照常
+    /// 全量；独立 workflow 也不稀释同一变更里的全量触发器。
     #[test]
-    fn listed_independent_workflows_skip_heavy_tasks_and_unlisted_ones_stay_full() {
+    fn listed_independent_workflows_skip_heavy_tasks_only_when_modified() {
         let workspace = real_workspace();
         let registry = registry();
         assert_eq!(registry.independent_workflows.len(), 5);
+        let plan = |paths: &[&str], states: &[(&str, &str)]| {
+            plan_with_statuses(paths, &statuses(states), &workspace, &registry)
+        };
         for listed in &registry.independent_workflows {
-            let plan = build_plan(&files(&[listed]), &workspace, &registry, consistent());
-            assert!(!plan.full, "{listed}：{:?}", plan.reasons);
-            assert!(plan.affected.is_empty(), "{listed}");
+            let result = plan(&[listed], &[(listed, "M")]);
+            assert!(!result.full, "{listed}：{:?}", result.reasons);
+            assert!(result.affected.is_empty(), "{listed}");
             assert!(
-                plan.tasks.iter().all(|task| task.packages.is_empty()),
+                result.tasks.iter().all(|task| task.packages.is_empty()),
                 "{listed}"
             );
         }
-        let unlisted = [
+        let codeql = ".github/workflows/codeql.yml";
+        // 只有普通修改才豁免：其余状态落回 .github/workflows/** 的全量触发。
+        for status in ["A", "D", "T", "R", "C"] {
+            let result = plan(&[codeql], &[(codeql, status)]);
+            assert!(result.full, "{codeql} 状态 {status}：{:?}", result.reasons);
+        }
+        // 没有状态证据（`--files` 路径清单）：不豁免。
+        let result = plan_with_statuses(&[codeql], &Statuses::new(), &workspace, &registry);
+        assert!(result.full, "没有状态证据：{:?}", result.reasons);
+        // 移动：从清单内移到不触发 Rust 的路径、从别处移进清单内的文件名、清单内互换。
+        for (paths, states) in [
+            (
+                &[codeql, "docs/old-codeql.yml"][..],
+                &[(codeql, "R"), ("docs/old-codeql.yml", "R")][..],
+            ),
+            (
+                &["docs/x.yml", codeql][..],
+                &[("docs/x.yml", "R"), (codeql, "R")][..],
+            ),
+            (
+                &[codeql, ".github/workflows/evidence.yml"][..],
+                &[(codeql, "R"), (".github/workflows/evidence.yml", "R")][..],
+            ),
+        ] {
+            let result = plan(paths, states);
+            assert!(result.full, "{paths:?}：{:?}", result.reasons);
+        }
+        for path in [
             ".github/workflows/ci.yml",
             ".github/workflows/fuzz.yml",
             ".github/workflows/new.yml",
@@ -2410,37 +2526,108 @@ mod tests {
             ".github/workflows/codeql.yaml",
             ".github/actions/setup-rust/action.yml",
             ".github/actions/new/action.yml",
-        ];
-        for path in unlisted {
-            let plan = build_plan(&files(&[path]), &workspace, &registry, consistent());
-            assert!(plan.full, "{path}：{:?}", plan.reasons);
+        ] {
+            let result = plan(&[path], &[(path, "M")]);
+            assert!(result.full, "{path}：{:?}", result.reasons);
         }
-        let codeql = ".github/workflows/codeql.yml";
-        let together = |other: &str| {
-            build_plan(
-                &files(&[codeql, other]),
-                &workspace,
-                &registry,
-                consistent(),
-            )
-        };
+        // 与别的路径一起：普通修改的独立 workflow 不稀释全量触发器，其余路径照常判定。
         for other in [
             ".github/workflows/ci.yml",
             ".github/workflows/new.yml",
             ".github/actions/setup-rust/action.yml",
         ] {
-            assert!(
-                together(other).full,
-                "{other}：{:?}",
-                together(other).reasons
+            let result = plan(&[codeql, other], &[(codeql, "M"), (other, "M")]);
+            assert!(result.full, "{other}：{:?}", result.reasons);
+        }
+        let runtime = "crates/laneflow-runtime/src/lib.rs";
+        let result = plan(&[codeql, runtime], &[(codeql, "M"), (runtime, "M")]);
+        assert!(!result.full, "{:?}", result.reasons);
+        assert_eq!(result.seeds, names(&["laneflow-runtime"]));
+        let doc = "docs/design/x.md";
+        let result = plan(&[codeql, doc], &[(codeql, "M"), (doc, "M")]);
+        assert!(!result.full, "{:?}", result.reasons);
+        assert!(result.seeds.is_empty());
+    }
+
+    /// #1802：变更状态取自 `git diff --name-status`。普通修改是 `M`；重命名的新旧
+    /// 两侧都是 `R`；删除是 `D`。状态驱动豁免：被移走的清单内 workflow 不豁免。
+    #[test]
+    fn change_statuses_follow_git_name_status() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("系统时钟不早于 Unix 纪元")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "laneflow-ci-plan-status-{}-{nanos}",
+            std::process::id()
+        ));
+        let (repo, hooks) = (root.join("repo"), root.join("no-hooks"));
+        std::fs::create_dir_all(&hooks).expect("建得出临时目录");
+        std::fs::create_dir_all(&repo).expect("建得出临时目录");
+        let write = |path: &str, text: &str| {
+            let file = repo.join(path);
+            std::fs::create_dir_all(file.parent().expect("文件有父目录")).expect("建得出目录");
+            std::fs::write(&file, text).expect("写得出文件");
+        };
+        let codeql = ".github/workflows/codeql.yml";
+        let evidence = ".github/workflows/evidence.yml";
+        write(codeql, "a");
+        write(evidence, "b");
+        write("docs/a.md", "c");
+        git(&repo, &hooks, &["init", "-q"]);
+        git(&repo, &hooks, &["add", "-A"]);
+        git(&repo, &hooks, &["commit", "-q", "-m", "base"]);
+        write(codeql, "a2");
+        git(&repo, &hooks, &["mv", evidence, "docs/old-evidence.yml"]);
+        std::fs::remove_file(repo.join("docs/a.md")).expect("删得出文件");
+        git(&repo, &hooks, &["add", "-A"]);
+        git(&repo, &hooks, &["commit", "-q", "-m", "change"]);
+
+        let (changed, statuses) = changed_files_with_status(&repo, "HEAD~1..HEAD").unwrap();
+        assert_eq!(
+            changed,
+            names(&[codeql, evidence, "docs/a.md", "docs/old-evidence.yml"])
+        );
+        for (path, status) in [
+            (codeql, "M"),
+            (evidence, "R"),
+            ("docs/old-evidence.yml", "R"),
+            ("docs/a.md", "D"),
+        ] {
+            assert_eq!(
+                statuses.get(path).map(String::as_str),
+                Some(status),
+                "{path}"
             );
         }
-        let plan = together("crates/laneflow-runtime/src/lib.rs");
+        let workspace = real_workspace();
+        let registry = registry();
+        let plan = build_plan_with(
+            &changed,
+            &workspace,
+            &registry,
+            consistent(),
+            None,
+            &statuses,
+        );
+        assert!(
+            plan.reasons.iter().any(|reason| reason.contains(evidence)),
+            "被移走的清单内 workflow 不豁免：{:?}",
+            plan.reasons
+        );
+        assert!(!plan.reasons.iter().any(|reason| reason.contains(codeql)));
+        // 同一批变更里只留下普通修改的那一个：豁免，不全量。
+        let only_modified: Statuses = [(codeql.to_owned(), "M".to_owned())].into_iter().collect();
+        let plan = build_plan_with(
+            &files(&[codeql]),
+            &workspace,
+            &registry,
+            consistent(),
+            None,
+            &only_modified,
+        );
         assert!(!plan.full, "{:?}", plan.reasons);
-        assert_eq!(plan.seeds, names(&["laneflow-runtime"]));
-        let plan = together("docs/design/x.md");
-        assert!(!plan.full);
-        assert!(plan.seeds.is_empty());
+        remove_tree(&root).expect("删得出临时目录");
     }
 
     #[test]

@@ -135,8 +135,8 @@ jobs:
         id: filter
         with:
           # 文件命中至少一条模式、且不命中任何 `!` 排除模式才算进过滤器（v4.0.3 的
-          # some-with-excludes；默认的 some 下排除写法不生效）。bevy 过滤器没有排除
-          # 条目，结果与默认相同。
+          # some-with-excludes；默认的 some 下排除写法不生效）。带变更状态限定的条目
+          # 只在文件是该状态时参与。bevy 过滤器没有排除条目，结果与默认相同。
           predicate-quantifier: some-with-excludes
           filters: |
             rust:
@@ -172,17 +172,19 @@ jobs:
               - '**/tests/**'
               - '**/fixtures/**'
               # .github/workflows/** 整个目录触发，再用排除规则摘出已核实与 CI 的
-              # Rust 检查无关的 workflow（#1802）：排除按文件算，是最终的；没有列出的
-              # workflow——ci.yml、fuzz.yml、以后新增或改名的——照常命中。清单与
-              # xtask/data/ci-extra-inputs.toml 的 independent_workflows 一致，由
-              # xtask 的测试核对。
+              # Rust 检查无关的 workflow（#1802）。只摘普通修改（modified 限定）：
+              # 核实的是现有文件的内容，新增、删除、改名照常命中——dorny 在 PR 上
+              # 把改名记成新增加删除，在队列与 push 上不带改名检测比较。排除按
+              # 文件算，是最终的；没有列出的 workflow——ci.yml、fuzz.yml、以后新增
+              # 或改名的——照常命中。清单与 xtask/data/ci-extra-inputs.toml 的
+              # independent_workflows 一致，由 xtask 的测试核对。
               - '.github/actions/**'
               - '.github/workflows/**'
-              - '!.github/workflows/codeql.yml'
-              - '!.github/workflows/evidence.yml'
-              - '!.github/workflows/lust-baseline.yml'
-              - '!.github/workflows/portable-exact-bytes.yml'
-              - '!.github/workflows/schema-codegen.yml'
+              - modified: '!.github/workflows/codeql.yml'
+              - modified: '!.github/workflows/evidence.yml'
+              - modified: '!.github/workflows/lust-baseline.yml'
+              - modified: '!.github/workflows/portable-exact-bytes.yml'
+              - modified: '!.github/workflows/schema-codegen.yml'
             bevy:
               - 'crates/laneflow-bevy/**'
               - 'crates/laneflow-runtime/**'

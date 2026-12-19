@@ -322,13 +322,14 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `Markdown tables`：表格格式，只警告。
 - `Detect path changes`：`CI` 的路径门，PR、`merge_group` 与 main push 共用
   一份过滤器。workflow 目录整体触发 Rust 检查，再用排除规则摘出已核实与
-  Rust 检查无关的 workflow：只改这些文件的变更不跑 Rust 重活。清单是
-  `codeql.yml`、`evidence.yml`、`lust-baseline.yml`、
-  `portable-exact-bytes.yml`、`schema-codegen.yml`。排除按文件算，是最终的：
-  `ci.yml`、它引用的本地 workflow 与 composite action、被 Fuzz 选测对照读取的
-  `fuzz.yml`，以及没有列出的 workflow（含以后新增或改名的）照常全量。清单与
-  计划器注册表 `xtask/data/ci-extra-inputs.toml` 的 `independent_workflows`
-  一致，两边由 xtask 的测试核对（#1802）。
+  Rust 检查无关的 workflow：只改这些文件内容的变更不跑 Rust 重活。排除只认
+  普通修改，新增、删除、改名照常全量。清单是 `codeql.yml`、`evidence.yml`、
+  `lust-baseline.yml`、`portable-exact-bytes.yml`、`schema-codegen.yml`。排除按
+  文件算，是最终的：`ci.yml`、它直接或间接引用的本地 workflow 与 composite
+  action、被 Fuzz 选测对照读取的 `fuzz.yml`，以及没有列出的 workflow（含以后
+  新增或改名的）照常全量。清单与计划器注册表
+  `xtask/data/ci-extra-inputs.toml` 的 `independent_workflows` 一致，两边由
+  xtask 的测试核对（#1802）。
 - `Rust checks` 核对前置检查和并行的 `Rust default checks`、
   `Rust feature checks` 与 `Format derived check`。默认 job 执行 `cargo fmt`、
   `cargo clippy --workspace --all-targets --locked -D warnings` 与默认测试。
