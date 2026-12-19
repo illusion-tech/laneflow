@@ -1,4 +1,5 @@
 mod ci_plan;
+mod codeql_receipt;
 mod commit_checks;
 mod diagnostics;
 mod digest_probe;
@@ -39,6 +40,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
     match command {
         Some("ci-plan") => ci_plan::run(&args[1..]),
+        Some("codeql-receipt") => codeql_receipt::run(&args[1..]),
         Some("run-workspace-tests") => ci_plan::run_workspace_tests(&args[1..]),
         Some("audit-workspace-test-reuse") => ci_plan::workspace_test_reuse::run(&args[1..]),
         Some("check-commit-messages") => commit_checks::check_commit_messages(args.get(1).map(String::as_str)),
@@ -67,7 +69,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("classify-digest-probe") => digest_probe::run(&args[1..]),
         Some(command) => Err(format!("未知 xtask 命令: {command}")),
         None => Err(
-            "缺少 xtask 命令。可用命令: ci-plan, run-workspace-tests, audit-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, check-fuzz-lockfile, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe"
+            "缺少 xtask 命令。可用命令: ci-plan, codeql-receipt, run-workspace-tests, audit-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, check-fuzz-lockfile, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe"
                 .to_string(),
         ),
     }
