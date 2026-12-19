@@ -67,6 +67,8 @@ mod tests {
         ".github/workflows/schema-codegen.yml",
     ];
     const SAME_REPO: &str = "illusion-tech/laneflow";
+    /// 同一个仓库、大小写不同：GitHub 的仓主名与仓名不区分大小写。
+    const SAME_REPO_DIFFERENT_CASE: &str = "Illusion-Tech/LaneFlow";
     /// dorny 认得的变更状态（`src/file.ts` 的 `ChangeStatus`），加上 GitHub 在超大
     /// PR 上直接给出的 `changed`、`unchanged`。
     const STATUSES: [&str; 8] = [
@@ -89,18 +91,66 @@ mod tests {
             .unwrap_or_else(|error| panic!("读不到 {relative}：{error}"))
     }
 
-    /// 本仓库的 `owner/repo`，取 `origin` 地址的最后两段；取不到返回 `None`。
+    /// 本仓库的 `owner/repo`（小写）。runner 上取 `GITHUB_REPOSITORY`，本地取
+    /// `origin` 地址；都取不出干净的两段时返回 `None`，调用方按「取不到仓名」
+    /// 保守处理。
     fn same_repo_slug() -> Option<String> {
-        let output = std::process::Command::new("git")
-            .current_dir(repo_root())
-            .args(["config", "--get", "remote.origin.url"])
-            .output()
-            .ok()?;
-        let url = String::from_utf8(output.stdout).ok()?;
-        let mut segments = url.trim().trim_end_matches(".git").rsplit('/');
-        let repo = segments.next()?;
-        let owner = segments.next()?;
-        (!owner.is_empty() && !repo.is_empty()).then(|| format!("{owner}/{repo}"))
+        std::env::var("GITHUB_REPOSITORY")
+            .ok()
+            .and_then(|slug| slug_of(&slug))
+            .or_else(|| {
+                let output = std::process::Command::new("git")
+                    .current_dir(repo_root())
+                    .args(["config", "--get", "remote.origin.url"])
+                    .output()
+                    .ok()?;
+                slug_of(&String::from_utf8(output.stdout).ok()?)
+            })
+    }
+
+    /// GitHub 的仓主名与仓名：字母或数字开头，只含字母、数字、`.`、`-`、`_`。
+    fn is_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    }
+
+    /// 从远端地址或 `owner/repo` 取小写的 `owner/repo`。认三种写法：
+    /// `https://[用户名或令牌@]host[:端口]/owner/repo[.git]`、
+    /// `ssh://[用户@]host[:端口]/owner/repo[.git]`、`[用户@]host:owner/repo[.git]`
+    /// （SCP 形，host 可以是 SSH 别名）。scheme、用户名、host 都不进 owner。
+    /// 取不出干净的两段就返回 `None`：本地路径、多出的路径段、带非法字符的
+    /// 都算。
+    fn slug_of(url: &str) -> Option<String> {
+        let trimmed = url.trim().trim_end_matches('/');
+        // 末尾的 `.git`（不分大小写）不算仓名的一部分。
+        let tail = trimmed.get(trimmed.len().saturating_sub(4)..);
+        let trimmed = match (tail, trimmed.get(..trimmed.len().saturating_sub(4))) {
+            (Some(tail), Some(stem)) if tail.eq_ignore_ascii_case(".git") => stem,
+            _ => trimmed,
+        };
+        let trimmed = trimmed.trim_end_matches('/');
+        let path = if let Some((_, after_scheme)) = trimmed.split_once("://") {
+            after_scheme.split_once('/')?.1
+        } else if let Some((host, after_host)) = trimmed.split_once(':') {
+            // SCP 形的 host 里没有斜杠。
+            if host.contains('/') {
+                return None;
+            }
+            after_host
+        } else {
+            trimmed
+        };
+        let (owner, repo) = path.split_once('/')?;
+        (is_name(owner) && is_name(repo)).then(|| {
+            format!(
+                "{}/{}",
+                owner.to_ascii_lowercase(),
+                repo.to_ascii_lowercase()
+            )
+        })
     }
 
     /// 清单里追加一个条目后的注册表文本。
@@ -533,20 +583,28 @@ mod tests {
         value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
     }
 
+    /// 是否同一个仓库：GitHub 的仓主名与仓名不区分大小写。
+    fn is_same_repo(same: &str, slug: &str) -> bool {
+        same.eq_ignore_ascii_case(slug)
+    }
+
     /// 解析一行 `uses:` 的值。`./` 与 `$/` 开头是本地引用，相对仓库根，返回落点；
     /// 外仓 action、固定到提交 SHA 的 reusable workflow 与 Docker 镜像不涉及当前
-    /// 提交里的文件，返回 `None`。判不了的返回错误：值不是单行字面量、本地引用不在
-    /// workflow 或 composite action 目录下、本地引用带了 `@ref`、同仓 reusable
-    /// workflow 用了可变引用。`same_repo` 是本仓库的 `owner/repo`；取不到时为
-    /// `None`，此时任何 `owner/repo/.github/workflows/…@可变引用` 都按可能是同仓
-    /// 处理。
+    /// 提交里的文件，返回 `None`。判不了的返回错误：值不是单行字面量（块标量、
+    /// 锚点、别名、标签、集合、表达式）、本地引用不在 workflow 或 composite action
+    /// 目录下、本地引用带了 `@ref`、同仓 reusable workflow 用了可变引用。`same_repo`
+    /// 是本仓库的 `owner/repo`，比较不分大小写；取不到时为 `None`，此时任何
+    /// `owner/repo/.github/workflows/…@可变引用` 都按可能是同仓处理。
     fn reference(value: &str, same_repo: Option<&str>) -> Result<Option<Local>, String> {
         let value = value.split(" #").next().unwrap_or(value).trim();
         let value = value
             .strip_prefix(['\'', '"'])
             .and_then(|inner| inner.strip_suffix(['\'', '"']))
             .unwrap_or(value);
-        if value.is_empty() || value.starts_with(['>', '|']) || value.contains("${{") {
+        if value.is_empty()
+            || value.starts_with(['>', '|', '&', '*', '!', '[', '{'])
+            || value.contains("${{")
+        {
             return Err(format!(
                 "`uses:` 的值 `{value}` 不是单行字面量，核对不了它调用的本地文件"
             ));
@@ -566,7 +624,7 @@ mod tests {
             return Ok(None);
         }
         if let Some((slug, at)) = remote_workflow(value)
-            && same_repo.is_none_or(|same| same == slug)
+            && same_repo.is_none_or(|same| is_same_repo(same, &slug))
             && !is_commit_sha(at)
         {
             return Err(match same_repo {
@@ -581,9 +639,12 @@ mod tests {
         Ok(None)
     }
 
-    /// 文本里全部 `uses:` 的本地落点，按出现顺序。按行认 `uses:` 键（允许它是
-    /// 列表项的第一个键），注释行不算。workflow 的 job 与 step、composite action
-    /// 的 step 是同一套规则：`./` 与 `$/` 都相对仓库根。
+    /// 文本里全部 `uses:` 的本地落点，按出现顺序。只认一种写法：行首的 `uses:`
+    /// 键（允许它是列表项的第一个键），值是单行字面量。别的合法 YAML 写法——
+    /// 带引号的键、flow 集合里的键、锚点或别名当值——按行认不出来，一律报错
+    /// 而不是跳过：跳过会让本地依赖从闭包里消失。注释行不算；用别名引用整步
+    /// （`- *name`）不用管，它的 `uses:` 在锚点定义处已经读到。workflow 的 job 与
+    /// step、composite action 的 step 是同一套规则：`./` 与 `$/` 都相对仓库根。
     fn local_uses(text: &str, same_repo: Option<&str>) -> Result<Vec<Local>, String> {
         let mut locals = Vec::new();
         for line in text.lines() {
@@ -591,16 +652,28 @@ mod tests {
             if line.starts_with('#') {
                 continue;
             }
-            let Some(value) = line
-                .strip_prefix("- ")
-                .unwrap_or(line)
-                .strip_prefix("uses:")
-            else {
-                continue;
-            };
-            locals.extend(reference(value, same_repo)?);
+            let node = line.strip_prefix("- ").unwrap_or(line);
+            let explicit_key = node
+                .strip_prefix("? ")
+                .is_some_and(|key| key.trim().trim_matches(['\'', '"']) == "uses");
+            if let Some(value) = node.strip_prefix("uses:") {
+                locals.extend(reference(value, same_repo)?);
+            } else if explicit_key || mentions_key(node, "uses") {
+                return Err(format!("`uses` 写成了按行认不出的形式：`{line}`"));
+            }
         }
         Ok(locals)
+    }
+
+    /// 文本里是否把 `key` 当键提到：`key` 的后面紧跟 `:`、`'` 或 `"`，前面不紧挨
+    /// 字母、数字、`-`、`_`（`reuses:` 不算）。
+    fn mentions_key(text: &str, key: &str) -> bool {
+        text.match_indices(key).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + key.len()..].chars().next();
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                && after.is_some_and(|c| matches!(c, ':' | '\'' | '"'))
+        })
     }
 
     /// 一个 workflow 直接或间接引用的本地 workflow 与 composite action。
@@ -946,7 +1019,8 @@ mod tests {
             );
         }
         // 外仓 action、外仓 reusable workflow、Docker 镜像、同仓固定到提交的
-        // reusable workflow：调用的不是当前提交里的文件，不进闭包。
+        // reusable workflow：调用的不是当前提交里的文件，不进闭包。仓名不分大小写：
+        // 大小写不同的同仓固定引用照旧放行，只差大小写的别的仓库仍是外仓。
         let pinned = format!("{SAME_REPO}/.github/workflows/schema-codegen.yml@{sha}");
         for value in [
             "actions/checkout@v4",
@@ -954,6 +1028,8 @@ mod tests {
             "octo-org/another-repo/.github/actions/x@main",
             "docker://alpine:3.8",
             pinned.as_str(),
+            &format!("{SAME_REPO_DIFFERENT_CASE}/.github/workflows/schema-codegen.yml@{sha}"),
+            "octo-org/LaneFlow/.github/workflows/x.yml@main",
         ] {
             assert_eq!(reference(value, same), Ok(None), "{value}");
         }
@@ -969,6 +1045,12 @@ mod tests {
         let rejected = [
             (
                 format!("{SAME_REPO}/.github/workflows/schema-codegen.yml@main"),
+                same,
+                "同仓 reusable workflow",
+            ),
+            // 仓主名与仓名不区分大小写：大小写不同的同仓可变引用同样报错。
+            (
+                format!("{SAME_REPO_DIFFERENT_CASE}/.github/workflows/schema-codegen.yml@main"),
                 same,
                 "同仓 reusable workflow",
             ),
@@ -995,6 +1077,29 @@ mod tests {
                 same,
                 "不是单行字面量",
             ),
+            // 别名、锚点、标签、flow 集合当值：不是单行字面量，不能当成非本地跳过。
+            ("*plan-checkout".to_owned(), same, "不是单行字面量"),
+            (
+                "&checkout ./.github/actions/inner".to_owned(),
+                same,
+                "不是单行字面量",
+            ),
+            (
+                "!!str ./.github/actions/inner".to_owned(),
+                same,
+                "不是单行字面量",
+            ),
+            (
+                "[./.github/actions/inner]".to_owned(),
+                same,
+                "不是单行字面量",
+            ),
+            (
+                "{ uses: ./.github/actions/inner }".to_owned(),
+                same,
+                "不是单行字面量",
+            ),
+            (">-".to_owned(), same, "不是单行字面量"),
         ];
         for (value, slug, expected) in rejected {
             let error = reference(&value, slug).err().unwrap_or_default();
@@ -1028,5 +1133,131 @@ mod tests {
                 .unwrap_err()
                 .contains("都不覆盖")
         );
+    }
+
+    #[test]
+    fn repo_slug_comes_from_https_ssh_and_scp_origins_without_case() {
+        let expected = Some("illusion-tech/laneflow".to_owned());
+        for url in [
+            "https://github.com/illusion-tech/laneflow.git",
+            "https://github.com/illusion-tech/laneflow",
+            "https://github.com/illusion-tech/laneflow/",
+            "https://github.com/illusion-tech/laneflow.git/",
+            "https://x-access-token:ghs_x@github.com/illusion-tech/laneflow.git",
+            "ssh://git@github.com/illusion-tech/laneflow.git",
+            "ssh://git@github.com:22/illusion-tech/laneflow.git",
+            "git@github.com:illusion-tech/laneflow.git",
+            "github:illusion-tech/laneflow",
+            "  https://GitHub.com/Illusion-Tech/LaneFlow.GIT/  ",
+            "Illusion-Tech/LaneFlow",
+        ] {
+            assert_eq!(slug_of(url), expected, "{url}");
+        }
+        // 取不出干净的两段：用户名、host、scheme 不能留在 owner 里；本地路径、
+        // 多出的路径段与非法字符都不算。
+        for url in [
+            "",
+            "https://github.com",
+            "https://github.com/",
+            "ssh://git@github.com",
+            "git@github.com:",
+            "git@github.com:illusion-tech",
+            "https://github.com/illusion-tech/laneflow/tree/main",
+            "https://github.com/illusion-tech/laneflow.git/extra",
+            "git@github.com:illusion-tech/laneflow/extra",
+            "C:\\work\\laneflow",
+            "/home/user/laneflow",
+            "../laneflow",
+            "illusion-tech/",
+            "/laneflow",
+            "https://github.com/-illusion/laneflow",
+            "https://github.com/illusion-tech/lane flow",
+        ] {
+            assert_eq!(slug_of(url), None, "{url}");
+        }
+        // 比较不分大小写；名字不同的仓库不是同一个。
+        assert!(is_same_repo(
+            "illusion-tech/laneflow",
+            "Illusion-Tech/LaneFlow"
+        ));
+        assert!(!is_same_repo(
+            "illusion-tech/laneflow",
+            "illusion-tech/laneflow2"
+        ));
+        assert!(!is_same_repo("illusion-tech/laneflow", "octo-org/laneflow"));
+    }
+
+    /// 仓库里现有的写法：锚点定义整步，后面用别名引用整步。
+    const ANCHORED_STEPS: &str = "    steps:
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - *checkout
+      - &toolchain
+        name: Set up Rust toolchain
+        uses: ./.github/actions/setup-rust
+      - *toolchain
+      - name: Detect
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+";
+
+    #[test]
+    fn uses_in_shapes_the_line_parser_cannot_read_are_rejected_not_skipped() {
+        let same = Some(SAME_REPO);
+        // 仓库现有的正常写法：别名引用整步不碍事，锚点定义处的 `uses:` 读得到。
+        assert_eq!(
+            local_uses(ANCHORED_STEPS, same).unwrap(),
+            [Local::Action(".github/actions/setup-rust".to_owned())]
+        );
+        // 词里带 uses（Reuses、Check uses）不是键。
+        assert_eq!(
+            local_uses(
+                "      - name: Reuses the cache\n        run: echo because\n      - name: Check uses\n        run: echo done\n",
+                same
+            )
+            .unwrap(),
+            Vec::<Local>::new()
+        );
+        // 认不出的写法一律报错，哪怕引用的目标本身在覆盖范围内。
+        let rejected = [
+            (
+                "      - \"uses\": ./.github/actions/setup-rust\n",
+                "\"uses\"",
+            ),
+            ("      - 'uses': ./.github/actions/setup-rust\n", "'uses'"),
+            (
+                "      - { name: Setup, uses: ./.github/actions/setup-rust }\n",
+                "{ name: Setup",
+            ),
+            (
+                "    steps: [{ uses: ./.github/actions/setup-rust }]\n",
+                "steps: [{ uses",
+            ),
+            (
+                "        ? uses\n        : ./.github/actions/setup-rust\n",
+                "? uses",
+            ),
+            ("        uses: *toolchain\n", "*toolchain"),
+            (
+                "        uses: &toolchain ./.github/actions/setup-rust\n",
+                "&toolchain",
+            ),
+            (
+                "        uses: !!str ./.github/actions/setup-rust\n",
+                "!!str",
+            ),
+            (
+                "        uses:\n          ./.github/actions/setup-rust\n",
+                "不是单行字面量",
+            ),
+            (
+                "        uses: |-\n          ./.github/actions/setup-rust\n",
+                "|-",
+            ),
+        ];
+        for (text, expected) in rejected {
+            let error = local_uses(text, same).err().unwrap_or_default();
+            assert!(error.contains(expected), "{text:?}：{error}");
+        }
     }
 }
