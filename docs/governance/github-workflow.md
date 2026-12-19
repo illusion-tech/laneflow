@@ -421,9 +421,14 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   核对未通过时仍用完整工作区编译，由 nextest 执行所选包的测试。
 - `Shadow plan` 在 merge_group 上独立计算计划并报告差异。PR 和合并组生成
   计划前均核对注册表与全仓 `include_str!` / `include_bytes!` 输入，发现
-  差异则回退全量。合并组的影子 job 非必查。merge_group 和 main push
-  按原 Rust 路径门决定是否运行完整默认套件和各专项；定时与手工运行恒执行完整
-  套件，见下文周期性主干全量回归。
+  差异则回退全量。合并组的影子 job 非必查，排在 `Rust checks` 与四个专项
+  job 之后，同一份 summary 里追加逐任务影子回放（#1803）：读本次运行各
+  job 与步骤的结论，逐任务并列现行执行、候选选测、候选复用与差异原因，
+  并把任务分成只由文件树与固定配置决定、需要额外证明、必须现场执行三类；
+  候选跳过的任务里现行执行没有成功的记为漏选。回放确认不了现行执行时只列
+  候选选测，不让 job 失败。第一批没有回执来源，候选复用一律不复用。
+  merge_group 和 main push 按原 Rust 路径门决定是否运行完整默认套件和各
+  专项；定时与手工运行恒执行完整套件，见下文周期性主干全量回归。
 
 除 `Evidence` 与 `LuST baseline`（均无 `pull_request` 触发）外，各 workflow 均设
 `concurrency` 分组：`pull_request` 事件按「workflow 名 + PR 号」分组，推送新 head 即取消同 PR 未完成的
