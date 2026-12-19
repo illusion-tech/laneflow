@@ -25,8 +25,11 @@ use crate::{
     convert::{
         arrival::Arrivals,
         inputs::VerifiedInputs,
-        junction::network_regeneration::maneuver_survey::{
-            ManeuverRow as SurveyRow, ManeuverSurvey, MissingReason, Turn,
+        junction::{
+            network_regeneration::maneuver_survey::{
+                ManeuverRow as SurveyRow, ManeuverSurvey, MissingReason, Turn,
+            },
+            regeneration::{CandidateCounts, MissingConnection},
         },
         population::select_population,
         routes::{compiled::checked_revision_with_spatial, validate_population_route_edges},
@@ -40,7 +43,7 @@ use crate::{
         arrivals::{self, RoadArrivals},
         readback::{self, LaneRows},
     },
-    output::emit::junction_regeneration::SourceControls,
+    output::{emit::junction_regeneration::SourceControls, report::ConnectionRecord},
     source::recheck_source_revision,
     sumo::{SUMO_ID_PREFIX, SumoTlLogic},
     verify_source,
@@ -147,7 +150,27 @@ struct ManeuverReport {
     /// 所核查机动的进出车道里，来源有可执行换道窗口的车道数，每条车道只计一次。连接的
     /// 接点不得进入这些车道上原窗口的范围，所以这个数变大时取得连接的机动数可能变小。
     kept_window_lanes: usize,
+    /// 连接的最小半径小于目标的机动，按半径从小到大排列。
+    below_target_radius: Vec<TightTurn>,
+    /// 取得连接的高速公路出入口渐变段数。
+    motorway_tapers: usize,
+    /// 短于目标长度的高速公路出入口渐变段，按长度从小到大排列。
+    below_target_taper: Vec<ShortTaper>,
     rows: Vec<ManeuverOutcome>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShortTaper {
+    id: String,
+    length_mm: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TightTurn {
+    id: String,
+    min_radius_mm: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -165,7 +188,7 @@ struct ManeuverOutcome {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 enum Connection {
-    Planned,
+    Planned(ConnectionRecord),
     #[serde(rename_all = "camelCase")]
     Missing {
         /// `junction`：所属路口在规划前即被拒绝；`attachment`：进出车道上没有可用的接点；
@@ -186,11 +209,28 @@ struct CandidateRejections {
     unproven: usize,
     invalid: usize,
     work_limit: usize,
+    /// 来回拐超过上限。
+    weave: usize,
+    /// 与路口外的其他车道新靠近到车身可能相碰。
+    near_lane: usize,
+}
+
+impl From<CandidateCounts> for CandidateRejections {
+    fn from(counts: CandidateCounts) -> Self {
+        Self {
+            outside_surface: counts.outside_surface,
+            unproven: counts.unproven,
+            invalid: counts.invalid,
+            work_limit: counts.work_limit,
+            weave: counts.weave,
+            near_lane: counts.near_lane,
+        }
+    }
 }
 
 impl ManeuverReport {
     fn new(survey: ManeuverSurvey) -> Self {
-        let connected = |row: &SurveyRow| row.missing.is_none();
+        let connected = |row: &SurveyRow| row.connection.is_ok();
         let unremarked = |row: &SurveyRow| row.source_controls.is_empty();
         let mut report = Self {
             total: survey.maneuvers.len(),
@@ -211,6 +251,9 @@ impl ManeuverReport {
             groups_without_source_control_findings: survey.groups_where(unremarked),
             clear_groups: survey.groups_where(|row| connected(row) && unremarked(row)),
             kept_window_lanes: survey.window_lanes,
+            below_target_radius: Vec::new(),
+            motorway_tapers: 0,
+            below_target_taper: Vec::new(),
             rows: Vec::with_capacity(survey.maneuvers.len()),
         };
         for row in survey.maneuvers {
@@ -220,24 +263,33 @@ impl ManeuverReport {
                     .entry(code.stable_name())
                     .or_default() += 1;
             }
-            let connection = match row.missing {
-                None => Connection::Planned,
-                Some(reason) => {
+            let connection = match row.connection {
+                Ok(shape) => {
+                    let record = ConnectionRecord::from(shape.curve).with_taper(shape.taper_m);
+                    if let Some(min_radius_mm) = record.below_target_radius() {
+                        report.below_target_radius.push(TightTurn {
+                            id: row.path_id.clone(),
+                            min_radius_mm,
+                        });
+                    }
+                    report.motorway_tapers += usize::from(shape.taper_m.is_some());
+                    if let Some(length_mm) = record.below_target_taper() {
+                        report.below_target_taper.push(ShortTaper {
+                            id: row.path_id.clone(),
+                            length_mm,
+                        });
+                    }
+                    Connection::Planned(record)
+                }
+                Err(reason) => {
                     let (reason, message, candidates) = match reason {
                         MissingReason::Owner(message) => ("junction", Some(message), None),
-                        MissingReason::Attachment(message) => ("attachment", Some(message), None),
-                        MissingReason::Candidates(
-                            [outside_surface, unproven, invalid, work_limit],
-                        ) => (
-                            "candidates",
-                            None,
-                            Some(CandidateRejections {
-                                outside_surface,
-                                unproven,
-                                invalid,
-                                work_limit,
-                            }),
-                        ),
+                        MissingReason::Connection(MissingConnection::Attachment(message)) => {
+                            ("attachment", Some(message), None)
+                        }
+                        MissingReason::Connection(MissingConnection::Candidates(counts)) => {
+                            ("candidates", None, Some(counts.into()))
+                        }
                     };
                     *report.without_connection.entry(reason).or_default() += 1;
                     Connection::Missing {
@@ -256,6 +308,12 @@ impl ManeuverReport {
                 source_controls: row.source_controls.into_iter().collect(),
             });
         }
+        report
+            .below_target_radius
+            .sort_by(|a, b| (a.min_radius_mm, &a.id).cmp(&(b.min_radius_mm, &b.id)));
+        report
+            .below_target_taper
+            .sort_by(|a, b| (a.length_mm, &a.id).cmp(&(b.length_mm, &b.id)));
         report
     }
 }
@@ -718,7 +776,7 @@ fn assess_surveyed(
         lane_rows.push(read.lanes);
     }
     GroupAssessment {
-        format_version: "0.5",
+        format_version: "0.6",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -1145,25 +1203,17 @@ mod tests {
     }
 
     #[test]
-    fn skipping_source_controls_exposes_the_next_rejection_without_converting_the_group() {
+    fn skipping_source_controls_lets_the_crossing_group_convert() {
         let skipped = assess(true);
         assert_eq!(skipped.groups(), 2);
-        assert_eq!(skipped.converted_groups(), 1);
-        // 来源控制不再拦住相交的路口，露出的是读回核对的拒绝：两条连接的接触范围超出来源。
+        // 两条直行连接相交。来源声明了冲突和让行，近到车身可能相碰不再是拒绝理由。
+        assert_eq!(skipped.converted_groups(), 2);
         assert_eq!(
             skipped.rejected_groups(RejectionCode::SourceYieldWithoutPlan),
             0
         );
-        assert_eq!(
-            skipped.rejected_groups(RejectionCode::InteractionNewOverlap),
-            1
-        );
         let report = serde_json::to_value(&skipped).expect("report");
         assert_eq!(report["sourceControls"], "skipped");
-        assert_eq!(
-            report["groups"][1]["subjects"].as_array().map(Vec::len),
-            Some(2)
-        );
     }
 
     #[test]
@@ -1728,7 +1778,7 @@ mod tests {
                 enforced.summary.converted_groups,
                 enforced.summary.converted_maneuvers
             ),
-            (52, 168)
+            (154, 505)
         );
         let controls = [
             (RejectionCode::SourceContinuation, 1_174),
@@ -1744,15 +1794,15 @@ mod tests {
                 controls
                     .into_iter()
                     .chain([
-                        (RejectionCode::InteractionCreatedContact, 40),
-                        (RejectionCode::InteractionUnproven, 31),
-                        (RejectionCode::InteractionNewOverlap, 30),
-                        (RejectionCode::LaneNotEmittable, 10),
-                        (RejectionCode::InteractionChangedMeetings, 9),
-                        (RejectionCode::ConnectionMissing, 7),
-                        (RejectionCode::RoadEditingSource, 2),
+                        (RejectionCode::LaneNotEmittable, 8),
+                        (RejectionCode::InteractionNewOverlap, 7),
+                        (RejectionCode::ConnectionMissing, 5),
+                        (RejectionCode::InteractionUnproven, 3),
+                        (RejectionCode::ConnectionNearLane, 2),
                         (RejectionCode::CompilerRejected, 1),
                         (RejectionCode::ConflictPassage, 1),
+                        (RejectionCode::LaneChangeWindowChanged, 1),
+                        (RejectionCode::RoadEditingSource, 1),
                     ])
                     .collect::<Vec<_>>()
             )
@@ -1763,35 +1813,70 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (59, 184)
+            (1_633, 10_997)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::InteractionCreatedContact, 884),
-                (RejectionCode::InteractionUnproven, 499),
-                (RejectionCode::InteractionNewOverlap, 288),
-                (RejectionCode::LaneNotEmittable, 123),
-                (RejectionCode::InteractionChangedMeetings, 91),
-                (RejectionCode::ConnectionMissing, 25),
-                (RejectionCode::InteractionUnprovenCrossing, 14),
-                (RejectionCode::ConflictPassage, 3),
-                (RejectionCode::RoadEditingSource, 2),
+                (RejectionCode::LaneNotEmittable, 117),
+                (RejectionCode::LaneChangeWindowChanged, 58),
+                (RejectionCode::ConnectionWeave, 47),
+                (RejectionCode::OccupancyAtSignal, 45),
+                (RejectionCode::ConnectionMissing, 24),
+                (RejectionCode::ConflictPassage, 24),
+                (RejectionCode::InteractionNewOverlap, 10),
+                (RejectionCode::InteractionUnproven, 10),
+                (RejectionCode::ConnectionNearLane, 9),
+                (RejectionCode::InteractionPrecondition, 8),
+                (RejectionCode::GateStorage, 4),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
                 (RejectionCode::CompilerRejected, 2),
-                (RejectionCode::AttachmentUnavailable, 1),
-                (RejectionCode::GateStorage, 1),
+                (RejectionCode::RoadEditingSource, 1),
             ])
         );
 
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
         let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
-        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 14_061));
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_982));
         assert_eq!(
             maneuvers.without_connection,
-            BTreeMap::from([("attachment", 2), ("candidates", 35)])
+            BTreeMap::from([("attachment", 2), ("candidates", 114)])
         );
+        // 取不到 6 m 半径的机动照常转换，逐条列出，最急的在前。
+        let tightest = &maneuvers.below_target_radius[0];
+        assert_eq!(
+            (
+                maneuvers.below_target_radius.len(),
+                tightest.id.as_str(),
+                tightest.min_radius_mm
+            ),
+            (
+                1_171,
+                "sumo:-27536:-31496#7_0-to---31974_0::-27536_7_0",
+                1_406
+            )
+        );
+        // 取得连接的高速公路出入口渐变段都达到 80 m，包括 `-31622#4-AddedOnRampNode` 上
+        // 两条并排的车道：它们在两端各占约 39.5 m 的接点上取得连接。
+        assert_eq!(
+            (
+                maneuvers.motorway_tapers,
+                maneuvers.below_target_taper.as_slice()
+            ),
+            (77, [].as_slice())
+        );
+        let ramp = "sumo:-31622#4-AddedOnRampNode:";
+        let lengths: Vec<_> = maneuvers
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with(ramp))
+            .filter_map(|row| match row.connection {
+                Connection::Planned(record) => record.taper_length_mm(),
+                Connection::Missing { .. } => None,
+            })
+            .collect();
+        assert_eq!(lengths, [82_051, 82_049]);
         let findings = [
             (RejectionCode::SourceYieldWithoutPlan, 6_065),
             (RejectionCode::SourceContinuation, 1_686),
@@ -1805,7 +1890,7 @@ mod tests {
         assert_eq!(maneuvers.source_control_findings.len(), findings.len());
         assert_eq!(
             (maneuvers.without_source_control_findings, maneuvers.clear),
-            (7_888, 7_863)
+            (7_888, 7_831)
         );
         assert_eq!(
             (
@@ -1813,7 +1898,7 @@ mod tests {
                 maneuvers.groups_without_source_control_findings,
                 maneuvers.clear_groups
             ),
-            (1_967, 183, 176)
+            (1_912, 183, 176)
         );
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
@@ -1882,35 +1967,21 @@ mod tests {
             )
             .expect("maneuver survey"),
         );
-        assert_eq!((report.total, report.connected), (14_098, 12_398));
-        assert_eq!(report.connected_groups, 854);
         // 直道的端向不因所接路口改变，端向一致的多车道直道都按共享走廊发射，来源里能
-        // 执行的换道窗口随之进入基线；这些车道上的接点须留在原窗口之外。只保留其中
-        // 按路口改向时也成走廊的 55 条车道的窗口时，取得连接的是 12,407 条、855 组。
-        assert_eq!(report.kept_window_lanes, 178);
-        // 右转 `-32282#1_0` → `-32822_0`：入口车道的原窗口到 48.998 m 为止，剩下的两个
-        // 候选都越出可用路面。
-        let kept = report
-            .rows
-            .iter()
-            .find(|row| row.id == "sumo:-12840:-32282#1_0-to--32822_0::-12840_2_0")
-            .expect("maneuver row");
-        assert_eq!(
-            kept.connection,
-            Connection::Missing {
-                reason: "candidates",
-                message: None,
-                candidates: Some(CandidateRejections {
-                    outside_surface: 2,
-                    unproven: 0,
-                    invalid: 0,
-                    work_limit: 0,
-                }),
-            }
-        );
+        // 执行的换道窗口随之进入基线；这些车道上的接点须留在原窗口之外。
+        //
         // 到达站位与方向档无关。两档下都只剩一条 0.103 m 的短车道没有接点，
         // 它两端的两个路口各有一条机动。
-        assert_eq!(report.without_connection["attachment"], 2);
+        assert_eq!(
+            (
+                report.total,
+                report.connected,
+                report.connected_groups,
+                report.kept_window_lanes,
+                report.without_connection["attachment"]
+            ),
+            (14_098, 13_585, 1_675, 178, 2)
+        );
     }
 
     /// 固定来源上，每个来源组裁剪后重新绑定的续行证据与整网相同。

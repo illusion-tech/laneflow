@@ -9,7 +9,11 @@ use crate::{
         POPULATION_CANDIDATE_COUNT, POPULATION_DEPART_END_SECONDS, POPULATION_DEPART_START_SECONDS,
         POPULATION_DERIVATION_ID, POPULATION_SELECTED_COUNT, PopulationOrdinal,
     },
-    output::{digest::sha256_digest, json_bytes},
+    output::{
+        digest::sha256_digest,
+        geom::junction_curve::{ConnectionShape, MOTORWAY_TAPER_METERS, TARGET_RADIUS_METERS},
+        json_bytes,
+    },
     source::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG},
 };
 
@@ -40,6 +44,8 @@ pub(crate) struct RegeneratedManeuver {
     pub(super) source_length_m: f64,
     pub(super) published_length_m: f64,
     pub(super) source_deviation: super::source_shape::Deviation,
+    #[serde(flatten)]
+    pub(super) shape: ConnectionRecord,
     /// 各具名车型沿该连接的检查结论。只作记录，不决定连接能否发布。
     pub(super) vehicles: BTreeMap<String, VehicleRecord>,
     /// 连接已发布的车道宽度。
@@ -50,6 +56,59 @@ pub(crate) struct RegeneratedManeuver {
     /// 而这里省略，只表示取样没有采到越出，不表示没有越出。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) nominal_width_excursion: Option<Excursion>,
+}
+
+/// 一条连接中心线的转弯缓急，在规划的点列上计算。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectionRecord {
+    /// 约 1 m 长度内的平均转弯半径的最小值，向下取整。超过 1 km 时按直线省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) min_radius_mm: Option<u32>,
+    /// 来回拐：从入口车道到出口车道途中各处转角的绝对值之和，减去两条车道方向之差的
+    /// 绝对值。单位千分之一度，向上取整。
+    pub(super) weave_millidegrees: u32,
+    /// 高速公路出入口的渐变段连同路口内的部分按发布坐标量得的长度，向下取整。其他连接
+    /// 没有这一项。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) taper_length_mm: Option<u32>,
+}
+
+impl From<ConnectionShape> for ConnectionRecord {
+    fn from(shape: ConnectionShape) -> Self {
+        Self {
+            min_radius_mm: (shape.min_radius_m < 1_000.0)
+                .then_some((shape.min_radius_m * 1_000.0) as u32),
+            weave_millidegrees: (shape.weave_rad.to_degrees() * 1_000.0 - 1e-6).ceil() as u32,
+            taper_length_mm: None,
+        }
+    }
+}
+
+impl ConnectionRecord {
+    pub(crate) fn with_taper(self, metres: Option<f64>) -> Self {
+        Self {
+            taper_length_mm: metres.map(|metres| (metres * 1_000.0) as u32),
+            ..self
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn taper_length_mm(self) -> Option<u32> {
+        self.taper_length_mm
+    }
+
+    /// 渐变段短于目标时给出它的长度。
+    pub(crate) fn below_target_taper(self) -> Option<u32> {
+        self.taper_length_mm
+            .filter(|&length| f64::from(length) < MOTORWAY_TAPER_METERS * 1_000.0)
+    }
+
+    /// 最小半径小于目标时给出它。
+    pub(crate) fn below_target_radius(self) -> Option<u32> {
+        self.min_radius_mm
+            .filter(|&radius| f64::from(radius) < TARGET_RADIUS_METERS * 1_000.0)
+    }
 }
 
 /// 沿已发布折弦取样得到的越出范围。姿态沿每条弦按固定间距取点，轮廓同样按固定

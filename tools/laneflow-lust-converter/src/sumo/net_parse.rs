@@ -142,6 +142,7 @@ fn parse_edge(
         id: edge_id.clone(),
         from_junction_id: edge.attribute("from").map(str::to_owned),
         to_junction_id: edge.attribute("to").map(str::to_owned),
+        road_type: edge.attribute("type").map(str::to_owned),
         function_internal,
     });
     for lane in edge

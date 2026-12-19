@@ -44,6 +44,8 @@ mod arrival;
 mod arrival_recovery;
 pub(crate) use arrival::{LaneCuts, layout_key};
 mod corridors;
+mod junction_conflict_readback;
+mod junction_exclusions;
 mod junction_interactions;
 mod junction_passages;
 pub(crate) mod junction_regeneration;

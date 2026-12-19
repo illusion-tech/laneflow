@@ -1,5 +1,6 @@
 //! Output DTOs and validation helpers.
 
+pub(crate) mod clearance;
 pub mod digest;
 pub mod emit;
 pub mod geom;

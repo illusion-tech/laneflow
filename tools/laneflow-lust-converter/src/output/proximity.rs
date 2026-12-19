@@ -172,7 +172,6 @@ pub(super) fn pair(
         b,
         [a.width_m, b.width_m],
         ComparisonMode::MatchedFootprints,
-        [0; 2],
         remaining,
     )
 }
@@ -185,23 +184,11 @@ pub(super) fn pair_with_widths(
     published_widths: [f64; 2],
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
-    pair_with_shared_approach(a, b, published_widths, [0; 2], remaining)
-}
-
-/// 共用弦数由调用方根据来源区间及发布车道身份核验。
-pub(super) fn pair_with_shared_approach(
-    a: Lane<'_>,
-    b: Lane<'_>,
-    published_widths: [f64; 2],
-    shared_approach: [usize; 2],
-    remaining: &mut usize,
-) -> Result<Comparison, Rejection> {
     compare(
         a,
         b,
         published_widths,
         ComparisonMode::CompleteFootprints,
-        shared_approach,
         remaining,
     )
 }
@@ -218,59 +205,9 @@ pub(super) fn fixed_events(
         b,
         [a.width_m, b.width_m],
         ComparisonMode::Events,
-        [0; 2],
         remaining,
     )
     .map(|result| result.meetings)
-}
-
-/// 返回已证实的单一合流接触域的两侧起点，仅供候选排序使用。
-pub(super) fn source_merge_start(
-    [a, b]: [&[Point]; 2],
-    [width_a, width_b]: [f64; 2],
-    work: &mut usize,
-) -> Result<[f64; 2], Rejection> {
-    let lines = [Line::new(a, width_a, work)?, Line::new(b, width_b, work)?];
-    let proof = survey(&lines, (width_a + width_b) * 0.5, true, true, work)?;
-    match proof.regions.as_slice() {
-        [region] if region.event.kind == MeetingKind::Merge && region.event.at == [1., 1.] => {
-            Ok(region.spans.map(|span| span[0]))
-        }
-        _ => Err(Rejection::Unproven),
-    }
-}
-
-/// 合流候选只以来源接触起点处的净距排序，完整接触范围仍由 compare 核验。
-pub(super) struct MergeProbe {
-    line: Line,
-    onset: [f64; 2],
-}
-
-impl MergeProbe {
-    pub(super) fn new(
-        points: &[Point],
-        width: f64,
-        onset: f64,
-        work: &mut usize,
-    ) -> Result<Self, Rejection> {
-        let line = Line::new(points, width, work)?;
-        let onset = line.at_station(onset);
-        Ok(Self { line, onset })
-    }
-
-    pub(super) fn separation(&self, other: &Self, work: &mut usize) -> Result<f64, Rejection> {
-        let distance = |point, peer: &Self, work: &mut usize| {
-            spend(work, peer.line.chords.len())?;
-            Ok::<f64, Rejection>(
-                peer.line
-                    .chords
-                    .iter()
-                    .map(|chord| chord.nearest(point).0)
-                    .fold(f64::INFINITY, f64::min),
-            )
-        };
-        Ok(distance(self.onset, other, work)?.min(distance(other.onset, self, work)?))
-    }
 }
 
 enum ComparisonMode {
@@ -284,7 +221,6 @@ fn compare(
     b: Lane<'_>,
     published_widths: [f64; 2],
     mode: ComparisonMode,
-    shared_approach: [usize; 2],
     remaining: &mut usize,
 ) -> Result<Comparison, Rejection> {
     let footprints = !matches!(mode, ComparisonMode::Events);
@@ -301,19 +237,14 @@ fn compare(
             Line::new(points[0], width_a, work)?,
             Line::new(points[1], width_b, work)?,
         ];
-        let prefix = shared_approach[usize::from(!inner)];
-        let checked =
-            survey_with_shared_approach(&lines, radius, footprints, inner, prefix, shallow, work)?;
+        let checked = survey_ignoring_shallow(&lines, radius, footprints, inner, shallow, work)?;
         if !complete && checked.unassigned.is_some() {
             return Err(Rejection::Unproven);
         }
         Ok(checked)
     };
     let source = inspect([a.source, b.source], source_widths, true, 0., remaining)?;
-    let identical = same_widths
-        && a.source == a.published
-        && b.source == b.published
-        && shared_approach[0] == shared_approach[1];
+    let identical = same_widths && a.source == a.published && b.source == b.published;
     // 点列和宽度完全相同才可复用来源边界。
     let published;
     // 坐标舍入可使既有接触断开，多出的浅接触域不计。来源没有这样的接触时不放宽。
@@ -495,61 +426,26 @@ fn survey(
     inner: bool,
     remaining: &mut usize,
 ) -> Result<Survey, Rejection> {
-    survey_with_shared_approach(lines, radius, footprints, inner, 0, 0., remaining)
+    survey_ignoring_shallow(lines, radius, footprints, inner, 0., remaining)
 }
 
 /// 各接触域都没有中心线事件时，可以证明重叠处处不超过 `shallow` 米的附加接触域不计。
-fn survey_with_shared_approach(
+fn survey_ignoring_shallow(
     lines: &[Line; 2],
     radius: f64,
     footprints: bool,
     inner: bool,
-    shared: usize,
     shallow: f64,
     remaining: &mut usize,
 ) -> Result<Survey, Rejection> {
     let pad = lines[0].pad + lines[1].pad;
-    if shared > 0 {
-        spend(remaining, shared)?;
-        if lines.iter().any(|line| line.chords.len() <= shared)
-            || lines[0]
-                .chords
-                .iter()
-                .zip(&lines[1].chords)
-                .take(shared)
-                .any(|(a, b)| a.point(0.) != b.point(0.) || a.point(1.) != b.point(1.))
-        {
-            return Err(Rejection::Unproven);
-        }
-    }
     let mut smallest_gap = f64::INFINITY;
     let mut near = BTreeMap::<Cell, Contact>::new();
     let mut regions = Vec::new();
     for (i, &a) in lines[0].chords.iter().enumerate() {
         spend(remaining, lines[1].chords.len())?;
         for (j, &b) in lines[1].chords.iter().enumerate() {
-            // 身份一致的共用弦仍参加接触域计算。共用段的接缝本身不计为两支路交会。
-            let hit = if shared > 0 && i == shared && j == shared {
-                a.declared_split(b)?
-            } else if i == j && i < shared {
-                Contact {
-                    distance: 0.,
-                    closest: [0., 0.],
-                    event: None,
-                }
-            } else if i.max(j) <= shared && i.abs_diff(j) == 1 && shared > 0 {
-                let [u, v] = if i < j { [1., 0.] } else { [0., 1.] };
-                if a.point(u) != b.point(v) || (!a.forward(b) && !a.unfolded(b)) {
-                    return Err(Rejection::Unproven);
-                }
-                Contact {
-                    distance: 0.,
-                    closest: [u, v],
-                    event: None,
-                }
-            } else {
-                a.contact(b, pad)?
-            };
+            let hit = a.contact(b, pad)?;
             let gap = hit.distance - radius;
             smallest_gap = smallest_gap.min(gap);
             if !footprints {

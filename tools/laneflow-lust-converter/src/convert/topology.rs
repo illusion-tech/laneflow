@@ -29,7 +29,7 @@ use crate::{
             LaneCuts, compile_with_arrivals,
             junction_regeneration::{
                 FullJunctionSource, JunctionSplice, JunctionTrial, JunctionTrialSource,
-                compile_full_network,
+                ReadbackLanes, compile_full_network,
             },
         },
         geom::ReportSource,
@@ -706,6 +706,10 @@ fn source_packages(
     })
 }
 
+/// 读回发现有连接新靠近外部车道后，重选连接的轮数上限。每一轮收齐全网新靠近的车道，
+/// 轮数与涉及的车道数、路口数无关。
+const NEAR_LANE_RESELECTIONS: usize = 2;
+
 fn convert_network_packages_inner(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
@@ -762,23 +766,33 @@ fn convert_network_packages_inner(
             signals: &traffic.signals,
             source,
         };
-        let (plan, window_baseline) =
-            planner.plan(options.direction_profile, (&traffic, &spatial))?;
-        let (artifacts, cuts, splice) = compile_full_network(
-            plan,
-            &traffic,
-            &spatial,
-            &internal_lanes,
-            FullJunctionSource {
-                trial_source: source,
-                network,
-                welds: &stub_weld_records,
-                requests: (requests, enable_shape),
-                window_baseline: &window_baseline,
-            },
-            options.direction_profile,
-            |witness| planner.retry_fixed_external(witness, options.direction_profile),
-        )?;
+        // 读回发现有连接新靠近外部车道时，按该车道在制品中的中心线重选连接。
+        let mut near_lanes = ReadbackLanes::default();
+        let mut rounds = 0;
+        let (artifacts, cuts, splice) = loop {
+            let (plan, window_baseline) =
+                planner.plan(options.direction_profile, (&traffic, &spatial), &near_lanes)?;
+            let known = near_lanes.len();
+            let compiled = compile_full_network(
+                plan,
+                &traffic,
+                &spatial,
+                &internal_lanes,
+                FullJunctionSource {
+                    trial_source: source,
+                    network,
+                    welds: &stub_weld_records,
+                    requests: (requests, enable_shape),
+                    window_baseline: &window_baseline,
+                    near_lanes: &mut near_lanes,
+                },
+                options.direction_profile,
+            );
+            if compiled.is_ok() || near_lanes.len() == known || rounds == NEAR_LANE_RESELECTIONS {
+                break compiled?;
+            }
+            rounds += 1;
+        };
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
     if let Some((_, trial)) = trial {
@@ -918,6 +932,7 @@ mod policy_gate_tests {
                 replacements: vec![JunctionReplacement {
                     path_id: turn.clone(),
                     curves: Vec::new(),
+                    motorway_taper: false,
                     sweep_surface: None,
                     entry: JunctionStation {
                         chord: 0,
@@ -1047,6 +1062,11 @@ mod policy_gate_tests {
         // 路幅与车道条带等宽，沿车道时两侧贴边，扫掠结论仍是留在路面内。
         assert_eq!(straight["nominalWidthSweep"], "clear");
         assert!(straight.get("nominalWidthExcursion").is_none());
+        // 直行连接没有转弯，最小半径省略。
+        assert!(straight.get("minRadiusMm").is_none());
+        assert_eq!(straight["weaveMillidegrees"], 0);
+        // 不是高速公路出入口的渐变段，没有渐变段长度。
+        assert!(straight.get("taperLengthMm").is_none());
         let vehicle = &straight["vehicles"][profiles[0].id.as_str()];
         assert_eq!(vehicle["speedMmS"], 5_000);
         assert_eq!(vehicle["designCurve"], "clear");
@@ -1081,10 +1101,10 @@ mod policy_gate_tests {
         let vehicle = &record(&artifacts)["vehicles"][wide[0].id.as_str()];
         assert_eq!(vehicle["designCurve"], "outsideSurface");
         assert_eq!(vehicle["publishedSweep"], "outsideSurface");
-        // 车身每侧比车道带宽 0.2 m。连接从进口车道中点起，全长 38 m 的首尾都在车道带内。
+        // 车身每侧比车道带宽 0.2 m。连接不占用进出车道，全长 24 m 的首尾都在车道带内。
         assert_eq!(vehicle["publishedExcursion"]["maxMm"], 200);
         assert_eq!(vehicle["publishedExcursion"]["fromMm"], 0);
-        assert_eq!(vehicle["publishedExcursion"]["toMm"], 38_000);
+        assert_eq!(vehicle["publishedExcursion"]["toMm"], 24_000);
 
         // 这个右转由三段曲线拼成。各段的控制点随连接保留，车型的连续检查照常执行。
         let turn = r#"<net>
@@ -1101,7 +1121,10 @@ mod policy_gate_tests {
               <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
             </net>"#;
         let (artifacts, _, _) = convert(turn).expect("right turn has a qualified connection");
-        let vehicle = &record(&artifacts)["vehicles"][profiles[0].id.as_str()];
+        let turn = record(&artifacts);
+        assert!(turn["minRadiusMm"].as_u64().unwrap() >= 6_000, "{turn}");
+        assert_eq!(turn["weaveMillidegrees"], 0);
+        let vehicle = &turn["vehicles"][profiles[0].id.as_str()];
         // 修复前这里没有设计曲线可查，只能记为未证。5 m/s 下这辆车的转向角速率不够。
         assert_eq!(vehicle["designCurve"], "steeringRate");
         assert_eq!(vehicle["publishedSweep"], "clear");
@@ -1109,7 +1132,11 @@ mod policy_gate_tests {
         let crossing = xml.replace(
             "length=\"24\" speed=\"5\" shape=\"-12,0 12,0\"",
             "length=\"29\" speed=\"5\" shape=\"-12,0 -7,0 -5,4 5,4 7,0 12,0\"",
-        ).replace(
+        )
+        // 进出车道很短，可试的接点不多。
+        .replace("length=\"28\" speed=\"5\" shape=\"-40,0", "length=\"4\" speed=\"5\" shape=\"-16,0")
+        .replace("length=\"28\" speed=\"5\" shape=\"12,0 40,0", "length=\"4\" speed=\"5\" shape=\"12,0 16,0")
+        .replace(
             "</net>",
             r#"
               <edge id="cross" from="n1" to="n2"><lane id="cross_0" index="0" length="4" speed="5" width="0.3" shape="0,-3 0,1"/></edge>
@@ -1120,8 +1147,57 @@ mod policy_gate_tests {
         let error = convert(&crossing)
             .err()
             .expect("a new crossing with an unused road must fail");
-        let (_, subjects) = error.rejection();
-        assert!(subjects.iter().any(|id| id == "sumo:cross_0"), "{error}");
+        assert_eq!(
+            error.rejection().0,
+            crate::RejectionCode::ConnectionNearLane,
+            "{error}"
+        );
+
+        // 来源内部车道离无关的车道 N 在十进制下恰好 2.50 m，浮点相减略小于 2.5 m。发布的
+        // 连接拉直到进出车道所在的 y = 1.70，离 N 只有 2.40 m，按新靠近拒绝；整体平移后
+        // 结论相同。N 再近 1 cm 时来源本来就相距不到 2.5 m，不再要求。
+        let beside = |shift: f64, lane: f64| {
+            let y = |value: f64| format!("{:.2}", value + shift);
+            let (side, middle) = (y(1.70), y(1.60));
+            xml.replace(
+                r#"length="24" speed="5" shape="-12,0 12,0""#,
+                &format!(
+                    r#"length="24" speed="5" shape="-12,{side} -6,{middle} 6,{middle} 12,{side}""#
+                ),
+            )
+            .replace(
+                r#"length="28" speed="5" shape="-40,0 -12,0""#,
+                &format!(r#"length="4" speed="5" shape="-16,{side} -12,{side}""#),
+            )
+            .replace(
+                r#"length="28" speed="5" shape="12,0 40,0""#,
+                &format!(r#"length="4" speed="5" shape="12,{side} 16,{side}""#),
+            )
+            .replace(
+                "</net>",
+                &format!(
+                    r#"
+              <edge id="N" from="n1" to="n2"><lane id="N_0" index="0" length="4" speed="5" shape="-2,{lane} 2,{lane}"/></edge>
+              <junction id="n1" type="dead_end" intLanes=""/>
+              <junction id="n2" type="dead_end" intLanes=""/>
+            </net>"#,
+                    lane = y(lane),
+                ),
+            )
+        };
+        let exact = [0.0, -1.60].map(|shift| (shift, beside(shift, 4.10)));
+        for (shift, network) in &exact {
+            let error = convert(network)
+                .err()
+                .expect("sources exactly 2.5 m apart keep their distance");
+            assert_eq!(
+                error.rejection().0,
+                crate::RejectionCode::ConnectionNearLane,
+                "{shift}: {error}"
+            );
+        }
+        let closer = beside(0.0, 4.09);
+        convert(&closer).expect("sources already closer than 2.5 m");
 
         // 来源内部车道的首点与进口车道的末点不重合时拒绝。相差 1 mm 在 Spatial 的
         // 接缝容差之内，不论落在进口末点前方还是后方，都报交会比较不支持这类接缝；
@@ -1139,6 +1215,264 @@ mod policy_gate_tests {
                 error.check_fault().map(|(fault, _)| fault),
                 Some(expected),
                 "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_motorway_taper_reports_its_published_length() {
+        // 高速公路上出口车道偏开 3.3 m。转换报告的连接记录给出渐变段长度，与发布长度一致。
+        let xml = r#"<net>
+              <location netOffset="0,0" convBoundary="-7000,-6000,7000,6000"/>
+              <edge id="W" from="w" to="J" type="highway.motorway"><lane id="W_0" index="0" length="100" speed="5" shape="4032,4096 4132,4096"/></edge>
+              <edge id="E" from="J" to="e" type="highway.motorway"><lane id="E_0" index="0" length="100" speed="5" shape="4142,4099.3 4242,4099.3"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="10.53" speed="5" shape="4132,4096 4142,4099.3"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="J" type="priority" intLanes=":J_0_0" shape="4131,4090 4143,4090 4143,4105 4131,4105">
+                <request index="0" response="0" foes="0" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+              <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+            </net>"#;
+        let profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap()
+        .rows()[..1]
+            .to_vec();
+        let (artifacts, _, _) = convert_network_packages(
+            &crate::sumo::parse_sumo_network_xml(xml).unwrap(),
+            &[],
+            &profiles,
+            &TopologyConvertOptions {
+                regenerate_junction_geometry: true,
+                direction_profile: laneflow_compiler::GeometryDirectionProfile::Compact5Deg,
+                ..TopologyConvertOptions::default()
+            },
+            ReportSource::unverified_unknown(),
+            &Arrivals::default(),
+        )
+        .expect("the taper converts");
+        let record =
+            serde_json::to_value(artifacts.junction_regeneration.values().next().unwrap()).unwrap();
+        let (taper_mm, published_m) = (
+            record["taperLengthMm"].as_u64().unwrap(),
+            record["publishedLengthM"].as_f64().unwrap(),
+        );
+        assert!(taper_mm >= 80_000, "{record}");
+        assert_eq!(taper_mm, (published_m * 1_000.0) as u64, "{record}");
+    }
+
+    #[test]
+    fn a_connection_is_reselected_when_a_shaped_lane_comes_too_close() {
+        // 选连接时车道 N 还没有发射，按来源折线与首选的连接相距 2.5035 m。N 的折点倒圆后，
+        // 制品里两者只相距 2.4942 m。按 N 在制品中的中心线重选后取到另一条连接。
+        //
+        // 同样的路口相隔 100 m 放三个，互不相干。一轮读回收齐三条车道，重选的轮数不随
+        // 路口数增加。
+        let junction = |index: usize| {
+            let x = |metres: f64| metres + 100.0 * index as f64;
+            format!(
+                r#"<edge id="W{index}" from="w{index}" to="J{index}" type="highway.secondary"><lane id="W{index}_0" index="0" length="20" speed="5" shape="{},5000 {},5000"/></edge>
+              <edge id="E{index}" from="J{index}" to="e{index}" type="highway.secondary"><lane id="E{index}_0" index="0" length="20" speed="5" shape="{},5012 {},5032"/></edge>
+              <edge id=":J{index}_0" function="internal"><lane id=":J{index}_0_0" index="0" length="19.3137" speed="5" shape="{},5000 {},5000 {},5008 {},5012"/></edge>
+              <edge id="N{index}" from="a{index}" to="b{index}"><lane id="N{index}_0" index="0" length="4.2441" speed="5" shape="{},4999.708 {},5001.168 {},5002.708"/></edge>
+              <junction id="w{index}" type="dead_end" intLanes=""/>
+              <junction id="e{index}" type="dead_end" intLanes=""/>
+              <junction id="a{index}" type="dead_end" intLanes=""/>
+              <junction id="b{index}" type="dead_end" intLanes=""/>
+              <junction id="J{index}" type="priority" intLanes=":J{index}_0_0" shape="{},4999 {},4999 {},5013 {},5013 {},5001">
+                <request index="0" response="0" foes="0" cont="0"/>
+              </junction>
+              <connection from="W{index}" to="E{index}" fromLane="0" toLane="0" via=":J{index}_0_0"/>
+              <connection from=":J{index}_0" to="E{index}" fromLane="0" toLane="0"/>"#,
+                x(4968.0),
+                x(4988.0),
+                x(5000.0),
+                x(5000.0),
+                x(4988.0),
+                x(4992.0),
+                x(5000.0),
+                x(5000.0),
+                x(4997.292),
+                x(4998.832),
+                x(5000.292),
+                x(4987.0),
+                x(5001.0),
+                x(5001.0),
+                x(4999.0),
+                x(4987.0),
+            )
+        };
+        let network = |junctions: usize| {
+            format!(
+                r#"<net>
+              <location netOffset="0,0" convBoundary="-7000,-6000,7000,6000"/>
+              {}
+            </net>"#,
+                (0..junctions).map(junction).collect::<String>()
+            )
+        };
+        let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap()
+        .rows()[..1]
+            .to_vec();
+        profiles[0].geometry = Some(
+            laneflow_compiler::RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 1.8,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        for junctions in [1, 3] {
+            let (artifacts, _, _) = convert_network_packages(
+                &crate::sumo::parse_sumo_network_xml(&network(junctions)).unwrap(),
+                &[],
+                &profiles,
+                &TopologyConvertOptions {
+                    regenerate_junction_geometry: true,
+                    direction_profile: laneflow_compiler::GeometryDirectionProfile::Compact5Deg,
+                    ..TopologyConvertOptions::default()
+                },
+                ReportSource::unverified_unknown(),
+                &Arrivals::default(),
+            )
+            .expect("another connection keeps clear of the shaped lane");
+            assert_eq!(artifacts.junction_regeneration.len(), junctions);
+            for record in artifacts.junction_regeneration.values() {
+                let record = serde_json::to_value(record).unwrap();
+                assert!(record["minRadiusMm"].as_u64().unwrap() >= 6_000, "{record}");
+            }
+        }
+    }
+
+    #[test]
+    fn crossing_connections_without_a_source_conflict_get_an_exclusion() {
+        use laneflow_static_contract::EntityKind;
+
+        // 两条直行连接在路口内垂直相交，来源请求矩阵没有声明冲突。
+        let xml = r#"<net>
+              <location netOffset="0,0" convBoundary="-100,-100,100,100"/>
+              <edge id="W" from="w" to="K"><lane id="W_0" index="0" length="28" speed="5" shape="-40,0 -12,0"/></edge>
+              <edge id="E" from="K" to="e"><lane id="E_0" index="0" length="28" speed="5" shape="12,0 40,0"/></edge>
+              <edge id="N" from="n" to="K"><lane id="N_0" index="0" length="28" speed="5" shape="0,40 0,12"/></edge>
+              <edge id="S" from="K" to="s"><lane id="S_0" index="0" length="28" speed="5" shape="0,-12 0,-40"/></edge>
+              <edge id=":K_0" function="internal"><lane id=":K_0_0" index="0" length="24" speed="5" shape="-12,0 12,0"/></edge>
+              <edge id=":K_1" function="internal"><lane id=":K_1_0" index="0" length="24" speed="5" shape="0,12 0,-12"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="n" type="dead_end" intLanes=""/>
+              <junction id="s" type="dead_end" intLanes=""/>
+              <junction id="K" type="priority" intLanes=":K_0_0 :K_1_0" shape="-13,-13 13,-13 13,13 -13,13">
+                <request index="0" response="00" foes="00" cont="0"/>
+                <request index="1" response="00" foes="00" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":K_0_0"/>
+              <connection from=":K_0" to="E" fromLane="0" toLane="0"/>
+              <connection from="N" to="S" fromLane="0" toLane="0" via=":K_1_0"/>
+              <connection from=":K_1" to="S" fromLane="0" toLane="0"/>
+            </net>"#;
+        let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+            "../../tests/fixtures/minimal/vtypes.add.xml"
+        ))
+        .unwrap()
+        .rows()[..1]
+            .to_vec();
+        profiles[0].geometry = Some(
+            laneflow_compiler::RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.8,
+                track_width_m: 1.6,
+                reference_height_m: 0.5,
+                rear_overhang_m: 1.1,
+                width_m: 1.8,
+                bottom_height_m: -0.3,
+                top_height_m: 1.0,
+                max_steering_angle_rad: 0.54,
+                max_steering_rate_rad_s: 0.55,
+            }
+            .into(),
+        );
+        let convert = |xml: &str, programs: &[SumoTlLogic]| {
+            let mut network = crate::sumo::parse_sumo_network_xml(xml).unwrap();
+            network.tl_logics = programs.to_vec();
+            convert_network_packages(
+                &network,
+                programs,
+                &profiles,
+                &TopologyConvertOptions {
+                    regenerate_junction_geometry: true,
+                    ..TopologyConvertOptions::default()
+                },
+                ReportSource::unverified_unknown(),
+                &Arrivals::default(),
+            )
+        };
+        let zones = |xml: &str, programs: &[SumoTlLogic]| {
+            let (artifacts, _, _) = convert(xml, programs).unwrap();
+            let revision = compiled::checked_revision(&artifacts.network_lfca).unwrap();
+            let counts = revision.traffic().entity_counts();
+            [EntityKind::ParticipantStream, EntityKind::ConflictZone].map(|kind| counts.count(kind))
+        };
+        assert_eq!(zones(xml, &[]), [2, 1]);
+        // 南北向移到 30 m 外，两条连接不再相近，不加互斥。
+        let apart = xml
+            .replace("0,40 0,12", "30,40 30,12")
+            .replace("0,-12 0,-40", "30,-12 30,-40")
+            .replace("0,12 0,-12", "30,12 30,-12")
+            .replace("-13,-13 13,-13 13,13 -13,13", "-13,-13 33,-13 33,13 -13,13")
+            .replace("12,0 40,0", "12,0 20,0");
+        assert_eq!(zones(&apart, &[]), [0, 0]);
+
+        // 信号路口声明了冲突，双方都不让行。只有相位把两侧分开时才算已有先后；同时放行或
+        // 只有一侧受控时须加互斥，而信号门不能再表达互斥，因此拒绝。
+        let signal = xml
+            .replace(
+                r#"id="K" type="priority""#,
+                r#"id="K" type="traffic_light""#,
+            )
+            .replace(
+                r#"index="0" response="00" foes="00""#,
+                r#"index="0" response="00" foes="10""#,
+            )
+            .replace(
+                r#"index="1" response="00" foes="00""#,
+                r#"index="1" response="00" foes="01""#,
+            )
+            .replace(r#"via=":K_0_0""#, r#"via=":K_0_0" tl="K" linkIndex="0""#);
+        let both = signal.replace(r#"via=":K_1_0""#, r#"via=":K_1_0" tl="K" linkIndex="1""#);
+        let programs = |states: &[&str]| {
+            let phases: String = states
+                .iter()
+                .map(|state| format!(r#"<phase duration="5" state="{state}"/>"#))
+                .collect();
+            crate::sumo::parse_tll_static_xml(&format!(
+                r#"<additional><tlLogic id="K" type="static" programID="0" offset="0">{phases}</tlLogic></additional>"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(zones(&both, &programs(&["Gr", "yr", "rG", "ry"])), [0, 0]);
+        for (xml, states) in [
+            (&both, &["GG", "yy", "rr"][..]),
+            (&both, &["Gr", "yG", "ry"]),
+            (&signal, &["G", "y", "r"]),
+        ] {
+            let error = convert(xml, &programs(states))
+                .err()
+                .unwrap_or_else(|| panic!("{states:?} leaves both maneuvers open"));
+            assert_eq!(
+                error.rejection().0,
+                crate::RejectionCode::OccupancyAtSignal,
+                "{states:?}: {error}"
             );
         }
     }
@@ -1191,6 +1525,7 @@ mod policy_gate_tests {
                     replacements: vec![JunctionReplacement {
                         path_id: turn.clone(),
                         curves: Vec::new(),
+                        motorway_taper: false,
                         sweep_surface: None,
                         entry: JunctionStation {
                             chord: 0,
@@ -1326,6 +1661,7 @@ mod policy_gate_tests {
             replacements: vec![JunctionReplacement {
                 path_id: turn.clone(),
                 curves: Vec::new(),
+                motorway_taper: false,
                 sweep_surface: None,
                 entry: JunctionStation {
                     chord: 0,
@@ -1651,6 +1987,7 @@ mod policy_gate_tests {
                         fraction: 0.2,
                     },
                     curves: Vec::new(),
+                    motorway_taper: false,
                     sweep_surface: None,
                 })
                 .into_iter()
@@ -1958,6 +2295,7 @@ mod policy_gate_tests {
         let replacement = |path_id, points| JunctionReplacement {
             path_id,
             curves: Vec::new(),
+            motorway_taper: false,
             sweep_surface: None,
             points,
             entry: JunctionStation {

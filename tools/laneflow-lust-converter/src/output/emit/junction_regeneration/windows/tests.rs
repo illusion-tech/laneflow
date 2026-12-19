@@ -1,6 +1,6 @@
 use super::super::{
     FullJunctionRegeneration, FullJunctionSource, JunctionReplacement, JunctionStation,
-    RequestBindings, compile_full_network,
+    ReadbackLanes, RequestBindings, compile_full_network,
 };
 use super::*;
 use crate::{
@@ -156,6 +156,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 fraction: exit_fraction,
             },
             points,
+            motorway_taper: false,
             sweep_surface: Some(std::array::from_fn(|_| {
                 vec![[-21., -8.], [22., -8.], [22., 11.], [-21., 11.]]
             })),
@@ -179,7 +180,6 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                         make(path, fractions[lane])
                     })
                     .collect(),
-                remaining_sweep_work: BTreeMap::new(),
                 gate_points: BTreeMap::new(),
                 yield_policy: None,
             };
@@ -194,7 +194,8 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 signals: &traffic.signals,
                 source: trial_source,
             };
-            let (plan, baseline) = planner.plan(direction, (&traffic, &spatial))?;
+            let (plan, baseline) =
+                planner.plan(direction, (&traffic, &spatial), &ReadbackLanes::default())?;
             assert!(plan.replacements.iter().all(|replacement| {
                 replacement.entry.fraction == 1.0 && replacement.exit.fraction == 0.0
             }));
@@ -206,16 +207,9 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             network: &network,
             welds: &[],
             requests: (&requests, false),
+            near_lanes: &mut ReadbackLanes::default(),
         };
-        compile_full_network(
-            plan,
-            &traffic,
-            &spatial,
-            &internal,
-            source,
-            direction,
-            |_| panic!("aligned replacements do not need a contact replan"),
-        )
+        compile_full_network(plan, &traffic, &spatial, &internal, source, direction)
     };
     let lanes: Vec<_> = traffic
         .lane_graph
@@ -278,7 +272,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
 
 #[test]
 #[ignore = "requires pinned LuST"]
-fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
+fn fixed_lust_736_preserves_windows() {
     let root = std::path::PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
     let fixed = prepare_verified_lust_inputs(&root).unwrap();
     let profiles = VehicleProfiles::read_verified(fixed.source(), Delivery::Executable).unwrap();
@@ -320,7 +314,9 @@ fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
         GeometryDirectionProfile::Balanced2Deg,
         GeometryDirectionProfile::Compact5Deg,
     ] {
-        let (plan, baseline) = planner.plan(direction, (&traffic, &spatial)).unwrap();
+        let (plan, baseline) = planner
+            .plan(direction, (&traffic, &spatial), &ReadbackLanes::default())
+            .unwrap();
         assert_eq!(baseline.required_extents().len(), 2);
         for replacement in &plan.replacements {
             assert_eq!(
@@ -333,8 +329,8 @@ fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
             assert_eq!(
                 replacement.exit,
                 JunctionStation {
-                    chord: 1,
-                    fraction: 0.25
+                    chord: 0,
+                    fraction: 0.0
                 }
             );
         }
@@ -349,9 +345,9 @@ fn fixed_lust_736_preserves_windows_without_fixing_the_exit() {
                 network: &network,
                 welds: &[],
                 requests: (&requests, false),
+                near_lanes: &mut ReadbackLanes::default(),
             },
             direction,
-            |_| panic!("fixed source approach should not need a contact retry"),
         )
         .unwrap();
         let revision = checked_revision(&artifact.network_lfca).unwrap();

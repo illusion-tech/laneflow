@@ -90,8 +90,9 @@ check_faults! {
         PublishedSelfContact,
         PiecewiseWidthUnsupported,
         PairRejected,
-        CrossingOrderUnproven,
     }
+    "junction interaction readback" => ConnectionNearLane { ConnectionNearLane }
+    "junction interaction readback" => ConnectionUnprotected { PairUnprotected }
     "junction interaction readback" => InteractionBudget { ReadbackBudget }
     "junction conflict passage" => ConflictPassage {
         PassageInputIncomplete,
@@ -104,6 +105,8 @@ check_faults! {
         PassageBlocksNextGate,
         PassageBudget,
     }
+
+    "junction conflict readback" => ConverterInvariant { PublishedConflictMismatch }
 
     // 制品读回后的车道校验。
     "lane readback" => LaneNewOverlap { LaneOverlapNew }

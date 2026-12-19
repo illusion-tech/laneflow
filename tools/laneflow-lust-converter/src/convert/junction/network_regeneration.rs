@@ -11,9 +11,8 @@ use crate::{
     Error, ModelFault, Result,
     output::{
         emit::junction_regeneration::{
-            FixedExternalContact, FullJunctionRegeneration, JunctionReplacement,
-            JunctionTrialSource, SourceWindowBaseline, overlapping_attachments,
-            qualify_full_network_source,
+            FullJunctionRegeneration, JunctionReplacement, JunctionTrialSource, ReadbackLanes,
+            SourceWindowBaseline, overlapping_attachments, qualify_full_network_source,
         },
         model::{Signals, SpatialPackage, TrafficPackage},
     },
@@ -22,7 +21,7 @@ use crate::{
 
 use super::{
     NormalizedTopology, RequestBindings,
-    regeneration::{JunctionInput, RegenerationBudgets, SearchConstraints},
+    regeneration::{JunctionInput, PlanningSource},
     regeneration_scope::{AttachmentScope, PendingDependency, RegenerationScope},
 };
 
@@ -39,6 +38,7 @@ impl NetworkRegenerationSource<'_> {
         &self,
         direction: GeometryDirectionProfile,
         original: (&'a TrafficPackage, &SpatialPackage),
+        readback: &ReadbackLanes,
     ) -> Result<(FullJunctionRegeneration<'static>, SourceWindowBaseline<'a>)> {
         let scope = self.scope()?;
         let obligations = qualify_full_network_source(
@@ -70,8 +70,8 @@ impl NetworkRegenerationSource<'_> {
         let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
         let mut extents = baseline.required_extents();
         let sites = self.departure_arrival_sites(&scope)?;
-        let mut budgets = RegenerationBudgets::default();
-        let mut plan_owner = |owner: &str, windows: &BTreeMap<&str, [f64; 2]>| {
+        let source = PlanningSource::new(self.network, direction, &sites)?.with_readback(readback);
+        let plan_owner = |owner: &str, windows: &BTreeMap<&str, [f64; 2]>| {
             let mut input = self.owner_input(&scope, owner)?;
             input.keep_source_windows(windows);
             let paths: Vec<_> = scope.owners[owner]
@@ -79,18 +79,11 @@ impl NetworkRegenerationSource<'_> {
                 .iter()
                 .map(String::as_str)
                 .collect();
-            input
-                .plan_with_arrival_sites(
-                    self.network,
-                    direction,
-                    &paths,
-                    SearchConstraints::new(&sites, &mut budgets),
-                )
-                .map_err(|error| {
-                    error.in_model_context(|inner| {
-                        format!("whole-network regeneration {owner:?}: {inner}")
-                    })
+            input.plan(&source, &paths).map_err(|error| {
+                error.in_model_context(|inner| {
+                    format!("whole-network regeneration {owner:?}: {inner}")
                 })
+            })
         };
         let owners: Vec<_> = scope
             .components(&BTreeSet::new())?
@@ -113,62 +106,11 @@ impl NetworkRegenerationSource<'_> {
         Ok((
             FullJunctionRegeneration {
                 replacements: plans.into_iter().flatten().collect(),
-                remaining_sweep_work: budgets.into_remaining_sweep_work(),
                 gate_points: BTreeMap::new(),
                 yield_policy: None,
             },
             baseline,
         ))
-    }
-
-    /// 在同一来源资格下改选独立机动的接点。最终资格仍由完整制品读回核对。
-    pub(crate) fn retry_fixed_external(
-        &self,
-        witness: &FixedExternalContact,
-        direction: GeometryDirectionProfile,
-    ) -> Result<Option<JunctionReplacement>> {
-        let scope = self.scope()?;
-        if !scope
-            .owners
-            .get(&witness.owner_id)
-            .is_some_and(|owner| owner.path_ids.contains(&witness.path_id))
-        {
-            return Ok(None);
-        }
-        let input = self.owner_input(&scope, &witness.owner_id)?;
-        let Some(path) = input
-            .maneuvers
-            .iter()
-            .find(|maneuver| maneuver.path.id == witness.path_id)
-            .map(|maneuver| maneuver.path)
-        else {
-            return Ok(None);
-        };
-        if witness.peer_id == path.entry_edge_id || witness.peer_id == path.exit_edge_id {
-            return Ok(None);
-        }
-        let entry = &scope.lanes[&path.entry_edge_id];
-        let exit = &scope.lanes[&path.exit_edge_id];
-        // 多车道路段的裁切会改变换道窗口，需与兄弟车道联合资格。
-        if [entry, exit]
-            .into_iter()
-            .any(|lane| scope.roads[&lane.road_id].lane_ids.len() != 1)
-        {
-            return Ok(None);
-        }
-        let departure = entry.departures.as_ref();
-        let arrival = exit.arrivals.as_ref();
-        if [departure, arrival].into_iter().any(|attachment| {
-            !attachment.is_some_and(|end| {
-                end.owner_id == witness.owner_id
-                    && end.path_ids.len() == 1
-                    && end.path_ids.contains(&path.id)
-            })
-        }) {
-            return Ok(None);
-        }
-        let sites = self.departure_arrival_sites(&scope)?;
-        input.plan_fixed_external(self.network, direction, &sites, witness)
     }
 
     fn scope(&self) -> Result<RegenerationScope> {

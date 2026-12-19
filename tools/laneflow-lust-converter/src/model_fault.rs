@@ -146,13 +146,16 @@ model_faults! {
     AttachmentUnavailable {
         ArrivalRangeInvalid,
         AttachmentLosesArrival,
-        AttachmentLosesStation,
         AttachmentInvalid,
         StopLineWouldMove,
     }
     /// 重新生成的路口没有为全部机动取得连接。
     ConnectionMissing {
         ConnectionsUnqualified,
+    }
+    /// 须补占用互斥的机动受来源信号控制。
+    OccupancyAtSignal {
+        ExclusionAtSignal,
     }
     /// 来源的让行义务还没有门位与间隙方案。
     SourceYieldWithoutPlan {

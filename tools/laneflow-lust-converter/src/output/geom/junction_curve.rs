@@ -22,37 +22,63 @@ const HANDLES: &[(f64, f64)] = &[
     (1.0 / 4.0, 1.0 / 4.0),
     (3.0 / 8.0, 3.0 / 4.0),
     (2.0 / 3.0, 1.0),
+    // 横移长度有限时，中段接近直线才能把偏角压到最小。
+    (1.0 / 10.0, 1.0 / 10.0),
+    (1.0 / 16.0, 1.0 / 16.0),
 ];
 const CHORD_TARGETS_METERS: [f64; 6] = [0.15, 0.13, 0.11, 0.18, 0.21, 0.24];
 
-/// 外部车道的接续约束。曲率向量是单位切向对弧长的导数，单位为米的倒数。
+/// 转弯连接最小半径的目标。
+pub(crate) const TARGET_RADIUS_METERS: f64 = 6.0;
+/// 来回拐的上限。
+pub(crate) const WEAVE_LIMIT_DEGREES: f64 = 10.0;
+/// 高速公路出入口的渐变段连同路口内的部分至少应有的长度。
+pub(crate) const MOTORWAY_TAPER_METERS: f64 = 80.0;
+/// 弯道两端各三个控制点中，中间一个和内侧一个离接点的距离占切线长的比例。内侧一个随转角
+/// 的平方减小，使各种转角的最小半径都接近同一切线长的圆弧。
+const OUTER_HANDLE: f64 = 0.15;
+const INNER_HANDLE: [f64; 2] = [0.75, 0.061];
+/// 同一切线长下，两端曲率从零渐变的弯道在转角不超过 150° 时，最小半径不小于圆弧半径的
+/// 这个倍数。
+const EASED_RADIUS_SHARE: f64 = 0.885;
+/// 依次尝试的最小半径范围。达不到目标时逐级降低，范围内先取该对接点允许的最大值。
+pub(crate) const RADIUS_STEPS_METERS: [[f64; 2]; 9] = [
+    [TARGET_RADIUS_METERS, f64::INFINITY],
+    [5.5, TARGET_RADIUS_METERS],
+    [5.0, 5.5],
+    [4.5, 5.0],
+    [4.0, 4.5],
+    [3.5, 4.0],
+    [3.0, 3.5],
+    [2.5, 3.0],
+    [2.0, 2.5],
+];
+/// 转角小于这个值按近似直行处理，大于 160° 时两端切线交不出可用的转角。
+const CORNER_TURN_RADIANS: std::ops::RangeInclusive<f64> = 0.17..=2.8;
+/// 弯道与接点之间不足这个长度时，弯道直接接到接点，不另留直行段。
+const MIN_LEAD_METERS: f64 = 0.5;
+/// 按实测求所需切线长时，在目标半径之上留的余量，也是切线长的求解精度。接点落位和坐标
+/// 换算的误差都远小于它。
+const MEASURED_MARGIN_METERS: f64 = 1e-3;
+/// 弯道离散的弦不超过 0.36 m（0.24 m 的目标只分一段时的上限），弯道两端的直行段至少
+/// 0.5 m。测量半径时，比这个值长的弦就是直行段。
+const STRAIGHT_CHORD_METERS: f64 = 0.4;
+/// 测量半径时，直行段按不超过这个长度等分，与弯道离散的首选弦长相同。
+const MEASURED_PIECE_METERS: f64 = 0.15;
+
+/// 外部车道的接续约束。接点处车道是直的，曲率为零。
 #[derive(Clone, Copy)]
 pub(crate) struct Anchor {
     pub(crate) point: Vec3,
     pub(crate) tangent: Vec3,
-    pub(crate) curvature: Vec3,
 }
 
 impl Anchor {
     fn normalized(mut self) -> Option<Self> {
-        if !self
-            .point
-            .into_iter()
-            .chain(self.tangent)
-            .chain(self.curvature)
-            .all(f64::is_finite)
-        {
-            return None;
-        }
-        let tangent_norm = norm(self.tangent);
-        let curvature_norm = norm(self.curvature);
-        if !tangent_norm.is_finite() || !curvature_norm.is_finite() {
+        if !self.point.into_iter().all(f64::is_finite) {
             return None;
         }
         self.tangent = unit(self.tangent)?;
-        if dot(self.tangent, self.curvature).abs() > curvature_norm * 1e-9 {
-            return None;
-        }
         Some(self)
     }
 
@@ -62,16 +88,102 @@ impl Anchor {
         } else {
             self.tangent
         };
-        // 五次 Bézier 的首末端分别有 5 和 20 倍的一、二阶差分。
-        // 两端切向相反时，弧长二阶导数的法向符号仍相同。
         [
             self.point,
             add(self.point, scale(tangent, near)),
-            add(
-                add(self.point, scale(tangent, far)),
-                scale(self.curvature, 1.25 * near * near),
-            ),
+            add(self.point, scale(tangent, far)),
         ]
+    }
+}
+
+/// 入口方向与出口方向延长线的交点。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Corner {
+    /// 沿入口方向从起点到交点的距离。交点在起点后方时为负。
+    pub(crate) before_m: f64,
+    /// 沿出口方向从交点到终点的距离。交点在终点前方时为负。
+    pub(crate) after_m: f64,
+    pub(crate) turn_rad: f64,
+}
+
+impl Corner {
+    /// 两端方向接近平行、接近掉头或不在同一水平面上时没有转角。
+    pub(crate) fn between(start: Anchor, finish: Anchor) -> Option<Self> {
+        let (start, finish) = (start.normalized()?, finish.normalized()?);
+        let (u, v) = (start.tangent, finish.tangent);
+        if u[1] != 0.0 || v[1] != 0.0 || start.point[1] != finish.point[1] {
+            return None;
+        }
+        let turn_rad = libm::acos(dot(u, v).clamp(-1.0, 1.0));
+        if !CORNER_TURN_RADIANS.contains(&turn_rad) {
+            return None;
+        }
+        let gap = sub(finish.point, start.point);
+        let cross = |a: Vec3, b: Vec3| a[0] * b[2] - a[2] * b[0];
+        let det = cross(u, v);
+        Some(Self {
+            before_m: cross(gap, v) / det,
+            after_m: cross(u, gap) / det,
+            turn_rad,
+        })
+    }
+
+    /// 该转角取得给定最小半径所需的切线长，按各种转角都成立的比例估算，不会偏短。
+    pub(crate) fn tangent_length(self, radius_m: f64) -> f64 {
+        radius_m * libm::tan(self.turn_rad / 2.0) / EASED_RADIUS_SHARE
+    }
+
+    /// 该转角的弯道实测取得给定最小半径所需的切线长，两端等长。
+    /// [`Self::tangent_length`] 的估算对多数转角偏长，照它定接点会多占原车道；这里按这个
+    /// 转角构造弯道来量，求出够用的最短长度。量不到目标时取估算值。
+    pub(crate) fn measured_tangent_length(
+        self,
+        radius_m: f64,
+        [start, finish]: [Anchor; 2],
+        direction: GeometryDirectionProfile,
+    ) -> f64 {
+        let estimate = self.tangent_length(radius_m);
+        let (Some(start), Some(finish)) = (start.normalized(), finish.normalized()) else {
+            return estimate;
+        };
+        let apex = add(start.point, scale(start.tangent, self.before_m));
+        let reaches = |length: f64| {
+            let corner = Self {
+                before_m: length,
+                after_m: length,
+                ..self
+            };
+            let from = Anchor {
+                point: add(apex, scale(start.tangent, -length)),
+                ..start
+            };
+            let to = Anchor {
+                point: add(apex, scale(finish.tangent, length)),
+                ..finish
+            };
+            let radius = corner.radius_limit();
+            turn_at_corner(from, to, corner, radius, direction, &mut |_, _| true)
+                .is_some_and(|turn| turn.shape.min_radius_m >= radius_m + MEASURED_MARGIN_METERS)
+        };
+        if !reaches(estimate) {
+            return estimate;
+        }
+        // 同一切线长的圆弧半径是弯道最小半径的上限，比它更短的切线长一定不够。
+        let (mut short, mut long) = (estimate * EASED_RADIUS_SHARE, estimate);
+        while long - short > MEASURED_MARGIN_METERS {
+            let middle = (short + long) / 2.0;
+            if reaches(middle) {
+                long = middle;
+            } else {
+                short = middle;
+            }
+        }
+        long
+    }
+
+    /// 两端切线长允许的最大的最小半径。
+    fn radius_limit(self) -> f64 {
+        self.before_m.min(self.after_m) * EASED_RADIUS_SHARE / libm::tan(self.turn_rad / 2.0)
     }
 }
 
@@ -87,57 +199,260 @@ impl Curve {
         evaluate(self.controls, t)
     }
 
-    /// 在闭区间 $[0, 1]$ 内取单位切向。
-    #[cfg(test)]
-    pub(crate) fn tangent_at(self, t: f64) -> Option<Vec3> {
-        unit(evaluate(derivative(self.controls), t))
-    }
-
     pub(crate) fn controls(self) -> [Vec3; 6] {
         self.controls
     }
-}
 
-/// 在两端车道位置、切向和曲率约束下，按确定性顺序构造五次 Bézier 候选。
-/// 第二个回调参数是通过原点列、规范量化点列方向复核的离散弦链；调用方负责连续
-/// 路幅、车型扫掠、交会和控制复核。有限候选池为空时，返回值不构成无解证明。
-pub(crate) fn synthesize(
-    start: Anchor,
-    finish: Anchor,
-    direction: GeometryDirectionProfile,
-    accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
-) -> Option<(Curve, Vec<Vec3>)> {
-    let mut next = 0;
-    synthesize_from(start, finish, direction, &mut next, accepts)
-}
-
-/// 继续同一对接点的构形枚举，不再离散或复核已经取得结果的控制点组合。
-pub(crate) fn synthesize_from(
-    start: Anchor,
-    finish: Anchor,
-    direction: GeometryDirectionProfile,
-    next: &mut usize,
-    mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
-) -> Option<(Curve, Vec<Vec3>)> {
-    let start = start.normalized()?;
-    let finish = finish.normalized()?;
-    let span = norm(sub(finish.point, start.point));
-    if !span.is_finite() || span <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
-        return None;
+    /// 在等分参数处取点估计形状，用于给候选排序。这些点都在曲线上，长弦也不是直线，不再
+    /// 等分。
+    fn shape(self, ends: [Vec3; 2]) -> ConnectionShape {
+        const PIECES: usize = 48;
+        let points: Vec<_> = (0..=PIECES)
+            .map(|i| self.at(i as f64 / PIECES as f64))
+            .collect();
+        ConnectionShape::from_chords(&points, ends, f64::INFINITY)
     }
-    for (index, curve) in control_candidates(start, finish, span)
-        .enumerate()
-        .skip(*next)
-    {
-        if let Some(points) = sample(curve, start, finish, direction)
-            && accepts(&curve, &points)
-        {
-            *next = index + 1;
-            return Some((curve, points));
+}
+
+/// 连接中心线的转弯缓急。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ConnectionShape {
+    /// 约 1 m 长度内的平均转弯半径的最小值。没有转弯时为无穷大。
+    pub(crate) min_radius_m: f64,
+    /// 来回拐：从入口车道到出口车道各处转角的绝对值之和，减去两条车道方向之差的绝对值。
+    pub(crate) weave_rad: f64,
+}
+
+impl ConnectionShape {
+    /// `ends` 是两端车道在接点处的方向。首弦和末弦相对它们的转角同样计入。
+    ///
+    /// 窗口的两端取在弦的中点上。直行段只有一条弦，按整条计时窗口会越过它的大半，弯道
+    /// 的转角被摊到几米甚至十几米上；这里把直行段按 [`MEASURED_PIECE_METERS`] 等分后计入，
+    /// 窗口不会越过直行段超过一段。发布的点列不变。
+    pub(crate) fn measure(points: &[Vec3], ends: [Vec3; 2]) -> Self {
+        Self::from_chords(points, ends, STRAIGHT_CHORD_METERS)
+    }
+
+    /// 长于 `straight_m` 的弦当作直线等分。
+    fn from_chords(points: &[Vec3], [entry, exit]: [Vec3; 2], straight_m: f64) -> Self {
+        const WINDOW_METERS: f64 = 1.0;
+        let chords = points
+            .windows(2)
+            .map(|pair| sub(pair[1], pair[0]))
+            .filter(|chord| norm(*chord) > 0.0);
+        // 各弦中点的里程，和从入口车道累计的有向转角。等分的弦每段各占一项，两端车道
+        // 各占一项，里程在接点处。
+        let (mut middle, mut heading) = (vec![0.0], vec![0.0]);
+        let (mut along, mut turned, mut absolute) = (0.0, 0.0_f64, 0.0);
+        let mut from = entry;
+        let mut turn_to = |to: Vec3| {
+            let cross = from[0] * to[2] - from[2] * to[0];
+            let turn = libm::atan2(cross, dot(from, to));
+            turned += turn;
+            absolute += turn.abs();
+            from = to;
+            turned
+        };
+        for chord in chords {
+            let length = norm(chord);
+            let facing = turn_to(chord);
+            let pieces = if length > straight_m {
+                (length / MEASURED_PIECE_METERS).ceil()
+            } else {
+                1.0
+            };
+            let piece = length / pieces;
+            for index in 0..pieces as usize {
+                middle.push(along + (index as f64 + 0.5) * piece);
+                heading.push(facing);
+            }
+            along += length;
+        }
+        middle.push(along);
+        heading.push(turn_to(exit));
+        let mut min_radius_m = f64::INFINITY;
+        let mut far = 0;
+        for near in 0..middle.len() {
+            while far + 1 < middle.len() && middle[far] - middle[near] < WINDOW_METERS {
+                far += 1;
+            }
+            // 末尾不足一个窗口的部分已含在前一个窗口里。整条不足一个窗口时按全长计。
+            if near > 0 && middle[far] - middle[near] < WINDOW_METERS {
+                break;
+            }
+            let turn = (heading[far] - heading[near]).abs();
+            if turn > 0.0 {
+                min_radius_m = min_radius_m.min((middle[far] - middle[near]) / turn);
+            }
+        }
+        Self {
+            min_radius_m,
+            weave_rad: (absolute - turned.abs()).max(0.0),
         }
     }
-    *next = HANDLES.len() * HANDLES.len();
+}
+
+/// 一条连接：各段设计曲线的控制点，以及通过原点列、规范量化点列方向复核的弦链。
+#[derive(Clone, Debug)]
+pub(crate) struct Connection {
+    pub(crate) curves: Vec<[Vec3; 6]>,
+    pub(crate) points: Vec<Vec3>,
+    pub(crate) shape: ConnectionShape,
+}
+
+/// 先沿入口方向直行，再一次转过去，最后沿出口方向直行接入。控制多边形是凸的，
+/// 连接不会来回拐。最小半径不小于 `lowest`、不大于 `highest`，取得不了时返回 `None`。
+///
+/// 有上限的各级按名义半径划分，名义半径保证实测不小于它。没有上限的一级按实测划分：
+/// 名义上够不到 `lowest` 的接点，弯道实测够到时也算这一级。
+pub(crate) fn single_turn(
+    start: Anchor,
+    finish: Anchor,
+    [lowest, highest]: [f64; 2],
+    direction: GeometryDirectionProfile,
+    mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
+) -> Option<Connection> {
+    let corner = Corner::between(start, finish)?;
+    let (start, finish) = (start.normalized()?, finish.normalized()?);
+    // 接点按所需切线长定下时，算得的上限可以因舍入略小于该级半径。
+    let limit = corner.radius_limit();
+    let nominal = limit >= lowest * (1.0 - 1e-6);
+    if !nominal {
+        // 同一切线长的圆弧也够不到时不必再量。
+        let measured = !highest.is_finite()
+            && limit >= lowest * EASED_RADIUS_SHARE
+            && turn_at_corner(start, finish, corner, limit, direction, &mut |_, _| true)
+                .is_some_and(|turn| turn.shape.min_radius_m >= lowest);
+        if !measured {
+            return None;
+        }
+    }
+    // 没有上限时，接点已定，半径再大也不多占车道，先试更缓的弯。有上限时只有接点本身
+    // 取不到上限，才值得试接点允许的最大值。
+    let mut radii = if highest.is_finite() {
+        vec![if limit < highest { limit } else { lowest }, lowest]
+    } else {
+        [1.5, 1.25, 1.0]
+            .map(|share| (lowest * share).min(limit))
+            .to_vec()
+    };
+    radii.dedup();
+    for radius in radii {
+        if let Some(connection) =
+            turn_at_corner(start, finish, corner, radius, direction, &mut accepts)
+        {
+            return Some(connection);
+        }
+    }
     None
+}
+
+fn turn_at_corner(
+    start: Anchor,
+    finish: Anchor,
+    corner: Corner,
+    radius: f64,
+    direction: GeometryDirectionProfile,
+    accepts: &mut impl FnMut(&Curve, &[Vec3]) -> bool,
+) -> Option<Connection> {
+    let length = corner.tangent_length(radius);
+    let apex = add(start.point, scale(start.tangent, corner.before_m));
+    let place = |reach: f64, anchor: Anchor, sign: f64| {
+        if reach - length < MIN_LEAD_METERS {
+            (reach, anchor)
+        } else {
+            let point = add(apex, scale(anchor.tangent, sign * length));
+            (length, Anchor { point, ..anchor })
+        }
+    };
+    let (before, from) = place(corner.before_m, start, -1.0);
+    let (after, to) = place(corner.after_m, finish, 1.0);
+    let inner = INNER_HANDLE[0] - INNER_HANDLE[1] * corner.turn_rad * corner.turn_rad;
+    let [p0, p1, p2] = from.controls(OUTER_HANDLE * before, inner * before, false);
+    let [p5, p4, p3] = to.controls(OUTER_HANDLE * after, inner * after, true);
+    let bend = Curve {
+        controls: [p0, p1, p2, p3, p4, p5],
+    };
+    let arc = sample(bend, from, to, direction)?;
+    let lead = |from: Vec3, to: Vec3| (from != to).then(|| (straight(from, to), vec![from, to]));
+    let mut curves = Vec::with_capacity(3);
+    let mut points = Vec::with_capacity(arc.len() + 2);
+    for (curve, piece) in lead(start.point, from.point)
+        .into_iter()
+        .chain([(bend, arc)])
+        .chain(lead(to.point, finish.point))
+    {
+        if !accepts(&curve, &piece) {
+            return None;
+        }
+        curves.push(curve.controls);
+        let joined = usize::from(!points.is_empty());
+        points.extend_from_slice(&piece[joined..]);
+    }
+    let shape = ConnectionShape::measure(&points, [start.tangent, finish.tangent]);
+    Some(Connection {
+        curves,
+        points,
+        shape,
+    })
+}
+
+fn straight(from: Vec3, to: Vec3) -> Curve {
+    Curve {
+        controls: std::array::from_fn(|i| interpolate(from, to, i as f64 / 5.0)),
+    }
+}
+
+/// 用一条五次曲线直接连接两端，用于近似直行、横移和取不出转角的机动。估计的来回拐不超过
+/// `weave_limit_rad` 的构形按最小半径从大到小尝试，取第一条被接受的；离散后的形状交给
+/// `accepts` 复核。有限候选池为空时，返回值不构成无解证明。
+pub(crate) fn single_curve(
+    start: Anchor,
+    finish: Anchor,
+    weave_limit_rad: f64,
+    direction: GeometryDirectionProfile,
+    mut accepts: impl FnMut(&Curve, &[Vec3], &ConnectionShape) -> bool,
+) -> std::result::Result<Connection, SingleCurveRejection> {
+    let (Some(start), Some(finish)) = (start.normalized(), finish.normalized()) else {
+        return Err(SingleCurveRejection::NoCandidate);
+    };
+    let span = norm(sub(finish.point, start.point));
+    if !span.is_finite() || span <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
+        return Err(SingleCurveRejection::NoCandidate);
+    }
+    let ends = [start.tangent, finish.tangent];
+    let mut candidates: Vec<_> = control_candidates(start, finish, span)
+        .map(|curve| (curve.shape(ends), curve))
+        .collect();
+    candidates.retain(|(shape, _)| shape.weave_rad <= weave_limit_rad);
+    if candidates.is_empty() {
+        return Err(SingleCurveRejection::Weave);
+    }
+    // 半径超过 1 km 时与直线没有区别，保留原有次序。
+    let gentle = |shape: &ConnectionShape| shape.min_radius_m.min(1_000.0);
+    candidates.sort_by(|(a, _), (b, _)| gentle(b).total_cmp(&gentle(a)));
+    for (_, curve) in candidates {
+        let Some(points) = sample(curve, start, finish, direction) else {
+            continue;
+        };
+        let shape = ConnectionShape::measure(&points, ends);
+        if accepts(&curve, &points, &shape) {
+            return Ok(Connection {
+                curves: vec![curve.controls],
+                points,
+                shape,
+            });
+        }
+    }
+    Err(SingleCurveRejection::NoCandidate)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SingleCurveRejection {
+    /// 全部构形的来回拐都超过上限。
+    Weave,
+    /// 没有构形通过离散和调用方的核对。
+    NoCandidate,
 }
 
 fn control_candidates(start: Anchor, finish: Anchor, span: f64) -> impl Iterator<Item = Curve> {
@@ -152,139 +467,6 @@ fn control_candidates(start: Anchor, finish: Anchor, span: f64) -> impl Iterator
     })
 }
 
-/// 共用端点和切向的曲线在接点附近可能因量化交换次序。补试较长的规范弦，
-/// 保留原曲线的弦高、最短弦、编译方向档与端向检查。
-pub(crate) fn longer_chord_candidates(
-    start: Anchor,
-    finish: Anchor,
-    direction: GeometryDirectionProfile,
-) -> Vec<(Curve, Vec<Vec3>)> {
-    const CHORD_TARGET_METERS: f64 = 0.65;
-    let (Some(start), Some(finish)) = (start.normalized(), finish.normalized()) else {
-        return Vec::new();
-    };
-    let span = norm(sub(finish.point, start.point));
-    if !span.is_finite() || span <= f64::from(QUANTIZED_MIN_SEGMENT_METERS) {
-        return Vec::new();
-    }
-    control_candidates(start, finish, span)
-        .filter_map(|curve| {
-            let stations = arc_stations(curve)?;
-            let pieces = (*stations.last()? / CHORD_TARGET_METERS).round().max(1.0);
-            if pieces > f64::from(SAMPLE_MAX_PIECES) {
-                return None;
-            }
-            let points =
-                sample_partition(curve, start, finish, direction, &stations, pieces as usize)?;
-            Some((curve, points))
-        })
-        .collect()
-}
-
-/// 长转向候选的两处相对侧移和方向插值权重。侧移按各自弦长缩放，
-/// 符号来自转向方向。所有布局都要经过完整扫掠和规范弦资格。
-const TURN_LAYOUTS: [[f64; 4]; 4] = [
-    [0.136, 0.018, 0.283, 0.404],
-    [0.125, 0.020, 0.25, 0.375],
-    [0.140, 0.015, 0.28, 0.40],
-    [0.135, 0.0175, 0.285, 0.405],
-];
-
-fn turn_side(start: Anchor, finish: Anchor) -> Option<f64> {
-    let entry = unit(start.tangent)?;
-    let exit = unit(finish.tangent)?;
-    let cross = entry[0] * exit[2] - entry[2] * exit[0];
-    (entry[1] == 0.0
-        && exit[1] == 0.0
-        && start.point[1] == finish.point[1]
-        && dot(entry, exit) <= std::f64::consts::FRAC_1_SQRT_2
-        && cross.abs() > 1e-6)
-        .then(|| cross.signum())
-}
-
-pub(crate) fn may_try_piecewise_turn(start: Anchor, finish: Anchor) -> bool {
-    turn_side(start, finish).is_some()
-}
-
-/// 三段分别是连续曲率曲线；两处中间锚点的弧长曲率均为零，且位置和方向共享。
-/// 出口参考点只塑造第一段，最终接点仍取调用者给定的位置和方向。
-/// 返回三段各自的控制点和拼接后的点列。
-pub(crate) fn synthesize_piecewise_turn(
-    start: Anchor,
-    reference_exit: Vec3,
-    finish: Anchor,
-    direction: GeometryDirectionProfile,
-    mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
-) -> Option<(Vec<[Vec3; 6]>, Vec<Vec3>)> {
-    let side = turn_side(start, finish)?;
-    let chord = sub(reference_exit, start.point);
-    let forward = unit(chord)?;
-    let exit = unit(finish.tangent)?;
-    let normal = |d: Vec3| [-d[2], 0.0, d[0]];
-    let heading = |weight| add(scale(forward, weight), scale(exit, 1.0 - weight));
-    for [first_lateral, second_lateral, first_heading, second_heading] in TURN_LAYOUTS {
-        let middle = Anchor {
-            point: add(
-                add(start.point, scale(chord, 0.55)),
-                scale(normal(chord), -side * first_lateral),
-            ),
-            tangent: heading(first_heading),
-            curvature: [0.0; 3],
-        };
-        let rest = sub(finish.point, middle.point);
-        let corner = Anchor {
-            point: add(
-                add(middle.point, scale(rest, 0.5)),
-                scale(normal(rest), -side * second_lateral),
-            ),
-            tangent: heading(second_heading),
-            curvature: [0.0; 3],
-        };
-        let mut joined = Vec::new();
-        let mut pieces = Vec::with_capacity(3);
-        for [from, to] in [[start, middle], [middle, corner], [corner, finish]] {
-            let Some((curve, points)) = synthesize(from, to, direction, |curve, points| {
-                accepts_piece_join(direction, &joined, points) && accepts(curve, points)
-            }) else {
-                joined.clear();
-                break;
-            };
-            pieces.push(curve.controls());
-            let skip = usize::from(!joined.is_empty());
-            joined.extend_from_slice(&points[skip..]);
-        }
-        if !joined.is_empty() {
-            return Some((pieces, joined));
-        }
-    }
-    None
-}
-
-fn accepts_piece_join(
-    direction: GeometryDirectionProfile,
-    previous: &[Vec3],
-    next: &[Vec3],
-) -> bool {
-    if previous.is_empty() {
-        return true;
-    }
-    let [.., a, b] = previous else {
-        return false;
-    };
-    let [c, d, ..] = next else {
-        return false;
-    };
-    if b != c || previous.len() + next.len() - 2 > SAMPLE_MAX_PIECES as usize {
-        return false;
-    }
-    let quantize = |point: Vec3| quantize_vec3(point).map(f64::from);
-    re::accepts_line_join(direction, sub(*b, *a), sub(*d, *c))
-        && re::accepts_line_join(
-            direction,
-            sub(quantize(*b), quantize(*a)),
-            sub(quantize(*d), quantize(*c)),
-        )
-}
 fn derivative(controls: [Vec3; 6]) -> [Vec3; 5] {
     std::array::from_fn(|i| scale(sub(controls[i + 1], controls[i]), 5.0))
 }
@@ -408,7 +590,8 @@ fn sample_partition(
         let to = if i == pieces {
             finish.point
         } else {
-            section[5]
+            // 计算残留的近零坐标经编译器重算后位模式会变，通不过逐位读回，一律取零。
+            section[5].map(|value| if value.abs() < 1e-6 { 0.0 } else { value })
         };
         let canonical_from = quantize_vec3(from);
         let canonical_to = quantize_vec3(to);
@@ -455,102 +638,217 @@ fn section_valid(section: &[Vec3; 6], from: Vec3, to: Vec3) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn piecewise_turn_layout_mirrors_and_joins_canonical_chords() {
-        let start = Anchor {
-            point: [0.0, 0.0, 0.0],
-            tangent: [-0.125, 0.0, -1.0],
-            curvature: [0.0; 3],
-        };
-        let finish = Anchor {
-            point: [23.0, 0.0, -19.0],
-            tangent: [1.0, 0.0, -0.29],
-            curvature: [0.0; 3],
-        };
-        let reference = [22.75, 0.0, -18.9275];
-        let direction = GeometryDirectionProfile::Balanced2Deg;
-        let (pieces, path) =
-            synthesize_piecewise_turn(start, reference, finish, direction, |_, _| true)
-                .expect("piecewise left turn");
-        // 三段首尾相接，起点和终点就是两个接点。
-        assert_eq!(pieces.len(), 3);
-        assert_eq!(pieces[0][0], start.point);
-        assert_eq!(pieces[2][5], finish.point);
-        assert!(pieces.windows(2).all(|pair| pair[0][5] == pair[1][0]));
+    const DIRECTIONS: [GeometryDirectionProfile; 2] = [
+        GeometryDirectionProfile::Balanced2Deg,
+        GeometryDirectionProfile::Compact5Deg,
+    ];
+
+    fn anchor(x: f64, z: f64, degrees: f64) -> Anchor {
+        let angle = degrees.to_radians();
+        Anchor {
+            point: [x, 0.0, z],
+            tangent: [libm::cos(angle), 0.0, libm::sin(angle)],
+        }
+    }
+
+    fn mirrored(anchor: Anchor) -> Anchor {
         let mirror = |[x, y, z]: Vec3| [x, y, -z];
-        let mirror_anchor = |anchor: Anchor| Anchor {
+        Anchor {
             point: mirror(anchor.point),
             tangent: mirror(anchor.tangent),
-            curvature: mirror(anchor.curvature),
-        };
-        let (_, mirrored) = synthesize_piecewise_turn(
-            mirror_anchor(start),
-            mirror(reference),
-            mirror_anchor(finish),
-            direction,
-            |_, _| true,
-        )
-        .expect("piecewise right turn");
-        assert_eq!(path.first(), Some(&start.point));
-        assert_eq!(path.last(), Some(&finish.point));
-        assert_eq!(
-            mirrored,
-            path.iter().copied().map(mirror).collect::<Vec<_>>()
-        );
-        assert!(path.windows(2).all(|w| quantized_chord_meters(
-            quantize_vec3(w[0]),
-            quantize_vec3(w[1])
-        ) > QUANTIZED_MIN_SEGMENT_METERS));
-        assert!(
-            path.windows(3)
-                .all(|w| accepts_piece_join(direction, &w[..2], &w[1..]))
-        );
+        }
     }
-    #[test]
-    fn right_turn_has_exact_boundary_curvature_and_canonical_chords() {
-        let start = Anchor {
-            point: [4_096.0, 0.0, 4_096.0],
-            tangent: [1.0, 0.0, 0.0],
-            curvature: [0.0, 0.0, 0.0],
-        };
-        let finish = Anchor {
-            point: [4_108.0, 0.0, 4_084.0],
-            tangent: [0.0, 0.0, -1.0],
-            curvature: [-0.04, 0.0, 0.0],
-        };
-        let mut checked = 0;
-        let (curve, path) = synthesize(
-            start,
-            finish,
-            GeometryDirectionProfile::Balanced2Deg,
-            |_, _| {
-                checked += 1;
-                checked == 2
-            },
-        )
-        .expect("bounded candidate search");
-        assert_eq!(checked, 2);
-        assert_eq!(path[0], start.point);
-        assert_eq!(path.last(), Some(&finish.point));
-        assert_eq!(curve.tangent_at(0.0), Some(start.tangent));
-        assert_eq!(curve.tangent_at(1.0), Some(finish.tangent));
-        let controls = curve.controls();
-        let last_handle = norm(sub(controls[5], controls[4]));
-        let end_curvature = (controls[3][0] - finish.point[0]) / (1.25 * last_handle * last_handle);
-        assert!((end_curvature - finish.curvature[0]).abs() < 1e-11);
-        let canonical: Vec<_> = path.into_iter().map(quantize_vec3).collect();
+
+    fn assert_canonical(direction: GeometryDirectionProfile, points: &[Vec3]) {
+        let canonical: Vec<_> = points.iter().copied().map(quantize_vec3).collect();
         assert!(
             canonical
                 .windows(2)
-                .all(|w| { quantized_chord_meters(w[0], w[1]) > QUANTIZED_MIN_SEGMENT_METERS }),
-            "strict canonical chord length"
+                .all(|w| quantized_chord_meters(w[0], w[1]) > QUANTIZED_MIN_SEGMENT_METERS)
         );
+        assert!(canonical.windows(3).all(|w| {
+            let [a, b, c] = [w[0], w[1], w[2]].map(|point| point.map(f64::from));
+            re::accepts_line_join(direction, sub(b, a), sub(c, b))
+        }));
+    }
+
+    #[test]
+    fn a_turn_goes_straight_turns_once_and_goes_straight() {
+        let start = anchor(4_096.0, 4_096.0, 0.0);
+        let finish = anchor(4_108.0, 4_110.0, 90.0);
+        for direction in DIRECTIONS {
+            let turn = single_turn(start, finish, RADIUS_STEPS_METERS[0], direction, |_, _| {
+                true
+            })
+            .expect("a right angle with room for the target radius");
+            assert_eq!(turn.curves.len(), 3);
+            assert_eq!(turn.points.first(), Some(&start.point));
+            assert_eq!(turn.points.last(), Some(&finish.point));
+            assert!(turn.curves.windows(2).all(|w| w[0][5] == w[1][0]));
+            // 两段直行各自沿车道方向，中段两端各三个控制点与车道共线，曲率从零开始变化。
+            let [lead, bend, tail] = [0, 1, 2].map(|i| turn.curves[i]);
+            assert!(lead.iter().all(|point| point[2] == start.point[2]));
+            assert!(tail.iter().all(|point| point[0] == finish.point[0]));
+            assert!(bend[..3].iter().all(|point| point[2] == start.point[2]));
+            assert!(
+                bend[3..]
+                    .iter()
+                    .all(|point| (point[0] - finish.point[0]).abs() < 1e-9)
+            );
+            // 控制多边形各处都向同一侧转，曲线因此不会来回拐。
+            let turns: Vec<_> = bend
+                .windows(3)
+                .map(|w| {
+                    let [a, b] = [sub(w[1], w[0]), sub(w[2], w[1])];
+                    a[0] * b[2] - a[2] * b[0]
+                })
+                .collect();
+            assert!(turns.iter().all(|&turn| turn > -1e-9) && turns.iter().any(|&turn| turn > 1.0));
+            assert!(turn.shape.min_radius_m >= TARGET_RADIUS_METERS);
+            assert!(turn.shape.weave_rad < 1e-9);
+            assert_canonical(direction, &turn.points);
+
+            let opposite = single_turn(
+                mirrored(start),
+                mirrored(finish),
+                RADIUS_STEPS_METERS[0],
+                direction,
+                |_, _| true,
+            )
+            .expect("the mirrored turn");
+            assert_eq!(
+                opposite.points,
+                turn.points
+                    .iter()
+                    .map(|&[x, y, z]| [x, y, -z])
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn the_target_radius_holds_for_turns_up_to_150_degrees() {
+        for degrees in (10..=150).step_by(10) {
+            let turn_rad = f64::from(degrees).to_radians();
+            let corner = Corner {
+                before_m: 0.0,
+                after_m: 0.0,
+                turn_rad,
+            };
+            let length = corner.tangent_length(TARGET_RADIUS_METERS);
+            let turn = single_turn(
+                anchor(-length, 0.0, 0.0),
+                anchor(
+                    length * libm::cos(turn_rad),
+                    length * libm::sin(turn_rad),
+                    f64::from(degrees),
+                ),
+                [TARGET_RADIUS_METERS, f64::INFINITY],
+                GeometryDirectionProfile::Compact5Deg,
+                |_, _| true,
+            )
+            .expect("a turn with exactly the required tangent length");
+            let radius = turn.shape.min_radius_m;
+            assert!(radius >= TARGET_RADIUS_METERS, "{degrees}: {radius}");
+        }
+    }
+
+    #[test]
+    fn a_short_approach_takes_the_largest_radius_it_allows() {
+        // 两端各只有 5 m，直角弯最多取得 4.4 m 的半径。
+        let start = anchor(0.0, 0.0, 0.0);
+        let finish = anchor(5.0, 5.0, 90.0);
+        let direction = GeometryDirectionProfile::Compact5Deg;
+        let found: Vec<_> = RADIUS_STEPS_METERS
+            .iter()
+            .filter_map(|&step| single_turn(start, finish, step, direction, |_, _| true))
+            .collect();
+        let radius = found[0].shape.min_radius_m;
+        assert!((4.4..4.8).contains(&radius), "{radius}");
+        assert_eq!(found[0].curves.len(), 1);
+        let reduced = found[1].shape.min_radius_m;
+        assert!(reduced < radius);
+        assert_eq!(found.len(), 5);
+    }
+
+    #[test]
+    fn a_lateral_shift_needs_length_to_stay_within_the_weave_limit() {
+        let limit = 10.0_f64.to_radians();
+        let start = anchor(0.0, 0.0, 0.0);
+        assert!(Corner::between(start, anchor(80.0, 3.3, 0.0)).is_none());
+        for direction in DIRECTIONS {
+            let long = single_curve(
+                start,
+                anchor(80.0, 3.3, 0.0),
+                limit,
+                direction,
+                |_, _, _| true,
+            )
+            .expect("80 m carries a one-lane shift");
+            assert!(long.shape.weave_rad <= limit && long.shape.weave_rad > 0.05);
+            assert_canonical(direction, &long.points);
+            assert_eq!(
+                single_curve(
+                    start,
+                    anchor(12.0, 3.3, 0.0),
+                    limit,
+                    direction,
+                    |_, _, _| true
+                )
+                .err(),
+                Some(SingleCurveRejection::Weave)
+            );
+        }
+    }
+
+    #[test]
+    fn shape_measures_turn_radius_and_weave() {
+        let arc: Vec<Vec3> = (0..=40)
+            .map(|i| {
+                let angle = f64::from(i) * std::f64::consts::FRAC_PI_2 / 40.0;
+                [8.0 * libm::sin(angle), 0.0, 8.0 * (1.0 - libm::cos(angle))]
+            })
+            .collect();
+        let east = [1.0, 0.0, 0.0];
+        let shape = ConnectionShape::measure(&arc, [east, [0.0, 0.0, 1.0]]);
+        assert!((shape.min_radius_m - 8.0).abs() < 0.01);
+        assert!(shape.weave_rad < 1e-9);
+        // 向一侧转 45° 再转回来：来回拐是 90°。去掉两端的直行段，转角就全在接点处，
+        // 结果不变。
+        let zigzag = [[0.0; 3], [5.0, 0.0, 0.0], [8.0, 0.0, 3.0], [13.0, 0.0, 3.0]];
+        for points in [&zigzag[..], &zigzag[1..3]] {
+            let shape = ConnectionShape::measure(points, [east; 2]);
+            assert!((shape.weave_rad.to_degrees() - 90.0).abs() < 1e-9);
+        }
+        let straight = [[0.0; 3], [0.2, 0.0, 0.0], [9.0, 0.0, 0.0]];
+        let line = ConnectionShape::measure(&straight, [east; 2]);
+        assert_eq!((line.min_radius_m, line.weave_rad), (f64::INFINITY, 0.0));
+    }
+
+    #[test]
+    fn a_long_lead_does_not_stretch_the_radius_window() {
+        // 半径 3 m、转过 15° 的弯道长约 0.79 m，后接 8 m 的直行段。
+        let turn = 15.0_f64.to_radians();
+        let mut points: Vec<Vec3> = (0..=5)
+            .map(|i| {
+                let angle = f64::from(i) * turn / 5.0;
+                [3.0 * libm::sin(angle), 0.0, 3.0 * (1.0 - libm::cos(angle))]
+            })
+            .collect();
+        let bend_end = points[points.len() - 1];
+        let facing = [libm::cos(turn), 0.0, libm::sin(turn)];
+        let ends = [[1.0, 0.0, 0.0], facing];
+        let mut pieces = points.clone();
+        points.push(add(bend_end, scale(facing, 8.0)));
+        pieces.extend((1..=54).map(|i| add(bend_end, scale(facing, 8.0 * f64::from(i) / 54.0))));
+        let whole = ConnectionShape::measure(&points, ends);
+        let fine = ConnectionShape::measure(&pieces, ends);
+        // 直行段只有一条弦时，窗口会伸到它的中点，量得约 18 m。
+        assert!(whole.min_radius_m < 4.0, "{whole:?}");
         assert!(
-            canonical.windows(3).all(|w| {
-                let [a, b, c] = [w[0], w[1], w[2]].map(|p| p.map(f64::from));
-                re::accepts_line_join(GeometryDirectionProfile::Balanced2Deg, sub(b, a), sub(c, b))
-            }),
-            "canonical weld directions"
+            (whole.min_radius_m - fine.min_radius_m).abs() < 1e-9,
+            "{whole:?} {fine:?}"
         );
+        assert!((whole.weave_rad - fine.weave_rad).abs() < 1e-9);
     }
 }

@@ -13,11 +13,12 @@ use laneflow_compiler::GeometryDirectionProfile;
 use serde::Serialize;
 
 use super::{
-    NetworkRegenerationSource, RegenerationBudgets, SearchConstraints, SourceWindowBaseline,
-    SpatialPackage, TrafficPackage,
+    NetworkRegenerationSource, PlanningSource, SourceWindowBaseline, SpatialPackage, TrafficPackage,
 };
 use crate::{
-    RejectionCode, Result, output::emit::junction_regeneration::survey_full_network_source,
+    RejectionCode, Result,
+    convert::junction::regeneration::{MissingConnection, PlannedShape},
+    output::emit::junction_regeneration::survey_full_network_source,
 };
 
 /// 机动按进出车道端向的夹角分类，阈值 30°。
@@ -34,28 +35,25 @@ pub(crate) enum Turn {
 pub(crate) enum MissingReason {
     /// 所属路口在规划前即被拒绝，其全部机动都没有连接。
     Owner(String),
-    /// 进出车道上的到达站位或原窗口不给接点留位置。
-    Attachment(String),
-    /// 候选都未通过。四项依次为中心线越出可用路面、未能证明、输入无效和额度用尽的次数。
-    Candidates([usize; 4]),
+    Connection(MissingConnection),
 }
 
 /// 一条机动的核查结果。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ManeuverRow {
     /// 所属来源组的序号，与来源组的确定顺序一致。
     pub(crate) group: usize,
     pub(crate) owner: String,
     pub(crate) path_id: String,
     pub(crate) turn: Turn,
-    /// 没有取得连接的原因；取得连接时为 `None`。
-    pub(crate) missing: Option<MissingReason>,
+    /// 所取得连接的形状，或者没有取得连接的原因。
+    pub(crate) connection: std::result::Result<PlannedShape, MissingReason>,
     /// 来源控制检查在这条机动上的全部发现。
     pub(crate) source_controls: BTreeSet<RejectionCode>,
 }
 
 /// 逐条机动的核查结果，按来源组、路口和机动的确定顺序排列。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ManeuverSurvey {
     /// 参加核查的来源组数。
     pub(crate) groups: usize,
@@ -71,7 +69,7 @@ impl ManeuverSurvey {
     pub(crate) fn planned(&self) -> usize {
         self.maneuvers
             .iter()
-            .filter(|row| row.missing.is_none())
+            .filter(|row| row.connection.is_ok())
             .count()
     }
 
@@ -149,11 +147,12 @@ impl NetworkRegenerationSource<'_> {
         let baseline = SourceWindowBaseline::collect(original, self.source, direction)?;
         let windows = baseline.required_extents();
         let sites = self.departure_arrival_sites(&scope)?;
+        let source = PlanningSource::new(self.network, direction, &sites)?;
         let next = AtomicUsize::new(0);
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(groups.len().max(1));
-        // 每个来源组独立规划并使用各自的额度，结果与线程数和完成顺序无关。
+        // 每个来源组独立规划，结果与线程数和完成顺序无关。
         let mut rows: Vec<ManeuverRow> = std::thread::scope(|threads| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
@@ -164,7 +163,6 @@ impl NetworkRegenerationSource<'_> {
                             let Some(&(index, group)) = groups.get(next) else {
                                 break;
                             };
-                            let mut budgets = RegenerationBudgets::default();
                             for owner in &group.owner_ids {
                                 let paths: Vec<_> = scope.owners[owner]
                                     .path_ids
@@ -181,28 +179,16 @@ impl NetworkRegenerationSource<'_> {
                                                 (row.path.id.clone(), turn_of(row.entry, row.exit))
                                             })
                                             .collect();
-                                        let result = input.survey(
-                                            self.network,
-                                            direction,
-                                            &paths,
-                                            SearchConstraints::new(&sites, &mut budgets),
-                                        );
-                                        (turns, result)
+                                        (turns, input.survey(&source, &paths))
                                     }
                                     Err(error) => (BTreeMap::new(), Err(error)),
                                 };
                                 for &path in &paths {
-                                    let missing = match &result {
-                                        Ok(missing) => missing
-                                            .iter()
-                                            .find(|(id, _)| *id == path)
-                                            .map(|(_, reason)| match reason {
-                                                Ok(counts) => MissingReason::Candidates(*counts),
-                                                Err(message) => {
-                                                    MissingReason::Attachment(message.clone())
-                                                }
-                                            }),
-                                        Err(error) => Some(MissingReason::Owner(error.to_string())),
+                                    let connection = match &result {
+                                        Ok(rows) => {
+                                            rows[path].clone().map_err(MissingReason::Connection)
+                                        }
+                                        Err(error) => Err(MissingReason::Owner(error.to_string())),
                                     };
                                     rows.push(ManeuverRow {
                                         group: index,
@@ -210,7 +196,7 @@ impl NetworkRegenerationSource<'_> {
                                         path_id: path.to_owned(),
                                         // 路口整体被拒绝时可能取不到端向，归入直行。
                                         turn: turns.get(path).copied().unwrap_or(Turn::Straight),
-                                        missing,
+                                        connection,
                                         source_controls: BTreeSet::new(),
                                     });
                                 }
