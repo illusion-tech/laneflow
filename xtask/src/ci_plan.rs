@@ -22,6 +22,7 @@ mod fuzz_comparison;
 mod manifest_grade;
 #[cfg(test)]
 mod planner_closure;
+mod queue_replay;
 mod specialists;
 pub(crate) mod workspace_test_reuse;
 mod workspace_tests;
@@ -1641,15 +1642,21 @@ fn print_summary(plan: &Plan) {
 // ---------------------------------------------------------------------------
 
 fn run_shadow() -> Result<(), String> {
-    let markdown = match std::env::var("GITHUB_EVENT_NAME")
-        .map_err(|_| "缺少 GITHUB_EVENT_NAME".to_owned())
-        .and_then(|event| event_plan(&event))
-    {
-        Ok(plan) => plan_markdown(
-            "影子验证计划（#1464，不改变门禁行为）",
-            &plan_summary_text(&plan),
-            &plan_json_text(&plan),
-        ),
+    let event =
+        std::env::var("GITHUB_EVENT_NAME").map_err(|_| "缺少 GITHUB_EVENT_NAME".to_owned())?;
+    let markdown = match event_plan(&event) {
+        Ok((plan, members)) => {
+            let mut markdown = plan_markdown(
+                "影子验证计划（#1464，不改变门禁行为）",
+                &plan_summary_text(&plan),
+                &plan_json_text(&plan),
+            );
+            // 逐任务回放只在合并组上做，排在各重活 job 之后（#1803）。
+            if queue_replay::replays(&event) {
+                markdown.push_str(&queue_replay::replay_markdown(&plan, &members));
+            }
+            markdown
+        }
         Err(error) => shadow_failure_markdown(&error),
     };
     append_step_summary(&markdown)
@@ -1687,7 +1694,9 @@ fn append_step_outputs(outputs: &str) -> Result<(), String> {
         .map_err(|error| format!("无法写入 GITHUB_OUTPUT：{error}"))
 }
 
-fn event_plan(event_name: &str) -> Result<Plan, String> {
+/// 事件计划，连同 workspace 成员名——逐任务回放用它判断任务在现行执行里的
+/// 完整范围。
+fn event_plan(event_name: &str) -> Result<(Plan, BTreeSet<String>), String> {
     let repo = repo_root()?;
     let base = event_base_for_diff(event_name, &repo, &event_path()?)?;
     let source = ManifestVersions {
@@ -1699,13 +1708,8 @@ fn event_plan(event_name: &str) -> Result<Plan, String> {
     let workspace = Workspace::parse(&cargo_metadata()?)?;
     let registry = Registry::parse(REGISTRY_TOML)?;
     let registry_check = check_registry(&workspace, &repo, &registry)?;
-    Ok(build_plan_with(
-        &files,
-        &workspace,
-        &registry,
-        registry_check,
-        Some(&source),
-    ))
+    let plan = build_plan_with(&files, &workspace, &registry, registry_check, Some(&source));
+    Ok((plan, workspace.roots.keys().cloned().collect()))
 }
 
 /// 事件载荷文件（runner 提供）。
