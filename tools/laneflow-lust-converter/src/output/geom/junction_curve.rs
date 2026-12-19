@@ -303,16 +303,19 @@ pub(crate) struct Connection {
 /// 先沿入口方向直行，再一次转过去，最后沿出口方向直行接入。控制多边形是凸的，
 /// 连接不会来回拐。最小半径不小于 `lowest`、不大于 `highest`，取得不了时返回 `None`。
 ///
-/// 有上限的各级按名义半径划分，名义半径保证实测不小于它。没有上限的一级按实测划分：
-/// 名义上够不到 `lowest` 的接点，弯道实测够到时也算这一级。
+/// 有上限的各级按名义半径划分，名义半径保证实测不小于它。没有上限的一级还收入名义上够不到
+/// `lowest`、量了几个半径后实测够到的接点，供搜索尽早发现；这一级量不到的接点，名义半径
+/// 较小的一级实测仍可能够到。
 ///
 /// 同一对接点在一级内有几个名义半径可试。实测和名义值不一致，取第一个实测达到目标半径的；
-/// 都达不到时取实测半径最大的。
+/// 都达不到时取实测半径最大的。实测不超过 `exceeding` 或已试得结果的构形不交给 `accepts`，
+/// 也不返回。
 pub(crate) fn single_turn(
     start: Anchor,
     finish: Anchor,
     [lowest, highest]: [f64; 2],
     direction: GeometryDirectionProfile,
+    mut exceeding: f64,
     mut accepts: impl FnMut(&Curve, &[Vec3]) -> bool,
 ) -> Option<Connection> {
     let corner = Corner::between(start, finish)?;
@@ -329,7 +332,7 @@ pub(crate) fn single_turn(
             .map(|share| (lowest * share).min(limit))
             .to_vec()
     } else if !highest.is_finite() && limit >= lowest * EASED_RADIUS_SHARE {
-        // 按实测归入这一级时，试接点允许的最大值，以及下面各级中同一切线长的圆弧还够得到
+        // 按实测收入这一级时，量接点允许的最大值，以及下面各级中同一切线长的圆弧还够得到
         // `lowest` 的名义半径。弯道短到两端能留出直行段时，实测可以反而更大。
         let mut radii = vec![limit];
         radii.extend(
@@ -340,13 +343,14 @@ pub(crate) fn single_turn(
         );
         radii
     } else {
-        // 同一切线长的圆弧也够不到时不必再量。
+        // 其余接点留给后面各级。
         return None;
     };
     radii.dedup();
-    let floor = if nominal { 0.0 } else { lowest };
+    let lowest_measured = if nominal { 0.0 } else { lowest };
     let mut best: Option<Connection> = None;
     for radius in radii {
+        let floor = lowest_measured.max(exceeding.next_up());
         let Some(connection) = turn_at_corner(
             start,
             finish,
@@ -361,14 +365,22 @@ pub(crate) fn single_turn(
         if connection.shape.min_radius_m >= TARGET_RADIUS_METERS {
             return Some(connection);
         }
-        if best
-            .as_ref()
-            .is_none_or(|kept| connection.shape.min_radius_m > kept.shape.min_radius_m)
-        {
-            best = Some(connection);
-        }
+        exceeding = connection.shape.min_radius_m;
+        best = Some(connection);
     }
     best
+}
+
+/// 这对接点上能否构造出实测达到目标半径的转弯，各级半径都试，不核对路面和其他车道。
+pub(crate) fn reaches_target(
+    start: Anchor,
+    finish: Anchor,
+    direction: GeometryDirectionProfile,
+) -> bool {
+    RADIUS_STEPS_METERS.iter().any(|&step| {
+        single_turn(start, finish, step, direction, 0.0, |_, _| true)
+            .is_some_and(|turn| turn.shape.min_radius_m >= TARGET_RADIUS_METERS)
+    })
 }
 
 /// 按名义半径 `radius` 在转角处构造转弯。实测最小半径小于 `floor` 时不交给 `accepts`。
@@ -716,9 +728,14 @@ mod tests {
         let start = anchor(4_096.0, 4_096.0, 0.0);
         let finish = anchor(4_108.0, 4_110.0, 90.0);
         for direction in DIRECTIONS {
-            let turn = single_turn(start, finish, RADIUS_STEPS_METERS[0], direction, |_, _| {
-                true
-            })
+            let turn = single_turn(
+                start,
+                finish,
+                RADIUS_STEPS_METERS[0],
+                direction,
+                0.0,
+                |_, _| true,
+            )
             .expect("a right angle with room for the target radius");
             assert_eq!(turn.curves.len(), 3);
             assert_eq!(turn.points.first(), Some(&start.point));
@@ -752,6 +769,7 @@ mod tests {
                 mirrored(finish),
                 RADIUS_STEPS_METERS[0],
                 direction,
+                0.0,
                 |_, _| true,
             )
             .expect("the mirrored turn");
@@ -784,6 +802,7 @@ mod tests {
                 ),
                 [TARGET_RADIUS_METERS, f64::INFINITY],
                 GeometryDirectionProfile::Compact5Deg,
+                0.0,
                 |_, _| true,
             )
             .expect("a turn with exactly the required tangent length");
@@ -800,7 +819,7 @@ mod tests {
         let direction = GeometryDirectionProfile::Compact5Deg;
         let found: Vec<_> = RADIUS_STEPS_METERS
             .iter()
-            .filter_map(|&step| single_turn(start, finish, step, direction, |_, _| true))
+            .filter_map(|&step| single_turn(start, finish, step, direction, 0.0, |_, _| true))
             .collect();
         let radius = found[0].shape.min_radius_m;
         assert!((4.4..4.8).contains(&radius), "{radius}");

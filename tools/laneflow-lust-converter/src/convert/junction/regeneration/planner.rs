@@ -32,7 +32,7 @@ use crate::{
             junction_curve::{
                 Anchor, Connection, ConnectionShape, Corner, Curve, MOTORWAY_TAPER_METERS,
                 RADIUS_STEPS_METERS, SingleCurveRejection, TARGET_RADIUS_METERS,
-                WEAVE_LIMIT_DEGREES, single_curve, single_turn,
+                WEAVE_LIMIT_DEGREES, reaches_target, single_curve, single_turn,
             },
             junction_sweep::{SweepRejection, SweepSurface},
         },
@@ -394,18 +394,17 @@ impl<'a, 'p> Planner<'a, 'p> {
             else {
                 continue;
             };
-            let mut trials = Vec::new();
+            let mut tried = 0;
             let mut better: Option<Attempt<'a, 'p>> = None;
             // 这条机动自己的连接要比 `reached` 更近目标，才为它重算整个路口。一份结果让别的
             // 机动比现在差时，可以因整个路口更好而暂时领先，但不抬高这个门槛，也不结束尝试：
-            // 后面可能有不牺牲别的机动的结果。连接的实测半径可以高于它所在一级的名义范围，
-            // 各级都要试。
+            // 后面可能有不牺牲别的机动的结果。每组接点只交出一次，重算时得到同一条连接。
             let mut reached = shortfall;
             let mut take = |pair, connection: Connection| {
-                if trials.contains(&pair) || maneuver.shortfall(&connection) >= reached {
+                if maneuver.shortfall(&connection) >= reached {
                     return ControlFlow::Continue(());
                 }
-                trials.push(pair);
+                tried += 1;
                 let attempt = self.follow(&open, keys, pair);
                 let leading = better.as_ref().unwrap_or(best);
                 if attempt.keeps(&floor) && attempt.score() < leading.score() {
@@ -414,7 +413,7 @@ impl<'a, 'p> Planner<'a, 'p> {
                     }
                     better = Some(attempt);
                 }
-                if reached == 0.0 || trials.len() == IMPROVEMENT_TRIALS {
+                if reached == 0.0 || tried == IMPROVEMENT_TRIALS {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
@@ -521,7 +520,7 @@ impl<'a, 'p> Planner<'a, 'p> {
         }
     }
 
-    /// 取第一条可用的连接，先按转弯构造，取不到时用一条曲线直接连接两端。
+    /// 取第一组可用接点上实测最好的连接，先按转弯构造，取不到时用一条曲线直接连接两端。
     fn connect_maneuver(
         &self,
         maneuver: &Maneuver<'a, 'p>,
@@ -653,8 +652,9 @@ struct Search<'s, 'a> {
 }
 
 impl Search<'_, '_> {
-    /// 依次交出各条候选，初配和改选都按这个次序：先是一次转过去的转弯，从大到小各级
-    /// 半径；各级半径、各组接点都构造不出转弯时，再试直接连接两端的曲线。
+    /// 依次交出各组接点和它们的连接，初配和改选都按这个次序：先是一次转过去的转弯，从大到
+    /// 小各级半径；各级半径、各组接点都构造不出转弯时，再试直接连接两端的曲线。每组接点只
+    /// 交出一次。
     fn each(&mut self, take: &mut impl FnMut(Pair, Connection) -> ControlFlow<()>) {
         let mut turned = false;
         let turns = self.turns(&RADIUS_STEPS_METERS, &mut |pair, connection| {
@@ -667,30 +667,60 @@ impl Search<'_, '_> {
     }
 
     /// 先直行、再转一次、最后直行的连接，依次取 `steps` 各级的最小半径。
+    ///
+    /// 名义半径只决定尝试的次序：弯道短时，约 1 m 的测量窗口含有直行段，名义半径较小的
+    /// 一级实测可以更大。所以一组接点在某一级第一次取得转弯后，接着试其后各级，取第一个
+    /// 实测达到目标半径的，都达不到时取实测半径最大的；实测不超过已有结果的构形只量半径，
+    /// 不再核对路面和其他车道。每组接点只交出这一条，整个路口重算时固定这组接点，得到的
+    /// 也是同一条。
     fn turns(
         &mut self,
         steps: &[[f64; 2]],
         take: &mut impl FnMut(Pair, Connection) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
-        let Self {
-            ends,
-            pairs,
-            judge,
-            direction,
-        } = self;
-        for &step in steps {
-            for &pair in &*pairs {
-                let (start, finish) = (ends[0].anchor(pair.0), ends[1].anchor(pair.1));
-                judge.refill(start, finish);
-                let connection = single_turn(start, finish, step, *direction, |curve, points| {
-                    judge.on_surface(curve, points) && judge.clears_lanes(pair, points)
-                });
-                if let Some(connection) = connection {
-                    take(pair, connection)?;
+        let mut offered = Vec::new();
+        for (index, &step) in steps.iter().enumerate() {
+            for position in 0..self.pairs.len() {
+                let pair = self.pairs[position];
+                if offered.contains(&pair) {
+                    continue;
                 }
+                let Some(mut best) = self.turn(pair, step, 0.0) else {
+                    continue;
+                };
+                offered.push(pair);
+                for &later in &steps[index + 1..] {
+                    if best.shape.min_radius_m >= TARGET_RADIUS_METERS {
+                        break;
+                    }
+                    if let Some(turn) = self.turn(pair, later, best.shape.min_radius_m) {
+                        best = turn;
+                    }
+                }
+                take(pair, best)?;
             }
         }
         ControlFlow::Continue(())
+    }
+
+    /// 在一组接点上按一级半径构造实测超过 `exceeding` 的转弯。
+    fn turn(&mut self, pair: Pair, step: [f64; 2], exceeding: f64) -> Option<Connection> {
+        let Self {
+            ends,
+            judge,
+            direction,
+            ..
+        } = self;
+        let (start, finish) = (ends[0].anchor(pair.0), ends[1].anchor(pair.1));
+        judge.refill(start, finish);
+        single_turn(
+            start,
+            finish,
+            step,
+            *direction,
+            exceeding,
+            |curve, points| judge.on_surface(curve, points) && judge.clears_lanes(pair, points),
+        )
     }
 
     /// 用一条曲线直接连接两端。
@@ -952,7 +982,7 @@ fn wanted_lengths(
 ///
 /// 越过的折点不止一个时，方向可能转回去，能达到 6 m 的比例可以分成几段。两端的折点把
 /// 比例分成若干区间，区间内两端接点各在一条弦上，比例越大越容易达到。由短到长检查各区间
-/// 的上端，在第一个达到的区间内二分。
+/// 的上端，在第一个达到的区间内二分；各区间都达不到时才保持原值。
 fn shortest_turn(
     source: &PlanningSource<'_>,
     ends: [&LaneEnd<'_>; 2],
@@ -970,18 +1000,8 @@ fn shortest_turn(
         let (entry, exit) = stations(share);
         let [start, finish] =
             [(ends[0], entry), (ends[1], exit)].map(|(end, station)| end.anchor(station));
-        single_turn(
-            start,
-            finish,
-            RADIUS_STEPS_METERS[0],
-            source.direction,
-            |_, _| true,
-        )
-        .is_some()
+        reaches_target(start, finish, source.direction)
     };
-    if !reaches(1.0) {
-        return wanted;
-    }
     // 各区间的上端取在折点之前，接点还在靠路口的一条弦上。
     let mut tops: Vec<f64> = [0, 1]
         .into_iter()
@@ -1520,6 +1540,45 @@ mod tests {
         );
         let (_, shape, occupied, _) = plan_occupying(&network, false);
         assert!(occupied.iter().all(|&metres| metres < 2.7), "{occupied:?}");
+        assert!(shape.min_radius_m >= TARGET_RADIUS_METERS, "{shape:?}");
+    }
+
+    #[test]
+    fn a_turn_that_falls_short_at_full_length_still_finds_a_shorter_reach() {
+        // 与上例同样的两个折点，两端远处的方向改变后，全长每端 4.29 m 只有 5.90 m。中间一段
+        // 上每端约 2.61 m 就达到 6 m，不能因全长达不到就交给改选。
+        let network = one_maneuver(
+            "highway.secondary",
+            [
+                "-30.10,1.10 -5.10,-0.40 -3.00,0 -2,0",
+                "-2,0 -1,0.3 -0.3,1 0,2",
+                "0,2 0,3.00 0.40,5.10 -1.10,30.10",
+            ],
+            "-8,-3 3,-3 3,9 -8,9",
+            "",
+        );
+        let (_, shape, occupied, _) = plan_occupying(&network, false);
+        assert!(occupied.iter().all(|&metres| metres < 2.7), "{occupied:?}");
+        assert!(shape.min_radius_m >= TARGET_RADIUS_METERS, "{shape:?}");
+    }
+
+    #[test]
+    fn a_station_pair_keeps_the_turn_of_any_step_that_reaches_the_target() {
+        // 约 10° 的转弯，入口留在停止线上。两端都不占用时，名义 4 至 4.5 m 一级实测 5.84 m，
+        // 名义 3.5 至 4 m 一级的弯道短，测量窗口含有直行段，实测 6.40 m。这组接点接着试其后
+        // 各级，整个路口重算时得到同一条，不必占用出口。
+        let network = one_maneuver(
+            "highway.secondary",
+            [
+                "-45.4,0 -20.4,0",
+                "-20.4,0 -13.2,1.2",
+                "-13.2,1.2 88.8,19.2",
+            ],
+            "-24,-4 -9,-4 -9,6 -24,6",
+            "",
+        );
+        let (_, shape, occupied, _) = plan_occupying(&network, true);
+        assert_eq!(occupied, [0.0; 2]);
         assert!(shape.min_radius_m >= TARGET_RADIUS_METERS, "{shape:?}");
     }
 
