@@ -592,10 +592,10 @@ mod tests {
     /// 外仓 action、固定到提交 SHA 的 reusable workflow 与 Docker 镜像不涉及当前
     /// 提交里的文件，返回 `None`。判不了的返回错误：值不是单行字面量（块标量、
     /// 锚点、别名、标签、集合、表达式；带引号的值没有在这一行里用同一个引号成对
-    /// 闭合）、本地引用不在 workflow 或 composite action 目录下、本地引用带了
-    /// `@ref`、同仓 reusable workflow 用了可变引用。`same_repo` 是本仓库的
-    /// `owner/repo`，比较不分大小写；取不到时为 `None`，此时任何
-    /// `owner/repo/.github/workflows/…@可变引用` 都按可能是同仓处理。
+    /// 闭合；带转义的双引号字面量）、本地引用不在 workflow 或 composite action
+    /// 目录下、本地引用带了 `@ref`、同仓 reusable workflow 用了可变引用。
+    /// `same_repo` 是本仓库的 `owner/repo`，比较不分大小写；取不到时为 `None`，
+    /// 此时任何 `owner/repo/.github/workflows/…@可变引用` 都按可能是同仓处理。
     fn reference(raw: &str, same_repo: Option<&str>) -> Result<Option<Local>, String> {
         let value = literal(raw)?;
         if value.is_empty()
@@ -638,7 +638,9 @@ mod tests {
 
     /// `uses:` 冒号后面的字面量：去掉行尾注释与成对的引号。带引号的值必须在这
     /// 一行里用同一个引号成对闭合，闭合之后只能是空白或注释；值换到了下一行、
-    /// 两个引号不一样、引号里还有引号，按行都读不出完整的路径，报错。
+    /// 两个引号不一样、引号里还有引号，按行都读不出完整的路径，报错。双引号里
+    /// 的反斜杠是转义（`"\x2e/…"`、`"./…\u002d…"`、`"…\u0040v4"`），解码后才是它指向
+    /// 的地方，按行读不出来，同样报错；单引号与不加引号时反斜杠就是字面量。
     fn literal(raw: &str) -> Result<&str, String> {
         let raw = raw.trim();
         let Some(quote @ ('\'' | '"')) = raw.chars().next() else {
@@ -656,6 +658,11 @@ mod tests {
         if !(tail.is_empty() || tail.starts_with('#')) {
             return Err(unclosed());
         }
+        if quote == '"' && inner.contains('\\') {
+            return Err(format!(
+                "`uses:` 的值 `{raw}` 是带转义的双引号字面量，解码后才是它指向的地方，按行读不出"
+            ));
+        }
         Ok(inner)
     }
 
@@ -669,6 +676,8 @@ mod tests {
     /// - 键是带转义的双引号字面量（`"\u0075ses":`）或别名（`*key: …`、
     ///   `? *key`）：YAML 解码后它可能是 `uses`，词面上找不到这个词；
     /// - 带引号的值没有在这一行里成对闭合：值换到了下一行、两个引号不一样；
+    /// - 值是带转义的双引号字面量（`"\x2e/.github/actions/x"`、`"./x\u002dy"`）：
+    ///   解码后可能是本地引用，按行读到的是转义前的样子；
     /// - 带前导斜杠的动作或 workflow 文件路径（`./…`、`$/…`、
     ///   `owner/repo/.github/workflows/…`）出现在别的行上：别名当键、值换到了
     ///   下一行、脚本里的路径。
@@ -1211,11 +1220,51 @@ mod tests {
                 same,
                 "成对闭合",
             ),
+            // 带转义的双引号字面量：YAML 解码后才是真正的引用，按行读到的是转义
+            // 前的样子——`"\x2e/…"` 词面上不以 `./` 开头，曾被当成非本地跳过。
+            (
+                "\"\\x2e/.github/actions/setup-rust\"".to_owned(),
+                same,
+                "带转义的双引号字面量",
+            ),
+            (
+                "\"./.github/actions/setup\\u002drust\"".to_owned(),
+                same,
+                "带转义的双引号字面量",
+            ),
+            (
+                "\"actions/checkout\\u0040v4\"".to_owned(),
+                same,
+                "带转义的双引号字面量",
+            ),
+            (
+                "\"\\u002e/.github/workflows/x.yml\"".to_owned(),
+                same,
+                "带转义的双引号字面量",
+            ),
         ];
         for (value, slug, expected) in rejected {
             let error = reference(&value, slug).err().unwrap_or_default();
             assert!(error.contains(expected), "{value}：{error}");
         }
+        // 同形的通过用例：单引号与不加引号时反斜杠就是字面量，读出来什么就是什么
+        // （落点存不存在由调用闭包另行核对）；双引号里没有转义的照常读出。
+        assert_eq!(
+            reference("'./.github/actions/setup\\u002drust'", same),
+            Ok(Some(Local::Action(
+                ".github/actions/setup\\u002drust".to_owned()
+            )))
+        );
+        assert_eq!(
+            reference("./.github/actions/setup\\u002drust", same),
+            Ok(Some(Local::Action(
+                ".github/actions/setup\\u002drust".to_owned()
+            )))
+        );
+        assert_eq!(
+            reference("\"./.github/actions/setup-rust\"", same),
+            Ok(Some(Local::Action(".github/actions/setup-rust".to_owned())))
+        );
         // 同形的通过用例：别的仓库的可变引用与本仓库无关，不报错。
         assert_eq!(
             reference("octo-org/another-repo/.github/workflows/x.yml@main", same),
@@ -1343,6 +1392,11 @@ mod tests {
             .unwrap(),
             Vec::<Local>::new()
         );
+        // 同形的通过用例：双引号里没有转义的照常读出落点。
+        assert_eq!(
+            local_uses("        uses: \"./.github/actions/setup-rust\"\n", same).unwrap(),
+            [setup_rust()]
+        );
         // 认不出的写法一律报错，哪怕引用的目标本身在覆盖范围内。
         let rejected = [
             (
@@ -1378,6 +1432,16 @@ mod tests {
             (
                 "        uses: |-\n          ./.github/actions/setup-rust\n",
                 "|-",
+            ),
+            // 值是带转义的双引号字面量：YAML 解码后就是上面的本地引用，按行读到
+            // 的却是转义前的样子，曾因此被当成非本地跳过。
+            (
+                "        uses: \"\\x2e/.github/actions/setup-rust\"\n",
+                "带转义的双引号字面量",
+            ),
+            (
+                "        uses: \"./.github/actions/setup\\u002drust\"\n",
+                "带转义的双引号字面量",
             ),
         ];
         for (text, expected) in rejected {
