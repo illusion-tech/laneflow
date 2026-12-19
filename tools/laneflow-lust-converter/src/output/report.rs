@@ -79,7 +79,7 @@ impl From<ConnectionShape> for ConnectionRecord {
         Self {
             min_radius_mm: (shape.min_radius_m < 1_000.0)
                 .then_some((shape.min_radius_m * 1_000.0) as u32),
-            weave_millidegrees: (shape.weave_rad.to_degrees() * 1_000.0 - 1e-6).ceil() as u32,
+            weave_millidegrees: shape.weave_millidegrees(),
             taper_length_mm: None,
         }
     }
