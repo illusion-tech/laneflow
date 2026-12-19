@@ -11,8 +11,9 @@
 //!   步骤标题里的 action 提交号、日志里生效的配置内容。
 //! - runner、CLI bundle 与查询包：job 日志开头的镜像与版本、CodeQL CLI 版本、
 //!   action 版本、`Recording pack reference` 行里的查询包版本。
-//! - 代码扫描分析按引用取（PR 是 `refs/pull/<号>/merge`，合并组是组分支），再核对
-//!   它挂在检出的提交上。
+//! - 代码扫描分析按引用分页取全（PR 是 `refs/pull/<号>/merge`，合并组是组分支），再
+//!   绑到挂在检出的提交上、类别相同、又是这个 job 的时间窗里上传的那一条。同一个
+//!   提交的上传只留最新一次，旧 attempt 的被重跑顶替后就绑不到，结果不比。
 //!
 //! 比较时两侧的运行各要是谁的：PR 合并后运行清单里不再带 PR 号，头提交上也可能有
 //! 别的 PR 的运行，PR 一侧的归属只认 job 日志里检出命令拉的 `refs/pull/<号>/merge`；
@@ -20,7 +21,7 @@
 //!
 //! 两侧同树时分析方式仍有两处不同：PR 事件上多做一步按 diff 的分析（它还会往生效
 //! 配置里追加一段过滤），合并组上算了基线。回执把它们记成字段并单列，不并进
-//! 「一致」；比较配置内容时也不算那段追加的过滤。
+//! 「一致」；比较配置内容时只去掉日志写明做了这一阶段、又正好追加在末尾的那段。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -309,15 +310,25 @@ pub(crate) struct Mode {
     pub(crate) baseline: Baseline,
 }
 
-/// 代码扫描里这次分析留下的记录。
+/// 出这次分析的工具。skip 分支上传的空 SARIF 不带版本，接口给的是空。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) struct Tool {
+    pub(crate) name: String,
+    pub(crate) version: Option<String>,
+}
+
+/// 代码扫描里这次分析留下的记录：挂在检出的提交上、这个 job 的时间窗里上传的那一条。
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) struct ScanRecord {
+    pub(crate) id: u64,
     pub(crate) commit_sha: String,
     pub(crate) category: String,
     pub(crate) results_count: Option<u64>,
     pub(crate) rules_count: Option<u64>,
-    pub(crate) tool: String,
+    pub(crate) tool: Tool,
+    pub(crate) created_at: String,
 }
 
 /// 一个语言的一份回执：能证明「这个提交的这棵树上做过一次这样的分析」的事实。
@@ -347,8 +358,12 @@ pub(crate) struct Receipt {
     /// 加载的查询集合的摘要：路径去掉工具缓存目录前缀，排序去重后逐行。
     pub(crate) queries_digest: String,
     pub(crate) mode: Mode,
-    /// 查不到不等于没上传：合并组的组分支合并后删除，分析也会过期。
+    /// 代码扫描里绑到这次 job 的那条记录。查不到不等于没上传：合并组的组分支合并后
+    /// 删除，分析也会过期；重跑会顶替旧的上传。绑不到时留空，结果对照不比，原因
+    /// 写在 `code_scanning_note`。
     pub(crate) code_scanning: Option<ScanRecord>,
+    #[serde(default)]
+    pub(crate) code_scanning_note: Option<String>,
 }
 
 impl Receipt {
@@ -413,8 +428,8 @@ impl Receipt {
         );
         note(
             "配置内容",
-            brief(&digest(&without_diff_filter(&self.config))),
-            brief(&digest(&without_diff_filter(&other.config))),
+            brief(&digest(comparable_config(self))),
+            brief(&digest(comparable_config(other))),
         );
         note(
             "CodeQL CLI",
@@ -458,25 +473,23 @@ fn brief(text: &str) -> String {
     text.chars().take(12).collect()
 }
 
-/// 按 diff 的分析阶段会往生效配置里追加的这一段过滤：PR 一侧有，合并组一侧没有。
+/// 按 diff 的分析阶段会往生效配置末尾追加的这一段过滤：PR 一侧有，合并组一侧没有。
 /// 它属于分析方式，已单列，比较配置内容时不算。
 const DIFF_INFORMED_FILTER: &str =
     "query-filters:\n  - exclude:\n      tags: exclude-from-incremental";
 
-/// 逐行去掉与那段过滤相同的行，其余原样保留。没有配置时 action 打印的是 `{}`；
-/// 去掉过滤后什么都不剩（PR 一侧没有配置文件时就是这样）与它是一回事，都按空算。
-fn without_diff_filter(config: &str) -> String {
-    let filter = DIFF_INFORMED_FILTER.lines().collect::<Vec<_>>();
-    let kept = config
-        .lines()
-        .filter(|line| !filter.contains(line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if kept.trim() == "{}" {
-        String::new()
-    } else {
-        kept
+/// 配置内容拿来比较时的样子。没有配置时 action 打印的是 `{}`，按空算。那段追加的
+/// 过滤只在日志写明做了按 diff 的分析、配置又正好以它结尾时去掉；别处出现的相同
+/// 行、没做这一阶段却带着的，都是配置自己的内容，原样参与比较。
+fn comparable_config(receipt: &Receipt) -> &str {
+    let config = receipt.config.trim_end();
+    if config.trim() == "{}" {
+        return "";
     }
+    let appended = matches!(receipt.mode.diff_informed, DiffInformed::Ranges { .. })
+        .then(|| config.strip_suffix(DIFF_INFORMED_FILTER))
+        .flatten();
+    appended.map_or(config, |rest| rest.strip_suffix('\n').unwrap_or(rest))
 }
 
 fn packs_text(packs: &[Pack]) -> String {
@@ -607,20 +620,35 @@ pub(crate) struct LanguageVerdict {
     pub(crate) missing: Option<Missing>,
 }
 
+/// 两侧的代码扫描记录都在时的结果对照。它不是回执的差异，是同树两侧分析方式的
+/// 差别落在结果上的样子。
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Same,
+    Different(String),
+    /// 至少一侧的结果数或规则数读不到：读不到不等于一致，比不了就不比。
+    Unknown,
+}
+
 impl LanguageVerdict {
-    /// 两侧的代码扫描记录都在时的结果对照：结果数或规则数不同才报。它不是回执的
-    /// 差异，是同树两侧分析方式的差别落在结果上的样子。
-    fn outcome_difference(&self) -> Option<String> {
+    fn outcome(&self) -> Option<Outcome> {
         let (pull, group) = (self.pull_scanning.as_ref()?, self.group_scanning.as_ref()?);
-        (pull.results_count != group.results_count || pull.rules_count != group.rules_count).then(
-            || {
-                format!(
-                    "代码扫描结果：PR {}，合并组 {}",
-                    results_text(pull),
-                    results_text(group)
-                )
-            },
-        )
+        let (Some(pull_results), Some(group_results)) = (pull.results_count, group.results_count)
+        else {
+            return Some(Outcome::Unknown);
+        };
+        let (Some(pull_rules), Some(group_rules)) = (pull.rules_count, group.rules_count) else {
+            return Some(Outcome::Unknown);
+        };
+        if pull_results == group_results && pull_rules == group_rules {
+            Some(Outcome::Same)
+        } else {
+            Some(Outcome::Different(format!(
+                "代码扫描结果：PR {}，合并组 {}",
+                results_text(pull),
+                results_text(group)
+            )))
+        }
     }
 }
 
@@ -693,8 +721,14 @@ impl Comparison {
             for difference in &language.mode_differences {
                 lines.push(format!("  - 分析方式不同：{difference}"));
             }
-            if let Some(outcome) = language.outcome_difference() {
-                lines.push(format!("  - 结果不同：{outcome}"));
+            match language.outcome() {
+                Some(Outcome::Different(outcome)) => {
+                    lines.push(format!("  - 结果不同：{outcome}"));
+                }
+                Some(Outcome::Unknown) => {
+                    lines.push("  - 结果对照：有一侧的结果数或规则数读不出，比不了".to_owned())
+                }
+                Some(Outcome::Same) | None => {}
             }
         }
         lines.join("\n")
@@ -1009,6 +1043,10 @@ struct Job {
     name: String,
     conclusion: Option<String>,
     steps: Vec<Step>,
+    /// 这个 job 的时间窗，结果的上传落在里面。接口给的是同一格式的 UTC 时间，
+    /// 字典序就是时间先后。
+    started_at: Option<String>,
+    completed_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1031,18 +1069,13 @@ struct Tree {
 /// 回执要用的。
 #[derive(Deserialize)]
 struct Scan {
+    id: u64,
     commit_sha: String,
     category: String,
     results_count: Option<u64>,
     rules_count: Option<u64>,
     tool: Tool,
     created_at: String,
-}
-
-#[derive(Deserialize)]
-struct Tool {
-    name: String,
-    version: String,
 }
 
 fn fetch_run(github: &Github<'_>, id: u64) -> Result<Run, String> {
@@ -1073,7 +1106,8 @@ fn analyse_run(
         .collect())
 }
 
-/// 代码扫描里这次分析的状态：按引用取全部分析，再按检出的提交与类别筛。
+/// 代码扫描里这次分析的状态：按引用取全部分析，按检出的提交与类别筛，再绑到这个
+/// job 的时间窗里上传的那一条。
 enum ScanState {
     Recorded(ScanRecord),
     /// 这个引用下一份分析都没有（或取不到引用）：查不到不等于没上传。
@@ -1082,6 +1116,16 @@ enum ScanState {
     Elsewhere,
     /// 挂在检出的提交上，却一条规则都没有：空的 SARIF 不是分析证据。
     Empty,
+    /// 挂在检出提交上的记录不是这个 job 时间窗里上传的。同一个提交、类别、引用
+    /// 只留最新一次上传，重跑会顶替旧的那次：借不到自己那次，结果不可比。
+    Replaced {
+        created_at: String,
+        window: String,
+    },
+    /// 时间窗里落在检出提交上的不止一条，分不清是哪一条。
+    Ambiguous(usize),
+    /// 读不到这个 job 的时间窗，没法确认是哪一次上传。
+    NoWindow,
 }
 
 /// 一个 `Analyze (<语言>)` job 的分析。日志只取一次：`expected_pull` 给了时先看它
@@ -1158,23 +1202,41 @@ fn analyse_job(github: &Github<'_>, run: &Run, job: &Job, expected_pull: Option<
     let Some(source_tree) = tree_of(github, &facts.checkout_commit) else {
         return not_real(format!("取不到检出提交 {} 的源码树", facts.checkout_commit));
     };
-    let code_scanning = match scan_state(github, run, &facts) {
-        Ok(state) => state,
+    let scan_ref = scan_ref(run, &facts).unwrap_or_else(|| "（取不到引用）".to_owned());
+    let (code_scanning, code_scanning_note) = match scan_state(github, run, &facts, job) {
+        Ok(state) => match state {
+            ScanState::Recorded(record) => (Some(record), None),
+            ScanState::Absent => (
+                None,
+                Some(format!("代码扫描的 {scan_ref} 下一份分析都没有")),
+            ),
+            ScanState::Elsewhere => {
+                return not_real(format!(
+                    "代码扫描的 {scan_ref} 下没有挂在检出提交 {} 上的分析",
+                    facts.checkout_commit
+                ));
+            }
+            ScanState::Empty => {
+                return not_real("代码扫描里这次分析一条规则都没有，是空的 SARIF".to_owned());
+            }
+            ScanState::Replaced { created_at, window } => (
+                None,
+                Some(format!(
+                    "挂在检出提交上的记录创建于 {created_at}，不在这个 job 的时间窗（{window}）里，是另一次上传的"
+                )),
+            ),
+            ScanState::Ambiguous(count) => (
+                None,
+                Some(format!(
+                    "这个 job 的时间窗里有 {count} 条挂在检出提交上的记录，分不清是哪一条"
+                )),
+            ),
+            ScanState::NoWindow => (
+                None,
+                Some("读不到这个 job 的时间窗，确认不了是哪一次上传".to_owned()),
+            ),
+        },
         Err(reason) => return not_real(reason),
-    };
-    let code_scanning = match code_scanning {
-        ScanState::Recorded(record) => Some(record),
-        ScanState::Absent => None,
-        ScanState::Elsewhere => {
-            return not_real(format!(
-                "代码扫描的 {} 下没有挂在检出提交 {} 上的分析",
-                scan_ref(run, &facts).as_deref().unwrap_or("（取不到引用）"),
-                facts.checkout_commit
-            ));
-        }
-        ScanState::Empty => {
-            return not_real("代码扫描里这次分析一条规则都没有，是空的 SARIF".to_owned());
-        }
     };
     Analysis::Real {
         receipt: Receipt {
@@ -1204,6 +1266,7 @@ fn analyse_job(github: &Github<'_>, run: &Run, job: &Job, expected_pull: Option<
                 baseline: facts.baseline,
             },
             code_scanning,
+            code_scanning_note,
         },
     }
 }
@@ -1228,15 +1291,53 @@ fn scan_ref(run: &Run, facts: &JobFacts) -> Option<String> {
     }
 }
 
-fn scan_state(github: &Github<'_>, run: &Run, facts: &JobFacts) -> Result<ScanState, String> {
+/// 一个引用下的代码扫描分析，分页取全：接口新的在前、每页最多 100 条，取到不满
+/// 一页为止。只看第一页时，这个引用下后来的记录一多，挂在这次提交上的那条就落到
+/// 后面去了。
+fn all_scans(github: &Github<'_>, scan_ref: &str) -> Result<Vec<Scan>, String> {
+    const PER_PAGE: usize = 100;
+    const MAX_PAGES: usize = 100;
+    let mut scans = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let batch: Vec<Scan> = github.json(
+            &format!("code-scanning/analyses?ref={scan_ref}&per_page={PER_PAGE}&page={page}"),
+            "代码扫描分析",
+        )?;
+        let full = batch.len() == PER_PAGE;
+        scans.extend(batch);
+        if !full {
+            return Ok(scans);
+        }
+    }
+    Err(format!(
+        "代码扫描的 {scan_ref} 下超过 {} 条分析，取不全",
+        PER_PAGE * MAX_PAGES
+    ))
+}
+
+/// 这个 job 的时间窗，写成接口给的原样时间。
+fn window(job: &Job) -> Option<(String, String)> {
+    Some((job.started_at.clone()?, job.completed_at.clone()?))
+}
+
+/// 接口给的时间取到秒（`YYYY-MM-DDTHH:MM:SS`）：后面带不带小数秒，都能按字典序
+/// 比先后。
+fn to_the_second(time: &str) -> &str {
+    time.get(..19).unwrap_or(time)
+}
+
+fn scan_state(
+    github: &Github<'_>,
+    run: &Run,
+    facts: &JobFacts,
+    job: &Job,
+) -> Result<ScanState, String> {
     let Some(scan_ref) = scan_ref(run, facts) else {
         return Ok(ScanState::Absent);
     };
-    // 接口的 `language` 过滤实测不生效，按类别在本地筛。
-    let scans: Vec<Scan> = github.json(
-        &format!("code-scanning/analyses?ref={scan_ref}&per_page=100"),
-        "代码扫描分析",
-    )?;
+    let scans = all_scans(github, &scan_ref)?;
+    // 接口的 `language` 过滤实测不生效，按类别在本地筛。同一个提交上另一种语言的
+    // 记录会落进这个 job 的时间窗（两个 job 并行），所以类别和时间窗都要对上。
     let mut mine: Vec<&Scan> = scans
         .iter()
         .filter(|scan| {
@@ -1244,22 +1345,45 @@ fn scan_state(github: &Github<'_>, run: &Run, facts: &JobFacts) -> Result<ScanSt
         })
         .collect();
     mine.sort_by(|left, right| right.created_at.cmp(&left.created_at));
-    let Some(scan) = mine.first() else {
+    let Some(newest) = mine.first() else {
         return Ok(if scans.is_empty() {
             ScanState::Absent
         } else {
             ScanState::Elsewhere
         });
     };
+    let Some((start, end)) = window(job) else {
+        return Ok(ScanState::NoWindow);
+    };
+    let inside: Vec<&Scan> = mine
+        .iter()
+        .copied()
+        .filter(|scan| {
+            to_the_second(&scan.created_at) >= to_the_second(&start)
+                && to_the_second(&scan.created_at) <= to_the_second(&end)
+        })
+        .collect();
+    let [scan] = inside.as_slice() else {
+        return Ok(if inside.is_empty() {
+            ScanState::Replaced {
+                created_at: newest.created_at.clone(),
+                window: format!("{start} 到 {end}"),
+            }
+        } else {
+            ScanState::Ambiguous(inside.len())
+        });
+    };
     if scan.rules_count == Some(0) {
         return Ok(ScanState::Empty);
     }
     Ok(ScanState::Recorded(ScanRecord {
+        id: scan.id,
         commit_sha: scan.commit_sha.clone(),
         category: scan.category.clone(),
         results_count: scan.results_count,
         rules_count: scan.rules_count,
-        tool: format!("{}@{}", scan.tool.name, scan.tool.version),
+        tool: scan.tool.clone(),
+        created_at: scan.created_at.clone(),
     }))
 }
 
@@ -1702,10 +1826,11 @@ pub(crate) struct Summary {
     /// 同树但回执有差异时，差在哪些字段上（按字段计数，一个语言可以差多项）。
     pub(crate) difference_fields: BTreeMap<String, usize>,
     /// 同树的语言里两侧代码扫描记录都在的有多少，其中结果数与规则数一致、
-    /// 不一致各多少。
+    /// 不一致、有一侧读不出各多少。
     pub(crate) results_compared: usize,
     pub(crate) results_same: usize,
     pub(crate) results_differ: usize,
+    pub(crate) results_unknown: usize,
 }
 
 pub(crate) fn summarize(text: &str) -> Result<Summary, String> {
@@ -1762,12 +1887,12 @@ pub(crate) fn summarize(text: &str) -> Result<Summary, String> {
                             .entry(field.to_owned())
                             .or_default() += 1;
                     }
-                    if language.pull_scanning.is_some() && language.group_scanning.is_some() {
+                    if let Some(outcome) = language.outcome() {
                         summary.results_compared += 1;
-                        if language.outcome_difference().is_some() {
-                            summary.results_differ += 1;
-                        } else {
-                            summary.results_same += 1;
+                        match outcome {
+                            Outcome::Same => summary.results_same += 1,
+                            Outcome::Different(_) => summary.results_differ += 1,
+                            Outcome::Unknown => summary.results_unknown += 1,
                         }
                     }
                 }
@@ -1834,8 +1959,8 @@ impl Summary {
         ));
         if self.results_compared > 0 {
             lines.push(format!(
-                "两侧代码扫描记录都在的同树语言 {} 个：结果一致 {}，不一致 {}。",
-                self.results_compared, self.results_same, self.results_differ
+                "两侧代码扫描记录都在的同树语言 {} 个：结果一致 {}，不一致 {}，计数读不出 {}。",
+                self.results_compared, self.results_same, self.results_differ, self.results_unknown
             ));
         }
         if !self.difference_fields.is_empty() {
@@ -2361,12 +2486,27 @@ mod tests {
     }
 
     const JOB: u64 = 12;
+    /// 夹具里 job 的默认时间窗，包住夹具里所有真实记录的创建时间。
+    const JOB_START: &str = "2026-12-18T21:03:18Z";
+    const JOB_END: &str = "2026-12-18T21:40:00Z";
 
     fn job_doc(
         id: u64,
         name: &str,
         conclusion: Option<&str>,
         steps: &[(String, String)],
+    ) -> String {
+        job_doc_between(id, name, conclusion, steps, Some(JOB_START), Some(JOB_END))
+    }
+
+    /// `started_at` 给 `None` 时文档里不带时间窗。
+    fn job_doc_between(
+        id: u64,
+        name: &str,
+        conclusion: Option<&str>,
+        steps: &[(String, String)],
+        started_at: Option<&str>,
+        completed_at: Option<&str>,
     ) -> String {
         let steps = steps
             .iter()
@@ -2377,7 +2517,15 @@ mod tests {
             Some(conclusion) => format!("\"{conclusion}\""),
             None => "null".to_owned(),
         };
-        format!(r#"{{"id":{id},"name":"{name}","conclusion":{conclusion},"steps":[{steps}]}}"#)
+        let field = |name: &str, value: Option<&str>| match value {
+            Some(value) => format!(r#","{name}":"{value}""#),
+            None => String::new(),
+        };
+        format!(
+            r#"{{"id":{id},"name":"{name}","conclusion":{conclusion},"steps":[{steps}]{}{}}}"#,
+            field("started_at", started_at),
+            field("completed_at", completed_at)
+        )
     }
 
     fn jobs_doc(jobs: &[String]) -> String {
@@ -2395,8 +2543,8 @@ mod tests {
 
     const JOBS: &str = "actions/runs/50387765505/attempts/1/jobs?per_page=100";
     const LOG: &str = "actions/jobs/12/logs";
-    const SCANS_PULL: &str = "code-scanning/analyses?ref=refs/pull/1798/merge&per_page=100";
-    const SCANS_GROUP: &str = "code-scanning/analyses?ref=refs/heads/gh-readonly-queue/main/pr-1798-3949564069dfab896ab63a414db4aa2684426291&per_page=100";
+    const SCANS_PULL: &str = "code-scanning/analyses?ref=refs/pull/1798/merge&per_page=100&page=1";
+    const SCANS_GROUP: &str = "code-scanning/analyses?ref=refs/heads/gh-readonly-queue/main/pr-1798-3949564069dfab896ab63a414db4aa2684426291&per_page=100&page=1";
 
     fn run_doc(id: u64, event: &str, head_branch: &str, created_at: &str) -> String {
         format!(
@@ -2412,13 +2560,21 @@ mod tests {
     const COMMIT_GROUP: &str = "git/commits/3949564069dfab896ab63a414db4aa2684426291";
 
     /// 一条代码扫描分析记录。
-    fn scan_doc(commit: &str, category: &str, rules: u64, results: u64, created: &str) -> String {
+    fn scan_doc(
+        id: u64,
+        commit: &str,
+        category: &str,
+        rules: u64,
+        results: u64,
+        created: &str,
+    ) -> String {
         format!(
             concat!(
-                r#"{{"commit_sha":"{commit}","category":"{category}","results_count":{results},"#,
+                r#"{{"id":{id},"commit_sha":"{commit}","category":"{category}","results_count":{results},"#,
                 r#""rules_count":{rules},"created_at":"{created}","#,
                 r#""tool":{{"name":"CodeQL","version":"2.27.7"}}}}"#
             ),
+            id = id,
             commit = commit,
             category = category,
             rules = rules,
@@ -2433,13 +2589,14 @@ mod tests {
         format!(
             "[{},{}]",
             scan_doc(
+                1,
                 "0000000000000000000000000000000000000000",
                 "/language:rust",
                 27,
                 0,
                 "2026-12-18T20:00:00Z"
             ),
-            scan_doc(commit, category, rules, results, "2026-12-18T21:11:59Z")
+            scan_doc(2, commit, category, rules, results, "2026-12-18T21:11:59Z")
         )
     }
 
@@ -2479,9 +2636,9 @@ mod tests {
         ]
     }
 
-    fn analyse(
+    fn analyse<P: AsRef<str>>(
         event: &str,
-        responses: Vec<(&str, Result<String, String>)>,
+        responses: Vec<(P, Result<String, String>)>,
     ) -> (Vec<Analysis>, Canned) {
         let canned = Canned::new(responses);
         let analyses = analyse_run(
@@ -2957,7 +3114,7 @@ mod tests {
                 "{label}：{analyses:?}"
             );
         }
-        // 这个引用下一份分析都没有：查不到不等于没上传，回执照出，记录留空。
+        // 这个引用下一份分析都没有：查不到不等于没上传，回执照出，记录留空并写明原因。
         let mut responses = good.clone();
         responses[4] = (SCANS_PULL, Ok("[]".to_owned()));
         let (analyses, _) = analyse("pull_request", responses);
@@ -2965,28 +3122,260 @@ mod tests {
             panic!("{analyses:?}");
         };
         assert_eq!(receipt.code_scanning, None);
+        assert_eq!(
+            receipt.code_scanning_note.as_deref(),
+            Some("代码扫描的 refs/pull/1798/merge 下一份分析都没有")
+        );
+    }
+
+    /// 一次真实分析的应答：job 文档换成 `job`，代码扫描按页给。
+    fn with_scans(job: String, pages: &[(usize, &str)]) -> Vec<(String, Result<String, String>)> {
+        let mut responses = vec![
+            (JOBS.to_owned(), Ok(jobs_doc(&[job]))),
+            (LOG.to_owned(), Ok(stamp(&pull_log()))),
+            (
+                COMMIT_PULL.to_owned(),
+                Ok(format!(
+                    r#"{{"sha":"{CHECKOUT}","tree":{{"sha":"{TREE}"}}}}"#
+                )),
+            ),
+        ];
+        for (page, body) in pages {
+            responses.push((
+                format!("code-scanning/analyses?ref={PULL_REF}&per_page=100&page={page}"),
+                Ok((*body).to_owned()),
+            ));
+        }
+        responses
+    }
+
+    /// 一次成功执行的 rust job 的文档。
+    fn real_job_doc() -> String {
+        job_doc(
+            JOB,
+            "Analyze (rust)",
+            Some("success"),
+            &steps_with(&[], &[]),
+        )
+    }
+
+    fn scan_of(responses: Vec<(String, Result<String, String>)>) -> Receipt {
+        let (analyses, _) = analyse("pull_request", responses);
+        let Analysis::Real { receipt } = &analyses[0] else {
+            panic!("应当有回执：{analyses:?}");
+        };
+        receipt.clone()
     }
 
     #[test]
-    fn only_the_filter_the_diff_informed_stage_appends_is_left_out_of_the_config() {
-        // 那三行出现在哪里都去掉，其余的行原样保留。
-        assert_eq!(without_diff_filter("name: a"), "name: a");
-        assert_eq!(
-            without_diff_filter(&format!("name: a\n{DIFF_INFORMED_FILTER}\npaths: x")),
-            "name: a\npaths: x"
+    fn a_scan_record_is_bound_to_this_job_by_category_and_time_window() {
+        let record = |id: u64, category: &str, created: &str| {
+            scan_doc(id, CHECKOUT, category, 27, 0, created)
+        };
+        // 同一个提交上：actions 的记录也落在这个 job 的时间窗里（两个 job 并行），
+        // 上一次重跑留下的记录比窗口早，这次 job 自己的那条在窗口里——只认最后一条。
+        let scans = format!(
+            "[{},{},{}]",
+            record(10, "/language:actions", "2026-12-18T21:03:54Z"),
+            record(11, "/language:rust", "2026-12-18T20:11:59Z"),
+            record(12, "/language:rust", "2026-12-18T21:11:59Z")
         );
-        // 与那三行不逐字相同的行照留：只在一侧出现时，留下的行会让配置内容的
-        // 差异现形，不会被当成追加的过滤吞掉。
-        let indented = DIFF_INFORMED_FILTER.replace("      tags", "        tags");
+        let receipt = scan_of(with_scans(real_job_doc(), &[(1, &scans)]));
         assert_eq!(
-            without_diff_filter(&indented),
-            "        tags: exclude-from-incremental"
+            receipt.code_scanning,
+            Some(ScanRecord {
+                id: 12,
+                commit_sha: CHECKOUT.to_owned(),
+                category: "/language:rust".to_owned(),
+                results_count: Some(0),
+                rules_count: Some(27),
+                tool: Tool {
+                    name: "CodeQL".to_owned(),
+                    version: Some("2.27.7".to_owned()),
+                },
+                created_at: "2026-12-18T21:11:59Z".to_owned(),
+            })
         );
-        let own = DIFF_INFORMED_FILTER.replace("exclude-from-incremental", "my-own-tag");
-        assert_eq!(without_diff_filter(&own), "      tags: my-own-tag");
-        // 没有配置时 action 打印 `{}`；PR 一侧没有配置文件时生效配置只剩追加的过滤。
-        assert_eq!(without_diff_filter("{}"), "");
-        assert_eq!(without_diff_filter(DIFF_INFORMED_FILTER), "");
+        assert_eq!(receipt.code_scanning_note, None);
+        // 查旧 attempt 时它的上传已经被重跑顶替：只剩窗口之前的那条，不借，结果不可比。
+        let older = job_doc_between(
+            JOB,
+            "Analyze (rust)",
+            Some("success"),
+            &steps_with(&[], &[]),
+            Some("2026-12-18T19:00:00Z"),
+            Some("2026-12-18T19:20:00Z"),
+        );
+        let only_old = format!("[{}]", record(11, "/language:rust", "2026-12-18T20:11:59Z"));
+        let receipt = scan_of(with_scans(older, &[(1, &only_old)]));
+        assert_eq!(receipt.code_scanning, None);
+        assert_eq!(
+            receipt.code_scanning_note.as_deref(),
+            Some(
+                "挂在检出提交上的记录创建于 2026-12-18T20:11:59Z，\
+                 不在这个 job 的时间窗（2026-12-18T19:00:00Z 到 2026-12-18T19:20:00Z）里，是另一次上传的"
+            )
+        );
+        // 窗口里有两条挂在检出提交上的：分不清，也不借。
+        let twice = format!(
+            "[{},{}]",
+            record(13, "/language:rust", "2026-12-18T21:11:59Z"),
+            record(12, "/language:rust", "2026-12-18T21:12:00Z")
+        );
+        let receipt = scan_of(with_scans(real_job_doc(), &[(1, &twice)]));
+        assert_eq!(receipt.code_scanning, None);
+        assert_eq!(
+            receipt.code_scanning_note.as_deref(),
+            Some("这个 job 的时间窗里有 2 条挂在检出提交上的记录，分不清是哪一条")
+        );
+        // 读不到 job 的时间窗：同样不借。
+        let no_window = job_doc_between(
+            JOB,
+            "Analyze (rust)",
+            Some("success"),
+            &steps_with(&[], &[]),
+            None,
+            None,
+        );
+        let own = format!("[{}]", record(12, "/language:rust", "2026-12-18T21:11:59Z"));
+        let receipt = scan_of(with_scans(no_window, &[(1, &own)]));
+        assert_eq!(receipt.code_scanning, None);
+        assert_eq!(
+            receipt.code_scanning_note.as_deref(),
+            Some("读不到这个 job 的时间窗，确认不了是哪一次上传")
+        );
+    }
+
+    #[test]
+    fn the_scan_history_is_read_to_the_last_page() {
+        // 第一页满 100 条，都挂在别的提交上；这次分析的那条在第二页。
+        let filler = (0..100)
+            .map(|at| {
+                scan_doc(
+                    1000 + at,
+                    OTHER_OID,
+                    "/language:rust",
+                    27,
+                    0,
+                    "2026-12-18T20:00:00Z",
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let mine = scan_doc(2, CHECKOUT, "/language:rust", 27, 0, "2026-12-18T21:11:59Z");
+        let first = format!("[{filler}]");
+        let second = format!(
+            "[{},{}]",
+            scan_doc(
+                1,
+                OTHER_OID,
+                "/language:rust",
+                27,
+                0,
+                "2026-12-18T20:00:00Z"
+            ),
+            mine
+        );
+        let (analyses, canned) = analyse(
+            "pull_request",
+            with_scans(real_job_doc(), &[(1, &first), (2, &second)]),
+        );
+        let Analysis::Real { receipt } = &analyses[0] else {
+            panic!("{analyses:?}");
+        };
+        assert_eq!(receipt.code_scanning.as_ref().map(|scan| scan.id), Some(2));
+        // 第二页不满一页就停，没有第三页。
+        let pages: Vec<String> = canned
+            .requested()
+            .into_iter()
+            .filter(|endpoint| endpoint.starts_with("code-scanning/"))
+            .collect();
+        assert_eq!(
+            pages,
+            [
+                "code-scanning/analyses?ref=refs/pull/1798/merge&per_page=100&page=1",
+                "code-scanning/analyses?ref=refs/pull/1798/merge&per_page=100&page=2",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_with_a_skip_record_that_has_no_tool_version_still_yields_the_receipt() {
+        // PR 先走了 skip 分支、后来才有源码改动：引用下留着不带版本的 skip 记录。
+        let skip = format!(
+            r#"{{"id":9,"commit_sha":"{OTHER_OID}","category":"/language:rust","results_count":0,"rules_count":0,"created_at":"2026-12-18T20:00:00Z","tool":{{"name":"CodeQL","guid":null,"version":null}}}}"#
+        );
+        let mine = scan_doc(2, CHECKOUT, "/language:rust", 27, 0, "2026-12-18T21:11:59Z");
+        let receipt = scan_of(with_scans(
+            real_job_doc(),
+            &[(1, &format!("[{skip},{mine}]"))],
+        ));
+        assert_eq!(
+            receipt.code_scanning.as_ref().map(|scan| scan.tool.clone()),
+            Some(Tool {
+                name: "CodeQL".to_owned(),
+                version: Some("2.27.7".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn only_the_filter_appended_by_the_diff_informed_stage_is_left_out_of_the_config() {
+        let pull = receipt("pull_request", &pull_log());
+        let group = receipt("merge_group", &group_log());
+        // 做了按 diff 的分析、配置正好以那段过滤结尾：去掉它，剩下的与合并组一侧相同。
+        assert!(pull.config.ends_with(DIFF_INFORMED_FILTER));
+        assert_eq!(comparable_config(&pull), comparable_config(&group));
+        assert_eq!(
+            comparable_config(&pull),
+            "name: LaneFlow CodeQL\npaths-ignore:\n  - '**/tests/**'\n  - '**/tests.rs'"
+        );
+        // 项目自己的过滤在追加的那段之前：去掉的只是末尾那一段，自己的原样保留。
+        let own = "query-filters:\n  - exclude:\n      tags: my-own-tag";
+        let with = |config: &str, base: &Receipt| Receipt {
+            config: config.to_owned(),
+            config_digest: digest(config),
+            ..base.clone()
+        };
+        assert_eq!(
+            comparable_config(&with(
+                &format!("name: a\n{own}\n{DIFF_INFORMED_FILTER}"),
+                &pull
+            )),
+            format!("name: a\n{own}")
+        );
+        // 自己的过滤两侧不同：去掉追加的那段之后差异还在，照常报出来。
+        let theirs = "query-filters:\n  - exclude:\n      tags: their-own-tag";
+        let differences = with(&format!("name: a\n{own}\n{DIFF_INFORMED_FILTER}"), &pull)
+            .binding_differences(&with(&format!("name: a\n{theirs}"), &group));
+        assert_eq!(differences.len(), 1, "{differences:?}");
+        assert!(differences[0].starts_with("配置内容："), "{differences:?}");
+        // 没做按 diff 的分析却带着这段过滤：是配置自己的内容，与不带它的一侧就是不同。
+        let mut log = pull_log();
+        replace_line(
+            &mut log,
+            "Computing PR diff ranges...",
+            "No precomputed diff ranges found; skipping diff-informed analysis stage.",
+        );
+        remove_line(&mut log, "Persisted 20 diff range(s) across 6 file(s).");
+        let carried = receipt("pull_request", &log);
+        assert_eq!(comparable_config(&carried), carried.config);
+        let differences = carried.binding_differences(&with("name: LaneFlow CodeQL", &group));
+        assert_eq!(differences.len(), 1, "{differences:?}");
+        assert!(differences[0].starts_with("配置内容："), "{differences:?}");
+        // 那段过滤不在末尾（后面还有别的内容）：认不出是追加的，整段保留。
+        let mid = with(&format!("name: a\n{DIFF_INFORMED_FILTER}\npaths: x"), &pull);
+        assert_eq!(comparable_config(&mid), mid.config);
+        // 只有一段追加的过滤与没有配置（action 打印 `{}`）是一回事。
+        assert_eq!(
+            with(DIFF_INFORMED_FILTER, &pull).binding_differences(&with("{}", &group)),
+            Vec::<String>::new()
+        );
+        // 合并组一侧没做按 diff 的分析，带着这三行不会被去掉。
+        assert_eq!(
+            comparable_config(&with(DIFF_INFORMED_FILTER, &group)),
+            DIFF_INFORMED_FILTER
+        );
     }
 
     // ----- 比较 ---------------------------------------------------------------
@@ -3003,26 +3392,30 @@ mod tests {
     fn receipts_are_compared_field_by_field() {
         let pull = receipt("pull_request", &pull_log());
         let group = receipt("merge_group", &group_log());
-        // 两侧绑定的事实完全相同：没有差异。
-        let same = Receipt {
+        // 把合并组的回执换成 PR 一侧的配置：它的日志写明没做按 diff 的分析，末尾那段
+        // 过滤就是配置自己的内容，不去掉，与去掉了追加段的 PR 一侧不一致。
+        let carried = Receipt {
             config: pull.config.clone(),
             config_digest: pull.config_digest.clone(),
             ..group.clone()
         };
-        assert_eq!(pull.binding_differences(&same), Vec::<String>::new());
-        assert!(!pull.mode_differences(&same).is_empty());
+        let differences = pull.binding_differences(&carried);
+        assert_eq!(differences.len(), 1, "{differences:?}");
+        assert!(differences[0].starts_with("配置内容："), "{differences:?}");
+        assert!(!pull.mode_differences(&carried).is_empty());
         // PR 一侧的生效配置多出按 diff 的分析阶段追加的那段过滤：原始摘要不同，
         // 但那不算配置内容的差异。
         assert_ne!(pull.config_digest, group.config_digest);
         assert_eq!(pull.binding_differences(&group), Vec::<String>::new());
         // 两侧都没有配置文件：PR 一侧只剩追加的过滤，合并组一侧是 `{}`，算一致。
-        let with_config = |config: &str| Receipt {
+        let with_config = |config: &str, base: &Receipt| Receipt {
             config: config.to_owned(),
             config_digest: digest(config),
-            ..group.clone()
+            ..base.clone()
         };
         assert_eq!(
-            with_config(DIFF_INFORMED_FILTER).binding_differences(&with_config("{}")),
+            with_config(DIFF_INFORMED_FILTER, &pull)
+                .binding_differences(&with_config("{}", &group)),
             Vec::<String>::new()
         );
         // 配置里别的行不同才算配置内容不一致。
@@ -3192,15 +3585,20 @@ mod tests {
         );
         // 两侧的代码扫描记录随判定带出；结果相同就没有「结果不同」。
         let scan = |commit: &str, results: u64| ScanRecord {
+            id: 2,
             commit_sha: commit.to_owned(),
             category: "/language:rust".to_owned(),
             results_count: Some(results),
             rules_count: Some(27),
-            tool: "CodeQL@2.27.7".to_owned(),
+            tool: Tool {
+                name: "CodeQL".to_owned(),
+                version: Some("2.27.7".to_owned()),
+            },
+            created_at: "2026-12-18T21:11:59Z".to_owned(),
         };
         assert_eq!(verdict.pull_scanning, Some(scan(CHECKOUT, 0)));
         assert_eq!(verdict.group_scanning, Some(scan(GROUP_HEAD, 0)));
-        assert_eq!(verdict.outcome_difference(), None);
+        assert_eq!(verdict.outcome(), Some(Outcome::Same));
         // 结果数不同才报：单列在分析方式之后，不改变判定。
         let one_more = Analysis::Real {
             receipt: Receipt {
@@ -3211,19 +3609,22 @@ mod tests {
         let verdict = verdict_of(&left, &one_more);
         assert_eq!(verdict.verdict, Verdict::SameTree);
         assert_eq!(
-            verdict.outcome_difference().as_deref(),
-            Some("代码扫描结果：PR 0 条结果、27 条规则，合并组 1 条结果、27 条规则")
+            verdict.outcome(),
+            Some(Outcome::Different(
+                "代码扫描结果：PR 0 条结果、27 条规则，合并组 1 条结果、27 条规则".to_owned()
+            ))
         );
         // 一侧查不到就不比。
         let unrecorded = Analysis::Real {
             receipt: Receipt {
                 code_scanning: None,
+                code_scanning_note: Some("重跑顶替了".to_owned()),
                 ..group_receipt.clone()
             },
         };
         let verdict = verdict_of(&left, &unrecorded);
         assert_eq!(verdict.group_scanning, None);
-        assert_eq!(verdict.outcome_difference(), None);
+        assert_eq!(verdict.outcome(), None);
         // 规则数不同也报。
         let fewer_rules = Analysis::Real {
             receipt: Receipt {
@@ -3236,8 +3637,10 @@ mod tests {
         };
         let verdict = verdict_of(&left, &fewer_rules);
         assert_eq!(
-            verdict.outcome_difference().as_deref(),
-            Some("代码扫描结果：PR 0 条结果、27 条规则，合并组 0 条结果、26 条规则")
+            verdict.outcome(),
+            Some(Outcome::Different(
+                "代码扫描结果：PR 0 条结果、27 条规则，合并组 0 条结果、26 条规则".to_owned()
+            ))
         );
         // 树不同就是不同树，回执一致不一致都不改变判定。
         let elsewhere = Analysis::Real {
@@ -3824,7 +4227,7 @@ mod tests {
             )),
         ));
         responses.push((
-            format!("code-scanning/analyses?ref={reference}&per_page=100"),
+            format!("code-scanning/analyses?ref={reference}&per_page=100&page=1"),
             Ok(scans_doc(checkout, "/language:rust", 27, 0)),
         ));
         responses
@@ -4293,6 +4696,38 @@ mod tests {
     }
 
     #[test]
+    fn counts_that_cannot_be_read_are_not_reported_as_equal() {
+        // PR 一侧那条记录的结果数读不到：不算一致，也不算不一致；判定照旧，汇总里单列。
+        let unknown = format!(
+            r#"{{"id":3,"commit_sha":"{CHECKOUT}","category":"/language:rust","results_count":null,"rules_count":27,"created_at":"2026-12-18T21:11:59Z","tool":{{"name":"CodeQL","version":"2.27.7"}}}}"#
+        );
+        let mut responses = merged();
+        for (path, body) in &mut responses {
+            if path.as_str() == SCANS_PULL {
+                *body = Ok(format!("[{unknown}]"));
+            }
+        }
+        let comparison = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap();
+        assert_eq!(comparison.verdict, Verdict::SameTree);
+        assert_eq!(comparison.languages[0].outcome(), Some(Outcome::Unknown));
+        let markdown = comparison.markdown();
+        assert!(
+            markdown.ends_with("  - 结果对照：有一侧的结果数或规则数读不出，比不了"),
+            "{markdown}"
+        );
+        let summary = summarize(&sample(1798, &comparison)).unwrap();
+        assert_eq!(
+            (
+                summary.results_compared,
+                summary.results_same,
+                summary.results_differ,
+                summary.results_unknown
+            ),
+            (1, 0, 0, 1)
+        );
+    }
+
+    #[test]
     fn a_different_tree_on_the_merge_group_side_is_reported_as_such() {
         let responses = head_entries()
             .into_iter()
@@ -4474,7 +4909,7 @@ mod tests {
                 "- PR 一侧没有真实分析：0",
                 "- 合并组一侧没有真实分析：0",
                 "同树的里回执完全一致 3，回执有差异 1。",
-                "两侧代码扫描记录都在的同树语言 3 个：结果一致 2，不一致 1。",
+                "两侧代码扫描记录都在的同树语言 3 个：结果一致 2，不一致 1，计数读不出 0。",
                 "回执有差异的字段（按语言计数）：",
                 "- CodeQL CLI：1",
                 "- 配置内容：1",
