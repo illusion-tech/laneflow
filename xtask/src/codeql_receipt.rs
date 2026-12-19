@@ -14,6 +14,10 @@
 //! - 代码扫描分析按引用取（PR 是 `refs/pull/<号>/merge`，合并组是组分支），再核对
 //!   它挂在检出的提交上。
 //!
+//! 比较时两侧的运行各要是谁的：PR 合并后运行清单里不再带 PR 号，头提交上也可能有
+//! 别的 PR 的运行，PR 一侧的归属只认 job 日志里检出命令拉的 `refs/pull/<号>/merge`；
+//! 预期语言清单里两侧运行都没有的语言也各占一行，不让它悄悄消失。
+//!
 //! 两侧同树时分析方式仍有两处不同：PR 事件上多做一步按 diff 的分析（它还会往生效
 //! 配置里追加一段过滤），合并组上算了基线。回执把它们记成字段并单列，不并进
 //! 「一致」；比较配置内容时也不算那段追加的过滤。
@@ -29,7 +33,8 @@ const WORKFLOW: &str = ".github/workflows/codeql.yml";
 /// 同一路径作为接口里的 workflow 标识时要整体转义，否则斜杠被当成路径的各段。
 const WORKFLOW_ID: &str = ".github%2Fworkflows%2Fcodeql.yml";
 const USAGE: &str = "用法: cargo run --locked -p xtask -- codeql-receipt <run|compare|summarize> \
-[--repo owner/name] [--run <运行号> [--attempt <次序>]] [--pull <PR 号>] [--input <JSONL>] [--markdown]";
+[--repo owner/name] [--run <运行号> [--attempt <次序>]] [--pull <PR 号> --languages rust,actions] \
+[--input <JSONL>] [--markdown]";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let environment = std::env::var("GITHUB_REPOSITORY").ok();
@@ -73,6 +78,8 @@ struct Options {
     run_id: Option<u64>,
     attempt: Option<u64>,
     pull: Option<u64>,
+    /// `compare` 的预期语言清单：workflow 应当分析的语言，逐个核对。
+    languages: Option<BTreeSet<String>>,
     input: Option<String>,
     markdown: bool,
 }
@@ -88,6 +95,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         run_id: None,
         attempt: None,
         pull: None,
+        languages: None,
         input: None,
         markdown: false,
     };
@@ -109,6 +117,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--pull" => {
                 options.pull = Some(number(rest, index, flag)?);
+                index += 2;
+            }
+            "--languages" => {
+                options.languages = Some(languages(&text(rest, index, flag)?)?);
                 index += 2;
             }
             "--repo" => {
@@ -142,6 +154,19 @@ fn text(rest: &[String], index: usize, flag: &str) -> Result<String, String> {
     value(rest, index, flag).cloned()
 }
 
+/// `--languages` 的取值：逗号分隔，去掉首尾空白，空的报错，重复的只算一个。
+fn languages(value: &str) -> Result<BTreeSet<String>, String> {
+    let mut languages = BTreeSet::new();
+    for language in value.split(',') {
+        let language = language.trim();
+        if language.is_empty() {
+            return Err(format!("--languages `{value}` 里有空的语言"));
+        }
+        languages.insert(language.to_owned());
+    }
+    Ok(languages)
+}
+
 /// 按选项取数，产出要打印的正文。要读 GitHub 的两个子命令没有客户端就报错。
 fn execute(options: &Options, github: Option<&Github<'_>>) -> Result<String, String> {
     let github =
@@ -155,14 +180,20 @@ fn execute(options: &Options, github: Option<&Github<'_>>) -> Result<String, Str
             if let Some(attempt) = options.attempt {
                 run.run_attempt = attempt;
             }
-            let analyses = analyse_run(github()?, &run)?;
+            let analyses = analyse_run(github()?, &run, None)?;
             to_json(&analyses)
         }
         "compare" => {
             let pull = options
                 .pull
                 .ok_or_else(|| format!("compare 需要 --pull。{USAGE}"))?;
-            let comparison = compare_pull(github()?, pull)?;
+            // 预期语言清单不给就不比：只看两侧运行里出现过的语言，两边都缺的语言
+            // 会悄悄消失。
+            let expected = options
+                .languages
+                .as_ref()
+                .ok_or_else(|| format!("compare 需要 --languages。{USAGE}"))?;
+            let comparison = compare_pull(github()?, pull, expected)?;
             if options.markdown {
                 Ok(comparison.markdown())
             } else {
@@ -298,6 +329,9 @@ pub(crate) struct Receipt {
     pub(crate) run: RunRef,
     pub(crate) event: String,
     pub(crate) language: String,
+    /// PR 事件上检出的 `refs/pull/<号>/merge` 里的号，取自 job 日志里的检出命令；
+    /// 别的事件没有。
+    pub(crate) pull_number: Option<u64>,
     pub(crate) job: u64,
     pub(crate) checkout_commit: String,
     pub(crate) source_tree: String,
@@ -476,8 +510,16 @@ fn baseline_text(mode: &Baseline) -> &'static str {
 #[allow(clippy::large_enum_variant)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Analysis {
-    Real { receipt: Receipt },
-    NotReal { language: String, reason: String },
+    Real {
+        receipt: Receipt,
+    },
+    NotReal {
+        language: String,
+        reason: String,
+        /// 这个 job 的日志里检出的是哪个 PR 的合并引用；不是 PR 事件、日志取不到
+        /// 或者里面没有 PR 号，就是没有。
+        pull_number: Option<u64>,
+    },
 }
 
 impl Analysis {
@@ -485,6 +527,13 @@ impl Analysis {
         match self {
             Analysis::Real { receipt } => &receipt.language,
             Analysis::NotReal { language, .. } => language,
+        }
+    }
+
+    fn pull_number(&self) -> Option<u64> {
+        match self {
+            Analysis::Real { receipt } => receipt.pull_number,
+            Analysis::NotReal { pull_number, .. } => *pull_number,
         }
     }
 }
@@ -499,9 +548,12 @@ impl Analysis {
 pub(crate) enum Missing {
     /// PR 头提交上没有 CodeQL 运行。
     PullRun,
+    /// PR 头提交上有 CodeQL 运行，但没有一次能确认属于这个 PR：检出的都是别的
+    /// PR 的合并引用，或者读不出检出了哪个 PR。
+    PullRunForeign,
     /// 合并提交上没有合并组的 CodeQL 运行。
     GroupRun,
-    /// 两侧都没有这个语言的真实分析（比如都走了 skip 分支）。
+    /// 两侧都没有这个语言的真实分析：没有 job，或者都走了 skip 分支。
     Neither,
     /// PR 一侧没有真实分析（skip、失败、取消、读不出）。
     PullNotReal,
@@ -513,6 +565,7 @@ impl Missing {
     fn text(self) -> &'static str {
         match self {
             Missing::PullRun => "PR 头提交上没有 CodeQL 运行",
+            Missing::PullRunForeign => "PR 头提交上的 CodeQL 运行没有一次属于这个 PR",
             Missing::GroupRun => "合并提交上没有合并组的 CodeQL 运行",
             Missing::Neither => "两侧都没有真实分析",
             Missing::PullNotReal => "PR 一侧没有真实分析",
@@ -617,11 +670,7 @@ impl Comparison {
     fn markdown(&self) -> String {
         let mut lines = vec![format!("#{}：{}", self.pull, verdict_text(self.verdict))];
         for language in &self.languages {
-            let name = if language.language.is_empty() {
-                "-"
-            } else {
-                language.language.as_str()
-            };
+            let name = language.language.as_str();
             let trees = match (&language.pull_tree, &language.group_tree) {
                 (Some(left), Some(right)) => {
                     format!("PR 树 {}，合并组树 {}。", short(left), short(right))
@@ -690,43 +739,49 @@ fn overall_missing(languages: &[LanguageVerdict]) -> Option<Missing> {
         .min()
 }
 
-/// 比较一个已合并 PR 的两侧。配对规则：PR 一侧取 PR 头提交上最后一次 CodeQL
-/// 运行，合并组一侧取合并提交上的合并组运行；哪一侧没有运行就判不等价。
-fn compare_pull(github: &Github<'_>, pull: u64) -> Result<Comparison, String> {
+/// 比较一个已合并 PR 的两侧，`expected` 是 workflow 应当分析的语言。配对规则：
+/// PR 一侧取头提交上最后一次属于这个 PR 的 CodeQL 运行，合并组一侧取合并提交上
+/// 最后一次合并组运行；哪一侧没有运行就判不等价。预期语言清单里两侧运行都没有
+/// 的语言也各占一行，记成两侧都没有，不让它悄悄消失。
+fn compare_pull(
+    github: &Github<'_>,
+    pull: u64,
+    expected: &BTreeSet<String>,
+) -> Result<Comparison, String> {
     let request: Pull = github.json(&format!("pulls/{pull}"), "PR")?;
-    let Some(merge_commit) = request.merge_commit_sha.clone() else {
+    // 没合并的 PR 也带着测试合并提交，它不是样本。
+    if !request.merged {
         return Err(format!("PR #{pull} 没有合并，不能比较两侧"));
+    }
+    let Some(merge_commit) = request.merge_commit_sha.clone() else {
+        return Err(format!("PR #{pull} 已合并却没有合并提交，不能比较两侧"));
     };
     let mut comparison = Comparison::new(github.repository, pull, &request.head.sha, &merge_commit);
-    let pull_runs = latest_run(
+    let pull_candidates = newest_first(
         github,
         &format!(
             "actions/workflows/{WORKFLOW_ID}/runs?event=pull_request&head_sha={}&per_page=20",
             request.head.sha
         ),
     )?;
-    let group_runs = latest_run(
+    let group_run = newest_run(
         github,
         &format!(
             "actions/workflows/{WORKFLOW_ID}/runs?event=merge_group&head_sha={merge_commit}&per_page=20"
         ),
     )?;
-    comparison.pull_run = pull_runs.as_ref().map(reference);
-    comparison.group_run = group_runs.as_ref().map(reference);
-    let pull_analyses = match &pull_runs {
-        Some(run) => analyse_run(github, run)?,
-        None => Vec::new(),
+    let pull_side = own_run(github, pull, pull_candidates)?;
+    comparison.pull_run = pull_side.run.clone();
+    comparison.group_run = group_run.as_ref().map(reference);
+    let group = match &group_run {
+        Some(run) => Side {
+            run: Some(reference(run)),
+            missing: None,
+            analyses: analyse_run(github, run, None)?,
+        },
+        None => Side::missing(Missing::GroupRun, "合并组一侧没有 CodeQL 运行"),
     };
-    let group_analyses = match &group_runs {
-        Some(run) => analyse_run(github, run)?,
-        None => Vec::new(),
-    };
-    comparison.languages = compare_languages(
-        pull_runs.is_none(),
-        group_runs.is_none(),
-        &pull_analyses,
-        &group_analyses,
-    );
+    comparison.languages = compare_languages(&pull_side, &group, expected);
     comparison.finish();
     Ok(comparison)
 }
@@ -738,52 +793,113 @@ fn reference(run: &Run) -> RunRef {
     }
 }
 
-/// 一组条件下最新的 CodeQL 运行；没有就是没有，不猜。
-fn latest_run(github: &Github<'_>, path: &str) -> Result<Option<Run>, String> {
+/// 一侧拿来比较的东西：有运行就是它的身份与分析，没有就是缺的原因。
+struct Side {
+    run: Option<RunRef>,
+    missing: Option<(Missing, String)>,
+    analyses: Vec<Analysis>,
+}
+
+impl Side {
+    fn missing(missing: Missing, reason: &str) -> Self {
+        Side {
+            run: None,
+            missing: Some((missing, reason.to_owned())),
+            analyses: Vec::new(),
+        }
+    }
+}
+
+/// PR 一侧的运行与分析。头提交上的 CodeQL 运行不一定属于这个 PR（同一个头提交
+/// 可以是不同目标分支的 PR；PR 合并后运行清单也不再带 PR 号），归属只认 job 日志
+/// 里的检出命令：`candidates` 从新的到旧的逐个看，第一个有 job 检出这个 PR 的合并
+/// 引用的就是它。候选都不属于这个 PR 时记下各次运行检出的 PR 号，写进原因。
+fn own_run(github: &Github<'_>, pull: u64, candidates: Vec<Run>) -> Result<Side, String> {
+    if candidates.is_empty() {
+        return Ok(Side::missing(Missing::PullRun, "PR 一侧没有 CodeQL 运行"));
+    }
+    let mut foreign = Vec::new();
+    for run in candidates {
+        let analyses = analyse_run(github, &run, Some(pull))?;
+        if analyses
+            .iter()
+            .any(|analysis| analysis.pull_number() == Some(pull))
+        {
+            return Ok(Side {
+                run: Some(reference(&run)),
+                missing: None,
+                analyses,
+            });
+        }
+        // 没有 job 能证明归属：记下这次运行的 job 日志里读到的 PR 号。
+        let seen: BTreeSet<u64> = analyses.iter().filter_map(Analysis::pull_number).collect();
+        let checkout = if seen.is_empty() {
+            "读不出检出的 PR 号".to_owned()
+        } else {
+            format!(
+                "检出的是 {} 的合并引用",
+                seen.iter()
+                    .map(|number| format!("PR #{number}"))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )
+        };
+        foreign.push(format!("运行 {} {checkout}", run.id));
+    }
+    Ok(Side::missing(
+        Missing::PullRunForeign,
+        &format!(
+            "PR 头提交上的 CodeQL 运行没有一次属于这个 PR：{}",
+            foreign.join("；")
+        ),
+    ))
+}
+
+/// 一组条件下 CodeQL 运行的候选，新的在前。没有就是没有，不猜。
+fn newest_first(github: &Github<'_>, path: &str) -> Result<Vec<Run>, String> {
     let runs: Runs = github.json(path, "CodeQL 运行清单")?;
-    Ok(runs
+    let mut runs: Vec<Run> = runs
         .workflow_runs
         .into_iter()
         .filter(|run| run.path == WORKFLOW)
-        .max_by_key(|run| (run.created_at.clone(), run.id)))
+        .collect();
+    runs.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then(right.id.cmp(&left.id))
+    });
+    Ok(runs)
 }
 
+/// 一组条件下最新的 CodeQL 运行。
+fn newest_run(github: &Github<'_>, path: &str) -> Result<Option<Run>, String> {
+    Ok(newest_first(github, path)?.into_iter().next())
+}
+
+/// 逐语言的判定：预期语言清单加上两侧运行里出现过的语言，各占一行。
 fn compare_languages(
-    pull_run_missing: bool,
-    group_run_missing: bool,
-    pull: &[Analysis],
-    group: &[Analysis],
+    pull: &Side,
+    group: &Side,
+    expected: &BTreeSet<String>,
 ) -> Vec<LanguageVerdict> {
-    let mut languages: BTreeSet<String> = BTreeSet::new();
-    languages.extend(pull.iter().map(|analysis| analysis.language().to_owned()));
-    languages.extend(group.iter().map(|analysis| analysis.language().to_owned()));
-    if pull_run_missing && group_run_missing {
-        // 两侧都没有运行时连语言都无从得知，留一行说明。
-        languages.insert(String::new());
-    }
+    let mut languages = expected.clone();
+    languages.extend(pull.analyses.iter().map(|a| a.language().to_owned()));
+    languages.extend(group.analyses.iter().map(|a| a.language().to_owned()));
     languages
         .into_iter()
-        .map(|language| {
-            compare_language(
-                &language,
-                pull_run_missing,
-                group_run_missing,
-                pull.iter().find(|analysis| analysis.language() == language),
-                group
-                    .iter()
-                    .find(|analysis| analysis.language() == language),
-            )
-        })
+        .map(|language| compare_language(&language, pull, group))
         .collect()
 }
 
-fn compare_language(
-    language: &str,
-    pull_run_missing: bool,
-    group_run_missing: bool,
-    pull: Option<&Analysis>,
-    group: Option<&Analysis>,
-) -> LanguageVerdict {
+/// 一侧的分析里这个语言的那一份。
+fn analysis_for<'a>(analyses: &'a [Analysis], language: &str) -> Option<&'a Analysis> {
+    analyses
+        .iter()
+        .find(|analysis| analysis.language() == language)
+}
+
+fn compare_language(language: &str, pull: &Side, group: &Side) -> LanguageVerdict {
     let mut verdict = LanguageVerdict {
         language: language.to_owned(),
         pull_tree: None,
@@ -802,41 +918,34 @@ fn compare_language(
         verdict.missing = Some(missing);
         verdict.reason = Some(reason.to_owned());
     };
-    if pull_run_missing {
-        absent(Missing::PullRun, "PR 一侧没有 CodeQL 运行");
+    if let Some((missing, reason)) = &pull.missing {
+        absent(*missing, reason);
         return verdict;
     }
-    if group_run_missing {
-        absent(Missing::GroupRun, "合并组一侧没有 CodeQL 运行");
+    if let Some((missing, reason)) = &group.missing {
+        absent(*missing, reason);
         return verdict;
     }
-    let (Some(pull), Some(group)) = (pull, group) else {
-        absent(
-            if pull.is_none() {
-                Missing::PullNotReal
-            } else {
-                Missing::GroupNotReal
-            },
-            if pull.is_none() {
-                "PR 一侧没有这个语言的 job"
-            } else {
-                "合并组一侧没有这个语言的 job"
-            },
-        );
-        return verdict;
-    };
-    match (pull, group) {
-        (Analysis::NotReal { reason, .. }, Analysis::NotReal { reason: other, .. }) => absent(
-            Missing::Neither,
-            &format!("PR 一侧：{reason}；合并组一侧：{other}"),
-        ),
-        (Analysis::NotReal { reason, .. }, _) => {
+    match (
+        analysis_for(&pull.analyses, language),
+        analysis_for(&group.analyses, language),
+    ) {
+        (None, None) => absent(Missing::Neither, "两侧都没有这个语言的 job"),
+        (None, Some(_)) => absent(Missing::PullNotReal, "PR 一侧没有这个语言的 job"),
+        (Some(_), None) => absent(Missing::GroupNotReal, "合并组一侧没有这个语言的 job"),
+        (Some(Analysis::NotReal { reason, .. }), Some(Analysis::NotReal { reason: other, .. })) => {
+            absent(
+                Missing::Neither,
+                &format!("PR 一侧：{reason}；合并组一侧：{other}"),
+            )
+        }
+        (Some(Analysis::NotReal { reason, .. }), _) => {
             absent(Missing::PullNotReal, &format!("PR 一侧：{reason}"))
         }
-        (_, Analysis::NotReal { reason, .. }) => {
+        (_, Some(Analysis::NotReal { reason, .. })) => {
             absent(Missing::GroupNotReal, &format!("合并组一侧：{reason}"))
         }
-        (Analysis::Real { receipt: left }, Analysis::Real { receipt: right }) => {
+        (Some(Analysis::Real { receipt: left }), Some(Analysis::Real { receipt: right })) => {
             verdict.pull_tree = Some(left.source_tree.clone());
             verdict.group_tree = Some(right.source_tree.clone());
             verdict.pull_run = Some(left.run.clone());
@@ -877,7 +986,11 @@ struct Run {
 #[derive(Deserialize)]
 struct Pull {
     head: PullRef,
+    /// 已合并的 PR 上是合并提交。没合并的 PR 也带着测试合并提交，所以是不是
+    /// 合并过只看 `merged`。
     merge_commit_sha: Option<String>,
+    #[serde(default)]
+    merged: bool,
 }
 
 #[derive(Deserialize)]
@@ -938,8 +1051,13 @@ fn fetch_run(github: &Github<'_>, id: u64) -> Result<Run, String> {
 }
 
 /// 取一次运行里每个 `Analyze (<语言>)` job 的分析。读不到运行或 job 清单时整次
-/// 报错；单个语言读不出回执只让这个语言没有回执。
-fn analyse_run(github: &Github<'_>, run: &Run) -> Result<Vec<Analysis>, String> {
+/// 报错；单个语言读不出回执只让这个语言没有回执。`expected_pull` 给了时每个 job
+/// 先核对它检出的是不是那个 PR 的合并引用。
+fn analyse_run(
+    github: &Github<'_>,
+    run: &Run,
+    expected_pull: Option<u64>,
+) -> Result<Vec<Analysis>, String> {
     let jobs: Jobs = github.json(
         &format!(
             "actions/runs/{}/attempts/{}/jobs?per_page=100",
@@ -951,7 +1069,7 @@ fn analyse_run(github: &Github<'_>, run: &Run) -> Result<Vec<Analysis>, String> 
         .jobs
         .iter()
         .filter(|job| job.name.starts_with("Analyze ("))
-        .map(|job| analyse_job(github, run, job))
+        .map(|job| analyse_job(github, run, job, expected_pull))
         .collect())
 }
 
@@ -966,17 +1084,16 @@ enum ScanState {
     Empty,
 }
 
-fn analyse_job(github: &Github<'_>, run: &Run, job: &Job) -> Analysis {
+/// 一个 `Analyze (<语言>)` job 的分析。日志只取一次：`expected_pull` 给了时先看它
+/// 确认这个 job 检出的是那个 PR 的合并引用，不是的没有回执；真实分析的事实也从
+/// 它读。
+fn analyse_job(github: &Github<'_>, run: &Run, job: &Job, expected_pull: Option<u64>) -> Analysis {
     let language = job
         .name
         .strip_prefix("Analyze (")
         .and_then(|rest| rest.strip_suffix(')'))
         .unwrap_or(&job.name)
         .to_owned();
-    let not_real = |reason: String| Analysis::NotReal {
-        language: language.clone(),
-        reason,
-    };
     let step = |name: &str| {
         job.steps
             .iter()
@@ -985,13 +1102,44 @@ fn analyse_job(github: &Github<'_>, run: &Run, job: &Job) -> Analysis {
             .unwrap_or("没有这一步")
             .to_owned()
     };
-    if step("Skip CodeQL analysis for non-source paths") == "success" {
+    let skipped = step("Skip CodeQL analysis for non-source paths") == "success";
+    let ran = job.conclusion.as_deref() == Some("success")
+        && step("Initialize CodeQL") == "success"
+        && step("Analyze") == "success";
+    let log = github.job_log(job.id);
+    let pull_number = log.as_ref().ok().and_then(|log| pull_number_in(log));
+    let not_real = |reason: String| Analysis::NotReal {
+        language: language.clone(),
+        reason,
+        pull_number,
+    };
+    // 要求了归属而这个 job 证明不了：检出了别的 PR 的合并引用、读不出 PR 号，或者
+    // 日志取不到。
+    let foreign = match expected_pull {
+        Some(expected) if pull_number != Some(expected) => Some(expected),
+        _ => None,
+    };
+    if let Some(expected) = foreign {
+        return not_real(match pull_number {
+            Some(other) => {
+                format!("检出的是 PR #{other} 的合并引用，不是 PR #{expected} 的")
+            }
+            None => match log.as_ref() {
+                Err(error) => format!(
+                    "读不出 job {} 的日志，确认不了属于 PR #{expected}：{error}",
+                    job.id
+                ),
+                Ok(_) => format!(
+                    "job {} 的日志里读不出检出的 PR 号，确认不了属于 PR #{expected}",
+                    job.id
+                ),
+            },
+        });
+    }
+    if skipped {
         return not_real("skip 分支：路径检测判定没有适用的源码路径，没有执行分析".to_owned());
     }
-    if job.conclusion.as_deref() != Some("success")
-        || step("Initialize CodeQL") != "success"
-        || step("Analyze") != "success"
-    {
+    if !ran {
         return not_real(format!(
             "没有成功执行：job {}，Initialize CodeQL {}，Analyze {}",
             job.conclusion.as_deref().unwrap_or("没有结论"),
@@ -999,11 +1147,11 @@ fn analyse_job(github: &Github<'_>, run: &Run, job: &Job) -> Analysis {
             step("Analyze")
         ));
     }
-    let facts = match github
-        .job_log(job.id)
-        .map_err(|reason| format!("读不出 job {} 的日志：{reason}", job.id))
-        .and_then(|log| JobFacts::parse(&log, &language))
-    {
+    let log = match log {
+        Ok(log) => log,
+        Err(reason) => return not_real(format!("读不出 job {} 的日志：{reason}", job.id)),
+    };
+    let facts = match JobFacts::parse(&log, &language) {
         Ok(facts) => facts,
         Err(reason) => return not_real(format!("job {} 的{reason}", job.id)),
     };
@@ -1038,6 +1186,7 @@ fn analyse_job(github: &Github<'_>, run: &Run, job: &Job) -> Analysis {
             },
             event: run.event.clone(),
             language,
+            pull_number: facts.pull_number,
             job: job.id,
             checkout_commit: facts.checkout_commit,
             source_tree,
@@ -1383,6 +1532,11 @@ fn pull_number(line: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// 整份日志里检出的是哪个 PR 的合并引用。
+fn pull_number_in(log: &str) -> Option<u64> {
+    log.split('\n').find_map(|line| pull_number(&clean(line)))
+}
+
 /// 日志里 `Recording pack reference <包> at <目录>/<版本>.` 的查询包，按首次出现的顺序。
 fn packs(lines: &[&str]) -> Vec<Pack> {
     let mut packs: Vec<Pack> = Vec::new();
@@ -1589,9 +1743,6 @@ pub(crate) fn summarize(text: &str) -> Result<Summary, String> {
             }
         }
         for language in &comparison.languages {
-            if language.language.is_empty() {
-                continue;
-            }
             let count = summary
                 .by_language
                 .entry(language.language.clone())
@@ -1655,6 +1806,7 @@ impl Summary {
         ));
         for kind in [
             Missing::PullRun,
+            Missing::PullRunForeign,
             Missing::GroupRun,
             Missing::Neither,
             Missing::PullNotReal,
@@ -2332,8 +2484,12 @@ mod tests {
         responses: Vec<(&str, Result<String, String>)>,
     ) -> (Vec<Analysis>, Canned) {
         let canned = Canned::new(responses);
-        let analyses =
-            analyse_run(&canned.github(), &run(50387765505, event, GROUP_BRANCH)).unwrap();
+        let analyses = analyse_run(
+            &canned.github(),
+            &run(50387765505, event, GROUP_BRANCH),
+            None,
+        )
+        .unwrap();
         (analyses, canned)
     }
 
@@ -2370,8 +2526,12 @@ mod tests {
                 failed_once: Cell::new(false),
             },
         };
-        let analyses =
-            analyse_run(&github, &run(50387765505, "pull_request", PULL_BRANCH)).unwrap();
+        let analyses = analyse_run(
+            &github,
+            &run(50387765505, "pull_request", PULL_BRANCH),
+            None,
+        )
+        .unwrap();
         assert!(matches!(analyses[0], Analysis::Real { .. }), "{analyses:?}");
         assert_eq!(
             canned
@@ -2485,29 +2645,50 @@ mod tests {
     }
 
     #[test]
-    fn a_skip_branch_job_has_no_receipt_and_reads_nothing_else() {
-        let canned = Canned::new(vec![(
-            JOBS,
-            Ok(jobs_doc(&[job_doc(
-                JOB,
-                "Analyze (rust)",
-                Some("success"),
-                &skip_steps(),
-            )])),
-        )]);
-        let analyses = analyse_run(
-            &canned.github(),
-            &run(50387765505, "pull_request", "design/x"),
-        )
-        .unwrap();
-        assert_eq!(
-            analyses,
-            [Analysis::NotReal {
-                language: "rust".to_owned(),
-                reason: "skip 分支：路径检测判定没有适用的源码路径，没有执行分析".to_owned(),
-            }]
-        );
-        assert_eq!(canned.requested(), [JOBS.to_owned()]);
+    fn a_skip_branch_job_has_no_receipt_and_reads_only_the_log_for_the_pull_number() {
+        // 日志只为读出检出的是哪个 PR 的合并引用；没有它，skip 的原因照样报得出。
+        // 下载失败会重试一次，所以取不到日志时日志请求两回。
+        for (response, pull_number, log_requests) in [
+            (Some(Ok(stamp(&pull_log()))), Some(1798), 1),
+            (Some(Err("下载超时".to_owned())), None, 2),
+            (None, None, 2),
+        ] {
+            let jobs = (
+                JOBS,
+                Ok(jobs_doc(&[job_doc(
+                    JOB,
+                    "Analyze (rust)",
+                    Some("success"),
+                    &skip_steps(),
+                )])),
+            );
+            let responses = match response {
+                Some(response) => vec![jobs, (LOG, response)],
+                None => vec![jobs],
+            };
+            let canned = Canned::new(responses);
+            let analyses = analyse_run(
+                &canned.github(),
+                &run(50387765505, "pull_request", "design/x"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                analyses,
+                [Analysis::NotReal {
+                    language: "rust".to_owned(),
+                    reason: "skip 分支：路径检测判定没有适用的源码路径，没有执行分析".to_owned(),
+                    pull_number,
+                }]
+            );
+            let requested = canned.requested();
+            assert_eq!(requested[0], JOBS);
+            assert!(
+                requested[1..].iter().all(|endpoint| endpoint == LOG),
+                "{requested:?}"
+            );
+            assert_eq!(requested.len(), 1 + log_requests, "{requested:?}");
+        }
     }
 
     #[test]
@@ -2526,13 +2707,21 @@ mod tests {
                     &steps_with(&[], &[]),
                 )])),
             )]);
-            let analyses =
-                analyse_run(&canned.github(), &run(50387765505, "pull_request", "b")).unwrap();
+            let analyses = analyse_run(
+                &canned.github(),
+                &run(50387765505, "pull_request", "b"),
+                None,
+            )
+            .unwrap();
             assert!(
                 not_real_reason(&analyses[0]).contains(expected),
                 "{analyses:?}"
             );
-            assert_eq!(canned.requested(), [JOBS.to_owned()]);
+            // 日志没有登记，取不到会重试一次。
+            assert_eq!(
+                canned.requested(),
+                [JOBS.to_owned(), LOG.to_owned(), LOG.to_owned()]
+            );
         }
         // Analyze 这一步没成功时，哪怕 job 成功也不算；没有这一步也不算。
         for (steps, expected) in [
@@ -2555,14 +2744,94 @@ mod tests {
                     &steps,
                 )])),
             )]);
-            let analyses =
-                analyse_run(&canned.github(), &run(50387765505, "pull_request", "b")).unwrap();
+            let analyses = analyse_run(
+                &canned.github(),
+                &run(50387765505, "pull_request", "b"),
+                None,
+            )
+            .unwrap();
             assert!(
                 not_real_reason(&analyses[0]).contains(expected),
                 "{analyses:?}"
             );
-            assert_eq!(canned.requested(), [JOBS.to_owned()]);
+            // 日志没有登记，取不到会重试一次。
+            assert_eq!(
+                canned.requested(),
+                [JOBS.to_owned(), LOG.to_owned(), LOG.to_owned()]
+            );
         }
+    }
+
+    #[test]
+    fn a_job_that_checked_out_another_pulls_merge_ref_is_not_this_pulls_analysis() {
+        // 归属只认日志里的检出命令：同一份 job 清单，日志里检出的是 PR #1799 的合并
+        // 引用时没有回执，原因里带那个号；读不出 PR 号、日志取不到时也说清楚。
+        let jobs = || {
+            (
+                JOBS,
+                Ok(jobs_doc(&[job_doc(
+                    JOB,
+                    "Analyze (rust)",
+                    Some("success"),
+                    &steps_with(&[], &[]),
+                )])),
+            )
+        };
+        let mut other_pull = pull_log();
+        replace_line(
+            &mut other_pull,
+            "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/1798/merge",
+            "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/1799/merge",
+        );
+        for (log, expected, pull_number, log_requests) in [
+            (
+                Ok(stamp(&other_pull)),
+                "检出的是 PR #1799 的合并引用，不是 PR #1798 的",
+                Some(1799),
+                1,
+            ),
+            (
+                Ok(stamp(&group_log())),
+                "job 12 的日志里读不出检出的 PR 号，确认不了属于 PR #1798",
+                None,
+                1,
+            ),
+            (
+                Err("下载超时".to_owned()),
+                "读不出 job 12 的日志，确认不了属于 PR #1798：下载超时",
+                None,
+                // 下载失败重试一次。
+                2,
+            ),
+        ] {
+            let canned = Canned::new(vec![jobs(), (LOG, log)]);
+            let run = run(50387765505, "pull_request", "b");
+            let analyses = analyse_run(&canned.github(), &run, Some(1798)).unwrap();
+            assert_eq!(
+                analyses,
+                [Analysis::NotReal {
+                    language: "rust".to_owned(),
+                    reason: expected.to_owned(),
+                    pull_number,
+                }]
+            );
+            let requested = canned.requested();
+            assert_eq!(requested[0], JOBS);
+            assert!(
+                requested[1..].iter().all(|endpoint| endpoint == LOG),
+                "{requested:?}"
+            );
+            assert_eq!(requested.len(), 1 + log_requests, "{requested:?}");
+        }
+        // 不要求归属时，日志里检出的是 PR #1799 也照常出回执，号记在回执里。
+        let canned = Canned::new(real_responses("pull_request", &other_pull));
+        let analyses = analyse_run(
+            &canned.github(),
+            &run(50387765505, "pull_request", "b"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(analyses[0].pull_number(), Some(1799));
     }
 
     /// 真实执行的步骤清单：`changed` 里的步骤换掉结论，`removed` 里的步骤删掉。
@@ -2900,8 +3169,15 @@ mod tests {
         let right = Analysis::Real {
             receipt: group_receipt.clone(),
         };
+        let verdict_of = |pull: &Analysis, group: &Analysis| {
+            compare_language(
+                "rust",
+                &side_of(std::slice::from_ref(pull)),
+                &side_of(std::slice::from_ref(group)),
+            )
+        };
         // 同树、回执一致；分析方式的两处不同单列，不改变判定。
-        let verdict = compare_language("rust", false, false, Some(&left), Some(&right));
+        let verdict = verdict_of(&left, &right);
         assert_eq!(verdict.verdict, Verdict::SameTree);
         assert_eq!(verdict.missing, None);
         assert_eq!(verdict.pull_tree.as_deref(), Some(TREE));
@@ -2932,7 +3208,7 @@ mod tests {
                 ..group_receipt.clone()
             },
         };
-        let verdict = compare_language("rust", false, false, Some(&left), Some(&one_more));
+        let verdict = verdict_of(&left, &one_more);
         assert_eq!(verdict.verdict, Verdict::SameTree);
         assert_eq!(
             verdict.outcome_difference().as_deref(),
@@ -2945,7 +3221,7 @@ mod tests {
                 ..group_receipt.clone()
             },
         };
-        let verdict = compare_language("rust", false, false, Some(&left), Some(&unrecorded));
+        let verdict = verdict_of(&left, &unrecorded);
         assert_eq!(verdict.group_scanning, None);
         assert_eq!(verdict.outcome_difference(), None);
         // 规则数不同也报。
@@ -2958,7 +3234,7 @@ mod tests {
                 ..group_receipt.clone()
             },
         };
-        let verdict = compare_language("rust", false, false, Some(&left), Some(&fewer_rules));
+        let verdict = verdict_of(&left, &fewer_rules);
         assert_eq!(
             verdict.outcome_difference().as_deref(),
             Some("代码扫描结果：PR 0 条结果、27 条规则，合并组 0 条结果、26 条规则")
@@ -2970,39 +3246,54 @@ mod tests {
                 ..group_receipt
             },
         };
-        let verdict = compare_language("rust", false, false, Some(&left), Some(&elsewhere));
+        let verdict = verdict_of(&left, &elsewhere);
         assert_eq!(verdict.verdict, Verdict::DifferentTree);
         assert_eq!(verdict.missing, None);
         // 一侧没有回执就是不等价，缺的是哪一侧分开记。
         let skipped = Analysis::NotReal {
             language: "rust".to_owned(),
             reason: "skip 分支：没有执行分析".to_owned(),
+            pull_number: Some(1798),
         };
         for (pull, group, missing, expected) in [
             (
-                Some(&skipped),
-                Some(&right),
+                &skipped,
+                &right,
                 Missing::PullNotReal,
                 "PR 一侧：skip 分支：没有执行分析",
             ),
             (
-                Some(&left),
-                Some(&skipped),
+                &left,
+                &skipped,
                 Missing::GroupNotReal,
                 "合并组一侧：skip 分支：没有执行分析",
             ),
             (
-                Some(&skipped),
-                Some(&skipped),
+                &skipped,
+                &skipped,
                 Missing::Neither,
                 "PR 一侧：skip 分支：没有执行分析；合并组一侧：skip 分支：没有执行分析",
             ),
         ] {
-            let verdict = compare_language("rust", false, false, pull, group);
+            let verdict = verdict_of(pull, group);
             assert_eq!(verdict.verdict, Verdict::NotEquivalent);
             assert_eq!(verdict.missing, Some(missing));
             assert_eq!(verdict.reason.as_deref(), Some(expected));
         }
+    }
+
+    /// 两侧都有运行、分析是 `analyses` 的那一侧。
+    fn side_of(analyses: &[Analysis]) -> Side {
+        Side {
+            run: None,
+            missing: None,
+            analyses: analyses.to_vec(),
+        }
+    }
+
+    /// 只有 rust 的预期语言清单。
+    fn rust() -> BTreeSet<String> {
+        BTreeSet::from(["rust".to_owned()])
     }
 
     #[test]
@@ -3011,42 +3302,70 @@ mod tests {
             receipt: receipt("pull_request", &pull_log()),
         };
         // PR 一侧整个运行都没有。
-        let languages = compare_languages(true, false, &[], std::slice::from_ref(&real));
+        let no_pull_run = Side::missing(Missing::PullRun, "PR 一侧没有 CodeQL 运行");
+        let languages =
+            compare_languages(&no_pull_run, &side_of(std::slice::from_ref(&real)), &rust());
+        assert_eq!(languages.len(), 1);
+        assert_eq!(languages[0].language, "rust");
         assert_eq!(languages[0].missing, Some(Missing::PullRun));
         assert_eq!(
             languages[0].reason.as_deref(),
             Some("PR 一侧没有 CodeQL 运行")
         );
         // 合并组一侧没有运行，PR 一侧有分析。
-        let languages = compare_languages(false, true, std::slice::from_ref(&real), &[]);
+        let no_group_run = Side::missing(Missing::GroupRun, "合并组一侧没有 CodeQL 运行");
+        let languages = compare_languages(
+            &side_of(std::slice::from_ref(&real)),
+            &no_group_run,
+            &rust(),
+        );
         assert_eq!(languages[0].missing, Some(Missing::GroupRun));
-        // 两侧都没有运行：连语言都无从得知，留一行说明，整体仍判不等价。
-        let languages = compare_languages(true, true, &[], &[]);
-        assert_eq!(languages.len(), 1);
-        assert_eq!(languages[0].language, "");
+        // 两侧都没有运行：预期语言清单上的语言各占一行，都记成缺运行，整体仍判
+        // 不等价，汇总也认得。
+        let languages = compare_languages(
+            &no_pull_run,
+            &no_group_run,
+            &BTreeSet::from(["actions".to_owned(), "rust".to_owned()]),
+        );
+        assert_eq!(languages.len(), 2);
+        assert!(
+            languages
+                .iter()
+                .all(|language| language.missing == Some(Missing::PullRun)),
+            "{languages:?}"
+        );
         let mut comparison = Comparison::new("illusion-tech/laneflow", 1798, HEAD, MERGE);
         comparison.languages = languages;
         comparison.finish();
         assert_eq!(comparison.verdict, Verdict::NotEquivalent);
         assert_eq!(comparison.missing, Some(Missing::PullRun));
         // 两侧都有运行、一侧缺这个语言的 job。
-        let languages = compare_languages(false, false, &[], std::slice::from_ref(&real));
+        let empty = side_of(&[]);
+        let languages = compare_languages(&empty, &side_of(std::slice::from_ref(&real)), &rust());
         assert_eq!(languages[0].missing, Some(Missing::PullNotReal));
         assert_eq!(
             languages[0].reason.as_deref(),
             Some("PR 一侧没有这个语言的 job")
         );
-        let languages = compare_languages(false, false, std::slice::from_ref(&real), &[]);
+        let languages = compare_languages(&side_of(std::slice::from_ref(&real)), &empty, &rust());
         assert_eq!(languages[0].missing, Some(Missing::GroupNotReal));
+        // 两侧的运行里都没有这个语言的 job：记成两侧都没有，不归到某一侧头上。
+        let languages = compare_languages(&empty, &empty, &rust());
+        assert_eq!(languages.len(), 1);
+        assert_eq!(languages[0].missing, Some(Missing::Neither));
+        assert_eq!(
+            languages[0].reason.as_deref(),
+            Some("两侧都没有这个语言的 job")
+        );
         let skipped = Analysis::NotReal {
             language: "rust".to_owned(),
             reason: "skip".to_owned(),
+            pull_number: Some(1798),
         };
         let languages = compare_languages(
-            false,
-            false,
-            std::slice::from_ref(&skipped),
-            std::slice::from_ref(&skipped),
+            &side_of(std::slice::from_ref(&skipped)),
+            &side_of(std::slice::from_ref(&skipped)),
+            &rust(),
         );
         assert_eq!(languages[0].missing, Some(Missing::Neither));
         let mut comparison = Comparison::new("illusion-tech/laneflow", 1798, HEAD, MERGE);
@@ -3059,10 +3378,9 @@ mod tests {
             receipt: receipt("merge_group", &group_log()),
         };
         let languages = compare_languages(
-            false,
-            false,
-            std::slice::from_ref(&real),
-            std::slice::from_ref(&group),
+            &side_of(std::slice::from_ref(&real)),
+            &side_of(std::slice::from_ref(&group)),
+            &rust(),
         );
         let mut comparison = Comparison::new("illusion-tech/laneflow", 1798, HEAD, MERGE);
         comparison.languages = languages;
@@ -3085,12 +3403,18 @@ mod tests {
         let skipped = Analysis::NotReal {
             language: "actions".to_owned(),
             reason: "skip".to_owned(),
+            pull_number: None,
         };
-        let absent_run = compare_languages(false, true, std::slice::from_ref(&real), &[]).remove(0);
+        let group = side_of(std::slice::from_ref(&real));
+        let absent_run = compare_languages(
+            &group,
+            &Side::missing(Missing::GroupRun, "合并组一侧没有 CodeQL 运行"),
+            &rust(),
+        )
+        .remove(0);
         // PR 一侧 actions 只有 skip 的 job，合并组一侧没有这个语言的 job。
         let pull = [real.clone(), skipped];
-        let absent_analysis =
-            compare_languages(false, false, &pull, std::slice::from_ref(&real)).remove(0);
+        let absent_analysis = compare_languages(&side_of(&pull), &group, &rust()).remove(0);
         assert_eq!(absent_analysis.missing, Some(Missing::GroupNotReal));
         assert_eq!(absent_run.missing, Some(Missing::GroupRun));
         let comparison = compared(5, vec![absent_analysis, absent_run]);
@@ -3125,6 +3449,7 @@ mod tests {
                 run_id: None,
                 attempt: None,
                 pull: Some(1798),
+                languages: None,
                 input: None,
                 markdown: true,
             })
@@ -3137,6 +3462,27 @@ mod tests {
                 run_id: Some(50387765505),
                 attempt: Some(2),
                 pull: None,
+                languages: None,
+                input: None,
+                markdown: false,
+            })
+        );
+        // 预期语言清单：逗号分隔，去首尾空白，重复的只算一个。
+        assert_eq!(
+            options(&[
+                "compare",
+                "--pull",
+                "1798",
+                "--languages",
+                " rust , actions,rust"
+            ]),
+            Ok(Options {
+                command: "compare".to_owned(),
+                repository: None,
+                run_id: None,
+                attempt: None,
+                pull: Some(1798),
+                languages: Some(BTreeSet::from(["actions".to_owned(), "rust".to_owned()])),
                 input: None,
                 markdown: false,
             })
@@ -3149,6 +3495,7 @@ mod tests {
                 run_id: None,
                 attempt: None,
                 pull: None,
+                languages: None,
                 input: Some("samples.jsonl".to_owned()),
                 markdown: false,
             })
@@ -3164,6 +3511,10 @@ mod tests {
                 vec!["compare", "--input"],
                 format!("--input 缺少取值。{USAGE}"),
             ),
+            (
+                vec!["compare", "--languages", "rust,"],
+                "--languages `rust,` 里有空的语言".to_owned(),
+            ),
             (vec!["run", "--markdown", "--verbose"], USAGE.to_owned()),
         ] {
             assert_eq!(options(&args).unwrap_err(), expected, "{args:?}");
@@ -3176,6 +3527,10 @@ mod tests {
         for (args, needed) in [
             (vec!["run"], "run 需要 --run"),
             (vec!["compare"], "compare 需要 --pull"),
+            (
+                vec!["compare", "--pull", "1798"],
+                "compare 需要 --languages",
+            ),
             (vec!["summarize"], "summarize 需要 --input"),
         ] {
             let error = command(&args, &canned).unwrap_err();
@@ -3195,7 +3550,7 @@ mod tests {
     #[test]
     fn summarize_needs_no_repository_while_the_github_reading_subcommands_do() {
         let path = std::env::temp_dir().join(format!(
-            "laneflow-codeql-receipt-{}.jsonl",
+            "laneflow-codeql-receipt-no-repository-{}.jsonl",
             std::process::id()
         ));
         let line = sample(
@@ -3230,7 +3585,11 @@ mod tests {
             missing
         );
         assert_eq!(
-            execute(&options(&["compare", "--pull", "1798"]).unwrap(), None).unwrap_err(),
+            execute(
+                &options(&["compare", "--pull", "1798", "--languages", "rust"]).unwrap(),
+                None,
+            )
+            .unwrap_err(),
             missing
         );
         std::fs::remove_file(&path).unwrap();
@@ -3289,7 +3648,18 @@ mod tests {
     #[test]
     fn the_compare_command_prints_markdown_or_json_and_summarize_reads_a_file() {
         let canned = Canned::new(merged());
-        let markdown = command(&["compare", "--pull", "1798", "--markdown"], &canned).unwrap();
+        let markdown = command(
+            &[
+                "compare",
+                "--pull",
+                "1798",
+                "--languages",
+                "rust",
+                "--markdown",
+            ],
+            &canned,
+        )
+        .unwrap();
         assert!(
             markdown
                 .starts_with("#1798：同树\n- rust：同树。PR 树 4a931f851，合并组树 4a931f851。\n"),
@@ -3308,7 +3678,14 @@ mod tests {
         let (_, group_scans) = responses.last_mut().unwrap();
         *group_scans = Ok(scans_doc(GROUP_HEAD, "/language:rust", 27, 1));
         let markdown = command(
-            &["compare", "--pull", "1798", "--markdown"],
+            &[
+                "compare",
+                "--pull",
+                "1798",
+                "--languages",
+                "rust",
+                "--markdown",
+            ],
             &Canned::new(responses),
         )
         .unwrap();
@@ -3319,7 +3696,11 @@ mod tests {
             ),
             "{markdown}"
         );
-        let json = command(&["compare", "--pull", "1798"], &canned).unwrap();
+        let json = command(
+            &["compare", "--pull", "1798", "--languages", "rust"],
+            &canned,
+        )
+        .unwrap();
         let comparison: Comparison = serde_json::from_str(&json).unwrap();
         assert_eq!(comparison.pull, 1798);
         assert_eq!(comparison.verdict, Verdict::SameTree);
@@ -3332,7 +3713,7 @@ mod tests {
         );
 
         let path = std::env::temp_dir().join(format!(
-            "laneflow-codeql-receipt-{}.jsonl",
+            "laneflow-codeql-receipt-compare-{}.jsonl",
             std::process::id()
         ));
         let line = sample(
@@ -3385,12 +3766,14 @@ mod tests {
         )
     }
 
-    fn pull_doc(merge: Option<&str>) -> String {
+    /// PR 的文档。没合并的 PR 接口照样给测试合并提交，所以 `merge` 与 `merged`
+    /// 分开给。
+    fn pull_doc(merge: Option<&str>, merged: bool) -> String {
         let merge = match merge {
             Some(merge) => format!("\"{merge}\""),
             None => "null".to_owned(),
         };
-        format!(r#"{{"head":{{"sha":"{HEAD}"}}, "merge_commit_sha":{merge}}}"#)
+        format!(r#"{{"head":{{"sha":"{HEAD}"}}, "merge_commit_sha":{merge}, "merged":{merged}}}"#)
     }
 
     /// 把 rust 的日志改成另一种语言的：job 日志里语言出现在 init 的命令行上。
@@ -3447,38 +3830,42 @@ mod tests {
         responses
     }
 
+    /// PR 一侧的运行清单：`extra` 是另外加进去的运行。
+    fn pull_runs_doc(extra: &[String]) -> String {
+        let mut runs = extra.to_vec();
+        runs.extend([
+            run_doc_at(
+                OLDER_PULL_RUN,
+                "pull_request",
+                PULL_BRANCH,
+                "2026-12-18T20:00:00Z",
+                WORKFLOW,
+            ),
+            // 同一个头提交上别的 workflow 跑得更晚，但不是 CodeQL。
+            run_doc_at(
+                LATER_RUN_OF_ANOTHER_WORKFLOW,
+                "pull_request",
+                PULL_BRANCH,
+                "2026-12-18T23:00:00Z",
+                ".github/workflows/ci.yml",
+            ),
+            run_doc_at(
+                PULL_RUN,
+                "pull_request",
+                PULL_BRANCH,
+                "2026-12-18T21:00:00Z",
+                WORKFLOW,
+            ),
+        ]);
+        runs_doc(&runs)
+    }
+
     /// PR 文档与两侧的运行清单：PR 一侧除那次 CodeQL 运行外，还有一次更早的（运行号
     /// 反而更大，所以不能按运行号挑）和一次别的 workflow 的；合并组一侧一次。
     fn head_entries() -> Vec<(String, Result<String, String>)> {
         vec![
-            (PULLS.to_owned(), Ok(pull_doc(Some(MERGE)))),
-            (
-                PULL_RUNS.to_owned(),
-                Ok(runs_doc(&[
-                    run_doc_at(
-                        OLDER_PULL_RUN,
-                        "pull_request",
-                        PULL_BRANCH,
-                        "2026-12-18T20:00:00Z",
-                        WORKFLOW,
-                    ),
-                    // 同一个头提交上别的 workflow 跑得更晚，但不是 CodeQL。
-                    run_doc_at(
-                        LATER_RUN_OF_ANOTHER_WORKFLOW,
-                        "pull_request",
-                        PULL_BRANCH,
-                        "2026-12-18T23:00:00Z",
-                        ".github/workflows/ci.yml",
-                    ),
-                    run_doc_at(
-                        PULL_RUN,
-                        "pull_request",
-                        PULL_BRANCH,
-                        "2026-12-18T21:00:00Z",
-                        WORKFLOW,
-                    ),
-                ])),
-            ),
+            (PULLS.to_owned(), Ok(pull_doc(Some(MERGE), true))),
+            (PULL_RUNS.to_owned(), Ok(pull_runs_doc(&[]))),
             (
                 GROUP_RUNS.to_owned(),
                 Ok(runs_doc(&[run_doc_at(
@@ -3522,7 +3909,7 @@ mod tests {
     #[test]
     fn a_merged_pull_is_compared_by_its_last_codeql_run_on_each_side() {
         let canned = Canned::new(merged());
-        let comparison = compare_pull(&canned.github(), 1798).unwrap();
+        let comparison = compare_pull(&canned.github(), 1798, &rust()).unwrap();
         assert_eq!(comparison.pull, 1798);
         assert_eq!(comparison.pull_head, HEAD);
         assert_eq!(comparison.merge_commit, MERGE);
@@ -3567,10 +3954,13 @@ mod tests {
 
     #[test]
     fn an_open_pull_is_not_compared() {
-        let canned = Canned::new(vec![(PULLS, Ok(pull_doc(None)))]);
-        let error = compare_pull(&canned.github(), 1798).unwrap_err();
-        assert_eq!(error, "PR #1798 没有合并，不能比较两侧");
-        assert_eq!(canned.requested(), [PULLS.to_owned()]);
+        // 没合并的 PR 接口照样给测试合并提交：带着它也不入样本，更不去查运行。
+        for merge in [None, Some(MERGE)] {
+            let canned = Canned::new(vec![(PULLS, Ok(pull_doc(merge, false)))]);
+            let error = compare_pull(&canned.github(), 1798, &rust()).unwrap_err();
+            assert_eq!(error, "PR #1798 没有合并，不能比较两侧");
+            assert_eq!(canned.requested(), [PULLS.to_owned()]);
+        }
     }
 
     #[test]
@@ -3581,7 +3971,7 @@ mod tests {
         let group_side = group_side(TREE);
         responses.extend(group_side);
         let canned = Canned::new(responses);
-        let comparison = compare_pull(&canned.github(), 1798).unwrap();
+        let comparison = compare_pull(&canned.github(), 1798, &rust()).unwrap();
         assert_eq!(comparison.pull_run, None);
         assert_eq!(comparison.verdict, Verdict::NotEquivalent);
         assert_eq!(comparison.missing, Some(Missing::PullRun));
@@ -3627,7 +4017,7 @@ mod tests {
             PULL_REF,
         ));
         let canned = Canned::new(responses);
-        let comparison = compare_pull(&canned.github(), 1798).unwrap();
+        let comparison = compare_pull(&canned.github(), 1798, &rust()).unwrap();
         assert_eq!(comparison.group_run, None);
         assert_eq!(comparison.verdict, Verdict::NotEquivalent);
         assert_eq!(comparison.missing, Some(Missing::GroupRun));
@@ -3674,7 +4064,7 @@ mod tests {
             ))
             .collect();
         let canned = Canned::new(responses);
-        let comparison = compare_pull(&canned.github(), 1798).unwrap();
+        let comparison = compare_pull(&canned.github(), 1798, &rust()).unwrap();
         let languages = comparison
             .languages
             .iter()
@@ -3700,6 +4090,208 @@ mod tests {
         );
     }
 
+    /// 同一个头提交上另一次 CodeQL 运行：更晚，但检出的是 PR #1799 的合并引用。
+    const FOREIGN_RUN: u64 = 50388900000;
+    const FOREIGN_JOB: u64 = 155470000000;
+
+    fn foreign_run_doc() -> String {
+        run_doc_at(
+            FOREIGN_RUN,
+            "pull_request",
+            "ci/1799-example",
+            "2026-12-18T21:30:00Z",
+            WORKFLOW,
+        )
+    }
+
+    /// PR #1799 的日志：检出命令拉的是它的合并引用，其余与 PR #1798 的相同。
+    fn other_pull_log() -> Vec<String> {
+        let mut log = pull_log();
+        replace_line(
+            &mut log,
+            "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/1798/merge",
+            "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/1799/merge",
+        );
+        log
+    }
+
+    #[test]
+    fn a_run_of_another_pull_on_the_same_head_commit_does_not_displace_this_pulls_run() {
+        // 运行清单不按 PR 号筛（PR 合并后清单里没有 PR 号）：同一个头提交上更晚的
+        // 那次属于 PR #1799，跳过它，取属于这个 PR 的最后一次。
+        let mut responses = head_entries();
+        responses[1] = (
+            PULL_RUNS.to_owned(),
+            Ok(pull_runs_doc(&[foreign_run_doc()])),
+        );
+        responses.extend(side(
+            FOREIGN_RUN,
+            &[(FOREIGN_JOB, "rust")],
+            &other_pull_log(),
+            CHECKOUT,
+            TREE,
+            PULL_REF,
+        ));
+        responses.extend(merged().into_iter().skip(3));
+        let canned = Canned::new(responses);
+        let comparison = compare_pull(&canned.github(), 1798, &rust()).unwrap();
+        assert_eq!(
+            comparison.pull_run,
+            Some(RunRef {
+                id: PULL_RUN,
+                attempt: 1
+            })
+        );
+        assert_eq!(comparison.verdict, Verdict::SameTree);
+        // 先看新的那次：它的 job 清单与日志读过、确认不属于这个 PR，才轮到下一次。
+        let requested = canned.requested();
+        assert_eq!(
+            requested[..5],
+            [
+                PULLS.to_owned(),
+                PULL_RUNS.to_owned(),
+                GROUP_RUNS.to_owned(),
+                format!("actions/runs/{FOREIGN_RUN}/attempts/1/jobs?per_page=100"),
+                format!("actions/jobs/{FOREIGN_JOB}/logs"),
+            ][..]
+        );
+        assert_eq!(
+            requested[5],
+            format!("actions/runs/{PULL_RUN}/attempts/1/jobs?per_page=100")
+        );
+        assert_eq!(requested.len(), 13, "{requested:?}");
+    }
+
+    #[test]
+    fn a_pull_whose_head_commit_only_has_runs_it_cannot_claim_is_not_compared_as_merged() {
+        // 候选一次检出的是 PR #1799，一次日志取不到：都不能算这个 PR 的运行。
+        let unreadable = run_doc_at(
+            OLDER_PULL_RUN,
+            "pull_request",
+            PULL_BRANCH,
+            "2026-12-18T20:00:00Z",
+            WORKFLOW,
+        );
+        let mut responses = head_entries();
+        responses[1] = (
+            PULL_RUNS.to_owned(),
+            Ok(runs_doc(&[foreign_run_doc(), unreadable])),
+        );
+        responses.extend(side(
+            FOREIGN_RUN,
+            &[(FOREIGN_JOB, "rust")],
+            &other_pull_log(),
+            CHECKOUT,
+            TREE,
+            PULL_REF,
+        ));
+        responses.push((
+            format!("actions/runs/{OLDER_PULL_RUN}/attempts/1/jobs?per_page=100"),
+            Ok(jobs_doc(&[real_job(JOB, "rust")])),
+        ));
+        responses.push((LOG.to_owned(), Err("下载超时".to_owned())));
+        responses.extend(merged().into_iter().skip(3));
+        let comparison = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap();
+        assert_eq!(comparison.pull_run, None);
+        assert_eq!(comparison.verdict, Verdict::NotEquivalent);
+        assert_eq!(comparison.missing, Some(Missing::PullRunForeign));
+        assert_eq!(
+            comparison.languages[0].reason.as_deref(),
+            Some(
+                "PR 头提交上的 CodeQL 运行没有一次属于这个 PR：\
+                 运行 50388900000 检出的是 PR #1799 的合并引用；\
+                 运行 50389000000 读不出检出的 PR 号"
+            )
+        );
+        // 汇总认得这一类，不把它算进「头提交上没有运行」。
+        let summary = summarize(&sample(1798, &comparison)).unwrap();
+        assert_eq!(
+            summary.not_equivalent,
+            BTreeMap::from([("PR 头提交上的 CodeQL 运行没有一次属于这个 PR".to_owned(), 1)])
+        );
+    }
+
+    #[test]
+    fn a_language_expected_but_absent_from_both_runs_is_recorded_and_still_summarisable() {
+        // 预期 rust 与 actions，两侧运行都只分析了 rust：缺的语言记成两侧都没有，
+        // 整体不等价；汇总照常出数。
+        let expected = BTreeSet::from(["actions".to_owned(), "rust".to_owned()]);
+        let comparison = compare_pull(&Canned::new(merged()).github(), 1798, &expected).unwrap();
+        let absent = &comparison.languages[0];
+        assert_eq!(absent.language, "actions");
+        assert_eq!(absent.verdict, Verdict::NotEquivalent);
+        assert_eq!(absent.missing, Some(Missing::Neither));
+        assert_eq!(absent.reason.as_deref(), Some("两侧都没有这个语言的 job"));
+        assert_eq!(comparison.languages[1].verdict, Verdict::SameTree);
+        assert_eq!(comparison.verdict, Verdict::NotEquivalent);
+        assert_eq!(comparison.missing, Some(Missing::Neither));
+        let summary = summarize(&sample(1798, &comparison)).unwrap();
+        assert_eq!(
+            summary.by_language["actions"],
+            LanguageCount {
+                not_equivalent: 1,
+                ..LanguageCount::default()
+            }
+        );
+        // 两侧运行都在、却一个 Analyze job 都没有：没有 job 能证明运行属于这个 PR，
+        // 预期语言各占一行记成不能确认归属，汇总不整批拒绝。
+        let responses = vec![
+            (PULLS.to_owned(), Ok(pull_doc(Some(MERGE), true))),
+            (
+                PULL_RUNS.to_owned(),
+                Ok(runs_doc(&[run_doc_at(
+                    PULL_RUN,
+                    "pull_request",
+                    PULL_BRANCH,
+                    "2026-12-18T21:00:00Z",
+                    WORKFLOW,
+                )])),
+            ),
+            (
+                GROUP_RUNS.to_owned(),
+                Ok(runs_doc(&[run_doc_at(
+                    GROUP_RUN,
+                    "merge_group",
+                    GROUP_BRANCH,
+                    "2026-12-18T22:00:00Z",
+                    WORKFLOW,
+                )])),
+            ),
+            (
+                format!("actions/runs/{PULL_RUN}/attempts/1/jobs?per_page=100"),
+                Ok(jobs_doc(&[])),
+            ),
+            (
+                format!("actions/runs/{GROUP_RUN}/attempts/1/jobs?per_page=100"),
+                Ok(jobs_doc(&[])),
+            ),
+        ];
+        let comparison = compare_pull(&Canned::new(responses).github(), 1798, &expected).unwrap();
+        assert_eq!(
+            comparison
+                .languages
+                .iter()
+                .map(|language| language.language.as_str())
+                .collect::<Vec<_>>(),
+            ["actions", "rust"]
+        );
+        assert_eq!(comparison.missing, Some(Missing::PullRunForeign));
+        assert!(
+            comparison
+                .languages
+                .iter()
+                .all(|language| language.missing == Some(Missing::PullRunForeign)),
+            "{:?}",
+            comparison.languages
+        );
+        let summary = summarize(&sample(1798, &comparison)).unwrap();
+        assert_eq!(
+            summary.not_equivalent,
+            BTreeMap::from([("PR 头提交上的 CodeQL 运行没有一次属于这个 PR".to_owned(), 1)])
+        );
+        assert_eq!(summary.by_language.len(), 2);
+    }
+
     #[test]
     fn a_different_tree_on_the_merge_group_side_is_reported_as_such() {
         let responses = head_entries()
@@ -3714,7 +4306,7 @@ mod tests {
             ))
             .chain(group_side(OTHER_TREE))
             .collect();
-        let comparison = compare_pull(&Canned::new(responses).github(), 1798).unwrap();
+        let comparison = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap();
         assert_eq!(comparison.verdict, Verdict::DifferentTree);
         assert_eq!(comparison.missing, None);
         assert_eq!(comparison.languages[0].pull_tree.as_deref(), Some(TREE));
@@ -3741,13 +4333,13 @@ mod tests {
         ] {
             let mut responses = merged();
             responses[at].1 = body;
-            let error = compare_pull(&Canned::new(responses).github(), 1798).unwrap_err();
+            let error = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap_err();
             assert_eq!(error, expected);
         }
         // PR 一侧的 job 清单读不了也一样，不拿空清单顶。
         let mut responses = merged();
         responses[3].1 = Err("限流".to_owned());
-        let error = compare_pull(&Canned::new(responses).github(), 1798).unwrap_err();
+        let error = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap_err();
         assert_eq!(error, "限流");
     }
 
@@ -3758,7 +4350,11 @@ mod tests {
         let real = Analysis::Real {
             receipt: receipt("pull_request", &pull_log()),
         };
-        let mut language = compare_language("rust", false, false, Some(&real), Some(&real));
+        let mut language = compare_language(
+            "rust",
+            &side_of(std::slice::from_ref(&real)),
+            &side_of(std::slice::from_ref(&real)),
+        );
         language.verdict = verdict;
         language.differences = differences;
         language
@@ -3803,7 +4399,14 @@ mod tests {
         let real = Analysis::Real {
             receipt: receipt("pull_request", &pull_log()),
         };
-        let missing = compared(1788, compare_languages(false, true, &[real], &[]));
+        let missing = compared(
+            1788,
+            compare_languages(
+                &side_of(std::slice::from_ref(&real)),
+                &Side::missing(Missing::GroupRun, "合并组一侧没有 CodeQL 运行"),
+                &rust(),
+            ),
+        );
         // #1791 两侧的代码扫描结果数不同（同树、回执一致时才会比到这一项）。
         let mut found = language(Verdict::SameTree, Vec::new());
         found.group_scanning.as_mut().unwrap().results_count = Some(1);
@@ -3865,6 +4468,7 @@ mod tests {
                 "样本 7 个已合并 PR：比较成功 6，比较失败 1。",
                 "比较成功的里：同树 4（66.7%），不同树 1，不等价 1。",
                 "- PR 头提交上没有 CodeQL 运行：0",
+                "- PR 头提交上的 CodeQL 运行没有一次属于这个 PR：0",
                 "- 合并提交上没有合并组的 CodeQL 运行：1",
                 "- 两侧都没有真实分析：0",
                 "- PR 一侧没有真实分析：0",
@@ -3927,11 +4531,12 @@ mod tests {
             summarize(&sample(4, &same)).unwrap_err(),
             "第 1 行（PR #4）没有比较结果"
         );
-        // 判了不等价就得说明缺的是什么：一个语言都没有的比较结果就是这样。
-        let nothing = compare_languages(true, false, &[], &[]);
-        assert!(nothing.is_empty());
+        // 判了不等价就得说明缺的是什么。预期语言清单必给之后比较结果不会再一行
+        // 都没有；守卫仍在，手工构造的空结果照样拒绝。
+        let mut nothing = Comparison::new("illusion-tech/laneflow", 7, HEAD, MERGE);
+        nothing.finish();
         assert_eq!(
-            summarize(&sample(7, &compared(7, nothing))).unwrap_err(),
+            summarize(&sample(7, &nothing)).unwrap_err(),
             "PR #7 判了不等价却没有说明缺的是什么"
         );
     }
