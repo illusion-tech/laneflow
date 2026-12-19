@@ -591,16 +591,13 @@ mod tests {
     /// 解析一行 `uses:` 的值。`./` 与 `$/` 开头是本地引用，相对仓库根，返回落点；
     /// 外仓 action、固定到提交 SHA 的 reusable workflow 与 Docker 镜像不涉及当前
     /// 提交里的文件，返回 `None`。判不了的返回错误：值不是单行字面量（块标量、
-    /// 锚点、别名、标签、集合、表达式）、本地引用不在 workflow 或 composite action
-    /// 目录下、本地引用带了 `@ref`、同仓 reusable workflow 用了可变引用。`same_repo`
-    /// 是本仓库的 `owner/repo`，比较不分大小写；取不到时为 `None`，此时任何
+    /// 锚点、别名、标签、集合、表达式；带引号的值没有在这一行里用同一个引号成对
+    /// 闭合）、本地引用不在 workflow 或 composite action 目录下、本地引用带了
+    /// `@ref`、同仓 reusable workflow 用了可变引用。`same_repo` 是本仓库的
+    /// `owner/repo`，比较不分大小写；取不到时为 `None`，此时任何
     /// `owner/repo/.github/workflows/…@可变引用` 都按可能是同仓处理。
-    fn reference(value: &str, same_repo: Option<&str>) -> Result<Option<Local>, String> {
-        let value = value.split(" #").next().unwrap_or(value).trim();
-        let value = value
-            .strip_prefix(['\'', '"'])
-            .and_then(|inner| inner.strip_suffix(['\'', '"']))
-            .unwrap_or(value);
+    fn reference(raw: &str, same_repo: Option<&str>) -> Result<Option<Local>, String> {
+        let value = literal(raw)?;
         if value.is_empty()
             || value.starts_with(['>', '|', '&', '*', '!', '[', '{'])
             || value.contains("${{")
@@ -639,12 +636,46 @@ mod tests {
         Ok(None)
     }
 
-    /// 文本里全部 `uses:` 的本地落点，按出现顺序。只认一种写法：行首的 `uses:`
-    /// 键（允许它是列表项的第一个键），值是单行字面量。别的合法 YAML 写法——
-    /// 带引号的键、flow 集合里的键、锚点或别名当值——按行认不出来，一律报错
-    /// 而不是跳过：跳过会让本地依赖从闭包里消失。注释行不算；用别名引用整步
-    /// （`- *name`）不用管，它的 `uses:` 在锚点定义处已经读到。workflow 的 job 与
-    /// step、composite action 的 step 是同一套规则：`./` 与 `$/` 都相对仓库根。
+    /// `uses:` 冒号后面的字面量：去掉行尾注释与成对的引号。带引号的值必须在这
+    /// 一行里用同一个引号成对闭合，闭合之后只能是空白或注释；值换到了下一行、
+    /// 两个引号不一样、引号里还有引号，按行都读不出完整的路径，报错。
+    fn literal(raw: &str) -> Result<&str, String> {
+        let raw = raw.trim();
+        let Some(quote @ ('\'' | '"')) = raw.chars().next() else {
+            return Ok(raw.split(" #").next().unwrap_or(raw).trim());
+        };
+        let rest = &raw[quote.len_utf8()..];
+        let unclosed = || {
+            format!(
+                "`uses:` 的值 `{raw}` 带引号，引号要在这一行里成对闭合、\
+                 闭合之后只能是注释，才是单行字面量"
+            )
+        };
+        let (inner, tail) = rest.split_once(quote).ok_or_else(unclosed)?;
+        let tail = tail.trim_start();
+        if !(tail.is_empty() || tail.starts_with('#')) {
+            return Err(unclosed());
+        }
+        Ok(inner)
+    }
+
+    /// 文本里全部 `uses:` 的本地落点，按出现顺序。只认一种写法：行首的 `uses`
+    /// 键（允许它是列表项的第一个键，也允许键与冒号之间有空白，YAML 的块映射
+    /// 如此），值是单行字面量。其余写法一律报错而不是跳过，跳过会让本地依赖从
+    /// 闭包里消失：
+    ///
+    /// - `uses` 这个词出现在键的位置（后面隔着空白跟着冒号或引号）却不是上面的
+    ///   写法：带引号的键、flow 集合里的键、挂着锚点的键、显式键；
+    /// - 键是带转义的双引号字面量（`"\u0075ses":`）或别名（`*key: …`、
+    ///   `? *key`）：YAML 解码后它可能是 `uses`，词面上找不到这个词；
+    /// - 带引号的值没有在这一行里成对闭合：值换到了下一行、两个引号不一样；
+    /// - 带前导斜杠的动作或 workflow 文件路径（`./…`、`$/…`、
+    ///   `owner/repo/.github/workflows/…`）出现在别的行上：别名当键、值换到了
+    ///   下一行、脚本里的路径。
+    ///
+    /// 注释行不算；用别名引用整步（`- *name`）不用管，它的 `uses:` 在锚点定义处
+    /// 已经读到。workflow 的 job 与 step、composite action 的 step 是同一套规则：
+    /// `./` 与 `$/` 都相对仓库根。
     fn local_uses(text: &str, same_repo: Option<&str>) -> Result<Vec<Local>, String> {
         let mut locals = Vec::new();
         for line in text.lines() {
@@ -656,21 +687,89 @@ mod tests {
             let explicit_key = node
                 .strip_prefix("? ")
                 .is_some_and(|key| key.trim().trim_matches(['\'', '"']) == "uses");
-            if let Some(value) = node.strip_prefix("uses:") {
+            let key = node
+                .strip_prefix("uses")
+                .map(|rest| rest.trim_start_matches([' ', '\t']))
+                .and_then(|rest| rest.strip_prefix(':'));
+            if let Some(value) = key {
                 locals.extend(reference(value, same_repo)?);
             } else if explicit_key || mentions_key(node, "uses") {
                 return Err(format!("`uses` 写成了按行认不出的形式：`{line}`"));
+            } else if escapes_key(node) {
+                return Err(format!(
+                    "键是带转义的双引号字面量，词面上认不出它是不是 `uses`：`{line}`"
+                ));
+            } else if aliases_key(node) {
+                return Err(format!("键是别名，认不出它是不是 `uses`：`{line}`"));
+            } else if let Some(found) = LOCAL_REFERENCE
+                .iter()
+                .copied()
+                .find(|prefix| line.contains(prefix))
+            {
+                return Err(format!(
+                    "这一行带着动作或 workflow 文件的路径 `{found}…`，却不是行首 `uses` 键的写法，\
+                     核对不了它调用的是不是当前提交里的文件：`{line}`"
+                ));
             }
         }
         Ok(locals)
     }
 
-    /// 文本里是否把 `key` 当键提到：`key` 的后面紧跟 `:`、`'` 或 `"`，前面不紧挨
-    /// 字母、数字、`-`、`_`（`reuses:` 不算）。
+    /// 显式键的 `? ` 前缀去掉之后的节点。显式键的冒号与值在下一行，键后面可以
+    /// 什么都不跟。
+    fn without_explicit(node: &str) -> (bool, &str) {
+        match node.strip_prefix("? ") {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, node),
+        }
+    }
+
+    /// 键后面是否就是值的开始：跟着冒号；显式键可以到行尾为止。
+    fn value_follows(explicit: bool, tail: &str) -> bool {
+        let tail = tail.trim_start();
+        explicit && tail.is_empty() || tail.starts_with(':')
+    }
+
+    /// 节点是不是带转义的双引号键（`"\u0075ses": …`）：YAML 解码后它可能是 `uses`，
+    /// 词面上却找不到这个词。没有转义的引号键词面上就是键本身，不归这里管。
+    fn escapes_key(node: &str) -> bool {
+        let (explicit, node) = without_explicit(node);
+        let Some((key, tail)) = node.strip_prefix('"').and_then(|rest| rest.split_once('"')) else {
+            return false;
+        };
+        key.contains('\\') && value_follows(explicit, tail)
+    }
+
+    /// 节点是不是别名当键（`*key: …`、`*key : …`、`? *key`）：别名指向的标量可能是
+    /// `uses`，词面上却找不到这个词。用别名引用整步（`- *name`）后面不跟冒号，
+    /// 不归这里管。
+    fn aliases_key(node: &str) -> bool {
+        let (explicit, node) = without_explicit(node);
+        let Some(rest) = node.strip_prefix('*') else {
+            return false;
+        };
+        let name = rest.split([' ', '\t', ':']).next().unwrap_or_default();
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            && value_follows(explicit, &rest[name.len()..])
+    }
+
+    /// 带前导斜杠的动作或 workflow 文件路径的起头。`./…` 与 `$/…` 的本地引用、
+    /// `owner/repo/.github/workflows/…` 的 reusable workflow 引用都含它；路径
+    /// 过滤条目（`.github/actions/**`）前面是引号，不含。
+    const LOCAL_REFERENCE: [&str; 2] = ["/.github/actions/", "/.github/workflows/"];
+
+    /// 文本里是否把 `key` 当键提到：`key` 的后面隔着空白跟着 `:`、`'` 或 `"`，
+    /// 前面不紧挨字母、数字、`-`、`_`（`reuses:` 不算）。
     fn mentions_key(text: &str, key: &str) -> bool {
         text.match_indices(key).any(|(at, _)| {
             let before = text[..at].chars().next_back();
-            let after = text[at + key.len()..].chars().next();
+            let after = text[at + key.len()..]
+                .trim_start_matches([' ', '\t'])
+                .chars()
+                .next();
             !before.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
                 && after.is_some_and(|c| matches!(c, ':' | '\'' | '"'))
         })
@@ -1100,6 +1199,18 @@ mod tests {
                 "不是单行字面量",
             ),
             (">-".to_owned(), same, "不是单行字面量"),
+            // 引号没有成对闭合：两个引号不一样、只开了口、引号里还有引号。
+            (
+                "\"./.github/actions/setup-rust'".to_owned(),
+                same,
+                "成对闭合",
+            ),
+            ("'./.github/actions/setup-rust".to_owned(), same, "成对闭合"),
+            (
+                "\"./.github/actions/setup-\\\"rust\"".to_owned(),
+                same,
+                "成对闭合",
+            ),
         ];
         for (value, slug, expected) in rejected {
             let error = reference(&value, slug).err().unwrap_or_default();
@@ -1109,6 +1220,11 @@ mod tests {
         assert_eq!(
             reference("octo-org/another-repo/.github/workflows/x.yml@main", same),
             Ok(None)
+        );
+        // 引号在这一行里成对闭合，闭合之后的注释里有什么都不要紧。
+        assert_eq!(
+            reference("'./.github/actions/setup-rust' # it's local", same),
+            Ok(Some(Local::Action(".github/actions/setup-rust".to_owned())))
         );
         // 按行取 `uses:`：`uses:` 可以不是列表项的第一个键，行尾注释与引号不算
         // 引用的一部分，注释行不算。
@@ -1209,10 +1325,19 @@ mod tests {
             local_uses(ANCHORED_STEPS, same).unwrap(),
             [Local::Action(".github/actions/setup-rust".to_owned())]
         );
-        // 词里带 uses（Reuses、Check uses）不是键。
+        // 词里带 uses（Reuses、Check uses）不是键；紧挨着词的字母、连字符、
+        // 下划线同样把它隔在键之外。
         assert_eq!(
             local_uses(
                 "      - name: Reuses the cache\n        run: echo because\n      - name: Check uses\n        run: echo done\n",
+                same
+            )
+            .unwrap(),
+            Vec::<Local>::new()
+        );
+        assert_eq!(
+            local_uses(
+                "      - reuses: 1\n        re-uses : 2\n        x_uses\t: 3\n",
                 same
             )
             .unwrap(),
@@ -1258,6 +1383,197 @@ mod tests {
         for (text, expected) in rejected {
             let error = local_uses(text, same).err().unwrap_or_default();
             assert!(error.contains(expected), "{text:?}：{error}");
+        }
+    }
+
+    /// 本地引用 `./.github/actions/setup-rust` 的落点，写法不同、所指相同。
+    fn setup_rust() -> Local {
+        Local::Action(".github/actions/setup-rust".to_owned())
+    }
+
+    #[test]
+    fn whitespace_between_the_key_and_the_colon_is_the_same_key() {
+        let same = Some(SAME_REPO);
+        // YAML 的块映射允许键与冒号之间有空白，等同于规范写法，照样读进闭包。
+        for text in [
+            "      - uses : ./.github/actions/setup-rust\n",
+            "        uses\t: ./.github/actions/setup-rust\n",
+            "      - uses   : ./.github/actions/setup-rust # 备注\n",
+            "      - uses : \"./.github/actions/setup-rust\" # 备注\n",
+        ] {
+            assert_eq!(local_uses(text, same).unwrap(), [setup_rust()], "{text:?}");
+        }
+        assert_eq!(
+            local_uses(
+                "      - uses : $/.github/workflows/schema-codegen.yml\n",
+                same
+            )
+            .unwrap(),
+            [Local::Workflow(
+                ".github/workflows/schema-codegen.yml".to_owned()
+            )]
+        );
+        // 外仓引用照旧不进闭包。
+        assert_eq!(
+            local_uses("      - uses : actions/checkout@v4\n", same).unwrap(),
+            Vec::<Local>::new()
+        );
+        // 词里带 uses、后面隔着别的词才出现冒号的，不是键。
+        assert_eq!(
+            local_uses("      - name: Setup uses a tool: yes\n", same).unwrap(),
+            Vec::<Local>::new()
+        );
+        // 同样隔着空白，但键带了引号、落在集合里或挂着锚点：认不出，报错。值是
+        // 外仓引用时也报错——拦它的是键的写法，不是兜底的路径。
+        for (text, expected) in [
+            (
+                "      - \"uses\" : ./.github/actions/setup-rust\n",
+                "\"uses\" :",
+            ),
+            ("      - \"uses\" : actions/checkout@v4\n", "\"uses\" :"),
+            ("      - 'uses'\t: actions/checkout@v4\n", "'uses'\t:"),
+            (
+                "      - 'uses' : ./.github/actions/setup-rust\n",
+                "'uses' :",
+            ),
+            (
+                "      - { name: Setup, uses : ./.github/actions/setup-rust }\n",
+                "uses :",
+            ),
+            (
+                "      - { name: Setup, uses : actions/checkout@v4 }\n",
+                "uses :",
+            ),
+            (
+                "      - { name: Setup, uses\t: actions/checkout@v4 }\n",
+                "uses\t:",
+            ),
+            (
+                "      - &key uses : ./.github/actions/setup-rust\n",
+                "&key uses :",
+            ),
+            ("      - &key uses : actions/checkout@v4\n", "&key uses :"),
+            (
+                "        ? uses : ./.github/actions/setup-rust\n",
+                "? uses :",
+            ),
+            ("        ? uses : actions/checkout@v4\n", "? uses :"),
+        ] {
+            let error = local_uses(text, same).err().unwrap_or_default();
+            assert!(error.contains(expected), "{text:?}：{error}");
+        }
+    }
+
+    #[test]
+    fn a_local_reference_path_outside_a_uses_key_is_rejected() {
+        let same = Some(SAME_REPO);
+        // 兜底：带前导斜杠的动作或 workflow 文件路径出现在不是规范 `uses` 键的行
+        // 上——别的键的值、值换到了下一行、脚本里的路径、同仓 reusable workflow
+        // 的引用。按行读不出它在用哪个文件，一并拦下。
+        for (text, expected) in [
+            (
+                "      - needs: ./.github/actions/setup-rust\n",
+                "动作或 workflow 文件的路径",
+            ),
+            (
+                "      - needs:\n          ./.github/actions/setup-rust\n",
+                "动作或 workflow 文件的路径",
+            ),
+            (
+                "      - with:\n            path: illusion-tech/laneflow/.github/workflows/schema-codegen.yml@main\n",
+                "动作或 workflow 文件的路径",
+            ),
+            (
+                "        cat ./.github/actions/setup-rust/action.yml\n",
+                "动作或 workflow 文件的路径",
+            ),
+            (
+                "        run: echo \"./.github/actions/setup-rust\" # 备注\n",
+                "动作或 workflow 文件的路径",
+            ),
+        ] {
+            let error = local_uses(text, same).err().unwrap_or_default();
+            assert!(error.contains(expected), "{text:?}：{error}");
+        }
+        // 键是转义拼出的双引号字面量或别名：YAML 解码后就是 `uses`，词面上找不到
+        // 这个词；路径也用表达式拼时，兜底的路径也对不上，只能按键的写法拦。
+        for (text, expected) in [
+            (
+                "      - \"\\u0075ses\": ./.github/actions/setup-rust\n",
+                "转义",
+            ),
+            (
+                "      - \"\\u0075ses\": ./.github/${{ matrix.action }}\n",
+                "转义",
+            ),
+            (
+                "        ? \"\\u0075ses\"\n        : ./.github/${{ matrix.action }}\n",
+                "转义",
+            ),
+            (
+                "      - \"\\u0075ses\":\n          ./.github/actions/setup-rust\n",
+                "转义",
+            ),
+            ("      - *key : ./.github/actions/setup-rust\n", "别名"),
+            ("      - *key : ./.github/${{ matrix.action }}\n", "别名"),
+            ("      - *key: ./.github/${{ matrix.action }}\n", "别名"),
+            (
+                "      - *key :\n          ./.github/${{ matrix.action }}\n",
+                "别名",
+            ),
+            (
+                "        ? *key\n        : ./.github/${{ matrix.action }}\n",
+                "别名",
+            ),
+            (
+                "      - *key : illusion-tech/laneflow/.github/workflows/schema-codegen.yml@main\n",
+                "别名",
+            ),
+        ] {
+            let error = local_uses(text, same).err().unwrap_or_default();
+            assert!(error.contains(expected), "{text:?}：{error}");
+        }
+        // 引号括起来的值要在这一行里成对闭合：值换到了下一行、两个引号不一样、
+        // 引号里还有引号、闭合之后还跟着别的东西，按行都读不出完整的路径。
+        for text in [
+            "        uses: \"./.github/actions/setup-rust\n",
+            "        uses: './.github/actions/setup-rust\n          '\n",
+            "        uses: \"./.github/actions/setup-rust'\n",
+            "        uses: \"./.github/actions/setup-\\\"rust\"\n",
+            "        uses: \"./.github/actions/setup-rust\" extra\n",
+            "        uses: \"actions/checkout@v4\" extra\n",
+            "        uses : \"\n",
+        ] {
+            let error = local_uses(text, same).err().unwrap_or_default();
+            assert!(error.contains("成对闭合"), "{text:?}：{error}");
+        }
+        // 同形的通过用例：路径过滤条目不带前导斜杠，不是引用；注释行不算；
+        // 没有转义的引号键与引号括起来的字符串值不是键；用别名引用整步、脚本里
+        // 以星号开头的行不是键；规范写法的行与这一行里闭合的引号值照常读到，
+        // 闭合之后的注释里有什么都不要紧。
+        let benign = concat!(
+            "      - '.github/actions/**'\n",
+            "      - \".github/workflows/ci.yml\"\n",
+            "      # 见 ./.github/actions/setup-rust\n",
+            "      - \"label\"\n",
+            "      - \"C:\\\\path\\\\to\\\\x\"\n",
+            "        \"note\": \"C:\\\\path\"\n",
+            "      - *checkout\n",
+            "      - *toolchain\n",
+            "        **/*.rs: keep\n",
+            "        run: echo \"it's fine\"\n",
+        );
+        assert_eq!(local_uses(benign, same).unwrap(), Vec::<Local>::new());
+        assert_eq!(
+            local_uses("        ? \"label\"\n        : value\n", same).unwrap(),
+            Vec::<Local>::new()
+        );
+        for text in [
+            "        uses: \"./.github/actions/setup-rust\"\n",
+            "        uses: './.github/actions/setup-rust'\n",
+            "        uses: \"./.github/actions/setup-rust\" # it's local\n",
+        ] {
+            assert_eq!(local_uses(text, same).unwrap(), [setup_rust()], "{text:?}");
         }
     }
 }
