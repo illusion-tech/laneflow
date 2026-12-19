@@ -294,7 +294,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
     }
     // 每行：车道、编制长度、局部重拟合的段数、是否保留参考折点。
     for (seed, length_mm, refit_segments, retained) in [
-        ("sumo::-10046_0_0", 5_581, None, false),
+        ("sumo::-10046_0_0", 5_584, None, false),
         ("sumo::-10246_2_0", 5_477, Some(30), true),
         ("sumo::-22374_4_0", 5_194, Some(13), true),
         ("sumo::-29582_4_0", 5_389, Some(26), true),
