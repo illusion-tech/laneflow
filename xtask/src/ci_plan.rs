@@ -24,6 +24,7 @@ mod manifest_grade;
 mod planner_closure;
 mod queue_replay;
 mod specialists;
+mod workflow_independence;
 mod workspace_test_receipt;
 pub(crate) mod workspace_test_reuse;
 mod workspace_tests;
@@ -70,6 +71,9 @@ struct TriggerSection {
     full: Vec<String>,
     #[serde(default)]
     not_applicable: Vec<String>,
+    /// 已核实独立的 workflow 文件（#1802）：归类时先于 `full` 判为不适用。
+    #[serde(default)]
+    independent_workflows: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -106,6 +110,8 @@ type EmbedMap = BTreeMap<String, BTreeSet<String>>;
 struct Registry {
     full: Vec<String>,
     not_applicable: Vec<String>,
+    /// 已核实独立的 workflow（#1802），排序去重：归类时先于 `full` 判为不适用。
+    independent_workflows: Vec<String>,
     /// 计划器代码及其依赖：归类时等同全量触发器，单列是为了能用测试核对
     /// 它对计划器源码的 crate 内引用是闭合的。
     planner_paths: Vec<String>,
@@ -138,6 +144,49 @@ impl Registry {
             if pattern.is_empty() {
                 return Err(format!("{REGISTRY_PATH} planner.paths 含空模式"));
             }
+        }
+        // 摘出独立清单的前提是目录级兜底还在：只摘不兜时，未列出的变化会落成不跑。
+        // 没有清单的注册表（测试里的最小夹具）不受这条约束。
+        if !file.triggers.independent_workflows.is_empty() {
+            let uncovered = workflow_independence::uncovered_probes(&file.triggers.full);
+            if let Some(probe) = uncovered.first() {
+                return Err(format!(
+                    "{REGISTRY_PATH} triggers.full 不再兜住 `{probe}`：未列出的 workflow 或 composite action 会落成不跑"
+                ));
+            }
+        }
+        if let Some((entry, reason)) =
+            file.triggers
+                .independent_workflows
+                .iter()
+                .find_map(|entry| {
+                    workflow_independence::entry_error(entry).map(|reason| (entry, reason))
+                })
+        {
+            return Err(format!(
+                "{REGISTRY_PATH} triggers.independent_workflows 条目 `{entry}` {reason}"
+            ));
+        }
+        if let Some(entry) = file.triggers.independent_workflows.iter().find(|entry| {
+            !file
+                .triggers
+                .full
+                .iter()
+                .any(|pattern| glob_match(pattern, entry))
+        }) {
+            return Err(format!(
+                "{REGISTRY_PATH} triggers.independent_workflows 条目 `{entry}` 不在 triggers.full 的覆盖范围内：清单只做摘出"
+            ));
+        }
+        let mut independent_workflows = file.triggers.independent_workflows.clone();
+        independent_workflows.sort();
+        if independent_workflows
+            .windows(2)
+            .any(|pair| pair[0] == pair[1])
+        {
+            return Err(format!(
+                "{REGISTRY_PATH} triggers.independent_workflows 含重复条目"
+            ));
         }
         let manifest = file.manifest;
         if let Some(kind) = manifest
@@ -194,6 +243,7 @@ impl Registry {
         Ok(Self {
             full: file.triggers.full,
             not_applicable: file.triggers.not_applicable,
+            independent_workflows,
             planner_paths: file.planner.paths,
             manifest,
             embed,
@@ -413,6 +463,15 @@ enum FileState {
 /// 只凭路径的归类。成员清单在这里恒为全量——按内容分级需要基线版本，
 /// 由 [`build_plan_with`] 在能拿到基线时改判。
 fn classify(path: &str, workspace: &Workspace, registry: &Registry) -> FileState {
+    // 已核实独立的 workflow 先于全量触发（#1802）：目录级的 .github/workflows/**
+    // 留在 triggers.full 里兜底，没有列出的 workflow 照常全量。
+    if let Some(listed) = registry
+        .independent_workflows
+        .iter()
+        .find(|listed| path == *listed)
+    {
+        return FileState::NotApplicable(format!("已核实独立的 workflow（{listed}）"));
+    }
     // 顺序即优先级：全量触发与计划器路径先于一切；成员清单先于输入边
     // （拿不到基线时它的全量不得被输入边稀释）；显式不适用规则先于通用包
     // 目录归属——xtask/data 等包内数据由常驻校验承载（#1459），包归属不得
@@ -2324,6 +2383,64 @@ mod tests {
 
         let plan = build_plan(&files(&["VERSION"]), &workspace, &registry(), consistent());
         assert!(plan.full, "未登记路径必须落入未知态扩大为全量");
+    }
+
+    /// #1802：已核实独立的 workflow 不再触发重活；没有列出的（CI 自身、被 Fuzz 选测
+    /// 对照读取的 fuzz.yml、新增或改名的）与 composite action 照常全量，独立 workflow
+    /// 也不稀释同一变更里的全量触发器。
+    #[test]
+    fn listed_independent_workflows_skip_heavy_tasks_and_unlisted_ones_stay_full() {
+        let workspace = real_workspace();
+        let registry = registry();
+        assert_eq!(registry.independent_workflows.len(), 5);
+        for listed in &registry.independent_workflows {
+            let plan = build_plan(&files(&[listed]), &workspace, &registry, consistent());
+            assert!(!plan.full, "{listed}：{:?}", plan.reasons);
+            assert!(plan.affected.is_empty(), "{listed}");
+            assert!(
+                plan.tasks.iter().all(|task| task.packages.is_empty()),
+                "{listed}"
+            );
+        }
+        let unlisted = [
+            ".github/workflows/ci.yml",
+            ".github/workflows/fuzz.yml",
+            ".github/workflows/new.yml",
+            ".github/workflows/codeql-renamed.yml",
+            ".github/workflows/codeql.yaml",
+            ".github/actions/setup-rust/action.yml",
+            ".github/actions/new/action.yml",
+        ];
+        for path in unlisted {
+            let plan = build_plan(&files(&[path]), &workspace, &registry, consistent());
+            assert!(plan.full, "{path}：{:?}", plan.reasons);
+        }
+        let codeql = ".github/workflows/codeql.yml";
+        let together = |other: &str| {
+            build_plan(
+                &files(&[codeql, other]),
+                &workspace,
+                &registry,
+                consistent(),
+            )
+        };
+        for other in [
+            ".github/workflows/ci.yml",
+            ".github/workflows/new.yml",
+            ".github/actions/setup-rust/action.yml",
+        ] {
+            assert!(
+                together(other).full,
+                "{other}：{:?}",
+                together(other).reasons
+            );
+        }
+        let plan = together("crates/laneflow-runtime/src/lib.rs");
+        assert!(!plan.full, "{:?}", plan.reasons);
+        assert_eq!(plan.seeds, names(&["laneflow-runtime"]));
+        let plan = together("docs/design/x.md");
+        assert!(!plan.full);
+        assert!(plan.seeds.is_empty());
     }
 
     #[test]
