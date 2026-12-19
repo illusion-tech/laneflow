@@ -32,22 +32,36 @@ const USAGE: &str = "用法: cargo run --locked -p xtask -- codeql-receipt <run|
 [--repo owner/name] [--run <运行号> [--attempt <次序>]] [--pull <PR 号>] [--input <JSONL>] [--markdown]";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    let environment = std::env::var("GITHUB_REPOSITORY").ok();
+    run_with(args, environment.as_deref())
+}
+
+/// `environment` 是环境变量 `GITHUB_REPOSITORY` 的取值。只有要读 GitHub 的 `run` 与
+/// `compare` 需要仓库；`summarize` 只读本地的 JSONL，没有仓库参数照样跑。
+fn run_with(args: &[String], environment: Option<&str>) -> Result<(), String> {
     let options = parse(args)?;
-    let repository = options
-        .repository
-        .clone()
-        .unwrap_or_else(|| std::env::var("GITHUB_REPOSITORY").unwrap_or_default());
-    if repository.is_empty() {
-        return Err(format!(
-            "缺少 --repo owner/name（或 GITHUB_REPOSITORY）。{USAGE}"
-        ));
-    }
-    let github = Github {
-        repository: &repository,
-        transport: &GhCli,
+    let repository = if matches!(options.command.as_str(), "run" | "compare") {
+        Some(
+            options
+                .repository
+                .clone()
+                .or_else(|| {
+                    environment
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                })
+                .ok_or_else(|| {
+                    format!("缺少 --repo owner/name（或 GITHUB_REPOSITORY）。{USAGE}")
+                })?,
+        )
+    } else {
+        None
     };
-    let output = execute(&options, &github)?;
-    println!("{output}");
+    let github = repository.as_deref().map(|repository| Github {
+        repository,
+        transport: &GhCli,
+    });
+    println!("{}", execute(&options, github.as_ref())?);
     Ok(())
 }
 
@@ -128,25 +142,27 @@ fn text(rest: &[String], index: usize, flag: &str) -> Result<String, String> {
     value(rest, index, flag).cloned()
 }
 
-/// 按选项取数，产出要打印的正文。
-fn execute(options: &Options, github: &Github<'_>) -> Result<String, String> {
+/// 按选项取数，产出要打印的正文。要读 GitHub 的两个子命令没有客户端就报错。
+fn execute(options: &Options, github: Option<&Github<'_>>) -> Result<String, String> {
+    let github =
+        || github.ok_or_else(|| format!("缺少 --repo owner/name（或 GITHUB_REPOSITORY）。{USAGE}"));
     match options.command.as_str() {
         "run" => {
             let run_id = options
                 .run_id
                 .ok_or_else(|| format!("run 需要 --run。{USAGE}"))?;
-            let mut run = fetch_run(github, run_id)?;
+            let mut run = fetch_run(github()?, run_id)?;
             if let Some(attempt) = options.attempt {
                 run.run_attempt = attempt;
             }
-            let analyses = analyse_run(github, &run)?;
+            let analyses = analyse_run(github()?, &run)?;
             to_json(&analyses)
         }
         "compare" => {
             let pull = options
                 .pull
                 .ok_or_else(|| format!("compare 需要 --pull。{USAGE}"))?;
-            let comparison = compare_pull(github, pull)?;
+            let comparison = compare_pull(github()?, pull)?;
             if options.markdown {
                 Ok(comparison.markdown())
             } else {
@@ -3089,7 +3105,7 @@ mod tests {
     }
 
     fn command(args: &[&str], canned: &Canned) -> Result<String, String> {
-        execute(&options(args)?, &canned.github())
+        execute(&options(args)?, Some(&canned.github()))
     }
 
     #[test]
@@ -3174,6 +3190,50 @@ mod tests {
             USAGE
         );
         assert!(canned.requested().is_empty());
+    }
+
+    #[test]
+    fn summarize_needs_no_repository_while_the_github_reading_subcommands_do() {
+        let path = std::env::temp_dir().join(format!(
+            "laneflow-codeql-receipt-{}.jsonl",
+            std::process::id()
+        ));
+        let line = sample(
+            1798,
+            &compared(1798, vec![language(Verdict::SameTree, Vec::new())]),
+        );
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let input = path.to_str().unwrap();
+        let owned = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        // 文档里的写法：没有环境变量，也没有 --repo。
+        assert_eq!(
+            run_with(&owned(&["summarize", "--input", input]), None),
+            Ok(())
+        );
+        assert!(
+            execute(&options(&["summarize", "--input", input]).unwrap(), None)
+                .unwrap()
+                .starts_with("样本 1 个已合并 PR：比较成功 1"),
+        );
+        // 读 GitHub 的两个子命令没有仓库就不跑；环境变量是空的也一样。
+        let missing = format!("缺少 --repo owner/name（或 GITHUB_REPOSITORY）。{USAGE}");
+        assert_eq!(
+            run_with(&owned(&["run", "--run", "1"]), None).unwrap_err(),
+            missing
+        );
+        assert_eq!(
+            run_with(&owned(&["run", "--run", "1"]), Some("")).unwrap_err(),
+            missing
+        );
+        assert_eq!(
+            execute(&options(&["run", "--run", "1"]).unwrap(), None).unwrap_err(),
+            missing
+        );
+        assert_eq!(
+            execute(&options(&["compare", "--pull", "1798"]).unwrap(), None).unwrap_err(),
+            missing
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
