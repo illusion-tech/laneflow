@@ -224,6 +224,12 @@ pub(crate) struct ConnectionShape {
 }
 
 impl ConnectionShape {
+    /// 来回拐，单位千分之一度，向上取整。比较来回拐的大小按这个精度，与报告一致，不受计算
+    /// 中的舍入影响。
+    pub(crate) fn weave_millidegrees(&self) -> u32 {
+        (self.weave_rad.to_degrees() * 1_000.0 - 1e-6).ceil() as u32
+    }
+
     /// `ends` 是两端车道在接点处的方向。首弦和末弦相对它们的转角同样计入。
     ///
     /// 窗口的两端取在弦的中点上。直行段只有一条弦，按整条计时窗口会越过它的大半，弯道

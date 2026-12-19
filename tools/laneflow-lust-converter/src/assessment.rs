@@ -1813,20 +1813,20 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_633, 10_997)
+            (1_633, 11_001)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 117),
+                (RejectionCode::LaneNotEmittable, 116),
                 (RejectionCode::LaneChangeWindowChanged, 58),
-                (RejectionCode::ConnectionWeave, 47),
+                (RejectionCode::ConnectionWeave, 48),
                 (RejectionCode::OccupancyAtSignal, 45),
-                (RejectionCode::ConnectionMissing, 24),
-                (RejectionCode::ConflictPassage, 24),
+                (RejectionCode::ConnectionMissing, 25),
+                (RejectionCode::ConflictPassage, 25),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 10),
-                (RejectionCode::ConnectionNearLane, 9),
+                (RejectionCode::ConnectionNearLane, 7),
                 (RejectionCode::InteractionPrecondition, 8),
                 (RejectionCode::GateStorage, 4),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
@@ -1980,7 +1980,7 @@ mod tests {
                 report.kept_window_lanes,
                 report.without_connection["attachment"]
             ),
-            (14_098, 13_585, 1_675, 178, 2)
+            (14_098, 13_586, 1_676, 178, 2)
         );
     }
 
