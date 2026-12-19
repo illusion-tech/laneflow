@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use crate::{
     CheckFault, Result,
     output::{
-        clearance::{BODY_CONTACT_METERS, may_touch},
+        clearance::{BODY_CONTACT_METERS, may_touch, sources_touch},
         proximity::Lane,
     },
 };
@@ -321,7 +321,7 @@ pub(super) fn verify(
                 };
                 if !related.contains(connection, lane.id)
                     && may_touch(&connection.published.points, &lane.published.points)
-                    && !may_touch(&connection.source.points, &lane.source.points)
+                    && !sources_touch(&connection.source.points, &lane.source.points)
                 {
                     near.push([connection.id, lane.id]);
                 }
@@ -668,6 +668,22 @@ mod tests {
             let other = ("other", [lane(source), lane(published)]);
             assert_eq!(
                 fault(verified(std::slice::from_ref(&a), &[other], &[])),
+                expected,
+                "{source} {published}"
+            );
+        }
+        // 来源在十进制下恰好相距 2.50 m，浮点相减略小于 2.5 m，仍按不接触处理，整体平移后
+        // 结论相同；再近 1 cm 才算来源本来就相距不到 2.5 m。
+        for (source, published, other, expected) in [
+            (1.60, 1.70, 4.10, Some(CheckFault::ConnectionNearLane)),
+            (0.0, 0.10, 2.50, Some(CheckFault::ConnectionNearLane)),
+            (1.60, 1.70, 4.09, None),
+        ] {
+            let line = |z: f64| vec![[0.0, z], [20.0, z]];
+            let a = ("a", "west-0", "east-0", [line(source), line(published)]);
+            let other = ("other", unchanged(&lane(other)));
+            assert_eq!(
+                fault(verified(&[a], &[other], &[])),
                 expected,
                 "{source} {published}"
             );

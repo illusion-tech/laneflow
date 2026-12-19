@@ -60,6 +60,11 @@ const MIN_LEAD_METERS: f64 = 0.5;
 /// 按实测求所需切线长时，在目标半径之上留的余量，也是切线长的求解精度。接点落位和坐标
 /// 换算的误差都远小于它。
 const MEASURED_MARGIN_METERS: f64 = 1e-3;
+/// 弯道离散的弦不超过 0.36 m（0.24 m 的目标只分一段时的上限），弯道两端的直行段至少
+/// 0.5 m。测量半径时，比这个值长的弦就是直行段。
+const STRAIGHT_CHORD_METERS: f64 = 0.4;
+/// 测量半径时，直行段按不超过这个长度等分，与弯道离散的首选弦长相同。
+const MEASURED_PIECE_METERS: f64 = 0.15;
 
 /// 外部车道的接续约束。接点处车道是直的，曲率为零。
 #[derive(Clone, Copy)]
@@ -198,13 +203,14 @@ impl Curve {
         self.controls
     }
 
-    /// 在等分参数处取点估计形状，用于给候选排序。
+    /// 在等分参数处取点估计形状，用于给候选排序。这些点都在曲线上，长弦也不是直线，不再
+    /// 等分。
     fn shape(self, ends: [Vec3; 2]) -> ConnectionShape {
         const PIECES: usize = 48;
         let points: Vec<_> = (0..=PIECES)
             .map(|i| self.at(i as f64 / PIECES as f64))
             .collect();
-        ConnectionShape::measure(&points, ends)
+        ConnectionShape::from_chords(&points, ends, f64::INFINITY)
     }
 }
 
@@ -219,13 +225,23 @@ pub(crate) struct ConnectionShape {
 
 impl ConnectionShape {
     /// `ends` 是两端车道在接点处的方向。首弦和末弦相对它们的转角同样计入。
-    pub(crate) fn measure(points: &[Vec3], [entry, exit]: [Vec3; 2]) -> Self {
+    ///
+    /// 窗口的两端取在弦的中点上。直行段只有一条弦，按整条计时窗口会越过它的大半，弯道
+    /// 的转角被摊到几米甚至十几米上；这里把直行段按 [`MEASURED_PIECE_METERS`] 等分后计入，
+    /// 窗口不会越过直行段超过一段。发布的点列不变。
+    pub(crate) fn measure(points: &[Vec3], ends: [Vec3; 2]) -> Self {
+        Self::from_chords(points, ends, STRAIGHT_CHORD_METERS)
+    }
+
+    /// 长于 `straight_m` 的弦当作直线等分。
+    fn from_chords(points: &[Vec3], [entry, exit]: [Vec3; 2], straight_m: f64) -> Self {
         const WINDOW_METERS: f64 = 1.0;
         let chords = points
             .windows(2)
             .map(|pair| sub(pair[1], pair[0]))
             .filter(|chord| norm(*chord) > 0.0);
-        // 各弦中点的里程，和从入口车道累计的有向转角。两端车道各占一项，里程在接点处。
+        // 各弦中点的里程，和从入口车道累计的有向转角。等分的弦每段各占一项，两端车道
+        // 各占一项，里程在接点处。
         let (mut middle, mut heading) = (vec![0.0], vec![0.0]);
         let (mut along, mut turned, mut absolute) = (0.0, 0.0_f64, 0.0);
         let mut from = entry;
@@ -239,8 +255,17 @@ impl ConnectionShape {
         };
         for chord in chords {
             let length = norm(chord);
-            middle.push(along + length / 2.0);
-            heading.push(turn_to(chord));
+            let facing = turn_to(chord);
+            let pieces = if length > straight_m {
+                (length / MEASURED_PIECE_METERS).ceil()
+            } else {
+                1.0
+            };
+            let piece = length / pieces;
+            for index in 0..pieces as usize {
+                middle.push(along + (index as f64 + 0.5) * piece);
+                heading.push(facing);
+            }
             along += length;
         }
         middle.push(along);
@@ -798,5 +823,32 @@ mod tests {
         let straight = [[0.0; 3], [0.2, 0.0, 0.0], [9.0, 0.0, 0.0]];
         let line = ConnectionShape::measure(&straight, [east; 2]);
         assert_eq!((line.min_radius_m, line.weave_rad), (f64::INFINITY, 0.0));
+    }
+
+    #[test]
+    fn a_long_lead_does_not_stretch_the_radius_window() {
+        // 半径 3 m、转过 15° 的弯道长约 0.79 m，后接 8 m 的直行段。
+        let turn = 15.0_f64.to_radians();
+        let mut points: Vec<Vec3> = (0..=5)
+            .map(|i| {
+                let angle = f64::from(i) * turn / 5.0;
+                [3.0 * libm::sin(angle), 0.0, 3.0 * (1.0 - libm::cos(angle))]
+            })
+            .collect();
+        let bend_end = points[points.len() - 1];
+        let facing = [libm::cos(turn), 0.0, libm::sin(turn)];
+        let ends = [[1.0, 0.0, 0.0], facing];
+        let mut pieces = points.clone();
+        points.push(add(bend_end, scale(facing, 8.0)));
+        pieces.extend((1..=54).map(|i| add(bend_end, scale(facing, 8.0 * f64::from(i) / 54.0))));
+        let whole = ConnectionShape::measure(&points, ends);
+        let fine = ConnectionShape::measure(&pieces, ends);
+        // 直行段只有一条弦时，窗口会伸到它的中点，量得约 18 m。
+        assert!(whole.min_radius_m < 4.0, "{whole:?}");
+        assert!(
+            (whole.min_radius_m - fine.min_radius_m).abs() < 1e-9,
+            "{whole:?} {fine:?}"
+        );
+        assert!((whole.weave_rad - fine.weave_rad).abs() < 1e-9);
     }
 }
