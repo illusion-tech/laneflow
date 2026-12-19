@@ -64,7 +64,7 @@ pub(super) struct Source {
 /// 完整默认测试的结果。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct TestResults {
-    /// 逐项通过的用例，按字典序且不重复。
+    /// 逐项通过的用例：非空，按字典序且不重复。完整性靠这两点成立，判定时核对。
     pub passed: Vec<String>,
     /// 未执行的用例数量。
     pub skipped: usize,
@@ -101,7 +101,7 @@ pub(super) struct ExpectedEvidence {
     pub workflow_path: String,
     pub head_sha: String,
     pub configuration: Configuration,
-    /// 可执行的用例清单；回执的通过清单必须与它逐项一致。
+    /// 可执行的用例清单：非空，按字典序且不重复。回执的通过清单必须与它逐项一致。
     pub executable: Vec<String>,
     /// 不执行的用例数量。
     pub skipped: usize,
@@ -124,6 +124,7 @@ pub(super) enum Reason {
     Scope,
     Environment,
     PassedCases,
+    ResultsShape,
     SkippedCount,
 }
 
@@ -143,6 +144,7 @@ impl Reason {
             Self::Scope => "默认测试范围（包、Cargo 参数或过滤条件）",
             Self::Environment => "构建与测试环境",
             Self::PassedCases => "通过用例清单",
+            Self::ResultsShape => "通过用例清单（须非空、有序、不重复）",
             Self::SkippedCount => "跳过用例数量",
         }
     }
@@ -171,7 +173,9 @@ impl Configuration {
     }
 }
 
-/// 前置判定：回执格式有效、来源事件在允许范围内，且与预期证据逐项一致，才是可复用。
+/// 前置判定：回执格式有效、来源事件在允许范围内、两边的用例清单都完整（非空、
+/// 有序、不重复），且与预期证据逐项一致，才是可复用。清单相等本身证明不了完整：
+/// 两边同样为空或带同样的重复项时也会相等。
 pub(super) fn judge(receipt: &SuccessReceipt, expected: &ExpectedEvidence) -> Verdict {
     let mut reasons = Vec::new();
     if receipt.format != RECEIPT_FORMAT || receipt.schema != RECEIPT_SCHEMA {
@@ -190,6 +194,9 @@ pub(super) fn judge(receipt: &SuccessReceipt, expected: &ExpectedEvidence) -> Ve
         reasons.push(Reason::HeadSha);
     }
     reasons.extend(receipt.configuration.differences(&expected.configuration));
+    if !complete(&receipt.results.passed) || !complete(&expected.executable) {
+        reasons.push(Reason::ResultsShape);
+    }
     if receipt.results.passed != expected.executable {
         reasons.push(Reason::PassedCases);
     }
@@ -201,6 +208,11 @@ pub(super) fn judge(receipt: &SuccessReceipt, expected: &ExpectedEvidence) -> Ve
     } else {
         Verdict::Fallback(reasons)
     }
+}
+
+/// 用例清单完整：非空，且严格递增（按字典序、不重复）。
+fn complete(cases: &[String]) -> bool {
+    !cases.is_empty() && cases.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 #[cfg(test)]
@@ -434,6 +446,77 @@ mod tests {
             judge(&receipt(), &several),
             Verdict::Fallback(vec![Reason::HeadSha, Reason::Nextest, Reason::SkippedCount])
         );
+    }
+
+    type Lists = Box<dyn Fn(&mut SuccessReceipt, &mut ExpectedEvidence)>;
+
+    fn set(list: &[&str]) -> Vec<String> {
+        list.iter().map(|case| (*case).to_owned()).collect()
+    }
+
+    #[test]
+    fn judge_rejects_incomplete_case_lists_even_when_both_sides_match() {
+        // 两边同样不完整时清单相等，相等证明不了完整默认测试真的跑过。
+        let both = |cases: &[&str]| {
+            let cases = set(cases);
+            Box::new(
+                move |receipt: &mut SuccessReceipt, expected: &mut ExpectedEvidence| {
+                    receipt.results.passed = cases.clone();
+                    expected.executable = cases.clone();
+                },
+            ) as Lists
+        };
+        let cases = vec![
+            ("两边都空", both(&[]), vec![Reason::ResultsShape]),
+            (
+                "两边带相同的重复项",
+                both(&["a test::first", "a test::first"]),
+                vec![Reason::ResultsShape],
+            ),
+            (
+                "两边同样无序",
+                both(&["b test::second", "a test::first"]),
+                vec![Reason::ResultsShape],
+            ),
+            (
+                "只有回执为空",
+                Box::new(|receipt: &mut SuccessReceipt, _: &mut ExpectedEvidence| {
+                    receipt.results.passed.clear();
+                }),
+                vec![Reason::ResultsShape, Reason::PassedCases],
+            ),
+            (
+                "只有预期为空",
+                Box::new(|_: &mut SuccessReceipt, expected: &mut ExpectedEvidence| {
+                    expected.executable.clear();
+                }),
+                vec![Reason::ResultsShape, Reason::PassedCases],
+            ),
+            (
+                "回执带重复项而预期不带",
+                Box::new(|receipt: &mut SuccessReceipt, _: &mut ExpectedEvidence| {
+                    receipt.results.passed =
+                        set(&["a test::first", "a test::first", "b test::second"]);
+                }),
+                vec![Reason::ResultsShape, Reason::PassedCases],
+            ),
+        ];
+        for (label, change, reasons) in cases {
+            let (mut receipt, mut expected) = (receipt(), expected());
+            change(&mut receipt, &mut expected);
+            assert_eq!(
+                judge(&receipt, &expected),
+                Verdict::Fallback(reasons),
+                "{label}"
+            );
+        }
+        // 同形的通过用例：一项或多项，有序不重复。
+        let mut single = receipt();
+        single.results.passed = set(&["a test::first"]);
+        let mut single_expected = expected();
+        single_expected.executable = set(&["a test::first"]);
+        assert_eq!(judge(&single, &single_expected), Verdict::Reusable);
+        assert_eq!(judge(&receipt(), &expected()), Verdict::Reusable);
     }
 
     #[test]
