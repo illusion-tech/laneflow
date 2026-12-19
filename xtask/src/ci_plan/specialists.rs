@@ -111,7 +111,7 @@ pub(super) fn produce() -> Result<(), String> {
     if env::var("GITHUB_EVENT_NAME").as_deref() != Ok("pull_request") {
         return Err("ci-plan --pr-specialists 只用于 pull_request".to_owned());
     }
-    let (selection, markdown) = report(event_plan("pull_request"));
+    let (selection, markdown) = report(event_plan("pull_request").map(|(plan, _)| plan));
     append_step_outputs(&selection.outputs())?;
     append_step_summary(&markdown)
 }

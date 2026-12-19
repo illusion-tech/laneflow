@@ -244,9 +244,15 @@ jobs:
   shadow-plan:
     name: Shadow plan
     runs-on: ubuntu-latest
-    if: github.event_name == 'merge_group'
+    # 逐任务回放要读本次运行各重活 job 与步骤的结论，所以排在它们之后；
+    # 仍非必查，合并队列不等它。回放只在 merge_group 上做（#1803）。
+    needs: [rust, evidence-fixtures, placement-fixtures, rust-urban, wire-audit]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
     permissions:
       contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - *plan-checkout
       - *plan-toolchain
