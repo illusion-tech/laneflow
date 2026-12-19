@@ -5,6 +5,7 @@ mod digest_probe;
 mod doc_checks;
 mod format_derived;
 mod fuzz_lockfile;
+mod github_api;
 mod markdown_fence;
 mod markdown_tables;
 mod measurement;
