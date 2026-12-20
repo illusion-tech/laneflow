@@ -1000,19 +1000,33 @@ struct Row {
 
 impl Row {
     /// 候选省掉了现行执行里没有成功的部分：整项没选，或选了一部分而失败落在
-    /// 被省掉的包里。
+    /// 被省掉的包里。按差异穷尽匹配：差异多一种时不在这里定去留就编译不过。
     fn missed(&self) -> bool {
-        self.difference == Difference::NarrowedMissed
-            || (self.difference == Difference::CandidateSkipped && self.current.broke())
+        match self.difference {
+            Difference::NarrowedMissed => true,
+            Difference::CandidateSkipped => self.current.broke(),
+            Difference::Same
+            | Difference::Narrowed
+            | Difference::CoverageUnproven
+            | Difference::CurrentSkipped
+            | Difference::Unfinished
+            | Difference::Incomparable => false,
+        }
     }
 
     /// 证据完整，能计入样本：没有覆盖未证实，没有出事后没跑完，也比得了。
     /// 漏不漏选都有定论。
     fn evidenced(&self) -> bool {
-        !matches!(
-            self.difference,
-            Difference::CoverageUnproven | Difference::Unfinished | Difference::Incomparable
-        )
+        match self.difference {
+            Difference::Same
+            | Difference::Narrowed
+            | Difference::NarrowedMissed
+            | Difference::CandidateSkipped
+            | Difference::CurrentSkipped => true,
+            Difference::CoverageUnproven | Difference::Unfinished | Difference::Incomparable => {
+                false
+            }
+        }
     }
 
     fn difference_text(&self) -> String {
@@ -1080,6 +1094,68 @@ fn replay(
         .collect()
 }
 
+/// 回放结论的计数。summary 第一句与日志行读同一份，不各数一遍。按
+/// [`Difference`] 穷尽匹配：差异多一种，这里不跟着添计数就编译不过，不会静默
+/// 漏计，各差异之和恒为任务数。
+#[derive(Default)]
+struct ReplayCounts {
+    same: usize,
+    narrowed: usize,
+    /// 覆盖未证实的任务名。
+    unproven: Vec<&'static str>,
+    narrowed_missed: usize,
+    candidate_skipped: usize,
+    current_skipped: usize,
+    unfinished: usize,
+    incomparable: usize,
+    /// 证据不完整、不计入样本的任务数：覆盖未证实、没跑完、比不了。
+    unevidenced: usize,
+    /// 漏选的任务名，按任务顺序。
+    missed: Vec<&'static str>,
+}
+
+impl ReplayCounts {
+    fn from_rows(rows: &[Row]) -> Self {
+        let mut counts = Self::default();
+        for row in rows {
+            match row.difference {
+                Difference::Same => counts.same += 1,
+                Difference::Narrowed => counts.narrowed += 1,
+                Difference::CoverageUnproven => counts.unproven.push(row.name),
+                Difference::NarrowedMissed => counts.narrowed_missed += 1,
+                Difference::CandidateSkipped => counts.candidate_skipped += 1,
+                Difference::CurrentSkipped => counts.current_skipped += 1,
+                Difference::Unfinished => counts.unfinished += 1,
+                Difference::Incomparable => counts.incomparable += 1,
+            }
+            if !row.evidenced() {
+                counts.unevidenced += 1;
+            }
+            if row.missed() {
+                counts.missed.push(row.name);
+            }
+        }
+        counts
+    }
+
+    /// 任务数：各差异之和。
+    fn tasks(&self) -> usize {
+        self.same
+            + self.narrowed
+            + self.unproven.len()
+            + self.narrowed_missed
+            + self.candidate_skipped
+            + self.current_skipped
+            + self.unfinished
+            + self.incomparable
+    }
+
+    /// 证据完整、能计入样本的任务数。
+    fn evidenced(&self) -> usize {
+        self.tasks() - self.unevidenced
+    }
+}
+
 // ---------------------------------------------------------------------------
 // summary
 // ---------------------------------------------------------------------------
@@ -1094,28 +1170,17 @@ fn render(plan: &Plan, members: &BTreeSet<String>, observed: &Observed) -> Strin
 
 /// 任务行的 summary。第二张表（计划任务之外的检查）要读 `observed`。
 fn render_rows(rows: &[Row], observed: &Observed) -> String {
-    let count = |difference| {
-        rows.iter()
-            .filter(|row| row.difference == difference)
-            .count()
-    };
-    let names = |keep: &dyn Fn(&Row) -> bool| {
-        rows.iter()
-            .filter(|row| keep(row))
-            .map(|row| row.name)
-            .collect::<Vec<_>>()
-    };
-    let missed = names(&|row| row.missed());
-    let unproven = names(&|row| row.difference == Difference::CoverageUnproven);
-    let incomparable = count(Difference::Incomparable);
+    let counts = ReplayCounts::from_rows(rows);
     // 比不了的按原因拆开：没执行到、部分执行、无法确认。
     let kinds = ["没执行到", "部分执行", "无法确认"].map(|kind| {
         (
             kind,
-            names(&|row| row.current.incomparable_kind() == Some(kind)).len(),
+            rows.iter()
+                .filter(|row| row.current.incomparable_kind() == Some(kind))
+                .count(),
         )
     });
-    let breakdown = if incomparable > 0 {
+    let breakdown = if counts.incomparable > 0 {
         format!(
             "（{}）",
             kinds
@@ -1129,26 +1194,26 @@ fn render_rows(rows: &[Row], observed: &Observed) -> String {
     };
     let mut out = format!(
         "{TITLE}\n\n现行执行取本次运行各 job 与步骤的结论和步骤的位置。逐任务 {} 项：一致 {}、收窄 {}、覆盖未证实 {}、候选跳过 {}（其中漏选 {}）、现行漏跑 {}、没跑完 {}、比不了 {}{breakdown}。\n\n",
-        rows.len(),
-        count(Difference::Same),
-        count(Difference::Narrowed),
-        count(Difference::CoverageUnproven),
-        count(Difference::CandidateSkipped),
-        missed.len(),
-        count(Difference::CurrentSkipped),
-        count(Difference::Unfinished),
-        incomparable,
+        counts.tasks(),
+        counts.same,
+        counts.narrowed,
+        counts.unproven.len(),
+        counts.candidate_skipped,
+        counts.missed.len(),
+        counts.current_skipped,
+        counts.unfinished,
+        counts.incomparable,
     );
-    if !missed.is_empty() {
-        out.push_str(&format!("⚠️ 漏选：{}。\n\n", missed.join("、")));
+    if !counts.missed.is_empty() {
+        out.push_str(&format!("⚠️ 漏选：{}。\n\n", counts.missed.join("、")));
     }
-    if !unproven.is_empty() {
+    if !counts.unproven.is_empty() {
         out.push_str(&format!(
             "覆盖未证实（候选收窄，现行全量执行失败、超时或取消，分不出失败在保留的还是省掉的包里）：{}。\n\n",
-            unproven.join("、")
+            counts.unproven.join("、")
         ));
     }
-    if rows.iter().any(|row| !row.evidenced()) {
+    if counts.unevidenced > 0 {
         out.push_str("有覆盖未证实、没跑完或比不了的任务，这次运行不计入零漏选的有效样本。\n\n");
     }
     out.push_str("| 任务 | 现行执行 | 候选选测 | 候选复用 | 差异原因 |\n");
@@ -1216,55 +1281,58 @@ fn render_without_observation(plan: &Plan, members: &BTreeSet<String>, reason: &
 }
 
 /// 结论压成一行，进 job 日志。step summary 只在网页上渲染，接口与日志里都没
-/// 有；按数量数样本（#1464）要能从日志里读出结论。键与计数同 summary 的第一
-/// 句：`evidenced` 是证据完整、能计入样本的任务数，等于 `tasks` 才是零漏选的
-/// 有效样本；`missed` 大于 0 时带上任务名。读不到现行执行时只有 `unavailable`
-/// 与原因，这次运行不计入样本。
+/// 有；按数量数样本（#1464）要能从日志里读出结论。计数与 summary 第一句同出
+/// [`ReplayCounts`]；`evidenced` 是证据完整、能计入样本的任务数，等于 `tasks`
+/// 才是零漏选的有效样本；`missed` 大于 0 时带上任务名。读不到现行执行时只有
+/// `unavailable` 与原因，这次运行不计入样本。
 fn replay_line(plan: &Plan, outcome: Result<&[Row], &str>) -> String {
     let mut out = format!(
         "queue-replay plan={}",
         if plan.full { "full" } else { "affected" }
     );
-    let count = |rows: &[Row], difference| {
-        rows.iter()
-            .filter(|row| row.difference == difference)
-            .count()
-    };
     match outcome {
         Ok(rows) => {
-            let missed = rows
-                .iter()
-                .filter(|row| row.missed())
-                .map(|row| row.name)
-                .collect::<Vec<_>>();
-            let unevidenced = rows.iter().filter(|row| !row.evidenced()).count();
+            let counts = ReplayCounts::from_rows(rows);
             out.push_str(&format!(
-                " tasks={} same={} narrowed={} unproven={} skipped={} current_skipped={} unfinished={} incomparable={} evidenced={} missed={}",
-                rows.len(),
-                count(rows, Difference::Same),
-                count(rows, Difference::Narrowed),
-                count(rows, Difference::CoverageUnproven),
-                count(rows, Difference::CandidateSkipped),
-                count(rows, Difference::CurrentSkipped),
-                count(rows, Difference::Unfinished),
-                count(rows, Difference::Incomparable),
-                rows.len() - unevidenced,
-                missed.len(),
+                " tasks={} same={} narrowed={} unproven={} narrowed_missed={} skipped={} current_skipped={} unfinished={} incomparable={} evidenced={} missed={}",
+                counts.tasks(),
+                counts.same,
+                counts.narrowed,
+                counts.unproven.len(),
+                counts.narrowed_missed,
+                counts.candidate_skipped,
+                counts.current_skipped,
+                counts.unfinished,
+                counts.incomparable,
+                counts.evidenced(),
+                counts.missed.len(),
             ));
-            if !missed.is_empty() {
-                out.push_str(&format!(" missed_tasks=\"{}\"", missed.join("|")));
+            if !counts.missed.is_empty() {
+                out.push_str(&format!(" missed_tasks=\"{}\"", counts.missed.join("|")));
             }
         }
-        Err(reason) => out.push_str(&format!(
-            " tasks={} unavailable reason=\"{}\"",
-            REPLAY_TASKS.len(),
-            one_line(reason)
-        )),
+        Err(reason) => out.push_str(&unavailable(reason)),
     }
     out
 }
 
-/// 原因里的换行与连续空白压成一个空格、引号转义，保证结论只占一行。
+/// 计划本身算不出来时的那一行。合并组上每次运行都要有一行结论，数样本时缺
+/// 了行就按异常查，不能当成没有结论滑过去；任务表固定，任务数照报。
+pub(super) fn failed_plan_line(reason: &str) -> String {
+    format!("queue-replay plan=failed{}", unavailable(reason))
+}
+
+/// 没有结论的后半行：任务数照报，原因压成一行。
+fn unavailable(reason: &str) -> String {
+    format!(
+        " tasks={} unavailable reason=\"{}\"",
+        REPLAY_TASKS.len(),
+        one_line(reason)
+    )
+}
+
+/// 原因里的换行与连续空白压成一个空格，反斜杠与双引号转义成 `\\` 与 `\"`：
+/// 结论只占一行，带引号的值能按通行写法原样解回来。
 fn one_line(text: &str) -> String {
     let mut out = String::new();
     let mut space = false;
@@ -1277,10 +1345,11 @@ fn one_line(text: &str) -> String {
             out.push(' ');
         }
         space = false;
-        if character == '"' {
-            out.push('\\');
+        match character {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(character),
         }
-        out.push(character);
     }
     out
 }
@@ -2467,6 +2536,15 @@ mod tests {
             "覆盖未证实（候选收窄，现行全量执行失败、超时或取消，分不出失败在保留的还是省掉的包里）：clippy-default。"
         ));
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
+        // 日志行报同一次运行的同一批数：三个漏选连任务名一起报。
+        assert_eq!(
+            replay_line(&plan(false, selected), Ok(&rows)),
+            format!(
+                "queue-replay plan=affected tasks={} same=0 narrowed=0 unproven=1 narrowed_missed=0 skipped=6 current_skipped=0 unfinished=0 incomparable=6 evidenced={} missed=3 missed_tasks=\"clippy-execution-evidence|placement-fixtures|wire-audit\"",
+                TASKS.len(),
+                TASKS.len() - 7
+            )
+        );
         assert!(text.contains("| `test-default` | 没执行到：job 在「Check clippy lints」失败 |"));
         assert!(text.contains(
             "| `clippy-default` | 失败：Check clippy lints（Check clippy lints with all features 没执行到） |"
@@ -3480,16 +3558,54 @@ mod tests {
             .collect()
     }
 
-    /// 日志行与 summary 第一句用同一套计数：漏选连任务名一起报；证据完整的任务数
-    /// 少于任务总数就不计入有效样本；读不到现行执行时只有 `unavailable` 与压成
+    /// 按 logfmt 的通行写法解一个带引号的值：`\\` 是反斜杠、`\"` 是双引号，闭合
+    /// 的引号必须是最后一个字符。别的转义、没闭合的引号、引号后面粘着东西，都
+    /// 解不开。
+    fn unquote(value: &str) -> Option<String> {
+        if !value.starts_with('"') {
+            return None;
+        }
+        let mut out = String::new();
+        let mut escaped = false;
+        for (index, character) in value.char_indices().skip(1) {
+            if escaped {
+                if !matches!(character, '\\' | '"') {
+                    return None;
+                }
+                out.push(character);
+                escaped = false;
+            } else {
+                match character {
+                    '\\' => escaped = true,
+                    '"' => return (index + 1 == value.len()).then_some(out),
+                    _ => out.push(character),
+                }
+            }
+        }
+        None
+    }
+
+    /// 日志行与 summary 第一句读同一份计数：漏选连任务名一起报；证据完整的任务
+    /// 数少于任务总数就不计入有效样本；读不到现行执行时只有 `unavailable` 与压成
     /// 一行的原因，不带任何计数。
     #[test]
     fn the_log_line_counts_what_the_summary_counts() {
         let tasks = TASKS.len();
+        let categories = [
+            "same",
+            "narrowed",
+            "unproven",
+            "narrowed_missed",
+            "skipped",
+            "current_skipped",
+            "unfinished",
+            "incomparable",
+        ];
+        let whole_plan = plan(true, &[]);
         let quiet = replay_line(
-            &plan(true, &[]),
+            &whole_plan,
             Ok(&replay(
-                &plan(true, &[]),
+                &whole_plan,
                 &members(),
                 &all_successful(),
                 Attribution::Unknown,
@@ -3498,7 +3614,7 @@ mod tests {
         assert_eq!(
             quiet,
             format!(
-                "queue-replay plan=full tasks={tasks} same={tasks} narrowed=0 unproven=0 skipped=0 current_skipped=0 unfinished=0 incomparable=0 evidenced={tasks} missed=0"
+                "queue-replay plan=full tasks={tasks} same={tasks} narrowed=0 unproven=0 narrowed_missed=0 skipped=0 current_skipped=0 unfinished=0 incomparable=0 evidenced={tasks} missed=0"
             )
         );
 
@@ -3511,50 +3627,108 @@ mod tests {
             "Run urban Adapter harness tests",
             "failure",
         );
-        let rows = replay(
-            &plan(false, selected),
-            &members(),
-            &observation,
-            Attribution::Unknown,
-        );
-        let flagged = fields(&replay_line(&plan(false, selected), Ok(&rows)));
+        let narrowed = plan(false, selected);
+        let rows = replay(&narrowed, &members(), &observation, Attribution::Unknown);
+        let once = replay_line(&narrowed, Ok(&rows));
+        let flagged = fields(&once);
         assert_eq!(flagged["plan"], "affected");
         assert_eq!(flagged["tasks"], tasks.to_string());
         assert_eq!(flagged["narrowed"], "1");
+        assert_eq!(flagged["narrowed_missed"], "0");
         assert_eq!(flagged["skipped"], (tasks - 1).to_string());
         assert_eq!(flagged["missed"], "1");
         assert_eq!(flagged["missed_tasks"], "test-urban-adapter");
         assert_eq!(flagged["evidenced"], tasks.to_string());
 
+        // 两个任务漏选：计数是 2，任务名按任务顺序用竖线连起来。
+        set_step(
+            &mut observation,
+            PLACEMENT,
+            "Run placement fixture tests",
+            "failure",
+        );
+        let twice = replay_line(
+            &narrowed,
+            Ok(&replay(
+                &narrowed,
+                &members(),
+                &observation,
+                Attribution::Unknown,
+            )),
+        );
+        assert!(
+            twice.ends_with("missed=2 missed_tasks=\"placement-fixtures|test-urban-adapter\""),
+            "{twice}"
+        );
+        assert_eq!(fields(&twice)["evidenced"], tasks.to_string());
+
         // 候选收窄而现行全量执行失败：覆盖未证实，不计入有效样本，也不报漏选。
         let selected: &[(&str, &[&str])] = &[("test-default", &["laneflow-runtime"])];
         let mut observation = all_successful();
         set_step(&mut observation, DEFAULTS, "Run workspace tests", "failure");
-        let rows = replay(
-            &plan(false, selected),
-            &members(),
-            &observation,
-            Attribution::Unknown,
-        );
-        let line = replay_line(&plan(false, selected), Ok(&rows));
-        let unproven = fields(&line);
+        let narrowed = plan(false, selected);
+        let rows = replay(&narrowed, &members(), &observation, Attribution::Unknown);
+        let unproven_line = replay_line(&narrowed, Ok(&rows));
+        let unproven = fields(&unproven_line);
         assert_eq!(unproven["tasks"], tasks.to_string());
         assert_eq!(unproven["unproven"], "1");
         assert_eq!(unproven["missed"], "0");
-        assert!(!unproven.contains_key("missed_tasks"), "{line}");
+        assert!(!unproven.contains_key("missed_tasks"), "{unproven_line}");
+
+        // 同一次执行、失败确认落在候选省掉的包里：记作收窄而漏选，计入样本。
+        let outside = replay_line(
+            &narrowed,
+            Ok(&replay(
+                &narrowed,
+                &members(),
+                &observation,
+                Attribution::Outside,
+            )),
+        );
+        let attributed = fields(&outside);
+        assert_eq!(attributed["narrowed"], "0");
+        assert_eq!(attributed["narrowed_missed"], "1");
+        assert_eq!(attributed["missed"], "1");
+        assert_eq!(attributed["missed_tasks"], "test-default");
+        assert_eq!(attributed["evidenced"], tasks.to_string());
+
+        // 现行被路径门跳过而候选要选：现行漏跑 1，不是漏选，证据完整。
+        let selected: &[(&str, &[&str])] = &[("placement-fixtures", &["laneflow-runtime"])];
+        let mut observation = all_successful();
+        for job in &mut observation.jobs {
+            if job.name == PLACEMENT {
+                for step in &mut job.steps {
+                    step.conclusion = Some("skipped".to_owned());
+                }
+            }
+        }
+        let gated = plan(false, selected);
+        let gated_line = replay_line(
+            &gated,
+            Ok(&replay(
+                &gated,
+                &members(),
+                &observation,
+                Attribution::Unknown,
+            )),
+        );
+        let gate = fields(&gated_line);
+        assert_eq!(gate["current_skipped"], "1");
+        assert_eq!(gate["missed"], "0");
+        assert_eq!(gate["evidenced"], tasks.to_string());
 
         // job 里一步出事：出事后没跑完的记 unfinished，被带过的记 incomparable，
         // 都不计入有效样本；候选仍是全量，所以不报漏选。
-        let whole = replay_line(
-            &plan(true, &[]),
+        let broken_line = replay_line(
+            &whole_plan,
             Ok(&replay(
-                &plan(true, &[]),
+                &whole_plan,
                 &members(),
                 &clippy_failure_run(),
                 Attribution::Unknown,
             )),
         );
-        let broken = fields(&whole);
+        let broken = fields(&broken_line);
         assert_eq!(broken["tasks"], tasks.to_string());
         assert_eq!(broken["same"], "4");
         assert_eq!(broken["unfinished"], "3");
@@ -3563,18 +3737,20 @@ mod tests {
         assert_eq!(broken["missed"], "0");
         assert_eq!(broken["skipped"], "0");
 
-        // 各类之和是任务数；证据完整的任务加上三种不计入的也是任务数。
-        for line in [&line, &whole] {
+        // 各差异之和是任务数；证据完整的任务加上三种不计入的也是任务数。
+        for line in [
+            &once,
+            &twice,
+            &unproven_line,
+            &outside,
+            &gated_line,
+            &broken_line,
+        ] {
             let parsed = fields(line);
             let number = |key: &str| parsed[key].parse::<usize>().unwrap();
+            assert_eq!(number("tasks"), tasks, "{line}");
             assert_eq!(
-                number("same")
-                    + number("narrowed")
-                    + number("unproven")
-                    + number("skipped")
-                    + number("current_skipped")
-                    + number("unfinished")
-                    + number("incomparable"),
+                categories.iter().map(|key| number(key)).sum::<usize>(),
                 tasks,
                 "{line}"
             );
@@ -3586,14 +3762,16 @@ mod tests {
                 tasks,
                 "{line}"
             );
-            assert!(number("evidenced") < tasks, "{line}");
+        }
+        for line in [&unproven_line, &broken_line] {
+            assert!(
+                fields(line)["evidenced"].parse::<usize>().unwrap() < tasks,
+                "{line}"
+            );
         }
 
         // 读不到现行执行：只有 unavailable 与压成一行的原因。
-        let blind = replay_line(
-            &plan(true, &[]),
-            Err("GitHub API 读取失败：\n  没有 \"权限\"\n"),
-        );
+        let blind = replay_line(&whole_plan, Err("GitHub API 读取失败：\n  没有 \"权限\"\n"));
         assert_eq!(
             blind,
             format!(
@@ -3601,6 +3779,39 @@ mod tests {
             )
         );
         assert!(!blind.contains("same="));
+    }
+
+    /// 原因里的反斜杠与引号都转义：带引号的值按通行写法解回来，等于压成一行的
+    /// 原因，引号后面也没有别的东西。只转义引号时产出的两种坏值解不开。
+    #[test]
+    fn a_quoted_reason_reads_back_with_ordinary_logfmt_rules() {
+        for (reason, expected) in [
+            (
+                "GitHub API 读取失败：\n  没有 \"权限\"\n",
+                "GitHub API 读取失败： 没有 \"权限\"",
+            ),
+            (
+                r#"读不到 C:\work\"x"\ 下的 job"#,
+                r#"读不到 C:\work\"x"\ 下的 job"#,
+            ),
+            ("路径以反斜杠结尾 \\", "路径以反斜杠结尾 \\"),
+            ("  前后与中间  的空白\t\t压掉  ", "前后与中间 的空白 压掉"),
+            ("", ""),
+        ] {
+            for line in [
+                replay_line(&plan(true, &[]), Err(reason)),
+                failed_plan_line(reason),
+            ] {
+                let decoded = unquote(line.split_once("reason=").unwrap().1)
+                    .unwrap_or_else(|| panic!("解不开：{line}"));
+                assert_eq!(decoded, expected, "{line}");
+            }
+        }
+
+        // 只转义引号的旧写法会产出的坏值：`\\"` 让闭合引号提前，结尾的 `\"`
+        // 让引号闭合不了。
+        assert!(unquote(r#""路径\\"权限""#).is_none());
+        assert!(unquote(r#""末尾是 \""#).is_none());
     }
 
     /// summary 与日志行出自同一次观测：读得到现行执行时两边都带结论，读不到时
@@ -3616,6 +3827,42 @@ mod tests {
         )));
         assert!(seen.line.contains(&format!("same={} ", TASKS.len())));
         assert!(!seen.line.contains("unavailable"));
+
+        // 两个任务漏选的运行：summary 第一句与 ⚠️ 一行说的任务，日志行里都有。
+        let selected: &[(&str, &[&str])] = &[("clippy-default", &["laneflow-runtime"])];
+        let mut observation = all_successful();
+        set_step(
+            &mut observation,
+            URBAN,
+            "Run urban Adapter harness tests",
+            "failure",
+        );
+        set_step(
+            &mut observation,
+            PLACEMENT,
+            "Run placement fixture tests",
+            "failure",
+        );
+        let seen = report_from(&plan(false, selected), &members(), Ok(observation));
+        assert!(seen.markdown.contains(&format!(
+            "逐任务 {} 项：一致 0、收窄 1、覆盖未证实 0、候选跳过 {}（其中漏选 2）、现行漏跑 0、没跑完 0、比不了 0。",
+            TASKS.len(),
+            TASKS.len() - 1
+        )));
+        assert!(
+            seen.markdown
+                .contains("⚠️ 漏选：placement-fixtures、test-urban-adapter。")
+        );
+        assert!(!seen.markdown.contains("不计入"));
+        assert_eq!(
+            seen.line,
+            format!(
+                "queue-replay plan=affected tasks={} same=0 narrowed=1 unproven=0 narrowed_missed=0 skipped={} current_skipped=0 unfinished=0 incomparable=0 evidenced={} missed=2 missed_tasks=\"placement-fixtures|test-urban-adapter\"",
+                TASKS.len(),
+                TASKS.len() - 1,
+                TASKS.len()
+            )
+        );
 
         let blind = report_from(
             &plan(true, &[]),
