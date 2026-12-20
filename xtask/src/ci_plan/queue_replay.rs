@@ -1086,6 +1086,8 @@ fn replay(
 
 const TITLE: &str = "## 合并组逐任务影子回放（#1803，不改变门禁行为）";
 
+/// 任务行连同第二张表一起渲染。生产路径在 `report_from` 里拼，这里只给用例用。
+#[cfg(test)]
 fn render(plan: &Plan, members: &BTreeSet<String>, observed: &Observed) -> String {
     render_rows(&replay(plan, members, observed, attribution()), observed)
 }
