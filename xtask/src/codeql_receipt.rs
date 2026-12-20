@@ -561,8 +561,10 @@ impl Analysis {
 pub(crate) enum Missing {
     /// PR 头提交上没有 CodeQL 运行。
     PullRun,
-    /// PR 头提交上有 CodeQL 运行，但没有一次能确认属于这个 PR：检出的都是别的
-    /// PR 的合并引用，或者读不出检出了哪个 PR。
+    /// PR 头提交上更新的 CodeQL 运行确认不了属于哪个 PR（日志取不到、没有 Analyze
+    /// job）：它可能就是这个 PR 更新的一次运行，不拿更旧的运行比。
+    PullRunUnattributed,
+    /// PR 头提交上的 CodeQL 运行都证实是别的 PR 的。
     PullRunForeign,
     /// 合并提交上没有合并组的 CodeQL 运行。
     GroupRun,
@@ -578,7 +580,8 @@ impl Missing {
     fn text(self) -> &'static str {
         match self {
             Missing::PullRun => "PR 头提交上没有 CodeQL 运行",
-            Missing::PullRunForeign => "PR 头提交上的 CodeQL 运行没有一次属于这个 PR",
+            Missing::PullRunUnattributed => "PR 头提交上有确认不了归属的 CodeQL 运行",
+            Missing::PullRunForeign => "PR 头提交上的 CodeQL 运行都是别的 PR 的",
             Missing::GroupRun => "合并提交上没有合并组的 CodeQL 运行",
             Missing::Neither => "两侧都没有真实分析",
             Missing::PullNotReal => "PR 一侧没有真实分析",
@@ -774,9 +777,10 @@ fn overall_missing(languages: &[LanguageVerdict]) -> Option<Missing> {
 }
 
 /// 比较一个已合并 PR 的两侧，`expected` 是 workflow 应当分析的语言。配对规则：
-/// PR 一侧取头提交上最后一次属于这个 PR 的 CodeQL 运行，合并组一侧取合并提交上
-/// 最后一次合并组运行；哪一侧没有运行就判不等价。预期语言清单里两侧运行都没有
-/// 的语言也各占一行，记成两侧都没有，不让它悄悄消失。
+/// PR 一侧取头提交上最后一次证实属于这个 PR 的 CodeQL 运行（比它更新的运行有
+/// 确认不了归属的，就不比，不拿更旧的顶上），合并组一侧取合并提交上最后一次
+/// 合并组运行；哪一侧没有运行就判不等价。预期语言清单里两侧运行都没有的语言也
+/// 各占一行，记成两侧都没有，不让它悄悄消失。
 fn compare_pull(
     github: &Github<'_>,
     pull: u64,
@@ -804,7 +808,7 @@ fn compare_pull(
             "actions/workflows/{WORKFLOW_ID}/runs?event=merge_group&head_sha={merge_commit}&per_page=20"
         ),
     )?;
-    let pull_side = own_run(github, pull, pull_candidates)?;
+    let pull_side = own_run(github, pull, &request.head.reference, pull_candidates)?;
     comparison.pull_run = pull_side.run.clone();
     comparison.group_run = group_run.as_ref().map(reference);
     let group = match &group_run {
@@ -844,46 +848,80 @@ impl Side {
     }
 }
 
+/// 运行清单自带的归属证据，不依赖 job 日志：`pull_requests` 里有这个 PR 就是它的，
+/// 只有别的 PR、或者分支名与这个 PR 的头分支不同，就是别的 PR 的。都没有（PR
+/// 合并后 `pull_requests` 是空的）就什么都证明不了。头分支在运行之后改过名时，
+/// 改名前的那次运行会按别的 PR 的处理，宁可少比一次。
+fn listed_owner(run: &Run, pull: u64, head_branch: &str) -> Option<bool> {
+    let listed: Vec<u64> = run.pull_requests.iter().map(|item| item.number).collect();
+    if listed.contains(&pull) {
+        Some(true)
+    } else if !listed.is_empty() || run.head_branch != head_branch {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// PR 一侧的运行与分析。头提交上的 CodeQL 运行不一定属于这个 PR（同一个头提交
-/// 可以是不同目标分支的 PR；PR 合并后运行清单也不再带 PR 号），归属只认 job 日志
-/// 里的检出命令：`candidates` 从新的到旧的逐个看，第一个有 job 检出这个 PR 的合并
-/// 引用的就是它。候选都不属于这个 PR 时记下各次运行检出的 PR 号，写进原因。
-fn own_run(github: &Github<'_>, pull: u64, candidates: Vec<Run>) -> Result<Side, String> {
+/// 可以是不同目标分支的 PR），`candidates` 从新的到旧的逐个看：证实是别的 PR 的
+/// 跳过；证实是这个 PR 的就是它。归属先看清单自带的证据，再看 job 日志里的检出
+/// 命令（skip 分支的 job 也有这一行）。有候选确认不了归属时停下，记成不可比——它
+/// 可能就是这个 PR 更新的一次运行，不拿更旧的运行当最新。候选全是别的 PR 的另记
+/// 一类，原因里带上。
+fn own_run(
+    github: &Github<'_>,
+    pull: u64,
+    head_branch: &str,
+    candidates: Vec<Run>,
+) -> Result<Side, String> {
     if candidates.is_empty() {
         return Ok(Side::missing(Missing::PullRun, "PR 一侧没有 CodeQL 运行"));
     }
     let mut foreign = Vec::new();
     for run in candidates {
+        if listed_owner(&run, pull, head_branch) == Some(false) {
+            foreign.push(format!("运行 {} 是别的 PR 的", run.id));
+            continue;
+        }
         let analyses = analyse_run(github, &run, Some(pull))?;
-        if analyses
-            .iter()
-            .any(|analysis| analysis.pull_number() == Some(pull))
-        {
+        let seen: BTreeSet<u64> = analyses.iter().filter_map(Analysis::pull_number).collect();
+        if seen.contains(&pull) || listed_owner(&run, pull, head_branch) == Some(true) {
             return Ok(Side {
                 run: Some(reference(&run)),
                 missing: None,
                 analyses,
             });
         }
-        // 没有 job 能证明归属：记下这次运行的 job 日志里读到的 PR 号。
-        let seen: BTreeSet<u64> = analyses.iter().filter_map(Analysis::pull_number).collect();
-        let checkout = if seen.is_empty() {
-            "读不出检出的 PR 号".to_owned()
-        } else {
-            format!(
-                "检出的是 {} 的合并引用",
-                seen.iter()
-                    .map(|number| format!("PR #{number}"))
-                    .collect::<Vec<_>>()
-                    .join("、")
-            )
-        };
-        foreign.push(format!("运行 {} {checkout}", run.id));
+        if seen.is_empty() {
+            let why = analyses
+                .iter()
+                .find_map(|analysis| match analysis {
+                    Analysis::NotReal { reason, .. } => Some(reason.as_str()),
+                    Analysis::Real { .. } => None,
+                })
+                .unwrap_or("没有 Analyze job");
+            return Ok(Side::missing(
+                Missing::PullRunUnattributed,
+                &format!(
+                    "PR 头提交上的 CodeQL 运行 {} 确认不了属于哪个 PR，不拿更旧的运行比：{why}",
+                    run.id
+                ),
+            ));
+        }
+        foreign.push(format!(
+            "运行 {} 检出的是 {} 的合并引用",
+            run.id,
+            seen.iter()
+                .map(|number| format!("PR #{number}"))
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
     }
     Ok(Side::missing(
         Missing::PullRunForeign,
         &format!(
-            "PR 头提交上的 CodeQL 运行没有一次属于这个 PR：{}",
+            "PR 头提交上的 CodeQL 运行都是别的 PR 的：{}",
             foreign.join("；")
         ),
     ))
@@ -1015,6 +1053,14 @@ struct Run {
     path: String,
     head_branch: String,
     created_at: String,
+    /// 运行清单自带的 PR 号。PR 合并后这里是空的，什么都证明不了。
+    #[serde(default)]
+    pull_requests: Vec<RunPull>,
+}
+
+#[derive(Deserialize)]
+struct RunPull {
+    number: u64,
 }
 
 #[derive(Deserialize)]
@@ -1030,6 +1076,9 @@ struct Pull {
 #[derive(Deserialize)]
 struct PullRef {
     sha: String,
+    /// PR 头分支的名字，与 `pull_request` 运行的 `head_branch` 对得上。
+    #[serde(rename = "ref")]
+    reference: String,
 }
 
 #[derive(Deserialize)]
@@ -1931,6 +1980,7 @@ impl Summary {
         ));
         for kind in [
             Missing::PullRun,
+            Missing::PullRunUnattributed,
             Missing::PullRunForeign,
             Missing::GroupRun,
             Missing::Neither,
@@ -4176,6 +4226,25 @@ mod tests {
         )
     }
 
+    /// 一次运行自己的文档，另带运行清单里的 PR 号（没合并的 PR 才有）。
+    fn run_doc_listed(
+        id: u64,
+        event: &str,
+        head_branch: &str,
+        created_at: &str,
+        path: &str,
+        pulls: &[u64],
+    ) -> String {
+        let pulls = pulls
+            .iter()
+            .map(|number| format!(r#"{{"number":{number}}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"id":{id},"run_attempt":1,"event":"{event}","path":"{path}","head_branch":"{head_branch}","created_at":"{created_at}","pull_requests":[{pulls}]}}"#
+        )
+    }
+
     /// PR 的文档。没合并的 PR 接口照样给测试合并提交，所以 `merge` 与 `merged`
     /// 分开给。
     fn pull_doc(merge: Option<&str>, merged: bool) -> String {
@@ -4183,7 +4252,9 @@ mod tests {
             Some(merge) => format!("\"{merge}\""),
             None => "null".to_owned(),
         };
-        format!(r#"{{"head":{{"sha":"{HEAD}"}}, "merge_commit_sha":{merge}, "merged":{merged}}}"#)
+        format!(
+            r#"{{"head":{{"sha":"{HEAD}","ref":"{PULL_BRANCH}"}}, "merge_commit_sha":{merge}, "merged":{merged}}}"#
+        )
     }
 
     /// 把 rust 的日志改成另一种语言的：job 日志里语言出现在 init 的命令行上。
@@ -4557,7 +4628,8 @@ mod tests {
         );
     }
 
-    /// 同一个头提交上另一次 CodeQL 运行：更晚，但检出的是 PR #1799 的合并引用。
+    /// 同一个头提交、同一个分支上另一次 CodeQL 运行：更晚，但检出的是 PR #1799 的
+    /// 合并引用（同头不同目标分支的 PR）。分支名与运行清单都分不出它，只有日志能。
     const FOREIGN_RUN: u64 = 50388900000;
     const FOREIGN_JOB: u64 = 155470000000;
 
@@ -4565,7 +4637,7 @@ mod tests {
         run_doc_at(
             FOREIGN_RUN,
             "pull_request",
-            "ci/1799-example",
+            PULL_BRANCH,
             "2026-12-18T21:30:00Z",
             WORKFLOW,
         )
@@ -4630,19 +4702,191 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_whose_head_commit_only_has_runs_it_cannot_claim_is_not_compared_as_merged() {
-        // 候选一次检出的是 PR #1799，一次日志取不到：都不能算这个 PR 的运行。
-        let unreadable = run_doc_at(
+    fn a_newer_run_whose_owner_cannot_be_confirmed_is_not_replaced_by_an_older_one() {
+        // 更新的那次确认不了归属（日志取不到、日志里没有 PR 号、没有 Analyze job）：
+        // 它可能就是这个 PR 更新的一次运行，不拿更旧的那次当最新，记成不可比。
+        let newer = run_doc_at(
+            FOREIGN_RUN,
+            "pull_request",
+            PULL_BRANCH,
+            "2026-12-18T21:30:00Z",
+            WORKFLOW,
+        );
+        let unreadable =
+            format!("读不出 job {FOREIGN_JOB} 的日志，确认不了属于 PR #1798：下载超时");
+        for (jobs, log, why) in [
+            (
+                jobs_doc(&[real_job(FOREIGN_JOB, "rust")]),
+                Some(Err("下载超时".to_owned())),
+                unreadable.as_str(),
+            ),
+            (
+                jobs_doc(&[real_job(FOREIGN_JOB, "rust")]),
+                Some(Ok(stamp(&group_log()))),
+                format!("job {FOREIGN_JOB} 的日志里读不出检出的 PR 号，确认不了属于 PR #1798")
+                    .as_str(),
+            ),
+            (jobs_doc(&[]), None, "没有 Analyze job"),
+        ] {
+            let mut responses = head_entries();
+            responses[1] = (
+                PULL_RUNS.to_owned(),
+                Ok(runs_doc(&[
+                    newer.clone(),
+                    run_doc_at(
+                        PULL_RUN,
+                        "pull_request",
+                        PULL_BRANCH,
+                        "2026-12-18T21:00:00Z",
+                        WORKFLOW,
+                    ),
+                ])),
+            );
+            responses.push((
+                format!("actions/runs/{FOREIGN_RUN}/attempts/1/jobs?per_page=100"),
+                Ok(jobs.clone()),
+            ));
+            if let Some(log) = &log {
+                responses.push((format!("actions/jobs/{FOREIGN_JOB}/logs"), log.clone()));
+            }
+            responses.extend(merged().into_iter().skip(3));
+            let canned = Canned::new(responses);
+            let comparison = compare_pull(&canned.github(), 1798, &rust()).unwrap();
+            assert_eq!(comparison.pull_run, None, "{why}");
+            assert_eq!(comparison.verdict, Verdict::NotEquivalent);
+            assert_eq!(comparison.missing, Some(Missing::PullRunUnattributed));
+            let expected = format!(
+                "PR 头提交上的 CodeQL 运行 {FOREIGN_RUN} 确认不了属于哪个 PR，不拿更旧的运行比：{why}"
+            );
+            assert_eq!(
+                comparison.languages[0].reason.as_deref(),
+                Some(expected.as_str())
+            );
+            // 停在确认不了的那次：更旧的、属于这个 PR 的运行没有再去读。
+            assert!(
+                !canned
+                    .requested()
+                    .iter()
+                    .any(|endpoint| endpoint.starts_with(&format!("actions/runs/{PULL_RUN}/"))),
+                "{:?}",
+                canned.requested()
+            );
+            let summary = summarize(&sample(1798, &comparison)).unwrap();
+            assert_eq!(
+                summary.not_equivalent,
+                BTreeMap::from([("PR 头提交上有确认不了归属的 CodeQL 运行".to_owned(), 1)])
+            );
+        }
+    }
+
+    #[test]
+    fn the_run_listing_can_prove_or_disprove_ownership_without_the_logs() {
+        // 运行清单自带的证据不依赖日志：清单里只有别的 PR、或者分支名不同，就是别的
+        // PR 的，连 job 都不去读；清单里有这个 PR，就是它的，日志取不到也认。
+        let older = run_doc_at(
+            PULL_RUN,
+            "pull_request",
+            PULL_BRANCH,
+            "2026-12-18T21:00:00Z",
+            WORKFLOW,
+        );
+        for (label, newer) in [
+            (
+                "清单里是别的 PR",
+                run_doc_listed(
+                    FOREIGN_RUN,
+                    "pull_request",
+                    PULL_BRANCH,
+                    "2026-12-18T21:30:00Z",
+                    WORKFLOW,
+                    &[1799],
+                ),
+            ),
+            (
+                "分支名不同",
+                run_doc_at(
+                    FOREIGN_RUN,
+                    "pull_request",
+                    "ci/1799-example",
+                    "2026-12-18T21:30:00Z",
+                    WORKFLOW,
+                ),
+            ),
+        ] {
+            let mut responses = head_entries();
+            responses[1] = (PULL_RUNS.to_owned(), Ok(runs_doc(&[newer, older.clone()])));
+            responses.extend(merged().into_iter().skip(3));
+            let canned = Canned::new(responses);
+            let comparison = compare_pull(&canned.github(), 1798, &rust()).unwrap();
+            assert_eq!(
+                comparison.pull_run,
+                Some(RunRef {
+                    id: PULL_RUN,
+                    attempt: 1
+                }),
+                "{label}"
+            );
+            assert!(
+                !canned
+                    .requested()
+                    .iter()
+                    .any(|endpoint| endpoint.contains(&format!("actions/runs/{FOREIGN_RUN}/"))),
+                "{label}：{:?}",
+                canned.requested()
+            );
+        }
+        // 清单里有这个 PR：日志取不到也认它的，回执读不出的原因照常带到语言行上。
+        let listed = run_doc_listed(
+            FOREIGN_RUN,
+            "pull_request",
+            PULL_BRANCH,
+            "2026-12-18T21:30:00Z",
+            WORKFLOW,
+            &[1798],
+        );
+        let mut responses = head_entries();
+        responses[1] = (PULL_RUNS.to_owned(), Ok(runs_doc(&[listed, older])));
+        responses.push((
+            format!("actions/runs/{FOREIGN_RUN}/attempts/1/jobs?per_page=100"),
+            Ok(jobs_doc(&[real_job(FOREIGN_JOB, "rust")])),
+        ));
+        responses.push((
+            format!("actions/jobs/{FOREIGN_JOB}/logs"),
+            Err("下载超时".to_owned()),
+        ));
+        responses.extend(merged().into_iter().skip(3));
+        let comparison = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap();
+        assert_eq!(
+            comparison.pull_run,
+            Some(RunRef {
+                id: FOREIGN_RUN,
+                attempt: 1
+            })
+        );
+        assert_eq!(comparison.missing, Some(Missing::PullNotReal));
+        let expected =
+            format!("PR 一侧：读不出 job {FOREIGN_JOB} 的日志，确认不了属于 PR #1798：下载超时");
+        assert_eq!(
+            comparison.languages[0].reason.as_deref(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn a_pull_whose_runs_are_all_another_pulls_is_not_compared_as_its_own() {
+        // 候选一次日志里检出的是 PR #1799，一次清单里就是别的 PR：都证实不属于这个 PR。
+        let listed = run_doc_listed(
             OLDER_PULL_RUN,
             "pull_request",
             PULL_BRANCH,
             "2026-12-18T20:00:00Z",
             WORKFLOW,
+            &[1799],
         );
         let mut responses = head_entries();
         responses[1] = (
             PULL_RUNS.to_owned(),
-            Ok(runs_doc(&[foreign_run_doc(), unreadable])),
+            Ok(runs_doc(&[foreign_run_doc(), listed])),
         );
         responses.extend(side(
             FOREIGN_RUN,
@@ -4652,11 +4896,6 @@ mod tests {
             TREE,
             PULL_REF,
         ));
-        responses.push((
-            format!("actions/runs/{OLDER_PULL_RUN}/attempts/1/jobs?per_page=100"),
-            Ok(jobs_doc(&[real_job(JOB, "rust")])),
-        ));
-        responses.push((LOG.to_owned(), Err("下载超时".to_owned())));
         responses.extend(merged().into_iter().skip(3));
         let comparison = compare_pull(&Canned::new(responses).github(), 1798, &rust()).unwrap();
         assert_eq!(comparison.pull_run, None);
@@ -4665,16 +4904,15 @@ mod tests {
         assert_eq!(
             comparison.languages[0].reason.as_deref(),
             Some(
-                "PR 头提交上的 CodeQL 运行没有一次属于这个 PR：\
+                "PR 头提交上的 CodeQL 运行都是别的 PR 的：\
                  运行 50388900000 检出的是 PR #1799 的合并引用；\
-                 运行 50389000000 读不出检出的 PR 号"
+                 运行 50389000000 是别的 PR 的"
             )
         );
-        // 汇总认得这一类，不把它算进「头提交上没有运行」。
         let summary = summarize(&sample(1798, &comparison)).unwrap();
         assert_eq!(
             summary.not_equivalent,
-            BTreeMap::from([("PR 头提交上的 CodeQL 运行没有一次属于这个 PR".to_owned(), 1)])
+            BTreeMap::from([("PR 头提交上的 CodeQL 运行都是别的 PR 的".to_owned(), 1)])
         );
     }
 
@@ -4701,7 +4939,7 @@ mod tests {
             }
         );
         // 两侧运行都在、却一个 Analyze job 都没有：没有 job 能证明运行属于这个 PR，
-        // 预期语言各占一行记成不能确认归属，汇总不整批拒绝。
+        // 预期语言各占一行记成确认不了归属，汇总不整批拒绝。
         let responses = vec![
             (PULLS.to_owned(), Ok(pull_doc(Some(MERGE), true))),
             (
@@ -4742,19 +4980,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["actions", "rust"]
         );
-        assert_eq!(comparison.missing, Some(Missing::PullRunForeign));
+        assert_eq!(comparison.missing, Some(Missing::PullRunUnattributed));
         assert!(
             comparison
                 .languages
                 .iter()
-                .all(|language| language.missing == Some(Missing::PullRunForeign)),
+                .all(|language| language.missing == Some(Missing::PullRunUnattributed)),
             "{:?}",
             comparison.languages
         );
         let summary = summarize(&sample(1798, &comparison)).unwrap();
         assert_eq!(
             summary.not_equivalent,
-            BTreeMap::from([("PR 头提交上的 CodeQL 运行没有一次属于这个 PR".to_owned(), 1)])
+            BTreeMap::from([("PR 头提交上有确认不了归属的 CodeQL 运行".to_owned(), 1)])
         );
         assert_eq!(summary.by_language.len(), 2);
     }
@@ -4967,7 +5205,8 @@ mod tests {
                 "样本 7 个已合并 PR：比较成功 6，比较失败 1。",
                 "比较成功的里：同树 4（66.7%），不同树 1，不等价 1。",
                 "- PR 头提交上没有 CodeQL 运行：0",
-                "- PR 头提交上的 CodeQL 运行没有一次属于这个 PR：0",
+                "- PR 头提交上有确认不了归属的 CodeQL 运行：0",
+                "- PR 头提交上的 CodeQL 运行都是别的 PR 的：0",
                 "- 合并提交上没有合并组的 CodeQL 运行：1",
                 "- 两侧都没有真实分析：0",
                 "- PR 一侧没有真实分析：0",
