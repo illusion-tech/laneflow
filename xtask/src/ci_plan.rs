@@ -1775,10 +1775,11 @@ fn shadow_log_text(log: &[String]) -> String {
         .collect::<String>()
 }
 
-/// 影子步骤的输出。计划算不出来时只有失败块，不读回放；算出来时是影子计划的
-/// summary，合并组上再接逐任务回放（排在各重活 job 之后，#1803），回放结论另压
-/// 成一行进 job 日志——summary 只在网页上渲染，按数量数样本（#1464）时要能从
-/// 接口取到的日志里读到。
+/// 影子步骤的输出。计划算不出来时只有失败块，不读回放，合并组上日志里照样
+/// 留一行说明计划失败——数样本时每次运行都要有结论，缺行按异常查。算出来时
+/// 是影子计划的 summary，合并组上再接逐任务回放（排在各重活 job 之后，
+/// #1803），回放结论另压成一行进 job 日志——summary 只在网页上渲染，按数量数
+/// 样本（#1464）时要能从接口取到的日志里读到。
 fn shadow_output(
     event: &str,
     built: Result<(Plan, BTreeSet<String>), String>,
@@ -1788,7 +1789,11 @@ fn shadow_output(
         Ok(built) => built,
         Err(error) => {
             return ShadowOutput {
-                log: Vec::new(),
+                log: if queue_replay::replays(event) {
+                    vec![queue_replay::failed_plan_line(&error)]
+                } else {
+                    Vec::new()
+                },
                 markdown: shadow_failure_markdown(&error),
             };
         }
@@ -3592,7 +3597,8 @@ mod tests {
     }
 
     /// 合并组上回放结论一行进 job 日志、markdown 接在计划 summary 之后；别的
-    /// 事件与计划算不出来的时候都不读回放。
+    /// 事件不读回放。计划算不出来时两边都不读回放，合并组上日志里照样留一行
+    /// 说计划失败，别的位置照旧只有失败块。
     #[test]
     fn shadow_output_carries_the_replay_line_on_merge_groups_only() {
         let built = || {
@@ -3617,6 +3623,7 @@ mod tests {
             "queue-replay plan=affected tasks=13\n"
         );
         assert!(group.markdown.contains("影子验证计划（#1464"));
+        assert!(group.markdown.contains("模式："));
         assert!(group.markdown.ends_with("REPLAY-MARKDOWN"));
 
         let pull = shadow_output("pull_request", built(), |_, _| {
@@ -3627,11 +3634,26 @@ mod tests {
         assert!(pull.markdown.contains("影子验证计划（#1464"));
         assert!(!pull.markdown.contains("REPLAY-MARKDOWN"));
 
-        let failed = shadow_output("merge_group", Err("演示失败".to_owned()), |_, _| {
-            panic!("计划算不出来时不该读回放")
-        });
-        assert!(failed.log.is_empty());
-        assert!(failed.markdown.contains("影子计划失败"));
-        assert!(failed.markdown.contains("演示失败"));
+        let failed = |event| {
+            shadow_output(event, Err("演示失败".to_owned()), |_, _| {
+                panic!("计划算不出来时不该读回放")
+            })
+        };
+        let group = failed("merge_group");
+        assert_eq!(
+            group.log,
+            [format!(
+                "queue-replay plan=failed tasks={} unavailable reason=\"演示失败\"",
+                TASKS.len()
+            )]
+        );
+        assert!(group.markdown.contains("影子计划失败"));
+        assert!(group.markdown.contains("演示失败"));
+        assert!(!group.markdown.contains("模式："));
+
+        let pull = failed("pull_request");
+        assert!(pull.log.is_empty());
+        assert!(pull.markdown.contains("影子计划失败"));
+        assert!(pull.markdown.contains("演示失败"));
     }
 }
