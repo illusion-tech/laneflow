@@ -220,6 +220,8 @@ pub(crate) struct ConnectionShape {
     /// 约 1 m 长度内的平均转弯半径的最小值。没有转弯时为无穷大。
     pub(crate) min_radius_m: f64,
     /// 来回拐：从入口车道到出口车道各处转角的绝对值之和，减去两条车道方向之差的绝对值。
+    /// 方向之差取两端切向的夹角，在 0 到 π 之间；连接朝一侧转过半圈以上时，多转的部分
+    /// 计入来回拐。
     pub(crate) weave_rad: f64,
 }
 
@@ -291,9 +293,12 @@ impl ConnectionShape {
                 min_radius_m = min_radius_m.min((middle[far] - middle[near]) / turn);
             }
         }
+        // 半径窗口用累计的转角。两端方向之差是累计转角折回 −π 到 π 之间的值，即两端切向的
+        // 夹角；直接用累计值，转过半圈以上的绕行会被算成没有来回拐。不到半圈时两者相同。
+        let between = turned - std::f64::consts::TAU * (turned / std::f64::consts::TAU).round();
         Self {
             min_radius_m,
-            weave_rad: (absolute - turned.abs()).max(0.0),
+            weave_rad: (absolute - between.abs()).max(0.0),
         }
     }
 }
@@ -887,6 +892,50 @@ mod tests {
         let straight = [[0.0; 3], [0.2, 0.0, 0.0], [9.0, 0.0, 0.0]];
         let line = ConnectionShape::measure(&straight, [east; 2]);
         assert_eq!((line.min_radius_m, line.weave_rad), (f64::INFINITY, 0.0));
+    }
+
+    /// 半径 `radius`、从朝东起朝一侧转过 `turn` 的圆弧，整体再转 `facing`，连同两端方向。
+    fn arc(radius: f64, turn: f64, facing: f64) -> (Vec<Vec3>, [Vec3; 2]) {
+        let rotate = |[x, y, z]: Vec3| {
+            let (sin, cos) = (libm::sin(facing), libm::cos(facing));
+            [x * cos - z * sin, y, x * sin + z * cos]
+        };
+        let points = (0..=240)
+            .map(|i| {
+                let angle = f64::from(i) * turn / 240.0;
+                rotate([
+                    radius * libm::sin(angle),
+                    0.0,
+                    radius * (1.0 - libm::cos(angle)),
+                ])
+            })
+            .collect();
+        let ends = [[1.0, 0.0, 0.0], [libm::cos(turn), 0.0, libm::sin(turn)]];
+        (points, ends.map(rotate))
+    }
+
+    #[test]
+    fn a_loop_past_half_a_turn_counts_as_weave() {
+        // 朝一侧绕 270°，两端方向只差 90°：来回拐是 180°。
+        let (points, ends) = arc(10.0, 270.0_f64.to_radians(), 0.0);
+        let shape = ConnectionShape::measure(&points, ends);
+        assert!(
+            (shape.weave_rad.to_degrees() - 180.0).abs() < 1e-6,
+            "{shape:?}"
+        );
+        assert!((shape.min_radius_m - 10.0).abs() < 0.01, "{shape:?}");
+        // 掉头恰好转半圈，没有来回拐。
+        let (points, ends) = arc(10.0, std::f64::consts::PI, 0.0);
+        assert!(ConnectionShape::measure(&points, ends).weave_rad < 1e-9);
+    }
+
+    #[test]
+    fn a_small_turn_across_due_west_has_no_weave() {
+        // 朝西偏南 1° 转到朝西偏北 1°，方位跨过 ±180°。
+        let (points, ends) = arc(50.0, 2.0_f64.to_radians(), 179.0_f64.to_radians());
+        let shape = ConnectionShape::measure(&points, ends);
+        assert!(shape.weave_rad < 1e-9, "{shape:?}");
+        assert!((shape.min_radius_m - 50.0).abs() < 0.1, "{shape:?}");
     }
 
     #[test]
