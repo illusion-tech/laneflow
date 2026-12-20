@@ -148,6 +148,8 @@ type Ends<'a> = BTreeMap<EndKey<'a>, std::result::Result<LaneEnd<'a>, String>>;
 type Stations<'a> = BTreeMap<EndKey<'a>, JunctionStation>;
 /// 一条机动在进出车道上的接点。
 type Pair = (JunctionStation, JunctionStation);
+/// 缩短一轮中已做过的预先核对：被核对的机动、它两端的接点，以及它是否更差。
+type Prechecked = Vec<((usize, Pair), bool)>;
 
 /// 一次规划的结果和所用的接点。
 struct Attempt<'a, 'p> {
@@ -492,6 +494,7 @@ impl<'a, 'p> Planner<'a, 'p> {
             // 路口里有机动取不到连接时，重算会先为它们定接点，其他机动的核对随之改变，这时不
             // 预先核对。
             let precheck = best.plan.missing.is_empty();
+            let mut prechecked = Prechecked::new();
             let mut tried = 0;
             for pair in candidates {
                 let Some(turn) = search.best_turn(pair) else {
@@ -500,7 +503,8 @@ impl<'a, 'p> Planner<'a, 'p> {
                 if maneuver.shortfall(&turn) > 0.0 || turn.shape.weave_millidegrees() > weave {
                     continue;
                 }
-                if precheck && self.worsens_others(index, keys, pair, &open, best) {
+                if precheck && self.worsens_others(index, keys, pair, &open, best, &mut prechecked)
+                {
                     continue;
                 }
                 let attempt = self.follow(&open, keys, pair);
@@ -519,6 +523,10 @@ impl<'a, 'p> Planner<'a, 'p> {
     /// 第 `index` 条机动改用 `pair` 后，用到被改动端点的其他机动是否比 `best` 里离目标更远或
     /// 来回拐更大。接点表与 [`Self::follow`] 第一次重算时相同，计算与 [`Self::connect`] 相同；
     /// 取不到连接的机动由重算放宽接点处理，不算作更差。
+    ///
+    /// `prechecked` 只在一条目标机动的候选循环内沿用：其间 `open` 和 `best` 不变，被核对机动
+    /// 的结果只取决于它自己和它两端的接点。与目标机动共用一端时，目标机动另一端的车道在它的
+    /// 关联车道里，核对附近车道前已被排除。
     fn worsens_others(
         &self,
         index: usize,
@@ -526,6 +534,7 @@ impl<'a, 'p> Planner<'a, 'p> {
         pair: Pair,
         open: &Stations<'a>,
         best: &Attempt<'a, 'p>,
+        prechecked: &mut Prechecked,
     ) -> bool {
         let moved: Vec<_> = (keys.into_iter().zip([pair.0, pair.1]))
             .filter(|(key, station)| best.stations.get(key) != Some(station))
@@ -534,14 +543,29 @@ impl<'a, 'p> Planner<'a, 'p> {
         let mut stations = open.clone();
         stations.extend(keys.into_iter().zip([pair.0, pair.1]));
         self.maneuvers.iter().enumerate().any(|(other, maneuver)| {
-            other != index
-                && maneuver.keys().iter().any(|key| moved.contains(key))
-                && self
-                    .connect_maneuver(maneuver, &stations, Preference::Assigned)
-                    .is_ok_and(|(_, connection)| {
-                        maneuver.shortfall(&connection) > best.shortfalls[other]
-                            || connection.shape.weave_millidegrees() > best.weaves[other]
-                    })
+            let ends = maneuver.keys();
+            if other == index || !ends.iter().any(|key| moved.contains(key)) {
+                return false;
+            }
+            let at = ends.map(|key| stations.get(&key).copied());
+            let key = match at {
+                [Some(from), Some(to)] => Some((other, (from, to))),
+                _ => None,
+            };
+            if let Some(&(_, worse)) = prechecked.iter().find(|(seen, _)| Some(*seen) == key) {
+                return worse;
+            }
+            note_precheck();
+            let worse = self
+                .connect_maneuver(maneuver, &stations, Preference::Assigned)
+                .is_ok_and(|(_, connection)| {
+                    maneuver.shortfall(&connection) > best.shortfalls[other]
+                        || connection.shape.weave_millidegrees() > best.weaves[other]
+                });
+            if let Some(key) = key {
+                prechecked.push((key, worse));
+            }
+            worse
         })
     }
 
@@ -1210,6 +1234,19 @@ fn lateral_shift(start: Anchor, finish: Anchor) -> Option<(f64, f64)> {
 }
 
 #[cfg(test)]
+thread_local! {
+    static PRECHECK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_precheck() {
+    PRECHECK_COUNT.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_precheck() {}
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -1869,11 +1906,14 @@ mod tests {
     #[test]
     fn a_shared_station_that_fails_does_not_use_up_the_trials() {
         // 共用入口缩短到 4.5、6、8、10 m 都会让另一条机动离目标更远。这些候选不重算整个
-        // 路口，也不计次数，只缩短独占出口的候选因而轮得到。
+        // 路口，也不计次数，只缩短独占出口的候选因而轮得到。另一条机动只用到共用入口，
+        // 入口相同、只换出口的候选沿用已有的预先核对，4 个入口位置各核对一次。
         let network = two_from_one_entry();
         with_planner(&network, false, |planner| {
+            super::PRECHECK_COUNT.with(|count| count.set(0));
             let plan = planner.plan();
             assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+            assert_eq!(super::PRECHECK_COUNT.with(std::cell::Cell::get), 4);
             let rows: Vec<_> = (planner.maneuvers.iter().zip(&plan.replacements))
                 .map(|(maneuver, row)| {
                     let [Some(entry), Some(exit)] = maneuver.ends(&planner.ends) else {
