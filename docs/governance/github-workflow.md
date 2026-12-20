@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-19"
+revised_date = "2026-12-20"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -445,8 +445,11 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   有效样本。计划给任务列的包是触发范围，执行范围能按包裁剪的任务才会
   收窄；Wire 审计扫描整个 workspace，选中就是全量。回放确认不了现行执行
   时只列候选选测，不让 job 失败。第一批没有回执来源，候选复用一律不
-  复用。merge_group 和 main push 按原 Rust 路径门决定是否运行完整默认
-  套件和各专项；定时与手工运行恒执行完整套件，见下文周期性主干全量回归。
+  复用。回放结论另压成一行写进 job 日志（`queue-replay plan=… tasks=…`，
+  漏选连任务名一起报，读不到现行执行时只有 `unavailable` 与原因），供按
+  数量数样本时从接口读取；summary 只在网页上渲染。merge_group 和 main
+  push 按原 Rust 路径门决定是否运行完整默认套件和各专项；定时与手工运行恒
+  执行完整套件，见下文周期性主干全量回归。
 
 除 `Evidence` 与 `LuST baseline`（均无 `pull_request` 触发）外，各 workflow 均设
 `concurrency` 分组：`pull_request` 事件按「workflow 名 + PR 号」分组，推送新 head 即取消同 PR 未完成的

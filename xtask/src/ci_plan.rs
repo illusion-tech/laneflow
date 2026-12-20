@@ -1757,22 +1757,58 @@ fn print_summary(plan: &Plan) {
 fn run_shadow() -> Result<(), String> {
     let event =
         std::env::var("GITHUB_EVENT_NAME").map_err(|_| "缺少 GITHUB_EVENT_NAME".to_owned())?;
-    let markdown = match event_plan(&event) {
-        Ok((plan, members)) => {
-            let mut markdown = plan_markdown(
-                "影子验证计划（#1464，不改变门禁行为）",
-                &plan_summary_text(&plan),
-                &plan_json_text(&plan),
-            );
-            // 逐任务回放只在合并组上做，排在各重活 job 之后（#1803）。
-            if queue_replay::replays(&event) {
-                markdown.push_str(&queue_replay::replay_markdown(&plan, &members));
-            }
-            markdown
+    let output = shadow_output(&event, event_plan(&event), queue_replay::replay_report);
+    print!("{}", shadow_log_text(&output.log));
+    append_step_summary(&output.markdown)
+}
+
+/// 影子步骤要写出去的内容：`log` 进 job 日志，`markdown` 进 step summary。
+struct ShadowOutput {
+    log: Vec<String>,
+    markdown: String,
+}
+
+/// 进 job 日志的文本：每行一条，行尾换行。
+fn shadow_log_text(log: &[String]) -> String {
+    log.iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+}
+
+/// 影子步骤的输出。计划算不出来时只有失败块，不读回放；算出来时是影子计划的
+/// summary，合并组上再接逐任务回放（排在各重活 job 之后，#1803），回放结论另压
+/// 成一行进 job 日志——summary 只在网页上渲染，按数量数样本（#1464）时要能从
+/// 接口取到的日志里读到。
+fn shadow_output(
+    event: &str,
+    built: Result<(Plan, BTreeSet<String>), String>,
+    replay: impl FnOnce(&Plan, &BTreeSet<String>) -> queue_replay::ReplayReport,
+) -> ShadowOutput {
+    let (plan, members) = match built {
+        Ok(built) => built,
+        Err(error) => {
+            return ShadowOutput {
+                log: Vec::new(),
+                markdown: shadow_failure_markdown(&error),
+            };
         }
-        Err(error) => shadow_failure_markdown(&error),
     };
-    append_step_summary(&markdown)
+    let markdown = plan_markdown(
+        "影子验证计划（#1464，不改变门禁行为）",
+        &plan_summary_text(&plan),
+        &plan_json_text(&plan),
+    );
+    if !queue_replay::replays(event) {
+        return ShadowOutput {
+            log: Vec::new(),
+            markdown,
+        };
+    }
+    let report = replay(&plan, &members);
+    ShadowOutput {
+        log: vec![report.line],
+        markdown: format!("{markdown}{}", report.markdown),
+    }
 }
 
 fn append_step_summary(markdown: &str) -> Result<(), String> {
@@ -3553,5 +3589,49 @@ mod tests {
         }
         assert!(markdown.contains("</details>"));
         assert!(markdown.contains("```json"));
+    }
+
+    /// 合并组上回放结论一行进 job 日志、markdown 接在计划 summary 之后；别的
+    /// 事件与计划算不出来的时候都不读回放。
+    #[test]
+    fn shadow_output_carries_the_replay_line_on_merge_groups_only() {
+        let built = || {
+            Ok::<_, String>((
+                build_plan(
+                    &files(&["tools/leaf/src/main.rs"]),
+                    &fixture_workspace(),
+                    &registry(),
+                    consistent(),
+                ),
+                BTreeSet::new(),
+            ))
+        };
+        let fabricated = |_: &Plan, _: &BTreeSet<String>| queue_replay::ReplayReport {
+            line: "queue-replay plan=affected tasks=13".to_owned(),
+            markdown: "REPLAY-MARKDOWN".to_owned(),
+        };
+        let group = shadow_output("merge_group", built(), fabricated);
+        assert_eq!(group.log, ["queue-replay plan=affected tasks=13"]);
+        assert_eq!(
+            shadow_log_text(&group.log),
+            "queue-replay plan=affected tasks=13\n"
+        );
+        assert!(group.markdown.contains("影子验证计划（#1464"));
+        assert!(group.markdown.ends_with("REPLAY-MARKDOWN"));
+
+        let pull = shadow_output("pull_request", built(), |_, _| {
+            panic!("合并组之外不该读回放")
+        });
+        assert!(pull.log.is_empty());
+        assert_eq!(shadow_log_text(&pull.log), "");
+        assert!(pull.markdown.contains("影子验证计划（#1464"));
+        assert!(!pull.markdown.contains("REPLAY-MARKDOWN"));
+
+        let failed = shadow_output("merge_group", Err("演示失败".to_owned()), |_, _| {
+            panic!("计划算不出来时不该读回放")
+        });
+        assert!(failed.log.is_empty());
+        assert!(failed.markdown.contains("影子计划失败"));
+        assert!(failed.markdown.contains("演示失败"));
     }
 }

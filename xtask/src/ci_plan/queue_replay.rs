@@ -250,14 +250,39 @@ pub(super) fn replays(event: &str) -> bool {
     event == EVENT
 }
 
-/// 逐任务回放的 markdown。任何一步确认不了现行执行都只降级成说明，不让
-/// job 失败：影子不改门禁行为。
-pub(super) fn replay_markdown(plan: &Plan, members: &BTreeSet<String>) -> String {
-    match run_identity()
-        .and_then(|run| observe_from(&|endpoint| GhCli.get(endpoint, "本次运行的 job"), &run))
-    {
-        Ok(observed) => render(plan, members, &observed),
-        Err(reason) => render_without_observation(plan, members, &reason),
+/// 逐任务回放要写出去的两样东西：进 step summary 的 markdown，与进 job 日志的
+/// 一行结论（[`replay_line`]）。
+pub(super) struct ReplayReport {
+    pub(super) markdown: String,
+    pub(super) line: String,
+}
+
+/// 逐任务回放。任何一步确认不了现行执行都只降级成说明，不让 job 失败：影子不
+/// 改门禁行为。
+pub(super) fn replay_report(plan: &Plan, members: &BTreeSet<String>) -> ReplayReport {
+    let observed = run_identity()
+        .and_then(|run| observe_from(&|endpoint| GhCli.get(endpoint, "本次运行的 job"), &run));
+    report_from(plan, members, observed)
+}
+
+/// 由读到的现行执行（或读不到的原因）拼出回放：summary 与日志行出自同一次观测。
+fn report_from(
+    plan: &Plan,
+    members: &BTreeSet<String>,
+    observed: Result<Observed, String>,
+) -> ReplayReport {
+    match observed {
+        Ok(observed) => {
+            let rows = replay(plan, members, &observed, attribution());
+            ReplayReport {
+                markdown: render_rows(&rows, &observed),
+                line: replay_line(plan, Ok(&rows)),
+            }
+        }
+        Err(reason) => ReplayReport {
+            line: replay_line(plan, Err(&reason)),
+            markdown: render_without_observation(plan, members, &reason),
+        },
     }
 }
 
@@ -1184,6 +1209,76 @@ fn render_without_observation(plan: &Plan, members: &BTreeSet<String>, reason: &
             candidate(plan, task, definition, members).text(),
             reuse(ReceiptCheck::NoSource).text()
         ));
+    }
+    out
+}
+
+/// 结论压成一行，进 job 日志。step summary 只在网页上渲染，接口与日志里都没
+/// 有；按数量数样本（#1464）要能从日志里读出结论。键与计数同 summary 的第一
+/// 句：`evidenced` 是证据完整、能计入样本的任务数，等于 `tasks` 才是零漏选的
+/// 有效样本；`missed` 大于 0 时带上任务名。读不到现行执行时只有 `unavailable`
+/// 与原因，这次运行不计入样本。
+fn replay_line(plan: &Plan, outcome: Result<&[Row], &str>) -> String {
+    let mut out = format!(
+        "queue-replay plan={}",
+        if plan.full { "full" } else { "affected" }
+    );
+    let count = |rows: &[Row], difference| {
+        rows.iter()
+            .filter(|row| row.difference == difference)
+            .count()
+    };
+    match outcome {
+        Ok(rows) => {
+            let missed = rows
+                .iter()
+                .filter(|row| row.missed())
+                .map(|row| row.name)
+                .collect::<Vec<_>>();
+            let unevidenced = rows.iter().filter(|row| !row.evidenced()).count();
+            out.push_str(&format!(
+                " tasks={} same={} narrowed={} unproven={} skipped={} current_skipped={} unfinished={} incomparable={} evidenced={} missed={}",
+                rows.len(),
+                count(rows, Difference::Same),
+                count(rows, Difference::Narrowed),
+                count(rows, Difference::CoverageUnproven),
+                count(rows, Difference::CandidateSkipped),
+                count(rows, Difference::CurrentSkipped),
+                count(rows, Difference::Unfinished),
+                count(rows, Difference::Incomparable),
+                rows.len() - unevidenced,
+                missed.len(),
+            ));
+            if !missed.is_empty() {
+                out.push_str(&format!(" missed_tasks=\"{}\"", missed.join("|")));
+            }
+        }
+        Err(reason) => out.push_str(&format!(
+            " tasks={} unavailable reason=\"{}\"",
+            REPLAY_TASKS.len(),
+            one_line(reason)
+        )),
+    }
+    out
+}
+
+/// 原因里的换行与连续空白压成一个空格、引号转义，保证结论只占一行。
+fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for character in text.chars() {
+        if character.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        if character == '"' {
+            out.push('\\');
+        }
+        out.push(character);
     }
     out
 }
@@ -3367,5 +3462,171 @@ mod tests {
         assert!(blind.contains("GitHub API 读取失败：没有权限"));
         assert_eq!(blind.matches("比不了").count(), TASKS.len());
         assert!(blind.contains("| `clippy-default` | 收窄到 1 个包：laneflow-runtime |"));
+    }
+
+    /// 日志行里的 `key=value`。
+    fn fields(line: &str) -> BTreeMap<String, String> {
+        assert_eq!(line.lines().count(), 1, "结论只能占一行：{line}");
+        line.split(' ')
+            .skip(1)
+            .map(|field| {
+                field
+                    .split_once('=')
+                    .unwrap_or_else(|| panic!("不是键值对：{field}"))
+            })
+            .map(|(key, value)| (key.to_owned(), value.trim_matches('"').to_owned()))
+            .collect()
+    }
+
+    /// 日志行与 summary 第一句用同一套计数：漏选连任务名一起报；证据完整的任务数
+    /// 少于任务总数就不计入有效样本；读不到现行执行时只有 `unavailable` 与压成
+    /// 一行的原因，不带任何计数。
+    #[test]
+    fn the_log_line_counts_what_the_summary_counts() {
+        let tasks = TASKS.len();
+        let quiet = replay_line(
+            &plan(true, &[]),
+            Ok(&replay(
+                &plan(true, &[]),
+                &members(),
+                &all_successful(),
+                Attribution::Unknown,
+            )),
+        );
+        assert_eq!(
+            quiet,
+            format!(
+                "queue-replay plan=full tasks={tasks} same={tasks} narrowed=0 unproven=0 skipped=0 current_skipped=0 unfinished=0 incomparable=0 evidenced={tasks} missed=0"
+            )
+        );
+
+        // 候选跳过的任务里现行执行失败：漏选 1，带上任务名；这一行仍计入样本。
+        let selected: &[(&str, &[&str])] = &[("clippy-default", &["laneflow-runtime"])];
+        let mut observation = all_successful();
+        set_step(
+            &mut observation,
+            URBAN,
+            "Run urban Adapter harness tests",
+            "failure",
+        );
+        let rows = replay(
+            &plan(false, selected),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        let flagged = fields(&replay_line(&plan(false, selected), Ok(&rows)));
+        assert_eq!(flagged["plan"], "affected");
+        assert_eq!(flagged["tasks"], tasks.to_string());
+        assert_eq!(flagged["narrowed"], "1");
+        assert_eq!(flagged["skipped"], (tasks - 1).to_string());
+        assert_eq!(flagged["missed"], "1");
+        assert_eq!(flagged["missed_tasks"], "test-urban-adapter");
+        assert_eq!(flagged["evidenced"], tasks.to_string());
+
+        // 候选收窄而现行全量执行失败：覆盖未证实，不计入有效样本，也不报漏选。
+        let selected: &[(&str, &[&str])] = &[("test-default", &["laneflow-runtime"])];
+        let mut observation = all_successful();
+        set_step(&mut observation, DEFAULTS, "Run workspace tests", "failure");
+        let rows = replay(
+            &plan(false, selected),
+            &members(),
+            &observation,
+            Attribution::Unknown,
+        );
+        let line = replay_line(&plan(false, selected), Ok(&rows));
+        let unproven = fields(&line);
+        assert_eq!(unproven["tasks"], tasks.to_string());
+        assert_eq!(unproven["unproven"], "1");
+        assert_eq!(unproven["missed"], "0");
+        assert!(!unproven.contains_key("missed_tasks"), "{line}");
+
+        // job 里一步出事：出事后没跑完的记 unfinished，被带过的记 incomparable，
+        // 都不计入有效样本；候选仍是全量，所以不报漏选。
+        let whole = replay_line(
+            &plan(true, &[]),
+            Ok(&replay(
+                &plan(true, &[]),
+                &members(),
+                &clippy_failure_run(),
+                Attribution::Unknown,
+            )),
+        );
+        let broken = fields(&whole);
+        assert_eq!(broken["tasks"], tasks.to_string());
+        assert_eq!(broken["same"], "4");
+        assert_eq!(broken["unfinished"], "3");
+        assert_eq!(broken["incomparable"], "6");
+        assert_eq!(broken["evidenced"], "4");
+        assert_eq!(broken["missed"], "0");
+        assert_eq!(broken["skipped"], "0");
+
+        // 各类之和是任务数；证据完整的任务加上三种不计入的也是任务数。
+        for line in [&line, &whole] {
+            let parsed = fields(line);
+            let number = |key: &str| parsed[key].parse::<usize>().unwrap();
+            assert_eq!(
+                number("same")
+                    + number("narrowed")
+                    + number("unproven")
+                    + number("skipped")
+                    + number("current_skipped")
+                    + number("unfinished")
+                    + number("incomparable"),
+                tasks,
+                "{line}"
+            );
+            assert_eq!(
+                number("evidenced")
+                    + number("unproven")
+                    + number("unfinished")
+                    + number("incomparable"),
+                tasks,
+                "{line}"
+            );
+            assert!(number("evidenced") < tasks, "{line}");
+        }
+
+        // 读不到现行执行：只有 unavailable 与压成一行的原因。
+        let blind = replay_line(
+            &plan(true, &[]),
+            Err("GitHub API 读取失败：\n  没有 \"权限\"\n"),
+        );
+        assert_eq!(
+            blind,
+            format!(
+                "queue-replay plan=full tasks={tasks} unavailable reason=\"GitHub API 读取失败： 没有 \\\"权限\\\"\""
+            )
+        );
+        assert!(!blind.contains("same="));
+    }
+
+    /// summary 与日志行出自同一次观测：读得到现行执行时两边都带结论，读不到时
+    /// 两边都只说原因。
+    #[test]
+    fn the_report_sends_the_same_outcome_to_the_summary_and_the_log() {
+        let seen = report_from(&plan(true, &[]), &members(), Ok(all_successful()));
+        assert!(seen.markdown.starts_with(TITLE));
+        assert!(seen.markdown.contains(&format!(
+            "逐任务 {} 项：一致 {}",
+            TASKS.len(),
+            TASKS.len()
+        )));
+        assert!(seen.line.contains(&format!("same={} ", TASKS.len())));
+        assert!(!seen.line.contains("unavailable"));
+
+        let blind = report_from(
+            &plan(true, &[]),
+            &members(),
+            Err("GitHub API 读取失败：没有权限".to_owned()),
+        );
+        assert!(blind.markdown.contains("⚠️ 现行执行无法确认"));
+        assert_eq!(
+            blind.line,
+            format!(
+                "queue-replay plan=full tasks={} unavailable reason=\"GitHub API 读取失败：没有权限\"",
+                TASKS.len()
+            )
+        );
     }
 }
