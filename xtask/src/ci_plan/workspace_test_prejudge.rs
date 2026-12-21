@@ -1,18 +1,21 @@
 //! 主干默认测试复用的前置判定影子（#1786 第二批）。
 //!
 //! 在默认测试执行之前出结论。预期证据只取自本轮：`cargo nextest list` 给出的可执行
-//! 清单与跳过数量，进程环境里构建与测试相关的变量（去掉 rustup 代理与 `cargo run`
-//! 在步骤启动后写进来的几组，与回执读到的是同一边界），工具链自报的版本，runner 的
-//! 镜像信息，以及检出的 workflow 里默认测试步骤的命令。回执与比较沿用第一批：经
-//! Actions 查证合并组那次运行后从它的日志取 [`SuccessReceipt`]，再由 [`judge`] 比较。
+//! 清单与跳过数量，本步骤启动时的环境里构建与测试相关的变量（workflow 在调用 cargo
+//! 之前用 `env -0` 把它存成文件，路径由命令行给出；回执里的环境读自步骤头，这里只比
+//! 回执里有的那几项，见 [`judge_declared`]），工具链自报的版本，runner 的镜像信息，
+//! 以及检出的 workflow 里默认测试步骤的命令。回执沿用第一批：经 Actions 查证合并组
+//! 那次运行后从它的日志取 [`SuccessReceipt`]，再由 [`judge_declared`] 比较。
 //!
 //! 影子不门禁：默认检查照常执行默认测试，本命令只出报告。结论写进步骤 summary，另往
 //! job 日志写一行 `workspace-test-reuse prejudge=…`，事后影子把它并排写进自己的报告。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
 
 use super::workspace_test_receipt::{
-    Configuration, ExpectedEvidence, Reason, Scope, SuccessReceipt, Verdict, judge,
+    Configuration, ExpectedEvidence, Reason, Scope, SuccessReceipt, Verdict, judge_declared,
 };
 use super::workspace_test_reuse::{self as reuse, Compared, Facts, Run};
 use super::{append_step_summary, workspace_tests};
@@ -20,17 +23,21 @@ use crate::github_api::{GhCli, Github};
 
 const OS_RELEASE: &str = "/etc/os-release";
 
-/// 本轮能取到的事实。生产环境读进程环境、文件与命令输出；用例里换成登记好的回答。
+/// 本轮能取到的事实。生产环境读步骤启动时存下的环境文件、文件与命令输出；用例里换成
+/// 登记好的回答。
 trait Probes {
     /// 一次命令的标准输出；命令没有成功时带上标准错误的末尾。
     fn output(&self, program: &str, args: &[&str]) -> Result<String, String>;
     fn read(&self, path: &str) -> Result<String, String>;
     fn variable(&self, name: &str) -> Option<String>;
-    /// 进程环境原样；留哪些由 [`prefixed_environment`] 决定。
-    fn environment(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)>;
+    /// 本步骤启动时的环境，原样；留哪些由 [`prefixed_environment`] 决定。
+    fn environment(&self) -> Result<Vec<(OsString, OsString)>, String>;
 }
 
-struct Local;
+/// 命令行给出的那个路径上，workflow 在调用 cargo 之前存下的步骤环境。
+struct Local {
+    environment_file: PathBuf,
+}
 
 impl Probes for Local {
     fn output(&self, program: &str, args: &[&str]) -> Result<String, String> {
@@ -66,9 +73,34 @@ impl Probes for Local {
         std::env::var(name).ok().filter(|value| !value.is_empty())
     }
 
-    fn environment(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-        std::env::vars_os().collect()
+    fn environment(&self) -> Result<Vec<(OsString, OsString)>, String> {
+        let path = self.environment_file.display();
+        let bytes = std::fs::read(&self.environment_file)
+            .map_err(|error| format!("无法读取 {path}：{error}"))?;
+        step_environment(&bytes).map_err(|reason| format!("{path} 不是步骤环境的记录：{reason}"))
     }
+}
+
+/// `env -0` 的输出：每条是「名字=值」，条与条之间用 NUL 分隔，最后一条后面也有。任何
+/// 一条读不出名字都整份不认，不产出缺了一条的环境。不是 UTF-8 的字节换成替换字符，
+/// 这样的值与回执里的对不上，只会让判定回退。
+fn step_environment(bytes: &[u8]) -> Result<Vec<(OsString, OsString)>, String> {
+    const UNTERMINATED: &str = "最后一条后面没有 NUL";
+    const NO_EQUALS: &str = "有一条记录没有等号";
+    const NO_NAME: &str = "有一条记录没有名字";
+    let Some(records) = bytes.strip_suffix(b"\0") else {
+        return Err(UNTERMINATED.to_owned());
+    };
+    String::from_utf8_lossy(records)
+        .split('\0')
+        .map(|record| {
+            let (name, value) = record.split_once('=').ok_or_else(|| NO_EQUALS.to_owned())?;
+            if name.is_empty() {
+                return Err(NO_NAME.to_owned());
+            }
+            Ok((name.to_owned().into(), value.to_owned().into()))
+        })
+        .collect()
 }
 
 /// 这次判定必须发生在命令行给出的那个 `main` push 里：job 的环境变量与检出都要对得上。
@@ -147,10 +179,10 @@ fn expected(
             cargo_args: workspace_tests::workspace_args(),
             nextest_filter: workspace_tests::DEFAULT_FILTER.to_owned(),
         },
-        environment: prefixed_environment(probes.environment().into_iter()),
+        environment: prefixed_environment(probes.environment()?.into_iter()),
     };
     let notes = vec![format!(
-        "- 预期证据取自本轮：可执行 {} 项用例、跳过 {} 项（`cargo nextest list`）；runner「{}」「{}」；{}；{}；nextest {}；构建与测试相关的环境变量 {}。",
+        "- 预期证据取自本轮：可执行 {} 项用例、跳过 {} 项（`cargo nextest list`）；runner「{}」「{}」；{}；{}；nextest {}；环境变量取自本步骤启动时、调用 cargo 之前存下的文件。",
         executable.len(),
         skipped,
         configuration.runner[0],
@@ -158,12 +190,6 @@ fn expected(
         configuration.rustc,
         configuration.cargo,
         configuration.nextest,
-        configuration
-            .environment
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("、")
     )];
     Ok((
         ExpectedEvidence {
@@ -176,6 +202,33 @@ fn expected(
         },
         notes,
     ))
+}
+
+/// 报告里写明环境变量比了哪些：回执的步骤头里有的那几项。本步骤启动时的环境里另有的
+/// 一些不比（runner 机器自带的、步骤头不印的），只写名字。
+fn environment_report(
+    theirs: &BTreeMap<String, String>,
+    ours: &BTreeMap<String, String>,
+) -> String {
+    if theirs.is_empty() {
+        return "- 回执的步骤头里没有构建与测试相关的环境变量，环境变量没有比的。".to_owned();
+    }
+    fn names<'a>(names: impl Iterator<Item = &'a String>) -> String {
+        names.cloned().collect::<Vec<_>>().join("、")
+    }
+    let extra: Vec<&String> = ours
+        .keys()
+        .filter(|name| !theirs.contains_key(*name))
+        .collect();
+    let mut line = format!("- 环境变量只比回执里有的：{}。", names(theirs.keys()));
+    if !extra.is_empty() {
+        line.push_str(&format!(
+            "本步骤启动时的环境里另有 {} 个回执里没有的，不比（runner 机器自带的）：{}。",
+            extra.len(),
+            names(extra.into_iter())
+        ));
+    }
+    line
 }
 
 /// 对不上时把两边的事实并排写出：环境变量只写名字，不写值。
@@ -209,15 +262,16 @@ fn differences(
         }
     }
     if has(Reason::Environment) {
+        let differs =
+            |name: &str, value: &str| ours.environment.get(name).map(String::as_str) != Some(value);
         let names = theirs
             .environment
-            .keys()
-            .chain(ours.environment.keys())
-            .filter(|name| theirs.environment.get(*name) != ours.environment.get(*name))
-            .cloned()
+            .iter()
+            .filter(|(name, value)| differs(name, value))
+            .map(|(name, _)| name.clone())
             .collect::<BTreeSet<_>>();
         lines.push(format!(
-            "- 构建与测试相关的环境变量：{} 的值两边不同或只有一边有。",
+            "- 回执里的构建与测试环境变量：{} 在本轮的值不同，或本轮没有。",
             names.into_iter().collect::<Vec<_>>().join("、")
         ));
     }
@@ -277,7 +331,11 @@ fn prejudge_inner(
     facts.executable = Some(expected.executable.len());
     facts.skipped = Some(expected.skipped);
     details.extend(notes);
-    match judge(&receipt, &expected) {
+    details.push(environment_report(
+        &receipt.configuration.environment,
+        &expected.configuration.environment,
+    ));
+    match judge_declared(&receipt, &expected) {
         Verdict::Reusable => {
             details.push(format!(
                 "- 通过的 {} 项用例逐项一致，两边均跳过 {} 项。",
@@ -403,36 +461,17 @@ fn runner_lines(os_release: &str, image_version: Option<&str>) -> Result<[String
     ])
 }
 
-/// `cargo run` 写给被运行的 crate 的变量（Cargo 参考手册「Cargo sets for crates」里运行时
-/// 也有的那一组）：清单所在的目录与清单的内容。它们的值都由提交决定。
-const CARGO_CRATE_PREFIXES: [&str; 2] = ["CARGO_MANIFEST_", "CARGO_PKG_"];
-/// rustup 的代理启动 cargo 时写进来的变量。`RUSTUP_TOOLCHAIN` 不在其中：它由工具链步骤
-/// 导出，回执里也有，要照常比。
-const RUSTUP_PROXY: [&str; 3] = [
-    "RUSTUP_HOME",
-    "RUSTUP_TOOLCHAIN_SOURCE",
-    "RUST_RECURSION_COUNT",
-];
-
-/// 进程环境里以 `RUST`、`CARGO_`、`NEXTEST_` 开头的变量，去掉步骤启动之后才由启动链
-/// （rustup 的代理、cargo）写进来的那几组。回执只能读到 runner 交给步骤的环境，两侧要在
-/// 同一边界上比；这几组由提交与工具链决定，两项都已单独比过。只剔这几组有出处的：剔多
-/// 了会把真正的差异放过。启动链以后多写的变量只会让判定回退，报告里写着名字。
+/// 本步骤启动时的环境里以 `RUST`、`CARGO_`、`NEXTEST_` 开头的变量，原样保留。比哪些由
+/// [`judge_declared`] 决定：只比回执里有的，所以这里不剔任何变量；多出来的在报告里写着
+/// 名字。
 fn prefixed_environment(
     vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> BTreeMap<String, String> {
-    let launch_injected = |name: &str| {
-        CARGO_CRATE_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-            || RUSTUP_PROXY.contains(&name)
-    };
     vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| {
             reuse::ENV_PREFIXES
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
-                && !launch_injected(name)
         })
         .collect()
 }
@@ -512,8 +551,11 @@ fn default_test_command(workflow: &str) -> Result<String, String> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let [run_id, attempt] = args else {
-        return Err("prejudge-workspace-test-reuse 需要 workflow run ID 与 attempt".to_owned());
+    let [run_id, attempt, environment_file] = args else {
+        return Err(
+            "prejudge-workspace-test-reuse 需要 workflow run ID、attempt 与步骤环境文件的路径"
+                .to_owned(),
+        );
     };
     let run_id = run_id
         .parse::<u64>()
@@ -527,7 +569,15 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         transport: &GhCli,
     };
     let mut details = Vec::new();
-    let outcome = prejudge(&github, &Local, run_id, attempt, &mut details);
+    let outcome = prejudge(
+        &github,
+        &Local {
+            environment_file: PathBuf::from(environment_file),
+        },
+        run_id,
+        attempt,
+        &mut details,
+    );
     let decision = reuse::framed(&outcome.decision);
     // 结论行进 job 日志，事后影子与收数脚本按行读。
     println!("{}", reuse::conclusion_line("prejudge", &outcome));
@@ -544,7 +594,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::super::workspace_test_reuse::tests::{
-        CANDIDATES, Canned, REPOSITORY, Responses, SHA, responses,
+        CANDIDATES, Canned, GROUP_LOG, LOG, REPOSITORY, Responses, SHA, responses,
     };
     use super::super::workspace_test_reuse::{Outcome, State};
     use super::*;
@@ -554,8 +604,10 @@ mod tests {
         outputs: BTreeMap<String, String>,
         files: BTreeMap<String, String>,
         variables: BTreeMap<String, String>,
-        /// 进程环境里带 `RUST`、`CARGO_`、`NEXTEST_` 前缀的那些，含启动链写进来的。
+        /// 本步骤启动时的环境里带 `RUST`、`CARGO_`、`NEXTEST_` 前缀的那些。
         process: BTreeMap<String, String>,
+        /// 步骤环境文件读不到，或不是 `env -0` 的形状。
+        broken_environment: bool,
     }
 
     fn key(program: &str, args: &[&str]) -> String {
@@ -591,11 +643,15 @@ mod tests {
             self.variables.get(name).cloned()
         }
 
-        fn environment(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-            self.process
+        fn environment(&self) -> Result<Vec<(OsString, OsString)>, String> {
+            if self.broken_environment {
+                return Err("无法读取 step-env：系统找不到指定的文件。 (os error 2)".to_owned());
+            }
+            Ok(self
+                .process
                 .iter()
                 .map(|(name, value)| (name.clone().into(), value.clone().into()))
-                .collect()
+                .collect())
         }
     }
 
@@ -677,21 +733,17 @@ jobs:
                 ("ImageVersion".to_owned(), "20261116.88.1".to_owned()),
             ]),
             process: BTreeMap::from([
+                // 回执的步骤头里有的三个：两个是 job 声明的，一个是缓存步骤导出的。
                 ("RUSTC_WRAPPER".to_owned(), "sccache".to_owned()),
                 (
                     "RUSTFLAGS".to_owned(),
                     "-C link-arg=-fuse-ld=lld".to_owned(),
                 ),
                 ("CARGO_INCREMENTAL".to_owned(), "0".to_owned()),
-                // 经 cargo run 启动时启动链写进来的，回执那一侧只能读到步骤头的环境。
-                (
-                    "CARGO_MANIFEST_DIR".to_owned(),
-                    "/home/runner/work/laneflow/laneflow/xtask".to_owned(),
-                ),
-                ("CARGO_PKG_NAME".to_owned(), "xtask".to_owned()),
-                ("RUSTUP_HOME".to_owned(), "/home/runner/.rustup".to_owned()),
-                ("RUST_RECURSION_COUNT".to_owned(), "1".to_owned()),
+                // 本步骤的环境里有、回执的步骤头里没有的：比如 runner 机器自带的。
+                ("CARGO_HOME".to_owned(), "/home/runner/.cargo".to_owned()),
             ]),
+            broken_environment: false,
         }
     }
 
@@ -720,8 +772,16 @@ jobs:
             report.contains(&format!(
                 "预期证据取自本轮：可执行 2 项用例、跳过 91 项（`cargo nextest list`）；\
                  runner「Image: ubuntu-26.04」「Version: 20261116.88.1」；{RUSTC}；{CARGO}；\
-                 nextest 0.9.145；构建与测试相关的环境变量 CARGO_INCREMENTAL、RUSTC_WRAPPER、RUSTFLAGS。"
+                 nextest 0.9.145；环境变量取自本步骤启动时、调用 cargo 之前存下的文件。"
             )),
+            "{report}"
+        );
+        // 回执的步骤头里只有三个；本步骤的环境里另有一个，不比，但写着名字。
+        assert!(
+            report.contains(
+                "- 环境变量只比回执里有的：CARGO_INCREMENTAL、RUSTC_WRAPPER、RUSTFLAGS。\
+                 本步骤启动时的环境里另有 1 个回执里没有的，不比（runner 机器自带的）：CARGO_HOME。"
+            ),
             "{report}"
         );
         assert!(
@@ -741,6 +801,368 @@ jobs:
                 prejudge: None,
             }
         );
+    }
+
+    #[test]
+    fn extra_variables_in_this_round_are_not_compared() {
+        let mut local = this_round();
+        for (name, value) in [
+            ("NEXTEST_TEST_THREADS", "1"),
+            ("CARGO_BUILD_JOBS", "2"),
+            ("RUSTDOCFLAGS", "-D warnings"),
+        ] {
+            local.process.insert(name.to_owned(), value.to_owned());
+        }
+        let (outcome, details) = prejudged(&local, &responses());
+        assert_eq!(outcome.state, State::Reusable);
+        let report = details.join("\n");
+        assert!(!report.contains("回执里的构建与测试环境变量"), "{report}");
+        assert!(
+            report.contains(
+                "本步骤启动时的环境里另有 4 个回执里没有的，不比（runner 机器自带的）：\
+                 CARGO_BUILD_JOBS、CARGO_HOME、NEXTEST_TEST_THREADS、RUSTDOCFLAGS。"
+            ),
+            "{report}"
+        );
+        // 回执的步骤头里一个都没有时另起一句，不写「只比：。」。
+        let mut responses = responses();
+        responses.insert(GROUP_LOG.to_owned(), header_log(&[]));
+        let (_, details) = prejudged(&local, &responses);
+        assert!(
+            details
+                .join("\n")
+                .contains("- 回执的步骤头里没有构建与测试相关的环境变量，环境变量没有比的。"),
+            "{}",
+            details.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_step_environment_is_read_from_what_env_wrote_before_cargo() {
+        // `env -0` 的形状：名字=值，NUL 分隔，最后一条后面也有 NUL。
+        let read = |bytes: &[u8]| {
+            step_environment(bytes).map(|vars| {
+                vars.into_iter()
+                    .map(|(name, value)| {
+                        (
+                            name.to_string_lossy().into_owned(),
+                            value.to_string_lossy().into_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            read(b"PATH=/usr/bin\0RUSTFLAGS=-C debuginfo=2\0").unwrap(),
+            [
+                ("PATH".to_owned(), "/usr/bin".to_owned()),
+                ("RUSTFLAGS".to_owned(), "-C debuginfo=2".to_owned()),
+            ]
+        );
+        // 值里的等号、换行、NUL 以外的字符原样保留；空值也是一条。
+        assert_eq!(
+            read(b"A=a=b\n c\0EMPTY=\0").unwrap(),
+            [
+                ("A".to_owned(), "a=b\n c".to_owned()),
+                ("EMPTY".to_owned(), String::new()),
+            ]
+        );
+        // 不是 UTF-8 的字节换成替换字符，不因它出错。
+        assert_eq!(
+            read(b"RUSTFLAGS=a\xFFb\0").unwrap(),
+            [("RUSTFLAGS".to_owned(), "a\u{fffd}b".to_owned())]
+        );
+        // 认不出的整份不认，原因写得出来。
+        for (bytes, reason) in [
+            (&b""[..], "最后一条后面没有 NUL"),
+            (b"PATH=/usr/bin", "最后一条后面没有 NUL"),
+            (b"PATH=/usr/bin\0RUSTFLAGS\0", "有一条记录没有等号"),
+            (b"PATH=/usr/bin\0\0", "有一条记录没有等号"),
+            (b"=x\0", "有一条记录没有名字"),
+        ] {
+            assert_eq!(step_environment(bytes).unwrap_err(), reason, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn the_local_probes_read_the_environment_file_not_the_process_environment() {
+        let path =
+            std::env::temp_dir().join(format!("laneflow-xtask-step-env-{}", std::process::id()));
+        std::fs::write(&path, b"PATH=/usr/bin\0RUSTFLAGS=-C debuginfo=0\0")
+            .expect("写步骤环境文件");
+        let local = Local {
+            environment_file: path.clone(),
+        };
+        let names = |local: &Local| {
+            local
+                .environment()
+                .expect("读步骤环境文件")
+                .into_iter()
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        // 只有文件里的两条；测试进程自己的环境里远不止这些。
+        assert_eq!(names(&local), ["PATH", "RUSTFLAGS"]);
+        std::fs::write(&path, b"PATH=/usr/bin\0RUSTFLAGS\0").expect("改写步骤环境文件");
+        let error = local.environment().unwrap_err();
+        assert!(
+            error.ends_with("不是步骤环境的记录：有一条记录没有等号"),
+            "{error}"
+        );
+        std::fs::remove_file(&path).expect("删步骤环境文件");
+        assert!(
+            local.environment().unwrap_err().starts_with("无法读取 "),
+            "{:?}",
+            local.environment()
+        );
+    }
+
+    /// 真实的 `env -0` 写出来的东西读得回。只在有它的系统上跑。
+    #[cfg(unix)]
+    #[test]
+    fn the_real_env_command_output_reads_back() {
+        let output = std::process::Command::new("env")
+            .arg("-0")
+            .env("RUSTFLAGS", "-C debuginfo=0")
+            .env("CARGO_INCREMENTAL", "0")
+            .output()
+            .expect("无法运行 env");
+        assert!(output.status.success());
+        let kept = prefixed_environment(
+            step_environment(&output.stdout)
+                .expect("读回 env -0 的输出")
+                .into_iter(),
+        );
+        assert_eq!(kept["RUSTFLAGS"], "-C debuginfo=0");
+        assert_eq!(kept["CARGO_INCREMENTAL"], "0");
+    }
+
+    /// 照 workflow 的顺序起一遍真实的启动链：先把步骤的环境存成 `env -0` 形状的文件
+    /// （调用 cargo 之前），再经 `cargo run`（本机有 rustup 时还有它的代理）启动一个只
+    /// 打印自己进程环境的小程序。
+    struct Launch(std::path::PathBuf);
+
+    impl Launch {
+        fn new() -> Self {
+            const CRATE: &str = "laneflow-xtask-launch-probe";
+            const PRINT: &str = r#"fn main() {
+    for (name, value) in std::env::vars_os() {
+        println!("{}\u{1f}{}\u{1e}", name.to_string_lossy(), value.to_string_lossy());
+    }
+}
+"#;
+            let root = std::env::temp_dir().join(format!(
+                "laneflow-xtask-launch-probe-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(root.join("src")).expect("建临时 crate");
+            std::fs::write(
+                root.join("Cargo.toml"),
+                format!("[package]\nname = \"{CRATE}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+            )
+            .expect("写临时 crate 的清单");
+            std::fs::write(root.join("src").join("main.rs"), PRINT).expect("写临时 crate 的源码");
+            Self(root)
+        }
+
+        /// 步骤的环境：父进程环境里构建与测试相关的变量先清掉（`RUSTUP_*` 与
+        /// `CARGO_HOME` 留着，工具链要靠它们找到），再加上 workflow 声明给这一步的
+        /// `declared`，相当于步骤头里的那些。
+        fn step_environment(&self, declared: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+            let kept = |name: &str| {
+                // Windows 的进程环境里有 `=C:=C:\…` 这类名字以等号开头的内部变量，Linux
+                // 上的 `env -0` 不会打印这种名字，这里照它跳过。
+                if name.starts_with('=') {
+                    return false;
+                }
+                let prefixed = reuse::ENV_PREFIXES
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix));
+                !prefixed || name.starts_with("RUSTUP_") || name == "CARGO_HOME"
+            };
+            let mut vars: Vec<_> = std::env::vars_os()
+                .filter(|(name, _)| kept(&name.to_string_lossy()))
+                .collect();
+            vars.extend(
+                declared
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned().into(), (*value).to_owned().into())),
+            );
+            vars
+        }
+
+        /// 调用 cargo 之前存下的那份，`env -0` 的形状。
+        fn saved(&self, declared: &[(&str, &str)]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for (name, value) in self.step_environment(declared) {
+                bytes.extend(name.to_string_lossy().as_bytes());
+                bytes.push(b'=');
+                bytes.extend(value.to_string_lossy().as_bytes());
+                bytes.push(0);
+            }
+            bytes
+        }
+
+        /// 同一个环境经真实的 `cargo run` 启动后，小程序眼里的环境。
+        fn launched(&self, declared: &[(&str, &str)]) -> BTreeMap<String, String> {
+            let mut command = std::process::Command::new("cargo");
+            command
+                .args(["run", "--quiet", "--offline"])
+                .current_dir(&self.0)
+                .env_clear()
+                .envs(self.step_environment(declared));
+            let output = command.output().expect("无法运行 cargo");
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                output.status.success(),
+                "cargo run 没有成功：{}\n{stdout}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // 每条记录是「名字、单元分隔符、值、记录分隔符、换行」。
+            prefixed_environment(
+                stdout
+                    .split('\u{1e}')
+                    .filter_map(|record| record.trim_start_matches('\n').split_once('\u{1f}'))
+                    .map(|(name, value)| {
+                        (
+                            name.to_owned().into(),
+                            value.trim_end_matches('\n').to_owned().into(),
+                        )
+                    }),
+            )
+        }
+    }
+
+    impl Drop for Launch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 回执读的步骤头：`declared` 是 workflow 声明给默认测试这一步的变量。
+    fn header_log(declared: &[(&str, &str)]) -> String {
+        let old = [
+            "  RUSTC_WRAPPER: sccache\n",
+            "  RUSTFLAGS: -C link-arg=-fuse-ld=lld\n",
+            "  CARGO_INCREMENTAL: 0\n",
+        ];
+        let mut log = LOG.to_owned();
+        for line in old {
+            log = log.replace(line, "");
+        }
+        let mut header = String::new();
+        for (name, value) in declared {
+            header.push_str("  ");
+            header.push_str(name);
+            header.push_str(": ");
+            header.push_str(value);
+            header.push('\n');
+        }
+        log.replace(
+            "  WORKSPACE_PACKAGES: *\n",
+            &format!("  WORKSPACE_PACKAGES: *\n{header}"),
+        )
+    }
+
+    /// 环境是在调用 cargo 之前存的，存的与回执的步骤头是同一个位置：同一份声明不因
+    /// 启动链写进来或改写的变量回退，声明的变量换了值、少了一个才回退。真实的启动链在
+    /// 这里走一遍，为的是看清启动之后的环境确实与存下的不同。
+    #[test]
+    fn the_environment_saved_before_cargo_survives_the_launch_chain() {
+        let mut declared = vec![("RUSTFLAGS", "-C debuginfo=0"), ("CARGO_INCREMENTAL", "0")];
+        // 测试进程自己带着 rustup 的代理给的 `RUSTUP_TOOLCHAIN` 时也声明上：步骤头里
+        // 就有它（工具链步骤导出的），存下的值须与步骤头相同，不是代理改写过的。
+        let toolchain = std::env::var("RUSTUP_TOOLCHAIN").ok();
+        if let Some(toolchain) = &toolchain {
+            declared.push(("RUSTUP_TOOLCHAIN", toolchain.as_str()));
+        }
+        let mut responses = responses();
+        responses.insert(GROUP_LOG.to_owned(), header_log(&declared));
+        let launch = Launch::new();
+        let read_back = |declared: &[(&str, &str)]| {
+            prefixed_environment(
+                step_environment(&launch.saved(declared))
+                    .expect("读回存下的环境")
+                    .into_iter(),
+            )
+        };
+        let saved = read_back(&declared);
+
+        // 存下的就是声明的那些，与回执的步骤头逐项相同。
+        for (name, value) in &declared {
+            assert_eq!(saved.get(*name).map(String::as_str), Some(*value), "{name}");
+        }
+        let (outcome, details) = prejudged(
+            &Fixed {
+                process: saved.clone(),
+                ..this_round()
+            },
+            &responses,
+        );
+        assert_eq!(outcome.state, State::Reusable);
+        let report = details.join("\n");
+        let compared = report
+            .lines()
+            .find(|line| line.starts_with("- 环境变量只比回执里有的："))
+            .unwrap_or_default();
+        assert!(
+            compared.starts_with("- 环境变量只比回执里有的：CARGO_INCREMENTAL、RUSTFLAGS"),
+            "{report}"
+        );
+
+        // 同一个环境经真实的启动链启动后，小程序眼里的环境比存下的多：cargo 写给被运行
+        // 的 crate 的那几组。读那份就不是同一个位置了。
+        let launched = launch.launched(&declared);
+        for injected in ["CARGO_MANIFEST_DIR", "CARGO_PKG_NAME"] {
+            assert!(
+                launched.contains_key(injected) && !saved.contains_key(injected),
+                "存下的 {saved:?}\n启动后 {launched:?}"
+            );
+        }
+
+        // 主动改构建环境：声明的变量换值，与上一次的回执比。
+        let changed: Vec<_> = declared
+            .iter()
+            .copied()
+            .map(|(name, value)| {
+                if name == "RUSTFLAGS" {
+                    (name, "-C debuginfo=1")
+                } else {
+                    (name, value)
+                }
+            })
+            .collect();
+        let (outcome, details) = prejudged(
+            &Fixed {
+                process: read_back(&changed),
+                ..this_round()
+            },
+            &responses,
+        );
+        assert_eq!(outcome.state, State::Fallback(vec![Reason::Environment]));
+        assert!(
+            details
+                .join("\n")
+                .contains("回执里的构建与测试环境变量：RUSTFLAGS 在本轮的值不同，或本轮没有。")
+        );
+
+        // 少一个声明的变量。
+        let missing: Vec<_> = declared
+            .iter()
+            .copied()
+            .filter(|(name, _)| *name != "CARGO_INCREMENTAL")
+            .collect();
+        let (outcome, details) = prejudged(
+            &Fixed {
+                process: read_back(&missing),
+                ..this_round()
+            },
+            &responses,
+        );
+        assert_eq!(outcome.state, State::Fallback(vec![Reason::Environment]));
+        assert!(details.join("\n").contains(
+            "回执里的构建与测试环境变量：CARGO_INCREMENTAL 在本轮的值不同，或本轮没有。"
+        ));
     }
 
     #[test]
@@ -911,22 +1333,13 @@ jobs:
                     );
                 }),
                 vec![Reason::Environment],
-                "构建与测试相关的环境变量：RUSTFLAGS 的值两边不同或只有一边有。",
-            ),
-            (
-                "本轮多一个环境变量",
-                Box::new(|l| {
-                    l.process
-                        .insert("NEXTEST_TEST_THREADS".to_owned(), "1".to_owned());
-                }),
-                vec![Reason::Environment],
-                "构建与测试相关的环境变量：NEXTEST_TEST_THREADS 的值两边不同或只有一边有。",
+                "回执里的构建与测试环境变量：RUSTFLAGS 在本轮的值不同，或本轮没有。",
             ),
             (
                 "本轮少一个环境变量",
                 Box::new(|l| drop(l.process.remove("CARGO_INCREMENTAL"))),
                 vec![Reason::Environment],
-                "构建与测试相关的环境变量：CARGO_INCREMENTAL 的值两边不同或只有一边有。",
+                "回执里的构建与测试环境变量：CARGO_INCREMENTAL 在本轮的值不同，或本轮没有。",
             ),
             (
                 "可执行清单少一项",
@@ -1177,6 +1590,11 @@ jobs:
                 Box::new(|l| drop(l.files.remove(OS_RELEASE))),
                 "没有登记 /etc/os-release",
             ),
+            (
+                "步骤环境文件读不到",
+                Box::new(|l| l.broken_environment = true),
+                "无法读取 step-env：系统找不到指定的文件。 (os error 2)",
+            ),
         ];
         for (label, change, expected) in cases {
             let mut local = this_round();
@@ -1378,7 +1796,7 @@ jobs:
     }
 
     #[test]
-    fn the_environment_keeps_only_build_and_test_variables() {
+    fn the_environment_keeps_every_build_and_test_variable() {
         let vars = [
             ("RUSTFLAGS", "a"),
             ("RUSTC_WRAPPER", "sccache"),
@@ -1393,9 +1811,9 @@ jobs:
             ("SCCACHE_GHA_RW_MODE", "READ_WRITE"),
             ("ACTIONS_RUNTIME_TOKEN", "secret"),
             ("PATH", "/usr/bin"),
-            // 启动链写进来的：cargo run 给 crate 的，rustup 代理给 cargo 的。取值是
-            // 钉版工具链的 cargo run 在最小 crate 上实际注入的那些。
-            ("CARGO", "/home/runner/.cargo/bin/cargo"),
+            // 别的启动方式里会出现的：cargo 给被运行的 crate 的、rustup 给 cargo 的。取值
+            // 是钉版工具链的 cargo run 在最小 crate 上实际注入的那些。一个都不剔，比哪些
+            // 由 judge_declared 决定。`CARGO` 不带下划线，不在前缀里。
             (
                 "CARGO_MANIFEST_DIR",
                 "/home/runner/work/laneflow/laneflow/xtask",
@@ -1421,14 +1839,24 @@ jobs:
             [
                 "CARGO_HOME",
                 "CARGO_INCREMENTAL",
+                "CARGO_MANIFEST_DIR",
+                "CARGO_MANIFEST_PATH",
+                "CARGO_PKG_NAME",
+                "CARGO_PKG_RUST_VERSION",
+                "CARGO_PKG_VERSION",
+                "CARGO_PKG_VERSION_MAJOR",
                 "CARGO_TARGET_DIR",
                 "NEXTEST_TEST_THREADS",
                 "RUSTC_WRAPPER",
                 "RUSTFLAGS",
+                "RUSTUP_HOME",
                 "RUSTUP_TOOLCHAIN",
-            ],
+                "RUSTUP_TOOLCHAIN_SOURCE",
+                "RUST_RECURSION_COUNT",
+            ]
         );
         assert_eq!(kept["RUSTFLAGS"], "a");
+        assert_eq!(kept["CARGO_PKG_RUST_VERSION"], "");
         // 不是 UTF-8 的变量跳过，不因它出错。
         #[cfg(unix)]
         {

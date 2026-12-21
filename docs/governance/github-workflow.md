@@ -363,10 +363,11 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `Workspace default test reuse pre-judgment shadow`（#1786 第二批）在带 Rust
   改动的 main push 上与默认检查并行，不依赖它。它在默认测试执行之前出结论：经
   Actions 查证同提交的合并组运行并取成功回执；预期证据只取自本轮，即
-  `cargo nextest list` 的可执行清单与跳过数量、进程环境里构建与测试相关的变量
-  （去掉 rustup 代理与 `cargo run` 在步骤启动后写进来的那几组：回执只读得到
-  runner 交给步骤的环境，两侧要在同一边界上比）、工具链与 nextest 自报的版本、
-  runner 镜像信息、检出的 `ci.yml` 里默认测试步骤的命令。它不门禁；三个缓存
+  `cargo nextest list` 的可执行清单与跳过数量、本步骤启动时的环境里构建与测试
+  相关的变量（workflow 在调用 cargo 之前用 `env -0` 把它存成文件：回执的环境读自
+  步骤头，存的是同一个位置，rustup 的代理与 `cargo run` 此后写入或改写的变量都不
+  在里面；只比回执里有的那几项）、工具链与 nextest 自报的版本、runner 镜像信息、
+  检出的 `ci.yml` 里默认测试步骤的命令。它不门禁；三个缓存
   步骤都只恢复、不写回。结论写进自己的 summary，并往 job 日志写一行
   `workspace-test-reuse prejudge=…`。两份判定在多次运行里一致之前，默认测试照常
   执行；判定移进默认测试步骤、可复用时只构建不执行，另行提议。

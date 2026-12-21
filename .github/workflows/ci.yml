@@ -651,7 +651,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_PROMPT_DISABLED: "1"
-        run: cargo run --quiet --locked -p xtask -- prejudge-workspace-test-reuse "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+        # 步骤的环境要在调用 cargo 之前存下来：rustup 的代理与 cargo run 会往 xtask 的进程
+        # 环境里写入、改写变量（CARGO_HOME、RUSTUP_TOOLCHAIN），回执读的步骤头里没有这些。
+        run: >-
+          env -0 > "$RUNNER_TEMP/workspace-test-reuse-step-env" &&
+          cargo run --quiet --locked -p xtask -- prejudge-workspace-test-reuse
+          "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/workspace-test-reuse-step-env"
       - name: Record unavailable pre-judgement report
         if: failure()
         run: printf '%s\n\n%s\n' '### workspace 默认测试复用前置判定（影子）' '回退。影子检查未能完成，原因见该 job 的失败步骤。' >> "$GITHUB_STEP_SUMMARY"
