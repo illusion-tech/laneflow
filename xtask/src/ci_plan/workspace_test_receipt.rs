@@ -4,7 +4,8 @@
 //! 完整结果。[`ExpectedEvidence`] 是预期证据：不执行测试也能得到的本轮有效配置与
 //! 可执行测试清单。[`judge`] 只比较这两者，不读日志、不访问网络——影子阶段的预期
 //! 证据取自 `main` 已完成的默认测试日志，前置判定启用后取自本轮环境与
-//! `cargo nextest list`，判定本身不变。任何一项对不上都是回退，不产出部分成立的结论。
+//! `cargo nextest list`，判定本身不变；预期证据取自步骤启动时的环境时，环境变量按
+//! [`judge_declared`] 比。任何一项对不上都是回退，不产出部分成立的结论。
 
 use std::collections::BTreeMap;
 
@@ -203,8 +204,31 @@ pub(super) enum Verdict {
     Fallback(Vec<Reason>),
 }
 
+/// 环境变量怎么比。其余各项两种比法相同。
+///
+/// 回执里的环境读自 Actions 的步骤头：runner 交给默认测试那一步的变量里，名字带
+/// `RUST`、`CARGO_`、`NEXTEST_` 的那些。事后判定两侧都读步骤头，逐项相等。前置判定的
+/// 预期一侧读的是本步骤启动时、调用 cargo 之前存下的环境：步骤头的变量都在，值相同，
+/// 另有 runner 机器自带的、步骤头不印的。所以前置只比回执里有的那几项，每一项都要在
+/// 本轮同名同值；本轮多出来的不比。同一提交的 workflow 声明相同，步骤头里有哪些变量
+/// 两边一致，这样比与事后判定的逐项相等等价。回执里有的变量在本轮被改了值或者不见了，
+/// 照常回退。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Environment {
+    Exact,
+    ReceiptOnly,
+}
+
 impl Configuration {
-    pub(super) fn differences(&self, other: &Self) -> Vec<Reason> {
+    /// `self` 是回执一侧。
+    pub(super) fn differences(&self, other: &Self, environment: Environment) -> Vec<Reason> {
+        let environment_differs = match environment {
+            Environment::Exact => self.environment != other.environment,
+            Environment::ReceiptOnly => self
+                .environment
+                .iter()
+                .any(|(name, value)| other.environment.get(name) != Some(value)),
+        };
         [
             (Reason::RunnerImage, self.runner != other.runner),
             (Reason::Rustc, self.rustc != other.rustc),
@@ -212,7 +236,7 @@ impl Configuration {
             (Reason::Nextest, self.nextest != other.nextest),
             (Reason::Command, self.command != other.command),
             (Reason::Scope, self.scope != other.scope),
-            (Reason::Environment, self.environment != other.environment),
+            (Reason::Environment, environment_differs),
         ]
         .into_iter()
         .filter_map(|(reason, differs)| differs.then_some(reason))
@@ -224,6 +248,19 @@ impl Configuration {
 /// 有序、不重复），且与预期证据逐项一致，才是可复用。清单相等本身证明不了完整：
 /// 两边同样为空或带同样的重复项时也会相等。
 pub(super) fn judge(receipt: &SuccessReceipt, expected: &ExpectedEvidence) -> Verdict {
+    compare(receipt, expected, Environment::Exact)
+}
+
+/// 给前置判定用：与 [`judge`] 相同，只是环境变量按 [`Environment::ReceiptOnly`] 比。
+pub(super) fn judge_declared(receipt: &SuccessReceipt, expected: &ExpectedEvidence) -> Verdict {
+    compare(receipt, expected, Environment::ReceiptOnly)
+}
+
+fn compare(
+    receipt: &SuccessReceipt,
+    expected: &ExpectedEvidence,
+    environment: Environment,
+) -> Verdict {
     let mut reasons = Vec::new();
     if receipt.format != RECEIPT_FORMAT || receipt.schema != RECEIPT_SCHEMA {
         reasons.push(Reason::Format);
@@ -240,7 +277,11 @@ pub(super) fn judge(receipt: &SuccessReceipt, expected: &ExpectedEvidence) -> Ve
     if receipt.source.head_sha != expected.head_sha {
         reasons.push(Reason::HeadSha);
     }
-    reasons.extend(receipt.configuration.differences(&expected.configuration));
+    reasons.extend(
+        receipt
+            .configuration
+            .differences(&expected.configuration, environment),
+    );
     if !complete(&receipt.results.passed) || !complete(&expected.executable) {
         reasons.push(Reason::ResultsShape);
     }
@@ -587,6 +628,79 @@ mod tests {
         assert_eq!(
             judge(&receipt(), &several),
             Verdict::Fallback(vec![Reason::HeadSha, Reason::Nextest, Reason::SkippedCount])
+        );
+    }
+
+    #[test]
+    fn the_step_side_is_judged_only_on_what_the_receipt_declares() {
+        // 预期一侧多出来的：runner 机器自带的、步骤头不印的变量。
+        let mut step = expected();
+        for (name, value) in [
+            ("CARGO_HOME", "/home/runner/.cargo"),
+            (
+                "CARGO_TARGET_DIR",
+                "/home/runner/work/laneflow/laneflow/target",
+            ),
+        ] {
+            step.configuration
+                .environment
+                .insert(name.to_owned(), value.to_owned());
+        }
+        assert_eq!(judge_declared(&receipt(), &step), Verdict::Reusable);
+        // 事后判定两侧都读步骤头，照旧逐项比：多出来的算不一致。
+        assert_eq!(
+            judge(&receipt(), &step),
+            Verdict::Fallback(vec![Reason::Environment])
+        );
+
+        // 回执里有的变量，本轮换了值、不见了，都回退。
+        let mut changed = expected();
+        changed
+            .configuration
+            .environment
+            .insert("RUSTFLAGS".to_owned(), "-C opt-level=3".to_owned());
+        assert_eq!(
+            judge_declared(&receipt(), &changed),
+            Verdict::Fallback(vec![Reason::Environment])
+        );
+        let mut missing = expected();
+        missing.configuration.environment.clear();
+        assert_eq!(
+            judge_declared(&receipt(), &missing),
+            Verdict::Fallback(vec![Reason::Environment])
+        );
+        // 只在回执里有的变量（比如工具链步骤导出、步骤头里带着的那个）也要在本轮找到。
+        let mut toolchain = receipt();
+        toolchain
+            .configuration
+            .environment
+            .insert("RUSTUP_TOOLCHAIN".to_owned(), "1.99.1".to_owned());
+        assert_eq!(
+            judge_declared(&toolchain, &expected()),
+            Verdict::Fallback(vec![Reason::Environment])
+        );
+        let mut same = expected();
+        same.configuration
+            .environment
+            .insert("RUSTUP_TOOLCHAIN".to_owned(), "1.99.1".to_owned());
+        assert_eq!(judge_declared(&toolchain, &same), Verdict::Reusable);
+        // 值变了就回退：步骤头里是 `1.99.1`，本轮读到的却是 rustup 的代理改写过的、
+        // 带主机后缀的全名，说明环境取晚了。
+        let mut rewritten = expected();
+        rewritten.configuration.environment.insert(
+            "RUSTUP_TOOLCHAIN".to_owned(),
+            "1.99.1-x86_64-unknown-linux-gnu".to_owned(),
+        );
+        assert_eq!(
+            judge_declared(&toolchain, &rewritten),
+            Verdict::Fallback(vec![Reason::Environment])
+        );
+        // 其余各项照常比，环境多出来的变量不掩盖它们。
+        let mut other_rustc = step.clone();
+        other_rustc.configuration.rustc = "rustc 1.99.0 (a)".to_owned();
+        assert_eq!(
+            judge_declared(&receipt(), &other_rustc),
+            Verdict::Fallback(vec![Reason::Rustc])
         );
     }
 

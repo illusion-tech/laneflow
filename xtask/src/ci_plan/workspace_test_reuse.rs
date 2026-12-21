@@ -840,7 +840,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 pub(in crate::ci_plan) mod tests {
     use std::collections::BTreeMap;
 
-    use super::super::workspace_test_receipt::Reason;
+    use super::super::workspace_test_receipt::{Environment, Reason};
     use super::*;
     use crate::github_api::Transport;
 
@@ -883,7 +883,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         assert!(
             group
                 .configuration
-                .differences(&log.configuration)
+                .differences(&log.configuration, Environment::Exact)
                 .is_empty()
         );
         assert_eq!(group.results.passed, log.results.passed);
@@ -898,7 +898,9 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         let changed = main.replace("Version: 20261116.88.1", "Version: 20261116.202.1");
         let log = LogFacts::parse(&changed, SHA, NEXTEST).unwrap();
         assert_eq!(
-            group.configuration.differences(&log.configuration),
+            group
+                .configuration
+                .differences(&log.configuration, Environment::Exact),
             [Reason::RunnerImage]
         );
         let changed = main.replace("test::second", "test::third");
