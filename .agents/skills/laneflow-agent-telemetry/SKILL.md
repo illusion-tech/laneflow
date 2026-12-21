@@ -67,11 +67,13 @@ git config --bool --get laneflow.telemetry.enabled
    `<workspace-parent>/laneflow-agent-runs`），还是使用开发人员指定的本机或私有仓。
 2. **发布方式**（`git config laneflow.telemetry.publish`）：
 
-| 值      | 适用         | 发布                                                                                                      |
-| :------ | :----------- | :-------------------------------------------------------------------------------------------------------- |
-| `pr`    | 公开数据仓   | `art publish --via pr --auto-merge`：开出数据 PR 并打开它的自动合并开关，数据仓的检查通过后经合并队列合入 |
-| `push`  | 私有仓       | `art publish --via push`：校验通过后直接推送到数据仓的默认分支                                            |
-| `local` | 只在本机保存 | 不调用 `art publish`                                                                                      |
+| 值      | 适用         | 发布                                                                                                 |
+| :------ | :----------- | :--------------------------------------------------------------------------------------------------- |
+| `pr`    | 公开数据仓   | `art publish --via pr`：开出或更新数据 PR。授权包括合并时加 `--auto-merge`，检查通过后经合并队列合入 |
+| `push`  | 私有仓       | `art publish --via push`：校验通过后直接推送到数据仓的默认分支                                       |
+| `local` | 只在本机保存 | 不调用 `art publish`                                                                                 |
+
+发布方式只决定推送到哪里，不代替每次发布前的授权（第 3.7 节）。
 
 然后依次执行：
 
@@ -413,11 +415,30 @@ art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$vi
 失败。公开数据仓以远端默认分支的 `art-version.json` 为准，自建的数据仓由其维护者确认。
 条件未确认时仅留本机，不发布这些 Run。
 
-核对预览内容并获准发布后，保持数据仓、数据集、工作项和发布方式与预览一致，
-只执行对应的一条命令。
+**每次实推前核对。** `art 0.9.1` 先推送、后查看 PR，推送前不检查已有 PR 会不会因此合入。
+每次可能写入远端前，包括重试，都依次完成下列核对，步骤见 [ART 的发布说明][art-publish]：
+
+1. **实际内容**。预览的 `base_current` 须为 `true`，否则先 `git fetch` 数据仓再重新预览。
+   逐个查看 `status` 不是 `unchanged` 的文件改了什么。
+2. **推送目标**。数据仓远端的读取地址与推送地址各只有一个，且都指向目标数据仓。
+3. **受影响的 PR**。不论哪种发布方式，都按 [ART 的 PR 核对][art-pr-check]列出以预览返回的
+   `branch` 为来源分支的全部打开的 PR，包括合入其他分支或其他仓库的。查询失败、结果不全，
+   或任一 PR 的自动合并、合并队列状态未知时停止。远端不在 GitHub 时无法这样查询，由开发
+   人员确认推送会更新哪些合并请求。
+4. **授权**。向开发人员说明目标数据仓、发布方式、文件与 Run、受影响的 PR 及其状态，以及
+   数据是否会合入，取得对这次内容和目标的同意。已有的明确批准覆盖这些时不重复询问。
+   - 同意共享或更新数据 PR 不等于同意合并。只有授权明确包括合并时才加 `--auto-merge`。
+   - 任一受影响的 PR 已打开自动合并开关或已入队，而授权不包括它的合并时停止。省略
+     `--auto-merge` 不会关闭已有的开关。未经同意不改动 PR 或远端的设置。
+   - `push` 直接写入默认分支，授权须包括这一点。
+
+核对通过后，保持数据仓、数据集、工作项和发布方式与预览一致，只执行对应的一条命令。
+取得同意后文件、远端或 PR 可能又有变化时，从第 1 步重新核对。
 
 ```powershell
-# pr
+# pr，授权不包括合并
+art --json --repo laneflow --data-repo "$data" publish --task "$task" --via pr
+# pr，授权明确包括合并
 art --json --repo laneflow --data-repo "$data" publish --task "$task" --via pr --auto-merge
 # push
 art --json --repo laneflow --data-repo "$data" publish --task "$task" --via push
@@ -433,7 +454,8 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 - `files`：每个 `path` 都应属于本工作项；`status` 为 `unchanged` 的文件不再发布，全部
   `unchanged` 时 `published` 为 `false`，表示数据仓已有这些记录。
 - `pull_request.url`（`pr` 方式）：数据 PR 的地址，报告给开发人员；
-  `pull_request.auto_merge` 或 `in_merge_queue` 为 `true`，表示检查通过后会自动合入。
+  `pull_request.auto_merge` 或 `in_merge_queue` 为 `true`，表示检查通过后会自动合入，
+  授权不包括合并时立即告知开发人员。
 
 失败时：
 
@@ -441,17 +463,17 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
   `run_without_work_item`、`unit_branch_ahead`（数据 PR 的分支上有本机没有的记录）。
   停止并告知开发人员，不得手工推送或改写已发布的记录来绕过。
 - **退出码 `1`**：读取 stderr 的 JSON。`published` 为 `true` 或给出 `commit` 时推送已
-  完成：没有 `pull_request` 时重新运行同一命令，它不会重复推送，只开出或复用 PR；有
-  `pull_request_unknown: true` 时先查看该分支已有的 PR。推送被拒、提示分支已被另一次
-  发布更新时，重新运行即可。
+  完成。没有 `pull_request` 时，从上面第 2 步起重新核对，再运行同一命令。文件未变时它不会
+  重复推送，只开出或复用 PR。有 `pull_request_unknown: true` 时先查看该分支已有的 PR。
+- **推送被拒**：提示分支已被另一次发布更新，或 `push` 方式下默认分支已前进时，不直接重跑。
+  回到预览，从第 1 步起重新核对内容、受影响的 PR 和授权。
 
 **自动合并开关的两条规定。** `docs/governance/development-gates.md` §6.3 规定检查未
 全部通过时不得打开 PR 的自动合并开关，这条只适用于 LaneFlow 主仓的 PR：主仓入队前
-还要处理评审讨论。数据仓的数据 PR 没有评审环节，由 `art publish --auto-merge` 在开出
-PR 时打开该开关，数据仓的必需检查通过后经合并队列合入。需要开发人员先查看的数据，
-发布时不带 `--auto-merge`。数据 PR 的自动合并开关一经打开，之后再次发布同一工作项时
-仍保持打开。`art publish` 先推送、后查看 PR，该开关已打开时，推送后数据就可能合入。
-需要先查看的数据，发布前先按 [ART 的发布核对][art-publish]检查该分支已有的 PR。
+还要处理评审讨论。数据仓的数据 PR 没有评审环节，授权包括合并时，由
+`art publish --auto-merge` 在开出 PR 后打开该开关，数据仓的必需检查通过后经合并队列合入。
+需要开发人员先查看的数据，发布时不带 `--auto-merge`。数据 PR 的自动合并开关一经打开，
+之后再次发布同一工作项时仍保持打开，推送的新内容也会随之合入，因此每次都要重新核对。
 
 ## 4. 无适配器的 Harness
 
@@ -497,6 +519,7 @@ PR 时打开该开关，数据仓的必需检查通过后经合并队列合入�
 [art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
 [art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md
 [art-publish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md#publish-authorized-records
+[art-pr-check]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md#check-the-affected-pull-requests
 [art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/registry.md
 [art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
