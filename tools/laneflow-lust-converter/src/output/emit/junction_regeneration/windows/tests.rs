@@ -193,6 +193,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 requests: &requests,
                 signals: &traffic.signals,
                 source: trial_source,
+                surveyed: None,
             };
             let (plan, baseline) =
                 planner.plan(direction, (&traffic, &spatial), &ReadbackLanes::default())?;
@@ -309,6 +310,7 @@ fn fixed_lust_736_preserves_windows() {
         requests: &requests,
         signals: &traffic.signals,
         source,
+        surveyed: None,
     };
     for direction in [
         GeometryDirectionProfile::Balanced2Deg,

@@ -13,7 +13,10 @@ use std::{
     io::{self, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use laneflow_static_network::SpatialBuildOption;
@@ -26,8 +29,9 @@ use crate::{
         arrival::Arrivals,
         inputs::VerifiedInputs,
         junction::{
-            network_regeneration::maneuver_survey::{
-                ManeuverRow as SurveyRow, ManeuverSurvey, MissingReason, Turn,
+            network_regeneration::{
+                SurveyedPlans,
+                maneuver_survey::{ManeuverRow as SurveyRow, ManeuverSurvey, MissingReason, Turn},
             },
             regeneration::{CandidateCounts, MissingConnection},
         },
@@ -640,6 +644,8 @@ struct NetworkSurvey {
     scope: Scope,
     groups: Vec<(usize, SourceGroup)>,
     maneuvers: Option<ManeuverReport>,
+    /// 各路口的规划结果。逐来源组转换时，能确定与重新规划相同的直接取用。
+    plans: Arc<SurveyedPlans>,
 }
 
 fn assessment_conversion(
@@ -685,23 +691,23 @@ fn survey_network(
     };
     let groups = select_groups(groups, &junctions)?;
     let indices: Vec<usize> = groups.iter().map(|&(index, _)| index).collect();
-    let maneuvers = match options.junction_geometry {
-        JunctionGeometry::Regenerated => Some(ManeuverReport::new(survey_maneuvers(
-            source,
-            &topology,
-            &conversion,
-            &indices,
-        )?)),
-        JunctionGeometry::Source => None,
+    let (maneuvers, plans) = match options.junction_geometry {
+        JunctionGeometry::Regenerated => {
+            let (survey, plans) = survey_maneuvers(source, &topology, &conversion, &indices)?;
+            (Some(ManeuverReport::new(survey)), plans)
+        }
+        JunctionGeometry::Source => (None, SurveyedPlans::new()),
     };
     Ok(NetworkSurvey {
         scope,
         groups,
         maneuvers,
+        plans: Arc::new(plans),
     })
 }
 
-/// 逐来源组裁剪、转换并读回。各组裁剪后各自归一化，不用整网的归一化结果。
+/// 逐来源组裁剪、转换并读回。各组裁剪后各自归一化，不用整网的归一化结果；能确定与重新规划
+/// 相同时，取用整网核查的规划结果。
 fn assess_surveyed(
     source: &NetworkSource<'_>,
     conversion: &TopologyConvertOptions,
@@ -713,6 +719,7 @@ fn assess_surveyed(
         scope,
         groups,
         maneuvers,
+        plans,
     } = survey;
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
@@ -729,7 +736,7 @@ fn assess_surveyed(
                         let Some(&(index, ref group)) = groups.get(next) else {
                             break;
                         };
-                        let (result, read) = assess_group(source, &conversion, group);
+                        let (result, read) = assess_group(source, &conversion, group, &plans);
                         rows.push((
                             GroupOutcome {
                                 index,
@@ -897,6 +904,7 @@ fn assess_group(
     source: &NetworkSource<'_>,
     conversion: &TopologyConvertOptions,
     group: &SourceGroup,
+    plans: &SurveyedPlans,
 ) -> (GroupResult, ReadBack) {
     let junctions: Vec<&str> = group
         .junctions
@@ -930,6 +938,7 @@ fn assess_group(
             conversion,
             source.report_source.clone(),
             &arrivals,
+            plans,
         )?;
         let revision = checked_revision_with_spatial(
             &artifacts.network_lfca,
@@ -1092,6 +1101,39 @@ mod tests {
             options,
         )
         .expect("assessment")
+    }
+
+    #[test]
+    fn conversions_that_take_the_surveyed_plans_report_the_same() {
+        let (network, profiles) = fixture();
+        let report_source = ReportSource::unverified_unknown();
+        let source = NetworkSource {
+            network: &network,
+            signals: &[],
+            profiles: &profiles,
+            arrivals: &Arrivals::default(),
+            report_source: &report_source,
+        };
+        let conversion = TopologyConvertOptions::default();
+        for skip_source_controls in [false, true] {
+            let options = GroupAssessmentOptions {
+                skip_source_controls,
+                ..GroupAssessmentOptions::default()
+            };
+            let survey = survey_network(&source, &conversion, &options).expect("survey");
+            assert_eq!(
+                survey.plans.keys().collect::<Vec<_>>(),
+                ["sumo:J", "sumo:K"]
+            );
+            let replanned = NetworkSurvey {
+                plans: Arc::default(),
+                ..survey.clone()
+            };
+            assert_eq!(
+                assess_surveyed(&source, &conversion, &options, survey),
+                assess_surveyed(&source, &conversion, &options, replanned)
+            );
+        }
     }
 
     #[test]
@@ -1572,6 +1614,7 @@ mod tests {
             &TopologyConvertOptions::default(),
             ReportSource::unverified_unknown(),
             &compiled,
+            &SurveyedPlans::new(),
         )
         .expect("artifacts");
         let revision = checked_revision_with_spatial(
@@ -1965,7 +2008,8 @@ mod tests {
                 &input.options,
                 &(0..1_992).collect::<Vec<_>>(),
             )
-            .expect("maneuver survey"),
+            .expect("maneuver survey")
+            .0,
         );
         // 直道的端向不因所接路口改变，端向一致的多车道直道都按共享走廊发射，来源里能
         // 执行的换道窗口随之进入基线；这些车道上的接点须留在原窗口之外。
