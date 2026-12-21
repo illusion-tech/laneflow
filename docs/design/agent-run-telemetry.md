@@ -291,7 +291,8 @@ trailer 原样保留。由于单个 `Run` 允许产出多个 commit，仅靠 `ru
   不进入主会话的旁支对话同样不计入。
 
 请求数与费用估计采用同一范围，因此费用估计只对应 Agent 工作，不是账户账单。来源无法区分
-辅助调用时，观测总量可能包含范围外的调用，对应的 `Run` 不得标为 `complete`。
+辅助调用时，观测总量可能包含范围外的调用，对应 `Run` 的有效完整度（第 5.1 节）不得为
+`complete`。
 
 每条 `Request`（以及仅有 `Run` 级汇总的记录）同时保存：
 
@@ -363,8 +364,12 @@ $$
 | `completeness`                       | `complete` \| `partial` \| `unknown`（附可选 `gap_reason`）  | 声明采集完整度及已知缺口原因（如请求被取消未回传 `usage`、Web 入口无导出接口） |
 | `schema_version` / `adapter_version` | 整数 / 语义化版本字符串                                      | 锁定契约结构版本与接口归一化规则版本                                           |
 
-`Run` 的 `complete` 表示现有记录能够证明，第 4.4 节计入范围内的模型调用已全部采集。未采集
-范围外的辅助调用不构成缺口。
+`Run` 的完整度须区分两种：
+
+- **收尾声明**：结束 `Run` 时由调用方写入，只是声明，不是证明。
+- **有效完整度**：报告结合导入记录核对后得出。只有现有记录能够证明第 4.4 节计入范围内的模型
+  调用已全部采集，才是 `complete`。请求或工具记录不完整，或来源无法证明没有遗漏时，即使收尾
+  声明为 `complete`，有效完整度也不是。未采集范围外的辅助调用不构成缺口。
 
 ### 5.2 四条去重与身份硬性不变量
 
@@ -397,19 +402,25 @@ $$
    - **原生事件 ID（`native_event_id`，可空）**：来源接口提供真正唯一事件 ID 时保留，
      不提供时记为 `null`；
    - **请求 / 工具实体身份（`native_message_id` / `native_item_id`）**：用于关联同一请求
-     或工具调用的 `started` / `updated` / `completed` 多次状态迁移，**绝不能**当作单条
-     事件的幂等键（避免把完成事件当作开始事件的重复项丢弃，或在新进程重排 `item_0` 时
-     发生碰撞）。
+     或工具调用的 `started` / `updated` / `completed` 多次状态迁移。**绝不能**把未经合并的
+     多条原生记录只按实体 ID 当作重复项丢弃（避免把完成事件当作开始事件的重复项，或在新进程
+     重排 `item_0` 时发生碰撞）。
 
-   采集事件身份只由来源事实决定，不随导入路径、机器、采集器实例或导入顺序变化：
+   采集事件身份标识一条发布到数据仓的记录，只由来源事实决定，不随导入路径、机器、采集器实例
+   或导入顺序变化。各来源的具体取值以 [ART 的来源身份表][art-source-identity]为准，并遵守
+   下列通则：
 
-   - 来源提供唯一的原生事件 ID 时，幂等导入键为 `(source, kind, native_id)`，其中 `kind` 为
-     记录种类。一条原生记录按模型拆分时，键中再加模型。
-   - 来源没有原生唯一事件 ID（如 Codex CLI 的 JSONL）时，幂等导入键为
-     `(source, source_anchor, kind, logical_ordinal)`。`logical_ordinal` 是记录在来源日志中的
-     逻辑序号，不使用文件字节偏移。同一锚点下有多次各自重新编号的执行时，键中还须包含该次
-     执行的稳定标识。
-   - 来源日志没有给出锚点时，导入必须显式提供，不得用本机路径、采集器实例 ID 或随机值代替。
+   - **有稳定的原生 ID**：按来源、记录种类和该 ID 标识。该 ID 可以属于单条事件，也可以属于
+     一次请求或工具调用。属于后者时，须先把同一实体的多条原生记录合并为一条发布记录。例如
+     Claude Code 转录把共享 `message.id` 的多条记录合并为一次请求，把工具的调用与结果合并为
+     一次工具调用。
+   - **没有可用的原生 ID**（如 Codex CLI 的 JSONL）：按来源、`source_anchor`、记录种类和记录
+     在来源日志中的逻辑序号标识，不使用文件字节偏移。同一锚点下有多次各自重新编号的执行时，
+     还须包含该次执行的稳定标识。
+   - **锚点何时必需**：锚点参与记录身份或计数流键，或来源适配器要求指明执行框架会话时，日志中
+     没有锚点就必须在导入时显式提供。只按原生 ID 标识的记录可以没有锚点（如 MiniMax Code），
+     这类记录本身不能说明所属的执行框架会话。之后取得锚点时可以补充证据，记录身份不变。
+   - 不得用本机路径、采集器实例 ID 或随机值代替原生 ID 或锚点。
 
    `producer_instance_id` 只记录由哪个采集器实例写入，不参与身份、冲突和计数流比较。
 
@@ -417,7 +428,8 @@ $$
    请求级 token 按 `(run_id, native_message_id)` 去重只计一次，各工具耗时按各自
    `tool_call_id` 独立记录。
 4. **覆盖率与缺口强制随结果公开**：任何跨模型、跨 `effort` 或跨 Harness 的汇总输出，必须
-   同时展示总 `Run` 数、`completeness == "complete"` 的比例以及不含子 Agent 明细的比例。
+   同时展示总 `Run` 数、有效完整度（第 5.1 节）为 `complete` 的比例以及不含子 Agent 明细的
+   比例，不得只统计收尾声明。
    遥测出口不可用或中断导致缺失 `usage` 时保留记录并标记 `gap_reason`，支持后续从补充日志
    幂等回填，不得因缺失用量而丢弃失败尝试记录。
 
@@ -488,4 +500,5 @@ $$
 [issue-1742]: https://github.com/illusion-tech/laneflow/issues/1742
 [issue-1826]: https://github.com/illusion-tech/laneflow/issues/1826
 [art-60]: https://github.com/illusion-tech/agent-run-tracker/issues/60
+[art-source-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/sources/identity.md
 [art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/architecture.md#6-identity-and-write-model-schema-v3
