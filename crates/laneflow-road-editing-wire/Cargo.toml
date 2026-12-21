@@ -19,7 +19,7 @@ name = "laneflow_road_editing_wire"
 path = "src/lib.rs"
 
 [dependencies]
-flatbuffers = { version = "=25.12.19", default-features = false, features = ["std"] }
+flatbuffers = { version = "=26.12.11", default-features = false, features = ["std"] }
 
 # 本 package 只承载固定 flatc 生成物：生成 .rs 由 CI clean-regeneration 钉版，
 # src/lib.rs 包装器与 xtask/src/wire_pins/ 钉版副本字节相等；手写 LaneFlow crate
