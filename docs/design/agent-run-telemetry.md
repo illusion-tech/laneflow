@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-agent-run-telemetry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-12"
+revised_date = "2026-12-22"
 summary = "定义 AI Agent 运行归因与可信采集的数据契约：实体模型、Agent 运行边界与工作项关联、Agent-Run ID 格式、指标定义、去重不变量与主仓边界。"
 scope = "LaneFlow 提交运行引用（Agent-Run）与仓库外 Agent 运行采集、去重及按工作项/PR 汇总契约；不涉及交通仿真运行时。"
 applicability = "#applicability"
@@ -11,6 +11,7 @@ issues = [
   "https://github.com/illusion-tech/laneflow/issues/1681",
   "https://github.com/illusion-tech/laneflow/issues/1682",
   "https://github.com/illusion-tech/laneflow/issues/1742",
+  "https://github.com/illusion-tech/laneflow/issues/1826",
 ]
 related = [
   "reference-commit-convention",
@@ -261,6 +262,10 @@ trailer 原样保留。由于单个 `Run` 允许产出多个 commit，仅靠 `ru
 | `tool_active_time_ms`     | 同一 `Run` 内工具执行闭开区间 $[s_i, e_i)$ 在时间轴上的并集长度 $\lvert\bigcup_i [s_i, e_i)\rvert$ | `Run`          |
 | `known_wait_time_ms`      | 有明确起止事件支撑的等待时长（仅限权限审批挂起、显式暂停、外部 CI 队列等待）                       | `Run` / `Task` |
 
+延后结束的 `Run` 先保存收尾所需的信息，待执行框架会话停止写入后再补导记录并结束。这类
+`Run` 以实际结束的时刻为 `ended_at`，`run_wall_time_ms` 因此包含等待结束的时间，不得当作
+工作时长。
+
 人工介入仅记录离散事件（如人工提示发送、审批放行、手工接管提交）；两条对话消息之间的
 静默间隔归为未分类间隔，绝不自动折算为人工工时。
 
@@ -278,6 +283,15 @@ trailer 原样保留。由于单个 `Run` 允许产出多个 commit，仅靠 `ru
    为空的逻辑调用，并单独统计子调用总数与等待轮询调用，不把轮询次数当作重跑次数。
 
 ### 4.4 Token 分类与包含关系不变量
+
+**计入范围**：`Run` 的用量只计 Agent 工作调用，即输出会进入 Agent 工作上下文的模型调用：
+
+- 计入主循环、并入本 `Run` 的子 Agent，以及上下文压缩。压缩结果即使未被采用也计入。
+- 不计入只服务于执行框架界面或流程控制的辅助调用，如生成会话标题、提示建议和自动权限判断。
+  不进入主会话的旁支对话同样不计入。
+
+请求数与费用估计采用同一范围，因此费用估计只对应 Agent 工作，不是账户账单。来源无法区分
+辅助调用时，观测总量可能包含范围外的调用，对应的 `Run` 不得标为 `complete`。
 
 每条 `Request`（以及仅有 `Run` 级汇总的记录）同时保存：
 
@@ -349,6 +363,9 @@ $$
 | `completeness`                       | `complete` \| `partial` \| `unknown`（附可选 `gap_reason`）  | 声明采集完整度及已知缺口原因（如请求被取消未回传 `usage`、Web 入口无导出接口） |
 | `schema_version` / `adapter_version` | 整数 / 语义化版本字符串                                      | 锁定契约结构版本与接口归一化规则版本                                           |
 
+`Run` 的 `complete` 表示现有记录能够证明，第 4.4 节计入范围内的模型调用已全部采集。未采集
+范围外的辅助调用不构成缺口。
+
 ### 5.2 四条去重与身份硬性不变量
 
 外部采集与汇总实现必须满足并由自动化测试验证以下四条不变量：
@@ -358,14 +375,18 @@ $$
    `counter_stream_key` 分别维护前序基线并求差：
 
    ```text
-   (source, producer_instance_id, scope, owner_id, metric_name, dimensions_canonical, counter_start_time)
+   (source, source_anchor, scope, owner_id, metric_name, dimensions_canonical, counter_start_time)
    ```
 
-   其中 `owner_id` 为对应 `session_id` 或 `run_id`，`dimensions_canonical` 为规范化排序后的
-   原生属性集合（如 `model`、token 类别、`effort`、`query_source`），`counter_start_time`
-   标识该累计序列的起点（如 OTel `StartTimeUnixNano` 或进程启动周期）。同一计数流内单调
-   递增的相邻快照方可求差；若 `producer_instance_id` 或 `counter_start_time` 变化，视为新
-   计数流重建基线，严禁把不同模型、不同维度或不同实例的累计值交叉相减。
+   - `source_anchor`：执行框架会话锚点的摘要（第 2.2 节），区分彼此独立的计数器。
+   - `owner_id`：来源中持有该计数器的对象，取值与 `source_anchor` 相同，不使用 `run_id`。
+     同一来源计数器可以跨 `Run` 延续，`Run` 只用于归因。
+   - `dimensions_canonical`：规范化排序后的维度集合，只含会使来源另起计数器的维度。例如
+     Codex 线程切换模型或 `effort` 后，累计值仍在同一计数器上增长，键中不含这两项。
+   - `counter_start_time`：来源给出的计数器起点。来源不提供时取固定值，仅由锚点区分。
+
+   同一计数流内单调递增的相邻快照方可求差。键中任一项不同即为不同计数流，须分别建立基线，
+   严禁交叉相减。
 2. **父子作用域严禁重叠求和**：汇总 `Task` 或 `PR` 的总消耗时，同一棵 `Run` 树上不得同时
    累加父节点的 `run_tree` 汇总值与子节点的 `run_self` / `request` 明细值。归并器优先使用
    覆盖完整的逐节点 `run_self`（或逐请求 `request`）求和；仅当子节点明细不可得而父节点提供
@@ -380,12 +401,21 @@ $$
      事件的幂等键（避免把完成事件当作开始事件的重复项丢弃，或在新进程重排 `item_0` 时
      发生碰撞）。
 
-   当来源无原生唯一事件 ID（如 Codex JSONL）时，适配器必须在首次采集落盘时固化
-   `producer_instance_id` 与稳定流内位置（`event_seq` 或文件字节偏移 `byte_offset`），
-   统一以 `(source, producer_instance_id, native_event_id_or_stream_pos)` 作为幂等导入键，
-   重复导入时沿用该已持久化身份，禁止在导入期临时生成随机 ID。当单次模型响应同时触发
-   多个并行工具调用且多条事件共享同一 `native_message_id` 时，模型请求级 token 按
-   `(run_id, native_message_id)` 去重只计一次，各工具耗时按各自 `tool_call_id` 独立记录。
+   采集事件身份只由来源事实决定，不随导入路径、机器、采集器实例或导入顺序变化：
+
+   - 来源提供唯一的原生事件 ID 时，幂等导入键为 `(source, kind, native_id)`，其中 `kind` 为
+     记录种类。一条原生记录按模型拆分时，键中再加模型。
+   - 来源没有原生唯一事件 ID（如 Codex CLI 的 JSONL）时，幂等导入键为
+     `(source, source_anchor, kind, logical_ordinal)`。`logical_ordinal` 是记录在来源日志中的
+     逻辑序号，不使用文件字节偏移。同一锚点下有多次各自重新编号的执行时，键中还须包含该次
+     执行的稳定标识。
+   - 来源日志没有给出锚点时，导入必须显式提供，不得用本机路径、采集器实例 ID 或随机值代替。
+
+   `producer_instance_id` 只记录由哪个采集器实例写入，不参与身份、冲突和计数流比较。
+
+   当单次模型响应同时触发多个并行工具调用且多条事件共享同一 `native_message_id` 时，模型
+   请求级 token 按 `(run_id, native_message_id)` 去重只计一次，各工具耗时按各自
+   `tool_call_id` 独立记录。
 4. **覆盖率与缺口强制随结果公开**：任何跨模型、跨 `effort` 或跨 Harness 的汇总输出，必须
    同时展示总 `Run` 数、`completeness == "complete"` 的比例以及不含子 Agent 明细的比例。
    遥测出口不可用或中断导致缺失 `usage` 时保留记录并标记 `gap_reason`，支持后续从补充日志
@@ -426,7 +456,8 @@ $$
 ## 7. 适用与实现边界
 
 本文档是已冻结的 Agent 运行归因与可信采集设计契约（对应 [#1682][issue-1682]，第 2 节由
-[#1742][issue-1742] 修订），各阶段采用**拆开验收阶段**的清晰顺序推进，避免出现前置循环：
+[#1742][issue-1742] 修订，第 4、5 节由 [#1826][issue-1826] 修订），各阶段采用
+**拆开验收阶段**的清晰顺序推进，避免出现前置循环：
 
 - **阶段 1 — 数据契约冻结（[#1682][issue-1682]）**：自本文档合入起，实体模型、
   `run_id` 格式、指标定义、计数流与事件身份去重不变量及仓库边界作为后续实现的唯一规范依据。
@@ -441,6 +472,9 @@ $$
 - **Agent 运行边界与工作项关联（[#1742][issue-1742]）**：第 2.2、2.3 节自本次修订合入起
   作为规范依据。采集工具实现多工作项关联、补充关联与发布前检查（[agent-run-tracker#60][art-60]）
   之前，`Run` 只能在开工时声明一个工作项；修订前已发布的记录不追溯改写。
+- **身份键、用量计入范围与延后结束（[#1826][issue-1826]）**：第 4.2、4.4、5.1、5.2 节的
+  相应规定自本次修订合入起作为规范依据，与 ART 0.9.1 的行为一致，其中身份规则见
+  [ART 的 Schema 3 说明][art-schema-v3]；修订前已发布的记录不追溯改写。
 - **检查边界**：即使在 `Agent-Run:` 接入后，该字段仍保持可选；采集覆盖率、`tok/s`、费用或
   外部数据仓上传均不作为 LaneFlow PR 或合并队列的阻断检查。
 
@@ -452,4 +486,6 @@ $$
 [issue-1683]: https://github.com/illusion-tech/laneflow/issues/1683
 [issue-1684]: https://github.com/illusion-tech/laneflow/issues/1684
 [issue-1742]: https://github.com/illusion-tech/laneflow/issues/1742
+[issue-1826]: https://github.com/illusion-tech/laneflow/issues/1826
 [art-60]: https://github.com/illusion-tech/agent-run-tracker/issues/60
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/architecture.md#6-identity-and-write-model-schema-v3
