@@ -12,7 +12,9 @@ use crate::{
         arrival::{Arrivals, DERIVATION_ID},
         junction::{
             NormalizedTopology, RequestBindings,
-            network_regeneration::{NetworkRegenerationSource, maneuver_survey::ManeuverSurvey},
+            network_regeneration::{
+                NetworkRegenerationSource, SurveyedPlans, maneuver_survey::ManeuverSurvey,
+            },
             normalize_junctions,
         },
         population::{
@@ -173,7 +175,9 @@ fn convert_static_with_plan(
         options,
         report_source,
         &arrivals,
-        trial,
+        trial.map_or(Junctions::ByOptions, |(topology, trial)| {
+            Junctions::Trial(topology, Box::new(trial))
+        }),
     )?;
     let (route_count, routes_toml) = if options.emit_infeasibility_report {
         (0, None)
@@ -309,13 +313,14 @@ pub(crate) fn convert_network_packages(
         options,
         report_source,
         arrivals,
-        None,
+        Junctions::ByOptions,
     )?;
     Ok((artifacts, health, cuts))
 }
 
 /// 与 [`convert_network_packages`] 相同，另外返回车道切分与路口接合的记录，
-/// 供制品读回后的独立校验把发布片段对回来源车道。
+/// 供制品读回后的独立校验把发布片段对回来源车道。`surveyed` 是整网核查留下的规划结果，
+/// 重新生成路口时能确定与重新规划相同的直接取用。
 pub(crate) fn convert_network_packages_with_splice(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
@@ -323,6 +328,7 @@ pub(crate) fn convert_network_packages_with_splice(
     options: &TopologyConvertOptions,
     report_source: ReportSource,
     arrivals: &Arrivals,
+    surveyed: &SurveyedPlans,
 ) -> Result<(TopologyArtifacts, LaneCuts, Option<JunctionSplice>)> {
     let (artifacts, _, cuts, splice) = convert_network_packages_inner(
         network,
@@ -331,7 +337,7 @@ pub(crate) fn convert_network_packages_with_splice(
         options,
         report_source,
         arrivals,
-        None,
+        Junctions::Surveyed(surveyed),
     )?;
     Ok((artifacts, cuts, splice))
 }
@@ -359,6 +365,7 @@ pub(crate) struct NetworkSource<'a> {
 }
 
 /// 全网逐条机动的核查：连接规划的结果和来源控制检查的发现。不发射几何，不产出制品。
+/// 另外返回各路口的规划结果，供 [`convert_network_packages_with_splice`] 取用。
 /// `topology` 是同一来源、同一选项下 [`normalize_network`] 的结果。
 /// `groups` 是要核查的来源组的序号；来源仍按整网归一化，所以结果与核查全部来源组时相同。
 ///
@@ -369,7 +376,7 @@ pub(crate) fn survey_maneuvers(
     topology: &NormalizedTopology,
     options: &TopologyConvertOptions,
     groups: &[usize],
-) -> Result<ManeuverSurvey> {
+) -> Result<(ManeuverSurvey, SurveyedPlans)> {
     let network = source.network;
     require_location_anchors(network, options)?;
     let SourcePackages {
@@ -402,6 +409,7 @@ pub(crate) fn survey_maneuvers(
             pinned_layout: source.report_source.is_verified(),
             source_controls: options.source_controls,
         },
+        surveyed: None,
     }
     .survey(options.direction_profile, (&traffic, &spatial), groups)
 }
@@ -519,7 +527,7 @@ pub(crate) fn convert_junction_trial(
         &options,
         source,
         &Arrivals::default(),
-        Some((topology, trial)),
+        Junctions::Trial(topology, Box::new(trial)),
     )?;
     Ok((artifacts, splice.expect("trial supplied a splice")))
 }
@@ -710,6 +718,16 @@ fn source_packages(
 /// 轮数与涉及的车道数、路口数无关。
 const NEAR_LANE_RESELECTIONS: usize = 2;
 
+/// 路口几何从哪里来。
+enum Junctions<'a> {
+    /// 由转换选项决定。
+    ByOptions,
+    /// 采用指定的局部试编。
+    Trial(&'a NormalizedTopology, Box<JunctionTrial<'a>>),
+    /// 由转换选项决定。重新生成时可以取用整网核查的规划结果。
+    Surveyed(&'a SurveyedPlans),
+}
+
 fn convert_network_packages_inner(
     network: &SumoNetwork,
     tll_programs: &[SumoTlLogic],
@@ -717,13 +735,18 @@ fn convert_network_packages_inner(
     options: &TopologyConvertOptions,
     report_source: ReportSource,
     arrivals: &Arrivals,
-    trial: Option<(&NormalizedTopology, JunctionTrial<'_>)>,
+    junctions: Junctions<'_>,
 ) -> Result<(
     TopologyArtifacts,
     SignalHealth,
     LaneCuts,
     Option<JunctionSplice>,
 )> {
+    let (trial, surveyed) = match junctions {
+        Junctions::ByOptions => (None, None),
+        Junctions::Trial(topology, trial) => (Some((topology, *trial)), None),
+        Junctions::Surveyed(plans) => (None, Some(plans)),
+    };
     require_location_anchors(network, options)?;
 
     if options.regenerate_junction_geometry
@@ -765,6 +788,7 @@ fn convert_network_packages_inner(
             requests,
             signals: &traffic.signals,
             source,
+            surveyed,
         };
         // 读回发现有连接新靠近外部车道时，按该车道在制品中的中心线重选连接。
         let mut near_lanes = ReadbackLanes::default();
@@ -1827,9 +1851,9 @@ mod policy_gate_tests {
                 &TopologyConvertOptions::default(),
                 ReportSource::unverified_unknown(),
                 &arrivals,
-                Some((
+                Junctions::Trial(
                     &topology,
-                    JunctionTrial {
+                    Box::new(JunctionTrial {
                         junctions: &["sumo:J", "sumo:K"],
                         gate_points: Default::default(),
                         yield_policy: Some(TrialYield {
@@ -1844,8 +1868,8 @@ mod policy_gate_tests {
                         excluded_paths: Default::default(),
                         continuation_paths: Default::default(),
                         replacements: Vec::new(),
-                    },
-                )),
+                    }),
+                ),
             )
             .unwrap_or_else(|error| panic!("mixed LFCA for E {length}m: {error}"));
             let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
@@ -2494,7 +2518,7 @@ mod policy_gate_tests {
                 &TopologyConvertOptions::default(),
                 ReportSource::unverified_unknown(),
                 &arrivals,
-                Some((&cut_topology, trial)),
+                Junctions::Trial(&cut_topology, Box::new(trial)),
             );
             if valid {
                 let (artifact, _, cuts, splice) =
@@ -2616,7 +2640,7 @@ mod policy_gate_tests {
                     &TopologyConvertOptions::default(),
                     ReportSource::unverified_unknown(),
                     arrivals,
-                    Some((&topology, trial)),
+                    Junctions::Trial(&topology, Box::new(trial)),
                 )
                 .expect("the yielding vehicle still waits on the same entry lane");
                 let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
@@ -2688,7 +2712,7 @@ mod policy_gate_tests {
                     &TopologyConvertOptions::default(),
                     ReportSource::unverified_unknown(),
                     arrivals,
-                    Some((&topology, trial)),
+                    Junctions::Trial(&topology, Box::new(trial)),
                 )
                 .err()
                 .unwrap_or_else(|| {

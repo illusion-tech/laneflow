@@ -134,6 +134,11 @@ impl<'a> LaneEnd<'a> {
         self.stationing[self.stationing.len() - 1]
     }
 
+    /// 离路口最近的到达站位的里程。
+    pub(super) fn arrival_m(&self) -> Option<f64> {
+        self.arrival_m
+    }
+
     /// 连接最多可以占用的长度。
     pub(super) fn reach_m(&self) -> f64 {
         self.reach_m

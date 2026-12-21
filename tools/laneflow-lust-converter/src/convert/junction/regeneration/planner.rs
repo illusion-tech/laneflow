@@ -9,7 +9,10 @@
 //! 进出车道方向相差不到 0.17 rad 的机动按横移处理，适用渐变段的长度；其余按转弯处理，
 //! 适用半径目标。这个划分在选接点和构造连接之前就定下。
 
+mod surveyed;
+
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow,
 };
@@ -40,6 +43,8 @@ use crate::{
     },
     sumo::SUMO_ID_PREFIX,
 };
+
+pub(crate) use surveyed::SurveyedPlan;
 
 type Point = [f64; 3];
 
@@ -206,6 +211,8 @@ pub(super) struct Planner<'a, 'p> {
     maneuvers: Vec<Maneuver<'a, 'p>>,
     /// 连接可能靠近的路口外车道。
     nearby: Vec<&'a ExternalLane>,
+    /// 曾使候选落选的路口外车道。候选新靠近多条车道时只记先查到的一条。
+    blocking: RefCell<HashSet<&'a str>>,
     /// 同一入口分出的机动的出口车道，以及同一出口汇入的机动的入口车道。
     related: HashMap<&'a str, HashSet<&'a str>>,
 }
@@ -337,6 +344,7 @@ impl<'a, 'p> Planner<'a, 'p> {
             ends,
             maneuvers,
             nearby,
+            blocking: RefCell::default(),
             related,
         })
     }
@@ -1003,11 +1011,13 @@ struct Judge<'s, 'a> {
     ends: [&'s LaneEnd<'a>; 2],
     internal: &'s [Point],
     /// 须核对的路口外车道。已定接点的只取留给车道自身的部分。
-    lanes: Vec<NearbyLane>,
+    lanes: Vec<NearbyLane<'a>>,
+    blocking: &'s RefCell<HashSet<&'a str>>,
 }
 
 /// 连接按发布坐标与车道比较，来源按来源坐标比较，与制品读回时相同。
-struct NearbyLane {
+struct NearbyLane<'a> {
+    id: &'a str,
     extent: Extent,
     published: Vec<Point>,
     source: Vec<Point>,
@@ -1043,6 +1053,7 @@ impl<'s, 'a> Judge<'s, 'a> {
                 // 车道还没有发射，按来源折线预估；读回过的另按它在制品中的中心线核对。
                 let shapes = std::iter::once(published(&source)).chain(lane.published.clone());
                 shapes.map(move |published| NearbyLane {
+                    id: &lane.id,
                     extent: Extent::of(&published),
                     published,
                     source: source.clone(),
@@ -1057,6 +1068,7 @@ impl<'s, 'a> Judge<'s, 'a> {
             ends,
             internal: &maneuver.internal,
             lanes,
+            blocking: &planner.blocking,
         })
     }
 
@@ -1098,7 +1110,7 @@ impl<'s, 'a> Judge<'s, 'a> {
         let points = published(points);
         let extent = Extent::of(&points);
         let mut source = None;
-        let nears = self.lanes.iter().any(|lane| {
+        let nears = self.lanes.iter().find(|lane| {
             extent.within(lane.extent, BODY_CONTACT_METERS)
                 && may_touch(&points, &lane.published)
                 && !sources_touch(
@@ -1112,8 +1124,11 @@ impl<'s, 'a> Judge<'s, 'a> {
                     &lane.source,
                 )
         });
-        self.counts.near_lane += usize::from(nears);
-        !nears
+        if let Some(lane) = nears {
+            self.blocking.borrow_mut().insert(lane.id);
+            self.counts.near_lane += 1;
+        }
+        nears.is_none()
     }
 }
 
@@ -1356,22 +1371,34 @@ mod tests {
         stop_lines: bool,
         read: impl FnOnce(&Planner<'_, '_>) -> T,
     ) -> T {
+        let keep = |input: &mut JunctionInput<'_>| {
+            if stop_lines {
+                let entries: Vec<_> = input
+                    .maneuvers
+                    .iter()
+                    .map(|maneuver| maneuver.path.entry_edge_id.clone())
+                    .collect();
+                for entry in entries {
+                    input.keep_source_departure(&entry);
+                }
+            }
+        };
+        with_input(network, keep, read)
+    }
+
+    /// 为 `J` 的全部机动建立规划器，`adjust` 先调整规划的输入。
+    fn with_input<T>(
+        network: &SumoNetwork,
+        adjust: impl FnOnce(&mut JunctionInput<'_>),
+        read: impl FnOnce(&Planner<'_, '_>) -> T,
+    ) -> T {
         let topology = normalize_junctions(network, &StubWeldGate::Unrestricted).unwrap();
         let requests = RequestBindings::new(network, &topology);
         let junction = network.junction("J").unwrap();
         let mut input = JunctionInput::from_source(network, &topology, &requests, junction)
             .unwrap()
             .unwrap();
-        if stop_lines {
-            let entries: Vec<_> = input
-                .maneuvers
-                .iter()
-                .map(|maneuver| maneuver.path.entry_edge_id.clone())
-                .collect();
-            for entry in entries {
-                input.keep_source_departure(&entry);
-            }
-        }
+        adjust(&mut input);
         let sites = BTreeMap::new();
         let source =
             PlanningSource::new(network, GeometryDirectionProfile::Compact5Deg, &sites).unwrap();
@@ -1492,6 +1519,83 @@ mod tests {
             &published(&connection.points),
             &published(&lane)
         ));
+    }
+
+    /// [`a_lane_beside_the_approach_strip_is_checked`] 的路口，另加 `lanes` 中的车道：`N` 离首选的
+    /// 连接约 2.45 m，`F` 在出口车道旁，离各条候选都超过 2.5 m。
+    fn beside_the_strip(lanes: &[&str]) -> SumoNetwork {
+        let extra: String = lanes
+            .iter()
+            .map(|&id| {
+                let shape = match id {
+                    "N" => "-37,4.11 -15,4.11",
+                    "F" => "60,-5.5 80,-5.5",
+                    _ => unreachable!(),
+                };
+                format!(
+                    r#"<edge id="{id}" from="{id}a" to="{id}b"><lane id="{id}_0" index="0" length="22" speed="5" shape="{shape}"/></edge>
+                      <junction id="{id}a" type="dead_end" intLanes=""/>
+                      <junction id="{id}b" type="dead_end" intLanes=""/>"#
+                )
+            })
+            .collect();
+        one_maneuver(
+            "highway.motorway",
+            [
+                "-105,0.8 -40,1.6 -15,0 -5,0",
+                "-5,0 5,-1.65",
+                "5,-1.65 105,-1.65",
+            ],
+            "-6,-5 6,-5 6,1.6 -6,1.6",
+            &extra,
+        )
+    }
+
+    fn outcome(plan: &JunctionPlan<'_>) -> String {
+        format!("{:?}", (&plan.replacements, &plan.shapes, &plan.missing))
+    }
+
+    #[test]
+    fn a_surveyed_plan_is_reused_while_the_lanes_that_rejected_candidates_remain() {
+        // 核查时 N 和 F 都在，首选的连接因离 N 太近落选，F 没有让候选落选。转换裁去 F 时，
+        // 每次核对附近车道的结果都不变，取用核查的结果，与重新规划相同。裁去 N 时首选的
+        // 连接不再落选，须重新规划。
+        let (surveyed, expected) = with_planner(&beside_the_strip(&["N", "F"]), false, |planner| {
+            let nearby: Vec<_> = planner.nearby.iter().map(|lane| lane.id.as_str()).collect();
+            assert_eq!(nearby, ["W_0", "E_0", "N_0", "F_0"]);
+            let (surveyed, plan) = SurveyedPlan::record(planner);
+            assert_eq!(
+                planner.blocking.borrow().iter().collect::<Vec<_>>(),
+                [&"N_0"]
+            );
+            (surveyed, outcome(&plan))
+        });
+        let reused = |lanes: &[&str]| {
+            with_planner(&beside_the_strip(lanes), false, |planner| {
+                let reused = surveyed.plan_for(planner).map(|plan| outcome(&plan));
+                (reused, outcome(&planner.plan()))
+            })
+        };
+        assert_eq!(reused(&["N"]), (Some(expected.clone()), expected.clone()));
+        let (none, replanned) = reused(&[]);
+        assert_eq!(none, None);
+        assert_ne!(replanned, expected);
+    }
+
+    #[test]
+    fn a_surveyed_plan_is_not_reused_for_other_stations() {
+        // 入口车道上保留来源的换道窗口后，接点的范围变了，不取用核查的结果。
+        let network = beside_the_strip(&["N"]);
+        let surveyed = with_planner(&network, false, |planner| SurveyedPlan::record(planner).0);
+        let window = BTreeMap::from([("sumo:W_0", [10.0, 95.0])]);
+        let keep = |input: &mut JunctionInput<'_>| input.keep_source_windows(&window);
+        assert!(!with_input(&network, keep, |planner| surveyed
+            .plan_for(planner)
+            .is_some()));
+        let same = with_planner(&network, false, |planner| {
+            surveyed.plan_for(planner).is_some()
+        });
+        assert!(same);
     }
 
     #[test]

@@ -13,7 +13,8 @@ use laneflow_compiler::GeometryDirectionProfile;
 use serde::Serialize;
 
 use super::{
-    NetworkRegenerationSource, PlanningSource, SourceWindowBaseline, SpatialPackage, TrafficPackage,
+    NetworkRegenerationSource, PlanningSource, SourceWindowBaseline, SpatialPackage, SurveyedPlans,
+    TrafficPackage,
 };
 use crate::{
     RejectionCode, Result,
@@ -86,7 +87,8 @@ impl ManeuverSurvey {
 }
 
 impl NetworkRegenerationSource<'_> {
-    /// 逐条机动核查连接规划和来源控制，只核查序号在 `groups` 里的来源组。
+    /// 逐条机动核查连接规划和来源控制，只核查序号在 `groups` 里的来源组。另外返回各路口的
+    /// 规划结果，供逐来源组转换取用。
     ///
     /// # Errors
     /// 来源范围、来源窗口或信号范围不可用时返回错误。单条机动、单个路口的拒绝保留在
@@ -96,13 +98,13 @@ impl NetworkRegenerationSource<'_> {
         direction: GeometryDirectionProfile,
         original: (&TrafficPackage, &SpatialPackage),
         groups: &[usize],
-    ) -> Result<ManeuverSurvey> {
-        let mut survey = self.survey_connections(direction, original, groups)?;
+    ) -> Result<(ManeuverSurvey, SurveyedPlans)> {
+        let (mut survey, plans) = self.survey_connections(direction, original, groups)?;
         let mut findings = self.source_control_findings()?;
         for row in &mut survey.maneuvers {
             row.source_controls = findings.remove(&row.path_id).unwrap_or_default();
         }
-        Ok(survey)
+        Ok((survey, plans))
     }
 
     /// 来源控制检查在各条机动上的发现。有来源让行义务的机动另记一项：整网重新生成
@@ -136,7 +138,7 @@ impl NetworkRegenerationSource<'_> {
         direction: GeometryDirectionProfile,
         original: (&TrafficPackage, &SpatialPackage),
         groups: &[usize],
-    ) -> Result<ManeuverSurvey> {
+    ) -> Result<(ManeuverSurvey, SurveyedPlans)> {
         let scope = self.scope()?;
         let components = scope.components(&BTreeSet::new())?;
         let groups: Vec<_> = components
@@ -153,11 +155,12 @@ impl NetworkRegenerationSource<'_> {
             .map_or(1, usize::from)
             .min(groups.len().max(1));
         // 每个来源组独立规划，结果与线程数和完成顺序无关。
-        let mut rows: Vec<ManeuverRow> = std::thread::scope(|threads| {
+        let surveyed: Vec<(Vec<ManeuverRow>, SurveyedPlans)> = std::thread::scope(|threads| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
                     threads.spawn(|| {
                         let mut rows = Vec::new();
+                        let mut plans = SurveyedPlans::new();
                         loop {
                             let next = next.fetch_add(1, Ordering::Relaxed);
                             let Some(&(index, group)) = groups.get(next) else {
@@ -183,6 +186,10 @@ impl NetworkRegenerationSource<'_> {
                                     }
                                     Err(error) => (BTreeMap::new(), Err(error)),
                                 };
+                                let result = result.map(|(rows, plan)| {
+                                    plans.insert(owner.clone(), plan);
+                                    rows
+                                });
                                 for &path in &paths {
                                     let connection = match &result {
                                         Ok(rows) => {
@@ -202,34 +209,40 @@ impl NetworkRegenerationSource<'_> {
                                 }
                             }
                         }
-                        rows
+                        (rows, plans)
                     })
                 })
                 .collect();
             handles
                 .into_iter()
-                .flat_map(|handle| handle.join().expect("survey worker"))
+                .map(|handle| handle.join().expect("survey worker"))
                 .collect()
         });
+        let (mut rows, mut plans) = (Vec::new(), SurveyedPlans::new());
+        for (some, planned) in surveyed {
+            rows.extend(some);
+            plans.extend(planned);
+        }
         // 各线程按来源组序号领取任务，组内顺序已定；稳定排序把来源组归位。
         rows.sort_by_key(|row| row.group);
         // 窗口在整网上收集，规划时全部作为约束；这里只计参加核查的机动用到的车道。
-        let surveyed: BTreeSet<&str> = rows.iter().map(|row| row.path_id.as_str()).collect();
+        let paths: BTreeSet<&str> = rows.iter().map(|row| row.path_id.as_str()).collect();
         let window_lanes = self
             .topology
             .maneuver_paths
             .iter()
-            .filter(|path| surveyed.contains(path.id.as_str()))
+            .filter(|path| paths.contains(path.id.as_str()))
             .flat_map(|path| [path.entry_edge_id.as_str(), path.exit_edge_id.as_str()])
             .filter(|lane| windows.contains_key(lane))
             .collect::<BTreeSet<_>>()
             .len();
-        Ok(ManeuverSurvey {
+        let survey = ManeuverSurvey {
             groups: groups.len(),
             owners: groups.iter().map(|(_, group)| group.owner_ids.len()).sum(),
             window_lanes,
             maneuvers: rows,
-        })
+        };
+        Ok((survey, plans))
     }
 }
 

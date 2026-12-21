@@ -17,7 +17,7 @@ use crate::{
 
 use super::{NormalizedTopology, RequestBindings, requests::RequestBinding};
 use planner::Planner;
-pub(crate) use planner::{CandidateCounts, MissingConnection, PlannedShape};
+pub(crate) use planner::{CandidateCounts, MissingConnection, PlannedShape, SurveyedPlan};
 
 pub(crate) struct JunctionInput<'a> {
     /// 按来源环顺序投影到与车道一致的规范坐标。
@@ -28,6 +28,9 @@ pub(crate) struct JunctionInput<'a> {
     fixed_departures: BTreeSet<String>,
     source_windows: BTreeMap<String, [f64; 2]>,
 }
+
+/// 各条机动所取得连接的形状，或者没有取得连接的原因。
+type SurveyedRows<'p> = BTreeMap<&'p str, std::result::Result<PlannedShape, MissingConnection>>;
 
 pub(crate) struct ManeuverInput<'a> {
     pub movement: &'a Movement,
@@ -218,14 +221,20 @@ impl JunctionInput<'_> {
     /// 为显式选择的来源机动计算连接。共享车道在同一方向只取一个接点。
     /// 有限候选失败只表示本轮找不到已核验的连接，不能当成全局无解。
     ///
+    /// `surveyed` 是整网核查留下的同一路口的结果，能确定与重新规划相同时直接取用。
+    ///
     /// # Errors
     /// 来源几何无效，或有机动没有取得连接时返回错误。
     pub(super) fn plan(
         &self,
         source: &PlanningSource<'_>,
         path_ids: &[&str],
+        surveyed: Option<&SurveyedPlan>,
     ) -> Result<Vec<JunctionReplacement>> {
-        let plan = Planner::new(self, source, path_ids)?.plan();
+        let planner = Planner::new(self, source, path_ids)?;
+        let plan = surveyed
+            .and_then(|surveyed| surveyed.plan_for(&planner))
+            .unwrap_or_else(|| planner.plan());
         if plan.missing.is_empty() {
             return Ok(plan.replacements);
         }
@@ -242,7 +251,8 @@ impl JunctionInput<'_> {
             ))
     }
 
-    /// 供逐条机动的核查使用：取得连接的机动给出连接的形状，其余给出原因。
+    /// 供逐条机动的核查使用：取得连接的机动给出连接的形状，其余给出原因。另外返回整个路口的
+    /// 规划结果，供逐来源组转换取用。
     ///
     /// # Errors
     /// 来源几何无效时返回错误。
@@ -250,8 +260,8 @@ impl JunctionInput<'_> {
         &self,
         source: &PlanningSource<'_>,
         path_ids: &[&'p str],
-    ) -> Result<BTreeMap<&'p str, std::result::Result<PlannedShape, MissingConnection>>> {
-        let plan = Planner::new(self, source, path_ids)?.plan();
+    ) -> Result<(SurveyedRows<'p>, SurveyedPlan)> {
+        let (surveyed, plan) = SurveyedPlan::record(&Planner::new(self, source, path_ids)?);
         let mut rows: BTreeMap<_, _> = plan
             .missing
             .into_iter()
@@ -263,7 +273,7 @@ impl JunctionInput<'_> {
                 rows.insert(path, Ok(shape));
             }
         }
-        Ok(rows)
+        Ok((rows, surveyed))
     }
 }
 
@@ -503,6 +513,7 @@ mod tests {
             .plan(
                 &PlanningSource::new(&network, direction, &arrival_sites).expect("source lanes"),
                 &ordered,
+                None,
             )
             .expect("jointly qualified connection curves from the general planner");
         let left_plan = replacements

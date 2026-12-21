@@ -21,9 +21,12 @@ use crate::{
 
 use super::{
     NormalizedTopology, RequestBindings,
-    regeneration::{JunctionInput, PlanningSource},
+    regeneration::{JunctionInput, PlanningSource, SurveyedPlan},
     regeneration_scope::{AttachmentScope, PendingDependency, RegenerationScope},
 };
+
+/// 整网核查留下的各路口规划结果，按路口标识。
+pub(crate) type SurveyedPlans = BTreeMap<String, SurveyedPlan>;
 
 pub(crate) struct NetworkRegenerationSource<'a> {
     pub network: &'a SumoNetwork,
@@ -31,6 +34,8 @@ pub(crate) struct NetworkRegenerationSource<'a> {
     pub requests: &'a RequestBindings,
     pub signals: &'a Signals,
     pub source: JunctionTrialSource<'a>,
+    /// 规划时可以取用的整网核查结果。
+    pub surveyed: Option<&'a SurveyedPlans>,
 }
 
 impl NetworkRegenerationSource<'_> {
@@ -79,7 +84,8 @@ impl NetworkRegenerationSource<'_> {
                 .iter()
                 .map(String::as_str)
                 .collect();
-            input.plan(&source, &paths).map_err(|error| {
+            let surveyed = self.surveyed.and_then(|plans| plans.get(owner));
+            input.plan(&source, &paths, surveyed).map_err(|error| {
                 error.in_model_context(|inner| {
                     format!("whole-network regeneration {owner:?}: {inner}")
                 })
