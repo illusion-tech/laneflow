@@ -150,6 +150,53 @@ impl Reason {
     }
 }
 
+impl Reason {
+    /// 全部原因。名字互不相同，写进日志行再读回时靠它认。
+    pub(super) const EVERY: [Self; 15] = [
+        Self::Format,
+        Self::Repository,
+        Self::Workflow,
+        Self::Event,
+        Self::HeadSha,
+        Self::RunnerImage,
+        Self::Rustc,
+        Self::Cargo,
+        Self::Nextest,
+        Self::Command,
+        Self::Scope,
+        Self::Environment,
+        Self::PassedCases,
+        Self::ResultsShape,
+        Self::SkippedCount,
+    ];
+
+    /// 写进日志行的名字，与序列化用的 snake_case 相同。
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Format => "format",
+            Self::Repository => "repository",
+            Self::Workflow => "workflow",
+            Self::Event => "event",
+            Self::HeadSha => "head_sha",
+            Self::RunnerImage => "runner_image",
+            Self::Rustc => "rustc",
+            Self::Cargo => "cargo",
+            Self::Nextest => "nextest",
+            Self::Command => "command",
+            Self::Scope => "scope",
+            Self::Environment => "environment",
+            Self::PassedCases => "passed_cases",
+            Self::ResultsShape => "results_shape",
+            Self::SkippedCount => "skipped_count",
+        }
+    }
+
+    /// 从日志行的名字读回原因；不认识的名字不算原因。
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        Self::EVERY.into_iter().find(|reason| reason.name() == name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
     Reusable,
@@ -215,8 +262,103 @@ fn complete(cases: &[String]) -> bool {
     !cases.is_empty() && cases.windows(2).all(|pair| pair[0] < pair[1])
 }
 
+/// 写进 job 日志的结论行的开头：`workspace-test-reuse <键>=<值>…`。两个影子各写一行，
+/// 事后影子读前置判定的那一行并排报告，收数脚本按行统计。
+pub(super) const LINE_HEAD: &str = "workspace-test-reuse";
+
+/// 值只由字母、数字和 `_ . | + - / : @` 组成时可以不加引号。
+fn bare(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.|+-/:@".contains(&byte))
+}
+
+/// 一行 `键=值`：能不加引号的原样写，否则加双引号并把反斜杠与双引号转义，控制字符
+/// 换成空格。写出来的行用 [`read_line`] 读得回。
+pub(super) fn log_line(fields: &[(&str, &str)]) -> String {
+    let mut line = String::from(LINE_HEAD);
+    for (key, value) in fields {
+        line.push(' ');
+        line.push_str(key);
+        line.push('=');
+        if bare(value) {
+            line.push_str(value);
+        } else {
+            line.push('"');
+            for character in value.chars() {
+                match character {
+                    '\\' => line.push_str("\\\\"),
+                    '"' => line.push_str("\\\""),
+                    other if other.is_control() => line.push(' '),
+                    other => line.push(other),
+                }
+            }
+            line.push('"');
+        }
+    }
+    line
+}
+
+/// 读回 [`log_line`] 写的一行。头对不上、键不合规矩、裸值带着本该加引号的字符、引号
+/// 不成对、转义不认识或键重复，都不算一行结论。
+pub(super) fn read_line(line: &str) -> Option<BTreeMap<String, String>> {
+    let mut rest = line.strip_prefix(LINE_HEAD)?.strip_prefix(' ')?;
+    let mut fields = BTreeMap::new();
+    while !rest.is_empty() {
+        let equals = rest.find('=')?;
+        let key = &rest[..equals];
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        {
+            return None;
+        }
+        rest = &rest[equals + 1..];
+        let (value, tail) = match rest.strip_prefix('"') {
+            Some(quoted) => {
+                let mut value = String::new();
+                let mut characters = quoted.chars();
+                let mut closed = false;
+                while let Some(character) = characters.next() {
+                    match character {
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
+                        '\\' => match characters.next() {
+                            Some('\\') => value.push('\\'),
+                            Some('"') => value.push('"'),
+                            _ => return None,
+                        },
+                        other if other.is_control() => return None,
+                        other => value.push(other),
+                    }
+                }
+                closed.then_some((value, characters.as_str()))?
+            }
+            None => {
+                let end = rest.find(' ').unwrap_or(rest.len());
+                let value = &rest[..end];
+                if !bare(value) {
+                    return None;
+                }
+                (value.to_owned(), &rest[end..])
+            }
+        };
+        rest = tail.strip_prefix(' ').unwrap_or(tail);
+        if fields.insert(key.to_owned(), value).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn source() -> Source {
@@ -541,5 +683,98 @@ mod tests {
         let json =
             serde_json::to_value([Reason::RunnerImage, Reason::PassedCases]).expect("可序列化");
         assert_eq!(json, serde_json::json!(["runner_image", "passed_cases"]));
+        // 日志行里的名字与序列化的一致，能互相转换；名字互不相同。
+        let names = Reason::EVERY.map(|reason| reason.name());
+        let unique = names.iter().copied().collect::<BTreeSet<&str>>().len();
+        assert_eq!(unique, names.len());
+        for reason in Reason::EVERY {
+            assert_eq!(Reason::from_name(reason.name()), Some(reason));
+            assert_eq!(
+                serde_json::to_value(reason).expect("可序列化"),
+                serde_json::json!(reason.name())
+            );
+        }
+        for unknown in ["RunnerImage", "", "runner image", "runner_image "] {
+            assert_eq!(Reason::from_name(unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn log_lines_quote_only_what_needs_quoting_and_read_back() {
+        let line = log_line(&[
+            ("postjudge", "reusable"),
+            ("reasons", "runner_image|passed_cases"),
+            ("executable", "3746"),
+            ("reason", "未找到同提交的合并组 CI"),
+            ("path", "a \"quoted\" path\\with\\backslashes"),
+            ("empty", ""),
+        ]);
+        assert_eq!(
+            line,
+            "workspace-test-reuse postjudge=reusable reasons=runner_image|passed_cases executable=3746 \
+             reason=\"未找到同提交的合并组 CI\" "
+                .to_owned()
+                + r#"path="a \"quoted\" path\\with\\backslashes" empty="""#,
+        );
+        let fields = read_line(&line).expect("读回");
+        assert_eq!(fields["postjudge"], "reusable");
+        assert_eq!(fields["reasons"], "runner_image|passed_cases");
+        assert_eq!(fields["executable"], "3746");
+        assert_eq!(fields["reason"], "未找到同提交的合并组 CI");
+        assert_eq!(fields["path"], "a \"quoted\" path\\with\\backslashes");
+        assert_eq!(fields["empty"], "");
+        // 控制字符不进日志行：换成空格，读回时同样拒绝。
+        let flattened = log_line(&[("reason", "第一行\n第二行\r\t缩进")]);
+        assert_eq!(
+            flattened,
+            "workspace-test-reuse reason=\"第一行 第二行  缩进\""
+        );
+        assert_eq!(
+            read_line(&flattened).expect("读回")["reason"],
+            "第一行 第二行  缩进"
+        );
+        assert_eq!(
+            read_line("workspace-test-reuse reason=\"第一行\n第二行\""),
+            None
+        );
+        // 只有头、没有字段，不算一行结论。
+        assert_eq!(read_line(LINE_HEAD), None);
+    }
+
+    #[test]
+    fn log_lines_reject_shapes_that_would_not_read_back_unambiguously() {
+        let bad = [
+            "postjudge=reusable",
+            "workspace-test-reusepostjudge=reusable",
+            "workspace-test-reuse =reusable",
+            "workspace-test-reuse Postjudge=reusable",
+            "workspace-test-reuse postjudge",
+            "workspace-test-reuse postjudge=",
+            "workspace-test-reuse postjudge=\"reusable",
+            "workspace-test-reuse postjudge=\"rear\\\"",
+            "workspace-test-reuse postjudge=\"a\\nb\"",
+            "workspace-test-reuse postjudge=a\"b",
+            "workspace-test-reuse postjudge=re=usable",
+            "workspace-test-reuse postjudge=reusable  reasons=x",
+            "workspace-test-reuse postjudge=reusable postjudge=fallback",
+        ];
+        for line in bad {
+            assert_eq!(read_line(line), None, "{line:?}");
+        }
+        // 同形的通过：不带引号的值里可以带斜杠、加号、冒号与竖线，读回原样；带等号的
+        // 值不能不带引号，否则读回时分不清哪边是键。
+        let line = log_line(&[
+            ("path", "a/b+c:d@e.f_g-h"),
+            ("command", "a=b:c"),
+            ("reasons", "a|b"),
+        ]);
+        assert_eq!(
+            line,
+            "workspace-test-reuse path=a/b+c:d@e.f_g-h command=\"a=b:c\" reasons=a|b"
+        );
+        let fields = read_line(&line).expect("读回");
+        assert_eq!(fields["path"], "a/b+c:d@e.f_g-h");
+        assert_eq!(fields["command"], "a=b:c");
+        assert_eq!(fields["reasons"], "a|b");
     }
 }
