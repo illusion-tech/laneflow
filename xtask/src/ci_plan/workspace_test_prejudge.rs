@@ -1382,12 +1382,12 @@ jobs:
                     std::ffi::OsString::from("a"),
                 ),
                 (
-                    std::ffi::OsString::from_vector(vec![0xff]),
+                    std::ffi::OsString::from_vec(vec![0xff]),
                     std::ffi::OsString::from("b"),
                 ),
                 (
                     std::ffi::OsString::from("CARGO_X"),
-                    std::ffi::OsString::from_vector(vec![0xff]),
+                    std::ffi::OsString::from_vec(vec![0xff]),
                 ),
             ];
             assert_eq!(prefixed_environment(broken.into_iter()).len(), 1);
