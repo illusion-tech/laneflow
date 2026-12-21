@@ -1,38 +1,43 @@
 //! 主干默认测试的复用判定与只读影子对照（#1786）。
 //!
-//! [`SuccessReceipt`]（成功回执）由合并组一侧经 Actions 查证后产出；
-//! [`ExpectedEvidence`]（预期证据）在影子阶段取自 `main` 已完成的默认测试日志，
-//! 前置判定启用后取自本轮环境与可执行测试清单；[`judge`] 比较两者。
-//! CI 仍照常执行默认测试，本命令只出报告。
+//! [`SuccessReceipt`]（成功回执）由合并组一侧经 Actions 查证后产出。这里的事后影子把
+//! [`ExpectedEvidence`]（预期证据）取自 `main` 已完成的默认测试日志，[`judge`] 比较两者。
+//! CI 仍照常执行默认测试，本命令只出报告：结论写进步骤 summary，另往 job 日志写一行
+//! `workspace-test-reuse postjudge=…`，并把前置判定影子
+//! ([`super::workspace_test_prejudge`]) 留在同一运行里的结论并排写进报告。
 
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
 use super::workspace_test_receipt::{
-    Configuration, ExpectedEvidence, Scope, Source, SuccessReceipt, TestResults, Verdict, judge,
+    Configuration, ExpectedEvidence, LINE_HEAD, Reason, Scope, Source, SuccessReceipt, TestResults,
+    Verdict, judge, log_line, read_line,
 };
 use super::{append_step_summary, workspace_tests};
 use crate::github_api::{GhCli, Github};
 
-const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
-const DEFAULT_JOB: &str = "Rust default checks";
+pub(super) const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
+pub(super) const DEFAULT_JOB: &str = "Rust default checks";
+/// 前置判定影子 job 的名字，与 `ci.yml` 里的一致。
+pub(super) const PREJUDGE_JOB: &str = "Workspace default test reuse pre-judgment shadow";
 const TEST_STEP: &str = "Run workspace tests";
-const ENV_PREFIXES: [&str; 3] = ["RUST", "CARGO_", "NEXTEST_"];
+pub(super) const ENV_PREFIXES: [&str; 3] = ["RUST", "CARGO_", "NEXTEST_"];
 
 #[derive(Deserialize)]
 struct Repository {
     full_name: String,
 }
 
+/// 命令行给出的那次运行。前置判定也拿它确认自己就跑在这个提交上。
 #[derive(Deserialize)]
-struct Run {
+pub(super) struct Run {
     id: u64,
     run_attempt: u64,
     workflow_id: u64,
     event: String,
     path: String,
-    head_sha: String,
+    pub(super) head_sha: String,
     head_branch: String,
     repository: Repository,
     head_repository: Repository,
@@ -110,8 +115,8 @@ struct Jobs {
     jobs: Vec<Job>,
 }
 
-/// 合并组或 main 那次运行里承担默认测试的 job：恰有一个，身份对得上，并且成功。
-fn default_job(github: &Github<'_>, run: &Run, event: &str) -> Result<Job, String> {
+/// 一次运行的 job 清单。
+fn jobs(github: &Github<'_>, run: &Run, event: &str) -> Result<Vec<Job>, String> {
     let jobs: Jobs = github.json(
         &format!(
             "actions/runs/{}/attempts/{}/jobs?per_page=100",
@@ -119,7 +124,12 @@ fn default_job(github: &Github<'_>, run: &Run, event: &str) -> Result<Job, Strin
         ),
         &format!("{event}的 job"),
     )?;
-    let mut defaults = jobs.jobs.into_iter().filter(|job| job.name == DEFAULT_JOB);
+    Ok(jobs.jobs)
+}
+
+/// 合并组或 main 那次运行里承担默认测试的 job：恰有一个，身份对得上，并且成功。
+fn default_job<'a>(jobs: &'a [Job], run: &Run, event: &str) -> Result<&'a Job, String> {
+    let mut defaults = jobs.iter().filter(|job| job.name == DEFAULT_JOB);
     let job = defaults
         .next()
         .ok_or_else(|| format!("{event}缺少独立的默认测试 job"))?;
@@ -285,7 +295,7 @@ fn parse_results(output: &[&str]) -> Result<TestResults, &'static str> {
 /// 合并组一侧：经 Actions 查证来源，再从它的日志取成功回执。
 /// 任何一项不成立都不产出回执。来源身份一经确认就先把 job 链接记进报告：
 /// 后面的证据不足时，回退报告里仍有可以直接定位的来源。
-fn source_receipt(
+pub(super) fn source_receipt(
     github: &Github<'_>,
     main: &Run,
     details: &mut Vec<String>,
@@ -306,7 +316,8 @@ fn source_receipt(
     if candidates.total_count != 1 || !group.is_source_for(main, github.repository) {
         return Err("合并组 CI 尚未成功或仓库、工作流、提交身份不符".to_owned());
     }
-    let job = default_job(github, group, "合并组")?;
+    let jobs = jobs(github, group, "合并组")?;
+    let job = default_job(&jobs, group, "合并组")?;
     details.push(format!(
         "- [合并组默认检查](https://github.com/{}/actions/runs/{}/job/{})（第 {} 次尝试）。",
         github.repository, group.id, job.id, group.run_attempt
@@ -358,12 +369,8 @@ fn observed_evidence(
     ))
 }
 
-fn audit(
-    github: &Github<'_>,
-    run_id: u64,
-    attempt: u64,
-    details: &mut Vec<String>,
-) -> Result<&'static str, String> {
+/// 命令行给出的那次运行：本仓库 CI 在 `main` 上的一次 push，ID 与 attempt 都对得上。
+pub(super) fn main_run(github: &Github<'_>, run_id: u64, attempt: u64) -> Result<Run, String> {
     let main: Run = github.json(
         &format!("actions/runs/{run_id}/attempts/{attempt}"),
         "待核对的 workflow run",
@@ -376,19 +383,179 @@ fn audit(
     {
         return Err("输入运行不是本仓库 CI 的 main push".to_owned());
     }
+    Ok(main)
+}
+
+/// 比较得出的结论。取不到证据、确认不了身份都不是结论，那种情况走 `Err`。
+pub(super) enum Compared {
+    Reusable(&'static str),
+    Fallback(Vec<Reason>),
+    NotApplicable(&'static str),
+}
+
+/// 影子判定的状态，报告与日志行都按它写。
+#[derive(Debug, PartialEq)]
+pub(super) enum State {
+    Reusable,
+    Fallback(Vec<Reason>),
+    /// 取不到证据或确认不了身份，连同原因。
+    Unavailable(String),
+    NotApplicable,
+}
+
+impl State {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Reusable => "reusable",
+            Self::Fallback(_) => "fallback",
+            Self::Unavailable(_) => "unavailable",
+            Self::NotApplicable => "not_applicable",
+        }
+    }
+}
+
+/// 写进日志行的事实。
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Facts {
+    /// 合并组来源运行的 ID 与尝试号，来源确认之后才有。
+    pub source: Option<(u64, u64)>,
+    pub executable: Option<usize>,
+    pub skipped: Option<usize>,
+    /// 前置判定影子的状态；只有事后影子读得到。
+    pub prejudge: Option<String>,
+}
+
+/// 一次影子的结论：报告首行、状态与事实。
+#[derive(Debug, PartialEq)]
+pub(super) struct Outcome {
+    /// 报告首行：可复用或不适用照写，其余一律以「回退」开头并保留原因。
+    pub decision: Result<&'static str, String>,
+    pub state: State,
+    pub facts: Facts,
+}
+
+pub(super) fn conclude(compared: Result<Compared, String>, facts: Facts) -> Outcome {
+    match compared {
+        Ok(Compared::Reusable(text)) => Outcome {
+            decision: Ok(text),
+            state: State::Reusable,
+            facts,
+        },
+        Ok(Compared::Fallback(reasons)) => {
+            let names = reasons
+                .iter()
+                .map(|reason| reason.describe())
+                .collect::<Vec<_>>()
+                .join("、");
+            Outcome {
+                decision: Err(format!("{names}与本次预期不一致或无法确认。")),
+                state: State::Fallback(reasons),
+                facts,
+            }
+        }
+        Ok(Compared::NotApplicable(text)) => Outcome {
+            decision: Ok(text),
+            state: State::NotApplicable,
+            facts,
+        },
+        Err(reason) => Outcome {
+            decision: Err(reason.clone()),
+            state: State::Unavailable(reason),
+            facts,
+        },
+    }
+}
+
+/// 写进 job 日志的结论行：`workspace-test-reuse <阶段>=<状态> …`。
+pub(super) fn conclusion_line(stage: &str, outcome: &Outcome) -> String {
+    let mut fields: Vec<(&str, String)> = vec![(stage, outcome.state.name().to_owned())];
+    match &outcome.state {
+        State::Fallback(reasons) => fields.push((
+            "reasons",
+            reasons
+                .iter()
+                .map(|reason| reason.name())
+                .collect::<Vec<_>>()
+                .join("|"),
+        )),
+        State::Unavailable(reason) => fields.push(("reason", reason.clone())),
+        State::Reusable | State::NotApplicable => {}
+    }
+    if let Some((run, attempt)) = outcome.facts.source {
+        fields.push(("source_run", run.to_string()));
+        fields.push(("source_attempt", attempt.to_string()));
+    }
+    if let Some(count) = outcome.facts.executable {
+        fields.push(("executable", count.to_string()));
+    }
+    if let Some(count) = outcome.facts.skipped {
+        fields.push(("skipped", count.to_string()));
+    }
+    if let Some(state) = &outcome.facts.prejudge {
+        fields.push(("prejudge", state.clone()));
+    }
+    log_line(
+        &fields
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// 事后判定：`main` 的默认测试跑完之后，拿它的日志与同提交合并组的回执比。
+fn audit(github: &Github<'_>, run_id: u64, attempt: u64, details: &mut Vec<String>) -> Outcome {
+    let mut facts = Facts::default();
+    conclude(
+        audit_inner(github, run_id, attempt, details, &mut facts),
+        facts,
+    )
+}
+
+fn audit_inner(
+    github: &Github<'_>,
+    run_id: u64,
+    attempt: u64,
+    details: &mut Vec<String>,
+    facts: &mut Facts,
+) -> Result<Compared, String> {
+    let main = main_run(github, run_id, attempt)?;
     details.push(format!("- 提交 `{}`。", main.head_sha));
-    let main_job = default_job(github, &main, "main")?;
+    let jobs = jobs(github, &main, "main")?;
+    let main_job = default_job(&jobs, &main, "main")?;
     details.push(format!(
         "- [main 默认检查](https://github.com/{}/actions/runs/{run_id}/job/{})（第 {attempt} 次尝试）。",
         github.repository, main_job.id
     ));
-    match main_job.step(TEST_STEP) {
-        Some("skipped") => return Ok("不适用。本次 main 默认测试步骤已由路径门跳过。"),
-        Some("success") => {}
-        _ => return Err("main 的默认测试步骤没有成功记录".to_owned()),
-    }
-    let receipt = source_receipt(github, &main, details)?;
-    let (expected, results) = observed_evidence(github, &main, &main_job)?;
+    let compared = match main_job.step(TEST_STEP) {
+        Some("skipped") => Ok(Compared::NotApplicable(
+            "不适用。本次 main 默认测试步骤已由路径门跳过。",
+        )),
+        Some("success") => compare(github, &main, main_job, details, facts),
+        _ => Err("main 的默认测试步骤没有成功记录".to_owned()),
+    };
+    // 并排报告：前置判定的结论留在同一运行里另一个 job 的日志里。
+    let prejudging = prejudging(github, &jobs);
+    facts.prejudge = prejudging
+        .as_deref()
+        .and_then(read_line)
+        .and_then(|fields| fields.get("prejudge").cloned())
+        .filter(|state| matches!(state.as_str(), "reusable" | "fallback" | "unavailable"));
+    details.push(prejudgement_report(prejudging));
+    compared
+}
+
+fn compare(
+    github: &Github<'_>,
+    main: &Run,
+    job: &Job,
+    details: &mut Vec<String>,
+    facts: &mut Facts,
+) -> Result<Compared, String> {
+    let receipt = source_receipt(github, main, details)?;
+    facts.source = Some((receipt.source.run_id, receipt.source.run_attempt));
+    let (expected, results) = observed_evidence(github, main, job)?;
+    facts.executable = Some(expected.executable.len());
+    facts.skipped = Some(expected.skipped);
     match judge(&receipt, &expected) {
         Verdict::Reusable => {
             details.push(format!(
@@ -401,22 +568,80 @@ fn audit(
                 expected.skipped,
                 results.elapsed_seconds
             ));
-            Ok("可复用。提交、观测到的配置和完整默认测试结果一致。")
+            Ok(Compared::Reusable(
+                "可复用。提交、观测到的配置和完整默认测试结果一致。",
+            ))
         }
-        Verdict::Fallback(reasons) => {
-            let names = reasons
-                .iter()
-                .map(|reason| reason.describe())
-                .collect::<Vec<_>>()
-                .join("、");
-            Err(format!("{names}与本次预期不一致或无法确认。"))
-        }
+        Verdict::Fallback(reasons) => Ok(Compared::Fallback(reasons)),
     }
 }
 
+/// 前置判定影子留在同一运行里的结论行。影子 job 没跑、跑了不止一个或日志读不到，都没有。
+fn prejudging(github: &Github<'_>, jobs: &[Job]) -> Option<String> {
+    let mut pres = jobs.iter().filter(|job| job.name == PREJUDGE_JOB);
+    let job = pres.next()?;
+    pres.next().is_none().then_some(())?;
+    let log = github.job_log(job.id).ok()?;
+    let prefix = format!("{LINE_HEAD} prejudge=");
+    log.lines()
+        .map(runner_line)
+        .find(|line| line.starts_with(&prefix))
+        .map(str::to_owned)
+}
+
+/// 并排报告里前置判定的一行。
+fn prejudgement_report(line: Option<String>) -> String {
+    fn described(name: &str) -> &str {
+        match Reason::from_name(name) {
+            Some(reason) => reason.describe(),
+            None => name,
+        }
+    }
+
+    let lead = "- 前置判定（默认测试执行之前，取自本轮环境与可执行清单）：";
+    let Some(line) = line else {
+        return format!("{lead}本次运行没有留下结论。");
+    };
+    let Some(fields) = read_line(&line) else {
+        return format!("{lead}结论行读不懂：`{line}`。");
+    };
+    let text = match fields.get("prejudge").map(String::as_str) {
+        Some("reusable") => "可复用。".to_owned(),
+        Some("fallback") => {
+            let reasons = fields
+                .get("reasons")
+                .map(|names| {
+                    names
+                        .split('|')
+                        .map(described)
+                        .collect::<Vec<_>>()
+                        .join("、")
+                })
+                .unwrap_or_default();
+            if reasons.is_empty() {
+                "回退。结论行没有写原因。".to_owned()
+            } else {
+                format!("回退，{reasons}与合并组的回执不一致或无法确认。")
+            }
+        }
+        Some("unavailable") => format!(
+            "回退。{}",
+            fields
+                .get("reason")
+                .map(String::as_str)
+                .unwrap_or("没有写原因。")
+        ),
+        _ => format!("结论行读不懂：`{line}`。"),
+    };
+    format!("{lead}{text}")
+}
+
 /// 报告首行：可复用或不适用照写，其余一律以「回退」开头并保留原因。
-fn framed(decision: Result<&'static str, String>) -> String {
-    decision.map_or_else(|reason| format!("回退。{reason}"), str::to_owned)
+pub(super) fn framed(decision: &Result<&'static str, String>) -> String {
+    match decision {
+        Ok(text) => (*text).to_owned(),
+        Err(reason) => format!("回退。{reason}"),
+    }
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
@@ -435,7 +660,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         transport: &GhCli,
     };
     let mut details = Vec::new();
-    let decision = framed(audit(&github, run_id, attempt, &mut details));
+    let outcome = audit(&github, run_id, attempt, &mut details);
+    let decision = framed(&outcome.decision);
+    // 结论行进 job 日志，收数脚本按行读。
+    println!("{}", conclusion_line("postjudge", &outcome));
     if std::env::var_os("GITHUB_STEP_SUMMARY").is_some() {
         println!("{decision}");
     }
@@ -446,20 +674,21 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     append_step_summary(&report)
 }
 
+// 前置判定的用例复用这里登记的回答与合并组日志样本。
 #[cfg(test)]
-mod tests {
+pub(in crate::ci_plan) mod tests {
     use std::collections::BTreeMap;
 
     use super::super::workspace_test_receipt::Reason;
     use super::*;
     use crate::github_api::Transport;
 
-    const REPOSITORY: &str = "illusion-tech/laneflow";
+    pub(in crate::ci_plan) const REPOSITORY: &str = "illusion-tech/laneflow";
     const PREFIX: &str = "repos/illusion-tech/laneflow/";
-    const SHA: &str = "0ebc8a2f1cf5d31120038cc9963df4ae3b866b20";
+    pub(in crate::ci_plan) const SHA: &str = "0ebc8a2f1cf5d31120038cc9963df4ae3b866b20";
     const OTHER_SHA: &str = "6ed1fe7d54f6646b6a9f984effad57ad1e5d7f97";
-    const NEXTEST: &str = "0.9.145";
-    const LOG: &str = "\
+    pub(in crate::ci_plan) const NEXTEST: &str = "0.9.145";
+    pub(in crate::ci_plan) const LOG: &str = "\
 Image: ubuntu-26.04
 Version: 20261116.88.1
 [command]/usr/bin/git log -1 --format=%H
@@ -469,8 +698,10 @@ cargo 1.99.1 (5f94df478 2026-08-27)
 ##[group]Run cargo run --quiet --locked -p xtask -- run-workspace-tests \"$WORKSPACE_PACKAGES\"
 env:
   WORKSPACE_PACKAGES: *
-  RUSTFLAGS: -C link-arg=-fuse-ld=lld
+  RUSTC_WRAPPER: sccache
   SCCACHE_GHA_RW_MODE: READ_ONLY
+  RUSTFLAGS: -C link-arg=-fuse-ld=lld
+  CARGO_INCREMENTAL: 0
 ##[endgroup]
 workspace 默认测试的 Cargo 构建参数：--workspace --exclude laneflow-urban-harness --exclude laneflow-urban-generator
 workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_smoke))
@@ -535,8 +766,8 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
     }
 
     /// 只认登记过的路径的 GitHub API。
-    struct Canned<'a> {
-        responses: &'a BTreeMap<String, String>,
+    pub(in crate::ci_plan) struct Canned<'a> {
+        pub(in crate::ci_plan) responses: &'a BTreeMap<String, String>,
     }
 
     impl Transport for Canned<'_> {
@@ -549,21 +780,22 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         }
     }
 
-    type Responses = BTreeMap<String, String>;
+    pub(in crate::ci_plan) type Responses = BTreeMap<String, String>;
 
     const MAIN_RUN: &str = "actions/runs/900/attempts/1";
     const MAIN_JOBS: &str = "actions/runs/900/attempts/1/jobs?per_page=100";
-    const CANDIDATES: &str = "actions/workflows/7/runs?event=merge_group&head_sha=0ebc8a2f1cf5d31120038cc9963df4ae3b866b20&per_page=2";
-    const GROUP_JOBS: &str = "actions/runs/100/attempts/1/jobs?per_page=100";
+    pub(in crate::ci_plan) const CANDIDATES: &str = "actions/workflows/7/runs?event=merge_group&head_sha=0ebc8a2f1cf5d31120038cc9963df4ae3b866b20&per_page=2";
+    pub(in crate::ci_plan) const GROUP_JOBS: &str = "actions/runs/100/attempts/1/jobs?per_page=100";
     const MAIN_LOG: &str = "actions/jobs/501/logs";
-    const GROUP_LOG: &str = "actions/jobs/500/logs";
-    const STEPS: [(&str, &str); 3] = [
+    pub(in crate::ci_plan) const GROUP_LOG: &str = "actions/jobs/500/logs";
+    const PRE_LOG: &str = "actions/jobs/600/logs";
+    pub(in crate::ci_plan) const STEPS: [(&str, &str); 3] = [
         ("Install cargo-nextest 0.9.145", "success"),
         ("Fetch cargo-nextest 0.9.145", "success"),
         ("Run workspace tests", "success"),
     ];
 
-    fn run_body(
+    pub(in crate::ci_plan) fn run_body(
         id: u64,
         event: &str,
         sha: &str,
@@ -584,14 +816,31 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         })
     }
 
-    fn job_body(id: u64, run_id: u64, sha: &str, steps: &[(&str, &str)]) -> serde_json::Value {
+    pub(in crate::ci_plan) fn job_body(
+        id: u64,
+        run_id: u64,
+        sha: &str,
+        steps: &[(&str, &str)],
+    ) -> serde_json::Value {
+        named_job_body(DEFAULT_JOB, id, run_id, sha, steps, "success")
+    }
+
+    /// 名字、结论自定的 job，形状与 `job_body` 相同。
+    fn named_job_body(
+        name: &str,
+        id: u64,
+        run_id: u64,
+        sha: &str,
+        steps: &[(&str, &str)],
+        conclusion: &str,
+    ) -> serde_json::Value {
         serde_json::json!({
             "id": id,
             "run_id": run_id,
             "run_attempt": 1,
             "head_sha": sha,
-            "name": DEFAULT_JOB,
-            "conclusion": "success",
+            "name": name,
+            "conclusion": conclusion,
             "steps": steps
                 .iter()
                 .map(|(name, conclusion)| {
@@ -601,11 +850,11 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         })
     }
 
-    fn jobs_body(job: serde_json::Value) -> String {
+    pub(in crate::ci_plan) fn jobs_body(job: serde_json::Value) -> String {
         serde_json::json!({"jobs": [job]}).to_string()
     }
 
-    fn group_run() -> serde_json::Value {
+    pub(in crate::ci_plan) fn group_run() -> serde_json::Value {
         run_body(
             100,
             "merge_group",
@@ -615,11 +864,11 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         )
     }
 
-    fn candidates_body(runs: &[serde_json::Value]) -> String {
+    pub(in crate::ci_plan) fn candidates_body(runs: &[serde_json::Value]) -> String {
         serde_json::json!({"total_count": runs.len(), "workflow_runs": runs}).to_string()
     }
 
-    fn responses() -> Responses {
+    pub(in crate::ci_plan) fn responses() -> Responses {
         Responses::from([
             (
                 MAIN_RUN.to_owned(),
@@ -639,14 +888,19 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         ])
     }
 
-    fn audit_with(responses: &Responses) -> (Result<&'static str, String>, Vec<String>) {
+    fn audited(responses: &Responses) -> (Outcome, Vec<String>) {
         let github = Github {
             repository: REPOSITORY,
             transport: &Canned { responses },
         };
         let mut details = Vec::new();
-        let decision = audit(&github, 900, 1, &mut details);
-        (decision, details)
+        let outcome = audit(&github, 900, 1, &mut details);
+        (outcome, details)
+    }
+
+    fn audit_with(responses: &Responses) -> (Result<&'static str, String>, Vec<String>) {
+        let (outcome, details) = audited(responses);
+        (outcome.decision, details)
     }
 
     #[test]
@@ -1057,7 +1311,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             let (decision, details) = audit_with(&responses);
             assert_eq!(decision, Err(expected.to_owned()), "{label}");
             // 报告首行一律以「回退」开头并保留原因。
-            assert_eq!(framed(decision), format!("回退。{expected}"), "{label}");
+            assert_eq!(framed(&decision), format!("回退。{expected}"), "{label}");
             assert!(
                 !details.iter().any(|line| line.contains("项用例逐项一致")),
                 "{label}"
@@ -1071,5 +1325,208 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
                 "{label}：已确认来源的回退报告须保留合并组 job 链接"
             );
         }
+    }
+
+    /// 同一次运行里多一个前置判定影子 job，它的日志里带着结论行。
+    fn with_prejudging(responses: &mut Responses, line: &str) {
+        responses.insert(
+            MAIN_JOBS.to_owned(),
+            serde_json::json!({"jobs": [
+                job_body(501, 900, SHA, &STEPS),
+                named_job_body(PREJUDGE_JOB, 600, 900, SHA, &[], "success"),
+            ]})
+            .to_string(),
+        );
+        responses.insert(
+            PRE_LOG.to_owned(),
+            format!(
+                "2026-12-21T00:00:00.0000000Z Set up job\n2026-12-21T00:00:01.0000000Z {line}\n"
+            ),
+        );
+    }
+
+    #[test]
+    fn conclusion_lines_name_the_state_and_carry_the_facts() {
+        let reusable = conclude(
+            Ok(Compared::Reusable("可复用。")),
+            Facts {
+                source: Some((100, 1)),
+                executable: Some(2),
+                skipped: Some(91),
+                prejudge: None,
+            },
+        );
+        assert_eq!(reusable.state, State::Reusable);
+        assert_eq!(
+            conclusion_line("prejudge", &reusable),
+            "workspace-test-reuse prejudge=reusable source_run=100 source_attempt=1 executable=2 skipped=91"
+        );
+        let fallback = conclude(
+            Ok(Compared::Fallback(vec![
+                Reason::RunnerImage,
+                Reason::PassedCases,
+            ])),
+            Facts::default(),
+        );
+        assert_eq!(
+            fallback.state,
+            State::Fallback(vec![Reason::RunnerImage, Reason::PassedCases])
+        );
+        assert_eq!(
+            fallback.decision,
+            Err("runner 镜像或版本、通过用例清单与本次预期不一致或无法确认。".to_owned())
+        );
+        // `|` 不用加引号，原因清单照原样写。
+        assert_eq!(
+            conclusion_line("postjudge", &fallback),
+            "workspace-test-reuse postjudge=fallback reasons=runner_image|passed_cases"
+        );
+        let unavailable = conclude(Err("未找到同提交的合并组 CI".to_owned()), Facts::default());
+        assert_eq!(
+            unavailable.state,
+            State::Unavailable("未找到同提交的合并组 CI".to_owned())
+        );
+        assert_eq!(
+            framed(&unavailable.decision),
+            "回退。未找到同提交的合并组 CI"
+        );
+        assert_eq!(
+            conclusion_line("prejudge", &unavailable),
+            "workspace-test-reuse prejudge=unavailable reason=\"未找到同提交的合并组 CI\""
+        );
+        let not_applicable = conclude(Ok(Compared::NotApplicable("不适用。")), Facts::default());
+        assert_eq!(not_applicable.decision, Ok("不适用。"));
+        assert_eq!(
+            conclusion_line("postjudge", &not_applicable),
+            "workspace-test-reuse postjudge=not_applicable"
+        );
+    }
+
+    #[test]
+    fn audit_reports_the_prejudgement_beside_its_own_decision() {
+        let lead = "- 前置判定（默认测试执行之前，取自本轮环境与可执行清单）：";
+        // 三种前置结论各读成一句；事后自己的结论行同时带上前置的状态。
+        let cases = [
+            (
+                "workspace-test-reuse prejudge=reusable executable=2 skipped=91 source_run=100 source_attempt=1",
+                "可复用。",
+                "reusable",
+            ),
+            (
+                "workspace-test-reuse prejudge=fallback reasons=runner_image|passed_cases executable=2 skipped=91 source_run=100 source_attempt=1",
+                "回退，runner 镜像或版本、通过用例清单与合并组的回执不一致或无法确认。",
+                "fallback",
+            ),
+            (
+                "workspace-test-reuse prejudge=unavailable reason=\"未找到同提交的合并组 CI\"",
+                "回退。未找到同提交的合并组 CI",
+                "unavailable",
+            ),
+        ];
+        for (line, text, state) in cases {
+            let mut responses = responses();
+            with_prejudging(&mut responses, line);
+            let (outcome, details) = audited(&responses);
+            assert_eq!(outcome.state, State::Reusable, "{line}");
+            assert!(
+                details.contains(&format!("{lead}{text}")),
+                "{line}\n{}",
+                details.join("\n")
+            );
+            assert_eq!(outcome.facts.prejudge.as_deref(), Some(state));
+            let post = conclusion_line("postjudge", &outcome);
+            assert!(
+                post.starts_with(
+                    "workspace-test-reuse postjudge=reusable source_run=100 source_attempt=1 executable=2 skipped=91"
+                ),
+                "{post}"
+            );
+            assert!(post.ends_with(&format!(" prejudge={state}")), "{post}");
+        }
+        // 日志里先有一行别的阶段的结论：只认前置判定那一行。
+        let mut mixed = responses();
+        with_prejudging(
+            &mut mixed,
+            "workspace-test-reuse postjudge=reusable\n2026-12-21T00:00:02.0000000Z workspace-test-reuse prejudge=fallback reasons=runner_image",
+        );
+        let (outcome, details) = audited(&mixed);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}回退，runner 镜像或版本与合并组的回执不一致或无法确认。").as_str())
+        );
+        assert_eq!(outcome.facts.prejudge.as_deref(), Some("fallback"));
+        // 没有影子 job：报告写明没有结论，结论行不带前置状态。
+        let (outcome, details) = audited(&responses());
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}本次运行没有留下结论。").as_str())
+        );
+        assert_eq!(outcome.facts.prejudge, None);
+        assert!(!conclusion_line("postjudge", &outcome).contains("prejudge="));
+        // 影子 job 不止一个、它的日志读不到或日志里没有结论行：同样算没有结论。
+        let mut two = responses();
+        two.insert(
+            MAIN_JOBS.to_owned(),
+            serde_json::json!({"jobs": [
+                job_body(501, 900, SHA, &STEPS),
+                named_job_body(PREJUDGE_JOB, 600, 900, SHA, &[], "success"),
+                named_job_body(PREJUDGE_JOB, 601, 900, SHA, &[], "success"),
+            ]})
+            .to_string(),
+        );
+        two.insert(
+            PRE_LOG.to_owned(),
+            "2026-12-21T00:00:00.0000000Z workspace-test-reuse prejudge=reusable\n".to_owned(),
+        );
+        let (outcome, details) = audited(&two);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}本次运行没有留下结论。").as_str())
+        );
+        assert_eq!(outcome.facts.prejudge, None);
+        let mut silent = responses();
+        with_prejudging(&mut silent, "workspace-test-reuse prejudge=reusable");
+        silent.remove(PRE_LOG);
+        let (outcome, details) = audited(&silent);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}本次运行没有留下结论。").as_str())
+        );
+        assert_eq!(outcome.facts.prejudge, None);
+        let mut wordless = responses();
+        with_prejudging(&mut wordless, " cargo nextest list 完成");
+        let (outcome, details) = audited(&wordless);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}本次运行没有留下结论。").as_str())
+        );
+        assert_eq!(outcome.facts.prejudge, None);
+        // 读得懂但状态或原因不合规矩：原样指出，不猜。
+        let mut odd = responses();
+        with_prejudging(&mut odd, "workspace-test-reuse prejudge=perhaps");
+        let (outcome, details) = audited(&odd);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}结论行读不懂：`workspace-test-reuse prejudge=perhaps`。").as_str(),)
+        );
+        assert_eq!(outcome.facts.prejudge, None);
+        let mut nameless = responses();
+        with_prejudging(&mut nameless, "workspace-test-reuse prejudge=fallback");
+        let (_, details) = audited(&nameless);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}回退。结论行没有写原因。").as_str())
+        );
+        let mut unreadable = responses();
+        with_prejudging(&mut unreadable, "workspace-test-reuse prejudge=\"reusable");
+        let (outcome, details) = audited(&unreadable);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(
+                format!("{lead}结论行读不懂：`workspace-test-reuse prejudge=\"reusable`。")
+                    .as_str(),
+            )
+        );
+        assert_eq!(outcome.facts.prejudge, None);
     }
 }

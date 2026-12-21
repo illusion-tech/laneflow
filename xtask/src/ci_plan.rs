@@ -25,6 +25,7 @@ mod planner_closure;
 mod queue_replay;
 mod specialists;
 mod workflow_independence;
+pub(crate) mod workspace_test_prejudge;
 mod workspace_test_receipt;
 pub(crate) mod workspace_test_reuse;
 mod workspace_tests;
