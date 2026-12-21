@@ -356,7 +356,9 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `Workspace default test reuse shadow` 仅在 main push 的默认检查与前置判定影子
   都结束后发布复用影子报告，逐项核对合并组的提交、配置与实际通过的用例。报告
   独立于 `Rust checks`，默认测试按原路径门完整执行。它另往 job 日志写一行
-  `workspace-test-reuse postjudge=…`，并把前置判定影子的结论并排写进报告。
+  `workspace-test-reuse postjudge=…`，并把前置判定影子的结论并排写进报告。两个
+  判定各自查一次合并组回执，取自同一次运行的同一次尝试才配成一对（结论行的
+  `prejudge_pair=same_source`）；来源不同或缺失在报告里单列，不计为一致的证据。
   证据规则见 `../design/ci-affected-verification-plan.md` 第 6 节。
 - `Workspace default test reuse pre-judgment shadow`（#1786 第二批）在带 Rust
   改动的 main push 上与默认检查并行，不依赖它。它在默认测试执行之前出结论：经
