@@ -353,17 +353,19 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   static-contract、static-network、compiler 或 `examples/data/` 变更时编译。
   定时与手工运行上，汇总步另核对路径门输出为真且默认测试步骤实际执行成功
   （#1795）。
-- `Workspace default test reuse shadow` 仅在 main push 的默认检查结束后发布
-  复用影子报告，逐项核对合并组的提交、配置与实际通过的用例。报告独立于
-  `Rust checks`，默认测试按原路径门完整执行。它另往 job 日志写一行
+- `Workspace default test reuse shadow` 仅在 main push 的默认检查与前置判定影子
+  都结束后发布复用影子报告，逐项核对合并组的提交、配置与实际通过的用例。报告
+  独立于 `Rust checks`，默认测试按原路径门完整执行。它另往 job 日志写一行
   `workspace-test-reuse postjudge=…`，并把前置判定影子的结论并排写进报告。
   证据规则见 `../design/ci-affected-verification-plan.md` 第 6 节。
 - `Workspace default test reuse pre-judgment shadow`（#1786 第二批）在带 Rust
   改动的 main push 上与默认检查并行，不依赖它。它在默认测试执行之前出结论：经
   Actions 查证同提交的合并组运行并取成功回执；预期证据只取自本轮，即
-  `cargo nextest list` 的可执行清单与跳过数量、进程环境里构建与测试相关的变量、
-  工具链与 nextest 自报的版本、runner 镜像信息、检出的 `ci.yml` 里默认测试步骤的
-  命令。它不门禁、不写缓存，结论写进自己的 summary，并往 job 日志写一行
+  `cargo nextest list` 的可执行清单与跳过数量、进程环境里构建与测试相关的变量
+  （去掉 rustup 代理与 `cargo run` 在步骤启动后写进来的那几组：回执只读得到
+  runner 交给步骤的环境，两侧要在同一边界上比）、工具链与 nextest 自报的版本、
+  runner 镜像信息、检出的 `ci.yml` 里默认测试步骤的命令。它不门禁；三个缓存
+  步骤都只恢复、不写回。结论写进自己的 summary，并往 job 日志写一行
   `workspace-test-reuse prejudge=…`。两份判定在多次运行里一致之前，默认测试照常
   执行；判定移进默认测试步骤、可复用时只构建不执行，另行提议。
 - `Wire toolchain audit`：`xtask check-wire-audit` 与

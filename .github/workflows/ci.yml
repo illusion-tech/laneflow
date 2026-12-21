@@ -350,9 +350,9 @@ jobs:
         if: *rust-tools
         uses: ./.github/actions/fetch-verified-archive
         with:
-          url: https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.145/cargo-nextest-0.9.145-x86_64-unknown-linux-musl.tar.gz
-          sha256: cd3c85194e8b28ad26676d287f41f0d6b4d456cef5bd94700def5dea8e328883
-          filename: cargo-nextest.tar.gz
+          url: &cargo-nextest-url https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.145/cargo-nextest-0.9.145-x86_64-unknown-linux-musl.tar.gz
+          sha256: &cargo-nextest-sha256 cd3c85194e8b28ad26676d287f41f0d6b4d456cef5bd94700def5dea8e328883
+          filename: &cargo-nextest-filename cargo-nextest.tar.gz
 
       - &rust-nextest-install
         name: Install cargo-nextest 0.9.145
@@ -375,11 +375,11 @@ jobs:
         if: *rust-tools
         uses: ./.github/actions/fetch-verified-archive
         with:
-          url: https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz
+          url: &sccache-url https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz
           # 资产摘要钉版；解出的包装器二进制摘要镜像钉在
           # tools/laneflow-lust-converter/src/output/pipeline.rs（ADR 0034）。
-          sha256: aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
-          filename: sccache.tar.gz
+          sha256: &sccache-sha256 aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+          filename: &sccache-filename sccache.tar.gz
 
       - &rust-sccache-install
         name: Install sccache 0.19.0
@@ -566,10 +566,12 @@ jobs:
                 needs.rust-defaults.outputs.covered_packages) }}
         run: test "$EXPECTED" = "$OBSERVED"
 
+  # 默认检查与前置判定影子都结束后才出报告：前置判定的 job 可能比默认检查晚结束，
+  # 没跑完的 job 取不到日志。前置判定被跳过的事件上照常出报告。
   workspace-test-reuse-shadow:
     name: Workspace default test reuse shadow
     runs-on: ubuntu-latest
-    needs: rust-defaults
+    needs: [rust-defaults, workspace-test-reuse-prejudge-shadow]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 5
     continue-on-error: true
@@ -596,8 +598,8 @@ jobs:
 
   # #1786 第二批：前置判定的只读影子。在默认测试执行之前，只用本轮环境与可执行测试
   # 清单生成预期证据，与同提交合并组的成功回执比较。不门禁、不写缓存，默认检查照常
-  # 执行默认测试；步骤与环境同默认检查，所以它量到的就是默认检查会看到的。它只在
-  # main push 上运行，那里没有计划 job 可依赖，所以只等路径检测。
+  # 执行默认测试；步骤与环境同默认检查（只有缓存步骤不写回），所以它量到的就是默认
+  # 检查会看到的。它只在 main push 上运行，那里没有计划 job 可依赖，所以只等路径检测。
   workspace-test-reuse-prejudge-shadow:
     name: Workspace default test reuse pre-judgment shadow
     runs-on: ubuntu-latest
@@ -621,11 +623,28 @@ jobs:
     steps:
       - *rust-checkout
       - *rust-toolchain
-      # 别名里的 save-if 只认默认检查，所以这一步在本 job 里只恢复、不写回。
+      # 三个缓存步骤都只恢复、不写回。别名里的 save-if 只认默认检查；两个归档步骤要传
+      # 只恢复的参数，不能直接用别名，钉版取值用别名引用默认检查里的同一处。
       - *rust-cache
-      - *rust-nextest-archive
+      - name: Fetch cargo-nextest 0.9.145
+        id: cargo-nextest-archive
+        if: *rust-tools
+        uses: ./.github/actions/fetch-verified-archive
+        with:
+          url: *cargo-nextest-url
+          sha256: *cargo-nextest-sha256
+          filename: *cargo-nextest-filename
+          save-if: "false"
       - *rust-nextest-install
-      - *rust-sccache-archive
+      - name: Fetch sccache 0.19.0
+        id: sccache-archive
+        if: *rust-tools
+        uses: ./.github/actions/fetch-verified-archive
+        with:
+          url: *sccache-url
+          sha256: *sccache-sha256
+          filename: *sccache-filename
+          save-if: "false"
       - *rust-sccache-install
       - *rust-sccache-configure
       - name: Pre-judge workspace default test reuse

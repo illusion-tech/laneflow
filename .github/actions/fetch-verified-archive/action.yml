@@ -11,6 +11,9 @@ inputs:
   filename:
     description: 归档保存时使用的文件名。
     required: true
+  save-if:
+    description: 缓存未命中且在 main 上时是否写回缓存；只恢复的调用方传 false。
+    default: "true"
 
 outputs:
   archive:
@@ -52,9 +55,10 @@ runs:
         printf '%s  %s\n' "$EXPECTED_SHA256" "$FILENAME" | sha256sum --check --strict
         printf 'archive=%s\n' "$ARCHIVE_DIR/$FILENAME" >> "$GITHUB_OUTPUT"
 
-    # 与 rust-cache、sccache 相同，只由 main 写入；PR 与合并队列只读。
+    # 与 rust-cache、sccache 相同，只由 main 写入；PR 与合并队列只读。只恢复的调用方
+    # （main 上不该写缓存的影子 job）传 save-if: "false"。
     - name: Save verified archive
-      if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && inputs.save-if != 'false'
       continue-on-error: true
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
