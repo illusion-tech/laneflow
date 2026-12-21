@@ -226,9 +226,14 @@ art --json --repo laneflow --data-repo "$data" run link-commit
 
 rebase 后提交 ID 改变时，对新提交再关联一次。
 
-默认关联当前 `HEAD`。用 `--oid` 指定提交时，只有在 Run 仍活跃的工作树或同一仓库的
-关联工作树中，ART 才会把缩写展开为完整提交 ID。在其他克隆中，或 Run 已结束、已延后
-结束时，须传完整提交 ID。无法对应到唯一提交的值会被拒绝（退出码 `2`），不写入记录。
+默认关联当前 `HEAD`。用 `--oid` 指定提交时，ART 能核对到什么程度取决于能否确认仓库：
+
+- **能确认**：Run 仍活跃的工作树，或同一仓库的关联工作树。ART 用 Git 解析，把缩写展开为
+  完整提交 ID。不存在或不唯一的值以退出码 `2` 拒绝，不写入记录。
+- **不能确认**：其他克隆、仓库之外，或 Run 已结束、已延后结束。ART 拒绝缩写，但完整提交
+  ID 只检查是否为 40 或 64 位十六进制，不核对提交是否存在、是否属于该 Run，成功返回不能
+  证明归属。关联前先在原仓库或可信的 PR 合并记录中核对完整 ID 与提交内容，再用 `--oid`
+  显式传入。
 
 ### 3.5 导入与收尾
 
@@ -239,6 +244,11 @@ rebase 后提交 ID 改变时，对新提交再关联一次。
   `messages.jsonl` 解析到的实际路径旁的 `manifest.json`，即使指定 `--source-anchor`
   也会核对清单中的 `sessionId`。须先确认两者都在授权范围内。只获准读日志正文时，
   跳过该来源的定位、预览和导入。已启动的 Run 按实际缺口以 `partial` 收尾。
+- **Claude Code 的相邻压缩调用日志**。读取原位置的主转录时，预览、导入和 `run finalize`
+  都会尝试读取同一目录下的整份 `<会话 ID>/subagents/model-calls/calls.jsonl.record`，
+  用来生成覆盖证明。没有单独导入过这份日志也会读取，且不受上下界限制。须先确认授权同时
+  覆盖整份主转录和这份日志。只获准读主转录或本 Run 的区间时，不执行这些命令，按实际
+  缺口收尾。
 - **目录定位**。仅当已独立核实原生会话 ID、来源的 `locate.supported` 为 `true`，
   且获准枚举指定目录并读取候选日志时，才按[桌面会话定位][art-locating]查询。
   MiniMax Code 还须获准读取所有候选会话的相邻清单，包括最终未匹配的候选。
@@ -298,6 +308,10 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
 - **其他来源的压缩调用**。OpenCode 压缩操作不产出请求记录，其用量不计入已观测总量，
   完整总量仍未知。Codex 的累计用量是否包含压缩调用尚未核实，区间内有压缩时，其总量
   按未核实处理。
+- **GitHub Copilot**。本 Skill 暂不采集 Copilot 的来源。它的预览读取整份文件，App 的
+  文件还由多个会话共用，导入以整个会话为单位，上面的区间与核对规则不适用。即使能力查询
+  返回 `supported: true`，也跳过预览和导入，以 `partial` 和 `missing_usage` 收尾，不据此
+  建单。需要采集时先由开发人员决定，再按 [Copilot 来源说明][art-copilot]补充规则。
 - **待定与缺口**。按来源逐文件、逐区间看最近一次报告。`pending_requests` 或
   `pending_tools` 仍非零时，用
   `--completeness partial --gap-reason missing_response_records` 收尾，之后按原区间
@@ -323,19 +337,28 @@ ART 用同一工作树中的 Claude Code 导入结果核对收尾参数。任一
 停止写入后再补导末尾并结束，步骤见 [ART 的延后结束说明][art-defer]：
 
 ```powershell
-art --json run defer --status <结果>
-art --json run finalize --run "$run"
+art --json --repo laneflow --data-repo "$data" run defer --status <结果> [--gap-reason <原因>]
+art --json --repo laneflow --data-repo "$data" run finalize --run "$run"
 art --json run deferred
 ```
 
-- 仅在已确定由谁在会话停止后执行 `finalize` 时使用，如会话结束 hook 或同一仓库的下一个
-  会话，否则用 `uncollected_tail` 收尾。`finalize` 会导入记录并结束 Run，与直接导入和
-  收尾需要同样的授权。它不发布。
-- `finalize` 只重读已导入过的区间。延后前先导入主转录、全部子 Agent 文件和压缩调用日志，
-  并完成工作项与提交关联。延后期间不再向该 Run 导入。
-- 仍有缺口时 `finalize` 拒绝结束（`finalize_incomplete`），稍后重试，或加
+- **何时使用**。仅在已确定由谁在会话停止后执行 `finalize` 时使用，如会话结束 hook 或同一
+  仓库的下一个会话，否则用 `uncollected_tail` 收尾。
+- **延后前**。`defer` 只作用于当前工作树的活动 Run。先按第 2 节第 4 步核对活动指针，再用
+  `run status` 确认活动 Run 的 ID 就是 `$run`。主转录、全部子 Agent 文件和压缩调用日志都
+  已导入，工作项与提交都已关联。已导入的文件和区间之外还有已知缺口时，用 `--gap-reason`
+  写明原因，否则 `finalize` 可能以 `complete` 结束。这里不接受 `uncollected_tail`，末尾由
+  `finalize` 补导。延后期间不再向该 Run 导入。
+- **补导并结束前**。`finalize` 写入待收尾记录所指的数据仓，只有传入 `--repo` 和
+  `--data-repo` 时才比对目标，不符则拒绝，因此两项都不能省略。先只读核对
+  `<git-common-dir>/art/deferred/<run_id>.json` 中的 Run ID、数据仓、数据集、截止时刻，
+  以及各文件与区间，确认都在本次授权内。目标或范围不符、无法核实时停止。该文件含本机
+  路径，不得公开。
+- **读写范围**。`finalize` 只写入已导入过的文件和区间，但会读取这些文件的全文和相邻的
+  压缩调用日志。它导入记录并结束 Run，与直接导入和收尾需要同样的授权。它不发布。
+- **仍有缺口**。`finalize` 拒绝结束（`finalize_incomplete`）时稍后重试，或加
   `--allow-partial` 以 `partial` 结束。
-- Run 的结束时间取执行 `finalize` 的时刻，`run_wall_time_ms` 因此包含等待时间。
+- **历时**。Run 的结束时间取执行 `finalize` 的时刻，`run_wall_time_ms` 因此包含等待时间。
 - `run deferred` 列出仍待 `finalize` 的 Run，不得遗留。
 
 ### 3.6 按需查询
@@ -515,6 +538,7 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 [art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/ingestion.md
 [art-defer]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/ingestion.md#defer-the-end
 [art-claude]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/claude_code_transcript.md
+[art-copilot]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/copilot_otel.md
 [art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
 [art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
 [art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md
