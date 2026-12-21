@@ -1,9 +1,10 @@
 //! 主干默认测试复用的前置判定影子（#1786 第二批）。
 //!
 //! 在默认测试执行之前出结论。预期证据只取自本轮：`cargo nextest list` 给出的可执行
-//! 清单与跳过数量，进程环境里构建与测试相关的变量，工具链自报的版本，runner 的镜像
-//! 信息，以及检出的 workflow 里默认测试步骤的命令。回执与比较沿用第一批：经 Actions
-//! 查证合并组那次运行后从它的日志取 [`SuccessReceipt`]，再由 [`judge`] 比较。
+//! 清单与跳过数量，进程环境里构建与测试相关的变量（去掉 rustup 代理与 `cargo run`
+//! 在步骤启动后写进来的几组，与回执读到的是同一边界），工具链自报的版本，runner 的
+//! 镜像信息，以及检出的 workflow 里默认测试步骤的命令。回执与比较沿用第一批：经
+//! Actions 查证合并组那次运行后从它的日志取 [`SuccessReceipt`]，再由 [`judge`] 比较。
 //!
 //! 影子不门禁：默认检查照常执行默认测试，本命令只出报告。结论写进步骤 summary，另往
 //! job 日志写一行 `workspace-test-reuse prejudge=…`，事后影子把它并排写进自己的报告。
@@ -25,8 +26,8 @@ trait Probes {
     fn output(&self, program: &str, args: &[&str]) -> Result<String, String>;
     fn read(&self, path: &str) -> Result<String, String>;
     fn variable(&self, name: &str) -> Option<String>;
-    /// 进程环境里以 `RUST`、`CARGO_`、`NEXTEST_` 开头的变量。
-    fn environment(&self) -> BTreeMap<String, String>;
+    /// 进程环境原样；留哪些由 [`prefixed_environment`] 决定。
+    fn environment(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)>;
 }
 
 struct Local;
@@ -65,8 +66,8 @@ impl Probes for Local {
         std::env::var(name).ok().filter(|value| !value.is_empty())
     }
 
-    fn environment(&self) -> BTreeMap<String, String> {
-        prefixed_environment(std::env::vars_os())
+    fn environment(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        std::env::vars_os().collect()
     }
 }
 
@@ -146,7 +147,7 @@ fn expected(
             cargo_args: workspace_tests::workspace_args(),
             nextest_filter: workspace_tests::DEFAULT_FILTER.to_owned(),
         },
-        environment: probes.environment(),
+        environment: prefixed_environment(probes.environment().into_iter()),
     };
     let notes = vec![format!(
         "- 预期证据取自本轮：可执行 {} 项用例、跳过 {} 项（`cargo nextest list`）；runner「{}」「{}」；{}；{}；nextest {}；构建与测试相关的环境变量 {}。",
@@ -402,15 +403,36 @@ fn runner_lines(os_release: &str, image_version: Option<&str>) -> Result<[String
     ])
 }
 
-/// 进程环境里以 `RUST`、`CARGO_`、`NEXTEST_` 开头的变量。
+/// `cargo run` 写给被运行的 crate 的变量（Cargo 参考手册「Cargo sets for crates」里运行时
+/// 也有的那一组）：清单所在的目录与清单的内容。它们的值都由提交决定。
+const CARGO_CRATE_PREFIXES: [&str; 2] = ["CARGO_MANIFEST_", "CARGO_PKG_"];
+/// rustup 的代理启动 cargo 时写进来的变量。`RUSTUP_TOOLCHAIN` 不在其中：它由工具链步骤
+/// 导出，回执里也有，要照常比。
+const RUSTUP_PROXY: [&str; 3] = [
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN_SOURCE",
+    "RUST_RECURSION_COUNT",
+];
+
+/// 进程环境里以 `RUST`、`CARGO_`、`NEXTEST_` 开头的变量，去掉步骤启动之后才由启动链
+/// （rustup 的代理、cargo）写进来的那几组。回执只能读到 runner 交给步骤的环境，两侧要在
+/// 同一边界上比；这几组由提交与工具链决定，两项都已单独比过。只剔这几组有出处的：剔多
+/// 了会把真正的差异放过。启动链以后多写的变量只会让判定回退，报告里写着名字。
 fn prefixed_environment(
     vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> BTreeMap<String, String> {
+    let launch_injected = |name: &str| {
+        CARGO_CRATE_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            || RUSTUP_PROXY.contains(&name)
+    };
     vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| {
             reuse::ENV_PREFIXES
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
+                && !launch_injected(name)
         })
         .collect()
 }
@@ -532,7 +554,8 @@ mod tests {
         outputs: BTreeMap<String, String>,
         files: BTreeMap<String, String>,
         variables: BTreeMap<String, String>,
-        environment: BTreeMap<String, String>,
+        /// 进程环境里带 `RUST`、`CARGO_`、`NEXTEST_` 前缀的那些，含启动链写进来的。
+        process: BTreeMap<String, String>,
     }
 
     fn key(program: &str, args: &[&str]) -> String {
@@ -568,8 +591,11 @@ mod tests {
             self.variables.get(name).cloned()
         }
 
-        fn environment(&self) -> BTreeMap<String, String> {
-            self.environment.clone()
+        fn environment(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+            self.process
+                .iter()
+                .map(|(name, value)| (name.clone().into(), value.clone().into()))
+                .collect()
         }
     }
 
@@ -650,13 +676,21 @@ jobs:
                 ("GITHUB_SHA".to_owned(), SHA.to_owned()),
                 ("ImageVersion".to_owned(), "20261116.88.1".to_owned()),
             ]),
-            environment: BTreeMap::from([
+            process: BTreeMap::from([
                 ("RUSTC_WRAPPER".to_owned(), "sccache".to_owned()),
                 (
                     "RUSTFLAGS".to_owned(),
                     "-C link-arg=-fuse-ld=lld".to_owned(),
                 ),
                 ("CARGO_INCREMENTAL".to_owned(), "0".to_owned()),
+                // 经 cargo run 启动时启动链写进来的，回执那一侧只能读到步骤头的环境。
+                (
+                    "CARGO_MANIFEST_DIR".to_owned(),
+                    "/home/runner/work/laneflow/laneflow/xtask".to_owned(),
+                ),
+                ("CARGO_PKG_NAME".to_owned(), "xtask".to_owned()),
+                ("RUSTUP_HOME".to_owned(), "/home/runner/.rustup".to_owned()),
+                ("RUST_RECURSION_COUNT".to_owned(), "1".to_owned()),
             ]),
         }
     }
@@ -871,7 +905,7 @@ jobs:
             (
                 "环境变量的值不同",
                 Box::new(|l| {
-                    l.environment.insert(
+                    l.process.insert(
                         "RUSTFLAGS".to_owned(),
                         "-C link-arg=-fuse-ld=gold".to_owned(),
                     );
@@ -882,7 +916,7 @@ jobs:
             (
                 "本轮多一个环境变量",
                 Box::new(|l| {
-                    l.environment
+                    l.process
                         .insert("NEXTEST_TEST_THREADS".to_owned(), "1".to_owned());
                 }),
                 vec![Reason::Environment],
@@ -890,7 +924,7 @@ jobs:
             ),
             (
                 "本轮少一个环境变量",
-                Box::new(|l| drop(l.environment.remove("CARGO_INCREMENTAL"))),
+                Box::new(|l| drop(l.process.remove("CARGO_INCREMENTAL"))),
                 vec![Reason::Environment],
                 "构建与测试相关的环境变量：CARGO_INCREMENTAL 的值两边不同或只有一边有。",
             ),
@@ -1351,10 +1385,32 @@ jobs:
             ("RUSTUP_TOOLCHAIN", "1.99.1"),
             ("CARGO_INCREMENTAL", "0"),
             ("CARGO_HOME", "/home/runner/.cargo"),
+            (
+                "CARGO_TARGET_DIR",
+                "/home/runner/work/laneflow/laneflow/target",
+            ),
             ("NEXTEST_TEST_THREADS", "1"),
             ("SCCACHE_GHA_RW_MODE", "READ_WRITE"),
             ("ACTIONS_RUNTIME_TOKEN", "secret"),
             ("PATH", "/usr/bin"),
+            // 启动链写进来的：cargo run 给 crate 的，rustup 代理给 cargo 的。取值是
+            // 钉版工具链的 cargo run 在最小 crate 上实际注入的那些。
+            ("CARGO", "/home/runner/.cargo/bin/cargo"),
+            (
+                "CARGO_MANIFEST_DIR",
+                "/home/runner/work/laneflow/laneflow/xtask",
+            ),
+            (
+                "CARGO_MANIFEST_PATH",
+                "/home/runner/work/laneflow/laneflow/xtask/Cargo.toml",
+            ),
+            ("CARGO_PKG_NAME", "xtask"),
+            ("CARGO_PKG_VERSION", "0.0.0"),
+            ("CARGO_PKG_VERSION_MAJOR", "0"),
+            ("CARGO_PKG_RUST_VERSION", ""),
+            ("RUSTUP_HOME", "/home/runner/.rustup"),
+            ("RUSTUP_TOOLCHAIN_SOURCE", "rust-toolchain-file"),
+            ("RUST_RECURSION_COUNT", "1"),
         ];
         let kept = prefixed_environment(
             vars.iter()
@@ -1365,6 +1421,7 @@ jobs:
             [
                 "CARGO_HOME",
                 "CARGO_INCREMENTAL",
+                "CARGO_TARGET_DIR",
                 "NEXTEST_TEST_THREADS",
                 "RUSTC_WRAPPER",
                 "RUSTFLAGS",

@@ -533,14 +533,18 @@ fn audit_inner(
         Some("success") => compare(github, &main, main_job, details, facts),
         _ => Err("main 的默认测试步骤没有成功记录".to_owned()),
     };
-    // 并排报告：前置判定的结论留在同一运行里另一个 job 的日志里。
+    // 并排报告：前置判定的结论留在同一运行里另一个 job 的日志里。本 job 等那个 job
+    // 结束后才开始（ci.yml 的 needs），所以它的日志已经完整。
     let prejudging = prejudging(github, &jobs);
-    facts.prejudge = prejudging
-        .as_deref()
-        .and_then(read_line)
-        .and_then(|fields| fields.get("prejudge").cloned())
-        .filter(|state| matches!(state.as_str(), "reusable" | "fallback" | "unavailable"));
-    details.push(prejudgement_report(prejudging));
+    facts.prejudge = match &prejudging {
+        Prejudging::Present {
+            line: Some(line), ..
+        } => read_line(line)
+            .and_then(|fields| fields.get("prejudge").cloned())
+            .filter(|state| matches!(state.as_str(), "reusable" | "fallback" | "unavailable")),
+        _ => None,
+    };
+    details.push(prejudgement_report(&prejudging));
     compared
 }
 
@@ -576,21 +580,39 @@ fn compare(
     }
 }
 
-/// 前置判定影子留在同一运行里的结论行。影子 job 没跑、跑了不止一个或日志读不到，都没有。
-fn prejudging(github: &Github<'_>, jobs: &[Job]) -> Option<String> {
+/// 同一次运行里的前置判定影子：没有这个 job，或者有，连同它的结论与它留在日志里的
+/// 结论行。影子 job 跑了不止一个或日志读不到，结论行都算没有。
+enum Prejudging {
+    Missing,
+    Present {
+        conclusion: Option<String>,
+        line: Option<String>,
+    },
+}
+
+fn prejudging(github: &Github<'_>, jobs: &[Job]) -> Prejudging {
     let mut pres = jobs.iter().filter(|job| job.name == PREJUDGE_JOB);
-    let job = pres.next()?;
-    pres.next().is_none().then_some(())?;
-    let log = github.job_log(job.id).ok()?;
-    let prefix = format!("{LINE_HEAD} prejudge=");
-    log.lines()
-        .map(runner_line)
-        .find(|line| line.starts_with(&prefix))
-        .map(str::to_owned)
+    let Some(job) = pres.next() else {
+        return Prejudging::Missing;
+    };
+    if pres.next().is_some() {
+        return Prejudging::Missing;
+    }
+    let line = github.job_log(job.id).ok().and_then(|log| {
+        let prefix = format!("{LINE_HEAD} prejudge=");
+        log.lines()
+            .map(runner_line)
+            .find(|line| line.starts_with(&prefix))
+            .map(str::to_owned)
+    });
+    Prejudging::Present {
+        conclusion: job.conclusion.clone(),
+        line,
+    }
 }
 
 /// 并排报告里前置判定的一行。
-fn prejudgement_report(line: Option<String>) -> String {
+fn prejudgement_report(prejudging: &Prejudging) -> String {
     fn described(name: &str) -> &str {
         match Reason::from_name(name) {
             Some(reason) => reason.describe(),
@@ -599,10 +621,20 @@ fn prejudgement_report(line: Option<String>) -> String {
     }
 
     let lead = "- 前置判定（默认测试执行之前，取自本轮环境与可执行清单）：";
-    let Some(line) = line else {
-        return format!("{lead}本次运行没有留下结论。");
+    let line = match prejudging {
+        Prejudging::Present {
+            line: Some(line), ..
+        } => line,
+        // job 没成功时把它的结论写出来，和「跑了却没留结论」分开。
+        Prejudging::Present {
+            conclusion: Some(conclusion),
+            ..
+        } if conclusion != "success" => {
+            return format!("{lead}前置判定的 job 结论是 {conclusion}，没有留下结论。");
+        }
+        _ => return format!("{lead}本次运行没有留下结论。"),
     };
-    let Some(fields) = read_line(&line) else {
+    let Some(fields) = read_line(line) else {
         return format!("{lead}结论行读不懂：`{line}`。");
     };
     let text = match fields.get("prejudge").map(String::as_str) {
@@ -1491,6 +1523,22 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         assert_eq!(
             details.last().map(String::as_str),
             Some(format!("{lead}本次运行没有留下结论。").as_str())
+        );
+        assert_eq!(outcome.facts.prejudge, None);
+        // job 跑了但没成功、也没留结论：写出它的结论，和「跑了却没留结论」分开。
+        let mut failed = responses();
+        failed.insert(
+            MAIN_JOBS.to_owned(),
+            serde_json::json!({"jobs": [
+                job_body(501, 900, SHA, &STEPS),
+                named_job_body(PREJUDGE_JOB, 600, 900, SHA, &[], "failure"),
+            ]})
+            .to_string(),
+        );
+        let (outcome, details) = audited(&failed);
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some(format!("{lead}前置判定的 job 结论是 failure，没有留下结论。").as_str())
         );
         assert_eq!(outcome.facts.prejudge, None);
         let mut wordless = responses();
