@@ -149,6 +149,13 @@ fn run() -> Result<(), String> {
                             .parse()
                             .map_err(|e| format!("invalid source shape recovery: {e}"))?;
                     }
+                    Some("--gap-acceptance") if options.gap_acceptance.is_none() => {
+                        options.gap_acceptance = Some(
+                            value()?
+                                .parse()
+                                .map_err(|e| format!("invalid gap acceptance: {e}"))?,
+                        );
+                    }
                     Some("--junction-geometry") if !junction_geometry => {
                         junction_geometry = true;
                         options.junction_geometry = value()?
@@ -245,6 +252,6 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | assess-groups --source-dir <path> [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] [--junction-geometry <regenerated|source>] [--lane-deviation-limit-mm <mm>] [--skip-source-controls] [--junction <id>]... | convert --config <path>>"
+    "usage: laneflow-lust-converter <verify-source --source-dir <path> | audit-routes --source-dir <path> [--policy-id <stable-id>] [--step-ms <ms>] [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] | assess-groups --source-dir <path> [--direction-profile <2deg|5deg>] [--source-shape-recovery <strict|50cm>] [--gap-acceptance <urban-conservative-v1>] [--junction-geometry <regenerated|source>] [--lane-deviation-limit-mm <mm>] [--skip-source-controls] [--junction <id>]... | convert --config <path>>"
         .to_owned()
 }

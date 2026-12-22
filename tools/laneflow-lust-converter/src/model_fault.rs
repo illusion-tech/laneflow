@@ -186,10 +186,12 @@ model_faults! {
         ContinuationUnbound,
         ContinuationNeedsBothStages,
         ContinuationStagesMerged,
-        ContinuationNeedsSeparateAuthority,
-        ContinuationGateMissing,
-        InteriorGateWithoutContinuation,
-        InteriorGateWithoutYield,
+        ContinuationApproachDiffers,
+        ContinuationOccupiedUnprotected,
+    }
+    /// 连接内部没有可设内部机动门的位置。
+    InteriorGate {
+        InteriorGateUnavailable,
     }
     /// 许可绿没有可执行的相位准入。
     SourcePermissiveGreen {

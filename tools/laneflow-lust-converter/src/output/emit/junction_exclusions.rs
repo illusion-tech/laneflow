@@ -71,6 +71,10 @@ impl ProtectedPairs {
         self.0.insert((a.min(b).to_owned(), a.max(b).to_owned()));
     }
 
+    pub(super) fn remove(&mut self, a: &str, b: &str) {
+        self.0.remove(&(a.min(b).to_owned(), a.max(b).to_owned()));
+    }
+
     pub(super) fn extend(&mut self, other: Self) {
         self.0.extend(other.0);
     }
@@ -109,7 +113,7 @@ fn signals_separate(signals: &Signals, groups: &HashMap<&str, &str>, a: &str, b:
     })
 }
 
-/// 同一路口里须加占用互斥的机动对，各取入口处的门。距离按发布所用的规范坐标计算。
+/// 同一路口里须加占用互斥的机动对，先各取入口处的门。在路口内等候的机动随后改用内部机动门。距离按发布所用的规范坐标计算。
 ///
 /// # Errors
 /// 其中有机动受来源信号控制时拒绝：现有的门不能同时表达信号和占用互斥。

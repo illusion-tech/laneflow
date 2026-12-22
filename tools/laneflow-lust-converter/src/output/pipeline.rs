@@ -159,6 +159,7 @@ fn convert_verified(
         config.direction_profile,
         config.source_shape_recovery,
     )?;
+    inputs.options.gap_acceptance = config.gap_acceptance;
     inputs.options.regenerate_junction_geometry =
         config.delivery == crate::config::Delivery::Executable;
     let poly_xml = read_verified(verified, "scenario/lust.poly.xml")?;
@@ -410,6 +411,7 @@ fn semantic_config(config: &LustConverterConfig, diagnostic: bool) -> SemanticCo
         direction_profile: (config.direction_profile != crate::config::DirectionProfile::default())
             .then_some(config.direction_profile),
         source_shape_recovery: config.source_shape_recovery.enabled(diagnostic),
+        gap_acceptance: config.gap_acceptance.filter(|_| !diagnostic),
         source_bundle_url: config.source_bundle_url.clone(),
         static_bundle_url: if diagnostic {
             None
@@ -1802,6 +1804,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -1838,6 +1841,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("unused"),
             output_dir: PathBuf::from("unused"),
             converter_commit: None,
@@ -1871,6 +1875,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: output.clone(),
             converter_commit: None,
@@ -2390,6 +2395,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("/nonexistent-lust"),
             output_dir: link.clone(),
             converter_commit: None,
@@ -2543,6 +2549,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,
@@ -2562,6 +2569,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: Some("0".repeat(40)),
@@ -2585,6 +2593,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::new(),
             converter_commit: None,
@@ -2606,6 +2615,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("E:/nonexistent-lust"),
             output_dir: PathBuf::from("E:/nonexistent-out"),
             converter_commit: None,

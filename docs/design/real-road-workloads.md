@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-20"
+revised_date = "2026-12-23"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
-related = ["design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-spatial-geometry", "governance-dependency-security"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/1830", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
+related = ["design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-spatial-geometry", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way", "governance-dependency-security"]
 +++
 
 # 真实路网 Workload
@@ -623,8 +623,8 @@ Spatial contract 在本 ID 下解决。
 包含原先已能编译的机动，范围是 1,994 个路口的 14,098 条来源机动。本节冻结这类连接的
 几何验收口径，依据是[2026-12-11 的裁定][lust-geometry-ruling]，以及路口连接的走法与接触核对的
 [裁定][lust-path-ruling]和[补充][lust-exclusion-ruling]。转换器已按本节选取连接、判定资格
-并出具逐连接记录，全城制品尚未编出。来源控制的资格、让行和信号绑定由 #790 另行回写，
-不在本节内。外部车道沿用本节之后的各项规则。
+并出具逐连接记录，全城制品尚未编出。无信号路口的让行见[来源让行的编制][lust-source-yield]；
+信号绑定和许可绿由 #790、#1723 另行回写，不在本节内。外部车道沿用本节之后的各项规则。
 
 **来源约束。** 机动身份、转向许可、入口车道、出口车道和使用方取自来源连接，重新生成
 不改变它们。来源内部点列只作几何对照，记录实际偏差。500 mm 来源偏差上限不适用于
@@ -702,7 +702,8 @@ Spatial contract 在本 ID 下解决。
 双方都不让行时，信号只在两条机动由同一控制器控制、每个相位都至少有一侧是红灯时，才算给出
 先后。路口设有信号灯本身不能说明这一点。
 
-占用互斥以停止线处的门表达。机动受来源信号控制时，这道门已用于信号，互斥不能成立。
+占用互斥以停止线处的门表达；在路口内等候的机动改用它的[内部机动门][lust-source-yield]。
+机动受来源信号控制时，停止线处的门已用于信号，互斥不能成立。
 分属两个路口、互相独立的两条连接也不能加互斥，同样拒绝。制品中的冲突区须与计划逐个一致，
 包括两侧的机动、门、通道区间和让行关系；接触核对只承认从制品读出的互斥。
 
@@ -755,6 +756,98 @@ Spatial contract 在本 ID 下解决。
 
 普查中带车型资格的比例和借道的估计，转向都按不计轮距的单轨近似核对，比车型合同的逐前轮
 约束宽松，因此偏高。只核对中心线的两个数字不涉及转向，不受影响。
+
+<a id="lust-source-yield"></a>
+
+#### 来源让行的编制
+
+转换器把来源声明的让行编制为机动门、冲突区和让行策略。本节冻结编制规则，依据是
+[#1830][lust-yield-issue] 的[实测][lust-yield-measurement]。转换器已按本节实现，固定来源的结果见
+本节末尾。
+
+适用范围是无信号的机动。信号路口的许可绿由 #1723 承载；让行与同一路口的信号没有分开的机动
+仍然拒绝。逐来源组核查和正式转换使用同一套编制，运行时的放行规则不变。
+
+**让行对象。** 让行对象取自请求矩阵。请求行缺失、无法绑定或冲突关系不对称时拒绝，不补写。
+同一路口的让行关系成环时也拒绝。
+
+**在哪里让行。** 冲突关系包括本机动要让的机动、要让本机动的机动，以及占用互斥的机动。
+
+- 有让行义务且来源标为 `cont="1"` 的机动，进入路口后在内部等候点让行。它在路口内设一道内部
+  机动门，全部冲突关系都绑定到这道门。
+- 其余机动的冲突关系绑定到入口停止线处的机动门，下称入口门。
+- 从同一入口车道驶出的机动共用停止线。其中一条需要入口门时，其余机动也带上入口门，包括在
+  路口内等候的机动。后者在入口门没有冲突通行段，车辆驶过时不需要取得资源，也不会在那里
+  等候让行。
+
+**内部机动门的位置。** 对每条冲突关系，求适用车型最早可能与对方接触时车头所在的位置。内部
+机动门设在全部这些位置之前、离它们最近的规范点上，这个点须在已发布的连接内部，不含两端。
+没有这样的点时拒绝。来源的内部等候点不参与选点：曲线重新生成后，按来源里程换算的位置
+常常已经在冲突通行段内。
+
+**停车空间。** 让行方和占用互斥的双方，从入口车道起点到所绑定的门须停得下最长的适用车型，
+停不下时拒绝。在路口内等候时，车尾可以压在入口门上，也可以留在入口车道上。
+
+**冲突通行段。** 按全部适用车型的车身扫掠，在已发布的规范中心线上求两条机动的接触范围。
+
+- 只计至少一辆车还在路口内时的接触。车头已越过入口车道末端、车尾还没有到达出口车道起点的车
+  算在路口内。两车都在路口外时的接触多在道路弯折处，不由本路口的让行处理。
+- 通行段从最早可能接触时的车头位置开始，到最晚可能接触时的车尾位置结束。开始处须在所绑定的
+  门之后，否则拒绝。擦边接触的行程短于车长时，后一位置可能早于前一位置，此时取最短的通行段，
+  仍须覆盖全部可能接触的位置。
+- 驶入同一出口车道的两条机动，通行段在出口车道起点结束。前车车尾越过这里后，两车在同一条
+  车道上前后行驶，按跟车处理。
+- 通行段不得越过出口车道上由[到达切点][lust-arrival-cuts]切出的第一个片段，越过时拒绝。
+- 从通行段结束处到出口车道末端须停得下最长的适用车型，停不下时拒绝。运行时按
+  [组合仲裁][waiting-conflict] §6.6 证明下游净空，下一道机动门即使允许通过也算边界，空间不足的
+  车辆会一直不能放行。
+
+**要等清空的机动。** 来源的内部等候点列出两组对象：要让行的来车，以及车身在路口内、须等其
+清空的机动。前一组须与请求矩阵中的让行对象完全一致，否则拒绝。后一组可以更多，其中每条机动
+都须与本机动有已发布的冲突区，或已按下文证明不接触并移除让行。双方在同一冲突区各有通行段，
+运行时不允许同时占用，所以对方让本机动的关系已经包含等待清空，不另设规则。来源没有给出先后
+的，按占用互斥表达。
+
+**移除让行。** 对完整机动及相关进出车道，车身扫掠证明不接触、两条机动不合流，且没有独立控制
+要求让行时，移除来源的让行关系，并逐条记录原关系和证明。证据不足时保留关系并报告。只在路口外
+有接触的不移除；这类关系没有可用的通行段，拒绝转换。固定来源的实测范围内没有这种情况。
+
+**间隙接受参数。** 来源没有等价的固定数值，转换配置须显式选择一份具名的间隙接受参数，没有
+缺省值。未选择时，含让行义务的转换照旧拒绝。固定 LuST 选用[路权策略][right-of-way-policy]
+第 7 节的 `urban-conservative` / `urban-conservative-v1`，全网使用同一份。它是工程参考，不是
+LuST 的实测值。
+
+**工作额度。** 接触证明的工作额度按机动对分别计算，不在一次转换内共用。额度耗尽时按未能证明
+拒绝。
+
+**核对与报告。** 从制品读回的机动门、冲突区、通行段和让行关系须与计划逐个一致。报告列出：
+
+- 每道内部机动门到路口入口的距离，以及来源等候点到路口入口的距离；
+- 移除的让行关系及其证明；
+- 所用间隙接受参数的名称和版本。
+
+以上各项拒绝都使用稳定代码，并指明相关的机动。
+
+**依据。** 实测范围是跳过来源控制检查时能够转换、且只缺让行编制的 1,338 个来源组，其中在路口内
+等候的机动有 1,252 条。1,210 条有可设内部机动门的位置，到路口入口的距离中位数为 2.3 m，来源
+等候点的中位数为 5.1 m。若停在来源等候点，1,119 条会停进冲突通行段。适用车型长 4.5 m 至 7 m，
+多数等候车辆的车尾因此留在入口车道上，会挡住同车道的后车。
+
+按 5° 方向档逐来源组转换，这 1,338 组中有 1,060 组、7,061 条机动编制成功，其中在路口内等候的
+有 1,012 条。其余 278 组拒绝，原因依次是：
+
+- 112 组在门前就可能接触；
+- 68 组的通行段越过出口车道的第一个片段；
+- 61 组没有可设内部机动门的位置；
+- 28 组的出口车道停不下整车；
+- 9 组的门前停不下整车。
+
+有些接触发生在停止线之前，原因是道路在路口附近折弯：对向车道只隔约 3.3 m，长车在弯折处摆出
+车道，与尚未完全驶出路口的来车可能相碰。连同不需要编制让行的来源组，1,992 个来源组中有
+1,220 组、7,615 条机动能够转换。这是逐组结果，全城尚未合成一份制品。
+
+路口 `-16142` 的两条左转在请求矩阵中没有让行对象，内部等候点却列出了来车，按
+前后不一致拒绝，不为它单设规则。
 
 #### 固定焊接点下的机动几何恢复
 
@@ -1975,6 +2068,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-arrival-implementation]: https://github.com/illusion-tech/laneflow/issues/1658
 [lust-arrival-cuts]: #lust-arrival-cuts
 [lust-lateral-support]: #lust-lateral-support
+[lust-source-yield]: #lust-source-yield
 [lust-seam-study]: https://github.com/illusion-tech/laneflow/issues/1664
 [lane-emission-rules]: https://github.com/illusion-tech/laneflow/issues/1755#issuecomment-7749568942
 [source-shape]: #source-shape-recovery
@@ -1993,6 +2087,10 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-geometry-ruling]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7607390889
 [lust-path-ruling]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7818922529
 [lust-exclusion-ruling]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7819786948
+[lust-yield-issue]: https://github.com/illusion-tech/laneflow/issues/1830
+[lust-yield-measurement]: https://github.com/illusion-tech/laneflow/issues/1830#issuecomment-7963346536
+[waiting-conflict]: waiting-zone-conflict-right-of-way.md
+[right-of-way-policy]: traffic-runtime-right-of-way-policy.md
 [lust-geometry-census]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7600855931
 [lust-geometry-centerline]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7601703318
 [lust-geometry-borrow]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7606908651

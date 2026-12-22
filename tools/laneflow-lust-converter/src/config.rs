@@ -22,6 +22,9 @@ pub struct LustConverterConfig {
     /// 可执行模式对原失败边启用的来源几何恢复规则。
     #[serde(default)]
     pub source_shape_recovery: SourceShapeRecovery,
+    /// 可执行模式编制来源让行所用的间隙接受参数。没有缺省值，未选择时含让行义务的转换拒绝。
+    #[serde(default)]
+    pub gap_acceptance: Option<GapAcceptance>,
     /// Absolute or relative path to a LuST Scenario checkout root.
     pub source_dir: PathBuf,
     /// Directory that will receive static / report outputs.
@@ -96,6 +99,40 @@ impl SourceShapeRecovery {
 }
 
 impl std::str::FromStr for SourceShapeRecovery {
+    type Err = serde::de::value::Error;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::deserialize(serde::de::value::StrDeserializer::new(value))
+    }
+}
+
+/// 具名的间隙接受参数。来源没有等价的固定数值，须由转换配置选定。
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, Eq, PartialEq)]
+pub enum GapAcceptance {
+    /// 路权策略登记的 `urban-conservative`，工程参考值。
+    #[serde(rename = "urban-conservative-v1")]
+    UrbanConservativeV1,
+}
+
+impl GapAcceptance {
+    pub(crate) const fn parameters(
+        self,
+    ) -> crate::output::emit::junction_regeneration::GapParameters<'static> {
+        match self {
+            Self::UrbanConservativeV1 => {
+                crate::output::emit::junction_regeneration::GapParameters {
+                    name: "urban-conservative",
+                    version: "urban-conservative-v1",
+                    lead_ms: 5_000,
+                    lag_ms: 2_000,
+                    clearance_ms: 500,
+                }
+            }
+        }
+    }
+}
+
+impl std::str::FromStr for GapAcceptance {
     type Err = serde::de::value::Error;
 
     fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
@@ -248,6 +285,27 @@ mod tests {
     }
 
     #[test]
+    fn gap_acceptance_has_no_default_and_is_closed() {
+        use super::GapAcceptance::{self, UrbanConservativeV1};
+
+        let base = "source_dir = 'src'\noutput_dir = 'out'\ndelivery = 'executable'\n";
+        let parse = |tail: &str| toml::from_str::<LustConverterConfig>(&format!("{base}{tail}"));
+        assert_eq!(parse("").unwrap().gap_acceptance, None);
+        let name = "urban-conservative-v1";
+        assert_eq!(name.parse::<GapAcceptance>().unwrap(), UrbanConservativeV1);
+        assert_eq!(
+            parse(&format!("gap_acceptance = '{name}'"))
+                .unwrap()
+                .gap_acceptance,
+            Some(UrbanConservativeV1)
+        );
+        assert_eq!(UrbanConservativeV1.parameters().version, name);
+        for value in ["'urban-conservative'", "'default'", "5000", "true"] {
+            assert!(parse(&format!("gap_acceptance = {value}")).is_err());
+        }
+    }
+
+    #[test]
     fn validate_rejects_parent_dir_components_in_output_dir() {
         // #253：含 `..` 的 output_dir 让词法发布锚点与发布后的 canonical
         // 路径必然不等——合法转换会在交付完成后误报锚点漂移；validate 直接
@@ -256,6 +314,7 @@ mod tests {
             delivery: crate::config::Delivery::Diagnostic,
             direction_profile: crate::config::DirectionProfile::default(),
             source_shape_recovery: Default::default(),
+            gap_acceptance: None,
             source_dir: PathBuf::from("src"),
             output_dir: PathBuf::from("new/../out"),
             converter_commit: None,
@@ -281,6 +340,7 @@ mod tests {
                 delivery: crate::config::Delivery::Diagnostic,
                 direction_profile: crate::config::DirectionProfile::default(),
                 source_shape_recovery: Default::default(),
+                gap_acceptance: None,
                 source_dir: PathBuf::from("src"),
                 output_dir: PathBuf::from(output_dir),
                 converter_commit: None,

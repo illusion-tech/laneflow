@@ -180,8 +180,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                         make(path, fractions[lane])
                     })
                     .collect(),
-                gate_points: BTreeMap::new(),
-                yield_policy: None,
+                gap: None,
             };
             let baseline =
                 SourceWindowBaseline::collect((&traffic, &spatial), trial_source, direction)?;
@@ -193,6 +192,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 requests: &requests,
                 signals: &traffic.signals,
                 source: trial_source,
+                gap: None,
                 surveyed: None,
             };
             let (plan, baseline) =
@@ -310,6 +310,7 @@ fn fixed_lust_736_preserves_windows() {
         requests: &requests,
         signals: &traffic.signals,
         source,
+        gap: None,
         surveyed: None,
     };
     for direction in [

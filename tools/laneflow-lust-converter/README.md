@@ -88,6 +88,12 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   仍然新靠近才拒绝。两条连接的中心线近于 2.5 m、来源没有给出先后时须加占用互斥：机动受
   来源信号控制、互斥不能成立的记为 `LF-LUST-OCCUPANCY-AT-SIGNAL`，读回制品时仍没有保护的
   记为 `LF-LUST-CONNECTION-UNPROTECTED`。
+- 来源让行的编制规则见[设计][lust-source-yield]，不成立时有四个类别。`LF-LUST-INTERIOR-GATE`
+  表示在路口内等候的机动，在最早可能的接触之前没有可设内部机动门的位置。
+  `LF-LUST-GATE-STORAGE` 表示门前停不下最长的车型。`LF-LUST-CONFLICT-PASSAGE` 表示冲突通行段
+  不成立，包括在门前就可能接触、越过出口车道的第一个片段、从通行段结束处到出口车道末端
+  停不下最长的车型，以及接触只出现在路口外。`LF-LUST-SOURCE-CONTINUATION` 表示来源内部等候点
+  列出的来车与请求矩阵的让行对象不一致，或须等其清空的机动与本机动没有已发布的冲突区。
 - 形状恢复没有取得合格几何时有两个类别。`LF-LUST-RECOVERY-EXHAUSTED` 表示已取得的候选
   都没有通过核对、没有候选，或这组车道不在恢复范围内。`LF-LUST-RECOVERY-BUDGET` 表示
   候选搜索、组合试编或邻近核对用完了额度，还有组合没有试到或没有结论，不能据此断定
@@ -125,13 +131,18 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   `belowTargetTaper` 按长度从小到大列出它们。渐变段只用于进出车道方向相差不到 0.17 rad
   （约 9.7°）的机动；`turn` 把夹角小于 30° 的机动归为直行，这个分类只用于统计。转换报告里
   重新生成的连接记录同样给出 `minRadiusMm`、`weaveMillidegrees` 和 `taperLengthMm`。
-  来源控制检查不在第一处停止，一条机动可以有多类发现；有来源让行义务的机动
-  记为 `LF-LUST-SOURCE-YIELD-WITHOUT-PLAN`。请求行缺失、无法绑定或冲突关系不对称的机动
+  来源控制检查不在第一处停止，一条机动可以有多类发现；没有给出 `--gap-acceptance` 时，
+  有来源让行义务的机动记为 `LF-LUST-SOURCE-YIELD-WITHOUT-PLAN`。请求行缺失、无法绑定或冲突关系不对称的机动
   没有可用的请求证据，只记这一项，不再检查它的让行和续行。汇总给出取得连接的机动数、各类发现所涉的
   机动数，以及全部机动都取得连接、都没有发现的来源组数。这项核查只到连接规划为止，
   不发射几何，不做制品读回的交会核对。`keptWindowLanes` 是所核查机动的进出车道里，
   来源有可执行换道窗口的车道数，每条车道只计一次：连接的接点不得进入这些车道上原窗口
   的范围，这个数变大时取得连接的机动数可能变小，对照两次核查时要一并看。
+
+`--gap-acceptance urban-conservative-v1` 选定来源让行所用的间隙接受参数，含来源让行的来源组
+随之编制让行。没有缺省值，未选定时这些来源组以 `LF-LUST-SOURCE-YIELD-WITHOUT-PLAN` 拒绝。
+报告的 `gapAcceptance` 记录所选参数。跳过来源控制检查或沿用来源的路口内部车道时不编制让行，
+也没有这一项。
 
 `--skip-source-controls` 跳过来源控制检查，用来在来源控制尚不能表达时查看几何、交会
 与读回的结果。跳过后各组的制品不绑定让行，只在内存中核查，不写出。
@@ -183,26 +194,28 @@ crate 的 `target/` 下新建 `lust-population-regression-<进程号>` 目录，
 拒绝类别下的来源组数，以及整网逐条机动的核查里取得连接的机动数和各类来源控制发现所涉
 的机动数。它还核对两种取数方式一致：逐条机动都没有发现的来源组，正是逐组转换里没有被
 来源控制拒绝的来源组。`fixed_lust_connection_coverage_at_2deg` 记录默认 2° 下取得连接的
-机动数。`fixed_lust_source_junction_lane_baseline` 记录沿用来源路口几何时
+机动数。`fixed_lust_source_yield_assessment` 记录显式 5°、选定间隙接受参数时的同类数字，即
+编制来源让行后的基线。`fixed_lust_source_junction_lane_baseline` 记录沿用来源路口几何时
 车道校验的基线：偏离各阈值的车道数、最大偏离和新增重叠的车道对数。转换器改进后在同一个
 改动里更新这些数字。
 
 `fixed_lust_slices_keep_source_continuation_evidence` 核对每个来源组裁剪后重新绑定的续行
 证据与整网相同。
 
-`fixed_lust_group_assessment` 和 `fixed_lust_source_junction_lane_baseline` 各自运行整网评估，
-合计三种 5° 配置。复测转换器改动时，设置 `LUST_ASSESSMENT_OUTPUT_DIR` 可在核对基线的同时
-取得这三份报告，不必再用 `assess-groups` 重算相同的配置：
+`fixed_lust_group_assessment`、`fixed_lust_source_yield_assessment` 和
+`fixed_lust_source_junction_lane_baseline` 各自运行整网评估，合计四种 5° 配置。复测转换器改动时，设置 `LUST_ASSESSMENT_OUTPUT_DIR` 可在核对基线的同时
+取得这四份报告，不必再用 `assess-groups` 重算相同的配置：
 
 ```text
 set LUST_ASSESSMENT_OUTPUT_DIR=<输出目录的绝对路径>
-cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --test-threads 1 fixed_lust_group_assessment fixed_lust_source_junction_lane_baseline
+cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --test-threads 1 fixed_lust_group_assessment fixed_lust_source_yield_assessment fixed_lust_source_junction_lane_baseline
 ```
 
 | 报告                                         | 写出它的测试                               | 相同配置的 `assess-groups` 选项                                                     |
 | :------------------------------------------- | :----------------------------------------- | :---------------------------------------------------------------------------------- |
 | `5deg-regenerated.json`                      | `fixed_lust_group_assessment`              | `--direction-profile 5deg`                                                          |
 | `5deg-regenerated-skip-source-controls.json` | `fixed_lust_group_assessment`              | `--direction-profile 5deg --skip-source-controls`                                   |
+| `5deg-regenerated-source-yield.json`         | `fixed_lust_source_yield_assessment`       | `--direction-profile 5deg --gap-acceptance urban-conservative-v1`                   |
 | `5deg-source.json`                           | `fixed_lust_source_junction_lane_baseline` | `--direction-profile 5deg --junction-geometry source --lane-deviation-limit-mm 500` |
 
 报告与 `assess-groups` 的标准输出格式相同，在核对数字之前写出，所以基线数字变化、测试
@@ -293,6 +306,8 @@ output_dir = "E:/data/laneflow-lust-out"
 # direction_profile = "5deg"
 # 来源形状缺省按原规则恢复。原失败边没有合格候选时，可显式启用下一行。
 # source_shape_recovery = "50cm"
+# 含来源让行的可执行转换须显式选定间隙接受参数，没有缺省值。
+# gap_acceptance = "urban-conservative-v1"
 # converter_commit 可省略：记录值锚定 converter 源码 checkout 的实时 HEAD；
 # 显式给出（或设环境变量 LANEFLOW_CONVERTER_COMMIT）时仅作一致性校验，
 # 与 HEAD 不符即 fail-closed（防笔误/陈旧 SHA 混入 provenance）。
@@ -312,11 +327,19 @@ output_dir = "E:/data/laneflow-lust-out"
 相邻路幅或路口交会缺少可核对的证据时，整组拒绝该赋值。
 逐车验收时用 `--source-shape-recovery 50cm` 选择相同规则。
 
+`gap_acceptance` 只接受 `"urban-conservative-v1"`，即[路权策略][right-of-way-policy]第 7 节登记的
+同名参数。未选定时，含来源让行义务的可执行转换拒绝。选定后，转换报告的 `gapAcceptance` 给出
+参数的名称和版本；在路口内等候的机动，其重新生成的连接记录以 `interiorGate` 给出内部机动门和
+来源等候点各自到路口入口的距离；经证明不接触而移除的让行列在 `removedSourceYields`，
+`separatedOverMm` 是证明所覆盖的两侧全长。
+
 ## 许可边界
 
 上游 LuST MIT + OSM 派生 ODbL 1.0。Release 制品与 NOTICE 要求见 `real-road-workloads.md` §8。
 converter 自带 `licenses/NOTICE` 与 `licenses/ODbL-1.0.txt`；upstream `LICENSE.md` 从 pinned source 复制。
 
 [real-road-workloads]: ../../docs/design/real-road-workloads.md
+[lust-source-yield]: ../../docs/design/real-road-workloads.md#lust-source-yield
+[right-of-way-policy]: ../../docs/design/traffic-runtime-right-of-way-policy.md
 [lust-vehicle-geometry]: ../../docs/design/lust-passenger-vehicle-geometry.md
 [lust-population-v2-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1053-lust-population-v2/README.md

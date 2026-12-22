@@ -11,6 +11,9 @@ use super::junction_yield::{ConflictPassages, ConflictSide, ConflictStage};
 
 type Point = [f64; 2];
 
+/// 一条弦的全部参数范围。
+const WHOLE_CHORD: [f64; 2] = [0.0, 1.0];
+
 pub(super) struct PassageEdge<'a> {
     pub ordinal: Option<LaneEdgeOrdinal>,
     pub points: &'a [CanonicalPoint],
@@ -30,12 +33,16 @@ pub(super) struct PassagePath<'a, 'geometry> {
     pub gate_boundary: u32,
     /// 此边界之后只提供真实续行的扫掠证据，机动本身不拥有这些片段。
     pub maneuver_end_boundary: usize,
+    /// 路口内连接的首末边界，即入口车道末端和出口车道起点。
+    pub connector: [usize; 2],
     pub vehicles: &'geometry [PassageVehicle],
 }
 
 pub(super) struct PassageGeometry<'a, 'geometry> {
     pub id: &'a str,
     pub edges: &'geometry [PassageEdge<'geometry>],
+    /// 路口内连接的首末边界，即入口车道末端和出口车道起点。
+    pub connector: [usize; 2],
     pub vehicles: &'geometry [PassageVehicle],
 }
 
@@ -44,16 +51,36 @@ impl<'a, 'geometry> PassagePath<'a, 'geometry> {
         PassageGeometry {
             id: self.id,
             edges: self.edges,
+            connector: self.connector,
             vehicles: self.vehicles,
         }
     }
+
+    /// 出口车道的首个片段。
+    fn exit_ordinal(&self) -> Option<LaneEdgeOrdinal> {
+        self.edges.get(self.connector[1])?.ordinal
+    }
+}
+
+/// 两条机动的车身扫掠关系。车头已越过入口车道末端、车尾还没有到达出口车道起点的车算在
+/// 路口内。
+#[derive(Debug)]
+pub(super) enum Contact<'a> {
+    /// 至少一辆车还在路口内时可能接触。
+    InsideJunction(Box<ContactProof<'a>>),
+    /// 只有两辆车都在路口外时可能接触。
+    OutsideOnly,
+    /// 沿给出的全部车道都不接触。
+    Separated {
+        /// 两侧各自核对的全长。
+        swept_mm: [u64; 2],
+    },
 }
 
 /// 只证明可能接触的站位范围与区域。出具冲突通道前还须核验准入门。
 #[derive(Debug)]
 pub(super) struct ContactProof<'a> {
     stations: [PathStations<'a>; 2],
-    windows: [[u64; 2]; 2],
     bumpers: [BumperStations; 2],
     witnesses: [PassageWitnesses; 2],
     region: Bounds,
@@ -66,18 +93,12 @@ pub(super) struct BumperStations {
 }
 
 impl<'a> ContactProof<'a> {
-    /// 按传入路径顺序返回从各自起点累计、向外取整的保守站位范围，单位毫米。
-    pub(super) fn windows_mm(&self) -> [[u64; 2]; 2] {
-        self.windows
-    }
-
     /// 车头首次接触下界与车尾清空上界各自向外取整。两者来自独立的车身投影。
     pub(super) fn bumper_stations_mm(&self) -> [BumperStations; 2] {
         self.bumpers
     }
 
     /// 核验两侧准入时的车头均在首次可能接触之前，以同一次证明出具冲突通道。
-    /// 车尾投影仅用于端点包络和清空，门和通道入口按车头站位比较。
     fn certify(
         &self,
         stages: [&PassagePath<'a, '_>; 2],
@@ -85,20 +106,21 @@ impl<'a> ContactProof<'a> {
     ) -> Result<ConflictPassages<'a>> {
         let paths = self.stations.each_ref().map(|path| path.id);
         let [yielding, priority] = &self.stations;
-        let [left, right] = self.windows_mm();
+        let shared_exit = stages[0].exit_ordinal().is_some()
+            && stages[0].exit_ordinal() == stages[1].exit_ordinal();
         let [left_bumpers, right_bumpers] = self.bumper_stations_mm();
         Ok(ConflictPassages {
             first: yielding.side(
-                left,
                 stages[0],
+                shared_exit,
                 next_gate_boundaries[0],
                 left_bumpers,
                 &self.witnesses[0],
                 paths,
             )?,
             second: priority.side(
-                right,
                 stages[1],
+                shared_exit,
                 next_gate_boundaries[1],
                 right_bumpers,
                 &self.witnesses[1],
@@ -140,43 +162,84 @@ pub(super) fn plan_staged_conflict<'a>(
 }
 
 /// 在规范折线的逐弦恒定姿态下，用全部适用车身证明接触范围。
-pub(super) fn prove_contact<'a>(
+fn prove_contact<'a>(
     yielding: PassageGeometry<'a, '_>,
     priority: PassageGeometry<'a, '_>,
     remaining: &mut usize,
 ) -> Result<ContactProof<'a>> {
-    let id = yielding.id;
-    require_contact(id, classify_contact(yielding, priority, remaining)?)
+    let paths = [yielding.id, priority.id];
+    match classify_contact(yielding, priority, remaining)? {
+        Contact::InsideJunction(proof) => Ok(*proof),
+        Contact::OutsideOnly => Err(contact_outside(paths)),
+        Contact::Separated { .. } => Err(contact_missing(paths)),
+    }
 }
 
-/// `Ok(None)` 表示已检查全路径与全部适用车身，未发现可能接触。
-/// 无法完成证明时返回错误，包括几何证据不足和工作额度耗尽。
+pub(super) fn contact_outside([a, b]: [&str; 2]) -> Error {
+    CheckFault::ContactOutsideJunction.at(
+        [a, b],
+        format!(
+            "maneuvers {a:?} / {b:?}: contact is possible only while both vehicles are outside the junction"
+        ),
+    )
+}
+
+pub(super) fn contact_missing([a, b]: [&str; 2]) -> Error {
+    CheckFault::ContactMissing.at(
+        [a, b],
+        format!("maneuvers {a:?} / {b:?}: no contact for the source conflict relation"),
+    )
+}
+
+/// 先在至少一辆车处于路口内的范围求接触，没有时再核对全长，分出只在路口外接触和全程不接触。
+///
+/// # Errors
+/// 几何证据不足或工作额度耗尽，无法完成证明时返回错误。
 pub(super) fn classify_contact<'a>(
     a: PassageGeometry<'a, '_>,
     b: PassageGeometry<'a, '_>,
     remaining: &mut usize,
-) -> Result<Option<ContactProof<'a>>> {
-    let paths = [Prepared::new(a, remaining)?, Prepared::new(b, remaining)?];
-    prove_prepared(paths, remaining)
-}
-
-fn require_contact<'a>(id: &str, proof: Option<ContactProof<'a>>) -> Result<ContactProof<'a>> {
-    proof.ok_or_else(|| {
-        invalid(
-            CheckFault::ContactMissing,
-            id,
-            "no contact for the source yield relation",
-        )
+) -> Result<Contact<'a>> {
+    let mut work = Work {
+        remaining,
+        paths: [a.id, b.id],
+    };
+    let paths = [Prepared::new(a, &mut work)?, Prepared::new(b, &mut work)?];
+    if let Some(range) = sweep_contact(&paths, ContactScope::InsideJunction, &mut work)? {
+        return Ok(Contact::InsideJunction(Box::new(ContactProof {
+            stations: paths.map(|path| path.stations),
+            bumpers: range.bumpers,
+            witnesses: range.witnesses,
+            region: range.region,
+        })));
+    }
+    if sweep_contact(&paths, ContactScope::WholePath, &mut work)?.is_some() {
+        return Ok(Contact::OutsideOnly);
+    }
+    Ok(Contact::Separated {
+        swept_mm: paths.map(|path| path.stations.end_mm()),
     })
 }
 
-fn prove_prepared<'a>(
-    paths: [Prepared<'a>; 2],
-    remaining: &mut usize,
-) -> Result<Option<ContactProof<'a>>> {
-    let mut windows = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-    let mut bumpers = windows;
-    let mut first_contact = [None; 2];
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ContactScope {
+    /// 至少一辆车在路口内。
+    InsideJunction,
+    WholePath,
+}
+
+struct ContactRange {
+    bumpers: [BumperStations; 2],
+    witnesses: [PassageWitnesses; 2],
+    region: Bounds,
+}
+
+fn sweep_contact(
+    paths: &[Prepared<'_>; 2],
+    scope: ContactScope,
+    work: &mut Work<'_>,
+) -> Result<Option<ContactRange>> {
+    let mut bumpers = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     let mut first_front = [None; 2];
     let mut last_rear = [None; 2];
     let mut zone: Option<Bounds> = None;
@@ -184,72 +247,73 @@ fn prove_prepared<'a>(
         .bodies
         .len()
         .checked_mul(paths[1].bodies.len())
-        .ok_or_else(budget)?;
+        .ok_or_else(|| budget(&work.paths))?;
     for a in &paths[0].chords {
         for b in &paths[1].chords {
-            spend(remaining, 1)?;
-            if a.bounds.intersection(b.bounds).is_none() {
+            work.spend(1)?;
+            if scope == ContactScope::InsideJunction && !a.inside && !b.inside
+                || a.bounds.intersection(b.bounds).is_none()
+            {
                 continue;
             }
-            spend(remaining, vehicle_pairs)?;
+            work.spend(vehicle_pairs)?;
             for body_a in &paths[0].bodies {
                 let left = Sweep::new(&a.chord, body_a);
-                let left_bounds = left.bounds([0.0, 1.0]);
+                let left_bounds = left.bounds(WHOLE_CHORD);
                 for body_b in &paths[1].bodies {
                     let right = Sweep::new(&b.chord, body_b);
-                    if left_bounds.intersection(right.bounds([0.0, 1.0])).is_none() {
+                    if left_bounds
+                        .intersection(right.bounds(WHOLE_CHORD))
+                        .is_none()
+                    {
                         continue;
                     }
-                    let Some(domains) = contact_domains(left, right) else {
-                        continue;
-                    };
                     let sweeps = [left, right];
-                    for (i, sweep) in sweeps.into_iter().enumerate() {
-                        let [first, last] = domains[i];
-                        let start = sweep.chord.station(first) + sweep.body.front_mm
-                            - sweep.chord.station_pad_mm;
-                        let end = sweep.chord.station(last) - sweep.body.rear_mm
-                            + sweep.chord.station_pad_mm;
-                        // 当短小或擦边的接触投影小于车长时，也保留正长的通道。
-                        let lower = start.min(end);
-                        let reduces_window = lower < windows[i][0];
-                        let reduces_front = start < bumpers[i][0];
-                        let raises_rear = end > bumpers[i][1];
-                        if reduces_window || reduces_front || raises_rear {
-                            let witness = FirstContact {
-                                pair: [
+                    let considered = match scope {
+                        ContactScope::WholePath => [Some([WHOLE_CHORD; 2]), None],
+                        ContactScope::InsideJunction => paired_domains([
+                            paths[0].stations.inside(left),
+                            paths[1].stations.inside(right),
+                        ]),
+                    };
+                    for domains in considered
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|within| contact_domains(left, right, within))
+                    {
+                        for (i, sweep) in sweeps.into_iter().enumerate() {
+                            let [first, last] = domains[i];
+                            let start = sweep.chord.station(first) + sweep.body.front_mm
+                                - sweep.chord.station_pad_mm;
+                            let end = sweep.chord.station(last) - sweep.body.rear_mm
+                                + sweep.chord.station_pad_mm;
+                            let witness = || {
+                                [
                                     SweepWitness::new(sweeps[0], domains[0]),
                                     SweepWitness::new(sweeps[1], domains[1]),
-                                ],
-                                front_mm: start,
-                                rear_mm: end,
+                                ]
                             };
-                            if reduces_window {
-                                first_contact[i] = Some(witness);
-                                windows[i][0] = lower;
-                            }
-                            if reduces_front {
-                                first_front[i] = Some(witness);
+                            if start < bumpers[i][0] {
+                                first_front[i] = Some(witness());
                                 bumpers[i][0] = start;
                             }
-                            if raises_rear {
-                                last_rear[i] = Some(witness.pair);
+                            if end > bumpers[i][1] {
+                                last_rear[i] = Some(witness());
+                                bumpers[i][1] = end;
                             }
                         }
-                        windows[i][1] = windows[i][1].max(start.max(end));
-                        bumpers[i][1] = bumpers[i][1].max(end);
+                        let overlap = left
+                            .bounds(domains[0])
+                            .intersection(right.bounds(domains[1]))
+                            .ok_or_else(|| {
+                                invalid(
+                                    CheckFault::PassageGeometryInvalid,
+                                    paths[0].stations.id,
+                                    "contact region did not bound the projection",
+                                )
+                            })?;
+                        zone = Some(zone.map_or(overlap, |bounds| bounds.union(overlap)));
                     }
-                    let overlap = left
-                        .bounds(domains[0])
-                        .intersection(right.bounds(domains[1]))
-                        .ok_or_else(|| {
-                            invalid(
-                                CheckFault::PassageGeometryInvalid,
-                                paths[0].stations.id,
-                                "contact region did not bound the projection",
-                            )
-                        })?;
-                    zone = Some(zone.map_or(overlap, |bounds| bounds.union(overlap)));
                 }
             }
         }
@@ -257,20 +321,29 @@ fn prove_prepared<'a>(
     let Some(region) = zone else {
         return Ok(None);
     };
-    Ok(Some(ContactProof {
-        stations: paths.map(|path| path.stations),
-        windows: windows.map(|[lo, hi]| [lower_station_mm(lo), upper_station_mm(hi)]),
+    Ok(Some(ContactRange {
         bumpers: bumpers.map(|[front, rear]| BumperStations {
             first_front_mm: lower_station_mm(front),
             last_rear_mm: upper_station_mm(rear),
         }),
         witnesses: std::array::from_fn(|i| PassageWitnesses {
-            first: first_contact[i].expect("bounded contact has two station projections"),
             first_front: first_front[i].expect("bounded contact has two front projections"),
             last_rear: last_rear[i].expect("bounded contact has two rear projections"),
         }),
         region,
     }))
+}
+
+/// 至少一辆车在路口内时，两条弦上须核对的参数范围。`inside` 是各侧车辆在路口内的范围，
+/// 另一侧不受限制。
+fn paired_domains([a, b]: [Option<[f64; 2]>; 2]) -> [Option<[[f64; 2]; 2]>; 2] {
+    if a == Some(WHOLE_CHORD) || b == Some(WHOLE_CHORD) {
+        return [Some([WHOLE_CHORD; 2]), None];
+    }
+    [
+        a.map(|inside| [inside, WHOLE_CHORD]),
+        b.map(|inside| [WHOLE_CHORD, inside]),
+    ]
 }
 
 fn lower_station_mm(station: f64) -> u64 {
@@ -297,13 +370,27 @@ fn invalid(fault: CheckFault, id: &str, reason: &str) -> Error {
     fault.at([id], format!("maneuver {id:?}: {reason}"))
 }
 
-fn budget() -> Error {
-    CheckFault::PassageBudget.because("swept contact work limit reached")
+fn budget(paths: &[&str]) -> Error {
+    CheckFault::PassageBudget.at(
+        paths,
+        format!("maneuvers {paths:?}: swept contact work limit reached"),
+    )
 }
 
-fn spend(remaining: &mut usize, work: usize) -> Result<()> {
-    *remaining = remaining.checked_sub(work).ok_or_else(budget)?;
-    Ok(())
+/// 一对机动的接触证明共用的工作额度。
+struct Work<'w> {
+    remaining: &'w mut usize,
+    paths: [&'w str; 2],
+}
+
+impl Work<'_> {
+    fn spend(&mut self, work: usize) -> Result<()> {
+        *self.remaining = self
+            .remaining
+            .checked_sub(work)
+            .ok_or_else(|| budget(&self.paths))?;
+        Ok(())
+    }
 }
 
 struct Prepared<'a> {
@@ -313,16 +400,21 @@ struct Prepared<'a> {
 }
 
 impl<'a> Prepared<'a> {
-    fn new(path: PassageGeometry<'a, '_>, remaining: &mut usize) -> Result<Self> {
-        if path.edges.is_empty() || path.vehicles.is_empty() {
+    fn new(path: PassageGeometry<'a, '_>, work: &mut Work<'_>) -> Result<Self> {
+        let [entry, exit] = path.connector;
+        if path.edges.is_empty()
+            || path.vehicles.is_empty()
+            || entry >= exit
+            || exit > path.edges.len()
+        {
             return Err(invalid(
                 CheckFault::PassageInputIncomplete,
                 path.id,
                 "missing path geometry or vehicle evidence",
             ));
         }
-        spend(remaining, path.edges.len())?;
-        spend(remaining, path.vehicles.len())?;
+        work.spend(path.edges.len())?;
+        work.spend(path.vehicles.len())?;
         let mut rectangles = HashSet::with_capacity(path.vehicles.len());
         let mut bodies = Vec::new();
         for (profile, vehicle) in path.vehicles.iter().enumerate() {
@@ -342,7 +434,7 @@ impl<'a> Prepared<'a> {
         let mut total_mm = 0_u64;
         let mut previous_end: Option<CanonicalPoint> = None;
         for (edge_index, edge) in path.edges.iter().enumerate() {
-            spend(remaining, edge.points.len())?;
+            work.spend(edge.points.len())?;
             let (Some(first), Some(last), Some(finish)) = (
                 edge.points.first(),
                 edge.points.last(),
@@ -421,26 +513,37 @@ impl<'a> Prepared<'a> {
                     pose_pad_m,
                     station_pad_mm,
                 };
-                spend(remaining, bodies.len())?;
+                work.spend(bodies.len())?;
                 let bounds = bodies
                     .iter()
-                    .map(|body| Sweep::new(&chord, body).bounds([0.0, 1.0]))
+                    .map(|body| Sweep::new(&chord, body).bounds(WHOLE_CHORD))
                     .reduce(Bounds::union)
                     .expect("validated nonempty body set");
-                chords.push(SweptChord { chord, bounds });
+                chords.push(SweptChord {
+                    chord,
+                    bounds,
+                    inside: false,
+                });
                 previous_m = f64::from(segment.cumulative_end_meters);
             }
             previous_end = Some(*last);
             total_mm = total_mm
                 .checked_add(u64::from(edge.length_mm))
-                .ok_or_else(budget)?;
+                .ok_or_else(|| budget(&[path.id]))?;
             boundaries.push(total_mm);
         }
+        let stations = PathStations {
+            id: path.id,
+            boundaries,
+            connector: path.connector,
+        };
+        for swept in &mut chords {
+            swept.inside = bodies
+                .iter()
+                .any(|body| stations.inside(Sweep::new(&swept.chord, body)).is_some());
+        }
         Ok(Self {
-            stations: PathStations {
-                id: path.id,
-                boundaries,
-            },
+            stations,
             chords,
             bodies,
         })
@@ -451,13 +554,31 @@ impl<'a> Prepared<'a> {
 struct PathStations<'a> {
     id: &'a str,
     boundaries: Vec<u64>,
+    connector: [usize; 2],
 }
 
 impl<'a> PathStations<'a> {
+    fn end_mm(&self) -> u64 {
+        self.boundaries[self.boundaries.len() - 1]
+    }
+
+    /// 车辆在路口内时，参考点在这条弦上的参数范围，向外取整。
+    fn inside(&self, sweep: Sweep<'_>) -> Option<[f64; 2]> {
+        let [entry, exit] = self.connector.map(|index| self.boundaries[index] as f64);
+        let Sweep { chord, body, .. } = sweep;
+        let fraction = |station: f64| (station - chord.begin_mm) / chord.span_mm;
+        let first = fraction(entry - body.front_mm - chord.station_pad_mm).max(0.0);
+        let last = fraction(exit + body.rear_mm + chord.station_pad_mm).min(1.0);
+        (first <= last).then_some([first, last])
+    }
+
+    /// 通行段从最早可能接触时的车头位置到最晚可能接触时的车尾位置。`shared_exit` 表示两条机动
+    /// 驶入同一出口车道。
+    #[allow(clippy::too_many_arguments)]
     fn side(
         &self,
-        [start, end]: [u64; 2],
         stage: &PassagePath<'a, '_>,
+        shared_exit: bool,
         next_gate_boundary: Option<u32>,
         bumpers: BumperStations,
         witnesses: &PassageWitnesses,
@@ -470,77 +591,84 @@ impl<'a> PathStations<'a> {
                 CheckFault::PassageReachesGate,
                 self.id,
                 &format!(
-                    "first possible front contact at {} mm reaches the admission gate at {gate_mm} mm; {}; passage lower bound {start} mm at {}; latest-rear bound {} mm",
+                    "first possible front contact at {} mm reaches the admission gate at {gate_mm} mm; {}; latest-rear bound {} mm",
                     bumpers.first_front_mm,
-                    witnesses.first_front.describe_pair(paths),
-                    witnesses.first.describe(paths),
+                    describe_sweep_pair(paths, witnesses.first_front),
                     bumpers.last_rear_mm,
                 ),
             ));
         }
-        // 包络下端可能取自车尾投影。LFCA 以车头进入通道，以车尾清空通道。
-        // 仅在全部车头接触下界都在门之后时，将重叠的入口抬到门后的第一毫米。
-        let entry = start.max(gate_mm.checked_add(1).ok_or_else(budget)?);
-        if entry > bumpers.first_front_mm || end < bumpers.last_rear_mm {
-            return Err(invalid(
-                CheckFault::PassageUnbounded,
-                self.id,
-                "nonpositive or unbounded contact passage",
-            ));
-        }
-        let swept_end = self.boundaries[self.boundaries.len() - 1];
+        let swept_end = self.end_mm();
         let maneuver_end = self.boundaries[stage.maneuver_end_boundary];
         let clearance_evidence = || {
             format!(
-                "passage upper bound {end} mm; latest-rear bound {} mm from {}; swept end {swept_end} mm; maneuver end {maneuver_end} mm",
+                "latest-rear bound {} mm from {}; swept end {swept_end} mm; maneuver end {maneuver_end} mm",
                 bumpers.last_rear_mm,
                 describe_sweep_pair(paths, witnesses.last_rear)
             )
         };
-        if end >= swept_end {
-            return Err(invalid(
+        let unbounded = || {
+            invalid(
                 CheckFault::PassageUnbounded,
                 self.id,
                 &format!(
                     "nonpositive or unbounded contact passage; {}",
                     clearance_evidence()
                 ),
-            ));
+            )
+        };
+        let end = if shared_exit {
+            // 前车车尾越过出口车道起点后，两车在同一条车道上前后行驶，按跟车处理。
+            self.boundaries[stage.connector[1]]
+        } else {
+            if bumpers.last_rear_mm >= swept_end {
+                return Err(unbounded());
+            }
+            if bumpers.last_rear_mm > maneuver_end {
+                return Err(invalid(
+                    CheckFault::PassagePastExit,
+                    self.id,
+                    &format!(
+                        "yield conflict passage extends past the first published exit fragment; {}",
+                        clearance_evidence()
+                    ),
+                ));
+            }
+            // 擦边接触的行程短于车长时，最晚的车尾位置不晚于最早的车头位置。此时取 1 mm 的
+            // 通行段：车头越过它起、车尾驶离它止，仍覆盖全部可能接触的位置。
+            bumpers
+                .last_rear_mm
+                .max((bumpers.first_front_mm + 1).min(maneuver_end))
+        };
+        let entry = bumpers.first_front_mm.min(end - 1);
+        if entry <= gate_mm {
+            return Err(unbounded());
         }
-        // 接触包络上端可来自车头。出口切片只能在全程车尾上界严格早于边界时缩短。
-        if end > maneuver_end && bumpers.last_rear_mm >= maneuver_end {
+        let longest = stage
+            .vehicles
+            .iter()
+            .map(|body| u64::from(body.length_mm))
+            .max()
+            .ok_or_else(|| {
+                invalid(
+                    CheckFault::PassageInputIncomplete,
+                    self.id,
+                    "missing vehicle evidence",
+                )
+            })?;
+        // 驶过通行段的车辆须能在出口车道上完整停下，否则运行时一直不能放行。
+        if end.saturating_add(longest) > swept_end {
             return Err(invalid(
-                CheckFault::PassagePastExit,
+                CheckFault::PassageExitRoomShort,
                 self.id,
                 &format!(
-                    "yield conflict passage extends past the first published exit fragment; {}",
-                    clearance_evidence()
+                    "passage at {end} mm and up to {longest} mm of vehicle do not fit before the exit lane end at {swept_end} mm"
                 ),
-            ));
-        }
-        let end = end.min(maneuver_end);
-        if entry >= end {
-            return Err(invalid(
-                CheckFault::PassageUnbounded,
-                self.id,
-                "nonpositive or unbounded contact passage",
             ));
         }
         if let Some(next) = next_gate_boundary {
             let next = gate_boundary_index(self.id, stage.maneuver_end_boundary, next)?;
             let next_mm = self.boundaries[next];
-            let longest = stage
-                .vehicles
-                .iter()
-                .map(|body| u64::from(body.length_mm))
-                .max()
-                .ok_or_else(|| {
-                    invalid(
-                        CheckFault::PassageInputIncomplete,
-                        self.id,
-                        "missing vehicle evidence",
-                    )
-                })?;
             // 运行时用车头站位约束下一道门，先前通行段按车尾清空。
             if next <= gate || end.saturating_add(longest) > next_mm {
                 return Err(invalid(
@@ -568,7 +696,7 @@ impl<'a> PathStations<'a> {
             .partition_point(|&station| station <= distance_mm)
             - 1;
         let position_mm = distance_mm - self.boundaries[edge];
-        let index = u32::try_from(edge).map_err(|_| budget())?;
+        let index = u32::try_from(edge).map_err(|_| budget(&[self.id]))?;
         if position_mm == 0 {
             Ok(re::PathAnchorInput::edge_boundary(index))
         } else {
@@ -584,6 +712,8 @@ struct SweptChord {
     chord: Chord,
     // 取每个不同车身的现有保守区间之并，只用于排除，不参与通过判定。
     bounds: Bounds,
+    /// 有车身能在这条弦上处于路口内。
+    inside: bool,
 }
 
 struct Chord {
@@ -676,10 +806,14 @@ impl<'a> Sweep<'a> {
 }
 
 /// 分离轴在两条弦的四个局部方向上把接触条件写成线性不等式。
-/// 依次裁剪两条弦的参数方形，求可能接触集合在两轴上的闭区间投影。
-fn contact_domains(a: Sweep<'_>, b: Sweep<'_>) -> Option<[[f64; 2]; 2]> {
+/// 从 `within` 给出的参数范围起依次裁剪，求可能接触集合在两轴上的闭区间投影。
+fn contact_domains(
+    a: Sweep<'_>,
+    b: Sweep<'_>,
+    [[a0, a1], [b0, b1]]: [[f64; 2]; 2],
+) -> Option<[[f64; 2]; 2]> {
     let mut polygon = [[0.0, 0.0]; 12];
-    polygon[..4].copy_from_slice(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    polygon[..4].copy_from_slice(&[[a0, b0], [a1, b0], [a1, b1], [a0, b1]]);
     let mut len = 4;
     for axis in [
         a.chord.tangent,
@@ -732,37 +866,8 @@ fn contact_domains(a: Sweep<'_>, b: Sweep<'_>) -> Option<[[f64; 2]; 2]> {
 
 #[derive(Debug)]
 struct PassageWitnesses {
-    first: FirstContact,
-    first_front: FirstContact,
+    first_front: [SweepWitness; 2],
     last_rear: [SweepWitness; 2],
-}
-
-#[derive(Clone, Copy, Debug)]
-struct FirstContact {
-    pair: [SweepWitness; 2],
-    front_mm: f64,
-    rear_mm: f64,
-}
-
-impl FirstContact {
-    fn describe_pair(&self, paths: [&str; 2]) -> String {
-        describe_sweep_pair(paths, self.pair)
-    }
-
-    fn describe(&self, paths: [&str; 2]) -> String {
-        let bound = if self.front_mm <= self.rear_mm {
-            "front"
-        } else {
-            "rear"
-        };
-        format!(
-            "witness {}; {bound} lower projection {:.3} mm (front {:.3} mm, rear {:.3} mm before outward rounding)",
-            self.describe_pair(paths),
-            self.front_mm.min(self.rear_mm),
-            self.front_mm,
-            self.rear_mm,
-        )
-    }
 }
 
 fn describe_sweep_pair([left, right]: [&str; 2], [a, b]: [SweepWitness; 2]) -> String {
@@ -936,6 +1041,7 @@ mod tests {
             edges,
             gate_boundary: 1,
             maneuver_end_boundary: edges.len(),
+            connector: [0, edges.len()],
             vehicles: std::slice::from_ref(&CAR),
         }
     }
@@ -1079,15 +1185,16 @@ mod tests {
         let b = b.each_ref().map(FixtureEdge::view);
         let a = path("left", &a);
         let b = path("right", &b);
-        assert!(
-            classify_contact(a.geometry(), b.geometry(), &mut 64)
-                .unwrap()
-                .is_none()
-        );
+        assert!(matches!(
+            classify_contact(a.geometry(), b.geometry(), &mut 64).unwrap(),
+            Contact::Separated {
+                swept_mm: [30_000, 30_000]
+            }
+        ));
         let stopped = classify_contact(a.geometry(), b.geometry(), &mut 0).unwrap_err();
         assert_eq!(
             stopped.check_fault(),
-            Some((CheckFault::PassageBudget, vec![]))
+            Some((CheckFault::PassageBudget, vec!["left", "right"]))
         );
         let missing = PassageGeometry {
             vehicles: &[],
@@ -1116,14 +1223,11 @@ mod tests {
             &mut budget,
         )
         .unwrap();
-        let [left, right] = proof.windows_mm();
-        let [left_bumpers, right_bumpers] = proof.bumper_stations_mm();
-        assert!(left[0] < left_bumpers.first_front_mm);
-        assert!(right[0] <= right_bumpers.first_front_mm);
-        assert!(left[1] >= left_bumpers.last_rear_mm);
-        assert!(right[1] >= right_bumpers.last_rear_mm);
-        assert!((8_000..14_500).contains(&left[0]));
-        assert!((11_000..18_000).contains(&right[0]));
+        // 两条路径在各自的 15 m 和 18 m 处垂直相交，车宽 1.8 m。
+        for (bumpers, crossing) in proof.bumper_stations_mm().into_iter().zip([15_000, 18_000]) {
+            assert!((crossing - 910..crossing - 890).contains(&bumpers.first_front_mm));
+            assert!((crossing + 890..crossing + 910).contains(&bumpers.last_rear_mm));
+        }
         let error = proof
             .certify(
                 [
@@ -1151,7 +1255,6 @@ mod tests {
             error.contains("path \"through\" edge 1 chord 0 profile 0"),
             "{error}"
         );
-        assert!(error.contains("lower projection"), "{error}");
         assert!(error.contains("rear overhang"), "{error}");
 
         let mut gated_budget = 64;
@@ -1167,60 +1270,47 @@ mod tests {
     }
 
     #[test]
-    fn tail_projection_does_not_block_a_gate_before_all_front_contact() {
-        let horizontal = [
-            FixtureEdge::new([-15.0, 0.0], [-7.0, 0.0]),
-            FixtureEdge::new([-7.0, 0.0], [-1.5, 0.0]),
-            FixtureEdge::new([-1.5, 0.0], [15.0, 0.0]),
-        ];
+    fn a_passage_does_not_depend_on_where_the_lanes_are_cut() {
         let vertical = [
             FixtureEdge::new([0.0, -18.0], [0.0, -7.0]),
             FixtureEdge::new([0.0, -7.0], [0.0, 15.0]),
         ];
-        let a = horizontal.each_ref().map(FixtureEdge::view);
         let b = vertical.each_ref().map(FixtureEdge::view);
-        let proof = prove_contact(
-            path("left", &a).geometry(),
-            path("through", &b).geometry(),
-            &mut 64,
-        )
-        .unwrap();
-        let [hull, _] = proof.windows_mm();
-        let [bumpers, _] = proof.bumper_stations_mm();
-        let gate = 13_500;
-        assert!(hull[0] < gate && gate < bumpers.first_front_mm);
-        assert!(hull[1] >= bumpers.last_rear_mm);
-
-        let earlier = proof
-            .certify([&path("left", &a), &path("through", &b)], [None; 2])
-            .unwrap();
-        assert_eq!(
-            earlier.first.entry,
-            re::PathAnchorInput::interior(1, (hull[0] - 8_000) as f64 / 1_000.0).unwrap()
-        );
-        let clipped = proof
-            .certify(
-                [
-                    &PassagePath {
-                        gate_boundary: 2,
-                        ..path("left", &a)
-                    },
-                    &path("through", &b),
-                ],
-                [None; 2],
+        // 同一条直线，后一种切成 0.5 m 一段。
+        let run = |cuts: &[f32]| {
+            let edges: Vec<_> = cuts
+                .windows(2)
+                .map(|cut| FixtureEdge::new([cut[0], 0.0], [cut[1], 0.0]))
+                .collect();
+            let a: Vec<_> = edges.iter().map(FixtureEdge::view).collect();
+            let conflict = plan_conflict(path("left", &a), path("through", &b), &mut 4_096)
+                .expect("contact after both gates");
+            let station = |anchor| match anchor {
+                re::PathAnchorInput::Interior {
+                    path_edge_index,
+                    progress_meters,
+                } => 15.0 + f64::from(cuts[path_edge_index as usize]) + progress_meters,
+                other => panic!("expected an interior anchor, got {other:?}"),
+            };
+            (
+                [conflict.first.entry, conflict.first.exit].map(station),
+                conflict.second,
             )
-            .unwrap();
-        assert_eq!(
-            clipped.first.entry,
-            re::PathAnchorInput::interior(2, 0.001).unwrap()
-        );
-        assert_eq!(clipped.first.exit, earlier.first.exit);
-        assert_eq!(clipped.second, earlier.second);
-        assert_eq!(clipped.region, earlier.region);
+        };
+        let (whole, through) = run(&[-15.0, -7.0, 15.0]);
+        let fine: Vec<_> = std::iter::once(-15.0)
+            .chain((-14..=30).map(|step| step as f32 * 0.5))
+            .collect();
+        let (pieces, through_pieces) = run(&fine);
+        for (whole, piece) in whole.into_iter().zip(pieces) {
+            assert!((whole - piece).abs() < 0.005, "{whole} / {piece}");
+        }
+        assert!((14.09..14.11).contains(&whole[0]) && (15.89..15.91).contains(&whole[1]));
+        assert_eq!(through.stage.path, through_pieces.stage.path);
     }
 
     #[test]
-    fn exit_fragment_can_end_before_the_front_hull_only_after_rear_clearance() {
+    fn a_grazing_passage_covers_the_contact_and_stays_in_the_exit_fragment() {
         // 两条近乎平行的路径仅在折角附近擦边。接触站位沿车道的区间短于车身。
         let straight = [
             FixtureEdge::new([-20., 0.], [-7., 0.]),
@@ -1243,11 +1333,9 @@ mod tests {
             let through = path("priority", &priority);
             let proof = prove_contact(bounded.geometry(), through.geometry(), &mut 128).unwrap();
             let cut_station = u64::from(yielding[0].length_mm) + u64::from(yielding[1].length_mm);
-            assert!(proof.windows_mm()[0][1] > cut_station);
-            assert_eq!(
-                proof.bumper_stations_mm()[0].last_rear_mm < cut_station,
-                clear
-            );
+            let bumpers = proof.bumper_stations_mm()[0];
+            assert!(bumpers.last_rear_mm < bumpers.first_front_mm);
+            assert_eq!(bumpers.last_rear_mm < cut_station, clear);
 
             let result = plan_conflict(
                 PassagePath {
@@ -1258,17 +1346,29 @@ mod tests {
                 &mut 128,
             );
             if clear {
-                let full = proof
-                    .certify(
-                        [&path("left", &yielding), &path("through", &priority)],
-                        [None; 2],
-                    )
-                    .unwrap();
-                let clipped = result.unwrap();
-                assert_eq!(clipped.first.entry, full.first.entry);
-                assert_eq!(clipped.first.exit, re::PathAnchorInput::edge_boundary(2));
-                assert_eq!(clipped.second, full.second);
-                assert_eq!(clipped.region, full.region);
+                let first = result.unwrap().first;
+                let station = |anchor| match anchor {
+                    re::PathAnchorInput::EdgeBoundary { boundary_index } => yielding
+                        [..boundary_index as usize]
+                        .iter()
+                        .map(|edge| u64::from(edge.length_mm))
+                        .sum(),
+                    re::PathAnchorInput::Interior {
+                        path_edge_index,
+                        progress_meters,
+                    } => {
+                        yielding[..path_edge_index as usize]
+                            .iter()
+                            .map(|edge| u64::from(edge.length_mm))
+                            .sum::<u64>()
+                            + (progress_meters * 1_000.0).round() as u64
+                    }
+                    other => panic!("unexpected anchor {other:?}"),
+                };
+                let (entry, exit): (u64, u64) = (station(first.entry), station(first.exit));
+                assert_eq!(exit, entry + 1);
+                assert!(entry <= bumpers.first_front_mm && exit >= bumpers.last_rear_mm);
+                assert!(exit <= cut_station);
             } else {
                 assert_eq!(
                     result.unwrap_err().check_fault().map(|(fault, _)| fault),
@@ -1287,7 +1387,7 @@ mod tests {
         let error = crossing_at_gate(-7.0, &mut 22).unwrap_err();
         assert_eq!(
             error.check_fault(),
-            Some((CheckFault::PassageBudget, vec![])),
+            Some((CheckFault::PassageBudget, vec!["left", "through"])),
             "{error}"
         );
     }

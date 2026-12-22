@@ -30,8 +30,8 @@ use crate::{
         emit::{
             LaneCuts, compile_with_arrivals,
             junction_regeneration::{
-                FullJunctionSource, JunctionSplice, JunctionTrial, JunctionTrialSource,
-                ReadbackLanes, compile_full_network,
+                FullJunctionSource, GapParameters, JunctionSplice, JunctionTrial,
+                JunctionTrialSource, ReadbackLanes, compile_full_network,
             },
         },
         geom::ReportSource,
@@ -51,6 +51,8 @@ pub struct TopologyConvertOptions {
     /// 整个编制修订使用的编译器几何方向档。
     pub direction_profile: laneflow_compiler::GeometryDirectionProfile,
     pub source_shape_recovery: crate::config::SourceShapeRecovery,
+    /// 全网路口重新生成时，来源让行采用的间隙接受参数。
+    pub gap_acceptance: Option<crate::config::GapAcceptance>,
     /// When true, require pinned LuST `<location>` lexical anchors.
     pub require_lust_location_anchors: bool,
     /// When true, require exactly 10,592 filtered DUE candidates before taking 10k.
@@ -72,6 +74,7 @@ impl Default for TopologyConvertOptions {
         Self {
             direction_profile: crate::config::DirectionProfile::default().compiler_profile(),
             source_shape_recovery: crate::config::SourceShapeRecovery::default(),
+            gap_acceptance: None,
             require_lust_location_anchors: false,
             require_lust_population_count: false,
             emit_infeasibility_report: false,
@@ -86,6 +89,7 @@ impl Default for TopologyConvertOptions {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaticConversionArtifacts {
     pub(crate) source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
+    pub(crate) gap_acceptance: Option<crate::config::GapAcceptance>,
     pub(crate) vehicle_geometry_derivation_id: Option<&'static str>,
     /// Topology artifacts（诊断清单或编译产物）。
     pub topology: TopologyArtifacts,
@@ -226,6 +230,9 @@ fn convert_static_with_plan(
         source_shape_recovery: options
             .source_shape_recovery
             .enabled(options.emit_infeasibility_report),
+        gap_acceptance: options
+            .gap_acceptance
+            .filter(|_| options.regenerate_junction_geometry),
         vehicle_geometry_derivation_id: routes_toml.as_ref().and(vehicle_profiles.derivation_id),
         population_record_count: population.len(),
         population_ordinals: population
@@ -409,9 +416,16 @@ pub(crate) fn survey_maneuvers(
             pinned_layout: source.report_source.is_verified(),
             source_controls: options.source_controls,
         },
+        gap: gap_parameters(options),
         surveyed: None,
     }
     .survey(options.direction_profile, (&traffic, &spatial), groups)
+}
+
+fn gap_parameters(options: &TopologyConvertOptions) -> Option<GapParameters<'static>> {
+    options
+        .gap_acceptance
+        .map(crate::config::GapAcceptance::parameters)
 }
 
 fn require_location_anchors(network: &SumoNetwork, options: &TopologyConvertOptions) -> Result<()> {
@@ -788,6 +802,7 @@ fn convert_network_packages_inner(
             requests,
             signals: &traffic.signals,
             source,
+            gap: gap_parameters(options),
             surveyed,
         };
         // 读回发现有连接新靠近外部车道时，按该车道在制品中的中心线重选连接。
@@ -1791,7 +1806,7 @@ mod policy_gate_tests {
         profiles: &[VehicleProfile],
     ) {
         use crate::convert::arrival::DestinationRoad;
-        use crate::output::emit::junction_regeneration::TrialYield;
+        use crate::output::emit::junction_regeneration::GapParameters;
 
         let programs = crate::sumo::parse_tll_static_xml(
             r#"<additional><tlLogic id="K" type="static" programID="0" offset="0">
@@ -1799,7 +1814,7 @@ mod policy_gate_tests {
               </tlLogic></additional>"#,
         )
         .unwrap();
-        for (length, expected_ok) in [(4.5, false), (5.504, false), (5.505, true), (7.0, true)] {
+        for (length, expected_ok) in [(4.0, false), (4.18, false), (4.19, true), (7.0, true)] {
             let y = 1.805 + 0.006 * length;
             let following = format!(
                 r#"
@@ -1844,7 +1859,7 @@ mod policy_gate_tests {
                 .collect(),
                 positions: vec![505, 12_500],
             };
-            let (artifact, _, cuts, splice) = convert_network_packages_inner(
+            let converted = convert_network_packages_inner(
                 &source,
                 &programs,
                 profiles,
@@ -1856,7 +1871,8 @@ mod policy_gate_tests {
                     Box::new(JunctionTrial {
                         junctions: &["sumo:J", "sumo:K"],
                         gate_points: Default::default(),
-                        yield_policy: Some(TrialYield {
+                        yield_policy: Some(GapParameters {
+                            name: "trial",
                             version: "shared-road-storage-fixture",
                             lead_ms: 5_000,
                             lag_ms: 2_000,
@@ -1870,8 +1886,24 @@ mod policy_gate_tests {
                         replacements: Vec::new(),
                     }),
                 ),
-            )
-            .unwrap_or_else(|error| panic!("mixed LFCA for E {length}m: {error}"));
+            );
+            if !expected_ok {
+                // 两道灯控门之间放不下驶过通行段的车辆，转换时就拒绝。
+                let Err(error) = converted else {
+                    panic!("the next gate caps available storage");
+                };
+                assert_eq!(
+                    error.check_fault(),
+                    Some((
+                        crate::CheckFault::PassageExitRoomShort,
+                        vec![binding("W", "E").as_str()]
+                    )),
+                    "{error}"
+                );
+                continue;
+            }
+            let (artifact, _, cuts, splice) =
+                converted.unwrap_or_else(|error| panic!("mixed LFCA for E {length}m: {error}"));
             let revision = compiled::checked_revision(&artifact.network_lfca).unwrap();
             let routes =
                 compiled::Network::new_with_splice(&revision, &source, &cuts, splice.as_ref())
@@ -1885,17 +1917,9 @@ mod policy_gate_tests {
                 source_file_ordinal: 0,
                 source_vehicle_ordinal: 0,
             };
-            let route = routes.expand_record(&record, 12_500);
-            if expected_ok {
-                route.expect("a farther next gate provides storage");
-            } else {
-                let error = route.expect_err("the next gate caps available storage");
-                assert_eq!(
-                    error.check_fault().map(|(fault, _)| fault),
-                    Some(crate::CheckFault::NextGateBeforeClearance),
-                    "{error}"
-                );
-            }
+            routes
+                .expand_record(&record, 12_500)
+                .expect("a farther next gate provides storage");
         }
     }
 
@@ -1923,7 +1947,7 @@ mod policy_gate_tests {
     fn check_occupancy_conflict(fixture: ConflictGateFixture) {
         use crate::audit::world::install;
         use crate::output::emit::junction_regeneration::{
-            JunctionReplacement, JunctionStation, TrialYield,
+            GapParameters, JunctionReplacement, JunctionStation,
         };
         use laneflow_compiler::RigidTwoAxleGeometryInput;
         use laneflow_runtime::{
@@ -2026,7 +2050,8 @@ mod policy_gate_tests {
                 JunctionTrial {
                     junctions: &["sumo:J"],
                     gate_points,
-                    yield_policy: Some(TrialYield {
+                    yield_policy: Some(GapParameters {
+                        name: "trial",
                         version: "fixture-v1",
                         lead_ms: 5_000,
                         lag_ms: 2_000,
@@ -2267,7 +2292,7 @@ mod policy_gate_tests {
     #[test]
     fn source_yield_policy_is_compiled_from_published_passages() {
         use crate::output::emit::junction_regeneration::{
-            JunctionReplacement, JunctionStation, TrialYield,
+            GapParameters, JunctionReplacement, JunctionStation,
         };
         use laneflow_compiler::RigidTwoAxleGeometryInput;
         use laneflow_static_contract::EntityKind;
@@ -2341,7 +2366,8 @@ mod policy_gate_tests {
             JunctionTrial {
                 junctions: &["sumo:J"],
                 gate_points: [(west.clone(), 1)].into_iter().collect(),
-                yield_policy: Some(TrialYield {
+                yield_policy: Some(GapParameters {
+                    name: "trial",
                     version: "fixture-v1",
                     lead_ms: 5_000,
                     lag_ms: 2_000,
@@ -2498,7 +2524,8 @@ mod policy_gate_tests {
             let trial = JunctionTrial {
                 junctions: &["sumo:J"],
                 gate_points: Default::default(),
-                yield_policy: Some(TrialYield {
+                yield_policy: Some(GapParameters {
+                    name: "trial",
                     version: "fixture-v1",
                     lead_ms: 5_000,
                     lag_ms: 2_000,
@@ -2550,10 +2577,14 @@ mod policy_gate_tests {
                             .unwrap();
                         let mut edges = path.edges().to_vec();
                         if id == "sumo:W_0" {
-                            assert_eq!(
+                            // 擦边接触只在折角附近，车尾驶离它时还在路口内的连接上。
+                            assert!(matches!(
                                 stream.passages()[0].exit(),
-                                ConflictPathAnchor::EdgeBoundary(path.edges().len() as u32)
-                            );
+                                ConflictPathAnchor::Interior {
+                                    path_edge_index: 1,
+                                    ..
+                                }
+                            ));
                             edges.extend(
                                 cuts.lane("sumo:E_0").iter().skip(1).map(|cut| {
                                     compiled::edge_ordinal(&revision, &cut.key).unwrap()
@@ -2620,7 +2651,8 @@ mod policy_gate_tests {
                 let trial = JunctionTrial {
                     junctions: &["sumo:J"],
                     gate_points: Default::default(),
-                    yield_policy: Some(TrialYield {
+                    yield_policy: Some(GapParameters {
+                        name: "trial",
                         version: "fixture-v1",
                         lead_ms: 5_000,
                         lag_ms: 2_000,
@@ -2692,7 +2724,8 @@ mod policy_gate_tests {
                 let trial = JunctionTrial {
                     junctions: &["sumo:J"],
                     gate_points: Default::default(),
-                    yield_policy: Some(TrialYield {
+                    yield_policy: Some(GapParameters {
+                        name: "trial",
                         version: "fixture-v1",
                         lead_ms: 5_000,
                         lag_ms: 2_000,
@@ -2777,7 +2810,8 @@ mod policy_gate_tests {
                     junctions: &["sumo:J", "sumo:K"],
                     replacements: Vec::new(),
                     gate_points: Default::default(),
-                    yield_policy: Some(TrialYield {
+                    yield_policy: Some(GapParameters {
+                        name: "trial",
                         version: "two-junction-fixture-v1",
                         lead_ms: 5_000,
                         lag_ms: 2_000,
@@ -2871,7 +2905,8 @@ mod policy_gate_tests {
                 junctions: &["sumo:J", "sumo:K"],
                 replacements: Vec::new(),
                 gate_points: Default::default(),
-                yield_policy: Some(TrialYield {
+                yield_policy: Some(GapParameters {
+                    name: "trial",
                     version: "two-junction-fixture-v1",
                     lead_ms: 5_000,
                     lag_ms: 2_000,

@@ -1,6 +1,8 @@
 //! 全网重生成的来源资格、完整使用方和接点规划。
 
 pub(crate) mod maneuver_survey;
+#[cfg(test)]
+mod source_yield_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,8 +13,9 @@ use crate::{
     Error, ModelFault, Result,
     output::{
         emit::junction_regeneration::{
-            FullJunctionRegeneration, JunctionReplacement, JunctionTrialSource, ReadbackLanes,
-            SourceWindowBaseline, overlapping_attachments, qualify_full_network_source,
+            FullJunctionRegeneration, GapParameters, JunctionReplacement, JunctionTrialSource,
+            ReadbackLanes, SourceWindowBaseline, overlapping_attachments,
+            qualify_full_network_source,
         },
         model::{Signals, SpatialPackage, TrafficPackage},
     },
@@ -34,6 +37,8 @@ pub(crate) struct NetworkRegenerationSource<'a> {
     pub requests: &'a RequestBindings,
     pub signals: &'a Signals,
     pub source: JunctionTrialSource<'a>,
+    /// 来源让行采用的间隙接受参数。没有选定时，含让行义务的网络不能转换。
+    pub gap: Option<GapParameters<'static>>,
     /// 规划时可以取用的整网核查结果。
     pub surveyed: Option<&'a SurveyedPlans>,
 }
@@ -44,7 +49,7 @@ impl NetworkRegenerationSource<'_> {
         direction: GeometryDirectionProfile,
         original: (&'a TrafficPackage, &SpatialPackage),
         readback: &ReadbackLanes,
-    ) -> Result<(FullJunctionRegeneration<'static>, SourceWindowBaseline<'a>)> {
+    ) -> Result<(FullJunctionRegeneration, SourceWindowBaseline<'a>)> {
         let scope = self.scope()?;
         let obligations = qualify_full_network_source(
             &self.topology.maneuver_paths,
@@ -60,9 +65,9 @@ impl NetworkRegenerationSource<'_> {
             self.topology.maneuver_paths.len(), scope.owners.len(),
         ))
         })?;
-        if !obligations.is_empty() {
+        if !obligations.is_empty() && self.gap.is_none() {
             return Err(ModelFault::YieldObligationsWithoutPlan.because(format!(
-                "whole-network regeneration has {} source yield obligations without a qualified network gate and gap plan; first: {:?}",
+                "whole-network regeneration has {} source yield obligations and no selected gap acceptance parameters; first: {:?}",
                 obligations.len(),
                 obligations[0],
             ))
@@ -112,8 +117,7 @@ impl NetworkRegenerationSource<'_> {
         Ok((
             FullJunctionRegeneration {
                 replacements: plans.into_iter().flatten().collect(),
-                gate_points: BTreeMap::new(),
-                yield_policy: None,
+                gap: self.gap,
             },
             baseline,
         ))

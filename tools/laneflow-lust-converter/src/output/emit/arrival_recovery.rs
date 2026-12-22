@@ -302,10 +302,10 @@ pub(super) fn compile(
             arrivals,
         )
     };
-    // 让行通道使用首次读回的几何和切片，发布轮不得重新选线。
+    // 冲突通行段使用首次读回的几何和到达切点，以后各次编译不得重新选线。
     if geometry
         .regeneration
-        .is_some_and(|plan| plan.yield_policy.is_some())
+        .is_some_and(|plan| plan.arrivals_selected)
     {
         return run(selected);
     }

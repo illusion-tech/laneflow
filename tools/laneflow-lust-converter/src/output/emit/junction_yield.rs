@@ -12,7 +12,6 @@ pub(super) const YIELD_POLICY_KEY: &str = "sumo-unsignalized-yield";
 const EVIDENCE_KEY: &str = "source-response";
 const PROTECTED_PHASE_EVIDENCE_KEY: &str = "source-protected-phase";
 const OCCUPANCY_EVIDENCE_KEY: &str = "source-occupancy";
-const GAP_KEY: &str = "unsignalized";
 
 pub(super) struct YieldPath<'a> {
     pub(super) source_id: &'a str,
@@ -55,12 +54,14 @@ pub(super) struct JunctionConflict<'a> {
     pub(super) relation: ConflictRelation,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct YieldGap<'a> {
-    pub(super) version: &'a str,
-    pub(super) minimum_lead_gap_ms: u64,
-    pub(super) minimum_lag_gap_ms: u64,
-    pub(super) clearance_buffer_ms: u64,
+/// 一份具名的间隙接受参数。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GapParameters<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) version: &'a str,
+    pub(crate) lead_ms: u64,
+    pub(crate) lag_ms: u64,
+    pub(crate) clearance_ms: u64,
 }
 
 struct Stream<'a> {
@@ -148,7 +149,7 @@ pub(super) fn add_junction_yield(
     frame: &str,
     paths: &[YieldPath<'_>],
     conflicts: &[JunctionConflict<'_>],
-    gap: Option<YieldGap<'_>>,
+    gap: Option<GapParameters<'_>>,
 ) -> Result<()> {
     let mut streams = collect_streams(paths)?;
     let mut sorted: Vec<_> = conflicts.iter().collect();
@@ -356,26 +357,28 @@ fn assign_priorities<'a>(streams: &mut BTreeMap<ConflictStage<'a>, Stream<'a>>) 
 
 fn build_policy(
     streams: &BTreeMap<ConflictStage<'_>, Stream<'_>>,
-    gap: Option<YieldGap<'_>>,
+    gap: Option<GapParameters<'_>>,
 ) -> Result<re::RightOfWayPolicySetInput> {
     let directed = streams.values().any(|stream| !stream.targets.is_empty());
-    let gap_profiles = if directed {
-        let gap = gap.ok_or_else(|| {
-            invalid(
-                ModelFault::SourceYieldUnqualified,
-                "directed yield requires a gap profile",
+    let gap = gap.filter(|_| directed);
+    if directed && gap.is_none() {
+        return Err(invalid(
+            ModelFault::SourceYieldUnqualified,
+            "directed yield requires a gap profile",
+        ));
+    }
+    let gap_profiles = gap
+        .map(|gap| {
+            re::PolicyGapProfileInput::try_new(
+                gap.name,
+                gap.version,
+                gap.lead_ms,
+                gap.lag_ms,
+                gap.clearance_ms,
             )
-        })?;
-        vec![re::PolicyGapProfileInput::try_new(
-            GAP_KEY,
-            gap.version,
-            gap.minimum_lead_gap_ms,
-            gap.minimum_lag_gap_ms,
-            gap.clearance_buffer_ms,
-        )?]
-    } else {
-        Vec::new()
-    };
+        })
+        .into_iter()
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut gate_rules = Vec::with_capacity(streams.len());
     let mut stream_rules = Vec::new();
     for stream in streams.values() {
@@ -414,7 +417,8 @@ fn build_policy(
                 None,
                 stream.priority,
                 targets,
-                (!stream.targets.is_empty()).then(|| GAP_KEY.to_owned()),
+                gap.filter(|_| !stream.targets.is_empty())
+                    .map(|gap| gap.name.to_owned()),
                 evidence,
             )?);
         }
@@ -448,6 +452,19 @@ fn build_policy(
     )?)
 }
 
+/// 制品里来源让行策略的标识。
+#[cfg(test)]
+pub(crate) fn published_policy_id() -> laneflow_static_contract::RightOfWayPolicySetId {
+    laneflow_static_contract::RightOfWayPolicySetId::from_untyped(
+        laneflow_compiler::derive_canonical_stable_id_v1(
+            laneflow_static_contract::EntityKind::RightOfWayPolicySet,
+            super::LUST_NAMESPACE,
+            YIELD_POLICY_KEY,
+        )
+        .expect("canonical SUMO right-of-way policy id"),
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn assert_runtime_yield(
     revision: &std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
@@ -470,12 +487,11 @@ pub(crate) fn assert_runtime_yield_with_profiles(
     [yielding_profile, priority_profile]: [laneflow_static_contract::VehicleProfileOrdinal; 2],
 ) {
     use crate::audit::world::install;
-    use laneflow_compiler::derive_canonical_stable_id_v1;
     use laneflow_runtime::{
         ConflictDecisionOutcome, ConflictNoGrantReason, PolicyPin, RouteRegisterInput, TickInput,
         VehicleSpawnInput, VehicleStatus, WorldConfigInput, WorldPolicySelection,
     };
-    use laneflow_static_contract::{EntityKind, ParticipantStreamOrdinal, RightOfWayPolicySetId};
+    use laneflow_static_contract::{EntityKind, ParticipantStreamOrdinal};
     use laneflow_static_network::ConflictPathAnchor;
 
     let traffic = revision.traffic();
@@ -549,14 +565,7 @@ pub(crate) fn assert_runtime_yield_with_profiles(
     );
     let foe_gate = foe_stations[gate_transition(foe_passage.admission_gate()) + 1];
     let foe_exit = anchor_at(foe_passage.exit(), &foe_stations);
-    let policy = RightOfWayPolicySetId::from_untyped(
-        derive_canonical_stable_id_v1(
-            EntityKind::RightOfWayPolicySet,
-            super::LUST_NAMESPACE,
-            YIELD_POLICY_KEY,
-        )
-        .expect("canonical SUMO right-of-way policy id"),
-    );
+    let policy = published_policy_id();
     let locate = |stations: &[u32], front: u32| {
         let index = stations.partition_point(|&boundary| boundary <= front) - 1;
         (index as u32, front - stations[index])

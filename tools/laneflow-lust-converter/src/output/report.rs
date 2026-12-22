@@ -56,6 +56,33 @@ pub(crate) struct RegeneratedManeuver {
     /// 而这里省略，只表示取样没有采到越出，不表示没有越出。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) nominal_width_excursion: Option<Excursion>,
+    /// 在路口内等候让行的机动所设的内部机动门。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) interior_gate: Option<InteriorGate>,
+    /// 来源要求让行、经证明不接触而移除的关系。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) removed_source_yields: Vec<RemovedSourceYield>,
+}
+
+/// 一道内部机动门的位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InteriorGate {
+    /// 门到路口入口，即已发布的入口车道末端的距离。
+    pub(super) distance_mm: u32,
+    /// 来源内部等候点到来源入口车道末端的距离。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_waiting_point_mm: Option<u32>,
+}
+
+/// 一条移除的来源让行，以及不接触的证明范围。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemovedSourceYield {
+    /// 来源要求让行的对方机动。
+    pub(super) yield_to: String,
+    /// 全部适用车型的车身沿本机动和对方都不接触的长度，各从进口车道起点到出口车道末端。
+    pub(super) separated_over_mm: [u64; 2],
 }
 
 /// 一条连接中心线的转弯缓急，在规划的点列上计算。
@@ -234,6 +261,7 @@ pub(super) struct BridgeReadback {
 /// Inputs used to build a conversion report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConversionReportInput {
+    pub(super) gap_acceptance: Option<crate::config::GapAcceptance>,
     pub(super) source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     pub(super) vehicle_geometry_derivation_id: Option<&'static str>,
     pub(super) geometry_recovery: BTreeMap<String, RecoveredEdge>,
@@ -279,6 +307,9 @@ pub struct ConversionReportInput {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConversionReport<'a> {
+    /// 来源让行采用的间隙接受参数。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gap_acceptance: Option<ReportGapAcceptance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_shape_recovery: Option<crate::config::SourceShapeRecovery>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -292,6 +323,13 @@ struct ConversionReport<'a> {
     population: ReportPopulation,
     warning_boundaries: ReportWarnings,
     digests: ReportDigests,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportGapAcceptance {
+    name: &'static str,
+    version: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -395,6 +433,7 @@ pub(crate) fn build_static_report(
     let counts = &artifacts.topology.counts;
     build_conversion_report(&ConversionReportInput {
         source_shape_recovery: artifacts.source_shape_recovery,
+        gap_acceptance: artifacts.gap_acceptance,
         vehicle_geometry_derivation_id: artifacts.vehicle_geometry_derivation_id,
         geometry_recovery: artifacts.topology.geometry_recovery.clone(),
         junction_regeneration: artifacts.topology.junction_regeneration.clone(),
@@ -437,6 +476,13 @@ pub(crate) fn build_static_report(
 pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>> {
     let report = ConversionReport {
         source_shape_recovery: input.source_shape_recovery,
+        gap_acceptance: input.gap_acceptance.map(|selected| {
+            let parameters = selected.parameters();
+            ReportGapAcceptance {
+                name: parameters.name,
+                version: parameters.version,
+            }
+        }),
         geometry_recovery: &input.geometry_recovery,
         junction_regeneration: &input.junction_regeneration,
         format_version: "0.3",
@@ -535,6 +581,7 @@ mod tests {
         let report = build_conversion_report(&ConversionReportInput {
             vehicle_geometry_derivation_id: None,
             source_shape_recovery: None,
+            gap_acceptance: Some(crate::config::GapAcceptance::UrbanConservativeV1),
             geometry_recovery: Default::default(),
             junction_regeneration: Default::default(),
             external_edge_count: 3,
@@ -581,6 +628,10 @@ mod tests {
         assert_eq!(json["formatVersion"], "0.3");
         assert!(json.get("geometryRecovery").is_none());
         assert_eq!(
+            json["gapAcceptance"],
+            serde_json::json!({"name": "urban-conservative", "version": "urban-conservative-v1"})
+        );
+        assert_eq!(
             json["population"]["derivationId"],
             "LF-REAL-LUST-POPULATION-v2"
         );
@@ -593,6 +644,7 @@ mod tests {
         let again = build_conversion_report(&ConversionReportInput {
             vehicle_geometry_derivation_id: None,
             source_shape_recovery: None,
+            gap_acceptance: Some(crate::config::GapAcceptance::UrbanConservativeV1),
             geometry_recovery: Default::default(),
             junction_regeneration: Default::default(),
             external_edge_count: 3,

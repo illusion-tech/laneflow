@@ -25,8 +25,10 @@ pub enum RejectionCode {
     SourceYieldAtSignal,
     /// 来源让行义务没有门位与间隙方案。
     SourceYieldWithoutPlan,
-    /// 内部续行的进入、来车与占用证据不能用现有的门表达。
+    /// 内部续行的进入、来车与占用证据前后不一致，或不能用机动门和冲突区表达。
     SourceContinuation,
+    /// 在路口内等候的机动，连接内部没有可设内部机动门的位置。
+    InteriorGate,
     /// 有机动没有取得满足几何资格的连接。
     ConnectionMissing,
     /// 留在可用路面内的连接都来回拐得过多。
@@ -110,6 +112,7 @@ impl RejectionCode {
             Self::SourceYieldAtSignal => "LF-LUST-SOURCE-YIELD-AT-SIGNAL",
             Self::SourceYieldWithoutPlan => "LF-LUST-SOURCE-YIELD-WITHOUT-PLAN",
             Self::SourceContinuation => "LF-LUST-SOURCE-CONTINUATION",
+            Self::InteriorGate => "LF-LUST-INTERIOR-GATE",
             Self::ConnectionMissing => "LF-LUST-CONNECTION-MISSING",
             Self::ConnectionWeave => "LF-LUST-CONNECTION-WEAVE",
             Self::ConnectionNearLane => "LF-LUST-CONNECTION-NEAR-LANE",
@@ -201,6 +204,7 @@ mod tests {
             RejectionCode::SourceYieldAtSignal,
             RejectionCode::SourceYieldWithoutPlan,
             RejectionCode::SourceContinuation,
+            RejectionCode::InteriorGate,
             RejectionCode::ConnectionMissing,
             RejectionCode::ConnectionWeave,
             RejectionCode::ConnectionNearLane,
