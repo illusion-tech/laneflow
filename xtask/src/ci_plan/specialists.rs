@@ -75,6 +75,9 @@ impl Selection {
         let lint_result = outcome(*evidence_clippy);
         let workspace_result = outcome(workspace_packages != workspace_tests::EMPTY);
         let tests_result = outcome(*evidence_tests);
+        // 回执里的包清单与默认测试一步回报的覆盖清单同一写法：完整范围是全部默认
+        // 测试包的固定顺序清单。
+        let receipt_packages = workspace_tests::covered_packages(workspace_packages);
         format!(
             "urban_evidence={urban_evidence}\n\
              corridor_smoke={corridor_smoke}\n\
@@ -86,7 +89,7 @@ impl Selection {
              evidence_clippy={evidence_clippy}\n\
              evidence_tests={evidence_tests}\n\
              workspace_packages={workspace_packages}\n\
-             rust_receipt=success/rust/{lint_result}/{workspace_result}/{tests_result}/{workspace_packages}\n",
+             rust_receipt=success/rust/{lint_result}/{workspace_result}/{tests_result}/{receipt_packages}\n",
         )
     }
 }
@@ -174,12 +177,39 @@ mod tests {
         );
         let (full, _) = report(Ok(plan("Cargo.lock")));
         assert_eq!(full, Selection::full());
+        // 完整范围的回执写全部默认测试包的固定顺序清单，环境变量仍是 `*`。
+        assert!(full.outputs().contains(&format!(
+            "workspace_packages=*\nrust_receipt=success/rust/success/success/success/{}\n",
+            workspace_tests::covered_packages("*")
+        )));
 
         let (leaf, _) = report(Ok(plan("tools/laneflow-synth-harness/src/main.rs")));
         assert_eq!(leaf.workspace_packages, "laneflow-synth-harness");
         assert!(leaf.outputs().contains(
             "rust_receipt=success/rust/skipped/success/skipped/laneflow-synth-harness\n"
         ));
+
+        // 受影响的包不论按什么顺序算出来，清单都是分组的固定顺序。
+        let (shared, _) = report(Ok(plan("crates/laneflow-format/src/lib.rs")));
+        let names: Vec<String> = shared
+            .workspace_packages
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        assert!(names.contains(&"laneflow-format".to_owned()), "{names:?}");
+        let mut reversed = names.clone();
+        reversed.reverse();
+        assert_eq!(
+            workspace_tests::scope(false, &reversed).unwrap(),
+            shared.workspace_packages
+        );
+        let outcome = |selected| if selected { "success" } else { "skipped" };
+        assert!(shared.outputs().contains(&format!(
+            "rust_receipt=success/rust/{lint}/success/{tests}/{packages}\n",
+            lint = outcome(shared.evidence_clippy),
+            tests = outcome(shared.evidence_tests),
+            packages = shared.workspace_packages
+        )));
 
         let mut incomplete = plan("README.md");
         incomplete
@@ -207,7 +237,10 @@ mod tests {
                 "evidence_clippy=true",
                 "evidence_tests=true",
                 "workspace_packages=*",
-                "rust_receipt=success/rust/success/success/success/*",
+                &format!(
+                    "rust_receipt=success/rust/success/success/success/{}",
+                    workspace_tests::covered_packages("*")
+                ),
             ]
         );
     }
