@@ -7,8 +7,10 @@
 //! 以及检出的 workflow 里默认测试步骤的命令。回执沿用第一批：经 Actions 查证合并组
 //! 那次运行后从它的日志取 [`SuccessReceipt`]，再由 [`judge_declared`] 比较。
 //!
-//! 影子不门禁：默认检查照常执行默认测试，本命令只出报告。结论写进步骤 summary，另往
+//! 影子不门禁：默认测试照常执行，本命令只出报告。结论写进步骤 summary，另往
 //! job 日志写一行 `workspace-test-reuse prejudge=…`，事后影子把它并排写进自己的报告。
+//! 默认测试按组拆分后（#1464）本判定不适用，与事后影子一样：认出分组 job 就在
+//! 找合并组、构建测试之前结束，见 [`reuse::split_run`]。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -325,6 +327,13 @@ fn prejudge_inner(
     let main = reuse::main_run(github, run_id, attempt)?;
     confirm_this_run(probes, &main, run_id, attempt)?;
     details.push(format!("- 提交 `{}`。", main.head_sha));
+    // 默认测试已按组拆分时不适用：在找合并组、构建测试之前结束。
+    let split = reuse::split_run(github, &main)?;
+    if !split.is_empty() {
+        let names = split.iter().map(String::as_str).collect::<Vec<_>>();
+        details.push(reuse::noting_split(&names));
+        return Ok(Compared::NotApplicable(reuse::SPLIT_NOTICE));
+    }
     let receipt = reuse::source_receipt(github, &main, details)?;
     facts.source = Some((receipt.source.run_id, receipt.source.run_attempt));
     let (expected, notes) = expected(probes, &main, github.repository)?;
@@ -594,7 +603,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::super::workspace_test_reuse::tests::{
-        CANDIDATES, Canned, GROUP_LOG, LOG, REPOSITORY, Responses, SHA, responses,
+        CANDIDATES, Canned, GROUP_JOBS, GROUP_LOG, LOG, MAIN_JOBS, REPOSITORY, Responses, SHA,
+        responses, split_main_jobs,
     };
     use super::super::workspace_test_reuse::{Outcome, State};
     use super::*;
@@ -800,6 +810,43 @@ jobs:
                 skipped: Some(91),
                 prejudge: None,
             }
+        );
+    }
+
+    #[test]
+    fn prejudge_reports_not_applicable_when_the_default_tests_are_split_into_groups() {
+        // 在取证据之前结束：除了确认自己所在的运行，什么命令都不跑、什么文件都不读。
+        let mut local = this_round();
+        local.outputs.clear();
+        local
+            .outputs
+            .insert(key("git", &["rev-parse", "HEAD"]), format!("{SHA}\n"));
+        local.files.clear();
+        let mut split = responses();
+        split.insert(MAIN_JOBS.to_owned(), split_main_jobs(false));
+        // 也不找合并组、不读它的 job 与日志。
+        for unread in [CANDIDATES, GROUP_JOBS, GROUP_LOG] {
+            split.remove(unread);
+        }
+        let (outcome, details) = prejudged(&local, &split);
+        assert_eq!(outcome.decision, Ok(reuse::SPLIT_NOTICE));
+        assert_eq!(outcome.state, State::NotApplicable(reuse::SPLIT_NOTICE));
+        assert_eq!(outcome.facts, Facts::default());
+        assert_eq!(
+            details,
+            [
+                format!("- 提交 `{SHA}`。"),
+                "- 默认测试由分组 job 承担：Rust default tests (runtime)、Rust default tests (converter)、\
+                 Rust default tests (compiler)、Rust default tests (rest)。"
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(
+            reuse::conclusion_line("prejudge", &outcome),
+            format!(
+                "workspace-test-reuse prejudge=not_applicable reason=\"{}\"",
+                reuse::SPLIT_NOTICE
+            )
         );
     }
 

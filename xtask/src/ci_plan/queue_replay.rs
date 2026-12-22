@@ -85,15 +85,22 @@ enum Scope {
 }
 
 /// 回放覆盖的任务：计划任务表里的每一个，连同 ci.yml 里承载它的 job 与步骤，
-/// 以及候选计划的执行范围能不能按包裁剪。
+/// 以及候选计划的执行范围能不能按包裁剪。默认测试按组拆成了几个并行的 job
+/// （#1464），任务在每个 job 里都执行到才算执行到。
 struct ReplayTask {
     name: &'static str,
-    job: &'static str,
+    jobs: &'static [&'static str],
     steps: &'static [&'static str],
     scope: Scope,
 }
 
-const DEFAULTS: &str = "Rust default checks";
+/// 默认测试的四个分组 job，顺序与 xtask 的分组表一致。
+const TEST_GROUPS: &[&str] = &[
+    "Rust default tests (runtime)",
+    "Rust default tests (converter)",
+    "Rust default tests (compiler)",
+    "Rust default tests (rest)",
+];
 const LINTS: &str = "Rust lint checks";
 const FEATURES: &str = "Rust feature checks";
 const EVIDENCE: &str = "Evidence fixture tests";
@@ -104,67 +111,67 @@ const WIRE: &str = "Wire toolchain audit";
 const REPLAY_TASKS: &[ReplayTask] = &[
     ReplayTask {
         name: "clippy-default",
-        job: LINTS,
+        jobs: &[LINTS],
         steps: &["Check clippy lints", "Check clippy lints with all features"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "clippy-execution-evidence",
-        job: FEATURES,
+        jobs: &[FEATURES],
         steps: &["Check execution evidence lints"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "test-default",
-        job: DEFAULTS,
+        jobs: TEST_GROUPS,
         steps: &["Run workspace tests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "test-execution-evidence",
-        job: FEATURES,
+        jobs: &[FEATURES],
         steps: &["Run execution evidence tests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "clippy-motion-trace",
-        job: FEATURES,
+        jobs: &[FEATURES],
         steps: &["Check motion trace lints"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "test-motion-trace",
-        job: FEATURES,
+        jobs: &[FEATURES],
         steps: &["Run motion trace tests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "test-doctest",
-        job: LINTS,
+        jobs: &[LINTS],
         steps: &["Run workspace doctests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "compile-bevy-examples",
-        job: LINTS,
+        jobs: &[LINTS],
         steps: &["Check Bevy native example lints"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "test-urban-evidence",
-        job: EVIDENCE,
+        jobs: &[EVIDENCE],
         steps: &["Run evidence and generator tests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "test-corridor-smoke",
-        job: EVIDENCE,
+        jobs: &[EVIDENCE],
         steps: &["Run corridor fixture smoke tests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "placement-fixtures",
-        job: PLACEMENT,
+        jobs: &[PLACEMENT],
         steps: &[
             "Check placement fixture lints",
             "Run placement fixture tests",
@@ -173,13 +180,13 @@ const REPLAY_TASKS: &[ReplayTask] = &[
     },
     ReplayTask {
         name: "test-urban-adapter",
-        job: URBAN,
+        jobs: &[URBAN],
         steps: &["Run urban Adapter harness tests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "wire-audit",
-        job: WIRE,
+        jobs: &[WIRE],
         steps: &["Check wire toolchain audit", "Check runtime architecture"],
         scope: Scope::WholeWorkspace,
     },
@@ -685,10 +692,144 @@ impl Current {
 }
 
 fn task_current(observed: &Observed, task: &ReplayTask) -> Current {
-    let state = job_state(observed, task.job);
+    // 任务由几个并行的 job 分摊时，逐个 job 得出结论再合成一个。
+    let shared = task.jobs.len() > 1;
+    let mut combined: Option<Current> = None;
+    for job in task.jobs {
+        let current = job_current(observed, job, task.steps);
+        let current = if shared {
+            attributed(job, current)
+        } else {
+            current
+        };
+        combined = Some(match combined {
+            None => current,
+            Some(previous) => merge(previous, current),
+        });
+    }
+    combined.unwrap_or_else(|| Current::Unknown("任务没有承载的 job".to_owned()))
+}
+
+/// 把一个 job 的结论写成带着 job 名的：分摊到几个 job 的任务里，出事的步骤与
+/// 比不了的原因都要说得出是哪个 job。
+fn attributed(job: &str, current: Current) -> Current {
+    let names = |steps: &[String]| {
+        steps
+            .iter()
+            .map(|step| format!("{job} 的 {step}"))
+            .collect()
+    };
+    match current {
+        Current::Failed {
+            steps,
+            not_run,
+            skipped,
+        } => Current::Failed {
+            steps: names(&steps),
+            not_run: names(&not_run),
+            skipped: names(&skipped),
+        },
+        Current::Cancelled {
+            steps,
+            not_run,
+            skipped,
+        } => Current::Cancelled {
+            steps: names(&steps),
+            not_run: names(&not_run),
+            skipped: names(&skipped),
+        },
+        Current::Partial { ran, skipped } => Current::Partial {
+            ran: names(&ran),
+            skipped: names(&skipped),
+        },
+        Current::NotRun(reason) => Current::NotRun(format!("{job}：{reason}")),
+        Current::Unknown(reason) => Current::Unknown(format!("{job}：{reason}")),
+        other => other,
+    }
+}
+
+/// 合并分摊同一个任务的几个 job 的结论：有一个确认不了或出事，整体就是那样；都没
+/// 出事时，没执行到、部分执行优先于跳过与执行成功，跳过与执行成功同时出现算确认
+/// 不了，其余随大流。两边是同一类时把两边的说法都留下，不只报第一个 job 的。
+fn merge(left: Current, right: Current) -> Current {
+    match (&left, &right) {
+        (Current::Unknown(_), _) => left,
+        (_, Current::Unknown(_)) => right,
+        _ if left.broke() && right.broke() => broke_together(&left, &right),
+        _ if left.broke() => left,
+        _ if right.broke() => right,
+        (Current::NotRun(first), Current::NotRun(second)) => {
+            Current::NotRun(format!("{first}；{second}"))
+        }
+        (Current::NotRun(_), _) => left,
+        (_, Current::NotRun(_)) => right,
+        (
+            Current::Partial { ran, skipped },
+            Current::Partial {
+                ran: more_ran,
+                skipped: more_skipped,
+            },
+        ) => Current::Partial {
+            ran: ran.iter().chain(more_ran).cloned().collect(),
+            skipped: skipped.iter().chain(more_skipped).cloned().collect(),
+        },
+        (Current::Partial { .. }, _) => left,
+        (_, Current::Partial { .. }) => right,
+        (Current::Executed, Current::GateSkipped { .. })
+        | (Current::GateSkipped { .. }, Current::Executed) => {
+            Current::Unknown("分摊到几个 job 的任务有的执行了、有的被跳过，确认不了范围".to_owned())
+        }
+        (Current::GateSkipped { whole_job: true }, _)
+        | (_, Current::GateSkipped { whole_job: true }) => Current::GateSkipped { whole_job: true },
+        (Current::GateSkipped { whole_job: false }, _) => Current::GateSkipped { whole_job: false },
+        (Current::Executed, Current::Executed) => Current::Executed,
+        _ => Current::Unknown("分摊到几个 job 的任务结论对不上".to_owned()),
+    }
+}
+
+/// 两边都出事：步骤、没执行到与被跳过的并在一起。有一边是失败就算失败，两边都被
+/// 取消才算取消。
+fn broke_together(left: &Current, right: &Current) -> Current {
+    // 只有出事的结论会送到这里；其余形状没有步骤可并。
+    fn lists(current: &Current) -> (&[String], &[String], &[String]) {
+        match current {
+            Current::Failed {
+                steps,
+                not_run,
+                skipped,
+            }
+            | Current::Cancelled {
+                steps,
+                not_run,
+                skipped,
+            } => (steps, not_run, skipped),
+            _ => (&[], &[], &[]),
+        }
+    }
+    let (steps, not_run, skipped) = lists(left);
+    let (more_steps, more_not_run, more_skipped) = lists(right);
+    let together =
+        |ours: &[String], theirs: &[String]| ours.iter().chain(theirs).cloned().collect::<Vec<_>>();
+    if matches!(left, Current::Failed { .. }) || matches!(right, Current::Failed { .. }) {
+        Current::Failed {
+            steps: together(steps, more_steps),
+            not_run: together(not_run, more_not_run),
+            skipped: together(skipped, more_skipped),
+        }
+    } else {
+        Current::Cancelled {
+            steps: together(steps, more_steps),
+            not_run: together(not_run, more_not_run),
+            skipped: together(skipped, more_skipped),
+        }
+    }
+}
+
+fn job_current(observed: &Observed, task_job: &str, task_steps: &[&str]) -> Current {
+    let state = job_state(observed, task_job);
     // 整个 job 没被选中时没有步骤可读，只看 job 的结论与路径检测。
     if let Ok(JobState::Skipped) = state {
-        let listed = find_job(observed, task.job).map(|found| found.steps.len());
+        let listed = find_job(observed, task_job).map(|found| found.steps.len());
         return match (listed, path_detection_succeeded(observed)) {
             (Ok(0), true) => Current::GateSkipped { whole_job: true },
             (Ok(0), false) => Current::Unknown(
@@ -697,8 +838,8 @@ fn task_current(observed: &Observed, task: &ReplayTask) -> Current {
             _ => Current::Unknown("job 被跳过，却列出了步骤，确认不了".to_owned()),
         };
     }
-    let placed = placed_steps(observed, task.job, task.steps);
-    let broke_at = find_job(observed, task.job)
+    let placed = placed_steps(observed, task_job, task_steps);
+    let broke_at = find_job(observed, task_job)
         .map(|found| break_at(&found.steps))
         .unwrap_or_default();
     match (state, placed) {
@@ -1398,8 +1539,9 @@ mod tests {
         lines[start..end].join("\n")
     }
 
-    /// job 自己的 `if:`（不是步骤的）：从 `    if:` 行起到下一个 job 级键为止。
-    fn job_condition(block: &str) -> String {
+    /// job 自己的 `if:`（不是步骤的）：从 `    if:` 行起到下一个 job 级键为止。写成别名
+    /// （`if: *名字`）时取锚点那一段，读出来与字面写的同一个条件一样。
+    fn job_condition(ci: &str, block: &str) -> String {
         let lines: Vec<&str> = block.lines().collect();
         let start = lines
             .iter()
@@ -1409,7 +1551,53 @@ mod tests {
             .iter()
             .position(|line| line.starts_with("    ") && !line.starts_with("     "))
             .map_or(lines.len(), |offset| start + 1 + offset);
-        lines[start..end].join("\n")
+        let own = lines[start..end].join("\n");
+        // 别名要占满整个值：`if: *名字`，后面没有别的。
+        let alias = own
+            .lines()
+            .next()
+            .and_then(|first| first.trim_start().strip_prefix("if: *"))
+            .filter(|alias| !alias.is_empty() && !alias.contains(char::is_whitespace));
+        let Some(alias) = alias else {
+            return without_anchor(&own);
+        };
+        let lines: Vec<&str> = ci.lines().collect();
+        let anchor = format!("&{alias}");
+        let at = lines
+            .iter()
+            .position(|line| line.split_whitespace().any(|word| word == anchor))
+            .unwrap_or_else(|| panic!("ci.yml 里没有锚点 {alias}"));
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let end = lines[at + 1..]
+            .iter()
+            .position(|line| indent(line) <= indent(lines[at]))
+            .map_or(lines.len(), |offset| at + 1 + offset);
+        without_anchor(&lines[at..end].join("\n"))
+    }
+
+    /// 条件的第一行带着锚点名（`if: &名字 >-`）时摘掉它，定义锚点的 job 与引用它的
+    /// job 读出来一样。
+    fn without_anchor(condition: &str) -> String {
+        const HEAD: &str = "if: &";
+        let (first, rest) = condition
+            .split_once('\n')
+            .map_or((condition, None), |(first, rest)| (first, Some(rest)));
+        let Some(at) = first.find(HEAD) else {
+            return condition.to_owned();
+        };
+        let name = at + HEAD.len();
+        let Some(name_end) = first[name..].find(char::is_whitespace) else {
+            return condition.to_owned();
+        };
+        let first = format!(
+            "{}{}",
+            &first[..at + "if: ".len()],
+            first[name + name_end..].trim_start()
+        );
+        match rest {
+            Some(rest) => format!("{first}\n{rest}"),
+            None => first,
+        }
     }
 
     /// job 级条件里路径检测与 PR 计划之外还读了什么。只剩逻辑运算符与括号
@@ -1531,13 +1719,15 @@ mod tests {
     fn all_successful() -> Observed {
         let mut jobs: BTreeMap<&str, Vec<ObservedStep>> = BTreeMap::new();
         for task in REPLAY_TASKS {
-            let steps = jobs.entry(task.job).or_default();
-            for step in task.steps {
-                if !steps.iter().any(|found| found.name == *step) {
-                    steps.push(ObservedStep {
-                        name: (*step).to_owned(),
-                        conclusion: Some("success".to_owned()),
-                    });
+            for job in task.jobs {
+                let steps = jobs.entry(job).or_default();
+                for step in task.steps {
+                    if !steps.iter().any(|found| found.name == *step) {
+                        steps.push(ObservedStep {
+                            name: (*step).to_owned(),
+                            conclusion: Some("success".to_owned()),
+                        });
+                    }
                 }
             }
         }
@@ -1709,6 +1899,29 @@ mod tests {
         parse_observed(&jobs_json(jobs), &run()).expect("合法的 job 清单")
     }
 
+    /// 默认测试四个分组 job 的条目，结论都是成功。步骤取现行 ci.yml 的顺序：准备、
+    /// 测试、统计，然后收尾；`marker` 是「Skip heavy Rust checks for non-Rust paths」
+    /// 那一步，只有 rest 组有，排在统计之后。
+    fn group_jobs(
+        mut steps: Vec<(&'static str, &'static str)>,
+        marker: (&'static str, &'static str),
+    ) -> Vec<JobSpec<'static>> {
+        steps.pop().expect("最后一步是收尾");
+        TEST_GROUPS
+            .iter()
+            .enumerate()
+            .map(|(index, &job)| {
+                let mut own = steps.clone();
+                if index + 1 == TEST_GROUPS.len() {
+                    own.push(marker);
+                }
+                own.push(("Complete job", "success"));
+                let steps: &[StepSpec<'static>] = own.leak();
+                (job, "success", steps)
+            })
+            .collect()
+    }
+
     /// 专项 job（证据、placement、urban）的形状。`setup` 是准备步骤的结论
     /// （Rust 路径下成功，非 Rust 下被跳过），`steps` 是它自己的重活步骤，
     /// `marker` 是「Skip … for non-Rust paths」那一步的名字与结论，`verify` 是
@@ -1755,16 +1968,18 @@ mod tests {
                 ("Complete job", "success"),
             ])
             .collect();
-        let defaults: Vec<(&str, &str)> = [("Set up job", "success")]
-            .into_iter()
-            .chain(SKIPPED.iter().copied())
-            .chain([
-                ("Run workspace tests", "skipped"),
-                ("Show sccache statistics", "skipped"),
-                ("Skip heavy Rust checks for non-Rust paths", "success"),
-                ("Complete job", "success"),
-            ])
-            .collect();
+        let groups = group_jobs(
+            [("Set up job", "success")]
+                .into_iter()
+                .chain(SKIPPED.iter().copied())
+                .chain([
+                    ("Run workspace tests", "skipped"),
+                    ("Show sccache statistics", "skipped"),
+                    ("Complete job", "success"),
+                ])
+                .collect(),
+            ("Skip heavy Rust checks for non-Rust paths", "success"),
+        );
         let evidence = specialist(
             "skipped",
             &[
@@ -1794,7 +2009,7 @@ mod tests {
             ("Skip urban harness tests for non-Rust paths", "success"),
             "Verify planned urban steps",
         );
-        observed(&[
+        let mut all: Vec<JobSpec<'_>> = vec![
             (
                 CHANGES,
                 "success",
@@ -1805,7 +2020,6 @@ mod tests {
                     ("Complete job", "success"),
                 ],
             ),
-            (DEFAULTS, "success", &defaults),
             (LINTS, "success", &lints),
             (FEATURES, "skipped", &[]),
             (EVIDENCE, "success", &evidence),
@@ -1827,7 +2041,9 @@ mod tests {
                     ("Complete job", "success"),
                 ],
             ),
-        ])
+        ];
+        all.extend(groups);
+        observed(&all)
     }
 
     /// 合并组运行 45953789580 的形状，按静态检查分到独立 job 之后的写法：lint job
@@ -1855,16 +2071,18 @@ mod tests {
                 ("Complete job", "success"),
             ])
             .collect();
-        let defaults: Vec<(&str, &str)> = READY
-            .iter()
-            .copied()
-            .chain([
-                ("Run workspace tests", "success"),
-                ("Show sccache statistics", "success"),
-                ("Skip heavy Rust checks for non-Rust paths", "skipped"),
-                ("Complete job", "success"),
-            ])
-            .collect();
+        let groups = group_jobs(
+            READY
+                .iter()
+                .copied()
+                .chain([
+                    ("Run workspace tests", "success"),
+                    ("Show sccache statistics", "success"),
+                    ("Complete job", "success"),
+                ])
+                .collect(),
+            ("Skip heavy Rust checks for non-Rust paths", "skipped"),
+        );
         let features: Vec<(&str, &str)> = READY
             .iter()
             .copied()
@@ -1907,7 +2125,7 @@ mod tests {
             ("Skip urban harness tests for non-Rust paths", "skipped"),
             "Verify planned urban steps",
         );
-        observed(&[
+        let mut all: Vec<JobSpec<'_>> = vec![
             (
                 CHANGES,
                 "success",
@@ -1918,7 +2136,6 @@ mod tests {
                     ("Complete job", "success"),
                 ],
             ),
-            (DEFAULTS, "success", &defaults),
             (LINTS, "failure", &lints),
             (FEATURES, "failure", &features),
             (EVIDENCE, "success", &evidence),
@@ -1940,7 +2157,9 @@ mod tests {
                     ("Complete job", "success"),
                 ],
             ),
-        ])
+        ];
+        all.extend(groups);
+        observed(&all)
     }
 
     /// 全特性 Clippy 失败的运行：在 Clippy 失败的那次运行上，让 Clippy 与 doctest
@@ -1998,13 +2217,14 @@ mod tests {
         assert_eq!(replay_names, task_names, "回放任务与计划任务一一对应");
         let ci = read(CI_WORKFLOW);
         for task in REPLAY_TASKS {
-            let steps = step_names(&ci, &job_block(&ci, task.job));
-            for step in task.steps {
-                assert!(
-                    steps.iter().any(|found| found == step),
-                    "{} 里没有步骤 {step}",
-                    task.job
-                );
+            for job in task.jobs {
+                let steps = step_names(&ci, &job_block(&ci, job));
+                for step in task.steps {
+                    assert!(
+                        steps.iter().any(|found| found == step),
+                        "{job} 里没有步骤 {step}"
+                    );
+                }
             }
         }
         for (job, step, _class, observed_here) in OTHER_CHECKS {
@@ -2105,8 +2325,12 @@ mod tests {
         // 整个重活 job 被跳过算路径门的决定，前提是 job 自己的条件在合并组上
         // 只读路径检测（PR 计划只在 PR 上有结果）。
         let ci = read(CI_WORKFLOW);
-        for job in [DEFAULTS, LINTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WIRE] {
-            let rest = beyond_path_detection(&job_condition(&job_block(&ci, job)));
+        let heavy = TEST_GROUPS
+            .iter()
+            .copied()
+            .chain([LINTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WIRE]);
+        for job in heavy {
+            let rest = beyond_path_detection(&job_condition(&ci, &job_block(&ci, job)));
             assert!(rest.is_empty(), "{job} 的条件还读了别的：{rest}");
         }
         // 拒绝用例：读到路径检测与 PR 计划之外的东西，就剩下来。
@@ -2127,6 +2351,38 @@ mod tests {
         ] {
             assert!(beyond_path_detection(condition).is_empty(), "{condition}");
         }
+        // 别名写的条件按锚点那一段读，与字面写的同一个条件得出同样的结论。
+        let aliased = "\
+  anchor:
+    name: Anchor
+    if: &shared-condition >-
+      ${{ !cancelled() &&
+          (github.event_name != 'pull_request' || needs.pr-plan.result == 'success') }}
+  alias:
+    name: Alias
+    if: *shared-condition
+  last:
+    name: Last
+";
+        let resolved = job_condition(aliased, &job_block(aliased, "Alias"));
+        assert_eq!(
+            resolved,
+            "    if: >-\n      ${{ !cancelled() &&\n          (github.event_name != 'pull_request' || needs.pr-plan.result == 'success') }}"
+        );
+        assert!(beyond_path_detection(&resolved).is_empty());
+        // 拒绝用例：锚点里读了别的东西，经别名引用的 job 同样剩下来。
+        let reading_more =
+            aliased.replace("!cancelled() &&", "!cancelled() && vars.SKIP == 'true' &&");
+        let resolved = job_condition(&reading_more, &job_block(&reading_more, "Alias"));
+        assert_eq!(beyond_path_detection(&resolved), "vars.SKIP");
+    }
+
+    #[test]
+    #[should_panic(expected = "ci.yml 里没有锚点")]
+    fn a_condition_alias_without_an_anchor_is_not_read_as_empty() {
+        let dangling = "  a:\n    name: A\n    if: *nowhere\n";
+        let resolved = job_condition(dangling, &job_block(dangling, "A"));
+        assert!(beyond_path_detection(&resolved).is_empty());
     }
 
     #[test]
@@ -2287,19 +2543,22 @@ mod tests {
                 .iter()
                 .find(|definition| definition.name == task.name)
                 .expect("回放任务都在计划任务表里");
-            let block = job_block(&ci, task.job);
-            let commands: Vec<String> = task
-                .steps
-                .iter()
-                .map(|step| step_run(&block, step))
-                .collect();
-            let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
-            assert_eq!(
-                scope_error(task.scope, definition.note, &commands),
-                None,
-                "{}",
-                task.name
-            );
+            // 分摊到几个 job 的任务：每个 job 里那一步的命令都要与登记对得上。
+            for job in task.jobs {
+                let block = job_block(&ci, job);
+                let commands: Vec<String> = task
+                    .steps
+                    .iter()
+                    .map(|step| step_run(&block, step))
+                    .collect();
+                let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+                assert_eq!(
+                    scope_error(task.scope, definition.note, &commands),
+                    None,
+                    "{}（{job}）",
+                    task.name
+                );
+            }
         }
         // 只有 Wire 审计登记为扫描整个 workspace；默认测试的命令今天就把选中的
         // 包传进去，按包的任务登记为按包裁剪。
@@ -2309,8 +2568,10 @@ mod tests {
             .map(|task| task.name)
             .collect();
         assert_eq!(whole, ["wire-audit"]);
-        let defaults = job_block(&ci, DEFAULTS);
-        assert!(step_run(&defaults, "Run workspace tests").contains("\"$WORKSPACE_PACKAGES\""));
+        for job in TEST_GROUPS {
+            let defaults = job_block(&ci, job);
+            assert!(step_run(&defaults, "Run workspace tests").contains("\"$WORKSPACE_PACKAGES\""));
+        }
         // 拒绝用例：登记与两处证据对不上的三种情形；同形的通过用例在前面。
         let cases = [
             (
@@ -2368,7 +2629,7 @@ mod tests {
         let in_features = |name: &str| {
             REPLAY_TASKS
                 .iter()
-                .any(|task| task.name == name && task.job == FEATURES)
+                .any(|task| task.name == name && task.jobs == [FEATURES])
         };
         // 候选回退全量：现行被路径门跳过而候选要选，逐项都是现行漏跑。
         let rows = replay(
@@ -2858,12 +3119,191 @@ mod tests {
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
     }
 
+    /// 默认测试任务分摊在四个分组 job 上：整个任务的结论由四个 job 合成，出事的步骤
+    /// 与确认不了的原因都说得出是哪个 job，一个 job 的说法不被别的 job 盖住。
+    #[test]
+    fn a_task_shared_by_several_jobs_says_which_job_did_what() {
+        let task = REPLAY_TASKS
+            .iter()
+            .find(|task| task.name == "test-default")
+            .expect("回放任务里有默认测试");
+        let step: &'static str = "Run workspace tests";
+        let of = |job: &str| format!("{job} 的 {step}");
+        let broke = |outcome: &str, jobs: &[&str]| {
+            let steps = jobs.iter().map(|job| of(job)).collect();
+            let (not_run, skipped) = (Vec::new(), Vec::new());
+            if outcome == "failure" {
+                Current::Failed {
+                    steps,
+                    not_run,
+                    skipped,
+                }
+            } else {
+                Current::Cancelled {
+                    steps,
+                    not_run,
+                    skipped,
+                }
+            }
+        };
+        let without = |job: &str, observation: &mut Observed| {
+            observation.jobs.retain(|found| found.name != job);
+        };
+
+        // 四组都成功才算执行成功。
+        assert_eq!(task_current(&all_successful(), task), Current::Executed);
+
+        // 两组各自失败：两边的步骤都留下，不只报第一个 job 的。
+        let mut observation = all_successful();
+        for job in [TEST_GROUPS[0], TEST_GROUPS[2]] {
+            set_step(&mut observation, job, step, "failure");
+        }
+        assert_eq!(
+            task_current(&observation, task),
+            broke("failure", &[TEST_GROUPS[0], TEST_GROUPS[2]])
+        );
+        // 一组失败、一组被取消：失败不被取消盖住。
+        let mut observation = all_successful();
+        set_step(&mut observation, TEST_GROUPS[0], step, "failure");
+        set_step(&mut observation, TEST_GROUPS[1], step, "cancelled");
+        assert_eq!(
+            task_current(&observation, task),
+            broke("failure", &[TEST_GROUPS[0], TEST_GROUPS[1]])
+        );
+        // 两组都被取消才是取消。
+        let mut observation = all_successful();
+        for job in [TEST_GROUPS[1], TEST_GROUPS[3]] {
+            set_step(&mut observation, job, step, "cancelled");
+        }
+        assert_eq!(
+            task_current(&observation, task),
+            broke("cancelled", &[TEST_GROUPS[1], TEST_GROUPS[3]])
+        );
+
+        // job 清单里缺一组：确认不了，原因带着 job 名，其余三组的成功不把它算成执行成功。
+        let mut observation = all_successful();
+        without(TEST_GROUPS[3], &mut observation);
+        assert_eq!(
+            task_current(&observation, task),
+            Current::Unknown(format!(
+                "{}：本次运行没有「{}」job",
+                TEST_GROUPS[3], TEST_GROUPS[3]
+            ))
+        );
+
+        // 一组的测试步骤被跳过、其余三组执行成功：范围确认不了。
+        let mut observation = all_successful();
+        set_step(&mut observation, TEST_GROUPS[1], step, "skipped");
+        assert_eq!(
+            task_current(&observation, task),
+            Current::Unknown(
+                "分摊到几个 job 的任务有的执行了、有的被跳过，确认不了范围".to_owned()
+            )
+        );
+        // 四组都跳过：任务被路径门跳过。
+        assert_eq!(
+            task_current(&non_rust_run(), task),
+            Current::GateSkipped { whole_job: false }
+        );
+
+        // 一组在准备阶段出事，测试步骤没执行到：任务没执行到，说得出是哪一组。
+        let fell_over = [("Set up Rust toolchain", "failure"), (step, "skipped")];
+        let fine = [("Set up Rust toolchain", "success"), (step, "success")];
+        let observation = observed(&[
+            (TEST_GROUPS[0], "failure", &fell_over),
+            (TEST_GROUPS[1], "success", &fine),
+            (TEST_GROUPS[2], "success", &fine),
+            (TEST_GROUPS[3], "success", &fine),
+        ]);
+        assert_eq!(
+            task_current(&observation, task),
+            Current::NotRun(format!(
+                "{}：job 在「Set up Rust toolchain」失败",
+                TEST_GROUPS[0]
+            ))
+        );
+
+        // 合成的次序逐项：确认不了、出事、没执行到、部分执行都在跳过与执行成功之前；
+        // 跳过与执行成功同时出现是确认不了；哪一边在前不改变结论。
+        let unknown = || {
+            Current::Unknown("分摊到几个 job 的任务有的执行了、有的被跳过，确认不了范围".to_owned())
+        };
+        let not_run = Current::NotRun("甲".to_owned());
+        let partial = Current::Partial {
+            ran: names(&["a"]),
+            skipped: names(&["b"]),
+        };
+        let cases = [
+            (
+                Current::Executed,
+                Current::GateSkipped { whole_job: false },
+                unknown(),
+            ),
+            (
+                Current::GateSkipped { whole_job: true },
+                Current::GateSkipped { whole_job: false },
+                Current::GateSkipped { whole_job: true },
+            ),
+            (
+                Current::GateSkipped { whole_job: false },
+                Current::GateSkipped { whole_job: false },
+                Current::GateSkipped { whole_job: false },
+            ),
+            (not_run.clone(), Current::Executed, not_run.clone()),
+            (
+                not_run.clone(),
+                Current::GateSkipped { whole_job: true },
+                not_run.clone(),
+            ),
+            (
+                not_run.clone(),
+                Current::Unknown("x".to_owned()),
+                Current::Unknown("x".to_owned()),
+            ),
+            (partial.clone(), Current::Executed, partial.clone()),
+            (
+                partial.clone(),
+                Current::GateSkipped { whole_job: true },
+                partial.clone(),
+            ),
+            (Current::Executed, Current::Executed, Current::Executed),
+        ];
+        for (left, right, expected) in cases {
+            assert_eq!(
+                merge(left.clone(), right.clone()),
+                expected,
+                "{left:?} 与 {right:?}"
+            );
+            assert_eq!(merge(right, left), expected, "交换两边不改变结论");
+        }
+        // 同一类的两边并在一起，按分组的固定次序。
+        assert_eq!(
+            merge(
+                Current::NotRun("甲".to_owned()),
+                Current::NotRun("乙".to_owned())
+            ),
+            Current::NotRun("甲；乙".to_owned())
+        );
+        assert_eq!(
+            merge(partial.clone(), partial),
+            Current::Partial {
+                ran: names(&["a", "a"]),
+                skipped: names(&["b", "b"])
+            }
+        );
+    }
+
     #[test]
     fn a_narrowed_candidate_over_a_broken_full_run_is_coverage_unproven_until_the_failure_is_attributed()
      {
         let selected: &[(&str, &[&str])] = &[("test-default", &["laneflow-runtime"])];
         let mut observation = all_successful();
-        set_step(&mut observation, DEFAULTS, "Run workspace tests", "failure");
+        set_step(
+            &mut observation,
+            TEST_GROUPS[0],
+            "Run workspace tests",
+            "failure",
+        );
         let unknown = replay(
             &plan(false, selected),
             &members(),
@@ -2871,7 +3311,11 @@ mod tests {
             Attribution::Unknown,
         );
         let failed_row = row(&unknown, "test-default");
-        assert_eq!(failed_row.current, failed(&["Run workspace tests"]));
+        // 分摊到四个 job 的任务：出事的步骤带着 job 名，说得出是哪一组。
+        assert_eq!(
+            failed_row.current,
+            failed(&["Rust default tests (runtime) 的 Run workspace tests"])
+        );
         assert_eq!(
             failed_row.candidate,
             Candidate::Narrowed(vec!["laneflow-runtime".to_owned()])
@@ -2915,7 +3359,7 @@ mod tests {
             let mut observation = all_successful();
             set_step(
                 &mut observation,
-                DEFAULTS,
+                TEST_GROUPS[0],
                 "Run workspace tests",
                 conclusion,
             );
@@ -3400,8 +3844,10 @@ mod tests {
                 .find(|job| job.name == name)
                 .unwrap_or_else(|| panic!("观测里有{name}"))
         };
-        assert_eq!(break_at(&job(DEFAULTS).steps), None);
         assert_eq!(break_at(&job(LINTS).steps), Some(6));
+        for group in TEST_GROUPS {
+            assert_eq!(break_at(&job(group).steps), None, "{group}");
+        }
     }
 
     #[test]
@@ -3686,7 +4132,12 @@ mod tests {
         // 候选收窄而现行全量执行失败：覆盖未证实，不计入有效样本，也不报漏选。
         let selected: &[(&str, &[&str])] = &[("test-default", &["laneflow-runtime"])];
         let mut observation = all_successful();
-        set_step(&mut observation, DEFAULTS, "Run workspace tests", "failure");
+        set_step(
+            &mut observation,
+            TEST_GROUPS[0],
+            "Run workspace tests",
+            "failure",
+        );
         let narrowed = plan(false, selected);
         let rows = replay(&narrowed, &members(), &observation, Attribution::Unknown);
         let unproven_line = replay_line(&narrowed, Ok(&rows));
