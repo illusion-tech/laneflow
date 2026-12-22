@@ -296,6 +296,8 @@ jobs:
     outputs: &rust-test-outputs
       workspace_tests: ${{ steps.workspace_tests.outcome }}
       covered_packages: ${{ steps.workspace_tests.outcome == 'skipped' && env.WORKSPACE_PACKAGES || steps.workspace_tests.outputs.covered_packages }}
+      # 本组在分组表里的全部包，由 xtask 写出；没有计划回执的事件上拿它当覆盖的预期。
+      group_packages: ${{ steps.workspace_tests.outputs.group_packages }}
     # #1074：测试构建使用 sccache 内容寻址编译缓存（GHA 原生后端）。
     # Wire 审计的 hermetic 子编译经 env 剔除不触碰
     # 包装器，审计器引导构建不经缓存。写只在 main（push、定时与手工，#1795），
@@ -646,25 +648,43 @@ jobs:
       # 周期性与手工运行恒全量（#1795）。这两类事件没有计划可核对，核对的是
       # 路径门两个输出为真、默认测试步骤实际执行成功。
       FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      # 本轮范围里有没有默认测试的包，也就是四个分组的测试步骤应当执行还是应当跳过。
+      # PR 看计划给出的范围；其余事件没有计划，范围由路径检测决定（判到 Rust 改动才是
+      # 完整 workspace），与分组 job 的 WORKSPACE_PACKAGES 是同一个条件。
+      HAS_SCOPE: ${{ (github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.pr-plan.outputs.workspace_packages != '' && needs.pr-plan.outputs.workspace_packages != '[]') }}
+      # 没有 PR 计划的事件上没有回执可比：范围是完整 workspace 时，逐组核对本组回报的
+      # 覆盖清单与本组在分组表里的全部包逐字相同。
+      FULL_COVERAGE: ${{ github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true' }}
     steps:
       # 格式派生值检查 job 以步骤级 skip 处理非 Rust 路径，job 结论恒为 success。
-      # 第三到第六段是默认测试的四个分组 job：它们的条件相同，范围里没有包的组也以
-      # 成功结束。最后一段是静态检查 job：它的前置与默认测试的分组 job 相同，跑到
-      # 这里时结论必须是成功。
-      # 定时与手工运行在九段之后多核对三段：路径门的两个输出若没有置为真，重活
-      # 步骤会全部跳过而 job 结论仍是成功，只看前九段会把「什么都没跑」判成符合
-      # 预期。第三段要求四个分组的测试步骤都是 success。
+      # 前九段是各 job 的结论：路径检测、PR 计划、默认测试的四个分组 job、feature、
+      # 格式派生值、静态检查。分组 job 的条件相同，范围里没有包的组也以成功结束；静态
+      # 检查 job 的前置与分组 job 相同，跑到这里时结论必须是成功。
+      # 接下来四段是四个分组各自的测试步骤结论。job 成功而测试步骤被跳过，只看 job 结论
+      # 发现不了，所以逐组核对：范围里有包时必须是 success，范围是空集时是 skipped。
+      # 再下来四段只在 FULL_COVERAGE 为真时出现：范围是完整 workspace，没有计划回执
+      # 可比，逐组核对本组回报的覆盖清单与本组的全部包逐字相同，少报、多报或重复都过不了；
+      # 本组的全部包清单本身也必须在，两边都没有清单不算相同。
+      # 定时与手工运行在最后多核对三段：路径门的两个输出为真，四个分组的测试步骤都成功。
       - name: Verify required Rust jobs
         env:
           EXPECTED: >-
             success/${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}/success/success/success/success/${{
               (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped'
-              }}/success/success${{
+              }}/success/success/${{ env.HAS_SCOPE == 'true' && 'success/success/success/success' || 'skipped/skipped/skipped/skipped' }}${{
+              env.FULL_COVERAGE == 'true' && '/true/true/true/true' || '' }}${{
               env.FULL_RUN == 'true' && '/true/true/success' || '' }}
           OBSERVED: >-
             ${{ needs.changes.result }}/${{ needs.pr-plan.result }}/${{ needs.rust-tests-runtime.result }}/${{
               needs.rust-tests-converter.result }}/${{ needs.rust-tests-compiler.result }}/${{ needs.rust-tests-rest.result }}/${{
-              needs.rust-features.result }}/${{ needs.format-derived.result }}/${{ needs.rust-lints.result }}${{
+              needs.rust-features.result }}/${{ needs.format-derived.result }}/${{ needs.rust-lints.result }}/${{
+              needs.rust-tests-runtime.outputs.workspace_tests }}/${{ needs.rust-tests-converter.outputs.workspace_tests }}/${{
+              needs.rust-tests-compiler.outputs.workspace_tests }}/${{ needs.rust-tests-rest.outputs.workspace_tests }}${{
+              env.FULL_COVERAGE == 'true' && format('/{0}/{1}/{2}/{3}',
+                (needs.rust-tests-runtime.outputs.covered_packages == needs.rust-tests-runtime.outputs.group_packages && needs.rust-tests-runtime.outputs.group_packages != ''),
+                (needs.rust-tests-converter.outputs.covered_packages == needs.rust-tests-converter.outputs.group_packages && needs.rust-tests-converter.outputs.group_packages != ''),
+                (needs.rust-tests-compiler.outputs.covered_packages == needs.rust-tests-compiler.outputs.group_packages && needs.rust-tests-compiler.outputs.group_packages != ''),
+                (needs.rust-tests-rest.outputs.covered_packages == needs.rust-tests-rest.outputs.group_packages && needs.rust-tests-rest.outputs.group_packages != '')) || '' }}${{
               env.FULL_RUN == 'true' && format('/{0}/{1}/{2}', needs.changes.outputs.rust, needs.changes.outputs.bevy,
                 needs.rust-tests-runtime.outputs.workspace_tests == 'success' && needs.rust-tests-converter.outputs.workspace_tests == 'success' &&
                 needs.rust-tests-compiler.outputs.workspace_tests == 'success' && needs.rust-tests-rest.outputs.workspace_tests == 'success' && 'success' || 'not-all-success') || '' }}
@@ -672,7 +692,7 @@ jobs:
 
       # 四个分组 job 各报一份覆盖清单，按分组的固定顺序拼起来与计划的回执比较。
       # 没有包的组报的是空或 `[]`，拼的时候跳过；一组都没有时与回执的 `[]` 对齐。
-      # 测试步骤的结论四组相同（步骤条件是同一个表达式），这里取 runtime 组的。
+      # 四组的测试步骤结论已在上一步逐组核对过，这里取 runtime 组的与回执比较。
       - name: Verify planned Rust steps and default test packages
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
