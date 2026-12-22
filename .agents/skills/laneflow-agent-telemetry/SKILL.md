@@ -8,7 +8,7 @@ description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查
 本 Skill 只写 LaneFlow 的约定和容易出错的要点。命令的完整参数与前置核对以 ART
 自带的 Skill 为准：
 
-- [ART Skill][art-skill]（面向 `art 0.9.1`）、[导入指南与来源索引][art-ingestion]、
+- [ART Skill][art-skill]（面向 `art 0.10.0`）、[导入指南与来源索引][art-ingestion]、
   [桌面会话定位][art-locating]、[核对指南][art-reconciliation]
 - `docs/design/agent-run-telemetry.md`：数据契约、Agent 运行的边界、工作项关联、
   `run_id` 语法、脱敏要求与仓库边界
@@ -78,26 +78,27 @@ git config --bool --get laneflow.telemetry.enabled
 然后依次执行：
 
 1. **核对工具版本**。用 `art --version` 和子命令的 `--help` 确认能力。下文按
-   `art 0.9.1` 与同版 ART Skill 编写。`art --version` 在版本号后附构建来源，如
-   `art 0.9.1 (crates.io)`。脚本读取 `art --json version` 的 `version` 与 `source`，
+   `art 0.10.0` 与同版 ART Skill 编写。`art --version` 在版本号后附构建来源，如
+   `art 0.10.0 (crates.io)`。脚本读取 `art --json version` 的 `version` 与 `source`，
    不拿整行与版本号比较。安装时固定已验收版本。需要保留已有安装时，用 `--root`
    单独安装并指定新程序路径。
 
    ```powershell
-   cargo install agent-run-tracker --version '=0.9.1' --locked
+   cargo install agent-run-tracker --version '=0.10.0' --locked
    ```
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
-   [Release][art-release]。Release 另附预编译程序，支持 Windows `x86_64`、Linux
-   `x86_64` / `aarch64`（glibc 2.35 起）与 Apple 芯片的 macOS，可以代替从源码编译：
+   [Release][art-release]。Release 另附预编译程序，支持 Windows `x86_64` 与 Linux
+   `x86_64` / `aarch64`（glibc 2.35 起），可以代替从源码编译。macOS 没有预编译程序，
+   按上面的命令从源码安装：
 
    ```powershell
-   cargo binstall --strategies crate-meta-data agent-run-tracker@0.9.1
+   cargo binstall --strategies crate-meta-data agent-run-tracker@0.10.0
    ```
 
    `cargo binstall` 不核对 GitHub 构建来源证明，安装后按
    [ART 的预编译程序说明][art-binary]用 `gh attestation verify` 核对。须从核对过的提交
-   构建时，按 [ART Skill][art-skill] 检出 `v0.9.1` 标签指向的提交再安装。`0.5` 起只读写
+   构建时，按 [ART Skill][art-skill] 检出 `v0.10.0` 标签指向的提交再安装。`0.5` 起只读写
    Schema 3：由 `0.4` 开始、尚未结束的 Run，先按 [ART 的转换说明][art-schema-v3]转换为
    Schema 3 再继续写入。
 
@@ -303,7 +304,7 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
     每个子 Agent 文件和压缩调用日志 `subagents/model-calls/calls.jsonl.record`，
     待定记录写完后按原区间补导。
   - 已核实的引擎为 Desktop 与交互式 CLI `2.1.353` 起、`-p` `2.1.352` 起，其他仍是下限。
-  - 由更早版本的 ART 导入的 Run 仍是下限，用 `0.9.1` 按原区间重新导入后才能通过检查。
+  - 由 `0.9.1` 之前的 ART 导入的 Run 仍是下限，用当前版本按原区间重新导入后才能通过检查。
   - 用量只计主循环、子 Agent 与压缩调用，不计会话标题、提示建议和权限检查等辅助调用。
 - **其他来源的压缩调用**。OpenCode 压缩操作不产出请求记录，其用量不计入已观测总量，
   完整总量仍未知。Codex 的累计用量是否包含压缩调用尚未核实，区间内有压缩时，其总量
@@ -432,14 +433,23 @@ art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$vi
 数据仓的读取、校验和发布工具均已支持该格式，并另获共享授权。条件未满足时保留
 在本机，停止本次发布。只发布单个 Run 不含工作项关联文件，不以此绕过核对。
 
-用 `0.9.1` 导入的 Claude Code 转录都带有覆盖证明（`transcript_coverage`）。共享这类 Run
+`0.9.1` 起导入的 Claude Code 转录都带有覆盖证明（`transcript_coverage`）。共享这类 Run
 前，同样须确认目标仓的校验器与读取器已是 `0.9.1` 或更高版本：更早的校验器拒绝覆盖证明，
 `0.8.0` 之前的还拒绝压缩记录（`compact_req` / `compact_attempt`），即使本机校验通过也会
 失败。公开数据仓以远端默认分支的 `art-version.json` 为准，自建的数据仓由其维护者确认。
 条件未确认时仅留本机，不发布这些 Run。
 
-**每次实推前核对。** `art 0.9.1` 先推送、后查看 PR，推送前不检查已有 PR 会不会因此合入。
-每次可能写入远端前，包括重试，都依次完成下列核对，步骤见 [ART 的发布说明][art-publish]：
+**每次实推前核对。** 推送到已有分支，会更新以它为来源的全部打开的 PR。`art 0.10.0`
+起，`--via pr` 在推送前自行检查，遇到下列情况以退出码 `1` 停止，不推送：
+
+- 远端地址不是 SSH 或默认端口的 HTTPS，或推送地址与读取地址不属于同一仓库；
+- 数据仓中有 PR 已打开自动合并开关或已入队，带 `--auto-merge` 时合入默认分支的那个
+  PR 除外；
+- 读不到某个 PR 的合并队列状态；
+- 数据仓是 fork，且分支已经存在。
+
+ART 不核对共享的内容和授权，`--via push` 也没有这项检查。因此每次可能写入远端前，包括
+重试，仍依次完成下列核对，步骤见 [ART 的发布说明][art-publish]：
 
 1. **实际内容**。预览的 `base_current` 须为 `true`，否则先 `git fetch` 数据仓再重新预览。
    逐个查看 `status` 不是 `unchanged` 的文件改了什么。
@@ -447,7 +457,8 @@ art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$vi
 3. **受影响的 PR**。不论哪种发布方式，都按 [ART 的 PR 核对][art-pr-check]列出以预览返回的
    `branch` 为来源分支的全部打开的 PR，包括合入其他分支或其他仓库的。查询失败、结果不全，
    或任一 PR 的自动合并、合并队列状态未知时停止。远端不在 GitHub 时无法这样查询，由开发
-   人员确认推送会更新哪些合并请求。
+   人员确认推送会更新哪些合并请求。这项查询需要 GraphQL。环境只开放 REST API 时，仅
+   `--via pr` 可以改由上述 ART 推送前检查代替，其余各项仍须核对；`--via push` 则停止。
 4. **授权**。向开发人员说明目标数据仓、发布方式、文件与 Run、受影响的 PR 及其状态，以及
    数据是否会合入，取得对这次内容和目标的同意。已有的明确批准覆盖这些时不重复询问。
    - 同意共享或更新数据 PR 不等于同意合并。只有授权明确包括合并时才加 `--auto-merge`。
@@ -478,14 +489,18 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
   `unchanged` 时 `published` 为 `false`，表示数据仓已有这些记录。
 - `pull_request.url`（`pr` 方式）：数据 PR 的地址，报告给开发人员；
   `pull_request.auto_merge` 或 `in_merge_queue` 为 `true`，表示检查通过后会自动合入，
-  授权不包括合并时立即告知开发人员。
+  授权不包括合并时立即告知开发人员。`in_merge_queue` 为 `null` 时状态未知，原因见
+  `merge_queue_unknown`，先查看该 PR，不当作未入队。
 
 失败时：
 
 - **退出码 `2`**：例如 `run_record_rewritten`（会改写已发布的记录）、`run_not_ended`、
   `run_without_work_item`、`unit_branch_ahead`（数据 PR 的分支上有本机没有的记录）。
   停止并告知开发人员，不得手工推送或改写已发布的记录来绕过。
-- **退出码 `1`**：读取 stderr 的 JSON。只有 `published` 为 `true` 才表示本次运行已推送。
+- **推送前停止**（退出码 `1`）：远端地址、仓库核对或受影响的 PR 不符合上述检查，或带
+  `--auto-merge` 而 GraphQL 不可用。排除原因或告知开发人员。授权不包括合并时，不得为通过
+  检查而加 `--auto-merge`。
+- **其他退出码 `1`**：读取 stderr 的 JSON。只有 `published` 为 `true` 才表示本次运行已推送。
   给出 `commit` 只说明分支持有这些文件，也可能是之前发布的提交。没有 `pull_request` 时
   仍需再次运行才能开出 PR，但 `publish` 会重新选取本机记录，其间有新增或变化时会再次推送。
   因此先回到预览，从第 1 步起核对，待发布内容与已获准的不同时重新取得授权。预览只与默认
@@ -498,8 +513,9 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 全部通过时不得打开 PR 的自动合并开关，这条只适用于 LaneFlow 主仓的 PR：主仓入队前
 还要处理评审讨论。数据仓的数据 PR 没有评审环节，授权包括合并时，由
 `art publish --auto-merge` 在开出 PR 后打开该开关，数据仓的必需检查通过后经合并队列合入。
-需要开发人员先查看的数据，发布时不带 `--auto-merge`。数据 PR 的自动合并开关一经打开，
-之后再次发布同一工作项时仍保持打开，推送的新内容也会随之合入，因此每次都要重新核对。
+需要开发人员先查看的数据，发布时不带 `--auto-merge`。数据 PR 的自动合并开关一经打开就
+保持打开。之后再次发布同一工作项，不带 `--auto-merge` 会在推送前停止，带上则新内容也会
+随之合入，因此每次都要重新核对授权。
 
 ## 4. 无适配器的 Harness
 
@@ -534,20 +550,20 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 
 [report-guide]: references/reports.md
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.9.1
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/SKILL.md
-[art-binary]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/SKILL.md#install-a-prebuilt-binary
-[art-locating]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/locating.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/ingestion.md
-[art-defer]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/ingestion.md#defer-the-end
-[art-claude]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/claude_code_transcript.md
-[art-copilot]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/copilot_otel.md
-[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
-[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md
-[art-publish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md#publish-authorized-records
-[art-pr-check]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md#check-the-affected-pull-requests
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/registry.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/architecture.md#67-schema-version-and-existing-data
+[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.10.0
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/SKILL.md
+[art-binary]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/SKILL.md#install-a-prebuilt-binary
+[art-locating]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/locating.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/ingestion.md
+[art-defer]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/ingestion.md#defer-the-end
+[art-claude]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md
+[art-copilot]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/copilot_otel.md
+[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
+[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/reconciliation.md
+[art-publish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/reconciliation.md#publish-authorized-records
+[art-pr-check]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/reconciliation.md#check-the-affected-pull-requests
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/docs/registry.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
 [contract-mapping]: ../../../docs/design/agent-run-telemetry.md
