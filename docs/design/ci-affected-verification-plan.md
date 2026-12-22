@@ -68,8 +68,10 @@ Clippy、wire 审计、cargo-deny。
 
 PR 的三个专项 job 按上表执行。Evidence 的两行可独立选中。
 
-`Rust default checks` 和 `Rust feature checks` 在前置检查完成后并行运行，
-由必查 `Rust checks` 汇总。PR 上的 workspace 默认测试取受影响闭包中由本步
+`Rust default checks`、`Rust lint checks` 和 `Rust feature checks` 在前置检查
+完成后并行运行，由必查 `Rust checks` 汇总。格式、clippy 与 doctest 在
+`Rust lint checks` 里，与默认测试不在同一个 job（#1464）；两者前置与环境
+相同。PR 上的 workspace 默认测试取受影响闭包中由本步
 负责的包，用 nextest 按包名精确选测。两个 Urban 包和走廊 smoke 目标由
 Evidence 负责。runtime 或 urban-harness 受影响时，feature job 运行两包开启
 `execution-evidence` 的完整 clippy 命令。runtime 受影响时另运行该包的

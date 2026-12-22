@@ -409,6 +409,48 @@ jobs:
             core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
 
+      - name: Run workspace tests
+        id: workspace_tests
+        if: env.WORKSPACE_PACKAGES != '' && env.WORKSPACE_PACKAGES != '[]'
+        shell: bash
+        run: cargo run --quiet --locked -p xtask -- run-workspace-tests "$WORKSPACE_PACKAGES"
+
+      - &rust-sccache-stats
+        name: Show sccache statistics
+        if: ${{ !cancelled() && steps.configure_sccache.outcome == 'success' }}
+        shell: bash
+        run: sccache --show-stats
+
+      - name: Skip heavy Rust checks for non-Rust paths
+        if: github.event_name != 'pull_request' && needs.changes.outputs.rust != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "No Rust/Cargo/CI-workflow paths changed; skipping cargo fmt/test."
+          echo "Commit-message and dependency-policy jobs still cover docs and deny.toml when applicable."
+
+  # 格式、Clippy 与 doctest 和默认测试互不依赖，分到并行 job（#1464）。步骤与条件原样搬来，
+  # 前置、环境与默认检查相同，结论由 Rust checks 一并核对。
+  rust-lints:
+    name: Rust lint checks
+    runs-on: ubuntu-latest
+    needs: [changes, pr-plan]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+          (github.event_name != 'pull_request' || needs.pr-plan.result == 'success') }}
+    permissions:
+      contents: read
+    env: *rust-test-env
+    steps:
+      - *rust-checkout
+      - *rust-toolchain
+      - *rust-cache
+      - *rust-nextest-archive
+      - *rust-nextest-install
+      - *rust-sccache-archive
+      - *rust-sccache-install
+      - *rust-sccache-configure
+
       - name: Check formatting
         if: needs.changes.outputs.rust == 'true'
         shell: bash
@@ -418,12 +460,6 @@ jobs:
         if: needs.changes.outputs.rust == 'true'
         shell: bash
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Run workspace tests
-        id: workspace_tests
-        if: env.WORKSPACE_PACKAGES != '' && env.WORKSPACE_PACKAGES != '[]'
-        shell: bash
-        run: cargo run --quiet --locked -p xtask -- run-workspace-tests "$WORKSPACE_PACKAGES"
 
       # cargo-nextest 不执行 doctest，doctest 仍由 libtest 覆盖。
       - name: Run workspace doctests
@@ -444,19 +480,7 @@ jobs:
         shell: bash
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-      - &rust-sccache-stats
-        name: Show sccache statistics
-        if: ${{ !cancelled() && steps.configure_sccache.outcome == 'success' }}
-        shell: bash
-        run: sccache --show-stats
-
-      - name: Skip heavy Rust checks for non-Rust paths
-        if: github.event_name != 'pull_request' && needs.changes.outputs.rust != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "No Rust/Cargo/CI-workflow paths changed; skipping cargo fmt/test."
-          echo "Commit-message and dependency-policy jobs still cover docs and deny.toml when applicable."
+      - *rust-sccache-stats
 
   rust-features:
     name: Rust feature checks
@@ -528,7 +552,7 @@ jobs:
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
-    needs: [changes, pr-plan, rust-defaults, rust-features, format-derived]
+    needs: [changes, pr-plan, rust-defaults, rust-features, format-derived, rust-lints]
     # 工作 job 失败或意外跳过时由同名必查报告失败。已取消的运行一起停止。
     if: ${{ !cancelled() }}
     permissions: {}
@@ -538,18 +562,19 @@ jobs:
       FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       # 格式派生值检查 job 以步骤级 skip 处理非 Rust 路径，job 结论恒为 success。
-      # 定时与手工运行在五段之后多核对三段：路径门的两个输出若没有置为真，重活
-      # 步骤会全部跳过而 job 结论仍是成功，只看前五段会把「什么都没跑」判成符合
+      # 第六段是静态检查 job：它的前置与默认检查相同，跑到这里时结论必须是成功。
+      # 定时与手工运行在六段之后多核对三段：路径门的两个输出若没有置为真，重活
+      # 步骤会全部跳过而 job 结论仍是成功，只看前六段会把「什么都没跑」判成符合
       # 预期。
       - name: Verify required Rust jobs
         env:
           EXPECTED: >-
             success/${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}/success/${{
-              (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped' }}/success${{
+              (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped' }}/success/success${{
               env.FULL_RUN == 'true' && '/true/true/success' || '' }}
           OBSERVED: >-
             ${{ needs.changes.result }}/${{ needs.pr-plan.result }}/${{ needs.rust-defaults.result }}/${{
-              needs.rust-features.result }}/${{ needs.format-derived.result }}${{
+              needs.rust-features.result }}/${{ needs.format-derived.result }}/${{ needs.rust-lints.result }}${{
               env.FULL_RUN == 'true' && format('/{0}/{1}/{2}', needs.changes.outputs.rust, needs.changes.outputs.bevy, needs.rust-defaults.outputs.workspace_tests) || '' }}
         run: test "$EXPECTED" = "$OBSERVED"
 
