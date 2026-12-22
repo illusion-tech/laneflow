@@ -279,16 +279,21 @@ jobs:
       - *fuzz-selection-comparison
       - *fuzz-selection-comparison-unavailable
 
-  rust-defaults:
-    name: Rust default checks
+  # 默认测试按组拆到四个并行的 job（#1464）：runtime；lust-converter 加 synth-harness；
+  # compiler；其余包。四组正好分完默认测试的包，xtask 里的分组表是唯一的出处。每组的
+  # 前置、条件、环境与步骤相同，只差 `--group` 的组名。本轮范围里没有本组的包时，这一步
+  # 照常进入，xtask 什么都不做，把覆盖清单留空。依赖缓存只由 rest 组写回：它做的是完整
+  # workspace 构建，依赖闭包最全。
+  rust-tests-runtime:
+    name: Rust default tests (runtime)
     runs-on: ubuntu-latest
     needs: [changes, pr-plan]
-    if: >-
+    if: &rust-test-job >-
       ${{ !cancelled() && needs.changes.result == 'success' &&
           (github.event_name != 'pull_request' || needs.pr-plan.result == 'success') }}
     permissions:
       contents: read
-    outputs:
+    outputs: &rust-test-outputs
       workspace_tests: ${{ steps.workspace_tests.outcome }}
       covered_packages: ${{ steps.workspace_tests.outcome == 'skipped' && env.WORKSPACE_PACKAGES || steps.workspace_tests.outputs.covered_packages }}
     # #1074：测试构建使用 sccache 内容寻址编译缓存（GHA 原生后端）。
@@ -340,8 +345,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: laneflow-msrv-${{ steps.setup-rust.outputs.toolchain }}-rust
-          # 两路检查共用读缓存，由默认检查发布同一个缓存键。
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'rust-defaults' }}
+          # 各个测试组与其余重活 job 共用读缓存，由做完整构建的 rest 组发布同一个缓存键。
+          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'rust-tests-rest' }}
           cache-targets: true
 
       - &rust-nextest-archive
@@ -411,15 +416,96 @@ jobs:
 
       - name: Run workspace tests
         id: workspace_tests
-        if: env.WORKSPACE_PACKAGES != '' && env.WORKSPACE_PACKAGES != '[]'
+        if: &rust-workspace-tests env.WORKSPACE_PACKAGES != '' && env.WORKSPACE_PACKAGES != '[]'
         shell: bash
-        run: cargo run --quiet --locked -p xtask -- run-workspace-tests "$WORKSPACE_PACKAGES"
+        run: cargo run --quiet --locked -p xtask -- run-workspace-tests "$WORKSPACE_PACKAGES" --group runtime
 
       - &rust-sccache-stats
         name: Show sccache statistics
         if: ${{ !cancelled() && steps.configure_sccache.outcome == 'success' }}
         shell: bash
         run: sccache --show-stats
+
+  rust-tests-converter:
+    name: Rust default tests (converter)
+    runs-on: ubuntu-latest
+    needs: [changes, pr-plan]
+    if: *rust-test-job
+    permissions:
+      contents: read
+    outputs: *rust-test-outputs
+    env: *rust-test-env
+    steps:
+      - *rust-checkout
+      - *rust-toolchain
+      - *rust-cache
+      - *rust-nextest-archive
+      - *rust-nextest-install
+      - *rust-sccache-archive
+      - *rust-sccache-install
+      - *rust-sccache-configure
+
+      - name: Run workspace tests
+        id: workspace_tests
+        if: *rust-workspace-tests
+        shell: bash
+        run: cargo run --quiet --locked -p xtask -- run-workspace-tests "$WORKSPACE_PACKAGES" --group converter
+
+      - *rust-sccache-stats
+
+  rust-tests-compiler:
+    name: Rust default tests (compiler)
+    runs-on: ubuntu-latest
+    needs: [changes, pr-plan]
+    if: *rust-test-job
+    permissions:
+      contents: read
+    outputs: *rust-test-outputs
+    env: *rust-test-env
+    steps:
+      - *rust-checkout
+      - *rust-toolchain
+      - *rust-cache
+      - *rust-nextest-archive
+      - *rust-nextest-install
+      - *rust-sccache-archive
+      - *rust-sccache-install
+      - *rust-sccache-configure
+
+      - name: Run workspace tests
+        id: workspace_tests
+        if: *rust-workspace-tests
+        shell: bash
+        run: cargo run --quiet --locked -p xtask -- run-workspace-tests "$WORKSPACE_PACKAGES" --group compiler
+
+      - *rust-sccache-stats
+
+  rust-tests-rest:
+    name: Rust default tests (rest)
+    runs-on: ubuntu-latest
+    needs: [changes, pr-plan]
+    if: *rust-test-job
+    permissions:
+      contents: read
+    outputs: *rust-test-outputs
+    env: *rust-test-env
+    steps:
+      - *rust-checkout
+      - *rust-toolchain
+      - *rust-cache
+      - *rust-nextest-archive
+      - *rust-nextest-install
+      - *rust-sccache-archive
+      - *rust-sccache-install
+      - *rust-sccache-configure
+
+      - name: Run workspace tests
+        id: workspace_tests
+        if: *rust-workspace-tests
+        shell: bash
+        run: cargo run --quiet --locked -p xtask -- run-workspace-tests "$WORKSPACE_PACKAGES" --group rest
+
+      - *rust-sccache-stats
 
       - name: Skip heavy Rust checks for non-Rust paths
         if: github.event_name != 'pull_request' && needs.changes.outputs.rust != 'true'
@@ -430,7 +516,7 @@ jobs:
           echo "Commit-message and dependency-policy jobs still cover docs and deny.toml when applicable."
 
   # 格式、Clippy 与 doctest 和默认测试互不依赖，分到并行 job（#1464）。步骤与条件原样搬来，
-  # 前置、环境与默认检查相同，结论由 Rust checks 一并核对。
+  # 前置、环境与默认测试的分组 job 相同，结论由 Rust checks 一并核对。
   rust-lints:
     name: Rust lint checks
     runs-on: ubuntu-latest
@@ -552,7 +638,7 @@ jobs:
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
-    needs: [changes, pr-plan, rust-defaults, rust-features, format-derived, rust-lints]
+    needs: [changes, pr-plan, rust-tests-runtime, rust-tests-converter, rust-tests-compiler, rust-tests-rest, rust-features, format-derived, rust-lints]
     # 工作 job 失败或意外跳过时由同名必查报告失败。已取消的运行一起停止。
     if: ${{ !cancelled() }}
     permissions: {}
@@ -562,41 +648,63 @@ jobs:
       FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       # 格式派生值检查 job 以步骤级 skip 处理非 Rust 路径，job 结论恒为 success。
-      # 第六段是静态检查 job：它的前置与默认检查相同，跑到这里时结论必须是成功。
-      # 定时与手工运行在六段之后多核对三段：路径门的两个输出若没有置为真，重活
-      # 步骤会全部跳过而 job 结论仍是成功，只看前六段会把「什么都没跑」判成符合
-      # 预期。
+      # 第三到第六段是默认测试的四个分组 job：它们的条件相同，范围里没有包的组也以
+      # 成功结束。最后一段是静态检查 job：它的前置与默认测试的分组 job 相同，跑到
+      # 这里时结论必须是成功。
+      # 定时与手工运行在九段之后多核对三段：路径门的两个输出若没有置为真，重活
+      # 步骤会全部跳过而 job 结论仍是成功，只看前九段会把「什么都没跑」判成符合
+      # 预期。第三段要求四个分组的测试步骤都是 success。
       - name: Verify required Rust jobs
         env:
           EXPECTED: >-
-            success/${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}/success/${{
-              (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped' }}/success/success${{
+            success/${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}/success/success/success/success/${{
+              (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped'
+              }}/success/success${{
               env.FULL_RUN == 'true' && '/true/true/success' || '' }}
           OBSERVED: >-
-            ${{ needs.changes.result }}/${{ needs.pr-plan.result }}/${{ needs.rust-defaults.result }}/${{
+            ${{ needs.changes.result }}/${{ needs.pr-plan.result }}/${{ needs.rust-tests-runtime.result }}/${{
+              needs.rust-tests-converter.result }}/${{ needs.rust-tests-compiler.result }}/${{ needs.rust-tests-rest.result }}/${{
               needs.rust-features.result }}/${{ needs.format-derived.result }}/${{ needs.rust-lints.result }}${{
-              env.FULL_RUN == 'true' && format('/{0}/{1}/{2}', needs.changes.outputs.rust, needs.changes.outputs.bevy, needs.rust-defaults.outputs.workspace_tests) || '' }}
+              env.FULL_RUN == 'true' && format('/{0}/{1}/{2}', needs.changes.outputs.rust, needs.changes.outputs.bevy,
+                needs.rust-tests-runtime.outputs.workspace_tests == 'success' && needs.rust-tests-converter.outputs.workspace_tests == 'success' &&
+                needs.rust-tests-compiler.outputs.workspace_tests == 'success' && needs.rust-tests-rest.outputs.workspace_tests == 'success' && 'success' || 'not-all-success') || '' }}
         run: test "$EXPECTED" = "$OBSERVED"
 
+      # 四个分组 job 各报一份覆盖清单，按分组的固定顺序拼起来与计划的回执比较。
+      # 没有包的组报的是空或 `[]`，拼的时候跳过；一组都没有时与回执的 `[]` 对齐。
+      # 测试步骤的结论四组相同（步骤条件是同一个表达式），这里取 runtime 组的。
       - name: Verify planned Rust steps and default test packages
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           EXPECTED: ${{ needs.pr-plan.outputs.rust_receipt }}
-          OBSERVED: >-
-            ${{ format('{0}/rust/{1}/{2}/{3}/{4}',
-                needs.pr-plan.result,
-                needs.rust-features.result == 'skipped' && 'skipped' || needs.rust-features.outputs.evidence_clippy,
-                needs.rust-defaults.outputs.workspace_tests,
-                needs.rust-features.result == 'skipped' && 'skipped' || needs.rust-features.outputs.evidence_tests,
-                needs.rust-defaults.outputs.covered_packages) }}
-        run: test "$EXPECTED" = "$OBSERVED"
+          PLAN: ${{ needs.pr-plan.result }}
+          EVIDENCE_CLIPPY: ${{ needs.rust-features.result == 'skipped' && 'skipped' || needs.rust-features.outputs.evidence_clippy }}
+          WORKSPACE_TESTS: ${{ needs.rust-tests-runtime.outputs.workspace_tests }}
+          EVIDENCE_TESTS: ${{ needs.rust-features.result == 'skipped' && 'skipped' || needs.rust-features.outputs.evidence_tests }}
+          RUNTIME: ${{ needs.rust-tests-runtime.outputs.covered_packages }}
+          CONVERTER: ${{ needs.rust-tests-converter.outputs.covered_packages }}
+          COMPILER: ${{ needs.rust-tests-compiler.outputs.covered_packages }}
+          REST: ${{ needs.rust-tests-rest.outputs.covered_packages }}
+        run: |
+          set -euo pipefail
 
-  # 默认检查与前置判定影子都结束后才出报告：前置判定的 job 可能比默认检查晚结束，
+          covered=""
+          for part in "$RUNTIME" "$CONVERTER" "$COMPILER" "$REST"; do
+            if [ -n "$part" ] && [ "$part" != "[]" ]; then
+              covered="${covered:+$covered }$part"
+            fi
+          done
+          covered="${covered:-[]}"
+          test "$EXPECTED" = "$PLAN/rust/$EVIDENCE_CLIPPY/$WORKSPACE_TESTS/$EVIDENCE_TESTS/$covered"
+
+  # 四个默认测试 job 与前置判定影子都结束后才出报告：前置判定的 job 可能比它们晚结束，
   # 没跑完的 job 取不到日志。前置判定被跳过的事件上照常出报告。
+  # 默认测试按组拆分后两个影子都只报不适用（xtask 认出分组 job 就在取证据之前结束）；
+  # job 保留在这里，等判定按组适配，样本在此之前暂停积累。
   workspace-test-reuse-shadow:
     name: Workspace default test reuse shadow
     runs-on: ubuntu-latest
-    needs: [rust-defaults, workspace-test-reuse-prejudge-shadow]
+    needs: [rust-tests-runtime, rust-tests-converter, rust-tests-compiler, rust-tests-rest, workspace-test-reuse-prejudge-shadow]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 5
     continue-on-error: true
@@ -622,9 +730,10 @@ jobs:
         run: printf '%s\n\n%s\n' '### workspace 默认测试复用影子判定' '回退。影子检查未能完成，原因见该 job 的失败步骤。' >> "$GITHUB_STEP_SUMMARY"
 
   # #1786 第二批：前置判定的只读影子。在默认测试执行之前，只用本轮环境与可执行测试
-  # 清单生成预期证据，与同提交合并组的成功回执比较。不门禁、不写缓存，默认检查照常
-  # 执行默认测试；步骤与环境同默认检查（只有缓存步骤不写回），所以它量到的就是默认
-  # 检查会看到的。它只在 main push 上运行，那里没有计划 job 可依赖，所以只等路径检测。
+  # 清单生成预期证据，与同提交合并组的成功回执比较。不门禁、不写缓存，默认测试照常
+  # 执行；步骤与环境沿用拆分前默认检查的做法，与 rest 组最接近（只有缓存步骤不写回），
+  # 所以它量到的就是默认测试会看到的。它只在 main push 上运行，那里没有计划 job
+  # 可依赖，所以只等路径检测。默认测试按组拆分后它只报不适用，见事后影子的说明。
   workspace-test-reuse-prejudge-shadow:
     name: Workspace default test reuse pre-judgment shadow
     runs-on: ubuntu-latest
@@ -642,14 +751,14 @@ jobs:
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "on"
       ACTIONS_CACHE_SERVICE_V2: "on"
-      # 影子只读缓存：主干的可写缓存由默认检查生产（#1071 的威胁模型不变）。
+      # 影子只读缓存：主干的可写缓存由 rest 组生产（#1071 的威胁模型不变）。
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - *rust-checkout
       - *rust-toolchain
-      # 三个缓存步骤都只恢复、不写回。别名里的 save-if 只认默认检查；两个归档步骤要传
-      # 只恢复的参数，不能直接用别名，钉版取值用别名引用默认检查里的同一处。
+      # 三个缓存步骤都只恢复、不写回。别名里的 save-if 只认 rest 组；两个归档步骤要传
+      # 只恢复的参数，不能直接用别名，钉版取值用别名引用分组 job 里的同一处。
       - *rust-cache
       - name: Fetch cargo-nextest 0.9.145
         id: cargo-nextest-archive

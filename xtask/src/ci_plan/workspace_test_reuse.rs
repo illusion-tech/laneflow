@@ -9,6 +9,11 @@
 //! 这只是来源的事实；算不算样本另看 `prejudge_sample`：前置判定的 job 成功、两边都真的
 //! 得出过判定（`reusable` 或 `fallback`）才是样本。取不到证据、不适用、job 没成功、
 //! 来源不同或缺失各写一行，既不计一致，也不计不一致。
+//!
+//! 两个判定比的都是单独一个 job（[`DEFAULT_JOB`]）里的完整默认测试。默认测试按组
+//! 拆分后（#1464），合并组与 main 都由几个 `Rust default tests (<组名>)` job 承担，
+//! 两个判定都不适用：[`split_jobs`] 认出分组 job 就在取证据之前结束，job 照常以
+//! 成功结束，结论行写 `not_applicable`。判定按组适配之前不产生样本。
 
 use std::collections::BTreeSet;
 
@@ -22,10 +27,17 @@ use super::{append_step_summary, workspace_tests};
 use crate::github_api::{GhCli, Github};
 
 pub(super) const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
+/// 拆分前单独承担默认测试的 job 的名字。默认测试按组拆分后新的运行里没有它。
 pub(super) const DEFAULT_JOB: &str = "Rust default checks";
 /// 前置判定影子 job 的名字，与 `ci.yml` 里的一致。
 pub(super) const PREJUDGE_JOB: &str = "Workspace default test reuse pre-judgment shadow";
 const TEST_STEP: &str = "Run workspace tests";
+/// 按组承担默认测试的 job 名字的前缀（#1464 拆分后的 `Rust default tests (<组名>)`）。
+const SPLIT_JOB_PREFIX: &str = "Rust default tests (";
+/// 默认测试按组拆分时两个影子的结论。复用判定比的是单独一个 job 里的完整默认测试，
+/// 拆分后合并组与 main 都没有这样的 job，判定不适用，也不产生样本。
+pub(super) const SPLIT_NOTICE: &str =
+    "不适用。默认测试已按组拆分，复用判定还没有按组适配，本轮不产生样本。";
 pub(super) const ENV_PREFIXES: [&str; 3] = ["RUST", "CARGO_", "NEXTEST_"];
 
 #[derive(Deserialize)]
@@ -136,6 +148,21 @@ fn jobs(github: &Github<'_>, run: &Run, event: &str) -> Result<Vec<Job>, String>
         &format!("{event}的 job"),
     )?;
     Ok(jobs.jobs)
+}
+
+fn split_jobs(jobs: &[Job]) -> Vec<&str> {
+    jobs.iter()
+        .filter(|job| job.name.starts_with(SPLIT_JOB_PREFIX))
+        .map(|job| job.name.as_str())
+        .collect()
+}
+
+/// main 那次运行里按组承担默认测试的 job。没有拆分时是空的。
+pub(super) fn split_run(github: &Github<'_>, run: &Run) -> Result<Vec<String>, String> {
+    Ok(split_jobs(&jobs(github, run, "main")?)
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// 合并组或 main 那次运行里承担默认测试的 job：恰有一个，身份对得上，并且成功。
@@ -407,7 +434,8 @@ pub(super) enum State {
     Fallback(Vec<Reason>),
     /// 取不到证据或确认不了身份，连同原因。
     Unavailable(String),
-    NotApplicable,
+    /// 这一轮没有可比的默认测试，连同写给报告的原因：被路径门跳过，或已按组拆分。
+    NotApplicable(&'static str),
 }
 
 impl State {
@@ -416,7 +444,7 @@ impl State {
             Self::Reusable => "reusable",
             Self::Fallback(_) => "fallback",
             Self::Unavailable(_) => "unavailable",
-            Self::NotApplicable => "not_applicable",
+            Self::NotApplicable(_) => "not_applicable",
         }
     }
 }
@@ -490,8 +518,10 @@ pub(super) enum Sample {
     PrejudgeUnavailable,
     /// 事后判定取不到证据，没有得出判定。
     PostjudgeUnavailable,
-    /// 事后判定不适用：默认测试被路径门跳过。
+    /// 事后判定不适用：默认测试被路径门跳过，或已按组拆分。
     PostjudgeNotApplicable,
+    /// 前置判定不适用：默认测试已按组拆分。
+    PrejudgeNotApplicable,
     /// 来源不同，或有一边没有来源，两个判定比不了。
     NotComparable,
 }
@@ -506,6 +536,7 @@ impl Sample {
             Self::PrejudgeUnavailable => "prejudge_unavailable",
             Self::PostjudgeUnavailable => "postjudge_unavailable",
             Self::PostjudgeNotApplicable => "postjudge_not_applicable",
+            Self::PrejudgeNotApplicable => "prejudge_not_applicable",
             Self::NotComparable => "not_comparable",
         }
     }
@@ -521,12 +552,14 @@ fn sample(prejudged: &Prejudged, pairing: &Pairing, after: &State) -> Sample {
         Sample::NotComparable
     } else if !prejudged.job_succeeded {
         Sample::PrejudgeJobFailed
+    } else if prejudged.state == "not_applicable" {
+        Sample::PrejudgeNotApplicable
     } else if !judged(&prejudged.state) {
         Sample::PrejudgeUnavailable
     } else {
         match after {
             State::Unavailable(_) => Sample::PostjudgeUnavailable,
-            State::NotApplicable => Sample::PostjudgeNotApplicable,
+            State::NotApplicable(_) => Sample::PostjudgeNotApplicable,
             State::Reusable | State::Fallback(_) if prejudged.state == after.name() => {
                 Sample::Consistent
             }
@@ -565,7 +598,7 @@ pub(super) fn conclude(compared: Result<Compared, String>, facts: Facts) -> Outc
         }
         Ok(Compared::NotApplicable(text)) => Outcome {
             decision: Ok(text),
-            state: State::NotApplicable,
+            state: State::NotApplicable(text),
             facts,
         },
         Err(reason) => Outcome {
@@ -589,7 +622,8 @@ pub(super) fn conclusion_line(stage: &str, outcome: &Outcome) -> String {
                 .join("|"),
         )),
         State::Unavailable(reason) => fields.push(("reason", reason.clone())),
-        State::Reusable | State::NotApplicable => {}
+        State::NotApplicable(reason) => fields.push(("reason", (*reason).to_owned())),
+        State::Reusable => {}
     }
     if let Some((run, attempt)) = outcome.facts.source {
         fields.push(("source_run", run.to_string()));
@@ -653,24 +687,48 @@ fn audit_inner(
     let main = main_run(github, run_id, attempt)?;
     details.push(format!("- 提交 `{}`。", main.head_sha));
     let jobs = jobs(github, &main, "main")?;
-    let main_job = default_job(&jobs, &main, "main")?;
-    details.push(format!(
-        "- [main 默认检查](https://github.com/{}/actions/runs/{run_id}/job/{})（第 {attempt} 次尝试）。",
-        github.repository, main_job.id
-    ));
-    let compared = match main_job.step(TEST_STEP) {
-        Some("skipped") => Ok(Compared::NotApplicable(
-            "不适用。本次 main 默认测试步骤已由路径门跳过。",
-        )),
-        Some("success") => compare(github, &main, main_job, details, facts),
-        _ => Err("main 的默认测试步骤没有成功记录".to_owned()),
-    };
+    let compared = default_tests(github, &main, &jobs, run_id, attempt, details, facts);
     // 并排报告：前置判定的结论留在同一运行里另一个 job 的日志里。本 job 等那个 job
     // 结束后才开始（ci.yml 的 needs），所以它的日志已经完整。
     let prejudging = prejudging(github, &main, &jobs);
     facts.prejudge = prejudging.read().cloned();
     details.push(prejudgement_report(&prejudging));
     compared
+}
+
+/// `main` 这次运行的默认测试与同提交合并组的比较。默认测试已按组拆分时不适用：
+/// 在取证据之前结束，不找合并组、不读日志。
+fn default_tests(
+    github: &Github<'_>,
+    main: &Run,
+    jobs: &[Job],
+    run_id: u64,
+    attempt: u64,
+    details: &mut Vec<String>,
+    facts: &mut Facts,
+) -> Result<Compared, String> {
+    let split = split_jobs(jobs);
+    if !split.is_empty() {
+        details.push(noting_split(&split));
+        return Ok(Compared::NotApplicable(SPLIT_NOTICE));
+    }
+    let main_job = default_job(jobs, main, "main")?;
+    details.push(format!(
+        "- [main 默认检查](https://github.com/{}/actions/runs/{run_id}/job/{})（第 {attempt} 次尝试）。",
+        github.repository, main_job.id
+    ));
+    match main_job.step(TEST_STEP) {
+        Some("skipped") => Ok(Compared::NotApplicable(
+            "不适用。本次 main 默认测试步骤已由路径门跳过。",
+        )),
+        Some("success") => compare(github, main, main_job, details, facts),
+        _ => Err("main 的默认测试步骤没有成功记录".to_owned()),
+    }
+}
+
+/// 报告里指出承担默认测试的是哪些分组 job。
+pub(super) fn noting_split(split: &[&str]) -> String {
+    format!("- 默认测试由分组 job 承担：{}。", split.join("、"))
 }
 
 fn compare(
@@ -794,7 +852,7 @@ fn prejudgement_report(prejudging: &Prejudging) -> String {
             prejudged: Some(_),
             ..
         } => line,
-        // 留了行却读不懂：状态不是三种之一，或者写了来源却读不全。
+        // 留了行却读不懂：状态不是四种之一，或者写了来源却读不全。
         Prejudging::Present {
             line: Some(line), ..
         } => return format!("{lead}结论行读不懂：`{line}`。"),
@@ -829,16 +887,25 @@ fn prejudgement_report(prejudging: &Prejudging) -> String {
                 .map(String::as_str)
                 .unwrap_or("没有写原因。")
         ),
+        // 结论行写的是完整的结论，以「不适用。」开头，照写。
+        Some("not_applicable") => fields
+            .get("reason")
+            .map(String::as_str)
+            .unwrap_or("不适用。结论行没有写原因。")
+            .to_owned(),
         _ => format!("结论行读不懂：`{line}`。"),
     };
     format!("{lead}{text}")
 }
-/// 前置判定的结论行里与配对有关的事实。状态不是三种之一、写了来源却读不全、整行
+/// 前置判定的结论行里与配对有关的事实。状态不是四种之一、写了来源却读不全、整行
 /// 读不懂，都不算结论，报告里原样指出。
 fn prejudged(line: &str, job_succeeded: bool) -> Option<Prejudged> {
     let fields = read_line(line)?;
     let state = fields.get("prejudge")?;
-    if !matches!(state.as_str(), "reusable" | "fallback" | "unavailable") {
+    if !matches!(
+        state.as_str(),
+        "reusable" | "fallback" | "unavailable" | "not_applicable"
+    ) {
         return None;
     }
     let source = match (fields.get("source_run"), fields.get("source_attempt")) {
@@ -862,6 +929,10 @@ fn comparison_report(
 ) -> String {
     let attempt = |(run, attempt): (u64, u64)| format!("运行 {run} 的第 {attempt} 次尝试");
     let lead = "- 两个判定的来源：";
+    // 两边都不适用时都在取证据之前结束，没有来源可比。
+    if prejudged.state == "not_applicable" && matches!(after, State::NotApplicable(_)) {
+        return format!("{lead}两个判定都不适用，这一轮没有可比的默认测试；不计样本。");
+    }
     match (pairing, sample) {
         (Pairing::Same(source), Sample::Consistent) => format!(
             "{lead}取自同一份合并组回执（{}），前置判定的 job 成功，两边都得出过判定，\
@@ -892,8 +963,11 @@ fn comparison_report(
             attempt(*source)
         ),
         (Pairing::Same(source), Sample::PostjudgeNotApplicable) => format!(
-            "{lead}取自同一份合并组回执（{}），但事后判定不适用（默认测试被路径门跳过）；\
-             不计样本。",
+            "{lead}取自同一份合并组回执（{}），但事后判定不适用；不计样本。",
+            attempt(*source)
+        ),
+        (Pairing::Same(source), Sample::PrejudgeNotApplicable) => format!(
+            "{lead}取自同一份合并组回执（{}），但前置判定不适用；不计样本。",
             attempt(*source)
         ),
         (Pairing::Same(source), Sample::NotComparable) => {
@@ -1069,7 +1143,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
     pub(in crate::ci_plan) type Responses = BTreeMap<String, String>;
 
     const MAIN_RUN: &str = "actions/runs/900/attempts/1";
-    const MAIN_JOBS: &str = "actions/runs/900/attempts/1/jobs?per_page=100";
+    pub(in crate::ci_plan) const MAIN_JOBS: &str = "actions/runs/900/attempts/1/jobs?per_page=100";
     pub(in crate::ci_plan) const CANDIDATES: &str = "actions/workflows/7/runs?event=merge_group&head_sha=0ebc8a2f1cf5d31120038cc9963df4ae3b866b20&per_page=2";
     pub(in crate::ci_plan) const GROUP_JOBS: &str = "actions/runs/100/attempts/1/jobs?per_page=100";
     const MAIN_LOG: &str = "actions/jobs/501/logs";
@@ -1224,6 +1298,118 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             audit_with(&responses).0,
             Ok("不适用。本次 main 默认测试步骤已由路径门跳过。")
         );
+    }
+
+    /// 默认测试按组拆分后的 main：没有单独的默认检查 job，四个分组 job 各承担一组。
+    pub(in crate::ci_plan) fn split_main_jobs(with_prejudging: bool) -> String {
+        let mut jobs: Vec<serde_json::Value> = ["runtime", "converter", "compiler", "rest"]
+            .iter()
+            .enumerate()
+            .map(|(index, group)| {
+                named_job_body(
+                    &format!("Rust default tests ({group})"),
+                    601 + index as u64,
+                    900,
+                    SHA,
+                    &STEPS,
+                    "success",
+                )
+            })
+            .collect();
+        if with_prejudging {
+            jobs.push(named_job_body(PREJUDGE_JOB, 600, 900, SHA, &[], "success"));
+        }
+        serde_json::json!({ "jobs": jobs }).to_string()
+    }
+
+    #[test]
+    fn audit_reports_not_applicable_when_the_default_tests_are_split_into_groups() {
+        let mut split = responses();
+        split.insert(MAIN_JOBS.to_owned(), split_main_jobs(false));
+        // 在取证据之前结束：不找合并组，也不读任何一份日志。
+        for unread in [CANDIDATES, GROUP_JOBS, GROUP_LOG, MAIN_LOG] {
+            split.remove(unread);
+        }
+        let (outcome, details) = audited(&split);
+        assert_eq!(outcome.decision, Ok(SPLIT_NOTICE));
+        assert_eq!(outcome.state, State::NotApplicable(SPLIT_NOTICE));
+        assert_eq!(outcome.facts, Facts::default());
+        assert_eq!(
+            details,
+            [
+                format!("- 提交 `{SHA}`。"),
+                "- 默认测试由分组 job 承担：Rust default tests (runtime)、Rust default tests (converter)、\
+                 Rust default tests (compiler)、Rust default tests (rest)。"
+                    .to_owned(),
+                "- 前置判定（默认测试执行之前，取自本轮环境与可执行清单）：本次运行没有留下结论。"
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(
+            conclusion_line("postjudge", &outcome),
+            format!("workspace-test-reuse postjudge=not_applicable reason=\"{SPLIT_NOTICE}\"")
+        );
+
+        // 前置判定影子同样不适用：并排写明两边都不适用，没有来源，不计样本。
+        let line =
+            format!("workspace-test-reuse prejudge=not_applicable reason=\"{SPLIT_NOTICE}\"");
+        let mut both = responses();
+        both.insert(MAIN_JOBS.to_owned(), split_main_jobs(true));
+        both.insert(
+            PRE_LOG.to_owned(),
+            format!(
+                "2026-12-21T00:00:00.0000000Z Set up job\n2026-12-21T00:00:01.0000000Z {line}\n"
+            ),
+        );
+        let (outcome, details) = audited(&both);
+        assert_eq!(
+            outcome.facts.prejudge,
+            Some(Prejudged {
+                state: "not_applicable".to_owned(),
+                source: None,
+                job_succeeded: true,
+            })
+        );
+        assert_eq!(
+            details[2..],
+            [
+                format!("- 前置判定（默认测试执行之前，取自本轮环境与可执行清单）：{SPLIT_NOTICE}"),
+                "- 两个判定的来源：两个判定都不适用，这一轮没有可比的默认测试；不计样本。"
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(
+            conclusion_line("postjudge", &outcome),
+            format!(
+                "workspace-test-reuse postjudge=not_applicable reason=\"{SPLIT_NOTICE}\" \
+                 prejudge=not_applicable prejudge_pair=source_missing prejudge_sample=not_comparable"
+            )
+        );
+        assert!(!details.join("\n").contains("计为一致样本"));
+        assert!(!details.join("\n").contains("读不懂"));
+    }
+
+    /// 只有确实有分组 job 才算拆分。单独的默认检查 job 没了、又没有分组 job（比如 job
+    /// 改了名）是取不到证据，照实报回退，不写成不适用。
+    #[test]
+    fn a_missing_default_job_without_group_jobs_is_not_a_split() {
+        for name in [
+            "Rust default tests",
+            "Rust default checks (all)",
+            "Rust default test (x)",
+        ] {
+            let mut responses = responses();
+            responses.insert(
+                MAIN_JOBS.to_owned(),
+                jobs_body(named_job_body(name, 501, 900, SHA, &STEPS, "success")),
+            );
+            let (outcome, _) = audited(&responses);
+            assert_eq!(
+                outcome.state,
+                State::Unavailable("main缺少独立的默认测试 job".to_owned()),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1698,7 +1884,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         assert_eq!(not_applicable.decision, Ok("不适用。"));
         assert_eq!(
             conclusion_line("postjudge", &not_applicable),
-            "workspace-test-reuse postjudge=not_applicable"
+            "workspace-test-reuse postjudge=not_applicable reason=\"不适用。\""
         );
     }
 
@@ -2018,10 +2204,14 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             .to_string(),
         );
         let (outcome, details) = audited(&skipped);
-        assert_eq!(outcome.state, State::NotApplicable);
+        assert_eq!(
+            outcome.state,
+            State::NotApplicable("不适用。本次 main 默认测试步骤已由路径门跳过。")
+        );
         assert_eq!(
             conclusion_line("postjudge", &outcome),
             "workspace-test-reuse postjudge=not_applicable \
+             reason=\"不适用。本次 main 默认测试步骤已由路径门跳过。\" \
              prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=source_missing prejudge_sample=not_comparable"
         );
         assert_eq!(
@@ -2152,7 +2342,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         );
         assert_eq!(
             conclusion_line("postjudge", &not_applicable),
-            "workspace-test-reuse postjudge=not_applicable source_run=100 source_attempt=1 \
+            "workspace-test-reuse postjudge=not_applicable reason=\"不适用。\" source_run=100 source_attempt=1 \
              prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 \
              prejudge_pair=same_source prejudge_sample=postjudge_not_applicable"
         );
@@ -2161,16 +2351,17 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
                 &prejudged,
                 &Pairing::Same((100, 1)),
                 &Sample::PostjudgeNotApplicable,
-                &State::NotApplicable
+                &State::NotApplicable("不适用。")
             ),
             format!(
-                "{compared}取自同一份合并组回执（运行 100 的第 1 次尝试），但事后判定不适用（默认测试被路径门跳过）；不计样本。"
+                "{compared}取自同一份合并组回执（运行 100 的第 1 次尝试），但事后判定不适用；不计样本。"
             )
         );
 
         // 分类逐项：来源不同或缺失一律比不了；同来源时依次看 job、前置、事后。
         let same = |source: (u64, u64)| pairing(Some(source), Some(source));
         let unavailable = || State::Unavailable("x".to_owned());
+        let not_applicable = || State::NotApplicable("不适用。");
         for (pairing, job_succeeded, before, after, expected) in [
             (
                 Pairing::Mismatch((100, 1), (100, 2)),
@@ -2221,8 +2412,22 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
                 same((100, 1)),
                 true,
                 "reusable",
-                State::NotApplicable,
+                not_applicable(),
                 Sample::PostjudgeNotApplicable,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "not_applicable",
+                State::Reusable,
+                Sample::PrejudgeNotApplicable,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "not_applicable",
+                not_applicable(),
+                Sample::PrejudgeNotApplicable,
             ),
             (
                 same((100, 1)),

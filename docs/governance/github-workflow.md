@@ -330,12 +330,20 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   新增或改名的）照常全量。清单与计划器注册表
   `xtask/data/ci-extra-inputs.toml` 的 `independent_workflows` 一致，两边由
   xtask 的测试核对（#1802）。
-- `Rust checks` 核对前置检查和并行的 `Rust default checks`、
+- `Rust checks` 核对前置检查和并行的四个默认测试 job、
   `Rust lint checks`、`Rust feature checks` 与 `Format derived check`。
-  默认 job 只执行默认测试。格式、clippy、doctest、Bevy 示例与全特性的 clippy
-  在 `Rust lint checks` 里，与默认测试不在同一个 job（#1464）；两个 job 的
+  默认测试按组拆在 `Rust default tests (runtime)`、`Rust default tests (converter)`、
+  `Rust default tests (compiler)` 与 `Rust default tests (rest)` 四个 job 里并行
+  执行，四组正好分完默认测试的包；分组表在 xtask 里，是唯一的出处（#1464）。
+  四个 job 的前置、条件与环境相同，只差 `--group` 的组名。PR 上本组没有选中
+  的包时，测试步骤照常进入，xtask 什么都不做，把覆盖清单留空。依赖缓存只由
+  rest 组写回：它做的是完整 workspace 构建，依赖的闭包最全。
+  格式、clippy、doctest、Bevy 示例与全特性的 clippy
+  在 `Rust lint checks` 里，与默认测试不在同一个 job；各 job 的
   前置与环境相同，汇总步要求静态检查 job 的结论是成功。
   PR 上按计划用 nextest 精确选择受影响包，保留原工作区的默认配置。
+  每组只执行本组里选中的包；构建能否只编这些包仍由等价性证明决定，证明不了
+  时按原工作区编译，再由 nextest 选测。
   两个 Urban 包和走廊 smoke 由 Evidence 负责。空计划跳过默认测试。
   选中包却没有可运行测试时，补跑完整默认套件。
   nextest 优先调度占用四槽的冲突探针和已知长用例。编译器常规档的各组
@@ -353,10 +361,12 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   `schemas/road-editing/` 由独立 Codegen workflow 覆盖，不因 `.fbs` 变更拉起整仓
   Rust 测试。Bevy native example 在 Adapter/Runtime/Spatial/scenario、format、
   static-contract、static-network、compiler 或 `examples/data/` 变更时编译。
-  定时与手工运行上，汇总步另核对路径门输出为真且默认测试步骤实际执行成功
-  （#1795）。
-- `Workspace default test reuse shadow` 仅在 main push 的默认检查与前置判定影子
-  都结束后发布复用影子报告，逐项核对合并组的提交、配置与实际通过的用例。报告
+  定时与手工运行上，汇总步另核对路径门输出为真且四个测试组的默认测试步骤都
+  实际执行成功（#1795）。默认测试成功覆盖的包由四个 job 各报一份，汇总步按
+  分组的固定顺序拼起来，与计划的回执比较。
+- `Workspace default test reuse shadow` 仅在 main push 的四个默认测试 job 与
+  前置判定影子都结束后发布复用影子报告，逐项核对合并组的提交、配置与实际
+  通过的用例。报告
   独立于 `Rust checks`，默认测试按原路径门完整执行。它另往 job 日志写一行
   `workspace-test-reuse postjudge=…`，并把前置判定影子的结论并排写进报告。两个
   判定各自查一次合并组回执。结论行的 `prejudge_pair` 写来源是不是同一份，同一次
@@ -364,9 +374,14 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   样本：前置判定的 job 成功、两边都真的得出过判定（`reusable` 或 `fallback`）
   且来源相同才是，取不到证据、不适用、job 没成功、来源不同或缺失各有取值，
   报告里单列，既不计一致，也不计不一致。
+  两个判定比的都是单独一个 job 里的完整默认测试。默认测试按组拆分后（#1464），
+  合并组与 main 都没有这样的 job，两个影子都不适用：job 照常运行并以成功结束，
+  不构建、不读日志，报告与结论行（`not_applicable`，`reason` 写明原因）写明
+  不适用，不产生样本。判定按组适配之前，#1786 的样本暂停积累。
   证据规则见 `../design/ci-affected-verification-plan.md` 第 6 节。
 - `Workspace default test reuse pre-judgment shadow`（#1786 第二批）在带 Rust
-  改动的 main push 上与默认检查并行，不依赖它。它在默认测试执行之前出结论：经
+  改动的 main push 上与默认测试的分组 job 并行，不依赖它们。它在默认测试执行
+  之前出结论：经
   Actions 查证同提交的合并组运行并取成功回执；预期证据只取自本轮，即
   `cargo nextest list` 的可执行清单与跳过数量、本步骤启动时的环境里构建与测试
   相关的变量（workflow 在调用 cargo 之前用 `env -0` 把它存成文件：回执的环境读自
@@ -376,6 +391,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   步骤都只恢复、不写回。结论写进自己的 summary，并往 job 日志写一行
   `workspace-test-reuse prejudge=…`。两份判定在多次运行里一致之前，默认测试照常
   执行；判定移进默认测试步骤、可复用时只构建不执行，另行提议。
+  它的步骤与环境沿用拆分前的默认检查，与 rest 组最接近；默认测试按组拆分后
+  它同样不适用，见上一条。
 - `Wire toolchain audit`：`xtask check-wire-audit` 与
   `xtask check-runtime-architecture`，覆盖仓库 cargo config 卫生、依赖与生成物
   钉版、workspace unsafe 边界（含 `laneflow-os-probe` 受审计例外）的 hermetic
@@ -389,7 +406,7 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `Evidence fixture tests` 与 `Rust checks` 的 workspace 步分别负责专项和其余测试
   （#1108）。在 PR 上，计划分别选择 urban-harness 与 urban-generator 两包的完整
   测试，以及 bevy 的 `corridor_traffic_smoke` 目标。`RUSTC_WRAPPER` 与 sccache
-  接线同 `Rust default checks`。
+  接线同默认测试的四个分组 job。
 - `Placement fixture tests`：`placement-fixtures` 是空 feature，开启时全量重跑
   运行时、情景包与 junction-generator 以护栏 feature 副作用，用来编译并执行
   “已经在路上”的回归：

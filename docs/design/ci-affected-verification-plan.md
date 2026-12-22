@@ -68,11 +68,16 @@ Clippy、wire 审计、cargo-deny。
 
 PR 的三个专项 job 按上表执行。Evidence 的两行可独立选中。
 
-`Rust default checks`、`Rust lint checks` 和 `Rust feature checks` 在前置检查
-完成后并行运行，由必查 `Rust checks` 汇总。格式、clippy 与 doctest 在
-`Rust lint checks` 里，与默认测试不在同一个 job（#1464）；两者前置与环境
+默认测试按组拆在四个并行的 job 里：`Rust default tests (runtime)`、
+`Rust default tests (converter)`、`Rust default tests (compiler)` 与
+`Rust default tests (rest)`。它们与 `Rust lint checks` 和 `Rust feature checks`
+在前置检查完成后并行运行，由必查 `Rust checks` 汇总。四组正好分完默认测试的
+包，分组表在 xtask 里，是唯一的出处。格式、clippy 与 doctest 在
+`Rust lint checks` 里，与默认测试不在同一个 job（#1464）；各 job 前置与环境
 相同。PR 上的 workspace 默认测试取受影响闭包中由本步
-负责的包，用 nextest 按包名精确选测。两个 Urban 包和走廊 smoke 目标由
+负责的包，再按组交给四个 job：每个 job 只执行本组里选中的包，本组没有选中的
+包时这一步照常进入、什么都不做；用 nextest 按包名精确选测。两个 Urban 包和
+走廊 smoke 目标由
 Evidence 负责。runtime 或 urban-harness 受影响时，feature job 运行两包开启
 `execution-evidence` 的完整 clippy 命令。runtime 受影响时另运行该包的
 `execution-evidence` 测试。feature job 还执行原 Rust 路径门要求的
@@ -86,12 +91,13 @@ Evidence 负责。runtime 或 urban-harness 受影响时，feature job 运行两
 一致，而且整个候选图是原图的真子集时，才用候选参数运行 nextest。
 构建图导出使用隔离的诊断子进程，实际构建使用稳定版 Cargo 参数。
 导图不可用或候选无法证明等价时，按原工作区编译，再由 nextest 选测。
-Actions summary 记录收窄结果或回退原因。
+Actions summary 记录收窄结果或回退原因。每个分组 job 各做一次这样的判断。
 
 计划明确给出空集时跳过默认测试。若选中了包，nextest 却报告零项可运行测试，
 则改跑完整默认套件。构建错误或测试失败会使 job 失败。四个 required job 都
 比较计划预期与步骤的实际结果，包括预期跳过的步骤。`Rust checks` 也核对
-默认与 feature job 的结果及默认测试成功覆盖的包。Wire 审计扫描仓库源码，
+静态检查、feature 与四个测试组 job 的结果，并把四组各自报告的默认测试成功
+覆盖的包按分组的固定顺序拼起来，与计划的回执比较。Wire 审计扫描仓库源码，
 影子计划在有 Rust 种子时选择完整审计。
 
 ## 3. 影响模型
@@ -258,11 +264,13 @@ main push 运行的职责拆分：测试计算、缓存生产（sccache / rust-c
 merge_group。CodeQL 的独立政策不受本节影响：main push、定时与手工
 触发仍执行全量分析（`security-scanning.md`）。
 
-主干默认测试先做影子对照。主干默认检查结束后，报告 job 从 Actions 读取同提交
-的 CI 合并组、运行尝试、默认检查步骤与日志。两边均实际完成完整默认测试时，
-核对 checkout、runner 镜像、工具链、Cargo 参数、nextest 过滤条件和日志记录的
-环境，再核对通过的用例清单与跳过数。summary 记录可复用、回退或不适用及其原因。
-API 或日志证据缺失时记录回退。此阶段的判断只进入报告，主干测试照常执行。
+主干默认测试的复用先做影子对照，判断只进入报告，主干测试照常执行。默认
+测试按组拆分后（#1464），合并组与 main 都没有单独承担完整默认测试的 job，
+两个影子都只报不适用，不产生样本；判定按组适配之前，样本暂停积累。适配后的
+对照仍按下面的证据规则：从 Actions 读取同提交的 CI 合并组、运行尝试、承担
+默认测试的 job 与日志。两边都实际完成时，核对 checkout、runner 镜像、工具链、
+Cargo 参数、nextest 过滤条件和日志记录的环境，再核对通过的用例清单与跳过数。
+summary 记录可复用、回退或不适用及其原因。API 或日志证据缺失时记录回退。
 
 ## 7. 度量与验收
 
