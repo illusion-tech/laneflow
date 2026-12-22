@@ -52,7 +52,7 @@ art --json --minify --repo laneflow --data-repo "$data" report breakdown "$task"
   时钟可比时加 `--same-clock`。先看 `timing.unavailable_reason` 和冲突，再区分
   区间并集 `union_ms`、首末跨度 `span_ms` 与并行时长 `parallel_ms`。
   并行时长不能推算节省的时间，Run 墙钟之和也不能代替交付历时。
-- **费用**。`agent-run-registry` `0.9.1` 内置公开参考价格表 `2026-12-21`，覆盖 24 个
+- **费用**。`agent-run-registry` `0.10.0` 内置公开参考价格表 `2026-12-22`，覆盖 26 个
   模型（可用 `art registry pricelist` 离线查看），报告查询阶段只读重算，不改写 Run
   JSONL 或 v1 Task link 文件。价格表更新后，同一批记录的估算可能变化，比较两份报告前先
   核对价格表版本。按提示长度分档计价的模型只用基础单价，长提示的估算可能偏低。
@@ -98,8 +98,8 @@ Token 口径、独立验收证据、观察窗口和截止点冻结的数据。�
 
 [telemetry]: ../SKILL.md
 [contract]: ../../../../docs/design/agent-run-telemetry.md
-[art-breakdown]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/cli-design.md#work-item-breakdown
-[art-coverage]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/sources/claude_code_transcript.md#reach-exact-totals
-[art-links]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/cli-design.md#repair-and-retry-evidence
-[art-link-write]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/skills/agent-run-tracker/references/reconciliation.md#record-a-verified-link
-[art-compare]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/cli-design.md#comparing-work-items
+[art-breakdown]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/docs/cli-design.md#work-item-breakdown
+[art-coverage]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md#reach-exact-totals
+[art-links]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/docs/cli-design.md#repair-and-retry-evidence
+[art-link-write]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/reconciliation.md#record-a-verified-link
+[art-compare]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/docs/cli-design.md#comparing-work-items
