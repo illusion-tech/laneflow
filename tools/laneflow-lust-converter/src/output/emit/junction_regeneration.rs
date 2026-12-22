@@ -1492,7 +1492,7 @@ fn compile_regenerated(
         }
     }
     // 放在其他核对之后，只差这一项的转换才以它拒绝。
-    source_yield::require_no_deadlock(&artifacts, &cuts, traffic, &control_pairs)?;
+    source_yield::require_no_deadlock(traffic, &control_pairs)?;
     let mut removed_yields = BTreeMap::<String, Vec<_>>::new();
     for row in removed {
         removed_yields

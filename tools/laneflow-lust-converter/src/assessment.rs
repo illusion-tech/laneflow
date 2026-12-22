@@ -2074,14 +2074,14 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_117, 6_357)
+            (1_115, 6_341)
         );
         assert_eq!(
             rejected(&report),
             expected([
                 (RejectionCode::ConflictPassage, 235),
                 (RejectionCode::SourcePermissiveGreen, 181),
-                (RejectionCode::YieldDeadlock, 101),
+                (RejectionCode::YieldDeadlock, 103),
                 (RejectionCode::LaneNotEmittable, 98),
                 (RejectionCode::InteriorGate, 68),
                 (RejectionCode::SourceRequestAsymmetric, 52),

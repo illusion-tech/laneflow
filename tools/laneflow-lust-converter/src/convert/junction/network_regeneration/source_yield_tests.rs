@@ -822,7 +822,7 @@ fn opposing_left_turns(waits: bool) -> [Turn; 4] {
 #[test]
 fn left_turns_that_hold_up_the_traffic_they_wait_for_are_rejected() {
     let ids = ["Si", "Wo", "No", "Ni", "Eo", "So"];
-    // 停止线移近路口中央以后，左转等候时车尾仍在入口车道上。
+    // 停止线移近路口中央以后，第一辆左转车等候时车尾仍在入口车道上。
     let near: Vec<_> = ids
         .iter()
         .map(|&id| {
@@ -833,17 +833,14 @@ fn left_turns_that_hold_up_the_traffic_they_wait_for_are_rejected() {
             lane
         })
         .collect();
-    let locked = [
-        (
-            standard(&ids, &opposing_left_turns(false)),
-            opposing_left_turns(false),
-        ),
-        (
-            network(&near, &opposing_left_turns(true)),
-            opposing_left_turns(true),
-        ),
-    ];
-    for (network, turns) in locked {
+    let at_entry = opposing_left_turns(false);
+    let inside = opposing_left_turns(true);
+    // 标准路口里第一辆左转车能完全驶入，第二辆的车尾仍占着入口车道。
+    for network in [
+        standard(&ids, &at_entry),
+        network(&near, &inside),
+        standard(&ids, &inside),
+    ] {
         let error = rejection(&network);
         assert_eq!(
             error.model_fault().map(|(fault, _)| fault),
@@ -852,30 +849,53 @@ fn left_turns_that_hold_up_the_traffic_they_wait_for_are_rejected() {
         );
         let (code, subjects) = error.rejection();
         assert_eq!(code, RejectionCode::YieldDeadlock);
-        assert_eq!(subjects.len(), turns.len(), "{subjects:?}");
+        assert_eq!(subjects.len(), 4, "{subjects:?}");
     }
+}
 
-    // 左转完全驶入路口后等候，同车道的直行车可以从它后面驶出，四辆车都能通过。
-    let turns = opposing_left_turns(true);
-    let converted = convert(&standard(&ids, &turns)).unwrap();
-    let gate = converted.record("Si", "Wo")["interiorGate"]["distanceMm"]
-        .as_u64()
-        .unwrap();
-    assert!(gate > u64::from(VEHICLE_MM), "{gate}");
+#[test]
+fn a_queue_of_left_turns_clears_when_only_one_side_holds_up_its_followers() {
+    // 对向没有左转，它的直行车不会被等候的车辆挡住。
+    let turns = [
+        waiting("Si", "Wo", &[2], &[]),
+        turn("Si", "No", &[]),
+        turn("Ni", "So", &[]),
+    ];
+    let converted = convert(&standard(&["Si", "Wo", "No", "Ni", "So"], &turns)).unwrap();
+    let gate = STOP_MM
+        + converted.record("Si", "Wo")["interiorGate"]["distanceMm"]
+            .as_u64()
+            .unwrap() as u32;
     let routes: Vec<_> = turns
         .iter()
         .map(|turn| converted.route(turn.from, turn.to))
         .collect();
-    let starts: Vec<_> = routes
-        .iter()
-        .zip([20_000, 8_000, 20_000, 8_000])
-        .map(|(route, front_mm)| Start {
-            route,
-            front_mm,
-            speed_mm_s: 6_000,
-        })
-        .collect();
+    // 两辆左转车和一辆直行车排在一侧，对向是三辆直行车。
+    let starts: Vec<_> = [
+        (0, 36_000),
+        (0, 28_000),
+        (1, 20_000),
+        (2, 36_000),
+        (2, 28_000),
+        (2, 20_000),
+    ]
+    .into_iter()
+    .map(|(turn, front_mm)| Start {
+        route: &routes[turn],
+        front_mm,
+        speed_mm_s: 3_000,
+    })
+    .collect();
     let seen = drive(&converted, &starts, 600);
+    // 第一辆左转车停在门前时，第二辆的车尾占着入口车道，直行车被挡住。
+    assert!(
+        seen.iter().any(|tick| {
+            tick[0].front_mm == gate
+                && tick[..3].iter().all(|vehicle| vehicle.speed_mm_s == 0)
+                && (STOP_MM + 1..STOP_MM + VEHICLE_MM).contains(&tick[1].front_mm)
+        }),
+        "{gate}"
+    );
     assert!(
         seen.last().unwrap().iter().all(|vehicle| vehicle.completed),
         "{:?}",
