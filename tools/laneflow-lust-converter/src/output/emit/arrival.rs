@@ -1473,6 +1473,7 @@ mod tests {
                     regeneration: Some(RegeneratedGeometry {
                         curves,
                         source_parts: &parts,
+                        arrivals_selected: false,
                         yield_policy: None,
                         original_arrival_geometry: &original_geometry,
                     }),

@@ -202,6 +202,7 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
                     curves: &HashMap::new(),
                     source_parts: &source_parts,
                     original_arrival_geometry: &original_arrival_geometry,
+                    arrivals_selected: false,
                     yield_policy: None,
                 }),
             },

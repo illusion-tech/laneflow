@@ -262,6 +262,7 @@ fn shape_recovery_reads_back_absolute_arrivals_on_a_trimmed_lane() {
                         lane.to_owned(),
                         (to_m, original),
                     )]),
+                    arrivals_selected: false,
                     yield_policy: None,
                 }),
             },

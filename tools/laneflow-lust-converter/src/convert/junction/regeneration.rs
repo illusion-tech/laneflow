@@ -425,7 +425,7 @@ mod tests {
     #[ignore = "requires LUST_SOURCE_DIR at c4bd5bd3; scoped yield control trial"]
     fn lust_158_scoped_seven_compile_with_source_yield() {
         use crate::output::{
-            emit::junction_regeneration::{JunctionTrial, TrialYield},
+            emit::junction_regeneration::{GapParameters, JunctionTrial},
             geom::ReportSource,
         };
         use laneflow_static_contract::EntityKind;
@@ -559,7 +559,8 @@ mod tests {
             JunctionTrial {
                 junctions: &["sumo:-158"],
                 gate_points: [(left.path.id.clone(), gate)].into_iter().collect(),
-                yield_policy: Some(TrialYield {
+                yield_policy: Some(GapParameters {
+                    name: "trial",
                     version: "lust-158-yield-trial-v1",
                     lead_ms: 5_000,
                     lag_ms: 2_000,

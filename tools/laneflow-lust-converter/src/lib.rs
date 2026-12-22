@@ -26,7 +26,7 @@ pub use audit::{
 };
 pub use catalog::read_route_catalog;
 pub use check_fault::CheckFault;
-pub use config::{ConfigFault, DirectionProfile, SourceShapeRecovery};
+pub use config::{ConfigFault, DirectionProfile, GapAcceptance, SourceShapeRecovery};
 pub use curve_fault::{ClampSource, CurveFault, TangentSource};
 pub use error::Error;
 pub(crate) use error::Result;

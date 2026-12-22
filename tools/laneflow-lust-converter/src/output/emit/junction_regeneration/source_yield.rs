@@ -1,0 +1,189 @@
+//! 整网来源让行的编制：移除已证明不接触的让行，为在路口内等候的机动选定内部机动门。
+//!
+//! 接触在尚未切开的连接上求得。选定的门切开连接以后，通行段仍从最终制品重新核验。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{
+    CONTACT_WORK, ConflictRelation, ControlPair, ManeuverPath, PublishedPath, RequestBindings,
+    SourceContinuationEvidence, TrafficPackage, canonical_vehicle_bodies, read_published_paths,
+};
+use crate::{
+    ModelFault, Result,
+    output::emit::{
+        LaneCuts, TopologyArtifacts,
+        junction_passages::{Contact, classify_contact, contact_missing, contact_outside},
+    },
+};
+
+/// 切开连接后各边按整毫米重新取长度。门到最早接触的距离留出这一舍入。
+const STATION_ROUNDING_MM: f64 = 2.0;
+
+/// 已证明不接触而移除的来源让行。
+#[derive(Debug)]
+pub(super) struct RemovedYield {
+    pub yielding: String,
+    pub priority: String,
+    /// 两侧各自核对的全长，从进口车道起点到出口车道末端。
+    pub swept_mm: [u64; 2],
+}
+
+#[derive(Default)]
+pub(super) struct SourceYieldPlan {
+    /// 保留的冲突关系，两侧各自绑定到所选的门。
+    pub pairs: Vec<ControlPair>,
+    /// 内部机动门在连接规范点中的下标。
+    pub gate_points: BTreeMap<String, usize>,
+    pub removed: Vec<RemovedYield>,
+}
+
+/// 从连接尚未切开的制品求出全部冲突关系的接触，据此移除让行并选定内部机动门。
+///
+/// # Errors
+/// 接触只出现在路口外、占用互斥的双方不接触、证明未完成，或连接内部没有可设门的位置时拒绝。
+pub(super) fn plan(
+    artifacts: &TopologyArtifacts,
+    cuts: &LaneCuts,
+    traffic: &TrafficPackage,
+    pairs: Vec<ControlPair>,
+    requests: &RequestBindings,
+) -> Result<SourceYieldPlan> {
+    use crate::convert::routes::compiled::checked_revision_with_spatial;
+    use laneflow_static_network::SpatialBuildOption;
+
+    let mut plan = SourceYieldPlan::default();
+    if pairs.is_empty() {
+        return Ok(plan);
+    }
+    let revision = checked_revision_with_spatial(
+        &artifacts.network_lfca,
+        SpatialBuildOption::RetainAvailable,
+    )?;
+    let vehicles = canonical_vehicle_bodies(traffic)?;
+    let paths = read_published_paths(&revision, cuts, traffic, &pairs)?;
+    // 各机动最早可能接触时的车头位置，以及当时的对方。
+    let mut earliest = BTreeMap::<String, (u64, String)>::new();
+    for pair in pairs {
+        let ids = pair.gates.each_ref().map(|(id, _)| id.as_str());
+        let [left, right] = ids.map(|id| paths[id].geometry(id, &vehicles));
+        match classify_contact(left, right, &mut CONTACT_WORK.clone())? {
+            Contact::InsideJunction(proof) => {
+                let bumpers = proof.bumper_stations_mm();
+                for (side, id) in ids.into_iter().enumerate() {
+                    let front_mm = bumpers[side].first_front_mm;
+                    if earliest.get(id).is_none_or(|&(known, _)| front_mm < known) {
+                        earliest.insert(id.to_owned(), (front_mm, ids[1 - side].to_owned()));
+                    }
+                }
+                plan.pairs.push(pair);
+            }
+            Contact::OutsideOnly => return Err(contact_outside(ids)),
+            Contact::Separated { swept_mm } => {
+                if pair.relation != ConflictRelation::Yield {
+                    return Err(contact_missing(ids));
+                }
+                let [(yielding, _), (priority, _)] = pair.gates;
+                plan.removed.push(RemovedYield {
+                    yielding,
+                    priority,
+                    swept_mm,
+                });
+            }
+        }
+    }
+
+    // 有让行义务且来源允许驶入后续行的机动在路口内等候，全部冲突关系都绑定到内部机动门。
+    let waiting: BTreeSet<_> = plan
+        .pairs
+        .iter()
+        .filter(|pair| pair.relation == ConflictRelation::Yield)
+        .map(|pair| pair.gates[0].0.clone())
+        .filter(|id| {
+            requests
+                .binding(id)
+                .is_some_and(|row| row.cont == Some(true))
+        })
+        .collect();
+    for id in waiting {
+        let (front_mm, other) = &earliest[&id];
+        let point = interior_gate(&paths[id.as_str()], *front_mm).ok_or_else(|| {
+            ModelFault::InteriorGateUnavailable.at(
+                [&id, other],
+                format!(
+                    "junction regeneration {id:?}: no connector point precedes the first possible contact with {other:?} at {front_mm} mm"
+                ),
+            )
+        })?;
+        plan.gate_points.insert(id, point);
+    }
+    for (id, transition) in plan.pairs.iter_mut().flat_map(|pair| &mut pair.gates) {
+        if plan.gate_points.contains_key(id) {
+            *transition = 1;
+        }
+    }
+    Ok(plan)
+}
+
+/// 连接内部、早于 `front_mm` 且离它最近的规范点。连接的两端不算在内。
+fn interior_gate(path: &PublishedPath<'_>, front_mm: u64) -> Option<usize> {
+    let [entry, _] = path.connector();
+    let start: u64 = path.edges[..entry]
+        .iter()
+        .map(|edge| u64::from(edge.length_mm))
+        .sum();
+    let connector = &path.edges[entry];
+    let (last, interior) = connector.segments.split_last()?;
+    let scale = f64::from(connector.length_mm) / f64::from(last.cumulative_end_meters);
+    interior
+        .iter()
+        .rposition(|segment| {
+            let station = start as f64 + f64::from(segment.cumulative_end_meters) * scale;
+            station + STATION_ROUNDING_MM <= front_mm as f64
+        })
+        .map(|segment| segment + 1)
+}
+
+impl SourceYieldPlan {
+    /// 来源内部等候点须等其清空的每条机动，都要与等候的机动有冲突区，或已证明不接触。
+    ///
+    /// # Errors
+    /// 有机动两者都没有时拒绝。
+    pub(super) fn require_occupied(
+        &self,
+        paths: &[ManeuverPath],
+        requests: &RequestBindings,
+    ) -> Result<()> {
+        let covered: BTreeSet<_> = self
+            .pairs
+            .iter()
+            .map(|pair| pair.gates.each_ref().map(|(id, _)| id.as_str()))
+            .chain(
+                self.removed
+                    .iter()
+                    .map(|row| [row.yielding.as_str(), row.priority.as_str()]),
+            )
+            .flat_map(|[a, b]| [[a, b], [b, a]])
+            .collect();
+        for path in paths {
+            let SourceContinuationEvidence::Complete(stages) =
+                requests.source_continuation(&path.id)
+            else {
+                continue;
+            };
+            if let Some(lane) = stages
+                .iter()
+                .flat_map(|stage| &stage.occupied_lanes)
+                .find(|lane| !covered.contains(&[path.id.as_str(), lane.path_id.as_str()]))
+            {
+                return Err(ModelFault::ContinuationOccupiedUnprotected.at(
+                    [&path.id, &lane.path_id],
+                    format!(
+                        "junction regeneration {:?}: source waits for {:?} to clear {:?}, but the two maneuvers share no conflict zone",
+                        path.id, lane.path_id, lane.lane_id,
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}

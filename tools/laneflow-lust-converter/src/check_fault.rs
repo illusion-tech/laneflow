@@ -99,9 +99,11 @@ check_faults! {
         PassageVehicleInvalid,
         PassageGeometryInvalid,
         ContactMissing,
+        ContactOutsideJunction,
         PassageReachesGate,
         PassageUnbounded,
         PassagePastExit,
+        PassageExitRoomShort,
         PassageBlocksNextGate,
         PassageBudget,
     }

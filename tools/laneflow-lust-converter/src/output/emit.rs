@@ -51,7 +51,9 @@ mod junction_passages;
 pub(crate) mod junction_regeneration;
 mod junction_yield;
 #[cfg(test)]
-pub(crate) use junction_yield::{assert_runtime_yield, assert_runtime_yield_with_profiles};
+pub(crate) use junction_yield::{
+    assert_runtime_yield, assert_runtime_yield_with_profiles, published_policy_id,
+};
 mod recovery;
 
 /// 声明 @length 与发射量化弧长偏差的灾难天花板（米）：25。
@@ -197,9 +199,11 @@ struct RegeneratedGeometry<'a> {
     curves: &'a HashMap<String, geom::RepairedCurve>,
     source_parts: &'a BTreeMap<String, junction_regeneration::SourcePart>,
     original_arrival_geometry: &'a BTreeMap<String, (f64, crate::output::model::SpatialEdge)>,
+    /// 到达切点的程序已在先前一次编译中选定，这一次不再选线。
+    arrivals_selected: bool,
     yield_policy: Option<(
         &'a [junction_yield::JunctionConflict<'a>],
-        Option<junction_yield::YieldGap<'a>>,
+        Option<junction_yield::GapParameters<'a>>,
     )>,
 }
 

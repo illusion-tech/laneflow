@@ -1081,7 +1081,6 @@ mod tests {
                 motorway_taper: false,
                 sweep_surface: None,
             }],
-            &BTreeMap::new(),
         )
         .unwrap();
         let arrivals = Arrivals {
@@ -1118,6 +1117,7 @@ mod tests {
                     curves: &HashMap::new(),
                     source_parts: &splice.source_parts,
                     original_arrival_geometry: &original_arrival_geometry,
+                    arrivals_selected: false,
                     yield_policy: None,
                 }),
             },

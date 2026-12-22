@@ -107,8 +107,8 @@ impl NetworkRegenerationSource<'_> {
         Ok((survey, plans))
     }
 
-    /// 来源控制检查在各条机动上的发现。有来源让行义务的机动另记一项：整网重新生成
-    /// 还没有门位与间隙方案。
+    /// 来源控制检查在各条机动上的发现。没有选定间隙接受参数时，有来源让行义务的机动另记
+    /// 一项。
     fn source_control_findings(&self) -> Result<BTreeMap<String, BTreeSet<RejectionCode>>> {
         let checked = survey_full_network_source(
             &self.topology.maneuver_paths,
@@ -124,7 +124,7 @@ impl NetworkRegenerationSource<'_> {
                 found.entry(subject).or_default().insert(code);
             }
         }
-        for (yielding, _) in checked.yields {
+        for (yielding, _) in checked.yields.into_iter().filter(|_| self.gap.is_none()) {
             found
                 .entry(yielding)
                 .or_default()

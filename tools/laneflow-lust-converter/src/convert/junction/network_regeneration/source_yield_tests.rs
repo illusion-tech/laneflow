@@ -1,0 +1,960 @@
+//! 整网来源让行的合成用例：从来源路网走完整条转换流程，再从制品读回。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use laneflow_compiler::{GeometryDirectionProfile, RigidTwoAxleGeometryInput};
+use laneflow_static_contract::{
+    ConflictZoneOrdinal, EntityKind, LaneEdgeOrdinal, ManeuverGateOrdinal, ParticipantStreamOrdinal,
+};
+use laneflow_static_network::{ConflictPathAnchor, SharedNetworkRevision, SpatialBuildOption};
+
+use super::SurveyedPlans;
+use crate::{
+    CheckFault, ModelFault, RejectionCode, Result,
+    config::GapAcceptance,
+    convert::{
+        TopologyConvertOptions,
+        arrival::Arrivals,
+        profiles::VehicleProfiles,
+        routes::compiled::{checked_revision_with_spatial, edge_ordinal},
+        topology::convert_network_packages_with_splice,
+    },
+    output::{
+        TopologyArtifacts,
+        emit::{edge_key, junction_regeneration::JunctionSplice},
+        geom::ReportSource,
+    },
+    sumo::{SumoNetwork, parse_sumo_network_xml},
+};
+
+type Point = [f64; 2];
+
+/// 四向路口的半宽。入口车道靠行驶方向右侧，中心线离路中 1.75 m。
+const HALF: f64 = 12.0;
+const LANE: f64 = 1.75;
+const ARM: f64 = 40.0;
+
+/// 路口的一条进出车道，按行驶方向给出折线。
+struct Lane {
+    id: &'static str,
+    entry: bool,
+    shape: Vec<Point>,
+}
+
+/// 一条来源机动。`yields` 是它要让的机动在表中的序号。
+struct Turn {
+    from: &'static str,
+    to: &'static str,
+    yields: &'static [usize],
+    /// 来源允许驶入后在内部等候时，给出内部等候点列出的来车和须等其清空的机动。
+    waits: Option<Waiting>,
+}
+
+#[derive(Clone, Copy)]
+struct Waiting {
+    approaching: &'static [usize],
+    occupied: &'static [usize],
+}
+
+const fn turn(from: &'static str, to: &'static str, yields: &'static [usize]) -> Turn {
+    Turn {
+        from,
+        to,
+        yields,
+        waits: None,
+    }
+}
+
+const fn waiting(
+    from: &'static str,
+    to: &'static str,
+    yields: &'static [usize],
+    occupied: &'static [usize],
+) -> Turn {
+    Turn {
+        from,
+        to,
+        yields,
+        waits: Some(Waiting {
+            approaching: yields,
+            occupied,
+        }),
+    }
+}
+
+/// 标准四向路口的车道。名字首字母是方位，`i` 驶入，`o` 驶出。
+fn lane(id: &'static str) -> Lane {
+    let far = HALF + ARM;
+    let (entry, shape) = match id {
+        "Si" => (true, [[LANE, -far], [LANE, -HALF]]),
+        "So" => (false, [[-LANE, -HALF], [-LANE, -far]]),
+        "Ni" => (true, [[-LANE, far], [-LANE, HALF]]),
+        "No" => (false, [[LANE, HALF], [LANE, far]]),
+        "Wi" => (true, [[-far, -LANE], [-HALF, -LANE]]),
+        "Wo" => (false, [[-HALF, LANE], [-far, LANE]]),
+        "Ei" => (true, [[far, LANE], [HALF, LANE]]),
+        "Eo" => (false, [[HALF, -LANE], [far, -LANE]]),
+        other => panic!("unknown standard lane {other}"),
+    };
+    Lane {
+        id,
+        entry,
+        shape: shape.to_vec(),
+    }
+}
+
+fn length(shape: &[Point]) -> f64 {
+    shape
+        .windows(2)
+        .map(|pair| libm::hypot(pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]))
+        .sum()
+}
+
+fn text(shape: &[Point]) -> String {
+    shape
+        .iter()
+        .map(|[x, y]| format!("{x:.3},{y:.3}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 写出只有一个路口 `J` 的来源路网。内部车道取连接两端的直线，在内部等候时从中点分成两段。
+fn network(lanes: &[Lane], turns: &[Turn]) -> SumoNetwork {
+    let by_id: BTreeMap<_, _> = lanes.iter().map(|lane| (lane.id, lane)).collect();
+    // 每条机动最后一段内部车道的标识，也是请求矩阵里的位置。
+    let last = |index: usize| match turns[index].waits {
+        Some(_) => format!(":J_{}_0", turns.len() + index),
+        None => format!(":J_{index}_0"),
+    };
+    let mut edges = String::new();
+    let mut links = String::new();
+    let mut nodes = String::new();
+    let mut requests = String::new();
+    for lane in lanes {
+        let (from, to) = if lane.entry {
+            (format!("n{}", lane.id), "J".to_owned())
+        } else {
+            ("J".to_owned(), format!("n{}", lane.id))
+        };
+        write!(
+            edges,
+            r#"<edge id="{id}" from="{from}" to="{to}"><lane id="{id}_0" index="0" speed="8" length="{length:.3}" shape="{shape}"/></edge>"#,
+            id = lane.id,
+            length = length(&lane.shape),
+            shape = text(&lane.shape),
+        )
+        .unwrap();
+        write!(
+            nodes,
+            r#"<junction id="n{}" type="dead_end" incLanes="" intLanes=""/>"#,
+            lane.id
+        )
+        .unwrap();
+    }
+    for (index, turn) in turns.iter().enumerate() {
+        let start = *by_id[turn.from].shape.last().unwrap();
+        let end = by_id[turn.to].shape[0];
+        let middle = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0];
+        let mut internal = |edge: usize, shape: &[Point]| {
+            write!(
+                edges,
+                r#"<edge id=":J_{edge}" function="internal"><lane id=":J_{edge}_0" index="0" speed="8" length="{:.3}" shape="{}"/></edge>"#,
+                length(shape),
+                text(shape),
+            )
+            .unwrap();
+        };
+        write!(
+            links,
+            r#"<connection from="{}" to="{}" fromLane="0" toLane="0" via=":J_{index}_0"/>"#,
+            turn.from, turn.to
+        )
+        .unwrap();
+        if let Some(waits) = turn.waits {
+            let next = turns.len() + index;
+            internal(index, &[start, middle]);
+            internal(next, &[middle, end]);
+            write!(
+                links,
+                r#"<connection from=":J_{index}" to="{to}" fromLane="0" toLane="0" via=":J_{next}_0"/><connection from=":J_{next}" to="{to}" fromLane="0" toLane="0"/>"#,
+                to = turn.to
+            )
+            .unwrap();
+            let approach: String = waits
+                .approaching
+                .iter()
+                .map(|&target| format!(" {}_0", turns[target].from))
+                .collect();
+            // 来车的首段内部车道同时列为须清空的车道。
+            let occupied: BTreeSet<_> = waits
+                .approaching
+                .iter()
+                .map(|target| format!(":J_{target}_0"))
+                .chain(waits.occupied.iter().map(|&target| last(target)))
+                .collect();
+            write!(
+                nodes,
+                r#"<junction id=":J_{next}_0" type="internal" incLanes=":J_{index}_0{approach}" intLanes="{}"/>"#,
+                occupied.into_iter().collect::<Vec<_>>().join(" ")
+            )
+            .unwrap();
+        } else {
+            internal(index, &[start, end]);
+            write!(
+                links,
+                r#"<connection from=":J_{index}" to="{}" fromLane="0" toLane="0"/>"#,
+                turn.to
+            )
+            .unwrap();
+        }
+        let bits = |set: &dyn Fn(usize) -> bool| -> String {
+            (0..turns.len())
+                .rev()
+                .map(|other| if set(other) { '1' } else { '0' })
+                .collect()
+        };
+        write!(
+            requests,
+            r#"<request index="{index}" response="{}" foes="{}" cont="{}"/>"#,
+            bits(&|other| turn.yields.contains(&other)),
+            bits(&|other| turn.yields.contains(&other) || turns[other].yields.contains(&index)),
+            u8::from(turn.waits.is_some())
+        )
+        .unwrap();
+    }
+    let internals: Vec<_> = (0..turns.len()).map(last).collect();
+    let edge = HALF + 1.0;
+    let xml = format!(
+        r#"<net version="0.27"><location netOffset="0,0" convBoundary="-200,-200,200,200"/>{edges}{nodes}
+        <junction id="J" type="priority" incLanes="" intLanes="{}" shape="-{edge},-{edge} {edge},-{edge} {edge},{edge} -{edge},{edge}">{requests}</junction>{links}</net>"#,
+        internals.join(" ")
+    );
+    parse_sumo_network_xml(&xml).unwrap()
+}
+
+fn standard(ids: &[&'static str], turns: &[Turn]) -> SumoNetwork {
+    network(&ids.iter().map(|id| lane(id)).collect::<Vec<_>>(), turns)
+}
+
+struct Converted {
+    artifacts: TopologyArtifacts,
+    splice: JunctionSplice,
+    revision: Arc<SharedNetworkRevision>,
+}
+
+/// 一条机动在制品里的门，以及各冲突区所用的门。
+#[derive(Debug, PartialEq)]
+struct Gates {
+    declared: Vec<u32>,
+    /// 对方机动、准入门的转换下标、本机动是否让行。
+    zones: BTreeMap<String, (u32, bool)>,
+}
+
+fn convert_with(network: &SumoNetwork, gap: Option<GapAcceptance>) -> Result<Converted> {
+    let mut profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))?
+    .rows()[..1]
+        .to_vec();
+    profiles[0].geometry = Some(
+        RigidTwoAxleGeometryInput {
+            wheelbase_m: 2.8,
+            track_width_m: 1.6,
+            reference_height_m: 0.5,
+            rear_overhang_m: 1.1,
+            width_m: 1.8,
+            bottom_height_m: -0.3,
+            top_height_m: 1.0,
+            max_steering_angle_rad: 0.54,
+            max_steering_rate_rad_s: 0.55,
+        }
+        .into(),
+    );
+    let options = TopologyConvertOptions {
+        direction_profile: GeometryDirectionProfile::Compact5Deg,
+        gap_acceptance: gap,
+        regenerate_junction_geometry: true,
+        ..TopologyConvertOptions::default()
+    };
+    let (artifacts, _, splice) = convert_network_packages_with_splice(
+        network,
+        &[],
+        &profiles,
+        &options,
+        ReportSource::unverified_unknown(),
+        &Arrivals::default(),
+        &SurveyedPlans::new(),
+    )?;
+    let revision = checked_revision_with_spatial(
+        &artifacts.network_lfca,
+        SpatialBuildOption::RetainAvailable,
+    )?;
+    Ok(Converted {
+        artifacts,
+        splice: splice.expect("regenerated junctions"),
+        revision,
+    })
+}
+
+fn convert(network: &SumoNetwork) -> Result<Converted> {
+    convert_with(network, Some(GapAcceptance::UrbanConservativeV1))
+}
+
+fn rejection(network: &SumoNetwork) -> crate::Error {
+    match convert(network) {
+        Ok(_) => panic!("conversion should be rejected"),
+        Err(error) => error,
+    }
+}
+
+impl Converted {
+    /// 来源机动的标识，按进出车道取。
+    fn id(&self, from: &str, to: &str) -> &str {
+        let prefix = format!("sumo:J:{from}_0-to-{to}_0:");
+        self.splice
+            .connectors
+            .keys()
+            .find(|id| id.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("no maneuver {prefix}"))
+    }
+
+    fn route(&self, from: &str, to: &str) -> Vec<LaneEdgeOrdinal> {
+        let entry = format!("sumo:{from}_0");
+        let exit = format!("sumo:{to}_0");
+        std::iter::once(&entry)
+            .chain(&self.splice.connectors[self.id(from, to)])
+            .chain(std::iter::once(&exit))
+            .map(|id| edge_ordinal(&self.revision, &edge_key(id)).expect("published lane"))
+            .collect()
+    }
+
+    fn record(&self, from: &str, to: &str) -> serde_json::Value {
+        serde_json::to_value(&self.artifacts.junction_regeneration[self.id(from, to)]).unwrap()
+    }
+
+    fn zone_count(&self) -> u32 {
+        self.revision
+            .traffic()
+            .entity_counts()
+            .count(EntityKind::ConflictZone)
+    }
+
+    /// `turns` 给出全部机动的进出车道，用来把对方换回名字。
+    fn gates(&self, turns: &[Turn], index: usize) -> Gates {
+        let traffic = self.revision.traffic();
+        let conflict = self.revision.conflict();
+        let routes: Vec<_> = turns
+            .iter()
+            .map(|turn| self.route(turn.from, turn.to))
+            .collect();
+        let count = |kind| traffic.entity_counts().count(kind);
+        let owner = |path| {
+            let edges = traffic.maneuvers().maneuver_path(path).unwrap().edges();
+            routes.iter().position(|route| route == edges).unwrap()
+        };
+        let mut declared: Vec<_> = (0..count(EntityKind::ManeuverGate))
+            .map(|gate| {
+                traffic
+                    .relations()
+                    .maneuver_gate(ManeuverGateOrdinal::from_raw(gate))
+                    .unwrap()
+            })
+            .filter(|gate| owner(gate.path()) == index)
+            .map(|gate| gate.transition_index())
+            .collect();
+        declared.sort_unstable();
+        let policy = self
+            .revision
+            .policy()
+            .policy(laneflow_static_contract::RightOfWayPolicySetOrdinal::from_raw(0));
+        let mut zones = BTreeMap::new();
+        for zone in 0..self.zone_count() {
+            let zone = ConflictZoneOrdinal::from_raw(zone);
+            let streams = conflict.conflict_zone(zone).unwrap().participant_streams();
+            let owners: Vec<_> = streams
+                .iter()
+                .map(|&stream| owner(conflict.participant_stream(stream).unwrap().maneuver_path()))
+                .collect();
+            let Some(side) = owners.iter().position(|&owner| owner == index) else {
+                continue;
+            };
+            let stream: ParticipantStreamOrdinal = streams[side];
+            let (row, passage) = conflict
+                .participant_stream(stream)
+                .unwrap()
+                .passages()
+                .iter()
+                .enumerate()
+                .find(|(_, passage)| passage.conflict_zone() == zone)
+                .unwrap();
+            let gate = traffic
+                .relations()
+                .maneuver_gate(passage.admission_gate())
+                .unwrap();
+            let policy = policy.unwrap();
+            let class = policy.stream_classes(stream)[0].class();
+            let yields =
+                policy
+                    .yield_targets(stream, class, row as u32)
+                    .is_some_and(|(_, targets)| {
+                        targets
+                            .iter()
+                            .any(|target| target.stream() == streams[1 - side])
+                    });
+            let other = &turns[owners[1 - side]];
+            zones.insert(
+                format!("{}-{}", other.from, other.to),
+                (gate.transition_index(), yields),
+            );
+        }
+        Gates { declared, zones }
+    }
+}
+
+fn zones(rows: &[(&str, u32, bool)]) -> BTreeMap<String, (u32, bool)> {
+    rows.iter()
+        .map(|&(other, gate, yields)| (other.to_owned(), (gate, yields)))
+        .collect()
+}
+
+#[test]
+fn a_yield_without_interior_waiting_binds_both_sides_at_the_entry_stop() {
+    let turns = [turn("Wi", "Eo", &[1]), turn("Ni", "So", &[])];
+    let network = standard(&["Wi", "Eo", "Ni", "So"], &turns);
+    let converted = convert(&network).unwrap();
+    assert_eq!(
+        converted.gates(&turns, 0),
+        Gates {
+            declared: vec![0],
+            zones: zones(&[("Ni-So", 0, true)])
+        }
+    );
+    assert_eq!(
+        converted.gates(&turns, 1),
+        Gates {
+            declared: vec![0],
+            zones: zones(&[("Wi-Eo", 0, false)])
+        }
+    );
+    let record = converted.record("Wi", "Eo");
+    assert!(record.get("interiorGate").is_none(), "{record}");
+    assert!(record.get("removedSourceYields").is_none(), "{record}");
+
+    // 间隙参数没有缺省值。
+    let error = convert_with(&network, None)
+        .err()
+        .expect("no gap parameters");
+    assert_eq!(error.rejection().0, RejectionCode::SourceYieldWithoutPlan);
+}
+
+/// 左转在路口内等候对向直行。横穿的直行让这两条机动，来源要求左转等它清空，但不要求让它。
+const LEFT_TURN: [Turn; 3] = [
+    waiting("Si", "Wo", &[1], &[2]),
+    turn("Ni", "So", &[]),
+    turn("Wi", "Eo", &[0, 1]),
+];
+
+#[test]
+fn an_interior_waiting_maneuver_binds_every_relation_to_its_interior_gate() {
+    let network = standard(&["Si", "Wo", "Ni", "So", "Wi", "Eo"], &LEFT_TURN);
+    let converted = convert(&network).unwrap();
+    assert_eq!(
+        converted.gates(&LEFT_TURN, 0),
+        Gates {
+            declared: vec![1],
+            zones: zones(&[("Ni-So", 1, true), ("Wi-Eo", 1, false)])
+        }
+    );
+    assert_eq!(
+        converted.gates(&LEFT_TURN, 2).zones,
+        zones(&[("Ni-So", 0, true), ("Si-Wo", 0, true)])
+    );
+    let record = converted.record("Si", "Wo");
+    assert_eq!(record["connectors"].as_array().unwrap().len(), 2);
+    // 来源等候点在内部车道中点。
+    assert_eq!(
+        record["interiorGate"]["sourceWaitingPointMm"],
+        (length(&[[LANE, -HALF], [-HALF, LANE]]) * 500.0).round() as u32
+    );
+    let gate = record["interiorGate"]["distanceMm"].as_u64().unwrap();
+    // 横穿的直行占到离入口约 9.35 m 处，等候位置须早于它。
+    assert!((1..9_350).contains(&gate), "{gate}");
+}
+
+#[test]
+fn an_occupied_maneuver_without_any_relation_is_rejected() {
+    // 横穿的直行与左转之间，请求矩阵没有给出先后，两条连接又相距够远，不会补占用互斥。
+    let turns = [
+        waiting("Si", "Wo", &[1], &[2]),
+        turn("Ni", "So", &[]),
+        turn("Ei", "No", &[]),
+    ];
+    let error = rejection(&standard(&["Si", "Wo", "Ni", "So", "Ei", "No"], &turns));
+    assert_eq!(
+        error.model_fault().map(|(fault, _)| fault),
+        Some(ModelFault::ContinuationOccupiedUnprotected),
+        "{error}"
+    );
+    let (code, subjects) = error.rejection();
+    assert_eq!(code, RejectionCode::SourceContinuation);
+    assert_eq!(subjects.len(), 2, "{subjects:?}");
+}
+
+#[test]
+fn a_yield_to_a_maneuver_that_never_touches_is_removed_and_recorded() {
+    // 左转让对向直行，来源还要求它让右转。右转全程离左转够远。
+    let turns = [
+        waiting("Si", "Wo", &[1, 2], &[]),
+        turn("Ni", "So", &[]),
+        turn("Ei", "No", &[]),
+    ];
+    let converted = convert(&standard(&["Si", "Wo", "Ni", "So", "Ei", "No"], &turns)).unwrap();
+    assert_eq!(
+        converted.gates(&turns, 0),
+        Gates {
+            declared: vec![1],
+            zones: zones(&[("Ni-So", 1, true)])
+        }
+    );
+    assert_eq!(
+        converted.gates(&turns, 2),
+        Gates {
+            declared: vec![],
+            zones: BTreeMap::new()
+        }
+    );
+    let record = converted.record("Si", "Wo");
+    let [removed] = record["removedSourceYields"].as_array().unwrap().as_slice() else {
+        panic!("one removed yield in {record}");
+    };
+    assert_eq!(removed["yieldTo"], converted.id("Ei", "No"));
+    // 证明覆盖两侧的进出车道，不只路口内的部分。
+    for length in removed["separatedOverMm"].as_array().unwrap() {
+        assert!(length.as_u64().unwrap() > (2.0 * ARM * 1_000.0) as u64);
+    }
+
+    // 唯一的让行也不接触时，不设任何门和冲突区。
+    let turns = [turn("Si", "Wo", &[1]), turn("Ei", "No", &[])];
+    let converted = convert(&standard(&["Si", "Wo", "Ei", "No"], &turns)).unwrap();
+    assert_eq!(converted.zone_count(), 0);
+    assert_eq!(converted.gates(&turns, 0).declared, [0_u32; 0]);
+    assert_eq!(
+        converted.record("Si", "Wo")["removedSourceYields"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// 右转并入直行的出口车道。
+const MERGE: [Turn; 2] = [turn("Si", "Eo", &[1]), turn("Wi", "Eo", &[])];
+
+#[test]
+fn passages_into_a_shared_exit_lane_end_where_the_lane_begins() {
+    let converted = convert(&standard(&["Si", "Eo", "Wi"], &MERGE)).unwrap();
+    assert_eq!(converted.zone_count(), 1);
+    let conflict = converted.revision.conflict();
+    let zone = ConflictZoneOrdinal::from_raw(0);
+    for &stream in conflict.conflict_zone(zone).unwrap().participant_streams() {
+        let view = conflict.participant_stream(stream).unwrap();
+        // 机动依次是入口车道、一段连接和出口车道，出口车道从边界 2 开始。
+        assert_eq!(
+            view.passages()[0].exit(),
+            ConflictPathAnchor::EdgeBoundary(2)
+        );
+    }
+}
+
+/// 同一入口车道的左转在路口内等候，右转在入口让行。
+const SIBLINGS: [Turn; 4] = [
+    waiting("Si", "Wo", &[1], &[]),
+    turn("Ni", "So", &[]),
+    turn("Si", "Eo", &[3]),
+    turn("Wi", "Eo", &[0, 1]),
+];
+
+#[test]
+fn a_sibling_entry_gate_is_shared_without_passages_for_the_waiting_maneuver() {
+    let network = standard(&["Si", "Wo", "Ni", "So", "Eo", "Wi"], &SIBLINGS);
+    let converted = convert(&network).unwrap();
+    assert_eq!(
+        converted.gates(&SIBLINGS, 0),
+        Gates {
+            declared: vec![0, 1],
+            zones: zones(&[("Ni-So", 1, true), ("Wi-Eo", 1, false)])
+        }
+    );
+    assert_eq!(
+        converted.gates(&SIBLINGS, 2),
+        Gates {
+            declared: vec![0],
+            zones: zones(&[("Wi-Eo", 0, true)])
+        }
+    );
+}
+
+/// 两条平行的直行。`exit` 是各自出口车道的后续折线。
+fn parallel(entry_gap: f64, exits: [Vec<Point>; 2]) -> Vec<Lane> {
+    let far = HALF + ARM;
+    let entry = |y: f64| vec![[-far, y], [-HALF, y]];
+    let [first, second] = exits;
+    vec![
+        Lane {
+            id: "Ai",
+            entry: true,
+            shape: entry(0.0),
+        },
+        Lane {
+            id: "Bi",
+            entry: true,
+            shape: entry(entry_gap),
+        },
+        Lane {
+            id: "Ao",
+            entry: false,
+            shape: first,
+        },
+        Lane {
+            id: "Bo",
+            entry: false,
+            shape: second,
+        },
+    ]
+}
+
+#[test]
+fn contact_only_outside_the_junction_is_not_removed() {
+    // 路口内相距 6 m，出口车道 20 m 以后靠到 1.5 m。
+    let lanes = parallel(
+        6.0,
+        [
+            vec![[HALF, 0.0], [HALF + 60.0, 0.0]],
+            vec![[HALF, 6.0], [HALF + 20.0, 6.0], [HALF + 60.0, 1.5]],
+        ],
+    );
+    let turns = [turn("Ai", "Ao", &[1]), turn("Bi", "Bo", &[])];
+    let error = rejection(&network(&lanes, &turns));
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::ContactOutsideJunction),
+        "{error}"
+    );
+    let (code, subjects) = error.rejection();
+    assert_eq!(code, RejectionCode::ConflictPassage);
+    assert_eq!(subjects.len(), 2);
+}
+
+#[test]
+fn places_that_cannot_hold_a_vehicle_are_rejected_with_stable_codes() {
+    let shortened = |ids: &[&'static str], short: &str| -> Vec<Lane> {
+        ids.iter()
+            .map(|&id| {
+                let mut lane = lane(id);
+                if id == short {
+                    // 只留靠路口的 4 m，短于 5 m 的车辆。
+                    let far = usize::from(!lane.entry);
+                    let near = lane.shape[1 - far];
+                    lane.shape[far] = [0, 1]
+                        .map(|axis| near[axis] + (lane.shape[far][axis] - near[axis]) * 4.0 / ARM);
+                }
+                lane
+            })
+            .collect()
+    };
+    let turns = [turn("Wi", "Eo", &[1]), turn("Ni", "So", &[])];
+    let error = rejection(&network(
+        &shortened(&["Wi", "Eo", "Ni", "So"], "Wi"),
+        &turns,
+    ));
+    assert_eq!(error.rejection().0, RejectionCode::GateStorage, "{error}");
+
+    let error = rejection(&network(&shortened(&["Si", "Eo", "Wi"], "Eo"), &MERGE));
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::PassageExitRoomShort),
+        "{error}"
+    );
+    assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
+}
+
+#[test]
+fn a_gate_must_lie_before_the_first_possible_contact() {
+    // 被让的直行紧贴入口停止线驶过。
+    let crossing = |waits| {
+        let mut lanes = vec![lane("Si"), lane("Wo")];
+        let y = -HALF + 0.5;
+        lanes.push(Lane {
+            id: "Bi",
+            entry: true,
+            shape: vec![[-HALF - ARM, y], [-HALF, y]],
+        });
+        lanes.push(Lane {
+            id: "Bo",
+            entry: false,
+            shape: vec![[HALF, y], [HALF + ARM, y]],
+        });
+        let turns = [
+            if waits {
+                waiting("Si", "Wo", &[1], &[])
+            } else {
+                turn("Si", "Wo", &[1])
+            },
+            turn("Bi", "Bo", &[]),
+        ];
+        rejection(&network(&lanes, &turns))
+    };
+    let error = crossing(false);
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::PassageReachesGate),
+        "{error}"
+    );
+    assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
+    let error = crossing(true);
+    assert_eq!(error.rejection().0, RejectionCode::InteriorGate, "{error}");
+    assert_eq!(error.rejection().1.len(), 2);
+}
+
+#[test]
+fn cyclic_yields_are_rejected() {
+    let turns = [
+        turn("Si", "No", &[1]),
+        turn("Ei", "Wo", &[2]),
+        turn("Ni", "So", &[3]),
+        turn("Wi", "Eo", &[0]),
+    ];
+    let error = rejection(&standard(
+        &["Si", "No", "Ei", "Wo", "Ni", "So", "Wi", "Eo"],
+        &turns,
+    ));
+    assert_eq!(
+        error.model_fault().map(|(fault, _)| fault),
+        Some(ModelFault::YieldObligationsCyclic),
+        "{error}"
+    );
+}
+
+/// 正式运行时里的一辆车：路线、车头的初始里程和速度。
+struct Start<'a> {
+    route: &'a [LaneEdgeOrdinal],
+    front_mm: u32,
+    speed_mm_s: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    front_mm: u32,
+    speed_mm_s: u32,
+    completed: bool,
+}
+
+/// 逐步推进，返回每一步各车的状态。里程从各自路线的起点算起。
+fn drive(converted: &Converted, starts: &[Start<'_>], ticks: usize) -> Vec<Vec<Seen>> {
+    use laneflow_runtime::{
+        PolicyPin, RouteRegisterInput, TickInput, VehicleSpawnInput, VehicleStatus,
+        WorldConfigInput, WorldPolicySelection,
+    };
+    use laneflow_static_contract::VehicleProfileOrdinal;
+
+    let lengths = converted.revision.traffic().lane_lengths_millimetres();
+    let stations = |route: &[LaneEdgeOrdinal]| {
+        let mut end = 0;
+        let mut stations = vec![0];
+        for edge in route {
+            end += lengths[edge.index()];
+            stations.push(end);
+        }
+        stations
+    };
+    let mut world = crate::audit::world::install(
+        &converted.revision,
+        WorldPolicySelection::Pinned(PolicyPin {
+            policy: crate::output::emit::published_policy_id(),
+        }),
+        WorldConfigInput {
+            vehicle_capacity: 8,
+            route_capacity: 8,
+            route_edge_occurrence_capacity: 128,
+            route_conflict_occurrence_capacity: 64,
+            fixed_delta_time_ms: 100,
+        },
+    )
+    .unwrap();
+    let vehicles: Vec<_> = starts
+        .iter()
+        .map(|start| {
+            let stations = stations(start.route);
+            let edge = stations.partition_point(|&at| at <= start.front_mm) - 1;
+            let route = world
+                .register_route(RouteRegisterInput::new(start.route.to_vec()))
+                .unwrap();
+            let vehicle = world
+                .spawn_vehicle(
+                    VehicleSpawnInput::new(
+                        VehicleProfileOrdinal::from_raw(0),
+                        route,
+                        edge as u32,
+                        start.front_mm - stations[edge],
+                        start.speed_mm_s,
+                    )
+                    .with_open_entrance(),
+                )
+                .unwrap();
+            (vehicle, stations)
+        })
+        .collect();
+    (0..ticks)
+        .map(|_| {
+            world.step(TickInput::new(100)).unwrap();
+            vehicles
+                .iter()
+                .map(|(vehicle, stations)| {
+                    let view = world.vehicle(*vehicle).unwrap();
+                    Seen {
+                        front_mm: stations[view.route_edge_index() as usize] + view.progress_mm(),
+                        speed_mm_s: view.speed_mm_s(),
+                        completed: view.status() == VehicleStatus::Completed,
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+const VEHICLE_MM: u32 = 5_000;
+const STOP_MM: u32 = 40_000;
+
+#[test]
+fn a_waiting_vehicle_stands_inside_the_junction_with_its_tail_over_the_entry_gate() {
+    // 来车在停止线后 5 m 处横穿，左转在它前面等候，等候时车尾还压着右转带来的入口门。
+    let y = -HALF + 5.0;
+    let mut lanes = ["Si", "Wo", "Eo"].map(lane).into_iter().collect::<Vec<_>>();
+    lanes.push(Lane {
+        id: "Bi",
+        entry: true,
+        shape: vec![[-HALF - ARM, y], [-HALF, y]],
+    });
+    lanes.push(Lane {
+        id: "Bo",
+        entry: false,
+        shape: vec![[HALF, y], [HALF + ARM, y]],
+    });
+    let turns = [
+        waiting("Si", "Wo", &[1], &[]),
+        turn("Bi", "Bo", &[]),
+        turn("Si", "Eo", &[1]),
+    ];
+    let converted = convert(&network(&lanes, &turns)).unwrap();
+    assert_eq!(converted.gates(&turns, 0).declared, [0, 1]);
+    let gate = STOP_MM
+        + converted.record("Si", "Wo")["interiorGate"]["distanceMm"]
+            .as_u64()
+            .unwrap() as u32;
+    assert!(gate < STOP_MM + VEHICLE_MM, "{gate}");
+
+    let left = converted.route("Si", "Wo");
+    let through = converted.route("Bi", "Bo");
+    let start = |route, front_mm| Start {
+        route,
+        front_mm,
+        speed_mm_s: 6_000,
+    };
+    let seen = drive(
+        &converted,
+        &[
+            start(&left, 20_000),
+            start(&through, 20_000),
+            start(&through, 8_000),
+        ],
+        600,
+    );
+    // 来车车尾驶离相交处的里程：入口 40 m，加上到左转车身另一侧的距离和车长。
+    let cleared = |vehicle: Seen| {
+        vehicle.completed || vehicle.front_mm > STOP_MM + 14_000 + 1_000 + VEHICLE_MM
+    };
+    let waited = seen
+        .iter()
+        .filter(|tick| {
+            let [subject, others @ ..] = tick.as_slice() else {
+                unreachable!()
+            };
+            if !others.iter().all(|&other| cleared(other)) {
+                assert!(subject.front_mm <= gate, "{tick:?}");
+            }
+            subject.speed_mm_s == 0 && (STOP_MM + 1..=gate).contains(&subject.front_mm)
+        })
+        .count();
+    assert!(waited >= 2, "{waited}");
+    assert!(
+        seen.last().unwrap().iter().all(|vehicle| {
+            vehicle.completed || vehicle.front_mm > STOP_MM + 20_000 + VEHICLE_MM
+        })
+    );
+}
+
+#[test]
+fn a_merging_vehicle_enters_only_behind_the_vehicle_on_the_exit_lane() {
+    let converted = convert(&standard(&["Si", "Eo", "Wi"], &MERGE)).unwrap();
+    let merging = converted.route("Si", "Eo");
+    let through = converted.route("Wi", "Eo");
+    let lengths = converted.revision.traffic().lane_lengths_millimetres();
+    let exit_at = |route: &[LaneEdgeOrdinal]| -> u32 {
+        route[..route.len() - 1]
+            .iter()
+            .map(|edge| lengths[edge.index()])
+            .sum()
+    };
+    let (merging_exit, through_exit) = (exit_at(&merging), exit_at(&through));
+    // 一辆车停在出口车道起点后 6 m，另一辆直行正驶向路口。
+    let seen = drive(
+        &converted,
+        &[
+            Start {
+                route: &merging,
+                front_mm: STOP_MM - 200,
+                speed_mm_s: 0,
+            },
+            Start {
+                route: &through,
+                front_mm: through_exit + 6_000,
+                speed_mm_s: 0,
+            },
+            Start {
+                route: &through,
+                front_mm: STOP_MM - 12_000,
+                speed_mm_s: 6_000,
+            },
+        ],
+        600,
+    );
+    let mut waited = 0;
+    for tick in &seen {
+        let [subject, ahead, through] = tick[..] else {
+            unreachable!()
+        };
+        // 按离出口车道起点的里程比较，前后车不重叠。
+        let from_exit = |vehicle: Seen, exit: u32| i64::from(vehicle.front_mm) - i64::from(exit);
+        let merged = from_exit(subject, merging_exit);
+        for leader in [ahead, through] {
+            if !leader.completed && merged > 0 {
+                assert!(
+                    merged <= from_exit(leader, through_exit) - i64::from(VEHICLE_MM),
+                    "{tick:?}"
+                );
+            }
+        }
+        if !through.completed && from_exit(through, through_exit) < i64::from(VEHICLE_MM) {
+            assert!(subject.front_mm <= STOP_MM, "{tick:?}");
+            waited += usize::from(subject.speed_mm_s == 0);
+        }
+    }
+    assert!(waited >= 2, "{waited}");
+    let last = seen.last().unwrap()[0];
+    assert!(
+        last.completed || last.front_mm > merging_exit + VEHICLE_MM,
+        "{last:?}"
+    );
+}

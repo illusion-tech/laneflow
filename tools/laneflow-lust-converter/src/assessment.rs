@@ -24,7 +24,7 @@ use serde::Serialize;
 
 use crate::{
     DirectionProfile, ModelFault, RejectionCode, Result, SourceShapeRecovery,
-    config::Delivery,
+    config::{Delivery, GapAcceptance},
     convert::{
         arrival::Arrivals,
         inputs::VerifiedInputs,
@@ -81,6 +81,8 @@ impl std::str::FromStr for JunctionGeometry {
 pub struct GroupAssessmentOptions {
     pub direction_profile: DirectionProfile,
     pub source_shape_recovery: SourceShapeRecovery,
+    /// 来源让行采用的间隙接受参数。没有选定时，含让行义务的来源组以缺少方案拒绝。
+    pub gap_acceptance: Option<GapAcceptance>,
     pub junction_geometry: JunctionGeometry,
     /// 跳过来源控制检查，查看几何、交会与读回的结果。跳过后各组的制品不绑定让行，
     /// 只用于核查。只对重新生成的路口几何有意义。
@@ -100,6 +102,9 @@ pub struct GroupAssessment {
     direction_profile: DirectionProfile,
     junction_geometry: JunctionGeometry,
     source_controls: &'static str,
+    /// 来源让行采用的间隙接受参数。跳过来源控制检查或沿用来源路口几何时不编制让行。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gap_acceptance: Option<GapAcceptance>,
     scope: Scope,
     summary: Summary,
     lanes: LaneReport,
@@ -653,6 +658,7 @@ fn assessment_conversion(
     options: &GroupAssessmentOptions,
 ) -> TopologyConvertOptions {
     let mut conversion = conversion.clone();
+    conversion.gap_acceptance = options.gap_acceptance;
     conversion.emit_infeasibility_report = false;
     conversion.regenerate_junction_geometry =
         options.junction_geometry == JunctionGeometry::Regenerated;
@@ -783,7 +789,7 @@ fn assess_surveyed(
         lane_rows.push(read.lanes);
     }
     GroupAssessment {
-        format_version: "0.6",
+        format_version: "0.7",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -791,6 +797,10 @@ fn assess_surveyed(
             (_, SourceControls::Enforced) => "enforced",
             (_, SourceControls::SkippedForAssessment) => "skipped",
         },
+        gap_acceptance: conversion.gap_acceptance.filter(|_| {
+            options.junction_geometry == JunctionGeometry::Regenerated
+                && conversion.source_controls == SourceControls::Enforced
+        }),
         scope,
         summary,
         lanes: lane_report(lane_rows, options.lane_deviation_limit_mm),
@@ -1164,11 +1174,45 @@ mod tests {
             crossing["message"]
                 .as_str()
                 .expect("message")
-                .contains("source yield obligations without a qualified network gate")
+                .contains("source yield obligations and no selected gap acceptance parameters")
         );
 
         // 结果与线程调度无关。
         assert_eq!(assess(false), enforced);
+    }
+
+    #[test]
+    fn selected_gap_parameters_let_the_yielding_group_convert() {
+        let options = GroupAssessmentOptions {
+            gap_acceptance: Some(GapAcceptance::UrbanConservativeV1),
+            ..GroupAssessmentOptions::default()
+        };
+        let selected = assess_with(options.clone());
+        assert_eq!(selected.converted_groups(), 2);
+        assert_eq!(
+            selected.maneuvers_with_finding(RejectionCode::SourceYieldWithoutPlan),
+            0
+        );
+        let report = serde_json::to_value(&selected).expect("report");
+        assert_eq!(report["formatVersion"], "0.7");
+        assert_eq!(report["gapAcceptance"], "urban-conservative-v1");
+        assert_eq!(report["maneuvers"]["clearGroups"], 2);
+
+        // 不编制让行的两种核查不记录间隙参数，没有选定时也不记录。
+        for options in [
+            GroupAssessmentOptions::default(),
+            GroupAssessmentOptions {
+                skip_source_controls: true,
+                ..options.clone()
+            },
+            GroupAssessmentOptions {
+                junction_geometry: JunctionGeometry::Source,
+                ..options
+            },
+        ] {
+            let report = serde_json::to_value(assess_with(options)).expect("report");
+            assert!(report.get("gapAcceptance").is_none(), "{report}");
+        }
     }
 
     #[test]
@@ -1824,11 +1868,11 @@ mod tests {
             (154, 505)
         );
         let controls = [
-            (RejectionCode::SourceContinuation, 1_174),
-            (RejectionCode::SourceYieldWithoutPlan, 388),
+            (RejectionCode::SourceYieldWithoutPlan, 1_560),
             (RejectionCode::SourcePermissiveGreen, 181),
             (RejectionCode::SourceRequestAsymmetric, 52),
             (RejectionCode::SourceYieldAtSignal, 14),
+            (RejectionCode::SourceContinuation, 2),
         ];
         // 每张表都是完整的：没有列出的类别，包括未归类和笼统的校验类，都是 0 组。
         assert_eq!(
@@ -1856,7 +1900,7 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_633, 11_001)
+            (1_644, 11_113)
         );
         assert_eq!(
             rejected(&skipped),
@@ -1866,7 +1910,7 @@ mod tests {
                 (RejectionCode::ConnectionWeave, 48),
                 (RejectionCode::OccupancyAtSignal, 45),
                 (RejectionCode::ConnectionMissing, 27),
-                (RejectionCode::ConflictPassage, 25),
+                (RejectionCode::ConflictPassage, 14),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 10),
                 (RejectionCode::InteractionPrecondition, 8),
@@ -1922,9 +1966,9 @@ mod tests {
         assert_eq!(lengths, [82_051, 82_049]);
         let findings = [
             (RejectionCode::SourceYieldWithoutPlan, 6_065),
-            (RejectionCode::SourceContinuation, 1_686),
             (RejectionCode::SourceYieldAtSignal, 1_047),
             (RejectionCode::SourcePermissiveGreen, 414),
+            (RejectionCode::SourceContinuation, 137),
             (RejectionCode::SourceRequestAsymmetric, 125),
         ];
         for (code, count) in findings {
@@ -1972,6 +2016,65 @@ mod tests {
                 _ => assert!(by_group[&group.index], "group {}", group.index),
             }
         }
+    }
+
+    /// 固定来源上编制来源让行后的逐组结果。没有选定间隙接受参数时的结果由
+    /// `fixed_lust_group_assessment` 记录。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_source_yield_assessment() {
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let options = GroupAssessmentOptions {
+            direction_profile: DirectionProfile::Compact5Deg,
+            gap_acceptance: Some(GapAcceptance::UrbanConservativeV1),
+            ..GroupAssessmentOptions::default()
+        };
+        let directory = report_directory();
+        let names = ["5deg-regenerated-source-yield"];
+        let report = with_reports(directory.as_deref(), names, |[output]| {
+            let report = assess_groups(&source, options).expect("assessment");
+            output.write(&report);
+            report
+        });
+        assert_eq!(
+            (
+                report.summary.converted_groups,
+                report.summary.converted_maneuvers
+            ),
+            (1_220, 7_615)
+        );
+        assert_eq!(
+            rejected(&report),
+            expected([
+                (RejectionCode::ConflictPassage, 232),
+                (RejectionCode::SourcePermissiveGreen, 181),
+                (RejectionCode::LaneNotEmittable, 98),
+                (RejectionCode::InteriorGate, 68),
+                (RejectionCode::SourceRequestAsymmetric, 52),
+                (RejectionCode::LaneChangeWindowChanged, 35),
+                (RejectionCode::ConnectionWeave, 30),
+                (RejectionCode::ConnectionMissing, 23),
+                (RejectionCode::SourceYieldAtSignal, 14),
+                (RejectionCode::GateStorage, 11),
+                (RejectionCode::InteractionNewOverlap, 10),
+                (RejectionCode::InteractionUnproven, 9),
+                (RejectionCode::ConnectionNearLane, 5),
+                (RejectionCode::SourceContinuation, 2),
+                (RejectionCode::CompilerRejected, 1),
+                (RejectionCode::RoadEditingSource, 1),
+            ])
+        );
+        let findings = [
+            (RejectionCode::SourceYieldAtSignal, 1_047),
+            (RejectionCode::SourcePermissiveGreen, 414),
+            (RejectionCode::SourceContinuation, 137),
+            (RejectionCode::SourceRequestAsymmetric, 125),
+        ];
+        for (code, count) in findings {
+            assert_eq!(report.maneuvers_with_finding(code), count, "{code:?}");
+        }
+        let maneuvers = report.maneuvers.as_ref().expect("maneuver survey");
+        assert_eq!(maneuvers.source_control_findings.len(), findings.len());
     }
 
     /// 固定来源上默认 2° 方向档的连接规划覆盖。5° 的数字由
