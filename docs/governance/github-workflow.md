@@ -331,8 +331,10 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   `xtask/data/ci-extra-inputs.toml` 的 `independent_workflows` 一致，两边由
   xtask 的测试核对（#1802）。
 - `Rust checks` 核对前置检查和并行的 `Rust default checks`、
-  `Rust feature checks` 与 `Format derived check`。默认 job 执行 `cargo fmt`、
-  `cargo clippy --workspace --all-targets --locked -D warnings` 与默认测试。
+  `Rust lint checks`、`Rust feature checks` 与 `Format derived check`。
+  默认 job 只执行默认测试。格式、clippy、doctest、Bevy 示例与全特性的 clippy
+  在 `Rust lint checks` 里，与默认测试不在同一个 job（#1464）；两个 job 的
+  前置与环境相同，汇总步要求静态检查 job 的结论是成功。
   PR 上按计划用 nextest 精确选择受影响包，保留原工作区的默认配置。
   两个 Urban 包和走廊 smoke 由 Evidence 负责。空计划跳过默认测试。
   选中包却没有可运行测试时，补跑完整默认套件。

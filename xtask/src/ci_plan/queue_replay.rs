@@ -94,6 +94,7 @@ struct ReplayTask {
 }
 
 const DEFAULTS: &str = "Rust default checks";
+const LINTS: &str = "Rust lint checks";
 const FEATURES: &str = "Rust feature checks";
 const EVIDENCE: &str = "Evidence fixture tests";
 const PLACEMENT: &str = "Placement fixture tests";
@@ -103,7 +104,7 @@ const WIRE: &str = "Wire toolchain audit";
 const REPLAY_TASKS: &[ReplayTask] = &[
     ReplayTask {
         name: "clippy-default",
-        job: DEFAULTS,
+        job: LINTS,
         steps: &["Check clippy lints", "Check clippy lints with all features"],
         scope: Scope::ByPackage,
     },
@@ -139,13 +140,13 @@ const REPLAY_TASKS: &[ReplayTask] = &[
     },
     ReplayTask {
         name: "test-doctest",
-        job: DEFAULTS,
+        job: LINTS,
         steps: &["Run workspace doctests"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
         name: "compile-bevy-examples",
-        job: DEFAULTS,
+        job: LINTS,
         steps: &["Check Bevy native example lints"],
         scope: Scope::ByPackage,
     },
@@ -188,7 +189,7 @@ const REPLAY_TASKS: &[ReplayTask] = &[
 /// 最后一个元素为假表示回放时这一步还没执行（是本 job 里排在后面的步骤），
 /// 不去观测。
 const OTHER_CHECKS: &[(&str, &str, Class, bool)] = &[
-    (DEFAULTS, "Check formatting", Class::TreeAndConfig, true),
+    (LINTS, "Check formatting", Class::TreeAndConfig, true),
     (
         "Format derived check",
         "Check format-derived values",
@@ -1741,16 +1742,24 @@ mod tests {
             ("Cache Rust dependencies", "skipped"),
             ("Configure sccache", "skipped"),
         ];
-        let defaults: Vec<(&str, &str)> = [("Set up job", "success")]
+        let lints: Vec<(&str, &str)> = [("Set up job", "success")]
             .into_iter()
             .chain(SKIPPED.iter().copied())
             .chain([
                 ("Check formatting", "skipped"),
                 ("Check clippy lints", "skipped"),
-                ("Run workspace tests", "skipped"),
                 ("Run workspace doctests", "skipped"),
                 ("Check Bevy native example lints", "skipped"),
                 ("Check clippy lints with all features", "skipped"),
+                ("Show sccache statistics", "skipped"),
+                ("Complete job", "success"),
+            ])
+            .collect();
+        let defaults: Vec<(&str, &str)> = [("Set up job", "success")]
+            .into_iter()
+            .chain(SKIPPED.iter().copied())
+            .chain([
+                ("Run workspace tests", "skipped"),
                 ("Show sccache statistics", "skipped"),
                 ("Skip heavy Rust checks for non-Rust paths", "success"),
                 ("Complete job", "success"),
@@ -1797,6 +1806,7 @@ mod tests {
                 ],
             ),
             (DEFAULTS, "success", &defaults),
+            (LINTS, "success", &lints),
             (FEATURES, "skipped", &[]),
             (EVIDENCE, "success", &evidence),
             (PLACEMENT, "success", &placement),
@@ -1820,8 +1830,9 @@ mod tests {
         ])
     }
 
-    /// 合并组运行 45953789580 的形状：默认检查的 Clippy、特性检查的执行证据
-    /// lint、placement 的 lint 与 Wire 审计失败，排在它们后面的步骤都被带过；
+    /// 合并组运行 45953789580 的形状，按静态检查分到独立 job 之后的写法：lint job
+    /// 的 Clippy、特性检查的执行证据 lint、placement 的 lint 与 Wire 审计失败，排在
+    /// 它们后面的步骤都被带过。Clippy 出事不再带过默认检查，workspace 测试照常跑完；
     /// 证据与 urban 两个 job 成功。步骤名与顺序取现行 ci.yml 的。
     fn clippy_failure_run() -> Observed {
         const READY: &[(&str, &str)] = &[
@@ -1831,16 +1842,24 @@ mod tests {
             ("Cache Rust dependencies", "success"),
             ("Configure sccache", "success"),
         ];
-        let defaults: Vec<(&str, &str)> = READY
+        let lints: Vec<(&str, &str)> = READY
             .iter()
             .copied()
             .chain([
                 ("Check formatting", "success"),
                 ("Check clippy lints", "failure"),
-                ("Run workspace tests", "skipped"),
                 ("Run workspace doctests", "skipped"),
                 ("Check Bevy native example lints", "skipped"),
                 ("Check clippy lints with all features", "skipped"),
+                ("Show sccache statistics", "success"),
+                ("Complete job", "success"),
+            ])
+            .collect();
+        let defaults: Vec<(&str, &str)> = READY
+            .iter()
+            .copied()
+            .chain([
+                ("Run workspace tests", "success"),
                 ("Show sccache statistics", "success"),
                 ("Skip heavy Rust checks for non-Rust paths", "skipped"),
                 ("Complete job", "success"),
@@ -1899,7 +1918,8 @@ mod tests {
                     ("Complete job", "success"),
                 ],
             ),
-            (DEFAULTS, "failure", &defaults),
+            (DEFAULTS, "success", &defaults),
+            (LINTS, "failure", &lints),
             (FEATURES, "failure", &features),
             (EVIDENCE, "success", &evidence),
             (PLACEMENT, "failure", &placement),
@@ -1923,21 +1943,17 @@ mod tests {
         ])
     }
 
-    /// 全特性 Clippy 失败的运行：在 Clippy 失败的那次运行上，让 Clippy、workspace
-    /// 测试与 doctest 都成功，只有排在最后的全特性 Clippy 失败。Bevy 那一步排在
-    /// 它前面，仍然被跳过。
+    /// 全特性 Clippy 失败的运行：在 Clippy 失败的那次运行上，让 Clippy 与 doctest
+    /// 都成功，只有 lint job 里排在最后的全特性 Clippy 失败。Bevy 那一步排在它前面，
+    /// 仍然被跳过；默认检查的 workspace 测试本来就成功。
     fn all_features_clippy_failure_run() -> Observed {
         let mut observation = clippy_failure_run();
-        for step in [
-            "Check clippy lints",
-            "Run workspace tests",
-            "Run workspace doctests",
-        ] {
-            set_step(&mut observation, DEFAULTS, step, "success");
+        for step in ["Check clippy lints", "Run workspace doctests"] {
+            set_step(&mut observation, LINTS, step, "success");
         }
         set_step(
             &mut observation,
-            DEFAULTS,
+            LINTS,
             "Check clippy lints with all features",
             "failure",
         );
@@ -2089,7 +2105,7 @@ mod tests {
         // 整个重活 job 被跳过算路径门的决定，前提是 job 自己的条件在合并组上
         // 只读路径检测（PR 计划只在 PR 上有结果）。
         let ci = read(CI_WORKFLOW);
-        for job in [DEFAULTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WIRE] {
+        for job in [DEFAULTS, LINTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WIRE] {
             let rest = beyond_path_detection(&job_condition(&job_block(&ci, job)));
             assert!(rest.is_empty(), "{job} 的条件还读了别的：{rest}");
         }
@@ -2465,8 +2481,8 @@ mod tests {
         }
         // 被带过的步骤不是路径门跳过，而是没执行到；记下 job 在哪一步出的事。
         // 接口里它们与非 Rust 合并组上被跳过的步骤形状相同，见上一个用例。
+        // Clippy 与 workspace 测试已经不在同一个 job 里，后者不再被它带过。
         for (name, broke) in [
-            ("test-default", "Check clippy lints"),
             ("test-doctest", "Check clippy lints"),
             ("compile-bevy-examples", "Check clippy lints"),
             ("clippy-motion-trace", "Check execution evidence lints"),
@@ -2495,6 +2511,7 @@ mod tests {
         }
         // 成功 job 里的任务不受别的 job 失败的影响。
         for name in [
+            "test-default",
             "test-urban-evidence",
             "test-corridor-smoke",
             "test-urban-adapter",
@@ -2526,7 +2543,7 @@ mod tests {
 
         let text = render(&plan(false, selected), &members(), &observation);
         assert!(text.contains(&format!(
-            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 6（其中漏选 3）、现行漏跑 0、没跑完 0、比不了 6（没执行到 6、部分执行 0、无法确认 0）。",
+            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 7（其中漏选 3）、现行漏跑 0、没跑完 0、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
             TASKS.len()
         )));
         assert!(
@@ -2540,12 +2557,12 @@ mod tests {
         assert_eq!(
             replay_line(&plan(false, selected), Ok(&rows)),
             format!(
-                "queue-replay plan=affected tasks={} same=0 narrowed=0 unproven=1 narrowed_missed=0 skipped=6 current_skipped=0 unfinished=0 incomparable=6 evidenced={} missed=3 missed_tasks=\"clippy-execution-evidence|placement-fixtures|wire-audit\"",
+                "queue-replay plan=affected tasks={} same=0 narrowed=0 unproven=1 narrowed_missed=0 skipped=7 current_skipped=0 unfinished=0 incomparable=5 evidenced={} missed=3 missed_tasks=\"clippy-execution-evidence|placement-fixtures|wire-audit\"",
                 TASKS.len(),
-                TASKS.len() - 7
+                TASKS.len() - 6
             )
         );
-        assert!(text.contains("| `test-default` | 没执行到：job 在「Check clippy lints」失败 |"));
+        assert!(text.contains("| `test-default` | 执行成功 |"));
         assert!(text.contains(
             "| `clippy-default` | 失败：Check clippy lints（Check clippy lints with all features 没执行到） |"
         ));
@@ -2690,7 +2707,7 @@ mod tests {
         // summary：单列没跑完，不计入零漏选的有效样本，不报漏选。
         let text = render(&plan(true, &[]), &members(), &observation);
         assert!(text.contains(&format!(
-            "逐任务 {} 项：一致 4、收窄 0、覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 3、比不了 6（没执行到 6、部分执行 0、无法确认 0）。",
+            "逐任务 {} 项：一致 5、收窄 0、覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 3、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
             TASKS.len()
         )));
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
@@ -2744,11 +2761,11 @@ mod tests {
         let mut observation = all_features_clippy_failure_run();
         set_step(
             &mut observation,
-            DEFAULTS,
+            LINTS,
             "Check clippy lints with all features",
             "skipped",
         );
-        set_job_conclusion(&mut observation, DEFAULTS, "failure");
+        set_job_conclusion(&mut observation, LINTS, "failure");
         let bevy_selected: &[(&str, &[&str])] = &[("compile-bevy-examples", &["laneflow-bevy"])];
         let rows = replay(
             &plan(false, bevy_selected),
@@ -2776,13 +2793,13 @@ mod tests {
         );
         assert_eq!(clippy.difference, Difference::Incomparable);
 
-        // 同一个 job 里有两步出事时，以最先出事的为准：排在它后面的 workspace
-        // 测试是被带过的；任务自己的两步都出了事，两步都有定论。
+        // 同一个 job 里有两步出事时，以最先出事的为准：排在它后面的 doctest
+        // 是被带过的；任务自己的两步都出了事，两步都有定论。
         let mut failed_run = all_features_clippy_failure_run();
-        set_step(&mut failed_run, DEFAULTS, "Check clippy lints", "failure");
-        set_step(&mut failed_run, DEFAULTS, "Run workspace tests", "skipped");
+        set_step(&mut failed_run, LINTS, "Check clippy lints", "failure");
+        set_step(&mut failed_run, LINTS, "Run workspace doctests", "skipped");
         // 仍有一处失败（全特性 Clippy），出事的位置找得到：Clippy 那一步先出事，
-        // 排在它后面的 workspace 测试是被带过的。
+        // 排在它后面的 doctest 是被带过的。workspace 测试在另一个 job 里，照常成功。
         let rows = replay(
             &plan(true, &[]),
             &members(),
@@ -2790,9 +2807,10 @@ mod tests {
             Attribution::Unknown,
         );
         assert_eq!(
-            row(&rows, "test-default").current,
+            row(&rows, "test-doctest").current,
             Current::NotRun("job 在「Check clippy lints」失败".to_owned())
         );
+        assert_eq!(row(&rows, "test-default").current, Current::Executed);
         assert_eq!(
             row(&rows, "clippy-default").current,
             failed(&["Check clippy lints", "Check clippy lints with all features"])
@@ -3371,16 +3389,19 @@ mod tests {
             summarize(&success, &[], None),
             Current::Unknown("任务没有步骤".to_owned())
         );
-        // 出事的位置取自 job 自己的步骤序列：成功的运行里没有，Clippy 失败的
-        // 运行里是默认检查的第 7 步。
+        // 出事的位置取自 job 自己的步骤序列：成功的运行里没有；Clippy 失败的运行里
+        // 默认检查没有出事的位置，lint job 的第 7 步是出事的那一步。
         assert_eq!(break_at(&all_successful().jobs[0].steps), None);
         let failed_run = clippy_failure_run();
-        let defaults = failed_run
-            .jobs
-            .iter()
-            .find(|job| job.name == DEFAULTS)
-            .expect("观测里有默认检查");
-        assert_eq!(break_at(&defaults.steps), Some(6));
+        let job = |name: &str| {
+            failed_run
+                .jobs
+                .iter()
+                .find(|job| job.name == name)
+                .unwrap_or_else(|| panic!("观测里有{name}"))
+        };
+        assert_eq!(break_at(&job(DEFAULTS).steps), None);
+        assert_eq!(break_at(&job(LINTS).steps), Some(6));
     }
 
     #[test]
@@ -3418,8 +3439,8 @@ mod tests {
     #[test]
     fn observed_jobs_must_belong_to_this_run_and_this_attempt_and_fit_one_page() {
         let text = r##"{"total_count":2,"jobs":[
-            {"name":"Rust default checks","run_id":7,"run_attempt":2,"status":"completed","conclusion":"failure","steps":[
-                {"name":"Run workspace tests","status":"completed","conclusion":"skipped"},
+            {"name":"Rust lint checks","run_id":7,"run_attempt":2,"status":"completed","conclusion":"failure","steps":[
+                {"name":"Run workspace doctests","status":"completed","conclusion":"skipped"},
                 {"name":"Check clippy lints","status":"completed","conclusion":"failure"}]},
             {"name":"Placement fixture tests","run_id":7,"run_attempt":2,"status":"completed","conclusion":"failure","steps":[
                 {"name":"Run placement fixture tests","status":"completed","conclusion":"failure"}]}
@@ -3427,7 +3448,7 @@ mod tests {
         let observed = parse_observed(text, &run()).expect("合法的 job 清单");
         assert_eq!(observed.jobs.len(), 2);
         assert_eq!(
-            step_conclusion(&observed, DEFAULTS, "Run workspace tests"),
+            step_conclusion(&observed, LINTS, "Run workspace doctests"),
             Ok(Some("skipped"))
         );
         assert_eq!(
@@ -3437,7 +3458,7 @@ mod tests {
         // job 的状态：没跑完的 job 里最先出事的步骤，就是让后面被带过的那一步；
         // 它的位置单独取。
         assert_eq!(
-            job_state(&observed, DEFAULTS),
+            job_state(&observed, LINTS),
             Ok(JobState::Broke {
                 outcome: Outcome::Failed,
                 step: "Check clippy lints".to_owned()
@@ -3730,10 +3751,10 @@ mod tests {
         );
         let broken = fields(&broken_line);
         assert_eq!(broken["tasks"], tasks.to_string());
-        assert_eq!(broken["same"], "4");
+        assert_eq!(broken["same"], "5");
         assert_eq!(broken["unfinished"], "3");
-        assert_eq!(broken["incomparable"], "6");
-        assert_eq!(broken["evidenced"], "4");
+        assert_eq!(broken["incomparable"], "5");
+        assert_eq!(broken["evidenced"], "5");
         assert_eq!(broken["missed"], "0");
         assert_eq!(broken["skipped"], "0");
 
