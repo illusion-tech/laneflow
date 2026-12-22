@@ -6,14 +6,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    CONTACT_WORK, ConflictRelation, ControlPair, ManeuverPath, PublishedPath, RequestBindings,
-    SourceContinuationEvidence, TrafficPackage, canonical_vehicle_bodies, read_published_paths,
+    CONTACT_WORK, ConflictRelation, ControlPair, GapParameters, JunctionConflict, ManeuverPath,
+    PublishedPath, RequestBindings, SourceContinuationEvidence, TrafficPackage,
+    canonical_vehicle_bodies, read_published_paths,
 };
 use crate::{
     ModelFault, Result,
     output::emit::{
         LaneCuts, TopologyArtifacts,
         junction_passages::{Contact, classify_contact, contact_missing, contact_outside},
+        junction_yield::ConflictSide,
     },
 };
 
@@ -128,42 +130,95 @@ pub(super) fn plan(
     Ok(plan)
 }
 
+/// 一条机动要让的来车，以及它停下时车头到冲突通行段的距离。
+struct Foe<'a> {
+    id: &'a str,
+    /// 被同车道的前车挡住，至多停到入口车道末端。
+    from_entry_mm: u64,
+    /// 自己等候让行，停在所绑定的门前。
+    from_gate_mm: u64,
+}
+
 /// 让行等候与同车道排队不成环。
 ///
 /// 等候让行的车辆会挡住同车道的后车。首车即使完全驶入路口，跟在它后面的同向车辆排起队来，也
 /// 总有一辆占着入口车道，所以不按门到入口的距离排除。运行时不因来车被前车挡住就当它不会到来。
 /// 被挡住的恰好是对方要让的来车，等候又互相依赖时，双方一直不能放行。
 ///
+/// 停下的来车离冲突通行段足够远时，按提前间隙不再要求让它，这样的依赖不计入。
+///
 /// # Errors
 /// 成环时拒绝，并指明环上等候的机动和各自所等的来车。
-pub(super) fn require_no_deadlock(traffic: &TrafficPackage, pairs: &[ControlPair]) -> Result<()> {
-    let mut targets = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for pair in pairs
+pub(super) fn require_no_deadlock(
+    artifacts: &TopologyArtifacts,
+    cuts: &LaneCuts,
+    traffic: &TrafficPackage,
+    conflicts: &[JunctionConflict<'_>],
+    gap: GapParameters<'_>,
+) -> Result<()> {
+    if conflicts
         .iter()
-        .filter(|pair| pair.relation == ConflictRelation::Yield)
+        .all(|conflict| conflict.relation != ConflictRelation::Yield)
     {
-        let [(yielding, _), (priority, _)] = &pair.gates;
-        targets.entry(yielding).or_default().insert(priority);
+        return Ok(());
     }
-    let entries: BTreeMap<_, _> = traffic
+    let revision = crate::convert::routes::compiled::checked_revision(&artifacts.network_lfca)?;
+    let paths: BTreeMap<_, _> = traffic
         .maneuver_paths
         .iter()
-        .map(|path| (path.id.as_str(), path.entry_edge_id.as_str()))
+        .map(|path| (path.id.as_str(), path))
         .collect();
+    let mut targets = BTreeMap::<&str, Vec<Foe<'_>>>::new();
+    for conflict in conflicts
+        .iter()
+        .filter(|conflict| conflict.relation == ConflictRelation::Yield)
+    {
+        let priority = &conflict.passages.second;
+        let [gate_mm, passage_mm] =
+            stations_mm(&revision, cuts, paths[priority.stage.path], priority)?;
+        targets
+            .entry(conflict.passages.first.stage.path)
+            .or_default()
+            .push(Foe {
+                id: priority.stage.path,
+                from_entry_mm: passage_mm,
+                from_gate_mm: passage_mm - gate_mm,
+            });
+    }
+    // 报告哪一个环只取决于机动标识。
+    for foes in targets.values_mut() {
+        foes.sort_by_key(|foe| foe.id);
+    }
     // 会等候让行的机动，按入口车道归并。
+    let entry = |id: &str| paths[id].entry_edge_id.as_str();
     let mut blocking = BTreeMap::<&str, BTreeSet<&str>>::new();
     for &id in targets.keys() {
-        blocking.entry(entries[id]).or_default().insert(id);
+        blocking.entry(entry(id)).or_default().insert(id);
     }
+    let acceleration = traffic
+        .vehicle_profiles
+        .iter()
+        .map(|profile| profile.max_acceleration)
+        .fold(0.0, f64::max);
+    let lead_ms = LONGEST_STEP_MS + gap.lead_ms + gap.clearance_ms;
     // 等候的机动 -> 使它不能放行的等候的机动，以及它所等的来车。后者自己等候，或排在同车道等候
     // 的车辆后面。
     let waits = |id: &str| {
-        targets[id].iter().flat_map(|&priority| {
+        targets[id].iter().flat_map(|foe| {
             blocking
-                .get(entries[priority])
+                .get(entry(foe.id))
                 .into_iter()
                 .flatten()
-                .map(move |&next| (priority, next))
+                .copied()
+                .filter(|&next| {
+                    let distance_mm = if next == foe.id {
+                        foe.from_gate_mm
+                    } else {
+                        foe.from_entry_mm
+                    };
+                    may_arrive_within(distance_mm, acceleration, lead_ms)
+                })
+                .map(|next| (foe.id, next))
         })
     };
     let Some(cycle) = find_cycle(targets.keys().copied(), waits) else {
@@ -182,10 +237,67 @@ pub(super) fn require_no_deadlock(traffic: &TrafficPackage, pairs: &[ControlPair
     Err(ModelFault::YieldWaitsCyclic.at(
         subjects,
         format!(
-            "junction regeneration: yielding vehicles hold up the traffic they wait for, so none can proceed: {}",
+            "junction regeneration: yielding vehicles can hold up the traffic they wait for, so that none proceeds: {}",
             steps.join("; ")
         ),
     ))
+}
+
+/// 运行时允许的最长固定步长。提前间隙包含一个步长，按最长的计算，对任何步长都成立。
+const LONGEST_STEP_MS: u64 = 1_000;
+
+/// 从静止起步的车辆能否在 `within_ms` 内驶过这段距离。留出 1 ms 的舍入，不能确定时按能计。
+fn may_arrive_within(distance_mm: u64, acceleration: f64, within_ms: u64) -> bool {
+    let arrival_ms = 1_000.0 * libm::sqrt(2.0 * distance_mm as f64 / 1_000.0 / acceleration);
+    arrival_ms <= within_ms as f64 + 1.0
+}
+
+/// 所绑定的门和冲突通行段起点到路口入口的距离。
+fn stations_mm(
+    revision: &laneflow_static_network::SharedNetworkRevision,
+    cuts: &LaneCuts,
+    path: &ManeuverPath,
+    side: &ConflictSide<'_>,
+) -> Result<[u64; 2]> {
+    use laneflow_compiler::road_editing::PathAnchorInput;
+
+    // 入口车道之后的各边依次对应机动边界 1、2……
+    let lengths = revision.traffic().lane_lengths_millimetres();
+    let mut boundaries = vec![0];
+    for key in super::passage_edge_keys(cuts, path)
+        .skip(1)
+        .take(path.internal_edge_ids.len() + 1)
+    {
+        let length = lengths[super::published_edge(revision, &key)?.index()];
+        boundaries.push(boundaries[boundaries.len() - 1] + u64::from(length));
+    }
+    let station = |boundary: u32| {
+        let index = (boundary as usize).checked_sub(1)?;
+        boundaries.get(index).copied()
+    };
+    let passage = match side.entry {
+        PathAnchorInput::EdgeBoundary { boundary_index } => station(boundary_index),
+        PathAnchorInput::Interior {
+            path_edge_index,
+            progress_meters,
+        } => {
+            station(path_edge_index).map(|start| start + (progress_meters * 1_000.0).round() as u64)
+        }
+        PathAnchorInput::Gate(_) => None,
+    };
+    station(side.stage.transition + 1)
+        .zip(passage)
+        .filter(|(gate, passage)| gate <= passage)
+        .map(|(gate, passage)| [gate, passage])
+        .ok_or_else(|| {
+            ModelFault::ConflictGateInvalid.at(
+                [&path.id],
+                format!(
+                    "junction regeneration {:?}: the conflict passage does not follow its gate",
+                    path.id
+                ),
+            )
+        })
 }
 
 /// 从 `starts` 依次深度优先查找，返回第一个环。每一项是环上的节点和它走向下一节点所经的边。
@@ -286,5 +398,50 @@ impl SourceYieldPlan {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LONGEST_STEP_MS, find_cycle, may_arrive_within};
+
+    #[test]
+    fn the_longest_step_is_the_runtime_limit() {
+        let config = |fixed_delta_time_ms| {
+            laneflow_runtime::WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
+                vehicle_capacity: 1,
+                route_capacity: 1,
+                route_edge_occurrence_capacity: 1,
+                route_conflict_occurrence_capacity: 1,
+                fixed_delta_time_ms,
+            })
+        };
+        assert!(config(LONGEST_STEP_MS).is_ok());
+        assert!(config(LONGEST_STEP_MS + 1).is_err());
+    }
+
+    #[test]
+    fn arrival_is_excluded_only_when_it_is_certainly_too_late() {
+        // 以 2 m/s² 从静止起步，3 s 驶过 9 m。
+        assert!(may_arrive_within(9_000, 2.0, 3_000));
+        assert!(may_arrive_within(9_000, 2.0, 2_999));
+        assert!(!may_arrive_within(9_000, 2.0, 2_998));
+        assert!(may_arrive_within(0, 2.0, 0));
+    }
+
+    #[test]
+    fn a_cycle_is_found_past_branches_that_lead_nowhere() {
+        let next = |id: &str| -> Vec<(&'static str, &'static str)> {
+            match id {
+                "a" => vec![("p", "b"), ("q", "c")],
+                "c" => vec![("r", "b"), ("s", "d")],
+                "d" => vec![("t", "c")],
+                _ => Vec::new(),
+            }
+        };
+        let search =
+            |starts: &[&'static str]| find_cycle(starts.iter().copied(), |id| next(id).into_iter());
+        assert_eq!(search(&["a"]), Some(vec![("c", "s"), ("d", "t")]));
+        assert_eq!(search(&["b"]), None);
     }
 }
