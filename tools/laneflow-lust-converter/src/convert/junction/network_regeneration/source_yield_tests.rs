@@ -549,6 +549,27 @@ fn a_yield_to_a_maneuver_that_never_touches_is_removed_and_recorded() {
     );
 }
 
+#[test]
+fn a_maneuver_that_only_waits_for_others_to_clear_still_waits_inside() {
+    // 左转对右转的让行不接触，予以移除。横穿的直行让左转，来源仍要求左转在内部等它清空。
+    let turns = [
+        waiting("Si", "Wo", &[1], &[2]),
+        turn("Ei", "No", &[]),
+        turn("Wi", "Eo", &[0]),
+    ];
+    let converted = convert(&standard(&["Si", "Wo", "Ei", "No", "Wi", "Eo"], &turns)).unwrap();
+    assert_eq!(
+        converted.gates(&turns, 0),
+        Gates {
+            declared: vec![1],
+            zones: zones(&[("Wi-Eo", 1, false)])
+        }
+    );
+    let record = converted.record("Si", "Wo");
+    assert!(record["interiorGate"]["distanceMm"].is_u64(), "{record}");
+    assert_eq!(record["removedSourceYields"].as_array().unwrap().len(), 1);
+}
+
 /// 右转并入直行的出口车道。
 const MERGE: [Turn; 2] = [turn("Si", "Eo", &[1]), turn("Wi", "Eo", &[])];
 
@@ -570,10 +591,10 @@ fn passages_into_a_shared_exit_lane_end_where_the_lane_begins() {
 
 /// 同一入口车道的左转在路口内等候，右转在入口让行。
 const SIBLINGS: [Turn; 4] = [
-    waiting("Si", "Wo", &[1], &[]),
+    waiting("Si", "Wo", &[1, 3], &[]),
     turn("Ni", "So", &[]),
     turn("Si", "Eo", &[3]),
-    turn("Wi", "Eo", &[0, 1]),
+    turn("Wi", "Eo", &[1]),
 ];
 
 #[test]
@@ -584,7 +605,7 @@ fn a_sibling_entry_gate_is_shared_without_passages_for_the_waiting_maneuver() {
         converted.gates(&SIBLINGS, 0),
         Gates {
             declared: vec![0, 1],
-            zones: zones(&[("Ni-So", 1, true), ("Wi-Eo", 1, false)])
+            zones: zones(&[("Ni-So", 1, true), ("Wi-Eo", 1, true)])
         }
     );
     assert_eq!(
@@ -594,6 +615,17 @@ fn a_sibling_entry_gate_is_shared_without_passages_for_the_waiting_maneuver() {
             zones: zones(&[("Wi-Eo", 0, true)])
         }
     );
+
+    // 直行改为让左转时，右转等直行，直行等排在右转后面的左转，三辆车互相等待。
+    let turns = [
+        waiting("Si", "Wo", &[1], &[]),
+        turn("Ni", "So", &[]),
+        turn("Si", "Eo", &[3]),
+        turn("Wi", "Eo", &[0, 1]),
+    ];
+    let error = rejection(&standard(&["Si", "Wo", "Ni", "So", "Eo", "Wi"], &turns));
+    assert_eq!(error.rejection().0, RejectionCode::YieldDeadlock, "{error}");
+    assert_eq!(error.rejection().1.len(), 3);
 }
 
 /// 两条平行的直行。`exit` 是各自出口车道的后续折线。
@@ -716,6 +748,155 @@ fn a_gate_must_lie_before_the_first_possible_contact() {
     let error = crossing(true);
     assert_eq!(error.rejection().0, RejectionCode::InteriorGate, "{error}");
     assert_eq!(error.rejection().1.len(), 2);
+}
+
+#[test]
+fn positions_before_the_sweep_begins_are_not_taken_as_clear() {
+    // 车辆后轴到车头 3.9 m。入口车道更短时，车头在停止线附近的位置没有扫掠过。
+    let entry = |keep: f64| {
+        let mut entry = lane("Si");
+        entry.shape[0] = [LANE, -HALF - keep];
+        entry
+    };
+    let y = -HALF + 0.5;
+    let crossing = |keep| {
+        // 让行的横穿车紧贴停止线驶过，会碰到停在门前的优先车。
+        let lanes = [
+            entry(keep),
+            lane("No"),
+            Lane {
+                id: "Bi",
+                entry: true,
+                shape: vec![[-HALF - ARM, y], [-HALF, y]],
+            },
+            Lane {
+                id: "Bo",
+                entry: false,
+                shape: vec![[HALF, y], [HALF + ARM, y]],
+            },
+        ];
+        let turns = [turn("Si", "No", &[]), turn("Bi", "Bo", &[0])];
+        rejection(&network(&lanes, &turns))
+    };
+    for (keep, fault) in [
+        (6.0, CheckFault::PassageReachesGate),
+        (3.0, CheckFault::PassageSweepIncomplete),
+    ] {
+        let error = crossing(keep);
+        assert_eq!(
+            error.check_fault().map(|(found, _)| found),
+            Some(fault),
+            "{error}"
+        );
+        assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
+    }
+
+    // 不接触的证明也要覆盖这些位置，否则不移除让行。
+    let lanes = [entry(3.0), lane("Wo"), lane("Ei"), lane("No")];
+    let turns = [turn("Si", "Wo", &[1]), turn("Ei", "No", &[])];
+    let error = rejection(&network(&lanes, &turns));
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::PassageSweepIncomplete),
+        "{error}"
+    );
+}
+
+/// 两侧各有一条左转和一条直行共用入口车道，左转让对向直行。
+fn opposing_left_turns(waits: bool) -> [Turn; 4] {
+    let left = |from, to, yields| {
+        if waits {
+            waiting(from, to, yields, &[])
+        } else {
+            turn(from, to, yields)
+        }
+    };
+    [
+        left("Si", "Wo", &[3]),
+        turn("Si", "No", &[]),
+        left("Ni", "Eo", &[1]),
+        turn("Ni", "So", &[]),
+    ]
+}
+
+#[test]
+fn left_turns_that_hold_up_the_traffic_they_wait_for_are_rejected() {
+    let ids = ["Si", "Wo", "No", "Ni", "Eo", "So"];
+    // 停止线移近路口中央以后，左转等候时车尾仍在入口车道上。
+    let near: Vec<_> = ids
+        .iter()
+        .map(|&id| {
+            let mut lane = lane(id);
+            if lane.entry {
+                lane.shape[1][1] /= 2.0;
+            }
+            lane
+        })
+        .collect();
+    let locked = [
+        (
+            standard(&ids, &opposing_left_turns(false)),
+            opposing_left_turns(false),
+        ),
+        (
+            network(&near, &opposing_left_turns(true)),
+            opposing_left_turns(true),
+        ),
+    ];
+    for (network, turns) in locked {
+        let error = rejection(&network);
+        assert_eq!(
+            error.model_fault().map(|(fault, _)| fault),
+            Some(ModelFault::YieldWaitsCyclic),
+            "{error}"
+        );
+        let (code, subjects) = error.rejection();
+        assert_eq!(code, RejectionCode::YieldDeadlock);
+        assert_eq!(subjects.len(), turns.len(), "{subjects:?}");
+    }
+
+    // 左转完全驶入路口后等候，同车道的直行车可以从它后面驶出，四辆车都能通过。
+    let turns = opposing_left_turns(true);
+    let converted = convert(&standard(&ids, &turns)).unwrap();
+    let gate = converted.record("Si", "Wo")["interiorGate"]["distanceMm"]
+        .as_u64()
+        .unwrap();
+    assert!(gate > u64::from(VEHICLE_MM), "{gate}");
+    let routes: Vec<_> = turns
+        .iter()
+        .map(|turn| converted.route(turn.from, turn.to))
+        .collect();
+    let starts: Vec<_> = routes
+        .iter()
+        .zip([20_000, 8_000, 20_000, 8_000])
+        .map(|(route, front_mm)| Start {
+            route,
+            front_mm,
+            speed_mm_s: 6_000,
+        })
+        .collect();
+    let seen = drive(&converted, &starts, 600);
+    assert!(
+        seen.last().unwrap().iter().all(|vehicle| vehicle.completed),
+        "{:?}",
+        seen.last()
+    );
+}
+
+#[test]
+fn a_cycle_that_a_removed_yield_breaks_is_not_a_cycle() {
+    // 来源的三条让行首尾相接，最后一对平行、全程不接触。移除它以后不再成环。
+    let turns = [
+        turn("Si", "No", &[1]),
+        turn("Ei", "Wo", &[2]),
+        turn("Ni", "So", &[0]),
+    ];
+    let converted = convert(&standard(&["Si", "No", "Ei", "Wo", "Ni", "So"], &turns)).unwrap();
+    assert_eq!(converted.zone_count(), 2);
+    assert_eq!(
+        converted.record("Ni", "So")["removedSourceYields"][0]["yieldTo"],
+        converted.id("Si", "No")
+    );
 }
 
 #[test]

@@ -102,7 +102,8 @@ pub struct GroupAssessment {
     direction_profile: DirectionProfile,
     junction_geometry: JunctionGeometry,
     source_controls: &'static str,
-    /// 来源让行采用的间隙接受参数。跳过来源控制检查或沿用来源路口几何时不编制让行。
+    /// 逐来源组转换编制来源让行所用的间隙接受参数。跳过来源控制检查或沿用来源路口几何时
+    /// 不编制让行。
     #[serde(skip_serializing_if = "Option::is_none")]
     gap_acceptance: Option<GapAcceptance>,
     scope: Scope,
@@ -139,6 +140,10 @@ enum Coverage {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ManeuverReport {
+    /// 来源控制检查所按的间隙接受参数。它决定有来源让行义务的机动是否另记一项发现，与逐来源组
+    /// 转换是否编制让行无关。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gap_acceptance: Option<GapAcceptance>,
     total: usize,
     /// 取得满足几何资格的连接的机动数。
     connected: usize,
@@ -238,10 +243,11 @@ impl From<CandidateCounts> for CandidateRejections {
 }
 
 impl ManeuverReport {
-    fn new(survey: ManeuverSurvey) -> Self {
+    fn new(survey: ManeuverSurvey, gap_acceptance: Option<GapAcceptance>) -> Self {
         let connected = |row: &SurveyRow| row.connection.is_ok();
         let unremarked = |row: &SurveyRow| row.source_controls.is_empty();
         let mut report = Self {
+            gap_acceptance,
             total: survey.maneuvers.len(),
             connected: survey.planned(),
             without_connection: BTreeMap::new(),
@@ -700,7 +706,8 @@ fn survey_network(
     let (maneuvers, plans) = match options.junction_geometry {
         JunctionGeometry::Regenerated => {
             let (survey, plans) = survey_maneuvers(source, &topology, &conversion, &indices)?;
-            (Some(ManeuverReport::new(survey)), plans)
+            let report = ManeuverReport::new(survey, conversion.gap_acceptance);
+            (Some(report), plans)
         }
         JunctionGeometry::Source => (None, SurveyedPlans::new()),
     };
@@ -1196,15 +1203,37 @@ mod tests {
         let report = serde_json::to_value(&selected).expect("report");
         assert_eq!(report["formatVersion"], "0.7");
         assert_eq!(report["gapAcceptance"], "urban-conservative-v1");
+        assert_eq!(
+            report["maneuvers"]["gapAcceptance"],
+            "urban-conservative-v1"
+        );
         assert_eq!(report["maneuvers"]["clearGroups"], 2);
 
-        // 不编制让行的两种核查不记录间隙参数，没有选定时也不记录。
+        // 跳过来源控制检查时，转换不编制让行，逐条机动的核查仍按选定的参数。两处分别记录，
+        // 参数不同的两份报告才能区分。
+        for (gap_acceptance, clear_groups) in [(None, 1), (options.gap_acceptance, 2)] {
+            let skipped = assess_with(GroupAssessmentOptions {
+                skip_source_controls: true,
+                gap_acceptance,
+                ..GroupAssessmentOptions::default()
+            });
+            let report = serde_json::to_value(&skipped).expect("report");
+            assert_eq!(report["sourceControls"], "skipped");
+            assert!(report.get("gapAcceptance").is_none(), "{report}");
+            assert_eq!(
+                report["maneuvers"].get("gapAcceptance").cloned(),
+                gap_acceptance.map(|_| serde_json::json!("urban-conservative-v1"))
+            );
+            assert_eq!(report["maneuvers"]["clearGroups"], clear_groups);
+            assert_eq!(
+                skipped.maneuvers_with_finding(RejectionCode::SourceYieldWithoutPlan),
+                2 - clear_groups
+            );
+        }
+
+        // 没有选定参数，或沿用来源路口几何时，不记录。
         for options in [
             GroupAssessmentOptions::default(),
-            GroupAssessmentOptions {
-                skip_source_controls: true,
-                ..options.clone()
-            },
             GroupAssessmentOptions {
                 junction_geometry: JunctionGeometry::Source,
                 ..options
@@ -1212,6 +1241,10 @@ mod tests {
         ] {
             let report = serde_json::to_value(assess_with(options)).expect("report");
             assert!(report.get("gapAcceptance").is_none(), "{report}");
+            assert!(
+                report["maneuvers"].get("gapAcceptance").is_none(),
+                "{report}"
+            );
         }
     }
 
@@ -2041,13 +2074,14 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_220, 7_615)
+            (1_117, 6_357)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 232),
+                (RejectionCode::ConflictPassage, 235),
                 (RejectionCode::SourcePermissiveGreen, 181),
+                (RejectionCode::YieldDeadlock, 101),
                 (RejectionCode::LaneNotEmittable, 98),
                 (RejectionCode::InteriorGate, 68),
                 (RejectionCode::SourceRequestAsymmetric, 52),
@@ -2055,7 +2089,7 @@ mod tests {
                 (RejectionCode::ConnectionWeave, 30),
                 (RejectionCode::ConnectionMissing, 23),
                 (RejectionCode::SourceYieldAtSignal, 14),
-                (RejectionCode::GateStorage, 11),
+                (RejectionCode::GateStorage, 10),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 9),
                 (RejectionCode::ConnectionNearLane, 5),
@@ -2113,6 +2147,7 @@ mod tests {
             )
             .expect("maneuver survey")
             .0,
+            input.options.gap_acceptance,
         );
         // 直道的端向不因所接路口改变，端向一致的多车道直道都按共享走廊发射，来源里能
         // 执行的换道窗口随之进入基线；这些车道上的接点须留在原窗口之外。

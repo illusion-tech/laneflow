@@ -193,6 +193,10 @@ model_faults! {
     InteriorGate {
         InteriorGateUnavailable,
     }
+    /// 让行等候与同车道排队成环。
+    YieldDeadlock {
+        YieldWaitsCyclic,
+    }
     /// 许可绿没有可执行的相位准入。
     SourcePermissiveGreen {
         PermissiveGreenUnqualified,

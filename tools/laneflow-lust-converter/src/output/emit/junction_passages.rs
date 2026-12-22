@@ -216,6 +216,11 @@ pub(super) fn classify_contact<'a>(
     if sweep_contact(&paths, ContactScope::WholePath, &mut work)?.is_some() {
         return Ok(Contact::OutsideOnly);
     }
+    for path in &paths {
+        let stations = &path.stations;
+        stations.require_front_swept(stations.boundaries[stations.connector[0]])?;
+        stations.require_exit_swept()?;
+    }
     Ok(Contact::Separated {
         swept_mm: paths.map(|path| path.stations.end_mm()),
     })
@@ -536,6 +541,8 @@ impl<'a> Prepared<'a> {
             id: path.id,
             boundaries,
             connector: path.connector,
+            overhang_mm: [|body: &Body| body.front_mm, |body: &Body| body.rear_mm]
+                .map(|reach| bodies.iter().map(reach).fold(0.0, f64::max)),
         };
         for swept in &mut chords {
             swept.inside = bodies
@@ -555,11 +562,52 @@ struct PathStations<'a> {
     id: &'a str,
     boundaries: Vec<u64>,
     connector: [usize; 2],
+    /// 全部车身从后轴到车头、到车尾的最大距离。
+    overhang_mm: [f64; 2],
 }
 
 impl<'a> PathStations<'a> {
     fn end_mm(&self) -> u64 {
         self.boundaries[self.boundaries.len() - 1]
+    }
+
+    /// 扫掠从后轴位于入口车道起点时开始，此时车头在后轴前方。车头位于 `front_mm` 时后轴若还
+    /// 没有进入入口车道，这个位置就没有核对过，不能证明那里没有接触。
+    ///
+    /// # Errors
+    /// 有车身在这个位置没有核对过时拒绝。
+    fn require_front_swept(&self, front_mm: u64) -> Result<()> {
+        let [reach, _] = self.overhang_mm;
+        if front_mm as f64 >= reach {
+            return Ok(());
+        }
+        Err(invalid(
+            CheckFault::PassageSweepIncomplete,
+            self.id,
+            &format!(
+                "the front bumper at {front_mm} mm is not swept, because the rear axle {reach} mm behind it is still upstream of the entry lane"
+            ),
+        ))
+    }
+
+    /// 扫掠到后轴位于出口车道末端时为止。出口车道短于后悬时，车尾离开路口前的位置没有
+    /// 核对过。
+    ///
+    /// # Errors
+    /// 出口车道过短时拒绝。
+    fn require_exit_swept(&self) -> Result<()> {
+        let exit = self.end_mm() - self.boundaries[self.connector[1]];
+        let [_, rear] = self.overhang_mm;
+        if exit as f64 >= rear {
+            return Ok(());
+        }
+        Err(invalid(
+            CheckFault::PassageSweepIncomplete,
+            self.id,
+            &format!(
+                "the {exit} mm exit lane is shorter than the {rear} mm rear overhang, so positions leaving the junction are not swept"
+            ),
+        ))
     }
 
     /// 车辆在路口内时，参考点在这条弦上的参数范围，向外取整。
@@ -586,6 +634,7 @@ impl<'a> PathStations<'a> {
     ) -> Result<ConflictSide<'a>> {
         let gate = gate_boundary_index(self.id, stage.maneuver_end_boundary, stage.gate_boundary)?;
         let gate_mm = self.boundaries[gate];
+        self.require_front_swept(gate_mm)?;
         if bumpers.first_front_mm <= gate_mm {
             return Err(invalid(
                 CheckFault::PassageReachesGate,
@@ -1041,7 +1090,8 @@ mod tests {
             edges,
             gate_boundary: 1,
             maneuver_end_boundary: edges.len(),
-            connector: [0, edges.len()],
+            // 首段是入口车道，其余都在路口内。
+            connector: [1, edges.len()],
             vehicles: std::slice::from_ref(&CAR),
         }
     }
@@ -1100,15 +1150,21 @@ mod tests {
     fn diagonal_parallel_chassis_are_separated_despite_overlapping_axis_bounds() {
         let westbound = [
             FixtureEdge::new([-20.0, -20.0], [-10.0, -10.0]),
-            FixtureEdge::new([-10.0, -10.0], [20.0, 20.0]),
+            FixtureEdge::new([-10.0, -10.0], [10.0, 10.0]),
+            FixtureEdge::new([10.0, 10.0], [20.0, 20.0]),
         ];
         let eastbound = [
             FixtureEdge::new([22.0, 18.0], [12.0, 8.0]),
-            FixtureEdge::new([12.0, 8.0], [-18.0, -22.0]),
+            FixtureEdge::new([12.0, 8.0], [-8.0, -12.0]),
+            FixtureEdge::new([-8.0, -12.0], [-18.0, -22.0]),
         ];
-        let a = [westbound[0].view(), westbound[1].view()];
-        let b = [eastbound[0].view(), eastbound[1].view()];
-        let Err(separation) = plan_conflict(path("a", &a), path("b", &b), &mut 64) else {
+        let a = westbound.each_ref().map(FixtureEdge::view);
+        let b = eastbound.each_ref().map(FixtureEdge::view);
+        let [a, b] = [path("a", &a), path("b", &b)].map(|path| PassagePath {
+            connector: [1, 2],
+            ..path
+        });
+        let Err(separation) = plan_conflict(a, b, &mut 64) else {
             panic!("parallel chassis are separated by 8.sqrt() metres between axes");
         };
         assert_eq!(
@@ -1178,19 +1234,42 @@ mod tests {
 
     #[test]
     fn contact_classification_distinguishes_proven_separation_from_incomplete_work() {
-        let line = |y| [FixtureEdge::new([-15.0, y], [15.0, y])];
-        let a = line(0.0);
-        let b = line(10.0);
+        let line = |y: f32, entry: f32, exit: f32| {
+            [
+                FixtureEdge::new([-entry - 5.0, y], [-5.0, y]),
+                FixtureEdge::new([-5.0, y], [5.0, y]),
+                FixtureEdge::new([5.0, y], [5.0 + exit, y]),
+            ]
+        };
+        let classify = |entry, exit| {
+            let [a, b] = [line(0.0, 10.0, 10.0), line(10.0, entry, exit)];
+            let a = a.each_ref().map(FixtureEdge::view);
+            let b = b.each_ref().map(FixtureEdge::view);
+            let [a, b] = [path("left", &a), path("right", &b)].map(|path| PassagePath {
+                connector: [1, 2],
+                ..path
+            });
+            classify_contact(a.geometry(), b.geometry(), &mut 64).map(|contact| match contact {
+                Contact::Separated { swept_mm } => swept_mm,
+                other => panic!("parallel lines 10 m apart: {other:?}"),
+            })
+        };
+        assert_eq!(classify(10.0, 10.0).unwrap(), [30_000, 30_000]);
+        // 后轴到车头 4 m，后悬 1 m。进出车道刚好够长时，路口内的位置都已扫掠。
+        assert_eq!(classify(4.0, 1.0).unwrap(), [30_000, 15_000]);
+        for (entry, exit) in [(3.9, 10.0), (10.0, 0.9)] {
+            assert_eq!(
+                classify(entry, exit).unwrap_err().check_fault(),
+                Some((CheckFault::PassageSweepIncomplete, vec!["right"]))
+            );
+        }
+
+        let a = line(0.0, 10.0, 10.0);
+        let b = line(10.0, 10.0, 10.0);
         let a = a.each_ref().map(FixtureEdge::view);
         let b = b.each_ref().map(FixtureEdge::view);
         let a = path("left", &a);
         let b = path("right", &b);
-        assert!(matches!(
-            classify_contact(a.geometry(), b.geometry(), &mut 64).unwrap(),
-            Contact::Separated {
-                swept_mm: [30_000, 30_000]
-            }
-        ));
         let stopped = classify_contact(a.geometry(), b.geometry(), &mut 0).unwrap_err();
         assert_eq!(
             stopped.check_fault(),

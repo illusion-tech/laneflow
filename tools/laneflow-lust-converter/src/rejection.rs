@@ -29,6 +29,8 @@ pub enum RejectionCode {
     SourceContinuation,
     /// 在路口内等候的机动，连接内部没有可设内部机动门的位置。
     InteriorGate,
+    /// 让行等候与同车道排队成环，运行时会一直不能放行。
+    YieldDeadlock,
     /// 有机动没有取得满足几何资格的连接。
     ConnectionMissing,
     /// 留在可用路面内的连接都来回拐得过多。
@@ -113,6 +115,7 @@ impl RejectionCode {
             Self::SourceYieldWithoutPlan => "LF-LUST-SOURCE-YIELD-WITHOUT-PLAN",
             Self::SourceContinuation => "LF-LUST-SOURCE-CONTINUATION",
             Self::InteriorGate => "LF-LUST-INTERIOR-GATE",
+            Self::YieldDeadlock => "LF-LUST-YIELD-DEADLOCK",
             Self::ConnectionMissing => "LF-LUST-CONNECTION-MISSING",
             Self::ConnectionWeave => "LF-LUST-CONNECTION-WEAVE",
             Self::ConnectionNearLane => "LF-LUST-CONNECTION-NEAR-LANE",
@@ -205,6 +208,7 @@ mod tests {
             RejectionCode::SourceYieldWithoutPlan,
             RejectionCode::SourceContinuation,
             RejectionCode::InteriorGate,
+            RejectionCode::YieldDeadlock,
             RejectionCode::ConnectionMissing,
             RejectionCode::ConnectionWeave,
             RejectionCode::ConnectionNearLane,

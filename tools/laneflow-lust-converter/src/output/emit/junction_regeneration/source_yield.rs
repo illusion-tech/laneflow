@@ -1,4 +1,5 @@
-//! 整网来源让行的编制：移除已证明不接触的让行，为在路口内等候的机动选定内部机动门。
+//! 整网来源让行的编制：移除已证明不接触的让行，为在路口内等候的机动选定内部机动门，并拒绝
+//! 会使车辆互相等待的编制。
 //!
 //! 接触在尚未切开的连接上求得。选定的门切开连接以后，通行段仍从最终制品重新核验。
 
@@ -61,6 +62,18 @@ pub(super) fn plan(
     )?;
     let vehicles = canonical_vehicle_bodies(traffic)?;
     let paths = read_published_paths(&revision, cuts, traffic, &pairs)?;
+    // 有让行义务且来源允许驶入后续行的机动在路口内等候。来源的让行即使随后全部移除，它仍须
+    // 在那里等其余冲突机动清空。
+    let waiting: BTreeSet<_> = pairs
+        .iter()
+        .filter(|pair| pair.relation == ConflictRelation::Yield)
+        .map(|pair| pair.gates[0].0.clone())
+        .filter(|id| {
+            requests
+                .binding(id)
+                .is_some_and(|row| row.cont == Some(true))
+        })
+        .collect();
     // 各机动最早可能接触时的车头位置，以及当时的对方。
     let mut earliest = BTreeMap::<String, (u64, String)>::new();
     for pair in pairs {
@@ -92,20 +105,11 @@ pub(super) fn plan(
         }
     }
 
-    // 有让行义务且来源允许驶入后续行的机动在路口内等候，全部冲突关系都绑定到内部机动门。
-    let waiting: BTreeSet<_> = plan
-        .pairs
-        .iter()
-        .filter(|pair| pair.relation == ConflictRelation::Yield)
-        .map(|pair| pair.gates[0].0.clone())
-        .filter(|id| {
-            requests
-                .binding(id)
-                .is_some_and(|row| row.cont == Some(true))
-        })
-        .collect();
+    // 在路口内等候的机动，全部冲突关系都绑定到内部机动门。没有剩余冲突关系的不设门。
     for id in waiting {
-        let (front_mm, other) = &earliest[&id];
+        let Some((front_mm, other)) = earliest.get(&id) else {
+            continue;
+        };
         let point = interior_gate(&paths[id.as_str()], *front_mm).ok_or_else(|| {
             ModelFault::InteriorGateUnavailable.at(
                 [&id, other],
@@ -122,6 +126,145 @@ pub(super) fn plan(
         }
     }
     Ok(plan)
+}
+
+/// 让行等候与同车道排队不成环。
+///
+/// 让行的车辆停在门前时，车尾可能还在入口车道上，挡住同车道的后车。运行时不因来车被前车挡住
+/// 就当它不会到来。被挡住的恰好是对方要让的来车，等候又互相依赖时，双方一直不能放行。
+///
+/// # Errors
+/// 成环时拒绝，并指明环上等候的机动和各自所等的来车。
+pub(super) fn require_no_deadlock(
+    artifacts: &TopologyArtifacts,
+    cuts: &LaneCuts,
+    traffic: &TrafficPackage,
+    pairs: &[ControlPair],
+) -> Result<()> {
+    use crate::convert::routes::compiled::checked_revision;
+
+    let mut targets = BTreeMap::<&str, BTreeSet<&str>>::new();
+    let mut gates = BTreeMap::<&str, u32>::new();
+    for pair in pairs
+        .iter()
+        .filter(|pair| pair.relation == ConflictRelation::Yield)
+    {
+        let [(yielding, gate), (priority, _)] = &pair.gates;
+        targets.entry(yielding).or_default().insert(priority);
+        // 分阶段让行时，车辆先停在最靠前的门。
+        let first = gates.entry(yielding).or_insert(*gate);
+        *first = (*first).min(*gate);
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let revision = checked_revision(&artifacts.network_lfca)?;
+    let lengths = revision.traffic().lane_lengths_millimetres();
+    let longest = canonical_vehicle_bodies(traffic)?
+        .iter()
+        .map(|vehicle| u64::from(vehicle.length_mm))
+        .max()
+        .unwrap_or_default();
+    let entries: BTreeMap<_, _> = traffic
+        .maneuver_paths
+        .iter()
+        .map(|path| (path.id.as_str(), path.entry_edge_id.as_str()))
+        .collect();
+    // 停在门前时车尾仍在入口车道上的让行机动，按入口车道归并。
+    let mut blocking = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for path in &traffic.maneuver_paths {
+        let Some(&gate) = gates.get(path.id.as_str()) else {
+            continue;
+        };
+        // 门的转换下标等于门前的连接边数。
+        let mut inside = 0;
+        for edge in super::passage_edge_keys(cuts, path)
+            .skip(1)
+            .take(gate as usize)
+        {
+            inside += u64::from(lengths[super::published_edge(&revision, &edge)?.index()]);
+        }
+        if inside <= longest {
+            blocking
+                .entry(entries[path.id.as_str()])
+                .or_default()
+                .insert(path.id.as_str());
+        }
+    }
+    // 等候的机动 -> 使它不能放行的另一条等候的机动，以及二者之间的来车。
+    let waits = |id: &str| {
+        targets[id].iter().flat_map(|&priority| {
+            let queued = blocking
+                .get(entries[priority])
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(move |&ahead| ahead != priority);
+            targets
+                .contains_key(priority)
+                .then_some(priority)
+                .into_iter()
+                .chain(queued)
+                .map(move |next| (priority, next))
+        })
+    };
+    let Some(cycle) = find_cycle(targets.keys().copied(), waits) else {
+        return Ok(());
+    };
+    let mut subjects = Vec::new();
+    for id in cycle.iter().flat_map(|&(id, priority)| [id, priority]) {
+        if !subjects.contains(&id) {
+            subjects.push(id);
+        }
+    }
+    let steps: Vec<_> = cycle
+        .iter()
+        .map(|(id, priority)| format!("{id:?} waits for {priority:?}"))
+        .collect();
+    Err(ModelFault::YieldWaitsCyclic.at(
+        subjects,
+        format!(
+            "junction regeneration: yielding vehicles hold up the traffic they wait for, so none can proceed: {}",
+            steps.join("; ")
+        ),
+    ))
+}
+
+/// 从 `starts` 依次深度优先查找，返回第一个环。每一项是环上的节点和它走向下一节点所经的边。
+fn find_cycle<'a, I>(
+    starts: impl Iterator<Item = &'a str>,
+    next: impl Fn(&'a str) -> I,
+) -> Option<Vec<(&'a str, &'a str)>>
+where
+    I: Iterator<Item = (&'a str, &'a str)>,
+{
+    let mut finished = BTreeSet::new();
+    for start in starts {
+        if finished.contains(start) {
+            continue;
+        }
+        let mut trail = vec![(start, "", next(start))];
+        while let Some((_, edge, rest)) = trail.last_mut() {
+            let Some((via, node)) = rest.next() else {
+                let (node, ..) = trail.pop().expect("nonempty trail");
+                finished.insert(node);
+                continue;
+            };
+            *edge = via;
+            if let Some(at) = trail.iter().position(|&(id, ..)| id == node) {
+                return Some(
+                    trail[at..]
+                        .iter()
+                        .map(|&(id, edge, _)| (id, edge))
+                        .collect(),
+                );
+            }
+            if !finished.contains(node) {
+                trail.push((node, "", next(node)));
+            }
+        }
+    }
+    None
 }
 
 /// 连接内部、早于 `front_mm` 且离它最近的规范点。连接的两端不算在内。

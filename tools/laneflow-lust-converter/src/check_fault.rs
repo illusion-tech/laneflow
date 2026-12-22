@@ -96,6 +96,7 @@ check_faults! {
     "junction interaction readback" => InteractionBudget { ReadbackBudget }
     "junction conflict passage" => ConflictPassage {
         PassageInputIncomplete,
+        PassageSweepIncomplete,
         PassageVehicleInvalid,
         PassageGeometryInvalid,
         ContactMissing,
