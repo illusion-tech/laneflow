@@ -98,9 +98,9 @@ setup identity。冻结配置为：
   为 `not-configured`。
   `4.39.6 → 4.39.7` 是一次 patch 升级，也是安全修复版，release note 记三项变化。其一，修复
   `GHSA-r4rr-x8p7-qv2x`：传给 `init` 的 `registries` 与 `external-repository-token` 令牌可能经
-  后续 job 步骤、调试产物或 Actions 缓存泄露，经 `GITHUB_TOKEN` 环境变量传递的默认令牌不受
+  后续 job 步骤、调试制品或 Actions 缓存泄露，经 `GITHUB_TOKEN` 环境变量传递的默认令牌不受
   影响。本仓库的 `init` 只传 `build-mode`、`languages` 与 `config-file`，两种语言的 build mode
-  均为 `none`，不满足触发条件，没有需要轮换或清理的暴露面。其二，调试产物与 overlay analysis
+  均为 `none`，不满足触发条件，没有需要轮换或清理的暴露面。其二，调试制品与 overlay analysis
   只在 CodeQL CLI 2.27.7 及以上可用，对应 CodeQL CLI 的
   [GHSA-xxjw-29hm-5vc9][codeql-cli-advisory-xxjw]（high，受影响范围 `>= 2.5.6, < 2.27.7`）。
   其三，默认 CodeQL bundle 升至 2.27.7。对本仓库的 `init`、`analyze` 与 `upload-sarif` 用法
