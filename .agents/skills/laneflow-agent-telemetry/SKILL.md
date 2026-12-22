@@ -89,12 +89,13 @@ git config --bool --get laneflow.telemetry.enabled
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
    [Release][art-release]。Release 另附预编译程序，支持 Windows `x86_64` 与 Linux
-   `x86_64` / `aarch64`（glibc 2.35 起），可以代替从源码编译。macOS 没有预编译程序，
-   按上面的命令从源码安装：
+   `x86_64` / `aarch64`（glibc 2.35 起），可以代替从源码编译：
 
    ```powershell
    cargo binstall --strategies crate-meta-data agent-run-tracker@0.10.0
    ```
+
+   macOS 没有预编译程序，只能用前面的 `cargo install` 命令从源码安装。
 
    `cargo binstall` 不核对 GitHub 构建来源证明，安装后按
    [ART 的预编译程序说明][art-binary]用 `gh attestation verify` 核对。须从核对过的提交
@@ -443,13 +444,12 @@ art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$vi
 起，`--via pr` 在推送前自行检查，遇到下列情况以退出码 `1` 停止，不推送：
 
 - 远端地址不是 SSH 或默认端口的 HTTPS，或推送地址与读取地址不属于同一仓库；
-- 数据仓中有 PR 已打开自动合并开关或已入队，带 `--auto-merge` 时合入默认分支的那个
-  PR 除外；
-- 读不到某个 PR 的合并队列状态；
-- 数据仓是 fork，且分支已经存在。
+- 推送会更新已有分支，而数据仓中以它为来源的某个 PR 已打开自动合并开关或已入队（带
+  `--auto-merge` 时，合入默认分支的那个 PR 除外），或读不到它的合并队列状态；
+- 推送会更新已有分支，而数据仓是 fork。
 
-ART 不核对共享的内容和授权，`--via push` 也没有这项检查。因此每次可能写入远端前，包括
-重试，仍依次完成下列核对，步骤见 [ART 的发布说明][art-publish]：
+ART 看不到合入其他仓库的 PR，不核对共享的内容和授权，`--via push` 也没有这项检查。因此
+每次可能写入远端前，包括重试，仍依次完成下列核对，步骤见 [ART 的发布说明][art-publish]：
 
 1. **实际内容**。预览的 `base_current` 须为 `true`，否则先 `git fetch` 数据仓再重新预览。
    逐个查看 `status` 不是 `unchanged` 的文件改了什么。
@@ -457,8 +457,12 @@ ART 不核对共享的内容和授权，`--via push` 也没有这项检查。因
 3. **受影响的 PR**。不论哪种发布方式，都按 [ART 的 PR 核对][art-pr-check]列出以预览返回的
    `branch` 为来源分支的全部打开的 PR，包括合入其他分支或其他仓库的。查询失败、结果不全，
    或任一 PR 的自动合并、合并队列状态未知时停止。远端不在 GitHub 时无法这样查询，由开发
-   人员确认推送会更新哪些合并请求。这项查询需要 GraphQL。环境只开放 REST API 时，仅
-   `--via pr` 可以改由上述 ART 推送前检查代替，其余各项仍须核对；`--via push` 则停止。
+   人员确认推送会更新哪些合并请求。
+
+   这项查询需要 GraphQL。环境只开放 REST API 时，`--via push` 停止；`--via pr` 须先用
+   `gh api repos/<owner>/<repo>` 确认数据仓不是 fork，也没有任何 fork：`fork` 为 `false`，
+   `forks_count` 与 `network_count` 都为 `0`。这时不会有合入其他仓库的 PR，可以由上述 ART
+   推送前检查代替本项，其余各项仍须核对。读取失败、缺少字段或任一值不符时停止。
 4. **授权**。向开发人员说明目标数据仓、发布方式、文件与 Run、受影响的 PR 及其状态，以及
    数据是否会合入，取得对这次内容和目标的同意。已有的明确批准覆盖这些时不重复询问。
    - 同意共享或更新数据 PR 不等于同意合并。只有授权明确包括合并时才加 `--auto-merge`。
@@ -514,8 +518,9 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 还要处理评审讨论。数据仓的数据 PR 没有评审环节，授权包括合并时，由
 `art publish --auto-merge` 在开出 PR 后打开该开关，数据仓的必需检查通过后经合并队列合入。
 需要开发人员先查看的数据，发布时不带 `--auto-merge`。数据 PR 的自动合并开关一经打开就
-保持打开。之后再次发布同一工作项，不带 `--auto-merge` 会在推送前停止，带上则新内容也会
-随之合入，因此每次都要重新核对授权。
+保持打开。之后再次发布同一工作项，内容有变化而要更新已有分支时，不带 `--auto-merge` 会在
+推送前停止，带上则新内容也会随之合入，因此每次都要重新核对授权。分支已持有相同文件时不会
+推送，只读回已有的 PR（没有时补开）；不带 `--auto-merge` 时，已有 PR 的开关保持原样。
 
 ## 4. 无适配器的 Harness
 
