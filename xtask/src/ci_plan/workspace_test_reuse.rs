@@ -5,8 +5,10 @@
 //! CI 仍照常执行默认测试，本命令只出报告：结论写进步骤 summary，另往 job 日志写一行
 //! `workspace-test-reuse postjudge=…`，并把前置判定影子
 //! ([`super::workspace_test_prejudge`]) 留在同一运行里的结论并排写进报告。两个判定
-//! 各自查一次合并组回执：只有取自同一次运行的同一次尝试时才配成一对
-//! （`prejudge_pair=same_source`），来源不同或缺失各写一行，不计为一致的证据。
+//! 各自查一次合并组回执：取自同一次运行的同一次尝试时 `prejudge_pair=same_source`，
+//! 这只是来源的事实；算不算样本另看 `prejudge_sample`：前置判定的 job 成功、两边都真的
+//! 得出过判定（`reusable` 或 `fallback`）才是样本。取不到证据、不适用、job 没成功、
+//! 来源不同或缺失各写一行，既不计一致，也不计不一致。
 
 use std::collections::BTreeSet;
 
@@ -430,17 +432,18 @@ pub(super) struct Facts {
     pub prejudge: Option<Prejudged>,
 }
 
-/// 前置判定的结论行里与配对有关的事实。
+/// 前置判定的结论行里与配对有关的事实，连同那个 job 有没有成功。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Prejudged {
     /// `reusable`、`fallback` 或 `unavailable`。
     pub state: String,
     /// 前置判定取用的合并组来源（运行号、尝试号）；结论行没写就没有。
     pub source: Option<(u64, u64)>,
+    /// 前置判定的 job 结论是不是 success。job 没成功时，它留下的结论行不算结论。
+    pub job_succeeded: bool,
 }
 
-/// 两份判定取的是不是同一份合并组回执。两个状态相同时，只有 [`Pairing::Same`] 才算
-/// 一致的证据。
+/// 两份判定取的是不是同一份合并组回执。这只是来源的事实；算不算样本另见 [`Sample`]。
 #[derive(Debug, PartialEq)]
 pub(super) enum Pairing {
     /// 取自同一次运行的同一次尝试。
@@ -469,6 +472,66 @@ fn pairing(before: Option<(u64, u64)>, after: Option<(u64, u64)>) -> Pairing {
             before: before.is_none(),
             after: after.is_none(),
         },
+    }
+}
+
+/// 两个判定合起来算不算一份样本、算哪一种。只有一致与不同是样本：取自同一份合并组
+/// 回执，前置判定的 job 成功，两边都真的得出过判定。其余各自记下，既不计一致，也
+/// 不计不一致——两个 `unavailable` 说明不了前置判得准不准。
+#[derive(Debug, PartialEq)]
+pub(super) enum Sample {
+    /// 两边都得出过判定，结论相同。
+    Consistent,
+    /// 两边都得出过判定，结论不同。
+    Different,
+    /// 前置判定的 job 没成功，它留下的结论行不算结论。
+    PrejudgeJobFailed,
+    /// 前置判定取不到证据，没有得出判定。
+    PrejudgeUnavailable,
+    /// 事后判定取不到证据，没有得出判定。
+    PostjudgeUnavailable,
+    /// 事后判定不适用：默认测试被路径门跳过。
+    PostjudgeNotApplicable,
+    /// 来源不同，或有一边没有来源，两个判定比不了。
+    NotComparable,
+}
+
+impl Sample {
+    /// 写进日志行的名字。
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Consistent => "consistent",
+            Self::Different => "different",
+            Self::PrejudgeJobFailed => "prejudge_job_failed",
+            Self::PrejudgeUnavailable => "prejudge_unavailable",
+            Self::PostjudgeUnavailable => "postjudge_unavailable",
+            Self::PostjudgeNotApplicable => "postjudge_not_applicable",
+            Self::NotComparable => "not_comparable",
+        }
+    }
+}
+
+/// 真的得出过判定：比较了证据，结论是可以复用或者回退。取不到证据不算。
+fn judged(state: &str) -> bool {
+    matches!(state, "reusable" | "fallback")
+}
+
+fn sample(prejudged: &Prejudged, pairing: &Pairing, after: &State) -> Sample {
+    if !matches!(pairing, Pairing::Same(_)) {
+        Sample::NotComparable
+    } else if !prejudged.job_succeeded {
+        Sample::PrejudgeJobFailed
+    } else if !judged(&prejudged.state) {
+        Sample::PrejudgeUnavailable
+    } else {
+        match after {
+            State::Unavailable(_) => Sample::PostjudgeUnavailable,
+            State::NotApplicable => Sample::PostjudgeNotApplicable,
+            State::Reusable | State::Fallback(_) if prejudged.state == after.name() => {
+                Sample::Consistent
+            }
+            State::Reusable | State::Fallback(_) => Sample::Different,
+        }
     }
 }
 
@@ -544,9 +607,11 @@ pub(super) fn conclusion_line(stage: &str, outcome: &Outcome) -> String {
             fields.push(("prejudge_source_run", run.to_string()));
             fields.push(("prejudge_source_attempt", attempt.to_string()));
         }
+        let pairing = pairing(prejudged.source, outcome.facts.source);
+        fields.push(("prejudge_pair", pairing.name().to_owned()));
         fields.push((
-            "prejudge_pair",
-            pairing(prejudged.source, outcome.facts.source)
+            "prejudge_sample",
+            sample(prejudged, &pairing, &outcome.state)
                 .name()
                 .to_owned(),
         ));
@@ -564,10 +629,16 @@ fn audit(github: &Github<'_>, run_id: u64, attempt: u64, details: &mut Vec<Strin
     let mut facts = Facts::default();
     let compared = audit_inner(github, run_id, attempt, details, &mut facts);
     let outcome = conclude(compared, facts);
-    // 配对要两边都有来源，所以放在并排报告之后。
+    // 比较两个判定要两边都有来源，所以放在并排报告之后。
     if let Some(prejudged) = &outcome.facts.prejudge {
         let pairing = pairing(prejudged.source, outcome.facts.source);
-        details.push(pairing_report(prejudged, &pairing, &outcome.state));
+        let sample = sample(prejudged, &pairing, &outcome.state);
+        details.push(comparison_report(
+            prejudged,
+            &pairing,
+            &sample,
+            &outcome.state,
+        ));
     }
     outcome
 }
@@ -675,9 +746,13 @@ fn prejudging(github: &Github<'_>, main: &Run, jobs: &[Job]) -> Prejudging {
             .find(|line| line.starts_with(&prefix))
             .map(str::to_owned)
     });
+    // job 没成功时，它在退出前留下的结论行照读（报告里要照实写它留了什么），但不算结论。
+    let job_succeeded = job.conclusion.as_deref() == Some("success");
     Prejudging::Present {
         conclusion: job.conclusion.clone(),
-        prejudged: line.as_deref().and_then(prejudged),
+        prejudged: line
+            .as_deref()
+            .and_then(|line| prejudged(line, job_succeeded)),
         line,
     }
 }
@@ -692,13 +767,27 @@ fn prejudgement_report(prejudging: &Prejudging) -> String {
     }
 
     let lead = "- 前置判定（默认测试执行之前，取自本轮环境与可执行清单）：";
-    // job 没成功时把它的结论写出来，和「跑了却没留结论」分开。
     let line = match prejudging {
+        // job 没成功：结论行不算结论，报告里照实写它留了什么，和「跑了却没留结论」分开。
         Prejudging::Present {
-            conclusion: Some(conclusion),
+            conclusion,
+            line,
+            prejudged: read,
             ..
-        } if conclusion != "success" => {
-            return format!("{lead}前置判定的 job 结论是 {conclusion}，没有留下结论。");
+        } if conclusion.as_deref() != Some("success") => {
+            let conclusion = conclusion
+                .as_deref()
+                .map(|conclusion| format!("job 结论是 {conclusion}"))
+                .unwrap_or_else(|| "job 没有结论".to_owned());
+            return match (line, read) {
+                (Some(line), Some(_)) => format!(
+                    "{lead}前置判定的 {conclusion}。它在退出前留了一行结论（`{line}`），但 job 没成功，这行不算结论。"
+                ),
+                (Some(line), None) => {
+                    format!("{lead}前置判定的 {conclusion}，它留下的结论行也读不懂：`{line}`。")
+                }
+                (None, _) => format!("{lead}前置判定的 {conclusion}，没有留下结论。"),
+            };
         }
         Prejudging::Present {
             line: Some(line),
@@ -746,7 +835,7 @@ fn prejudgement_report(prejudging: &Prejudging) -> String {
 }
 /// 前置判定的结论行里与配对有关的事实。状态不是三种之一、写了来源却读不全、整行
 /// 读不懂，都不算结论，报告里原样指出。
-fn prejudged(line: &str) -> Option<Prejudged> {
+fn prejudged(line: &str, job_succeeded: bool) -> Option<Prejudged> {
     let fields = read_line(line)?;
     let state = fields.get("prejudge")?;
     if !matches!(state.as_str(), "reusable" | "fallback" | "unavailable") {
@@ -760,31 +849,65 @@ fn prejudged(line: &str) -> Option<Prejudged> {
     Some(Prejudged {
         state: state.clone(),
         source,
+        job_succeeded,
     })
 }
 
-/// 并排报告里配对的一行。
-fn pairing_report(prejudged: &Prejudged, pairing: &Pairing, after: &State) -> String {
+/// 并排报告里比较两个判定的一行：来源是不是同一份回执，合起来算不算样本。
+fn comparison_report(
+    prejudged: &Prejudged,
+    pairing: &Pairing,
+    sample: &Sample,
+    after: &State,
+) -> String {
     let attempt = |(run, attempt): (u64, u64)| format!("运行 {run} 的第 {attempt} 次尝试");
     let lead = "- 两个判定的来源：";
-    match pairing {
-        Pairing::Same(source) => {
-            let same = if prejudged.state == after.name() {
-                "一致"
-            } else {
-                "不同"
-            };
+    match (pairing, sample) {
+        (Pairing::Same(source), Sample::Consistent) => format!(
+            "{lead}取自同一份合并组回执（{}），前置判定的 job 成功，两边都得出过判定，\
+             两个结论一致（{}）；计为一致样本。",
+            attempt(*source),
+            after.name()
+        ),
+        (Pairing::Same(source), Sample::Different) => format!(
+            "{lead}取自同一份合并组回执（{}），两边都得出过判定，两个结论不同：前置 {}，\
+             事后 {}；计为不一致样本。",
+            attempt(*source),
+            prejudged.state,
+            after.name()
+        ),
+        (Pairing::Same(source), Sample::PrejudgeJobFailed) => format!(
+            "{lead}取自同一份合并组回执（{}），但前置判定的 job 没成功，它留下的结论行\
+             不算结论；不计样本。",
+            attempt(*source)
+        ),
+        (Pairing::Same(source), Sample::PrejudgeUnavailable) => format!(
+            "{lead}取自同一份合并组回执（{}），但前置判定取不到证据、没有得出判定；\
+             两个状态相同也不计为一致的证据。",
+            attempt(*source)
+        ),
+        (Pairing::Same(source), Sample::PostjudgeUnavailable) => format!(
+            "{lead}取自同一份合并组回执（{}），但事后判定取不到证据、没有得出判定；\
+             不计样本。",
+            attempt(*source)
+        ),
+        (Pairing::Same(source), Sample::PostjudgeNotApplicable) => format!(
+            "{lead}取自同一份合并组回执（{}），但事后判定不适用（默认测试被路径门跳过）；\
+             不计样本。",
+            attempt(*source)
+        ),
+        (Pairing::Same(source), Sample::NotComparable) => {
             format!(
-                "{lead}取自同一份合并组回执（{}），两个结论{same}。",
+                "{lead}取自同一份合并组回执（{}）；不计样本。",
                 attempt(*source)
             )
         }
-        Pairing::Mismatch(before, after) => format!(
+        (Pairing::Mismatch(before, after), _) => format!(
             "{lead}不是同一份合并组回执，前置取自{}，事后取自{}；两个状态相同也不计为一致的证据。",
             attempt(*before),
             attempt(*after)
         ),
-        Pairing::Missing { before, after } => {
+        (Pairing::Missing { before, after }, _) => {
             let mut missing = Vec::new();
             if *before {
                 missing.push("前置判定的结论行没有写来源");
@@ -1490,13 +1613,18 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         }
     }
 
-    /// 同一次运行里多一个前置判定影子 job，它的日志里带着结论行。
+    /// 同一次运行里多一个前置判定影子 job，job 成功，它的日志里带着结论行。
     fn with_prejudging(responses: &mut Responses, line: &str) {
+        with_prejudging_as(responses, line, "success");
+    }
+
+    /// 同上，前置判定影子 job 的结论自定。
+    fn with_prejudging_as(responses: &mut Responses, line: &str, conclusion: &str) {
         responses.insert(
             MAIN_JOBS.to_owned(),
             serde_json::json!({"jobs": [
                 job_body(501, 900, SHA, &STEPS),
-                named_job_body(PREJUDGE_JOB, 600, 900, SHA, &[], "success"),
+                named_job_body(PREJUDGE_JOB, 600, 900, SHA, &[], conclusion),
             ]})
             .to_string(),
         );
@@ -1506,6 +1634,15 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
                 "2026-12-21T00:00:00.0000000Z Set up job\n2026-12-21T00:00:01.0000000Z {line}\n"
             ),
         );
+    }
+
+    /// 事后影子读到的前置判定：job 成功，结论行读得懂。
+    fn read(state: &str, source: Option<(u64, u64)>) -> Prejudged {
+        Prejudged {
+            state: state.to_owned(),
+            source,
+            job_succeeded: true,
+        }
     }
 
     #[test]
@@ -1588,31 +1725,26 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             (
                 "workspace-test-reuse prejudge=reusable executable=2 skipped=91 source_run=100 source_attempt=1",
                 "可复用。",
-                Prejudged {
-                    state: "reusable".to_owned(),
-                    source: Some((100, 1)),
-                },
-                " prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=same_source",
-                format!("{pairing}取自同一份合并组回执（运行 100 的第 1 次尝试），两个结论一致。"),
+                read("reusable", Some((100, 1))),
+                " prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=same_source prejudge_sample=consistent",
+                format!(
+                    "{pairing}取自同一份合并组回执（运行 100 的第 1 次尝试），前置判定的 job 成功，两边都得出过判定，两个结论一致（reusable）；计为一致样本。"
+                ),
             ),
             (
                 "workspace-test-reuse prejudge=fallback reasons=runner_image|passed_cases executable=2 skipped=91 source_run=100 source_attempt=1",
                 "回退，runner 镜像或版本、通过用例清单与合并组的回执不一致或无法确认。",
-                Prejudged {
-                    state: "fallback".to_owned(),
-                    source: Some((100, 1)),
-                },
-                " prejudge=fallback prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=same_source",
-                format!("{pairing}取自同一份合并组回执（运行 100 的第 1 次尝试），两个结论不同。"),
+                read("fallback", Some((100, 1))),
+                " prejudge=fallback prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=same_source prejudge_sample=different",
+                format!(
+                    "{pairing}取自同一份合并组回执（运行 100 的第 1 次尝试），两边都得出过判定，两个结论不同：前置 fallback，事后 reusable；计为不一致样本。"
+                ),
             ),
             (
                 "workspace-test-reuse prejudge=unavailable reason=\"未找到同提交的合并组 CI\"",
                 "回退。未找到同提交的合并组 CI",
-                Prejudged {
-                    state: "unavailable".to_owned(),
-                    source: None,
-                },
-                " prejudge=unavailable prejudge_pair=source_missing",
+                read("unavailable", None),
+                " prejudge=unavailable prejudge_pair=source_missing prejudge_sample=not_comparable",
                 format!("{pairing}前置判定的结论行没有写来源，两个判定不能配对。"),
             ),
         ];
@@ -1654,13 +1786,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             details.last().map(String::as_str),
             Some(format!("{pairing}前置判定的结论行没有写来源，两个判定不能配对。").as_str())
         );
-        assert_eq!(
-            outcome.facts.prejudge,
-            Some(Prejudged {
-                state: "fallback".to_owned(),
-                source: None,
-            })
-        );
+        assert_eq!(outcome.facts.prejudge, Some(read("fallback", None)));
         // 状态读得到、原因没写：照实说，来源同样没有。
         let mut nameless = responses();
         with_prejudging(&mut nameless, "workspace-test-reuse prejudge=fallback");
@@ -1774,15 +1900,12 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         assert_eq!(outcome.facts.source, Some((100, 2)));
         assert_eq!(
             outcome.facts.prejudge,
-            Some(Prejudged {
-                state: "reusable".to_owned(),
-                source: Some((100, 1)),
-            })
+            Some(read("reusable", Some((100, 1))))
         );
         assert_eq!(
             conclusion_line("postjudge", &outcome),
             "workspace-test-reuse postjudge=reusable source_run=100 source_attempt=2 executable=2 skipped=91 \
-             prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=source_mismatch"
+             prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=source_mismatch prejudge_sample=not_comparable"
         );
         assert_eq!(
             last(&details),
@@ -1798,7 +1921,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         let (outcome, details) = audited(&other);
         let post = conclusion_line("postjudge", &outcome);
         assert!(
-            post.ends_with(" prejudge=reusable prejudge_source_run=101 prejudge_source_attempt=1 prejudge_pair=source_mismatch"),
+            post.ends_with(" prejudge=reusable prejudge_source_run=101 prejudge_source_attempt=1 prejudge_pair=source_mismatch prejudge_sample=not_comparable"),
             "{post}"
         );
         assert_eq!(
@@ -1806,20 +1929,20 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
             Some(pairing("不是同一份合并组回执，前置取自运行 101 的第 1 次尝试，事后取自运行 100 的第 1 次尝试；两个状态相同也不计为一致的证据。").as_str())
         );
 
-        // 来源相同才是有效配对。
+        // 来源相同：可以比较，两边都判了可复用，是一致样本。
         let mut same = responses();
         with_prejudging(&mut same, reusable);
         let (outcome, details) = audited(&same);
         assert_eq!(outcome.facts.source, Some((100, 1)));
         let post = conclusion_line("postjudge", &outcome);
         assert!(
-            post.ends_with(" prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=same_source"),
+            post.ends_with(" prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=same_source prejudge_sample=consistent"),
             "{post}"
         );
         assert_eq!(
             last(&details),
             Some(
-                pairing("取自同一份合并组回执（运行 100 的第 1 次尝试），两个结论一致。").as_str()
+                pairing("取自同一份合并组回执（运行 100 的第 1 次尝试），前置判定的 job 成功，两边都得出过判定，两个结论一致（reusable）；计为一致样本。").as_str()
             )
         );
 
@@ -1832,7 +1955,9 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         let (outcome, details) = audited(&sourceless);
         let post = conclusion_line("postjudge", &outcome);
         assert!(
-            post.ends_with(" prejudge=reusable prejudge_pair=source_missing"),
+            post.ends_with(
+                " prejudge=reusable prejudge_pair=source_missing prejudge_sample=not_comparable"
+            ),
             "{post}"
         );
         assert!(!post.contains("prejudge_source_"), "{post}");
@@ -1853,7 +1978,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         assert_eq!(
             conclusion_line("postjudge", &outcome),
             "workspace-test-reuse postjudge=unavailable reason=\"未找到同提交的合并组 CI\" \
-             prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=source_missing"
+             prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=source_missing prejudge_sample=not_comparable"
         );
         assert_eq!(
             last(&details),
@@ -1871,7 +1996,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         assert_eq!(
             conclusion_line("postjudge", &outcome),
             "workspace-test-reuse postjudge=unavailable reason=\"未找到同提交的合并组 CI\" \
-             prejudge=unavailable prejudge_pair=source_missing"
+             prejudge=unavailable prejudge_pair=source_missing prejudge_sample=not_comparable"
         );
         assert_eq!(
             last(&details),
@@ -1897,7 +2022,7 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         assert_eq!(
             conclusion_line("postjudge", &outcome),
             "workspace-test-reuse postjudge=not_applicable \
-             prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=source_missing"
+             prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 prejudge_pair=source_missing prejudge_sample=not_comparable"
         );
         assert_eq!(
             last(&details),
@@ -1939,5 +2064,281 @@ workspace 默认测试的 nextest 过滤条件：not (binary(corridor_traffic_sm
         );
         assert_eq!(outcome.facts.prejudge, None);
         assert!(!conclusion_line("postjudge", &outcome).contains("prejudge="));
+    }
+
+    #[test]
+    fn only_two_real_verdicts_make_a_sample() {
+        let compared = "- 两个判定的来源：";
+        fn last(details: &[String]) -> Option<&str> {
+            details.last().map(String::as_str)
+        }
+        let reusable = "workspace-test-reuse prejudge=reusable executable=2 skipped=91 source_run=100 source_attempt=1";
+
+        // 同一份回执，两边都取不到证据：来源相同、状态也相同，但谁都没有判，不是一致
+        // 样本。`prejudge_pair` 照实写同来源，`prejudge_sample` 说明为什么不算。
+        let mut both_blind = responses();
+        with_prejudging(
+            &mut both_blind,
+            "workspace-test-reuse prejudge=unavailable reason=\"cargo nextest list 的输出不是可识别的清单\" source_run=100 source_attempt=1",
+        );
+        both_blind.remove(MAIN_LOG);
+        let (outcome, details) = audited(&both_blind);
+        assert_eq!(outcome.facts.source, Some((100, 1)));
+        let post = conclusion_line("postjudge", &outcome);
+        assert!(
+            post.starts_with("workspace-test-reuse postjudge=unavailable reason="),
+            "{post}"
+        );
+        assert!(
+            post.ends_with(
+                " prejudge=unavailable prejudge_source_run=100 prejudge_source_attempt=1 \
+                 prejudge_pair=same_source prejudge_sample=prejudge_unavailable"
+            ),
+            "{post}"
+        );
+        let report = details.join("\n");
+        assert_eq!(
+            last(&details),
+            Some(
+                format!("{compared}取自同一份合并组回执（运行 100 的第 1 次尝试），但前置判定取不到证据、没有得出判定；两个状态相同也不计为一致的证据。").as_str()
+            )
+        );
+        assert!(!report.contains("计为一致样本"), "{report}");
+
+        // 前置判了，事后取不到 main 的日志：同样没有两个判定可比。
+        let mut blind_after = responses();
+        with_prejudging(&mut blind_after, reusable);
+        blind_after.remove(MAIN_LOG);
+        let (outcome, details) = audited(&blind_after);
+        let post = conclusion_line("postjudge", &outcome);
+        assert!(
+            post.ends_with(
+                " prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 \
+                 prejudge_pair=same_source prejudge_sample=postjudge_unavailable"
+            ),
+            "{post}"
+        );
+        assert_eq!(
+            last(&details),
+            Some(
+                format!("{compared}取自同一份合并组回执（运行 100 的第 1 次尝试），但事后判定取不到证据、没有得出判定；不计样本。").as_str()
+            )
+        );
+        assert!(!details.join("\n").contains("计为一致样本"));
+
+        // 同一份回执，两边都判了而结论不同：这是不一致样本，照实计。
+        let mut disagree = responses();
+        with_prejudging(
+            &mut disagree,
+            "workspace-test-reuse prejudge=fallback reasons=runner_image executable=2 skipped=91 source_run=100 source_attempt=1",
+        );
+        let (outcome, details) = audited(&disagree);
+        assert!(conclusion_line("postjudge", &outcome).ends_with(
+            " prejudge=fallback prejudge_source_run=100 prejudge_source_attempt=1 \
+                 prejudge_pair=same_source prejudge_sample=different"
+        ));
+        assert!(details.join("\n").contains("计为不一致样本"));
+
+        // 事后不适用而来源相同，经 audit 走不到（默认测试被跳过时事后不确认来源）；
+        // 直接核对分类、日志行与报告。
+        let prejudged = read("reusable", Some((100, 1)));
+        let not_applicable = conclude(
+            Ok(Compared::NotApplicable("不适用。")),
+            Facts {
+                source: Some((100, 1)),
+                prejudge: Some(prejudged.clone()),
+                ..Facts::default()
+            },
+        );
+        assert_eq!(
+            conclusion_line("postjudge", &not_applicable),
+            "workspace-test-reuse postjudge=not_applicable source_run=100 source_attempt=1 \
+             prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 \
+             prejudge_pair=same_source prejudge_sample=postjudge_not_applicable"
+        );
+        assert_eq!(
+            comparison_report(
+                &prejudged,
+                &Pairing::Same((100, 1)),
+                &Sample::PostjudgeNotApplicable,
+                &State::NotApplicable
+            ),
+            format!(
+                "{compared}取自同一份合并组回执（运行 100 的第 1 次尝试），但事后判定不适用（默认测试被路径门跳过）；不计样本。"
+            )
+        );
+
+        // 分类逐项：来源不同或缺失一律比不了；同来源时依次看 job、前置、事后。
+        let same = |source: (u64, u64)| pairing(Some(source), Some(source));
+        let unavailable = || State::Unavailable("x".to_owned());
+        for (pairing, job_succeeded, before, after, expected) in [
+            (
+                Pairing::Mismatch((100, 1), (100, 2)),
+                true,
+                "reusable",
+                State::Reusable,
+                Sample::NotComparable,
+            ),
+            (
+                Pairing::Missing {
+                    before: true,
+                    after: false,
+                },
+                true,
+                "reusable",
+                State::Reusable,
+                Sample::NotComparable,
+            ),
+            (
+                same((100, 1)),
+                false,
+                "reusable",
+                State::Reusable,
+                Sample::PrejudgeJobFailed,
+            ),
+            (
+                same((100, 1)),
+                false,
+                "unavailable",
+                unavailable(),
+                Sample::PrejudgeJobFailed,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "unavailable",
+                unavailable(),
+                Sample::PrejudgeUnavailable,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "reusable",
+                unavailable(),
+                Sample::PostjudgeUnavailable,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "reusable",
+                State::NotApplicable,
+                Sample::PostjudgeNotApplicable,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "reusable",
+                State::Reusable,
+                Sample::Consistent,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "fallback",
+                State::Fallback(vec![Reason::Rustc]),
+                Sample::Consistent,
+            ),
+            (
+                same((100, 1)),
+                true,
+                "fallback",
+                State::Reusable,
+                Sample::Different,
+            ),
+        ] {
+            let prejudged = Prejudged {
+                state: before.to_owned(),
+                source: Some((100, 1)),
+                job_succeeded,
+            };
+            assert_eq!(
+                sample(&prejudged, &pairing, &after),
+                expected,
+                "{before}，事后 {after:?}，job 成功={job_succeeded}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_prejudgement_job_leaves_no_usable_conclusion() {
+        let lead = "- 前置判定（默认测试执行之前，取自本轮环境与可执行清单）：";
+        let pairing = "- 两个判定的来源：";
+        let reusable = "workspace-test-reuse prejudge=reusable executable=2 skipped=91 source_run=100 source_attempt=1";
+
+        // job 没成功，退出前却打印了结论行：报告照实写它留了什么，但这行不算结论；
+        // 两个状态相同也不计样本，结论行里标明原因。
+        for conclusion in ["failure", "cancelled", "timed_out"] {
+            let mut canned = responses();
+            with_prejudging_as(&mut canned, reusable, conclusion);
+            let (outcome, details) = audited(&canned);
+            assert_eq!(
+                outcome.facts.prejudge,
+                Some(Prejudged {
+                    state: "reusable".to_owned(),
+                    source: Some((100, 1)),
+                    job_succeeded: false,
+                }),
+                "{conclusion}"
+            );
+            let report = details.join("\n");
+            assert!(
+                report.contains(&format!(
+                    "{lead}前置判定的 job 结论是 {conclusion}。它在退出前留了一行结论（`{reusable}`），但 job 没成功，这行不算结论。"
+                )),
+                "{conclusion}\n{report}"
+            );
+            assert_eq!(
+                details.last().map(String::as_str),
+                Some(
+                    format!("{pairing}取自同一份合并组回执（运行 100 的第 1 次尝试），但前置判定的 job 没成功，它留下的结论行不算结论；不计样本。").as_str()
+                ),
+                "{conclusion}"
+            );
+            assert!(!report.contains("两个结论一致"), "{conclusion}\n{report}");
+            assert!(
+                conclusion_line("postjudge", &outcome).ends_with(
+                    " prejudge=reusable prejudge_source_run=100 prejudge_source_attempt=1 \
+                     prejudge_pair=same_source prejudge_sample=prejudge_job_failed"
+                ),
+                "{conclusion}"
+            );
+        }
+
+        // job 没成功，留下的结论行也读不懂：两处都照实说，结论行不带前置状态。
+        let mut canned = responses();
+        with_prejudging_as(
+            &mut canned,
+            "workspace-test-reuse prejudge=perhaps",
+            "failure",
+        );
+        let (outcome, details) = audited(&canned);
+        assert!(
+            details.join("\n").contains(&format!(
+                "{lead}前置判定的 job 结论是 failure，它留下的结论行也读不懂：`workspace-test-reuse prejudge=perhaps`。"
+            )),
+            "{}",
+            details.join("\n")
+        );
+        assert_eq!(outcome.facts.prejudge, None);
+        assert!(!conclusion_line("postjudge", &outcome).contains("prejudge"));
+
+        // 接口没给出 job 的结论，它却有结论行：同样不算结论。
+        let mut canned = responses();
+        with_prejudging_as(&mut canned, reusable, "failure");
+        let mut jobs: serde_json::Value = serde_json::from_str(&canned[MAIN_JOBS]).unwrap();
+        jobs["jobs"][1]["conclusion"] = serde_json::Value::Null;
+        canned.insert(MAIN_JOBS.to_owned(), jobs.to_string());
+        let (outcome, details) = audited(&canned);
+        assert!(
+            details.join("\n").contains(&format!(
+                "{lead}前置判定的 job 没有结论。它在退出前留了一行结论（`{reusable}`），但 job 没成功，这行不算结论。"
+            )),
+            "{}",
+            details.join("\n")
+        );
+        assert!(
+            conclusion_line("postjudge", &outcome)
+                .ends_with("prejudge_pair=same_source prejudge_sample=prejudge_job_failed")
+        );
     }
 }

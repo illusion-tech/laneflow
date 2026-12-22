@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-21"
+revised_date = "2026-12-22"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -357,8 +357,11 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   都结束后发布复用影子报告，逐项核对合并组的提交、配置与实际通过的用例。报告
   独立于 `Rust checks`，默认测试按原路径门完整执行。它另往 job 日志写一行
   `workspace-test-reuse postjudge=…`，并把前置判定影子的结论并排写进报告。两个
-  判定各自查一次合并组回执，取自同一次运行的同一次尝试才配成一对（结论行的
-  `prejudge_pair=same_source`）；来源不同或缺失在报告里单列，不计为一致的证据。
+  判定各自查一次合并组回执。结论行的 `prejudge_pair` 写来源是不是同一份，同一次
+  运行的同一次尝试是 `same_source`；`prejudge_sample` 写两个判定合起来算不算
+  样本：前置判定的 job 成功、两边都真的得出过判定（`reusable` 或 `fallback`）
+  且来源相同才是，取不到证据、不适用、job 没成功、来源不同或缺失各有取值，
+  报告里单列，既不计一致，也不计不一致。
   证据规则见 `../design/ci-affected-verification-plan.md` 第 6 节。
 - `Workspace default test reuse pre-judgment shadow`（#1786 第二批）在带 Rust
   改动的 main push 上与默认检查并行，不依赖它。它在默认测试执行之前出结论：经
