@@ -225,7 +225,19 @@ fn network(lanes: &[Lane], turns: &[Turn]) -> SumoNetwork {
         .unwrap();
     }
     let internals: Vec<_> = (0..turns.len()).map(last).collect();
-    let edge = HALF + 1.0;
+    // 轮廓包住全部进出车道靠路口的一端。
+    let edge = 1.0
+        + lanes
+            .iter()
+            .map(|lane| {
+                let [x, y] = if lane.entry {
+                    *lane.shape.last().unwrap()
+                } else {
+                    lane.shape[0]
+                };
+                x.abs().max(y.abs())
+            })
+            .fold(0.0, f64::max);
     let xml = format!(
         r#"<net version="0.27"><location netOffset="0,0" convBoundary="-200,-200,200,200"/>{edges}{nodes}
         <junction id="J" type="priority" incLanes="" intLanes="{}" shape="-{edge},-{edge} {edge},-{edge} {edge},{edge} -{edge},{edge}">{requests}</junction>{links}</net>"#,
@@ -854,6 +866,48 @@ fn left_turns_that_hold_up_the_traffic_they_wait_for_are_rejected() {
 }
 
 #[test]
+fn blocked_traffic_far_from_the_conflict_does_not_hold_up_the_yielding_side() {
+    // 路口两侧各加宽 60 m。被挡住的直行车从入口起步，来不及在提前间隙内到达冲突区，左转不必
+    // 等它。同样的让行关系在标准路口里会死锁。
+    let ids = ["Si", "Wo", "No", "Ni", "Eo", "So"];
+    let turns = opposing_left_turns(false);
+    let wide: Vec<_> = ids
+        .iter()
+        .map(|&id| {
+            let mut lane = lane(id);
+            for point in &mut lane.shape {
+                for axis in point.iter_mut().filter(|axis| axis.abs() >= HALF) {
+                    *axis += 60.0 * axis.signum();
+                }
+            }
+            lane
+        })
+        .collect();
+    let converted = convert(&network(&wide, &turns)).unwrap();
+    let routes: Vec<_> = turns
+        .iter()
+        .map(|turn| converted.route(turn.from, turn.to))
+        .collect();
+    // 从标准路口锁死时的位置开始：左转车停在门前，直行车停在它后面。
+    let behind = STOP_MM - VEHICLE_MM - MIN_GAP_MM as u32;
+    let starts: Vec<_> = routes
+        .iter()
+        .zip([STOP_MM, behind, STOP_MM, behind])
+        .map(|(route, front_mm)| Start {
+            route,
+            front_mm,
+            speed_mm_s: 0,
+        })
+        .collect();
+    let seen = drive(&converted, &starts, 1_200);
+    assert!(
+        seen.last().unwrap().iter().all(|vehicle| vehicle.completed),
+        "{:?}",
+        seen.last()
+    );
+}
+
+#[test]
 fn a_queue_of_left_turns_clears_when_only_one_side_holds_up_its_followers() {
     // 对向没有左转，它的直行车不会被等候的车辆挡住。
     let turns = [
@@ -1026,6 +1080,7 @@ fn drive(converted: &Converted, starts: &[Start<'_>], ticks: usize) -> Vec<Vec<S
 }
 
 const VEHICLE_MM: u32 = 5_000;
+const MIN_GAP_MM: i64 = 1_500;
 const STOP_MM: u32 = 40_000;
 
 #[test]
@@ -1098,7 +1153,15 @@ fn a_waiting_vehicle_stands_inside_the_junction_with_its_tail_over_the_entry_gat
 
 #[test]
 fn a_merging_vehicle_enters_only_behind_the_vehicle_on_the_exit_lane() {
-    let converted = convert(&standard(&["Si", "Eo", "Wi"], &MERGE)).unwrap();
+    // 出口车道加长到 60 m，让行车并入后，前面的直行车还没有驶出路线。
+    let lanes = ["Si", "Eo", "Wi"].map(|id| {
+        let mut lane = lane(id);
+        if id == "Eo" {
+            lane.shape[1][0] += 20.0;
+        }
+        lane
+    });
+    let converted = convert(&network(&lanes, &MERGE)).unwrap();
     let merging = converted.route("Si", "Eo");
     let through = converted.route("Wi", "Eo");
     let lengths = converted.revision.traffic().lane_lengths_millimetres();
@@ -1132,19 +1195,19 @@ fn a_merging_vehicle_enters_only_behind_the_vehicle_on_the_exit_lane() {
         600,
     );
     let mut waited = 0;
+    let mut followed = 0;
     for tick in &seen {
         let [subject, ahead, through] = tick[..] else {
             unreachable!()
         };
-        // 按离出口车道起点的里程比较，前后车不重叠。
+        // 按离出口车道起点的里程，比较前车车尾到后车车头的净距。
         let from_exit = |vehicle: Seen, exit: u32| i64::from(vehicle.front_mm) - i64::from(exit);
         let merged = from_exit(subject, merging_exit);
         for leader in [ahead, through] {
-            if !leader.completed && merged > 0 {
-                assert!(
-                    merged <= from_exit(leader, through_exit) - i64::from(VEHICLE_MM),
-                    "{tick:?}"
-                );
+            if !leader.completed && !subject.completed && merged > 0 {
+                let rear = from_exit(leader, through_exit) - i64::from(VEHICLE_MM);
+                assert!(rear - merged >= MIN_GAP_MM, "{tick:?}");
+                followed += usize::from(merged >= i64::from(VEHICLE_MM));
             }
         }
         if !through.completed && from_exit(through, through_exit) < i64::from(VEHICLE_MM) {
@@ -1153,9 +1216,11 @@ fn a_merging_vehicle_enters_only_behind_the_vehicle_on_the_exit_lane() {
         }
     }
     assert!(waited >= 2, "{waited}");
-    let last = seen.last().unwrap()[0];
+    // 让行车完全驶入出口车道后，前车仍在同一条车道上，间距至少比较过几拍。
+    assert!(followed >= 2, "{followed}");
     assert!(
-        last.completed || last.front_mm > merging_exit + VEHICLE_MM,
-        "{last:?}"
+        seen.last().unwrap().iter().all(|vehicle| vehicle.completed),
+        "{:?}",
+        seen.last()
     );
 }
