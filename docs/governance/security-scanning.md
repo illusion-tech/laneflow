@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-security-scanning"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-20"
+revised_date = "2026-12-23"
 summary = "规定安全扫描的期望配置与发布边界。"
 scope = "LaneFlow 仓库的 Code Scanning、Secret Scanning、Dependabot 状态审计与公开发布阻断"
 applicability = "#applicability"
@@ -76,30 +76,40 @@ setup identity。冻结配置为：
 - `actions/checkout` 与 `github/codeql-action` 使用完整 commit SHA pin，并由 Dependabot
   GitHub Actions updates 跟踪；更新后仍须完成安全与 Merge Group 验证。
 - `github/codeql-action` 是只在 GitHub-hosted CI runner 执行的工具依赖，不进入 LaneFlow runtime、
-  library 或发布分发物。#1767 于 2026-12-14 核验当前 pin
-  `819595899d1cfe1cc8699600736abce75d59edb3`（`v4.39.6`；`init`、`analyze` 与 `upload-sarif`
+  library 或发布分发物。#1822 于 2026-12-23 核验当前 pin
+  `536ab0cf61cdc964bbc218ac93b5274e7c297b2c`（`v4.39.7`；`init`、`analyze` 与 `upload-sarif`
   必须同版本，三行同钉该 commit；`upload-sarif` 行自 #1302 起用于 skip 分支上传）：official
-  repository 的 annotated tag `v4.39.6`（tag object
-  `ffc7fcb0bf2af26a8781c331b5da2f3c9cbe7a2e`）peel 至该 commit，来源为
+  repository 的 annotated tag `v4.39.7`（tag object
+  `faf3e3d1797bc5b1e86869552ce4a683cbc8d678`）peel 至该 commit，来源为
   [GitHub 官方仓库][codeql-action]，该 revision 的
   [许可证为 MIT][codeql-license]。
   当日 upstream advisory 核验：
+  [GHSA-r4rr-x8p7-qv2x][codeql-advisory-r4rr]
+  （high，2026-12-14 公布）公布受影响范围为 `>= 4.0.0 and < 4.39.7` 与 `< 3.39.7`，不包含
+  `v4.39.7`；上一版 pin `v4.39.6` 落在该范围内。该公告当日未出现在全局 advisory API 索引
+  （返回 404，未按零覆盖解释），范围取 repository advisory；
   [GHSA-vqf5-2xx6-9wfm][codeql-advisory-vqf5]
-  公布受影响范围为 `>= 2.26.11, < 3.0.0` 与 `>= 3.26.11, <= 3.28.2`，不包含 `v4.39.6`，repo
-  advisory 索引无新增条目；
+  公布受影响范围为 `>= 2.26.11, < 3.0.0` 与 `>= 3.26.11, <= 3.28.2`，不包含 `v4.39.7`；
   [GHSA-g36v-2xff-pv5m][codeql-advisory-g36v]
-  当日未出现在全局 advisory API 索引（返回 404，未按零覆盖解释），维持 repository advisory
+  当日仍未出现在全局 advisory API 索引（返回 404，未按零覆盖解释），维持 repository advisory
   公布的受影响范围（`CodeQL runner < codeql-bundle-20210304`，止于旧 CodeQL runner），同样不包含
-  `v4.39.6`。当日仓库侧三类开放告警（code scanning、Dependabot、secret scanning）均为 0，
+  `v4.39.7`。当日仓库侧三类开放告警（code scanning、Dependabot、secret scanning）均为 0，
   Dependabot security updates、secret scanning 与 push protection 均为 enabled，default setup
   为 `not-configured`。
-  `4.39.5 → 4.39.6` 为一次 patch 升级：release note 与 changelog 均记为 `No user facing changes`，
-  改动限于 action 自身的 CI、依赖与发布流程维护，未升级默认 CodeQL bundle，对本仓库的 `init`、
-  `analyze` 与 `upload-sarif` 用法无影响。无 breaking change；最低 CodeQL bundle 2.20.7 的要求
-  已由 `v4.39.0` 引入，本仓库 advanced setup 不受影响；不改变 `none` build mode 与 Ubuntu x64
-  runner 的适用性。这是有日期的 upstream metadata 审计，不等于永久零漏洞；pin 更新仍须重新
-  核验来源、许可证、advisory 与分发边界。
-  前序 pin 只保留为历史审计，不再表示当前 pin：#1627 于 2026-11-30 核验的
+  `4.39.6 → 4.39.7` 是一次 patch 升级，也是安全修复版，release note 记三项变化。其一，修复
+  `GHSA-r4rr-x8p7-qv2x`：传给 `init` 的 `registries` 与 `external-repository-token` 令牌可能经
+  后续 job 步骤、调试产物或 Actions 缓存泄露，经 `GITHUB_TOKEN` 环境变量传递的默认令牌不受
+  影响。本仓库的 `init` 只传 `build-mode`、`languages` 与 `config-file`，两种语言的 build mode
+  均为 `none`，不满足触发条件，没有需要轮换或清理的暴露面。其二，调试产物与 overlay analysis
+  只在 CodeQL CLI 2.27.7 及以上可用，对应 CodeQL CLI 的
+  [GHSA-xxjw-29hm-5vc9][codeql-cli-advisory-xxjw]（high，受影响范围 `>= 2.5.6, < 2.27.7`）。
+  其三，默认 CodeQL bundle 升至 2.27.7。对本仓库的 `init`、`analyze` 与 `upload-sarif` 用法
+  无其他影响，无 breaking change；最低 CodeQL bundle 2.20.7 的要求已由 `v4.39.0` 引入，本仓库
+  advanced setup 不受影响；不改变 `none` build mode 与 Ubuntu x64 runner 的适用性。这是有日期的
+  upstream metadata 审计，不等于永久零漏洞；pin 更新仍须重新核验来源、许可证、advisory 与
+  分发边界。
+  前序 pin 只保留为历史审计，不再表示当前 pin：#1767 于 2026-12-14 核验的
+  `819595899d1cfe1cc8699600736abce75d59edb3`（`v4.39.6`）、#1627 于 2026-11-30 核验的
   `915412ff23e8b7659517e607487dbeae018f2934`（`v4.39.5`）、#1316 于 2026-11-09 核验的
   `33d7b85da1a04171e211befe2c739303b9a4c066`（`v4.39.3`）、#1077 于 2026-10-26 核验的
   `9b3254085494b55a0f7c4c2b3d2d52cc712ce370`（`v4.39.1`）、#989 于 2026-10-21 核验的
@@ -301,9 +311,11 @@ cargo run --locked -p xtask -- codeql-receipt summarize --input <逐 PR 一行�
 - 结束本次治理工作前必须复核文档与 GitHub 实际设置一致，并确认未留下临时权限、临时 workflow 或未跟踪告警。
 
 [codeql-action]: https://github.com/github/codeql-action
-[codeql-license]: https://github.com/github/codeql-action/blob/819595899d1cfe1cc8699600736abce75d59edb3/LICENSE
+[codeql-license]: https://github.com/github/codeql-action/blob/536ab0cf61cdc964bbc218ac93b5274e7c297b2c/LICENSE
+[codeql-advisory-r4rr]: https://github.com/github/codeql-action/security/advisories/GHSA-r4rr-x8p7-qv2x
 [codeql-advisory-vqf5]: https://github.com/github/codeql-action/security/advisories/GHSA-vqf5-2xx6-9wfm
 [codeql-advisory-g36v]: https://github.com/github/codeql-action/security/advisories/GHSA-g36v-2xff-pv5m
+[codeql-cli-advisory-xxjw]: https://github.com/github/codeql-cli-binaries/security/advisories/GHSA-xxjw-29hm-5vc9
 [merge-protection]: https://docs.github.com/en/code-security/concepts/code-scanning/merge-protection
 [code-scanning-workflow]: https://docs.github.com/en/code-security/reference/code-scanning/workflow-configuration-options
 [code-scanning-advanced-setup]: https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/configure-code-scanning/configuring-advanced-setup-for-code-scanning
