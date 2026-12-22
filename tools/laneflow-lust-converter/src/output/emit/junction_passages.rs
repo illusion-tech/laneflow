@@ -1442,7 +1442,7 @@ mod tests {
                             .sum::<u64>()
                             + (progress_meters * 1_000.0).round() as u64
                     }
-                    other => panic!("unexpected anchor {other:?}"),
+                    re::PathAnchorInput::Gate(_) => unreachable!("a passage ends at a station"),
                 };
                 let (entry, exit): (u64, u64) = (station(first.entry), station(first.exit));
                 assert_eq!(exit, entry + 1);
