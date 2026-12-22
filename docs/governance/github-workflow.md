@@ -361,9 +361,12 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   `schemas/road-editing/` 由独立 Codegen workflow 覆盖，不因 `.fbs` 变更拉起整仓
   Rust 测试。Bevy native example 在 Adapter/Runtime/Spatial/scenario、format、
   static-contract、static-network、compiler 或 `examples/data/` 变更时编译。
-  定时与手工运行上，汇总步另核对路径门输出为真且四个测试组的默认测试步骤都
-  实际执行成功（#1795）。默认测试成功覆盖的包由四个 job 各报一份，汇总步按
-  分组的固定顺序拼起来，与计划的回执比较。
+  汇总步逐组核对四个测试组的测试步骤结论：范围里有包时必须是 success，
+  范围是空集时是 skipped。PR 上默认测试成功覆盖的包由四个 job 各报
+  一份，汇总步按分组的固定顺序拼起来，与计划的回执比较。其余事件没有
+  回执，范围是完整 workspace 时逐组核对本组报告的覆盖清单与本组在分组
+  表里的全部包相同。定时与手工运行上，汇总步另核对路径门输出为真
+  （#1795）。
 - `Workspace default test reuse shadow` 仅在 main push 的四个默认测试 job 与
   前置判定影子都结束后发布复用影子报告，逐项核对合并组的提交、配置与实际
   通过的用例。报告

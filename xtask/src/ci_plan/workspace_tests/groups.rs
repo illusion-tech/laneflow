@@ -8,10 +8,10 @@
 
 pub(super) struct Group {
     pub(super) name: &'static str,
-    packages: &'static [&'static str],
+    pub(super) packages: &'static [&'static str],
 }
 
-static GROUPS: &[Group] = &[
+pub(super) static GROUPS: &[Group] = &[
     Group {
         name: "runtime",
         packages: &["laneflow-runtime"],

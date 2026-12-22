@@ -4,6 +4,8 @@ use std::process::Command;
 
 use super::{append_step_outputs, append_step_summary};
 
+#[cfg(test)]
+mod aggregator;
 mod build;
 mod groups;
 
@@ -128,6 +130,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let scope = match group {
         // 分组 job 只跑本组在本轮范围内的包；范围内没有本组的包时什么都不做，覆盖清单留空。
         Some(group) => {
+            // 本组的全部包不论范围如何都写出去：汇总在没有计划回执的事件上拿它当覆盖的预期。
+            if std::env::var_os("GITHUB_OUTPUT").is_some() {
+                append_step_outputs(&group_packages_output(group))?;
+            }
             let scope = groups::restrict(planned, group)?;
             if scope == EMPTY {
                 append_step_summary(&format!(
@@ -164,6 +170,12 @@ pub(super) fn covered_packages(scope: &str) -> String {
     } else {
         scope.to_owned()
     }
+}
+
+/// 分组 job 的另一份输出：本组在分组表里的全部包。没有计划回执的事件上范围是完整
+/// workspace，汇总拿它与本组回报的覆盖清单逐字比较。
+fn group_packages_output(group: &groups::Group) -> String {
+    format!("group_packages={}\n", group.packages.join(" "))
 }
 
 #[cfg(test)]
@@ -287,5 +299,27 @@ mod tests {
         ] {
             assert!(parse_args(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// 分组 job 写出的全部包：是分组表里这一组的包，也正是完整范围下这一组会回报的
+    /// 覆盖清单。汇总在没有计划回执的事件上比较的就是这两样。
+    #[test]
+    fn a_group_reports_its_whole_table_entry_as_the_expected_coverage() {
+        let mut all = Vec::new();
+        for group in groups::GROUPS {
+            assert_eq!(
+                group_packages_output(group),
+                format!("group_packages={}\n", group.packages.join(" "))
+            );
+            assert_eq!(
+                group_packages_output(group),
+                format!(
+                    "group_packages={}\n",
+                    covered_packages(&groups::restrict(ALL, group).unwrap())
+                )
+            );
+            all.extend(group.packages.iter().copied());
+        }
+        assert_eq!(all.join(" "), groups::default_packages());
     }
 }
