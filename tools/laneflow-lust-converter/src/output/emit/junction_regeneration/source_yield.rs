@@ -130,82 +130,40 @@ pub(super) fn plan(
 
 /// 让行等候与同车道排队不成环。
 ///
-/// 让行的车辆停在门前时，车尾可能还在入口车道上，挡住同车道的后车。运行时不因来车被前车挡住
-/// 就当它不会到来。被挡住的恰好是对方要让的来车，等候又互相依赖时，双方一直不能放行。
+/// 等候让行的车辆会挡住同车道的后车。首车即使完全驶入路口，跟在它后面的同向车辆排起队来，也
+/// 总有一辆占着入口车道，所以不按门到入口的距离排除。运行时不因来车被前车挡住就当它不会到来。
+/// 被挡住的恰好是对方要让的来车，等候又互相依赖时，双方一直不能放行。
 ///
 /// # Errors
 /// 成环时拒绝，并指明环上等候的机动和各自所等的来车。
-pub(super) fn require_no_deadlock(
-    artifacts: &TopologyArtifacts,
-    cuts: &LaneCuts,
-    traffic: &TrafficPackage,
-    pairs: &[ControlPair],
-) -> Result<()> {
-    use crate::convert::routes::compiled::checked_revision;
-
+pub(super) fn require_no_deadlock(traffic: &TrafficPackage, pairs: &[ControlPair]) -> Result<()> {
     let mut targets = BTreeMap::<&str, BTreeSet<&str>>::new();
-    let mut gates = BTreeMap::<&str, u32>::new();
     for pair in pairs
         .iter()
         .filter(|pair| pair.relation == ConflictRelation::Yield)
     {
-        let [(yielding, gate), (priority, _)] = &pair.gates;
+        let [(yielding, _), (priority, _)] = &pair.gates;
         targets.entry(yielding).or_default().insert(priority);
-        // 分阶段让行时，车辆先停在最靠前的门。
-        let first = gates.entry(yielding).or_insert(*gate);
-        *first = (*first).min(*gate);
     }
-    if targets.is_empty() {
-        return Ok(());
-    }
-    let revision = checked_revision(&artifacts.network_lfca)?;
-    let lengths = revision.traffic().lane_lengths_millimetres();
-    let longest = canonical_vehicle_bodies(traffic)?
-        .iter()
-        .map(|vehicle| u64::from(vehicle.length_mm))
-        .max()
-        .unwrap_or_default();
     let entries: BTreeMap<_, _> = traffic
         .maneuver_paths
         .iter()
         .map(|path| (path.id.as_str(), path.entry_edge_id.as_str()))
         .collect();
-    // 停在门前时车尾仍在入口车道上的让行机动，按入口车道归并。
+    // 会等候让行的机动，按入口车道归并。
     let mut blocking = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for path in &traffic.maneuver_paths {
-        let Some(&gate) = gates.get(path.id.as_str()) else {
-            continue;
-        };
-        // 门的转换下标等于门前的连接边数。
-        let mut inside = 0;
-        for edge in super::passage_edge_keys(cuts, path)
-            .skip(1)
-            .take(gate as usize)
-        {
-            inside += u64::from(lengths[super::published_edge(&revision, &edge)?.index()]);
-        }
-        if inside <= longest {
-            blocking
-                .entry(entries[path.id.as_str()])
-                .or_default()
-                .insert(path.id.as_str());
-        }
+    for &id in targets.keys() {
+        blocking.entry(entries[id]).or_default().insert(id);
     }
-    // 等候的机动 -> 使它不能放行的另一条等候的机动，以及二者之间的来车。
+    // 等候的机动 -> 使它不能放行的等候的机动，以及它所等的来车。后者自己等候，或排在同车道等候
+    // 的车辆后面。
     let waits = |id: &str| {
         targets[id].iter().flat_map(|&priority| {
-            let queued = blocking
+            blocking
                 .get(entries[priority])
                 .into_iter()
                 .flatten()
-                .copied()
-                .filter(move |&ahead| ahead != priority);
-            targets
-                .contains_key(priority)
-                .then_some(priority)
-                .into_iter()
-                .chain(queued)
-                .map(move |next| (priority, next))
+                .map(move |&next| (priority, next))
         })
     };
     let Some(cycle) = find_cycle(targets.keys().copied(), waits) else {
