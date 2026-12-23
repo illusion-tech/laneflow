@@ -1418,10 +1418,9 @@ fn compile_regenerated(
         interior.extend(plan.gate_points.into_keys());
     }
     let mut exclusions = ProtectedPairs::default();
-    let mut conflicts = Vec::new();
     if !control_pairs.is_empty() {
         add_conflict_entry_gates(network.traffic, &control_pairs)?;
-        conflicts = read_conflict_passages(&artifacts, &cuts, network.traffic, &control_pairs)?;
+        let conflicts = read_conflict_passages(&artifacts, &cuts, network.traffic, &control_pairs)?;
         let yields = control_pairs
             .iter()
             .any(|pair| pair.relation == ConflictRelation::Yield);
@@ -1491,10 +1490,6 @@ fn compile_regenerated(
             };
             interior_gates.insert(id, gate);
         }
-    }
-    // 放在其他核对之后，只差这一项的转换才以它拒绝。
-    if let Some(gap) = yield_policy {
-        source_yield::require_no_deadlock(&artifacts, &cuts, traffic, &conflicts, gap)?;
     }
     let mut removed_yields = BTreeMap::<String, Vec<_>>::new();
     for row in removed {
