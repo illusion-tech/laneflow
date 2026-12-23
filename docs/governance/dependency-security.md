@@ -3,11 +3,11 @@ schema_version = 1
 id = "governance-dependency-security"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-11"
+revised_date = "2026-12-23"
 summary = "规定许可证、依赖安全与漏洞治理。"
 scope = "LaneFlow 公开仓库的源代码许可、Rust/Cargo 依赖许可证、漏洞、来源与持续更新治理"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1734"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1734", "https://github.com/illusion-tech/laneflow/issues/1847"]
 +++
 
 # 许可证与依赖安全基线
@@ -114,7 +114,7 @@ SPDX `OR` 表达式中至少一个分支获准即可通过。`AND` 表达式要�
 
 ### 5.1 cargo-deny
 
-LaneFlow 固定 cargo-deny `0.20.2` 作为当前依赖政策执行器。CI 直接下载官方 `x86_64-unknown-linux-musl` release asset，并在解压执行前校验仓库固定的 SHA-256；不执行浮动 tag 或未经 checksum 校验的安装脚本。CI 运行：
+LaneFlow 固定 cargo-deny `0.22.3` 作为当前依赖政策执行器。CI 直接下载官方 `x86_64-unknown-linux-musl` release asset，并在解压执行前校验仓库固定的 SHA-256；不执行浮动 tag 或未经 checksum 校验的安装脚本。CI 运行：
 
 ```powershell
 cargo deny --locked --all-features check advisories bans licenses sources
