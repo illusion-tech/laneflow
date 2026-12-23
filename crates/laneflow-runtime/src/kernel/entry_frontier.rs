@@ -267,7 +267,7 @@ pub(crate) struct FrontierMaintenance {
     #[cfg(test)]
     full_walked: Vec<VehicleHandle>,
     #[cfg(test)]
-    insertions: Vec<(ConflictPassageAddress, VehicleHandle, ApproachEstimate)>,
+    pub(super) insertions: Vec<(ConflictPassageAddress, VehicleHandle, ApproachEstimate)>,
 }
 
 impl FrontierMaintenance {
@@ -965,7 +965,21 @@ fn address_wanted(wanted: &[ConflictPassageAddress], address: ConflictPassageAdd
     wanted.binary_search(&address).is_ok()
 }
 
-fn horizon_reach_mm(speed_mm_s: u32, max_accel_m_s2: f32, horizon_ms: u64) -> f64 {
+/// 被等候车辆挡住的来车从哪个入口距离起不计入；见 [`super::held_approach`]。
+pub(super) fn held_entry_mm(
+    read: StepReadView<'_>,
+    subject: super::held_approach::ChainVehicle,
+    max_accel_m_s2: f32,
+    horizon_ms: u64,
+) -> u32 {
+    super::held_approach::held_entry_mm(
+        read,
+        subject,
+        horizon_reach_mm(subject.speed_mm_s, max_accel_m_s2, horizon_ms),
+    )
+}
+
+pub(super) fn horizon_reach_mm(speed_mm_s: u32, max_accel_m_s2: f32, horizon_ms: u64) -> f64 {
     kinematic_reach_mm(
         speed_mm_s,
         max_accel_m_s2,
@@ -1595,6 +1609,7 @@ fn collect_targets(
         committed: &step.committed,
         derived: &step.derived,
         contender_frontier: None,
+        new_vehicle: None,
     };
     let maintenance = &mut step.workspace.frontier_maintenance;
     let mut demanded = std::mem::take(&mut maintenance.scratch_demanded);
@@ -2078,14 +2093,15 @@ fn record_walk(
         .vehicle_profile(state.profile)
         .ok_or(StepError::ConflictInvariantViolation)?;
     let max_accel = profile.max_accel();
-    let (hold, gate_distance) = {
+    let (hold, held_from_mm, gate_distance) = {
         let read = step.read_view();
         let hold = signal_hold(read, vehicle, state.route, state.profile, (&state).into());
         let gate_distance = read
             .compiled_route(state.route)
             .map(|compiled| gate_distance_mm(compiled, &state))
             .unwrap_or(NO_DISTANCE_MM);
-        (hold, gate_distance)
+        let held_from_mm = held_entry_mm(read, (&state).into(), max_accel, horizon_ms);
+        (hold, held_from_mm, gate_distance)
     };
     let (recorded, first_excluded) = {
         let (compiled, mut conflict) = step
@@ -2142,7 +2158,8 @@ fn record_walk(
                     state.speed_mm_s,
                     profile.emergency_decel(),
                 );
-                if estimate == ApproachEstimate::OutsideHorizon {
+                // 缓存照常记录：这一结论每拍重新判断，不进缓存。
+                if estimate == ApproachEstimate::OutsideHorizon || distance_mm >= held_from_mm {
                     continue;
                 }
                 if wanted.is_some_and(|wanted| !address_wanted(wanted, occurrence.address())) {

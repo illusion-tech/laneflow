@@ -313,7 +313,7 @@ pub(crate) struct WaitingEntrant {
 pub(crate) struct OwnerContribution {
     pub(crate) update_sequence: u32,
     pub(crate) zones: Vec<usize>,
-    pub(crate) cells: Vec<(usize, ApproachEstimate)>,
+    pub(crate) cells: Vec<usize>,
     pub(crate) waiting_zone: Option<usize>,
 }
 
@@ -377,8 +377,8 @@ impl ContenderRank {
 pub(crate) struct SpawnConflictContenders {
     /// 每个冲突区里这一拍会申请的车，按正式名次排好。不只留最优先的一辆。
     pub(crate) best: Vec<Vec<ZoneContender>>,
-    /// 按冲突格点，只留两名最紧急的不同车。排除自己时读另一名。
-    pub(crate) cell_approach: Vec<ApproachFrontierCell>,
+    /// 按冲突格点的来车。是否被等候车辆挡住、最紧急的两名是谁，读取时才判断。
+    pub(crate) cell_sources: CellSources,
     /// 按排队区。只含这一拍预览会新进入的车，按接近距离和更新序号排好。
     pub(crate) waiting_entrants: Vec<Vec<WaitingEntrant>>,
     /// 按车辆槽位记下这份名单里的贡献。没有贡献的槽是 `None`。
@@ -386,7 +386,7 @@ pub(crate) struct SpawnConflictContenders {
     /// 按车辆槽位标记这一拍可能够到门、已在名单里写全部贡献的车（求值集合）。
     /// 按需模式下读格点时跳过这些车；生成刷新后新车也标进来。容量保留。
     pub(crate) reach_mask: Vec<u64>,
-    /// 名单处于按需模式：`cell_approach` 只含求值集合里车辆的贡献，其余来源车在
+    /// 名单处于按需模式：`cell_sources` 只含求值集合里车辆的贡献，其余来源车在
     /// 第一次读取格点时经 frontier 反向索引并入 `lazy`。
     pub(crate) lazy_cells: bool,
     /// 按需求值过的格点与复核目标的路线索引，第一次用到时才分配（空切片不占堆，
@@ -394,6 +394,93 @@ pub(crate) struct SpawnConflictContenders {
     pub(crate) scratch: Box<[ContenderScratch]>,
     /// `None` 表示名单不能当当前世界使用。建失败或更新不完整都留在这里，不假装已经建好。
     pub(crate) built_for: Option<ContenderBuilt>,
+}
+
+/// 一辆车在证明时窗内到某处冲突出现记录的到达。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ApproachNote {
+    pub(crate) address: crate::ConflictPassageAddress,
+    pub(crate) estimate: ApproachEstimate,
+    pub(crate) entry_mm: u32,
+}
+
+/// 一辆车到某个冲突格点的一次到达。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CellSource {
+    pub(crate) vehicle: VehicleHandle,
+    pub(crate) update_sequence: u32,
+    pub(crate) entry_mm: u32,
+    pub(crate) estimate: ApproachEstimate,
+    next: u32,
+}
+
+/// 各冲突格点的来车，每个格点一条单向链。
+#[derive(Debug, Default)]
+pub(crate) struct CellSources {
+    /// 按格点下标的链头；没有来车时是 [`NO_LINK`]。
+    pub(crate) heads: Vec<u32>,
+    pub(crate) nodes: Vec<CellSource>,
+}
+
+impl CellSources {
+    pub(crate) fn occupied(&self, cell: usize) -> bool {
+        self.heads.get(cell).is_some_and(|head| *head != NO_LINK)
+    }
+
+    /// 调用方已为 `nodes` 预留一项。格点下标不存在或项数超出 `u32` 时返回 `false`。
+    pub(crate) fn push(
+        &mut self,
+        cell: usize,
+        vehicle: VehicleHandle,
+        update_sequence: u32,
+        entry_mm: u32,
+        estimate: ApproachEstimate,
+    ) -> bool {
+        let Some(head) = self.heads.get_mut(cell) else {
+            return false;
+        };
+        let Some(index) = u32::try_from(self.nodes.len())
+            .ok()
+            .filter(|index| *index != NO_LINK)
+        else {
+            return false;
+        };
+        self.nodes.push(CellSource {
+            vehicle,
+            update_sequence,
+            entry_mm,
+            estimate,
+            next: std::mem::replace(head, index),
+        });
+        true
+    }
+
+    /// 摘掉一辆车在这个格点上的全部到达。摘下的项留到名单重建时一起清空。
+    pub(crate) fn remove(&mut self, cell: usize, vehicle: VehicleHandle) {
+        let Some(head) = self.heads.get_mut(cell) else {
+            return;
+        };
+        let (mut previous, mut current) = (NO_LINK, *head);
+        while let Some(source) = self.nodes.get(current as usize).copied() {
+            if source.vehicle != vehicle {
+                previous = current;
+            } else if previous == NO_LINK {
+                *head = source.next;
+            } else {
+                self.nodes[previous as usize].next = source.next;
+            }
+            current = source.next;
+        }
+    }
+
+    pub(crate) fn iter(&self, cell: usize) -> impl Iterator<Item = &CellSource> {
+        let mut current = self.heads.get(cell).copied().unwrap_or(NO_LINK);
+        std::iter::from_fn(move || {
+            let source = self.nodes.get(current as usize)?;
+            current = source.next;
+            Some(source)
+        })
+    }
 }
 
 /// 名单的可选工作区：按需求值的格点缓存与复核目标的路线索引。合在一个延迟分配的
@@ -554,6 +641,15 @@ impl LazyContenderCells {
         *word |= 1u64 << (cell % 64);
         self.values.push((cell, value));
         true
+    }
+
+    /// 前车链变了，任何格点计入的来车都可能不同，全部重新求值。
+    pub(crate) fn forget_all(&mut self) {
+        for (cell, _) in self.values.drain(..) {
+            if let Some(word) = self.evaluated.get_mut(cell / 64) {
+                *word &= !(1u64 << (cell % 64));
+            }
+        }
     }
 
     /// 格点的已求值部分变了，下次读取重新并入。
@@ -749,7 +845,8 @@ impl SpawnConflictContenders {
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         vec_bytes(&self.best)
             + self.best.iter().map(vec_bytes).sum::<u64>()
-            + vec_bytes(&self.cell_approach)
+            + vec_bytes(&self.cell_sources.heads)
+            + vec_bytes(&self.cell_sources.nodes)
             + vec_bytes(&self.waiting_entrants)
             + self.waiting_entrants.iter().map(vec_bytes).sum::<u64>()
             + vec_bytes(&self.owners)

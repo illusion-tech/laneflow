@@ -1,0 +1,1445 @@
+//! 被等候车辆挡住的来车：判断本身，以及固定步进与新车准入得到的结论。
+
+use std::sync::{Arc, LazyLock, Mutex};
+
+use laneflow_compiler::road_editing as lfre;
+use laneflow_compiler::{
+    CompilationUnitBuilder, CompileProfile, Compiler, GeometryAccuracyProfile,
+    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance,
+    derive_canonical_stable_id_v1, emit_portable_candidate,
+};
+use laneflow_format::{FormatLimits, check_post_emission_bundle};
+use laneflow_static_contract::{
+    EntityKind, LaneEdgeId, RightOfWayPolicySetId, SignalAspect, VehicleProfileOrdinal,
+};
+use laneflow_static_network::{
+    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
+    build_shared_network_revision,
+};
+
+use super::super::tick::rests_behind_leader;
+use super::{farthest, held_entry_mm};
+use crate::{
+    CommittedNetworkSource, ExecutionConfig, PolicyPin, PublishedLfcaReference, RouteHandle,
+    RouteRegisterInput, TickInput, TrafficWorld, VehicleHandle, VehicleSpawnInput, VehicleState,
+    VehicleStatus, WorldConfig, WorldConfigInput, WorldId, WorldInstallInput, WorldPolicySelection,
+};
+
+const NAMESPACE: &str = "city/held-approach";
+const JUNCTION: &str = "crossing";
+/// 入口车道长度；停止线在末端。
+const STOP_MM: u32 = 60_000;
+const CAR_MM: u32 = 4_500;
+const MIN_GAP_MM: u32 = 2_000;
+const EMERGENCY_MM_S2: u32 = 4_000;
+
+/// 一条机动：依次经过的路段；`gates` 是设有 Gate 的转换下标。
+struct Path {
+    key: &'static str,
+    edges: &'static [&'static str],
+    gates: &'static [u32],
+    red: bool,
+}
+
+const fn path(key: &'static str, edges: &'static [&'static str], gates: &'static [u32]) -> Path {
+    Path {
+        key,
+        edges,
+        gates,
+        red: false,
+    }
+}
+
+/// 一条 stream：机动、冲突区、入口与出口（机动里的边下标和边上里程），以及让行的 stream。
+struct Stream {
+    key: &'static str,
+    path: &'static str,
+    zone: &'static str,
+    entry: (u32, f64),
+    exit: (u32, f64),
+    yields: &'static [&'static str],
+}
+
+const fn stream(
+    key: &'static str,
+    path: &'static str,
+    zone: &'static str,
+    (entry, exit): ((u32, f64), (u32, f64)),
+    yields: &'static [&'static str],
+) -> Stream {
+    Stream {
+        key,
+        path,
+        zone,
+        entry,
+        exit,
+        yields,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Layout {
+    /// 左转在停止线等候。
+    AtStop,
+    /// 左转在路口内等候，等候处只容得下第一辆，第二辆的车尾仍在入口车道上。
+    Inside,
+    /// 路口内的等候处容得下三辆；南侧左转驶入等候处之前另有一处冲突区。
+    Deep,
+    /// 在停止线等候；南侧直行和北侧左转另有一处冲突，由直行让左转。
+    MutualHeads,
+    /// 在停止线等候；东侧直行与北侧左转共用的出口通向下一道 Gate，在那里让北侧直行。
+    ExitQueue,
+}
+
+impl Layout {
+    /// 等候处离停止线的距离。
+    const fn pocket_mm(self) -> u32 {
+        match self {
+            Self::AtStop | Self::MutualHeads | Self::ExitQueue => 0,
+            Self::Inside => 6_000,
+            Self::Deep => 17_500,
+        }
+    }
+
+    /// 左转等候处的里程。
+    const fn wait_mm(self) -> u32 {
+        STOP_MM + self.pocket_mm()
+    }
+}
+
+/// 南北两侧各有一条左转和一条直行共用入口车道，左转让对向直行。北侧另有一条被红灯
+/// 拦住的右转。东侧直行汇入北侧左转的出口。
+fn network(layout: Layout) -> Arc<SharedNetworkRevision> {
+    static CACHE: LazyLock<Mutex<std::collections::BTreeMap<Layout, Arc<SharedNetworkRevision>>>> =
+        LazyLock::new(Mutex::default);
+    Arc::clone(
+        CACHE
+            .lock()
+            .unwrap()
+            .entry(layout)
+            .or_insert_with(|| compile(layout)),
+    )
+}
+
+fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
+    let limits = CompileProfile::single_network_10k_stable_entities();
+    let header = lfre::RoadEditingModuleHeader::try_new(
+        NAMESPACE,
+        "held-approach.lfre",
+        Vec::new(),
+        lfre::RoadEditingProvenance::direct("held approach fixture").unwrap(),
+    )
+    .unwrap();
+    let mut module = lfre::RoadEditingSourceModuleBuilder::new(
+        header,
+        GeometryAccuracyProfile::Balanced5Cm,
+        GeometryDirectionProfile::Balanced2Deg,
+        &limits,
+    )
+    .unwrap();
+    let mut declare = |declaration| {
+        module.add_declaration(declaration).unwrap();
+    };
+    use lfre::RoadEditingDeclaration as D;
+    let edge = |key: &str| lfre::LaneEdgeReference::local(key).unwrap();
+    let scoped = |owners: &[&str]| {
+        owners
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let junction = lfre::JunctionReference::local(JUNCTION).unwrap();
+    let pocket = f64::from(layout.pocket_mm()) / 1_000.0;
+    let inside = pocket > 0.0;
+    // 左转在路口内的终点。东侧直行与它同处驶出。
+    let turned = if inside { pocket + 8.0 } else { 20.0 };
+
+    // 全部路段画在同一条直线上：冲突只由声明决定，几何只需首尾相接。
+    let stop = f64::from(STOP_MM) / 1_000.0;
+    let line = |start: f64, end: f64| {
+        lfre::RoadEditingCurveProgram::try_new(
+            lfre::RoadEditingPoint3::try_new(start, 0.0, 0.0).unwrap(),
+            vec![lfre::RoadEditingCurveSegment::line(
+                lfre::RoadEditingPoint3::try_new(end, 0.0, 0.0).unwrap(),
+            )],
+        )
+        .unwrap()
+    };
+    let queue = layout == Layout::ExitQueue;
+    let mut roads = vec![
+        ("s-in", -stop, 0.0),
+        ("n-in", -stop, 0.0),
+        ("e-in", turned - 20.0 - stop, turned - 20.0),
+        ("s-left-out", turned, turned + 40.0),
+        ("s-thru-out", 20.0, 60.0),
+        ("n-left-out", turned, turned + 40.0),
+        ("n-thru-out", 20.0, 60.0),
+        ("n-right-out", 20.0, 60.0),
+    ];
+    if queue {
+        roads.push(("far-out", turned + 60.0, turned + 100.0));
+    }
+    let turns: Vec<(&str, f64, f64)> = [
+        ("s-thru", 0.0, 20.0),
+        ("n-thru", 0.0, 20.0),
+        ("n-right", 0.0, 20.0),
+        ("e-thru", turned - 20.0, turned),
+    ]
+    .into_iter()
+    .chain(queue.then_some(("far", turned + 40.0, turned + 60.0)))
+    .chain(if inside {
+        vec![
+            ("s-pocket", 0.0, pocket),
+            ("s-left", pocket, turned),
+            ("n-pocket", 0.0, pocket),
+            ("n-left", pocket, turned),
+        ]
+    } else {
+        vec![("s-left", 0.0, 20.0), ("n-left", 0.0, 20.0)]
+    })
+    .collect();
+    let (south, north): (&[&str], &[&str]) = if inside {
+        (
+            &["s-in", "s-pocket", "s-left", "s-left-out"],
+            &["n-in", "n-pocket", "n-left", "n-left-out"],
+        )
+    } else {
+        (
+            &["s-in", "s-left", "s-left-out"],
+            &["n-in", "n-left", "n-left-out"],
+        )
+    };
+    // 停止线上的每条机动都要有 Gate；左转在路口内等候时，它的第一道 Gate 不要求资源。
+    let waits: &[u32] = if inside { &[0, 1] } else { &[0] };
+    let mut paths = vec![
+        path("s-left-path", south, waits),
+        path("n-left-path", north, waits),
+        path("s-thru-path", &["s-in", "s-thru", "s-thru-out"], &[0]),
+        path("n-thru-path", &["n-in", "n-thru", "n-thru-out"], &[0]),
+        Path {
+            red: true,
+            ..path("n-right-path", &["n-in", "n-right", "n-right-out"], &[0])
+        },
+        path("e-thru-path", &["e-in", "e-thru", "n-left-out"], &[0]),
+    ];
+    if queue {
+        paths.push(path("far-path", &["n-left-out", "far", "far-out"], &[0]));
+    }
+    // 左转在路口内等候时，冲突段落在等候处之后的那一段上。
+    let turning = if inside {
+        ((2, 2.0), (2, 6.0))
+    } else {
+        ((1, 4.0), (1, 6.0))
+    };
+    let crossing = ((1, 8.0), (1, 12.0));
+    let mut streams = vec![
+        stream(
+            "s-left-a",
+            "s-left-path",
+            "south-zone",
+            turning,
+            &["n-thru-a"],
+        ),
+        stream("n-thru-a", "n-thru-path", "south-zone", crossing, &[]),
+        stream(
+            "n-left-a",
+            "n-left-path",
+            "north-zone",
+            turning,
+            &["s-thru-a"],
+        ),
+        stream("s-thru-a", "s-thru-path", "north-zone", crossing, &[]),
+        stream(
+            "e-thru-a",
+            "e-thru-path",
+            "east-zone",
+            ((1, 2.0), (1, 6.0)),
+            &[],
+        ),
+        stream(
+            "e-thru-b",
+            "e-thru-path",
+            "east-zone",
+            ((1, 2.4), (1, 16.5)),
+            &[],
+        ),
+    ];
+    if layout == Layout::MutualHeads {
+        streams.push(stream(
+            "s-thru-c",
+            "s-thru-path",
+            "extra-zone",
+            ((1, 13.0), (1, 16.0)),
+            &["n-left-c"],
+        ));
+        streams.push(stream(
+            "n-left-c",
+            "n-left-path",
+            "extra-zone",
+            ((1, 13.0), (1, 16.0)),
+            &[],
+        ));
+    }
+    if queue {
+        streams.push(stream(
+            "far-a",
+            "far-path",
+            "far-zone",
+            crossing,
+            &["n-thru-b"],
+        ));
+        streams.push(stream(
+            "n-thru-b",
+            "n-thru-path",
+            "far-zone",
+            ((1, 13.0), (1, 16.0)),
+            &[],
+        ));
+    }
+    if layout == Layout::Deep {
+        streams.push(stream(
+            "s-left-p",
+            "s-left-path",
+            "pocket-zone",
+            ((1, 1.0), (1, 3.0)),
+            &[],
+        ));
+        streams.push(stream(
+            "s-left-q",
+            "s-left-path",
+            "pocket-zone",
+            ((1, 1.4), (1, 3.4)),
+            &[],
+        ));
+    }
+    let mut zones: Vec<&str> = streams.iter().map(|stream| stream.zone).collect();
+    zones.sort_unstable();
+    zones.dedup();
+
+    declare(D::CanonicalFrame(
+        lfre::CanonicalFrameInput::try_new("frame-main").unwrap(),
+    ));
+    declare(D::SignalGroup(
+        lfre::SignalGroupInput::try_new("red-group").unwrap(),
+    ));
+    let red_group = lfre::SignalGroupReference::local("red-group").unwrap();
+    declare(D::SignalController(
+        lfre::SignalControllerInput::try_new(
+            "red-controller",
+            0,
+            vec![red_group.clone()],
+            vec![
+                lfre::SignalPhaseReference::owner_scoped(scoped(&["red-controller"]), "red")
+                    .unwrap(),
+            ],
+        )
+        .unwrap(),
+    ));
+    declare(D::SignalPhase(
+        lfre::SignalPhaseInput::try_new(
+            "red",
+            1_000,
+            vec![
+                lfre::RoadEditingSignalPhaseState::try_new(red_group.clone(), SignalAspect::Red)
+                    .unwrap(),
+            ],
+            lfre::SignalControllerReference::local("red-controller").unwrap(),
+        )
+        .unwrap(),
+    ));
+    for (key, start, end) in &turns {
+        declare(D::LaneEdge(
+            lfre::LaneEdgeInput::try_new(*key, end - start, Vec::new(), Some(line(*start, *end)))
+                .unwrap(),
+        ));
+    }
+    declare(D::Junction(
+        lfre::JunctionInput::try_new(
+            JUNCTION,
+            roads.iter().map(|(key, ..)| edge(key)).collect(),
+            turns.iter().map(|(key, ..)| edge(key)).collect(),
+        )
+        .unwrap(),
+    ));
+    let zone_reference =
+        |key: &str| lfre::ConflictZoneReference::owner_scoped(scoped(&[JUNCTION]), key).unwrap();
+    for zone in &zones {
+        declare(D::ConflictZone(
+            lfre::ConflictZoneInput::try_new(*zone, junction.clone()).unwrap(),
+        ));
+    }
+    let path_reference = |key: &str| {
+        let movement = key.replace("-path", "-move");
+        lfre::ManeuverPathReference::owner_scoped(scoped(&[JUNCTION, &movement]), key).unwrap()
+    };
+    let mut stops = std::collections::BTreeSet::new();
+    let mut policy_gates = Vec::new();
+    for path in &paths {
+        let movement = path.key.replace("-path", "-move");
+        let [first, internal @ .., last] = path.edges else {
+            unreachable!()
+        };
+        declare(D::Movement(
+            lfre::MovementInput::try_new(&movement, junction.clone(), *first, *last).unwrap(),
+        ));
+        declare(D::ManeuverPath(
+            lfre::ManeuverPathInput::try_new(
+                path.key,
+                lfre::MovementReference::owner_scoped(scoped(&[JUNCTION]), &movement).unwrap(),
+                edge(first),
+                internal.iter().map(|key| edge(key)).collect(),
+                edge(last),
+            )
+            .unwrap(),
+        ));
+        for &transition in path.gates {
+            let before = path.edges[transition as usize];
+            let stop_key = format!("{before}-stop");
+            if stops.insert(before) {
+                declare(D::StopLine(
+                    lfre::StopLineInput::try_new(&stop_key, edge(before)).unwrap(),
+                ));
+            }
+            let gate = format!("{}-{transition}", path.key.replace("-path", "-gate"));
+            declare(D::ManeuverGate(
+                lfre::ManeuverGateInput::try_new(
+                    &gate,
+                    path_reference(path.key),
+                    transition,
+                    lfre::StopLineReference::local(&stop_key).unwrap(),
+                    if path.red {
+                        lfre::RoadEditingSignalControl::SignalGroup(red_group.clone())
+                    } else {
+                        lfre::RoadEditingSignalControl::None
+                    },
+                )
+                .unwrap(),
+            ));
+            policy_gates.push(
+                lfre::PolicyGateRuleInput::try_new(
+                    &gate,
+                    lfre::ManeuverGateReference::owner_scoped(
+                        scoped(&[JUNCTION, &movement, path.key]),
+                        &gate,
+                    )
+                    .unwrap(),
+                    None,
+                    if path.red {
+                        laneflow_compiler::GateInterpretation::PermissiveGroup
+                    } else {
+                        laneflow_compiler::GateInterpretation::Uncontrolled
+                    },
+                    laneflow_compiler::GateProhibition::None,
+                    vec![],
+                )
+                .unwrap(),
+            );
+        }
+    }
+    let stream_reference = |key: &str| {
+        lfre::ParticipantStreamReference::owner_scoped(scoped(&[JUNCTION]), key).unwrap()
+    };
+    for stream in &streams {
+        declare(D::ParticipantStream(
+            lfre::ParticipantStreamInput::try_new(
+                stream.key,
+                junction.clone(),
+                path_reference(stream.path),
+                vec![lfre::ConflictPassageInput::new(
+                    zone_reference(stream.zone),
+                    lfre::PathAnchorInput::interior(stream.entry.0, stream.entry.1).unwrap(),
+                    lfre::PathAnchorInput::interior(stream.exit.0, stream.exit.1).unwrap(),
+                )],
+            )
+            .unwrap(),
+        ));
+    }
+    let class = lfre::ParticipantClassReference::local("road-user").unwrap();
+    declare(D::ParticipantClass(
+        lfre::ParticipantClassInput::try_new("road-user").unwrap(),
+    ));
+    declare(D::VehicleProfile(
+        lfre::VehicleProfileInput::try_new(
+            "car",
+            class,
+            lfre::IidmVehicleProfileInput::try_new(4.5, 13.0, 2.0, 1.5, 1.5, 2.0, 4.0).unwrap(),
+            laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+        )
+        .unwrap(),
+    ));
+    declare(D::RightOfWayPolicySet(
+        lfre::RightOfWayPolicySetInput::try_new(
+            "held-policy",
+            laneflow_compiler::RegulationIdentity::try_new("engineering", "fixture-1")
+                .unwrap()
+                .with_source("repository:runtime-fixture-1")
+                .unwrap(),
+            vec![],
+            vec![lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", 8_000, 500, 0).unwrap()],
+            streams
+                .iter()
+                .map(|stream| {
+                    lfre::PolicyStreamRuleInput::try_new(
+                        stream.key,
+                        stream_reference(stream.key),
+                        None,
+                        // 东侧直行与左转名次相同，先等候的一方先取得出口。
+                        i32::from(stream.yields.is_empty() && stream.path != "e-thru-path"),
+                        stream
+                            .yields
+                            .iter()
+                            .map(|key| stream_reference(key))
+                            .collect(),
+                        (!stream.yields.is_empty()).then(|| "gap".to_owned()),
+                        vec![],
+                    )
+                    .unwrap()
+                })
+                .collect(),
+            policy_gates,
+        )
+        .unwrap(),
+    ));
+    for (key, start, end) in roads {
+        add_road(&mut module, key, end - start, line(start, end));
+    }
+    for (index, zone) in zones.iter().enumerate() {
+        let shift = 20.0 * index as f64;
+        module
+            .add_conflict_zone_region(
+                lfre::ConflictZoneRegionInput::try_new(
+                    zone_reference(zone),
+                    lfre::CanonicalFrameReference::local("frame-main").unwrap(),
+                    -1.0,
+                    1.0,
+                    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                        .into_iter()
+                        .map(|(x, z)| lfre::RoadEditingPoint2::try_new(x + shift, z).unwrap())
+                        .collect(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let source = lfre::RoadEditingSourceWriter::new(&limits)
+        .write(module.finish().unwrap())
+        .unwrap();
+    build(source.as_bytes(), limits)
+}
+
+fn add_road(
+    module: &mut lfre::RoadEditingSourceModuleBuilder<'_>,
+    key: &str,
+    length_m: f64,
+    geometry: lfre::RoadEditingCurveProgram,
+) {
+    use lfre::RoadEditingDeclaration as D;
+    let alignment = format!("{key}-alignment");
+    let corridor_key = format!("{key}-corridor");
+    let corridor = lfre::RoadCorridorReference::local(&corridor_key).unwrap();
+    let section =
+        lfre::RoadSectionReference::owner_scoped(vec![corridor_key.clone()], "section").unwrap();
+    let lane = lfre::AuthoringLaneReference::owner_scoped(
+        vec![corridor_key.clone(), "section".into()],
+        "lane",
+    )
+    .unwrap();
+    module
+        .add_alignment(
+            lfre::RoadAlignmentInput::try_new(
+                &alignment,
+                lfre::CanonicalFrameReference::local("frame-main").unwrap(),
+                geometry,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .add_declaration(D::RoadCorridor(
+            lfre::RoadCorridorInput::try_new(
+                &corridor_key,
+                lfre::RoadAlignmentReference::try_new(&alignment).unwrap(),
+                0.0,
+                lfre::RoadEditingStationEnd::AlignmentEnd,
+                section.clone(),
+                lane.clone(),
+                vec![lfre::RoadEditingCorridorElement::RoadSection(
+                    section.clone(),
+                )],
+            )
+            .unwrap(),
+        ))
+        .unwrap()
+        .add_declaration(D::RoadSection(
+            lfre::RoadSectionInput::try_new("section", "motorLane", vec![lane], corridor).unwrap(),
+        ))
+        .unwrap()
+        .add_declaration(D::AuthoringLane(
+            lfre::AuthoringLaneInput::try_new(
+                "lane",
+                lfre::LaneEdgeReference::local(key).unwrap(),
+                lfre::RoadEditingLaneDirection::Forward,
+                lfre::LinearWidthProfile::try_new(3.5, 3.5).unwrap(),
+                None,
+                section,
+            )
+            .unwrap(),
+        ))
+        .unwrap()
+        .add_declaration(D::LaneEdge(
+            lfre::LaneEdgeInput::try_new(key, length_m, Vec::new(), None).unwrap(),
+        ))
+        .unwrap();
+}
+
+fn build(source: &[u8], limits: CompileProfile) -> Arc<SharedNetworkRevision> {
+    let input = lfre::RoadEditingModuleInput::try_new("held-approach.lfre", source, None).unwrap();
+    let mut unit = CompilationUnitBuilder::new(limits);
+    unit.add_road_editing_module(input).unwrap();
+    let output = Compiler::new()
+        .compile(unit.build().unwrap())
+        .unwrap_or_else(|bundle| {
+            panic!(
+                "{:?}",
+                bundle
+                    .diagnostics()
+                    .iter()
+                    .map(|diagnostic| (diagnostic.code(), diagnostic.payload()))
+                    .collect::<Vec<_>>()
+            )
+        });
+    let candidate = emit_portable_candidate(
+        &output,
+        &PortableEmissionProvenance::try_new("laneflow-held-approach-v1").unwrap(),
+        FormatLimits::HARD,
+        PortableDiffBase::Genesis,
+    )
+    .unwrap();
+    let checked = check_post_emission_bundle(
+        candidate.canonical_artifact().bytes(),
+        candidate.source_map().bytes(),
+        candidate.semantic_diff().bytes(),
+        candidate.expected_semantic_diff_base(),
+        FormatLimits::HARD,
+    )
+    .unwrap();
+    build_shared_network_revision(
+        checked.canonical_network_input(),
+        SharedNetworkBuildOptions::new(
+            SpatialBuildOption::Omit,
+            SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 16 * 1_024 * 1_024),
+        ),
+    )
+    .unwrap()
+}
+
+/// 一辆车：路线、车头里程和速度。
+type Car = (&'static str, u32, u32);
+
+struct Scene {
+    world: TrafficWorld,
+    layout: Layout,
+    cars: Vec<Placed>,
+}
+
+struct Placed {
+    vehicle: VehicleHandle,
+    /// 路线上各路段起点的里程。
+    stations: Vec<u32>,
+}
+
+fn route_edges(layout: Layout, route: &str) -> Vec<&'static str> {
+    let left = |side: [&'static str; 4]| {
+        let skip = usize::from(layout.pocket_mm() == 0);
+        side.into_iter()
+            .enumerate()
+            .filter(move |(at, _)| skip == 0 || *at != 1)
+            .map(|(_, edge)| edge)
+            .collect::<Vec<_>>()
+    };
+    match route {
+        "s-left" => left(["s-in", "s-pocket", "s-left", "s-left-out"]),
+        "n-left" => left(["n-in", "n-pocket", "n-left", "n-left-out"]),
+        "s-thru" => vec!["s-in", "s-thru", "s-thru-out"],
+        "n-thru" => vec!["n-in", "n-thru", "n-thru-out"],
+        "n-right" => vec!["n-in", "n-right", "n-right-out"],
+        "e-thru" => vec!["e-in", "e-thru", "n-left-out"],
+        "e-far" => vec!["e-in", "e-thru", "n-left-out", "far", "far-out"],
+        other => panic!("unknown route {other}"),
+    }
+}
+
+impl Scene {
+    fn new(layout: Layout, delta_ms: u64, cars: &[Car]) -> Self {
+        Self::with_workers(layout, delta_ms, 1, cars)
+    }
+
+    fn with_workers(layout: Layout, delta_ms: u64, workers: u32, cars: &[Car]) -> Self {
+        let revision = network(layout);
+        let origin = *revision.canonical_origin();
+        let policy = RightOfWayPolicySetId::from_untyped(
+            derive_canonical_stable_id_v1(
+                EntityKind::RightOfWayPolicySet,
+                NAMESPACE,
+                "held-policy",
+            )
+            .unwrap(),
+        );
+        let world = TrafficWorld::install(WorldInstallInput {
+            revision,
+            config: config(delta_ms),
+            execution: ExecutionConfig::new(std::num::NonZeroU32::new(workers).unwrap()),
+            source: CommittedNetworkSource::Published {
+                reference: PublishedLfcaReference::new(
+                    "fixture://held-approach",
+                    origin.canonical_artifact_digest(),
+                    origin.canonical_artifact_byte_length(),
+                    origin.network_revision(),
+                )
+                .unwrap(),
+            },
+            world_id: WorldId::new(1_842),
+            policy_selection: WorldPolicySelection::Pinned(PolicyPin { policy }),
+        })
+        .unwrap();
+        let mut scene = Self {
+            world,
+            layout,
+            cars: Vec::new(),
+        };
+        for car in cars {
+            let (input, stations) = scene.input(*car);
+            let vehicle = scene
+                .world
+                .state
+                .place_existing_active_vehicle(input)
+                .unwrap();
+            scene.cars.push(Placed { vehicle, stations });
+        }
+        scene
+    }
+
+    fn input(&mut self, (route, front_mm, speed): Car) -> (VehicleSpawnInput, Vec<u32>) {
+        let identity = self.world.revision();
+        let edges: Vec<_> = route_edges(self.layout, route)
+            .into_iter()
+            .map(|key| {
+                let stable =
+                    derive_canonical_stable_id_v1(EntityKind::LaneEdge, NAMESPACE, key).unwrap();
+                identity
+                    .identity()
+                    .ordinal(LaneEdgeId::from_untyped(stable))
+                    .unwrap()
+            })
+            .collect();
+        let lengths = identity.traffic().lane_lengths_millimetres();
+        let mut stations = vec![0];
+        for edge in &edges {
+            stations.push(stations.last().unwrap() + lengths[edge.index()]);
+        }
+        // 恰在路段交界处的车辆算在前一段的末端，即停在那里的 Gate 前。
+        let edge = stations.partition_point(|&at| at < front_mm).max(1) - 1;
+        let handle: RouteHandle = self
+            .world
+            .register_route(RouteRegisterInput::new(edges))
+            .unwrap();
+        let input = VehicleSpawnInput::new(
+            VehicleProfileOrdinal::from_raw(0),
+            handle,
+            edge as u32,
+            front_mm - stations[edge],
+            speed,
+        )
+        .with_open_entrance();
+        (input, stations)
+    }
+
+    fn step(&mut self) {
+        self.world
+            .state
+            .workspace
+            .frontier_maintenance
+            .insertions
+            .clear();
+        let delta = self.world.config().fixed_delta_time_ms();
+        self.world.step(TickInput::new(delta)).unwrap();
+    }
+
+    fn front_mm(&self, car: usize) -> u32 {
+        let Placed { vehicle, stations } = &self.cars[car];
+        let state = self.world.vehicle(*vehicle).unwrap();
+        stations[state.route_edge_index() as usize] + state.progress_mm()
+    }
+
+    fn speed_mm_s(&self, car: usize) -> u32 {
+        self.world
+            .vehicle(self.cars[car].vehicle)
+            .unwrap()
+            .speed_mm_s()
+    }
+
+    fn completed(&self, car: usize) -> bool {
+        self.world
+            .vehicle(self.cars[car].vehicle)
+            .is_none_or(|state| state.status() == VehicleStatus::Completed)
+    }
+
+    fn all_completed(&self) -> bool {
+        (0..self.cars.len()).all(|car| self.completed(car))
+    }
+
+    /// 按当前已提交状态判断：从哪个入口距离起不计入。
+    fn held_from(&mut self, car: usize) -> u32 {
+        self.world.state.ensure_current_occupancy().unwrap();
+        let state = self
+            .world
+            .state
+            .vehicle_state(self.cars[car].vehicle)
+            .unwrap();
+        held_entry_mm(self.world.state.read_view(), (&state).into(), 1e9)
+    }
+
+    fn held(&mut self, car: usize) -> bool {
+        self.held_from(car) != u32::MAX
+    }
+
+    /// 推进一步，返回这辆车在这一步有没有计入接近记录。
+    fn counted_in_step(&mut self, car: usize) -> bool {
+        self.step();
+        let vehicle = self.cars[car].vehicle;
+        self.world
+            .state
+            .workspace
+            .frontier_maintenance
+            .insertions
+            .iter()
+            .any(|(_, owner, _)| *owner == vehicle)
+    }
+
+    fn granted(&self, car: usize) -> bool {
+        self.world
+            .latest_conflict_decisions()
+            .iter()
+            .any(|decision| {
+                decision.vehicle() == self.cars[car].vehicle
+                    && decision.outcome() == crate::ConflictDecisionOutcome::Granted
+            })
+    }
+
+    fn digest(&self) -> String {
+        let snapshot = self.world.capture_snapshot().unwrap();
+        format!(
+            "{:?}",
+            crate::deterministic_state_digest(&snapshot).unwrap()
+        )
+    }
+}
+
+fn config(delta_ms: u64) -> WorldConfig {
+    WorldConfig::try_new(WorldConfigInput {
+        vehicle_capacity: 32,
+        route_capacity: 32,
+        route_edge_occurrence_capacity: 1_024,
+        route_conflict_occurrence_capacity: 1_024,
+        fixed_delta_time_ms: delta_ms,
+    })
+    .unwrap()
+}
+
+/// 紧跟在车头位于 `front_mm` 的车后面、恰好留出最小间距时的车头里程。
+const fn behind(front_mm: u32) -> u32 {
+    front_mm - CAR_MM - MIN_GAP_MM
+}
+
+/// 两侧队首都是等候的左转车，后面各跟一辆直行车。
+const fn four_cars() -> [Car; 4] {
+    [
+        ("s-left", STOP_MM, 0),
+        ("s-thru", behind(STOP_MM), 0),
+        ("n-left", STOP_MM, 0),
+        ("n-thru", behind(STOP_MM), 0),
+    ]
+}
+
+#[test]
+fn four_cars_that_block_each_other_clear() {
+    let mut scene = Scene::new(Layout::AtStop, 100, &four_cars());
+    // 第一拍左转车还没有取得资格，照常计入后面的直行车。
+    assert!(!scene.held(1));
+    assert!(scene.counted_in_step(1));
+    assert!(!scene.granted(0) && !scene.granted(2));
+    assert!(scene.held(1) && scene.held(3));
+    // 队首自己照常计入。
+    assert!(!scene.held(0) && !scene.held(2));
+    assert!(!scene.counted_in_step(1));
+    assert!(scene.granted(0) && scene.granted(2));
+    for _ in 0..600 {
+        scene.step();
+    }
+    assert!(scene.all_completed());
+}
+
+/// 一侧队首等候，另一侧有来车使它等下去。
+fn waits_for_oncoming(layout: Layout) -> [Car; 2] {
+    [("n-left", layout.wait_mm(), 0), ("s-thru", 40_000, 5_000)]
+}
+
+#[test]
+fn only_approaches_that_a_waiting_vehicle_blocks_are_left_out() {
+    use Layout::{AtStop, Deep, Inside};
+    let at_stop = waits_for_oncoming(AtStop);
+    let deep = waits_for_oncoming(Deep);
+    let cases: &[(&str, Layout, Vec<Car>, bool)] = &[
+        (
+            "静止在等候的前车后面",
+            AtStop,
+            vec![("n-thru", behind(STOP_MM), 0), at_stop[0], at_stop[1]],
+            true,
+        ),
+        (
+            "仍在驶近，来得及停在 Gate 前",
+            AtStop,
+            vec![("n-thru", 30_000, 8_000), at_stop[0], at_stop[1]],
+            true,
+        ),
+        (
+            "驶近，已经停不住",
+            AtStop,
+            vec![("n-thru", 53_000, 8_000), at_stop[0], at_stop[1]],
+            false,
+        ),
+        (
+            "等候处在路口内，中间隔着一辆左转车",
+            Inside,
+            vec![
+                ("n-thru", 30_000, 8_000),
+                ("n-left", behind(Inside.wait_mm()), 0),
+                ("n-left", Inside.wait_mm(), 0),
+                ("s-thru", 40_000, 5_000),
+            ],
+            true,
+        ),
+        (
+            "前车正在行驶，链上没有等候车辆",
+            AtStop,
+            vec![("n-thru", 30_000, 5_000), ("n-thru", 45_000, 5_000)],
+            false,
+        ),
+        (
+            "前车因红灯停下",
+            AtStop,
+            vec![
+                ("n-thru", behind(STOP_MM), 0),
+                ("n-right", STOP_MM, 0),
+                ("s-left", STOP_MM, 0),
+            ],
+            false,
+        ),
+        (
+            "等候车辆已经驶离共用车道",
+            Inside,
+            vec![
+                ("n-thru", 50_000, 0),
+                ("n-left", Inside.wait_mm(), 0),
+                ("s-thru", 40_000, 5_000),
+            ],
+            false,
+        ),
+        // 前四辆都静止。第三辆还能前移，第二辆跟着前移后车尾离开入口车道。
+        (
+            "紧跟的静止车辆前面还有空间",
+            Deep,
+            vec![
+                ("n-thru", 52_000, 0),
+                ("n-left", 58_500, 0),
+                ("n-left", 65_000, 0),
+                deep[0],
+                deep[1],
+            ],
+            false,
+        ),
+        // 第二辆的车尾离分岔处还差 2 mm，它前面也有 2 mm 空间，但这点余量不够起步。
+        (
+            "停稳的车辆留有毫米级余量",
+            Deep,
+            vec![
+                ("n-thru", behind(64_498), 0),
+                ("n-left", 64_498, 0),
+                ("n-left", 71_000, 0),
+                deep[0],
+                deep[1],
+            ],
+            true,
+        ),
+        (
+            "停稳的车辆车尾恰在分岔处",
+            Deep,
+            vec![
+                ("n-thru", 57_000, 0),
+                ("n-left", 64_500, 0),
+                ("n-left", 71_000, 0),
+                deep[0],
+                deep[1],
+            ],
+            false,
+        ),
+    ];
+    for (name, layout, cars, held) in cases {
+        let mut scene = Scene::new(*layout, 4, cars);
+        assert!(!scene.held(0), "{name}: 还没有车辆在等候");
+        scene.step();
+        assert_eq!(scene.held(0), *held, "{name}");
+    }
+}
+
+#[test]
+fn an_approach_is_left_out_only_beyond_the_gate_it_cannot_pass() {
+    let layout = Layout::Deep;
+    let mut scene = Scene::new(
+        layout,
+        4,
+        &[
+            ("s-left", 58_000, 0),
+            ("s-left", layout.wait_mm(), 0),
+            ("n-thru", 40_000, 5_000),
+        ],
+    );
+    scene.step();
+    // 后车还能越过停止线，驶到等候车辆后面。停止线之后的冲突区照常计入，等候处之后的不计入。
+    let main_entry = layout.wait_mm() + 2_000 - scene.front_mm(0);
+    assert_eq!(scene.held_from(0), main_entry);
+}
+
+#[test]
+fn heads_that_wait_for_each_other_stay_counted() {
+    let mut scene = Scene::new(
+        Layout::MutualHeads,
+        100,
+        &[("s-thru", STOP_MM, 0), ("n-left", STOP_MM, 0)],
+    );
+    for _ in 0..600 {
+        scene.step();
+        assert!(!scene.held(0) && !scene.held(1));
+    }
+    assert_eq!((scene.front_mm(0), scene.front_mm(1)), (STOP_MM, STOP_MM));
+}
+
+#[test]
+fn a_vehicle_that_keeps_its_reservation_stays_counted() {
+    // 出口通向的 Gate 在 120 m 处，队尾的车尾在 83 m 处。东侧来车清空冲突区所需的位置加上
+    // 最小间距恰好也是 83 m。
+    let mut cars = vec![("e-far", STOP_MM, 0)];
+    cars.extend((0..6).map(|at| ("e-far", 120_000 - at * (CAR_MM + MIN_GAP_MM), 0)));
+    // 北侧直行停在红灯前的右转车后面，一直计入，使出口的队首等下去。
+    cars.extend([("n-right", STOP_MM, 0), ("n-thru", behind(STOP_MM), 0)]);
+    let mut scene = Scene::new(Layout::ExitQueue, 100, &cars);
+    let mut granted = false;
+    for _ in 0..400 {
+        scene.step();
+        granted |= scene.granted(0);
+    }
+    assert!(granted);
+    assert_eq!(scene.speed_mm_s(0), 0);
+    // 停车时比所需位置差几毫米，车尾没有清空，reservation 还在。
+    let front = scene.front_mm(0);
+    assert!((80_990..81_000).contains(&front), "{front}");
+    let vehicle = scene.cars[0].vehicle;
+    assert!(scene.world.conflict_reservation(vehicle).is_some());
+    let state = scene.world.state.vehicle_state(vehicle).unwrap();
+    scene.world.state.ensure_current_occupancy().unwrap();
+    let read = scene.world.state.read_view();
+    assert!(farthest(read, (&state).into(), 1_000_000).is_some_and(|farthest| farthest.at_rest));
+    assert!(!scene.held(0));
+}
+
+/// 停稳判据与正式运动计算逐一比对：前车不动时，后车本拍是否起步。
+#[test]
+fn the_at_rest_test_agrees_with_the_motion_kernel() {
+    let mut beyond_tolerance = 0;
+    for delta_ms in [4, 10, 40, 100, 250, 1_000] {
+        let delta_s = delta_ms as f32 / 1_000.0;
+        for slack_mm in 0..80 {
+            let mut scene = Scene::new(
+                Layout::AtStop,
+                delta_ms,
+                &[
+                    ("e-thru", behind(40_000) - slack_mm, 0),
+                    ("e-thru", 40_000, 0),
+                ],
+            );
+            scene.world.state.ensure_current_occupancy().unwrap();
+            let read = scene.world.state.read_view();
+            let start = scene
+                .world
+                .state
+                .vehicle_state(scene.cars[0].vehicle)
+                .unwrap();
+            let traffic = read.binding.revision.traffic();
+            let profile = traffic.relations().vehicle_profile(start.profile).unwrap();
+            let edge = read.compiled_route(start.route).unwrap().edges[0];
+            let speed_limit = traffic.lane_speed_limits_millimetres_per_second()[edge.index()];
+            let rests = |state: &VehicleState| {
+                rests_behind_leader(
+                    profile,
+                    speed_limit,
+                    i64::from(MIN_GAP_MM + slack_mm),
+                    state.carry_um,
+                    delta_s,
+                )
+            };
+            let position_um = |state: &VehicleState| {
+                u64::from(state.progress_mm) * 1_000 + u64::from(state.carry_um)
+            };
+            for carry_um in [0, 1, 500, 999] {
+                let state = VehicleState { carry_um, ..start };
+                let next = read
+                    .preview_active_vehicle_with_waiting_stop(state, delta_s, None, None)
+                    .unwrap()
+                    .next
+                    .apply(state);
+                let starts = next.speed_mm_s > 0 || position_um(&next) > position_um(&state);
+                let name = format!("{delta_ms} ms, {slack_mm} mm, {carry_um} um: {next:?}");
+                assert_eq!(rests(&state), !starts, "{name}");
+                // 停稳之后一直停稳。
+                assert!(starts || rests(&next), "{name}");
+                beyond_tolerance += usize::from(!starts && slack_mm > 1);
+            }
+        }
+    }
+    // 步长较短时，几毫米到几十毫米的余量也不够起步。
+    assert!(beyond_tolerance > 0);
+}
+
+#[test]
+fn a_ring_of_followers_has_no_farthest_position() {
+    use super::super::placement_admission_tests::{
+        add_edge, install_dt, register_named, revision, spawn,
+    };
+    let namespace = "runtime/held-ring";
+    let revision = revision(namespace, |module| {
+        add_edge(module, "a", 30.0, 15.0, Some("b"));
+        add_edge(module, "b", 30.0, 15.0, Some("a"));
+    });
+    let mut world = install_dt(revision, 100);
+    let route = register_named(&mut world, namespace, &["a", "b", "a", "b", "a"]);
+    let cars: Vec<_> = [
+        (0, 10_000),
+        (0, 25_000),
+        (1, 10_000),
+        (1, 25_000),
+        (1, 17_000),
+    ]
+    .into_iter()
+    .map(|(edge, front)| spawn(&mut world, route, edge, front, 0).unwrap())
+    .collect();
+    world.state.ensure_current_occupancy().unwrap();
+    for car in cars {
+        let state = world.state.vehicle_state(car).unwrap();
+        assert_eq!(
+            farthest(world.state.read_view(), (&state).into(), 1_000_000),
+            None
+        );
+    }
+}
+
+/// 等候车辆与对向左转在同一拍获准时，对向车辆在这一拍的结果。
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Oncoming {
+    NotCrossed,
+    Crossed,
+    Cleared,
+}
+
+/// 逐拍推进，核对被挡住的来车始终不超过紧急减速度。返回等候车辆与对向左转同拍获准、
+/// 而来车还在驶近时，对向左转在这一拍的结果。
+fn follow_the_blocked_approach(scene: &mut Scene, ticks: usize) -> Option<Oncoming> {
+    const HEAD: usize = 0;
+    const APPROACH: usize = 1;
+    const ONCOMING: usize = 2;
+    let step_mm_s = EMERGENCY_MM_S2 * scene.world.config().fixed_delta_time_ms() as u32 / 1_000;
+    let mut seen = None;
+    for _ in 0..ticks {
+        let before = scene.speed_mm_s(APPROACH);
+        let held = scene.held(APPROACH);
+        let ahead = scene.front_mm(ONCOMING) <= STOP_MM;
+        scene.step();
+        if !scene.completed(APPROACH) {
+            let after = scene.speed_mm_s(APPROACH);
+            assert!(
+                before.saturating_sub(after) <= step_mm_s + 1,
+                "{before} -> {after}"
+            );
+        }
+        if seen.is_none()
+            && held
+            && before > 0
+            && ahead
+            && scene.granted(HEAD)
+            && scene.granted(ONCOMING)
+        {
+            let front = scene.front_mm(ONCOMING);
+            // 冲突段落在停止线后 4 m 到 6 m。
+            seen = Some(if front <= STOP_MM {
+                Oncoming::NotCrossed
+            } else if front < STOP_MM + 6_000 + CAR_MM {
+                Oncoming::Crossed
+            } else {
+                Oncoming::Cleared
+            });
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_blocked_approach_never_brakes_harder_than_emergency_when_both_sides_are_granted() {
+    let mut seen = std::collections::BTreeSet::new();
+    for delta_ms in [4, 100, 1_000] {
+        for (front, speed) in [
+            (20_000, 8_000),
+            (30_000, 8_000),
+            (40_000, 6_000),
+            (45_000, 3_000),
+        ] {
+            let mut scene = Scene::new(
+                Layout::AtStop,
+                delta_ms,
+                &[
+                    ("s-left", STOP_MM, 0),
+                    ("s-thru", front, speed),
+                    ("n-left", STOP_MM, 0),
+                    ("n-thru", behind(STOP_MM), 0),
+                ],
+            );
+            seen.extend(follow_the_blocked_approach(
+                &mut scene,
+                (20_000 / delta_ms) as usize,
+            ));
+        }
+    }
+    // 对向左转随直行车驶来，恰在等候车辆获准的那一拍全速越过 Gate。
+    for lead in (40_000..59_000).step_by(1_000) {
+        for spacing in (24_000..36_000).step_by(1_000) {
+            for (front, speed) in [(5_000, 8_000), (20_000, 5_000)] {
+                let mut scene = Scene::new(
+                    Layout::AtStop,
+                    1_000,
+                    &[
+                        ("s-left", STOP_MM, 0),
+                        ("s-thru", front, speed),
+                        ("n-left", lead - spacing, 13_000),
+                        ("n-thru", lead, 13_000),
+                    ],
+                );
+                seen.extend(follow_the_blocked_approach(&mut scene, 20));
+            }
+        }
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [Oncoming::NotCrossed, Oncoming::Crossed, Oncoming::Cleared]
+    );
+}
+
+#[test]
+fn workers_and_restore_do_not_change_the_result() {
+    let side = |left: &'static str, through: &'static str| {
+        [
+            (left, STOP_MM, 0),
+            (through, 45_000, 5_000),
+            (left, 35_000, 5_000),
+            (through, 25_000, 5_000),
+        ]
+    };
+    let cars: Vec<Car> = side("s-left", "s-thru")
+        .into_iter()
+        .chain(side("n-left", "n-thru"))
+        .collect();
+    let mut serial = Scene::new(Layout::AtStop, 100, &cars);
+    let mut pooled = Scene::with_workers(Layout::AtStop, 100, 4, &cars);
+    let mut restored: Option<Scene> = None;
+    let mut held = 0;
+    for tick in 0..400 {
+        serial.step();
+        pooled.step();
+        assert_eq!(serial.digest(), pooled.digest(), "{tick}");
+        let blocked: Vec<_> = (0..cars.len()).map(|car| serial.held(car)).collect();
+        held += usize::from(blocked.contains(&true));
+        if let Some(restored) = restored.as_mut() {
+            restored.step();
+            assert_eq!(serial.digest(), restored.digest(), "{tick}");
+        }
+        if restored.is_none() && blocked.contains(&true) {
+            let bytes = crate::encode_lfrs(&serial.world.capture_snapshot().unwrap());
+            let image = crate::restore_lfrs(
+                &bytes,
+                serial.world.revision(),
+                serial.world.committed_source().clone(),
+                serial.world.config(),
+                ExecutionConfig::new(std::num::NonZeroU32::MIN),
+                crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
+            )
+            .unwrap();
+            // 恢复后的车辆按生成次序排列，与原来的句柄逐一对应。
+            let world = image.into_world();
+            let live = world.state.committed.live_order.clone();
+            let cars = serial
+                .cars
+                .iter()
+                .zip(live)
+                .map(|(car, vehicle)| Placed {
+                    vehicle,
+                    stations: car.stations.clone(),
+                })
+                .collect();
+            let mut scene = Scene {
+                world,
+                layout: Layout::AtStop,
+                cars,
+            };
+            let after: Vec<_> = (0..blocked.len()).map(|car| scene.held(car)).collect();
+            assert_eq!(blocked, after);
+            restored = Some(scene);
+        }
+    }
+    assert!(held > 1 && restored.is_some(), "{held}");
+    assert!(serial.all_completed());
+}
+
+#[cfg(feature = "placement-fixtures")]
+mod admission {
+    use super::*;
+    use crate::SpawnError;
+
+    /// 按需求值的格点、整份重建后按需求值的格点，以及全量写入后的格点。
+    fn cells(scene: &mut Scene) -> [Vec<String>; 3] {
+        let world = &mut scene.world;
+        let updated = world.contender_cells_for_test();
+        world.force_rebuild_contenders_for_test();
+        let rebuilt = world.contender_cells_for_test();
+        crate::set_full_contender_rebuild(true);
+        world.force_rebuild_contenders_for_test();
+        let full = world.contender_cells_for_test();
+        crate::set_full_contender_rebuild(false);
+        world.force_rebuild_contenders_for_test();
+        [updated, rebuilt, full]
+    }
+
+    #[test]
+    fn a_vehicle_inserted_anywhere_in_the_chain_updates_every_follower() {
+        let wait = Layout::Inside.wait_mm();
+        let oncoming = [("n-left", wait, 0), ("n-thru", 40_000, 5_000)];
+        let chains: [&[Car]; 3] = [
+            // 中间的左转车接上了等候车辆，后面的直行车不计入。
+            &[
+                ("s-left", wait, 0),
+                ("s-left", 45_000, 3_000),
+                ("s-thru", 30_000, 3_000),
+                ("s-thru", 15_000, 3_000),
+            ],
+            // 等候车辆已经驶离入口车道，后面的直行车照常计入。
+            &[
+                ("s-left", wait, 0),
+                ("s-thru", 35_000, 3_000),
+                ("s-thru", 15_000, 3_000),
+            ],
+            &[
+                ("s-left", wait, 0),
+                ("s-left", behind(wait), 0),
+                ("s-thru", 35_000, 5_000),
+                ("s-left", 20_000, 5_000),
+            ],
+        ];
+        // 由不计入变为计入，以及由计入变为不计入。
+        let mut changes = [0, 0];
+        let mut inserted = 0;
+        for chain in chains {
+            let cars: Vec<Car> = chain.iter().copied().chain(oncoming).collect();
+            for route in ["s-left", "s-thru"] {
+                for front in (5_000..STOP_MM).step_by(1_750) {
+                    for speed in [0, 3_000] {
+                        let mut scene = Scene::new(Layout::Inside, 100, &cars);
+                        scene.step();
+                        let before: Vec<_> = (0..cars.len()).map(|car| scene.held(car)).collect();
+                        // 先建立名单并读一遍全部格点，生成之后留下的旧值才会暴露出来。
+                        scene.world.force_rebuild_contenders_for_test();
+                        let [updated, rebuilt, full] = cells(&mut scene);
+                        assert_eq!(updated, rebuilt);
+                        assert_eq!(rebuilt, full);
+                        assert_eq!(scene.world.contender_cells_for_test(), full);
+                        let (input, _) = scene.input((route, front, speed));
+                        if scene.world.spawn_vehicle(input).is_err() {
+                            continue;
+                        }
+                        inserted += 1;
+                        let [updated, rebuilt, full] = cells(&mut scene);
+                        assert_eq!(updated, rebuilt, "{route} {front} {speed}");
+                        assert_eq!(rebuilt, full, "{route} {front} {speed}");
+                        for (car, before) in before.into_iter().enumerate() {
+                            let after = scene.held(car);
+                            changes[0] += usize::from(before && !after);
+                            changes[1] += usize::from(!before && after);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(inserted > 50, "{inserted}");
+        assert!(changes.iter().all(|count| *count > 0), "{changes:?}");
+    }
+
+    /// 南侧直行正在驶近，北侧左转等它。东侧来车已经停不住，它要用的出口与北侧左转相同。
+    fn exit_shared_with_the_yielding_side(approaching: bool, east_mm_s: u32) -> Scene {
+        let wait = Layout::Inside.wait_mm();
+        let mut cars = vec![
+            ("e-thru", 58_900, east_mm_s),
+            ("s-left", wait, 0),
+            ("n-left", wait, 0),
+            ("n-thru", 30_000, 8_000),
+        ];
+        if approaching {
+            cars.push(("s-thru", 30_000, 6_000));
+        }
+        let mut scene = Scene::new(Layout::Inside, 100, &cars);
+        scene.step();
+        assert!(!scene.granted(2) || !approaching);
+        scene
+    }
+
+    /// 接在等候车辆后面、车尾仍占着入口车道的左转车。
+    const CLOSING: Car = ("s-left", behind(Layout::Inside.wait_mm()), 0);
+
+    #[test]
+    fn a_vehicle_that_releases_the_yielding_side_is_rejected_when_a_third_cannot_stop() {
+        let mut scene = exit_shared_with_the_yielding_side(true, 8_000);
+        let (input, _) = scene.input(CLOSING);
+        let digest = scene.digest();
+        assert_eq!(
+            scene.world.spawn_vehicle(input),
+            Err(SpawnError::StopConstraintUnsatisfiable)
+        );
+        assert_eq!(scene.digest(), digest);
+
+        // 不检查就放入时，南侧直行不再计入，北侧左转获准并占住出口，东侧来车在一拍内停死。
+        let (front, speed) = (scene.front_mm(0), scene.speed_mm_s(0));
+        scene
+            .world
+            .state
+            .place_existing_active_vehicle(input)
+            .unwrap();
+        assert!(scene.held(4));
+        scene.step();
+        assert!(scene.granted(2) && !scene.granted(0));
+        // 以紧急减速度制动时，这一拍至少要走这么远。
+        let least = (speed - EMERGENCY_MM_S2 / 20) / 10;
+        assert!(scene.front_mm(0) - front < least - 1);
+    }
+
+    #[test]
+    fn the_same_vehicle_is_admitted_when_no_third_vehicle_is_forced_to_stop() {
+        // 东侧来车慢得来得及停下。
+        let mut scene = exit_shared_with_the_yielding_side(true, 1_000);
+        let (input, _) = scene.input(CLOSING);
+        scene.world.spawn_vehicle(input).unwrap();
+        assert!(scene.held(4));
+    }
+}

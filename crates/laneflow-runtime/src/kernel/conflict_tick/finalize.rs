@@ -563,6 +563,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             committed: &self.committed,
             derived: &self.derived,
             contender_frontier: None,
+            new_vehicle: None,
         };
         let decisions = &mut self.workspace.conflict_staged_decisions;
         free_gate_decisions(read, fields, update_sequence, |decision| {
@@ -844,6 +845,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     committed: &self.committed,
                     derived: &self.derived,
                     contender_frontier: None,
+                    new_vehicle: None,
                 },
                 conflict: crate::kernel::conflict::ConflictRead::new(
                     &self.committed.conflict,
@@ -975,6 +977,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             committed: &self.committed,
             derived: &self.derived,
             contender_frontier: None,
+            new_vehicle: None,
         };
         let conflict = crate::kernel::conflict::ConflictRead::new(
             &self.committed.conflict,

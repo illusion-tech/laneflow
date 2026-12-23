@@ -20,7 +20,7 @@ related = ["adr-0019", "design-parking-system", "design-signal-system", "design-
 
 交付边界： WaitingZone 本地动态 authority 属于 #282；§6 的联合算法由 #235 接受，
 #284 已交付 policy、downstream/Conflict 组合仲裁、持久化、修订迁移与生产 fixed tick。
-§6.4.1 由 #1838 接受，运行时尚未交付；交付前，被等候车辆挡住的来车仍照常计入。
+§6.4.1 由 #1838 接受，#1842 已交付运行时实现，并取消转换器对让行死锁的拒绝。
 
 关联文档：
 
@@ -1327,7 +1327,7 @@ prevention；这些由 #284 的完整合同覆盖。
 - 新车使来车不再计入、另一辆车因此获准，并使第三辆车超出紧急制动急停时，拒绝这次生成；
 - 不同 worker 数、快照恢复前后结果相同，并报告 10k/100k 的单步耗时。
 
-转换器对让行死锁的拒绝由同一任务取消，条件见 `real-road-workloads.md`。
+转换器已据此取消对让行死锁的拒绝，依据见 `real-road-workloads.md`。
 
 ### 共同不变量
 

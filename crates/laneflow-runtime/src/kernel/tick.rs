@@ -15,7 +15,7 @@ use self::kinematics::trace_motion;
 #[cfg(test)]
 use self::kinematics::*;
 pub(crate) use self::kinematics::{
-    MotionCursorRow, MotionReach, follower_feasible, follower_safe_room_um,
+    MotionCursorRow, MotionReach, follower_feasible, follower_safe_room_um, rests_behind_leader,
 };
 use self::kinematics::{
     finite_meters, hard_room_mm, hold_target_mm, iidm_step, leader_gap_m, quantize_mm, quantize_um,
@@ -62,9 +62,9 @@ use laneflow_static_contract::{MAX_VEHICLE_LENGTH_MM, VehicleProfileOrdinal};
 use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
 use crate::admin::migration_journal::VehicleDelta;
-use crate::kernel::conflict::{ApproachEstimate, DownstreamInterval};
+use crate::kernel::conflict::DownstreamInterval;
 use crate::kernel::occupancy::LeaderQueryHorizon;
-use crate::kernel::state::ContenderRank;
+use crate::kernel::state::{ApproachNote, ContenderRank};
 #[cfg(test)]
 use crate::kernel::tables::occupancy_front_gap;
 use crate::kernel::tables::{distance_to_occurrence_start, remaining_to_route_end};
@@ -644,13 +644,13 @@ pub(crate) enum PlacementMotionError {
 /// 还没提交的车，对更早申请者和已有车下游的这一拍覆盖。
 #[derive(Clone, Copy)]
 struct CandidateOverlay<'a> {
-    incoming: &'a [(crate::ConflictPassageAddress, ApproachEstimate)],
+    incoming: &'a [ApproachNote],
     obstacle: Option<&'a VehicleState>,
 }
 
 /// 这一辆还没提交的车，对已经在路上的车多出来的压力。
 pub(crate) struct IncomingPressure<'a> {
-    pub(crate) approaches: &'a [(crate::ConflictPassageAddress, ApproachEstimate)],
+    pub(crate) approaches: &'a [ApproachNote],
     pub(crate) ranks: &'a [(usize, ContenderRank, u32)],
     pub(crate) waiting: Option<(usize, u32, crate::kernel::state::WaitingEntrant)>,
     pub(crate) candidate: &'a VehicleState,
@@ -658,6 +658,16 @@ pub(crate) struct IncomingPressure<'a> {
     pub(crate) candidate_blocked_at: Option<u32>,
     /// 新车在自己第一处够得到的入口上占得上的下游。整次生成只算一遍。
     pub(crate) candidate_claims: &'a [DownstreamInterval],
+}
+
+/// 还没提交的新车在这一拍的申请和它的结果。
+#[derive(Clone, Copy)]
+pub(crate) struct NewcomerRequest<'a> {
+    pub(crate) state: &'a VehicleState,
+    pub(crate) ranks: &'a [(usize, ContenderRank, u32)],
+    pub(crate) granted: bool,
+    pub(crate) claims: &'a [DownstreamInterval],
+    pub(crate) gap_mm: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1378,6 +1388,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             committed: &self.committed,
             derived: &self.derived,
             contender_frontier: None,
+            new_vehicle: None,
         };
         columnar_motion::prepare(
             self.workspace,

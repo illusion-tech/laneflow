@@ -8,17 +8,20 @@ use super::conflict::intervals_conflict;
 use super::conflict::{ApproachEstimate, ApproachFrontierCell, PreparedApproachEta};
 use super::entry_frontier::{
     CachedOccurrence, FrontierMaintenance, PreparedSignalApproach, finite_entry_distance,
+    held_entry_mm, horizon_reach_mm,
 };
+use super::held_approach::{self, NEW_VEHICLE};
 use super::occupancy::LeaderQueryHorizon;
+use super::phase::StepReadView;
 use super::state::{
-    ContenderBuilt, ContenderRank, DeferredGap, NO_LINK, OwnerContribution, RouteContenderLink,
-    TouchedTable, WaitingEntrant, ZoneContender,
+    ApproachNote, ContenderBuilt, ContenderRank, DeferredGap, NO_LINK, OwnerContribution,
+    RouteContenderLink, TouchedTable, WaitingEntrant, ZoneContender,
 };
 use super::tables::{
     body_interval_slots, distance_to_occurrence_start, for_each_admission_interval,
     for_each_occupancy_interval, occupancy_front_gap,
 };
-use super::tick::{PlacementMotion, PlacementMotionError, leader_query_horizon};
+use super::tick::{NewcomerRequest, PlacementMotion, PlacementMotionError, leader_query_horizon};
 use crate::kernel::units::ceil_mm;
 use crate::{
     GateCandidateKind, GatePolicyDecision, SpawnError, VehicleHandle, VehicleSpawnInput,
@@ -40,7 +43,7 @@ struct ReachedGate {
 }
 
 struct ContenderNotes {
-    cells: Vec<(crate::ConflictPassageAddress, ApproachEstimate)>,
+    cells: Vec<ApproachNote>,
     ranks: Vec<(usize, ContenderRank, u32)>,
     waiting: Option<(usize, u32, WaitingEntrant)>,
 }
@@ -559,8 +562,16 @@ impl crate::kernel::state::WorldState {
             .map_err(|_| FreshAdmissionFailure::OccupancyAlloc)?;
         self.ensure_spawn_contenders()?;
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
-        self.admit_own_motion(input, profile, vehicle_length_mm, delta_s, update_sequence)?;
-        self.admit_nearest_leader(input, profile, vehicle_length_mm, delta_s, update_sequence)?;
+        let candidate = preview_vehicle(input, profile, vehicle_length_mm);
+        let admission = Admission {
+            changes_approaches: self.changes_approaches(&candidate)?,
+            state: candidate,
+            profile,
+            update_sequence,
+            delta_s,
+        };
+        self.admit_own_motion(&admission)?;
+        self.admit_nearest_leader(input, &admission)?;
         self.admit_direct_followers(input, vehicle_length_mm, delta_s)
     }
 
@@ -717,7 +728,8 @@ impl crate::kernel::state::WorldState {
         )
         .unwrap_or(0);
         self.derived.spawn_contenders.best.clear();
-        self.derived.spawn_contenders.cell_approach.clear();
+        self.derived.spawn_contenders.cell_sources.heads.clear();
+        self.derived.spawn_contenders.cell_sources.nodes.clear();
         self.derived.spawn_contenders.waiting_entrants.clear();
         self.derived.spawn_contenders.owners.clear();
         self.derived.spawn_contenders.lazy_cells = false;
@@ -730,8 +742,9 @@ impl crate::kernel::state::WorldState {
             .resize_with(zone_count, Vec::new);
         self.derived
             .spawn_contenders
-            .cell_approach
-            .resize(cell_count, ApproachFrontierCell::default());
+            .cell_sources
+            .heads
+            .resize(cell_count, NO_LINK);
         self.derived
             .spawn_contenders
             .waiting_entrants
@@ -788,7 +801,7 @@ impl crate::kernel::state::WorldState {
     #[cfg(feature = "placement-fixtures")]
     pub(crate) fn contender_cells_for_test(&self) -> Vec<String> {
         let read = self.read_view();
-        (0..self.derived.spawn_contenders.cell_approach.len())
+        (0..self.derived.spawn_contenders.cell_sources.heads.len())
             .filter_map(|index| {
                 let address = read.conflict_read().cell_address(index)?;
                 match read.contender_cell(index, address) {
@@ -839,9 +852,10 @@ impl crate::kernel::state::WorldState {
             || self
                 .derived
                 .spawn_contenders
-                .cell_approach
+                .cell_sources
+                .heads
                 .iter()
-                .any(|cell| cell.occupied())
+                .any(|head| *head != NO_LINK)
             || self
                 .derived
                 .spawn_contenders
@@ -879,7 +893,8 @@ impl crate::kernel::state::WorldState {
             return self.fill_spawn_contenders(cell_count);
         }
         self.derived.spawn_contenders.best.clear();
-        self.derived.spawn_contenders.cell_approach.clear();
+        self.derived.spawn_contenders.cell_sources.heads.clear();
+        self.derived.spawn_contenders.cell_sources.nodes.clear();
         if self.derived.spawn_contenders.waiting_entrants.len() > waiting_count {
             self.derived
                 .spawn_contenders
@@ -892,7 +907,7 @@ impl crate::kernel::state::WorldState {
             AdmissionReserve::Best,
         )?;
         contender_reserve(
-            &mut self.derived.spawn_contenders.cell_approach,
+            &mut self.derived.spawn_contenders.cell_sources.heads,
             cell_count,
             AdmissionReserve::Cell,
         )?;
@@ -912,8 +927,9 @@ impl crate::kernel::state::WorldState {
         }
         self.derived
             .spawn_contenders
-            .cell_approach
-            .resize(cell_count, ApproachFrontierCell::default());
+            .cell_sources
+            .heads
+            .resize(cell_count, NO_LINK);
         self.derived
             .spawn_contenders
             .waiting_entrants
@@ -941,7 +957,7 @@ impl crate::kernel::state::WorldState {
     ) -> Result<bool, FreshAdmissionFailure> {
         let contenders = &mut self.derived.spawn_contenders;
         if contenders.best.len() != zone_count
-            || contenders.cell_approach.len() != cell_count
+            || contenders.cell_sources.heads.len() != cell_count
             || contenders.waiting_entrants.len() != waiting_count
             || !contenders
                 .scratch
@@ -951,7 +967,11 @@ impl crate::kernel::state::WorldState {
             return Ok(false);
         }
         contender_reserve(&mut contenders.best, 0, AdmissionReserve::Best)?;
-        contender_reserve(&mut contenders.cell_approach, 0, AdmissionReserve::Cell)?;
+        contender_reserve(
+            &mut contenders.cell_sources.heads,
+            0,
+            AdmissionReserve::Cell,
+        )?;
         contender_reserve(
             &mut contenders.waiting_entrants,
             0,
@@ -973,17 +993,22 @@ impl crate::kernel::state::WorldState {
             }
         }
         for cell in touched.cells.drain(..) {
-            if let Some(slot) = contenders.cell_approach.get_mut(cell as usize) {
-                *slot = ApproachFrontierCell::default();
+            if let Some(head) = contenders.cell_sources.heads.get_mut(cell as usize) {
+                *head = NO_LINK;
             }
         }
+        contenders.cell_sources.nodes.clear();
         #[cfg(any(test, feature = "placement-fixtures"))]
         {
             TOUCHED_CLEARS.with(|cell| cell.set(cell.get().saturating_add(1)));
             assert!(
                 contenders.best.iter().all(Vec::is_empty)
                     && contenders.waiting_entrants.iter().all(Vec::is_empty)
-                    && contenders.cell_approach.iter().all(|cell| !cell.occupied()),
+                    && contenders
+                        .cell_sources
+                        .heads
+                        .iter()
+                        .all(|head| *head == NO_LINK),
                 "clearing the touched entries must empty every table"
             );
         }
@@ -1598,7 +1623,11 @@ impl crate::kernel::state::WorldState {
                     let estimate = signal.apply(kinematic, distance_mm, horizon_ms);
                     if estimate != ApproachEstimate::OutsideHorizon {
                         note_reserve(&mut cells, 1)?;
-                        cells.push((occurrence.address(), estimate));
+                        cells.push(ApproachNote {
+                            address: occurrence.address(),
+                            estimate,
+                            entry_mm: distance_mm,
+                        });
                     }
                 }
             }
@@ -1765,7 +1794,7 @@ impl crate::kernel::state::WorldState {
         })
     }
 
-    /// 格点 owner 与逐车记录都以这辆车的 live 序号为平局键，任何插入或重新归约顺序
+    /// 格点来车与逐车记录都以这辆车的 live 序号为平局键，读取时按任何顺序归约
     /// 都留下同样两名车（`traffic-runtime-contender-frontier.md` 4.3 节）。
     fn apply_contender_notes(
         &mut self,
@@ -1775,26 +1804,24 @@ impl crate::kernel::state::WorldState {
     ) -> Result<(), FreshAdmissionFailure> {
         let mut contributed_cells = Vec::new();
         let mut contributed_zones = Vec::new();
-        for (address, estimate) in notes.cells {
-            if estimate == ApproachEstimate::OutsideHorizon {
-                continue;
-            }
-            let index = self.read_view().conflict_read().cell_index_of(address);
+        for note in notes.cells {
+            let index = self.read_view().conflict_read().cell_index_of(note.address);
             let Some(index) = index else {
                 return Err(FreshAdmissionFailure::StopConstraint);
             };
-            let Some(slot) = self.derived.spawn_contenders.cell_approach.get_mut(index) else {
+            contender_reserve(&mut contributed_cells, 1, AdmissionReserve::Cell)?;
+            let sources = &mut self.derived.spawn_contenders.cell_sources;
+            contender_reserve(&mut sources.nodes, 1, AdmissionReserve::Cell)?;
+            let fresh = !sources.occupied(index);
+            if !sources.push(index, handle, update_sequence, note.entry_mm, note.estimate) {
                 return Err(FreshAdmissionFailure::StopConstraint);
-            };
-            let fresh = !slot.occupied();
-            slot.insert_owner_reduced(handle, update_sequence, estimate);
+            }
+            contributed_cells.push(index);
             if fresh {
                 self.derived
                     .spawn_contenders
                     .note_touched(TouchedTable::Cell, index);
             }
-            contender_reserve(&mut contributed_cells, 1, AdmissionReserve::Cell)?;
-            contributed_cells.push((index, estimate));
         }
         for (zone, rank, hop) in notes.ranks {
             contender_reserve(&mut contributed_zones, 1, AdmissionReserve::Best)?;
@@ -2329,7 +2356,11 @@ impl crate::kernel::state::WorldState {
         {
             list.retain(|item| item.vehicle != handle);
         }
-        for (index, _) in &mark.cells {
+        for index in &mark.cells {
+            self.derived
+                .spawn_contenders
+                .cell_sources
+                .remove(*index, handle);
             remember_dirty(dirty, *index)?;
         }
         Ok(())
@@ -2349,46 +2380,10 @@ impl crate::kernel::state::WorldState {
         else {
             return Ok(());
         };
-        for (index, _) in &mark.cells {
+        for index in &mark.cells {
             remember_dirty(dirty, *index)?;
         }
         Ok(())
-    }
-
-    fn rereduce_cell(&mut self, index: usize) {
-        let mut reduced = ApproachFrontierCell::default();
-        for (slot, owner) in self.derived.spawn_contenders.owners.iter().enumerate() {
-            let Some(mark) = owner else {
-                continue;
-            };
-            let Some(handle) = self
-                .committed
-                .vehicles
-                .get(slot)
-                .and_then(|vehicle| vehicle.state)
-                .map(|state| state.handle)
-            else {
-                continue;
-            };
-            for (cell, estimate) in &mark.cells {
-                if *cell != index {
-                    continue;
-                }
-                reduced.insert_owner_reduced(handle, mark.update_sequence, *estimate);
-            }
-        }
-        if let Some(slot) = self.derived.spawn_contenders.cell_approach.get_mut(index) {
-            let fresh = !slot.occupied() && reduced.occupied();
-            *slot = reduced;
-            if fresh {
-                self.derived
-                    .spawn_contenders
-                    .note_touched(TouchedTable::Cell, index);
-            }
-        }
-        if let Some(lazy) = self.derived.spawn_contenders.lazy_mut() {
-            lazy.forget(index);
-        }
     }
 
     fn remember_handle(
@@ -2482,8 +2477,21 @@ impl crate::kernel::state::WorldState {
             }
             mask[slot / 64] |= 1u64 << (slot % 64);
         }
-        for index in dirty {
-            self.rereduce_cell(index);
+        // 新车后面没有车时，没有前车链经过它。占用索引没跟上时无从判断，按有处理。
+        let chains_changed = self.some_vehicle_waits()
+            && (!self.occupancy_current()
+                || match self.vehicle_state(handle) {
+                    Some(state) => !self.direct_followers(&state, None)?.is_empty(),
+                    None => false,
+                });
+        if let Some(lazy) = self.derived.spawn_contenders.lazy_mut() {
+            if chains_changed {
+                lazy.forget_all();
+            } else {
+                for index in dirty {
+                    lazy.forget(index);
+                }
+            }
         }
         Ok(())
     }
@@ -2649,64 +2657,226 @@ impl crate::kernel::state::WorldState {
 
     /// 没有前车时也预览新车自己的第一拍。红灯、未放行的边末、路的尽头，
     /// 以及已经被其他车占用的冲突区，都在这次预览里。
-    fn admit_own_motion(
-        &mut self,
-        input: VehicleSpawnInput,
-        profile: laneflow_static_network::VehicleProfileView,
-        vehicle_length_mm: u32,
-        delta_s: f32,
-        update_sequence: u32,
-    ) -> Result<(), FreshAdmissionFailure> {
-        let state = preview_vehicle(input, profile, vehicle_length_mm);
-        let Some(preview) = self
-            .read_view()
-            .preview_active_vehicle_with_waiting_stop(state, delta_s, None, None)
-        else {
-            return Err(FreshAdmissionFailure::StopConstraint);
-        };
-        let notes = self.contender_notes(
-            &state,
-            update_sequence,
-            Some(preview.next.apply(state)),
-            profile.max_accel(),
-            profile.emergency_decel(),
-            profile.min_gap_mm(),
-        );
-        if take_note_alloc() {
-            return Err(FreshAdmissionFailure::OccupancyAlloc);
-        }
-        let Some(notes) = notes else {
-            return Err(FreshAdmissionFailure::StopConstraint);
-        };
+    fn admit_own_motion(&mut self, admission: &Admission) -> Result<(), FreshAdmissionFailure> {
+        let state = admission.state;
+        let notes = self
+            .candidate_notes(admission)?
+            .ok_or(FreshAdmissionFailure::StopConstraint)?;
         let motion = motion_or_stop(self.read_complete(|world| {
-            world.read_view().placement_motion(
+            admission.view(world).placement_motion(
                 state,
                 None,
                 false,
-                update_sequence,
+                admission.update_sequence,
                 None,
                 &notes.cells,
             )
         })?)?;
         if projection_exceeds_emergency(
-            input.initial_speed_mm_s(),
+            state.speed_mm_s,
             motion,
-            profile.emergency_decel(),
-            delta_s,
+            admission.profile.emergency_decel(),
+            admission.delta_s,
         ) {
             return Err(FreshAdmissionFailure::StopConstraint);
         }
-        reject_existing_hard_stop(self, state, update_sequence, profile, delta_s)
+        reject_existing_hard_stop(self, admission, &notes)
+    }
+
+    /// 新车加入后的申请材料。它自己是否被等候车辆挡住，也按加入之后的前车链判断。
+    /// 材料不齐时返回 `None`。
+    fn candidate_notes(
+        &self,
+        admission: &Admission,
+    ) -> Result<Option<ContenderNotes>, FreshAdmissionFailure> {
+        let state = &admission.state;
+        let Some(preview) = self.read_view().preview_active_vehicle_with_waiting_stop(
+            *state,
+            admission.delta_s,
+            None,
+            None,
+        ) else {
+            return Ok(None);
+        };
+        let max_accel = admission.profile.max_accel();
+        let notes = self.contender_notes(
+            state,
+            admission.update_sequence,
+            Some(preview.next.apply(*state)),
+            max_accel,
+            admission.profile.emergency_decel(),
+            admission.profile.min_gap_mm(),
+        );
+        if take_note_alloc() {
+            return Err(FreshAdmissionFailure::OccupancyAlloc);
+        }
+        Ok(notes.map(|mut notes| {
+            if let (Some(horizon_ms), false) = (
+                self.binding.policy_binding.horizon(),
+                notes.cells.is_empty(),
+            ) {
+                let read = StepReadView {
+                    new_vehicle: Some(state),
+                    ..self.read_view()
+                };
+                let held_from_mm = held_entry_mm(read, state.into(), max_accel, horizon_ms);
+                notes.cells.retain(|note| note.entry_mm < held_from_mm);
+            }
+            notes
+        }))
+    }
+
+    /// 是否有车辆在某道 Gate 前等候。没有时不必看任何前车链。
+    fn some_vehicle_waits(&self) -> bool {
+        !self.committed.conflict_eligibility.is_empty()
+            && self.binding.policy_binding.horizon().is_some()
+    }
+
+    /// 新车加入前后，有没有来车由计入变为不计入，或由不计入变为计入。
+    ///
+    /// 从新车的直接后车起逐辆比较最远位置，相同时它后面的车不受影响，不再往后找。
+    fn changes_approaches(
+        &mut self,
+        candidate: &VehicleState,
+    ) -> Result<bool, FreshAdmissionFailure> {
+        let Some(horizon_ms) = self.binding.policy_binding.horizon() else {
+            return Ok(false);
+        };
+        if !self.some_vehicle_waits() {
+            return Ok(false);
+        }
+        let limit_mm = i64::from(self.chain_reach_mm(horizon_ms));
+        let mut pending = self.direct_followers(candidate, Some(candidate))?;
+        let mut next = 0usize;
+        while let Some(handle) = pending.get(next).copied() {
+            next += 1;
+            let Some(follower) = self.vehicle_state(handle) else {
+                continue;
+            };
+            let before = self.read_view();
+            let after = StepReadView {
+                new_vehicle: Some(candidate),
+                ..before
+            };
+            if held_approach::farthest(before, (&follower).into(), limit_mm)
+                == held_approach::farthest(after, (&follower).into(), limit_mm)
+            {
+                continue;
+            }
+            let max_accel = self
+                .binding
+                .revision
+                .traffic()
+                .relations()
+                .vehicle_profile(follower.profile)
+                .ok_or(FreshAdmissionFailure::StopConstraint)?
+                .max_accel();
+            let held_from = |read| held_entry_mm(read, (&follower).into(), max_accel, horizon_ms);
+            if held_from(before) != held_from(after) {
+                return Ok(true);
+            }
+            for behind in self.direct_followers(&follower, Some(candidate))? {
+                push_recheck(&mut pending, behind)?;
+            }
+        }
+        Ok(false)
+    }
+
+    /// 一次前车链查询最远能看到哪里：任一车型在证明时窗内的可达距离，加上车尾和
+    /// 最小间距可能多占的长度。
+    fn chain_reach_mm(&mut self, horizon_ms: u64) -> u32 {
+        if let Some(reach) = self.workspace.occupancy_scratch.chain_reach_mm(horizon_ms) {
+            return reach;
+        }
+        let traffic = self.binding.revision.traffic();
+        let speed = traffic
+            .lane_speed_limits_millimetres_per_second()
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        let profiles = traffic
+            .entity_counts()
+            .count(laneflow_static_contract::EntityKind::VehicleProfile);
+        let (mut travel, mut body) = (0f64, 0u32);
+        for raw in 0..profiles {
+            if let Some(profile) = traffic
+                .relations()
+                .vehicle_profile(VehicleProfileOrdinal::from_raw(raw))
+            {
+                travel = travel.max(horizon_reach_mm(speed, profile.max_accel(), horizon_ms));
+                body = body.max(profile.length_mm().saturating_add(profile.min_gap_mm()));
+            }
+        }
+        // 浮点转整数在超出范围时取边界值。
+        let reach = (travel.ceil() as u32).saturating_add(body);
+        self.workspace
+            .occupancy_scratch
+            .remember_chain_reach_mm(horizon_ms, reach);
+        reach
+    }
+
+    /// 最近前车是 `leader` 的已有车。`leader` 自己还没提交时，同时由 `new_vehicle` 给出。
+    fn direct_followers(
+        &mut self,
+        leader: &VehicleState,
+        new_vehicle: Option<&VehicleState>,
+    ) -> Result<Vec<VehicleHandle>, FreshAdmissionFailure> {
+        let Some(horizon_ms) = self.binding.policy_binding.horizon() else {
+            return Ok(Vec::new());
+        };
+        let window_mm = self.chain_reach_mm(horizon_ms);
+        let body = OccupiedBody {
+            route: leader.route,
+            cursor: leader.route_edge_index,
+            front_mm: leader.progress_mm,
+            length_mm: leader.length_mm,
+        };
+        // 一条边上只有最靠前的一辆可能直接跟着它，更后面的先遇到这一辆。
+        let mut found = self.search_upstream(body, window_mm, |occupancy, window, found| {
+            if window.body_end_mm > window.rear_mm {
+                // 汇入时两车可能在共用边上交错，交错的车都看一遍。
+                collect_follower_window(
+                    occupancy,
+                    window.edge,
+                    window.rear_mm.saturating_add(1),
+                    window.body_end_mm,
+                    found,
+                )?;
+            }
+            let last = occupancy.last_record_up_to(window.edge, window.rear_mm);
+            let Some((vehicle, sequence)) = last else {
+                return Ok(false);
+            };
+            push_fallible(found, (sequence, vehicle))?;
+            Ok(true)
+        })?;
+        let read = StepReadView {
+            new_vehicle,
+            ..self.read_view()
+        };
+        found.retain(|handle| {
+            self.vehicle_state(*handle).is_some_and(|follower| {
+                follower.handle != leader.handle
+                    && follower.status == VehicleStatus::Active
+                    && held_approach::leads(read, leader.handle, &follower, i64::from(window_mm))
+            })
+        });
+        Ok(found)
     }
 
     fn admit_nearest_leader(
         &mut self,
         input: VehicleSpawnInput,
-        profile: laneflow_static_network::VehicleProfileView,
-        vehicle_length_mm: u32,
-        delta_s: f32,
-        update_sequence: u32,
+        admission: &Admission,
     ) -> Result<(), FreshAdmissionFailure> {
+        let Admission {
+            state,
+            profile,
+            update_sequence,
+            delta_s,
+            ..
+        } = *admission;
         let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
         let follower_edges = self.route_edges(input.route()).expect("已校验的路线仍在");
         let follower_index =
@@ -2731,32 +2901,14 @@ impl crate::kernel::state::WorldState {
         if self.vehicle_state(contact.vehicle).is_none() {
             return Err(FreshAdmissionFailure::UnsafeLeader(contact.vehicle));
         }
-        let state = preview_vehicle(input, profile, vehicle_length_mm);
-        let Some(preview) = self
-            .read_view()
-            .preview_active_vehicle_with_waiting_stop(state, delta_s, None, None)
-        else {
-            return Err(FreshAdmissionFailure::UnsafeLeader(contact.vehicle));
-        };
-        let notes = self.contender_notes(
-            &state,
-            update_sequence,
-            Some(preview.next.apply(state)),
-            profile.max_accel(),
-            profile.emergency_decel(),
-            profile.min_gap_mm(),
-        );
-        if take_note_alloc() {
-            return Err(FreshAdmissionFailure::OccupancyAlloc);
-        }
-        let Some(notes) = notes else {
-            return Err(FreshAdmissionFailure::UnsafeLeader(contact.vehicle));
-        };
+        let notes = self
+            .candidate_notes(admission)?
+            .ok_or(FreshAdmissionFailure::UnsafeLeader(contact.vehicle))?;
         let leader_speed_mm_s = self
             .vehicle_state(contact.vehicle)
             .map_or(0, |leader| leader.speed_mm_s);
         let motion = match self.read_complete(|world| {
-            world.read_view().placement_motion(
+            admission.view(world).placement_motion(
                 state,
                 Some((contact.gap_mm, leader_speed_mm_s)),
                 false,
@@ -2910,10 +3062,40 @@ impl crate::kernel::state::WorldState {
         vehicle_length_mm: u32,
     ) -> Result<Vec<VehicleHandle>, FreshAdmissionFailure> {
         let reach = self.max_follower_bumper_mm();
-        let Some(registered) = self.route_edges(input.route()) else {
+        let body = OccupiedBody {
+            route: input.route(),
+            cursor: input.route_edge_index(),
+            front_mm: input.progress_mm(),
+            length_mm: vehicle_length_mm,
+        };
+        self.search_upstream(body, reach, |occupancy, window, found| {
+            collect_follower_window(
+                occupancy,
+                window.edge,
+                window.rear_mm.saturating_sub(window.budget_mm),
+                window.rear_mm,
+                found,
+            )?;
+            Ok(false)
+        })
+    }
+
+    /// 从一段车身起逐边向上游走，直到走过的距离超过 `reach`。每条边交给 `collect` 收集
+    /// 车辆；它返回 `true` 时不再从这条边继续往上游走。
+    fn search_upstream(
+        &mut self,
+        body: OccupiedBody,
+        reach: u32,
+        collect: impl Fn(
+            &super::occupancy::OccupancyIndex,
+            FollowerWindow,
+            &mut Vec<(u32, VehicleHandle)>,
+        ) -> Result<bool, FreshAdmissionFailure>,
+    ) -> Result<Vec<VehicleHandle>, FreshAdmissionFailure> {
+        let Some(registered) = self.route_edges(body.route) else {
             return Ok(Vec::new());
         };
-        let Ok(cursor) = usize::try_from(input.route_edge_index()) else {
+        let Ok(cursor) = usize::try_from(body.cursor) else {
             return Ok(Vec::new());
         };
         // 距离表借出期间不能再借用整份世界。路线边先复制出来。
@@ -2941,33 +3123,33 @@ impl crate::kernel::state::WorldState {
             distance: upstream_distance,
         };
         let lengths = traffic.lane_lengths_millimetres();
-        let mut body: Vec<(laneflow_static_contract::LaneEdgeOrdinal, u32)> = Vec::new();
+        let mut intervals: Vec<(laneflow_static_contract::LaneEdgeOrdinal, u32, u32)> = Vec::new();
         let mut alloc_failed = false;
         let _ = for_each_admission_interval(
             lengths,
             &edges,
             cursor,
-            input.progress_mm(),
-            vehicle_length_mm,
-            |edge, lo, _| {
+            body.front_mm,
+            body.length_mm,
+            |edge, lo, hi| {
                 if alloc_failed {
                     return;
                 }
                 // 环线上同一条物理边可以有两段车身。两段后杠都要留，不能只留更小的那个。
-                if body.try_reserve(1).is_err() {
+                if intervals.try_reserve(1).is_err() {
                     alloc_failed = true;
                 } else {
-                    body.push((edge, lo));
+                    intervals.push((edge, lo, hi));
                 }
             },
         );
         if alloc_failed {
             return Err(FreshAdmissionFailure::OccupancyAlloc);
         }
-        if body.is_empty()
+        if intervals.is_empty()
             && let Some(edge) = edges.get(cursor).copied()
         {
-            push_fallible(&mut body, (edge, input.progress_mm()))?;
+            push_fallible(&mut intervals, (edge, body.front_mm, body.front_mm))?;
         }
         let mut found = Vec::new();
         let mut search = UpstreamSearch {
@@ -2978,16 +3160,15 @@ impl crate::kernel::state::WorldState {
         };
         // 车身跨边时先按后杠开窗。距离为 0 的再次进入仍是这次车身。
         // 绕环走过一段正距离后再回到这条物理边，按上游窗口再查一次。
-        for (edge, rear_lo) in body {
+        for (edge, rear_lo, front_hi) in intervals {
             push_fallible(&mut search.body_edges, edge.raw())?;
-            collect_follower_window(
-                &self.derived.occupancy,
+            let window = FollowerWindow {
                 edge,
-                rear_lo.saturating_sub(reach),
-                rear_lo,
-                &mut found,
-            )?;
-            if rear_lo <= reach {
+                rear_mm: rear_lo,
+                body_end_mm: front_hi,
+                budget_mm: reach,
+            };
+            if !collect(&self.derived.occupancy, window, &mut found)? && rear_lo <= reach {
                 relax_follower_upstream(
                     traffic,
                     restore_upstream.scratch,
@@ -3012,16 +3193,15 @@ impl crate::kernel::state::WorldState {
             }
             let edge = laneflow_static_contract::LaneEdgeOrdinal::from_raw(raw);
             let length = lengths.get(edge.index()).copied().unwrap_or(0);
-            let budget = reach - behind_end;
-            collect_follower_window(
-                &self.derived.occupancy,
+            let window = FollowerWindow {
                 edge,
-                length.saturating_sub(budget),
-                length,
-                &mut found,
-            )?;
+                rear_mm: length,
+                body_end_mm: length,
+                budget_mm: reach - behind_end,
+            };
+            let blocked = collect(&self.derived.occupancy, window, &mut found)?;
             let next = behind_end.saturating_add(length);
-            if next <= reach {
+            if !blocked && next <= reach {
                 relax_follower_upstream(
                     traffic,
                     restore_upstream.scratch,
@@ -3207,7 +3387,7 @@ impl crate::kernel::state::WorldState {
             self.materialized(filled)?;
             self.push_waiting_entrants(zone, &mut handles)?;
         }
-        for (address, _) in &notes.cells {
+        for ApproachNote { address, .. } in &notes.cells {
             let zone_slot = address.zone().index();
             let filled = self.materialize_zone(zone_slot);
             self.materialized(filled)?;
@@ -3449,6 +3629,45 @@ fn collect_follower_window(
     }
 }
 
+/// 一段车身在路线上的位置。
+struct OccupiedBody {
+    route: crate::RouteHandle,
+    cursor: u32,
+    front_mm: u32,
+    length_mm: u32,
+}
+
+/// 向上游走到的一条边上，后车车头可能在的范围。
+struct FollowerWindow {
+    edge: laneflow_static_contract::LaneEdgeOrdinal,
+    /// 车身后端；车身不在这条边上时是边的末端。
+    rear_mm: u32,
+    /// 车身前端；车身不在这条边上时等于 `rear_mm`。
+    body_end_mm: u32,
+    /// 从 `rear_mm` 还可以往后找多远。
+    budget_mm: u32,
+}
+
+/// 一次准入中待提交的新车。
+struct Admission {
+    state: VehicleState,
+    profile: laneflow_static_network::VehicleProfileView,
+    update_sequence: u32,
+    delta_s: f32,
+    /// 新车会使某些来车是否计入发生变化，要按它加入之后的前车链读取格点。
+    changes_approaches: bool,
+}
+
+impl Admission {
+    /// 新车加入之后的只读视图。没有来车受影响时与已提交视图读到的格点相同。
+    fn view<'a>(&'a self, world: &'a crate::kernel::state::WorldState) -> StepReadView<'a> {
+        StepReadView {
+            new_vehicle: self.changes_approaches.then_some(&self.state),
+            ..world.read_view()
+        }
+    }
+}
+
 struct UpstreamSearch {
     reach: u32,
     generation: u32,
@@ -3513,7 +3732,7 @@ fn preview_vehicle(
     vehicle_length_mm: u32,
 ) -> VehicleState {
     VehicleState {
-        handle: VehicleHandle::new(u32::MAX, 0),
+        handle: NEW_VEHICLE,
         profile: input.profile(),
         class: profile.class(),
         route: input.route(),
@@ -3630,63 +3849,30 @@ fn proved_motion(
 /// 旧车本来就会急停的，不算这次造成的。没有路口申请的路线仍要看车身占住的下游。
 fn reject_existing_hard_stop(
     world: &mut crate::kernel::state::WorldState,
-    candidate: VehicleState,
-    update_sequence: u32,
-    profile: laneflow_static_network::VehicleProfileView,
-    delta_s: f32,
+    admission: &Admission,
+    notes: &ContenderNotes,
 ) -> Result<(), FreshAdmissionFailure> {
-    let (notes, candidate_blocked_at, candidate_claims) =
-        if world.route_needs_contender(candidate.route) {
-            let Some(preview) = world
-                .read_view()
-                .preview_active_vehicle_with_waiting_stop(candidate, delta_s, None, None)
-            else {
-                return Err(FreshAdmissionFailure::StopConstraint);
-            };
-            let notes = world.contender_notes(
-                &candidate,
-                update_sequence,
-                Some(preview.next.apply(candidate)),
-                profile.max_accel(),
-                profile.emergency_decel(),
-                profile.min_gap_mm(),
-            );
-            if take_note_alloc() {
-                return Err(FreshAdmissionFailure::OccupancyAlloc);
-            }
-            let Some(notes) = notes else {
-                return Err(FreshAdmissionFailure::StopConstraint);
-            };
-            let (candidate_blocked_at, candidate_claims) = match world.read_complete(|world| {
-                world.read_view().candidate_hold(
-                    &candidate,
-                    update_sequence,
-                    notes.ranks.first().map(|(_, _, hop)| *hop),
-                    &notes.cells,
-                )
-            })? {
-                Ok(hold) => hold,
-                Err(super::tick::PlacementMotionError::Alloc) => {
-                    return Err(FreshAdmissionFailure::OccupancyAlloc);
-                }
-                Err(super::tick::PlacementMotionError::Unprovable) => {
-                    return Err(FreshAdmissionFailure::StopConstraint);
-                }
-            };
-            (notes, candidate_blocked_at, candidate_claims)
-        } else {
-            (
-                ContenderNotes {
-                    cells: Vec::new(),
-                    ranks: Vec::new(),
-                    waiting: None,
-                },
-                None,
-                Vec::new(),
+    let candidate = &admission.state;
+    let gap_mm = admission.profile.min_gap_mm();
+    let (candidate_blocked_at, candidate_claims) = if world.route_needs_contender(candidate.route) {
+        match world.read_complete(|world| {
+            admission.view(world).candidate_hold(
+                candidate,
+                admission.update_sequence,
+                notes.ranks.first().map(|(_, _, hop)| *hop),
+                &notes.cells,
             )
-        };
-    let targets =
-        world.recheck_targets(&candidate, &notes, &candidate_claims, profile.min_gap_mm())?;
+        })? {
+            Ok(hold) => hold,
+            Err(PlacementMotionError::Alloc) => return Err(FreshAdmissionFailure::OccupancyAlloc),
+            Err(PlacementMotionError::Unprovable) => {
+                return Err(FreshAdmissionFailure::StopConstraint);
+            }
+        }
+    } else {
+        (None, Vec::new())
+    };
+    let targets = world.recheck_targets(candidate, notes, &candidate_claims, gap_mm)?;
     for (existing_sequence, handle) in targets {
         let Some(existing) = world.vehicle_state(handle) else {
             continue;
@@ -3703,7 +3889,7 @@ fn reject_existing_hard_stop(
                     approaches: &notes.cells,
                     ranks: &notes.ranks,
                     waiting: notes.waiting,
-                    candidate: &candidate,
+                    candidate,
                     candidate_blocked_at,
                     candidate_claims: &candidate_claims,
                 },
@@ -3715,54 +3901,117 @@ fn reject_existing_hard_stop(
             }
             Err(PlacementMotionError::Unprovable) => continue,
         };
-        let Some(induced) = induced else {
-            continue;
-        };
-        let Some(before) = proved_motion(world.read_complete(|world| {
-            world
-                .read_view()
-                .placement_motion(existing, None, false, existing_sequence, None, &[])
-        })?)?
-        else {
-            continue;
-        };
-        let Some(after) = proved_motion(world.read_complete(|world| {
-            world.read_view().placement_motion(
+        if let Some(induced) = induced {
+            reject_induced_stop(
+                world,
                 existing,
-                None,
-                false,
                 existing_sequence,
-                Some(induced),
-                &[],
-            )
-        })?)?
+                induced,
+                admission.delta_s,
+            )?;
+        }
+    }
+    if !admission.changes_approaches {
+        return Ok(());
+    }
+    // 有来车是否计入变了：它让行的车可能获准，再占住别的车要用的路口或下游。按名次
+    // 把加入前后各算一遍，本来能占上、加入后占不上的车都要复核。
+    let outcome = |granted: Result<Vec<_>, PlacementMotionError>| {
+        granted.map_err(|_| FreshAdmissionFailure::OccupancyAlloc)
+    };
+    let before =
+        outcome(world.read_complete(|world| world.read_view().granted_requests(&[], None))?)?;
+    let after = outcome(world.read_complete(|world| {
+        let newcomer = NewcomerRequest {
+            state: candidate,
+            ranks: &notes.ranks,
+            granted: notes.ranks.first().is_some_and(|(_, _, hop)| {
+                candidate_blocked_at.is_none_or(|blocked| *hop < blocked)
+            }),
+            claims: &candidate_claims,
+            gap_mm,
+        };
+        admission
+            .view(world)
+            .granted_requests(&notes.cells, Some(newcomer))
+    })?)?;
+    for (handle, hop) in before {
+        if after.contains(&(handle, hop)) {
+            continue;
+        }
+        let (Some(existing), Some(existing_sequence)) =
+            (world.vehicle_state(handle), world.recorded_sequence(handle))
         else {
             continue;
         };
-        let Some(existing_profile) = world
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(existing.profile)
-        else {
+        super::tick::note_recheck_visit();
+        let distance = world.compiled_route(existing.route).and_then(|compiled| {
+            distance_to_occurrence_start(
+                &compiled.occurrence_segments,
+                &compiled.occurrence_offsets,
+                &compiled.segment_totals,
+                existing.route_edge_index as usize,
+                existing.progress_mm,
+                hop as usize + 1,
+            )
+        });
+        let Some(distance) = distance else {
             return Err(FreshAdmissionFailure::StopConstraint);
         };
-        let before_bad = projection_exceeds_emergency(
+        let lost = super::waiting::WaitingStopConstraint { distance, hop };
+        reject_induced_stop(world, existing, existing_sequence, lost, admission.delta_s)?;
+    }
+    Ok(())
+}
+
+/// 已有车因这次生成多出停车点 `induced`；由此新增超出紧急制动的急停时拒绝生成。
+fn reject_induced_stop(
+    world: &mut crate::kernel::state::WorldState,
+    existing: VehicleState,
+    existing_sequence: u32,
+    induced: super::waiting::WaitingStopConstraint,
+    delta_s: f32,
+) -> Result<(), FreshAdmissionFailure> {
+    let Some(before) = proved_motion(world.read_complete(|world| {
+        world
+            .read_view()
+            .placement_motion(existing, None, false, existing_sequence, None, &[])
+    })?)?
+    else {
+        return Ok(());
+    };
+    let Some(after) = proved_motion(world.read_complete(|world| {
+        world.read_view().placement_motion(
+            existing,
+            None,
+            false,
+            existing_sequence,
+            Some(induced),
+            &[],
+        )
+    })?)?
+    else {
+        return Ok(());
+    };
+    let Some(existing_profile) = world
+        .binding
+        .revision
+        .traffic()
+        .relations()
+        .vehicle_profile(existing.profile)
+    else {
+        return Err(FreshAdmissionFailure::StopConstraint);
+    };
+    let exceeds = |motion| {
+        projection_exceeds_emergency(
             existing.speed_mm_s,
-            before,
+            motion,
             existing_profile.emergency_decel(),
             delta_s,
-        );
-        let after_bad = projection_exceeds_emergency(
-            existing.speed_mm_s,
-            after,
-            existing_profile.emergency_decel(),
-            delta_s,
-        );
-        if !before_bad && after_bad {
-            return Err(FreshAdmissionFailure::StopConstraint);
-        }
+        )
+    };
+    if !exceeds(before) && exceeds(after) {
+        return Err(FreshAdmissionFailure::StopConstraint);
     }
     Ok(())
 }
@@ -3839,22 +4088,71 @@ impl crate::kernel::phase::StepReadView<'_> {
         address: crate::ConflictPassageAddress,
     ) -> Result<Option<ApproachFrontierCell>, ()> {
         let contenders = &self.derived.spawn_contenders;
-        let Some(eager) = contenders.cell_approach.get(cell).copied() else {
+        if cell >= contenders.cell_sources.heads.len() {
             return Ok(None);
-        };
-        if !contenders.lazy_cells {
-            return Ok(Some(eager));
         }
-        let frontier = self.contender_frontier.ok_or(())?;
-        let mut lazy = contenders.lazy().ok_or(())?.lock().map_err(|_| ())?;
-        if let Some(value) = lazy.get(cell) {
+        // 假定新车已经加入时结论可能不同，既不用也不写已提交状态的缓存。
+        let mut lazy = if contenders.lazy_cells && self.new_vehicle.is_none() {
+            Some(contenders.lazy().ok_or(())?.lock().map_err(|_| ())?)
+        } else {
+            None
+        };
+        if let Some(value) = lazy.as_ref().and_then(|lazy| lazy.get(cell)) {
             return Ok(Some(value));
         }
-        let mut value = eager;
-        self.merge_lazy_cell_sources(frontier, address, &mut value)?;
-        // 缓存失败只影响下一次读取要不要重算，这次结果照样可用。
-        let _ = lazy.remember(cell, value);
+        let mut value = ApproachFrontierCell::default();
+        for source in contenders.cell_sources.iter(cell) {
+            let state = self.vehicle_state(source.vehicle).ok_or(())?;
+            self.count_approach(
+                &mut value,
+                &state,
+                source.update_sequence,
+                source.estimate,
+                source.entry_mm,
+            )?;
+        }
+        if contenders.lazy_cells {
+            let frontier = self.contender_frontier.ok_or(())?;
+            self.merge_lazy_cell_sources(frontier, address, &mut value)?;
+        }
+        if let Some(lazy) = lazy.as_mut() {
+            // 缓存失败只影响下一次读取要不要重算，这次结果照样可用。
+            let _ = lazy.remember(cell, value);
+        }
         Ok(Some(value))
+    }
+
+    /// 把一辆来车计入格点；它被等候车辆挡住、越不过自己的 Gate 时不计入。
+    fn count_approach(
+        self,
+        value: &mut ApproachFrontierCell,
+        state: &VehicleState,
+        update_sequence: u32,
+        estimate: ApproachEstimate,
+        entry_mm: u32,
+    ) -> Result<(), ()> {
+        let mut counted = *value;
+        counted.insert_owner_reduced(state.handle, update_sequence, estimate);
+        // 留不下名次的来车不必再看它的前车链。
+        if counted == *value {
+            return Ok(());
+        }
+        if !self.committed.conflict_eligibility.is_empty() {
+            let horizon_ms = self.binding.policy_binding.horizon().ok_or(())?;
+            let max_accel = self
+                .binding
+                .revision
+                .traffic()
+                .relations()
+                .vehicle_profile(state.profile)
+                .ok_or(())?
+                .max_accel();
+            if entry_mm >= held_entry_mm(self, state.into(), max_accel, horizon_ms) {
+                return Ok(());
+            }
+        }
+        *value = counted;
+        Ok(())
     }
 
     /// 把求值集合外的来源车并入格点。每辆来源车的到达下界与 `contender_notes` 相同：
@@ -3933,8 +4231,7 @@ impl crate::kernel::phase::StepReadView<'_> {
             };
             #[cfg(any(test, feature = "placement-fixtures"))]
             LAZY_SOURCES.with(|cell| cell.set(cell.get().saturating_add(1)));
-            value.insert_owner_reduced(handle, update_sequence, estimate);
-            Ok(())
+            self.count_approach(value, &state, update_sequence, estimate, distance_mm)
         })
     }
 }

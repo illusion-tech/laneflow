@@ -24,6 +24,8 @@ pub(crate) mod execution;
 /// 代际感知的世界句柄（路线与车辆）。
 pub(crate) mod handle;
 pub(crate) mod handoff;
+/// 被等候车辆挡住、越不过自己 Gate 的来车。
+pub(crate) mod held_approach;
 /// 宿主输入命令的规范化记录（路线注册、车辆生成等）。
 pub(crate) mod input;
 pub(crate) mod motion_updates;

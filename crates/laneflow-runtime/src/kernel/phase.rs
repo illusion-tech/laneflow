@@ -17,6 +17,8 @@ pub(crate) struct StepReadView<'a> {
     /// 命令路径上的入口 frontier。准入候选名单按需求值格点时读它；步进内部的视图
     /// 不读名单格点，为 `None`。
     pub(crate) contender_frontier: Option<&'a crate::kernel::entry_frontier::FrontierMaintenance>,
+    /// 准入预检假定已在路上的新车；它会改变某些来车是否计入时才给出，其余视图为 `None`。
+    pub(crate) new_vehicle: Option<&'a crate::VehicleState>,
 }
 
 impl<'a> StepReadView<'a> {
@@ -121,6 +123,7 @@ impl StepWorkspace<'_> {
             committed: &self.committed,
             derived: &self.derived,
             contender_frontier: None,
+            new_vehicle: None,
         }
     }
 
@@ -152,6 +155,7 @@ impl CommittedStateMut<'_> {
             committed: self.committed,
             derived: self.derived,
             contender_frontier: None,
+            new_vehicle: None,
         }
     }
     /// 由该写视图派生、含工作区暂存的 Conflict 只读视图。
@@ -173,6 +177,7 @@ impl crate::kernel::state::WorldState {
             committed: &self.committed,
             derived: &self.derived,
             contender_frontier: Some(&self.workspace.frontier_maintenance),
+            new_vehicle: None,
         }
     }
 

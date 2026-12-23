@@ -1623,6 +1623,7 @@ mod tests {
                         committed: &world.state.committed,
                         derived: &world.state.derived,
                         contender_frontier: None,
+                        new_vehicle: None,
                     };
                     let view = MotionTaskView {
                         read,
