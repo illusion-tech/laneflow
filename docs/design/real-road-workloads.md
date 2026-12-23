@@ -7,7 +7,7 @@ revised_date = "2026-12-23"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/1830", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/1830", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
 related = ["design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-spatial-geometry", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way", "governance-dependency-security"]
 +++
 
@@ -824,8 +824,12 @@ Spatial contract 在本 ID 下解决。
 
 编制因此核对等候关系：等候的机动依赖它要让的来车，来车又依赖同一入口车道上所有会等候让行的机动。
 依赖成环时拒绝，并指明环上的机动。内部机动门离入口再远也不例外：第一辆车完全驶入路口后，后面的
-同向车辆仍会排队，总有一辆占着入口车道。这项核对排在最后，以它拒绝的转换不缺其他条件。运行时
-交付 §6.4.1 时，一并取消这项拒绝。
+同向车辆仍会排队，总有一辆占着入口车道。这项核对排在最后，以它拒绝的转换不缺其他条件。
+
+运行时交付 §6.4.1 时取消这项拒绝。依据是该节对循环等候的证明：这里核对的依赖只有提前间隙和
+同车道前车两种，正是它能解开的范围。取消前须用正式运行时重放固定来源中原先被拒的全部来源组，
+覆盖各适用车型、允许的最短与最长固定步长，以及静止和行驶中进入两种初态。仍会锁死的来源组
+继续拒绝，并先查明与证明不符的原因。
 
 停下的来车离冲突通行段足够远时，按提前间隙已经不必让它，这样的依赖不计入。被挡住的来车按车头
 停在入口车道末端计算，自己等候的来车按停在所绑定的门前计算；从静止起步，以适用车型中最大的加速度
