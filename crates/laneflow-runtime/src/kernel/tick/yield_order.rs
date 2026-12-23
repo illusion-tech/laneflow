@@ -1,15 +1,15 @@
 use super::kinematics::more_urgent;
 use super::{
-    AdmissionPreview, CandidateOverlay, ClaimRead, PlacementMotionError, StagedAcquire,
-    YieldAdmission, note_acquisition_replay, note_admission_scratch, note_body_reserve,
-    sort_ranked_contenders,
+    AdmissionPreview, CandidateOverlay, ClaimRead, NewcomerRequest, PlacementMotionError,
+    StagedAcquire, YieldAdmission, note_acquisition_replay, note_admission_scratch,
+    note_body_reserve, sort_ranked_contenders,
 };
 use crate::kernel::conflict::{
     ApproachEstimate, ConflictAcquireError, ConflictGapOutcome, ConflictLagReference,
     DownstreamInterval, check_gap, derive_downstream_claims_from_plan, intervals_conflict,
 };
 use crate::kernel::occupancy::LeaderQueryHorizon;
-use crate::kernel::state::ContenderRank;
+use crate::kernel::state::{ApproachNote, ContenderRank, ZoneContender};
 use crate::kernel::tables::{
     CompiledRoute, body_interval_slots, distance_to_occurrence_progress,
     for_each_occupancy_interval,
@@ -143,7 +143,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         compiled: &CompiledRoute,
         hop: u32,
         occurrence_index: usize,
-        incoming: &[(crate::ConflictPassageAddress, ApproachEstimate)],
+        incoming: &[ApproachNote],
     ) -> YieldAdmission {
         let Some(policy) = self.policy() else {
             return YieldAdmission::Unprovable;
@@ -193,15 +193,13 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 else {
                     return YieldAdmission::Unprovable;
                 };
-                let approach = incoming
-                    .iter()
-                    .fold(cached, |current, (candidate, estimate)| {
-                        if *candidate != address || *estimate == ApproachEstimate::Unprovable {
-                            current
-                        } else {
-                            more_urgent(current, *estimate)
-                        }
-                    });
+                let approach = incoming.iter().fold(cached, |current, note| {
+                    if note.address != address || note.estimate == ApproachEstimate::Unprovable {
+                        current
+                    } else {
+                        more_urgent(current, note.estimate)
+                    }
+                });
                 let lag = self
                     .conflict_read()
                     .lag_reference(address)
@@ -399,13 +397,61 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         rank: ContenderRank,
         overlay: CandidateOverlay<'_>,
     ) -> Result<StagedAcquire, AdmissionPreview> {
+        self.replay_acquisitions(Some(rank), None, overlay, |_, outcome| match outcome {
+            AdmissionPreview::Clear | AdmissionPreview::Stop(_) => Ok(()),
+            other => Err(other),
+        })
+    }
+
+    /// 本拍能占上路口的已有申请者及其入口。`newcomer` 是还没提交的新车自己的申请。
+    /// 算不清的申请者按占不上处理，与正式步进一致。
+    pub(crate) fn granted_requests(
+        self,
+        incoming: &[ApproachNote],
+        newcomer: Option<NewcomerRequest<'_>>,
+    ) -> Result<Vec<(crate::VehicleHandle, u32)>, PlacementMotionError> {
+        let mut granted = Vec::new();
+        let overlay = CandidateOverlay {
+            incoming,
+            obstacle: newcomer.map(|newcomer| newcomer.state),
+        };
+        self.replay_acquisitions(
+            None,
+            newcomer,
+            overlay,
+            |contender, outcome| match outcome {
+                AdmissionPreview::Clear => {
+                    granted
+                        .try_reserve(1)
+                        .map_err(|_| AdmissionPreview::Alloc)?;
+                    granted.push((contender.vehicle, contender.hop));
+                    Ok(())
+                }
+                AdmissionPreview::Alloc => Err(AdmissionPreview::Alloc),
+                AdmissionPreview::Stop(_) | AdmissionPreview::Unprovable => Ok(()),
+            },
+        )
+        .map_err(|_| PlacementMotionError::Alloc)?;
+        Ok(granted)
+    }
+
+    /// 按名次逐个求申请者能不能占上，占上的计入后面各车的判断。`before` 为空时求全部
+    /// 申请者。每个已有申请者的结果交给 `visit`，它返回错误时停止。
+    fn replay_acquisitions(
+        self,
+        before: Option<ContenderRank>,
+        newcomer: Option<NewcomerRequest<'_>>,
+        overlay: CandidateOverlay<'_>,
+        mut visit: impl FnMut(ZoneContender, AdmissionPreview) -> Result<(), AdmissionPreview>,
+    ) -> Result<StagedAcquire, AdmissionPreview> {
         note_acquisition_replay();
+        let newcomer_ranks = newcomer.map_or(&[][..], |newcomer| newcomer.ranks);
         let mut earlier = Vec::new();
         note_admission_scratch();
         let lists = self.derived.spawn_contenders.read_all_zones();
-        let contender_count = lists
-            .iter()
-            .fold(0usize, |count, list| count.saturating_add(list.len()));
+        let contender_count = lists.iter().fold(newcomer_ranks.len(), |count, list| {
+            count.saturating_add(list.len())
+        });
         if crate::kernel::placement::admission_reserve_denied(
             crate::kernel::placement::AdmissionReserve::Order,
         ) || earlier.try_reserve(contender_count).is_err()
@@ -414,10 +460,20 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }
         for (zone, list) in lists.iter().enumerate() {
             for contender in list {
-                if contender.rank.sorts_before(rank) {
+                if before.is_none_or(|rank| contender.rank.sorts_before(rank)) {
                     earlier.push((zone, *contender));
                 }
             }
+        }
+        for (zone, rank, hop) in newcomer_ranks {
+            earlier.push((
+                *zone,
+                ZoneContender {
+                    rank: *rank,
+                    vehicle: crate::kernel::held_approach::NEW_VEHICLE,
+                    hop: *hop,
+                },
+            ));
         }
         sort_ranked_contenders(&mut earlier)?;
         let mut staged = StagedAcquire {
@@ -440,10 +496,25 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 continue;
             }
             let (zone, contender) = group[0];
-            match self.earlier_request(contender, zone, &staged, overlay) {
-                AdmissionPreview::Clear => {}
-                AdmissionPreview::Stop(_) => continue,
-                other => return Err(other),
+            if let Some(newcomer) = newcomer
+                && contender.vehicle == crate::kernel::held_approach::NEW_VEHICLE
+            {
+                // 新车自己的结果在预检时已经算出，这里只让它占住该占的。
+                if newcomer.granted {
+                    for (group_zone, _) in group {
+                        push_staged(&mut staged.zones, *group_zone)?;
+                    }
+                    for interval in newcomer.claims {
+                        push_staged(&mut staged.intervals, (*interval, newcomer.gap_mm))?;
+                    }
+                }
+                continue;
+            }
+            let outcome = self.earlier_request(contender, zone, &staged, overlay);
+            let granted = matches!(outcome, AdmissionPreview::Clear);
+            visit(contender, outcome)?;
+            if !granted {
+                continue;
             }
             if staged.zones.try_reserve(group.len()).is_err() {
                 return Err(AdmissionPreview::Alloc);
@@ -781,4 +852,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         Ok(target > boundary)
     }
+}
+
+fn push_staged<T>(items: &mut Vec<T>, value: T) -> Result<(), AdmissionPreview> {
+    items.try_reserve(1).map_err(|_| AdmissionPreview::Alloc)?;
+    items.push(value);
+    Ok(())
 }

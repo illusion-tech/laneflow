@@ -6,6 +6,7 @@ use super::{
 #[cfg(any(test, feature = "placement-fixtures"))]
 use super::{EXCLUSION_CALLS, EXCLUSION_WORK};
 use crate::kernel::conflict::{ApproachEstimate, DownstreamInterval, intervals_conflict};
+use crate::kernel::state::ApproachNote;
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use crate::{ParkingBinding, VehicleState};
 use laneflow_static_network::BoundedDistance;
@@ -179,7 +180,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         candidate: &VehicleState,
         update_sequence: u32,
         first_hop: Option<u32>,
-        incoming: &[(crate::ConflictPassageAddress, ApproachEstimate)],
+        incoming: &[ApproachNote],
     ) -> Result<(Option<u32>, Vec<DownstreamInterval>), PlacementMotionError> {
         let blocked = match self.admission_stop(candidate, update_sequence, incoming) {
             AdmissionPreview::Clear => None,

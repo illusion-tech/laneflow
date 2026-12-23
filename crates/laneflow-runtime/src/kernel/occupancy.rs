@@ -545,6 +545,8 @@ pub(crate) struct OccupancyScratch {
     maneuver_upstream_sources: Vec<u32>,
     /// 当前路网和步长下的最大跟车窗。路网不变就复用，不在每辆新车上重扫限速。
     follower_bumper_mm: Option<u32>,
+    /// 一次前车链查询可能看到的最远距离，以及算出它的证明时窗。
+    chain_reach: Option<(u64, u32)>,
     /// 上游最短距离的代次。同一条边用下标读取，不在松弛时线性查找。
     upstream_generation: u32,
     upstream_seen: Vec<u32>,
@@ -581,6 +583,7 @@ impl OccupancyScratch {
             maneuver_upstream_offsets,
             maneuver_upstream_sources,
             follower_bumper_mm: _,
+            chain_reach: _,
             upstream_generation: _,
             upstream_seen,
             upstream_distance,
@@ -599,6 +602,16 @@ impl OccupancyScratch {
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.positions.capacity()
+    }
+
+    pub(crate) fn chain_reach_mm(&self, horizon_ms: u64) -> Option<u32> {
+        self.chain_reach
+            .filter(|(horizon, _)| *horizon == horizon_ms)
+            .map(|(_, reach_mm)| reach_mm)
+    }
+
+    pub(crate) fn remember_chain_reach_mm(&mut self, horizon_ms: u64, reach_mm: u32) {
+        self.chain_reach = Some((horizon_ms, reach_mm));
     }
 
     fn record_total(&self, bucket_count: usize) -> usize {
@@ -798,6 +811,7 @@ impl OccupancyIndex {
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
             follower_bumper_mm: None,
+            chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
@@ -820,6 +834,7 @@ impl OccupancyIndex {
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
             follower_bumper_mm: None,
+            chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
@@ -1445,6 +1460,19 @@ impl OccupancyIndex {
         for record in &records[from..to] {
             visit(record.vehicle, record.update_sequence);
         }
+    }
+
+    /// 一条边上车头不超过 `max_hi` 的最靠前一条记录。
+    pub(crate) fn last_record_up_to(
+        &self,
+        edge: LaneEdgeOrdinal,
+        max_hi: u32,
+    ) -> Option<(VehicleHandle, u32)> {
+        let records = self.bucket(edge)?.records;
+        let end = records.partition_point(|record| record.hi_mm <= max_hi);
+        records[..end]
+            .last()
+            .map(|record| (record.vehicle, record.update_sequence))
     }
 
     /// 按将要插入的边预留空位。只增长被插入的边，不移动其他边的记录。
@@ -4651,6 +4679,7 @@ pub(crate) mod tests {
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
             follower_bumper_mm: None,
+            chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),

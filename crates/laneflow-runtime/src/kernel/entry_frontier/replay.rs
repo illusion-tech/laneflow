@@ -2,11 +2,12 @@
 
 use super::{
     CachedCell, FrontierMaintenance, SignalHold, ZeroProof, accepted_source, address_wanted,
-    hold_stable_ms, insert_owner, raise_signal_bound, signal_hold, signal_wake_ticks,
-    vehicle_from_slot,
+    held_entry_mm, hold_stable_ms, insert_owner, raise_signal_bound, signal_hold,
+    signal_wake_ticks, vehicle_from_slot,
 };
 use crate::kernel::conflict::PreparedApproachEta;
 use crate::kernel::execution::ExecutionResources;
+use crate::kernel::held_approach::ChainVehicle;
 use crate::kernel::phase::{StepReadView, StepWorkspace};
 use crate::kernel::vehicle_store::{MotionPosition, MotionRead};
 use crate::{ApproachEstimate, ConflictPassageAddress, StepError, VehicleHandle, VehicleState};
@@ -543,6 +544,7 @@ fn compute(
                     row.input,
                     cells,
                     Some(wanted),
+                    || prepared.held_entry_mm(read, row.input),
                     |index, address, estimate| {
                         output[index] = estimate;
                         owners[index] = owner;
@@ -777,18 +779,26 @@ fn serial(
     horizon_ms: u64,
     wanted: Option<&[ConflictPassageAddress]>,
 ) -> Result<(), StepError> {
-    let prepared = PreparedReplay::new(step.read_view(), input, horizon_ms)?;
+    let read = step.read_view();
+    let prepared = PreparedReplay::new(read, input, horizon_ms)?;
+    let held_from_mm = prepared.held_entry_mm(read, input);
     let vehicle = input.vehicle;
     let mut conflict = step
         .committed
         .prepare_conflict(&mut step.derived, &mut step.workspace.conflict);
     let maintenance = &mut step.workspace.frontier_maintenance;
     let cells = &maintenance.slots[vehicle.index() as usize].cells;
-    prepared.walk(input, cells, wanted, |_, address, estimate| {
-        #[cfg(test)]
-        maintenance.insertions.push((address, vehicle, estimate));
-        insert_owner(&mut conflict, address, vehicle, input.sequence, estimate)
-    })
+    prepared.walk(
+        input,
+        cells,
+        wanted,
+        || held_from_mm,
+        |_, address, estimate| {
+            #[cfg(test)]
+            maintenance.insertions.push((address, vehicle, estimate));
+            insert_owner(&mut conflict, address, vehicle, input.sequence, estimate)
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -796,6 +806,7 @@ struct PreparedReplay {
     eta: Option<PreparedApproachEta>,
     hold: Option<SignalHold>,
     horizon_ms: u64,
+    max_accel: f32,
     emergency_decel: f32,
 }
 
@@ -823,8 +834,20 @@ impl PreparedReplay {
                 input.position,
             ),
             horizon_ms,
+            max_accel: profile.max_accel(),
             emergency_decel: profile.emergency_decel(),
         })
+    }
+
+    fn held_entry_mm(self, read: StepReadView<'_>, input: Input) -> u32 {
+        let vehicle = ChainVehicle {
+            handle: input.vehicle,
+            route: input.route,
+            profile: input.profile,
+            position: input.position,
+            speed_mm_s: input.speed_mm_s,
+        };
+        held_entry_mm(read, vehicle, self.max_accel, self.horizon_ms)
     }
 
     /// 本拍零贡献的车辆建立证明（设计 §4.1）。全部未越过的缓存项都越出时窗才
@@ -895,12 +918,16 @@ impl PreparedReplay {
         input: Input,
         cells: &[CachedCell],
         wanted: Option<&[ConflictPassageAddress]>,
+        held_from_mm: impl FnOnce() -> u32,
         mut emit: impl FnMut(usize, ConflictPassageAddress, ApproachEstimate) -> Result<(), StepError>,
     ) -> Result<(), StepError> {
         let traveled = input
             .position
             .progress_mm
             .saturating_sub(input.stored_progress);
+        // 被挡住的来车留到第一处会贡献的出现记录才判断。
+        let mut held_from_mm = Some(held_from_mm);
+        let mut held = u32::MAX;
         for (index, cell) in cells.iter().enumerate() {
             if traveled > cell.distance_mm {
                 continue;
@@ -925,6 +952,13 @@ impl PreparedReplay {
             }
             if wanted.is_some_and(|wanted| !address_wanted(wanted, cell.address)) {
                 continue;
+            }
+            if let Some(held_from_mm) = held_from_mm.take() {
+                held = held_from_mm();
+            }
+            // 出现记录按路线距离排列，后面的项同样不计入。
+            if remaining >= held {
+                break;
             }
             emit(index, cell.address, estimate)?;
         }
@@ -1093,10 +1127,16 @@ mod tests {
                             let mut actual = Vec::new();
                             PreparedReplay::new(read, input, horizon)
                                 .unwrap()
-                                .walk(input, &cells, wanted, |index, address, estimate| {
-                                    actual.push((index, address, estimate));
-                                    Ok(())
-                                })
+                                .walk(
+                                    input,
+                                    &cells,
+                                    wanted,
+                                    || u32::MAX,
+                                    |index, address, estimate| {
+                                        actual.push((index, address, estimate));
+                                        Ok(())
+                                    },
+                                )
                                 .unwrap();
                             assert_eq!(
                                 actual, expected,

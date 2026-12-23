@@ -81,6 +81,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             committed: &self.committed,
             derived: &self.derived,
             contender_frontier: None,
+            new_vehicle: None,
         };
         #[cfg(test)]
         drop(_preamble);

@@ -12,9 +12,8 @@ use super::{
     PlacementMotionError, ResourceBarrier, ResourceStopOverlay, ResourceStopSurface,
     WaitingPreviewEntry, YieldAdmission, leader_query_horizon, store_motion_payload,
 };
-use crate::kernel::conflict::ApproachEstimate;
 use crate::kernel::occupancy::LeaderQueryHorizon;
-use crate::kernel::state::{ContenderBuilt, ContenderRank};
+use crate::kernel::state::{ApproachNote, ContenderBuilt, ContenderRank};
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use crate::{StepError, VehicleState};
 use laneflow_static_contract::VehicleProfileOrdinal;
@@ -563,7 +562,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         leader_constraint_only: bool,
         update_sequence: u32,
         extra_stop: Option<crate::kernel::waiting::WaitingStopConstraint>,
-        incoming: &[(crate::ConflictPassageAddress, ApproachEstimate)],
+        incoming: &[ApproachNote],
     ) -> Result<PlacementMotion, PlacementMotionError> {
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
         let admission_stop = if leader_constraint_only {
@@ -624,7 +623,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         self,
         state: &VehicleState,
         candidate_sequence: u32,
-        incoming: &[(crate::ConflictPassageAddress, ApproachEstimate)],
+        incoming: &[ApproachNote],
     ) -> AdmissionPreview {
         #[cfg(any(test, feature = "placement-fixtures"))]
         if state.handle.index() == u32::MAX {
@@ -798,7 +797,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         compiled: &CompiledRoute,
         gate: ConflictHopGate,
         candidate_sequence: u32,
-        incoming: &[(crate::ConflictPassageAddress, ApproachEstimate)],
+        incoming: &[ApproachNote],
     ) -> AdmissionPreview {
         let ConflictHopGate {
             hop,

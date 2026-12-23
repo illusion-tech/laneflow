@@ -1087,6 +1087,7 @@ fn f4_consumption_three_branch_regression() {
                     committed: &step.committed,
                     derived: &step.derived,
                     contender_frontier: None,
+                    new_vehicle: None,
                 },
                 conflict: crate::kernel::conflict::ConflictRead::new(
                     &step.committed.conflict,

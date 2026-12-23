@@ -525,6 +525,56 @@ pub(crate) fn follower_safe_room_um(gap_mm: i64, min_gap_mm: u32, carry_um: u16)
     raw_um.saturating_sub(u64::from(MINIMUM_GAP_TOLERANCE_MM) * 1_000 + u64::from(carry_um))
 }
 
+/// 静止车辆的前车不动时，本拍位移和末速是否都为零。
+///
+/// 只看跟车约束：Gate、限速和路终等其他约束只会让车辆更难起步，但它们随时可能解除。
+/// 位移和末速都为零时状态不变，下一拍的结论也相同。
+pub(crate) fn rests_behind_leader(
+    profile: VehicleProfileView,
+    speed_limit_mm_s: u32,
+    gap_mm: i64,
+    carry_um: u16,
+    delta_s: f32,
+) -> bool {
+    let min_gap_mm = profile.min_gap_mm();
+    let room_mm = snapshot_leader_room_mm(gap_mm, min_gap_mm);
+    if room_mm == 0 {
+        return true;
+    }
+    // 查询窗之外的前车不参与本拍运动，后车照常起步。
+    if super::leader_query_horizon(0, profile, delta_s)
+        .is_none_or(|horizon| gap_mm > i64::from(horizon.bumper_gap_mm))
+    {
+        return false;
+    }
+    let proposal = iidm_step(&laneflow_motion_kernel::ProposalInput {
+        speed_m_s: 0.0,
+        desired_m_s: si_speed(profile.desired_speed_mm_s().min(speed_limit_mm_s)),
+        leader_m: leader_gap_m(Some(gap_mm)),
+        leader_speed_m_s: 0.0,
+        min_gap_m: si_meters(min_gap_mm),
+        time_headway: profile.time_headway(),
+        max_accel: profile.max_accel(),
+        comfort_decel: profile.comfort_decel(),
+        emergency_decel: profile.emergency_decel(),
+        delta_s,
+    });
+    let Some((_, proposed_m_s)) = proposal else {
+        return false;
+    };
+    let room_m = safe_room_meters(follower_safe_room_um(gap_mm, min_gap_mm, carry_um));
+    let next_m_s = proposed_m_s
+        .min(laneflow_motion_kernel::safe_speed(
+            0.0,
+            profile.emergency_decel(),
+            delta_s,
+            room_m,
+        ))
+        .max(0.0);
+    let travel_m = (next_m_s * 0.5 * delta_s).min(si_meters(room_mm));
+    quantize_mm(true, next_m_s) == Some(0) && quantize_um(true, travel_m) == Some(0)
+}
+
 /// vehicle-following §10.2 跟车可行：按已提交速度与档位的精确值比较停车界。
 pub(crate) fn follower_feasible(speed_mm_s: u32, emergency: f32, room_um: u64) -> bool {
     emergency.is_finite()

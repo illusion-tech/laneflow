@@ -325,6 +325,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 committed: &self.committed,
                 derived: &self.derived,
                 contender_frontier: None,
+                new_vehicle: None,
             },
             conflict: crate::kernel::conflict::ConflictRead::new(
                 &self.committed.conflict,
@@ -734,6 +735,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 committed: &self.committed,
                 derived: &self.derived,
                 contender_frontier: None,
+                new_vehicle: None,
             },
             conflict: crate::kernel::conflict::ConflictRead::new(
                 &self.committed.conflict,
@@ -877,6 +879,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 committed: &self.committed,
                 derived: &self.derived,
                 contender_frontier: None,
+                new_vehicle: None,
             },
             conflict: crate::kernel::conflict::ConflictRead::new(
                 &self.committed.conflict,
