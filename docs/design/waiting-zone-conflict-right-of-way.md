@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-waiting-zone-conflict-right-of-way"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-23"
 summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512"]
-related = ["adr-0019", "design-parking-system", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838"]
+related = ["adr-0019", "design-parking-system", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
 +++
 
 # WaitingZone、ConflictZone 与通行权分层
@@ -19,7 +19,8 @@ related = ["adr-0019", "design-parking-system", "design-signal-system", "design-
 本文定义等待区与正式冲突仲裁的联合架构；§8 包含停止目标的输入时序。
 
 交付边界： WaitingZone 本地动态 authority 属于 #282；§6 的联合算法由 #235 接受，
-#284 已交付 policy、downstream/Conflict 组合仲裁、持久化、修订迁移与生产 fixed tick
+#284 已交付 policy、downstream/Conflict 组合仲裁、持久化、修订迁移与生产 fixed tick。
+§6.4.1 由 #1838 接受，运行时尚未交付；交付前，被等候车辆挡住的来车仍照常计入。
 
 关联文档：
 
@@ -479,6 +480,51 @@ candidate 查询 `valueExcluding(subject)`：first owner 不是 subject 时取 f
 时取 second；两者均无才是 `OutsideHorizon`。因此 looping/repeated Route 的 subject 自己
 不会阻塞自己，其他 vehicle 仍保留；retained cells 不随动态 Route 数复制。
 
+#### 6.4.1 被等候车辆挡住的来车（#1838）
+
+等候让行的车辆会挡住同车道的后车。后车若仍按随时可能到来计入，对向车辆等它，它等前车，
+前车又等对向车辆，三方都不能放行。因此，能证明越不过 Gate 的来车不向该 Gate 之后的
+cell 贡献接近记录。
+
+**等候车辆**是拍初已在某个 Gate occurrence 上有 `firstEligibleTick` 的 Active 车辆：
+它在此前的 tick 已经申请，至今没有越过这道 Gate。
+
+**最远位置**。从来车 `v` 起，沿各车自己的路线逐辆取前车，直到第一辆等候车辆。前车按
+`vehicle-following.md` §6.2 取最近的 Active 车辆，不受跟车前视与
+`bumper_gap_horizon` 限制。假定等候车辆至多前进到它的 Gate，后面各车依次至多前进到
+前车车尾之后一个自身 `minGap` 处，已经更近的保持原位，由此得到 `v` 车头的最远位置。
+出现下列任一情况时，`v` 没有最远位置：
+
+- 链上没有等候车辆，或前车关系成环；
+- 某辆前车前进到其最远位置之前，按同一取法已不再是后车的前车，例如车尾离开了后车的
+  路线；
+- 所需的路线、距离或车辆参数无法确定。
+
+**不计入的条件**。对 `v` 的每个冲突出现记录，同时满足以下各项时不贡献，与 ETA 的类别
+无关：
+
+1. `v` 没有冲突 reservation；
+2. `v` 有最远位置，且不越过绑定该出现记录的 Gate；
+3. `v` 以紧急减速度能停在这道 Gate 前，判据与 `traffic-runtime-near-gate-frontier.md`
+   §5 的红灯判据相同。
+
+`v` 自身是等候车辆时，同样只看它的前车；前方没有等候车辆就照常计入，因此队首之间仍按
+优先关系让行。不计入先于车辆内归约和 top-two 归约，否则被挡住的来车会占去名额，遮住
+仍会到来的车辆。
+
+判断只读拍初已提交状态，每拍重新进行，不新增持久状态，不进快照与摘要；结果与遍历顺序、
+worker 数无关。
+
+**安全性**。cell 的独占仍由 reservation 与组合 ledger 保证，本节只改变提前间隙计入哪些
+来车。等候车辆没有离开时，`v` 越不过自己的 Gate。等候车辆在同一 tick 获准时，`v` 本拍
+仍按拍初的前车位置跟车，拍末能以紧急减速度停在最远位置之前（`vehicle-following.md`
+§10.2）；下一 tick 起，已放行车辆持有的资源对 `v` 是已知持续阻塞，`v` 停在 Gate 前。
+`v` 至多多等到该车清空。
+
+**适用范围**。policy 已拒绝成环的严格优先关系，所以只由提前间隙和同车道阻挡构成的循环
+等候，至少有一处来车排在等候车辆后面，本节使它不再计入。出口排满造成的回堵不属于这种
+循环。前车因红灯、停车入口等原因停下，链上又没有等候车辆时，来车照常计入。
+
 ### 6.5 gap acceptance
 
 对 subject coverage 的每个 exact cell 按 compiled target-cell range 求值：
@@ -495,11 +541,11 @@ candidate 查询 `valueExcluding(subject)`：first owner 不是 subject 时取 f
 4. coverage 全部 cells 通过，才允许进入组合 resource acquisition。
 
 `fixedDeltaTimeMs` 覆盖 subject 可能在本 interval 末尾才 crossing 的最坏时点。
-stationary foe 只要 max acceleration 为正仍产生 finite earliest ETA；不能因当前红灯、
-leader 或 ParkingStop 推断未来不动。clear 发生在 `[T,T+D)` 时，`lastClearTimeMs` 记录
-post-step `T+D`；下一 tick elapsed 从 0 开始。future timestamp、状态不一致或非法 finite
-input 是 step error，lead equality、任一 gap 不足与 `Unprovable` 是 normal no-grant；
-lag equality 通过该项检查。
+stationary foe 只要 max acceleration 为正仍产生 finite earliest ETA；除 §6.4.1 能证明
+越不过 Gate 的来车外，不能因当前红灯、leader 或 ParkingStop 推断未来不动。clear 发生在
+`[T,T+D)` 时，`lastClearTimeMs` 记录 post-step `T+D`；下一 tick elapsed 从 0 开始。
+future timestamp、状态不一致或非法 finite input 是 step error，lead equality、任一 gap
+不足与 `Unprovable` 是 normal no-grant；lag equality 通过该项检查。
 
 #284 实施合同对跨修订新 cell 补充保守初始化：只有真正无既往运行历史的新世界可以
 直接使用无历史；切换新增或无法证明语义连续的无 occupant/reservation cell，以最终
@@ -1224,6 +1270,21 @@ prevention；这些由 #284 的完整合同覆盖。
 需求与成员硬边界、腾让义务对生命周期命令的约束、同链 claim 重叠、多持有者 occupancy
 与逐车释放、capture/restore/cutover 共用的预约区间有效性，以及 §6.11 验收项。
 实现同时接入预约终点、迁移日志和联合版本切换；交付矩阵见路权实施合同 §8。
+
+### #1838
+
+实现 §6.4.1，并让全量重走、缓存复用和新生成准入得到相同结论。必须覆盖：
+
+- 两侧左转与直行共用入口车道的四车情形、前车与后车去向不同的三车情形，以及每侧多辆
+  左转车排队的情形，车辆都能走完；
+- 等候处在停止线和在路口内两种位置；来车静止与仍在驶近两种状态；
+- 仍须计入的对照：前车正在行驶且链上没有等候车辆、前车因红灯停下、前车车尾会离开来车
+  路线、最远位置越过 Gate、来车停不住、来车持有 reservation；
+- 队首之间仍按优先关系让行；被挡住的来车不占 top-two 名额；
+- 等候车辆与让行车辆在同一 tick 获准时，来车停在 Gate 前，减速度不超过紧急减速度；
+- 不同 worker 数、快照恢复前后结果相同，并报告 10k/100k 的单步耗时。
+
+转换器对让行死锁的拒绝见 `real-road-workloads.md`，由同一任务取消。
 
 ### 共同不变量
 

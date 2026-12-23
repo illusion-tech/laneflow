@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-traffic-runtime-near-gate-frontier"
 kind = "design"
 status = "accepted"
-revised_date = "2026-10-15"
+revised_date = "2026-12-23"
 summary = "定义近门车辆集合、入口更新与休眠。"
 scope = "TrafficWorld 冲突接近记录的维护，以及红灯门前的到达下界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/740", "https://github.com/illusion-tech/laneflow/issues/946"]
-related = ["adr-0021", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-phase-protocol", "design-traffic-runtime-right-of-way-policy"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/740", "https://github.com/illusion-tech/laneflow/issues/946", "https://github.com/illusion-tech/laneflow/issues/1838"]
+related = ["adr-0021", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-phase-protocol", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 近门车辆的入口 frontier
@@ -134,6 +134,13 @@ v * dt + 0.5 * (a * 1000) * dt^2 + 2 mm
 
 入口比红灯门更近的冲突，包括资源占用那种更近的入口，保持运动下界。这不把占用改写成放行。
 
+### 5.1 被等候车辆挡住的来车
+
+[组合仲裁][waiting-conflict] §6.4.1 规定哪些来车不贡献接近记录，运行时尚未交付。交付时：
+
+- 整段重走与缓存复用使用同一判断，在插入 cell 之前进行；
+- 结论取决于前车，不写入槽位缓存，也不作为第 4.1 节零贡献证明的依据。证明只按本车的到达下界建立，不计入只会减少贡献，已有证明继续成立。
+
 ## 6. 明确不做
 
 不关闭性能认证父任务，不改 10k / 2 ms 与 100k / 16 ms 的预算，也不把研究测量里的绝对毫秒数写成新产品记录。
@@ -165,5 +172,6 @@ v * dt + 0.5 * (a * 1000) * dt^2 + 2 mm
 [conflict-occurrence]: traffic-runtime-conflict-occurrence.md
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
 [right-of-way]: traffic-runtime-right-of-way-policy.md
+[waiting-conflict]: waiting-zone-conflict-right-of-way.md
 [signal-system]: signal-system.md
 [adr-0021]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
