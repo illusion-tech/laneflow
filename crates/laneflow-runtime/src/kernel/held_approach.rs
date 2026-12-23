@@ -4,7 +4,7 @@
 //! 固定步进与新车准入共用本模块；结论只由已提交状态决定，每次现算，不保存。
 
 use laneflow_static_contract::{LaneEdgeOrdinal, MAX_VEHICLE_LENGTH_MM};
-use laneflow_static_network::BoundedDistance;
+use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
 use super::occupancy::{LeaderContact, LeaderQueryHorizon};
 use super::phase::StepReadView;
@@ -42,6 +42,8 @@ impl ChainVehicle {
 
 /// 前车链从来车到当前车辆的归约：当前车辆还能前进 `m` 毫米时，来车最多还能前进
 /// `max(floor, m + shift)` 毫米；`m` 达到 `cap` 时链上某辆车已不再挡住它的后车。
+///
+/// `shift` 不为负：间距不足 `minGap` 时也按不小于前车的前进距离计算（§6.4.1）。
 #[derive(Clone, Copy)]
 struct Span {
     floor: i64,
@@ -198,8 +200,12 @@ pub(crate) fn farthest(
     loop {
         let profile = traffic.relations().vehicle_profile(current.profile)?;
         let min_gap_mm = i64::from(profile.min_gap_mm());
-        let slack = moving.map_or(0, |span| span.shift.saturating_neg().max(0));
-        let window = limit_mm.saturating_add(slack).saturating_add(min_gap_mm);
+        // 更远的前车使本车的最远前进距离超过 `limit_mm`，本车后面的车也一样。
+        let mut window = limit_mm.saturating_add(min_gap_mm);
+        if resting.is_some() {
+            // 停稳要看完运动内核会考虑的前车，余量不受 `limit_mm` 限制。
+            window = window.max(rest_window_mm(profile, delta_s)?);
+        }
         let contact = nearest_leader(read, compiled, &current, window)?;
         let leader = if contact.vehicle == NEW_VEHICLE {
             ChainVehicle::from(read.new_vehicle?)
@@ -223,7 +229,7 @@ pub(crate) fn farthest(
 
         moving = moving.and_then(|span| {
             let floor = (link.rear_mm - min_gap_mm).max(0);
-            let shift = link.true_rear_mm - min_gap_mm;
+            let shift = (link.true_rear_mm - min_gap_mm).max(0);
             let cap = span
                 .cap
                 .saturating_sub(shift)
@@ -261,7 +267,8 @@ pub(crate) fn farthest(
         resting = resting.filter(|farthest| farthest.travel_mm <= limit_mm);
 
         if waits_at_gate(read, &leader) {
-            // 资格只在车头停在 Gate 线上时有效，等候车辆自己不能再前进。
+            // 资格只在车头恰在 Gate 线上时有效（`conflict_eligibility_position_valid`），
+            // 等候车辆到它的 Gate 的距离总是 0。
             return resting.or(moving.map(|span| Farthest {
                 travel_mm: span.at(0),
                 at_rest: false,
@@ -279,6 +286,12 @@ pub(crate) fn farthest(
             steps = 0;
         }
     }
+}
+
+/// 静止车辆本拍会考虑多远以内的前车。
+pub(crate) fn rest_window_mm(profile: VehicleProfileView, delta_s: f32) -> Option<i64> {
+    super::tick::leader_query_horizon(0, profile, delta_s)
+        .map(|horizon| i64::from(horizon.bumper_gap_mm))
 }
 
 /// 准入预检里还没有提交的新车。

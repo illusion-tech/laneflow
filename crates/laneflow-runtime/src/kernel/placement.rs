@@ -729,7 +729,7 @@ impl crate::kernel::state::WorldState {
         .unwrap_or(0);
         self.derived.spawn_contenders.best.clear();
         self.derived.spawn_contenders.cell_sources.heads.clear();
-        self.derived.spawn_contenders.cell_sources.nodes.clear();
+        self.derived.spawn_contenders.cell_sources.clear_nodes();
         self.derived.spawn_contenders.waiting_entrants.clear();
         self.derived.spawn_contenders.owners.clear();
         self.derived.spawn_contenders.lazy_cells = false;
@@ -894,7 +894,7 @@ impl crate::kernel::state::WorldState {
         }
         self.derived.spawn_contenders.best.clear();
         self.derived.spawn_contenders.cell_sources.heads.clear();
-        self.derived.spawn_contenders.cell_sources.nodes.clear();
+        self.derived.spawn_contenders.cell_sources.clear_nodes();
         if self.derived.spawn_contenders.waiting_entrants.len() > waiting_count {
             self.derived
                 .spawn_contenders
@@ -997,7 +997,7 @@ impl crate::kernel::state::WorldState {
                 *head = NO_LINK;
             }
         }
-        contenders.cell_sources.nodes.clear();
+        contenders.cell_sources.clear_nodes();
         #[cfg(any(test, feature = "placement-fixtures"))]
         {
             TOUCHED_CLEARS.with(|cell| cell.set(cell.get().saturating_add(1)));
@@ -2734,8 +2734,10 @@ impl crate::kernel::state::WorldState {
 
     /// 新车加入前后，有没有来车由计入变为不计入，或由不计入变为计入。
     ///
-    /// 从新车的直接后车起逐辆比较最远位置，相同时它后面的车不受影响，不再往后找。
-    fn changes_approaches(
+    /// 从新车的直接后车起逐辆比较最远位置，相同时它后面的车不受影响，不再往后找。加入
+    /// 前后都没有最远位置也算相同：最远前进距离沿车队向后不减（§6.4.1），前一辆因距离
+    /// 超出查询范围而没有结论时，它后面的车也没有。
+    pub(super) fn changes_approaches(
         &mut self,
         candidate: &VehicleState,
     ) -> Result<bool, FreshAdmissionFailure> {
@@ -2783,7 +2785,7 @@ impl crate::kernel::state::WorldState {
     }
 
     /// 一次前车链查询最远能看到哪里：任一车型在证明时窗内的可达距离，加上车尾和
-    /// 最小间距可能多占的长度。
+    /// 最小间距可能多占的长度，并且不小于停稳判定要看的范围。
     fn chain_reach_mm(&mut self, horizon_ms: u64) -> u32 {
         if let Some(reach) = self.workspace.occupancy_scratch.chain_reach_mm(horizon_ms) {
             return reach;
@@ -2798,6 +2800,7 @@ impl crate::kernel::state::WorldState {
         let profiles = traffic
             .entity_counts()
             .count(laneflow_static_contract::EntityKind::VehicleProfile);
+        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
         let (mut travel, mut body) = (0f64, 0u32);
         for raw in 0..profiles {
             if let Some(profile) = traffic
@@ -2805,7 +2808,12 @@ impl crate::kernel::state::WorldState {
                 .vehicle_profile(VehicleProfileOrdinal::from_raw(raw))
             {
                 travel = travel.max(horizon_reach_mm(speed, profile.max_accel(), horizon_ms));
-                body = body.max(profile.length_mm().saturating_add(profile.min_gap_mm()));
+                let rest = held_approach::rest_window_mm(profile, delta_s)
+                    .and_then(|window| u32::try_from(window).ok())
+                    .unwrap_or(0);
+                body = body
+                    .max(profile.length_mm().saturating_add(profile.min_gap_mm()))
+                    .max(rest);
             }
         }
         // 浮点转整数在超出范围时取边界值。
@@ -2844,7 +2852,8 @@ impl crate::kernel::state::WorldState {
                     found,
                 )?;
             }
-            let last = occupancy.last_record_up_to(window.edge, window.rear_mm);
+            // 前车自己的车身也有记录，不能把它当成后车而停止向上游找。
+            let last = occupancy.last_record_up_to(window.edge, window.rear_mm, leader.handle);
             let Some((vehicle, sequence)) = last else {
                 return Ok(false);
             };
@@ -3921,7 +3930,7 @@ fn reject_existing_hard_stop(
     };
     let before =
         outcome(world.read_complete(|world| world.read_view().granted_requests(&[], None))?)?;
-    let after = outcome(world.read_complete(|world| {
+    let mut after = outcome(world.read_complete(|world| {
         let newcomer = NewcomerRequest {
             state: candidate,
             ranks: &notes.ranks,
@@ -3935,8 +3944,13 @@ fn reject_existing_hard_stop(
             .view(world)
             .granted_requests(&notes.cells, Some(newcomer))
     })?)?;
+    let key = |&(handle, hop): &(VehicleHandle, u32)| (handle.index(), handle.generation(), hop);
+    after.sort_unstable_by_key(key);
     for (handle, hop) in before {
-        if after.contains(&(handle, hop)) {
+        if after
+            .binary_search_by_key(&key(&(handle, hop)), key)
+            .is_ok()
+        {
             continue;
         }
         let (Some(existing), Some(existing_sequence)) =

@@ -415,14 +415,32 @@ pub(crate) struct CellSource {
 }
 
 /// 各冲突格点的来车，每个格点一条单向链。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct CellSources {
     /// 按格点下标的链头；没有来车时是 [`NO_LINK`]。
     pub(crate) heads: Vec<u32>,
     pub(crate) nodes: Vec<CellSource>,
+    /// 已摘下、可以再用的项，也连成一条单向链。
+    free: u32,
+}
+
+impl Default for CellSources {
+    fn default() -> Self {
+        Self {
+            heads: Vec::new(),
+            nodes: Vec::new(),
+            free: NO_LINK,
+        }
+    }
 }
 
 impl CellSources {
+    /// 清空全部来车，保留容量。调用方另行清空或重置链头。
+    pub(crate) fn clear_nodes(&mut self) {
+        self.nodes.clear();
+        self.free = NO_LINK;
+    }
+
     pub(crate) fn occupied(&self, cell: usize) -> bool {
         self.heads.get(cell).is_some_and(|head| *head != NO_LINK)
     }
@@ -439,23 +457,32 @@ impl CellSources {
         let Some(head) = self.heads.get_mut(cell) else {
             return false;
         };
-        let Some(index) = u32::try_from(self.nodes.len())
-            .ok()
-            .filter(|index| *index != NO_LINK)
-        else {
-            return false;
+        let reused = self.nodes.get(self.free as usize).map(|node| node.next);
+        let index = if reused.is_some() {
+            self.free
+        } else {
+            u32::try_from(self.nodes.len()).unwrap_or(NO_LINK)
         };
-        self.nodes.push(CellSource {
+        if index == NO_LINK {
+            return false;
+        }
+        let source = CellSource {
             vehicle,
             update_sequence,
             entry_mm,
             estimate,
             next: std::mem::replace(head, index),
-        });
+        };
+        if let Some(free) = reused {
+            self.nodes[index as usize] = source;
+            self.free = free;
+        } else {
+            self.nodes.push(source);
+        }
         true
     }
 
-    /// 摘掉一辆车在这个格点上的全部到达。摘下的项留到名单重建时一起清空。
+    /// 摘掉一辆车在这个格点上的全部到达。摘下的项留给之后的 `push` 使用。
     pub(crate) fn remove(&mut self, cell: usize, vehicle: VehicleHandle) {
         let Some(head) = self.heads.get_mut(cell) else {
             return;
@@ -464,10 +491,13 @@ impl CellSources {
         while let Some(source) = self.nodes.get(current as usize).copied() {
             if source.vehicle != vehicle {
                 previous = current;
-            } else if previous == NO_LINK {
-                *head = source.next;
             } else {
-                self.nodes[previous as usize].next = source.next;
+                if previous == NO_LINK {
+                    *head = source.next;
+                } else {
+                    self.nodes[previous as usize].next = source.next;
+                }
+                self.nodes[current as usize].next = std::mem::replace(&mut self.free, current);
             }
             current = source.next;
         }
@@ -480,6 +510,59 @@ impl CellSources {
             current = source.next;
             Some(source)
         })
+    }
+}
+
+#[cfg(test)]
+mod cell_sources_tests {
+    use super::*;
+
+    #[test]
+    fn removed_nodes_are_reused() {
+        let car = |index| VehicleHandle::new(index, 0);
+        let mut sources = CellSources {
+            heads: vec![NO_LINK; 2],
+            ..CellSources::default()
+        };
+        let add = |sources: &mut CellSources, cell, index| {
+            assert!(sources.push(
+                cell,
+                car(index),
+                index,
+                index,
+                ApproachEstimate::OutsideHorizon
+            ));
+        };
+        let owners = |sources: &CellSources, cell| {
+            let mut owners: Vec<_> = sources
+                .iter(cell)
+                .map(|source| source.vehicle.index())
+                .collect();
+            owners.sort_unstable();
+            owners
+        };
+        for index in 0..4 {
+            add(&mut sources, 0, index);
+            add(&mut sources, 0, index);
+            add(&mut sources, 1, index);
+        }
+        assert_eq!(sources.nodes.len(), 12);
+        for _ in 0..100 {
+            for index in 0..4 {
+                sources.remove(0, car(index));
+                sources.remove(1, car(index));
+                add(&mut sources, 1, index);
+                add(&mut sources, 0, index);
+                add(&mut sources, 0, index);
+            }
+        }
+        assert_eq!(sources.nodes.len(), 12);
+        assert_eq!(owners(&sources, 0), [0, 0, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(owners(&sources, 1), [0, 1, 2, 3]);
+        sources.heads.fill(NO_LINK);
+        sources.clear_nodes();
+        add(&mut sources, 1, 7);
+        assert_eq!((sources.nodes.len(), owners(&sources, 1)), (1, vec![7]));
     }
 }
 

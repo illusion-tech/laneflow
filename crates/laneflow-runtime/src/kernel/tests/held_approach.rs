@@ -89,6 +89,9 @@ enum Layout {
     MutualHeads,
     /// 在停止线等候；东侧直行与北侧左转共用的出口通向下一道 Gate，在那里让北侧直行。
     ExitQueue,
+    /// 提前间隙只有 1 s，冲突区都紧接在 Gate 之后。路口内的等候处容得下长队，出口也通向
+    /// 下一道 Gate。北侧直行在停止线让南侧左转，南侧左转在等候处让北侧直行。
+    ShortGap,
 }
 
 impl Layout {
@@ -98,6 +101,7 @@ impl Layout {
             Self::AtStop | Self::MutualHeads | Self::ExitQueue => 0,
             Self::Inside => 6_000,
             Self::Deep => 17_500,
+            Self::ShortGap => 100_000,
         }
     }
 
@@ -165,7 +169,8 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
         )
         .unwrap()
     };
-    let queue = layout == Layout::ExitQueue;
+    let short = layout == Layout::ShortGap;
+    let queue = short || layout == Layout::ExitQueue;
     let mut roads = vec![
         ("s-in", -stop, 0.0),
         ("n-in", -stop, 0.0),
@@ -226,12 +231,18 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
         paths.push(path("far-path", &["n-left-out", "far", "far-out"], &[0]));
     }
     // 左转在路口内等候时，冲突段落在等候处之后的那一段上。
-    let turning = if inside {
+    let turning = if short {
+        ((2, 0.1), (2, 0.2))
+    } else if inside {
         ((2, 2.0), (2, 6.0))
     } else {
         ((1, 4.0), (1, 6.0))
     };
-    let crossing = ((1, 8.0), (1, 12.0));
+    let crossing = if short {
+        ((1, 0.1), (1, 0.2))
+    } else {
+        ((1, 8.0), (1, 12.0))
+    };
     let mut streams = vec![
         stream(
             "s-left-a",
@@ -253,14 +264,22 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
             "e-thru-a",
             "e-thru-path",
             "east-zone",
-            ((1, 2.0), (1, 6.0)),
+            if short {
+                ((1, 0.1), (1, 0.2))
+            } else {
+                ((1, 2.0), (1, 6.0))
+            },
             &[],
         ),
         stream(
             "e-thru-b",
             "e-thru-path",
             "east-zone",
-            ((1, 2.4), (1, 16.5)),
+            if short {
+                ((1, 0.12), (1, 0.22))
+            } else {
+                ((1, 2.4), (1, 16.5))
+            },
             &[],
         ),
     ];
@@ -292,8 +311,28 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
             "n-thru-b",
             "n-thru-path",
             "far-zone",
-            ((1, 13.0), (1, 16.0)),
+            if short {
+                ((1, 0.5), (1, 0.6))
+            } else {
+                ((1, 13.0), (1, 16.0))
+            },
             &[],
+        ));
+    }
+    if short {
+        streams.push(stream(
+            "s-left-p",
+            "s-left-path",
+            "pocket-zone",
+            ((1, 0.1), (1, 0.2)),
+            &[],
+        ));
+        streams.push(stream(
+            "n-thru-p",
+            "n-thru-path",
+            "pocket-zone",
+            ((1, 0.3), (1, 0.4)),
+            &["s-left-p"],
         ));
     }
     if layout == Layout::Deep {
@@ -475,7 +514,14 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
                 .with_source("repository:runtime-fixture-1")
                 .unwrap(),
             vec![],
-            vec![lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", 8_000, 500, 0).unwrap()],
+            vec![
+                if short {
+                    lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", 1_000, 0, 0)
+                } else {
+                    lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", 8_000, 500, 0)
+                }
+                .unwrap(),
+            ],
             streams
                 .iter()
                 .map(|stream| {
@@ -664,6 +710,7 @@ fn route_edges(layout: Layout, route: &str) -> Vec<&'static str> {
         "n-right" => vec!["n-in", "n-right", "n-right-out"],
         "e-thru" => vec!["e-in", "e-thru", "n-left-out"],
         "e-far" => vec!["e-in", "e-thru", "n-left-out", "far", "far-out"],
+        "n-far" => vec!["n-in", "n-pocket", "n-left", "n-left-out", "far", "far-out"],
         other => panic!("unknown route {other}"),
     }
 }
@@ -796,6 +843,27 @@ impl Scene {
             .vehicle_state(self.cars[car].vehicle)
             .unwrap();
         held_entry_mm(self.world.state.read_view(), (&state).into(), 1e9)
+    }
+
+    /// 与正式运行相同，只看证明时窗内能到达的出现记录。
+    fn held_within_horizon(&mut self, car: usize) -> bool {
+        self.world.state.ensure_current_occupancy().unwrap();
+        let read = self.world.state.read_view();
+        let state = read.vehicle_state(self.cars[car].vehicle).unwrap();
+        let profile = read
+            .binding
+            .revision
+            .traffic()
+            .relations()
+            .vehicle_profile(state.profile)
+            .unwrap();
+        let horizon_ms = read.frontier_proof_horizon_ms().unwrap();
+        crate::kernel::entry_frontier::held_entry_mm(
+            read,
+            (&state).into(),
+            profile.max_accel(),
+            horizon_ms,
+        ) != u32::MAX
     }
 
     fn held(&mut self, car: usize) -> bool {
@@ -1049,6 +1117,82 @@ fn a_vehicle_that_keeps_its_reservation_stays_counted() {
     let read = scene.world.state.read_view();
     assert!(farthest(read, (&state).into(), 1_000_000).is_some_and(|farthest| farthest.at_rest));
     assert!(!scene.held(0));
+}
+
+/// 南侧左转排队，从路口内的等候处一直排到停止线后面，队尾停在停止线上，它与前车的净距
+/// 比最小间距多 `margin_mm`。北侧直行让南侧左转，南侧队首又让北侧直行。
+fn queue_from_the_pocket_to_the_stop_line(margin_mm: u32) -> Vec<Car> {
+    let mut cars: Vec<Car> = vec![("s-left", STOP_MM, 0), ("n-thru", STOP_MM, 0)];
+    cars.push(("s-left", STOP_MM + MIN_GAP_MM + margin_mm + CAR_MM, 0));
+    let head = Layout::ShortGap.wait_mm();
+    cars.extend((0..17).map(|at| ("s-left", head - at * 5_500, 0)));
+    cars
+}
+
+#[test]
+fn a_vehicle_at_rest_is_left_out_whatever_margin_remains_and_however_short_the_horizon() {
+    // 步长 100 ms 时，2 mm 余量已经够起步。
+    for (delta_ms, margin_mm, held) in [
+        (4, 0, true),
+        (4, 1, true),
+        (4, 2, true),
+        (4, 500, false),
+        (100, 0, true),
+        (100, 1, true),
+        (100, 2, false),
+        (100, 500, false),
+    ] {
+        let cars = queue_from_the_pocket_to_the_stop_line(margin_mm);
+        let mut scene = Scene::new(Layout::ShortGap, delta_ms, &cars);
+        scene.step();
+        assert_eq!(
+            scene.held_within_horizon(0),
+            held,
+            "{delta_ms} ms, {margin_mm} mm"
+        );
+    }
+    for margin_mm in [0, 1] {
+        let cars = queue_from_the_pocket_to_the_stop_line(margin_mm);
+        let mut scene = Scene::new(Layout::ShortGap, 100, &cars);
+        for _ in 0..2_000 {
+            scene.step();
+        }
+        assert!(scene.all_completed(), "{margin_mm} mm");
+    }
+}
+
+/// 间距不足最小间距的后车，最远前进距离不小于前车的。
+#[test]
+fn a_tight_queue_does_not_shorten_the_farthest_position() {
+    let head = Layout::ShortGap.wait_mm();
+    let mut scene = Scene::new(
+        Layout::ShortGap,
+        4,
+        &[
+            ("s-left", head, 0),
+            ("n-thru", 50_000, 13_000),
+            ("s-left", head - 10_000, 0),
+            ("s-left", head - 14_600, 0),
+            ("s-left", head - 19_200, 0),
+        ],
+    );
+    scene.step();
+    scene.world.state.ensure_current_occupancy().unwrap();
+    let read = scene.world.state.read_view();
+    // 第一辆后车还能前进 3.5 m，本拍已经起步。
+    let travel: Vec<_> = scene.cars[2..]
+        .iter()
+        .map(|car| {
+            let state = read.vehicle_state(car.vehicle).unwrap();
+            let far = farthest(read, (&state).into(), 100_000).unwrap();
+            far.travel_mm + i64::from(state.progress_mm)
+        })
+        .collect();
+    let front = |at: usize| i64::from(scene.front_mm(at) - STOP_MM);
+    let first = travel[0] - front(2);
+    assert!((3_490..=3_500).contains(&first), "{first}");
+    assert_eq!(travel[1] - front(3), first);
+    assert_eq!(travel[2] - front(4), first);
 }
 
 /// 停稳判据与正式运动计算逐一比对：前车不动时，后车本拍是否起步。
@@ -1385,6 +1529,91 @@ mod admission {
         }
         assert!(inserted > 50, "{inserted}");
         assert!(changes.iter().all(|count| *count > 0), "{changes:?}");
+    }
+
+    /// 后车紧贴着排成长队，最前一辆离等候车辆很远。加入一辆车之后，只要有哪辆车的结论
+    /// 变了，准入就必须发现。
+    #[test]
+    fn a_change_behind_a_tight_queue_is_never_missed() {
+        let head = Layout::ShortGap.wait_mm();
+        let mut seen = [0, 0];
+        for spacing in [CAR_MM, 5_500, CAR_MM + MIN_GAP_MM] {
+            let cars: Vec<Car> = [("s-left", head, 0), ("n-thru", 50_000, 13_000)]
+                .into_iter()
+                .chain([("s-left", STOP_MM, 0)])
+                .chain(
+                    (0..14)
+                        // 第二辆的车尾刚好越过停止线后的冲突区。
+                        .map(|at| ("s-left", 64_800 + at * spacing, 0))
+                        .filter(|(_, front, _)| front + 2 * CAR_MM <= head),
+                )
+                .collect();
+            let last = cars.last().unwrap().1;
+            for front in (last + CAR_MM..=head - CAR_MM).step_by(500) {
+                let mut scene = Scene::new(Layout::ShortGap, 4, &cars);
+                scene.step();
+                let before: Vec<_> = (0..cars.len())
+                    .map(|car| scene.held_within_horizon(car))
+                    .collect();
+                let (input, _) = scene.input(("s-left", front, 0));
+                let candidate = {
+                    let mut other = Scene::new(Layout::ShortGap, 4, &cars);
+                    let (input, _) = other.input(("s-left", front, 0));
+                    let vehicle = other
+                        .world
+                        .state
+                        .place_existing_active_vehicle(input)
+                        .unwrap();
+                    // 准入时新车还没有句柄。
+                    VehicleState {
+                        handle: super::super::NEW_VEHICLE,
+                        ..other.world.state.vehicle_state(vehicle).unwrap()
+                    }
+                };
+                let noticed = scene.world.state.changes_approaches(&candidate).unwrap();
+                scene
+                    .world
+                    .state
+                    .place_existing_active_vehicle(input)
+                    .unwrap();
+                let after: Vec<_> = (0..cars.len())
+                    .map(|car| scene.held_within_horizon(car))
+                    .collect();
+                assert!(noticed || before == after, "{spacing} {front}");
+                seen[usize::from(noticed)] += 1;
+            }
+        }
+        assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
+    }
+
+    /// 新车车头恰在汇入后路段的起点，后车在另一条汇入边上。
+    #[test]
+    fn a_vehicle_at_the_start_of_a_merge_updates_followers_on_the_other_branch() {
+        // 出口排满，新车停在队尾后面。后车原来能越过停止线，加入之后越不过。
+        let mut cars: Vec<Car> = vec![
+            ("e-far", STOP_MM - 500, 0),
+            ("n-thru", 50_000, 13_000),
+            ("e-far", 77_900, 0),
+            ("e-far", 71_400, 0),
+            ("e-far", 64_900, 0),
+        ];
+        cars.extend((0..7).map(|at| ("e-far", 120_000 - at * 5_583, 0)));
+        let mut scene = Scene::new(Layout::ShortGap, 4, &cars);
+        scene.step();
+        assert!(!scene.held_within_horizon(0));
+        // 先读一遍全部格点，生成之后留下的旧值才会暴露出来。
+        scene.world.force_rebuild_contenders_for_test();
+        assert!(!scene.world.contender_cells_for_test().is_empty());
+        let (input, _) = scene.input(("n-far", STOP_MM, 0));
+        let input =
+            VehicleSpawnInput::new(input.profile(), input.route(), 3, 0, 0).with_open_entrance();
+        let vehicle = scene.world.spawn_vehicle(input).unwrap();
+        let state = scene.world.state.vehicle_state(vehicle).unwrap();
+        assert_eq!((state.route_edge_index, state.progress_mm), (3, 0));
+        assert!(scene.held_within_horizon(0));
+        let [updated, rebuilt, full] = cells(&mut scene);
+        assert_eq!(updated, rebuilt);
+        assert_eq!(rebuilt, full);
     }
 
     /// 南侧直行正在驶近，北侧左转等它。东侧来车已经停不住，它要用的出口与北侧左转相同。
