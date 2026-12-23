@@ -450,7 +450,7 @@ impl ApproachFrontierCell {
     }
 
     /// 这个格子上是否已经留下至少一名车。
-    #[cfg(any(test, feature = "placement-fixtures"))]
+    #[cfg(feature = "placement-fixtures")]
     pub(crate) fn occupied(self) -> bool {
         self.first.is_some()
     }
