@@ -294,8 +294,13 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
 - [Claude Code 会话事件][art-events] 以轮为单位，一轮是一条提示和为它做的全部工作。
   `--turns` 只列出本 Run 的各轮，`$run_started_at` 取 Run 的 `started_at_ms`。Run 已结束时
   另加 `--until-ms`（它的 `ended_at_ms`），会话中有上一个 Run 时另加 `--previous-ended-ms`。
-  `read_before_id` 不为 `null` 时，以它为 `before_id` 再取一页，合并后重新列出。取全后去掉
-  `--turns`，用列出的 `since_ms` 与 `until_ms` 作上下界预览，`until_ms` 为 `null` 时省略。
+  `read_before_id` 不为 `null` 时，以它为 `before_id` 再取一页，合并后重新列出，直到它为
+  `null`。然后看 `turns`：
+  - **不为空**：去掉 `--turns`，用列出的 `since_ms` 与 `until_ms` 作上下界预览，`until_ms`
+    为 `null` 时省略。某一轮带 `refusal` 时按来源说明处理。
+  - **为空**：本 Run 还没有属于自己的轮，例如它在上一个 Run 所在的那一轮里启动。这时
+    `since_ms` 也是 `null`，不预览、不导入，也不自拟区间。Run 若在此时结束，按“无法划定
+    区间”收尾。
 
 **写入前逐项核对。**
 
@@ -331,10 +336,21 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
     转录，ART 会在日志中找到这次调用，且不把它计入本 Run。调用落在另一个 Run 的区间内时，
     改为把日志按那个区间导入那个 Run。
   - 用量只计主循环、子 Agent 与压缩调用，不计会话标题、提示建议和权限检查等辅助调用。
-- **Claude Code 会话事件的下限**。这类 Run 的用量始终是下限。一轮结束后才有用量，执行导入的
-  当前一轮因此总是待定：收尾前先导入一次，以 `partial` 和 `uncollected_tail` 收尾，在下一轮
-  重新取事件，用 `--run` 按列出的上下界补导。含压缩或子 Agent 的一轮标为
+- **Claude Code 会话事件的下限**。这类 Run 的用量始终是下限。含压缩或子 Agent 的一轮标为
   `unseparated_turn_usage`，报告只计主循环自报的部分。
+- **Claude Code 会话事件的末轮**。一轮结束后才有用量，执行导入的当前一轮因此总是待定，要在
+  下一轮补导。本 Run 有自己的轮时：
+  1. 收尾前先导入一次，并从 `run status` 记下 `run_id`、`started_at_ms`、`year_month`、数据仓
+     和数据集。再以 `partial` 和 `uncollected_tail` 收尾，记下返回的 `ended_at_ms`。没有导入
+     过时，ART 拒绝以 `uncollected_tail` 收尾。
+  2. 在下一轮把事件重新存到同一路径，沿用原来的参数并加 `--until-ms "$run_ended_at"` 重新
+     列出各轮，再按列出的上下界预览。
+  3. 去掉 `inspect`，加上 `--run "$run" --year-month "$month"` 和原来的 `--repo`、
+     `--data-repo` 导入，核对返回的 `run_id`，并确认记录写入原来的 Run 文件。省略
+     `--year-month` 时 ART 取当前 UTC 月份，跨月后会以 `run_recorded_elsewhere` 拒绝。
+
+  补导与首次导入需要同样的授权。它只补上 Run 结束前已有的用量，不重新开启 Run，也不使用
+  当前的活动 Run。
 - **其他来源的压缩调用**。不估算补齐缺少的用量：
   - OpenCode 压缩操作不产出请求记录，其用量不计入已观测总量，完整总量仍未知。
   - Codex Desktop 的压缩响应只计一次。整份日志都缺少该响应时，ART 标记
@@ -454,9 +470,11 @@ art --repo laneflow --data-repo "$data" report task "$task" --compact
 和 `resolved` 不含这些旧关联。`0.11.0` 起可以在 `sync pr` 中为每个 Run 与 PR 最终提交的组合
 加一条链，按顺序列出中间每个版本的完整 OID：
 
-```text
---rewrite "$run:$old:$middle:$final"
+```powershell
+--rewrite "${run}:${old}:${middle}:${final}"
 ```
+
+变量名须加花括号：PowerShell 会把 `$run:` 当作作用域或驱动器前缀而报错。
 
 链的终点是 `$prRange` 中的提交，不是合入 `main` 后的提交。ART 用本机 Git 逐步重放，只接受
 能证明的结果，因此旧提交及其父提交须仍在本机。确认 `run_links.resolved` 等于
