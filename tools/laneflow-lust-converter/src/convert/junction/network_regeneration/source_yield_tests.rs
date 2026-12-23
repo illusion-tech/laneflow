@@ -635,9 +635,19 @@ fn a_sibling_entry_gate_is_shared_without_passages_for_the_waiting_maneuver() {
         turn("Si", "Eo", &[3]),
         turn("Wi", "Eo", &[0, 1]),
     ];
-    let error = rejection(&standard(&["Si", "Wo", "Ni", "So", "Eo", "Wi"], &turns));
-    assert_eq!(error.rejection().0, RejectionCode::YieldDeadlock, "{error}");
-    assert_eq!(error.rejection().1.len(), 3);
+    let converted = convert(&standard(&["Si", "Wo", "Ni", "So", "Eo", "Wi"], &turns)).unwrap();
+    for speed_mm_s in [0, 3_000] {
+        let queue = STOP_MM - u32::from(speed_mm_s > 0) * 4_000;
+        assert_all_finish(
+            &converted,
+            &turns,
+            &[
+                (2, queue, speed_mm_s),
+                (0, behind(queue), speed_mm_s),
+                (3, queue, speed_mm_s),
+            ],
+        );
+    }
 }
 
 /// 两条平行的直行。`exit` 是各自出口车道的后续折线。
@@ -832,7 +842,7 @@ fn opposing_left_turns(waits: bool) -> [Turn; 4] {
 }
 
 #[test]
-fn left_turns_that_hold_up_the_traffic_they_wait_for_are_rejected() {
+fn left_turns_that_hold_up_the_traffic_they_wait_for_all_clear() {
     let ids = ["Si", "Wo", "No", "Ni", "Eo", "So"];
     // 停止线移近路口中央以后，第一辆左转车等候时车尾仍在入口车道上。
     let near: Vec<_> = ids
@@ -845,66 +855,40 @@ fn left_turns_that_hold_up_the_traffic_they_wait_for_are_rejected() {
             lane
         })
         .collect();
+    let near_stop_mm = STOP_MM + (HALF * 500.0) as u32;
     let at_entry = opposing_left_turns(false);
     let inside = opposing_left_turns(true);
+    // 每侧一辆左转、一辆直行；每侧两辆左转；一侧两辆、一侧一辆；每侧三辆左转，另有直行夹在中间。
     // 标准路口里第一辆左转车能完全驶入，第二辆的车尾仍占着入口车道。
-    for network in [
-        standard(&ids, &at_entry),
-        network(&near, &inside),
-        standard(&ids, &inside),
+    let queues: [[&[usize]; 2]; 4] = [
+        [&[0, 1], &[2, 3]],
+        [&[0, 0, 1], &[2, 2, 3]],
+        [&[0, 0, 1], &[2, 3]],
+        [&[0, 0, 1, 0], &[2, 2, 3, 2]],
+    ];
+    for (network, turns, stop_mm) in [
+        (standard(&ids, &at_entry), &at_entry, STOP_MM),
+        (network(&near, &inside), &inside, near_stop_mm),
+        (standard(&ids, &inside), &inside, STOP_MM),
     ] {
-        let error = rejection(&network);
-        assert_eq!(
-            error.model_fault().map(|(fault, _)| fault),
-            Some(ModelFault::YieldWaitsCyclic),
-            "{error}"
-        );
-        let (code, subjects) = error.rejection();
-        assert_eq!(code, RejectionCode::YieldDeadlock);
-        assert_eq!(subjects.len(), 4, "{subjects:?}");
-    }
-}
-
-#[test]
-fn blocked_traffic_far_from_the_conflict_does_not_hold_up_the_yielding_side() {
-    // 路口两侧各加宽 60 m。被挡住的直行车从入口起步，来不及在提前间隙内到达冲突区，左转不必
-    // 等它。同样的让行关系在标准路口里会死锁。
-    let ids = ["Si", "Wo", "No", "Ni", "Eo", "So"];
-    let turns = opposing_left_turns(false);
-    let wide: Vec<_> = ids
-        .iter()
-        .map(|&id| {
-            let mut lane = lane(id);
-            for point in &mut lane.shape {
-                for axis in point.iter_mut().filter(|axis| axis.abs() >= HALF) {
-                    *axis += 60.0 * axis.signum();
-                }
+        let converted = convert(&network).unwrap();
+        for queue in queues {
+            for speed_mm_s in [0, 3_000] {
+                let starts: Vec<_> = queue
+                    .into_iter()
+                    .flat_map(|side| {
+                        let first = stop_mm - u32::from(speed_mm_s > 0) * 4_000;
+                        side.iter().scan(first, move |front, &turn| {
+                            let start = (turn, *front, speed_mm_s);
+                            *front = behind(*front);
+                            Some(start)
+                        })
+                    })
+                    .collect();
+                assert_all_finish(&converted, turns, &starts);
             }
-            lane
-        })
-        .collect();
-    let converted = convert(&network(&wide, &turns)).unwrap();
-    let routes: Vec<_> = turns
-        .iter()
-        .map(|turn| converted.route(turn.from, turn.to))
-        .collect();
-    // 从标准路口锁死时的位置开始：左转车停在门前，直行车停在它后面。
-    let behind = STOP_MM - VEHICLE_MM - MIN_GAP_MM as u32;
-    let starts: Vec<_> = routes
-        .iter()
-        .zip([STOP_MM, behind, STOP_MM, behind])
-        .map(|(route, front_mm)| Start {
-            route,
-            front_mm,
-            speed_mm_s: 0,
-        })
-        .collect();
-    let seen = drive(&converted, &starts, 1_200);
-    assert!(
-        seen.last().unwrap().iter().all(|vehicle| vehicle.completed),
-        "{:?}",
-        seen.last()
-    );
+        }
+    }
 }
 
 #[test]
@@ -1030,10 +1014,10 @@ fn drive(converted: &Converted, starts: &[Start<'_>], ticks: usize) -> Vec<Vec<S
             policy: crate::output::emit::published_policy_id(),
         }),
         WorldConfigInput {
-            vehicle_capacity: 8,
-            route_capacity: 8,
-            route_edge_occurrence_capacity: 128,
-            route_conflict_occurrence_capacity: 64,
+            vehicle_capacity: 16,
+            route_capacity: 16,
+            route_edge_occurrence_capacity: 256,
+            route_conflict_occurrence_capacity: 128,
             fixed_delta_time_ms: 100,
         },
     )
@@ -1082,6 +1066,33 @@ fn drive(converted: &Converted, starts: &[Start<'_>], ticks: usize) -> Vec<Vec<S
 const VEHICLE_MM: u32 = 5_000;
 const MIN_GAP_MM: i64 = 1_500;
 const STOP_MM: u32 = 40_000;
+
+/// 跟在车头位于 `front_mm` 的车后面、留出最小间距再多一些时的车头里程。
+const fn behind(front_mm: u32) -> u32 {
+    front_mm - VEHICLE_MM - MIN_GAP_MM as u32 - 500
+}
+
+/// 从给定位置出发的车辆两分钟内全部驶出路线。每辆车依次是机动、车头里程和速度。
+fn assert_all_finish(converted: &Converted, turns: &[Turn], starts: &[(usize, u32, u32)]) {
+    let routes: Vec<_> = turns
+        .iter()
+        .map(|turn| converted.route(turn.from, turn.to))
+        .collect();
+    let cars: Vec<_> = starts
+        .iter()
+        .map(|&(turn, front_mm, speed_mm_s)| Start {
+            route: &routes[turn],
+            front_mm,
+            speed_mm_s,
+        })
+        .collect();
+    let seen = drive(converted, &cars, 1_200);
+    let last = seen.last().unwrap();
+    assert!(
+        last.iter().all(|vehicle| vehicle.completed),
+        "{starts:?}: {last:?}"
+    );
+}
 
 #[test]
 fn a_waiting_vehicle_stands_inside_the_junction_with_its_tail_over_the_entry_gate() {

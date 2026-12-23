@@ -88,14 +88,13 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   仍然新靠近才拒绝。两条连接的中心线近于 2.5 m、来源没有给出先后时须加占用互斥：机动受
   来源信号控制、互斥不能成立的记为 `LF-LUST-OCCUPANCY-AT-SIGNAL`，读回制品时仍没有保护的
   记为 `LF-LUST-CONNECTION-UNPROTECTED`。
-- 来源让行的编制规则见[设计][lust-source-yield]，不成立时有五个类别。`LF-LUST-INTERIOR-GATE`
+- 来源让行的编制规则见[设计][lust-source-yield]，不成立时有四个类别。`LF-LUST-INTERIOR-GATE`
   表示在路口内等候的机动，在最早可能的接触之前没有可设内部机动门的位置。
   `LF-LUST-GATE-STORAGE` 表示门前停不下最长的车型。`LF-LUST-CONFLICT-PASSAGE` 表示冲突通行段
   不成立，包括在门前就可能接触、越过出口车道的第一个片段、从通行段结束处到出口车道末端
   停不下最长的车型，进出车道过短、扫掠没有覆盖须核对的位置，以及接触只出现在路口外。
-  `LF-LUST-YIELD-DEADLOCK` 表示等候让行的车辆会挡住对方要让的来车，在运行时可能一直不能放行；
-  以它拒绝的来源组不缺其他条件。`LF-LUST-SOURCE-CONTINUATION` 表示来源内部等候点列出的来车与
-  请求矩阵的让行对象不一致，或须等其清空的机动与本机动没有已发布的冲突区。
+  `LF-LUST-SOURCE-CONTINUATION` 表示来源内部等候点列出的来车与请求矩阵的让行对象不一致，或须等
+  其清空的机动与本机动没有已发布的冲突区。
 - 形状恢复没有取得合格几何时有两个类别。`LF-LUST-RECOVERY-EXHAUSTED` 表示已取得的候选
   都没有通过核对、没有候选，或这组车道不在恢复范围内。`LF-LUST-RECOVERY-BUDGET` 表示
   候选搜索、组合试编或邻近核对用完了额度，还有组合没有试到或没有结论，不能据此断定

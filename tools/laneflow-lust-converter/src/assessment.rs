@@ -2074,14 +2074,13 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_115, 6_341)
+            (1_218, 7_605)
         );
         assert_eq!(
             rejected(&report),
             expected([
                 (RejectionCode::ConflictPassage, 235),
                 (RejectionCode::SourcePermissiveGreen, 181),
-                (RejectionCode::YieldDeadlock, 103),
                 (RejectionCode::LaneNotEmittable, 98),
                 (RejectionCode::InteriorGate, 68),
                 (RejectionCode::SourceRequestAsymmetric, 52),
@@ -2098,43 +2097,6 @@ mod tests {
                 (RejectionCode::RoadEditingSource, 1),
             ])
         );
-        // 这两处各有一条长连接，从它的入口起步的来车离冲突区 65 m 以上，按提前间隙不必等它。
-        // 报告须指明路口里真正会互锁的另一组机动。
-        for (junction, expected) in [
-            (
-                "sumo:-22106",
-                [
-                    "--30398#8_0-to---32948#0_0",
-                    "-30398#7_0-to---32948#0_0",
-                    "-30398#7_0-to--32948#1_0",
-                    "--30398#8_0-to---30398#7_0",
-                ],
-            ),
-            (
-                "sumo:-23706",
-                [
-                    "--30580#2_0-to---32166#1_0",
-                    "-30580#1_0-to---32166#1_0",
-                    "-30580#1_0-to---30794_0",
-                    "--30580#2_0-to---30580#1_0",
-                ],
-            ),
-        ] {
-            let group = report
-                .groups
-                .iter()
-                .find(|group| group.junctions == [junction])
-                .expect("source group");
-            let GroupResult::Rejected { code, subjects, .. } = &group.result else {
-                panic!("{junction} deadlocks");
-            };
-            assert_eq!(*code, RejectionCode::YieldDeadlock);
-            let expected = expected.map(|turn| format!("{junction}:{turn}::"));
-            assert_eq!(subjects.len(), expected.len(), "{subjects:?}");
-            for (subject, turn) in subjects.iter().zip(expected) {
-                assert!(subject.starts_with(&turn), "{subjects:?}");
-            }
-        }
         let findings = [
             (RejectionCode::SourceYieldAtSignal, 1_047),
             (RejectionCode::SourcePermissiveGreen, 414),
