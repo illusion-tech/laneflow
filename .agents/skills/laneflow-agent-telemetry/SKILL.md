@@ -51,13 +51,16 @@ git config --bool --get laneflow.telemetry.enabled
    或实际账单；数据不进 LaneFlow 主仓，存放在公开数据仓
    `illusion-tech/laneflow-agent-runs` 或本机、私有仓。
 3. **持久化**：答复写入 `git config laneflow.telemetry.enabled`，所有 worktree
-   生效，之后不再询问，随时可改。
+   生效，之后不再询问，随时可改。每次从全新克隆开始的会话（如云端会话）除外：答复只对
+   这次克隆有效，询问时一并说明。
 
 **按答复处理：**
 
 - 不启用：执行 `git config laneflow.telemetry.enabled false`，继续主工作。
 - 启用：按第 2 节初始化，由 Agent 执行，不让开发人员手动敲命令。
-- 无人值守、无法询问：本次跳过，不写入 `false`，留待下次询问。
+- 无人值守、无法询问：本次跳过，不写入 `false`，留待下次询问。只有会话期间没有开发人员
+  能收到并答复询问，才算无人值守，如定时或事件触发的作业、CI 和没有对话的批处理。能收到
+  答复的会话都不算，包括云端、远程和 Agent 平台上的会话，即使答复要等几个小时。
 
 ## 2. 初始化
 
