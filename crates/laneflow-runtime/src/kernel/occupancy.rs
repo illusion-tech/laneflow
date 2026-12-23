@@ -1462,16 +1462,18 @@ impl OccupancyIndex {
         }
     }
 
-    /// 一条边上车头不超过 `max_hi` 的最靠前一条记录。
+    /// 一条边上除 `except` 以外，车头不超过 `max_hi` 的最靠前一条记录。
     pub(crate) fn last_record_up_to(
         &self,
         edge: LaneEdgeOrdinal,
         max_hi: u32,
+        except: VehicleHandle,
     ) -> Option<(VehicleHandle, u32)> {
         let records = self.bucket(edge)?.records;
         let end = records.partition_point(|record| record.hi_mm <= max_hi);
         records[..end]
-            .last()
+            .iter()
+            .rfind(|record| record.vehicle != except)
             .map(|record| (record.vehicle, record.update_sequence))
     }
 
