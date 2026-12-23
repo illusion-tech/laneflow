@@ -8,7 +8,7 @@ description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查
 本 Skill 只写 LaneFlow 的约定和容易出错的要点。命令的完整参数与前置核对以 ART
 自带的 Skill 为准：
 
-- [ART Skill][art-skill]（面向 `art 0.10.0`）、[导入指南与来源索引][art-ingestion]、
+- [ART Skill][art-skill]（面向 `art 0.11.0`）、[导入指南与来源索引][art-ingestion]、
   [桌面会话定位][art-locating]、[核对指南][art-reconciliation]
 - `docs/design/agent-run-telemetry.md`：数据契约、Agent 运行的边界、工作项关联、
   `run_id` 语法、脱敏要求与仓库边界
@@ -78,13 +78,13 @@ git config --bool --get laneflow.telemetry.enabled
 然后依次执行：
 
 1. **核对工具版本**。用 `art --version` 和子命令的 `--help` 确认能力。下文按
-   `art 0.10.0` 与同版 ART Skill 编写。`art --version` 在版本号后附构建来源，如
-   `art 0.10.0 (crates.io)`。脚本读取 `art --json version` 的 `version` 与 `source`，
+   `art 0.11.0` 与同版 ART Skill 编写。`art --version` 在版本号后附构建来源，如
+   `art 0.11.0 (crates.io)`。脚本读取 `art --json version` 的 `version` 与 `source`，
    不拿整行与版本号比较。安装时固定已验收版本。需要保留已有安装时，用 `--root`
    单独安装并指定新程序路径。
 
    ```powershell
-   cargo install agent-run-tracker --version '=0.10.0' --locked
+   cargo install agent-run-tracker --version '=0.11.0' --locked
    ```
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
@@ -92,14 +92,14 @@ git config --bool --get laneflow.telemetry.enabled
    `x86_64` / `aarch64`（glibc 2.35 起），可以代替从源码编译：
 
    ```powershell
-   cargo binstall --strategies crate-meta-data agent-run-tracker@0.10.0
+   cargo binstall --strategies crate-meta-data agent-run-tracker@0.11.0
    ```
 
    macOS 没有预编译程序，只能用前面的 `cargo install` 命令从源码安装。
 
    `cargo binstall` 不核对 GitHub 构建来源证明，安装后按
    [ART 的预编译程序说明][art-binary]用 `gh attestation verify` 核对。须从核对过的提交
-   构建时，按 [ART Skill][art-skill] 检出 `v0.10.0` 标签指向的提交再安装。`0.5` 起只读写
+   构建时，按 [ART Skill][art-skill] 检出 `v0.11.0` 标签指向的提交再安装。`0.5` 起只读写
    Schema 3：由 `0.4` 开始、尚未结束的 Run，先按 [ART 的转换说明][art-schema-v3]转换为
    Schema 3 再继续写入。
 
@@ -176,7 +176,10 @@ Run 结束后不再续写；之后再处理同一工作项，开新 Run。
 2. **保存采集起点**。先按第 3.5 节核实读取授权。按实际格式选择 `sources` 中的一项，
    结合 `required_args`、`ranges`、`guidance` 和[对应来源说明][art-ingestion]，
    在 `run start` 前保存本 Run 首个请求在来源中的位置。执行 `run start` 的请求已属
-   本 Run，不能拿 `started_at_ms` 代替起点。只访问已获准且核实属于本会话的文件。
+   本 Run，不能拿 `started_at_ms` 代替起点。Claude Code 会话事件以轮为单位，改为保存本会话
+   上一个 Run 的 `ended_at_ms`（没有则不需要）。一轮只归一个 Run：它开始时活跃的 Run，
+   没有时归这一轮中最先启动的 Run，因此尽量在新的一轮里启动新 Run。只访问已获准且核实属于
+   本会话的文件。
    文件不可用时跳过预览和导入，记录缺口，不借用其他会话。
 3. **预览并核对版本**。可在启动 Run 前按第 3.5 节预览已核实的区间。按来源的
    `version_source` 和 `identity.harness_version` 核对本会话引擎版本。值为
@@ -226,7 +229,8 @@ Refs: #<issue>
 art --json --repo laneflow --data-repo "$data" run link-commit
 ```
 
-rebase 后提交 ID 改变时，对新提交再关联一次。
+rebase 后提交 ID 改变时，对新提交再关联一次，并在本机保留旧提交及其父提交，合并后接上
+旧关联时要用（第 3.7 节）。
 
 默认关联当前 `HEAD`。用 `--oid` 指定提交时，ART 能核对到什么程度取决于能否确认仓库：
 
@@ -251,6 +255,11 @@ rebase 后提交 ID 改变时，对新提交再关联一次。
   用来生成覆盖证明。没有单独导入过这份日志也会读取，且不受上下界限制。须先确认授权同时
   覆盖整份主转录和这份日志。只获准读主转录或本 Run 的区间时，不执行这些命令，按实际
   缺口收尾。
+- **Claude Code 会话事件**。Claude 项目线程等云端会话在磁盘上没有转录，用量来自平台保存的
+  会话事件，由会话中的 `list_events` 工具读取。事件包含整段对话，不限于本 Run，须先确认授权
+  覆盖它。只读本会话，读取其他会话须另行获准。各页存放在所有仓库之外的私有目录，不展示、
+  不提交，导入后删除。会话没有这个工具时跳过预览和导入，以 `partial` 和
+  `unsupported_harness_adapter` 收尾，不按第 4 节建单。
 - **目录定位**。仅当已独立核实原生会话 ID、来源的 `locate.supported` 为 `true`，
   且获准枚举指定目录并读取候选日志时，才按[桌面会话定位][art-locating]查询。
   MiniMax Code 还须获准读取所有候选会话的相邻清单，包括最终未匹配的候选。
@@ -265,11 +274,12 @@ MiniMax Code、Codex Desktop、Claude Code Desktop 分别按来源说明确定�
 会话承载多个 Run 时，各区间不得重叠，不得整文件导入。Claude Code 的预览与导入拒绝
 下界晚于上界的区间（`inverted_range`）。
 
-下面两种预览展示不同的区间单位，按实际来源选用。
+下面三条命令对应不同的区间单位，按实际来源选用。
 
 ```powershell
 art --json ingest inspect mcode --file "$log" --since-ms "$start" --until-ms "$end"
 art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordinal "$last"
+art --json ingest inspect claude-code-events --file "$events" --turns --since-ms "$run_started_at"
 ```
 
 - [MiniMax Code][art-minimax] 以首末请求的创建时间 `message.timestamp` 取毫秒闭区间，
@@ -278,6 +288,11 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
 - [Codex Desktop][art-codex] 以原生记录序号取闭区间。无显式编号时从零计非空记录。
   核对 `range.first_ordinal` 和 `range.last_ordinal`，顶层序号描述整个文件。
   CLI 与 Desktop 即使都使用 `codex`，也要分别按来源说明选区间。
+- [Claude Code 会话事件][art-events] 以轮为单位，一轮是一条提示和为它做的全部工作。
+  `--turns` 只列出本 Run 的各轮，`$run_started_at` 取 Run 的 `started_at_ms`。Run 已结束时
+  另加 `--until-ms`（它的 `ended_at_ms`），会话中有上一个 Run 时另加 `--previous-ended-ms`。
+  `read_before_id` 不为 `null` 时，以它为 `before_id` 再取一页，合并后重新列出。取全后去掉
+  `--turns`，用列出的 `since_ms` 与 `until_ms` 作上下界预览，`until_ms` 为 `null` 时省略。
 
 **写入前逐项核对。**
 
@@ -286,7 +301,9 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
    工作项边界比对。空区间、缺少时间或位置不符时先查原因。预览成功不能证明归属或覆盖完整。
 2. 核对 `identity.observed_models` 各项的 `canonical_id` 和请求数。多个拼写可能指向
    同一模型，未知文本可能被隐藏。各项请求数加 `identity.unattributed_requests` 应等于
-   `requests`。单独核对 `usage_summaries`，不把汇总算作请求。
+   `requests`。单独核对 `usage_summaries`，不把汇总算作请求。会话事件按轮和模型计数，不记
+   请求：改为核对 `turn_usage_records`，并要求 `unmatched_turns` 为 `0`，例外见
+   [来源说明][art-events]。
 3. 检查来源声明的 `pending_fields`、`incomplete_tail` 和 `gap_reasons`。文件增长后
    重新预览最终区间。**只获准预览时到此停止，不写入 Run。**
 4. **获准导入后**，按第 2 节第 4 步重新核对活动指针，再用 `run status` 核实 Run 和工作项。
@@ -306,10 +323,21 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
     待定记录写完后按原区间补导。
   - 已核实的引擎为 Desktop 与交互式 CLI `2.1.353` 起、`-p` `2.1.352` 起，其他仍是下限。
   - 由 `0.9.1` 之前的 ART 导入的 Run 仍是下限，用当前版本按原区间重新导入后才能通过检查。
+  - `coverage_checks` 列出 `compaction_unmatched` 时，压缩调用可能在本 Run 开始前就已发出。
+    不要为此前移下界。保持压缩调用日志在原位置，用 `0.11.0` 或更高版本按原区间重新导入主
+    转录，ART 会在日志中找到这次调用，且不把它计入本 Run。调用落在另一个 Run 的区间内时，
+    改为把日志按那个区间导入那个 Run。
   - 用量只计主循环、子 Agent 与压缩调用，不计会话标题、提示建议和权限检查等辅助调用。
-- **其他来源的压缩调用**。OpenCode 压缩操作不产出请求记录，其用量不计入已观测总量，
-  完整总量仍未知。Codex 的累计用量是否包含压缩调用尚未核实，区间内有压缩时，其总量
-  按未核实处理。
+- **Claude Code 会话事件的下限**。这类 Run 的用量始终是下限。一轮结束后才有用量，执行导入的
+  当前一轮因此总是待定：收尾前先导入一次，以 `partial` 和 `uncollected_tail` 收尾，在下一轮
+  重新取事件，用 `--run` 按列出的上下界补导。含压缩或子 Agent 的一轮标为
+  `unseparated_turn_usage`，报告只计主循环自报的部分。
+- **其他来源的压缩调用**。不估算补齐缺少的用量：
+  - OpenCode 压缩操作不产出请求记录，其用量不计入已观测总量，完整总量仍未知。
+  - Codex Desktop 的压缩响应只计一次。整份日志都缺少该响应时，ART 标记
+    `missing_compaction_response`，以 `partial` 收尾，日志补全后再按原区间导入。
+  - Codex CLI 的输出可能漏掉远端压缩，且没有任何提示。ART 为含 CLI 用量的 Run 标记
+    `codex_compaction_unverified`，其总量只是下限。
 - **GitHub Copilot**。本 Skill 暂不采集 Copilot 的来源。它的预览读取整份文件，App 的
   文件还由多个会话共用，导入以整个会话为单位，上面的区间与核对规则不适用。即使能力查询
   返回 `supported: true`，也跳过预览和导入，以 `partial` 和 `missing_usage` 收尾，不据此
@@ -318,6 +346,7 @@ art --json ingest inspect codex --file "$log" --from-ordinal "$first" --to-ordin
   `pending_tools` 仍非零时，用
   `--completeness partial --gap-reason missing_response_records` 收尾，之后按原区间
   补导。日志仍在写入时保留待定项，只有停止写入后才能在预览和导入中同时用 `--finalize`。
+  会话事件不支持 `--finalize`。
 - **只剩本次请求待定**。Claude Code 会话导入自己的转录时，执行导入的那次请求总是待定。
   所有非零报告都带 `pending_tail_only: true` 时，改用
   `--completeness partial --gap-reason uncollected_tail` 收尾，或按下文延后结束。
@@ -366,7 +395,7 @@ art --json run deferred
 ### 3.6 按需查询
 
 按第 2 节核对 `$data` 和数据集，再核对缓存路径。报告可能重建旧版专用 SQLite 缓存
-（布局 24 升至 28）。无默认数据库时可用内存。已有配置时按[核对指南][art-reconciliation]
+（布局升至 29）。无默认数据库时可用内存。已有配置时按[核对指南][art-reconciliation]
 为每次查询指定已核实、可丢弃的专用 `--db`，不指向源数据或共享数据库。
 
 给人看用默认 Pretty。Agent 快速浏览已核实的工作项 `$task` 时可用 Compact。
@@ -418,6 +447,20 @@ art --repo laneflow --data-repo "$data" report task "$task" --compact
    `lower_bound_runs` 中的 Run 只是用量为下限，不算异常；缺少记录的 Run 仍列在
    `completeness_gaps`，开始超过一天仍未结束的 Run 列在 `open_runs`。
 
+**接上 rebase 之前的关联。** Run 关联过 PR 分支 rebase 之前的提交时，上面的 `total_commits`
+和 `resolved` 不含这些旧关联。`0.11.0` 起可以在 `sync pr` 中为每个 Run 与 PR 最终提交的组合
+加一条链，按顺序列出中间每个版本的完整 OID：
+
+```text
+--rewrite "$run:$old:$middle:$final"
+```
+
+链的终点是 `$prRange` 中的提交，不是合入 `main` 后的提交。ART 用本机 Git 逐步重放，只接受
+能证明的结果，因此旧提交及其父提交须仍在本机。确认 `run_links.resolved` 等于
+`run_links.total`。仍有缺口时保留诊断，不另加关联掩盖，也不为通过核对而加 `--keep-base`：
+它只用于已逐个确认冲突文件都保留新父提交内容的情形。重同步与更正见
+[ART 的说明][art-rewrite]。
+
 没有 PR 时，先确认 Issue 关闭并核对已有记录，再用实际编号 `$issue` 执行
 `art --json --repo laneflow --data-repo "$data" sync task --issue "$issue" --task "$task"`。
 
@@ -434,11 +477,19 @@ art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$vi
 数据仓的读取、校验和发布工具均已支持该格式，并另获共享授权。条件未满足时保留
 在本机，停止本次发布。只发布单个 Run 不含工作项关联文件，不以此绕过核对。
 
-`0.9.1` 起导入的 Claude Code 转录都带有覆盖证明（`transcript_coverage`）。共享这类 Run
-前，同样须确认目标仓的校验器与读取器已是 `0.9.1` 或更高版本：更早的校验器拒绝覆盖证明，
-`0.8.0` 之前的还拒绝压缩记录（`compact_req` / `compact_attempt`），即使本机校验通过也会
-失败。公开数据仓以远端默认分支的 `art-version.json` 为准，自建的数据仓由其维护者确认。
-条件未确认时仅留本机，不发布这些 Run。
+下列记录同样须先确认目标仓的校验器与读取器不低于所列版本，更早的校验器会拒绝它们，即使
+本机校验通过：
+
+| 记录                                                                  | 最低版本 |
+| :-------------------------------------------------------------------- | :------- |
+| Claude Code 压缩记录（`compact_req` / `compact_attempt`）             | `0.8.0`  |
+| Claude Code 转录的覆盖证明（`transcript_coverage`，每次导入都会写入） | `0.9.1`  |
+| 含 `earlier_compaction_calls` 的覆盖证明                              | `0.11.0` |
+| Claude Code 会话事件的用量                                            | `0.11.0` |
+| 用 `--rewrite` 写入 `commit_rewrites` 的 PR 记录                      | `0.11.0` |
+
+公开数据仓以远端默认分支的 `art-version.json` 为准，自建的数据仓由其维护者确认。条件未确认
+时仅留本机，不发布这些记录。
 
 **每次实推前核对。** 推送到已有分支，会更新以它为来源的全部打开的 PR。`art 0.10.0`
 起，`--via pr` 在推送前自行检查，遇到下列情况以退出码 `1` 停止，不推送：
@@ -460,9 +511,11 @@ ART 看不到合入其他仓库的 PR，不核对共享的内容和授权，`--v
    人员确认推送会更新哪些合并请求。
 
    这项查询需要 GraphQL。环境只开放 REST API 时，`--via push` 停止；`--via pr` 须先用
-   `gh api repos/<owner>/<repo>` 确认数据仓不是 fork，也没有任何 fork：`fork` 为 `false`，
-   `forks_count` 与 `network_count` 都为 `0`。这时不会有合入其他仓库的 PR，可以由上述 ART
-   推送前检查代替本项，其余各项仍须核对。读取失败、缺少字段或任一值不符时停止。
+   `gh api --hostname <host> repos/<owner>/<repo>` 确认数据仓不是 fork，也没有任何 fork：
+   `full_name` 是目标数据仓，`fork` 为 `false`，`forks_count` 与 `network_count` 都为 `0`。
+   这时不会有合入其他仓库的 PR，可以由上述 ART 推送前检查代替本项，其余各项仍须核对。征求
+   同意前和每次实推前（包括重试）各确认一次，因为其间可能出现新的 fork。读取失败、缺少字段
+   或任一值不符时停止，已取得同意也不例外。
 4. **授权**。向开发人员说明目标数据仓、发布方式、文件与 Run、受影响的 PR 及其状态，以及
    数据是否会合入，取得对这次内容和目标的同意。已有的明确批准覆盖这些时不重复询问。
    - 同意共享或更新数据 PR 不等于同意合并。只有授权明确包括合并时才加 `--auto-merge`。
@@ -555,20 +608,22 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 
 [report-guide]: references/reports.md
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.10.0
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/SKILL.md
-[art-binary]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/SKILL.md#install-a-prebuilt-binary
-[art-locating]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/locating.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/ingestion.md
-[art-defer]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/ingestion.md#defer-the-end
-[art-claude]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md
-[art-copilot]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/copilot_otel.md
-[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
-[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/reconciliation.md
-[art-publish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/reconciliation.md#publish-authorized-records
-[art-pr-check]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/skills/agent-run-tracker/references/reconciliation.md#check-the-affected-pull-requests
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/docs/registry.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.10.0/docs/architecture.md#67-schema-version-and-existing-data
+[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.11.0
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/SKILL.md
+[art-binary]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/SKILL.md#install-a-prebuilt-binary
+[art-locating]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/locating.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/ingestion.md
+[art-defer]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/ingestion.md#defer-the-end
+[art-claude]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md
+[art-events]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/sources/claude_code_session_events.md
+[art-copilot]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/sources/copilot_otel.md
+[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
+[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/reconciliation.md
+[art-rewrite]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/reconciliation.md#a-merged-pull-request
+[art-publish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/reconciliation.md#publish-authorized-records
+[art-pr-check]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/references/reconciliation.md#check-the-affected-pull-requests
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/docs/registry.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/docs/architecture.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
 [contract-mapping]: ../../../docs/design/agent-run-telemetry.md
