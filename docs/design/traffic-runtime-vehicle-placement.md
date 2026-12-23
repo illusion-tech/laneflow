@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-16"
+revised_date = "2026-12-23"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861"]
-related = ["adr-0021", "design-adapter-api", "design-parking-system", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838"]
+related = ["adr-0021", "design-adapter-api", "design-parking-system", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 新生成的运动安全准入
@@ -85,7 +85,7 @@ aspect 解释求值，**不适用**黄灯困境区逐拍许可——困境区许
 
 普通生成的更新序号是放上道路之前的名单长度，替换沿用旧车原来的名次，包括这辆车在名单前部、中部或后部。比较还包括首次具备资格的时刻和已有的排队序号，和正式下一拍的候选顺序一致。平局时输给已经在路上的车。每个冲突区记下这一拍会申请的车，不只留最优先的一辆；没申请到的不算占用。新车自己会赢时不停，但如果因此让已经在路上的车超出紧急制动急停，这次生成拒绝。已经自己会急停、或者算不清的旧车，不算到这次生成头上。名单同时对上世界世代和观测序号。修订切换，以及已经提交的停车预留、取消预留或改绑路线，都会把名单作废。同一次绑定再预留、世界没有变化时，可以继续用这份名单。对不上，或这次没法把受影响的旧记录更新完整，整份作废，下次生成再重建。能对上时，只撤掉并重算受影响的旧车，不把半份更新标成当前。材料不齐就不放行。分配失败是 `OccupancyAllocFailed`，不当成停不住，走廊也不会因此把初速改低。
 
-让行按每个让行目标格点判断，不到整个区。到达算到冲突入口，用加上步长和清空时间之后的前导，必须严格更晚才通过。对方停在拒绝门前并且紧急制动停得住时，到达推迟到放行，晚于证明时窗就不记；停不住的仍保留运动下界。受保护相位不做让行。后随只看这个格点自己的已提交清空时刻，没有清空历史就跳过。证明时窗是各条间隙派生前导的最大值再加 1 毫秒。
+让行按每个让行目标格点判断，不到整个区。到达算到冲突入口，用加上步长和清空时间之后的前导，必须严格更晚才通过。对方停在拒绝门前并且紧急制动停得住时，到达推迟到放行，晚于证明时窗就不记；停不住的仍保留运动下界。受保护相位不做让行。被等候车辆挡住的对方按[组合仲裁][waiting-conflict] §6.4.1 不计入，与固定步进使用同一判断；该规则尚未交付，交付前照常计入。后随只看这个格点自己的已提交清空时刻，没有清空历史就跳过。证明时窗是各条间隙派生前导的最大值再加 1 毫秒。
 
 准入贡献按路线冲突出现记录的原顺序直接生成最终条目。一次只读贡献构造中，同一车辆的
 已提交信号约束可以复用；入口距离、运动下界与证明时窗仍逐项应用。复用只在这次调用
@@ -371,6 +371,7 @@ Bevy 适配器只把当前停车约束、前车和后车映射成可重试。这
 [parking-system]: parking-system.md
 [near-gate]: traffic-runtime-near-gate-frontier.md
 [contender-frontier]: traffic-runtime-contender-frontier.md
+[waiting-conflict]: waiting-zone-conflict-right-of-way.md
 [adr-0021]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
 [adapter-api]: adapter-api.md
 [parallel-execution-join]: traffic-runtime-parallel-execution.md#43-join取消与失败清理

@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-traffic-runtime-contender-frontier"
 kind = "design"
 status = "accepted"
-revised_date = "2026-10-10"
+revised_date = "2026-12-23"
 summary = "定义准入候选名单复用与失效重建。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 运动安全准入里的候选名单 （冲突区申请者、排队进入者、格点到达）如何得到"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/861"]
-related = ["design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-vehicle-placement", "design-traffic-runtime-waiting-zone"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838"]
+related = ["design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-vehicle-placement", "design-traffic-runtime-waiting-zone", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 准入候选名单复用入口 frontier
@@ -215,6 +215,10 @@ related = ["design-traffic-runtime-conflict-occurrence", "design-traffic-runtime
 位置、速度、余量、最大加速度、证明时窗和信号放行下界，而生成不预写通行权、不改
 信号、不改别的车的状态。实现时要逐项核对这一点。成立时，受影响旧车的刷新只撤销
 并重算申请者与排队进入者，不触碰格点。
+
+[组合仲裁][waiting-conflict] §6.4.1 交付后，来源车是否计入还取决于它的前车，上述结论
+只对到达下界成立。生成或替换的车辆成为某辆来源车的前车时，该来源车是否计入须重新判断，
+它涉及的已求值格点清掉标记；不能确定影响范围时整份名单作废。
 
 刷新仍按现行方式撤销并重算受影响的求值集合内车辆；新车写全部贡献后标进求值集合
 位图，按需读格点时不再从 frontier 并入它的旧槽位。被重新归约的格点清掉已求值标记，
@@ -477,3 +481,4 @@ related = ["design-traffic-runtime-conflict-occurrence", "design-traffic-runtime
 [near-gate]: traffic-runtime-near-gate-frontier.md
 [conflict-occurrence]: traffic-runtime-conflict-occurrence.md
 [traffic-runtime-waiting-zone]: traffic-runtime-waiting-zone.md
+[waiting-conflict]: waiting-zone-conflict-right-of-way.md
