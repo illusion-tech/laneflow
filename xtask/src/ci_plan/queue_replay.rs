@@ -26,6 +26,12 @@
 //! 未证实、没跑完与比不了是切换裁决要的数据；有后三种的运行不计入零漏选的
 //! 有效样本。
 //!
+//! 默认测试分摊在四个并行的 job 上，每个 job 各有一份结论，原样都留着，不挑
+//! 一份当整体的。漏选与证据完整性逐个 job 得出，互不掩盖：有一个 job 确认了
+//! 失败、超时或取消，漏选就已确认，别的 job 没执行到或确认不了不改变它；有
+//! 一个 job 没执行到、部分执行或确认不了，证据就不完整，出事的 job 另有定论
+//! 也一样。任务的差异由各个 job 的差异按固定的次序合成，与 job 的排列无关。
+//!
 //! 计划任务表给一个任务列的包是触发范围：任务要不要跑由这些包决定。跑起来
 //! 之后做多大范围是执行范围，要看承载它的命令收不收包参数；收不了的，选中就
 //! 是全量执行，候选省不下这部分。
@@ -565,6 +571,15 @@ fn placed_steps<'a>(
         .collect()
 }
 
+/// 分摊到几个并行 job 上的任务里，一个 job 的结论。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Share {
+    /// job 的名字。结论里的步骤名不带它，是哪个 job 由这里给出。
+    job: String,
+    /// 这个 job 里任务的结论。
+    current: Current,
+}
+
 /// 现行执行：由承载 job 的结论、任务的步骤结论与步骤的位置合成。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Current {
@@ -595,23 +610,33 @@ enum Current {
     },
     /// 确认不了；记下原因。
     Unknown(String),
+    /// 任务分摊在几个并行的 job 上，各 job 的说法不一样：每个 job 的结论都留着，
+    /// 不合成一个。几组说法相同时不用这一种，直接就是那一个结论。
+    Shared(Vec<Share>),
 }
 
 impl Current {
     /// 现行执行把这个任务完整跑了一遍：跑过才谈得上漏选。部分执行的不算。
+    /// 分摊的任务要每个 job 都跑了。
     fn ran(&self) -> bool {
-        matches!(
-            self,
-            Self::Executed | Self::Failed { .. } | Self::Cancelled { .. }
-        )
+        match self {
+            Self::Executed | Self::Failed { .. } | Self::Cancelled { .. } => true,
+            Self::Shared(groups) => groups.iter().all(|group| group.current.ran()),
+            _ => false,
+        }
     }
 
-    /// 跑过且没有成功：失败、超时或取消。
+    /// 跑过且没有成功：失败、超时或取消。分摊的任务有一个 job 出事就算。
     fn broke(&self) -> bool {
-        matches!(self, Self::Failed { .. } | Self::Cancelled { .. })
+        match self {
+            Self::Failed { .. } | Self::Cancelled { .. } => true,
+            Self::Shared(groups) => groups.iter().any(|group| group.current.broke()),
+            _ => false,
+        }
     }
 
     /// 出事之后任务没跑完：有步骤没执行到。出事的步骤有定论，没执行到的不算。
+    /// 分摊的任务不在这一层看：各个 job 的说法怎么合成见 [`combined`]。
     fn incomplete(&self) -> bool {
         match self {
             Self::Failed { not_run, .. } | Self::Cancelled { not_run, .. } => !not_run.is_empty(),
@@ -621,22 +646,28 @@ impl Current {
 
     /// 没执行到、部分执行或确认不了：与候选比不了。
     fn incomparable(&self) -> bool {
-        self.incomparable_kind().is_some()
+        !self.incomparable_kinds().is_empty()
     }
 
-    /// 比不了的三类里是哪一类。
-    fn incomparable_kind(&self) -> Option<&'static str> {
+    /// 比不了的三类里属于哪几类。分摊的任务里每个比不了的 job 各报自己的那
+    /// 一类。
+    fn incomparable_kinds(&self) -> Vec<&'static str> {
         match self {
-            Self::NotRun(_) => Some("没执行到"),
-            Self::Partial { .. } => Some("部分执行"),
-            Self::Unknown(_) => Some("无法确认"),
-            _ => None,
+            Self::NotRun(_) => vec!["没执行到"],
+            Self::Partial { .. } => vec!["部分执行"],
+            Self::Unknown(_) => vec!["无法确认"],
+            Self::Shared(groups) => groups
+                .iter()
+                .flat_map(|group| group.current.incomparable_kinds())
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
     fn text(&self) -> String {
         let list = |steps: &[String]| steps.join("、");
         match self {
+            Self::Shared(groups) => shared_text(groups, Self::text),
             Self::Executed => "执行成功".to_owned(),
             Self::Failed {
                 steps,
@@ -676,151 +707,117 @@ impl Current {
         }
     }
 
-    /// 比不了的原因，给差异原因一列用。
+    /// 比不了的原因，给差异原因一列用。分摊的任务逐个 job 写。
     fn incomparable_text(&self) -> String {
         match self {
-            Self::NotRun(reason) => format!("比不了：没执行到（{reason}）"),
+            Self::Shared(groups) => {
+                let said = groups
+                    .iter()
+                    .filter(|group| group.current.incomparable())
+                    .map(|group| format!("{}：{}", group.job, group.current.incomparable_reason()))
+                    .collect::<Vec<_>>()
+                    .join("；");
+                format!("比不了：{said}")
+            }
+            _ => format!("比不了：{}", self.incomparable_reason()),
+        }
+    }
+
+    /// 比不了的原因本身：哪一类，带细节。
+    fn incomparable_reason(&self) -> String {
+        match self {
+            Self::NotRun(reason) => format!("没执行到（{reason}）"),
             Self::Partial { ran, skipped } => format!(
-                "比不了：部分执行（跑了 {}，跳过 {}）",
+                "部分执行（跑了 {}，跳过 {}）",
                 ran.join("、"),
                 skipped.join("、")
             ),
-            Self::Unknown(reason) => format!("比不了：现行执行无法确认（{reason}）"),
-            _ => "比不了".to_owned(),
+            Self::Unknown(reason) => format!("现行执行无法确认（{reason}）"),
+            _ => String::new(),
+        }
+    }
+
+    /// 出事后没跑完的那半句：出事的步骤有定论，没定论的是哪一部分。分摊的
+    /// 任务里没定论的可能是别的 job。
+    fn unfinished_reason(&self) -> &'static str {
+        match self {
+            Self::Shared(_) => "出事的步骤有定论，有的 job 没执行到或确认不了",
+            _ => "出事的步骤有定论，后面的步骤没执行到",
+        }
+    }
+
+    /// 出事里有没有失败或超时；只被取消时为假。
+    fn failed_hard(&self) -> bool {
+        match self {
+            Self::Failed { .. } => true,
+            Self::Shared(groups) => groups.iter().any(|group| group.current.failed_hard()),
+            _ => false,
         }
     }
 }
 
-fn task_current(observed: &Observed, task: &ReplayTask) -> Current {
-    // 任务由几个并行的 job 分摊时，逐个 job 得出结论再合成一个。
-    let shared = task.jobs.len() > 1;
-    let mut combined: Option<Current> = None;
-    for job in task.jobs {
-        let current = job_current(observed, job, task.steps);
-        let current = if shared {
-            attributed(job, current)
-        } else {
-            current
-        };
-        combined = Some(match combined {
-            None => current,
-            Some(previous) => merge(previous, current),
-        });
-    }
-    combined.unwrap_or_else(|| Current::Unknown("任务没有承载的 job".to_owned()))
-}
-
-/// 把一个 job 的结论写成带着 job 名的：分摊到几个 job 的任务里，出事的步骤与
-/// 比不了的原因都要说得出是哪个 job。
-fn attributed(job: &str, current: Current) -> Current {
-    let names = |steps: &[String]| {
-        steps
-            .iter()
-            .map(|step| format!("{job} 的 {step}"))
-            .collect()
-    };
-    match current {
-        Current::Failed {
-            steps,
-            not_run,
-            skipped,
-        } => Current::Failed {
-            steps: names(&steps),
-            not_run: names(&not_run),
-            skipped: names(&skipped),
-        },
-        Current::Cancelled {
-            steps,
-            not_run,
-            skipped,
-        } => Current::Cancelled {
-            steps: names(&steps),
-            not_run: names(&not_run),
-            skipped: names(&skipped),
-        },
-        Current::Partial { ran, skipped } => Current::Partial {
-            ran: names(&ran),
-            skipped: names(&skipped),
-        },
-        Current::NotRun(reason) => Current::NotRun(format!("{job}：{reason}")),
-        Current::Unknown(reason) => Current::Unknown(format!("{job}：{reason}")),
-        other => other,
-    }
-}
-
-/// 合并分摊同一个任务的几个 job 的结论：有一个确认不了或出事，整体就是那样；都没
-/// 出事时，没执行到、部分执行优先于跳过与执行成功，跳过与执行成功同时出现算确认
-/// 不了，其余随大流。两边是同一类时把两边的说法都留下，不只报第一个 job 的。
-fn merge(left: Current, right: Current) -> Current {
-    match (&left, &right) {
-        (Current::Unknown(_), _) => left,
-        (_, Current::Unknown(_)) => right,
-        _ if left.broke() && right.broke() => broke_together(&left, &right),
-        _ if left.broke() => left,
-        _ if right.broke() => right,
-        (Current::NotRun(first), Current::NotRun(second)) => {
-            Current::NotRun(format!("{first}；{second}"))
-        }
-        (Current::NotRun(_), _) => left,
-        (_, Current::NotRun(_)) => right,
-        (
-            Current::Partial { ran, skipped },
-            Current::Partial {
-                ran: more_ran,
-                skipped: more_skipped,
-            },
-        ) => Current::Partial {
-            ran: ran.iter().chain(more_ran).cloned().collect(),
-            skipped: skipped.iter().chain(more_skipped).cloned().collect(),
-        },
-        (Current::Partial { .. }, _) => left,
-        (_, Current::Partial { .. }) => right,
-        (Current::Executed, Current::GateSkipped { .. })
-        | (Current::GateSkipped { .. }, Current::Executed) => {
-            Current::Unknown("分摊到几个 job 的任务有的执行了、有的被跳过，确认不了范围".to_owned())
-        }
-        (Current::GateSkipped { whole_job: true }, _)
-        | (_, Current::GateSkipped { whole_job: true }) => Current::GateSkipped { whole_job: true },
-        (Current::GateSkipped { whole_job: false }, _) => Current::GateSkipped { whole_job: false },
-        (Current::Executed, Current::Executed) => Current::Executed,
-        _ => Current::Unknown("分摊到几个 job 的任务结论对不上".to_owned()),
-    }
-}
-
-/// 两边都出事：步骤、没执行到与被跳过的并在一起。有一边是失败就算失败，两边都被
-/// 取消才算取消。
-fn broke_together(left: &Current, right: &Current) -> Current {
-    // 只有出事的结论会送到这里；其余形状没有步骤可并。
-    fn lists(current: &Current) -> (&[String], &[String], &[String]) {
+/// 分摊任务的几组说法排成一段。结论相同的 job 并在一起写成「结论（job、
+/// job）」；出事的排前，没定论的其次，跳过与成功在后，同一类里按 job 的次序。
+/// 所有 job 结论相同时只写结论。
+fn shared_text(groups: &[Share], text: fn(&Current) -> String) -> String {
+    // 排序用的轻重，越小越靠前。
+    fn rank(current: &Current) -> u8 {
         match current {
-            Current::Failed {
-                steps,
-                not_run,
-                skipped,
-            }
-            | Current::Cancelled {
-                steps,
-                not_run,
-                skipped,
-            } => (steps, not_run, skipped),
-            _ => (&[], &[], &[]),
+            Current::Failed { .. } => 0,
+            Current::Cancelled { .. } => 1,
+            Current::NotRun(_) | Current::Partial { .. } | Current::Unknown(_) => 2,
+            Current::GateSkipped { .. } => 3,
+            Current::Executed => 4,
+            // job 里的结论由 `job_current` 得出，它不分摊。
+            Current::Shared(_) => unreachable!("分摊任务的 job 里不再分摊"),
         }
     }
-    let (steps, not_run, skipped) = lists(left);
-    let (more_steps, more_not_run, more_skipped) = lists(right);
-    let together =
-        |ours: &[String], theirs: &[String]| ours.iter().chain(theirs).cloned().collect::<Vec<_>>();
-    if matches!(left, Current::Failed { .. }) || matches!(right, Current::Failed { .. }) {
-        Current::Failed {
-            steps: together(steps, more_steps),
-            not_run: together(not_run, more_not_run),
-            skipped: together(skipped, more_skipped),
+    let mut ordered: Vec<&Share> = groups.iter().collect();
+    ordered.sort_by_key(|group| rank(&group.current));
+    let mut parts: Vec<(&Current, Vec<&str>)> = Vec::new();
+    for group in ordered {
+        match parts.iter_mut().find(|(found, _)| *found == &group.current) {
+            Some((_, jobs)) => jobs.push(group.job.as_str()),
+            None => parts.push((&group.current, vec![group.job.as_str()])),
         }
-    } else {
-        Current::Cancelled {
-            steps: together(steps, more_steps),
-            not_run: together(not_run, more_not_run),
-            skipped: together(skipped, more_skipped),
+    }
+    if let [(only, _)] = parts[..] {
+        return text(only);
+    }
+    parts
+        .iter()
+        .map(|(current, jobs)| format!("{}（{}）", text(current), jobs.join("、")))
+        .collect::<Vec<_>>()
+        .join("；")
+}
+
+/// 任务的现行执行。分摊到几个 job 的任务，每个 job 各有一个结论；几组说法
+/// 完全相同时那一个结论就是全部，不一样时每个都留着。
+fn task_current(observed: &Observed, task: &ReplayTask) -> Current {
+    current_of_jobs(observed, task.jobs, task.steps)
+}
+
+fn current_of_jobs(observed: &Observed, jobs: &[&str], steps: &[&str]) -> Current {
+    let each = |job: &str| job_current(observed, job, steps);
+    match jobs {
+        [only] => each(only),
+        _ => {
+            let currents = jobs.iter().map(|job| each(job)).collect::<Vec<_>>();
+            if currents.windows(2).all(|pair| pair[0] == pair[1]) {
+                let Some(first) = currents.into_iter().next() else {
+                    return Current::Unknown("任务没有承载的 job".to_owned());
+                };
+                return first;
+            }
+            Current::Shared(
+                jobs.iter()
+                    .zip(currents)
+                    .map(|(job, current)| Share {
+                        job: (*job).to_owned(),
+                        current,
+                    })
+                    .collect(),
+            )
         }
     }
 }
@@ -1104,12 +1101,15 @@ enum Difference {
     /// 现行被路径门跳过，候选要选：路径门比候选模型松。
     CurrentSkipped,
     /// 候选与现行同为全量，但现行执行出事之后任务没跑完：出事的步骤有定论，
-    /// 没执行到的不算，不记作全量一致。
+    /// 没执行到的不算，不记作全量一致。分摊的任务里有 job 出事、又有 job 的
+    /// 步骤没定论时也是这一种。
     Unfinished,
     /// 现行执行没执行到、部分执行或确认不了，比不了。
     Incomparable,
 }
 
+/// 一个 job（不分摊时就是任务本身）对照候选的差异。分摊的任务对每个 job 各算
+/// 一次，再由 [`combined`] 合成。
 fn difference(current: &Current, candidate: &Candidate, attribution: Attribution) -> Difference {
     match (current, candidate) {
         (current, _) if current.incomparable() => Difference::Incomparable,
@@ -1132,43 +1132,116 @@ fn difference(current: &Current, candidate: &Candidate, attribution: Attribution
     }
 }
 
+/// 分摊的任务里一个 job 对照候选的说法：它的现行执行与它自己的差异。
+struct Part<'a> {
+    current: &'a Current,
+    difference: Difference,
+}
+
+/// 分摊的任务里各个 job 的说法，按 job 的次序。
+fn parts<'a>(
+    groups: &'a [Share],
+    candidate: &Candidate,
+    attribution: Attribution,
+) -> Vec<Part<'a>> {
+    groups
+        .iter()
+        .map(|group| Part {
+            current: &group.current,
+            difference: difference(&group.current, candidate, attribution),
+        })
+        .collect()
+}
+
+/// 各个 job 的说法合成任务的一个差异。有定论的漏选最要紧，先报它；然后是有
+/// 失败而归属分不出的。候选不选这个任务时，有一个 job 跑了就是候选跳过。候选
+/// 要跑时，有 job 出事、又有 job 的步骤没定论，是出事后没跑完；都没有才轮到
+/// 比不了、现行漏跑、收窄与一致。只看各 job 差异的种类，与 job 的排列无关。
+/// 只有一份说法时结果就是那份说法的差异。
+fn combined(parts: &[Part<'_>]) -> Difference {
+    let has = |difference: Difference| parts.iter().any(|part| part.difference == difference);
+    if has(Difference::NarrowedMissed) {
+        return Difference::NarrowedMissed;
+    }
+    if has(Difference::CoverageUnproven) {
+        return Difference::CoverageUnproven;
+    }
+    if has(Difference::CandidateSkipped) {
+        return Difference::CandidateSkipped;
+    }
+    let broke = parts.iter().any(|part| part.current.broke());
+    let unjudged = parts
+        .iter()
+        .any(|part| part.current.incomplete() || part.current.incomparable());
+    if broke && unjudged {
+        return Difference::Unfinished;
+    }
+    if has(Difference::Incomparable) {
+        return Difference::Incomparable;
+    }
+    if has(Difference::CurrentSkipped) {
+        return Difference::CurrentSkipped;
+    }
+    if has(Difference::Narrowed) {
+        return Difference::Narrowed;
+    }
+    Difference::Same
+}
+
 struct Row {
     name: &'static str,
     current: Current,
     candidate: Candidate,
     reuse: Reuse,
     difference: Difference,
+    /// 候选省掉的范围内有现行执行确认的失败、超时或取消。
+    missed: bool,
+    /// 证据完整，能计入样本。
+    evidenced: bool,
 }
 
 impl Row {
-    /// 候选省掉了现行执行里没有成功的部分：整项没选，或选了一部分而失败落在
-    /// 被省掉的包里。按差异穷尽匹配：差异多一种时不在这里定去留就编译不过。
-    fn missed(&self) -> bool {
-        match self.difference {
-            Difference::NarrowedMissed => true,
-            Difference::CandidateSkipped => self.current.broke(),
-            Difference::Same
-            | Difference::Narrowed
-            | Difference::CoverageUnproven
-            | Difference::CurrentSkipped
-            | Difference::Unfinished
-            | Difference::Incomparable => false,
+    /// 差异、漏选与证据完整性在这里一次定下。不分摊的任务只有一份说法；分摊的
+    /// 任务每个 job 各有一份。漏选与证据完整性逐份说法得出，不由合成的差异反
+    /// 推：有一份确认了失败就是漏选，别的 job 没执行到或确认不了不改变它；有
+    /// 一份没有定论证据就不完整，出事的 job 另有定论也一样。
+    fn new(
+        name: &'static str,
+        current: Current,
+        candidate: Candidate,
+        reuse: Reuse,
+        attribution: Attribution,
+    ) -> Self {
+        let parts: Vec<Part<'_>> = match &current {
+            Current::Shared(groups) => parts(groups, &candidate, attribution),
+            _ => vec![Part {
+                current: &current,
+                difference: difference(&current, &candidate, attribution),
+            }],
+        };
+        Self {
+            name,
+            difference: combined(&parts),
+            missed: parts
+                .iter()
+                .any(|part| missed(part.current, part.difference)),
+            evidenced: parts.iter().all(|part| decided(part.difference)),
+            current,
+            candidate,
+            reuse,
         }
+    }
+
+    /// 候选省掉了现行执行里没有成功的部分：整项没选，或选了一部分而失败落在
+    /// 被省掉的包里。
+    fn missed(&self) -> bool {
+        self.missed
     }
 
     /// 证据完整，能计入样本：没有覆盖未证实，没有出事后没跑完，也比得了。
     /// 漏不漏选都有定论。
     fn evidenced(&self) -> bool {
-        match self.difference {
-            Difference::Same
-            | Difference::Narrowed
-            | Difference::NarrowedMissed
-            | Difference::CandidateSkipped
-            | Difference::CurrentSkipped => true,
-            Difference::CoverageUnproven | Difference::Unfinished | Difference::Incomparable => {
-                false
-            }
-        }
+        self.evidenced
     }
 
     fn difference_text(&self) -> String {
@@ -1196,18 +1269,46 @@ impl Row {
             Difference::CandidateSkipped => "候选跳过：现行执行了".to_owned(),
             Difference::CurrentSkipped => "现行漏跑：路径门没跑，候选要选".to_owned(),
             Difference::Unfinished => {
-                let label = if matches!(self.current, Current::Cancelled { .. }) {
-                    "取消"
-                } else {
+                let label = if self.current.failed_hard() {
                     "失败"
+                } else {
+                    "取消"
                 };
                 format!(
-                    "现行执行{label}后没跑完：出事的步骤有定论，后面的步骤没执行到，不记作全量一致"
+                    "现行执行{label}后没跑完：{}，不记作全量一致",
+                    self.current.unfinished_reason()
                 )
             }
             Difference::Incomparable => self.current.incomparable_text(),
         }
     }
+}
+
+/// 一份说法里，候选省掉的范围内有没有现行执行确认的失败、超时或取消。
+fn missed(current: &Current, difference: Difference) -> bool {
+    match difference {
+        Difference::NarrowedMissed => true,
+        Difference::CandidateSkipped => current.broke(),
+        Difference::Same
+        | Difference::Narrowed
+        | Difference::CoverageUnproven
+        | Difference::CurrentSkipped
+        | Difference::Unfinished
+        | Difference::Incomparable => false,
+    }
+}
+
+/// 一份说法有没有定论：漏不漏选都说得准，没有覆盖未证实，没有出事后没跑完，
+/// 也比得了。
+fn decided(difference: Difference) -> bool {
+    matches!(
+        difference,
+        Difference::Same
+            | Difference::Narrowed
+            | Difference::NarrowedMissed
+            | Difference::CandidateSkipped
+            | Difference::CurrentSkipped
+    )
 }
 
 /// 回放的任务行。`attribution` 是收窄而现行执行没有成功时失败用例的归属。
@@ -1225,13 +1326,13 @@ fn replay(
                 .find(|definition| definition.name == task.name)?;
             let current = task_current(observed, task);
             let candidate = candidate(plan, task, definition, members);
-            Some(Row {
-                name: task.name,
-                difference: difference(&current, &candidate, attribution),
+            Some(Row::new(
+                task.name,
                 current,
                 candidate,
-                reuse: reuse(ReceiptCheck::NoSource),
-            })
+                reuse(ReceiptCheck::NoSource),
+                attribution,
+            ))
         })
         .collect()
 }
@@ -1313,12 +1414,15 @@ fn render(plan: &Plan, members: &BTreeSet<String>, observed: &Observed) -> Strin
 /// 任务行的 summary。第二张表（计划任务之外的检查）要读 `observed`。
 fn render_rows(rows: &[Row], observed: &Observed) -> String {
     let counts = ReplayCounts::from_rows(rows);
-    // 比不了的按原因拆开：没执行到、部分执行、无法确认。
+    // 比不了的任务按原因拆开：没执行到、部分执行、无法确认。分摊的任务里每个
+    // 比不了的 job 各算一次，所以分项之和可以比比不了的任务数大。
     let kinds = ["没执行到", "部分执行", "无法确认"].map(|kind| {
         (
             kind,
             rows.iter()
-                .filter(|row| row.current.incomparable_kind() == Some(kind))
+                .filter(|row| row.difference == Difference::Incomparable)
+                .flat_map(|row| row.current.incomparable_kinds())
+                .filter(|found| *found == kind)
                 .count(),
         )
     });
@@ -3119,86 +3223,146 @@ mod tests {
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
     }
 
-    /// 默认测试任务分摊在四个分组 job 上：整个任务的结论由四个 job 合成，出事的步骤
-    /// 与确认不了的原因都说得出是哪个 job，一个 job 的说法不被别的 job 盖住。
     #[test]
-    fn a_task_shared_by_several_jobs_says_which_job_did_what() {
+    fn review_1839_unreached_group_cannot_be_a_complete_sample() {
+        let mut observed = all_successful();
+        let test = "Run workspace tests";
+        set_step(&mut observed, TEST_GROUPS[0], test, "failure");
+        let converter = observed
+            .jobs
+            .iter_mut()
+            .find(|job| job.name == TEST_GROUPS[1])
+            .unwrap();
+        converter.steps.insert(
+            0,
+            ObservedStep {
+                name: "Set up Rust toolchain".to_owned(),
+                conclusion: Some("failure".to_owned()),
+            },
+        );
+        set_step(&mut observed, TEST_GROUPS[1], test, "skipped");
+        let full = plan(true, &[]);
+        let rows = replay(&full, &members(), &observed, attribution());
+        let default = row(&rows, "test-default");
+        assert!(!default.evidenced(), "{}", replay_line(&full, Ok(&rows)));
+    }
+
+    #[test]
+    fn review_1839_an_unobserved_group_must_not_erase_a_known_miss() {
+        let mut observed = all_successful();
+        set_step(
+            &mut observed,
+            TEST_GROUPS[0],
+            "Run workspace tests",
+            "failure",
+        );
+        observed.jobs.retain(|job| job.name != TEST_GROUPS[1]);
+        let skip = plan(false, &[]);
+        let rows = replay(&skip, &members(), &observed, attribution());
+        let default = row(&rows, "test-default");
+        assert!(default.missed(), "{}", replay_line(&skip, Ok(&rows)));
+        assert!(!default.evidenced());
+    }
+
+    #[test]
+    fn review_1839_mixed_group_misses_are_independent_of_group_order() {
+        let skip = plan(false, &[]);
+        let outcomes = [0, 3].map(|bad| {
+            let mut observed = all_successful();
+            set_step(
+                &mut observed,
+                TEST_GROUPS[bad],
+                "Run workspace tests",
+                "failure",
+            );
+            set_step(
+                &mut observed,
+                TEST_GROUPS[1],
+                "Run workspace tests",
+                "skipped",
+            );
+            let rows = replay(&skip, &members(), &observed, attribution());
+            row(&rows, "test-default").missed()
+        });
+        assert_eq!(outcomes, [true, true]);
+    }
+
+    /// 分摊任务的结论：几组说法完全相同时就是那一个结论；不一样时每个 job 的结论都
+    /// 原样留着，说得出是哪个 job 出的事、哪个 job 没执行到或确认不了。
+    #[test]
+    fn a_task_shared_by_several_jobs_keeps_what_each_job_said() {
         let task = REPLAY_TASKS
             .iter()
             .find(|task| task.name == "test-default")
             .expect("回放任务里有默认测试");
         let step: &'static str = "Run workspace tests";
-        let of = |job: &str| format!("{job} 的 {step}");
-        let broke = |outcome: &str, jobs: &[&str]| {
-            let steps = jobs.iter().map(|job| of(job)).collect();
-            let (not_run, skipped) = (Vec::new(), Vec::new());
-            if outcome == "failure" {
-                Current::Failed {
-                    steps,
-                    not_run,
-                    skipped,
-                }
-            } else {
-                Current::Cancelled {
-                    steps,
-                    not_run,
-                    skipped,
-                }
-            }
-        };
         let without = |job: &str, observation: &mut Observed| {
             observation.jobs.retain(|found| found.name != job);
         };
 
-        // 四组都成功才算执行成功。
+        // 四组都成功：就是执行成功。
         assert_eq!(task_current(&all_successful(), task), Current::Executed);
 
-        // 两组各自失败：两边的步骤都留下，不只报第一个 job 的。
+        // 两组各自失败：两个 job 的失败都留着。
         let mut observation = all_successful();
         for job in [TEST_GROUPS[0], TEST_GROUPS[2]] {
             set_step(&mut observation, job, step, "failure");
         }
+        let current = task_current(&observation, task);
         assert_eq!(
-            task_current(&observation, task),
-            broke("failure", &[TEST_GROUPS[0], TEST_GROUPS[2]])
+            current,
+            shared(&[
+                (TEST_GROUPS[0], failed(&[step])),
+                (TEST_GROUPS[1], Current::Executed),
+                (TEST_GROUPS[2], failed(&[step])),
+                (TEST_GROUPS[3], Current::Executed),
+            ])
         );
-        // 一组失败、一组被取消：失败不被取消盖住。
+        assert_eq!(
+            current.text(),
+            "失败：Run workspace tests（Rust default tests (runtime)、Rust default tests (compiler)）；\
+             执行成功（Rust default tests (converter)、Rust default tests (rest)）"
+        );
+
+        // 一组失败、一组被取消：各说各的，失败排前。
         let mut observation = all_successful();
         set_step(&mut observation, TEST_GROUPS[0], step, "failure");
         set_step(&mut observation, TEST_GROUPS[1], step, "cancelled");
         assert_eq!(
-            task_current(&observation, task),
-            broke("failure", &[TEST_GROUPS[0], TEST_GROUPS[1]])
-        );
-        // 两组都被取消才是取消。
-        let mut observation = all_successful();
-        for job in [TEST_GROUPS[1], TEST_GROUPS[3]] {
-            set_step(&mut observation, job, step, "cancelled");
-        }
-        assert_eq!(
-            task_current(&observation, task),
-            broke("cancelled", &[TEST_GROUPS[1], TEST_GROUPS[3]])
+            task_current(&observation, task).text(),
+            "失败：Run workspace tests（Rust default tests (runtime)）；\
+             取消：Run workspace tests（Rust default tests (converter)）；\
+             执行成功（Rust default tests (compiler)、Rust default tests (rest)）"
         );
 
-        // job 清单里缺一组：确认不了，原因带着 job 名，其余三组的成功不把它算成执行成功。
+        // job 清单里缺一组：这一组确认不了，原因带着 job 名；其余三组的成功不把它
+        // 算成执行成功。
         let mut observation = all_successful();
         without(TEST_GROUPS[3], &mut observation);
         assert_eq!(
             task_current(&observation, task),
-            Current::Unknown(format!(
-                "{}：本次运行没有「{}」job",
-                TEST_GROUPS[3], TEST_GROUPS[3]
-            ))
+            shared(&[
+                (TEST_GROUPS[0], Current::Executed),
+                (TEST_GROUPS[1], Current::Executed),
+                (TEST_GROUPS[2], Current::Executed),
+                (
+                    TEST_GROUPS[3],
+                    Current::Unknown("本次运行没有「Rust default tests (rest)」job".to_owned()),
+                ),
+            ])
         );
 
-        // 一组的测试步骤被跳过、其余三组执行成功：范围确认不了。
+        // 一组的测试步骤被跳过、其余三组执行成功：跳过的那一组留着自己的说法。
         let mut observation = all_successful();
         set_step(&mut observation, TEST_GROUPS[1], step, "skipped");
         assert_eq!(
             task_current(&observation, task),
-            Current::Unknown(
-                "分摊到几个 job 的任务有的执行了、有的被跳过，确认不了范围".to_owned()
-            )
+            shared(&[
+                (TEST_GROUPS[0], Current::Executed),
+                (TEST_GROUPS[1], Current::GateSkipped { whole_job: false }),
+                (TEST_GROUPS[2], Current::Executed),
+                (TEST_GROUPS[3], Current::Executed),
+            ])
         );
         // 四组都跳过：任务被路径门跳过。
         assert_eq!(
@@ -3217,79 +3381,528 @@ mod tests {
         ]);
         assert_eq!(
             task_current(&observation, task),
-            Current::NotRun(format!(
-                "{}：job 在「Set up Rust toolchain」失败",
-                TEST_GROUPS[0]
-            ))
+            shared(&[
+                (
+                    TEST_GROUPS[0],
+                    Current::NotRun("job 在「Set up Rust toolchain」失败".to_owned()),
+                ),
+                (TEST_GROUPS[1], Current::Executed),
+                (TEST_GROUPS[2], Current::Executed),
+                (TEST_GROUPS[3], Current::Executed),
+            ])
+        );
+        assert_eq!(
+            task_current(&observation, task).text(),
+            "没执行到：job 在「Set up Rust toolchain」失败（Rust default tests (runtime)）；\
+             执行成功（Rust default tests (converter)、Rust default tests (compiler)、\
+             Rust default tests (rest)）"
+        );
+    }
+
+    /// 分摊任务的结论：每个 job 一份。
+    fn shared(each: &[(&str, Current)]) -> Current {
+        Current::Shared(
+            each.iter()
+                .map(|(job, current)| Share {
+                    job: (*job).to_owned(),
+                    current: current.clone(),
+                })
+                .collect(),
+        )
+    }
+
+    /// 一个分组 job 的处境，用例按名字取。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum GroupState {
+        /// 测试步骤成功。
+        Ran,
+        /// 测试步骤失败。
+        Failed,
+        /// 测试步骤超时，job 的结论也是超时。
+        TimedOut,
+        /// 测试步骤被取消。
+        Cancelled,
+        /// 测试步骤被条件跳过，job 成功结束。
+        StepSkipped,
+        /// 整个 job 没被路径门选中。
+        JobSkipped,
+        /// 准备步骤出事，测试步骤被带过：失败、超时、取消。
+        PrepFailed,
+        PrepTimedOut,
+        PrepCancelled,
+        /// job 清单里没有这个 job。
+        Missing,
+        /// job 还没结束。
+        Running,
+    }
+
+    const TEST_STEP: &str = "Run workspace tests";
+    const PREP: &str = "Set up Rust toolchain";
+
+    /// 没有定论的处境：测试没执行到，或确认不了。
+    const UNJUDGED: &[GroupState] = &[
+        GroupState::PrepFailed,
+        GroupState::PrepTimedOut,
+        GroupState::PrepCancelled,
+        GroupState::Missing,
+        GroupState::Running,
+    ];
+
+    /// 一份四个分组 job 都成功的观测，路径检测也成功。
+    fn groups_successful() -> Observed {
+        let mut observation = all_successful();
+        observation.jobs.push(ObservedJob {
+            name: CHANGES.to_owned(),
+            status: Some("completed".to_owned()),
+            conclusion: Some("success".to_owned()),
+            steps: Vec::new(),
+        });
+        observation
+    }
+
+    /// 把一个分组 job 换成给定的处境。
+    fn group_in(observation: &mut Observed, job: &str, state: GroupState) {
+        let test = |observation: &mut Observed, conclusion: &str| {
+            set_step(observation, job, TEST_STEP, conclusion)
+        };
+        let replace = |observation: &mut Observed, status: &str, conclusion: Option<&str>| {
+            let found = observation
+                .jobs
+                .iter_mut()
+                .find(|found| found.name == job)
+                .expect("观测里有分组 job");
+            found.status = Some(status.to_owned());
+            found.conclusion = conclusion.map(str::to_owned);
+        };
+        // 准备步骤插在最前面，出事之后测试步骤被带过。
+        let prep = |observation: &mut Observed, conclusion: &str| {
+            let found = observation
+                .jobs
+                .iter_mut()
+                .find(|found| found.name == job)
+                .expect("观测里有分组 job");
+            found.steps.insert(
+                0,
+                ObservedStep {
+                    name: PREP.to_owned(),
+                    conclusion: Some(conclusion.to_owned()),
+                },
+            );
+            found.conclusion = Some(conclusion.to_owned());
+            test(observation, "skipped");
+            set_job_conclusion(observation, job, conclusion);
+        };
+        match state {
+            GroupState::Ran => {}
+            GroupState::Failed => test(observation, "failure"),
+            GroupState::TimedOut => {
+                test(observation, "timed_out");
+                set_job_conclusion(observation, job, "timed_out");
+            }
+            GroupState::Cancelled => test(observation, "cancelled"),
+            GroupState::StepSkipped => test(observation, "skipped"),
+            GroupState::JobSkipped => {
+                let found = observation
+                    .jobs
+                    .iter_mut()
+                    .find(|found| found.name == job)
+                    .expect("观测里有分组 job");
+                found.steps.clear();
+                found.conclusion = Some("skipped".to_owned());
+            }
+            GroupState::PrepFailed => prep(observation, "failure"),
+            GroupState::PrepTimedOut => prep(observation, "timed_out"),
+            GroupState::PrepCancelled => prep(observation, "cancelled"),
+            GroupState::Missing => {
+                observation.jobs.retain(|found| found.name != job);
+            }
+            GroupState::Running => {
+                replace(observation, "in_progress", None);
+                observation
+                    .jobs
+                    .iter_mut()
+                    .find(|found| found.name == job)
+                    .expect("观测里有分组 job")
+                    .steps[0]
+                    .conclusion = None;
+            }
+        }
+    }
+
+    /// 四个分组 job 都成功、其中几组换成给定处境的观测。
+    fn groups_in(states: &[(&str, GroupState)]) -> Observed {
+        let mut observation = groups_successful();
+        for (job, state) in states {
+            group_in(&mut observation, job, *state);
+        }
+        observation
+    }
+
+    /// 默认测试任务的候选选测，三种各取其一：全量、不选、只选一个包。
+    fn candidates() -> [Candidate; 3] {
+        [
+            Candidate::Full,
+            Candidate::NotSelected,
+            Candidate::Narrowed(vec!["laneflow-runtime".to_owned()]),
+        ]
+    }
+
+    /// 默认测试任务在给定观测与候选下的回放行。
+    fn group_row(observation: &Observed, candidate: &Candidate, attribution: Attribution) -> Row {
+        let task = REPLAY_TASKS
+            .iter()
+            .find(|task| task.name == "test-default")
+            .expect("回放任务里有默认测试");
+        Row::new(
+            task.name,
+            task_current(observation, task),
+            candidate.clone(),
+            reuse(ReceiptCheck::NoSource),
+            attribution,
+        )
+    }
+
+    /// 四个 job 的全部排列。
+    fn orders(jobs: &[&'static str]) -> Vec<Vec<&'static str>> {
+        let mut all = Vec::new();
+        for first in 0..4 {
+            for second in 0..4 {
+                for third in 0..4 {
+                    for fourth in 0..4 {
+                        let picked = [first, second, third, fourth];
+                        if picked.iter().collect::<BTreeSet<_>>().len() == 4 {
+                            all.push(vec![jobs[first], jobs[second], jobs[third], jobs[fourth]]);
+                        }
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// 一个分组 job 出状况、其余三组成功时，任务的结论只看这一组的处境：候选
+    /// 全量、候选不选、候选只选一个包各是什么。
+    #[test]
+    fn one_group_in_trouble_decides_the_task_by_what_it_did() {
+        use Difference::{
+            CandidateSkipped, CoverageUnproven, CurrentSkipped, Incomparable, Narrowed, Same,
+        };
+        use GroupState::*;
+        type Verdict = (Difference, bool, bool);
+        let cases: &[(GroupState, Verdict, Verdict, Verdict)] = &[
+            // 处境、候选全量、候选不选、候选只选一个包；每格是差异、漏选、证据完整。
+            // 后五种的测试没执行到或确认不了：没有确认的失败，所以不是漏选；候选
+            // 不选时其余三组跑了，任务仍记作候选跳过。
+            (
+                Ran,
+                (Same, false, true),
+                (CandidateSkipped, false, true),
+                (Narrowed, false, true),
+            ),
+            (
+                Failed,
+                (Same, false, true),
+                (CandidateSkipped, true, true),
+                (CoverageUnproven, false, false),
+            ),
+            (
+                TimedOut,
+                (Same, false, true),
+                (CandidateSkipped, true, true),
+                (CoverageUnproven, false, false),
+            ),
+            (
+                Cancelled,
+                (Same, false, true),
+                (CandidateSkipped, true, true),
+                (CoverageUnproven, false, false),
+            ),
+            (
+                StepSkipped,
+                (CurrentSkipped, false, true),
+                (CandidateSkipped, false, true),
+                (CurrentSkipped, false, true),
+            ),
+            (
+                JobSkipped,
+                (CurrentSkipped, false, true),
+                (CandidateSkipped, false, true),
+                (CurrentSkipped, false, true),
+            ),
+            (
+                PrepFailed,
+                (Incomparable, false, false),
+                (CandidateSkipped, false, false),
+                (Incomparable, false, false),
+            ),
+            (
+                PrepTimedOut,
+                (Incomparable, false, false),
+                (CandidateSkipped, false, false),
+                (Incomparable, false, false),
+            ),
+            (
+                PrepCancelled,
+                (Incomparable, false, false),
+                (CandidateSkipped, false, false),
+                (Incomparable, false, false),
+            ),
+            (
+                Missing,
+                (Incomparable, false, false),
+                (CandidateSkipped, false, false),
+                (Incomparable, false, false),
+            ),
+            (
+                Running,
+                (Incomparable, false, false),
+                (CandidateSkipped, false, false),
+                (Incomparable, false, false),
+            ),
+        ];
+        let mut checked = 0;
+        for (state, full, skipped, narrowed) in cases {
+            let observation = groups_in(&[(TEST_GROUPS[1], *state)]);
+            for (candidate, expected) in candidates().into_iter().zip([full, skipped, narrowed]) {
+                let row = group_row(&observation, &candidate, Attribution::Unknown);
+                assert_eq!(
+                    (row.difference, row.missed(), row.evidenced()),
+                    *expected,
+                    "{state:?}，候选 {candidate:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, cases.len() * 3);
+    }
+
+    /// 两组各有状况时漏选与证据完整性分别得出。候选不选默认测试：有一组确认了
+    /// 失败、超时或取消，漏选就已确认，另一组没有定论不改变它；证据完不完整只看
+    /// 有没有哪一组没有定论。
+    #[test]
+    fn a_confirmed_failure_is_a_miss_whatever_the_other_groups_say() {
+        use GroupState::{Cancelled, Failed, TimedOut};
+        let decided = [
+            GroupState::Ran,
+            GroupState::Failed,
+            GroupState::TimedOut,
+            GroupState::Cancelled,
+            GroupState::StepSkipped,
+            GroupState::JobSkipped,
+        ];
+        for broke in [Failed, TimedOut, Cancelled] {
+            for other in UNJUDGED {
+                let observation = groups_in(&[(TEST_GROUPS[0], broke), (TEST_GROUPS[2], *other)]);
+                let row = group_row(&observation, &Candidate::NotSelected, Attribution::Unknown);
+                assert_eq!(
+                    row.difference,
+                    Difference::CandidateSkipped,
+                    "{broke:?} 与 {other:?}"
+                );
+                assert!(row.missed(), "{broke:?} 与 {other:?}");
+                assert!(!row.evidenced(), "{broke:?} 与 {other:?}");
+            }
+            for other in decided {
+                let observation = groups_in(&[(TEST_GROUPS[0], broke), (TEST_GROUPS[2], other)]);
+                let row = group_row(&observation, &Candidate::NotSelected, Attribution::Unknown);
+                assert!(row.missed() && row.evidenced(), "{broke:?} 与 {other:?}");
+            }
+        }
+    }
+
+    /// 候选全量时，一组出了事、另一组没有定论：出事后没跑完，不记作全量一致；
+    /// 没有一组出事而有的没有定论：比不了。两种都不计入样本，也都不是漏选。
+    #[test]
+    fn a_broken_group_beside_an_unjudged_one_is_unfinished_not_a_full_match() {
+        use GroupState::{Cancelled, Failed, TimedOut};
+        for broke in [Failed, TimedOut, Cancelled] {
+            for other in UNJUDGED {
+                let observation = groups_in(&[(TEST_GROUPS[0], broke), (TEST_GROUPS[1], *other)]);
+                let row = group_row(&observation, &Candidate::Full, Attribution::Unknown);
+                assert_eq!(
+                    row.difference,
+                    Difference::Unfinished,
+                    "{broke:?} 与 {other:?}"
+                );
+                assert!(!row.missed() && !row.evidenced(), "{broke:?} 与 {other:?}");
+                // 只有取消时说取消，有失败或超时就说失败。
+                let label = if broke == Cancelled {
+                    "取消"
+                } else {
+                    "失败"
+                };
+                assert_eq!(
+                    row.difference_text(),
+                    format!(
+                        "现行执行{label}后没跑完：出事的步骤有定论，有的 job 没执行到或确认不了，不记作全量一致"
+                    ),
+                    "{broke:?} 与 {other:?}"
+                );
+            }
+        }
+        for first in UNJUDGED {
+            for second in UNJUDGED {
+                let observation = groups_in(&[(TEST_GROUPS[0], *first), (TEST_GROUPS[1], *second)]);
+                let row = group_row(&observation, &Candidate::Full, Attribution::Unknown);
+                assert_eq!(
+                    row.difference,
+                    Difference::Incomparable,
+                    "{first:?} 与 {second:?}"
+                );
+                assert!(!row.missed() && !row.evidenced(), "{first:?} 与 {second:?}");
+            }
+        }
+    }
+
+    /// 四个分组 job 的排列不改变结论：任取两组的两种处境、三种候选，job 怎么排，
+    /// 任务的差异、漏选与证据完整性都一样。
+    #[test]
+    fn group_verdicts_do_not_depend_on_how_the_jobs_are_ordered() {
+        use GroupState::*;
+        const STATES: &[GroupState] = &[
+            Ran,
+            Failed,
+            TimedOut,
+            Cancelled,
+            StepSkipped,
+            JobSkipped,
+            PrepFailed,
+            PrepTimedOut,
+            PrepCancelled,
+            Missing,
+            Running,
+        ];
+        let orders = orders(TEST_GROUPS);
+        assert_eq!(orders.len(), 24);
+        let mut checked = 0;
+        for first in STATES {
+            for second in STATES {
+                let observation = groups_in(&[(TEST_GROUPS[0], *first), (TEST_GROUPS[2], *second)]);
+                for candidate in candidates() {
+                    let mut verdicts = Vec::new();
+                    for order in &orders {
+                        let current = current_of_jobs(&observation, order, &[TEST_STEP]);
+                        let row = Row::new(
+                            "test-default",
+                            current,
+                            candidate.clone(),
+                            reuse(ReceiptCheck::NoSource),
+                            Attribution::Unknown,
+                        );
+                        verdicts.push((row.difference, row.missed(), row.evidenced()));
+                    }
+                    assert!(
+                        verdicts[1..].iter().all(|verdict| *verdict == verdicts[0]),
+                        "{first:?} 与 {second:?}，候选 {candidate:?}：{verdicts:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, STATES.len() * STATES.len() * 3);
+    }
+
+    /// 结论行与 summary：确认了的漏选照报，证据不完整的任务不计入样本；出事后
+    /// 没跑完也是一样；各组自己的说法在表里都说得出。
+    #[test]
+    fn the_line_and_the_summary_report_a_miss_and_keep_the_run_out_of_the_samples() {
+        let fields = |line: &str| {
+            line.split_whitespace()
+                .filter_map(|field| field.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect::<BTreeMap<String, String>>()
+        };
+        // 独立评审的第二个反例：一组失败、一组缺记录，候选整项跳过。
+        let mut observation = groups_successful();
+        set_step(&mut observation, TEST_GROUPS[0], TEST_STEP, "failure");
+        observation.jobs.retain(|job| job.name != TEST_GROUPS[1]);
+        let skip = plan(false, &[]);
+        let rows = replay(&skip, &members(), &observation, Attribution::Unknown);
+        let line = replay_line(&skip, Ok(&rows));
+        let counts = fields(&line);
+        assert_eq!(counts["skipped"], "13", "{line}");
+        assert_eq!(counts["evidenced"], "12", "{line}");
+        assert_eq!(counts["missed"], "1", "{line}");
+        assert_eq!(counts["missed_tasks"], "\"test-default\"", "{line}");
+        let text = render(&skip, &members(), &observation);
+        assert!(text.contains("候选跳过 13（其中漏选 1）、"), "{text}");
+        assert!(text.contains("⚠️ 漏选：test-default。"), "{text}");
+        assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
+        assert!(
+            text.contains(
+                "| `test-default` | 失败：Run workspace tests（Rust default tests (runtime)）；\
+                 无法确认：本次运行没有「Rust default tests (converter)」job\
+                 （Rust default tests (converter)）；\
+                 执行成功（Rust default tests (compiler)、Rust default tests (rest)） | \
+                 不选 | 不复用：没有回执来源 | 候选跳过，而现行执行没有成功：漏选 |"
+            ),
+            "{text}"
         );
 
-        // 合成的次序逐项：确认不了、出事、没执行到、部分执行都在跳过与执行成功之前；
-        // 跳过与执行成功同时出现是确认不了；哪一边在前不改变结论。
-        let unknown = || {
-            Current::Unknown("分摊到几个 job 的任务有的执行了、有的被跳过，确认不了范围".to_owned())
-        };
-        let not_run = Current::NotRun("甲".to_owned());
-        let partial = Current::Partial {
-            ran: names(&["a"]),
-            skipped: names(&["b"]),
-        };
-        let cases = [
-            (
-                Current::Executed,
-                Current::GateSkipped { whole_job: false },
-                unknown(),
-            ),
-            (
-                Current::GateSkipped { whole_job: true },
-                Current::GateSkipped { whole_job: false },
-                Current::GateSkipped { whole_job: true },
-            ),
-            (
-                Current::GateSkipped { whole_job: false },
-                Current::GateSkipped { whole_job: false },
-                Current::GateSkipped { whole_job: false },
-            ),
-            (not_run.clone(), Current::Executed, not_run.clone()),
-            (
-                not_run.clone(),
-                Current::GateSkipped { whole_job: true },
-                not_run.clone(),
-            ),
-            (
-                not_run.clone(),
-                Current::Unknown("x".to_owned()),
-                Current::Unknown("x".to_owned()),
-            ),
-            (partial.clone(), Current::Executed, partial.clone()),
-            (
-                partial.clone(),
-                Current::GateSkipped { whole_job: true },
-                partial.clone(),
-            ),
-            (Current::Executed, Current::Executed, Current::Executed),
-        ];
-        for (left, right, expected) in cases {
-            assert_eq!(
-                merge(left.clone(), right.clone()),
-                expected,
-                "{left:?} 与 {right:?}"
-            );
-            assert_eq!(merge(right, left), expected, "交换两边不改变结论");
-        }
-        // 同一类的两边并在一起，按分组的固定次序。
+        // 独立评审的第一个反例：一组失败、一组没执行到，候选全量。
+        let observation = groups_in(&[
+            (TEST_GROUPS[0], GroupState::Failed),
+            (TEST_GROUPS[1], GroupState::PrepFailed),
+        ]);
+        let full = plan(true, &[]);
+        let rows = replay(&full, &members(), &observation, Attribution::Unknown);
+        let line = replay_line(&full, Ok(&rows));
+        let counts = fields(&line);
         assert_eq!(
-            merge(
-                Current::NotRun("甲".to_owned()),
-                Current::NotRun("乙".to_owned())
+            (
+                counts["tasks"].as_str(),
+                counts["same"].as_str(),
+                counts["unfinished"].as_str(),
+                counts["evidenced"].as_str(),
+                counts["missed"].as_str(),
             ),
-            Current::NotRun("甲；乙".to_owned())
+            ("13", "12", "1", "12", "0"),
+            "{line}"
         );
+        let text = render(&full, &members(), &observation);
+        assert!(text.contains("没跑完 1、比不了 0。"), "{text}");
+        assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
+        assert!(!text.contains("⚠️"), "{text}");
+        assert!(
+            text.contains(
+                "| `test-default` | 失败：Run workspace tests（Rust default tests (runtime)）；\
+                 没执行到：job 在「Set up Rust toolchain」失败（Rust default tests (converter)）；\
+                 执行成功（Rust default tests (compiler)、Rust default tests (rest)） | \
+                 全量 | 不复用：没有回执来源 | \
+                 现行执行失败后没跑完：出事的步骤有定论，有的 job 没执行到或确认不了，\
+                 不记作全量一致 |"
+            ),
+            "{text}"
+        );
+
+        // 两组都比不了：任务只记一项，分项按 job 计，各报各的原因。
+        let observation = groups_in(&[
+            (TEST_GROUPS[0], GroupState::PrepFailed),
+            (TEST_GROUPS[1], GroupState::Missing),
+        ]);
+        let rows = replay(&full, &members(), &observation, Attribution::Unknown);
+        let line = replay_line(&full, Ok(&rows));
+        let counts = fields(&line);
         assert_eq!(
-            merge(partial.clone(), partial),
-            Current::Partial {
-                ran: names(&["a", "a"]),
-                skipped: names(&["b", "b"])
-            }
+            (
+                counts["incomparable"].as_str(),
+                counts["evidenced"].as_str()
+            ),
+            ("1", "12"),
+            "{line}"
+        );
+        let text = render(&full, &members(), &observation);
+        assert!(
+            text.contains("比不了 1（没执行到 1、部分执行 0、无法确认 1）。"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "| 比不了：Rust default tests (runtime)：没执行到（job 在「Set up Rust toolchain」失败）；\
+                 Rust default tests (converter)：现行执行无法确认\
+                 （本次运行没有「Rust default tests (converter)」job） |"
+            ),
+            "{text}"
         );
     }
 
@@ -3311,10 +3924,15 @@ mod tests {
             Attribution::Unknown,
         );
         let failed_row = row(&unknown, "test-default");
-        // 分摊到四个 job 的任务：出事的步骤带着 job 名，说得出是哪一组。
+        // 分摊到四个 job 的任务：出事的那一组留着自己的结论，说得出是哪一组。
         assert_eq!(
             failed_row.current,
-            failed(&["Rust default tests (runtime) 的 Run workspace tests"])
+            shared(&[
+                (TEST_GROUPS[0], failed(&["Run workspace tests"])),
+                (TEST_GROUPS[1], Current::Executed),
+                (TEST_GROUPS[2], Current::Executed),
+                (TEST_GROUPS[3], Current::Executed),
+            ])
         );
         assert_eq!(
             failed_row.candidate,
