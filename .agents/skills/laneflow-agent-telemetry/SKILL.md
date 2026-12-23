@@ -296,8 +296,14 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
   另加 `--until-ms`（它的 `ended_at_ms`），会话中有上一个 Run 时另加 `--previous-ended-ms`。
   `read_before_id` 不为 `null` 时，以它为 `before_id` 再取一页，合并后重新列出，直到它为
   `null`。然后看 `turns`：
-  - **不为空**：去掉 `--turns`，用列出的 `since_ms` 与 `until_ms` 作上下界预览，`until_ms`
-    为 `null` 时省略。某一轮带 `refusal` 时按来源说明处理。
+  - **不为空**：另写一条预览命令。`--turns` 和 `--previous-ended-ms` 只用于列轮，这里都不能
+    带。`$start` 与 `$end` 取列出的 `since_ms` 与 `until_ms`，不沿用列轮时的参数值，
+    `until_ms` 为 `null` 时省略 `--until-ms`。某一轮带 `refusal` 时按来源说明处理。
+
+    ```powershell
+    art --json ingest inspect claude-code-events --file "$events" --since-ms "$start" --until-ms "$end"
+    ```
+
   - **为空**：本 Run 还没有属于自己的轮，例如它在上一个 Run 所在的那一轮里启动。这时
     `since_ms` 也是 `null`，不预览、不导入，也不自拟区间。Run 若在此时结束，按“无法划定
     区间”收尾。
@@ -340,17 +346,19 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
   `unseparated_turn_usage`，报告只计主循环自报的部分。
 - **Claude Code 会话事件的末轮**。一轮结束后才有用量，执行导入的当前一轮因此总是待定，要在
   下一轮补导。本 Run 有自己的轮时：
-  1. 收尾前先导入一次，并从 `run status` 记下 `run_id`、`started_at_ms`、`year_month`、数据仓
-     和数据集。再以 `partial` 和 `uncollected_tail` 收尾，记下返回的 `ended_at_ms`。没有导入
-     过时，ART 拒绝以 `uncollected_tail` 收尾。
-  2. 在下一轮把事件重新存到同一路径，沿用原来的参数并加 `--until-ms "$run_ended_at"` 重新
-     列出各轮，再按列出的上下界预览。
-  3. 去掉 `inspect`，加上 `--run "$run" --year-month "$month"` 和原来的 `--repo`、
+  1. 收尾前导入一次，没有导入过时 ART 拒绝以 `uncollected_tail` 收尾。此前已导入过时，事件
+     仍存到同一路径，`$start` 不变。本 Run 只有当前一轮时，返回结果中没有用量，只有待定项，
+     属正常情况。
+  2. 从 `run status` 记下 `run_id`、`started_at_ms`、`year_month`、数据仓和数据集，再以
+     `partial` 和 `uncollected_tail` 收尾，记下返回的 `ended_at_ms`。
+  3. 在下一轮把事件重新存到同一路径，在原来的列轮命令上加 `--until-ms "$run_ended_at"`
+     重新列出各轮，再按上文另写预览命令。
+  4. 从预览命令中去掉 `inspect`，加上 `--run "$run" --year-month "$month"` 和原来的 `--repo`、
      `--data-repo` 导入，核对返回的 `run_id`，并确认记录写入原来的 Run 文件。省略
      `--year-month` 时 ART 取当前 UTC 月份，跨月后会以 `run_recorded_elsewhere` 拒绝。
 
-  补导与首次导入需要同样的授权。它只补上 Run 结束前已有的用量，不重新开启 Run，也不使用
-  当前的活动 Run。
+  补导与首次导入需要同样的授权。它只补上属于原 Run 的各轮，每轮按整轮计，包括收尾之后同一
+  轮里的工作。它不重新开启 Run，也不使用当前的活动 Run。
 - **其他来源的压缩调用**。不估算补齐缺少的用量：
   - OpenCode 压缩操作不产出请求记录，其用量不计入已观测总量，完整总量仍未知。
   - Codex Desktop 的压缩响应只计一次。整份日志都缺少该响应时，ART 标记
