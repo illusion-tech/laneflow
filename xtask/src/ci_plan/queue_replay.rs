@@ -655,9 +655,9 @@ impl Current {
         match self {
             Self::Shared(groups) => groups
                 .iter()
-                .flat_map(|group| kinds(&group.current, mixed_skip(groups)))
+                .flat_map(|group| kinds(&group.current, groups))
                 .collect(),
-            _ => kinds(self, false),
+            _ => kinds(self, &[]),
         }
     }
 
@@ -709,11 +709,10 @@ impl Current {
     fn incomparable_text(&self) -> String {
         match self {
             Self::Shared(groups) => {
-                let mixed = mixed_skip(groups);
-                let said = incomparable(groups, mixed)
+                let said = incomparable(groups)
                     .iter()
                     .map(|(current, jobs, every)| {
-                        let reason = reason(current, mixed);
+                        let reason = reason(current, groups);
                         if *every {
                             reason
                         } else {
@@ -724,7 +723,7 @@ impl Current {
                     .join("；");
                 format!("比不了：{said}")
             }
-            _ => format!("比不了：{}", reason(self, false)),
+            _ => format!("比不了：{}", reason(self, &[])),
         }
     }
 
@@ -812,10 +811,10 @@ fn grouped(groups: &[Share]) -> Vec<(&Current, Vec<&str>)> {
 
 /// 分摊的任务里比不了的那几份说法，按说法并成几组：那份说法、持有它的 job，
 /// 以及它是否覆盖了这个任务的全部 job。
-fn incomparable(groups: &[Share], mixed: bool) -> Vec<(&Current, Vec<&str>, bool)> {
+fn incomparable(groups: &[Share]) -> Vec<(&Current, Vec<&str>, bool)> {
     grouped(groups)
         .into_iter()
-        .filter(|(current, _)| !kinds(current, mixed).is_empty())
+        .filter(|(current, _)| !kinds(current, groups).is_empty())
         .map(|(current, jobs)| {
             let every = jobs.len() == groups.len();
             (current, jobs, every)
@@ -823,36 +822,72 @@ fn incomparable(groups: &[Share], mixed: bool) -> Vec<(&Current, Vec<&str>, bool
         .collect()
 }
 
-/// 被路径门跳过的 job 夹在执行了的 job 之间时，它比不了的原因。
-const UNCONFIRMED_SKIP: &str =
-    "被路径门跳过，而同任务的别的 job 执行了；几组共用同一个执行条件，确认不了这次跳过是什么决定的";
-
-/// 分摊的任务里，有的 job 被路径门跳过、有的 job 跑了。四个组共用同一个执行
-/// 条件，这种记录不该出现；出现了就确认不了那次跳过是什么决定的。
-fn mixed_skip(groups: &[Share]) -> bool {
-    groups
-        .iter()
-        .any(|group| matches!(group.current, Current::GateSkipped { .. }))
-        && groups.iter().any(|group| group.current.ran())
+/// 分摊的任务里，一份被路径门跳过的说法为什么确认不了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    /// 步骤被跳过，而同任务的别的 job 跑了。
+    Mixed,
+    /// 整个 job 被跳过。
+    Whole,
 }
 
-/// 一份说法比不了的三类里属于哪几类。`mixed` 为真表示它所在的分摊任务里路径
-/// 跳过与已运行混在一起（[`mixed_skip`]）：被跳过的那个 job 按确认不了处理。
-fn kinds(current: &Current, mixed: bool) -> Vec<&'static str> {
+impl Skip {
+    /// 差异原因一列里写的理由。
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Mixed => {
+                "被路径门跳过，而同任务的别的 job 执行了；几组共用同一个执行条件，确认不了这次跳过是什么决定的"
+            }
+            Self::Whole => {
+                "整个 job 被跳过；四个组的 job 条件不读路径门，job 被跳过不是路径门的结果，确认不了"
+            }
+        }
+    }
+
+    /// 任务的差异不是比不了时，后面补的那半句里用来说明这种跳过为什么确认不
+    /// 了的部分。
+    fn note(self) -> &'static str {
+        match self {
+            Self::Mixed => "被路径门跳过而别的组执行了",
+            Self::Whole => "整个 job 被跳过，不是路径门的结果",
+        }
+    }
+}
+
+/// 分摊的任务里，一份被跳过的说法为什么确认不了；能确认的返回空。`groups` 是
+/// 这个任务的全部分组；单个 job 的任务没有分组，它整个 job 被路径门跳过是合
+/// 法的。四个组的 job 条件不读路径门，整个 job 被跳过不是路径门的结果；四组
+/// 共用同一个测试步骤条件，步骤被跳过而别的 job 跑了的记录不该出现。四个
+/// job 都成功结束、测试步骤都被跳过，是非 Rust 变更的正常结果，能确认。
+fn unconfirmed_skip(current: &Current, groups: &[Share]) -> Option<Skip> {
+    match current {
+        Current::GateSkipped { whole_job: true } if !groups.is_empty() => Some(Skip::Whole),
+        Current::GateSkipped { .. } if groups.iter().any(|group| group.current.ran()) => {
+            Some(Skip::Mixed)
+        }
+        _ => None,
+    }
+}
+
+/// 一份说法比不了的三类里属于哪几类。分摊的任务里，确认不了的跳过（见
+/// [`unconfirmed_skip`]）按无法确认处理。
+fn kinds(current: &Current, groups: &[Share]) -> Vec<&'static str> {
     match current {
         Current::NotRun(_) => vec!["没执行到"],
         Current::Partial { .. } => vec!["部分执行"],
         Current::Unknown(_) => vec!["无法确认"],
-        Current::GateSkipped { .. } if mixed => vec!["无法确认"],
+        Current::GateSkipped { .. } if unconfirmed_skip(current, groups).is_some() => {
+            vec!["无法确认"]
+        }
         _ => Vec::new(),
     }
 }
 
-/// 一份说法比不了的原因；`mixed` 的意思同 [`kinds`]。
-fn reason(current: &Current, mixed: bool) -> String {
-    match current {
-        Current::GateSkipped { .. } if mixed => UNCONFIRMED_SKIP.to_owned(),
-        _ => current.incomparable_reason(),
+/// 一份说法比不了的原因；确认不了的跳过（见 [`unconfirmed_skip`]）写它的理由。
+fn reason(current: &Current, groups: &[Share]) -> String {
+    match unconfirmed_skip(current, groups) {
+        Some(skip) => skip.reason().to_owned(),
+        None => current.incomparable_reason(),
     }
 }
 
@@ -1160,8 +1195,8 @@ enum Difference {
     /// 没执行到的不算，不记作全量一致。分摊的任务里有 job 出事、又有 job 的
     /// 步骤没定论时也是这一种。
     Unfinished,
-    /// 现行执行没执行到、部分执行或确认不了，比不了。分摊的任务里，被路径门跳
-    /// 过的 job 和执行了的 job 混在一起时，被跳过的那个 job 也是这一种。
+    /// 现行执行没执行到、部分执行或确认不了，比不了。分摊的任务里，跳过确认
+    /// 不了的 job（[`Skip`]）也是这一种。
     Incomparable,
 }
 
@@ -1195,19 +1230,17 @@ struct Part<'a> {
     difference: Difference,
 }
 
-/// 分摊的任务里各个 job 的说法，按 job 的次序。几组共用同一个执行条件，被路径
-/// 门跳过的 job 夹在执行了的 job 之间时这种记录不该出现，那个 job 的说法按比不
-/// 了处理（[`mixed_skip`]）；它自己的结论原样留着，只是对照不出有定论的差异。
+/// 分摊的任务里各个 job 的说法，按 job 的次序。确认不了的跳过（[`unconfirmed_skip`]）
+/// 按比不了处理；那个 job 自己的结论原样留着，只是对照不出有定论的差异。
 fn parts<'a>(
     groups: &'a [Share],
     candidate: &Candidate,
     attribution: Attribution,
 ) -> Vec<Part<'a>> {
-    let mixed = mixed_skip(groups);
     groups
         .iter()
         .map(|group| Part {
-            difference: if mixed && matches!(group.current, Current::GateSkipped { .. }) {
+            difference: if unconfirmed_skip(&group.current, groups).is_some() {
                 Difference::Incomparable
             } else {
                 difference(&group.current, candidate, attribution)
@@ -1217,17 +1250,14 @@ fn parts<'a>(
         .collect()
 }
 
-/// 分摊的任务里，被路径门跳过、而别的 job 执行了的那些 job。
-fn unconfirmed(groups: &[Share]) -> Vec<String> {
-    if mixed_skip(groups) {
-        groups
-            .iter()
-            .filter(|group| matches!(group.current, Current::GateSkipped { .. }))
-            .map(|group| group.job.clone())
-            .collect()
-    } else {
-        Vec::new()
-    }
+/// 分摊的任务里，跳过确认不了的那些 job，连同确认不了的原因。
+fn unconfirmed(groups: &[Share]) -> Vec<(String, Skip)> {
+    groups
+        .iter()
+        .filter_map(|group| {
+            unconfirmed_skip(&group.current, groups).map(|skip| (group.job.clone(), skip))
+        })
+        .collect()
 }
 
 /// 各个 job 的说法合成任务的一个差异。有定论的漏选最要紧，先报它；然后是有
@@ -1274,18 +1304,17 @@ struct Row {
     missed: bool,
     /// 证据完整，能计入样本。
     evidenced: bool,
-    /// 分摊的任务里被路径门跳过、而别的 job 执行了的 job。有这种 job 时这次
-    /// 记录确认不了，证据不完整。
-    unconfirmed: Vec<String>,
+    /// 分摊的任务里跳过确认不了的那些 job（[`Skip`]）。有这种 job 时这次记录
+    /// 确认不了，证据不完整。
+    unconfirmed: Vec<(String, Skip)>,
 }
 
 impl Row {
     /// 差异、漏选与证据完整性在这里一次定下。不分摊的任务只有一份说法；分摊的
     /// 任务每个 job 各有一份。漏选与证据完整性逐份说法得出，不由合成的差异反
     /// 推：有一份确认了失败就是漏选，别的 job 没执行到或确认不了不改变它；有
-    /// 一份没有定论证据就不完整，出事的 job 另有定论也一样。被路径门跳过的
-    /// job 夹在执行了的 job 之间时，那个 job 的说法按比不了处理，所以证据不完
-    /// 整，已确认的漏选不受影响。
+    /// 一份没有定论证据就不完整，出事的 job 另有定论也一样。确认不了的跳过的
+    /// 那个 job 的说法按比不了处理，所以证据不完整，已确认的漏选不受影响。
     fn new(
         name: &'static str,
         current: Current,
@@ -1293,7 +1322,7 @@ impl Row {
         reuse: Reuse,
         attribution: Attribution,
     ) -> Self {
-        let (parts, unconfirmed): (Vec<Part<'_>>, Vec<String>) = match &current {
+        let (parts, unconfirmed): (Vec<Part<'_>>, Vec<(String, Skip)>) = match &current {
             Current::Shared(groups) => {
                 (parts(groups, &candidate, attribution), unconfirmed(groups))
             }
@@ -1331,9 +1360,8 @@ impl Row {
         self.evidenced
     }
 
-    /// 差异原因一列。被路径门跳过的 job 夹在执行了的 job 之间时，比不了的
-    /// 原因里已经写了它；是别的差异时在后面补一句，说明这一行为什么不计入
-    /// 样本。
+    /// 差异原因一列。确认不了的跳过在比不了的原因里已经写了它；是别的差异时
+    /// 在后面补一句，说明这一行为什么不计入样本。
     fn difference_text(&self) -> String {
         let text = match self.difference {
             Difference::Same if self.candidate.selected() => match self.candidate {
@@ -1374,10 +1402,24 @@ impl Row {
         if self.difference == Difference::Incomparable || self.unconfirmed.is_empty() {
             return text;
         }
-        format!(
-            "{text}；{} 被路径门跳过而别的组执行了，确认不了这次记录，不计入样本",
-            self.unconfirmed.join("、")
-        )
+        let mut notes = Vec::new();
+        for skip in [Skip::Mixed, Skip::Whole] {
+            let jobs = self
+                .unconfirmed
+                .iter()
+                .filter(|(_, found)| *found == skip)
+                .map(|(job, _)| job.as_str())
+                .collect::<Vec<_>>();
+            if jobs.is_empty() {
+                continue;
+            }
+            notes.push(format!(
+                "{} {}，确认不了这次记录，不计入样本",
+                jobs.join("、"),
+                skip.note()
+            ));
+        }
+        format!("{text}；{}", notes.join("；"))
     }
 }
 
@@ -1448,8 +1490,8 @@ struct ReplayCounts {
     current_skipped: usize,
     unfinished: usize,
     incomparable: usize,
-    /// 证据不完整、不计入样本的任务数：覆盖未证实、没跑完、比不了。被路径门跳
-    /// 过的 job 夹在执行了的 job 之间的任务算在比不了里。
+    /// 证据不完整、不计入样本的任务数：覆盖未证实、没跑完、比不了。分组 job 的
+    /// 跳过确认不了的任务算在比不了里。
     unevidenced: usize,
     /// 漏选的任务名，按任务顺序。
     missed: Vec<&'static str>,
@@ -1559,7 +1601,7 @@ fn render_rows(rows: &[Row], observed: &Observed) -> String {
     }
     if counts.unevidenced > 0 {
         out.push_str(
-            "有任务的证据不完整（覆盖未证实、没跑完、比不了，或被路径门跳过的 job 夹在执行了的 job 之间），这次运行不计入零漏选的有效样本。\n\n",
+            "有任务的证据不完整（覆盖未证实、没跑完、比不了，或分组 job 被跳过的原因确认不了），这次运行不计入零漏选的有效样本。\n\n",
         );
     }
     out.push_str("| 任务 | 现行执行 | 候选选测 | 候选复用 | 差异原因 |\n");
@@ -3857,8 +3899,11 @@ mod tests {
                 assert!(row.missed() && !row.evidenced(), "{broke:?} 与 {skipped:?}");
                 assert_eq!(
                     row.difference_text(),
-                    "候选跳过，而现行执行没有成功：漏选；\
-                     Rust default tests (compiler) 被路径门跳过而别的组执行了，确认不了这次记录，不计入样本",
+                    format!(
+                        "候选跳过，而现行执行没有成功：漏选；Rust default tests (compiler) {}，\
+                         确认不了这次记录，不计入样本",
+                        skip_of(skipped).note()
+                    ),
                     "{broke:?} 与 {skipped:?}"
                 );
             }
@@ -3957,14 +4002,34 @@ mod tests {
         assert_eq!(checked, STATES.len() * STATES.len() * 3);
     }
 
-    /// 一组被路径门跳过、其余三组执行成功：四组共用同一个执行条件，这种记录不该
-    /// 出现。那个 job 的结论原样留着，但按确认不了处理——候选要跑时比不了，候选
-    /// 不选时是候选跳过；三种候选下证据都不完整，不计入样本，也不是漏选。步骤被
-    /// 跳过与整个 job 没被选中一样，换哪个 job 都一样。
+    /// 分组 job 的两种被跳过各自确认不了的原因。
+    fn skip_of(state: GroupState) -> Skip {
+        match state {
+            GroupState::StepSkipped => Skip::Mixed,
+            GroupState::JobSkipped => Skip::Whole,
+            _ => unreachable!("只有被跳过的两种"),
+        }
+    }
+
+    /// 一组被跳过、其余三组执行成功：步骤条件不成立时四组共用同一个执行条件，整个
+    /// job 没被选中时 job 条件不读路径门，这种记录都不该出现。那个 job 的结论原样
+    /// 留着，但按确认不了处理——候选要跑时比不了，候选不选时是候选跳过；三种候选
+    /// 下证据都不完整，不计入样本，也不是漏选。换哪个 job 都一样。
     #[test]
     fn a_group_skipped_amid_groups_that_ran_cannot_be_evidenced() {
         use GroupState::{JobSkipped, StepSkipped};
         let narrowed = Candidate::Narrowed(vec!["laneflow-runtime".to_owned()]);
+        // 两种跳过各自的理由与补注，写法钉住。
+        assert_eq!(
+            Skip::Mixed.reason(),
+            "被路径门跳过，而同任务的别的 job 执行了；几组共用同一个执行条件，确认不了这次跳过是什么决定的"
+        );
+        assert_eq!(Skip::Mixed.note(), "被路径门跳过而别的组执行了");
+        assert_eq!(
+            Skip::Whole.reason(),
+            "整个 job 被跳过；四个组的 job 条件不读路径门，job 被跳过不是路径门的结果，确认不了"
+        );
+        assert_eq!(Skip::Whole.note(), "整个 job 被跳过，不是路径门的结果");
         for skipped in [StepSkipped, JobSkipped] {
             let skipped_text = match skipped {
                 StepSkipped => "跳过：步骤条件不成立",
@@ -3984,19 +4049,20 @@ mod tests {
                     (
                         Candidate::Full,
                         Difference::Incomparable,
-                        format!("比不了：{job}：{UNCONFIRMED_SKIP}"),
+                        format!("比不了：{job}：{}", skip_of(skipped).reason()),
                     ),
                     (
                         Candidate::NotSelected,
                         Difference::CandidateSkipped,
                         format!(
-                            "候选跳过：现行执行了；{job} 被路径门跳过而别的组执行了，确认不了这次记录，不计入样本"
+                            "候选跳过：现行执行了；{job} {}，确认不了这次记录，不计入样本",
+                            skip_of(skipped).note()
                         ),
                     ),
                     (
                         narrowed.clone(),
                         Difference::Incomparable,
-                        format!("比不了：{job}：{UNCONFIRMED_SKIP}"),
+                        format!("比不了：{job}：{}", skip_of(skipped).reason()),
                     ),
                 ] {
                     let row = group_row(&observation, &candidate, Attribution::Unknown);
@@ -4018,9 +4084,10 @@ mod tests {
         }
     }
 
-    /// 一组出事、一组被路径门跳过：漏选照报，证据不完整。候选不选时是候选跳过加
-    /// 漏选。候选只选一个包时，失败落在省掉的包里就是漏选，分不出落在哪边是覆盖
-    /// 未证实，落在保留的包里是比不了。候选全量时也是比不了。
+    /// 一组出事、一组被跳过（步骤被跳过，或整个 job 没被选中）：漏选照报，证据不
+    /// 完整。候选不选时是候选跳过加漏选。候选只选一个包时，失败落在省掉的包里就是
+    /// 漏选，分不出落在哪边是覆盖未证实，落在保留的包里是比不了。候选全量时也是
+    /// 比不了。
     #[test]
     fn a_confirmed_miss_survives_a_group_skipped_amid_groups_that_ran() {
         use GroupState::{Cancelled, Failed, JobSkipped, StepSkipped, TimedOut};
@@ -4028,7 +4095,14 @@ mod tests {
         for broke in [Failed, TimedOut, Cancelled] {
             for skipped in [StepSkipped, JobSkipped] {
                 let observation = groups_in(&[(TEST_GROUPS[0], broke), (TEST_GROUPS[1], skipped)]);
-                let note = "Rust default tests (converter) 被路径门跳过而别的组执行了，确认不了这次记录，不计入样本";
+                let note = format!(
+                    "Rust default tests (converter) {}，确认不了这次记录，不计入样本",
+                    skip_of(skipped).note()
+                );
+                let why = format!(
+                    "比不了：Rust default tests (converter)：{}",
+                    skip_of(skipped).reason()
+                );
                 let cases = [
                     (
                         Candidate::Full,
@@ -4036,7 +4110,7 @@ mod tests {
                         Difference::Incomparable,
                         false,
                         false,
-                        format!("比不了：Rust default tests (converter)：{UNCONFIRMED_SKIP}"),
+                        why.clone(),
                     ),
                     (
                         Candidate::NotSelected,
@@ -4060,7 +4134,7 @@ mod tests {
                         Difference::Incomparable,
                         false,
                         false,
-                        format!("比不了：Rust default tests (converter)：{UNCONFIRMED_SKIP}"),
+                        why.clone(),
                     ),
                     (
                         narrowed.clone(),
@@ -4093,49 +4167,160 @@ mod tests {
         }
     }
 
-    /// 四组都被路径门跳过（步骤条件不成立，或整个 job 没被选中）：这是路径门的正
-    /// 常决定，与单个 job 时一样——候选要跑是现行漏跑，候选不选是一致，证据完
-    /// 整。展示只写结论。
+    /// 四组的 job 都成功结束、测试步骤都被跳过：这是非 Rust 变更的正常结果，与单个
+    /// job 时一样——候选要跑是现行漏跑，候选不选是一致，证据完整。展示只写结论。
     #[test]
-    fn four_groups_skipped_together_are_an_ordinary_path_gate_skip() {
-        use GroupState::{JobSkipped, StepSkipped};
+    fn four_step_skips_in_successful_jobs_are_an_ordinary_path_gate_skip() {
         let narrowed = Candidate::Narrowed(vec!["laneflow-runtime".to_owned()]);
-        for skipped in [StepSkipped, JobSkipped] {
-            let skipped_text = match skipped {
-                StepSkipped => "跳过：步骤条件不成立",
-                JobSkipped => "跳过：整个 job 的条件不成立",
-                _ => unreachable!("只有这两种"),
-            };
+        let states = TEST_GROUPS
+            .iter()
+            .map(|job| (*job, GroupState::StepSkipped))
+            .collect::<Vec<_>>();
+        let observation = groups_in(&states);
+        let mut checked = 0;
+        for (candidate, difference, said) in [
+            (
+                Candidate::Full,
+                Difference::CurrentSkipped,
+                "现行漏跑：路径门没跑，候选要选",
+            ),
+            (Candidate::NotSelected, Difference::Same, "一致：都不跑"),
+            (
+                narrowed.clone(),
+                Difference::CurrentSkipped,
+                "现行漏跑：路径门没跑，候选要选",
+            ),
+        ] {
+            let row = group_row(&observation, &candidate, Attribution::Unknown);
+            assert_eq!(
+                (row.difference, row.missed(), row.evidenced()),
+                (difference, false, true),
+                "候选 {candidate:?}"
+            );
+            assert_eq!(row.current.text(), "跳过：步骤条件不成立");
+            assert_eq!(row.difference_text(), said);
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
+    }
+
+    /// 四组的 job 整个被跳过：四个组的 job 条件不读路径门，job 被跳过不是路径门的
+    /// 结果。每个 job 的结论原样留着，但按确认不了处理——三种候选下都比不了，证据
+    /// 不完整，不计入样本，也不是漏选；分项按 job 记四项无法确认。
+    #[test]
+    fn four_whole_jobs_skipped_together_cannot_be_evidenced() {
+        let states = TEST_GROUPS
+            .iter()
+            .map(|job| (*job, GroupState::JobSkipped))
+            .collect::<Vec<_>>();
+        let observation = groups_in(&states);
+        let mut checked = 0;
+        for candidate in candidates() {
+            let row = group_row(&observation, &candidate, Attribution::Unknown);
+            assert_eq!(
+                (row.difference, row.missed(), row.evidenced()),
+                (Difference::Incomparable, false, false),
+                "候选 {candidate:?}"
+            );
+            assert_eq!(row.current.text(), "跳过：整个 job 的条件不成立");
+            assert_eq!(
+                row.difference_text(),
+                format!("比不了：{}", Skip::Whole.reason())
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
+
+        let full = plan(true, &[]);
+        let rows = replay(&full, &members(), &observation, Attribution::Unknown);
+        let line = replay_line(&full, Ok(&rows));
+        let counts = fields(&line);
+        assert_eq!(
+            (
+                counts["incomparable"].as_str(),
+                counts["current_skipped"].as_str(),
+                counts["evidenced"].as_str(),
+                counts["missed"].as_str(),
+            ),
+            ("1", "0", "12", "0"),
+            "{line}"
+        );
+        let text = render(&full, &members(), &observation);
+        assert!(
+            text.contains("现行漏跑 0、没跑完 0、比不了 1（没执行到 0、部分执行 0、无法确认 4）。"),
+            "{text}"
+        );
+        assert!(
+            text.contains("这次运行不计入零漏选的有效样本") && !text.contains("⚠️"),
+            "{text}"
+        );
+    }
+
+    /// 一个 job 整个被跳过、其余三个 job 成功结束而测试步骤被跳过：四组的 job 条件
+    /// 相同，这种记录不该出现。那个 job 按确认不了处理，三种候选下都比不了，证据
+    /// 不完整；其余三个 job 的步骤跳过不记无法确认。换哪个 job 都一样。
+    #[test]
+    fn a_whole_job_skipped_beside_three_step_skips_cannot_be_evidenced() {
+        for whole in TEST_GROUPS.iter().copied() {
             let states = TEST_GROUPS
                 .iter()
-                .map(|job| (*job, skipped))
+                .copied()
+                .map(|job| {
+                    (
+                        job,
+                        if job == whole {
+                            GroupState::JobSkipped
+                        } else {
+                            GroupState::StepSkipped
+                        },
+                    )
+                })
                 .collect::<Vec<_>>();
             let observation = groups_in(&states);
             let mut checked = 0;
-            for (candidate, difference, said) in [
-                (
-                    Candidate::Full,
-                    Difference::CurrentSkipped,
-                    "现行漏跑：路径门没跑，候选要选",
-                ),
-                (Candidate::NotSelected, Difference::Same, "一致：都不跑"),
-                (
-                    narrowed.clone(),
-                    Difference::CurrentSkipped,
-                    "现行漏跑：路径门没跑，候选要选",
-                ),
-            ] {
+            for candidate in candidates() {
                 let row = group_row(&observation, &candidate, Attribution::Unknown);
                 assert_eq!(
                     (row.difference, row.missed(), row.evidenced()),
-                    (difference, false, true),
-                    "{skipped:?}，候选 {candidate:?}"
+                    (Difference::Incomparable, false, false),
+                    "{whole} 整个被跳过，候选 {candidate:?}"
                 );
-                assert_eq!(row.current.text(), skipped_text, "{skipped:?}");
-                assert_eq!(row.difference_text(), said, "{skipped:?}");
+                assert_eq!(
+                    row.difference_text(),
+                    format!("比不了：{whole}：{}", Skip::Whole.reason()),
+                    "{whole} 整个被跳过"
+                );
                 checked += 1;
             }
             assert_eq!(checked, 3);
+
+            let full = plan(true, &[]);
+            let text = render(&full, &members(), &observation);
+            assert!(
+                text.contains("比不了 1（没执行到 0、部分执行 0、无法确认 1）。"),
+                "{whole} 整个被跳过：{text}"
+            );
+            let rest = TEST_GROUPS
+                .iter()
+                .filter(|found| **found != whole)
+                .map(|found| (**found).to_string())
+                .collect::<Vec<_>>()
+                .join("、");
+            let said = row(
+                &replay(&full, &members(), &observation, Attribution::Unknown),
+                "test-default",
+            )
+            .current
+            .text();
+            assert!(
+                said.contains(&format!("跳过：整个 job 的条件不成立（{whole}）")),
+                "{whole} 整个被跳过：{said}"
+            );
+            assert!(
+                said.contains(&format!("跳过：步骤条件不成立（{rest}）")),
+                "{whole} 整个被跳过：{said}"
+            );
+            assert_eq!(said.matches('；').count() + 1, 2, "{said}");
         }
     }
 
