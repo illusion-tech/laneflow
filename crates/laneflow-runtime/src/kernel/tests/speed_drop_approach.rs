@@ -5,9 +5,9 @@
 use laneflow_motion_kernel::{Backend, Kernel};
 
 use super::placement_admission_tests::{
-    add_edge, candidate, install_dt, register_named, shared_revision, spawn,
+    add_edge, candidate, install_with, profile, register_named, shared_revision, spawn,
 };
-use laneflow_compiler::{PortableDiffBase, PortablePublicationCandidate};
+use laneflow_compiler::{IidmVehicleProfileInput, PortableDiffBase, PortablePublicationCandidate};
 use laneflow_format::{FormatLimits, preflight_object_values};
 use laneflow_static_contract::{
     ExactByteLength, PortableObjectKind, SEMANTIC_DIFF_FORMAT_VERSION, Sha256Digest,
@@ -28,12 +28,12 @@ struct Approach<'a> {
     /// 车辆生成后，以在线修订切换到这些限速（m/s）。
     revised_limits: Option<&'a [f64]>,
     delta_ms: u64,
-    start_mm: u32,
-    speed_mm_s: u32,
-    /// 后车与前车的初始前保险杠间距（mm）。
-    follower_gap_mm: Option<u32>,
+    /// 各车的起始边、进度（mm）与速度（mm/s），前车在先。
+    vehicles: &'a [(u32, u32, u32)],
+    /// 车型的紧急减速度（m/s²）。
+    emergency: f64,
     /// 减速度上界（m/s²）：不越过边界的每一拍都适用；起始可行时越界的一拍也适用。
-    decel: u64,
+    decel: f64,
     /// 起始状态能以 `decel` 在边界前降到限速。
     feasible: bool,
 }
@@ -46,7 +46,11 @@ impl Approach<'_> {
         base: PortableDiffBase<'_>,
         limits: Option<&[f64]>,
     ) -> PortablePublicationCandidate {
-        candidate(NAMESPACE, base, |module| {
+        let profile = IidmVehicleProfileInput {
+            emergency_deceleration_meters_per_second_squared: self.emergency,
+            ..profile()
+        };
+        candidate(NAMESPACE, base, profile, |module| {
             for (index, &(length, limit)) in self.edges.iter().enumerate() {
                 let limit = limits.map_or(limit, |limits| limits[index]);
                 let next = EDGES[..self.edges.len()].get(index + 1).copied();
@@ -107,12 +111,10 @@ impl Approach<'_> {
     fn run(&self, backend: Backend) -> Option<Vec<VehicleState>> {
         let kernel = Kernel::for_backend(backend)?;
         let base = self.network(PortableDiffBase::Genesis, None);
-        let mut world = install_dt(shared_revision(&base), self.delta_ms);
+        let mut world = install_with(shared_revision(&base), self.delta_ms, 32);
         let route = register_named(&mut world, NAMESPACE, &EDGES[..self.edges.len()]);
-        let mut starts = vec![self.start_mm];
-        starts.extend(self.follower_gap_mm.map(|gap| self.start_mm - gap));
-        for start in starts {
-            spawn(&mut world, route, 0, start, self.speed_mm_s).expect("spawn");
+        for &(edge, progress, speed) in self.vehicles {
+            spawn(&mut world, route, edge, progress, speed).expect("spawn");
         }
         self.revise(&mut world, &base);
         world.state.workspace.motion_kernel = kernel;
@@ -126,10 +128,9 @@ impl Approach<'_> {
             })
             .collect();
         let delta_s = self.delta_ms as f32 / 1_000.0;
-        // 跟车安全量化向零取整，另计 1 mm/s。
-        let step = (self.decel * self.delta_ms) as u32 + 1;
+        let step = (self.decel * self.delta_ms as f64).ceil() as u32;
         let mut trace = Vec::new();
-        for _ in 0..60_000 / self.delta_ms {
+        for _ in 0..240_000 / self.delta_ms {
             let old: Vec<_> = vehicles
                 .iter()
                 .map(|&vehicle| world.vehicle(vehicle).expect("live vehicle"))
@@ -155,7 +156,7 @@ impl Approach<'_> {
                 })
                 .collect();
             world.step(TickInput::new(self.delta_ms)).expect("step");
-            for (old, preview) in old.into_iter().zip(previews) {
+            for (rank, (old, preview)) in old.into_iter().zip(previews).enumerate() {
                 let next = world.vehicle(old.handle()).expect("live vehicle");
                 assert_eq!(next, preview, "scalar preview matches the columnar commit");
                 let edges = old.route_edge_index() as usize..=next.route_edge_index() as usize;
@@ -167,6 +168,8 @@ impl Approach<'_> {
                     .expect("edge");
                 assert!(next.speed_mm_s() <= *limit, "{next:?} exceeds {limit}");
                 let drop = old.speed_mm_s().saturating_sub(next.speed_mm_s());
+                // 后车的跟车制动经跟车安全量化向零取整，另计 1 mm/s。
+                let step = step + u32::from(rank > 0);
                 assert!(
                     drop <= step || (crossed && !self.feasible),
                     "{old:?} -> {next:?}, step {step}"
@@ -177,13 +180,15 @@ impl Approach<'_> {
         panic!("approach must reach the last edge");
     }
 
-    fn check(&self) {
+    /// 三个数值后端逐拍一致，返回标量后端的逐拍状态。
+    fn check(&self) -> Vec<VehicleState> {
         let reference = self.run(Backend::Scalar).expect("scalar backend");
         for backend in [Backend::Avx2, Backend::Avx512] {
             if let Some(trace) = self.run(backend) {
                 assert!(trace == reference, "backend={backend:?}");
             }
         }
+        reference
     }
 }
 
@@ -194,15 +199,16 @@ fn comfortable_approach_never_exceeds_comfort_deceleration() {
     for (edges, follower_gap_mm) in [(single, None), (single, Some(30_000)), (repeated, None)] {
         for delta_ms in [16, 100, 250] {
             for start_mm in (60_000..90_000).step_by(9_187) {
-                for speed_mm_s in [6_000, 13_000] {
+                for speed in [6_000, 13_000] {
+                    let mut vehicles = vec![(0, start_mm, speed)];
+                    vehicles.extend(follower_gap_mm.map(|gap| (0, start_mm - gap, speed)));
                     Approach {
                         edges,
                         revised_limits: None,
                         delta_ms,
-                        start_mm,
-                        speed_mm_s,
-                        follower_gap_mm,
-                        decel: 2,
+                        vehicles: &vehicles,
+                        emergency: 4.0,
+                        decel: 2.0,
                         feasible: true,
                     }
                     .check();
@@ -221,15 +227,77 @@ fn emergency_only_approach_never_exceeds_emergency_deceleration() {
                 edges: &[(200.0, 13.75), (60.0, 5.0)],
                 revised_limits: None,
                 delta_ms,
-                start_mm,
-                speed_mm_s: 13_000,
-                follower_gap_mm: None,
-                decel: 4,
+                vehicles: &[(0, start_mm, 13_000)],
+                emergency: 4.0,
+                decel: 4.0,
                 feasible: true,
             }
             .check();
         }
     }
+}
+
+/// 跟车可行的车辆对提交速度向零取整；限速归约求出的整数终速须原样提交。
+#[test]
+fn solved_speed_survives_the_follower_quantization() {
+    let trace = Approach {
+        edges: &[(200.0, 13.75), (60.0, 5.0)],
+        revised_limits: None,
+        delta_ms: 33,
+        vehicles: &[(1, 9_500, 5_000), (0, 184_000, 13_000)],
+        emergency: 4.5,
+        decel: 4.5,
+        feasible: true,
+    }
+    .check();
+    // 剩余 16 m 恰为紧急制动距离：12,851 mm/s 的代价为 15,998,564 µm，再高 1 mm/s 就超出。
+    assert_eq!(trace[1].speed_mm_s(), 12_851);
+}
+
+/// 停止目标已把候选压到限速以下时，拍初处于限速目标差带内的车辆仍须清除余数。
+#[test]
+fn carry_is_cleared_even_when_the_candidate_is_already_below_the_limit() {
+    let trace = Approach {
+        edges: &[(200.0, 13.75), (6.252, 5.0)],
+        revised_limits: None,
+        delta_ms: 100,
+        vehicles: &[(0, 199_477, 5_205)],
+        emergency: 4.0,
+        decel: 2.0,
+        feasible: true,
+    }
+    .check();
+    let ticks: Vec<_> = trace
+        .iter()
+        .map(|state| {
+            (
+                state.route_edge_index(),
+                state.progress_mm(),
+                state.carry_um(),
+                state.speed_mm_s(),
+            )
+        })
+        .collect();
+    // 第二拍拍初距边界 13 mm、余数 500 µm，而舒适制动距离为 12,507 µm。
+    assert_eq!(ticks, [(0, 199_987, 500, 5_005), (1, 477, 550, 4_806)]);
+}
+
+/// 17 辆车排队接近两处限速下降，使整个 16 行向量组与标量尾部都经过限速归约。
+#[test]
+fn platoon_approach_matches_across_full_vector_groups() {
+    let vehicles: Vec<_> = (0..17)
+        .map(|rank| (0, 560_000 - rank * 32_000, 13_000))
+        .collect();
+    Approach {
+        edges: &[(600.0, 13.75), (15.0, 9.0), (900.0, 5.0)],
+        revised_limits: None,
+        delta_ms: 100,
+        vehicles: &vehicles,
+        emergency: 4.5,
+        decel: 4.5,
+        feasible: true,
+    }
+    .check();
 }
 
 /// 在线修订降低前方限速后，紧急减速度也可能不够。到达边界前仍只按紧急减速度制动，
@@ -255,10 +323,9 @@ fn infeasible_approach_brakes_at_emergency_until_it_actually_crosses() {
                     edges,
                     revised_limits: Some(limits),
                     delta_ms,
-                    start_mm: 200_000 - distance_mm,
-                    speed_mm_s,
-                    follower_gap_mm: None,
-                    decel: 4,
+                    vehicles: &[(0, 200_000 - distance_mm, speed_mm_s)],
+                    emergency: 4.0,
+                    decel: 4.0,
                     feasible: false,
                 }
                 .check();

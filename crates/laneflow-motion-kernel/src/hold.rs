@@ -153,14 +153,14 @@ pub(crate) fn trapezoid_um(from_mm_s: u32, to_mm_s: u32, delta_ms: u32) -> u64 {
 }
 
 /// `b·Δt`（mm/s，`m/s² · ms = mm/s`）的精确上取整与 `V ≤ b·Δt` 判定。
-struct DecelStep {
+pub(crate) struct DecelStep {
     /// `⌈b·Δt⌉`
-    ceil: u64,
+    pub(crate) ceil: u64,
     /// `b·Δt` 是否为整数（此时 `ceil` 即精确值）。
     exact: bool,
 }
 
-fn decel_step(decel: f32, delta_ms: u32) -> Option<DecelStep> {
+pub(crate) fn decel_step(decel: f32, delta_ms: u32) -> Option<DecelStep> {
     let (mantissa, exponent) = decompose(decel)?;
     let product = u128::from(mantissa) * u128::from(delta_ms);
     if exponent >= 0 {

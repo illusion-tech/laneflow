@@ -846,8 +846,14 @@ fn speed_limit_reduction_matches_for_all_tail_shapes() {
             // 第二轮模拟同一路线上更远、更低的限速，提交约束在两轮间累积。
             let far = near.map(|distance| distance + 7_000);
             let lower = limits.map(|limit| limit / 2);
-            let next: [f32; N] =
-                std::array::from_fn(|row| fixture.speed[row] as f32 / 1_000.0 + 0.016);
+            // 部分行的候选已不高于第一处限速。
+            let next: [f32; N] = std::array::from_fn(|row| {
+                if row % 5 == 0 {
+                    limits[row] as f32 / 1_100.0
+                } else {
+                    fixture.speed[row] as f32 / 1_000.0 + 0.016
+                }
+            });
             for delta in [0.004, 0.016, 0.033, 1.0] {
                 let run = |backend| {
                     let kernel = Kernel::for_backend(backend).unwrap();
@@ -937,7 +943,12 @@ fn limit_reduction_returns_the_highest_feasible_speed() {
         let spread = [0, 400, 90_000][pick(0, 2) as usize];
         let distance = pick(least.max(1), least.max(1) + spread) as u32;
         let carry = pick(0, 999) as u16;
-        let top = speed + pick(0, 1_500) as u32;
+        // 四分之一的候选已被其他目标压到限速以下。
+        let top = if pick(0, 3) == 0 {
+            pick(0, u64::from(limit)) as u32
+        } else {
+            speed + pick(0, 1_500) as u32
+        };
         let next = top as f32 / 1_000.0;
         let state = LimitState {
             speed_mm_s: speed,
@@ -948,10 +959,19 @@ fn limit_reduction_returns_the_highest_feasible_speed() {
         };
         let (mut solved, mut hold) = (next, LimitHold::None);
         let _ = reduce_for_limit(&state, distance, limit, &mut solved, &mut hold);
-        let solved = (f64::from(solved) * 1_000.0).round_ties_even() as u32;
+        let mm_s = f64::from(solved) * 1_000.0;
+        let solved = mm_s.round_ties_even() as u32;
         let full = u64::from(distance) * 1_000;
         let fits =
             |next: u32, room: u64| limit_criterion(speed, next, limit, comfort, delta_ms, room);
+        // 是否清除余数只取决于拍初状态，与候选无关。
+        let in_gap = braking_distance_to_speed_um(speed, limit, comfort) > full - u64::from(carry);
+        assert_eq!(
+            hold == LimitHold::HeldClearsCarry,
+            in_gap,
+            "{state:?} {distance} {limit}"
+        );
+        cleared += usize::from(in_gap && top <= limit);
         if hold == LimitHold::None {
             // 筛除时提案原样保留，且扣除余数后仍满足判据。
             assert_eq!(solved, top);
@@ -959,9 +979,7 @@ fn limit_reduction_returns_the_highest_feasible_speed() {
             skipped += 1;
             continue;
         }
-        let room = if hold == LimitHold::HeldClearsCarry {
-            cleared += 1;
-            assert!(!fits(speed.max(limit), full - u64::from(carry)));
+        let room = if in_gap {
             full
         } else {
             full - u64::from(carry)
@@ -971,13 +989,16 @@ fn limit_reduction_returns_the_highest_feasible_speed() {
             solved == top || !fits(solved + 1, room),
             "{state:?} {distance} {limit}"
         );
-        // 舒适可行时单拍降幅不超过 `⌈b_c·Δt⌉`。
-        let step = (f64::from(comfort) * f64::from(delta_ms)).ceil() as u32;
-        assert!(
-            speed - solved.min(speed) <= step,
-            "{state:?} {distance} {limit}"
-        );
-        reduced += usize::from(solved < top);
+        if solved < top {
+            // 向零取整也还原为所求整数；舒适可行时单拍降幅不超过 `⌈b_c·Δt⌉`。
+            assert_eq!(mm_s.floor() as u32, solved, "{state:?} {distance} {limit}");
+            let step = (f64::from(comfort) * f64::from(delta_ms)).ceil() as u32;
+            assert!(
+                speed - solved.min(speed) <= step,
+                "{state:?} {distance} {limit}"
+            );
+            reduced += 1;
+        }
     }
     assert!(
         reduced > 5_000 && skipped > 5_000 && cleared > 1_000,
