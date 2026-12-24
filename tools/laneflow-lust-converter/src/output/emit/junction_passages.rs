@@ -168,18 +168,20 @@ const SETBACK_STEP_MM: u64 = 50;
 /// 站位向外取整。
 const CLIPPED_CONTACT_MM: u64 = 5;
 
-/// 停止线设在入口车道末端的各侧须后移多少，才能使门早于最早可能的接触。`at_entry` 表示该侧的门
-/// 就在停止线处。后移以后，停止线与原入口车道末端之间也算在路口内，这一段上的接触一并计入。
+/// 停止线设在入口车道末端的各侧须后移多少，才能使门早于最早可能的接触。后移以后，停止线与原入口
+/// 车道末端之间也算在路口内，这一段上的接触一并计入。
 ///
-/// 按现有的连接估算，连接随停止线重选以后须重新核对。任一侧超过 `limit_mm` 时返回 `None`。
-/// `sweep_work` 是每次扫掠的工作额度，扫掠的次数以 `limit_mm` 为限。
+/// `limits_mm` 是各侧最多能后移的距离，不能移动的一侧为 0。一侧停止线之前的接触只能靠移动这一侧
+/// 避开：移动对方只会扩大路口内的范围。因此有一侧移到上限仍不够时返回 `None`。
+///
+/// 按现有的连接估算，连接随停止线重选以后须重新核对。`sweep_work` 是每次扫掠的工作额度，扫掠的
+/// 次数以 `limits_mm` 为限。
 ///
 /// # Errors
 /// 几何证据不足或工作额度耗尽，无法完成证明时返回错误。
 pub(super) fn stop_line_setbacks(
     paths: [PassageGeometry<'_, '_>; 2],
-    at_entry: [bool; 2],
-    limit_mm: u64,
+    limits_mm: [u64; 2],
     sweep_work: usize,
 ) -> Result<Option<[u64; 2]>> {
     let ids = paths.each_ref().map(|path| path.id);
@@ -192,9 +194,9 @@ pub(super) fn stop_line_setbacks(
     let mut paths = [Prepared::new(a, &mut work)?, Prepared::new(b, &mut work)?];
     loop {
         *work.remaining = sweep_work;
-        // 一次只移一侧。这一侧移动以后，另一侧可能就不必再移。
+        // 一次只移一侧。对方的缺口可能因此变大，下一轮按移动以后的范围重算。
         let short = match sweep_contact(&paths, ContactScope::InsideJunction, &mut work)? {
-            Some(range) => (0..2).filter(|&side| at_entry[side]).find_map(|side| {
+            Some(range) => (0..2).find_map(|side| {
                 let front_mm = range.bumpers[side].first_front_mm;
                 let short_mm = paths[side].stations.entry_mm().checked_sub(front_mm)?;
                 Some((side, short_mm))
@@ -204,13 +206,14 @@ pub(super) fn stop_line_setbacks(
         let Some((side, short_mm)) = short else {
             return Ok(Some(paths.map(|path| path.stations.setback_mm)));
         };
-        let more_mm = if short_mm > CLIPPED_CONTACT_MM {
-            short_mm + 1
+        let limit_mm = limits_mm[side];
+        let moved_mm = paths[side].stations.setback_mm;
+        let setback_mm = if short_mm > CLIPPED_CONTACT_MM {
+            moved_mm + short_mm + 1
         } else {
-            SETBACK_STEP_MM
+            (moved_mm + SETBACK_STEP_MM).min(limit_mm)
         };
-        let setback_mm = paths[side].stations.setback_mm + more_mm;
-        if setback_mm > limit_mm || !paths[side].set_back(setback_mm) {
+        if moved_mm >= limit_mm || setback_mm > limit_mm || !paths[side].set_back(setback_mm) {
             return Ok(None);
         }
     }
@@ -1462,7 +1465,7 @@ mod tests {
         let a: Vec<_> = approach.iter().map(FixtureEdge::view).collect();
         let b: Vec<_> = crossing.iter().map(FixtureEdge::view).collect();
         // `connector` 是对方在路口内的一段。
-        let setbacks = |connector, at_entry, limit_mm| {
+        let setbacks = |connector, limits_mm| {
             let paths =
                 [("left", &a, [8, 9]), ("through", &b, connector)].map(|(id, edges, connector)| {
                     PassageGeometry {
@@ -1472,23 +1475,25 @@ mod tests {
                         vehicles: std::slice::from_ref(&CAR),
                     }
                 });
-            stop_line_setbacks(paths, at_entry, limit_mm, 4_096).unwrap()
+            stop_line_setbacks(paths, limits_mm, 4_096).unwrap()
         };
         let inside = [3, 4];
         let outside = [1, 2];
         // 横穿处在对方的路口内：接触的范围一次就能看全。
-        let [moved, other] = setbacks(inside, [true; 2], 3_000).expect("room to move");
+        let [moved, other] = setbacks(inside, [3_000; 2]).expect("room to move");
         assert!((1_900..=1_905).contains(&moved), "{moved}");
         assert_eq!(other, 0);
         // 横穿处在对方的出口车道上：只有停止线之后的接触计入，移动以后才看到其余的。
-        let [moved, other] = setbacks(outside, [true; 2], 3_000).expect("room to move");
+        let [moved, other] = setbacks(outside, [3_000; 2]).expect("room to move");
         assert!((1_900..=1_960).contains(&moved), "{moved}");
         assert_eq!(other, 0);
+        // 逐步试探时，最后一步正好到上限。
+        assert_eq!(setbacks(outside, [1_930, 3_000]), Some([1_930, 0]));
 
         for connector in [inside, outside] {
-            assert_eq!(setbacks(connector, [true; 2], 1_800), None);
-            // 门不在停止线处的一侧不移动。
-            assert_eq!(setbacks(connector, [false, true], 3_000), Some([0; 2]));
+            assert_eq!(setbacks(connector, [1_800, 3_000]), None);
+            // 这一侧不能移动时，移动对方也避不开。
+            assert_eq!(setbacks(connector, [0, 3_000]), None);
         }
     }
 
