@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-right-of-way-policy"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-24"
+revised_date = "2026-12-25"
 summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1859"]
 related = ["design-waiting-zone-conflict-right-of-way"]
 +++
 
@@ -737,6 +737,7 @@ reservation，并在各 passage 持有行记录占用阶段。下游账本仍按
 LFRS 8 写入相对本次机动入口的出现偏移及边内进度，两项均为 `u32`。恢复与迁移日志从同一入口还原每辆车的授权终点。捕获与直接摘要核对热账本的物理并集，跨修订直移还核对稳定边映射后的路线出现与物理区间。字段见快照合同 §2.1。物理并集服务于
 空间互斥；单车、两车和更多车辆可能得到同一并集。仲裁提交、生命周期和恢复均从
 预约读取路线终点，按联合设计 §6.11 与单车终点比较，再验证逐车义务。
+#1859 实施后，本节各处由终点派生的区间都包括并入声明的间距段，取法见联合设计 §6.6。
 wire owner 由所属车辆记录给出；恢复后 reservation 只由 `ConflictArbiter` 持有，车辆
 `Clearing` 只保存 Gate route anchor。跟车最小间隙由该车 profile 派生，不在每个区间重复持久化。
 grant 未发生 crossing 时不提交任何成员或 reservation；whole-vehicle lifecycle 释放

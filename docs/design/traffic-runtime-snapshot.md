@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-snapshot"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-12-25"
 summary = "定义运行时快照、恢复、摘要与跨修订迁移。"
 scope = "版本化 Runtime Snapshot 的设计原则、绑定集、保存/恢复语义、回放、确定性状态摘要与跨修订迁移入口"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/283", "https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/283", "https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1859"]
 related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "design-parking-system", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-revision-cutover"]
 +++
 
@@ -227,6 +227,8 @@ capture 自 Gate 正向重建至终点的规范并集，与该车在当前冲突
 再检验同链共享、链外互斥与车身阶段。仅更换为另一份满足全部谓词、且投影相同的
 合法终点会改变状态语义和摘要；识别与既有检查点的偏离依靠可信的检查点摘要。
 字段非法、capture 的热账本不符或 restore 的组合状态非法时，分别不写出、零发布。
+#1859 实施后，重建的并集包括并入声明的间距段（联合设计 §6.6）。它由终点、路线、车型和车道图推导，
+不增加字段，也不改变摘要原像；此前保存的状态若有两份声明因此重叠，按组合状态非法拒绝恢复。
 重复边验收使用 `A → B → A`。单车与跟入车在第二次经过 A 时获得不同终点，
 即使正向重建的物理并集相同，恢复仍须保留各自的授权终点，包括前车已经清空或移除时。
 
