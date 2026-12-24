@@ -985,35 +985,36 @@ fn limit_reduction_returns_the_highest_feasible_speed() {
     );
 }
 
-/// 紧急档也降不到目标限速：未到边界前只按紧急下界减速，会到达边界的一拍才收到限速。
+/// 紧急档也降不到目标限速，或已在边界而仍高于限速：只按紧急减速度制动，不提前收到限速。
 #[test]
-fn infeasible_limit_brakes_at_the_emergency_floor_until_the_boundary() {
+fn infeasible_limit_only_brakes_at_the_emergency_floor() {
     // 10.001 m/s 降到 5 m/s 的紧急制动距离为 9.378 m；一拍紧急制动行驶 980,100 µm。
-    for (distance, carry_um, expected) in [
-        (9_378, 0, 9_601),
-        (9_377, 0, 9_601),
-        (5_000, 0, 9_601),
-        (981, 0, 9_601),
-        // 拍初余数计入行程：899 µm 时距边界 1 µm，900 µm 时恰好到达。
-        (981, 899, 9_601),
-        (981, 900, 5_000),
-        (980, 0, 5_000),
+    for (distance, limit, expected) in [
+        (9_378, 5_000, 9_601),
+        (9_377, 5_000, 9_601),
+        (981, 5_000, 9_601),
+        (979, 5_000, 9_601),
+        (1, 5_000, 9_601),
+        (0, 5_000, 9_601),
+        // 一拍内即可降到限速时不低于限速。
+        (0, 9_800, 9_800),
+        (0, 10_100, 10_100),
     ] {
         let state = LimitState {
             speed_mm_s: 10_001,
-            carry_um,
+            carry_um: 0,
             comfort_decel: 2.0,
             emergency_decel: 4.0,
             delta_s: 0.1,
         };
         let (mut next, mut hold) = (10.15, LimitHold::None);
         assert!(reduce_for_limit(
-            &state, distance, 5_000, &mut next, &mut hold
+            &state, distance, limit, &mut next, &mut hold
         ));
         assert_eq!(
             (next * 1_000.0).round() as u32,
             expected,
-            "distance={distance}, carry={carry_um}"
+            "distance={distance}, limit={limit}"
         );
         assert_eq!(hold != LimitHold::None, distance == 9_378);
     }

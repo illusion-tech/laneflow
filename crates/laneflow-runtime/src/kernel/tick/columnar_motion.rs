@@ -6,8 +6,9 @@ use super::motion::MotionQuery;
 use super::{
     BoundedDistance, MOTION_DISPATCH_MIN_ACTIVE, MotionInputs, MotionTaskView,
     ParkingArrivalObservation, ParkingBinding, StepError, VehicleState, VehicleStatus,
-    distance_to_occurrence_start, finite_meters, leader_gap_m, motion_dispatch_fuse_forced,
-    push_parking_arrival, remaining_to_route_end, si_meters, si_speed, speed_drop_within_window,
+    committed_speed_limit, distance_to_occurrence_start, finite_meters, leader_gap_m,
+    motion_dispatch_fuse_forced, push_parking_arrival, remaining_to_route_end, si_meters, si_speed,
+    speed_drop_within_window,
 };
 #[cfg(test)]
 use super::{
@@ -963,7 +964,13 @@ fn compute(
             let limit = if cursor == source.route_cursor[offset + row] {
                 batch.limit[row]
             } else {
-                hop.limit_mm_s.ok_or(StepError::NonFiniteMotion)?
+                committed_speed_limit(
+                    &compiled.edges,
+                    traffic.lane_speed_limits_millimetres_per_second(),
+                    source.route_cursor[offset + row] as usize,
+                    cursor as usize,
+                )
+                .ok_or(StepError::NonFiniteMotion)?
             };
             chunk.speed[row] = chunk.speed[row].min(limit);
             let remaining = remaining_to_route_end(
@@ -1667,9 +1674,9 @@ mod tests {
                         assert!(read.committed.parking.binding(handle).is_none());
                         assert_eq!(
                             (state.route_edge_index, state.progress_mm, state.speed_mm_s),
-                            // #1272：紧急域也放不下时速度收到目标限速（§8.1
-                            // crossing 投影），同拍按包络过边，已提交速度合规。
-                            (1, 699, 4_000),
+                            // 紧急档也不可行，归约只把终速收到紧急下界。上面的下降约束没有
+                            // 改变静态路网的边限速，因此越过边界后不再收紧。
+                            (1, 976, 9_550),
                             "speed-limit projection"
                         );
                     }

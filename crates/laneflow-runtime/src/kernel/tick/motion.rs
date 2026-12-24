@@ -1,9 +1,9 @@
 #[cfg(feature = "motion-trace")]
 use super::kinematics::trace_motion;
 use super::kinematics::{
-    MotionCursorRow, MotionReach, StopAttribution, apply_travel_mm, motion_preview_window_mm,
-    quantize_mm, quantize_um, scalar_hold, select_movement_stop, si_comfort_travel,
-    speed_limit_path_envelope_from, stop_is_nearer_or_equal,
+    MotionCursorRow, MotionReach, StopAttribution, apply_travel_mm, committed_speed_limit,
+    motion_preview_window_mm, quantize_mm, quantize_um, scalar_hold, select_movement_stop,
+    si_comfort_travel, speed_limit_path_envelope_from, stop_is_nearer_or_equal,
 };
 #[cfg(test)]
 use super::*;
@@ -473,6 +473,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let travel_mm = travel_mm_for_bounds;
         let exhausted = exhausted_for_bounds;
         let initial_carry_um = state.carry_um;
+        let initial_index = usize::try_from(state.route_edge_index).ok()?;
         if exhausted {
             state.carry_um = 0;
         } else {
@@ -497,8 +498,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             conflict_stop,
         )?;
         let committed_index = usize::try_from(state.route_edge_index).ok()?;
-        let committed_edge = *edges.get(committed_index)?;
-        let committed_limit = *speed_limits.get(committed_edge.index())?;
+        let committed_limit =
+            committed_speed_limit(edges, speed_limits, initial_index, committed_index)?;
         let remaining = remaining_to_route_end(
             *compiled.remaining_to_end.get(committed_index)?,
             state.progress_mm,

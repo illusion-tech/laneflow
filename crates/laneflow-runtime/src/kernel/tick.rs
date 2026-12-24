@@ -18,9 +18,9 @@ pub(crate) use self::kinematics::{
     MotionCursorRow, MotionReach, follower_feasible, follower_safe_room_um, rests_behind_leader,
 };
 use self::kinematics::{
-    finite_meters, hard_room_mm, hold_target_mm, iidm_step, leader_gap_m, quantize_mm, quantize_um,
-    safe_room_meters, si_meters, si_speed, snapshot_leader_room_mm, speed_drop_within_window,
-    stop_is_nearer_or_equal,
+    committed_speed_limit, finite_meters, hard_room_mm, hold_target_mm, iidm_step, leader_gap_m,
+    quantize_mm, quantize_um, safe_room_meters, si_meters, si_speed, snapshot_leader_room_mm,
+    speed_drop_within_window, stop_is_nearer_or_equal,
 };
 use self::motion::{MotionOutputs, MotionQuery, MotionStops, MotionTaskView};
 #[cfg(test)]

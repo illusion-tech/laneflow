@@ -1024,6 +1024,23 @@ pub(super) fn motion_preview_window_mm(inputs: &MotionInputs, delta_s: f32) -> u
     .unwrap_or(u64::MAX)
 }
 
+/// 已提交速度的限速上界：未越过边界时为所在边限速，越过时为所越过各边（含所在边）
+/// 限速的最小值。
+pub(super) fn committed_speed_limit(
+    edges: &[LaneEdgeOrdinal],
+    speed_limits: &[u32],
+    start: usize,
+    end: usize,
+) -> Option<u32> {
+    let first = end.min(start.checked_add(1)?);
+    edges
+        .get(first..=end)?
+        .iter()
+        .try_fold(u32::MAX, |limit, edge| {
+            Some(limit.min(*speed_limits.get(edge.index())?))
+        })
+}
+
 pub(super) fn apply_travel_mm(
     state: &mut VehicleState,
     edges: &[LaneEdgeOrdinal],

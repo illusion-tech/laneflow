@@ -397,7 +397,7 @@ follower，并复用本设计的 follower-owned minimum-gap tolerance；candidat
 - route 注册时按 occurrence 预计算全部相邻降限速 transition；hot path 只遍历当前 occurrence 之后、comfortable braking horizon 内的 compact metadata，不查 external ID、不构造临时集合。
 - 降限速边界是目标速度为该边限速的空间目标。拍初能以舒适减速度在边界前降到限速的车辆保持舒适可行，仅能以紧急减速度降到的保持紧急可行；越过边界的一拍，已提交速度不高于目标限速。判据、终速选取与余数处理见 `traffic-runtime-integer-geometry.md` §5.2。
 - 所有 horizon 内的降限速边界都参与归约；更远但更陡的降速可以比最近边界更严格。升限速边界不提前加速，只有车辆以合规速度进入更高限速 edge 后，下一 tick 才恢复 IIDM 加速。
-- 正常可行时允许同 tick 连续跨 edge。紧急减速度也不足以在边界前降到限速时，车辆在到达边界前按紧急减速度制动，只在会到达边界的一拍把终速收到不超过目标限速。
+- 正常可行时允许同 tick 连续跨 edge。紧急减速度也不足以在边界前降到限速时，车辆在边界前只按紧急减速度制动，在实际越过边界的一拍把已提交速度收到不超过目标限速。
 - `spawn_vehicle` 与原子替换的 initial speed 超过当前 edge base speed limit 时原子拒绝。
 - 道路限速、SignalStop、ParkingStop、RouteEnd 与 leader/no-overlap 继续选择共同可行的更小 motion；限速不建立第二套车辆控制器，不能以 `desiredSpeed` 或最后一步 clamp 代替；Adapter 不做 clamp。
 
