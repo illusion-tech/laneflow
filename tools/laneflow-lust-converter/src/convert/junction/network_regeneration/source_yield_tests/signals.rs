@@ -299,6 +299,94 @@ fn a_protected_green_that_still_yields_at_the_stop_line_becomes_permissive() {
 }
 
 #[test]
+fn a_target_under_another_controller_may_be_released_in_every_phase() {
+    // 对向直行改由控制器 `K` 控制。两份程序的灯色此时互相错开，但控制器之间没有同步关系，不能
+    // 据此认为左转放行时它一定是红灯。
+    let phases = [
+        (6, "Grr"),
+        (3, "yrr"),
+        (20, "rGr"),
+        (3, "ryr"),
+        (20, "rrG"),
+        (3, "rry"),
+    ];
+    let mut network = signalled(&CROSSING, &phases);
+    let mut other = network.tl_logics[0].clone();
+    other.id = "K".to_owned();
+    network.tl_logics.push(other);
+    let oncoming = network
+        .connections
+        .iter_mut()
+        .find(|link| link.from_edge_id == "Ni")
+        .unwrap();
+    oncoming.tl_id = Some("K".to_owned());
+    let converted = convert(&network).unwrap();
+    // 左转和横穿的直行都仍让它，两者之间始终由红灯隔开，只保留互斥。
+    assert_eq!(
+        converted.gates(&CROSSING, 0).zones,
+        zones(&[("Ni-So", 0, true), ("Wi-Eo", 0, false)])
+    );
+    assert_eq!(
+        converted.gates(&CROSSING, 2).zones,
+        zones(&[("Ni-So", 0, true), ("Si-Wo", 0, false)])
+    );
+    assert_eq!(
+        levels(&converted, &CROSSING, 0, &phases),
+        [entry(PermissiveGroup, &[(0, PermissiveGroup)])]
+    );
+    assert_eq!(
+        levels(&converted, &CROSSING, 1, &phases),
+        [entry(ProtectedGroup, &[(2, ProtectedGroup)])]
+    );
+    assert_eq!(
+        levels(&converted, &CROSSING, 2, &phases),
+        [entry(PermissiveGroup, &[(4, PermissiveGroup)])]
+    );
+    let yield_to = [converted.id("Ni", "So")];
+    for (from, to, phase) in [("Si", "Wo", 0), ("Wi", "Eo", 4)] {
+        assert_eq!(
+            converted.record(from, to)["yieldingGreens"],
+            serde_json::json!([{
+                "phase": format!("sumo:J:phase-{phase}"),
+                "yieldTo": yield_to,
+            }])
+        );
+    }
+    assert_report_covers_every_change(&converted, &CROSSING, &phases);
+}
+
+#[test]
+fn a_waiting_maneuver_keeps_yielding_to_the_approach_it_waits_for() {
+    // 左转与对向直行始终由红灯隔开，但来源在内部等候点把它列为来车。
+    let phases = [
+        (6, "Grr"),
+        (3, "yrr"),
+        (20, "rGr"),
+        (3, "ryr"),
+        (20, "rrG"),
+        (3, "rry"),
+    ];
+    let converted = convert(&signalled(&WAITING_LEFT, &phases)).unwrap();
+    assert_eq!(
+        converted.gates(&WAITING_LEFT, 0).zones,
+        zones(&[("Ni-So", 1, true), ("Wi-Eo", 1, false)])
+    );
+    let record = converted.record("Si", "Wo");
+    assert!(record.get("signalOrderedYields").is_none(), "{record}");
+    assert_report_covers_every_change(&converted, &WAITING_LEFT, &phases);
+}
+
+#[test]
+fn a_signal_group_that_is_never_green_stays_protected() {
+    let phases = [(20, "rGr"), (3, "ryr"), (20, "rrG"), (3, "rry")];
+    let converted = convert(&signalled(&CROSSING, &phases)).unwrap();
+    assert_eq!(
+        levels(&converted, &CROSSING, 0, &phases),
+        [entry(ProtectedGroup, &[])]
+    );
+}
+
+#[test]
 fn the_next_green_yields_to_a_maneuver_that_may_still_wait_inside() {
     let phases = [(20, "GGr"), (3, "yyr"), (20, "rrG"), (3, "rry")];
     let converted = convert(&signalled(&WAITING_LEFT, &phases)).unwrap();
