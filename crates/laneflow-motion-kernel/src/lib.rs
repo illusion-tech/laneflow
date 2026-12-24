@@ -6,13 +6,13 @@ mod projection;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 pub use hold::{
-    HOLD_TARGETS, HoldCommit, HoldKind, HoldState, NO_FOLLOWER_ROOM, NO_HOLD_TARGET,
+    HOLD_TARGETS, HoldCommit, HoldKind, HoldState, LimitHold, NO_FOLLOWER_ROOM, NO_HOLD_TARGET,
     braking_distance_to_speed_um, delta_ms, hold_parking_motion, hold_stop_feasibility,
     stop_distance_um,
 };
 pub use projection::{
-    BoundaryInput, BoundaryOutput, LimitInput, LimitOutput, max_next_speed_for_decel,
-    speed_down_constraint_holds,
+    LimitInput, LimitOutput, LimitState, limit_window_m, max_next_speed_for_stop, reduce_for_limit,
+    stop_constraint_holds,
 };
 
 /// 标量预览/摆放与向量后端共享同一纯数值定义；不包含停止点或资源状态。
@@ -129,13 +129,11 @@ pub struct Kernel {
     motion_untracked: MotionEntry,
     edge: EdgeEntry,
     limit: LimitEntry,
-    boundary: BoundaryEntry,
 }
 
 type MotionEntry = unsafe fn(&Input<'_>, &mut Columns<'_>, f32, Phase, &mut Stats) -> usize;
 type EdgeEntry = unsafe fn(&EdgeInput<'_>, &mut EdgeOutput<'_>, &mut EdgeStats) -> usize;
 type LimitEntry = unsafe fn(&LimitInput<'_>, &mut LimitOutput<'_>, f32) -> usize;
-type BoundaryEntry = unsafe fn(&BoundaryInput<'_>, &mut BoundaryOutput<'_>, f32) -> usize;
 fn scalar_motion(_: &Input<'_>, _: &mut Columns<'_>, _: f32, _: Phase, _: &mut Stats) -> usize {
     0
 }
@@ -143,9 +141,6 @@ fn scalar_edge(_: &EdgeInput<'_>, _: &mut EdgeOutput<'_>, _: &mut EdgeStats) -> 
     0
 }
 fn scalar_limit(_: &LimitInput<'_>, _: &mut LimitOutput<'_>, _: f32) -> usize {
-    0
-}
-fn scalar_boundary(_: &BoundaryInput<'_>, _: &mut BoundaryOutput<'_>, _: f32) -> usize {
     0
 }
 
@@ -183,6 +178,8 @@ pub struct Input<'a> {
     /// 同源的整数值）；[`NO_HOLD_TARGET`] 表示没有该类目标。
     pub stop_mm: &'a [u32],
     pub route_end_mm: &'a [u32],
+    /// 限速归约累积的提交约束；没有时为 [`LimitHold::None`]。
+    pub limit_hold: &'a [LimitHold],
     pub envelope_m: &'a [f32],
     pub has_proposal: &'a [bool],
     pub proposal_speed_m_s: &'a [f32],
@@ -200,9 +197,7 @@ pub struct Output<'a> {
     pub proposal_travel_m: &'a mut [f32],
     pub exhausted: &'a mut [bool],
     pub valid: &'a mut [bool],
-    /// 只在实际有降速消费者的提案屏障物化制动查询窗。
-    pub window_m: Option<&'a mut [f32]>,
-    /// 诊断：整数几何 §5.1 改写后的提交。只写入经标量完成原语且有改写的行，
+    /// 诊断：整数几何 §5.1、§5.2 改写后的提交。只写入经标量完成原语且有改写的行，
     /// 其余行保持调用方预置值；不参与求值。
     pub hold: Option<&'a mut [Option<HoldCommit>]>,
 }
@@ -223,7 +218,6 @@ struct Floats<'a> {
     travel_m: &'a mut [f32],
     proposal_speed_m_s: &'a mut [f32],
     proposal_travel_m: &'a mut [f32],
-    window_m: Option<&'a mut [f32]>,
 }
 
 /// 后端只借用调用者实际要求的输出；Direct 没有浮点列消费者。
@@ -251,7 +245,6 @@ impl Output<'_> {
                 travel_m: self.travel_m,
                 proposal_speed_m_s: self.proposal_speed_m_s,
                 proposal_travel_m: self.proposal_travel_m,
-                window_m: self.window_m.as_deref_mut(),
             }),
             hold: self.hold.as_deref_mut(),
         }
@@ -363,28 +356,17 @@ impl Kernel {
         if !supported {
             return None;
         }
-        let (motion, edge, limit, boundary): (MotionEntry, EdgeEntry, LimitEntry, BoundaryEntry) =
-            match backend {
-                Backend::Scalar => (scalar_motion, scalar_edge, scalar_limit, scalar_boundary),
-                #[cfg(target_arch = "x86_64")]
-                Backend::Avx2 => (
-                    x86::avx2::<true>,
-                    x86::advance2,
-                    x86::limit2,
-                    x86::boundary2,
-                ),
-                #[cfg(target_arch = "x86_64")]
-                Backend::Avx512 => (
-                    x86::avx512::<true>,
-                    x86::advance512,
-                    x86::limit512,
-                    x86::boundary512,
-                ),
-                #[cfg(not(target_arch = "x86_64"))]
-                Backend::Avx2 | Backend::Avx512 => {
-                    unreachable!("unsupported backend rejected before table construction")
-                }
-            };
+        let (motion, edge, limit): (MotionEntry, EdgeEntry, LimitEntry) = match backend {
+            Backend::Scalar => (scalar_motion, scalar_edge, scalar_limit),
+            #[cfg(target_arch = "x86_64")]
+            Backend::Avx2 => (x86::avx2::<true>, x86::advance2, x86::limit2),
+            #[cfg(target_arch = "x86_64")]
+            Backend::Avx512 => (x86::avx512::<true>, x86::advance512, x86::limit512),
+            #[cfg(not(target_arch = "x86_64"))]
+            Backend::Avx2 | Backend::Avx512 => {
+                unreachable!("unsupported backend rejected before table construction")
+            }
+        };
         Some(Self {
             backend,
             motion,
@@ -399,7 +381,6 @@ impl Kernel {
             },
             edge,
             limit,
-            boundary,
         })
     }
 
@@ -541,6 +522,7 @@ impl Kernel {
             input.route_end_m.len(),
             input.stop_mm.len(),
             input.route_end_mm.len(),
+            input.limit_hold.len(),
             input.envelope_m.len(),
             input.has_proposal.len(),
             input.proposal_speed_m_s.len(),
@@ -558,10 +540,6 @@ impl Kernel {
                 floats.travel_m.len() != n
                     || floats.proposal_speed_m_s.len() != n
                     || floats.proposal_travel_m.len() != n
-                    || floats
-                        .window_m
-                        .as_ref()
-                        .is_some_and(|column| column.len() != n)
             })
         {
             return Err(LengthMismatch);
@@ -665,7 +643,7 @@ impl Kernel {
         Ok(stats)
     }
 
-    /// 对实际工作掩码施加一轮精确制动约束，保持原 f32 运算次序。
+    /// 对工作掩码内每行的一处前方更低限速施加归约（[`reduce_for_limit`]）。
     ///
     /// # Errors
     /// 列长度不同时返回 `LengthMismatch`，不修改提案速度。
@@ -680,10 +658,11 @@ impl Kernel {
             input.speed_mm_s.len(),
             input.distance_mm.len(),
             input.limit_mm_s.len(),
-            input.window_m.len(),
+            input.carry_um.len(),
             input.comfort_decel.len(),
             input.emergency_decel.len(),
             output.next_speed_m_s.len(),
+            output.hold.len(),
         ]
         .iter()
         .any(|&len| len != n)
@@ -702,47 +681,7 @@ impl Kernel {
         stats.vector_lanes = vector_end;
         stats.scalar_tail_lanes = n - vector_end;
         for row in vector_end..n {
-            projection::scalar(input, output, row, delta_s);
-        }
-        Ok(stats)
-    }
-
-    /// 应用一轮实际降速边界裁剪，远于本拍旅行的通道退出工作掩码。
-    ///
-    /// # Errors
-    /// 列长度不同时返回 `LengthMismatch`，保持全部输出。
-    pub fn boundary(
-        self,
-        input: &BoundaryInput<'_>,
-        output: &mut BoundaryOutput<'_>,
-        delta_s: f32,
-    ) -> Result<EdgeStats, LengthMismatch> {
-        let n = output.active.len();
-        if [
-            input.speed_mm_s.len(),
-            input.distance_mm.len(),
-            input.limit_mm_s.len(),
-            input.next_speed_m_s.len(),
-            output.travel_m.len(),
-        ]
-        .iter()
-        .any(|&len| len != n)
-        {
-            return Err(LengthMismatch);
-        }
-        let mut stats = EdgeStats {
-            active_lanes: output.active.iter().filter(|&&x| x).count(),
-            ..EdgeStats::default()
-        };
-        // SAFETY: 唯一构造入口已经验证 CPU/OS 并绑定整个后端函数表；
-        // 上方验证所有列等长，输出由互斥 &mut 借用提供。标量表返回 0，
-        // 下方同布局尾部循环完成全部工作。不在热循环重查 ISA 或分派四车批次。
-        let vector_end = unsafe { (self.boundary)(input, output, delta_s) };
-
-        stats.vector_lanes = vector_end;
-        stats.scalar_tail_lanes = n - vector_end;
-        for row in vector_end..n {
-            projection::boundary_scalar(input, output, row, delta_s);
+            projection::limit_scalar(input, output, row, delta_s);
         }
         Ok(stats)
     }
@@ -755,7 +694,7 @@ fn stop_target_distance(input: &Input<'_>, row: usize) -> f32 {
 }
 
 /// 停止求解是否可能收紧本拍速度（#1272 R6-3 复审修）：目标有效（有限、
-/// 正距离）且不严格处于保守制动窗外。窗口与运行时 `speed_drop_window_upper`
+/// 正距离）且不严格处于保守制动窗外。窗口与运行时 `stop_window_upper`
 /// 同式（`dt·(v+u) + u²/b_c`，u 取本拍可达且不超过期望的速度上界）；
 /// 窗口 ≥ `v·dt + v²/(2b_c)`，窗外目标的求解根不低于提案已被抬升的值，
 /// `min` 不改变结果——标量与向量同判据，据此跳过两档根式即等价。窗口
@@ -796,10 +735,8 @@ fn cap_next_speed_for_stop_target(
     emergency: f32,
 ) -> f32 {
     let floor_tier = emergency;
-    projection::max_next_speed_for_decel(speed, next, delta_s, distance, 0.0, comfort)
-        .or_else(|| {
-            projection::max_next_speed_for_decel(speed, next, delta_s, distance, 0.0, emergency)
-        })
+    projection::max_next_speed_for_stop(speed, next, delta_s, distance, comfort)
+        .or_else(|| projection::max_next_speed_for_stop(speed, next, delta_s, distance, emergency))
         .unwrap_or_else(|| (speed - floor_tier * delta_s).max(0.0))
 }
 
@@ -964,21 +901,6 @@ fn scalar_row<const TRACK: bool>(
         floats.proposal_travel_m[row] = raw_travel;
     }
     if phase == Phase::Proposal {
-        if let Some(window) = output
-            .floats
-            .as_mut()
-            .expect("proposal barrier")
-            .window_m
-            .as_mut()
-        {
-            // 已证速度上界取窗：floor 可把候选抬到 desired 之上，取
-            // max(v, ·) 覆盖归一化后的共同候选，不随目标收紧缩小。
-            let upper = (speed + input.max_accel[row] * delta_s)
-                .min(desired)
-                .max(speed)
-                .max(0.0);
-            window[row] = delta_s * (speed + upper) + upper * upper / input.comfort_decel[row];
-        }
         output.valid[row] = raw_valid(input, row, delta_s, raw_travel, raw_speed);
         return;
     }
@@ -1058,7 +980,7 @@ fn motion_values_valid(
         || !travel.is_finite())
 }
 
-/// 整数几何 §5.1：常规候选（量化后、耗尽清零之前）经停车可行性保持改写；
+/// 整数几何 §5.1、§5.2：常规候选（量化后、耗尽清零之前）经可行性保持改写；
 /// 量化值越界或非有限时不改写，由完成原语原有的失败关闭处理。
 fn hold_for_row(
     input: &Input<'_>,
@@ -1069,7 +991,8 @@ fn hold_for_row(
 ) -> Option<HoldCommit> {
     let targets = [input.stop_mm[row], input.route_end_mm[row]];
     if (targets.iter().all(|&target| target == NO_HOLD_TARGET)
-        && input.feasible_follower_room_um[row] == NO_FOLLOWER_ROOM)
+        && input.feasible_follower_room_um[row] == NO_FOLLOWER_ROOM
+        && input.limit_hold[row] == LimitHold::None)
         || input.hard_room_mm[row] == 0
         || !(rounded_um.is_finite() && rounded_um >= 0.0 && rounded_um <= u64::MAX as f64)
         || !(rounded_speed.is_finite()
@@ -1086,6 +1009,7 @@ fn hold_for_row(
             comfort_decel: input.comfort_decel[row],
             emergency_decel: input.emergency_decel[row],
             delta_ms: delta_ms(delta_s),
+            limit: input.limit_hold[row],
         },
         targets,
         rounded_speed as u32,

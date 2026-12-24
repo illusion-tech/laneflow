@@ -4,7 +4,7 @@ use crate::kernel::conflict::ApproachEstimate;
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use crate::kernel::units::{floor_mm, floor_um, round_mm, round_um};
 use crate::kernel::vehicle_store::MotionPosition;
-use laneflow_motion_kernel::max_next_speed_for_decel;
+use laneflow_motion_kernel::{LimitHold, LimitState, limit_window_m, max_next_speed_for_stop};
 use laneflow_static_contract::LaneEdgeOrdinal;
 use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
@@ -260,7 +260,7 @@ impl MotionReach {
         if speed_mm_s > 100_000 || desired_mm_s > 100_000 {
             return None;
         }
-        let window = speed_drop_window_upper(
+        let window = stop_window_upper(
             si_speed(speed_mm_s),
             si_speed(desired_mm_s),
             max_accel_m_s2,
@@ -350,7 +350,8 @@ pub(super) fn hold_target_mm(distance: Option<BoundedDistance>) -> u32 {
     }
 }
 
-/// 标量路径的整数几何 §5.1 停车可行性保持（与运动内核完成原语同一定义）。
+/// 标量路径的整数几何 §5.1、§5.2 可行性保持（与运动内核完成原语同一定义）；`limit` 为本拍
+/// 限速归约累积的提交约束。
 pub(super) fn scalar_hold(
     inputs: &MotionInputs,
     stop: Option<BoundedDistance>,
@@ -358,6 +359,7 @@ pub(super) fn scalar_hold(
     delta_s: f32,
     regular_speed_mm_s: u32,
     regular_travel_um: u64,
+    limit: LimitHold,
 ) -> Option<laneflow_motion_kernel::HoldCommit> {
     laneflow_motion_kernel::hold_stop_feasibility(
         &laneflow_motion_kernel::HoldState {
@@ -367,6 +369,7 @@ pub(super) fn scalar_hold(
             comfort_decel: inputs.comfort_decel,
             emergency_decel: inputs.emergency_decel,
             delta_ms: laneflow_motion_kernel::delta_ms(delta_s),
+            limit,
         },
         [hold_target_mm(stop), hold_target_mm(Some(inputs.route_end))],
         regular_speed_mm_s,
@@ -649,22 +652,10 @@ pub(super) fn trace_motion(
             .min(finite_meters(basis.route_end).unwrap_or(f32::INFINITY));
         let stop_recomputed = stop_m > 0.0 && stop_m.is_finite() && candidate > 0.0;
         let (comfort, emergency, reduced) = if stop_recomputed {
-            let comfort = max_next_speed_for_decel(
-                speed,
-                candidate,
-                delta_s,
-                stop_m,
-                0.0,
-                basis.comfort_decel,
-            );
-            let emergency = max_next_speed_for_decel(
-                speed,
-                candidate,
-                delta_s,
-                stop_m,
-                0.0,
-                basis.emergency_decel,
-            );
+            let comfort =
+                max_next_speed_for_stop(speed, candidate, delta_s, stop_m, basis.comfort_decel);
+            let emergency =
+                max_next_speed_for_stop(speed, candidate, delta_s, stop_m, basis.emergency_decel);
             let cap = motion_stop_target_cap(
                 speed,
                 candidate,
@@ -704,6 +695,7 @@ pub(super) fn trace_motion(
     });
 }
 
+/// 返回本拍 SI 位移、终速与限速目标对提交的约束。
 pub(super) fn si_comfort_travel(
     basis: &MotionInputs,
     signal_stop: Option<BoundedDistance>,
@@ -711,7 +703,7 @@ pub(super) fn si_comfort_travel(
     cursor: usize,
     progress_mm: u32,
     delta_s: f32,
-) -> Option<(f32, f32)> {
+) -> Option<(f32, f32, LimitHold)> {
     let speed = si_speed(basis.speed_mm_s);
     let leader_m = leader_gap_m(basis.leader_gap);
     let min_gap_m = si_meters(basis.min_gap_mm);
@@ -771,19 +763,22 @@ pub(super) fn si_comfort_travel(
     if !travel.is_finite() || !next_speed.is_finite() {
         return None;
     }
-    let speed_drops = SpeedDropCursor {
-        compiled,
-        cursor,
-        progress_mm,
-        first: basis.speed_drop_first,
-    };
-    next_speed = constrain_upcoming_speed_limits(
-        speed,
+    let limit_hold;
+    (next_speed, limit_hold) = constrain_upcoming_speed_limits(
+        &LimitState {
+            speed_mm_s: basis.speed_mm_s,
+            carry_um: basis.carry_um,
+            comfort_decel: basis.comfort_decel,
+            emergency_decel: basis.emergency_decel,
+            delta_s,
+        },
         next_speed,
-        delta_s,
-        speed_drops,
-        basis.comfort_decel,
-        basis.emergency_decel,
+        SpeedDropCursor {
+            compiled,
+            cursor,
+            progress_mm,
+            first: basis.speed_drop_first,
+        },
     )?;
     travel = motion_stop_aware_travel(
         speed,
@@ -801,8 +796,7 @@ pub(super) fn si_comfort_travel(
         route_end,
         envelope,
     );
-    travel = clamp_travel_to_speed_down_boundary(travel, speed, next_speed, delta_s, speed_drops)?;
-    Some((travel.max(0.0), next_speed.max(0.0)))
+    Some((travel.max(0.0), next_speed.max(0.0), limit_hold))
 }
 
 /// L=0 停止目标级联（与运动内核 `cap_next_speed_for_stop_target` 同式）：
@@ -816,8 +810,8 @@ pub(super) fn motion_stop_target_cap(
     emergency: f32,
 ) -> f32 {
     let floor_tier = emergency;
-    max_next_speed_for_decel(speed, next, delta_s, distance, 0.0, comfort)
-        .or_else(|| max_next_speed_for_decel(speed, next, delta_s, distance, 0.0, emergency))
+    max_next_speed_for_stop(speed, next, delta_s, distance, comfort)
+        .or_else(|| max_next_speed_for_stop(speed, next, delta_s, distance, emergency))
         .unwrap_or_else(|| (speed - floor_tier * delta_s).max(0.0))
 }
 
@@ -933,72 +927,64 @@ pub(super) struct SpeedDropCursor<'a> {
     pub(super) first: usize,
 }
 
-/// 本世界限速下降转换。不扫剩余边；限速值写在 drop 列，与共享静态路网边热列同形。
+/// 按路线顺序逐处归约前方更低限速，返回归约后的终速与累积的提交约束。只读本世界
+/// 限速下降转换，不扫剩余边；限速值写在下降列，与共享静态路网边热列同形。
 pub(super) fn constrain_upcoming_speed_limits(
-    current_speed: f32,
+    state: &LimitState,
     mut next_speed: f32,
-    delta_s: f32,
     speed_drops: SpeedDropCursor<'_>,
-    comfort: f32,
-    emergency: f32,
-) -> Option<f32> {
+) -> Option<(f32, LimitHold)> {
     let SpeedDropCursor {
         compiled,
         cursor,
         progress_mm,
         first,
     } = speed_drops;
-    // Twice the candidate's full-stop distance at comfortable deceleration is a
-    // conservative window even for a zero-speed target. Keep the original
-    // solver inside it: merely testing feasibility at the candidate can change
-    // its f32 result by one ULP near a binding limit.
-    let constraint_window =
-        delta_s * (current_speed + next_speed) + next_speed * next_speed / comfort;
+    let mut hold = LimitHold::None;
     for drop in &compiled.speed_limit_drop[first..] {
         let from = usize::try_from(drop.from_route_edge_index).ok()?;
-        let limit = si_speed(drop.target_mm_s);
-        let to_index = from.checked_add(1)?;
-        match distance_to_occurrence_start(
+        let distance = distance_to_occurrence_start(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
             &compiled.segment_totals,
             cursor,
             progress_mm,
-            to_index,
-        )? {
-            BoundedDistance::BeyondFinite => break,
-            BoundedDistance::Finite(0) => {
-                next_speed = next_speed.min(limit.max(0.0));
-            }
-            BoundedDistance::Finite(mm) => {
-                let distance = si_meters(mm);
-                // Drops are in route order, so every later target is farther.
-                // next_speed only decreases; this initial window remains an
-                // upper bound after a nearer target has constrained it.
-                if distance > constraint_window {
-                    break;
-                }
-                if limit >= next_speed {
-                    continue;
-                }
-                next_speed = cap_next_speed_for_limit(
-                    current_speed,
-                    next_speed,
-                    delta_s,
-                    distance,
-                    limit,
-                    comfort,
-                    emergency,
-                )?;
-            }
+            from.checked_add(1)?,
+        )?;
+        let BoundedDistance::Finite(distance_mm) = distance else {
+            break;
+        };
+        if !laneflow_motion_kernel::reduce_for_limit(
+            state,
+            distance_mm,
+            drop.target_mm_s,
+            &mut next_speed,
+            &mut hold,
+        ) {
+            break;
         }
     }
-    Some(next_speed.max(0.0))
+    Some((next_speed.max(0.0), hold))
 }
 
-/// IIDM 加速度不超过 max_accel，后续限速投影只降速；使用相同 f32 顺序，
-/// 该窗包含完整制动约束窗与两次积分位移。不能证明时保留分段求值。
-pub(super) fn speed_drop_window_upper(
+/// 距离 `distance_mm` 处的限速下降是否可能约束本拍：以可达的最高速度取限速目标的
+/// 制动前视窗，窗外不影响终速，也不产生提交约束。
+pub(super) fn speed_drop_within_window(
+    inputs: &MotionInputs,
+    distance_mm: u32,
+    delta_s: f32,
+) -> bool {
+    let speed = si_speed(inputs.speed_mm_s);
+    let peak = (speed + inputs.max_accel * delta_s)
+        .min(si_speed(inputs.desired_mm_s))
+        .max(speed);
+    let window = limit_window_m(peak, inputs.comfort_decel, delta_s);
+    !window.is_finite() || si_meters(distance_mm) <= window
+}
+
+/// 停止目标的制动前视窗（m）：IIDM 加速度不超过 `max_accel`，后续归约只降速；使用
+/// 相同 f32 顺序，该窗包含完整制动约束窗与两次积分位移。不能证明时返回 `None`。
+pub(super) fn stop_window_upper(
     speed: f32,
     desired: f32,
     max_accel: f32,
@@ -1027,7 +1013,7 @@ pub(super) fn speed_drop_window_upper(
 /// #1272 完整预览复用证明的制动前视窗（毫米向上取整）；不可证明时返回
 /// `u64::MAX`，使任何窗外比较失败、复用一律重算。
 pub(super) fn motion_preview_window_mm(inputs: &MotionInputs, delta_s: f32) -> u64 {
-    speed_drop_window_upper(
+    stop_window_upper(
         si_speed(inputs.speed_mm_s),
         si_speed(inputs.desired_mm_s),
         inputs.max_accel,
@@ -1036,81 +1022,6 @@ pub(super) fn motion_preview_window_mm(inputs: &MotionInputs, delta_s: f32) -> u
     )
     .map(|window| (f64::from(window.max(0.0)) * 1_000.0).ceil() as u64)
     .unwrap_or(u64::MAX)
-}
-
-pub(super) fn cap_next_speed_for_limit(
-    current_speed: f32,
-    next_speed: f32,
-    delta_s: f32,
-    distance: f32,
-    limit: f32,
-    comfort: f32,
-    emergency: f32,
-) -> Option<f32> {
-    if let Some(capped) =
-        max_next_speed_for_decel(current_speed, next_speed, delta_s, distance, limit, comfort)
-    {
-        return Some(capped);
-    }
-    max_next_speed_for_decel(
-        current_speed,
-        next_speed,
-        delta_s,
-        distance,
-        limit,
-        emergency,
-    )
-    // 两域皆空（#1272）：crossing 无法合规时按 §8.1 投影——travel 投影到首个
-    // 违规边界、final speed 不超过目标限速，不再归零。
-    .or(Some(limit.max(0.0).min(next_speed).max(0.0)))
-}
-
-pub(super) fn clamp_travel_to_speed_down_boundary(
-    mut travel: f32,
-    current_speed: f32,
-    next_speed: f32,
-    delta_s: f32,
-    speed_drops: SpeedDropCursor<'_>,
-) -> Option<f32> {
-    let SpeedDropCursor {
-        compiled,
-        cursor,
-        progress_mm,
-        first,
-    } = speed_drops;
-    let min_travel = 0.5 * current_speed * delta_s;
-    for drop in &compiled.speed_limit_drop[first..] {
-        let from = usize::try_from(drop.from_route_edge_index).ok()?;
-        let limit = si_speed(drop.target_mm_s);
-        let to_index = from.checked_add(1)?;
-        let BoundedDistance::Finite(mm) = distance_to_occurrence_start(
-            &compiled.occurrence_segments,
-            &compiled.occurrence_offsets,
-            &compiled.segment_totals,
-            cursor,
-            progress_mm,
-            to_index,
-        )?
-        else {
-            break;
-        };
-        if mm == 0 {
-            continue;
-        }
-        let distance = si_meters(mm);
-        // A later route occurrence cannot clamp a travel that already ends
-        // before this boundary. Preserve the existing boundary calculation.
-        if distance >= travel {
-            break;
-        }
-        if limit >= current_speed || limit >= next_speed {
-            continue;
-        }
-        if min_travel <= distance && travel > distance {
-            travel = travel.min(distance);
-        }
-    }
-    Some(travel.max(0.0))
 }
 
 pub(super) fn apply_travel_mm(

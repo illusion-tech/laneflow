@@ -1419,6 +1419,7 @@ impl StepWorkspace<'_> {
                     comfort_decel: profile.comfort_decel(),
                     emergency_decel: profile.emergency_decel(),
                     delta_ms: dt,
+                    limit: laneflow_motion_kernel::LimitHold::None,
                 },
                 room,
                 next_speed,

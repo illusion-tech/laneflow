@@ -370,7 +370,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 inputs,
             });
         }
-        let (mut travel_m, next_speed_m) = si_comfort_travel(
+        let (mut travel_m, next_speed_m, limit_hold) = si_comfort_travel(
             &inputs,
             limits.stop,
             compiled,
@@ -435,6 +435,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 delta_s,
                 speed,
                 regular_um,
+                limit_hold,
             )
         });
         let (carry_um, travel_um, commit_speed, arrives) = match held {

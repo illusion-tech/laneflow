@@ -42,8 +42,8 @@ struct Sample {
     t_y: u64,
     /// fromEdge 在路线中的下标；跨越即前杠离开该边。
     from_index: u32,
-    /// 黄灯起点那一拍是否获困境区许可。
-    exempt_at_onset: bool,
+    /// 黄灯起点不可停：获困境区许可并越过停止线。
+    dilemma: bool,
 }
 
 const SAMPLES: [Sample; 3] = [
@@ -55,7 +55,7 @@ const SAMPLES: [Sample; 3] = [
         vehicle: "VehicleHandle { index: 4, generation: 0 }",
         t_y: 52_064,
         from_index: 0,
-        exempt_at_onset: false,
+        dilemma: false,
     },
     // 黄灯起点距线 3.0 m、5.86 m/s：紧急停车距离 2.86 m，刚好可停。
     Sample {
@@ -65,11 +65,11 @@ const SAMPLES: [Sample; 3] = [
         vehicle: "VehicleHandle { index: 81, generation: 0 }",
         t_y: 38_048,
         from_index: 0,
-        exempt_at_onset: false,
+        dilemma: false,
     },
     // 黄灯起点距线 11.6 m、12.5 m/s：紧急停车距离 13.1 m，起点即不可停（对照）。
-    // 起点获困境区许可；随后前方限速下降投影把速度压到约 4.2 m/s，车辆重新
-    // 舒适可停，自该拍起负保持义务（整数几何 §5.1）。
+    // 停止线后是 4.167 m/s 的转向限速，车辆须全程紧急制动才能在边界前降到该限速，
+    // 因此到线前始终不可停，在困境区许可下越线。
     Sample {
         name: "S3",
         target: 100,
@@ -77,7 +77,7 @@ const SAMPLES: [Sample; 3] = [
         vehicle: "VehicleHandle { index: 54, generation: 0 }",
         t_y: 2_016,
         from_index: 0,
-        exempt_at_onset: true,
+        dilemma: true,
     },
 ];
 
@@ -208,7 +208,7 @@ struct Explained<'a> {
     gate: Option<&'a TraceEvent>,
     beyond_window: bool,
     speed_drop: Option<f32>,
-    /// 整数几何 §5.1 对该路径常规候选的改写。
+    /// 整数几何 §5.1、§5.2 对该路径常规候选的改写。
     hold: Option<HoldCommit>,
 }
 
@@ -387,6 +387,48 @@ fn table(sample: &Sample, replay: &Replay) -> String {
     out
 }
 
+/// 越线前每拍都获困境区许可；越线那拍的速度不高于目标边限速；单拍降幅不超过紧急
+/// 减速度允许的范围。
+fn assert_dilemma_crossing(sample: &Sample, replay: &Replay) {
+    let crossing = replay
+        .states
+        .iter()
+        .position(|(_, state)| state.route_edge_index() > sample.from_index)
+        .unwrap_or_else(|| panic!("{} 在记录窗口内越过停止线", sample.name));
+    let mut speed = replay.initial.speed_mm_s();
+    for (index, &(tick, next)) in replay.states.iter().enumerate() {
+        let explained = explain(&replay.events, tick);
+        let motion = explained.motion.expect("motion of every tick");
+        if index <= crossing {
+            assert!(
+                matches!(
+                    explained.gate,
+                    Some(TraceEvent::Gate {
+                        dilemma_exempt: true,
+                        ..
+                    })
+                ),
+                "{} 拍 {tick} 应获困境区许可",
+                sample.name
+            );
+        } else {
+            assert!(
+                speed <= motion.current_limit_mm_s,
+                "{} 拍 {tick} 超过限速",
+                sample.name
+            );
+        }
+        let step = (f64::from(motion.emergency_decel) * TICK_MS as f64).ceil() as u32;
+        assert!(
+            speed.saturating_sub(next.speed_mm_s()) <= step,
+            "{} 拍 {tick}：{speed} -> {} mm/s 超过紧急减速度",
+            sample.name,
+            next.speed_mm_s()
+        );
+        speed = next.speed_mm_s();
+    }
+}
+
 #[test]
 fn yellow_approach_samples_are_explained_tick_by_tick() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("yellow-trace");
@@ -397,35 +439,39 @@ fn yellow_approach_samples_are_explained_tick_by_tick() {
         let table = table(sample, &replay);
         println!("{table}");
         std::fs::write(dir.join(format!("{}.tsv", sample.name)), table).expect("write trace");
-        // #1505：黄灯起点可停的样本保持停车可行性；起点不可停的对照样本获
-        // 困境区许可，此后恢复可停即重新负保持义务。三个样本都不越线。
+        // #1505：黄灯起点可停的样本保持停车可行性，不越线。#1855：起点不可停的对照
+        // 样本逐拍获困境区许可，以不超过紧急减速度的降幅降到转向限速后越线。
         let onset = explain(&replay.events, sample.t_y);
         assert!(
             matches!(
                 onset.gate,
                 Some(TraceEvent::Gate { restrictive: true, dilemma_exempt, .. })
-                    if *dilemma_exempt == sample.exempt_at_onset
+                    if *dilemma_exempt == sample.dilemma
             ),
             "{} 黄灯起点的困境区许可应为 {}",
             sample.name,
-            sample.exempt_at_onset
+            sample.dilemma
         );
-        assert!(
-            replay
-                .states
-                .iter()
-                .all(|(_, state)| state.route_edge_index() == sample.from_index),
-            "{} 记录窗口内不越过停止线",
-            sample.name
-        );
-        assert!(
-            replay
-                .events
-                .iter()
-                .any(|event| matches!(event, TraceEvent::Hold { .. })),
-            "{} 至少一拍由停车可行性保持改写",
-            sample.name
-        );
+        if sample.dilemma {
+            assert_dilemma_crossing(sample, &replay);
+        } else {
+            assert!(
+                replay
+                    .states
+                    .iter()
+                    .all(|(_, state)| state.route_edge_index() == sample.from_index),
+                "{} 记录窗口内不越过停止线",
+                sample.name
+            );
+            assert!(
+                replay
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, TraceEvent::Hold { .. })),
+                "{} 至少一拍由停车可行性保持改写",
+                sample.name
+            );
+        }
         for &(tick, _) in &replay.states {
             let explained = explain(&replay.events, tick);
             // 每一拍都能指出 P5 的路径，且有对应的停止归约数值。

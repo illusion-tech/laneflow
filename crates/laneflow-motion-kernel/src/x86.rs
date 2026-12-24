@@ -1,8 +1,11 @@
-use super::projection::{ROOT_SHRINK_HARD, ROOT_SHRINK_SOFT};
+use super::projection::{
+    LIMIT_DISTANCE_SLACK, LIMIT_RELATIVE_SLACK, LIMIT_SPEED_SLACK, ROOT_SHRINK_HARD,
+    ROOT_SHRINK_SOFT, limit_scalar,
+};
 use super::{
-    BoundaryInput, BoundaryOutput, Columns, EdgeInput, EdgeOutput, EdgeStats, Input, LimitInput,
-    LimitOutput, NO_FOLLOWER_ROOM, Phase, SAFE_SPEED_SHRINK, Stats, finish_held, hold_for_row,
-    motion_values_valid, quantize_row, raw_valid, stop_solve_participates,
+    Columns, EdgeInput, EdgeOutput, EdgeStats, Input, LimitInput, LimitOutput, NO_FOLLOWER_ROOM,
+    Phase, SAFE_SPEED_SHRINK, Stats, finish_held, hold_for_row, motion_values_valid, quantize_row,
+    raw_valid, stop_solve_participates,
 };
 use std::arch::x86_64::*;
 
@@ -74,7 +77,7 @@ unsafe fn finish4<const TRACK: bool>(
         let speed_value =
             _mm_blendv_epi8(_mm_min_epu32(projected, limit), exhausted_value, exhausted);
         let exhausted_bits = _mm_movemask_ps(_mm_castsi128_ps(exhausted));
-        // 整数几何 §5.1 会改写的通道走标量完成原语（同一定义），复用此处的求值结果。
+        // 整数几何 §5.1、§5.2 会改写的通道走标量完成原语（同一定义），复用此处的求值结果。
         let held: [_; 4] = std::array::from_fn(|lane| {
             hold_for_row(input, start + lane, delta_s, um[lane], speed[lane])
         });
@@ -164,165 +167,41 @@ fn float_bits2(mask: __m256) -> u32 {
     _mm256_movemask_ps(mask) as u32
 }
 
-macro_rules! boundary_step {
-    ($input:ident, $output:ident, $delta:ident, $width:literal, $set:ident, $load:ident, $store:ident, $uint:ident, $mask:ident,
-        $mul:ident, $div:ident, $min:ident, $cmp:ident, $and:ident, $select:ident, $bits:ident) => {{
+macro_rules! limit_step {
+    ($input:ident, $output:ident, $delta:ident, $width:literal, $set:ident, $load:ident, $uint:ident,
+        $add:ident, $sub:ident, $mul:ident, $div:ident, $max:ident, $cmp:ident, $bits:ident) => {{
         let end = $output.active.len() / $width * $width;
         let zero = $set(0.0);
         let dt = $set($delta);
         for start in (0..end).step_by($width) {
-            // SAFETY: safe boundary 验证切片长度；每轮 start+width 在完整范围内。
-            unsafe {
-                let active = $mask($output.active, start);
-                let speed = $div($uint($input.speed_mm_s, start), $set(1_000.0));
-                let distance = $div($uint($input.distance_mm, start), $set(1_000.0));
-                let limit = $div($uint($input.limit_mm_s, start), $set(1_000.0));
-                let next = $load($input.next_speed_m_s.as_ptr().add(start));
-                let travel = $load($output.travel_m.as_ptr().add(start));
-                let nonzero = $cmp::<_CMP_NEQ_OQ>(distance, zero);
-                let within = $cmp::<_CMP_LT_OQ>(distance, travel);
-                let clamp = $and(
-                    active,
-                    $and(
-                        nonzero,
-                        $and(
-                            within,
-                            $and(
-                                $and(
-                                    $cmp::<_CMP_LT_OQ>(limit, speed),
-                                    $cmp::<_CMP_LT_OQ>(limit, next),
-                                ),
-                                $cmp::<_CMP_LE_OQ>($mul($mul($set(0.5), speed), dt), distance),
-                            ),
-                        ),
-                    ),
-                );
-                $store(
-                    $output.travel_m.as_mut_ptr().add(start),
-                    $select(clamp, $min(travel, distance), travel),
-                );
-                let continues = $select(nonzero, $select(within, $set(1.0), zero), $set(1.0));
-                let flags = $bits($and(active, $cmp::<_CMP_NEQ_OQ>(continues, zero)));
-                for row in 0..$width {
-                    $output.active[start + row] = flags & (1 << row) != 0;
-                }
-            }
-        }
-        end
-    }};
-}
-
-#[target_feature(enable = "avx2")]
-pub(super) unsafe fn boundary2(
-    input: &BoundaryInput<'_>,
-    output: &mut BoundaryOutput<'_>,
-    delta_s: f32,
-) -> usize {
-    boundary_step!(
-        input,
-        output,
-        delta_s,
-        8,
-        _mm256_set1_ps,
-        _mm256_loadu_ps,
-        _mm256_storeu_ps,
-        u32x8,
-        mask256,
-        _mm256_mul_ps,
-        _mm256_div_ps,
-        _mm256_min_ps,
-        _mm256_cmp_ps,
-        _mm256_and_ps,
-        select256,
-        float_bits2
-    )
-}
-
-#[target_feature(enable = "avx512f")]
-pub(super) unsafe fn boundary512(
-    input: &BoundaryInput<'_>,
-    output: &mut BoundaryOutput<'_>,
-    delta_s: f32,
-) -> usize {
-    boundary_step!(
-        input,
-        output,
-        delta_s,
-        16,
-        _mm512_set1_ps,
-        _mm512_loadu_ps,
-        _mm512_storeu_ps,
-        u32x16,
-        mask512,
-        _mm512_mul_ps,
-        _mm512_div_ps,
-        _mm512_min_ps,
-        _mm512_cmp_ps_mask,
-        and512,
-        select512,
-        float_bits512
-    )
-}
-
-macro_rules! limit_step {
-    ($input:ident, $output:ident, $delta:ident, $width:literal, $set:ident, $load:ident, $store:ident, $uint:ident, $mask:ident,
-        $add:ident, $sub:ident, $mul:ident, $div:ident, $min:ident, $max:ident, $sqrt:ident, $cmp:ident, $and:ident, $select:ident, $bits:ident) => {{
-        let end = $output.active.len() / $width * $width;
-        let zero = $set(0.0); let two = $set(2.0); let dt = $set($delta); let half = $set(0.5);
-        for start in (0..end).step_by($width) {
+            // 与 `reduce_for_limit` 逐式同序的窗口与约束筛选；须求解的行交给同一标量函数。
             // SAFETY: safe limit 验证全部列；每轮仅访问完整 width 范围，输出不别名。
-            unsafe {
+            let (outside, solve) = unsafe {
                 let current = $div($uint($input.speed_mm_s, start), $set(1_000.0));
                 let distance = $div($uint($input.distance_mm, start), $set(1_000.0));
-                let limit = $max($div($uint($input.limit_mm_s, start), $set(1_000.0)), zero);
+                let limit = $div($uint($input.limit_mm_s, start), $set(1_000.0));
                 let next = $load($output.next_speed_m_s.as_ptr().add(start));
-                let active = $mask($output.active, start);
-                let within = $select($cmp::<_CMP_EQ_OQ>(distance, zero), $set(1.0),
-                    $select($cmp::<_CMP_LE_OQ>(distance, $load($input.window_m.as_ptr().add(start))), $set(1.0), zero));
-                let work = $and(active, $cmp::<_CMP_NEQ_OQ>(within, zero));
-                let solve = |decel| {
-                    let linear = $max($min($min($sub($div($mul(two, distance), dt), current), limit), next), zero);
-                    let b_dt = $mul(decel, dt);
-                    let constant = $sub($sub($mul($mul(decel, current), dt), $mul(limit, limit)), $mul($mul(two, decel), distance));
-                    let discriminant = $sub($mul(b_dt, b_dt), $mul($set(4.0), constant));
-                    let quadratic = $select($cmp::<_CMP_GE_OQ>(discriminant, zero),
-                        $min($div($add($sub(zero, b_dt), $sqrt(discriminant)), two), next), $set(f32::NEG_INFINITY));
-                    let holds = |candidate| {
-                        // 拍内停稳分支用档位减速度的实际停车位移，未停稳用梯形。
-                        let stop_travel = $div($mul(current, current), $mul(two, decel));
-                        let trap_travel = $mul($mul(half, $add(current, candidate)), dt);
-                        let stopped = $and($cmp::<_CMP_LE_OQ>(candidate, zero), $cmp::<_CMP_LE_OQ>(current, b_dt));
-                        let travel = $select(stopped, stop_travel, trap_travel);
-                        let braking = $div($max($sub($mul(candidate, candidate), $mul(limit, limit)), zero), $mul(two, decel));
-                        $cmp::<_CMP_LE_OQ>($add(travel, braking), distance)
-                    };
-                    // 本拍减速上界：低于 floor 的终速不在该档可行域内。
-                    let floor = $max($sub(current, b_dt), zero);
-                    let domain_ok = $cmp::<_CMP_LE_OQ>(floor, next);
-                    // 根代回失败时按确定性安全方向微降重试（与标量逐位同序；
-                    // 直接弃根退到 floor 会让停在目标前几十毫米的车永久不动）。
-                    let soft = $mul(quadratic, $set(ROOT_SHRINK_SOFT));
-                    let hard = $mul(quadratic, $set(ROOT_SHRINK_HARD));
-                    let corrected = $select(holds(quadratic), quadratic,
-                        $select(holds(soft), soft,
-                            $select(holds(hard), hard, $set(f32::NEG_INFINITY))));
-                    let better = $and($cmp::<_CMP_GT_OQ>(corrected, limit), $cmp::<_CMP_GT_OQ>(corrected, $set(f32::NEG_INFINITY)));
-                    let best = $select(better, $max(linear, corrected), linear);
-                    // floor 已验证可行且左侧随 u 单调，可行最大值不低于 floor。
-                    let best = $max(best, floor);
-                    let legal = $and($and($and($cmp::<_CMP_GT_OQ>(decel, zero), $cmp::<_CMP_GT_OQ>(dt, zero)), domain_ok),
-                        $and(holds(floor), holds(best)));
-                    ($min(best, next), legal)
+                let peak = $add($max(next, current), $set(LIMIT_SPEED_SLACK));
+                let brake = $mul($set(2.0), $load($input.comfort_decel.as_ptr().add(start)));
+                let reach = |limit| {
+                    let braking = $div($max($sub($mul(peak, peak), $mul(limit, limit)), zero), brake);
+                    $add(
+                        $mul($add($mul(peak, dt), braking), $set(LIMIT_RELATIVE_SLACK)),
+                        $set(LIMIT_DISTANCE_SLACK),
+                    )
                 };
-                let (comfort, comfort_valid) = solve($load($input.comfort_decel.as_ptr().add(start)));
-                let (emergency, emergency_valid) = solve($load($input.emergency_decel.as_ptr().add(start)));
-                // 两域皆空（#1272）：crossing 投影按 §8.1 收到目标限速，不再归零。
-                let capped = $select(comfort_valid, comfort, $select(emergency_valid, emergency, limit));
-                let candidate = $select($cmp::<_CMP_GE_OQ>(limit, next), next, capped);
-                let candidate = $select($cmp::<_CMP_EQ_OQ>(distance, zero), $min(next, limit), candidate);
-                $store($output.next_speed_m_s.as_mut_ptr().add(start), $select(work, candidate, next));
-                let flags = $bits(work);
-                for row in 0..$width { $output.active[start + row] = flags & (1 << row) != 0; }
+                let at_boundary = $bits($cmp::<_CMP_EQ_OQ>(distance, zero));
+                let outside = $bits($cmp::<_CMP_GT_OQ>(distance, reach(zero)));
+                let binding = $bits($cmp::<_CMP_LT_OQ>(limit, next))
+                    & $bits($cmp::<_CMP_LE_OQ>(distance, reach(limit)));
+                (outside & !at_boundary, binding | at_boundary)
+            };
+            for row in 0..$width {
+                if outside & (1 << row) != 0 {
+                    $output.active[start + row] = false;
+                } else if solve & (1 << row) != 0 {
+                    limit_scalar($input, $output, start + row, $delta);
+                }
             }
         }
         end
@@ -342,19 +221,13 @@ pub(super) unsafe fn limit2(
         8,
         _mm256_set1_ps,
         _mm256_loadu_ps,
-        _mm256_storeu_ps,
         u32x8,
-        mask256,
         _mm256_add_ps,
         _mm256_sub_ps,
         _mm256_mul_ps,
         _mm256_div_ps,
-        _mm256_min_ps,
         _mm256_max_ps,
-        _mm256_sqrt_ps,
         _mm256_cmp_ps,
-        _mm256_and_ps,
-        select256,
         float_bits2
     )
 }
@@ -372,19 +245,13 @@ pub(super) unsafe fn limit512(
         16,
         _mm512_set1_ps,
         _mm512_loadu_ps,
-        _mm512_storeu_ps,
         u32x16,
-        mask512,
         _mm512_add_ps,
         _mm512_sub_ps,
         _mm512_mul_ps,
         _mm512_div_ps,
-        _mm512_min_ps,
         _mm512_max_ps,
-        _mm512_sqrt_ps,
         _mm512_cmp_ps_mask,
-        and512,
-        select512,
         float_bits512
     )
 }
@@ -695,7 +562,7 @@ macro_rules! arithmetic {
                     let has_target = $and($and($and($and(finite, lane_mask), $cmp::<_CMP_GT_OQ>(stop_target, zero)), $cmp::<_CMP_LT_OQ>(stop_target, inf)),
                         $cmp::<_CMP_GT_OQ>(lifted, zero));
                     let solve_stop = |decel: _| {
-                        // 与 max_next_speed_for_decel（L=0）逐式同序：线性根恒 0；二次根
+                        // 与 `max_next_speed_for_stop` 逐式同序：线性根恒 0；二次根
                         // 仅在判别式非负时求根（sqrt 负数产生 NaN，min 会把它变成
                         // 第二操作数）；可行域含本拍减速上界与拍内停稳分支。
                         let b_dt = $mul(decel, dt);
@@ -759,13 +626,6 @@ macro_rules! arithmetic {
                     if $phase != Phase::Proposal { $store(floats.travel_m.as_mut_ptr().add(start), travel); }
                     $store(floats.proposal_speed_m_s.as_mut_ptr().add(start), raw_speed);
                     $store(floats.proposal_travel_m.as_mut_ptr().add(start), raw_travel);
-                    if $phase == Phase::Proposal && let Some(window) = floats.window_m.as_mut() {
-                        // 已证速度上界取窗：floor 可把候选抬到 desired 之上，
-                        // 取 max(v, ·) 覆盖归一化后的共同候选。
-                        let upper = $max($max($min($add(speed, $mul($load($input.max_accel.as_ptr().add(start)), dt)), $max(desired, zero)), speed), zero);
-                        let value = $add($mul(dt, $add(speed, upper)), $div($mul(upper, upper), comfort));
-                        $store(window.as_mut_ptr().add(start), value);
-                    }
                 } else {
                     // 仅本子批的有效性检查/受检回退需要栈值；量化继续消费同一向量寄存器，
                     // 不写回再读取世界范围的浮点列，不生成跨屏障中间提案。

@@ -63,7 +63,7 @@ const FULL_SPATIAL: &[u8] = include_bytes!(
 );
 
 #[test]
-fn speed_drop_window_covers_actual_proposals_and_rejects_unprovable_inputs() {
+fn stop_window_covers_actual_proposals_and_rejects_unprovable_inputs() {
     for speed_mm_s in [0, 1, 66_789, 100_000, u32::MAX] {
         for desired_mm_s in [0, 1, 66_789, 100_000] {
             for max_accel in [0.5, 2.0, 50.0] {
@@ -72,8 +72,7 @@ fn speed_drop_window_covers_actual_proposals_and_rejects_unprovable_inputs() {
                         let speed = si_speed(speed_mm_s);
                         let desired = si_speed(desired_mm_s);
                         let upper =
-                            speed_drop_window_upper(speed, desired, max_accel, comfort, delta_s)
-                                .unwrap();
+                            stop_window_upper(speed, desired, max_accel, comfort, delta_s).unwrap();
                         for leader_m in [None, Some(0.0), Some(0.001), Some(100.0)] {
                             let (_, next) = laneflow_motion_kernel::raw_proposal(
                                 &laneflow_motion_kernel::ProposalInput {
@@ -104,8 +103,56 @@ fn speed_drop_window_covers_actual_proposals_and_rejects_unprovable_inputs() {
         (2.0, 2.0, f32::INFINITY),
         (2.0, 2.0, 0.0),
     ] {
-        assert!(speed_drop_window_upper(1.0, 10.0, max_accel, comfort, delta_s).is_none());
+        assert!(stop_window_upper(1.0, 10.0, max_accel, comfort, delta_s).is_none());
     }
+}
+
+/// 列式路径据此决定是否逐处归约：窗外的下降对任何可达提案都不得改变终速，也不得
+/// 产生提交约束，否则标量预览与列式结果会不同。
+#[test]
+fn speed_drops_outside_the_window_never_constrain_reachable_proposals() {
+    let mut outside = 0;
+    for speed_mm_s in [0, 1, 700, 13_377, 66_789, 100_000] {
+        for desired_mm_s in [0, 1, 700, 13_750, 100_000] {
+            for (max_accel, comfort) in [(0.5, 0.5), (1.5, 2.0), (50.0, 20.0), (2.0, 50.0)] {
+                for delta_s in [0.004, 0.033, 1.0] {
+                    let inputs = MotionInputs {
+                        desired_mm_s,
+                        max_accel,
+                        comfort_decel: comfort,
+                        emergency_decel: 50.0,
+                        ..protection_motion_inputs(speed_mm_s, 0)
+                    };
+                    let first = (0..32).rev().map(|bit| 1_u32 << bit).fold(0, |low, bit| {
+                        let inside = speed_drop_within_window(&inputs, low + bit, delta_s);
+                        if inside { low + bit } else { low }
+                    }) + 1;
+                    assert!(!speed_drop_within_window(&inputs, first, delta_s));
+                    let speed = si_speed(speed_mm_s);
+                    let peak = (speed + max_accel * delta_s).min(si_speed(desired_mm_s));
+                    for proposal in [0.0, speed, peak, (speed - 50.0 * delta_s).max(0.0)] {
+                        let state = laneflow_motion_kernel::LimitState {
+                            speed_mm_s,
+                            carry_um: 999,
+                            comfort_decel: comfort,
+                            emergency_decel: 50.0,
+                            delta_s,
+                        };
+                        let (mut next, mut hold) = (proposal, Default::default());
+                        assert!(!laneflow_motion_kernel::reduce_for_limit(
+                            &state, first, 0, &mut next, &mut hold,
+                        ));
+                        assert_eq!(
+                            (next, hold),
+                            (proposal, laneflow_motion_kernel::LimitHold::None)
+                        );
+                        outside += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(outside, 6 * 5 * 4 * 3 * 4);
 }
 
 fn protection_motion_inputs(speed: u32, room_mm: u32) -> MotionInputs {
@@ -160,7 +207,7 @@ fn a_protection_with_less_than_half_a_ticks_travel_uses_the_ordinary_stop() {
 }
 
 #[test]
-fn distant_speed_drop_preserves_candidate_but_near_drop_keeps_solver_rounding() {
+fn distant_speed_drop_preserves_candidate_but_near_drop_is_reduced() {
     let mut route = CompiledRoute {
         edges: vec![LaneEdgeOrdinal::from_raw(0), LaneEdgeOrdinal::from_raw(1)],
         handoff_windows: Box::default(),
@@ -189,7 +236,6 @@ fn distant_speed_drop_preserves_candidate_but_near_drop_keeps_solver_rounding() 
         waiting_maneuver_bits: Box::default(),
         hops: Vec::new(),
     };
-    // A direct feasibility shortcut changes this real f32 boundary by one ULP.
     let candidate = 66.89_f32;
     let inputs = MotionInputs {
         speed_mm_s: 65_761,
@@ -216,53 +262,43 @@ fn distant_speed_drop_preserves_candidate_but_near_drop_keeps_solver_rounding() 
     assert!(columnar_motion::speed_drop_may_constrain(
         &route, &inputs, 0, 0, 0.033
     ));
-    let upper_window = speed_drop_window_upper(65.761, 100.0, 35.0, 18.758, 0.033).unwrap();
-    assert!(
-        si_meters(route.occurrence_offsets[1]) <= upper_window,
-        "rounding-sensitive drop keeps full solver"
+    let state = laneflow_motion_kernel::LimitState {
+        speed_mm_s: 65_761,
+        carry_um: 0,
+        comfort_decel: 18.758,
+        emergency_decel: 20.0,
+        delta_s: 0.033,
+    };
+    let reduce = |route: &CompiledRoute| {
+        constrain_upcoming_speed_limits(
+            &state,
+            candidate,
+            SpeedDropCursor {
+                compiled: route,
+                cursor: 0,
+                progress_mm: 0,
+                first: 0,
+            },
+        )
+        .unwrap()
+    };
+    // 舒适档判据下的最高整数速度；候选再高 1 mm/s 就会超出剩余距离。
+    assert_eq!(
+        reduce(&route),
+        (66.889, laneflow_motion_kernel::LimitHold::Held)
     );
-    let near = constrain_upcoming_speed_limits(
-        65.761,
-        candidate,
-        0.033,
-        SpeedDropCursor {
-            compiled: &route,
-            cursor: 0,
-            progress_mm: 0,
-            first: 0,
-        },
-        18.758,
-        20.0,
-    )
-    .unwrap();
-    assert_eq!(near.to_bits(), candidate.to_bits() - 1);
 
-    // The same drop beyond twice the full-stop distance cannot bind.
+    // 同一处下降位于制动前视窗外时不改变候选，也不产生提交约束。
     route.occurrence_offsets[1] = 300_000;
     route.segment_totals[0] = 301_000;
     route.remaining_to_end[0] = BoundedDistance::Finite(301_000);
     assert!(!columnar_motion::speed_drop_may_constrain(
         &route, &inputs, 0, 0, 0.033
     ));
-    assert!(
-        si_meters(route.occurrence_offsets[1]) > upper_window,
-        "distant drop outside proved window"
+    assert_eq!(
+        reduce(&route),
+        (candidate, laneflow_motion_kernel::LimitHold::None)
     );
-    let far = constrain_upcoming_speed_limits(
-        65.761,
-        candidate,
-        0.033,
-        SpeedDropCursor {
-            compiled: &route,
-            cursor: 0,
-            progress_mm: 0,
-            first: 0,
-        },
-        18.758,
-        20.0,
-    )
-    .unwrap();
-    assert_eq!(far.to_bits(), candidate.to_bits());
     route.occurrence_offsets = Box::default();
     assert!(
         columnar_motion::speed_drop_may_constrain(&route, &inputs, 0, 0, 0.033),

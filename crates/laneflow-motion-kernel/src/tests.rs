@@ -25,6 +25,7 @@ struct Fixture {
     end: [f32; N],
     stop_mm: [u32; N],
     end_mm: [u32; N],
+    limit_hold: [LimitHold; N],
     envelope: [f32; N],
     has_proposal: [bool; N],
     proposal_speed: [f32; N],
@@ -56,6 +57,7 @@ impl Fixture {
             end: [f32::INFINITY; N],
             stop_mm: [NO_HOLD_TARGET; N],
             end_mm: [NO_HOLD_TARGET; N],
+            limit_hold: [LimitHold::None; N],
             envelope: [f32::INFINITY; N],
             has_proposal: [false; N],
             proposal_speed: [0.0; N],
@@ -123,6 +125,11 @@ impl Fixture {
             } else {
                 f.end_mm[row] as f32 / 1_000.0
             };
+            f.limit_hold[row] = match (random >> 20) % 4 {
+                0 => LimitHold::Held,
+                1 => LimitHold::HeldClearsCarry,
+                _ => LimitHold::None,
+            };
             f.envelope[row] = (random % 9_000_000) as f32 / 1_000.0;
             f.has_proposal[row] = row % 4 == 0;
             f.proposal_speed[row] = (random % 50_000) as f32 / 1_000.0;
@@ -155,6 +162,7 @@ impl Fixture {
             route_end_m: &self.end[..n],
             stop_mm: &self.stop_mm[..n],
             route_end_mm: &self.end_mm[..n],
+            limit_hold: &self.limit_hold[..n],
             envelope_m: &self.envelope[..n],
             has_proposal: &self.has_proposal[..n],
             proposal_speed_m_s: &self.proposal_speed[..n],
@@ -240,6 +248,7 @@ fn idm_approach_term_and_comfort_floor() {
 #[test]
 fn zero_safe_speed_stop_branch_stays_inside_the_follower_room() {
     let mut f = Fixture::new(1_492);
+    f.limit_hold.fill(LimitHold::None);
     let room = 844e-6_f32 * SAFE_SPEED_SHRINK;
     for row in 0..17 {
         f.enabled[row] = true;
@@ -288,6 +297,7 @@ fn zero_safe_speed_stop_branch_stays_inside_the_follower_room() {
 #[test]
 fn quantized_follower_at_emergency_floor_keeps_next_tick_feasible() {
     let mut f = Fixture::new(1);
+    f.limit_hold.fill(LimitHold::None);
     for (speed, dt, carry, room, expected_speed, expected_travel) in [
         (32_004, 1.0, 998, 128_032_002_u64, 28_004, 30_004_000_u64),
         (100, 0.1, 750, 1_250, 0, 1_250),
@@ -376,7 +386,6 @@ impl Results {
             proposal_travel_m: &mut self.proposal_travel[..n],
             exhausted: &mut self.exhausted[..n],
             valid: &mut self.valid[..n],
-            window_m: None,
             hold: None,
         }
     }
@@ -819,63 +828,60 @@ fn repeated_masked_edge_steps_match_for_boundaries_carry_blocked_hops_and_unsign
 }
 
 #[test]
-fn speed_limit_solver_and_boundary_clamp_match_for_all_tail_shapes() {
+fn speed_limit_reduction_matches_for_all_tail_shapes() {
+    let mut reduced = 0;
     for n in [0, 1, 7, 8, 9, 15, 16, 17, 63, 127, 128, 129] {
-        for seed in 1..=64 {
-            let fixture = Fixture::new(seed);
-            let distance: [u32; N] = std::array::from_fn(|row| {
-                if row % 11 == 0 {
-                    0
-                } else {
-                    (row as u32 * 2_053) % 750_000
-                }
+        for seed in 1..=64_u64 {
+            let mut fixture = Fixture::new(seed);
+            // 一半行取道路速度范围，其余保留完整 u32 范围。
+            for row in (0..N).step_by(2) {
+                fixture.speed[row] %= 40_000;
+            }
+            let near: [u32; N] = std::array::from_fn(|row| match row % 11 {
+                0 => 0,
+                1..=6 => (row as u32 * 2_053 + seed as u32 * 977) % 60_000,
+                _ => (row as u32 * 2_053) % 750_000,
             });
-            let limits: [u32; N] = std::array::from_fn(|row| (row as u32 * 731) % 100_000);
+            let limits: [u32; N] = std::array::from_fn(|row| (row as u32 * 731) % 30_000);
+            // 第二轮模拟同一路线上更远、更低的限速，提交约束在两轮间累积。
+            let far = near.map(|distance| distance + 7_000);
+            let lower = limits.map(|limit| limit / 2);
             let next: [f32; N] =
                 std::array::from_fn(|row| fixture.speed[row] as f32 / 1_000.0 + 0.016);
-            for delta in [0.001, 0.016, 0.033, 1.0] {
+            for delta in [0.004, 0.016, 0.033, 1.0] {
                 let run = |backend| {
                     let kernel = Kernel::for_backend(backend).unwrap();
                     let mut next = next;
-                    let mut travel: [f32; N] = std::array::from_fn(|row| {
-                        (fixture.speed[row] as f32 / 1_000.0 + next[row]) * 0.5 * delta
-                    });
+                    let mut hold = [LimitHold::None; N];
                     let mut active = fixture.enabled;
-                    kernel
-                        .limit(
-                            &LimitInput {
-                                window_m: &[f32::INFINITY; N][..n],
-                                speed_mm_s: &fixture.speed[..n],
-                                distance_mm: &distance[..n],
-                                limit_mm_s: &limits[..n],
-                                comfort_decel: &fixture.comfort[..n],
-                                emergency_decel: &fixture.emergency[..n],
-                            },
-                            &mut LimitOutput {
-                                next_speed_m_s: &mut next[..n],
-                                active: &mut active[..n],
-                            },
-                            delta,
-                        )
-                        .unwrap();
-                    kernel
-                        .boundary(
-                            &BoundaryInput {
-                                speed_mm_s: &fixture.speed[..n],
-                                distance_mm: &distance[..n],
-                                limit_mm_s: &limits[..n],
-                                next_speed_m_s: &next[..n],
-                            },
-                            &mut BoundaryOutput {
-                                travel_m: &mut travel[..n],
-                                active: &mut active[..n],
-                            },
-                            delta,
-                        )
-                        .unwrap();
-                    (next.map(f32::to_bits), travel.map(f32::to_bits), active)
+                    for (distance, limits) in [(&near, &limits), (&far, &lower)] {
+                        kernel
+                            .limit(
+                                &LimitInput {
+                                    speed_mm_s: &fixture.speed[..n],
+                                    carry_um: &fixture.carry[..n],
+                                    distance_mm: &distance[..n],
+                                    limit_mm_s: &limits[..n],
+                                    comfort_decel: &fixture.comfort[..n],
+                                    emergency_decel: &fixture.emergency[..n],
+                                },
+                                &mut LimitOutput {
+                                    next_speed_m_s: &mut next[..n],
+                                    hold: &mut hold[..n],
+                                    active: &mut active[..n],
+                                },
+                                delta,
+                            )
+                            .unwrap();
+                    }
+                    (next.map(f32::to_bits), hold, active)
                 };
                 let expected = run(Backend::Scalar);
+                reduced += (0..n)
+                    .filter(|&row| {
+                        expected.1[row] != LimitHold::None && expected.0[row] != next[row].to_bits()
+                    })
+                    .count();
                 for backend in [Backend::Avx2, Backend::Avx512] {
                     if Kernel::for_backend(backend).is_some() {
                         assert_eq!(
@@ -888,6 +894,258 @@ fn speed_limit_solver_and_boundary_clamp_match_for_all_tail_shapes() {
             }
         }
     }
+    assert!(reduced > 1_000, "held reductions exercised: {reduced}");
+}
+
+/// 限速目标的提交判据：`⌊(V + q)·Δt/2⌋ + ⌈max(0, q² − L²)/(2b)⌉ ≤ room`，或 `q ≤ L`。
+fn limit_criterion(
+    speed: u32,
+    next: u32,
+    limit: u32,
+    decel: f32,
+    delta_ms: u32,
+    room: u64,
+) -> bool {
+    next <= limit
+        || (u64::from(speed) + u64::from(next)) * u64::from(delta_ms) / 2
+            + braking_distance_to_speed_um(next, limit, decel)
+            <= room
+}
+
+fn random_step(random: &mut u64) -> u64 {
+    *random = random
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
+    *random >> 33
+}
+
+/// 归约结果恰是保持档位下满足判据的最高整数速度；窗口筛除的目标在任何可达终速下
+/// 都满足舒适档判据。
+#[test]
+fn limit_reduction_returns_the_highest_feasible_speed() {
+    let mut random = 0x1855_u64;
+    let (mut reduced, mut skipped, mut cleared) = (0, 0, 0);
+    for _ in 0..60_000 {
+        let mut pick = |low: u64, high: u64| low + random_step(&mut random) % (high - low + 1);
+        let delta_ms = [4, 16, 33, 100, 250, 1_000][pick(0, 5) as usize];
+        let (comfort, emergency) =
+            [(2.0_f32, 4.5_f32), (0.5, 8.0), (2.1, 6.3), (3.0, 3.0)][pick(0, 3) as usize];
+        let limit = pick(1, 20_000) as u32;
+        let speed = pick(u64::from(limit), 36_000) as u32;
+        let least = braking_distance_to_speed_um(speed, limit, comfort).div_ceil(1_000);
+        // 依次取差带入口、边界附近与较远处。
+        let spread = [0, 400, 90_000][pick(0, 2) as usize];
+        let distance = pick(least.max(1), least.max(1) + spread) as u32;
+        let carry = pick(0, 999) as u16;
+        let top = speed + pick(0, 1_500) as u32;
+        let next = top as f32 / 1_000.0;
+        let state = LimitState {
+            speed_mm_s: speed,
+            carry_um: carry,
+            comfort_decel: comfort,
+            emergency_decel: emergency,
+            delta_s: delta_ms as f32 / 1_000.0,
+        };
+        let (mut solved, mut hold) = (next, LimitHold::None);
+        let _ = reduce_for_limit(&state, distance, limit, &mut solved, &mut hold);
+        let solved = (f64::from(solved) * 1_000.0).round_ties_even() as u32;
+        let full = u64::from(distance) * 1_000;
+        let fits =
+            |next: u32, room: u64| limit_criterion(speed, next, limit, comfort, delta_ms, room);
+        if hold == LimitHold::None {
+            // 筛除时提案原样保留，且扣除余数后仍满足判据。
+            assert_eq!(solved, top);
+            assert!(fits(top, full - u64::from(carry)));
+            skipped += 1;
+            continue;
+        }
+        let room = if hold == LimitHold::HeldClearsCarry {
+            cleared += 1;
+            assert!(!fits(speed.max(limit), full - u64::from(carry)));
+            full
+        } else {
+            full - u64::from(carry)
+        };
+        assert!(fits(solved, room), "{state:?} {distance} {limit}");
+        assert!(
+            solved == top || !fits(solved + 1, room),
+            "{state:?} {distance} {limit}"
+        );
+        // 舒适可行时单拍降幅不超过 `⌈b_c·Δt⌉`。
+        let step = (f64::from(comfort) * f64::from(delta_ms)).ceil() as u32;
+        assert!(
+            speed - solved.min(speed) <= step,
+            "{state:?} {distance} {limit}"
+        );
+        reduced += usize::from(solved < top);
+    }
+    assert!(
+        reduced > 5_000 && skipped > 5_000 && cleared > 1_000,
+        "coverage: {reduced} {skipped} {cleared}"
+    );
+}
+
+/// 紧急档也降不到目标限速：未到边界前只按紧急下界减速，会到达边界的一拍才收到限速。
+#[test]
+fn infeasible_limit_brakes_at_the_emergency_floor_until_the_boundary() {
+    // 10.001 m/s 降到 5 m/s 的紧急制动距离为 9.378 m；一拍紧急制动行驶 980,100 µm。
+    for (distance, carry_um, expected) in [
+        (9_378, 0, 9_601),
+        (9_377, 0, 9_601),
+        (5_000, 0, 9_601),
+        (981, 0, 9_601),
+        // 拍初余数计入行程：899 µm 时距边界 1 µm，900 µm 时恰好到达。
+        (981, 899, 9_601),
+        (981, 900, 5_000),
+        (980, 0, 5_000),
+    ] {
+        let state = LimitState {
+            speed_mm_s: 10_001,
+            carry_um,
+            comfort_decel: 2.0,
+            emergency_decel: 4.0,
+            delta_s: 0.1,
+        };
+        let (mut next, mut hold) = (10.15, LimitHold::None);
+        assert!(reduce_for_limit(
+            &state, distance, 5_000, &mut next, &mut hold
+        ));
+        assert_eq!(
+            (next * 1_000.0).round() as u32,
+            expected,
+            "distance={distance}, carry={carry_um}"
+        );
+        assert_eq!(hold != LimitHold::None, distance == 9_378);
+    }
+}
+
+/// 单车经提案、限速归约、量化与提交逐拍接近两处限速下降：保持拍初档位，单拍降幅
+/// 不超过该档一拍减速上界，越过边界时不高于目标限速。
+#[test]
+fn approach_keeps_its_braking_tier_until_every_lower_limit() {
+    let mut random = 0x0855_u64;
+    let mut crossings = [0_usize; 2];
+    for case in 0..3_000 {
+        let mut pick = |low: u64, high: u64| low + random_step(&mut random) % (high - low + 1);
+        let delta_ms = [4_u32, 16, 33, 100, 250, 1_000][pick(0, 5) as usize];
+        let delta_s = delta_ms as f32 / 1_000.0;
+        let (comfort, emergency) =
+            [(2.0_f32, 4.5_f32), (0.5, 8.0), (2.1, 6.3), (3.0, 3.0)][pick(0, 3) as usize];
+        let current = pick(8_000, 36_000) as u32;
+        let first = pick(3_000, u64::from(current) - 1_000) as u32;
+        let second = pick(1_000, u64::from(first)) as u32;
+        let mut speed = pick(u64::from(first), u64::from(current)) as u32;
+        let gap = pick(500, 60_000);
+        let only_emergency = case % 3 == 0;
+        // 起始距离取自所需制动距离：两处都舒适可行，或至少一处只能紧急可行。
+        let decel = if only_emergency { emergency } else { comfort };
+        let need = |limit| braking_distance_to_speed_um(speed, limit, decel).div_ceil(1_000);
+        let least = need(first).max(need(second).saturating_sub(gap)).max(1);
+        let slack = if only_emergency { 50 } else { 20_000 };
+        let start = pick(least, least + slack);
+        let mut targets = [(start, first), (start + gap, second)];
+        let mut carry = pick(0, 999) as u16;
+        let mut tier = targets.map(|(distance, limit)| {
+            braking_distance_to_speed_um(speed, limit, comfort) <= distance * 1_000
+        });
+        let mut own_limit = current;
+        for _ in 0..200_000 {
+            let Some(&(last, _)) = targets.last().filter(|&&(distance, _)| distance > 0) else {
+                break;
+            };
+            assert!(last > 0);
+            let (_, mut next) = raw_proposal(&ProposalInput {
+                speed_m_s: speed as f32 / 1_000.0,
+                desired_m_s: own_limit as f32 / 1_000.0,
+                leader_m: None,
+                leader_speed_m_s: 0.0,
+                min_gap_m: 2.0,
+                time_headway: 1.5,
+                max_accel: 1.5,
+                comfort_decel: comfort,
+                emergency_decel: emergency,
+                delta_s,
+            })
+            .unwrap();
+            next = next.max((speed as f32 / 1_000.0 - emergency * delta_s).max(0.0));
+            let mut hold = LimitHold::None;
+            for (distance, limit) in targets.into_iter().filter(|&(distance, _)| distance > 0) {
+                let state = LimitState {
+                    speed_mm_s: speed,
+                    carry_um: carry,
+                    comfort_decel: comfort,
+                    emergency_decel: emergency,
+                    delta_s,
+                };
+                if !reduce_for_limit(&state, distance as u32, limit, &mut next, &mut hold) {
+                    break;
+                }
+            }
+            let travel = (speed as f32 / 1_000.0 + next) * 0.5 * delta_s;
+            let (um, rounded) = quantize_row(false, travel, next);
+            let (mut um, rounded) = (um as u64, rounded as u32);
+            if let Some(commit) = hold_stop_feasibility(
+                &HoldState {
+                    speed_mm_s: speed,
+                    carry_um: carry,
+                    feasible_follower_room_um: NO_FOLLOWER_ROOM,
+                    comfort_decel: comfort,
+                    emergency_decel: emergency,
+                    delta_ms,
+                    limit: hold,
+                },
+                [NO_HOLD_TARGET; HOLD_TARGETS],
+                rounded,
+                um,
+            ) {
+                assert_eq!(commit.speed_mm_s, rounded);
+                (carry, um) = (commit.carry_um, commit.travel_um);
+            }
+            let total = u64::from(carry) + um;
+            let travel_mm = total / 1_000;
+            carry = (total % 1_000) as u16;
+            let strictest = if tier.iter().all(|&comfortable| comfortable) {
+                comfort
+            } else {
+                emergency
+            };
+            let step = (f64::from(strictest) * f64::from(delta_ms)).ceil() as u32;
+            let drop = speed.saturating_sub(rounded);
+            assert!(
+                drop <= step,
+                "case {case}: {speed} -> {rounded}, step {step}"
+            );
+            speed = rounded;
+            for (index, (distance, limit)) in targets.iter_mut().enumerate() {
+                if *distance == 0 {
+                    continue;
+                }
+                *distance = distance.saturating_sub(travel_mm);
+                if *distance == 0 {
+                    assert!(
+                        speed <= *limit,
+                        "case {case}: crossed at {speed} over {limit}"
+                    );
+                    crossings[index] += 1;
+                    own_limit = *limit;
+                    tier[index] = true;
+                    continue;
+                }
+                let room = *distance * 1_000 - u64::from(carry);
+                let needed = |decel| braking_distance_to_speed_um(speed, *limit, decel) <= room;
+                assert!(needed(emergency), "case {case}: left the emergency domain");
+                assert!(
+                    !tier[index] || needed(comfort),
+                    "case {case}: left the comfort domain"
+                );
+                tier[index] = needed(comfort);
+            }
+        }
+    }
+    assert_eq!(
+        crossings, [3_000; 2],
+        "every approach crosses both boundaries"
+    );
 }
 
 #[test]
@@ -1039,35 +1297,32 @@ fn direct_preserves_invalid_delta_and_existing_parameter_comparisons() {
 fn stop_constraint_feasibility_domain_rejects_super_decel_tier_and_root_anchors() {
     // 15 m / 100 ms：舒适档域空（旧实现返回 u≈7.516，一拍 24.84 m/s² 伪舒适），
     // 紧急档可行且本拍无需减速。
-    assert!(max_next_speed_for_decel(10.0, 10.0, 0.1, 15.0, 0.0, 2.0).is_none());
-    let emergency = max_next_speed_for_decel(10.0, 10.0, 0.1, 15.0, 0.0, 4.0);
+    assert!(max_next_speed_for_stop(10.0, 10.0, 0.1, 15.0, 2.0).is_none());
+    let emergency = max_next_speed_for_stop(10.0, 10.0, 0.1, 15.0, 4.0);
     assert_eq!(emergency, Some(10.0));
 
     // 25 m / 16 ms 舒适边界：任何结果都不得低于该档一拍下界（旧实现因 1.9 µm
     // 代回超界弃根回退 linear=0，产生 625 m/s²）。
     for distance in [24.8_f32, 24.9, 25.0, 25.0001, 25.1, 25.2] {
-        if let Some(u) = max_next_speed_for_decel(10.0, 10.0, 0.016, distance, 0.0, 2.0) {
+        if let Some(u) = max_next_speed_for_stop(10.0, 10.0, 0.016, distance, 2.0) {
             assert!(u >= 10.0 - 2.0 * 0.016, "u={u} at d={distance}");
         }
     }
 
     // 拍内停稳实际减速度定义域：真实不可停（紧急停车距离 0.125 m > 0.01 m）
     // 不得被终速判据误判可停；两档皆空进入具名投影。
-    assert!(max_next_speed_for_decel(1.0, 1.0, 1.0, 0.01, 0.0, 2.0).is_none());
-    assert!(max_next_speed_for_decel(1.0, 1.0, 1.0, 0.01, 0.0, 4.0).is_none());
+    assert!(max_next_speed_for_stop(1.0, 1.0, 1.0, 0.01, 2.0).is_none());
+    assert!(max_next_speed_for_stop(1.0, 1.0, 1.0, 0.01, 4.0).is_none());
 
     // 停稳分支用档位减速度的实际停车位移 v²/(2b)：0.26 m 内 1 m/s 可舒适停稳。
-    assert_eq!(
-        max_next_speed_for_decel(1.0, 1.0, 1.0, 0.26, 0.0, 2.0),
-        Some(0.0)
-    );
-    assert!(speed_down_constraint_holds(1.0, 0.0, 1.0, 0.26, 0.0, 2.0));
-    assert!(!speed_down_constraint_holds(1.0, 0.0, 1.0, 0.24, 0.0, 2.0));
+    assert_eq!(max_next_speed_for_stop(1.0, 1.0, 1.0, 0.26, 2.0), Some(0.0));
+    assert!(stop_constraint_holds(1.0, 0.0, 1.0, 0.26, 2.0));
+    assert!(!stop_constraint_holds(1.0, 0.0, 1.0, 0.24, 2.0));
 
     // 候选低于该档一拍下界时域为空，不抬高候选（级联交由调用方）。
-    assert!(max_next_speed_for_decel(10.0, 9.0, 0.1, 100.0, 0.0, 4.0).is_none());
+    assert!(max_next_speed_for_stop(10.0, 9.0, 0.1, 100.0, 4.0).is_none());
     assert_eq!(
-        max_next_speed_for_decel(10.0, 9.7, 0.1, 100.0, 0.0, 4.0),
+        max_next_speed_for_stop(10.0, 9.7, 0.1, 100.0, 4.0),
         Some(9.7)
     );
 }
@@ -1077,7 +1332,7 @@ fn stop_constraint_feasibility_domain_rejects_super_decel_tier_and_root_anchors(
 /// ≈0.1049，代回越界 ~4e-7）。修复后取微降根，三后端一致。
 #[test]
 fn root_rounding_regression_keeps_feasible_positive_root() {
-    let result = max_next_speed_for_decel(0.0, 0.2, 0.1, 0.008, 0.0, 2.0);
+    let result = max_next_speed_for_stop(0.0, 0.2, 0.1, 0.008, 2.0);
     let Some(u) = result else {
         panic!("feasible positive root must not be discarded");
     };
@@ -1085,7 +1340,7 @@ fn root_rounding_regression_keeps_feasible_positive_root() {
         u > 0.09,
         "shrunk root {u} must stay near the mathematical root 0.1049"
     );
-    assert!(speed_down_constraint_holds(0.0, u, 0.1, 0.008, 0.0, 2.0));
+    assert!(stop_constraint_holds(0.0, u, 0.1, 0.008, 2.0));
 }
 
 /// 整数几何 §5.1 到位与进展：单车经完整运动内核逐拍推进到持续停止目标。
@@ -1111,6 +1366,7 @@ fn approach(backend: Backend, case: &Approach) -> (u32, u32) {
     let mut max_drop = 0;
     for tick in 1..=200_000_u32 {
         let mut f = Fixture::new(0);
+        f.limit_hold.fill(LimitHold::None);
         for row in 0..ROWS {
             f.enabled[row] = true;
             f.speed[row] = speed;

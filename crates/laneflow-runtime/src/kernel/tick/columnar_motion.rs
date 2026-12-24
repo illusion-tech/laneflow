@@ -7,7 +7,7 @@ use super::{
     BoundedDistance, MOTION_DISPATCH_MIN_ACTIVE, MotionInputs, MotionTaskView,
     ParkingArrivalObservation, ParkingBinding, StepError, VehicleState, VehicleStatus,
     distance_to_occurrence_start, finite_meters, leader_gap_m, motion_dispatch_fuse_forced,
-    push_parking_arrival, remaining_to_route_end, si_meters, si_speed, speed_drop_window_upper,
+    push_parking_arrival, remaining_to_route_end, si_meters, si_speed, speed_drop_within_window,
 };
 #[cfg(test)]
 use super::{
@@ -111,6 +111,7 @@ batch_columns! {
     route_end: f32 = f32::INFINITY,
     stop_mm: u32 = laneflow_motion_kernel::NO_HOLD_TARGET,
     route_end_mm: u32 = laneflow_motion_kernel::NO_HOLD_TARGET,
+    limit_hold: laneflow_motion_kernel::LimitHold = laneflow_motion_kernel::LimitHold::None,
     envelope: f32 = 0.0, hard_room: u32 = 0, limit: u32 = 0,
     edge_length: u32 = 0, exhausted_speed_cap: u32 = 0,
     waiting_hop: Option<u32> = None,
@@ -118,7 +119,7 @@ batch_columns! {
     has_proposal: bool = false, proposal_speed: f32 = 0.0, proposal_travel: f32 = 0.0,
     out_proposal_speed: f32 = 0.0, out_proposal_travel: f32 = 0.0,
     travel_mm: u32 = 0, travel_m: f32 = 0.0, exhausted: bool = false, valid: bool = false,
-    window: f32 = 0.0, drop_first: usize = 0, drop_index: usize = 0, drop_active: bool = false,
+    drop_first: usize = 0, drop_index: usize = 0, drop_active: bool = false,
     drop_distance: u32 = 0, drop_limit: u32 = 0,
     walk_active: bool = false, walk_length: u32 = 0, can_hop: bool = false, has_next: bool = false,
 }
@@ -175,16 +176,7 @@ fn speed_drop_may_constrain_at(
     };
     #[cfg(test)]
     note_columnar_work(11, 1);
-    let Some(window) = speed_drop_window_upper(
-        si_speed(inputs.speed_mm_s),
-        si_speed(inputs.desired_mm_s),
-        inputs.max_accel,
-        inputs.comfort_decel,
-        delta_s,
-    ) else {
-        return true;
-    };
-    si_meters(mm) <= window
+    speed_drop_within_window(inputs, mm, delta_s)
 }
 
 pub(super) fn speed_drop_may_constrain(
@@ -199,15 +191,6 @@ pub(super) fn speed_drop_may_constrain(
     };
     #[cfg(test)]
     note_columnar_work(11, 1);
-    let Some(window) = speed_drop_window_upper(
-        si_speed(inputs.speed_mm_s),
-        si_speed(inputs.desired_mm_s),
-        inputs.max_accel,
-        inputs.comfort_decel,
-        delta_s,
-    ) else {
-        return true;
-    };
     let distance = (drop.from_route_edge_index as usize)
         .checked_add(1)
         .and_then(|to| {
@@ -221,7 +204,7 @@ pub(super) fn speed_drop_may_constrain(
             )
         });
     match distance {
-        Some(BoundedDistance::Finite(mm)) => si_meters(mm) <= window,
+        Some(BoundedDistance::Finite(mm)) => speed_drop_within_window(inputs, mm, delta_s),
         Some(BoundedDistance::BeyondFinite) => false,
         None => true,
     }
@@ -331,7 +314,7 @@ mod span_tests {
     }
 }
 
-/// 诊断构建收集整数几何 §5.1 的改写（#1505）；常规构建不分配、不传入。
+/// 诊断构建收集整数几何 §5.1、§5.2 的改写（#1505）；常规构建不分配、不传入。
 #[cfg(feature = "motion-trace")]
 type HoldColumn = [Option<laneflow_motion_kernel::HoldCommit>; BLOCK_ROWS];
 #[cfg(not(feature = "motion-trace"))]
@@ -415,6 +398,7 @@ fn numerical(
         route_end_m: &batch.route_end[range.clone()],
         stop_mm: &batch.stop_mm[range.clone()],
         route_end_mm: &batch.route_end_mm[range.clone()],
+        limit_hold: &batch.limit_hold[range.clone()],
         envelope_m: &batch.envelope[range.clone()],
         has_proposal: &batch.has_proposal[range.clone()],
         proposal_speed_m_s: proposal_speed,
@@ -453,8 +437,6 @@ fn numerical(
             proposal_travel_m: out_travel,
             exhausted: &mut batch.exhausted[range.clone()],
             valid: &mut batch.valid[range.clone()],
-            window_m: matches!(phase, NumericPhase::Proposal)
-                .then_some(&mut batch.window[range.clone()]),
             hold: hold_slice(held, range.clone()),
         };
         match phase {
@@ -495,7 +477,6 @@ fn apply_speed_limits(
     batch: &mut Batch,
     chunk: &mut Chunk<'_>,
     block: NumericBlock<'_>,
-    boundary: bool,
     range: std::ops::Range<usize>,
 ) {
     let NumericBlock {
@@ -550,41 +531,24 @@ fn apply_speed_limits(
                 }
             }
         }
-        if boundary {
-            kernel
-                .boundary(
-                    &laneflow_motion_kernel::BoundaryInput {
-                        speed_mm_s: &source.speed_mm_s[offset + range.start..offset + range.end],
-                        distance_mm: &batch.drop_distance[range.clone()],
-                        limit_mm_s: &batch.drop_limit[range.clone()],
-                        next_speed_m_s: &batch.proposal_speed[range.clone()],
-                    },
-                    &mut laneflow_motion_kernel::BoundaryOutput {
-                        travel_m: &mut batch.travel_m[range.clone()],
-                        active: &mut batch.drop_active[range.clone()],
-                    },
-                    delta_s,
-                )
-                .expect("speed boundary columns have identical ranges");
-        } else {
-            kernel
-                .limit(
-                    &laneflow_motion_kernel::LimitInput {
-                        speed_mm_s: &source.speed_mm_s[offset + range.start..offset + range.end],
-                        distance_mm: &batch.drop_distance[range.clone()],
-                        limit_mm_s: &batch.drop_limit[range.clone()],
-                        window_m: &batch.window[range.clone()],
-                        comfort_decel: &batch.comfort[range.clone()],
-                        emergency_decel: &batch.emergency[range.clone()],
-                    },
-                    &mut laneflow_motion_kernel::LimitOutput {
-                        next_speed_m_s: &mut batch.out_proposal_speed[range.clone()],
-                        active: &mut batch.drop_active[range.clone()],
-                    },
-                    delta_s,
-                )
-                .expect("speed projection columns have identical ranges");
-        }
+        kernel
+            .limit(
+                &laneflow_motion_kernel::LimitInput {
+                    speed_mm_s: &source.speed_mm_s[offset + range.start..offset + range.end],
+                    distance_mm: &batch.drop_distance[range.clone()],
+                    limit_mm_s: &batch.drop_limit[range.clone()],
+                    carry_um: &source.carry_um[offset + range.start..offset + range.end],
+                    comfort_decel: &batch.comfort[range.clone()],
+                    emergency_decel: &batch.emergency[range.clone()],
+                },
+                &mut laneflow_motion_kernel::LimitOutput {
+                    next_speed_m_s: &mut batch.out_proposal_speed[range.clone()],
+                    hold: &mut batch.limit_hold[range.clone()],
+                    active: &mut batch.drop_active[range.clone()],
+                },
+                delta_s,
+            )
+            .expect("speed projection columns have identical ranges");
     }
 }
 
@@ -828,14 +792,7 @@ fn compute(
                     batch.enabled[row] = false;
                 }
             }
-            apply_speed_limits(
-                &routes[..n],
-                &mut batch,
-                &mut chunk,
-                block,
-                false,
-                range.clone(),
-            );
+            apply_speed_limits(&routes[..n], &mut batch, &mut chunk, block, range.clone());
             #[cfg(feature = "motion-trace")]
             for row in range.clone() {
                 if let Some(vehicle) = traced[row].filter(|_| batch.enabled[row]) {
@@ -857,14 +814,6 @@ fn compute(
                 NumericPhase::Project,
                 range.clone(),
                 &mut held,
-            );
-            apply_speed_limits(
-                &routes[..n],
-                &mut batch,
-                &mut chunk,
-                block,
-                true,
-                range.clone(),
             );
             numerical(
                 &mut batch,

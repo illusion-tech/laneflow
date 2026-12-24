@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-integer-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-12-24"
 summary = "定义整数毫米运动、速度与停止约束。"
 scope = "TrafficWorld 已提交一维几何与速度、WorldConfig 步长、 laneflow-static-network 热列、LFCA 长度/速度字段、compiler Typed AST / HIR / MIR / LIR 交通一维存储、公开 Canonical*View、compiler 边长派生、 Spatial 采样钉死端点"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1855"]
 related = ["adr-0003", "adr-0014", "adr-0015", "adr-0022", "adr-0028", "design-numeric-representation", "design-portable-canonical-artifact", "design-route-system", "design-shared-static-network", "design-signal-system", "design-traffic-runtime-shared-consumption", "design-vehicle-following"]
 +++
 
@@ -146,8 +146,8 @@ G2 决定访问器名字。
    `U₀ = max(min(u_raw, V_legal, V_safe), F)`，其中 `u_raw` 为 IIDM 提案速度，
    `V_safe` 为 `vehicle-following.md` §10.2 的跟车安全速度（无 leader 时不施加；
    跟车可行时 `V_safe ≥ F`，不可行时由第 4 步硬空间与跟车几何投影处理），`V_legal`
-   为当前边合法速度上限（非 `desiredSpeed`；后续边降限速由空间目标与 crossing
-   guard 处理，crossing guard 不是当前边通用超速处置），`F = max(0, v − b_e·Δt)`。
+   为当前边合法速度上限（非 `desiredSpeed`；前方边的更低限速按 §5.2 归约），
+   `F = max(0, v − b_e·Δt)`。
    **紧急减速下界在候选形成时施加**：`u_raw` 低于 `F` 而真实安全条件允许 `F`
    时，候选修正到 `F`，属正常结果，不进投影分支。制动前视窗内**已确定必须停**
    的目标（denied 信号/策略门、已判定的 Waiting/Conflict 停止、已知持续阻塞、
@@ -187,8 +187,9 @@ G2 决定访问器名字。
    第 7 步耗尽决策表。若此时路线剩余为 `Finite(0)`：`VehicleStatus::Completed`。
    `BeyondFinite` 不是路终。否则
    `um = u64(C_eff) + round-ties-to-even(f64(非负 travel_m) × 1e6)`（跟车安全
-   量化路径与 §5.1 收紧候选改为向零取整，见下文舍入规则）。`C_eff` 是本拍有效余数：
-   §5.1 差带余数清除时为 0，否则为拍初 `carry_um`；
+   量化路径与 §5.1 收紧候选改为向零取整，负有 §5.2 保持义务时另受其行程上限约束，
+   见下文舍入规则）。`C_eff` 是本拍有效余数：§5.1 或 §5.2 清除差带余数时为 0，
+   否则为拍初 `carry_um`；
    `travel_mm = min(um / 1000, hard_room_mm)`；
    若 `travel_mm < hard_room_mm`：`carry_um = (um % 1000) as u16`；
    若 `travel_mm == hard_room_mm`：到位后 `carry_um = 0`。
@@ -246,13 +247,14 @@ v_n − v_{n+1} ≤ b_e·Δt + ε_v
 间隙用 checked `i64`。生产路径删除米制 `1e-9` / `1e-12` 比较。
 
 舍入默认 IEEE 754 **round-ties-to-even**，缩放在 `f64` 中做（`f32 × 1e6` 在
-100 m 行程上会丢微米）。例外有两类。**跟车安全量化**：本拍开始时有 leader 且跟车
+100 m 行程上会丢微米）。例外有三类。**跟车安全量化**：本拍开始时有 leader 且跟车
 可行（`vehicle-following.md` §10.2）的车辆，第 5 步行程微米增量与第 7 步已提交
 速度都向零取整。适用条件只在本拍开始时判定一次，本拍各步不再改判。量化只降低
 数值，不改变第 3 步确定的制动分支；量化后速度为零时位移仍取 SI 三元组的行程，
 不重新解释为拍内停稳。**停车可行性保持的收紧候选**：常规候选未通过 §5.1 提交判据时，
 收紧候选的速度与行程微米增量按 §5.1 精确计算后向零取整；只在判据未通过时使用，
-不扩大为所有带停止目标车辆的默认量化。
+不扩大为所有带停止目标车辆的默认量化。**限速目标的行程上限**：负有 §5.2 保持义务的
+车辆，行程微米增量不超过按终速精确计算并向零取整的梯形行程。
 
 4 ms 量化死区（**接受**，不为它加状态或改量化）：
 
@@ -401,6 +403,52 @@ z + Φ_{b*}(q) ≤ R,        R = 1000·D − C_eff
 不负保持义务：黄灯下按困境区逐拍许可处理，其余来源按具名投影处理；此后若因正常
 减速恢复可停，自恢复之拍起重新负保持义务。整数判据未通过不构成困境区许可或其他
 解除停止义务的理由。
+
+### 5.2 限速目标的可行性保持（#1855）
+
+**义务**。前方边的限速低于车辆所在边时，边界构成目标速度 `L > 0` 的限速目标。拍初
+能以舒适减速度在边界前降到 `L` 的车辆，本拍提交后仍须能以舒适减速度降到；仅能以
+紧急减速度降到的，保持紧急可行。越过边界的一拍，已提交速度不高于 `L`。速度与余数
+的舍入不得使车辆离开所在档位。义务逐拍从已提交状态判定，不新增持久状态。
+
+**判据**。沿用 §5.1 的 `V`、`C`、`b`、`Δt` 与精确有理值运算，`D > 0` 为拍初到边界的
+路线距离（mm），并定义
+
+```text
+Φ_b(V; L) = ⌈max(0, V² − L²) / (2·b)⌉          // µm
+连续判据（b 档可行）：  Φ_b(V; L) ≤ 1000·D
+提交判据：              q ≤ L  或  ⌊(V + q)·Δt / 2⌋ + Φ_{b*}(q; L) ≤ R
+```
+
+保持档位 `b*` 按拍初连续判据取舒适档，不成立时取紧急档。`Φ_{b*}(V; L) > 1000·D − C`
+时为差带入口，本拍有效余数 `C_eff = 0`，否则 `C_eff = C`；`R = 1000·D − C_eff`。
+
+**终速与行程**。`q` 为第 3 步候选终速量化到整数 mm/s 的值。候选满足提交判据时保留；
+不满足时取满足判据的最高整数 `q`。判据左侧随 `q` 单调不减，因此结果唯一，且由整数
+运算决定。本拍行程微米增量 `z` 不超过 `⌊(V + q)·Δt / 2⌋`。
+
+**存在性**。`V − b*·Δt ≤ L` 时，`q = L` 满足判据；否则 `q = ⌊V − b*·Δt⌋` 满足判据，
+论证与 §5.1 梯形候选相同，只需从两侧的平方项减去 `L²`。因此限速目标造成的单拍降幅
+不超过 `⌈b*·Δt⌉` mm/s。
+
+**保持与越过边界**。未越过边界时，`q ≤ L` 使下一拍 `Φ_{b*}(q; L) = 0`；`q > L` 时，
+剩余距离扣除余数后不小于 `R − z ≥ Φ_{b*}(q; L)`。两种情形下一拍都保持所在档位。
+越过边界要求 `z ≥ R`，而 `q > L` 时 `Φ_{b*}(q; L) ≥ 1`，判据给出 `z < R`，所以越过
+边界的一拍 `q ≤ L`。限速按每拍已提交状态判定；越过边界的瞬间位于拍内，此时的速度
+可以高于 `L`，差值不超过 `b*·Δt`。
+
+**多处下降与其他约束**。前方有多处下降时，按路线顺序逐处施加判据；更远而限速更低的
+下降可以比最近一处更严格。终速降低后，已施加的判据仍成立。任一处处于差带入口时
+清除余数，清除只会放宽其余判据。跟车、停止目标与硬空间随后只降低终速或行程，§5.1
+的收紧候选不高于本节终速，因此本节判据在最终提交时仍成立。
+
+**制动前视窗**。只有制动前视窗内的下降参与归约。窗口按拍初速度与候选终速中的较大
+者计算，并计入余数、行程与终速的舍入余量；窗外的下降既不改变终速，也不产生行程
+上限。标量与列式路径、P2 预览和 P5 重算使用同一窗口、同一判据与同一结果。
+
+**不可行的初始状态**。拍初紧急档也不能在边界前降到 `L` 时，本拍不负保持义务：以 `F`
+行驶不会到达边界时，终速不低于 `max(F, L)`，不提前降到限速；会到达边界时，终速取
+不高于 `L` 的值，这是唯一允许限速目标造成超过 `b_e·Δt` 降幅的情形。
 
 ## 6. compiler 与 LFCA
 

@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-traffic-runtime-admission-speed-drop-proof"
 kind = "design"
 status = "accepted"
-revised_date = "2026-10-08"
+revised_date = "2026-12-24"
 summary = "定义准入筛选中远处限速下降的成功性证明。"
 scope = "道路机动车准入候选缓存完整重建时，非空限速下降后缀的预览成功性"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/832", "https://github.com/illusion-tech/laneflow/issues/833", "https://github.com/illusion-tech/laneflow/issues/834"]
-related = ["design-traffic-runtime-admission-contender-filter"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/832", "https://github.com/illusion-tech/laneflow/issues/833", "https://github.com/illusion-tech/laneflow/issues/834", "https://github.com/illusion-tech/laneflow/issues/1855"]
+related = ["design-traffic-runtime-admission-contender-filter", "design-traffic-runtime-integer-geometry"]
 +++
 
 # 准入空贡献筛选的远处限速下降证明
@@ -32,8 +32,9 @@ related = ["design-traffic-runtime-admission-contender-filter"]
 两组普通配对的公共命令耗时均增加。该回退数不等于本提案的命中数或潜在收益；
 旧候选、失败记录和否定结论保持原样，不因新设计改写。
 
-本次只证明一类充分条件：**第一处下降虽存在，但其精确有限距离严格超过已有制动窗上界**。
-标量完整预览的两个降速循环因此均在首项成功退出，不调用降速投影、不读取后续下降项。
+本次只证明一类充分条件：**第一处下降虽存在，但其精确有限距离严格超过限速目标的
+制动前视窗上界**。标量完整预览的降速循环因此在首项成功退出，不归约终速、不产生
+提交约束、不读取后续下降项。
 这比证明任意近处下降的求解一定成功更窄。近处、边界相等及不能证明的情况仍走完整路径。
 
 本设计不新增公开 API、格式、配置开关、常驻缓存或依赖；不改变普通 step、P5、
@@ -41,16 +42,16 @@ related = ["design-traffic-runtime-admission-contender-filter"]
 
 ## 2. 已有源码与不能直接复用的结论
 
-源码核对基线为 `d046d80619dcc7716e00e1e9f1a91806531c240f`；实现前重新核对所选基线。
+本节按 #1855 的整数归约核对（[整数几何][integer-geometry] §5.2）；实现前重新核对
+所选基线。
 
 | 原语 / 路径                                    | 当前行为                                                       | 本提案的使用方式                                                       |
 | ---------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `tick.rs::speed_drop_window_upper`             | 用受检数值与原 `f32` 顺序构造最大后继速度和制动窗              | 直接复用同一函数，不复制公式或改变其原消费者                           |
+| `kinematics.rs::speed_drop_within_window`      | 以可达的最高速度取限速目标的制动前视窗，窗口非有限时视为窗内   | 直接复用同一函数，不复制公式或改变其原消费者                           |
 | `columnar_motion.rs::speed_drop_may_constrain` | 无可读取下降项、`BeyondFinite` 均返回 false；查询失败返回 true | 只作现有证明与测试的参考，不把 false 直接当成准入成功性证书            |
 | `MotionCursorRow::speed_drop_distance`         | 已匹配行可给出空或有限距离，否则要求完整查询                   | 首版不新建或跨命令复用该缓存；从当前路线调用原距离查询                 |
 | `tables.rs::distance_to_occurrence_start`      | 分段坐标得到精确有限距离、`BeyondFinite` 或失败                | 使用与标量循环相同的起点、目标 occurrence 与进度；仅接纳成功的有限结果 |
-| `constrain_upcoming_speed_limits`              | 先读取首项距离；距离大于本次制动窗便 break；否则可能投影       | 证明其首项距离查询成功且严格在窗外                                     |
-| `clamp_travel_to_speed_down_boundary`          | 先读取首项距离；距离不小于实际位移便 break                     | 用同一上界证明首项也在最终积分位移之外                                 |
+| `constrain_upcoming_speed_limits`              | 先读取首项距离；距离大于本次制动前视窗便 break；否则可能归约   | 证明其首项距离查询成功且严格在窗外                                     |
 
 特别注意：原循环使用 `speed_limit_drop[first..]`。`get(first)` 的 None 既可能是
 合法空后缀，也可能是越界，不能据此跳过原本会失败或暴露内部不变量错误的路径。
@@ -68,10 +69,10 @@ related = ["design-traffic-runtime-admission-contender-filter"]
    `from_route_edge_index + 1` 取得目标 occurrence，复用原分段距离查询。
 3. 距离必须为 `Finite(mm)`。`None`、`BeyondFinite`、缺失列、索引或加法溢出均回退。
    同一物理边的不同 occurrence 不合并；不使用后缀路终相减替代分段距离。
-4. 复用 `speed_drop_window_upper`，其 `desired` 是当前 profile 期望速度与当前边限速
+4. 复用 `speed_drop_within_window`，其期望速度是当前 profile 期望速度与当前边限速
    的较小值，不能直接用 profile 期望速度替代。其他参数与原预览完全相同。
 5. 上界不可构造时回退。距离换算使用原 `si_meters`，仅当 `si_meters(mm) > W` 才命中；
-   比较的是原求解器使用的 `f32` 米，不改成数学实数、整数毫米比较或 epsilon 近似。
+   比较的是原筛选使用的 `f32` 米，不改成数学实数或整数毫米比较，也不另加余量。
 
 | 状态                                        | 结果                                   |
 | ------------------------------------------- | -------------------------------------- |
@@ -79,26 +80,28 @@ related = ["design-traffic-runtime-admission-contender-filter"]
 | 非空，首项精确有限距离严格大于有效 `W`      | 仅满足限速后缀这一项；仍执行其余原前提 |
 | `first > len`、转换或目标索引溢出、距离缺失 | 完整求值                               |
 | `BeyondFinite`                              | 完整求值，首版不扩展到该分支           |
-| 距离为零、位于窗内或与 `W` 相等             | 完整求值，保留降速投影及舍入           |
+| 距离为零、位于窗内或与 `W` 相等             | 完整求值，保留限速归约及舍入           |
 | 数值不有限、非正参数或上界溢出              | 完整求值                               |
 
 距离查询跨分段时可能遍历中间 segment totals，本提案不宣称其总为 O(1)，也不增加
 一个独立索引来隐藏这项成本。完整重建的规范遍历、原 notes/apply 和空 owner 继续执行。
 
-## 4. 两个降速循环的成功性
+## 4. 降速循环的成功性
 
 以下符号只描述现有函数，不授权实现另写一套数值公式。取原 `f32` 换算结果：
 当前速度 `v`、有效期望速度 `d`、最大加速度 `a`、舒适减速度 `b`、步长 `dt`。
-`speed_drop_window_upper` 按源码顺序计算：
+`speed_drop_within_window` 按源码顺序计算可达的最高速度 `p`，再取窗口 `W(p)`：
 
 ```text
-nU = (v + a * dt).max(0).min(d)
-W  = dt * (v + nU) + nU * nU / b
+p    = max(min(v + a * dt, d), v)
+W(p) = ((p + ε_v) * dt + (p + ε_v)^2 / (2 * b)) * (1 + ε_r) + ε_d
 ```
+
+`ε_v`、`ε_r`、`ε_d` 是运动内核登记的舍入余量，`W` 随 `p` 单调不减。
 
 数值前提继承原准入合同和受检 profile：`MotionReach` 的 speed/accel/delta 域，
 毫米速度与间隙、有限 profile 值，以及正舒适/紧急减速度。原 IIDM 的实际后继速度
-`n` 非负且不大于 `nU`：其两个阻力项非负，计算得到的加速度不超过 `a`；
+`n` 非负且不大于 `p`：其两个阻力项非负，计算得到的加速度不超过 `a`；
 同序乘加及最后的非负/期望速度截断保持该上界。非正 leader gap 的早返回给出 `n = 0`。
 有效期望速度为零时使用原 `raw_proposal` 的零目标分支，输出 `n = 0`；
 不以那个分支中未使用的除零中间值来声称所有中间量都有限。
@@ -106,29 +109,18 @@ W  = dt * (v + nU) + nU * nU / b
 原成功性义务仍须保证 raw proposal 返回有限值；上界函数成功不能替代该义务。
 不允许 FMA、fast-math、代数重排或修改现有 SIMD/标量路径来满足证明。
 
-### 4.1 制动约束循环
+筛选已经执行相同首项的目标转换、加法和分段距离查询并取得有限 `D`，故原循环不会在
+这些 `?` 处失败。`constrain_upcoming_speed_limits` 的实际窗口为 `W(max(n, v))`。`n` 与
+`v` 都不大于 `p`，由单调性得实际窗口不大于 `W(p)`。紧急减速下界与跟车安全速度修正后的
+候选同样不高于 `p`。`D > W(p)` 保证首项即触发 break：不调用整数归约，也不读取第二项，
+返回值仍为 `n`，且不产生提交约束。这里证明的是原预览不会进入归约，不是声称所有近处
+归约都不会失败。
 
-`constrain_upcoming_speed_limits` 的实际窗为
-`dt * (v + n) + n * n / b`。各参与量非负、`b > 0`，且窗上界已确认有限；
-按原操作顺序，浮点单调性给出实际窗不大于 `W`。
-
-筛选已经执行相同首项的目标转换、加法和分段距离查询并取得有限 `D`，
-故原循环不会在这些 `?` 处失败。`D > W` 保证首项即触发 `distance > constraint_window`
-的 break，不执行 `cap_next_speed_for_limit`，也不读取第二项。返回值仍为 `n`。
-这里证明的是原预览根本不会进入投影，不是声称所有近处投影都不会失败。
-
-### 4.2 位移边界循环
-
-制动循环未改变 `n`。原重新积分的未钳制位移是 `(v + n) * 0.5 * dt`，
-沿相同非负运算的单调性，它不大于 `dt * (v + nU)`，后者不大于 `W`。
-合法前车、停止点、路终与已验证有限包络的钳制只会收紧位移。
-
-`clamp_travel_to_speed_down_boundary` 再次查询的是相同首项距离，仍能成功取得 `D`。
-`D > W >= travel` 保证首项触发 `distance >= travel` 的 break；零距 continue 分支
-不会进入，之后的下降项亦不会被读取。因此这个循环也不新增预览失败。
+合法前车、停止点、路终与已验证有限包络随后只会收紧位移；归约之后没有第二个读取下降项
+的步骤，因此不新增预览失败。
 
 后续量化、整数硬房间、同边 `apply_travel_mm` 及结果位置校验继续由原合同证明，
-本补充不因两个循环成功就跳过它们。原 `leader_query_horizon` 和
+本补充不因降速循环成功就跳过它们。原 `leader_query_horizon` 和
 `speed_limit_path_envelope_from` 的可能失败校验仍保留；后者不等同于“没有近处降速”。
 
 ## 5. 实现形态与错误、资源边界
@@ -148,14 +140,14 @@ W  = dt * (v + nU) + nU * nU / b
 
 ## 6. 实现必须增加的验证
 
-已有 `speed_drop_window_covers_actual_proposals_and_rejects_unprovable_inputs` 和
-`distant_speed_drop_preserves_candidate_but_near_drop_keeps_solver_rounding` 只提供原上界
+已有 `speed_drops_outside_the_window_never_constrain_reachable_proposals` 和
+`distant_speed_drop_preserves_candidate_but_near_drop_is_reduced` 只提供窗口上界
 与 P5 路径的依据，不能单凭这两个单测认定准入包装已经通过验证。
 
 | 类别           | 必需覆盖                                                                                                                               |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | 数值与舍入     | 原上界与实际 proposal 对拍；零目标速度、零速、最大合法速度/加速度/步长、舒适减速度边界、负/零/最小正间隙及极大 gap；非法域回退         |
-| 严格门槛       | `D < W`、`D == W`、最邻近可构造毫米值和 `f32` 舍入邻域；保留既有近处下降改变一 ULP 的回归例，不用整数比较代替浮点比较                  |
+| 严格门槛       | `D < W`、`D == W`、最邻近可构造毫米值和 `f32` 舍入邻域；保留既有近处下降改变终速的回归例，不用整数比较代替浮点比较                     |
 | 后缀与分段     | 合法空、单项、多项、`first == len` / `first > len`、目标索引溢出、缺失/逆序列、同段与跨段、`BeyondFinite`、重复物理边的不同 occurrence |
 | 原成功性       | 证明命中时完整标量预览必须为 Some，三个贡献必须为空；零进度、余数越界、当前边末端可达、停车/冲突/等待权利继续回退                      |
 | 完整缓存与命令 | best/rank、cell owner/ETA、waiting、空/非空 owner、built_for 与参考逐项一致；成功/失败/恢复/改绑/槽复用的连续命令、事件及快照一致      |
@@ -186,5 +178,6 @@ W  = dt * (v + nU) + nU * nU / b
 父任务 #707 的四基线、三轮完整观察、交通质量和正式资源认证继续独立开放。
 
 [contender-filter]: traffic-runtime-admission-contender-filter.md
+[integer-geometry]: traffic-runtime-integer-geometry.md
 [admission-distant-results]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-707-city-parallel/admission-distant-results.md
 [admission-filter-results]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-707-city-parallel/admission-filter-results.md
