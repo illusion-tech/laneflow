@@ -69,7 +69,9 @@ impl SignalAdmission {
         ) {
             (true, true) => GateInterpretation::PhasedGroup,
             (false, true) => GateInterpretation::PermissiveGroup,
-            _ => GateInterpretation::ProtectedGroup,
+            (true, false) => GateInterpretation::ProtectedGroup,
+            // 没有绿灯相位的门从不放行，两种等级没有差别。
+            (false, false) => GateInterpretation::ProtectedGroup,
         }
     }
 
@@ -369,6 +371,8 @@ pub(super) fn verify_published_gates(
         } else {
             None
         };
+        // 机动经过禁止小客车的车道时，没有类别可以进入，这道门也就没有规则单元，等级不起作用。允许
+        // 进入而缺少规则的门，共享路网在构建时已经拒绝。
         for rule in policy.gate_classes(ordinal) {
             let level_at = |position| policy.gate_interpretation_at(*rule, position);
             if let Some(reason) = level_difference(admission, rule.interpretation(), level_at) {

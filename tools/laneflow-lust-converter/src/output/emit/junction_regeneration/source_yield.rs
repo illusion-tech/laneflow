@@ -65,8 +65,8 @@ pub(super) fn plan(
     )?;
     let vehicles = canonical_vehicle_bodies(traffic)?;
     let paths = read_published_paths(&revision, cuts, traffic, &pairs)?;
-    // 有让行义务且来源允许驶入后续行的机动在路口内等候。来源的让行即使随后全部移除，它仍须
-    // 在那里等其余冲突机动清空。
+    // 有让行义务且来源允许驶入后续行的机动在路口内等候。来源的让行即使随后全部移除或改编为占用
+    // 互斥，它仍须在那里等其余冲突机动清空，也仍可能在入口转红后停在路口内。
     let waiting: BTreeSet<_> = pairs
         .iter()
         .filter(|pair| pair.relation == ConflictRelation::Yield)

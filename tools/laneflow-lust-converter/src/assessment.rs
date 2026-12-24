@@ -1016,7 +1016,7 @@ mod tests {
     use super::*;
     use crate::{
         convert::{arrival::DestinationRoad, profiles::VehicleProfiles},
-        output::geom::ReportSource,
+        output::{emit::TopologyArtifacts, geom::ReportSource},
         sumo::SumoNetwork,
     };
 
@@ -2317,6 +2317,189 @@ mod tests {
         assert_eq!(
             [ProtectedGroup, PermissiveGroup, PhasedGroup, Uncontrolled].map(count),
             [5, 2, 1, 1]
+        );
+    }
+
+    /// 一个来源组的制品里，由信号编制的内容。路口按机动所属计，一组可以有多个路口。
+    #[derive(Default)]
+    struct SignalLevels {
+        /// 保护绿编为许可的机动所属的路口，每条机动一项。
+        permissive: Vec<String>,
+        /// 按相位解释的入口门，每个路口一项，逐门给出受保护的相位。
+        phased: BTreeMap<u32, Vec<Vec<usize>>>,
+        /// 改编为占用互斥的让行。
+        ordered: usize,
+    }
+
+    fn read_signal_levels(artifacts: &TopologyArtifacts) -> SignalLevels {
+        use laneflow_compiler::GateInterpretation::{PhasedGroup, ProtectedGroup};
+        use laneflow_static_contract::{
+            EntityKind, JunctionOrdinal, ManeuverGateOrdinal, RightOfWayPolicySetOrdinal,
+        };
+
+        let mut levels = SignalLevels::default();
+        for (path, record) in &artifacts.junction_regeneration {
+            let record = serde_json::to_value(record).unwrap();
+            if record.get("yieldingGreens").is_some() {
+                let junction = path.split(':').nth(1).unwrap();
+                levels.permissive.push(junction.to_owned());
+            }
+            let ordered = record.get("signalOrderedYields");
+            levels.ordered += ordered.map_or(0, |rows| rows.as_array().unwrap().len());
+        }
+
+        let revision = checked_revision_with_spatial(
+            &artifacts.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )
+        .unwrap();
+        let traffic = revision.traffic();
+        let relations = traffic.relations();
+        let counts = traffic.entity_counts();
+        let policy = revision
+            .policy()
+            .policy(RightOfWayPolicySetOrdinal::from_raw(0))
+            .unwrap();
+        let mut owners = HashMap::new();
+        for junction in 0..counts.count(EntityKind::Junction) {
+            let movements = relations
+                .junction_movements(JunctionOrdinal::from_raw(junction))
+                .unwrap();
+            for &movement in movements {
+                for &path in relations.movement_paths(movement).unwrap() {
+                    owners.insert(path, junction);
+                }
+            }
+        }
+        for ordinal in
+            (0..counts.count(EntityKind::ManeuverGate)).map(ManeuverGateOrdinal::from_raw)
+        {
+            for rule in policy.gate_classes(ordinal) {
+                if rule.interpretation() != PhasedGroup {
+                    continue;
+                }
+                let gate = relations.maneuver_gate(ordinal).unwrap();
+                // 各控制器至多 14 个相位。黄灯沿用前一绿灯的等级，也在其内。
+                let protected = (0..14)
+                    .filter(|&phase| {
+                        policy.gate_interpretation_at(*rule, phase) == Some(ProtectedGroup)
+                    })
+                    .collect();
+                levels
+                    .phased
+                    .entry(owners[&gate.path()])
+                    .or_default()
+                    .push(protected);
+            }
+        }
+        levels
+    }
+
+    /// 固定来源上含信号的来源组：能够转换的组数，以及制品里改编和按相位解释的数量。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_signal_gate_levels() {
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let options = GroupAssessmentOptions {
+            direction_profile: DirectionProfile::Compact5Deg,
+            gap_acceptance: Some(GapAcceptance::UrbanConservativeV1),
+            ..GroupAssessmentOptions::default()
+        };
+        let inputs = AssessmentInputs::read(&source, &options).expect("fixed LuST inputs");
+        let source = inputs.source();
+        let conversion = assessment_conversion(&inputs.verified.options, &options);
+        let topology = normalize_network(source.network, &conversion, source.report_source)
+            .expect("normalize");
+        let entered: HashMap<&str, &str> = source
+            .network
+            .edges
+            .iter()
+            .filter_map(|edge| Some((edge.id.as_str(), edge.to_junction_id.as_deref()?)))
+            .collect();
+        let signalled: BTreeSet<&str> = source
+            .network
+            .connections
+            .iter()
+            .filter(|link| link.tl_id.is_some())
+            .filter_map(|link| entered.get(link.from_edge_id.as_str()).copied())
+            .collect();
+        let groups: Vec<Vec<String>> =
+            regeneration_groups(source.network, &topology, source.signals, source.arrivals)
+                .expect("source groups")
+                .into_iter()
+                .map(|group| -> Vec<String> {
+                    let bare = |id: String| id.trim_start_matches(SUMO_ID_PREFIX).to_owned();
+                    group.junctions.into_iter().map(bare).collect()
+                })
+                .filter(|group| group.iter().any(|id| signalled.contains(id.as_str())))
+                .collect();
+        assert_eq!(groups.len(), 201);
+
+        let next = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        let converted: Vec<(&[String], SignalLevels)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut read = Vec::new();
+                        while let Some(group) = groups.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            let junctions: Vec<_> = group.iter().map(String::as_str).collect();
+                            let (network, programs, arrivals) = slice_source(&source, &junctions);
+                            if let Ok((artifacts, _, _)) = convert_network_packages_with_splice(
+                                &network,
+                                &programs,
+                                source.profiles,
+                                &conversion,
+                                source.report_source.clone(),
+                                &arrivals,
+                                &SurveyedPlans::new(),
+                            ) {
+                                read.push((group.as_slice(), read_signal_levels(&artifacts)));
+                            }
+                        }
+                        read
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        assert_eq!(converted.len(), 74);
+        let levels = || converted.iter().map(|(_, levels)| levels);
+        let permissive: Vec<_> = levels().flat_map(|row| &row.permissive).collect();
+        assert_eq!(
+            (
+                permissive.len(),
+                permissive.iter().collect::<BTreeSet<_>>().len()
+            ),
+            (109, 60)
+        );
+        let phased: Vec<_> = levels().flat_map(|row| row.phased.values()).collect();
+        assert_eq!(
+            (phased.iter().map(|gates| gates.len()).sum(), phased.len()),
+            (88_usize, 63)
+        );
+        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 777);
+
+        // `-8584` 与 `-18262` 共用控制器 `joinedS_0`。它的请求 0、1、2 在相位 4 是 `g`，在相位 5
+        // 是 `G`，相位 6 的黄灯沿用保护。
+        let (_, joined) = converted
+            .iter()
+            .find(|(group, _)| group.iter().any(|id| id == "-8584"))
+            .expect("the joined group converts");
+        assert_eq!(
+            joined.phased.values().map(Vec::len).collect::<Vec<_>>(),
+            [3, 3]
+        );
+        assert!(
+            joined
+                .phased
+                .values()
+                .any(|gates| gates.iter().all(|protected| *protected == [5, 6])),
+            "{:?}",
+            joined.phased
         );
     }
 
