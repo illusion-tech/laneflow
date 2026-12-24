@@ -29,7 +29,7 @@ pub(super) struct Clearance {
 /// 按两条分支当前的长度能得出的结论。
 pub(super) enum Evaluation {
     Cleared(Clearance),
-    /// 后车分支还不够长，更远处的中心线可能更近。
+    /// 后车分支还没有达到比较范围的终点。
     ExtendFollower,
     /// 前车分支走完仍未让开；没有合法后继时，分支终点就是让开位置。
     ExtendLeader(Clearance),
@@ -94,6 +94,8 @@ enum Stop {
 /// 比较一对分支。
 pub(super) struct Comparison<'a, 'r> {
     pub(super) road: &'r Road<'a>,
+    /// 末端为分流点的共用边。
+    pub(super) shared: LaneEdgeOrdinal,
     pub(super) follower: &'r [BranchEdge],
     /// 后车分支是否已经不能再延伸。
     pub(super) follower_complete: bool,
@@ -107,6 +109,11 @@ impl Comparison<'_, '_> {
         &self,
         candidates: &mut BoundedVec<Candidate>,
     ) -> Result<Evaluation, Interruption> {
+        // 里程不能说明尚未经过的边离得多远：分支可能折返，须整段参与比较。这样结果也与它切成几条
+        // 边无关。
+        if !self.follower_complete && self.road.stops_midway(self.shared, self.follower) {
+            return Ok(Evaluation::ExtendFollower);
+        }
         let mut state = State {
             progress: Progress {
                 advance_mm: 0.0,
@@ -251,7 +258,7 @@ impl Comparison<'_, '_> {
             }
         };
 
-        // 后车分支须延伸到比前车里程再远一个判定间距处，最近点也不能停在它的末端。
+        // 比较范围还须延伸到比前车里程再远一个判定间距处，最近点也不能停在它的末端。
         let until_mm = cleared.map_or(end_mm, |clearance| clearance.at_mm);
         let follower_end_mm = self
             .follower

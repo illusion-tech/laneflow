@@ -23,7 +23,7 @@ use crate::lir::{LirDivergingBranch, LirFreezeOutput, LirUnitStorage, table_over
 use crate::mir::{MirLaneEdge, MirUnit};
 use crate::{
     CompilationUnit, Diagnostic, DiagnosticBundle, DivergingBranchFailure,
-    OperationResourceDimension,
+    OperationResourceDimension, SourceProcessingDimension,
 };
 
 const INDEX_PASS: PassLabel =
@@ -206,19 +206,51 @@ pub(crate) fn derive_in(
         }
     };
     drop(road);
-    freeze(unit, &rows, &edges, ledger)
+    let edge_count = rows
+        .iter()
+        .map(|row| row.follower_edges + row.leader_edges)
+        .sum::<usize>();
+    admit_records(unit, mir, frozen, rows.len() + edge_count)?;
+    freeze(unit, &rows, &edges, edge_count, ledger)
+}
+
+/// 冻结前核对 LIR 逻辑记录数：关系的行与两条分支的边各计一条。
+fn admit_records(
+    unit: &CompilationUnit,
+    mir: &MirUnit,
+    frozen: &LirFreezeOutput,
+    records: usize,
+) -> Result<(), DiagnosticBundle> {
+    let observed = frozen
+        .lir
+        .lir_record_count
+        .saturating_add(u64::try_from(records).unwrap_or(u64::MAX));
+    let Some(violation) = unit
+        .limits
+        .source_limits()
+        .exceeded(SourceProcessingDimension::LirRecordCount, observed)
+    else {
+        return Ok(());
+    };
+    let module = mir.modules.first();
+    Err(DiagnosticBundle::single(
+        Diagnostic::compile_limit_exceeded_at(
+            violation.dimension,
+            violation.limit,
+            violation.observed,
+            module.map(|module| module.source_span.clone()),
+            module.map(|module| module.authoring_namespace_id.as_ref().into()),
+        ),
+    ))
 }
 
 fn freeze(
     unit: &CompilationUnit,
     rows: &[Row],
     edges: &[LaneEdgeOrdinal],
+    edge_count: usize,
     ledger: &Ledger,
 ) -> Result<DivergingBranches, DiagnosticBundle> {
-    let edge_count = rows
-        .iter()
-        .map(|row| row.follower_edges + row.leader_edges)
-        .sum::<usize>();
     let pass = ledger.admit_pass(
         FREEZE_PASS,
         Plan::ZERO
@@ -363,6 +395,7 @@ impl Search<'_, '_> {
         loop {
             let evaluation = Comparison {
                 road: self.road,
+                shared,
                 follower: &self.follower,
                 follower_complete,
                 leader: &self.leader,
@@ -505,6 +538,11 @@ impl Search<'_, '_> {
             return Err(never_clears(shared));
         };
         let clearance_mm = clearance_mm.max(1);
+        // 让开位置恰在两条边的交界处时属于前一条边，前车分支到那里为止。
+        let leader_edges = self.leader[..clearance.leader_edges]
+            .iter()
+            .rposition(|edge| edge.start_mm < u64::from(clearance_mm))
+            .map_or(1, |last| last + 1);
         let projection_advance_mm = ceil_mm(clearance.advance_mm)
             .unwrap_or(u32::MAX)
             .min(clearance_mm);
@@ -512,14 +550,14 @@ impl Search<'_, '_> {
             shared,
             edges_start: self.edges.len(),
             follower_edges: clearance.follower_edges,
-            leader_edges: clearance.leader_edges,
+            leader_edges,
             clearance_mm,
             projection_advance_mm,
         };
         for edge in &self.follower[..clearance.follower_edges] {
             push(&mut self.edges, edge.edge, Storage::Edges)?;
         }
-        for edge in &self.leader[..clearance.leader_edges] {
+        for edge in &self.leader[..leader_edges] {
             push(&mut self.edges, edge.edge, Storage::Edges)?;
         }
         push(&mut self.rows, row, Storage::Rows)
