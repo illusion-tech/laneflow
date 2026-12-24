@@ -225,3 +225,23 @@ fn continuation_stage_profile() {
         run(&mut sample, 100, "held");
     }
 }
+
+#[test]
+fn continuation_checks_entrants_near_the_protected_intervals_only() {
+    use crate::kernel::handoff::SPARSE_ENTRANT_CHECKS;
+    let mut sample = changing_world(10_000, 16);
+    let tick = TickInput::new(16);
+    until_granted(&mut sample, tick);
+    SPARSE_ENTRANT_CHECKS.set((0, 0));
+    let mut ticks = 0;
+    while ticks < 100 && sample.world.committed_handoff_vehicles().next().is_some() {
+        sample.world.step_with_route_handoffs(tick, &[]).unwrap();
+        ticks += 1;
+    }
+    let (checks, candidates) = SPARSE_ENTRANT_CHECKS.get();
+    let live = sample.world.state.committed.live_order.len();
+    println!("ticks={ticks} checks={checks} candidates={candidates} live={live}");
+    assert_eq!(ticks, 100);
+    assert!(checks >= ticks);
+    assert!(candidates / checks < 64, "{candidates} / {checks}");
+}

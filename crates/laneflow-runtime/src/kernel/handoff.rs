@@ -5,6 +5,8 @@ mod binding;
 pub(in crate::kernel) mod braking;
 mod continuation;
 mod entrants;
+#[cfg(test)]
+pub(in crate::kernel) use entrants::SPARSE_ENTRANT_CHECKS;
 pub(in crate::kernel) use entrants::selected_motion_distances;
 pub(crate) mod execution;
 mod observation;
