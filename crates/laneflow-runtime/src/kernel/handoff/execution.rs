@@ -15,8 +15,8 @@ use super::{
     sample::LocatedSample,
 };
 use crate::{
-    DownstreamInterval, RouteHandle, StepError, StepOutcome, TickInput, TrafficWorld,
-    VehicleHandle, VehicleState, VehicleStatus,
+    DownstreamInterval, DownstreamRoutePoint, RouteHandle, StepError, StepOutcome, TickInput,
+    TrafficWorld, VehicleHandle, VehicleState, VehicleStatus,
     kernel::{
         motion_updates::MotionUpdates,
         phase::{StepReadView, StepWorkspace},
@@ -658,6 +658,48 @@ impl<'a> StepReadView<'a> {
             .map(|(record, plan)| (record, Some(plan)))
     }
 
+    /// 换道保护是否落在车辆所需位置之后的一个最小间距以内（联合设计 §6.6）。自身的保护不计。
+    pub(in crate::kernel) fn handoff_inside_gap(
+        self,
+        vehicle: VehicleState,
+        required: DownstreamRoutePoint,
+    ) -> Option<bool> {
+        for held in &self.committed.handoffs {
+            if held.vehicle != vehicle.handle
+                && self.protection_inside_gap(vehicle, required, &held.protections)?
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// 不论下一条边有没有其他来路都计入，因为换道的车辆从相邻车道进入，不经过汇入点。
+    pub(in crate::kernel) fn protection_inside_gap(
+        self,
+        vehicle: VehicleState,
+        required: DownstreamRoutePoint,
+        protections: &[HandoffProtection],
+    ) -> Option<bool> {
+        let traffic = self.binding.revision.traffic();
+        let gap_mm = traffic
+            .relations()
+            .vehicle_profile(vehicle.profile)?
+            .min_gap_mm();
+        let mut inside = false;
+        self.compiled_route(vehicle.route)?.visit_gap_ahead(
+            traffic,
+            required,
+            gap_mm,
+            |edge, start_mm, end_mm| {
+                inside |= protections
+                    .iter()
+                    .any(|p| p.edge == edge && p.start_mm < end_mm && start_mm < p.end_mm);
+            },
+        );
+        Some(inside)
+    }
+
     fn handoff_tick_travel_mm(self, trial: &RouteHandoffTrial) -> u64 {
         let speed = super::clearance_plan::admitted_speed_mm_s(trial.speed_m_s);
         let travel_um = u64::from(speed) * self.binding.config.fixed_delta_time_ms();
@@ -1028,7 +1070,8 @@ impl StepWorkspace<'_> {
                             )
                         },
                     )
-            }) {
+            }) || self.handoff_blocks_clearance(vehicle.handle, &physical)?
+            {
                 continue;
             }
             let entrants = super::entrants::check_other_entrants(

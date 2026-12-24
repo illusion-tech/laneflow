@@ -587,6 +587,18 @@ impl<'a> ConflictRead<'a> {
         Some(reserved)
     }
 
+    /// 车主已提交的下游声明，按物理边排序。
+    pub(super) fn committed_claims(
+        self,
+        owner: VehicleHandle,
+    ) -> Option<&'a [OwnedDownstreamClaim]> {
+        let authority = self.owner_authority(owner)?;
+        let start = authority.committed_downstream_start;
+        self.committed
+            .committed_downstream
+            .get(start..start.checked_add(authority.committed_downstream_claim_count)?)
+    }
+
     pub(super) fn owner_ranges_valid(self, authority: ConflictOwnerAuthority) -> bool {
         let cells = self.committed.committed_cells.get(
             authority.committed_cell_start

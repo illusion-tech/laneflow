@@ -1821,7 +1821,8 @@ mod tests {
         let reservation = view.authority(vehicle).unwrap().reservation;
         let vehicle_state = state.vehicle_state(vehicle).unwrap();
         let plan = state
-            .reservation_downstream_claim_plan(reservation.passage_range(), vehicle_state.length_mm)
+            .read_view()
+            .reservation_downstream_claim_plan(reservation.passage_range(), vehicle_state)
             .unwrap();
         let claims = reservation.downstream_claim_count() as usize;
         assert!(claims > 0, "fixture must contain downstream claims");

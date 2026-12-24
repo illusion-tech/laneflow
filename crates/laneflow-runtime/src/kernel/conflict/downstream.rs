@@ -1,7 +1,9 @@
 use super::state::{ConflictAcquireError, ConflictResourceNoGrant};
 #[cfg(test)]
 use super::*;
+use crate::kernel::tables::CompiledRoute;
 use laneflow_static_contract::LaneEdgeOrdinal;
+use laneflow_static_network::{SharedTrafficNetwork, vehicle::HandoffBinding};
 
 /// 下游物理 claim 的规范半开区间。
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -9,6 +11,8 @@ pub struct DownstreamInterval {
     pub(super) edge: LaneEdgeOrdinal,
     pub(super) start_mm: u32,
     pub(super) end_mm: u32,
+    /// 授权终点之后并入声明的间距段。它本身就是间距，比较时不再向前扩展（联合设计 §6.6）。
+    gap_span: bool,
 }
 
 /// Route occurrence 上带微米余数的规范位置，用于 mandatory downstream proof。
@@ -200,7 +204,8 @@ pub(crate) fn downstream_claim_plan(
     })
 }
 
-/// 使用调用方已经显式预留的 scratch 填充物理区间并集。
+/// 使用调用方已经显式预留的 scratch 填充物理区间并集，不含授权终点之后的间距段。
+#[cfg(test)]
 pub(crate) fn derive_downstream_claims_from_plan(
     route_edges: &[LaneEdgeOrdinal],
     edge_lengths_mm: &[u32],
@@ -214,6 +219,12 @@ pub(crate) fn derive_downstream_claims_from_plan(
     visit_downstream_intervals(route_edges, edge_lengths_mm, plan, |interval| {
         output.push(interval)
     })?;
+    merge_downstream_intervals(output);
+    Ok(())
+}
+
+/// 规范化为按物理边排序、互不重叠的并集。
+pub(in crate::kernel) fn merge_downstream_intervals(output: &mut Vec<DownstreamInterval>) {
     output.sort_unstable();
     let mut write_index = 0;
     for read_index in 0..output.len() {
@@ -222,14 +233,19 @@ pub(crate) fn derive_downstream_claims_from_plan(
             && output[write_index - 1].edge == interval.edge
             && interval.start_mm <= output[write_index - 1].end_mm
         {
-            output[write_index - 1].end_mm = output[write_index - 1].end_mm.max(interval.end_mm);
+            let prior = &mut output[write_index - 1];
+            if prior.gap_span == interval.gap_span {
+                prior.end_mm = prior.end_mm.max(interval.end_mm);
+            } else if prior.gap_span {
+                // 循环路线再次经过已声明的边。声明从边的起点算起，连同其后的最小间距已盖住间距段。
+                *prior = interval;
+            }
         } else {
             output[write_index] = interval;
             write_index += 1;
         }
     }
     output.truncate(write_index);
-    Ok(())
 }
 
 pub(in crate::kernel) fn visit_downstream_intervals(
@@ -269,6 +285,124 @@ pub(in crate::kernel) fn visit_downstream_intervals(
         }
     }
     Ok(())
+}
+
+/// 从 `from` 起沿路线向前 `gap_mm`，逐条给出经过的路线出现与边内区间。
+///
+/// 到路线终点或登记横移的源边末端为止（联合设计 §6.6）。`edge_at` 按路线下标取边。
+pub(crate) fn visit_gap_ahead(
+    traffic: &SharedTrafficNetwork,
+    windows: &[(u32, HandoffBinding)],
+    edge_at: impl Fn(usize) -> Option<LaneEdgeOrdinal>,
+    from: DownstreamRoutePoint,
+    gap_mm: u32,
+    mut visit: impl FnMut(usize, LaneEdgeOrdinal, u32, u32),
+) {
+    let lengths = traffic.lane_lengths_millimetres();
+    let ends_after = |index: usize| {
+        windows
+            .binary_search_by_key(&index, |(source, _)| *source as usize)
+            .is_ok()
+    };
+    let mut index = from.route_edge_index as usize;
+    let mut start = from.progress_mm;
+    if start == 0 && index.checked_sub(1).is_some_and(ends_after) {
+        return;
+    }
+    let mut left = gap_mm;
+    while left > 0
+        && let Some(edge) = edge_at(index)
+        && let Some(length) = lengths.get(edge.index())
+    {
+        let take = left.min(length.saturating_sub(start));
+        if take > 0 {
+            visit(index, edge, start, start + take);
+        }
+        left -= take;
+        if left == 0 || ends_after(index) {
+            return;
+        }
+        index += 1;
+        start = 0;
+    }
+}
+
+/// 间距段中须并入声明的部分：`from` 之后进入的边，且车道图中另有来路（联合设计 §6.6）。
+///
+/// `from` 恰在接缝时，后一条边也算在此后进入。
+pub(crate) fn visit_gap_span(
+    traffic: &SharedTrafficNetwork,
+    windows: &[(u32, HandoffBinding)],
+    edge_at: impl Fn(usize) -> Option<LaneEdgeOrdinal>,
+    from: DownstreamRoutePoint,
+    gap_mm: u32,
+    mut visit: impl FnMut(usize, DownstreamInterval),
+) {
+    visit_gap_ahead(
+        traffic,
+        windows,
+        &edge_at,
+        from,
+        gap_mm,
+        |index, edge, start_mm, end_mm| {
+            let entered_from = (start_mm == 0)
+                .then(|| index.checked_sub(1).and_then(&edge_at))
+                .flatten();
+            if let Some(previous) = entered_from
+                && traffic
+                    .predecessors(edge)
+                    .is_some_and(|all| all.iter().any(|&other| other != previous))
+            {
+                visit(
+                    index,
+                    DownstreamInterval {
+                        edge,
+                        start_mm,
+                        end_mm,
+                        gap_span: true,
+                    },
+                );
+            }
+        },
+    );
+}
+
+impl CompiledRoute {
+    /// 沿本路线求 [`visit_gap_ahead`]。
+    pub(in crate::kernel) fn visit_gap_ahead(
+        &self,
+        traffic: &SharedTrafficNetwork,
+        from: DownstreamRoutePoint,
+        gap_mm: u32,
+        mut visit: impl FnMut(LaneEdgeOrdinal, u32, u32),
+    ) {
+        visit_gap_ahead(
+            traffic,
+            self.handoff_windows(),
+            |index| self.edges.get(index).copied(),
+            from,
+            gap_mm,
+            |_, edge, start_mm, end_mm| visit(edge, start_mm, end_mm),
+        );
+    }
+
+    /// 沿本路线求 [`visit_gap_span`]。
+    pub(in crate::kernel) fn visit_gap_span(
+        &self,
+        traffic: &SharedTrafficNetwork,
+        from: DownstreamRoutePoint,
+        gap_mm: u32,
+        mut visit: impl FnMut(DownstreamInterval),
+    ) {
+        visit_gap_span(
+            traffic,
+            self.handoff_windows(),
+            |index| self.edges.get(index).copied(),
+            from,
+            gap_mm,
+            |_, interval| visit(interval),
+        );
+    }
 }
 
 /// 由最远 passage clearance 加实际车长推出 claim 终点；越出路线时按存储边界拒绝。
@@ -334,7 +468,26 @@ impl DownstreamInterval {
             edge,
             start_mm,
             end_mm,
+            gap_span: false,
         })
+    }
+
+    /// 把区间换到另一修订中的对应边，其余不变。
+    pub(crate) const fn on_edge(self, edge: LaneEdgeOrdinal) -> Self {
+        Self { edge, ..self }
+    }
+
+    /// 比较时区间末端之后还须留出的间距。
+    pub(crate) const fn gap_after(self, min_gap_mm: u32) -> u32 {
+        if self.gap_span { 0 } else { min_gap_mm }
+    }
+
+    /// 声明连同其后须留出的间距是否盖住 `other`。
+    pub(crate) fn covers(self, min_gap_mm: u32, other: Self) -> bool {
+        self.edge == other.edge
+            && self.start_mm <= other.start_mm
+            && u64::from(self.end_mm) + u64::from(self.gap_after(min_gap_mm))
+                >= u64::from(other.end_mm)
     }
 
     /// 返回区间所在的 LaneEdge ordinal。

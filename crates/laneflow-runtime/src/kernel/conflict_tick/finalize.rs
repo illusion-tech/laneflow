@@ -369,11 +369,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             } else {
                 None
             };
-            let shared_target = if truncation == Some(false) {
+            let stacked = if truncation == Some(false) {
                 self.platoon_storage(candidate, cells, scratch)?
             } else {
                 None
             };
+            let shared_target = stacked.map(platoon::StackedStorage::target);
             let claims = if shared_target.is_some() {
                 scratch.claims.as_slice()
             } else {
@@ -394,11 +395,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 candidate.preflight_no_grant
             };
             let reason = if reason.is_none()
-                && self.downstream_hits_active_handoff(
+                && (self.downstream_hits_active_handoff(
                     candidate.vehicle,
                     candidate.follower_min_gap_mm,
                     claims,
-                )? {
+                )? || self.clearance_hits_active_handoff(candidate, stacked)?)
+            {
                 Some(ConflictNoGrantReason::DownstreamClaimConflict)
             } else {
                 reason
@@ -483,6 +485,30 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 });
         }
         Ok(())
+    }
+
+    /// 已获准的换道是否会妨碍候选清空冲突段。跟入时由链首的所需位置决定：其余各车所需位置之后的
+    /// 间距都在候选的声明以内。
+    fn clearance_hits_active_handoff(
+        &self,
+        candidate: super::ConflictCandidate,
+        stacked: Option<platoon::StackedStorage>,
+    ) -> Result<bool, StepError> {
+        if self.committed.handoffs.is_empty() {
+            return Ok(false);
+        }
+        let read = self.read_view();
+        let (vehicle, required) = match (stacked, candidate.downstream_target) {
+            (Some(stacked), _) => (stacked.head, stacked.required),
+            (None, Some(target)) => (
+                read.vehicle_state(candidate.vehicle)
+                    .ok_or(StepError::ConflictInvariantViolation)?,
+                target,
+            ),
+            (None, None) => return Ok(false),
+        };
+        read.handoff_inside_gap(vehicle, required)
+            .ok_or(StepError::ConflictInvariantViolation)
     }
 
     pub(super) fn downstream_hits_active_handoff(

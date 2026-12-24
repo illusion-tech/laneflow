@@ -4,9 +4,11 @@ use super::decision::{ConflictCandidate, ConflictNoGrantReason};
 use super::task_view::{ConflictTaskView, DownstreamEvalError};
 use super::{map_yield, no_grant_rank, reserve};
 use crate::kernel::conflict::ConflictAcquireError;
+use crate::kernel::handoff::execution::HandoffProtection;
 use crate::kernel::occupancy::{LeaderContact, LeaderQueryHorizon};
 use crate::kernel::phase::{StepReadView, StepWorkspace};
 use crate::kernel::tables::distance_to_occurrence_progress;
+use crate::kernel::world::ReservationDownstreamClaimPlan;
 use crate::{
     ConflictPassageAddress, ConflictPassageRange, DownstreamRoutePoint, GateCandidateKind,
     GatePolicyDecision, StepError, VehicleHandle, VehicleState,
@@ -29,7 +31,29 @@ impl PlatoonScratch {
     }
 }
 
+/// 跟入时叠放空间的证明：候选的声明计划，以及链首和它在自身路线上的所需位置。
+#[derive(Clone, Copy)]
+pub(super) struct StackedStorage {
+    plan: ReservationDownstreamClaimPlan,
+    pub(super) head: VehicleState,
+    pub(super) required: DownstreamRoutePoint,
+}
+
+impl StackedStorage {
+    pub(super) const fn target(self) -> DownstreamRoutePoint {
+        self.plan.target()
+    }
+}
+
 fn direct_leader(read: StepReadView<'_>, state: VehicleState) -> Option<LeaderContact> {
+    leader_within(read, state, u32::MAX)
+}
+
+fn leader_within(
+    read: StepReadView<'_>,
+    state: VehicleState,
+    window_mm: u32,
+) -> Option<LeaderContact> {
     let route = read.compiled_route(state.route)?;
     read.derived.occupancy.nearest_leader(
         state.handle,
@@ -37,7 +61,7 @@ fn direct_leader(read: StepReadView<'_>, state: VehicleState) -> Option<LeaderCo
         state.route_edge_index as usize,
         state.progress_mm,
         read.binding.revision.traffic().lane_lengths_millimetres(),
-        LeaderQueryHorizon::new(u32::MAX, u32::MAX),
+        LeaderQueryHorizon::new(window_mm, window_mm),
         false,
     )
 }
@@ -112,7 +136,7 @@ impl StepWorkspace<'_> {
         candidate: ConflictCandidate,
         cells: &[ConflictPassageAddress],
         scratch: &mut PlatoonScratch,
-    ) -> Result<Option<DownstreamRoutePoint>, StepError> {
+    ) -> Result<Option<StackedStorage>, StepError> {
         scratch.owners.clear();
         scratch.claims.clear();
         let Some(range) = candidate.passage_range else {
@@ -123,10 +147,6 @@ impl StepWorkspace<'_> {
         let state = read
             .vehicle_state(candidate.vehicle)
             .ok_or(StepError::ConflictInvariantViolation)?;
-        let source = read
-            .compiled_route(range.route())
-            .ok_or(StepError::ConflictInvariantViolation)?;
-        let lengths = read.binding.revision.traffic().lane_lengths_millimetres();
         let view = ConflictTaskView {
             read,
             conflict,
@@ -135,7 +155,7 @@ impl StepWorkspace<'_> {
             motion_cache: &self.workspace.motion_cache,
             motion_previews: &self.workspace.motion_previews,
         };
-        let Some(front) = read.stack_target(
+        let Some(stacked) = read.stack_target(
             state,
             range,
             conflict,
@@ -157,19 +177,100 @@ impl StepWorkspace<'_> {
         if !conflict.matches_platoon(&scratch.owners, cells) {
             return Ok(None);
         }
-        reserve(&mut scratch.claims, front.raw_interval_capacity())?;
-        crate::kernel::conflict::derive_downstream_claims_from_plan(
-            &source.edges,
-            lengths,
-            front.plan,
-            &mut scratch.claims,
-        )
-        .map_err(|_| StepError::ConflictInvariantViolation)?;
-        Ok(Some(front.target()))
+        reserve(&mut scratch.claims, stacked.plan.raw_interval_capacity())?;
+        read.derive_reservation_downstream_claims_from_plan(stacked.plan, &mut scratch.claims)
+            .map_err(|_| StepError::ConflictInvariantViolation)?;
+        Ok(Some(stacked))
+    }
+
+    /// 换道保护是否会妨碍已获准的车辆清空冲突段，包括本拍刚授予的预约（联合设计 §6.6）。
+    pub(in crate::kernel) fn handoff_blocks_clearance(
+        &self,
+        changer: VehicleHandle,
+        protections: &[HandoffProtection],
+    ) -> Result<bool, StepError> {
+        let read = self.read_view();
+        let conflict = self.conflict_read();
+        let committed = conflict
+            .committed_reservations()
+            .iter()
+            .map(|held| (held.owner(), held.passage_range(), held.downstream_target()));
+        let staged = self.workspace.conflict_grants.iter().filter_map(|grant| {
+            let (range, target) = grant.reservation?;
+            Some((grant.vehicle, range, target))
+        });
+        for (owner, range, endpoint) in committed.chain(staged) {
+            if read.any_required_front(owner, range, endpoint, |vehicle, required| {
+                vehicle.handle != changer
+                    && read
+                        .protection_inside_gap(vehicle, required, protections)
+                        .unwrap_or(true)
+            })? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
 impl StepReadView<'_> {
+    /// 对预约持有者及其授权终点以内、尚未到达所需位置的每辆前车求 `test`（联合设计 §6.11）。
+    ///
+    /// 所需位置以各车自身的路线表示。
+    fn any_required_front(
+        self,
+        owner: VehicleHandle,
+        range: ConflictPassageRange,
+        endpoint: DownstreamRoutePoint,
+        test: impl Fn(VehicleState, DownstreamRoutePoint) -> bool,
+    ) -> Result<bool, StepError> {
+        let invariant = StepError::ConflictInvariantViolation;
+        let traffic = self.binding.revision.traffic();
+        let mut state = self.vehicle_state(owner).ok_or(invariant)?;
+        let [_, single] = self
+            .reservation_clearance(range, state.length_mm)
+            .map_err(|_| invariant)?;
+        // 以下里程都从持有者的车头算起。
+        let end = signed_distance(self, state, endpoint).ok_or(invariant)?;
+        let mut required = signed_distance(self, state, single).ok_or(invariant)?;
+        let mut front = 0;
+        loop {
+            if let Ok(ahead) = u32::try_from(required - front) {
+                let local = crate::kernel::conflict::downstream_claim_target(
+                    &self.compiled_route(state.route).ok_or(invariant)?.edges,
+                    traffic.lane_lengths_millimetres(),
+                    DownstreamRoutePoint::new(state.route_edge_index, state.progress_mm, 0)
+                        .ok_or(invariant)?,
+                    ahead,
+                )
+                .map_err(|_| invariant)?;
+                if test(state, local) {
+                    return Ok(true);
+                }
+            }
+            let Ok(window) = u32::try_from(end - front) else {
+                return Ok(false);
+            };
+            let Some(contact) = (single != endpoint)
+                .then(|| leader_within(self, state, window))
+                .flatten()
+            else {
+                return Ok(false);
+            };
+            let gap_mm = traffic
+                .relations()
+                .vehicle_profile(state.profile)
+                .ok_or(invariant)?
+                .min_gap_mm();
+            state = self.vehicle_state(contact.vehicle).ok_or(invariant)?;
+            front += contact.gap_mm + i64::from(state.length_mm);
+            required += i64::from(gap_mm) + i64::from(state.length_mm);
+            if front > end {
+                return Ok(false);
+            }
+        }
+    }
+
     /// 沿直接前车逐车累加车长和后随间距，按当前阶段可见的授予确定每个成员的通行段。
     fn stack_target(
         self,
@@ -179,7 +280,7 @@ impl StepReadView<'_> {
         staged: super::StagedPassages<'_>,
         bounds: impl Fn(VehicleState, u32, DownstreamRoutePoint) -> Result<(), DownstreamEvalError>,
         mut visit: impl FnMut(VehicleHandle) -> Result<(), StepError>,
-    ) -> Result<Option<crate::kernel::world::ReservationDownstreamClaimPlan>, StepError> {
+    ) -> Result<Option<StackedStorage>, StepError> {
         let read = self;
         let member_range_for = |car| {
             conflict
@@ -192,10 +293,10 @@ impl StepReadView<'_> {
         let gate = range.admission_gate_hop();
         let occurrences = covered(source, gate).ok_or(invariant)?;
         let lengths = read.binding.revision.traffic().lane_lengths_millimetres();
-        let Some(mut front) = storage_plan(read, range, state.length_mm)? else {
+        let Some(single) = storage_plan(read, range, state)? else {
             return Ok(None);
         };
-        let mut target = front.target();
+        let mut target = single.target();
         let mut member_range = range;
         let first = occurrences.first().ok_or(invariant)?;
         let owners = conflict.zone_owner_count(first.zone);
@@ -254,17 +355,33 @@ impl StepReadView<'_> {
                         previous = read.vehicle_state(contact.vehicle).ok_or(invariant)?;
                     }
                 }
-                let next = source.gate_hops.partition_point(|hop| *hop <= gate);
-                let Ok(plan) = front.plan.with_authorized_target(
-                    &source.edges,
-                    lengths,
-                    source.gate_hops.get(next).copied(),
-                    target,
-                ) else {
+                let Ok(plan) = read.extend_downstream_claim_plan(single, gate, target) else {
                     return Ok(None);
                 };
-                front.plan = plan;
-                return Ok(Some(front));
+                // 链首的间距和此后的路线可以与候选不同，它的间距段须由候选的声明覆盖。其余各车
+                // 所需位置之后的间距都止于授权终点之前，上文已证明这一段路线相同。
+                let mut covered = true;
+                read.compiled_route(state.route)
+                    .ok_or(invariant)?
+                    .visit_gap_span(
+                        read.binding.revision.traffic(),
+                        local,
+                        profile.min_gap_mm(),
+                        |span| {
+                            let mut held = false;
+                            covered &= read
+                                .visit_downstream_claims(plan, |claim| {
+                                    held |= claim.covers(plan.gap_mm(), span);
+                                })
+                                .is_ok()
+                                && held;
+                        },
+                    );
+                return Ok(covered.then_some(StackedStorage {
+                    plan,
+                    head: state,
+                    required: local,
+                }));
             }
             let Some(contact) = leader.filter(|contact| {
                 conflict.holds_ordinary_occurrences(contact.vehicle, occurrences)
@@ -336,35 +453,23 @@ impl StepReadView<'_> {
                 |state, gate, target| self.committed_downstream_bounds_allow(state, gate, target),
                 |_| Ok(()),
             )?
+            .map(|stacked| stacked.plan)
         } else {
-            storage_plan(self, range, state.length_mm)?
+            storage_plan(self, range, state)?
         };
         let Some(plan) = plan else {
             // 车队缺少叠放空间是已知阻塞。普通来向这里只核验相交的物理预约。
             return Ok(occupied);
         };
         let occurrences = covered(route, hop).ok_or(invariant)?;
-        let gap = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .ok_or(invariant)?
-            .min_gap_mm();
         let mut blocked = false;
-        crate::kernel::conflict::visit_downstream_intervals(
-            &route.edges,
-            self.binding.revision.traffic().lane_lengths_millimetres(),
-            plan.plan,
-            |interval| {
-                blocked = blocked
-                    || conflict.downstream_conflicts_except(interval, gap, |car| {
-                        car == state.handle
-                            || (occupied && conflict.holds_ordinary_occurrences(car, occurrences))
-                    });
-            },
-        )
+        self.visit_downstream_claims(plan, |interval| {
+            blocked = blocked
+                || conflict.downstream_conflicts_except(interval, plan.gap_mm(), |car| {
+                    car == state.handle
+                        || (occupied && conflict.holds_ordinary_occurrences(car, occurrences))
+                });
+        })
         .map_err(|_| invariant)?;
         Ok(blocked)
     }
@@ -554,9 +659,9 @@ type TruncationPriority = (bool, core::cmp::Reverse<i32>, bool, u64);
 fn storage_plan(
     read: StepReadView<'_>,
     range: ConflictPassageRange,
-    length: u32,
-) -> Result<Option<crate::kernel::world::ReservationDownstreamClaimPlan>, StepError> {
-    match read.reservation_downstream_claim_plan(range, length) {
+    state: VehicleState,
+) -> Result<Option<ReservationDownstreamClaimPlan>, StepError> {
+    match read.reservation_downstream_claim_plan(range, state) {
         Ok(plan) => Ok(Some(plan)),
         Err(ConflictAcquireError::NoGrant(_)) => Ok(None),
         Err(_) => Err(StepError::ConflictInvariantViolation),
@@ -570,9 +675,17 @@ fn leader_has_storage(
     contact: LeaderContact,
     gap: u32,
 ) -> bool {
-    let Some(compiled) = read.compiled_route(state.route) else {
-        return false;
-    };
+    signed_distance(read, state, target)
+        .is_some_and(|required| contact.gap_mm >= required + i64::from(gap))
+}
+
+/// 车头沿自身路线到 `target` 的毫米数，已经越过时为负。
+fn signed_distance(
+    read: StepReadView<'_>,
+    state: VehicleState,
+    target: DownstreamRoutePoint,
+) -> Option<i64> {
+    let compiled = read.compiled_route(state.route)?;
     let current = (state.route_edge_index, state.progress_mm);
     let endpoint = (target.route_edge_index(), target.progress_mm());
     let (start, end) = if current <= endpoint {
@@ -589,12 +702,11 @@ fn leader_has_storage(
         end.0 as usize,
         end.1,
     ) else {
-        return false;
+        return None;
     };
-    let required = if current <= endpoint {
+    Some(if current <= endpoint {
         i64::from(mm)
     } else {
         -i64::from(mm)
-    };
-    contact.gap_mm >= required + i64::from(gap)
+    })
 }

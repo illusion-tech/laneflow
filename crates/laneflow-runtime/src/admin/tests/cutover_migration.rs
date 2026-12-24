@@ -1298,6 +1298,7 @@ fn compile_conflict_cutover_test_pair(
     SemanticDiffOriginBinding,
 ) {
     compile_conflict_modules(
+        "runtime-live-conflict-cutover.lfre",
         conflict_cutover_test_module(false, false, false, false),
         conflict_cutover_test_module(
             target_insert_preceding_passage,
@@ -1308,7 +1309,8 @@ fn compile_conflict_cutover_test_pair(
     )
 }
 
-fn compile_conflict_modules(
+pub(crate) fn compile_conflict_modules(
+    document: &str,
     base_module: lfre::RoadEditingSourceModule,
     target_module: lfre::RoadEditingSourceModule,
 ) -> (
@@ -1322,12 +1324,8 @@ fn compile_conflict_modules(
         let source = lfre::RoadEditingSourceWriter::new(&limits)
             .write(module)
             .expect("Road Editing source");
-        let input = lfre::RoadEditingModuleInput::try_new(
-            "runtime-live-conflict-cutover.lfre",
-            source.as_bytes(),
-            None,
-        )
-        .expect("Road Editing module input");
+        let input = lfre::RoadEditingModuleInput::try_new(document, source.as_bytes(), None)
+            .expect("Road Editing module input");
         let mut unit = CompilationUnitBuilder::new(limits);
         unit.add_road_editing_module(input)
             .expect("Road Editing admission");

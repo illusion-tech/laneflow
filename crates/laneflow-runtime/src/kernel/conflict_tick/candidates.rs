@@ -915,13 +915,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         )
         .map_err(|_| ConflictAcquireError::ScratchAllocFailed)?;
         // 共用领域段：F4 后的区间填充与分发任务同一实现。
-        view.fill_downstream_claims(
-            plan.route(),
-            plan.plan,
-            &mut self.workspace.conflict_downstream_work,
-            plan.raw_interval_capacity(),
-        )
-        .map_err(|_| ConflictAcquireError::InvalidBundle)?;
+        view.fill_downstream_claims(plan, &mut self.workspace.conflict_downstream_work)
+            .map_err(|_| ConflictAcquireError::InvalidBundle)?;
         Ok(plan.target())
     }
 }

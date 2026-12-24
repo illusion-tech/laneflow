@@ -487,13 +487,9 @@ pub(crate) fn install_conflict_reservation(
         0,
     )
     .expect("front position");
-    let length_mm = world
-        .state
-        .vehicle_state(vehicle)
-        .expect("vehicle")
-        .length_mm;
+    let state = world.state.vehicle_state(vehicle).expect("vehicle");
     let tail_um = i128::try_from(front_um).expect("front fits i128")
-        - i128::from(length_mm) * i128::from(MICROMETRES_PER_MILLIMETRE);
+        - i128::from(state.length_mm) * i128::from(MICROMETRES_PER_MILLIMETRE);
     let mut cells = Vec::new();
     let range_end = gate_range.start + gate_range.len;
     for index in gate_range.start..range_end {
@@ -537,7 +533,7 @@ pub(crate) fn install_conflict_reservation(
     let mut downstream = Vec::new();
     let downstream_target = world
         .state
-        .derive_reservation_downstream_claims(passage_range, length_mm, &mut downstream)
+        .derive_reservation_downstream_claims(passage_range, state, &mut downstream)
         .expect("derive downstream physical union");
     assert!(!downstream.is_empty());
     let follower_min_gap_mm = world

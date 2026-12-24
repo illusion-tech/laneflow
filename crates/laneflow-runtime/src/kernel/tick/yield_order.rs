@@ -6,7 +6,7 @@ use super::{
 };
 use crate::kernel::conflict::{
     ApproachEstimate, ConflictAcquireError, ConflictGapOutcome, ConflictLagReference,
-    DownstreamInterval, check_gap, derive_downstream_claims_from_plan, intervals_conflict,
+    DownstreamInterval, check_gap, intervals_conflict,
 };
 use crate::kernel::occupancy::LeaderQueryHorizon;
 use crate::kernel::state::{ApproachNote, ContenderRank, ZoneContender};
@@ -262,7 +262,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         ) else {
             return AdmissionPreview::Unprovable;
         };
-        let plan = match self.reservation_downstream_claim_plan(passage, state.length_mm) {
+        let plan = match self.reservation_downstream_claim_plan(passage, *state) {
             Ok(plan) => plan,
             Err(ConflictAcquireError::NoGrant(_)) => return stop,
             Err(_) => return AdmissionPreview::Unprovable,
@@ -297,13 +297,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         {
             return AdmissionPreview::Alloc;
         }
-        if derive_downstream_claims_from_plan(
-            &compiled.edges,
-            self.binding.revision.traffic().lane_lengths_millimetres(),
-            plan.plan,
-            &mut claims,
-        )
-        .is_err()
+        if self
+            .derive_reservation_downstream_claims_from_plan(plan, &mut claims)
+            .is_err()
         {
             return AdmissionPreview::Unprovable;
         }
@@ -597,7 +593,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         ) else {
             return Err(AdmissionPreview::Unprovable);
         };
-        let plan = match self.reservation_downstream_claim_plan(passage, state.length_mm) {
+        let plan = match self.reservation_downstream_claim_plan(passage, *state) {
             Ok(plan) => plan,
             Err(ConflictAcquireError::NoGrant(_)) => return Ok(ClaimRead::NoGrant),
             Err(_) => return Err(AdmissionPreview::Unprovable),
@@ -609,13 +605,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         {
             return Err(AdmissionPreview::Alloc);
         }
-        if derive_downstream_claims_from_plan(
-            &compiled.edges,
-            self.binding.revision.traffic().lane_lengths_millimetres(),
-            plan.plan,
-            &mut claims,
-        )
-        .is_err()
+        if self
+            .derive_reservation_downstream_claims_from_plan(plan, &mut claims)
+            .is_err()
         {
             return Err(AdmissionPreview::Unprovable);
         }

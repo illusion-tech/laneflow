@@ -542,7 +542,7 @@ pub(crate) fn migrate_conflict_state(
         let source_downstream_plan = source
             .reservation_downstream_claim_plan_to(
                 source_range,
-                source_state.length_mm,
+                source_state,
                 source_reservation.downstream_target(),
             )
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
@@ -567,13 +567,7 @@ pub(crate) fn migrate_conflict_state(
             {
                 return Err(CutoverError::ConflictRevalidationFailed);
             }
-            let interval = crate::DownstreamInterval::new(
-                target_edge,
-                claim.interval.start_mm(),
-                claim.interval.end_mm(),
-            )
-            .ok_or(CutoverError::ConflictRevalidationFailed)?;
-            mapped_source.push(interval);
+            mapped_source.push(claim.interval.on_edge(target_edge));
         }
         mapped_source.sort_unstable();
         if mapped_source.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -582,7 +576,7 @@ pub(crate) fn migrate_conflict_state(
         let target_downstream_plan = target
             .reservation_downstream_claim_plan_to(
                 target_range,
-                target_state.length_mm,
+                target_state,
                 source_reservation.downstream_target(),
             )
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
@@ -592,6 +586,7 @@ pub(crate) fn migrate_conflict_state(
             target_compiled,
             target_range,
             target_downstream_plan.target(),
+            target_state.profile,
         ) {
             return Err(CutoverError::ConflictRevalidationFailed);
         }
@@ -969,7 +964,7 @@ pub(crate) fn project_expected_conflict(
         let downstream_plan = target
             .reservation_downstream_claim_plan_to(
                 target_range,
-                target_state.length_mm,
+                target_state,
                 source_reservation.downstream_target(),
             )
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
@@ -979,6 +974,7 @@ pub(crate) fn project_expected_conflict(
             target_compiled,
             target_range,
             downstream_plan.target(),
+            target_state.profile,
         ) {
             return Err(CutoverError::ConflictRevalidationFailed);
         }

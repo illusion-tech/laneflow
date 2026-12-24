@@ -12,14 +12,15 @@ mod write;
 
 use self::state::ConflictCellWorkspace;
 
-pub(super) use self::downstream::visit_downstream_intervals;
+#[cfg(test)]
+pub(crate) use self::downstream::derive_downstream_claims_from_plan;
 pub(crate) use self::downstream::{
-    DownstreamClaimPlan, derive_downstream_claims_from_plan, downstream_claim_plan,
-    downstream_claim_target,
+    DownstreamClaimPlan, downstream_claim_plan, downstream_claim_target, visit_gap_span,
 };
 pub use self::downstream::{DownstreamInterval, DownstreamRoutePoint};
 #[cfg(test)]
 pub(crate) use self::downstream::{derive_downstream_claims, prove_downstream_clearance};
+pub(super) use self::downstream::{merge_downstream_intervals, visit_downstream_intervals};
 pub use self::model::{
     ApproachEstimate, ConflictEligibilityState, ConflictGapOutcome, ConflictLagReference,
     ConflictPassageAddress, ConflictPassageLocator, ConflictPassageOccurrenceLocator,
@@ -390,9 +391,9 @@ pub(crate) fn intervals_conflict(
         return true;
     }
     if left.end_mm <= right.start_mm {
-        right.start_mm - left.end_mm < left_min_gap
+        right.start_mm - left.end_mm < left.gap_after(left_min_gap)
     } else {
-        left.start_mm - right.end_mm < right_min_gap
+        left.start_mm - right.end_mm < right.gap_after(right_min_gap)
     }
 }
 

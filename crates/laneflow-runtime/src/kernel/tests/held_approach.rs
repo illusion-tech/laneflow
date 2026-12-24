@@ -125,50 +125,31 @@ fn network(layout: Layout) -> Arc<SharedNetworkRevision> {
     )
 }
 
+/// 场景用路网。全部路段画在同一条直线上：冲突只由声明决定，几何只需首尾相接。
+struct Network {
+    /// 路口外的道路及其起止位置（米）。
+    roads: Vec<(&'static str, f64, f64)>,
+    /// 不经过路口、首尾直接相连的道路。
+    links: Vec<(&'static str, &'static str)>,
+    /// 路口内的路段及其起止位置（米）。
+    turns: Vec<(&'static str, f64, f64)>,
+    paths: Vec<Path>,
+    streams: Vec<Stream>,
+    /// 提前间隙与滞后间隙（毫秒）。
+    gap_ms: (u64, u64),
+    /// 各车型的最小间距（米），其余参数相同。
+    min_gaps_m: Vec<f64>,
+    /// 停车设施各入口所在的道路及里程（米）。
+    parking: Vec<(&'static str, f64)>,
+}
+
 fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
-    let limits = CompileProfile::single_network_10k_stable_entities();
-    let header = lfre::RoadEditingModuleHeader::try_new(
-        NAMESPACE,
-        "held-approach.lfre",
-        Vec::new(),
-        lfre::RoadEditingProvenance::direct("held approach fixture").unwrap(),
-    )
-    .unwrap();
-    let mut module = lfre::RoadEditingSourceModuleBuilder::new(
-        header,
-        GeometryAccuracyProfile::Balanced5Cm,
-        GeometryDirectionProfile::Balanced2Deg,
-        &limits,
-    )
-    .unwrap();
-    let mut declare = |declaration| {
-        module.add_declaration(declaration).unwrap();
-    };
-    use lfre::RoadEditingDeclaration as D;
-    let edge = |key: &str| lfre::LaneEdgeReference::local(key).unwrap();
-    let scoped = |owners: &[&str]| {
-        owners
-            .iter()
-            .map(|key| (*key).to_owned())
-            .collect::<Vec<_>>()
-    };
-    let junction = lfre::JunctionReference::local(JUNCTION).unwrap();
     let pocket = f64::from(layout.pocket_mm()) / 1_000.0;
     let inside = pocket > 0.0;
     // 左转在路口内的终点。东侧直行与它同处驶出。
     let turned = if inside { pocket + 8.0 } else { 20.0 };
 
-    // 全部路段画在同一条直线上：冲突只由声明决定，几何只需首尾相接。
     let stop = f64::from(STOP_MM) / 1_000.0;
-    let line = |start: f64, end: f64| {
-        lfre::RoadEditingCurveProgram::try_new(
-            lfre::RoadEditingPoint3::try_new(start, 0.0, 0.0).unwrap(),
-            vec![lfre::RoadEditingCurveSegment::line(
-                lfre::RoadEditingPoint3::try_new(end, 0.0, 0.0).unwrap(),
-            )],
-        )
-        .unwrap()
-    };
     let short = layout == Layout::ShortGap;
     let queue = short || layout == Layout::ExitQueue;
     let mut roads = vec![
@@ -351,6 +332,65 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
             &[],
         ));
     }
+    compile_module(module(Network {
+        roads,
+        links: Vec::new(),
+        turns,
+        paths,
+        streams,
+        gap_ms: if short { (1_000, 0) } else { (8_000, 500) },
+        min_gaps_m: vec![2.0],
+        parking: Vec::new(),
+    }))
+}
+
+fn module(network: Network) -> lfre::RoadEditingSourceModule {
+    let Network {
+        roads,
+        links,
+        turns,
+        paths,
+        streams,
+        gap_ms,
+        min_gaps_m,
+        parking,
+    } = network;
+    let limits = CompileProfile::single_network_10k_stable_entities();
+    let header = lfre::RoadEditingModuleHeader::try_new(
+        NAMESPACE,
+        "held-approach.lfre",
+        Vec::new(),
+        lfre::RoadEditingProvenance::direct("held approach fixture").unwrap(),
+    )
+    .unwrap();
+    let mut module = lfre::RoadEditingSourceModuleBuilder::new(
+        header,
+        GeometryAccuracyProfile::Balanced5Cm,
+        GeometryDirectionProfile::Balanced2Deg,
+        &limits,
+    )
+    .unwrap();
+    let mut declare = |declaration| {
+        module.add_declaration(declaration).unwrap();
+    };
+    use lfre::RoadEditingDeclaration as D;
+    let edge = |key: &str| lfre::LaneEdgeReference::local(key).unwrap();
+    let scoped = |owners: &[&str]| {
+        owners
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let junction = lfre::JunctionReference::local(JUNCTION).unwrap();
+    let line = |start: f64, end: f64| {
+        lfre::RoadEditingCurveProgram::try_new(
+            lfre::RoadEditingPoint3::try_new(start, 0.0, 0.0).unwrap(),
+            vec![lfre::RoadEditingCurveSegment::line(
+                lfre::RoadEditingPoint3::try_new(end, 0.0, 0.0).unwrap(),
+            )],
+        )
+        .unwrap()
+    };
     let mut zones: Vec<&str> = streams.iter().map(|stream| stream.zone).collect();
     zones.sort_unstable();
     zones.dedup();
@@ -358,34 +398,39 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
     declare(D::CanonicalFrame(
         lfre::CanonicalFrameInput::try_new("frame-main").unwrap(),
     ));
-    declare(D::SignalGroup(
-        lfre::SignalGroupInput::try_new("red-group").unwrap(),
-    ));
     let red_group = lfre::SignalGroupReference::local("red-group").unwrap();
-    declare(D::SignalController(
-        lfre::SignalControllerInput::try_new(
-            "red-controller",
-            0,
-            vec![red_group.clone()],
-            vec![
-                lfre::SignalPhaseReference::owner_scoped(scoped(&["red-controller"]), "red")
+    if paths.iter().any(|path| path.red) {
+        declare(D::SignalGroup(
+            lfre::SignalGroupInput::try_new("red-group").unwrap(),
+        ));
+        declare(D::SignalController(
+            lfre::SignalControllerInput::try_new(
+                "red-controller",
+                0,
+                vec![red_group.clone()],
+                vec![
+                    lfre::SignalPhaseReference::owner_scoped(scoped(&["red-controller"]), "red")
+                        .unwrap(),
+                ],
+            )
+            .unwrap(),
+        ));
+        declare(D::SignalPhase(
+            lfre::SignalPhaseInput::try_new(
+                "red",
+                1_000,
+                vec![
+                    lfre::RoadEditingSignalPhaseState::try_new(
+                        red_group.clone(),
+                        SignalAspect::Red,
+                    )
                     .unwrap(),
-            ],
-        )
-        .unwrap(),
-    ));
-    declare(D::SignalPhase(
-        lfre::SignalPhaseInput::try_new(
-            "red",
-            1_000,
-            vec![
-                lfre::RoadEditingSignalPhaseState::try_new(red_group.clone(), SignalAspect::Red)
-                    .unwrap(),
-            ],
-            lfre::SignalControllerReference::local("red-controller").unwrap(),
-        )
-        .unwrap(),
-    ));
+                ],
+                lfre::SignalControllerReference::local("red-controller").unwrap(),
+            )
+            .unwrap(),
+        ));
+    }
     for (key, start, end) in &turns {
         declare(D::LaneEdge(
             lfre::LaneEdgeInput::try_new(*key, end - start, Vec::new(), Some(line(*start, *end)))
@@ -395,7 +440,11 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
     declare(D::Junction(
         lfre::JunctionInput::try_new(
             JUNCTION,
-            roads.iter().map(|(key, ..)| edge(key)).collect(),
+            roads
+                .iter()
+                .filter(|(key, ..)| paths.iter().any(|path| path.edges.contains(key)))
+                .map(|(key, ..)| edge(key))
+                .collect(),
             turns.iter().map(|(key, ..)| edge(key)).collect(),
         )
         .unwrap(),
@@ -497,15 +546,35 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
     declare(D::ParticipantClass(
         lfre::ParticipantClassInput::try_new("road-user").unwrap(),
     ));
-    declare(D::VehicleProfile(
-        lfre::VehicleProfileInput::try_new(
-            "car",
-            class,
-            lfre::IidmVehicleProfileInput::try_new(4.5, 13.0, 2.0, 1.5, 1.5, 2.0, 4.0).unwrap(),
-            laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-        )
-        .unwrap(),
-    ));
+    for (index, min_gap_m) in min_gaps_m.into_iter().enumerate() {
+        declare(D::VehicleProfile(
+            lfre::VehicleProfileInput::try_new(
+                if index == 0 {
+                    "car".to_owned()
+                } else {
+                    format!("car-{index}")
+                },
+                class.clone(),
+                lfre::IidmVehicleProfileInput::try_new(4.5, 13.0, min_gap_m, 1.5, 1.5, 2.0, 4.0)
+                    .unwrap(),
+                laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+            )
+            .unwrap(),
+        ));
+    }
+    if !parking.is_empty() {
+        let anchors: Vec<_> = parking
+            .iter()
+            .map(|(road, station_m)| {
+                lfre::ParkingLaneAnchor::try_new(edge(road), *station_m).unwrap()
+            })
+            .collect();
+        declare(D::ParkingFacility(
+            lfre::ParkingFacilityInput::try_new("parking")
+                .unwrap()
+                .with_virtual_capacity(4, anchors.clone(), anchors),
+        ));
+    }
     declare(D::RightOfWayPolicySet(
         lfre::RightOfWayPolicySetInput::try_new(
             "held-policy",
@@ -515,12 +584,8 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
                 .unwrap(),
             vec![],
             vec![
-                if short {
-                    lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", 1_000, 0, 0)
-                } else {
-                    lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", 8_000, 500, 0)
-                }
-                .unwrap(),
+                lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", gap_ms.0, gap_ms.1, 0)
+                    .unwrap(),
             ],
             streams
                 .iter()
@@ -547,7 +612,12 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
         .unwrap(),
     ));
     for (key, start, end) in roads {
-        add_road(&mut module, key, end - start, line(start, end));
+        let next = links
+            .iter()
+            .filter(|(from, _)| *from == key)
+            .map(|(_, to)| lfre::LaneEdgeReference::local(*to).unwrap())
+            .collect();
+        add_road(&mut module, key, end - start, next, line(start, end));
     }
     for (index, zone) in zones.iter().enumerate() {
         let shift = 20.0 * index as f64;
@@ -567,8 +637,13 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
             )
             .unwrap();
     }
+    module.finish().unwrap()
+}
+
+fn compile_module(module: lfre::RoadEditingSourceModule) -> Arc<SharedNetworkRevision> {
+    let limits = CompileProfile::single_network_10k_stable_entities();
     let source = lfre::RoadEditingSourceWriter::new(&limits)
-        .write(module.finish().unwrap())
+        .write(module)
         .unwrap();
     build(source.as_bytes(), limits)
 }
@@ -577,6 +652,7 @@ fn add_road(
     module: &mut lfre::RoadEditingSourceModuleBuilder<'_>,
     key: &str,
     length_m: f64,
+    next: Vec<lfre::LaneEdgeReference>,
     geometry: lfre::RoadEditingCurveProgram,
 ) {
     use lfre::RoadEditingDeclaration as D;
@@ -632,7 +708,7 @@ fn add_road(
         ))
         .unwrap()
         .add_declaration(D::LaneEdge(
-            lfre::LaneEdgeInput::try_new(key, length_m, Vec::new(), None).unwrap(),
+            lfre::LaneEdgeInput::try_new(key, length_m, next, None).unwrap(),
         ))
         .unwrap();
 }
@@ -681,9 +757,9 @@ fn build(source: &[u8], limits: CompileProfile) -> Arc<SharedNetworkRevision> {
 /// 一辆车：路线、车头里程和速度。
 type Car = (&'static str, u32, u32);
 
-struct Scene {
+struct Scene<L = Layout> {
     world: TrafficWorld,
-    layout: Layout,
+    layout: L,
     cars: Vec<Placed>,
 }
 
@@ -721,7 +797,31 @@ impl Scene {
     }
 
     fn with_workers(layout: Layout, delta_ms: u64, workers: u32, cars: &[Car]) -> Self {
-        let revision = network(layout);
+        let mut scene = Scene::install(network(layout), layout, delta_ms, workers);
+        for car in cars {
+            let (input, stations) = scene.input(*car);
+            let vehicle = scene
+                .world
+                .state
+                .place_existing_active_vehicle(input)
+                .unwrap();
+            scene.cars.push(Placed { vehicle, stations });
+        }
+        scene
+    }
+
+    fn input(&mut self, (route, front_mm, speed): Car) -> (VehicleSpawnInput, Vec<u32>) {
+        self.input_on(&route_edges(self.layout, route), 0, front_mm, speed)
+    }
+}
+
+impl<L> Scene<L> {
+    fn install(
+        revision: Arc<SharedNetworkRevision>,
+        layout: L,
+        delta_ms: u64,
+        workers: u32,
+    ) -> Self {
         let origin = *revision.canonical_origin();
         let policy = RightOfWayPolicySetId::from_untyped(
             derive_canonical_stable_id_v1(
@@ -748,27 +848,23 @@ impl Scene {
             policy_selection: WorldPolicySelection::Pinned(PolicyPin { policy }),
         })
         .unwrap();
-        let mut scene = Self {
+        Self {
             world,
             layout,
             cars: Vec::new(),
-        };
-        for car in cars {
-            let (input, stations) = scene.input(*car);
-            let vehicle = scene
-                .world
-                .state
-                .place_existing_active_vehicle(input)
-                .unwrap();
-            scene.cars.push(Placed { vehicle, stations });
         }
-        scene
     }
 
-    fn input(&mut self, (route, front_mm, speed): Car) -> (VehicleSpawnInput, Vec<u32>) {
+    fn input_on(
+        &mut self,
+        route: &[&str],
+        profile: u32,
+        front_mm: u32,
+        speed: u32,
+    ) -> (VehicleSpawnInput, Vec<u32>) {
         let identity = self.world.revision();
-        let edges: Vec<_> = route_edges(self.layout, route)
-            .into_iter()
+        let edges: Vec<_> = route
+            .iter()
             .map(|key| {
                 let stable =
                     derive_canonical_stable_id_v1(EntityKind::LaneEdge, NAMESPACE, key).unwrap();
@@ -790,7 +886,7 @@ impl Scene {
             .register_route(RouteRegisterInput::new(edges))
             .unwrap();
         let input = VehicleSpawnInput::new(
-            VehicleProfileOrdinal::from_raw(0),
+            VehicleProfileOrdinal::from_raw(profile),
             handle,
             edge as u32,
             front_mm - stations[edge],
@@ -1672,3 +1768,6 @@ mod admission {
         assert!(scene.held(4));
     }
 }
+
+#[path = "cross_edge_gap.rs"]
+mod cross_edge_gap;
