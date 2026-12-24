@@ -285,8 +285,19 @@ impl Piece {
         if self.distance_squared.at(self.start) >= target {
             return Some(leader.mileage(self.start));
         }
-        let [_, root] = self.distance_squared.roots(target)?;
-        (root > self.start && root <= self.end).then(|| leader.mileage(root))
+        self.rises_to(target).map(|reached| leader.mileage(reached))
+    }
+
+    /// 片首的距离平方小于 `target` 时，片内达到它的参数。
+    ///
+    /// 距离平方是凸函数，因此只看片末即可判断，并且只达到一次。根可能因舍入落在片外或求不出，
+    /// 此时取片内最近的一处。
+    fn rises_to(&self, target: f64) -> Option<f64> {
+        if self.distance_squared.at(self.end) < target {
+            return None;
+        }
+        let root = self.distance_squared.roots(target);
+        Some(root.map_or(self.end, |[_, root]| root.clamp(self.start, self.end)))
     }
 
     /// 本片末端的距离是否不小于 `threshold` 米。
@@ -300,14 +311,24 @@ impl Piece {
     /// 片内最后一次由小于 `threshold` 米变为不小于它的前车里程；整片都不小于它时为 `None`。
     pub(super) fn last_reaching(&self, leader: &Segment, threshold: f64) -> Option<f64> {
         let target = threshold * threshold;
+        if self.distance_squared.at(self.start) < target {
+            return self.rises_to(target).map(|reached| leader.mileage(reached));
+        }
         let [first, second] = self.distance_squared.roots(target)?;
         (first < second && second > self.start && first < self.end)
             .then(|| leader.mileage(second.min(self.end)))
     }
 }
 
-/// 比较距离下界时留出的余量，盖过线段长度与平方根的舍入误差。
+/// 按上界筛选线段时留出的余量，盖过线段长度、平方根与二次式的舍入误差。
+///
+/// 余量只会多留线段，不改变最近点；没有余量时，与最近一段等距的线段可能因舍入被排除。
 const BOUND_SLACK: f64 = 1e-6;
+
+/// 加上余量的上界；距离与距离平方都适用。
+fn with_slack(upper: f64) -> f64 {
+    upper + BOUND_SLACK * (1.0 + upper)
+}
 
 /// 依次给出前车线段 `leader` 上的各片，按里程升序且首尾相接。
 ///
@@ -330,25 +351,25 @@ pub(super) fn for_each_piece<B>(
     let half_length = dot(along, along).sqrt() * 0.5;
     for segment in follower {
         // 前车线段中点到本段的距离减去半长，不大于 `Candidate::lower`；已超过上界的不必细算。
-        let reach = (upper + half_length + segment.length_meters) * (1.0 + BOUND_SLACK);
+        let reach = with_slack(upper + half_length + segment.length_meters);
         let offset = sub(middle, segment.from);
-        if dot(offset, offset) > (reach + BOUND_SLACK) * (reach + BOUND_SLACK) {
+        if dot(offset, offset) > reach * reach {
             continue;
         }
         let (candidate, candidate_upper) = Candidate::new(leader, segment);
         upper = upper.min(candidate_upper);
-        if candidate.lower > upper {
+        if candidate.lower > with_slack(upper) {
             continue;
         }
         if candidates.len() == candidates.capacity() {
-            candidates.retain(|candidate| candidate.lower <= upper);
+            candidates.retain(|candidate| candidate.lower <= with_slack(upper));
             if candidates.len() == candidates.capacity() {
                 return Err(Interruption::Shortage(Storage::Candidates));
             }
         }
         candidates.push(candidate)?;
     }
-    candidates.retain(|candidate| candidate.lower <= upper);
+    candidates.retain(|candidate| candidate.lower <= with_slack(upper));
 
     let mut from = 0.0_f64;
     while from < 1.0 {
@@ -367,7 +388,7 @@ pub(super) fn for_each_piece<B>(
             })
             .fold(f64::INFINITY, f64::min);
         for candidate in candidates.iter_mut() {
-            candidate.active = candidate.distance_squared.minimum(from, to) <= upper;
+            candidate.active = candidate.distance_squared.minimum(from, to) <= with_slack(upper);
         }
         let mut start = from;
         while start < to
@@ -437,4 +458,60 @@ fn nearest_at(candidates: &[Candidate], t: f64) -> Option<&Candidate> {
                 .total_cmp(&right.0)
                 .then_with(|| left.1.total_cmp(&right.1))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 片末恰好达到阈值时，求根的舍入不能让这一处漏掉。
+    #[test]
+    fn threshold_reached_at_the_end_of_a_piece_is_found() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut compared = 0;
+        for _ in 0..20_000 {
+            let mut vector = || [random() - 0.5, 0.0, random() - 0.5];
+            let (origin, slope) = (scaled(vector(), 6.0), scaled(vector(), 9.0));
+            let leader = Segment {
+                from: origin,
+                to: [0.0; 3],
+                start_mm: 0.0,
+                end_mm: 1_000.0,
+                length_meters: 1.0,
+                edge_index: 0,
+                last: true,
+            };
+            let start = random() * 0.5;
+            let piece = Piece {
+                start,
+                end: start + random() * 0.5,
+                distance_squared: Quadratic::squared_length(origin, slope),
+                nearest_origin: 0.0,
+                nearest_slope: 0.0,
+                follower_edge: 0,
+                at_follower_end: false,
+            };
+            let threshold = piece.distance_squared.at(piece.end).max(0.0).sqrt();
+            let target = threshold * threshold;
+            if piece.distance_squared.at(piece.start) >= target || !piece.ends_at_least(threshold) {
+                continue;
+            }
+            compared += 1;
+            let end_mm = piece.mileages(&leader).1;
+            for reached in [
+                piece.first_reaching(&leader, threshold),
+                piece.last_reaching(&leader, threshold),
+            ] {
+                let reached = reached.expect("片末已达到阈值");
+                assert!((reached - end_mm).abs() <= 1e-3 && reached <= end_mm);
+            }
+        }
+        assert!(compared > 1_000, "只比较了 {compared} 片");
+    }
 }

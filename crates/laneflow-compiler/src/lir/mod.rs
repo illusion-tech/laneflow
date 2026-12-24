@@ -222,7 +222,7 @@ pub(crate) struct LirUnitStorage {
     pub(crate) canonical_points: Frozen<LirCanonicalPoint3F32>,
     pub(crate) conflict_region_points: Frozen<LirCanonicalPoint2F32>,
     pub(crate) spatial_segments: Frozen<LirSpatialSegment>,
-    /// 分流邻接关系，由其余各表求出；不计入语义摘要与 LIR 记录数。
+    /// 分流邻接关系，由其余各表求出；计入 LIR 记录数，不计入语义摘要。
     pub(crate) diverging_branches: Frozen<LirDivergingBranch>,
     pub(crate) diverging_branch_edges: Frozen<LaneEdgeOrdinal>,
     pub(crate) access_rules: Frozen<LirAccessRule>,
@@ -258,24 +258,25 @@ impl DerefMut for LirUnit {
 }
 
 impl LirUnit {
-    /// 接收由已冻结各表求出的分流邻接关系，输出字节随之增加。
+    /// 接收由已冻结各表求出的分流邻接关系，记录数与输出字节随之增加。
     pub(crate) fn set_diverging_branches(
         &mut self,
         branches: crate::diverging_branch::DivergingBranches,
     ) {
-        let logical_bytes = |count: usize, record: u64| {
+        let total = |count: usize, record: u64| {
             u64::try_from(count).map_or(u64::MAX, |count| count.saturating_mul(record))
         };
+        self.lir_record_count = self
+            .lir_record_count
+            .saturating_add(total(branches.rows.len(), 1))
+            .saturating_add(total(branches.edges.len(), 1));
         self.output_bytes = self
             .output_bytes
-            .saturating_add(logical_bytes(
+            .saturating_add(total(
                 branches.rows.len(),
                 LIR_DIVERGING_BRANCH_LOGICAL_BYTES,
             ))
-            .saturating_add(logical_bytes(
-                branches.edges.len(),
-                LIR_TYPED_ORDINAL_LOGICAL_BYTES,
-            ));
+            .saturating_add(total(branches.edges.len(), LIR_TYPED_ORDINAL_LOGICAL_BYTES));
         self.controlled_live_bytes = self
             .controlled_live_bytes
             .saturating_add(branches.rows.granted_bytes())

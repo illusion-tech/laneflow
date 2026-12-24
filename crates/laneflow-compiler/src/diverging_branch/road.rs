@@ -144,6 +144,21 @@ impl<'a> Road<'a> {
         position.map_or(&[], |position| &chain[position..])
     }
 
+    /// 分支是否停在一段的中途：在机动内部，或者只有一条合法后继而且它不在路口内。
+    ///
+    /// 把一条边切成首尾相接的几条，只会增加这样的中途位置。
+    pub(super) fn stops_midway(&self, shared: LaneEdgeOrdinal, branch: &[BranchEdge]) -> bool {
+        if branch
+            .last()
+            .is_some_and(|last| self.is_internal(last.edge))
+        {
+            return true;
+        }
+        self.next_edge(shared, branch, None).is_some_and(|next| {
+            !self.is_internal(next) && self.next_edge(shared, branch, Some(next)).is_none()
+        })
+    }
+
     pub(super) fn length_mm(&self, edge: LaneEdgeOrdinal) -> u64 {
         u64::from(self.lir.lane_edges[edge.index()].length_mm)
     }

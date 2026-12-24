@@ -1,7 +1,9 @@
 //! 分流邻接关系的读回：格式层与共享静态路网各自拒绝不满足闭合条件的制品。
 
 use super::*;
-use crate::diverging_branch::tests::{Network, forked_turn, oblique};
+use crate::diverging_branch::tests::{
+    Network, forked_turn, oblique, parallel_from_the_exit, random_networks,
+};
 use laneflow_format::{FormatErrorClass, check_canonical_network_input};
 use laneflow_static_contract::LaneEdgeOrdinal;
 use laneflow_static_network::{
@@ -234,6 +236,43 @@ fn shared_network_rejects_an_edge_repeated_within_a_branch() {
 }
 
 #[test]
+fn shared_network_rejects_a_branch_returning_to_the_shared_edge() {
+    // 环路的最后一条边驶回共用边，各段连接都合法。
+    let network = Network::new()
+        .edge("entry", &[[-50.0, 0.0], [0.0, 0.0]], &["through", "loop-a"])
+        .edge("through", &[[0.0, 0.0], [100.0, 0.0]], &[])
+        .edge("loop-a", &[[0.0, 0.0], [20.0, 20.0]], &["loop-b"])
+        .edge(
+            "loop-b",
+            &[[20.0, 20.0], [-50.0, 20.0], [-50.0, 0.0]],
+            &["entry"],
+        );
+    let output = network.compile().ok().unwrap();
+    let successor = |edge: u32| {
+        let lir = output.lir().unit();
+        let edge = &lir.lane_edges[edge as usize];
+        let successors = &lir.lane_edge_successors[edge.successors.as_usize_range()];
+        successors.first().map(|next| next.raw())
+    };
+    let mut object = emit(&output);
+    let (index, first, second) = rows(&mut object)
+        .iter_mut()
+        .enumerate()
+        .find_map(|(index, row)| {
+            let first = branch(row, FOLLOWER)[0];
+            successor(first).map(|second| (index, first, second))
+        })
+        .unwrap();
+    let shared = *number(&mut rows(&mut object)[index], 1);
+    assert_eq!(successor(second), Some(shared));
+    *branch(&mut rows(&mut object)[index], FOLLOWER) = [first, second].into();
+    build(&object, SpatialBuildOption::Omit).unwrap();
+    build_rejects(&network, |object| {
+        *branch(&mut rows(object)[index], FOLLOWER) = [first, second, shared].into();
+    });
+}
+
+#[test]
 fn shared_network_requires_the_clearance_on_the_last_leader_edge() {
     let network = forked_turn();
     let mut object = compiled(&network);
@@ -260,6 +299,24 @@ fn shared_network_requires_the_clearance_on_the_last_leader_edge() {
         *number(row, CLEARANCE) = clearance;
         *number(row, ADVANCE) = 0;
         build(&object, SpatialBuildOption::Omit).unwrap();
+    }
+}
+
+#[test]
+fn shared_network_accepts_every_compiled_relation() {
+    let networks =
+        random_networks()
+            .into_iter()
+            .chain([oblique(), forked_turn(), parallel_from_the_exit()]);
+    for network in networks {
+        let object = compiled(&network);
+        for spatial in [
+            SpatialBuildOption::Omit,
+            SpatialBuildOption::RetainAvailable,
+        ] {
+            let revision = build(&object, spatial).unwrap();
+            assert!(revision.traffic().diverging_branches().row_count() >= 2);
+        }
     }
 }
 

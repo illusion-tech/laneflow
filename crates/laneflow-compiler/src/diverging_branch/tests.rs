@@ -341,12 +341,12 @@ fn assert_mm(actual: u32, expected_meters: f64) {
     );
 }
 
-/// 直行，以及按 3:4:5 斜向分出的一条边。
 /// 供容量用例合并的模块：一处分流，两个方向各一行。
 pub(crate) fn oblique_module() -> SyntheticModule {
     oblique().module().unwrap()
 }
 
+/// 直行，以及按 3:4:5 斜向分出的一条边。
 pub(crate) fn oblique() -> Network {
     Network::new()
         .edge("entry", &[[-50.0, 0.0], [0.0, 0.0]], &["through", "turn"])
@@ -723,7 +723,14 @@ fn row_count_is_admitted_by_the_canonical_capacity() {
 }
 
 /// 逐点密集取样得到的让开位置与投影提前量，只用于核对解析结果。
-fn sampled(follower: &[Point], leader: &[Point], separation: f64) -> Option<(f64, f64)> {
+///
+/// 前车里程小于 `junction` 时在路口内，取最后一次分开处；此后取首次分开处。
+fn sampled(
+    follower: &[Point],
+    leader: &[Point],
+    junction: f64,
+    separation: f64,
+) -> Option<(f64, f64)> {
     const STEP: f64 = 0.001;
     let nearest = |point: Point| {
         let mut travelled = 0.0;
@@ -755,6 +762,7 @@ fn sampled(follower: &[Point], leader: &[Point], separation: f64) -> Option<(f64
     };
     let mut travelled = 0.0;
     let mut advance = 0.0_f64;
+    let mut separated = None;
     for pair in leader.windows(2) {
         let segment = length(pair);
         let count = (segment / STEP).ceil() as usize;
@@ -765,8 +773,13 @@ fn sampled(follower: &[Point], leader: &[Point], separation: f64) -> Option<(f64
             });
             let mileage = travelled + ratio * segment;
             let (distance, foot) = nearest(point);
-            if distance >= separation {
-                return Some((mileage, advance));
+            if distance < separation {
+                separated = None;
+            } else if separated.is_none() {
+                separated = Some((mileage, advance));
+            }
+            if mileage >= junction && separated.is_some() {
+                return separated;
             }
             advance = advance.max(mileage - foot);
         }
@@ -775,55 +788,64 @@ fn sampled(follower: &[Point], leader: &[Point], separation: f64) -> Option<(f64
     None
 }
 
-#[test]
-fn analytic_result_matches_dense_sampling() {
-    // 折线转角各不相同，含弯道内侧、折返与自身靠近的情形。
+fn raised(points: &[[f64; 2]]) -> Vec<Point> {
+    points.iter().map(|[x, z]| [*x, 0.0, *z]).collect()
+}
+
+fn random_numbers() -> impl FnMut() -> f64 {
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
-    let mut random = move || {
+    move || {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
         (state >> 11) as f64 / (1_u64 << 53) as f64
-    };
+    }
+}
+
+/// 从原点出发的 12 段折线；转角各不相同，含弯道内侧、折返与自身靠近的情形。
+fn random_branch(random: &mut impl FnMut() -> f64, sharpness: f64) -> Vec<[f64; 2]> {
+    let mut points = vec![[0.0_f32, 0.0]];
+    let mut heading = [1.0, 0.0];
+    for _ in 0..12 {
+        let turn = (random() - 0.5) * sharpness;
+        let [x, z] = heading;
+        let rotated = [x - z * turn, z + x * turn];
+        let norm = (rotated[0] * rotated[0] + rotated[1] * rotated[1]).sqrt();
+        heading = [rotated[0] / norm, rotated[1] / norm];
+        let step = 0.8 + random() * 4.0;
+        let [last_x, last_z] = points[points.len() - 1];
+        points.push([
+            last_x + (heading[0] * step) as f32,
+            last_z + (heading[1] * step) as f32,
+        ]);
+    }
+    points
+        .into_iter()
+        .map(|[x, z]| [f64::from(x), f64::from(z)])
+        .collect()
+}
+
+#[test]
+fn analytic_result_matches_dense_sampling() {
     let mut compared = 0;
+    let mut random = random_numbers();
     for _ in 0..200 {
-        let mut branch = || {
-            let mut points = vec![[0.0_f32, 0.0]];
-            let mut heading = [1.0, 0.0];
-            for _ in 0..12 {
-                let turn = (random() - 0.5) * 1.2;
-                let [x, z] = heading;
-                let rotated = [x - z * turn, z + x * turn];
-                let norm = (rotated[0] * rotated[0] + rotated[1] * rotated[1]).sqrt();
-                heading = [rotated[0] / norm, rotated[1] / norm];
-                let step = 0.8 + random() * 4.0;
-                let [last_x, last_z] = points[points.len() - 1];
-                points.push([
-                    last_x + (heading[0] * step) as f32,
-                    last_z + (heading[1] * step) as f32,
-                ]);
-            }
-            points
-                .into_iter()
-                .map(|[x, z]| [f64::from(x), f64::from(z)])
-                .collect::<Vec<_>>()
-        };
-        let (left, right) = (branch(), branch());
+        let (left, right) = (
+            random_branch(&mut random, 1.2),
+            random_branch(&mut random, 1.2),
+        );
         let rows = Network::new()
             .edge("entry", &[[-50.0, 0.0], [0.0, 0.0]], &["left", "right"])
             .edge("left", &left, &[])
             .edge("right", &right, &[])
             .rows();
-        let raised = |points: &[[f64; 2]]| -> Vec<Point> {
-            points.iter().map(|[x, z]| [*x, 0.0, *z]).collect()
-        };
         let (left, right) = (raised(&left), raised(&right));
         for (follower, leader, names) in [
             (&left, &right, ["left", "right"]),
             (&right, &left, ["right", "left"]),
         ] {
             let row = find(&rows, &names[..1], &names[1..]);
-            let Some((clearance, advance)) = sampled(follower, leader, WIDTH) else {
+            let Some((clearance, advance)) = sampled(follower, leader, 0.0, WIDTH) else {
                 assert_mm(row.clearance_mm, length(leader));
                 continue;
             };
@@ -841,4 +863,234 @@ fn analytic_result_matches_dense_sampling() {
         }
     }
     assert!(compared > 300, "只比较了 {compared} 对");
+}
+
+#[test]
+fn follower_branch_covers_its_whole_maneuver() {
+    // 后车先斜向离开，再在下一条内部边上折回到直行线旁 0.5 m 处。折返之前走过的里程已经超过
+    // 前车整条内部边，最近点也不在第一条内部边的末端。
+    let away = [[0.0, 0.0], [20.0, 30.0]];
+    let back = [[20.0, 30.0], [26.0, 0.5], [40.0, 12.0]];
+    let exit = [[40.0, 12.0], [80.0, 12.0]];
+    let network = Network::new()
+        .edge(
+            "entry",
+            &[[-50.0, 0.0], [0.0, 0.0]],
+            &["straight", "turn-a"],
+        )
+        .edge("straight", &[[0.0, 0.0], [30.0, 0.0]], &["exit-a"])
+        .edge("exit-a", &[[30.0, 0.0], [100.0, 0.0]], &[])
+        .edge("turn-a", &away, &["turn-b"])
+        .edge("turn-b", &back, &["exit-b"])
+        .edge("exit-b", &exit, &[])
+        .maneuver(&["entry", "straight", "exit-a"])
+        .maneuver(&["entry", "turn-a", "turn-b", "exit-b"]);
+    let rows = network.rows();
+    let follower = [&away[..], &back[1..], &exit[1..]].concat();
+    let leader = [[0.0, 0.0], [30.0, 0.0], [100.0, 0.0]];
+    let (clearance, advance) = sampled(&raised(&follower), &raised(&leader), 30.0, WIDTH).unwrap();
+    let row = find(&rows, &["turn-a", "turn-b"], &["straight"]);
+    assert_mm(row.clearance_mm, clearance);
+    assert_mm(row.advance_mm, advance);
+    assert!(row.clearance_mm > 28_000);
+}
+
+#[test]
+fn follower_branch_covers_edges_up_to_the_next_choice() {
+    // 后车分支不属于任何车道，在前车旁折返；整条一条边与在折返处切开，结果相同。
+    let leader = [[0.0, 0.0], [0.0, 100.0]];
+    let follower = [[0.0, 0.0], [10.0, 0.5], [0.0, 3.0]];
+    let (clearance, advance) = sampled(&raised(&follower), &raised(&leader), 0.0, WIDTH).unwrap();
+    let base = |edge: &'static str| {
+        Network::new()
+            .edge("entry", &[[-50.0, 0.0], [0.0, 0.0]], &["ahead", edge])
+            .edge("ahead", &leader, &[])
+    };
+    let whole = base("bend").edge("bend", &follower, &[]);
+    let cut = base("bend-a")
+        .edge("bend-a", &follower[..2], &["bend-b"])
+        .edge("bend-b", &follower[1..], &[]);
+    for network in [whole, cut] {
+        let rows = network.rows();
+        let row = rows.iter().find(|row| row.leader == ["ahead"]).unwrap();
+        assert_mm(row.clearance_mm, clearance);
+        assert_mm(row.advance_mm, advance);
+        assert!(row.clearance_mm > 4_900);
+    }
+}
+
+/// 两条机动在路口内展宽，驶入同一路段的相邻车道后即成为并行车道；让开位置恰在两条边的交界处。
+pub(crate) fn parallel_from_the_exit() -> Network {
+    Network::new()
+        .edge(
+            "entry",
+            &[[-50.0, 0.0], [0.0, 0.0]],
+            &["inner-a", "inner-b"],
+        )
+        .edge("inner-a", &[[0.0, 0.0], [10.0, 0.0]], &["exit-a"])
+        .edge("inner-b", &[[0.0, 0.0], [10.0, 1.5]], &["exit-b"])
+        .edge("exit-a", &[[10.0, 0.0], [90.0, 0.0]], &[])
+        .edge("exit-b", &[[10.0, 1.5], [90.0, 1.5]], &[])
+        .section(&[&["exit-a"], &["exit-b"]])
+        .maneuver(&["entry", "inner-a", "exit-a"])
+        .maneuver(&["entry", "inner-b", "exit-b"])
+}
+
+#[test]
+fn clearance_on_an_edge_boundary_belongs_to_the_preceding_edge() {
+    let rows = parallel_from_the_exit().rows();
+    assert_eq!(rows.len(), 2);
+    let row = find(&rows, &["inner-a"], &["inner-b"]);
+    assert_mm(
+        row.clearance_mm,
+        length(&[[0.0, 0.0, 0.0], [10.0, 0.0, 1.5]]),
+    );
+    // 另一方向上，前车驶过交界后，到斜线的距离增大到 1.5 m 时，最近点才换到相邻车道。
+    let row = find(&rows, &["inner-b"], &["inner-a", "exit-a"]);
+    assert_mm(
+        row.clearance_mm,
+        length(&[[0.0, 0.0, 0.0], [10.0, 0.0, 1.5]]),
+    );
+}
+
+const FOLLOWER_EDGES: [&str; 12] = [
+    "f-0", "f-1", "f-2", "f-3", "f-4", "f-5", "f-6", "f-7", "f-8", "f-9", "f-10", "f-11",
+];
+const LEADER_EDGES: [&str; 12] = [
+    "l-0", "l-1", "l-2", "l-3", "l-4", "l-5", "l-6", "l-7", "l-8", "l-9", "l-10", "l-11",
+];
+
+/// 两条折线分支，每 `stride` 段切成一条边；在路口内时各是一条机动，否则不属于任何车道。
+fn cut_branches(
+    follower: &[[f64; 2]],
+    leader: &[[f64; 2]],
+    exits: [&[[f64; 2]]; 2],
+    in_junction: bool,
+    stride: usize,
+) -> Network {
+    let count = (follower.len() - 1).div_ceil(stride);
+    let mut network = Network::new().edge("entry", &[[-50.0, 0.0], [0.0, 0.0]], &["f-0", "l-0"]);
+    for (points, names, exit_name, exit) in [
+        (follower, &FOLLOWER_EDGES, "f-exit", exits[0]),
+        (leader, &LEADER_EDGES, "l-exit", exits[1]),
+    ] {
+        for index in 0..count {
+            let end = ((index + 1) * stride).min(points.len() - 1);
+            let next = if index + 1 < count {
+                names[index + 1]
+            } else {
+                exit_name
+            };
+            network = network.edge(names[index], &points[index * stride..=end], &[next]);
+        }
+        network = network.edge(exit_name, exit, &[]);
+        if in_junction {
+            let path = [&["entry"], &names[..count], &[exit_name]].concat();
+            network = network.maneuver(&path);
+        }
+    }
+    network
+}
+
+/// 随机折线搭起的路网，切边密度、路口内外各不相同。
+pub(crate) fn random_networks() -> Vec<Network> {
+    let mut random = random_numbers();
+    (0..48)
+        .map(|round| {
+            let follower = random_branch(&mut random, 3.0);
+            let leader = random_branch(&mut random, 1.2);
+            let exit = |points: &[[f64; 2]], x: f64| {
+                let end = points[points.len() - 1];
+                [end, [end[0] + x, end[1]]]
+            };
+            let exits = [exit(&follower, 40.0), exit(&leader, 80.0)];
+            cut_branches(
+                &follower,
+                &leader,
+                [&exits[0], &exits[1]],
+                round % 2 == 0,
+                [12, 5, 2, 1][round / 2 % 4],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn cutting_a_branch_into_edges_keeps_the_result() {
+    let mut compared = 0;
+    let mut random = random_numbers();
+    for round in 0..120 {
+        let in_junction = round % 2 == 0;
+        // 转角较大，折返后再次靠近的情形较多。
+        let follower = random_branch(&mut random, 3.0);
+        let leader = random_branch(&mut random, 1.2);
+        let exit = |points: &[[f64; 2]], z: f64| {
+            let end = points[points.len() - 1];
+            [end, [end[0], end[1] + z]]
+        };
+        let exits = [exit(&follower, 60.0), exit(&leader, -60.0)];
+        let whole = [
+            [&follower[..], &exits[0][1..]].concat(),
+            [&leader[..], &exits[1][1..]].concat(),
+        ];
+        let junction = if in_junction {
+            length(&raised(&leader))
+        } else {
+            0.0
+        };
+        let Some((clearance, advance)) =
+            sampled(&raised(&whole[0]), &raised(&whole[1]), junction, WIDTH)
+        else {
+            continue;
+        };
+        for stride in [12, 5, 1] {
+            let rows = cut_branches(
+                &follower,
+                &leader,
+                [&exits[0], &exits[1]],
+                in_junction,
+                stride,
+            )
+            .rows();
+            let row = rows.iter().find(|row| row.leader[0] == "l-0").unwrap();
+            // 每条边的长度各取整到毫米。
+            let actual = f64::from(row.clearance_mm) / 1_000.0;
+            assert!(
+                (actual - clearance).abs() <= 0.012,
+                "第 {round} 组，每 {stride} 段一条边：{actual}，取样为 {clearance}"
+            );
+            let actual = f64::from(row.advance_mm) / 1_000.0;
+            assert!(
+                (actual - advance).abs() <= 0.03,
+                "第 {round} 组，每 {stride} 段一条边：提前量 {actual}，取样为 {advance}"
+            );
+        }
+        compared += 1;
+    }
+    assert!(compared > 100, "只比较了 {compared} 组");
+}
+
+#[test]
+fn relation_records_count_towards_the_lir_budget() {
+    let mut network = oblique();
+    let records = network.compile().ok().unwrap().metrics().lir_record_count();
+    let limit = |records: u64| {
+        CompileProfile::single_network_10k_stable_entities()
+            .with_test_lir_limits(u32::try_from(records).unwrap(), 256 * 1024 * 1024)
+    };
+    network.profile = limit(records);
+    assert_eq!(network.rows().len(), 2);
+    // 两行关系与四条分支边在其余各表之后计入。
+    for (limited, expected) in [(records - 1, records), (records - 7, records - 6)] {
+        network.profile = limit(limited);
+        let error = network.compile().err().unwrap();
+        assert!(matches!(
+            error.diagnostics()[0].payload(),
+            DiagnosticPayload::CompileLimitExceeded {
+                dimension: CompileLimitDimension::LirRecordCount,
+                limit,
+                observed,
+            } if *limit == limited && *observed == expected
+        ));
+    }
 }

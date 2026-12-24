@@ -305,6 +305,8 @@ pub(crate) fn build(
             let values = checked_ordinal_vector(row, tag, STRUCTURE)?;
             let start = edges.len();
             branch_number = branch_number.checked_add(1).ok_or(overflow())?;
+            // 共用边也算走过，分支不能再回到它。
+            last_branch[shared.index()] = branch_number;
             for position in 0..values.len() {
                 let edge = values
                     .get(position)
