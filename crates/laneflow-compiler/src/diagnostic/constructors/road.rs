@@ -1,7 +1,9 @@
 use super::super::Diagnostic;
 use super::super::code::DiagnosticCode;
 use super::super::payload::DiagnosticPayload;
-use super::super::violation::{SourceTextViolation, SpatialGeometryViolation};
+use super::super::violation::{
+    DivergingBranchFailure, SourceTextViolation, SpatialGeometryViolation,
+};
 use crate::SourceLocation;
 use crate::declaration::{FacilityKindCategory, FacilityKindViolation, ScalarViolation};
 use laneflow_static_contract::{EntityKind, FieldTag};
@@ -134,6 +136,34 @@ impl Diagnostic {
                 |span| vec![span].into_boxed_slice(),
             ),
             Some(lane_edge_key.into()),
+        )
+    }
+
+    /// 构造求不出一对分支让开位置的诊断；主要位置是共用边，关联位置是两条分支的首边。
+    pub(crate) fn diverging_branch(
+        shared_edge_key: &str,
+        follower_branch_keys: Box<[Box<str>]>,
+        leader_branch_keys: Box<[Box<str>]>,
+        failure: DivergingBranchFailure,
+        primary_span: impl Into<SourceLocation>,
+        related_spans: Box<[SourceLocation]>,
+    ) -> Self {
+        Self::error_with_context(
+            match failure {
+                DivergingBranchFailure::NeverClears => DiagnosticCode::DivergingBranchNeverClears,
+                DivergingBranchFailure::SearchLimitExceeded { .. } => {
+                    DiagnosticCode::DivergingBranchSearchLimit
+                }
+            },
+            DiagnosticPayload::DivergingBranch {
+                shared_edge_key: shared_edge_key.into(),
+                follower_branch_keys,
+                leader_branch_keys,
+                failure,
+            },
+            Some(primary_span),
+            related_spans,
+            Some(shared_edge_key.into()),
         )
     }
 

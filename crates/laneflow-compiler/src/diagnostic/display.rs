@@ -2,11 +2,12 @@ use super::Diagnostic;
 use super::payload::DiagnosticPayload;
 use super::violation::{
     AccessCapability, AccessPlane, AccessRegulationField, ConflictZoneRegionViolation,
-    JunctionEdgeSetViolation, ParkingGeometryViolation, SourceTextViolation,
-    SpatialGeometryViolation,
+    DivergingBranchFailure, JunctionEdgeSetViolation, ParkingGeometryViolation,
+    SourceTextViolation, SpatialGeometryViolation,
 };
 use crate::declaration::{FacilityKindCategory, FacilityKindViolation, ScalarViolation};
 use crate::identity::CanonicalIdentityViolation;
+use crate::limits::CompileLimitDimension;
 use core::fmt;
 
 impl fmt::Display for Diagnostic {
@@ -665,6 +666,29 @@ impl fmt::Display for Diagnostic {
                     SpatialGeometryViolationDisplay(*violation)
                 )
             }
+            DiagnosticPayload::DivergingBranch {
+                shared_edge_key,
+                follower_branch_keys,
+                leader_branch_keys,
+                failure,
+            } => {
+                write!(
+                    formatter,
+                    "车道图边 {shared_edge_key} 末端的分流，前车驶入分支 {}、后车驶入分支 {} 时，",
+                    BranchDisplay(leader_branch_keys),
+                    BranchDisplay(follower_branch_keys),
+                )?;
+                match failure {
+                    DivergingBranchFailure::NeverClears => {
+                        formatter.write_str("前车再次驶入走过的边仍没有让开后车")
+                    }
+                    DivergingBranchFailure::SearchLimitExceeded { limit, observed } => write!(
+                        formatter,
+                        "搜索让开位置已经过 {observed} 条边，超出 {}={limit}",
+                        CompileLimitDimension::DivergingBranchSearchEdgeCount.as_str(),
+                    ),
+                }
+            }
             DiagnosticPayload::InvalidFacilityBandGeometry {
                 canonical_frame_key,
                 facility_band_key,
@@ -911,6 +935,25 @@ impl fmt::Display for ParkingGeometryViolationDisplay {
                 f32::from_bits(maximum_exclusive_bits)
             ),
         }
+    }
+}
+
+/// 依次列出分支经过的边；较长的分支只列开头几条和总数。
+struct BranchDisplay<'a>(&'a [Box<str>]);
+
+impl fmt::Display for BranchDisplay<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const LISTED: usize = 8;
+        for (index, key) in self.0.iter().take(LISTED).enumerate() {
+            if index > 0 {
+                formatter.write_str(" → ")?;
+            }
+            formatter.write_str(key)?;
+        }
+        if self.0.len() > LISTED {
+            write!(formatter, " → …（共 {} 条边）", self.0.len())?;
+        }
+        Ok(())
     }
 }
 

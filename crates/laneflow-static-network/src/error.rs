@@ -88,6 +88,8 @@ pub enum BuildStructure {
     StationSpans,
     /// 全修订的命名边界区间数。
     BoundaryExtents,
+    /// 分流邻接关系表及其与合法连接的闭合。
+    DivergingBranches,
     /// 路权策略闭合。
     Policy,
     /// 策略解析的工作预算。

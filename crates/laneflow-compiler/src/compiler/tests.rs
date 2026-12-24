@@ -4843,7 +4843,7 @@ fn canonical_network_usage_counts_lane_edge_successors_outside_junctions() {
     // 三条车道边、两条 role 1 后继；无几何，规范几何点为 0。
     assert_eq!(
         usage,
-        laneflow_static_contract::CanonicalNetworkUsage::new(3, 0, 0, 2, 0)
+        laneflow_static_contract::CanonicalNetworkUsage::new(3, 0, 0, 2, 0, 0)
     );
 }
 
@@ -4857,18 +4857,18 @@ fn canonical_network_usage_counts_each_parking_anchor_occurrence() {
     // role 21 仅归属设施的停车位计 1，role 22、23 每个停车位各计 1。
     assert_eq!(
         usage,
-        laneflow_static_contract::CanonicalNetworkUsage::new(5, 0, 0, 9, 0)
+        laneflow_static_contract::CanonicalNetworkUsage::new(5, 0, 0, 9, 0, 0)
     );
 }
 
 #[test]
 fn final_lir_admission_checks_all_capacity_dimensions_after_mir() {
-    use super::portable_fixture_tests::full_spatial_portable_fixture_unit;
+    use super::portable_fixture_tests::all_capacity_dimensions_fixture_unit;
     use laneflow_static_contract::CanonicalNetworkDimension;
 
     let profile = CompileProfile::single_network_10k_stable_entities();
     let expected = Compiler::new()
-        .compile(full_spatial_portable_fixture_unit())
+        .compile(all_capacity_dimensions_fixture_unit())
         .unwrap()
         .lir()
         .canonical_network_usage();
@@ -4876,7 +4876,7 @@ fn final_lir_admission_checks_all_capacity_dimensions_after_mir() {
         let count = expected.get(dimension);
         assert!(count > 0, "{dimension:?}");
         for limit in [count, count - 1] {
-            let mut unit = full_spatial_portable_fixture_unit();
+            let mut unit = all_capacity_dimensions_fixture_unit();
             let hir = build_hir(&unit).unwrap();
             let mut mir = lower_to_mir(&unit, &hir).unwrap();
             drop(hir);

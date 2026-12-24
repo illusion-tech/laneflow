@@ -1,7 +1,7 @@
 //! 最终 LIR、公开消费入口与差异 base 的独立容量边界。
 
 use super::*;
-use crate::compiler::portable_fixture_tests::full_spatial_portable_fixture_unit;
+use crate::compiler::portable_fixture_tests::all_capacity_dimensions_fixture_unit;
 use crate::{
     CanonicalInputSide, CompilationOutput, CompilationUnitBuilder, PortableDiffBase,
     PortableEmissionError, PortableEmissionProvenance, PortablePublicationCandidate,
@@ -15,7 +15,7 @@ fn compile_fixture(
     compiler: &mut Compiler,
     profile: CompileProfile,
 ) -> Result<CompilationOutput, DiagnosticBundle> {
-    let mut unit = full_spatial_portable_fixture_unit();
+    let mut unit = all_capacity_dimensions_fixture_unit();
     unit.limits = profile;
     compiler.compile(unit)
 }

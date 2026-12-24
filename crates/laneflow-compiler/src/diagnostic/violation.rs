@@ -188,6 +188,21 @@ pub enum JunctionEdgeSetViolation {
     InternalReferencedBySuccessor,
 }
 
+/// 求不出一对分支让开位置的原因（`Compiler::compile`）。
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
+pub enum DivergingBranchFailure {
+    /// 前车分支再次驶入自己走过的边，仍没有让开后车分支。
+    NeverClears,
+    /// 搜索经过的边数超出操作资源预算。
+    SearchLimitExceeded {
+        /// 预算允许经过的边数。
+        limit: u64,
+        /// 超出时已经过的边数。
+        observed: u64,
+    },
+}
+
 /// 诊断严重程度。数值顺序同时是规范排序顺序。
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]

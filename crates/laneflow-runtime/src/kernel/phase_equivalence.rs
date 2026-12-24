@@ -330,6 +330,8 @@ fn exact_baseline_trace_and_retry_match() {
     // 用 f0dbb7ab 上的运行时和 LFCA 9 制品独立回放六组普通交通轨迹。
     // #1723 只改变制品版本与网络修订身份：用 aaa88917 上的运行时决策和 LFCA 10
     // 制品独立回放，六行随修订身份全部改变，逐拍决策与运动不变。
+    // #1862 起制品为 LFCA 11：多一张分流邻接关系表，运行时不读取。用 5ed92ee4e 上的
+    // 运行时决策回放，六行随修订身份全部改变，拍数不变。
     // conflict-journal 的参考运行从旧账本逐车取下游终点，用两个小端 u32
     // 追加到预约日志头。逐拍决策和运动仍使用该提交的实现。
     const EXPECTED: &str = include_str!("../../tests/fixtures/phase-protocol-e011745e.txt");
@@ -479,6 +481,7 @@ fn parallel_worker_matrix_trace_matches_fixed_fixture() {
     // waiting-parallel 与 conflict-parallel 两行重生成一次，其余两行不变。
     // 四组并行轨迹同样来自 f0dbb7ab 上的运行时和 LFCA 9 制品；#1723 起改由
     // aaa88917 上的运行时决策和 LFCA 10 制品独立回放，四行随修订身份全部改变。
+    // #1862 起由 5ed92ee4e 上的运行时决策和 LFCA 11 制品回放，四行随修订身份全部改变。
     const EXPECTED: &str = include_str!("../../tests/fixtures/phase-parallel-matrix-c009d2dc.txt");
     assert_eq!(actual, EXPECTED.trim_end());
 }

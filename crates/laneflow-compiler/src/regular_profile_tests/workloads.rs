@@ -69,7 +69,7 @@ workload_tests! {
     mixed => Expected {
         name: "mixed",
         shape: WorkloadShape::for_stable_entities(10_000, 2, 2),
-        usage: CanonicalNetworkUsage::new(10_000, 822, 399, 14_169, 2_682),
+        usage: CanonicalNetworkUsage::new(10_000, 822, 399, 14_169, 2_682, 0),
         lir_records: 28_904,
         source_bytes: 1_574_614,
         disjoint_source_bytes: 1_668_318,
@@ -79,7 +79,7 @@ workload_tests! {
     signal_dense => Expected {
         name: "signal-dense",
         shape: WorkloadShape::for_stable_entities(10_000, 32, 2),
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 3_918),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 3_918, 0),
         lir_records: 90_974,
         source_bytes: 5_289_532,
         disjoint_source_bytes: 5_728_440,
@@ -89,7 +89,7 @@ workload_tests! {
     geometry_dense => Expected {
         name: "geometry-dense",
         shape: WorkloadShape::for_stable_entities(10_000, 2, 65),
-        usage: CanonicalNetworkUsage::new(10_000, 822, 399, 14_169, 78_093),
+        usage: CanonicalNetworkUsage::new(10_000, 822, 399, 14_169, 78_093, 0),
         lir_records: 179_726,
         source_bytes: 2_479_546,
         disjoint_source_bytes: 2_573_250,
@@ -99,7 +99,7 @@ workload_tests! {
     joint => Expected {
         name: "joint",
         shape: JOINT,
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263, 0),
         lir_records: 319_664,
         source_bytes: 6_661_672,
         disjoint_source_bytes: 7_100_580,
@@ -112,7 +112,7 @@ workload_tests! {
             source_partitions: 16,
             ..JOINT
         },
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263, 0),
         lir_records: 319_664,
         source_bytes: 6_936_838,
         disjoint_source_bytes: 7_375_926,
@@ -125,7 +125,7 @@ workload_tests! {
             long_documents: true,
             ..JOINT
         },
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263, 0),
         lir_records: 319_664,
         source_bytes: 6_663_681,
         disjoint_source_bytes: 7_102_589,
@@ -138,7 +138,7 @@ workload_tests! {
             curved: true,
             ..JOINT
         },
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 128_511),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 128_511, 0),
         lir_records: 335_600,
         source_bytes: 6_671_488,
         disjoint_source_bytes: 7_110_396,
@@ -153,7 +153,7 @@ workload_tests! {
             curved: true,
             ..JOINT
         },
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 128_511),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 128_511, 0),
         lir_records: 335_600,
         source_bytes: 6_963_483,
         disjoint_source_bytes: 7_402_571,
@@ -163,7 +163,7 @@ workload_tests! {
     policy => Expected {
         name: "policy",
         shape: SHAPES[8].1,
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263, 0),
         lir_records: 380_733,
         source_bytes: 7_737_268,
         disjoint_source_bytes: 8_197_656,
@@ -173,7 +173,7 @@ workload_tests! {
     sources => Expected {
         name: "sources",
         shape: SHAPES[9].1,
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 118_263, 0),
         lir_records: 319_664,
         source_bytes: 6_777_448,
         disjoint_source_bytes: 7_216_356,
@@ -183,7 +183,7 @@ workload_tests! {
     all => Expected {
         name: "all",
         shape: SHAPES[10].1,
-        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 128_511),
+        usage: CanonicalNetworkUsage::new(10_000, 1_784, 55, 71_773, 128_511, 0),
         lir_records: 396_669,
         source_bytes: 8_276_647,
         disjoint_source_bytes: 8_737_215,

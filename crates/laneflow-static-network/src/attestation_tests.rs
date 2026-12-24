@@ -411,6 +411,72 @@ fn traffic_table_distortion_reports_first_unequal_location() {
     }
 }
 
+/// 分流邻接关系的每一列失真都判 `Mismatch`，证据指出表和字段。
+#[test]
+fn diverging_branch_distortions_report_their_column() {
+    use crate::RangeU32;
+    use crate::diverging_branch::{DivergingBranchRow, SharedDivergingBranches};
+    use laneflow_static_contract::LaneEdgeOrdinal;
+    let relation = |change: fn(&mut SharedDivergingBranches)| {
+        let mut relation = SharedDivergingBranches {
+            row_ranges: [RangeU32::new(0, 1), RangeU32::new(1, 0)].into(),
+            rows: [DivergingBranchRow {
+                follower: RangeU32::new(0, 1),
+                leader: RangeU32::new(1, 1),
+                clearance_millimetres: 9_000,
+                projection_advance_millimetres: 300,
+            }]
+            .into(),
+            edges: [LaneEdgeOrdinal::from_raw(0), LaneEdgeOrdinal::from_raw(1)].into(),
+        };
+        change(&mut relation);
+        relation
+    };
+    let compare = |change| {
+        crate::attestation_compare::compare_diverging_branches(&relation(|_| ()), &relation(change))
+    };
+    compare(|_| ()).unwrap();
+    let cases: [(fn(&mut SharedDivergingBranches), _, _); 6] = [
+        (
+            |relation| relation.row_ranges[1] = RangeU32::new(0, 0),
+            "diverging_branch_ranges",
+            "start",
+        ),
+        (
+            |relation| relation.rows[0].follower = RangeU32::new(1, 1),
+            "diverging_branches",
+            "follower",
+        ),
+        (
+            |relation| relation.rows[0].leader = RangeU32::new(0, 1),
+            "diverging_branches",
+            "leader",
+        ),
+        (
+            |relation| relation.rows[0].clearance_millimetres ^= 1,
+            "diverging_branches",
+            "clearance_millimetres",
+        ),
+        (
+            |relation| relation.rows[0].projection_advance_millimetres ^= 1,
+            "diverging_branches",
+            "projection_advance_millimetres",
+        ),
+        (
+            |relation| relation.edges[1] = LaneEdgeOrdinal::from_raw(2),
+            "diverging_branch_edges",
+            "value",
+        ),
+    ];
+    for (change, expected_table, expected_field) in cases {
+        let evidence = compare(change).expect_err("失真的一列必须被发现");
+        let MismatchSite::TableValue { table, field, .. } = evidence.site else {
+            panic!("应指出表中的位置：{:?}", evidence.site);
+        };
+        assert_eq!((table, field), (expected_table, expected_field));
+    }
+}
+
 /// `+0.0` → `-0.0` 与 NaN 位模式注入都判 `Mismatch`（比较算子按 `to_bits()`，
 /// 不得用 `PartialEq` 比较浮点）。
 #[test]

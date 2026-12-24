@@ -871,9 +871,9 @@ fn portable_full_spatial_candidate_matches_frozen_exact_bytes() {
     assert_eq!(entity_tables.table(22).unwrap().row_count(), 2);
     assert_eq!(entity_tables.table(23).unwrap().row_count(), 0);
     let relation_tables = artifact.section(3).unwrap();
-    assert_eq!(relation_tables.table_count(), 5);
+    assert_eq!(relation_tables.table_count(), 6);
     assert!(relation_tables.table(0).unwrap().row_count() > 0);
-    assert!((1..5).all(|ordinal| relation_tables.table(ordinal).unwrap().row_count() == 0));
+    assert!((1..6).all(|ordinal| relation_tables.table(ordinal).unwrap().row_count() == 0));
     let spatial_tables = artifact.section(4).unwrap();
     assert!(spatial_tables.table(1).unwrap().row_count() > 0);
     assert!(spatial_tables.table(2).unwrap().row_count() > 0);
@@ -1357,3 +1357,6 @@ fn artifact_inspect_renders_every_frozen_portable_fixture_kind() {
 fn fixture_profile() -> CompileProfile {
     CompileProfile::single_network_10k_stable_entities()
 }
+
+mod capacity_unit;
+pub(crate) use capacity_unit::all_capacity_dimensions_fixture_unit;

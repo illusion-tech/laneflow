@@ -293,6 +293,7 @@ pub struct SharedTrafficNetwork {
     pub(crate) predecessors: Box<[LaneEdgeOrdinal]>,
     pub(crate) maneuvers: SharedManeuverNetwork,
     pub(crate) relations: crate::SharedRelationClosure,
+    pub(crate) diverging_branches: crate::SharedDivergingBranches,
 }
 
 impl SharedTrafficNetwork {
@@ -308,6 +309,7 @@ impl SharedTrafficNetwork {
         predecessors: Box<[LaneEdgeOrdinal]>,
         maneuvers: SharedManeuverNetwork,
         relations: crate::SharedRelationClosure,
+        diverging_branches: crate::SharedDivergingBranches,
     ) -> Self {
         Self {
             entity_counts,
@@ -319,6 +321,7 @@ impl SharedTrafficNetwork {
             predecessors,
             maneuvers,
             relations,
+            diverging_branches,
         }
     }
 
@@ -372,6 +375,12 @@ impl SharedTrafficNetwork {
         &self.relations
     }
 
+    /// 分流邻接关系；与 Spatial 是否保留无关。
+    #[must_use]
+    pub const fn diverging_branches(&self) -> &crate::SharedDivergingBranches {
+        &self.diverging_branches
+    }
+
     /// 本共享交通路网保留的逻辑字节数（含机动与关系数据）。
     #[must_use]
     pub fn retained_logical_bytes(&self) -> u64 {
@@ -383,6 +392,7 @@ impl SharedTrafficNetwork {
             + logical_bytes::<LaneEdgeOrdinal>(self.predecessors.len())
             + self.maneuvers.retained_logical_bytes()
             + self.relations.retained_logical_bytes()
+            + self.diverging_branches.retained_logical_bytes()
     }
 }
 
@@ -479,6 +489,7 @@ mod tests {
             Box::new([]),
             maneuvers,
             crate::relations::empty_for_tests(lane_count),
+            crate::SharedDivergingBranches::empty_for_tests(),
         );
         let last_polled = Cell::new(None);
 

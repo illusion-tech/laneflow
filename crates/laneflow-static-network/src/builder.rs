@@ -171,6 +171,7 @@ struct BuildCounts {
     conflict_region_point_count: u32,
     conflict_region_max_point_count: u32,
     conflict_passage_count: u32,
+    diverging_branches: crate::diverging_branch::DivergingBranchCounts,
     relation_payloads: crate::relations::RelationPayloads,
 }
 
@@ -599,6 +600,7 @@ fn count_and_preflight(
         conflict_region_point_count,
         conflict_region_max_point_count,
         conflict_passage_count,
+        diverging_branches: crate::diverging_branch::count(view, options)?,
         relation_payloads: crate::relations_build::count_relation_payloads(
             view,
             &entity_counts,
@@ -672,6 +674,14 @@ fn check_retained_budget(
         .ok_or(BuildError::ArithmeticOverflow {
             structure: BuildStructure::RetainedOutput,
         })?;
+
+    let diverging = counts.diverging_branches;
+    if diverging.rows != 0 {
+        retained = add_retained::<RangeU32>(retained, lane_count)?;
+        retained =
+            add_retained::<crate::diverging_branch::DivergingBranchRow>(retained, diverging.rows)?;
+        retained = add_retained::<LaneEdgeOrdinal>(retained, diverging.edges)?;
+    }
 
     let conflict_zone_count = counts.entity_counts.count(EntityKind::ConflictZone);
     let participant_stream_count = counts.entity_counts.count(EntityKind::ParticipantStream);
@@ -914,6 +924,10 @@ fn check_scratch_budget(
         structure: BuildStructure::BuilderScratch,
     })?;
     let scratch = scratch.max(conflict_region_scratch);
+    let scratch = scratch.max(crate::diverging_branch::scratch_bytes(
+        counts.diverging_branches,
+        lane_count,
+    )?);
     if scratch > options.limits.max_scratch_bytes {
         return Err(BuildError::BudgetExceeded {
             structure: BuildStructure::BuilderScratch,
@@ -2404,6 +2418,20 @@ fn build_traffic(
         &maneuvers,
         options,
     )?;
+    let diverging_branches = crate::diverging_branch::build(
+        view,
+        counts.diverging_branches,
+        counts.lane_geometry_count != 0
+            && counts.entity_counts.count(EntityKind::VehicleProfile) != 0,
+        crate::diverging_branch::Connections {
+            lane_lengths: &lane_lengths,
+            successor_ranges: &successor_ranges,
+            successors: &successors,
+            maneuvers: &maneuvers,
+            relations: &relations,
+        },
+        options,
+    )?;
     Ok(SharedTrafficNetwork::new(
         counts.entity_counts,
         lane_lengths.into_boxed_slice(),
@@ -2414,6 +2442,7 @@ fn build_traffic(
         predecessors,
         maneuvers,
         relations,
+        diverging_branches,
     ))
 }
 
@@ -3763,7 +3792,7 @@ fn retained_bytes<T>(count: u32) -> Result<u64, BuildError> {
     structure_bytes::<T>(count, BuildStructure::RetainedOutput)
 }
 
-fn structure_bytes<T>(count: u32, structure: BuildStructure) -> Result<u64, BuildError> {
+pub(crate) fn structure_bytes<T>(count: u32, structure: BuildStructure) -> Result<u64, BuildError> {
     u64::from(count)
         .checked_mul(
             u64::try_from(size_of::<T>())
@@ -4552,6 +4581,7 @@ mod tests {
             conflict_region_point_count: 0,
             conflict_region_max_point_count: 0,
             conflict_passage_count: 0,
+            diverging_branches: crate::diverging_branch::DivergingBranchCounts::default(),
             relation_payloads: crate::relations::RelationPayloads::default(),
         };
         let options = SharedNetworkBuildOptions::new(
@@ -4596,6 +4626,7 @@ mod tests {
             conflict_region_point_count: 0,
             conflict_region_max_point_count: 0,
             conflict_passage_count: 0,
+            diverging_branches: crate::diverging_branch::DivergingBranchCounts::default(),
             relation_payloads: crate::relations::RelationPayloads::default(),
         };
         let options = SharedNetworkBuildOptions::new(
@@ -4652,6 +4683,7 @@ mod tests {
             conflict_region_point_count: 0,
             conflict_region_max_point_count: 0,
             conflict_passage_count: 0,
+            diverging_branches: crate::diverging_branch::DivergingBranchCounts::default(),
             relation_payloads: crate::relations::RelationPayloads::default(),
         };
         let expected = structure_bytes::<u32>(zone_count, BuildStructure::BuilderScratch)

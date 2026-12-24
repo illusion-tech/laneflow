@@ -1,10 +1,10 @@
 #[cfg(doc)]
 use super::Diagnostic;
 use super::violation::{
-    AccessCapability, AccessPlane, AccessRegulationField, JunctionEdgeSetViolation,
-    ParkingAnchorRole, ParkingGeometryField, ParkingGeometryViolation, RoadEditingInputViolation,
-    RoadEditingSourceViolation, SourceHeaderField, SourceTextViolation, SpatialGeometryViolation,
-    WaitingZoneGateRole,
+    AccessCapability, AccessPlane, AccessRegulationField, DivergingBranchFailure,
+    JunctionEdgeSetViolation, ParkingAnchorRole, ParkingGeometryField, ParkingGeometryViolation,
+    RoadEditingInputViolation, RoadEditingSourceViolation, SourceHeaderField, SourceTextViolation,
+    SpatialGeometryViolation, WaitingZoneGateRole,
 };
 use crate::CompileLimitDimension;
 use crate::declaration::{FacilityKindCategory, FacilityKindViolation, ScalarViolation};
@@ -669,6 +669,17 @@ pub enum DiagnosticPayload {
         related_lane_edge_key: Option<Box<str>>,
         /// 空间几何违反的精确原因。
         violation: SpatialGeometryViolation,
+    },
+    /// 求不出一对分支的让开位置；分支从分流点起依次列出已搜索的边。
+    DivergingBranch {
+        /// 末端为分流点的共用边声明键。
+        shared_edge_key: Box<str>,
+        /// 后车分支各边的声明键。
+        follower_branch_keys: Box<[Box<str>]>,
+        /// 前车分支各边的声明键。
+        leader_branch_keys: Box<[Box<str>]>,
+        /// 失败原因。
+        failure: DivergingBranchFailure,
     },
     /// 非法 FacilityBand 规范中心线。
     InvalidFacilityBandGeometry {

@@ -8,6 +8,7 @@ mod attestation_compare;
 pub mod attestation_fixtures;
 mod builder;
 mod conflict;
+mod diverging_branch;
 mod error;
 mod identity;
 mod origin;
@@ -53,6 +54,7 @@ pub use conflict::{
     ConflictPassage, ConflictPathAnchor, ConflictZoneView, ParticipantStreamView,
     SharedConflictNetwork,
 };
+pub use diverging_branch::{DivergingBranchView, SharedDivergingBranches};
 pub use error::{BuildError, BuildErrorClass, BuildStructure, PolicyBuildViolation};
 pub use identity::{SharedIdentityIndex, StableIdOrder};
 // 认证公共签名的参数类型（reader 限额与受检字节来源抽象）随认证 API 重导出，

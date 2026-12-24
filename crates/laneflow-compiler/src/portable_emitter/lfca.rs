@@ -891,7 +891,7 @@ fn vehicle_profile_row(
     ])
 }
 
-fn canonical_relation_tables(t: &TreeBuilder, lir: &crate::lir::LirUnit) -> [TableRef; 5] {
+fn canonical_relation_tables(t: &TreeBuilder, lir: &crate::lir::LirUnit) -> [TableRef; 6] {
     [
         t.table(
             1,
@@ -906,6 +906,21 @@ fn canonical_relation_tables(t: &TreeBuilder, lir: &crate::lir::LirUnit) -> [Tab
         policy::gap_table(t, lir),
         policy::stream_table(t, lir),
         policy::gate_table(t, lir),
+        t.table(
+            6,
+            lir.diverging_branches.iter().map(|record| {
+                let branch = |range: crate::arena::TableRange<_>| {
+                    t.ordinals_of(&lir.diverging_branch_edges[range.as_usize_range()])
+                };
+                t.row([
+                    field(1, Value::U32(record.shared_edge.raw())),
+                    field(2, branch(record.follower)),
+                    field(3, branch(record.leader)),
+                    field(4, Value::U32(record.clearance_mm)),
+                    field(5, Value::U32(record.projection_advance_mm)),
+                ])
+            }),
+        ),
     ]
 }
 

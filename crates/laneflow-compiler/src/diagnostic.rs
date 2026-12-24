@@ -29,10 +29,10 @@ pub use self::payload::DiagnosticPayload;
 pub use self::source::{SourcePosition, SourceSpan};
 pub use self::violation::{
     AccessCapability, AccessPlane, AccessRegulationField, ConflictZoneRegionViolation,
-    DiagnosticSeverity, JunctionEdgeSetViolation, ParkingAnchorRole, ParkingGeometryField,
-    ParkingGeometryViolation, RoadEditingInputViolation, RoadEditingNumericViolation,
-    RoadEditingSourceViolation, SourceHeaderField, SourceTextViolation, SpatialAxis,
-    SpatialGeometryViolation, WaitingZoneGateRole,
+    DiagnosticSeverity, DivergingBranchFailure, JunctionEdgeSetViolation, ParkingAnchorRole,
+    ParkingGeometryField, ParkingGeometryViolation, RoadEditingInputViolation,
+    RoadEditingNumericViolation, RoadEditingSourceViolation, SourceHeaderField,
+    SourceTextViolation, SpatialAxis, SpatialGeometryViolation, WaitingZoneGateRole,
 };
 
 /// 一条不可变结构化诊断。

@@ -69,7 +69,7 @@ fn full_spatial_fixture_statistics_match_expected_values_on_both_sides() {
         }
         assert_eq!(
             statistics.usage(),
-            CanonicalNetworkUsage::new(59, 4, 1, 81, 24)
+            CanonicalNetworkUsage::new(59, 4, 1, 81, 24, 0)
         );
     }
     assert_eq!(output.lir().canonical_network_usage(), lir.usage());

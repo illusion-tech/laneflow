@@ -159,6 +159,28 @@ macro_rules! cmp_optional {
     };
 }
 
+fn cmp_diverging_branch(
+    expected: &crate::diverging_branch::DivergingBranchRow,
+    actual: &crate::diverging_branch::DivergingBranchRow,
+) -> FieldDiff {
+    named("follower", &expected.follower, &actual.follower)
+        .or_else(|| named("leader", &expected.leader, &actual.leader))
+        .or_else(|| {
+            named(
+                "clearance_millimetres",
+                &expected.clearance_millimetres,
+                &actual.clearance_millimetres,
+            )
+        })
+        .or_else(|| {
+            named(
+                "projection_advance_millimetres",
+                &expected.projection_advance_millimetres,
+                &actual.projection_advance_millimetres,
+            )
+        })
+}
+
 fn cmp_maneuver_candidate(
     expected: &crate::traffic::ManeuverTransitionCandidate,
     actual: &crate::traffic::ManeuverTransitionCandidate,
@@ -859,7 +881,36 @@ fn compare_traffic(
     cmp_column!(component, expected, actual, predecessor_ranges, cmp_range);
     cmp_column!(component, expected, actual, predecessors, whole);
     compare_maneuvers(expected.maneuvers(), actual.maneuvers())?;
-    compare_relations(expected.relations(), actual.relations())
+    compare_relations(expected.relations(), actual.relations())?;
+    compare_diverging_branches(expected.diverging_branches(), actual.diverging_branches())
+}
+
+pub(crate) fn compare_diverging_branches(
+    expected: &crate::SharedDivergingBranches,
+    actual: &crate::SharedDivergingBranches,
+) -> Result<(), MismatchEvidence> {
+    let component = RootComponent::Traffic;
+    diff_column(
+        component,
+        "diverging_branch_ranges",
+        &expected.row_ranges,
+        &actual.row_ranges,
+        cmp_range,
+    )?;
+    diff_column(
+        component,
+        "diverging_branches",
+        &expected.rows,
+        &actual.rows,
+        cmp_diverging_branch,
+    )?;
+    diff_column(
+        component,
+        "diverging_branch_edges",
+        &expected.edges,
+        &actual.edges,
+        whole,
+    )
 }
 
 fn compare_maneuvers(

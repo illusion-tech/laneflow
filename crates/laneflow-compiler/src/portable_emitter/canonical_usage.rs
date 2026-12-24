@@ -22,6 +22,8 @@ const IDENTITY_SECTION: u32 = 1;
 const ENTITY_SECTION: u32 = 2;
 /// 路口内部边归属表所在节。
 const DERIVED_SECTION: u32 = 3;
+/// 分流邻接关系表在路口内部边归属表同节中的序号。
+const DIVERGING_BRANCH_TABLE: u32 = 5;
 /// 空间节。
 const SPATIAL_SECTION: u32 = 4;
 
@@ -214,6 +216,9 @@ pub(super) fn lfca_statistics(
         ),
         waiting_zones: u64::from(
             entity_table(view, EntityKind::WaitingZone, mismatch)?.row_count(),
+        ),
+        diverging_branches: u64::from(
+            table(view, DERIVED_SECTION, DIVERGING_BRANCH_TABLE, mismatch)?.row_count(),
         ),
         ..CanonicalStatistics::default()
     };
