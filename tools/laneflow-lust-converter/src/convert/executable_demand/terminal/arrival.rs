@@ -38,13 +38,13 @@ fn demand(trips: &[(&str, &str)]) -> String {
 fn an_arrival_beside_a_corner_preserves_the_controlled_lane_and_the_upstream_handoff() {
     use crate::convert::routes::compiled::profile_class;
 
-    // C_0 在中点有 2° 的折点。7,403 mm 的到达点远离折点；13,895 mm 的到达点落在倒圆圆弧的
+    // C_0 在中点有 2° 的折点。23,937 mm 的到达点远离折点；15,655 mm 的到达点落在倒圆圆弧的
     // 折点旁，发射时设为折点。两种情形都没有恢复记录，受控车道和上游换道窗口相同。
     // A 只接 B_0，只有 B_1 能进入 C。一辆车在 C 内结束，另一辆越过 C 末端的停止线，进入 D。
     let net = include_str!("../../../../tests/fixtures/minimal/arrival-corner.net.xml");
     let signals = r#"<additional><tlLogic id="J3" type="static" programID="1" offset="0"><phase duration="30" state="G"/><phase duration="30" state="r"/></tlLogic></additional>"#;
     let mut windows = Vec::new();
-    for (id, station) in [("carIn30171:1", 7_403), ("h66789c1:1", 13_895)] {
+    for (id, station) in [("corner-0", 23_937), ("corner-176", 15_655)] {
         let due = demand(&[(id, "A B C"), ("through", "A B C D")]);
         let data = convert_with_options(
             net,
@@ -119,7 +119,7 @@ fn an_arrival_beside_a_corner_preserves_the_controlled_lane_and_the_upstream_han
 fn originally_failed_external_lane_preserves_a_stop_and_a_required_handoff() {
     let net = include_str!("../../../../tests/fixtures/minimal/external-recovery.net.xml");
     let signals = r#"<additional><tlLogic id="J3" type="static" programID="1" offset="0"><phase duration="30" state="G"/><phase duration="30" state="r"/></tlLogic></additional>"#;
-    let due = demand(&[("h54228c1:1", "A B C"), ("through", "A B C D")]);
+    let due = demand(&[("recovered-45", "A B C"), ("through", "A B C D")]);
     let (result, source) = observe::capture_source(|| convert_with_signals(net, signals, &due));
     let data = result.unwrap();
     assert_eq!(
@@ -198,12 +198,12 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
         &routes[row["route_id"].as_str().unwrap()]
     };
     let edges = [
-        "arrival.776573745f30.2323",
-        "arrival.776573745f30.7777",
-        "arrival.776573745f30.15050",
+        "arrival.776573745f30.15454",
+        "arrival.776573745f30.16868",
+        "arrival.776573745f30.18686",
         "west_0",
         ":J_1_0",
-        "arrival.736f7574685f30.9595",
+        "arrival.736f7574685f30.17272",
     ]
     .map(|id| edge_ordinal(&revision, &format!("sumo:{id}")).expect("fixture lane"));
     let relations = revision.traffic().relations();
@@ -224,13 +224,13 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
         .identity()
         .ordinal(VehicleProfileId::from_untyped(stable))
         .expect("passenger profile");
-    // 最后一例在原车道 6 m 处摆放 5 m 车身，前杠在第 2 段，车尾仍在第 1 段。
+    // 最后一例在原车道 16 m 处摆放 5 m 车身，前杠在第 2 段，车尾仍在第 1 段。
     for (vehicle_id, count, last_progress, start_index, start_progress) in [
-        ("车辆-1", 1, 2_323, 0, 0),
-        ("veh_000001", 2, 7_777 - 2_323, 0, 0),
-        ("1", 3, 15_050 - 7_777, 0, 0),
-        ("through", 6, 9_595, 0, 0),
-        ("through", 6, 9_595, 1, 6_000 - 2_323),
+        ("车辆-1", 1, 15_454, 0, 0),
+        ("veh_000001", 2, 16_868 - 15_454, 0, 0),
+        ("1", 3, 18_686 - 16_868, 0, 0),
+        ("through", 6, 17_272, 0, 0),
+        ("through", 6, 17_272, 1, 16_000 - 15_454),
     ] {
         let mut world = install_world(
             &revision,
@@ -296,7 +296,7 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
         if count == edges.len() {
             assert_eq!(
                 last_red_stop,
-                Some((35_000 / STEP_MS - 1, 20_000 - 15_050)),
+                Some((35_000 / STEP_MS - 1, 20_000 - 18_686)),
                 "front bumper held at the original stop line on the last red tick"
             );
             assert!(passed_internal, "traversed the original south maneuver");
@@ -323,7 +323,7 @@ fn an_unrepresentable_pair_of_cuts_rejects_the_fixture_delivery() {
         "{error}"
     );
     // 说明文字给出车道、两个切点和两辆车。
-    for detail in ["west_0", "5778", "5981", "near-38", "near-12"] {
+    for detail in ["west_0", "18755", "18958", "near-38", "near-12"] {
         assert!(error.to_string().contains(detail), "{error}");
     }
 }
@@ -331,18 +331,18 @@ fn an_unrepresentable_pair_of_cuts_rejects_the_fixture_delivery() {
 #[test]
 fn a_cut_that_cannot_become_a_knot_reports_its_vehicle() {
     use crate::convert::arrival::{arrival_key, station_mm};
-    // west_0 的首弦长 0.25 m，与其后的直线成 1°。303 mm 的到达点在折点后 53 mm。
-    // 把它设为折点要移去首弦的内侧端点，首弦方向会改变约 0.17°，超出 0.1° 的上限，
-    // 于是按原折点送编，切点留下 53 mm 的短弦。
+    // east_0 的末弦长 0.25 m，与其前的直线成 1°。19,696 mm 的到达点在折点前 54 mm。
+    // 把它设为折点要移去末弦的内侧端点，末弦方向会改变约 0.17°，超出 0.1° 的上限，
+    // 于是按原折点送编，切点留下 54 mm 的短弦。
     let net = JUNCTION.replace(
-        "6786.88,5727.52 6806.88,5727.52",
-        "6786.88,5727.5156 6787.13,5727.52 6806.88,5727.52",
+        "6816.88,5727.52 6836.88,5727.52",
+        "6816.88,5727.52 6836.63,5727.52 6836.88,5727.5156",
     );
     let vehicle = (0..10_000)
-        .map(|i| format!("near-start-{i}"))
-        .find(|id| station_mm(arrival_key(id), 20_000) == Some(303))
+        .map(|i| format!("near-end-{i}"))
+        .find(|id| station_mm(arrival_key(id), 20_000) == Some(19_696))
         .unwrap();
-    let due = demand(&[(&vehicle, "west")]);
+    let due = demand(&[(&vehicle, "east")]);
     let error = convert_with_signals(&net, SIGNALS, &due).unwrap_err();
     assert!(
         error
@@ -351,7 +351,7 @@ fn a_cut_that_cannot_become_a_knot_reports_its_vehicle() {
         "{error}"
     );
     // 说明文字给出车道、切点和车辆。
-    for detail in ["west_0", "303", &vehicle] {
+    for detail in ["east_0", "19696", &vehicle] {
         assert!(error.to_string().contains(detail), "{error}");
     }
 }

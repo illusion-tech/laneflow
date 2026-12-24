@@ -1907,7 +1907,7 @@ mod tests {
                 enforced.summary.converted_groups,
                 enforced.summary.converted_maneuvers
             ),
-            (154, 505)
+            (156, 516)
         );
         let controls = [
             (RejectionCode::SourceYieldWithoutPlan, 1_754),
@@ -1923,13 +1923,11 @@ mod tests {
                     .chain([
                         (RejectionCode::LaneNotEmittable, 8),
                         (RejectionCode::InteractionNewOverlap, 7),
-                        (RejectionCode::ConnectionMissing, 5),
+                        (RejectionCode::ConnectionMissing, 4),
                         (RejectionCode::InteractionUnproven, 3),
                         (RejectionCode::ConnectionNearLane, 2),
+                        (RejectionCode::RoadEditingSource, 2),
                         (RejectionCode::CompilerRejected, 1),
-                        (RejectionCode::ConflictPassage, 1),
-                        (RejectionCode::LaneChangeWindowChanged, 1),
-                        (RejectionCode::RoadEditingSource, 1),
                     ])
                     .collect::<Vec<_>>()
             )
@@ -1940,35 +1938,35 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_649, 11_179)
+            (1_644, 11_146)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 118),
+                (RejectionCode::LaneNotEmittable, 114),
                 (RejectionCode::LaneChangeWindowChanged, 58),
-                (RejectionCode::ConnectionWeave, 48),
-                (RejectionCode::OccupancyAtSignal, 38),
-                (RejectionCode::ConnectionMissing, 27),
-                (RejectionCode::ConflictPassage, 14),
+                (RejectionCode::ConnectionWeave, 49),
+                (RejectionCode::OccupancyAtSignal, 39),
+                (RejectionCode::ConnectionMissing, 26),
+                (RejectionCode::ConflictPassage, 13),
+                // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
+                (RejectionCode::CompilerRejected, 11),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 10),
                 (RejectionCode::InteractionPrecondition, 8),
                 (RejectionCode::ConnectionNearLane, 5),
-                (RejectionCode::GateStorage, 4),
-                // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
-                (RejectionCode::CompilerRejected, 2),
-                (RejectionCode::RoadEditingSource, 1),
+                (RejectionCode::GateStorage, 3),
+                (RejectionCode::RoadEditingSource, 2),
             ])
         );
 
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
         let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
-        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_982));
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_984));
         assert_eq!(
             maneuvers.without_connection,
-            BTreeMap::from([("attachment", 2), ("candidates", 114)])
+            BTreeMap::from([("attachment", 6), ("candidates", 108)])
         );
         // 取不到 6 m 半径的机动照常转换，逐条列出，最急的在前。
         let tightest = &maneuvers.below_target_radius[0];
@@ -1979,20 +1977,23 @@ mod tests {
                 tightest.min_radius_mm
             ),
             (
-                1_171,
+                1_133,
                 "sumo:-27536:-31496#7_0-to---31974_0::-27536_7_0",
                 1_406
             )
         );
-        // 取得连接的高速公路出入口渐变段都达到 80 m，包括 `-31622#4-AddedOnRampNode` 上
-        // 两条并排的车道：它们在两端各占约 39.5 m 的接点上取得连接。
+        // 取得连接的高速公路出入口渐变段中，三处的五条因车道不够长没有达到 80 m，最短的在前。
+        let short: Vec<_> = maneuvers
+            .below_target_taper
+            .iter()
+            .map(|taper| taper.length_mm)
+            .collect();
         assert_eq!(
-            (
-                maneuvers.motorway_tapers,
-                maneuvers.below_target_taper.as_slice()
-            ),
-            (77, [].as_slice())
+            (maneuvers.motorway_tapers, short.as_slice()),
+            (84, [42_758, 42_763, 53_360, 53_413, 74_383].as_slice())
         );
+        // `-31622#4-AddedOnRampNode` 上两条并排的车道在两端各占约 39.5 m 的接点上取得连接，
+        // 都达到 80 m。
         let ramp = "sumo:-31622#4-AddedOnRampNode:";
         let lengths: Vec<_> = maneuvers
             .rows
@@ -2015,7 +2016,7 @@ mod tests {
         assert_eq!(maneuvers.source_control_findings.len(), findings.len());
         assert_eq!(
             (maneuvers.without_source_control_findings, maneuvers.clear),
-            (7_905, 7_848)
+            (7_905, 7_851)
         );
         assert_eq!(
             (
@@ -2023,7 +2024,7 @@ mod tests {
                 maneuvers.groups_without_source_control_findings,
                 maneuvers.clear_groups
             ),
-            (1_912, 183, 176)
+            (1_912, 183, 177)
         );
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
@@ -2079,25 +2080,27 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_321, 8_828)
+            (1_389, 9_543)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 283),
+                (RejectionCode::ConflictPassage, 204),
+                (RejectionCode::LaneNotEmittable, 103),
                 (RejectionCode::InteriorGate, 75),
-                (RejectionCode::LaneNotEmittable, 108),
                 (RejectionCode::SourceRequestAsymmetric, 52),
-                (RejectionCode::ConnectionWeave, 48),
-                (RejectionCode::LaneChangeWindowChanged, 39),
-                (RejectionCode::ConnectionMissing, 27),
-                (RejectionCode::GateStorage, 10),
+                (RejectionCode::ConnectionWeave, 49),
+                (RejectionCode::LaneChangeWindowChanged, 44),
+                (RejectionCode::ConnectionMissing, 26),
+                (RejectionCode::CompilerRejected, 11),
                 (RejectionCode::InteractionNewOverlap, 10),
+                (RejectionCode::GateStorage, 9),
                 (RejectionCode::InteractionUnproven, 9),
                 (RejectionCode::ConnectionNearLane, 5),
                 (RejectionCode::SourceContinuation, 3),
-                (RejectionCode::CompilerRejected, 1),
-                (RejectionCode::RoadEditingSource, 1),
+                (RejectionCode::RoadEditingSource, 2),
+                // `-5428` 的让行关系成环。
+                (RejectionCode::SourceYieldWithoutPlan, 1),
             ])
         );
         let findings = [
@@ -2162,7 +2165,7 @@ mod tests {
                 report.kept_window_lanes,
                 report.without_connection["attachment"]
             ),
-            (14_098, 13_586, 1_676, 178, 2)
+            (14_098, 13_598, 1_680, 178, 6)
         );
     }
 
@@ -2595,7 +2598,7 @@ mod tests {
                 .flat_map(|handle| handle.join().unwrap())
                 .collect()
         });
-        assert_eq!(converted.len(), 105);
+        assert_eq!(converted.len(), 126);
         let levels = || converted.iter().map(|(_, levels)| levels);
         let permissive: Vec<_> = levels().flat_map(|row| &row.permissive).collect();
         assert_eq!(
@@ -2603,14 +2606,14 @@ mod tests {
                 permissive.len(),
                 permissive.iter().collect::<BTreeSet<_>>().len()
             ),
-            (176, 90)
+            (215, 109)
         );
         let phased: Vec<_> = levels().flat_map(|row| row.phased.values()).collect();
         assert_eq!(
             (phased.iter().map(|gates| gates.len()).sum(), phased.len()),
-            (204_usize, 94)
+            (243_usize, 115)
         );
-        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 1_577);
+        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 1_911);
 
         // `-8584` 与 `-18262` 共用控制器 `joinedS_0`。它的请求 0、1、2 在相位 4 是 `g`，在相位 5
         // 是 `G`，相位 6 的黄灯沿用保护。
@@ -2656,7 +2659,7 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_045, 6_365)
+            (1_036, 6_317)
         );
         // 路口 -12 的来源组须完成转换（#1800）。只看总数时，另一组补上相同的数量
         // 就会掩盖它被拒。
@@ -2675,28 +2678,28 @@ mod tests {
             rejected(&report),
             expected([
                 (RejectionCode::RecoveryExhausted, 559),
-                (RejectionCode::LaneNotEmittable, 373),
+                (RejectionCode::LaneNotEmittable, 383),
                 (RejectionCode::RecoveryBudget, 12),
-                (RejectionCode::CompilerRejected, 2),
+                (RejectionCode::CompilerRejected, 1),
                 (RejectionCode::RoadEditingSource, 1),
             ])
         );
         let lanes = &report.lanes;
-        assert_eq!((lanes.checked, lanes.unresolved), (5_670, 0));
+        assert_eq!((lanes.checked, lanes.unresolved), (5_642, 0));
         assert_eq!(
             lanes.deviation_at_least,
             BTreeMap::from([
-                ("50mm", 1_464),
-                ("300mm", 380),
-                ("500mm", 269),
-                ("1000mm", 155),
+                ("50mm", 1_441),
+                ("300mm", 370),
+                ("500mm", 259),
+                ("1000mm", 150),
             ])
         );
         // 偏离只出现在折点的倒圆处，最大值在约 90° 的折点上。
         assert_eq!(lanes.max_deviation_mm, 1_701);
-        assert_eq!(lanes.over_limit, Some(269));
+        assert_eq!(lanes.over_limit, Some(259));
         // 新增重叠的来源组被拒，所以这里只能是 0。
-        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_499, 0));
+        assert_eq!((lanes.pairs_checked, lanes.new_overlaps), (3_481, 0));
         assert_eq!(lanes.max_overlap_mm, 0);
 
         // 到达位置的提供情况。已提供的只应增加；没有车道提供到达位置的道路，按报告里的
@@ -2704,14 +2707,14 @@ mod tests {
         let arrivals = &report.arrivals;
         assert_eq!(
             (arrivals.roads, arrivals.positions, arrivals.published),
-            (1_585, 5_298, 5_226)
+            (1_576, 5_259, 5_221)
         );
         assert_eq!(
             (arrivals.roads_without_lane, arrivals.missing.len()),
-            (21, 21)
+            (14, 14)
         );
         // 同一位置可以是多条行程的终点，所以行程数单独固定。
         let trips: usize = arrivals.missing.iter().map(|row| row.trips).sum();
-        assert_eq!(trips, 72);
+        assert_eq!(trips, 38);
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
     convert::{
-        arrival::{Arrivals, arrival_key, station_mm},
+        arrival::{Arrivals, MIN_ARRIVAL_MM, arrival_key, station_mm},
         population::PopulationRecord,
     },
     sumo::{ExactDecimal, SumoNetwork, vtype::SumoVType},
@@ -53,7 +53,7 @@ pub(super) fn check_source_stations(
         })
         .collect();
 
-    let mut largest_shift = 0;
+    let mut near_starts = Vec::new();
     let planned = Arrivals::from_population(network, records).unwrap();
     for (rank, record) in records.iter().enumerate() {
         let id = &record.vehicle_id;
@@ -71,7 +71,11 @@ pub(super) fn check_source_stations(
         assert!(requested.vehicles_at[&cut].contains(id));
         let raw = u32::try_from((u128::from(key >> 11) * u128::from(road.length_mm)) >> 53)
             .expect("source draw fits its lane");
-        largest_shift = largest_shift.max(cut.abs_diff(raw));
+        if cut < MIN_ARRIVAL_MM {
+            // 只有整条道路都不够远时才取这样的位置，而且取的是最末一格。
+            assert_eq!(Some(cut), station_mm(u64::MAX, road.length_mm), "{id}");
+            near_starts.push(end.as_str());
+        }
         road.raw.insert(raw);
         road.cuts.insert(cut);
     }
@@ -102,11 +106,11 @@ pub(super) fn check_source_stations(
             .values()
             .map(|r| r.vehicles_at.len())
             .sum::<usize>(),
-        9_947
+        9_897
     );
     assert_eq!(
         (destinations, cuts),
-        (2_501, 9_947),
+        (2_501, 9_897),
         "destination roads and distinct source cuts"
     );
     assert_eq!(
@@ -115,9 +119,11 @@ pub(super) fn check_source_stations(
         "raw draws at most 100 mm apart, including endpoints"
     );
     assert_eq!(min_span, 101, "minimum source span in millimetres");
+    let near_roads: BTreeSet<_> = near_starts.iter().copied().collect();
     assert_eq!(
-        largest_shift, 101,
-        "maximum shift from the integer source draw in millimetres"
+        (near_roads.len(), near_starts.len()),
+        (31, 46),
+        "destination roads shorter than the minimum distance and their trips"
     );
     let envelopes: BTreeMap<_, _> = vtypes
         .iter()
@@ -138,7 +144,7 @@ pub(super) fn check_source_stations(
         })
         .count();
     assert_eq!(
-        short_starts, 176,
+        short_starts, 11,
         "first source fragment shorter than the departure envelope"
     );
 }
@@ -241,7 +247,7 @@ pub(super) fn check_isolated_source_trip(
     );
     assert_eq!(
         selected["arrival"]["position_mm"].as_integer(),
-        Some(51_235)
+        Some(60_128)
     );
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
     let catalog = read_route_catalog(
@@ -251,11 +257,11 @@ pub(super) fn check_isolated_source_trip(
     )
     .unwrap();
     let input = &catalog[selected["route_id"].as_str().unwrap()];
-    let target = edge_ordinal(&revision, "sumo:arrival.2d2d33323333385f30.51235").unwrap();
+    let target = edge_ordinal(&revision, "sumo:arrival.2d2d33323333385f30.60128").unwrap();
     assert_eq!(input.edges(), [target]);
     assert_eq!(
         revision.traffic().lane_lengths_millimetres()[target.index()],
-        51_236
+        60_129
     );
     let mut world = install_world(&revision, WorldPolicySelection::NotRequired, 16);
     let route = world.register_route(input.clone()).unwrap();
@@ -280,5 +286,5 @@ pub(super) fn check_isolated_source_trip(
     }
     let final_state = world.vehicle(vehicle).unwrap();
     assert_eq!(final_state.status(), VehicleStatus::Completed);
-    assert_eq!(final_state.progress_mm(), 51_236);
+    assert_eq!(final_state.progress_mm(), 60_129);
 }

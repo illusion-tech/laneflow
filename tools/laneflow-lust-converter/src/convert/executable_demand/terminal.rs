@@ -81,7 +81,7 @@ fn catalog_accepts_the_complete_maneuver_and_rejects_its_stop_line_as_a_destinat
     let edges = [
         "sumo:west_0",
         "sumo::J_0_0",
-        "sumo:arrival.656173745f30.505",
+        "sumo:arrival.656173745f30.15050",
     ]
     .map(|id| edge_ordinal(&revision, id).unwrap());
     assert_eq!(full.edges(), edges);
@@ -138,9 +138,9 @@ fn last_road_can_end_before_its_own_signal_without_crossing() {
     for (roads, expected) in [
         (
             "A B",
-            &["sumo:A_0", "sumo::J1_0_0", "sumo:arrival.425f30.3535"][..],
+            &["sumo:A_0", "sumo::J1_0_0", "sumo:arrival.425f30.17878"][..],
         ),
-        ("B", &["sumo:arrival.425f30.3535"][..]),
+        ("B", &["sumo:arrival.425f30.17878"][..]),
     ] {
         let (data, source) = observe::capture_source(|| {
             convert_with_signals(&net, &signals, &DUE.replace("A B C", roads))

@@ -226,6 +226,7 @@ fn pinned_signal_components_recover_through_executable_emission() {
         }
         let arrivals =
             Arrivals::from_population(&net, &select_population(&vehicles, true).unwrap()).unwrap();
+        let arrivals = along_whole_lanes(arrivals);
         check_source_arrival_components(&traffic, fixed_geometry, &internal, &arrivals);
         check_corridor_cap_arrival(&traffic, fixed_geometry, &internal, &arrivals);
         check_independent_sibling_users(&traffic, fixed_geometry, &internal, &arrivals);
@@ -868,6 +869,29 @@ fn check_corridor_cap_arrival(
             chord > f64::from(laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS),
             "{id}: first chord after the arrival is {chord} m"
         );
+    }
+}
+
+/// 把固定人口的到达站位改为沿整条车道取样。各用例核对发射规则怎样处理车道各处的站位，包括
+/// 离道路起点很近的，所以不受人口取样规则的最小距离限制。
+fn along_whole_lanes(arrivals: Arrivals) -> Arrivals {
+    let mut roads = arrivals.roads;
+    for road in roads.values_mut() {
+        let length = u128::from(road.length_mm);
+        let cells = length / 202;
+        for id in std::mem::take(&mut road.vehicles_at)
+            .into_values()
+            .flatten()
+        {
+            let draw = u128::from(crate::convert::arrival::arrival_key(&id) >> 11);
+            let middle = (2 * ((draw * cells) >> 53) + 1) * length / (2 * cells);
+            let station = u32::try_from(middle).unwrap();
+            road.vehicles_at.entry(station).or_default().push(id);
+        }
+    }
+    Arrivals {
+        roads,
+        positions: Vec::new(),
     }
 }
 

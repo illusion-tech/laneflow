@@ -3,20 +3,20 @@ use crate::config::SourceShapeRecovery;
 use crate::convert::routes::compiled::{checked_revision_with_spatial, edge_ordinal};
 use crate::convert::topology::{StaticConversionArtifacts, convert_static_from_inputs};
 
-// B 全长 20 m，最后 2 m 折向 (3, 4)。到达点来自车辆身份，未手动指定切点。
+// B 全长 120 m，最后 2 m 折向 (3, 4)。到达点来自车辆身份，未手动指定切点。
 // 折向后的 2 m 上有一个共线顶点，折点旁的弦因此不是端弦，基础规则放不下倒圆。
 const NET: &str = r#"<net>
-<location netOffset="0,0" convBoundary="-50,-50,50,50"/>
+<location netOffset="0,0" convBoundary="-150,-50,150,50"/>
 <edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="30" shape="-35,0 -5,0"/></edge>
 <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="5" shape="-5,0 0,0"/></edge>
-<edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="20" shape="0,0 18,0 19.02,1.36 19.2,1.6"/></edge>
+<edge id="B" from="J" to="Z"><lane id="B_0" index="0" speed="3" length="120" shape="0,0 118,0 119.02,1.36 119.2,1.6"/></edge>
 <junction id="X" type="dead_end" incLanes="" intLanes=""/>
 <junction id="J" type="priority" incLanes="A_0" intLanes=":J_0_0"/>
 <junction id="Z" type="dead_end" incLanes="B_0" intLanes=""/>
 <connection from="A" to="B" fromLane="0" toLane="0" via=":J_0_0"/>
 <connection from=":J_0" to="B" fromLane="0" toLane="0"/>
 </net>"#;
-const DUE: &str = r#"<routes><vehicle id="车辆-1" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="A B"/></vehicle></routes>"#;
+const DUE: &str = r#"<routes><vehicle id="bend-100" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="A B"/></vehicle></routes>"#;
 
 fn convert(net: &str, due: &str, mode: SourceShapeRecovery) -> Result<StaticConversionArtifacts> {
     let profiles = VehicleProfiles::explicit_xml(include_str!(
@@ -100,7 +100,7 @@ fn shape_recovery_keeps_the_actual_destination_within_five_centimetres() {
         data.routes_toml.as_ref().unwrap(),
     )
     .unwrap();
-    let cut = edge_ordinal(&revision, "sumo:arrival.425f30.2323").unwrap();
+    let cut = edge_ordinal(&revision, "sumo:arrival.425f30.15050").unwrap();
     let tail = edge_ordinal(&revision, "sumo:B_0").unwrap();
     assert_eq!(routes.len(), 1);
     assert_eq!(routes.values().next().unwrap().edges().last(), Some(&cut));
@@ -114,7 +114,7 @@ fn shape_recovery_keeps_the_actual_destination_within_five_centimetres() {
     let start = poses.lane_geometry(tail).unwrap().points()[0];
     assert_eq!([start.x, start.y, start.z], [end.x, end.y, end.z]);
     let error_m = libm::hypot(
-        libm::hypot(f64::from(end.x) - 2.323, f64::from(end.y)),
+        libm::hypot(f64::from(end.x) - 15.05, f64::from(end.y)),
         f64::from(end.z),
     );
     assert!(error_m <= 0.05, "{error_m}");
@@ -124,10 +124,10 @@ fn shape_recovery_keeps_the_actual_destination_within_five_centimetres() {
 fn shape_recovery_rejects_an_actual_arrival_near_the_bend() {
     use crate::convert::arrival::{arrival_key, station_mm};
     // 同一条路，只改车辆身份。来源站位落在折点后 80 mm。
-    assert_eq!(station_mm(arrival_key("128"), 20_000), Some(18_080));
+    assert_eq!(station_mm(arrival_key("bend-308"), 120_000), Some(118_080));
     let error = convert(
         NET,
-        &DUE.replace("车辆-1", "128"),
+        &DUE.replace("bend-100", "bend-308"),
         SourceShapeRecovery::Within50Cm,
     )
     .expect_err("the arrival anchor still requires five centimetres");
@@ -136,7 +136,7 @@ fn shape_recovery_rejects_an_actual_arrival_near_the_bend() {
 
 #[test]
 fn shape_recovery_checks_the_crossing_road_outside_the_maneuver() {
-    let crossing = r#"<edge id="C" from="S" to="N"><lane id="C_0" index="0" speed="3" length="16" shape="10,-8 10,8"/></edge>
+    let crossing = r#"<edge id="C" from="S" to="N"><lane id="C_0" index="0" speed="3" length="16" shape="110,-8 110,8"/></edge>
 <junction id="S" type="dead_end" incLanes="" intLanes=""/>
 <junction id="N" type="dead_end" incLanes="C_0" intLanes=""/>
 </net>"#;
@@ -167,9 +167,13 @@ fn shape_recovery_reads_back_absolute_arrivals_on_a_trimmed_lane() {
     };
     use crate::output::emit::junction_regeneration::SourcePart;
 
-    // 直道上 1 m 和 10 m 处各有一个共线点。候选经过前一个点后才离开来源，所以按共同点
-    // 分段对应和按全长比例对应得出的切点相差近 1 mm。这个候选按全长比例取得资格。
-    let network = parse_sumo_network_xml(&NET.replace("0,0 18,0 ", "0,0 1,0 10,0 18,0 ")).unwrap();
+    // 把 B 换成 20 m，直道上 1 m 和 10 m 处各有一个共线点。候选经过前一个点后才离开来源，
+    // 所以按共同点分段对应和按全长比例对应得出的切点相差近 1 mm。这个候选按全长比例取得资格。
+    let network = parse_sumo_network_xml(&NET.replace(
+        r#"length="120" shape="0,0 118,0 119.02,1.36 119.2,1.6""#,
+        r#"length="20" shape="0,0 1,0 10,0 18,0 19.02,1.36 19.2,1.6""#,
+    ))
+    .unwrap();
     let profiles = VehicleProfiles::explicit_xml(include_str!(
         "../../../../../tests/fixtures/minimal/vtypes.add.xml"
     ))

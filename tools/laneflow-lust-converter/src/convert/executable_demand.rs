@@ -93,7 +93,7 @@ fn source_demand_registers_and_drives_at_two_positions() {
             "sumo:B_0",
             "sumo:B_1",
             "sumo::J2_0_0",
-            "sumo:arrival.435f30.1111"
+            "sumo:arrival.435f30.15656"
         ]
     );
     assert_eq!(row["handoffs"][0]["source_index"].as_integer(), Some(2));
@@ -190,7 +190,7 @@ fn source_demand_registers_and_drives_at_two_positions() {
                 state.route_edge_index(),
                 state.progress_mm()
             ),
-            (VehicleStatus::Completed, 5, 1_111)
+            (VehicleStatus::Completed, 5, 15_656)
         );
     }
 }
@@ -352,14 +352,14 @@ fn other_arrivals_shift_the_through_routes_window_to_its_final_occurrence() {
     assert_eq!(
         edges[..3],
         [
-            edge("sumo:arrival.415f30.30202"),
+            edge("sumo:arrival.415f30.33838"),
             edge("sumo:A_0"),
             edge("sumo::J1_0_0")
         ]
     );
     assert_eq!(
         edges[edges.len() - 2..],
-        [edge("sumo::J2_0_0"), edge("sumo:arrival.435f30.1111")]
+        [edge("sumo::J2_0_0"), edge("sumo:arrival.435f30.15656")]
     );
     let [handoff] = input.handoffs() else {
         panic!("one necessary B0 to B1 crossing");
@@ -385,11 +385,11 @@ fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
         .unwrap();
     let net = format!(
         r#"<net>{location}<edge id="road" from="x" to="y">
-        <lane id="curved" index="0" speed="3" length="120" shape="6806.88,5727.52 6897.486,5727.52 6922.942,5712.823"/>
+        <lane id="curved" index="0" speed="3" length="120" shape="6806.88,5727.52 6901.122,5727.52 6923.429,5714.641"/>
         <lane id="straight" index="1" speed="3" length="100" shape="6806.88,5730.72 6916.88,5730.72"/>
         </edge></net>"#
     );
-    // curved 的 30° 折点正好在到达点处（沿车道 90.606 m）。倒圆的圆弧在这里离来源折线
+    // curved 的 30° 折点正好在到达点处（沿车道 94.242 m）。倒圆的圆弧在这里离来源折线
     // 约 0.17 m，超出到达点的 50 mm；折点以外的到达点不受影响。
     let due = DUE.replace("A B C", "road").replace("commuter", "1");
     let data = convert(&net, &due).unwrap();
@@ -399,7 +399,7 @@ fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
     assert_eq!(arrival["reference_lane_id"].as_str(), Some("curved"));
     assert_eq!(arrival["reference_length_mm"].as_integer(), Some(120_000));
     assert_eq!(arrival["lane_id"].as_str(), Some("straight"));
-    assert_eq!(arrival["position_mm"].as_integer(), Some(90_606));
+    assert_eq!(arrival["position_mm"].as_integer(), Some(94_242));
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
     let routes = read_route_catalog(
         &revision,
@@ -410,10 +410,10 @@ fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
     let [target] = routes["sumo:route-0"].edges() else {
         panic!("single destination");
     };
-    // 90.606 米的同一来源距离，按实际车道 100 米声明长度映到 110 米几何。
+    // 94.242 米的同一来源距离，按实际车道 100 米声明长度映到 110 米几何。
     assert_eq!(
         revision.traffic().lane_lengths_millimetres()[target.index()],
-        99_667
+        103_666
     );
     let missing = net.replace("id=\"straight\"", "id=\"straight\" disallow=\"passenger\"");
     let error = convert(&missing, &due).unwrap_err();
@@ -423,7 +423,7 @@ fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
         "{error}"
     );
     // 说明文字给出没有映射的到达站位。
-    assert!(error.to_string().contains("90606"), "{error}");
+    assert!(error.to_string().contains("94242"), "{error}");
 }
 
 #[test]
@@ -544,9 +544,13 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
         assert_eq!(code, crate::RejectionCode::ConverterInvariant);
         assert_eq!(subjects, ["commuter", "sumo:route-0"], "{field}: {error}");
     }
-    let mut doc = original.clone();
-    doc["selection"]["arrival_derivation_id"] = "unknown".into();
-    assert!(mutated(&doc).is_err());
+    // 旧取样规则的目录同样拒绝。
+    for derivation in ["unknown", "LF-REAL-LUST-ARRIVAL-v1"] {
+        let mut doc = original.clone();
+        doc["selection"]["arrival_derivation_id"] = derivation.into();
+        let error = mutated(&doc).unwrap_err();
+        assert!(error.to_string().contains(derivation), "{error}");
+    }
     // 相同边序列可持有不同登记窗口。读回保留各自的人口引用。
     let mut doc = original.clone();
     let mut second_route = doc["routes"][0].clone();

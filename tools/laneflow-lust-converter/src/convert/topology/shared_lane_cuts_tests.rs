@@ -82,10 +82,10 @@ fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
     // 路口各占用共用车道约 4.4 m。
     let network = parse_sumo_network_xml(
         &NETWORK
-            .replace("-48,0 -18,0", "-48,0.7 -18,0.7")
-            .replace("-18,0 -10,0", "-18,0.7 -10,0")
-            .replace("10,0 18,0", "10,0 18,0.7")
-            .replace("18,0 48,0", "18,0.7 48,0.7"),
+            .replace("-58,0 -28,0", "-58,0.7 -28,0.7")
+            .replace("-28,0 -20,0", "-28,0.7 -20,0")
+            .replace("20,0 28,0", "20,0 28,0.7")
+            .replace("28,0 58,0", "28,0.7 58,0.7"),
     )
     .unwrap();
     let profiles = VehicleProfiles::explicit_xml(include_str!(
@@ -95,21 +95,21 @@ fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
     let short = parse_sumo_network_xml(
         &NETWORK
             .replace(
-                "length=\"20\" speed=\"5\" shape=\"-10,0 10,0\"",
+                "length=\"40\" speed=\"5\" shape=\"-20,0 20,0\"",
                 "length=\"0.08\" speed=\"5\" shape=\"-0.04,0 0.04,0\"",
             )
             .replace(
-                "length=\"8\" speed=\"5\" shape=\"-18,0 -10,0\"",
-                "length=\"17.96\" speed=\"5\" shape=\"-18,0 -0.04,0\"",
+                "length=\"8\" speed=\"5\" shape=\"-28,0 -20,0\"",
+                "length=\"27.96\" speed=\"5\" shape=\"-28,0 -0.04,0\"",
             )
             .replace(
-                "length=\"8\" speed=\"5\" shape=\"10,0 18,0\"",
-                "length=\"17.96\" speed=\"5\" shape=\"0.04,0 18,0\"",
+                "length=\"8\" speed=\"5\" shape=\"20,0 28,0\"",
+                "length=\"27.96\" speed=\"5\" shape=\"0.04,0 28,0\"",
             ),
     )
     .unwrap();
     let (through, east_arrival) = trip(&["west", "ab", "east"], 20_000..24_000, 30_000);
-    let (local, shared_arrival) = trip(&["west", "ab"], 9_950..10_050, 20_000);
+    let (local, shared_arrival) = trip(&["west", "ab"], 19_850..20_150, 40_000);
     for direction_profile in [
         GeometryDirectionProfile::Balanced2Deg,
         GeometryDirectionProfile::Compact5Deg,
@@ -130,21 +130,21 @@ fn regeneration_cuts_the_lane_shared_by_adjacent_junctions() {
             )
         };
         let result = convert(&network, &through).unwrap();
-        let revision = verify_arrival(&result, "east_0", 18.0, east_arrival);
+        let revision = verify_arrival(&result, "east_0", 28.0, east_arrival);
         assert_eq!(revision.traffic().maneuvers().maneuver_path_count(), 2);
         let edge = edge_ordinal(&revision, "ab_0").unwrap();
         let kept_mm = revision.traffic().lane_lengths_millimetres()[edge.index()];
-        assert!((11_150..11_250).contains(&kept_mm), "{kept_mm}");
+        assert!((31_150..31_250).contains(&kept_mm), "{kept_mm}");
         let index = revision.spatial().unwrap().lane_pose().unwrap();
         let lane = index.lane_geometry(edge).unwrap();
         let [first, last] =
             [lane.points().first(), lane.points().last()].map(|point| f64::from(point.unwrap().x));
-        assert!((-5.65..-5.55).contains(&first), "{first}");
-        assert!((5.55..5.65).contains(&last), "{last}");
+        assert!((-15.65..-15.55).contains(&first), "{first}");
+        assert!((15.55..15.65).contains(&last), "{last}");
 
         // 共用车道自身也可作为真实终点，使用原绝对站位。
         let result = convert(&network, &local).unwrap();
-        verify_arrival(&result, "ab_0", -10.0, shared_arrival);
+        verify_arrival(&result, "ab_0", -20.0, shared_arrival);
 
         // 共用车道剩余的一段短于规范弦下限时，仍按原规则拒绝。
         let error = convert(&short, &through).unwrap_err();
@@ -165,13 +165,13 @@ fn arrival_next_to_a_source_vertex_keeps_the_downstream_connection() {
         "../../../tests/fixtures/minimal/vtypes.add.xml"
     ))
     .unwrap();
-    let (local, arrival) = trip(&["west", "ab"], 9_950..10_050, 20_000);
+    let (local, arrival) = trip(&["west", "ab"], 19_850..20_150, 40_000);
     // 在到达点下游给共用车道加一个来源折点，落在到达点与下游路口的接点之间。
     let convert = |offset_mm: u32, lateral: f64, direction_profile| {
-        let vertex = -10.0 + f64::from(arrival + offset_mm) / 1_000.0;
+        let vertex = -20.0 + f64::from(arrival + offset_mm) / 1_000.0;
         let network = parse_sumo_network_xml(&NETWORK.replace(
-            "shape=\"-10,0 10,0\"",
-            &format!("shape=\"-10,0 -5,0 {vertex},{lateral} 5,0 10,0\""),
+            "shape=\"-20,0 20,0\"",
+            &format!("shape=\"-20,0 -5,0 {vertex},{lateral} 5,0 20,0\""),
         ))
         .unwrap();
         convert_static_with_due(
@@ -193,14 +193,14 @@ fn arrival_next_to_a_source_vertex_keeps_the_downstream_connection() {
     ] {
         // 折点在 101 mm 之外，不需要调整。
         let clear = convert(150, 0.0, direction_profile).unwrap();
-        verify_arrival(&clear, "ab_0", -10.0, arrival);
+        verify_arrival(&clear, "ab_0", -20.0, arrival);
         assert!(clear.topology.geometry_recovery.is_empty());
 
         // 折点距到达点 60 mm：发射时把到达站位设为折点并移去这个折点，不产生恢复记录。
         // 折点共线时车道形状不变；偏出连线 20 mm 时，它离新折线不到 1 mm。
         for lateral in [0.0, 0.02] {
             let adjusted = convert(60, lateral, direction_profile).unwrap();
-            verify_arrival(&adjusted, "ab_0", -10.0, arrival);
+            verify_arrival(&adjusted, "ab_0", -20.0, arrival);
             assert!(adjusted.topology.geometry_recovery.is_empty());
         }
     }
