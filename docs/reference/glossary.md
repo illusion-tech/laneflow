@@ -2912,6 +2912,7 @@ ADR 0033 摘要角色之一：只在同一进程内用于哈希表、缓存与�
 | [候选执行依赖图][term-candidate-execution-dependency-graph]     | Candidate Execution Dependency Graph   | —                               |
 | [规范逻辑位置][term-canonical-logical-position]                 | Canonical Logical Position             | —                               |
 | [规范归约裁决方][term-canonical-reduction-authority]            | canonical reduction authority          | —                               |
+| [间距段][term-clearance-gap-span]                               | clearance gap span                     | —                               |
 | [已提交世界状态][term-committed-world-state]                    | committed world state                  | ` CommittedWorldState `         |
 | [完成前沿][term-completion-frontier]                            | Completion Frontier                    | —                               |
 | [凝聚有向无环图][term-condensation-directed-acyclic-graph]      | condensation directed acyclic graph    | ` condensation DAG `            |
@@ -3039,7 +3040,7 @@ ADR 0033 摘要角色之一：只在同一进程内用于哈希表、缓存与�
 
 Active 工作集中的连续定位下标，必须映射到完整车辆句柄和逻辑更新位置。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-active-motion-pool"></a>
 ### 活动运动池
@@ -3048,7 +3049,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 只保存 Active 车辆正本热运动列的存储池；非活动记录不参与常规热扫描。
 
-依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-427]。
+依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-428]。
 
 <a id="term-administrative-state"></a>
 ### 管理状态
@@ -3059,7 +3060,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 精确标识符：` AdministrativeState `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-amdahl-bottleneck"></a>
 ### 阿姆达尔瓶颈
@@ -3068,7 +3069,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 不可并行的临界路径限制整体加速比、使增加工作线程不再获得相称收益的扩展性瓶颈。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-attempt-epoch"></a>
 ### 尝试世代
@@ -3077,7 +3078,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 区分同一已提交 tick 的不同执行尝试，防止旧回报或 capability 污染重试；不持久化。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-authentication-operational-failure"></a>
 ### 认证操作失败
@@ -3086,7 +3087,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 共享路网修订认证因资源、限额、取消或来源不可得等操作条件而未产生比较结论的结果；不判因、不停用，也不宣称认证通过。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-authoring-admission-quantization"></a>
 ### 编制准入量化
@@ -3095,7 +3096,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 编制 `f64` SI 在官方前端 / 共同接入边界 round-ties-to-even 一次进入整数毫米或受检 `f32` SI；之后 IR 不得再把交通一维存成编制米列。
 
-依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-430]。
+依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-431]。
 
 <a id="term-barrier"></a>
 ### 屏障
@@ -3104,7 +3105,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 一个逻辑阶段等待全部必需分区输入就绪后才允许进入规范归约或提交的同步边界。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-block-soa"></a>
 ### 分块列式布局
@@ -3113,7 +3114,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 固定行数块内同字段连续存储；块大小属于执行布局，不属于交通身份或持久格式。
 
-依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-427]。
+依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-428]。
 
 <a id="term-body-spill-occupancy"></a>
 ### 车身溢出占用
@@ -3131,7 +3132,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 同一 tick 内分区间传递规范输入、提案或资源声明的私有运行时过程。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-candidate"></a>
 ### 候选
@@ -3147,7 +3148,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 以不可交换候选操作为节点并按规范先后定向的执行约束图。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-canonical-logical-position"></a>
 ### 规范逻辑位置
@@ -3156,7 +3157,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 独立计算的规范消费位置；车辆级顺序来自逻辑更新位置，车内顺序来自逻辑检查地址。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-canonical-reduction-authority"></a>
 ### 规范归约裁决方
@@ -3165,7 +3166,16 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 对一个连接资源组件按稳定键形成唯一提交结果的逻辑裁决方；不要求由单一物理线程串行执行。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
+
+<a id="term-clearance-gap-span"></a>
+### 间距段
+
+英文辅助名：clearance gap span。
+
+从授权终点起、沿车辆路线向前一个自身最小间距的路段；驶入另有来路的边时，在该边上的部分并入下游声明。
+
+依据：[WaitingZone、ConflictZone 与通行权分层][source-design-waiting-zone-conflict-right-of-way-432]。
 
 <a id="term-committed-world-state"></a>
 ### 已提交世界状态
@@ -3176,7 +3186,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 精确标识符：` CommittedWorldState `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-completion-frontier"></a>
 ### 完成前沿
@@ -3185,7 +3195,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 证明某错误之前的必要逻辑检查已解析的记录；缺失回报不能当作成功或跳过。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-condensation-directed-acyclic-graph"></a>
 ### 凝聚有向无环图
@@ -3196,7 +3206,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 精确标识符：` condensation DAG `（记号）。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-conflict-lag-reference"></a>
 ### 冲突滞后基准
@@ -3207,7 +3217,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 精确标识符：` ConflictLagReference `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-conflict-passage-locator"></a>
 ### 冲突通行段持久定位值
@@ -3218,7 +3228,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` ConflictPassageLocator `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-constraint"></a>
 ### 约束
@@ -3236,7 +3246,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` DerivedIndexes `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-deterministic-commit-plan"></a>
 ### 确定性提交计划
@@ -3247,7 +3257,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` CommitPlan `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-deterministic-radix-bucket-sorting"></a>
 ### 确定性基数/桶排序
@@ -3256,7 +3266,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 对固定宽度规范键采用与输入规模线性相关、且不依赖线程完成顺序的排序策略族。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-distortion"></a>
 ### 失真
@@ -3265,7 +3275,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 运行时状态完整性语境中，数据内容偏离应有内容的现象；该用词本身不确定原因、判因结论或检测覆盖。具体对象与检测、处置边界以完整性设计为准。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-distortion-attribution"></a>
 ### 判因
@@ -3274,7 +3284,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 对完整性失配原因作出的归属判断；允许无法判因，不承诺唯一根因。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-distortion-fingerprint"></a>
 ### 失真指纹
@@ -3283,7 +3293,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 失配现场的页级形态分类（页边界偏移、整页替换、页整数倍位移、零页、非页对齐），用于环境对照与判因；非页对齐提示转代码嫌疑。共享路网修订认证只报告逻辑位置，不输出页级指纹。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-diverging-leader"></a>
 ### 旁支前车
@@ -3301,7 +3311,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 由构建方建立、宿主随来源持久保存或重建的修订内容依据，是共享路网修订认证的期望值来源之一；发布来源与编辑来源的保存方式不同。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-durable-revision-content-preimage"></a>
 ### 耐久修订内容原像
@@ -3310,7 +3320,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 与路网修订标识共用的规范路网语义载荷原像；不包含布局与派生表，也不另设第二套编码。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-dynamic-traversal-definition"></a>
 ### 动态通行定义
@@ -3321,7 +3331,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 当前交付为道路机动车特化；长期通用概念不表示其他执行域已经实现，也不改写历史车辆证据。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-entry-frontier"></a>
 ### 入口 frontier
@@ -3330,7 +3340,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 为让行查询维护的冲突接近记录。只为近门车辆打开路线，失效车辆整段重走，其余按反向索引复用冲突距离。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-exact-execution-path"></a>
 ### 精确执行路径
@@ -3339,7 +3349,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 不降低交通保真度、且结果不依赖工作线程数或分区计划的执行路径。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-exact-reference-oracle"></a>
 ### 精确参考预言机
@@ -3348,7 +3358,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 以直观集中式算法产生规范结果、用于证明优化执行路径语义等价而不要求成为生产热路径的实现。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-execution-block"></a>
 ### 执行块
@@ -3357,7 +3367,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 独占任务输出范围的物理调度分块；不创建新的交通身份或公开子世界。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-execution-configuration"></a>
 ### 执行配置
@@ -3368,7 +3378,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` ExecutionConfig `（类型）。
 
-依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-433]。
+依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-435]。
 
 <a id="term-execution-resources"></a>
 ### 执行资源
@@ -3377,7 +3387,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 活动世界拥有的线程与调度资源，和可重建的目标执行计划分开管理。
 
-依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-433]。
+依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-435]。
 
 <a id="term-fidelity-contract"></a>
 ### 保真度契约
@@ -3386,7 +3396,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 明确允许的个体、时间、空间与行为语义损失及其验证边界的版本化契约。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-fidelity-degradation"></a>
 ### 保真度降级
@@ -3395,7 +3405,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 显式减少个体、时间、空间或行为语义的目标能力变化；必须由独立保真度契约和 G1/ADR 授权，不能伪装成调度或表现优化。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-fixed-tick"></a>
 ### 固定步进
@@ -3406,7 +3416,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` tick `（函数）。
 
-依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-430]。
+依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-431]。
 
 <a id="term-fresh-placement"></a>
 ### 新生成
@@ -3419,7 +3429,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 运动安全、开放入口与显式历史起点的可达性检查各有适用条件，以车辆放置设计为准。
 
-依据：[新生成的运动安全准入][source-design-traffic-runtime-vehicle-placement-434]。
+依据：[新生成的运动安全准入][source-design-traffic-runtime-vehicle-placement-436]。
 
 <a id="term-fused-single-worker-executor"></a>
 ### 融合单工作线程执行器
@@ -3428,7 +3438,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 保留精确路径可观察语义、但不物化无并发价值的队列、任务图或真实屏障的单工作线程实现。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-gap-acceptance-profile"></a>
 ### 间隙接受参数
@@ -3439,7 +3449,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` GapAcceptanceProfile `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-gate-compliance-rule"></a>
 ### 门合规规则
@@ -3450,7 +3460,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` GateComplianceRule `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-graceful-overload-degradation"></a>
 ### 过载优雅降级
@@ -3459,7 +3469,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 宿主在过载时通过暂停、慢放或统一调整时间推进保持全部逻辑步进、事件和交通语义的显式处置；不等同于保真度降级。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-grant"></a>
 ### 授权
@@ -3475,7 +3485,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 分区为同一 tick 依赖读取的相邻状态范围；不能通过过期一 tick 数据改变精确语义。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-host-audit-replay"></a>
 ### 宿主审计重放
@@ -3486,7 +3496,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 被审计世界仍运行时，独立世界须位于独立进程或另一台机器；结果区分完整匹配、分歧与未完成，管理边界限制见完整性设计。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-integer-millimetre"></a>
 ### 整数毫米
@@ -3497,7 +3507,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` mm `（单位）。
 
-依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-430]。
+依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-431]。
 
 <a id="term-integrity-disablement"></a>
 ### 停用
@@ -3508,7 +3518,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 交通运行时不持有失效状态；停止使用的触发条件和边界由完整性设计规定。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-intersection-rules"></a>
 ### 路口规则
@@ -3528,7 +3538,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` LaneFlowJunctionObservation `（类型）。
 
-依据：[复杂路口只读观测与跨层验证][source-design-junction-observation-and-validation-435]。
+依据：[复杂路口只读观测与跨层验证][source-design-junction-observation-and-validation-437]。
 
 <a id="term-lane-graph"></a>
 ### 车道图
@@ -3537,7 +3547,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 供运行时遍历和路线跟随使用的有向车道拓扑。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-laneflow-traffic-runtime"></a>
 ### LaneFlow 交通运行时
@@ -3558,7 +3568,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 当前交付为 TrafficWorld 道路机动车特化；长期职责不表示其他执行域已经实现。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-lifecycle"></a>
 ### 生命周期
@@ -3576,7 +3586,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 精确标识符：` LocalIntentBatch `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-logical-check-address"></a>
 ### 逻辑检查地址
@@ -3585,7 +3595,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 由串行调用路径、规范循环位置与分支构成的检查位置，用于保持首错及故障注入对应。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-logical-digest-preimage"></a>
 ### 逻辑摘要原像
@@ -3594,7 +3604,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 对已提交运行时逻辑状态规范化所得、与物理布局无关的摘要输入。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-logical-update-position"></a>
 ### 逻辑更新位置
@@ -3603,7 +3613,7 @@ stream 与 zone 的稳定引用对，用于存档和迁移时定位已有唯一�
 
 当前拍 live 序列中的规范位置，用于保留业务次序；不等于槽位或线程编号。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-maneuver-direction"></a>
 ### 机动方向
@@ -3614,7 +3624,7 @@ Movement 的显式直行、左转、右转或掉头声明；是非身份属性�
 
 精确标识符：` ManeuverDirection `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-micrometre-accumulator"></a>
 ### 微米累加器
@@ -3625,7 +3635,7 @@ Movement 的显式直行、左转、右转或掉头声明；是非身份属性�
 
 精确标识符：` carry_um `（字段）。
 
-依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-430]。
+依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-431]。
 
 <a id="term-millimetres-per-second"></a>
 ### 毫米每秒
@@ -3636,7 +3646,7 @@ Movement 的显式直行、左转、右转或掉头声明；是非身份属性�
 
 精确标识符：` mm/s `（单位）。
 
-依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-430]。
+依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-431]。
 
 <a id="term-missed-detection-surface"></a>
 ### 漏检面
@@ -3645,7 +3655,7 @@ Movement 的显式直行、左转、右转或掉头声明；是非身份属性�
 
 校验方法明确不能覆盖的对象或条件集合；须以对应完整性设计的穷尽边界为准。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-near-gate-vehicle"></a>
 ### 近门车辆
@@ -3654,7 +3664,7 @@ Movement 的显式直行、左转、右转或掉头声明；是非身份属性�
 
 下一拍 frontier 将读到的状态下，换边时记下的门距仍落在一拍最大加速度可达上界内的活动车辆。不是全部 Active，也不包含没有下一道 Gate 的车。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-occupancy"></a>
 ### 占用
@@ -3705,7 +3715,7 @@ Movement 的显式直行、左转、右转或掉头声明；是非身份属性�
 
 精确标识符：` VehicleEntrance `（类型）。
 
-依据：[新生成的运动安全准入][source-design-traffic-runtime-vehicle-placement-434]。
+依据：[新生成的运动安全准入][source-design-traffic-runtime-vehicle-placement-436]。
 
 <a id="term-page-level-memory-distortion"></a>
 ### 页级内存失真
@@ -3714,7 +3724,7 @@ Movement 的显式直行、左转、右转或掉头声明；是非身份属性�
 
 以整页替换、置零或按页整数倍位移等形态出现的内存内容异常；适用环境、证据和检测边界由完整性设计规定。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-parking"></a>
 ### 停车
@@ -3765,7 +3775,7 @@ caller 精确选择的 tagged 资源：具体 `ExplicitSpace` 或设施 `Virtual
 
 运行时执行计划中的私有物理所有权/调度单元；不构成公共身份或静态语义。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-partition-planning-hints"></a>
 ### 分区规划提示
@@ -3776,7 +3786,7 @@ LFCA 不保存的非语义性能提示；由 `laneflow-static-network` 按显式
 
 精确标识符：` PartitionPlanningHints `（类型）。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-per-world-mutable-state"></a>
 ### 每世界可变状态
@@ -3785,7 +3795,7 @@ LFCA 不保存的非语义性能提示；由 `laneflow-static-network` 按显式
 
 交通参与单元、通行定义、控制器时钟、预约、占用和缓冲区等不能进入共享静态路网的状态；当前投影包括车辆、路线和停车。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-phased-gate-interpretation"></a>
 ### 按相位解释
@@ -3794,7 +3804,7 @@ LFCA 不保存的非语义性能提示；由 `laneflow-static-network` 按显式
 
 门合规规则按信号相位分别声明绿灯产生保护候选或许可候选的解释类型；同一信号组的可见灯色不变时保护等级也可随相位改变，不是灯色、灯面或灯具事实。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-physical-row"></a>
 ### 物理行
@@ -3803,7 +3813,7 @@ LFCA 不保存的非语义性能提示；由 `laneflow-static-network` 按显式
 
 车辆在活动列块中的存储/独占计算位置，必须映射回完整句柄与逻辑更新位置。
 
-依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-427]。
+依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-428]。
 
 <a id="term-policy"></a>
 ### 策略
@@ -3821,7 +3831,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` PolicyLocalChange `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-policy-pin"></a>
 ### 策略绑定
@@ -3832,7 +3842,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` PolicyPin `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-potential-resource-support-graph"></a>
 ### 潜在资源支持图
@@ -3841,7 +3851,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 包含当前和可能激活的资源关联、休眠依赖及 watcher 的图，用于识别条件交互。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-proposal"></a>
 ### 提案
@@ -3850,7 +3860,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 并行求值阶段生成、尚未取得提交裁决的候选状态变化。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-reduction-span"></a>
 ### 归约跨度
@@ -3859,7 +3869,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 在无限并行资源下仍不可消除的规范依赖临界路径成本。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-reduction-work"></a>
 ### 归约工作量
@@ -3868,7 +3878,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 完成一次规范归约需要执行的总操作量，用于区别总成本与临界路径。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-regulation-identity"></a>
 ### 法规身份
@@ -3879,7 +3889,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` RegulationIdentity `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-reservation"></a>
 ### 预约
@@ -3897,7 +3907,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` ResolutionBatch `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-resolved-gate-policy-cell"></a>
 ### 已解析门策略单元
@@ -3908,7 +3918,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` ResolvedGatePolicyCell `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-resolved-stream-rule"></a>
 ### 已解析通行流规则
@@ -3919,7 +3929,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` ResolvedStreamRule `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-resource-claim"></a>
 ### 资源声明
@@ -3928,7 +3938,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 对共享交通资源提出的确定性占用请求；必须经规范归约后才能提交。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-resource-dependency-component"></a>
 ### 资源依赖组件
@@ -3937,7 +3947,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 本拍候选及潜在资源交互形成的逻辑闭包；不等同于地理块或单一物理线程。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-right-of-way-policy-set"></a>
 ### 路权策略集
@@ -3948,7 +3958,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` RightOfWayPolicySet `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-road-motor-vehicle-execution-domain"></a>
 ### 道路机动车执行域
@@ -3959,7 +3969,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` road_motor_vehicle `（记号）。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-route"></a>
 ### 路线
@@ -3970,7 +3980,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` Route `（类型）。
 
-依据：[Route System 设计][source-design-route-system-437]。
+依据：[Route System 设计][source-design-route-system-439]。
 
 <a id="term-route-gate-observation"></a>
 ### 路线机动门观测
@@ -3981,7 +3991,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` RouteGateObservation `（类型）。
 
-依据：[复杂路口只读观测与跨层验证][source-design-junction-observation-and-validation-435]。
+依据：[复杂路口只读观测与跨层验证][source-design-junction-observation-and-validation-437]。
 
 <a id="term-runtime-overlay"></a>
 ### 运行时覆盖层
@@ -3990,7 +4000,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 不改变静态身份或拓扑、按显式命令暂时修改运行时约束的版本化动态状态。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-serial-phase-protocol"></a>
 ### 串行阶段协议
@@ -3999,7 +4009,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 一次固定步进的逻辑阶段、数据依赖、读写权限、确定性顺序与失败边界；允许单工作线程融合执行，不要求通用任务图或物理屏障。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-session"></a>
 ### 会话
@@ -4019,7 +4029,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 来源准备、修订比较、确认与处置的阶段边界，以及比较算子、操作失败和判因规则，均由完整性设计维护。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-signal"></a>
 ### 信号
@@ -4037,7 +4047,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 在明确时点冻结、供只读消费的运行时状态视图。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-static-execution-constraint-graph"></a>
 ### 静态执行约束图
@@ -4046,7 +4056,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 编译器从静态资源依赖派生的工作线程数无关约束、可切分边界与规范合并顺序。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-stationary-state"></a>
 ### 停驻状态
@@ -4057,7 +4067,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 当前交付为道路机动车特化；长期通用概念不表示其他执行域已经实现，也不改写历史车辆证据。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-steady-state-tick"></a>
 ### 稳态步进
@@ -4066,7 +4076,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 初始化和容量稳定后的高频固定步进路径。
 
-依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-430]。
+依据：[交通运行时整数毫米几何][source-design-traffic-runtime-integer-geometry-431]。
 
 <a id="term-step-read-view"></a>
 ### 步进只读视图
@@ -4077,7 +4087,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` StepReadView `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-stream-right-of-way-rule"></a>
 ### 通行流路权规则
@@ -4088,7 +4098,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` StreamRightOfWayRule `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-strongly-connected-component"></a>
 ### 强连通分量
@@ -4099,7 +4109,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` SCC `（缩写）。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-tick-workspace"></a>
 ### 步进工作区
@@ -4110,7 +4120,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` TickWorkspace `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-traffic-configuration"></a>
 ### 交通配置
@@ -4121,7 +4131,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` WorldConfig `（类型）。
 
-依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-433]。
+依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-435]。
 
 <a id="term-traffic-execution-domain"></a>
 ### 交通执行域
@@ -4132,7 +4142,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 当前交付为道路机动车特化；长期通用概念不表示其他执行域已经实现，也不改写历史车辆证据。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-traffic-fidelity"></a>
 ### 交通保真度
@@ -4141,7 +4151,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 交通个体、时间、空间、规则与事件语义相对精确路径的保留程度。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-traffic-participant"></a>
 ### 交通参与者
@@ -4150,7 +4160,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 直接使用交通网络或占用交通空间的动态参与者；不等同于城市居民、乘客、出行需求或 AI Agent。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-traffic-participant-unit"></a>
 ### 交通参与单元
@@ -4163,7 +4173,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 相关概念：[交通执行域][term-traffic-execution-domain]、[车辆运行单元][term-vehicle-runtime-unit]。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-traffic-transition-event"></a>
 ### 交通转移事件
@@ -4185,7 +4195,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` TrafficWorld `（类型）。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-transition-anchor"></a>
 ### 转移锚点
@@ -4205,7 +4215,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 经独立核验成立的期望值集合及其绑定闭合；期望值不得取自被校验对象自身；无法建立时不得宣称检测或恢复成功。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-vehicle-directory"></a>
 ### 车辆目录
@@ -4214,7 +4224,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 按完整句柄的索引与代次定位存储类别和物理行的登记表；不拥有第二份运动状态。
 
-依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-427]。
+依据：[交通运行时列式批量执行][source-design-traffic-runtime-columnar-execution-428]。
 
 <a id="term-vehicle-following"></a>
 ### 跟车
@@ -4254,7 +4264,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` VehicleState `（类型）。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-vehicle-state"></a>
 ### 车辆状态
@@ -4263,7 +4273,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 当前车辆运行单元在某一固定步进边界上的运动、路线与行为状态。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-virtual-parked-state"></a>
 ### 虚拟停驻
@@ -4301,7 +4311,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 执行一个或多个运行时任务的计算资源；数量和完成顺序不得改变精确结果。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-world-binding-state"></a>
 ### 世界绑定状态
@@ -4312,7 +4322,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` WorldBindingState `（类型）。
 
-依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-428]。
+依据：[TrafficWorld 串行阶段协议与内部状态分区][source-design-traffic-runtime-phase-protocol-429]。
 
 <a id="term-world-policy-selection"></a>
 ### 世界策略选择
@@ -4323,7 +4333,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` WorldPolicySelection `（类型）。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="domain-host"></a>
 ## 宿主与世界管理
@@ -4390,7 +4400,7 @@ LFSD 4 按策略稳定标识、成员种类和原始 key 定位的完整增删�
 
 精确标识符：` AdmittedRouteRegisterInput `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-candidate-route"></a>
 ### 候选路线
@@ -4401,7 +4411,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 精确标识符：` CandidateRouteInput `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-checkpoint"></a>
 ### 检查点
@@ -4410,7 +4420,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 在回放序列中周期保存、用于缩短恢复和失同步定位区间的版本化状态锚点。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-committed-mutation-stream"></a>
 ### 已提交变更流
@@ -4419,7 +4429,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 旧世界在原子提交后产生、供候选迁移状态重解释且不会重复执行输入或发布重复旧世界事件的规范动态状态变化序列。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-committed-network-source"></a>
 ### 已提交路网来源
@@ -4430,7 +4440,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 精确标识符：` CommittedNetworkSource `（类型）。
 
-依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-489]。
+依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-491]。
 
 <a id="term-committed-road-network"></a>
 ### 已提交道路路网
@@ -4441,7 +4451,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 精确标识符：` CommittedRoadNetwork `（类型）。
 
-依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-489]。
+依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-491]。
 
 <a id="term-committed-traffic-observation-snapshot"></a>
 ### 已提交交通观测快照
@@ -4450,7 +4460,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 从同一已提交交通状态提取的只读观测集合；具体计数、单位与覆盖范围由观测合同规定。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-cost-model-identifier"></a>
 ### 成本模型标识
@@ -4461,7 +4471,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 精确标识符：` CostModelId `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-cutover-event-batch"></a>
 ### 切换事件批次
@@ -4470,7 +4480,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 迁移函数生成、在准备期保持不可见，并只与新共享修订/状态绑定原子提交一次的规范排序事件集合；切换放弃时零发布。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-delta-catch-up"></a>
 ### 增量追赶
@@ -4479,7 +4489,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 候选世界在后台按规范顺序应用基准状态之后的迁移增量，逐步追近运行中旧世界提交点的阶段。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-desynchronization-diagnostic-artifact"></a>
 ### 失同步诊断制品
@@ -4488,7 +4498,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 结合冷标识与源映射记录首个分歧 tick、phase、实体和资源组件的调试制品。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-deterministic-state-digest"></a>
 ### 确定性状态摘要
@@ -4501,7 +4511,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 算法与原像版本由运行时快照和摘要角色合同维护，不能从词条登记推断摘要字节兼容。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-dynamic-cost-snapshot"></a>
 ### 动态成本快照
@@ -4510,7 +4520,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 对象由宿主 Routing 拥有，Runtime 不解释成本 payload。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-dynamic-cost-snapshot-binding"></a>
 ### 动态成本快照绑定
@@ -4521,7 +4531,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 精确标识符：` DynamicCostSnapshotBinding `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-editable-diff-base"></a>
 ### 可编辑差异基线
@@ -4532,7 +4542,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 精确标识符：` EditableDiffBase `（类型）。
 
-依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-489]。
+依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-491]。
 
 <a id="term-equivalence-proof"></a>
 ### 等价证明
@@ -4541,7 +4551,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 切换提交前证明候选状态与切换事件批次等价于确定性迁移函数作用于旧世界提交状态的证据义务；证明失败即放弃候选。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-full-delta-export"></a>
 ### 完整/增量导出
@@ -4550,7 +4560,7 @@ Routing 提交的 LaneEdge 稳定标识序列；经 Runtime 来源与内容验�
 
 v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观测。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-host-application-layer"></a>
 ### 宿主应用层
@@ -4559,7 +4569,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 拥有应用业务、需求与规则的宿主上层；人口、经济、土地利用、建筑、工作/居住、物流任务与游戏规则是可能的业务内容，不归交通运行时裁决。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-input-command-cursor"></a>
 ### 输入命令游标
@@ -4568,7 +4578,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 已成功应用的生命周期命令计数，是快照与切换基线比对的命令侧锚点；计入范围、耗尽与失败行为由生命周期合同规定。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-input-command-sequence"></a>
 ### 输入命令序列
@@ -4577,7 +4587,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 按规范顺序驱动世界、可与检查点共同重放的显式外部命令流。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-migration-delta-journal"></a>
 ### 迁移增量日志
@@ -4586,7 +4596,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 在线迁移准备期间有界记录已提交动态状态/生命周期变化及命令/事件游标、供候选世界迁移追赶的版本化日志。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-mobility-and-traffic-orchestration-layer"></a>
 ### 出行与交通编排层
@@ -4595,7 +4605,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 拥有出行需求、出发时刻、交通参与单元生成、目的地、人口生命周期与路线选择策略的上层。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-network-revision-cutover-descriptor"></a>
 ### 路网修订切换描述符
@@ -4606,7 +4616,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 精确标识符：` NetworkRevisionCutoverDescriptor `（类型）。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-network-revision-cutover-transaction"></a>
 ### 路网修订切换事务
@@ -4615,7 +4625,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 在固定步进安全边界原子切换共享修订、动态状态和 committed 道路状态的失败关闭事务；“镜像切换”仅为历史名。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-observation-export-cadence"></a>
 ### 观测导出节奏
@@ -4624,7 +4634,7 @@ v1 用含全零行的 full 和严格引用上一成功批次的 delta 表达观�
 
 上层或宿主明确选择的观测完整基线/增量导出频率；不等同于每个固定步进全网复制。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-observation-export-session"></a>
 ### 观测导出会话
@@ -4635,7 +4645,7 @@ Runtime 签发、字段私有且无公共构造器，绑定世界/世代、修�
 
 精确标识符：` ObservationExportSession `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-observation-selection"></a>
 ### 观测选择
@@ -4644,7 +4654,7 @@ Runtime 签发、字段私有且无公共构造器，绑定世界/世代、修�
 
 `AllLaneEdges` 或按 `StableId128` 规范排序的 LaneEdge 集合；不是执行计划分区。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-observation-selection-digest"></a>
 ### 观测选择摘要
@@ -4655,7 +4665,7 @@ Runtime 签发、字段私有且无公共构造器，绑定世界/世代、修�
 
 精确标识符：` ObservationSelectionDigest `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-observation-set-digest"></a>
 ### 观测输入集合摘要
@@ -4666,7 +4676,7 @@ Runtime 签发、字段私有且无公共构造器，绑定世界/世代、修�
 
 精确标识符：` ObservationSetDigest `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-observation-state-sequence"></a>
 ### 观测状态序号
@@ -4677,7 +4687,7 @@ Runtime 签发、字段私有且无公共构造器，绑定世界/世代、修�
 
 精确标识符：` ObservationStateSequence `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-observation-stream-binding"></a>
 ### 观测 stream 绑定
@@ -4688,7 +4698,7 @@ Runtime 签发的 `(world_id, WorldGeneration)` 进程内能力；每个活动�
 
 精确标识符：` ObservationStreamBinding `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-paused-maintenance-mode"></a>
 ### 维护暂停模式
@@ -4697,7 +4707,7 @@ Runtime 签发的 `(world_id, WorldGeneration)` 进程内能力；每个活动�
 
 由宿主显式声明世界已暂停、允许一次性完成迁移且单独预算完整停顿的切换模式。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-published-lfca-reference"></a>
 ### 已发布 LFCA 引用
@@ -4708,7 +4718,7 @@ runtime-only 存档中的不透明宿主持久 asset key 与 LFCA digest/length/
 
 精确标识符：` PublishedLfcaReference `（类型）。
 
-依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-489]。
+依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-491]。
 
 <a id="term-quiescent-commit-window"></a>
 ### 静默提交窗口
@@ -4717,7 +4727,7 @@ runtime-only 存档中的不透明宿主持久 asset key 与 LFCA digest/length/
 
 固定步进安全边界上短暂冻结旧世界输入、排空日志尾并原子切换绑定的有界时间窗口。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-road-editing-state-digest"></a>
 ### 道路编辑状态摘要
@@ -4726,7 +4736,7 @@ runtime-only 存档中的不透明宿主持久 asset key 与 LFCA digest/length/
 
 对已提交道路编辑状态的规范来源字节计算的内部完整性摘要；不替代来源集合摘要，也不参与路网修订标识。
 
-依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-489]。
+依据：[已提交道路编辑状态与编辑来源][source-design-committed-road-editing-state-491]。
 
 <a id="term-route-edge-occurrence-capacity"></a>
 ### 路线边出现记录容量
@@ -4737,7 +4747,7 @@ runtime-only 存档中的不透明宿主持久 asset key 与 LFCA digest/length/
 
 精确标识符：` route_edge_occurrence_capacity `（字段）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-routing-admission-session"></a>
 ### Routing 准入会话
@@ -4748,7 +4758,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 精确标识符：` RoutingAdmissionSession `（类型）。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-routing-service"></a>
 ### 路径规划服务
@@ -4757,7 +4767,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 从静态路网和已提交动态成本快照生成候选路径、但不拥有交通参与单元固定步进的服务。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-runtime-execution-plan"></a>
 ### 运行时执行计划
@@ -4766,7 +4776,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 每世界依据静态约束、硬件与动态负载建立的分区、工作线程、边界交换和迁移计划。
 
-依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-426]。
+依据：[TrafficWorld 单世界精确并行执行][source-design-traffic-runtime-parallel-execution-427]。
 
 <a id="term-runtime-snapshot"></a>
 ### 运行时快照
@@ -4777,7 +4787,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 相关概念：[快照局部标识][term-snapshot-local-identity]、[存档清单][term-save-manifest]。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-save-manifest"></a>
 ### 存档清单
@@ -4786,7 +4796,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 原子绑定宿主应用、出行编排和 LaneFlow 各版本化存档制品及摘要的上层清单。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-snapshot-local-identity"></a>
 ### 快照局部标识
@@ -4795,7 +4805,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 只在一个运行时快照内稳定、用于重建动态实体引用且不复用原进程句柄的持久键。
 
-依据：[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="term-traffic-infrastructure"></a>
 ### 交通基础设施
@@ -4804,7 +4814,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 可嵌入、引擎无关、确定性的道路交通运行时与工具链；当前提供道路机动车能力，并为规模与执行域演进保留明确边界。人口经济、出行需求与路线选择策略由宿主拥有。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-travel-demand"></a>
 ### 出行需求
@@ -4813,7 +4823,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 描述谁在何时为何出发的上层输入；不由交通运行时隐藏生成。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-trip-orchestration-layer"></a>
 ### 出行编排层
@@ -4822,7 +4832,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 拥有出行需求、候选路线选择、收费/政策偏好和调用方随机流，并以显式边界驱动 LaneFlow 的上层系统。
 
-依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-487]。
+依据：[交通观测与 Routing 接入][source-design-traffic-observation-and-routing-integration-489]。
 
 <a id="term-world"></a>
 ### 世界
@@ -4831,7 +4841,7 @@ Runtime 无分配签发、字段私有的调用方能力，精确绑定当前世
 
 共享静态数据并持有一份独立可变运行时状态的实例。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-world-generation"></a>
 ### 世界世代
@@ -4842,7 +4852,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 精确标识符：` WorldGeneration `（类型）。
 
-依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-488]。
+依据：[修订切换事务][source-design-traffic-runtime-revision-cutover-490]。
 
 <a id="term-world-identity"></a>
 ### 世界身份
@@ -4853,7 +4863,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 精确标识符：` WorldId `（类型）、` world_id `（字段）。
 
-依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-433]、[修订切换事务][source-design-traffic-runtime-revision-cutover-488]、[运行时快照][source-design-traffic-runtime-snapshot-438]。
+依据：[TrafficWorld 执行配置、资源与快照边界][source-design-traffic-runtime-execution-config-435]、[修订切换事务][source-design-traffic-runtime-revision-cutover-490]、[运行时快照][source-design-traffic-runtime-snapshot-440]。
 
 <a id="domain-spatial"></a>
 ## 空间与几何
@@ -4886,7 +4896,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 精确标识符：` CanonicalFrame `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-504]。
+依据：[空间几何设计][source-design-spatial-geometry-506]。
 
 <a id="term-canonical-frame-local-key"></a>
 ### 框架局部键
@@ -4895,7 +4905,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 编制模块内声明及引用规范坐标框架所用的文本。走廊与路口生成器用配置字段 `frame_id` 传入该键，在声明所在的编制命名空间解析。
 
-依据：[空间几何设计][source-design-spatial-geometry-505]。
+依据：[空间几何设计][source-design-spatial-geometry-507]。
 
 <a id="term-canonical-frame-ordinal"></a>
 ### 修订内框架序号
@@ -4906,7 +4916,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 精确标识符：` CanonicalFrameOrdinal `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-505]。
+依据：[空间几何设计][source-design-spatial-geometry-507]。
 
 <a id="term-canonical-frame-stable-id"></a>
 ### 框架稳定身份
@@ -4917,7 +4927,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` CanonicalFrameId `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-505]。
+依据：[空间几何设计][source-design-spatial-geometry-507]。
 
 <a id="term-center-to-outer-end-distance"></a>
 ### 路口中心至道路外端距离
@@ -4926,7 +4936,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 路口生成器的 `arm_length_meters` 参数；其值从路口中心计量，不能当作扣除路口半径后的外部道路长度。代码与配置键保持原文。
 
-依据：[示例场景设计][source-design-example-scenarios-506]。
+依据：[示例场景设计][source-design-example-scenarios-508]。
 
 <a id="term-conflict-zone-region"></a>
 ### 冲突区空间区域
@@ -4937,7 +4947,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` ConflictZoneRegion `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-504]。
+依据：[空间几何设计][source-design-spatial-geometry-506]。
 
 <a id="term-external-road-segment"></a>
 ### 路口外部道路
@@ -4948,7 +4958,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 允许简称“外部道路”：生成场景道路几何语境已明确。
 
-依据：[示例场景设计][source-design-example-scenarios-506]。
+依据：[示例场景设计][source-design-example-scenarios-508]。
 
 <a id="term-geometry"></a>
 ### 几何
@@ -4957,7 +4967,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 坐标框架、曲线、折线、弧长和采样数据。
 
-依据：[空间几何设计][source-design-spatial-geometry-504]。
+依据：[空间几何设计][source-design-spatial-geometry-506]。
 
 <a id="term-phase-state-position"></a>
 ### 相位状态位置
@@ -4966,7 +4976,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 信号相位状态向量中按 `linkIndex` 关联受控连接的位置；“未认领位置”不是一条道路或一条进口道。转换器是否接受及如何报告，以现有信号源健康检查合同为准。
 
-依据：[示例场景设计][source-design-example-scenarios-506]。
+依据：[示例场景设计][source-design-example-scenarios-508]。
 
 <a id="term-placement-token"></a>
 ### 放置令牌
@@ -4975,7 +4985,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 绑定规范坐标框架与宿主放置状态、防止过期位姿写入的令牌。
 
-依据：[空间几何设计][source-design-spatial-geometry-504]。
+依据：[空间几何设计][source-design-spatial-geometry-506]。
 
 <a id="term-pose-batch"></a>
 ### 位姿批次
@@ -4984,7 +4994,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 空间层按稳定顺序批量产生的位置和朝向结果。
 
-依据：[空间几何设计][source-design-spatial-geometry-504]。
+依据：[空间几何设计][source-design-spatial-geometry-506]。
 
 <a id="term-spatial-layer"></a>
 ### 空间层
@@ -4995,7 +5005,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` laneflow-spatial `（包）。
 
-依据：[空间几何设计][source-design-spatial-geometry-504]。
+依据：[空间几何设计][source-design-spatial-geometry-506]。
 
 <a id="term-spatial-session"></a>
 ### 空间会话
@@ -5006,7 +5016,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` SpatialSession `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-504]。
+依据：[空间几何设计][source-design-spatial-geometry-506]。
 
 <a id="term-vehicle-reference-pose"></a>
 ### 车体参考姿态
@@ -5015,7 +5025,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 由同一修订的道路几何、候选轨迹及车型确定的车体参考点和三轴，供交通查询计算轮迹与整车扫过范围，并供宿主派生车辆表现。
 
-依据：[走廊共享里程与横断面几何][source-design-cross-section-stationing-and-lateral-geometry-507]。
+依据：[走廊共享里程与横断面几何][source-design-cross-section-stationing-and-lateral-geometry-509]。
 
 <a id="domain-adapter"></a>
 ## 引擎适配
@@ -5035,7 +5045,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 把运行时快照和空间位姿映射到宿主引擎生命周期与表现对象的组件。
 
-依据：[适配器应用程序接口（API）][source-design-adapter-api-511]。
+依据：[适配器应用程序接口（API）][source-design-adapter-api-513]。
 
 <a id="term-host-transform"></a>
 ### 宿主变换
@@ -5046,7 +5056,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` Transform `（类型）。
 
-依据：[适配器应用程序接口（API）][source-design-adapter-api-511]。
+依据：[适配器应用程序接口（API）][source-design-adapter-api-513]。
 
 <a id="term-level-of-detail"></a>
 ### 细节层次
@@ -5057,7 +5067,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` LOD `（缩写）。
 
-依据：[适配器应用程序接口（API）][source-design-adapter-api-511]。
+依据：[适配器应用程序接口（API）][source-design-adapter-api-513]。
 
 <a id="domain-measurement"></a>
 ## 测量与记录
@@ -5111,7 +5121,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-aggregate-equivalent-participant-count"></a>
 ### 聚合等价参与单元数
@@ -5124,7 +5134,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-aggregate-traffic-population"></a>
 ### 聚合交通量
@@ -5137,7 +5147,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-aggregate-traffic-record-count"></a>
 ### 聚合交通记录数
@@ -5150,7 +5160,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-chinese-style-city-workload"></a>
 ### 中国特色城市工作负载
@@ -5159,7 +5169,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用版本化拓扑、需求与运行时指标表达中国特色交通压力的代表性工作负载族。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-diagnostic-record"></a>
 ### 诊断记录
@@ -5168,7 +5178,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、计时等运行信息；其文件摘要独立核对，和测量记录的交叉检查按现有合同执行。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-545]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-547]。
 
 <a id="term-environment-record"></a>
 ### 环境记录
@@ -5177,7 +5187,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 测量前后采集的本机环境、工具链、源码状态、执行者信息、机器指纹与进程快照；不替代测量记录的构建协议字段。
 
-依据：[测量环境与进程观测][source-design-host-observe-546]。
+依据：[测量环境与进程观测][source-design-host-observe-548]。
 
 <a id="term-execution-path"></a>
 ### 执行路径
@@ -5200,7 +5210,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 `result.files` 中文件名到摘要的映射，用于核对同一次运行的文件完整性；摘要和文件在同一可写目录，不提供执行或来源真实性证明。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-545]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-547]。
 
 <a id="term-individual-run"></a>
 ### 单次运行
@@ -5224,7 +5234,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-individual-vehicle-count"></a>
 ### 个体车辆数
@@ -5237,7 +5247,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-intent-update-participant-count"></a>
 ### 意图更新参与单元数
@@ -5250,7 +5260,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-intent-update-vehicle-count"></a>
 ### 意图更新车辆数
@@ -5263,7 +5273,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-measurement-record"></a>
 ### 测量记录
@@ -5272,7 +5282,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、来源、运行配置与样本；不因记录存在就证明达到产品预算。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-545]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-547]。
 
 <a id="term-multi-world-ensemble"></a>
 ### 多世界集合
@@ -5281,7 +5291,7 @@ harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、
 
 共享静态数据、但各自持有独立可变状态的一组世界，用于回放、探索或吞吐测量。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="term-p100-initial-attestation-production-baseline"></a>
 ### P100 首轮认证实测基线
@@ -5292,7 +5302,7 @@ harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、
 
 精确标识符：` LF-ATTEST-P100-PRODUCTION-R0-v1 `（常量）。
 
-依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-429]。
+依据：[运行时状态完整性校验与失真恢复][source-design-traffic-runtime-state-integrity-430]。
 
 <a id="term-p100-initial-production-compiler-baseline"></a>
 ### P100 首轮生产编译基线
@@ -5312,7 +5322,7 @@ harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、
 
 某操作期间同时存在的最大动态分配量。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-per-tick-timing-log"></a>
 ### 逐拍计时日志
@@ -5321,7 +5331,7 @@ harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、
 
 harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在性、摘要和计时一致性仍须校验，非确定性耗时不参与跨运行语义相等比较。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-545]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-547]。
 
 <a id="term-presented-traffic-participant-count"></a>
 ### 表现交通参与单元数
@@ -5334,7 +5344,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-presented-vehicle-count"></a>
 ### 表现车辆数
@@ -5347,7 +5357,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-quiet-measurement-window"></a>
 ### 安静测量窗口
@@ -5356,7 +5366,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 维护者批准的一段独占机器的时间，用于运行结果随同机负载变化的正式测量；共享 CI runner 不构成此窗口。
 
-依据：[开发阶段评审][source-governance-development-gates-547]。
+依据：[开发阶段评审][source-governance-development-gates-549]。
 
 <a id="term-reference-machine-asset-identifier"></a>
 ### 参考机资产标识
@@ -5367,7 +5377,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 精确标识符：` referenceMachineId `（字段）。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-reference-machine-hardware-identity-fingerprint"></a>
 ### 参考机硬件身份指纹
@@ -5378,7 +5388,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 精确标识符：` hardwareIdentitySha256 `（字段）。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-retained-memory"></a>
 ### 保留内存
@@ -5387,7 +5397,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 初始化完成后仍由组件持有的内存。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-road-traffic-active-vehicle-count"></a>
 ### 道路交通活动车辆数
@@ -5400,7 +5410,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-run-configuration"></a>
 ### 运行配置
@@ -5418,7 +5428,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 单次运行产生的回执、测量记录、诊断记录、日志等信息的统称；具体校验和比较须说明文件及字段，不默认所有记录均参与语义相等比较。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-545]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-547]。
 
 <a id="term-target-product-recommended-reference-machine"></a>
 ### 目标产品推荐参考机型
@@ -5429,7 +5439,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 精确标识符：` P100 `（记号）。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-544]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-546]。
 
 <a id="term-test-case-group"></a>
 ### 测试分组
@@ -5445,7 +5455,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 冻结输入、规模、拓扑、行为组合和测量协议的可复现实验场景。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-432]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-434]。
 
 <a id="domain-testing"></a>
 ## 测试与检查
@@ -5504,7 +5514,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；不表示共享验证实现已交付。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-574]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-576]。
 
 <a id="term-compile-fail-test"></a>
 ### 编译失败测试
@@ -5520,7 +5530,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 未指定可选过滤条件时采用的规则；策略声明中的 rank 0 低于显式命中的类别选择器，不等于“全部类别”过滤器。
 
-依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-431]。
+依据：[路权策略编译与 ConflictArbiter 实施合同][source-design-traffic-runtime-right-of-way-policy-433]。
 
 <a id="term-differential-testing"></a>
 ### 差分测试
@@ -5543,7 +5553,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 在受检点强制返回受控失败以验证失败原子性等硬不变量的测试机制；注入检查点不得进入默认发布构建。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-575]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-577]。
 
 <a id="term-final-sort-key"></a>
 ### 最终排序键
@@ -5573,7 +5583,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 生产路径持有空操作默认探针、研究态注入测量实现的显式接缝；默认发布构建必须与无仪器构建等价。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-575]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-577]。
 
 <a id="term-known-vector"></a>
 ### 已知向量
@@ -5596,7 +5606,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 在生产步进路径的具名阶段边界采集、只用于机制归因的耗时测量；不构成产品延迟取证。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-575]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-577]。
 
 <a id="term-placeholder-output"></a>
 ### 占位输出
@@ -5619,7 +5629,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 为研究取证或测试检查目的嵌入或接入运行时执行路径的测量、观察与注入机制的总称；不是生产语义的一部分。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-575]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-577]。
 
 <a id="term-retained-memory-ledger"></a>
 ### 保留内存账本
@@ -5628,7 +5638,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 按所有权穷尽枚举组件的保留内存核算结构；新增字段必须触发编译失败以强制分类。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-575]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-577]。
 
 <a id="term-semantic-research-prototype"></a>
 ### 语义研究原型
@@ -5637,7 +5647,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 以单线程生产执行为精确预言机、验证候选架构精确等价或在显式保真度预算内有界等价的非生产研究执行器；结论可登记为研究证据，不自动成为生产架构。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-575]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-577]。
 
 <a id="term-semantic-validation"></a>
 ### 语义验证
@@ -5660,7 +5670,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 以编译期门控向测试与研究暴露非生产能力的正式边界；`#[doc(hidden)]` 只控制文档可见性，不构成构建排除。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-575]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-577]。
 
 <a id="term-verification-facts"></a>
 ### 验证事实
@@ -5671,7 +5681,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；事实不包含作为自身合法性依据的生产许可结论。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-576]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-578]。
 
 <a id="term-verification-session"></a>
 ### 验证会话
@@ -5682,7 +5692,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；不拥有交通世界或宿主命令调度。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-577]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-579]。
 
 <a id="term-verification-specification"></a>
 ### 验证规约
@@ -5693,7 +5703,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；正式配置档是具名规约组合，诊断性组合不自动具有相同证明范围。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-574]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-576]。
 
 <a id="retired-concepts"></a>
 ## 停止采用的概念
@@ -5709,7 +5719,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-578]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-580]。
 
 <a id="term-core-world"></a>
 ### 核心世界
@@ -5724,7 +5734,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 - [交通世界][term-traffic-world]：现行职责对应；不表示 API 或字节兼容。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-current-core-object-graph"></a>
 ### 当前核心对象图
@@ -5735,7 +5745,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：旧核心运行时已拆除，不作为可运行世界或编译器中间表示。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-current-json"></a>
 ### 当前 JSON
@@ -5746,7 +5756,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：生产编制与消费已转为编译器、可移植规范制品与共享静态路网。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-eager-verification"></a>
 ### 预先验证
@@ -5757,7 +5767,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-578]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-580]。
 
 <a id="term-full-audit"></a>
 ### 完整审计
@@ -5768,7 +5778,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-578]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-580]。
 
 <a id="term-geometry-document-frontend"></a>
 ### 几何文档前端
@@ -5807,7 +5817,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-578]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-580]。
 
 <a id="term-laneflow-core"></a>
 ### LaneFlow 核心
@@ -5822,7 +5832,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 - [LaneFlow 交通运行时][term-laneflow-traffic-runtime]：现行职责对应；不表示 API 或字节兼容。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-lazy-verification"></a>
 ### 延迟验证
@@ -5833,7 +5843,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-578]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-580]。
 
 <a id="term-p100-compile-limits-profile"></a>
 ### P100 编译资源配置档
@@ -5876,7 +5886,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 - [路线][term-route]：现行职责对应；不表示 API 或字节兼容。
 
-依据：[0029 退役预编译静态路线，路线入口只留 register\_route][source-adr-0029-579]。
+依据：[0029 退役预编译静态路线，路线入口只留 register\_route][source-adr-0029-581]。
 
 <a id="term-structurally-verified-image"></a>
 ### 已结构验证镜像
@@ -5902,7 +5912,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-578]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-580]。
 
 <a id="term-unverified-image-bytes"></a>
 ### 未验证镜像字节
@@ -5928,7 +5938,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：所属加载组件已拆除，不是现行编译器输入。
 
-依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-436]。
+依据：[交通运行时共享静态路网消费][source-design-traffic-runtime-shared-consumption-438]。
 
 <a id="term-validation-receipt-envelope"></a>
 ### 验证收据封套
@@ -5943,7 +5953,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：后发射检查与最小发布合同已取消独立验证收据，不保留同义现行制品。
 
-依据：[ADR 0024：编译器后发射检查与最小发布闭合][source-adr-0024-580]。
+依据：[ADR 0024：编译器后发射检查与最小发布闭合][source-adr-0024-582]。
 
 <a id="former-names"></a>
 ## 旧称查询
@@ -6209,60 +6219,61 @@ provenance 关系语境。
 [issue-1441]: https://github.com/illusion-tech/laneflow/issues/1441
 [issue-985]: https://github.com/illusion-tech/laneflow/issues/985
 [retired-concepts]: #retired-concepts
-[source-adr-0021-432]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
-[source-adr-0024-580]: ../adr/0024-compiler-post-emission-check-and-minimal-publication-closure.md
+[source-adr-0021-434]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
+[source-adr-0024-582]: ../adr/0024-compiler-post-emission-check-and-minimal-publication-closure.md
 [source-adr-0025-295]: ../adr/0025-checked-canonical-network-and-shared-static-network.md
-[source-adr-0025-578]: ../adr/0025-checked-canonical-network-and-shared-static-network.md#1-不交付独立静态镜像制品或-abi
-[source-adr-0029-579]: ../adr/0029-retire-precompiled-static-route.md
+[source-adr-0025-580]: ../adr/0025-checked-canonical-network-and-shared-static-network.md#1-不交付独立静态镜像制品或-abi
+[source-adr-0029-581]: ../adr/0029-retire-precompiled-static-route.md
 [source-adr-0033-200]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [source-adr-0035-159]: ../adr/0035-compile-limits-and-resource-ledger.md
-[source-design-adapter-api-511]: ../design/adapter-api.md
+[source-design-adapter-api-513]: ../design/adapter-api.md
 [source-design-agent-run-telemetry-40]: ../design/agent-run-telemetry.md#run-boundaries
 [source-design-agent-run-telemetry-46]: ../design/agent-run-telemetry.md#entity-model
 [source-design-agent-run-telemetry-47]: ../design/agent-run-telemetry.md#work-item-links
-[source-design-committed-road-editing-state-489]: ../design/committed-road-editing-state.md
+[source-design-committed-road-editing-state-491]: ../design/committed-road-editing-state.md
 [source-design-compiler-foundation-160]: ../design/compiler-foundation.md
 [source-design-compiler-post-emission-check-and-minimal-publication-closure-296]: ../design/compiler-post-emission-check-and-minimal-publication-closure.md
 [source-design-compiler-resource-ledger-161]: ../design/compiler-resource-ledger.md
-[source-design-core-runtime-performance-baseline-544]: ../design/core-runtime-performance-baseline.md
+[source-design-core-runtime-performance-baseline-546]: ../design/core-runtime-performance-baseline.md
 [source-design-cross-section-access-244]: ../design/cross-section-access.md
-[source-design-cross-section-stationing-and-lateral-geometry-507]: ../design/cross-section-stationing-and-lateral-geometry.md#traffic-reference-pose
-[source-design-example-scenarios-506]: ../design/example-scenarios.md
-[source-design-host-observe-546]: ../design/host-observe.md
-[source-design-junction-observation-and-validation-435]: ../design/junction-observation-and-validation.md
-[source-design-lf-synth-measurement-545]: ../design/lf-synth-measurement.md
+[source-design-cross-section-stationing-and-lateral-geometry-509]: ../design/cross-section-stationing-and-lateral-geometry.md#traffic-reference-pose
+[source-design-example-scenarios-508]: ../design/example-scenarios.md
+[source-design-host-observe-548]: ../design/host-observe.md
+[source-design-junction-observation-and-validation-437]: ../design/junction-observation-and-validation.md
+[source-design-lf-synth-measurement-547]: ../design/lf-synth-measurement.md
 [source-design-network-compiler-42]: ../design/network-compiler.md
 [source-design-parking-system-249]: ../design/parking-system.md
 [source-design-portable-canonical-artifact-164]: ../design/portable-canonical-artifact.md
 [source-design-road-editing-source-and-geometry-frontend-162]: ../design/road-editing-source-and-geometry-frontend.md
 [source-design-road-editing-source-and-geometry-frontend-163]: ../design/road-editing-source-and-geometry-frontend.md#native-plan-curves
 [source-design-road-junction-model-245]: ../design/road-junction-model.md
-[source-design-route-system-437]: ../design/route-system.md
+[source-design-route-system-439]: ../design/route-system.md
 [source-design-shared-static-network-199]: ../design/shared-static-network.md
 [source-design-signal-system-250]: ../design/signal-system.md
-[source-design-spatial-geometry-504]: ../design/spatial-geometry.md
-[source-design-spatial-geometry-505]: ../design/spatial-geometry.md#canonical-frame-identity
-[source-design-traffic-observation-and-routing-integration-487]: ../design/traffic-observation-and-routing-integration.md
-[source-design-traffic-runtime-columnar-execution-427]: ../design/traffic-runtime-columnar-execution.md
-[source-design-traffic-runtime-execution-config-433]: ../design/traffic-runtime-execution-config.md
-[source-design-traffic-runtime-integer-geometry-430]: ../design/traffic-runtime-integer-geometry.md
-[source-design-traffic-runtime-module-boundary-575]: ../design/traffic-runtime-module-boundary.md
-[source-design-traffic-runtime-parallel-execution-426]: ../design/traffic-runtime-parallel-execution.md
-[source-design-traffic-runtime-phase-protocol-428]: ../design/traffic-runtime-phase-protocol.md
-[source-design-traffic-runtime-revision-cutover-488]: ../design/traffic-runtime-revision-cutover.md
-[source-design-traffic-runtime-right-of-way-policy-431]: ../design/traffic-runtime-right-of-way-policy.md
-[source-design-traffic-runtime-shared-consumption-436]: ../design/traffic-runtime-shared-consumption.md
-[source-design-traffic-runtime-snapshot-438]: ../design/traffic-runtime-snapshot.md
-[source-design-traffic-runtime-state-integrity-429]: ../design/traffic-runtime-state-integrity.md
-[source-design-traffic-runtime-vehicle-placement-434]: ../design/traffic-runtime-vehicle-placement.md
-[source-design-traffic-verification-574]: ../design/traffic-verification.md#composition
-[source-design-traffic-verification-576]: ../design/traffic-verification.md#facts
-[source-design-traffic-verification-577]: ../design/traffic-verification.md#lifecycle
+[source-design-spatial-geometry-506]: ../design/spatial-geometry.md
+[source-design-spatial-geometry-507]: ../design/spatial-geometry.md#canonical-frame-identity
+[source-design-traffic-observation-and-routing-integration-489]: ../design/traffic-observation-and-routing-integration.md
+[source-design-traffic-runtime-columnar-execution-428]: ../design/traffic-runtime-columnar-execution.md
+[source-design-traffic-runtime-execution-config-435]: ../design/traffic-runtime-execution-config.md
+[source-design-traffic-runtime-integer-geometry-431]: ../design/traffic-runtime-integer-geometry.md
+[source-design-traffic-runtime-module-boundary-577]: ../design/traffic-runtime-module-boundary.md
+[source-design-traffic-runtime-parallel-execution-427]: ../design/traffic-runtime-parallel-execution.md
+[source-design-traffic-runtime-phase-protocol-429]: ../design/traffic-runtime-phase-protocol.md
+[source-design-traffic-runtime-revision-cutover-490]: ../design/traffic-runtime-revision-cutover.md
+[source-design-traffic-runtime-right-of-way-policy-433]: ../design/traffic-runtime-right-of-way-policy.md
+[source-design-traffic-runtime-shared-consumption-438]: ../design/traffic-runtime-shared-consumption.md
+[source-design-traffic-runtime-snapshot-440]: ../design/traffic-runtime-snapshot.md
+[source-design-traffic-runtime-state-integrity-430]: ../design/traffic-runtime-state-integrity.md
+[source-design-traffic-runtime-vehicle-placement-436]: ../design/traffic-runtime-vehicle-placement.md
+[source-design-traffic-verification-576]: ../design/traffic-verification.md#composition
+[source-design-traffic-verification-578]: ../design/traffic-verification.md#facts
+[source-design-traffic-verification-579]: ../design/traffic-verification.md#lifecycle
 [source-design-vehicle-following-247]: ../design/vehicle-following.md#diverging-leader
 [source-design-vehicle-following-251]: ../design/vehicle-following.md
 [source-design-waiting-zone-conflict-right-of-way-246]: ../design/waiting-zone-conflict-right-of-way.md
+[source-design-waiting-zone-conflict-right-of-way-432]: ../design/waiting-zone-conflict-right-of-way.md#gap-span
 [source-governance-code-language-policy-43]: ../governance/code-language-policy.md
-[source-governance-development-gates-547]: ../governance/development-gates.md#51-负载敏感计量
+[source-governance-development-gates-549]: ../governance/development-gates.md#51-负载敏感计量
 [source-governance-github-workflow-41]: ../governance/github-workflow.md
 [source-reference-commit-convention-44]: ../reference/commit-convention.md#62-执行框架目录与入口登记
 [term-access-rule]: glossary.md#term-access-rule
@@ -6339,6 +6350,7 @@ provenance 关系语境。
 [term-clean-break]: glossary.md#term-clean-break
 [term-clean-compile]: glossary.md#term-clean-compile
 [term-clean-single-thread-compile]: glossary.md#term-clean-single-thread-compile
+[term-clearance-gap-span]: glossary.md#term-clearance-gap-span
 [term-closed-contract]: glossary.md#term-closed-contract
 [term-closed-kind-selector]: glossary.md#term-closed-kind-selector
 [term-closed-staged-object-source]: glossary.md#term-closed-staged-object-source

@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-cross-section-stationing-and-lateral-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-02"
+revised_date = "2026-12-25"
 decision_date = "2026-11-24"
 summary = "定义走廊共享里程、段级边界与整车扫过空间的几何合同。"
 scope = "共享里程、横断面与车道间隔支撑、路线交接与目标枚举、轮迹路幅和整车净空"
-issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637", "https://github.com/illusion-tech/laneflow/issues/1645", "https://github.com/illusion-tech/laneflow/issues/1669"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637", "https://github.com/illusion-tech/laneflow/issues/1645", "https://github.com/illusion-tech/laneflow/issues/1669", "https://github.com/illusion-tech/laneflow/issues/1859"]
 applicability = "#applicability"
 related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-core-runtime-performance-baseline", "design-cross-section-access", "design-lane-change-minimal-contract", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-route-system", "design-shared-static-network", "design-spatial-geometry", "design-vehicle-following"]
 +++
@@ -452,6 +452,8 @@ LuST 转换器须在裁剪后核对原始中心线、外缘与前后机动的接
 
 准入时，目标侧下游至少要容纳整车并留出最小间距。若按获准速度行驶一拍的距离大于车长，下游保护须覆盖这段距离并留出最小间距，因为清尾后的余程可能接近一整拍。保护沿普通后继延伸，遇到路线终点或下一次登记横移的源边末端即止，此时仍须有容纳整车及最小间距的空间。后来进入的车辆和恢复活动换道的世界按相同范围核对保护。
 
+换道还不得妨碍已获准通过路口的车辆清空冲突段。目标侧和下游保护的起点须满足[授权后的空间保障][clearance-guarantee]（同文 §6.6 的换道一项，#1859，已接受，尚未实现）。
+
 **每拍提交。** P3 从上一提交状态产生候选与源、目标、扫过及下游的组合预约。P4 对源、目标及下游所有潜在进入者核对可达性和安全制动距离，对已提交及本拍较早授予的预约一并仲裁。P5 将每个实际触及的车道区间作为同一辆车的占用，按车辆身份去除自身，供两侧跟车和冲突求解使用；保守扫过范围用于阻挡潜在冲突，不能据其自交报告实体碰撞。无门运动也须遵守本拍预约。P6 校验资源容量和计划，P7 同时提交唯一车辆状态、路线游标、双侧占用与预约。未进入的暂存授权在该拍作废；失败拍整体丢弃暂存。进入后沿原候选推进或在已证明的制动范围内停住，到**车尾**清空才释放。失去安全证明时不得改选另一轨迹、跳到目标边或提前释放。一次跨过多个切点、同拍进入并清空都按实际有向先后处理。[潜在进入者与制动证明][lane-change]、[固定步进阶段][phases]
 
 **一次可复算的交接。** 在 30 米直路上按 §4 五次曲线向右横移 3.50 米。令后轴纵坐标为 `x`、横移为 `y(x)`，前保险杠中点的横移为 `y+3.40y′/√(1+y′²)`。前半段该量严格递增，后半段始终大于 1.75 米，因而与分界线恰交一次。求根得到后轴在 11.86119 米，前保险杠所在截面在 **15.19516 米**。源车道在 12 米切边、目标车道在 18 米切边时，同一交接发生在源第二边的 3.19516 米和目标第一边的 15.19516 米。该拍两侧均可能有车体，预约继续持有。注册窗口若止于 15 米，这条候选应被拒绝。
@@ -854,6 +856,7 @@ dP/ds_r = (1 − bκ)·T + aκ·B
 [compiler-capacity]: compiler-foundation.md
 [cross-section]: cross-section-access.md
 [lane-change]: lane-change-minimal-contract.md
+[clearance-guarantee]: waiting-zone-conflict-right-of-way.md
 [joint-snapshot]: traffic-runtime-snapshot.md#21-任意位置换道与路口跟入预约的联合升版
 [following]: vehicle-following.md
 [vehicle-profile-geometry]: vehicle-following.md#road-vehicle-profile-geometry

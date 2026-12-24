@@ -121,6 +121,14 @@ definition = "对一个连接资源组件按稳定键形成唯一提交结果的
 references = [{ document = "design-traffic-runtime-parallel-execution" }]
 
 [[terms]]
+id = "clearance-gap-span"
+name = "间距段"
+english_aliases = ["clearance gap span"]
+domains = ["runtime"]
+definition = "从授权终点起、沿车辆路线向前一个自身最小间距的路段；驶入另有来路的边时，在该边上的部分并入下游声明。"
+references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "gap-span" }]
+
+[[terms]]
 id = "committed-world-state"
 name = "已提交世界状态"
 english_aliases = ["committed world state"]
