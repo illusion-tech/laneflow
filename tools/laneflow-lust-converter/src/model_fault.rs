@@ -153,7 +153,7 @@ model_faults! {
     ConnectionMissing {
         ConnectionsUnqualified,
     }
-    /// 须补占用互斥的机动受来源信号控制。
+    /// 占用互斥的两侧由来源信号同时给予保护。
     OccupancyAtSignal {
         ExclusionAtSignal,
     }
@@ -172,11 +172,6 @@ model_faults! {
         TrialScopeInvalid,
         TrialSignalUsersMissing,
     }
-    /// 来源让行与同一路口的信号没有分开。
-    SourceYieldAtSignal {
-        EntryStopConflict,
-        YieldConflictAtSignal,
-    }
     /// 来源请求行缺失或无法绑定。
     SourceRequestUnbound {
         SourceRequestEvidence,
@@ -192,10 +187,6 @@ model_faults! {
     /// 连接内部没有可设内部机动门的位置。
     InteriorGate {
         InteriorGateUnavailable,
-    }
-    /// 许可绿没有可执行的相位准入。
-    SourcePermissiveGreen {
-        PermissiveGreenUnqualified,
     }
     /// 车道的发布几何不能发射。
     LaneNotEmittable {

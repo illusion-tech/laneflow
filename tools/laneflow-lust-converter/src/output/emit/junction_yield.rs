@@ -1,16 +1,16 @@
 //! 来源让行与占用互斥的 LFRE 出具。冲突区和路径站位必须先经几何核验。
 
 use crate::ModelFault;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use laneflow_compiler::{GateInterpretation, GateProhibition, road_editing as re};
 
-use super::PathKeys;
-use crate::{Error, Result, output::digest::hex_sha256};
+use super::{PathKeys, junction_regeneration::SignalAdmission};
+use crate::{Error, Result, convert::signals::SignalGreenAuthority, output::digest::hex_sha256};
 
-pub(super) const YIELD_POLICY_KEY: &str = "sumo-unsignalized-yield";
+pub(super) const YIELD_POLICY_KEY: &str = "sumo-junction-yield";
 const EVIDENCE_KEY: &str = "source-response";
-const PROTECTED_PHASE_EVIDENCE_KEY: &str = "source-protected-phase";
+const SIGNAL_PHASE_EVIDENCE_KEY: &str = "source-signal-phase";
 const OCCUPANCY_EVIDENCE_KEY: &str = "source-occupancy";
 
 pub(super) struct YieldPath<'a> {
@@ -19,7 +19,8 @@ pub(super) struct YieldPath<'a> {
     pub(super) gate_edge: &'a str,
     pub(super) transition_index: u32,
     pub(super) first_transition: u32,
-    pub(super) signal_bound: bool,
+    /// 受来源信号控制的入口门在各绿灯相位的通行等级。
+    pub(super) signal: Option<&'a SignalAdmission>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -64,6 +65,15 @@ pub(crate) struct GapParameters<'a> {
     pub(crate) clearance_ms: u64,
 }
 
+/// 写入制品的路权策略内容。
+#[derive(Clone, Copy)]
+pub(super) struct YieldPolicy<'a> {
+    pub(super) conflicts: &'a [JunctionConflict<'a>],
+    pub(super) gap: Option<GapParameters<'a>>,
+    /// 受来源信号控制的入口门在各相位的通行等级，以机动身份为键。
+    pub(super) admissions: &'a HashMap<String, SignalAdmission>,
+}
+
 struct Stream<'a> {
     path: &'a YieldPath<'a>,
     key: String,
@@ -97,7 +107,7 @@ impl Stream<'_> {
 }
 
 fn invalid(fault: ModelFault, reason: impl Into<String>) -> Error {
-    fault.because(format!("unsignalized junction yield: {}", reason.into()))
+    fault.because(format!("junction yield policy: {}", reason.into()))
 }
 
 fn identity(prefix: &str, source: &str) -> String {
@@ -142,8 +152,8 @@ fn validate_passage(side: &ConflictSide<'_>, path: &YieldPath<'_>) -> Result<()>
     Ok(())
 }
 
-/// 为已声明的无信号机动门追加冲突区、流和同修订路权策略。每个冲突对均
-/// 使用经核验的路径区间，只有有向让行对声明来车间隙。
+/// 为已声明的机动门追加冲突区、流和同修订路权策略。每个冲突对均使用经核验的路径区间，
+/// 只有有向让行对声明来车间隙。
 pub(super) fn add_junction_yield(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     frame: &str,
@@ -167,10 +177,10 @@ pub(super) fn add_junction_yield(
         }
         zones.push(bind_conflict(&mut streams, frame, pair)?);
     }
-    if zones.is_empty() {
+    if streams.is_empty() {
         return Err(invalid(
             ModelFault::YieldPolicyInconsistent,
-            "missing source conflicts",
+            "missing maneuver gates",
         ));
     }
     assign_priorities(&mut streams)?;
@@ -259,10 +269,14 @@ fn bind_conflict<'a>(
     let yielding = get(from)?;
     let priority = get(to)?;
     let junction = &yielding.path.keys.junction_key;
-    if yielding.path.signal_bound || priority.path.signal_bound {
-        return Err(invalid(
-            ModelFault::YieldConflictAtSignal,
-            format!("conflict {from:?} -> {to:?} uses a source signal gate"),
+    if let [Some(a), Some(b)] = [yielding.path.signal, priority.path.signal]
+        && a.both_protected(b)
+    {
+        return Err(ModelFault::ExclusionAtSignal.at(
+            [from.path, to.path],
+            format!(
+                "junction yield policy: conflict {from:?} -> {to:?} may be protected on both sides at once"
+            ),
         ));
     }
     if from.path == to.path || junction != &priority.path.keys.junction_key {
@@ -355,6 +369,52 @@ fn assign_priorities<'a>(streams: &mut BTreeMap<ConflictStage<'a>, Stream<'a>>) 
     }
 }
 
+/// 受来源信号控制的门按各相位的等级解释，其余的门不受控制。
+fn gate_rule(stream: &Stream<'_>, evidence: &[String]) -> Result<re::PolicyGateRuleInput> {
+    let gate = stream.gate()?;
+    let Some(signal) = stream.path.signal else {
+        return Ok(re::PolicyGateRuleInput::try_new(
+            &stream.key,
+            gate,
+            None,
+            GateInterpretation::Uncontrolled,
+            GateProhibition::None,
+            evidence.to_vec(),
+        )?);
+    };
+    let mut evidence = vec![SIGNAL_PHASE_EVIDENCE_KEY.to_owned()];
+    if !signal.yielding_greens.is_empty() {
+        evidence.push(EVIDENCE_KEY.to_owned());
+    }
+    let interpretation = signal.interpretation();
+    if interpretation != GateInterpretation::PhasedGroup {
+        return Ok(re::PolicyGateRuleInput::try_new(
+            &stream.key,
+            gate,
+            None,
+            interpretation,
+            GateProhibition::None,
+            evidence,
+        )?);
+    }
+    let phases = |level| {
+        signal
+            .phases_at(level)
+            .into_iter()
+            .map(|id| super::phase_ref(&signal.controller_id, id))
+            .collect::<Result<Vec<_>>>()
+    };
+    Ok(re::PolicyGateRuleInput::try_new_phased(
+        &stream.key,
+        gate,
+        None,
+        GateProhibition::None,
+        phases(SignalGreenAuthority::Protected)?,
+        phases(SignalGreenAuthority::Permissive)?,
+        evidence,
+    )?)
+}
+
 fn build_policy(
     streams: &BTreeMap<ConflictStage<'_>, Stream<'_>>,
     gap: Option<GapParameters<'_>>,
@@ -389,22 +449,7 @@ fn build_policy(
         if stream.occupancy_only {
             evidence.push(OCCUPANCY_EVIDENCE_KEY.to_owned());
         }
-        let (interpretation, gate_evidence) = if stream.path.signal_bound {
-            (
-                GateInterpretation::ProtectedGroup,
-                vec![PROTECTED_PHASE_EVIDENCE_KEY.to_owned()],
-            )
-        } else {
-            (GateInterpretation::Uncontrolled, evidence.clone())
-        };
-        gate_rules.push(re::PolicyGateRuleInput::try_new(
-            &stream.key,
-            stream.gate()?,
-            None,
-            interpretation,
-            GateProhibition::None,
-            gate_evidence,
-        )?);
+        gate_rules.push(gate_rule(stream, &evidence)?);
         if !stream.passages.is_empty() {
             let targets = stream
                 .targets
@@ -435,16 +480,16 @@ fn build_policy(
             Some("占用关系使用经过规范车身扫掠核验的共享冲突区。".to_owned()),
         )?);
     }
-    if streams.values().any(|stream| stream.path.signal_bound) {
+    if streams.values().any(|stream| stream.path.signal.is_some()) {
         evidence.push(re::PolicyEvidenceInput::try_new(
-            PROTECTED_PHASE_EVIDENCE_KEY,
+            SIGNAL_PHASE_EVIDENCE_KEY,
             "source:tll.static.xml/tlLogic/phase/state",
-            Some("来源连接与相位核对后的保护绿灯通行权。".to_owned()),
+            Some("来源连接与相位核对后的各绿灯相位通行等级。".to_owned()),
         )?);
     }
     Ok(re::RightOfWayPolicySetInput::try_new(
         YIELD_POLICY_KEY,
-        re::RegulationIdentity::try_new("sumo", "unsignalized-request-v1")?,
+        re::RegulationIdentity::try_new("sumo", "junction-request-v1")?,
         evidence,
         gap_profiles,
         stream_rules,

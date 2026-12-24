@@ -1472,8 +1472,8 @@ mod policy_gate_tests {
             .replace("12,0 40,0", "12,0 20,0");
         assert_eq!(zones(&apart, &[]), [0, 0]);
 
-        // 信号路口声明了冲突，双方都不让行。只有相位把两侧分开时才算已有先后；同时放行或
-        // 只有一侧受控时须加互斥，而信号门不能再表达互斥，因此拒绝。
+        // 信号路口声明了冲突，双方都不让行。只有相位把两侧分开时才算已有先后，其余的须加
+        // 互斥。两侧在同一相位都受保护时，互斥不能成立。
         let signal = xml
             .replace(
                 r#"id="K" type="priority""#,
@@ -1501,19 +1501,20 @@ mod policy_gate_tests {
         };
         assert_eq!(zones(&both, &programs(&["Gr", "yr", "rG", "ry"])), [0, 0]);
         for (xml, states) in [
-            (&both, &["GG", "yy", "rr"][..]),
-            (&both, &["Gr", "yG", "ry"]),
+            (&both, &["Gr", "yG", "ry"][..]),
+            (&both, &["Gg", "yy", "rr"]),
             (&signal, &["G", "y", "r"]),
         ] {
-            let error = convert(xml, &programs(states))
-                .err()
-                .unwrap_or_else(|| panic!("{states:?} leaves both maneuvers open"));
-            assert_eq!(
-                error.rejection().0,
-                crate::RejectionCode::OccupancyAtSignal,
-                "{states:?}: {error}"
-            );
+            assert_eq!(zones(xml, &programs(states)), [2, 1], "{states:?}");
         }
+        let error = convert(&both, &programs(&["GG", "yy", "rr"]))
+            .err()
+            .expect("both maneuvers are protected at once");
+        assert_eq!(
+            error.rejection().0,
+            crate::RejectionCode::OccupancyAtSignal,
+            "{error}"
+        );
     }
 
     #[test]
@@ -1647,12 +1648,9 @@ mod policy_gate_tests {
         );
 
         let permissive = crate::sumo::parse_tll_static_xml(&tll_xml.replace("Gr", "gr")).unwrap();
-        let error = compile(1.0, Default::default(), &permissive).unwrap_err();
-        assert_eq!(
-            error.model_fault().map(|(fault, _)| fault),
-            Some(crate::ModelFault::PermissiveGreenUnqualified),
-            "{error}"
-        );
+        let (permissive, _) = compile(1.0, Default::default(), &permissive).unwrap();
+        let permissive = compiled::checked_revision(&permissive.network_lfca).unwrap();
+        assert_eq!(read_program(&permissive), read_program(&original));
     }
 
     #[test]
@@ -2864,7 +2862,6 @@ mod policy_gate_tests {
             let converted = convert_signals(source, &programs, &normalized.path_by_connection)?;
             crate::output::emit::junction_regeneration::qualify_full_network_source(
                 &normalized.maneuver_paths,
-                &normalized.movements,
                 &converted.signals,
                 &converted.phase_authority,
                 &RequestBindings::new(source, normalized),
@@ -2874,12 +2871,7 @@ mod policy_gate_tests {
         let mut overlap = crate::sumo::parse_sumo_network_xml(&signal_xml).unwrap();
         overlap.tl_logics.clone_from(&programs);
         let topology = normalize_junctions(&overlap, &StubWeldGate::BlockedDomain).unwrap();
-        let error = qualify(&overlap, &topology).unwrap_err();
-        assert_eq!(
-            error.model_fault().map(|(fault, _)| fault),
-            Some(crate::ModelFault::YieldConflictAtSignal),
-            "{error}"
-        );
+        assert_eq!(qualify(&overlap, &topology).unwrap().len(), 2);
 
         // K 的来源信号和 J 的无信号让行共用外道 E，但分别约束不同路口的准入。
         let mut separate = crate::sumo::parse_sumo_network_xml(&signal_xml.replace(

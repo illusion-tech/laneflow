@@ -1,4 +1,5 @@
-//! 整网来源让行的编制：移除已证明不接触的让行，为在路口内等候的机动选定内部机动门。
+//! 整网来源让行的编制：移除已证明不接触的让行，把始终由红灯隔开的让行改编为占用互斥，为在
+//! 路口内等候的机动选定内部机动门。
 //!
 //! 接触在尚未切开的连接上求得。选定的门切开连接以后，通行段仍从最终制品重新核验。
 
@@ -12,6 +13,7 @@ use crate::{
     ModelFault, Result,
     output::emit::{
         LaneCuts, TopologyArtifacts,
+        junction_exclusions::SignalOrder,
         junction_passages::{Contact, classify_contact, contact_missing, contact_outside},
     },
 };
@@ -35,9 +37,11 @@ pub(super) struct SourceYieldPlan {
     /// 内部机动门在连接规范点中的下标。
     pub gate_points: BTreeMap<String, usize>,
     pub removed: Vec<RemovedYield>,
+    /// 先后由信号给出而改编为占用互斥的来源让行：让行的机动和它让的机动。
+    pub signal_ordered: Vec<(String, String)>,
 }
 
-/// 从连接尚未切开的制品求出全部冲突关系的接触，据此移除让行并选定内部机动门。
+/// 从连接尚未切开的制品求出全部冲突关系的接触，据此移除或改编让行，并选定内部机动门。
 ///
 /// # Errors
 /// 接触只出现在路口外、占用互斥的双方不接触、证明未完成，或连接内部没有可设门的位置时拒绝。
@@ -75,7 +79,8 @@ pub(super) fn plan(
         .collect();
     // 各机动最早可能接触时的车头位置，以及当时的对方。
     let mut earliest = BTreeMap::<String, (u64, String)>::new();
-    for pair in pairs {
+    let order = SignalOrder::new(&traffic.signals);
+    for mut pair in pairs {
         let ids = pair.gates.each_ref().map(|(id, _)| id.as_str());
         let [left, right] = ids.map(|id| paths[id].geometry(id, &vehicles));
         match classify_contact(left, right, &mut CONTACT_WORK.clone())? {
@@ -86,6 +91,19 @@ pub(super) fn plan(
                     if earliest.get(id).is_none_or(|&(known, _)| front_mm < known) {
                         earliest.insert(id.to_owned(), (front_mm, ids[1 - side].to_owned()));
                     }
+                }
+                let [yielding, priority] = ids;
+                // 对方在路口内等候时，入口转红后车辆仍可能停在内部机动门前，还没有取得预约。
+                // 占用互斥不保证它先走，保留来源的让行。
+                if pair.relation == ConflictRelation::Yield
+                    && order.separates(yielding, priority)
+                    && !waiting.contains(priority)
+                    && !approaches(requests, yielding, priority)
+                {
+                    plan.signal_ordered
+                        .push((yielding.to_owned(), priority.to_owned()));
+                    pair.relation = ConflictRelation::OccupancyOnly;
+                    pair.gates.sort_unstable();
                 }
                 plan.pairs.push(pair);
             }
@@ -125,6 +143,17 @@ pub(super) fn plan(
         }
     }
     Ok(plan)
+}
+
+/// 来源在 `path` 的内部等候点把 `target` 列为来车。
+fn approaches(requests: &RequestBindings, path: &str, target: &str) -> bool {
+    matches!(
+        requests.source_continuation(path),
+        SourceContinuationEvidence::Complete(stages)
+            if stages
+                .iter()
+                .any(|stage| stage.approach_path_ids.iter().any(|id| id == target))
+    )
 }
 
 /// 连接内部、早于 `front_mm` 且离它最近的规范点。连接的两端不算在内。

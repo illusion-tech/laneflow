@@ -1,19 +1,24 @@
-//! 将原连接的通行权与实际信号相位、同相来车及内门占用证据绑定。
+//! 受来源信号控制的入口门在各相位的通行等级，以及制品读回后的核对。
 
-use crate::ModelFault;
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write as _,
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use laneflow_compiler::GateInterpretation;
+use laneflow_static_contract::{
+    EntityKind, LaneEdgeOrdinal, ManeuverGateOrdinal, RightOfWayPolicySetOrdinal,
 };
+use laneflow_static_network::SharedNetworkRevision;
 
 use crate::{
-    Result,
+    CheckFault, ModelFault, Result,
     convert::signals::{SignalArmAuthority, SignalGreenAuthority},
-    output::model::Signals,
+    output::{
+        model::{ManeuverGate, Signals},
+        report::YieldingGreenPhase,
+    },
     sumo::SUMO_ID_PREFIX,
 };
 
-use super::{RequestBindings, SourceContinuationEvidence, SourceRequestEvidence, invalid};
+use super::invalid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PhaseAspect {
@@ -25,13 +30,168 @@ enum PhaseAspect {
 
 struct BoundPhase<'a> {
     id: &'a str,
+    #[cfg(test)]
     duration_ms: u64,
     aspect: PhaseAspect,
 }
 
 struct BoundArm<'a> {
+    controller: &'a str,
+    #[cfg(test)]
     source: &'a SignalArmAuthority,
     phases: Vec<BoundPhase<'a>>,
+}
+
+/// 一道受来源信号控制的入口门在各相位的通行等级。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::output::emit) struct SignalAdmission {
+    pub controller_id: String,
+    /// 按控制器的相位顺序给出相位身份和等级。黄灯和红灯没有等级。
+    phases: Vec<(String, Option<SignalGreenAuthority>)>,
+    pub yielding_greens: Vec<YieldingGreenPhase>,
+}
+
+impl SignalAdmission {
+    /// 取得该等级的绿灯相位。
+    pub fn phases_at(&self, level: SignalGreenAuthority) -> Vec<&str> {
+        self.phases
+            .iter()
+            .filter(|(_, found)| *found == Some(level))
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+
+    pub fn interpretation(&self) -> GateInterpretation {
+        let has = |level| self.phases.iter().any(|(_, found)| *found == Some(level));
+        match (
+            has(SignalGreenAuthority::Protected),
+            has(SignalGreenAuthority::Permissive),
+        ) {
+            (true, true) => GateInterpretation::PhasedGroup,
+            (false, true) => GateInterpretation::PermissiveGroup,
+            _ => GateInterpretation::ProtectedGroup,
+        }
+    }
+
+    /// 两道门是否可能同时受保护。不同控制器的相位没有同步关系，两侧各有保护相位时即算可能。
+    pub fn both_protected(&self, other: &Self) -> bool {
+        let [ours, theirs] =
+            [self, other].map(|gate| gate.phases_at(SignalGreenAuthority::Protected));
+        if self.controller_id == other.controller_id {
+            ours.iter().any(|phase| theirs.contains(phase))
+        } else {
+            !ours.is_empty() && !theirs.is_empty()
+        }
+    }
+}
+
+/// 在停止线处让行的机动和它让的机动。
+#[derive(Clone, Copy)]
+pub(super) struct EntryYield<'a> {
+    pub yielding: &'a str,
+    pub priority: &'a str,
+    /// 对方在内部机动门让行。它的入口转红后，车辆仍可能停在路口内。
+    pub waits_inside: bool,
+}
+
+/// 各受控机动的入口门等级，以机动身份为键。
+///
+/// 受保护的门跳过让行间隙求值，所以让行对象可能驶入或通过的保护绿改为许可。
+///
+/// # Errors
+/// 来源通行权与所采用的灯色不一致时返回错误。
+pub(super) fn signal_admissions<'a>(
+    signals: &Signals,
+    phase_authority: &[SignalArmAuthority],
+    entry_yields: impl IntoIterator<Item = EntryYield<'a>>,
+) -> Result<HashMap<String, SignalAdmission>> {
+    let groups = signals
+        .maneuver_gates
+        .iter()
+        .filter_map(|gate| gate.signal_control.group_id().map(str::to_owned))
+        .collect();
+    let arms = bind_arms(signals, &groups, phase_authority)?;
+    let mut rivals = BTreeMap::<&str, Vec<EntryYield<'_>>>::new();
+    for entry in entry_yields {
+        rivals.entry(entry.yielding).or_default().push(entry);
+    }
+    let mut admissions = HashMap::with_capacity(arms.len());
+    for (&path, arm) in &arms {
+        let mut yielding_greens = Vec::new();
+        let phases = arm
+            .phases
+            .iter()
+            .enumerate()
+            .map(|(index, phase)| {
+                let level = match phase.aspect {
+                    PhaseAspect::ProtectedGreen => {
+                        let yield_to: Vec<_> = rivals
+                            .get(path)
+                            .into_iter()
+                            .flatten()
+                            .filter(|rival| {
+                                rival.waits_inside || may_enter(&arms, arm, index, rival.priority)
+                            })
+                            .map(|rival| rival.priority.to_owned())
+                            .collect();
+                        if yield_to.is_empty() {
+                            Some(SignalGreenAuthority::Protected)
+                        } else {
+                            yielding_greens.push(YieldingGreenPhase {
+                                phase: phase.id.to_owned(),
+                                yield_to,
+                            });
+                            Some(SignalGreenAuthority::Permissive)
+                        }
+                    }
+                    PhaseAspect::PermissiveGreen => Some(SignalGreenAuthority::Permissive),
+                    PhaseAspect::Yellow | PhaseAspect::Red => None,
+                };
+                (phase.id.to_owned(), level)
+            })
+            .collect();
+        admissions.insert(
+            path.to_owned(),
+            SignalAdmission {
+                controller_id: arm.controller.to_owned(),
+                phases,
+                yielding_greens,
+            },
+        );
+    }
+    Ok(admissions)
+}
+
+/// `rival` 在 `arm` 的第 `index` 个相位是否可能驶入。`arm` 紧接其后的黄灯沿用这个绿灯的等级，
+/// 一并计入。不受信号控制或属于另一控制器的机动没有可对照的相位，按可能驶入处理。
+fn may_enter(
+    arms: &HashMap<&str, BoundArm<'_>>,
+    arm: &BoundArm<'_>,
+    index: usize,
+    rival: &str,
+) -> bool {
+    let Some(rival) = arms
+        .get(rival)
+        .filter(|rival| rival.controller == arm.controller)
+    else {
+        return true;
+    };
+    let count = arm.phases.len();
+    let yellows = (1..count)
+        .map(|step| (index + step) % count)
+        .take_while(|&phase| arm.phases[phase].aspect == PhaseAspect::Yellow);
+    std::iter::once(index)
+        .chain(yellows)
+        .any(|phase| rival.phases[phase].aspect != PhaseAspect::Red)
+}
+
+/// 核对来源通行权覆盖所用信号组的全部相位，并与灯色一致。
+pub(super) fn check_phase_authority(
+    signals: &Signals,
+    retained_groups: &HashSet<String>,
+    phase_authority: &[SignalArmAuthority],
+) -> Result<()> {
+    bind_arms(signals, retained_groups, phase_authority).map(drop)
 }
 
 fn bind_arms<'a>(
@@ -104,6 +264,7 @@ fn bind_arms<'a>(
             }
             phases.push(BoundPhase {
                 id: &phase.id,
+                #[cfg(test)]
                 duration_ms: phase.duration_ms,
                 aspect,
             });
@@ -112,6 +273,8 @@ fn bind_arms<'a>(
             .insert(
                 path,
                 BoundArm {
+                    controller: &controller.id,
+                    #[cfg(test)]
                     source: arm,
                     phases,
                 },
@@ -128,147 +291,95 @@ fn bind_arms<'a>(
     Ok(arms)
 }
 
-/// 同一控制器方可按相位位置对照。独立控制器与无信号对手保留未对齐的身份。
-fn same_phase_targets(
-    bound_arms: &HashMap<&str, BoundArm<'_>>,
-    subject: &BoundArm<'_>,
-    index: usize,
-    target_paths: &[&str],
-) -> String {
-    let mut protected = Vec::new();
-    let mut permissive = Vec::new();
-    let mut yellow = Vec::new();
-    let mut red = Vec::new();
-    let mut unaligned = Vec::new();
-    for &target in target_paths {
-        let Some(arm) = bound_arms
-            .get(target)
-            .filter(|arm| arm.source.controller_id == subject.source.controller_id)
-        else {
-            unaligned.push(target);
-            continue;
-        };
-        let links = match arm.phases[index].aspect {
-            PhaseAspect::ProtectedGreen => &mut protected,
-            PhaseAspect::PermissiveGreen => &mut permissive,
-            PhaseAspect::Yellow => &mut yellow,
-            PhaseAspect::Red => &mut red,
-        };
-        links.push(arm.source.link_index);
+/// 计划的等级与制品的第一处差异。`level_at` 给出制品在某个相位的有效解释。没有计划的门须不受
+/// 控制。
+fn level_difference(
+    planned: Option<&SignalAdmission>,
+    published: GateInterpretation,
+    level_at: impl Fn(usize) -> Option<GateInterpretation>,
+) -> Option<String> {
+    let expected = planned.map_or(
+        GateInterpretation::Uncontrolled,
+        SignalAdmission::interpretation,
+    );
+    if published != expected {
+        return Some(format!("planned {expected:?}, published {published:?}"));
     }
-    format!(
-        "protected links {protected:?}, permissive links {permissive:?}, yellow links {yellow:?}, red links {red:?}, unaligned paths {unaligned:?}"
-    )
+    let phases = planned.map_or(&[][..], |admission| &admission.phases);
+    phases
+        .iter()
+        .enumerate()
+        .find_map(|(position, (phase, level))| {
+            let level = match (*level)? {
+                SignalGreenAuthority::Protected => GateInterpretation::ProtectedGroup,
+                SignalGreenAuthority::Permissive => GateInterpretation::PermissiveGroup,
+            };
+            let found = level_at(position);
+            (found != Some(level))
+                .then(|| format!("phase {phase:?} planned {level:?}, published {found:?}"))
+        })
 }
 
-/// 来源许可绿没有可执行的相位准入。每条这样的机动交给 `report` 一次，由它决定是否
-/// 在这一处停止。
-pub(super) fn require_executable_admission(
-    signals: &Signals,
-    retained_groups: &HashSet<String>,
-    phase_authority: &[SignalArmAuthority],
-    requests: Option<&RequestBindings>,
-    report: &mut dyn FnMut(crate::Error) -> Result<()>,
+/// 从制品逐门核对解释和各绿灯相位的等级。`paths` 给出各机动在制品里的车道边。
+///
+/// # Errors
+/// 制品缺少计划的门、多出没有计划的门，或门的解释与计划不同时返回错误。
+pub(super) fn verify_published_gates(
+    revision: &SharedNetworkRevision,
+    paths: &HashMap<Vec<LaneEdgeOrdinal>, &str>,
+    gates: &[ManeuverGate],
+    admissions: &HashMap<String, SignalAdmission>,
 ) -> Result<()> {
-    let arms = bind_arms(signals, retained_groups, phase_authority)?;
-    // 沿原控制源的顺序诊断，避免索引查找顺序改变首个阻断。
-    for subject in phase_authority
+    let mismatch = |subject: String, reason: &str| {
+        let message = format!("published gate {subject:?}: {reason}");
+        CheckFault::PublishedGateLevelMismatch.at([subject], message)
+    };
+    let mut planned: HashMap<_, _> = gates
         .iter()
-        .filter_map(|source| arms.get(source.maneuver_path_id.as_str()))
-        .filter(|arm| {
-            arm.phases
-                .iter()
-                .any(|phase| phase.aspect == PhaseAspect::PermissiveGreen)
+        .map(|gate| {
+            (
+                (gate.maneuver_path_id.as_str(), gate.transition_index),
+                gate.signal_control.group_id().is_some(),
+            )
         })
-    {
-        report(permissive_green(subject, &arms, requests))?;
+        .collect();
+    let traffic = revision.traffic();
+    let policy = revision
+        .policy()
+        .policy(RightOfWayPolicySetOrdinal::from_raw(0))
+        .ok_or_else(|| mismatch("policy".to_owned(), "missing right-of-way policy"))?;
+    for raw in 0..traffic.entity_counts().count(EntityKind::ManeuverGate) {
+        let ordinal = ManeuverGateOrdinal::from_raw(raw);
+        let found = traffic
+            .relations()
+            .maneuver_gate(ordinal)
+            .and_then(|view| {
+                let path = traffic.maneuvers().maneuver_path(view.path())?;
+                Some((*paths.get(path.edges())?, view.transition_index()))
+            })
+            .and_then(|key| Some((key.0, planned.remove(&key)?)));
+        let Some((id, signalled)) = found else {
+            return Err(mismatch(format!("{ordinal:?}"), "no planned gate"));
+        };
+        let admission = if signalled {
+            let admission = admissions
+                .get(id)
+                .ok_or_else(|| mismatch(id.to_owned(), "missing planned signal admission"))?;
+            Some(admission)
+        } else {
+            None
+        };
+        for rule in policy.gate_classes(ordinal) {
+            let level_at = |position| policy.gate_interpretation_at(*rule, position);
+            if let Some(reason) = level_difference(admission, rule.interpretation(), level_at) {
+                return Err(mismatch(id.to_owned(), &reason));
+            }
+        }
+    }
+    if let Some((id, _)) = planned.into_keys().min() {
+        return Err(mismatch(id.to_owned(), "planned gate is missing"));
     }
     Ok(())
-}
-
-fn permissive_green(
-    subject: &BoundArm<'_>,
-    arms: &HashMap<&str, BoundArm<'_>>,
-    requests: Option<&RequestBindings>,
-) -> crate::Error {
-    let path = &subject.source.maneuver_path_id;
-    let mut reason = format!(
-        "source permissive green requires executable phase admission authority (controller {:?}, link {}, source green phases)",
-        subject.source.controller_id, subject.source.link_index,
-    );
-    let Some(requests) = requests else {
-        return invalid(ModelFault::PermissiveGreenUnqualified, path, &reason)
-            .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()]);
-    };
-    let continuation = requests.source_continuation(path);
-    let parent_targets = match requests.source_request(path) {
-        SourceRequestEvidence::Complete(request)
-            if request.pairs.iter().all(|pair| {
-                !pair.source_yields || (!pair.target_yields && pair.source_foe && pair.target_foe)
-            }) =>
-        {
-            Some(
-                request
-                    .pairs
-                    .into_iter()
-                    .filter(|pair| pair.source_yields)
-                    .map(|pair| pair.target_path_id)
-                    .collect::<Vec<_>>(),
-            )
-        }
-        _ => None,
-    };
-    for (index, phase) in subject.phases.iter().enumerate().filter(|(_, phase)| {
-        matches!(
-            phase.aspect,
-            PhaseAspect::ProtectedGreen | PhaseAspect::PermissiveGreen
-        )
-    }) {
-        let parent = parent_targets.as_ref().map_or_else(
-            || "unbound".to_owned(),
-            |targets| same_phase_targets(arms, subject, index, targets),
-        );
-        let _ = write!(
-            reason,
-            " | {:?} {:?}, {} ms, parent targets {parent}",
-            phase.id, phase.aspect, phase.duration_ms
-        );
-        if let SourceContinuationEvidence::Complete(stages) = continuation {
-            for stage in stages {
-                let paths = stage
-                    .approach_path_ids
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>();
-                let approaches = same_phase_targets(arms, subject, index, &paths);
-                let _ = write!(
-                    reason,
-                    ", interior {:?} approaches {approaches}",
-                    stage.junction_id
-                );
-            }
-        }
-    }
-    match continuation {
-        SourceContinuationEvidence::Complete(stages) => {
-            for stage in stages {
-                let _ = write!(
-                    reason,
-                    " | source interior continuation from {:?} to {:?} with {} approaching paths and {} source lanes requiring occupancy checks",
-                    stage.preceding_lane_id,
-                    stage.continuation_lane_id,
-                    stage.approach_path_ids.len(),
-                    stage.occupied_lanes.len(),
-                );
-            }
-        }
-        SourceContinuationEvidence::Unbound => {
-            reason.push_str(" | unbound source interior continuation")
-        }
-        SourceContinuationEvidence::Absent => {}
-    }
-    invalid(ModelFault::PermissiveGreenUnqualified, path, &reason)
-        .rejected(crate::RejectionCode::SourcePermissiveGreen, [path.as_str()])
 }
 
 #[cfg(test)]
@@ -276,12 +387,59 @@ mod tests {
     use super::*;
     use crate::{
         convert::{
-            junction::{StubWeldGate, normalize_junctions},
+            junction::{
+                RequestBindings, StubWeldGate, normalize_junctions,
+                requests::SourceContinuationEvidence,
+            },
             signals::convert_signals,
         },
         source::verify::prepare_verified_lust_inputs,
         sumo::{parse_sumo_network_xml, parse_tll_static_xml},
     };
+
+    #[test]
+    fn a_published_level_that_differs_from_the_plan_is_found() {
+        use GateInterpretation::{PermissiveGroup, PhasedGroup, ProtectedGroup, Uncontrolled};
+        use SignalGreenAuthority::{Permissive, Protected};
+
+        let admission = SignalAdmission {
+            controller_id: "sumo:K".to_owned(),
+            phases: [Some(Permissive), Some(Protected), None, None]
+                .into_iter()
+                .enumerate()
+                .map(|(index, level)| (format!("sumo:K:phase-{index}"), level))
+                .collect(),
+            yielding_greens: Vec::new(),
+        };
+        let difference = |interpretation, levels: [GateInterpretation; 4]| {
+            level_difference(Some(&admission), interpretation, |position| {
+                levels.get(position).copied()
+            })
+        };
+        // 黄灯和红灯的有效解释不在核对之内。
+        let levels = [
+            PermissiveGroup,
+            ProtectedGroup,
+            ProtectedGroup,
+            PermissiveGroup,
+        ];
+        assert_eq!(difference(PhasedGroup, levels), None);
+        for interpretation in [ProtectedGroup, PermissiveGroup, Uncontrolled] {
+            assert!(difference(interpretation, levels).is_some());
+        }
+        let swapped = [
+            ProtectedGroup,
+            PermissiveGroup,
+            ProtectedGroup,
+            PermissiveGroup,
+        ];
+        let reason = difference(PhasedGroup, swapped).unwrap();
+        assert!(reason.contains("sumo:K:phase-0"), "{reason}");
+        assert!(level_difference(Some(&admission), PhasedGroup, |_| None).is_some());
+        // 没有计划等级的门须不受控制。
+        assert_eq!(level_difference(None, Uncontrolled, |_| None), None);
+        assert!(level_difference(None, ProtectedGroup, |_| None).is_some());
+    }
 
     #[test]
     #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
@@ -335,19 +493,31 @@ mod tests {
         else {
             panic!("missing source continuation stage")
         };
-        let approach = stage
+        let approaching: Vec<_> = stage
             .approach_path_ids
             .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        let [can_approach, yellow, red] =
-            [0, 1, 2].map(|index| same_phase_targets(&arms, subject, index, &approach));
-        assert!(
-            can_approach.contains("protected links [0, 1, 2, 3]"),
-            "{can_approach}"
-        );
-        assert!(yellow.contains("yellow links [0, 1, 2, 3]"), "{yellow}");
-        assert!(red.contains("red links [0, 1, 2, 3]"), "{red}");
+            .map(|id| &arms[id.as_str()])
+            .collect();
+        let mut links: Vec<_> = approaching
+            .iter()
+            .map(|arm| arm.source.link_index)
+            .collect();
+        links.sort_unstable();
+        assert_eq!(links, [0, 1, 2, 3]);
+        for (index, aspect) in [
+            PhaseAspect::ProtectedGreen,
+            PhaseAspect::Yellow,
+            PhaseAspect::Red,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                approaching
+                    .iter()
+                    .all(|arm| arm.phases[index].aspect == aspect)
+            );
+        }
         let occupied = stage
             .occupied_lanes
             .iter()

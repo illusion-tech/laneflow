@@ -62,6 +62,12 @@ pub(crate) struct RegeneratedManeuver {
     /// 来源要求让行、经证明不接触而移除的关系。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) removed_source_yields: Vec<RemovedSourceYield>,
+    /// 始终由红灯隔开、先后交给信号而改编为占用互斥的来源让行，给出让行的对方机动。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) signal_ordered_yields: Vec<String>,
+    /// 来源为保护绿、因所让的机动仍可能驶入或通过而编为许可的相位。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) yielding_greens: Vec<YieldingGreenPhase>,
 }
 
 /// 一道内部机动门的位置。
@@ -83,6 +89,15 @@ pub(crate) struct RemovedSourceYield {
     pub(super) yield_to: String,
     /// 全部适用车型的车身沿本机动和对方都不接触的长度，各从进口车道起点到出口车道末端。
     pub(super) separated_over_mm: [u64; 2],
+}
+
+/// 一个由保护改编为许可的绿灯相位。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct YieldingGreenPhase {
+    pub(super) phase: String,
+    /// 在这个相位仍可能驶入或通过、本机动须让的对方机动。
+    pub(super) yield_to: Vec<String>,
 }
 
 /// 一条连接中心线的转弯缓急，在规划的点列上计算。

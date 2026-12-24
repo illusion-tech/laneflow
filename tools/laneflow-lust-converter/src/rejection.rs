@@ -11,8 +11,6 @@ use serde::Serialize;
 #[serde(into = "&'static str")]
 #[non_exhaustive]
 pub enum RejectionCode {
-    /// 来源许可绿没有可执行的相位准入。
-    SourcePermissiveGreen,
     /// 来源请求行缺失、无法绑定，或它的对手不在本次转换内。
     SourceRequestUnbound,
     /// 来源请求矩阵的冲突关系不对称。
@@ -21,8 +19,6 @@ pub enum RejectionCode {
     SourceControlUnsupported,
     /// 来源让行不是单向的成对冲突。
     SourceYieldNotUnilateral,
-    /// 来源让行与同一路口的来源信号没有分开。
-    SourceYieldAtSignal,
     /// 来源让行义务没有门位与间隙方案。
     SourceYieldWithoutPlan,
     /// 内部续行的进入、来车与占用证据前后不一致，或不能用机动门和冲突区表达。
@@ -37,7 +33,7 @@ pub enum RejectionCode {
     ConnectionNearLane,
     /// 两条连接近到车身可能相碰，来源没有给出先后，也没有占用互斥。
     ConnectionUnprotected,
-    /// 须补占用互斥的机动受来源信号控制，现有的门不能同时表达二者。
+    /// 须补占用互斥的两条机动可能同时受来源信号保护，互斥与保护不能同时成立。
     OccupancyAtSignal,
     /// 车道发不出规范几何。
     LaneNotEmittable,
@@ -104,12 +100,10 @@ impl RejectionCode {
     #[must_use]
     pub const fn stable_name(self) -> &'static str {
         match self {
-            Self::SourcePermissiveGreen => "LF-LUST-SOURCE-PERMISSIVE-GREEN",
             Self::SourceRequestUnbound => "LF-LUST-SOURCE-REQUEST-UNBOUND",
             Self::SourceRequestAsymmetric => "LF-LUST-SOURCE-REQUEST-ASYMMETRIC",
             Self::SourceControlUnsupported => "LF-LUST-SOURCE-CONTROL-UNSUPPORTED",
             Self::SourceYieldNotUnilateral => "LF-LUST-SOURCE-YIELD-NOT-UNILATERAL",
-            Self::SourceYieldAtSignal => "LF-LUST-SOURCE-YIELD-AT-SIGNAL",
             Self::SourceYieldWithoutPlan => "LF-LUST-SOURCE-YIELD-WITHOUT-PLAN",
             Self::SourceContinuation => "LF-LUST-SOURCE-CONTINUATION",
             Self::InteriorGate => "LF-LUST-INTERIOR-GATE",
@@ -196,12 +190,10 @@ mod tests {
     #[test]
     fn stable_names_are_unique() {
         let codes = [
-            RejectionCode::SourcePermissiveGreen,
             RejectionCode::SourceRequestUnbound,
             RejectionCode::SourceRequestAsymmetric,
             RejectionCode::SourceControlUnsupported,
             RejectionCode::SourceYieldNotUnilateral,
-            RejectionCode::SourceYieldAtSignal,
             RejectionCode::SourceYieldWithoutPlan,
             RejectionCode::SourceContinuation,
             RejectionCode::InteriorGate,

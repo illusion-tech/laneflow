@@ -53,7 +53,6 @@ impl NetworkRegenerationSource<'_> {
         let scope = self.scope()?;
         let obligations = qualify_full_network_source(
             &self.topology.maneuver_paths,
-            &self.topology.movements,
             self.signals,
             self.source.phase_authority,
             self.requests,

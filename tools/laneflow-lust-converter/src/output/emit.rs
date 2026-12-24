@@ -201,10 +201,7 @@ struct RegeneratedGeometry<'a> {
     original_arrival_geometry: &'a BTreeMap<String, (f64, crate::output::model::SpatialEdge)>,
     /// 到达切点的程序已在先前一次编译中选定，这一次不再选线。
     arrivals_selected: bool,
-    yield_policy: Option<(
-        &'a [junction_yield::JunctionConflict<'a>],
-        Option<junction_yield::GapParameters<'a>>,
-    )>,
+    yield_policy: Option<junction_yield::YieldPolicy<'a>>,
 }
 
 struct CompileGeometry<'a> {
@@ -360,15 +357,9 @@ fn compile_graph(
     add_signals(&mut builder, traffic, geometry.keys)?;
     // 局部试编只验证候选几何。完整图再按已读回的通道编译统一路权。
     if std::ptr::eq(traffic, geometry.full_traffic)
-        && let Some((conflicts, gap)) = geometry.regeneration.and_then(|plan| plan.yield_policy)
+        && let Some(policy) = geometry.regeneration.and_then(|plan| plan.yield_policy)
     {
-        junction_regeneration::add_yield_policy(
-            &mut builder,
-            traffic,
-            geometry.keys,
-            conflicts,
-            gap,
-        )?;
+        junction_regeneration::add_yield_policy(&mut builder, traffic, geometry.keys, policy)?;
     }
 
     // 诊断清单模式：compiler 阶段跳过（诊断用占位曲线不进入验收），交付
@@ -1421,18 +1412,6 @@ fn add_signals(
     for controller in &signals.controllers {
         let controller_key = id_key(&controller.id);
         for phase in &controller.phases {
-            let phase_bare = token(bare(&phase.id));
-            let phase_key = phase_bare
-                .strip_prefix(with_prefix(&controller_key).as_str())
-                .ok_or_else(|| {
-                    ModelFault::SignalPhaseIdPrefix.at(
-                        [phase.id.to_string()],
-                        format!(
-                            "signal phase id {:?} does not start with its controller prefix",
-                            phase.id
-                        ),
-                    )
-                })?;
             let states = phase
                 .states
                 .iter()
@@ -1445,7 +1424,7 @@ fn add_signals(
                 .collect::<Result<Vec<_>>>()?;
             builder.add_declaration(re::RoadEditingDeclaration::SignalPhase(
                 re::SignalPhaseInput::try_new(
-                    phase_key,
+                    phase_key(&controller_key, &phase.id)?,
                     phase.duration_ms,
                     states,
                     re::SignalControllerReference::local(controller_key.as_str())?,
@@ -1464,16 +1443,7 @@ fn add_signals(
                 controller
                     .phases
                     .iter()
-                    .map(|phase| {
-                        let phase_bare = token(bare(&phase.id));
-                        let phase_key = phase_bare
-                            .strip_prefix(with_prefix(&controller_key).as_str())
-                            .expect("phase prefix checked above");
-                        Ok(re::SignalPhaseReference::owner_scoped(
-                            vec![controller_key.clone()],
-                            phase_key,
-                        )?)
-                    })
+                    .map(|phase| phase_ref(&controller.id, &phase.id))
                     .collect::<Result<Vec<_>>>()?,
             )?,
         ))?;
@@ -1510,6 +1480,29 @@ fn add_signals(
         ))?;
     }
     Ok(())
+}
+
+/// 相位在所属控制器内的键。
+fn phase_key(controller_key: &str, phase_id: &str) -> Result<String> {
+    let bare_id = token(bare(phase_id));
+    bare_id
+        .strip_prefix(with_prefix(controller_key).as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            ModelFault::SignalPhaseIdPrefix.at(
+                [phase_id.to_string()],
+                format!("signal phase id {phase_id:?} does not start with its controller prefix"),
+            )
+        })
+}
+
+fn phase_ref(controller_id: &str, phase_id: &str) -> Result<re::SignalPhaseReference> {
+    let controller_key = id_key(controller_id);
+    let key = phase_key(&controller_key, phase_id)?;
+    Ok(re::SignalPhaseReference::owner_scoped(
+        vec![controller_key],
+        key,
+    )?)
 }
 
 fn with_prefix(owner: &str) -> String {

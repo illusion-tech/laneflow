@@ -112,7 +112,6 @@ impl NetworkRegenerationSource<'_> {
     fn source_control_findings(&self) -> Result<BTreeMap<String, BTreeSet<RejectionCode>>> {
         let checked = survey_full_network_source(
             &self.topology.maneuver_paths,
-            &self.topology.movements,
             self.signals,
             self.source.phase_authority,
             self.requests,

@@ -85,10 +85,11 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   超过 10°，`LF-LUST-CONNECTION-NEAR-LANE` 表示连接与路口外的其他车道新靠近到 2.5 m 以内，
   找不到可用的候选、又不全是前两种原因的记为 `LF-LUST-CONNECTION-MISSING`。读回制品时才
   发现新靠近的，收齐这一轮全部新靠近的车道，按它们在制品中的中心线重选连接，至多两轮，
-  仍然新靠近才拒绝。两条连接的中心线近于 2.5 m、来源没有给出先后时须加占用互斥：机动受
-  来源信号控制、互斥不能成立的记为 `LF-LUST-OCCUPANCY-AT-SIGNAL`，读回制品时仍没有保护的
-  记为 `LF-LUST-CONNECTION-UNPROTECTED`。
-- 来源让行的编制规则见[设计][lust-source-yield]，不成立时有四个类别。`LF-LUST-INTERIOR-GATE`
+  仍然新靠近才拒绝。两条连接的中心线近于 2.5 m、来源没有给出先后时须加占用互斥：两侧
+  可能同时受来源信号保护、互斥不能成立的记为 `LF-LUST-OCCUPANCY-AT-SIGNAL`，读回制品时仍
+  没有保护的记为 `LF-LUST-CONNECTION-UNPROTECTED`。
+- 来源让行的编制规则见[设计][lust-source-yield]，信号路口另见[信号路口的编制][lust-signal-yield]，
+  不成立时有四个类别。`LF-LUST-INTERIOR-GATE`
   表示在路口内等候的机动，在最早可能的接触之前没有可设内部机动门的位置。
   `LF-LUST-GATE-STORAGE` 表示门前停不下最长的车型。`LF-LUST-CONFLICT-PASSAGE` 表示冲突通行段
   不成立，包括在门前就可能接触、越过出口车道的第一个片段、从通行段结束处到出口车道末端
@@ -332,7 +333,9 @@ output_dir = "E:/data/laneflow-lust-out"
 同名参数。未选定时，含来源让行义务的可执行转换拒绝。选定后，转换报告的 `gapAcceptance` 给出
 参数的名称和版本；在路口内等候的机动，其重新生成的连接记录以 `interiorGate` 给出内部机动门和
 来源等候点各自到路口入口的距离；经证明不接触而移除的让行列在 `removedSourceYields`，
-`separatedOverMm` 是证明所覆盖的两侧全长。
+`separatedOverMm` 是证明所覆盖的两侧全长。始终由红灯隔开、改编为占用互斥的让行列在
+`signalOrderedYields`。来源为保护绿、因所让的机动在这个相位仍可能驶入或通过而编为许可的相位列在
+`yieldingGreens`，每项给出相位和在这个相位须让的机动。
 
 ## 许可边界
 
@@ -341,6 +344,7 @@ converter 自带 `licenses/NOTICE` 与 `licenses/ODbL-1.0.txt`；upstream `LICEN
 
 [real-road-workloads]: ../../docs/design/real-road-workloads.md
 [lust-source-yield]: ../../docs/design/real-road-workloads.md#lust-source-yield
+[lust-signal-yield]: ../../docs/design/real-road-workloads.md#lust-signal-yield
 [right-of-way-policy]: ../../docs/design/traffic-runtime-right-of-way-policy.md
 [lust-vehicle-geometry]: ../../docs/design/lust-passenger-vehicle-geometry.md
 [lust-population-v2-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-1053-lust-population-v2/README.md
