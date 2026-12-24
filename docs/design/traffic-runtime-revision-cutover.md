@@ -104,7 +104,7 @@ revision 不构成迁移权限；#299 历史验证收据与镜像外描述符不
    或实体仍在但原样重绑会违反 target 不变量，都视为不可映射。路线在 target 修订上
    重编译并累计 exact edge/conflict occurrence；每个 `Active` 车辆还须以保存的
    `progress_mm/carry_um` 和目标 profile 车长通过冲突仲裁能力缺席期的 3A 车尾清除谓词。
-   #1790 实施后，新出现或改变的旁支前车关系按准入规则检查，见 `vehicle-following.md` §6.6。
+   #1790 实施后，新出现或改变的旁支前车关系还须通过 `vehicle-following.md` §6.6 的检查。
 3. **不可映射即整体失败**：任一实体不可映射，整个事务失败关闭，旧根对象、旧
    动态状态、旧 source、旧 diff base 原样生效，零事件。「删路前清场/劝阻」的
    游戏体验由宿主在发起前用 LFSD 预检与生命周期命令编排；声明式逐类丢弃或

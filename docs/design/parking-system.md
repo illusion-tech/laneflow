@@ -493,7 +493,7 @@ unsafe-follower 必须是两个可区分错误，不能统一为含糊的 `unsaf
   只匹配前缘所在边不够：只要车尾仍跨在一个或多个 predecessor occurrence 上，新旧
   predecessor footprint 不同就必须以 body-footprint-mismatch 失败，不能把车尾 teleport 到
   另一条支路；车身已完全进入当前边，或新旧 predecessor 物理区间完全相同，才可继续。
-  #1790 实施后，还不得改变本车尚未解除的旁支关系，见 `vehicle-following.md` §6.6。
+  #1790 实施后，还须保持本车与旁支车辆的关系，见 `vehicle-following.md` §6.6。
   通过 footprint equality 后，再按 §5.1 从映射 cursor 验证新 entry 前向可达及
   route/class/access。成功后一次替换 `VehicleState.route/current occurrence` 与 Reserved
   binding 的 route/entry/selected entry；virtual rebind 必须显式携带新的 entry selector，
