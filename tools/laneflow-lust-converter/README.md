@@ -90,7 +90,8 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   没有保护的记为 `LF-LUST-CONNECTION-UNPROTECTED`。
 - 来源让行的编制规则见[设计][lust-source-yield]，信号路口另见[信号路口的编制][lust-signal-yield]，
   不成立时有四个类别。`LF-LUST-INTERIOR-GATE`
-  表示在路口内等候的机动，在最早可能的接触之前没有可设内部机动门的位置。
+  表示在路口内等候的机动，在最早可能的接触之前既没有规范点，也不能在连接的首弦内插点，设不了
+  内部机动门。
   `LF-LUST-GATE-STORAGE` 表示门前停不下最长的车型。`LF-LUST-CONFLICT-PASSAGE` 表示冲突通行段
   不成立，包括在门前就可能接触、越过出口车道的第一个片段、从通行段结束处到出口车道末端
   停不下最长的车型，进出车道过短、扫掠没有覆盖须核对的位置，以及接触只出现在路口外。
@@ -245,6 +246,7 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --te
 | `lust_158_scoped_seven_compile_with_source_yield`                  | `-158` 七条重新生成的机动带来源让行编译，一款车型                                            |
 | `pinned_lust_continuations_distinguish_approach_and_occupancy`     | 内部续行的来车与占用分别绑定，逐路口核对具名续行                                             |
 | `fixed_source_keeps_the_distinct_10130_lamps_and_admission_phases` | `-10130` 各灯位的灯色与逐相位准入证据                                                        |
+| `fixed_lust_10130_reads_back_both_green_levels`                    | `-10130` 在首弦内插入的内部机动门，以及各绿灯相位从制品读回的等级                            |
 | `fixed_lust_736_preserves_windows`                                 | `-736` 重新生成后保留原换道窗口                                                              |
 | `pinned_signal_components_recover_through_executable_emission`     | 若干信号分量和路口内车道对的恢复、拒绝原因与编制长度                                         |
 | `pinned_stop_line_partition_includes_every_departing_maneuver`     | 共享停止线的分组包含从该入口出发的全部机动                                                   |

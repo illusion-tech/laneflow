@@ -1124,10 +1124,10 @@ fn assert_all_finish(converted: &Converted, turns: &[Turn], starts: &[(usize, u3
     );
 }
 
-#[test]
-fn a_waiting_vehicle_stands_inside_the_junction_with_its_tail_over_the_entry_gate() {
-    // 来车在停止线后 5 m 处横穿，左转在它前面等候，等候时车尾还压着右转带来的入口门。
-    let y = -HALF + 5.0;
+/// 左转在路口内等候在停止线后 `offset` 米处横穿的来车，同车道的右转带来入口门。左转连接的首弦
+/// 长约 3.58 m，其后各弦约 150 mm。
+fn waiting_before_a_crossing(offset: f64) -> ([Turn; 3], Converted) {
+    let y = -HALF + offset;
     let mut lanes = ["Si", "Wo", "Eo"].map(lane).into_iter().collect::<Vec<_>>();
     lanes.push(Lane {
         id: "Bi",
@@ -1145,7 +1145,49 @@ fn a_waiting_vehicle_stands_inside_the_junction_with_its_tail_over_the_entry_gat
         turn("Si", "Eo", &[1]),
     ];
     let converted = convert(&network(&lanes, &turns)).unwrap();
-    assert_eq!(converted.gates(&turns, 0).declared, [0, 1]);
+    (turns, converted)
+}
+
+#[test]
+fn a_waiting_vehicle_stands_inside_the_junction_with_its_tail_over_the_entry_gate() {
+    // 等候时车尾还压着右转带来的入口门。
+    let (turns, converted) = waiting_before_a_crossing(5.0);
+    assert_waits_inside(&turns, &converted);
+}
+
+#[test]
+fn a_gate_is_inserted_into_a_long_first_chord() {
+    // 来车离停止线更近，最早可能的接触落在首弦内，前面没有规范点。
+    let (turns, converted) = waiting_before_a_crossing(4.0);
+    assert_waits_inside(&turns, &converted);
+    let distance = converted.record("Si", "Wo")["interiorGate"]["distanceMm"]
+        .as_u64()
+        .unwrap() as u32;
+    // 来车的车身从 3.1 m 处开始，门在它前面几毫米。
+    assert!((3_080..3_100).contains(&distance), "{distance}");
+
+    // 与门落在规范点上的连接相比，只多出插入的一点，它在首弦上。
+    let points = |converted: &Converted| {
+        let poses = converted.revision.spatial().unwrap().lane_pose().unwrap();
+        let [_, before, after, _] = converted.route("Si", "Wo")[..] else {
+            panic!("connector split once");
+        };
+        let [before, after] = [before, after].map(|edge| {
+            let points = poses.lane_geometry(edge).unwrap().points();
+            points.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>()
+        });
+        assert_eq!(before.last(), after.first());
+        [before, after[1..].to_vec()].concat()
+    };
+    let mut inserted = points(&converted);
+    let point = inserted.remove(1);
+    assert_eq!(inserted, points(&waiting_before_a_crossing(5.0).1));
+    assert_eq!([inserted[0][0], inserted[1][0]], [point[0]; 2]);
+}
+
+/// 左转停在内部机动门前等来车驶离，随后各车都走完。
+fn assert_waits_inside(turns: &[Turn], converted: &Converted) {
+    assert_eq!(converted.gates(turns, 0).declared, [0, 1]);
     let gate = STOP_MM
         + converted.record("Si", "Wo")["interiorGate"]["distanceMm"]
             .as_u64()
@@ -1160,7 +1202,7 @@ fn a_waiting_vehicle_stands_inside_the_junction_with_its_tail_over_the_entry_gat
         speed_mm_s: 6_000,
     };
     let seen = drive(
-        &converted,
+        converted,
         &[
             start(&left, 20_000),
             start(&through, 20_000),

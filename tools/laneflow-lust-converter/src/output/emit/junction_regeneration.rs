@@ -1327,14 +1327,15 @@ fn compile_regenerated(
         if source.source_controls == SourceControls::Enforced {
             plan.require_occupied(&network.traffic.maneuver_paths, requests)?;
         }
-        if !plan.gate_points.is_empty() {
-            network.split_connectors(&plan.gate_points)?;
+        if !plan.gates.is_empty() {
+            let gate_points = network.place_gates(&plan.gates)?;
+            network.split_connectors(&gate_points)?;
             (artifacts, cuts) = network.compile(None)?;
         }
         control_pairs = std::mem::take(&mut plan.pairs);
         removed = plan.removed;
         signal_ordered = plan.signal_ordered;
-        interior.extend(plan.gate_points.into_keys());
+        interior.extend(plan.gates.into_keys());
     }
     let mut exclusions = ProtectedPairs::default();
     // 运行时不安装有机动门而没有策略的制品，所以没有冲突关系的信号路口也要出具策略。
@@ -1542,6 +1543,54 @@ impl<'a> RegeneratedNetwork<'a> {
             })
             .collect::<Result<_>>()?;
         Ok(())
+    }
+
+    /// 给出各门所在的规范点下标。门在首弦内的，先在连接上插入这一点。
+    fn place_gates(
+        &mut self,
+        gates: &BTreeMap<String, source_yield::GatePosition>,
+    ) -> Result<BTreeMap<String, usize>> {
+        let connectors: HashMap<_, _> = gates
+            .iter()
+            .filter_map(|(path_id, gate)| {
+                let [connector] = self.splice.connectors.get(path_id)?.as_slice() else {
+                    return None;
+                };
+                Some((connector.as_str(), (path_id, gate)))
+            })
+            .collect();
+        let mut placed = BTreeMap::new();
+        for edge in &mut self.spatial.edges {
+            let Some(&(path_id, gate)) = connectors.get(edge.traffic_edge_id.as_str()) else {
+                continue;
+            };
+            let points = &mut edge.centerline.points;
+            let point = match *gate {
+                source_yield::GatePosition::Point(point) => point,
+                source_yield::GatePosition::FirstChord(fraction) => {
+                    let &[from, to, ..] = points.as_slice() else {
+                        return Err(invalid(
+                            ModelFault::RegenerationPlanInconsistent,
+                            path_id,
+                            "gate connector has no chord",
+                        ));
+                    };
+                    let inserted =
+                        std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * fraction);
+                    points.insert(1, inserted);
+                    1
+                }
+            };
+            placed.insert(path_id.clone(), point);
+        }
+        if placed.len() != gates.len() {
+            return Err(invalid(
+                ModelFault::RegenerationPlanInconsistent,
+                "full network",
+                "gate has no regenerated connector",
+            ));
+        }
+        Ok(placed)
     }
 
     /// 在给出的规范点处切开连接，前段末尾设内部机动门。

@@ -2079,17 +2079,17 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_287, 8_315)
+            (1_321, 8_828)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 270),
-                (RejectionCode::InteriorGate, 123),
+                (RejectionCode::ConflictPassage, 283),
+                (RejectionCode::InteriorGate, 75),
                 (RejectionCode::LaneNotEmittable, 108),
                 (RejectionCode::SourceRequestAsymmetric, 52),
                 (RejectionCode::ConnectionWeave, 48),
-                (RejectionCode::LaneChangeWindowChanged, 38),
+                (RejectionCode::LaneChangeWindowChanged, 39),
                 (RejectionCode::ConnectionMissing, 27),
                 (RejectionCode::GateStorage, 10),
                 (RejectionCode::InteractionNewOverlap, 10),
@@ -2320,6 +2320,135 @@ mod tests {
         );
     }
 
+    /// 固定来源的 `-10130`：四条左转在路口内等候，其中请求 7、15 的最早接触落在连接开头的直弦内，
+    /// 门须插在弦内。各相位的等级从制品读回，请求 12 的许可绿和保护绿与来源相同。请求 6、14 的 `G`
+    /// 在换相后让仍在路口内等候的左转，编为许可，报告只列这两处改编。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_10130_reads_back_both_green_levels() {
+        use laneflow_compiler::GateInterpretation::{PermissiveGroup, ProtectedGroup};
+        use laneflow_static_contract::{
+            EntityKind, ManeuverGateOrdinal, RightOfWayPolicySetOrdinal,
+        };
+
+        use crate::{
+            convert::{junction::RequestBindings, routes::compiled::edge_ordinal},
+            output::emit::edge_key,
+        };
+
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let options = GroupAssessmentOptions {
+            direction_profile: DirectionProfile::Compact5Deg,
+            gap_acceptance: Some(GapAcceptance::UrbanConservativeV1),
+            ..GroupAssessmentOptions::default()
+        };
+        let inputs = AssessmentInputs::read(&source, &options).expect("fixed LuST inputs");
+        let source = inputs.source();
+        let conversion = assessment_conversion(&inputs.verified.options, &options);
+        let (network, programs, arrivals) = slice_source(&source, &["-10130"]);
+        let (artifacts, _, splice) = convert_network_packages_with_splice(
+            &network,
+            &programs,
+            source.profiles,
+            &conversion,
+            source.report_source.clone(),
+            &arrivals,
+            &SurveyedPlans::new(),
+        )
+        .expect("convert -10130");
+        let revision = checked_revision_with_spatial(
+            &artifacts.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )
+        .unwrap();
+        let topology = normalize_network(&network, &conversion, source.report_source).unwrap();
+        let requests = RequestBindings::new(&network, &topology);
+        let [program] = programs.as_slice() else {
+            panic!("one signal program");
+        };
+        let policy = revision
+            .policy()
+            .policy(RightOfWayPolicySetOrdinal::from_raw(0))
+            .unwrap();
+        let relations = revision.traffic().relations();
+        let maneuvers = revision.traffic().maneuvers();
+        let gates: Vec<_> = (0..revision
+            .traffic()
+            .entity_counts()
+            .count(EntityKind::ManeuverGate))
+            .map(ManeuverGateOrdinal::from_raw)
+            .collect();
+
+        let index = |path: &str| requests.binding(path).expect("request").index;
+        let mut waiting_inside = BTreeSet::new();
+        let mut changed = BTreeMap::new();
+        for (path, connectors) in &splice.expect("regenerated junction").connectors {
+            let request = index(path);
+            let record = serde_json::to_value(&artifacts.junction_regeneration[path]).unwrap();
+            if record.get("interiorGate").is_some() {
+                waiting_inside.insert(request);
+            }
+            let rows = record
+                .get("yieldingGreens")
+                .and_then(|rows| rows.as_array());
+            for row in rows.into_iter().flatten() {
+                let targets: BTreeSet<_> = row["yieldTo"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| index(id.as_str().unwrap()))
+                    .collect();
+                let phase = row["phase"].as_str().unwrap().to_owned();
+                assert_eq!(changed.insert((request, phase), targets), None);
+            }
+            // 连接的首段只属于这一条机动。
+            let connector = edge_ordinal(&revision, &edge_key(&connectors[0])).unwrap();
+            let [entry] = gates
+                .iter()
+                .filter(|&&gate| {
+                    let gate = relations.maneuver_gate(gate).unwrap();
+                    let edges = maneuvers.maneuver_path(gate.path()).unwrap().edges();
+                    gate.signal_group().is_some() && edges.contains(&connector)
+                })
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("one signalled gate for request {request}");
+            };
+            let [rule] = policy.gate_classes(*entry) else {
+                panic!("one rule per gate");
+            };
+            for (phase, row) in program.phases.iter().enumerate() {
+                let expected = match row.state.as_bytes()[request] {
+                    b'g' => PermissiveGroup,
+                    b'G' if [6, 14].contains(&request) => PermissiveGroup,
+                    b'G' => ProtectedGroup,
+                    _ => continue,
+                };
+                assert_eq!(
+                    policy.gate_interpretation_at(*rule, phase),
+                    Some(expected),
+                    "request {request}, phase {phase}"
+                );
+            }
+        }
+        assert_eq!(waiting_inside, BTreeSet::from([4, 7, 12, 15]));
+        let phase = "sumo:-10130:phase-4".to_owned();
+        assert_eq!(
+            changed,
+            BTreeMap::from([
+                ((6, phase.clone()), BTreeSet::from([4, 12])),
+                ((14, phase), BTreeSet::from([4, 12])),
+            ])
+        );
+        // 逐相位对照覆盖了请求 12 的两种绿灯：先是许可，随后是保护。
+        let greens: String = program
+            .phases
+            .iter()
+            .map(|row| char::from(row.state.as_bytes()[12]))
+            .collect();
+        assert_eq!(greens, "ggGyrrrr");
+    }
+
     /// 一个来源组的制品里，由信号编制的内容。路口按机动所属计，一组可以有多个路口。
     #[derive(Default)]
     struct SignalLevels {
@@ -2466,7 +2595,7 @@ mod tests {
                 .flat_map(|handle| handle.join().unwrap())
                 .collect()
         });
-        assert_eq!(converted.len(), 74);
+        assert_eq!(converted.len(), 105);
         let levels = || converted.iter().map(|(_, levels)| levels);
         let permissive: Vec<_> = levels().flat_map(|row| &row.permissive).collect();
         assert_eq!(
@@ -2474,14 +2603,14 @@ mod tests {
                 permissive.len(),
                 permissive.iter().collect::<BTreeSet<_>>().len()
             ),
-            (109, 60)
+            (176, 90)
         );
         let phased: Vec<_> = levels().flat_map(|row| row.phased.values()).collect();
         assert_eq!(
             (phased.iter().map(|gates| gates.len()).sum(), phased.len()),
-            (88_usize, 63)
+            (204_usize, 94)
         );
-        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 777);
+        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 1_577);
 
         // `-8584` 与 `-18262` 共用控制器 `joinedS_0`。它的请求 0、1、2 在相位 4 是 `g`，在相位 5
         // 是 `G`，相位 6 的黄灯沿用保护。

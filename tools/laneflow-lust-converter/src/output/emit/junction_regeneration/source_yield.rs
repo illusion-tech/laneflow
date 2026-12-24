@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS;
+
 use super::{
     CONTACT_WORK, ConflictRelation, ControlPair, ManeuverPath, PublishedPath, RequestBindings,
     SourceContinuationEvidence, TrafficPackage, canonical_vehicle_bodies, read_published_paths,
@@ -21,6 +23,21 @@ use crate::{
 /// 切开连接后各边按整毫米重新取长度。门到最早接触的距离留出这一舍入。
 const STATION_ROUNDING_MM: f64 = 2.0;
 
+/// 在弦内插入的门到最早接触的距离。插入的点按发布坐标舍入，两侧的弦向随之略变，比规范点多留一些。
+const INSERTED_GATE_MARGIN_MM: f64 = 5.0;
+
+/// 切开直弦后，两侧的弦至少留下的长度。比规范弦长下限多出的 2 mm 留给发布坐标的舍入。
+const MIN_CHORD_MM: f64 = SPATIAL_MIN_SEGMENT_LENGTH_METERS as f64 * 1_000.0 + 2.0;
+
+/// 内部机动门在连接上的位置。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum GatePosition {
+    /// 已有的规范点，给出下标。
+    Point(usize),
+    /// 首弦内须插入的点，给出它到连接起点的距离占首弦的比例，严格在 0 和 1 之间。
+    FirstChord(f64),
+}
+
 /// 已证明不接触而移除的来源让行。
 #[derive(Debug)]
 pub(super) struct RemovedYield {
@@ -34,8 +51,8 @@ pub(super) struct RemovedYield {
 pub(super) struct SourceYieldPlan {
     /// 保留的冲突关系，两侧各自绑定到所选的门。
     pub pairs: Vec<ControlPair>,
-    /// 内部机动门在连接规范点中的下标。
-    pub gate_points: BTreeMap<String, usize>,
+    /// 各内部机动门在连接上的位置。
+    pub gates: BTreeMap<String, GatePosition>,
     pub removed: Vec<RemovedYield>,
     /// 先后由信号给出而改编为占用互斥的来源让行：让行的机动和它让的机动。
     pub signal_ordered: Vec<(String, String)>,
@@ -127,18 +144,18 @@ pub(super) fn plan(
         let Some((front_mm, other)) = earliest.get(&id) else {
             continue;
         };
-        let point = interior_gate(&paths[id.as_str()], *front_mm).ok_or_else(|| {
+        let gate = interior_gate(&paths[id.as_str()], *front_mm).ok_or_else(|| {
             ModelFault::InteriorGateUnavailable.at(
                 [&id, other],
                 format!(
-                    "junction regeneration {id:?}: no connector point precedes the first possible contact with {other:?} at {front_mm} mm"
+                    "junction regeneration {id:?}: no gate position inside the connector precedes the first possible contact with {other:?} at {front_mm} mm"
                 ),
             )
         })?;
-        plan.gate_points.insert(id, point);
+        plan.gates.insert(id, gate);
     }
     for (id, transition) in plan.pairs.iter_mut().flat_map(|pair| &mut pair.gates) {
-        if plan.gate_points.contains_key(id) {
+        if plan.gates.contains_key(id) {
             *transition = 1;
         }
     }
@@ -156,23 +173,38 @@ fn approaches(requests: &RequestBindings, path: &str, target: &str) -> bool {
     )
 }
 
-/// 连接内部、早于 `front_mm` 且离它最近的规范点。连接的两端不算在内。
-fn interior_gate(path: &PublishedPath<'_>, front_mm: u64) -> Option<usize> {
+/// 连接内部、早于 `front_mm` 且离它最近的规范点；没有时取首弦内的一点。连接的两端不算在内。
+fn interior_gate(path: &PublishedPath<'_>, front_mm: u64) -> Option<GatePosition> {
     let [entry, _] = path.connector();
     let start: u64 = path.edges[..entry]
         .iter()
         .map(|edge| u64::from(edge.length_mm))
         .sum();
     let connector = &path.edges[entry];
-    let (last, interior) = connector.segments.split_last()?;
-    let scale = f64::from(connector.length_mm) / f64::from(last.cumulative_end_meters);
-    interior
+    let arc = connector.segments.last()?.cumulative_end_meters;
+    let scale = f64::from(connector.length_mm) / f64::from(arc);
+    let ends: Vec<_> = connector
+        .segments
         .iter()
-        .rposition(|segment| {
-            let station = start as f64 + f64::from(segment.cumulative_end_meters) * scale;
-            station + STATION_ROUNDING_MM <= front_mm as f64
-        })
-        .map(|segment| segment + 1)
+        .map(|segment| f64::from(segment.cumulative_end_meters) * scale)
+        .collect();
+    gate_before(&ends, front_mm as f64 - start as f64)
+}
+
+/// 连接内部早于 `contact` 的门位置。`ends` 是各弦末端到连接起点的距离，最后一个是连接的终点。
+///
+/// 弦是直线，在首弦内插一点不改变连接的形状，但切出的两段都须不短于 [`MIN_CHORD_MM`]。
+fn gate_before(ends: &[f64], contact: f64) -> Option<GatePosition> {
+    let (_, interior) = ends.split_last()?;
+    if let Some(index) = interior
+        .iter()
+        .rposition(|end| end + STATION_ROUNDING_MM <= contact)
+    {
+        return Some(GatePosition::Point(index + 1));
+    }
+    let chord = ends[0];
+    let station = (contact - INSERTED_GATE_MARGIN_MM).min(chord - MIN_CHORD_MM);
+    (station >= MIN_CHORD_MM).then(|| GatePosition::FirstChord(station / chord))
 }
 
 impl SourceYieldPlan {
@@ -217,5 +249,42 @@ impl SourceYieldPlan {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gate_is_inserted_only_when_no_connector_point_precedes_the_contact() {
+        use GatePosition::{FirstChord, Point};
+
+        // 3 m 的直弦后接一串 150 mm 的短弦，末尾又是直弦。
+        let ends = [3_000.0, 3_150.0, 3_300.0, 6_000.0];
+        for (contact, expected) in [
+            // 有合用的规范点时取最近的一个，不在它后面的弦内插点。
+            (9_000.0, Some(Point(3))),
+            (3_302.0, Some(Point(3))),
+            (3_301.0, Some(Point(2))),
+            (3_002.0, Some(Point(1))),
+            // 首弦的末端晚于接触，或离接触太近：在首弦内插点，后段留出最短弦。
+            (
+                3_001.0,
+                Some(FirstChord((3_000.0 - MIN_CHORD_MM) / 3_000.0)),
+            ),
+            (1_505.0, Some(FirstChord(0.5))),
+            // 前段也不能短于最短弦。
+            (108.0, Some(FirstChord(103.0 / 3_000.0))),
+            (106.0, None),
+            (-1.0, None),
+        ] {
+            assert_eq!(gate_before(&ends, contact), expected, "{contact}");
+        }
+        // 首弦切不开。
+        assert_eq!(gate_before(&[150.0, 300.0], 149.0), None);
+        // 连接只有一条弦时，它的终点不能设门。
+        assert_eq!(gate_before(&[200.0], 9_000.0), None);
+        assert_eq!(gate_before(&[10_000.0], 2_505.0), Some(FirstChord(0.25)));
     }
 }
