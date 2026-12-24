@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::{
     edge_key,
     junction_conflict_readback::Conflicts,
-    junction_exclusions::{ProtectedPairs, plan_exclusions},
+    junction_exclusions::{ProtectedPairs, SignalOrder, plan_exclusions},
     junction_interactions,
-    junction_yield::{ConflictRelation, JunctionConflict},
+    junction_yield::{ConflictRelation, JunctionConflict, YieldPolicy},
 };
 
 use crate::{
@@ -25,8 +25,8 @@ use crate::{
         digest::hex_sha256,
         geom::junction_curve::ConnectionShape,
         model::{
-            Centerline, LaneEdge, ManeuverGate, ManeuverPath, Movement, SignalControl, Signals,
-            SpatialEdge, SpatialPackage, StopLine, TrafficPackage,
+            Centerline, LaneEdge, ManeuverGate, ManeuverPath, SignalControl, Signals, SpatialEdge,
+            SpatialPackage, StopLine, TrafficPackage,
         },
         report::{
             ConnectionRecord, DesignCurveCheck, Excursion, InteriorGate, RegeneratedManeuver,
@@ -41,6 +41,8 @@ mod source_yield;
 mod windows;
 
 pub(crate) use super::junction_yield::GapParameters;
+use phase_evidence::EntryYield;
+pub(super) use phase_evidence::SignalAdmission;
 pub(crate) use windows::SourceWindowBaseline;
 
 /// 一对机动的接触证明的工作额度。
@@ -702,28 +704,7 @@ impl JunctionTrial<'_> {
                     .chain(std::iter::once(path.exit_edge_id.as_str()))
             })
             .collect();
-        retain_source_signals(
-            &mut traffic.signals,
-            &paths,
-            source.phase_authority,
-            source.source_controls,
-        )?;
-        let pairs = self
-            .yield_pairs
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .chain(
-                self.occupancy_pairs
-                    .iter()
-                    .map(|[(a, _), (b, _)]| (a.as_str(), b.as_str())),
-            );
-        require_separate_yield_owners(
-            &traffic.maneuver_paths,
-            &traffic.movements,
-            &traffic.signals,
-            pairs,
-            &mut stop_at_first,
-        )?;
+        retain_source_signals(&mut traffic.signals, &paths, source.phase_authority)?;
         traffic
             .lane_graph
             .edges
@@ -842,7 +823,6 @@ fn stop_at_first(error: Error) -> Result<()> {
 /// 整网前检在生成前、发射前使用同一份完整来源控制证据。
 pub(crate) fn qualify_full_network_source(
     maneuver_paths: &[ManeuverPath],
-    movements: &[Movement],
     signals: &Signals,
     phase_authority: &[SignalArmAuthority],
     requests: &RequestBindings,
@@ -850,7 +830,6 @@ pub(crate) fn qualify_full_network_source(
 ) -> Result<Vec<(String, String)>> {
     examine_full_network_source(
         maneuver_paths,
-        movements,
         signals,
         phase_authority,
         requests,
@@ -871,7 +850,6 @@ pub(crate) struct SourceControlSurvey {
 /// 全部收齐，连同来源让行的成对义务一并返回。信号范围本身不完整仍作为错误返回。
 pub(crate) fn survey_full_network_source(
     maneuver_paths: &[ManeuverPath],
-    movements: &[Movement],
     signals: &Signals,
     phase_authority: &[SignalArmAuthority],
     requests: &RequestBindings,
@@ -879,7 +857,6 @@ pub(crate) fn survey_full_network_source(
     let mut findings = Vec::new();
     let yields = examine_full_network_source(
         maneuver_paths,
-        movements,
         signals,
         phase_authority,
         requests,
@@ -894,7 +871,6 @@ pub(crate) fn survey_full_network_source(
 
 fn examine_full_network_source(
     maneuver_paths: &[ManeuverPath],
-    movements: &[Movement],
     signals: &Signals,
     phase_authority: &[SignalArmAuthority],
     requests: &RequestBindings,
@@ -902,18 +878,12 @@ fn examine_full_network_source(
     report: &mut SourceFindings<'_>,
 ) -> Result<Vec<(String, String)>> {
     let paths: HashSet<_> = maneuver_paths.iter().map(|path| path.id.as_str()).collect();
-    check_source_signal_scope(
-        signals,
-        &paths,
-        phase_authority,
-        Some(requests),
-        controls,
-        report,
-    )?;
+    check_source_signal_scope(signals, &paths, phase_authority)?;
     if controls == SourceControls::SkippedForAssessment {
         return Ok(Vec::new());
     }
     let mut yields = Vec::new();
+    let order = SignalOrder::new(signals);
     for path in maneuver_paths {
         let request = match requests.source_request(&path.id) {
             SourceRequestEvidence::Complete(request) => request,
@@ -1033,27 +1003,22 @@ fn examine_full_network_source(
             request.binding.cont,
             requests,
             &yields[first_yield..],
+            &order,
         ) {
             report(error.rejected(crate::RejectionCode::SourceContinuation, [path.id.as_str()]))?;
         }
     }
-    require_separate_yield_owners(
-        maneuver_paths,
-        movements,
-        signals,
-        yields.iter().map(|(a, b)| (a.as_str(), b.as_str())),
-        report,
-    )?;
     Ok(yields)
 }
 
-/// 内部等候点上要让的来车须与请求矩阵一致。须等其清空的机动在接触证明之后另行核对，见
-/// [`source_yield`]。
+/// 内部等候点上要让的来车须全部是请求矩阵中的让行对象，请求矩阵多出的对象须始终由红灯与本机动
+/// 隔开。须等其清空的机动在接触证明之后另行核对，见 [`source_yield`]。
 fn validate_source_continuation(
     path: &str,
     permits_advance: Option<bool>,
     requests: &RequestBindings,
     parent_yields: &[(String, String)],
+    order: &SignalOrder<'_>,
 ) -> Result<()> {
     let stages = match requests.source_continuation(path) {
         SourceContinuationEvidence::Absent => return Ok(()),
@@ -1091,7 +1056,11 @@ fn validate_source_continuation(
         .map(|(_, target)| target.as_str())
         .collect();
     let approaching: BTreeSet<_> = stage.approach_path_ids.iter().map(String::as_str).collect();
-    if parent != approaching {
+    if !approaching.is_subset(&parent)
+        || parent
+            .difference(&approaching)
+            .any(|target| !order.separates(path, target))
+    {
         return Err(invalid(
             ModelFault::ContinuationApproachDiffers,
             path,
@@ -1102,57 +1071,6 @@ fn validate_source_continuation(
                 approaching.len(),
             ),
         ));
-    }
-    Ok(())
-}
-
-fn require_separate_yield_owners<'a>(
-    paths: &[ManeuverPath],
-    movements: &[Movement],
-    signals: &Signals,
-    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
-    report: &mut SourceFindings<'_>,
-) -> Result<()> {
-    let mut pairs = pairs.into_iter().peekable();
-    if pairs.peek().is_none() || signals.maneuver_gates.is_empty() {
-        return Ok(());
-    }
-    let movement_owners: HashMap<_, _> = movements
-        .iter()
-        .map(|row| (row.id.as_str(), row.junction_id.as_str()))
-        .collect();
-    let by_id: HashMap<_, _> = paths.iter().map(|path| (path.id.as_str(), path)).collect();
-    let owner = |id: &str| {
-        by_id
-            .get(id)
-            .and_then(|path| movement_owners.get(path.movement_id.as_str()))
-            .copied()
-            .ok_or_else(|| {
-                invalid(
-                    ModelFault::RegenerationPlanInconsistent,
-                    id,
-                    "missing source control owner",
-                )
-            })
-    };
-    let signal_owners = signals
-        .maneuver_gates
-        .iter()
-        .map(|gate| owner(&gate.maneuver_path_id))
-        .collect::<Result<HashSet<_>>>()?;
-    for (yielding, priority) in pairs {
-        let from = owner(yielding)?;
-        let to = owner(priority)?;
-        if from != to || signal_owners.contains(from) {
-            report(
-                invalid(
-                    ModelFault::YieldConflictAtSignal,
-                    yielding,
-                    "source yield is not isolated from a source signal at its junction",
-                )
-                .rejected(crate::RejectionCode::SourceYieldAtSignal, [yielding]),
-            )?;
-        }
     }
     Ok(())
 }
@@ -1177,7 +1095,6 @@ pub(crate) fn compile_full_network(
     validate_complete_replacements(&traffic.maneuver_paths, &plan.replacements)?;
     let yield_pairs = qualify_full_network_source(
         &traffic.maneuver_paths,
-        &traffic.movements,
         &traffic.signals,
         trial_source.phase_authority,
         requests.0,
@@ -1200,7 +1117,6 @@ pub(crate) fn compile_full_network(
     let occupancy_pairs = plan_exclusions(
         &traffic.maneuver_paths,
         &traffic.movements,
-        &traffic.signals,
         &plan.replacements,
         &protected,
     )?;
@@ -1402,6 +1318,8 @@ fn compile_regenerated(
     }
     let (mut artifacts, mut cuts) = network.compile(None)?;
     let mut removed = Vec::new();
+    let mut signal_ordered = Vec::new();
+    let mut yielding_greens = HashMap::new();
     let mut interior = BTreeSet::new();
     if let RegenerationScope::FullNetwork { requests, .. } = &scope {
         let mut plan =
@@ -1415,17 +1333,37 @@ fn compile_regenerated(
         }
         control_pairs = std::mem::take(&mut plan.pairs);
         removed = plan.removed;
+        signal_ordered = plan.signal_ordered;
         interior.extend(plan.gate_points.into_keys());
     }
     let mut exclusions = ProtectedPairs::default();
-    if !control_pairs.is_empty() {
+    // 运行时不安装有机动门而没有策略的制品，所以没有冲突关系的信号路口也要出具策略。
+    if !control_pairs.is_empty() || !network.traffic.signals.maneuver_gates.is_empty() {
         add_conflict_entry_gates(network.traffic, &control_pairs)?;
         let conflicts = read_conflict_passages(&artifacts, &cuts, network.traffic, &control_pairs)?;
         let yields = control_pairs
             .iter()
             .any(|pair| pair.relation == ConflictRelation::Yield);
-        let gap = yield_policy.filter(|_| yields);
-        (artifacts, cuts) = network.compile(Some((&conflicts, gap)))?;
+        let entry_yields = control_pairs
+            .iter()
+            .filter(|pair| pair.relation == ConflictRelation::Yield)
+            .map(|pair| pair.gates.each_ref())
+            .filter(|[(_, transition), _]| *transition == 0)
+            .map(|[(yielding, _), (priority, transition)]| EntryYield {
+                yielding,
+                priority,
+                waits_inside: *transition != 0,
+            });
+        let admissions = phase_evidence::signal_admissions(
+            &network.traffic.signals,
+            source.phase_authority,
+            entry_yields,
+        )?;
+        (artifacts, cuts) = network.compile(Some(YieldPolicy {
+            conflicts: &conflicts,
+            gap: yield_policy.filter(|_| yields),
+            admissions: &admissions,
+        }))?;
         let published = read_conflict_passages(&artifacts, &cuts, network.traffic, &control_pairs)?;
         if published != conflicts {
             return Err(invalid(
@@ -1437,6 +1375,11 @@ fn compile_regenerated(
         let published = read_conflicts(&artifacts, &cuts, network.traffic, &control_pairs)?;
         published.verify(&Conflicts::planned(&conflicts)?)?;
         exclusions = published.exclusions();
+        read_gates(&artifacts, &cuts, network.traffic, &admissions)?;
+        yielding_greens = admissions
+            .into_iter()
+            .map(|(id, admission)| (id, admission.yielding_greens))
+            .collect();
     }
     let RegeneratedNetwork {
         traffic, splice, ..
@@ -1501,6 +1444,13 @@ fn compile_regenerated(
                 separated_over_mm: row.swept_mm,
             });
     }
+    let mut signal_ordered_yields = BTreeMap::<String, Vec<_>>::new();
+    for (yielding, priority) in signal_ordered {
+        signal_ordered_yields
+            .entry(yielding)
+            .or_default()
+            .push(priority);
+    }
     // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
     artifacts.junction_regeneration = comparison
         .into_iter()
@@ -1514,6 +1464,8 @@ fn compile_regenerated(
             }
             record.interior_gate = interior_gates.remove(&id);
             record.removed_source_yields = removed_yields.remove(&id).unwrap_or_default();
+            record.signal_ordered_yields = signal_ordered_yields.remove(&id).unwrap_or_default();
+            record.yielding_greens = yielding_greens.remove(&id).unwrap_or_default();
             (id, record)
         })
         .collect();
@@ -1650,7 +1602,7 @@ impl<'a> RegeneratedNetwork<'a> {
 
     fn compile(
         &mut self,
-        yield_policy: Option<(&[JunctionConflict<'_>], Option<GapParameters<'_>>)>,
+        yield_policy: Option<YieldPolicy<'_>>,
     ) -> Result<(super::TopologyArtifacts, super::LaneCuts)> {
         let output = super::compile_network_lfca_inner(
             self.traffic,
@@ -1681,9 +1633,6 @@ fn check_source_signal_scope(
     signals: &Signals,
     paths: &HashSet<&str>,
     phase_authority: &[SignalArmAuthority],
-    requests: Option<&RequestBindings>,
-    controls: SourceControls,
-    report: &mut SourceFindings<'_>,
 ) -> Result<(HashSet<String>, HashSet<String>)> {
     let mut stop_ids = HashSet::new();
     let mut group_ids = HashSet::new();
@@ -1744,16 +1693,7 @@ fn check_source_signal_scope(
             ));
         }
     }
-    if controls == SourceControls::Enforced {
-        phase_evidence::require_executable_admission(
-            signals,
-            &group_ids,
-            phase_authority,
-            requests,
-            report,
-        )?;
-    }
-
+    phase_evidence::check_phase_authority(signals, &group_ids, phase_authority)?;
     Ok((stop_ids, group_ids))
 }
 
@@ -1761,16 +1701,8 @@ fn retain_source_signals(
     signals: &mut Signals,
     paths: &HashSet<&str>,
     phase_authority: &[SignalArmAuthority],
-    controls: SourceControls,
 ) -> Result<()> {
-    let (stop_ids, group_ids) = check_source_signal_scope(
-        signals,
-        paths,
-        phase_authority,
-        None,
-        controls,
-        &mut stop_at_first,
-    )?;
+    let (stop_ids, group_ids) = check_source_signal_scope(signals, paths, phase_authority)?;
     signals
         .maneuver_gates
         .retain(|gate| paths.contains(gate.maneuver_path_id.as_str()));
@@ -1832,6 +1764,17 @@ fn add_conflict_entry_gates(traffic: &mut TrafficPackage, pairs: &[ControlPair])
         .iter()
         .map(|path| (path.id.as_str(), path))
         .collect();
+    // 受来源信号控制的机动已有停止线，同一入口车道的其余机动沿用它。
+    let existing: HashMap<_, _> = traffic
+        .signals
+        .maneuver_gates
+        .iter()
+        .filter(|gate| gate.transition_index == 0)
+        .filter_map(|gate| {
+            let path = paths.get(gate.maneuver_path_id.as_str())?;
+            Some((path.entry_edge_id.as_str(), gate.stop_line_id.clone()))
+        })
+        .collect();
     let mut entry_stops = BTreeMap::new();
     // 入口停止线也是候选。读回后仍须证明停得下整车且早于可能接触。
     for (id, _) in pairs
@@ -1847,39 +1790,40 @@ fn add_conflict_entry_gates(traffic: &mut TrafficPackage, pairs: &[ControlPair])
             )
         })?;
         if !gated.contains(id.as_str()) {
-            entry_stops
-                .entry(path.entry_edge_id.as_str())
-                .or_insert_with(|| fragment_id("stop", &path.entry_edge_id));
+            let lane = path.entry_edge_id.as_str();
+            entry_stops.entry(lane).or_insert_with(|| {
+                existing
+                    .get(lane)
+                    .cloned()
+                    .unwrap_or_else(|| fragment_id("stop", lane))
+            });
         }
     }
-    let mut gates = Vec::new();
-    for path in &traffic.maneuver_paths {
-        let Some(stop) = entry_stops.get(path.entry_edge_id.as_str()) else {
-            continue;
-        };
-        if gated.contains(path.id.as_str()) {
-            return Err(invalid(
-                ModelFault::EntryStopConflict,
-                &path.id,
-                "shared entry stop conflicts with an existing entry gate",
-            ));
-        }
-        gates.push(ManeuverGate {
-            id: fragment_id("gate", &path.id),
-            maneuver_path_id: path.id.clone(),
-            transition_index: 0,
-            stop_line_id: stop.clone(),
-            signal_control: SignalControl::None,
-        });
-    }
-    traffic
-        .signals
-        .stop_lines
-        .extend(entry_stops.into_iter().map(|(edge, id)| StopLine {
+    let gates: Vec<_> = traffic
+        .maneuver_paths
+        .iter()
+        .filter(|path| !gated.contains(path.id.as_str()))
+        .filter_map(|path| {
+            let stop = entry_stops.get(path.entry_edge_id.as_str())?;
+            Some(ManeuverGate {
+                id: fragment_id("gate", &path.id),
+                maneuver_path_id: path.id.clone(),
+                transition_index: 0,
+                stop_line_id: stop.clone(),
+                signal_control: SignalControl::None,
+            })
+        })
+        .collect();
+    let stops: Vec<_> = entry_stops
+        .into_iter()
+        .filter(|(lane, _)| !existing.contains_key(lane))
+        .map(|(lane, id)| StopLine {
             id,
-            edge_id: edge.to_owned(),
+            edge_id: lane.to_owned(),
             location: "edgeEnd",
-        }));
+        })
+        .collect();
+    traffic.signals.stop_lines.extend(stops);
     traffic.signals.maneuver_gates.extend(gates);
     Ok(())
 }
@@ -2409,28 +2353,59 @@ fn read_conflicts<'a>(
     use crate::convert::routes::compiled::checked_revision;
 
     let revision = checked_revision(&artifacts.network_lfca)?;
+    let ids = pairs
+        .iter()
+        .flat_map(|pair| &pair.gates)
+        .map(|(id, _)| id.as_str());
+    let paths = published_maneuvers(&revision, cuts, traffic, ids)?;
+    Conflicts::published(&revision, &paths)
+}
+
+/// 从制品核对每道机动门的解释和各绿灯相位的等级。
+fn read_gates(
+    artifacts: &super::TopologyArtifacts,
+    cuts: &super::LaneCuts,
+    traffic: &TrafficPackage,
+    admissions: &HashMap<String, SignalAdmission>,
+) -> Result<()> {
+    use crate::convert::routes::compiled::checked_revision;
+
+    let revision = checked_revision(&artifacts.network_lfca)?;
+    let gates = &traffic.signals.maneuver_gates;
+    let ids = gates.iter().map(|gate| gate.maneuver_path_id.as_str());
+    let paths = published_maneuvers(&revision, cuts, traffic, ids)?;
+    phase_evidence::verify_published_gates(&revision, &paths, gates, admissions)
+}
+
+/// 所给机动在制品里的车道边。
+fn published_maneuvers<'a>(
+    revision: &laneflow_static_network::SharedNetworkRevision,
+    cuts: &super::LaneCuts,
+    traffic: &TrafficPackage,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<Vec<laneflow_static_contract::LaneEdgeOrdinal>, &'a str>> {
     let sources: HashMap<_, _> = traffic
         .maneuver_paths
         .iter()
         .map(|path| (path.id.as_str(), path))
         .collect();
     let mut paths = HashMap::new();
-    for (id, _) in pairs.iter().flat_map(|pair| &pair.gates) {
-        let path = sources.get(id.as_str()).ok_or_else(|| {
+    for id in ids {
+        let path = sources.get(id).ok_or_else(|| {
             invalid(
                 ModelFault::RegenerationPlanInconsistent,
                 id,
-                "missing conflict maneuver",
+                "missing gated maneuver",
             )
         })?;
         // 出口车道切分后，机动自己只到第一个片段。
         let edges = passage_edge_keys(cuts, path)
             .take(path.internal_edge_ids.len() + 2)
-            .map(|key| published_edge(&revision, &key))
+            .map(|key| published_edge(revision, &key))
             .collect::<Result<Vec<_>>>()?;
-        paths.insert(edges, id.as_str());
+        paths.insert(edges, id);
     }
-    Conflicts::published(&revision, &paths)
+    Ok(paths)
 }
 
 fn read_conflict_passages<'a>(
@@ -2566,8 +2541,7 @@ pub(super) fn add_yield_policy(
     builder: &mut laneflow_compiler::road_editing::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
     keys: &HashMap<String, super::PathKeys>,
-    conflicts: &[JunctionConflict<'_>],
-    gap: Option<GapParameters<'_>>,
+    policy: YieldPolicy<'_>,
 ) -> Result<()> {
     use super::junction_yield::{YieldPath, add_junction_yield};
     let first = super::first_gate_transitions(&traffic.signals.maneuver_gates)?;
@@ -2604,11 +2578,26 @@ pub(super) fn add_yield_policy(
                     })?,
                 transition_index: gate.transition_index,
                 first_transition: first[id],
-                signal_bound: gate.signal_control.group_id().is_some(),
+                signal: match gate.signal_control.group_id() {
+                    Some(_) => Some(policy.admissions.get(id).ok_or_else(|| {
+                        invalid(
+                            ModelFault::SourceSignalEvidence,
+                            id,
+                            "missing source signal phase authority for gate",
+                        )
+                    })?),
+                    None => None,
+                },
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    add_junction_yield(builder, crate::sumo::LUST_FRAME_ID, &paths, conflicts, gap)
+    add_junction_yield(
+        builder,
+        crate::sumo::LUST_FRAME_ID,
+        &paths,
+        policy.conflicts,
+        policy.gap,
+    )
 }
 
 fn original_arrival_geometry(
@@ -2740,6 +2729,8 @@ fn compare_replacements(
                     nominal_width_excursion: None,
                     interior_gate: None,
                     removed_source_yields: Vec::new(),
+                    signal_ordered_yields: Vec::new(),
+                    yielding_greens: Vec::new(),
                 },
             ))
         })
@@ -2885,7 +2876,6 @@ mod tests {
     ) -> Result<Vec<(String, String)>> {
         qualify_full_network_source(
             &topology.maneuver_paths,
-            &topology.movements,
             &Signals {
                 stop_lines: Vec::new(),
                 maneuver_gates: Vec::new(),

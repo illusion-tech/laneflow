@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::junction_regeneration::JunctionReplacement;
 use crate::{
-    ModelFault, RejectionCode, Result,
+    ModelFault, Result,
     convert::junction::{RequestBindings, requests::SourceRequestEvidence},
     output::{
         clearance::may_touch,
@@ -46,7 +46,7 @@ impl ProtectedPairs {
         requests: &RequestBindings,
         signals: &Signals,
     ) -> Self {
-        let groups = signal_groups(signals);
+        let order = SignalOrder::new(signals);
         let mut protected = Self::default();
         for path in paths {
             let (SourceRequestEvidence::Complete(request)
@@ -58,7 +58,7 @@ impl ProtectedPairs {
                 if (pair.source_foe || pair.target_foe)
                     && (pair.source_yields
                         || pair.target_yields
-                        || signals_separate(signals, &groups, &path.id, pair.target_path_id))
+                        || order.separates(&path.id, pair.target_path_id))
                 {
                     protected.insert(&path.id, pair.target_path_id);
                 }
@@ -84,43 +84,53 @@ impl ProtectedPairs {
     }
 }
 
-/// 各机动的门所用的信号组。
-fn signal_groups(signals: &Signals) -> HashMap<&str, &str> {
-    signals
-        .maneuver_gates
-        .iter()
-        .filter_map(|gate| {
-            let group = gate.signal_control.group_id()?;
-            Some((gate.maneuver_path_id.as_str(), group))
-        })
-        .collect()
+/// 来源信号给两条机动的先后。
+pub(super) struct SignalOrder<'a> {
+    signals: &'a Signals,
+    /// 各机动的门所用的信号组。
+    groups: HashMap<&'a str, &'a str>,
 }
 
-/// 两条机动由同一控制器控制，并且每个相位都至少有一侧是红灯。黄灯时车辆仍可驶入，不算红灯。
-fn signals_separate(signals: &Signals, groups: &HashMap<&str, &str>, a: &str, b: &str) -> bool {
-    let (Some(a), Some(b)) = (groups.get(a), groups.get(b)) else {
-        return false;
-    };
-    signals.controllers.iter().any(|controller| {
-        [a, b]
+impl<'a> SignalOrder<'a> {
+    pub(super) fn new(signals: &'a Signals) -> Self {
+        let groups = signals
+            .maneuver_gates
             .iter()
-            .all(|group| controller.group_ids.iter().any(|id| id.as_str() == **group))
-            && controller.phases.iter().all(|phase| {
-                phase.states.iter().any(|state| {
-                    state.aspect == "red" && [*a, *b].contains(&state.group_id.as_str())
-                })
+            .filter_map(|gate| {
+                let group = gate.signal_control.group_id()?;
+                Some((gate.maneuver_path_id.as_str(), group))
             })
-    })
+            .collect();
+        Self { signals, groups }
+    }
+
+    /// 两条机动由同一控制器控制，并且每个相位都至少有一侧是红灯。黄灯时车辆仍可驶入，
+    /// 不算红灯。
+    pub(super) fn separates(&self, a: &str, b: &str) -> bool {
+        let (Some(a), Some(b)) = (self.groups.get(a), self.groups.get(b)) else {
+            return false;
+        };
+        self.signals.controllers.iter().any(|controller| {
+            [a, b]
+                .iter()
+                .all(|group| controller.group_ids.iter().any(|id| id.as_str() == **group))
+                && controller.phases.iter().all(|phase| {
+                    phase.states.iter().any(|state| {
+                        state.aspect == "red" && [*a, *b].contains(&state.group_id.as_str())
+                    })
+                })
+        })
+    }
 }
 
-/// 同一路口里须加占用互斥的机动对，先各取入口处的门。在路口内等候的机动随后改用内部机动门。距离按发布所用的规范坐标计算。
+/// 同一路口里须加占用互斥的机动对，先各取入口处的门。在路口内等候的机动随后改用内部机动门。
+/// 距离按发布所用的规范坐标计算。
 ///
 /// # Errors
-/// 其中有机动受来源信号控制时拒绝：现有的门不能同时表达信号和占用互斥。
+/// 规划的连接没有来源机动时返回错误。
 pub(super) fn plan_exclusions(
     paths: &[ManeuverPath],
     movements: &[Movement],
-    signals: &Signals,
     replacements: &[JunctionReplacement],
     protected: &ProtectedPairs,
 ) -> Result<Vec<[(String, u32); 2]>> {
@@ -153,7 +163,6 @@ pub(super) fn plan_exclusions(
             .or_default()
             .insert(&replacement.path_id, points);
     }
-    let signalled = signal_groups(signals);
     let mut exclusions = Vec::new();
     for connections in junctions.values() {
         let rows: Vec<_> = connections.iter().collect();
@@ -165,16 +174,6 @@ pub(super) fn plan_exclusions(
                 {
                     continue;
                 }
-                if [**a, **b].iter().any(|id| signalled.contains_key(id)) {
-                    return Err(ModelFault::ExclusionAtSignal
-                        .at(
-                            [**a, **b],
-                            format!(
-                                "junction regeneration {a:?} / {b:?}: an exclusion cannot share a source signal gate"
-                            ),
-                        )
-                        .rejected(RejectionCode::OccupancyAtSignal, [**a, **b]));
-                }
                 exclusions.push([((**a).to_owned(), 0), ((**b).to_owned(), 0)]);
             }
         }
@@ -185,10 +184,7 @@ pub(super) fn plan_exclusions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::{
-        emit::junction_regeneration::JunctionStation,
-        model::{ManeuverGate, SignalControl},
-    };
+    use crate::output::emit::junction_regeneration::JunctionStation;
 
     fn path(id: &str, entry: &str, exit: &str) -> ManeuverPath {
         ManeuverPath {
@@ -222,7 +218,6 @@ mod tests {
         junctions: &[&str],
         connections: &[JunctionReplacement],
         protected: &ProtectedPairs,
-        signalled: &[&str],
     ) -> Result<Vec<[(String, u32); 2]>> {
         let movements: Vec<_> = paths
             .iter()
@@ -234,24 +229,7 @@ mod tests {
                 to_road_edge_id: String::new(),
             })
             .collect();
-        let signals = Signals {
-            stop_lines: Vec::new(),
-            maneuver_gates: signalled
-                .iter()
-                .map(|id| ManeuverGate {
-                    id: format!("{id}-gate"),
-                    maneuver_path_id: (*id).to_owned(),
-                    transition_index: 0,
-                    stop_line_id: String::new(),
-                    signal_control: SignalControl::Group {
-                        group_id: "group".to_owned(),
-                    },
-                })
-                .collect(),
-            groups: Vec::new(),
-            controllers: Vec::new(),
-        };
-        plan_exclusions(paths, &movements, &signals, connections, protected)
+        plan_exclusions(paths, &movements, connections, protected)
     }
 
     #[test]
@@ -274,33 +252,22 @@ mod tests {
         let pair = [("a".to_owned(), 0), ("b".to_owned(), 0)];
         let same = ["J"; 4];
         assert_eq!(
-            exclusions(&paths, &same, &connections, &none, &["c"]).unwrap(),
+            exclusions(&paths, &same, &connections, &none).unwrap(),
             [pair]
         );
         // 已有来源冲突和让行，或不在同一路口时不再加。
         let mut declared = ProtectedPairs::default();
         declared.insert("b", "a");
         assert!(
-            exclusions(&paths, &same, &connections, &declared, &[])
+            exclusions(&paths, &same, &connections, &declared)
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            exclusions(&paths, &["J", "K", "J", "J"], &connections, &none, &[])
+            exclusions(&paths, &["J", "K", "J", "J"], &connections, &none)
                 .unwrap()
                 .is_empty()
         );
-        // 任一侧受信号控制时，入口处的门不能再表达互斥。
-        for signalled in ["a", "b"] {
-            let error = exclusions(&paths, &same, &connections, &none, &[signalled]).unwrap_err();
-            assert_eq!(
-                error.rejection(),
-                (
-                    RejectionCode::OccupancyAtSignal,
-                    vec!["a".to_owned(), "b".to_owned()]
-                )
-            );
-        }
     }
 
     #[test]

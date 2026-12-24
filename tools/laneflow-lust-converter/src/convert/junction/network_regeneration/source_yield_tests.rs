@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+mod signals;
+
 use laneflow_compiler::{GeometryDirectionProfile, RigidTwoAxleGeometryInput};
 use laneflow_static_contract::{
     ConflictZoneOrdinal, EntityKind, LaneEdgeOrdinal, ManeuverGateOrdinal, ParticipantStreamOrdinal,
@@ -122,6 +124,18 @@ fn text(shape: &[Point]) -> String {
 
 /// 写出只有一个路口 `J` 的来源路网。内部车道取连接两端的直线，在内部等候时从中点分成两段。
 fn network(lanes: &[Lane], turns: &[Turn]) -> SumoNetwork {
+    signalled_network(lanes, turns, &[])
+}
+
+/// 同 [`network`]，另给出各相位的秒数和灯色。灯色逐字对应机动，`.` 表示该机动不受控制。没有相位
+/// 时是无信号路口。
+fn signalled_network(lanes: &[Lane], turns: &[Turn], phases: &[(u32, &str)]) -> SumoNetwork {
+    let link = |index: usize| match phases.first() {
+        Some((_, state)) if state.as_bytes()[index] != b'.' => {
+            format!(r#" tl="J" linkIndex="{index}""#)
+        }
+        _ => String::new(),
+    };
     let by_id: BTreeMap<_, _> = lanes.iter().map(|lane| (lane.id, lane)).collect();
     // 每条机动最后一段内部车道的标识，也是请求矩阵里的位置。
     let last = |index: usize| match turns[index].waits {
@@ -168,8 +182,10 @@ fn network(lanes: &[Lane], turns: &[Turn]) -> SumoNetwork {
         };
         write!(
             links,
-            r#"<connection from="{}" to="{}" fromLane="0" toLane="0" via=":J_{index}_0"/>"#,
-            turn.from, turn.to
+            r#"<connection from="{}" to="{}" fromLane="0" toLane="0" via=":J_{index}_0"{}/>"#,
+            turn.from,
+            turn.to,
+            link(index)
         )
         .unwrap();
         if let Some(waits) = turn.waits {
@@ -238,9 +254,23 @@ fn network(lanes: &[Lane], turns: &[Turn]) -> SumoNetwork {
                 x.abs().max(y.abs())
             })
             .fold(0.0, f64::max);
+    let (kind, program) = if phases.is_empty() {
+        ("priority", String::new())
+    } else {
+        let phases: String = phases
+            .iter()
+            .map(|(seconds, state)| {
+                let state = state.replace('.', "r");
+                format!(r#"<phase duration="{seconds}" state="{state}"/>"#)
+            })
+            .collect();
+        let program =
+            format!(r#"<tlLogic id="J" type="static" programID="0" offset="0">{phases}</tlLogic>"#);
+        ("traffic_light", program)
+    };
     let xml = format!(
-        r#"<net version="0.27"><location netOffset="0,0" convBoundary="-200,-200,200,200"/>{edges}{nodes}
-        <junction id="J" type="priority" incLanes="" intLanes="{}" shape="-{edge},-{edge} {edge},-{edge} {edge},{edge} -{edge},{edge}">{requests}</junction>{links}</net>"#,
+        r#"<net version="0.27"><location netOffset="0,0" convBoundary="-200,-200,200,200"/>{edges}{program}{nodes}
+        <junction id="J" type="{kind}" incLanes="" intLanes="{}" shape="-{edge},-{edge} {edge},-{edge} {edge},{edge} -{edge},{edge}">{requests}</junction>{links}</net>"#,
         internals.join(" ")
     );
     parse_sumo_network_xml(&xml).unwrap()
@@ -292,7 +322,7 @@ fn convert_with(network: &SumoNetwork, gap: Option<GapAcceptance>) -> Result<Con
     };
     let (artifacts, _, splice) = convert_network_packages_with_splice(
         network,
-        &[],
+        &network.tl_logics,
         &profiles,
         &options,
         ReportSource::unverified_unknown(),

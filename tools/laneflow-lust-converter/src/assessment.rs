@@ -49,7 +49,7 @@ use crate::{
     },
     output::{emit::junction_regeneration::SourceControls, report::ConnectionRecord},
     source::recheck_source_revision,
-    sumo::{SUMO_ID_PREFIX, SumoTlLogic},
+    sumo::{SUMO_ID_PREFIX, SumoNetwork, SumoTlLogic},
     verify_source,
 };
 
@@ -917,18 +917,12 @@ struct ReadBack {
     arrivals: BTreeMap<String, RoadArrivals>,
 }
 
-fn assess_group(
+/// 裁出所给路口的网络，连同它们用到的信号程序和到达站位。
+fn slice_source(
     source: &NetworkSource<'_>,
-    conversion: &TopologyConvertOptions,
-    group: &SourceGroup,
-    plans: &SurveyedPlans,
-) -> (GroupResult, ReadBack) {
-    let junctions: Vec<&str> = group
-        .junctions
-        .iter()
-        .map(|id| id.strip_prefix(SUMO_ID_PREFIX).unwrap_or(id))
-        .collect();
-    let mut network = source.network.for_junction_owners(&junctions);
+    junctions: &[&str],
+) -> (SumoNetwork, Vec<SumoTlLogic>, Arrivals) {
+    let mut network = source.network.for_junction_owners(junctions);
     let controllers: HashSet<String> = network
         .connections
         .iter()
@@ -945,6 +939,21 @@ fn assess_group(
         .collect();
     let roads: HashSet<&str> = network.edges.iter().map(|edge| edge.id.as_str()).collect();
     let arrivals = source.arrivals.on_roads(|road| roads.contains(road));
+    (network, programs, arrivals)
+}
+
+fn assess_group(
+    source: &NetworkSource<'_>,
+    conversion: &TopologyConvertOptions,
+    group: &SourceGroup,
+    plans: &SurveyedPlans,
+) -> (GroupResult, ReadBack) {
+    let junctions: Vec<&str> = group
+        .junctions
+        .iter()
+        .map(|id| id.strip_prefix(SUMO_ID_PREFIX).unwrap_or(id))
+        .collect();
+    let (network, programs, arrivals) = slice_source(source, &junctions);
 
     // 转换里的断言失败也只记在这个来源组上，其余来源组照常核查。
     let converted = catch_unwind(AssertUnwindSafe(|| {
@@ -1901,11 +1910,9 @@ mod tests {
             (154, 505)
         );
         let controls = [
-            (RejectionCode::SourceYieldWithoutPlan, 1_560),
-            (RejectionCode::SourcePermissiveGreen, 181),
+            (RejectionCode::SourceYieldWithoutPlan, 1_754),
             (RejectionCode::SourceRequestAsymmetric, 52),
-            (RejectionCode::SourceYieldAtSignal, 14),
-            (RejectionCode::SourceContinuation, 2),
+            (RejectionCode::SourceContinuation, 3),
         ];
         // 每张表都是完整的：没有列出的类别，包括未归类和笼统的校验类，都是 0 组。
         assert_eq!(
@@ -1933,15 +1940,15 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_644, 11_113)
+            (1_649, 11_179)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 116),
+                (RejectionCode::LaneNotEmittable, 118),
                 (RejectionCode::LaneChangeWindowChanged, 58),
                 (RejectionCode::ConnectionWeave, 48),
-                (RejectionCode::OccupancyAtSignal, 45),
+                (RejectionCode::OccupancyAtSignal, 38),
                 (RejectionCode::ConnectionMissing, 27),
                 (RejectionCode::ConflictPassage, 14),
                 (RejectionCode::InteractionNewOverlap, 10),
@@ -1999,9 +2006,7 @@ mod tests {
         assert_eq!(lengths, [82_051, 82_049]);
         let findings = [
             (RejectionCode::SourceYieldWithoutPlan, 6_065),
-            (RejectionCode::SourceYieldAtSignal, 1_047),
-            (RejectionCode::SourcePermissiveGreen, 414),
-            (RejectionCode::SourceContinuation, 137),
+            (RejectionCode::SourceContinuation, 4),
             (RejectionCode::SourceRequestAsymmetric, 125),
         ];
         for (code, count) in findings {
@@ -2010,7 +2015,7 @@ mod tests {
         assert_eq!(maneuvers.source_control_findings.len(), findings.len());
         assert_eq!(
             (maneuvers.without_source_control_findings, maneuvers.clear),
-            (7_888, 7_831)
+            (7_905, 7_848)
         );
         assert_eq!(
             (
@@ -2074,33 +2079,29 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_218, 7_605)
+            (1_287, 8_315)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 235),
-                (RejectionCode::SourcePermissiveGreen, 181),
-                (RejectionCode::LaneNotEmittable, 98),
-                (RejectionCode::InteriorGate, 68),
+                (RejectionCode::ConflictPassage, 270),
+                (RejectionCode::InteriorGate, 123),
+                (RejectionCode::LaneNotEmittable, 108),
                 (RejectionCode::SourceRequestAsymmetric, 52),
-                (RejectionCode::LaneChangeWindowChanged, 35),
-                (RejectionCode::ConnectionWeave, 30),
-                (RejectionCode::ConnectionMissing, 23),
-                (RejectionCode::SourceYieldAtSignal, 14),
+                (RejectionCode::ConnectionWeave, 48),
+                (RejectionCode::LaneChangeWindowChanged, 38),
+                (RejectionCode::ConnectionMissing, 27),
                 (RejectionCode::GateStorage, 10),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 9),
                 (RejectionCode::ConnectionNearLane, 5),
-                (RejectionCode::SourceContinuation, 2),
+                (RejectionCode::SourceContinuation, 3),
                 (RejectionCode::CompilerRejected, 1),
                 (RejectionCode::RoadEditingSource, 1),
             ])
         );
         let findings = [
-            (RejectionCode::SourceYieldAtSignal, 1_047),
-            (RejectionCode::SourcePermissiveGreen, 414),
-            (RejectionCode::SourceContinuation, 137),
+            (RejectionCode::SourceContinuation, 4),
             (RejectionCode::SourceRequestAsymmetric, 125),
         ];
         for (code, count) in findings {
@@ -2225,6 +2226,97 @@ mod tests {
             "{} maneuvers changed continuation evidence after slicing: {:?}",
             changed.len(),
             &changed[..changed.len().min(20)]
+        );
+    }
+
+    /// 固定来源的 `-19544`：请求 3、4 在首个相位是 `G`，让同相为 `g` 的请求 7，也让在路口内等候的
+    /// 请求 1。制品里这两道门是许可，报告只列这两处改编，其余的门保持来源的等级。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_19544_reports_every_changed_green() {
+        use laneflow_compiler::GateInterpretation::{
+            PermissiveGroup, PhasedGroup, ProtectedGroup, Uncontrolled,
+        };
+        use laneflow_static_contract::{
+            EntityKind, ManeuverGateOrdinal, RightOfWayPolicySetOrdinal,
+        };
+
+        use crate::convert::junction::RequestBindings;
+
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let options = GroupAssessmentOptions {
+            direction_profile: DirectionProfile::Compact5Deg,
+            gap_acceptance: Some(GapAcceptance::UrbanConservativeV1),
+            ..GroupAssessmentOptions::default()
+        };
+        let inputs = AssessmentInputs::read(&source, &options).expect("fixed LuST inputs");
+        let source = inputs.source();
+        let conversion = assessment_conversion(&inputs.verified.options, &options);
+        let (network, programs, arrivals) = slice_source(&source, &["-19544"]);
+        let (artifacts, _, _) = convert_network_packages_with_splice(
+            &network,
+            &programs,
+            source.profiles,
+            &conversion,
+            source.report_source.clone(),
+            &arrivals,
+            &SurveyedPlans::new(),
+        )
+        .expect("convert -19544");
+
+        let topology = normalize_network(&network, &conversion, source.report_source).unwrap();
+        let requests = RequestBindings::new(&network, &topology);
+        let index = |path: &str| requests.binding(path).expect("request").index;
+        let changed: BTreeMap<_, _> = artifacts
+            .junction_regeneration
+            .iter()
+            .filter_map(|(path, record)| {
+                let record = serde_json::to_value(record).unwrap();
+                let rows = record.get("yieldingGreens")?.as_array().unwrap();
+                let rows: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        let targets: BTreeSet<_> = row["yieldTo"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|id| index(id.as_str().unwrap()))
+                            .collect();
+                        (row["phase"].as_str().unwrap().to_owned(), targets)
+                    })
+                    .collect();
+                Some((index(path), rows))
+            })
+            .collect();
+        let first = vec![("sumo:-19544:phase-0".to_owned(), BTreeSet::from([1, 7]))];
+        assert_eq!(changed, BTreeMap::from([(3, first.clone()), (4, first)]));
+
+        let revision = checked_revision_with_spatial(
+            &artifacts.network_lfca,
+            SpatialBuildOption::RetainAvailable,
+        )
+        .unwrap();
+        let policy = revision
+            .policy()
+            .policy(RightOfWayPolicySetOrdinal::from_raw(0))
+            .unwrap();
+        let gates = revision
+            .traffic()
+            .entity_counts()
+            .count(EntityKind::ManeuverGate);
+        let interpretations: Vec<_> = (0..gates)
+            .flat_map(|raw| policy.gate_classes(ManeuverGateOrdinal::from_raw(raw)))
+            .map(|rule| rule.interpretation())
+            .collect();
+        let count = |kind| {
+            interpretations
+                .iter()
+                .filter(|&&found| found == kind)
+                .count()
+        };
+        assert_eq!(
+            [ProtectedGroup, PermissiveGroup, PhasedGroup, Uncontrolled].map(count),
+            [5, 2, 1, 1]
         );
     }
 

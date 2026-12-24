@@ -109,7 +109,10 @@ check_faults! {
         PassageBudget,
     }
 
-    "junction conflict readback" => ConverterInvariant { PublishedConflictMismatch }
+    "junction conflict readback" => ConverterInvariant {
+        PublishedConflictMismatch,
+        PublishedGateLevelMismatch,
+    }
 
     // 制品读回后的车道校验。
     "lane readback" => LaneNewOverlap { LaneOverlapNew }
