@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-right-of-way-policy"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-10"
+revised_date = "2026-12-24"
 summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
@@ -268,7 +268,7 @@ Permissive 的黄灯困境区车辆面对具有优先权、尚未占用冲突格
 冲突占用、预约、下游空间与 no-overlap 照常生效。内部等候点的义务和已入场车辆的占用
 不随入口相位变化。来源在同相均为 `G` 时仍声明让行的机动（固定 LuST 中为 `-30132`
 请求 13 与 `-25286` 请求 15）不由本节处理；转换器不得为通过检验而静默改写这类关系，
-须按单独裁定处理。
+按[信号路口的编制][lust-signal-yield]处理并逐条报告。
 
 **线格式与版本。** 本节冻结以下增量，规范制品格式已同步回写：
 
@@ -1033,4 +1033,5 @@ GitHub 中对应的验收及合并证据为准。
 [corridor-population]: signalized-corridor-population.md
 [portable-artifact-fields]: portable-canonical-artifact.md#53-字段变化分类
 [runtime-snapshot]: traffic-runtime-snapshot.md
+[lust-signal-yield]: real-road-workloads.md#lust-signal-yield
 [issue-1723-verification]: https://github.com/illusion-tech/laneflow/issues/1723#issuecomment-7565983873
