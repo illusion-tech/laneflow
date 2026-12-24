@@ -171,6 +171,8 @@ impl LaneScan {
     }
 }
 
+/// 微米位置、位移、速度与正加速度的逐拍界（`lf-synth-execution.md` §1）。位置只在
+/// `retreat_permitted` 成立时允许减小，该判定只在位置减小时求值。
 pub(crate) fn motion_valid(
     old_position: u64,
     new_position: u64,
@@ -178,9 +180,10 @@ pub(crate) fn motion_valid(
     new_speed: u32,
     max_accel_mm_s2: u32,
     dt: u32,
+    retreat_permitted: impl FnOnce() -> bool,
 ) -> bool {
-    new_position >= old_position
-        && new_position - old_position <= 13_900 * u64::from(dt) + 1
+    (new_position >= old_position || retreat_permitted())
+        && new_position.saturating_sub(old_position) <= 13_900 * u64::from(dt) + 1
         && new_speed <= 13_900
         && u64::from(new_speed.saturating_sub(old_speed))
             <= (u64::from(max_accel_mm_s2) * u64::from(dt)).div_ceil(1_000) + 1
@@ -206,6 +209,10 @@ impl Sample {
         let motion = crate::decel::Motion {
             emergency_mm_s2: self.emergency_decel_mm_s2,
             dt_ms: dt,
+        };
+        let braking = crate::carry::Braking {
+            comfort_mm_s2: self.comfort_decel_mm_s2,
+            emergency_mm_s2: self.emergency_decel_mm_s2,
         };
         require(
             self.world.tick_index() == tick
@@ -322,6 +329,22 @@ impl Sample {
                         state.speed_mm_s(),
                         self.max_accel_mm_s2,
                         dt,
+                        || {
+                            // W1/W2 的停止目标只有停止线：没有停车预约，也不到路终。
+                            let stop_line = tick.checked_sub(1).and_then(|before| {
+                                let (cell, route) = (route_rank as u32 / 4, route_rank as u32 % 4);
+                                let schedule = SignalSchedule::CellOffset;
+                                braking.stop_line(
+                                    aspect(schedule, cell, route, before, dt),
+                                    old.into(),
+                                )
+                            });
+                            braking.permits_retreat(
+                                old.into(),
+                                state.into(),
+                                [stop_line, None, None],
+                            )
+                        },
                     ),
                     || {
                         session_violation(&mut self.session, RULE_MOTION.id);
@@ -563,6 +586,8 @@ impl Sample {
                         state.speed_mm_s(),
                         self.max_accel_mm_s2,
                         dt,
+                        // L1 没有登记停止目标，微米位置减小即失败。
+                        || false,
                     ),
                     || {
                         format!(

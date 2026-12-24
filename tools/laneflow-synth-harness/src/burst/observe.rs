@@ -52,6 +52,10 @@ impl Burst {
             emergency_mm_s2: self.sample.emergency_decel_mm_s2,
             dt_ms: dt,
         };
+        let braking = crate::carry::Braking {
+            comfort_mm_s2: self.sample.comfort_decel_mm_s2,
+            emergency_mm_s2: self.sample.emergency_decel_mm_s2,
+        };
         probe.scan(Scan::LiveOrder);
         require(
             self.sample.world.tick_index() == tick
@@ -217,21 +221,7 @@ impl Burst {
                     format!("parked drift tick={tick} rank={rank}")
                 })?;
             } else {
-                require(
-                    motion_valid(
-                        position(previous),
-                        position(state),
-                        previous.speed_mm_s(),
-                        state.speed_mm_s(),
-                        self.sample.max_accel_mm_s2,
-                        dt,
-                    ),
-                    || {
-                        session_violation(&mut self.sample.session, RULE_MOTION.id);
-                        format!("motion tick={tick} rank={rank}: {previous:?} -> {state:?}")
-                    },
-                )?;
-                // 独立归因判据只用冻结计划的路终与停车入口位置及宿主期望的
+                // 独立归因与余数判据只用冻结计划的路终与停车入口位置及宿主期望的
                 // 停车预约，不读 Runtime 的 arrival 自报。
                 let parking_entrance = matches!(
                     self.sample.bindings[rank],
@@ -242,6 +232,34 @@ impl Burst {
                     route_end: Some(super::ROUTE_END),
                     parking_entrance,
                 };
+                require(
+                    motion_valid(
+                        position(previous),
+                        position(state),
+                        previous.speed_mm_s(),
+                        state.speed_mm_s(),
+                        self.sample.max_accel_mm_s2,
+                        dt,
+                        || {
+                            let stop_line = tick.checked_sub(1).and_then(|before| {
+                                let (cell, route) = (rank as u32 / 100, route_rank as u32 % 4);
+                                braking.stop_line(
+                                    aspect(schedule, cell, route, before, dt),
+                                    previous.into(),
+                                )
+                            });
+                            braking.permits_retreat(
+                                previous.into(),
+                                state.into(),
+                                [stop_line, exits.parking_entrance, exits.route_end],
+                            )
+                        },
+                    ),
+                    || {
+                        session_violation(&mut self.sample.session, RULE_MOTION.id);
+                        format!("motion tick={tick} rank={rank}: {previous:?} -> {state:?}")
+                    },
+                )?;
                 self.sample
                     .deceleration
                     .record(previous, state, motion, exits);
