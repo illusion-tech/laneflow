@@ -6,7 +6,10 @@ use laneflow_static_contract::hypot_rte_f32;
 
 use crate::{
     ModelFault, Result,
-    output::{emit::junction_regeneration::JunctionStation, geom::junction_curve::Anchor},
+    output::{
+        emit::junction_regeneration::{JunctionStation, MAX_SETBACK_MM},
+        geom::junction_curve::Anchor,
+    },
     sumo::SumoLane,
 };
 
@@ -54,6 +57,8 @@ pub(super) struct LaneEnd<'a> {
     arrival_m: Option<f64>,
     /// 接点离路口一端最远的距离。
     reach_m: f64,
+    /// 停止线后移以后的接点。定下后不再改选。
+    moved: Option<JunctionStation>,
 }
 
 impl<'a> LaneEnd<'a> {
@@ -74,6 +79,7 @@ impl<'a> LaneEnd<'a> {
             stationing,
             arrival_m: None,
             reach_m: total * USABLE_SHARE,
+            moved: None,
         };
         if let Some((&first, &last)) = kept
             .arrivals
@@ -144,6 +150,36 @@ impl<'a> LaneEnd<'a> {
         self.reach_m
     }
 
+    /// 停止线从 `from` 起向上游后移 `setback_mm`，返回实际后移的距离，向上取整。新位置离上游的
+    /// 来源折点太近、留不出倒圆所需的长度时，移到那个折点上。
+    ///
+    /// 总共要移过 [`MAX_SETBACK_MM`]，或新位置进入须保留的到达站位、换道窗口时返回 `None`，
+    /// 接点不变。
+    pub(super) fn set_back(&mut self, from: JunctionStation, setback_mm: u32) -> Option<u32> {
+        let origin = self.along(from);
+        let along = origin - f64::from(setback_mm) / 1_000.0;
+        let chord = (self.stationing.partition_point(|&knot| knot < along)).checked_sub(1)?;
+        let [start, end] = [self.stationing[chord], self.stationing[chord + 1]];
+        let clearance = VERTEX_CLEARANCE_METERS.min((end - start) / 2.0);
+        let station = if along - start < clearance {
+            JunctionStation {
+                chord: chord.checked_sub(1)?,
+                fraction: 1.0,
+            }
+        } else {
+            JunctionStation {
+                chord,
+                fraction: (along - start) / (end - start),
+            }
+        };
+        let moved_mm = ((origin - self.along(station)) * 1_000.0 - 0.01).ceil() as u32;
+        if moved_mm > MAX_SETBACK_MM || !self.allows(station) {
+            return None;
+        }
+        self.moved = Some(station);
+        Some(moved_mm)
+    }
+
     /// 接点留在车道的路口一端，不占用车道。
     pub(super) fn mouth(&self) -> JunctionStation {
         match self.side {
@@ -205,6 +241,9 @@ impl<'a> LaneEnd<'a> {
 
     /// 占用不超过 `metres` 的最远接点。
     pub(super) fn station_within(&self, metres: f64) -> JunctionStation {
+        if let Some(station) = self.moved {
+            return station;
+        }
         let mut metres = metres.min(self.reach_m);
         while metres >= STEP_METERS {
             let station = self.at(metres);
@@ -218,6 +257,9 @@ impl<'a> LaneEnd<'a> {
 
     /// 逐个尝试的接点，从不占用车道开始由近到远。
     pub(super) fn trial_stations(&self) -> Vec<JunctionStation> {
+        if let Some(station) = self.moved {
+            return vec![station];
+        }
         let mut stations = vec![self.mouth()];
         for metres in TRIAL_METERS {
             let station = self.at(metres.min(self.length_m()));
@@ -428,6 +470,70 @@ mod tests {
                     .and_then(|error| error.model_fault().map(|(fault, _)| fault)),
                 Some(ModelFault::AttachmentLosesArrival)
             );
+        });
+    }
+
+    #[test]
+    fn a_stop_line_moves_back_only_as_far_as_asked() {
+        west_lane(|lane| {
+            let points = vec![[0.0; 3], [58.0, 0.0, 0.0], [60.0, 0.0, 0.0]];
+            let end = |kept| LaneEnd::new(lane, points.clone(), Side::Entry, kept).unwrap();
+            // 末段 2 m，上游折点两侧各留 0.5 m。
+            for (from, asked, moved, occupied) in [
+                (0.0, 60, 60, 0.06),
+                (0.0, 1_500, 1_500, 1.5),
+                // 离上游折点不足 0.5 m 时移到折点上。
+                (0.0, 1_501, 2_000, 2.0),
+                (0.0, 2_000, 2_000, 2.0),
+                (0.0, 2_001, 2_001, 2.001),
+                (0.0, 3_000, 3_000, 3.0),
+                // 从已经占用的位置起算。
+                (1.0, 400, 400, 1.4),
+                (1.0, 3_000, 3_000, 4.0),
+            ] {
+                let mut end = end(Kept::default());
+                let from = if from == 0.0 {
+                    end.mouth()
+                } else {
+                    end.at(from)
+                };
+                assert_eq!(end.set_back(from, asked), Some(moved), "{asked}");
+                let station = end.moved.unwrap();
+                assert!((end.occupied_m(station) - occupied).abs() < 1e-6, "{asked}");
+                assert_eq!(end.station_within(20.0), station);
+                assert_eq!(end.trial_stations(), [station]);
+            }
+
+            let refused = |kept, asked| {
+                let mut end = end(kept);
+                let from = end.mouth();
+                assert_eq!(end.set_back(from, asked), None);
+                assert_eq!(end.moved, None);
+            };
+            refused(Kept::default(), 3_001);
+            let stop_line = Kept {
+                stop_line: true,
+                ..Kept::default()
+            };
+            refused(stop_line, 60);
+            // 到达站位和换道窗口都离车道末端约 1 m。
+            let length = lane.length.to_f64().unwrap();
+            let site = length * 59.0 / 60.0;
+            let sites = BTreeSet::from([(site * 1_000.0) as u32]);
+            let arrival = Kept {
+                arrivals: Some(&sites),
+                ..Kept::default()
+            };
+            let window = Kept {
+                window: Some([length * 0.2, site]),
+                ..Kept::default()
+            };
+            for kept in [arrival, window] {
+                refused(kept, 1_200);
+                let mut end = end(kept);
+                let from = end.mouth();
+                assert_eq!(end.set_back(from, 800), Some(800));
+            }
         });
     }
 

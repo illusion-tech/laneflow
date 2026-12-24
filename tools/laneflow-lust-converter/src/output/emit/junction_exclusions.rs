@@ -208,6 +208,7 @@ mod tests {
             points: ends.map(|[x, z]| [x, 0.0, z]).to_vec(),
             curves: Vec::new(),
             motorway_taper: false,
+            stop_setback_mm: None,
             sweep_surface: None,
         }
     }

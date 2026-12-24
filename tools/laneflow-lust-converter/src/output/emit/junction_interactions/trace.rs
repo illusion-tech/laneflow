@@ -1079,6 +1079,7 @@ mod tests {
                 points: vec![[15.0, 0.0, 0.0], [25.0, 0.0, 0.0], [35.0, 0.0, 0.0]],
                 curves: Vec::new(),
                 motorway_taper: false,
+                stop_setback_mm: None,
                 sweep_surface: None,
             }],
         )

@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 mod signals;
+mod stop_lines;
 
 use laneflow_compiler::{GeometryDirectionProfile, RigidTwoAxleGeometryInput};
 use laneflow_static_contract::{
@@ -787,39 +788,22 @@ fn places_that_cannot_hold_a_vehicle_are_rejected_with_stable_codes() {
 }
 
 #[test]
-fn a_gate_must_lie_before_the_first_possible_contact() {
-    // 被让的直行紧贴入口停止线驶过。
-    let crossing = |waits| {
-        let mut lanes = vec![lane("Si"), lane("Wo")];
-        let y = -HALF + 0.5;
-        lanes.push(Lane {
-            id: "Bi",
-            entry: true,
-            shape: vec![[-HALF - ARM, y], [-HALF, y]],
-        });
-        lanes.push(Lane {
-            id: "Bo",
-            entry: false,
-            shape: vec![[HALF, y], [HALF + ARM, y]],
-        });
-        let turns = [
-            if waits {
-                waiting("Si", "Wo", &[1], &[])
-            } else {
-                turn("Si", "Wo", &[1])
-            },
-            turn("Bi", "Bo", &[]),
-        ];
-        rejection(&network(&lanes, &turns))
-    };
-    let error = crossing(false);
-    assert_eq!(
-        error.check_fault().map(|(fault, _)| fault),
-        Some(CheckFault::PassageReachesGate),
-        "{error}"
-    );
-    assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
-    let error = crossing(true);
+fn an_interior_gate_must_lie_before_the_first_possible_contact() {
+    // 被让的直行紧贴入口停止线驶过。在路口内等候的机动不靠移动停止线取得门的位置。
+    let mut lanes = vec![lane("Si"), lane("Wo")];
+    let y = -HALF + 0.5;
+    lanes.push(Lane {
+        id: "Bi",
+        entry: true,
+        shape: vec![[-HALF - ARM, y], [-HALF, y]],
+    });
+    lanes.push(Lane {
+        id: "Bo",
+        entry: false,
+        shape: vec![[HALF, y], [HALF + ARM, y]],
+    });
+    let turns = [waiting("Si", "Wo", &[1], &[]), turn("Bi", "Bo", &[])];
+    let error = rejection(&network(&lanes, &turns));
     assert_eq!(error.rejection().0, RejectionCode::InteriorGate, "{error}");
     assert_eq!(error.rejection().1.len(), 2);
 }
@@ -852,18 +836,13 @@ fn positions_before_the_sweep_begins_are_not_taken_as_clear() {
         let turns = [turn("Si", "No", &[]), turn("Bi", "Bo", &[0])];
         rejection(&network(&lanes, &turns))
     };
-    for (keep, fault) in [
-        (6.0, CheckFault::PassageReachesGate),
-        (3.0, CheckFault::PassageSweepIncomplete),
-    ] {
-        let error = crossing(keep);
-        assert_eq!(
-            error.check_fault().map(|(found, _)| found),
-            Some(fault),
-            "{error}"
-        );
-        assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
-    }
+    let error = crossing(3.0);
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::PassageSweepIncomplete),
+        "{error}"
+    );
+    assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
 
     // 不接触的证明也要覆盖这些位置，否则不移除让行。
     let lanes = [entry(3.0), lane("Wo"), lane("Ei"), lane("No")];

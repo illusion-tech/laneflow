@@ -1,0 +1,189 @@
+//! 停止线后移的合成用例。
+
+use super::*;
+
+/// 一条横穿车道从 `Si` 的停止线附近经过。`Si` 上的车头须比停止线早 `setback` 米才不会碰到横穿的
+/// 车，负值表示停在停止线处已经避开。`keep` 是 `Si` 的长度。
+fn crossing_before_the_stop_line(setback: f64, keep: f64) -> Vec<Lane> {
+    let half_width = VEHICLE.width_m / 2.0;
+    let y = -HALF + 0.5;
+    let stop = y - half_width + setback;
+    let mut lanes = vec![lane("Si"), lane("Wo"), lane("No")];
+    lanes[0].shape = vec![[LANE, stop - keep], [LANE, stop]];
+    lanes.push(Lane {
+        id: "Bi",
+        entry: true,
+        shape: vec![[-HALF - ARM, y], [-HALF, y]],
+    });
+    lanes.push(Lane {
+        id: "Bo",
+        entry: false,
+        shape: vec![[HALF, y], [HALF + ARM, y]],
+    });
+    lanes
+}
+
+/// 从横穿车道的停止线到横穿车车尾让开 `Si` 所在直线时，车尾驶过的距离。
+const LANE_CROSSING_MM: u32 = ((HALF + LANE + 0.9) * 1_000.0) as u32;
+
+const FROM_SI: [Turn; 3] = [
+    turn("Si", "Wo", &[2]),
+    turn("Si", "No", &[2]),
+    turn("Bi", "Bo", &[]),
+];
+
+fn setback_mm(converted: &Converted, from: &str, to: &str) -> Option<u64> {
+    let record = converted.record(from, to);
+    record.get("stopLineSetbackMm").map(|mm| {
+        mm.as_u64()
+            .unwrap_or_else(|| panic!("invalid setback {mm}"))
+    })
+}
+
+fn published_length_mm(converted: &Converted, lane: &str) -> u64 {
+    let ordinal = edge_ordinal(&converted.revision, &edge_key(&format!("sumo:{lane}_0"))).unwrap();
+    let lengths = converted.revision.traffic().lane_lengths_millimetres();
+    u64::from(lengths[ordinal.index()])
+}
+
+fn fault(error: &crate::Error) -> Option<CheckFault> {
+    error.check_fault().map(|(fault, _)| fault)
+}
+
+#[test]
+fn a_stop_line_moves_back_just_far_enough_to_clear_the_first_contact() {
+    // 停止线已经早于最早可能的接触时不移动。
+    let clear = convert(&network(
+        &crossing_before_the_stop_line(-0.2, ARM),
+        &FROM_SI,
+    ))
+    .unwrap();
+    let kept_mm = published_length_mm(&clear, "Si");
+    for turn in &FROM_SI {
+        assert_eq!(setback_mm(&clear, turn.from, turn.to), None);
+    }
+
+    for needed in [0.05, 0.4, 1.9, 2.9] {
+        let network = network(&crossing_before_the_stop_line(needed, ARM), &FROM_SI);
+        let converted = convert(&network).unwrap_or_else(|error| panic!("{needed}: {error}"));
+        let moved = setback_mm(&converted, "Si", "Wo").expect("moved stop line");
+        let needed_mm = (needed * 1_000.0).round() as u64;
+        assert!(
+            (needed_mm..=needed_mm + 20).contains(&moved),
+            "{needed}: moved {moved} mm"
+        );
+        // 共用入口车道的机动共用移动以后的停止线，其他入口车道的停止线不动。
+        assert_eq!(setback_mm(&converted, "Si", "No"), Some(moved));
+        assert_eq!(setback_mm(&converted, "Bi", "Bo"), None);
+        assert!(kept_mm.abs_diff(published_length_mm(&converted, "Si") + moved) <= 2);
+        // 门仍在停止线处，冲突关系仍绑定到它。
+        for index in [0, 1] {
+            assert_eq!(
+                converted.gates(&FROM_SI, index),
+                Gates {
+                    declared: vec![0],
+                    zones: zones(&[("Bi-Bo", 0, true)])
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stop_line_that_would_have_to_move_more_than_three_metres_stays() {
+    let error = rejection(&network(&crossing_before_the_stop_line(3.1, ARM), &FROM_SI));
+    assert_eq!(
+        fault(&error),
+        Some(CheckFault::PassageReachesGate),
+        "{error}"
+    );
+    assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
+}
+
+#[test]
+fn a_signal_controlled_stop_line_never_moves() {
+    let lanes = crossing_before_the_stop_line(0.4, ARM);
+    let phases = [(30, "gg."), (30, "rr.")];
+    let error = rejection(&signalled_network(&lanes, &FROM_SI, &phases));
+    assert_eq!(
+        fault(&error),
+        Some(CheckFault::PassageReachesGate),
+        "{error}"
+    );
+
+    // 只有横穿的一方受控制时，让行一方的停止线照常移动。
+    let phases = [(30, "..G"), (30, "..r")];
+    let converted = convert(&signalled_network(&lanes, &FROM_SI, &phases)).unwrap();
+    assert!((400..=420).contains(&setback_mm(&converted, "Si", "Wo").unwrap()));
+}
+
+#[test]
+fn a_stop_line_moves_back_whichever_side_the_source_lets_go_first() {
+    let mut lanes = crossing_before_the_stop_line(0.4, ARM);
+    lanes.retain(|lane| lane.id != "Wo");
+    // 横穿的一方让行；来源没有给出先后，编为占用互斥。
+    for yields in [&[0][..], &[]] {
+        let turns = [turn("Si", "No", &[]), turn("Bi", "Bo", yields)];
+        let converted = convert(&network(&lanes, &turns)).unwrap();
+        assert!((400..=420).contains(&setback_mm(&converted, "Si", "No").unwrap()));
+        assert_eq!(setback_mm(&converted, "Bi", "Bo"), None);
+        assert_eq!(converted.zone_count(), 1);
+    }
+}
+
+#[test]
+fn a_move_that_leads_to_another_rejection_reports_the_first_one() {
+    let turns = [turn("Si", "No", &[]), turn("Bi", "Bo", &[0])];
+    let convert_kept = |keep| {
+        let mut lanes = crossing_before_the_stop_line(0.4, keep);
+        lanes.retain(|lane| lane.id != "Wo");
+        convert(&network(&lanes, &turns))
+    };
+    assert!(convert_kept(4.5).is_ok());
+    // 移动以后入口车道短于后轴到车头的 3.9 m，车头停在门前的位置没有证据。
+    let error = convert_kept(4.2).err().expect("unproven positions");
+    assert_eq!(
+        fault(&error),
+        Some(CheckFault::PassageReachesGate),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_vehicle_waits_at_the_moved_stop_line_while_the_others_pass_in_front_of_it() {
+    let lanes = crossing_before_the_stop_line(1.9, ARM);
+    let converted = convert(&network(&lanes, &FROM_SI)).unwrap();
+    let moved = setback_mm(&converted, "Si", "Wo").unwrap() as u32;
+    let stop = STOP_MM - moved;
+    let routes = FROM_SI.map(|turn| converted.route(turn.from, turn.to));
+    let car = |route: usize, front_mm| Start {
+        route: &routes[route],
+        front_mm,
+        speed_mm_s: 5_000,
+    };
+    // 横穿的两辆车先到，让行的左转车和它后面的直行车依次等候。
+    let cars = [
+        car(0, stop - 12_000),
+        car(1, behind(stop - 12_000)),
+        car(2, STOP_MM - 8_000),
+        car(2, behind(STOP_MM - 8_000)),
+    ];
+    let seen = drive(&converted, &cars, 1_200);
+    let last_crosses = seen
+        .iter()
+        .position(|tick| tick[3].front_mm > STOP_MM + VEHICLE_MM + LANE_CROSSING_MM)
+        .expect("crossing traffic passes");
+    assert!(
+        seen[..last_crosses]
+            .iter()
+            .all(|tick| tick[0].front_mm <= stop && tick[1].front_mm < stop),
+        "a vehicle passed the moved stop line early"
+    );
+    assert!(
+        seen.iter()
+            .any(|tick| tick[0].speed_mm_s == 0 && tick[0].front_mm + 1_000 > stop),
+        "no vehicle waited at the moved stop line"
+    );
+    let last = seen.last().unwrap();
+    assert!(last.iter().all(|car| car.completed), "{last:?}");
+}

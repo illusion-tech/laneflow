@@ -349,6 +349,32 @@ impl<'a, 'p> Planner<'a, 'p> {
         })
     }
 
+    /// 把 `setbacks` 里各条入口车道的停止线从 `plan` 所用的接点起后移，单位毫米，返回实际后移的
+    /// 距离。其余接点仍按原来的规则选取。有车道移不到位时返回 `None`。
+    pub(super) fn set_back(
+        &mut self,
+        plan: &JunctionPlan<'p>,
+        setbacks: &BTreeMap<&str, u32>,
+    ) -> Option<BTreeMap<&'a str, u32>> {
+        let mut moved = BTreeMap::new();
+        for maneuver in &self.maneuvers {
+            let [key, _] = maneuver.keys();
+            let Some(&setback) = setbacks.get(maneuver.input.path.entry_edge_id.as_str()) else {
+                continue;
+            };
+            if moved.contains_key(key.0) {
+                continue;
+            }
+            let from = (plan.replacements.iter())
+                .find(|replacement| replacement.path_id == maneuver.path_id)?
+                .entry;
+            let end = self.ends.get_mut(&key)?.as_mut().ok()?;
+            moved.insert(key.0, end.set_back(from, setback)?);
+        }
+        self.assigned = Self::assign_stations(&self.ends, &self.maneuvers);
+        Some(moved)
+    }
+
     pub(super) fn plan(&self) -> JunctionPlan<'p> {
         let mut best = self.fill();
         self.improve(&mut best);
@@ -682,6 +708,7 @@ impl<'a, 'p> Planner<'a, 'p> {
                         points: connection.points,
                         curves: connection.curves,
                         motorway_taper: maneuver.taper_m > 0.0,
+                        stop_setback_mm: None,
                         sweep_surface: Some(maneuver.rings.clone()),
                     });
                 }

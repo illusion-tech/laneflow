@@ -9,7 +9,7 @@ use crate::{
     Error, ModelFault, Result,
     output::{
         clearance::Extent,
-        emit::junction_regeneration::{JunctionReplacement, ReadbackLanes},
+        emit::junction_regeneration::{JunctionReplacement, ReadbackFindings},
         model::{ManeuverPath, Movement},
     },
     sumo::{SUMO_ID_PREFIX, SumoLane, SumoNetwork, net::SumoJunction},
@@ -27,6 +27,8 @@ pub(crate) struct JunctionInput<'a> {
     pub maneuvers: Vec<ManeuverInput<'a>>,
     fixed_departures: BTreeSet<String>,
     source_windows: BTreeMap<String, [f64; 2]>,
+    /// 停止线须后移的入口车道和距离，单位毫米。
+    setbacks: BTreeMap<String, u32>,
 }
 
 /// 各条机动所取得连接的形状，或者没有取得连接的原因。
@@ -98,9 +100,9 @@ impl<'a> PlanningSource<'a> {
 
 impl PlanningSource<'_> {
     /// 读回过的外部车道另按它们在制品中的中心线核对。
-    pub(super) fn with_readback(mut self, lanes: &ReadbackLanes) -> Self {
+    pub(super) fn with_readback(mut self, findings: &ReadbackFindings) -> Self {
         for lane in &mut self.external {
-            if let Some(points) = lanes.get(&format!("{SUMO_ID_PREFIX}{}", lane.id)) {
+            if let Some(points) = findings.near_lane(&format!("{SUMO_ID_PREFIX}{}", lane.id)) {
                 lane.extent = Extent::of(lane.points.iter().chain(points));
                 lane.published = Some(points.to_vec());
             }
@@ -199,6 +201,7 @@ impl<'a> JunctionInput<'a> {
             maneuvers,
             fixed_departures: BTreeSet::new(),
             source_windows: BTreeMap::new(),
+            setbacks: BTreeMap::new(),
         }))
     }
 }
@@ -218,23 +221,54 @@ impl JunctionInput<'_> {
         }
     }
 
+    /// 按读回的发现后移停止线。
+    pub(super) fn set_back_stop_lines(&mut self, findings: &ReadbackFindings) {
+        for maneuver in &self.maneuvers {
+            let lane = &maneuver.path.entry_edge_id;
+            if let Some(&setback) = findings.setbacks().get(lane) {
+                self.setbacks.insert(lane.clone(), setback);
+            }
+        }
+    }
+
     /// 为显式选择的来源机动计算连接。共享车道在同一方向只取一个接点。
     /// 有限候选失败只表示本轮找不到已核验的连接，不能当成全局无解。
     ///
     /// `surveyed` 是整网核查留下的同一路口的结果，能确定与重新规划相同时直接取用。
     ///
+    /// 有停止线须后移时，先照常规划，再从所得的接点起后移，按新的接点重新选取整个路口的连接。
+    ///
     /// # Errors
-    /// 来源几何无效，或有机动没有取得连接时返回错误。
+    /// 来源几何无效、停止线移不到位，或有机动没有取得连接时返回错误。
     pub(super) fn plan(
         &self,
         source: &PlanningSource<'_>,
         path_ids: &[&str],
         surveyed: Option<&SurveyedPlan>,
     ) -> Result<Vec<JunctionReplacement>> {
-        let planner = Planner::new(self, source, path_ids)?;
-        let plan = surveyed
+        let mut planner = Planner::new(self, source, path_ids)?;
+        let mut plan = surveyed
             .and_then(|surveyed| surveyed.plan_for(&planner))
             .unwrap_or_else(|| planner.plan());
+        if !self.setbacks.is_empty() && plan.missing.is_empty() {
+            let setbacks = (self.setbacks.iter())
+                .map(|(lane, &setback)| (lane.as_str(), setback))
+                .collect();
+            let moved = planner.set_back(&plan, &setbacks).ok_or_else(|| {
+                ModelFault::StopLineSetbackUnavailable.at(
+                    setbacks.keys().copied(),
+                    format!("no room to set the stop lines back: {setbacks:?} mm"),
+                )
+            })?;
+            plan = planner.plan();
+            let entries: HashMap<_, _> = (self.maneuvers.iter())
+                .map(|maneuver| (maneuver.path.id.as_str(), maneuver.entry.id.as_str()))
+                .collect();
+            for replacement in &mut plan.replacements {
+                replacement.stop_setback_mm =
+                    moved.get(entries[replacement.path_id.as_str()]).copied();
+            }
+        }
         if plan.missing.is_empty() {
             return Ok(plan.replacements);
         }

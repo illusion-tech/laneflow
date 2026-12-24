@@ -440,7 +440,12 @@ pub struct GroupOutcome {
 #[serde(tag = "status", rename_all = "camelCase")]
 enum GroupResult {
     #[serde(rename_all = "camelCase")]
-    Converted { published_maneuvers: u64 },
+    Converted {
+        published_maneuvers: u64,
+        /// 入口车道的停止线为避开接触而后移的机动，和后移的距离。
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        stop_line_setbacks_mm: BTreeMap<String, u32>,
+    },
     Rejected {
         code: RejectionCode,
         subjects: Vec<String>,
@@ -796,7 +801,7 @@ fn assess_surveyed(
         lane_rows.push(read.lanes);
     }
     GroupAssessment {
-        format_version: "0.7",
+        format_version: "0.8",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -974,17 +979,18 @@ fn assess_group(
             lanes: readback::read_back(&network, &revision, &cuts, splice.as_ref())?,
             arrivals: arrivals::read_back(&network, &revision, &arrivals),
         };
-        Ok::<_, crate::Error>((artifacts.counts.maneuver_paths, read))
+        let converted = GroupResult::Converted {
+            published_maneuvers: artifacts.counts.maneuver_paths,
+            stop_line_setbacks_mm: (artifacts.junction_regeneration.iter())
+                .filter_map(|(id, record)| Some((id.clone(), record.stop_line_setback_mm()?)))
+                .collect(),
+        };
+        Ok::<_, crate::Error>((converted, read))
     }));
     match converted {
         // 新增路幅重叠的来源组被拒，读回的车道数据照常进入报告，重叠的车道对因此留在清单里。
-        Ok(Ok((published_maneuvers, read))) => match read.lanes.reject_new_overlaps() {
-            Ok(()) => (
-                GroupResult::Converted {
-                    published_maneuvers,
-                },
-                read,
-            ),
+        Ok(Ok((converted, read))) => match read.lanes.reject_new_overlaps() {
+            Ok(()) => (converted, read),
             Err(error) => (GroupResult::rejected(&error), read),
         },
         Ok(Err(error)) => (GroupResult::rejected(&error), ReadBack::default()),
@@ -1016,7 +1022,10 @@ mod tests {
     use super::*;
     use crate::{
         convert::{arrival::DestinationRoad, profiles::VehicleProfiles},
-        output::{emit::TopologyArtifacts, geom::ReportSource},
+        output::{
+            emit::{TopologyArtifacts, junction_regeneration::MAX_SETBACK_MM},
+            geom::ReportSource,
+        },
         sumo::SumoNetwork,
     };
 
@@ -1210,7 +1219,7 @@ mod tests {
             0
         );
         let report = serde_json::to_value(&selected).expect("report");
-        assert_eq!(report["formatVersion"], "0.7");
+        assert_eq!(report["formatVersion"], "0.8");
         assert_eq!(report["gapAcceptance"], "urban-conservative-v1");
         assert_eq!(
             report["maneuvers"]["gapAcceptance"],
@@ -1938,7 +1947,7 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_644, 11_146)
+            (1_650, 11_189)
         );
         assert_eq!(
             rejected(&skipped),
@@ -1948,7 +1957,7 @@ mod tests {
                 (RejectionCode::ConnectionWeave, 49),
                 (RejectionCode::OccupancyAtSignal, 39),
                 (RejectionCode::ConnectionMissing, 26),
-                (RejectionCode::ConflictPassage, 13),
+                (RejectionCode::ConflictPassage, 7),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
                 (RejectionCode::CompilerRejected, 11),
                 (RejectionCode::InteractionNewOverlap, 10),
@@ -2080,12 +2089,12 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_389, 9_543)
+            (1_432, 9_874)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 204),
+                (RejectionCode::ConflictPassage, 161),
                 (RejectionCode::LaneNotEmittable, 103),
                 (RejectionCode::InteriorGate, 75),
                 (RejectionCode::SourceRequestAsymmetric, 52),
@@ -2103,6 +2112,20 @@ mod tests {
                 (RejectionCode::SourceYieldWithoutPlan, 1),
             ])
         );
+        // 停止线后移以后才能转换的来源组。
+        let setbacks: Vec<_> = report
+            .groups
+            .iter()
+            .filter_map(|group| match &group.result {
+                GroupResult::Converted {
+                    stop_line_setbacks_mm: setbacks,
+                    ..
+                } => setbacks.values().max(),
+                GroupResult::Rejected { .. } => None,
+            })
+            .collect();
+        assert_eq!(setbacks.len(), 43);
+        assert!(setbacks.iter().all(|&&setback| setback <= MAX_SETBACK_MM));
         let findings = [
             (RejectionCode::SourceContinuation, 4),
             (RejectionCode::SourceRequestAsymmetric, 125),
