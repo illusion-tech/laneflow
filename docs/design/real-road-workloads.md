@@ -1481,7 +1481,7 @@ $E=50.02$ mm。各轴按来源范围向外扩 52 mm 取最大半个单精度间�
    对原失败车道
    所属参考线本身需要改变共享横断面的情形，整个分量留待共享走廊设计。
 
-[external-recovery]: https://github.com/illusion-tech/laneflow/issues/790#原失败外部边的预算与受控通行验证
+[external-recovery]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-8045130828
 
 #### 原拟合内边在分合流处的联合选择
 
