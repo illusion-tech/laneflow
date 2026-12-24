@@ -1390,6 +1390,7 @@ fn compile_regenerated(
             &cuts,
             network.traffic,
             &control_pairs,
+            &stop_setbacks,
             &mut setbacks,
         );
         if let RegenerationScope::FullNetwork { findings, .. } = &mut scope {
@@ -1424,6 +1425,7 @@ fn compile_regenerated(
             &cuts,
             network.traffic,
             &control_pairs,
+            &stop_setbacks,
             &mut BTreeMap::new(),
         )?;
         if published != conflicts {
@@ -2535,12 +2537,14 @@ fn published_maneuvers<'a>(
 }
 
 /// 从制品求出各对冲突关系的冲突通行段。有机动在停止线之前就可能接触时，把停止线还须后移的
-/// 距离按机动写入 `setbacks`；有一处后移不能解决时 `setbacks` 留空。
+/// 距离按机动写入 `setbacks`；有一处后移不能解决时 `setbacks` 留空。`moved` 是各机动的停止线已经
+/// 后移的距离。
 fn read_conflict_passages<'a>(
     artifacts: &super::TopologyArtifacts,
     cuts: &super::LaneCuts,
     traffic: &TrafficPackage,
     pairs: &'a [ControlPair],
+    moved: &HashMap<String, u32>,
     setbacks: &mut BTreeMap<String, u64>,
 ) -> Result<Vec<JunctionConflict<'a>>> {
     use super::junction_passages::{PassagePath, plan_staged_conflict, stop_line_setbacks};
@@ -2646,6 +2650,23 @@ fn read_conflict_passages<'a>(
             shift,
         ))
     };
+    let entries: HashMap<_, _> = (traffic.maneuver_paths.iter())
+        .map(|path| (path.id.as_str(), path.entry_edge_id.as_str()))
+        .collect();
+    // 受来源信号控制的停止线不移动，同一入口车道的其余机动与它共用停止线。
+    let controlled: HashSet<_> = (traffic.signals.maneuver_gates.iter())
+        .filter(|gate| gate.transition_index == 0 && gate.signal_control.group_id().is_some())
+        .filter_map(|gate| entries.get(gate.maneuver_path_id.as_str()))
+        .collect();
+    // 停止线还能后移的距离。门不在停止线处时，移动停止线不能使门避开接触。
+    let movable_mm = |path: &PassagePath<'_, '_>| {
+        let at_stop_line = path.gate_boundary as usize == path.connector[0];
+        if !at_stop_line || (entries.get(path.id)).is_none_or(|lane| controlled.contains(lane)) {
+            return 0;
+        }
+        let moved = moved.get(path.id).copied().unwrap_or(0);
+        u64::from(MAX_SETBACK_MM.saturating_sub(moved.saturating_add(SETBACK_MARGIN_MM)))
+    };
     let mut conflicts = Vec::with_capacity(pairs.len());
     // 收齐全部停止线之前的接触，报告其中第一处。
     let mut reached = None;
@@ -2664,7 +2685,7 @@ fn read_conflict_passages<'a>(
             }
         };
         let geometry = [a.geometry(), b.geometry()];
-        let at_entry = [&a, &b].map(|path| path.gate_boundary as usize == path.connector[0]);
+        let limits = [movable_mm(&a), movable_mm(&b)];
         let passages = plan_staged_conflict(a, b, [next_a, next_b], &mut CONTACT_WORK.clone());
         let mut passages = match passages {
             Ok(passages) => passages,
@@ -2679,10 +2700,7 @@ fn read_conflict_passages<'a>(
                 let ids = geometry.each_ref().map(|path| path.id);
                 reached.get_or_insert(error);
                 let needed = reaches_gate
-                    .then(|| {
-                        let limit = u64::from(MAX_SETBACK_MM);
-                        stop_line_setbacks(geometry, at_entry, limit, CONTACT_WORK)
-                    })
+                    .then(|| stop_line_setbacks(geometry, limits, CONTACT_WORK))
                     .and_then(|needed| needed.ok().flatten())
                     .filter(|needed| needed.iter().any(|&setback| setback > 0));
                 let Some(needed) = needed else {
