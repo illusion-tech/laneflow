@@ -232,6 +232,30 @@ definition = "失配现场的页级形态分类（页边界偏移、整页替换
 references = [{ document = "design-traffic-runtime-state-integrity" }]
 
 [[terms]]
+id = "diverging-branch-relation"
+name = "分流邻接关系"
+english_aliases = ["diverging-branch relation"]
+domains = ["static-network", "runtime"]
+definition = "编译器为同一分流点的一对有向分支求出的让开位置与投影提前量；只约束跟车距离，不产生路权。"
+references = [{ document = "design-vehicle-following", anchor = "diverging-leader" }]
+
+[[terms]]
+id = "diverging-leader"
+name = "旁支前车"
+english_aliases = ["diverging leader"]
+domains = ["runtime"]
+definition = "与后车从同一条边分出、驶入另一条分支，车尾已离开共用边但尚未越过让开位置的前车。"
+references = [{ document = "design-vehicle-following", anchor = "diverging-leader" }]
+
+[[terms]]
+id = "diverge-clearance-position"
+name = "让开位置"
+english_aliases = ["diverge clearance position"]
+domains = ["static-network", "runtime"]
+definition = "从分流点沿前车分支量起的里程；前车车尾到达这里后，不再是另一条分支上车辆的前车。"
+references = [{ document = "design-vehicle-following", anchor = "diverging-leader" }]
+
+[[terms]]
 id = "durable-revision-content-baseline"
 name = "耐久修订内容基线"
 english_aliases = ["durable revision content baseline"]
