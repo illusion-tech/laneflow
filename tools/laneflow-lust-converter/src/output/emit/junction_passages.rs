@@ -191,6 +191,15 @@ pub(super) fn contact_missing([a, b]: [&str; 2]) -> Error {
     )
 }
 
+pub(super) fn removed_yield_contact([a, b]: [&str; 2]) -> Error {
+    CheckFault::RemovedYieldContact.at(
+        [a, b],
+        format!(
+            "maneuvers {a:?} / {b:?}: separation no longer holds on the published connectors after the interior gate was placed"
+        ),
+    )
+}
+
 /// 先在至少一辆车处于路口内的范围求接触，没有时再核对全长，分出只在路口外接触和全程不接触。
 ///
 /// # Errors

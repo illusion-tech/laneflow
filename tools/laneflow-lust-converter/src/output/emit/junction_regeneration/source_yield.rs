@@ -1,11 +1,12 @@
 //! 整网来源让行的编制：移除已证明不接触的让行，把始终由红灯隔开的让行改编为占用互斥，为在
 //! 路口内等候的机动选定内部机动门。
 //!
-//! 接触在尚未切开的连接上求得。选定的门切开连接以后，通行段仍从最终制品重新核验。
+//! 接触在尚未切开的连接上求得。选定的门切开连接以后，通行段和移除的让行都从最终制品重新核验。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS;
+use laneflow_static_network::SharedNetworkRevision;
 
 use super::{
     CONTACT_WORK, ConflictRelation, ControlPair, ManeuverPath, PublishedPath, RequestBindings,
@@ -16,7 +17,9 @@ use crate::{
     output::emit::{
         LaneCuts, TopologyArtifacts,
         junction_exclusions::SignalOrder,
-        junction_passages::{Contact, classify_contact, contact_missing, contact_outside},
+        junction_passages::{
+            Contact, classify_contact, contact_missing, contact_outside, removed_yield_contact,
+        },
     },
 };
 
@@ -27,7 +30,8 @@ const STATION_ROUNDING_MM: f64 = 2.0;
 const INSERTED_GATE_MARGIN_MM: f64 = 5.0;
 
 /// 切开直弦后，两侧的弦至少留下的长度。比规范弦长下限多出的 2 mm 留给发布坐标的舍入。
-const MIN_CHORD_MM: f64 = SPATIAL_MIN_SEGMENT_LENGTH_METERS as f64 * 1_000.0 + 2.0;
+const MIN_CHORD_MM: f64 = 102.0;
+const _: () = assert!(MIN_CHORD_MM > SPATIAL_MIN_SEGMENT_LENGTH_METERS as f64 * 1_000.0);
 
 /// 内部机动门在连接上的位置。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -207,6 +211,47 @@ fn gate_before(ends: &[f64], contact: f64) -> Option<GatePosition> {
     (station >= MIN_CHORD_MM).then(|| GatePosition::FirstChord(station / chord))
 }
 
+/// 在最终制品上重新证明移除的让行，更新核对的全长。只核对一侧或两侧的连接在 `split` 中的：切开连接
+/// 时插入的点按发布坐标舍入，弦向随之略变，两段的长度也各按整毫米取，切开前的证明不能沿用。
+///
+/// # Errors
+/// 双方不再能证明全程不接触时拒绝。
+pub(super) fn reprove_removed(
+    removed: &mut [RemovedYield],
+    split: &BTreeSet<String>,
+    revision: &SharedNetworkRevision,
+    cuts: &LaneCuts,
+    traffic: &TrafficPackage,
+) -> Result<()> {
+    let affected: Vec<_> = removed
+        .iter_mut()
+        .filter(|row| split.contains(&row.yielding) || split.contains(&row.priority))
+        .collect();
+    if affected.is_empty() {
+        return Ok(());
+    }
+    let pairs: Vec<_> = affected
+        .iter()
+        .map(|row| ControlPair {
+            gates: [&row.yielding, &row.priority].map(|id| (id.clone(), 0)),
+            relation: ConflictRelation::Yield,
+        })
+        .collect();
+    let vehicles = canonical_vehicle_bodies(traffic)?;
+    let paths = read_published_paths(revision, cuts, traffic, &pairs)?;
+    for row in affected {
+        let ids = [row.yielding.as_str(), row.priority.as_str()];
+        let [left, right] = ids.map(|id| paths[id].geometry(id, &vehicles));
+        match classify_contact(left, right, &mut CONTACT_WORK.clone())? {
+            Contact::Separated { swept_mm } => row.swept_mm = swept_mm,
+            Contact::InsideJunction(_) | Contact::OutsideOnly => {
+                return Err(removed_yield_contact(ids));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl SourceYieldPlan {
     /// 来源内部等候点须等其清空的每条机动，都要与等候的机动有冲突区，或已证明不接触。
     ///
@@ -274,8 +319,8 @@ mod tests {
                 Some(FirstChord((3_000.0 - MIN_CHORD_MM) / 3_000.0)),
             ),
             (1_505.0, Some(FirstChord(0.5))),
-            // 前段也不能短于最短弦。
-            (108.0, Some(FirstChord(103.0 / 3_000.0))),
+            // 前段也不能短于最短弦，恰好等于时可以。
+            (107.0, Some(FirstChord(MIN_CHORD_MM / 3_000.0))),
             (106.0, None),
             (-1.0, None),
         ] {
@@ -283,8 +328,9 @@ mod tests {
         }
         // 首弦切不开。
         assert_eq!(gate_before(&[150.0, 300.0], 149.0), None);
-        // 连接只有一条弦时，它的终点不能设门。
-        assert_eq!(gate_before(&[200.0], 9_000.0), None);
+        // 连接只有一条弦时，它的终点不能设门。弦长恰好够切成两条最短弦时，从中点切开。
+        assert_eq!(gate_before(&[203.0], 9_000.0), None);
+        assert_eq!(gate_before(&[204.0], 9_000.0), Some(FirstChord(0.5)));
         assert_eq!(gate_before(&[10_000.0], 2_505.0), Some(FirstChord(0.25)));
     }
 }
