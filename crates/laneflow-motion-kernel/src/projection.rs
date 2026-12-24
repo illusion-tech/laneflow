@@ -69,7 +69,7 @@ pub fn reduce_for_limit(
     let limit = limit_mm_s as f32 / 1_000.0;
     let next = *next_m_s;
     if distance_mm == 0 {
-        *next_m_s = next.min(limit);
+        *next_m_s = next.min(emergency_approach_m_s(state, limit));
         return true;
     }
     let distance = distance_mm as f32 / 1_000.0;
@@ -81,6 +81,12 @@ pub fn reduce_for_limit(
         *next_m_s = solve_limit(state, distance_mm, limit_mm_s, next, hold);
     }
     true
+}
+
+/// 紧急档也不能在边界前降到限速时的终速：按紧急减速度制动，不低于限速。是否越过边界
+/// 由最终行程决定，越过边界的一拍由提交阶段把速度收到所越过各边的限速（整数几何 §5.2）。
+fn emergency_approach_m_s(state: &LimitState, limit_m_s: f32) -> f32 {
+    (state.speed_mm_s as f32 / 1_000.0 - state.emergency_decel * state.delta_s).max(limit_m_s)
 }
 
 fn solve_limit(
@@ -101,20 +107,12 @@ fn solve_limit(
             )
         })
         .find(|&(_, braking)| braking <= distance_um);
-    let delta_ms = delta_ms(state.delta_s);
-    let remaining = distance_um - u64::from(state.carry_um);
     let Some((decel, braking)) = tier else {
-        // 紧急档也降不到目标限速：以紧急下界行驶不会到达边界时保持该下界，
-        // 会到达时才把终速收到目标限速（整数几何 §5.2）。
-        let current = speed as f32 / 1_000.0;
-        let limit = limit_mm_s as f32 / 1_000.0;
-        let floor = (current - state.emergency_decel * state.delta_s).max(0.0);
-        let floor_mm_s = (f64::from(floor) * 1_000.0).round_ties_even() as u32;
-        let arrives = trapezoid_um(speed, floor_mm_s, delta_ms) >= remaining;
-        return next.min(if arrives { limit } else { floor.max(limit) });
+        return next.min(emergency_approach_m_s(state, limit_mm_s as f32 / 1_000.0));
     };
     let mut room = distance_um;
     if *hold != LimitHold::HeldClearsCarry {
+        let remaining = distance_um - u64::from(state.carry_um);
         if braking <= remaining {
             *hold = LimitHold::Held;
             room = remaining;
@@ -122,6 +120,7 @@ fn solve_limit(
             *hold = LimitHold::HeldClearsCarry;
         }
     }
+    let delta_ms = delta_ms(state.delta_s);
     let fits = |candidate: u32| {
         candidate <= limit_mm_s
             || trapezoid_um(speed, candidate, delta_ms)

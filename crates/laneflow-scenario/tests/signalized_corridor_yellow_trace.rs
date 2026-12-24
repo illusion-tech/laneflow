@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 
 use corridor::{TICK_MS, corridor};
 use laneflow_runtime::motion_trace::{
-    self, HoldCommit, MotionPath, TraceDistance, TraceEvent, TraceMotion,
+    self, HoldCommit, HoldKind, MotionPath, TraceDistance, TraceEvent, TraceMotion,
 };
 use laneflow_runtime::{
     StepOutcome, TickInput, TrafficTransitionEvent, TrafficWorld, VehicleHandle, VehicleState,
@@ -464,10 +464,10 @@ fn yellow_approach_samples_are_explained_tick_by_tick() {
                 sample.name
             );
             assert!(
-                replay
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, TraceEvent::Hold { .. })),
+                replay.events.iter().any(|event| matches!(
+                    event,
+                    TraceEvent::Hold { commit, .. } if commit.kind != HoldKind::SpeedLimit
+                )),
                 "{} 至少一拍由停车可行性保持改写",
                 sample.name
             );

@@ -43,7 +43,9 @@ pub enum LimitHold {
 /// 所选候选的类别，供诊断区分。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HoldKind {
-    /// 常规候选通过提交判据（可能清除了差带余数，或按限速目标收紧了行程）。
+    /// 停止目标没有改写常规候选，只有限速目标收紧了行程或清除了差带余数。
+    SpeedLimit,
+    /// 常规候选通过停止目标的提交判据，并清除了差带余数或恰好到位。
     Regular,
     /// 梯形收紧候选。
     Trapezoid,
@@ -284,17 +286,17 @@ fn hold_with_distances(
     // 限速目标的档位与终速已在求解阶段确定，终速再降低时其判据仍成立。这里只把
     // 行程收紧到所选终速的整数梯形行程，并清除差带余数。
     let proposed_travel_um = regular_travel_um;
-    let (mut carry, regular_travel_um) = match state.limit {
-        LimitHold::None => (state.carry_um, proposed_travel_um),
-        held => (
-            if held == LimitHold::HeldClearsCarry {
-                0
-            } else {
-                state.carry_um
-            },
-            proposed_travel_um.min(trapezoid_um(speed, regular_speed_mm_s, state.delta_ms)),
-        ),
+    let regular_travel_um = match state.limit {
+        LimitHold::None => proposed_travel_um,
+        LimitHold::Held | LimitHold::HeldClearsCarry => {
+            proposed_travel_um.min(trapezoid_um(speed, regular_speed_mm_s, state.delta_ms))
+        }
     };
+    let limited_carry = match state.limit {
+        LimitHold::HeldClearsCarry => 0,
+        LimitHold::None | LimitHold::Held => state.carry_um,
+    };
+    let mut carry = limited_carry;
     // 精确停车距离延迟到出现未被快速放行的目标时才求值。
     let mut stops: Option<(u64, u64)> = None;
     let mut obligations = [None; HOLD_TARGETS + 1];
@@ -361,7 +363,11 @@ fn hold_with_distances(
                 speed_mm_s: regular_speed_mm_s,
                 travel_um: regular_travel_um,
                 arrives,
-                kind: HoldKind::Regular,
+                kind: if arrives || carry_um != limited_carry {
+                    HoldKind::Regular
+                } else {
+                    HoldKind::SpeedLimit
+                },
             })
     };
     if obligations.iter().all(Option::is_none) {

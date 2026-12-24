@@ -5,11 +5,12 @@ use laneflow_compiler::{
     IidmVehicleProfileInput, JunctionInput, JunctionReference, LaneEdgeInput, LaneEdgeReference,
     ManeuverGateInput, ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
     OwnerQualifiedReference, ParticipantClassInput, ParticipantClassReference, PolicyGateRuleInput,
-    PolicyInputSource, PortableDiffBase, PortableEmissionProvenance, RegulationIdentity,
-    RightOfWayPolicySetInput, SignalControlInput, SignalControllerInput, SignalGroupInput,
-    SignalGroupReference, SignalGroupStateInput, SignalPhaseInput, SourceModuleHeader,
-    SourceModuleHeaderInput, StopLineInput, StopLineReference, SyntheticModuleBuilder,
-    VehicleProfileInput, derive_canonical_stable_id_v1, emit_portable_candidate,
+    PolicyInputSource, PortableDiffBase, PortableEmissionProvenance, PortablePublicationCandidate,
+    RegulationIdentity, RightOfWayPolicySetInput, SignalControlInput, SignalControllerInput,
+    SignalGroupInput, SignalGroupReference, SignalGroupStateInput, SignalPhaseInput,
+    SourceModuleHeader, SourceModuleHeaderInput, StopLineInput, StopLineReference,
+    SyntheticModuleBuilder, VehicleProfileInput, derive_canonical_stable_id_v1,
+    emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_static_contract::{
@@ -43,6 +44,15 @@ pub(crate) fn revision(
     namespace: &str,
     configure: impl FnOnce(&mut SyntheticModuleBuilder),
 ) -> Arc<SharedNetworkRevision> {
+    shared_revision(&candidate(namespace, PortableDiffBase::Genesis, configure))
+}
+
+/// 相对 `base` 的发布候选；跨修订切换用它取得语义差异。
+pub(crate) fn candidate(
+    namespace: &str,
+    base: PortableDiffBase<'_>,
+    configure: impl FnOnce(&mut SyntheticModuleBuilder),
+) -> PortablePublicationCandidate {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
@@ -80,13 +90,12 @@ pub(crate) fn revision(
         .expect("compile");
     let provenance =
         PortableEmissionProvenance::try_new("laneflow-placement-admission-v1").expect("provenance");
-    let candidate = emit_portable_candidate(
-        &output,
-        &provenance,
-        FormatLimits::HARD,
-        PortableDiffBase::Genesis,
-    )
-    .expect("candidate");
+    emit_portable_candidate(&output, &provenance, FormatLimits::HARD, base).expect("candidate")
+}
+
+pub(crate) fn shared_revision(
+    candidate: &PortablePublicationCandidate,
+) -> Arc<SharedNetworkRevision> {
     let checked = check_post_emission_bundle(
         candidate.canonical_artifact().bytes(),
         candidate.source_map().bytes(),
