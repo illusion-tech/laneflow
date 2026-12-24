@@ -3,10 +3,10 @@ schema_version = 1
 id = "design-shared-static-network"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-01"
+revised_date = "2026-12-24"
 summary = "定义从受检制品构建共享静态路网修订。"
 scope = "laneflow-static-network、受检 LFCA admission、共享静态路网构建、Traffic/Identity/Spatial 内存数据、Runtime 访问、宿主静态选路的合法转移查询与资源/性能验收"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540", "https://github.com/illusion-tech/laneflow/issues/1790"]
 related = ["adr-0025", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-traffic-observation-and-routing-integration"]
 +++
 
@@ -223,6 +223,8 @@ Traffic component 必须提供以下 Runtime 静态事实：
 - speed、access、vehicle profile、signal/parking 等已支持静态规则；
 - 机动路径、门、等待区及其转移候选（路线出现记录不进共享静态路网，由
   `register_route` 编进每世界表；ADR 0029）；
+- LFCA 11 起的[分流邻接关系][diverging-branch-format]，按分流点和边可查。它属于 Traffic component，
+  `Omit` 与 `RetainAvailable` 构建时内容相同；
 - Runtime 需要的反向关系、candidate ranges 与 worker-count-neutral execution constraints；
 - Traffic/Spatial 共用的 edge/frame ordinal contract。
 
@@ -384,6 +386,7 @@ builder 必须闭合 owner/member、access/profile、signal、parking 与冲突�
 - `CanonicalIdentity` 与连续 kind `1..=23` 的稳定实体形成完整双射；
 - forward/reverse indexes round-trip；
 - 机动路径/门/等待区 range 无 gap、overlap 或跨 owner 错配；
+- 分流邻接关系的分支序列是合法连接，里程在所在边内，行序与唯一性成立。builder 不从坐标重算让开位置；
 - execution contract versions 与派生 constraint graph 一致；
 - Spatial presence、edge coverage、frame、可执行连接端点 gap、长度和 Traffic cross-index 一致；
 - 输出 logical/retained budget 没有 checked overflow。
@@ -783,6 +786,7 @@ partition/worker 写入共享对象。提示算法升级不是本合同的隐含
 [host-static-routing]: traffic-observation-and-routing-integration.md#host-static-routing
 [pose-source]: committed-pose-extraction.md#pose-source-ownership
 [portable-artifact-geometry]: portable-canonical-artifact.md#371-规范几何数值闭合
+[diverging-branch-format]: portable-canonical-artifact.md#diverging-branch-format
 [state-integrity]: traffic-runtime-state-integrity.md
 [station-bands]: cross-section-stationing-and-lateral-geometry.md#31-用变宽分隔带核对覆盖与邻接
 [committed-editing]: committed-road-editing-state.md

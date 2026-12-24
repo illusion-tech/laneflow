@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-portable-canonical-artifact"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-18"
+revised_date = "2026-12-24"
 summary = "定义可移植规范制品、分块和容量合同。"
 scope = "LFCA、LFSM、LFSD、LFCP 的规范格式、规范排序、跨对象绑定、 失败关闭与格式安全天花板"
 applicability = "#applicability"
@@ -49,14 +49,14 @@ LFCA 10 第九节使用毫米字段，同单位进入 LFSM 11 的物理站位键
 格式轴固定为：
 
 ```text
-canonicalFormatVersion                = 9
+canonicalFormatVersion                = 10
 identityEncodingVersion               = 1
 identityRegistryRevision              = 4
 networkRevisionDerivationVersion      = 2
-constraintContractVersion             = 3
-staticExecutionContractVersion        = 5
-sourceMapFormatVersion                = 10
-semanticDiffFormatVersion             = 8
+constraintContractVersion             = 4
+staticExecutionContractVersion        = 6
+sourceMapFormatVersion                = 11
+semanticDiffFormatVersion             = 9
 canonicalPublicationDescriptorVersion = 2
 ```
 
@@ -456,12 +456,12 @@ LFCA 10 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`3
 `ContractVersions(0x0001)` 只有一张 `ContractVersions(0x0001)` singleton：
 
 ```text
-1:canonicalFormatVersion:u16:R                 (=9)
+1:canonicalFormatVersion:u16:R                 (=10)
 2:identityEncodingVersion:u16:R                (=1)
 3:identityRegistryRevision:u16:R               (=4)
 4:networkRevisionDerivationVersion:u16:R       (=2)
-5:constraintContractVersion:u16:R              (=3)
-6:staticExecutionContractVersion:u16:R         (=5)
+5:constraintContractVersion:u16:R              (=4)
+6:staticExecutionContractVersion:u16:R         (=6)
 ```
 
 ### 3.3 Identity v1 / registry revision 4
@@ -1091,6 +1091,35 @@ epsilon。标记为 0 只跳过方向谓词，不跳过 frame、gap、点表、s
 该精确域计算。首点必须是唯一词典序最小点，有向面积必须严格为正；任何重复点、非相邻边
 相交/接触、共线重叠，或相邻边除共同端点外再相交都失败关闭。这样逆时针、自交与面积结论
 不依赖平台 epsilon。
+
+<a id="diverging-branch-format"></a>
+#### 3.7.2 分流邻接关系（LFCA 11，#1790 已接受，尚未实现）
+
+LFCA 11 在 `CanonicalRelationTables` 增加一张表，保存[跟车设计 §6.6][diverging-leader] 的分流邻接
+关系。其余格式不变。每行包含：
+
+- 共用边：末端为分流点的 LaneEdge；
+- 后车分支、前车分支：从分流点起依次经过的 LaneEdge 序列；
+- 让开位置、投影提前量：`u32` 毫米，从分流点量起，沿途边长取 `LaneEdge.lengthMillimetres`。
+
+**闭合**：
+
+1. 两个序列非空，首边不同，都是共用边的合法后继；序列内相邻两边也是合法连接；
+2. 前车分支恰好到让开位置所在的边为止，让开位置大于 0，投影提前量不大于让开位置；
+3. 后车分支到足以确定这两个里程为止。同一共用边、同一前车分支的各行中，任一后车分支都不是另一行
+   后车分支的前缀，因此一条路线至多匹配一行；
+4. 行按共用边、后车分支、前车分支的 ordinal 序列严格递增；
+5. `LaneEdgeGeometry` 或 `VehicleProfile` 为空时，本表必须为空；否则每一对有向分支都有对应的行。
+
+两个里程只由规范点表、拓扑和车型的有效车宽推导，采用确定性算术，各平台结果相同。它们与几何、车宽
+等已登记的来源和差异条目重复，因此 LFSM 与 LFSD 不另行登记，格式版本不变。
+
+本表进入规范语义载荷，所以省略 Spatial 的运行与保留 Spatial 的运行读到相同的关系，但有无车道几何的
+两份制品，关系不同，路网修订也不同。
+
+`canonicalFormatVersion` 由 10 升到 11，`constraintContractVersion` 由 4 升到 5，
+`staticExecutionContractVersion` 由 6 升到 7。以后改变推导规则时须提升 `constraintContractVersion`。
+旧制品须从来源重新编译，不提供兼容读取。具体的表编号和字段编号由实现 PR 登记到 §3.1 与本节。
 
 ### 3.8 路网修订标识
 
@@ -2262,3 +2291,4 @@ ConflictArbiter 或 Parking lifecycle。未定义或互相冲突的 wire 选择�
 [adr-0035]: ../adr/0035-compile-limits-and-resource-ledger.md
 [shared-station]: cross-section-stationing-and-lateral-geometry.md
 [vehicle-profile-geometry]: vehicle-following.md#road-vehicle-profile-geometry
+[diverging-leader]: vehicle-following.md#diverging-leader

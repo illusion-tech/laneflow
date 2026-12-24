@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-23"
+revised_date = "2026-12-24"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790"]
 related = ["adr-0021", "design-adapter-api", "design-parking-system", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
@@ -123,6 +123,15 @@ aspect 解释求值，**不适用**黄灯困境区逐拍许可——困境区许
 本拍若被硬房间截断（房间为 0，或取整后的行程顶到房间），提交的行程必须不少于该车紧急制动在本拍的最小行程，并且截断后的速度不得低于 `max(0, v - b * dt)`。做不到就拒绝。没有硬截断时，速度沿求解器自己的舒适模型变化，不另加前车未来位移。双方速度为 0 时最小行程为 0，不重叠即可成功。舒适制动不够、但上述紧急包络仍满足时，命令成功，不另附诊断对象。
 
 物理重叠仍先由原有重叠检查拒绝。
+
+**旁支前车（#1790，已接受，尚未实现）**。前后车检查包含[跟车设计][vehicle-following] §6.6 的旁支前车，
+并与固定步进使用同一关系：
+
+- 新车与旁支前车的投影间隙为负时，拒绝 `UnsafeLeader`，不能像查询同边前车那样略过负间隙。
+- 后车包括已在另一条分支上、车头比新车离分流点更近的车辆，以及共用边上游的车辆。新车使旁支后车的
+  投影间隙为负时，拒绝 `UnsafeFollower`。
+- 双方静止也按上述两条拒绝。原有重叠检查只比较同一条边，不能代替它们。
+- 驶离停车按同一关系查找前车和后车，沿用自己的失败分类。
 
 前车查询走路线上的占用索引，取求解器同一前视窗内最近、且后杠间隙非负的已提交活动车，并带回这辆车的身份。后车先在制动窗内的车身边和上游边收集局部候选，再按每辆后车自己的路线做精确间隙过滤；跨边、分支、机动 transition 和重复出现都留在这步过滤里，不改成“只看同一条边”。环线上同一条物理边被车身盖住两次时，两段后杠窗口都保留，收集完再按车辆去重。已有更近前车的跳过。判断更近前车时排除的是后车自己。候选自己还不在索引里。多个后车按占用记录上的活动顺序取第一个失败的。后车名单最后收成结果时也先做可失败预留。
 

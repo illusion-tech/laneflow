@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-waiting-zone-conflict-right-of-way"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-23"
+revised_date = "2026-12-24"
 summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790"]
 related = ["adr-0019", "design-parking-system", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
 +++
 
@@ -21,6 +21,8 @@ related = ["adr-0019", "design-parking-system", "design-signal-system", "design-
 交付边界： WaitingZone 本地动态 authority 属于 #282；§6 的联合算法由 #235 接受，
 #284 已交付 policy、downstream/Conflict 组合仲裁、持久化、修订迁移与生产 fixed tick。
 §6.4.1 由 #1838 接受，#1842 已交付运行时实现，并取消转换器对让行死锁的拒绝。
+旁支前车的规则由 #1790 接受，尚未实现，涉及 §6.4.1 中旁支前车与“得不到下游空间”两处、§6.6 的
+略过条件和 §6.11 的直接前车。它们须与 `vehicle-following.md` §6.6 同时交付。
 
 关联文档：
 
@@ -492,7 +494,7 @@ cell 贡献接近记录。
 本拍重新获准之前不能越过。
 
 **最远位置**。从来车 `v` 起，沿各车自己的路线逐辆取前车，直到第一辆等候车辆。前车按
-`vehicle-following.md` §6.2 取最近的 Active 车辆，不受跟车前视与
+`vehicle-following.md` §6.2 与 §6.6 取最近的 Active 车辆，不受跟车前视与
 `bumper_gap_horizon` 限制。假定等候车辆至多前进到它的 Gate，后面各车依次至多前进到
 前车车尾之后一个自身 `minGap` 处，已经更近的保持原位，由此得到 `v` 车头的最远位置。后车能
 前进的最远距离按不小于前车的计算：间距已不足 `minGap` 时，不从中扣除不足的部分。这一距离因此
@@ -507,14 +509,18 @@ cell 贡献接近记录。
 
 - 链上没有等候车辆，或前车关系成环；
 - 某辆前车前进到其最远位置之前，按同一取法已不再是后车的前车，例如车尾离开了后车的
-  路线；
+  路线，或旁支前车的车尾越过了让开位置；
+- 链上某辆旁支前车可以按 §6.6 略过；
 - 所需的路线、距离或车辆参数无法确定。
 
 **不计入的条件**。对 `v` 的每个冲突出现记录，同时满足以下各项时不贡献，与 ETA 的类别
 无关：
 
 1. `v` 没有冲突 reservation；
-2. `v` 有最远位置，且不越过绑定该出现记录的 Gate；
+2. `v` 有最远位置，且满足以下之一：
+   - 不越过绑定该出现记录的 Gate；
+   - 到不了这道 Gate 的 `clearanceFrontTarget`（§6.6）。前车离开之前，`v` 得不到所需的下游空间，
+     这道 Gate 不会放行它；
 3. `v` 以紧急减速度能停在这道 Gate 前，判据与 `traffic-runtime-near-gate-frontier.md`
    §5 的红灯判据相同。
 
@@ -522,14 +528,23 @@ cell 贡献接近记录。
 优先关系让行。不计入先于车辆内归约和 top-two 归约，否则被挡住的来车会占去名额，遮住
 仍会到来的车辆。
 
+条件 2 的第二种情形是旁支前车所必需的。例如两侧各有左转和直行共用入口车道，左转车在路口内等候，
+车尾越过了停止线却没有让开。直行车被它挡在停止线，到它的车尾还有几米，最远位置因此越过 Gate。
+若照常计入，两侧的左转车各等对向直行车，直行车又等各自前面的左转车，都不能放行。
+
 判断只读拍初已提交状态，每拍重新进行，不新增持久状态，不进快照与摘要；结果与遍历顺序、
 worker 数无关。
 
 **安全性**。cell 的独占仍由 reservation 与组合 ledger 保证，本节只改变提前间隙计入哪些
-来车。等候车辆没有离开时，`v` 越不过自己的 Gate。等候车辆在本拍离开时，`v` 本拍仍以
-拍初的前车位置为界：前车在 `bumper_gap_horizon` 以内时按 `vehicle-following.md` §10.2
-跟车；在此以外时，该视窗已计入本拍加速后的紧急制动距离（同文 §10.1）。因此拍初跟车可行的
-`v`，拍末仍能以紧急减速度停在最远位置之前。
+来车。等候车辆没有离开时，`v` 越不过自己的 Gate。
+
+等候车辆在本拍离开时，条件 2 的两种情形分别如下：
+
+- 最远位置不越过 Gate：`v` 本拍仍以拍初的前车位置为界。前车在 `bumper_gap_horizon` 以内时按
+  `vehicle-following.md` §10.2 跟车；在此以外时，该视窗已计入本拍加速后的紧急制动距离（同文
+  §10.1）。因此拍初跟车可行的 `v`，拍末仍能以紧急减速度停在最远位置之前；
+- 到不了 `clearanceFrontTarget`：`v` 本拍的下游空间按拍初的前车位置求值，仍然不足，不会获准。
+  它按条件 3 停在 Gate 前。
 
 下一 tick 按已提交状态求值。对向车辆若已 crossing 且尚未清空 `v` 要用的 cell，它持有的
 资源对 `v` 是已知持续阻塞，`v` 停在 Gate 前，至多多等到该车清空；若它没有 crossing 或
@@ -538,15 +553,17 @@ worker 数无关。
 
 **能解开的循环等候**。一组车辆同时满足以下条件时，至少有一辆队首不再因提前间隙被拒：
 
-1. 全部停稳，彼此只因提前间隙或同车道前车而等候；
+1. 全部静止，彼此只因提前间隙或前车而等候。因前车而等候的车辆已停稳，或停在 Gate 前、只因前车
+   占用下游空间而得不到授权；
 2. 没有车辆持有尚未释放的 reservation；
 3. 被计入的队首所等候的 Gate，就是绑定该出现记录的 Gate；
 4. Gate 级让行关系无环。Gate G 的 coverage 中任一 cell 让行于绑定 Gate G' 的 stream 时，
    G 指向 G'。
 
 停稳的车辆都取当前位置，因此前车关系不变，最远位置不越过尚未通过的 Gate，紧急制动条件也
-成立。于是排在等候车辆后面的来车都不计入，提前间隙只剩队首对队首的等候，而这些等候沿 Gate 级
-让行关系，不成环。这一结论与固定步长、车型和车辆数无关。
+成立。因下游空间不足而停在 Gate 前的车辆，到不了 `clearanceFrontTarget`，同样不计入。于是排在
+等候车辆后面的来车都不计入，提前间隙只剩队首对队首的等候，而这些等候沿 Gate 级让行关系，
+不成环。这一结论与固定步长、车型和车辆数无关。
 
 条件 2 不能由 §6.6 推出。净空恰好等于所需值时可以获准，而跟车会留出至少 1 mm 的停车余量
 （`vehicle-following.md` §10.2），车尾可能差几毫米没有清空，reservation 要到前车离开才释放。
@@ -557,8 +574,6 @@ worker 数无关。
   关系仍可能成环，两辆队首会互相等候；
 - 队首在一个路口等候，它在相邻路口的出现记录又被计入时，等候可能跨路口成环；
 - 来车停在等候车辆后面时，此前的 reservation 尚未释放，来车照常计入；
-- 一条机动先后有两道 Gate，都绑定了冲突出现记录。队首停在前一道 Gate，到前车的余量还够起步，却
-  不够清空冲突段：它得不到 grant，但没有停稳，照常计入；
 - 出口排满造成的回堵；
 - 前车因红灯、停车入口等原因停下，链上又没有等候车辆，来车照常计入。
 
@@ -620,6 +635,24 @@ downstreamClearanceAvailable =
 比较使用规范的路线出现位置与分段距离。target 位于整数毫米处，存储上界向下取整后
 等于 target 即通过，仍在前一个毫米就拒绝。coverage 有多个 passages 时取 route order 最远
 clearance。next Gate 当前即使 allow 也仍是 boundary；一个 grant 不预借后续 Gate。
+
+**旁支前车**。`next leader` 包含 `vehicle-following.md` §6.6 的旁支前车，车尾取投影位置。旁支
+前车 `f` 同时满足以下各项时略过它，改取再前方的最近前车，并按同样条件判断：
+
+1. `f` 的车尾已经离开共用边；
+2. `f` 持有 committed reservation，且其 coverage 最远 clearance 不早于 `f` 相对 subject 的让开
+   位置；
+3. `f` 越过让开位置后，在 subject 的 `clearanceFrontTarget` 之前不再驶入 subject 的路线。
+
+不满足时按投影位置比较，通常要等 `f` 让开。没有 reservation 的旁支前车不能略过，包括停在路口内
+等候让行的车辆。
+
+略过不依赖没有保证的移动：`f` 取得 reservation 时，已经证明车尾能清空全部 passage；reservation
+释放之前，它自身的硬边界不早于该位置（§6.11 的逐车可达）。因此 subject 不会被一辆不再前进的旁支
+前车留在 passage 内。依赖只指向更早取得 reservation 的车辆，不成环。跟车仍以 `f` 为前车，两车间距
+不受影响。
+
+拍初预览、正式授权和新生成准入使用同一取法。
 
 `clearanceSpan` 从本 Gate crossed side 贯穿全部 coverage 到
 `clearanceFrontTarget`，规范化成有序 physical edge/progress intervals；不能只 claim 最终
@@ -907,7 +940,8 @@ frontier cells。warm-up 后 steady tick 零 heap allocation。
   按车辆在该路径上的物理先后排序。链和成员顺序每次从 reservation
   与已提交车辆位置派生；
 - 链尾是链中最后一辆车。候选只有在其路线上的直接前车就是链尾、二者之间没有其他车辆
-  时，才能作为跟入候选。
+  时，才能作为跟入候选。旁支前车也算前车：它在候选与链尾之间时，候选要等它让开才能跟入，
+  §6.6 的略过条件在此不适用。
 
 **跟入条件**：跟入候选在 §6.3 的 arbitration 中，除下列替换外，其余条件不变：
 
@@ -965,7 +999,8 @@ stackFront(m_i) = advance(F, Σ_{j=i..k+1} length(m_j) + Σ_{j=i+1..k+1} minimum
 - **共同前缀**：`[Gate, stackFrontTarget]` 位于全部链成员与候选路线的共同前缀内；超出
   任一成员路线分叉点时拒绝，不推断分叉后的空间关系；
 - **链外前车**：链首 `m_1` 路线上第一辆不属于该链的前车，其车尾减去
-  `minimumGap(m_1)` 不小于 `stackFrontTarget`；不得改用候选的 `minimumGap`；
+  `minimumGap(m_1)` 不小于 `stackFrontTarget`；不得改用候选的 `minimumGap`。前车的取法与旁支
+  前车的略过条件同 §6.6，条件 3 改用 `stackFrontTarget`；
 - **成员自身硬边界**：对每个 `i = 1 … k+1`，`m_i` 的 next 未获准 ManeuverGate、
   RouteEnd、ParkingStop、Waiting 与其他已提交硬边界都不早于 `stackFront(m_i)`。成员已
   到达预约停车入口而保持 `Active + Reserved + Arrived` 时，其停车位置就是硬边界；
@@ -1333,6 +1368,21 @@ prevention；这些由 #284 的完整合同覆盖。
 - 不同 worker 数、快照恢复前后结果相同，并报告 10k/100k 的单步耗时。
 
 转换器已据此取消对让行死锁的拒绝，依据见 `real-road-workloads.md`。
+
+### #1790
+
+实现 §6.4.1、§6.6 与 §6.11 中旁支前车的规则，与 `vehicle-following.md` §6.6 同时交付。必须覆盖：
+
+- 两侧左转与直行共用入口车道，左转在路口内等候，车尾分别在共用边上、让开位置之前和让开位置之后，
+  车辆都能走完；固定步长取 4 ms、100 ms 和 1,000 ms；
+- 最远位置比 `clearanceFrontTarget` 少 1 mm 时不计入，恰好等于时照常计入；
+- 旁支前车可略过与不可略过两侧：最远 clearance 恰在让开位置和少 1 mm、没有 reservation、车尾仍在
+  共用边上、让开后又驶入 subject 的路线；
+- 略过一辆旁支前车后，再前方的前车空间不足时仍拒绝；
+- 候选与链尾之间有尚未让开的旁支前车时不能跟入，它让开后可以；链首前方有可略过的旁支前车时，后车
+  仍可跟入；
+- 拍初预览与正式授权结论一致，接近停止线的车辆不因此出现超出紧急减速度的制动；
+- 报告与 #1838 相同规模的单步耗时。
 
 ### 共同不变量
 

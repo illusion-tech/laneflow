@@ -7,7 +7,7 @@ revised_date = "2026-12-24"
 summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1490", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1855"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1490", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1855"]
 related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "architecture", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-route-system", "design-traffic-runtime-integer-geometry", "roadmap"]
 +++
 
@@ -17,6 +17,9 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "architec
 ## 适用边界与依据
 
 纵向分层与 IIDM／安全投影继续有效。已提交一维几何为整数毫米，IIDM 使用瞬时 SI 值。停止目标速度归约与制动前视窗已随 #1272 实现交付；性能与清空重验按 #1272 验收面跟踪。§9 的 IDM 接近速度项、§10.2 的整数停车界、砖墙包络与跟车可行条件按 #1490 修订，§9 的舒适层形式与前车速度口径在 #1489 实现时按维护者裁定收敛，实现由 #1489 交付。§8 的停车可行性保持由 #196 G1 冻结，已随 #1505 实现交付。
+
+§6.6 的旁支前车由 #1790 接受，运行时和制品尚未实现。交付之前，车辆的车尾离开共用边后不再是另一条
+分支上车辆的前车，后车可能从它的车尾穿过。
 
 关联文档：
 
@@ -221,7 +224,7 @@ bumper_gap = route_distance(F.front, L.front) - L.length
 2. follower 路线跟车前视内后续出现记录上该桶全部非 self 记录中的最小 `lo_mm`。入口距离大于跟车前视则早停。
 3. 取最小间隙（可负）。接纳以 `bumper_gap_horizon` 为准；超出则本拍无 leader。跟车前视不得短于 `bumper_gap_horizon`（见 §10.1）。`bumper_gap_horizon` 仍满足 ADR 0006 的搜索下界。
 
-Candidate 自身 route 不影响它对当前 physical edge 的占用。分叉时不搜索 follower 未选 branch；其他 incoming branch 上、尚未进入共享 downstream edge 的车辆不是 longitudinal leader，而应由未来 merge/conflict constraint 处理。车辆进入共享 downstream edge 后，才按普通 leader 处理。支路汇入后同边占用可以重叠；跟车间隙仍取最紧后杠，不把重叠合法化。
+Candidate 自身 route 不影响它对当前 physical edge 的占用。分叉时不搜索 follower 未选 branch，§6.6 的旁支前车除外；其他 incoming branch 上、尚未进入共享 downstream edge 的车辆不是 longitudinal leader，而应由未来 merge/conflict constraint 处理。车辆进入共享 downstream edge 后，才按普通 leader 处理。支路汇入后同边占用可以重叠；跟车间隙仍取最紧后杠，不把重叠合法化。
 
 ### 6.3 Repeated edge 与 cycle
 
@@ -237,7 +240,7 @@ Candidate 自身 route 不影响它对当前 physical edge 的占用。分叉时
 - 物理 gap/overlap 阈值范围内规范化为零接触。
 - 只违反 profile `min_gap`、但未发生物理重叠的 lifecycle command 输入仍合法；runtime final geometry projection 不得继续缩小该既有异常净距。
 - `spawn_vehicle` 必须原子拒绝同 edge、相邻 route boundary 和 repeated occurrence 可见范围内的物理重叠。
-- 其他 incoming branch 在进入共享 edge 前不做纵向 overlap 投影；Traffic Runtime 没有足够世界几何判断分支间碰撞。
+- 其他 incoming branch 在进入共享 edge 前不做纵向 overlap 投影；Traffic Runtime 不读取空间坐标，不能自行判断分支间碰撞。分流一侧由编译器预先给出的关系处理，见 §6.6。
 - 共享边上若已出现重叠占用，跟车查询取最紧后杠；这不把重叠变成合法几何。
 
 已进入横移的车身按实际触及的两侧区间参与跟车。保守扫过区间约束潜在进入者，实体重叠依据实际车身见证。保护维持到车尾清空。[最小换道合同][lane-change-contract]
@@ -245,6 +248,65 @@ Candidate 自身 route 不影响它对当前 physical edge 的占用。分叉时
 ### 6.5 状态参与
 
 当前 `TrafficWorld`：`Active` 进入车道占用。`Parked` 与 `Completed` 不进入。Snapshot 开始时仍为 Active、但本 tick 将完成 route 的车辆，在本 tick 仍可作为 leader；提交为 `Completed` 后，从下一 tick occupancy 消失。
+
+<a id="diverging-leader"></a>
+### 6.6 旁支前车（#1790）
+
+从同一条边分出的两条路线，前车车尾离开共用边后，车身可能仍与后车的路线重叠。它让开之前，后车
+须继续把它当作前车。这样的前车称为**旁支前车**。
+
+判断所需的几何由编译器求出，写入规范制品，格式见[分流邻接关系][diverging-branch-format]。运行时只
+读取整数结果，不读取坐标，也不推导几何。
+
+**分流邻接关系**。车辆从一条共用边的末端可以合法驶入两条以上的边时，该末端是分流点。对分流点
+的每一对有向分支（后车分支、前车分支），关系给出两个里程，都向上取整到毫米：
+
+- **让开位置** `D`：从分流点沿前车分支量起。从 `D` 到搜索终点，前车分支的中心线到后车分支
+  中心线的距离始终不小于判定间距。两条线分开后又靠近时，取最后一次分开的位置；到搜索终点仍
+  没有分开时，`D` 取搜索终点。
+- **投影提前量** `c`：前车分支上里程为 `s` 的点，在后车分支中心线上的最近点里程为 `p`；`c` 是
+  `s` 从 0 到 `D` 时 `s - p` 的最大值，不小于 0。它表示后车可能比前车车尾的里程更早接触前车。
+
+判定间距是制品内全部车型有效车宽的最大值。搜索终点取前车分支上最先到达的一处：
+
+- 两条分支重新共用的边的起点；
+- 该机动出口车道的起点，用于路口入口车道和路口内部边上的分流；
+- 下一处分流、汇合或路口入口，用于路口外的分流。
+
+分支有三条以上时逐对给出，不对入口车道取统一值。否则驶往相邻出口车道的一对分支会把
+让开位置推得很远，使跟在右转车后面的直行车也多跟几十米。互换前后车是另一对关系，数值可以不同。
+车辆的路线在分支中途结束，因而与多对关系相容时，两个里程各取其中的最大值。
+
+制品没有车道几何时没有这一关系，车尾离开共用边后不再跟车。编译器不按长度或转向推测。因此同一份
+道路编制有无空间几何，跟车结果可能不同；同一份制品在加载时保留或省略 Spatial，结果相同。
+
+关系只约束跟车距离，不产生路权，也不增删冲突通行段。汇入与交叉仍由冲突区处理，职责划分见
+[ADR 0019][adr-0019]。
+
+**取前车**。前车车尾从分流点沿前车分支量起的里程记为 `s`，它在后车路线上的位置为：
+
+```text
+projected_rear = max(0, s - c)    // 从分流点沿后车路线量起
+```
+
+- `s >= D` 时已经让开，不再是前车。车尾仍在共用边上时按 §6.2 的同边占用处理。
+- 后车尚未到达分流点时，前车分支上 `s < D` 的车辆都是候选，不论它在哪一段边上。
+- 后车已越过分流点时，只有车头离分流点比后车更远的车辆才是候选。里程相等时互不作为前车。
+- 旁支候选与 §6.2 的候选一起取最小间隙，以 `bumper_gap_horizon` 接纳。`projected_rear` 不早于
+  分流点，所以跟车前视不必加长。但某条后续边上已有前车时，不能据此略过更早的分流点。
+- 前车分支另有来路时，从那里驶入的车辆同样计入，车尾尚未进入前车分支时 `s` 取 0。它可能突然成为
+  前车，按 §11.3 的新前车处理。
+
+前车前进时 `projected_rear` 不后退，越过 `D` 后约束只会放宽，因此 §10.2 的跟车可行仍逐拍保持。
+
+**限度**。`minGap` 须吸收两项误差：投影位置与实际接触位置的差，以及车身偏离中心线的部分。在 6 m 至
+30 m 半径及平移、反向弯等线形的算例中，前一项对 4.5 m 长的车不超过 0.5 m，对 12 m 长的车不超过
+1.4 m。`minGap` 小于该值时不保证完全不重叠。12 m 长车在同向急弯中让开后，仍可能有约 1 m 的重叠。
+规范位姿使车身沿车头切向，长车车尾外摆更大，这部分不由跟车消除。
+
+**生命周期**。生成、替换、离场和路线重绑的前后车检查使用同一关系，规则见
+[新生成的运动安全准入][placement] §3.3。快照恢复和修订切换不因旁支投影重叠而拒绝；恢复后两车
+已并排时，车头较远的一辆可以先离开。
 
 ## 7. 占用索引
 
@@ -297,7 +359,8 @@ OccupancyRecord
 - 当前边：`partition_point` 定位 `hi_mm > follower_front` 的后缀，在该后缀的非 self 记录中取最小 `lo_mm`。间隙大于 `bumper_gap_horizon` 则本边不接纳。
 - 后续出现记录：沿 **follower** 跟车前视内路线读取该桶非 self 记录中最小 `lo_mm`。按出现记录入口距离单调访问；入口等于跟车前视仍访问，大于则早停。接纳仅当后杠间隙不超过 `bumper_gap_horizon`。占用索引仍按全部 `Active` 重建。
 - 实现按 `hi_mm` 排序后维护桶内后缀最小 `lo_mm`，以及车辆不同的次小 `lo_mm`；self 排除后查询仍 `O(1)`，避免密队列回到全对扫描。重叠占用不得只返回最小 `hi_mm`。
-- 前方距离用 follower 的 route occurrence 解释，不用 candidate 自己的路线。
+- 旁支前车按 §6.6 的关系查询，不增加占用记录。没有分流的边不增加查询。
+- 前方距离用 follower 的 route occurrence 解释，不用 candidate 自己的路线。旁支前车的车尾按 §6.6 投影。
 - 同一 candidate 映射多个 future occurrence 时取最小间隙（可负）。
 - 构建：`O(B + K + Σ sort(K_bucket))`，`B` 为物理边桶数，`K` 为占用记录数（约为道路交通活动车辆数 × 车身跨边数）。
 - 禁止每辆车扫描全体车辆和全局 `O(N_traffic_active^2)`。
@@ -658,7 +721,7 @@ final_travel = min(candidate_travel, geometry_cap)
 - Geometry cap 仍不小于 emergency minimum travel 时，属于普通 emergency clamp。
 - Geometry cap 更小时，final travel clamp 到 cap，final speed 相应降低、必要时归零，允许 effective applied acceleration 超过 profile emergency deceleration。
 - 本拍开始时跟车可行（§10.2）不会触发几何投影。几何投影只在本拍开始时跟车不可行
-  时生效，原因须归入新前车进入视野（cut-in、合流、换道或在前方插入车辆）或合同允许
+  时生效，原因须归入新前车进入视野（cut-in、合流、换道、从其他来路驶入旁支，或在前方插入车辆）或合同允许
   的既有异常初态；不得用于掩盖 follower 在可行阶段制动不足。
 
 当 `final_travel < candidate_travel` 时，final speed 使用唯一映射：
@@ -710,6 +773,10 @@ Private：
 
 - 相同 world/input 序列逐 tick 状态与事件一致。
 - Same-edge、cross-edge、branch、merge-after-shared-edge、repeated edge 和 self exclusion。
+- §6.6 旁支前车：前车慢行、停住和正常通过时车身不重叠；两条分支由多段边组成；让开位置等值不再
+  跟车、少 1 mm 仍跟车；车尾跨越分流点前后投影不后退；分开后又靠近、到搜索终点仍未分开、路口外的
+  分流；三条分支；从其他来路驶入；两车车头等距；恢复后已并排的两车能依次离开。与全扫描结果一致，
+  不同 worker 数、标量与列式路径、快照恢复前后结果相同。
 - Same progress/overlap rejection、min-gap-only 输入合法状态与 pre-existing sub-min-gap 非恶化。
 - Active/Parked/Completed occupancy。
 - IDM 舒适加速度的 `[-b, a]` 夹取、`delta_v` 项和 desired speed 上下边界。
@@ -761,6 +828,9 @@ Private：
 - speed-limit transition metadata 按 route 共享；无 transition 时 fast reject，steady tick 不做 per-vehicle heap allocation。
 - 一万到十万不得呈现 `O(V^2)` 趋势。
 
+[diverging-branch-format]: portable-canonical-artifact.md#diverging-branch-format
+[adr-0019]: ../adr/0019-waiting-zone-conflict-right-of-way-authority.md
+[placement]: traffic-runtime-vehicle-placement.md
 [lane-change-contract]: lane-change-minimal-contract.md
 [artifact]: portable-canonical-artifact.md#3-lfca-10
 [geometry-format]: portable-canonical-artifact.md#vehicle-profile-geometry-format

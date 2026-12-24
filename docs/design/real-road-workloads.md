@@ -721,7 +721,7 @@ Spatial contract 在本 ID 下解决。
 包括两侧的机动、门、通道区间和让行关系；接触核对只承认从制品读出的互斥。
 
 同一入口车道分出的两条连接，前车的车尾离开共用车道、车身还没有让开时，后车应当继续跟随，
-由交通运行时处理，其设计由 #1790 承载。完成之前这是转换制品的已知限制：后车可能与转向另一条
+由交通运行时处理，规则见[跟车设计][diverging-leader] §6.6。实现之前这是转换制品的已知限制：后车可能与转向另一条
 路线的前车车尾重叠。
 
 连接与路口外的车道之间，中心线最近处由来源的不小于 2.5 m 变为小于 2.5 m 时，改选其他连接；
@@ -2259,6 +2259,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-yield-issue]: https://github.com/illusion-tech/laneflow/issues/1830
 [lust-yield-measurement]: https://github.com/illusion-tech/laneflow/issues/1830#issuecomment-7963346536
 [waiting-conflict]: waiting-zone-conflict-right-of-way.md
+[diverging-leader]: vehicle-following.md#diverging-leader
 [right-of-way-policy]: traffic-runtime-right-of-way-policy.md
 [lust-geometry-census]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7600855931
 [lust-geometry-centerline]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7601703318

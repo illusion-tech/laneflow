@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-road-junction-model"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-09"
+revised_date = "2026-12-24"
 summary = "定义道路、路口、通行流向与机动路径模型。"
 scope = "长期 Road/Junction/Maneuver 分层、最小静态产品 profile、ManeuverGate、Route occurrence、确定性与性能边界"
 related = ["adr-0003", "adr-0005", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0018", "architecture", "design-cross-section-access", "design-example-scenarios", "design-lane-graph", "design-route-system", "design-signal-system", "design-signalized-corridor-protected-turning", "design-spatial-geometry", "design-vehicle-following", "roadmap"]
@@ -790,7 +790,9 @@ ManeuverPath 与 Gate 序号，但不得：
 
 ### 15.4 Complex facilities
 
-- Merge/diverge：独立 gap/priority/lane availability G1。
+- Merge：独立 gap/priority/lane availability G1。
+- Diverge：前车尚未让开时的跟车由 [`vehicle-following.md`][diverging-leader] §6.6 规定；车道用途与
+  lane availability 仍须独立 G1。
 - Roundabout：多个 Junction + JunctionGroup + circulating priority。
 - Parking access：复用 LaneGraph/Route/Parking，另加 access Movement/profile。
 - Interchange：多个 Junction/RoadSection/Group，不建立单一巨大 conflict unit。
@@ -815,4 +817,5 @@ G1 或拆 follow-up；不得通过 private implementation 静默偏离。
 
 [cross-section-access]: cross-section-access.md
 [protected-turning]: signalized-corridor-protected-turning.md
+[diverging-leader]: vehicle-following.md#diverging-leader
 [waiting-zone]: waiting-zone-conflict-right-of-way.md
