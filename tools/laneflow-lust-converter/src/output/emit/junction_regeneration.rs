@@ -1253,7 +1253,7 @@ fn compile_regenerated(
     source: JunctionTrialSource<'_>,
     direction: laneflow_compiler::GeometryDirectionProfile,
 ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
-    let comparison = compare_replacements(traffic, spatial, &replacements)?;
+    let replaced = compare_replacements(traffic, spatial, &replacements)?;
     let surfaces: Vec<_> = replacements
         .iter_mut()
         .filter_map(|plan| {
@@ -1383,7 +1383,10 @@ fn compile_regenerated(
             .collect();
     }
     let RegeneratedNetwork {
-        traffic, splice, ..
+        traffic,
+        spatial,
+        splice,
+        ..
     } = network;
     let mut connector_records =
         verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
@@ -1404,6 +1407,7 @@ fn compile_regenerated(
             &artifacts.network_lfca,
             SpatialBuildOption::RetainAvailable,
         )?;
+        source_yield::reprove_removed(&mut removed, &interior, &revision, &cuts, traffic)?;
         let published = traces.read_published(traffic, &revision, &splice, &cuts)?;
         // 占用互斥只认从制品读出的。已移除的让行不再给出先后，两条连接仍须相距够远。
         protected.extend(exclusions);
@@ -1452,11 +1456,23 @@ fn compile_regenerated(
             .or_default()
             .push(priority);
     }
-    // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。
-    artifacts.junction_regeneration = comparison
+    // 只有规范点列逐点通过 LFCA 读回复核之后才发布来源对照。对照取最终的点列，包括插入的门。
+    let geometry: HashMap<_, _> = spatial
+        .edges
+        .iter()
+        .map(|edge| (edge.traffic_edge_id.as_str(), &edge.centerline.points))
+        .collect();
+    artifacts.junction_regeneration = replaced
         .into_iter()
-        .map(|(id, mut record)| {
-            record.connectors.clone_from(&splice.connectors[&id]);
+        .map(|(id, replaced)| {
+            let connectors = &splice.connectors[&id];
+            let mut points: Vec<_> = connectors
+                .iter()
+                .flat_map(|connector| geometry[connector.as_str()].iter().copied())
+                .collect();
+            // 前后两段共用切开处的一点。
+            points.dedup();
+            let mut record = replaced.publish(&id, connectors.clone(), &points)?;
             if let Some(readback) = connector_records.remove(&id) {
                 record.vehicles = readback.vehicles;
                 record.nominal_width_mm = readback.nominal_width_mm;
@@ -1467,9 +1483,9 @@ fn compile_regenerated(
             record.removed_source_yields = removed_yields.remove(&id).unwrap_or_default();
             record.signal_ordered_yields = signal_ordered_yields.remove(&id).unwrap_or_default();
             record.yielding_greens = yielding_greens.remove(&id).unwrap_or_default();
-            (id, record)
+            Ok((id, record))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok((artifacts, cuts, splice))
 }
 
@@ -2678,11 +2694,52 @@ fn original_arrival_geometry(
         .collect()
 }
 
+/// 一条机动被替换的来源折线，以及替换它的连接在规划点列上的形状。
+struct ReplacedManeuver {
+    source: Vec<Point>,
+    shape: ConnectionShape,
+    motorway_taper: bool,
+}
+
+impl ReplacedManeuver {
+    /// 以发布的点列 `points` 与来源折线对照，其余各项留空。
+    fn publish(
+        self,
+        id: &str,
+        connectors: Vec<String>,
+        points: &[Point],
+    ) -> Result<RegeneratedManeuver> {
+        let published: Vec<_> = points
+            .iter()
+            .map(|p| p.map(|x| f64::from(x as f32)))
+            .collect();
+        let source_deviation = measure_regenerated(&self.source, &published)
+            .map_err(|reason| invalid(ModelFault::RegenerationPlanInconsistent, id, reason))?;
+        let published_length_m = arclength(&published);
+        Ok(RegeneratedManeuver {
+            connectors,
+            source_length_m: arclength(&self.source),
+            published_length_m,
+            source_deviation,
+            shape: ConnectionRecord::from(self.shape)
+                .with_taper(self.motorway_taper.then_some(published_length_m)),
+            vehicles: BTreeMap::new(),
+            nominal_width_mm: 0,
+            nominal_width_sweep: VehicleSweep::default(),
+            nominal_width_excursion: None,
+            interior_gate: None,
+            removed_source_yields: Vec::new(),
+            signal_ordered_yields: Vec::new(),
+            yielding_greens: Vec::new(),
+        })
+    }
+}
+
 fn compare_replacements(
     traffic: &TrafficPackage,
     spatial: &SpatialPackage,
     replacements: &[JunctionReplacement],
-) -> Result<BTreeMap<String, RegeneratedManeuver>> {
+) -> Result<BTreeMap<String, ReplacedManeuver>> {
     let paths: HashMap<_, _> = traffic
         .maneuver_paths
         .iter()
@@ -2746,11 +2803,6 @@ fn compare_replacements(
                 locate(exit, replacement.exit, &path.exit_edge_id)?,
             ));
             source.dedup();
-            let published: Vec<_> = replacement
-                .points
-                .iter()
-                .map(|p| p.map(|x| f64::from(x as f32)))
-                .collect();
             let direction = |points: &[Point], station: JunctionStation| {
                 let [from, to] = [0, 1].map(|end| points[station.chord + end]);
                 std::array::from_fn(|axis| to[axis] - from[axis])
@@ -2759,27 +2811,12 @@ fn compare_replacements(
                 direction(entry, replacement.entry),
                 direction(exit, replacement.exit),
             ];
-            let source_deviation = measure_regenerated(&source, &published)
-                .map_err(|reason| invalid(ModelFault::RegenerationPlanInconsistent, id, reason))?;
-            let published_length_m = arclength(&published);
-            let shape = ConnectionRecord::from(ConnectionShape::measure(&replacement.points, ends))
-                .with_taper(replacement.motorway_taper.then_some(published_length_m));
             Ok((
                 id.clone(),
-                RegeneratedManeuver {
-                    connectors: Vec::new(),
-                    source_length_m: arclength(&source),
-                    published_length_m,
-                    source_deviation,
-                    shape,
-                    vehicles: BTreeMap::new(),
-                    nominal_width_mm: 0,
-                    nominal_width_sweep: VehicleSweep::default(),
-                    nominal_width_excursion: None,
-                    interior_gate: None,
-                    removed_source_yields: Vec::new(),
-                    signal_ordered_yields: Vec::new(),
-                    yielding_greens: Vec::new(),
+                ReplacedManeuver {
+                    source,
+                    shape: ConnectionShape::measure(&replacement.points, ends),
+                    motorway_taper: replacement.motorway_taper,
                 },
             ))
         })

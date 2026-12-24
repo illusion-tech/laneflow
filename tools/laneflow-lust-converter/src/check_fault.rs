@@ -101,6 +101,7 @@ check_faults! {
         PassageGeometryInvalid,
         ContactMissing,
         ContactOutsideJunction,
+        RemovedYieldContact,
         PassageReachesGate,
         PassageUnbounded,
         PassagePastExit,

@@ -114,10 +114,10 @@ fn length(shape: &[Point]) -> f64 {
         .sum()
 }
 
-fn text(shape: &[Point]) -> String {
+fn text(origin: Point, shape: &[Point]) -> String {
     shape
         .iter()
-        .map(|[x, y]| format!("{x:.3},{y:.3}"))
+        .map(|[x, y]| format!("{:.3},{:.3}", origin[0] + x, origin[1] + y))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -130,6 +130,16 @@ fn network(lanes: &[Lane], turns: &[Turn]) -> SumoNetwork {
 /// 同 [`network`]，另给出各相位的秒数和灯色。灯色逐字对应机动，`.` 表示该机动不受控制。没有相位
 /// 时是无信号路口。
 fn signalled_network(lanes: &[Lane], turns: &[Turn], phases: &[(u32, &str)]) -> SumoNetwork {
+    network_at([0.0; 2], lanes, turns, phases)
+}
+
+/// 同 [`signalled_network`]，路口中心移到 `origin`。
+fn network_at(
+    origin: Point,
+    lanes: &[Lane],
+    turns: &[Turn],
+    phases: &[(u32, &str)],
+) -> SumoNetwork {
     let link = |index: usize| match phases.first() {
         Some((_, state)) if state.as_bytes()[index] != b'.' => {
             format!(r#" tl="J" linkIndex="{index}""#)
@@ -157,7 +167,7 @@ fn signalled_network(lanes: &[Lane], turns: &[Turn], phases: &[(u32, &str)]) -> 
             r#"<edge id="{id}" from="{from}" to="{to}"><lane id="{id}_0" index="0" speed="8" length="{length:.3}" shape="{shape}"/></edge>"#,
             id = lane.id,
             length = length(&lane.shape),
-            shape = text(&lane.shape),
+            shape = text(origin, &lane.shape),
         )
         .unwrap();
         write!(
@@ -176,7 +186,7 @@ fn signalled_network(lanes: &[Lane], turns: &[Turn], phases: &[(u32, &str)]) -> 
                 edges,
                 r#"<edge id=":J_{edge}" function="internal"><lane id=":J_{edge}_0" index="0" speed="8" length="{:.3}" shape="{}"/></edge>"#,
                 length(shape),
-                text(shape),
+                text(origin, shape),
             )
             .unwrap();
         };
@@ -268,9 +278,13 @@ fn signalled_network(lanes: &[Lane], turns: &[Turn], phases: &[(u32, &str)]) -> 
             format!(r#"<tlLogic id="J" type="static" programID="0" offset="0">{phases}</tlLogic>"#);
         ("traffic_light", program)
     };
+    let outline = text(
+        origin,
+        &[[-edge, -edge], [edge, -edge], [edge, edge], [-edge, edge]],
+    );
     let xml = format!(
         r#"<net version="0.27"><location netOffset="0,0" convBoundary="-200,-200,200,200"/>{edges}{program}{nodes}
-        <junction id="J" type="{kind}" incLanes="" intLanes="{}" shape="-{edge},-{edge} {edge},-{edge} {edge},{edge} -{edge},{edge}">{requests}</junction>{links}</net>"#,
+        <junction id="J" type="{kind}" incLanes="" intLanes="{}" shape="{outline}">{requests}</junction>{links}</net>"#,
         internals.join(" ")
     );
     parse_sumo_network_xml(&xml).unwrap()
@@ -294,26 +308,34 @@ struct Gates {
     zones: BTreeMap<String, (u32, bool)>,
 }
 
+/// 用例车型。车长取自 fixture，为 5 m。
+const VEHICLE: RigidTwoAxleGeometryInput = RigidTwoAxleGeometryInput {
+    wheelbase_m: 2.8,
+    track_width_m: 1.6,
+    reference_height_m: 0.5,
+    rear_overhang_m: 1.1,
+    width_m: 1.8,
+    bottom_height_m: -0.3,
+    top_height_m: 1.0,
+    max_steering_angle_rad: 0.54,
+    max_steering_rate_rad_s: 0.55,
+};
+
 fn convert_with(network: &SumoNetwork, gap: Option<GapAcceptance>) -> Result<Converted> {
+    convert_vehicle(network, gap, VEHICLE)
+}
+
+fn convert_vehicle(
+    network: &SumoNetwork,
+    gap: Option<GapAcceptance>,
+    vehicle: RigidTwoAxleGeometryInput,
+) -> Result<Converted> {
     let mut profiles = VehicleProfiles::explicit_xml(include_str!(
         "../../../../tests/fixtures/minimal/vtypes.add.xml"
     ))?
     .rows()[..1]
         .to_vec();
-    profiles[0].geometry = Some(
-        RigidTwoAxleGeometryInput {
-            wheelbase_m: 2.8,
-            track_width_m: 1.6,
-            reference_height_m: 0.5,
-            rear_overhang_m: 1.1,
-            width_m: 1.8,
-            bottom_height_m: -0.3,
-            top_height_m: 1.0,
-            max_steering_angle_rad: 0.54,
-            max_steering_rate_rad_s: 0.55,
-        }
-        .into(),
-    );
+    profiles[0].geometry = Some(vehicle.into());
     let options = TopologyConvertOptions {
         direction_profile: GeometryDirectionProfile::Compact5Deg,
         gap_acceptance: gap,
@@ -1183,6 +1205,97 @@ fn a_gate_is_inserted_into_a_long_first_chord() {
     let point = inserted.remove(1);
     assert_eq!(inserted, points(&waiting_before_a_crossing(5.0).1));
     assert_eq!([inserted[0][0], inserted[1][0]], [point[0]; 2]);
+}
+
+/// 左转的入口方向略微倾斜，路口离原点 8.2 km，这里的发布坐标约每 1 mm 一档。横穿的来车使门插在首弦
+/// 的 102 mm 处，插入的点因舍入偏离直弦，前一段的弦向随之略变。右侧相距 `gap` 米另有一条同向直行，
+/// 来源要求左转让它。车宽 2.474 m，后悬取得很短，转弯时车尾几乎不外摆。
+fn gate_inserted_beside_a_parallel_lane(gap: f64) -> Result<Converted> {
+    let far = HALF + ARM;
+    let along = |x: f64, y: f64| [x + 0.005 * (y + HALF), y];
+    let y = -HALF + 1.414;
+    let shaped = |id, entry, shape: [Point; 2]| Lane {
+        id,
+        entry,
+        shape: shape.to_vec(),
+    };
+    let lanes = [
+        shaped("Si", true, [along(0.0, -far), along(0.0, -HALF)]),
+        lane("Wo"),
+        shaped("Ri", true, [along(gap, -far), along(gap, -HALF)]),
+        shaped("Ro", false, [along(gap, HALF), along(gap, far)]),
+        shaped("Bi", true, [[-far, y], [-HALF, y]]),
+        shaped("Bo", false, [[HALF, y], [far, y]]),
+    ];
+    let turns = [
+        waiting("Si", "Wo", &[1, 2], &[]),
+        turn("Ri", "Ro", &[2]),
+        turn("Bi", "Bo", &[]),
+    ];
+    convert_vehicle(
+        &network_at([8_200.0, 0.0], &lanes, &turns, &[]),
+        Some(GapAcceptance::UrbanConservativeV1),
+        RigidTwoAxleGeometryInput {
+            width_m: 2.474,
+            rear_overhang_m: 0.3,
+            ..VEHICLE
+        },
+    )
+}
+
+#[test]
+fn a_removed_yield_is_proved_again_after_the_gate_is_inserted() {
+    // 插点之前双方刚好能证明不接触，插点之后不能。
+    let error = gate_inserted_beside_a_parallel_lane(2.574)
+        .err()
+        .expect("the separation is lost");
+    assert_eq!(
+        error.check_fault().map(|(fault, _)| fault),
+        Some(CheckFault::RemovedYieldContact),
+        "{error}"
+    );
+    assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
+    assert_eq!(error.rejection().1.len(), 2);
+
+    // 相距再远一些，插点之后仍不接触，移除有效。
+    let converted = gate_inserted_beside_a_parallel_lane(2.7).unwrap();
+    let removed = &converted.record("Si", "Wo")["removedSourceYields"];
+    assert_eq!(removed.as_array().unwrap().len(), 1);
+    assert_eq!(removed[0]["yieldTo"], converted.id("Ri", "Ro"));
+    let lengths = converted.revision.traffic().lane_lengths_millimetres();
+    let whole = |route: Vec<LaneEdgeOrdinal>| -> u32 {
+        route.iter().map(|edge| lengths[edge.index()]).sum()
+    };
+    assert_eq!(
+        removed[0]["separatedOverMm"],
+        serde_json::json!([
+            whole(converted.route("Si", "Wo")),
+            whole(converted.route("Ri", "Ro"))
+        ])
+    );
+}
+
+#[test]
+fn an_inserted_gate_is_part_of_the_reported_connector() {
+    let converted = gate_inserted_beside_a_parallel_lane(2.7).unwrap();
+    let record = converted.record("Si", "Wo");
+    // 门到最早接触留出 5 mm 后，恰好等于最短弦长。
+    assert_eq!(record["interiorGate"]["distanceMm"], 102);
+    let poses = converted.revision.spatial().unwrap().lane_pose().unwrap();
+    let points: Vec<_> = converted.route("Si", "Wo")[1..3]
+        .iter()
+        .map(|&edge| poses.lane_geometry(edge).unwrap().points())
+        .collect();
+    let mut joined: Vec<_> = points[0]
+        .iter()
+        .chain(&points[1][1..])
+        .map(|p| [f64::from(p.x), f64::from(p.z)])
+        .collect();
+    let reported = record["publishedLengthM"].as_f64().unwrap();
+    assert!((reported - length(&joined)).abs() < 1.0e-9, "{reported}");
+    // 插入的点不在原来的直弦上，去掉它以后长度不同。
+    joined.remove(1);
+    assert!(reported - length(&joined) > 1.0e-7, "{reported}");
 }
 
 /// 左转停在内部机动门前等来车驶离，随后各车都走完。
