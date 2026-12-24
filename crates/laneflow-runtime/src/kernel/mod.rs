@@ -88,6 +88,11 @@ mod lf_synth_contract;
 #[path = "tests/motion_backend_equivalence.rs"]
 mod motion_backend_equivalence;
 
+/// #1855 接近更低限速的制动档位与路径一致性。
+#[cfg(test)]
+#[path = "tests/speed_drop_approach.rs"]
+mod speed_drop_approach;
+
 /// #972 证据构建的调度统计与资源账；普通构建不编译。
 #[cfg(feature = "execution-evidence")]
 pub(crate) mod execution_evidence;

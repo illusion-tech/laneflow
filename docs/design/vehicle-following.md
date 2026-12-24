@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-vehicle-following"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-12-24"
 summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1490", "https://github.com/illusion-tech/laneflow/issues/1526"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1490", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1855"]
 related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "architecture", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-route-system", "design-traffic-runtime-integer-geometry", "roadmap"]
 +++
 
@@ -364,7 +364,7 @@ Waiting/Conflict 停止、已知持续阻塞、横移保护、停车入口与有
 级联；紧急减速下界在共同候选形成时施加。「尚未申请」的资源本身不构成停止
 目标；提前发现阻塞不等于提前申请或持有资源。求解器可行域（含本拍减速上界
 与拍内停稳实际减速度定义域）与求根稳定性的行为要求由 integer-geometry 合同
-规定，修正波及 §8.1 降限速与摆放预览共用的求解函数。
+规定，摆放预览共用同一求解函数。
 
 #196 起，上述停止目标在最终整数提交上另受停车可行性保持约束
 （`traffic-runtime-integer-geometry.md` §5.1）：拍初可停的车辆保持所在档位的
@@ -395,14 +395,9 @@ follower，并复用本设计的 follower-owned minimum-gap tolerance；candidat
 - `LaneEdge` 的 speed limit 是 immutable 基础道路事实；`effective_speed_ceiling = base_speed_limit`。
 - 当前 edge 先令 IIDM free-flow target 为 `min(profile.desiredSpeed, effective_speed_ceiling)`；candidate speed 若仍会因离散 tick 越限，则先收紧 speed 并重新计算 ballistic motion，成功 step 后不得高于 committed current edge limit。
 - route 注册时按 occurrence 预计算全部相邻降限速 transition；hot path 只遍历当前 occurrence 之后、comfortable braking horizon 内的 compact metadata，不查 external ID、不构造临时集合。
-- 对距离 `d`、目标限速 `L` 与舒适减速度 `b`，next speed `u` 必须满足：
-
-```text
-0.5 * (v + u) * dt + max(0, u^2 - L^2) / (2*b) <= d
-```
-
+- 降限速边界是目标速度为该边限速的空间目标。拍初能以舒适减速度在边界前降到限速的车辆保持舒适可行，仅能以紧急减速度降到的保持紧急可行；越过边界的一拍，已提交速度不高于目标限速。判据、终速选取与余数处理见 `traffic-runtime-integer-geometry.md` §5.2。
 - 所有 horizon 内的降限速边界都参与归约；更远但更陡的降速可以比最近边界更严格。升限速边界不提前加速，只有车辆以合规速度进入更高限速 edge 后，下一 tick 才恢复 IIDM 加速。
-- crossing guard 以同一常加速度轨迹计算边界瞬间速度；正常可行时允许同 tick 连续跨 edge。舒适制动不足时可使用 profile emergency envelope；若 emergency envelope 仍会超限 crossing，则把 travel 投影到首个违规边界、令 final speed 不超过目标限速。
+- 正常可行时允许同 tick 连续跨 edge。紧急减速度也不足以在边界前降到限速时，车辆在到达边界前按紧急减速度制动，只在会到达边界的一拍把终速收到不超过目标限速。
 - `spawn_vehicle` 与原子替换的 initial speed 超过当前 edge base speed limit 时原子拒绝。
 - 道路限速、SignalStop、ParkingStop、RouteEnd 与 leader/no-overlap 继续选择共同可行的更小 motion；限速不建立第二套车辆控制器，不能以 `desiredSpeed` 或最后一步 clamp 代替；Adapter 不做 clamp。
 
@@ -724,7 +719,7 @@ Private：
   性质测试覆盖 `carry_um` 累积、1 mm 归零边界、mm/s 向零取整与最小合法减速度；起始
   不可行（如 cut-in）时投影生效并归因；IIDM 的 `delta_v` 项与 `hard_horizon` 的 `s0`
   项各有反例覆盖。
-- 当前 edge ceiling、60→40 advance braking、40→60 不提前加速、连续多个降限、repeated edge、hard projection attribution 与 over-limit spawn 原子失败。
+- 当前 edge ceiling、60→40 advance braking、40→60 不提前加速、连续多个降限、repeated edge、hard projection attribution 与 over-limit spawn 原子失败；接近降限速边界时逐拍保持所在制动档位，单拍降幅不超过该档减速上界，越过边界时不高于目标限速，标量与列式结果一致。
 - 停止目标级联三域、实际加速度选择与三元组一致（含 raw 提案低于紧急下界而
   安全域非空、拍内停稳实际减速度越界两类反例）；制动前视窗毫米外取整；六源
   各自与混合目标；空闲绿灯入口无已知阻塞不出现非预期制动、入口在进窗前已

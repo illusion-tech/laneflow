@@ -1,4 +1,4 @@
-//! 停车可行性保持（整数几何 §5.1，#196）。
+//! 停车与限速目标的可行性保持（整数几何 §5.1、§5.2，#196、#1855）。
 //!
 //! 只做整数与精确有理运算：档位减速度是受检 `f32`，按其精确二进制值
 //! `m·2^k` 参与运算，不经过 `f32` / `f64` 舍入后的商。标量与向量后端、
@@ -24,12 +24,26 @@ pub struct HoldState {
     pub emergency_decel: f32,
     /// 步长（ms）；合法步长为 `4..=1000`。
     pub delta_ms: u32,
+    /// 限速归约累积的提交约束。
+    pub limit: LimitHold,
+}
+
+/// 限速目标对本拍提交的约束，由 [`reduce_for_limit`](crate::reduce_for_limit) 给出。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LimitHold {
+    /// 没有须保持的限速目标。
+    #[default]
+    None,
+    /// 行程增量不超过所选终速的整数梯形行程。
+    Held,
+    /// 同 [`Self::Held`]，且处于差带入口，本拍有效余数为零。
+    HeldClearsCarry,
 }
 
 /// 所选候选的类别，供诊断区分。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HoldKind {
-    /// 常规候选通过提交判据（可能清除了差带余数）。
+    /// 常规候选通过提交判据（可能清除了差带余数，或按限速目标收紧了行程）。
     Regular,
     /// 梯形收紧候选。
     Trapezoid,
@@ -39,7 +53,8 @@ pub enum HoldKind {
     Static,
 }
 
-/// §5.1 改写后的提交；`None` 表示不负保持义务，或常规候选原样通过、未清除余数且未到位。
+/// §5.1、§5.2 改写后的提交；没有改写时以 `None` 表示：不负保持义务，或常规候选原样通过、
+/// 未清除余数且未到位。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HoldCommit {
     /// 本拍有效余数 `C_eff`。
@@ -130,6 +145,11 @@ pub fn braking_distance_to_speed_um(from_mm_s: u32, limit_mm_s: u32, decel: f32)
     }
 }
 
+/// 匀变速一拍的整数梯形行程 `⌊(V + q)·Δt / 2⌋`（µm，`mm/s · ms = µm`）。
+pub(crate) fn trapezoid_um(from_mm_s: u32, to_mm_s: u32, delta_ms: u32) -> u64 {
+    (u64::from(from_mm_s) + u64::from(to_mm_s)) * u64::from(delta_ms) / 2
+}
+
 /// `b·Δt`（mm/s，`m/s² · ms = mm/s`）的精确上取整与 `V ≤ b·Δt` 判定。
 struct DecelStep {
     /// `⌈b·Δt⌉`
@@ -210,7 +230,7 @@ fn clearly_clear(
     bound.is_finite() && distance_um as f64 > bound
 }
 
-/// 整数几何 §5.1：按拍初状态取保持档位、清除差带余数，核验常规候选；
+/// 整数几何 §5.1、§5.2：按拍初状态取保持档位、清除差带余数，核验常规候选；
 /// 未通过时在收紧候选中取终速最高、同速行程最大者。
 ///
 /// `targets` 为到各停止目标的路线距离（mm），[`NO_HOLD_TARGET`] 表示没有；
@@ -261,10 +281,23 @@ fn hold_with_distances(
         return None;
     }
     let speed = state.speed_mm_s;
+    // 限速目标的档位与终速已在求解阶段确定，终速再降低时其判据仍成立。这里只把
+    // 行程收紧到所选终速的整数梯形行程，并清除差带余数。
+    let proposed_travel_um = regular_travel_um;
+    let (mut carry, regular_travel_um) = match state.limit {
+        LimitHold::None => (state.carry_um, proposed_travel_um),
+        held => (
+            if held == LimitHold::HeldClearsCarry {
+                0
+            } else {
+                state.carry_um
+            },
+            proposed_travel_um.min(trapezoid_um(speed, regular_speed_mm_s, state.delta_ms)),
+        ),
+    };
     // 精确停车距离延迟到出现未被快速放行的目标时才求值。
     let mut stops: Option<(u64, u64)> = None;
     let mut obligations = [None; HOLD_TARGETS + 1];
-    let mut carry = state.carry_um;
     let mut strict = state.comfort_decel;
     for (slot, &distance_um) in obligations.iter_mut().zip(targets.iter()) {
         if distance_um == u64::MAX
@@ -321,8 +354,18 @@ fn hold_with_distances(
         });
         strict = strict.max(state.emergency_decel);
     }
+    let regular = |carry_um: u16, arrives: bool| {
+        (arrives || carry_um != state.carry_um || regular_travel_um != proposed_travel_um)
+            .then_some(HoldCommit {
+                carry_um,
+                speed_mm_s: regular_speed_mm_s,
+                travel_um: regular_travel_um,
+                arrives,
+                kind: HoldKind::Regular,
+            })
+    };
     if obligations.iter().all(Option::is_none) {
-        return None;
+        return regular(carry, false);
     }
     let budget = |obligation: &Obligation| obligation.distance_um - u64::from(carry);
     let arrives_at_stop = |travel_um| {
@@ -342,13 +385,7 @@ fn hold_with_distances(
         // 常规候选本身零速恰好到达负保持义务的目标时，数值无需改写，
         // 但到位必须交给完成阶段，使到位零速优先于耗尽速度上限。
         let arrives = regular_speed_mm_s == 0 && arrives_at_stop(regular_travel_um);
-        return (arrives || carry != state.carry_um).then_some(HoldCommit {
-            carry_um: carry,
-            speed_mm_s: regular_speed_mm_s,
-            travel_um: regular_travel_um,
-            arrives,
-            kind: HoldKind::Regular,
-        });
+        return regular(carry, arrives);
     }
     let nearest = obligations
         .iter()
@@ -357,7 +394,7 @@ fn hold_with_distances(
         .min()
         .expect("at least one obligation");
     let delta = u64::from(state.delta_ms);
-    let trapezoid = |speed_mm_s: u32| (u64::from(speed) + u64::from(speed_mm_s)) * delta / 2;
+    let trapezoid = |speed_mm_s: u32| trapezoid_um(speed, speed_mm_s, state.delta_ms);
     let step = decel_step(strict, state.delta_ms)?;
     let upper = regular_speed_mm_s;
     let covers = step.covers(speed);
@@ -430,6 +467,7 @@ mod tests {
             comfort_decel: comfort,
             emergency_decel: emergency,
             delta_ms,
+            limit: LimitHold::None,
         }
     }
 
