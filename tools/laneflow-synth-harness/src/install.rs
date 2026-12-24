@@ -36,6 +36,9 @@ pub(crate) struct Sample {
     /// 诊断按安装 profile 判超（W 族 6、L 族 9，#1243 T5）——不按场景族
     /// 硬编码第二套阈值，合法紧急制动不误计 `above_profile`。
     pub emergency_decel_mm_s2: u64,
+    /// 车型舒适减速度（毫米/秒²）：同一共享 profile 视图派生，用于重算差带余数清除
+    /// 的保持档位（#1869）。
+    pub comfort_decel_mm_s2: u64,
     pub cursor: u64,
     pub trace_bytes: Vec<u8>,
     /// 共享验证会话（W1/W2 正式 run 接线；`None` 为 L 族专项或测试直装，
@@ -45,12 +48,19 @@ pub(crate) struct Sample {
     pub input_identity: String,
 }
 
-/// 由共享路网 profile 视图派生运动学判据上界（#1243 T5）：车型 ordinal、
-/// 最大加速度与紧急减速（毫米/秒²）。安装与恢复两侧共用同一事实源。
+/// 共享路网 profile 视图派生的运动学判据：加减速度以毫米/秒² 计。
+pub(crate) struct ProfileLimits {
+    pub profile: VehicleProfileOrdinal,
+    pub max_accel_mm_s2: u32,
+    pub comfort_decel_mm_s2: u64,
+    pub emergency_decel_mm_s2: u64,
+}
+
+/// 由共享路网 profile 视图派生运动学判据（#1243 T5）。安装与恢复两侧共用同一事实源。
 pub(crate) fn profile_limits(
     revision: &SharedNetworkRevision,
     state: &InitialState,
-) -> Result<(VehicleProfileOrdinal, u32, u64), Error> {
+) -> Result<ProfileLimits, Error> {
     let profile = revision
         .identity()
         .ordinal(
@@ -66,10 +76,13 @@ pub(crate) fn profile_limits(
         .vehicle_profile(profile)
         .ok_or_else(|| failure("profile view", "missing"))?;
     let max_accel_mm_s2 = (f64::from(view.max_accel()) * 1_000.0).round().max(0.0) as u32;
-    let emergency_decel_mm_s2 = (f64::from(view.emergency_decel()) * 1_000.0)
-        .round()
-        .max(0.0) as u64;
-    Ok((profile, max_accel_mm_s2, emergency_decel_mm_s2))
+    let decel_mm_s2 = |value: f32| (f64::from(value) * 1_000.0).round().max(0.0) as u64;
+    Ok(ProfileLimits {
+        profile,
+        max_accel_mm_s2,
+        comfort_decel_mm_s2: decel_mm_s2(view.comfort_decel()),
+        emergency_decel_mm_s2: decel_mm_s2(view.emergency_decel()),
+    })
 }
 
 /// W 参考域校验（lf-synth-execution-2 §1）：独立信号许可参考判定的适用
@@ -77,7 +90,8 @@ pub(crate) fn profile_limits(
 /// 边长 5 130 m、每条信号路线唯一 Gate（安装循环已钉住）、门政策在全部
 /// 参与者类别下解析为 `ProtectedGroup` 且无独立禁止、受检 profile 的紧急
 /// 减速度原始值恰为 6.0 m/s²（派生整数 6 000）。四舍五入结果等于 6000
-/// 不等于原始值精确——两者同时核对。换道族无信号门，不适用本判定。
+/// 不等于原始值精确——两者同时核对。差带余数清除的重算另要求舒适减速度
+/// 原始值恰为 2.0 m/s²（#1869）。换道族无信号门，不适用本判定。
 /// 生成器演进后条件不再成立时在此失败，参考判定不得静默套用旧假设。
 pub(crate) fn validate_w_signal_reference_domain(
     revision: &SharedNetworkRevision,
@@ -105,6 +119,9 @@ pub(crate) fn validate_w_signal_reference_domain(
         profile_view.emergency_decel() == 6.0 && emergency_decel_mm_s2 == 6_000,
         || "参考许可要求受检 profile 紧急减速度恰为 6.0 m/s²（6000）".into(),
     )?;
+    crate::require(profile_view.comfort_decel() == 2.0, || {
+        "差带余数重算要求受检 profile 舒适减速度恰为 2.0 m/s²".into()
+    })?;
     let policy = identity
         .ordinal(
             state
@@ -212,7 +229,12 @@ impl Sample {
         .map_err(|e| failure("shared revision", e))?;
         let state: InitialState = serde_json::from_slice(&bundle.files()["state.json"])?;
         let identity = revision.identity();
-        let (profile, max_accel_mm_s2, emergency_decel_mm_s2) = profile_limits(&revision, &state)?;
+        let ProfileLimits {
+            profile,
+            max_accel_mm_s2,
+            comfort_decel_mm_s2,
+            emergency_decel_mm_s2,
+        } = profile_limits(&revision, &state)?;
         let origin = *revision.canonical_origin();
         let source = PublishedLfcaReference::new(
             "fixture://lf-synth-harness",
@@ -375,6 +397,7 @@ impl Sample {
             deceleration: crate::decel::Counters::default(),
             max_accel_mm_s2,
             emergency_decel_mm_s2,
+            comfort_decel_mm_s2,
             cursor,
             session: None,
             input_identity: String::new(),

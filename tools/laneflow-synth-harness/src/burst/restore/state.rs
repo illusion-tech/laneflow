@@ -408,8 +408,12 @@ pub(super) fn restore(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let bindings = handles.iter().map(|&h| world.parking_binding(h)).collect();
-    let (_profile, max_accel_mm_s2, emergency_decel_mm_s2) =
-        crate::install::profile_limits(&revision, &state)?;
+    let crate::install::ProfileLimits {
+        max_accel_mm_s2,
+        comfort_decel_mm_s2,
+        emergency_decel_mm_s2,
+        ..
+    } = crate::install::profile_limits(&revision, &state)?;
     // 恢复侧同样校验参考判定适用条件（与安装同式），不得静默套用旧假设。
     crate::install::validate_w_signal_reference_domain(
         &revision,
@@ -488,6 +492,7 @@ pub(super) fn restore(
         deceleration: host.deceleration,
         max_accel_mm_s2,
         emergency_decel_mm_s2,
+        comfort_decel_mm_s2,
         trace_bytes: Vec::new(),
     };
     require(

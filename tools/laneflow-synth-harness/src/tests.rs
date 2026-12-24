@@ -196,13 +196,18 @@ fn w_corridor_binding_rejects_non_grid_or_shared_edges() {
 
 #[test]
 fn motion_guard_rejects_backwards_overspeed_and_impossible_acceleration() {
-    assert!(motion_valid(1_000, 1_176, 10, 11, 1_400, 16));
-    assert!(!motion_valid(1_000, 999, 10, 10, 1_400, 16));
-    assert!(!motion_valid(0, 222_402, 13_900, 13_900, 1_400, 16));
-    assert!(!motion_valid(0, 0, 13_900, 13_901, 1_400, 16));
-    assert!(!motion_valid(0, 0, 0, 100, 1_400, 16));
+    assert!(motion_valid(1_000, 1_176, 10, 11, 1_400, 16, || false));
+    assert!(!motion_valid(1_000, 999, 10, 10, 1_400, 16, || false));
+    // 差带余数清除成立时，微米位置可以减小；其余条件不放宽。
+    assert!(motion_valid(1_000, 999, 10, 10, 1_400, 16, || true));
+    assert!(!motion_valid(1_000, 999, 10, 100, 1_400, 16, || true));
+    assert!(!motion_valid(0, 222_402, 13_900, 13_900, 1_400, 16, || {
+        false
+    }));
+    assert!(!motion_valid(0, 0, 13_900, 13_901, 1_400, 16, || false));
+    assert!(!motion_valid(0, 0, 0, 100, 1_400, 16, || false));
     // #1159：整数硬停止投影清速度；emergency_decel 不是已提交速度差的绝对上限。
-    assert!(motion_valid(0, 0, 1_000, 0, 1_400, 16));
+    assert!(motion_valid(0, 0, 1_000, 0, 1_400, 16, || false));
 }
 
 #[test]
