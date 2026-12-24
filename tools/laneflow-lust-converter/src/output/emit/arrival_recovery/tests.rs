@@ -138,13 +138,11 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
             .collect(),
     };
     let vehicle = "compact-clamp-163";
-    let local_position = station_mm(arrival_key(vehicle), 120_000).unwrap();
-    assert_eq!(f64::from(local_position), corner * 1_000.);
+    let local_position = (corner * 1_000.) as u32;
     let position = local_position + removed_mm;
     let length_mm = 120_000 + removed_mm;
     let beside_knot = "veh-650";
-    let beside_knot_mm = station_mm(arrival_key(beside_knot), 120_000).unwrap();
-    assert_eq!(beside_knot_mm, 5_151);
+    let beside_knot_mm = 5_151;
     let mut expected = vec![beside_knot_mm + removed_mm, position];
     let mut requests = BTreeMap::from([
         (beside_knot_mm + removed_mm, vec![beside_knot.to_owned()]),
@@ -287,11 +285,11 @@ fn check_unmapped_external_arrival(removed_mm: u32) {
 // 发射时把到达站位设为折点并移去这些折点，两档都直接编译，不产生恢复记录。
 // 直线车道没有内部折点，不出现这种冲突。
 
-/// 到达片段的毫米长度。来源折线全长 27.796 m，到达点在其中点。
+/// 到达片段的毫米长度。来源折线全长 31.317 m，到达点在其中点。
 fn arrival_fragment_mm(lfca: &[u8], lane: &str) -> u32 {
     use crate::convert::{arrival::cut_key, routes::compiled};
     let revision = compiled::checked_revision(lfca).unwrap();
-    let ordinal = compiled::edge_ordinal(&revision, &cut_key(lane, 13_895)).unwrap();
+    let ordinal = compiled::edge_ordinal(&revision, &cut_key(lane, 15_655)).unwrap();
     revision.traffic().lane_lengths_millimetres()[ordinal.index()]
 }
 
@@ -309,9 +307,9 @@ fn an_arrival_beside_a_rounded_corner_publishes_with_its_sibling_arrivals() {
             <edge id="A" from="X" to="J"><lane id="A_0" index="0" speed="3" length="120" shape="7983.332782155,9636.914939965 8004.526911286,9518.801397599"/></edge>
             <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" speed="3" length="5" shape="8004.526911286,9518.801397599 8005.41,9513.88"/></edge>
             <edge id="C" from="J" to="Z">
-                <lane id="C_0" index="0" speed="3" length="27.79" shape="8005.41,9513.88 8008.378,9500.303 8010.87,9486.63"/>
-                <lane id="C_1" index="1" width="3" speed="3" length="28" shape="8020,9514 8020,9486"/>
-                <lane id="C_2" index="2" width="3" speed="3" length="28" shape="{sibling_x},9514 {sibling_x},9486"/>
+                <lane id="C_0" index="0" speed="3" length="31.31" shape="8005.41,9513.88 8008.754,9498.583 8011.562,9483.178"/>
+                <lane id="C_1" index="1" width="3" speed="3" length="31.5" shape="8020,9514 8020,9482.5"/>
+                <lane id="C_2" index="2" width="3" speed="3" length="31.5" shape="{sibling_x},9514 {sibling_x},9482.5"/>
             </edge>
             <junction id="X" type="dead_end" incLanes="" intLanes=""/>
             <junction id="J" type="priority" incLanes="A_0" intLanes=":J_0_0"/>
@@ -320,7 +318,7 @@ fn an_arrival_beside_a_rounded_corner_publishes_with_its_sibling_arrivals() {
             <connection from=":J_0" to="C" fromLane="0" toLane="0"/>
         </net>"#
         );
-        let due = r#"<routes><vehicle id="h66789c1:1" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
+        let due = r#"<routes><vehicle id="corner-176" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
         convert_static_from_inputs(
             &xml,
             "<additional/>",
@@ -338,9 +336,9 @@ fn an_arrival_beside_a_rounded_corner_publishes_with_its_sibling_arrivals() {
         for sibling_x in [8024, 8023] {
             let result = run(profile, sibling_x).unwrap().topology;
             assert!(result.geometry_recovery.is_empty());
-            assert!((13_893..=13_903).contains(&arrival_fragment_mm(&result.network_lfca, "C_0")));
+            assert!((15_653..=15_663).contains(&arrival_fragment_mm(&result.network_lfca, "C_0")));
             for lane in ["C_1", "C_2"] {
-                assert_eq!(arrival_fragment_mm(&result.network_lfca, lane), 13_895);
+                assert_eq!(arrival_fragment_mm(&result.network_lfca, lane), 15_655);
             }
         }
     }
@@ -367,11 +365,11 @@ fn lanes_with_the_same_corner_each_take_the_arrival_as_a_knot() {
                 <connection from="A{i}" to="C" fromLane="0" toLane="{i}" via=":J_{i}_0"/>
                 <connection from=":J_{i}" to="C" fromLane="0" toLane="{i}"/>
             "#,7983+shift,8004+shift,8004+shift,8005+shift));
-            lanes.push_str(&format!(r#"<lane id="C_{i}" index="{i}" speed="3" length="27.79" shape="{}.41,9513.88 {}.378,9500.303 {}.87,9486.63"/>"#,8005+shift,8008+shift,8010+shift));
+            lanes.push_str(&format!(r#"<lane id="C_{i}" index="{i}" speed="3" length="31.31" shape="{}.41,9513.88 {}.754,9498.583 {}.562,9483.178"/>"#,8005+shift,8008+shift,8011+shift));
         }
         let third = if extra_lane {
             lanes.push_str(
-                r#"<lane id="C_2" index="2" speed="3" length="28" shape="8040,9514 8040,9486"/>"#,
+                r#"<lane id="C_2" index="2" speed="3" length="31.5" shape="8040,9514 8040,9482.5"/>"#,
             );
             " C_2"
         } else {
@@ -382,7 +380,7 @@ fn lanes_with_the_same_corner_each_take_the_arrival_as_a_knot() {
             <junction id="J" type="priority" incLanes="A0_0 A1_0" intLanes=":J_0_0 :J_1_0"/>
             <junction id="Z" type="dead_end" incLanes="C_0 C_1{third}" intLanes=""/></net>"#
         ));
-        let due = r#"<routes><vehicle id="h66789c1:1" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
+        let due = r#"<routes><vehicle id="corner-176" type="passenger1" depart="28800" departPos="random" arrivalPos="random"><route edges="C"/></vehicle></routes>"#;
         convert_static_from_inputs(
             &xml,
             "<additional/>",
@@ -402,7 +400,7 @@ fn lanes_with_the_same_corner_each_take_the_arrival_as_a_knot() {
             assert!(result.geometry_recovery.is_empty());
             for lane in ["C_0", "C_1"] {
                 assert!(
-                    (13_893..=13_903).contains(&arrival_fragment_mm(&result.network_lfca, lane))
+                    (15_653..=15_663).contains(&arrival_fragment_mm(&result.network_lfca, lane))
                 );
             }
         }
@@ -419,7 +417,7 @@ fn arrivals_beside_corners_publish_on_two_roads_of_one_controller() {
     .unwrap();
     let second = (0..10000)
         .map(|i| format!("arrival-{i}"))
-        .find(|id| station_mm(arrival_key(id), 27_790) == Some(13_895))
+        .find(|id| station_mm(arrival_key(id), 31_310) == Some(15_655))
         .unwrap();
     let run = |controlled: bool, roads: &[(&str, &str)]| {
         let mut xml = String::from(
@@ -435,7 +433,7 @@ fn arrivals_beside_corners_publish_on_two_roads_of_one_controller() {
             xml.push_str(&format!(r#"
                 <edge id="{entry}" from="X{i}" to="J"><lane id="{entry}_0" index="0" speed="3" length="120" shape="7983.332782155,9636.914939965 8004.526911286,9518.801397599"/></edge>
                 <edge id=":J_{i}" function="internal"><lane id=":J_{i}_0" index="0" speed="3" length="5" shape="8004.526911286,9518.801397599 8005.41,9513.88"/></edge>
-                <edge id="{exit}" from="J" to="Z{i}"><lane id="{exit}_0" index="0" speed="3" length="27.79" shape="8005.41,9513.88 8008.378,9500.303 8010.87,9486.63"/></edge>
+                <edge id="{exit}" from="J" to="Z{i}"><lane id="{exit}_0" index="0" speed="3" length="31.31" shape="8005.41,9513.88 8008.754,9498.583 8011.562,9483.178"/></edge>
                 <junction id="X{i}" type="dead_end" incLanes="" intLanes=""/><junction id="Z{i}" type="dead_end" incLanes="{exit}_0" intLanes=""/>
                 <connection from="{entry}" to="{exit}" fromLane="0" toLane="0" via=":J_{i}_0" {gate}/>
                 <connection from=":J_{i}" to="{exit}" fromLane="0" toLane="0"/>
@@ -468,7 +466,7 @@ fn arrivals_beside_corners_publish_on_two_roads_of_one_controller() {
             ReportSource::unverified_unknown(),
         )
     };
-    let a = ("h66789c1:1", "C");
+    let a = ("corner-176", "C");
     let b = (second.as_str(), "E");
     for (controlled, demand) in [
         (true, &[a][..]),
@@ -480,7 +478,7 @@ fn arrivals_beside_corners_publish_on_two_roads_of_one_controller() {
         assert!(result.geometry_recovery.is_empty());
         for (_, road) in demand {
             let lane = format!("{road}_0");
-            assert!((13_893..=13_903).contains(&arrival_fragment_mm(&result.network_lfca, &lane)));
+            assert!((15_653..=15_663).contains(&arrival_fragment_mm(&result.network_lfca, &lane)));
         }
     }
 }

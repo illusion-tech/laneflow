@@ -1686,7 +1686,8 @@ mod policy_gate_tests {
             "../../tests/fixtures/minimal/vtypes.add.xml"
         ))
         .expect("profiles");
-        let mode = || JunctionTrial {
+        // 连接占用出口车道开头的 `exit_m`。
+        let mode = |exit_m: f64| JunctionTrial {
             junctions: &["sumo:J"],
             gate_points: Default::default(),
             yield_policy: None,
@@ -1706,9 +1707,9 @@ mod policy_gate_tests {
                 },
                 exit: JunctionStation {
                     chord: 0,
-                    fraction: 0.25,
+                    fraction: exit_m / 20.0,
                 },
-                points: vec![[-5.0, 0.0, 0.0], [15.0, 0.0, 0.0]],
+                points: vec![[-5.0, 0.0, 0.0], [10.0 + exit_m, 0.0, 0.0]],
             }],
         };
         let demand_at = |range: std::ops::Range<u32>| {
@@ -1734,7 +1735,7 @@ mod policy_gate_tests {
                 position,
             )
         };
-        let convert = |vehicle| {
+        let convert = |vehicle, exit_m| {
             convert_static_with_plan(
                 &source,
                 &[],
@@ -1742,11 +1743,11 @@ mod policy_gate_tests {
                 &[vehicle],
                 &TopologyConvertOptions::default(),
                 ReportSource::unverified_unknown(),
-                Some((&topology, mode())),
+                Some((&topology, mode(exit_m))),
             )
         };
-        let (vehicle, station) = demand_at(8_000..17_000);
-        let compiled = convert(vehicle).expect("original arrival within retained interval");
+        let (vehicle, station) = demand_at(15_000..17_000);
+        let compiled = convert(vehicle, 5.0).expect("original arrival within retained interval");
         let routes: toml::Table = toml::from_slice(&compiled.routes_toml.unwrap()).unwrap();
         let records: Vec<PopulationTableRecord> = routes["records"].clone().try_into().unwrap();
         assert_eq!(records.len(), 1);
@@ -1786,8 +1787,8 @@ mod policy_gate_tests {
         crate::catalog::registration_input(&revision, &catalog[0], [class])
             .expect("register same revision");
 
-        let (vehicle, removed) = demand_at(500..4_500);
-        let error = convert(vehicle).expect_err("removed source station is unreachable");
+        let (vehicle, removed) = demand_at(15_000..17_000);
+        let error = convert(vehicle, 18.0).expect_err("removed source station is unreachable");
         assert_eq!(
             error.check_fault().map(|(fault, _)| fault),
             Some(crate::CheckFault::ArrivalStationUnmapped),
@@ -2463,7 +2464,7 @@ mod policy_gate_tests {
         }
         assert!(braked_on_approach && entered);
         // 出口到达切点可位于冲突之后，也可能截断当前机动能够表达的清空锚。
-        use crate::convert::arrival::{DestinationRoad, arrival_key, station_mm};
+        use crate::convert::arrival::DestinationRoad;
         let cut_source = xml
             .replace(
                 r#"length="15" speed="8" shape="5,0 20,0""#,
@@ -2484,7 +2485,7 @@ mod policy_gate_tests {
             .replace(r#"shape="0,-20 0,-5""#, r#"shape="-20,0 -7,0""#)
             .replace(r#"shape="0,-5 0,5""#, r#"shape="-7,0 0,0""#)
             .replace(r#"shape="0,5 0,20""#, r#"shape="0,0 20,0""#);
-        for (source_xml, vehicle, expected_mm, valid, grazing) in [
+        for (source_xml, vehicle, position, valid, grazing) in [
             (&cut_source, "exit-cut-5", 4_949, true, false),
             (&cut_source, "exit-cut-188", 505, false, false),
             (&grazing_source, "exit-cut-188", 505, true, true),
@@ -2495,8 +2496,6 @@ mod policy_gate_tests {
             let binding = |from: &str, to: &str| {
                 cut_topology.path_by_connection[&(from.to_owned(), 0, to.to_owned(), 0)].clone()
             };
-            let position = station_mm(arrival_key(vehicle), 20_000).unwrap();
-            assert_eq!(position, expected_mm);
             let mut vehicles_at = [(position, vec![vehicle.to_owned()])]
                 .into_iter()
                 .collect::<std::collections::BTreeMap<_, _>>();

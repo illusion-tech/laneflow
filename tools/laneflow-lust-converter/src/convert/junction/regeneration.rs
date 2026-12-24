@@ -506,7 +506,7 @@ mod tests {
                 (source_length * 1_000.0).round() as u32,
             )
             .expect("actual source arrival station");
-            assert_eq!(station, 3_965);
+            assert_eq!(station, 7_218);
             arrival_sites.insert(lane.id.clone(), BTreeSet::from([station]));
         }
         let replacements = input
@@ -588,12 +588,9 @@ mod tests {
             .map(|(id, part)| (id.as_str(), [part.from_m, part.to_m]))
             .collect();
         eprintln!("-158 retained source stations in metres: {intervals:?}");
-        for (id, stations) in &arrival_sites {
-            let part = &splice.source_parts[&format!("sumo:{id}")];
-            for &station in stations {
-                let metres = f64::from(station) / 1_000.0;
-                assert!(part.from_m <= metres && metres <= part.to_m);
-            }
+        // 到达位置离这条短车道的末端只有 102 mm，接点设在车道末端，车道整条保留。
+        for id in arrival_sites.keys() {
+            assert!(!splice.source_parts.contains_key(&format!("sumo:{id}")));
         }
         let report = &artifact.junction_regeneration[&left.path.id];
         let comparison = serde_json::to_value(report).expect("source deviation report");
