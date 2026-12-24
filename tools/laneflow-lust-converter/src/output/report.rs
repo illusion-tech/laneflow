@@ -56,6 +56,9 @@ pub(crate) struct RegeneratedManeuver {
     /// 而这里省略，只表示取样没有采到越出，不表示没有越出。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) nominal_width_excursion: Option<Excursion>,
+    /// 为避开停止线之前的接触，入口车道的停止线从照常选取的位置后移的距离。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) stop_line_setback_mm: Option<u32>,
     /// 在路口内等候让行的机动所设的内部机动门。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) interior_gate: Option<InteriorGate>,
@@ -68,6 +71,12 @@ pub(crate) struct RegeneratedManeuver {
     /// 来源为保护绿、因所让的机动仍可能驶入或通过而编为许可的相位。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) yielding_greens: Vec<YieldingGreenPhase>,
+}
+
+impl RegeneratedManeuver {
+    pub(crate) fn stop_line_setback_mm(&self) -> Option<u32> {
+        self.stop_line_setback_mm
+    }
 }
 
 /// 一道内部机动门的位置。

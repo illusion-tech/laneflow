@@ -47,7 +47,7 @@ pub(super) struct PassageGeometry<'a, 'geometry> {
 }
 
 impl<'a, 'geometry> PassagePath<'a, 'geometry> {
-    fn geometry(&self) -> PassageGeometry<'a, 'geometry> {
+    pub(super) fn geometry(&self) -> PassageGeometry<'a, 'geometry> {
         PassageGeometry {
             id: self.id,
             edges: self.edges,
@@ -159,6 +159,61 @@ pub(super) fn plan_staged_conflict<'a>(
     }
     prove_contact(yielding.geometry(), priority.geometry(), remaining)?
         .certify([&yielding, &priority], next_gate_boundaries)
+}
+
+/// 查找停止线后移距离的步长。接触一直延续到停止线时，按它逐步越过这一段。
+const SETBACK_STEP_MM: u64 = 50;
+
+/// 最早可能的接触离停止线不超过这一距离时，按接触一直延续到停止线处理：扫掠只到停止线为止，
+/// 站位向外取整。
+const CLIPPED_CONTACT_MM: u64 = 5;
+
+/// 停止线设在入口车道末端的各侧须后移多少，才能使门早于最早可能的接触。`at_entry` 表示该侧的门
+/// 就在停止线处。后移以后，停止线与原入口车道末端之间也算在路口内，这一段上的接触一并计入。
+///
+/// 按现有的连接估算，连接随停止线重选以后须重新核对。任一侧超过 `limit_mm` 时返回 `None`。
+/// `sweep_work` 是每次扫掠的工作额度，扫掠的次数以 `limit_mm` 为限。
+///
+/// # Errors
+/// 几何证据不足或工作额度耗尽，无法完成证明时返回错误。
+pub(super) fn stop_line_setbacks(
+    paths: [PassageGeometry<'_, '_>; 2],
+    at_entry: [bool; 2],
+    limit_mm: u64,
+    sweep_work: usize,
+) -> Result<Option<[u64; 2]>> {
+    let ids = paths.each_ref().map(|path| path.id);
+    let mut remaining = sweep_work;
+    let mut work = Work {
+        remaining: &mut remaining,
+        paths: ids,
+    };
+    let [a, b] = paths;
+    let mut paths = [Prepared::new(a, &mut work)?, Prepared::new(b, &mut work)?];
+    loop {
+        *work.remaining = sweep_work;
+        // 一次只移一侧。这一侧移动以后，另一侧可能就不必再移。
+        let short = match sweep_contact(&paths, ContactScope::InsideJunction, &mut work)? {
+            Some(range) => (0..2).filter(|&side| at_entry[side]).find_map(|side| {
+                let front_mm = range.bumpers[side].first_front_mm;
+                let short_mm = paths[side].stations.entry_mm().checked_sub(front_mm)?;
+                Some((side, short_mm))
+            }),
+            None => None,
+        };
+        let Some((side, short_mm)) = short else {
+            return Ok(Some(paths.map(|path| path.stations.setback_mm)));
+        };
+        let more_mm = if short_mm > CLIPPED_CONTACT_MM {
+            short_mm + 1
+        } else {
+            SETBACK_STEP_MM
+        };
+        let setback_mm = paths[side].stations.setback_mm + more_mm;
+        if setback_mm > limit_mm || !paths[side].set_back(setback_mm) {
+            return Ok(None);
+        }
+    }
 }
 
 /// 在规范折线的逐弦恒定姿态下，用全部适用车身证明接触范围。
@@ -550,19 +605,36 @@ impl<'a> Prepared<'a> {
             id: path.id,
             boundaries,
             connector: path.connector,
+            setback_mm: 0,
             overhang_mm: [|body: &Body| body.front_mm, |body: &Body| body.rear_mm]
                 .map(|reach| bodies.iter().map(reach).fold(0.0, f64::max)),
         };
-        for swept in &mut chords {
-            swept.inside = bodies
-                .iter()
-                .any(|body| stations.inside(Sweep::new(&swept.chord, body)).is_some());
-        }
-        Ok(Self {
+        let mut path = Self {
             stations,
             chords,
             bodies,
-        })
+        };
+        path.mark_inside();
+        Ok(path)
+    }
+
+    /// 停止线改从入口车道末端向上游后移 `setback_mm`，路口内的范围随之变大。超出车道起点时
+    /// 不移动，返回 `false`。
+    fn set_back(&mut self, setback_mm: u64) -> bool {
+        let stations = &mut self.stations;
+        if setback_mm > stations.boundaries[stations.connector[0]] {
+            return false;
+        }
+        stations.setback_mm = setback_mm;
+        self.mark_inside();
+        true
+    }
+
+    fn mark_inside(&mut self) {
+        for swept in &mut self.chords {
+            swept.inside = (self.bodies.iter())
+                .any(|body| (self.stations.inside(Sweep::new(&swept.chord, body))).is_some());
+        }
     }
 }
 
@@ -571,6 +643,8 @@ struct PathStations<'a> {
     id: &'a str,
     boundaries: Vec<u64>,
     connector: [usize; 2],
+    /// 停止线从入口车道末端向上游后移的距离。
+    setback_mm: u64,
     /// 全部车身从后轴到车头、到车尾的最大距离。
     overhang_mm: [f64; 2],
 }
@@ -578,6 +652,11 @@ struct PathStations<'a> {
 impl<'a> PathStations<'a> {
     fn end_mm(&self) -> u64 {
         self.boundaries[self.boundaries.len() - 1]
+    }
+
+    /// 停止线的位置。
+    fn entry_mm(&self) -> u64 {
+        self.boundaries[self.connector[0]] - self.setback_mm
     }
 
     /// 扫掠从后轴位于入口车道起点时开始，此时车头在后轴前方。车头位于 `front_mm` 时后轴若还
@@ -621,7 +700,8 @@ impl<'a> PathStations<'a> {
 
     /// 车辆在路口内时，参考点在这条弦上的参数范围，向外取整。
     fn inside(&self, sweep: Sweep<'_>) -> Option<[f64; 2]> {
-        let [entry, exit] = self.connector.map(|index| self.boundaries[index] as f64);
+        let [entry, exit] =
+            [self.entry_mm(), self.boundaries[self.connector[1]]].map(|station| station as f64);
         let Sweep { chord, body, .. } = sweep;
         let fraction = |station: f64| (station - chord.begin_mm) / chord.span_mm;
         let first = fraction(entry - body.front_mm - chord.station_pad_mm).max(0.0);
@@ -1355,6 +1435,61 @@ mod tests {
             planned
         );
         assert_eq!(budget, gated_budget);
+    }
+
+    #[test]
+    fn a_setback_covers_the_contacts_that_the_moved_stop_line_brings_into_the_junction() {
+        fn edges(from: [f32; 2], step: [f32; 2], cuts: &[f32]) -> Vec<FixtureEdge> {
+            let at = |along: f32| [0, 1].map(|axis| from[axis] + step[axis] * along);
+            cuts.windows(2)
+                .map(|cut| FixtureEdge::new(at(cut[0]), at(cut[1])))
+                .collect()
+        }
+        // 停止线在 x = 0，车头到 x = -1.9 m 处就会碰到沿 x = -1 横穿的车。车道切成短弦，各弦不会
+        // 因为另一处在路口内而一并算入。
+        let approach = edges(
+            [0.0; 2],
+            [1.0, 0.0],
+            &[
+                -15.0, -8.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 10.0, 20.0,
+            ],
+        );
+        let crossing = edges(
+            [-1.0, 0.0],
+            [0.0, 1.0],
+            &[-50.0, -30.0, -20.0, -10.0, 10.0, 30.0],
+        );
+        let a: Vec<_> = approach.iter().map(FixtureEdge::view).collect();
+        let b: Vec<_> = crossing.iter().map(FixtureEdge::view).collect();
+        // `connector` 是对方在路口内的一段。
+        let setbacks = |connector, at_entry, limit_mm| {
+            let paths =
+                [("left", &a, [8, 9]), ("through", &b, connector)].map(|(id, edges, connector)| {
+                    PassageGeometry {
+                        id,
+                        edges,
+                        connector,
+                        vehicles: std::slice::from_ref(&CAR),
+                    }
+                });
+            stop_line_setbacks(paths, at_entry, limit_mm, 4_096).unwrap()
+        };
+        let inside = [3, 4];
+        let outside = [1, 2];
+        // 横穿处在对方的路口内：接触的范围一次就能看全。
+        let [moved, other] = setbacks(inside, [true; 2], 3_000).expect("room to move");
+        assert!((1_900..=1_905).contains(&moved), "{moved}");
+        assert_eq!(other, 0);
+        // 横穿处在对方的出口车道上：只有停止线之后的接触计入，移动以后才看到其余的。
+        let [moved, other] = setbacks(outside, [true; 2], 3_000).expect("room to move");
+        assert!((1_900..=1_960).contains(&moved), "{moved}");
+        assert_eq!(other, 0);
+
+        for connector in [inside, outside] {
+            assert_eq!(setbacks(connector, [true; 2], 1_800), None);
+            // 门不在停止线处的一侧不移动。
+            assert_eq!(setbacks(connector, [false, true], 3_000), Some([0; 2]));
+        }
     }
 
     #[test]

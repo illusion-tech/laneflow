@@ -148,6 +148,7 @@ model_faults! {
         AttachmentLosesArrival,
         AttachmentInvalid,
         StopLineWouldMove,
+        StopLineSetbackUnavailable,
     }
     /// 重新生成的路口没有为全部机动取得连接。
     ConnectionMissing {

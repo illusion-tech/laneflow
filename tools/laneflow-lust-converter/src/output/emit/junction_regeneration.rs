@@ -48,6 +48,12 @@ pub(crate) use windows::SourceWindowBaseline;
 /// 一对机动的接触证明的工作额度。
 const CONTACT_WORK: usize = 4_000_000;
 
+/// 为避开停止线之前的接触，停止线最多后移的距离。
+pub(crate) const MAX_SETBACK_MM: u32 = 3_000;
+
+/// 后移停止线时比估算多留的距离。连接随停止线重选，发布坐标的舍入也会使接触位置略变。
+const SETBACK_MARGIN_MM: u32 = 10;
+
 type Point = [f64; 3];
 type SourceSweepSurface = [Vec<[f64; 2]>; 3];
 
@@ -67,6 +73,8 @@ pub(crate) struct JunctionReplacement {
     pub curves: Vec<[Point; 6]>,
     /// 高速公路出入口的渐变段，适用 80 m 的长度目标。
     pub motorway_taper: bool,
+    /// 为避开停止线之前的接触，入口车道的停止线从照常选取的位置后移的距离。
+    pub stop_setback_mm: Option<u32>,
     pub sweep_surface: Option<SourceSweepSurface>,
 }
 
@@ -758,23 +766,54 @@ pub(crate) struct FullJunctionSource<'a> {
     pub welds: &'a [crate::convert::junction::StubWeldRecord],
     pub requests: (&'a RequestBindings, bool),
     pub window_baseline: &'a SourceWindowBaseline<'a>,
-    /// 读回发现有连接新靠近外部车道时，把该车道记在这里。
-    pub near_lanes: &'a mut ReadbackLanes,
+    /// 读回发现须重选连接的情况时，记在这里。
+    pub findings: &'a mut ReadbackFindings,
 }
 
-/// 读回时发现有连接新靠近的外部车道，和它们在制品中的中心线。选连接时这些车道还没有
-/// 发射，只能按来源折线预估；重选时按这里的中心线核对。
+/// 读回制品时才能发现、重选连接时须顾及的情况。车道都用在制品中的标识。
 #[derive(Default)]
-pub(crate) struct ReadbackLanes(BTreeMap<String, Vec<Point>>);
+pub(crate) struct ReadbackFindings {
+    /// 有连接新靠近的外部车道，和它们在制品中的中心线。选连接时这些车道还没有发射，只能按
+    /// 来源折线预估；重选时按这里的中心线核对。
+    near_lanes: BTreeMap<String, Vec<Point>>,
+    /// 停止线之前就可能接触的入口车道，和停止线须从照常选取的位置后移的距离，单位毫米。
+    setbacks: BTreeMap<String, u32>,
+}
 
-impl ReadbackLanes {
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
+impl ReadbackFindings {
+    pub(crate) fn near_lanes(&self) -> usize {
+        self.near_lanes.len()
     }
 
-    /// 按车道在制品中的标识取它的中心线。
-    pub(crate) fn get(&self, lane_id: &str) -> Option<&[Point]> {
-        self.0.get(lane_id).map(Vec::as_slice)
+    pub(crate) fn near_lane(&self, lane_id: &str) -> Option<&[Point]> {
+        self.near_lanes.get(lane_id).map(Vec::as_slice)
+    }
+
+    pub(crate) fn setbacks(&self) -> &BTreeMap<String, u32> {
+        &self.setbacks
+    }
+
+    /// 按各机动估算的 `more` 再后移入口车道的停止线。`current` 是本轮连接已经后移的距离。
+    fn set_back(
+        &mut self,
+        more: BTreeMap<String, u64>,
+        paths: &[ManeuverPath],
+        current: &HashMap<String, u32>,
+    ) {
+        for path in paths {
+            let Some(&more) = more.get(&path.id) else {
+                continue;
+            };
+            let more = u32::try_from(more).unwrap_or(u32::MAX);
+            let total = (current.get(&path.id).copied().unwrap_or(0))
+                .saturating_add(more)
+                .saturating_add(SETBACK_MARGIN_MM);
+            let lane = &path.entry_edge_id;
+            let setback = self.setbacks.entry(lane.clone()).or_default();
+            *setback = total.max(*setback);
+            // 停止线后移以后，这条车道在制品中的中心线随之变短。
+            self.near_lanes.remove(lane);
+        }
     }
 }
 
@@ -788,7 +827,7 @@ enum RegenerationScope<'a> {
         /// 各机动的来源内部等候点到来源入口车道末端的距离，单位毫米。
         waiting_points: BTreeMap<String, u32>,
         window_baseline: &'a SourceWindowBaseline<'a>,
-        near_lanes: &'a mut ReadbackLanes,
+        findings: &'a mut ReadbackFindings,
     },
 }
 
@@ -1090,7 +1129,7 @@ pub(crate) fn compile_full_network(
         welds,
         requests,
         window_baseline,
-        near_lanes,
+        findings,
     } = source;
     validate_complete_replacements(&traffic.maneuver_paths, &plan.replacements)?;
     let yield_pairs = qualify_full_network_source(
@@ -1128,7 +1167,7 @@ pub(crate) fn compile_full_network(
                 requests: requests.0,
                 waiting_points: source_waiting_points(traffic, requests.0),
                 window_baseline,
-                near_lanes,
+                findings,
             },
             replacements: plan.replacements,
             gate_points: BTreeMap::new(),
@@ -1238,7 +1277,7 @@ fn validate_complete_replacements(
 
 fn compile_regenerated(
     RegenerationPlan {
-        scope,
+        mut scope,
         mut replacements,
         gate_points,
         yield_policy,
@@ -1253,6 +1292,10 @@ fn compile_regenerated(
     source: JunctionTrialSource<'_>,
     direction: laneflow_compiler::GeometryDirectionProfile,
 ) -> Result<(super::TopologyArtifacts, super::LaneCuts, JunctionSplice)> {
+    let stop_setbacks: HashMap<_, _> = replacements
+        .iter()
+        .filter_map(|plan| Some((plan.path_id.clone(), plan.stop_setback_mm?)))
+        .collect();
     let replaced = compare_replacements(traffic, spatial, &replacements)?;
     let surfaces: Vec<_> = replacements
         .iter_mut()
@@ -1341,7 +1384,18 @@ fn compile_regenerated(
     // 运行时不安装有机动门而没有策略的制品，所以没有冲突关系的信号路口也要出具策略。
     if !control_pairs.is_empty() || !network.traffic.signals.maneuver_gates.is_empty() {
         add_conflict_entry_gates(network.traffic, &control_pairs)?;
-        let conflicts = read_conflict_passages(&artifacts, &cuts, network.traffic, &control_pairs)?;
+        let mut setbacks = BTreeMap::new();
+        let conflicts = read_conflict_passages(
+            &artifacts,
+            &cuts,
+            network.traffic,
+            &control_pairs,
+            &mut setbacks,
+        );
+        if let RegenerationScope::FullNetwork { findings, .. } = &mut scope {
+            findings.set_back(setbacks, &network.traffic.maneuver_paths, &stop_setbacks);
+        }
+        let conflicts = conflicts?;
         let yields = control_pairs
             .iter()
             .any(|pair| pair.relation == ConflictRelation::Yield);
@@ -1365,7 +1419,13 @@ fn compile_regenerated(
             gap: yield_policy.filter(|_| yields),
             admissions: &admissions,
         }))?;
-        let published = read_conflict_passages(&artifacts, &cuts, network.traffic, &control_pairs)?;
+        let published = read_conflict_passages(
+            &artifacts,
+            &cuts,
+            network.traffic,
+            &control_pairs,
+            &mut BTreeMap::new(),
+        )?;
         if published != conflicts {
             return Err(invalid(
                 ModelFault::PublishedPassagesChanged,
@@ -1396,7 +1456,7 @@ fn compile_regenerated(
         mut protected,
         waiting_points,
         window_baseline,
-        near_lanes,
+        findings,
         ..
     } = scope
     {
@@ -1424,7 +1484,7 @@ fn compile_regenerated(
         // 这一轮新靠近的车道全部记下，重选时一并核对。
         for lane in near {
             if let Some(points) = junction_interactions::published_lane(&published, &lane) {
-                near_lanes.0.entry(lane).or_insert(points);
+                findings.near_lanes.entry(lane).or_insert(points);
             }
         }
         verified?;
@@ -1479,6 +1539,7 @@ fn compile_regenerated(
                 record.nominal_width_sweep = readback.nominal_width_sweep;
                 record.nominal_width_excursion = readback.nominal_width_excursion;
             }
+            record.stop_line_setback_mm = stop_setbacks.get(&id).copied();
             record.interior_gate = interior_gates.remove(&id);
             record.removed_source_yields = removed_yields.remove(&id).unwrap_or_default();
             record.signal_ordered_yields = signal_ordered_yields.remove(&id).unwrap_or_default();
@@ -2473,13 +2534,16 @@ fn published_maneuvers<'a>(
     Ok(paths)
 }
 
+/// 从制品求出各对冲突关系的冲突通行段。有机动在停止线之前就可能接触时，把停止线还须后移的
+/// 距离按机动写入 `setbacks`；有一处后移不能解决时 `setbacks` 留空。
 fn read_conflict_passages<'a>(
     artifacts: &super::TopologyArtifacts,
     cuts: &super::LaneCuts,
     traffic: &TrafficPackage,
     pairs: &'a [ControlPair],
+    setbacks: &mut BTreeMap<String, u64>,
 ) -> Result<Vec<JunctionConflict<'a>>> {
-    use super::junction_passages::{PassagePath, plan_staged_conflict};
+    use super::junction_passages::{PassagePath, plan_staged_conflict, stop_line_setbacks};
 
     use crate::convert::routes::compiled::checked_revision_with_spatial;
     use laneflow_static_network::SpatialBuildOption;
@@ -2583,14 +2647,55 @@ fn read_conflict_passages<'a>(
         ))
     };
     let mut conflicts = Vec::with_capacity(pairs.len());
+    // 收齐全部停止线之前的接触，报告其中第一处。
+    let mut reached = None;
     for ControlPair {
         gates: [a, b],
         relation,
     } in pairs
     {
-        let (a, next_a, shift_a) = resolve(a, true)?;
-        let (b, next_b, shift_b) = resolve(b, *relation == ConflictRelation::OccupancyOnly)?;
-        let mut passages = plan_staged_conflict(a, b, [next_a, next_b], &mut CONTACT_WORK.clone())?;
+        let sides = resolve(a, true)
+            .and_then(|a| Ok([a, resolve(b, *relation == ConflictRelation::OccupancyOnly)?]));
+        let [(a, next_a, shift_a), (b, next_b, shift_b)] = match sides {
+            Ok(sides) => sides,
+            Err(error) => {
+                setbacks.clear();
+                return Err(reached.unwrap_or(error));
+            }
+        };
+        let geometry = [a.geometry(), b.geometry()];
+        let at_entry = [&a, &b].map(|path| path.gate_boundary as usize == path.connector[0]);
+        let passages = plan_staged_conflict(a, b, [next_a, next_b], &mut CONTACT_WORK.clone());
+        let mut passages = match passages {
+            Ok(passages) => passages,
+            Err(error) => {
+                let reaches_gate = matches!(
+                    error,
+                    Error::Validation {
+                        fault: crate::CheckFault::PassageReachesGate,
+                        ..
+                    }
+                );
+                let ids = geometry.each_ref().map(|path| path.id);
+                reached.get_or_insert(error);
+                let needed = reaches_gate
+                    .then(|| {
+                        let limit = u64::from(MAX_SETBACK_MM);
+                        stop_line_setbacks(geometry, at_entry, limit, CONTACT_WORK)
+                    })
+                    .and_then(|needed| needed.ok().flatten())
+                    .filter(|needed| needed.iter().any(|&setback| setback > 0));
+                let Some(needed) = needed else {
+                    setbacks.clear();
+                    return Err(reached.take().expect("rejected conflict passage"));
+                };
+                for (id, setback) in ids.into_iter().zip(needed).filter(|row| row.1 > 0) {
+                    let known = setbacks.entry(id.to_owned()).or_default();
+                    *known = setback.max(*known);
+                }
+                continue;
+            }
+        };
         // 证明用的边表带着进口车道的前缀。发布的门和锚点按机动自己的边编号。
         localize_side(&mut passages.first, shift_a)?;
         localize_side(&mut passages.second, shift_b)?;
@@ -2599,7 +2704,10 @@ fn read_conflict_passages<'a>(
             relation: *relation,
         });
     }
-    Ok(conflicts)
+    match reached {
+        Some(error) => Err(error),
+        None => Ok(conflicts),
+    }
 }
 
 pub(super) fn add_yield_policy(
@@ -2727,6 +2835,7 @@ impl ReplacedManeuver {
             nominal_width_mm: 0,
             nominal_width_sweep: VehicleSweep::default(),
             nominal_width_excursion: None,
+            stop_line_setback_mm: None,
             interior_gate: None,
             removed_source_yields: Vec::new(),
             signal_ordered_yields: Vec::new(),
@@ -3086,6 +3195,7 @@ mod tests {
             },
             points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
             motorway_taper: false,
+            stop_setback_mm: None,
             sweep_surface: with_surface
                 .then(|| std::array::from_fn(|_| vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])),
         };

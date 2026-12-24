@@ -14,7 +14,7 @@ use crate::{
     output::{
         emit::junction_regeneration::{
             FullJunctionRegeneration, GapParameters, JunctionReplacement, JunctionTrialSource,
-            ReadbackLanes, SourceWindowBaseline, overlapping_attachments,
+            ReadbackFindings, SourceWindowBaseline, overlapping_attachments,
             qualify_full_network_source,
         },
         model::{Signals, SpatialPackage, TrafficPackage},
@@ -48,7 +48,7 @@ impl NetworkRegenerationSource<'_> {
         &self,
         direction: GeometryDirectionProfile,
         original: (&'a TrafficPackage, &SpatialPackage),
-        readback: &ReadbackLanes,
+        readback: &ReadbackFindings,
     ) -> Result<(FullJunctionRegeneration, SourceWindowBaseline<'a>)> {
         let scope = self.scope()?;
         let obligations = qualify_full_network_source(
@@ -83,6 +83,7 @@ impl NetworkRegenerationSource<'_> {
         let plan_owner = |owner: &str, windows: &BTreeMap<&str, [f64; 2]>| {
             let mut input = self.owner_input(&scope, owner)?;
             input.keep_source_windows(windows);
+            input.set_back_stop_lines(readback);
             let paths: Vec<_> = scope.owners[owner]
                 .path_ids
                 .iter()

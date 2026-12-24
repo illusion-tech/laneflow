@@ -1,6 +1,6 @@
 use super::super::{
     FullJunctionRegeneration, FullJunctionSource, JunctionReplacement, JunctionStation,
-    ReadbackLanes, RequestBindings, compile_full_network,
+    ReadbackFindings, RequestBindings, compile_full_network,
 };
 use super::*;
 use crate::{
@@ -157,6 +157,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             },
             points,
             motorway_taper: false,
+            stop_setback_mm: None,
             sweep_surface: Some(std::array::from_fn(|_| {
                 vec![[-21., -8.], [22., -8.], [22., 11.], [-21., 11.]]
             })),
@@ -195,8 +196,11 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 gap: None,
                 surveyed: None,
             };
-            let (plan, baseline) =
-                planner.plan(direction, (&traffic, &spatial), &ReadbackLanes::default())?;
+            let (plan, baseline) = planner.plan(
+                direction,
+                (&traffic, &spatial),
+                &ReadbackFindings::default(),
+            )?;
             assert!(plan.replacements.iter().all(|replacement| {
                 replacement.entry.fraction == 1.0 && replacement.exit.fraction == 0.0
             }));
@@ -208,7 +212,7 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             network: &network,
             welds: &[],
             requests: (&requests, false),
-            near_lanes: &mut ReadbackLanes::default(),
+            findings: &mut ReadbackFindings::default(),
         };
         compile_full_network(plan, &traffic, &spatial, &internal, source, direction)
     };
@@ -318,7 +322,11 @@ fn fixed_lust_736_preserves_windows() {
         GeometryDirectionProfile::Compact5Deg,
     ] {
         let (plan, baseline) = planner
-            .plan(direction, (&traffic, &spatial), &ReadbackLanes::default())
+            .plan(
+                direction,
+                (&traffic, &spatial),
+                &ReadbackFindings::default(),
+            )
             .unwrap();
         assert_eq!(baseline.required_extents().len(), 2);
         for replacement in &plan.replacements {
@@ -348,7 +356,7 @@ fn fixed_lust_736_preserves_windows() {
                 network: &network,
                 welds: &[],
                 requests: (&requests, false),
-                near_lanes: &mut ReadbackLanes::default(),
+                findings: &mut ReadbackFindings::default(),
             },
             direction,
         )

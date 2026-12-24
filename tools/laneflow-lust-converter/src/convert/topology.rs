@@ -31,7 +31,7 @@ use crate::{
             LaneCuts, compile_with_arrivals,
             junction_regeneration::{
                 FullJunctionSource, GapParameters, JunctionSplice, JunctionTrial,
-                JunctionTrialSource, ReadbackLanes, compile_full_network,
+                JunctionTrialSource, ReadbackFindings, compile_full_network,
             },
         },
         geom::ReportSource,
@@ -732,6 +732,10 @@ fn source_packages(
 /// 轮数与涉及的车道数、路口数无关。
 const NEAR_LANE_RESELECTIONS: usize = 2;
 
+/// 读回发现有机动在停止线之前就可能接触后，后移停止线并重选连接的轮数上限。每一轮收齐全网
+/// 这样的机动。
+const SETBACK_RESELECTIONS: usize = 2;
+
 /// 路口几何从哪里来。
 enum Junctions<'a> {
     /// 由转换选项决定。
@@ -805,13 +809,18 @@ fn convert_network_packages_inner(
             gap: gap_parameters(options),
             surveyed,
         };
-        // 读回发现有连接新靠近外部车道时，按该车道在制品中的中心线重选连接。
-        let mut near_lanes = ReadbackLanes::default();
-        let mut rounds = 0;
+        // 读回发现有连接新靠近外部车道，或有机动在停止线之前就可能接触时，据此重选连接。
+        let mut findings = ReadbackFindings::default();
+        let mut reselections = [0; 2];
+        // 开始后移停止线之前的拒绝。后移以后仍不成立时报告它。
+        let mut rejected = None;
         let (artifacts, cuts, splice) = loop {
-            let (plan, window_baseline) =
-                planner.plan(options.direction_profile, (&traffic, &spatial), &near_lanes)?;
-            let known = near_lanes.len();
+            let planned = planner.plan(options.direction_profile, (&traffic, &spatial), &findings);
+            let (plan, window_baseline) = match planned {
+                Ok(planned) => planned,
+                Err(error) => return Err(rejected.unwrap_or(error)),
+            };
+            let (near_lanes, setbacks) = (findings.near_lanes(), findings.setbacks().clone());
             let compiled = compile_full_network(
                 plan,
                 &traffic,
@@ -823,14 +832,23 @@ fn convert_network_packages_inner(
                     welds: &stub_weld_records,
                     requests: (requests, enable_shape),
                     window_baseline: &window_baseline,
-                    near_lanes: &mut near_lanes,
+                    findings: &mut findings,
                 },
                 options.direction_profile,
             );
-            if compiled.is_ok() || near_lanes.len() == known || rounds == NEAR_LANE_RESELECTIONS {
-                break compiled?;
+            let error = match compiled {
+                Ok(compiled) => break compiled,
+                Err(error) => error,
+            };
+            let [near, setback] = &mut reselections;
+            if *findings.setbacks() != setbacks && *setback < SETBACK_RESELECTIONS {
+                *setback += 1;
+                rejected.get_or_insert(error);
+            } else if findings.near_lanes() > near_lanes && *near < NEAR_LANE_RESELECTIONS {
+                *near += 1;
+            } else {
+                return Err(rejected.unwrap_or(error));
             }
-            rounds += 1;
         };
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
@@ -972,6 +990,7 @@ mod policy_gate_tests {
                     path_id: turn.clone(),
                     curves: Vec::new(),
                     motorway_taper: false,
+                    stop_setback_mm: None,
                     sweep_surface: None,
                     entry: JunctionStation {
                         chord: 0,
@@ -1566,6 +1585,7 @@ mod policy_gate_tests {
                         path_id: turn.clone(),
                         curves: Vec::new(),
                         motorway_taper: false,
+                        stop_setback_mm: None,
                         sweep_surface: None,
                         entry: JunctionStation {
                             chord: 0,
@@ -1700,6 +1720,7 @@ mod policy_gate_tests {
                 path_id: turn.clone(),
                 curves: Vec::new(),
                 motorway_taper: false,
+                stop_setback_mm: None,
                 sweep_surface: None,
                 entry: JunctionStation {
                     chord: 0,
@@ -2035,6 +2056,7 @@ mod policy_gate_tests {
                     },
                     curves: Vec::new(),
                     motorway_taper: false,
+                    stop_setback_mm: None,
                     sweep_surface: None,
                 })
                 .into_iter()
@@ -2344,6 +2366,7 @@ mod policy_gate_tests {
             path_id,
             curves: Vec::new(),
             motorway_taper: false,
+            stop_setback_mm: None,
             sweep_surface: None,
             points,
             entry: JunctionStation {
