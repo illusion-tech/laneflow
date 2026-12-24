@@ -571,7 +571,10 @@ impl Compiler {
         policy_validation_work_units: u64,
     ) -> Result<CompilationOutput, DiagnosticBundle> {
         let selected_limits = unit.limits.clone();
-        let frozen_lir = crate::lir::freeze_lir_in(&unit, &mir, &ledger)?;
+        let mut frozen_lir = crate::lir::freeze_lir_in(&unit, &mir, &ledger)?;
+        let diverging_branches =
+            crate::diverging_branch::derive_in(&unit, &mir, &frozen_lir, &ledger)?;
+        frozen_lir.lir.set_diverging_branches(diverging_branches);
         let usage = crate::canonical_usage::lir_statistics(&frozen_lir.lir).usage();
         selected_limits
             .canonical_capacity()

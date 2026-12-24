@@ -75,6 +75,7 @@ const LIR_CONFLICT_ZONE_REGION_LOGICAL_BYTES: u64 = 4 + 4 + 4 + 4 + 8;
 const LIR_CANONICAL_POINT_LOGICAL_BYTES: u64 = 4 * 3;
 const LIR_POINT2_LOGICAL_BYTES: u64 = 4 * 2;
 const LIR_SPATIAL_SEGMENT_LOGICAL_BYTES: u64 = 4 * 8;
+const LIR_DIVERGING_BRANCH_LOGICAL_BYTES: u64 = 4 + 8 + 8 + 4 + 4;
 // target 按 tag+ordinal 计；可选 regulation 按 presence、两个必需字符串区间和一个
 // 可选来源区间的最大形状计。实际 UTF-8 内容在下方按字节数另行累加。
 const LIR_ACCESS_RULE_LOGICAL_BYTES: u64 = 4 + 16 + 8 + (2 + 4) + 1 + 8 + (1 + 4 + 4 + 1 + 4) + 4;
@@ -110,6 +111,7 @@ mod access;
 mod conflict;
 mod control;
 mod cross_section;
+mod diverging_branch;
 mod junction;
 mod orders;
 mod parking;
@@ -136,6 +138,7 @@ pub(crate) use cross_section::{
     LirAuthoringLane, LirCorridorElement, LirFacilityBand, LirLaneGroup, LirRoadCorridor,
     LirRoadSection,
 };
+pub(crate) use diverging_branch::LirDivergingBranch;
 use junction::JunctionParts;
 pub(crate) use junction::{LirJunction, LirJunctionInternalEdge, LirManeuverPath, LirMovement};
 pub(crate) use orders::{CanonicalOrders, LirEntityOrder, OwnerLocalPermutation};
@@ -219,6 +222,9 @@ pub(crate) struct LirUnitStorage {
     pub(crate) canonical_points: Frozen<LirCanonicalPoint3F32>,
     pub(crate) conflict_region_points: Frozen<LirCanonicalPoint2F32>,
     pub(crate) spatial_segments: Frozen<LirSpatialSegment>,
+    /// 分流邻接关系，由其余各表求出；不计入语义摘要与 LIR 记录数。
+    pub(crate) diverging_branches: Frozen<LirDivergingBranch>,
+    pub(crate) diverging_branch_edges: Frozen<LaneEdgeOrdinal>,
     pub(crate) access_rules: Frozen<LirAccessRule>,
     pub(crate) access_rule_participant_classes: Frozen<ParticipantClassOrdinal>,
     pub(crate) identity_fields: Frozen<LirIdentityField>,
@@ -252,6 +258,32 @@ impl DerefMut for LirUnit {
 }
 
 impl LirUnit {
+    /// 接收由已冻结各表求出的分流邻接关系，输出字节随之增加。
+    pub(crate) fn set_diverging_branches(
+        &mut self,
+        branches: crate::diverging_branch::DivergingBranches,
+    ) {
+        let logical_bytes = |count: usize, record: u64| {
+            u64::try_from(count).map_or(u64::MAX, |count| count.saturating_mul(record))
+        };
+        self.output_bytes = self
+            .output_bytes
+            .saturating_add(logical_bytes(
+                branches.rows.len(),
+                LIR_DIVERGING_BRANCH_LOGICAL_BYTES,
+            ))
+            .saturating_add(logical_bytes(
+                branches.edges.len(),
+                LIR_TYPED_ORDINAL_LOGICAL_BYTES,
+            ));
+        self.controlled_live_bytes = self
+            .controlled_live_bytes
+            .saturating_add(branches.rows.granted_bytes())
+            .saturating_add(branches.edges.granted_bytes());
+        self.diverging_branches = branches.rows;
+        self.diverging_branch_edges = branches.edges;
+    }
+
     #[cfg(test)]
     pub(crate) fn inner_payload_bytes(&self) -> u64 {
         self.storage.payload_bytes()
@@ -314,6 +346,8 @@ impl LirUnit {
             canonical_points,
             conflict_region_points,
             spatial_segments,
+            diverging_branches,
+            diverging_branch_edges,
             access_rules,
             access_rule_participant_classes,
             identity_fields,
@@ -728,6 +762,8 @@ pub(crate) fn freeze_lir_in(
         canonical_points: canonical_points.freeze()?,
         conflict_region_points: conflict_region_points.freeze()?,
         spatial_segments: spatial_segments.freeze()?,
+        diverging_branches: Frozen::default(),
+        diverging_branch_edges: Frozen::default(),
         access_rules: access_rules.freeze()?,
         access_rule_participant_classes: access_rule_participant_classes.freeze()?,
         identity_fields: identity_fields.freeze()?,
@@ -1860,7 +1896,7 @@ fn hash_u32(hasher: &mut blake3::Hasher, value: u32) {
     hasher.update(&value.to_le_bytes());
 }
 
-fn table_overflow(
+pub(crate) fn table_overflow(
     _: ArenaKeyOverflow,
     limits: &crate::CompileProfile,
     primary_span: Option<SourceLocation>,

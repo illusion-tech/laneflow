@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-portable-canonical-artifact"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-24"
+revised_date = "2026-12-25"
 summary = "定义可移植规范制品、分块和容量合同。"
 scope = "LFCA、LFSM、LFSD、LFCP 的规范格式、规范排序、跨对象绑定、 失败关闭与格式安全天花板"
 applicability = "#applicability"
@@ -29,19 +29,19 @@ related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "design-c
 
 ## 1. 规范结论
 
-LFCA 10 的策略表和机动方向按
+LFCA 11 的策略表和机动方向按
 [`traffic-runtime-right-of-way-policy.md`][right-of-way] §4.1 登记。
 该实施合同 §4.3、§4.4、§8 还约束策略的差异语义、来源映射与运行时的整体升级；单个格式
 登记不代表策略编制、共享静态路网或冲突裁决已经交付，完整组合必须按该合同原子发布。
 
-LFCA 10 第九节使用毫米字段，同单位进入 LFSM 11 的物理站位键和 LFSD 9 的成员值。旧版须从来源重新编制。字段、误差舍入和切点冲突条件见[共享里程 §2.8][shared-station]。
+LFCA 11 第九节使用毫米字段，同单位进入 LFSM 11 的物理站位键和 LFSD 9 的成员值。旧版须从来源重新编制。字段、误差舍入和切点冲突条件见[共享里程 §2.8][shared-station]。
 
 对象集合只有四种。LFCA、LFSM 与 LFSD 使用同一套分块节格式；LFCP 继续使用
 非分块 singleton 节：
 
 | 对象           | magic  | 对象版本 | 节数 | 逻辑表种类 | 作用                                               |
 | -------------- | ------ | -------: | ---: | ---------: | -------------------------------------------------- |
-| 可移植规范制品 | `LFCA` |       10 |    9 |         51 | 目标无关的规范静态路网语义与编译 provenance        |
+| 可移植规范制品 | `LFCA` |       11 |    9 |         52 | 目标无关的规范静态路网语义与编译 provenance        |
 | 来源映射       | `LFSM` |       11 |    5 |          8 | LFCA 实体、owner-local occurrence 与来源位置的映射 |
 | 语义差异       | `LFSD` |        9 |    8 |          8 | 两个受绑定 LFCA 修订之间的可重算语义差异           |
 | 规范发布描述符 | `LFCP` |        2 |    3 |          3 | LFCA/LFSM exact bytes 与发布 provenance 的最小闭合 |
@@ -49,12 +49,12 @@ LFCA 10 第九节使用毫米字段，同单位进入 LFSM 11 的物理站位键
 格式轴固定为：
 
 ```text
-canonicalFormatVersion                = 10
+canonicalFormatVersion                = 11
 identityEncodingVersion               = 1
 identityRegistryRevision              = 4
 networkRevisionDerivationVersion      = 2
-constraintContractVersion             = 4
-staticExecutionContractVersion        = 6
+constraintContractVersion             = 5
+staticExecutionContractVersion        = 7
 sourceMapFormatVersion                = 11
 semanticDiffFormatVersion             = 9
 canonicalPublicationDescriptorVersion = 2
@@ -149,7 +149,7 @@ FieldV1 :=
   valueBytes[valueByteLength]
 ```
 
-LFCA 10、LFSM 11 与 LFSD 9 的每个 section 使用 `sectionFormatVersion = 2`，section
+LFCA 11、LFSM 11 与 LFSD 9 的每个 section 使用 `sectionFormatVersion = 2`，section
 exact bytes 为一个 `ChunkedSectionPreambleV1`、紧随其后的 chunk directory 和所有
 `TableV1` chunk。LFCP 2 继续使用 `sectionFormatVersion = 1`，每节直接保存一张
 singleton `TableV1`，不增加空洞或兼容分支。
@@ -328,7 +328,7 @@ An ObjectPreambleV1 is formatted as follows:
 | 结构                         | offset |   宽度 | 字段                       | 约束                                   |
 | ---------------------------- | -----: | -----: | -------------------------- | -------------------------------------- |
 | `ObjectPreambleV1`           | `0x00` |      4 | `magic`                    | 对象专用 ASCII magic                   |
-|                              | `0x04` |      2 | `formatVersion`            | LFCA=10，LFSM=11，LFSD=9，LFCP=2         |
+|                              | `0x04` |      2 | `formatVersion`            | LFCA=10，LFSM=11，LFSD=9，LFCP=2       |
 |                              | `0x06` |      2 | `headerByteLength`         | `32`                                   |
 |                              | `0x08` |      4 | `flags`                    | `0`                                    |
 |                              | `0x0c` |      4 | `sectionCount`             | 对象登记节数                           |
@@ -380,7 +380,7 @@ chunk 表达，不伪造空 `TableV1`。
 `count:u32 || item:u32[count]`；`RecordVector` 为 `count:u32 || RowV1[count]`，只允许
 登记表明确声明的一层内嵌行。
 
-## 3. LFCA 10
+## 3. LFCA 11
 
 ### 3.1 节登记
 
@@ -398,7 +398,7 @@ chunk 表达，不伪造空 `TableV1`。
 
 九节必须全部存在。headless 用 `SpatialPresence.spatialPresent = 0` 表达，不删除空间节。
 
-LFCA 10 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32 + 9 * 24`）：
+LFCA 11 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32 + 9 * 24`）：
 
 ```text
     +---------------------------------------------------------------+
@@ -456,12 +456,12 @@ LFCA 10 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`3
 `ContractVersions(0x0001)` 只有一张 `ContractVersions(0x0001)` singleton：
 
 ```text
-1:canonicalFormatVersion:u16:R                 (=10)
+1:canonicalFormatVersion:u16:R                 (=11)
 2:identityEncodingVersion:u16:R                (=1)
 3:identityRegistryRevision:u16:R               (=4)
 4:networkRevisionDerivationVersion:u16:R       (=2)
-5:constraintContractVersion:u16:R              (=4)
-6:staticExecutionContractVersion:u16:R         (=6)
+5:constraintContractVersion:u16:R              (=5)
+6:staticExecutionContractVersion:u16:R         (=7)
 ```
 
 ### 3.3 Identity v1 / registry revision 4
@@ -569,32 +569,32 @@ LFCA 不接受 `ParkingArea` wire 名称或 alias；设施语义变化会产生�
 每行共同以
 `1:typedOrdinal:u32:R, 2:stableId:StableId128:R` 开始：
 
-| tableKind | 表名                | tag 3 起的字段                                                                                                                                                                                                                                                                                                     |
-| --------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `0x0001`  | RoadCorridor        | `3:referenceSection:u32:R, 4:elements:RecordVector:R`                                                                                                                                                                                                                                                              |
-| `0x0002`  | RoadSection         | `3:roadCorridor:u32:R, 4:kindId:Utf8:R, 5:lanes:OrdinalVectorU32:R`                                                                                                                                                                                                                                                |
-| `0x0003`  | AuthoringLane       | `3:roadSection:u32:R, 4:edgeChain:OrdinalVectorU32:R, 5:laneGroup:u32:O`                                                                                                                                                                                                                                           |
-| `0x0004`  | LaneEdge            | `3:lengthMillimetres:u32:R, 4:speedLimitMillimetresPerSecond:u32:R, 5:successors:OrdinalVectorU32:R`                                                                                                                                                                                                               |
-| `0x0005`  | Junction            | `3:movements:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                   |
-| `0x0006`  | Movement            | `3:junction:u32:R, 4:directedEntryApproachKey:Utf8:R, 5:directedExitApproachKey:Utf8:R, 6:maneuverPaths:OrdinalVectorU32:R, 7:turnDirection:u8:O`                                                                                                                                                                  |
-| `0x0007`  | ManeuverPath        | `3:movement:u32:R, 4:edges:OrdinalVectorU32:R, 5:maneuverGates:OrdinalVectorU32:R, 6:waitingZones:OrdinalVectorU32:R`                                                                                                                                                                                              |
-| `0x0008`  | ManeuverGate        | `3:maneuverPath:u32:R, 4:transitionIndex:u32:R, 5:stopLine:u32:R, 6:signalControlKind:u8:R, 7:signalGroup:u32:O`                                                                                                                                                                                                   |
-| `0x0009`  | WaitingZone         | `3:maneuverPath:u32:R, 4:entryGate:u32:R, 5:releaseGate:u32:R, 6:maxOccupancy:u32:R`                                                                                                                                                                                                                               |
-| `0x000a`  | StopLine            | `3:laneEdge:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                                                                             |
-| `0x000b`  | SignalGroup         | `3:controller:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                                                                           |
-| `0x000c`  | SignalController    | `3:offsetMs:u64:R, 4:cycleDurationMs:u64:R, 5:signalGroups:OrdinalVectorU32:R, 6:phases:OrdinalVectorU32:R`                                                                                                                                                                                                        |
-| `0x000d`  | SignalPhase         | `3:controller:u32:R, 4:durationMs:u64:R, 5:states:RecordVector:R`                                                                                                                                                                                                                                                  |
-| `0x000e`  | ParkingFacility     | `3:parkingSpaces:OrdinalVectorU32:R, 4:virtualCapacity:u32:R, 5:virtualEntries:RecordVector:R, 6:virtualExits:RecordVector:R`                                                                                                                                                                                      |
-| `0x000f`  | ParkingSpace        | `3:parkingFacility:u32:O, 4:entryLaneEdge:u32:R, 5:entryProgressMillimetres:u32:R, 6:exitLaneEdge:u32:R, 7:exitProgressMillimetres:u32:R, 8:lateralOffsetMillimetres:i32:R, 9:headingOffsetRadians:f32:R, 10:lengthMillimetres:u32:R, 11:widthMillimetres:u32:R`                                                   |
-| `0x0010`  | LaneGroup           | `3:roadSection:u32:R, 4:members:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                |
-| `0x0011`  | FacilityBand        | `3:roadCorridor:u32:R, 4:kindId:Utf8:R`                                                                                                                                                                                                                                                                            |
-| `0x0012`  | ParticipantClass    | `3:parent:u32:O, 4:depth:u32:R, 5:subtreeEnter:u32:R, 6:subtreeExit:u32:R`                                                                                                                                                                                                                                         |
-| `0x0013`  | AccessRule          | `3:targetKind:u8:R, 4:targetOrdinal:u32:R, 5:effect:u8:R, 6:participantClasses:OrdinalVectorU32:R, 7:regulation:RecordVector:O, 8:priority:i32:R`                                                                                                                                                                  |
+| tableKind | 表名                | tag 3 起的字段                                                                                                                                                                                                                                                                                                                                 |
+| --------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x0001`  | RoadCorridor        | `3:referenceSection:u32:R, 4:elements:RecordVector:R`                                                                                                                                                                                                                                                                                          |
+| `0x0002`  | RoadSection         | `3:roadCorridor:u32:R, 4:kindId:Utf8:R, 5:lanes:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                            |
+| `0x0003`  | AuthoringLane       | `3:roadSection:u32:R, 4:edgeChain:OrdinalVectorU32:R, 5:laneGroup:u32:O`                                                                                                                                                                                                                                                                       |
+| `0x0004`  | LaneEdge            | `3:lengthMillimetres:u32:R, 4:speedLimitMillimetresPerSecond:u32:R, 5:successors:OrdinalVectorU32:R`                                                                                                                                                                                                                                           |
+| `0x0005`  | Junction            | `3:movements:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                                               |
+| `0x0006`  | Movement            | `3:junction:u32:R, 4:directedEntryApproachKey:Utf8:R, 5:directedExitApproachKey:Utf8:R, 6:maneuverPaths:OrdinalVectorU32:R, 7:turnDirection:u8:O`                                                                                                                                                                                              |
+| `0x0007`  | ManeuverPath        | `3:movement:u32:R, 4:edges:OrdinalVectorU32:R, 5:maneuverGates:OrdinalVectorU32:R, 6:waitingZones:OrdinalVectorU32:R`                                                                                                                                                                                                                          |
+| `0x0008`  | ManeuverGate        | `3:maneuverPath:u32:R, 4:transitionIndex:u32:R, 5:stopLine:u32:R, 6:signalControlKind:u8:R, 7:signalGroup:u32:O`                                                                                                                                                                                                                               |
+| `0x0009`  | WaitingZone         | `3:maneuverPath:u32:R, 4:entryGate:u32:R, 5:releaseGate:u32:R, 6:maxOccupancy:u32:R`                                                                                                                                                                                                                                                           |
+| `0x000a`  | StopLine            | `3:laneEdge:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                         |
+| `0x000b`  | SignalGroup         | `3:controller:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                       |
+| `0x000c`  | SignalController    | `3:offsetMs:u64:R, 4:cycleDurationMs:u64:R, 5:signalGroups:OrdinalVectorU32:R, 6:phases:OrdinalVectorU32:R`                                                                                                                                                                                                                                    |
+| `0x000d`  | SignalPhase         | `3:controller:u32:R, 4:durationMs:u64:R, 5:states:RecordVector:R`                                                                                                                                                                                                                                                                              |
+| `0x000e`  | ParkingFacility     | `3:parkingSpaces:OrdinalVectorU32:R, 4:virtualCapacity:u32:R, 5:virtualEntries:RecordVector:R, 6:virtualExits:RecordVector:R`                                                                                                                                                                                                                  |
+| `0x000f`  | ParkingSpace        | `3:parkingFacility:u32:O, 4:entryLaneEdge:u32:R, 5:entryProgressMillimetres:u32:R, 6:exitLaneEdge:u32:R, 7:exitProgressMillimetres:u32:R, 8:lateralOffsetMillimetres:i32:R, 9:headingOffsetRadians:f32:R, 10:lengthMillimetres:u32:R, 11:widthMillimetres:u32:R`                                                                               |
+| `0x0010`  | LaneGroup           | `3:roadSection:u32:R, 4:members:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                            |
+| `0x0011`  | FacilityBand        | `3:roadCorridor:u32:R, 4:kindId:Utf8:R`                                                                                                                                                                                                                                                                                                        |
+| `0x0012`  | ParticipantClass    | `3:parent:u32:O, 4:depth:u32:R, 5:subtreeEnter:u32:R, 6:subtreeExit:u32:R`                                                                                                                                                                                                                                                                     |
+| `0x0013`  | AccessRule          | `3:targetKind:u8:R, 4:targetOrdinal:u32:R, 5:effect:u8:R, 6:participantClasses:OrdinalVectorU32:R, 7:regulation:RecordVector:O, 8:priority:i32:R`                                                                                                                                                                                              |
 | `0x0014`  | VehicleProfile      | `3:participantClass:u32:R, 4:lengthMillimetres:u32:R, 5:desiredSpeedMillimetresPerSecond:u32:R, 6:minGapMillimetres:u32:R, 7:timeHeadwaySeconds:f32:R, 8:maxAccelerationMetersPerSecondSquared:f32:R, 9:comfortableDecelerationMetersPerSecondSquared:f32:R, 10:emergencyDecelerationMetersPerSecondSquared:f32:R, 11:geometry:RecordVector:R` |
-| `0x0015`  | ConflictZone        | `3:junction:u32:R`                                                                                                                                                                                                                                                                                                 |
-| `0x0016`  | CanonicalFrame      | 无额外字段                                                                                                                                                                                                                                                                                                         |
-| `0x0017`  | ParticipantStream   | `3:junction:u32:R, 4:maneuverPath:u32:R, 5:passages:RecordVector:R`                                                                                                                                                                                                                                                |
-| `0x0018`  | RightOfWayPolicySet | `3:jurisdiction:Utf8:R, 4:regulationVersion:Utf8:R, 5:regulationSource:Utf8:O`                                                                                                                                                                                                                                     |
+| `0x0015`  | ConflictZone        | `3:junction:u32:R`                                                                                                                                                                                                                                                                                                                             |
+| `0x0016`  | CanonicalFrame      | 无额外字段                                                                                                                                                                                                                                                                                                                                     |
+| `0x0017`  | ParticipantStream   | `3:junction:u32:R, 4:maneuverPath:u32:R, 5:passages:RecordVector:R`                                                                                                                                                                                                                                                                            |
+| `0x0018`  | RightOfWayPolicySet | `3:jurisdiction:Utf8:R, 4:regulationVersion:Utf8:R, 5:regulationSource:Utf8:O`                                                                                                                                                                                                                                                                 |
 
 `Movement.turnDirection` 为 `0=Straight, 1=Left, 2=Right, 3=UTurn`；缺失表示来源未声明，不能推断为直行。
 `RightOfWayPolicySet` 的法规字段复用 AccessRule 法规字符串值域；规则启用时机由宿主显式选择，实体不含历法或生效日期。
@@ -655,7 +655,7 @@ Gate 时才允许 `EdgeBoundary`。官方来源准入必须规范化为这一表
 等价 variant 失败关闭；不得让 Gate ordinal 决定路径顺序。admission Gate 必须从规范化
 entry 位置唯一派生，不进入 LFCA passage row。
 
-上表连同 §3.4 的车型几何、`CanonicalIdentity.identityFields` 及 §3.7 的策略 evidenceKeys 已穷举 LFCA 10 的全部 `RecordVector` 行布局；
+上表连同 §3.4 的车型几何、`CanonicalIdentity.identityFields` 及 §3.7 的策略 evidenceKeys 已穷举 LFCA 11 的全部 `RecordVector` 行布局；
 这些内嵌行均不得再含 `RecordVector`。任何未登记的内嵌字段、额外 tag 或第二层嵌套失败关闭。
 
 #### 3.4.1 身份、ordinal 与所有权闭合
@@ -776,23 +776,23 @@ source 各含 1..=128 个 Unicode scalar，全对象 regulation 的 `(jurisdicti
 #### 道路机动车型几何的制品格式
 
 [道路机动车型合同][vehicle-profile-geometry]要求所有道路机动车型具备完整几何，
-包括只用于普通跟驰的车型。首版记录表示刚性双轴、前轮转向且前后轮距相同的构型。以下条款规定 LFCA 10 的编制与读回。
+包括只用于普通跟驰的车型。首版记录表示刚性双轴、前轮转向且前后轮距相同的构型。以下条款规定 LFCA 11 的编制与读回。
 
 在 `VehicleProfile` 增加必需的 tag 11，类型为 `RecordVector`，恰含一行。沿用表内
 已有的车长和车型身份。将九个新值放入一行内嵌记录后，外层共 11 个字段，满足
 §7 的单行 17 个字段及单层嵌套上限。内嵌字段均必需，按下表顺序编码。
 
-| tag | 规范值 | 类型与单位 |
-| --- | ------ | ---------- |
-| 1 | 轴距 | `u32` 毫米 |
-| 2 | 左右轮中心间的轮距 | `u32` 毫米 |
-| 3 | 后轴参考点离路面的基准高度 | `i32` 毫米 |
-| 4 | 后悬 | `u32` 毫米 |
-| 5 | 有效车宽 | `u32` 毫米 |
-| 6 | 相对后轴参考点的车身底高 | `i32` 毫米 |
-| 7 | 相对后轴参考点的车身顶高 | `i32` 毫米 |
-| 8 | 最大前轮绝对转角 | `f32` 弧度 |
-| 9 | 最大绝对转向角速率 | `f32` 弧度每秒 |
+| tag | 规范值                     | 类型与单位     |
+| --- | -------------------------- | -------------- |
+| 1   | 轴距                       | `u32` 毫米     |
+| 2   | 左右轮中心间的轮距         | `u32` 毫米     |
+| 3   | 后轴参考点离路面的基准高度 | `i32` 毫米     |
+| 4   | 后悬                       | `u32` 毫米     |
+| 5   | 有效车宽                   | `u32` 毫米     |
+| 6   | 相对后轴参考点的车身底高   | `i32` 毫米     |
+| 7   | 相对后轴参考点的车身顶高   | `i32` 毫米     |
+| 8   | 最大前轮绝对转角           | `f32` 弧度     |
+| 9   | 最大绝对转向角速率         | `f32` 弧度每秒 |
 
 两个前端均须能区分缺项和显式零值。长度类输入按现行毫米规则取最近整数，中点取偶，
 先检查可表示范围，再按车型合同检查几何关系。轮距和车宽各以全宽编码，从已读回的
@@ -823,9 +823,9 @@ binary32。源零发布为正零，极小正值可降至正零，超出 binary32
   及两个规范 binary32 值，以小端序编码，共 37 字节。编码和来源长度预检使用同一
   顺序与宽度，诊断沿用该声明的来源跨度。
 
-发布组合为 LFRE 10、道路编辑前端 10、合成前端 7、LFCA 10、LFSM 11、LFSD 9、LFCP 2。
+发布组合为 LFRE 10、道路编辑前端 10、合成前端 7、LFCA 11、LFSM 11、LFSD 9、LFCP 2。
 静态身份继续使用既有车型键。第三节实体表进入修订派生 v2 的规范载荷，因此仅更改一个
-规范几何值也会改变修订。LFSD 在两份 LFCA 10 的同一身份车型间比较完整 tag 11；
+规范几何值也会改变修订。LFSD 在两份 LFCA 11 的同一身份车型间比较完整 tag 11；
 只改几何时恰有一条 `Entity Modify`，前后均为对应的 `RecordVector` 值。每个值
 含 4 字节计数、16 字节行头、九个 12 字节字段头与 36 字节标量，共 164 字节，
 外层 `FieldV1` 头另计。LFCP 2 按现有描述符核对关联制品版本、长度和摘要。
@@ -907,9 +907,16 @@ PolicyGateRule(0x0005):
   7:evidenceKeys:RecordVector:R, 8:protectedPhases:OrdinalVectorU32:O,
   9:permissivePhases:OrdinalVectorU32:O
 
+DivergingBranchRelation(0x0006):
+  1:sharedEdge:u32:R, 2:followerBranch:OrdinalVectorU32:R,
+  3:leaderBranch:OrdinalVectorU32:R, 4:clearanceMillimetres:u32:R,
+  5:projectionAdvanceMillimetres:u32:R
+
 PolicyStreamRule.evidenceKeys / PolicyGateRule.evidenceKeys:
   1:key:Utf8:R
 ```
+
+表 6 的含义与闭合条件见 [§3.7.2][diverging-branch-format]。
 
 四张策略局部表均按 `(policy typedOrdinal, key bytes)` 严格递增；局部 key 使用编制
 ASCII token 值域和 53-byte 上限，不能重复。`locator` 与 `parameterVersion` 非空。
@@ -1001,7 +1008,7 @@ reader 选择其中一份作为正本。
   随机 nonce 不得进入；
 - `sourceCollectionDigestVersion=1`，digest 必须按 §4.1 的 exact framing 从同次 LFSM
   来源模块重算，调用方不能覆盖；
-- LFCA 10 的 `emitterVersion=2`；这表示分块 emitter 合同，不是 compiler build 号；
+- LFCA 11 的 `emitterVersion=2`；这表示分块 emitter 合同，不是 compiler build 号；
 - `geometryAccuracyProfile = 0 None / 1 Fine2Cm / 2 Balanced5Cm / 3 Compact10Cm`，并与
   `geometryDirectionProfile` 保持零/非零 presence 一致；
 - `compileOptionsDigest = SHA-256("laneflow.portable-compile-options.v1\0" ||
@@ -1093,14 +1100,20 @@ epsilon。标记为 0 只跳过方向谓词，不跳过 frame、gap、点表、s
 不依赖平台 epsilon。
 
 <a id="diverging-branch-format"></a>
-#### 3.7.2 分流邻接关系（LFCA 11，#1790 已接受，尚未实现）
+#### 3.7.2 分流邻接关系
 
-LFCA 11 在 `CanonicalRelationTables` 增加一张表，保存[跟车设计 §6.6][diverging-leader] 的分流邻接
-关系。其余格式不变。每行包含：
+`CanonicalRelationTables` 的表 6 `DivergingBranchRelation` 保存[跟车设计 §6.6][diverging-leader] 的
+分流邻接关系。每行包含：
 
-- 共用边：末端为分流点的 LaneEdge；
-- 后车分支、前车分支：从分流点起依次经过的 LaneEdge 序列；
-- 让开位置、投影提前量：`u32` 毫米，从分流点量起，沿途边长取 `LaneEdge.lengthMillimetres`。
+| tag | 字段                           | 内容                                         |
+| --: | ------------------------------ | -------------------------------------------- |
+|   1 | `sharedEdge`                   | 共用边：末端为分流点的 LaneEdge              |
+|   2 | `followerBranch`               | 后车分支：从分流点起依次经过的 LaneEdge 序列 |
+|   3 | `leaderBranch`                 | 前车分支：同上                               |
+|   4 | `clearanceMillimetres`         | 让开位置，从分流点沿前车分支量起             |
+|   5 | `projectionAdvanceMillimetres` | 投影提前量                                   |
+
+里程的单位为毫米，沿途边长取 `LaneEdge.lengthMillimetres`。
 
 **闭合**：
 
@@ -1114,8 +1127,11 @@ LFCA 11 在 `CanonicalRelationTables` 增加一张表，保存[跟车设计 §6.
 行的后车分支与后车路线、前车分支与前车路线，从分流点起逐边相同，直到较短的一方结束，称为相容。一对
 车辆可以与多行相容，例如车辆的路线在分支中途结束。多行相容时的取值规则见跟车设计 §6.6。
 
-行数计入编译配置档的规范路网容量，搜索经过的边数计入操作资源预算，任一项超出都报告诊断并且不产生
-制品。前车分支成环而始终不让开时，同样编译失败。
+第 1、2、4、5 项由读取方核对：格式预检核对不依赖路网拓扑的部分，共享静态路网构建核对连接、边长与
+覆盖。第 3 项须从规范点表重新推导，由编译器保证，读取方不重算。
+
+行数计入编译配置档的规范路网容量，搜索经过的边数计入操作资源预算，见[编译资源上限][compiler-foundation-budget]。
+任一项超出都报告诊断，不产生制品。前车分支成环而始终不让开时，同样编译失败。
 
 两个里程只由规范点表、拓扑、车道归属和车型的有效车宽推导，采用确定性算术，各平台结果相同。它们与
 几何、车宽等已登记的来源和差异条目重复，因此 LFSM 与 LFSD 不另行登记，格式版本不变。
@@ -1123,9 +1139,8 @@ LFCA 11 在 `CanonicalRelationTables` 增加一张表，保存[跟车设计 §6.
 本表进入规范语义载荷，所以省略 Spatial 的运行与保留 Spatial 的运行读到相同的关系，但有无车道几何的
 两份制品，关系不同，路网修订也不同。
 
-`canonicalFormatVersion` 由 10 升到 11，`constraintContractVersion` 由 4 升到 5，
-`staticExecutionContractVersion` 由 6 升到 7。以后改变推导规则时须提升 `constraintContractVersion`。
-旧制品须从来源重新编译，不提供兼容读取。具体的表编号和字段编号由实现 PR 登记到 §3.1 与本节。
+改变推导规则时须提升 `constraintContractVersion`。LFCA 10 及更早的制品没有本表，须从来源重新编译，
+不提供兼容读取。
 
 ### 3.8 路网修订标识
 
@@ -1386,7 +1401,7 @@ LFRE 的有序链项和内部切点分别采用关系 20 与 21，地址所有�
 <a id="cross-section-sources"></a>
 
 #1524 的输入形状及字段号见[道路编辑来源 §6.2][cross-section-authoring]。生产切换
-采用 LFRE 10、Road Editing 前端 10、几何语义 6、LFCA 10、LFSM 11、LFSD 9、LFCP 2。
+采用 LFRE 10、Road Editing 前端 10、几何语义 6、LFCA 11、LFSM 11、LFSD 9、LFCP 2。
 LFCA 的修订派生版本为 2。Synthetic 前端为 6。LFSM 第 1 至 5 节沿用其表结构。
 LFCP 的来源映射绑定须同时核对版本 10、整件字节长度和摘要。
 读方拒绝旧 LFRE、旧 LFSM，也须检出以同长度或同修订的另一份 LFSM 替换原件。
@@ -1668,7 +1683,7 @@ RoadEditing primary-source projection 不是“任一合法 property path”。�
 |    1 | LaneEdge owner 的 `successors[canonical localIndex]` OwnerLocal                                          |
 |    2 | RoadCorridor owner 的 `elements[localIndex]` OwnerLocal                                                  |
 |    3 | AuthoringLane subject Declaration                                                                        |
-|    4 | AuthoringLane owner 的有序边链项（关系 20，属性 AuthoringLane.1）                                                  |
+|    4 | AuthoringLane owner 的有序边链项（关系 20，属性 AuthoringLane.1）                                        |
 |    5 | AuthoringLane subject 的 `lane_group` property                                                           |
 |    6 | Movement subject 的 `junction` property                                                                  |
 |    7 | ManeuverPath subject 的 `movement` property                                                              |
@@ -1740,7 +1755,7 @@ digest/length、provenance、来源模块和文档描述符，再从 LFCA 与受
 共用发射账本。本检查不提升为既有全部来源语义或
 正式前端的策略生产证明；W2 仍须提供同次真实来源输入。
 
-LFSM 接受前必须先用 tag 3/4/5 绑定 LFCA 10 exact bytes，再暴露任一来源行。
+LFSM 接受前必须先用 tag 3/4/5 绑定 LFCA 11 exact bytes，再暴露任一来源行。
 `sourceMapDigest` 是完整 LFSM exact bytes 的 SHA-256；`sourceMapByteLength` 是同一字节序列的
 精确 `u64` 长度，二者不嵌回 LFSM。
 
@@ -1762,7 +1777,7 @@ Genesis/Artifact 操作与双端闭合见
 | `0x0005`    | `StaticRuleChanges`           | `StaticRuleChange`                       |
 | `0x0006`    | `SpatialConfigurationChanges` | `SpatialConfigurationChange`（至多一行） |
 | `0x0007`    | `PolicyLocalChanges`          | `PolicyLocalChange`                      |
-| `0x0008`    | `StationChanges`              | `StationChange`                           |
+| `0x0008`    | `StationChanges`              | `StationChange`                          |
 
 第一节 wire offset 固定为 `0x00e0`（`32 + 8 * 24`）：
 
@@ -1837,7 +1852,7 @@ checker 借用载荷，不复制完整 before/after。候选发射结束前必�
 ```
 
 `baseBindingKind` 固定为 `0=Genesis, 1=Artifact`。Genesis 的四个 base 值精确为
-`0, zero[32], zero[32], 0`；Artifact 禁止零占位。target 永远是具体 LFCA 10。Artifact diff
+`0, zero[32], zero[32], 0`；Artifact 禁止零占位。target 永远是具体 LFCA 11。Artifact diff
 要求两端 LFCA 的 identity/constraint/execution 合同轴一致，并在变化分类前验证所有共有
 `StableId128` 的 `entityKind` 和完整 identity 原像逐字节相同；合同轴不一致返回
 `UnsupportedSemanticContractTransition`，共有 StableId 的 kind/原像不一致返回
@@ -2064,7 +2079,7 @@ role 10 Move。`ParticipantClass.subtreeEnter/subtreeExit` 从 parent forest 与
 
 Genesis 对目标每个实体、合法 relation tuple 和 geometry 分别产生 Add，禁止
 Remove/Modify/Move/Reconnect，StaticRule 为空，并恰有一条空间 Initialize。Artifact diff
-由两份受绑定 LFCA 独立重算。旧 LFCA 到 LFCA 10 是不支持的语义合同转换，不生成跨格式 LFSD。
+由两份受绑定 LFCA 独立重算。旧 LFCA 到 LFCA 11 是不支持的语义合同转换，不生成跨格式 LFSD。
 `semanticDiffDigest` 是完整 LFSD exact bytes 的 SHA-256，`semanticDiffByteLength` 是同一
 字节序列的精确 `u64` 长度；两者不嵌回 LFSD。内容寻址 key 唯一为
 `"sha256/" || hexLower(semanticDiffDigest)`，调用方不能覆盖。该绑定供候选、宿主资产绑定与
@@ -2226,7 +2241,7 @@ reader/builder、修改私有 limits 或使用 unlimited 测试入口均不构�
 公共格式实现必须原子满足：
 
 1. 当前 Road Editing wire v9、Road Editing frontend 9、Synthetic frontend 6、Identity registry
-   revision 4、LFCA 10、LFSM 11、LFSD 9 与 LFCP 2；
+   revision 4、LFCA 11、LFSM 11、LFSD 9 与 LFCP 2；
 2. schema clean regeneration，删除 `ParkingArea` reader/writer/public symbol，加入冲突
    静态声明，不保留 alias、双读、双写或迁移 façade；
 3. `laneflow-static-contract` 机器登记表、chunk directory 与本文逐项一致；
@@ -2244,7 +2259,7 @@ reader/builder、修改私有 limits 或使用 unlimited 测试入口均不构�
 
 | 向量族                          | 必须证明                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `min-headless`                  | 最小合法 LFCA 10 的九节、空逻辑表表达、首 chunk/section offset 与 revision framing                      |
+| `min-headless`                  | 最小合法 LFCA 11 的九节、空逻辑表表达、首 chunk/section offset 与 revision framing                     |
 | `lfca-full-spatial`             | 既有 23 种实体与空策略表、既有 relation role、停车/冲突静态、规范 f32、三类 geometry 与 LFSM/LFSD 配对 |
 | `lfsm-mixed-location`           | Synthetic Text 与 Road Editing Declaration/OwnerLocal/property/canvas、文档与来源集合摘要的完整绑定    |
 | `provenance-*`                  | 语义相同而来源/build provenance 不同时 revision 相同、artifact digest 不同                             |
@@ -2259,7 +2274,7 @@ reader/builder、修改私有 limits 或使用 unlimited 测试入口均不构�
 | `closed-value-rejection`        | regulation tag 缺失或恰一行成功，零/多行与非法 `x-lane-*` / `x-*` ASCII token 稳定失败                 |
 | `lfsd-field-presence`           | required/optional 字段的四种 base/target 存在性只接受唯一 before/after payload 形状                    |
 
-这些向量必须原子保持 LFCA/LFSM/LFSD/LFCP `8/9/7/2`；不得把旧版本 bytes 当作当前成功向量，
+这些向量必须原子保持 LFCA/LFSM/LFSD/LFCP `11/11/9/2`；不得把旧版本 bytes 当作当前成功向量，
 也不得为保留旧 fixture 增加双读分支。
 
 确定性矩阵至少覆盖 Windows x86-64 与 Ubuntu x86-64、single-thread 与 compiler 支持的全部
@@ -2298,3 +2313,4 @@ ConflictArbiter 或 Parking lifecycle。未定义或互相冲突的 wire 选择�
 [shared-station]: cross-section-stationing-and-lateral-geometry.md
 [vehicle-profile-geometry]: vehicle-following.md#road-vehicle-profile-geometry
 [diverging-leader]: vehicle-following.md#diverging-leader
+[diverging-branch-format]: #diverging-branch-format

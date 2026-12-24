@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-road-editing-source-and-geometry-frontend"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-02"
+revised_date = "2026-12-25"
 summary = "定义道路编辑来源与几何编制前端。"
 scope = "道路编辑状态、有类型道路编辑模型、几何编制前端、程序化生成器接入、 来源持久化编码与 topology/geometry MIR 降阶"
 related = ["adr-0020", "adr-0021", "adr-0023", "adr-0025", "design-compiler-foundation", "design-network-compiler", "design-shared-static-network"]
@@ -487,7 +487,7 @@ LFRE 10 用于实体声明的顶层有类型 vector 覆盖以下 24 类 Identity
 
 根表使用 `LFRE` 与 size-prefixed `RoadEditingSource` envelope，绑定
 `format_version = 9`、Road Editing `frontendVersion = 10`、Identity registry revision 4、
-LFCA 10、LFSM 11 与 LFSD 9。`RightOfWayPolicySet`（kind 24）由根表 field 29 承载；
+LFCA 11、LFSM 11 与 LFSD 9。`RightOfWayPolicySet`（kind 24）由根表 field 29 承载；
 五张策略表的字段和来源路径见路权策略实施合同 §4.4。
 每种道路机动车型均须提供 `VehicleProfile.geometry`（字段 4）。几何预检先读取构型，刚性双轴车型须显式给出九个 SI 参数。对半挂、全挂和铰接公交，编译器在构型字段报告该构型尚未受支持。字段编号、单位与量化见[车型几何格式][vehicle-geometry-format]。
 field id `0..=17` 的含义及其余字段如下：
@@ -722,7 +722,7 @@ v1 的物理局部性边界是**模块**，不是 FlatBuffers table：
 
 ### 9.5 版本、未知字段与摘要
 
-当前组合是 `format_version = 10`、Road Editing `frontendVersion = 10`、LFCA 10、LFSM 11 与
+当前组合是 `format_version = 10`、Road Editing `frontendVersion = 10`、LFCA 11、LFSM 11 与
 LFSD 9。来源前端版本和 LFRE wire 版本分别精确校验。几何语义为 6，横断面能力与来源登记见 §6.2。
 
 - 来源描述符固定使用 `SourceLanguage::RoadEditingSource = 2`、

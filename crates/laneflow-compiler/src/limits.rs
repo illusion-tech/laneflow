@@ -55,6 +55,8 @@ pub enum CompileLimitDimension {
     BoundaryExtentCount,
     /// 最终规范路网登记的关系出现记录数。
     CanonicalRelationCount,
+    /// 最终规范路网中的分流邻接关系行数。
+    DivergingBranchCount,
     /// 需要进入符号表的声明数。
     SymbolCount,
     /// 资源模型计入的逻辑字符串项数；相同文本的多次语义出现分别计数。
@@ -71,6 +73,8 @@ pub enum CompileLimitDimension {
     RetainedCapacityBytes,
     /// 操作预算：一次 MIR 策略校验累计允许的查询、关系访问与扫描单位。
     PolicyValidationWorkUnits,
+    /// 操作预算：求分流邻接关系时搜索经过的边数。
+    DivergingBranchSearchEdgeCount,
 }
 
 impl CompileLimitDimension {
@@ -97,6 +101,7 @@ impl CompileLimitDimension {
             Self::GeometryPointCount => "max_geometry_point_count",
             Self::BoundaryExtentCount => "max_boundary_extent_count",
             Self::CanonicalRelationCount => "max_canonical_relation_count",
+            Self::DivergingBranchCount => "max_diverging_branch_count",
             Self::SymbolCount => "max_symbol_count",
             Self::StringItemCount => "max_string_item_count",
             Self::SingleStringBytes => "max_single_string_bytes",
@@ -105,6 +110,7 @@ impl CompileLimitDimension {
             Self::CompilerControlledLiveBytes => "max_compiler_controlled_live_bytes",
             Self::RetainedCapacityBytes => "max_retained_capacity_bytes",
             Self::PolicyValidationWorkUnits => "max_policy_validation_work_units",
+            Self::DivergingBranchSearchEdgeCount => "max_diverging_branch_search_edge_count",
         }
     }
 }
@@ -284,6 +290,7 @@ pub struct OperationResourceBudget {
     max_compiler_controlled_live_bytes: u64,
     max_retained_capacity_bytes: u64,
     max_policy_validation_work_units: u32,
+    max_diverging_branch_search_edge_count: u32,
 }
 /// 操作资源预算的独立维度。
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -295,13 +302,16 @@ pub enum OperationResourceDimension {
     RetainedCapacityBytes,
     /// 操作预算：一次 MIR 策略校验累计允许的查询、关系访问与扫描单位。
     PolicyValidationWorkUnits,
+    /// 操作预算：求分流邻接关系时搜索经过的边数，两条分支每延伸一条边各计 1。
+    DivergingBranchSearchEdgeCount,
 }
 impl OperationResourceDimension {
     /// 全部登记维度，按固定顺序排列。
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::CompilerControlledLiveBytes,
         Self::RetainedCapacityBytes,
         Self::PolicyValidationWorkUnits,
+        Self::DivergingBranchSearchEdgeCount,
     ];
     /// 设计文档登记的字段名。
     #[must_use]
@@ -310,6 +320,7 @@ impl OperationResourceDimension {
             Self::CompilerControlledLiveBytes => "max_compiler_controlled_live_bytes",
             Self::RetainedCapacityBytes => "max_retained_capacity_bytes",
             Self::PolicyValidationWorkUnits => "max_policy_validation_work_units",
+            Self::DivergingBranchSearchEdgeCount => "max_diverging_branch_search_edge_count",
         }
     }
 }
@@ -325,6 +336,9 @@ impl OperationResourceBudget {
             OperationResourceDimension::PolicyValidationWorkUnits => {
                 self.max_policy_validation_work_units as u64
             }
+            OperationResourceDimension::DivergingBranchSearchEdgeCount => {
+                self.max_diverging_branch_search_edge_count as u64
+            }
         }
     }
 }
@@ -338,6 +352,9 @@ impl From<OperationResourceDimension> for CompileLimitDimension {
             OperationResourceDimension::PolicyValidationWorkUnits => {
                 Self::PolicyValidationWorkUnits
             }
+            OperationResourceDimension::DivergingBranchSearchEdgeCount => {
+                Self::DivergingBranchSearchEdgeCount
+            }
         }
     }
 }
@@ -350,6 +367,7 @@ impl From<CanonicalNetworkDimension> for CompileLimitDimension {
             CanonicalNetworkDimension::WaitingZoneCount => Self::WaitingZoneCount,
             CanonicalNetworkDimension::GeometryPointCount => Self::GeometryPointCount,
             CanonicalNetworkDimension::CanonicalRelationCount => Self::CanonicalRelationCount,
+            CanonicalNetworkDimension::DivergingBranchCount => Self::DivergingBranchCount,
             _ => unreachable!("new canonical dimension requires compiler registration"),
         }
     }
@@ -472,11 +490,12 @@ impl CompileProfile {
                 max_total_string_bytes: 4_815_555,
                 max_diagnostic_count: 16,
             },
-            canonical: CanonicalNetworkCapacity::new(10_000, 1_784, 399, 71_773, 128_511),
+            canonical: CanonicalNetworkCapacity::new(10_000, 1_784, 399, 71_773, 128_511, 14_994),
             operation: OperationResourceBudget {
                 max_compiler_controlled_live_bytes: 268_435_456,
                 max_retained_capacity_bytes: 16_777_216,
                 max_policy_validation_work_units: 1_000_000,
+                max_diverging_branch_search_edge_count: 200_000,
             },
         }
     }
@@ -507,12 +526,13 @@ impl CompileProfile {
                 max_diagnostic_count: 16,
             },
             canonical: CanonicalNetworkCapacity::new(
-                1_000_000, 1_000_000, 1_000_000, 1_406_986, 16_000_000,
+                1_000_000, 1_000_000, 1_000_000, 1_406_986, 16_000_000, 1_500_000,
             ),
             operation: OperationResourceBudget {
                 max_compiler_controlled_live_bytes: 6_442_450_944,
                 max_retained_capacity_bytes: 536_870_912,
                 max_policy_validation_work_units: 16_000_000,
+                max_diverging_branch_search_edge_count: 20_000_000,
             },
         }
     }
@@ -643,6 +663,12 @@ impl CompileProfile {
             CompileLimitDimension::CanonicalRelationCount => self
                 .canonical
                 .get(CanonicalNetworkDimension::CanonicalRelationCount),
+            CompileLimitDimension::DivergingBranchCount => self
+                .canonical
+                .get(CanonicalNetworkDimension::DivergingBranchCount),
+            CompileLimitDimension::DivergingBranchSearchEdgeCount => self
+                .operation
+                .get(OperationResourceDimension::DivergingBranchSearchEdgeCount),
         }
     }
     /// 测试辅助：覆盖总字符串字节与编译器控制存续字节上限。
@@ -702,6 +728,13 @@ impl CompileProfile {
     #[cfg(test)]
     pub(crate) fn with_test_policy_work_limit(mut self, work_units: u32) -> Self {
         self.operation.max_policy_validation_work_units = work_units;
+        self
+    }
+
+    /// 测试辅助：仅覆盖分流邻接关系的搜索预算。
+    #[cfg(test)]
+    pub(crate) fn with_test_diverging_branch_search_limit(mut self, edges: u32) -> Self {
+        self.operation.max_diverging_branch_search_edge_count = edges;
         self
     }
 
@@ -788,6 +821,7 @@ impl CompileProfile {
             value(CanonicalNetworkDimension::WaitingZoneCount),
             value(CanonicalNetworkDimension::CanonicalRelationCount),
             value(CanonicalNetworkDimension::GeometryPointCount),
+            value(CanonicalNetworkDimension::DivergingBranchCount),
         );
         self
     }
@@ -832,6 +866,11 @@ mod tests {
                     (CompileLimitDimension::RetainedCapacityBytes, 16_777_216),
                     (CompileLimitDimension::PolicyValidationWorkUnits, 1_000_000),
                     (CompileLimitDimension::CanonicalRelationCount, 71_773),
+                    (CompileLimitDimension::DivergingBranchCount, 14_994),
+                    (
+                        CompileLimitDimension::DivergingBranchSearchEdgeCount,
+                        200_000,
+                    ),
                 ],
             ),
             (
@@ -870,6 +909,11 @@ mod tests {
                     (CompileLimitDimension::RetainedCapacityBytes, 536_870_912),
                     (CompileLimitDimension::PolicyValidationWorkUnits, 16_000_000),
                     (CompileLimitDimension::CanonicalRelationCount, 1_406_986),
+                    (CompileLimitDimension::DivergingBranchCount, 1_500_000),
+                    (
+                        CompileLimitDimension::DivergingBranchSearchEdgeCount,
+                        20_000_000,
+                    ),
                 ],
             ),
         ] {

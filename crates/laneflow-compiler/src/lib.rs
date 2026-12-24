@@ -9,6 +9,7 @@ mod canonical_usage;
 mod compiler;
 mod declaration;
 mod diagnostic;
+mod diverging_branch;
 mod geometry_profile;
 mod hir;
 mod identity;
@@ -70,10 +71,10 @@ pub use declaration::{
 pub use diagnostic::{
     AccessCapability, AccessPlane, AccessRegulationField, ConflictZoneRegionViolation, Diagnostic,
     DiagnosticBundle, DiagnosticCode, DiagnosticPayload, DiagnosticSeverity,
-    JunctionEdgeSetViolation, ParkingAnchorRole, ParkingGeometryField, ParkingGeometryViolation,
-    RoadEditingInputViolation, RoadEditingNumericViolation, RoadEditingSourceViolation,
-    SourceHeaderField, SourcePosition, SourceSpan, SourceTextViolation, SpatialAxis,
-    SpatialGeometryViolation, WaitingZoneGateRole,
+    DivergingBranchFailure, JunctionEdgeSetViolation, ParkingAnchorRole, ParkingGeometryField,
+    ParkingGeometryViolation, RoadEditingInputViolation, RoadEditingNumericViolation,
+    RoadEditingSourceViolation, SourceHeaderField, SourcePosition, SourceSpan, SourceTextViolation,
+    SpatialAxis, SpatialGeometryViolation, WaitingZoneGateRole,
 };
 pub use geometry_profile::{GeometryAccuracyProfile, GeometryDirectionProfile};
 mod vehicle_geometry;

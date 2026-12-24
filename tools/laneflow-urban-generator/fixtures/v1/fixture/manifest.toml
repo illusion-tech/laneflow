@@ -8,13 +8,13 @@ nominal_individuals = 2000
 fixed_step_ms = 16
 compile_limits = "LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES"
 format_limits = "FormatLimits::HARD"
-network_revision = "ce53023e5ce447cabc94f8f65971266b50201b833e77a267a1d74be146107e18"
+network_revision = "8a1415476b13b839970f752459b00dd56e371aa10f404c3429d94035fb01c5f7"
 source_import_edges = ["workload/lf-cn-urban/v2 -> workload/lf-cn-urban/common/v2"]
 lir_logical_records = 82014
-compiler_output_logical_bytes = 2221710
+compiler_output_logical_bytes = 2260734
 compiler_controlled_peak_bytes = 34171728
-shared_headless_retained_bytes = 676056
-shared_spatial_retained_bytes = 1886152
+shared_headless_retained_bytes = 718024
+shared_spatial_retained_bytes = 1928120
 resolved_policy_gate_rows = 528
 resolved_policy_stream_rows = 516
 hir_mir_counts = "unmeasured: private IR; accepted under the unchanged compiler profile"
@@ -49,19 +49,19 @@ sha256 = "e1ac2e880fe6335e6322741ee4bbcf4e2cb52e0067e2fa0bd873de0a6e022566"
 
 [files."genesis.lfsd"]
 bytes = 9639418
-sha256 = "899b619991bba0dcdcc02469b47ecc966800884f5ab170a8ebc5163be58fb95f"
+sha256 = "ec89693ba54bb6e34a56f6d328d213ca63cedef47bbf5592a9c8023f6375ed0e"
 
 [files."network.lfca"]
-bytes = 8868867
-sha256 = "e4bc35797dbf05a783a48c531b86a8317953fa24d9151011df2bc4fba3347129"
+bytes = 8981691
+sha256 = "58e67f37259e13483ca24a11f8eed143e93da85af1edc8b8f64b525251a4c913"
 
 [files."routes.toml"]
 bytes = 377136
-sha256 = "a5fd695ecbbf29f0245114a94170c3a45662640e8127276822cc1dbba2631b12"
+sha256 = "b0c6e207eb0f1ebb1143d91e0274607f715017a3d621937b4b2e6e5100024d09"
 
 [files."source-map.lfsm"]
 bytes = 12510079
-sha256 = "534e58955bc360247c7ac36d504048c75de2179e6d33b4eb8e22cce1b2890594"
+sha256 = "46d85d42aceaf1d42aedbdceebd85bbfb475d2c4a9525f6e637a074975cb23f9"
 
 [files."topology.lfre"]
 bytes = 1677096
@@ -462,6 +462,16 @@ max_chunk_bytes = 87168
 
 [lfca_tables.nested_rows]
 evidenceKeys = 528
+
+[[lfca_tables]]
+section = "CanonicalRelationTables"
+table = "DivergingBranchRelation"
+rows = 1084
+chunks = 1
+max_chunk_rows = 1084
+max_chunk_bytes = 112752
+
+[lfca_tables.nested_rows]
 
 [[lfca_tables]]
 section = "CanonicalSpatialTables"

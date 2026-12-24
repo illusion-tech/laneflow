@@ -3,7 +3,7 @@ schema_version = 1
 id = "guides-source-integration"
 kind = "guide"
 status = "active"
-revised_date = "2026-11-27"
+revised_date = "2026-12-25"
 summary = "指导从源码接入无窗口交通运行时。"
 scope = "指导从源码接入无窗口交通运行时。"
 applicability = "#applicability"
@@ -29,7 +29,7 @@ registry 安装，也不把仓库相对路径写成安装后仍然有效。外�
 [当前能力与限制][capabilities]。首次 Alpha 的范围、稳定性、平台和
 公开支持矩阵不在这里写。
 
-可移植对象的现行版本是 LFCA 10 / LFSM 11 / LFSD 9 / LFCP 2。下面用到的文件名
+可移植对象的现行版本是 LFCA 11 / LFSM 11 / LFSD 9 / LFCP 2。下面用到的文件名
 `v0.2-signalized-corridor` 是检入场景制品名，不是格式版本。
 
 ## 先运行
@@ -60,7 +60,7 @@ asset=checked-in:v0.2-signalized-corridor
 catalog_version=0.4
 spatial=omitted
 policy=pinned
-network_revision=5fd40a5324084550fabdd058a447b3b4154164c05c9eb37a25fc414a7fdc007c
+network_revision=0d5f9ccd2d1c0c107ca36c115c082dca1558085a55fe0f21661ea3b8594d97a3
 attestation=pass
 source_revision_matches=true
 portal=portal-main-west
@@ -88,7 +88,7 @@ rejected_observation=FirstExportMustBeFull
 session_after_rejected_delta=empty
 observation=full
 observation_base=none
-observation_revision=5fd40a5324084550fabdd058a447b3b4154164c05c9eb37a25fc414a7fdc007c
+observation_revision=0d5f9ccd2d1c0c107ca36c115c082dca1558085a55fe0f21661ea3b8594d97a3
 observation_tick=64
 observation_world_matches=true
 observation_entries=66

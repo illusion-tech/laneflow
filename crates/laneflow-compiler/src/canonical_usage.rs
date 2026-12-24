@@ -56,6 +56,7 @@ pub(crate) struct CanonicalStatistics {
     pub(crate) waiting_zones: u64,
     pub(crate) relation_roles: RelationRoleCounts,
     pub(crate) geometry_points: u64,
+    pub(crate) diverging_branches: u64,
 }
 
 impl CanonicalStatistics {
@@ -67,6 +68,7 @@ impl CanonicalStatistics {
             self.waiting_zones,
             self.relation_roles.canonical_relation_count(),
             self.geometry_points,
+            self.diverging_branches,
         )
     }
 }
@@ -211,5 +213,6 @@ pub(crate) fn lir_statistics(lir: &crate::lir::LirUnit) -> CanonicalStatistics {
         relation_roles,
         geometry_points: count(lir.canonical_points.len())
             .saturating_add(count(lir.conflict_region_points.len())),
+        diverging_branches: count(lir.diverging_branches.len()),
     }
 }

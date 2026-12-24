@@ -6,6 +6,7 @@ use crate::{
 };
 
 mod capacity;
+mod diverging;
 mod workload;
 use workload::{
     CANDIDATE_OPERATION_BYTES, SHAPES, WorkloadShape, assemble_mixed_network, build_mixed_network,

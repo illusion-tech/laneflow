@@ -7,13 +7,13 @@
 use core::fmt;
 
 /// 当前 LFCA 对象格式版本。读取器只承认该值。
-pub const CANONICAL_ARTIFACT_FORMAT_VERSION: u16 = 10;
+pub const CANONICAL_ARTIFACT_FORMAT_VERSION: u16 = 11;
 
 /// 当前约束契约版本。
-pub const CONSTRAINT_CONTRACT_VERSION: u16 = 4;
+pub const CONSTRAINT_CONTRACT_VERSION: u16 = 5;
 
 /// 当前静态执行契约版本。
-pub const STATIC_EXECUTION_CONTRACT_VERSION: u16 = 6;
+pub const STATIC_EXECUTION_CONTRACT_VERSION: u16 = 7;
 
 /// 当前 LFSM 对象格式版本。
 pub const SOURCE_MAP_FORMAT_VERSION: u16 = 11;
@@ -140,7 +140,7 @@ impl PortableObjectKind {
     #[must_use]
     pub const fn table_count(self) -> u32 {
         match self {
-            Self::CanonicalArtifact => 51,
+            Self::CanonicalArtifact => 52,
             Self::SourceMap => 8,
             Self::SemanticDiff => 8,
             Self::CanonicalPublicationDescriptor => 3,
@@ -363,13 +363,13 @@ mod tests {
 
     #[test]
     fn lfca_contract_versions_match_current() {
-        assert_eq!(CANONICAL_ARTIFACT_FORMAT_VERSION, 10);
-        assert_eq!(CONSTRAINT_CONTRACT_VERSION, 4);
-        assert_eq!(STATIC_EXECUTION_CONTRACT_VERSION, 6);
+        assert_eq!(CANONICAL_ARTIFACT_FORMAT_VERSION, 11);
+        assert_eq!(CONSTRAINT_CONTRACT_VERSION, 5);
+        assert_eq!(STATIC_EXECUTION_CONTRACT_VERSION, 7);
         assert_eq!(SOURCE_MAP_FORMAT_VERSION, 11);
         assert_eq!(SEMANTIC_DIFF_FORMAT_VERSION, 9);
         assert_eq!(NETWORK_REVISION_DERIVATION_VERSION, 2);
-        assert_eq!(PortableObjectKind::CanonicalArtifact.format_version(), 10);
+        assert_eq!(PortableObjectKind::CanonicalArtifact.format_version(), 11);
     }
 
     #[test]
@@ -379,7 +379,7 @@ mod tests {
                 PortableObjectKind::CanonicalArtifact,
                 *b"LFCA",
                 9,
-                51,
+                52,
                 0x00f8,
             ),
             (PortableObjectKind::SourceMap, *b"LFSM", 5, 8, 0x0098),
@@ -403,7 +403,7 @@ mod tests {
             assert_eq!(
                 kind.format_version(),
                 match kind {
-                    PortableObjectKind::CanonicalArtifact => 10,
+                    PortableObjectKind::CanonicalArtifact => 11,
                     PortableObjectKind::SourceMap => 11,
                     PortableObjectKind::SemanticDiff => 9,
                     PortableObjectKind::CanonicalPublicationDescriptor => 2,

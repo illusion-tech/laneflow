@@ -1,6 +1,6 @@
 //! 可移植规范制品的 section/table/field 静态登记。
 //!
-//! 本模块逐项转录当前 LFCA 10、LFSM 11、LFSD 9 与 LFCP 的线格式形状。它是可供 emitter 与
+//! 本模块逐项转录当前 LFCA 11、LFSM 11、LFSD 9 与 LFCP 的线格式形状。它是可供 emitter 与
 //! 结构预检共享的只读数据，不包含序列化器、文件系统发布、
 //! 跨表语义验证或摘要信任判断。
 
@@ -776,12 +776,29 @@ const POLICY_GATE_RULE_ROW: PortableRowSchema = PortableRowSchema {
     fields: POLICY_GATE_RULE_FIELDS,
     shape: PortableRowShape::Uniform,
 };
+const DIVERGING_BRANCH_RELATION_FIELDS: &[PortableFieldSchema] = &[
+    field(1, "sharedEdge", PortableFieldType::U32, R),
+    field(2, "followerBranch", PortableFieldType::OrdinalVectorU32, R),
+    field(3, "leaderBranch", PortableFieldType::OrdinalVectorU32, R),
+    field(4, "clearanceMillimetres", PortableFieldType::U32, R),
+    field(5, "projectionAdvanceMillimetres", PortableFieldType::U32, R),
+];
+const DIVERGING_BRANCH_RELATION_ROW: PortableRowSchema = PortableRowSchema {
+    fields: DIVERGING_BRANCH_RELATION_FIELDS,
+    shape: PortableRowShape::Uniform,
+};
 const LFCA_SECTION_4_TABLES: &[PortableTableSchema] = &[
     table(1, "JunctionInternalEdge", &JUNCTION_INTERNAL_EDGE_ROW, ANY),
     table(2, "PolicyEvidence", &POLICY_EVIDENCE_ROW, ANY),
     table(3, "PolicyGapProfile", &POLICY_GAP_PROFILE_ROW, ANY),
     table(4, "PolicyStreamRule", &POLICY_STREAM_RULE_ROW, ANY),
     table(5, "PolicyGateRule", &POLICY_GATE_RULE_ROW, ANY),
+    table(
+        6,
+        "DivergingBranchRelation",
+        &DIVERGING_BRANCH_RELATION_ROW,
+        ANY,
+    ),
 ];
 
 // LFCA section 0x0005..0x0008.
@@ -1841,7 +1858,9 @@ mod tests {
         // LFCA 9 的间隔和支撑表字段与 §3.4 对照，两个表均只含必需字段。
         // LFCA 10 的门合规规则 tag 8/9 与路权设计 §3.4 对照：两组 SignalPhase
         // 有序向量均为可选 OrdinalVectorU32，其余表不变。
-        assert_eq!(appendix_registry_fingerprint(), 0x04da_4b1f_8b12_e051);
+        // LFCA 11 的分流邻接关系表与格式设计 §3.7、§3.7.2 对照：第 4 节表 6 的五个字段均必需，
+        // 两条分支为 OrdinalVectorU32，其余表不变。
+        assert_eq!(appendix_registry_fingerprint(), 0x09c3_3458_e3a8_5d8a);
     }
 
     #[test]

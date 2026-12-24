@@ -293,16 +293,19 @@ pub enum CanonicalNetworkDimension {
     CanonicalRelationCount,
     /// 规范几何点记录：车道边与设施带几何的点，以及冲突区区域环的点。
     GeometryPointCount,
+    /// 分流邻接关系行。
+    DivergingBranchCount,
 }
 
 impl CanonicalNetworkDimension {
     /// 按固定检查顺序排列的全部维度。
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::StableEntityCount,
         Self::ManeuverGateCount,
         Self::WaitingZoneCount,
         Self::CanonicalRelationCount,
         Self::GeometryPointCount,
+        Self::DivergingBranchCount,
     ];
 
     /// 返回设计文档登记的精确配置字段名。
@@ -314,6 +317,7 @@ impl CanonicalNetworkDimension {
             Self::WaitingZoneCount => "max_waiting_zone_count",
             Self::CanonicalRelationCount => "max_canonical_relation_count",
             Self::GeometryPointCount => "max_geometry_point_count",
+            Self::DivergingBranchCount => "max_diverging_branch_count",
         }
     }
 }
@@ -328,6 +332,7 @@ pub struct CanonicalNetworkUsage {
     waiting_zones: u64,
     canonical_relations: u64,
     geometry_points: u64,
+    diverging_branches: u64,
 }
 
 impl CanonicalNetworkUsage {
@@ -339,6 +344,7 @@ impl CanonicalNetworkUsage {
         waiting_zones: u64,
         canonical_relations: u64,
         geometry_points: u64,
+        diverging_branches: u64,
     ) -> Self {
         Self {
             stable_entities,
@@ -346,6 +352,7 @@ impl CanonicalNetworkUsage {
             waiting_zones,
             canonical_relations,
             geometry_points,
+            diverging_branches,
         }
     }
 
@@ -358,6 +365,7 @@ impl CanonicalNetworkUsage {
             CanonicalNetworkDimension::WaitingZoneCount => self.waiting_zones,
             CanonicalNetworkDimension::CanonicalRelationCount => self.canonical_relations,
             CanonicalNetworkDimension::GeometryPointCount => self.geometry_points,
+            CanonicalNetworkDimension::DivergingBranchCount => self.diverging_branches,
         }
     }
 }
@@ -379,6 +387,7 @@ impl CanonicalNetworkCapacity {
         max_waiting_zones: u64,
         max_canonical_relations: u64,
         max_geometry_points: u64,
+        max_diverging_branches: u64,
     ) -> Self {
         Self {
             limits: CanonicalNetworkUsage::new(
@@ -387,6 +396,7 @@ impl CanonicalNetworkCapacity {
                 max_waiting_zones,
                 max_canonical_relations,
                 max_geometry_points,
+                max_diverging_branches,
             ),
         }
     }
@@ -463,13 +473,13 @@ mod tests {
 
     #[test]
     fn admit_reports_first_exceeded_dimension_in_fixed_order() {
-        let capacity = CanonicalNetworkCapacity::new(10, 2, 3, 40, 50);
+        let capacity = CanonicalNetworkCapacity::new(10, 2, 3, 40, 50, 60);
         assert_eq!(
-            capacity.admit(&CanonicalNetworkUsage::new(10, 2, 3, 40, 50)),
+            capacity.admit(&CanonicalNetworkUsage::new(10, 2, 3, 40, 50, 60)),
             Ok(())
         );
         assert_eq!(
-            capacity.admit(&CanonicalNetworkUsage::new(10, 2, 4, 41, 50)),
+            capacity.admit(&CanonicalNetworkUsage::new(10, 2, 4, 41, 50, 60)),
             Err(CanonicalNetworkCapacityExceeded {
                 dimension: CanonicalNetworkDimension::WaitingZoneCount,
                 observed: 4,
@@ -477,11 +487,19 @@ mod tests {
             })
         );
         assert_eq!(
-            capacity.admit(&CanonicalNetworkUsage::new(0, 0, 0, 0, 51)),
+            capacity.admit(&CanonicalNetworkUsage::new(0, 0, 0, 0, 51, 61)),
             Err(CanonicalNetworkCapacityExceeded {
                 dimension: CanonicalNetworkDimension::GeometryPointCount,
                 observed: 51,
                 limit: 50,
+            })
+        );
+        assert_eq!(
+            capacity.admit(&CanonicalNetworkUsage::new(0, 0, 0, 0, 0, 61)),
+            Err(CanonicalNetworkCapacityExceeded {
+                dimension: CanonicalNetworkDimension::DivergingBranchCount,
+                observed: 61,
+                limit: 60,
             })
         );
     }

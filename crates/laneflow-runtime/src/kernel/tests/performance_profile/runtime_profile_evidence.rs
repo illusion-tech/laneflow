@@ -38,22 +38,22 @@ const ROAD_1K_256: RoadWindowBaseline = RoadWindowBaseline {
     edges: 256,
     expected_digest: ROAD_1K_256_DIGEST,
 };
-const ROAD_1K_256_DIGEST: &str = "12709a112670b4f35ba9e9d33b0a3ed120933bd3974381d727ec452e96e1fc23";
+const ROAD_1K_256_DIGEST: &str = "4cbbcc115e9adfd0ee248fe687a5f26a811bda0f8d6d0ab1f9e1623f590afd50";
 const ROAD_10K_256: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 256,
     expected_digest: ROAD_10K_256_DIGEST,
 };
 const ROAD_10K_256_DIGEST: &str =
-    "8cab7ef1b8e328a70c37df2b53551351b6e702db718c51d8faf92e07667b50f5";
+    "cf82832bc81aa5e847611d72d99ea764bc524bd0c2a249c72aa88019132e64b5";
 const ROAD_10K_16: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 16,
     expected_digest: ROAD_10K_16_DIGEST,
 };
-const ROAD_10K_16_DIGEST: &str = "106bd9dda9c065466cc3fe11442ac9c9d4825f09ed5744dff7a15649261c937b";
+const ROAD_10K_16_DIGEST: &str = "b48e5a979425c016dc9388a6164e56e2d2dd886fee0e24df8fadf1757cc7b984";
 #[cfg(feature = "placement-fixtures")]
-const STATE_DIGEST: &str = "9701ce026a7cb589e61f69745446a56aabf8d630cd123fd094b390eb4c619a2c";
+const STATE_DIGEST: &str = "69d859a07710d0664131b6745f52d9c407e273984f8708bd039670d802d7307c";
 
 #[test]
 fn road_1k_256_window_matches_frozen_digest() {

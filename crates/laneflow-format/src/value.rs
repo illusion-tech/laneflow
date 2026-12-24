@@ -195,6 +195,8 @@ struct DirectBindings {
     lfca_has_lane_edge_geometry: bool,
     lfca_has_facility_band_geometry: bool,
     lfca_has_conflict_zone_region: bool,
+    lfca_has_vehicle_profile: bool,
+    lfca_has_diverging_branch: bool,
     lfsd_base_kind: Option<SemanticDiffBaseKind>,
     lfcp_artifact_digest: Option<[u8; 32]>,
     lfcp_source_map_digest: Option<[u8; 32]>,
@@ -256,6 +258,7 @@ fn validate_table_values(
     // rows() 跨物理 chunk 延续同一逻辑表，不在 chunk 边界重置成员键。
     let mut previous_policy_member: Option<(u32, &[u8])> = None;
     let mut previous_policy_change = None;
+    let mut previous_diverging_branch: Option<RowRef<'_>> = None;
     for (row_index, checked_row) in table.rows().enumerate() {
         let row_bytes = checked_row.bytes();
         let (row, end) = parse_row(row_bytes, 0)?;
@@ -273,6 +276,14 @@ fn validate_table_values(
                         return Err(row_binding_mismatch());
                     }
                     previous_policy_member = Some(key);
+                }
+                if section_kind == 4 && table_schema.kind == 6 {
+                    if let Some(previous) = previous_diverging_branch
+                        && compare_diverging_branches(previous, row)?.is_ge()
+                    {
+                        return Err(row_binding_mismatch());
+                    }
+                    previous_diverging_branch = Some(row);
                 }
                 validate_lfca_row(
                     section_kind,
@@ -341,6 +352,51 @@ fn validate_table_values(
     Ok(())
 }
 
+/// 按共用边、后车分支、前车分支的序号序列比较两行。
+fn compare_diverging_branches(
+    left: RowRef<'_>,
+    right: RowRef<'_>,
+) -> Result<core::cmp::Ordering, FormatError> {
+    let mut order = left.required(1)?.u32()?.cmp(&right.required(1)?.u32()?);
+    for tag in [2, 3] {
+        if order.is_ne() {
+            return Ok(order);
+        }
+        order = ordinals(left.required(tag)?)?.cmp(ordinals(right.required(tag)?)?);
+    }
+    Ok(order)
+}
+
+/// 序号向量的各元素；结构预检已核对元素个数与字节长度。
+fn ordinals(value: FieldRef<'_>) -> Result<impl Iterator<Item = u32>, FormatError> {
+    let count = vector_count(value, FormatStructure::OrdinalVector)?;
+    let items = value.value.get(4..).unwrap_or(&[]);
+    Ok(items
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(count as usize)
+        .map(|item| u32::from_le_bytes(*item)))
+}
+
+/// 两条分支非空且首边不同；让开位置大于 0，投影提前量不大于让开位置。
+fn validate_diverging_branch(row: RowRef<'_>) -> Result<(), FormatError> {
+    for tag in [2, 3] {
+        require_vector_count(row.required(tag)?, FormatStructure::OrdinalVector, 1)?;
+    }
+    let (follower, leader) = (row.required(2)?, row.required(3)?);
+    if ordinals(follower)?.next() == ordinals(leader)?.next() {
+        return Err(row_binding_mismatch());
+    }
+    let clearance = row.required(4)?;
+    require_u32_greater(clearance, 0)?;
+    let advance = row.required(5)?;
+    if advance.u32()? > clearance.u32()? {
+        return Err(noncanonical(advance));
+    }
+    Ok(())
+}
+
 fn policy_change_key(row: crate::RegistryCheckedRowView<'_>) -> (&[u8], u8, &[u8]) {
     (
         row.field_by_tag(2).unwrap().value_bytes(),
@@ -357,6 +413,12 @@ fn record_table_bindings(
     bindings: &mut DirectBindings,
 ) -> Result<(), FormatError> {
     match (object_kind, section_kind, table_kind) {
+        (PortableObjectKind::CanonicalArtifact, 3, 20) => {
+            bindings.lfca_has_vehicle_profile = row_count != 0;
+        }
+        (PortableObjectKind::CanonicalArtifact, 4, 6) => {
+            bindings.lfca_has_diverging_branch = row_count != 0;
+        }
         (PortableObjectKind::CanonicalArtifact, 3, 22) => {
             bindings.lfca_has_canonical_frame = row_count != 0;
         }
@@ -404,6 +466,12 @@ fn validate_object_bindings(
         || bindings.lfca_has_facility_band_geometry
         || bindings.lfca_has_conflict_zone_region;
     if (spatial_present != 0) != derived_spatial_present {
+        return Err(table_binding_mismatch());
+    }
+    // 没有车道几何或车型时，没有分流邻接关系。
+    if bindings.lfca_has_diverging_branch
+        && !(bindings.lfca_has_lane_edge_geometry && bindings.lfca_has_vehicle_profile)
+    {
         return Err(table_binding_mismatch());
     }
     Ok(())
@@ -593,6 +661,7 @@ fn validate_lfca_row(
                 require_scalar_count(source, 1, 128)?;
             }
         }
+        (4, 6) => validate_diverging_branch(row)?,
         (4, 2..=5) => validate_policy_member(table, row)?,
         (5, 1) => {
             let present = require_u8_range(row.required(1)?, 0, 1)?;

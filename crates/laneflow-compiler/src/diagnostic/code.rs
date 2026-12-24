@@ -157,6 +157,10 @@ pub enum DiagnosticCode {
     InvalidSpatialGeometry,
     /// 不可遍历设施带的规范中心线违反点、长度或 frame 约束。
     InvalidFacilityBandGeometry,
+    /// 前车分支成环，走多少圈都不会让开后车分支。
+    DivergingBranchNeverClears,
+    /// 求分流邻接关系时，搜索经过的边数超出操作资源预算。
+    DivergingBranchSearchLimit,
     /// 准入规则没有声明任何参与者类别。
     EmptyAccessRuleParticipantClasses,
     /// 准入规则请求了首版尚未实现的能力。
@@ -271,6 +275,8 @@ impl DiagnosticCode {
             }
             Self::InvalidSpatialGeometry => "LF-COMP-SPATIAL-GEOMETRY",
             Self::InvalidFacilityBandGeometry => "LF-COMP-FACILITY-BAND-GEOMETRY",
+            Self::DivergingBranchNeverClears => "LF-COMP-DIVERGING-BRANCH-NEVER-CLEARS",
+            Self::DivergingBranchSearchLimit => "LF-COMP-DIVERGING-BRANCH-SEARCH-LIMIT",
             Self::EmptyAccessRuleParticipantClasses => "LF-COMP-EMPTY-ACCESS-RULE-CLASSES",
             Self::AccessCapabilityUnavailable => "LF-COMP-ACCESS-CAPABILITY-UNAVAILABLE",
             Self::InvalidAccessRegulationString => "LF-COMP-ACCESS-REGULATION-STRING",

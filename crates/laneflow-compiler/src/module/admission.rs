@@ -898,6 +898,7 @@ impl CompilationUnitBuilder {
             self.totals.waiting_zone_count,
             0,
             self.totals.geometry_point_count,
+            0,
         )
     }
     /// 准入账本；道路编辑预检等准入调用内的编译遍在其上准入。
@@ -941,6 +942,8 @@ impl CompilationUnitBuilder {
             | CompileLimitDimension::LirRecordCount
             | CompileLimitDimension::RetainedCapacityBytes
             | CompileLimitDimension::PolicyValidationWorkUnits
+            | CompileLimitDimension::DivergingBranchCount
+            | CompileLimitDimension::DivergingBranchSearchEdgeCount
             | CompileLimitDimension::CanonicalRelationCount => 0,
         }
     }

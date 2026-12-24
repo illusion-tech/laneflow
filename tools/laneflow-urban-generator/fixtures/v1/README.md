@@ -5,10 +5,12 @@
 生成规则和七个载荷的摘要表达；集成测试重建实际 LFRE / LFCA / LFSM / LFSD /
 路线文件，逐个核对摘要、长度，再执行第二次重建的逐字节比较。这里不检入生成的大型载荷。
 
-2026-12-02 用 `laneflow-urban-generator-v2` / `cn-urban-template-v2` 重建了
+2026-12-25 用 `laneflow-urban-generator-v2` / `cn-urban-template-v2` 重建了
 [fixture](fixture/manifest.toml)、[10k](10k/manifest.toml) 和 [100k](100k/manifest.toml)。
-三个规模都从 LFRE 10 编制，输出 LFCA 10、LFSM 11 和 LFSD 9。来源、路线拓扑和三个车型的刚性双轴几何保持一致，路线目录采用新制品修订。各规模的当前修订、
-载荷大小及摘要见对应清单。生成器使用固定模板，三个规模共享同一份车型来源。
+三个规模都从 LFRE 10 编制，输出 LFCA 11、LFSM 11 和 LFSD 9。来源、路线拓扑和三个车型的刚性双轴几何
+保持一致，路线目录采用新制品修订。LFCA 11 增加分流邻接关系，三个规模分别为 1084、5420 和 54200 行，
+让开位置最远 39,774 mm。各规模的当前修订、载荷大小及摘要见对应清单。生成器使用固定模板，三个规模
+共享同一份车型来源。
 
 以下实测记录对应 2026-10-22 在 #819 资源预算校准后的重建。相对 2026-10-04
 多车道基线，三个规模的 manifest 都只有 `compiler_controlled_peak_bytes` 一项改变，

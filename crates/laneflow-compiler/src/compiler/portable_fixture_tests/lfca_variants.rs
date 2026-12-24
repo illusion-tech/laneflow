@@ -225,7 +225,7 @@ fn portable_min_headless_matches_g1_anchor_and_frozen_exact_bytes() {
 
     let view = artifact_view(MIN_HEADLESS_EXPECTED);
     assert_eq!(view.section(2).unwrap().table_count(), 24);
-    assert_eq!(view.section(3).unwrap().table_count(), 5);
+    assert_eq!(view.section(3).unwrap().table_count(), 6);
     assert_eq!(view.section(4).unwrap().table_count(), 4);
 }
 

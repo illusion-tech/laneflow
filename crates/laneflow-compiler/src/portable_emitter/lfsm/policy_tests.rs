@@ -8,6 +8,7 @@ use crate::{PolicySourceTarget, SourceLocation, SourceSpan};
 use laneflow_static_contract::{PolicyLocalMemberKind, StableId128};
 use std::sync::Arc;
 
+mod diverging_branches;
 mod movements;
 mod owners;
 
