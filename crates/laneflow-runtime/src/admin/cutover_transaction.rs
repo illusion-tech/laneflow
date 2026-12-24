@@ -1352,11 +1352,12 @@ fn apply_conflict_tick_deltas(
                 .ok_or(CutoverError::ConflictRevalidationFailed)?,
             range,
             target,
+            state.profile,
         ) {
             return Err(CutoverError::ConflictRevalidationFailed);
         }
         let plan = candidate
-            .reservation_downstream_claim_plan_to(range, state.length_mm, target)
+            .reservation_downstream_claim_plan_to(range, state, target)
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         let mut downstream = Vec::new();
         downstream

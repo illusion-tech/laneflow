@@ -11,7 +11,7 @@ use crate::kernel::conflict::{ConflictAcquireError, ConflictCandidateOrderKey};
 use crate::kernel::tables::distance_to_occurrence_progress;
 use crate::{
     ConflictPassageRange, ConflictResourceNoGrant, DownstreamRoutePoint, GateCandidateKind,
-    ParkingBinding, RouteHandle, StepError, VehicleHandle, VehicleState, VehicleStatus,
+    ParkingBinding, StepError, VehicleHandle, VehicleState, VehicleStatus,
 };
 use laneflow_static_network::BoundedDistance;
 
@@ -720,7 +720,7 @@ impl ConflictTaskView<'_> {
     ) -> Result<crate::kernel::world::ReservationDownstreamClaimPlan, DownstreamEvalError> {
         let plan = self
             .read
-            .reservation_downstream_claim_plan(range, state.length_mm)
+            .reservation_downstream_claim_plan(range, state)
             .map_err(|error| match error {
                 ConflictAcquireError::NoGrant(_) => DownstreamEvalError::NoGrant,
                 _ => DownstreamEvalError::Invariant,
@@ -836,39 +836,16 @@ impl crate::kernel::phase::StepReadView<'_> {
 }
 
 impl ConflictTaskView<'_> {
-    /// 共用领域段（#706 R3-3a）：downstream 区间填充（F4 之后）——路线
-    /// 重取、derive 与容量复核。claims 为调用方缓冲（融合 = workspace
-    /// downstream 工作区，分发 = 任务暂存）。
+    /// 共用领域段（#706 R3-3a）：downstream 区间填充（F4 之后）。claims 为调用方缓冲
+    /// （融合 = workspace downstream 工作区，分发 = 任务暂存），容量不足按不变量错返回。
     pub(super) fn fill_downstream_claims(
         self,
-        route: RouteHandle,
-        plan: crate::kernel::conflict::DownstreamClaimPlan,
+        plan: crate::kernel::world::ReservationDownstreamClaimPlan,
         claims: &mut Vec<crate::DownstreamInterval>,
-        raw_capacity: usize,
     ) -> Result<(), DownstreamFillError> {
-        let compiled = self
-            .read
-            .committed
-            .routes
-            .get(route.index() as usize)
-            .filter(|slot| slot.generation == route.generation())
-            .and_then(|slot| slot.compiled.as_ref())
-            .ok_or(DownstreamFillError::Invariant)?;
-        crate::kernel::conflict::derive_downstream_claims_from_plan(
-            &compiled.edges,
-            self.read
-                .binding
-                .revision
-                .traffic()
-                .lane_lengths_millimetres(),
-            plan,
-            claims,
-        )
-        .map_err(|_| DownstreamFillError::Invariant)?;
-        if claims.capacity() < raw_capacity {
-            return Err(DownstreamFillError::Invariant);
-        }
-        Ok(())
+        self.read
+            .derive_reservation_downstream_claims_from_plan(plan, claims)
+            .map_err(|_| DownstreamFillError::Invariant)
     }
 
     /// P3 逐车候选求值原语（任务/补算共用）：与
@@ -1384,7 +1361,7 @@ impl ConflictTaskView<'_> {
             return DownstreamSegment::Unmaterialized;
         }
         let fill = self
-            .fill_downstream_claims(plan.route(), plan.plan, claims, raw_capacity)
+            .fill_downstream_claims(plan, claims)
             .map(|()| plan.target());
         DownstreamSegment::Obligated { raw_capacity, fill }
     }

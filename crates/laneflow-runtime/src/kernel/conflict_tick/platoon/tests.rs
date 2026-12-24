@@ -141,7 +141,8 @@ fn ordinary_followers_share_before_the_leader_clears_in_a_real_step() {
                 let state = world.vehicle(follower).unwrap();
                 let single = world
                     .state
-                    .reservation_downstream_claim_plan(b.passage_range(), state.length_mm)
+                    .read_view()
+                    .reservation_downstream_claim_plan(b.passage_range(), state)
                     .unwrap()
                     .target();
                 assert!(

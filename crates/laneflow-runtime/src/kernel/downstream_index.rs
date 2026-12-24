@@ -73,11 +73,11 @@ impl DownstreamIndex {
         self.nodes.push(Node {
             interval,
             owner,
-            gap,
+            gap: interval.gap_after(gap),
             left: None,
             right: None,
             height: 1,
-            max_end: u64::from(interval.end_mm()) + u64::from(gap),
+            max_end: u64::from(interval.end_mm()) + u64::from(interval.gap_after(gap)),
         });
         self.root = Some(self.insert_at(self.root, id));
     }
@@ -164,7 +164,7 @@ impl DownstreamIndex {
         gap: u32,
         exempt: impl Fn(VehicleHandle) -> bool,
     ) -> bool {
-        let end = u64::from(interval.end_mm()) + u64::from(gap);
+        let end = u64::from(interval.end_mm()) + u64::from(interval.gap_after(gap));
         self.query(self.root, interval, &exempt, end)
     }
 

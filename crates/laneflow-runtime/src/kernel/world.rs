@@ -149,20 +149,24 @@ pub(crate) struct ResolvedManeuverAnchor {
 /// 由 reservation 级证明派生的下游资源声明计划：绑定路线与声明目标。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ReservationDownstreamClaimPlan {
-    pub(crate) route: RouteHandle,
-    pub(crate) plan: crate::kernel::conflict::DownstreamClaimPlan,
+    route: RouteHandle,
+    plan: crate::kernel::conflict::DownstreamClaimPlan,
+    /// 本车的最小间距，由此求授权终点之后的间距段。
+    gap_mm: u32,
+    /// 间距段并入声明的边数。
+    gap_edges: usize,
 }
 
 impl ReservationDownstreamClaimPlan {
-    /// 计划所属的路线句柄。
-    pub(crate) const fn route(self) -> RouteHandle {
-        self.route
-    }
-
     /// 派生物理区间所需的原始容量。
     #[must_use]
     pub(crate) const fn raw_interval_capacity(self) -> usize {
-        self.plan.raw_interval_capacity()
+        self.plan.raw_interval_capacity() + self.gap_edges
+    }
+
+    /// 本车的最小间距。
+    pub(crate) const fn gap_mm(self) -> u32 {
+        self.gap_mm
     }
 
     /// 下游声明必须覆盖到的路线目标点。
@@ -895,39 +899,16 @@ impl crate::kernel::state::WorldState {
         })
     }
 
-    /// 从 reservation 级 exact route/Gate/passage 证明构造 downstream 派生计划。
-    pub(crate) fn reservation_downstream_claim_plan(
-        &self,
-        range: crate::ConflictPassageRange,
-        vehicle_length_mm: u32,
-    ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
-        self.read_view()
-            .reservation_downstream_claim_plan(range, vehicle_length_mm)
-    }
-
     /// 从车辆保留的授权终点重建计划，并验证单车下界和下一未授权 Gate 上界。
     pub(crate) fn reservation_downstream_claim_plan_to(
         &self,
         range: crate::ConflictPassageRange,
-        vehicle_length_mm: u32,
+        vehicle: VehicleState,
         target: crate::DownstreamRoutePoint,
     ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
-        let single = self.reservation_downstream_claim_plan(range, vehicle_length_mm)?;
-        let compiled = self
-            .compiled_route(range.route())
-            .ok_or(ConflictAcquireError::InvalidBundle)?;
-        let next = compiled
-            .gate_hops
-            .partition_point(|&hop| hop <= range.admission_gate_hop());
-        Ok(ReservationDownstreamClaimPlan {
-            route: range.route(),
-            plan: single.plan.with_authorized_target(
-                &compiled.edges,
-                self.binding.revision.traffic().lane_lengths_millimetres(),
-                compiled.gate_hops.get(next).copied(),
-                target,
-            )?,
-        })
+        let read = self.read_view();
+        let single = read.reservation_downstream_claim_plan(range, vehicle)?;
+        read.extend_downstream_claim_plan(single, range.admission_gate_hop(), target)
     }
 
     /// 使用调用方已经按资源轴预留的 scratch 填充 downstream 物理资源并集。
@@ -936,15 +917,8 @@ impl crate::kernel::state::WorldState {
         plan: ReservationDownstreamClaimPlan,
         output: &mut Vec<crate::DownstreamInterval>,
     ) -> Result<(), ConflictAcquireError> {
-        let compiled = self
-            .compiled_route(plan.route)
-            .ok_or(ConflictAcquireError::InvalidBundle)?;
-        crate::kernel::conflict::derive_downstream_claims_from_plan(
-            &compiled.edges,
-            self.binding.revision.traffic().lane_lengths_millimetres(),
-            plan.plan,
-            output,
-        )
+        self.read_view()
+            .derive_reservation_downstream_claims_from_plan(plan, output)
     }
 
     /// 从 reservation 级 exact route/Gate/passage 证明重建 downstream 物理资源并集。
@@ -955,10 +929,12 @@ impl crate::kernel::state::WorldState {
     pub(crate) fn derive_reservation_downstream_claims(
         &self,
         range: crate::ConflictPassageRange,
-        vehicle_length_mm: u32,
+        vehicle: VehicleState,
         output: &mut Vec<crate::DownstreamInterval>,
     ) -> Result<crate::DownstreamRoutePoint, ConflictAcquireError> {
-        let plan = self.reservation_downstream_claim_plan(range, vehicle_length_mm)?;
+        let plan = self
+            .read_view()
+            .reservation_downstream_claim_plan(range, vehicle)?;
         output.clear();
         output
             .try_reserve_exact(plan.raw_interval_capacity())
@@ -3210,8 +3186,110 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     pub(crate) fn reservation_downstream_claim_plan(
         self,
         range: crate::ConflictPassageRange,
-        vehicle_length_mm: u32,
+        vehicle: VehicleState,
     ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
+        let [gate, target] = self.reservation_clearance(range, vehicle.length_mm)?;
+        let gap_mm = self
+            .binding
+            .revision
+            .traffic()
+            .relations()
+            .vehicle_profile(vehicle.profile)
+            .ok_or(ConflictAcquireError::InvalidBundle)?
+            .min_gap_mm();
+        self.downstream_claim_plan_with_gap(
+            range.route(),
+            crate::kernel::conflict::downstream_claim_plan(gate, target)?,
+            gap_mm,
+        )
+    }
+
+    /// 把单车计划的终点延长到 `target`，并按新终点重求间距段；不得越过下一未授权 Gate。
+    pub(crate) fn extend_downstream_claim_plan(
+        self,
+        single: ReservationDownstreamClaimPlan,
+        gate_hop: u32,
+        target: crate::DownstreamRoutePoint,
+    ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
+        let compiled = self
+            .compiled_route(single.route)
+            .ok_or(ConflictAcquireError::InvalidBundle)?;
+        let next = compiled.gate_hops.partition_point(|&hop| hop <= gate_hop);
+        let plan = single.plan.with_authorized_target(
+            &compiled.edges,
+            self.binding.revision.traffic().lane_lengths_millimetres(),
+            compiled.gate_hops.get(next).copied(),
+            target,
+        )?;
+        self.downstream_claim_plan_with_gap(single.route, plan, single.gap_mm)
+    }
+
+    fn downstream_claim_plan_with_gap(
+        self,
+        route: RouteHandle,
+        plan: crate::kernel::conflict::DownstreamClaimPlan,
+        gap_mm: u32,
+    ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
+        let mut gap_edges = 0;
+        self.compiled_route(route)
+            .ok_or(ConflictAcquireError::InvalidBundle)?
+            .visit_gap_span(
+                self.binding.revision.traffic(),
+                plan.target(),
+                gap_mm,
+                |_| gap_edges += 1,
+            );
+        Ok(ReservationDownstreamClaimPlan {
+            route,
+            plan,
+            gap_mm,
+            gap_edges,
+        })
+    }
+
+    /// 逐条给出计划的物理区间，包括并入声明的间距段；同一物理边可能重复。
+    pub(crate) fn visit_downstream_claims(
+        self,
+        plan: ReservationDownstreamClaimPlan,
+        mut visit: impl FnMut(crate::DownstreamInterval),
+    ) -> Result<(), ConflictAcquireError> {
+        let compiled = self
+            .compiled_route(plan.route)
+            .ok_or(ConflictAcquireError::InvalidBundle)?;
+        let traffic = self.binding.revision.traffic();
+        crate::kernel::conflict::visit_downstream_intervals(
+            &compiled.edges,
+            traffic.lane_lengths_millimetres(),
+            plan.plan,
+            &mut visit,
+        )?;
+        if plan.gap_edges != 0 {
+            compiled.visit_gap_span(traffic, plan.target(), plan.gap_mm, visit);
+        }
+        Ok(())
+    }
+
+    /// 使用调用方已经按资源轴预留的 scratch 填充 downstream 物理资源并集。
+    pub(crate) fn derive_reservation_downstream_claims_from_plan(
+        self,
+        plan: ReservationDownstreamClaimPlan,
+        output: &mut Vec<crate::DownstreamInterval>,
+    ) -> Result<(), ConflictAcquireError> {
+        if output.capacity() < plan.raw_interval_capacity() {
+            return Err(ConflictAcquireError::Capacity);
+        }
+        output.clear();
+        self.visit_downstream_claims(plan, |interval| output.push(interval))?;
+        crate::kernel::conflict::merge_downstream_intervals(output);
+        Ok(())
+    }
+
+    /// 单车授权的 Gate crossed side 与终点：最远 passage clearance 加实际车长。
+    pub(crate) fn reservation_clearance(
+        self,
+        range: crate::ConflictPassageRange,
+        vehicle_length_mm: u32,
+    ) -> Result<[crate::DownstreamRoutePoint; 2], ConflictAcquireError> {
         let compiled = self
             .compiled_route(range.route())
             .ok_or(ConflictAcquireError::InvalidBundle)?;
@@ -3263,10 +3341,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             farthest,
             vehicle_length_mm,
         )?;
-        Ok(ReservationDownstreamClaimPlan {
-            route: range.route(),
-            plan: crate::kernel::conflict::downstream_claim_plan(gate, target)?,
-        })
+        Ok([gate, target])
     }
 
     /// 策略派生的求值前沿证明时长（毫秒）。
@@ -3329,16 +3404,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     ) -> bool {
         self.read_view()
             .conflict_eligibility_valid_with_signals(state, eligibility, signals)
-    }
-
-    /// 从 reservation 级 exact route/Gate/passage 证明构造 downstream 派生计划。
-    pub(crate) fn reservation_downstream_claim_plan(
-        &self,
-        range: crate::ConflictPassageRange,
-        vehicle_length_mm: u32,
-    ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
-        self.read_view()
-            .reservation_downstream_claim_plan(range, vehicle_length_mm)
     }
 
     /// 策略派生的求值前沿证明时长（毫秒）。

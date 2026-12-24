@@ -416,10 +416,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 if !next.maneuver_traversal.is_some_and(|traversal| {
                     matches!(traversal.phase, ManeuverTraversalPhase::Clearing { .. })
                 }) {
-                    let position = self
-                        .reservation_downstream_claim_plan(range, next.length_mm)
-                        .map_err(|_| StepError::ConflictInvariantViolation)?
-                        .target();
+                    let [_, position] = self
+                        .read_view()
+                        .reservation_clearance(range, next.length_mm)
+                        .map_err(|_| StepError::ConflictInvariantViolation)?;
                     let anchor = TrafficTransitionAnchor { position, ..anchor };
                     push(
                         anchor,

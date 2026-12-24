@@ -114,7 +114,11 @@ fn check_owner(
 
 #[test]
 fn prepared_cutover_replays_parking_prefix_trim_with_live_conflict_owner() {
-    let (base, target, diff, binding) = compile_conflict_modules(module(false), module(true));
+    let (base, target, diff, binding) = compile_conflict_modules(
+        "runtime-live-conflict-cutover.lfre",
+        module(false),
+        module(true),
+    );
     let mut world = install_conflict_revision(base.clone());
     let edges = ["prefix", "entry", "internal", "exit"].map(|k| edge(&base, k));
     let old = world

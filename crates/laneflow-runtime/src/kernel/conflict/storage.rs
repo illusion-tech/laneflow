@@ -4,7 +4,7 @@ use super::{
 };
 use crate::kernel::state::WorldState;
 use crate::kernel::tables::CompiledRoute;
-use crate::{ParkingBinding, VehicleState, VehicleStatus};
+use crate::{ParkingBinding, VehicleHandle, VehicleState, VehicleStatus};
 
 type Proof<T> = Result<T, ConflictAcquireError>;
 const INVALID: ConflictAcquireError = ConflictAcquireError::InvalidBundle;
@@ -45,6 +45,14 @@ impl RelativeDownstreamEnd {
             0,
         )
     }
+}
+
+/// 停车命令拟作的改动：车辆由 `old` 改为 `new`，并在 `stop` 停车。
+#[derive(Clone, Copy)]
+struct PlannedStop {
+    old: VehicleState,
+    new: VehicleState,
+    stop: DownstreamRoutePoint,
 }
 
 fn position(state: VehicleState) -> Proof<DownstreamRoutePoint> {
@@ -173,7 +181,20 @@ impl WorldState {
         {
             return Err(INVALID);
         }
-        self.reservation_downstream_claim_plan_to(target_range, old.length_mm, endpoint)?;
+        // 新路线可以在间距段以内分叉，此时车主的声明会改变，不得重绑。
+        let plan = self.reservation_downstream_claim_plan_to(target_range, old, endpoint)?;
+        let mut rebuilt = Vec::new();
+        rebuilt
+            .try_reserve_exact(plan.raw_interval_capacity())
+            .map_err(|_| ConflictAcquireError::ScratchAllocFailed)?;
+        self.derive_reservation_downstream_claims_from_plan(plan, &mut rebuilt)?;
+        let held = self
+            .conflict_read()
+            .committed_claims(old.handle)
+            .ok_or(INVALID)?;
+        if !held.iter().map(|claim| claim.interval).eq(rebuilt) {
+            return Err(INVALID);
+        }
         Ok(Some(ConflictReservation {
             passage_range: target_range,
             downstream_target: endpoint,
@@ -192,7 +213,7 @@ impl WorldState {
 
     /// 验证已提交的每车授权及其尚未兑现的腾让义务。空账本不访问车辆表。
     pub(crate) fn conflict_platoons_valid(&self) -> Proof<bool> {
-        self.conflict_storage_requires(|_, _| Ok(true))
+        self.conflict_storage_requires(None)
     }
 
     /// 生命周期命令在发布前按旧状态导出义务，用新路线和拟增停车位置核验。
@@ -204,47 +225,82 @@ impl WorldState {
         stop_progress: u32,
     ) -> Proof<bool> {
         let stop = DownstreamRoutePoint::new(stop_hop, stop_progress, 0).ok_or(INVALID)?;
-        self.conflict_storage_requires(|vehicle, required| {
-            if vehicle.handle != old.handle {
-                return Ok(true);
-            }
-            let Some(local) = required.rebase(old.route_edge_index, new.route_edge_index) else {
-                return Ok(false);
-            };
-            Ok(stop >= local
-                && remaining_prefix_matches(
-                    self.compiled_route(old.route).ok_or(INVALID)?,
-                    old.route_edge_index,
-                    self.compiled_route(new.route).ok_or(INVALID)?,
-                    new.route_edge_index,
-                    required,
-                ))
-        })
+        self.conflict_storage_requires(Some(PlannedStop { old, new, stop }))
     }
 
-    fn conflict_storage_requires(
+    /// 车辆能走到为 `owner` 所需的位置，并且所需位置之后的最小间距不会被来车或换道的车辆占用
+    /// （联合设计 §6.6、§6.11）。`planned` 是命令拟对其中一辆车作的改动。
+    fn conflict_member_clears(
         &self,
-        mut permits: impl FnMut(VehicleState, DownstreamRoutePoint) -> Proof<bool>,
+        owner: VehicleHandle,
+        vehicle: VehicleState,
+        required: DownstreamRoutePoint,
+        planned: Option<PlannedStop>,
     ) -> Proof<bool> {
+        if !self.conflict_member_can_reach(vehicle, required)? {
+            return Ok(false);
+        }
+        let (vehicle, required) = match planned.filter(|p| p.old.handle == vehicle.handle) {
+            None => (vehicle, required),
+            Some(PlannedStop { old, new, stop }) => {
+                let Some(local) = required.rebase(old.route_edge_index, new.route_edge_index)
+                else {
+                    return Ok(false);
+                };
+                if stop < local
+                    || !remaining_prefix_matches(
+                        self.compiled_route(old.route).ok_or(INVALID)?,
+                        old.route_edge_index,
+                        self.compiled_route(new.route).ok_or(INVALID)?,
+                        new.route_edge_index,
+                        required,
+                    )
+                {
+                    return Ok(false);
+                }
+                (new, local)
+            }
+        };
+        let claims = self
+            .conflict_read()
+            .committed_claims(owner)
+            .ok_or(INVALID)?;
+        let gap_mm = self.conflict_minimum_gap(vehicle)?;
+        let mut covered = true;
+        self.compiled_route(vehicle.route)
+            .ok_or(INVALID)?
+            .visit_gap_span(self.binding.revision.traffic(), required, gap_mm, |span| {
+                covered &= claims
+                    .iter()
+                    .any(|held| held.interval.covers(held.follower_min_gap_mm, span));
+            });
+        Ok(covered
+            && !self
+                .read_view()
+                .handoff_inside_gap(vehicle, required)
+                .ok_or(INVALID)?)
+    }
+
+    fn conflict_storage_requires(&self, planned: Option<PlannedStop>) -> Proof<bool> {
         let ledger = self.conflict_read();
         let mut ahead = Vec::new();
         let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
         for &reservation in ledger.committed_reservations() {
             let state = self.vehicle_state(reservation.owner()).ok_or(INVALID)?;
             let range = reservation.passage_range();
-            let single = self
-                .reservation_downstream_claim_plan(range, state.length_mm)?
-                .target();
+            let [_, single] = self
+                .read_view()
+                .reservation_clearance(range, state.length_mm)?;
             let endpoint = reservation.downstream_target();
             if self
-                .reservation_downstream_claim_plan_to(range, state.length_mm, endpoint)
+                .reservation_downstream_claim_plan_to(range, state, endpoint)
                 .is_err()
             {
                 return Ok(false);
             }
             let front = position(state)?;
             if front <= single
-                && (!self.conflict_member_can_reach(state, single)? || !permits(state, single)?)
+                && !self.conflict_member_clears(state.handle, state, single, planned)?
             {
                 return Ok(false);
             }
@@ -349,8 +405,7 @@ impl WorldState {
                     other_route,
                     other.route_edge_index,
                     required,
-                ) || !self.conflict_member_can_reach(other, local)?
-                    || !permits(other, local)?
+                ) || !self.conflict_member_clears(state.handle, other, local, planned)?
                 {
                     return Ok(false);
                 }

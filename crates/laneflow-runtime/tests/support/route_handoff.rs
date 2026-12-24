@@ -49,6 +49,8 @@ mod targets;
 #[path = "route_handoff/traffic.rs"]
 mod traffic;
 
+#[path = "route_handoff/clearance_gap.rs"]
+mod clearance_gap;
 #[path = "route_handoff/clearance_speed.rs"]
 mod clearance_speed;
 #[path = "route_handoff/road_safety.rs"]

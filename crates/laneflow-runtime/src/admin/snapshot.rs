@@ -1138,7 +1138,7 @@ impl crate::kernel::state::WorldState {
                 let downstream_plan = self
                     .reservation_downstream_claim_plan_to(
                         range,
-                        state.length_mm,
+                        *state,
                         reservation.downstream_target(),
                     )
                     .map_err(|_| SnapshotCaptureError::ConflictInvariantViolation)?;

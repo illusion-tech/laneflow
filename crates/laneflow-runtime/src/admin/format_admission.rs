@@ -1376,7 +1376,7 @@ fn restore_conflict_aggregate(
             snapshot_vehicle_id,
         })?;
         let plan = world
-            .reservation_downstream_claim_plan_to(passage_range, state.length_mm, point)
+            .reservation_downstream_claim_plan_to(passage_range, state, point)
             .map_err(|_| SnapshotRestoreError::InvalidConflictAuthority {
                 snapshot_vehicle_id,
             })?;
