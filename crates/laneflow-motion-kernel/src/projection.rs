@@ -1,7 +1,7 @@
 //! 前方约束对本拍终速的归约：限速目标的整数求解，与停止目标的精确 f32 求根。
 //! 路线发现与排序属于 Runtime。
 
-use crate::hold::{LimitHold, braking_distance_to_speed_um, delta_ms, trapezoid_um};
+use crate::hold::{LimitHold, braking_distance_to_speed_um, decel_step, delta_ms, trapezoid_um};
 
 /// 全部列属于同一物理行范围；每行给出一处前方更低限速。
 pub struct LimitInput<'a> {
@@ -57,6 +57,9 @@ pub fn limit_window_m(peak_m_s: f32, comfort_decel: f32, delta_s: f32) -> f32 {
 /// 整数几何 §5.2 的限速目标：按拍初状态取保持档位，把候选终速降到满足提交判据的
 /// 最高整数速度，并累积提交约束。返回 `false` 表示该处与更远处都在制动前视窗外。
 ///
+/// 提交约束只取决于拍初状态：候选已不高于限速时无需再降低终速，但仍须清除差带余数。
+/// 写回的终速经就近舍入或向零取整都还原为所求整数。
+///
 /// 同一车辆的多处下降按路线顺序逐处调用，`next_m_s` 与 `hold` 在各次调用间传递。
 #[must_use]
 pub fn reduce_for_limit(
@@ -66,27 +69,40 @@ pub fn reduce_for_limit(
     next_m_s: &mut f32,
     hold: &mut LimitHold,
 ) -> bool {
-    let limit = limit_mm_s as f32 / 1_000.0;
     let next = *next_m_s;
     if distance_mm == 0 {
-        *next_m_s = next.min(emergency_approach_m_s(state, limit));
+        *next_m_s = next.min(emergency_approach_m_s(state, limit_mm_s));
         return true;
     }
+    let limit = limit_mm_s as f32 / 1_000.0;
     let distance = distance_mm as f32 / 1_000.0;
     let peak = next.max(state.speed_mm_s as f32 / 1_000.0);
     if distance > limit_window_m(peak, state.comfort_decel, state.delta_s) {
         return false;
     }
-    if limit < next && distance <= limit_reach_m(peak, limit, state.comfort_decel, state.delta_s) {
+    if limit < peak && distance <= limit_reach_m(peak, limit, state.comfort_decel, state.delta_s) {
         *next_m_s = solve_limit(state, distance_mm, limit_mm_s, next, hold);
     }
     true
 }
 
+/// 整数速度的 m/s 值。`f32` 商可能略低于真值，向零取整会少 1 mm/s，此时取相邻的较大值。
+/// 适用于合法速度域。
+fn speed_m_s(speed_mm_s: u32) -> f32 {
+    let value = speed_mm_s as f32 / 1_000.0;
+    if f64::from(value) * 1_000.0 < f64::from(speed_mm_s) {
+        value.next_up()
+    } else {
+        value
+    }
+}
+
 /// 紧急档也不能在边界前降到限速时的终速：按紧急减速度制动，不低于限速。是否越过边界
 /// 由最终行程决定，越过边界的一拍由提交阶段把速度收到所越过各边的限速（整数几何 §5.2）。
-fn emergency_approach_m_s(state: &LimitState, limit_m_s: f32) -> f32 {
-    (state.speed_mm_s as f32 / 1_000.0 - state.emergency_decel * state.delta_s).max(limit_m_s)
+fn emergency_approach_m_s(state: &LimitState, limit_mm_s: u32) -> f32 {
+    let step = decel_step(state.emergency_decel, delta_ms(state.delta_s))
+        .map_or(0, |step| u32::try_from(step.ceil).unwrap_or(u32::MAX));
+    speed_m_s(state.speed_mm_s.saturating_sub(step).max(limit_mm_s))
 }
 
 fn solve_limit(
@@ -108,7 +124,7 @@ fn solve_limit(
         })
         .find(|&(_, braking)| braking <= distance_um);
     let Some((decel, braking)) = tier else {
-        return next.min(emergency_approach_m_s(state, limit_mm_s as f32 / 1_000.0));
+        return next.min(emergency_approach_m_s(state, limit_mm_s));
     };
     let mut room = distance_um;
     if *hold != LimitHold::HeldClearsCarry {
@@ -137,7 +153,7 @@ fn solve_limit(
         - f64::from(limit_mm_s) * f64::from(limit_mm_s)
         - 2.0 * f64::from(decel) * room as f64;
     let estimate = ((step * step - 4.0 * constant).sqrt() - step) / 2.0;
-    highest_fitting(limit_mm_s, top, estimate as u32, fits) as f32 / 1_000.0
+    speed_m_s(highest_fitting(limit_mm_s, top, estimate as u32, fits))
 }
 
 /// 判据随取值单调，`low` 满足、`high` 不满足时，返回满足判据的最大整数。

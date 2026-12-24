@@ -181,7 +181,8 @@ macro_rules! limit_step {
                 let distance = $div($uint($input.distance_mm, start), $set(1_000.0));
                 let limit = $div($uint($input.limit_mm_s, start), $set(1_000.0));
                 let next = $load($output.next_speed_m_s.as_ptr().add(start));
-                let peak = $add($max(next, current), $set(LIMIT_SPEED_SLACK));
+                let fastest = $max(next, current);
+                let peak = $add(fastest, $set(LIMIT_SPEED_SLACK));
                 let brake = $mul($set(2.0), $load($input.comfort_decel.as_ptr().add(start)));
                 let reach = |limit| {
                     let braking = $div($max($sub($mul(peak, peak), $mul(limit, limit)), zero), brake);
@@ -192,7 +193,7 @@ macro_rules! limit_step {
                 };
                 let at_boundary = $bits($cmp::<_CMP_EQ_OQ>(distance, zero));
                 let outside = $bits($cmp::<_CMP_GT_OQ>(distance, reach(zero)));
-                let binding = $bits($cmp::<_CMP_LT_OQ>(limit, next))
+                let binding = $bits($cmp::<_CMP_LT_OQ>(limit, fastest))
                     & $bits($cmp::<_CMP_LE_OQ>(distance, reach(limit)));
                 (outside & !at_boundary, binding | at_boundary)
             };

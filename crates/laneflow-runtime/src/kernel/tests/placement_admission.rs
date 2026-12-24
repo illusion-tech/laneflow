@@ -28,7 +28,7 @@ use crate::{
     WorldConfigInput, WorldId, WorldInstallInput,
 };
 
-fn profile() -> IidmVehicleProfileInput {
+pub(crate) fn profile() -> IidmVehicleProfileInput {
     IidmVehicleProfileInput {
         length_meters: 4.5,
         desired_speed_meters_per_second: 15.0,
@@ -44,13 +44,19 @@ pub(crate) fn revision(
     namespace: &str,
     configure: impl FnOnce(&mut SyntheticModuleBuilder),
 ) -> Arc<SharedNetworkRevision> {
-    shared_revision(&candidate(namespace, PortableDiffBase::Genesis, configure))
+    shared_revision(&candidate(
+        namespace,
+        PortableDiffBase::Genesis,
+        profile(),
+        configure,
+    ))
 }
 
 /// 相对 `base` 的发布候选；跨修订切换用它取得语义差异。
 pub(crate) fn candidate(
     namespace: &str,
     base: PortableDiffBase<'_>,
+    profile: IidmVehicleProfileInput,
     configure: impl FnOnce(&mut SyntheticModuleBuilder),
 ) -> PortablePublicationCandidate {
     let limits = CompileProfile::single_network_10k_stable_entities();
@@ -78,7 +84,7 @@ pub(crate) fn candidate(
             geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
             vehicle_profile_key: "car",
             participant_class: ParticipantClassReference::local("road-user"),
-            iidm: profile(),
+            iidm: profile,
         })
         .expect("profile");
     configure(&mut module);
@@ -119,11 +125,19 @@ fn install(revision: Arc<SharedNetworkRevision>) -> TrafficWorld {
 }
 
 pub(crate) fn install_dt(revision: Arc<SharedNetworkRevision>, delta_ms: u64) -> TrafficWorld {
+    install_with(revision, delta_ms, 8)
+}
+
+pub(crate) fn install_with(
+    revision: Arc<SharedNetworkRevision>,
+    delta_ms: u64,
+    vehicle_capacity: u32,
+) -> TrafficWorld {
     let origin = *revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
-            vehicle_capacity: 8,
+            vehicle_capacity,
             route_capacity: 4,
             route_edge_occurrence_capacity: 1_024,
             route_conflict_occurrence_capacity: 1_024,

@@ -282,11 +282,13 @@ fn distant_speed_drop_preserves_candidate_but_near_drop_is_reduced() {
         )
         .unwrap()
     };
-    // 舒适档判据下的最高整数速度；候选再高 1 mm/s 就会超出剩余距离。
-    assert_eq!(
-        reduce(&route),
-        (66.889, laneflow_motion_kernel::LimitHold::Held)
-    );
+    // 舒适档判据下的最高整数速度；候选再高 1 mm/s 就会超出剩余距离。写回的 f32 经就近
+    // 舍入或向零取整都还原为同一整数。
+    let (next, hold) = reduce(&route);
+    assert_eq!(hold, laneflow_motion_kernel::LimitHold::Held);
+    for toward_zero in [false, true] {
+        assert_eq!(quantize_mm(toward_zero, next), Some(66_889));
+    }
 
     // 同一处下降位于制动前视窗外时不改变候选，也不产生提交约束。
     route.occurrence_offsets[1] = 300_000;
