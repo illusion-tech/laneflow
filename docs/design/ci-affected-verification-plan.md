@@ -68,12 +68,13 @@ Clippy、wire 审计、cargo-deny。
 
 PR 的三个专项 job 按上表执行。Evidence 的两行可独立选中。
 
-对外网站另有两项任务（#1574），随 #1873 与 #1580 接入：`Web demo checks`
-在闭包包含 `laneflow-web-demo` 时选中，`Site checks` 按注册表登记的站点
-输入选中。两者不是 required check，由 `Rust checks` 按计划核对结果，全量
-回退时都选中。`site/**` 登记为只触发 `Site checks`，对 Rust 检查不适用，
-依据是没有 Rust 代码读取该目录。任务内容与输入清单见
-[对外网站][website]第 8 节。
+对外网站另有两项任务（#1574）。`Web demo checks` 随 #1873 接入，在闭包
+包含 `laneflow-web-demo` 时选中。`Site checks` 随第一个引入 `site/` 的
+PR 接入，按注册表登记的站点输入选中。两者不是 required check，由
+`Rust checks` 按计划核对结果。全量回退选中已经接入的任务；尚未接入的
+任务不在计划中，也不要求结果。`site/**` 登记为只触发 `Site checks`，
+对 Rust 检查不适用，依据是没有 Rust 代码读取该目录。任务内容、输入
+清单与接入顺序见[对外网站][website]第 8 节。
 
 默认测试按组拆在四个并行的 job 里：`Rust default tests (runtime)`、
 `Rust default tests (converter)`、`Rust default tests (compiler)` 与
