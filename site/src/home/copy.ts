@@ -161,7 +161,7 @@ const en: HomeCopy = {
       title: 'LaneFlow handles',
       items: [
         'Car following, braking and gaps',
-        'Right of way at signals, waiting areas and conflict areas',
+        'Right of way at signals, waiting zones and conflict zones',
         'Reserving, entering and leaving parking spaces',
         'Snapshots, restore, and switching the road network mid-run',
       ],
@@ -202,7 +202,7 @@ const en: HomeCopy = {
       title: 'Available from source',
       items: [
         'Motor traffic on roads, with signals, right of way and parking',
-        'Saving, restoring and switching road networks',
+        'Saving and restoring a running world, and switching its road network',
         'A reference adapter for Bevy 0.20',
         'Running without a window or an engine',
       ],
@@ -214,6 +214,7 @@ const en: HomeCopy = {
         'Pedestrians, bicycles and rail',
         'Official adapters for other engines',
         'Browser support; the demo above is a single scene',
+        'Professional traffic engineering analysis',
       ],
     },
     more: {
@@ -249,7 +250,7 @@ const zh: HomeCopy = {
   path: '/zh/',
   title: 'LaneFlow：把道路交通嵌进你的引擎',
   description:
-    'LaneFlow 是用 Rust 写的道路交通运行时与工具链，可以嵌入任意引擎。打开首页，就能看到它在你的浏览器里实时运行。',
+    'LaneFlow 是用 Rust 写的道路交通运行时与工具链，可以嵌入你的程序，不依赖特定引擎。打开首页，就能看到它在你的浏览器里实时运行。',
   skip: '跳到正文',
   nav: {
     label: '主导航',
@@ -336,18 +337,19 @@ const zh: HomeCopy = {
       title: '从源码可用',
       items: [
         '道路机动车交通，包括信号、路权和停车',
-        '保存、恢复与切换路网',
+        '保存和恢复运行状态，运行中切换路网',
         'Bevy 0.20 参考适配器',
         '不开窗口、不接引擎也能运行',
       ],
     },
     notYet: {
-      title: '还不提供',
+      title: '不提供',
       items: [
         'crates.io 上的包',
         '行人、自行车与轨道交通',
         '其他引擎的正式适配器',
         '浏览器平台支持，上面的演示只是一个场景',
+        '专业交通工程分析',
       ],
     },
     more: { text: '当前能力与限制', href: source('capabilities') },
