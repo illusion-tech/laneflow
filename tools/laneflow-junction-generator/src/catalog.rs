@@ -1,9 +1,14 @@
 //! 由拓扑编制复杂路口 catalog 并做交叉校验。
 
+use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_scenario::complex_junction::{
     AUTHORING_NAMESPACE, CATALOG_VERSION, JunctionCatalog, POLICY_KEY, PortalCatalogEntry,
-    PortalLaneCatalogEntry, RouteCatalogEntry, SpawnSlotCatalogEntry,
-    WeightedRouteChoiceCatalogEntry, validate,
+    PortalLaneCatalogEntry, RouteCatalogEntry, SpawnSlotCatalogEntry, VEHICLE_PROFILE_KEY,
+    WeightedRouteChoiceCatalogEntry, bind, validate,
+};
+use laneflow_static_network::{
+    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+    build_shared_network_revision,
 };
 
 use crate::Error;
@@ -13,6 +18,8 @@ use crate::topology::{Point, TopologyBuild, envelopes_overlap};
 /// catalog 槽位总量上限：超出即配置错误，防止畸形配置（路口中心至道路外端距离过大 × 过小
 /// pitch/车长）在编译限制介入前产出无界 catalog。
 const TOTAL_SPAWN_SLOT_LIMIT: usize = 4_096;
+/// 读取让开位置时装入路网的字节上限。
+const NETWORK_BYTE_LIMIT: u64 = 2 * 1_024 * 1_024 * 1_024;
 
 pub(crate) fn build_catalog(
     config: &JunctionConfig,
@@ -157,6 +164,85 @@ pub(crate) fn build_catalog(
         routes,
         spawn_slots: slots,
     })
+}
+
+/// 去掉车尾还没有让开的槽位，每条车道的入口改为剩下的第一个。
+///
+/// 路线从环路边开始，没有写明车辆经哪条边驶入。两条环路从同一条边分出时，车尾让开之前无法确定
+/// 它与另一条环路上车辆的先后，运行时拒绝在这里生成车辆（`vehicle-following.md` §6.6）。
+/// 让开位置由编译器求出，这里从制品读取。
+pub(crate) fn drop_uncleared_slots(
+    catalogs: &mut [JunctionCatalog],
+    lfca: &[u8],
+) -> Result<(), Error> {
+    let network_error = |message| Error::Validation {
+        stage: "spawn slot clearance",
+        message,
+    };
+    let input = check_canonical_network_input(lfca, FormatLimits::HARD)
+        .map_err(|error| network_error(format!("{error:?}")))?;
+    let revision = build_shared_network_revision(
+        input,
+        SharedNetworkBuildOptions::new(
+            SpatialBuildOption::Omit,
+            SharedNetworkBuildLimits::new(NETWORK_BYTE_LIMIT, NETWORK_BYTE_LIMIT),
+        ),
+    )
+    .map_err(|error| network_error(format!("{error:?}")))?;
+    let traffic = revision.traffic();
+    let lengths = traffic.lane_lengths_millimetres();
+    for catalog in catalogs {
+        let bound = bind(catalog, &revision).map_err(|error| Error::Catalog(error.to_string()))?;
+        let vehicle_length = bound
+            .profiles
+            .get(VEHICLE_PROFILE_KEY)
+            .and_then(|profile| traffic.relations().vehicle_profile(*profile))
+            .ok_or_else(|| Error::Catalog("vehicle profile is not in the network".to_owned()))?
+            .length_mm();
+        let uncleared = bound
+            .spawn_slots
+            .iter()
+            .filter(|slot| {
+                let front = u64::from(slot.progress_mm);
+                traffic
+                    .diverging_branches()
+                    .branches_led_through(slot.edge)
+                    .any(|relation| {
+                        let before: u64 = relation
+                            .leader_branch()
+                            .iter()
+                            .take_while(|edge| **edge != slot.edge)
+                            .map(|edge| u64::from(lengths[edge.index()]))
+                            .sum();
+                        before + front
+                            < u64::from(relation.clearance_millimetres())
+                                + u64::from(vehicle_length)
+                    })
+            })
+            .map(|slot| slot.slot_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        catalog
+            .spawn_slots
+            .retain(|slot| !uncleared.contains(slot.slot_id.as_str()));
+        for portal in &mut catalog.portals {
+            for lane in &mut portal.lanes {
+                let first = catalog
+                    .spawn_slots
+                    .iter()
+                    .find(|slot| slot.portal_id == portal.id && slot.lane_index == lane.lane_index)
+                    .ok_or_else(|| {
+                        Error::Config(format!(
+                            "portal {:?} lane {} has no spawn slot past the point where its loop \
+                             clears the other one; increase loop separation or arm_length_meters",
+                            portal.id, lane.lane_index
+                        ))
+                    })?;
+                lane.entry_spawn_slot_id.clone_from(&first.slot_id);
+            }
+        }
+        validate(catalog).map_err(|error| Error::Catalog(error.to_string()))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_catalog(

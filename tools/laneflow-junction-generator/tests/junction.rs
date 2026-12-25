@@ -218,6 +218,7 @@ fn catalog_round_trips_validates_and_marks_two_focus_routes() {
     assert_eq!(focus, FOCUS_ROUTE_IDS);
     // 同 portal 两条环路在分叉/汇合段几何收敛：lane 1 槽位按半 pitch 相位
     // 起错（6.5 + 5 = 11.5 起），靠近焊接点的不安全候选被贪心过滤丢弃，
+    // 两条环路从同一条边分出时，车尾让开之前的槽位也不保留。
     // 因此只锁定相位网格（≡ 11.5 mod pitch），不锁定具体首个存活槽位。
     for portal in &catalog.portals {
         for lane in &portal.lanes {
@@ -357,8 +358,13 @@ fn slot_catalog_uses_the_published_length_and_minimum_gap() {
     let generated = generate(&config).unwrap();
     let catalog: JunctionCatalog =
         toml::from_str(std::str::from_utf8(generated.catalog_bytes()).unwrap()).unwrap();
-    assert_eq!(catalog.spawn_slots[0].progress, 6.502);
-    assert_eq!(catalog.spawn_slots[1].progress, 16.503);
+    // 东侧两条环路各有自己的来路，生成位从端点净距开始。
+    let mut east = catalog
+        .spawn_slots
+        .iter()
+        .filter(|slot| slot.edge_id == "loop-es-i0");
+    assert_eq!(east.next().unwrap().progress, 6.502);
+    assert_eq!(east.next().unwrap().progress, 16.503);
     for slot in &catalog.spawn_slots {
         let mm = laneflow_static_contract::millimetres_from_si(slot.progress).unwrap();
         assert_eq!(slot.progress, f64::from(mm) / 1_000.0);
@@ -670,8 +676,8 @@ fn catalog_bind_spawns_few_vehicles_and_steps() {
     use std::sync::Arc;
 
     use laneflow_format::{FormatLimits, check_canonical_network_input};
-    use laneflow_runtime::{TickInput, VehicleSpawnInput, WorldConfig};
-    use laneflow_scenario::complex_junction::bind;
+    use laneflow_runtime::{TickInput, TrafficWorld, VehicleSpawnInput, WorldConfig};
+    use laneflow_scenario::complex_junction::{BoundSpawnSlot, bind};
     use laneflow_static_network::{
         SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
         build_shared_network_revision,
@@ -716,15 +722,23 @@ fn catalog_bind_spawns_few_vehicles_and_steps() {
         .install_routes(&mut world)
         .expect("install catalog routes");
 
-    for slot in bound.spawn_slots.iter().take(3) {
-        let route = *routes
-            .get(slot.route_index)
-            .expect("catalog route must be registered");
+    let spawn = |world: &mut TrafficWorld, slot: &BoundSpawnSlot, route: usize| {
         world
             .spawn_vehicle(
-                VehicleSpawnInput::new(profile, route, 0, slot.progress_mm, 0).with_open_entrance(),
+                VehicleSpawnInput::new(profile, routes[route], 0, slot.progress_mm, 0)
+                    .with_open_entrance(),
             )
-            .expect("catalog slot must spawn");
+            .expect("catalog slot must spawn")
+    };
+    // 每个槽位对它的每条可选路线都放得进去。
+    for slot in &bound.spawn_slots {
+        for choice in &bound.portal_lanes[slot.portal_lane_index].choices {
+            let vehicle = spawn(&mut world, slot, choice.route_index);
+            world.despawn_vehicle(vehicle).expect("despawn");
+        }
+    }
+    for slot in bound.spawn_slots.iter().take(3) {
+        spawn(&mut world, slot, slot.route_index);
     }
     world.step(TickInput::new(16)).expect("step");
     assert!(

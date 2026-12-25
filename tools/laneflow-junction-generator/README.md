@@ -69,7 +69,7 @@ cargo run --locked -p laneflow-junction-generator -- check --config examples/con
   车尾越过后才能释放，保证后车进入时有完整车长和净距。
   两处汇合共增加 4 条 Movement/Path/Gate/Stream 和 2 个 ConflictZone；完整单元为
   39 条边、11 条 Movement、13 条 ManeuverPath、15 条 Gate、5 个 ConflictZone、
-  8 条 ParticipantStream。默认 380 个门户槽位支持每单元 312/313 辆的规模计划。
+  8 条 ParticipantStream。默认 370 个门户槽位支持每单元 312/313 辆的规模计划。
 - 北进口右转由相切直线和四分之一圆弧编制，圆弧转换为同一三次 Bé塞尔来源；
   起止切向与外部道路对齐，避免任意控制柄让轨迹斜切街角。其他机动门、Waiting、
   信号相位与冲突关系保持原场景合同。
@@ -79,6 +79,8 @@ cargo run --locked -p laneflow-junction-generator -- check --config examples/con
   同一 portal 内 lane 1 的候选按半 pitch 相位起错。生成器将候选站位取最近偶数毫米，
   在同一站位按折线切向、发布后的车长与车宽放置矩形包络，跳过与已放置槽位的包络
   相交或接触的候选。
+  两条环路从同一条边分出时，再去掉车尾还在让开位置之前的槽位：路线从环路边开始，没有写明驶入
+  环路所经的边，运行时拒绝在那里生成车辆。让开位置从编译所得的制品读取。
   某条 lane 无存活槽位或槽位总量超过 4_096 时拒绝配置。
 - 策略：单一 RightOfWayPolicySet，regulation `engineering` / `complex-junction-1`，
   依据 `repository:tools/laneflow-junction-generator`；示例声明是工程验证场景模板，

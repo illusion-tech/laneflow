@@ -168,10 +168,11 @@ fn despawn_and_slot_reuse_do_not_turn_historical_grants_into_current_ownership()
                 .route_gate(replacement, gate_hop)
                 .is_some()
         );
+        // 环路边开头一段的车辆还没有对另一条环路让开，不写来路就不能生成。
         let new_vehicle = session
             .world_mut()
             .spawn_vehicle(
-                VehicleSpawnInput::new(selected.state().profile(), replacement, 0, 6_500, 0)
+                VehicleSpawnInput::new(selected.state().profile(), replacement, 0, 36_500, 0)
                     .with_open_entrance(),
             )
             .unwrap();
