@@ -11,8 +11,8 @@ use super::schedule::{
 use super::{map_acquire_error, reserve};
 use crate::kernel::conflict::{GrantResourceBundle, WaitingAdmissionEntitlement};
 use crate::{
-    ConflictPassageRange, ManeuverTraversalPhase, ManeuverTraversalState, StepError, VehicleHandle,
-    VehicleState, VehicleStatus,
+    ConflictPassageRange, ManeuverTraversalPhase, ManeuverTraversalState, StepError, VehicleState,
+    VehicleStatus,
 };
 use laneflow_static_network::BoundedDistance;
 
@@ -394,17 +394,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             } else {
                 candidate.preflight_no_grant
             };
-            let reason = if reason.is_none()
-                && (self.downstream_hits_active_handoff(
-                    candidate.vehicle,
-                    candidate.follower_min_gap_mm,
-                    claims,
-                )? || self.clearance_hits_active_handoff(candidate, stacked)?)
-            {
-                Some(ConflictNoGrantReason::DownstreamClaimConflict)
-            } else {
-                reason
-            };
+            let reason =
+                if reason.is_none() && self.handoffs_deny_candidate(candidate, stacked, claims)? {
+                    Some(ConflictNoGrantReason::DownstreamClaimConflict)
+                } else {
+                    reason
+                };
             let outcome = if let Some(reason) = reason {
                 self.workspace.waiting_dependencies.rollback();
                 ConflictDecisionOutcome::NoGrant(reason)
@@ -487,18 +482,19 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         Ok(())
     }
 
-    /// 已获准的换道是否会妨碍候选清空冲突段。跟入时由链首的所需位置决定：其余各车所需位置之后的
-    /// 间距都在候选的声明以内。
-    fn clearance_hits_active_handoff(
+    /// 已获准的换道是否使候选不能获准。跟入时由链首的所需位置决定：其余各车所需位置之后的间距都在
+    /// 候选的声明以内。
+    fn handoffs_deny_candidate(
         &self,
         candidate: super::ConflictCandidate,
         stacked: Option<platoon::StackedStorage>,
+        claims: &[crate::DownstreamInterval],
     ) -> Result<bool, StepError> {
         if self.committed.handoffs.is_empty() {
             return Ok(false);
         }
         let read = self.read_view();
-        let (vehicle, required) = match (stacked, candidate.downstream_target) {
+        let clearance = match (stacked, candidate.downstream_target) {
             (Some(stacked), _) => (stacked.head, stacked.required),
             (None, Some(target)) => (
                 read.vehicle_state(candidate.vehicle)
@@ -507,53 +503,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             ),
             (None, None) => return Ok(false),
         };
-        read.handoff_inside_gap(vehicle, required)
-            .ok_or(StepError::ConflictInvariantViolation)
-    }
-
-    pub(super) fn downstream_hits_active_handoff(
-        &self,
-        owner: VehicleHandle,
-        gap: u32,
-        claims: &[crate::DownstreamInterval],
-    ) -> Result<bool, StepError> {
-        if claims.is_empty() {
-            return Ok(false);
-        }
-        for active in &self.committed.handoffs {
-            if active.vehicle == owner {
-                continue;
-            }
-            let state = self
-                .vehicle_state(active.vehicle)
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            let profile = self
-                .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            for protection in &active.protections {
-                let interval = crate::DownstreamInterval::new(
-                    protection.edge,
-                    protection.start_mm,
-                    protection.end_mm,
-                )
-                .ok_or(StepError::ConflictInvariantViolation)?;
-                if claims.iter().any(|claim| {
-                    crate::kernel::conflict::intervals_conflict(
-                        *claim,
-                        gap,
-                        interval,
-                        profile.min_gap_mm(),
-                    )
-                }) {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        read.handoffs_deny_claims(
+            candidate.vehicle,
+            candidate.follower_min_gap_mm,
+            claims,
+            clearance,
+        )
+        .ok_or(StepError::ConflictInvariantViolation)
     }
 
     /// 资源仲裁完成后，以最终可达范围输出无资源 Gate 决定；同样覆盖本拍已有 reservation 的车辆。

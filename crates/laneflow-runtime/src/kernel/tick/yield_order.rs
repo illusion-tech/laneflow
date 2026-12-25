@@ -322,6 +322,16 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }) {
             return stop;
         }
+        match self.handoffs_deny_claims(
+            state.handle,
+            profile.min_gap_mm(),
+            &claims,
+            (*state, target),
+        ) {
+            Some(false) => {}
+            Some(true) => return stop,
+            None => return AdmissionPreview::Unprovable,
+        }
         let window = required.saturating_add(profile.min_gap_mm());
         let leader_gap = self.derived.occupancy.leader_gap(
             state.handle,
@@ -634,6 +644,16 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         else {
             return Err(AdmissionPreview::Unprovable);
         };
+        match self.handoffs_deny_claims(
+            state.handle,
+            profile.min_gap_mm(),
+            &claims,
+            (*state, target),
+        ) {
+            Some(false) => {}
+            Some(true) => return Ok(ClaimRead::NoGrant),
+            None => return Err(AdmissionPreview::Unprovable),
+        }
         let leader_gap = self.derived.occupancy.leader_gap(
             state.handle,
             &compiled.edges,

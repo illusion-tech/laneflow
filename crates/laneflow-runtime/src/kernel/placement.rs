@@ -638,7 +638,7 @@ impl crate::kernel::state::WorldState {
 
     /// 已有车这一拍够得到的冲突区。世代或序号对不上就整份重数。
     /// 生成成功后不把新车补进旧名单再标成有效；下次生成重新数。
-    fn ensure_spawn_contenders(&mut self) -> Result<(), FreshAdmissionFailure> {
+    pub(crate) fn ensure_spawn_contenders(&mut self) -> Result<(), FreshAdmissionFailure> {
         #[cfg(any(test, feature = "placement-fixtures"))]
         REBUILD_SCANS.with(|cell| cell.set(0));
         let source = ContenderBuilt {

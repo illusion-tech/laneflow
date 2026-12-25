@@ -73,6 +73,22 @@ impl Bench {
         }
     }
 
+    /// 推进到车辆在停止线前停住。每拍行程不得少于紧急制动的行程：车辆被截停在门前时，末速仍可能在
+    /// 减速度限值以内。
+    fn stops_in_time(&mut self, car: usize) {
+        let delta_s = self.world.config().fixed_delta_time_ms() as f64 / 1_000.0;
+        let decel = f64::from(EMERGENCY_MM_S2);
+        while self.speed_mm_s(car) > 0 {
+            let (from, speed) = (self.front_mm(car), f64::from(self.speed_mm_s(car)));
+            self.step_gently();
+            let braking_s = delta_s.min(speed / decel);
+            let least = (speed - decel * braking_s / 2.0) * braking_s;
+            let travel = f64::from(self.front_mm(car) - from);
+            assert!(travel >= least - 2.0, "{from}: {travel} mm，少于 {least}");
+        }
+        assert!((STOP_MM - 2..=STOP_MM).contains(&self.front_mm(car)));
+    }
+
     /// 推进到条件成立，返回经过的拍数。
     fn until(&mut self, limit_ms: u64, mut done: impl FnMut(&mut Self) -> bool) -> Option<u64> {
         let ticks = limit_ms / self.world.config().fixed_delta_time_ms();
@@ -747,6 +763,29 @@ fn a_follower_refused_for_the_head_and_side_traffic_all_clear() {
     }
 }
 
+/// `vehicle` 正在换道，保护落在 `edge` 上从 `start_mm` 开始的 0.5 m。
+fn change_on(vehicle: VehicleHandle, edge: LaneEdgeOrdinal, start_mm: u32) -> ActiveRouteHandoff {
+    ActiveRouteHandoff {
+        vehicle,
+        source_index: 0,
+        trajectory_version: 0,
+        station_window_mm: [0; 2],
+        rear_stations_mm: [0; 2],
+        admitted_speed_bits: 0,
+        tracks: 0,
+        sweep: 0,
+        rear_travel_um: 0,
+        front_handed_off: false,
+        acquired_tick: 1,
+        protections: vec![HandoffProtection {
+            role: 2,
+            edge,
+            start_mm,
+            end_mm: start_mm + 500,
+        }],
+    }
+}
+
 /// 换道保护恰在所需位置之后一个最小间距处时允许，少 1 mm 时拒绝。先授权后换道与先换道后授权
 /// 用同一判断。
 fn check_protection(scene: &mut Bench, edge: &str, first_allowed_mm: u32) {
@@ -754,27 +793,9 @@ fn check_protection(scene: &mut Bench, edge: &str, first_allowed_mm: u32) {
     assert_eq!(scene.world.state.conflict_platoons_valid(), Ok(true));
     for (start_mm, blocked) in [(first_allowed_mm, false), (first_allowed_mm - 1, true)] {
         assert_eq!(scene.blocks(edge, start_mm), blocked, "{edge} {start_mm}");
-        let protection = HandoffProtection {
-            role: 2,
-            edge: scene.edge(edge),
-            start_mm,
-            end_mm: start_mm + 500,
-        };
+        let change = change_on(CHANGER, scene.edge(edge), start_mm);
         let state = &mut scene.world.state;
-        state.committed.handoffs.push(ActiveRouteHandoff {
-            vehicle: CHANGER,
-            source_index: 0,
-            trajectory_version: 0,
-            station_window_mm: [0; 2],
-            rear_stations_mm: [0; 2],
-            admitted_speed_bits: 0,
-            tracks: 0,
-            sweep: 0,
-            rear_travel_um: 0,
-            front_handed_off: false,
-            acquired_tick: 1,
-            protections: vec![protection],
-        });
+        state.committed.handoffs.push(change);
         assert_eq!(
             state.conflict_platoons_valid(),
             Ok(!blocked),
@@ -828,4 +849,95 @@ fn a_lane_change_leaves_one_gap_beyond_the_required_position() {
             .is_some()
     );
     assert!(scene.holds(1) && !scene.blocks("left", 0));
+}
+
+#[test]
+fn vehicles_held_back_by_the_claimed_gap_stop_in_time() {
+    for delta_ms in [100, 1_000] {
+        // 间距段与来车的声明重叠；间距段覆盖不成立，后车不能跟入。没有间距段时，两种情形的后到一方都
+        // 不停车。
+        let merging = [(OWN, 0, STOP_MM, 0), (SIDE, 0, 45_000, 5_000)];
+        let following = [(LEFT, 0, STOP_MM, 0), (RIGHT, 0, 40_000, 6_000)];
+        for (network, cars) in [(held_by_a_queue(), merging), (chain(true, 6.5), following)] {
+            let mut scene = bench(network, delta_ms, 1, &cars);
+            scene.step_gently();
+            assert!(scene.holds(0));
+            scene.stops_in_time(1);
+            assert!(!scene.holds(1));
+        }
+    }
+}
+
+#[test]
+fn a_follower_brakes_for_the_change_that_blocks_the_head_of_its_chain() {
+    // 链首的间距 3 m，所需位置在出口末端之前 1 m；后车正接近停止线，跟入后驶向另一分支。
+    for (front_mm, speed, may_change) in [(STOP_MM - 14_000, 8_000, false), (30_000, 8_000, true)] {
+        let cars = [
+            (LEFT, 1, STOP_MM, 0),
+            (RIGHT, 0, front_mm, speed),
+            (CROSS, 0, 20_000, 0),
+        ];
+        let mut scene = bench(chain(false, 6.5), 100, 1, &cars);
+        assert!(scene.until(1_000, |scene| scene.holds(0)).is_some());
+        let [follower, changer] = [1, 2].map(|car| scene.cars[car].vehicle);
+        let left = scene.edge("left");
+        for (start_mm, blocked) in [(2_000, false), (1_999, true)] {
+            let change = change_on(changer, left, start_mm);
+            let state = &mut scene.world.state;
+            state.ensure_current_occupancy().unwrap();
+            assert_eq!(
+                state
+                    .step_workspace()
+                    .handoff_cuts_off_approach(changer, &change.protections),
+                Ok(blocked && !may_change),
+                "{front_mm} {start_mm}"
+            );
+            state.committed.handoffs.push(change);
+            let read = state.read_view();
+            assert_eq!(
+                read.conflict_storage_blocks_approach(
+                    read.vehicle_state(follower).unwrap(),
+                    0,
+                    read.conflict_read(),
+                    true,
+                    Default::default(),
+                ),
+                Ok(blocked),
+                "{front_mm} {start_mm}"
+            );
+            state.committed.handoffs.clear();
+        }
+    }
+}
+
+#[test]
+fn a_waiting_vehicle_the_change_holds_back_does_not_count_as_granted() {
+    let network = Merge {
+        own_m: 14.5,
+        side_m: 16.4,
+        later_m: None,
+        exit_m: 40.0,
+        side: false,
+    }
+    .network();
+    let cars = [(OWN, 0, STOP_MM, 0), (CROSS, 0, 20_000, 0)];
+    let mut scene = bench(network, 100, 1, &cars);
+    let [subject, changer] = [0, 1].map(|car| scene.cars[car].vehicle);
+    let exit = scene.edge("exit");
+    let state = &mut scene.world.state;
+    state.ensure_current_occupancy().unwrap();
+    state.ensure_spawn_contenders().unwrap();
+    // 新车的准入按同一判断重放已有车辆的申请；占不上的车不挡新车。
+    for (start_mm, granted) in [(1_000, true), (999, false)] {
+        state
+            .committed
+            .handoffs
+            .push(change_on(changer, exit, start_mm));
+        let grants = state
+            .read_complete(|state| state.read_view().granted_requests(&[], None))
+            .unwrap()
+            .unwrap();
+        assert_eq!(grants.contains(&(subject, 0)), granted, "{start_mm}");
+        state.committed.handoffs.clear();
+    }
 }

@@ -4,6 +4,7 @@ use super::decision::{ConflictCandidate, ConflictNoGrantReason};
 use super::task_view::{ConflictTaskView, DownstreamEvalError};
 use super::{map_yield, no_grant_rank, reserve};
 use crate::kernel::conflict::ConflictAcquireError;
+use crate::kernel::handoff::braking::{service_stop_distance_um, stop_from_cursor_mm};
 use crate::kernel::handoff::execution::HandoffProtection;
 use crate::kernel::occupancy::{LeaderContact, LeaderQueryHorizon};
 use crate::kernel::phase::{StepReadView, StepWorkspace};
@@ -31,7 +32,8 @@ impl PlatoonScratch {
     }
 }
 
-/// 跟入时叠放空间的证明：候选的声明计划，以及链首和它在自身路线上的所需位置。
+/// 获准所需的空间：候选的声明计划，以及须在其后留出间距的车辆和它在自身路线上的所需位置。跟入时是链首，
+/// 否则是候选自己。
 #[derive(Clone, Copy)]
 pub(super) struct StackedStorage {
     plan: ReservationDownstreamClaimPlan,
@@ -210,6 +212,121 @@ impl StepWorkspace<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// 换道保护是否会把一辆尚未获准的来车拦在 Gate 前，而它已经不能用常规制动停在门前。
+    ///
+    /// 保护本身在门后更远处，因此只核对来车能否在保护前停住并不够。
+    pub(in crate::kernel) fn handoff_cuts_off_approach(
+        &self,
+        changer: VehicleHandle,
+        protections: &[HandoffProtection],
+    ) -> Result<bool, StepError> {
+        let invariant = StepError::ConflictInvariantViolation;
+        let read = self.read_view();
+        let conflict = self.conflict_read();
+        for &handle in &self.committed.live_order {
+            let state = read.vehicle_state(handle).ok_or(invariant)?;
+            if handle == changer || state.status != crate::VehicleStatus::Active {
+                continue;
+            }
+            let route = read.compiled_route(state.route).ok_or(invariant)?;
+            let profile = read
+                .binding
+                .revision
+                .traffic()
+                .relations()
+                .vehicle_profile(state.profile)
+                .ok_or(invariant)?;
+            let stop_mm = stop_from_cursor_mm(
+                service_stop_distance_um(
+                    state.speed_mm_s,
+                    read.binding.config.fixed_delta_time_ms(),
+                    profile.comfort_decel(),
+                    0,
+                ),
+                state.carry_um,
+            );
+            let cursor = if state.progress_mm == 0 && state.carry_um == 0 {
+                state.route_edge_index.saturating_sub(1)
+            } else {
+                state.route_edge_index
+            };
+            let mut index = route
+                .conflicts
+                .partition_point(|entry| entry.admission_hop < cursor);
+            while let Some(entry) = route.conflicts.get(index) {
+                let hop = entry.admission_hop;
+                let distance = crate::kernel::tables::distance_to_occurrence_start(
+                    &route.occurrence_segments,
+                    &route.occurrence_offsets,
+                    &route.segment_totals,
+                    state.route_edge_index as usize,
+                    state.progress_mm,
+                    hop as usize + 1,
+                )
+                .ok_or(invariant)?;
+                let BoundedDistance::Finite(distance_mm) = distance else {
+                    break;
+                };
+                if stop_mm.is_some_and(|stop| stop <= u64::from(distance_mm)) {
+                    break;
+                }
+                if self.handoff_denies_gate(state, hop, changer, protections, conflict)? {
+                    return Ok(true);
+                }
+                index += covered(route, hop).ok_or(invariant)?.len().max(1);
+            }
+        }
+        Ok(false)
+    }
+
+    /// 尚未获准的车辆原本可以在 `hop` 处获准，是否因这些换道保护而不能。
+    fn handoff_denies_gate(
+        &self,
+        state: VehicleState,
+        hop: u32,
+        changer: VehicleHandle,
+        protections: &[HandoffProtection],
+        conflict: crate::kernel::conflict::ConflictRead<'_>,
+    ) -> Result<bool, StepError> {
+        let invariant = StepError::ConflictInvariantViolation;
+        let granted = |range: ConflictPassageRange| range.admission_gate_hop() == hop;
+        if conflict
+            .reservation(state.handle)
+            .is_some_and(|held| granted(held.passage_range()))
+            || self.workspace.conflict_grants.iter().any(|grant| {
+                grant.vehicle == state.handle
+                    && grant.reservation.is_some_and(|(range, _)| granted(range))
+            })
+        {
+            return Ok(false);
+        }
+        let read = self.read_view();
+        let route = read.compiled_route(state.route).ok_or(invariant)?;
+        let occupied = covered(route, hop)
+            .ok_or(invariant)?
+            .iter()
+            .any(|entry| conflict.cells_unavailable(state.handle, &[entry.address()]));
+        let staged = super::StagedPassages {
+            motion: &self.workspace.conflict_motion_by_vehicle,
+            grants: &self.workspace.conflict_grants,
+        };
+        let Some(storage) = read.approach_storage(state, hop, conflict, occupied, staged)? else {
+            return Ok(false);
+        };
+        let mut hit = Some(false);
+        read.visit_downstream_claims(storage.plan, |claim| {
+            if hit == Some(false) {
+                hit =
+                    read.protections_hit_claim(changer, protections, storage.plan.gap_mm(), claim);
+            }
+        })
+        .map_err(|_| invariant)?;
+        Ok(hit.ok_or(invariant)?
+            || read
+                .protection_inside_gap(storage.head, storage.required, protections)
+                .ok_or(invariant)?)
     }
 }
 
@@ -431,8 +548,47 @@ impl StepReadView<'_> {
         occupied: bool,
         staged: super::StagedPassages<'_>,
     ) -> Result<bool, StepError> {
-        if occupied && self.ordinary_platoon_truncation(state, hop, conflict)? != Some(false) {
+        let invariant = StepError::ConflictInvariantViolation;
+        let Some(storage) = self.approach_storage(state, hop, conflict, occupied, staged)? else {
+            // 车队不能跟入是已知阻塞。普通来向这里只核验相交的物理预约和换道保护。
+            return Ok(occupied);
+        };
+        let route = self.compiled_route(state.route).ok_or(invariant)?;
+        let occurrences = covered(route, hop).ok_or(invariant)?;
+        let gap_mm = storage.plan.gap_mm();
+        let mut blocked = Some(false);
+        self.visit_downstream_claims(storage.plan, |claim| {
+            if blocked != Some(false) {
+                return;
+            }
+            blocked = if conflict.downstream_conflicts_except(claim, gap_mm, |car| {
+                car == state.handle
+                    || (occupied && conflict.holds_ordinary_occurrences(car, occurrences))
+            }) {
+                Some(true)
+            } else {
+                self.handoff_hits_claim(state.handle, gap_mm, claim)
+            };
+        })
+        .map_err(|_| invariant)?;
+        if blocked.ok_or(invariant)? {
             return Ok(true);
+        }
+        self.handoff_inside_gap(storage.head, storage.required)
+            .ok_or(invariant)
+    }
+
+    /// 接近 `hop` 的车辆在该处获准所需的空间；`occupied` 时按跟入求取。空间不成立时为空。
+    fn approach_storage(
+        self,
+        state: VehicleState,
+        hop: u32,
+        conflict: crate::kernel::conflict::ConflictRead<'_>,
+        occupied: bool,
+        staged: super::StagedPassages<'_>,
+    ) -> Result<Option<StackedStorage>, StepError> {
+        if occupied && self.ordinary_platoon_truncation(state, hop, conflict)? != Some(false) {
+            return Ok(None);
         }
         let invariant = StepError::ConflictInvariantViolation;
         let route = self.compiled_route(state.route).ok_or(invariant)?;
@@ -444,35 +600,25 @@ impl StepReadView<'_> {
         let range =
             ConflictPassageRange::new(state.route, first.maneuver_index, hop, rows.start, rows.len)
                 .ok_or(invariant)?;
-        let plan = if occupied {
-            self.stack_target(
+        if occupied {
+            return self.stack_target(
                 state,
                 range,
                 conflict,
                 staged,
                 |state, gate, target| self.committed_downstream_bounds_allow(state, gate, target),
                 |_| Ok(()),
-            )?
-            .map(|stacked| stacked.plan)
-        } else {
-            storage_plan(self, range, state)?
-        };
-        let Some(plan) = plan else {
-            // 车队缺少叠放空间是已知阻塞。普通来向这里只核验相交的物理预约。
-            return Ok(occupied);
-        };
-        let occurrences = covered(route, hop).ok_or(invariant)?;
-        let mut blocked = false;
-        self.visit_downstream_claims(plan, |interval| {
-            blocked = blocked
-                || conflict.downstream_conflicts_except(interval, plan.gap_mm(), |car| {
-                    car == state.handle
-                        || (occupied && conflict.holds_ordinary_occurrences(car, occurrences))
-                });
-        })
-        .map_err(|_| invariant)?;
-        Ok(blocked)
+            );
+        }
+        Ok(
+            storage_plan(self, range, state)?.map(|plan| StackedStorage {
+                plan,
+                head: state,
+                required: plan.target(),
+            }),
+        )
     }
+
     /// 返回同键直接前车的跨流截断事实；空间证明及最终授予分别由调用方核验。
     pub(crate) fn ordinary_platoon_truncation(
         self,
