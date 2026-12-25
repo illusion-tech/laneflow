@@ -73,12 +73,38 @@ struct Adjacency {
 }
 
 /// 逐片比较时的状态，只在一片处理完后更新。
+#[derive(Clone, Copy)]
 struct State {
     progress: Progress,
     /// 路口内最近一次分开之处；再次靠近时清除。
     separated: Option<Clearance>,
     /// 路口内首次成为并行车道之处。
     parallel: Option<Clearance>,
+}
+
+/// 前车分支比较完一条边之后的状态。
+///
+/// 后车分支不变时，前车分支延伸后由此继续，不必从头比较。
+#[derive(Clone, Copy)]
+pub(super) struct Checkpoint {
+    state: State,
+    adjacency: Option<Adjacency>,
+    end_mm: f64,
+}
+
+impl Checkpoint {
+    const START: Self = Self {
+        state: State {
+            progress: Progress {
+                advance_mm: 0.0,
+                reach: 0,
+            },
+            separated: None,
+            parallel: None,
+        },
+        adjacency: None,
+        end_mm: 0.0,
+    };
 }
 
 enum Stop {
@@ -105,8 +131,11 @@ pub(super) struct Comparison<'a, 'r> {
 }
 
 impl Comparison<'_, '_> {
+    /// `checkpoints` 依次是前车分支前几条边比较完之后的状态，须由同一条后车分支得出；这里从其后的
+    /// 一条边继续，并补上新比较完的各边。
     pub(super) fn evaluate(
         &self,
+        checkpoints: &mut BoundedVec<Checkpoint>,
         candidates: &mut BoundedVec<Candidate>,
     ) -> Result<Evaluation, Interruption> {
         // 里程不能说明尚未经过的边离得多远：分支可能折返，须整段参与比较。这样结果也与它切成几条
@@ -114,24 +143,20 @@ impl Comparison<'_, '_> {
         if !self.follower_complete && self.road.stops_midway(self.shared, self.follower) {
             return Ok(Evaluation::ExtendFollower);
         }
-        let mut state = State {
-            progress: Progress {
-                advance_mm: 0.0,
-                reach: 0,
-            },
-            separated: None,
-            parallel: None,
-        };
+        let Checkpoint {
+            mut state,
+            mut adjacency,
+            mut end_mm,
+        } = checkpoints.last().copied().unwrap_or(Checkpoint::START);
+        let compared = checkpoints.len();
         // 暂存中不能留有其他后车分支的线段。
         candidates.clear();
-        let mut adjacency = None;
         let junction_edges = self
             .leader
             .iter()
             .position(|edge| !self.road.is_internal(edge.edge))
             .unwrap_or(self.leader.len());
-        let mut end_mm = 0.0;
-        for (index, edge) in self.leader.iter().enumerate() {
+        for (index, edge) in self.leader.iter().enumerate().skip(compared) {
             if index > 0 {
                 if index == junction_edges
                     && let Some(separated) = state.separated
@@ -187,6 +212,11 @@ impl Comparison<'_, '_> {
                     }
                 }
             }
+            checkpoints.push(Checkpoint {
+                state,
+                adjacency,
+                end_mm,
+            })?;
         }
         Ok(Evaluation::ExtendLeader(
             state.progress.clearance(end_mm, self.leader.len()),

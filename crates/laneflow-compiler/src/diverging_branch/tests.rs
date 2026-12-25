@@ -14,6 +14,7 @@ use crate::{
     VehicleProfileInput, derive_canonical_stable_id_v1,
 };
 
+use super::distance::COMPARED_SEGMENTS;
 use crate::test_support::CAR_GEOMETRY;
 
 const NAMESPACE: &str = "city/diverging";
@@ -916,6 +917,112 @@ fn follower_branch_covers_edges_up_to_the_next_choice() {
         assert_mm(row.clearance_mm, clearance);
         assert_mm(row.advance_mm, advance);
         assert!(row.clearance_mm > 4_900);
+    }
+}
+
+/// 半径 12 m 的单边环路，另有一条出口；环路边的后继包括它自己。
+pub(crate) fn self_loop_with_exit() -> Network {
+    let mut round: Vec<_> = (0..64)
+        .map(|index| {
+            let angle = core::f64::consts::TAU * f64::from(index) / 64.0;
+            [12.0 * libm::sin(angle), 12.0 * (1.0 - libm::cos(angle))]
+        })
+        .collect();
+    round.push([0.0, 0.0]);
+    Network::new()
+        .edge("round", &round, &["round", "leave"])
+        .edge("leave", &[[0.0, 0.0], [80.0, 0.0]], &[])
+}
+
+#[test]
+fn self_loop_diverges_from_its_exit() {
+    let rows = self_loop_with_exit().rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.shared == "round"));
+    // 半径 12 m 的圆离开切线 2 m 处的弧长约 7.03 m。
+    let around = find(&rows, &["leave"], &["round"]);
+    assert!((7_000..7_200).contains(&around.clearance_mm));
+    let leaving = find(&rows, &["round"], &["leave"]);
+    assert!((7_000..7_200).contains(&leaving.clearance_mm));
+}
+
+#[test]
+fn comparison_stops_at_the_entry_of_a_maneuver_without_internal_edges() {
+    // 后车分支在 `a` 末端进入路口；出口之后折返的路段不在比较范围内。机动有没有内部边，结果相同。
+    let exit = [
+        [10.0, 0.5],
+        [30.0, 1.5],
+        [45.0, 16.0],
+        [30.0, 31.0],
+        [0.0, 3.0],
+    ];
+    let base = || {
+        Network::new()
+            .edge("entry", &[[-50.0, 0.0], [0.0, 0.0]], &["ahead", "a"])
+            .edge("ahead", &[[0.0, 0.0], [0.0, 100.0]], &[])
+    };
+    let direct = base()
+        .edge("a", &[[0.0, 0.0], [10.0, 0.5]], &["b"])
+        .edge("b", &exit, &[])
+        .maneuver(&["a", "b"]);
+    let internal = base()
+        .edge("a", &[[0.0, 0.0], [10.0, 0.5]], &["inner"])
+        .edge("inner", &exit[..2], &["b"])
+        .edge("b", &exit[1..], &[])
+        .maneuver(&["a", "inner", "b"]);
+    let [direct, internal] = [direct, internal].map(|network| {
+        let rows = network.rows();
+        find(&rows, &["a"], &["ahead"]).clone()
+    });
+    assert_eq!(direct, internal);
+    assert_mm(direct.clearance_mm, 2.003);
+}
+
+#[test]
+fn comparison_work_follows_the_number_of_segments() {
+    // 几何不变，两条分支各等分成更多的边。延伸前车分支时不重新比较已经过的部分，因此比较次数
+    // 与两条分支线段数的乘积成正比；两个方向各比较一遍，暂存扩容后从头搜索，另留四倍。
+    let work = |count: usize| {
+        let point = |side: f64, index: usize| {
+            let ratio = index as f64 / count as f64;
+            [32.0 * ratio, side * 1.2 * ratio]
+        };
+        let names: Vec<[&'static str; 2]> = (0..count)
+            .map(|index| ["left", "right"].map(|side| &*format!("{side}-{index}").leak()))
+            .collect();
+        let mut network = Network::new().edge(
+            "entry",
+            &[[-50.0, 0.0], [0.0, 0.0]],
+            &[names[0][0], names[0][1]],
+        );
+        for (lane, side) in [1.0, -1.0].into_iter().enumerate() {
+            for index in 0..count {
+                let next: Vec<_> = names
+                    .get(index + 1)
+                    .map(|name| name[lane])
+                    .into_iter()
+                    .collect();
+                network = network.edge(
+                    names[index][lane],
+                    &[point(side, index), point(side, index + 1)],
+                    &next,
+                );
+            }
+        }
+        network.widths = vec![2.55];
+        COMPARED_SEGMENTS.set(0);
+        let rows = network.rows();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            // 每条边的长度各取整到毫米。
+            assert!(row.clearance_mm.abs_diff(32_022) <= 64);
+        }
+        COMPARED_SEGMENTS.get()
+    };
+    for count in [16, 32, 64, 128] {
+        let work = work(count);
+        let pairs = (count * count) as u64;
+        assert!(work <= pairs * 2 * 4, "每支 {count} 条边，比较 {work} 次");
     }
 }
 

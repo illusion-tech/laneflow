@@ -305,7 +305,7 @@ pub(crate) fn build(
             let values = checked_ordinal_vector(row, tag, STRUCTURE)?;
             let start = edges.len();
             branch_number = branch_number.checked_add(1).ok_or(overflow())?;
-            // 共用边也算走过，分支不能再回到它。
+            // 共用边也算走过，分支不能再回到它。只有它的后继包括自己时，可以作为首边再次驶入。
             last_branch[shared.index()] = branch_number;
             for position in 0..values.len() {
                 let edge = values
@@ -314,7 +314,8 @@ pub(crate) fn build(
                     .map(LaneEdgeOrdinal::from_raw)
                     .ok_or(invariant())?;
                 let seen = &mut last_branch[edge.index()];
-                let repeated = core::mem::replace(seen, branch_number) == branch_number;
+                let repeated =
+                    core::mem::replace(seen, branch_number) == branch_number && position > 0;
                 if repeated
                     || !connections
                         .next_edges(shared, &edges[start..])

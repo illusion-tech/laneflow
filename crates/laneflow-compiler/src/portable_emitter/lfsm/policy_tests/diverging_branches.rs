@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::diverging_branch::tests::{
-    Network, forked_turn, oblique, parallel_from_the_exit, random_networks,
+    Network, forked_turn, oblique, parallel_from_the_exit, random_networks, self_loop_with_exit,
 };
 use laneflow_format::{FormatErrorClass, check_canonical_network_input};
 use laneflow_static_contract::LaneEdgeOrdinal;
@@ -304,10 +304,12 @@ fn shared_network_requires_the_clearance_on_the_last_leader_edge() {
 
 #[test]
 fn shared_network_accepts_every_compiled_relation() {
-    let networks =
-        random_networks()
-            .into_iter()
-            .chain([oblique(), forked_turn(), parallel_from_the_exit()]);
+    let networks = random_networks().into_iter().chain([
+        oblique(),
+        forked_turn(),
+        parallel_from_the_exit(),
+        self_loop_with_exit(),
+    ]);
     for network in networks {
         let object = compiled(&network);
         for spatial in [
