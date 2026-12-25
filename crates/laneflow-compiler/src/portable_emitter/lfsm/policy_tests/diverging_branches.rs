@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::diverging_branch::tests::{
-    Network, forked_turn, oblique, parallel_from_the_exit, random_networks, self_loop_with_exit,
+    Network, cut_loop_with_exit, forked_turn, oblique, parallel_from_the_exit, random_networks,
+    self_loop_with_exit,
 };
 use laneflow_format::{FormatErrorClass, check_canonical_network_input};
 use laneflow_static_contract::LaneEdgeOrdinal;
@@ -236,8 +237,8 @@ fn shared_network_rejects_an_edge_repeated_within_a_branch() {
 }
 
 #[test]
-fn shared_network_rejects_a_branch_returning_to_the_shared_edge() {
-    // 环路的最后一条边驶回共用边，各段连接都合法。
+fn shared_network_lets_a_branch_pass_the_shared_edge_once() {
+    // 环路的最后一条边驶回共用边，再绕一圈时各段连接仍都合法。
     let network = Network::new()
         .edge("entry", &[[-50.0, 0.0], [0.0, 0.0]], &["through", "loop-a"])
         .edge("through", &[[0.0, 0.0], [100.0, 0.0]], &[])
@@ -265,10 +266,10 @@ fn shared_network_rejects_a_branch_returning_to_the_shared_edge() {
         .unwrap();
     let shared = *number(&mut rows(&mut object)[index], 1);
     assert_eq!(successor(second), Some(shared));
-    *branch(&mut rows(&mut object)[index], FOLLOWER) = [first, second].into();
+    *branch(&mut rows(&mut object)[index], FOLLOWER) = [first, second, shared].into();
     build(&object, SpatialBuildOption::Omit).unwrap();
     build_rejects(&network, |object| {
-        *branch(&mut rows(object)[index], FOLLOWER) = [first, second, shared].into();
+        *branch(&mut rows(object)[index], FOLLOWER) = [first, second, shared, first].into();
     });
 }
 
@@ -308,7 +309,11 @@ fn shared_network_accepts_every_compiled_relation() {
         oblique(),
         forked_turn(),
         parallel_from_the_exit(),
-        self_loop_with_exit(),
+        self_loop_with_exit(12.0),
+        cut_loop_with_exit(12.0, 5),
+        cut_loop_with_exit(12.0, 6),
+        cut_loop_with_exit(30.0, 3),
+        cut_loop_with_exit(30.0, 4),
     ]);
     for network in networks {
         let object = compiled(&network);

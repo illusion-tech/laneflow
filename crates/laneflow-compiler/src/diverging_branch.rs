@@ -467,16 +467,18 @@ impl Search<'_, '_> {
         }
     }
 
-    /// 分支是否已经走过 `edge`；共用边也算走过，回到它就是从头再走一遍。
-    fn travelled_edge(&self, shared: LaneEdgeOrdinal, side: Side, edge: LaneEdgeOrdinal) -> bool {
-        edge == shared || self.branch(side).iter().any(|other| other.edge == edge)
+    /// 分支从分流点起是否已经走过 `edge`。
+    ///
+    /// 第一次驶入共用边不算重复：分流之后还没有比较过它的几何。
+    fn travelled_edge(&self, side: Side, edge: LaneEdgeOrdinal) -> bool {
+        self.branch(side).iter().any(|other| other.edge == edge)
     }
 
     /// 分支的合法后继中是否有它走过的边。
     fn revisits(&self, shared: LaneEdgeOrdinal, side: Side) -> bool {
         let mut last = None;
         while let Some(next) = self.road.next_edge(shared, self.branch(side), last) {
-            if self.travelled_edge(shared, side, next) {
+            if self.travelled_edge(side, next) {
                 return true;
             }
             last = Some(next);
@@ -493,7 +495,7 @@ impl Search<'_, '_> {
     ) -> Result<bool, Interruption> {
         let mut last = after;
         while let Some(next) = self.road.next_edge(shared, self.branch(side), last) {
-            if !self.travelled_edge(shared, side, next) {
+            if !self.travelled_edge(side, next) {
                 self.extend(side, next)?;
                 self.check_budget(shared)?;
                 self.push_move(match side {

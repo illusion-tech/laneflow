@@ -920,23 +920,37 @@ fn follower_branch_covers_edges_up_to_the_next_choice() {
     }
 }
 
-/// 半径 12 m 的单边环路，另有一条出口；环路边的后继包括它自己。
-pub(crate) fn self_loop_with_exit() -> Network {
-    let mut round: Vec<_> = (0..64)
+/// 半径为 `radius` 米的圆环，以 64 条弦采样，末点回到原点。
+fn ring(radius: f64) -> Vec<[f64; 2]> {
+    let mut points: Vec<_> = (0..64)
         .map(|index| {
             let angle = core::f64::consts::TAU * f64::from(index) / 64.0;
-            [12.0 * libm::sin(angle), 12.0 * (1.0 - libm::cos(angle))]
+            [radius * libm::sin(angle), radius * (1.0 - libm::cos(angle))]
         })
         .collect();
-    round.push([0.0, 0.0]);
+    points.push([0.0, 0.0]);
+    points
+}
+
+/// 单边环路，另有一条出口；环路边的后继包括它自己。
+pub(crate) fn self_loop_with_exit(radius: f64) -> Network {
     Network::new()
-        .edge("round", &round, &["round", "leave"])
+        .edge("round", &ring(radius), &["round", "leave"])
+        .edge("leave", &[[0.0, 0.0], [80.0, 0.0]], &[])
+}
+
+/// 同一条环路，在第 `cut` 条弦的末端切成两条边。
+pub(crate) fn cut_loop_with_exit(radius: f64, cut: usize) -> Network {
+    let round = ring(radius);
+    Network::new()
+        .edge("first", &round[..=cut], &["rest"])
+        .edge("rest", &round[cut..], &["first", "leave"])
         .edge("leave", &[[0.0, 0.0], [80.0, 0.0]], &[])
 }
 
 #[test]
 fn self_loop_diverges_from_its_exit() {
-    let rows = self_loop_with_exit().rows();
+    let rows = self_loop_with_exit(12.0).rows();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.shared == "round"));
     // 半径 12 m 的圆离开切线 2 m 处的弧长约 7.03 m。
@@ -944,6 +958,48 @@ fn self_loop_diverges_from_its_exit() {
     assert!((7_000..7_200).contains(&around.clearance_mm));
     let leaving = find(&rows, &["round"], &["leave"]);
     assert!((7_000..7_200).contains(&leaving.clearance_mm));
+}
+
+#[test]
+fn cutting_a_loop_keeps_the_result() {
+    // 切点在让开位置之前或之后，前车再次驶入共用边时都还没有比较过它的几何。
+    for (radius, cuts) in [(12.0, [1, 5, 6, 63]), (30.0, [1, 3, 4, 63])] {
+        let whole = self_loop_with_exit(radius).rows();
+        for cut in cuts {
+            let rows = cut_loop_with_exit(radius, cut).rows();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.shared == "rest"));
+            for leaves in [false, true] {
+                let of = |rows: &[Row]| {
+                    let row = rows.iter().find(|row| (row.leader[0] == "leave") == leaves);
+                    row.cloned().unwrap()
+                };
+                let (whole, row) = (of(&whole), of(&rows));
+                assert!(
+                    whole.clearance_mm.abs_diff(row.clearance_mm) <= 2
+                        && whole.advance_mm.abs_diff(row.advance_mm) <= 2,
+                    "半径 {radius}，第 {cut} 条弦：{row:?}，单边时 {whole:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn loop_that_never_leaves_the_exit_is_rejected_however_it_is_cut() {
+    // 边长约 1 m 的小环始终离出口不足 2 m。
+    let round = [[0.0, 0.0], [1.0, 0.2], [1.0, 1.2], [0.0, 1.0], [0.0, 0.0]];
+    let leave = [[0.0, 0.0], [80.0, 0.0]];
+    let whole = Network::new().edge("round", &round, &["round", "leave"]);
+    let cut = Network::new().edge("first", &round[..3], &["rest"]).edge(
+        "rest",
+        &round[2..],
+        &["first", "leave"],
+    );
+    for network in [whole, cut] {
+        let (code, _) = network.edge("leave", &leave, &[]).failure();
+        assert_eq!(code, DiagnosticCode::DivergingBranchNeverClears);
+    }
 }
 
 #[test]
