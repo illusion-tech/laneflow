@@ -91,8 +91,8 @@ fn ci_plan_shadow_logs_one_line_when_the_plan_cannot_be_built() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout 是 UTF-8");
-    // 回放任务表共 13 项；任务表变了这里跟着改。
-    let head = "queue-replay plan=failed tasks=14 unavailable reason=\"";
+    // 数字是回放任务表的项数，任务表变了这里跟着改。
+    let head = "queue-replay plan=failed tasks=15 unavailable reason=\"";
     let quoted = stdout
         .strip_prefix(head)
         .and_then(|rest| rest.strip_suffix("\"\n"))

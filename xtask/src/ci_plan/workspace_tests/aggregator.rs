@@ -3,7 +3,7 @@
 //! 清单」当成相同，都要被报出。
 //!
 //! 汇总第一步（`Verify required Rust jobs`）各段的取值规则：
-//! - 前九段是各 job 的结论；
+//! - 前十一段是各 job 的结论；
 //! - 接下来四段是四个分组各自的测试步骤结论。范围里有包时必须是 success，范围是空集时是
 //!   skipped。只看 job 结论时，job 成功而测试步骤被跳过发现不了；
 //! - 再下来四段只在没有 PR 计划、范围是完整 workspace 的事件上出现（push、merge_group、
@@ -29,6 +29,10 @@ const GROUP_JOBS: [&str; 4] = [
 /// 没有计划回执可比，两边一起漏跑时只有这里能发现。
 const WEB_DEMO_SCOPE: &str = "(github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true') || \
      (github.event_name == 'pull_request' && needs.pr-plan.outputs.web_demo == 'true')";
+/// 网站检查应当执行的条件，汇总的 HAS_SITE 与 job 的 RUN_SITE 都是它。
+const SITE_SCOPE: &str = "(github.event_name != 'pull_request' && \
+     (needs.changes.outputs.rust == 'true' || needs.changes.outputs.site == 'true')) || \
+     (github.event_name == 'pull_request' && needs.pr-plan.outputs.site == 'true')";
 /// `Rust checks` 里与分组有关的四段文本。汇总的段靠它们取值，改了任何一个都要重新核对
 /// 上面写的取值规则。
 const HAS_SCOPE: &str = "(github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true') || \
@@ -190,6 +194,7 @@ fn check(ci: &str) -> Result<(), Vec<String>> {
         ("HAS_SCOPE", HAS_SCOPE),
         ("FULL_COVERAGE", FULL_COVERAGE),
         ("HAS_WEB_DEMO", WEB_DEMO_SCOPE),
+        ("HAS_SITE", SITE_SCOPE),
     ] {
         let defined = rust.lines().find_map(|line| {
             line.strip_prefix("      NAME: ${{".replace("NAME", name).as_str())
@@ -212,6 +217,14 @@ fn check(ci: &str) -> Result<(), Vec<String>> {
         &mut failures,
         frame == "@0@" && scope.as_slice() == [squeeze(WEB_DEMO_SCOPE).as_str()],
         format!("首页演示 job 的 RUN_WEB_DEMO 应与 HAS_WEB_DEMO 相同；现在是 `{scope:?}`"),
+    );
+
+    let site = one(job_block(ci, "site"))?;
+    let (frame, scope) = skeleton(&one(folded(&site, "RUN_SITE"))?);
+    note(
+        &mut failures,
+        frame == "@0@" && scope.as_slice() == [squeeze(SITE_SCOPE).as_str()],
+        format!("网站 job 的 RUN_SITE 应与 HAS_SITE 相同；现在是 `{scope:?}`"),
     );
 
     // HAS_SCOPE 与测试步骤的条件同不同真同假，取决于下面两段文本：步骤的条件，以及
@@ -280,19 +293,20 @@ fn check(ci: &str) -> Result<(), Vec<String>> {
     note(
         &mut failures,
         expected
-            == "success/@0@/success/success/success/success/@1@/success/success/success/@2@/@3@@4@@5@",
+            == "success/@0@/success/success/success/success/@1@/success/success/success/success/@2@/@3@/@4@@5@@6@",
         format!(
-            "期望值的段与表达式的位置应是 `success/事件/四组 success/特性/三段 success/步骤结论/首页演示`；现在是 `{expected}`"
+            "期望值的段与表达式的位置应是 `success/事件/四组 success/特性/四段 success/步骤结论/首页演示/网站`；现在是 `{expected}`"
         ),
     );
     note(
         &mut failures,
-        observed == "@0@/@1@/@2@/@3@/@4@/@5@/@6@/@7@/@8@/@9@/@10@/@11@/@12@/@13@/@14@@15@@16@",
+        observed
+            == "@0@/@1@/@2@/@3@/@4@/@5@/@6@/@7@/@8@/@9@/@10@/@11@/@12@/@13@/@14@/@15@/@16@@17@@18@",
         format!(
-            "观测值的段与表达式的位置应是 `十个 job 结论/五个步骤结论/覆盖核对`；现在是 `{observed}`"
+            "观测值的段与表达式的位置应是 `十一个 job 结论/六个步骤结论/覆盖核对`；现在是 `{observed}`"
         ),
     );
-    if e.len() != 6 || o.len() != 17 {
+    if e.len() != 7 || o.len() != 19 {
         return Err(failures);
     }
     note(
@@ -313,12 +327,23 @@ fn check(ci: &str) -> Result<(), Vec<String>> {
     );
     note(
         &mut failures,
-        e[4] == "env.FULL_COVERAGE == 'true' && '/true/true/true/true' || ''",
-        format!("覆盖核对的期望：{}", e[4]),
+        e[4] == "env.HAS_SITE == 'true' && 'success' || 'skipped'",
+        format!("网站步骤结论的期望：{}", e[4]),
+    );
+    note(
+        &mut failures,
+        e[5] == "env.FULL_COVERAGE == 'true' && '/true/true/true/true' || ''",
+        format!("覆盖核对的期望：{}", e[5]),
     );
     let mut results = vec!["changes", "pr-plan"];
     results.extend(GROUP_JOBS);
-    results.extend(["rust-features", "format-derived", "rust-lints", "web-demo"]);
+    results.extend([
+        "rust-features",
+        "format-derived",
+        "rust-lints",
+        "web-demo",
+        "site",
+    ]);
     for (index, job) in results.iter().enumerate() {
         note(
             &mut failures,
@@ -333,18 +358,23 @@ fn check(ci: &str) -> Result<(), Vec<String>> {
     for (index, job) in GROUP_JOBS.iter().enumerate() {
         note(
             &mut failures,
-            o[10 + index] == format!("needs.{job}.outputs.workspace_tests"),
+            o[11 + index] == format!("needs.{job}.outputs.workspace_tests"),
             format!(
                 "第 {} 段应是 `{job}` 的测试步骤结论；现在是 {}",
-                index + 11,
-                o[10 + index]
+                index + 12,
+                o[11 + index]
             ),
         );
     }
     note(
         &mut failures,
-        o[14] == "needs.web-demo.outputs.web_demo",
-        format!("第 15 段应是首页演示核对步骤的结论；现在是 {}", o[14]),
+        o[15] == "needs.web-demo.outputs.web_demo",
+        format!("第 16 段应是首页演示核对步骤的结论；现在是 {}", o[15]),
+    );
+    note(
+        &mut failures,
+        o[16] == "needs.site.outputs.site",
+        format!("第 17 段应是网站核对步骤的结论；现在是 {}", o[16]),
     );
     let comparisons = GROUP_JOBS
         .iter()
@@ -353,11 +383,11 @@ fn check(ci: &str) -> Result<(), Vec<String>> {
         .join(", ");
     note(
         &mut failures,
-        o[15]
+        o[17]
             == format!(
                 "env.FULL_COVERAGE == 'true' && format('/{{0}}/{{1}}/{{2}}/{{3}}', {comparisons}) || ''"
             ),
-        format!("覆盖核对：{}", o[15]),
+        format!("覆盖核对：{}", o[17]),
     );
     if failures.is_empty() {
         Ok(())
@@ -468,7 +498,19 @@ fn a_dropped_or_misplaced_group_check_is_reported() {
         ),
         (
             "不核对首页演示的步骤结论",
-            drop_expression(&real, "needs.web-demo.outputs.web_demo }}${{"),
+            drop_expression(&real, "needs.web-demo.outputs.web_demo }}/${{"),
+        ),
+        (
+            "不核对网站的步骤结论",
+            drop_expression(&real, "needs.site.outputs.site }}${{"),
+        ),
+        (
+            "网站 job 在合并队列上只看 rust 过滤器",
+            real.replacen(
+                "             (needs.changes.outputs.rust == 'true' || needs.changes.outputs.site == 'true')) ||\n",
+                "             needs.changes.outputs.rust == 'true') ||\n",
+                1,
+            ),
         ),
         (
             "首页演示 job 在没有计划的事件上不执行",
@@ -488,14 +530,14 @@ fn a_dropped_or_misplaced_group_check_is_reported() {
             ),
         ),
         (
-            "前十段少一段，后面跟着错位",
+            "前十一段少一段，后面跟着错位",
             drop_expression(&real, "needs.rust-lints.result"),
         ),
         (
             "期望值少一段 success",
             real.replacen(
+                "}}/success/success/success/success/${{ env.HAS_SCOPE",
                 "}}/success/success/success/${{ env.HAS_SCOPE",
-                "}}/success/success/${{ env.HAS_SCOPE",
                 1,
             ),
         ),
@@ -546,8 +588,8 @@ fn a_dropped_or_misplaced_group_check_is_reported() {
 fn comments_and_reflow_inside_expressions_still_pass() {
     let real = read();
     let reflowed = real.replacen(
-        "}}/success/success/success/${{ env.HAS_SCOPE == 'true' && 'success/success/success/success'",
-        "}}/success/success/success/${{\n              env.HAS_SCOPE == 'true' && 'success/success/success/success'",
+        "}}/success/success/success/success/${{ env.HAS_SCOPE == 'true' && 'success/success/success/success'",
+        "}}/success/success/success/success/${{\n              env.HAS_SCOPE == 'true' && 'success/success/success/success'",
         1,
     );
     let commented = reflowed.replacen(

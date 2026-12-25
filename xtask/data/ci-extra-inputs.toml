@@ -1,6 +1,6 @@
 # CI 受影响验证计划的额外输入注册表（#1464，设计合同 §3.2）。
 #
-# 六个职责：
+# 七个职责：
 # - triggers.full：命中即扩大到完整适用套件的路径模式（全局构建配置、工具链、
 #   workflow、计划器所在的包的清单与本注册表等）。workspace 成员的 Cargo.toml
 #   按内容分级，规则见 manifest 一节。
@@ -18,6 +18,7 @@
 #   本表对账：不一致时受影响计划不成立，退回全量并列出差异。新增跨包嵌入须
 #   在同一变更里补条目；清单由 `xtask ci-plan --dump-embed-map` 再生成。
 # - input：运行时读取声明（见文件末尾说明）。
+# - site：官网检查的输入。只决定 Site checks 是否执行，不影响其他任务的归类。
 #
 # 本文件自身是计划器输入：任何变更即全量（triggers.full 中的显式条目）。
 
@@ -89,6 +90,8 @@ not_applicable = [
     ".gitignore",
     ".githooks/**",
     "assets/**",
+    # 官网：没有 Rust 代码读取它，由 Site checks 检查（见 [site]）。
+    "site/**",
     "schemas/**",
     "fuzz/**",
     # 跨语言 LFRE 写入器的参考实现与说明，只被 Schema Codegen 的跨语言对拍消费；
@@ -105,6 +108,18 @@ paths = [
     "xtask/src/ci_plan.rs",
     "xtask/src/ci_plan/**",
     "xtask/src/github_api.rs",
+]
+
+# 官网检查的输入（docs/design/website.md §8.2）。演示 crate 受影响或计划全量时也执行，
+# 所以这里不列演示的输入、工具链与 workflow。前三项与 ci.yml 的 site 过滤器一致，由 xtask
+# 的测试核对；xtask 源码在合并队列上由 rust 过滤器覆盖。
+[site]
+paths = [
+    "site/**",
+    "assets/brand/**",
+    "xtask/data/site.toml",
+    "xtask/src/site.rs",
+    "xtask/src/site/**",
 ]
 
 # 成员 Cargo.toml 按内容分级时可收窄的追加（合同 §6，#1784）：它们只改变改动包
