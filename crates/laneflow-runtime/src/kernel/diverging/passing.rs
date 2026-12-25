@@ -76,8 +76,12 @@ impl<'a> StepReadView<'a> {
             .route
             .mileage_mm(required.route_edge_index(), required.progress_mm())?;
         let within_mm = required_mm - body.front_mm + i64::from(gap_mm) - 1;
-        let Ok(window_mm) = u32::try_from(within_mm) else {
+        if within_mm < 0 {
             return Some(true);
+        }
+        // 超出有限毫米窗口的空间无法证明，按没有让出处理，与所需位置本身超出窗口时相同。
+        let Ok(window_mm) = u32::try_from(within_mm) else {
+            return Some(false);
         };
         let ordinary = self.derived.occupancy.leader_gap(
             state.handle,
@@ -259,7 +263,10 @@ impl<'a> StepReadView<'a> {
         target_mm: i64,
     ) -> Option<bool> {
         let within_mm = target_mm + reach.window_mm - body.front_mm;
-        let window_mm = u32::try_from(within_mm.max(0)).unwrap_or(u32::MAX);
+        // 超出有限毫米窗口时可能有查不到的前车，不能证明会到达。
+        let Ok(window_mm) = u32::try_from(within_mm.max(0)) else {
+            return Some(false);
+        };
         if let Some(leader) = self.nearest_ordinary_leader(vehicle, body, window_mm)
             && !reach.arrives_behind(target_mm, body.front_mm + leader.gap_mm)
         {

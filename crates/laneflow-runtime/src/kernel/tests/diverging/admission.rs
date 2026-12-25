@@ -396,6 +396,51 @@ fn rebinding_must_not_change_what_other_vehicles_see() {
 }
 
 #[test]
+fn repeated_rebinding_does_not_grow_the_branch_index() {
+    let mut network = fan(vec![CAR]);
+    network.parking = vec![("left-on", 20.0), ("left-off", 20.0)];
+    let on: Route = &["in", "left", "left-on"];
+    let off: Route = &["in", "left", "left-off"];
+    // 重绑的车辆在两条共用边的链表里都有同伴，登记次序在它前后的都有。
+    let runs = [
+        (MID, 0, FORK_MM + 8_000, 0),
+        (on, 0, FORK_MM + 2_000, 0),
+        (RIGHT, 0, FORK_MM + 9_000, 0),
+        (on, 0, FORK_MM + 82_000, 0),
+    ];
+    let mut scene = bench(network, 100, 1, &runs);
+    scene.reserve(1, on, "left-on");
+    let targets = [(off, "left-off"), (on, "left-on")].map(|(route, road)| {
+        let handle = scene.input_on(route, 0, FORK_MM, 0).0.route();
+        (handle, route, road)
+    });
+    scene.world.state.ensure_current_occupancy().unwrap();
+    let size = |scene: &Bench| {
+        let branches = &scene.world.state.derived.occupancy.branches;
+        (branches.record_len(), branches.fingerprint().len())
+    };
+    let first = size(&scene);
+    assert_eq!(first, (4, 4));
+    let mut retained = 0;
+    for round in 0..400 {
+        let (handle, route, road) = targets[round % 2];
+        scene.rebind_on(1, handle, route, road).unwrap();
+        assert_eq!(size(&scene), first, "{round}");
+        let bytes = scene
+            .world
+            .state
+            .derived
+            .occupancy
+            .branches
+            .retained_logical_bytes();
+        // 第一次重绑可以扩容，此后不再增长。
+        assert!(round == 0 || bytes == retained, "{round}");
+        retained = bytes;
+    }
+    scene.index_is_current();
+}
+
+#[test]
 fn rebinding_to_a_fork_ahead_needs_room_behind_the_new_leader() {
     let mut network = fan(vec![CAR]);
     network.parking = vec![("mid", 40.0), ("right", 40.0)];
