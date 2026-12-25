@@ -80,21 +80,47 @@ related = ["design-website", "governance-dependency-security"]
 
 ## 补全结果不明的记录
 
-部署超时、被取消或运行中断时，不能确定线上内容是否已经改变。记录会保留“部署中”，此后所有请求都被拒绝。
+部署超时、被取消或运行中断时，不能确定线上内容是否已经改变。记录会保留“部署中”，此后所有请求都被拒绝，直到
+维护者写入结果：`success` 表示部署已经生效，`failure` 表示这次请求没有改变线上内容。
 
 1. 如果只有 `Record result` 失败，部署本身已经完成，单独重新运行这个 job 即可。
-2. 否则等待 10 分钟，让缓存过期，再查看线上的提交与未完成的记录：
+2. 否则查看这条记录。`new` 是它的内容，`old` 是在它之前的线上版本，首次发布时为 `null`：
 
    ```bash
-   curl --fail --silent https://laneflow.illusiontech.cn/identity.json
-   gh api 'repos/illusion-tech/laneflow/deployments?environment=site-release&per_page=5' \
-     --jq '.[] | {id, number: .payload.number, identity: .payload.request.identity, digest: .payload.digest}'
+   gh api 'repos/illusion-tech/laneflow/deployments?environment=site-release&per_page=1' \
+     --jq '.[0] | {id, run: .payload.run, old: .payload.request.baseline,
+       new: {identity: .payload.request.identity, digest: .payload.digest}}'
    ```
 
-   线上的身份与该记录相同，结果是 `success`；仍是上一次发布的身份，结果是 `failure`。两次发布的提交相同时，
-   `identity.json` 不能区分，改为比较两份制品中内容不同的文件。
+   两者的 `digest` 相同时，例如连续两次回退到同一条记录，无法分辨部署是否生效，但线上内容都没有改变，因此结果是
+   `failure`，直接到第 5 步。
 
-3. 写入结果，`<ID>` 是该记录的 `id`：
+3. 确认 GitHub Pages 已经处理完，`<运行>` 是上面的 `run`：
+
+   ```bash
+   commit="$(gh run view <运行> --repo illusion-tech/laneflow --json headSha --jq .headSha)"
+   gh api "repos/illusion-tech/laneflow/pages/deployments/$commit" --jq .status
+   ```
+
+   返回 `succeed` 表示部署完成，`deployment_failed`、`deployment_content_failed`、`deployment_cancelled` 或
+   `deployment_lost` 表示部署没有成功，HTTP 404 表示没有创建部署。其他状态是仍在处理，过一会儿再查。
+
+   GitHub Pages 用工作流所在的 `main` 提交标识部署，`main` 没有变化时，几次请求共用一个状态。因此这一步只确认
+   处理已经结束，结果由下一步决定。
+
+4. 等待 10 分钟，让缓存过期，再读取线上的身份。地址取自 Pages 设置，启用域名前后都适用：
+
+   ```bash
+   site="$(gh api repos/illusion-tech/laneflow/pages --jq .html_url)"
+   curl --fail --silent --show-error --location "${site%/}/identity.json"
+   ```
+
+   - 与 `new` 的身份相同，结果是 `success`；与 `old` 的身份相同，结果是 `failure`。
+   - `new` 与 `old` 的身份相同而摘要不同时，`identity.json` 不能区分，改为比较两份制品中内容不同的文件。
+   - 读取失败，例如域名无法解析或返回 404，不等于部署失败。如果这是首次发布，且上一步的部署没有成功或没有
+     创建，结果是 `failure`；否则先恢复访问，再重新读取。
+
+5. 写入结果，`<ID>` 是该记录的 `id`：
 
    ```bash
    gh api --method POST repos/illusion-tech/laneflow/deployments/<ID>/statuses \
