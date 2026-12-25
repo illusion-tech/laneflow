@@ -19,6 +19,10 @@ const RUST_STD: &str = "rust-std";
 /// 工具链自带的标准库许可证说明，与各平台的 `rustc` 一起安装。
 const STD_DOCUMENT: &str = "share/doc/rust/COPYRIGHT-library.html";
 const STD_LICENSES: &str = "share/doc/rust/licenses";
+/// 许可证原文的文件名开头。
+const LICENSES: [&str; 4] = ["LICENSE", "LICENCE", "COPYING", "UNLICENSE"];
+/// 须一并保留的版权与 NOTICE，不能代替许可证原文。
+const ATTRIBUTIONS: [&str; 2] = ["COPYRIGHT", "NOTICE"];
 
 pub(super) struct Component {
     title: String,
@@ -27,17 +31,30 @@ pub(super) struct Component {
     texts: Vec<(String, String)>,
 }
 
+impl Component {
+    fn has_license(&self) -> bool {
+        self.texts
+            .iter()
+            .any(|(name, text)| starts_with_any(name, &LICENSES) && !text.is_empty())
+    }
+
+    fn licensed(self) -> Result<Self, String> {
+        if self.has_license() {
+            Ok(self)
+        } else {
+            Err(format!("{} 没有附带许可证原文", self.title))
+        }
+    }
+}
+
 pub(super) fn npm(site: &Path, package: &NpmPackage) -> Result<Component, String> {
     let title = format!("{} {} (npm)", package.name, package.version);
-    let texts = license_files(&site.join(&package.directory))?;
-    if texts.is_empty() {
-        return Err(format!("{title} 没有附带许可证文件"));
-    }
-    Ok(Component {
+    let component = Component {
         title,
         license: package.license.clone(),
-        texts,
-    })
+        texts: license_files(&site.join(&package.directory))?,
+    };
+    component.licensed()
 }
 
 /// `.wasm` 所含的外部 crate：演示 crate 在 wasm32 上的普通依赖，不含只在编译时运行的过程宏。
@@ -74,19 +91,17 @@ pub(super) fn crates(root: &Path, allowed: &BTreeSet<String>) -> Result<Vec<Comp
         }
         let manifest = package["manifest_path"].as_str().unwrap_or_default();
         let directory = Path::new(manifest).parent().unwrap_or(Path::new(""));
-        let mut texts = license_files(directory)?;
-        if texts.is_empty() && license == "Apache-2.0" {
-            // 上游只声明了许可证。Apache-2.0 的原文固定，用本仓库的一份。
-            texts.push(("LICENSE".to_owned(), read_text(&root.join("LICENSE"))?));
-        }
-        if texts.is_empty() {
-            return Err(format!("{title} 没有附带许可证文件"));
-        }
-        components.push(Component {
+        let mut component = Component {
             title,
             license: license.to_owned(),
-            texts,
-        });
+            texts: license_files(directory)?,
+        };
+        if !component.has_license() && license == "Apache-2.0" {
+            // 上游没有附带原文。Apache-2.0 的原文固定，用本仓库的一份。
+            let text = read_text(&root.join("LICENSE"))?;
+            component.texts.insert(0, ("LICENSE".to_owned(), text));
+        }
+        components.push(component.licensed()?);
     }
     if components.is_empty() {
         return Err(format!("没有列出 {DEMO_PACKAGE} 的外部依赖"));
@@ -143,19 +158,15 @@ pub(super) fn standard_library(root: &Path, registry: &Registry) -> Result<Vec<C
         .map_err(|error| unreadable(&libraries, &error))?
         .filter_map(|entry| linked_crate(&entry.ok()?.file_name().to_string_lossy()))
         .collect();
-    components.extend(
-        crates
-            .into_iter()
-            .filter(|component| {
-                linked
-                    .iter()
-                    .any(|name| is_version_of(&component.title, name))
-            })
-            .map(|mut component| {
-                component.title.push_str(" (Rust standard library)");
-                component
-            }),
-    );
+    for mut component in crates {
+        if linked
+            .iter()
+            .any(|name| is_version_of(&component.title, name))
+        {
+            component.title.push_str(" (Rust standard library)");
+            components.push(component.licensed()?);
+        }
+    }
     Ok(components)
 }
 
@@ -239,20 +250,16 @@ fn read_std_document(html: &[u8]) -> StdDocument {
 
 /// 目录顶层的许可证、版权与 NOTICE 文件。
 fn license_files(directory: &Path) -> Result<Vec<(String, String)>, String> {
-    const PREFIXES: [&str; 6] = [
-        "LICENSE",
-        "LICENCE",
-        "COPYING",
-        "COPYRIGHT",
-        "NOTICE",
-        "UNLICENSE",
-    ];
     let mut files = files_in(directory)?;
     files.retain(|(name, _)| {
-        let name = name.to_ascii_uppercase();
-        PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        starts_with_any(name, &LICENSES) || starts_with_any(name, &ATTRIBUTIONS)
     });
     Ok(files)
+}
+
+fn starts_with_any(name: &str, prefixes: &[&str]) -> bool {
+    let name = name.to_ascii_uppercase();
+    prefixes.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// 目录顶层的全部文件，按名称排序。
@@ -336,6 +343,36 @@ mod tests {
             external_crates(tree).into_iter().collect::<Vec<_>>(),
             [("blake3", "1.8.9"), ("toml", "1.2.3+spec-1.1.0")]
         );
+    }
+
+    #[test]
+    fn notice_does_not_replace_the_license_text() {
+        let site =
+            std::env::temp_dir().join(format!("laneflow-site-notices-{}", std::process::id()));
+        let directory = site.join("node_modules/a");
+        fs::create_dir_all(&directory).expect("应能创建目录");
+        let write = |name: &str, text: &str| {
+            fs::write(directory.join(name), text).expect("应能写入文件");
+        };
+        let package = NpmPackage {
+            directory: "node_modules/a".to_owned(),
+            name: "a".to_owned(),
+            version: "1.0.0".to_owned(),
+            license: "Apache-2.0".to_owned(),
+        };
+        let rejected = "a 1.0.0 (npm) 没有附带许可证原文";
+
+        write("COPYRIGHT", "Copyright A");
+        write("NOTICE.txt", "Notice A");
+        assert_eq!(npm(&site, &package).err().as_deref(), Some(rejected));
+        write("LICENSE", "\n");
+        assert_eq!(npm(&site, &package).err().as_deref(), Some(rejected));
+        write("LICENSE", "License text");
+        let texts = npm(&site, &package).map(|component| component.texts);
+        let _ = fs::remove_dir_all(&site);
+        let texts = texts.expect("有许可证原文时应通过");
+        let names: Vec<_> = texts.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["COPYRIGHT", "LICENSE", "NOTICE.txt"]);
     }
 
     #[test]
