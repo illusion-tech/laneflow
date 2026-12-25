@@ -4,7 +4,7 @@ id = "guides-website-release"
 kind = "guide"
 status = "active"
 revised_date = "2026-12-25"
-summary = "指导维护者发布与回退官网，以及处理结果不明的发布记录。"
+summary = "指导维护者发布与回退官网，以及处理结果不明的部署。"
 scope = "官网发布工作流的首次设置、发布、回退与故障处理。"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1580"]
@@ -52,8 +52,8 @@ related = ["design-website", "governance-dependency-security"]
 
 不需要的请求直接拒绝审批，不会留下记录。审批超过 30 天自动失败。
 
-中途失败时重新发起请求，不要重新运行：重新运行会沿用发起时的核对规则与以前的审批，因此不能发布。只有
-`Record result` 可以单独重新运行，见最后一节。
+中途失败时重新发起请求，不要重新运行：重新运行会沿用发起时的核对规则与以前的审批，因此会被拒绝。例外是
+结果不明的部署，见最后一节。
 
 ## 回退
 
@@ -75,59 +75,37 @@ related = ["design-website", "governance-dependency-security"]
 | `Publish` 在排队时被取消       | 被后来的请求取代，没有部署，也没有记录。重新发起                     |
 | 不是它之后的提交               | 普通发布不能回到较早的提交。发起回退                                 |
 | 没有 `site-release` 环境的审批 | 按首次设置检查这个环境                                               |
-| 记录停在“部署中”，结果不明     | 按下一节补全                                                         |
+| 记录停在“部署中”               | 等它的运行结束。结束后仍是“部署中”，按下一节处理                     |
 | 制品摘要或身份与记录不同       | 没有部署，记录已标为失败。制品在审批后发生了变化，查明原因再重新发起 |
 
-## 补全结果不明的记录
+## 处理结果不明的部署
 
-部署超时、被取消或运行中断时，不能确定线上内容是否已经改变。记录会保留“部署中”，此后所有请求都被拒绝，直到
-维护者写入结果：`success` 表示部署已经生效，`failure` 表示这次请求没有改变线上内容。
+部署超时、被取消或运行中断时，不能确定线上内容是否已经改变。记录会保留“部署中”，此后所有请求都被拒绝。这时不必
+判断上一次是否生效，把同一份制品再部署一次即可：
 
-1. 如果只有 `Record result` 失败，部署本身已经完成，单独重新运行这个 job 即可。
-2. 否则查看这条记录。`new` 是它的内容，`old` 是在它之前的线上版本，首次发布时为 `null`：
+1. 从提示中的链接打开这条记录的运行，等它结束。
+2. 单独重新运行 `Deploy`，`Record result` 会随后执行。如果 `Deploy` 已经成功，只有 `Record result` 失败，
+   重新运行后者即可。不要重新运行其他 job 或整个运行：它们会被拒绝，之后 `Deploy` 也不能再重新运行。
+3. 仍然失败时，记录不变。按日志排除原因，再重新运行 `Deploy`。例如 GitHub Pages 还在处理上一次部署，就过
+   一会儿再试。
 
-   ```bash
-   gh api 'repos/illusion-tech/laneflow/deployments?environment=site-release&per_page=1' \
-     --jq '.[0] | {id, run: .payload.run, old: .payload.request.baseline,
-       new: {identity: .payload.request.identity, digest: .payload.digest}}'
-   ```
+以下情况不能重新运行，由维护者写入结果：
 
-   两者的 `digest` 相同时，例如连续两次回退到同一条记录，无法分辨部署是否生效，但线上内容都没有改变，因此结果是
-   `failure`，直接到第 5 步。
+- 第一次运行就在 `Record start` 失败，而记录已经写入。部署没有开始，线上内容没有改变，写入 `failure`，再
+  重新发起请求。
+- 运行已超过 30 天，误重新运行了其他 job，或这份制品始终无法部署。放弃这次部署，写入 `error`，并立即重新
+  发布或回退。在那次发布成功之前，线上内容仍不能确定。
 
-3. 确认 GitHub Pages 已经处理完，`<运行>` 是上面的 `run`：
+先读取最近一条记录，确认 `run` 是这次运行，再写入它的结果：
 
-   ```bash
-   commit="$(gh run view <运行> --repo illusion-tech/laneflow --json headSha --jq .headSha)"
-   gh api "repos/illusion-tech/laneflow/pages/deployments/$commit" --jq .status
-   ```
+```bash
+gh api 'repos/illusion-tech/laneflow/deployments?environment=site-release&per_page=1' \
+  --jq '.[0] | {id, number: .payload.number, run: .payload.run}'
+gh api --method POST repos/illusion-tech/laneflow/deployments/<ID>/statuses \
+  -f state=<failure 或 error> -F auto_inactive=false
+```
 
-   返回 `succeed` 表示部署完成，`deployment_failed`、`deployment_content_failed`、`deployment_cancelled` 或
-   `deployment_lost` 表示部署没有成功，HTTP 404 表示没有创建部署。其他状态是仍在处理，过一会儿再查。
-
-   GitHub Pages 用工作流所在的 `main` 提交标识部署，`main` 没有变化时，几次请求共用一个状态。因此这一步只确认
-   处理已经结束，结果由下一步决定。
-
-4. 等待 10 分钟，让缓存过期，再读取线上的身份。地址取自 Pages 设置，启用域名前后都适用：
-
-   ```bash
-   site="$(gh api repos/illusion-tech/laneflow/pages --jq .html_url)"
-   curl --fail --silent --show-error --location "${site%/}/identity.json"
-   ```
-
-   - 与 `new` 的身份相同，结果是 `success`；与 `old` 的身份相同，结果是 `failure`。
-   - `new` 与 `old` 的身份相同而摘要不同时，`identity.json` 不能区分，改为比较两份制品中内容不同的文件。
-   - 读取失败，例如域名无法解析或返回 404，不等于部署失败。如果这是首次发布，且上一步的部署没有成功或没有
-     创建，结果是 `failure`；否则先恢复访问，再重新读取。
-
-5. 写入结果，`<ID>` 是该记录的 `id`：
-
-   ```bash
-   gh api --method POST repos/illusion-tech/laneflow/deployments/<ID>/statuses \
-     -f state=<success 或 failure> -F auto_inactive=false
-   ```
-
-之后重新发起请求。不要删除记录：编号与当前版本都从它们得出。
+不要删除记录：编号与当前版本都从它们得出。
 
 [website]: ../design/website.md
 [site-readme]: ../../site/README.md

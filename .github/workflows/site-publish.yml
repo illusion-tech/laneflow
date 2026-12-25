@@ -87,8 +87,8 @@ jobs:
           name: github-pages
           path: ${{ runner.temp }}/release
 
-      # 只有第一次运行能够部署。记录须是它刚写入的“部署中”，制品的摘要与身份须和记录相同。摘要的算法见
-      # xtask/src/site/identity.rs。
+      # 记录须是本次运行写入的“部署中”，制品的摘要与身份须和记录相同。摘要的算法见
+      # xtask/src/site/identity.rs。结果不明的部署可以重新运行这个 job：有结果的记录在这里被拒绝。
       - name: Check record and site
         id: check
         shell: bash
@@ -102,9 +102,9 @@ jobs:
             --jq '.payload | if type == "string" then fromjson else . end' > record.json
           state="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$RECORD/statuses?per_page=100" \
             --jq 'max_by(.id).state')"
-          if [[ "$GITHUB_RUN_ATTEMPT" != 1 || "$state" != in_progress ]] ||
+          if [[ "$state" != in_progress ]] ||
             ! jq --exit-status --argjson run "$GITHUB_RUN_ID" '.run == $run' record.json; then
-            echo "::error::只能部署第一次运行写入的“部署中”记录（现在是第 $GITHUB_RUN_ATTEMPT 次，状态为 $state）。"
+            echo "::error::发布记录不是本次运行写入的“部署中”（状态为 $state），拒绝部署。"
             exit 1
           fi
           mkdir site

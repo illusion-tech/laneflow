@@ -6,8 +6,8 @@
 //!
 //! `begin` 到 `finish` 由工作流的并发组串行执行，中间没有其他发布。
 //!
-//! 重新运行会沿用发起时的核对规则与以前的审批，因此只有第一次运行能够发布；例外是只重新运行 `finish`，
-//! 它不改变线上内容。
+//! 重新运行会沿用发起时的核对规则与以前的审批，因此只有第一次运行能够写入“部署中”。部署 job 只接受本次
+//! 运行写入的“部署中”，在结果不明时可以单独重新运行：这时其他请求都被拒绝，它部署的仍是审批过的制品。
 
 use std::path::Path;
 use std::process::Command;
@@ -97,6 +97,7 @@ struct Status {
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Succeeded,
+    /// 没有改变线上内容，或由维护者放弃（`error`）。
     Failed,
     /// “部署中”，或没有能判断结果的状态。
     Unsettled,
@@ -171,10 +172,11 @@ impl Ledger<'_> {
                 State::Failed => {}
                 State::Unsettled => {
                     return Err(format!(
-                        "发布记录 #{} 停在“部署中”，结果不明。请对照线上的 identity.json 补全它的\
-                         结果，再重新发起请求：{}/deployments/{ENVIRONMENT}",
+                        "发布记录 #{} 停在“部署中”。如果它的运行已经结束，结果就是不明的，请按 \
+                         docs/guides/website-release.md 的最后一节处理：{}/actions/runs/{}",
                         entry.record.number,
-                        self.url()
+                        self.url(),
+                        entry.record.run
                     ));
                 }
             }
@@ -408,14 +410,14 @@ fn approver(ledger: &Ledger<'_>, run: u64) -> Result<String, String> {
         .ok_or_else(|| format!("本次运行没有 `{ENVIRONMENT}` 环境的审批，请检查它是否设置了审批人"))
 }
 
-/// 部署 job 的结论：它的运行次数，以及核对与部署两步各自的结果。job 中途消失时为空。
+/// 部署 job 最近一次的结论：它属于第几次运行，以及核对与部署两步各自的结果。job 中途消失时为空。
 struct Outcome<'a> {
     attempt: Option<u64>,
     checked: &'a str,
     deployed: &'a str,
 }
 
-/// 写入结果。不能确定线上内容时保留“部署中”，后续请求都会被拒绝，直到维护者补全。
+/// 写入结果。不能确定线上内容时保留“部署中”，后续请求都会被拒绝，直到重新部署成功。
 fn finish(
     ledger: &Ledger<'_>,
     deployment: u64,
@@ -430,23 +432,18 @@ fn finish(
     if ledger.state(deployment)? != State::Unsettled {
         return Err(format!("发布记录 #{number} 已有结果，不再改动"));
     }
-    let unclear = format!(
-        "不能确定部署是否生效，发布记录 #{number} 保留“部署中”。请对照线上的 identity.json 补全它的结果"
-    );
     if began != run {
         return Err(format!("发布记录 #{number} 不是由这次运行写入的"));
     }
-    match outcome.attempt {
-        Some(1) => {}
-        // 重新运行的部署 job 自己会拒绝，它的结论不能说明第一次是否生效。
-        Some(_) => return Err(format!("部署 job 是重新运行的。{unclear}")),
-        None => return Err(format!("部署 job 没有留下结论。{unclear}")),
-    }
-    let (state, result) = match (outcome.checked, outcome.deployed) {
-        ("success", "success") => ("success", "成功"),
-        // 部署没有开始，线上内容不变。
-        (_, "skipped") => ("failure", "失败，线上网站没有变化"),
-        _ => return Err(unclear),
+    let (state, result) = match (outcome.attempt, outcome.checked, outcome.deployed) {
+        (Some(_), "success", "success") => ("success", "成功"),
+        // 部署没有开始，线上内容不变。重新运行时不能这样判断：以前的部署可能已经生效。
+        (Some(1), _, "skipped") => ("failure", "失败，线上网站没有变化"),
+        _ => {
+            return Err(format!(
+                "不能确定部署是否生效，发布记录 #{number} 保留“部署中”。请单独重新运行 `Deploy`"
+            ));
+        }
     };
     ledger.mark(deployment, state, run)?;
     Ok(format!("发布记录 #{number}：{result}"))
@@ -787,14 +784,19 @@ mod tests {
         }
 
         /// 第一次运行的部署 job 留下的结论。
-        fn finish(
+        fn finish(&self, entry: &Entry, outcome: (&str, &str), run: u64) -> Result<String, String> {
+            self.finish_attempt(entry, Some(1), outcome, run)
+        }
+
+        fn finish_attempt(
             &self,
             entry: &Entry,
+            attempt: Option<u64>,
             (checked, deployed): (&str, &str),
             run: u64,
         ) -> Result<String, String> {
             let outcome = Outcome {
-                attempt: Some(1),
+                attempt,
                 checked,
                 deployed,
             };
@@ -910,32 +912,45 @@ mod tests {
         for unclear in [(CHECKED, "failure"), (CHECKED, "cancelled"), ("", "")] {
             refused(github.finish(&stuck, unclear, 12), "保留“部署中”");
         }
-        // 部署 job 中途消失；或重新运行后自己拒绝，不能据此认定第一次没有生效。
-        for (attempt, (checked, deployed), reason) in [
-            (None, ("", ""), "没有留下结论"),
-            (Some(2), REFUSED, "是重新运行的"),
-        ] {
-            let outcome = Outcome {
-                attempt,
-                checked,
-                deployed,
-            };
-            let result = finish(&github.ledger(), stuck.deployment, &outcome, 12);
-            refused(result, reason);
+        // 部署 job 中途消失；或重新运行时没有开始部署，不能据此认定第一次没有生效。
+        for (attempt, outcome) in [(None, ("", "")), (Some(2), REFUSED)] {
+            let result = github.finish_attempt(&stuck, attempt, outcome, 12);
+            refused(result, "保留“部署中”");
         }
         refused(github.begin(&waiting, 11), "停在“部署中”");
         for inputs in [release("4"), rollback(1)] {
             refused(github.plan(inputs), "停在“部署中”");
         }
 
-        // 标为 `inactive` 不算补全；补全结果后可以继续。
-        let mark = |state| {
-            github.ledger().mark(stuck.deployment, state, 1).unwrap();
-        };
-        mark("inactive");
+        // 标为 `inactive` 不算有了结果。
+        let ledger = github.ledger();
+        ledger.mark(stuck.deployment, "inactive", 1).unwrap();
         refused(github.plan(release("4")), "停在“部署中”");
-        mark("failure");
-        assert_eq!(github.publish(release("4"), 13).record.number, 3);
+
+        // 重新运行部署 job，再部署一次同一份制品。
+        github
+            .finish_attempt(&stuck, Some(3), DEPLOYED, 12)
+            .unwrap();
+        refused(github.begin(&waiting, 11), "已经过时");
+        let next = github.publish(release("4"), 13);
+        assert_eq!(next.record.request.baseline.unwrap().number, 2);
+    }
+
+    #[test]
+    fn a_record_given_up_by_a_maintainer_is_not_the_baseline() {
+        let github = approving();
+        github.publish(release("1"), 10);
+        for (run, state) in [(11, "failure"), (12, "error")] {
+            let plan = github.plan(release("2")).unwrap();
+            let entry = github.begin(&plan, run).unwrap();
+            github.ledger().mark(entry.deployment, state, run).unwrap();
+            // 之后重新运行部署 job，也不能再改动它。
+            let late = github.finish_attempt(&entry, Some(2), DEPLOYED, run);
+            refused(late, "已有结果");
+        }
+        let next = github.publish(release("2"), 13);
+        assert_eq!(next.record.number, 4);
+        assert_eq!(next.record.request.baseline.unwrap().number, 1);
     }
 
     #[test]
