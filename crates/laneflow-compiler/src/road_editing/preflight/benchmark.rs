@@ -9,9 +9,9 @@ use super::*;
 use crate::road_editing::*;
 use crate::{GeometryAccuracyProfile, GeometryDirectionProfile};
 
-struct CountedKey<'a> {
-    value: &'a str,
-    comparisons: &'a Cell<u64>,
+pub(super) struct CountedKey<'a> {
+    pub(super) value: &'a str,
+    pub(super) comparisons: &'a Cell<u64>,
 }
 
 impl PartialEq for CountedKey<'_> {
