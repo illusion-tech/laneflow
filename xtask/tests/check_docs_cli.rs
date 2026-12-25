@@ -36,7 +36,7 @@ impl TestDirectory {
         }
         fs::create_dir_all(path.join("site/src/home")).unwrap();
         fs::write(
-            path.join("site/src/home/documents.json"),
+            path.join("site/src/documents.json"),
             "{ \"page\": \"docs/page.md\" }\n",
         )
         .unwrap();
@@ -95,12 +95,12 @@ fn check_docs_exits_zero_when_the_fixture_is_clean() {
     assert!(stdout.contains("errors=0"), "{stdout}");
 }
 
-/// 只改文档时不构建网站，移动首页链接到的文件须在这里失败。
+/// 只改文档时不构建网站，移动网站链接到的文件须在这里失败。
 #[test]
-fn check_docs_reports_documents_missing_from_the_homepage() {
+fn check_docs_reports_documents_missing_from_the_site() {
     let repo = TestDirectory::new();
     fs::write(
-        repo.0.join("site/src/home/documents.json"),
+        repo.0.join("site/src/documents.json"),
         r#"{ "page": "docs/page.md", "moved": "docs/moved.md" }"#,
     )
     .expect("fixture");

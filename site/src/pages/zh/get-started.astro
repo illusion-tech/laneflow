@@ -1,0 +1,128 @@
+---
+import { dependencies, headless, toolchain, windowed } from '../../commands';
+import Commands from '../../layouts/Commands.astro';
+import Page from '../../layouts/Page.astro';
+import { source } from '../../links';
+import '../../styles/guide.css';
+---
+
+<Page
+  language="zh"
+  title="上手 | LaneFlow"
+  description="从源码运行 LaneFlow 的示例，再把它接进你自己的引擎。"
+  path="/get-started/"
+>
+  <article class="guide wrap">
+    <h1>上手</h1>
+    <p class="lead">
+      LaneFlow 还没有发布包，要从源码使用。它也还没到 1.0，接口和格式随时可能改动。
+    </p>
+
+    <h2 id="setup">准备</h2>
+    <ul>
+      <li>
+        Git 和 <a href="https://rustup.rs/">rustup</a>。仓库指定了 Rust {toolchain}，第一次构建时 rustup
+        会自动选用。
+      </li>
+      <li>
+        C 编译器和链接器：Windows 装 Visual Studio 生成工具，macOS 装 Xcode 命令行工具，Linux 装 gcc。
+      </li>
+      <li>
+        带窗口的示例还需要支持 Vulkan、Metal 或 DirectX 12 的显卡驱动。Linux 上打开的是 X11 窗口，Wayland
+        桌面需要 XWayland。
+      </li>
+    </ul>
+
+    <h2 id="window">先看它跑起来</h2>
+    <Commands language="zh" label="运行带窗口示例的命令" text={windowed} />
+    <p>
+      第一次要编译 Bevy，得等几分钟，大约占 4 GB 磁盘。窗口打开后，就是首页上的那段路，画得朴素一些，有 100 辆车。滚轮缩放，按住左键平移，按住右键旋转。想改车辆数，就在命令末尾加上
+      <code class="keep">-- --vehicles 200</code>，可以填 50 到 200。
+    </p>
+    <p>另外还有五个示例，把命令里的 <code>corridor_traffic</code> 换成下面的名字就能运行：</p>
+    <dl>
+      <dt><a href={source('junctionDebug')}><code>junction_debug</code></a></dt>
+      <dd>四辆车通过一个复杂路口。按 F2 显示信号、路权和冲突。</dd>
+      <dt><a href={source('cullingExtraction')}><code>culling_extraction</code></a></dt>
+      <dd>
+        一片路口网格，约 2800 辆车，只更新视野里的那些。按 F 锁定视野再拉远，画面上只剩原来视野里的车。
+      </dd>
+      <dt><a href={source('parkingLifecycle')}><code>parking_lifecycle</code></a></dt>
+      <dd>六辆车绕环路行驶，其中几辆会停进车位，再开出来。</dd>
+      <dt><a href={source('revisionCutover')}><code>revision_cutover</code></a></dt>
+      <dd>按 C 切换路网，车照常行驶。</dd>
+      <dt><a href={source('quickstart')}><code>quickstart</code></a></dt>
+      <dd>代码最短，只有两辆车。每辆车会在一盏红灯前停 25 秒左右，这盏灯没有画出来。</dd>
+    </dl>
+
+    <h2 id="headless">不开窗口运行</h2>
+    <Commands language="zh" label="运行无窗口示例的命令" text={headless} />
+    <p>
+      这个示例不用窗口，也不用引擎：装载路网，放一辆车，推进 64 步，然后打印这辆车走了多远。
+    </p>
+
+    <h2 id="connect">接进你的引擎</h2>
+    <p>
+      发布包出来之前，让 Cargo 直接引用源码。假设你的项目和 <code>laneflow</code> 目录放在一起：
+    </p>
+    <Commands language="zh" label="Cargo 依赖" text={dependencies} />
+    <p>
+      你的项目需要 Rust {toolchain} 或更新的版本。上面那个无窗口示例
+      <a href={source('headless')}><code>headless.rs</code></a> 是一个完整的程序，照着写就行。它的路网、路线和路权策略都来自演示场景，由仓库里的
+      <code>laneflow-scenario</code> 读取，你的项目要换成自己的。
+    </p>
+    <ol>
+      <li>
+        <strong>装载路网。</strong>用 <code>check_canonical_network_input</code> 检查编译好的路网文件，再用
+        <code>build_shared_network_revision</code> 装进内存。
+      </li>
+      <li>
+        <strong>核实。</strong>调用 <code>attest_published_shared_network_revision</code>，通过了才往下走。
+      </li>
+      <li>
+        <strong>创建世界。</strong>把路网和它的路权策略交给 <code>TrafficWorld::install</code>，同时定好最多放多少车、多少条路线，以及固定步长。
+      </li>
+      <li>
+        <strong>放车。</strong>用 <code>register_route</code> 登记路线，用 <code>spawn_vehicle</code>
+        把车放上去。走哪条路、什么时候出发，由你决定。
+      </li>
+      <li>
+        <strong>推进。</strong>按选定的步长调用 <code>step</code>，传入别的时长会被拒绝。
+      </li>
+      <li>
+        <strong>画出来。</strong>无窗口示例不画图，装载路网时选了 <code>SpatialBuildOption::Omit</code>。要画图就改成
+        <code>RetainAvailable</code>，在同一份路网上打开 <code>SpatialSession</code>，每一步之后调用
+        <code>extract_pose_batch</code>，就能拿到每辆车的位置和朝向。
+      </li>
+    </ol>
+    <p>
+      用 Bevy 的话，<code>laneflow-bevy</code> 里的 <code>LaneFlowPlugin</code> 会替你推进，再从
+      <code>LaneFlowSession</code> 取出每辆车的位置和朝向，写到对应的实体上。<code>quickstart</code>
+      示例里这两件事都有。
+    </p>
+
+    <h2 id="roads">用你自己的路网</h2>
+    <p>
+      目前没有图形编辑器，也不能直接导入 OpenStreetMap 这类地图。描述道路有两种办法，写好后由
+      <code>laneflow-compiler</code> 编译成可以装载的文件：
+    </p>
+    <ul>
+      <li>
+        <strong>用 Rust 写。</strong><code>SyntheticModuleBuilder</code>
+        可以逐条添加车道、路口、信号灯和车位。<a href={source('parkingScene')}>停车示例</a>就是这样在启动时建好整个路网的。
+      </li>
+      <li>
+        <strong>用别的工具生成。</strong>写出 LFRE 道路编辑文件，它是一种 FlatBuffers 格式。仓库里有
+        <a href={source('crosslangWriters')}>C++ 和 C# 的写入示例</a>可以参考。
+      </li>
+    </ul>
+
+    <h2 id="next">接着读</h2>
+    <ul>
+      <li><a href={source('capabilities')}>当前能力与限制</a></li>
+      <li><a href={source('architecture')}>架构说明</a></li>
+      <li><a href={source('sourceIntegration')}>无窗口示例逐段讲解</a></li>
+      <li><a href={source('bevyExamples')}>Bevy 适配器与全部示例</a></li>
+    </ul>
+  </article>
+</Page>

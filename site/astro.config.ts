@@ -11,6 +11,8 @@ export default defineConfig({
   trailingSlash: 'always',
   // Starlight 默认为所有页面加上预取脚本，首页不需要。
   prefetch: false,
+  // 沿用 HTML 的空白规则。Astro 默认按 JSX 处理，行首的行内元素会与上一行的词粘在一起。
+  compressHTML: true,
   // 图片已经是最终尺寸与格式，构建时不处理，也就不使用 sharp。
   image: { service: passthroughImageService() },
   // 脚本与样式都输出为单独的文件，页面的安全策略不必放行内联内容。

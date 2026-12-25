@@ -1,4 +1,5 @@
-//! 在无界面 Chrome 中打开构建出的首页，确认演示与哈希核对在页面自己的安全策略下运行。
+//! 在无界面 Chrome 中打开构建出的首页与上手页，确认演示、哈希核对与复制按钮在页面自己的安全策略
+//! 下运行。
 
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -13,6 +14,9 @@ use serde_json::{Value, json};
 
 /// 带锚点打开，使核对的图表位于屏幕内而自动运行。
 const PAGES: [&str; 2] = ["/#same", "/zh/#same"];
+/// 没有演示的页面，脚本只负责显示复制按钮。
+const GUIDES: [&str; 2] = ["/get-started/", "/zh/get-started/"];
+const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
 const PLAY: &str = "[data-part=\"play\"]";
@@ -64,7 +68,12 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
     let result = PAGES
         .iter()
         .try_for_each(|page| check_page(&browser, &gate, port, page))
-        .and_then(|()| check_clock(&browser));
+        .and_then(|()| check_clock(&browser))
+        .and_then(|()| {
+            GUIDES
+                .iter()
+                .try_for_each(|page| check_guide(&browser, port, page))
+        });
     // 关闭会话才会结束浏览器进程。
     let closed = browser.command("DELETE", "", &json!({}));
     result.and(closed.map(|_| ()))
@@ -95,19 +104,10 @@ fn check_page(
         }
         thread::sleep(POLL);
     };
-    // 被安全策略拦下的内容与脚本错误都在控制台里。
-    let log = browser.command("POST", "/se/log", &json!({ "type": "browser" }))?;
-    let errors: Vec<_> = log
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry["level"] == "SEVERE")
-        .filter_map(|entry| entry["message"].as_str())
-        .collect();
+    let errors = browser.errors()?;
     if states != ["live", "match"] || !errors.is_empty() {
         return Err(format!(
-            "`{page}` 的演示状态应为 [\"live\", \"match\"]，实际为 {states:?}\n{}",
-            errors.join("\n")
+            "`{page}` 的演示状态应为 [\"live\", \"match\"]，实际为 {states:?}\n{errors}"
         ));
     }
     let after = ("still".to_owned(), browser.top(&digest_check)?);
@@ -117,6 +117,21 @@ fn check_page(
         ));
     }
     println!("`{page}`：演示正在播放，浏览器与原生程序的哈希一致");
+    Ok(())
+}
+
+fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{port}{page}");
+    browser.command("POST", "/url", &json!({ "url": url }))?;
+    let copy = browser.find(COPY)?;
+    let shown = browser.command("GET", &format!("{copy}/displayed"), &json!({}))?;
+    let errors = browser.errors()?;
+    if shown != true || !errors.is_empty() {
+        return Err(format!(
+            "`{page}` 的复制按钮应当显示，实际为 {shown}\n{errors}"
+        ));
+    }
+    println!("`{page}`：复制按钮已显示，没有脚本错误");
     Ok(())
 }
 
@@ -234,6 +249,19 @@ impl Browser<'_> {
     fn top(&self, element: &str) -> Result<Value, String> {
         let mut rect = self.command("GET", &format!("{element}/rect"), &json!({}))?;
         Ok(rect["y"].take())
+    }
+
+    /// 控制台里的错误。被安全策略拦下的内容与脚本错误都在其中。
+    fn errors(&self) -> Result<String, String> {
+        let log = self.command("POST", "/se/log", &json!({ "type": "browser" }))?;
+        let errors: Vec<_> = log
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["level"] == "SEVERE")
+            .filter_map(|entry| entry["message"].as_str())
+            .collect();
+        Ok(errors.join("\n"))
     }
 
     fn click(&self, element: &str) -> Result<(), String> {

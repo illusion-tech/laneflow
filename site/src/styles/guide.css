@@ -1,0 +1,64 @@
+/* 上手页：一栏正文，代码比正文略宽。 */
+.guide {
+  padding-block: clamp(40px, 6vw, 72px) clamp(56px, 8vw, 96px);
+}
+
+.guide > * {
+  max-width: 46rem;
+}
+
+.guide h1 {
+  font-size: clamp(33px, 4.4vw, 48px);
+}
+
+.guide h2 {
+  margin-top: 60px;
+  font-size: clamp(24px, 2.6vw, 30px);
+}
+
+.guide :is(p, ul, ol, dl) {
+  margin-top: 16px;
+}
+
+.guide > .commands {
+  max-width: 60rem;
+  margin-top: 20px;
+}
+
+.guide :is(ul, ol) {
+  margin-bottom: 0;
+  padding-left: 1.4em;
+}
+
+.guide li + li {
+  margin-top: 10px;
+}
+
+.guide dl {
+  margin-bottom: 0;
+}
+
+.guide dt:not(:first-child) {
+  margin-top: 14px;
+}
+
+.guide dd {
+  margin: 2px 0 0;
+}
+
+.guide a {
+  color: var(--link);
+}
+
+.guide :not(pre) > code {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--quiet);
+  font: 0.92em var(--code);
+  overflow-wrap: anywhere;
+}
+
+/* 参数中间有空格，换行后不好辨认。 */
+.guide code.keep {
+  white-space: nowrap;
+}
