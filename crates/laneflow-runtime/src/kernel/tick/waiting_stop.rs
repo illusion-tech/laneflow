@@ -184,7 +184,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     ) -> Result<(Option<u32>, Vec<DownstreamInterval>), PlacementMotionError> {
         let blocked = match self.admission_stop(candidate, update_sequence, incoming) {
             AdmissionPreview::Clear => None,
-            AdmissionPreview::Stop(stop) => Some(stop.hop),
+            AdmissionPreview::Stop(stop) | AdmissionPreview::Undecided(stop) => Some(stop.hop),
             AdmissionPreview::Unprovable => return Err(PlacementMotionError::Unprovable),
             AdmissionPreview::Alloc => return Err(PlacementMotionError::Alloc),
         };
@@ -532,7 +532,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let BoundedDistance::Finite(_) = distance else {
             return AdmissionPreview::Unprovable;
         };
-        AdmissionPreview::Stop(crate::kernel::waiting::WaitingStopConstraint {
+        AdmissionPreview::Undecided(crate::kernel::waiting::WaitingStopConstraint {
             distance,
             hop: next.entry_hop,
         })

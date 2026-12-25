@@ -806,6 +806,39 @@ fn sparse_member_validation_and_output_keep_queue_order() {
 }
 
 #[test]
+fn a_new_car_may_enter_a_waiting_zone_before_the_next_entry_is_decided() {
+    // 第一拍只裁决第一个等候区，下一个入口要到下一拍才裁决。新车按当前速度停不到它前面，也不能因此拒绝生成。
+    let revision = waiting_scale_revision_with_layout(8.0, 1, ScaleLayout::SecondZone);
+    let (mut world, _) = waiting_scale_world_at_delta(revision, 1, 1_000);
+    let vehicle = world.state.committed.live_order[0];
+    let route = world.vehicle(vehicle).unwrap().route();
+    world.despawn_vehicle(vehicle).unwrap();
+    let edges = world.route_edges(route).unwrap();
+    let lengths = world.traffic().lane_lengths_millimetres();
+    let storage = edges.iter().position(|edge| lengths[edge.index()] == 8_000);
+    let storage = u32::try_from(storage.unwrap()).unwrap();
+    let front = lengths[edges[storage as usize - 1].index()] - 1;
+    let speed = 8_600;
+    assert!(!crate::kernel::placement::can_stop_before(
+        speed, 4.5, 8_001
+    ));
+    let input = VehicleSpawnInput::new(
+        VehicleProfileOrdinal::from_raw(0),
+        route,
+        storage - 1,
+        front,
+        speed,
+    );
+    let vehicle = world.spawn_vehicle(input.with_open_entrance()).unwrap();
+    for entered in [storage, storage + 1] {
+        world.step(TickInput::new(1_000)).unwrap();
+        let state = world.vehicle(vehicle).unwrap();
+        assert_eq!(state.route_edge_index(), entered);
+        assert!(state.speed_mm_s() > 0);
+    }
+}
+
+#[test]
 fn malformed_waiting_snapshot_aggregate_fails_closed() {
     let (mut world, route, occurrence) = waiting_world();
     let entry_edge = world.route_edges(route).expect("route")[occurrence.entry_hop as usize];

@@ -434,7 +434,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                     Ok(())
                 }
                 AdmissionPreview::Alloc => Err(AdmissionPreview::Alloc),
-                AdmissionPreview::Stop(_) | AdmissionPreview::Unprovable => Ok(()),
+                AdmissionPreview::Stop(_)
+                | AdmissionPreview::Undecided(_)
+                | AdmissionPreview::Unprovable => Ok(()),
             },
         )
         .map_err(|_| PlacementMotionError::Alloc)?;
