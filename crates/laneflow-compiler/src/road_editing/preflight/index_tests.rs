@@ -75,6 +75,44 @@ fn duplicate_witness_keeps_the_first_source_index() {
             first_duplicate_index(values.iter(), |value| *value, &scratch).unwrap(),
             expected
         );
+        let expected = values
+            .iter()
+            .enumerate()
+            .find_map(|(index, right)| values[..index].contains(right).then_some(index));
+        assert_eq!(
+            first_repeated_index(values.iter(), |value| *value, &scratch).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn repeated_index_comparisons_do_not_grow_quadratically() {
+    let limits = CompileProfile::single_network_10k_stable_entities();
+    let scratch = scratch::unlimited(&limits);
+    for size in [1_024_usize, 4_096, 16_384] {
+        // 奇数乘法置换覆盖整个二次幂集合，避免只测已排序输入。
+        let keys: Vec<_> = (0..size)
+            .map(|index| format!("zone-{:08}", index * 4_051 % size))
+            .collect();
+        let comparisons = std::cell::Cell::new(0);
+        let repeated = first_repeated_index(
+            keys.iter(),
+            |value| benchmark::CountedKey {
+                value,
+                comparisons: &comparisons,
+            },
+            &scratch,
+        )
+        .unwrap();
+        assert_eq!(repeated, None);
+        // 上限在最小一档折合每键 40 次；逐对比较每键约需 size / 2 次，即 512 次。
+        let limit = 4 * size as u64 * u64::from(size.ilog2());
+        assert!(
+            comparisons.get() <= limit,
+            "{size} keys took {} comparisons, limit {limit}",
+            comparisons.get()
+        );
     }
 }
 

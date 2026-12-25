@@ -37,6 +37,8 @@ use scratch::PreflightScratch;
 mod benchmark;
 #[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod region_tests;
 
 /// 道路编辑来源语义预检的用量计数；在任何领域分配前累计记录、引用与字符串负载。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -609,6 +611,7 @@ pub(super) fn preflight_plan(root: wire::RoadEditingSource<'_>) -> Plan {
         })),
         Plan::ZERO
             .array::<((&str, &str), usize)>(longest(phases.iter(), |value| value.states().len())),
+        Plan::ZERO.array::<((&str, &str), usize)>(root.conflict_zone_regions().len()),
         // 所有权检查：各所有者索引依次建立、依次释放。
         Plan::ZERO.array::<OwnerEntry<'_>>(root.movements().len()),
         Plan::ZERO.array::<OwnerEntry<'_>>(root.maneuver_paths().len()),
@@ -2610,16 +2613,19 @@ fn validate_conflicts_and_regions(
     let regions = root.conflict_zone_regions();
     usage.require_relation_capacity(regions.len(), limits)?;
     usage.charge_relation(regions.len());
+    let repeated_index = first_repeated_index(
+        regions.iter(),
+        |value| reference_parts(value.conflict_zone(), namespace),
+        limits,
+    )?;
     for (index, value) in regions.iter().enumerate() {
         usage.typed_ast_record_count = usage.typed_ast_record_count.saturating_add(1);
-        for previous in regions.iter().take(index) {
-            if references_equal(previous.conflict_zone(), value.conflict_zone(), namespace) {
-                return Err(semantic_error(
-                    "conflictZoneRegions.conflictZone",
-                    RoadEditingInputViolation::DuplicateValue,
-                    expected_key,
-                ));
-            }
+        if repeated_index == Some(index) {
+            return Err(semantic_error(
+                "conflictZoneRegions.conflictZone",
+                RoadEditingInputViolation::DuplicateValue,
+                expected_key,
+            ));
         }
         usage.charge_reference(
             value.conflict_zone(),
@@ -2791,9 +2797,41 @@ where
     Ok(())
 }
 
+/// 返回最早一个在其后仍有相等键的原始下标；调用方在该项的字段检查之后报告重复。
 fn first_duplicate_index<I, T, K, F>(
     values: I,
     key: F,
+    limits: &PreflightScratch<'_>,
+) -> Result<Option<usize>, DiagnosticBundle>
+where
+    I: ExactSizeIterator<Item = T>,
+    K: Ord,
+    F: Fn(T) -> K,
+{
+    // 必须取最早的原始左下标：不能把字典序最小的重复键提前成首错，也不能移动该项自身的
+    // 字段检查。
+    first_equal_pair_index(values, key, |earlier, _| earlier, limits)
+}
+
+/// 返回最早一个在其前已有相等键的原始下标；调用方在该项的字段检查之前报告重复。
+fn first_repeated_index<I, T, K, F>(
+    values: I,
+    key: F,
+    limits: &PreflightScratch<'_>,
+) -> Result<Option<usize>, DiagnosticBundle>
+where
+    I: ExactSizeIterator<Item = T>,
+    K: Ord,
+    F: Fn(T) -> K,
+{
+    first_equal_pair_index(values, key, |_, later| later, limits)
+}
+
+/// 对排序后相邻的每一对相等键，以 `select(较早下标, 较晚下标)` 取原始下标，返回其中最小者。
+fn first_equal_pair_index<I, T, K, F>(
+    values: I,
+    key: F,
+    select: fn(usize, usize) -> usize,
     limits: &PreflightScratch<'_>,
 ) -> Result<Option<usize>, DiagnosticBundle>
 where
@@ -2806,12 +2844,10 @@ where
     }
     let mut keys = limits.collect(values.enumerate().map(|(index, value)| (key(value), index)))?;
     keys.sort_unstable();
-    // 旧循环在每项字段检查之后查找其后继重复项；必须保留最早原始左下标，
-    // 不能把字典序最小的重复键提前成首错，也不能移动该项自身的字段检查。
     Ok(keys
         .windows(2)
         .filter(|pair| pair[0].0 == pair[1].0)
-        .map(|pair| pair[0].1)
+        .map(|pair| select(pair[0].1, pair[1].1))
         .min())
 }
 
