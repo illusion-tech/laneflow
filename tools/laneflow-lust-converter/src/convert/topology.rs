@@ -846,7 +846,7 @@ fn convert_network_packages_inner(
             } else if findings.near_lanes() > near_lanes && *near < NEAR_LANE_RESELECTIONS {
                 *near += 1;
             } else {
-                // 直行按道路限速定目标半径时不能转换的路口，改按转弯的目标半径从头规划。
+                // 直行按道路限速定目标半径时不能转换，改按转弯的目标半径从头规划，逐次增加路口。
                 let error = rejected.take().unwrap_or(error);
                 let Some(retried) = planner.with_turn_targets(&findings, &error) else {
                     return Err(error);

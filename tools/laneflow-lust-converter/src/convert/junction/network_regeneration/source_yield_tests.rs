@@ -141,154 +141,204 @@ fn network_at(
     turns: &[Turn],
     phases: &[(u32, &str)],
 ) -> SumoNetwork {
-    let link = |index: usize| match phases.first() {
-        Some((_, state)) if state.as_bytes()[index] != b'.' => {
-            format!(r#" tl="J" linkIndex="{index}""#)
+    network_of(&[Site {
+        id: "J",
+        origin,
+        lanes,
+        turns,
+        phases,
+    }])
+}
+
+/// 路网里的一个路口。车道的坐标以路口中心为原点。
+struct Site<'a> {
+    id: &'a str,
+    origin: Point,
+    lanes: &'a [Lane],
+    turns: &'a [Turn],
+    phases: &'a [(u32, &'a str)],
+}
+
+/// 写出有多个路口的来源路网。一个路口的驶出车道与另一个路口的驶入车道同名时，是连接两者的同一条
+/// 车道，形状以在前的路口为准。
+fn network_of(sites: &[Site<'_>]) -> SumoNetwork {
+    let mut ends: BTreeMap<_, [Option<&str>; 2]> = BTreeMap::new();
+    for site in sites {
+        for lane in site.lanes {
+            ends.entry(lane.id).or_default()[usize::from(lane.entry)] = Some(site.id);
         }
-        _ => String::new(),
-    };
-    let by_id: BTreeMap<_, _> = lanes.iter().map(|lane| (lane.id, lane)).collect();
-    // 每条机动最后一段内部车道的标识，也是请求矩阵里的位置。
-    let last = |index: usize| match turns[index].waits {
-        Some(_) => format!(":J_{}_0", turns.len() + index),
-        None => format!(":J_{index}_0"),
-    };
-    let mut edges = String::new();
-    let mut links = String::new();
-    let mut nodes = String::new();
-    let mut requests = String::new();
-    for lane in lanes {
-        let (from, to) = if lane.entry {
-            (format!("n{}", lane.id), "J".to_owned())
-        } else {
-            ("J".to_owned(), format!("n{}", lane.id))
-        };
-        write!(
-            edges,
-            r#"<edge id="{id}" from="{from}" to="{to}"><lane id="{id}_0" index="0" speed="8" length="{length:.3}" shape="{shape}"/></edge>"#,
-            id = lane.id,
-            length = length(&lane.shape),
-            shape = text(origin, &lane.shape),
-        )
-        .unwrap();
-        write!(
-            nodes,
-            r#"<junction id="n{}" type="dead_end" incLanes="" intLanes=""/>"#,
-            lane.id
-        )
-        .unwrap();
     }
-    for (index, turn) in turns.iter().enumerate() {
-        let start = *by_id[turn.from].shape.last().unwrap();
-        let end = by_id[turn.to].shape[0];
-        let middle = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0];
-        let mut internal = |edge: usize, shape: &[Point]| {
+    let mut roads = String::new();
+    for site in sites {
+        for lane in site.lanes {
+            let Some([from, to]) = ends.remove(lane.id) else {
+                continue;
+            };
+            let dead_end = format!("n{}", lane.id);
             write!(
+                roads,
+                r#"<edge id="{id}" from="{from}" to="{to}"><lane id="{id}_0" index="0" speed="8" length="{length:.3}" shape="{shape}"/></edge>"#,
+                id = lane.id,
+                from = from.unwrap_or(&dead_end),
+                to = to.unwrap_or(&dead_end),
+                length = length(&lane.shape),
+                shape = text(site.origin, &lane.shape),
+            )
+            .unwrap();
+            if from.is_none() || to.is_none() {
+                write!(
+                    roads,
+                    r#"<junction id="{dead_end}" type="dead_end" incLanes="" intLanes=""/>"#
+                )
+                .unwrap();
+            }
+        }
+    }
+    let sites: String = sites.iter().map(Site::xml).collect();
+    let xml = format!(
+        r#"<net version="0.27"><location netOffset="0,0" convBoundary="-200,-200,200,200"/>{roads}{sites}</net>"#
+    );
+    parse_sumo_network_xml(&xml).unwrap()
+}
+
+impl Site<'_> {
+    /// 路口、它的内部车道、信号和连接。
+    fn xml(&self) -> String {
+        let &Self {
+            id: junction,
+            origin,
+            lanes,
+            turns,
+            phases,
+        } = self;
+        let link = |index: usize| match phases.first() {
+            Some((_, state)) if state.as_bytes()[index] != b'.' => {
+                format!(r#" tl="{junction}" linkIndex="{index}""#)
+            }
+            _ => String::new(),
+        };
+        let by_id: BTreeMap<_, _> = lanes.iter().map(|lane| (lane.id, lane)).collect();
+        // 每条机动最后一段内部车道的标识，也是请求矩阵里的位置。
+        let last = |index: usize| match turns[index].waits {
+            Some(_) => format!(":{junction}_{}_0", turns.len() + index),
+            None => format!(":{junction}_{index}_0"),
+        };
+        let mut edges = String::new();
+        let mut links = String::new();
+        let mut nodes = String::new();
+        let mut requests = String::new();
+        for (index, turn) in turns.iter().enumerate() {
+            let start = *by_id[turn.from].shape.last().unwrap();
+            let end = by_id[turn.to].shape[0];
+            let middle = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0];
+            let mut internal = |edge: usize, shape: &[Point]| {
+                write!(
                 edges,
-                r#"<edge id=":J_{edge}" function="internal"><lane id=":J_{edge}_0" index="0" speed="8" length="{:.3}" shape="{}"/></edge>"#,
+                r#"<edge id=":{junction}_{edge}" function="internal"><lane id=":{junction}_{edge}_0" index="0" speed="8" length="{:.3}" shape="{}"/></edge>"#,
                 length(shape),
                 text(origin, shape),
             )
             .unwrap();
-        };
-        write!(
+            };
+            write!(
             links,
-            r#"<connection from="{}" to="{}" fromLane="0" toLane="0" via=":J_{index}_0"{}/>"#,
+            r#"<connection from="{}" to="{}" fromLane="0" toLane="0" via=":{junction}_{index}_0"{}/>"#,
             turn.from,
             turn.to,
             link(index)
         )
         .unwrap();
-        if let Some(waits) = turn.waits {
-            let next = turns.len() + index;
-            internal(index, &[start, middle]);
-            internal(next, &[middle, end]);
-            write!(
+            if let Some(waits) = turn.waits {
+                let next = turns.len() + index;
+                internal(index, &[start, middle]);
+                internal(next, &[middle, end]);
+                write!(
                 links,
-                r#"<connection from=":J_{index}" to="{to}" fromLane="0" toLane="0" via=":J_{next}_0"/><connection from=":J_{next}" to="{to}" fromLane="0" toLane="0"/>"#,
+                r#"<connection from=":{junction}_{index}" to="{to}" fromLane="0" toLane="0" via=":{junction}_{next}_0"/><connection from=":{junction}_{next}" to="{to}" fromLane="0" toLane="0"/>"#,
                 to = turn.to
             )
             .unwrap();
-            let approach: String = waits
-                .approaching
-                .iter()
-                .map(|&target| format!(" {}_0", turns[target].from))
-                .collect();
-            // 来车的首段内部车道同时列为须清空的车道。
-            let occupied: BTreeSet<_> = waits
-                .approaching
-                .iter()
-                .map(|target| format!(":J_{target}_0"))
-                .chain(waits.occupied.iter().map(|&target| last(target)))
-                .collect();
-            write!(
+                let approach: String = waits
+                    .approaching
+                    .iter()
+                    .map(|&target| format!(" {}_0", turns[target].from))
+                    .collect();
+                // 来车的首段内部车道同时列为须清空的车道。
+                let occupied: BTreeSet<_> = waits
+                    .approaching
+                    .iter()
+                    .map(|target| format!(":{junction}_{target}_0"))
+                    .chain(waits.occupied.iter().map(|&target| last(target)))
+                    .collect();
+                write!(
                 nodes,
-                r#"<junction id=":J_{next}_0" type="internal" incLanes=":J_{index}_0{approach}" intLanes="{}"/>"#,
+                r#"<junction id=":{junction}_{next}_0" type="internal" incLanes=":{junction}_{index}_0{approach}" intLanes="{}"/>"#,
                 occupied.into_iter().collect::<Vec<_>>().join(" ")
             )
             .unwrap();
-        } else {
-            internal(index, &[start, end]);
+            } else {
+                internal(index, &[start, end]);
+                write!(
+                    links,
+                    r#"<connection from=":{junction}_{index}" to="{}" fromLane="0" toLane="0"/>"#,
+                    turn.to
+                )
+                .unwrap();
+            }
+            let bits = |set: &dyn Fn(usize) -> bool| -> String {
+                (0..turns.len())
+                    .rev()
+                    .map(|other| if set(other) { '1' } else { '0' })
+                    .collect()
+            };
             write!(
-                links,
-                r#"<connection from=":J_{index}" to="{}" fromLane="0" toLane="0"/>"#,
-                turn.to
+                requests,
+                r#"<request index="{index}" response="{}" foes="{}" cont="{}"/>"#,
+                bits(&|other| turn.yields.contains(&other)),
+                bits(&|other| turn.yields.contains(&other) || turns[other].yields.contains(&index)),
+                u8::from(turn.waits.is_some())
             )
             .unwrap();
         }
-        let bits = |set: &dyn Fn(usize) -> bool| -> String {
-            (0..turns.len())
-                .rev()
-                .map(|other| if set(other) { '1' } else { '0' })
-                .collect()
+        let internals: Vec<_> = (0..turns.len()).map(last).collect();
+        // 轮廓包住全部进出车道靠路口的一端。
+        let edge = 1.0
+            + lanes
+                .iter()
+                .map(|lane| {
+                    let [x, y] = if lane.entry {
+                        *lane.shape.last().unwrap()
+                    } else {
+                        lane.shape[0]
+                    };
+                    x.abs().max(y.abs())
+                })
+                .fold(0.0, f64::max);
+        let (kind, program) = if phases.is_empty() {
+            ("priority", String::new())
+        } else {
+            let phases: String = phases
+                .iter()
+                .map(|(seconds, state)| {
+                    let state = state.replace('.', "r");
+                    format!(r#"<phase duration="{seconds}" state="{state}"/>"#)
+                })
+                .collect();
+            let program = format!(
+                r#"<tlLogic id="{junction}" type="static" programID="0" offset="0">{phases}</tlLogic>"#
+            );
+            ("traffic_light", program)
         };
-        write!(
-            requests,
-            r#"<request index="{index}" response="{}" foes="{}" cont="{}"/>"#,
-            bits(&|other| turn.yields.contains(&other)),
-            bits(&|other| turn.yields.contains(&other) || turns[other].yields.contains(&index)),
-            u8::from(turn.waits.is_some())
+        let outline = text(
+            origin,
+            &[[-edge, -edge], [edge, -edge], [edge, edge], [-edge, edge]],
+        );
+        format!(
+            r#"{edges}{program}{nodes}
+        <junction id="{junction}" type="{kind}" incLanes="" intLanes="{}" shape="{outline}">{requests}</junction>{links}"#,
+            internals.join(" ")
         )
-        .unwrap();
     }
-    let internals: Vec<_> = (0..turns.len()).map(last).collect();
-    // 轮廓包住全部进出车道靠路口的一端。
-    let edge = 1.0
-        + lanes
-            .iter()
-            .map(|lane| {
-                let [x, y] = if lane.entry {
-                    *lane.shape.last().unwrap()
-                } else {
-                    lane.shape[0]
-                };
-                x.abs().max(y.abs())
-            })
-            .fold(0.0, f64::max);
-    let (kind, program) = if phases.is_empty() {
-        ("priority", String::new())
-    } else {
-        let phases: String = phases
-            .iter()
-            .map(|(seconds, state)| {
-                let state = state.replace('.', "r");
-                format!(r#"<phase duration="{seconds}" state="{state}"/>"#)
-            })
-            .collect();
-        let program =
-            format!(r#"<tlLogic id="J" type="static" programID="0" offset="0">{phases}</tlLogic>"#);
-        ("traffic_light", program)
-    };
-    let outline = text(
-        origin,
-        &[[-edge, -edge], [edge, -edge], [edge, edge], [-edge, edge]],
-    );
-    let xml = format!(
-        r#"<net version="0.27"><location netOffset="0,0" convBoundary="-200,-200,200,200"/>{edges}{program}{nodes}
-        <junction id="J" type="{kind}" incLanes="" intLanes="{}" shape="{outline}">{requests}</junction>{links}</net>"#,
-        internals.join(" ")
-    );
-    parse_sumo_network_xml(&xml).unwrap()
 }
 
 fn standard(ids: &[&'static str], turns: &[Turn]) -> SumoNetwork {
@@ -377,12 +427,12 @@ fn rejection(network: &SumoNetwork) -> crate::Error {
 impl Converted {
     /// 来源机动的标识，按进出车道取。
     fn id(&self, from: &str, to: &str) -> &str {
-        let prefix = format!("sumo:J:{from}_0-to-{to}_0:");
+        let lanes = format!(":{from}_0-to-{to}_0:");
         self.splice
             .connectors
             .keys()
-            .find(|id| id.starts_with(&prefix))
-            .unwrap_or_else(|| panic!("no maneuver {prefix}"))
+            .find(|id| id.contains(&lanes))
+            .unwrap_or_else(|| panic!("no maneuver {lanes}"))
     }
 
     fn route(&self, from: &str, to: &str) -> Vec<LaneEdgeOrdinal> {
@@ -817,6 +867,70 @@ fn a_straight_gives_up_its_wider_radius_when_the_junction_would_not_convert() {
     let short = convert_entry(5.6);
     assert_eq!(short["turnTargets"], true, "{short}");
     assert!(short["minRadiusMm"].as_u64().unwrap() < 12_000, "{short}");
+}
+
+#[test]
+fn a_straight_gives_up_its_wider_radius_when_the_next_junction_would_not_convert() {
+    // 上游路口 J 的直行偏转 25°，驶出车道 `Mid` 只有 5.6 m，另一端是下游路口 K 的入口。直行多占
+    // `Mid` 以后，K 的停止线前停不下 5 m 的让行车辆；报错只指出 K 的机动，它自己不占用 `Mid`。
+    let (cos, sin) = (
+        libm::cos(25.0_f64.to_radians()),
+        libm::sin(25.0_f64.to_radians()),
+    );
+    let convert_middle = |metres: f64| {
+        let start = [-HALF * cos, -HALF * sin - LANE];
+        let upstream = [
+            Lane {
+                id: "Wi",
+                entry: true,
+                shape: vec![[start[0] - ARM * cos, start[1] - ARM * sin], start],
+            },
+            Lane {
+                id: "Mid",
+                entry: false,
+                shape: vec![[HALF, -LANE], [HALF + metres, -LANE]],
+            },
+        ];
+        let middle = Lane {
+            id: "Mid",
+            entry: true,
+            shape: vec![[-HALF - metres, -LANE], [-HALF, -LANE]],
+        };
+        let mut network = network_of(&[
+            Site {
+                id: "J",
+                origin: [0.0; 2],
+                lanes: &upstream,
+                turns: &[turn("Wi", "Mid", &[])],
+                phases: &[],
+            },
+            Site {
+                id: "K",
+                origin: [2.0 * HALF + metres, 0.0],
+                lanes: &[middle, lane("Eo"), lane("Ni"), lane("So")],
+                turns: &[turn("Mid", "Eo", &[1]), turn("Ni", "So", &[])],
+                phases: &[],
+            },
+        ]);
+        for lane in &mut network.lanes {
+            lane.speed = "20".parse().unwrap();
+        }
+        convert(&network).unwrap()
+    };
+    let long = convert_middle(ARM);
+    let record = long.record("Wi", "Mid");
+    assert_eq!(record.get("turnTargets"), None, "{record}");
+    assert!(
+        record["minRadiusMm"].as_u64().unwrap() >= 72_000,
+        "{record}"
+    );
+    let short = convert_middle(5.6);
+    for (from, to) in [("Wi", "Mid"), ("Mid", "Eo")] {
+        let record = short.record(from, to);
+        assert_eq!(record["turnTargets"], true, "{record}");
+    }
+    let record = short.record("Wi", "Mid");
+    assert!(record["minRadiusMm"].as_u64().unwrap() < 12_000, "{record}");
 }
 
 #[test]
