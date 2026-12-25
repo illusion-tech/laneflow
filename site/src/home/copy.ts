@@ -1,4 +1,6 @@
 /** 首页文案。两种语言共用同一个结构，缺一段时类型检查失败。 */
+import documents from './documents.json';
+
 export type Language = 'en' | 'zh';
 
 interface Link {
@@ -94,7 +96,8 @@ export interface HomeCopy {
 
 export const repository = 'https://github.com/illusion-tech/laneflow';
 
-const source = (path: string): string => `${repository}/blob/main/${path}`;
+const source = (document: keyof typeof documents): string =>
+  `${repository}/blob/main/${documents[document]}`;
 
 export const quickstart = `git clone ${repository}.git
 cd laneflow
@@ -190,7 +193,7 @@ const en: HomeCopy = {
       text: 'Optional. Turns committed traffic into positions and headings in space.',
     },
     host: { title: 'Your engine', text: 'Decides when to step, reads the result and draws it.' },
-    more: { text: 'Architecture (Chinese only)', href: source('docs/architecture.md') },
+    more: { text: 'Architecture (Chinese only)', href: source('architecture') },
   },
   status: {
     heading: ['Where it stands'],
@@ -215,7 +218,7 @@ const en: HomeCopy = {
     },
     more: {
       text: 'Current capabilities and limits (Chinese only)',
-      href: source('docs/reference/capabilities.md'),
+      href: source('capabilities'),
     },
   },
   start: {
@@ -224,10 +227,10 @@ const en: HomeCopy = {
     codeLabel: 'Commands to run the quickstart example',
     copy: 'Copy commands',
     links: [
-      { text: 'More Bevy examples (Chinese only)', href: source('crates/laneflow-bevy/README.md') },
+      { text: 'More Bevy examples (Chinese only)', href: source('bevyExamples') },
       {
         text: 'Integrate without a window (Chinese only)',
-        href: source('docs/guides/source-integration.md'),
+        href: source('sourceIntegration'),
       },
     ],
   },
@@ -324,7 +327,7 @@ const zh: HomeCopy = {
     world: { title: 'TrafficWorld', text: '保存车辆，每次推进一个固定步。' },
     spatial: { title: 'SpatialSession', text: '可选。把已提交的交通状态换算成空间中的位置与朝向。' },
     host: { title: '你的引擎', text: '决定何时推进，读取结果并画出来。' },
-    more: { text: '架构说明', href: source('docs/architecture.md') },
+    more: { text: '架构说明', href: source('architecture') },
   },
   status: {
     heading: ['目前的状态'],
@@ -347,7 +350,7 @@ const zh: HomeCopy = {
         '浏览器平台支持，上面的演示只是一个场景',
       ],
     },
-    more: { text: '当前能力与限制', href: source('docs/reference/capabilities.md') },
+    more: { text: '当前能力与限制', href: source('capabilities') },
   },
   start: {
     heading: ['从源码运行'],
@@ -355,8 +358,8 @@ const zh: HomeCopy = {
     codeLabel: '运行 quickstart 示例的命令',
     copy: '复制命令',
     links: [
-      { text: '更多 Bevy 示例', href: source('crates/laneflow-bevy/README.md') },
-      { text: '无窗口接入', href: source('docs/guides/source-integration.md') },
+      { text: '更多 Bevy 示例', href: source('bevyExamples') },
+      { text: '无窗口接入', href: source('sourceIntegration') },
     ],
   },
   footer: {

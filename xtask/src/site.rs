@@ -21,6 +21,8 @@ use crate::web_demo::{self, captured, run};
 const DIST: &str = "site/dist";
 const PROVENANCE: &str = "target/site/provenance.json";
 const REGISTRY: &str = "xtask/data/site.toml";
+/// 首页链接到的仓库文件。
+const DOCUMENTS: &str = "site/src/home/documents.json";
 const NOTICES: &str = "third-party-notices.txt";
 const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
 /// 首页静态图的单张上限（docs/design/website.md §5.5）。
@@ -81,6 +83,23 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
         components.len()
     );
     Ok(())
+}
+
+/// 首页链接到的仓库文件都存在。只改文档时不执行 `check-site`，因此由 `check-docs` 调用。
+pub(crate) fn check_documents(root: &Path) -> Result<(), String> {
+    let documents: BTreeMap<String, String> = parse_json(&root.join(DOCUMENTS))?;
+    let missing: Vec<_> = documents
+        .into_values()
+        .filter(|path| !root.join(path).is_file())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "首页链接的文件不存在，须同时更新 `{DOCUMENTS}`: {}",
+            missing.join("、")
+        ))
+    }
 }
 
 fn npm(site: &Path, args: &[&str]) -> Result<(), String> {

@@ -34,6 +34,12 @@ impl TestDirectory {
         ] {
             fs::write(path.join(format!("docs/reference/{file}.md")), format!("+++\nschema_version = 1\nid = \"{id}\"\nkind = \"reference\"\nstatus = \"active\"\nsummary = \"说明\"\nscope = \"测试\"\n+++\n# 阅读页\n\n<!-- generated-terminology:start -->\n\n<!-- generated-terminology:end -->\n")).unwrap();
         }
+        fs::create_dir_all(path.join("site/src/home")).unwrap();
+        fs::write(
+            path.join("site/src/home/documents.json"),
+            "{ \"page\": \"docs/page.md\" }\n",
+        )
+        .unwrap();
         let repo = Self(path);
         let generated = repo.xtask(&["generate-glossary"]);
         assert!(
@@ -87,6 +93,22 @@ fn check_docs_exits_zero_when_the_fixture_is_clean() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("errors=0"), "{stdout}");
+}
+
+/// 只改文档时不构建网站，移动首页链接到的文件须在这里失败。
+#[test]
+fn check_docs_reports_documents_missing_from_the_homepage() {
+    let repo = TestDirectory::new();
+    fs::write(
+        repo.0.join("site/src/home/documents.json"),
+        r#"{ "page": "docs/page.md", "moved": "docs/moved.md" }"#,
+    )
+    .expect("fixture");
+    let output = repo.xtask(&["check-docs"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("docs/moved.md"), "{stderr}");
+    assert!(!stderr.contains("docs/page.md"), "{stderr}");
 }
 
 #[test]

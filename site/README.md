@@ -49,6 +49,7 @@ cargo run --locked -p xtask -- check-site
 | `build/`      | 构建时记录每个输出文件的来源，并删除没有页面用到的文件             |
 
 - 页面用到的素材与脚本须经构建工具引用。放进 `public/` 的文件没有来源记录，核对会失败。
+- 首页链接到的仓库文件登记在 `src/home/documents.json` 中。移动这些文件时须同时更新，`check-docs` 会核对。
 - 从 npm 包引入会打包进页面的代码时，在 `xtask/data/site.toml` 中登记核对记录。
 - 品牌标记直接引用 `assets/brand/`，不复制。
 
