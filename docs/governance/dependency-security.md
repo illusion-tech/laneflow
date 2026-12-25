@@ -7,7 +7,7 @@ revised_date = "2026-12-25"
 summary = "规定许可证、依赖安全与漏洞治理。"
 scope = "LaneFlow 公开仓库的源代码许可、Rust/Cargo 依赖与网站 npm 依赖的许可证、漏洞、来源与持续更新治理"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1734", "https://github.com/illusion-tech/laneflow/issues/1847"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1734", "https://github.com/illusion-tech/laneflow/issues/1847", "https://github.com/illusion-tech/laneflow/issues/1873"]
 +++
 
 # 许可证与依赖安全基线
@@ -171,6 +171,14 @@ LaneFlow 固定 sccache `0.19.0` 作为 CI 编译缓存（内容寻址编译缓�
 - `RUSTC_WRAPPER` 只在 `Rust checks`、`Evidence fixture tests`、`Placement fixture tests`、`Urban harness tests` 四个 job 启用；`Wire toolchain audit` 不启用。wire 审计的 hermetic 子编译经 `HERMETIC_SCRUB_ENV_EXACT` 剔除包装器环境，`SCCACHE_*` 配置对审计编译惰性；审计器引导构建不经缓存路径，检查信任面不扩大。
 - 后端为 GitHub Actions 缓存（`SCCACHE_GHA_*`，键前缀 `sccache-v1-`）：写只在 `main` push，PR 与 `merge_group` 只读；失败语义为默认失败关闭，不设置 `SCCACHE_IGNORE_SERVER_IO_ERROR`。缓存内容无签名的残余风险按 #1071 评估记录 §4 的缓解清单处置（编译器身份入键、命中率统计进日志、`SCCACHE_GHA_VERSION` 换代清场、配额纳入运维观察）。
 - sccache 以 Apache-2.0 发布，落在本文允许列表内；作为 workspace 外二进制工具，不新增 crate 依赖面，RustSec / cargo-deny 审计归属不变。
+
+### 5.4 wasm-bindgen CLI
+
+`Web demo checks` 使用 wasm-bindgen CLI `0.2.130`，由它为首页演示生成浏览器接口并在浏览器中执行测试（#1873）。CI 直接下载官方 `x86_64-unknown-linux-musl` release asset，并在解压执行前校验仓库固定的 SHA-256（`9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f`，与同一发布的 `.sha256sum` 文件核对）；不使用 npm 包或安装脚本。
+
+- CLI 版本必须与 `Cargo.lock` 中的 `wasm-bindgen` 相同，`xtask` 在构建前核对。升级该 crate 的 PR（包括 Dependabot PR）须在同一 PR 内更新 `ci.yml` 与本节的版本和 SHA-256，否则 `Web demo checks` 失败。
+- 它生成的 `.js` 与 `.d.ts` 是构建产物，不入库；其中的运行时代码随首页分发，许可证为 MIT OR Apache-2.0，落在第 4 节的允许列表内。
+- 浏览器测试使用 runner 镜像自带的 Chrome 与 ChromeDriver，不另行下载。
 
 ## 6. 例外治理
 

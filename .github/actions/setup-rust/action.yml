@@ -6,6 +6,10 @@ inputs:
     description: 额外安装的 rustup 组件，以空格分隔（如 `rustfmt clippy`）。
     required: false
     default: ""
+  targets:
+    description: 额外安装的编译目标，以空格分隔（如 `wasm32-unknown-unknown`）。
+    required: false
+    default: ""
 
 outputs:
   toolchain:
@@ -39,6 +43,7 @@ runs:
       env:
         CHANNEL: ${{ steps.pin.outputs.toolchain }}
         COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
       run: |
         set -euo pipefail
 
@@ -46,7 +51,12 @@ runs:
         for component in $COMPONENTS; do
           component_args+=(--component "$component")
         done
-        rustup toolchain install "$CHANNEL" --profile minimal "${component_args[@]}"
+        target_args=()
+        for target in $TARGETS; do
+          target_args+=(--target "$target")
+        done
+        rustup toolchain install "$CHANNEL" --profile minimal \
+          "${component_args[@]}" "${target_args[@]}"
 
     # job 级 RUSTUP_TOOLCHAIN 让仓库外目录的 cargo 调用也落到钉住的工具链：Wire 审计
     # 在仓库外引导构建 xtask，hermetic 子进程不在仓库目录内，二者都读不到

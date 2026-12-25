@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-23"
+revised_date = "2026-12-25"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -331,7 +331,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   `xtask/data/ci-extra-inputs.toml` 的 `independent_workflows` 一致，两边由
   xtask 的测试核对（#1802）。
 - `Rust checks` 核对前置检查和并行的四个默认测试 job、
-  `Rust lint checks`、`Rust feature checks` 与 `Format derived check`。
+  `Rust lint checks`、`Rust feature checks`、`Format derived check` 与
+  `Web demo checks`。
   默认测试按组拆在 `Rust default tests (runtime)`、`Rust default tests (converter)`、
   `Rust default tests (compiler)` 与 `Rust default tests (rest)` 四个 job 里并行
   执行，四组正好分完默认测试的包；分组表在 xtask 里，是唯一的出处（#1464）。
@@ -406,6 +407,13 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 - `Format derived check`：独立 job 执行 `xtask format-derived --check`（#1785）。
   触发条件与 `Wire toolchain audit` 相同，与它并行，不是 required check，
   由 `Rust checks` 核对它的结果。
+- `Web demo checks`：首页演示 crate 的 wasm32 clippy 与
+  `xtask check-web-demo`（#1873）。后者编译 `wasm32-unknown-unknown`、核对
+  压缩后的下载体积，并在 runner 自带的 Chrome 里推进 5 个种子各 6000 拍，
+  与同一提交的原生程序逐个比较摘要。PR 计划选中 `laneflow-web-demo` 时运行，
+  其余事件按 Rust 路径检测；不适用时以显式 skip 成功。它不是 required check，
+  由 `Rust checks` 核对它的结论与核对步骤的结果。它只对一个场景做回归检查，
+  不表示浏览器是受支持的平台。
 - `Evidence fixture tests` 与 `Rust checks` 的 workspace 步分别负责专项和其余测试
   （#1108）。在 PR 上，计划分别选择 urban-harness 与 urban-generator 两包的完整
   测试，以及 bevy 的 `corridor_traffic_smoke` 目标。`RUSTC_WRAPPER` 与 sccache
@@ -464,7 +472,7 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   （#1784），规则见 `../design/ci-affected-verification-plan.md` 第 6 节。
   计划在 Actions summary 记录逐文件归类、受影响包、任务与回退原因。`Rust checks`、
   Evidence、Placement 与 Urban 四个 required job 核对计划与实际工作步骤的结果，
-  workspace 默认测试还核对成功覆盖的包。计划计算失败时选中全部七项，
+  workspace 默认测试还核对成功覆盖的包。计划计算失败时选中全部八项，
   发布失败、任务漏跑或结果不符会使对应检查失败。其余任务继续做影子对照。
   部分执行时，只有候选 Cargo 构建图保留了所选包的默认目标及其传递配置才收窄构建。
   核对未通过时仍用完整工作区编译，由 nextest 执行所选包的测试。

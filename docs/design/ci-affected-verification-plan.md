@@ -8,7 +8,7 @@ decision_date = "2026-11-19"
 summary = "定义按变更影响生成 CI 验证计划的合同：影响模型、变更三态归类、可靠性规则、全量时机与过渡策略。"
 scope = "CI 各项检查的执行范围选择机制；不改变检查自身的验证语义与 required check 接口。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1464", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1784"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1464", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1784", "https://github.com/illusion-tech/laneflow/issues/1873"]
 related = ["governance-github-workflow", "governance-development-gates", "adr-0034", "design-website"]
 +++
 
@@ -65,13 +65,16 @@ Clippy、wire 审计、cargo-deny。
 | Evidence 的走廊 smoke  | bevy                                  | `corridor_traffic_smoke` 测试目标              |
 | Placement              | runtime、scenario、junction-generator | 三包在 `placement-fixtures` 下的 clippy 与测试 |
 | Urban 的 Adapter 测试  | urban-harness                         | `adapter` 配置的 harness 测试                  |
+| 首页演示               | web-demo                              | wasm32 的 clippy 与 `xtask check-web-demo`     |
 
-PR 的三个专项 job 按上表执行。Evidence 的两行可独立选中。
+PR 的三个专项 job 与 `Web demo checks` 按上表执行。Evidence 的两行可独立
+选中。首页演示的核对命令写在 xtask 里，注册表把它登记为演示 crate 的
+输入，修改命令时同样选中该行。
 
-对外网站另有两项任务（#1574）。`Web demo checks` 随 #1873 接入，在闭包
-包含 `laneflow-web-demo` 时选中。`Site checks` 随第一个引入 `site/` 的
-PR 接入，按注册表登记的站点输入选中。两者不是 required check，由
-`Rust checks` 按计划核对结果。全量回退选中已经接入的任务；尚未接入的
+`Web demo checks` 属于对外网站（#1574），不是 required check，由
+`Rust checks` 核对它的 job 结论与核对步骤的结果，应执行而被跳过同样失败。
+网站的另一项任务 `Site checks` 随第一个引入 `site/` 的 PR 接入，按注册表
+登记的站点输入选中，核对方式相同。全量回退选中已经接入的任务；尚未接入的
 任务不在计划中，也不要求结果。`site/**` 登记为只触发 `Site checks`，
 对 Rust 检查不适用，依据是没有 Rust 代码读取该目录。任务内容、输入
 清单与接入顺序见[对外网站][website]第 8 节。
@@ -261,7 +264,7 @@ Cargo 图之外的输入关系集中在一个机器可校验的注册表中，�
    选择器正确的证明。
 2. **PR 切换**。第一批接入 Evidence、Placement 与 Urban 的四项验证。
    第二批接入 `Rust checks` 的 workspace 默认测试及两项 `execution-evidence`
-   验证。全量或计算失败时，即使旧 Rust 路径门未命中，也执行全部七项。
+   验证。全量或计算失败时，即使旧 Rust 路径门未命中，也执行全部八项。
    计划发布失败会使消费计划的 required job 失败。其余步骤按原门执行。
    merge_group 对自己的快照生成影子计划，merge_group 与 main push 都按原门运行完整验证。
 3. **merge_group 切换**：队列对实际集成候选重算并执行受影响计划。退出

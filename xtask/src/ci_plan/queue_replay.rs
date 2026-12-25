@@ -112,6 +112,7 @@ const FEATURES: &str = "Rust feature checks";
 const EVIDENCE: &str = "Evidence fixture tests";
 const PLACEMENT: &str = "Placement fixture tests";
 const URBAN: &str = "Urban harness tests";
+const WEB_DEMO: &str = "Web demo checks";
 const WIRE: &str = "Wire toolchain audit";
 
 const REPLAY_TASKS: &[ReplayTask] = &[
@@ -188,6 +189,12 @@ const REPLAY_TASKS: &[ReplayTask] = &[
         name: "test-urban-adapter",
         jobs: &[URBAN],
         steps: &["Run urban Adapter harness tests"],
+        scope: Scope::ByPackage,
+    },
+    ReplayTask {
+        name: "web-demo",
+        jobs: &[WEB_DEMO],
+        steps: &["Check wasm32 lints", "Build and verify web demo"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
@@ -2272,6 +2279,23 @@ mod tests {
             (PLACEMENT, "success", &placement),
             (URBAN, "success", &urban),
             (
+                WEB_DEMO,
+                "success",
+                &[
+                    ("Set up job", "success"),
+                    ("Checkout", "skipped"),
+                    ("Set up Rust toolchain", "skipped"),
+                    ("Cache Rust dependencies", "skipped"),
+                    ("Check wasm32 lints", "skipped"),
+                    ("Build and verify web demo", "skipped"),
+                    (
+                        "Skip web demo checks when the demo is not affected",
+                        "success",
+                    ),
+                    ("Complete job", "success"),
+                ],
+            ),
+            (
                 WIRE,
                 "success",
                 &[
@@ -2295,7 +2319,7 @@ mod tests {
     /// 合并组运行 45953789580 的形状，按静态检查分到独立 job 之后的写法：lint job
     /// 的 Clippy、特性检查的执行证据 lint、placement 的 lint 与 Wire 审计失败，排在
     /// 它们后面的步骤都被带过。Clippy 出事不再带过默认检查，workspace 测试照常跑完；
-    /// 证据与 urban 两个 job 成功。步骤名与顺序取现行 ci.yml 的。
+    /// 证据、urban 与首页演示三个 job 成功。步骤名与顺序取现行 ci.yml 的。
     fn clippy_failure_run() -> Observed {
         const READY: &[(&str, &str)] = &[
             ("Set up job", "success"),
@@ -2387,6 +2411,23 @@ mod tests {
             (EVIDENCE, "success", &evidence),
             (PLACEMENT, "failure", &placement),
             (URBAN, "success", &urban),
+            (
+                WEB_DEMO,
+                "success",
+                &[
+                    ("Set up job", "success"),
+                    ("Checkout", "success"),
+                    ("Set up Rust toolchain", "success"),
+                    ("Cache Rust dependencies", "success"),
+                    ("Check wasm32 lints", "success"),
+                    ("Build and verify web demo", "success"),
+                    (
+                        "Skip web demo checks when the demo is not affected",
+                        "skipped",
+                    ),
+                    ("Complete job", "success"),
+                ],
+            ),
             (
                 WIRE,
                 "failure",
@@ -2574,7 +2615,7 @@ mod tests {
         let heavy = TEST_GROUPS
             .iter()
             .copied()
-            .chain([LINTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WIRE]);
+            .chain([LINTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WEB_DEMO, WIRE]);
         for job in heavy {
             let rest = beyond_path_detection(&job_condition(&ci, &job_block(&ci, job)));
             assert!(rest.is_empty(), "{job} 的条件还读了别的：{rest}");
@@ -3050,7 +3091,7 @@ mod tests {
 
         let text = render(&plan(false, selected), &members(), &observation);
         assert!(text.contains(&format!(
-            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 7（其中漏选 3）、现行漏跑 0、没跑完 0、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
+            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 8（其中漏选 3）、现行漏跑 0、没跑完 0、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
             TASKS.len()
         )));
         assert!(
@@ -3064,7 +3105,7 @@ mod tests {
         assert_eq!(
             replay_line(&plan(false, selected), Ok(&rows)),
             format!(
-                "queue-replay plan=affected tasks={} same=0 narrowed=0 unproven=1 narrowed_missed=0 skipped=7 current_skipped=0 unfinished=0 incomparable=5 evidenced={} missed=3 missed_tasks=\"clippy-execution-evidence|placement-fixtures|wire-audit\"",
+                "queue-replay plan=affected tasks={} same=0 narrowed=0 unproven=1 narrowed_missed=0 skipped=8 current_skipped=0 unfinished=0 incomparable=5 evidenced={} missed=3 missed_tasks=\"clippy-execution-evidence|placement-fixtures|wire-audit\"",
                 TASKS.len(),
                 TASKS.len() - 6
             )
@@ -3218,7 +3259,7 @@ mod tests {
         // summary：单列没跑完，不计入零漏选的有效样本，不报漏选。
         let text = render(&plan(true, &[]), &members(), &observation);
         assert!(text.contains(&format!(
-            "逐任务 {} 项：一致 5、收窄 0、覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 3、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
+            "逐任务 {} 项：一致 6、收窄 0、覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 3、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
             TASKS.len()
         )));
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
@@ -4242,7 +4283,7 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("1", "0", "12", "0"),
+            ("1", "0", "13", "0"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4345,7 +4386,7 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("13", "12", "0", "1", "12", "0"),
+            ("14", "13", "0", "1", "13", "0"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4366,11 +4407,11 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("13", "0", "12", "0"),
+            ("14", "0", "13", "0"),
             "{line}"
         );
         let text = render(&skip, &members(), &observation);
-        assert!(text.contains("候选跳过 13（其中漏选 0）、"), "{text}");
+        assert!(text.contains("候选跳过 14（其中漏选 0）、"), "{text}");
         assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
         assert!(!text.contains("⚠️"), "{text}");
         assert!(
@@ -4394,11 +4435,11 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("13", "12", "1"),
+            ("14", "13", "1"),
             "{line}"
         );
         let text = render(&skip, &members(), &observation);
-        assert!(text.contains("候选跳过 13（其中漏选 1）、"), "{text}");
+        assert!(text.contains("候选跳过 14（其中漏选 1）、"), "{text}");
         assert!(text.contains("⚠️ 漏选：test-default。"), "{text}");
         assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
     }
@@ -4546,12 +4587,12 @@ mod tests {
         let rows = replay(&skip, &members(), &observation, Attribution::Unknown);
         let line = replay_line(&skip, Ok(&rows));
         let counts = fields(&line);
-        assert_eq!(counts["skipped"], "13", "{line}");
-        assert_eq!(counts["evidenced"], "12", "{line}");
+        assert_eq!(counts["skipped"], "14", "{line}");
+        assert_eq!(counts["evidenced"], "13", "{line}");
         assert_eq!(counts["missed"], "1", "{line}");
         assert_eq!(counts["missed_tasks"], "test-default", "{line}");
         let text = render(&skip, &members(), &observation);
-        assert!(text.contains("候选跳过 13（其中漏选 1）、"), "{text}");
+        assert!(text.contains("候选跳过 14（其中漏选 1）、"), "{text}");
         assert!(text.contains("⚠️ 漏选：test-default。"), "{text}");
         assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
         assert!(
@@ -4582,7 +4623,7 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("13", "12", "1", "12", "0"),
+            ("14", "13", "1", "13", "0"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4614,7 +4655,7 @@ mod tests {
                 counts["incomparable"].as_str(),
                 counts["evidenced"].as_str()
             ),
-            ("1", "12"),
+            ("1", "13"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4743,7 +4784,7 @@ mod tests {
 
         // summary：单列覆盖未证实，不计入零漏选的有效样本，也不报漏选。
         let text = render(&plan(false, selected), &members(), &observation);
-        assert!(text.contains("收窄 0、覆盖未证实 1、候选跳过 12（其中漏选 0）"));
+        assert!(text.contains("收窄 0、覆盖未证实 1、候选跳过 13（其中漏选 0）"));
         assert!(text.contains(
             "覆盖未证实（候选收窄，现行全量执行失败、超时或取消，分不出失败在保留的还是省掉的包里）：test-default。"
         ));
@@ -5546,10 +5587,10 @@ mod tests {
         );
         let broken = fields(&broken_line);
         assert_eq!(broken["tasks"], tasks.to_string());
-        assert_eq!(broken["same"], "5");
+        assert_eq!(broken["same"], "6");
         assert_eq!(broken["unfinished"], "3");
         assert_eq!(broken["incomparable"], "5");
-        assert_eq!(broken["evidenced"], "5");
+        assert_eq!(broken["evidenced"], "6");
         assert_eq!(broken["missed"], "0");
         assert_eq!(broken["skipped"], "0");
 

@@ -869,6 +869,11 @@ const TASKS: &[TaskDef] = &[
         note: "Urban harness 受影响时运行其 adapter 配置测试",
     },
     TaskDef {
+        name: "web-demo",
+        packages: TaskPackages::when_affected(&["laneflow-web-demo"]),
+        note: "首页演示受影响时编译 wasm32、在浏览器中核对 5 个种子的摘要并核对体积（#1873）",
+    },
+    TaskDef {
         name: "wire-audit",
         packages: TaskPackages::Affected,
         note: "wire 审计与运行时架构检查扫描整个 workspace",
@@ -3614,14 +3619,14 @@ mod tests {
             ))
         };
         let fabricated = |_: &Plan, _: &BTreeSet<String>| queue_replay::ReplayReport {
-            line: "queue-replay plan=affected tasks=13".to_owned(),
+            line: "queue-replay plan=affected tasks=14".to_owned(),
             markdown: "REPLAY-MARKDOWN".to_owned(),
         };
         let group = shadow_output("merge_group", built(), fabricated);
-        assert_eq!(group.log, ["queue-replay plan=affected tasks=13"]);
+        assert_eq!(group.log, ["queue-replay plan=affected tasks=14"]);
         assert_eq!(
             shadow_log_text(&group.log),
-            "queue-replay plan=affected tasks=13\n"
+            "queue-replay plan=affected tasks=14\n"
         );
         assert!(group.markdown.contains("影子验证计划（#1464"));
         assert!(group.markdown.contains("模式："));
