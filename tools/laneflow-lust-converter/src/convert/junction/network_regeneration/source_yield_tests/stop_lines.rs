@@ -32,6 +32,13 @@ const FROM_SI: [Turn; 3] = [
     turn("Bi", "Bo", &[]),
 ];
 
+/// 同 [`FROM_SI`]，但来源让左转在路口内等候。
+const WAITING_FROM_SI: [Turn; 3] = [
+    waiting("Si", "Wo", &[2], &[]),
+    turn("Si", "No", &[2]),
+    turn("Bi", "Bo", &[]),
+];
+
 /// `Si` 上只有一条直行机动，横穿的一方让它先行。
 fn priority_network(setback: f64, keep: f64) -> SumoNetwork {
     let mut lanes = crossing_before_the_stop_line(setback, keep);
@@ -174,12 +181,94 @@ fn a_move_that_leads_to_another_rejection_reports_the_first_one() {
 }
 
 #[test]
+fn a_maneuver_without_room_for_an_interior_gate_waits_at_the_stop_line() {
+    // 接触在停止线之前，或在它之后不到最短弦长处，路口内都没有可设门的位置。
+    for (needed, setback) in [(0.4, Some(400..=420)), (-0.05, None)] {
+        let network = network(
+            &crossing_before_the_stop_line(needed, ARM),
+            &WAITING_FROM_SI,
+        );
+        let converted = convert(&network).unwrap_or_else(|error| panic!("{needed}: {error}"));
+        let moved = setback_mm(&converted, "Si", "Wo");
+        match setback {
+            Some(range) => assert!(range.contains(&moved.unwrap()), "{moved:?}"),
+            None => assert_eq!(moved, None),
+        }
+        assert_eq!(setback_mm(&converted, "Si", "No"), moved);
+        // 冲突关系绑定到停止线处的门，连接不切开。
+        for index in [0, 1] {
+            assert_eq!(
+                converted.gates(&WAITING_FROM_SI, index),
+                Gates {
+                    declared: vec![0],
+                    zones: zones(&[("Bi-Bo", 0, true)])
+                }
+            );
+        }
+        // 报告给出改变等候位置的机动，来源等候点在内部车道中点。
+        let record = converted.record("Si", "Wo");
+        assert!(record.get("interiorGate").is_none(), "{record}");
+        assert_eq!(record["connectors"].as_array().unwrap().len(), 1);
+        let stop = -HALF + 0.5 - VEHICLE.width_m / 2.0 + needed;
+        let source_mm = length(&[[LANE, stop], [-HALF, LANE]]) * 500.0;
+        let reported = record["stopLineWait"]["sourceWaitingPointMm"].as_f64();
+        assert!((reported.unwrap() - source_mm).abs() <= 2.0, "{record}");
+        assert!(converted.record("Si", "No").get("stopLineWait").is_none());
+    }
+
+    // 接触再晚一些，照常在路口内等候。
+    let network = network(&crossing_before_the_stop_line(-0.5, ARM), &WAITING_FROM_SI);
+    let converted = convert(&network).unwrap();
+    assert_eq!(
+        converted.gates(&WAITING_FROM_SI, 0),
+        Gates {
+            declared: vec![0, 1],
+            zones: zones(&[("Bi-Bo", 1, true)])
+        }
+    );
+    let record = converted.record("Si", "Wo");
+    assert!(record.get("interiorGate").is_some(), "{record}");
+    assert!(record.get("stopLineWait").is_none(), "{record}");
+}
+
+#[test]
+fn waiting_at_the_stop_line_does_not_extend_how_far_it_may_move() {
+    let lanes = crossing_before_the_stop_line(3.1, ARM);
+    let error = rejection(&network(&lanes, &WAITING_FROM_SI));
+    assert_eq!(
+        fault(&error),
+        Some(CheckFault::PassageReachesGate),
+        "{error}"
+    );
+    assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
+}
+
+#[test]
+fn a_signalled_junction_without_room_for_an_interior_gate_is_rejected() {
+    // 等候的机动自己不受控制、只有横穿的一方受控制时也一样。
+    for phases in [[(30, "ggr"), (30, "rrG")], [(30, "..G"), (30, "..r")]] {
+        for needed in [0.4, -0.05] {
+            let lanes = crossing_before_the_stop_line(needed, ARM);
+            let error = rejection(&signalled_network(&lanes, &WAITING_FROM_SI, &phases));
+            assert_eq!(error.rejection().0, RejectionCode::InteriorGate, "{error}");
+            assert_eq!(error.rejection().1.len(), 2);
+        }
+    }
+}
+
+#[test]
 fn a_vehicle_waits_at_the_moved_stop_line_while_the_others_pass_in_front_of_it() {
+    for turns in [&FROM_SI, &WAITING_FROM_SI] {
+        assert_waits_at_the_moved_stop_line(turns);
+    }
+}
+
+fn assert_waits_at_the_moved_stop_line(turns: &[Turn; 3]) {
     let lanes = crossing_before_the_stop_line(1.9, ARM);
-    let converted = convert(&network(&lanes, &FROM_SI)).unwrap();
+    let converted = convert(&network(&lanes, turns)).unwrap();
     let moved = setback_mm(&converted, "Si", "Wo").unwrap() as u32;
     let stop = STOP_MM - moved;
-    let routes = FROM_SI.map(|turn| converted.route(turn.from, turn.to));
+    let routes = (turns.each_ref()).map(|turn| converted.route(turn.from, turn.to));
     let car = |route: usize, front_mm| Start {
         route: &routes[route],
         front_mm,

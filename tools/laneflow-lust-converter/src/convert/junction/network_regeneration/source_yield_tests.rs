@@ -788,27 +788,6 @@ fn places_that_cannot_hold_a_vehicle_are_rejected_with_stable_codes() {
 }
 
 #[test]
-fn an_interior_gate_must_lie_before_the_first_possible_contact() {
-    // 被让的直行紧贴入口停止线驶过。在路口内等候的机动不靠移动停止线取得门的位置。
-    let mut lanes = vec![lane("Si"), lane("Wo")];
-    let y = -HALF + 0.5;
-    lanes.push(Lane {
-        id: "Bi",
-        entry: true,
-        shape: vec![[-HALF - ARM, y], [-HALF, y]],
-    });
-    lanes.push(Lane {
-        id: "Bo",
-        entry: false,
-        shape: vec![[HALF, y], [HALF + ARM, y]],
-    });
-    let turns = [waiting("Si", "Wo", &[1], &[]), turn("Bi", "Bo", &[])];
-    let error = rejection(&network(&lanes, &turns));
-    assert_eq!(error.rejection().0, RejectionCode::InteriorGate, "{error}");
-    assert_eq!(error.rejection().1.len(), 2);
-}
-
-#[test]
 fn positions_before_the_sweep_begins_are_not_taken_as_clear() {
     // 车辆后轴到车头 3.9 m。入口车道更短时，车头在停止线附近的位置没有扫掠过。
     let entry = |keep: f64| {
