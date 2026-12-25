@@ -23,6 +23,10 @@ on:
 permissions:
   contents: read
 
+# 构建 job 执行另一个提交的代码与 npm 包，而工作流运行在 main 上。禁止读写缓存，它们就不能改动
+# main 的缓存，发布也不受缓存内容影响。
+cache-mode: none
+
 jobs:
   # 核对命令由 main 编译，后面的 job 都用这一份：发布较早的提交时也按现行规则核对。
   plan:
@@ -52,7 +56,6 @@ jobs:
       - name: Set up Rust toolchain
         uses: ./.github/actions/setup-rust
 
-      # 发布不使用依赖缓存，也就不受缓存内容影响。
       - name: Build release tool
         id: tool
         shell: bash
