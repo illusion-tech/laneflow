@@ -72,14 +72,14 @@ export class DigestCheck {
     let simulation: Simulation | undefined;
     try {
       simulation = await Simulation.create(native.vehicles, seed);
+      if (generation !== this.#generation) return;
       const plot = new Plot(this.#canvas, simulation.scene, (native.ticks * simulation.tickMs) / 1_000);
       this.#plot = plot;
       for (let tick = 0; tick < native.ticks; tick += SAMPLE_TICKS) {
         if (tick % TICKS_PER_FRAME === 0) {
           this.#browser.textContent = shorten(simulation.digest());
           if (!prefersStill.matches) plot.draw();
-          await this.#nextVisibleFrame();
-          if (generation !== this.#generation) return;
+          if (!(await this.#nextVisibleFrame(generation))) return;
         }
         simulation.advance(SAMPLE_TICKS);
         const frame = simulation.frame();
@@ -99,14 +99,19 @@ export class DigestCheck {
     }
   }
 
-  /** 图表移出屏幕后停在这里，直到重新可见。 */
-  async #nextVisibleFrame(): Promise<void> {
-    if (!this.#visible) {
-      await new Promise<void>((resolve) => {
-        this.#resume = resolve;
-      });
+  /** 等到访客能看到图表的下一帧。期间开始了另一次运行时返回假。 */
+  async #nextVisibleFrame(generation: number): Promise<boolean> {
+    while (generation === this.#generation) {
+      if (this.#visible) {
+        await nextFrame();
+        if (this.#visible) break;
+      } else {
+        await new Promise<void>((resolve) => {
+          this.#resume = resolve;
+        });
+      }
     }
-    await nextFrame();
+    return generation === this.#generation;
   }
 
   #wake(): void {

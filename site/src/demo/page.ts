@@ -37,12 +37,22 @@ export function pressed(group: HTMLElement): number {
   return Number(element(group, '[aria-pressed="true"]', HTMLButtonElement).dataset['value']);
 }
 
-/** 元素进出视口时通知。 */
+/** 访客能否看到元素：元素在视口内，且标签页没有隐藏。改变时通知，第一次在开始观察后。 */
 export function onVisibility(target: Element, change: (visible: boolean) => void): void {
+  let inViewport = false;
+  let visible: boolean | undefined;
+  const update = (): void => {
+    const now = inViewport && !document.hidden;
+    if (now === visible) return;
+    visible = now;
+    change(now);
+  };
   new IntersectionObserver(
     (entries) => {
-      for (const entry of entries) change(entry.isIntersecting);
+      inViewport = entries.at(-1)?.isIntersecting ?? inViewport;
+      update();
     },
     { threshold: 0.1 },
   ).observe(target);
+  document.addEventListener('visibilitychange', update);
 }
