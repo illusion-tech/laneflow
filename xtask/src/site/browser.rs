@@ -1,5 +1,5 @@
-//! 在无界面 Chrome 中打开构建出的首页与上手页，确认演示、哈希核对与复制按钮在页面自己的安全策略
-//! 下运行。
+//! 在无界面 Chrome 中打开构建出的页面，确认演示、哈希核对、复制按钮、语言切换与 404 页面在页面自己的
+//! 安全策略下可用。
 
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -16,6 +16,12 @@ use serde_json::{Value, json};
 const PAGES: [&str; 2] = ["/#same", "/zh/#same"];
 /// 没有演示的页面，脚本只负责显示复制按钮。
 const GUIDES: [&str; 2] = ["/get-started/", "/zh/get-started/"];
+/// 不存在的地址。
+const MISSING: &str = "/missing/";
+/// 切换语言的链接，以及从 `PAGES` 的两个首页依次到达的地址。
+const LANGUAGE: &str = "nav a[hreflang]";
+const TRANSLATED: [&str; 2] = ["/zh/", "/"];
+const NOT_FOUND: &str = "main.missing";
 const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
@@ -73,7 +79,8 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
             GUIDES
                 .iter()
                 .try_for_each(|page| check_guide(&browser, port, page))
-        });
+        })
+        .and_then(|()| check_navigation(&browser, port));
     // 关闭会话才会结束浏览器进程。
     let closed = browser.command("DELETE", "", &json!({}));
     result.and(closed.map(|_| ()))
@@ -132,6 +139,36 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
         ));
     }
     println!("`{page}`：复制按钮已显示，没有脚本错误");
+    Ok(())
+}
+
+/// 两个首页可以互相切换；不存在的地址显示 404 页面。
+fn check_navigation(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    let origin = format!("http://127.0.0.1:{port}");
+    for (page, translated) in PAGES.iter().zip(TRANSLATED) {
+        let url = format!("{origin}{page}");
+        browser.command("POST", "/url", &json!({ "url": url }))?;
+        let link = browser.find(LANGUAGE)?;
+        browser.click(&link)?;
+        let reached = browser.command("GET", "/url", &json!({}))?;
+        if reached != format!("{origin}{translated}") {
+            return Err(format!(
+                "从 `{page}` 切换语言应到达 `{translated}`，实际为 {reached}"
+            ));
+        }
+    }
+    let errors = browser.errors()?;
+    let url = format!("{origin}{MISSING}");
+    browser.command("POST", "/url", &json!({ "url": url }))?;
+    browser.find(NOT_FOUND)?;
+    // 浏览器把 404 应答本身也记为一条错误。
+    let refused = browser.errors()?;
+    if !errors.is_empty() || refused.lines().count() != 1 || !refused.contains("404") {
+        return Err(format!(
+            "语言切换或 404 页面有错误，或应答不是 404:\n{errors}\n{refused}"
+        ));
+    }
+    println!("两种语言的首页可以互相切换，不存在的地址显示 404 页面");
     Ok(())
 }
 
@@ -304,8 +341,8 @@ impl Browser<'_> {
     }
 }
 
-/// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分。`gate` 被占用时，
-/// `.wasm` 的请求一直等待。
+/// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分，不存在的地址与
+/// GitHub Pages 一样返回 `404.html`。`gate` 被占用时，`.wasm` 的请求一直等待。
 fn serve(dist: PathBuf, gate: &Arc<Mutex<()>>) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
@@ -335,7 +372,10 @@ fn respond(mut stream: &TcpStream, dist: &Path, gate: &Mutex<()>) -> io::Result<
     }
     let (status, content) = match fs::read(&file) {
         Ok(content) => ("200 OK", content),
-        Err(_) => ("404 Not Found", Vec::new()),
+        Err(_) => {
+            file = dist.join("404.html");
+            ("404 Not Found", fs::read(&file)?)
+        }
     };
     // 浏览器只执行类型正确的脚本，流式编译也要求 `.wasm` 的类型正确。
     let kind = match file.extension().and_then(|extension| extension.to_str()) {

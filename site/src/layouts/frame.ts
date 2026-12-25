@@ -14,6 +14,8 @@ interface Frame {
   readonly nav: readonly Link[];
   readonly license: string;
   readonly links: readonly Link[];
+  /** 本页由哪个提交构建。 */
+  readonly built: (commit: string) => string;
 }
 
 export const frame: Readonly<Record<Language, Frame>> = {
@@ -35,6 +37,7 @@ export const frame: Readonly<Record<Language, Frame>> = {
       { text: 'Source code', href: repository },
       { text: 'Report an issue', href: `${repository}/issues` },
     ],
+    built: (commit) => `Built from ${commit}`,
   },
   zh: {
     lang: 'zh-CN',
@@ -54,5 +57,6 @@ export const frame: Readonly<Record<Language, Frame>> = {
       { text: '源代码', href: repository },
       { text: '反馈问题', href: `${repository}/issues` },
     ],
+    built: (commit) => `构建自 ${commit}`,
   },
 };

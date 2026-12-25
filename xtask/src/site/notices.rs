@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::Command;
 
 use html5gum::{Token, Tokenizer};
-use sha2::{Digest as _, Sha256};
 
+use super::identity::sha256;
 use super::sources::{NpmPackage, Registry, check_embedded};
 use super::{captured, license, unreadable};
 
@@ -128,10 +128,7 @@ pub(super) fn standard_library(root: &Path, registry: &Registry) -> Result<Vec<C
     let version = crate::toolchain_pinning::pinned_channel(root)?;
     let path = sysroot.join(STD_DOCUMENT);
     let document = fs::read(&path).map_err(|error| unreadable(&path, &error))?;
-    let digest: String = Sha256::digest(&document)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = sha256(&document);
     if let Some(problem) = check_embedded(registry, RUST_STD, &version, &digest) {
         return Err(problem);
     }

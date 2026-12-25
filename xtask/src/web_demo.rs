@@ -1,8 +1,8 @@
 //! 官网首页演示的浏览器构建与核对（docs/design/website.md §5）。
 //!
 //! `build-web-demo` 生成 `target/site/demo/`：`.wasm`、`wasm-bindgen` 生成的接口文件，以及
-//! 同一提交的原生程序给出的摘要。`check-web-demo` 在此之外启动无界面浏览器，装载这个目录里的
-//! 模块，经生成的接口重新推进核对负载，与原生摘要逐个种子比较。
+//! 同一提交的原生程序给出的摘要；它也写出页脚读取的站点身份。`check-web-demo` 生成演示后启动
+//! 无界面浏览器，装载这个目录里的模块，经生成的接口重新推进核对负载，与原生摘要逐个种子比较。
 
 use std::ffi::OsStr;
 use std::fs;
@@ -49,7 +49,8 @@ struct NativeRun {
 
 pub(crate) fn build(args: &[String]) -> Result<(), String> {
     let root = checked_root(args, "build-web-demo")?;
-    build_output(&root).map(|_| ())
+    build_output(&root)?;
+    crate::site::write_identity(&root)
 }
 
 pub(crate) fn check(args: &[String]) -> Result<(), String> {

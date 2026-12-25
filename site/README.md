@@ -13,7 +13,7 @@ LaneFlow 官网的源码，使用 Astro 与 Starlight，输出纯静态文件。
 
 ## 开发
 
-先在仓库根目录构建演示，页面从 `target/site/demo/` 读取它：
+先在仓库根目录构建演示，并写出页脚显示的源码提交。页面从 `target/site/` 读取它们：
 
 ```powershell
 cargo run --locked -p xtask -- build-web-demo
@@ -39,6 +39,14 @@ cargo run --locked -p xtask -- check-site
 
 之后在 `site/` 中执行 `npm run preview`，用本地静态服务器查看这份构建结果。直接打开 HTML 文件不能运行
 演示。
+
+`Site checks` 通过后，PR 的构建结果作为产物 `site` 保留 7 天。在 `site/` 中安装依赖，再删除旧的 `dist/`，
+下载并查看，`<运行>` 是该 PR 的 CI 运行 ID：
+
+```powershell
+gh run download <运行> --name site --dir dist
+npm run preview
+```
 
 ## 内容
 
