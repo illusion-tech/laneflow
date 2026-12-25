@@ -35,8 +35,6 @@ pub(super) struct Segment {
     pub(super) length_meters: f64,
     /// 本段所在边在分支中的位置。
     pub(super) edge_index: usize,
-    /// 本段是否为分支的最后一段。
-    pub(super) last: bool,
 }
 
 impl Segment {
@@ -146,8 +144,6 @@ pub(super) struct Candidate {
     /// 最近点里程，随 `t` 线性变化。
     nearest_origin: f64,
     nearest_slope: f64,
-    /// 最近点是否为本段终点。
-    at_segment_end: bool,
     active: bool,
 }
 
@@ -177,7 +173,6 @@ impl Candidate {
             distance_squared: Quadratic::default(),
             nearest_origin: 0.0,
             nearest_slope: 0.0,
-            at_segment_end: false,
             active: false,
         };
         (candidate, from.max(to))
@@ -202,7 +197,6 @@ impl Candidate {
         let along = leader.direction();
         let segment = &self.segment;
         let foot = self.foot_origin + middle * self.foot_slope;
-        self.at_segment_end = foot >= 1.0;
         if foot > 0.0 && foot < 1.0 {
             let direction = segment.direction();
             let span = segment.end_mm - segment.start_mm;
@@ -215,7 +209,7 @@ impl Candidate {
             self.nearest_origin = segment.start_mm + self.foot_origin * span;
             self.nearest_slope = self.foot_slope * span;
         } else {
-            let (vertex, mileage) = if self.at_segment_end {
+            let (vertex, mileage) = if foot >= 1.0 {
                 (segment.to, segment.end_mm)
             } else {
                 (segment.from, segment.start_mm)
@@ -237,8 +231,6 @@ pub(super) struct Piece {
     nearest_slope: f64,
     /// 最近点所在边在后车分支中的位置。
     pub(super) follower_edge: usize,
-    /// 最近点是否为后车分支当前的末端。
-    pub(super) at_follower_end: bool,
 }
 
 impl Piece {
@@ -249,9 +241,29 @@ impl Piece {
 
     /// 从片首到前车里程 `until_mm` 为止，前车里程与最近点里程之差的最大值。
     pub(super) fn maximum_advance(&self, leader: &Segment, until_mm: f64) -> f64 {
+        self.maximum_until(leader, until_mm, |leader_mm, nearest_mm| {
+            leader_mm - nearest_mm
+        })
+    }
+
+    /// 从片首到前车里程 `until_mm` 为止，最近点里程的最大值。
+    pub(super) fn maximum_nearest(&self, leader: &Segment, until_mm: f64) -> f64 {
+        self.maximum_until(leader, until_mm, |_, nearest_mm| nearest_mm)
+    }
+
+    /// 从片首到前车里程 `until_mm` 为止，`value` 的最大值。
+    ///
+    /// `value` 由前车里程与最近点里程求出，须是二者的线性式，最大值因此在两端取得。
+    fn maximum_until(
+        &self,
+        leader: &Segment,
+        until_mm: f64,
+        value: impl Fn(f64, f64) -> f64,
+    ) -> f64 {
         let (start_mm, end_mm) = self.mileages(leader);
-        let at_start = start_mm - (self.nearest_origin + self.start * self.nearest_slope);
-        let at_end = end_mm - (self.nearest_origin + self.end * self.nearest_slope);
+        let nearest = |t: f64| self.nearest_origin + t * self.nearest_slope;
+        let at_start = value(start_mm, nearest(self.start));
+        let at_end = value(end_mm, nearest(self.end));
         if until_mm >= end_mm || end_mm <= start_mm {
             return at_start.max(at_end);
         }
@@ -409,7 +421,6 @@ pub(super) fn for_each_piece<B>(
                 nearest_origin: nearest.nearest_origin,
                 nearest_slope: nearest.nearest_slope,
                 follower_edge: nearest.segment.edge_index,
-                at_follower_end: nearest.segment.last && nearest.at_segment_end,
             };
             if let ControlFlow::Break(value) = visit(&piece) {
                 return Ok(ControlFlow::Break(value));
@@ -493,7 +504,6 @@ mod tests {
                 end_mm: 1_000.0,
                 length_meters: 1.0,
                 edge_index: 0,
-                last: true,
             };
             let start = random() * 0.5;
             let piece = Piece {
@@ -503,7 +513,6 @@ mod tests {
                 nearest_origin: 0.0,
                 nearest_slope: 0.0,
                 follower_edge: 0,
-                at_follower_end: false,
             };
             let threshold = piece.distance_squared.at(piece.end).max(0.0).sqrt();
             let target = threshold * threshold;

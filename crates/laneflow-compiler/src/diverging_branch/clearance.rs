@@ -170,7 +170,7 @@ impl Comparison<'_, '_> {
                     ));
                 }
             }
-            for segment in self.road.segments(index, *edge, false) {
+            for segment in self.road.segments(index, *edge) {
                 end_mm = segment.end_mm;
                 // 求出距离要求后从中断的那一片继续，已处理的各片不重复计入。
                 let mut visited = 0_usize;
@@ -224,11 +224,10 @@ impl Comparison<'_, '_> {
     }
 
     fn follower_segments(&self) -> impl Iterator<Item = Segment> {
-        let count = self.follower.len();
         self.follower
             .iter()
             .enumerate()
-            .flat_map(move |(index, edge)| self.road.segments(index, *edge, index + 1 == count))
+            .flat_map(|(index, edge)| self.road.segments(index, *edge))
     }
 
     /// 处理前车线段上的一片，得出让开位置或需要更长的后车分支时停止。
@@ -288,16 +287,16 @@ impl Comparison<'_, '_> {
             }
         };
 
-        // 比较范围还须延伸到比前车里程再远一个判定间距处，最近点也不能停在它的末端。
+        // 比较范围须比前车里程和最近点里程都再远一个判定间距。后车沿弯道外侧驶来时，最近点里程
+        // 更大；只看前车里程，会漏掉紧接在最近点之后的路段。
         let until_mm = cleared.map_or(end_mm, |clearance| clearance.at_mm);
         let follower_end_mm = self
             .follower
             .last()
             .map_or(0, |last| last.start_mm + self.road.length_mm(last.edge))
             as f64;
-        if !self.follower_complete
-            && (piece.at_follower_end || follower_end_mm < until_mm + self.separation_mm)
-        {
+        let reached_mm = until_mm.max(piece.maximum_nearest(leader, until_mm));
+        if !self.follower_complete && follower_end_mm < reached_mm + self.separation_mm {
             return ControlFlow::Break(Stop::ExtendFollower);
         }
         if let Some(clearance) = cleared {
@@ -345,7 +344,7 @@ impl Comparison<'_, '_> {
             leader,
             self.road.rest_of_lane(leader_lane, leader.edge),
         ) {
-            for segment in self.road.segments(leader_index, edge, false) {
+            for segment in self.road.segments(leader_index, edge) {
                 if segment.end_mm <= from_mm {
                     continue;
                 }
@@ -355,7 +354,7 @@ impl Comparison<'_, '_> {
                     .chain(along_lane(self.road, follower, follower_rest));
                 let result = for_each_piece::<()>(
                     &segment,
-                    follower_edges.flat_map(|edge| self.road.segments(0, edge, false)),
+                    follower_edges.flat_map(|edge| self.road.segments(0, edge)),
                     candidates,
                     |piece| {
                         if piece.mileages(&segment).1 > from_mm {

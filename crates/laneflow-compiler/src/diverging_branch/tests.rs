@@ -1002,6 +1002,52 @@ fn loop_that_never_leaves_the_exit_is_rejected_however_it_is_cut() {
     }
 }
 
+/// 前车沿内侧半圆驶入直线；后车沿外侧弯道驶到分叉点，其中一条分支与前车的直线平行，相距 2 m。
+///
+/// 后车的里程比前车多出约 6 m。`joint` 给出时，在前车直线上的这个横坐标处插入一个共线点。
+pub(crate) fn outer_curve_with_fork(width: f64, joint: Option<f64>) -> Network {
+    let (mut inner, mut outer) = (Vec::new(), Vec::new());
+    for index in 0..=64 {
+        let ratio = f64::from(index) / 64.0;
+        let angle = core::f64::consts::PI * (1.0 - ratio);
+        let point = |radius: f64| [-radius * libm::sin(angle), radius * libm::cos(angle) - 24.0];
+        inner.push(point(24.0));
+        outer.push(point(24.0 + 2.0 * (4.0 * ratio).min(1.0)));
+    }
+    inner.extend(joint.map(|joint| [joint, 0.0]));
+    inner.push([64.0, 0.0]);
+    outer.extend([[10.0, 0.5], [12.0, 2.0]]);
+    let mut network = Network::new()
+        .edge("entry", &[[50.0, -48.0], inner[0]], &["inner", "outer"])
+        .edge("inner", &inner, &[])
+        .edge("outer", &outer, &["beside", "away"])
+        .edge("beside", &[[12.0, 2.0], [30.0, 2.0], [52.0, 17.0]], &[])
+        .edge("away", &[[12.0, 2.0], [52.0, 32.0]], &[]);
+    network.widths = vec![width];
+    network
+}
+
+#[test]
+fn comparison_range_covers_the_road_just_past_the_nearest_point() {
+    // 前车在 (13.5, 0) 的最近点恰为分叉点，相距 2.5 m；判定间距小一些时，已分开处的最近点略早于
+    // 分叉点。两种情形都须计入分叉点之后平行的一段。
+    for width in [2.1, 2.3, 2.49, 2.5, 2.51] {
+        let network = outer_curve_with_fork(width, None);
+        let [outer, beside, inner] = ["outer", "beside", "inner"].map(|key| {
+            let edge = network.edges.iter().find(|edge| edge.key == key).unwrap();
+            edge.points.as_slice()
+        });
+        let follower = [outer, &beside[1..]].concat();
+        let (clearance, advance) = sampled(&follower, inner, 0.0, width).unwrap();
+        for joint in [None, Some(13.4), Some(13.5), Some(13.6)] {
+            let rows = outer_curve_with_fork(width, joint).rows();
+            let row = find(&rows, &["outer", "beside"], &["inner"]);
+            assert!((f64::from(row.clearance_mm) / 1_000.0 - clearance).abs() <= 0.02);
+            assert!((f64::from(row.advance_mm) / 1_000.0 - advance).abs() <= 0.02);
+        }
+    }
+}
+
 #[test]
 fn comparison_stops_at_the_entry_of_a_maneuver_without_internal_edges() {
     // 后车分支在 `a` 末端进入路口；出口之后折返的路段不在比较范围内。机动有没有内部边，结果相同。
