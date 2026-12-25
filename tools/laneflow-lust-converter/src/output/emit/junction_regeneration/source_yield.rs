@@ -1,5 +1,5 @@
 //! 整网来源让行的编制：移除已证明不接触的让行，把始终由红灯隔开的让行改编为占用互斥，为在
-//! 路口内等候的机动选定内部机动门。
+//! 路口内等候的机动选定内部机动门。没有信号控制的路口里取不到内部机动门的，改在停止线等候。
 //!
 //! 接触在尚未切开的连接上求得。选定的门切开连接以后，通行段和移除的让行都从最终制品重新核验。
 
@@ -57,6 +57,8 @@ pub(super) struct SourceYieldPlan {
     pub pairs: Vec<ControlPair>,
     /// 各内部机动门在连接上的位置。
     pub gates: BTreeMap<String, GatePosition>,
+    /// 来源让它在路口内等候、因取不到内部机动门而改在停止线等候的机动。
+    pub stop_line_waits: BTreeSet<String>,
     pub removed: Vec<RemovedYield>,
     /// 先后由信号给出而改编为占用互斥的来源让行：让行的机动和它让的机动。
     pub signal_ordered: Vec<(String, String)>,
@@ -65,7 +67,8 @@ pub(super) struct SourceYieldPlan {
 /// 从连接尚未切开的制品求出全部冲突关系的接触，据此移除或改编让行，并选定内部机动门。
 ///
 /// # Errors
-/// 接触只出现在路口外、占用互斥的双方不接触、证明未完成，或连接内部没有可设门的位置时拒绝。
+/// 接触只出现在路口外、占用互斥的双方不接触、证明未完成，或受信号控制的路口里连接内部没有可设门的
+/// 位置时拒绝。
 pub(super) fn plan(
     artifacts: &TopologyArtifacts,
     cuts: &LaneCuts,
@@ -143,20 +146,29 @@ pub(super) fn plan(
         }
     }
 
-    // 在路口内等候的机动，全部冲突关系都绑定到内部机动门。没有剩余冲突关系的不设门。
+    let junction = |id: &str| requests.binding(id).map(|row| row.junction_id.as_str());
+    let signalled: BTreeSet<_> = (traffic.signals.maneuver_gates.iter())
+        .filter(|gate| gate.signal_control.group_id().is_some())
+        .filter_map(|gate| junction(&gate.maneuver_path_id))
+        .collect();
+    // 在路口内等候的机动，全部冲突关系都绑定到内部机动门。没有剩余冲突关系的不设门。取不到内部
+    // 机动门时，没有信号控制的路口里改在停止线等候，冲突关系仍绑定到入口门。
     for id in waiting {
         let Some((front_mm, other)) = earliest.get(&id) else {
             continue;
         };
-        let gate = interior_gate(&paths[id.as_str()], *front_mm).ok_or_else(|| {
-            ModelFault::InteriorGateUnavailable.at(
+        if let Some(gate) = interior_gate(&paths[id.as_str()], *front_mm) {
+            plan.gates.insert(id, gate);
+        } else if junction(&id).is_some_and(|junction| !signalled.contains(junction)) {
+            plan.stop_line_waits.insert(id);
+        } else {
+            return Err(ModelFault::InteriorGateUnavailable.at(
                 [&id, other],
                 format!(
                     "junction regeneration {id:?}: no gate position inside the connector precedes the first possible contact with {other:?} at {front_mm} mm"
                 ),
-            )
-        })?;
-        plan.gates.insert(id, gate);
+            ));
+        }
     }
     for (id, transition) in plan.pairs.iter_mut().flat_map(|pair| &mut pair.gates) {
         if plan.gates.contains_key(id) {

@@ -30,7 +30,7 @@ use crate::{
         },
         report::{
             ConnectionRecord, DesignCurveCheck, Excursion, InteriorGate, RegeneratedManeuver,
-            RemovedSourceYield, VehicleRecord, VehicleSweep,
+            RemovedSourceYield, StopLineWait, VehicleRecord, VehicleSweep,
         },
         source_shape::measure_regenerated,
     },
@@ -1366,6 +1366,7 @@ fn compile_regenerated(
     let mut signal_ordered = Vec::new();
     let mut yielding_greens = HashMap::new();
     let mut interior = BTreeSet::new();
+    let mut stop_line_waits = BTreeSet::new();
     if let RegenerationScope::FullNetwork { requests, .. } = &scope {
         let mut plan =
             source_yield::plan(&artifacts, &cuts, network.traffic, control_pairs, requests)?;
@@ -1381,6 +1382,7 @@ fn compile_regenerated(
         removed = plan.removed;
         signal_ordered = plan.signal_ordered;
         interior.extend(plan.gates.into_keys());
+        stop_line_waits = plan.stop_line_waits;
     }
     let mut exclusions = ProtectedPairs::default();
     // 运行时不安装有机动门而没有策略的制品，所以没有冲突关系的信号路口也要出具策略。
@@ -1455,6 +1457,7 @@ fn compile_regenerated(
     let mut connector_records =
         verify_published_connectors(&artifacts, traffic, &splice, &surfaces)?;
     let mut interior_gates = BTreeMap::new();
+    let mut entry_waits = BTreeMap::new();
     if let RegenerationScope::FullNetwork {
         traces,
         mut protected,
@@ -1502,6 +1505,12 @@ fn compile_regenerated(
             };
             interior_gates.insert(id, gate);
         }
+        for id in stop_line_waits {
+            let wait = StopLineWait {
+                source_waiting_point_mm: waiting_points.get(&id).copied(),
+            };
+            entry_waits.insert(id, wait);
+        }
     }
     let mut removed_yields = BTreeMap::<String, Vec<_>>::new();
     for row in removed {
@@ -1545,6 +1554,7 @@ fn compile_regenerated(
             }
             record.stop_line_setback_mm = stop_setbacks.get(&id).copied();
             record.interior_gate = interior_gates.remove(&id);
+            record.stop_line_wait = entry_waits.remove(&id);
             record.removed_source_yields = removed_yields.remove(&id).unwrap_or_default();
             record.signal_ordered_yields = signal_ordered_yields.remove(&id).unwrap_or_default();
             record.yielding_greens = yielding_greens.remove(&id).unwrap_or_default();
@@ -2857,6 +2867,7 @@ impl ReplacedManeuver {
             nominal_width_excursion: None,
             stop_line_setback_mm: None,
             interior_gate: None,
+            stop_line_wait: None,
             removed_source_yields: Vec::new(),
             signal_ordered_yields: Vec::new(),
             yielding_greens: Vec::new(),

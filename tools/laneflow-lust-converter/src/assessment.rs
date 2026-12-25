@@ -445,6 +445,9 @@ enum GroupResult {
         /// 入口车道的停止线为避开接触而后移的机动，和后移的距离。
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         stop_line_setbacks_mm: BTreeMap<String, u32>,
+        /// 来源让它在路口内等候、改在停止线等候的机动。
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        stop_line_waits: Vec<String>,
     },
     Rejected {
         code: RejectionCode,
@@ -801,7 +804,7 @@ fn assess_surveyed(
         lane_rows.push(read.lanes);
     }
     GroupAssessment {
-        format_version: "0.8",
+        format_version: "0.9",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -983,6 +986,10 @@ fn assess_group(
             published_maneuvers: artifacts.counts.maneuver_paths,
             stop_line_setbacks_mm: (artifacts.junction_regeneration.iter())
                 .filter_map(|(id, record)| Some((id.clone(), record.stop_line_setback_mm()?)))
+                .collect(),
+            stop_line_waits: (artifacts.junction_regeneration.iter())
+                .filter(|(_, record)| record.waits_at_stop_line())
+                .map(|(id, _)| id.clone())
                 .collect(),
         };
         Ok::<_, crate::Error>((converted, read))
@@ -1219,7 +1226,7 @@ mod tests {
             0
         );
         let report = serde_json::to_value(&selected).expect("report");
-        assert_eq!(report["formatVersion"], "0.8");
+        assert_eq!(report["formatVersion"], "0.9");
         assert_eq!(report["gapAcceptance"], "urban-conservative-v1");
         assert_eq!(
             report["maneuvers"]["gapAcceptance"],
@@ -2089,21 +2096,21 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_432, 9_874)
+            (1_455, 10_026)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 161),
+                (RejectionCode::ConflictPassage, 202),
                 (RejectionCode::LaneNotEmittable, 103),
-                (RejectionCode::InteriorGate, 75),
                 (RejectionCode::SourceRequestAsymmetric, 52),
                 (RejectionCode::ConnectionWeave, 49),
                 (RejectionCode::LaneChangeWindowChanged, 44),
                 (RejectionCode::ConnectionMissing, 26),
                 (RejectionCode::CompilerRejected, 11),
+                (RejectionCode::GateStorage, 10),
                 (RejectionCode::InteractionNewOverlap, 10),
-                (RejectionCode::GateStorage, 9),
+                (RejectionCode::InteriorGate, 10),
                 (RejectionCode::InteractionUnproven, 9),
                 (RejectionCode::ConnectionNearLane, 5),
                 (RejectionCode::SourceContinuation, 3),
@@ -2124,8 +2131,22 @@ mod tests {
                 GroupResult::Rejected { .. } => None,
             })
             .collect();
-        assert_eq!(setbacks.len(), 43);
+        assert_eq!(setbacks.len(), 65);
         assert!(setbacks.iter().all(|&&setback| setback <= MAX_SETBACK_MM));
+        // 因此才能转换的有 23 组。其中 `-29028` 的停止线后移以后，路口内有了可设门的位置，其余 22 组
+        // 各有一条机动改在停止线等候。
+        let waits: Vec<_> = report
+            .groups
+            .iter()
+            .filter_map(|group| match &group.result {
+                GroupResult::Converted {
+                    stop_line_waits, ..
+                } => Some(stop_line_waits.len()),
+                GroupResult::Rejected { .. } => None,
+            })
+            .filter(|&count| count > 0)
+            .collect();
+        assert_eq!(waits, [1; 22]);
         let findings = [
             (RejectionCode::SourceContinuation, 4),
             (RejectionCode::SourceRequestAsymmetric, 125),

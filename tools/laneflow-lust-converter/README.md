@@ -67,7 +67,8 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   来源组数和机动数。
 - `groups` 按来源组的确定顺序排列。每项有序号 `index`、来源路口、机动数和 `status`。`index`
   是全网里的序号，不随评估范围变化。转换成功的给出
-  发布的机动数，停止线为避开接触而后移的机动另在 `stopLineSetbacksMm` 里逐条给出后移的距离；
+  发布的机动数，停止线为避开接触而后移的机动另在 `stopLineSetbacksMm` 里逐条给出后移的距离，
+  来源让它在路口内等候、改在停止线等候的机动列在 `stopLineWaits`；
   被拒的给出 `code`、`subjects` 和完整报错文字；由编译器直接拒绝的，
   `diagnostics` 另给出编译器的诊断代码。
 - `code` 是拒绝类别的稳定名称，以 `LF-LUST-` 开头。没有登记类别的报错归入
@@ -91,8 +92,8 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   没有保护的记为 `LF-LUST-CONNECTION-UNPROTECTED`。
 - 来源让行的编制规则见[设计][lust-source-yield]，信号路口另见[信号路口的编制][lust-signal-yield]，
   不成立时有四个类别。`LF-LUST-INTERIOR-GATE`
-  表示在路口内等候的机动，在最早可能的接触之前既没有规范点，也不能在连接的首弦内插点，设不了
-  内部机动门。
+  表示受信号控制的路口里，在路口内等候的机动在最早可能的接触之前既没有规范点，也不能在连接的
+  首弦内插点，设不了内部机动门。没有信号控制的路口里，这样的机动改在停止线等候。
   `LF-LUST-GATE-STORAGE` 表示门前停不下最长的车型。`LF-LUST-CONFLICT-PASSAGE` 表示冲突通行段
   不成立，包括在门前就可能接触，而门前的停止线受来源信号控制，或后移 3 m 以内仍避不开；越过
   出口车道的第一个片段；从通行段结束处到出口车道末端停不下最长的车型；进出车道过短、扫掠没有
@@ -336,7 +337,8 @@ output_dir = "E:/data/laneflow-lust-out"
 `gap_acceptance` 只接受 `"urban-conservative-v1"`，即[路权策略][right-of-way-policy]第 7 节登记的
 同名参数。未选定时，含来源让行义务的可执行转换拒绝。选定后，转换报告的 `gapAcceptance` 给出
 参数的名称和版本；在路口内等候的机动，其重新生成的连接记录以 `interiorGate` 给出内部机动门和
-来源等候点各自到路口入口的距离；入口车道的停止线为避开接触而后移的机动，其记录以
+来源等候点各自到路口入口的距离；取不到内部机动门、改在停止线等候的机动，其记录带有
+`stopLineWait`，给出来源等候点到路口入口的距离；入口车道的停止线为避开接触而后移的机动，其记录以
 `stopLineSetbackMm` 给出后移的距离，规则见[设计][lust-source-yield]；经证明不接触而移除的让行列在
 `removedSourceYields`，`separatedOverMm` 是证明所覆盖的两侧全长。始终由红灯隔开、改编为占用互斥的让行列在
 `signalOrderedYields`。来源为保护绿、因所让的机动在这个相位仍可能驶入或通过而编为许可的相位列在

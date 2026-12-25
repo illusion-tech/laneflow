@@ -23,7 +23,7 @@ pub enum RejectionCode {
     SourceYieldWithoutPlan,
     /// 内部续行的进入、来车与占用证据前后不一致，或不能用机动门和冲突区表达。
     SourceContinuation,
-    /// 在路口内等候的机动，连接内部没有可设内部机动门的位置。
+    /// 受信号控制的路口里，在路口内等候的机动在连接内部没有可设内部机动门的位置。
     InteriorGate,
     /// 有机动没有取得满足几何资格的连接。
     ConnectionMissing,

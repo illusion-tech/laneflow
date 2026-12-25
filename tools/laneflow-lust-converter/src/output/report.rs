@@ -62,6 +62,9 @@ pub(crate) struct RegeneratedManeuver {
     /// 在路口内等候让行的机动所设的内部机动门。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) interior_gate: Option<InteriorGate>,
+    /// 来源让它在路口内等候，因取不到内部机动门而改在停止线等候。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) stop_line_wait: Option<StopLineWait>,
     /// 来源要求让行、经证明不接触而移除的关系。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) removed_source_yields: Vec<RemovedSourceYield>,
@@ -77,6 +80,10 @@ impl RegeneratedManeuver {
     pub(crate) fn stop_line_setback_mm(&self) -> Option<u32> {
         self.stop_line_setback_mm
     }
+
+    pub(crate) fn waits_at_stop_line(&self) -> bool {
+        self.stop_line_wait.is_some()
+    }
 }
 
 /// 一道内部机动门的位置。
@@ -85,6 +92,15 @@ impl RegeneratedManeuver {
 pub(crate) struct InteriorGate {
     /// 门到路口入口，即已发布的入口车道末端的距离。
     pub(super) distance_mm: u32,
+    /// 来源内部等候点到来源入口车道末端的距离。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_waiting_point_mm: Option<u32>,
+}
+
+/// 由路口内改到停止线的等候。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StopLineWait {
     /// 来源内部等候点到来源入口车道末端的距离。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) source_waiting_point_mm: Option<u32>,
