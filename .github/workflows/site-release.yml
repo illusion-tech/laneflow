@@ -1,0 +1,221 @@
+name: Site release
+run-name: ${{ inputs.rollback_to && format('Site rollback to record {0}', inputs.rollback_to) || 'Site release' }}
+
+# 把官网发布到 GitHub Pages，规则见 docs/design/website.md §9，操作步骤见
+# docs/guides/website-release.md。确定内容 → 构建并核对 → 审批 → 发布；PR 与合并队列不会触发。
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 要发布的提交（完整 ID，须已合入 main）。留空取 main 的最新提交；回退时留空。
+        type: string
+      rollback_to:
+        description: 回退到第几号发布记录。普通发布留空。
+        type: string
+      reason:
+        description: 回退的原因。普通发布留空。
+        type: string
+      rebuild:
+        description: 回退时重新构建，不使用当时的制品。
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # 核对命令由 main 编译，后面的 job 都用这一份：发布较早的提交时也按现行规则核对。
+  plan:
+    name: Plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      identity: ${{ steps.plan.outputs.identity }}
+      request: ${{ steps.plan.outputs.request }}
+      prebuilt: ${{ steps.plan.outputs.prebuilt }}
+      prebuilt_run: ${{ steps.plan.outputs.prebuilt_run }}
+      prebuilt_attempt: ${{ steps.plan.outputs.prebuilt_attempt }}
+      tool: ${{ steps.tool.outputs.name }}
+      tool_sha256: ${{ steps.tool.outputs.sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      # 发布不使用依赖缓存，也就不受缓存内容影响。
+      - name: Build release tool
+        id: tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p xtask
+          sha256="$(sha256sum target/debug/xtask | cut --delimiter=' ' --fields=1)"
+          printf 'name=release-tool-%s\nsha256=%s\n' "$GITHUB_RUN_ATTEMPT" "$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Plan release
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
+          REASON: ${{ inputs.reason }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: >-
+          target/debug/xtask release-site plan --commit "$COMMIT"
+          --rollback-to "$ROLLBACK_TO" --reason "$REASON" --rebuild "$REBUILD"
+
+      - name: Upload release tool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.tool.outputs.name }}
+          path: target/debug/xtask
+          if-no-files-found: error
+          retention-days: 30
+
+  # 只读权限。工作区是要发布的提交，工具链与依赖版本也取自它。
+  build:
+    name: Build and verify
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      digest: ${{ steps.site.outputs.digest }}
+      attempt: ${{ steps.site.outputs.attempt }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Set up wasm-bindgen
+        uses: ./.github/actions/setup-wasm-bindgen
+        with:
+          save-if: "false"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.node-version
+          package-manager-cache: false
+
+      - name: Download release tool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.tool }}
+          path: ${{ runner.temp }}/release-tool
+
+      - name: Download earlier site
+        if: needs.plan.outputs.prebuilt != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: github-pages-${{ needs.plan.outputs.prebuilt_attempt }}
+          path: ${{ runner.temp }}/earlier-site
+          run-id: ${{ needs.plan.outputs.prebuilt_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download earlier provenance
+        if: needs.plan.outputs.prebuilt != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-provenance-${{ needs.plan.outputs.prebuilt_attempt }}
+          path: target/site
+          run-id: ${{ needs.plan.outputs.prebuilt_run }}
+          github-token: ${{ github.token }}
+
+      # xtask 以编译时的路径为仓库根，两个 job 的工作区路径相同，因此它核对的是这里检出的提交。
+      - name: Build and verify site
+        id: site
+        shell: bash
+        env:
+          IDENTITY: ${{ needs.plan.outputs.identity }}
+          PREBUILT: ${{ needs.plan.outputs.prebuilt }}
+          TOOL_SHA256: ${{ needs.plan.outputs.tool_sha256 }}
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/release-tool/xtask"
+          printf '%s  %s\n' "$TOOL_SHA256" "$tool" | sha256sum --check --strict
+          chmod +x "$tool"
+          arguments=(--identity "$IDENTITY")
+          if [[ -n "$PREBUILT" ]]; then
+            mkdir -p site/dist
+            tar --extract --file "$RUNNER_TEMP/earlier-site/artifact.tar" --directory site/dist
+            arguments+=(--prebuilt "$PREBUILT")
+          fi
+          export CHROMEDRIVER="${CHROMEWEBDRIVER:?}/chromedriver"
+          "$tool" check-site "${arguments[@]}"
+          digest="$(sha256sum target/site/SHA256SUMS | cut --delimiter=' ' --fields=1)"
+          printf 'digest=%s\nattempt=%s\n' "$digest" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf -- '- 制品摘要：`%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload site
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          name: github-pages-${{ steps.site.outputs.attempt }}
+          path: site/dist
+          retention-days: 30
+
+      - name: Upload provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-provenance-${{ steps.site.outputs.attempt }}
+          path: target/site/provenance.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # 审批单独成为一个 job：它不占用发布的并发组，等待期间不影响其他请求。
+  approve:
+    name: Approve
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment:
+      name: site-release
+      # 这个环境中的部署就是发布记录，只由 site-publish.yml 写入。
+      deployment: false
+    outputs:
+      attempt: ${{ steps.approve.outputs.attempt }}
+    steps:
+      - name: Record approval
+        id: approve
+        shell: bash
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  # 并发组覆盖被调用工作流的全部 job：重读记录、写入“部署中”、部署与写入结果之间不会有其他发布。
+  publish:
+    name: Publish
+    needs: [plan, build, approve]
+    permissions:
+      actions: read
+      deployments: write
+      id-token: write
+      pages: write
+    concurrency:
+      group: site-publish
+      cancel-in-progress: false
+    uses: ./.github/workflows/site-publish.yml
+    with:
+      request: ${{ needs.plan.outputs.request }}
+      digest: ${{ needs.build.outputs.digest }}
+      build_attempt: ${{ needs.build.outputs.attempt }}
+      approval_attempt: ${{ needs.approve.outputs.attempt }}
+      tool: ${{ needs.plan.outputs.tool }}
+      tool_sha256: ${{ needs.plan.outputs.tool_sha256 }}

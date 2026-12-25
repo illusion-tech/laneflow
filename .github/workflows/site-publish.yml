@@ -1,0 +1,162 @@
+name: Site publish
+
+# 由 site-release.yml 在审批后调用，调用方的并发组使它串行执行（docs/design/website.md §9.6）。
+# 写发布记录与部署网站分属不同的 job，各自只有所需的权限；都不检出代码，也不安装依赖。
+on:
+  workflow_call:
+    inputs:
+      request:
+        description: 审批过的发布请求（JSON）。
+        required: true
+        type: string
+      digest:
+        description: 审批过的制品摘要。
+        required: true
+        type: string
+      build_attempt:
+        description: 制品由第几次运行构建。
+        required: true
+        type: string
+      approval_attempt:
+        description: 审批发生在第几次运行。
+        required: true
+        type: string
+      tool:
+        description: 装有 xtask 的产物名称。
+        required: true
+        type: string
+      tool_sha256:
+        description: xtask 的 SHA-256。
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  begin:
+    name: Record start
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      deployments: write
+    outputs:
+      record: ${{ steps.begin.outputs.record }}
+    steps:
+      - &download-tool
+        name: Download release tool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.tool }}
+          path: ${{ runner.temp }}/release-tool
+
+      # 构建 job 执行过 npm 包，因此使用前核对这份程序仍是计划 job 编译的那一份。
+      - &verify-tool
+        name: Verify release tool
+        shell: bash
+        env:
+          TOOL_SHA256: ${{ inputs.tool_sha256 }}
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/release-tool/xtask"
+          printf '%s  %s\n' "$TOOL_SHA256" "$tool" | sha256sum --check --strict
+          chmod +x "$tool"
+
+      - name: Record start
+        id: begin
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ inputs.request }}
+          DIGEST: ${{ inputs.digest }}
+          BUILD_ATTEMPT: ${{ inputs.build_attempt }}
+          APPROVAL_ATTEMPT: ${{ inputs.approval_attempt }}
+        run: >-
+          "$RUNNER_TEMP/release-tool/xtask" release-site begin --request "$REQUEST"
+          --digest "$DIGEST" --build-attempt "$BUILD_ATTEMPT"
+          --approval-attempt "$APPROVAL_ATTEMPT"
+
+  deploy:
+    name: Deploy
+    needs: begin
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: read
+      id-token: write
+      pages: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    outputs:
+      attempt: ${{ steps.attempt.outputs.attempt }}
+      checked: ${{ steps.check.outcome }}
+      deployed: ${{ steps.deploy.outcome }}
+    steps:
+      - name: Record attempt
+        id: attempt
+        shell: bash
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Download site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: github-pages-${{ inputs.build_attempt }}
+          path: ${{ runner.temp }}/release
+
+      # 记录须是本次运行刚写入的“部署中”，制品的摘要与身份须和记录相同。摘要的算法见
+      # xtask/src/site/identity.rs。
+      - name: Check record and site
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD: ${{ needs.begin.outputs.record }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          gh api "repos/$GITHUB_REPOSITORY/deployments/$RECORD" \
+            --jq '.payload | if type == "string" then fromjson else . end' > record.json
+          state="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$RECORD/statuses?per_page=100" \
+            --jq 'max_by(.id).state')"
+          if [[ "$state" != in_progress ]] || ! jq --exit-status \
+            --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            '.run == {id: $id, attempt: $attempt}' record.json; then
+            echo "::error::发布记录不是本次运行写入的“部署中”（状态为 $state），拒绝部署。"
+            exit 1
+          fi
+          mkdir site
+          tar --extract --file artifact.tar --directory site
+          digest="$(cd site && find . -type f -printf '%P\0' | LC_ALL=C sort --zero-terminated |
+            xargs --null sha256sum | sha256sum | cut --delimiter=' ' --fields=1)"
+          if [[ "$digest" != "$(jq --raw-output .digest record.json)" ]]; then
+            echo "::error::制品摘要为 $digest，与发布记录不同，拒绝部署。"
+            exit 1
+          fi
+          diff <(jq --sort-keys .request.identity record.json) <(jq --sort-keys . site/identity.json)
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ inputs.build_attempt }}
+
+  finish:
+    name: Record result
+    needs: [begin, deploy]
+    if: ${{ always() && needs.begin.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: write
+    steps:
+      - *download-tool
+      - *verify-tool
+      - name: Record result
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD: ${{ needs.begin.outputs.record }}
+          DEPLOY_ATTEMPT: ${{ needs.deploy.outputs.attempt }}
+          CHECKED: ${{ needs.deploy.outputs.checked }}
+          DEPLOYED: ${{ needs.deploy.outputs.deployed }}
+        run: >-
+          "$RUNNER_TEMP/release-tool/xtask" release-site finish --record "$RECORD"
+          --deploy-attempt "$DEPLOY_ATTEMPT" --checked "$CHECKED" --deployed "$DEPLOYED"

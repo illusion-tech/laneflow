@@ -8,7 +8,7 @@ decision_date = "2026-12-25"
 summary = "规定对外网站的技术栈、浏览器演示、语言边界、内容来源、检查接线与托管。"
 scope = "site/ 站点源码、首页浏览器演示、站点构建产物与发布渠道；不改变 Runtime、Compiler 或 Adapter 的产品合同。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1575", "https://github.com/illusion-tech/laneflow/issues/1873"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1575", "https://github.com/illusion-tech/laneflow/issues/1580", "https://github.com/illusion-tech/laneflow/issues/1873"]
 related = ["reference-document-metadata", "governance-code-language-policy", "governance-dependency-security", "governance-security-scanning", "design-ci-affected-verification-plan", "adr-0002", "adr-0003", "adr-0028", "adr-0033"]
 +++
 
@@ -56,7 +56,7 @@ related = ["reference-document-metadata", "governance-code-language-policy", "go
 | `.github/workflows/`       | YAML 与少量命令        | 构建、检查与发布的编排                                       |
 | `target/site/`             | 生成物，不入库         | `wasm-bindgen` 接口、`.wasm`、原生哈希与文件来源记录         |
 
-构建、预览与核对命令见[站点说明][site-readme]。
+构建、预览与核对命令见[站点说明][site-readme]，发布与回退的操作步骤见[发布与回退官网][release-guide]。
 
 站点使用 Astro 与 Starlight，输出纯静态文件，没有服务端代码。首页是普通 Astro 页面，不套用
 Starlight 的文档页模板；文档页使用 Starlight 的导航、搜索与双语机制。上手页先于文档门户上线，也是普通
@@ -258,10 +258,10 @@ GitHub Pages 让所有文件缓存 10 分钟，不能修改。资源文件名带
 
 ### 8.1 任务
 
-| 任务              | 内容                                                                                                                                                                                                                                        | 何时执行                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `Web demo checks` | 编译 `wasm32-unknown-unknown`、在浏览器中装载发布的模块并对比 5 个种子的哈希、核对体积                                                                                                                                                      | 受影响包包含 `laneflow-web-demo`，或检查自身变化  |
-| `Site checks`     | 安装依赖、漏洞审计、类型检查、构建、核对最终制品的文件来源与许可证、生成第三方声明、检查站内链接与锚点、核对图片与整站大小、确认 404 页面与每页的安全策略、在浏览器中打开两种语言的首页与上手页，核对哈希、演示只在可见时推进、复制按钮可用 | 下表中的站点输入变化，或 `Web demo checks` 会执行 |
+| 任务              | 内容                                                                                                                                                                                                                                                                       | 何时执行                                          |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `Web demo checks` | 编译 `wasm32-unknown-unknown`、在浏览器中装载发布的模块并对比 5 个种子的哈希、核对体积                                                                                                                                                                                     | 受影响包包含 `laneflow-web-demo`，或检查自身变化  |
+| `Site checks`     | 安装依赖、漏洞审计、类型检查、构建、核对最终制品的文件来源与许可证、生成第三方声明、检查站内链接与锚点、核对图片与整站大小、确认 404 页面与每页的安全策略、在浏览器中打开两种语言的首页与上手页，核对哈希、演示只在可见时推进、复制按钮可用、语言可以切换。PR 上传构建结果 | 下表中的站点输入变化，或 `Web demo checks` 会执行 |
 
 两项任务不新增 required check 名称。它们与 `Format derived check` 一样是独立 job，结果由必查的
 `Rust checks` 核对：应执行而未成功时 `Rust checks` 失败，不适用时以显式 skip 成功并记录原因。
@@ -307,20 +307,31 @@ GitHub Pages 让所有文件缓存 10 分钟，不能修改。资源文件名带
 | 生产    | 维护者指定、已合入 `main` 的提交 | 手动触发，并经环境审批 | `https://laneflow.illusiontech.cn` |
 
 - GitHub Pages 每个仓库只有一个站点，不提供在线的 PR 预览或开发预览。PR 产物保留 7 天，须经本地
-  静态服务器打开，`site/` 提供对应命令。
+  静态服务器打开，命令见[站点说明][site-readme]。
 - 普通 `main` 更新不改变生产站。
 - 首次 Alpha 前，生产站标明“尚未发布，仅支持从源码接入”。
 - 每次发布的身份、先后顺序与回退见第 9.5 与 9.6 节。
 
 ### 9.2 构建与发布分离
 
-发布工作流只能从 `main` 手动触发。
+发布工作流只能从 `main` 手动触发，依次执行以下 job：
 
-- 构建 job 只有只读权限，产出静态目录，计算摘要，并上传为本次运行的 Pages 产物。
-- 发布 job 的写权限只有 `pages: write` 与 `id-token: write`，另可只读查询发布记录。它核对第 9.6 节的
-  条件后，把同一次运行的产物交给 GitHub Pages，不检出代码，不安装依赖，不重新构建。
-- 发布记录由单独的 job 写入，它只有写记录所需的权限，不接触产物。
-- 发布 job 使用 `github-pages` 环境：只允许 `main`，并须经维护者审批。审批前可以下载产物检查。
+| job  | 写权限                | 内容                                                                 |
+| ---- | --------------------- | -------------------------------------------------------------------- |
+| 计划 | 无                    | 从 `main` 编译 `xtask`，读取发布记录，确定要发布的身份与基线         |
+| 构建 | 无                    | 检出要发布的提交，产出并核对静态目录，计算摘要，上传为本次运行的产物 |
+| 审批 | 无                    | 等待维护者在 `site-release` 环境中批准。批准前可以下载产物检查       |
+| 开始 | `deployments`         | 重新读取发布记录，符合第 9.6 节的条件时写入“部署中”                  |
+| 部署 | `pages` 与 `id-token` | 核对记录、摘要与身份，把同一次运行的产物交给 GitHub Pages            |
+| 结果 | `deployments`         | 写入成功或失败                                                       |
+
+- 核对一律使用计划 job 编译的 `xtask` 与它内含的许可证范围。发布较早的提交时，构建工具与依赖版本取自该
+  提交，核对规则仍是现行的。
+- 部署 job 只读查询发布记录，不检出代码，不安装依赖，不重新构建。写记录的两个 job 不接触产物。
+- 发布不使用依赖缓存。
+- 审批与部署使用两个环境。`site-release` 设置审批人，`github-pages` 只供部署 job 使用，两者都只允许
+  `main`。如果审批放在部署 job 上，“部署中”就会先于审批写入，等待期间其他请求也都会被挡住。开始 job
+  核对本次运行确有审批，环境没有设置审批人时拒绝。
 
 发布使用 GitHub 为每次运行签发的临时凭据，仓库不保存任何部署令牌。PR 与 `merge_group` 的检查没有
 上述写权限。不使用 `pull_request_target`。
@@ -383,21 +394,29 @@ GitHub Pages 能按范围返回内容，第二批画廊的录屏可以在 Safari
   Rustdoc 也是。
   站点界面不支持该提交的目录 `schema_version` 时，构建失败。
 - 两个提交都须已合入 `main`。有版本号时，还须核对该版本已经发布，且提交与它的发布 tag 一致。
-- 首页与文档的身份写入站点中的身份文件，并显示在页脚。制品摘要写入发布记录，不写入制品自身。
+- 首页与文档的身份写入站点根目录的 `identity.json`，并显示在页脚。制品摘要写入发布记录，不写入制品自身。
 - 每次部署新增一条发布记录，编号唯一且递增，回退也不例外。记录保存完整身份、请求类型、审批与部署结果，
-  须长期可查，不依赖会过期的 Actions 日志与产物。存放位置由 [#1580][issue-1580] 选定。
+  须长期可查，不依赖会过期的 Actions 日志与产物。
+
+发布记录存放在 GitHub Deployments 的 `site-release` 环境中：身份等内容写在部署的 `payload` 里，结果是它的
+状态。写入它只需要 `deployments` 权限，不能改动代码；存在 Git 分支或 Release 中则需要 `contents` 写权限。
+编号写在 `payload` 中，不使用 GitHub 的部署 ID。有写权限的维护者能够改动或删除这些记录，网站的发布本来就由
+他们负责，接受这一限制。
 
 ### 9.6 发布顺序与回退
 
-发布串行执行。串行只保证不同时部署，先后由下面的核对决定，普通发布与回退都适用：
+从重新读取记录到写入结果的三个 job 属于同一个并发组，串行执行，审批不在其中。串行只保证不同时部署，先后由
+下面的核对决定，普通发布与回退都适用：
 
 1. 构建开始时，把最近一条成功的发布记录的编号与完整身份记为本次请求的基线。它不取自可能被缓存的网页。
    首次发布的基线为空。
 2. 审批通过后、部署之前，重新读取发布记录。最近一条成功记录的编号与基线不同，或读取失败时，拒绝部署，
    须重新发起请求。
 3. 产物摘要与本次请求的完整身份不同时，拒绝部署。
-4. 部署前写入状态为“部署中”的记录，结束后改为成功或失败。已有记录停在“部署中”时，拒绝所有请求，由
-   维护者对照线上的身份文件补全该记录后再继续。
+4. 部署前写入状态为“部署中”的记录，结束后改为成功或失败。部署 job 在交给 GitHub Pages 之前拒绝，记为失败；
+   此后出错、超时或中断，不能确定线上内容，记录保留“部署中”。
+5. 已有记录停在“部署中”时，拒绝所有请求，由维护者对照线上的身份文件补全该记录后再继续。
+6. 审批只对它所在的那一次运行有效。重新运行部分 job 不能沿用以前的审批。
 
 比较编号而不只比较身份，是因为回退会让同一个身份再次成为当前身份。因此，等待审批期间已有新发布的运行，
 以及重新运行的旧发布 job，都不能覆盖当前站点。
@@ -435,7 +454,7 @@ Alpha 前，文档提交按同样的祖先关系判断。
 首页上线不依赖 #1327、#1329 与 #1331，它只介绍现有的[源码接入方式][source-integration]。网站不是
 crates 发布的前置条件。
 
-域名验证、DNS、Pages 设置与 `github-pages` 环境由维护者在 #1580 与 #1581 中配置。
+域名验证、DNS、Pages 设置与第 9.2 节的两个环境由维护者在 #1580 与 #1581 中配置。
 
 ## 11. 可行性依据
 
@@ -490,6 +509,7 @@ crates 发布的前置条件。
 [security-scanning]: ../governance/security-scanning.md
 [source-integration]: ../guides/source-integration.md
 [site-readme]: ../../site/README.md
+[release-guide]: ../guides/website-release.md
 [web-demo-readme]: ../../tools/laneflow-web-demo/README.md
 [workers-best-practices]: https://developers.cloudflare.com/workers/best-practices/workers-best-practices/
 [workers-assets-billing]: https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/

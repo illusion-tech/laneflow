@@ -1851,7 +1851,7 @@ fn shadow_output(
     }
 }
 
-fn append_step_summary(markdown: &str) -> Result<(), String> {
+pub(crate) fn append_step_summary(markdown: &str) -> Result<(), String> {
     match std::env::var("GITHUB_STEP_SUMMARY") {
         Ok(path) if !path.is_empty() => {
             use std::io::Write as _;
@@ -1873,7 +1873,7 @@ fn append_step_summary(markdown: &str) -> Result<(), String> {
     }
 }
 
-fn append_step_outputs(outputs: &str) -> Result<(), String> {
+pub(crate) fn append_step_outputs(outputs: &str) -> Result<(), String> {
     use std::io::Write as _;
     let path = std::env::var_os("GITHUB_OUTPUT").ok_or("缺少 GITHUB_OUTPUT")?;
     std::fs::OpenOptions::new()
