@@ -449,12 +449,11 @@ impl Converted {
         serde_json::to_value(&self.artifacts.junction_regeneration[self.id(from, to)]).unwrap()
     }
 
-    /// 一条机动的连接在制品里的限速。连接被内部机动门分成几段时逐段给出。
-    fn connector_limits_mm_s(&self, from: &str, to: &str) -> Vec<u32> {
+    /// 一条机动的入口车道、连接和出口车道在制品里的限速。连接被内部机动门分成几段时逐段给出。
+    fn limits_mm_s(&self, from: &str, to: &str) -> Vec<u32> {
         let traffic = self.revision.traffic();
         let limits = traffic.lane_speed_limits_millimetres_per_second();
-        let route = self.route(from, to);
-        (route[1..route.len() - 1].iter())
+        (self.route(from, to).iter())
             .map(|lane| limits[lane.index()])
             .collect()
     }
@@ -617,18 +616,16 @@ fn a_connection_is_limited_to_the_speed_its_sharpest_turn_allows() {
         .as_u64()
         .unwrap();
     let highest = (5.5 * radius_mm as f64 * 1_000.0).sqrt();
-    let limits = converted.connector_limits_mm_s("Si", "Wo");
-    assert_eq!(limits.len(), 2);
-    assert_eq!(limits[0], limits[1]);
-    for limit in limits {
-        assert!(limit < 8_000, "{limit}");
-        assert!(
-            (f64::from(limit) - highest).abs() <= 1.0,
-            "{limit} {highest}"
-        );
-    }
+    let limits = converted.limits_mm_s("Si", "Wo");
+    let limit = limits[1];
+    assert_eq!(limits, [8_000, limit, limit, 8_000]);
+    assert!(limit < 8_000, "{limit}");
+    assert!(
+        (f64::from(limit) - highest).abs() <= 1.0,
+        "{limit} {highest}"
+    );
     for (from, to) in [("Ni", "So"), ("Wi", "Eo")] {
-        assert_eq!(converted.connector_limits_mm_s(from, to), [8_000]);
+        assert_eq!(converted.limits_mm_s(from, to), [8_000; 3]);
     }
 }
 
@@ -879,7 +876,7 @@ fn a_straight_gives_up_its_wider_radius_when_the_junction_would_not_convert() {
         libm::sin(25.0_f64.to_radians()),
     );
     let along = |metres: f64| [metres * cos, metres * sin - LANE];
-    let convert_entry = |metres: f64| {
+    let convert_entry = |metres: f64, speed: &str| {
         let mut entry = lane("Wi");
         entry.shape[0] = [-HALF - metres, -LANE];
         let exit = Lane {
@@ -890,21 +887,24 @@ fn a_straight_gives_up_its_wider_radius_when_the_junction_would_not_convert() {
         let lanes = [entry, exit, lane("Ni"), lane("So")];
         let mut network = network(&lanes, &[turn("Wi", "Xo", &[1]), turn("Ni", "So", &[])]);
         for lane in &mut network.lanes {
-            lane.speed = "20".parse().unwrap();
+            lane.speed = speed.parse().unwrap();
         }
         let converted = convert(&network).unwrap();
-        let limits = converted.connector_limits_mm_s("Wi", "Xo");
+        let limits = converted.limits_mm_s("Wi", "Xo");
         (converted.record("Wi", "Xo"), limits)
     };
-    let (long, limits) = convert_entry(ARM);
-    assert_eq!(long.get("turnTargets"), None, "{long}");
-    assert!(long["minRadiusMm"].as_u64().unwrap() >= 72_000, "{long}");
-    assert_eq!(limits, [20_000]);
+    // 达到目标的直行与两端车道限速相同，来源限速不是整毫米每秒、发布时取整的也一样。
+    for (speed, published) in [("20", 20_000), ("20.0004", 20_000), ("20.0006", 20_001)] {
+        let (long, limits) = convert_entry(ARM, speed);
+        assert_eq!(long.get("turnTargets"), None, "{long}");
+        assert!(long["minRadiusMm"].as_u64().unwrap() >= 72_000, "{long}");
+        assert_eq!(limits, [published; 3], "{speed}");
+    }
     // 入口车道只有 5.6 m，再占用就停不下 5 m 的让行车辆，改按 6 m 的目标规划，限速随半径降低。
-    let (short, limits) = convert_entry(5.6);
+    let (short, limits) = convert_entry(5.6, "20");
     assert_eq!(short["turnTargets"], true, "{short}");
     assert!(short["minRadiusMm"].as_u64().unwrap() < 12_000, "{short}");
-    assert!((5_744..8_124).contains(&limits[0]), "{limits:?}");
+    assert!((5_744..8_124).contains(&limits[1]), "{limits:?}");
 }
 
 #[test]

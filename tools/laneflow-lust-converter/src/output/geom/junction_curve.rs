@@ -68,6 +68,10 @@ fn lateral_radius(speed: f64) -> f64 {
     speed * speed / LATERAL_ACCELERATION
 }
 
+fn metres_per_second(millimetres: u32) -> f64 {
+    f64::from(millimetres) / 1_000.0
+}
+
 /// 一条机动最小半径的目标，和依次尝试的最小半径范围。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RadiusGoal {
@@ -81,8 +85,10 @@ impl RadiusGoal {
         Self::at_least(TARGET_RADIUS_METERS)
     }
 
-    /// 直行的目标：按 `speed` 通过时侧向加速度不超过限值，并且不小于转弯的目标。
-    pub(crate) fn straight(speed: f64) -> Self {
+    /// 直行的目标：按来源限速 `limit` 通过时侧向加速度不超过限值，并且不小于转弯的目标。限速取
+    /// 编译器发布的整毫米每秒值，与 [`ConnectionShape::limit_speed`] 相同，达到目标的直行才不降速。
+    pub(crate) fn straight(limit: f64) -> Self {
+        let speed = millimetres_from_si(limit).map_or(limit, metres_per_second);
         Self::at_least(lateral_radius(speed).max(TARGET_RADIUS_METERS))
     }
 
@@ -292,7 +298,6 @@ impl ConnectionShape {
         let Some(published) = millimetres_from_si(limit) else {
             return limit;
         };
-        let metres_per_second = |millimetres: u32| f64::from(millimetres) / 1_000.0;
         // 开方有舍入误差，只用来确定从哪里找起。是否超过限值与直行的目标用同一个算式判断。
         let highest = (LATERAL_ACCELERATION * self.min_radius_m).sqrt() * 1_000.0;
         (0..=published.min(highest.ceil() as u32))
@@ -933,12 +938,14 @@ mod tests {
         assert_eq!(limit(f64::INFINITY, 36.11), 36_110);
         // 来源限速略低于上限、取整后高于上限时，同样向下取。
         assert_eq!(limit(6.0, 5.74455), 5_744);
-        // 直行恰好达到按限速定的目标时不降速，差一点就降。
+        // 直行恰好达到按限速定的目标时不降速，差一点就降。来源限速不是整毫米每秒的也一样。
         for (speed, published) in [
             (7.0, 7_000),
             (13.89, 13_890),
             (19.44, 19_440),
             (36.11, 36_110),
+            (20.0004, 20_000),
+            (20.0006, 20_001),
         ] {
             let target = RadiusGoal::straight(speed).metres();
             assert_eq!(limit(target, speed), published);
