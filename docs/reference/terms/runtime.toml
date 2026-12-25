@@ -825,7 +825,7 @@ id = "rest-margin"
 name = "停稳余量"
 english_aliases = ["rest margin"]
 domains = ["runtime"]
-definition = "前车不动时，静止车辆本拍末速仍为零的最大可用间隙；由车型和固定步长决定，用于计算叠放所需的空间。"
+definition = "前车不动时，静止车辆本拍末速仍为零的最大可用间隙；由车型和固定步长决定，是叠放间距的一部分。"
 references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "rest-margin" }]
 
 [[terms]]
@@ -912,6 +912,14 @@ english_aliases = ["snapshot"]
 domains = ["runtime"]
 definition = "在明确时点冻结、供只读消费的运行时状态视图。"
 references = [{ document = "design-traffic-runtime-snapshot" }]
+
+[[terms]]
+id = "stacking-gap"
+name = "叠放间距"
+english_aliases = ["stacking gap"]
+domains = ["runtime"]
+definition = "车辆在叠放序列中跟随前车所需的间距，等于自身最小间距加停稳余量。"
+references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "stacking-gap" }]
 
 [[terms]]
 id = "stacking-sequence"
