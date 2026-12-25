@@ -11,7 +11,7 @@ use crate::{
     },
     output::{
         digest::sha256_digest,
-        geom::junction_curve::{ConnectionShape, MOTORWAY_TAPER_METERS, TARGET_RADIUS_METERS},
+        geom::junction_curve::{ConnectionShape, MOTORWAY_TAPER_METERS},
         json_bytes,
     },
     source::{LUST_COMMIT, LUST_REPOSITORY, LUST_TAG},
@@ -56,6 +56,9 @@ pub(crate) struct RegeneratedManeuver {
     /// 而这里省略，只表示取样没有采到越出，不表示没有越出。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) nominal_width_excursion: Option<Excursion>,
+    /// 直行按道路限速定目标半径时所属路口不能转换，改为都按转弯的目标半径规划。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) turn_targets: bool,
     /// 为避开停止线之前的接触，入口车道的停止线从照常选取的位置后移的距离。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) stop_line_setback_mm: Option<u32>,
@@ -79,6 +82,14 @@ pub(crate) struct RegeneratedManeuver {
 impl RegeneratedManeuver {
     pub(crate) fn stop_line_setback_mm(&self) -> Option<u32> {
         self.stop_line_setback_mm
+    }
+
+    pub(crate) fn use_turn_targets(&mut self) {
+        self.turn_targets = true;
+    }
+
+    pub(crate) fn uses_turn_targets(&self) -> bool {
+        self.turn_targets
     }
 
     pub(crate) fn waits_at_stop_line(&self) -> bool {
@@ -171,10 +182,9 @@ impl ConnectionRecord {
             .filter(|&length| f64::from(length) < MOTORWAY_TAPER_METERS * 1_000.0)
     }
 
-    /// 最小半径小于目标时给出它。
-    pub(crate) fn below_target_radius(self) -> Option<u32> {
-        self.min_radius_mm
-            .filter(|&radius| f64::from(radius) < TARGET_RADIUS_METERS * 1_000.0)
+    /// 最小半径小于目标 `target_mm` 时给出它。
+    pub(crate) fn below_target_radius(self, target_mm: u32) -> Option<u32> {
+        self.min_radius_mm.filter(|&radius| radius < target_mm)
     }
 }
 

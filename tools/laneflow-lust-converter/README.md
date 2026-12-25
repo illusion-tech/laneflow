@@ -68,8 +68,9 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
 - `groups` 按来源组的确定顺序排列。每项有序号 `index`、来源路口、机动数和 `status`。`index`
   是全网里的序号，不随评估范围变化。转换成功的给出
   发布的机动数，停止线为避开接触而后移的机动另在 `stopLineSetbacksMm` 里逐条给出后移的距离，
-  来源让它在路口内等候、改在停止线等候的机动列在 `stopLineWaits`；
-  被拒的给出 `code`、`subjects` 和完整报错文字；由编译器直接拒绝的，
+  来源让它在路口内等候、改在停止线等候的机动列在 `stopLineWaits`；直行按道路限速定目标半径时
+  不能转换、改为都以 6 m 为目标的来源组以 `turnTargets` 标出；
+  直行都以 6 m 为目标仍不能转换的才算被拒，给出 `code`、`subjects` 和完整报错文字；由编译器直接拒绝的，
   `diagnostics` 另给出编译器的诊断代码。
 - `code` 是拒绝类别的稳定名称，以 `LF-LUST-` 开头。没有登记类别的报错归入
   `LF-LUST-UNCLASSIFIED`，固定来源上是 0 组。每个来源组只记第一处拒绝。
@@ -131,12 +132,14 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   的次数。取得连接的给出 `minRadiusMm` 和 `weaveMillidegrees`：前者是约 1 m 长度内的平均
   转弯半径的最小值，超过 1 km 时省略；后者是来回拐，即从入口车道驶到出口车道途中各处转角的
   绝对值之和，减去两条车道方向之差的绝对值，单位千分之一度。这两项在规划的中心线上计算，
-  不在发布的点列上复算。最小半径不到 6 m 的机动照常转换，`belowTargetRadius` 按半径从小到大
-  列出它们。高速公路出入口的渐变段另给出 `taperLengthMm`，即渐变段连同路口内的部分按发布
+  不在发布的点列上复算。最小半径小于目标的机动照常转换，`belowTargetRadius` 按半径从小到大
+  列出它们和各自的目标 `targetRadiusMm`：转弯是 6 m，直行按道路限速定，不小于 6 m。
+  高速公路出入口的渐变段另给出 `taperLengthMm`，即渐变段连同路口内的部分按发布
   坐标量得的长度；`motorwayTapers` 是取得连接的这类机动数，短于 80 m 的照常转换，
   `belowTargetTaper` 按长度从小到大列出它们。渐变段只用于进出车道方向相差不到 0.17 rad
-  （约 9.7°）的机动；`turn` 把夹角小于 30° 的机动归为直行，这个分类只用于统计。转换报告里
-  重新生成的连接记录同样给出 `minRadiusMm`、`weaveMillidegrees` 和 `taperLengthMm`。
+  （约 9.7°）的机动；`turn` 把夹角小于 30° 的机动归为直行。转换报告里重新生成的连接记录同样给出
+  `minRadiusMm`、`weaveMillidegrees` 和 `taperLengthMm`，并以 `turnTargets` 标出上述改以 6 m 为
+  目标的路口。
   来源控制检查不在第一处停止，一条机动可以有多类发现；没有给出 `--gap-acceptance` 时，
   有来源让行义务的机动记为 `LF-LUST-SOURCE-YIELD-WITHOUT-PLAN`。请求行缺失、无法绑定或冲突关系不对称的机动
   没有可用的请求证据，只记这一项，不再检查它的让行和续行。汇总给出取得连接的机动数、各类发现所涉的

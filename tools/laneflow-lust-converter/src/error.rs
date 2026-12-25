@@ -158,6 +158,17 @@ impl Error {
         }
     }
 
+    /// 这条报错和它所包含的报错涉及的全部对象。
+    pub(crate) fn all_subjects(&self) -> Vec<String> {
+        match self {
+            Self::Rejected {
+                subjects, source, ..
+            } => [subjects.clone(), source.all_subjects()].concat(),
+            Self::Context { inner, .. } => inner.all_subjects(),
+            _ => self.rejection().1,
+        }
+    }
+
     /// 编译器给出的诊断。不是编译器拒绝时为空。
     pub(crate) fn compiler_diagnostics(&self) -> &[laneflow_compiler::Diagnostic] {
         match self {

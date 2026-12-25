@@ -47,6 +47,7 @@ pub(super) struct Kept<'a> {
     pub(super) window: Option<[f64; 2]>,
 }
 
+#[derive(Clone)]
 pub(super) struct LaneEnd<'a> {
     pub(super) lane: &'a SumoLane,
     pub(super) points: Vec<Point>,

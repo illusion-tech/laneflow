@@ -814,28 +814,27 @@ fn convert_network_packages_inner(
         let mut reselections = [0; 2];
         // 开始后移停止线之前的拒绝。后移以后仍不成立时报告它。
         let mut rejected = None;
-        let (artifacts, cuts, splice) = loop {
-            let planned = planner.plan(options.direction_profile, (&traffic, &spatial), &findings);
-            let (plan, window_baseline) = match planned {
-                Ok(planned) => planned,
-                Err(error) => return Err(rejected.unwrap_or(error)),
-            };
+        let (mut artifacts, cuts, splice) = loop {
             let (near_lanes, setbacks) = (findings.near_lanes(), findings.setbacks().clone());
-            let compiled = compile_full_network(
-                plan,
-                &traffic,
-                &spatial,
-                &internal_lanes,
-                FullJunctionSource {
-                    trial_source: source,
-                    network,
-                    welds: &stub_weld_records,
-                    requests: (requests, enable_shape),
-                    window_baseline: &window_baseline,
-                    findings: &mut findings,
-                },
-                options.direction_profile,
-            );
+            let compiled = planner
+                .plan(options.direction_profile, (&traffic, &spatial), &findings)
+                .and_then(|(plan, window_baseline)| {
+                    compile_full_network(
+                        plan,
+                        &traffic,
+                        &spatial,
+                        &internal_lanes,
+                        FullJunctionSource {
+                            trial_source: source,
+                            network,
+                            welds: &stub_weld_records,
+                            requests: (requests, enable_shape),
+                            window_baseline: &window_baseline,
+                            findings: &mut findings,
+                        },
+                        options.direction_profile,
+                    )
+                });
             let error = match compiled {
                 Ok(compiled) => break compiled,
                 Err(error) => error,
@@ -847,9 +846,22 @@ fn convert_network_packages_inner(
             } else if findings.near_lanes() > near_lanes && *near < NEAR_LANE_RESELECTIONS {
                 *near += 1;
             } else {
-                return Err(rejected.unwrap_or(error));
+                // 直行按道路限速定目标半径时不能转换的路口，改按转弯的目标半径从头规划。
+                let error = rejected.take().unwrap_or(error);
+                let Some(retried) = planner.with_turn_targets(&findings, &error) else {
+                    return Err(error);
+                };
+                findings = retried;
+                reselections = [0; 2];
             }
         };
+        for (path, junction) in planner.paths_and_junctions() {
+            if findings.turn_target_junctions().contains(junction)
+                && let Some(record) = artifacts.junction_regeneration.get_mut(&path.id)
+            {
+                record.use_turn_targets();
+            }
+        }
         return Ok((artifacts, signal_health, cuts, Some(splice)));
     }
     if let Some((_, trial)) = trial {

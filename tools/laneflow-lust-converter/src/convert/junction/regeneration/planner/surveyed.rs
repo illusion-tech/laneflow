@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use laneflow_compiler::GeometryDirectionProfile;
 
 use super::{JunctionPlan, MissingConnection, PlannedShape, Planner, Point, Side};
-use crate::output::emit::junction_regeneration::JunctionReplacement;
+use crate::output::{
+    emit::junction_regeneration::JunctionReplacement, geom::junction_curve::RadiusGoal,
+};
 
 /// 一个路口的规划结果，连同它所依据的输入。
 pub(crate) struct SurveyedPlan {
@@ -19,6 +21,8 @@ pub(crate) struct SurveyedPlan {
     shapes: Vec<PlannedShape>,
     /// 没有取得连接的机动在 [`PlanInputs::maneuvers`] 里的序号和原因。
     missing: Vec<(usize, MissingConnection)>,
+    /// 同一路口都按转弯的目标规划的结果。核查时为比较而规划过才有。
+    turn_targets: Option<Box<Self>>,
 }
 
 /// 规划读取的全部输入。由其中几项算出的数据不另列。
@@ -36,6 +40,8 @@ struct ManeuverInputs {
     related: BTreeSet<String>,
     internal: Vec<Point>,
     rings: [Vec<[f64; 2]>; 3],
+    target: RadiusGoal,
+    goal: RadiusGoal,
     wanted: [f64; 2],
     taper_m: f64,
     turns: bool,
@@ -67,6 +73,8 @@ impl PlanInputs {
                         .collect(),
                     internal: maneuver.internal.clone(),
                     rings: maneuver.rings.clone(),
+                    target: maneuver.target.clone(),
+                    goal: maneuver.goal.clone(),
                     wanted: maneuver.wanted,
                     taper_m: maneuver.taper_m,
                     turns: maneuver.turns,
@@ -101,13 +109,19 @@ impl SurveyedPlan {
         planner: &Planner<'_, 'p>,
     ) -> (Self, JunctionPlan<'p>) {
         planner.blocking.borrow_mut().clear();
-        let plan = planner.plan();
+        let (plan, fallback) = planner.plan_with_fallback();
+        let mut surveyed = Self::of(planner, &plan);
+        surveyed.turn_targets = fallback.map(|(planner, plan)| Box::new(Self::of(&planner, &plan)));
+        (surveyed, plan)
+    }
+
+    fn of(planner: &Planner<'_, '_>, plan: &JunctionPlan<'_>) -> Self {
         let index = |path_id: &str| {
             (planner.maneuvers.iter())
                 .position(|maneuver| maneuver.path_id == path_id)
                 .expect("planned maneuver")
         };
-        let surveyed = Self {
+        Self {
             inputs: PlanInputs::of(planner),
             blocking: (planner.blocking.borrow().iter())
                 .map(|&lane| lane.to_owned())
@@ -117,8 +131,8 @@ impl SurveyedPlan {
             missing: (plan.missing.iter())
                 .map(|(path_id, reason)| (index(path_id), reason.clone()))
                 .collect(),
-        };
-        (surveyed, plan)
+            turn_targets: None,
+        }
     }
 
     /// `planner` 规划的结果必然与留下的相同时，返回留下的结果。
@@ -127,6 +141,16 @@ impl SurveyedPlan {
         planner: &Planner<'_, 'p>,
     ) -> Option<JunctionPlan<'p>> {
         let inputs = PlanInputs::of(planner);
+        std::iter::once(self)
+            .chain(self.turn_targets.as_deref())
+            .find_map(|surveyed| surveyed.reuse(&inputs, planner))
+    }
+
+    fn reuse<'p>(
+        &self,
+        inputs: &PlanInputs,
+        planner: &Planner<'_, 'p>,
+    ) -> Option<JunctionPlan<'p>> {
         let same = inputs.direction == self.inputs.direction
             && inputs.maneuvers == self.inputs.maneuvers
             && inputs.ends == self.inputs.ends
