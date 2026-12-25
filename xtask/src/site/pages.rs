@@ -10,7 +10,7 @@ use html5gum::{StartTag, Token, Tokenizer};
 use super::identity::Identity;
 
 /// 站点地址。每个页面的规范地址须以它开头，因此与 `site/astro.config.ts` 不一致时检查失败。
-pub(super) const ORIGIN: &str = "https://laneflow.illusiontech.cn";
+pub(super) const ORIGIN: &str = "https://laneflow.dev";
 const REPOSITORY: &str = "https://github.com/illusion-tech/laneflow/";
 const NOT_FOUND: &str = "404.html";
 /// 404 页面须能回到的两个首页。
