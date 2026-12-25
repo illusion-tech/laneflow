@@ -8,7 +8,7 @@ decision_date = "2026-12-25"
 summary = "规定对外网站的技术栈、浏览器演示、语言边界、内容来源、检查接线与托管。"
 scope = "site/ 站点源码、首页浏览器演示、站点构建产物与发布渠道；不改变 Runtime、Compiler 或 Adapter 的产品合同。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1873"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1575", "https://github.com/illusion-tech/laneflow/issues/1873"]
 related = ["reference-document-metadata", "governance-code-language-policy", "governance-dependency-security", "governance-security-scanning", "design-ci-affected-verification-plan", "adr-0002", "adr-0003", "adr-0028", "adr-0033"]
 +++
 
@@ -17,8 +17,8 @@ related = ["reference-document-metadata", "governance-code-language-policy", "go
 <a id="applicability"></a>
 ## 适用边界与依据
 
-本文是 [#1574][issue-1574] 的设计，维护者于 2026-12-25 接受。网站、演示 crate 与相关检查都还没有
-实施，第 11 节是仓库外试验的结果。
+本文是 [#1574][issue-1574] 的设计，维护者于 2026-12-25 接受。演示 crate、双语首页与两项检查已在仓库中，
+文档门户、发布与域名尚未实施，进度见第 10 节。第 11 节是实施前在仓库外试验的结果。
 
 本文约束 [#1873][issue-1873]、[#1575][issue-1575]、[#1579][issue-1579]、
 [#1580][issue-1580] 与 [#1581][issue-1581]。公开 crate、平台和 feature 的支持范围由
@@ -52,9 +52,11 @@ related = ["reference-document-metadata", "governance-code-language-policy", "go
 | -------------------------- | ---------------------- | -------------------------------------------------------- |
 | `site/`                    | TypeScript、Astro、CSS | 首页、画布绘制、文档门户、内容适配、前端依赖与锁文件     |
 | `tools/laneflow-web-demo/` | Rust                   | 演示 crate：装载走廊场景、固定步进、输出位姿、灯色与哈希 |
-| `xtask/`                   | Rust                   | 文档目录导出与校验，沿用现有 `export-docs`               |
+| `xtask/`                   | Rust                   | 演示与网站的构建核对；文档目录导出沿用 `export-docs`     |
 | `.github/workflows/`       | YAML 与少量命令        | 构建、检查与发布的编排                                   |
-| `target/site/`             | 生成物，不入库         | `wasm-bindgen` 接口、`.wasm`、原生哈希与文档目录         |
+| `target/site/`             | 生成物，不入库         | `wasm-bindgen` 接口、`.wasm`、原生哈希与文件来源记录     |
+
+构建、预览与核对命令见[站点说明][site-readme]。
 
 站点使用 Astro 与 Starlight，输出纯静态文件，没有服务端代码。首页是普通 Astro 页面，不套用
 Starlight 的文档页模板；文档页使用 Starlight 的导航、搜索与双语机制。
@@ -209,8 +211,9 @@ Node 不是 Cargo 构建、测试或运行的前置条件。没有安装 Node �
 许可证、安装、锁定与漏洞规则以[依赖安全基线][dependency-security]第 9 节为准，CodeQL 的语言与运行
 时机以[安全扫描基线][security-scanning]第 2.1 节为准。下面是试验中发现、合入前必须处理的内容。
 
-**第一批。** 7 条 npm 告警（其中 2 条 `high`）都来自处理 SVG 的 `svgo`，没有兼容升级。第一个引入
-`site/` 的 PR 须消除它们，或先按依赖安全基线登记例外。
+**第一批。** 7 条 npm 告警（其中 2 条 `high`）都来自处理 SVG 的 `svgo` 所依赖的 `css-select` 与
+`css-what`，`svgo` 没有包含修复的版本。`site/package.json` 用 `overrides` 把这两个包指定为已修复的版本，
+告警因此全部消除，没有登记例外。`svgo` 改为依赖已修复的版本后删除该设置。
 
 **第二批。** 两处随网站分发的内容不在允许列表内：
 
@@ -230,9 +233,10 @@ Node 不是 Cargo 构建、测试或运行的前置条件。没有安装 Node �
 页面不加载第三方脚本、字体或统计代码，不设置 Cookie，也没有登录与表单。
 
 GitHub Pages 不能设置响应头，内容安全策略写在每个页面 `<head>` 开头的 `<meta>` 中，位于所有脚本
-之前。脚本只允许同源文件，另为 WebAssembly 放行 `wasm-unsafe-eval`。Starlight 页面带有内联脚本，
-由构建后的步骤计算它们的 SHA-256 并逐条放行，不对脚本使用 `unsafe-inline`。Astro 自带的策略功能
-没有覆盖 Starlight 的全部内联脚本，因此不采用。
+之前。脚本只允许同源文件，另为 WebAssembly 放行 `wasm-unsafe-eval`。首页与 404 页面没有内联脚本和样式，
+策略是固定的一份，检查也不允许出现内联内容。第二批的 Starlight 页面带有内联脚本，届时由构建后的步骤
+计算它们的 SHA-256 并逐条放行，不对脚本使用 `unsafe-inline`。Astro 自带的策略功能没有覆盖 Starlight 的
+全部内联脚本，因此不采用。
 
 `<meta>` 不支持 `frame-ancestors`，无法阻止其他网站嵌入页面。站点没有登录和敏感操作，接受这一限制。
 
@@ -243,10 +247,10 @@ GitHub Pages 让所有文件缓存 10 分钟，不能修改。资源文件名带
 
 ### 8.1 任务
 
-| 任务              | 内容                                                                                                                                | 何时执行                                          |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `Web demo checks` | 编译 `wasm32-unknown-unknown`、在浏览器中装载发布的模块并对比 5 个种子的哈希、核对体积                                              | 受影响包包含 `laneflow-web-demo`，或检查自身变化  |
-| `Site checks`     | 安装依赖、漏洞审计、类型检查、构建、核对最终制品的文件来源与许可证、检查站内链接与锚点、核对整站大小、确认 404 页面与每页的安全策略 | 下表中的站点输入变化，或 `Web demo checks` 会执行 |
+| 任务              | 内容                                                                                                                                                                                        | 何时执行                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `Web demo checks` | 编译 `wasm32-unknown-unknown`、在浏览器中装载发布的模块并对比 5 个种子的哈希、核对体积                                                                                                      | 受影响包包含 `laneflow-web-demo`，或检查自身变化  |
+| `Site checks`     | 安装依赖、漏洞审计、类型检查、构建、核对最终制品的文件来源与许可证、生成第三方声明、检查站内链接与锚点、核对图片与整站大小、确认 404 页面与每页的安全策略、在浏览器中打开两个首页并核对哈希 | 下表中的站点输入变化，或 `Web demo checks` 会执行 |
 
 两项任务不新增 required check 名称。它们与 `Format derived check` 一样是独立 job，结果由必查的
 `Rust checks` 核对：应执行而未成功时 `Rust checks` 失败，不适用时以显式 skip 成功并记录原因。
@@ -256,14 +260,15 @@ GitHub Pages 让所有文件缓存 10 分钟，不能修改。资源文件名带
 演示 crate 是工作区成员，[影响计划][ci-plan]沿 Cargo 依赖图自动得出它的受影响情况。站点的
 输入在同一份注册表中登记：
 
-- 第一批：`site/**`、`assets/brand/**`、`laneflow-web-demo` 的受影响结果、`rust-toolchain.toml`
-  与站点工作流；
+- 第一批：`site/**`、`assets/brand/**`、核对命令及其登记文件、`laneflow-web-demo` 的受影响结果、
+  `rust-toolchain.toml` 与站点工作流；
 - 第二批：再加 `docs/**`、`xtask` 的导出代码、`crates/**/examples/`、`examples/**` 与公开 crate。
 
 只修改 `site/**` 时执行 `Site checks`，对 Rust 测试登记为不适用，理由是没有 Rust 代码读取
 该目录。未登记的路径仍按未知处理，扩大到全量。计划计算失败时，已接入的任务都执行。
 
-PR 与 `merge_group` 使用同一入口，各自按自己的快照判定。检查没有发布权限。
+`merge_group` 与 `main` 上没有计划，由 `ci.yml` 的路径过滤器按同一份输入判定，两者一致由 `xtask` 的测试核对。
+检查没有发布权限。
 
 站内链接与锚点校验不访问外部网址。安装 npm 依赖与漏洞审计只访问 npm 官方 registry；审计服务不可用时
 检查失败，不记为没有告警。
@@ -272,8 +277,7 @@ PR 与 `merge_group` 使用同一入口，各自按自己的快照判定。检�
 
 规则生效时，执行它的检查必须已经存在：
 
-- #1873 只接入 `Web demo checks`。`site/` 还不存在时，注册表没有站点输入，计划中没有 `Site checks`，
-  全量回退也不要求它。
+- #1873 只接入 `Web demo checks`。
 - 第一个引入 `site/` 的 PR 属于 #1575 第一批，须同时交付：`Site checks` 及其注册表条目、`Rust checks`
   对它的核对、`/site` 的 Dependabot 配置、`javascript-typescript` 分析，以及仍需保留的告警例外。缺少
   任何一项都不合入。
@@ -470,6 +474,7 @@ crates 发布的前置条件。
 [dependency-security]: ../governance/dependency-security.md
 [security-scanning]: ../governance/security-scanning.md
 [source-integration]: ../guides/source-integration.md
+[site-readme]: ../../site/README.md
 [web-demo-readme]: ../../tools/laneflow-web-demo/README.md
 [workers-best-practices]: https://developers.cloudflare.com/workers/best-practices/workers-best-practices/
 [workers-assets-billing]: https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/

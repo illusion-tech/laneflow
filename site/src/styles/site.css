@@ -1,0 +1,149 @@
+/* 全站共用的颜色、字体与控件。颜色跟随系统的深浅色设置。 */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#ffffff, #0c1716);
+  --quiet: light-dark(#f1f6f5, #101f1d);
+  --ink: light-dark(#17212b, #e8f0ef);
+  --soft: light-dark(#4c5868, #a9b8b7);
+  --line: light-dark(#d5dcdf, #28403d);
+  --field: light-dark(#0b7568, #07352f);
+  --slate: light-dark(#2f3848, #151c27);
+  --accent: light-dark(#0b7568, #35c2ae);
+  --link: light-dark(#2566bd, #7db2f7);
+  --stop: light-dark(#d43a2f, #ff6a5c);
+  --code: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html {
+  scroll-padding-top: 24px;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--ink);
+  font:
+    16px/1.7 system-ui,
+    -apple-system,
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei',
+    'Noto Sans SC',
+    sans-serif;
+  overflow-x: clip;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--link);
+  outline-offset: 2px;
+}
+
+.wrap {
+  max-width: 1240px;
+  margin-inline: auto;
+  padding-inline: clamp(16px, 4vw, 40px);
+}
+
+.top nav,
+.top > .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 26px;
+  padding-block: 8px;
+}
+
+.top a {
+  padding-block: 8px;
+  text-decoration: none;
+}
+
+.top a:hover {
+  text-decoration: underline;
+}
+
+.top .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+  font-size: 21px;
+  font-weight: 800;
+}
+
+.brand img {
+  display: block;
+}
+
+.button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  padding-inline: 18px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: none;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.missing {
+  display: grid;
+  gap: 18px;
+  padding-block: clamp(56px, 10vw, 120px);
+}
+
+.missing section {
+  display: grid;
+  gap: 18px;
+  margin-top: 48px;
+}
+
+@media (max-width: 760px) {
+  .top nav {
+    column-gap: 18px;
+  }
+
+  .top nav .brand {
+    width: 100%;
+  }
+
+  .top nav a:not(.brand) {
+    font-size: 15px;
+  }
+}

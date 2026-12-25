@@ -1,0 +1,96 @@
+/** 把演示模块的数值数组整理成页面使用的对象。接口见 tools/laneflow-web-demo/README.md。 */
+import initialise, { CorridorDemo } from '../../../target/site/demo/laneflow_web_demo.js';
+
+export interface Point {
+  readonly x: number;
+  readonly z: number;
+}
+
+export interface StopLine extends Point {
+  readonly dx: number;
+  readonly dz: number;
+}
+
+export interface Car extends Point {
+  readonly id: number;
+  /** 朝向的单位向量。 */
+  readonly dx: number;
+  readonly dz: number;
+  /** 米每秒。 */
+  readonly speed: number;
+}
+
+export interface Scene {
+  readonly lanes: readonly (readonly Point[])[];
+  readonly stopLines: readonly StopLine[];
+  readonly laneWidth: number;
+  readonly vehicleLength: number;
+}
+
+export interface Frame {
+  readonly tick: number;
+  readonly cars: readonly Car[];
+  /** 每条停止线的灯色，顺序与 `stopLines` 相同。 */
+  readonly signals: readonly number[];
+}
+
+export const RED = 0;
+export const YELLOW = 1;
+
+/** 接口文件随页面脚本载入，体积大的 `.wasm` 到这里才下载。首屏与核对共用一次，失败后不重试。 */
+let loading: ReturnType<typeof initialise> | undefined;
+
+export class Simulation {
+  readonly scene: Scene;
+  readonly tickMs: number;
+  readonly #demo: CorridorDemo;
+
+  static async create(vehicles: number, seed: number): Promise<Simulation> {
+    loading ??= initialise();
+    await loading;
+    return new Simulation(new CorridorDemo(vehicles, seed));
+  }
+
+  private constructor(demo: CorridorDemo) {
+    this.#demo = demo;
+    this.tickMs = demo.tickMs;
+    this.scene = {
+      lanes: readLanes(demo.lanePoints(), demo.laneStarts()),
+      stopLines: rows(demo.stopLines(), 4).map(([x = 0, z = 0, dx = 0, dz = 0]) => ({ x, z, dx, dz })),
+      laneWidth: demo.laneWidth,
+      vehicleLength: demo.vehicleLength,
+    };
+  }
+
+  advance(ticks: number): void {
+    this.#demo.advance(ticks);
+  }
+
+  frame(): Frame {
+    const ids = this.#demo.vehicleIds();
+    const cars = rows(this.#demo.vehicleStates(), 5).map(
+      ([x = 0, z = 0, dx = 0, dz = 0, speed = 0], index) => ({ id: ids[index] ?? 0, x, z, dx, dz, speed }),
+    );
+    return { tick: this.#demo.tick, cars, signals: [...this.#demo.signals()] };
+  }
+
+  digest(): string {
+    return this.#demo.trajectoryDigest();
+  }
+
+  dispose(): void {
+    this.#demo.free();
+  }
+}
+
+function rows(values: Float32Array, width: number): number[][] {
+  return Array.from({ length: values.length / width }, (_, row) => [
+    ...values.subarray(row * width, (row + 1) * width),
+  ]);
+}
+
+/** `starts` 是每条折线的起点下标，末尾另有总点数。 */
+function readLanes(values: Float32Array, starts: Uint32Array): Point[][] {
+  const points = rows(values, 2).map(([x = 0, z = 0]) => ({ x, z }));
+  return [...starts].slice(0, -1).map((start, lane) => points.slice(start, starts[lane + 1]));
+}
