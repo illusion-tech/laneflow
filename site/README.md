@@ -48,6 +48,8 @@ gh run download <运行> --name site --dir dist
 npm run preview
 ```
 
+发布与回退见[发布与回退官网][release]。
+
 ## 内容
 
 | 路径              | 内容                                                               |
@@ -79,3 +81,4 @@ npm run preview
 [website]: ../docs/design/website.md
 [dependency-security]: ../docs/governance/dependency-security.md
 [web-demo]: ../tools/laneflow-web-demo/README.md
+[release]: ../docs/guides/website-release.md

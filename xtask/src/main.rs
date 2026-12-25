@@ -34,9 +34,11 @@ fn main() -> ExitCode {
 fn run(args: Vec<String>) -> Result<(), String> {
     let command = args.first().map(String::as_str);
     // 命令不再用 `+<版本>` 选工具链，改由 rustup 按 rust-toolchain.toml 选用；这里在
-    // 每个命令启动前核对实际 rustc。钉版检查命令自己报告环境偏离，不被抢先拦下。
+    // 每个命令启动前核对实际 rustc。钉版检查命令自己报告环境偏离，不被抢先拦下；网站的发布
+    // 记录在没有检出仓库的 job 中读写，不使用工具链。
     if let Some(command) = command
         && command != "check-toolchain-pinning"
+        && command != "release-site"
     {
         toolchain_pinning::require_active_toolchain(&toolchain_pinning::workspace_root()?)?;
     }
@@ -75,9 +77,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("build-web-demo") => web_demo::build(&args[1..]),
         Some("check-web-demo") => web_demo::check(&args[1..]),
         Some("check-site") => site::check(&args[1..]),
+        Some("release-site") => site::release(&args[1..]),
         Some(command) => Err(format!("未知 xtask 命令: {command}")),
         None => Err(
-            "缺少 xtask 命令。可用命令: ci-plan, codeql-receipt, run-workspace-tests, audit-workspace-test-reuse, prejudge-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, check-fuzz-lockfile, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe, build-web-demo, check-web-demo, check-site"
+            "缺少 xtask 命令。可用命令: ci-plan, codeql-receipt, run-workspace-tests, audit-workspace-test-reuse, prejudge-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, check-fuzz-lockfile, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe, build-web-demo, check-web-demo, check-site, release-site"
                 .to_string(),
         ),
     }

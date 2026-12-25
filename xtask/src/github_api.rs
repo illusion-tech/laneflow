@@ -1,13 +1,20 @@
-//! 经 GitHub CLI 读 GitHub API。合并组逐任务回放、默认测试复用与 CodeQL 回执
-//! 共用这一处，不在各模块里各留一份调用。
+//! 经 GitHub CLI 访问 GitHub API。合并组逐任务回放、默认测试复用、CodeQL 回执与网站的
+//! 发布记录共用这一处，不在各模块里各留一份调用。
 
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
 use serde::de::DeserializeOwned;
 
 /// 读取 GitHub API 的一条路径。生产经 GitHub CLI；测试给固定应答。
 pub(crate) trait Transport {
     fn get(&self, endpoint: &str, subject: &str) -> Result<String, String>;
+}
+
+/// 还能写入 GitHub API。只有网站的发布记录使用。
+pub(crate) trait Writer: Transport {
+    /// 以 JSON 正文发送 `POST`，返回应答。
+    fn post(&self, endpoint: &str, body: &str, subject: &str) -> Result<String, String>;
 }
 
 pub(crate) struct GhCli;
@@ -26,6 +33,29 @@ impl Transport for GhCli {
         // 下载日志时 HTTP 错误可携带有时限的下载地址。
         if !result.status.success() {
             return Err(format!("GitHub API 无法读取{subject}"));
+        }
+        String::from_utf8(result.stdout).map_err(|_| format!("{subject}不是有效的 UTF-8"))
+    }
+}
+
+impl Writer for GhCli {
+    fn post(&self, endpoint: &str, body: &str, subject: &str) -> Result<String, String> {
+        let mut child = Command::new("gh")
+            .args(["api", "--method", "POST", endpoint, "--input", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| "无法启动 GitHub CLI".to_owned())?;
+        // 写完即关闭标准输入，`gh` 读到结尾后才发送。
+        let written = child
+            .stdin
+            .take()
+            .map_or(Ok(()), |mut input| input.write_all(body.as_bytes()));
+        let result = child
+            .wait_with_output()
+            .map_err(|error| format!("GitHub CLI 没有结束: {error}"))?;
+        if written.is_err() || !result.status.success() {
+            return Err(format!("GitHub API 无法写入{subject}"));
         }
         String::from_utf8(result.stdout).map_err(|_| format!("{subject}不是有效的 UTF-8"))
     }

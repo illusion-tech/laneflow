@@ -8,6 +8,7 @@ mod identity;
 mod license;
 mod notices;
 mod pages;
+mod release;
 mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +21,8 @@ use serde::de::DeserializeOwned;
 use crate::toolchain_pinning::workspace_root;
 use crate::web_demo::{self, captured, run};
 use identity::Identity;
+
+pub(crate) use release::run as release;
 
 const DIST: &str = "site/dist";
 const PROVENANCE: &str = "target/site/provenance.json";

@@ -517,7 +517,7 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   push 按原 Rust 路径门决定是否运行完整默认套件和各专项；定时与手工运行恒
   执行完整套件，见下文周期性主干全量回归。
 
-除 `Evidence` 与 `LuST baseline`（均无 `pull_request` 触发）外，各 workflow 均设
+除 `Evidence`、`LuST baseline` 与官网的发布工作流（均无 `pull_request` 触发）外，各 workflow 均设
 `concurrency` 分组：`pull_request` 事件按「workflow 名 + PR 号」分组，推送新 head 即取消同 PR 未完成的
 旧运行；merge_group、push、调度与手工事件以 `run_id` 兜底分组（唯一），永不互相
 取消——merge queue 的每个候选必须完整执行检查，安全基线运行不受 PR 推送影响
@@ -552,6 +552,11 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 提交上建临时分支，逐个选择这些分支手动触发，找出引起变化的改动。CodeQL 有
 自己的每周调度，不在这组回归里。Fuzz 保留 PR、合并组和手动触发，不纳入本次
 每周回归。
+
+官网由 `Site release` workflow（只有 `workflow_dispatch`，只接受 `main`）发布，它调用
+可复用的 `Site publish` workflow 写发布记录并部署到 GitHub Pages（#1580）。两者不参与
+合并检查，合入 `main` 不触发发布。规则见 `../design/website.md` 第 9 节，操作步骤见
+`../guides/website-release.md`。
 
 GitHub CodeQL、Secret Scanning 和 Dependabot 见 `security-scanning.md`。
 
