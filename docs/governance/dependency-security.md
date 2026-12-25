@@ -141,7 +141,7 @@ CI job 名称固定为 `Dependency policy`，并由 `main` ruleset 的 required 
 
 - Dependabot vulnerability alerts 可用。
 - Dependabot security updates 为 `enabled`。
-- `.github/dependabot.yml` 每周检查 Cargo 与 GitHub Actions version updates。
+- `.github/dependabot.yml` 每周检查 Cargo、npm 与 GitHub Actions version updates。
 - `github/codeql-action` 的全部 step pin 经 `groups: codeql-action` 分组在同一 PR 内整体升级（init/analyze/upload-sarif 必须同版本，拆分单侧升级会以 configuration error 失败，#1326）。
 - 每个 ecosystem 最多同时打开 5 个 version update PR，避免维护队列失控。
 
@@ -247,8 +247,7 @@ check 中逐目录执行 `cargo deny check`（或等价方案），并由 Depend
 ## 9. 网站的 npm 依赖
 
 `site/` 使用 npm 依赖，设计见[对外网站][website]。这些包不进入 Cargo 依赖图，cargo-deny 不检查它们，
-因此由 `Site checks` 按本节检查。规则与检查同时生效：第一个引入 `site/` 的 PR 必须一并接入本节要求的
-检查与更新配置，此前仓库没有 npm 依赖。
+因此由 `Site checks` 执行 `xtask check-site`，按本节检查。
 
 ### 9.1 许可证
 
@@ -267,14 +266,19 @@ check 中逐目录执行 `cargo deny check`（或等价方案），并由 Depend
 - Rust 编译出的 `.wasm`：所含 crate 由锁定的依赖图确定，按第 4 节检查；标准库以工具链自带的许可证
   说明为准。
 
-预编译文件内嵌的第三方代码，不能用外层 npm 包声明的许可证代替，须有上游清单或逐项核对记录。记录写明
-包版本与文件摘要，任一项改变后重新核对。
+打包工具的输出以构建时写出的模块清单为来源记录。构建工具直接写入、没有源文件可对应的文件，逐个登记在
+`xtask/data/site.toml` 中。
+
+预编译文件内嵌的第三方代码，不能用外层 npm 包声明的许可证代替，须有上游清单或逐项核对记录。脚本中打包
+进来的 npm 包代码，以及编译进 `.wasm` 的 Rust 标准库，都须有这样的记录。记录写在同一文件中，写明包版本与
+文件摘要，任一项改变后重新核对，因此工具链升级后须更新标准库的记录。摘要只用来发现记录过期：npm 包取
+锁文件的 `integrity`，其他文件取 SHA-256。
 
 npm 包的许可证从锁文件读取，`OR` 与 `AND` 表达式按第 4.1 节判断。来源未知、许可证无法确定、不在允许
 范围，或属于 GPL、AGPL 等强 copyleft 时，检查失败。
 
-制品包含一份第三方声明，列出随网站分发的第三方内容及其版本、许可证原文、版权声明与适用的 NOTICE。
-声明由构建生成，检查核对它与制品一致。
+制品包含一份第三方声明 `third-party-notices.txt`，列出随网站分发的第三方内容及其版本、许可证原文、版权
+声明与适用的 NOTICE。声明不手工维护：检查按刚核对过的来源生成它，缺少许可证原文时失败。
 
 检查自身的测试至少包含以下负例，每一项都必须失败：把依赖包中的文件直接复制到 `public/`、制品中出现没有
 登记来源的生成文件、内嵌内容的核对记录缺失或过期。
@@ -288,7 +292,9 @@ Adapter。
 - 使用随 Node 提供的 npm，依赖由 `site/package-lock.json` 锁定。
 - 安装一律使用 `npm ci --ignore-scripts`，不执行依赖的安装脚本。
 - 只使用 npm 官方 registry，不使用 Git、URL 或本地路径依赖。
-- `.github/dependabot.yml` 随 `site/` 入库增加 `/site` 的 npm 更新。
+- `.github/dependabot.yml` 每周检查 `/site` 的 npm 更新，Astro 与 `@astrojs/*` 在同一 PR 内升级。
+- 间接依赖的漏洞没有兼容升级时，可以在 `site/package.json` 的 `overrides` 中指定已修复的版本，须核对构建
+  结果不变。上游跟进后删除。
 
 ### 9.3 漏洞
 

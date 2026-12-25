@@ -75,7 +75,7 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn checked_root(args: &[String], command: &str) -> Result<PathBuf, String> {
+pub(crate) fn checked_root(args: &[String], command: &str) -> Result<PathBuf, String> {
     if !args.is_empty() {
         return Err(format!("用法：cargo run --locked -p xtask -- {command}"));
     }
@@ -83,7 +83,7 @@ fn checked_root(args: &[String], command: &str) -> Result<PathBuf, String> {
 }
 
 /// 构建访客下载的文件与原生摘要，核对体积与摘要的身份，返回摘要文件的内容。
-fn build_output(root: &Path) -> Result<String, String> {
+pub(crate) fn build_output(root: &Path) -> Result<String, String> {
     check_bindgen_version(root)?;
     let wasm = cargo_artifact(
         // 只有浏览器需要 cdylib，清单里不声明：其余构建与 Wire 审计面对的是普通的库。
@@ -251,7 +251,7 @@ fn cargo(root: &Path) -> Command {
     command
 }
 
-fn run(command: &mut Command) -> Result<(), String> {
+pub(crate) fn run(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let status = command
         .status()
@@ -263,7 +263,7 @@ fn run(command: &mut Command) -> Result<(), String> {
 }
 
 /// 运行命令并取回标准输出；标准错误直接显示。
-fn captured(command: &mut Command) -> Result<String, String> {
+pub(crate) fn captured(command: &mut Command) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let output = command
         .stderr(Stdio::inherit())

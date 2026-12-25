@@ -1,0 +1,151 @@
+/** 首页的哈希核对：重新推进固定负载，与原生程序的结果比较（docs/design/website.md §5.4）。 */
+import native from '../../../target/site/demo/native-digests.json';
+import { element, onChoice, onVisibility, press, prefersStill } from './page';
+import { Plot } from './plot';
+import { Simulation } from './simulation';
+import { strings } from './strings';
+
+const TICKS_PER_FRAME = 50;
+/** 每隔这么多拍在图上记录一次位置。 */
+const SAMPLE_TICKS = 10;
+/** 页面显示哈希的开头这么多位；比较时用全文。 */
+const SHOWN_DIGITS = 16;
+
+type State = 'running' | 'match' | 'mismatch' | 'failed';
+
+export class DigestCheck {
+  readonly #root: HTMLElement;
+  readonly #canvas: HTMLCanvasElement;
+  readonly #seeds: HTMLElement;
+  readonly #browser: HTMLElement;
+  readonly #native: HTMLElement;
+  readonly #result: HTMLElement;
+  readonly #tooltip: HTMLElement;
+  readonly #again: HTMLButtonElement;
+  #plot: Plot | undefined;
+  #seed: number = native.runs[0]?.seed ?? 0;
+  #visible = false;
+  #resume: (() => void) | undefined;
+  /** 每次重新运行加一，过时的运行据此停下。 */
+  #generation = 0;
+
+  constructor(root: HTMLElement) {
+    this.#root = root;
+    this.#canvas = element(root, 'canvas', HTMLCanvasElement);
+    this.#seeds = element(root, '[data-part="seeds"]', HTMLElement);
+    this.#browser = element(root, '[data-part="browser"]', HTMLElement);
+    this.#native = element(root, '[data-part="native"]', HTMLElement);
+    this.#result = element(root, '[data-part="result"]', HTMLElement);
+    this.#tooltip = element(root, '[data-part="tooltip"]', HTMLElement);
+    this.#again = element(root, '[data-part="again"]', HTMLButtonElement);
+  }
+
+  start(): void {
+    element(this.#root, '[data-part="controls"]', HTMLElement).hidden = false;
+    this.#showNative();
+    onChoice(this.#seeds, (seed) => {
+      this.#seed = seed;
+      void this.#run();
+    });
+    this.#again.addEventListener('click', () => void this.#run());
+    // 第一次看到图表时自动运行；减少动态效果时不显示空图表，等访客操作。
+    if (!prefersStill.matches) this.#root.dataset['state'] = 'waiting';
+    onVisibility(this.#canvas, (visible) => {
+      this.#visible = visible;
+      if (!visible) return;
+      this.#resume?.();
+      if (this.#generation === 0) void this.#run();
+    });
+    this.#connectPlot();
+  }
+
+  async #run(): Promise<void> {
+    this.#generation += 1;
+    const generation = this.#generation;
+    const seed = this.#seed;
+    press(this.#seeds, seed);
+    this.#showNative();
+    this.#tooltip.hidden = true;
+    this.#show('running', strings.running);
+    let simulation: Simulation | undefined;
+    try {
+      simulation = await Simulation.create(native.vehicles, seed);
+      const plot = new Plot(this.#canvas, simulation.scene, (native.ticks * simulation.tickMs) / 1_000);
+      this.#plot = plot;
+      for (let tick = 0; tick < native.ticks; tick += SAMPLE_TICKS) {
+        if (tick % TICKS_PER_FRAME === 0) {
+          this.#browser.textContent = shorten(simulation.digest());
+          if (!prefersStill.matches) plot.draw();
+          await this.#nextVisibleFrame();
+          if (generation !== this.#generation) return;
+        }
+        simulation.advance(SAMPLE_TICKS);
+        const frame = simulation.frame();
+        plot.record(frame, (frame.tick * simulation.tickMs) / 1_000);
+      }
+      plot.draw();
+      const digest = simulation.digest();
+      this.#browser.textContent = shorten(digest);
+      this.#browser.title = digest;
+      if (digest === this.#expected(seed)) this.#show('match', strings.match);
+      else this.#show('mismatch', strings.mismatch(seed));
+    } catch (error) {
+      console.error(error);
+      if (generation === this.#generation) this.#show('failed', strings.checkFailed);
+    } finally {
+      simulation?.dispose();
+    }
+  }
+
+  /** 图表移出屏幕后停在这里，直到重新可见。 */
+  async #nextVisibleFrame(): Promise<void> {
+    if (!this.#visible) {
+      await new Promise<void>((resolve) => {
+        this.#resume = resolve;
+      });
+      this.#resume = undefined;
+    }
+    await new Promise(requestAnimationFrame);
+  }
+
+  #expected(seed: number): string | undefined {
+    return native.runs.find((run) => run.seed === seed)?.digest;
+  }
+
+  #showNative(): void {
+    const digest = this.#expected(this.#seed) ?? '';
+    this.#native.textContent = shorten(digest);
+    this.#native.title = digest;
+  }
+
+  #show(state: State, text: string): void {
+    this.#root.dataset['state'] = state;
+    this.#result.textContent = text;
+  }
+
+  #connectPlot(): void {
+    this.#canvas.addEventListener('pointermove', (event) => {
+      const { left, top, width } = this.#canvas.getBoundingClientRect();
+      const hover = this.#plot?.hover(event.clientX - left, event.clientY - top);
+      this.#tooltip.hidden = !hover;
+      if (!hover) return;
+      this.#tooltip.textContent = hover.text;
+      const own = this.#tooltip.offsetWidth;
+      this.#tooltip.style.left = `${Math.max(0, Math.min(width - own, hover.left - own / 2))}px`;
+      this.#tooltip.style.top = `${Math.max(0, hover.top - 46)}px`;
+    });
+    this.#canvas.addEventListener('pointerleave', () => {
+      this.#tooltip.hidden = true;
+      this.#plot?.clearHover();
+    });
+    new ResizeObserver(() => {
+      this.#plot?.resize();
+      this.#plot?.draw();
+    }).observe(this.#canvas);
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.#plot?.draw());
+  }
+}
+
+function shorten(digest: string): string {
+  return digest.slice(0, SHOWN_DIGITS);
+}

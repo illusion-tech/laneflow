@@ -21,6 +21,23 @@ updates:
           - "minor"
           - "patch"
 
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Hong_Kong
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build(deps)"
+    # Starlight 与类型检查工具按 Astro 的主版本发布，分开升级会得到不兼容的组合。
+    groups:
+      astro:
+        patterns:
+          - "astro"
+          - "@astrojs/*"
+
   - package-ecosystem: github-actions
     # 根目录只覆盖 .github/workflows；composite action 须单独列出。
     directories:

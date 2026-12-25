@@ -1,0 +1,236 @@
+---
+import posterDark from '../assets/hero-dark.webp';
+import posterDarkNarrow from '../assets/hero-dark-narrow.webp';
+import poster from '../assets/hero.webp';
+import posterNarrow from '../assets/hero-narrow.webp';
+import native from '../../../target/site/demo/native-digests.json';
+import Base from '../layouts/Base.astro';
+import '../styles/home.css';
+import Brand from './Brand.astro';
+import { copy, quickstart, type Language } from './copy';
+import Phrases from './Phrases.astro';
+
+interface Props {
+  language: Language;
+}
+
+const text = copy[Astro.props.language];
+const spaced = text.lang === 'en';
+const seeds = native.runs.map((run) => run.seed);
+const { controls } = text.hero;
+---
+
+<Base
+  lang={text.lang}
+  title={text.title}
+  description={text.description}
+  path={text.path}
+  translations={[
+    { lang: 'en', path: copy.en.path },
+    { lang: 'zh-CN', path: copy.zh.path },
+    { lang: 'x-default', path: copy.en.path },
+  ]}
+  image={poster}
+>
+  <a class="skip" href="#content">{text.skip}</a>
+  <header class="top">
+    <nav class="wrap" aria-label={text.nav.label}>
+      <Brand href={text.path} />
+      {text.nav.items.map((item) => <a href={item.href}>{item.text}</a>)}
+      <a href={text.nav.other.href} hreflang={text.nav.other.lang} lang={text.nav.other.lang}>
+        {text.nav.other.text}
+      </a>
+    </nav>
+  </header>
+
+  <main id="content" tabindex="-1">
+    <section class="hero" data-demo="hero" data-state="still">
+      <div class="street">
+        <picture class="still">
+          <source
+            media="(max-width: 760px) and (prefers-color-scheme: dark)"
+            srcset={posterDarkNarrow.src}
+          />
+          <source media="(max-width: 760px)" srcset={posterNarrow.src} />
+          <source media="(prefers-color-scheme: dark)" srcset={posterDark.src} />
+          <img src={poster.src} width={poster.width} height={poster.height} alt={text.hero.scene} />
+        </picture>
+        <canvas
+          tabindex="0"
+          role="img"
+          aria-label={text.hero.scene}
+          aria-describedby="scene-help"></canvas>
+        <div class="wrap words">
+          <h1><Phrases phrases={text.hero.heading} spaced={spaced} /></h1>
+          <p>{text.hero.text}</p>
+          <p class="actions">
+            <a class="button solid" href="#start">{text.hero.start}</a>
+            <a class="button" href="#same">{text.hero.verify}</a>
+          </p>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="wrap">
+          <div class="controls" role="group" aria-label={controls.label}>
+            <button type="button" class="play" data-part="play"></button>
+            <div class="choice" role="group" aria-labelledby="speed-label" data-part="speed">
+              <span id="speed-label">{controls.speed}</span>
+              {
+                [1, 4].map((value) => (
+                  <button type="button" data-value={value} aria-pressed={value === 1}>
+                    {value}×
+                  </button>
+                ))
+              }
+            </div>
+            <div class="choice" role="group" aria-labelledby="vehicles-label" data-part="vehicles">
+              <span id="vehicles-label">{controls.vehicles}</span>
+              {
+                [50, 100, 200].map((value) => (
+                  <button type="button" data-value={value} aria-pressed={value === 100}>
+                    {value}
+                  </button>
+                ))
+              }
+            </div>
+            <label class="choice">
+              <span>{controls.seed}</span>
+              <input type="number" min="0" max="4294967295" value="0" inputmode="numeric" data-part="seed" />
+            </label>
+            <button type="button" data-part="follow">{controls.follow}</button>
+            <button type="button" data-part="home" hidden>{controls.home}</button>
+          </div>
+          <p class="status" role="status" data-part="status">{text.hero.still}</p>
+          <p class="fine"><span id="scene-help">{text.hero.sceneHelp}</span> {text.hero.scenery}</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="same" data-demo="check">
+      <div class="wrap">
+        <h2><Phrases phrases={text.same.heading} spaced={spaced} /></h2>
+        <p class="lead">{text.same.text}</p>
+        <div class="seeds" data-part="controls" hidden>
+          <div class="choice" role="group" aria-labelledby="check-seed-label" data-part="seeds">
+            <span id="check-seed-label">{text.same.seed}</span>
+            {
+              seeds.map((seed, index) => (
+                <button type="button" data-value={seed} aria-pressed={index === 0}>
+                  {seed}
+                </button>
+              ))
+            }
+          </div>
+          <button type="button" class="button" data-part="again">{text.same.run}</button>
+        </div>
+        <div class="plot">
+          <canvas role="img" aria-label={text.same.plot}></canvas>
+          <div class="tooltip" data-part="tooltip" hidden></div>
+        </div>
+        <p class="note">{text.same.plotNote}</p>
+        <dl class="hashes">
+          <dt>{text.same.browser}</dt>
+          <dd data-part="browser">{text.same.idle}</dd>
+          <dt>{text.same.native}</dt>
+          <dd data-part="native">{native.runs[0]?.digest.slice(0, 16)}</dd>
+        </dl>
+        <p class="result" role="status" data-part="result"></p>
+        <p class="note">{text.same.limits}</p>
+      </div>
+    </section>
+
+    <section id="roles" class="field">
+      <div class="wrap">
+        <h2><Phrases phrases={text.roles.heading} spaced={spaced} /></h2>
+        <p class="lead">{text.roles.text}</p>
+        <div class="columns">
+          {
+            [text.roles.ours, text.roles.yours].map((role) => (
+              <div>
+                <h3>{role.title}</h3>
+                <ul class="lines">
+                  {role.items.map((item) => (
+                    <li>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ))
+          }
+        </div>
+        <pre class="code" tabindex="0" role="region" aria-label={text.roles.codeLabel}><code><span class="comment">{text.roles.stepComment}</span>
+{`world.step(TickInput::new(16))?;
+
+`}<span class="comment">{text.roles.poseComment}</span>
+{`inputs.clear();
+for (index, (_, source)) in world.committed_pose_sources().enumerate() {
+    inputs.push(PoseInput::from_source(PoseRecordId::new(index as u32), source));
+}
+spatial.extract_pose_batch(token, &inputs, &mut poses)?;
+for car in poses.records() {
+    place(car.record(), car.pose());
+}`}</code></pre>
+      </div>
+    </section>
+
+    <section id="parts">
+      <div class="wrap">
+        <h2><Phrases phrases={text.parts.heading} spaced={spaced} /></h2>
+        <p class="lead">{text.parts.text}</p>
+        <ol class="flow">
+          <li class="step"><h3>{text.parts.artifact.title}</h3><p>{text.parts.artifact.text}</p></li>
+          <li class="step"><h3>{text.parts.revision.title}</h3><p>{text.parts.revision.text}</p></li>
+          <li class="split">
+            <div class="step"><h3>{text.parts.world.title}</h3><p>{text.parts.world.text}</p></div>
+            <div class="step optional"><h3>{text.parts.spatial.title}</h3><p>{text.parts.spatial.text}</p></div>
+          </li>
+          <li class="step"><h3>{text.parts.host.title}</h3><p>{text.parts.host.text}</p></li>
+        </ol>
+        <p class="more"><a href={text.parts.more.href}>{text.parts.more.text}</a></p>
+      </div>
+    </section>
+
+    <section id="status" class="quiet">
+      <div class="wrap">
+        <h2><Phrases phrases={text.status.heading} spaced={spaced} /></h2>
+        <p class="lead">{text.status.text}</p>
+        <div class="columns">
+          {
+            [text.status.now, text.status.notYet].map((column) => (
+              <div>
+                <h3>{column.title}</h3>
+                <ul class="lines">
+                  {column.items.map((item) => (
+                    <li>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ))
+          }
+        </div>
+        <p class="more"><a href={text.status.more.href}>{text.status.more.text}</a></p>
+      </div>
+    </section>
+
+    <section id="start">
+      <div class="wrap">
+        <h2><Phrases phrases={text.start.heading} spaced={spaced} /></h2>
+        <p class="lead">{text.start.text}</p>
+        <pre class="code" tabindex="0" role="region" aria-label={text.start.codeLabel}><code data-part="commands">{quickstart}</code></pre>
+        <p class="more">
+          <button type="button" class="button" data-part="copy" hidden>{text.start.copy}</button>
+          {text.start.links.map((link) => <a href={link.href}>{link.text}</a>)}
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>{text.footer.license}</span>
+      {text.footer.links.map((link) => <a href={link.href}>{link.text}</a>)}
+    </div>
+  </footer>
+  <script>
+    import '../demo/home';
+  </script>
+</Base>

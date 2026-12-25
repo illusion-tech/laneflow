@@ -25,3 +25,7 @@ reason = "MSRV 提升历史保留当时的版本号，作为决策史不随升�
 [[exempt]]
 path = "tools/laneflow-urban-generator/fixtures/v1/README.md"
 reason = "2026-10-22 的夹具生成记录，命令是当时实际执行的写法"
+
+[[exempt]]
+path = "xtask/data/site.toml"
+reason = "记录核对过的标准库版本；工具链升级后须重新核对再更新，不能引用当前版本"

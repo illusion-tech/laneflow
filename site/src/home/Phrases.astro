@@ -1,0 +1,11 @@
+---
+// 标题按短语折行，不在词中间断开；中文短语之间不加空格。
+interface Props {
+  phrases: readonly string[];
+  spaced: boolean;
+}
+
+const { phrases, spaced } = Astro.props;
+---
+
+{phrases.map((phrase, index) => <><span class="phrase">{phrase}</span>{spaced && index < phrases.length - 1 ? ' ' : ''}</>)}

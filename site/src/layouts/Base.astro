@@ -1,0 +1,73 @@
+---
+import type { ImageMetadata } from 'astro';
+import markDark from '../../../assets/brand/laneflow-mark-dark.svg?url';
+import mark from '../../../assets/brand/laneflow-mark.svg?url';
+import '../styles/site.css';
+
+interface Props {
+  lang: 'en' | 'zh-CN';
+  title: string;
+  description: string;
+  /** 本页的路径；404 页面没有固定地址，不提供规范地址与译文关联。 */
+  path?: string;
+  translations?: readonly { lang: string; path: string }[];
+  image?: ImageMetadata;
+}
+
+const { lang, title, description, path, translations = [], image } = Astro.props;
+const absolute = (target: string): string => new URL(target, Astro.site).href;
+// 页面没有内联脚本与样式。策略必须在所有脚本之前（docs/design/website.md §7.2）。
+const policy = [
+  "default-src 'none'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self'",
+  "img-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta http-equiv="content-security-policy" content={policy} />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href={mark} media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/svg+xml" href={markDark} media="(prefers-color-scheme: dark)" />
+    {
+      path ? (
+        <>
+          <link rel="canonical" href={absolute(path)} />
+          <meta property="og:url" content={absolute(path)} />
+        </>
+      ) : (
+        <meta name="robots" content="noindex" />
+      )
+    }
+    {
+      translations.map((translation) => (
+        <link rel="alternate" hreflang={translation.lang} href={absolute(translation.path)} />
+      ))
+    }
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="LaneFlow" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {
+      image && (
+        <>
+          <meta property="og:image" content={absolute(image.src)} />
+          <meta name="twitter:card" content="summary_large_image" />
+        </>
+      )
+    }
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>

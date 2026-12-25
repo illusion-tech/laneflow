@@ -1,0 +1,16 @@
+---
+import markDark from '../../../assets/brand/laneflow-mark-dark.svg?url';
+import mark from '../../../assets/brand/laneflow-mark.svg?url';
+
+interface Props {
+  href: string;
+}
+---
+
+<a class="brand" href={Astro.props.href}>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset={markDark} />
+    <img src={mark} width="32" height="32" alt="" />
+  </picture>
+  LaneFlow
+</a>

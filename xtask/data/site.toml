@@ -1,0 +1,35 @@
+# 网站检查的登记（docs/governance/dependency-security.md 第 9.1 节），由 `xtask check-site` 读取。
+
+# 只在构建时使用、不随网站分发的 npm 包，除 deny.toml 的允许列表外另外允许的许可证。
+# 不适用于 Cargo 依赖。
+build_only_licenses = [
+    "0BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BlueOak-1.0.0",
+    "CC0-1.0",
+    "ISC",
+    "LGPL-3.0-or-later",
+    "MPL-2.0",
+]
+
+# 构建工具直接写入静态目录的文件：没有源文件可以对应，逐个登记生成它的包。
+[[generated]]
+path = "sitemap-0.xml"
+package = "@astrojs/sitemap"
+
+[[generated]]
+path = "sitemap-index.xml"
+package = "@astrojs/sitemap"
+
+# 预编译内容的核对记录。版本或摘要改变后检查失败，须重新核对内容再更新。
+[[embedded]]
+component = "rust-std"
+version = "1.100.0"
+# 工具链自带的 share/doc/rust/COPYRIGHT-library.html 的 SHA-256。
+digest = "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799"
+contents = """
+该说明的 In-tree files 一节，以及 wasm32-unknown-unknown 标准库链接并在说明中列出的外部 crate，
+都写入第三方声明。标准库另外链接 addr2line、adler2、miniz_oxide 与 object，说明没有列出它们；
+它们只用于解析回溯，这个目标不支持回溯。保留符号名构建演示后核对，模块中没有这四个 crate 的函数。
+"""
