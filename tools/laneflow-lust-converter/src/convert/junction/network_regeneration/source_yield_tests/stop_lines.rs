@@ -32,6 +32,13 @@ const FROM_SI: [Turn; 3] = [
     turn("Bi", "Bo", &[]),
 ];
 
+/// `Si` 上只有一条直行机动，横穿的一方让它先行。
+fn priority_network(setback: f64, keep: f64) -> SumoNetwork {
+    let mut lanes = crossing_before_the_stop_line(setback, keep);
+    lanes.retain(|lane| lane.id != "Wo");
+    network(&lanes, &[turn("Si", "No", &[]), turn("Bi", "Bo", &[0])])
+}
+
 fn setback_mm(converted: &Converted, from: &str, to: &str) -> Option<u64> {
     let record = converted.record(from, to);
     record.get("stopLineSetbackMm").map(|mm| {
@@ -98,6 +105,19 @@ fn a_stop_line_that_would_have_to_move_more_than_three_metres_stays() {
         "{error}"
     );
     assert_eq!(error.rejection().0, RejectionCode::ConflictPassage);
+
+    // 所需的距离接近 3 m 时，另留的余量只占剩下的部分。
+    for needed in [2.989, 2.990, 2.997] {
+        let converted = convert(&priority_network(needed, ARM))
+            .unwrap_or_else(|error| panic!("{needed}: {error}"));
+        assert_eq!(setback_mm(&converted, "Si", "No"), Some(3_000), "{needed}");
+    }
+    let error = rejection(&priority_network(3.001, ARM));
+    assert_eq!(
+        fault(&error),
+        Some(CheckFault::PassageReachesGate),
+        "{error}"
+    );
 }
 
 #[test]
@@ -133,20 +153,24 @@ fn a_stop_line_moves_back_whichever_side_the_source_lets_go_first() {
 
 #[test]
 fn a_move_that_leads_to_another_rejection_reports_the_first_one() {
-    let turns = [turn("Si", "No", &[]), turn("Bi", "Bo", &[0])];
-    let convert_kept = |keep| {
-        let mut lanes = crossing_before_the_stop_line(0.4, keep);
-        lanes.retain(|lane| lane.id != "Wo");
-        convert(&network(&lanes, &turns))
-    };
-    assert!(convert_kept(4.5).is_ok());
-    // 移动以后入口车道短于后轴到车头的 3.9 m，车头停在门前的位置没有证据。
-    let error = convert_kept(4.2).err().expect("unproven positions");
-    assert_eq!(
-        fault(&error),
-        Some(CheckFault::PassageReachesGate),
-        "{error}"
-    );
+    // 移动以后入口车道不得短于后轴到车头的 3.9 m，否则车头停在门前的位置没有证据。接触只早于
+    // 停止线几毫米时也只移这么多，不多占车道。
+    for (needed, enough, short) in [(0.4, 4.5, 4.2), (0.002, 3.94, 3.9)] {
+        let converted = convert(&priority_network(needed, enough))
+            .unwrap_or_else(|error| panic!("{needed}: {error}"));
+        let moved = setback_mm(&converted, "Si", "No").expect("moved stop line");
+        let needed_mm = (needed * 1_000.0) as u64;
+        assert!(
+            (needed_mm..=needed_mm + 20).contains(&moved),
+            "{needed}: moved {moved} mm"
+        );
+        let error = rejection(&priority_network(needed, short));
+        assert_eq!(
+            fault(&error),
+            Some(CheckFault::PassageReachesGate),
+            "{error}"
+        );
+    }
 }
 
 #[test]

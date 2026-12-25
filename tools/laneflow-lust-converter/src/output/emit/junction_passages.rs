@@ -161,7 +161,7 @@ pub(super) fn plan_staged_conflict<'a>(
         .certify([&yielding, &priority], next_gate_boundaries)
 }
 
-/// 查找停止线后移距离的步长。接触一直延续到停止线时，按它逐步越过这一段。
+/// 查找停止线后移距离的步长。接触一直延续到停止线时，按它逐步越过这一段，再收紧最后一步。
 const SETBACK_STEP_MM: u64 = 50;
 
 /// 最早可能的接触离停止线不超过这一距离时，按接触一直延续到停止线处理：扫掠只到停止线为止，
@@ -192,31 +192,52 @@ pub(super) fn stop_line_setbacks(
     };
     let [a, b] = paths;
     let mut paths = [Prepared::new(a, &mut work)?, Prepared::new(b, &mut work)?];
-    loop {
+    // 门在最早可能的接触之后的一侧，和两者的距离。
+    let mut first_short = |paths: &[Prepared<'_>; 2]| -> Result<Option<(usize, u64)>> {
         *work.remaining = sweep_work;
-        // 一次只移一侧。对方的缺口可能因此变大，下一轮按移动以后的范围重算。
-        let short = match sweep_contact(&paths, ContactScope::InsideJunction, &mut work)? {
-            Some(range) => (0..2).find_map(|side| {
+        let range = sweep_contact(paths, ContactScope::InsideJunction, &mut work)?;
+        Ok(range.and_then(|range| {
+            (0..2).find_map(|side| {
                 let front_mm = range.bumpers[side].first_front_mm;
                 let short_mm = paths[side].stations.entry_mm().checked_sub(front_mm)?;
                 Some((side, short_mm))
-            }),
-            None => None,
-        };
-        let Some((side, short_mm)) = short else {
-            return Ok(Some(paths.map(|path| path.stations.setback_mm)));
-        };
+            })
+        }))
+    };
+    // 最后一步是逐步试探时，这一步之前的距离。
+    let mut stepped_from = [None; 2];
+    // 一次只移一侧。对方的缺口可能因此变大，下一轮按移动以后的范围重算。
+    while let Some((side, short_mm)) = first_short(&paths)? {
         let limit_mm = limits_mm[side];
         let moved_mm = paths[side].stations.setback_mm;
-        let setback_mm = if short_mm > CLIPPED_CONTACT_MM {
-            moved_mm + short_mm + 1
-        } else {
+        let steps = short_mm <= CLIPPED_CONTACT_MM;
+        let setback_mm = if steps {
             (moved_mm + SETBACK_STEP_MM).min(limit_mm)
+        } else {
+            moved_mm + short_mm + 1
         };
+        stepped_from[side] = steps.then_some(moved_mm);
         if moved_mm >= limit_mm || setback_mm > limit_mm || !paths[side].set_back(setback_mm) {
             return Ok(None);
         }
     }
+    for side in 0..2 {
+        let Some(mut short_at) = stepped_from[side] else {
+            continue;
+        };
+        let mut clear_at = paths[side].stations.setback_mm;
+        while clear_at - short_at > 1 {
+            let middle = short_at.midpoint(clear_at);
+            paths[side].set_back(middle);
+            if first_short(&paths)?.is_some() {
+                short_at = middle;
+            } else {
+                clear_at = middle;
+            }
+        }
+        paths[side].set_back(clear_at);
+    }
+    Ok(Some(paths.map(|path| path.stations.setback_mm)))
 }
 
 /// 在规范折线的逐弦恒定姿态下，用全部适用车身证明接触范围。
@@ -1485,13 +1506,14 @@ mod tests {
         assert_eq!(other, 0);
         // 横穿处在对方的出口车道上：只有停止线之后的接触计入，移动以后才看到其余的。
         let [moved, other] = setbacks(outside, [3_000; 2]).expect("room to move");
-        assert!((1_900..=1_960).contains(&moved), "{moved}");
+        assert!((1_900..=1_905).contains(&moved), "{moved}");
         assert_eq!(other, 0);
-        // 逐步试探时，最后一步正好到上限。
-        assert_eq!(setbacks(outside, [1_930, 3_000]), Some([1_930, 0]));
 
         for connector in [inside, outside] {
-            assert_eq!(setbacks(connector, [1_800, 3_000]), None);
+            // 上限恰好够时移到上限，再少 1 mm 就避不开。
+            let [moved, _] = setbacks(connector, [3_000; 2]).unwrap();
+            assert_eq!(setbacks(connector, [moved, 3_000]), Some([moved, 0]));
+            assert_eq!(setbacks(connector, [moved - 1, 3_000]), None);
             // 这一侧不能移动时，移动对方也避不开。
             assert_eq!(setbacks(connector, [0, 3_000]), None);
         }
