@@ -37,7 +37,7 @@ export interface Frame {
 export const RED = 0;
 export const YELLOW = 1;
 
-/** 接口文件随页面脚本载入，体积大的 `.wasm` 到这里才下载。首屏与核对共用一次，失败后不重试。 */
+/** 接口文件随页面脚本载入，体积大的 `.wasm` 到这里才下载。首屏与核对共用一次。 */
 let loading: ReturnType<typeof initialise> | undefined;
 
 export class Simulation {
@@ -47,7 +47,13 @@ export class Simulation {
 
   static async create(vehicles: number, seed: number): Promise<Simulation> {
     loading ??= initialise();
-    await loading;
+    try {
+      await loading;
+    } catch (error) {
+      // 不自动重试；访客再次点击核对时重新下载。
+      loading = undefined;
+      throw error;
+    }
     return new Simulation(new CorridorDemo(vehicles, seed));
   }
 

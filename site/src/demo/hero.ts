@@ -20,6 +20,7 @@ export class Hero {
   readonly #root: HTMLElement;
   readonly #canvas: HTMLCanvasElement;
   readonly #status: HTMLElement;
+  readonly #progress: HTMLElement;
   readonly #play: HTMLButtonElement;
   readonly #home: HTMLButtonElement;
   readonly #vehicles: HTMLElement;
@@ -44,6 +45,7 @@ export class Hero {
     this.#root = root;
     this.#canvas = element(root, 'canvas', HTMLCanvasElement);
     this.#status = element(root, '[data-part="status"]', HTMLElement);
+    this.#progress = element(root, '[data-part="progress"]', HTMLElement);
     this.#play = element(root, '[data-part="play"]', HTMLButtonElement);
     this.#home = element(root, '[data-part="home"]', HTMLButtonElement);
     this.#vehicles = element(root, '[data-part="vehicles"]', HTMLElement);
@@ -79,6 +81,7 @@ export class Hero {
       this.#current = simulation.frame();
       this.#previous = this.#current;
       this.#root.dataset['state'] = 'live';
+      this.#status.textContent = '';
       this.#refresh();
     } catch (error) {
       if (generation === this.#generation) this.#fail(error);
@@ -89,7 +92,9 @@ export class Hero {
   #fail(error: unknown): void {
     console.error(error);
     this.#simulation = undefined;
+    this.#current = undefined;
     this.#root.dataset['state'] = 'failed';
+    this.#progress.textContent = '';
     this.#status.textContent = strings.failed;
   }
 
@@ -132,6 +137,7 @@ export class Hero {
     let start: { x: number; y: number } | undefined;
     let dragged = false;
     canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
       start = { x: event.clientX, y: event.clientY };
       dragged = false;
       canvas.setPointerCapture(event.pointerId);
@@ -157,6 +163,8 @@ export class Hero {
       this.#refresh();
     });
     canvas.addEventListener('keydown', (event) => {
+      // 带修饰键的方向键是浏览器或读屏软件的快捷键。
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const step = {
         ArrowLeft: [60, 0],
         ArrowRight: [-60, 0],
@@ -248,7 +256,7 @@ export class Hero {
     // 每秒更新几次就够，数字不必逐帧跳动。
     if (!this.#playing || Math.abs(current.tick - this.#shownTick) >= STATUS_TICKS) {
       this.#shownTick = current.tick;
-      this.#status.textContent = strings.progress(current.tick, current.cars.length);
+      this.#progress.textContent = strings.progress(current.tick, current.cars.length);
     }
   }
 

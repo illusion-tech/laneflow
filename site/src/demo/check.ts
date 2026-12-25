@@ -1,6 +1,6 @@
 /** 首页的哈希核对：重新推进固定负载，与原生程序的结果比较（docs/design/website.md §5.4）。 */
 import native from '../../../target/site/demo/native-digests.json';
-import { element, onChoice, onVisibility, press, prefersStill } from './page';
+import { element, nextFrame, onChoice, onVisibility, press, prefersStill } from './page';
 import { Plot } from './plot';
 import { Simulation } from './simulation';
 import { strings } from './strings';
@@ -53,7 +53,7 @@ export class DigestCheck {
     onVisibility(this.#canvas, (visible) => {
       this.#visible = visible;
       if (!visible) return;
-      this.#resume?.();
+      this.#wake();
       if (this.#generation === 0) void this.#run();
     });
     this.#connectPlot();
@@ -62,6 +62,8 @@ export class DigestCheck {
   async #run(): Promise<void> {
     this.#generation += 1;
     const generation = this.#generation;
+    // 让停在屏幕外的上一次运行醒来，发现自己过时后释放模拟。
+    this.#wake();
     const seed = this.#seed;
     press(this.#seeds, seed);
     this.#showNative();
@@ -103,9 +105,14 @@ export class DigestCheck {
       await new Promise<void>((resolve) => {
         this.#resume = resolve;
       });
-      this.#resume = undefined;
     }
-    await new Promise(requestAnimationFrame);
+    await nextFrame();
+  }
+
+  #wake(): void {
+    const resume = this.#resume;
+    this.#resume = undefined;
+    resume?.();
   }
 
   #expected(seed: number): string | undefined {

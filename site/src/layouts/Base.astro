@@ -16,7 +16,8 @@ interface Props {
 
 const { lang, title, description, path, translations = [], image } = Astro.props;
 const absolute = (target: string): string => new URL(target, Astro.site).href;
-// 页面没有内联脚本与样式。策略必须在所有脚本之前（docs/design/website.md §7.2）。
+// 页面没有内联脚本与样式。策略必须在所有脚本之前（docs/design/website.md §7.2）。开发服务器用
+// 内联内容提供样式与热更新，因此只有构建结果带策略，由 `xtask check-site` 核对。
 const policy = [
   "default-src 'none'",
   "script-src 'self' 'wasm-unsafe-eval'",
@@ -31,7 +32,7 @@ const policy = [
 <!doctype html>
 <html lang={lang}>
   <head>
-    <meta http-equiv="content-security-policy" content={policy} />
+    {import.meta.env.PROD && <meta http-equiv="content-security-policy" content={policy} />}
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
