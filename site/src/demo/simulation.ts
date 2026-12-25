@@ -84,8 +84,13 @@ export class Simulation {
     return this.#demo.trajectoryDigest();
   }
 
+  /** 模块在推进中途崩溃后，实例无法释放，释放时会再次抛错；只记录，不影响页面显示失败。 */
   dispose(): void {
-    this.#demo.free();
+    try {
+      this.#demo.free();
+    } catch (error) {
+      console.error(error);
+    }
   }
 }
 

@@ -63,18 +63,18 @@ export class Hero {
   async #load(): Promise<void> {
     this.#generation += 1;
     const generation = this.#generation;
+    /** 没有用上的新实例，或换下的旧实例；离开时释放。 */
+    let unused: Simulation | undefined;
     try {
       const simulation = await Simulation.create(pressed(this.#vehicles), this.#readSeed());
+      unused = simulation;
       for (let done = 0; done < WARM_UP_TICKS; done += 100) {
-        if (generation !== this.#generation) break;
+        if (generation !== this.#generation) return;
         simulation.advance(100);
         await nextFrame();
       }
-      if (generation !== this.#generation) {
-        simulation.dispose();
-        return;
-      }
-      this.#simulation?.dispose();
+      if (generation !== this.#generation) return;
+      unused = this.#simulation;
       this.#simulation = simulation;
       this.#street ??= new Street(this.#canvas, simulation.scene);
       this.#followed = undefined;
@@ -88,12 +88,15 @@ export class Hero {
       this.#runClock();
     } catch (error) {
       if (generation === this.#generation) this.#fail(error);
+    } finally {
+      unused?.dispose();
     }
   }
 
   /** 停在静态图上，不自动重试；其余内容不受影响。 */
   #fail(error: unknown): void {
     console.error(error);
+    this.#simulation?.dispose();
     this.#simulation = undefined;
     this.#current = undefined;
     this.#runClock();
