@@ -15,6 +15,7 @@ struct Selection {
     urban_adapter: bool,
     evidence_clippy: bool,
     evidence_tests: bool,
+    web_demo: bool,
     workspace_packages: String,
 }
 
@@ -27,6 +28,7 @@ impl Selection {
             urban_adapter: true,
             evidence_clippy: true,
             evidence_tests: true,
+            web_demo: true,
             workspace_packages: workspace_tests::ALL.to_owned(),
         }
     }
@@ -47,6 +49,7 @@ impl Selection {
             urban_adapter: selected("test-urban-adapter")?,
             evidence_clippy: selected("clippy-execution-evidence")?,
             evidence_tests: selected("test-execution-evidence")?,
+            web_demo: selected("web-demo")?,
             workspace_packages: workspace_tests::scope(plan.full, packages("test-default")?)?,
         };
         if plan.full && selection != Self::full() {
@@ -65,6 +68,7 @@ impl Selection {
             urban_adapter,
             evidence_clippy,
             evidence_tests,
+            web_demo,
             workspace_packages,
         } = self;
         let outcome = |selected| if selected { "success" } else { "skipped" };
@@ -75,6 +79,7 @@ impl Selection {
         let lint_result = outcome(*evidence_clippy);
         let workspace_result = outcome(workspace_packages != workspace_tests::EMPTY);
         let tests_result = outcome(*evidence_tests);
+        let web_demo_result = outcome(*web_demo);
         // 回执里的包清单与默认测试一步回报的覆盖清单同一写法：完整范围是全部默认
         // 测试包的固定顺序清单。
         let receipt_packages = workspace_tests::covered_packages(workspace_packages);
@@ -88,8 +93,9 @@ impl Selection {
              urban_receipt=success/urban/{adapter_result}\n\
              evidence_clippy={evidence_clippy}\n\
              evidence_tests={evidence_tests}\n\
+             web_demo={web_demo}\n\
              workspace_packages={workspace_packages}\n\
-             rust_receipt=success/rust/{lint_result}/{workspace_result}/{tests_result}/{receipt_packages}\n",
+             rust_receipt=success/rust/{lint_result}/{workspace_result}/{tests_result}/{web_demo_result}/{receipt_packages}\n",
         )
     }
 }
@@ -98,7 +104,7 @@ fn report(plan: Result<Plan, String>) -> (Selection, String) {
     let result = plan.and_then(|plan| {
         let selection = Selection::from_plan(&plan)?;
         let markdown = plan_markdown(
-            "PR 验证计划（workspace 默认测试、execution-evidence、Evidence、Placement 与 Urban 按计划执行）",
+            "PR 验证计划（workspace 默认测试、execution-evidence、Evidence、Placement、Urban 与首页演示按计划执行）",
             &plan_summary_text(&plan),
             &plan_json_text(&plan),
         );
@@ -154,8 +160,9 @@ mod tests {
                 "urban_receipt=success/urban/success",
                 "evidence_clippy=true",
                 "evidence_tests=false",
+                "web_demo=false",
                 "workspace_packages=[]",
-                "rust_receipt=success/rust/success/skipped/skipped/[]",
+                "rust_receipt=success/rust/success/skipped/skipped/skipped/[]",
             ]
         );
         assert!(markdown.contains("\"name\": \"test-default\""));
@@ -171,23 +178,38 @@ mod tests {
                 "urban_receipt=success/urban/skipped",
                 "evidence_clippy=false",
                 "evidence_tests=false",
+                "web_demo=false",
                 "workspace_packages=[]",
-                "rust_receipt=success/rust/skipped/skipped/skipped/[]",
+                "rust_receipt=success/rust/skipped/skipped/skipped/skipped/[]",
             ]
         );
         let (full, _) = report(Ok(plan("Cargo.lock")));
         assert_eq!(full, Selection::full());
         // 完整范围的回执写全部默认测试包的固定顺序清单，环境变量仍是 `*`。
         assert!(full.outputs().contains(&format!(
-            "workspace_packages=*\nrust_receipt=success/rust/success/success/success/{}\n",
+            "workspace_packages=*\nrust_receipt=success/rust/success/success/success/success/{}\n",
             workspace_tests::covered_packages("*")
         )));
 
         let (leaf, _) = report(Ok(plan("tools/laneflow-synth-harness/src/main.rs")));
         assert_eq!(leaf.workspace_packages, "laneflow-synth-harness");
         assert!(leaf.outputs().contains(
-            "rust_receipt=success/rust/skipped/success/skipped/laneflow-synth-harness\n"
+            "rust_receipt=success/rust/skipped/success/skipped/skipped/laneflow-synth-harness\n"
         ));
+
+        // 演示 crate、它的依赖与核对命令自身变化时都要重新核对首页演示。
+        for path in [
+            "tools/laneflow-web-demo/src/corridor.rs",
+            "crates/laneflow-runtime/src/lib.rs",
+            "examples/data/v0.2-signalized-corridor.lfca",
+            "xtask/src/web_demo.rs",
+        ] {
+            let (selection, _) = report(Ok(plan(path)));
+            assert!(selection.web_demo, "{path}");
+            assert_ne!(selection, Selection::full(), "{path}");
+        }
+        let (other_command, _) = report(Ok(plan("xtask/src/measurement.rs")));
+        assert!(!other_command.web_demo);
 
         // 受影响的包不论按什么顺序算出来，清单都是分组的固定顺序。
         let (shared, _) = report(Ok(plan("crates/laneflow-format/src/lib.rs")));
@@ -205,7 +227,7 @@ mod tests {
         );
         let outcome = |selected| if selected { "success" } else { "skipped" };
         assert!(shared.outputs().contains(&format!(
-            "rust_receipt=success/rust/{lint}/success/{tests}/{packages}\n",
+            "rust_receipt=success/rust/{lint}/success/{tests}/success/{packages}\n",
             lint = outcome(shared.evidence_clippy),
             tests = outcome(shared.evidence_tests),
             packages = shared.workspace_packages
@@ -236,9 +258,10 @@ mod tests {
                 "urban_receipt=success/urban/success",
                 "evidence_clippy=true",
                 "evidence_tests=true",
+                "web_demo=true",
                 "workspace_packages=*",
                 &format!(
-                    "rust_receipt=success/rust/success/success/success/{}",
+                    "rust_receipt=success/rust/success/success/success/success/{}",
                     workspace_tests::covered_packages("*")
                 ),
             ]
