@@ -242,6 +242,28 @@ fn a_new_car_the_change_would_hold_back_must_be_able_to_stop() {
 }
 
 #[test]
+fn a_new_car_that_moves_freely_for_one_tick_must_still_be_able_to_stop() {
+    for (seam, [free, held]) in STOP_LINES {
+        // 1.2 m/s 的紧急制动行程超过 102 mm，第一拍走不到停止线。
+        for (room_mm, allowed) in [(102, false), (103, true)] {
+            let mut scene = scene(held, seam);
+            let [_, emergency] = decels(&scene);
+            assert!(scene.change());
+            let placed = scene.place(APPROACH_MM - room_mm, 1_200);
+            assert_eq!(placed.is_ok(), allowed, "分段 {seam}，余 {room_mm} mm");
+            if let Ok(subject) = placed {
+                scene.grant_gently(subject, emergency);
+            }
+        }
+        let mut scene = scene(free, seam);
+        let [_, emergency] = decels(&scene);
+        assert!(scene.change());
+        let subject = scene.place(APPROACH_MM - 102, 1_200).unwrap();
+        scene.grant_gently(subject, emergency);
+    }
+}
+
+#[test]
 fn a_change_is_refused_once_the_approaching_car_can_no_longer_stop() {
     // 保护离直行车还有 9 m 以上，直行车须停在更近的停止线前。
     let [_, (seam, stop_lines)] = STOP_LINES;
@@ -258,4 +280,18 @@ fn a_change_is_refused_once_the_approaching_car_can_no_longer_stop() {
             scene.grant_gently(subject, comfort);
         }
     }
+}
+
+#[test]
+fn a_car_brakes_from_the_tick_in_which_the_change_is_granted() {
+    let [_, (seam, [free, held])] = STOP_LINES;
+    let wait = |line| {
+        let mut scene = scene(line, seam);
+        let [_, emergency] = decels(&scene);
+        // 离停止线 22 mm，恰够按服务减速度停住。获准的这一拍仍自由加速，下一拍就停不住。
+        let subject = scene.place(APPROACH_MM - 22, 100).unwrap();
+        assert!(scene.change());
+        scene.grant_gently(subject, emergency)
+    };
+    assert!(wait(free) + 10 < wait(held));
 }

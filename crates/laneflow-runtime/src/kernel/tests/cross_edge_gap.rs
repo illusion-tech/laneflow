@@ -73,18 +73,22 @@ impl Bench {
         }
     }
 
-    /// 推进到车辆在停止线前停住。每拍行程不得少于紧急制动的行程：车辆被截停在门前时，末速仍可能在
-    /// 减速度限值以内。
-    fn stops_in_time(&mut self, car: usize) {
+    /// 推进一步；车辆的行程还不得少于紧急制动的行程。它被截停在门前时，末速仍可能在减速度限值以内。
+    fn step_in_time(&mut self, car: usize) {
         let delta_s = self.world.config().fixed_delta_time_ms() as f64 / 1_000.0;
         let decel = f64::from(EMERGENCY_MM_S2);
+        let (from, speed) = (self.front_mm(car), f64::from(self.speed_mm_s(car)));
+        self.step_gently();
+        let braking_s = delta_s.min(speed / decel);
+        let least = (speed - decel * braking_s / 2.0) * braking_s;
+        let travel = f64::from(self.front_mm(car) - from);
+        assert!(travel >= least - 2.0, "{from}: {travel} mm，少于 {least}");
+    }
+
+    /// 推进到车辆在停止线前停住。
+    fn stops_in_time(&mut self, car: usize) {
         while self.speed_mm_s(car) > 0 {
-            let (from, speed) = (self.front_mm(car), f64::from(self.speed_mm_s(car)));
-            self.step_gently();
-            let braking_s = delta_s.min(speed / decel);
-            let least = (speed - decel * braking_s / 2.0) * braking_s;
-            let travel = f64::from(self.front_mm(car) - from);
-            assert!(travel >= least - 2.0, "{from}: {travel} mm，少于 {least}");
+            self.step_in_time(car);
         }
         assert!((STOP_MM - 2..=STOP_MM).contains(&self.front_mm(car)));
     }
@@ -866,6 +870,35 @@ fn vehicles_held_back_by_the_claimed_gap_stop_in_time() {
             assert!(!scene.holds(1));
         }
     }
+}
+
+#[test]
+fn a_refused_follower_keeps_braking_after_the_cars_ahead_release() {
+    // 前车释放预约时仍占着后车所需的空间。后车从不同位置驶来，每拍的行程都不得少于紧急制动的行程。
+    let mut waited = 0;
+    for front_mm in (20_000..36_000).step_by(1_000) {
+        for heads in [&[STOP_MM][..], &[STOP_MM, STOP_MM - CAR_MM - 3_000]] {
+            let cars: Vec<Run> = heads
+                .iter()
+                .map(|&head| (LEFT, 0, head, 0))
+                .chain([(RIGHT, 0, front_mm, 8_000)])
+                .collect();
+            let car = heads.len();
+            let mut scene = bench(chain(true, 6.5), 100, 1, &cars);
+            let mut released = false;
+            for _ in 0..600 {
+                if scene.holds(car) {
+                    break;
+                }
+                scene.step_in_time(car);
+                released |=
+                    (0..car).all(|head| !scene.holds(head)) && scene.front_mm(car) < STOP_MM;
+            }
+            assert!(scene.holds(car), "{front_mm}: 后车没有获准");
+            waited += usize::from(released);
+        }
+    }
+    assert!(waited > 0);
 }
 
 #[test]

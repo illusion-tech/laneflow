@@ -622,6 +622,8 @@ impl MotionInputs {
 pub(crate) struct PlacementMotion {
     pub(crate) committed_travel_mm: u32,
     pub(crate) hard_clamped: bool,
+    /// 这一拍够得到、已经不能通过的入口离车头的距离。
+    pub(crate) refused_entry: Option<BoundedDistance>,
 }
 
 /// 新生成这一拍的入口硬截断。空结果不是停车点。材料不齐不假装有人来抢。
