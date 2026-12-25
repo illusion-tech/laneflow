@@ -1,5 +1,6 @@
 //! 核对构建出的页面：安全策略、站内链接与锚点、404 页面（docs/design/website.md §6.2、§7.2）。
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -194,14 +195,21 @@ fn check_inline(name: &str, tag: &StartTag<()>, problems: &mut Vec<String>) {
     }
 }
 
+/// 与浏览器一致：指令名不区分 ASCII 大小写，重复的指令只有第一条生效。
 fn check_policy(policy: &str, problems: &mut Vec<String>) {
-    let directives: BTreeMap<_, Vec<_>> = policy
-        .split(';')
-        .filter_map(|directive| {
-            let mut words = directive.split_whitespace();
-            Some((words.next()?, words.collect()))
-        })
-        .collect();
+    let mut directives: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for directive in policy.split(';') {
+        let mut words = directive.split_ascii_whitespace();
+        let Some(name) = words.next() else {
+            continue;
+        };
+        match directives.entry(name.to_ascii_lowercase()) {
+            Entry::Occupied(first) => problems.push(format!("安全策略的 {} 重复", first.key())),
+            Entry::Vacant(place) => {
+                place.insert(words.collect());
+            }
+        }
+    }
     for name in CLOSED_DIRECTIVES {
         if directives
             .get(name)
@@ -214,7 +222,7 @@ fn check_policy(policy: &str, problems: &mut Vec<String>) {
         for source in sources {
             let permitted = match *source {
                 "'self'" | "'none'" => true,
-                "'wasm-unsafe-eval'" => *name == "script-src",
+                "'wasm-unsafe-eval'" => name == "script-src",
                 _ => false,
             };
             if !permitted {
@@ -320,6 +328,23 @@ mod tests {
         }
         let late = page("/", POLICY, "").replace("<head>", "<head><script src=\"/a.js\"></script>");
         assert_eq!(problems(late).len(), 1);
+    }
+
+    #[test]
+    fn policies_are_read_the_way_browsers_read_them() {
+        let upper = POLICY.replace("default-src", "Default-Src");
+        assert_eq!(problems(page("/", &upper, "")), [""; 0]);
+        for (extra, count) in [
+            ("default-src 'none'", 1),
+            ("Default-Src 'none'", 1),
+            // 生效的是前一条，因此它放行的来源也要报告。
+            ("default-src 'self'", 2),
+        ] {
+            let found = problems(page("/", &format!("{extra}; {POLICY}"), ""));
+            assert_eq!(found.len(), count, "{extra}: {found:?}");
+        }
+        let hidden = problems(page("/", &format!("{POLICY}; img-src *"), ""));
+        assert_eq!(hidden.len(), 1, "{hidden:?}");
     }
 
     #[test]
