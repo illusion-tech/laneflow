@@ -3,7 +3,7 @@ run-name: ${{ inputs.rollback_to && format('Site rollback to record {0}', inputs
 
 # 把官网发布到 GitHub Pages，规则见 docs/design/website.md §9，操作步骤见
 # docs/guides/website-release.md。确定内容 → 构建并核对 → 审批 → 发布；PR 与合并队列不会触发。
-# 只有第一次运行能够发布，因此各 job 传递的产物不按运行次数区分。
+# 重新运行时只有 `Deploy` 与 `Record result` 可以成功，因此各 job 传递的产物不按运行次数区分。
 on:
   workflow_dispatch:
     inputs:
@@ -46,7 +46,7 @@ jobs:
       prebuilt_run: ${{ steps.plan.outputs.prebuilt_run }}
       tool_sha256: ${{ steps.tool.outputs.sha256 }}
     steps:
-      # 重新运行仍使用发起时的 main，GitHub 也会沿用以前的审批。只重新运行 `Record result` 不受影响。
+      # 重新运行仍使用发起时的 main，GitHub 也会沿用以前的审批。
       - &first-attempt-only
         name: Refuse rerun
         if: github.run_attempt != 1
