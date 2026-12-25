@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::diverging_branch::tests::{
-    Network, cut_loop_with_exit, forked_turn, oblique, parallel_from_the_exit, random_networks,
-    self_loop_with_exit,
+    Network, cut_loop_with_exit, forked_turn, oblique, outer_curve_with_fork,
+    parallel_from_the_exit, random_networks, self_loop_with_exit,
 };
 use laneflow_format::{FormatErrorClass, check_canonical_network_input};
 use laneflow_static_contract::LaneEdgeOrdinal;
@@ -314,6 +314,8 @@ fn shared_network_accepts_every_compiled_relation() {
         cut_loop_with_exit(12.0, 6),
         cut_loop_with_exit(30.0, 3),
         cut_loop_with_exit(30.0, 4),
+        outer_curve_with_fork(2.49, None),
+        outer_curve_with_fork(2.5, Some(13.5)),
     ]);
     for network in networks {
         let object = compiled(&network);

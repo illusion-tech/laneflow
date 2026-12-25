@@ -239,7 +239,6 @@ impl<'a> Road<'a> {
         &self,
         edge_index: usize,
         branch_edge: BranchEdge,
-        last_edge: bool,
     ) -> impl Iterator<Item = Segment> + use<'a> {
         let lir = self.lir;
         let geometry = &lir.lane_edge_geometries[branch_edge.edge.index()];
@@ -252,8 +251,7 @@ impl<'a> Road<'a> {
         let count = rows.len();
         let mut segment_start_mm = start_mm;
         rows.iter().enumerate().map(move |(index, row)| {
-            let last = index + 1 == count;
-            let end_mm = if last {
+            let end_mm = if index + 1 == count {
                 start_mm + length_mm
             } else {
                 start_mm + f64::from(row.cumulative_end_meters) * scale
@@ -267,7 +265,6 @@ impl<'a> Road<'a> {
                 end_mm,
                 length_meters: f64::from(row.length_meters),
                 edge_index,
-                last: last && last_edge,
             };
             segment_start_mm = end_mm;
             segment
