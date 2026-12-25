@@ -75,7 +75,7 @@ struct Record {
     /// 制品由第几次运行构建。只重新运行审批与发布时，它早于 `run.attempt`。
     build_attempt: u64,
     requested_by: String,
-    approved_by: Vec<String>,
+    approved_by: String,
 }
 
 #[derive(Deserialize)]
@@ -347,16 +347,11 @@ fn begin(
     } = approved;
     if approval_attempt != run.attempt {
         return Err(format!(
-            "审批属于第 {approval_attempt} 次运行，当前是第 {} 次；请重新运行整个工作流",
+            "审批属于第 {approval_attempt} 次运行，当前是第 {} 次；请重新发起请求",
             run.attempt
         ));
     }
-    let approved_by = approvers(ledger, run)?;
-    if approved_by.is_empty() {
-        return Err(format!(
-            "本次运行没有 `{ENVIRONMENT}` 环境的审批，请检查它是否设置了审批人"
-        ));
-    }
+    let approved_by = approver(ledger, run)?;
     let entries = ledger.entries()?;
     let current = ledger.released(&entries)?.map(|record| record.number);
     let baseline = request.baseline.as_ref().map(|record| record.number);
@@ -400,8 +395,21 @@ fn begin(
     })
 }
 
-/// 批准本次运行进入 `site-release` 环境的人。
-fn approvers(ledger: &Ledger<'_>, run: Run) -> Result<Vec<String>, String> {
+/// 批准这次请求的人。
+///
+/// GitHub 按整个运行返回审批，不注明属于第几次运行，也没有时间，因此一次运行只接受一次审批。环境此时
+/// 须设有审批人：否则审批 job 会自动通过，留下的可能是以前某次运行的审批。
+fn approver(ledger: &Ledger<'_>, run: Run) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Rule {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    #[derive(Deserialize)]
+    struct Environment {
+        #[serde(default)]
+        protection_rules: Vec<Rule>,
+    }
     #[derive(Deserialize)]
     struct Named {
         name: String,
@@ -416,22 +424,31 @@ fn approvers(ledger: &Ledger<'_>, run: Run) -> Result<Vec<String>, String> {
         environments: Vec<Named>,
         user: User,
     }
+    let path = format!("environments/{ENVIRONMENT}");
+    let environment: Environment = ledger.github().json(&path, "审批环境的设置")?;
+    if !environment
+        .protection_rules
+        .iter()
+        .any(|rule| rule.kind == "required_reviewers")
+    {
+        return Err(format!("`{ENVIRONMENT}` 环境没有设置审批人"));
+    }
     let path = format!("actions/runs/{}/approvals", run.id);
     let approvals: Vec<Approval> = ledger.github().json(&path, "审批记录")?;
-    let mut logins: Vec<_> = approvals
-        .into_iter()
-        .filter(|approval| approval.state == "approved")
-        .filter(|approval| {
-            approval
+    let mut approvals = approvals.into_iter().filter(|approval| {
+        approval.state == "approved"
+            && approval
                 .environments
                 .iter()
                 .any(|environment| environment.name == ENVIRONMENT)
-        })
-        .map(|approval| approval.user.login)
-        .collect();
-    logins.sort();
-    logins.dedup();
-    Ok(logins)
+    });
+    match (approvals.next(), approvals.next()) {
+        (Some(approval), None) => Ok(approval.user.login),
+        (None, _) => Err(format!("本次运行没有 `{ENVIRONMENT}` 环境的审批")),
+        (Some(_), Some(_)) => {
+            Err("这次运行以前已经审批过，不能再次使用；请重新发起请求".to_owned())
+        }
+    }
 }
 
 /// 部署 job 的结论：它的运行次数，以及核对与部署两步各自的结果。job 中途消失时为空。
@@ -456,7 +473,13 @@ fn finish(
     if ledger.state(deployment)? != State::Unsettled {
         return Err(format!("发布记录 #{number} 已有结果，不再改动"));
     }
-    if began.id != run.id || outcome.attempt != Some(began.attempt) {
+    let unclear = format!(
+        "不能确定部署是否生效，发布记录 #{number} 保留“部署中”。请对照线上的 identity.json 补全它的结果"
+    );
+    let Some(attempt) = outcome.attempt else {
+        return Err(format!("部署 job 没有留下结论。{unclear}"));
+    };
+    if began.id != run.id || attempt != began.attempt {
         return Err(format!(
             "部署 job 与发布记录 #{number} 不属于同一次运行，记录保留“部署中”"
         ));
@@ -465,12 +488,7 @@ fn finish(
         ("success", "success") => ("success", "成功"),
         // 部署没有开始，线上内容不变。
         (_, "skipped") => ("failure", "失败，线上网站没有变化"),
-        _ => {
-            return Err(format!(
-                "不能确定部署是否生效，发布记录 #{number} 保留“部署中”。请对照线上的 identity.json \
-                 补全它的结果"
-            ));
-        }
+        _ => return Err(unclear),
     };
     ledger.mark(deployment, state, run)?;
     Ok(format!("发布记录 #{number}：{result}"))
@@ -672,11 +690,21 @@ mod tests {
         deployments: RefCell<Vec<(Value, Vec<String>)>>,
         /// 名称与是否过期。
         artifacts: Vec<(&'static str, bool)>,
-        unapproved: bool,
+        /// 依次给出的 `site-release` 审批。
+        approvals: Vec<&'static str>,
+        without_reviewers: bool,
         unavailable: bool,
         /// 第几次写入失败。
         failing_write: Option<usize>,
         writes: RefCell<usize>,
+    }
+
+    /// 每次运行都由 `b` 批准一次的 GitHub。
+    fn approving() -> Fake {
+        Fake {
+            approvals: vec!["approved"],
+            ..Fake::default()
+        }
     }
 
     impl Transport for Fake {
@@ -710,11 +738,26 @@ mod tests {
                     .rev()
                     .map(|(id, state)| json!({ "id": id, "state": state }))
                     .collect(),
-                ["actions", "runs", _, "approvals"] => json!([
-                    { "state": "approved", "environments": [{ "name": "other" }], "user": { "login": "a" } },
-                    { "state": if self.unapproved { "rejected" } else { "approved" },
-                      "environments": [{ "name": "site-release" }], "user": { "login": "b" } },
-                ]),
+                ["environments", "site-release"] => {
+                    let branches = json!({ "type": "branch_policy" });
+                    let reviewers = json!({ "type": "required_reviewers", "reviewers": [] });
+                    let rules = if self.without_reviewers {
+                        vec![branches]
+                    } else {
+                        vec![branches, reviewers]
+                    };
+                    json!({ "protection_rules": rules })
+                }
+                ["actions", "runs", _, "approvals"] => {
+                    let approval = |state, environment, login| {
+                        json!({ "state": state, "environments": [{ "name": environment }],
+                                "user": { "login": login } })
+                    };
+                    let own = self.approvals.iter();
+                    std::iter::once(approval("approved", "other", "a"))
+                        .chain(own.map(|state| approval(state, ENVIRONMENT, "b")))
+                        .collect()
+                }
                 ["actions", "runs", _, "artifacts"] => {
                     let artifacts: Vec<_> = self
                         .artifacts
@@ -845,11 +888,11 @@ mod tests {
 
     #[test]
     fn releases_are_numbered_and_describe_the_whole_identity() {
-        let github = Fake::default();
+        let github = approving();
         let first = github.publish(release("1"), 10);
         assert_eq!(first.record.number, 1);
         assert_eq!(first.record.request.baseline, None);
-        assert_eq!(first.record.approved_by, ["b"]);
+        assert_eq!(first.record.approved_by, "b");
 
         let second = github.publish(Inputs::default(), 11);
         assert_eq!(second.record.number, 2);
@@ -861,7 +904,7 @@ mod tests {
 
     #[test]
     fn older_requests_are_refused_when_approvals_arrive_out_of_order() {
-        let github = Fake::default();
+        let github = approving();
         github.publish(release("1"), 10);
         let older = github.plan(release("2")).unwrap();
         let newer = github.plan(release("3")).unwrap();
@@ -873,7 +916,7 @@ mod tests {
 
     #[test]
     fn rerunning_an_old_job_is_refused_even_if_its_baseline_is_current_again() {
-        let github = Fake::default();
+        let github = approving();
         let first = github.publish(release("1"), 10);
         let old = github.plan(release("2")).unwrap();
         let entry = github.begin(&old, attempt(11, 1)).unwrap();
@@ -890,9 +933,10 @@ mod tests {
     }
 
     #[test]
-    fn approval_must_belong_to_this_attempt_and_this_environment() {
-        let mut github = Fake::default();
+    fn a_run_is_approved_exactly_once() {
+        let mut github = approving();
         let plan = github.plan(release("1")).unwrap();
+        // 只重新运行发布：审批属于上一次运行。
         let approved = Approved {
             request: plan.request.clone(),
             digest: String::new(),
@@ -900,15 +944,31 @@ mod tests {
             approval_attempt: 1,
         };
         let again = begin(&github.ledger(), approved, attempt(10, 2), String::new());
-        refused(again, "请重新运行整个工作流");
-        github.unapproved = true;
+        refused(again, "请重新发起");
+        // 全部重新运行：GitHub 仍返回以前的审批，两次分不开。
+        github.approvals = vec!["approved", "approved"];
+        refused(github.begin(&plan, attempt(10, 2)), "已经审批过");
+        github.approvals = vec!["rejected"];
         refused(github.begin(&plan, attempt(10, 1)), "没有 `site-release`");
+        assert!(github.states().is_empty());
+
+        github.approvals = vec!["rejected", "approved"];
+        assert!(github.begin(&plan, attempt(10, 2)).is_ok());
+    }
+
+    #[test]
+    fn an_environment_without_reviewers_is_refused() {
+        let mut github = approving();
+        let plan = github.plan(release("1")).unwrap();
+        // 审批人在两次运行之间被移除：第二次自动通过，留下的是第一次的审批。
+        github.without_reviewers = true;
+        refused(github.begin(&plan, attempt(10, 2)), "没有设置审批人");
         assert!(github.states().is_empty());
     }
 
     #[test]
     fn an_unsettled_record_blocks_every_request() {
-        let github = Fake::default();
+        let github = approving();
         github.publish(release("1"), 10);
         let waiting = github.plan(release("2")).unwrap();
         let stuck = github.plan(release("3")).unwrap();
@@ -919,6 +979,18 @@ mod tests {
                 "保留“部署中”",
             );
         }
+        let vanished = Outcome {
+            attempt: None,
+            checked: "",
+            deployed: "",
+        };
+        let vanished = finish(
+            &github.ledger(),
+            stuck.deployment,
+            &vanished,
+            attempt(12, 1),
+        );
+        refused(vanished, "没有留下结论");
         // 部署 job 重新运行时自己拒绝，不能据此认定上一次没有生效。
         refused(
             github.finish(&stuck, REFUSED, attempt(12, 2)),
@@ -946,7 +1018,7 @@ mod tests {
     fn a_record_without_a_status_is_unsettled() {
         let github = Fake {
             failing_write: Some(2),
-            ..Fake::default()
+            ..approving()
         };
         let plan = github.plan(release("1")).unwrap();
         refused(github.begin(&plan, attempt(10, 1)), "无法写入");
@@ -956,7 +1028,7 @@ mod tests {
 
     #[test]
     fn a_refused_deployment_is_recorded_as_failed_and_keeps_the_current_site() {
-        let github = Fake::default();
+        let github = approving();
         github.publish(release("1"), 10);
         let plan = github.plan(release("2")).unwrap();
         let entry = github.begin(&plan, attempt(11, 1)).unwrap();
@@ -972,7 +1044,7 @@ mod tests {
     fn a_result_that_was_not_written_can_be_written_by_a_later_attempt() {
         let github = Fake {
             failing_write: Some(3),
-            ..Fake::default()
+            ..approving()
         };
         let plan = github.plan(release("1")).unwrap();
         let entry = github.begin(&plan, attempt(10, 1)).unwrap();
@@ -991,7 +1063,7 @@ mod tests {
 
     #[test]
     fn releases_only_move_forward_within_main() {
-        let github = Fake::default();
+        let github = approving();
         github.publish(release("5"), 10);
         refused(github.plan(release("4")), "请发起回退");
         assert!(github.plan(release("5")).is_ok());
@@ -1003,7 +1075,7 @@ mod tests {
 
     #[test]
     fn rollbacks_name_a_target_and_a_reason() {
-        let github = Fake::default();
+        let github = approving();
         github.publish(release("1"), 10);
         refused(github.plan(rollback(7)), "没有发布记录 #7");
         let without_reason = Inputs {
@@ -1025,7 +1097,7 @@ mod tests {
 
     #[test]
     fn rollbacks_reuse_the_earlier_site_while_it_is_retained() {
-        let mut github = Fake::default();
+        let mut github = approving();
         github.publish(release("1"), 10);
         github.publish(release("2"), 11);
         let both = |expired| vec![("github-pages-1", expired), ("site-provenance-1", expired)];
@@ -1056,7 +1128,7 @@ mod tests {
 
     #[test]
     fn updating_the_homepage_keeps_the_docs_identity() {
-        let github = Fake::default();
+        let github = approving();
         let docs = Docs {
             version: Some("0.1.0-alpha.1".to_owned()),
             commit: "1".to_owned(),
@@ -1074,16 +1146,16 @@ mod tests {
     fn unreadable_ledgers_refuse_instead_of_starting_over() {
         let github = Fake {
             unavailable: true,
-            ..Fake::default()
+            ..approving()
         };
         refused(github.plan(release("1")), "无法读取");
-        let github = Fake::default();
+        let github = approving();
         github
             .deployments
             .borrow_mut()
             .push((json!({}), Vec::new()));
         refused(github.plan(release("1")), "不是有效的发布记录");
-        let github = Fake::default();
+        let github = approving();
         github.publish(release("1"), 10);
         let duplicate = github.deployments.borrow()[0].clone();
         github.deployments.borrow_mut().push(duplicate);
@@ -1092,7 +1164,7 @@ mod tests {
 
     #[test]
     fn records_are_read_beyond_the_first_page() {
-        let github = Fake::default();
+        let github = approving();
         for run in 0..=PAGE as u64 {
             github.publish(release("1"), run);
         }
@@ -1103,7 +1175,7 @@ mod tests {
 
     #[test]
     fn outputs_stay_on_one_line_each() {
-        let github = Fake::default();
+        let github = approving();
         github.publish(release("1"), 10);
         let inputs = Inputs {
             reason: Some("第一行\n第二行".to_owned()),
