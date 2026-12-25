@@ -14,6 +14,12 @@ pub(super) enum SourceStop {
     ParallelFork,
     TargetSignal(&'static [(&'static str, SignalAspect, u64)]),
     TargetConflict,
+    /// 目标车道在 `stop_m` 处分成直行与转弯两条路径。两条参与流的冲突段都从 Gate 开始，在停止线后
+    /// `clear_m` 处结束。
+    TargetFork {
+        stop_m: f64,
+        clear_m: f64,
+    },
 }
 
 impl SourceStop {
@@ -23,7 +29,7 @@ impl SourceStop {
             Self::OnOccurrence | Self::Both => ("s2", "s3"),
             Self::OnContinuation => ("s3", "s4"),
             Self::Upstream | Self::WithTurn | Self::ParallelFork => ("s1", "s2"),
-            Self::TargetSignal(_) | Self::TargetConflict => ("t1", "t2"),
+            Self::TargetSignal(_) | Self::TargetConflict | Self::TargetFork { .. } => ("t1", "t2"),
         };
         let mut rules = Vec::new();
         if matches!(self, Self::WithTurn | Self::ParallelFork) {
@@ -42,6 +48,20 @@ impl SourceStop {
                 return;
             }
             add_stop(builder, entry, &[exit, "turn-exit"], &mut rules, &[]);
+        } else if let Self::TargetFork { stop_m, .. } = self {
+            let p = |x, z| RoadEditingPoint3::try_new(x, 0., z).unwrap();
+            let z = stop_m - 10.;
+            let turn = RoadEditingCurveProgram::try_new(
+                p(-3.5, z),
+                vec![RoadEditingCurveSegment::cubic_bezier(
+                    p(-3.5, z + 30.),
+                    p(-33.5, z + 60.),
+                    p(-73.5, z + 60.),
+                )],
+            )
+            .unwrap();
+            add_road_editing_approach(builder, "turn-exit", turn, vec![]);
+            add_stop(builder, entry, &[exit, "turn-exit"], &mut rules, &[]);
         } else {
             add_stop(
                 builder,
@@ -57,10 +77,16 @@ impl SourceStop {
         if let Self::Both = self {
             add_stop(builder, "t0", &["t1"], &mut rules, &[]);
         }
-        let streams = if let Self::TargetConflict = self {
-            add_target_passages(builder)
-        } else {
-            Vec::new()
+        let streams = match self {
+            Self::TargetConflict => add_target_passages(
+                builder,
+                [("through-a", "t2", 0.3), ("through-b", "t2", 0.4)],
+            ),
+            Self::TargetFork { clear_m, .. } => add_target_passages(
+                builder,
+                [("through", "t2", clear_m), ("turn", "turn-exit", clear_m)],
+            ),
+            _ => Vec::new(),
         };
         builder
             .add_declaration(D::RightOfWayPolicySet(
@@ -81,21 +107,28 @@ impl SourceStop {
     }
 }
 
-fn add_target_passages(builder: &mut RoadEditingSourceModuleBuilder) -> Vec<PolicyStreamRuleInput> {
+/// 参与流的键、出口边，以及冲突段在出口边上的终点（米）。
+fn add_target_passages(
+    builder: &mut RoadEditingSourceModuleBuilder,
+    streams: [(&str, &str, f64); 2],
+) -> Vec<PolicyStreamRuleInput> {
     use RoadEditingDeclaration as D;
     let junction = JunctionReference::local("t1").unwrap();
     let zone = ConflictZoneReference::owner_scoped(vec!["t1".into()], "zone").unwrap();
-    let path = ManeuverPathReference::owner_scoped(vec!["t1".into(), "t2".into()], "path").unwrap();
-    let gate =
-        ManeuverGateReference::owner_scoped(vec!["t1".into(), "t2".into(), "path".into()], "entry")
-            .unwrap();
     builder
         .add_declaration(D::ConflictZone(
             ConflictZoneInput::try_new("zone", junction.clone()).unwrap(),
         ))
         .unwrap();
     let mut rules = Vec::new();
-    for (key, exit_m) in [("through-a", 0.3), ("through-b", 0.4)] {
+    for (key, exit, exit_m) in streams {
+        let path =
+            ManeuverPathReference::owner_scoped(vec!["t1".into(), exit.into()], "path").unwrap();
+        let gate = ManeuverGateReference::owner_scoped(
+            vec!["t1".into(), exit.into(), "path".into()],
+            "entry",
+        )
+        .unwrap();
         rules.push(
             PolicyStreamRuleInput::try_new(
                 key,

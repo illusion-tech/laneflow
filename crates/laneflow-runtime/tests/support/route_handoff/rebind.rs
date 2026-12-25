@@ -9,7 +9,7 @@ use laneflow_format::{
 use laneflow_runtime::{TrafficWorld, deterministic_state_digest};
 use laneflow_static_contract::{EntityKind, LaneEdgeId, LaneEdgeOrdinal};
 use laneflow_static_network::{
-    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
     build_shared_network_revision,
     vehicle::{Failure, HandoffSourceEvidence, HandoffSourceModule},
 };
@@ -112,6 +112,101 @@ fn compile(
         .unwrap(),
         checked,
     )
+}
+
+type Artifact =
+    PostEmissionCheckedBundle<ImmutableObjectSource, ImmutableObjectSource, ImmutableObjectSource>;
+
+/// 同一道路模块的两个修订，目标修订只在另一个模块中增加一条道路。
+pub(super) struct UnrelatedEdit {
+    pub(super) base: Arc<SharedNetworkRevision>,
+    target: TrafficWorld,
+    artifacts: [Artifact; 2],
+    road: Vec<u8>,
+}
+
+impl UnrelatedEdit {
+    pub(super) fn new(road: RoadEditingSourceModule) -> Self {
+        let limits = CompileProfile::single_network_10k_stable_entities();
+        let write = |module| {
+            let source = RoadEditingSourceWriter::new(&limits).write(module).unwrap();
+            source.as_bytes().to_vec()
+        };
+        let road = write(road);
+        let [base, target] = [false, true].map(|extra_road| write(other_module(extra_road)));
+        let modules = |other| {
+            [
+                HandoffSourceModule {
+                    namespace: OTHER_NS,
+                    document_key: OTHER_DOC,
+                    source_bytes: other,
+                },
+                road_source(&road),
+            ]
+        };
+        let (base, base_artifact) = compile(&modules(&base), PortableDiffBase::Genesis);
+        let (target, target_artifact) = compile(
+            &modules(&target),
+            PortableDiffBase::Artifact(base_artifact.canonical_artifact_view()),
+        );
+        Self {
+            base: base.revision(),
+            target,
+            artifacts: [base_artifact, target_artifact],
+            road,
+        }
+    }
+
+    pub(super) fn cut_over(&self, world: &mut TrafficWorld) {
+        use laneflow_runtime::{
+            CutoverPreflightLimits, CutoverTransactionLimits, LfcaOriginBinding,
+            MigrationPolicyKind, NetworkRevisionCutoverDescriptor, SemanticDiffOriginBinding,
+        };
+        let target = self.target.revision();
+        let [base_artifact, artifact] = &self.artifacts;
+        let sources = [road_source(&self.road)];
+        let old = HandoffSourceEvidence::check(&self.base, base_artifact, &sources).unwrap();
+        let new = HandoffSourceEvidence::check(&target, artifact, &sources).unwrap();
+        let origin = |revision: &SharedNetworkRevision| {
+            LfcaOriginBinding::from_canonical_origin(*revision.canonical_origin())
+        };
+        let descriptor = NetworkRevisionCutoverDescriptor::new(
+            origin(&self.base),
+            origin(&target),
+            Some(SemanticDiffOriginBinding::new(
+                laneflow_static_contract::SEMANTIC_DIFF_FORMAT_VERSION,
+                artifact.semantic_diff_digest(),
+                artifact.semantic_diff_byte_length(),
+            )),
+            MigrationPolicyKind::CrossRevisionDirect,
+            world.world_binding(),
+        );
+        let mut transaction = world
+            .prepare_cross_revision_cutover_with_sources(
+                Arc::clone(&target),
+                self.target.committed_source().clone(),
+                &descriptor,
+                artifact.semantic_diff_view().bytes(),
+                &CutoverPreflightLimits::new(64 << 20),
+                &CutoverTransactionLimits::default(),
+                Some((&old, &new)),
+            )
+            .unwrap();
+        assert!(transaction.pump(world).unwrap().caught_up);
+        let _commit = transaction.commit(world).unwrap();
+        assert_eq!(
+            world.revision().network_revision(),
+            target.network_revision()
+        );
+    }
+}
+
+fn road_source(source_bytes: &[u8]) -> HandoffSourceModule<'_> {
+    HandoffSourceModule {
+        namespace: ROAD_NS,
+        document_key: ROAD_DOC,
+        source_bytes,
+    }
 }
 
 fn edge(world: &TrafficWorld, key: &str) -> LaneEdgeOrdinal {

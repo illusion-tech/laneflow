@@ -38,6 +38,8 @@ mod registration;
 mod reservation_admission;
 #[path = "route_handoff/sample.rs"]
 mod sample;
+#[path = "route_handoff/source_end.rs"]
+mod source_end;
 #[path = "route_handoff/stop_line.rs"]
 mod stop_line;
 #[path = "route_handoff/stop_line_limits.rs"]
@@ -217,7 +219,8 @@ fn road_module_with_splits(
             | stop_line::SourceStop::WithTurn
             | stop_line::SourceStop::ParallelFork
             | stop_line::SourceStop::TargetSignal(_)
-            | stop_line::SourceStop::TargetConflict,
+            | stop_line::SourceStop::TargetConflict
+            | stop_line::SourceStop::TargetFork { .. },
         ) => (&["s0", "s1", "s2", "s3"][..], vec![10., 22., 26.]),
         Some(stop_line::SourceStop::OnOccurrence | stop_line::SourceStop::Both) => {
             (&["s0", "s1", "s2", "s3"][..], vec![10., 14., 35.])
@@ -228,6 +231,11 @@ fn road_module_with_splits(
         ),
     };
     let target_keys = &["t0", "t1", "t2", "t3"][..=target_cuts.len()];
+    let fork = match source_stop {
+        Some(stop_line::SourceStop::WithTurn | stop_line::SourceStop::ParallelFork) => Some("s1"),
+        Some(stop_line::SourceStop::TargetFork { .. }) => Some("t1"),
+        _ => None,
+    };
     for (lane, keys, mut cuts) in [
         ("source", source_keys, source_cuts),
         ("target", target_keys, target_cuts.to_vec()),
@@ -250,17 +258,7 @@ fn road_module_with_splits(
                         })
                         .map(edge)
                         .into_iter()
-                        .chain(
-                            (*k == "s1"
-                                && matches!(
-                                    source_stop,
-                                    Some(
-                                        stop_line::SourceStop::WithTurn
-                                            | stop_line::SourceStop::ParallelFork
-                                    )
-                                ))
-                            .then(|| edge("turn-exit")),
-                        )
+                        .chain((Some(*k) == fork).then(|| edge("turn-exit")))
                         .collect(),
                     None,
                 )

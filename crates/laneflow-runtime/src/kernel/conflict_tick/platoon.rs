@@ -655,11 +655,11 @@ impl StepReadView<'_> {
         staged: super::StagedPassages<'_>,
     ) -> Result<bool, StepError> {
         let invariant = StepError::ConflictInvariantViolation;
-        let Some(storage) = self.approach_storage(state, hop, conflict, occupied, staged)? else {
-            // 车队不能跟入是已知阻塞。普通来向这里只核验相交的物理预约和换道保护。
-            return Ok(occupied);
-        };
         let route = self.compiled_route(state.route).ok_or(invariant)?;
+        let Some(storage) = self.approach_storage(state, hop, conflict, occupied, staged)? else {
+            // 车队不能跟入，或者在登记横移之前清空不了，都是已知阻塞。
+            return Ok(occupied || route.next_handoff_hop(hop).is_some());
+        };
         let occurrences = covered(route, hop).ok_or(invariant)?;
         let gap_mm = storage.plan.gap_mm();
         let mut blocked = Some(false);
@@ -689,7 +689,8 @@ impl StepReadView<'_> {
         Ok(!occupied && self.waits_behind_uncovered_gap(state, hop, storage.plan)?)
     }
 
-    /// 接近 `hop` 的车辆在该处获准所需的空间；`occupied` 时按跟入求取。空间不成立时为空。
+    /// 接近 `hop` 的车辆在该处获准所需的空间；`occupied` 时按跟入求取。车队不能跟入，或者冲突区空闲而
+    /// 所需位置越过路线终点或登记横移的源边末端时为空。
     fn approach_storage(
         self,
         state: VehicleState,
@@ -721,13 +722,18 @@ impl StepReadView<'_> {
                 |_| Ok(()),
             );
         }
-        Ok(
-            storage_plan(self, range, state)?.map(|plan| StackedStorage {
+        let bound = route
+            .next_handoff_hop(hop)
+            .map(super::gate_boundary)
+            .transpose()
+            .map_err(|_| invariant)?;
+        Ok(storage_plan(self, range, state)?
+            .filter(|plan| bound.is_none_or(|bound| plan.target() <= bound))
+            .map(|plan| StackedStorage {
                 plan,
                 head: state,
                 required: plan.target(),
-            }),
-        )
+            }))
     }
 
     /// 返回同键直接前车的跨流截断事实；空间证明及最终授予分别由调用方核验。

@@ -805,9 +805,8 @@ impl crate::kernel::phase::StepReadView<'_> {
         let compiled = self
             .compiled_route(state.route)
             .ok_or(DownstreamEvalError::Invariant)?;
-        let next = compiled.gate_hops.partition_point(|hop| *hop <= gate_hop);
-        if let Some(&next_gate) = compiled.gate_hops.get(next)
-            && target > gate_boundary(next_gate).map_err(|_| DownstreamEvalError::Invariant)?
+        if let Some(next) = compiled.next_bound_hop(gate_hop)
+            && target > gate_boundary(next).map_err(|_| DownstreamEvalError::Invariant)?
         {
             return Err(DownstreamEvalError::NoGrant);
         }

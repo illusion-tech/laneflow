@@ -899,7 +899,7 @@ impl crate::kernel::state::WorldState {
         })
     }
 
-    /// 从车辆保留的授权终点重建计划，并验证单车下界和下一未授权 Gate 上界。
+    /// 从车辆保留的授权终点重建计划，并验证单车下界，以及下一未授权 Gate 与登记横移的源边末端上界。
     pub(crate) fn reservation_downstream_claim_plan_to(
         &self,
         range: crate::ConflictPassageRange,
@@ -3204,7 +3204,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         )
     }
 
-    /// 把单车计划的终点延长到 `target`，并按新终点重求间距段；不得越过下一未授权 Gate。
+    /// 把单车计划的终点延长到 `target`，并按新终点重求间距段；不得越过下一未授权 Gate 或登记横移的源边
+    /// 末端。
     pub(crate) fn extend_downstream_claim_plan(
         self,
         single: ReservationDownstreamClaimPlan,
@@ -3214,11 +3215,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let compiled = self
             .compiled_route(single.route)
             .ok_or(ConflictAcquireError::InvalidBundle)?;
-        let next = compiled.gate_hops.partition_point(|&hop| hop <= gate_hop);
         let plan = single.plan.with_authorized_target(
             &compiled.edges,
             self.binding.revision.traffic().lane_lengths_millimetres(),
-            compiled.gate_hops.get(next).copied(),
+            compiled.next_bound_hop(gate_hop),
             target,
         )?;
         self.downstream_claim_plan_with_gap(single.route, plan, single.gap_mm)
