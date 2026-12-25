@@ -4,7 +4,7 @@ pub(crate) mod maneuver_survey;
 #[cfg(test)]
 mod source_yield_tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use laneflow_compiler::GeometryDirectionProfile;
 use laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS;
@@ -17,7 +17,7 @@ use crate::{
             ReadbackFindings, SourceWindowBaseline, overlapping_attachments,
             qualify_full_network_source,
         },
-        model::{Signals, SpatialPackage, TrafficPackage},
+        model::{ManeuverPath, Signals, SpatialPackage, TrafficPackage},
     },
     sumo::{SUMO_ID_PREFIX, SumoNetwork},
 };
@@ -41,6 +41,26 @@ pub(crate) struct NetworkRegenerationSource<'a> {
     pub gap: Option<GapParameters<'static>>,
     /// 规划时可以取用的整网核查结果。
     pub surveyed: Option<&'a SurveyedPlans>,
+}
+
+/// `settled` 加上 `subjects` 所涉及的路口。`subjects` 没有指出路口时加上全部路口，没有新增时返回
+/// `None`。一条车道涉及它两端的路口。
+fn more_turn_targets<'a>(
+    paths: impl Iterator<Item = (&'a ManeuverPath, &'a str)>,
+    settled: &BTreeSet<String>,
+    subjects: &HashSet<String>,
+) -> Option<BTreeSet<String>> {
+    let (mut all, mut named) = (BTreeSet::new(), BTreeSet::new());
+    for (path, junction) in paths {
+        all.insert(junction.to_owned());
+        let ids = [&path.id, &path.entry_edge_id, &path.exit_edge_id];
+        if subjects.contains(junction) || ids.into_iter().any(|id| subjects.contains(id)) {
+            named.insert(junction.to_owned());
+        }
+    }
+    let mut junctions = if named.is_empty() { all } else { named };
+    junctions.extend(settled.iter().cloned());
+    (junctions.len() > settled.len()).then_some(junctions)
 }
 
 impl NetworkRegenerationSource<'_> {
@@ -84,6 +104,9 @@ impl NetworkRegenerationSource<'_> {
             let mut input = self.owner_input(&scope, owner)?;
             input.keep_source_windows(windows);
             input.set_back_stop_lines(readback);
+            if readback.turn_target_junctions().contains(owner) {
+                input.use_turn_targets();
+            }
             let paths: Vec<_> = scope.owners[owner]
                 .path_ids
                 .iter()
@@ -121,6 +144,30 @@ impl NetworkRegenerationSource<'_> {
             },
             baseline,
         ))
+    }
+
+    /// 转换因 `error` 失败后，改为按转弯的目标半径规划的路口，从头再选一次连接。`error` 指出
+    /// 路口时只改这些路口，否则改全部路口。没有路口可改时返回 `None`。
+    pub(crate) fn with_turn_targets(
+        &self,
+        readback: &ReadbackFindings,
+        error: &crate::Error,
+    ) -> Option<ReadbackFindings> {
+        more_turn_targets(
+            self.paths_and_junctions(),
+            readback.turn_target_junctions(),
+            &error.all_subjects().into_iter().collect(),
+        )
+        .map(ReadbackFindings::with_turn_targets)
+    }
+
+    /// 全部机动和它们所属的路口。
+    pub(crate) fn paths_and_junctions(&self) -> impl Iterator<Item = (&ManeuverPath, &str)> {
+        let junctions: HashMap<_, _> = (self.topology.movements.iter())
+            .map(|movement| (movement.id.as_str(), movement.junction_id.as_str()))
+            .collect();
+        (self.topology.maneuver_paths.iter())
+            .map(move |path| (path, junctions[path.movement_id.as_str()]))
     }
 
     fn scope(&self) -> Result<RegenerationScope> {
@@ -310,4 +357,42 @@ fn invalid(fault: ModelFault, owner: &str, reason: &str) -> Error {
         [owner],
         format!("whole-network regeneration {owner:?}: {reason}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_changes_the_targets_of_the_junctions_it_names() {
+        // 路口 A 经车道 `ab` 通到路口 B，C 与它们不相连。
+        let path = |id: &str, entry: &str, exit: &str| ManeuverPath {
+            id: id.to_owned(),
+            movement_id: String::new(),
+            entry_edge_id: entry.to_owned(),
+            internal_edge_ids: Vec::new(),
+            exit_edge_id: exit.to_owned(),
+        };
+        let paths = [
+            (path("a", "in", "ab"), "A"),
+            (path("b", "ab", "out"), "B"),
+            (path("c", "c-in", "c-out"), "C"),
+        ];
+        let set = |ids: &[&str]| ids.iter().map(|&id| id.to_owned()).collect::<BTreeSet<_>>();
+        let more = |settled: &[&str], subjects: &[&str]| {
+            more_turn_targets(
+                paths.iter().map(|(path, junction)| (path, *junction)),
+                &set(settled),
+                &subjects.iter().map(|&id| id.to_owned()).collect(),
+            )
+        };
+        assert_eq!(more(&[], &["a"]), Some(set(&["A"])));
+        assert_eq!(more(&[], &["ab"]), Some(set(&["A", "B"])));
+        assert_eq!(more(&["C"], &["B"]), Some(set(&["B", "C"])));
+        // 指出的路口已经改过，再改也没有用。
+        assert_eq!(more(&["A"], &["a"]), None);
+        // 没有指出路口时改全部路口。
+        assert_eq!(more(&["A"], &["elsewhere"]), Some(set(&["A", "B", "C"])));
+        assert_eq!(more(&["A", "B", "C"], &[]), None);
+    }
 }

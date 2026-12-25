@@ -779,9 +779,23 @@ pub(crate) struct ReadbackFindings {
     near_lanes: BTreeMap<String, Vec<Point>>,
     /// 停止线之前就可能接触的入口车道，和停止线须从照常选取的位置后移的距离，单位毫米。
     setbacks: BTreeMap<String, u32>,
+    /// 直行按道路限速定目标半径时不能转换、改为都按转弯的目标半径规划的路口。
+    turn_target_junctions: BTreeSet<String>,
 }
 
 impl ReadbackFindings {
+    /// 从头选连接，`junctions` 中的路口都按转弯的目标半径规划。
+    pub(crate) fn with_turn_targets(junctions: BTreeSet<String>) -> Self {
+        Self {
+            turn_target_junctions: junctions,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn turn_target_junctions(&self) -> &BTreeSet<String> {
+        &self.turn_target_junctions
+    }
+
     pub(crate) fn near_lanes(&self) -> usize {
         self.near_lanes.len()
     }
@@ -2865,6 +2879,7 @@ impl ReplacedManeuver {
             nominal_width_mm: 0,
             nominal_width_sweep: VehicleSweep::default(),
             nominal_width_excursion: None,
+            turn_targets: false,
             stop_line_setback_mm: None,
             interior_gate: None,
             stop_line_wait: None,

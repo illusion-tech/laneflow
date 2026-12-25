@@ -788,6 +788,38 @@ fn places_that_cannot_hold_a_vehicle_are_rejected_with_stable_codes() {
 }
 
 #[test]
+fn a_straight_gives_up_its_wider_radius_when_the_junction_would_not_convert() {
+    // 直行在路口中央偏转 25°。限速 20 m/s 时要约 73 m 的半径，两端各须占用约 5 m 的车道。
+    let (cos, sin) = (
+        libm::cos(25.0_f64.to_radians()),
+        libm::sin(25.0_f64.to_radians()),
+    );
+    let along = |metres: f64| [metres * cos, metres * sin - LANE];
+    let convert_entry = |metres: f64| {
+        let mut entry = lane("Wi");
+        entry.shape[0] = [-HALF - metres, -LANE];
+        let exit = Lane {
+            id: "Xo",
+            entry: false,
+            shape: vec![along(HALF), along(HALF + ARM)],
+        };
+        let lanes = [entry, exit, lane("Ni"), lane("So")];
+        let mut network = network(&lanes, &[turn("Wi", "Xo", &[1]), turn("Ni", "So", &[])]);
+        for lane in &mut network.lanes {
+            lane.speed = "20".parse().unwrap();
+        }
+        convert(&network).unwrap().record("Wi", "Xo")
+    };
+    let long = convert_entry(ARM);
+    assert_eq!(long.get("turnTargets"), None, "{long}");
+    assert!(long["minRadiusMm"].as_u64().unwrap() >= 72_000, "{long}");
+    // 入口车道只有 5.6 m，再占用就停不下 5 m 的让行车辆，改按 6 m 的目标规划。
+    let short = convert_entry(5.6);
+    assert_eq!(short["turnTargets"], true, "{short}");
+    assert!(short["minRadiusMm"].as_u64().unwrap() < 12_000, "{short}");
+}
+
+#[test]
 fn positions_before_the_sweep_begins_are_not_taken_as_clear() {
     // 车辆后轴到车头 3.9 m。入口车道更短时，车头在停止线附近的位置没有扫掠过。
     let entry = |keep: f64| {

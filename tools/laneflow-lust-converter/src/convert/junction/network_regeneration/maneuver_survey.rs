@@ -19,7 +19,10 @@ use super::{
 use crate::{
     RejectionCode, Result,
     convert::junction::regeneration::{MissingConnection, PlannedShape},
-    output::emit::junction_regeneration::survey_full_network_source,
+    output::{
+        emit::junction_regeneration::survey_full_network_source,
+        geom::junction_curve::STRAIGHT_DEGREES,
+    },
 };
 
 /// 机动按进出车道端向的夹角分类，阈值 30°。
@@ -262,7 +265,7 @@ fn turn_of(entry: &crate::sumo::SumoLane, exit: &crate::sumo::SumoLane) -> Turn 
     };
     let cross = from[0] * to[1] - from[1] * to[0];
     let dot = from[0] * to[0] + from[1] * to[1];
-    if libm::atan2(cross, dot).abs() < 30.0_f64.to_radians() {
+    if libm::atan2(cross, dot).abs() < STRAIGHT_DEGREES.to_radians() {
         Turn::Straight
     } else if cross > 0.0 {
         Turn::Left

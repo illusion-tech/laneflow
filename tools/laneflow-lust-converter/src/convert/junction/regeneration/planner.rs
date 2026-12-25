@@ -2,12 +2,15 @@
 //!
 //! 先按各机动所需的长度为每条车道的一端定下接点，同一端的机动共用。有机动因此取不到
 //! 连接时，只为这些机动的车道另找接点；仍不成时，整个路口逐条机动另找接点。取得连接却没有
-//! 达到 6 m 半径或 80 m 渐变段的机动，再逐条改选接点。一次改选给出整个路口的一份结果，
+//! 达到目标半径或 80 m 渐变段的机动，再逐条改选接点。一次改选给出整个路口的一份结果，
 //! 各机动都不比改选前差、整个路口更好时采用。最后，达到目标的转弯逐条改找占用更短、同样
 //! 达到目标的接点，各机动离目标都不更远、来回拐都不更大时采用。
 //!
-//! 进出车道方向相差不到 0.17 rad 的机动按横移处理，适用渐变段的长度；其余按转弯处理，
-//! 适用半径目标。这个划分在选接点和构造连接之前就定下。
+//! 进出车道方向相差不到 0.17 rad 的机动按横移处理，适用渐变段的长度；其余按转弯处理。这个划分
+//! 在选接点和构造连接之前就定下。
+//!
+//! 最小半径的目标：方向相差不小于 30° 的转弯是 6 m，不到 30° 的直行按道路限速定。直行因此使别的
+//! 机动变差时，整个路口都以 6 m 为目标重新规划。
 
 mod surveyed;
 
@@ -35,7 +38,7 @@ use crate::{
         geom::{
             junction_curve::{
                 Anchor, Connection, ConnectionShape, Corner, Curve, MOTORWAY_TAPER_METERS,
-                RADIUS_STEPS_METERS, SingleCurveRejection, TARGET_RADIUS_METERS,
+                RadiusGoal, STRAIGHT_DEGREES, SingleCurveRejection, TARGET_RADIUS_METERS,
                 WEAVE_LIMIT_DEGREES, reaches_target, single_curve, single_turn,
             },
             junction_sweep::{SweepRejection, SweepSurface},
@@ -50,6 +53,8 @@ type Point = [f64; 3];
 
 /// 转弯在一条车道上最多占用的长度。转角很大时，6 m 半径需要的切线长会远超过它。
 const TURN_REACH_METERS: f64 = 15.0;
+/// 近似直行按实测求所需长度的精度。
+const CURVE_LENGTH_PRECISION_METERS: f64 = 0.1;
 /// 接点越过车道折点后重求占用长度的精度，与按实测求切线长的精度相同。
 const SHORTENING_PRECISION_METERS: f64 = 1e-3;
 /// 判断横移是否超过半条车道时容许的换算误差。来源坐标给到厘米，换算到规范坐标再相减的
@@ -124,17 +129,43 @@ impl MissingConnection {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PlannedShape {
     pub(crate) curve: ConnectionShape,
+    /// 最小半径的目标。
+    pub(crate) target_radius_m: f64,
     /// 高速公路出入口的渐变段连同路口内的部分按发布坐标量得的长度。其他连接没有这一项。
     pub(crate) taper_m: Option<f64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct JunctionPlan<'p> {
     /// 与所选机动的次序一致。
     pub(super) replacements: Vec<JunctionReplacement>,
     /// 与 `replacements` 一一对应。
     pub(super) shapes: Vec<PlannedShape>,
     pub(super) missing: Vec<(&'p str, MissingConnection)>,
+}
+
+impl<'p> JunctionPlan<'p> {
+    /// 各机动离转弯的目标半径和渐变段的目标长度还差的比例，取较大的一个。没有取得连接的为 1。
+    fn turn_shortfalls(&self) -> BTreeMap<&str, f64> {
+        let planned = self.replacements.iter().zip(&self.shapes);
+        let gap = |shape: &PlannedShape| {
+            shortfall(
+                shape.curve.min_radius_m,
+                TARGET_RADIUS_METERS,
+                shape.taper_m.map(|length| (length, MOTORWAY_TAPER_METERS)),
+            )
+        };
+        (planned.map(|(row, shape)| (row.path_id.as_str(), gap(shape))))
+            .chain(self.missing.iter().map(|&(id, _)| (id, 1.0)))
+            .collect()
+    }
+}
+
+/// 最小半径和渐变段长度离目标还差的比例，取较大的一个。达到目标时为零。
+fn shortfall(radius_m: f64, target_m: f64, taper: Option<(f64, f64)>) -> f64 {
+    let radius = 1.0 - radius_m / target_m;
+    let taper = taper.map_or(0.0, |(length, least)| 1.0 - length / least);
+    radius.max(taper).max(0.0)
 }
 
 /// 接点未定时先试哪里。
@@ -189,12 +220,17 @@ impl Attempt<'_, '_> {
     }
 }
 
+#[derive(Clone)]
 struct Maneuver<'a, 'p> {
     path_id: &'p str,
     input: &'a ManeuverInput<'a>,
     /// 来源内部车道依次相连的点列。
     internal: Vec<Point>,
     rings: [Vec<[f64; 2]>; 3],
+    /// 最小半径的目标：转弯为 6 m，直行按道路限速定。
+    target: RadiusGoal,
+    /// 规划采用的目标。整个路口改按转弯的目标规划时，直行的也是 6 m。
+    goal: RadiusGoal,
     /// 进出车道上需要占用的长度。
     wanted: [f64; 2],
     /// 渐变段连同路口内的部分至少应有的长度。只有高速公路出入口不为零。
@@ -280,12 +316,14 @@ impl<'a, 'p> Planner<'a, 'p> {
                 });
             }
             let mut internal = Vec::new();
+            let mut speed = input.entry.speed.to_f64()?.min(input.exit.speed.to_f64()?);
             for id in &input.path.internal_edge_ids {
                 if let Some(lane) = id
                     .strip_prefix(SUMO_ID_PREFIX)
                     .and_then(|id| internal_lanes.get(id))
                 {
                     internal.extend(canonical_points(source.network, lane)?);
+                    speed = speed.min(lane.speed.to_f64()?);
                 }
             }
             let [entry, exit] = <[_; 2]>::try_from(strips).expect("two approach strips");
@@ -298,6 +336,8 @@ impl<'a, 'p> Planner<'a, 'p> {
                     entry,
                     exit,
                 ],
+                target: RadiusGoal::straight(speed),
+                goal: RadiusGoal::turn(),
                 wanted: [0.0; 2],
                 taper_m: 0.0,
                 turns: false,
@@ -307,8 +347,14 @@ impl<'a, 'p> Planner<'a, 'p> {
             if let [Some(entry), Some(exit)] = maneuver.ends(&ends) {
                 let [start, finish] = [entry, exit].map(|end| end.anchor(end.mouth()));
                 maneuver.turns = Corner::between(start, finish).is_some();
-                (maneuver.wanted, maneuver.taper_m) = wanted_lengths(source, entry, exit);
+                if turn_degrees(start, finish) >= STRAIGHT_DEGREES {
+                    maneuver.target = RadiusGoal::turn();
+                }
             }
+            if !junction.turn_targets {
+                maneuver.goal = maneuver.target.clone();
+            }
+            maneuver.want_lengths(source, &ends);
         }
         // 连接只会落在各机动的可用路面里：路口轮廓，以及进出车道按车道宽度展开的条带。
         // 条带比车道中心线宽，只按中心线取范围会漏掉靠近条带边缘的车道。
@@ -375,7 +421,49 @@ impl<'a, 'p> Planner<'a, 'p> {
         Some(moved)
     }
 
+    /// 直行按道路限速定的半径较大，可以多占进出车道，但不能使哪条机动因此取不到连接，或离转弯
+    /// 的目标、渐变段的目标更远。有这样的机动时，整个路口都按转弯的目标规划。
     pub(super) fn plan(&self) -> JunctionPlan<'p> {
+        self.plan_with_fallback().0
+    }
+
+    /// 规划的结果。为它另按转弯的目标规划过时，一并给出那一次的规划器和结果。
+    fn plan_with_fallback(&self) -> (JunctionPlan<'p>, Option<(Self, JunctionPlan<'p>)>) {
+        let plan = self.select();
+        let gaps = plan.turn_shortfalls();
+        let turn = RadiusGoal::turn();
+        if gaps.values().all(|&gap| gap == 0.0)
+            || self.maneuvers.iter().all(|maneuver| maneuver.goal == turn)
+        {
+            return (plan, None);
+        }
+        let settled = self.with_turn_targets();
+        let other = settled.select();
+        (self.blocking.borrow_mut()).extend(settled.blocking.borrow().iter());
+        let worse = (other.turn_shortfalls().iter()).any(|(id, &gap)| gaps[id] > gap);
+        let chosen = if worse { other.clone() } else { plan };
+        (chosen, Some((settled, other)))
+    }
+
+    /// 同一路口，各机动都按转弯的目标规划。
+    fn with_turn_targets(&self) -> Self {
+        let mut maneuvers = self.maneuvers.clone();
+        for maneuver in &mut maneuvers {
+            maneuver.goal = RadiusGoal::turn();
+            maneuver.want_lengths(self.source, &self.ends);
+        }
+        Self {
+            source: self.source,
+            assigned: Self::assign_stations(&self.ends, &maneuvers),
+            ends: self.ends.clone(),
+            maneuvers,
+            nearby: self.nearby.clone(),
+            blocking: RefCell::default(),
+            related: self.related.clone(),
+        }
+    }
+
+    fn select(&self) -> JunctionPlan<'p> {
         let mut best = self.fill();
         self.improve(&mut best);
         self.shorten(&mut best);
@@ -526,7 +614,8 @@ impl<'a, 'p> Planner<'a, 'p> {
             .filter(|&pair| within(pair) && occupied(pair) < current)
             .filter(|&(start, finish)| {
                 let direction = self.source.direction;
-                reaches_target(entry.anchor(start), exit.anchor(finish), direction)
+                let ends = [entry.anchor(start), exit.anchor(finish)];
+                reaches_target(ends[0], ends[1], &maneuver.goal, direction)
             })
             .collect();
             if candidates.is_empty() {
@@ -699,6 +788,7 @@ impl<'a, 'p> Planner<'a, 'p> {
                     }
                     plan.shapes.push(PlannedShape {
                         curve: connection.shape,
+                        target_radius_m: maneuver.target.metres(),
                         taper_m: maneuver.taper_length(&connection),
                     });
                     plan.replacements.push(JunctionReplacement {
@@ -766,6 +856,7 @@ impl<'a, 'p> Planner<'a, 'p> {
             judge: Judge::new(self, maneuver, ends, stations)
                 .map_err(MissingConnection::Candidates)?,
             ends,
+            goal: &maneuver.goal,
             direction: self.source.direction,
         })
     }
@@ -856,6 +947,7 @@ struct Search<'s, 'a> {
     ends: [&'s LaneEnd<'a>; 2],
     pairs: Vec<Pair>,
     judge: Judge<'s, 'a>,
+    goal: &'s RadiusGoal,
     direction: GeometryDirectionProfile,
 }
 
@@ -865,7 +957,7 @@ impl Search<'_, '_> {
     /// 交出一次。
     fn each(&mut self, take: &mut impl FnMut(Pair, Connection) -> ControlFlow<()>) {
         let mut turned = false;
-        let turns = self.turns(&RADIUS_STEPS_METERS, &mut |pair, connection| {
+        let turns = self.turns(self.goal.steps(), &mut |pair, connection| {
             turned = true;
             take(pair, connection)
         });
@@ -906,10 +998,10 @@ impl Search<'_, '_> {
 
     /// 一组接点上实测最好的转弯，与 [`Self::turns`] 为这组接点交出的相同。
     fn best_turn(&mut self, pair: Pair) -> Option<Connection> {
-        for (index, &step) in RADIUS_STEPS_METERS.iter().enumerate() {
+        let steps = self.goal.steps();
+        for (index, &step) in steps.iter().enumerate() {
             if let Some(found) = self.turn(pair, step, 0.0) {
-                let later = &RADIUS_STEPS_METERS[index + 1..];
-                return Some(self.continue_turn(pair, found, later));
+                return Some(self.continue_turn(pair, found, &steps[index + 1..]));
             }
         }
         None
@@ -924,7 +1016,7 @@ impl Search<'_, '_> {
         later: &[[f64; 2]],
     ) -> Connection {
         for &step in later {
-            if best.shape.min_radius_m >= TARGET_RADIUS_METERS {
+            if self.goal.is_met(&best.shape) {
                 break;
             }
             if let Some(turn) = self.turn(pair, step, best.shape.min_radius_m) {
@@ -939,6 +1031,7 @@ impl Search<'_, '_> {
         let Self {
             ends,
             judge,
+            goal,
             direction,
             ..
         } = self;
@@ -947,6 +1040,7 @@ impl Search<'_, '_> {
         single_turn(
             start,
             finish,
+            goal,
             step,
             *direction,
             exceeding,
@@ -960,6 +1054,7 @@ impl Search<'_, '_> {
             ends,
             pairs,
             judge,
+            goal,
             direction,
         } = self;
         for &pair in &*pairs {
@@ -968,6 +1063,7 @@ impl Search<'_, '_> {
             match single_curve(
                 start,
                 finish,
+                goal,
                 WEAVE_LIMIT_DEGREES.to_radians(),
                 *direction,
                 |curve, points, shape| {
@@ -1005,13 +1101,20 @@ impl<'a> Maneuver<'a, '_> {
         (self.taper_m > 0.0).then(|| length_m(&published(&connection.points)))
     }
 
-    /// 最小半径和渐变段长度离目标还差的比例，取较大的一个。达到目标时为零。
+    /// 离规划采用的目标还差的比例。
     fn shortfall(&self, connection: &Connection) -> f64 {
-        let radius = 1.0 - connection.shape.min_radius_m / TARGET_RADIUS_METERS;
-        let taper = self
-            .taper_length(connection)
-            .map_or(0.0, |length| 1.0 - length / self.taper_m);
-        radius.max(taper).max(0.0)
+        shortfall(
+            connection.shape.min_radius_m,
+            self.goal.metres(),
+            (self.taper_length(connection)).map(|length| (length, self.taper_m)),
+        )
+    }
+
+    /// 按 `goal` 定下进出车道上需要占用的长度。
+    fn want_lengths(&mut self, source: &PlanningSource<'_>, ends: &Ends<'a>) {
+        if let [Some(entry), Some(exit)] = self.ends(ends) {
+            (self.wanted, self.taper_m) = wanted_lengths(source, entry, exit, &self.goal);
+        }
     }
 }
 
@@ -1172,21 +1275,22 @@ impl CandidateCounts {
     }
 }
 
-/// 一条机动需要在进出车道上占用的长度，以及高速公路出入口的渐变段至少应有的长度。转弯取
-/// 实测达到 6 m 半径的切线长超出路口的部分，接点越过车道折点时按实际方向缩短；近似直行的
-/// 机动横移时，取渐变段超出路口的部分。
+/// 一条机动需要在进出车道上占用的长度，以及高速公路出入口的渐变段至少应有的长度。两条车道
+/// 成角相接时取实测达到目标半径的切线长超出路口的部分，接点越过车道折点时按实际方向缩短；
+/// 方向相近时取渐变段超出路口的部分，渐变段须长到来回拐不超过上限、半径达到目标。
 fn wanted_lengths(
     source: &PlanningSource<'_>,
     entry: &LaneEnd<'_>,
     exit: &LaneEnd<'_>,
+    goal: &RadiusGoal,
 ) -> ([f64; 2], f64) {
     let [start, finish] = [entry, exit].map(|end| end.anchor(end.mouth()));
     if let Some(corner) = Corner::between(start, finish) {
         let length =
-            corner.measured_tangent_length(TARGET_RADIUS_METERS, [start, finish], source.direction);
+            corner.measured_tangent_length(goal.metres(), [start, finish], source.direction);
         let wanted = [corner.before_m, corner.after_m]
             .map(|room| (length - room).clamp(0.0, TURN_REACH_METERS));
-        return (shortest_turn(source, [entry, exit], wanted), 0.0);
+        return (shortest_turn(source, [entry, exit], wanted, goal), 0.0);
     }
     let Some((shift, ahead)) = lateral_shift(start, finish) else {
         return ([0.0; 2], 0.0);
@@ -1196,35 +1300,78 @@ fn wanted_lengths(
         && [entry, exit]
             .iter()
             .any(|end| source.motorways.contains(end.lane.edge_id.as_str()));
-    let length = TAPER_LENGTH_PER_SHIFT * shift;
+    let taper = TAPER_LENGTH_PER_SHIFT * shift;
+    let length = taper.max(gentle_length(
+        goal.metres(),
+        turn_degrees(start, finish).to_radians(),
+        shift,
+    ));
     let (length, share, longest) = if motorway {
         let least = MOTORWAY_TAPER_METERS + TAPER_MARGIN_METERS;
         (length.max(least), 1.0, f64::INFINITY)
     } else {
         (length, TAPER_SHARE, TAPER_REACH_METERS)
     };
-    let missing = (length - ahead).max(0.0);
     let [entry_limit, exit_limit] =
         [entry, exit].map(|end| end.reach_m().min(end.length_m() * share).min(longest));
     // 两侧各担一半，横移的中点落在路口里，那里两条车道的条带才相接。一侧不够时由
     // 另一侧补足。
-    let back = (missing / 2.0).min(entry_limit);
-    let on = (missing - back).min(exit_limit);
-    let wanted = [(missing - on).min(entry_limit), on];
-    (wanted, if motorway { MOTORWAY_TAPER_METERS } else { 0.0 })
+    let split = |length: f64| {
+        let missing = (length - ahead).max(0.0);
+        let back = (missing / 2.0).min(entry_limit);
+        let on = (missing - back).min(exit_limit);
+        [(missing - on).min(entry_limit), on]
+    };
+    if motorway {
+        return (split(length), MOTORWAY_TAPER_METERS);
+    }
+    if *goal == RadiusGoal::turn() {
+        return (split(taper), 0.0);
+    }
+    let reaches = |length: f64| {
+        let [back, on] = split(length);
+        let start = entry.anchor(entry.station_within(back));
+        let finish = exit.anchor(exit.station_within(on));
+        let limit = WEAVE_LIMIT_DEGREES.to_radians();
+        single_curve(start, finish, goal, limit, source.direction, |_, _, _| true)
+            .is_ok_and(|curve| goal.is_met(&curve.shape))
+    };
+    // 估算的长度可能偏长，取实测够用的最短长度，但不短于来回拐所需的长度。
+    let (mut short, mut long) = (taper.max(ahead).min(length), length);
+    if short < long && reaches(short) {
+        long = short;
+    } else if short < long && reaches(long) {
+        while long - short > CURVE_LENGTH_PRECISION_METERS {
+            let middle = (short + long) / 2.0;
+            if reaches(middle) {
+                long = middle;
+            } else {
+                short = middle;
+            }
+        }
+    }
+    (split(long), 0.0)
+}
+
+/// 一条曲线转过 `turn_rad` 并横移 `shift_m`、最小半径不小于 `radius_m` 时所需长度的估算值。长度为
+/// $L$ 时，两端曲率为零的五次曲线最大曲率约为 $1.5θ/L + 5.77s/L^2$。
+fn gentle_length(radius_m: f64, turn_rad: f64, shift_m: f64) -> f64 {
+    let bend = 1.5 * turn_rad * radius_m / 2.0;
+    bend + libm::sqrt(bend * bend + 5.77 * shift_m * radius_m)
 }
 
 /// 转弯的占用长度按路口一端的车道方向求得。接点越过车道折点后，接点处的车道方向变了，
-/// 需要的长度可能更短。这时两端按同一比例缩短，取在实际接点上仍能达到 6 m 的最短占用。
+/// 需要的长度可能更短。这时两端按同一比例缩短，取在实际接点上仍能达到目标的最短占用。
 /// 原定的接点上也达不到时保持原值，由改选处理。
 ///
-/// 越过的折点不止一个时，方向可能转回去，能达到 6 m 的比例可以分成几段。两端的折点把
+/// 越过的折点不止一个时，方向可能转回去，能达到目标的比例可以分成几段。两端的折点把
 /// 比例分成若干区间，区间内两端接点各在一条弦上，比例越大越容易达到。由短到长检查各区间
 /// 的上端，在第一个达到的区间内二分；各区间都达不到时才保持原值。
 fn shortest_turn(
     source: &PlanningSource<'_>,
     ends: [&LaneEnd<'_>; 2],
     wanted: [f64; 2],
+    goal: &RadiusGoal,
 ) -> [f64; 2] {
     let stations = |share: f64| {
         let [entry, exit] = [0, 1].map(|side| ends[side].station_within(wanted[side] * share));
@@ -1238,7 +1385,7 @@ fn shortest_turn(
         let (entry, exit) = stations(share);
         let [start, finish] =
             [(ends[0], entry), (ends[1], exit)].map(|(end, station)| end.anchor(station));
-        reaches_target(start, finish, source.direction)
+        reaches_target(start, finish, goal, source.direction)
     };
     // 各区间的上端取在折点之前，接点还在靠路口的一条弦上。
     let mut tops: Vec<f64> = [0, 1]
@@ -1274,6 +1421,12 @@ fn shortest_turn(
         return wanted.map(|metres| metres * long);
     }
     wanted
+}
+
+/// 两端方向的夹角，0 到 180°。
+fn turn_degrees(start: Anchor, finish: Anchor) -> f64 {
+    let ([ux, _, uz], [vx, _, vz]) = (start.tangent, finish.tangent);
+    libm::atan2((ux * vz - uz * vx).abs(), ux * vx + uz * vz).to_degrees()
 }
 
 /// 两端方向大致相同时，终点相对起点沿平均方向的横移和前进距离。
@@ -1460,6 +1613,88 @@ mod tests {
         one_maneuver("highway.secondary", shapes, contour, "")
     }
 
+    /// 入口向东，在原点偏转 `degrees` 后驶出，两端车道各离原点 5 m、长 100 m。各车道限速 `speed`。
+    fn bent_road(degrees: f64, speed: &str) -> SumoNetwork {
+        bent_road_within(BENT_CONTOUR, 100.0, degrees, speed)
+    }
+
+    const BENT_CONTOUR: &str = "-6,-6 6,-6 6,6 -6,6";
+
+    fn bent_road_within(contour: &str, arm: f64, degrees: f64, speed: &str) -> SumoNetwork {
+        let (cos, sin) = (
+            libm::cos(degrees.to_radians()),
+            libm::sin(degrees.to_radians()),
+        );
+        let at = |metres: f64| format!("{},{}", metres * cos, metres * sin);
+        let shapes: [&str; 3] = [
+            &format!("{},0 -5,0", -5.0 - arm),
+            &format!("-5,0 0,0 {}", at(5.0)),
+            &format!("{} {}", at(5.0), at(5.0 + arm)),
+        ];
+        let mut network = right_angle(shapes, contour);
+        for lane in &mut network.lanes {
+            lane.speed = speed.parse().unwrap();
+        }
+        network
+    }
+
+    #[test]
+    fn a_straight_bends_gently_enough_for_the_road_speed() {
+        // 限速 50 km/h 时直行要约 35 m 的半径。偏转 5° 的按横移处理，偏转 29° 的一次转过去；偏转
+        // 31° 起是转弯，仍以 6 m 为目标。进出车道只占用取得这个半径所需的长度。
+        for (degrees, target, within) in [(5.0, 35.08, 2.0), (29.0, 35.08, 6.0), (31.0, 6.0, 0.0)] {
+            let (occupied, shape) = with_planner(&bent_road(degrees, "13.89"), false, |planner| {
+                let plan = planner.plan();
+                let ends = planner.maneuvers[0].ends(&planner.ends).map(Option::unwrap);
+                let row = &plan.replacements[0];
+                let occupied = [ends[0].occupied_m(row.entry), ends[1].occupied_m(row.exit)];
+                (occupied, plan.shapes[0])
+            });
+            assert!(
+                (shape.target_radius_m - target).abs() < 0.01,
+                "{degrees} {shape:?}"
+            );
+            assert!(
+                shape.curve.min_radius_m >= target - 0.01,
+                "{degrees} {shape:?}"
+            );
+            assert!(
+                occupied.iter().all(|&metres| metres <= within),
+                "{degrees} {occupied:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_slowest_lane_sets_the_radius_of_a_straight() {
+        for (lane, expected) in [("W_0", 18.18), ("E_0", 18.18), (":J_0_0", 18.18)] {
+            let mut network = bent_road(20.0, "13.89");
+            let slow = network.lanes.iter_mut().find(|row| row.id == lane).unwrap();
+            slow.speed = "10".parse().unwrap();
+            let metres = with_planner(&network, false, |planner| {
+                planner.maneuvers[0].target.metres()
+            });
+            assert!((metres - expected).abs() < 0.01, "{lane}: {metres}");
+        }
+    }
+
+    #[test]
+    fn a_straight_planned_with_the_turn_target_keeps_to_the_junction() {
+        // 整个路口按转弯的目标规划时，直行不多占车道，半径较小；报告仍按道路限速的目标比较。
+        let network = bent_road(29.0, "13.89");
+        let read = |planner: &Planner<'_, '_>| {
+            let plan = planner.plan();
+            (planner.maneuvers[0].wanted, plan.shapes[0])
+        };
+        let (wanted, tight) = with_input(&network, |input| input.use_turn_targets(), read);
+        assert_eq!(wanted, [0.0; 2]);
+        assert!((6.0..12.0).contains(&tight.curve.min_radius_m), "{tight:?}");
+        let (wanted, gentle) = with_planner(&network, false, read);
+        assert!(wanted[0] > 0.0, "{wanted:?}");
+        assert!(gentle.curve.min_radius_m >= 35.0, "{gentle:?}");
+        assert_eq!(tight.target_radius_m, gentle.target_radius_m);
+    }
+
     fn published_length(connection: &JunctionReplacement) -> f64 {
         length_m(&published(&connection.points))
     }
@@ -1607,6 +1842,21 @@ mod tests {
         let (none, replanned) = reused(&[]);
         assert_eq!(none, None);
         assert_ne!(replanned, expected);
+    }
+
+    #[test]
+    fn a_survey_keeps_the_plan_it_made_with_turn_targets() {
+        // 路口轮廓只到入口一侧，直行取不到连接。核查为比较而按转弯的目标另规划一次，转换改按
+        // 转弯的目标规划时取用它。取得连接并达到 6 m 的路口不另规划，也就没有可取用的。
+        for (contour, kept) in [("-6,-6 -4,-6 -4,6 -6,6", true), (BENT_CONTOUR, false)] {
+            let network = bent_road_within(contour, 5.0, 29.0, "13.89");
+            let surveyed = with_planner(&network, false, |planner| SurveyedPlan::record(planner).0);
+            let turn_targets = |input: &mut JunctionInput<'_>| input.use_turn_targets();
+            with_input(&network, turn_targets, |planner| {
+                let reused = surveyed.plan_for(planner).map(|plan| outcome(&plan));
+                assert_eq!(reused, kept.then(|| outcome(&planner.plan())));
+            });
+        }
     }
 
     #[test]

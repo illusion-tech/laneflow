@@ -47,7 +47,10 @@ use crate::{
         arrivals::{self, RoadArrivals},
         readback::{self, LaneRows},
     },
-    output::{emit::junction_regeneration::SourceControls, report::ConnectionRecord},
+    output::{
+        emit::junction_regeneration::SourceControls,
+        report::{ConnectionRecord, RegeneratedManeuver},
+    },
     source::recheck_source_revision,
     sumo::{SUMO_ID_PREFIX, SumoNetwork, SumoTlLogic},
     verify_source,
@@ -185,6 +188,7 @@ struct ShortTaper {
 struct TightTurn {
     id: String,
     min_radius_mm: u32,
+    target_radius_mm: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -281,10 +285,12 @@ impl ManeuverReport {
             let connection = match row.connection {
                 Ok(shape) => {
                     let record = ConnectionRecord::from(shape.curve).with_taper(shape.taper_m);
-                    if let Some(min_radius_mm) = record.below_target_radius() {
+                    let target_radius_mm = (shape.target_radius_m * 1_000.0) as u32;
+                    if let Some(min_radius_mm) = record.below_target_radius(target_radius_mm) {
                         report.below_target_radius.push(TightTurn {
                             id: row.path_id.clone(),
                             min_radius_mm,
+                            target_radius_mm,
                         });
                     }
                     report.motorway_tapers += usize::from(shape.taper_m.is_some());
@@ -448,6 +454,9 @@ enum GroupResult {
         /// 来源让它在路口内等候、改在停止线等候的机动。
         #[serde(skip_serializing_if = "Vec::is_empty")]
         stop_line_waits: Vec<String>,
+        /// 直行按道路限速定目标半径时不能转换，改为都按转弯的目标半径规划。
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        turn_targets: bool,
     },
     Rejected {
         code: RejectionCode,
@@ -804,7 +813,7 @@ fn assess_surveyed(
         lane_rows.push(read.lanes);
     }
     GroupAssessment {
-        format_version: "0.9",
+        format_version: "0.10",
         direction_profile: options.direction_profile,
         junction_geometry: options.junction_geometry,
         source_controls: match (options.junction_geometry, conversion.source_controls) {
@@ -991,6 +1000,8 @@ fn assess_group(
                 .filter(|(_, record)| record.waits_at_stop_line())
                 .map(|(id, _)| id.clone())
                 .collect(),
+            turn_targets: (artifacts.junction_regeneration.values())
+                .any(RegeneratedManeuver::uses_turn_targets),
         };
         Ok::<_, crate::Error>((converted, read))
     }));
@@ -1226,7 +1237,7 @@ mod tests {
             0
         );
         let report = serde_json::to_value(&selected).expect("report");
-        assert_eq!(report["formatVersion"], "0.9");
+        assert_eq!(report["formatVersion"], "0.10");
         assert_eq!(report["gapAcceptance"], "urban-conservative-v1");
         assert_eq!(
             report["maneuvers"]["gapAcceptance"],
@@ -1954,12 +1965,12 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_650, 11_189)
+            (1_653, 11_218)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 114),
+                (RejectionCode::LaneNotEmittable, 113),
                 (RejectionCode::LaneChangeWindowChanged, 58),
                 (RejectionCode::ConnectionWeave, 49),
                 (RejectionCode::OccupancyAtSignal, 39),
@@ -1969,7 +1980,7 @@ mod tests {
                 (RejectionCode::CompilerRejected, 11),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 10),
-                (RejectionCode::InteractionPrecondition, 8),
+                (RejectionCode::InteractionPrecondition, 6),
                 (RejectionCode::ConnectionNearLane, 5),
                 (RejectionCode::GateStorage, 3),
                 (RejectionCode::RoadEditingSource, 2),
@@ -1979,21 +1990,26 @@ mod tests {
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
         let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
-        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_984));
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_985));
         assert_eq!(
             maneuvers.without_connection,
-            BTreeMap::from([("attachment", 6), ("candidates", 108)])
+            BTreeMap::from([("attachment", 6), ("candidates", 107)])
         );
-        // 取不到 6 m 半径的机动照常转换，逐条列出，最急的在前。
+        // 半径小于目标的机动照常转换，逐条列出，最急的在前。其中 331 条是直行，目标按道路限速定。
         let tightest = &maneuvers.below_target_radius[0];
+        let turns = (maneuvers.below_target_radius.iter())
+            .filter(|row| row.target_radius_mm == 6_000)
+            .count();
         assert_eq!(
             (
                 maneuvers.below_target_radius.len(),
+                turns,
                 tightest.id.as_str(),
                 tightest.min_radius_mm
             ),
             (
-                1_133,
+                1_446,
+                1_115,
                 "sumo:-27536:-31496#7_0-to---31974_0::-27536_7_0",
                 1_406
             )
@@ -2008,8 +2024,8 @@ mod tests {
             (maneuvers.motorway_tapers, short.as_slice()),
             (84, [42_758, 42_763, 53_360, 53_413, 74_383].as_slice())
         );
-        // `-31622#4-AddedOnRampNode` 上两条并排的车道在两端各占约 39.5 m 的接点上取得连接，
-        // 都达到 80 m。
+        // `-31622#4-AddedOnRampNode` 上两条并排的车道都达到 80 m。它们的限速是 130 km/h，目标半径约
+        // 237 m，其中一条为此占用更长的车道。
         let ramp = "sumo:-31622#4-AddedOnRampNode:";
         let lengths: Vec<_> = maneuvers
             .rows
@@ -2020,7 +2036,7 @@ mod tests {
                 Connection::Missing { .. } => None,
             })
             .collect();
-        assert_eq!(lengths, [82_051, 82_049]);
+        assert_eq!(lengths, [107_549, 80_521]);
         let findings = [
             (RejectionCode::SourceYieldWithoutPlan, 6_065),
             (RejectionCode::SourceContinuation, 4),
@@ -2032,7 +2048,7 @@ mod tests {
         assert_eq!(maneuvers.source_control_findings.len(), findings.len());
         assert_eq!(
             (maneuvers.without_source_control_findings, maneuvers.clear),
-            (7_905, 7_851)
+            (7_905, 7_852)
         );
         assert_eq!(
             (
@@ -2040,7 +2056,7 @@ mod tests {
                 maneuvers.groups_without_source_control_findings,
                 maneuvers.clear_groups
             ),
-            (1_912, 183, 177)
+            (1_913, 183, 177)
         );
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
@@ -2096,21 +2112,21 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_455, 10_026)
+            (1_462, 10_076)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 202),
-                (RejectionCode::LaneNotEmittable, 103),
+                (RejectionCode::ConflictPassage, 198),
+                (RejectionCode::LaneNotEmittable, 102),
                 (RejectionCode::SourceRequestAsymmetric, 52),
                 (RejectionCode::ConnectionWeave, 49),
                 (RejectionCode::LaneChangeWindowChanged, 44),
                 (RejectionCode::ConnectionMissing, 26),
                 (RejectionCode::CompilerRejected, 11),
-                (RejectionCode::GateStorage, 10),
+                (RejectionCode::GateStorage, 9),
                 (RejectionCode::InteractionNewOverlap, 10),
-                (RejectionCode::InteriorGate, 10),
+                (RejectionCode::InteriorGate, 9),
                 (RejectionCode::InteractionUnproven, 9),
                 (RejectionCode::ConnectionNearLane, 5),
                 (RejectionCode::SourceContinuation, 3),
@@ -2131,10 +2147,9 @@ mod tests {
                 GroupResult::Rejected { .. } => None,
             })
             .collect();
-        assert_eq!(setbacks.len(), 65);
+        assert_eq!(setbacks.len(), 55);
         assert!(setbacks.iter().all(|&&setback| setback <= MAX_SETBACK_MM));
-        // 因此才能转换的有 23 组。其中 `-29028` 的停止线后移以后，路口内有了可设门的位置，其余 22 组
-        // 各有一条机动改在停止线等候。
+        // 各有一条机动改在停止线等候的来源组。
         let waits: Vec<_> = report
             .groups
             .iter()
@@ -2146,7 +2161,7 @@ mod tests {
             })
             .filter(|&count| count > 0)
             .collect();
-        assert_eq!(waits, [1; 22]);
+        assert_eq!(waits, [1; 15]);
         let findings = [
             (RejectionCode::SourceContinuation, 4),
             (RejectionCode::SourceRequestAsymmetric, 125),
@@ -2642,7 +2657,7 @@ mod tests {
                 .flat_map(|handle| handle.join().unwrap())
                 .collect()
         });
-        assert_eq!(converted.len(), 126);
+        assert_eq!(converted.len(), 127);
         let levels = || converted.iter().map(|(_, levels)| levels);
         let permissive: Vec<_> = levels().flat_map(|row| &row.permissive).collect();
         assert_eq!(
@@ -2650,14 +2665,14 @@ mod tests {
                 permissive.len(),
                 permissive.iter().collect::<BTreeSet<_>>().len()
             ),
-            (215, 109)
+            (216, 110)
         );
         let phased: Vec<_> = levels().flat_map(|row| row.phased.values()).collect();
         assert_eq!(
             (phased.iter().map(|gates| gates.len()).sum(), phased.len()),
-            (243_usize, 115)
+            (244_usize, 116)
         );
-        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 1_911);
+        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 1_917);
 
         // `-8584` 与 `-18262` 共用控制器 `joinedS_0`。它的请求 0、1、2 在相位 4 是 `g`，在相位 5
         // 是 `G`，相位 6 的黄灯沿用保护。

@@ -29,6 +29,8 @@ pub(crate) struct JunctionInput<'a> {
     source_windows: BTreeMap<String, [f64; 2]>,
     /// 停止线须后移的入口车道和距离，单位毫米。
     setbacks: BTreeMap<String, u32>,
+    /// 直行也按转弯的目标半径规划。
+    turn_targets: bool,
 }
 
 /// 各条机动所取得连接的形状，或者没有取得连接的原因。
@@ -202,6 +204,7 @@ impl<'a> JunctionInput<'a> {
             fixed_departures: BTreeSet::new(),
             source_windows: BTreeMap::new(),
             setbacks: BTreeMap::new(),
+            turn_targets: false,
         }))
     }
 }
@@ -229,6 +232,11 @@ impl JunctionInput<'_> {
                 self.setbacks.insert(lane.clone(), setback);
             }
         }
+    }
+
+    /// 直行也按转弯的目标半径规划。
+    pub(super) fn use_turn_targets(&mut self) {
+        self.turn_targets = true;
     }
 
     /// 为显式选择的来源机动计算连接。共享车道在同一方向只取一个接点。

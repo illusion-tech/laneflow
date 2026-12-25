@@ -30,6 +30,10 @@ const CHORD_TARGETS_METERS: [f64; 6] = [0.15, 0.13, 0.11, 0.18, 0.21, 0.24];
 
 /// 转弯连接最小半径的目标。
 pub(crate) const TARGET_RADIUS_METERS: f64 = 6.0;
+/// 进出方向相差小于这个角度的机动归为直行。
+pub(crate) const STRAIGHT_DEGREES: f64 = 30.0;
+/// 直行按道路限速通过时允许的侧向加速度，与 SUMO 限制路口内车速的缺省值相同。
+const STRAIGHT_LATERAL_ACCELERATION: f64 = 5.5;
 /// 来回拐的上限。
 pub(crate) const WEAVE_LIMIT_DEGREES: f64 = 10.0;
 /// 高速公路出入口的渐变段连同路口内的部分至少应有的长度。
@@ -41,18 +45,10 @@ const INNER_HANDLE: [f64; 2] = [0.75, 0.061];
 /// 同一切线长下，两端曲率从零渐变的弯道在转角不超过 150° 时，最小半径不小于圆弧半径的
 /// 这个倍数。
 const EASED_RADIUS_SHARE: f64 = 0.885;
-/// 依次尝试的最小半径范围。达不到目标时逐级降低，范围内先取该对接点允许的最大值。
-pub(crate) const RADIUS_STEPS_METERS: [[f64; 2]; 9] = [
-    [TARGET_RADIUS_METERS, f64::INFINITY],
-    [5.5, TARGET_RADIUS_METERS],
-    [5.0, 5.5],
-    [4.5, 5.0],
-    [4.0, 4.5],
-    [3.5, 4.0],
-    [3.0, 3.5],
-    [2.5, 3.0],
-    [2.0, 2.5],
-];
+/// 达不到 [`TARGET_RADIUS_METERS`] 时依次放宽到的最小半径。
+const REDUCED_RADII_METERS: [f64; 8] = [5.5, 5.0, 4.5, 4.0, 3.5, 3.0, 2.5, 2.0];
+/// 目标大于 [`TARGET_RADIUS_METERS`] 时，降到它之前每一级至少保留上一级的这个比例。
+const RADIUS_STEP_SHARE: f64 = 0.75;
 /// 转角小于这个值按近似直行处理，大于 160° 时两端切线交不出可用的转角。
 const CORNER_TURN_RADIANS: std::ops::RangeInclusive<f64> = 0.17..=2.8;
 /// 弯道与接点之间不足这个长度时，弯道直接接到接点，不另留直行段。
@@ -65,6 +61,58 @@ const MEASURED_MARGIN_METERS: f64 = 1e-3;
 const STRAIGHT_CHORD_METERS: f64 = 0.4;
 /// 测量半径时，直行段按不超过这个长度等分，与弯道离散的首选弦长相同。
 const MEASURED_PIECE_METERS: f64 = 0.15;
+
+/// 一条机动最小半径的目标，和依次尝试的最小半径范围。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RadiusGoal {
+    /// 达不到目标时逐级降低，范围内先取该对接点允许的最大值。第一级从目标起，没有上限。
+    steps: Vec<[f64; 2]>,
+}
+
+impl RadiusGoal {
+    /// 转弯的目标。
+    pub(crate) fn turn() -> Self {
+        Self::at_least(TARGET_RADIUS_METERS)
+    }
+
+    /// 直行的目标：按 `speed` 通过时侧向加速度不超过限值，并且不小于转弯的目标。
+    pub(crate) fn straight(speed: f64) -> Self {
+        Self::at_least((speed * speed / STRAIGHT_LATERAL_ACCELERATION).max(TARGET_RADIUS_METERS))
+    }
+
+    fn at_least(target_m: f64) -> Self {
+        let excess = target_m / TARGET_RADIUS_METERS;
+        let count = (libm::log(excess) / -libm::log(RADIUS_STEP_SHARE)).ceil();
+        let gentle = (1..count as usize)
+            .map(|step| target_m * libm::pow(excess, -(step as f64) / count))
+            .chain((count > 0.0).then_some(TARGET_RADIUS_METERS));
+        let lows: Vec<_> = std::iter::once(target_m)
+            .chain(gentle)
+            .chain(REDUCED_RADII_METERS)
+            .collect();
+        let highs = std::iter::once(f64::INFINITY).chain(lows.iter().copied());
+        Self {
+            steps: lows
+                .iter()
+                .copied()
+                .zip(highs)
+                .map(|(low, high)| [low, high])
+                .collect(),
+        }
+    }
+
+    pub(crate) fn metres(&self) -> f64 {
+        self.steps[0][0]
+    }
+
+    pub(crate) fn steps(&self) -> &[[f64; 2]] {
+        &self.steps
+    }
+
+    pub(crate) fn is_met(&self, shape: &ConnectionShape) -> bool {
+        shape.min_radius_m >= self.metres()
+    }
+}
 
 /// 外部车道的接续约束。接点处车道是直的，曲率为零。
 #[derive(Clone, Copy)]
@@ -324,6 +372,7 @@ pub(crate) struct Connection {
 pub(crate) fn single_turn(
     start: Anchor,
     finish: Anchor,
+    goal: &RadiusGoal,
     [lowest, highest]: [f64; 2],
     direction: GeometryDirectionProfile,
     mut exceeding: f64,
@@ -347,8 +396,7 @@ pub(crate) fn single_turn(
         // `lowest` 的名义半径。弯道短到两端能留出直行段时，实测可以反而更大。
         let mut radii = vec![limit];
         radii.extend(
-            RADIUS_STEPS_METERS
-                .iter()
+            (goal.steps.iter())
                 .map(|&[low, _]| low)
                 .filter(|&low| low < limit && low >= lowest * EASED_RADIUS_SHARE),
         );
@@ -373,7 +421,7 @@ pub(crate) fn single_turn(
         ) else {
             continue;
         };
-        if connection.shape.min_radius_m >= TARGET_RADIUS_METERS {
+        if goal.is_met(&connection.shape) {
             return Some(connection);
         }
         exceeding = connection.shape.min_radius_m;
@@ -386,11 +434,12 @@ pub(crate) fn single_turn(
 pub(crate) fn reaches_target(
     start: Anchor,
     finish: Anchor,
+    goal: &RadiusGoal,
     direction: GeometryDirectionProfile,
 ) -> bool {
-    RADIUS_STEPS_METERS.iter().any(|&step| {
-        single_turn(start, finish, step, direction, 0.0, |_, _| true)
-            .is_some_and(|turn| turn.shape.min_radius_m >= TARGET_RADIUS_METERS)
+    goal.steps.iter().any(|&step| {
+        single_turn(start, finish, goal, step, direction, 0.0, |_, _| true)
+            .is_some_and(|turn| goal.is_met(&turn.shape))
     })
 }
 
@@ -460,6 +509,7 @@ fn straight(from: Vec3, to: Vec3) -> Curve {
 pub(crate) fn single_curve(
     start: Anchor,
     finish: Anchor,
+    goal: &RadiusGoal,
     weave_limit_rad: f64,
     direction: GeometryDirectionProfile,
     mut accepts: impl FnMut(&Curve, &[Vec3], &ConnectionShape) -> bool,
@@ -496,7 +546,7 @@ pub(crate) fn single_curve(
             points,
             shape,
         };
-        if shape.min_radius_m >= TARGET_RADIUS_METERS {
+        if goal.is_met(&shape) {
             return Ok(connection);
         }
         if best
@@ -742,7 +792,8 @@ mod tests {
             let turn = single_turn(
                 start,
                 finish,
-                RADIUS_STEPS_METERS[0],
+                &RadiusGoal::turn(),
+                RadiusGoal::turn().steps()[0],
                 direction,
                 0.0,
                 |_, _| true,
@@ -778,7 +829,8 @@ mod tests {
             let opposite = single_turn(
                 mirrored(start),
                 mirrored(finish),
-                RADIUS_STEPS_METERS[0],
+                &RadiusGoal::turn(),
+                RadiusGoal::turn().steps()[0],
                 direction,
                 0.0,
                 |_, _| true,
@@ -811,6 +863,7 @@ mod tests {
                     length * libm::sin(turn_rad),
                     f64::from(degrees),
                 ),
+                &RadiusGoal::turn(),
                 [TARGET_RADIUS_METERS, f64::INFINITY],
                 GeometryDirectionProfile::Compact5Deg,
                 0.0,
@@ -823,14 +876,36 @@ mod tests {
     }
 
     #[test]
+    fn a_straight_aims_for_the_radius_its_speed_needs() {
+        // 50 km/h 和 130 km/h 分别约需 35 m 和 237 m。从目标逐级降到 6 m，每级不低于上一级的
+        // 四分之三，其后与转弯相同。车速低到 6 m 已够用时，目标与转弯相同。
+        let turn = RadiusGoal::turn();
+        assert_eq!(turn.metres(), TARGET_RADIUS_METERS);
+        assert_eq!(turn.steps().len(), 9);
+        for (speed, metres) in [(13.89, 35.08), (36.11, 237.08)] {
+            let goal = RadiusGoal::straight(speed);
+            assert!((goal.metres() - metres).abs() < 0.01, "{speed} {goal:?}");
+            let (gentle, reduced) = goal.steps().split_at(goal.steps().len() - 8);
+            assert_eq!(gentle[0][1], f64::INFINITY);
+            assert_eq!(gentle[gentle.len() - 1][0], TARGET_RADIUS_METERS);
+            assert!(goal.steps().windows(2).all(|pair| pair[1][1] == pair[0][0]));
+            assert!((gentle[1..].iter()).all(|[low, high]| low < high && low / high > 0.749));
+            assert_eq!(reduced, &turn.steps()[1..]);
+        }
+        assert_eq!(RadiusGoal::straight(5.0), turn);
+    }
+
+    #[test]
     fn a_short_approach_takes_the_largest_radius_it_allows() {
         // 两端各只有 5 m，直角弯最多取得 4.4 m 的半径。
         let start = anchor(0.0, 0.0, 0.0);
         let finish = anchor(5.0, 5.0, 90.0);
         let direction = GeometryDirectionProfile::Compact5Deg;
-        let found: Vec<_> = RADIUS_STEPS_METERS
-            .iter()
-            .filter_map(|&step| single_turn(start, finish, step, direction, 0.0, |_, _| true))
+        let goal = RadiusGoal::turn();
+        let found: Vec<_> = (goal.steps().iter())
+            .filter_map(|&step| {
+                single_turn(start, finish, &goal, step, direction, 0.0, |_, _| true)
+            })
             .collect();
         let radius = found[0].shape.min_radius_m;
         assert!((4.4..4.8).contains(&radius), "{radius}");
@@ -849,6 +924,7 @@ mod tests {
             let long = single_curve(
                 start,
                 anchor(80.0, 3.3, 0.0),
+                &RadiusGoal::turn(),
                 limit,
                 direction,
                 |_, _, _| true,
@@ -860,6 +936,7 @@ mod tests {
                 single_curve(
                     start,
                     anchor(12.0, 3.3, 0.0),
+                    &RadiusGoal::turn(),
                     limit,
                     direction,
                     |_, _, _| true
