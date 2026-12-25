@@ -477,23 +477,7 @@ impl StepReadView<'_> {
                 };
                 // 链首的间距和此后的路线可以与候选不同，它的间距段须由候选的声明覆盖。其余各车
                 // 所需位置之后的间距都止于授权终点之前，上文已证明这一段路线相同。
-                let mut covered = true;
-                read.compiled_route(state.route)
-                    .ok_or(invariant)?
-                    .visit_gap_span(
-                        read.binding.revision.traffic(),
-                        local,
-                        profile.min_gap_mm(),
-                        |span| {
-                            let mut held = false;
-                            covered &= read
-                                .visit_downstream_claims(plan, |claim| {
-                                    held |= claim.covers(plan.gap_mm(), span);
-                                })
-                                .is_ok()
-                                && held;
-                        },
-                    );
+                let covered = read.claims_cover_gap(plan, state, local)?;
                 return Ok(covered.then_some(StackedStorage {
                     plan,
                     head: state,
@@ -527,6 +511,112 @@ impl StepReadView<'_> {
         }
         Ok(None)
     }
+
+    /// `plan` 的声明是否覆盖 `head` 所需位置之后的间距段（联合设计 §6.11）。
+    fn claims_cover_gap(
+        self,
+        plan: ReservationDownstreamClaimPlan,
+        head: VehicleState,
+        required: DownstreamRoutePoint,
+    ) -> Result<bool, StepError> {
+        let invariant = StepError::ConflictInvariantViolation;
+        let traffic = self.binding.revision.traffic();
+        let gap_mm = traffic
+            .relations()
+            .vehicle_profile(head.profile)
+            .ok_or(invariant)?
+            .min_gap_mm();
+        let mut covered = true;
+        self.compiled_route(head.route)
+            .ok_or(invariant)?
+            .visit_gap_span(traffic, required, gap_mm, |span| {
+                let mut held = false;
+                covered &= self
+                    .visit_downstream_claims(plan, |claim| {
+                        held |= claim.covers(plan.gap_mm(), span);
+                    })
+                    .is_ok()
+                    && held;
+            });
+        Ok(covered)
+    }
+
+    /// 冲突区已经空出，但门后的车辆仍占着候选所需的空间，而且候选本来就因间距段不能跟在它们后面。
+    ///
+    /// 前车释放预约后，候选改等它们让出空间；这段时间门仍是停止目标，否则候选会重新加速，再被截停。
+    fn waits_behind_uncovered_gap(
+        self,
+        candidate: VehicleState,
+        hop: u32,
+        single: ReservationDownstreamClaimPlan,
+    ) -> Result<bool, StepError> {
+        let invariant = StepError::ConflictInvariantViolation;
+        let traffic = self.binding.revision.traffic();
+        let lengths = traffic.lane_lengths_millimetres();
+        let source = self.compiled_route(candidate.route).ok_or(invariant)?;
+        // 以下里程都从候选的车头算起。
+        let gate = DownstreamRoutePoint::new(hop + 1, 0, 0).ok_or(invariant)?;
+        let gate = signed_distance(self, candidate, gate).ok_or(invariant)?;
+        let mut required = signed_distance(self, candidate, single.target()).ok_or(invariant)?;
+        let mut target = single.target();
+        let (mut head, mut front) = (candidate, 0);
+        loop {
+            let gap_mm = traffic
+                .relations()
+                .vehicle_profile(head.profile)
+                .ok_or(invariant)?
+                .min_gap_mm();
+            let Ok(window) = u32::try_from(required - front + i64::from(gap_mm)) else {
+                return Ok(false);
+            };
+            let Some(contact) = leader_within(self, head, window)
+                .filter(|contact| contact.gap_mm < i64::from(window))
+            else {
+                break;
+            };
+            let leader = self.vehicle_state(contact.vehicle).ok_or(invariant)?;
+            front += contact.gap_mm + i64::from(leader.length_mm);
+            if front <= gate || leader.handle == candidate.handle {
+                return Ok(false);
+            }
+            let Some(added) = leader.length_mm.checked_add(gap_mm) else {
+                return Ok(false);
+            };
+            match crate::kernel::conflict::downstream_claim_target(
+                &source.edges,
+                lengths,
+                target,
+                added,
+            ) {
+                Ok(next) => target = next,
+                Err(ConflictAcquireError::NoGrant(_)) => return Ok(false),
+                Err(_) => return Err(invariant),
+            }
+            required += i64::from(added);
+            head = leader;
+        }
+        if head.handle == candidate.handle {
+            return Ok(false);
+        }
+        let Ok(ahead) = u32::try_from(required - front) else {
+            return Ok(false);
+        };
+        let local = match crate::kernel::conflict::downstream_claim_target(
+            &self.compiled_route(head.route).ok_or(invariant)?.edges,
+            lengths,
+            DownstreamRoutePoint::new(head.route_edge_index, head.progress_mm, 0)
+                .ok_or(invariant)?,
+            ahead,
+        ) {
+            Ok(local) => local,
+            Err(ConflictAcquireError::NoGrant(_)) => return Ok(false),
+            Err(_) => return Err(invariant),
+        };
+        let Ok(plan) = self.extend_downstream_claim_plan(single, hop, target) else {
+            return Ok(false);
+        };
+        Ok(!self.claims_cover_gap(plan, head, local)?)
+    }
 }
 
 fn covered(
@@ -540,6 +630,22 @@ fn covered(
 }
 
 impl StepReadView<'_> {
+    /// 最近的前车是否已经驶过前方 `gate` 处的门。
+    pub(in crate::kernel) fn leader_beyond_gate(
+        self,
+        state: VehicleState,
+        gate: BoundedDistance,
+    ) -> bool {
+        let BoundedDistance::Finite(gate_mm) = gate else {
+            return false;
+        };
+        direct_leader(self, state).is_some_and(|contact| {
+            self.vehicle_state(contact.vehicle).is_some_and(|leader| {
+                contact.gap_mm + i64::from(leader.length_mm) > i64::from(gate_mm)
+            })
+        })
+    }
+
     pub(in crate::kernel) fn conflict_storage_blocks_approach(
         self,
         state: VehicleState,
@@ -574,8 +680,13 @@ impl StepReadView<'_> {
         if blocked.ok_or(invariant)? {
             return Ok(true);
         }
-        self.handoff_inside_gap(storage.head, storage.required)
-            .ok_or(invariant)
+        if self
+            .handoff_inside_gap(storage.head, storage.required)
+            .ok_or(invariant)?
+        {
+            return Ok(true);
+        }
+        Ok(!occupied && self.waits_behind_uncovered_gap(state, hop, storage.plan)?)
     }
 
     /// 接近 `hop` 的车辆在该处获准所需的空间；`occupied` 时按跟入求取。空间不成立时为空。

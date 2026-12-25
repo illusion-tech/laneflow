@@ -2680,6 +2680,16 @@ impl crate::kernel::state::WorldState {
         ) {
             return Err(FreshAdmissionFailure::StopConstraint);
         }
+        // 第一拍没有截断，也可能已经来不及停在被拒的入口前。
+        if let Some(BoundedDistance::Finite(distance_mm)) = motion.refused_entry
+            && !can_stop_before(
+                state.speed_mm_s,
+                admission.profile.emergency_decel(),
+                distance_mm,
+            )
+        {
+            return Err(FreshAdmissionFailure::StopConstraint);
+        }
         reject_existing_hard_stop(self, admission, &notes)
     }
 

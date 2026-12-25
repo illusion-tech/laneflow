@@ -229,19 +229,22 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                             conflict_read.cells_unavailable(state.handle(), &[entry.address()])
                         });
                     let blocked = overlay.conflict_denied_hop == Some(hop)
-                        || ((occupied
-                            || conflict_read.has_downstream_claims()
-                            || !self.committed.handoffs.is_empty())
-                            && match self.vehicle_state(state.handle()) {
-                                Some(vehicle) => self.conflict_storage_blocks_approach(
-                                    vehicle,
-                                    hop,
-                                    conflict_read,
-                                    occupied,
-                                    staged,
-                                )?,
-                                None => occupied,
-                            });
+                        || match self.vehicle_state(state.handle()) {
+                            Some(vehicle) => {
+                                (occupied
+                                    || conflict_read.has_downstream_claims()
+                                    || self.handoff_reservations().next().is_some()
+                                    || self.leader_beyond_gate(vehicle, distance))
+                                    && self.conflict_storage_blocks_approach(
+                                        vehicle,
+                                        hop,
+                                        conflict_read,
+                                        occupied,
+                                        staged,
+                                    )?
+                            }
+                            None => occupied,
+                        };
                     if blocked {
                         conflict_stop = Some((hop, distance));
                     }
@@ -617,6 +620,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         Ok(PlacementMotion {
             committed_travel_mm,
             hard_clamped,
+            refused_entry: admission_stop.map(|stop| stop.distance),
         })
     }
 

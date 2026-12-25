@@ -676,14 +676,14 @@ impl<'a> StepReadView<'a> {
         self.handoff_inside_gap(head, required)
     }
 
-    /// 换道保护是否与车辆的一段声明重叠或间距不足。自身的保护不计。
+    /// 换道保护是否与车辆的一段声明重叠或间距不足。自身的保护不计；运动阶段也计入本拍刚获准的换道。
     pub(in crate::kernel) fn handoff_hits_claim(
         self,
         owner: VehicleHandle,
         gap_mm: u32,
         claim: DownstreamInterval,
     ) -> Option<bool> {
-        for held in &self.committed.handoffs {
+        for held in self.handoff_reservations() {
             if held.vehicle != owner
                 && self.protections_hit_claim(held.vehicle, &held.protections, gap_mm, claim)?
             {
@@ -721,7 +721,7 @@ impl<'a> StepReadView<'a> {
         vehicle: VehicleState,
         required: DownstreamRoutePoint,
     ) -> Option<bool> {
-        for held in &self.committed.handoffs {
+        for held in self.handoff_reservations() {
             if held.vehicle != vehicle.handle
                 && self.protection_inside_gap(vehicle, required, &held.protections)?
             {
