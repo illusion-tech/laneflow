@@ -73,10 +73,13 @@ setup identity。冻结配置为：
   （crates/examples）内的未知新输入由目录通配兜底触发全量；`**/tests/**` 与
   `**/fixtures/**` 全局条目兜底测试数据类新位置；其余新增编译期嵌入位置必须
   在引入时同步补过滤器条目（#1299 评审更正）。
-- 对外网站的 `site/` 入库时增加 `javascript-typescript`（#1574），由 #1580 接入，此前不分析
-  该语言。它只在 `main` 的 `push`、每周调度与手工 dispatch 中运行，不新增 required check，PR 与
-  `merge_group` 不要求它的结果。接入前须核实原生 `code_scanning` 规则不会因 PR 缺少这个类别而
-  阻断；若会阻断，按上述 skip 分支的方式上传不含告警的结果。
+- 对外网站的 `site/` 入库时增加 `javascript-typescript`（#1574），由第一个引入 `site/` 的 PR
+  接入，此前不分析该语言。它与现有两种语言遵守同一套规则：PR 与 `merge_group` 的差异含适用路径
+  时实际分析；不含时以显式 skip 模式完成，并在 PR 上传不含告警的 SARIF；路径检测失败时失败
+  关闭；`main` 的 `push`、每周调度与手工 dispatch 恒全量分析。它的适用路径单独判定，覆盖
+  `site/**` 中的 JavaScript 与 TypeScript 源码、清单与锁文件，以及本 workflow 与 CodeQL 配置。
+  第 3 节与第 4 节对 `actions`、`rust` 的证据和阻断要求同样适用于它。它是单独的 job，不新增
+  required check：必查的 `Analyze (actions)` 等待并核对它的结果，应分析而没有成功时一并失败。
 - `actions/checkout` 与 `github/codeql-action` 使用完整 commit SHA pin，并由 Dependabot
   GitHub Actions updates 跟踪；更新后仍须完成安全与 Merge Group 验证。
 - `github/codeql-action` 是只在 GitHub-hosted CI runner 执行的工具依赖，不进入 LaneFlow runtime、
