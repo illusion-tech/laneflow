@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-integer-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-24"
+revised_date = "2026-12-25"
 summary = "定义整数毫米运动、速度与停止约束。"
 scope = "TrafficWorld 已提交一维几何与速度、WorldConfig 步长、 laneflow-static-network 热列、LFCA 长度/速度字段、compiler Typed AST / HIR / MIR / LIR 交通一维存储、公开 Canonical*View、compiler 边长派生、 Spatial 采样钉死端点"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1855"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1855", "https://github.com/illusion-tech/laneflow/issues/1874"]
 related = ["adr-0003", "adr-0014", "adr-0015", "adr-0022", "adr-0028", "design-numeric-representation", "design-portable-canonical-artifact", "design-route-system", "design-shared-static-network", "design-signal-system", "design-traffic-runtime-shared-consumption", "design-vehicle-following"]
 +++
 
@@ -236,6 +236,8 @@ v_n − v_{n+1} ≤ b_e·Δt + ε_v
 跟车几何投影（原因须归入新前车进入视野或既有异常初态，见 `vehicle-following.md`
 §10.2、§11.3；本拍开始时跟车可行的停车不属于例外）、路终 Completed 拍与停车
 到位拍清零、合同允许的既有异常初态入口。
+前车释放冲突预约后，后车因门后空间不足而不能获准，不属于“阻塞突然出现”，须按
+`waiting-zone-conflict-right-of-way.md` §6.11.1 避免（#1874，已接受，尚未实现）。
 求解器侧下界不能单独保证量化落地后的速度界：`carry` 并入后再判耗尽的整数
 落地可以先于 SI 预判耗尽一拍，最终降幅由正常归约下界与耗尽提交规则共同
 保证。

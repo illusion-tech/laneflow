@@ -821,6 +821,14 @@ definition = "本拍候选及潜在资源交互形成的逻辑闭包；不等同
 references = [{ document = "design-traffic-runtime-parallel-execution" }]
 
 [[terms]]
+id = "rest-margin"
+name = "停稳余量"
+english_aliases = ["rest margin"]
+domains = ["runtime"]
+definition = "前车不动时，静止车辆本拍末速仍为零的最大可用间隙；由车型和固定步长决定，用于计算叠放所需的空间。"
+references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "rest-margin" }]
+
+[[terms]]
 id = "right-of-way-policy-set"
 name = "路权策略集"
 english_aliases = ["right of way policy set"]
@@ -904,6 +912,14 @@ english_aliases = ["snapshot"]
 domains = ["runtime"]
 definition = "在明确时点冻结、供只读消费的运行时状态视图。"
 references = [{ document = "design-traffic-runtime-snapshot" }]
+
+[[terms]]
+id = "stacking-sequence"
+name = "叠放序列"
+english_aliases = ["stacking sequence"]
+domains = ["runtime"]
+definition = "候选前方须计入所需空间的车辆，从直接前车起依次为跟入链的成员，以及已释放预约、还没有让出空间的前车。"
+references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "stacking-sequence" }]
 
 [[terms]]
 id = "static-execution-constraint-graph"
