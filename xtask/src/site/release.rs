@@ -50,6 +50,8 @@ struct Request {
     identity: Identity,
     /// 构建开始时最近一条成功的记录；首次发布为空。
     baseline: Option<Released>,
+    /// 当时在基线之后被放弃的记录，最新的在前。线上也可能是它们的内容。
+    abandoned: Vec<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,8 +99,10 @@ struct Status {
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Succeeded,
-    /// 没有改变线上内容，或由维护者放弃（`error`）。
+    /// 没有改变线上内容。
     Failed,
+    /// 结果不明，由维护者放弃。
+    Abandoned,
     /// “部署中”，或没有能判断结果的状态。
     Unsettled,
 }
@@ -106,6 +110,14 @@ enum State {
 struct Entry {
     deployment: u64,
     record: Record,
+}
+
+/// 线上是 `released` 的内容；有被放弃的记录时，也可能是其中一条的内容。
+struct Current<'e> {
+    /// 最近一条成功的记录。
+    released: Option<&'e Record>,
+    /// 在它之后被放弃的记录，最新的在前。
+    abandoned: Vec<&'e Record>,
 }
 
 struct Ledger<'a> {
@@ -159,17 +171,26 @@ impl Ledger<'_> {
             .max_by_key(|status| status.id);
         Ok(match latest.map(|status| status.state.as_str()) {
             Some("success") => State::Succeeded,
-            Some("failure" | "error") => State::Failed,
+            Some("failure") => State::Failed,
+            Some("error") => State::Abandoned,
             _ => State::Unsettled,
         })
     }
 
-    /// 最近一条成功的记录。它之后若有结果不明的记录，线上内容就不能确定，拒绝一切请求。
-    fn released<'e>(&self, entries: &'e [Entry]) -> Result<Option<&'e Record>, String> {
+    /// 线上内容来自哪些记录。最近一条成功的记录之后若有结果不明的，拒绝一切请求。
+    fn current<'e>(&self, entries: &'e [Entry]) -> Result<Current<'e>, String> {
+        let mut current = Current {
+            released: None,
+            abandoned: Vec::new(),
+        };
         for entry in entries {
             match self.state(entry.deployment)? {
-                State::Succeeded => return Ok(Some(&entry.record)),
+                State::Succeeded => {
+                    current.released = Some(&entry.record);
+                    break;
+                }
                 State::Failed => {}
+                State::Abandoned => current.abandoned.push(&entry.record),
                 State::Unsettled => {
                     return Err(format!(
                         "发布记录 #{} 停在“部署中”。如果它的运行已经结束，结果就是不明的，请按 \
@@ -181,7 +202,7 @@ impl Ledger<'_> {
                 }
             }
         }
-        Ok(None)
+        Ok(current)
     }
 
     fn mark(&self, deployment: u64, state: &str, run: u64) -> Result<(), String> {
@@ -246,15 +267,20 @@ fn plan(
     contains: &dyn Fn(&str, &str) -> Result<bool, String>,
 ) -> Result<Plan, String> {
     let entries = ledger.entries()?;
-    let baseline = ledger.released(&entries)?;
+    let Current {
+        released: baseline,
+        abandoned,
+    } = ledger.current(&entries)?;
     let (action, identity, prebuilt) = match (inputs.rollback_to, inputs.reason) {
         (None, None) if !inputs.rebuild => {
             let commit = inputs.commit.unwrap_or_else(|| head.to_owned());
-            if let Some(record) = baseline {
-                let current = &record.request.identity.home.commit;
-                if !contains(current, &commit)? {
+            for record in baseline.iter().chain(&abandoned) {
+                let earlier = &record.request.identity.home.commit;
+                if !contains(earlier, &commit)? {
                     return Err(format!(
-                        "当前发布的是 {current}，{commit} 不是它之后的提交；要回到较早的版本，请发起回退"
+                        "发布记录 #{} 的提交是 {earlier}，{commit} 不是它之后的提交；要回到较早的版本，\
+                         请发起回退",
+                        record.number
                     ));
                 }
             }
@@ -299,9 +325,14 @@ fn plan(
             action,
             identity,
             baseline,
+            abandoned: numbers(&abandoned),
         },
         prebuilt,
     })
+}
+
+fn numbers(records: &[&Record]) -> Vec<u64> {
+    records.iter().map(|record| record.number).collect()
 }
 
 /// 原运行的制品与来源记录都还在保留期内。
@@ -338,7 +369,11 @@ fn begin(
     }
     let approved_by = approver(ledger, run.id)?;
     let entries = ledger.entries()?;
-    let current = ledger.released(&entries)?.map(|record| record.number);
+    let Current {
+        released,
+        abandoned,
+    } = ledger.current(&entries)?;
+    let current = released.map(|record| record.number);
     let baseline = request.baseline.as_ref().map(|record| record.number);
     if current != baseline {
         let name =
@@ -348,6 +383,10 @@ fn begin(
             name(baseline),
             name(current)
         ));
+    }
+    // 被放弃的部署也可能已经生效。在那之前构建的请求没有与它的提交核对过先后。
+    if numbers(&abandoned) != request.abandoned {
+        return Err("构建之后有部署被放弃：这次请求已经过时，请重新发起".to_owned());
     }
     let record = Record {
         schema: SCHEMA,
@@ -629,8 +668,14 @@ fn summary(plan: &Plan, repository: &str) -> String {
             )
         },
     );
+    let abandoned = plan
+        .request
+        .abandoned
+        .iter()
+        .map(|number| format!("- 记录 #{number} 的部署结果不明，已放弃，线上也可能是它的内容\n"))
+        .collect::<String>();
     format!(
-        "## 网站发布请求\n\n- 操作：{action}\n- 源码提交：[{commit}]({repository}/commit/{commit})\n- 当前记录：{baseline}\n"
+        "## 网站发布请求\n\n- 操作：{action}\n- 源码提交：[{commit}]({repository}/commit/{commit})\n- 当前记录：{baseline}\n{abandoned}"
     )
 }
 
@@ -922,11 +967,6 @@ mod tests {
             refused(github.plan(inputs), "停在“部署中”");
         }
 
-        // 标为 `inactive` 不算有了结果。
-        let ledger = github.ledger();
-        ledger.mark(stuck.deployment, "inactive", 1).unwrap();
-        refused(github.plan(release("4")), "停在“部署中”");
-
         // 重新运行部署 job，再部署一次同一份制品。
         github
             .finish_attempt(&stuck, Some(3), DEPLOYED, 12)
@@ -937,20 +977,77 @@ mod tests {
     }
 
     #[test]
-    fn a_record_given_up_by_a_maintainer_is_not_the_baseline() {
+    fn an_inactive_status_does_not_settle_a_record() {
+        let github = approving();
+        let plan = github.plan(release("1")).unwrap();
+        let entry = github.begin(&plan, 10).unwrap();
+        let ledger = github.ledger();
+        ledger.mark(entry.deployment, "inactive", 10).unwrap();
+        refused(github.plan(release("1")), "停在“部署中”");
+    }
+
+    /// 等待审批期间，另一次部署由维护者写入结果。返回等待的请求与那条记录。
+    fn settled_while_waiting(github: &Fake, state: &str) -> (Plan, Entry) {
+        let waiting = github.plan(release("2")).unwrap();
+        let other = github.plan(release("3")).unwrap();
+        let other = github.begin(&other, 12).unwrap();
+        refused(
+            github.finish(&other, (CHECKED, "cancelled"), 12),
+            "保留“部署中”",
+        );
+        github.ledger().mark(other.deployment, state, 12).unwrap();
+        // 之后重新运行部署 job，也不能再改动它。
+        let late = github.finish_attempt(&other, Some(2), DEPLOYED, 12);
+        refused(late, "已有结果");
+        (waiting, other)
+    }
+
+    #[test]
+    fn an_abandoned_deployment_may_be_online() {
+        for released in [false, true] {
+            let github = approving();
+            if released {
+                github.publish(release("1"), 10);
+            }
+            let (waiting, abandoned) = settled_while_waiting(&github, "error");
+            let abandoned = abandoned.record.number;
+            // 它可能已经生效：以前的请求作废，普通发布也不能早于它。
+            refused(github.begin(&waiting, 11), "有部署被放弃");
+            refused(github.plan(release("2")), "不是它之后的提交");
+            refused(github.plan(rollback(abandoned)), "没有成功");
+
+            let plan = github.plan(release("3")).unwrap();
+            assert_eq!(plan.request.abandoned, [abandoned]);
+            assert!(summary(&plan, "").contains(&format!("记录 #{abandoned} 的部署结果不明")));
+            let next = github.begin(&plan, 13).unwrap();
+            github.finish(&next, DEPLOYED, 13).unwrap();
+            let baseline = next.record.request.baseline;
+            assert_eq!(baseline.map(|record| record.number), released.then_some(1));
+
+            // 重新发布成功后，线上内容又能确定。
+            let after = github.publish(release("4"), 14).record.request;
+            assert_eq!(after.baseline.unwrap().number, next.record.number);
+            assert!(after.abandoned.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_abandoned_deployment_can_be_followed_by_a_rollback() {
         let github = approving();
         github.publish(release("1"), 10);
-        for (run, state) in [(11, "failure"), (12, "error")] {
-            let plan = github.plan(release("2")).unwrap();
-            let entry = github.begin(&plan, run).unwrap();
-            github.ledger().mark(entry.deployment, state, run).unwrap();
-            // 之后重新运行部署 job，也不能再改动它。
-            let late = github.finish_attempt(&entry, Some(2), DEPLOYED, run);
-            refused(late, "已有结果");
-        }
-        let next = github.publish(release("2"), 13);
-        assert_eq!(next.record.number, 4);
-        assert_eq!(next.record.request.baseline.unwrap().number, 1);
+        settled_while_waiting(&github, "error");
+        let back = github.publish(rollback(1), 13);
+        assert_eq!(back.record.request.identity.home.commit, "1");
+        assert_eq!(back.record.request.abandoned, [2]);
+    }
+
+    #[test]
+    fn a_failed_deployment_leaves_waiting_requests_valid() {
+        let github = approving();
+        github.publish(release("1"), 10);
+        let (waiting, _) = settled_while_waiting(&github, "failure");
+        let entry = github.begin(&waiting, 11).unwrap();
+        assert_eq!(entry.record.number, 3);
     }
 
     #[test]
