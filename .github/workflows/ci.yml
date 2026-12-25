@@ -1084,29 +1084,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-targets: true
 
-      # 版本与 Cargo.lock 的 wasm-bindgen 相同，由 check-web-demo 核对。
-      - name: Fetch wasm-bindgen CLI 0.2.130
-        id: wasm-bindgen-archive
+      - name: Set up wasm-bindgen
         if: env.RUN_WEB_DEMO == 'true'
-        uses: ./.github/actions/fetch-verified-archive
-        with:
-          url: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
-          sha256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
-          filename: wasm-bindgen.tar.gz
-
-      - name: Install wasm-bindgen CLI 0.2.130
-        if: env.RUN_WEB_DEMO == 'true'
-        shell: bash
-        env:
-          ARCHIVE: ${{ steps.wasm-bindgen-archive.outputs.archive }}
-        run: |
-          set -euo pipefail
-
-          extract_dir="$RUNNER_TEMP/wasm-bindgen-extract"
-          mkdir -p "$extract_dir"
-          tar --extract --gzip --file "$ARCHIVE" --directory "$extract_dir" --strip-components=1
-          install -m 0755 "$extract_dir/wasm-bindgen" "$extract_dir/wasm-bindgen-test-runner" "$RUNNER_TEMP/"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup-wasm-bindgen
 
       # 浏览器接口只在 wasm32 上编译，不在工作区 Clippy 的范围内。--no-deps：只检查演示
       # crate，它依赖的包仍由工作区 Clippy 在原生目标上检查。
@@ -1180,30 +1160,11 @@ jobs:
           save-if: false
           cache-targets: true
 
-      # 版本与 Cargo.lock 的 wasm-bindgen 相同，由 check-site 核对。
-      - name: Fetch wasm-bindgen CLI 0.2.130
-        id: wasm-bindgen-archive
+      - name: Set up wasm-bindgen
         if: env.RUN_SITE == 'true'
-        uses: ./.github/actions/fetch-verified-archive
+        uses: ./.github/actions/setup-wasm-bindgen
         with:
-          url: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
-          sha256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
-          filename: wasm-bindgen.tar.gz
           save-if: "false"
-
-      - name: Install wasm-bindgen CLI 0.2.130
-        if: env.RUN_SITE == 'true'
-        shell: bash
-        env:
-          ARCHIVE: ${{ steps.wasm-bindgen-archive.outputs.archive }}
-        run: |
-          set -euo pipefail
-
-          extract_dir="$RUNNER_TEMP/wasm-bindgen-extract"
-          mkdir -p "$extract_dir"
-          tar --extract --gzip --file "$ARCHIVE" --directory "$extract_dir" --strip-components=1
-          install -m 0755 "$extract_dir/wasm-bindgen" "$RUNNER_TEMP/"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       # npm 随 Node 提供。依赖每次从锁文件安装，不缓存。
       - name: Set up Node.js
