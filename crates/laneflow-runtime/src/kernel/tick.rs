@@ -622,7 +622,7 @@ impl MotionInputs {
 pub(crate) struct PlacementMotion {
     pub(crate) committed_travel_mm: u32,
     pub(crate) hard_clamped: bool,
-    /// 这一拍够得到、已经不能通过的入口离车头的距离。
+    /// 这一拍够得到、已经拒绝车辆的入口离车头的距离。尚未裁决的入口不算。
     pub(crate) refused_entry: Option<BoundedDistance>,
 }
 
@@ -631,6 +631,8 @@ pub(crate) struct PlacementMotion {
 enum AdmissionPreview {
     Clear,
     Stop(crate::kernel::waiting::WaitingStopConstraint),
+    /// 本拍先在更近的入口获准，这道入口要到下一拍才裁决。它挡住本拍的位置，但还没有拒绝车辆。
+    Undecided(crate::kernel::waiting::WaitingStopConstraint),
     Unprovable,
     /// 预检自己的临时表分配失败。不是交通上的停不住。
     Alloc,

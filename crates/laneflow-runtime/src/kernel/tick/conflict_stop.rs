@@ -570,12 +570,17 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         incoming: &[ApproachNote],
     ) -> Result<PlacementMotion, PlacementMotionError> {
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
+        let mut refused_entry = None;
         let admission_stop = if leader_constraint_only {
             extra_stop
         } else {
             match self.admission_stop(&state, update_sequence, incoming) {
                 AdmissionPreview::Clear => extra_stop,
-                AdmissionPreview::Stop(stop) => Some(closer_stop(stop, extra_stop)),
+                AdmissionPreview::Stop(stop) => {
+                    refused_entry = Some(stop.distance);
+                    Some(closer_stop(stop, extra_stop))
+                }
+                AdmissionPreview::Undecided(stop) => Some(closer_stop(stop, extra_stop)),
                 AdmissionPreview::Unprovable => return Err(PlacementMotionError::Unprovable),
                 AdmissionPreview::Alloc => return Err(PlacementMotionError::Alloc),
             }
@@ -620,7 +625,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         Ok(PlacementMotion {
             committed_travel_mm,
             hard_clamped,
-            refused_entry: admission_stop.map(|stop| stop.distance),
+            refused_entry,
         })
     }
 
@@ -712,17 +717,16 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             if let Some(stop) = deferred
                 && hop >= stop.hop
             {
-                return AdmissionPreview::Stop(stop);
+                return AdmissionPreview::Undecided(stop);
             }
             if !within {
                 blocked_by_reach = true;
                 break;
             }
             if granted_hop.is_some_and(|granted| hop > granted) {
-                return AdmissionPreview::Stop(crate::kernel::waiting::WaitingStopConstraint {
-                    distance,
-                    hop,
-                });
+                return AdmissionPreview::Undecided(
+                    crate::kernel::waiting::WaitingStopConstraint { distance, hop },
+                );
             }
             let mut hop_granted = false;
             if conflict_hop == Some(hop) {
@@ -759,12 +763,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                     profile.min_gap_mm(),
                 ) {
                     AdmissionPreview::Clear => hop_granted = true,
-                    AdmissionPreview::Stop(stop) if stop.hop <= hop => {
-                        return AdmissionPreview::Stop(stop);
-                    }
-                    AdmissionPreview::Stop(stop) => deferred = Some(stop),
-                    AdmissionPreview::Unprovable => return AdmissionPreview::Unprovable,
-                    AdmissionPreview::Alloc => return AdmissionPreview::Alloc,
+                    AdmissionPreview::Undecided(stop) => deferred = Some(stop),
+                    other => return other,
                 }
                 waiting_index = compiled.waiting.len();
             }
@@ -775,7 +775,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         if blocked_by_reach {
             AdmissionPreview::Clear
         } else if let Some(stop) = deferred {
-            AdmissionPreview::Stop(stop)
+            AdmissionPreview::Undecided(stop)
         } else {
             AdmissionPreview::Clear
         }
