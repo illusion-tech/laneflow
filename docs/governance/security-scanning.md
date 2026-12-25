@@ -3,11 +3,11 @@ schema_version = 1
 id = "governance-security-scanning"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-23"
+revised_date = "2026-12-25"
 summary = "规定安全扫描的期望配置与发布边界。"
 scope = "LaneFlow 仓库的 Code Scanning、Secret Scanning、Dependabot 状态审计与公开发布阻断"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/451", "https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/88", "https://github.com/illusion-tech/laneflow/issues/1779", "https://github.com/illusion-tech/laneflow/issues/1781"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/451", "https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/88", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1779", "https://github.com/illusion-tech/laneflow/issues/1781"]
 +++
 
 # 安全扫描基线
@@ -73,6 +73,10 @@ setup identity。冻结配置为：
   （crates/examples）内的未知新输入由目录通配兜底触发全量；`**/tests/**` 与
   `**/fixtures/**` 全局条目兜底测试数据类新位置；其余新增编译期嵌入位置必须
   在引入时同步补过滤器条目（#1299 评审更正）。
+- 对外网站的 `site/` 入库时增加 `javascript-typescript`（#1574），由 #1580 接入，此前不分析
+  该语言。它只在 `main` 的 `push`、每周调度与手工 dispatch 中运行，不新增 required check，PR 与
+  `merge_group` 不要求它的结果。接入前须核实原生 `code_scanning` 规则不会因 PR 缺少这个类别而
+  阻断；若会阻断，按上述 skip 分支的方式上传不含告警的结果。
 - `actions/checkout` 与 `github/codeql-action` 使用完整 commit SHA pin，并由 Dependabot
   GitHub Actions updates 跟踪；更新后仍须完成安全与 Merge Group 验证。
 - `github/codeql-action` 是只在 GitHub-hosted CI runner 执行的工具依赖，不进入 LaneFlow runtime、

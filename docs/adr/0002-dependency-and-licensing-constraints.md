@@ -3,7 +3,7 @@ schema_version = 1
 id = "adr-0002"
 kind = "adr"
 status = "accepted"
-revised_date = "2026-11-24"
+revised_date = "2026-12-25"
 summary = "规定依赖和许可证的选择边界。"
 scope = "LaneFlow 公开仓库、Core、Data、Adapter、Authoring 工具的源代码许可、运行时依赖与第三方许可证边界"
 date = "2026-06-18"
@@ -65,6 +65,7 @@ LaneFlow Core 和随产品分发的 Adapter **不得**把以下内容作为运�
 - 宽松许可证须经分发影响评审，并在 `dependency-security.md` 与 `deny.toml` 中显式列出。当前全局允许 Apache-2.0、MIT、MIT-0、Unicode-3.0 和 Zlib。
 - 需要显式评审：弱 copyleft（LGPL、MPL 等），仅在动态链接且不污染 Core 时按例外流程接受。
 - 默认禁止进入随产品分发的 Core / Adapter：强 copyleft（GPL、AGPL 等）。
+- 对外网站只在构建时使用、不随网站分发的 npm 包另有允许范围，见 `dependency-security.md` 第 9.1 节。它不适用于 Cargo 依赖。
 - 任何例外必须按 `dependency-security.md` 和 `development-gates.md` 记录原因、范围、复核条件、Cleanup owner 与后续 Issue。
 
 ### 5. 自动审计、评审与阻断

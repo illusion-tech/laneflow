@@ -3,11 +3,11 @@ schema_version = 1
 id = "governance-dependency-security"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-23"
+revised_date = "2026-12-25"
 summary = "规定许可证、依赖安全与漏洞治理。"
-scope = "LaneFlow 公开仓库的源代码许可、Rust/Cargo 依赖许可证、漏洞、来源与持续更新治理"
+scope = "LaneFlow 公开仓库的源代码许可、Rust/Cargo 依赖与网站 npm 依赖的许可证、漏洞、来源与持续更新治理"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1734", "https://github.com/illusion-tech/laneflow/issues/1847"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1734", "https://github.com/illusion-tech/laneflow/issues/1847"]
 +++
 
 # 许可证与依赖安全基线
@@ -103,7 +103,7 @@ SPDX `OR` 表达式中至少一个分支获准即可通过。`AND` 表达式要�
 
 - cargo-deny 报告未允许或无法确定的许可证。
 - GPL、AGPL 或其他强 copyleft 依赖进入发布依赖图。
-- LGPL、MPL 等弱 copyleft 未经逐项分发审阅和显式例外。
+- LGPL、MPL 等弱 copyleft 未经逐项分发审阅和显式例外。网站只在构建时使用的 npm 包按第 9.1 节处理。
 - crates.io 之外的 registry 或任意 Git dependency 未进入明确允许范围。
 - wildcard dependency requirement。
 - RustSec vulnerability advisory 未修复且没有合格例外。
@@ -236,4 +236,39 @@ check 中逐目录执行 `cargo deny check`（或等价方案），并由 Depend
 「研究代码不得进入生产 crate 或 workspace 成员」一类的全局规则；引用历史禁令时必须
 保留其原本的适用范围。
 
+## 9. 网站的 npm 依赖
+
+`site/` 使用 npm 依赖，设计见[对外网站][website]。这些包不进入 Cargo 依赖图，cargo-deny 不检查它们，
+因此由 `Site checks` 按本节检查。本节自 `site/` 入库时起适用；检查由 #1580 接入，此前仓库没有 npm
+依赖。
+
+### 9.1 许可证
+
+npm 依赖按是否随网站分发分为两类：
+
+- **进入网页的代码**：访客会下载，属于分发，只允许第 4.1 节的许可证。
+- **只在构建时使用的包**：不随网站分发，除第 4.1 节外另外允许 `ISC`、`BSD-2-Clause`、
+  `BSD-3-Clause`、`0BSD`、`BlueOak-1.0.0`、`CC0-1.0`、`MPL-2.0` 与 `LGPL-3.0-or-later`。
+
+归类以构建工具的产物清单为准：代码出现在网页产物中的包属于第一类，不靠人工列举。许可证从锁文件
+读取，`OR` 与 `AND` 表达式按第 4.1 节判断。两类都阻断 GPL、AGPL 等强 copyleft，以及无法确定的
+许可证。
+
+第二类的许可证不加入 `deny.toml`，不适用于 Cargo 依赖，也不适用于任何发布的 crate 或 Adapter。
+
+### 9.2 安装与更新
+
+- Node 使用仍在长期支持期的主版本，版本号只写在 `site/.node-version`，CI 从该文件读取。
+- 使用随 Node 提供的 npm，依赖由 `site/package-lock.json` 锁定。
+- 安装一律使用 `npm ci --ignore-scripts`，不执行依赖的安装脚本。
+- 只使用 npm 官方 registry，不使用 Git、URL 或本地路径依赖。
+- `.github/dependabot.yml` 随 `site/` 入库增加 `/site` 的 npm 更新。
+
+### 9.3 漏洞
+
+- 影响网页代码或发布步骤的 `high` 与 `critical` 告警阻断合并。
+- 只影响构建工具、且该工具只处理仓库自有输入的告警，可以按第 6 节登记例外。没有登记的 `high` 与
+  `critical` 告警仍然阻断。
+
+[website]: ../design/website.md
 [spdx-mit-0]: https://spdx.org/licenses/MIT-0.html
