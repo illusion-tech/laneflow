@@ -174,9 +174,9 @@ LaneFlow 固定 sccache `0.19.0` 作为 CI 编译缓存（内容寻址编译缓�
 
 ### 5.4 wasm-bindgen CLI
 
-`Web demo checks` 使用 wasm-bindgen CLI `0.2.130`，由它为首页演示生成浏览器接口并在浏览器中执行测试（#1873）。CI 直接下载官方 `x86_64-unknown-linux-musl` release asset，并在解压执行前校验仓库固定的 SHA-256（`9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f`，与同一发布的 `.sha256sum` 文件核对）；不使用 npm 包或安装脚本。
+`Web demo checks` 与 `Site checks` 使用 wasm-bindgen CLI `0.2.130`，由它为首页演示生成浏览器接口；`Web demo checks` 还用它在浏览器中执行测试（#1873）。两处都经 `.github/actions/setup-wasm-bindgen` 安装，直接下载官方 `x86_64-unknown-linux-musl` release asset，并在解压执行前校验仓库固定的 SHA-256（`9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f`，与同一发布的 `.sha256sum` 文件核对）；不使用 npm 包或安装脚本。
 
-- CLI 版本必须与 `Cargo.lock` 中的 `wasm-bindgen` 相同，`xtask` 在构建前核对。升级该 crate 的 PR（包括 Dependabot PR）须在同一 PR 内更新 `ci.yml` 与本节的版本和 SHA-256，否则 `Web demo checks` 失败。
+- CLI 版本必须与 `Cargo.lock` 中的 `wasm-bindgen` 相同，`xtask` 在构建前核对。升级该 crate 的 PR（包括 Dependabot PR）须在同一 PR 内更新 `.github/actions/setup-wasm-bindgen/action.yml` 与本节的版本和 SHA-256，否则 `Web demo checks` 失败。
 - 它生成的 `.js` 与 `.d.ts` 是构建产物，不入库；其中的运行时代码随首页分发，许可证为 MIT OR Apache-2.0，落在第 4 节的允许列表内。
 - 浏览器测试使用 runner 镜像自带的 Chrome 与 ChromeDriver，不另行下载。
 
