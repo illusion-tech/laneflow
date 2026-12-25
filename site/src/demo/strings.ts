@@ -19,7 +19,7 @@ interface DemoStrings {
 
 const en: DemoStrings = {
   loading: 'Loading LaneFlow',
-  failed: 'The live demo could not start. This is a still image.',
+  failed: 'The live demo is not running. This is a still image.',
   pause: 'Pause',
   play: 'Play',
   progress: (tick, cars) => `Step ${tick.toLocaleString('en')}, ${cars} cars on the road`,
@@ -37,7 +37,7 @@ const en: DemoStrings = {
 
 const zh: DemoStrings = {
   loading: '正在加载 LaneFlow',
-  failed: '实时演示没能启动，当前是静态图。',
+  failed: '实时演示无法运行，当前是静态图。',
   pause: '暂停',
   play: '播放',
   progress: (tick, cars) => `第 ${tick.toLocaleString('zh-CN')} 步，路上 ${cars} 辆车`,

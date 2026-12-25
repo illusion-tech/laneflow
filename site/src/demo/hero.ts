@@ -1,4 +1,5 @@
-/** 首屏的实时演示：时钟、镜头与控件（docs/design/website.md §5.3）。 */
+/** 首屏的实时演示：推进、镜头与控件（docs/design/website.md §5.3）。 */
+import { FrameClock } from './clock';
 import { element, nextFrame, onChoice, onVisibility, pressed, prefersStill } from './page';
 import { Simulation, type Car, type Frame } from './simulation';
 import { Street, type CarView } from './street';
@@ -25,17 +26,18 @@ export class Hero {
   readonly #home: HTMLButtonElement;
   readonly #vehicles: HTMLElement;
   readonly #seed: HTMLInputElement;
+  /** 只在播放且访客看得见时走动。 */
+  readonly #clock = new FrameClock((elapsed) => this.#tick(elapsed));
+  /** 刹车灯亮到哪一拍，按车辆编号。 */
   readonly #brakes = new Map<number, number>();
   #simulation: Simulation | undefined;
   #street: Street | undefined;
   #previous: Frame | undefined;
   #current: Frame | undefined;
   #playing = !prefersStill.matches;
-  #visible = true;
+  #visible = false;
   #speed = 1;
   #followed: number | undefined;
-  #scheduled = false;
-  #then = 0;
   #pending = 0;
   #shownTick = 0;
   /** 每次重新装载加一，过时的装载据此放弃。 */
@@ -83,6 +85,7 @@ export class Hero {
       this.#root.dataset['state'] = 'live';
       this.#status.textContent = '';
       this.#refresh();
+      this.#runClock();
     } catch (error) {
       if (generation === this.#generation) this.#fail(error);
     }
@@ -93,6 +96,7 @@ export class Hero {
     console.error(error);
     this.#simulation = undefined;
     this.#current = undefined;
+    this.#runClock();
     this.#root.dataset['state'] = 'failed';
     this.#progress.textContent = '';
     this.#status.textContent = strings.failed;
@@ -123,7 +127,7 @@ export class Hero {
     this.#connectCanvas();
     onVisibility(this.#canvas, (visible) => {
       this.#visible = visible;
-      this.#schedule();
+      this.#runClock();
     });
     new ResizeObserver(() => {
       this.#street?.resize();
@@ -186,24 +190,19 @@ export class Hero {
   #setPlaying(playing: boolean): void {
     this.#playing = playing;
     this.#play.textContent = playing ? strings.pause : strings.play;
-    this.#schedule();
+    this.#runClock();
+    // 暂停时显示停在哪一步，不等下一次更新。
+    this.#refresh();
   }
 
-  /** 正在播放且可见时才请求下一帧；标签页隐藏后浏览器不再给帧。 */
-  #schedule(): void {
-    if (this.#scheduled || !this.#playing || !this.#visible || !this.#simulation) return;
-    this.#scheduled = true;
-    this.#then = performance.now();
-    requestAnimationFrame(this.#tick);
+  #runClock(): void {
+    this.#clock.run(this.#playing && this.#visible && this.#simulation !== undefined);
   }
 
-  readonly #tick = (now: number): void => {
-    this.#scheduled = false;
+  #tick(elapsed: number): void {
     const simulation = this.#simulation;
-    if (!simulation || !this.#playing || !this.#visible) return;
-    this.#pending += (Math.max(0, now - this.#then) * this.#speed) / simulation.tickMs;
-    this.#then = now;
-    // 停下或掉帧期间错过的时间不补算。
+    if (!simulation) return;
+    this.#pending += (elapsed * this.#speed) / simulation.tickMs;
     if (this.#pending > MAX_TICKS_PER_FRAME) this.#pending = MAX_TICKS_PER_FRAME;
     const ticks = Math.floor(this.#pending);
     this.#pending -= ticks;
@@ -215,9 +214,7 @@ export class Hero {
     }
     this.#followCar();
     this.#refresh();
-    this.#scheduled = true;
-    requestAnimationFrame(this.#tick);
-  };
+  }
 
   /** 留下最后两拍的位姿，供两拍之间插值。 */
   #advance(simulation: Simulation, ticks: number): void {
@@ -229,10 +226,15 @@ export class Hero {
     }
     simulation.advance(1);
     this.#current = simulation.frame();
+    const { tick } = this.#current;
+    // 离开的车辆不会再用到自己的记录，到期就删。
+    for (const [id, until] of this.#brakes) {
+      if (until <= tick) this.#brakes.delete(id);
+    }
     const speeds = new Map(this.#previous?.cars.map((car) => [car.id, car.speed]));
     for (const { id, speed } of this.#current.cars) {
       if ((speeds.get(id) ?? speed) - speed > BRAKING) {
-        this.#brakes.set(id, this.#current.tick + BRAKE_LIGHT_TICKS);
+        this.#brakes.set(id, tick + BRAKE_LIGHT_TICKS);
       }
     }
   }
@@ -242,7 +244,7 @@ export class Hero {
     const earlier = new Map(this.#previous?.cars.map((car) => [car.id, car]));
     return current.cars.map((car) => ({
       car: between(earlier.get(car.id) ?? car, car, this.#pending),
-      braking: car.speed < 0.3 || (this.#brakes.get(car.id) ?? 0) > current.tick,
+      braking: car.speed < 0.3 || this.#brakes.has(car.id),
     }));
   }
 

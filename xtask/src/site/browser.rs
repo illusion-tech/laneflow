@@ -5,6 +5,7 @@ use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,26 +13,38 @@ use serde_json::{Value, json};
 
 /// 带锚点打开，使核对的图表位于屏幕内而自动运行。
 const PAGES: [&str; 2] = ["/#same", "/zh/#same"];
-/// 页面脚本写在两个演示区域上的状态：首屏正在播放，核对结果一致。
-const STATES: &str = "return ['hero', 'check'].map((name) => \
-                      document.querySelector(`[data-demo=\"${name}\"]`)?.dataset.state)";
-/// 核对区域在演示加载前后的位置。控件出现时推开下方内容，会让访客失去正在看的位置，也会把
-/// 图表推出屏幕，使核对停下。
-const OFFSETS: &str = "const hero = document.querySelector('[data-demo=\"hero\"]'); \
-                       return ['still', 'live'].map((state) => { \
-                       hero.dataset.state = state; \
-                       return document.querySelector('#same').offsetTop; })";
+const HERO: &str = "[data-demo=\"hero\"]";
+const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
+const PLAY: &str = "[data-part=\"play\"]";
+const PROGRESS: &str = "[data-part=\"progress\"]";
+/// 超过页面高度的滚动距离：正数到底部，演示移出屏幕；负数回到顶部。
+const WHOLE_PAGE: i32 = 20_000;
 /// 默认窗口的高度随 Chrome 版本与平台变化。图表须完整显示，核对才会一直运行。
-const WINDOW: &str = "--window-size=1280,1200";
+const WINDOW: (u32, u32) = (1280, 1200);
 const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(200);
+/// 演示一拍的时长。
+const TICK_MS: u128 = 16;
+/// 隐藏标签页的次数。恢复时补算的拍数有上限，多次重复后才明显超出可见的时间。
+const HIDDEN_ROUNDS: u32 = 10;
+/// 每次隐藏的时长，超过一帧最多推进的 12 拍。
+const HIDDEN: Duration = Duration::from_millis(400);
+/// 恢复后留出的时间，让恢复后的第一帧发生。
+const RESUMED: Duration = Duration::from_millis(100);
+const OFFSCREEN: Duration = Duration::from_secs(2);
+/// 移出屏幕后，浏览器在随后的一两帧内才通知页面。
+const NOTICE_MS: u128 = 200;
 
 pub(super) fn check(dist: &Path) -> Result<(), String> {
-    let port = serve(dist.to_owned()).map_err(|error| format!("无法提供网站文件: {error}"))?;
+    let gate = Arc::new(Mutex::new(()));
+    let port =
+        serve(dist.to_owned(), &gate).map_err(|error| format!("无法提供网站文件: {error}"))?;
     let driver = Driver::start()?;
-    let options = json!({ "args": ["--headless=new", "--disable-gpu", "--no-sandbox", WINDOW] });
+    let (width, height) = WINDOW;
+    let window = format!("--window-size={width},{height}");
+    let options = json!({ "args": ["--headless=new", "--disable-gpu", "--no-sandbox", window] });
     let created = driver.request(
         "POST",
         "/session",
@@ -44,34 +57,46 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
     let id = created["sessionId"]
         .as_str()
         .ok_or_else(|| format!("ChromeDriver 没有返回会话: {created}"))?;
-    let session = format!("/session/{id}");
+    let browser = Browser {
+        driver: &driver,
+        session: format!("/session/{id}"),
+    };
     let result = PAGES
         .iter()
-        .try_for_each(|page| check_page(&driver, &session, port, page));
+        .try_for_each(|page| check_page(&browser, &gate, port, page))
+        .and_then(|()| check_clock(&browser));
     // 关闭会话才会结束浏览器进程。
-    let closed = driver.request("DELETE", &session, &json!({}));
+    let closed = browser.command("DELETE", "", &json!({}));
     result.and(closed.map(|_| ()))
 }
 
-fn check_page(driver: &Driver, session: &str, port: u16, page: &str) -> Result<(), String> {
+fn check_page(
+    browser: &Browser<'_>,
+    gate: &Mutex<()>,
+    port: u16,
+    page: &str,
+) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}{page}");
-    driver.request("POST", &format!("{session}/url"), &json!({ "url": url }))?;
-    let script = json!({ "script": STATES, "args": [] });
+    // 演示下载完之前的位置。控件出现时推开下方内容，会让访客失去正在看的位置，也会把图表推出
+    // 屏幕，使核对停下。
+    let held = gate.lock().map_err(|error| error.to_string())?;
+    browser.command("POST", "/url", &json!({ "url": url }))?;
+    let hero = browser.find(HERO)?;
+    let digest_check = browser.find(DIGEST_CHECK)?;
+    let before = (browser.state(&hero)?, browser.top(&digest_check)?);
+    drop(held);
+
     let start = Instant::now();
     let states = loop {
-        let states = driver.request("POST", &format!("{session}/execute/sync"), &script)?;
-        let settled = ["match", "mismatch", "failed"].map(Value::from);
-        if settled.contains(&states[1]) || start.elapsed() > DEADLINE {
+        let states = [browser.state(&hero)?, browser.state(&digest_check)?];
+        let settled = ["match", "mismatch", "failed"].contains(&states[1].as_str());
+        if settled || start.elapsed() > DEADLINE {
             break states;
         }
         thread::sleep(POLL);
     };
     // 被安全策略拦下的内容与脚本错误都在控制台里。
-    let log = driver.request(
-        "POST",
-        &format!("{session}/se/log"),
-        &json!({ "type": "browser" }),
-    )?;
+    let log = browser.command("POST", "/se/log", &json!({ "type": "browser" }))?;
     let errors: Vec<_> = log
         .as_array()
         .into_iter()
@@ -79,38 +104,195 @@ fn check_page(driver: &Driver, session: &str, port: u16, page: &str) -> Result<(
         .filter(|entry| entry["level"] == "SEVERE")
         .filter_map(|entry| entry["message"].as_str())
         .collect();
-    if states != json!(["live", "match"]) || !errors.is_empty() {
+    if states != ["live", "match"] || !errors.is_empty() {
         return Err(format!(
-            "`{page}` 的演示状态应为 [\"live\",\"match\"]，实际为 {states}\n{}",
+            "`{page}` 的演示状态应为 [\"live\", \"match\"]，实际为 {states:?}\n{}",
             errors.join("\n")
         ));
     }
-    let script = json!({ "script": OFFSETS, "args": [] });
-    let offsets = driver.request("POST", &format!("{session}/execute/sync"), &script)?;
-    if offsets[0].is_null() || offsets[0] != offsets[1] {
+    let after = ("still".to_owned(), browser.top(&digest_check)?);
+    if before != after {
         return Err(format!(
-            "`{page}` 的演示加载完成后推开了下方内容：#same 加载前后的位置为 {offsets}"
+            "`{page}` 的演示加载完成后推开了下方内容：核对区域加载前为 {before:?}，加载后为 {after:?}"
         ));
     }
     println!("`{page}`：演示正在播放，浏览器与原生程序的哈希一致");
     Ok(())
 }
 
-/// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分。
-fn serve(dist: PathBuf) -> io::Result<u16> {
+/// 演示只按访客看得见的时间推进（docs/design/website.md §5.3）。暂停时页面显示准确的步数，
+/// 与从外部量得的可见时间比较；外部时间包含命令的往返，因此是推进量的上限。
+fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
+    browser.scroll(-WHOLE_PAGE)?;
+    let play = browser.find(PLAY)?;
+    browser.click(&play)?;
+    let paused = browser.step()?;
+    browser.minimise()?;
+    thread::sleep(HIDDEN);
+    browser.restore()?;
+    thread::sleep(RESUMED);
+    let step = browser.step()?;
+    if step != paused {
+        return Err(format!(
+            "手工暂停后演示仍在推进：第 {paused} 步变为第 {step} 步"
+        ));
+    }
+
+    let mut visible = Duration::ZERO;
+    for _ in 0..HIDDEN_ROUNDS {
+        let start = Instant::now();
+        browser.click(&play)?;
+        browser.minimise()?;
+        visible += start.elapsed();
+        thread::sleep(HIDDEN);
+        let start = Instant::now();
+        browser.restore()?;
+        thread::sleep(RESUMED);
+        browser.click(&play)?;
+        visible += start.elapsed();
+    }
+    let hidden = browser.step()?;
+    check_advance("隐藏标签页后恢复", hidden - step, visible.as_millis())?;
+
+    let start = Instant::now();
+    browser.click(&play)?;
+    browser.scroll(WHOLE_PAGE)?;
+    let mut visible = start.elapsed();
+    thread::sleep(OFFSCREEN);
+    let start = Instant::now();
+    browser.scroll(-WHOLE_PAGE)?;
+    thread::sleep(RESUMED);
+    browser.click(&play)?;
+    visible += start.elapsed();
+    check_advance(
+        "移出屏幕后移回",
+        browser.step()? - hidden,
+        visible.as_millis() + NOTICE_MS,
+    )
+}
+
+fn check_advance(action: &str, ticks: u64, visible: u128) -> Result<(), String> {
+    let limit = visible / TICK_MS;
+    if ticks == 0 {
+        return Err(format!("{action}：演示没有推进"));
+    }
+    if u128::from(ticks) > limit {
+        return Err(format!(
+            "{action}：演示推进了 {ticks} 步，超过可见的 {visible} 毫秒对应的 {limit} 步"
+        ));
+    }
+    println!("{action}：演示推进了 {ticks} 步，没有超过可见时间对应的 {limit} 步");
+    Ok(())
+}
+
+/// 进度文字中的第一个数，例如 `Step 1,625, 100 cars on the road`。
+fn first_number(text: &str) -> Option<u64> {
+    let start = text.find(|character: char| character.is_ascii_digit())?;
+    text[start..]
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == ',')
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
+/// 一个浏览器会话。只用选择器与标准的 WebDriver 命令，不向页面注入脚本。
+struct Browser<'a> {
+    driver: &'a Driver,
+    session: String,
+}
+
+impl Browser<'_> {
+    fn command(&self, method: &str, path: &str, body: &Value) -> Result<Value, String> {
+        self.driver
+            .request(method, &format!("{}{path}", self.session), body)
+    }
+
+    /// 返回元素在本会话中的路径。
+    fn find(&self, selector: &str) -> Result<String, String> {
+        let query = json!({ "using": "css selector", "value": selector });
+        let element = self.command("POST", "/element", &query)?;
+        element
+            .as_object()
+            .and_then(|reference| reference.values().next()?.as_str())
+            .map(|id| format!("/element/{id}"))
+            .ok_or_else(|| format!("ChromeDriver 没有返回 `{selector}`: {element}"))
+    }
+
+    /// 页面脚本写在演示区域上的状态。
+    fn state(&self, element: &str) -> Result<String, String> {
+        let state = self.command(
+            "GET",
+            &format!("{element}/attribute/data-state"),
+            &json!({}),
+        )?;
+        Ok(state.as_str().unwrap_or_default().to_owned())
+    }
+
+    /// 元素上边缘在整个页面中的位置，与滚动无关。
+    fn top(&self, element: &str) -> Result<Value, String> {
+        let mut rect = self.command("GET", &format!("{element}/rect"), &json!({}))?;
+        Ok(rect["y"].take())
+    }
+
+    fn click(&self, element: &str) -> Result<(), String> {
+        self.command("POST", &format!("{element}/click"), &json!({}))
+            .map(|_| ())
+    }
+
+    fn scroll(&self, distance: i32) -> Result<(), String> {
+        let scroll = json!({
+            "type": "scroll", "origin": "viewport", "x": 1, "y": 1,
+            "deltaX": 0, "deltaY": distance, "duration": 0,
+        });
+        let wheel = json!({ "type": "wheel", "id": "wheel", "actions": [scroll] });
+        self.command("POST", "/actions", &json!({ "actions": [wheel] }))
+            .map(|_| ())
+    }
+
+    fn step(&self) -> Result<u64, String> {
+        let progress = self.find(PROGRESS)?;
+        let text = self.command("GET", &format!("{progress}/text"), &json!({}))?;
+        text.as_str()
+            .and_then(first_number)
+            .ok_or_else(|| format!("读不出演示的步数: {text}"))
+    }
+
+    /// 最小化的窗口与切到后台的标签页一样，`document.visibilityState` 为 `hidden`。
+    fn minimise(&self) -> Result<(), String> {
+        self.command("POST", "/window/minimize", &json!({}))
+            .map(|_| ())
+    }
+
+    fn restore(&self) -> Result<(), String> {
+        let (width, height) = WINDOW;
+        self.command(
+            "POST",
+            "/window/rect",
+            &json!({ "width": width, "height": height }),
+        )
+        .map(|_| ())
+    }
+}
+
+/// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分。`gate` 被占用时，
+/// `.wasm` 的请求一直等待。
+fn serve(dist: PathBuf, gate: &Arc<Mutex<()>>) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
+    let gate = Arc::clone(gate);
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let dist = dist.clone();
+            let (dist, gate) = (dist.clone(), Arc::clone(&gate));
             // 浏览器会预先打开暂时不用的连接，每个连接单独处理。
-            thread::spawn(move || respond(&stream, &dist));
+            thread::spawn(move || respond(&stream, &dist, &gate));
         }
     });
     Ok(port)
 }
 
-fn respond(mut stream: &TcpStream, dist: &Path) -> io::Result<()> {
+fn respond(mut stream: &TcpStream, dist: &Path, gate: &Mutex<()>) -> io::Result<()> {
     let mut lines = BufReader::new(stream).lines();
     let request = lines.next().unwrap_or_else(|| Ok(String::new()))?;
     for line in lines {
@@ -133,7 +315,10 @@ fn respond(mut stream: &TcpStream, dist: &Path) -> io::Result<()> {
         Some("css") => "text/css",
         Some("js") => "text/javascript",
         Some("svg") => "image/svg+xml",
-        Some("wasm") => "application/wasm",
+        Some("wasm") => {
+            drop(gate.lock());
+            "application/wasm"
+        }
         Some("webp") => "image/webp",
         _ => "application/octet-stream",
     };
@@ -232,5 +417,25 @@ impl Drop for Driver {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_is_read_from_the_progress_text() {
+        let step = Some(1_625);
+        assert_eq!(first_number("Step 1,625, 100 cars on the road"), step);
+        assert_eq!(first_number("第 1,625 步，路上 100 辆车"), step);
+        assert_eq!(first_number(""), None);
+    }
+
+    #[test]
+    fn advance_is_limited_by_the_visible_time() {
+        assert!(check_advance("", 62, 1_000).is_ok());
+        assert!(check_advance("", 63, 1_000).is_err());
+        assert!(check_advance("", 0, 1_000).is_err());
     }
 }
