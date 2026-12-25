@@ -142,21 +142,21 @@ const en: HomeCopy = {
   },
   same: {
     heading: ['Same seed,', 'same traffic'],
-    text: 'Given the same version, environment, starting state and inputs, LaneFlow produces the same traffic every time, so you can replay a bug or compare test runs. Pick a seed, run 6,000 steps in your browser, and see if the hash matches the native build.',
+    text: 'With the same version, environment, starting state and inputs, you get the same traffic every time, so a bug can be replayed. Pick a seed, run 6,000 steps in your browser, and see if the hash matches the native build.',
     seed: 'Seed',
     run: 'Run the check',
     plot: 'Time-space chart of one eastbound lane. Each line is a car, and lines go flat at red lights.',
     plotNote:
-      'Each line is a car in one eastbound lane. It goes flat while the car waits at a red light, and ends at a junction if the car moves over to the next lane.',
+      'Each line is a car in one eastbound lane. Flat means it is waiting at a red light. A line that ends at a junction is a car changing lanes.',
     browser: 'Your browser',
     native: 'Native build',
     idle: 'Not run yet',
     limits:
-      'The run puts 100 cars on the road for 96 seconds. The hash covers the position, heading and speed of every car and the state of every signal, at every step. The native hash was computed from the same source when this site was built. This is one scene in one browser, not a promise of identical results on every platform.',
+      'The hash covers every car and every signal at every step. The native hash comes from the same source, computed when this site was built. This is one scene in one browser, not a promise for every platform.',
   },
   roles: {
     heading: ['LaneFlow runs the traffic.', 'Your engine runs the world.'],
-    text: 'Take this page. LaneFlow tells it where each car is, which way it points, how fast it is going, and what color each signal is. The page draws everything you see.',
+    text: 'On this page, LaneFlow supplies the position, heading and speed of each car and the color of each signal. The page draws the rest.',
     ours: {
       title: 'LaneFlow handles',
       items: [
@@ -197,7 +197,7 @@ const en: HomeCopy = {
   },
   status: {
     heading: ['Where it stands'],
-    text: 'LaneFlow is pre-1.0 and has no release yet. You can use it from source, but expect the API and formats to change without notice. It is not a tool for professional traffic engineering analysis.',
+    text: 'LaneFlow is pre-1.0 and available from source only. Expect the API and formats to change without notice. It does not do professional traffic engineering analysis.',
     now: {
       title: 'Works today',
       items: [
@@ -205,7 +205,7 @@ const en: HomeCopy = {
         'Saving and restoring a running simulation',
         'Switching road networks mid-run',
         'A reference adapter for Bevy 0.20',
-        'Running headless, with no engine at all',
+        'Running headless, without an engine',
       ],
     },
     notYet: {
@@ -224,7 +224,7 @@ const en: HomeCopy = {
   },
   start: {
     heading: ['Run it from source'],
-    text: 'With Git and rustup installed, these commands open the smallest Bevy example: two cars on a road. rustup picks the right Rust version for you.',
+    text: 'With Git and rustup installed, these commands open the smallest Bevy example: two cars on a road.',
     codeLabel: 'Commands to run the quickstart example',
     copy: 'Copy commands',
     links: [
@@ -283,7 +283,7 @@ const zh: HomeCopy = {
   },
   same: {
     heading: ['同一个种子，', '同一段车流'],
-    text: '只要版本、运行环境、初始状态和输入不变，LaneFlow 每次跑出的车流都一样：bug 能重现，测试能比对。选一个种子，在你的浏览器里跑完 6000 步，看哈希是否与原生程序一致。',
+    text: '只要版本、运行环境、初始状态和输入不变，每次跑出的车流都一样，bug 也就能重现。选一个种子，在浏览器里跑完 6000 步，看哈希是否与原生程序一致。',
     seed: '种子',
     run: '开始验证',
     plot: '一条东向车道的时空图。每条线是一辆车，等红灯时线条变平。',
@@ -293,11 +293,11 @@ const zh: HomeCopy = {
     native: '原生程序',
     idle: '尚未验证',
     limits:
-      '模拟的是 100 辆车行驶 96 秒，哈希涵盖每一步所有车辆的位置、朝向、速度，以及信号灯的状态。原生程序用的是同一份源码，哈希在构建本站时算好。这里只验证一个场景、一个浏览器，不代表所有平台的结果都一致。',
+      '哈希涵盖每一步所有车辆和信号灯的状态。原生程序用的是同一份源码，哈希在构建本站时算好。这里只验证一个场景、一个浏览器，不代表所有平台都一致。',
   },
   roles: {
     heading: ['LaneFlow 管交通，', '你的引擎管世界'],
-    text: '就拿这个网页来说，LaneFlow 只告诉它每辆车在哪、朝哪开、开多快，每盏灯是什么颜色；你看到的画面，全是网页自己画的。',
+    text: '就拿这个网页来说：车在哪、朝哪开、开多快，灯是什么颜色，由 LaneFlow 给出；画面全是网页自己画的。',
     ours: {
       title: 'LaneFlow 负责',
       items: [
@@ -332,7 +332,7 @@ const zh: HomeCopy = {
   },
   status: {
     heading: ['现在能做什么'],
-    text: 'LaneFlow 还没到 1.0，也没有正式发布，目前只能从源码使用，接口和格式随时可能改动。它不是专业的交通工程分析工具。',
+    text: 'LaneFlow 还没到 1.0，目前只能从源码使用，接口和格式随时可能改动。它不做专业的交通工程分析。',
     now: {
       title: '已经可用',
       items: [
@@ -355,7 +355,7 @@ const zh: HomeCopy = {
   },
   start: {
     heading: ['从源码运行'],
-    text: '装好 Git 和 rustup，运行下面的命令，就能看到最小的 Bevy 示例：两辆车沿路行驶。rustup 会自动选用合适的 Rust 版本。',
+    text: '装好 Git 和 rustup，运行下面的命令，就能看到最小的 Bevy 示例：两辆车沿路行驶。',
     codeLabel: '运行 quickstart 示例的命令',
     copy: '复制命令',
     links: [
