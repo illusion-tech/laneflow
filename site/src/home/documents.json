@@ -1,6 +1,0 @@
-{
-  "architecture": "docs/architecture.md",
-  "bevyExamples": "crates/laneflow-bevy/README.md",
-  "capabilities": "docs/reference/capabilities.md",
-  "sourceIntegration": "docs/guides/source-integration.md"
-}

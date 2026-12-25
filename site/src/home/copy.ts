@@ -1,7 +1,5 @@
 /** 首页文案。两种语言共用同一个结构，缺一段时类型检查失败。 */
-import documents from './documents.json';
-
-export type Language = 'en' | 'zh';
+import { source, type Language } from '../links';
 
 interface Link {
   readonly text: string;
@@ -14,16 +12,8 @@ interface Item {
 }
 
 export interface HomeCopy {
-  readonly lang: 'en' | 'zh-CN';
-  readonly path: string;
   readonly title: string;
   readonly description: string;
-  readonly skip: string;
-  readonly nav: {
-    readonly label: string;
-    readonly items: readonly Link[];
-    readonly other: Link & { readonly lang: string };
-  };
   readonly hero: {
     /** 每个元素是一个不希望在中间折行的短语。 */
     readonly heading: readonly string[];
@@ -60,18 +50,19 @@ export interface HomeCopy {
     readonly text: string;
     readonly ours: { readonly title: string; readonly items: readonly string[] };
     readonly yours: { readonly title: string; readonly items: readonly string[] };
-    readonly codeLabel: string;
-    readonly stepComment: string;
-    readonly poseComment: string;
   };
   readonly parts: {
     readonly heading: readonly string[];
     readonly text: string;
+    readonly roads: Item;
     readonly artifact: Item;
     readonly revision: Item;
     readonly world: Item;
     readonly spatial: Item;
     readonly host: Item;
+    readonly frame: string;
+    readonly stepComment: string;
+    readonly poseComment: string;
     readonly more: Link;
   };
   readonly status: {
@@ -85,42 +76,14 @@ export interface HomeCopy {
     readonly heading: readonly string[];
     readonly text: string;
     readonly codeLabel: string;
-    readonly copy: string;
-    readonly links: readonly Link[];
-  };
-  readonly footer: {
-    readonly license: string;
-    readonly links: readonly Link[];
+    readonly more: Link;
   };
 }
 
-export const repository = 'https://github.com/illusion-tech/laneflow';
-
-const source = (document: keyof typeof documents): string =>
-  `${repository}/blob/main/${documents[document]}`;
-
-export const quickstart = `git clone ${repository}.git
-cd laneflow
-cargo run --locked -p laneflow-bevy --example quickstart --features native-example`;
-
 const en: HomeCopy = {
-  lang: 'en',
-  path: '/',
   title: 'LaneFlow: road traffic for your engine',
   description:
     'LaneFlow is an embeddable, engine-agnostic road traffic runtime and toolchain written in Rust. See it running live in your browser.',
-  skip: 'Skip to content',
-  nav: {
-    label: 'Main',
-    items: [
-      { text: 'Determinism', href: '#same' },
-      { text: 'Integration', href: '#roles' },
-      { text: 'Status', href: '#status' },
-      { text: 'Get started', href: '#start' },
-      { text: 'GitHub', href: repository },
-    ],
-    other: { text: '中文', href: '/zh/', lang: 'zh-CN' },
-  },
   hero: {
     heading: ['Road traffic', 'for your engine'],
     text: 'LaneFlow is a road traffic runtime and toolchain written in Rust. It works out how cars follow, brake and yield, and leaves the drawing to your engine. This street is running live in your browser.',
@@ -175,17 +138,15 @@ const en: HomeCopy = {
         'Creating, binding and removing entities',
       ],
     },
-    codeLabel: 'Rust code for one frame',
-    stepComment: '// Advance the traffic by 16 ms',
-    poseComment: '// Place each car at its new pose',
   },
   parts: {
     heading: ['How it fits together'],
-    text: 'A road network is compiled and checked once, then shared by every simulation that uses it.',
-    artifact: { title: 'Checked artifact', text: 'Your road network, compiled and checked.' },
+    text: 'Describe your roads in code, then compile and check them once. Any number of simulations can share the result. There is no visual editor, and maps such as OpenStreetMap cannot be imported directly.',
+    roads: { title: 'Your roads', text: 'Lanes, junctions, signals and parking, described in code.' },
+    artifact: { title: 'Checked artifact', text: 'The compiled road network, checked for errors.' },
     revision: {
       title: 'Shared network revision',
-      text: 'The same network in memory, read-only.',
+      text: 'The same network, loaded into memory. Read-only.',
     },
     world: { title: 'TrafficWorld', text: 'One simulation. Holds the cars and moves them in fixed steps.' },
     spatial: {
@@ -193,6 +154,9 @@ const en: HomeCopy = {
       text: 'Optional. Gives each car a position and heading in space.',
     },
     host: { title: 'Your engine', text: 'Decides when to step, then draws the result.' },
+    frame: 'One frame, in Rust',
+    stepComment: '// Advance the traffic by 16 ms',
+    poseComment: '// Place each car at its new pose',
     more: { text: 'Architecture (Chinese only)', href: source('architecture') },
   },
   status: {
@@ -224,45 +188,16 @@ const en: HomeCopy = {
   },
   start: {
     heading: ['Run it from source'],
-    text: 'With Git and rustup installed, these commands open the smallest Bevy example: two cars on a road.',
-    codeLabel: 'Commands to run the quickstart example',
-    copy: 'Copy commands',
-    links: [
-      { text: 'More Bevy examples (Chinese only)', href: source('bevyExamples') },
-      {
-        text: 'Running headless (Chinese only)',
-        href: source('sourceIntegration'),
-      },
-    ],
-  },
-  footer: {
-    license: 'Licensed under Apache-2.0',
-    links: [
-      { text: 'Third-party notices', href: '/third-party-notices.txt' },
-      { text: 'Source code', href: repository },
-      { text: 'Report an issue', href: `${repository}/issues` },
-    ],
+    text: 'With Git and rustup installed, these commands open the road from the top of this page in a Bevy window, with 100 cars on it.',
+    codeLabel: 'Commands to run the windowed example',
+    more: { text: 'More examples, headless use and connecting your engine', href: '/get-started/' },
   },
 };
 
 const zh: HomeCopy = {
-  lang: 'zh-CN',
-  path: '/zh/',
   title: 'LaneFlow：可嵌入的道路交通运行时',
   description:
     'LaneFlow 是用 Rust 编写的道路交通运行时与工具链，可以嵌入你的程序，不绑定引擎。打开首页，看它在浏览器里实时运行。',
-  skip: '跳到正文',
-  nav: {
-    label: '主导航',
-    items: [
-      { text: '确定性', href: '#same' },
-      { text: '接入方式', href: '#roles' },
-      { text: '现状', href: '#status' },
-      { text: '上手', href: '#start' },
-      { text: 'GitHub', href: repository },
-    ],
-    other: { text: 'English', href: '/', lang: 'en' },
-  },
   hero: {
     heading: ['让车流', '在你的引擎里', '跑起来'],
     text: 'LaneFlow 是用 Rust 编写的道路交通运行时与工具链。车怎么跟、在哪停、谁先走，都由它算；画面交给你的引擎。眼前这个路口正在你的浏览器里实时运行。',
@@ -316,18 +251,19 @@ const zh: HomeCopy = {
         '创建、绑定和移除实体',
       ],
     },
-    codeLabel: '每一帧的 Rust 代码',
-    stepComment: '// 让交通往前走 16 毫秒',
-    poseComment: '// 取出每辆车的位姿，摆进场景',
   },
   parts: {
     heading: ['从路网到画面'],
-    text: '路网先编译、检查，再装进内存，供一场或多场模拟共用。',
+    text: '先用代码描述道路，编译、检查一次，就能供多场模拟共用。目前没有图形编辑器，也不能直接导入 OpenStreetMap 这类地图。',
+    roads: { title: '你的道路', text: '用代码写出车道、路口、信号灯和车位。' },
     artifact: { title: '受检制品', text: '编译好、通过检查的路网。' },
     revision: { title: '共享路网修订', text: '装进内存的路网，只读。' },
     world: { title: 'TrafficWorld', text: '一场模拟。管理所有车辆，按固定步长推进。' },
     spatial: { title: 'SpatialSession', text: '可选。算出每辆车在空间中的位置和朝向。' },
     host: { title: '你的引擎', text: '决定何时推进，再把结果画出来。' },
+    frame: '一帧的 Rust 代码',
+    stepComment: '// 让交通往前走 16 毫秒',
+    poseComment: '// 取出每辆车的位姿，摆进场景',
     more: { text: '架构说明', href: source('architecture') },
   },
   status: {
@@ -355,21 +291,9 @@ const zh: HomeCopy = {
   },
   start: {
     heading: ['从源码运行'],
-    text: '装好 Git 和 rustup，运行下面的命令，就能看到最小的 Bevy 示例：两辆车沿路行驶。',
-    codeLabel: '运行 quickstart 示例的命令',
-    copy: '复制命令',
-    links: [
-      { text: '更多 Bevy 示例', href: source('bevyExamples') },
-      { text: '无窗口接入教程', href: source('sourceIntegration') },
-    ],
-  },
-  footer: {
-    license: '采用 Apache-2.0 许可证',
-    links: [
-      { text: '第三方声明', href: '/third-party-notices.txt' },
-      { text: '源代码', href: repository },
-      { text: '反馈问题', href: `${repository}/issues` },
-    ],
+    text: '装好 Git 和 rustup，运行下面的命令，就能在 Bevy 窗口里打开页首的那段路，有 100 辆车。',
+    codeLabel: '运行带窗口示例的命令',
+    more: { text: '更多示例、无窗口运行和接入引擎', href: '/zh/get-started/' },
   },
 };
 

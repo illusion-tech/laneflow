@@ -1,19 +1,3 @@
-.skip {
-  position: absolute;
-  z-index: 2;
-  padding: 10px 16px;
-  background: var(--background);
-  transform: translateY(-120%);
-}
-
-.skip:focus {
-  transform: none;
-}
-
-#content:focus {
-  outline: none;
-}
-
 .phrase {
   display: inline-block;
 }
@@ -22,30 +6,11 @@ section {
   padding-block: clamp(56px, 8vw, 96px);
 }
 
-h2 {
-  font-size: clamp(28px, 3.4vw, 40px);
-}
-
-.lead {
-  max-width: 44rem;
-  margin-top: 14px;
-  color: var(--soft);
-  font-size: 17px;
-}
-
 .note {
   max-width: 46rem;
   margin-top: 12px;
   color: var(--soft);
   font-size: 14.5px;
-}
-
-.more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 24px;
-  margin-top: 28px;
 }
 
 /* 首屏 */
@@ -290,7 +255,7 @@ h2 {
   color: var(--stop);
 }
 
-/* 职责与现状 */
+/* 分工、现状与上手 */
 .field {
   background: var(--field);
   color: #ffffff;
@@ -311,10 +276,6 @@ h2 {
   margin-top: 34px;
 }
 
-h3 {
-  font-size: 20px;
-}
-
 .lines {
   margin: 8px 0 0;
   padding: 0;
@@ -330,29 +291,23 @@ h3 {
   border-color: #ffffff40;
 }
 
-.code {
-  margin: 32px 0 0;
-  padding: 22px 24px;
-  border-radius: 8px;
-  background: var(--slate);
-  color: #eef3f7;
-  font: 15px/1.65 var(--code);
-  overflow-x: auto;
-}
-
-.code code {
-  font: inherit;
-}
-
 .comment {
   color: #8fd3c8;
+}
+
+.caption {
+  margin-top: 44px;
+}
+
+.caption + .code {
+  margin-top: 14px;
 }
 
 /* 组成关系：从左到右，窄屏时从上到下 */
 .flow {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 36px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 34px;
   margin: 34px 0 0;
   padding: 0;
   list-style: none;
@@ -366,7 +321,7 @@ h3 {
   content: '';
   position: absolute;
   top: 50%;
-  left: -26px;
+  left: -25px;
   width: 11px;
   height: 11px;
   border: solid var(--accent);
@@ -399,22 +354,6 @@ h3 {
 .flow .split {
   display: grid;
   gap: 16px;
-}
-
-footer {
-  padding-block: 36px;
-  background: var(--slate);
-  color: #ffffff;
-}
-
-footer .wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 28px;
-}
-
-footer span {
-  margin-right: auto;
 }
 
 @media (min-width: 761px) {

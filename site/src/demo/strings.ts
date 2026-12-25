@@ -9,8 +9,6 @@ interface DemoStrings {
   readonly match: string;
   readonly mismatch: (seed: number) => string;
   readonly checkFailed: string;
-  readonly copied: string;
-  readonly copyFailed: string;
   readonly metres: (value: number) => string;
   readonly seconds: (value: number) => string;
   readonly redLight: (junction: number) => string;
@@ -27,8 +25,6 @@ const en: DemoStrings = {
   match: '6,000 steps done. The hashes match.',
   mismatch: (seed) => `6,000 steps done. The hashes do not match for seed ${seed}.`,
   checkFailed: 'The check could not finish.',
-  copied: 'Copied',
-  copyFailed: 'Could not copy. Select the text instead.',
   metres: (value) => `${value} m`,
   seconds: (value) => `${value} s`,
   redLight: (junction) => (junction === 0 ? 'Red at the first junction' : 'Red at the second junction'),
@@ -45,8 +41,6 @@ const zh: DemoStrings = {
   match: '6000 步跑完，哈希完全一致。',
   mismatch: (seed) => `6000 步跑完，种子 ${seed} 的哈希不一致。`,
   checkFailed: '验证没能完成。',
-  copied: '已复制',
-  copyFailed: '复制失败，请手动选中',
   metres: (value) => `${value} 米`,
   seconds: (value) => `${value} 秒`,
   redLight: (junction) => (junction === 0 ? '第一个路口红灯' : '第二个路口红灯'),

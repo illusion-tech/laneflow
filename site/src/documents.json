@@ -1,0 +1,14 @@
+{
+  "architecture": "docs/architecture.md",
+  "bevyExamples": "crates/laneflow-bevy/README.md",
+  "capabilities": "docs/reference/capabilities.md",
+  "crosslangWriters": "tools/lfre-crosslang-writer/README.md",
+  "cullingExtraction": "crates/laneflow-bevy/examples/culling_extraction.rs",
+  "headless": "crates/laneflow-runtime/examples/headless.rs",
+  "junctionDebug": "crates/laneflow-bevy/examples/junction_debug.rs",
+  "parkingLifecycle": "crates/laneflow-bevy/examples/parking_lifecycle.rs",
+  "parkingScene": "crates/laneflow-bevy/examples/support/parking_scene.rs",
+  "quickstart": "crates/laneflow-bevy/examples/quickstart.rs",
+  "revisionCutover": "crates/laneflow-bevy/examples/revision_cutover.rs",
+  "sourceIntegration": "docs/guides/source-integration.md"
+}
