@@ -576,3 +576,43 @@ fn a_leader_that_may_soon_return_to_the_route_is_not_passed() {
         assert!(scene.finishes());
     }
 }
+
+#[test]
+fn room_beyond_the_finite_window_is_not_taken_as_free() {
+    // 前车紧贴在前方；没有前车时只有 `u32` 能表示的窗口可以证明空间足够。
+    let front_mm = STOP_MM - 20_000;
+    let ahead = (THRU, 0, front_mm + CAR_MM + 1_000, 0);
+    let network = compile_module(module(Passing::new(clearance_mm(12.0)).network()));
+    for (runs, free) in [
+        (vec![(THRU, 0, front_mm, 0), ahead], false),
+        (vec![(THRU, 0, front_mm, 0)], true),
+    ] {
+        let mut scene = Scene::install(Arc::clone(&network), (), 100, 1);
+        for run in runs {
+            scene.place(run);
+        }
+        scene.world.state.ensure_current_occupancy().unwrap();
+        let state = scene.state(0);
+        let read = scene.world.state.read_view();
+        let leaves_room = |distance_mm: i64, gap_mm: u32| {
+            let progress_mm = u32::try_from(i64::from(state.progress_mm) + distance_mm).unwrap();
+            let required =
+                crate::DownstreamRoutePoint::new(state.route_edge_index, progress_mm, 0).unwrap();
+            read.leaders_leave_room(&state, required, gap_mm).unwrap()
+        };
+        // 所需位置在前方 10 mm，查询窗口是 `间距 + 9`。
+        for (gap_mm, expected) in [
+            (u32::MAX - 10, free),
+            (u32::MAX - 9, free),
+            (u32::MAX - 8, false),
+            (u32::MAX, false),
+        ] {
+            assert_eq!(leaves_room(10, gap_mm), expected, "{free} {gap_mm}");
+        }
+        // 车头已经越过所需位置和其后的间距，前车不再有关。
+        assert!(leaves_room(-10, 9));
+        assert!(leaves_room(-10, 10));
+        assert!(leaves_room(-10, 1_010));
+        assert_eq!(leaves_room(-10, 1_011), free);
+    }
+}

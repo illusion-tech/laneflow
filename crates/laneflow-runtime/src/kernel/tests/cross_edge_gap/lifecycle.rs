@@ -56,13 +56,24 @@ impl Bench {
         route: Route,
         road: &str,
     ) -> Result<(), ParkingError> {
-        let vehicle = self.cars[car].vehicle;
-        let (new_entry_anchor, new_entry_route_occurrence) = self.entry(route, road);
         let edges: Vec<_> = route.iter().map(|key| self.edge(key)).collect();
         let new_route = self
             .world
             .register_route(RouteRegisterInput::new(edges))
             .unwrap();
+        self.rebind_on(car, new_route, route, road)
+    }
+
+    /// 同 [`Self::rebind`]，`new_route` 是已经登记的 `route`。
+    pub(in crate::kernel::held_approach::tests) fn rebind_on(
+        &mut self,
+        car: usize,
+        new_route: crate::RouteHandle,
+        route: Route,
+        road: &str,
+    ) -> Result<(), ParkingError> {
+        let vehicle = self.cars[car].vehicle;
+        let (new_entry_anchor, new_entry_route_occurrence) = self.entry(route, road);
         let before = self.world.capture_snapshot().unwrap();
         let result = self.world.rebind_parking_route(
             vehicle,

@@ -495,20 +495,7 @@ impl BranchIndex {
     ) {
         let mut kept = None;
         for (_, point) in old.open_points() {
-            let mut link = None;
-            let mut next = self.heads[point.edge.index()];
-            while let Some(record) = self.records.get(next as usize).copied() {
-                if record.vehicle == vehicle {
-                    kept = Some(record);
-                    match link {
-                        None => self.heads[point.edge.index()] = record.next,
-                        Some(before) => self.records[before as usize].next = record.next,
-                    }
-                } else {
-                    link = Some(next);
-                }
-                next = record.next;
-            }
+            kept = self.take(point.edge, vehicle).or(kept);
         }
         let Some(record) = kept else {
             return;
@@ -522,6 +509,30 @@ impl BranchIndex {
                 ..record
             });
         }
+    }
+
+    /// 去掉 `vehicle` 在 `edge` 上的记录。空出的位置由最后一条记录补上，不留下失效的记录。
+    fn take(&mut self, edge: LaneEdgeOrdinal, vehicle: VehicleHandle) -> Option<BranchRecord> {
+        let mut at = self.heads[edge.index()];
+        while self.records.get(at as usize)?.vehicle != vehicle {
+            at = self.records[at as usize].next;
+        }
+        self.relink(edge, at, self.records[at as usize].next);
+        let last = u32::try_from(self.records.len() - 1).expect("branch record index fits u32");
+        if at != last {
+            self.relink(self.records[last as usize].edge, last, at);
+        }
+        Some(self.records.swap_remove(at as usize))
+    }
+
+    /// `edge` 的链表中原来指向 `from` 的一处改为指向 `to`。
+    fn relink(&mut self, edge: LaneEdgeOrdinal, from: u32, to: u32) {
+        let mut link = &mut self.heads[edge.index()];
+        while *link != from {
+            let next = *link as usize;
+            link = &mut self.records[next].next;
+        }
+        *link = to;
     }
 
     /// 已经驶入 `edge` 末端某条分支、还没有全部让开的车辆。
@@ -538,6 +549,11 @@ impl BranchIndex {
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         crate::kernel::state::vec_bytes(&self.heads)
             + crate::kernel::state::vec_bytes(&self.records)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_len(&self) -> usize {
+        self.records.len()
     }
 
     /// 全部记录，按共用边、车辆和分流点排列。
