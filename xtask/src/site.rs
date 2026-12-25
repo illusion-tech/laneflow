@@ -259,19 +259,26 @@ fn html_pages(dist: &Path, files: &BTreeSet<String>) -> Result<BTreeMap<String, 
 }
 
 /// 目录中全部文件的相对路径，以 `/` 分隔。
+/// 静态目录中的全部文件。上传产物的 action 会略去以点开头的路径，并把链接换成它指向的内容，部署前重算的
+/// 摘要就会不同，因此两者都不接受。
 fn relative_files(directory: &Path) -> Result<BTreeSet<String>, String> {
     files_below(directory)?
         .into_iter()
         .map(|path| {
             let relative = path.strip_prefix(directory).unwrap_or(&path);
-            relative
+            let name = relative
                 .to_str()
                 .map(|name| name.replace('\\', "/"))
-                .ok_or_else(|| format!("文件名不是 UTF-8: `{}`", path.display()))
+                .ok_or_else(|| format!("文件名不是 UTF-8: `{}`", path.display()))?;
+            if path.is_symlink() || name.split('/').any(|part| part.starts_with('.')) {
+                return Err(format!("静态目录中不能有链接或以点开头的路径: `{name}`"));
+            }
+            Ok(name)
         })
         .collect()
 }
 
+/// 目录以外的全部条目，不进入链接指向的目录。
 fn files_below(directory: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     let mut waiting = vec![directory.to_owned()];
@@ -284,7 +291,7 @@ fn files_below(directory: &Path) -> Result<Vec<PathBuf>, String> {
                 .map_err(|error| unreadable(&entry.path(), &error))?;
             if kind.is_dir() {
                 waiting.push(entry.path());
-            } else if kind.is_file() {
+            } else {
                 files.push(entry.path());
             }
         }
@@ -354,6 +361,34 @@ mod tests {
             manifest,
             format!("{empty}  _a.js\n{empty}  index.html\n{empty}  zh/index.html\n")
         );
+    }
+
+    #[test]
+    fn hidden_paths_are_not_published() {
+        let dist =
+            std::env::temp_dir().join(format!("laneflow-site-hidden-{}", std::process::id()));
+        for (directory, file) in [(".well-known", "a.txt"), ("zh", ".a")] {
+            fs::create_dir_all(dist.join(directory)).unwrap();
+            fs::write(dist.join(directory).join(file), "").unwrap();
+            let files = relative_files(&dist);
+            fs::remove_dir_all(&dist).unwrap();
+            assert!(
+                files.unwrap_err().contains(&format!("{directory}/{file}")),
+                "{file}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_published() {
+        let dist = std::env::temp_dir().join(format!("laneflow-site-links-{}", std::process::id()));
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("a.html"), "").unwrap();
+        std::os::unix::fs::symlink(dist.join("a.html"), dist.join("b.html")).unwrap();
+        let files = relative_files(&dist);
+        fs::remove_dir_all(&dist).unwrap();
+        assert!(files.unwrap_err().contains("`b.html`"));
     }
 
     #[test]

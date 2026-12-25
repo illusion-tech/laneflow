@@ -283,7 +283,9 @@ pub(super) fn check_copies(
             .push((source, bytes));
     }
     let mut problems = Vec::new();
-    for path in super::files_below(modules)? {
+    // 依赖包的命令是指向包内文件的链接。
+    let files = super::files_below(modules)?;
+    for path in files.into_iter().filter(|path| !path.is_symlink()) {
         let size = fs::metadata(&path)
             .map_err(|error| super::unreadable(&path, &error))?
             .len();
