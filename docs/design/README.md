@@ -98,6 +98,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 - [LF-CN-URBAN 需求计划与无界面验证][doc-design-urban-demand-harness] — 已接受；无生效取代。定义城市需求计划、无界面执行与结果核验。
 - [Vehicle Following 设计][doc-design-vehicle-following] — 已接受；无生效取代。定义跟车、纵向控制、安全距离与投影。
 - [WaitingZone、ConflictZone 与通行权分层][doc-design-waiting-zone-conflict-right-of-way] — 已接受；无生效取代。定义等待区、冲突区与通行权联合分层。
+- [对外网站][doc-design-website] — 已接受；无生效取代。规定对外网站的技术栈、浏览器演示、语言边界、内容来源、检查接线与托管。
 
 [doc-design-adapter-api]: adapter-api.md
 [doc-design-agent-run-telemetry]: agent-run-telemetry.md
@@ -162,5 +163,6 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 [doc-design-urban-demand-harness]: urban-demand-harness.md
 [doc-design-vehicle-following]: vehicle-following.md
 [doc-design-waiting-zone-conflict-right-of-way]: waiting-zone-conflict-right-of-way.md
+[doc-design-website]: website.md
 
 <!-- generated-doc-index:end -->

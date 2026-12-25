@@ -3,13 +3,13 @@ schema_version = 1
 id = "design-ci-affected-verification-plan"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-23"
+revised_date = "2026-12-25"
 decision_date = "2026-11-19"
 summary = "定义按变更影响生成 CI 验证计划的合同：影响模型、变更三态归类、可靠性规则、全量时机与过渡策略。"
 scope = "CI 各项检查的执行范围选择机制；不改变检查自身的验证语义与 required check 接口。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1464", "https://github.com/illusion-tech/laneflow/issues/1784"]
-related = ["governance-github-workflow", "governance-development-gates", "adr-0034"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1464", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1784"]
+related = ["governance-github-workflow", "governance-development-gates", "adr-0034", "design-website"]
 +++
 
 # CI 受影响验证计划
@@ -67,6 +67,13 @@ Clippy、wire 审计、cargo-deny。
 | Urban 的 Adapter 测试  | urban-harness                         | `adapter` 配置的 harness 测试                  |
 
 PR 的三个专项 job 按上表执行。Evidence 的两行可独立选中。
+
+对外网站另有两项任务（#1574），随 #1873 与 #1580 接入：`Web demo checks`
+在闭包包含 `laneflow-web-demo` 时选中，`Site checks` 按注册表登记的站点
+输入选中。两者不是 required check，由 `Rust checks` 按计划核对结果，全量
+回退时都选中。`site/**` 登记为只触发 `Site checks`，对 Rust 检查不适用，
+依据是没有 Rust 代码读取该目录。任务内容与输入清单见
+[对外网站][website]第 8 节。
 
 默认测试按组拆在四个并行的 job 里：`Rust default tests (runtime)`、
 `Rust default tests (converter)`、`Rust default tests (compiler)` 与
@@ -319,3 +326,5 @@ cargo_metadata、guppy 或 determinator，须先通过 workspace MSRV 试构建�
 
 本机制的每一步缩小都对应第 1 节的原则；任何后续修订不得削弱第 4 节的
 失败关闭语义。
+
+[website]: website.md

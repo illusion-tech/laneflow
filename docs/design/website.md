@@ -1,0 +1,395 @@
++++
+schema_version = 1
+id = "design-website"
+kind = "design"
+status = "accepted"
+revised_date = "2026-12-25"
+decision_date = "2026-12-25"
+summary = "规定对外网站的技术栈、浏览器演示、语言边界、内容来源、检查接线与托管。"
+scope = "site/ 站点源码、首页浏览器演示、站点构建产物与发布渠道；不改变 Runtime、Compiler 或 Adapter 的产品合同。"
+applicability = "#applicability"
+issues = ["https://github.com/illusion-tech/laneflow/issues/1574"]
+related = ["reference-document-metadata", "governance-code-language-policy", "governance-dependency-security", "governance-security-scanning", "design-ci-affected-verification-plan", "adr-0002", "adr-0003", "adr-0028"]
++++
+
+# 对外网站
+
+<a id="applicability"></a>
+## 适用边界与依据
+
+本文是 [#1574][issue-1574] 的设计，维护者于 2026-12-25 接受。网站、演示 crate 与相关检查都还没有
+实施，第 11 节是仓库外试验的结果。
+
+本文约束 [#1873][issue-1873]、[#1575][issue-1575]、[#1579][issue-1579]、
+[#1580][issue-1580] 与 [#1581][issue-1581]。公开 crate、平台和 feature 的支持范围由
+[#1327][issue-1327] 与 [#1329][issue-1329] 决定，本文只规定网站怎样引用它们。
+
+## 1. 目标与非目标
+
+网站的门面是一个能实时运行的首页：LaneFlow 在访客的浏览器里推进信号走廊场景。首页先于
+首次 Alpha 上线，文档门户随后补上。文案暂按准备把 LaneFlow 接入自己引擎的游戏与引擎开发者书写。
+
+本设计不提供：
+
+- 可编辑路网或可切换场景的演练场，这属于 [#1582][issue-1582]；
+- 浏览器平台的支持承诺，或跨平台确定性承诺；
+- 历史版本文档归档、评论、表单、账号与访问统计；
+- 第二份元数据、术语、支持范围或 API 签名清单。
+
+## 2. 已裁定的选择
+
+| 事项           | 结论                                                       | 主要理由                                                  | 未采用                                            |
+| -------------- | ---------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------- |
+| 托管平台       | GitHub Pages                                               | 不增加平台账号与令牌，首版只有静态首页                    | Cloudflare Pages、Cloudflare Workers，见第 9.3 节 |
+| 域名           | 暂用 `laneflow.illusiontech.cn`                            | 只需一条 CNAME，现有邮箱与官网的解析不变                  | 注册新域名                                        |
+| 网页部分的语言 | `site/` 内使用 TypeScript、Astro、MDX 与 CSS               | 站点框架与浏览器接口都以它们为原生语言；模拟仍全部是 Rust | 用 Rust 经 `web-sys` 绘制画布，见第 4 节          |
+| npm 许可证范围 | 进入网页的代码沿用现有允许列表；只在构建时使用的包另列范围 | 构建链含 MPL-2.0 与 LGPL-3.0 的包，原规则会默认阻断       | 改用不依赖 Node 的站点工具，放弃 Starlight        |
+| 演示体积上限   | `.wasm` 与接口文件按 gzip 9 级合计不超过 1,000,000 字节    | GitHub Pages 用 gzip 传输，这个数字接近访客的实际下载量   | 不设上限，只记录体积                              |
+
+## 3. 组成与目录
+
+| 路径                       | 语言                   | 内容                                                     |
+| -------------------------- | ---------------------- | -------------------------------------------------------- |
+| `site/`                    | TypeScript、Astro、CSS | 首页、画布绘制、文档门户、内容适配、前端依赖与锁文件     |
+| `tools/laneflow-web-demo/` | Rust                   | 演示 crate：装载走廊场景、固定步进、输出位姿、灯色与哈希 |
+| `xtask/`                   | Rust                   | 文档目录导出与校验，沿用现有 `export-docs`               |
+| `.github/workflows/`       | YAML 与少量命令        | 构建、检查与发布的编排                                   |
+| `target/site/`             | 生成物，不入库         | `wasm-bindgen` 接口、`.wasm`、原生哈希与文档目录         |
+
+站点使用 Astro 与 Starlight，输出纯静态文件，没有服务端代码。首页是普通 Astro 页面，不套用
+Starlight 的文档页模板；文档页使用 Starlight 的导航、搜索与双语机制。
+
+比较过的其他方案：
+
+- **Zola**：单个 Rust 程序，不引入 Node。双语回退、文档导航、搜索界面都要自行编写，首页的
+  浏览器脚本仍然需要 JavaScript 或 TypeScript。
+- **mdBook**：适合一本书式的手册，不适合首页、示例画廊与双语入口。
+
+Node 不是 Cargo 构建、测试或运行的前置条件。没有安装 Node 的开发者不受影响，直到他们修改
+`site/`。
+
+## 4. 语言边界
+
+[代码语言立项审查][code-language-policy]要求非 Rust 代码在入库前取得接受结论。审查记录与接受结论
+在 [#1574][issue-1574]，接受的范围如下，超出范围须先补充审查。
+
+| 用途                       | 语言                 | 路径                   | 不允许                                       |
+| -------------------------- | -------------------- | ---------------------- | -------------------------------------------- |
+| 页面、样式与文案           | Astro、MDX、CSS      | `site/`                | 在正式 `docs/` 中写框架组件                  |
+| 画布绘制与演示控制         | TypeScript           | `site/`                | 交通规则、车辆推进、路权或确定性相关的计算   |
+| 文档目录的加载、路由与渲染 | TypeScript           | `site/`                | 解析 TOML 页头，或自行判断文档状态与支持范围 |
+| 构建、检查与发布编排       | YAML 与工具调用      | `.github/workflows/`   | 可以放进 `xtask` 的校验逻辑                  |
+| `wasm-bindgen` 生成的接口  | JavaScript、类型声明 | `target/site/`，不入库 | 手工修改后提交                               |
+
+- **必要性。** 浏览器只能经 JavaScript 装载 WebAssembly 并操作页面。用 Rust 经 `web-sys` 绘制
+  画布可行，但每次绘制调用都要跨越接口，绘制代码与页面样式也无法一起预览。画面不参与模拟，
+  用 TypeScript 不影响 LaneFlow 的行为。
+- **责任。** 文档与 CI 维护者负责 `site/`。
+- **退出。** 更换站点框架时删除 `site/` 的旧适配、依赖与检查，不保留两套实现。首页不再使用
+  演示时，一并删除演示 crate。
+
+## 5. 浏览器演示
+
+### 5.1 职责
+
+演示 crate 拥有场景、步长、车辆补充、路权选择、位姿提取与哈希。页面拥有时钟、镜头、绘制、
+控件与无障碍处理。页面不得推算车辆位置来代替模拟结果；为使画面平滑，可以在两拍已提交的
+位姿之间插值。
+
+楼房、车身、树木等布景由页面绘制，页面须注明它们不属于 LaneFlow。
+
+### 5.2 接口
+
+接口由 `wasm-bindgen` 生成，crate 遵守工作区的 `unsafe_code = "forbid"`。具体签名由
+[#1873][issue-1873] 确定，须满足：
+
+- 创建时接收车辆数与种子。车辆数超出场景允许范围时返回错误，不静默截断。
+- 推进以整拍为单位，步长由 crate 固定并可读取。crate 不读取时钟或随机源。
+- 输出为数值数组的副本：车辆编号、位置、朝向、速度与灯色，另有静态车道折线。页面不持有
+  指向模块内存的视图。
+- 哈希覆盖每一拍的全部输出，按固定字节顺序计算，以 16 位十六进制文本返回。
+- 失败以错误返回。页面不在失败后自动重建循环。
+
+浏览器只使用一个执行线程，因此不需要共享内存，也不需要跨源隔离响应头。GitHub Pages 不能设置这类
+响应头，改用多线程须先更换托管平台。
+
+### 5.3 页面行为
+
+- 首页文字、导航与静态图不依赖 JavaScript 即可阅读；演示在首屏内容显示后加载。
+- 演示移出屏幕或标签页隐藏后停止推进。恢复时从停下的位置继续，不补算错过的时间。
+- 每帧推进的拍数有上限，设备跟不上时放慢，不连续堆积。
+- 访客要求减少动态效果时默认暂停，由访客主动播放。
+- 装载、实例化或推进失败时显示静态图与一句说明，其余内容不受影响。
+- 控件可用键盘操作，并有可读名称。
+
+### 5.4 哈希核对
+
+首页提供“核对”操作：在浏览器中重新推进 6000 拍，与原生程序的结果比较。原生结果由同一提交
+在构建时生成，不手工填写。
+
+页面只能说明“这个场景在这个浏览器里得到了与原生程序相同的结果”。[ADR 0003][adr-0003] 与
+[ADR 0028][adr-0028] 不承诺跨处理器、跨机器的位级一致，首页不得把核对结果写成平台承诺。
+核对不一致时如实显示不一致，并给出种子与两个哈希。
+
+### 5.5 体积预算
+
+`.wasm` 与生成的接口文件合计，按 gzip 9 级压缩后不超过 1,000,000 字节，超出时检查失败。
+选用 gzip 是因为 GitHub Pages 用它传输 `.wasm`，实测的传输体积比 9 级大不到 1%。
+
+首页静态图每张不超过 300 KB。第二批画廊的录屏每段不超过 4 MB，点击后才下载。
+
+## 6. 内容来源
+
+### 6.1 事实只写一处
+
+| 内容                       | 来源                                           | 网站怎样使用                     |
+| -------------------------- | ---------------------------------------------- | -------------------------------- |
+| 文档标题、状态、摘要、正文 | `docs/` 经 `export-docs` 输出的 `catalog.json` | 按稳定文档 ID 选取，不改写       |
+| 术语                       | 同一目录中的 `terminology`                     | 直接展示，英文别名不当作英文定义 |
+| 当前能力与限制             | [当前能力与限制][capabilities]                 | 首页引用并链接，不另写一份       |
+| 公开 crate、平台与 feature | #1327、#1329 接受后的长期文档                  | Rustdoc 的包集合由它决定         |
+| 工具链版本                 | `rust-toolchain.toml`                          | 构建时读取                       |
+| 品牌标记                   | `assets/brand/`                                | 直接引用，遵守其使用规则         |
+
+首页文案、导航与画廊说明是网站自有内容，写在 `site/`。涉及能力、限制或性能的句子必须能链接
+到上表中的来源。没有认证的性能数字不出现在网站上。
+
+### 6.2 双语与路由
+
+- 英文在 `/`，中文在 `/zh/`，页面语言标记分别为 `en` 与 `zh-CN`。
+- 首发双语集合：第一批是首页，第二批是上手、架构与宿主职责、能力与限制、示例画廊。
+- 正式文档以中文为准。只有中文的文档只出现在 `/zh/`，英文导航中的链接标明 “Chinese only”。
+  不为它们生成英文占位页。
+- 译文记录来源文档 ID 与来源 `revised_date`。来源缺少该字段时，先补齐再登记译文。来源日期更新后，
+  译文页显示“译文可能落后”的提示，直到复核。
+- 首页两种语言在同一个 PR 中修改。审阅者确认两边含义一致。
+- 全站只有一个 404 页面，放在根目录，同时写中英文，并分别链接到两个首页。
+- 正式文档的路径为 `/zh/docs/{id}/`，Rustdoc 位于 `/api/`。部署子路径由适配器统一加上。
+
+### 6.3 渲染与链接
+
+适配器使用目录中的锚点映射，不自行计算标题锚点。Starlight 会为重复标题自动编号，两者不一致
+时以目录为准，构建失败并列出差异。
+
+链接分为三类：指向已发布页面的转为站内链接；指向未发布文档或源码的转为固定提交的 GitHub
+链接；外部链接保持不变。解析不到目标时构建失败。
+
+正式文档中的脚本不执行。提示块、表格、代码、Mermaid 与图片由站点渲染；遇到不支持的写法时
+构建失败，不静默丢弃。
+
+### 6.4 API 文档
+
+`/api/` 由 Rustdoc 生成。包、目标平台与 feature 逐项取自 #1327、#1329 接受后的长期文档，不使用
+`--workspace` 或 `--all-features` 代替。每次从空目录生成，并核对最终的包页面集合与该清单一致。
+
+首次 Alpha 前如需发布 API 文档，页面须标明它来自源码提交，不是 Alpha 的支持承诺。
+
+### 6.5 搜索
+
+站点页面使用 Pagefind，按语言分别建立索引，中文支持分词。API 使用 Rustdoc 自带的搜索。
+两处搜索不合并，页面注明各自范围。
+
+## 7. 依赖与安全
+
+### 7.1 依赖
+
+许可证、安装、锁定与漏洞规则以[依赖安全基线][dependency-security]第 9 节为准，CodeQL 的语言与运行
+时机以[安全扫描基线][security-scanning]第 2.1 节为准。
+
+构建链目前有两类弱 copyleft 包：Vite 使用的 `lightningcss`（MPL-2.0），以及 Astro 可选的图片处理库
+`sharp` 所带的 `libvips`（LGPL-3.0-or-later）。站点关闭 Astro 的图片处理，`sharp` 随锁文件安装，但不
+使用。两者都不进入网页。
+
+站点关闭 Astro 的使用统计上报。
+
+### 7.2 网页自身
+
+页面不加载第三方脚本、字体或统计代码，不设置 Cookie，也没有登录与表单。
+
+GitHub Pages 不能设置响应头，内容安全策略写在每个页面 `<head>` 开头的 `<meta>` 中，位于所有脚本
+之前。脚本只允许同源文件，另为 WebAssembly 放行 `wasm-unsafe-eval`。Starlight 页面带有内联脚本，
+由构建后的步骤计算它们的 SHA-256 并逐条放行，不对脚本使用 `unsafe-inline`。Astro 自带的策略功能
+没有覆盖 Starlight 的全部内联脚本，因此不采用。
+
+`<meta>` 不支持 `frame-ancestors`，无法阻止其他网站嵌入页面。站点没有登录和敏感操作，接受这一限制。
+
+GitHub Pages 让所有文件缓存 10 分钟，不能修改。资源文件名带内容哈希，避免新旧版本混用。发布后
+10 分钟内，访客可能拿着旧页面请求已经删除的演示文件，此时按第 5.3 节显示静态图。
+
+## 8. 检查接线
+
+### 8.1 任务
+
+| 任务              | 内容                                                                                                  | 何时执行                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `Web demo checks` | 编译 `wasm32-unknown-unknown`、对比 5 个种子的哈希、核对体积                                          | 受影响包包含 `laneflow-web-demo`，或检查自身变化  |
+| `Site checks`     | 安装依赖、类型检查、构建、核对许可证、检查站内链接与锚点、核对整站大小、确认 404 页面与每页的安全策略 | 下表中的站点输入变化，或 `Web demo checks` 会执行 |
+
+两项任务不新增 required check 名称。它们与 `Format derived check` 一样是独立 job，结果由必查的
+`Rust checks` 核对：应执行而未成功时 `Rust checks` 失败，不适用时以显式 skip 成功并记录原因。
+
+### 8.2 影响输入
+
+演示 crate 是工作区成员，[影响计划][ci-plan]沿 Cargo 依赖图自动得出它的受影响情况。站点的
+输入在同一份注册表中登记：
+
+- 第一批：`site/**`、`assets/brand/**`、`laneflow-web-demo` 的受影响结果、`rust-toolchain.toml`
+  与站点工作流；
+- 第二批：再加 `docs/**`、`xtask` 的导出代码、`crates/**/examples/`、`examples/**` 与公开 crate。
+
+只修改 `site/**` 时执行 `Site checks`，对 Rust 测试登记为不适用，理由是没有 Rust 代码读取
+该目录。未登记的路径仍按未知处理，扩大到全量。计划计算失败时两项任务都执行。
+
+PR 与 `merge_group` 使用同一入口，各自按自己的快照判定。检查不使用部署凭据，也不访问外部网址。
+
+## 9. 发布
+
+### 9.1 渠道
+
+| 渠道    | 来源                             | 触发                   | 查看方式                           |
+| ------- | -------------------------------- | ---------------------- | ---------------------------------- |
+| PR 产物 | PR 的合并快照                    | `Site checks` 通过后   | 下载 Actions 产物，在本地打开      |
+| 生产    | 维护者指定、已合入 `main` 的提交 | 手动触发，并经环境审批 | `https://laneflow.illusiontech.cn` |
+
+- GitHub Pages 每个仓库只有一个站点，不提供在线的 PR 预览或开发预览。PR 产物保留 7 天，须经本地
+  静态服务器打开，`site/` 提供对应命令。
+- 普通 `main` 更新不改变生产站。
+- 首次 Alpha 前，生产站的文档来自指定的源码提交，标明“尚未发布，仅支持从源码接入”。
+- 首次 Alpha 后，生产站记录两个身份：首页的源码提交，以及文档与 `/api/` 的发布版本。更新首页
+  时文档身份不变；更换文档版本须由发布流程显式指定。两者都显示在页脚。
+- 发布串行执行，较早的运行不得覆盖较新的发布。
+
+### 9.2 构建与发布分离
+
+发布工作流只能从 `main` 手动触发，并先确认指定的提交已合入 `main`。
+
+- 构建 job 只有读取仓库内容的权限，产出静态目录并上传为 Pages 产物。
+- 发布 job 只有 `pages: write` 与 `id-token: write` 权限。它把同一次运行的产物交给 GitHub Pages，
+  不检出代码，不安装依赖，不重新构建。
+- 发布 job 使用 `github-pages` 环境：只允许 `main`，并须经维护者审批。审批前可以下载产物检查。
+
+发布使用 GitHub 为每次运行签发的临时凭据，仓库不保存任何部署令牌。PR 与 `merge_group` 的检查没有
+上述两项权限。不使用 `pull_request_target`。
+
+### 9.3 平台比较
+
+| 项目                   | GitHub Pages            | Cloudflare Pages             | Cloudflare Workers         |
+| ---------------------- | ----------------------- | ---------------------------- | -------------------------- |
+| 账号与令牌             | 沿用 GitHub，不保存令牌 | 另管一个账号与部署令牌       | 另管一个账号与部署令牌     |
+| 使用现有域名的子域名   | 一条 CNAME              | 一条 CNAME                   | 整个域名须迁入 Cloudflare  |
+| 在线 PR 预览           | 不提供                  | 支持                         | 支持                       |
+| 自定义响应头           | 不支持                  | 支持                         | 支持                       |
+| 站点大小               | 整站不超过 1 GB         | 20,000 个文件，单个 25 MiB   | 20,000 个文件，单个 25 MiB |
+| 流量                   | 每月 100 GB 软限制      | 静态请求免费                 | 静态请求免费               |
+| 按范围请求返回部分内容 | 支持                    | 不支持，返回完整文件         | 不支持，返回完整文件       |
+| 官方方向               | 不适用                  | 继续可用，新功能投向 Workers | 建议新项目使用             |
+
+首版是一个静态首页，不必增加平台账号和令牌，因此选 GitHub Pages。放弃的是在线预览与响应头。
+`illusiontech.cn` 由华为云解析，还承载邮箱与官网，不为网站迁移整个域名。
+
+GitHub Pages 能按范围返回内容，第二批画廊的录屏可以在 Safari 中按需播放，上线前仍须实测。
+
+按演示约 0.83 MB 粗算，每月 100 GB 可供约十万次首次访问。
+
+### 9.4 域名、回退与更换
+
+启用域名按以下顺序进行，避免子域名被他人占用：
+
+1. 在 GitHub 组织中验证 `illusiontech.cn`，验证结果同时覆盖它的直接子域名；
+2. 在仓库的 Pages 设置中填写 `laneflow.illusiontech.cn`；
+3. 在华为云添加 CNAME，指向 `illusion-tech.github.io`；
+4. 证书签发后启用强制 HTTPS。
+
+不使用通配解析。停用网站时先删除 CNAME，再移除 Pages 设置。
+
+回退时重新运行较早一次发布的发布 job。GitHub 只允许在首次运行后 30 天内重新运行，产物保留期
+相应设为 30 天；超过 30 天时指定旧提交重新构建。[#1580][issue-1580] 须实测这两条路径。
+
+产物是纯静态目录，不含平台专用内容，更换平台只需改发布 job 与一条解析记录。出现以下情况时
+重新评估平台：
+
+- 审阅经常需要在线预览；
+- 月流量持续接近 100 GB；
+- 演示需要多线程，或安全要求必须使用响应头；
+- 从中国大陆实测无法稳定访问，而主要访客在大陆。
+
+## 10. 任务分工
+
+| 任务  | 交付                                                               | 开始条件                   |
+| ----- | ------------------------------------------------------------------ | -------------------------- |
+| #1873 | 演示 crate、`Web demo checks`                                      | 本设计接受                 |
+| #1575 | 第一批：双语首页接入演示；第二批：上手、架构、能力与限制、示例画廊 | 第一批需要 #1873 的接口    |
+| #1579 | 文档目录适配、译文关联、锚点与链接校验                             | 本设计接受，可与第一批并行 |
+| #1580 | 第一批：`Site checks`、发布与回退；第二批：Rustdoc 与 `/api/`      | 第二批需要 #1579 与 #1329  |
+| #1581 | 前半段：首页上线验收；后半段：首次 Alpha 切换                      | 后半段需要实际发布的包     |
+
+首页上线不依赖 #1327、#1329 与 #1331，它只介绍现有的[源码接入方式][source-integration]。网站不是
+crates 发布的前置条件。
+
+域名验证、DNS、Pages 设置与 `github-pages` 环境由维护者在 #1580 与 #1581 中配置。
+
+## 11. 可行性依据
+
+2026-12-25 在仓库外完成了一次搭建，使用 Astro 7.5.3、Starlight 0.43.4 与 `wasm-bindgen` 0.2.131，
+演示基于 `main@1a467575`，走廊场景 100 辆车。
+
+| 检查               | 结果                                                                                                      |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| 双语站点构建       | Node 22、24、26 均通过，8 个页面约 2 秒，未执行任何依赖安装脚本                                           |
+| 首页装载演示       | 中英文首页在 Chromium 中都能实例化演示，没有页面错误                                                      |
+| 中文搜索           | “信号灯”“固定步推进”“车道图”都能找到对应中文页                                                            |
+| 子路径构建         | 以 `/laneflow/` 构建成功，链接带有该前缀                                                                  |
+| 内容安全策略       | 策略写在 `<meta>` 中，每页最多放行 9 段内联脚本；首页演示、文档页与中文搜索都没有报错，未放行的脚本被拦截 |
+| 404                | 用本地服务器模拟全站共用根目录 404 页面，中文未知路径得到英文页面，因此第 6.2 节要求双语                  |
+| GitHub Pages 传输  | 在一个公开的 GitHub Pages 站点上实测：`.wasm` 类型正确，用 gzip 压缩，支持按范围请求，缓存 10 分钟        |
+| 哈希一致           | 种子 0 到 4 各 6000 拍，速度优先与体积优先两种产物在 Chromium 中都与 x86-64 Linux 原生程序相同            |
+| 演示体积，速度优先 | 原始 3,056,488 字节，gzip 9 级 986,360 字节，Brotli 11 级 714,399 字节                                    |
+| 演示体积，体积优先 | 原始 2,625,874 字节，gzip 9 级 831,515 字节，Brotli 11 级 614,925 字节                                    |
+| npm 许可证         | 直接用于网页的框架为 MIT；构建链含 MPL-2.0 与 LGPL-3.0-or-later                                           |
+| npm 漏洞告警       | 7 条，其中 2 条 `high`，都来自处理 SVG 的 `svgo`；当前没有可用的兼容升级                                  |
+
+速度优先的产物距离体积上限只有约 1%，[#1873][issue-1873] 应默认按体积优先编译。两种产物每拍都在
+0.2 毫秒以内，这是云端机器上的探索观察，不是性能结论。
+
+尚未验证：Firefox、Safari、真实手机与 ARM 处理器，实际部署到 GitHub Pages，Rustdoc 合并后的整站
+大小，`catalog.json` 的完整适配，以及从中国大陆访问的可用性与速度。
+
+平台事实的来源：[GitHub Pages 限额][github-pages-limits]、[自定义工作流][github-pages-workflows]、
+[自定义域名][github-pages-domain]、[域名验证][github-pages-verify]、[重新运行工作流][github-rerun]、
+[`frame-ancestors`][mdn-frame-ancestors]、[Cloudflare Pages 限额][pages-limits]、
+[Pages 响应行为][pages-serving]、[Pages 自定义域名][pages-custom-domains]、
+[Workers 自定义域名][workers-custom-domains]、[Workers 最佳实践][workers-best-practices]、
+[Workers 静态资源计费][workers-assets-billing]、[Pages 迁移对照][pages-migration]与
+[Pagefind 多语言搜索][pagefind-multilingual]，均于 2026-12-25 查阅。
+
+[issue-1327]: https://github.com/illusion-tech/laneflow/issues/1327
+[issue-1329]: https://github.com/illusion-tech/laneflow/issues/1329
+[issue-1574]: https://github.com/illusion-tech/laneflow/issues/1574
+[issue-1575]: https://github.com/illusion-tech/laneflow/issues/1575
+[issue-1579]: https://github.com/illusion-tech/laneflow/issues/1579
+[issue-1580]: https://github.com/illusion-tech/laneflow/issues/1580
+[issue-1581]: https://github.com/illusion-tech/laneflow/issues/1581
+[issue-1582]: https://github.com/illusion-tech/laneflow/issues/1582
+[issue-1873]: https://github.com/illusion-tech/laneflow/issues/1873
+[adr-0003]: ../adr/0003-runtime-tick-and-determinism.md
+[adr-0028]: ../adr/0028-integer-millimeter-traffic-geometry.md
+[capabilities]: ../reference/capabilities.md
+[ci-plan]: ci-affected-verification-plan.md
+[code-language-policy]: ../governance/code-language-policy.md
+[dependency-security]: ../governance/dependency-security.md
+[security-scanning]: ../governance/security-scanning.md
+[source-integration]: ../guides/source-integration.md
+[workers-best-practices]: https://developers.cloudflare.com/workers/best-practices/workers-best-practices/
+[workers-assets-billing]: https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/
+[pages-migration]: https://developers.cloudflare.com/workers/static-assets/migration-guides/migrate-from-pages/
+[pages-limits]: https://developers.cloudflare.com/pages/platform/limits/
+[pages-serving]: https://developers.cloudflare.com/pages/configuration/serving-pages/
+[workers-custom-domains]: https://developers.cloudflare.com/workers/configuration/routing/custom-domains/
+[pages-custom-domains]: https://developers.cloudflare.com/pages/configuration/custom-domains/
+[github-pages-limits]: https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits
+[pagefind-multilingual]: https://pagefind.app/docs/multilingual
+[github-pages-workflows]: https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages
+[github-pages-domain]: https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site
+[github-pages-verify]: https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages
+[github-rerun]: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+[mdn-frame-ancestors]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors
