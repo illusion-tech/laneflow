@@ -27,6 +27,8 @@ const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
 const PLAY: &str = "[data-part=\"play\"]";
 const PROGRESS: &str = "[data-part=\"progress\"]";
+/// WebDriver 中的回车键。
+const ENTER: &str = "\u{e007}";
 /// 超过页面高度的滚动距离：正数到底部，演示移出屏幕；负数回到顶部。
 const WHOLE_PAGE: i32 = 20_000;
 /// 默认窗口的高度随 Chrome 版本与平台变化。图表须完整显示，核对才会一直运行。
@@ -177,7 +179,7 @@ fn check_navigation(browser: &Browser<'_>, port: u16) -> Result<(), String> {
 fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
     browser.scroll(-WHOLE_PAGE)?;
     let play = browser.find(PLAY)?;
-    browser.click(&play)?;
+    browser.press(&play)?;
     let paused = browser.step()?;
     browser.minimise()?;
     thread::sleep(HIDDEN);
@@ -193,28 +195,28 @@ fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
     let mut visible = Duration::ZERO;
     for _ in 0..HIDDEN_ROUNDS {
         let start = Instant::now();
-        browser.click(&play)?;
+        browser.press(&play)?;
         browser.minimise()?;
         visible += start.elapsed();
         thread::sleep(HIDDEN);
         let start = Instant::now();
         browser.restore()?;
         thread::sleep(RESUMED);
-        browser.click(&play)?;
+        browser.press(&play)?;
         visible += start.elapsed();
     }
     let hidden = browser.step()?;
     check_advance("隐藏标签页后恢复", hidden - step, visible.as_millis())?;
 
     let start = Instant::now();
-    browser.click(&play)?;
+    browser.press(&play)?;
     browser.scroll(WHOLE_PAGE)?;
     let mut visible = start.elapsed();
     thread::sleep(OFFSCREEN);
     let start = Instant::now();
     browser.scroll(-WHOLE_PAGE)?;
     thread::sleep(RESUMED);
-    browser.click(&play)?;
+    browser.press(&play)?;
     visible += start.elapsed();
     check_advance(
         "移出屏幕后移回",
@@ -304,6 +306,17 @@ impl Browser<'_> {
     fn click(&self, element: &str) -> Result<(), String> {
         self.command("POST", &format!("{element}/click"), &json!({}))
             .map(|_| ())
+    }
+
+    /// 用键盘按下按钮。滚动命令返回时页面可能还没有移动，而鼠标点击先算出位置再按下，会按到移过来的
+    /// 其他元素，例如页眉的链接。
+    fn press(&self, button: &str) -> Result<(), String> {
+        self.command(
+            "POST",
+            &format!("{button}/value"),
+            &json!({ "text": ENTER }),
+        )
+        .map(|_| ())
     }
 
     fn scroll(&self, distance: i32) -> Result<(), String> {
