@@ -25,6 +25,7 @@ members = [
     "tools/laneflow-traffic-verification",
     "tools/laneflow-urban-generator",
     "tools/laneflow-urban-harness",
+    "tools/laneflow-web-demo",
     "xtask",
 ]
 # cargo-fuzz 标准布局：独立 package + 独立 lockfile，需要 nightly 与 libFuzzer
@@ -73,6 +74,17 @@ opt-level = 0
 opt-level = 0
 [profile.debugging.package.digest]
 opt-level = 0
+
+# 首页演示的浏览器构建（docs/design/website.md §5.5）：以下载体积为先。opt-level = 3 时
+# 压缩后只比 1,000,000 字节的上限小约 1%，"s" 小约 18%。
+[profile.web-demo]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# 只去掉调试信息：wasm-bindgen 要读模块的 target_features 段，其余段由它在输出时去掉。
+strip = "debuginfo"
 
 # 测试 fixture 全管线（Road Editing 来源写入 → 可移植发射 → 后发射检查 → 建网）
 # 是测试套件主成本：debug 档单次近 50 s，其中发射与后发射检查约七成半、

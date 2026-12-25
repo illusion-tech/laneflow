@@ -8,8 +8,8 @@ decision_date = "2026-12-25"
 summary = "规定对外网站的技术栈、浏览器演示、语言边界、内容来源、检查接线与托管。"
 scope = "site/ 站点源码、首页浏览器演示、站点构建产物与发布渠道；不改变 Runtime、Compiler 或 Adapter 的产品合同。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1574"]
-related = ["reference-document-metadata", "governance-code-language-policy", "governance-dependency-security", "governance-security-scanning", "design-ci-affected-verification-plan", "adr-0002", "adr-0003", "adr-0028"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1873"]
+related = ["reference-document-metadata", "governance-code-language-policy", "governance-dependency-security", "governance-security-scanning", "design-ci-affected-verification-plan", "adr-0002", "adr-0003", "adr-0028", "adr-0033"]
 +++
 
 # 对外网站
@@ -102,15 +102,18 @@ Node 不是 Cargo 构建、测试或运行的前置条件。没有安装 Node �
 
 ### 5.2 接口
 
-接口由 `wasm-bindgen` 生成，crate 遵守工作区的 `unsafe_code = "forbid"`。具体签名由
-[#1873][issue-1873] 确定，须满足：
+接口由 `wasm-bindgen` 生成，crate 遵守工作区的 `unsafe_code = "forbid"`。方法与用法见
+[crate 说明][web-demo-readme]，接口须满足：
 
 - 创建时接收车辆数与种子。车辆数超出场景允许范围时返回错误，不静默截断。
 - 推进以整拍为单位，步长由 crate 固定并可读取。crate 不读取时钟或随机源。
-- 输出为数值数组的副本：车辆编号、位置、朝向、速度与灯色，另有静态车道折线。页面不持有
-  指向模块内存的视图。
-- 哈希覆盖每一拍的全部输出，按固定字节顺序计算，以 16 位十六进制文本返回。
-- 失败以错误返回。页面不在失败后自动重建循环。
+- 输出为数值数组的副本：车辆编号、位置、朝向、速度与灯色，另有静态车道折线与停止线。页面不
+  持有指向模块内存的视图。
+- 车辆驶出后补充的新车使用新编号，页面据此不在两辆车之间插值。
+- 哈希覆盖场景几何与每一拍的全部输出，按固定字节顺序计算，以 64 位十六进制文本返回。页面可以
+  只显示开头一段，比较时用全文。
+- 参数不是整数或超出范围时返回错误，不沿用 JavaScript 传给整数参数时的截断。
+- 失败以错误返回。推进失败的实例不再推进，页面不在失败后自动重建循环。
 
 浏览器只使用一个执行线程，因此不需要共享内存，也不需要跨源隔离响应头。GitHub Pages 不能设置这类
 响应头，改用多线程须先更换托管平台。
@@ -129,6 +132,10 @@ Node 不是 Cargo 构建、测试或运行的前置条件。没有安装 Node �
 首页提供“核对”操作：在浏览器中重新推进 6000 拍，与原生程序的结果比较。原生结果由同一提交
 在构建时生成，不手工填写。
 
+这个哈希是 [ADR 0033][adr-0033] 的内部完整性摘要：只由演示 crate 产生和重算，使用带域分隔前缀与
+版本的 BLAKE3-256。它随每次构建重新生成，只在同一提交的两种产物之间比较，不作为跨版本的基线，
+也不是制品身份。
+
 页面只能说明“这个场景在这个浏览器里得到了与原生程序相同的结果”。[ADR 0003][adr-0003] 与
 [ADR 0028][adr-0028] 不承诺跨处理器、跨机器的位级一致，首页不得把核对结果写成平台承诺。
 核对不一致时如实显示不一致，并给出种子与两个哈希。
@@ -136,7 +143,8 @@ Node 不是 Cargo 构建、测试或运行的前置条件。没有安装 Node �
 ### 5.5 体积预算
 
 `.wasm` 与生成的接口文件合计，按 gzip 9 级压缩后不超过 1,000,000 字节，超出时检查失败。
-选用 gzip 是因为 GitHub Pages 用它传输 `.wasm`，实测的传输体积比 9 级大不到 1%。
+选用 gzip 是因为 GitHub Pages 用它传输 `.wasm`，实测的传输体积比 9 级大不到 1%。演示按体积
+优先编译，配置在根 `Cargo.toml` 的 `web-demo` profile 中。
 
 首页静态图每张不超过 300 KB。第二批画廊的录屏每段不超过 4 MB，点击后才下载。
 
@@ -429,7 +437,7 @@ crates 发布的前置条件。
 | npm 许可证         | 直接用于网页的框架为 MIT；构建链含 MPL-2.0 与 LGPL-3.0-or-later                                           |
 | npm 漏洞告警       | 7 条，其中 2 条 `high`，都来自处理 SVG 的 `svgo`；当前没有可用的兼容升级                                  |
 
-速度优先的产物距离体积上限只有约 1%，[#1873][issue-1873] 应默认按体积优先编译。两种产物每拍都在
+速度优先的产物距离体积上限只有约 1%，因此演示按体积优先编译。两种产物每拍都在
 0.2 毫秒以内，这是云端机器上的探索观察，不是性能结论。
 
 尚未验证：Firefox、Safari、真实手机与 ARM 处理器，实际部署到 GitHub Pages，Rustdoc 合并后的整站
@@ -454,12 +462,14 @@ crates 发布的前置条件。
 [issue-1873]: https://github.com/illusion-tech/laneflow/issues/1873
 [adr-0003]: ../adr/0003-runtime-tick-and-determinism.md
 [adr-0028]: ../adr/0028-integer-millimeter-traffic-geometry.md
+[adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [capabilities]: ../reference/capabilities.md
 [ci-plan]: ci-affected-verification-plan.md
 [code-language-policy]: ../governance/code-language-policy.md
 [dependency-security]: ../governance/dependency-security.md
 [security-scanning]: ../governance/security-scanning.md
 [source-integration]: ../guides/source-integration.md
+[web-demo-readme]: ../../tools/laneflow-web-demo/README.md
 [workers-best-practices]: https://developers.cloudflare.com/workers/best-practices/workers-best-practices/
 [workers-assets-billing]: https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/
 [pages-migration]: https://developers.cloudflare.com/workers/static-assets/migration-guides/migrate-from-pages/

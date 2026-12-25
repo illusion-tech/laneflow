@@ -46,6 +46,7 @@ pub(super) static GROUPS: &[Group] = &[
             "laneflow-host-observe",
             "laneflow-os-probe",
             "laneflow-traffic-verification",
+            "laneflow-web-demo",
             "xtask",
         ],
     },
