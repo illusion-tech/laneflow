@@ -63,6 +63,7 @@ export interface HomeCopy {
     readonly frame: string;
     readonly stepComment: string;
     readonly poseComment: string;
+    readonly frameNote: string;
     readonly more: Link;
   };
   readonly status: {
@@ -157,6 +158,8 @@ const en: HomeCopy = {
     frame: 'One frame, in Rust',
     stepComment: '// Advance the traffic by 16 ms',
     poseComment: '// Place each car at its new pose',
+    frameNote:
+      'Each car has a handle that stays the same from step to step. Use it to find your entity. A car that has finished its route or is parked in a garage has no pose, but it has not been removed.',
     more: { text: 'Architecture (Chinese only)', href: source('architecture') },
   },
   status: {
@@ -264,6 +267,8 @@ const zh: HomeCopy = {
     frame: '一帧的 Rust 代码',
     stepComment: '// 让交通往前走 16 毫秒',
     poseComment: '// 取出每辆车的位姿，摆进场景',
+    frameNote:
+      '每辆车的句柄始终不变，用它来找对应的实体。走完路线或停进车库的车没有位姿，但并没有被移除。',
     more: { text: '架构说明', href: source('architecture') },
   },
   status: {
