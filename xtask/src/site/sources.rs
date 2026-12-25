@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::license;
+use super::{identity, license};
 
 /// 静态目录中的文件到它用到的源文件，路径都用 `/` 分隔。
 pub(super) type Provenance = BTreeMap<String, Vec<String>>;
@@ -18,8 +18,8 @@ const NODE_MODULES: &str = "node_modules/";
 /// 仓库自有的素材与源码，以及页面显示的工具链版本。`site/public/` 不在其中：放在那里的文件不经过
 /// 打包，来源无从核对。
 const OWN_SOURCES: [&str; 3] = ["site/src/", "assets/brand/", "rust-toolchain.toml"];
-/// `build-web-demo` 的输出。它含有的 Rust crate 由依赖图确定，见 `notices`。
-const DEMO_SOURCES: &str = "target/site/demo/";
+/// 构建前由 xtask 写出的内容：演示与站点身份。演示含有的 Rust crate 由依赖图确定，见 `notices`。
+const GENERATED_SOURCES: [&str; 2] = ["target/site/demo/", identity::SOURCE];
 
 /// `xtask/data/site.toml`：无法从构建得出、须由人登记的内容。
 #[derive(Deserialize)]
@@ -193,7 +193,11 @@ pub(super) fn check(
             problems.push(format!("`{file}` 没有登记来源"));
         }
         for source in sources {
-            if is_own(source) || source.starts_with(DEMO_SOURCES) {
+            if is_own(source)
+                || GENERATED_SOURCES
+                    .iter()
+                    .any(|prefix| source.starts_with(prefix))
+            {
                 continue;
             }
             let owner = match source.strip_prefix("external:") {

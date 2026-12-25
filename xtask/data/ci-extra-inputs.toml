@@ -232,6 +232,10 @@ path = "crates/laneflow-motion-kernel/Cargo.toml"
 consumers = ["xtask"]
 
 [[embed]]
+path = "deny.toml"
+consumers = ["xtask"]
+
+[[embed]]
 path = "examples/config/cn-urban.toml"
 consumers = ["laneflow-urban-generator", "laneflow-urban-harness"]
 

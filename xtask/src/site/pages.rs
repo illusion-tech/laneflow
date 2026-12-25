@@ -7,8 +7,10 @@ use std::path::Path;
 use html5gum::emitters::default::DefaultEmitter;
 use html5gum::{StartTag, Token, Tokenizer};
 
+use super::identity::Identity;
+
 /// 站点地址。每个页面的规范地址须以它开头，因此与 `site/astro.config.ts` 不一致时检查失败。
-const ORIGIN: &str = "https://laneflow.illusiontech.cn";
+pub(super) const ORIGIN: &str = "https://laneflow.illusiontech.cn";
 const REPOSITORY: &str = "https://github.com/illusion-tech/laneflow/";
 const NOT_FOUND: &str = "404.html";
 /// 404 页面须能回到的两个首页。
@@ -33,7 +35,9 @@ pub(super) fn check(
     pages: &BTreeMap<String, String>,
     files: &BTreeSet<String>,
     root: &Path,
+    identity: &Identity,
 ) -> Vec<String> {
+    let source = format!("{REPOSITORY}commit/{}", identity.home.commit);
     let parsed: BTreeMap<_, _> = pages
         .iter()
         .map(|(file, html)| (file.as_str(), parse(html)))
@@ -51,6 +55,9 @@ pub(super) fn check(
             let expected = format!("{ORIGIN}/{}", file.trim_end_matches("index.html"));
             if page.canonical.as_ref() != Some(&expected) {
                 found.push(format!("规范地址应为 `{expected}`"));
+            }
+            if !page.links.contains(&("a".to_owned(), source.clone())) {
+                found.push(format!("页脚没有链接到源码提交 `{source}`"));
             }
         }
         for (tag, url) in &page.links {
@@ -235,7 +242,9 @@ fn check_policy(policy: &str, problems: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::site::identity::Home;
 
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
     const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
                           img-src 'self'; base-uri 'none'; form-action 'none'";
 
@@ -245,8 +254,18 @@ mod tests {
              <meta http-equiv=\"content-security-policy\" content=\"{policy}\">\
              <link rel=\"canonical\" href=\"{ORIGIN}{path}\">\
              <script type=\"module\" src=\"/a.js\"></script>\
-             </head><body id=\"top\">{body}</body></html>"
+             </head><body id=\"top\">{body}\
+             <footer><a href=\"{REPOSITORY}commit/{COMMIT}\">Built from</a></footer></body></html>"
         )
+    }
+
+    fn identity() -> Identity {
+        Identity {
+            home: Home {
+                commit: COMMIT.to_owned(),
+            },
+            docs: None,
+        }
     }
 
     fn not_found(body: &str) -> String {
@@ -271,7 +290,7 @@ mod tests {
         let mut files: BTreeSet<_> = pages.keys().cloned().collect();
         files.extend(["a.js", "b.webp"].map(str::to_owned));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        check(&pages, &files, root)
+        check(&pages, &files, root, &identity())
     }
 
     #[test]
@@ -353,6 +372,14 @@ mod tests {
     }
 
     #[test]
+    fn every_page_shows_the_commit_it_was_built_from() {
+        for footer in ["", "Built from"] {
+            let html = page("/", POLICY, "").replace(COMMIT, footer);
+            assert_eq!(problems(html).len(), 1, "{footer}");
+        }
+    }
+
+    #[test]
     fn the_not_found_page_leads_to_both_languages() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let only = |html: Option<String>| {
@@ -361,7 +388,7 @@ mod tests {
                 .map(|html| (NOT_FOUND.to_owned(), html))
                 .collect();
             let files = ["index.html", "zh/index.html"].map(str::to_owned).into();
-            check(&pages, &files, root).len()
+            check(&pages, &files, root, &identity()).len()
         };
         assert_eq!(only(None), 1);
         assert_eq!(only(Some(not_found("<a href=\"/\">Home</a>"))), 1);

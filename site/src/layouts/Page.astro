@@ -1,6 +1,7 @@
 ---
 import type { ImageMetadata } from 'astro';
-import type { Language } from '../links';
+import identity from '../../../target/site/identity.json';
+import { repository, type Language } from '../links';
 import Base from './Base.astro';
 import Brand from './Brand.astro';
 import { frame } from './frame';
@@ -16,6 +17,7 @@ interface Props {
 
 const { language, title, description, path, image } = Astro.props;
 const text = frame[language];
+const { commit } = identity.home;
 const paths = { en: path, zh: `/zh${path}` };
 const other =
   language === 'en'
@@ -56,6 +58,7 @@ const other =
     <div class="wrap">
       <span>{text.license}</span>
       {text.links.map((link) => <a href={link.href}>{link.text}</a>)}
+      <a href={`${repository}/commit/${commit}`}>{text.built(commit.slice(0, 7))}</a>
     </div>
   </footer>
 </Base>
