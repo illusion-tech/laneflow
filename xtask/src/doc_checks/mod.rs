@@ -46,6 +46,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         catalog.indexes(&root, false)?;
         let terms = terminology::TermCatalog::load(&root, &catalog)?;
         terms.pages(&root, &catalog, false)?;
+        crate::site::check_documents(&root)?;
         println!("{}", report.summary());
         println!("formal-documents={}", catalog.pages.len());
         Ok(())
