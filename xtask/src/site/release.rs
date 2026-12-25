@@ -5,6 +5,9 @@
 //! `begin` 在审批后重新读取记录，与基线相符才写入“部署中”；`finish` 写入结果。
 //!
 //! `begin` 到 `finish` 由工作流的并发组串行执行，中间没有其他发布。
+//!
+//! 重新运行会沿用发起时的核对规则与以前的审批，因此只有第一次运行能够发布；例外是只重新运行 `finish`，
+//! 它不改变线上内容。
 
 use std::path::Path;
 use std::process::Command;
@@ -23,11 +26,11 @@ const ENVIRONMENT: &str = "site-release";
 const PAGE: usize = 100;
 /// 记录的格式版本。
 const SCHEMA: u32 = 1;
-/// 制品与来源记录的名称，后面接构建它的运行次数：重新运行后，同一次运行里会有多份。
-const ARTIFACTS: [&str; 2] = ["github-pages-", "site-provenance-"];
+/// 制品与来源记录的名称。
+const ARTIFACTS: [&str; 2] = ["github-pages", "site-provenance"];
 const USAGE: &str = "用法（由发布工作流调用）：\n\
     release-site plan --commit <提交> --rollback-to <记录编号> --reason <原因> --rebuild <true|false>\n\
-    release-site begin --request <JSON> --digest <制品摘要> --build-attempt <运行次数> --approval-attempt <运行次数>\n\
+    release-site begin --request <JSON> --digest <制品摘要>\n\
     release-site finish --record <部署 ID> --deploy-attempt <运行次数> --checked <步骤结果> --deployed <步骤结果>";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,8 +58,8 @@ struct Released {
     digest: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// 工作流的运行 ID，以及这是它的第几次运行。
+#[derive(Clone, Copy)]
 struct Run {
     id: u64,
     attempt: u64,
@@ -71,9 +74,8 @@ struct Record {
     request: Request,
     /// 完整静态目录的 SHA-256。
     digest: String,
-    run: Run,
-    /// 制品由第几次运行构建。只重新运行审批与发布时，它早于 `run.attempt`。
-    build_attempt: u64,
+    /// 工作流的运行 ID。
+    run: u64,
     requested_by: String,
     approved_by: String,
 }
@@ -178,10 +180,10 @@ impl Ledger<'_> {
         Ok(None)
     }
 
-    fn mark(&self, deployment: u64, state: &str, run: Run) -> Result<(), String> {
+    fn mark(&self, deployment: u64, state: &str, run: u64) -> Result<(), String> {
         let status = json!({
             "state": state,
-            "log_url": format!("{}/actions/runs/{}/attempts/{}", self.url(), run.id, run.attempt),
+            "log_url": format!("{}/actions/runs/{run}", self.url()),
             "environment_url": ORIGIN,
             // 默认会给以前的记录都加上 `inactive`，部署页面就看不出它们当时的结果。
             "auto_inactive": false,
@@ -229,7 +231,7 @@ struct Inputs {
 #[derive(Debug)]
 struct Plan {
     request: Request,
-    prebuilt: Option<(String, Run)>,
+    prebuilt: Option<(String, u64)>,
 }
 
 /// `head` 是 `main` 的当前提交，`contains` 判断后一个提交的历史是否包含前一个。
@@ -273,12 +275,8 @@ fn plan(
                 return Err(format!("发布记录 #{target} 没有成功，不能作为回退目标"));
             }
             let record = &entry.record;
-            let build = Run {
-                id: record.run.id,
-                attempt: record.build_attempt,
-            };
-            let prebuilt = (!inputs.rebuild && retained(ledger, build)?)
-                .then(|| (record.digest.clone(), build));
+            let prebuilt = (!inputs.rebuild && retained(ledger, record.run)?)
+                .then(|| (record.digest.clone(), record.run));
             let action = Action::Rollback { target, reason };
             (action, record.request.identity.clone(), prebuilt)
         }
@@ -303,7 +301,7 @@ fn plan(
 }
 
 /// 原运行的制品与来源记录都还在保留期内。
-fn retained(ledger: &Ledger<'_>, run: Run) -> Result<bool, String> {
+fn retained(ledger: &Ledger<'_>, run: u64) -> Result<bool, String> {
     #[derive(Deserialize)]
     struct Artifact {
         name: String,
@@ -313,45 +311,28 @@ fn retained(ledger: &Ledger<'_>, run: Run) -> Result<bool, String> {
     struct Artifacts {
         artifacts: Vec<Artifact>,
     }
-    let path = format!("actions/runs/{}/artifacts?per_page={PAGE}", run.id);
+    let path = format!("actions/runs/{run}/artifacts?per_page={PAGE}");
     let found: Artifacts = ledger.github().json(&path, "旧制品的清单")?;
-    Ok(ARTIFACTS.iter().all(|prefix| {
-        let name = format!("{prefix}{}", run.attempt);
+    Ok(ARTIFACTS.iter().all(|name| {
         found
             .artifacts
             .iter()
-            .any(|artifact| artifact.name == name && !artifact.expired)
+            .any(|artifact| artifact.name == *name && !artifact.expired)
     }))
 }
 
-/// 构建与审批两个 job 交给发布的内容。
-struct Approved {
-    request: Request,
-    digest: String,
-    build_attempt: u64,
-    approval_attempt: u64,
-}
-
-/// 写入“部署中”的记录，返回部署 ID 与记录。
+/// 写入“部署中”的记录，返回部署 ID 与记录。`request` 与 `digest` 是审批过的内容。
 fn begin(
     ledger: &Ledger<'_>,
-    approved: Approved,
+    request: Request,
+    digest: String,
     run: Run,
     actor: String,
 ) -> Result<Entry, String> {
-    let Approved {
-        request,
-        digest,
-        build_attempt,
-        approval_attempt,
-    } = approved;
-    if approval_attempt != run.attempt {
-        return Err(format!(
-            "审批属于第 {approval_attempt} 次运行，当前是第 {} 次；请重新发起请求",
-            run.attempt
-        ));
+    if run.attempt != 1 {
+        return Err("重新运行的请求不能发布，请重新发起".to_owned());
     }
-    let approved_by = approver(ledger, run)?;
+    let approved_by = approver(ledger, run.id)?;
     let entries = ledger.entries()?;
     let current = ledger.released(&entries)?.map(|record| record.number);
     let baseline = request.baseline.as_ref().map(|record| record.number);
@@ -369,8 +350,7 @@ fn begin(
         number: entries.first().map_or(1, |entry| entry.record.number + 1),
         request,
         digest,
-        run,
-        build_attempt,
+        run: run.id,
         requested_by: actor,
         approved_by,
     };
@@ -388,28 +368,15 @@ fn begin(
     let created = ledger.api.post(&endpoint, &body.to_string(), "发布记录")?;
     let created: Deployment = serde_json::from_str(&created)
         .map_err(|error| format!("GitHub 没有返回新建的发布记录: {error}"))?;
-    ledger.mark(created.id, "in_progress", run)?;
+    ledger.mark(created.id, "in_progress", run.id)?;
     Ok(Entry {
         deployment: created.id,
         record,
     })
 }
 
-/// 批准这次请求的人。
-///
-/// GitHub 按整个运行返回审批，不注明属于第几次运行，也没有时间，因此一次运行只接受一次审批。环境此时
-/// 须设有审批人：否则审批 job 会自动通过，留下的可能是以前某次运行的审批。
-fn approver(ledger: &Ledger<'_>, run: Run) -> Result<String, String> {
-    #[derive(Deserialize)]
-    struct Rule {
-        #[serde(rename = "type")]
-        kind: String,
-    }
-    #[derive(Deserialize)]
-    struct Environment {
-        #[serde(default)]
-        protection_rules: Vec<Rule>,
-    }
+/// 批准这次请求的人。GitHub 按整个运行返回审批，不注明属于第几次运行，因此只能用于第一次运行。
+fn approver(ledger: &Ledger<'_>, run: u64) -> Result<String, String> {
     #[derive(Deserialize)]
     struct Named {
         name: String,
@@ -424,31 +391,19 @@ fn approver(ledger: &Ledger<'_>, run: Run) -> Result<String, String> {
         environments: Vec<Named>,
         user: User,
     }
-    let path = format!("environments/{ENVIRONMENT}");
-    let environment: Environment = ledger.github().json(&path, "审批环境的设置")?;
-    if !environment
-        .protection_rules
-        .iter()
-        .any(|rule| rule.kind == "required_reviewers")
-    {
-        return Err(format!("`{ENVIRONMENT}` 环境没有设置审批人"));
-    }
-    let path = format!("actions/runs/{}/approvals", run.id);
+    let path = format!("actions/runs/{run}/approvals");
     let approvals: Vec<Approval> = ledger.github().json(&path, "审批记录")?;
-    let mut approvals = approvals.into_iter().filter(|approval| {
-        approval.state == "approved"
-            && approval
-                .environments
-                .iter()
-                .any(|environment| environment.name == ENVIRONMENT)
-    });
-    match (approvals.next(), approvals.next()) {
-        (Some(approval), None) => Ok(approval.user.login),
-        (None, _) => Err(format!("本次运行没有 `{ENVIRONMENT}` 环境的审批")),
-        (Some(_), Some(_)) => {
-            Err("这次运行以前已经审批过，不能再次使用；请重新发起请求".to_owned())
-        }
-    }
+    approvals
+        .into_iter()
+        .find(|approval| {
+            approval.state == "approved"
+                && approval
+                    .environments
+                    .iter()
+                    .any(|environment| environment.name == ENVIRONMENT)
+        })
+        .map(|approval| approval.user.login)
+        .ok_or_else(|| format!("本次运行没有 `{ENVIRONMENT}` 环境的审批，请检查它是否设置了审批人"))
 }
 
 /// 部署 job 的结论：它的运行次数，以及核对与部署两步各自的结果。job 中途消失时为空。
@@ -463,7 +418,7 @@ fn finish(
     ledger: &Ledger<'_>,
     deployment: u64,
     outcome: &Outcome<'_>,
-    run: Run,
+    run: u64,
 ) -> Result<String, String> {
     let path = format!("deployments/{deployment}");
     let found: Deployment = ledger.github().json(&path, "发布记录")?;
@@ -476,13 +431,14 @@ fn finish(
     let unclear = format!(
         "不能确定部署是否生效，发布记录 #{number} 保留“部署中”。请对照线上的 identity.json 补全它的结果"
     );
-    let Some(attempt) = outcome.attempt else {
-        return Err(format!("部署 job 没有留下结论。{unclear}"));
-    };
-    if began.id != run.id || attempt != began.attempt {
-        return Err(format!(
-            "部署 job 与发布记录 #{number} 不属于同一次运行，记录保留“部署中”"
-        ));
+    if began != run {
+        return Err(format!("发布记录 #{number} 不是由这次运行写入的"));
+    }
+    match outcome.attempt {
+        Some(1) => {}
+        // 重新运行的部署 job 自己会拒绝，它的结论不能说明第一次是否生效。
+        Some(_) => return Err(format!("部署 job 是重新运行的。{unclear}")),
+        None => return Err(format!("部署 job 没有留下结论。{unclear}")),
     }
     let (state, result) = match (outcome.checked, outcome.deployed) {
         ("success", "success") => ("success", "成功"),
@@ -524,23 +480,15 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             append_step_summary(&summary(&plan, &ledger.url()))
         }
         "begin" => {
-            let [request, digest, build_attempt, approval_attempt] = values(
-                rest,
-                [
-                    "--request",
-                    "--digest",
-                    "--build-attempt",
-                    "--approval-attempt",
-                ],
-            )?;
-            let approved = Approved {
-                request: serde_json::from_str(request)
-                    .map_err(|error| format!("发布请求解析失败: {error}"))?,
-                digest: digest.to_owned(),
-                build_attempt: parse(build_attempt, "--build-attempt")?,
-                approval_attempt: parse(approval_attempt, "--approval-attempt")?,
+            let [request, digest] = values(rest, ["--request", "--digest"])?;
+            let request = serde_json::from_str(request)
+                .map_err(|error| format!("发布请求解析失败: {error}"))?;
+            let run = Run {
+                id: number_of("GITHUB_RUN_ID")?,
+                attempt: number_of("GITHUB_RUN_ATTEMPT")?,
             };
-            let begun = begin(&ledger, approved, this_run()?, environment("GITHUB_ACTOR")?)?;
+            let actor = environment("GITHUB_ACTOR")?;
+            let begun = begin(&ledger, request, digest.to_owned(), run, actor)?;
             append_step_outputs(&format!("record={}\n", begun.deployment))?;
             append_step_summary(&format!("发布记录 #{}", begun.record.number))
         }
@@ -556,7 +504,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 checked,
                 deployed,
             };
-            let result = finish(&ledger, parse(record, "--record")?, &outcome, this_run()?)?;
+            let result = finish(
+                &ledger,
+                parse(record, "--record")?,
+                &outcome,
+                number_of("GITHUB_RUN_ID")?,
+            )?;
             append_step_summary(&result)
         }
         _ => Err(USAGE.to_owned()),
@@ -596,11 +549,9 @@ fn environment(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("缺少环境变量 {name}"))
 }
 
-fn this_run() -> Result<Run, String> {
-    Ok(Run {
-        id: parse(&environment("GITHUB_RUN_ID")?, "GITHUB_RUN_ID")?,
-        attempt: parse(&environment("GITHUB_RUN_ATTEMPT")?, "GITHUB_RUN_ATTEMPT")?,
-    })
+/// 环境变量中的数字。
+fn number_of(name: &str) -> Result<u64, String> {
+    parse(&environment(name)?, name)
 }
 
 /// 只接受完整的提交 ID：分支名会移动，缩写可能有歧义。
@@ -631,16 +582,14 @@ fn outputs(plan: &Plan) -> Result<String, String> {
     let line = |value: Result<String, serde_json::Error>| {
         value.map_err(|error| format!("无法写出发布请求: {error}"))
     };
-    let (digest, run) = plan.prebuilt.as_ref().map_or_else(
-        || (String::new(), String::new()),
-        |(digest, run)| (digest.clone(), run.id.to_string()),
-    );
-    let attempt = plan
+    let (digest, run) = plan
         .prebuilt
         .as_ref()
-        .map_or_else(String::new, |(_, run)| run.attempt.to_string());
+        .map_or_else(Default::default, |(digest, run)| {
+            (digest.clone(), run.to_string())
+        });
     Ok(format!(
-        "commit={}\nidentity={}\nrequest={}\nprebuilt={digest}\nprebuilt_run={run}\nprebuilt_attempt={attempt}\n",
+        "commit={}\nidentity={}\nrequest={}\nprebuilt={digest}\nprebuilt_run={run}\n",
         plan.request.identity.home.commit,
         line(serde_json::to_string(&plan.request.identity))?,
         line(serde_json::to_string(&plan.request))?,
@@ -692,7 +641,6 @@ mod tests {
         artifacts: Vec<(&'static str, bool)>,
         /// 依次给出的 `site-release` 审批。
         approvals: Vec<&'static str>,
-        without_reviewers: bool,
         unavailable: bool,
         /// 第几次写入失败。
         failing_write: Option<usize>,
@@ -738,16 +686,6 @@ mod tests {
                     .rev()
                     .map(|(id, state)| json!({ "id": id, "state": state }))
                     .collect(),
-                ["environments", "site-release"] => {
-                    let branches = json!({ "type": "branch_policy" });
-                    let reviewers = json!({ "type": "required_reviewers", "reviewers": [] });
-                    let rules = if self.without_reviewers {
-                        vec![branches]
-                    } else {
-                        vec![branches, reviewers]
-                    };
-                    json!({ "protection_rules": rules })
-                }
                 ["actions", "runs", _, "approvals"] => {
                     let approval = |state, environment, login| {
                         json!({ "state": state, "environments": [{ "name": environment }],
@@ -819,24 +757,31 @@ mod tests {
             })
         }
 
-        fn begin(&self, plan: &Plan, run: Run) -> Result<Entry, String> {
-            let approved = Approved {
-                request: plan.request.clone(),
-                digest: format!("digest-{}", plan.request.identity.home.commit),
-                build_attempt: 1,
-                approval_attempt: run.attempt,
-            };
-            begin(&self.ledger(), approved, run, "a".to_owned())
+        fn begin(&self, plan: &Plan, run: u64) -> Result<Entry, String> {
+            self.begin_attempt(
+                plan,
+                Run {
+                    id: run,
+                    attempt: 1,
+                },
+            )
         }
 
+        fn begin_attempt(&self, plan: &Plan, run: Run) -> Result<Entry, String> {
+            let digest = format!("digest-{}", plan.request.identity.home.commit);
+            let actor = "a".to_owned();
+            begin(&self.ledger(), plan.request.clone(), digest, run, actor)
+        }
+
+        /// 第一次运行的部署 job 留下的结论。
         fn finish(
             &self,
             entry: &Entry,
             (checked, deployed): (&str, &str),
-            run: Run,
+            run: u64,
         ) -> Result<String, String> {
             let outcome = Outcome {
-                attempt: Some(run.attempt),
+                attempt: Some(1),
                 checked,
                 deployed,
             };
@@ -846,8 +791,8 @@ mod tests {
         /// 从请求到成功的完整过程。
         fn publish(&self, inputs: Inputs, run: u64) -> Entry {
             let plan = self.plan(inputs).unwrap();
-            let entry = self.begin(&plan, attempt(run, 1)).unwrap();
-            self.finish(&entry, DEPLOYED, attempt(run, 1)).unwrap();
+            let entry = self.begin(&plan, run).unwrap();
+            self.finish(&entry, DEPLOYED, run).unwrap();
             entry
         }
 
@@ -858,10 +803,6 @@ mod tests {
                 .map(|(_, states)| states.join(" "))
                 .collect()
         }
-    }
-
-    fn attempt(id: u64, attempt: u64) -> Run {
-        Run { id, attempt }
     }
 
     fn release(commit: &str) -> Inputs {
@@ -908,61 +849,41 @@ mod tests {
         github.publish(release("1"), 10);
         let older = github.plan(release("2")).unwrap();
         let newer = github.plan(release("3")).unwrap();
-        let entry = github.begin(&newer, attempt(12, 1)).unwrap();
-        github.finish(&entry, DEPLOYED, attempt(12, 1)).unwrap();
-        refused(github.begin(&older, attempt(11, 1)), "已经过时");
+        let entry = github.begin(&newer, 12).unwrap();
+        github.finish(&entry, DEPLOYED, 12).unwrap();
+        refused(github.begin(&older, 11), "已经过时");
         assert_eq!(github.states().len(), 2);
     }
 
     #[test]
-    fn rerunning_an_old_job_is_refused_even_if_its_baseline_is_current_again() {
+    fn an_old_request_is_refused_even_if_its_baseline_is_current_again() {
         let github = approving();
         let first = github.publish(release("1"), 10);
         let old = github.plan(release("2")).unwrap();
-        let entry = github.begin(&old, attempt(11, 1)).unwrap();
-        github.finish(&entry, DEPLOYED, attempt(11, 1)).unwrap();
+        let entry = github.begin(&old, 11).unwrap();
+        github.finish(&entry, DEPLOYED, 11).unwrap();
         let back = github.publish(rollback(1), 12);
         assert_eq!(
             back.record.request.identity, first.record.request.identity,
             "回退后的身份与旧请求的基线相同"
         );
-        refused(github.begin(&old, attempt(11, 2)), "已经过时");
-        // 只重新运行部署之后的 job：旧记录已有结果，不能再改。
-        refused(github.finish(&entry, REFUSED, attempt(11, 2)), "已有结果");
+        refused(github.begin(&old, 11), "已经过时");
+        // 只重新运行 `Record result`：旧记录已有结果，不能再改。
+        refused(github.finish(&entry, REFUSED, 11), "已有结果");
         assert_eq!(github.states(), ["in_progress success"; 3]);
     }
 
     #[test]
-    fn a_run_is_approved_exactly_once() {
+    fn only_the_first_attempt_of_an_approved_run_can_publish() {
         let mut github = approving();
         let plan = github.plan(release("1")).unwrap();
-        // 只重新运行发布：审批属于上一次运行。
-        let approved = Approved {
-            request: plan.request.clone(),
-            digest: String::new(),
-            build_attempt: 1,
-            approval_attempt: 1,
-        };
-        let again = begin(&github.ledger(), approved, attempt(10, 2), String::new());
-        refused(again, "请重新发起");
-        // 全部重新运行：GitHub 仍返回以前的审批，两次分不开。
-        github.approvals = vec!["approved", "approved"];
-        refused(github.begin(&plan, attempt(10, 2)), "已经审批过");
-        github.approvals = vec!["rejected"];
-        refused(github.begin(&plan, attempt(10, 1)), "没有 `site-release`");
-        assert!(github.states().is_empty());
-
-        github.approvals = vec!["rejected", "approved"];
-        assert!(github.begin(&plan, attempt(10, 2)).is_ok());
-    }
-
-    #[test]
-    fn an_environment_without_reviewers_is_refused() {
-        let mut github = approving();
-        let plan = github.plan(release("1")).unwrap();
-        // 审批人在两次运行之间被移除：第二次自动通过，留下的是第一次的审批。
-        github.without_reviewers = true;
-        refused(github.begin(&plan, attempt(10, 2)), "没有设置审批人");
+        // GitHub 仍返回第一次运行的审批，记录也没有变化。
+        let rerun = github.begin_attempt(&plan, Run { id: 10, attempt: 2 });
+        refused(rerun, "请重新发起");
+        for unapproved in [vec![], vec!["rejected"]] {
+            github.approvals = unapproved;
+            refused(github.begin(&plan, 10), "没有 `site-release`");
+        }
         assert!(github.states().is_empty());
     }
 
@@ -972,41 +893,31 @@ mod tests {
         github.publish(release("1"), 10);
         let waiting = github.plan(release("2")).unwrap();
         let stuck = github.plan(release("3")).unwrap();
-        let stuck = github.begin(&stuck, attempt(12, 1)).unwrap();
+        let stuck = github.begin(&stuck, 12).unwrap();
         for unclear in [(CHECKED, "failure"), (CHECKED, "cancelled"), ("", "")] {
-            refused(
-                github.finish(&stuck, unclear, attempt(12, 1)),
-                "保留“部署中”",
-            );
+            refused(github.finish(&stuck, unclear, 12), "保留“部署中”");
         }
-        let vanished = Outcome {
-            attempt: None,
-            checked: "",
-            deployed: "",
-        };
-        let vanished = finish(
-            &github.ledger(),
-            stuck.deployment,
-            &vanished,
-            attempt(12, 1),
-        );
-        refused(vanished, "没有留下结论");
-        // 部署 job 重新运行时自己拒绝，不能据此认定上一次没有生效。
-        refused(
-            github.finish(&stuck, REFUSED, attempt(12, 2)),
-            "不属于同一次运行",
-        );
-        refused(github.begin(&waiting, attempt(11, 1)), "停在“部署中”");
+        // 部署 job 中途消失；或重新运行后自己拒绝，不能据此认定第一次没有生效。
+        for (attempt, (checked, deployed), reason) in [
+            (None, ("", ""), "没有留下结论"),
+            (Some(2), REFUSED, "是重新运行的"),
+        ] {
+            let outcome = Outcome {
+                attempt,
+                checked,
+                deployed,
+            };
+            let result = finish(&github.ledger(), stuck.deployment, &outcome, 12);
+            refused(result, reason);
+        }
+        refused(github.begin(&waiting, 11), "停在“部署中”");
         for inputs in [release("4"), rollback(1)] {
             refused(github.plan(inputs), "停在“部署中”");
         }
 
         // 标为 `inactive` 不算补全；补全结果后可以继续。
         let mark = |state| {
-            github
-                .ledger()
-                .mark(stuck.deployment, state, attempt(1, 1))
-                .unwrap();
+            github.ledger().mark(stuck.deployment, state, 1).unwrap();
         };
         mark("inactive");
         refused(github.plan(release("4")), "停在“部署中”");
@@ -1021,7 +932,7 @@ mod tests {
             ..approving()
         };
         let plan = github.plan(release("1")).unwrap();
-        refused(github.begin(&plan, attempt(10, 1)), "无法写入");
+        refused(github.begin(&plan, 10), "无法写入");
         assert_eq!(github.states(), [""]);
         refused(github.plan(release("1")), "停在“部署中”");
     }
@@ -1031,8 +942,8 @@ mod tests {
         let github = approving();
         github.publish(release("1"), 10);
         let plan = github.plan(release("2")).unwrap();
-        let entry = github.begin(&plan, attempt(11, 1)).unwrap();
-        github.finish(&entry, REFUSED, attempt(11, 1)).unwrap();
+        let entry = github.begin(&plan, 11).unwrap();
+        github.finish(&entry, REFUSED, 11).unwrap();
         assert_eq!(github.states()[1], "in_progress failure");
         let next = github.publish(release("2"), 12);
         assert_eq!(next.record.number, 3);
@@ -1041,23 +952,17 @@ mod tests {
     }
 
     #[test]
-    fn a_result_that_was_not_written_can_be_written_by_a_later_attempt() {
+    fn a_result_that_was_not_written_can_be_written_later() {
         let github = Fake {
             failing_write: Some(3),
             ..approving()
         };
         let plan = github.plan(release("1")).unwrap();
-        let entry = github.begin(&plan, attempt(10, 1)).unwrap();
+        let entry = github.begin(&plan, 10).unwrap();
+        refused(github.finish(&entry, DEPLOYED, 10), "无法写入");
+        refused(github.finish(&entry, DEPLOYED, 11), "不是由这次运行写入");
         // 只重新运行 `Record result`，部署 job 的结论仍来自第一次运行。
-        let outcome = Outcome {
-            attempt: Some(1),
-            checked: CHECKED,
-            deployed: "success",
-        };
-        let write = |run| finish(&github.ledger(), entry.deployment, &outcome, run);
-        refused(write(attempt(10, 1)), "无法写入");
-        refused(write(attempt(11, 1)), "不属于同一次运行");
-        write(attempt(10, 2)).unwrap();
+        github.finish(&entry, DEPLOYED, 10).unwrap();
         assert_eq!(github.states(), ["in_progress success"]);
     }
 
@@ -1100,20 +1005,16 @@ mod tests {
         let mut github = approving();
         github.publish(release("1"), 10);
         github.publish(release("2"), 11);
-        let both = |expired| vec![("github-pages-1", expired), ("site-provenance-1", expired)];
+        let both = |expired| vec![("github-pages", expired), ("site-provenance", expired)];
         for (artifacts, reused) in [
             (both(false), true),
             (both(true), false),
             (both(false)[..1].to_vec(), false),
-            (
-                vec![("github-pages-2", false), ("site-provenance-2", false)],
-                false,
-            ),
         ] {
             github.artifacts = artifacts;
             let plan = github.plan(rollback(1)).unwrap();
             assert_eq!(plan.request.identity.home.commit, "1");
-            let expected = reused.then(|| ("digest-1".to_owned(), attempt(10, 1)));
+            let expected = reused.then(|| ("digest-1".to_owned(), 10));
             assert_eq!(plan.prebuilt, expected);
         }
         github.artifacts = both(false);
@@ -1135,8 +1036,8 @@ mod tests {
         };
         let mut plan = github.plan(release("1")).unwrap();
         plan.request.identity.docs = Some(docs.clone());
-        let entry = github.begin(&plan, attempt(10, 1)).unwrap();
-        github.finish(&entry, DEPLOYED, attempt(10, 1)).unwrap();
+        let entry = github.begin(&plan, 10).unwrap();
+        github.finish(&entry, DEPLOYED, 10).unwrap();
         let next = github.publish(release("2"), 11);
         assert_eq!(next.record.request.identity.docs, Some(docs));
         assert_eq!(next.record.request.identity.home.commit, "2");
@@ -1183,7 +1084,7 @@ mod tests {
         };
         let plan = github.plan(inputs).unwrap();
         let outputs = outputs(&plan).unwrap();
-        assert_eq!(outputs.lines().count(), 6);
+        assert_eq!(outputs.lines().count(), 5);
         let request = outputs
             .lines()
             .find_map(|line| line.strip_prefix("request="))
