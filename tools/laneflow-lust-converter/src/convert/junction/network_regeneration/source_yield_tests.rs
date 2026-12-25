@@ -619,6 +619,7 @@ fn a_connection_is_limited_to_the_speed_its_sharpest_turn_allows() {
     let highest = (5.5 * radius_mm as f64 * 1_000.0).sqrt();
     let limits = converted.connector_limits_mm_s("Si", "Wo");
     assert_eq!(limits.len(), 2);
+    assert_eq!(limits[0], limits[1]);
     for limit in limits {
         assert!(limit < 8_000, "{limit}");
         assert!(

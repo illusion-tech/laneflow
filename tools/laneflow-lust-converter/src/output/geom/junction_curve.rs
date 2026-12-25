@@ -1,6 +1,7 @@
 //! 路口连续曲率连接的有界候选构造与规范离散。
 
 use laneflow_compiler::{GeometryDirectionProfile, road_editing as re};
+use laneflow_static_contract::millimetres_from_si;
 
 use super::{
     QUANTIZED_MIN_SEGMENT_METERS, SAMPLE_MAX_PIECES, SAMPLE_MAX_SAGITTA_METERS, Vec3, add, dot,
@@ -62,6 +63,11 @@ const STRAIGHT_CHORD_METERS: f64 = 0.4;
 /// 测量半径时，直行段按不超过这个长度等分，与弯道离散的首选弦长相同。
 const MEASURED_PIECE_METERS: f64 = 0.15;
 
+/// 按 `speed` 通过时，侧向加速度恰好到限值的半径。
+fn lateral_radius(speed: f64) -> f64 {
+    speed * speed / LATERAL_ACCELERATION
+}
+
 /// 一条机动最小半径的目标，和依次尝试的最小半径范围。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RadiusGoal {
@@ -77,7 +83,7 @@ impl RadiusGoal {
 
     /// 直行的目标：按 `speed` 通过时侧向加速度不超过限值，并且不小于转弯的目标。
     pub(crate) fn straight(speed: f64) -> Self {
-        Self::at_least((speed * speed / LATERAL_ACCELERATION).max(TARGET_RADIUS_METERS))
+        Self::at_least(lateral_radius(speed).max(TARGET_RADIUS_METERS))
     }
 
     fn at_least(target_m: f64) -> Self {
@@ -280,15 +286,20 @@ impl ConnectionShape {
         (self.weave_rad.to_degrees() * 1_000.0 - 1e-6).ceil() as u32
     }
 
-    /// 限速 `limit` 的连接按本形状应取的限速：转得最急处的侧向加速度超过限值时降低，向下取到
-    /// 毫米每秒。
+    /// 限速 `limit` 的连接按本形状应取的限速：先取编译器发布的整毫米每秒值，转得最急处的侧向
+    /// 加速度超过限值时，再降到不超过它的最大整毫米每秒值。
     pub(crate) fn limit_speed(&self, limit: f64) -> f64 {
-        let highest = (LATERAL_ACCELERATION * self.min_radius_m).sqrt();
-        if highest < limit {
-            (highest * 1_000.0).floor() / 1_000.0
-        } else {
-            limit
-        }
+        let Some(published) = millimetres_from_si(limit) else {
+            return limit;
+        };
+        let metres_per_second = |millimetres: u32| f64::from(millimetres) / 1_000.0;
+        // 开方有舍入误差，只用来确定从哪里找起。是否超过限值与直行的目标用同一个算式判断。
+        let highest = (LATERAL_ACCELERATION * self.min_radius_m).sqrt() * 1_000.0;
+        (0..=published.min(highest.ceil() as u32))
+            .rev()
+            .map(metres_per_second)
+            .find(|&speed| lateral_radius(speed) <= self.min_radius_m)
+            .unwrap_or(limit)
     }
 
     /// `ends` 是两端车道在接点处的方向。首弦和末弦相对它们的转角同样计入。
@@ -908,22 +919,30 @@ mod tests {
 
     #[test]
     fn the_sharpest_turn_limits_the_speed() {
+        // 编译器取整后发布的限速，单位毫米每秒。
         let limit = |min_radius_m: f64, speed: f64| {
             let shape = ConnectionShape {
                 min_radius_m,
                 weave_rad: 0.0,
             };
-            shape.limit_speed(speed)
+            millimetres_from_si(shape.limit_speed(speed)).unwrap()
         };
         // 半径 6 m 时侧向加速度到 5.5 m/s² 的车速是 5.7446 m/s，向下取到毫米每秒。
-        assert_eq!(limit(6.0, 13.89), 5.744);
-        assert_eq!(limit(6.0, 5.0), 5.0);
-        assert_eq!(limit(f64::INFINITY, 36.11), 36.11);
-        // 直行达到按限速定的目标时不降速。
-        for speed in [13.89, 36.11] {
+        assert_eq!(limit(6.0, 13.89), 5_744);
+        assert_eq!(limit(6.0, 5.0), 5_000);
+        assert_eq!(limit(f64::INFINITY, 36.11), 36_110);
+        // 来源限速略低于上限、取整后高于上限时，同样向下取。
+        assert_eq!(limit(6.0, 5.74455), 5_744);
+        // 直行恰好达到按限速定的目标时不降速，差一点就降。
+        for (speed, published) in [
+            (7.0, 7_000),
+            (13.89, 13_890),
+            (19.44, 19_440),
+            (36.11, 36_110),
+        ] {
             let target = RadiusGoal::straight(speed).metres();
-            assert_eq!(limit(target + MEASURED_MARGIN_METERS, speed), speed);
-            assert!(limit(target * 0.9, speed) < speed);
+            assert_eq!(limit(target, speed), published);
+            assert_eq!(limit(target.next_down(), speed), published - 1);
         }
     }
 
