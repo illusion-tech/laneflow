@@ -38,6 +38,12 @@ export function provenance(): AstroIntegration {
   const plugin: Plugin = {
     name: 'laneflow:provenance',
     enforce: 'post',
+    // 几个页面共用的样式会单独成为一块，Vite 在 `generateBundle` 之前把它去掉，因此在这里记录。
+    renderChunk(_, chunk) {
+      const styles = chunk.moduleIds.filter(isStyle);
+      if (styles.length === 0) return;
+      for (const name of chunk.viteMetadata?.importedCss ?? []) add(files, name, styles);
+    },
     generateBundle(_, bundle) {
       const outputs = Object.values(bundle);
       const chunks = outputs.filter((output) => output.type === 'chunk');
@@ -50,12 +56,8 @@ export function provenance(): AstroIntegration {
         }
       }
       for (const output of outputs) {
-        if (output.type !== 'asset') continue;
-        const styles = chunks
-          .filter((chunk) => chunk.viteMetadata?.importedCss.has(output.fileName))
-          .flatMap((chunk) => chunk.moduleIds.filter(isStyle));
-        const originals = output.originalFileNames.map((name) => resolve(site, name));
-        add(files, output.fileName, styles.length > 0 ? styles : originals);
+        if (output.type !== 'asset' || files.has(output.fileName)) continue;
+        add(files, output.fileName, output.originalFileNames.map((name) => resolve(site, name)));
       }
     },
   };

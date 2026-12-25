@@ -15,8 +15,9 @@ use super::license;
 pub(super) type Provenance = BTreeMap<String, Vec<String>>;
 
 const NODE_MODULES: &str = "node_modules/";
-/// 仓库自有的素材与源码。`site/public/` 不在其中：放在那里的文件不经过打包，来源无从核对。
-const OWN_SOURCES: [&str; 2] = ["site/src/", "assets/brand/"];
+/// 仓库自有的素材与源码，以及页面显示的工具链版本。`site/public/` 不在其中：放在那里的文件不经过
+/// 打包，来源无从核对。
+const OWN_SOURCES: [&str; 3] = ["site/src/", "assets/brand/", "rust-toolchain.toml"];
 /// `build-web-demo` 的输出。它含有的 Rust crate 由依赖图确定，见 `notices`。
 const DEMO_SOURCES: &str = "target/site/demo/";
 
@@ -348,6 +349,7 @@ mod tests {
                 &[
                     "site/src/pages/index.astro",
                     "assets/brand/laneflow-mark.svg",
+                    "rust-toolchain.toml",
                     "target/site/demo/native-digests.json",
                     "site/node_modules/@scope/tool/dist/a.js",
                     "external:plain",
