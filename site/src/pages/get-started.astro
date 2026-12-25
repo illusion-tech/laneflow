@@ -49,8 +49,9 @@ import '../styles/guide.css';
       <dd>Four cars at a complex junction. Press F2 to see signals, right of way and conflicts.</dd>
       <dt><a href={source('cullingExtraction')}><code>culling_extraction</code></a></dt>
       <dd>
-        A grid of junctions with about 2,800 cars, where only the cars in view are updated. Press F to
-        freeze the view, then zoom out: only the cars that were in view are still drawn.
+        A grid of junctions with about 2,800 cars. They all keep driving, but only the cars in view are
+        drawn. Press F to hold that area in place, then zoom out to see the empty roads around it. The
+        traffic does not stop.
       </dd>
       <dt><a href={source('parkingLifecycle')}><code>parking_lifecycle</code></a></dt>
       <dd>Six cars on a loop. Some of them park and pull out again.</dd>
@@ -89,8 +90,8 @@ import '../styles/guide.css';
         <code>build_shared_network_revision</code>.
       </li>
       <li>
-        <strong>Verify it.</strong> Call <code>attest_published_shared_network_revision</code> and go on
-        only if it passes.
+        <strong>Verify it.</strong> Call <code>attest_published_shared_network_revision</code> with the
+        same file and options, and go on only if it passes.
       </li>
       <li>
         <strong>Create a world.</strong> <code>TrafficWorld::install</code> takes the network, its
@@ -105,10 +106,12 @@ import '../styles/guide.css';
         value is rejected.
       </li>
       <li>
-        <strong>Draw it.</strong> The headless example draws nothing, so it loads the network with
-        <code>SpatialBuildOption::Omit</code>. Change that to <code>RetainAvailable</code>, open a
-        <code>SpatialSession</code> on the same network, and call <code>extract_pose_batch</code> after
-        each step to get positions and headings.
+        <strong>Draw it.</strong> The headless example draws nothing, so it leaves the road geometry out.
+        To put it back, change <code>SpatialBuildOption::Omit</code> to <code>RetainAvailable</code> and
+        delete the check in <code>admit_and_build</code> that treats geometry as an error. Then open a
+        <code>SpatialSession</code> on <code>world.revision()</code> and call
+        <code>extract_pose_batch</code> after each step, as in
+        <a href="/#frame">the code on the homepage</a>.
       </li>
     </ol>
     <p>

@@ -45,7 +45,7 @@ import '../../styles/guide.css';
       <dd>四辆车通过一个复杂路口。按 F2 显示信号、路权和冲突。</dd>
       <dt><a href={source('cullingExtraction')}><code>culling_extraction</code></a></dt>
       <dd>
-        一片路口网格，约 2800 辆车，只更新视野里的那些。按 F 锁定视野再拉远，画面上只剩原来视野里的车。
+        一片路口网格，约 2800 辆车。所有车都在行驶，但只画出视野里的那些。按 F 固定这块范围再拉远，就能看到周围的路是空的，交通并没有停下。
       </dd>
       <dt><a href={source('parkingLifecycle')}><code>parking_lifecycle</code></a></dt>
       <dd>六辆车绕环路行驶，其中几辆会停进车位，再开出来。</dd>
@@ -77,7 +77,8 @@ import '../../styles/guide.css';
         <code>build_shared_network_revision</code> 装进内存。
       </li>
       <li>
-        <strong>核实。</strong>调用 <code>attest_published_shared_network_revision</code>，通过了才往下走。
+        <strong>核实。</strong>用同一份文件和同样的选项调用
+        <code>attest_published_shared_network_revision</code>，通过了才往下走。
       </li>
       <li>
         <strong>创建世界。</strong>把路网和它的路权策略交给 <code>TrafficWorld::install</code>，同时定好最多放多少车、多少条路线，以及固定步长。
@@ -90,9 +91,10 @@ import '../../styles/guide.css';
         <strong>推进。</strong>按选定的步长调用 <code>step</code>，传入别的时长会被拒绝。
       </li>
       <li>
-        <strong>画出来。</strong>无窗口示例不画图，装载路网时选了 <code>SpatialBuildOption::Omit</code>。要画图就改成
-        <code>RetainAvailable</code>，在同一份路网上打开 <code>SpatialSession</code>，每一步之后调用
-        <code>extract_pose_batch</code>，就能拿到每辆车的位置和朝向。
+        <strong>画出来。</strong>无窗口示例不画图，所以没有保留道路的几何数据。要画图，先把
+        <code>SpatialBuildOption::Omit</code> 改成 <code>RetainAvailable</code>，再删掉
+        <code>admit_and_build</code> 里一有几何数据就报错的那段检查。然后用 <code>world.revision()</code> 打开
+        <code>SpatialSession</code>，每一步之后调用 <code>extract_pose_batch</code>，写法见<a href="/zh/#frame">首页的代码</a>。
       </li>
     </ol>
     <p>
