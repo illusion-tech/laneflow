@@ -3,7 +3,7 @@
 use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use crate::corridor::{CorridorDemo, LANE_WIDTH_M, TICK_MS};
+use crate::corridor::{CorridorDemo, TICK_MS};
 
 /// 一次走廊演示。相同的车辆数与种子得到相同的过程。
 #[wasm_bindgen(js_name = CorridorDemo)]
@@ -78,7 +78,7 @@ impl WebCorridorDemo {
     #[wasm_bindgen(getter, js_name = laneWidth)]
     #[must_use]
     pub fn lane_width(&self) -> f32 {
-        LANE_WIDTH_M
+        self.0.scene().lane_width_m
     }
 
     /// 车身长度（米）。

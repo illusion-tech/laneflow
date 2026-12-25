@@ -24,8 +24,9 @@ cargo run --locked -p xtask -- check-web-demo
 - `laneflow_web_demo_bg.wasm`、`laneflow_web_demo.js` 与类型声明由 `wasm-bindgen` 生成，不入库；
 - `native-digests.json` 是同一份源码的原生程序推进 6000 拍后的摘要，种子 0 到 4 各一个。
 
-`check-web-demo` 先执行同样的构建，再用同一份源码与构建配置在无界面 Chrome 中推进相同的负载，
-逐个种子与原生摘要比较。不一致时给出种子与两个摘要。
+`check-web-demo` 先执行同样的构建，再在无界面 Chrome 中装载刚生成的模块，经下面的接口推进相同的
+负载，逐个种子与原生摘要比较，不一致时给出种子与两个摘要。它同时核对返回的数组是副本、无效参数
+会抛出错误。
 
 ## 页面接口
 
@@ -40,7 +41,7 @@ cargo run --locked -p xtask -- check-web-demo
 | `signals()`                                   | 每条停止线的灯色：0 红、1 黄、2 绿                                  |
 | `lanePoints()`、`laneStarts()`、`stopLines()` | 车道折线的点、每条折线的起点下标；停止线的位置 `x, z` 与方向 `x, z` |
 | `laneWidth`、`vehicleLength`                  | 车道宽度与车身长度                                                  |
-| `trajectoryDigest()`                          | 从创建到当前拍全部输出的摘要                                        |
+| `trajectoryDigest()`                          | 从创建到当前拍的摘要，覆盖上面的全部输出                            |
 
 - 坐标是规范坐标的 `x` 与 `z`，长度单位为米，速度单位为米每秒。所有数组都是副本。
 - 车辆驶出后补充的新车使用新编号。页面在两拍之间插值时按编号配对，编号不同就不插值。

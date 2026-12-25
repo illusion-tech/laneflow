@@ -8,10 +8,8 @@ mod corridor;
 mod web;
 
 pub use corridor::{
-    CorridorDemo, DemoError, Frame, LANE_WIDTH_M, STATE_STRIDE, STOP_LINE_STRIDE, Scene, TICK_MS,
+    CorridorDemo, DemoError, Frame, STATE_STRIDE, STOP_LINE_STRIDE, Scene, TICK_MS,
 };
-#[cfg(target_arch = "wasm32")]
-pub use web::WebCorridorDemo;
 
 /// 核对用的固定负载：车辆数。
 pub const VERIFY_VEHICLES: usize = 100;

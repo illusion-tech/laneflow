@@ -409,11 +409,11 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   由 `Rust checks` 核对它的结果。
 - `Web demo checks`：首页演示 crate 的 wasm32 clippy 与
   `xtask check-web-demo`（#1873）。后者编译 `wasm32-unknown-unknown`、核对
-  压缩后的下载体积，并在 runner 自带的 Chrome 里推进 5 个种子各 6000 拍，
-  与同一提交的原生程序逐个比较摘要。PR 计划选中 `laneflow-web-demo` 时运行，
-  其余事件按 Rust 路径检测；不适用时以显式 skip 成功。它不是 required check，
-  由 `Rust checks` 核对它的结论与核对步骤的结果。它只对一个场景做回归检查，
-  不表示浏览器是受支持的平台。
+  压缩后的下载体积，并在 runner 自带的 Chrome 里装载生成的模块，经公开接口
+  推进 5 个种子各 6000 拍，与同一提交的原生程序逐个比较摘要。PR 计划选中
+  `laneflow-web-demo` 时运行，其余事件按 Rust 路径检测；不适用时以显式 skip
+  成功。它不是 required check，由 `Rust checks` 核对它的结论与核对步骤的
+  结果。它只对一个场景做回归检查，不表示浏览器是受支持的平台。
 - `Evidence fixture tests` 与 `Rust checks` 的 workspace 步分别负责专项和其余测试
   （#1108）。在 PR 上，计划分别选择 urban-harness 与 urban-generator 两包的完整
   测试，以及 bevy 的 `corridor_traffic_smoke` 目标。`RUSTC_WRAPPER` 与 sccache

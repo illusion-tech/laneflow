@@ -1,8 +1,8 @@
 //! 官网首页演示的浏览器构建与核对（docs/design/website.md §5）。
 //!
 //! `build-web-demo` 生成 `target/site/demo/`：`.wasm`、`wasm-bindgen` 生成的接口文件，以及
-//! 同一提交的原生程序给出的摘要。`check-web-demo` 在此之外启动无界面浏览器，用同一份源码与
-//! 构建配置重新推进核对负载，与原生摘要逐个种子比较。
+//! 同一提交的原生程序给出的摘要。`check-web-demo` 在此之外启动无界面浏览器，装载这个目录里的
+//! 模块，经生成的接口重新推进核对负载，与原生摘要逐个种子比较。
 
 use std::ffi::OsStr;
 use std::fs;
@@ -17,6 +17,7 @@ use serde::Deserialize;
 const PACKAGE: &str = "laneflow-web-demo";
 const LIBRARY: &str = "laneflow_web_demo";
 const NATIVE_BINARY: &str = "laneflow-web-demo-native";
+const BROWSER_TEST: &str = "browser";
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
 const PROFILE: &str = "web-demo";
 const OUTPUT_DIR: &str = "target/site/demo";
@@ -24,12 +25,19 @@ const NATIVE_DIGESTS_FILE: &str = "native-digests.json";
 const NATIVE_DIGESTS_ENV: &str = "LANEFLOW_WEB_DEMO_NATIVE_DIGESTS";
 /// 访客下载的 `.wasm` 与接口文件按 gzip 9 级压缩后的合计上限。
 const MAX_COMPRESSED_BYTES: usize = 1_000_000;
+/// 首页核对的固定负载（docs/design/website.md §5.4）。与演示 crate 的常量分开写：原生程序
+/// 少跑或标错时在这里失败，不会两边一起变。
+const VERIFY_VEHICLES: u32 = 100;
+const VERIFY_TICKS: u32 = 6_000;
+const VERIFY_SEEDS: [u32; 5] = [0, 1, 2, 3, 4];
 /// 浏览器测试的总时限（秒）；默认的 20 秒在负载较高的 CI 机器上余量不足。
 const BROWSER_TIMEOUT_SECONDS: &str = "180";
 
 /// 原生程序的输出，页面读取同一份文件。
 #[derive(Deserialize)]
 struct NativeDigests {
+    vehicles: u32,
+    ticks: u32,
     runs: Vec<NativeRun>,
 }
 
@@ -46,21 +54,23 @@ pub(crate) fn build(args: &[String]) -> Result<(), String> {
 
 pub(crate) fn check(args: &[String]) -> Result<(), String> {
     let root = checked_root(args, "check-web-demo")?;
-    let native = build_output(&root)?;
-    let digests: Vec<_> = native.runs.iter().map(|run| run.digest.as_str()).collect();
-    run(cargo(&root)
-        .args(["test", "--locked", "--profile", PROFILE])
-        .args(["--target", WASM_TARGET, "-p", PACKAGE])
-        .args(["--test", "browser"])
-        .env(
-            "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER",
-            "wasm-bindgen-test-runner",
-        )
-        .env("WASM_BINDGEN_TEST_TIMEOUT", BROWSER_TIMEOUT_SECONDS)
-        .env(NATIVE_DIGESTS_ENV, digests.join(",")))?;
+    let native_digests = build_output(&root)?;
+    let test = cargo_artifact(
+        cargo(&root)
+            .args(["test", "--no-run", "--test", BROWSER_TEST])
+            .args(["--profile", PROFILE, "--target", WASM_TARGET])
+            .env(NATIVE_DIGESTS_ENV, native_digests),
+        BROWSER_TEST,
+        "wasm",
+    )?;
+    // 测试服务器从当前目录提供文件：浏览器导入的就是刚生成的模块。
+    run(Command::new("wasm-bindgen-test-runner")
+        .arg(test)
+        .current_dir(root.join(OUTPUT_DIR))
+        .env("WASM_BINDGEN_TEST_TIMEOUT", BROWSER_TIMEOUT_SECONDS))?;
     println!(
         "首页演示核对通过：{} 个种子的浏览器摘要与原生程序相同",
-        digests.len()
+        VERIFY_SEEDS.len()
     );
     Ok(())
 }
@@ -72,28 +82,19 @@ fn checked_root(args: &[String], command: &str) -> Result<PathBuf, String> {
     crate::toolchain_pinning::workspace_root()
 }
 
-/// 构建访客下载的文件与原生摘要，并核对体积。
-fn build_output(root: &Path) -> Result<NativeDigests, String> {
+/// 构建访客下载的文件与原生摘要，核对体积与摘要的身份，返回摘要文件的内容。
+fn build_output(root: &Path) -> Result<String, String> {
     check_bindgen_version(root)?;
     let wasm = cargo_artifact(
-        root,
         // 只有浏览器需要 cdylib，清单里不声明：其余构建与 Wire 审计面对的是普通的库。
-        &[
-            "rustc",
-            "--lib",
-            "--crate-type",
-            "cdylib",
-            "--profile",
-            PROFILE,
-            "--target",
-            WASM_TARGET,
-        ],
+        cargo(root)
+            .args(["rustc", "--lib", "--crate-type", "cdylib"])
+            .args(["--profile", PROFILE, "--target", WASM_TARGET]),
         LIBRARY,
         "wasm",
     )?;
     let native = cargo_artifact(
-        root,
-        &["build", "--bin", NATIVE_BINARY, "--release"],
+        cargo(root).args(["build", "--bin", NATIVE_BINARY, "--release"]),
         NATIVE_BINARY,
         std::env::consts::EXE_EXTENSION,
     )?;
@@ -113,10 +114,10 @@ fn build_output(root: &Path) -> Result<NativeDigests, String> {
     check_size(&output)?;
 
     let json = captured(&mut Command::new(native))?;
-    let digests = parse_native_digests(&json)?;
+    check_native_digests(&json)?;
     let path = output.join(NATIVE_DIGESTS_FILE);
     fs::write(&path, &json).map_err(|error| format!("无法写入 `{}`: {error}", path.display()))?;
-    Ok(digests)
+    Ok(json)
 }
 
 /// 命令行工具与库的版本必须相同，否则生成的接口可能与模块不符。
@@ -191,30 +192,34 @@ fn gzip_len(bytes: &[u8]) -> Result<usize, String> {
         .map_err(|error| format!("gzip 压缩失败: {error}"))
 }
 
-fn parse_native_digests(json: &str) -> Result<NativeDigests, String> {
+/// 摘要文件必须恰好是约定的负载：车辆数、拍数与按顺序排列的种子都相符，每个种子一个摘要。
+fn check_native_digests(json: &str) -> Result<(), String> {
     let digests: NativeDigests =
         serde_json::from_str(json).map_err(|error| format!("原生摘要解析失败: {error}"))?;
-    if digests.runs.is_empty() {
-        return Err("原生程序没有给出摘要".to_owned());
+    if (digests.vehicles, digests.ticks) != (VERIFY_VEHICLES, VERIFY_TICKS) {
+        return Err(format!(
+            "原生摘要应为 {VERIFY_VEHICLES} 辆车推进 {VERIFY_TICKS} 拍，实际为 {} 辆车、{} 拍",
+            digests.vehicles, digests.ticks
+        ));
+    }
+    let seeds: Vec<_> = digests.runs.iter().map(|run| run.seed).collect();
+    if seeds != VERIFY_SEEDS {
+        return Err(format!(
+            "原生摘要的种子应依次为 {VERIFY_SEEDS:?}，实际为 {seeds:?}"
+        ));
     }
     for run in &digests.runs {
         if run.digest.len() != 64 || !run.digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(format!("种子 {} 的原生摘要格式不符", run.seed));
         }
     }
-    Ok(digests)
+    Ok(())
 }
 
-/// 用给定的 Cargo 子命令构建一个目标，并从它的消息里读出产物路径，不假设目标目录的布局。
-fn cargo_artifact(
-    root: &Path,
-    args: &[&str],
-    target: &str,
-    extension: &str,
-) -> Result<PathBuf, String> {
+/// 执行一条 Cargo 构建命令，从它的消息里读出产物路径，不假设目标目录的布局。
+fn cargo_artifact(command: &mut Command, target: &str, extension: &str) -> Result<PathBuf, String> {
     let messages = captured(
-        cargo(root)
-            .args(args)
+        command
             .args(["--locked", "-p", PACKAGE])
             .args(["--message-format", "json-render-diagnostics"]),
     )?;
@@ -291,14 +296,33 @@ mod tests {
     }
 
     #[test]
-    fn native_digests_are_checked() {
-        let json = |digest: &str| format!(r#"{{"runs":[{{"seed":3,"digest":"{digest}"}}]}}"#);
-        let digests = parse_native_digests(&json(&"0a".repeat(32))).unwrap();
-        assert_eq!(digests.runs[0].digest.len(), 64);
-        let error = parse_native_digests(&json("0a")).err().unwrap();
-        assert!(error.contains("种子 3"), "{error}");
-        assert!(parse_native_digests(r#"{"runs":[]}"#).is_err());
-        assert!(parse_native_digests("").is_err());
+    fn native_digests_must_describe_the_agreed_load() {
+        let json = |vehicles: u32, ticks: u32, seeds: &[u32], digest: &str| {
+            let runs: Vec<_> = seeds
+                .iter()
+                .map(|seed| serde_json::json!({ "seed": seed, "digest": digest }))
+                .collect();
+            serde_json::json!({ "vehicles": vehicles, "ticks": ticks, "runs": runs }).to_string()
+        };
+        let digest = "0a".repeat(32);
+        assert_eq!(
+            check_native_digests(&json(100, 6_000, &[0, 1, 2, 3, 4], &digest)),
+            Ok(())
+        );
+        for (label, wrong) in [
+            ("车辆数", json(50, 6_000, &[0, 1, 2, 3, 4], &digest)),
+            ("拍数", json(100, 60, &[0, 1, 2, 3, 4], &digest)),
+            ("缺种子", json(100, 6_000, &[0, 1, 2, 3], &digest)),
+            ("空清单", json(100, 6_000, &[], &digest)),
+            ("重复", json(100, 6_000, &[0, 1, 2, 3, 3], &digest)),
+            ("顺序", json(100, 6_000, &[1, 0, 2, 3, 4], &digest)),
+            ("多种子", json(100, 6_000, &[0, 1, 2, 3, 4, 5], &digest)),
+            ("摘要格式", json(100, 6_000, &[0, 1, 2, 3, 4], "0a")),
+            ("缺字段", r#"{"runs":[]}"#.to_owned()),
+            ("不是 JSON", String::new()),
+        ] {
+            assert!(check_native_digests(&wrong).is_err(), "{label}");
+        }
     }
 
     #[test]

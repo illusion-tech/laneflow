@@ -29,7 +29,7 @@ const CATALOG: &str = include_str!("../../../examples/data/v0.2-signalized-corri
 /// 固定步长（毫秒）。
 pub const TICK_MS: u64 = 16;
 /// 绘制路面用的车道宽度（米）。制品不含展示宽度，与场景的生成配置一致由测试核对。
-pub const LANE_WIDTH_M: f32 = 3.5;
+const LANE_WIDTH_M: f32 = 3.5;
 /// [`Frame::vehicle_states`] 中每辆车的数值个数。
 pub const STATE_STRIDE: usize = 5;
 /// [`Scene::stop_lines`] 中每条停止线的数值个数。
@@ -70,6 +70,8 @@ pub struct Scene {
     pub lane_starts: Vec<u32>,
     /// 停止线，每条依次为 `x, z, 方向 x, 方向 z`；顺序与 [`Frame::signals`] 相同。
     pub stop_lines: Vec<f32>,
+    /// 绘制路面用的车道宽度（米）。
+    pub lane_width_m: f32,
     /// 车身长度（米）。
     pub vehicle_length_m: f32,
 }
@@ -362,7 +364,10 @@ fn scene(revision: &SharedNetworkRevision) -> Result<(Scene, Vec<SignalGroupOrdi
         .and_then(|spatial| spatial.lane_pose())
         .ok_or_else(|| scene_error("路网不含车道几何"))?;
     let relations = revision.traffic().relations();
-    let mut scene = Scene::default();
+    let mut scene = Scene {
+        lane_width_m: LANE_WIDTH_M,
+        ..Scene::default()
+    };
     let mut signal_groups = Vec::new();
     for index in 0..pose.lane_edge_count() {
         let edge = LaneEdgeOrdinal::from_raw(index);
@@ -409,17 +414,20 @@ fn point_count(scene: &Scene) -> Result<u32, DemoError> {
     u32::try_from(scene.lane_points.len() / 2).map_err(scene_error)
 }
 
-/// 摘要的开头：域分隔前缀、种子、车辆数与场景几何。此后每一拍依次写入拍号、车辆编号、
+/// 摘要的开头：域分隔前缀、种子、车辆数、步长与场景几何。此后每一拍依次写入拍号、车辆编号、
 /// 车辆状态与灯色。整数与浮点数的位模式都按小端写入，每个数组前写元素个数。
+///
+/// 页面能读到的每一项输出都在其中；新增输出时须一并写入，并提升 [`TRAJECTORY_DOMAIN`] 的版本。
 fn trajectory_hasher(scene: &Scene, seed: u64, vehicles: u32) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
     hasher.update(TRAJECTORY_DOMAIN);
     hasher.update(&seed.to_le_bytes());
     hasher.update(&vehicles.to_le_bytes());
+    hasher.update(&TICK_MS.to_le_bytes());
     hash_f32s(&mut hasher, &scene.lane_points);
     hash_u32s(&mut hasher, &scene.lane_starts);
     hash_f32s(&mut hasher, &scene.stop_lines);
-    hash_f32s(&mut hasher, &[scene.vehicle_length_m]);
+    hash_f32s(&mut hasher, &[scene.lane_width_m, scene.vehicle_length_m]);
     hasher
 }
 
