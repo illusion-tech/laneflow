@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: 要发布的提交（完整 ID，须已合入 main）。留空取 main 的最新提交；回退时留空。
+        description: 要发布的提交（完整 ID，须已合入 main，且已包含本工作流）。留空取 main 的最新提交；回退时留空。
         type: string
       rollback_to:
         description: 回退到第几号发布记录。普通发布留空。

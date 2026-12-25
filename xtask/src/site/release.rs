@@ -28,6 +28,8 @@ const PAGE: usize = 100;
 const SCHEMA: u32 = 1;
 /// 制品与来源记录的名称。
 const ARTIFACTS: [&str; 2] = ["github-pages", "site-provenance"];
+/// 能够发布的提交都含有这个文件：构建要用的 action 与页脚的提交链接都不晚于它加入。
+const WORKFLOW: &str = ".github/workflows/site-release.yml";
 const USAGE: &str = "用法（由发布工作流调用）：\n\
     release-site plan --commit <提交> --rollback-to <记录编号> --reason <原因> --rebuild <true|false>\n\
     release-site begin --request <JSON> --digest <制品摘要>\n\
@@ -476,6 +478,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             let plan = plan(&ledger, inputs, &head, &|ancestor, commit| {
                 is_ancestor(&root, ancestor, commit)
             })?;
+            check_release_support(&root, &plan.request.identity.home.commit)?;
             append_step_outputs(&outputs(&plan)?)?;
             append_step_summary(&summary(&plan, &ledger.url()))
         }
@@ -565,6 +568,16 @@ fn full_commit(root: &Path, commit: &str) -> Result<String, String> {
     )
 }
 
+/// 构建 job 使用目标提交中的 action，太早的提交没有它们。
+fn check_release_support(root: &Path, commit: &str) -> Result<(), String> {
+    if git(root, &["ls-tree", "--name-only", commit, WORKFLOW])?.is_empty() {
+        return Err(format!(
+            "{commit} 还没有发布工作流 `{WORKFLOW}`，不能发布；请选择加入它之后的提交"
+        ));
+    }
+    Ok(())
+}
+
 fn is_ancestor(root: &Path, ancestor: &str, commit: &str) -> Result<bool, String> {
     let status = Command::new("git")
         .current_dir(root)
@@ -596,7 +609,7 @@ fn outputs(plan: &Plan) -> Result<String, String> {
     ))
 }
 
-/// 供审批人核对的摘要。
+/// 供审批人核对的摘要。差异用两点比较，直接对照两个提交：三点比较从共同祖先算起，回退到祖先时是空的。
 fn summary(plan: &Plan, repository: &str) -> String {
     let commit = &plan.request.identity.home.commit;
     let action = match &plan.request.action {
@@ -614,7 +627,7 @@ fn summary(plan: &Plan, repository: &str) -> String {
         || "无，这是首次发布".to_owned(),
         |released| {
             format!(
-                "#{}，[查看差异]({repository}/compare/{}...{commit})",
+                "#{}，[查看差异]({repository}/compare/{}..{commit})",
                 released.number, released.identity.home.commit
             )
         },
@@ -1072,6 +1085,26 @@ mod tests {
         let plan = github.plan(release("2")).unwrap();
         assert_eq!(plan.request.baseline.unwrap().number, PAGE as u64 + 1);
         assert!(github.plan(rollback(1)).is_ok());
+    }
+
+    #[test]
+    fn the_summary_compares_the_current_commit_with_the_requested_one() {
+        let github = approving();
+        let summary = |inputs| summary(&github.plan(inputs).unwrap(), "https://x/o/r");
+        assert!(summary(release("1")).contains("首次发布"));
+        github.publish(release("1"), 10);
+        assert!(summary(release("2")).contains("(https://x/o/r/compare/1..2)"));
+        github.publish(release("2"), 11);
+        assert!(summary(rollback(1)).contains("(https://x/o/r/compare/2..1)"));
+    }
+
+    #[test]
+    fn commits_without_the_release_workflow_are_refused() {
+        let root = workspace_root().unwrap();
+        assert_eq!(check_release_support(&root, "HEAD"), Ok(()));
+        // Git 内置的空目录树。
+        let empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        refused(check_release_support(&root, empty), "不能发布");
     }
 
     #[test]
