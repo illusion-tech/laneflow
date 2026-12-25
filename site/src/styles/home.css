@@ -84,9 +84,22 @@ h2 {
   object-position: 70% 66%;
 }
 
-.hero:not([data-state='live']) :is(canvas, .controls, #scene-help),
+.hero:not([data-state='live']) canvas,
+.hero[data-state='failed'] :is(.controls, #scene-help),
 .hero[data-state='live'] .still {
   display: none;
+}
+
+/* 演示就绪前先留出控件的位置，控件出现时不会推开下面的内容。 */
+.hero[data-state='still'] .controls {
+  visibility: hidden;
+}
+
+/* 没有脚本时演示不会出现，不留位置。 */
+@media (scripting: none) {
+  .hero[data-state='still'] :is(.controls, #scene-help) {
+    display: none;
+  }
 }
 
 .words {
@@ -410,7 +423,7 @@ footer span {
     transition: opacity 0.25s;
   }
 
-  .hero[data-away] .words {
+  .hero[data-state='live'][data-away] .words {
     opacity: 0;
     visibility: hidden;
   }

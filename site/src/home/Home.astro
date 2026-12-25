@@ -100,7 +100,8 @@ const { controls } = text.hero;
             <button type="button" data-part="follow">{controls.follow}</button>
             <button type="button" data-part="home" hidden>{controls.home}</button>
           </div>
-          <p class="status" role="status" data-part="status">{text.hero.still}</p>
+          {/* 读屏软件只播报加载与失败，不播报不断变化的步数。 */}
+          <p class="status"><span role="status" data-part="status">{text.hero.still}</span><span data-part="progress"></span></p>
           <p class="fine"><span id="scene-help">{text.hero.sceneHelp}</span> {text.hero.scenery}</p>
         </div>
       </div>

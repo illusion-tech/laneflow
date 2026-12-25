@@ -15,6 +15,14 @@ const PAGES: [&str; 2] = ["/#same", "/zh/#same"];
 /// 页面脚本写在两个演示区域上的状态：首屏正在播放，核对结果一致。
 const STATES: &str = "return ['hero', 'check'].map((name) => \
                       document.querySelector(`[data-demo=\"${name}\"]`)?.dataset.state)";
+/// 核对区域在演示加载前后的位置。控件出现时推开下方内容，会让访客失去正在看的位置，也会把
+/// 图表推出屏幕，使核对停下。
+const OFFSETS: &str = "const hero = document.querySelector('[data-demo=\"hero\"]'); \
+                       return ['still', 'live'].map((state) => { \
+                       hero.dataset.state = state; \
+                       return document.querySelector('#same').offsetTop; })";
+/// 默认窗口的高度随 Chrome 版本与平台变化。图表须完整显示，核对才会一直运行。
+const WINDOW: &str = "--window-size=1280,1200";
 const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
@@ -23,7 +31,7 @@ const POLL: Duration = Duration::from_millis(200);
 pub(super) fn check(dist: &Path) -> Result<(), String> {
     let port = serve(dist.to_owned()).map_err(|error| format!("无法提供网站文件: {error}"))?;
     let driver = Driver::start()?;
-    let options = json!({ "args": ["--headless=new", "--disable-gpu", "--no-sandbox"] });
+    let options = json!({ "args": ["--headless=new", "--disable-gpu", "--no-sandbox", WINDOW] });
     let created = driver.request(
         "POST",
         "/session",
@@ -71,15 +79,21 @@ fn check_page(driver: &Driver, session: &str, port: u16, page: &str) -> Result<(
         .filter(|entry| entry["level"] == "SEVERE")
         .filter_map(|entry| entry["message"].as_str())
         .collect();
-    if states == json!(["live", "match"]) && errors.is_empty() {
-        println!("`{page}`：演示正在播放，浏览器与原生程序的哈希一致");
-        Ok(())
-    } else {
-        Err(format!(
+    if states != json!(["live", "match"]) || !errors.is_empty() {
+        return Err(format!(
             "`{page}` 的演示状态应为 [\"live\",\"match\"]，实际为 {states}\n{}",
             errors.join("\n")
-        ))
+        ));
     }
+    let script = json!({ "script": OFFSETS, "args": [] });
+    let offsets = driver.request("POST", &format!("{session}/execute/sync"), &script)?;
+    if offsets[0].is_null() || offsets[0] != offsets[1] {
+        return Err(format!(
+            "`{page}` 的演示加载完成后推开了下方内容：#same 加载前后的位置为 {offsets}"
+        ));
+    }
+    println!("`{page}`：演示正在播放，浏览器与原生程序的哈希一致");
+    Ok(())
 }
 
 /// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分。
