@@ -202,6 +202,8 @@ mod tests {
             "tools/laneflow-web-demo/src/corridor.rs",
             "crates/laneflow-runtime/src/lib.rs",
             "examples/data/v0.2-signalized-corridor.lfca",
+            "xtask/src/main.rs",
+            "xtask/src/toolchain_pinning.rs",
             "xtask/src/web_demo.rs",
         ] {
             let (selection, _) = report(Ok(plan(path)));
