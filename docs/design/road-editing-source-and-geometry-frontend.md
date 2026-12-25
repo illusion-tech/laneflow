@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-road-editing-source-and-geometry-frontend"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-26"
 summary = "定义道路编辑来源与几何编制前端。"
 scope = "道路编辑状态、有类型道路编辑模型、几何编制前端、程序化生成器接入、 来源持久化编码与 topology/geometry MIR 降阶"
 related = ["adr-0020", "adr-0021", "adr-0023", "adr-0025", "design-compiler-foundation", "design-network-compiler", "design-shared-static-network"]
@@ -771,8 +771,10 @@ LFSD 9。来源前端版本和 LFRE wire 版本分别精确校验。几何语义
 预检去重使用借用键的原地不稳定排序与相邻比较，所有权闭合使用完整本地地址的排序
 索引、二分查找和饱和 owner 计数。排序不重排来源；字段检查仍按来源遍历顺序执行。
 在逐项字段检查后才判重复的集合中，索引先计算最早的原始重复左下标，再在该项的
-原有检查位置报告错误。引用去重继续把未限定引用与当前命名空间组成规范比较键；
-所有权闭合仍拒绝命名空间限定，不能把同名但不同 owner 的实体合并。
+原有检查位置报告错误。冲突区域在逐项字段检查之前判重复，索引改取最早一个在其前
+已有相等引用的原始下标，并在该项的字段检查之前报告。引用去重继续把未限定引用与
+当前命名空间组成规范比较键；所有权闭合仍拒绝命名空间限定，不能把同名但不同 owner
+的实体合并。
 
 每个临时索引先读取精确项数，以 checked arithmetic 计算请求容量字节并验证平台
 可表示性，再经准入账本核对“既有 builder 存续字节 + 当前所有共存预检索引”的
