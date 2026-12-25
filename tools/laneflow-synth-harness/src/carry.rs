@@ -1,8 +1,9 @@
-//! 差带余数清除的独立参考判定（#1869，`lf-synth-execution.md` §1）。
+//! 差带余数清除的独立参考判定（#1869、#1871，`lf-synth-execution.md` §1）。
 //!
 //! 微米位置是毫米进度乘 1000 加 `carry_um`。整数几何 §5.1 把差带入口的拍初余数清零，
 //! 本拍行程小于该余数时，微米位置减小，整数毫米进度不变。本模块由拍初公开状态、冻结计划
-//! 的停止目标与安装 profile 的减速度重算清除条件，不调用 Runtime 的停止求解器。
+//! 的停止目标与安装 profile 的减速度重算清除条件，并核对拍末仍能按同一档位停住，不调用
+//! Runtime 的停止求解器。
 
 use laneflow_static_contract::SignalAspect;
 use laneflow_traffic_verification::signal::signal_crossing_permission;
@@ -30,16 +31,25 @@ impl Braking {
         speed * speed * 1_000 <= 2 * u128::from(decel_mm_s2) * u128::from(room_um)
     }
 
-    /// 差带入口：保持档位在整数毫米距离内可停，扣除拍初余数后不可停。
-    fn clears_carry(self, before: Observed, distance_mm: u32) -> bool {
-        let distance_um = u64::from(distance_mm) * 1_000;
-        let Some(room_um) = distance_um.checked_sub(u64::from(before.carry_um)) else {
-            return false;
-        };
+    /// 到同一 occurrence 上目标的整数毫米距离扣除余数后的微米数。目标不在本 occurrence，
+    /// 或位置已越过目标时为 `None`。
+    fn room_um(observed: Observed, target: RoutePoint) -> Option<u64> {
+        if observed.edge_index != target.edge_index {
+            return None;
+        }
+        let distance_mm = target.progress_mm.checked_sub(observed.progress_mm)?;
+        (u64::from(distance_mm) * 1_000).checked_sub(u64::from(observed.carry_um))
+    }
+
+    /// 差带入口的保持档位：整数毫米距离内可停，扣除拍初余数后不可停。不在差带入口时为
+    /// `None`。
+    fn clearing_level(self, before: Observed, target: RoutePoint) -> Option<u64> {
+        let room_um = Self::room_um(before, target)?;
+        let distance_um = room_um + u64::from(before.carry_um);
         [self.comfort_mm_s2, self.emergency_mm_s2]
             .into_iter()
             .find(|&decel| Self::stops_within(decel, before.speed_mm_s, distance_um))
-            .is_some_and(|decel| !Self::stops_within(decel, before.speed_mm_s, room_um))
+            .filter(|&decel| !Self::stops_within(decel, before.speed_mm_s, room_um))
     }
 
     /// 拍初信号不许可过门时，停止线是本拍的停止目标。
@@ -60,8 +70,9 @@ impl Braking {
         .then_some(STOP_LINE)
     }
 
-    /// 微米位置减小是否由差带余数清除造成。只看同一 route occurrence 上的目标：行程不足
-    /// 1 mm 时速度很低，差带入口离目标只有几毫米，不会跨边。
+    /// 微米位置减小是否由差带余数清除造成，且拍末计入余数后仍能按清除时的档位停住
+    /// （§5.1 提交判据）。只看同一 route occurrence 上的目标：行程不足 1 mm 时速度很低，
+    /// 差带入口离目标只有几毫米，不会跨边。
     pub(crate) fn permits_retreat(
         self,
         before: Observed,
@@ -71,11 +82,11 @@ impl Braking {
         before.edge_index == after.edge_index
             && before.progress_mm <= after.progress_mm
             && targets.into_iter().flatten().any(|target| {
-                target.edge_index == before.edge_index
-                    && target
-                        .progress_mm
-                        .checked_sub(before.progress_mm)
-                        .is_some_and(|distance_mm| self.clears_carry(before, distance_mm))
+                self.clearing_level(before, target)
+                    .zip(Self::room_um(after, target))
+                    .is_some_and(|(decel, room_um)| {
+                        Self::stops_within(decel, after.speed_mm_s, room_um)
+                    })
             })
     }
 }
@@ -145,6 +156,27 @@ mod tests {
         assert!(red(167, 100));
         // 两档都不可停：本拍不负保持义务，不清除余数。
         assert!(!red(999, 110));
+    }
+
+    #[test]
+    fn post_tick_state_must_still_stop_at_the_clearing_level() {
+        let red = |before: (u16, u32), after: (u16, u32)| {
+            permits(
+                SignalAspect::Red,
+                at(0, 5_129_999, before.0, before.1),
+                at(0, 5_129_999, after.0, after.1),
+            )
+        };
+        // PR #1870 评审构造的拍末状态：924 + 196 = 1 120 µm，超过剩余的 1 000 µm。
+        assert!(!red((934, 28), (924, 28)));
+        // 舒适档边界：28 mm/s 需 196 µm，余数至多 804 µm。
+        assert!(red((934, 28), (804, 28)));
+        assert!(!red((934, 28), (805, 28)));
+        // 拍初按舒适档清除，拍末只有紧急档可停（舒适档需 625 µm）时仍拒绝。
+        assert!(!red((934, 28), (500, 50)));
+        // 拍初只有紧急档可停：100 mm/s 需 833.3 µm，余数至多 166 µm。
+        assert!(red((999, 100), (166, 100)));
+        assert!(!red((999, 100), (167, 100)));
     }
 
     #[test]

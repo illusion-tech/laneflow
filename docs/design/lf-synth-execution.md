@@ -7,7 +7,7 @@ revised_date = "2026-12-25"
 summary = "定义合成工作负载执行窗口与逐拍语义核验。"
 scope = "定义合成工作负载执行窗口与逐拍语义核验。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1455", "https://github.com/illusion-tech/laneflow/issues/1487", "https://github.com/illusion-tech/laneflow/issues/1446", "https://github.com/illusion-tech/laneflow/issues/1218", "https://github.com/illusion-tech/laneflow/issues/1869"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1455", "https://github.com/illusion-tech/laneflow/issues/1487", "https://github.com/illusion-tech/laneflow/issues/1446", "https://github.com/illusion-tech/laneflow/issues/1218", "https://github.com/illusion-tech/laneflow/issues/1869", "https://github.com/illusion-tech/laneflow/issues/1871"]
 +++
 
 # LF-SYNTH 执行核验
@@ -48,17 +48,18 @@ W1/W2 每拍检查：
   清单归因。回执继续
   单独记录观察到的最大减速度（mm/s²，向上取整）和超出 profile 紧急减速度的
   拍/车计数并逐项对齐例外清单，不隐藏超界（见下文「超界归因」）。
-- **微米位置**（#1869）：毫米进度乘 1000 加 `carry_um`，只允许在差带余数清除的一拍
+- **微米位置**（#1869、#1871）：毫米进度乘 1000 加 `carry_um`，只允许在差带余数清除的一拍
   减小。[整数几何 §5.1][traffic-runtime-integer-geometry] 的清除把本拍有效余数置 0，
   本拍行程小于拍初余数时，微米位置减小，整数毫米进度不变。以下条件全部成立才接受：
   - 拍初与拍末在同一 route occurrence，整数毫米进度不减小；
   - 该 occurrence 上有停止目标：拍初信号不许可过门时的停止线、宿主按冻结计划持有的
     停车预约的入口，或 W3/W4 的路线终点；
   - 拍初速度、余数和到该目标的整数毫米距离处于 §5.1 的差带入口。保持档位先取舒适
-    减速度，舒适减速度不可停时取紧急减速度。
+    减速度，舒适减速度不可停时取紧急减速度；
+  - 拍末速度按同一保持档位的停车距离，不超过拍末到该目标的整数毫米距离扣除拍末余数。
 
-  差带条件用拍初已提交状态、冻结计划和安装 profile 的减速度按整数精确比较，不调用
-  Runtime 的停止求解器。W 族路线没有限速下降，§5.2 的清除不出现。
+  这些条件用拍初与拍末已提交状态、冻结计划和安装 profile 的减速度按整数精确比较，不
+  调用 Runtime 的停止求解器。W 族路线没有限速下降，§5.2 的清除不出现。
 - **超界归因**（#1487）：判超阈值为 `⌈b_e·Δt⌉ + 1` mm/s，`b_e` 取安装 profile
   的紧急减速度，W1/W2、L1 与 W3/W4 两套观测路径同一来源。每个超界样本按观测侧
   独立判据归入唯一类别，回执 `deceleration_above_profile_attribution` 按类别给出
