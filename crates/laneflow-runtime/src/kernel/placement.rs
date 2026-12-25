@@ -615,11 +615,135 @@ impl crate::kernel::state::WorldState {
         if let Some(follower) = followers.vehicle() {
             return Err(FreshAdmissionFailure::UnsafeFollower(follower));
         }
-        match self.read_view().passage_blocked_by(state) {
+        let holders = self.passage_holders_near(state)?;
+        let read = self.read_view();
+        let reservations = read.conflict_read().committed_reservations();
+        let blocked = read.passage_blocked_by(state, holders.iter().map(|at| &reservations[*at]));
+        // 只查附近的预约，结论须与逐份检查相同。
+        #[cfg(test)]
+        assert_eq!(blocked, read.passage_blocked_by(state, reservations));
+        match blocked {
             Ok(None) => Ok(()),
             Ok(Some(holder)) => Err(FreshAdmissionFailure::UnsafeFollower(holder)),
             Err(_) => Err(invalid),
         }
+    }
+
+    /// 停在此处的 `state` 可能妨碍哪些预约持有者，或者为它们腾让的车辆。返回各预约的下标，依次递增。
+    ///
+    /// 这些车辆从车头到所需位置的路段都在持有者声明的下游区间以内（联合设计 §6.11）。`state` 要妨碍它们，
+    /// 车身或它驶过的分流点须在声明以内或其后不远处；这些车辆已经驶过同一处分流点时，则登记在旁支索引里。
+    pub(super) fn passage_holders_near(
+        &mut self,
+        state: &VehicleState,
+    ) -> Result<Vec<usize>, FreshAdmissionFailure> {
+        let invalid = FreshAdmissionFailure::StopConstraint;
+        let mut holders = Vec::new();
+        if self.conflict_read().committed_reservations().is_empty() {
+            return Ok(holders);
+        }
+        self.derived
+            .conflict
+            .ensure_downstream_index(&self.committed.conflict)
+            .map_err(|_| FreshAdmissionFailure::OccupancyAlloc)?;
+        let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
+        let read = self.read_view();
+        let mut bodies = Vec::new();
+        push_fallible(
+            &mut bodies,
+            OccupiedBody {
+                route: state.route,
+                cursor: state.route_edge_index,
+                front_mm: state.progress_mm,
+                length_mm: state.length_mm,
+            },
+        )?;
+        let mut spans = Vec::new();
+        for (_, point) in read.body_of(state).ok_or(invalid)?.open_points() {
+            push_fallible(
+                &mut bodies,
+                OccupiedBody {
+                    route: state.route,
+                    cursor: point.hop,
+                    front_mm: lengths[point.edge.index()],
+                    length_mm: 0,
+                },
+            )?;
+            for record in self.derived.occupancy.branches.past(point.edge) {
+                if let Some(index) = read
+                    .conflict_read()
+                    .committed_reservation_index(record.vehicle)
+                {
+                    push_fallible(&mut holders, index)?;
+                }
+                // 它可能在为后面的持有者腾让，车头这时在对方的声明以内。
+                let front = self.vehicle_state(record.vehicle).ok_or(invalid)?;
+                let edge = *self
+                    .route_edges(front.route)
+                    .and_then(|edges| edges.get(front.route_edge_index as usize))
+                    .ok_or(invalid)?;
+                push_fallible(
+                    &mut spans,
+                    (edge, front.progress_mm.saturating_sub(1), front.progress_mm),
+                )?;
+            }
+        }
+        let reach_mm = self.max_rest_reach_mm();
+        for body in bodies {
+            let windows = std::cell::RefCell::new(&mut spans);
+            self.search_upstream(body, reach_mm, true, |_, window, _| {
+                push_fallible(
+                    &mut windows.borrow_mut(),
+                    (
+                        window.edge,
+                        window.rear_mm.saturating_sub(window.budget_mm),
+                        window.body_end_mm,
+                    ),
+                )?;
+                Ok(false)
+            })?;
+        }
+        let mut outcome = Ok(());
+        for (edge, from_mm, to_mm) in spans {
+            let span = crate::DownstreamInterval::new(edge, from_mm, to_mm.saturating_add(1))
+                .ok_or(invalid)?;
+            self.conflict_read()
+                .visit_committed_claimants(span, |index| {
+                    if outcome.is_ok() {
+                        outcome = push_fallible(&mut holders, index);
+                    }
+                });
+        }
+        outcome?;
+        holders.sort_unstable();
+        holders.dedup();
+        Ok(holders)
+    }
+
+    /// 任一车型的车辆停稳时，车头到前方车尾的最远距离，另加取整的余量。
+    fn max_rest_reach_mm(&mut self) -> u32 {
+        if let Some(reach) = self.workspace.occupancy_scratch.rest_reach_mm() {
+            return reach;
+        }
+        let traffic = self.binding.revision.traffic();
+        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
+        let profiles = traffic
+            .entity_counts()
+            .count(laneflow_static_contract::EntityKind::VehicleProfile);
+        let reach = (0..profiles)
+            .filter_map(|raw| {
+                traffic
+                    .relations()
+                    .vehicle_profile(VehicleProfileOrdinal::from_raw(raw))
+            })
+            .filter_map(|profile| held_approach::rest_window_mm(profile, delta_s))
+            .max()
+            .and_then(|window_mm| u32::try_from(window_mm + 2).ok())
+            .unwrap_or(u32::MAX);
+        self.workspace
+            .occupancy_scratch
+            .remember_rest_reach_mm(reach);
+        reach
     }
 
     /// `leader` 已驶过、还没有全部让开的各处分流点上游 `reach_mm` 以内的活动车辆。
@@ -659,16 +783,17 @@ impl crate::kernel::state::WorldState {
                 Some(reach_mm) => reach_mm,
                 None => self.max_follower_bumper_mm(),
             };
-            let upstream = self.search_upstream(end, reach_mm, |occupancy, window, found| {
-                collect_follower_window(
-                    occupancy,
-                    window.edge,
-                    window.rear_mm.saturating_sub(window.budget_mm),
-                    window.rear_mm,
-                    found,
-                )?;
-                Ok(false)
-            })?;
+            let upstream =
+                self.search_upstream(end, reach_mm, false, |occupancy, window, found| {
+                    collect_follower_window(
+                        occupancy,
+                        window.edge,
+                        window.rear_mm.saturating_sub(window.budget_mm),
+                        window.rear_mm,
+                        found,
+                    )?;
+                    Ok(false)
+                })?;
             for handle in upstream {
                 if handle != leader.handle
                     && self
@@ -2958,25 +3083,26 @@ impl crate::kernel::state::WorldState {
             length_mm: leader.length_mm,
         };
         // 一条边上只有最靠前的一辆可能直接跟着它，更后面的先遇到这一辆。
-        let mut found = self.search_upstream(body, window_mm, |occupancy, window, found| {
-            if window.body_end_mm > window.rear_mm {
-                // 汇入时两车可能在共用边上交错，交错的车都看一遍。
-                collect_follower_window(
-                    occupancy,
-                    window.edge,
-                    window.rear_mm.saturating_add(1),
-                    window.body_end_mm,
-                    found,
-                )?;
-            }
-            // 前车自己的车身也有记录，不能把它当成后车而停止向上游找。
-            let last = occupancy.last_record_up_to(window.edge, window.rear_mm, leader.handle);
-            let Some((vehicle, sequence)) = last else {
-                return Ok(false);
-            };
-            push_fallible(found, (sequence, vehicle))?;
-            Ok(true)
-        })?;
+        let mut found =
+            self.search_upstream(body, window_mm, false, |occupancy, window, found| {
+                if window.body_end_mm > window.rear_mm {
+                    // 汇入时两车可能在共用边上交错，交错的车都看一遍。
+                    collect_follower_window(
+                        occupancy,
+                        window.edge,
+                        window.rear_mm.saturating_add(1),
+                        window.body_end_mm,
+                        found,
+                    )?;
+                }
+                // 前车自己的车身也有记录，不能把它当成后车而停止向上游找。
+                let last = occupancy.last_record_up_to(window.edge, window.rear_mm, leader.handle);
+                let Some((vehicle, sequence)) = last else {
+                    return Ok(false);
+                };
+                push_fallible(found, (sequence, vehicle))?;
+                Ok(true)
+            })?;
         for vehicle in self.vehicles_before_branches(leader, Some(window_mm))? {
             push_recheck(&mut found, vehicle)?;
         }
@@ -3207,7 +3333,7 @@ impl crate::kernel::state::WorldState {
             front_mm: input.progress_mm(),
             length_mm: vehicle_length_mm,
         };
-        self.search_upstream(body, reach, |occupancy, window, found| {
+        self.search_upstream(body, reach, false, |occupancy, window, found| {
             collect_follower_window(
                 occupancy,
                 window.edge,
@@ -3220,11 +3346,13 @@ impl crate::kernel::state::WorldState {
     }
 
     /// 从一段车身起逐边向上游走，直到走过的距离超过 `reach`。每条边交给 `collect` 收集
-    /// 车辆；它返回 `true` 时不再从这条边继续往上游走。
-    fn search_upstream(
+    /// 车辆；它返回 `true` 时不再从这条边继续往上游走。`across_handoffs` 为真时，也走可以登记横移到
+    /// 这条边的相邻边。
+    pub(super) fn search_upstream(
         &mut self,
         body: OccupiedBody,
         reach: u32,
+        across_handoffs: bool,
         collect: impl Fn(
             &super::occupancy::OccupancyIndex,
             FollowerWindow,
@@ -3294,6 +3422,7 @@ impl crate::kernel::state::WorldState {
         let mut search = UpstreamSearch {
             reach,
             generation,
+            handoffs: across_handoffs.then_some(&self.binding.revision),
             body_edges: Vec::new(),
             pending: BinaryHeap::new(),
         };
@@ -3769,16 +3898,16 @@ fn collect_follower_window(
 }
 
 /// 一段车身在路线上的位置。
-struct OccupiedBody {
-    route: crate::RouteHandle,
-    cursor: u32,
-    front_mm: u32,
-    length_mm: u32,
+pub(super) struct OccupiedBody {
+    pub(super) route: crate::RouteHandle,
+    pub(super) cursor: u32,
+    pub(super) front_mm: u32,
+    pub(super) length_mm: u32,
 }
 
 /// 向上游走到的一条边上，后车车头可能在的范围。
-struct FollowerWindow {
-    edge: laneflow_static_contract::LaneEdgeOrdinal,
+pub(super) struct FollowerWindow {
+    pub(super) edge: laneflow_static_contract::LaneEdgeOrdinal,
     /// 车身后端；车身不在这条边上时是边的末端。
     rear_mm: u32,
     /// 车身前端；车身不在这条边上时等于 `rear_mm`。
@@ -3814,9 +3943,11 @@ impl Admission {
     }
 }
 
-struct UpstreamSearch {
+struct UpstreamSearch<'a> {
     reach: u32,
     generation: u32,
+    /// 为空时不走登记横移的来路。
+    handoffs: Option<&'a laneflow_static_network::SharedNetworkRevision>,
     body_edges: Vec<u32>,
     pending: BinaryHeap<Reverse<(u32, u32)>>,
 }
@@ -3850,10 +3981,17 @@ fn relax_follower_upstream(
     distance: &mut [u32],
     edge: laneflow_static_contract::LaneEdgeOrdinal,
     behind_end: u32,
-    search: &mut UpstreamSearch,
+    search: &mut UpstreamSearch<'_>,
 ) -> Result<(), FreshAdmissionFailure> {
     if behind_end > search.reach {
         return Ok(());
+    }
+    // 横移的两侧互为来路。没有站位映射的边不能登记横移。
+    let beside = search
+        .handoffs
+        .and_then(|revision| revision.handoff_targets(edge, None).ok());
+    for target in beside.into_iter().flatten() {
+        note_shorter_upstream(target.edges()[1], behind_end, search, seen, distance)?;
     }
     if let Some(predecessors) = traffic.predecessors(edge) {
         for predecessor in predecessors {
@@ -3872,7 +4010,7 @@ fn relax_follower_upstream(
     Ok(())
 }
 
-fn preview_vehicle(
+pub(super) fn preview_vehicle(
     input: VehicleSpawnInput,
     profile: laneflow_static_network::VehicleProfileView,
     vehicle_length_mm: u32,
@@ -3896,7 +4034,7 @@ fn preview_vehicle(
 fn note_shorter_upstream(
     edge: laneflow_static_contract::LaneEdgeOrdinal,
     behind_end: u32,
-    search: &mut UpstreamSearch,
+    search: &mut UpstreamSearch<'_>,
     seen: &mut [u32],
     distance: &mut [u32],
 ) -> Result<(), FreshAdmissionFailure> {

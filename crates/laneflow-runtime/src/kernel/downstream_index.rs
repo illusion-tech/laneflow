@@ -201,6 +201,43 @@ impl DownstreamIndex {
                 && self.query(node.right, subject, exempt, end))
     }
 
+    /// 与 `subject` 重叠的每条记录的车主，不计最小间距；同一车主可以给出多次。
+    pub(crate) fn visit_owners(
+        &self,
+        subject: DownstreamInterval,
+        visit: &mut impl FnMut(VehicleHandle),
+    ) {
+        self.visit_owners_at(self.root, subject, visit);
+    }
+
+    fn visit_owners_at(
+        &self,
+        root: Option<NonZeroU32>,
+        subject: DownstreamInterval,
+        visit: &mut impl FnMut(VehicleHandle),
+    ) {
+        let Some(root) = root else {
+            return;
+        };
+        let node = self.nodes[index(root)];
+        if node.max_end <= u64::from(subject.start_mm()) {
+            return;
+        }
+        let edge = node.interval.edge();
+        if edge >= subject.edge() {
+            self.visit_owners_at(node.left, subject, visit);
+        }
+        if edge == subject.edge()
+            && node.interval.start_mm() < subject.end_mm()
+            && node.interval.end_mm() > subject.start_mm()
+        {
+            visit(node.owner);
+        }
+        if (edge, node.interval.start_mm()) < (subject.edge(), subject.end_mm()) {
+            self.visit_owners_at(node.right, subject, visit);
+        }
+    }
+
     /// 测试用：索引持有的逻辑字节数。
     #[cfg(any(test, feature = "execution-evidence"))]
     pub(crate) fn retained_logical_bytes(&self) -> u64 {

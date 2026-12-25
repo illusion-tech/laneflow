@@ -24,6 +24,41 @@ fn changing_clusters(scale: u32, dt: u32, clusters: u32) -> LaneChange {
     LaneChange::new(&bundle, execution_config("1"))
 }
 
+/// 目标边起点处的车身，向上游查找时只在要求时才走到登记横移的源边。
+#[test]
+fn an_upstream_search_reaches_across_a_registered_handoff_only_on_request() {
+    use crate::kernel::placement::OccupiedBody;
+    let mut sample = changing_world(10_000, 33);
+    let (route, source, edges) = sample
+        .routes
+        .iter()
+        .find_map(|route| {
+            let compiled = sample.world.state.compiled_route(*route)?;
+            let &(source, _) = compiled.handoff_windows().first()?;
+            let edges = [0, 1].map(|next| compiled.edges[source as usize + next]);
+            Some((*route, source, edges))
+        })
+        .unwrap();
+    for across in [false, true] {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let body = OccupiedBody {
+            route,
+            cursor: source + 1,
+            front_mm: 0,
+            length_mm: 0,
+        };
+        let state = &mut sample.world.state;
+        let found = state.search_upstream(body, 5_000, across, |_, window, _| {
+            seen.borrow_mut().push(window.edge);
+            Ok(false)
+        });
+        assert_eq!(found.ok(), Some(Vec::new()));
+        let seen = seen.into_inner();
+        assert!(seen.contains(&edges[1]));
+        assert_eq!(seen.contains(&edges[0]), across);
+    }
+}
+
 /// 推进到首个预约获准；此后只续行，不再提交新申请。
 fn until_granted(sample: &mut LaneChange, tick: TickInput) {
     while sample.world.committed_handoff_vehicles().next().is_none() {

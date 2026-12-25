@@ -5,6 +5,7 @@ use core::cell::Cell;
 use laneflow_static_contract::LaneEdgeOrdinal;
 
 use super::{Body, BranchPair, RouteDiverge, Standing, comparable, link, relate, stands};
+use crate::kernel::conflict::ConflictReservation;
 use crate::kernel::phase::StepReadView;
 use crate::kernel::tables::{CompiledRoute, occupancy_front_gap};
 use crate::kernel::tick::{follower_feasible, follower_safe_room_um, leader_query_horizon};
@@ -148,16 +149,17 @@ impl<'a> StepReadView<'a> {
         }
     }
 
-    /// 持有预约或负有腾让义务的车辆中，因 `new` 停在当前位置而到不了所需位置的第一辆。
+    /// `holders` 和为它们腾让的车辆中，因 `new` 停在当前位置而到不了所需位置的第一辆。
     ///
     /// 只计 `new` 这一项限制：它们自己的前车由授权时的空间条件保证。
-    pub(crate) fn passage_blocked_by(
+    pub(crate) fn passage_blocked_by<'r>(
         self,
         new: &VehicleState,
+        holders: impl IntoIterator<Item = &'r ConflictReservation>,
     ) -> Result<Option<VehicleHandle>, StepError> {
         let invariant = StepError::ConflictInvariantViolation;
         let new_body = self.body_of(new).ok_or(invariant)?;
-        for held in self.conflict_read().committed_reservations() {
+        for held in holders {
             let blocked = Cell::new(Ok(None));
             self.any_required_front(
                 held.owner(),
