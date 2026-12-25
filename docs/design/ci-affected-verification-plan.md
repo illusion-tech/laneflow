@@ -68,8 +68,8 @@ Clippy、wire 审计、cargo-deny。
 | 首页演示               | web-demo                              | wasm32 的 clippy 与 `xtask check-web-demo`     |
 
 PR 的三个专项 job 与 `Web demo checks` 按上表执行。Evidence 的两行可独立
-选中。首页演示的核对命令写在 xtask 里，注册表把它登记为演示 crate 的
-输入，修改命令时同样选中该行。
+选中。首页演示的核对命令写在 xtask 里，注册表把命令、它的入口与工具链
+核对登记为演示 crate 的输入，修改这些文件时同样选中该行。
 
 `Web demo checks` 属于对外网站（#1574），不是 required check，由
 `Rust checks` 核对它的 job 结论与核对步骤的结果，应执行而被跳过同样失败。

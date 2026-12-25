@@ -2413,12 +2413,22 @@ mod tests {
         let workspace = real_workspace();
         for path in [
             "xtask/src/wire_audit.rs",
-            "xtask/src/main.rs",
+            "xtask/src/measurement.rs",
             "xtask/src/format_derived.rs",
         ] {
             let plan = build_plan(&files(&[path]), &workspace, &registry(), consistent());
             assert!(!plan.full, "{path} 不应全量：{:?}", plan.reasons);
             assert_eq!(plan.seeds, names(&["xtask"]), "{path}");
+        }
+        // 首页演示的核对命令与它的入口另以演示 crate 为种子，同样不全量。
+        for path in [
+            "xtask/src/main.rs",
+            "xtask/src/toolchain_pinning.rs",
+            "xtask/src/web_demo.rs",
+        ] {
+            let plan = build_plan(&files(&[path]), &workspace, &registry(), consistent());
+            assert!(!plan.full, "{path} 不应全量：{:?}", plan.reasons);
+            assert_eq!(plan.seeds, names(&["laneflow-web-demo", "xtask"]), "{path}");
         }
         for path in [
             "xtask/src/ci_plan.rs",

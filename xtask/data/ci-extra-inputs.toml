@@ -275,6 +275,15 @@ consumers = ["laneflow-corridor-generator"]
 
 # 不是文件读取：首页演示的构建与核对命令写在 xtask 里，改它时 `Web demo checks` 要
 # 重新执行（docs/design/website.md §8.1），而 xtask 自身不在演示 crate 的依赖里。
+# 依次登记命令的入口、它调用的工具链核对与仓库根定位，以及命令本身。
+[[input]]
+path = "xtask/src/main.rs"
+consumers = ["laneflow-web-demo"]
+
+[[input]]
+path = "xtask/src/toolchain_pinning.rs"
+consumers = ["laneflow-web-demo"]
+
 [[input]]
 path = "xtask/src/web_demo.rs"
 consumers = ["laneflow-web-demo"]
