@@ -51,7 +51,8 @@ const CONTACT_WORK: usize = 4_000_000;
 /// 为避开停止线之前的接触，停止线最多后移的距离。
 pub(crate) const MAX_SETBACK_MM: u32 = 3_000;
 
-/// 后移停止线时比估算多留的距离。连接随停止线重选，发布坐标的舍入也会使接触位置略变。
+/// 后移停止线时比估算多留的距离，合计仍不超过 [`MAX_SETBACK_MM`]。连接随停止线重选，发布坐标的
+/// 舍入也会使接触位置略变。
 const SETBACK_MARGIN_MM: u32 = 10;
 
 type Point = [f64; 3];
@@ -807,7 +808,8 @@ impl ReadbackFindings {
             let more = u32::try_from(more).unwrap_or(u32::MAX);
             let total = (current.get(&path.id).copied().unwrap_or(0))
                 .saturating_add(more)
-                .saturating_add(SETBACK_MARGIN_MM);
+                .saturating_add(SETBACK_MARGIN_MM)
+                .min(MAX_SETBACK_MM);
             let lane = &path.entry_edge_id;
             let setback = self.setbacks.entry(lane.clone()).or_default();
             *setback = total.max(*setback);
@@ -2665,7 +2667,7 @@ fn read_conflict_passages<'a>(
             return 0;
         }
         let moved = moved.get(path.id).copied().unwrap_or(0);
-        u64::from(MAX_SETBACK_MM.saturating_sub(moved.saturating_add(SETBACK_MARGIN_MM)))
+        u64::from(MAX_SETBACK_MM.saturating_sub(moved))
     };
     let mut conflicts = Vec::with_capacity(pairs.len());
     // 收齐全部停止线之前的接触，报告其中第一处。
