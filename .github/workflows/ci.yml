@@ -117,7 +117,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      # 定时与手工事件没有可比的变更基线，两个输出恒为真（#1795）；其余事件
+      # 定时与手工事件没有可比的变更基线，三个输出恒为真（#1795）；其余事件
       # 原样透传路径检测的结果。
       rust: >-
         ${{ (steps.filter.outputs.rust == 'true' || github.event_name == 'schedule' ||
@@ -125,6 +125,9 @@ jobs:
       bevy: >-
         ${{ (steps.filter.outputs.bevy == 'true' || github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch') && 'true' || steps.filter.outputs.bevy }}
+      site: >-
+        ${{ (steps.filter.outputs.site == 'true' || github.event_name == 'schedule' ||
+            github.event_name == 'workflow_dispatch') && 'true' || steps.filter.outputs.site }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,6 +203,13 @@ jobs:
               - 'Cargo.lock'
               - 'clippy.toml'
               - '.github/workflows/ci.yml'
+            # rust 过滤器以外的网站输入。命中 rust 时网站检查也执行，所以演示 crate、
+            # 工具链、核对命令的源码与 workflow 不在这里重复。与
+            # xtask/data/ci-extra-inputs.toml 的 [site] 一致，由 xtask 的测试核对。
+            site:
+              - 'site/**'
+              - 'assets/brand/**'
+              - 'xtask/data/site.toml'
 
   # PR 按计划选择工作步骤。队列独立运行影子计划。
   pr-plan:
@@ -220,6 +230,7 @@ jobs:
       evidence_tests: ${{ steps.plan.outputs.evidence_tests }}
       workspace_packages: ${{ steps.plan.outputs.workspace_packages }}
       web_demo: ${{ steps.plan.outputs.web_demo }}
+      site: ${{ steps.plan.outputs.site }}
       rust_receipt: ${{ steps.plan.outputs.rust_receipt }}
     steps:
       - &plan-checkout
@@ -641,7 +652,7 @@ jobs:
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
-    needs: [changes, pr-plan, rust-tests-runtime, rust-tests-converter, rust-tests-compiler, rust-tests-rest, rust-features, format-derived, rust-lints, web-demo]
+    needs: [changes, pr-plan, rust-tests-runtime, rust-tests-converter, rust-tests-compiler, rust-tests-rest, rust-features, format-derived, rust-lints, web-demo, site]
     # 工作 job 失败或意外跳过时由同名必查报告失败。已取消的运行一起停止。
     if: ${{ !cancelled() }}
     permissions: {}
@@ -658,14 +669,16 @@ jobs:
       FULL_COVERAGE: ${{ github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true' }}
       # 首页演示的核对步骤本轮应当执行还是应当跳过，与它的 job 里 RUN_WEB_DEMO 是同一个条件。
       HAS_WEB_DEMO: ${{ (github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.pr-plan.outputs.web_demo == 'true') }}
+      # 网站的核对步骤同理，与它的 job 里 RUN_SITE 是同一个条件。
+      HAS_SITE: ${{ (github.event_name != 'pull_request' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.site == 'true')) || (github.event_name == 'pull_request' && needs.pr-plan.outputs.site == 'true') }}
     steps:
-      # 格式派生值与首页演示两个 job 以步骤级 skip 处理不适用的变更，job 结论恒为 success。
-      # 前十段是各 job 的结论：路径检测、PR 计划、默认测试的四个分组 job、feature、
-      # 格式派生值、静态检查、首页演示。分组 job 的条件相同，范围里没有包的组也以成功结束；静态
+      # 格式派生值、首页演示与网站三个 job 以步骤级 skip 处理不适用的变更，job 结论恒为 success。
+      # 前十一段是各 job 的结论：路径检测、PR 计划、默认测试的四个分组 job、feature、
+      # 格式派生值、静态检查、首页演示、网站。分组 job 的条件相同，范围里没有包的组也以成功结束；静态
       # 检查 job 的前置与分组 job 相同，跑到这里时结论必须是成功。
       # 接下来四段是四个分组各自的测试步骤结论。job 成功而测试步骤被跳过，只看 job 结论
       # 发现不了，所以逐组核对：范围里有包时必须是 success，范围是空集时是 skipped。
-      # 再一段是首页演示核对步骤的结论，理由相同。
+      # 再两段是首页演示与网站核对步骤的结论，理由相同。
       # 再下来四段只在 FULL_COVERAGE 为真时出现：范围是完整 workspace，没有计划回执
       # 可比，逐组核对本组回报的覆盖清单与本组的全部包逐字相同，少报、多报或重复都过不了；
       # 本组的全部包清单本身也必须在，两边都没有清单不算相同。
@@ -675,17 +688,17 @@ jobs:
           EXPECTED: >-
             success/${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}/success/success/success/success/${{
               (needs.changes.outputs.rust == 'true' || needs.pr-plan.outputs.evidence_clippy == 'true' || needs.pr-plan.outputs.evidence_tests == 'true') && 'success' || 'skipped'
-              }}/success/success/success/${{ env.HAS_SCOPE == 'true' && 'success/success/success/success' || 'skipped/skipped/skipped/skipped' }}/${{
-              env.HAS_WEB_DEMO == 'true' && 'success' || 'skipped' }}${{
+              }}/success/success/success/success/${{ env.HAS_SCOPE == 'true' && 'success/success/success/success' || 'skipped/skipped/skipped/skipped' }}/${{
+              env.HAS_WEB_DEMO == 'true' && 'success' || 'skipped' }}/${{ env.HAS_SITE == 'true' && 'success' || 'skipped' }}${{
               env.FULL_COVERAGE == 'true' && '/true/true/true/true' || '' }}${{
               env.FULL_RUN == 'true' && '/true/true/success' || '' }}
           OBSERVED: >-
             ${{ needs.changes.result }}/${{ needs.pr-plan.result }}/${{ needs.rust-tests-runtime.result }}/${{
               needs.rust-tests-converter.result }}/${{ needs.rust-tests-compiler.result }}/${{ needs.rust-tests-rest.result }}/${{
               needs.rust-features.result }}/${{ needs.format-derived.result }}/${{ needs.rust-lints.result }}/${{
-              needs.web-demo.result }}/${{ needs.rust-tests-runtime.outputs.workspace_tests }}/${{ needs.rust-tests-converter.outputs.workspace_tests }}/${{
+              needs.web-demo.result }}/${{ needs.site.result }}/${{ needs.rust-tests-runtime.outputs.workspace_tests }}/${{ needs.rust-tests-converter.outputs.workspace_tests }}/${{
               needs.rust-tests-compiler.outputs.workspace_tests }}/${{ needs.rust-tests-rest.outputs.workspace_tests }}/${{
-              needs.web-demo.outputs.web_demo }}${{
+              needs.web-demo.outputs.web_demo }}/${{ needs.site.outputs.site }}${{
               env.FULL_COVERAGE == 'true' && format('/{0}/{1}/{2}/{3}',
                 (needs.rust-tests-runtime.outputs.covered_packages == needs.rust-tests-runtime.outputs.group_packages && needs.rust-tests-runtime.outputs.group_packages != ''),
                 (needs.rust-tests-converter.outputs.covered_packages == needs.rust-tests-converter.outputs.group_packages && needs.rust-tests-converter.outputs.group_packages != ''),
@@ -708,6 +721,7 @@ jobs:
           WORKSPACE_TESTS: ${{ needs.rust-tests-runtime.outputs.workspace_tests }}
           EVIDENCE_TESTS: ${{ needs.rust-features.result == 'skipped' && 'skipped' || needs.rust-features.outputs.evidence_tests }}
           WEB_DEMO: ${{ needs.web-demo.outputs.web_demo }}
+          SITE: ${{ needs.site.outputs.site }}
           RUNTIME: ${{ needs.rust-tests-runtime.outputs.covered_packages }}
           CONVERTER: ${{ needs.rust-tests-converter.outputs.covered_packages }}
           COMPILER: ${{ needs.rust-tests-compiler.outputs.covered_packages }}
@@ -722,7 +736,7 @@ jobs:
             fi
           done
           covered="${covered:-[]}"
-          test "$EXPECTED" = "$PLAN/rust/$EVIDENCE_CLIPPY/$WORKSPACE_TESTS/$EVIDENCE_TESTS/$WEB_DEMO/$covered"
+          test "$EXPECTED" = "$PLAN/rust/$EVIDENCE_CLIPPY/$WORKSPACE_TESTS/$EVIDENCE_TESTS/$WEB_DEMO/$SITE/$covered"
 
   # 四个默认测试 job 与前置判定影子都结束后才出报告：前置判定的 job 可能比它们晚结束，
   # 没跑完的 job 取不到日志。前置判定被跳过的事件上照常出报告。
@@ -1117,6 +1131,104 @@ jobs:
         run: |
           set -euo pipefail
           echo "laneflow-web-demo is not in the affected packages; skipping web demo checks."
+
+  # 官网的依赖、来源、页面与大小检查（docs/design/website.md §8）。不是 required check，
+  # 由 Rust checks 核对它的结论与核对步骤的结果。
+  site:
+    name: Site checks
+    runs-on: ubuntu-latest
+    needs: [changes, pr-plan]
+    # 前置失败时红而不是被跳过；取消随整个运行跳过。
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+    outputs:
+      site: ${{ steps.site.outcome }}
+    env:
+      RUN_SITE: >-
+        ${{ (github.event_name != 'pull_request' &&
+             (needs.changes.outputs.rust == 'true' || needs.changes.outputs.site == 'true')) ||
+            (github.event_name == 'pull_request' && needs.pr-plan.outputs.site == 'true') }}
+    steps:
+      - name: Fail closed when path detection or the PR plan did not succeed
+        if: >-
+          needs.changes.result != 'success' ||
+          (github.event_name == 'pull_request' && needs.pr-plan.result != 'success')
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::Detect path changes result=${{ needs.changes.result }}, PR verification plan result=${{ needs.pr-plan.result }}; Site checks fail closed."
+          exit 1
+
+      - name: Checkout
+        if: env.RUN_SITE == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust toolchain
+        id: setup-rust
+        if: env.RUN_SITE == 'true'
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: wasm32-unknown-unknown
+
+      # 网站也要构建首页演示，恢复 Web demo checks 写入的缓存，自己不写。
+      - name: Cache Rust dependencies
+        if: env.RUN_SITE == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: laneflow-msrv-${{ steps.setup-rust.outputs.toolchain }}-web-demo
+          save-if: false
+          cache-targets: true
+
+      # 版本与 Cargo.lock 的 wasm-bindgen 相同，由 check-site 核对。
+      - name: Fetch wasm-bindgen CLI 0.2.130
+        id: wasm-bindgen-archive
+        if: env.RUN_SITE == 'true'
+        uses: ./.github/actions/fetch-verified-archive
+        with:
+          url: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+          sha256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+          filename: wasm-bindgen.tar.gz
+          save-if: "false"
+
+      - name: Install wasm-bindgen CLI 0.2.130
+        if: env.RUN_SITE == 'true'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.wasm-bindgen-archive.outputs.archive }}
+        run: |
+          set -euo pipefail
+
+          extract_dir="$RUNNER_TEMP/wasm-bindgen-extract"
+          mkdir -p "$extract_dir"
+          tar --extract --gzip --file "$ARCHIVE" --directory "$extract_dir" --strip-components=1
+          install -m 0755 "$extract_dir/wasm-bindgen" "$RUNNER_TEMP/"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # npm 随 Node 提供。依赖每次从锁文件安装，不缓存。
+      - name: Set up Node.js
+        if: env.RUN_SITE == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.node-version
+          package-manager-cache: false
+
+      # Chrome 与 ChromeDriver 用 runner 镜像自带的一对，两者版本相配。
+      - name: Build and verify site
+        id: site
+        if: env.RUN_SITE == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROMEDRIVER="${CHROMEWEBDRIVER:?}/chromedriver"
+          cargo run --locked -p xtask -- check-site
+
+      - name: Skip site checks when the site is not affected
+        if: env.RUN_SITE != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Neither site inputs nor laneflow-web-demo are affected; skipping site checks."
 
   # wire 工具链审计与运行时架构检查自 Rust checks 拆出、与之并行，压缩合并路径
   # 关键路径（#1061）；检查语义不变，成为独立 required check。

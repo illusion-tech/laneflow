@@ -62,7 +62,17 @@ struct RegistryFile {
     #[serde(default)]
     input: Vec<EmbedEntry>,
     #[serde(default)]
+    site: SiteSection,
+    #[serde(default)]
     fuzz_comparison_test: Vec<fuzz_comparison::TestTarget>,
+}
+
+/// 网站检查的输入，不在 Cargo 依赖图中。只决定网站检查是否执行，不影响其他任务的归类。
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct SiteSection {
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -124,6 +134,7 @@ struct Registry {
     reviewed_unparsed: Vec<String>,
     /// 归类用合并输入图：嵌入边 ∪ 运行时读取声明边。
     inputs: EmbedMap,
+    site_paths: Vec<String>,
     fuzz_comparison_tests: Vec<fuzz_comparison::TestTarget>,
 }
 
@@ -250,6 +261,7 @@ impl Registry {
             embed,
             reviewed_unparsed,
             inputs,
+            site_paths: file.site.paths,
             fuzz_comparison_tests: file.fuzz_comparison_test,
         })
     }
@@ -768,6 +780,9 @@ enum TaskPackages {
         gate: &'static [&'static str],
         packages: &'static [&'static str],
     },
+    /// 网站检查：演示 crate 受影响，或改动命中注册表的 `site.paths` 时执行。网站不是
+    /// Cargo 包，执行范围记为它构建的演示 crate。
+    Site,
 }
 
 impl TaskPackages {
@@ -785,6 +800,9 @@ struct TaskDef {
     packages: TaskPackages,
     note: &'static str,
 }
+
+/// 首页演示：网站构建它，它受影响时网站检查也要执行。
+const SITE_PACKAGE: &str = "laneflow-web-demo";
 
 /// 与 ci.yml 重活 job 的现行步骤一一对应；接线批次只改消费方式不改表。
 const TASKS: &[TaskDef] = &[
@@ -870,8 +888,13 @@ const TASKS: &[TaskDef] = &[
     },
     TaskDef {
         name: "web-demo",
-        packages: TaskPackages::when_affected(&["laneflow-web-demo"]),
+        packages: TaskPackages::when_affected(&[SITE_PACKAGE]),
         note: "首页演示受影响时编译 wasm32、在浏览器中核对 5 个种子的摘要并核对体积（#1873）",
+    },
+    TaskDef {
+        name: "site",
+        packages: TaskPackages::Site,
+        note: "站点输入或首页演示受影响时构建网站，核对依赖、来源、页面与大小（#1575）",
     },
     TaskDef {
         name: "wire-audit",
@@ -992,29 +1015,35 @@ fn build_plan_with(
         affected.iter().cloned().collect()
     };
 
+    let site_selected = full
+        || affected.contains(SITE_PACKAGE)
+        || files.iter().any(|path| {
+            registry
+                .site_paths
+                .iter()
+                .any(|pattern| glob_match(pattern, path))
+        });
+
     let tasks = TASKS
         .iter()
         .map(|def| {
-            let packages: Vec<String> = if !has_rust_seed && !full {
-                Vec::new()
-            } else {
-                match &def.packages {
-                    TaskPackages::Affected => task_pool.clone(),
-                    TaskPackages::AffectedExclude(excluded) => task_pool
-                        .iter()
-                        .filter(|name| !excluded.contains(&name.as_str()))
-                        .cloned()
-                        .collect(),
-                    TaskPackages::Fixed(fixed) => {
-                        fixed.iter().map(|name| (*name).to_owned()).collect()
-                    }
-                    TaskPackages::Gate { gate, packages } => {
-                        let gate_open = full || gate.iter().any(|name| affected.contains(*name));
-                        if gate_open {
-                            packages.iter().map(|name| (*name).to_owned()).collect()
-                        } else {
-                            Vec::new()
-                        }
+            let packages: Vec<String> = match &def.packages {
+                TaskPackages::Site if site_selected => vec![SITE_PACKAGE.to_owned()],
+                TaskPackages::Site => Vec::new(),
+                _ if !has_rust_seed && !full => Vec::new(),
+                TaskPackages::Affected => task_pool.clone(),
+                TaskPackages::AffectedExclude(excluded) => task_pool
+                    .iter()
+                    .filter(|name| !excluded.contains(&name.as_str()))
+                    .cloned()
+                    .collect(),
+                TaskPackages::Fixed(fixed) => fixed.iter().map(|name| (*name).to_owned()).collect(),
+                TaskPackages::Gate { gate, packages } => {
+                    let gate_open = full || gate.iter().any(|name| affected.contains(*name));
+                    if gate_open {
+                        packages.iter().map(|name| (*name).to_owned()).collect()
+                    } else {
+                        Vec::new()
                     }
                 }
             };

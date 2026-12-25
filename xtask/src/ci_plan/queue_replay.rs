@@ -43,7 +43,7 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use super::{Plan, TASKS, TaskDef, TaskPackages};
+use super::{Plan, SITE_PACKAGE, TASKS, TaskDef, TaskPackages};
 use crate::github_api::{GhCli, Transport};
 
 /// 回放只认的事件：队列按自己的 base 与 head 重算，不读 PR 事件的计划输出。
@@ -113,6 +113,7 @@ const EVIDENCE: &str = "Evidence fixture tests";
 const PLACEMENT: &str = "Placement fixture tests";
 const URBAN: &str = "Urban harness tests";
 const WEB_DEMO: &str = "Web demo checks";
+const SITE: &str = "Site checks";
 const WIRE: &str = "Wire toolchain audit";
 
 const REPLAY_TASKS: &[ReplayTask] = &[
@@ -195,6 +196,12 @@ const REPLAY_TASKS: &[ReplayTask] = &[
         name: "web-demo",
         jobs: &[WEB_DEMO],
         steps: &["Check wasm32 lints", "Build and verify web demo"],
+        scope: Scope::ByPackage,
+    },
+    ReplayTask {
+        name: "site",
+        jobs: &[SITE],
+        steps: &["Build and verify site"],
         scope: Scope::ByPackage,
     },
     ReplayTask {
@@ -1086,6 +1093,7 @@ fn full_scope(packages: &TaskPackages, members: &BTreeSet<String>) -> BTreeSet<S
         TaskPackages::Fixed(set) | TaskPackages::Gate { packages: set, .. } => {
             set.iter().map(|name| (*name).to_owned()).collect()
         }
+        TaskPackages::Site => [SITE_PACKAGE.to_owned()].into(),
     }
 }
 
@@ -2296,6 +2304,17 @@ mod tests {
                 ],
             ),
             (
+                SITE,
+                "success",
+                &[
+                    ("Set up job", "success"),
+                    ("Checkout", "skipped"),
+                    ("Build and verify site", "skipped"),
+                    ("Skip site checks when the site is not affected", "success"),
+                    ("Complete job", "success"),
+                ],
+            ),
+            (
                 WIRE,
                 "success",
                 &[
@@ -2425,6 +2444,17 @@ mod tests {
                         "Skip web demo checks when the demo is not affected",
                         "skipped",
                     ),
+                    ("Complete job", "success"),
+                ],
+            ),
+            (
+                SITE,
+                "success",
+                &[
+                    ("Set up job", "success"),
+                    ("Checkout", "success"),
+                    ("Build and verify site", "success"),
+                    ("Skip site checks when the site is not affected", "skipped"),
                     ("Complete job", "success"),
                 ],
             ),
@@ -2612,10 +2642,9 @@ mod tests {
         // 整个重活 job 被跳过算路径门的决定，前提是 job 自己的条件在合并组上
         // 只读路径检测（PR 计划只在 PR 上有结果）。
         let ci = read(CI_WORKFLOW);
-        let heavy = TEST_GROUPS
-            .iter()
-            .copied()
-            .chain([LINTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WEB_DEMO, WIRE]);
+        let heavy = TEST_GROUPS.iter().copied().chain([
+            LINTS, FEATURES, EVIDENCE, PLACEMENT, URBAN, WEB_DEMO, SITE, WIRE,
+        ]);
         for job in heavy {
             let rest = beyond_path_detection(&job_condition(&ci, &job_block(&ci, job)));
             assert!(rest.is_empty(), "{job} 的条件还读了别的：{rest}");
@@ -3091,7 +3120,7 @@ mod tests {
 
         let text = render(&plan(false, selected), &members(), &observation);
         assert!(text.contains(&format!(
-            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 8（其中漏选 3）、现行漏跑 0、没跑完 0、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
+            "逐任务 {} 项：一致 0、收窄 0、覆盖未证实 1、候选跳过 9（其中漏选 3）、现行漏跑 0、没跑完 0、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
             TASKS.len()
         )));
         assert!(
@@ -3105,7 +3134,7 @@ mod tests {
         assert_eq!(
             replay_line(&plan(false, selected), Ok(&rows)),
             format!(
-                "queue-replay plan=affected tasks={} same=0 narrowed=0 unproven=1 narrowed_missed=0 skipped=8 current_skipped=0 unfinished=0 incomparable=5 evidenced={} missed=3 missed_tasks=\"clippy-execution-evidence|placement-fixtures|wire-audit\"",
+                "queue-replay plan=affected tasks={} same=0 narrowed=0 unproven=1 narrowed_missed=0 skipped=9 current_skipped=0 unfinished=0 incomparable=5 evidenced={} missed=3 missed_tasks=\"clippy-execution-evidence|placement-fixtures|wire-audit\"",
                 TASKS.len(),
                 TASKS.len() - 6
             )
@@ -3259,7 +3288,7 @@ mod tests {
         // summary：单列没跑完，不计入零漏选的有效样本，不报漏选。
         let text = render(&plan(true, &[]), &members(), &observation);
         assert!(text.contains(&format!(
-            "逐任务 {} 项：一致 6、收窄 0、覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 3、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
+            "逐任务 {} 项：一致 7、收窄 0、覆盖未证实 0、候选跳过 0（其中漏选 0）、现行漏跑 0、没跑完 3、比不了 5（没执行到 5、部分执行 0、无法确认 0）。",
             TASKS.len()
         )));
         assert!(text.contains("这次运行不计入零漏选的有效样本"));
@@ -4283,7 +4312,7 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("1", "0", "13", "0"),
+            ("1", "0", "14", "0"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4386,7 +4415,7 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("14", "13", "0", "1", "13", "0"),
+            ("15", "14", "0", "1", "14", "0"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4407,11 +4436,11 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("14", "0", "13", "0"),
+            ("15", "0", "14", "0"),
             "{line}"
         );
         let text = render(&skip, &members(), &observation);
-        assert!(text.contains("候选跳过 14（其中漏选 0）、"), "{text}");
+        assert!(text.contains("候选跳过 15（其中漏选 0）、"), "{text}");
         assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
         assert!(!text.contains("⚠️"), "{text}");
         assert!(
@@ -4435,11 +4464,11 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("14", "13", "1"),
+            ("15", "14", "1"),
             "{line}"
         );
         let text = render(&skip, &members(), &observation);
-        assert!(text.contains("候选跳过 14（其中漏选 1）、"), "{text}");
+        assert!(text.contains("候选跳过 15（其中漏选 1）、"), "{text}");
         assert!(text.contains("⚠️ 漏选：test-default。"), "{text}");
         assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
     }
@@ -4587,12 +4616,12 @@ mod tests {
         let rows = replay(&skip, &members(), &observation, Attribution::Unknown);
         let line = replay_line(&skip, Ok(&rows));
         let counts = fields(&line);
-        assert_eq!(counts["skipped"], "14", "{line}");
-        assert_eq!(counts["evidenced"], "13", "{line}");
+        assert_eq!(counts["skipped"], "15", "{line}");
+        assert_eq!(counts["evidenced"], "14", "{line}");
         assert_eq!(counts["missed"], "1", "{line}");
         assert_eq!(counts["missed_tasks"], "test-default", "{line}");
         let text = render(&skip, &members(), &observation);
-        assert!(text.contains("候选跳过 14（其中漏选 1）、"), "{text}");
+        assert!(text.contains("候选跳过 15（其中漏选 1）、"), "{text}");
         assert!(text.contains("⚠️ 漏选：test-default。"), "{text}");
         assert!(text.contains("这次运行不计入零漏选的有效样本"), "{text}");
         assert!(
@@ -4623,7 +4652,7 @@ mod tests {
                 counts["evidenced"].as_str(),
                 counts["missed"].as_str(),
             ),
-            ("14", "13", "1", "13", "0"),
+            ("15", "14", "1", "14", "0"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4655,7 +4684,7 @@ mod tests {
                 counts["incomparable"].as_str(),
                 counts["evidenced"].as_str()
             ),
-            ("1", "13"),
+            ("1", "14"),
             "{line}"
         );
         let text = render(&full, &members(), &observation);
@@ -4784,7 +4813,7 @@ mod tests {
 
         // summary：单列覆盖未证实，不计入零漏选的有效样本，也不报漏选。
         let text = render(&plan(false, selected), &members(), &observation);
-        assert!(text.contains("收窄 0、覆盖未证实 1、候选跳过 13（其中漏选 0）"));
+        assert!(text.contains("收窄 0、覆盖未证实 1、候选跳过 14（其中漏选 0）"));
         assert!(text.contains(
             "覆盖未证实（候选收窄，现行全量执行失败、超时或取消，分不出失败在保留的还是省掉的包里）：test-default。"
         ));
@@ -5587,10 +5616,10 @@ mod tests {
         );
         let broken = fields(&broken_line);
         assert_eq!(broken["tasks"], tasks.to_string());
-        assert_eq!(broken["same"], "6");
+        assert_eq!(broken["same"], "7");
         assert_eq!(broken["unfinished"], "3");
         assert_eq!(broken["incomparable"], "5");
-        assert_eq!(broken["evidenced"], "6");
+        assert_eq!(broken["evidenced"], "7");
         assert_eq!(broken["missed"], "0");
         assert_eq!(broken["skipped"], "0");
 

@@ -414,6 +414,12 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
   `laneflow-web-demo` 时运行，其余事件按 Rust 路径检测；不适用时以显式 skip
   成功。它不是 required check，由 `Rust checks` 核对它的结论与核对步骤的
   结果。它只对一个场景做回归检查，不表示浏览器是受支持的平台。
+- `Site checks`：`xtask check-site`（#1575）。它从锁文件安装 `site/` 的 npm 依赖并
+  审计漏洞，构建网站，核对许可证、每个文件的来源、站内链接、安全策略与大小，再在
+  runner 自带的 Chrome 里打开两个首页，确认演示能播放、哈希核对一致。PR 计划选中站点
+  输入或 `laneflow-web-demo` 时运行，其余事件按 `ci.yml` 的 `rust` 与 `site` 过滤器；
+  不适用时以显式 skip 成功。它不是 required check，由 `Rust checks` 核对。规则见
+  `dependency-security.md` 第 9 节。
 - `Evidence fixture tests` 与 `Rust checks` 的 workspace 步分别负责专项和其余测试
   （#1108）。在 PR 上，计划分别选择 urban-harness 与 urban-generator 两包的完整
   测试，以及 bevy 的 `corridor_traffic_smoke` 目标。`RUSTC_WRAPPER` 与 sccache

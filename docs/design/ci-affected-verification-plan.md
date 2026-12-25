@@ -66,18 +66,18 @@ Clippy、wire 审计、cargo-deny。
 | Placement              | runtime、scenario、junction-generator | 三包在 `placement-fixtures` 下的 clippy 与测试 |
 | Urban 的 Adapter 测试  | urban-harness                         | `adapter` 配置的 harness 测试                  |
 | 首页演示               | web-demo                              | wasm32 的 clippy 与 `xtask check-web-demo`     |
+| 网站                   | web-demo，或命中 `site.paths`         | `xtask check-site`                             |
 
-PR 的三个专项 job 与 `Web demo checks` 按上表执行。Evidence 的两行可独立
+PR 的三个专项 job、`Web demo checks` 与 `Site checks` 按上表执行。Evidence 的两行可独立
 选中。首页演示的核对命令写在 xtask 里，注册表把命令、它的入口与工具链
 核对登记为演示 crate 的输入，修改这些文件时同样选中该行。
 
-`Web demo checks` 属于对外网站（#1574），不是 required check，由
-`Rust checks` 核对它的 job 结论与核对步骤的结果，应执行而被跳过同样失败。
-网站的另一项任务 `Site checks` 随第一个引入 `site/` 的 PR 接入，按注册表
-登记的站点输入选中，核对方式相同。全量回退选中已经接入的任务；尚未接入的
-任务不在计划中，也不要求结果。`site/**` 登记为只触发 `Site checks`，
-对 Rust 检查不适用，依据是没有 Rust 代码读取该目录。任务内容、输入
-清单与接入顺序见[对外网站][website]第 8 节。
+`Web demo checks` 与 `Site checks` 属于对外网站（#1574），不是 required
+check，由 `Rust checks` 核对它们的 job 结论与核对步骤的结果，应执行而被
+跳过同样失败。网站不是 Cargo 包，它的输入登记在注册表的 `site.paths` 中，
+只决定 `Site checks` 是否执行，不影响其他任务的归类。`site/**` 对 Rust
+检查不适用，依据是没有 Rust 代码读取该目录。任务内容与输入清单见
+[对外网站][website]第 8 节。
 
 默认测试按组拆在四个并行的 job 里：`Rust default tests (runtime)`、
 `Rust default tests (converter)`、`Rust default tests (compiler)` 与
