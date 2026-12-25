@@ -37,7 +37,7 @@ LaneFlow 使用仓库内 `.github/workflows/codeql.yml` 的 GitHub CodeQL advanc
 dispatch 中完成 actions/rust 双语言 job 与 analysis；候选文件或历史 default analysis 不能替代该 active
 setup identity。冻结配置为：
 
-- 显式分析 `actions` 与 `rust`，使用 `default` query suite、GitHub-hosted Ubuntu runner 和
+- 显式分析 `actions`、`rust` 与 `javascript-typescript`，使用 `default` query suite、GitHub-hosted Ubuntu runner 和
   `none` build mode。
 - init 步骤带 `config-file: ./.github/codeql/config.yml`（#1781）：不指定查询套件，仍为
   `default`；`paths-ignore` 把测试类路径排除出分析——`**/tests/**`（含包根下的集成
@@ -73,8 +73,8 @@ setup identity。冻结配置为：
   （crates/examples）内的未知新输入由目录通配兜底触发全量；`**/tests/**` 与
   `**/fixtures/**` 全局条目兜底测试数据类新位置；其余新增编译期嵌入位置必须
   在引入时同步补过滤器条目（#1299 评审更正）。
-- 对外网站的 `site/` 入库时增加 `javascript-typescript`（#1574），由第一个引入 `site/` 的 PR
-  接入，此前不分析该语言。它与现有两种语言遵守同一套规则：PR 与 `merge_group` 的差异含适用路径
+- `javascript-typescript` 分析对外网站的 `site/`（#1574，由 #1575 接入）。它与另外两种语言遵守
+  同一套规则：PR 与 `merge_group` 的差异含适用路径
   时实际分析；不含时以显式 skip 模式完成，并在 PR 上传不含告警的 SARIF；路径检测失败时失败
   关闭；`main` 的 `push`、每周调度与手工 dispatch 恒全量分析。它的适用路径单独判定，覆盖
   `site/**` 中的 JavaScript 与 TypeScript 源码、清单与锁文件，以及本 workflow 与 CodeQL 配置。
@@ -183,7 +183,7 @@ GitHub 官方说明见 [Code scanning merge protection][merge-protection]、
 
 - Dependabot vulnerability alerts 可用。
 - Dependabot security updates 保持启用。
-- Cargo 与 GitHub Actions version updates 由 `.github/dependabot.yml` 每周执行。
+- Cargo、npm 与 GitHub Actions version updates 由 `.github/dependabot.yml` 每周执行。
 - 审计时读取 open alerts，并按严重级别执行第 4 节阻断规则。
 - cargo-deny 在 CI 中检查 RustSec advisories、许可证、依赖约束和 crate 来源。
 

@@ -36,6 +36,8 @@ jobs:
       # push/调度/手工走 gate 步骤（恒 true）；PR 与 merge_group 走 dorny 过滤器。
       # gate 步骤在 PR 事件下被跳过、输出为空，`||` 回落到 filter 输出。
       analyze: ${{ steps.gate.outputs.analyze || steps.filter.outputs.analyze }}
+      # javascript-typescript 只有网站一处源码，适用路径单独判定。
+      site: ${{ steps.gate.outputs.site || steps.filter.outputs.site }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,7 +48,10 @@ jobs:
         if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         id: gate
         shell: bash
-        run: echo "analyze=true" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "analyze=true" >> "$GITHUB_OUTPUT"
+          echo "site=true" >> "$GITHUB_OUTPUT"
 
       # 过滤器与 ci.yml 的 rust 过滤器同口径，宁可多跑不少跑；`.github/workflows/**`
       # 同时覆盖 actions 语言的扫描对象；`.github/codeql/**` 是分析的输入（配置文件），
@@ -75,20 +80,28 @@ jobs:
               - '.github/actions/**'
               - '.github/workflows/**'
               - '.github/codeql/**'
+            # CodeQL 不提取 .astro，网站的逻辑写在 .ts 中（docs/design/website.md §3）。
+            site:
+              - 'site/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}'
+              - 'site/**/*.json'
+              - '.github/workflows/codeql.yml'
+              - '.github/codeql/**'
 
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: changes
+    needs: [changes, analyze-site]
     # 同 ci.yml 的 Rust checks：路径检测失败时本 job 必须红而不是被跳过，
     # 否则两个 required Analyze 会停在 Expected 卡住入队。
     if: ${{ !cancelled() }}
-    permissions:
+    permissions: &analyze-permissions
       actions: read
       contents: read
       packages: read
       security-events: write
+    env:
+      APPLICABLE: ${{ needs.changes.outputs.analyze }}
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +111,8 @@ jobs:
           - language: rust
             build-mode: none
     steps:
-      - name: Fail closed when path detection did not succeed
+      - &analyze-gate
+        name: Fail closed when path detection did not succeed
         if: needs.changes.result != 'success'
         shell: bash
         run: |
@@ -106,29 +120,34 @@ jobs:
           echo "::error::Detect CodeQL paths result=${{ needs.changes.result }}; Analyze (${{ matrix.language }}) fails closed."
           exit 1
 
-      - name: Checkout
+      - &analyze-checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # 配置文件只排除测试类路径，查询套件不变（security-scanning.md §2.1，#1781）。
       # 路径检测过滤器没有随之收窄：只改测试类路径的 PR 照常走到这里；配置文件
       # 自身列在过滤器里。
-      - name: Initialize CodeQL
-        if: needs.changes.outputs.analyze == 'true'
+      - &analyze-init
+        name: Initialize CodeQL
+        if: env.APPLICABLE == 'true'
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           build-mode: ${{ matrix.build-mode }}
           languages: ${{ matrix.language }}
           config-file: ./.github/codeql/config.yml
 
-      - name: Analyze
-        if: needs.changes.outputs.analyze == 'true'
+      - &analyze-run
+        name: Analyze
+        id: analyze
+        if: env.APPLICABLE == 'true'
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
 
       # 跳过必须显式记录理由，security-scanning.md §4.1 不允许静默忽略。
-      - name: Skip CodeQL analysis for non-source paths
-        if: needs.changes.outputs.analyze != 'true'
+      - &analyze-skip
+        name: Skip CodeQL analysis for non-source paths
+        if: env.APPLICABLE != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -136,15 +155,16 @@ jobs:
           echo "main push, scheduled runs and manual dispatch always analyze in full."
 
       # main ruleset 的原生 code_scanning 规则要求 PR 有 CodeQL 结果，required checks
-      # 全绿不能替代（纯文档 PR #1300 被无限期阻断的实证）。skip 分支为两个类别各上传
+      # 全绿不能替代（纯文档 PR #1300 被无限期阻断的实证）。skip 分支为每个类别各上传
       # 一份不含告警的 SARIF：tool.driver.name 为 CodeQL、category 与真实分析一致，
       # run 内写明未执行分析与 workflow 运行链接，可与真实分析区分。上传只满足原生
       # 规则的“结果存在”要求，不构成扫描证据（security-scanning.md §2.1、§4.1）。
       # 仅 pull_request 事件上传：merge_group 不适用原生规则（队列证据仍是两个
       # required check）；main push、调度与手工 dispatch 恒全量、从不走本分支。
       # SARIF 生成或上传失败时本 job 必须红，不得静默成功（#1302）。
-      - name: Synthesize skip SARIF
-        if: needs.changes.outputs.analyze != 'true' && github.event_name == 'pull_request'
+      - &analyze-skip-sarif
+        name: Synthesize skip SARIF
+        if: env.APPLICABLE != 'true' && github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -178,9 +198,45 @@ jobs:
           echo "Synthesized skip SARIF for /language:${{ matrix.language }}:"
           cat "$sarif"
 
-      - name: Upload skip SARIF
-        if: needs.changes.outputs.analyze != 'true' && github.event_name == 'pull_request'
+      - &analyze-skip-upload
+        name: Upload skip SARIF
+        if: env.APPLICABLE != 'true' && github.event_name == 'pull_request'
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/codeql-skip-${{ matrix.language }}.sarif
           category: /language:${{ matrix.language }}
+
+      # javascript-typescript 不是 required check，由必查的 Analyze (actions) 核对：它的 job
+      # 必须成功，适用路径变化时分析步骤必须实际成功（security-scanning.md §2.1）。
+      - name: Verify Analyze (javascript-typescript)
+        if: ${{ !cancelled() && matrix.language == 'actions' }}
+        env:
+          EXPECTED: success/${{ needs.changes.outputs.site == 'true' && 'success' || 'skipped' }}
+          OBSERVED: ${{ needs.analyze-site.result }}/${{ needs.analyze-site.outputs.analyze }}
+        run: test "$EXPECTED" = "$OBSERVED"
+
+  # 官网的脚本。步骤与上面的矩阵相同，适用路径不同；矩阵只有一项，供共用的步骤读取语言。
+  analyze-site:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: changes
+    if: ${{ !cancelled() }}
+    permissions: *analyze-permissions
+    outputs:
+      analyze: ${{ steps.analyze.outcome }}
+    env:
+      APPLICABLE: ${{ needs.changes.outputs.site }}
+    strategy:
+      matrix:
+        include:
+          - language: javascript-typescript
+            build-mode: none
+    steps:
+      - *analyze-gate
+      - *analyze-checkout
+      - *analyze-init
+      - *analyze-run
+      - *analyze-skip
+      - *analyze-skip-sarif
+      - *analyze-skip-upload
