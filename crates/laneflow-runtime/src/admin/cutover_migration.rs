@@ -702,6 +702,28 @@ pub(crate) fn revalidate_migrated_vehicles(candidate: &mut WorldState) -> Result
     Ok(())
 }
 
+/// 在提交点按目标修订检查旁支关系和授权后的空间保障（跟车 §6.6、联合设计 §6.6）。
+///
+/// 候选须已备好占用索引，车辆状态与 `source` 相同。
+pub(crate) fn revalidate_branch_relations(
+    source: &WorldState,
+    candidate: &WorldState,
+) -> Result<(), CutoverError> {
+    let read = candidate.read_view();
+    let refused = read
+        .refused_after_cutover(source.read_view())
+        .ok_or(CutoverError::RouteRevalidationFailed)?;
+    if let Some(vehicle) = refused {
+        return Err(CutoverError::VehicleRevalidationFailed {
+            vehicle: vehicle.index(),
+        });
+    }
+    if read.passages_clear_of_branches() != Ok(true) {
+        return Err(CutoverError::ConflictRevalidationFailed);
+    }
+    Ok(())
+}
+
 /// 单个车辆在候选上的重验证（C-3 部分 的增量重放复用同一入口）。
 ///
 /// 复核面：路线解析、序列下标与进度对 target 边长、Active 的限速与后缀

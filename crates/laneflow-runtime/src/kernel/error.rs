@@ -327,6 +327,10 @@ pub enum SpawnError {
         /// 新车前方最近的已有车辆。
         leader: VehicleHandle,
     },
+    /// 车尾还在某条分支的让开位置之前，路线却没有写明从哪里驶入这条分支。
+    /// 已提交世界不变。同一输入再试仍会失败，调用方须向前补足路线。
+    #[error("路线缺少驶入当前分支所经的边")]
+    BranchOriginMissing,
     /// 准入查询重建占用索引时分配失败。已提交世界不变。
     #[error("占用索引分配失败")]
     OccupancyAllocFailed,
@@ -422,6 +426,10 @@ pub enum ReplaceError {
         /// 新车前方最近的已有车辆。
         leader: VehicleHandle,
     },
+    /// 车尾还在某条分支的让开位置之前，路线却没有写明从哪里驶入这条分支。
+    /// 已提交世界不变。同一输入再试仍会失败，调用方须向前补足路线。
+    #[error("路线缺少驶入当前分支所经的边")]
+    BranchOriginMissing,
     /// 准入查询重建占用索引时分配失败。已提交世界不变。
     #[error("占用索引分配失败")]
     OccupancyAllocFailed,
@@ -527,7 +535,8 @@ pub enum ParkingError {
     /// rebind 的当前出现记录与车辆已提交物理 LaneEdge 不一致（`rebind_parking_route`）。
     #[error("rebind current occurrence 与车辆物理 LaneEdge 不匹配")]
     RebindCurrentOccurrenceMismatch,
-    /// rebind 会改变车辆完整车身占用 footprint（`rebind_parking_route`）。
+    /// rebind 会改变车辆完整车身占用 footprint，或改变它与旁支车辆的先后关系
+    /// （`rebind_parking_route`）。
     #[error("rebind 会改变车辆完整车身占用 footprint")]
     RebindBodyFootprintMismatch,
     /// 此停车操作需要的路线或物理空间仍受横移预约保护。
@@ -545,6 +554,10 @@ pub enum ParkingError {
         /// 无法安全制动的移动 direct follower。
         follower: VehicleHandle,
     },
+    /// 车尾还在某条分支的让开位置之前，路线却没有写明从哪里驶入这条分支（`leave_parking`）。
+    /// 同一路线再试仍会失败，调用方须向前补足路线。
+    #[error("路线缺少驶入当前分支所经的边")]
+    BranchOriginMissing,
     /// 需要既有 Conflict authority 才能建立该状态（leave/rebind 的裁决校验）。
     #[error("不能在冲突通行段内部恢复无 Conflict authority 的 Active 车辆")]
     ConflictAuthorityRequired,

@@ -13,6 +13,7 @@ use super::{
     WaitingPreviewEntry, YieldAdmission, leader_query_horizon, store_motion_payload,
 };
 use crate::kernel::occupancy::LeaderQueryHorizon;
+use crate::kernel::phase::NewVehicle;
 use crate::kernel::state::{ApproachNote, ContenderBuilt, ContenderRank};
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use crate::{StepError, VehicleState};
@@ -813,7 +814,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         } = gate;
         let overlay = CandidateOverlay {
             incoming,
-            obstacle: (state.handle.index() == u32::MAX).then_some(state),
+            obstacle: (state.handle.index() == u32::MAX).then_some(NewVehicle {
+                state,
+                update_sequence: candidate_sequence,
+            }),
         };
         let stop = AdmissionPreview::Stop(crate::kernel::waiting::WaitingStopConstraint {
             distance: gate_distance,

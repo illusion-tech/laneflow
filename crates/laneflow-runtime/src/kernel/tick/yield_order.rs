@@ -8,7 +8,7 @@ use crate::kernel::conflict::{
     ApproachEstimate, ConflictAcquireError, ConflictGapOutcome, ConflictLagReference,
     DownstreamInterval, check_gap, intervals_conflict,
 };
-use crate::kernel::occupancy::LeaderQueryHorizon;
+use crate::kernel::phase::{NewVehicle, StepReadView};
 use crate::kernel::state::{ApproachNote, ContenderRank, ZoneContender};
 use crate::kernel::tables::{
     CompiledRoute, body_interval_slots, distance_to_occurrence_progress,
@@ -268,7 +268,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             Err(_) => return AdmissionPreview::Unprovable,
         };
         let target = plan.target();
-        let required = match distance_to_occurrence_progress(
+        match distance_to_occurrence_progress(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
             &compiled.segment_totals,
@@ -277,10 +277,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             target.route_edge_index() as usize,
             target.progress_mm(),
         ) {
-            Some(BoundedDistance::Finite(value)) => value,
+            Some(BoundedDistance::Finite(_)) => {}
             Some(BoundedDistance::BeyondFinite) => return stop,
             None => return AdmissionPreview::Unprovable,
-        };
+        }
         let Some(profile) = self
             .binding
             .revision
@@ -332,19 +332,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             Some(true) => return stop,
             None => return AdmissionPreview::Unprovable,
         }
-        let window = required.saturating_add(profile.min_gap_mm());
-        let leader_gap = self.derived.occupancy.leader_gap(
-            state.handle,
-            &compiled.edges,
-            state.route_edge_index as usize,
-            state.progress_mm,
-            self.binding.revision.traffic().lane_lengths_millimetres(),
-            LeaderQueryHorizon::new(window, window),
-        );
-        if leader_gap.is_some_and(|gap| {
-            gap < i64::from(required).saturating_add(i64::from(profile.min_gap_mm()))
-        }) {
-            return stop;
+        match self.leaders_leave_room(state, target, profile.min_gap_mm()) {
+            Some(true) => {}
+            Some(false) => return stop,
+            None => return AdmissionPreview::Unprovable,
         }
         if let Some(next) = compiled.next_bound_hop(hop) {
             let Some(boundary) = crate::DownstreamRoutePoint::new(next.saturating_add(1), 0, 0)
@@ -418,7 +409,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let mut granted = Vec::new();
         let overlay = CandidateOverlay {
             incoming,
-            obstacle: newcomer.map(|newcomer| newcomer.state),
+            obstacle: newcomer.map(|newcomer| NewVehicle {
+                state: newcomer.state,
+                update_sequence: newcomer.update_sequence,
+            }),
         };
         self.replay_acquisitions(
             None,
@@ -574,7 +568,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         state: &VehicleState,
         hop: u32,
         update_sequence: u32,
-        obstacle: Option<&VehicleState>,
+        obstacle: Option<NewVehicle<'_>>,
     ) -> Result<ClaimRead, AdmissionPreview> {
         let Some(compiled) = self.compiled_route(state.route) else {
             return Err(AdmissionPreview::Unprovable);
@@ -623,7 +617,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             return Err(AdmissionPreview::Unprovable);
         }
         let target = plan.target();
-        let required = match distance_to_occurrence_progress(
+        match distance_to_occurrence_progress(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
             &compiled.segment_totals,
@@ -632,10 +626,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             target.route_edge_index() as usize,
             target.progress_mm(),
         ) {
-            Some(BoundedDistance::Finite(value)) => value,
+            Some(BoundedDistance::Finite(_)) => {}
             Some(BoundedDistance::BeyondFinite) => return Ok(ClaimRead::NoGrant),
             None => return Err(AdmissionPreview::Unprovable),
-        };
+        }
         let Some(profile) = self
             .binding
             .revision
@@ -655,18 +649,14 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             Some(true) => return Ok(ClaimRead::NoGrant),
             None => return Err(AdmissionPreview::Unprovable),
         }
-        let leader_gap = self.derived.occupancy.leader_gap(
-            state.handle,
-            &compiled.edges,
-            state.route_edge_index as usize,
-            state.progress_mm,
-            self.binding.revision.traffic().lane_lengths_millimetres(),
-            LeaderQueryHorizon::new(u32::MAX, u32::MAX),
-        );
-        if leader_gap.is_some_and(|gap| {
-            gap < i64::from(required).saturating_add(i64::from(profile.min_gap_mm()))
-        }) {
-            return Ok(ClaimRead::NoGrant);
+        let with_obstacle = StepReadView {
+            new_vehicle: obstacle.or(self.new_vehicle),
+            ..self
+        };
+        match with_obstacle.leaders_leave_room(state, target, profile.min_gap_mm()) {
+            Some(true) => {}
+            Some(false) => return Ok(ClaimRead::NoGrant),
+            None => return Err(AdmissionPreview::Unprovable),
         }
         if let Some(next) = compiled.next_bound_hop(hop) {
             let Some(boundary) = crate::DownstreamRoutePoint::new(next.saturating_add(1), 0, 0)
@@ -687,7 +677,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             return Ok(ClaimRead::NoGrant);
         }
         if let Some(obstacle) = obstacle
-            && self.obstacle_blocks_claims(&claims, profile.min_gap_mm(), obstacle)?
+            && self.obstacle_blocks_claims(&claims, profile.min_gap_mm(), obstacle.state)?
         {
             return Ok(ClaimRead::NoGrant);
         }

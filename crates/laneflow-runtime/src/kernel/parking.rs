@@ -6,6 +6,7 @@ use crate::admin::migration_journal::{
     ParkingBindingDelta, VehicleDelta, WaitingMembershipReleaseDelta,
 };
 use crate::kernel::occupancy::{LeaderQueryHorizon, OccupancyIndex};
+use crate::kernel::placement::FreshAdmissionFailure;
 use crate::kernel::tables::{
     ConflictCapabilityError, VehicleSlot, occupancy_footprints_equal, occupancy_front_gap,
 };
@@ -1664,6 +1665,22 @@ impl crate::kernel::state::WorldState {
         }
         self.ensure_current_occupancy().map_err(occupancy_error)?;
         self.validate_leave_followers(candidate, &self.derived.occupancy)?;
+        self.admit_branch_relations(&candidate)
+            .map_err(|failure| match failure {
+                FreshAdmissionFailure::BranchOriginMissing => ParkingError::BranchOriginMissing,
+                FreshAdmissionFailure::UnsafeLeader(blocker) => {
+                    ParkingError::LeavePhysicalOverlap { blocker }
+                }
+                FreshAdmissionFailure::UnsafeFollower(follower) => {
+                    ParkingError::LeaveUnsafeFollower { follower }
+                }
+                FreshAdmissionFailure::OccupancyAlloc | FreshAdmissionFailure::OccupancyYield => {
+                    ParkingError::AllocationFailed
+                }
+                FreshAdmissionFailure::StopConstraint | FreshAdmissionFailure::DownstreamSpeed => {
+                    ParkingError::InvariantViolation
+                }
+            })?;
         match self.check_active_conflict_capability(
             route,
             occurrence,
@@ -1861,6 +1878,7 @@ impl crate::kernel::state::WorldState {
                 return Err(ParkingError::ConflictAuthorityRequired);
             }
         }
+        let branches = self.check_rebound_branches(state, candidate)?;
         let reservation = ParkingReservation::new(
             anchor.target,
             new_route,
@@ -1908,6 +1926,9 @@ impl crate::kernel::state::WorldState {
         self.committed
             .parking
             .replace_reservation(vehicle, reservation);
+        if branches {
+            self.rebind_branch_records(state, candidate);
+        }
         self.rebuild_waiting_member_rows();
         self.committed.command_cursor = command_cursor;
         self.record_parking_update(vehicle, command_cursor);
@@ -1917,6 +1938,48 @@ impl crate::kernel::state::WorldState {
             .note_active_source(vehicle);
         let _ = entry_index;
         Ok(ParkingCommandOutcome::Committed(record))
+    }
+
+    /// 重绑后与旁支车辆的关系是否仍然成立（跟车 §6.6）。返回旁支索引是否须随之更新。
+    ///
+    /// 已经驶过的分流点上，关系不得改变；前方的可以改变，但本车须能停在新的旁支前车之后。
+    fn check_rebound_branches(
+        &mut self,
+        old: VehicleState,
+        new: VehicleState,
+    ) -> Result<bool, ParkingError> {
+        let unrelated = |route| {
+            self.compiled_route(route)
+                .is_none_or(|route| route.diverges.is_empty())
+        };
+        if unrelated(old.route) && unrelated(new.route) {
+            return Ok(false);
+        }
+        if self.yield_occupancy_rebuild() {
+            // 让出的结果不会返回给调用方。
+            return Err(ParkingError::AllocationFailed);
+        }
+        self.ensure_current_occupancy()
+            .map_err(|error| match error {
+                crate::StepError::OccupancyAllocFailed => ParkingError::AllocationFailed,
+                _ => ParkingError::InvariantViolation,
+            })?;
+        let read = self.read_view();
+        let (Some(before), Some(after)) = (read.body_of(&old), read.body_of(&new)) else {
+            return Err(ParkingError::InvariantViolation);
+        };
+        let kept = read.branch_relations_kept(before, after, 0);
+        let records = after.open_points().count();
+        if !kept
+            || read
+                .refuses_changed_branch(&new, read, &old)
+                .ok_or(ParkingError::InvariantViolation)?
+        {
+            return Err(ParkingError::RebindBodyFootprintMismatch);
+        }
+        self.reserve_branch_records(records)
+            .map_err(|_| ParkingError::AllocationFailed)?;
+        Ok(true)
     }
 
     fn check_conflict_storage_for_parking(
@@ -2303,7 +2366,7 @@ impl TrafficWorld {
         input: RebindParkingTarget,
     ) -> Result<ParkingCommandOutcome<ParkingRebindRecord>, ParkingError> {
         self.execution.assert_usable();
-        self.state.rebind_parking_route(vehicle, input)
+        self.command_with_parallel_occupancy(|state| state.rebind_parking_route(vehicle, input))
     }
 
     /// 直接构造 `Parked + Occupied`；不伪造 reservation 或入口 arrival。

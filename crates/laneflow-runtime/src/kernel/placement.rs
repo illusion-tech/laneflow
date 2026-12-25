@@ -6,13 +6,14 @@ use std::collections::BinaryHeap;
 
 use super::conflict::intervals_conflict;
 use super::conflict::{ApproachEstimate, ApproachFrontierCell, PreparedApproachEta};
+use super::diverging::FirstRefused;
 use super::entry_frontier::{
     CachedOccurrence, FrontierMaintenance, PreparedSignalApproach, finite_entry_distance,
     held_entry_mm, horizon_reach_mm,
 };
 use super::held_approach::{self, NEW_VEHICLE};
 use super::occupancy::LeaderQueryHorizon;
-use super::phase::StepReadView;
+use super::phase::{NewVehicle, StepReadView};
 use super::state::{
     ApproachNote, ContenderBuilt, ContenderRank, DeferredGap, NO_LINK, OwnerContribution,
     RouteContenderLink, TouchedTable, WaitingEntrant, ZoneContender,
@@ -426,6 +427,8 @@ pub(crate) enum FreshAdmissionFailure {
     UnsafeFollower(VehicleHandle),
     /// 候选相对最近前车无法安全制动。
     UnsafeLeader(VehicleHandle),
+    /// 候选的路线没有写明从哪里驶入当前分支。
+    BranchOriginMissing,
     /// 派生占用索引重建时分配失败。
     OccupancyAlloc,
     /// 命令在占用索引重建点让出；活动世界丢弃这个结果后重新执行命令。
@@ -439,6 +442,7 @@ impl FreshAdmissionFailure {
             Self::DownstreamSpeed => SpawnError::DownstreamSpeedUnsatisfiable,
             Self::UnsafeFollower(follower) => SpawnError::UnsafeFollower { follower },
             Self::UnsafeLeader(leader) => SpawnError::UnsafeLeader { leader },
+            Self::BranchOriginMissing => SpawnError::BranchOriginMissing,
             // 让出的结果不会返回给调用方。
             Self::OccupancyAlloc | Self::OccupancyYield => SpawnError::OccupancyAllocFailed,
         }
@@ -450,6 +454,7 @@ impl FreshAdmissionFailure {
             Self::DownstreamSpeed => crate::ReplaceError::DownstreamSpeedUnsatisfiable,
             Self::UnsafeFollower(follower) => crate::ReplaceError::UnsafeFollower { follower },
             Self::UnsafeLeader(leader) => crate::ReplaceError::UnsafeLeader { leader },
+            Self::BranchOriginMissing => crate::ReplaceError::BranchOriginMissing,
             Self::OccupancyAlloc | Self::OccupancyYield => {
                 crate::ReplaceError::OccupancyAllocFailed
             }
@@ -564,7 +569,10 @@ impl crate::kernel::state::WorldState {
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
         let candidate = preview_vehicle(input, profile, vehicle_length_mm);
         let admission = Admission {
-            changes_approaches: self.changes_approaches(&candidate)?,
+            changes_approaches: self.changes_approaches(NewVehicle {
+                state: &candidate,
+                update_sequence,
+            })?,
             state: candidate,
             profile,
             update_sequence,
@@ -572,7 +580,106 @@ impl crate::kernel::state::WorldState {
         };
         self.admit_own_motion(&admission)?;
         self.admit_nearest_leader(input, &admission)?;
-        self.admit_direct_followers(input, vehicle_length_mm, delta_s)
+        self.admit_direct_followers(input, vehicle_length_mm, delta_s)?;
+        self.admit_branch_relations(&admission.state)
+    }
+
+    /// 旁支前后车和预约持有者能否接受停在此处的 `state`（跟车 §6.6、联合设计 §6.6）。
+    ///
+    /// 生成、替换和驶离停车共用；调用方已备好当前占用索引，其中没有 `state`。
+    pub(super) fn admit_branch_relations(
+        &mut self,
+        state: &VehicleState,
+    ) -> Result<(), FreshAdmissionFailure> {
+        let invalid = FreshAdmissionFailure::StopConstraint;
+        let read = self.read_view();
+        let body = read.body_of(state).ok_or(invalid)?;
+        if !read.branch_origin_known(body) {
+            return Err(FreshAdmissionFailure::BranchOriginMissing);
+        }
+        let mut followers = FirstRefused::default();
+        let leaders = read
+            .check_branch_records(state, &mut followers)
+            .ok_or(invalid)?;
+        if let Some(leader) = leaders.vehicle() {
+            return Err(FreshAdmissionFailure::UnsafeLeader(leader));
+        }
+        for handle in self.vehicles_before_branches(state, None)? {
+            let read = self.read_view();
+            let follower = self.vehicle_state(handle).ok_or(invalid)?;
+            let body = read.body_of(state).ok_or(invalid)?;
+            if !read.stops_behind_branch(&follower, body).ok_or(invalid)? {
+                followers.note(self.recorded_sequence(handle).ok_or(invalid)?, handle);
+            }
+        }
+        if let Some(follower) = followers.vehicle() {
+            return Err(FreshAdmissionFailure::UnsafeFollower(follower));
+        }
+        match self.read_view().passage_blocked_by(state) {
+            Ok(None) => Ok(()),
+            Ok(Some(holder)) => Err(FreshAdmissionFailure::UnsafeFollower(holder)),
+            Err(_) => Err(invalid),
+        }
+    }
+
+    /// `leader` 已驶过、还没有全部让开的各处分流点上游 `reach_mm` 以内的活动车辆。
+    ///
+    /// `reach_mm` 为空时取任一车型的最远跟车窗。
+    fn vehicles_before_branches(
+        &mut self,
+        leader: &VehicleState,
+        reach_mm: Option<u32>,
+    ) -> Result<Vec<VehicleHandle>, FreshAdmissionFailure> {
+        let route = self
+            .compiled_route(leader.route)
+            .ok_or(FreshAdmissionFailure::StopConstraint)?;
+        if route.diverges.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
+        let body = self
+            .read_view()
+            .body_of(leader)
+            .ok_or(FreshAdmissionFailure::StopConstraint)?;
+        let mut ends = Vec::new();
+        for (_, point) in body.open_points() {
+            push_fallible(
+                &mut ends,
+                OccupiedBody {
+                    route: leader.route,
+                    cursor: point.hop,
+                    front_mm: lengths[point.edge.index()],
+                    length_mm: 0,
+                },
+            )?;
+        }
+        let mut found = Vec::new();
+        for end in ends {
+            let reach_mm = match reach_mm {
+                Some(reach_mm) => reach_mm,
+                None => self.max_follower_bumper_mm(),
+            };
+            let upstream = self.search_upstream(end, reach_mm, |occupancy, window, found| {
+                collect_follower_window(
+                    occupancy,
+                    window.edge,
+                    window.rear_mm.saturating_sub(window.budget_mm),
+                    window.rear_mm,
+                    found,
+                )?;
+                Ok(false)
+            })?;
+            for handle in upstream {
+                if handle != leader.handle
+                    && self
+                        .vehicle_state(handle)
+                        .is_some_and(|state| state.status == VehicleStatus::Active)
+                {
+                    push_recheck(&mut found, handle)?;
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// 生成、替换与驶出都须证明车身未占用横移保护，且能在前方保护入口前留足停车间距。
@@ -2726,7 +2833,7 @@ impl crate::kernel::state::WorldState {
                 notes.cells.is_empty(),
             ) {
                 let read = StepReadView {
-                    new_vehicle: Some(state),
+                    new_vehicle: Some(admission.vehicle()),
                     ..self.read_view()
                 };
                 let held_from_mm = held_entry_mm(read, state.into(), max_accel, horizon_ms);
@@ -2749,7 +2856,7 @@ impl crate::kernel::state::WorldState {
     /// 超出查询范围而没有结论时，它后面的车也没有。
     pub(super) fn changes_approaches(
         &mut self,
-        candidate: &VehicleState,
+        candidate: NewVehicle<'_>,
     ) -> Result<bool, FreshAdmissionFailure> {
         let Some(horizon_ms) = self.binding.policy_binding.horizon() else {
             return Ok(false);
@@ -2758,7 +2865,7 @@ impl crate::kernel::state::WorldState {
             return Ok(false);
         }
         let limit_mm = i64::from(self.chain_reach_mm(horizon_ms));
-        let mut pending = self.direct_followers(candidate, Some(candidate))?;
+        let mut pending = self.direct_followers(candidate.state, Some(candidate))?;
         let mut next = 0usize;
         while let Some(handle) = pending.get(next).copied() {
             next += 1;
@@ -2838,7 +2945,7 @@ impl crate::kernel::state::WorldState {
     fn direct_followers(
         &mut self,
         leader: &VehicleState,
-        new_vehicle: Option<&VehicleState>,
+        new_vehicle: Option<NewVehicle<'_>>,
     ) -> Result<Vec<VehicleHandle>, FreshAdmissionFailure> {
         let Some(horizon_ms) = self.binding.policy_binding.horizon() else {
             return Ok(Vec::new());
@@ -2870,10 +2977,23 @@ impl crate::kernel::state::WorldState {
             push_fallible(found, (sequence, vehicle))?;
             Ok(true)
         })?;
+        for vehicle in self.vehicles_before_branches(leader, Some(window_mm))? {
+            push_recheck(&mut found, vehicle)?;
+        }
         let read = StepReadView {
             new_vehicle,
             ..self.read_view()
         };
+        let body = read
+            .body_of(leader)
+            .ok_or(FreshAdmissionFailure::StopConstraint)?;
+        let mut reserved = Ok(());
+        read.visit_branch_vehicles(leader.handle, body, |vehicle| {
+            if reserved.is_ok() {
+                reserved = push_recheck(&mut found, vehicle);
+            }
+        });
+        reserved?;
         found.retain(|handle| {
             self.vehicle_state(*handle).is_some_and(|follower| {
                 follower.handle != leader.handle
@@ -3678,10 +3798,17 @@ struct Admission {
 }
 
 impl Admission {
+    fn vehicle(&self) -> NewVehicle<'_> {
+        NewVehicle {
+            state: &self.state,
+            update_sequence: self.update_sequence,
+        }
+    }
+
     /// 新车加入之后的只读视图。没有来车受影响时与已提交视图读到的格点相同。
     fn view<'a>(&'a self, world: &'a crate::kernel::state::WorldState) -> StepReadView<'a> {
         StepReadView {
-            new_vehicle: self.changes_approaches.then_some(&self.state),
+            new_vehicle: self.changes_approaches.then_some(self.vehicle()),
             ..world.read_view()
         }
     }
@@ -3943,6 +4070,7 @@ fn reject_existing_hard_stop(
     let mut after = outcome(world.read_complete(|world| {
         let newcomer = NewcomerRequest {
             state: candidate,
+            update_sequence: admission.update_sequence,
             ranks: &notes.ranks,
             granted: notes.ranks.first().is_some_and(|(_, _, hop)| {
                 candidate_blocked_at.is_none_or(|blocked| *hop < blocked)

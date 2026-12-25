@@ -83,6 +83,9 @@ enum Layout {
     AtStop,
     /// 左转在路口内等候，等候处只容得下第一辆，第二辆的车尾仍在入口车道上。
     Inside,
+    /// 左转在路口内等候。等候处的第一辆已对直行让开，第二辆还没有。
+    #[cfg(feature = "placement-fixtures")]
+    Cleared,
     /// 路口内的等候处容得下三辆；南侧左转驶入等候处之前另有一处冲突区。
     Deep,
     /// 在停止线等候；南侧直行和北侧左转另有一处冲突，由直行让左转。
@@ -100,6 +103,8 @@ impl Layout {
         match self {
             Self::AtStop | Self::MutualHeads | Self::ExitQueue => 0,
             Self::Inside => 6_000,
+            #[cfg(feature = "placement-fixtures")]
+            Self::Cleared => 12_000,
             Self::Deep => 17_500,
             Self::ShortGap => 100_000,
         }
@@ -125,7 +130,8 @@ fn network(layout: Layout) -> Arc<SharedNetworkRevision> {
     )
 }
 
-/// 场景用路网。全部路段画在同一条直线上：冲突只由声明决定，几何只需首尾相接。
+/// 场景用路网。路段默认画在同一条直线上：冲突只由声明决定，几何只需首尾相接。从同一条车道分出的两条
+/// 分支须用 `curves` 画开，否则始终不分开，后车会一直跟着旁支前车。
 struct Network {
     /// 路口外的道路及其起止位置（米）。
     roads: Vec<(&'static str, f64, f64)>,
@@ -137,10 +143,120 @@ struct Network {
     streams: Vec<Stream>,
     /// 提前间隙与滞后间隙（毫秒）。
     gap_ms: (u64, u64),
-    /// 各车型的最小间距（米），其余参数相同。
-    min_gaps_m: Vec<f64>,
+    /// 各车型；其余参数相同。
+    profiles: Vec<Profile>,
     /// 停车设施各入口所在的道路及里程（米）。
     parking: Vec<(&'static str, f64)>,
+    /// 不在默认直线上的路段。
+    curves: Vec<(&'static str, Curve)>,
+}
+
+/// 车长、车宽和最小间距（米）。
+#[derive(Clone, Copy)]
+struct Profile {
+    length_m: f64,
+    width_m: f64,
+    min_gap_m: f64,
+}
+
+const CAR: Profile = Profile {
+    length_m: 4.5,
+    width_m: 1.9,
+    min_gap_m: 2.0,
+};
+
+fn with_gaps(min_gaps_m: &[f64]) -> Vec<Profile> {
+    let profile = |&min_gap_m| Profile { min_gap_m, ..CAR };
+    min_gaps_m.iter().map(profile).collect()
+}
+
+/// 一条曲线。里程 `pivot` 处位于 `origin`，朝向与 x 轴成 `heading` 弧度；此前是直线，此后依次是各段
+/// 圆弧（长度和半径，正负表示两个方向），再是直线。
+#[derive(Clone)]
+struct Curve {
+    pivot: f64,
+    origin: [f64; 2],
+    heading: f64,
+    arcs: Vec<(f64, f64)>,
+}
+
+/// 左右分支的转弯半径（米）。
+const TURN_M: f64 = 10.0;
+
+impl Curve {
+    /// 默认直线上从 `pivot` 起转过四分之一圆。
+    fn turn(pivot: f64, radius: f64) -> Self {
+        Self {
+            arcs: vec![(radius.abs() * std::f64::consts::FRAC_PI_2, radius)],
+            ..Self::straight([pivot, 0.0])
+        }
+    }
+
+    /// 与默认直线平行，在 `origin` 处的里程等于它的横坐标。
+    fn straight(origin: [f64; 2]) -> Self {
+        Self {
+            pivot: origin[0],
+            origin,
+            heading: 0.0,
+            arcs: Vec::new(),
+        }
+    }
+
+    /// 里程 `station` 处的位置和朝向。
+    fn at(&self, station: f64) -> ([f64; 2], f64) {
+        let ([mut x, mut z], mut heading) = (self.origin, self.heading);
+        let mut left = station - self.pivot;
+        for &(length, radius) in &self.arcs {
+            let along = left.clamp(0.0, length);
+            let next = heading + along / radius;
+            x += radius * (libm::sin(next) - libm::sin(heading));
+            z += radius * (libm::cos(heading) - libm::cos(next));
+            heading = next;
+            if left <= length {
+                left = left.min(0.0);
+                break;
+            }
+            left -= length;
+        }
+        (
+            [x + left * libm::cos(heading), z + left * libm::sin(heading)],
+            heading,
+        )
+    }
+
+    /// 从 `start` 到 `end` 的一段。
+    fn program(&self, start: f64, end: f64) -> lfre::RoadEditingCurveProgram {
+        let point = |station: f64| {
+            let [x, z] = self.at(station).0;
+            lfre::RoadEditingPoint3::try_new(x, 0.0, z).unwrap()
+        };
+        let mut pieces = vec![(self.pivot, None)];
+        for &(length, radius) in &self.arcs {
+            pieces.push((pieces.last().unwrap().0 + length, Some(radius)));
+        }
+        pieces.push((f64::INFINITY, None));
+        let (mut segments, mut tangent) = (Vec::new(), None);
+        let mut from = start;
+        for (until, radius) in pieces {
+            let to = until.min(end);
+            if to <= from {
+                continue;
+            }
+            segments.push(match radius {
+                Some(radius) => {
+                    if segments.is_empty() {
+                        let (sin, cos) = libm::sincos(self.at(from).1);
+                        tangent = Some([cos, sin]);
+                    }
+                    lfre::RoadEditingCurveSegment::circular_arc(to - from, -radius, 0.0).unwrap()
+                }
+                None => lfre::RoadEditingCurveSegment::line(point(to)),
+            });
+            from = to;
+        }
+        lfre::RoadEditingCurveProgram::try_new_with_tangent(point(start), segments, tangent)
+            .unwrap()
+    }
 }
 
 fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
@@ -339,8 +455,24 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
         paths,
         streams,
         gap_ms: if short { (1_000, 0) } else { (8_000, 500) },
-        min_gaps_m: vec![2.0],
+        profiles: vec![CAR],
         parking: Vec::new(),
+        curves: [
+            "s-pocket",
+            "s-left",
+            "s-left-out",
+            "n-pocket",
+            "n-left",
+            "n-left-out",
+            "e-in",
+            "e-thru",
+            "far",
+            "far-out",
+        ]
+        .map(|key| (key, Curve::turn(0.0, TURN_M)))
+        .into_iter()
+        .chain(["n-right", "n-right-out"].map(|key| (key, Curve::turn(0.0, -TURN_M))))
+        .collect(),
     }))
 }
 
@@ -352,8 +484,9 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
         paths,
         streams,
         gap_ms,
-        min_gaps_m,
+        profiles,
         parking,
+        curves,
     } = network;
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = lfre::RoadEditingModuleHeader::try_new(
@@ -382,14 +515,11 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
             .collect::<Vec<_>>()
     };
     let junction = lfre::JunctionReference::local(JUNCTION).unwrap();
-    let line = |start: f64, end: f64| {
-        lfre::RoadEditingCurveProgram::try_new(
-            lfre::RoadEditingPoint3::try_new(start, 0.0, 0.0).unwrap(),
-            vec![lfre::RoadEditingCurveSegment::line(
-                lfre::RoadEditingPoint3::try_new(end, 0.0, 0.0).unwrap(),
-            )],
-        )
-        .unwrap()
+    let line = |key: &str, start: f64, end: f64| {
+        let curve = curves.iter().find(|(curved, _)| *curved == key);
+        curve
+            .map_or(Curve::straight([0.0, 0.0]), |(_, curve)| curve.clone())
+            .program(start, end)
     };
     let mut zones: Vec<&str> = streams.iter().map(|stream| stream.zone).collect();
     zones.sort_unstable();
@@ -433,8 +563,13 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
     }
     for (key, start, end) in &turns {
         declare(D::LaneEdge(
-            lfre::LaneEdgeInput::try_new(*key, end - start, Vec::new(), Some(line(*start, *end)))
-                .unwrap(),
+            lfre::LaneEdgeInput::try_new(
+                *key,
+                end - start,
+                Vec::new(),
+                Some(line(key, *start, *end)),
+            )
+            .unwrap(),
         ));
     }
     declare(D::Junction(
@@ -546,7 +681,16 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
     declare(D::ParticipantClass(
         lfre::ParticipantClassInput::try_new("road-user").unwrap(),
     ));
-    for (index, min_gap_m) in min_gaps_m.into_iter().enumerate() {
+    for (index, profile) in profiles.into_iter().enumerate() {
+        let laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(shape) =
+            laneflow_synth_generator::PASSENGER_CAR_GEOMETRY
+        else {
+            unreachable!()
+        };
+        let shape = laneflow_compiler::RigidTwoAxleGeometryInput {
+            width_m: profile.width_m,
+            ..shape
+        };
         declare(D::VehicleProfile(
             lfre::VehicleProfileInput::try_new(
                 if index == 0 {
@@ -555,9 +699,17 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
                     format!("car-{index}")
                 },
                 class.clone(),
-                lfre::IidmVehicleProfileInput::try_new(4.5, 13.0, min_gap_m, 1.5, 1.5, 2.0, 4.0)
-                    .unwrap(),
-                laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+                lfre::IidmVehicleProfileInput::try_new(
+                    profile.length_m,
+                    13.0,
+                    profile.min_gap_m,
+                    1.5,
+                    1.5,
+                    2.0,
+                    4.0,
+                )
+                .unwrap(),
+                laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(shape),
             )
             .unwrap(),
         ));
@@ -617,7 +769,7 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
             .filter(|(from, _)| *from == key)
             .map(|(_, to)| lfre::LaneEdgeReference::local(*to).unwrap())
             .collect();
-        add_road(&mut module, key, end - start, next, line(start, end));
+        add_road(&mut module, key, end - start, next, line(key, start, end));
     }
     for (index, zone) in zones.iter().enumerate() {
         let shift = 20.0 * index as f64;
@@ -1099,52 +1251,45 @@ fn only_approaches_that_a_waiting_vehicle_blocks_are_left_out() {
             false,
         ),
         (
-            "等候车辆已经驶离共用车道",
+            "等候车辆的车尾离开了共用车道，还没有让开",
             Inside,
             vec![
                 ("n-thru", 50_000, 0),
                 ("n-left", Inside.wait_mm(), 0),
                 ("s-thru", 40_000, 5_000),
             ],
+            true,
+        ),
+        (
+            "等候车辆已经让开",
+            Deep,
+            vec![("n-thru", 50_000, 0), deep[0], deep[1]],
             false,
         ),
-        // 前四辆都静止。第三辆还能前移，第二辆跟着前移后车尾离开入口车道。
+        // 第二辆静止，车尾离开共用车道 0.5 m。它还能前移 6 m，移到那里就让开了。
         (
             "紧跟的静止车辆前面还有空间",
             Deep,
             vec![
                 ("n-thru", 52_000, 0),
-                ("n-left", 58_500, 0),
                 ("n-left", 65_000, 0),
                 deep[0],
                 deep[1],
             ],
             false,
         ),
-        // 第二辆的车尾离分岔处还差 2 mm，它前面也有 2 mm 空间，但这点余量不够起步。
+        // 第二辆只能前移到车尾离开共用车道 0.5 m 处，还没有让开。
         (
-            "停稳的车辆留有毫米级余量",
+            "紧跟的静止车辆前移后仍没有让开",
             Deep,
             vec![
-                ("n-thru", behind(64_498), 0),
-                ("n-left", 64_498, 0),
+                ("n-thru", 52_000, 0),
+                ("n-left", 58_500, 0),
                 ("n-left", 71_000, 0),
                 deep[0],
                 deep[1],
             ],
             true,
-        ),
-        (
-            "停稳的车辆车尾恰在分岔处",
-            Deep,
-            vec![
-                ("n-thru", 57_000, 0),
-                ("n-left", 64_500, 0),
-                ("n-left", 71_000, 0),
-                deep[0],
-                deep[1],
-            ],
-            false,
         ),
     ];
     for (name, layout, cars, held) in cases {
@@ -1221,22 +1366,25 @@ fn queue_from_the_pocket_to_the_stop_line(margin_mm: u32) -> Vec<Car> {
     let mut cars: Vec<Car> = vec![("s-left", STOP_MM, 0), ("n-thru", STOP_MM, 0)];
     cars.push(("s-left", STOP_MM + MIN_GAP_MM + margin_mm + CAR_MM, 0));
     let head = Layout::ShortGap.wait_mm();
-    cars.extend((0..17).map(|at| ("s-left", head - at * 5_500, 0)));
+    let ahead = if margin_mm < 1_000 { 17 } else { 16 };
+    cars.extend((0..ahead).map(|at| ("s-left", head - at * 5_500, 0)));
     cars
 }
 
 #[test]
 fn a_vehicle_at_rest_is_left_out_whatever_margin_remains_and_however_short_the_horizon() {
-    // 步长 100 ms 时，2 mm 余量已经够起步。
+    // 停止线后的冲突区到 0.2 m 为止，清空它须前进 4.7 m；差 1 mm 也得不到下游空间。
     for (delta_ms, margin_mm, held) in [
         (4, 0, true),
-        (4, 1, true),
         (4, 2, true),
-        (4, 500, false),
+        (4, 500, true),
+        (4, 4_699, true),
+        (4, 4_700, false),
         (100, 0, true),
-        (100, 1, true),
-        (100, 2, false),
-        (100, 500, false),
+        (100, 2, true),
+        (100, 500, true),
+        (100, 4_699, true),
+        (100, 4_700, false),
     ] {
         let cars = queue_from_the_pocket_to_the_stop_line(margin_mm);
         let mut scene = Scene::new(Layout::ShortGap, delta_ms, &cars);
@@ -1566,7 +1714,7 @@ mod admission {
 
     #[test]
     fn a_vehicle_inserted_anywhere_in_the_chain_updates_every_follower() {
-        let wait = Layout::Inside.wait_mm();
+        let wait = Layout::Deep.wait_mm();
         let oncoming = [("n-left", wait, 0), ("n-thru", 40_000, 5_000)];
         let chains: [&[Car]; 3] = [
             // 中间的左转车接上了等候车辆，后面的直行车不计入。
@@ -1576,7 +1724,7 @@ mod admission {
                 ("s-thru", 30_000, 3_000),
                 ("s-thru", 15_000, 3_000),
             ],
-            // 等候车辆已经驶离入口车道，后面的直行车照常计入。
+            // 等候车辆已经让开，后面的直行车照常计入。
             &[
                 ("s-left", wait, 0),
                 ("s-thru", 35_000, 3_000),
@@ -1597,7 +1745,7 @@ mod admission {
             for route in ["s-left", "s-thru"] {
                 for front in (5_000..STOP_MM).step_by(1_750) {
                     for speed in [0, 3_000] {
-                        let mut scene = Scene::new(Layout::Inside, 100, &cars);
+                        let mut scene = Scene::new(Layout::Deep, 100, &cars);
                         scene.step();
                         let before: Vec<_> = (0..cars.len()).map(|car| scene.held(car)).collect();
                         // 先建立名单并读一遍全部格点，生成之后留下的旧值才会暴露出来。
@@ -1638,7 +1786,7 @@ mod admission {
                 .into_iter()
                 .chain([("s-left", STOP_MM, 0)])
                 .chain(
-                    (0..14)
+                    (0..16)
                         // 第二辆的车尾刚好越过停止线后的冲突区。
                         .map(|at| ("s-left", 64_800 + at * spacing, 0))
                         .filter(|(_, front, _)| front + 2 * CAR_MM <= head),
@@ -1666,7 +1814,14 @@ mod admission {
                         ..other.world.state.vehicle_state(vehicle).unwrap()
                     }
                 };
-                let noticed = scene.world.state.changes_approaches(&candidate).unwrap();
+                let noticed = scene
+                    .world
+                    .state
+                    .changes_approaches(crate::kernel::phase::NewVehicle {
+                        state: &candidate,
+                        update_sequence: cars.len() as u32,
+                    })
+                    .unwrap();
                 scene
                     .world
                     .state
@@ -1685,13 +1840,13 @@ mod admission {
     /// 新车车头恰在汇入后路段的起点，后车在另一条汇入边上。
     #[test]
     fn a_vehicle_at_the_start_of_a_merge_updates_followers_on_the_other_branch() {
-        // 出口排满，新车停在队尾后面。后车原来能越过停止线，加入之后越不过。
+        // 出口排满，新车停在队尾后面。后车原来到得了清空冲突区的位置，加入之后到不了。
         let mut cars: Vec<Car> = vec![
             ("e-far", STOP_MM - 500, 0),
             ("n-thru", 50_000, 13_000),
-            ("e-far", 77_900, 0),
-            ("e-far", 71_400, 0),
-            ("e-far", 64_900, 0),
+            ("e-far", 73_800, 0),
+            ("e-far", 69_300, 0),
+            ("e-far", 64_800, 0),
         ];
         cars.extend((0..7).map(|at| ("e-far", 120_000 - at * 5_583, 0)));
         let mut scene = Scene::new(Layout::ShortGap, 4, &cars);
@@ -1714,7 +1869,7 @@ mod admission {
 
     /// 南侧直行正在驶近，北侧左转等它。东侧来车已经停不住，它要用的出口与北侧左转相同。
     fn exit_shared_with_the_yielding_side(approaching: bool, east_mm_s: u32) -> Scene {
-        let wait = Layout::Inside.wait_mm();
+        let wait = Layout::Cleared.wait_mm();
         let mut cars = vec![
             ("e-thru", 58_900, east_mm_s),
             ("s-left", wait, 0),
@@ -1724,14 +1879,14 @@ mod admission {
         if approaching {
             cars.push(("s-thru", 30_000, 6_000));
         }
-        let mut scene = Scene::new(Layout::Inside, 100, &cars);
+        let mut scene = Scene::new(Layout::Cleared, 100, &cars);
         scene.step();
         assert!(!scene.granted(2) || !approaching);
         scene
     }
 
-    /// 接在等候车辆后面、车尾仍占着入口车道的左转车。
-    const CLOSING: Car = ("s-left", behind(Layout::Inside.wait_mm()), 0);
+    /// 接在等候车辆后面、还没有对直行让开的左转车。
+    const CLOSING: Car = ("s-left", behind(Layout::Cleared.wait_mm()), 0);
 
     #[test]
     fn a_vehicle_that_releases_the_yielding_side_is_rejected_when_a_third_cannot_stop() {
@@ -1771,3 +1926,6 @@ mod admission {
 
 #[path = "cross_edge_gap.rs"]
 mod cross_edge_gap;
+
+#[path = "diverging.rs"]
+mod diverging;

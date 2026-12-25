@@ -3,12 +3,12 @@
 //! 合同见 `docs/design/waiting-zone-conflict-right-of-way.md` §6.4.1（#1838）。
 //! 固定步进与新车准入共用本模块；结论只由已提交状态决定，每次现算，不保存。
 
-use laneflow_static_contract::{LaneEdgeOrdinal, MAX_VEHICLE_LENGTH_MM};
+use laneflow_static_contract::LaneEdgeOrdinal;
 use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
-use super::occupancy::{LeaderContact, LeaderQueryHorizon};
+use super::diverging::{self, Body};
 use super::phase::StepReadView;
-use super::tables::{CompiledRoute, distance_to_occurrence_start, occupancy_front_gap};
+use super::tables::{CompiledRoute, distance_to_occurrence_start};
 use super::vehicle_store::MotionPosition;
 use crate::{VehicleHandle, VehicleState, VehicleStatus};
 
@@ -20,6 +20,7 @@ pub(crate) struct ChainVehicle {
     pub(crate) profile: laneflow_static_contract::VehicleProfileOrdinal,
     pub(crate) position: MotionPosition,
     pub(crate) speed_mm_s: u32,
+    pub(crate) length_mm: u32,
 }
 
 impl From<&VehicleState> for ChainVehicle {
@@ -30,6 +31,7 @@ impl From<&VehicleState> for ChainVehicle {
             profile: state.profile,
             position: state.into(),
             speed_mm_s: state.speed_mm_s,
+            length_mm: state.length_mm,
         }
     }
 }
@@ -37,6 +39,15 @@ impl From<&VehicleState> for ChainVehicle {
 impl ChainVehicle {
     fn edge(&self) -> usize {
         self.position.route_edge_index as usize
+    }
+
+    fn body<'a>(&self, route: &'a CompiledRoute) -> Option<Body<'a>> {
+        Body::new(
+            route,
+            self.position.route_edge_index,
+            self.position.progress_mm,
+            self.length_mm,
+        )
     }
 }
 
@@ -59,12 +70,25 @@ impl Span {
 
 /// 后车与前车之间的几何关系。距离都从后车车头沿后车路线量起。
 struct Link {
-    /// 前车车尾当前的位置。车尾还在另一条汇入边上时，是共用边的起点。
+    /// 前车车尾当前的位置。车尾还在另一条汇入边上时，是共用边的起点；旁支前车取投影位置。
     rear_mm: i64,
-    /// 不受共用边起点截断的车尾位置；前车前进时由它推算。
+    /// 不受共用边起点和分流点截断的车尾位置；前车前进时由它推算。
     true_rear_mm: i64,
-    /// 前车车尾到达这里就离开了后车的路线。
+    /// 前车车尾到达这里就离开了后车的路线，并已让开。
     end_mm: i64,
+    /// 后车再前进这么多就对前车让开。
+    follower_release_mm: i64,
+}
+
+impl From<diverging::BranchLink> for Link {
+    fn from(link: diverging::BranchLink) -> Self {
+        Self {
+            rear_mm: link.gap_mm,
+            true_rear_mm: link.to_point_mm + link.rear_mm - link.advance_mm,
+            end_mm: link.to_point_mm + link.clearance_mm - link.advance_mm,
+            follower_release_mm: link.follower_release_mm,
+        }
+    }
 }
 
 /// 等候车辆不离开时，一辆来车最多还能前进多少毫米。
@@ -130,16 +154,43 @@ fn held_entry(read: StepReadView<'_>, subject: ChainVehicle, reach_mm: f64) -> O
             super::placement::can_stop_before(subject.speed_mm_s, emergency_decel, *gate_mm)
         })
     };
+    // 前车离开之前到不了这里，就得不到所需的下游空间，Gate 不会放行。它在 Gate 之后，所以不越过
+    // Gate 的来车也到不了。
+    let clearance_front_mm = |index: usize| {
+        stoppable_gate_mm(index)?;
+        clearance_front_mm(compiled, &subject, ahead[index].admission_hop)
+    };
     // 前车链只需走到时窗内最远的一道 Gate。
-    let last_gate_mm = (0..ahead.len())
+    let last_front_mm = (0..ahead.len())
         .take_while(|index| entry_mm(*index).is_some_and(|mm| i64::from(mm) <= limit_mm))
-        .filter_map(stoppable_gate_mm)
+        .filter_map(clearance_front_mm)
         .last()?;
-    let farthest = farthest(read, subject, i64::from(last_gate_mm))?;
+    let farthest = farthest(read, subject, last_front_mm)?;
     let first = (0..ahead.len()).find(|index| {
-        stoppable_gate_mm(*index).is_some_and(|gate_mm| farthest.travel_mm <= i64::from(gate_mm))
+        clearance_front_mm(*index).is_some_and(|front_mm| farthest.travel_mm < front_mm)
     })?;
     entry_mm(first)
+}
+
+/// 到路线第 `hop` 个连接处 Gate 的 `clearanceFrontTarget` 的距离（§6.6）。
+fn clearance_front_mm(compiled: &CompiledRoute, subject: &ChainVehicle, hop: u32) -> Option<i64> {
+    let range = compiled
+        .conflict_gate_ranges
+        .get(usize::try_from(hop).ok()?)?;
+    let start = usize::try_from(range.start).ok()?;
+    let end = start.checked_add(usize::try_from(range.len).ok()?)?;
+    let farthest = compiled
+        .conflicts
+        .get(start..end)?
+        .iter()
+        .map(|occurrence| occurrence.clearance)
+        .max()?;
+    let position = subject.position;
+    Some(
+        compiled.mileage_mm(farthest.route_edge_index, farthest.progress_mm)?
+            - compiled.mileage_mm(position.route_edge_index, position.progress_mm)?
+            + i64::from(subject.length_mm),
+    )
 }
 
 fn finite(distance: Option<BoundedDistance>) -> Option<u32> {
@@ -172,6 +223,9 @@ fn gate_distance_mm(compiled: &CompiledRoute, subject: &ChainVehicle, hop: u32) 
 /// 沿前车链走到第一辆等候车辆，求 `subject` 的最远位置。超过 `limit_mm` 时不再继续。
 ///
 /// 不分配内存：停稳与没有停稳两种假设同时归约，走到等候车辆时取成立的一种。
+///
+/// 能按 §6.6 略过的旁支前车不必另外判断：它在自己的前车不动时也能到达让开的位置，下面按让开位置
+/// 求出的上限因此已经使后车没有最远位置。
 pub(crate) fn farthest(
     read: StepReadView<'_>,
     subject: ChainVehicle,
@@ -208,7 +262,7 @@ pub(crate) fn farthest(
         }
         let contact = nearest_leader(read, compiled, &current, window)?;
         let leader = if contact.vehicle == NEW_VEHICLE {
-            ChainVehicle::from(read.new_vehicle?)
+            ChainVehicle::from(read.new_vehicle?.state)
         } else {
             let state = read.vehicle_state(contact.vehicle)?;
             if state.status != VehicleStatus::Active {
@@ -217,17 +271,21 @@ pub(crate) fn farthest(
             ChainVehicle::from(&state)
         };
         let leader_route = read.compiled_route(leader.route)?;
-        let link = link(
-            read,
-            (compiled, &current),
-            (leader_route, &leader),
-            contact.gap_mm,
-            window,
-        )?;
+        let link = match contact.branch {
+            Some(branch) => branch.into(),
+            None => link(
+                read,
+                (compiled, &current),
+                (leader_route, &leader),
+                contact.gap_mm,
+                window,
+            )?,
+        };
         let leader_cap =
             handoff_mm(leader_route, &leader).min(leaving_mm(read, leader_route, &leader)?);
 
-        moving = moving.and_then(|span| {
+        moving = moving.and_then(|mut span| {
+            span.cap = span.cap.min(link.follower_release_mm);
             let floor = (link.rear_mm - min_gap_mm).max(0);
             let shift = (link.true_rear_mm - min_gap_mm).max(0);
             let cap = span
@@ -324,43 +382,15 @@ fn nearest_leader(
     compiled: &CompiledRoute,
     vehicle: &ChainVehicle,
     window_mm: i64,
-) -> Option<LeaderContact> {
-    let lengths = read.binding.revision.traffic().lane_lengths_millimetres();
-    let window = u32::try_from(window_mm.max(0)).unwrap_or(u32::MAX);
-    let committed = read.derived.occupancy.nearest_leader(
-        vehicle.handle,
-        &compiled.edges,
-        vehicle.edge(),
-        vehicle.position.progress_mm,
-        lengths,
-        LeaderQueryHorizon::new(window, window.saturating_add(MAX_VEHICLE_LENGTH_MM)),
-        false,
-    );
-    let Some(new) = read.new_vehicle.filter(|new| new.handle != vehicle.handle) else {
-        return committed;
-    };
-    let gap_mm = occupancy_front_gap(
-        lengths,
-        &compiled.edges,
-        vehicle.edge(),
-        vehicle.position.progress_mm,
-        &read.compiled_route(new.route)?.edges,
-        new.route_edge_index as usize,
-        new.progress_mm,
-        new.length_mm,
-    )
-    .filter(|gap| *gap <= window_mm);
-    match (committed, gap_mm) {
-        (Some(contact), Some(gap_mm)) if contact.gap_mm <= gap_mm => Some(contact),
-        (_, Some(gap_mm)) => Some(LeaderContact {
-            vehicle: NEW_VEHICLE,
-            gap_mm,
-        }),
-        (contact, None) => contact,
-    }
+) -> Option<diverging::Leader> {
+    let window_mm = u32::try_from(window_mm.max(0)).unwrap_or(u32::MAX);
+    read.nearest_leader(vehicle.handle, vehicle.body(compiled)?, window_mm)
 }
 
 /// 对齐两车路线，求前车车尾的位置和两条路线从接触处起共用到哪里。
+///
+/// 前车车尾还在共用边上、两车此后驶入不同分支的，一直延续到前车对后车让开。离开共用边以后不扣除投影
+/// 提前量：车尾离开之前按它推算，只会使后车的最远位置偏大。
 fn link(
     read: StepReadView<'_>,
     (follower_route, follower): (&CompiledRoute, &ChainVehicle),
@@ -404,6 +434,7 @@ fn link(
         };
         if matched {
             let mut end_mm = start_mm + length(edge)?;
+            let mut shared = 0;
             for (&edge, _) in follower_route.edges[at + 1..]
                 .iter()
                 .zip(&leader_route.edges[index + 1..])
@@ -413,11 +444,22 @@ fn link(
                     break;
                 }
                 end_mm += length(edge)?;
+                shared += 1;
+            }
+            let mut follower_release_mm = i64::MAX;
+            if let Some([leader_mm, follower_mm]) = diverging::clearances(
+                read.binding.revision.traffic(),
+                (follower_route, at + shared),
+                (leader_route, index + shared),
+            ) {
+                follower_release_mm = end_mm + follower_mm + i64::from(follower.length_mm);
+                end_mm += leader_mm;
             }
             return Some(Link {
                 rear_mm: gap_mm,
                 true_rear_mm: start_mm + rear_mm,
                 end_mm,
+                follower_release_mm,
             });
         }
         start_mm += length(edge)?;

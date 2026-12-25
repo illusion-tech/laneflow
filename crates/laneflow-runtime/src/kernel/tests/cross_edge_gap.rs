@@ -8,19 +8,19 @@ use crate::{DownstreamInterval, DownstreamRoutePoint};
 use laneflow_static_contract::LaneEdgeOrdinal;
 
 #[path = "cross_edge_gap/lifecycle.rs"]
-mod lifecycle;
+pub(super) mod lifecycle;
 
-type Route = &'static [&'static str];
+pub(super) type Route = &'static [&'static str];
 /// 一辆车：路线、车型、车头里程和速度。
-type Run = (Route, u32, u32, u32);
-type Bench = Scene<()>;
+pub(super) type Run = (Route, u32, u32, u32);
+pub(super) type Bench = Scene<()>;
 
 const EXIT_MM: u32 = 80_000;
 /// 换道车的句柄，不对应场景中的车辆。
 const CHANGER: VehicleHandle = VehicleHandle::new(31, 0);
 const CROSS: Route = &["cross-in", "cross-turn", "cross-out"];
 
-fn bench(network: Network, delta_ms: u64, workers: u32, cars: &[Run]) -> Bench {
+pub(super) fn bench(network: Network, delta_ms: u64, workers: u32, cars: &[Run]) -> Bench {
     let mut scene = Scene::install(compile_module(module(network)), (), delta_ms, workers);
     for &car in cars {
         scene.place(car);
@@ -29,7 +29,7 @@ fn bench(network: Network, delta_ms: u64, workers: u32, cars: &[Run]) -> Bench {
 }
 
 impl Bench {
-    fn place(&mut self, (route, profile, front_mm, speed): Run) {
+    pub(super) fn place(&mut self, (route, profile, front_mm, speed): Run) {
         let (input, stations) = self.input_on(route, profile, front_mm, speed);
         let vehicle = self
             .world
@@ -40,13 +40,13 @@ impl Bench {
     }
 
     /// 车辆是否持有第一道 Gate 的预约。
-    fn holds(&self, car: usize) -> bool {
+    pub(super) fn holds(&self, car: usize) -> bool {
         self.world
             .conflict_reservation(self.cars[car].vehicle)
             .is_some_and(|held| held.admission_gate_hop() == 0)
     }
 
-    fn edge(&self, key: &str) -> LaneEdgeOrdinal {
+    pub(super) fn edge(&self, key: &str) -> LaneEdgeOrdinal {
         let stable = derive_canonical_stable_id_v1(EntityKind::LaneEdge, NAMESPACE, key).unwrap();
         self.world
             .revision()
@@ -56,7 +56,7 @@ impl Bench {
     }
 
     /// 推进一步；任何车辆单拍降速都不得超过紧急减速度。
-    fn step_gently(&mut self) {
+    pub(super) fn step_gently(&mut self) {
         let before: Vec<_> = (0..self.cars.len())
             .map(|car| (!self.completed(car)).then(|| self.speed_mm_s(car)))
             .collect();
@@ -94,7 +94,11 @@ impl Bench {
     }
 
     /// 推进到条件成立，返回经过的拍数。
-    fn until(&mut self, limit_ms: u64, mut done: impl FnMut(&mut Self) -> bool) -> Option<u64> {
+    pub(super) fn until(
+        &mut self,
+        limit_ms: u64,
+        mut done: impl FnMut(&mut Self) -> bool,
+    ) -> Option<u64> {
         let ticks = limit_ms / self.world.config().fixed_delta_time_ms();
         (0..ticks).find(|_| {
             self.step_gently();
@@ -102,7 +106,7 @@ impl Bench {
         })
     }
 
-    fn finishes(&mut self) -> bool {
+    pub(super) fn finishes(&mut self) -> bool {
         self.until(240_000, |scene| scene.all_completed()).is_some()
     }
 
@@ -206,8 +210,9 @@ impl Merge {
                 ),
             ],
             gap_ms: (8_000, 500),
-            min_gaps_m: vec![2.0],
+            profiles: vec![CAR],
             parking: Vec::new(),
+            curves: Vec::new(),
         };
         if side {
             network.roads.push(("side-in", -60.0, 0.0));
@@ -369,7 +374,7 @@ fn compare_runs(name: &str, network: impl Fn() -> Network, cars: &[Run], permute
 }
 
 /// 从快照恢复；恢复后再次保存的内容须与原快照相同。
-fn reload(
+pub(super) fn reload(
     scene: &Bench,
     snapshot: &crate::CapturedSnapshot,
 ) -> Result<Bench, crate::SnapshotRestoreError> {
@@ -638,8 +643,11 @@ impl Fork {
                 ),
             ],
             gap_ms: (8_000, 500),
-            min_gaps_m,
+            profiles: with_gaps(&min_gaps_m),
             parking: vec![("left", 20.0), ("right", 20.0)],
+            curves: ["left", "far-turn", "far-out", "side-in", "side-turn"]
+                .map(|key| (key, Curve::turn(fork, TURN_M)))
+                .to_vec(),
         };
         if side {
             network.roads.push(("side-in", fork - 80.0, fork - 20.0));

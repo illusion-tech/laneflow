@@ -30,7 +30,12 @@ impl Bench {
         (VirtualEntryAnchorSelector::from_raw(at as u32), hop as u32)
     }
 
-    fn reserve(&mut self, car: usize, route: Route, road: &str) {
+    pub(in crate::kernel::held_approach::tests) fn reserve(
+        &mut self,
+        car: usize,
+        route: Route,
+        road: &str,
+    ) {
         let (entry_anchor, entry_route_occurrence) = self.entry(route, road);
         self.world
             .reserve_parking(
@@ -45,7 +50,12 @@ impl Bench {
     }
 
     /// 改走 `route`，在 `road` 上停车。两条路线到分叉处相同，车辆的路线下标不变。
-    fn rebind(&mut self, car: usize, route: Route, road: &str) -> Result<(), ParkingError> {
+    pub(in crate::kernel::held_approach::tests) fn rebind(
+        &mut self,
+        car: usize,
+        route: Route,
+        road: &str,
+    ) -> Result<(), ParkingError> {
         let vehicle = self.cars[car].vehicle;
         let (new_entry_anchor, new_entry_route_occurrence) = self.entry(route, road);
         let edges: Vec<_> = route.iter().map(|key| self.edge(key)).collect();
@@ -76,13 +86,14 @@ impl Bench {
 }
 
 #[test]
-fn rebinding_must_keep_the_claimed_gap() {
-    // 授权终点在出口 5.5 m 处；出口长 7.5 m 时间距恰止于分叉处。
+fn rebinding_must_keep_every_edge_that_can_stop_the_vehicle_short() {
+    // 授权终点在出口 5.5 m 处。前方车尾离它不到 2.003 m 时，静止的车辆差 1 mm 到不了。
     for (name, side, exit_m, allowed) in [
         ("间距段进入另有来路的分支", true, 6.5, false),
-        ("只超出 1 mm", true, 7.499, false),
-        ("间距恰止于分叉处", true, 7.5, true),
-        ("两条分支都没有其他来路", false, 6.5, true),
+        ("间距恰止于分叉处", true, 7.5, false),
+        ("只差 1 mm", true, 7.502, false),
+        ("分叉处的车尾不妨碍到达", true, 7.503, true),
+        ("两条分支都没有其他来路", false, 6.5, false),
     ] {
         for (from, road, to, target) in [
             (LEFT, "left", RIGHT, "right"),
@@ -116,12 +127,13 @@ fn rebinding_must_keep_the_claimed_gap() {
 
 #[test]
 fn a_leader_may_take_the_shared_branch_only_after_its_obligation_ends() {
-    for (side, allowed) in [(true, false), (false, true)] {
+    // 后车所需的位置在 85.5 m；出口长 8 m 时，分叉处离它还有 2.5 m。
+    for (side, exit_m, allowed) in [(true, 6.5, false), (false, 6.5, false), (false, 8.0, true)] {
         let cars = [
             (RIGHT, 0, STOP_MM, 0),
             (RIGHT, 0, STOP_MM - CAR_MM - 3_000, 0),
         ];
-        let mut scene = bench(chain(side, 6.5), 100, 1, &cars);
+        let mut scene = bench(chain(side, exit_m), 100, 1, &cars);
         scene.reserve(0, RIGHT, "right");
         assert!(
             scene
@@ -220,13 +232,17 @@ fn a_snapshot_whose_claims_overlap_a_gap_is_refused() {
 }
 
 /// 目标修订及它与来源修订的语义差异。
-struct Revision {
+pub(in crate::kernel::held_approach::tests) struct Revision {
     target: Arc<SharedNetworkRevision>,
     diff: Vec<u8>,
     binding: crate::SemanticDiffOriginBinding,
 }
 
-fn revise(base: Network, target: Network, cars: &[Run]) -> (Bench, Revision) {
+pub(in crate::kernel::held_approach::tests) fn revise(
+    base: Network,
+    target: Network,
+    cars: &[Run],
+) -> (Bench, Revision) {
     let (base, target, diff, binding) =
         compile_conflict_modules("held-approach.lfre", module(base), module(target));
     let mut scene = Scene::install(base, (), 100, 1);
@@ -244,7 +260,7 @@ fn revise(base: Network, target: Network, cars: &[Run]) -> (Bench, Revision) {
 }
 
 impl Bench {
-    fn prepare(
+    pub(in crate::kernel::held_approach::tests) fn prepare(
         &mut self,
         revision: &Revision,
     ) -> Result<crate::CutoverTransaction<'static>, CutoverError> {
@@ -354,4 +370,36 @@ fn a_revision_that_uncovers_the_gap_of_the_head_waits_for_the_follower() {
             .is_some()
     );
     scene.refused_until(&revision, |scene| !scene.holds(1));
+}
+
+#[test]
+fn a_vehicle_from_the_other_approach_counts_from_the_merge() {
+    // 链首须到达 14.5 m，间距 3 m；后车间距 2 m，链首前移到 21 m 就够它清空。汇入点在 20 m，来车的车头
+    // 在 21.5 m，车尾还在它自己的来路上，不占用链首的路线。
+    let mut network = Merge {
+        own_m: 10.0,
+        side_m: 6.4,
+        later_m: None,
+        exit_m: 40.0,
+        side: true,
+    }
+    .network();
+    network.profiles = with_gaps(&[2.0, 3.0]);
+    let cars = [
+        (OWN, 1, STOP_MM, 0),
+        (OWN, 0, STOP_MM - CAR_MM - MIN_GAP_MM, 0),
+    ];
+    let mut scene = bench(network, 100, 1, &cars);
+    let both = |scene: &mut Bench| scene.holds(0) && scene.holds(1);
+    assert!(scene.until(20_000, both).is_some());
+    scene.place((SIDE, 0, EXIT_MM + 1_500, 0));
+    let snapshot = scene.world.capture_snapshot().unwrap();
+    let restored = reload(&scene, &snapshot);
+    assert!(restored.is_ok(), "{:?}", restored.err());
+    // 来车是直接放入的，链首可能须急停，只核对都能走完。
+    let finishes = (0..1_000).any(|_| {
+        scene.step();
+        scene.all_completed()
+    });
+    assert!(finishes);
 }

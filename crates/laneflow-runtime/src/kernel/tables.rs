@@ -144,6 +144,8 @@ pub(crate) struct CompiledRoute {
     pub waiting_maneuver_bits: Box<[u64]>,
     /// 与 `edges` 等长的逐游标运动输入；为空时由 [`route_hop`] 从源数组逐项读取。
     pub hops: Vec<RouteHop>,
+    /// 路线经过的分流点及其相容的分流邻接关系；没有时不分配。
+    pub(crate) diverges: super::diverging::RouteDiverges,
 }
 
 #[cfg(any(test, feature = "execution-evidence"))]
@@ -170,6 +172,7 @@ impl CompiledRoute {
             nearest_motion_barriers,
             waiting_maneuver_bits,
             hops,
+            diverges,
         } = self;
         crate::kernel::state::vec_bytes(edges)
             + crate::kernel::state::slice_bytes(handoff_windows)
@@ -189,6 +192,7 @@ impl CompiledRoute {
             + crate::kernel::state::vec_bytes(nearest_motion_barriers)
             + crate::kernel::state::slice_bytes(waiting_maneuver_bits)
             + crate::kernel::state::vec_bytes(hops)
+            + diverges.retained_logical_bytes()
     }
 }
 
@@ -238,6 +242,42 @@ fn derive_route_hop(
 }
 
 impl CompiledRoute {
+    /// 从路线起点到该位置的里程。
+    pub(crate) fn mileage_mm(&self, cursor: u32, progress_mm: u32) -> Option<i64> {
+        let cursor = usize::try_from(cursor).ok()?;
+        let segment = usize::try_from(*self.occurrence_segments.get(cursor)?).ok()?;
+        let before: i64 = self
+            .segment_totals
+            .get(..segment)?
+            .iter()
+            .copied()
+            .map(i64::from)
+            .sum();
+        Some(before + i64::from(*self.occurrence_offsets.get(cursor)?) + i64::from(progress_mm))
+    }
+
+    /// 路线终点的里程。
+    pub(crate) fn end_mm(&self) -> i64 {
+        self.segment_totals.iter().copied().map(i64::from).sum()
+    }
+
+    /// 起点在 `mileage_mm` 之前的最后一条边；没有时取第一条边。
+    pub(crate) fn cursor_before(&self, mileage_mm: i64) -> usize {
+        let (mut first, mut end) = (0, self.edges.len());
+        while end - first > 1 {
+            let middle = first + (end - first) / 2;
+            let start_mm = u32::try_from(middle)
+                .ok()
+                .and_then(|cursor| self.mileage_mm(cursor, 0));
+            if start_mm.is_some_and(|start_mm| start_mm < mileage_mm) {
+                first = middle;
+            } else {
+                end = middle;
+            }
+        }
+        first
+    }
+
     pub(crate) fn handoff_windows(&self) -> &[(u32, HandoffBinding)] {
         &self.handoff_windows
     }
@@ -734,6 +774,13 @@ pub(super) fn compile_route_tables(
     let mut compiled_edges = try_route_vec(edges.len())?;
     compiled_edges.extend_from_slice(edges);
     let waiting_maneuver_bits = compile_waiting_maneuver_bits(edges.len(), &maneuvers, &waiting)?;
+    let diverges = super::diverging::RouteDiverges::compile(
+        traffic,
+        edges,
+        &route_lengths,
+        &edge_occurrence_index,
+        &windows,
+    )?;
     let mut compiled = CompiledRoute {
         edges: compiled_edges,
         handoff_windows: windows.into_boxed_slice(),
@@ -754,6 +801,7 @@ pub(super) fn compile_route_tables(
         nearest_motion_barriers,
         waiting_maneuver_bits,
         hops: Vec::new(),
+        diverges,
     };
     compiled.refresh_hops(lengths, speeds)?;
     Ok(compiled)
@@ -2491,6 +2539,7 @@ pub(crate) mod compile_route_tests {
             nearest_motion_barriers: Vec::new(),
             waiting_maneuver_bits: Box::default(),
             hops: Vec::new(),
+            diverges: Default::default(),
         };
         assert_eq!(
             compiled.retained_logical_bytes(),

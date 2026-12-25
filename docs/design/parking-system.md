@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-parking-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-24"
+revised_date = "2026-12-25"
 summary = "定义停车资源、预留、停入、离场与车辆移除。"
 scope = "ParkingFacility / ParkingSpace 静态模型、显式与虚拟停车资源、 Traffic Runtime 生命周期、快照/修订切换、Spatial/Adapter 和复杂度边界"
 applicability = "#applicability"
@@ -446,7 +446,12 @@ exit 或 virtual selector，speed/carry/acceleration 均为零。提交前必须
 3. 静止 follower 只需通过物理几何检查；不额外要求 comfort `min_gap`，小于 comfort
    目标但 emergency-feasible 的 gap 由后续 Following 自然恢复；
 4. 不借用当前 SignalStop、ParkingStop、Waiting/Conflict constraint 来放宽 gap，也不在
-   leave 命令中修改 follower、tick 或事件。
+   leave 命令中修改 follower、tick 或事件；
+5. 满足 `traffic-runtime-vehicle-placement.md` §3.3 对旁支前车的各项要求（#1790）。投影
+   间隙为负的旁支前车，以及离分流点等距的旁支车辆，按物理 overlap 拒绝；旁支后车和因此
+   走不完所需路程的预约持有者、负有腾让义务的车辆，按 unsafe-follower 拒绝，静止的旁支后车
+   也不例外。恢复 route 没有写明驶入分支所经的边时返回 `BranchOriginMissing`，同一输入再试
+   仍会失败。
 
 若已有车辆持有横移预约，驶出车辆还要满足普通放车使用的保护区准入条件。沿驶出路线从静止前杠到前方保护区入口的距离须达到该车型的最小间距。间距为 2,500 毫米时，2,499 毫米须保留原泊位，恰有 2,500 毫米时此项检查通过。前杠触及保护区入口时视为占用。下游保护区为半开区间，驶出车辆的车尾恰在终点时已清空该区间。
 
@@ -493,7 +498,9 @@ unsafe-follower 必须是两个可区分错误，不能统一为含糊的 `unsaf
   只匹配前缘所在边不够：只要车尾仍跨在一个或多个 predecessor occurrence 上，新旧
   predecessor footprint 不同就必须以 body-footprint-mismatch 失败，不能把车尾 teleport 到
   另一条支路；车身已完全进入当前边，或新旧 predecessor 物理区间完全相同，才可继续。
-  #1790 实施后，还须保持本车与旁支车辆的关系，见 `vehicle-following.md` §6.6。
+  footprint 相同还不够：已经驶过的分流点上，本车与旁支车辆的关系不得改变；前方的分流点上
+  出现新的旁支前车时，本车须能停在它后面。不满足时同样以 body-footprint-mismatch 失败，见
+  `vehicle-following.md` §6.6（#1790）。
   通过 footprint equality 后，再按 §5.1 从映射 cursor 验证新 entry 前向可达及
   route/class/access。成功后一次替换 `VehicleState.route/current occurrence` 与 Reserved
   binding 的 route/entry/selected entry；virtual rebind 必须显式携带新的 entry selector，

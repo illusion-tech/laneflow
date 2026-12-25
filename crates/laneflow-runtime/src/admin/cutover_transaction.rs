@@ -24,8 +24,8 @@ use crate::admin::cutover::{
 use crate::admin::cutover_migration::{
     ConflictCutoverFinalizationPlan, CrossRevisionRebinding, conflict_passage_semantics_continuous,
     finalize_conflict_cutover_floors, migrate_structural_clone_with_conflict_plan,
-    project_expected_conflict, revalidate_migrated_vehicles, revalidate_vehicle_on,
-    revalidate_waiting_routes, vehicle_state_from_delta,
+    project_expected_conflict, revalidate_branch_relations, revalidate_migrated_vehicles,
+    revalidate_vehicle_on, revalidate_waiting_routes, vehicle_state_from_delta,
 };
 use crate::admin::migration_journal::{
     DEFAULT_MIGRATION_DELTA_JOURNAL_BYTES, JournalRecord, ParkingBindingDelta, VEHICLE_DELTA_BYTES,
@@ -548,6 +548,7 @@ impl CutoverTransaction<'_> {
             .rebuild_occupancy_index()
             .map_err(CutoverError::OccupancyRebuild)?;
         revalidate_migrated_vehicles(candidate)?;
+        revalidate_branch_relations(&world.state, candidate)?;
         // 确定性摘要复核：期望值 = 旧世界静默点捕获 + target origin 头部
         // 替换 + 首次 Waiting 覆盖的零历史 PreGate 初始化；期望值不读取候选动态状态。
         // 捕获与摘要的预留失败按快照轴错误族失败关闭（#532），不冒充

@@ -18,7 +18,15 @@ pub(crate) struct StepReadView<'a> {
     /// 不读名单格点，为 `None`。
     pub(crate) contender_frontier: Option<&'a crate::kernel::entry_frontier::FrontierMaintenance>,
     /// 准入预检假定已在路上的新车；它会改变某些来车是否计入时才给出，其余视图为 `None`。
-    pub(crate) new_vehicle: Option<&'a crate::VehicleState>,
+    pub(crate) new_vehicle: Option<NewVehicle<'a>>,
+}
+
+/// 还没有提交的新车。
+#[derive(Clone, Copy)]
+pub(crate) struct NewVehicle<'a> {
+    pub(crate) state: &'a crate::VehicleState,
+    /// 提交后将得到的更新次序。
+    pub(crate) update_sequence: u32,
 }
 
 impl<'a> StepReadView<'a> {

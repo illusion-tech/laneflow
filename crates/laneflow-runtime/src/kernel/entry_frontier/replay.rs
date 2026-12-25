@@ -808,6 +808,7 @@ struct PreparedReplay {
     horizon_ms: u64,
     max_accel: f32,
     emergency_decel: f32,
+    length_mm: u32,
 }
 
 impl PreparedReplay {
@@ -836,6 +837,7 @@ impl PreparedReplay {
             horizon_ms,
             max_accel: profile.max_accel(),
             emergency_decel: profile.emergency_decel(),
+            length_mm: profile.length_mm(),
         })
     }
 
@@ -846,6 +848,7 @@ impl PreparedReplay {
             profile: input.profile,
             position: input.position,
             speed_mm_s: input.speed_mm_s,
+            length_mm: self.length_mm,
         };
         held_entry_mm(read, vehicle, self.max_accel, self.horizon_ms)
     }
