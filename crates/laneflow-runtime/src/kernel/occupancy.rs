@@ -552,6 +552,8 @@ pub(crate) struct OccupancyScratch {
     maneuver_upstream_sources: Vec<u32>,
     /// 当前路网和步长下的最大跟车窗。路网不变就复用，不在每辆新车上重扫限速。
     follower_bumper_mm: Option<u32>,
+    /// 任一车型停稳时可能留在车头前方的最远距离，同样按当前路网和步长记一次。
+    rest_reach_mm: Option<u32>,
     /// 一次前车链查询可能看到的最远距离，以及算出它的证明时窗。
     chain_reach: Option<(u64, u32)>,
     /// 上游最短距离的代次。同一条边用下标读取，不在松弛时线性查找。
@@ -594,6 +596,7 @@ impl OccupancyScratch {
             maneuver_upstream_offsets,
             maneuver_upstream_sources,
             follower_bumper_mm: _,
+            rest_reach_mm: _,
             chain_reach: _,
             upstream_generation: _,
             upstream_seen,
@@ -635,6 +638,14 @@ impl OccupancyScratch {
 
     pub(crate) fn remember_follower_bumper_mm(&mut self, reach_mm: u32) {
         self.follower_bumper_mm = Some(reach_mm);
+    }
+
+    pub(crate) fn rest_reach_mm(&self) -> Option<u32> {
+        self.rest_reach_mm
+    }
+
+    pub(crate) fn remember_rest_reach_mm(&mut self, reach_mm: u32) {
+        self.rest_reach_mm = Some(reach_mm);
     }
 
     /// 开始一次上游搜索。边数不变时复用距离表，只推进代次。
@@ -825,6 +836,7 @@ impl OccupancyIndex {
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
             follower_bumper_mm: None,
+            rest_reach_mm: None,
             chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
@@ -848,6 +860,7 @@ impl OccupancyIndex {
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
             follower_bumper_mm: None,
+            rest_reach_mm: None,
             chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
@@ -4787,6 +4800,7 @@ pub(crate) mod tests {
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
             follower_bumper_mm: None,
+            rest_reach_mm: None,
             chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),

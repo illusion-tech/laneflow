@@ -81,6 +81,43 @@ impl<'a> ConflictRead<'a> {
         })
     }
 
+    /// 已提交的下游声明与 `interval` 重叠的预约，给出它在 [`Self::committed_reservations`] 中的下标。
+    ///
+    /// 同一份预约可以给出多次。索引未就绪时读取物理账本。
+    pub(crate) fn visit_committed_claimants(
+        self,
+        interval: DownstreamInterval,
+        mut visit: impl FnMut(usize),
+    ) {
+        let mut offer = |owner| {
+            if let Some(index) = self.committed_reservation_index(owner) {
+                visit(index);
+            }
+        };
+        if !self.derived.downstream_index_dirty {
+            self.derived
+                .downstream_index
+                .visit_owners(interval, &mut offer);
+            return;
+        }
+        for claim in &self.committed.committed_downstream {
+            if intervals_conflict(interval, 0, claim.interval, 0) {
+                offer(claim.owner);
+            }
+        }
+    }
+
+    /// `owner` 的预约在 [`Self::committed_reservations`] 中的下标。
+    pub(crate) fn committed_reservation_index(self, owner: VehicleHandle) -> Option<usize> {
+        self.committed_owner_index(owner.index() as usize)
+            .filter(|index| {
+                self.committed
+                    .committed_owners
+                    .get(*index)
+                    .is_some_and(|reservation| reservation.owner == owner)
+            })
+    }
+
     /// 横移申请与同拍已授予的普通路口下游声明共用物理边与方向性间距。
     pub(crate) fn handoff_downstream_conflicts(
         self,

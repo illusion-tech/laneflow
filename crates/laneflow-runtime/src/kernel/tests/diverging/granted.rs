@@ -83,6 +83,46 @@ fn a_vehicle_may_not_be_placed_where_it_strands_a_passage() {
 }
 
 #[test]
+fn a_placement_examines_only_the_reservations_it_could_affect() {
+    let clearance = clearance_mm(10.0);
+    let stop_mm = clearance + CAR_MM - 10_000;
+    let network = Passing {
+        left_m: 10.0,
+        parking: vec![("left-out", f64::from(stop_mm) / 1_000.0)],
+        ..Passing::new(clearance)
+    };
+    let mut scene = bench(network.network(), 100, 1, &[FROM_STOP]);
+    scene.stop_at_on(LEADER, 2, stop_mm);
+    let subject = scene.granted_past(THRU);
+    let owners = |scene: &mut Bench, route, front_mm| {
+        let (input, _) = scene.input_on(route, 0, front_mm, 0);
+        let state = &mut scene.world.state;
+        let profile = state
+            .binding
+            .revision
+            .traffic()
+            .relations()
+            .vehicle_profile(input.profile())
+            .unwrap();
+        state.ensure_current_occupancy().unwrap();
+        let new = crate::kernel::placement::preview_vehicle(input, profile, CAR_MM);
+        let near = state.passage_holders_near(&new).unwrap();
+        let all = state.conflict_read().committed_reservations();
+        assert_eq!(all.len(), 2);
+        near.into_iter()
+            .map(|at| all[at].owner())
+            .collect::<Vec<_>>()
+    };
+    let [leader, subject] = [LEADER, subject].map(|car| scene.cars[car].vehicle);
+    // 停在直行车所需的位置之后，两份声明都不远；再往前 40 m 就都不相关。
+    let near_mm = FORK_MM + THRU_CLEAR_MM + 2 * CAR_MM + MIN_GAP_MM;
+    assert!(owners(&mut scene, THRU, near_mm).contains(&subject));
+    assert_eq!(owners(&mut scene, THRU, near_mm + 40_000), []);
+    // 左转车已经驶过分流点，由旁支记录找到。
+    assert!(owners(&mut scene, RIGHT, FORK_MM + 1).contains(&leader));
+}
+
+#[test]
 fn a_revision_may_not_add_a_merge_that_strands_a_passage() {
     let limit_mm = rest_limit_mm(100);
     for (name, side, beyond_mm, refused) in [
