@@ -320,6 +320,12 @@ impl Piece {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 当前线程上前车线段与后车线段逐对比较的次数。
+    pub(super) static COMPARED_SEGMENTS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// 按上界筛选线段时留出的余量，盖过线段长度、平方根与二次式的舍入误差。
 ///
 /// 余量只会多留线段，不改变最近点；没有余量时，与最近一段等距的线段可能因舍入被排除。
@@ -350,6 +356,8 @@ pub(super) fn for_each_piece<B>(
     let middle = sub(leader.to, scaled(along, 0.5));
     let half_length = dot(along, along).sqrt() * 0.5;
     for segment in follower {
+        #[cfg(test)]
+        COMPARED_SEGMENTS.set(COMPARED_SEGMENTS.get() + 1);
         // 前车线段中点到本段的距离减去半长，不大于 `Candidate::lower`；已超过上界的不必细算。
         let reach = with_slack(upper + half_length + segment.length_meters);
         let offset = sub(middle, segment.from);

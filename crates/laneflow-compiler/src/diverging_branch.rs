@@ -14,7 +14,7 @@ use core::cmp::Ordering;
 
 use laneflow_static_contract::LaneEdgeOrdinal;
 
-use self::clearance::{Clearance, Comparison, Evaluation};
+use self::clearance::{Checkpoint, Clearance, Comparison, Evaluation};
 use self::distance::Candidate;
 use self::road::{BranchEdge, Road};
 use crate::arena::TableRange;
@@ -95,6 +95,7 @@ impl Capacities {
             .array::<Candidate>(self.candidates)
             .array::<BranchEdge>(self.branch)
             .array::<BranchEdge>(self.branch)
+            .array::<Checkpoint>(self.branch)
             .array::<Move>(self.branch.saturating_mul(2))
             .array::<Row>(self.rows)
             .array::<LaneEdgeOrdinal>(self.edges)
@@ -186,6 +187,7 @@ pub(crate) fn derive_in(
             candidates: pass.vec(capacities.candidates)?,
             follower: pass.vec(capacities.branch)?,
             leader: pass.vec(capacities.branch)?,
+            checkpoints: pass.vec(capacities.branch)?,
             moves: pass.vec(capacities.branch.saturating_mul(2))?,
             rows: pass.vec(capacities.rows)?,
             edges: pass.vec(capacities.edges)?,
@@ -348,6 +350,8 @@ struct Search<'a, 'r> {
     candidates: BoundedVec<Candidate>,
     follower: BoundedVec<BranchEdge>,
     leader: BoundedVec<BranchEdge>,
+    /// 当前后车分支与前车分支前几条边比较完之后的状态；后车分支改变时清空，前车分支退回时截短。
+    checkpoints: BoundedVec<Checkpoint>,
     moves: BoundedVec<Move>,
     rows: BoundedVec<Row>,
     edges: BoundedVec<LaneEdgeOrdinal>,
@@ -387,6 +391,7 @@ impl Search<'_, '_> {
     ) -> Result<(), Interruption> {
         self.follower.clear();
         self.leader.clear();
+        self.checkpoints.clear();
         self.moves.clear();
         self.extend(Side::Follower, follower)?;
         self.extend(Side::Leader, leader)?;
@@ -401,7 +406,7 @@ impl Search<'_, '_> {
                 leader: &self.leader,
                 separation_mm: self.separation_mm,
             }
-            .evaluate(&mut self.candidates)?;
+            .evaluate(&mut self.checkpoints, &mut self.candidates)?;
             let cleared = match evaluation {
                 Evaluation::Cleared(clearance) => Some(clearance),
                 Evaluation::ExtendFollower => {
@@ -426,15 +431,20 @@ impl Search<'_, '_> {
             loop {
                 match self.moves.pop() {
                     None => return Ok(()),
-                    Some(Move::StopFollower) => follower_complete = false,
+                    Some(Move::StopFollower) => {
+                        follower_complete = false;
+                        self.checkpoints.clear();
+                    }
                     Some(Move::ExtendLeader) => {
                         let last = self.leader.pop().map(|edge| edge.edge);
+                        self.checkpoints.truncate(self.leader.len());
                         if self.descend(shared, Side::Leader, last)? {
                             break;
                         }
                     }
                     Some(Move::ExtendFollower) => {
                         let last = self.follower.pop().map(|edge| edge.edge);
+                        self.checkpoints.clear();
                         if self.descend(shared, Side::Follower, last)? {
                             break;
                         }
@@ -503,7 +513,10 @@ impl Search<'_, '_> {
             .last()
             .map_or(0, |last| last.start_mm + self.road.length_mm(last.edge));
         let branch = match side {
-            Side::Follower => &mut self.follower,
+            Side::Follower => {
+                self.checkpoints.clear();
+                &mut self.follower
+            }
             Side::Leader => &mut self.leader,
         };
         push(branch, BranchEdge { edge, start_mm }, Storage::Branch)?;

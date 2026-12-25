@@ -144,19 +144,30 @@ impl<'a> Road<'a> {
         position.map_or(&[], |position| &chain[position..])
     }
 
-    /// 分支是否停在一段的中途：在机动内部，或者只有一条合法后继而且它不在路口内。
+    /// 分支是否停在一段的中途：在机动内部，或者不在机动入口而且只有一条合法后继。
     ///
     /// 把一条边切成首尾相接的几条，只会增加这样的中途位置。
     pub(super) fn stops_midway(&self, shared: LaneEdgeOrdinal, branch: &[BranchEdge]) -> bool {
-        if branch
-            .last()
-            .is_some_and(|last| self.is_internal(last.edge))
-        {
+        let last = branch.last().map_or(shared, |edge| edge.edge);
+        if self.is_internal(last) {
             return true;
         }
-        self.next_edge(shared, branch, None).is_some_and(|next| {
-            !self.is_internal(next) && self.next_edge(shared, branch, Some(next)).is_none()
-        })
+        // 机动可以没有内部边，所以路口入口按机动的首边判断，不看下一条边是否在路口内。
+        let enters_junction = self
+            .maneuver_members(last)
+            .iter()
+            .any(|member| member.position == 0);
+        !enters_junction
+            && self
+                .next_edge(shared, branch, None)
+                .is_some_and(|next| self.next_edge(shared, branch, Some(next)).is_none())
+    }
+
+    /// 经过 `edge` 后还要继续的各条机动路径。
+    fn maneuver_members(&self, edge: LaneEdgeOrdinal) -> &[ManeuverMember] {
+        let members = self.maneuver_starts[edge.index()] as usize
+            ..self.maneuver_starts[edge.index() + 1] as usize;
+        &self.maneuver_members[members]
     }
 
     pub(super) fn length_mm(&self, edge: LaneEdgeOrdinal) -> u64 {
@@ -180,9 +191,8 @@ impl<'a> Road<'a> {
             .iter()
             .copied()
             .filter(|next| !self.is_internal(last) && !self.is_internal(*next));
-        let members = self.maneuver_starts[last.index()] as usize
-            ..self.maneuver_starts[last.index() + 1] as usize;
-        let maneuvers = self.maneuver_members[members]
+        let maneuvers = self
+            .maneuver_members(last)
             .iter()
             .filter(|member| self.follows_maneuver(shared, branch, **member))
             .map(|member| {
