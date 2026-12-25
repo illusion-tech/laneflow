@@ -681,6 +681,8 @@ fn check_retained_budget(
         retained =
             add_retained::<crate::diverging_branch::DivergingBranchRow>(retained, diverging.rows)?;
         retained = add_retained::<LaneEdgeOrdinal>(retained, diverging.edges)?;
+        retained = add_retained::<RangeU32>(retained, lane_count)?;
+        retained = add_retained::<u32>(retained, diverging.leader_edges)?;
     }
 
     let conflict_zone_count = counts.entity_counts.count(EntityKind::ConflictZone);

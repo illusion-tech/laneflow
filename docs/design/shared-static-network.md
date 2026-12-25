@@ -223,8 +223,8 @@ Traffic component 必须提供以下 Runtime 静态事实：
 - speed、access、vehicle profile、signal/parking 等已支持静态规则；
 - 机动路径、门、等待区及其转移候选（路线出现记录不进共享静态路网，由
   `register_route` 编进每世界表；ADR 0029）；
-- [分流邻接关系][diverging-branch-format]，按共用边可查。它属于 Traffic component，
-  `Omit` 与 `RetainAvailable` 构建时内容相同；
+- [分流邻接关系][diverging-branch-format]，按共用边可查，也可按前车分支经过的边反查。它属于
+  Traffic component，`Omit` 与 `RetainAvailable` 构建时内容相同；
 - Runtime 需要的反向关系、candidate ranges 与 worker-count-neutral execution constraints；
 - Traffic/Spatial 共用的 edge/frame ordinal contract。
 

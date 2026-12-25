@@ -910,6 +910,20 @@ pub(crate) fn compare_diverging_branches(
         &expected.edges,
         &actual.edges,
         whole,
+    )?;
+    diff_column(
+        component,
+        "diverging_leader_row_ranges",
+        &expected.leader_row_ranges,
+        &actual.leader_row_ranges,
+        cmp_range,
+    )?;
+    diff_column(
+        component,
+        "diverging_leader_rows",
+        &expected.leader_rows,
+        &actual.leader_rows,
+        whole,
     )
 }
 
