@@ -226,7 +226,7 @@ consumers = ["laneflow-bevy", "laneflow-junction-generator"]
 
 [[embed]]
 path = "examples/config/v0.10-signalized-corridor.toml"
-consumers = ["laneflow-bevy", "laneflow-corridor-generator", "laneflow-runtime"]
+consumers = ["laneflow-bevy", "laneflow-corridor-generator", "laneflow-runtime", "laneflow-web-demo"]
 
 [[embed]]
 path = "examples/data/v0.1-complex-junction.catalog.toml"
@@ -238,11 +238,11 @@ consumers = ["laneflow-bevy"]
 
 [[embed]]
 path = "examples/data/v0.2-signalized-corridor.catalog.toml"
-consumers = ["laneflow-bevy", "laneflow-corridor-generator", "laneflow-runtime", "laneflow-scenario"]
+consumers = ["laneflow-bevy", "laneflow-corridor-generator", "laneflow-runtime", "laneflow-scenario", "laneflow-web-demo"]
 
 [[embed]]
 path = "examples/data/v0.2-signalized-corridor.lfca"
-consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario"]
+consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow-web-demo"]
 
 [[embed]]
 path = "rust-toolchain.toml"

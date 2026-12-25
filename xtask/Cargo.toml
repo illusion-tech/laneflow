@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 agent-run-registry = "0.11.0"
+flate2 = "1.1"
 html5gum = { version = "0.9.1", default-features = false }
 proc-macro2 = "1.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }

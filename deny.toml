@@ -70,6 +70,7 @@ deny = [
         "laneflow-runtime",
         "laneflow-synth-harness",
         "laneflow-urban-harness",
+        "laneflow-web-demo", # #1873：首页演示的过程摘要，内部完整性摘要
     ], reason = "#1022: 摘要须按 ADR 0033 写明角色；新增直接依赖方须登记" },
     # ADR 0033：urban harness 使用瞬态指纹，LuST 转换器按 #1051/§4.1 使用
     # 确定性派生摘要；ruzstd 是 bevy_image 的既有传递依赖。

@@ -1,0 +1,118 @@
+//! 演示的确定性、车辆编号与输出形状。
+
+use std::collections::{HashMap, HashSet};
+
+use laneflow_scenario::signalized_corridor::{
+    CorridorPopulationError, MAX_TARGET_VEHICLE_COUNT, MIN_TARGET_VEHICLE_COUNT,
+};
+use laneflow_web_demo::{CorridorDemo, DemoError, STATE_STRIDE, STOP_LINE_STRIDE};
+
+fn demo(vehicles: usize, seed: u64) -> CorridorDemo {
+    CorridorDemo::new(vehicles, seed).expect("走廊应能装载")
+}
+
+#[test]
+fn vehicle_count_outside_the_scenario_range_is_rejected() {
+    for vehicles in [
+        0,
+        MIN_TARGET_VEHICLE_COUNT - 1,
+        MAX_TARGET_VEHICLE_COUNT + 1,
+    ] {
+        assert!(
+            matches!(
+                CorridorDemo::new(vehicles, 0),
+                Err(DemoError::Population(
+                    CorridorPopulationError::InvalidTargetVehicleCount { .. }
+                ))
+            ),
+            "{vehicles} 辆应被拒绝"
+        );
+    }
+    for vehicles in [MIN_TARGET_VEHICLE_COUNT, MAX_TARGET_VEHICLE_COUNT] {
+        assert_eq!(demo(vehicles, 0).frame().vehicle_ids.len(), vehicles);
+    }
+}
+
+#[test]
+fn trajectory_depends_on_inputs_and_ticks_but_not_on_batching() {
+    let mut whole = demo(100, 0);
+    whole.advance(300).unwrap();
+    let mut split = demo(100, 0);
+    for ticks in [0, 1, 99, 200] {
+        split.advance(ticks).unwrap();
+    }
+    assert_eq!(whole.tick(), 300);
+    assert_eq!(whole.frame(), split.frame());
+    let digest = whole.trajectory_digest();
+    assert_eq!(digest, split.trajectory_digest());
+    assert_eq!(digest.len(), 64);
+
+    let mut other_seed = demo(100, 1);
+    other_seed.advance(300).unwrap();
+    assert_ne!(digest, other_seed.trajectory_digest());
+    whole.advance(1).unwrap();
+    assert_ne!(digest, whole.trajectory_digest());
+}
+
+#[test]
+fn scene_arrays_are_consistent() {
+    let demo = demo(100, 0);
+    let scene = demo.scene();
+    assert_eq!(scene.lane_starts.first(), Some(&0));
+    assert_eq!(
+        scene.lane_starts.last().map(|end| *end as usize * 2),
+        Some(scene.lane_points.len())
+    );
+    // 每条折线至少两个点，页面可以直接相邻取段。
+    assert!(
+        scene
+            .lane_starts
+            .windows(2)
+            .all(|pair| pair[1] >= pair[0] + 2)
+    );
+    assert_eq!(
+        scene.stop_lines.len(),
+        demo.frame().signals.len() * STOP_LINE_STRIDE
+    );
+    assert!(!scene.stop_lines.is_empty());
+    for line in scene.stop_lines.as_chunks::<STOP_LINE_STRIDE>().0 {
+        assert!((line[2] * line[2] + line[3] * line[3] - 1.0).abs() < 1e-5);
+    }
+    assert!(scene.vehicle_length_m > 0.0);
+}
+
+/// 推进一段足以让车辆驶出并补充的时间，核对编号从不复用，也不会出现在相距很远的两处。
+#[test]
+fn replacement_vehicles_get_new_ids() {
+    let vehicles = 100;
+    let mut demo = demo(vehicles, 0);
+    let mut last_seen: HashMap<u32, (u64, [f32; 2])> = HashMap::new();
+    let mut signals_seen = HashSet::new();
+    for _ in 0..4_000 {
+        demo.advance(1).unwrap();
+        let tick = demo.tick();
+        let frame = demo.frame();
+        assert_eq!(
+            frame.vehicle_states.len(),
+            frame.vehicle_ids.len() * STATE_STRIDE
+        );
+        assert!(frame.vehicle_ids.len() <= vehicles);
+        signals_seen.extend(frame.signals.iter().copied());
+        for (id, state) in frame
+            .vehicle_ids
+            .iter()
+            .zip(frame.vehicle_states.as_chunks::<STATE_STRIDE>().0)
+        {
+            let position = [state[0], state[1]];
+            if let Some((previous_tick, previous)) = last_seen.insert(*id, (tick, position)) {
+                assert_eq!(previous_tick + 1, tick, "车辆 {id} 消失后又出现");
+                let moved = (position[0] - previous[0]).abs() + (position[1] - previous[1]).abs();
+                assert!(moved < 1.0, "车辆 {id} 在一拍内移动了 {moved} 米");
+            }
+        }
+    }
+    let highest = last_seen.keys().max().copied().unwrap();
+    assert!(highest as usize >= vehicles, "这段时间内应有车辆被补充");
+    assert_eq!(last_seen.len(), highest as usize + 1, "编号应连续分配");
+    assert_eq!(signals_seen, HashSet::from([0, 1, 2]));
+}
