@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-24"
+revised_date = "2026-12-25"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1874"]
 related = ["adr-0021", "design-adapter-api", "design-parking-system", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
@@ -142,7 +142,8 @@ aspect 解释求值，**不适用**黄灯困境区逐拍许可——困境区许
   保障][waiting-conflict]（同文 §6.6）对新车的要求。持有冲突预约或负有腾让义务、车头尚未到达自己所负
   最远 `requiredFront` 的车辆，只要新车在它前方，就要检查：把新车的车尾当作停在当前位置，且只计这一项
   限制，该车须能独立到达这一 `requiredFront`，否则拒绝 `UnsafeFollower`。前方包括同一路线和双方都未
-  让开的其他分支。独立到达和 `requiredFront` 见同文 §6.6 与 §6.11。
+  让开的其他分支。独立到达和 `requiredFront` 见同文 §6.6 与 §6.11。按叠放取得的预约，持有者和为它腾让的
+  车辆还要求新车的车尾在这一 `requiredFront` 之后至少一个叠放间距（同文 §6.11，#1874，已接受，尚未实现）。
 - 上一条的受检车辆按剩余路程取全，不受本拍跟车窗限制；该车与新车之间另有更近的前车时也要检查。#1790
   实施之前只检查已有车辆能否紧急停下，静止的新车可以放进已声明的下游区间，使已获准的车辆停在冲突段内。
 - 双方静止也按以上各条拒绝。原有重叠检查只比较同一条边，不能代替它们。恢复已有状态不受此限。
