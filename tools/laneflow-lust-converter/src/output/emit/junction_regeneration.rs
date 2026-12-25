@@ -110,6 +110,7 @@ pub(crate) fn splice(
     spatial: &mut SpatialPackage,
     internal: &mut HashSet<String>,
     replacements: Vec<JunctionReplacement>,
+    replaced: &BTreeMap<String, ReplacedManeuver>,
 ) -> Result<JunctionSplice> {
     let mut joins = BTreeMap::<String, Joins>::new();
     let mut planned = BTreeMap::new();
@@ -309,7 +310,7 @@ pub(crate) fn splice(
             let entry = &traffic.lane_graph.edges[index(&lane_indices, &path.entry_edge_id)?];
             let exit = &traffic.lane_graph.edges[index(&lane_indices, &path.exit_edge_id)?];
             let mut attributes = entry.clone();
-            // 连接限速取进出车道与来源内部车道的最小值，与车型无关。
+            // 连接限速取进出车道与来源内部车道的最小值，再按连接转得最急处降低，与车型无关。
             attributes.speed_limit = attributes.speed_limit.min(exit.speed_limit);
             attributes.width = attributes.width.min(exit.width);
             attributes.passenger.allowed &= exit.passenger.allowed;
@@ -318,6 +319,16 @@ pub(crate) fn splice(
                 attributes.speed_limit = attributes.speed_limit.min(edge.speed_limit);
                 attributes.passenger.allowed &= edge.passenger.allowed;
             }
+            let shape = &(replaced.get(&path_id))
+                .ok_or_else(|| {
+                    invalid(
+                        ModelFault::RegenerationPlanInconsistent,
+                        &path_id,
+                        "missing connection shape",
+                    )
+                })?
+                .shape;
+            attributes.speed_limit = shape.limit_speed(attributes.speed_limit);
             check_seams(spatial, &spatial_indices, path, &replacement.points)?;
             retired.extend(path.internal_edge_ids.iter().cloned());
             let name = fragment_id("turn", &path_id);
@@ -1324,6 +1335,7 @@ fn compile_regenerated(
     let mut network = RegeneratedNetwork::new(
         (traffic, spatial, internal),
         replacements,
+        &replaced,
         source,
         requests,
         direction,
@@ -1603,13 +1615,14 @@ impl<'a> RegeneratedNetwork<'a> {
             &'a mut HashSet<String>,
         ),
         replacements: Vec<JunctionReplacement>,
+        replaced: &BTreeMap<String, ReplacedManeuver>,
         source: JunctionTrialSource<'a>,
         requests: Option<(&'a RequestBindings, bool)>,
         direction: laneflow_compiler::GeometryDirectionProfile,
     ) -> Result<Self> {
         let original_arrival_geometry =
             original_arrival_geometry(traffic, spatial, source.arrivals);
-        let splice = splice(traffic, spatial, internal, replacements)?;
+        let splice = splice(traffic, spatial, internal, replacements, replaced)?;
         let mut network = Self {
             traffic,
             spatial,
@@ -2847,7 +2860,7 @@ fn original_arrival_geometry(
 }
 
 /// 一条机动被替换的来源折线，以及替换它的连接在规划点列上的形状。
-struct ReplacedManeuver {
+pub(crate) struct ReplacedManeuver {
     source: Vec<Point>,
     shape: ConnectionShape,
     motorway_taper: bool,
@@ -2890,7 +2903,7 @@ impl ReplacedManeuver {
     }
 }
 
-fn compare_replacements(
+pub(super) fn compare_replacements(
     traffic: &TrafficPackage,
     spatial: &SpatialPackage,
     replacements: &[JunctionReplacement],
