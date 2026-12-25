@@ -43,24 +43,38 @@ pub(crate) struct NetworkRegenerationSource<'a> {
     pub surveyed: Option<&'a SurveyedPlans>,
 }
 
-/// `settled` 加上 `subjects` 所涉及的路口。`subjects` 没有指出路口时加上全部路口，没有新增时返回
-/// `None`。一条车道涉及它两端的路口。
+/// `settled` 加上可能造成拒绝的路口。先加 `subjects` 指出的路口，一条车道涉及它两端的路口。车道不够
+/// 用时，占用它的可能是另一端的路口，报错却不指出，所以指出的路口都已在 `settled` 里时，改加与它们
+/// 共用车道的路口；仍没有新增时加上全部路口。全部路口都已在 `settled` 里时返回 `None`。
 fn more_turn_targets<'a>(
     paths: impl Iterator<Item = (&'a ManeuverPath, &'a str)>,
     settled: &BTreeSet<String>,
     subjects: &HashSet<String>,
 ) -> Option<BTreeSet<String>> {
-    let (mut all, mut named) = (BTreeSet::new(), BTreeSet::new());
-    for (path, junction) in paths {
-        all.insert(junction.to_owned());
-        let ids = [&path.id, &path.entry_edge_id, &path.exit_edge_id];
-        if subjects.contains(junction) || ids.into_iter().any(|id| subjects.contains(id)) {
-            named.insert(junction.to_owned());
-        }
-    }
-    let mut junctions = if named.is_empty() { all } else { named };
-    junctions.extend(settled.iter().cloned());
-    (junctions.len() > settled.len()).then_some(junctions)
+    let paths: Vec<_> = paths.collect();
+    let lanes = |path: &'a ManeuverPath| [&path.entry_edge_id, &path.exit_edge_id];
+    let junctions_where = |chosen: &dyn Fn(&'a ManeuverPath, &str) -> bool| -> BTreeSet<&str> {
+        (paths.iter())
+            .filter(|(path, junction)| chosen(path, junction))
+            .map(|&(_, junction)| junction)
+            .collect()
+    };
+    let named = junctions_where(&|path, junction| {
+        subjects.contains(junction)
+            || subjects.contains(&path.id)
+            || lanes(path).into_iter().any(|lane| subjects.contains(lane))
+    });
+    let shared: HashSet<_> = (paths.iter())
+        .filter(|(_, junction)| named.contains(junction))
+        .flat_map(|&(path, _)| lanes(path))
+        .collect();
+    let beside = junctions_where(&|path, _| lanes(path).iter().any(|lane| shared.contains(lane)));
+    let all = junctions_where(&|_, _| true);
+    [named, beside, all].into_iter().find_map(|junctions| {
+        let mut more = settled.clone();
+        more.extend(junctions.into_iter().map(str::to_owned));
+        (more.len() > settled.len()).then_some(more)
+    })
 }
 
 impl NetworkRegenerationSource<'_> {
@@ -146,8 +160,8 @@ impl NetworkRegenerationSource<'_> {
         ))
     }
 
-    /// 转换因 `error` 失败后，改为按转弯的目标半径规划的路口，从头再选一次连接。`error` 指出
-    /// 路口时只改这些路口，否则改全部路口。没有路口可改时返回 `None`。
+    /// 转换因 `error` 失败后，改为按转弯的目标半径规划的路口，从头再选一次连接。先改 `error` 指出的
+    /// 路口，再依次扩大到与它们共用车道的路口和全部路口。全部路口都已改过时返回 `None`。
     pub(crate) fn with_turn_targets(
         &self,
         readback: &ReadbackFindings,
@@ -365,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_failure_changes_the_targets_of_the_junctions_it_names() {
-        // 路口 A 经车道 `ab` 通到路口 B，C 与它们不相连。
+        // 路口 A 经车道 `ab` 通到路口 B，再经 `bd` 通到 D。C 与它们不相连。
         let path = |id: &str, entry: &str, exit: &str| ManeuverPath {
             id: id.to_owned(),
             movement_id: String::new(),
@@ -375,7 +389,8 @@ mod tests {
         };
         let paths = [
             (path("a", "in", "ab"), "A"),
-            (path("b", "ab", "out"), "B"),
+            (path("b", "ab", "bd"), "B"),
+            (path("d", "bd", "out"), "D"),
             (path("c", "c-in", "c-out"), "C"),
         ];
         let set = |ids: &[&str]| ids.iter().map(|&id| id.to_owned()).collect::<BTreeSet<_>>();
@@ -389,10 +404,15 @@ mod tests {
         assert_eq!(more(&[], &["a"]), Some(set(&["A"])));
         assert_eq!(more(&[], &["ab"]), Some(set(&["A", "B"])));
         assert_eq!(more(&["C"], &["B"]), Some(set(&["B", "C"])));
-        // 指出的路口已经改过，再改也没有用。
-        assert_eq!(more(&["A"], &["a"]), None);
+        // 指出的路口已经改过时，改与它共用车道的路口，再改全部路口。
+        assert_eq!(more(&["A"], &["a"]), Some(set(&["A", "B"])));
+        assert_eq!(more(&["B"], &["b"]), Some(set(&["A", "B", "D"])));
+        assert_eq!(more(&["A", "B"], &["a"]), Some(set(&["A", "B", "C", "D"])));
         // 没有指出路口时改全部路口。
-        assert_eq!(more(&["A"], &["elsewhere"]), Some(set(&["A", "B", "C"])));
-        assert_eq!(more(&["A", "B", "C"], &[]), None);
+        assert_eq!(
+            more(&["A"], &["elsewhere"]),
+            Some(set(&["A", "B", "C", "D"]))
+        );
+        assert_eq!(more(&["A", "B", "C", "D"], &["a"]), None);
     }
 }

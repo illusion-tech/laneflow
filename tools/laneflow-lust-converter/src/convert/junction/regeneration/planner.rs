@@ -145,27 +145,40 @@ pub(super) struct JunctionPlan<'p> {
 }
 
 impl<'p> JunctionPlan<'p> {
-    /// 各机动离转弯的目标半径和渐变段的目标长度还差的比例，取较大的一个。没有取得连接的为 1。
-    fn turn_shortfalls(&self) -> BTreeMap<&str, f64> {
+    /// 各机动的最小半径离转弯的目标、渐变段长度离它的目标还差的比例。没有取得连接的都为 1。
+    fn turn_shortfalls(&self) -> BTreeMap<&str, [f64; 2]> {
         let planned = self.replacements.iter().zip(&self.shapes);
-        let gap = |shape: &PlannedShape| {
-            shortfall(
+        let gaps = |shape: &PlannedShape| {
+            shortfalls(
                 shape.curve.min_radius_m,
                 TARGET_RADIUS_METERS,
                 shape.taper_m.map(|length| (length, MOTORWAY_TAPER_METERS)),
             )
         };
-        (planned.map(|(row, shape)| (row.path_id.as_str(), gap(shape))))
-            .chain(self.missing.iter().map(|&(id, _)| (id, 1.0)))
+        (planned.map(|(row, shape)| (row.path_id.as_str(), gaps(shape))))
+            .chain(self.missing.iter().map(|&(id, _)| (id, [1.0; 2])))
             .collect()
+    }
+
+    /// 是否有机动的最小半径或渐变段长度比 `other` 里离转弯的目标、渐变段的目标更远。一项更近不能
+    /// 抵消另一项更远。
+    fn falls_behind(&self, other: &Self) -> bool {
+        let gaps = self.turn_shortfalls();
+        (other.turn_shortfalls().iter())
+            .any(|(id, other)| gaps[id].iter().zip(other).any(|(gap, other)| gap > other))
     }
 }
 
-/// 最小半径和渐变段长度离目标还差的比例，取较大的一个。达到目标时为零。
-fn shortfall(radius_m: f64, target_m: f64, taper: Option<(f64, f64)>) -> f64 {
-    let radius = 1.0 - radius_m / target_m;
+/// 最小半径和渐变段长度各自离目标还差的比例。达到目标时为零。
+fn shortfalls(radius_m: f64, target_m: f64, taper: Option<(f64, f64)>) -> [f64; 2] {
     let taper = taper.map_or(0.0, |(length, least)| 1.0 - length / least);
-    radius.max(taper).max(0.0)
+    [1.0 - radius_m / target_m, taper].map(|gap| gap.max(0.0))
+}
+
+/// [`shortfalls`] 中较大的一个。
+fn shortfall(radius_m: f64, target_m: f64, taper: Option<(f64, f64)>) -> f64 {
+    let [radius, taper] = shortfalls(radius_m, target_m, taper);
+    radius.max(taper)
 }
 
 /// 接点未定时先试哪里。
@@ -430,9 +443,11 @@ impl<'a, 'p> Planner<'a, 'p> {
     /// 规划的结果。为它另按转弯的目标规划过时，一并给出那一次的规划器和结果。
     fn plan_with_fallback(&self) -> (JunctionPlan<'p>, Option<(Self, JunctionPlan<'p>)>) {
         let plan = self.select();
-        let gaps = plan.turn_shortfalls();
         let turn = RadiusGoal::turn();
-        if gaps.values().all(|&gap| gap == 0.0)
+        if plan
+            .turn_shortfalls()
+            .values()
+            .all(|&gaps| gaps == [0.0; 2])
             || self.maneuvers.iter().all(|maneuver| maneuver.goal == turn)
         {
             return (plan, None);
@@ -440,8 +455,11 @@ impl<'a, 'p> Planner<'a, 'p> {
         let settled = self.with_turn_targets();
         let other = settled.select();
         (self.blocking.borrow_mut()).extend(settled.blocking.borrow().iter());
-        let worse = (other.turn_shortfalls().iter()).any(|(id, &gap)| gaps[id] > gap);
-        let chosen = if worse { other.clone() } else { plan };
+        let chosen = if plan.falls_behind(&other) {
+            other.clone()
+        } else {
+            plan
+        };
         (chosen, Some((settled, other)))
     }
 
@@ -1693,6 +1711,26 @@ mod tests {
         assert!(wanted[0] > 0.0, "{wanted:?}");
         assert!(gentle.curve.min_radius_m >= 35.0, "{gentle:?}");
         assert_eq!(tight.target_radius_m, gentle.target_radius_m);
+    }
+
+    #[test]
+    fn a_longer_taper_does_not_make_up_for_a_smaller_radius() {
+        with_planner(&bent_road(5.0, "13.89"), false, |planner| {
+            let plan = planner.plan();
+            let with = |radius_m, taper_m| {
+                let mut plan = plan.clone();
+                plan.shapes[0].curve.min_radius_m = radius_m;
+                plan.shapes[0].taper_m = Some(taper_m);
+                plan
+            };
+            let current = with(5.5, 30.0);
+            // 一项更近不能抵消另一项更远。
+            assert!(with(5.0, 40.0).falls_behind(&current));
+            assert!(with(5.6, 20.0).falls_behind(&current));
+            assert!(!with(5.6, 40.0).falls_behind(&current));
+            // 超过目标的部分不计。
+            assert!(!with(6.0, 80.0).falls_behind(&with(9.0, 90.0)));
+        });
     }
 
     fn published_length(connection: &JunctionReplacement) -> f64 {
