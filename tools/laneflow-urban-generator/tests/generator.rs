@@ -54,6 +54,19 @@ fn connected_fixture_delivers_repeatable_installable_artifacts_and_caller_routes
             "{name}"
         );
     }
+    // 不匹配时三档清单都要重新生成，这里只重建最小的一档。
+    for (field, bytes) in [
+        (
+            "shared_headless_retained_bytes",
+            first.shared_headless_retained_bytes,
+        ),
+        (
+            "shared_spatial_retained_bytes",
+            first.shared_spatial_retained_bytes,
+        ),
+    ] {
+        assert_eq!(frozen[field].as_integer(), Some(bytes as i64), "{field}");
+    }
     let second = generate(&config, Scale::Fixture, &b, None).unwrap();
     assert_eq!(first.network_revision, second.network_revision);
     compare_artifacts(&a, &b).unwrap();

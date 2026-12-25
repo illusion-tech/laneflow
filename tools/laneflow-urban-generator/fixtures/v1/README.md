@@ -3,7 +3,8 @@
 本目录冻结[正式配置](../../../../examples/config/cn-urban.toml)的规范 fixture manifest。
 源码入口与完整重建命令见[生成器说明](../../README.md)。fixture 以固定配置、20-cell
 生成规则和七个载荷的摘要表达；集成测试重建实际 LFRE / LFCA / LFSM / LFSD /
-路线文件，逐个核对摘要、长度，再执行第二次重建的逐字节比较。这里不检入生成的大型载荷。
+路线文件，逐个核对摘要、长度，并核对共享静态路网的保留逻辑字节，再执行第二次重建的逐字节比较。
+这里不检入生成的大型载荷。
 
 2026-12-25 用 `laneflow-urban-generator-v2` / `cn-urban-template-v2` 重建了
 [fixture](fixture/manifest.toml)、[10k](10k/manifest.toml) 和 [100k](100k/manifest.toml)。
