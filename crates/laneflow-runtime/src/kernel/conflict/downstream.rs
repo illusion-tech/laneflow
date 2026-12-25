@@ -36,12 +36,13 @@ pub(crate) struct DownstreamClaimPlan {
 }
 
 impl DownstreamClaimPlan {
-    /// 在已证明的单车下界上恢复历史授权终点；非末边的边尾须写作下边零点。
+    /// 在已证明的单车下界上恢复历史授权终点，不得越过 `next_bound_hop` 的边末；非末边的边尾须写作
+    /// 下边零点。
     pub(crate) fn with_authorized_target(
         self,
         route_edges: &[LaneEdgeOrdinal],
         edge_lengths_mm: &[u32],
-        next_gate_hop: Option<u32>,
+        next_bound_hop: Option<u32>,
         target: DownstreamRoutePoint,
     ) -> Result<Self, ConflictAcquireError> {
         let index = target.route_edge_index as usize;
@@ -55,7 +56,7 @@ impl DownstreamClaimPlan {
         {
             return Err(ConflictAcquireError::InvalidBundle);
         }
-        if let Some(hop) = next_gate_hop {
+        if let Some(hop) = next_bound_hop {
             let crossed = hop
                 .checked_add(1)
                 .ok_or(ConflictAcquireError::InvalidBundle)?;
@@ -368,6 +369,23 @@ pub(crate) fn visit_gap_span(
 }
 
 impl CompiledRoute {
+    /// 源边下标不小于 `index` 的第一处登记横移。源边末端与 Gate 同样位于该出现的边末。
+    pub(in crate::kernel) fn next_handoff_hop(&self, index: u32) -> Option<u32> {
+        let windows = self.handoff_windows();
+        let next = windows.partition_point(|&(source, _)| source < index);
+        windows.get(next).map(|&(source, _)| source)
+    }
+
+    /// `gate_hop` 之后最近的 Gate 或登记横移。在 `gate_hop` 获准的车辆未经再次获准不能越过它的边末
+    /// （联合设计 §6.6）。
+    pub(in crate::kernel) fn next_bound_hop(&self, gate_hop: u32) -> Option<u32> {
+        let next = self.gate_hops.partition_point(|&hop| hop <= gate_hop);
+        let gate = self.gate_hops.get(next).copied();
+        gate.into_iter()
+            .chain(self.next_handoff_hop(gate_hop))
+            .min()
+    }
+
     /// 沿本路线求 [`visit_gap_ahead`]。
     pub(in crate::kernel) fn visit_gap_ahead(
         &self,

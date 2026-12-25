@@ -346,9 +346,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }) {
             return stop;
         }
-        if let Some(next_gate) = compiled.gate_hops.iter().copied().find(|item| *item > hop) {
-            let Some(boundary) =
-                crate::DownstreamRoutePoint::new(next_gate.saturating_add(1), 0, 0)
+        if let Some(next) = compiled.next_bound_hop(hop) {
+            let Some(boundary) = crate::DownstreamRoutePoint::new(next.saturating_add(1), 0, 0)
             else {
                 return AdmissionPreview::Unprovable;
             };
@@ -669,9 +668,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }) {
             return Ok(ClaimRead::NoGrant);
         }
-        if let Some(next_gate) = compiled.gate_hops.iter().copied().find(|item| *item > hop) {
-            let Some(boundary) =
-                crate::DownstreamRoutePoint::new(next_gate.saturating_add(1), 0, 0)
+        if let Some(next) = compiled.next_bound_hop(hop) {
+            let Some(boundary) = crate::DownstreamRoutePoint::new(next.saturating_add(1), 0, 0)
             else {
                 return Err(AdmissionPreview::Unprovable);
             };

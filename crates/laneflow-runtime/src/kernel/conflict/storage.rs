@@ -443,11 +443,13 @@ impl WorldState {
         let owned = self
             .conflict_reservation(state.handle)
             .map(|r| r.admission_gate_hop());
-        if let Some(hop) = route.gate_hops[first..]
+        let gate = route.gate_hops[first..]
             .iter()
             .copied()
-            .find(|hop| Some(*hop) != owned)
-        {
+            .find(|hop| Some(*hop) != owned);
+        // 车头交接后游标已在目标边上，不再受这次横移限制。
+        let handoff = route.next_handoff_hop(state.route_edge_index);
+        if let Some(hop) = gate.into_iter().chain(handoff).min() {
             let boundary = DownstreamRoutePoint::new(hop.checked_add(1).ok_or(INVALID)?, 0, 0)
                 .ok_or(INVALID)?;
             if required > boundary {

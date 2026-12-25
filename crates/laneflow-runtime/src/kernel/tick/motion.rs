@@ -185,20 +185,15 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .flatten();
         // 普通纵向运动到横移源边末端必须停车。跨过该出现的唯一途径是获准的横移。
         let handoff_stop = compiled
-            .handoff_windows()
-            .get(
-                compiled
-                    .handoff_windows()
-                    .partition_point(|(i, _)| (*i as usize) < cursor),
-            )
-            .and_then(|(i, _)| {
+            .next_handoff_hop(position.route_edge_index)
+            .and_then(|hop| {
                 crate::kernel::tables::distance_to_occurrence_start(
                     &compiled.occurrence_segments,
                     &compiled.occurrence_offsets,
                     &compiled.segment_totals,
                     cursor,
                     position.progress_mm,
-                    *i as usize + 1,
+                    hop as usize + 1,
                 )
             });
         let handoff_traffic_stop = reservation_distance

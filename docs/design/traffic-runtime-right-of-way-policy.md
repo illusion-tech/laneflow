@@ -816,8 +816,9 @@ entry/exit anchor 改变则原子拒绝，失败的 Prepare 必须保持旧 worl
 已有 reservation 保留其既有 owner 和 acquired tick，不能按新规则重新授予。联合升版
 后还须保留授权终点的精确经过次数。以目标机动入口定位相对 hop，核验源与目标对应
 边序列的稳定身份及边长，按目标重编译的 Gate、最远 clearance 与车长推导
-`E_single`，核对 `E_single ≤ E_f ≤ 下一未获准 Gate 或路线终点` 后应用 §6.11
-逐车谓词。源、目标各自从终点派生并集，再按稳定物理边逐项对照。现行直移还须将
+`E_single`，核对 `E_single ≤ E_f`，且 `E_f` 不越过下一未获准 Gate、登记横移的源边末端
+和路线终点（联合设计 §6.11），再应用同节的逐车谓词。
+源、目标各自从终点派生并集，再按稳定物理边逐项对照。现行直移还须将
 原 physical claims、passages/clearance、车辆全长和 Waiting 依赖精确映射到目标，验证
 源端 committed physical union 等于源 reservation 重建值，再将该 union 按稳定 edge
 identity 映射，并要求它逐项等于目标 reservation 重建值；目标 profile 派生的最小跟车
