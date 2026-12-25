@@ -65,6 +65,10 @@ pub struct SharedDivergingBranches {
     pub(crate) row_ranges: Box<[RangeU32]>,
     pub(crate) rows: Box<[DivergingBranchRow]>,
     pub(crate) edges: Box<[LaneEdgeOrdinal]>,
+    /// 每条 LaneEdge 在 `leader_rows` 中的区间；没有任何行时为空。
+    pub(crate) leader_row_ranges: Box<[RangeU32]>,
+    /// 前车分支经过各条边的行号，同一条边的按行号递增。
+    pub(crate) leader_rows: Box<[u32]>,
 }
 
 impl SharedDivergingBranches {
@@ -74,6 +78,8 @@ impl SharedDivergingBranches {
             row_ranges: Box::default(),
             rows: Box::default(),
             edges: Box::default(),
+            leader_row_ranges: Box::default(),
+            leader_rows: Box::default(),
         }
     }
 
@@ -84,12 +90,46 @@ impl SharedDivergingBranches {
         &self,
         shared_edge: LaneEdgeOrdinal,
     ) -> impl ExactSizeIterator<Item = DivergingBranchView<'_>> {
+        self.shared_rows(shared_edge)
+            .iter()
+            .map(|row| self.view(*row))
+    }
+
+    /// [`Self::branches`] 中的第 `index` 对；越界返回 `None`。
+    #[must_use]
+    pub fn branch(
+        &self,
+        shared_edge: LaneEdgeOrdinal,
+        index: usize,
+    ) -> Option<DivergingBranchView<'_>> {
+        self.shared_rows(shared_edge)
+            .get(index)
+            .map(|row| self.view(*row))
+    }
+
+    /// 前车分支经过 `edge` 的各对有向分支，不论从哪条共用边分开。
+    pub fn branches_led_through(
+        &self,
+        edge: LaneEdgeOrdinal,
+    ) -> impl ExactSizeIterator<Item = DivergingBranchView<'_>> {
+        let range = self
+            .leader_row_ranges
+            .get(edge.index())
+            .copied()
+            .unwrap_or(RangeU32::new(0, 0));
+        range
+            .slice(&self.leader_rows)
+            .iter()
+            .map(|row| self.view(self.rows[*row as usize]))
+    }
+
+    fn shared_rows(&self, shared_edge: LaneEdgeOrdinal) -> &[DivergingBranchRow] {
         let range = self
             .row_ranges
             .get(shared_edge.index())
             .copied()
             .unwrap_or(RangeU32::new(0, 0));
-        range.slice(&self.rows).iter().map(|row| self.view(*row))
+        range.slice(&self.rows)
     }
 
     /// 全部行数。
@@ -113,6 +153,8 @@ impl SharedDivergingBranches {
         logical_bytes::<RangeU32>(self.row_ranges.len())
             + logical_bytes::<DivergingBranchRow>(self.rows.len())
             + logical_bytes::<LaneEdgeOrdinal>(self.edges.len())
+            + logical_bytes::<RangeU32>(self.leader_row_ranges.len())
+            + logical_bytes::<u32>(self.leader_rows.len())
     }
 }
 
@@ -121,6 +163,8 @@ impl SharedDivergingBranches {
 pub(crate) struct DivergingBranchCounts {
     pub(crate) rows: u32,
     pub(crate) edges: u32,
+    /// 其中前车分支的边数。
+    pub(crate) leader_edges: u32,
     pub(crate) longest_branch: u32,
 }
 
@@ -159,6 +203,9 @@ pub(crate) fn count(
         for tag in [2, 3] {
             let length = checked_ordinal_vector(row, tag, BuildStructure::DivergingBranches)?.len();
             counts.edges = counts.edges.checked_add(length).ok_or(overflow())?;
+            if tag == 3 {
+                counts.leader_edges = counts.leader_edges.checked_add(length).ok_or(overflow())?;
+            }
             counts.longest_branch = counts.longest_branch.max(length);
         }
     }
@@ -353,10 +400,14 @@ pub(crate) fn build(
         });
     }
     drop(last_branch);
+    let (leader_row_ranges, leader_rows) =
+        index_leader_branches(&rows, &edges, counts.leader_edges, range_count, options)?;
     let result = SharedDivergingBranches {
         row_ranges: row_ranges.into_boxed_slice(),
         rows: rows.into_boxed_slice(),
         edges: edges.into_boxed_slice(),
+        leader_row_ranges,
+        leader_rows,
     };
     if required {
         check_coverage(
@@ -369,6 +420,43 @@ pub(crate) fn build(
     }
     Ok(result)
 }
+
+/// 按边列出前车分支经过它的行。分支内没有重复的边，每行在一条边上至多出现一次。
+fn index_leader_branches(
+    rows: &[DivergingBranchRow],
+    edges: &[LaneEdgeOrdinal],
+    entry_count: u32,
+    range_count: u32,
+    options: SharedNetworkBuildOptions<'_>,
+) -> Result<LeaderRows, BuildError> {
+    const STRUCTURE: BuildStructure = BuildStructure::DivergingBranches;
+    let mut ranges = allocate_vec(range_count, STRUCTURE)?;
+    ranges.resize(range_count as usize, RangeU32::new(0, 0));
+    let mut leader_rows = allocate_vec(entry_count, STRUCTURE)?;
+    leader_rows.resize(entry_count as usize, 0);
+    for edge in rows.iter().flat_map(|row| row.leader.slice(edges)) {
+        let range: &mut RangeU32 = &mut ranges[edge.index()];
+        *range = RangeU32::new(0, range.len() + 1);
+    }
+    let mut start = 0;
+    for range in &mut ranges {
+        let count = range.len();
+        *range = RangeU32::new(start, 0);
+        start += count;
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let index = u32::try_from(index).map_err(|_| overflow())?;
+        poll_cancelled(options, index)?;
+        for edge in row.leader.slice(edges) {
+            let range = &mut ranges[edge.index()];
+            leader_rows[(range.start() + range.len()) as usize] = index;
+            *range = RangeU32::new(range.start(), range.len() + 1);
+        }
+    }
+    Ok((ranges.into_boxed_slice(), leader_rows.into_boxed_slice()))
+}
+
+type LeaderRows = (Box<[RangeU32]>, Box<[u32]>);
 
 /// 核对时在一方分支上延伸的一条边。
 #[derive(Clone, Copy)]

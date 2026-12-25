@@ -428,6 +428,8 @@ fn diverging_branch_distortions_report_their_column() {
             }]
             .into(),
             edges: [LaneEdgeOrdinal::from_raw(0), LaneEdgeOrdinal::from_raw(1)].into(),
+            leader_row_ranges: [RangeU32::new(0, 0), RangeU32::new(0, 1)].into(),
+            leader_rows: [0].into(),
         };
         change(&mut relation);
         relation
@@ -436,7 +438,7 @@ fn diverging_branch_distortions_report_their_column() {
         crate::attestation_compare::compare_diverging_branches(&relation(|_| ()), &relation(change))
     };
     compare(|_| ()).unwrap();
-    let cases: [(fn(&mut SharedDivergingBranches), _, _); 6] = [
+    let cases: [(fn(&mut SharedDivergingBranches), _, _); 8] = [
         (
             |relation| relation.row_ranges[1] = RangeU32::new(0, 0),
             "diverging_branch_ranges",
@@ -465,6 +467,16 @@ fn diverging_branch_distortions_report_their_column() {
         (
             |relation| relation.edges[1] = LaneEdgeOrdinal::from_raw(2),
             "diverging_branch_edges",
+            "value",
+        ),
+        (
+            |relation| relation.leader_row_ranges[1] = RangeU32::new(0, 0),
+            "diverging_leader_row_ranges",
+            "len",
+        ),
+        (
+            |relation| relation.leader_rows[0] = 1,
+            "diverging_leader_rows",
             "value",
         ),
     ];
