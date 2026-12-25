@@ -174,6 +174,7 @@ pub(crate) trait MotionRead: Copy {
     fn handle(self) -> VehicleHandle;
     fn route(self) -> RouteHandle;
     fn profile(self) -> VehicleProfileOrdinal;
+    fn length_mm(self) -> u32;
     fn position(self) -> MotionPosition;
     fn speed_mm_s(self) -> u32;
     fn waiting_membership(self) -> Option<crate::WaitingMembership>;
@@ -188,6 +189,9 @@ impl MotionRead for &VehicleState {
     }
     fn profile(self) -> VehicleProfileOrdinal {
         self.profile
+    }
+    fn length_mm(self) -> u32 {
+        self.length_mm
     }
     fn position(self) -> MotionPosition {
         self.into()
@@ -209,6 +213,9 @@ impl MotionRead for ActiveRow<'_> {
     }
     fn profile(self) -> VehicleProfileOrdinal {
         self.profile()
+    }
+    fn length_mm(self) -> u32 {
+        self.context.length_mm
     }
     fn position(self) -> MotionPosition {
         self.position()

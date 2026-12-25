@@ -235,6 +235,7 @@ fn distant_speed_drop_preserves_candidate_but_near_drop_is_reduced() {
         nearest_motion_barriers: Vec::new(),
         waiting_maneuver_bits: Box::default(),
         hops: Vec::new(),
+        diverges: Default::default(),
     };
     let candidate = 66.89_f32;
     let inputs = MotionInputs {

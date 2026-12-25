@@ -1,9 +1,14 @@
 use laneflow_static_contract::{LaneEdgeOrdinal, MAX_VEHICLE_LENGTH_MM, MIN_LANE_EDGE_LENGTH_MM};
 use laneflow_static_network::SharedNetworkRevision;
 
-use crate::kernel::tables::{CompiledRoute, RouteSlot, for_each_admission_interval};
+use crate::kernel::diverging::{
+    BranchIndex, BranchRecord, for_each_record as for_each_branch_record,
+};
+use crate::kernel::tables::{
+    CompiledRoute, RouteSlot, compiled_route_for_handle, for_each_admission_interval,
+};
 use crate::{
-    ObservationStateSequence, RouteHandle, StepError, VehicleHandle, VehicleState, VehicleStatus,
+    ObservationStateSequence, StepError, VehicleHandle, VehicleState, VehicleStatus,
     WorldGeneration,
 };
 
@@ -529,6 +534,8 @@ pub(crate) struct OccupancyIndex {
     ahead_last: u32,
     /// 按边存放的最前记录，与前车表同时写入；`ahead_epoch` 为 0 时不可用。
     fronts: Vec<EdgeFront>,
+    /// 已经驶过分流点、还没有全部让开的车辆，按共用边列出（#1790）。
+    pub(super) branches: BranchIndex,
     #[cfg(test)]
     inspections: AtomicU64,
     #[cfg(test)]
@@ -564,6 +571,7 @@ pub(crate) struct OccupancyPart {
     grouped: Vec<OccupancyRecord>,
     /// `grouped` 中每组的结束下标；第 g 组从第 g−1 组的结束处开始。
     group_ends: Vec<u32>,
+    branches: Vec<BranchRecord>,
     error: Option<StepError>,
 }
 
@@ -571,7 +579,10 @@ pub(crate) struct OccupancyPart {
 impl OccupancyPart {
     pub(crate) fn retained_bytes(&self) -> u64 {
         use crate::kernel::state::vec_bytes;
-        vec_bytes(&self.records) + vec_bytes(&self.grouped) + vec_bytes(&self.group_ends)
+        vec_bytes(&self.records)
+            + vec_bytes(&self.grouped)
+            + vec_bytes(&self.group_ends)
+            + vec_bytes(&self.branches)
     }
 }
 
@@ -769,6 +780,7 @@ impl OccupancyIndex {
             ahead_epoch: _,
             ahead_last: _,
             fronts,
+            branches,
             #[cfg(test)]
                 inspections: _,
             #[cfg(test)]
@@ -779,6 +791,7 @@ impl OccupancyIndex {
             + crate::kernel::state::vec_bytes(suffix)
             + crate::kernel::state::vec_bytes(ahead)
             + crate::kernel::state::vec_bytes(fronts)
+            + branches.retained_logical_bytes()
     }
 }
 
@@ -801,6 +814,7 @@ impl OccupancyIndex {
             ahead_epoch: 0,
             ahead_last: 0,
             fronts: Vec::new(),
+            branches: BranchIndex::default(),
             #[cfg(test)]
             inspections: AtomicU64::new(0),
             #[cfg(test)]
@@ -848,6 +862,7 @@ impl OccupancyIndex {
             ahead_epoch: 0,
             ahead_last: 0,
             fronts: Vec::new(),
+            branches: BranchIndex::default(),
             #[cfg(test)]
             inspections: AtomicU64::new(0),
             #[cfg(test)]
@@ -1462,6 +1477,19 @@ impl OccupancyIndex {
         }
     }
 
+    /// 车辆在这条边上的记录所带的更新次序。
+    pub(crate) fn update_sequence_on(
+        &self,
+        edge: LaneEdgeOrdinal,
+        vehicle: VehicleHandle,
+    ) -> Option<u32> {
+        let record = self.bucket(edge)?.records.iter();
+        record
+            .filter(|record| record.vehicle == vehicle)
+            .map(|record| record.update_sequence)
+            .next()
+    }
+
     /// 一条边上除 `except` 以外，车头不超过 `max_hi` 的最靠前一条记录。
     pub(crate) fn last_record_up_to(
         &self,
@@ -1612,14 +1640,6 @@ fn vehicle_state_in(
     slot.state
 }
 
-fn route_edges_in(routes: &[RouteSlot], route: RouteHandle) -> Option<&[LaneEdgeOrdinal]> {
-    let slot = routes.get(usize::try_from(route.index()).ok()?)?;
-    if slot.generation != route.generation() {
-        return None;
-    }
-    Some(slot.compiled.as_ref()?.edges.as_slice())
-}
-
 type HandoffOccupancy = (
     VehicleHandle,
     laneflow_static_network::vehicle::HandoffFootprint,
@@ -1691,6 +1711,7 @@ fn visit_handoff_occupancy(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_occupancy_records_with(
     live_order: &[VehicleHandle],
     vehicles: &crate::kernel::vehicle_store::VehicleStore,
@@ -1699,6 +1720,7 @@ fn visit_occupancy_records_with(
     staged_by_slot: &[Option<&CompiledRoute>],
     handoffs: &[HandoffOccupancy],
     mut visit: impl FnMut(OccupancyRecord),
+    mut on_road: impl FnMut(&CompiledRoute, &VehicleState, u32),
 ) -> Result<(), StepError> {
     let lengths = revision.traffic().lane_lengths_millimetres();
     for (sequence, handle) in live_order.iter().copied().enumerate() {
@@ -1708,11 +1730,11 @@ fn visit_occupancy_records_with(
         if state.status != VehicleStatus::Active {
             continue;
         }
-        let staged_edges = usize::try_from(state.route.index())
+        let staged = usize::try_from(state.route.index())
             .ok()
-            .and_then(|slot| staged_by_slot.get(slot).copied().flatten())
-            .map(|compiled| compiled.edges.as_ref());
-        let Some(edges) = staged_edges.or_else(|| route_edges_in(routes, state.route)) else {
+            .and_then(|slot| staged_by_slot.get(slot).copied().flatten());
+        let Some(compiled) = staged.or_else(|| compiled_route_for_handle(routes, state.route))
+        else {
             continue;
         };
         let Ok(index) = usize::try_from(state.route_edge_index) else {
@@ -1721,12 +1743,13 @@ fn visit_occupancy_records_with(
         let Ok(update_sequence) = u32::try_from(sequence) else {
             return Err(StepError::OccupancyIntervalIncomplete);
         };
+        on_road(compiled, &state, update_sequence);
         if visit_handoff_occupancy(handoffs, state, update_sequence, &mut visit) {
             continue;
         }
         for_each_admission_interval(
             lengths,
-            edges,
+            &compiled.edges,
             index,
             state.progress_mm,
             state.length_mm,
@@ -1753,12 +1776,16 @@ fn visit_occupancy_records(
     routes: &[RouteSlot],
     handoffs: &[HandoffOccupancy],
     visit: impl FnMut(OccupancyRecord),
+    on_road: impl FnMut(&CompiledRoute, &VehicleState, u32),
 ) -> Result<(), StepError> {
-    visit_occupancy_range(live_order, 0, vehicles, revision, routes, handoffs, visit)
+    visit_occupancy_range(
+        live_order, 0, vehicles, revision, routes, handoffs, visit, on_road,
+    )
 }
 
 /// 遍历 `live_order` 的一段；`base` 是该段首项在完整 live 顺序中的序号。
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn visit_occupancy_range(
     live_order: &[VehicleHandle],
     base: usize,
@@ -1767,6 +1794,7 @@ fn visit_occupancy_range(
     routes: &[RouteSlot],
     handoffs: &[HandoffOccupancy],
     mut visit: impl FnMut(OccupancyRecord),
+    mut on_road: impl FnMut(&CompiledRoute, &VehicleState, u32),
 ) -> Result<(), StepError> {
     let lengths = revision.traffic().lane_lengths_millimetres();
     for (offset, handle) in live_order.iter().copied().enumerate() {
@@ -1776,7 +1804,7 @@ fn visit_occupancy_range(
         if state.status != VehicleStatus::Active {
             continue;
         }
-        let Some(edges) = route_edges_in(routes, state.route) else {
+        let Some(compiled) = compiled_route_for_handle(routes, state.route) else {
             continue;
         };
         let Ok(index) = usize::try_from(state.route_edge_index) else {
@@ -1785,12 +1813,13 @@ fn visit_occupancy_range(
         let Ok(update_sequence) = u32::try_from(base + offset) else {
             return Err(StepError::OccupancyIntervalIncomplete);
         };
+        on_road(compiled, &state, update_sequence);
         if visit_handoff_occupancy(handoffs, state, update_sequence, &mut visit) {
             continue;
         }
         for_each_admission_interval(
             lengths,
-            edges,
+            &compiled.edges,
             index,
             state.progress_mm,
             state.length_mm,
@@ -1841,6 +1870,7 @@ fn collect_occupancy_parts(
         stale.records.clear();
         stale.grouped.clear();
         stale.group_ends.clear();
+        stale.branches.clear();
         stale.error = None;
     }
     let parts = &mut all_parts[..wanted];
@@ -1848,10 +1878,12 @@ fn collect_occupancy_parts(
     let collect = |index: usize, part: &mut [OccupancyPart]| {
         let part = &mut part[0];
         part.records.clear();
+        part.branches.clear();
         part.error = None;
         let start = (index * span).min(live_order.len());
         let end = (start + span).min(live_order.len());
         let mut alloc_failed = false;
+        let mut branch_failed = false;
         let visited = visit_occupancy_range(
             &live_order[start..end],
             start,
@@ -1874,10 +1906,19 @@ fn collect_occupancy_parts(
                 }
                 part.records.push(record);
             },
+            |route, state, update_sequence| {
+                for_each_branch_record(route, state, update_sequence, |record| {
+                    if part.branches.try_reserve(1).is_ok() {
+                        part.branches.push(record);
+                    } else {
+                        branch_failed = true;
+                    }
+                });
+            },
         );
         part.error = match visited {
             Err(error) => Some(error),
-            Ok(()) if alloc_failed => Some(StepError::OccupancyAllocFailed),
+            Ok(()) if alloc_failed || branch_failed => Some(StepError::OccupancyAllocFailed),
             Ok(()) => group_part(part, groups).err(),
         };
     };
@@ -2149,6 +2190,7 @@ fn rebuild_occupancy_index_from(
     #[cfg(test)]
     occupancy.reset_inspections();
     occupancy.try_prepare_scratch(scratch, bucket_count)?;
+    occupancy.branches.begin(binding.revision.traffic())?;
     // 多线程时每辆车只遍历一次：分段并行收集记录，随后按段顺序计数、布局与写入。
     // 单线程保留两遍遍历，不为收集段额外保留内存。
     let execution = execution.filter(|resources| resources.coordinator_parallel());
@@ -2188,6 +2230,12 @@ fn rebuild_occupancy_index_from(
                 epoch.map(|epoch| (lengths, epoch)),
             )
         })?;
+        occupancy
+            .branches
+            .reserve(parts.iter().map(|part| part.branches.len()).sum())?;
+        for record in parts.iter().flat_map(|part| &part.branches) {
+            occupancy.branches.insert(*record);
+        }
         occupancy.ahead_epoch = epoch.unwrap_or(0);
         return Ok(());
     }
@@ -2202,6 +2250,7 @@ fn rebuild_occupancy_index_from(
                 *count += 1;
             }
         },
+        |_, _, _| {},
     )?;
     let total = scratch.record_total(bucket_count);
     let reserved = if total > ceiling {
@@ -2219,14 +2268,19 @@ fn rebuild_occupancy_index_from(
     drop(layout_timer);
     #[cfg(test)]
     let fill_timer = super::stage_attribution::begin(super::stage_attribution::Stage::Fill);
-    visit_occupancy_records(
+    let mut branches = std::mem::take(&mut occupancy.branches);
+    let mut placed = Ok(());
+    let visited = visit_occupancy_records(
         active_order,
         &committed.vehicles,
         &binding.revision,
         &committed.routes,
         handoffs,
         |record| occupancy.write_record(scratch, record),
-    )?;
+        |route, state, update_sequence| branches.place(route, state, update_sequence, &mut placed),
+    );
+    occupancy.branches = branches;
+    visited.and(placed)?;
     #[cfg(test)]
     drop(fill_timer);
     #[cfg(test)]
@@ -2296,6 +2350,7 @@ impl crate::kernel::state::WorldState {
                     *count += 1;
                 }
             },
+            |_, _, _| {},
         )?;
         let total = scratch.record_total(bucket_count);
         if total > ceiling {
@@ -2303,6 +2358,9 @@ impl crate::kernel::state::WorldState {
         }
         staged.try_reserve_records(&scratch, bucket_count)?;
         staged.finish_layout(&mut scratch, bucket_count);
+        let mut branches = BranchIndex::default();
+        branches.begin(revision.traffic())?;
+        let mut placed = Ok(());
         visit_occupancy_records_with(
             &self.derived.active_order,
             &self.committed.vehicles,
@@ -2311,7 +2369,12 @@ impl crate::kernel::state::WorldState {
             &staged_by_slot,
             &handoffs,
             |record| staged.write_record(&mut scratch, record),
+            |route, state, update_sequence| {
+                branches.place(route, state, update_sequence, &mut placed);
+            },
         )?;
+        placed?;
+        staged.branches = branches;
         staged.sort_buckets(bucket_count);
         Ok((staged, scratch))
     }
@@ -2364,13 +2427,20 @@ impl crate::kernel::state::WorldState {
         &mut self,
         handle: VehicleHandle,
         previous: ObservationStateSequence,
-        records: Option<Vec<OccupancyRecord>>,
+        records: Option<SpawnRecords>,
     ) {
-        let Some(mut records) = records else {
+        let Some(SpawnRecords {
+            mut records,
+            mut branches,
+        }) = records
+        else {
             self.derived.occupancy.source = None;
             return;
         };
         for record in &mut records {
+            record.vehicle = handle;
+        }
+        for record in &mut branches {
             record.vehicle = handle;
         }
         let generation = self.binding.world_generation;
@@ -2379,6 +2449,9 @@ impl crate::kernel::state::WorldState {
             return;
         }
         self.derived.occupancy.insert_reserved_records(&mut records);
+        for record in branches {
+            self.derived.occupancy.branches.insert(record);
+        }
         self.derived.occupancy.source =
             Some((generation, self.committed.observation_state_sequence));
     }
@@ -2390,16 +2463,17 @@ impl crate::kernel::state::WorldState {
         input: crate::VehicleSpawnInput,
         vehicle_length_mm: u32,
         update_sequence: u32,
-    ) -> Result<Option<Vec<OccupancyRecord>>, StepError> {
+    ) -> Result<Option<SpawnRecords>, StepError> {
         let generation = self.binding.world_generation;
         if self.derived.occupancy.source
             != Some((generation, self.committed.observation_state_sequence))
         {
             return Ok(None);
         }
-        let edges = self
-            .route_edges(input.route())
+        let route = self
+            .compiled_route(input.route())
             .ok_or(StepError::OccupancyIntervalIncomplete)?;
+        let edges = route.edges.as_slice();
         let cursor = usize::try_from(input.route_edge_index())
             .map_err(|_| StepError::OccupancyIntervalIncomplete)?;
         let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
@@ -2437,6 +2511,7 @@ impl crate::kernel::state::WorldState {
             },
         )
         .ok_or(StepError::OccupancyIntervalIncomplete)?;
+        let branches = BranchRecord::of_spawn(route, input, vehicle_length_mm, update_sequence)?;
         let ceiling = occupancy_record_limit(self.binding.config.vehicle_capacity());
         if self
             .derived
@@ -2451,7 +2526,8 @@ impl crate::kernel::state::WorldState {
             // 旧区间过多：放弃增量插入，提交后作废索引。
             return Ok(None);
         }
-        Ok(Some(records))
+        self.derived.occupancy.branches.reserve(branches.len())?;
+        Ok(Some(SpawnRecords { records, branches }))
     }
 
     /// 两次 step 之间的命令读取当前提交态；重复拒绝可以复用同一份索引。
@@ -2463,6 +2539,29 @@ impl crate::kernel::state::WorldState {
         }
         self.workspace.command_occupancy = CommandOccupancy::Yielded;
         true
+    }
+
+    /// 为停车路线重绑后的旁支记录预留容量。
+    pub(crate) fn reserve_branch_records(&mut self, count: usize) -> Result<(), StepError> {
+        self.derived.occupancy.branches.reserve(count)
+    }
+
+    /// 停车路线重绑只改变旁支记录：车辆占用的物理区间和次序都不变。
+    pub(crate) fn rebind_branch_records(&mut self, old: VehicleState, new: VehicleState) {
+        let body = |state: &VehicleState| {
+            super::diverging::Body::new(
+                super::tables::compiled_route_for_handle(&self.committed.routes, state.route)?,
+                state.route_edge_index,
+                state.progress_mm,
+                state.length_mm,
+            )
+        };
+        if let (Some(before), Some(after)) = (body(&old), body(&new)) {
+            self.derived
+                .occupancy
+                .branches
+                .rebind(before, (new.handle, new.route, after));
+        }
     }
 
     /// 占用索引来源是当前提交序号。
@@ -2518,6 +2617,12 @@ impl crate::kernel::state::WorldState {
     }
 }
 
+/// 一辆新车要补进派生索引的记录；句柄在提交时填入。
+pub(crate) struct SpawnRecords {
+    records: Vec<OccupancyRecord>,
+    branches: Vec<BranchRecord>,
+}
+
 /// 索引的全部内容：来源、每条边的记录与后缀（按存放顺序）、当前代次的前车表与每条边
 /// 的最前记录。代次本身不比，只比哪些条目属于当前代次。
 #[cfg(test)]
@@ -2543,10 +2648,11 @@ pub(crate) fn occupancy_full_fingerprint(index: &OccupancyIndex) -> String {
     };
     let fronts: &[EdgeFront] = if ready { &index.fronts } else { &[] };
     format!(
-        "{:?}|{}|{ready}|{:?}|{ahead:?}|{fronts:?}",
+        "{:?}|{}|{ready}|{:?}|{ahead:?}|{fronts:?}|{:?}",
         index.source,
         index.record_len,
-        index.buckets.iter().collect::<Vec<_>>()
+        index.buckets.iter().collect::<Vec<_>>(),
+        index.branches.fingerprint()
     )
 }
 

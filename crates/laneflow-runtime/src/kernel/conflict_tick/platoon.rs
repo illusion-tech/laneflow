@@ -4,6 +4,7 @@ use super::decision::{ConflictCandidate, ConflictNoGrantReason};
 use super::task_view::{ConflictTaskView, DownstreamEvalError};
 use super::{map_yield, no_grant_rank, reserve};
 use crate::kernel::conflict::ConflictAcquireError;
+use crate::kernel::diverging::Leader;
 use crate::kernel::handoff::braking::{service_stop_distance_um, stop_from_cursor_mm};
 use crate::kernel::handoff::execution::HandoffProtection;
 use crate::kernel::occupancy::{LeaderContact, LeaderQueryHorizon};
@@ -47,10 +48,12 @@ impl StackedStorage {
     }
 }
 
-fn direct_leader(read: StepReadView<'_>, state: VehicleState) -> Option<LeaderContact> {
-    leader_within(read, state, u32::MAX)
+/// 直接前车，包括旁支前车。
+fn direct_leader(read: StepReadView<'_>, state: VehicleState) -> Option<Leader> {
+    read.nearest_leader(state.handle, read.body_of(&state)?, u32::MAX)
 }
 
+/// 同一路径上的直接前车；旁支前车不在授权终点以内的路段上。
 fn leader_within(
     read: StepReadView<'_>,
     state: VehicleState,
@@ -334,7 +337,7 @@ impl StepReadView<'_> {
     /// 对预约持有者及其授权终点以内、尚未到达所需位置的每辆前车求 `test`（联合设计 §6.11）。
     ///
     /// 所需位置以各车自身的路线表示。
-    fn any_required_front(
+    pub(in crate::kernel) fn any_required_front(
         self,
         owner: VehicleHandle,
         range: ConflictPassageRange,
@@ -446,8 +449,10 @@ impl StepReadView<'_> {
             if count == owners {
                 if leader.is_some_and(|contact| {
                     conflict.holds_ordinary_occurrences(contact.vehicle, occurrences)
-                        || !leader_has_storage(read, state, local, contact, profile.min_gap_mm())
-                }) {
+                }) || !read
+                    .leaders_leave_room(&state, local, profile.min_gap_mm())
+                    .ok_or(invariant)?
+                {
                     return Ok(None);
                 }
                 // 目标确定后只比较所需区间。同路线同门的常见路径无需第二次遍历。
@@ -683,6 +688,15 @@ impl StepReadView<'_> {
         if self
             .handoff_inside_gap(storage.head, storage.required)
             .ok_or(invariant)?
+        {
+            return Ok(true);
+        }
+        // 不能略过的旁支前车还没有让出空间：本车只跟到它的投影车尾之后，会越过 Gate 才停，因此在制动
+        // 前视窗内就以 Gate 为停止目标。
+        if !occupied
+            && !self
+                .branch_leaders_leave_room(&storage.head, storage.required, storage.plan.gap_mm())
+                .ok_or(invariant)?
         {
             return Ok(true);
         }
@@ -929,17 +943,6 @@ fn storage_plan(
         Err(ConflictAcquireError::NoGrant(_)) => Ok(None),
         Err(_) => Err(StepError::ConflictInvariantViolation),
     }
-}
-
-fn leader_has_storage(
-    read: StepReadView<'_>,
-    state: VehicleState,
-    target: DownstreamRoutePoint,
-    contact: LeaderContact,
-    gap: u32,
-) -> bool {
-    signed_distance(read, state, target)
-        .is_some_and(|required| contact.gap_mm >= required + i64::from(gap))
 }
 
 /// 车头沿自身路线到 `target` 的毫米数，已经越过时为负。

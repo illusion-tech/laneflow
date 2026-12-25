@@ -96,13 +96,18 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let leader = match leader_gap_override {
             Some(leader) => leader,
-            None => self.derived.occupancy.leader_observation(
+            None => self.with_branch_leader(
                 state.handle(),
-                edges,
-                cursor,
-                position.progress_mm,
-                lengths,
-                horizon,
+                (compiled, position, state.length_mm()),
+                horizon.bumper_gap_mm,
+                self.derived.occupancy.leader_observation(
+                    state.handle(),
+                    edges,
+                    cursor,
+                    position.progress_mm,
+                    lengths,
+                    horizon,
+                ),
             ),
         };
         let leader_gap = leader.map(|(gap, _)| gap);
@@ -599,14 +604,25 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     ) -> Option<i64> {
         let cursor = usize::try_from(follower.route_edge_index).ok()?;
         let horizon = self.leader_query_horizon_for(follower);
-        self.derived.occupancy.leader_gap(
+        let ordinary = self.derived.occupancy.leader_observation(
             follower.handle,
             edges,
             cursor,
             follower.progress_mm,
             lengths,
             horizon,
+        );
+        self.with_branch_leader(
+            follower.handle,
+            (
+                self.compiled_route(follower.route)?,
+                follower.into(),
+                follower.length_mm,
+            ),
+            horizon.bumper_gap_mm,
+            ordinary,
         )
+        .map(|(gap, _)| gap)
     }
 
     /// 测试专用：计算该跟车车辆本拍的跟车前视查询窗。
@@ -634,6 +650,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     ) -> Option<i64> {
         let cursor = usize::try_from(follower.route_edge_index).ok()?;
         let accept = i64::from(self.leader_query_horizon_for(follower).bumper_gap_mm);
+        let body = self.body_of(follower)?;
         let mut best: Option<i64> = None;
         for handle in self.committed.live_order.iter().copied() {
             if handle == follower.handle {
@@ -651,7 +668,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             let Ok(leader_index) = usize::try_from(leader.route_edge_index) else {
                 continue;
             };
-            let Some(gap) = occupancy_front_gap(
+            let ordinary = occupancy_front_gap(
                 lengths,
                 edges,
                 cursor,
@@ -660,7 +677,15 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 leader_index,
                 leader.progress_mm,
                 leader.length_mm,
-            ) else {
+            );
+            let branch = self.body_of(&leader).and_then(|leader| {
+                crate::kernel::diverging::link(self.binding.revision.traffic(), body, leader)
+            });
+            let Some(gap) = ordinary
+                .into_iter()
+                .chain(branch.map(|link| link.gap_mm))
+                .min()
+            else {
                 continue;
             };
             if gap > accept {

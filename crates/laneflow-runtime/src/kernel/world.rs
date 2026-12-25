@@ -1557,9 +1557,9 @@ impl crate::kernel::state::WorldState {
     /// 当前停车约束、前方降速、前车或后车安全：`WaitingVehicleTooLong` /
     /// `WaitingStatefulManeuverInterior` / `ConflictAuthorityRequired` /
     /// `StopConstraintUnsatisfiable` / `DownstreamSpeedUnsatisfiable` /
-    /// `UnsafeLeader` / `UnsafeFollower` / `EntranceBody`）、观测状态序号或命令游标耗尽（
+    /// `UnsafeLeader` / `UnsafeFollower` / `BranchOriginMissing` / `EntranceBody`）、观测状态序号或命令游标耗尽（
     /// `ObservationStateSequenceExhausted` / `CommandCursorExhausted`）或入口占用
-    /// 被占时返回相应 [`ReplaceError`]。[`ReplaceError::Blocked`]、当前停车约束、前车或后车不安全可稍后用同一输入再试。`DownstreamSpeedUnsatisfiable` 须降低初速或更换输入。`EntranceBody` 须修正入口或把范围内车尾写进路线，等下一拍不能通过。输入错误为致命错误；任一失败保持已提交世界不变。
+    /// 被占时返回相应 [`ReplaceError`]。[`ReplaceError::Blocked`]、当前停车约束、前车或后车不安全可稍后用同一输入再试。`DownstreamSpeedUnsatisfiable` 须降低初速或更换输入。`EntranceBody` 须修正入口或把范围内车尾写进路线，`BranchOriginMissing` 须向前补足路线，等下一拍都不能通过。输入错误为致命错误；任一失败保持已提交世界不变。
     pub fn replace_completed_vehicle(
         &mut self,
         old: VehicleHandle,
@@ -2735,9 +2735,9 @@ impl TrafficWorld {
     /// 当前停车约束、前方降速、前车或后车安全：`WaitingVehicleTooLong` /
     /// `WaitingStatefulManeuverInterior` / `ConflictAuthorityRequired` /
     /// `StopConstraintUnsatisfiable` / `DownstreamSpeedUnsatisfiable` /
-    /// `UnsafeLeader` / `UnsafeFollower` / `EntranceBody`）、观测状态序号或命令游标耗尽（
+    /// `UnsafeLeader` / `UnsafeFollower` / `BranchOriginMissing` / `EntranceBody`）、观测状态序号或命令游标耗尽（
     /// `ObservationStateSequenceExhausted` / `CommandCursorExhausted`）或入口占用
-    /// 被占时返回相应 [`ReplaceError`]。[`ReplaceError::Blocked`]、当前停车约束、前车或后车不安全可稍后用同一输入再试。`DownstreamSpeedUnsatisfiable` 须降低初速或更换输入。`EntranceBody` 须修正入口或把范围内车尾写进路线，等下一拍不能通过。输入错误为致命错误；任一失败保持已提交世界不变。
+    /// 被占时返回相应 [`ReplaceError`]。[`ReplaceError::Blocked`]、当前停车约束、前车或后车不安全可稍后用同一输入再试。`DownstreamSpeedUnsatisfiable` 须降低初速或更换输入。`EntranceBody` 须修正入口或把范围内车尾写进路线，`BranchOriginMissing` 须向前补足路线，等下一拍都不能通过。输入错误为致命错误；任一失败保持已提交世界不变。
     ///
     /// # Panics
     ///

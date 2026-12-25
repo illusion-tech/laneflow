@@ -64,6 +64,7 @@ use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 use crate::admin::migration_journal::VehicleDelta;
 use crate::kernel::conflict::DownstreamInterval;
 use crate::kernel::occupancy::LeaderQueryHorizon;
+use crate::kernel::phase::NewVehicle;
 use crate::kernel::state::{ApproachNote, ContenderRank};
 #[cfg(test)]
 use crate::kernel::tables::occupancy_front_gap;
@@ -649,7 +650,7 @@ pub(crate) enum PlacementMotionError {
 #[derive(Clone, Copy)]
 struct CandidateOverlay<'a> {
     incoming: &'a [ApproachNote],
-    obstacle: Option<&'a VehicleState>,
+    obstacle: Option<NewVehicle<'a>>,
 }
 
 /// 这一辆还没提交的车，对已经在路上的车多出来的压力。
@@ -668,6 +669,8 @@ pub(crate) struct IncomingPressure<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct NewcomerRequest<'a> {
     pub(crate) state: &'a VehicleState,
+    /// 提交后将得到的更新次序。
+    pub(crate) update_sequence: u32,
     pub(crate) ranks: &'a [(usize, ContenderRank, u32)],
     pub(crate) granted: bool,
     pub(crate) claims: &'a [DownstreamInterval],

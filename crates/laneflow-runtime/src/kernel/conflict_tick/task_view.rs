@@ -730,7 +730,7 @@ impl ConflictTaskView<'_> {
             .compiled_route(state.route)
             .ok_or(DownstreamEvalError::Invariant)?;
         let target = plan.target();
-        let required = match distance_to_occurrence_progress(
+        match distance_to_occurrence_progress(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
             &compiled.segment_totals,
@@ -739,11 +739,11 @@ impl ConflictTaskView<'_> {
             target.route_edge_index() as usize,
             target.progress_mm(),
         ) {
-            Some(BoundedDistance::Finite(value)) => value,
+            Some(BoundedDistance::Finite(_)) => {}
             Some(BoundedDistance::BeyondFinite) | None => {
                 return Err(DownstreamEvalError::NoGrant);
             }
-        };
+        }
         let profile = self
             .read
             .binding
@@ -752,21 +752,11 @@ impl ConflictTaskView<'_> {
             .relations()
             .vehicle_profile(state.profile)
             .ok_or(DownstreamEvalError::Invariant)?;
-        let leader_gap = self.read.derived.occupancy.leader_gap(
-            state.handle,
-            &compiled.edges,
-            state.route_edge_index as usize,
-            state.progress_mm,
-            self.read
-                .binding
-                .revision
-                .traffic()
-                .lane_lengths_millimetres(),
-            crate::kernel::occupancy::LeaderQueryHorizon::new(u32::MAX, u32::MAX),
-        );
-        if leader_gap.is_some_and(|gap| {
-            gap < i64::from(required).saturating_add(i64::from(profile.min_gap_mm()))
-        }) {
+        if !self
+            .read
+            .leaders_leave_room(&state, target, profile.min_gap_mm())
+            .ok_or(DownstreamEvalError::Invariant)?
+        {
             return Err(DownstreamEvalError::NoGrant);
         }
         self.downstream_hard_bounds_allow(state, gate_hop, target)?;

@@ -181,6 +181,14 @@ impl WorldState {
         {
             return Err(INVALID);
         }
+        let new = VehicleState {
+            route: new_route,
+            route_edge_index: new_cursor,
+            ..old
+        };
+        if !self.rebind_keeps_path(old, new, reservation.downstream_target)? {
+            return Err(INVALID);
+        }
         // 新路线可以在间距段以内分叉，此时车主的声明会改变，不得重绑。
         let plan = self.reservation_downstream_claim_plan_to(target_range, old, endpoint)?;
         let mut rebuilt = Vec::new();
@@ -247,15 +255,7 @@ impl WorldState {
                 else {
                     return Ok(false);
                 };
-                if stop < local
-                    || !remaining_prefix_matches(
-                        self.compiled_route(old.route).ok_or(INVALID)?,
-                        old.route_edge_index,
-                        self.compiled_route(new.route).ok_or(INVALID)?,
-                        new.route_edge_index,
-                        required,
-                    )
-                {
+                if stop < local || !self.rebind_keeps_path(old, new, required)? {
                     return Ok(false);
                 }
                 (new, local)
@@ -279,6 +279,25 @@ impl WorldState {
                 .read_view()
                 .handoff_inside_gap(vehicle, required)
                 .ok_or(INVALID)?)
+    }
+
+    /// 停车路线重绑是否保留 `old` 从当前位置到 `required` 的路段，连同其后会影响它能否到达的一段，以及
+    /// 这一路段内的旁支关系（联合设计 §6.11）。
+    fn rebind_keeps_path(
+        &self,
+        old: VehicleState,
+        new: VehicleState,
+        required: DownstreamRoutePoint,
+    ) -> Proof<bool> {
+        if old.route == new.route && old.route_edge_index == new.route_edge_index {
+            return Ok(true);
+        }
+        let read = self.read_view();
+        let before = read.body_of(&old).ok_or(INVALID)?;
+        let after = read.body_of(&new).ok_or(INVALID)?;
+        let kept_mm = read.kept_path_mm(&old, required).ok_or(INVALID)?;
+        Ok(before.edges_within(kept_mm) == after.edges_within(kept_mm)
+            && read.branch_relations_kept(before, after, kept_mm))
     }
 
     fn conflict_storage_requires(&self, planned: Option<PlannedStop>) -> Proof<bool> {
@@ -355,17 +374,23 @@ impl WorldState {
                 if other_position > endpoint {
                     // 单车不能依赖前车腾让，即使前车车头已经越过本车终点。
                     if single == endpoint {
+                        // 从其他来路驶来的前车，车尾可以还在它原来的边上，只算到汇入点。
                         let gap = self.conflict_minimum_gap(state)?;
-                        let room = crate::kernel::tables::remaining_along_route_i64(
+                        let rear_mm = crate::kernel::tables::occupancy_front_gap(
                             lengths,
                             &route.edges,
-                            endpoint.route_edge_index() as usize,
-                            endpoint.progress_mm(),
-                            other_position.route_edge_index() as usize,
-                            other_position.progress_mm(),
+                            state.route_edge_index as usize,
+                            state.progress_mm,
+                            &other_route.edges,
+                            other.route_edge_index as usize,
+                            other.progress_mm,
+                            other.length_mm,
                         )
                         .ok_or(INVALID)?;
-                        if room < i64::from(gap) + i64::from(other.length_mm) {
+                        let mileage = |index, mm| route.mileage_mm(index, mm).ok_or(INVALID);
+                        let end_mm = mileage(endpoint.route_edge_index(), endpoint.progress_mm())?
+                            - mileage(state.route_edge_index, state.progress_mm)?;
+                        if rear_mm < end_mm + i64::from(gap) {
                             return Ok(false);
                         }
                     }
