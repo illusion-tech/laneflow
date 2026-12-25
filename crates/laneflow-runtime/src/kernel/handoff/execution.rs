@@ -18,6 +18,7 @@ use crate::{
     DownstreamInterval, DownstreamRoutePoint, RouteHandle, StepError, StepOutcome, TickInput,
     TrafficWorld, VehicleHandle, VehicleState, VehicleStatus,
     kernel::{
+        conflict::intervals_conflict,
         motion_updates::MotionUpdates,
         phase::{StepReadView, StepWorkspace},
         tables::CompiledRoute,
@@ -658,6 +659,62 @@ impl<'a> StepReadView<'a> {
             .map(|(record, plan)| (record, Some(plan)))
     }
 
+    /// 已获准的换道是否使车辆不能取得 `claims`：保护与声明重叠或间距不足，或落在 `head` 所需位置之后的
+    /// 最小间距以内（联合设计 §6.6）。正式授权与新生成准入用它判断，拍初预览用同样的两项。
+    pub(in crate::kernel) fn handoffs_deny_claims(
+        self,
+        owner: VehicleHandle,
+        gap_mm: u32,
+        claims: &[DownstreamInterval],
+        (head, required): (VehicleState, DownstreamRoutePoint),
+    ) -> Option<bool> {
+        for &claim in claims {
+            if self.handoff_hits_claim(owner, gap_mm, claim)? {
+                return Some(true);
+            }
+        }
+        self.handoff_inside_gap(head, required)
+    }
+
+    /// 换道保护是否与车辆的一段声明重叠或间距不足。自身的保护不计。
+    pub(in crate::kernel) fn handoff_hits_claim(
+        self,
+        owner: VehicleHandle,
+        gap_mm: u32,
+        claim: DownstreamInterval,
+    ) -> Option<bool> {
+        for held in &self.committed.handoffs {
+            if held.vehicle != owner
+                && self.protections_hit_claim(held.vehicle, &held.protections, gap_mm, claim)?
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// `changer` 的换道保护是否与一段声明重叠或间距不足。
+    pub(in crate::kernel) fn protections_hit_claim(
+        self,
+        changer: VehicleHandle,
+        protections: &[HandoffProtection],
+        gap_mm: u32,
+        claim: DownstreamInterval,
+    ) -> Option<bool> {
+        let traffic = self.binding.revision.traffic();
+        let changer_gap_mm = traffic
+            .relations()
+            .vehicle_profile(self.vehicle_state(changer)?.profile)?
+            .min_gap_mm();
+        for p in protections {
+            let interval = DownstreamInterval::new(p.edge, p.start_mm, p.end_mm)?;
+            if intervals_conflict(claim, gap_mm, interval, changer_gap_mm) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
     /// 换道保护是否落在车辆所需位置之后的一个最小间距以内（联合设计 §6.6）。自身的保护不计。
     pub(in crate::kernel) fn handoff_inside_gap(
         self,
@@ -1071,6 +1128,7 @@ impl StepWorkspace<'_> {
                         },
                     )
             }) || self.handoff_blocks_clearance(vehicle.handle, &physical)?
+                || self.handoff_cuts_off_approach(vehicle.handle, &physical)?
             {
                 continue;
             }

@@ -3,10 +3,17 @@
 
 use super::stop_line::{SourceStop, road_lanes};
 use super::*;
-use laneflow_runtime::{RouteHandoffRequest, TickInput, TrafficWorld, VehicleSpawnInput};
+use laneflow_runtime::{
+    RouteHandoffRequest, SpawnError, TickInput, TrafficWorld, VehicleHandle, VehicleSpawnInput,
+};
 
 /// 停止线之后，直行车清空冲突段所需的距离：冲突段 0.4 m 与车长 4.15 m。
 const REQUIRED_MM: u32 = 4_550;
+/// 停止线之前的一条边长 4 m，直行车都放在这条边上。
+const APPROACH_MM: u32 = 4_000;
+/// 目标车道有没有分段，以及横移获准后直行车仍能获准、须等候的停止线位置。分段时保护的起点不变，两处只差
+/// 1 mm：所需位置之后恰好留出最小间距，和少 1 mm。不分段时起点随横移车辆前进，取明显足够和不足的两处。
+const STOP_LINES: [(bool, [u32; 2]); 2] = [(false, [10_500, 14_800]), (true, [14_464, 14_465])];
 
 struct Scene {
     world: TrafficWorld,
@@ -19,7 +26,7 @@ struct Scene {
 /// 停止线在目标车道 `stop_mm` 处。`seam` 时，目标车道在直行车所需位置之后 1 m 处再分段。
 fn scene(stop_mm: u32, seam: bool) -> Scene {
     let metres = |mm: u32| f64::from(mm) / 1_000.;
-    let mut cuts = vec![metres(stop_mm - 4_000), metres(stop_mm)];
+    let mut cuts = vec![metres(stop_mm - APPROACH_MM), metres(stop_mm)];
     if seam {
         cuts.push(metres(stop_mm + REQUIRED_MM + 1_000));
     }
@@ -85,6 +92,49 @@ impl Scene {
             .unwrap()
     }
 
+    /// 在停止线前放置直行车：车头在这条边上的里程与初速。
+    fn place(&mut self, front_mm: u32, speed_mm_s: u32) -> Result<VehicleHandle, SpawnError> {
+        let (profile, route) = (self.subject.profile(), self.subject.route());
+        self.world.spawn_vehicle(VehicleSpawnInput::new(
+            profile, route, 1, front_mm, speed_mm_s,
+        ))
+    }
+
+    /// 推进到直行车获准，返回拍数。到那时为止，每拍的降速不超过 `decel`（m/s²），前进的距离也不少于
+    /// 以它制动时的行程；只核对末速看不出车辆被截停在门前。
+    fn grant_gently(&mut self, subject: VehicleHandle, decel: f64) -> usize {
+        let at = |scene: &Self| {
+            let state = scene.world.vehicle(subject).unwrap();
+            assert!(state.progress_mm() <= APPROACH_MM || state.route_edge_index() > 1);
+            let edge_mm = [0, APPROACH_MM][usize::from(state.route_edge_index() > 1)];
+            (
+                f64::from(edge_mm + state.progress_mm()),
+                f64::from(state.speed_mm_s()),
+            )
+        };
+        let drop = decel * 100.;
+        for tick in 1..400 {
+            let (from, speed) = at(self);
+            self.step(&[]);
+            let (to, next) = at(self);
+            let least = if speed > drop {
+                (speed - drop / 2.) / 10.
+            } else {
+                speed * speed / (2_000. * decel)
+            };
+            assert!(next >= speed - drop - 1., "{tick}: {speed} -> {next} mm/s");
+            assert!(
+                to - from >= least - 2.,
+                "{tick}: {} mm < {least}",
+                to - from
+            );
+            if self.world.conflict_reservation(subject).is_some() {
+                return tick;
+            }
+        }
+        panic!("直行车没有获准")
+    }
+
     /// 放置横移车辆并申请一次，返回是否获准。后轴从 16 m 处开始横移。
     fn change(&mut self) -> bool {
         let vehicle = self.world.spawn_vehicle(self.changer).unwrap();
@@ -131,5 +181,81 @@ fn a_grant_after_the_change_waits_until_the_gap_is_free() {
         let mut scene = scene(14_800, seam);
         assert!(scene.change(), "分段: {seam}");
         assert!(scene.grant() > alone, "分段: {seam}");
+    }
+}
+
+/// 各车型相同的减速度：常规制动与紧急制动（m/s²）。
+fn decels(scene: &Scene) -> [f64; 2] {
+    let revision = scene.world.revision();
+    let car = revision
+        .traffic()
+        .relations()
+        .vehicle_profile(scene.subject.profile())
+        .unwrap();
+    [car.comfort_decel(), car.emergency_decel()].map(f64::from)
+}
+
+/// 每种分段方式先给出直行车不受横移影响的场景，再给出须等候的场景。
+fn scenes() -> impl Iterator<Item = (Scene, bool, String)> {
+    STOP_LINES.into_iter().flat_map(|(seam, [free, held])| {
+        [(free, true), (held, false)].map(|(stop_mm, free)| {
+            let name = format!("停止线 {stop_mm}，分段 {seam}");
+            (scene(stop_mm, seam), free, name)
+        })
+    })
+}
+
+#[test]
+fn a_car_the_change_holds_back_brakes_in_time_for_the_line() {
+    for (front_mm, speed) in [(3_000, 0), (2_000, 1_000)] {
+        let mut unhindered = 0;
+        for (mut scene, free, name) in scenes() {
+            let [comfort, _] = decels(&scene);
+            assert!(scene.change(), "{name}");
+            let subject = scene.place(front_mm, speed).unwrap();
+            let ticks = scene.grant_gently(subject, comfort);
+            if free {
+                unhindered = ticks;
+            } else {
+                // 等横移车辆让开。
+                assert!(ticks > unhindered + 10, "{name}: {unhindered} {ticks}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_car_the_change_would_hold_back_must_be_able_to_stop() {
+    for (mut scene, free, name) in scenes() {
+        let [_, emergency] = decels(&scene);
+        assert!(scene.change(), "{name}");
+        // 离停止线 10 mm，以 1 m/s 行驶，紧急制动也停不住。
+        let placed = scene.place(APPROACH_MM - 10, 1_000);
+        if free {
+            assert_eq!(scene.grant_gently(placed.unwrap(), emergency), 1, "{name}");
+            continue;
+        }
+        assert_eq!(placed, Err(SpawnError::StopConstraintUnsatisfiable));
+        let stopped = scene.place(APPROACH_MM - 10, 0).unwrap();
+        assert!(scene.grant_gently(stopped, emergency) > 1, "{name}");
+    }
+}
+
+#[test]
+fn a_change_is_refused_once_the_approaching_car_can_no_longer_stop() {
+    // 保护离直行车还有 9 m 以上，直行车须停在更近的停止线前。
+    let [_, (seam, stop_lines)] = STOP_LINES;
+    let [comfort, _] = decels(&scene(stop_lines[0], seam));
+    // 两拍反应行程 400 mm，再以常规减速度从 2 m/s 停住。
+    let stop_mm = 400 + (2_000. * 2_000. / (2_000. * comfort)).ceil() as u32;
+    for (short_mm, expected) in [(0, [true, true]), (1, [true, false])] {
+        for (line, allowed) in stop_lines.into_iter().zip(expected) {
+            let mut scene = scene(line, seam);
+            let subject = scene
+                .place(APPROACH_MM - stop_mm + short_mm, 2_000)
+                .unwrap();
+            assert_eq!(scene.change(), allowed, "停止线 {line}，少 {short_mm} mm");
+            scene.grant_gently(subject, comfort);
+        }
     }
 }
