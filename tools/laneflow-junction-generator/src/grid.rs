@@ -3,7 +3,7 @@
 use laneflow_scenario::complex_junction::JunctionCatalog;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{build_catalog, validate_catalog};
+use crate::catalog::{build_catalog, drop_uncleared_slots, validate_catalog};
 use crate::compile::{compile_cells, emit_lfca};
 use crate::topology::{Point, Segment, TopologyBuild, build_topology};
 use crate::{Error, JunctionConfig};
@@ -74,6 +74,8 @@ pub fn generate_grid(config: &JunctionConfig, count: usize) -> Result<GeneratedG
     }
     let profile = laneflow_compiler::CompileProfile::single_network_1m_stable_entities();
     let compilation = compile_cells(config, &cells, profile)?;
+    let lfca = emit_lfca(&compilation)?;
+    drop_uncleared_slots(&mut catalogs, &lfca)?;
     Ok(GeneratedGrid {
         catalog: GridCatalog {
             layout: "junction-grid-v1".to_owned(),
@@ -81,7 +83,7 @@ pub fn generate_grid(config: &JunctionConfig, count: usize) -> Result<GeneratedG
             pitch_meters: pitch,
             cells: catalogs,
         },
-        lfca: emit_lfca(&compilation)?,
+        lfca,
     })
 }
 

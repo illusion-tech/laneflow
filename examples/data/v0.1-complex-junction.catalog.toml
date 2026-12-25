@@ -9,7 +9,7 @@ id = "portal-loop-to-w"
 
 [[portals.lanes]]
 lane_index = 0
-entry_spawn_slot_id = "slot-loop-sw-i0-000"
+entry_spawn_slot_id = "slot-loop-sw-i0-003"
 
 [[portals.lanes.route_choices]]
 route_id = "route-w-left-waiting"
@@ -21,7 +21,7 @@ weight = 50
 
 [[portals.lanes]]
 lane_index = 1
-entry_spawn_slot_id = "slot-loop-sw-i1-000"
+entry_spawn_slot_id = "slot-loop-sw-i1-002"
 
 [[portals.lanes.route_choices]]
 route_id = "route-w-through"
@@ -32,7 +32,7 @@ id = "portal-loop-to-e"
 
 [[portals.lanes]]
 lane_index = 0
-entry_spawn_slot_id = "slot-loop-ne-i0-000"
+entry_spawn_slot_id = "slot-loop-ne-i0-003"
 
 [[portals.lanes.route_choices]]
 route_id = "route-e-through"
@@ -40,7 +40,7 @@ weight = 100
 
 [[portals.lanes]]
 lane_index = 1
-entry_spawn_slot_id = "slot-loop-ne-i1-000"
+entry_spawn_slot_id = "slot-loop-ne-i1-002"
 
 [[portals.lanes.route_choices]]
 route_id = "route-e-left"
@@ -279,27 +279,6 @@ edge_ids = [
     "loop-wn-i1",
 ]
 focus = false
-
-[[spawn_slots]]
-slot_id = "slot-loop-sw-i0-000"
-portal_id = "portal-loop-to-w"
-lane_index = 0
-edge_id = "loop-sw-i0"
-progress = 6.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-sw-i0-001"
-portal_id = "portal-loop-to-w"
-lane_index = 0
-edge_id = "loop-sw-i0"
-progress = 16.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-sw-i0-002"
-portal_id = "portal-loop-to-w"
-lane_index = 0
-edge_id = "loop-sw-i0"
-progress = 26.5
 
 [[spawn_slots]]
 slot_id = "slot-loop-sw-i0-003"
@@ -645,20 +624,6 @@ edge_id = "loop-sw-i0"
 progress = 516.5
 
 [[spawn_slots]]
-slot_id = "slot-loop-sw-i1-000"
-portal_id = "portal-loop-to-w"
-lane_index = 1
-edge_id = "loop-sw-i1"
-progress = 11.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-sw-i1-001"
-portal_id = "portal-loop-to-w"
-lane_index = 1
-edge_id = "loop-sw-i1"
-progress = 21.5
-
-[[spawn_slots]]
 slot_id = "slot-loop-sw-i1-002"
 portal_id = "portal-loop-to-w"
 lane_index = 1
@@ -986,27 +951,6 @@ portal_id = "portal-loop-to-w"
 lane_index = 1
 edge_id = "loop-sw-i1"
 progress = 491.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-ne-i0-000"
-portal_id = "portal-loop-to-e"
-lane_index = 0
-edge_id = "loop-ne-i0"
-progress = 6.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-ne-i0-001"
-portal_id = "portal-loop-to-e"
-lane_index = 0
-edge_id = "loop-ne-i0"
-progress = 16.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-ne-i0-002"
-portal_id = "portal-loop-to-e"
-lane_index = 0
-edge_id = "loop-ne-i0"
-progress = 26.5
 
 [[spawn_slots]]
 slot_id = "slot-loop-ne-i0-003"
@@ -1350,20 +1294,6 @@ portal_id = "portal-loop-to-e"
 lane_index = 0
 edge_id = "loop-ne-i0"
 progress = 516.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-ne-i1-000"
-portal_id = "portal-loop-to-e"
-lane_index = 1
-edge_id = "loop-ne-i1"
-progress = 11.5
-
-[[spawn_slots]]
-slot_id = "slot-loop-ne-i1-001"
-portal_id = "portal-loop-to-e"
-lane_index = 1
-edge_id = "loop-ne-i1"
-progress = 21.5
 
 [[spawn_slots]]
 slot_id = "slot-loop-ne-i1-002"

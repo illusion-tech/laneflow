@@ -5,7 +5,7 @@ use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_scenario::complex_junction::MIN_SPAWN_SLOT_COUNT;
 
 use crate::Error;
-use crate::catalog::{build_catalog, validate_catalog};
+use crate::catalog::{build_catalog, drop_uncleared_slots, validate_catalog};
 use crate::compile::{compile_junction, emit_lfca};
 use crate::config::JunctionConfig;
 use crate::topology::{COMPILER_BUILD_ID, build_topology};
@@ -97,10 +97,12 @@ impl GeneratedScenario {
 pub fn generate(config: &JunctionConfig) -> Result<GeneratedScenario, Error> {
     config.validate()?;
     let topology = build_topology(config)?;
-    let catalog = build_catalog(config, &topology)?;
+    let mut catalog = build_catalog(config, &topology)?;
     validate_catalog(&catalog, &topology, config)?;
     let profile = laneflow_compiler::CompileProfile::single_network_1m_stable_entities();
     let compilation = compile_junction(config, &topology, profile)?;
+    let lfca = emit_lfca(&compilation)?;
+    drop_uncleared_slots(std::slice::from_mut(&mut catalog), &lfca)?;
 
     let mut catalog_text = toml::to_string_pretty(&catalog)?;
     while catalog_text.ends_with(['\r', '\n']) {
@@ -132,7 +134,6 @@ pub fn generate(config: &JunctionConfig) -> Result<GeneratedScenario, Error> {
         )));
     }
 
-    let lfca = emit_lfca(&compilation)?;
     Ok(GeneratedScenario {
         catalog: catalog_bytes,
         lfca,
