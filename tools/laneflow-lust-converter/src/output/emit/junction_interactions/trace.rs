@@ -801,7 +801,9 @@ mod tests {
         output::{
             emit::{
                 CompileGeometry, RegeneratedGeometry, compile_network_lfca_inner,
-                junction_regeneration::{JunctionReplacement, JunctionStation, splice},
+                junction_regeneration::{
+                    JunctionReplacement, JunctionStation, compare_replacements, splice,
+                },
             },
             model::{
                 Centerline, Junction, LaneEdge, LaneGraph, Movement, Parking, Signals, SpatialEdge,
@@ -1062,26 +1064,29 @@ mod tests {
                 )
             })
             .collect();
+        let replacements = vec![JunctionReplacement {
+            path_id: TURN.to_owned(),
+            entry: JunctionStation {
+                chord: 0,
+                fraction: 0.75,
+            },
+            exit: JunctionStation {
+                chord: 0,
+                fraction: 0.25,
+            },
+            points: vec![[15.0, 0.0, 0.0], [25.0, 0.0, 0.0], [35.0, 0.0, 0.0]],
+            curves: Vec::new(),
+            motorway_taper: false,
+            stop_setback_mm: None,
+            sweep_surface: None,
+        }];
+        let replaced = compare_replacements(&traffic, &spatial, &replacements).unwrap();
         let splice = splice(
             &mut traffic,
             &mut spatial,
             &mut internals,
-            vec![JunctionReplacement {
-                path_id: TURN.to_owned(),
-                entry: JunctionStation {
-                    chord: 0,
-                    fraction: 0.75,
-                },
-                exit: JunctionStation {
-                    chord: 0,
-                    fraction: 0.25,
-                },
-                points: vec![[15.0, 0.0, 0.0], [25.0, 0.0, 0.0], [35.0, 0.0, 0.0]],
-                curves: Vec::new(),
-                motorway_taper: false,
-                stop_setback_mm: None,
-                sweep_surface: None,
-            }],
+            replacements,
+            &replaced,
         )
         .unwrap();
         let arrivals = Arrivals {
