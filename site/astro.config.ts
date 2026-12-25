@@ -7,7 +7,7 @@ import { pruneUnused } from './build/prune';
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
 export default defineConfig({
-  site: 'https://laneflow.illusiontech.cn',
+  site: 'https://laneflow.dev',
   trailingSlash: 'always',
   // Starlight 默认为所有页面加上预取脚本，首页不需要。
   prefetch: false,

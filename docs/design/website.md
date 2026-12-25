@@ -40,8 +40,8 @@ related = ["reference-document-metadata", "governance-code-language-policy", "go
 
 | 事项           | 结论                                                         | 主要理由                                                  | 未采用                                            |
 | -------------- | ------------------------------------------------------------ | --------------------------------------------------------- | ------------------------------------------------- |
-| 托管平台       | GitHub Pages                                                 | 不增加平台账号与令牌，首版只有静态首页                    | Cloudflare Pages、Cloudflare Workers，见第 9.3 节 |
-| 域名           | 暂用 `laneflow.illusiontech.cn`                              | 只需一条 CNAME，现有邮箱与官网的解析不变                  | 注册新域名                                        |
+| 托管平台       | GitHub Pages                                                 | 不保存部署令牌，首版只有静态首页                          | Cloudflare Pages、Cloudflare Workers，见第 9.3 节 |
+| 域名           | `laneflow.dev`                                               | 简短，专用于本项目，不影响公司邮箱与官网的解析            | 公司域名的子域名 `laneflow.illusiontech.cn`       |
 | 网页部分的语言 | `site/` 内使用 TypeScript、Astro、MDX 与 CSS                 | 站点框架与浏览器接口都以它们为原生语言；模拟仍全部是 Rust | 用 Rust 经 `web-sys` 绘制画布，见第 4 节          |
 | npm 许可证范围 | 随网站分发的内容沿用现有允许列表；只在构建时使用的包另列范围 | 构建链含 MPL-2.0 与 LGPL-3.0 的包，原规则会默认阻断       | 改用不依赖 Node 的站点工具，放弃 Starlight        |
 | 演示体积上限   | `.wasm` 与接口文件按 gzip 9 级合计不超过 1,000,000 字节      | GitHub Pages 用 gzip 传输，这个数字接近访客的实际下载量   | 不设上限，只记录体积                              |
@@ -301,10 +301,10 @@ GitHub Pages 让所有文件缓存 10 分钟，不能修改。资源文件名带
 
 ### 9.1 渠道
 
-| 渠道    | 来源                             | 触发                   | 查看方式                           |
-| ------- | -------------------------------- | ---------------------- | ---------------------------------- |
-| PR 产物 | PR 的合并快照                    | `Site checks` 通过后   | 下载 Actions 产物，在本地打开      |
-| 生产    | 维护者指定、已合入 `main` 的提交 | 手动触发，并经环境审批 | `https://laneflow.illusiontech.cn` |
+| 渠道    | 来源                             | 触发                   | 查看方式                      |
+| ------- | -------------------------------- | ---------------------- | ----------------------------- |
+| PR 产物 | PR 的合并快照                    | `Site checks` 通过后   | 下载 Actions 产物，在本地打开 |
+| 生产    | 维护者指定、已合入 `main` 的提交 | 手动触发，并经环境审批 | `https://laneflow.dev`        |
 
 - GitHub Pages 每个仓库只有一个站点，不提供在线的 PR 预览或开发预览。PR 产物保留 7 天，须经本地
   静态服务器打开，命令见[站点说明][site-readme]。
@@ -343,19 +343,18 @@ GitHub Pages 让所有文件缓存 10 分钟，不能修改。资源文件名带
 
 下表比较各平台的免费套餐。
 
-| 项目                   | GitHub Pages            | Cloudflare Pages             | Cloudflare Workers                  |
-| ---------------------- | ----------------------- | ---------------------------- | ----------------------------------- |
-| 账号与令牌             | 沿用 GitHub，不保存令牌 | 另管一个账号与部署令牌       | 另管一个账号与部署令牌              |
-| 使用现有域名的子域名   | 一条 CNAME              | 一条 CNAME                   | 免费套餐须把整个域名迁入 Cloudflare |
-| 在线 PR 预览           | 不提供                  | 支持                         | 支持                                |
-| 自定义响应头           | 不支持                  | 支持                         | 支持                                |
-| 站点大小               | 整站不超过 1 GB         | 20,000 个文件，单个 25 MiB   | 20,000 个文件，单个 25 MiB          |
-| 流量                   | 每月 100 GB 软限制      | 静态请求免费                 | 静态请求免费                        |
-| 按范围请求返回部分内容 | 支持                    | 不支持，返回完整文件         | 不支持，返回完整文件                |
-| 官方方向               | 不适用                  | 继续可用，新功能投向 Workers | 建议新项目使用                      |
+| 项目                   | GitHub Pages            | Cloudflare Pages             | Cloudflare Workers         |
+| ---------------------- | ----------------------- | ---------------------------- | -------------------------- |
+| 部署凭据               | 沿用 GitHub，不保存令牌 | 另管一个部署令牌             | 另管一个部署令牌           |
+| 使用不带 `www` 的域名  | 四条 A 与四条 AAAA 记录 | 域名须由 Cloudflare 解析     | 域名须由 Cloudflare 解析   |
+| 在线 PR 预览           | 不提供                  | 支持                         | 支持                       |
+| 自定义响应头           | 不支持                  | 支持                         | 支持                       |
+| 站点大小               | 整站不超过 1 GB         | 20,000 个文件，单个 25 MiB   | 20,000 个文件，单个 25 MiB |
+| 流量                   | 每月 100 GB 软限制      | 静态请求免费                 | 静态请求免费               |
+| 按范围请求返回部分内容 | 支持                    | 不支持，返回完整文件         | 不支持，返回完整文件       |
+| 官方方向               | 不适用                  | 继续可用，新功能投向 Workers | 建议新项目使用             |
 
-首版是一个静态首页，不必增加平台账号和令牌，因此选 GitHub Pages。放弃的是在线预览与响应头。
-`illusiontech.cn` 由华为云解析，还承载邮箱与官网，不为网站迁移整个域名。
+首版是一个静态首页，不必为部署另管令牌，因此选 GitHub Pages。放弃的是在线预览与响应头。
 
 GitHub Pages 能按范围返回内容，第二批画廊的录屏可以在 Safari 中按需播放，上线前仍须实测。
 
@@ -363,22 +362,29 @@ GitHub Pages 能按范围返回内容，第二批画廊的录屏可以在 Safari
 
 ### 9.4 域名与更换平台
 
-启用域名按以下顺序进行，避免子域名被他人占用：
+`laneflow.dev` 在 GoDaddy 注册，有效期到 2029 年 12 月，由 Cloudflare 解析，以后改用它的托管时不必再
+迁移域名。启用域名按以下顺序进行，避免域名被他人占用：
 
-1. 在 GitHub 组织中验证 `illusiontech.cn`，验证结果同时覆盖它的直接子域名；
-2. 在仓库的 Pages 设置中填写 `laneflow.illusiontech.cn`；
-3. 在华为云添加 CNAME，指向 `illusion-tech.github.io`；
+1. 在 GitHub 组织中验证 `laneflow.dev`，验证结果同时覆盖它的直接子域名；
+2. 在仓库的 Pages 设置中填写 `laneflow.dev`；
+3. 在 Cloudflare 删除从 GoDaddy 带来的停放记录，按 [GitHub 的说明][github-pages-domain]添加四条 A
+   记录与四条 AAAA 记录，并把 `www` 的 CNAME 指向 `illusion-tech.github.io`，由 GitHub 跳转到
+   `laneflow.dev`；
 4. 证书签发后启用强制 HTTPS。
 
-不使用通配解析。停用网站时先删除 CNAME，再移除 Pages 设置。
+这些记录都设为“仅 DNS”，不经过 Cloudflare 代理，由 GitHub 直接签发和续期证书。所有 `.dev` 域名都
+[只能通过 HTTPS 访问][dev-https]，证书签发前网站无法打开。
 
-产物是纯静态目录，不含平台专用内容，更换平台只需改发布 job 与一条解析记录。出现以下情况时
+不使用通配解析。停用网站时先删除上述解析记录，再移除 Pages 设置。
+
+产物是纯静态目录，不含平台专用内容，更换平台只需改发布 job 与域名解析。出现以下情况时
 重新评估平台：
 
 - 审阅经常需要在线预览；
 - 月流量持续接近 100 GB；
 - 演示需要多线程，或安全要求必须使用响应头；
-- 从中国大陆实测无法稳定访问，而主要访客在大陆。
+- 从中国大陆实测无法稳定访问，而主要访客在大陆。改用大陆的服务器需要 ICP 备案，而 `.dev` 不在
+  [可备案的域名后缀][icp-suffixes]之列，届时须另用域名。
 
 ### 9.5 发布身份
 
@@ -534,5 +540,7 @@ crates 发布的前置条件。
 [github-pages-workflows]: https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages
 [github-pages-domain]: https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site
 [github-pages-verify]: https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages
+[dev-https]: https://www.registry.google/domains/dev/
+[icp-suffixes]: https://help.aliyun.com/zh/icp-filing/basic-icp-service/user-guide/prepare-and-check-the-domain-name
 [github-rerun]: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
 [mdn-frame-ancestors]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors
