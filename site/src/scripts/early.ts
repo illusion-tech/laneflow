@@ -12,3 +12,8 @@ try {
 } catch {
   // 不允许读取存储时跟随系统。
 }
+
+// 首页的脚本在此之前执行，并标明首屏的状态。它或它用到的文件没有下载到时，首屏改用没有脚本时的排版。
+document.addEventListener('DOMContentLoaded', () => {
+  if (document.querySelector('[data-demo="hero"]')) dataset['street'] ??= 'failed';
+});
