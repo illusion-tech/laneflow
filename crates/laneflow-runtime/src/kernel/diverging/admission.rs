@@ -368,7 +368,7 @@ impl<'a> StepReadView<'a> {
     /// 修订切换：`self` 是目标修订，`source` 是切换之前，两边的车辆状态和预约相同。是否有车辆在切换以后才妨碍
     /// 预约持有者或为它腾让的车辆（联合设计 §6.11）。
     ///
-    /// `self` 的占用索引须是当前的，`source` 的不使用。`None` 表示引用不一致。
+    /// 两边的占用索引都须是当前的：判断能否略过旁支前车时，要查它前方的车辆。`None` 表示引用不一致。
     pub(crate) fn newly_obstructed(self, source: StepReadView<'_>) -> Option<bool> {
         let [ledger, before] = [self.conflict_read(), source.conflict_read()];
         for held in ledger.committed_reservations() {

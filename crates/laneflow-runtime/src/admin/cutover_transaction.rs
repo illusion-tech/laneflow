@@ -24,8 +24,9 @@ use crate::admin::cutover::{
 use crate::admin::cutover_migration::{
     ConflictCutoverFinalizationPlan, CrossRevisionRebinding, conflict_passage_semantics_continuous,
     finalize_conflict_cutover_floors, migrate_structural_clone_with_conflict_plan,
-    project_expected_conflict, revalidate_branch_relations, revalidate_migrated_vehicles,
-    revalidate_vehicle_on, revalidate_waiting_routes, vehicle_state_from_delta,
+    prepare_source_occupancy, project_expected_conflict, revalidate_branch_relations,
+    revalidate_migrated_vehicles, revalidate_vehicle_on, revalidate_waiting_routes,
+    vehicle_state_from_delta,
 };
 use crate::admin::migration_journal::{
     DEFAULT_MIGRATION_DELTA_JOURNAL_BYTES, JournalRecord, ParkingBindingDelta, VEHICLE_DELTA_BYTES,
@@ -264,6 +265,7 @@ impl TrafficWorld {
             .world_generation
             .checked_next()
             .ok_or(CutoverError::WorldGenerationExhausted)?;
+        prepare_source_occupancy(&mut self.state)?;
         // 开启日志：以当前命令游标为半开覆盖区间下界，字节上界一次预留。
         self.state
             .arm_migration_journal(transaction_limits.max_journal_bytes)
@@ -548,6 +550,7 @@ impl CutoverTransaction<'_> {
             .rebuild_occupancy_index()
             .map_err(CutoverError::OccupancyRebuild)?;
         revalidate_migrated_vehicles(candidate)?;
+        prepare_source_occupancy(&mut world.state)?;
         revalidate_branch_relations(&world.state, candidate)?;
         // 确定性摘要复核：期望值 = 旧世界静默点捕获 + target origin 头部
         // 替换 + 首次 Waiting 覆盖的零历史 PreGate 初始化；期望值不读取候选动态状态。

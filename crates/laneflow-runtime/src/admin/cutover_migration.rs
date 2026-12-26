@@ -721,9 +721,20 @@ pub(crate) fn revalidate_migrated_vehicles(candidate: &mut WorldState) -> Result
     Ok(())
 }
 
+/// 备好源世界的占用索引，供 [`revalidate_clearance`] 查找源修订中的前车。步进以后索引仍停在拍初，不能直接使用。
+/// 没有预约时不比较，也不重建。
+pub(crate) fn prepare_source_occupancy(source: &mut WorldState) -> Result<(), CutoverError> {
+    if source.conflict_read().committed_reservations().is_empty() {
+        return Ok(());
+    }
+    source
+        .ensure_current_occupancy()
+        .map_err(CutoverError::OccupancyRebuild)
+}
+
 /// 在提交点按目标修订检查旁支关系和授权后的空间保障（跟车 §6.6、联合设计 §6.6）。
 ///
-/// 候选须已备好占用索引，车辆状态与 `source` 相同。
+/// 候选和 `source` 须已备好占用索引，车辆状态相同。
 pub(crate) fn revalidate_branch_relations(
     source: &WorldState,
     candidate: &WorldState,
@@ -743,8 +754,12 @@ pub(crate) fn revalidate_branch_relations(
 /// 按目标修订核对预约和腾让义务，并拒绝由不妨碍变为妨碍的车辆（联合设计 §6.11）。Prepare 和提交使用同一规则，
 /// 各以当时的源世界为准。
 ///
-/// 候选须已备好占用索引，车辆状态和预约与 `source` 相同。
+/// 候选和 `source` 须已备好占用索引，车辆状态和预约相同。
 fn revalidate_clearance(source: &WorldState, candidate: &WorldState) -> Result<(), CutoverError> {
+    debug_assert!(
+        source.conflict_read().committed_reservations().is_empty()
+            || source.occupancy_current() && candidate.occupancy_current()
+    );
     match candidate.conflict_platoons_valid() {
         Ok(true) => {}
         Err(crate::kernel::conflict::ConflictAcquireError::ScratchAllocFailed) => {

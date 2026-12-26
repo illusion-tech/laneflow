@@ -164,6 +164,59 @@ fn a_revision_may_not_add_a_merge_that_strands_a_passage() {
 }
 
 #[test]
+fn a_revision_reads_the_vehicles_ahead_as_they_are_now() {
+    // 新修订在左转车让开的位置之后增加汇入点，它因此让不开，妨碍直行车。原修订中它能否让开，取决于前方车辆的车尾。
+    // 这辆车走一拍后恰好留够空间时，妨碍是切换后才有的，须拒绝；还差 1 mm 时，切换以前已经妨碍，不拒绝。占用索引
+    // 在步进以后还停在拍初，结论不能受它影响。
+    let limit_mm = rest_limit_mm(100);
+    let (left_m, clearance) = merge_beyond(limit_mm);
+    let leader_mm = FORK_MM + clearance + CAR_MM;
+    let network = |side| {
+        Passing {
+            left_m,
+            side,
+            ..Passing::new(clearance)
+        }
+        .network()
+    };
+    // 前方车辆在这一拍的行程。
+    let step_mm = 507;
+    for (room_mm, refused) in [(limit_mm, false), (limit_mm + 1, true)] {
+        let expected = refused.then_some(CutoverError::ConflictRevalidationFailed);
+        for (early, rebuilt) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = format!("{room_mm}，先准备 {early}，重建索引 {rebuilt}");
+            let (mut scene, revision) =
+                revise(network(None), network(Some("left-out")), &[FROM_STOP]);
+            let subject = scene.granted_past(THRU);
+            let rear_mm = leader_mm + room_mm;
+            scene.place((LEFT, 0, rear_mm + CAR_MM - step_mm, 5_000));
+            let ready = early.then(|| scene.prepare(&revision).unwrap());
+            scene.step_gently();
+            assert_eq!(scene.front_mm(2) - CAR_MM, rear_mm, "{name}");
+            assert!(scene.holds(LEADER) && scene.holds(subject), "{name}");
+            assert!(scene.branch_gap(subject, LEADER).is_some(), "{name}");
+            assert!(!scene.world.state.occupancy_current(), "{name}");
+            if rebuilt {
+                scene.world.state.ensure_current_occupancy().unwrap();
+            }
+            let before = scene.world.capture_snapshot().unwrap();
+            let result =
+                ready
+                    .map_or_else(|| scene.prepare(&revision), Ok)
+                    .and_then(|mut transaction| {
+                        while !transaction.pump(&mut scene.world)?.caught_up {}
+                        transaction.commit(&mut scene.world).map(|_| ())
+                    });
+            assert_eq!(result.err(), expected, "{name}");
+            if refused {
+                assert_eq!(scene.world.capture_snapshot().unwrap(), before, "{name}");
+            }
+            assert!(scene.finishes(), "{name}");
+        }
+    }
+}
+
+#[test]
 fn a_leader_that_returns_after_clearing_does_not_strand_the_subject() {
     // 汇入点已在授权时计入，左转车改绑到驶回的路线后，直行车仍能清空。
     let route: Route = &["in", "thru", "joined"];
