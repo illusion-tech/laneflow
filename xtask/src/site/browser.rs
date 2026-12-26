@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+/// 已经发布、仍可回退到的旧首页的提交。它们没有换主题、就地换语言与首屏底部的控件，步数写在文字里。
+/// 只对这里列出的提交省去这些核对；其他提交缺少其中任何一项都是错误。
+const OLD_HOMES: [&str; 1] = ["acf0c3f7f68d65cb7748440f2d071caf0dcd17b2"];
 /// 带锚点打开，使核对的图表位于屏幕内而自动运行。
 const PAGES: [&str; 2] = ["/#same", "/zh/#same"];
 /// 没有演示的页面，脚本只负责显示复制按钮。
@@ -33,13 +36,12 @@ const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
 const PLAY: &str = "[data-part=\"play\"]";
-/// 首屏底部的控件。2026-12-26 以前的制品没有这个元素。
+/// 首屏底部的控件。
 const DOCK: &str = "[data-part=\"dock\"]";
-/// 演示推进到的步数。2026-12-26 以前的制品没有这个属性，写在控件旁的文字里；回退到它们时也要核对。
+/// 演示推进到的步数。旧首页写在控件旁的文字里。
 const TICK: &str = "data-tick";
 const PROGRESS: &str = "[data-part=\"progress\"]";
-/// 换主题的按钮，选择保存在浏览器中，由 `<head>` 中的脚本在显示页面之前应用。2026-12-26 以前的制品
-/// 没有这个按钮。
+/// 换主题的按钮，选择保存在浏览器中，由 `<head>` 中的脚本在显示页面之前应用。
 const THEME: &str = "[data-part=\"theme\"]";
 const CHOSEN_THEME: &str = "data-theme";
 /// WebDriver 中的回车键。
@@ -58,14 +60,16 @@ const DEADLINE: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(200);
 /// 演示一拍的时长。
 const TICK_MS: u128 = 16;
-/// 隐藏标签页与移出屏幕的时长，远大于命令往返与一帧最多推进的 12 拍。
-const HIDDEN: Duration = Duration::from_secs(2);
+/// 播放时，页面每推进这么多步才更新一次写出的步数；暂停时写出准确的步数。
+const MARK_TICKS: u64 = 25;
+/// 隐藏标签页与移出屏幕的时长。恢复一次用去的时间更长时，加长后重做。
+const HIDDEN: Duration = Duration::from_secs(3);
+const HIDDEN_ATTEMPTS: u32 = 4;
 /// 恢复后留出的时间，让恢复后的第一帧发生。
 const RESUMED: Duration = Duration::from_millis(100);
-/// 移出屏幕后，浏览器在随后的一两帧内才通知页面。
-const NOTICE_MS: u128 = 200;
 
-pub(super) fn check(dist: &Path) -> Result<(), String> {
+/// 核对 `dist` 中由 `commit` 构建的页面。
+pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
     let gate = Arc::new(Mutex::new(()));
     let port =
         serve(dist.to_owned(), &gate).map_err(|error| format!("无法提供网站文件: {error}"))?;
@@ -93,20 +97,27 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
     let browser = Browser {
         driver: &driver,
         session: format!("/session/{id}"),
+        is_old: OLD_HOMES.contains(&commit),
     };
     let result = PAGES
         .iter()
         .try_for_each(|page| check_page(&browser, &gate, port, page))
         .and_then(|()| check_clock(&browser))
-        .and_then(|()| check_controls(&browser))
         .and_then(|()| {
             GUIDES
                 .iter()
                 .try_for_each(|page| check_guide(&browser, port, page))
         })
-        .and_then(|()| check_theme(&browser, port))
         .and_then(|()| check_navigation(&browser, &gate, port))
-        .and_then(|()| check_live_language(&browser, &gate, port));
+        .and_then(|()| {
+            if browser.is_old {
+                println!("这是已经发布的旧首页，不核对换主题、就地换语言与控件的位置");
+                return Ok(());
+            }
+            check_theme(&browser, port)?;
+            check_live_language(&browser, &gate, port)?;
+            check_controls(&browser, port)
+        });
     // 关闭会话才会结束浏览器进程。
     let closed = browser.command("DELETE", "", &json!({}));
     result.and(closed.map(|_| ()))
@@ -168,14 +179,14 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。接着 `check_clock` 使用同一页，此时
-/// 演示已暂停，页面在顶部。
-fn check_controls(browser: &Browser<'_>) -> Result<(), String> {
-    let Ok(dock) = browser.find(DOCK) else {
-        println!("页面的控件不在首屏底部，不核对位置");
-        return Ok(());
-    };
+/// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。
+fn check_controls(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.open(&format!("http://127.0.0.1:{port}/"))?;
+    let (hero, dock) = (browser.find(HERO)?, browser.find(DOCK)?);
     let page = browser.find("html")?;
+    if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
+        return Err("首页的演示没有开始播放".to_owned());
+    }
     for window in SMALL_WINDOWS {
         browser.resize(window)?;
         let rect = browser.command("GET", &format!("{dock}/rect"), &json!({}))?;
@@ -199,10 +210,7 @@ fn check_controls(browser: &Browser<'_>) -> Result<(), String> {
 fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
     browser.open(&page)?;
-    let Ok(button) = browser.find(THEME) else {
-        println!("页面没有换主题的按钮，不核对主题");
-        return Ok(());
-    };
+    let button = browser.find(THEME)?;
     let chosen = |browser: &Browser<'_>| browser.attribute(&browser.find("html")?, CHOSEN_THEME);
     let before = chosen(browser)?;
     browser.press(&button)?;
@@ -266,10 +274,7 @@ fn check_live_language(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Re
     if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
         return Err(format!("`{page}` 的演示没有开始播放"));
     }
-    let Some(before) = browser.attribute(&hero, TICK)? else {
-        println!("页面不就地换语言，不核对");
-        return Ok(());
-    };
+    let before = browser.step()?;
     browser.click(&link)?;
     // 重新载入的页面中，原来的元素不再有效。
     let shown = || {
@@ -284,7 +289,6 @@ fn check_live_language(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Re
         ));
     }
     let (reached, state, after) = (browser.address()?, browser.state(&hero)?, browser.step()?);
-    let before = first_number(&before).unwrap_or(u64::MAX);
     let errors = browser.errors()?;
     if reached != address || state != "live" || after < before || !errors.is_empty() {
         return Err(format!(
@@ -307,13 +311,11 @@ fn wait_until(mut is_met: impl FnMut() -> Result<bool, String>) -> Result<bool, 
     Ok(true)
 }
 
-/// 演示只按访客看得见的时间推进（docs/design/website.md §5.3）。暂停时页面写出准确的步数，
-/// 与从外部量得的可见时间比较；外部时间包含命令的往返，因此是推进量的上限。
-///
-/// 能发现补算整段隐藏时间的错误。页面每帧最多推进 12 拍，恢复时多出这一帧以内的偏差小于往返
-/// 时间，在这里看不出来。
+/// 演示只按访客看得见的时间推进（docs/design/website.md §5.3），停下期间的时间不补算。
 fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
-    browser.resize(CLOCK_WINDOW)?;
+    // 旧首页的画面在文字下方，较小的窗口回到顶部时看不到它；它绘制得快，不需要缩小窗口。
+    let window = if browser.is_old { WINDOW } else { CLOCK_WINDOW };
+    browser.resize(window)?;
     browser.scroll(-WHOLE_PAGE)?;
     let play = browser.find(PLAY)?;
     // 第一次按下使按钮获得焦点，之后只需发送按键。
@@ -321,7 +323,7 @@ fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
     let paused = browser.step()?;
     browser.minimise()?;
     thread::sleep(HIDDEN);
-    browser.resize(CLOCK_WINDOW)?;
+    browser.resize(window)?;
     thread::sleep(RESUMED);
     let step = browser.step()?;
     if step != paused {
@@ -329,49 +331,93 @@ fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
             "手工暂停后演示仍在推进：第 {paused} 步变为第 {step} 步"
         ));
     }
-
-    let start = Instant::now();
-    browser.strike()?;
-    browser.minimise()?;
-    let mut visible = start.elapsed();
-    thread::sleep(HIDDEN);
-    let start = Instant::now();
-    browser.resize(CLOCK_WINDOW)?;
-    thread::sleep(RESUMED);
-    browser.strike()?;
-    visible += start.elapsed();
-    let hidden = browser.step()?;
-    check_advance("隐藏标签页后恢复", hidden - step, visible.as_millis())?;
-
-    let start = Instant::now();
-    browser.strike()?;
-    browser.scroll(WHOLE_PAGE)?;
-    let mut visible = start.elapsed();
-    thread::sleep(HIDDEN);
-    let start = Instant::now();
-    browser.scroll(-WHOLE_PAGE)?;
-    thread::sleep(RESUMED);
-    browser.strike()?;
-    visible += start.elapsed();
-    check_advance(
+    check_break(
+        browser,
+        "隐藏标签页后恢复",
+        || browser.minimise(),
+        || browser.resize(window),
+    )?;
+    check_break(
+        browser,
         "移出屏幕后移回",
-        browser.step()? - hidden,
-        visible.as_millis() + NOTICE_MS,
+        || browser.scroll(WHOLE_PAGE),
+        || browser.scroll(-WHOLE_PAGE),
     )
 }
 
-fn check_advance(action: &str, ticks: u64, visible: u128) -> Result<(), String> {
-    let limit = visible / TICK_MS;
-    if ticks == 0 {
-        return Err(format!("{action}：演示没有推进"));
+/// 从暂停开始：播放、停下、恢复、再暂停。恢复后推进的步数与从外部量得的可见时间比较；外部时间包含命令的
+/// 往返，因此是推进量的上限。只有停下的时间比这个上限长，补算才一定会超出它；机器较慢时加长后重做。
+///
+/// 页面每帧最多推进 12 拍，恢复后第一帧以内的偏差小于往返时间，在这里看不出来。
+fn check_break(
+    browser: &Browser<'_>,
+    action: &str,
+    stop: impl Fn() -> Result<(), String>,
+    resume: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut length = HIDDEN;
+    for _ in 0..HIDDEN_ATTEMPTS {
+        browser.strike()?;
+        stop()?;
+        let (stopped, since) = wait_still(browser, length)
+            .map_err(|error| format!("{action}：演示没有停下，{error}"))?;
+        let hidden = since.elapsed();
+        let start = Instant::now();
+        resume()?;
+        if !wait_until(|| Ok(browser.step()? != stopped))? {
+            return Err(format!("{action}：演示停在第 {stopped} 步，没有继续"));
+        }
+        browser.strike()?;
+        let limit = most_ticks(start.elapsed());
+        let ticks = browser.step()?.saturating_sub(stopped);
+        if !can_show_catching_up(hidden, limit) {
+            length = hidden.max(start.elapsed()) * 2;
+            continue;
+        }
+        if ticks > limit {
+            return Err(format!(
+                "{action}：停下 {hidden:.1?} 后，演示推进了 {ticks} 步，超过可见时间对应的 {limit} 步"
+            ));
+        }
+        println!(
+            "{action}：停下 {hidden:.1?} 后，演示推进了 {ticks} 步，没有超过可见时间对应的 {limit} 步"
+        );
+        return Ok(());
     }
-    if u128::from(ticks) > limit {
-        return Err(format!(
-            "{action}：演示推进了 {ticks} 步，超过可见的 {visible} 毫秒对应的 {limit} 步"
-        ));
+    Err(format!(
+        "{action}：恢复用去的时间始终比停下的时间长，核对不出演示是否补算"
+    ))
+}
+
+/// 等到步数有 `length` 这么久没有变化，返回这个步数与它开始不变的时刻。
+fn wait_still(browser: &Browser<'_>, length: Duration) -> Result<(u64, Instant), String> {
+    let start = Instant::now();
+    let mut still = (browser.step()?, Instant::now());
+    while still.1.elapsed() < length {
+        if start.elapsed() > DEADLINE + length {
+            return Err(format!("第 {} 步仍在变化", still.0));
+        }
+        thread::sleep(POLL);
+        let step = browser.step()?;
+        if step != still.0 {
+            still = (step, Instant::now());
+        }
     }
-    println!("{action}：演示推进了 {ticks} 步，没有超过可见时间对应的 {limit} 步");
-    Ok(())
+    Ok(still)
+}
+
+/// 可见 `visible` 这么久，页面写出的步数最多增加多少。停下时写出的步数可能还差不到 `MARK_TICKS` 步。
+fn most_ticks(visible: Duration) -> u64 {
+    ticks_in(visible) + MARK_TICKS
+}
+
+/// 停下期间对应的步数超过上限时，补算一定会被发现。
+fn can_show_catching_up(hidden: Duration, limit: u64) -> bool {
+    ticks_in(hidden) > limit
+}
+
+fn ticks_in(time: Duration) -> u64 {
+    u64::try_from(time.as_millis() / TICK_MS).unwrap_or(u64::MAX)
 }
 
 /// 文字中的第一个数，例如 `1625` 或 `Step 1,625, 100 cars on the road`。
@@ -390,6 +436,8 @@ fn first_number(text: &str) -> Option<u64> {
 struct Browser<'a> {
     driver: &'a Driver,
     session: String,
+    /// 正在核对 `OLD_HOMES` 中的旧首页。
+    is_old: bool,
 }
 
 impl Browser<'_> {
@@ -509,10 +557,11 @@ impl Browser<'_> {
     }
 
     fn step(&self) -> Result<u64, String> {
-        let hero = self.find(HERO)?;
-        let text = match self.attribute(&hero, TICK)? {
-            Some(tick) => tick,
-            None => self.text(&self.find(PROGRESS)?)?,
+        let text = if self.is_old {
+            self.text(&self.find(PROGRESS)?)?
+        } else {
+            self.attribute(&self.find(HERO)?, TICK)?
+                .ok_or_else(|| format!("演示没有写出步数 `{TICK}`"))?
         };
         first_number(&text).ok_or_else(|| format!("读不出演示的步数: {text}"))
     }
@@ -696,9 +745,11 @@ mod tests {
     }
 
     #[test]
-    fn advance_is_limited_by_the_visible_time() {
-        assert!(check_advance("", 62, 1_000).is_ok());
-        assert!(check_advance("", 63, 1_000).is_err());
-        assert!(check_advance("", 0, 1_000).is_err());
+    fn a_break_must_be_longer_than_the_recovery_to_show_catching_up() {
+        let seconds = Duration::from_secs;
+        assert_eq!(most_ticks(seconds(1)), 62 + MARK_TICKS);
+        assert!(can_show_catching_up(seconds(3), most_ticks(seconds(2))));
+        // 恢复用去 3 秒时，补算停下的 2 秒也不会超出上限。
+        assert!(!can_show_catching_up(seconds(2), most_ticks(seconds(3))));
     }
 }
