@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-parking-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-27"
 summary = "定义停车资源、预留、停入、离场与车辆移除。"
 scope = "ParkingFacility / ParkingSpace 静态模型、显式与虚拟停车资源、 Traffic Runtime 生命周期、快照/修订切换、Spatial/Adapter 和复杂度边界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/540"]
-related = ["adr-0010", "adr-0025", "design-adapter-api", "design-chinese-style-city-workload", "design-network-compiler", "design-portable-canonical-artifact", "design-shared-static-network", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1904", "https://github.com/illusion-tech/laneflow/issues/540"]
+related = ["adr-0010", "adr-0025", "adr-0036", "design-adapter-api", "design-chinese-style-city-workload", "design-network-compiler", "design-participant-profile-set", "design-portable-canonical-artifact", "design-shared-static-network", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot"]
 +++
 
 # 停车系统设计
@@ -17,6 +17,10 @@ related = ["adr-0010", "adr-0025", "design-adapter-api", "design-chinese-style-c
 ## 适用边界与依据
 
 §5.3 到位拍语义的停止约束提前制动边界已随 #1272 实现交付。
+
+[#1904][issue-1904] 接受对 §5.6 停车路线重绑的补充检查（[ADR 0036][adr-0036]），尚未实现。
+届时车身占用相同也须保留仍受尺寸约束的原机动路径及其出现位置，见[参与者配置集与设计车辆][parking-rebind]
+§5.3。在此之前，本文仍指当前生产合同。
 
 实现状态： 当前实现已以 `ParkingFacility + ParkingSpace`、tagged
 `ExplicitSpace | VirtualPool` 和按车辆下标、句柄代际读取的私有 binding 槽位表完成 clean break；旧
@@ -840,3 +844,6 @@ Active 插入/删除仍有 `O(A_i)` 查找或连续内存移动。位置表保�
 [parking-commands-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-678-parking-commands/README.md
 [active-order-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-696-active-order/README.md
 [chinese-style-city-workload]: chinese-style-city-workload.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[parking-rebind]: participant-profile-set.md#parking-rebind
