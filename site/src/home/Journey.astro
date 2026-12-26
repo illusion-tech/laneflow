@@ -73,7 +73,8 @@ const { model, street, plan, controls, readout } = text;
           </button>
           <label>
             <span>{controls.vehicles}</span>
-            <input type="range" min="50" max="200" step="10" value="100" data-part="vehicles" />
+            {/* 窄屏不显示左边的文字，名称另外写明。 */}
+            <input type="range" min="50" max="200" step="10" value="100" aria-label={controls.vehicles} data-part="vehicles" />
             <output data-part="count">100</output>
           </label>
           <button type="button" class="rate" data-part="rate" aria-label={controls.fast} aria-pressed="false">4×</button>

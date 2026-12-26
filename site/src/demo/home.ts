@@ -16,4 +16,6 @@ async function start(): Promise<void> {
   }
 }
 
+// 首页的脚本已经执行，见 scripts/early.ts。
+document.documentElement.dataset['street'] = 'loading';
 void start();
