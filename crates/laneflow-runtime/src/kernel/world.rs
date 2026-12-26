@@ -7,7 +7,7 @@ use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, ManeuverGateOrdinal, ManeuverPathOrdinal, ParkingSpaceOrdinal,
     ParticipantClassOrdinal, SignalAspect, SignalControllerOrdinal, SignalGroupOrdinal,
 };
-use laneflow_static_network::SharedNetworkRevision;
+use laneflow_static_network::{SharedNetworkRevision, VehicleProfileView};
 
 use crate::admin::migration_journal::VehicleDelta;
 use crate::kernel::conflict::ConflictAcquireError;
@@ -1479,7 +1479,7 @@ impl crate::kernel::state::WorldState {
                 cursor,
                 input.progress_mm(),
                 carry_um,
-                vehicle_length,
+                profile,
             ) {
                 Ok(()) => {}
                 Err(ConflictCapabilityError::InvalidCursor) => {
@@ -1714,7 +1714,7 @@ impl crate::kernel::state::WorldState {
             cursor,
             input.progress_mm(),
             0,
-            vehicle_length,
+            profile,
         ) {
             Ok(()) => {}
             Err(ConflictCapabilityError::InvalidCursor) => {
@@ -2208,7 +2208,7 @@ impl crate::kernel::state::WorldState {
         cursor: usize,
         progress_mm: u32,
         carry_um: u16,
-        vehicle_length_mm: u32,
+        profile: VehicleProfileView,
     ) -> Result<(), ConflictCapabilityError> {
         let compiled = self
             .compiled_route(route)
@@ -2219,7 +2219,7 @@ impl crate::kernel::state::WorldState {
             cursor,
             progress_mm,
             carry_um,
-            vehicle_length_mm,
+            profile,
         )
     }
 
@@ -2254,7 +2254,7 @@ impl crate::kernel::state::WorldState {
         cursor: usize,
         progress_mm: u32,
         carry_um: u16,
-        vehicle_length_mm: u32,
+        profile: VehicleProfileView,
         options: ConflictCapabilityOptions,
     ) -> Result<(), ConflictCapabilityError> {
         let compiled = self
@@ -2266,7 +2266,7 @@ impl crate::kernel::state::WorldState {
             cursor,
             progress_mm,
             carry_um,
-            vehicle_length_mm,
+            profile,
             options,
         )
     }

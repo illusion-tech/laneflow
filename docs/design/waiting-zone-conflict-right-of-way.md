@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-waiting-zone-conflict-right-of-way"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-26"
+revised_date = "2026-12-27"
 summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
@@ -760,14 +760,21 @@ K2 的前 1 m。G 从另一来路驶来，要停在 K2 上，它的声明从 K2 
 - 后一道 Gate 的连续车队占用汇入边时，subject 要在前一道 Gate 等到车队出现间隔。它与车队没有冲突的
   cell，不构成 §6.11 的截断源。
 
-route registration 只编译 profile-agnostic operands。spawn/replacement/leave/rebind 与
-restore/cutover 在 static access 之后，对实际 `(profile, route, cursor)` 的全部剩余未通过冲突门
-按路线静态硬边界（下一道门、登记横移源边末端、路线终点）验证 empty storage 与 finite clearance
-（#1903）；不满足时由 `ConflictDownstreamClearance(ConflictDownstreamClearanceError)` 报告冲突门、
-最紧限制来源（`DownstreamClearanceLimit`）与长度差（`deficit_mm`）。已通过并清空的门与可取消的
-临时停车预约、临时排队不在此处静态拒绝；不相关长车型不能毒化整条 route。steady tick 的 finite
-storage 不足是 normal no-grant；operand/identity/invariant 损坏是 error。hot path 使用 route
-index/leader query，不扫描全 Route、全 vehicle 或全 Conflict catalog。
+路线登记只编译与车型无关的操作数。生成、替换、离场、停车路线重绑、恢复和修订切换在静态准入
+之后，对实际车型和剩余路线上每道未通过的冲突门检查空下游净空（#1903）。令 `D` 为从门线到
+最远清空点的路线距离加车长，单位为毫米。两项约束须同时满足：
+
+- 物理空间要求 `D` 不超过从门线到下一道门、登记横移源边末端或路线终点的最短距离。
+  车头可以恰好停在该边界，无需额外预留最小跟车间距。
+- 有限距离要求授权目标和前车查询末端均可表示。车头恰在门线上时查询距离最短，前车恰好留足
+  间距就可通行，因此闭区间查询到 `D + min_gap_mm - 1` 为止。两者合并得到
+  `D <= u32::MAX - max(min_gap_mm - 1, 0)`，零间距时仍须能表示授权目标。
+
+取两个上限中的较小值，相等时报告物理边界。超限时 `ConflictDownstreamClearanceError` 报告
+冲突门、最紧限制来源（`DownstreamClearanceLimit`）与 `D` 超过该上限的毫米数（`deficit_mm`）。
+已通过并清空的门、可取消的临时停车预约和临时排队不触发静态拒绝。其他车型的长度不影响准入。
+逐拍授权时，当前可用空间不足属于正常拒绝，操作数、身份或不变量损坏才报错。
+热路径使用路线索引和前车查询，不扫描整条路线、全部车辆或全部冲突条目。
 
 ### 6.7 single-writer 组合 ledger
 

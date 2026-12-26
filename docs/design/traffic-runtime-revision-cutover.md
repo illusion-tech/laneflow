@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-revision-cutover"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-26"
+revised_date = "2026-12-27"
 summary = "定义在线路网修订切换事务与失败原子性。"
 scope = "在线路网修订切换的设计原则、切换描述符、迁移策略、失败关闭语义与 G1 预算"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1898"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903"]
 related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "design-parking-system", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-snapshot"]
 +++
 
@@ -103,7 +103,10 @@ revision 不构成迁移权限；#299 历史验证收据与镜像外描述符不
    注册/准入不变量（等价于重执行 `register_route` / `spawn` 检查）。引用不存在，
    或实体仍在但原样重绑会违反 target 不变量，都视为不可映射。路线在 target 修订上
    重编译并累计 exact edge/conflict occurrence；每个 `Active` 车辆还须以保存的
-   `progress_mm/carry_um` 和目标 profile 车长通过冲突仲裁能力缺席期的 3A 车尾清除谓词。
+   `progress_mm/carry_um` 和目标车型参数核验冲突门。已越过但车尾尚未清空的门必须有可重建的
+   既有预约。每道未通过的门仍须通过空下游净空检查，包括授权目标和前车查询末端的有限距离。
+   净空不足时，`CutoverError::ConflictDownstreamClearance` 保留车辆槽位和目标修订上的门跳、
+   门序数、最紧边界与缺少的毫米数（#1903，见 `waiting-zone-conflict-right-of-way.md` §6.6）。
    新出现或改变的旁支前车关系还须在提交点通过 `vehicle-following.md` §6.6 的检查（#1790）。
 3. **不可映射即整体失败**：任一实体不可映射，整个事务失败关闭，旧根对象、旧
    动态状态、旧 source、旧 diff base 原样生效，零事件。「删路前清场/劝阻」的

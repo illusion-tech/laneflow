@@ -1493,8 +1493,9 @@ fn restore_conflict_aggregate(
         let authorized_hop = world
             .conflict_reservation(handle)
             .map(|reservation| reservation.admission_gate_hop());
+        // 装载车辆时已用快照车型校验剩余净空。装载预约后只需补验已越门的裁决权。
         world
-            .check_active_conflict_capability_with_options(
+            .check_active_conflict_authority_with_options(
                 state.route,
                 cursor,
                 state.progress_mm,

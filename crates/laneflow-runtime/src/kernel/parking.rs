@@ -1646,7 +1646,12 @@ impl crate::kernel::state::WorldState {
             occurrence,
             exit_progress_mm,
             0,
-            state.length_mm,
+            self.binding
+                .revision
+                .traffic()
+                .relations()
+                .vehicle_profile(state.profile)
+                .ok_or(ParkingError::InvariantViolation)?,
         ) {
             Ok(()) => {}
             Err(ConflictCapabilityError::InvalidCursor) => {
@@ -1888,14 +1893,17 @@ impl crate::kernel::state::WorldState {
         )?;
         self.validate_waiting_parking_anchor(new_route, anchor.route_occurrence)
             .map_err(map_waiting_parking_error)?;
-        match crate::kernel::tables::check_conflict_capability_with_options(
-            self.compiled_route(new_route)
-                .ok_or(ParkingError::UnknownRoute)?,
-            lengths,
+        match self.check_active_conflict_capability_with_options(
+            new_route,
             new_current_index,
             state.progress_mm,
             state.carry_um,
-            state.length_mm,
+            self.binding
+                .revision
+                .traffic()
+                .relations()
+                .vehicle_profile(state.profile)
+                .ok_or(ParkingError::InvariantViolation)?,
             crate::kernel::tables::ConflictCapabilityOptions {
                 authorized_hop: conflict.map(|held| held.admission_gate_hop()),
                 defer_authority_required: false,

@@ -1017,6 +1017,8 @@ struct ConflictPolicyFixture {
     late_claim_crosses: bool,
     /// 0 表示内部边仍是 13 m。更短时两道资源门可以落在同一拍行程里。
     close_internal_m: f64,
+    /// 指定出口边长度，用于单独改变第二道门的下游空间。
+    exit_length_mm: Option<u32>,
     /// 0 表示排队容量仍是 1。
     waiting_capacity: u32,
     /// 右转组的绿灯拆成 `green` 与 `green-late` 两个相位，门规则按相位解释。
@@ -1065,6 +1067,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
         late_waiting,
         late_claim_crosses,
         close_internal_m,
+        exit_length_mm,
         waiting_capacity,
         phased_green,
     } = policy_fixture;
@@ -1197,7 +1200,9 @@ fn conflict_road_editing_module_with_shape_and_speed(
             lfre::CanonicalFrameInput::try_new("frame-main").expect("canonical frame"),
         ))
         .expect("add canonical frame");
-    let exit_span = if late_waiting {
+    let exit_span = if let Some(length_mm) = exit_length_mm {
+        f64::from(length_mm) / 1_000.0
+    } else if late_waiting {
         5.0
     } else if conflict_after_release && include_long_vehicle {
         17.0

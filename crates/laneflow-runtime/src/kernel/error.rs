@@ -287,7 +287,7 @@ pub enum DownstreamClearanceLimit {
     },
     /// 受路线终点限制。
     RouteEnd,
-    /// 冲突门到“最远清空点加实际车长”的路线距离超出有限 `u32` 毫米范围。
+    /// 从门线到授权目标或前车查询末端的距离超出有限 `u32` 毫米范围。
     BeyondFiniteDistance,
 }
 
@@ -317,9 +317,10 @@ pub struct ConflictDownstreamClearanceError {
     pub gate_hop: u32,
     /// 未通过的冲突门的静态序数。
     pub gate: ManeuverGateOrdinal,
-    /// 限制下游净空的最紧硬边界来源。
+    /// 最紧硬边界。物理边界与有限距离上限相同时报告物理边界。
     pub limit: DownstreamClearanceLimit,
-    /// 整车清空该门最远冲突通行段还缺少的毫米数（严格大于 0；受有限距离限制时为超出 `u32::MAX` mm 的毫米数）。
+    /// 超出最紧边界的毫米数（严格大于 0）。有限距离同时约束授权目标和
+    /// 前车查询末端，后者为目标加最小跟车间距再减 1 mm。
     pub deficit_mm: u64,
 }
 

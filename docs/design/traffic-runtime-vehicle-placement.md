@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-26"
+revised_date = "2026-12-27"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
@@ -238,9 +238,12 @@ Bevy 适配器只把当前停车约束、前车和后车映射成可重试。这
 | `OccupancyAllocFailed`              | 占用索引分配失败               | 世界状态未改变                           |
 | `InvalidDepartureState`             | 出发声明自身不合法                       | 须修正声明                                 |
 | `InitialSpeedExceedsDepartureBound` | 初速超过这份出发声明的速度上界           | 须降低初速或更换输入                       |
-| `ConflictDownstreamClearance`       | 剩余未通过冲突门的空下游净空不足以整车清空 | 同一输入再试仍失败，须更换路线或更短车型 |
+| `ConflictDownstreamClearance`       | 未通过冲突门的物理净空不足或超出有限距离 | 同一输入再试仍失败，须调整路线或车型 |
 
-`ConflictDownstreamClearance` 携带 `ConflictDownstreamClearanceError`（含门跳下标与序数 `gate_hop` / `gate`、最紧硬边界来源 `DownstreamClearanceLimit` 与长度差 `deficit_mm`），覆盖生成、替换、离场、停车路线重绑、快照恢复与修订切换（#1903）。
+`ConflictDownstreamClearance` 携带 `ConflictDownstreamClearanceError`，包含门跳下标与序数
+`gate_hop` / `gate`、最紧硬边界来源 `DownstreamClearanceLimit` 与超限毫米数 `deficit_mm`。
+有限距离限制同时覆盖授权目标和前车查询末端，计算见 `waiting-zone-conflict-right-of-way.md` §6.6。
+生成、替换、离场、停车路线重绑、快照恢复与修订切换共用上述诊断（#1903）。
 
 未知 profile、非法进度、超限速仍是输入错误。重叠在 `spawn_vehicle` 上仍是 `Overlap`，在替换上仍是可重试的 `Blocked`。没有出发声明时不做第 4 节的检查。开放入口错误见第 6 节，同样不是可重试结果。
 
