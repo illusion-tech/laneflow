@@ -1934,7 +1934,7 @@ mod tests {
                 enforced.summary.converted_groups,
                 enforced.summary.converted_maneuvers
             ),
-            (156, 516)
+            (157, 521)
         );
         let controls = [
             (RejectionCode::SourceYieldWithoutPlan, 1_754),
@@ -1950,7 +1950,7 @@ mod tests {
                     .chain([
                         (RejectionCode::LaneNotEmittable, 8),
                         (RejectionCode::InteractionNewOverlap, 7),
-                        (RejectionCode::ConnectionMissing, 4),
+                        (RejectionCode::ConnectionMissing, 3),
                         (RejectionCode::InteractionUnproven, 3),
                         (RejectionCode::ConnectionNearLane, 2),
                         (RejectionCode::RoadEditingSource, 2),
@@ -1965,23 +1965,23 @@ mod tests {
                 skipped.summary.converted_groups,
                 skipped.summary.converted_maneuvers
             ),
-            (1_653, 11_218)
+            (1_681, 11_452)
         );
         assert_eq!(
             rejected(&skipped),
             expected([
-                (RejectionCode::LaneNotEmittable, 113),
-                (RejectionCode::LaneChangeWindowChanged, 58),
-                (RejectionCode::ConnectionWeave, 49),
-                (RejectionCode::OccupancyAtSignal, 39),
-                (RejectionCode::ConnectionMissing, 26),
-                (RejectionCode::ConflictPassage, 7),
+                (RejectionCode::LaneNotEmittable, 119),
+                (RejectionCode::LaneChangeWindowChanged, 61),
+                (RejectionCode::OccupancyAtSignal, 45),
+                (RejectionCode::ConnectionMissing, 17),
+                (RejectionCode::ConnectionWeave, 17),
+                (RejectionCode::ConflictPassage, 8),
                 // 到达站位设为折点的条件不成立，切出的片段短于规范弦长下限。
                 (RejectionCode::CompilerRejected, 11),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteractionUnproven, 10),
                 (RejectionCode::InteractionPrecondition, 6),
-                (RejectionCode::ConnectionNearLane, 5),
+                (RejectionCode::ConnectionNearLane, 2),
                 (RejectionCode::GateStorage, 3),
                 (RejectionCode::RoadEditingSource, 2),
             ])
@@ -1990,12 +1990,12 @@ mod tests {
         // 整网逐条机动的核查。连接规划的数字只应随转换器的改进增加，来源控制检查的
         // 发现只应减少。
         let maneuvers = enforced.maneuvers.as_ref().expect("maneuver survey");
-        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 13_985));
+        assert_eq!((maneuvers.total, maneuvers.connected), (14_098, 14_047));
         assert_eq!(
             maneuvers.without_connection,
-            BTreeMap::from([("attachment", 6), ("candidates", 107)])
+            BTreeMap::from([("attachment", 6), ("candidates", 45)])
         );
-        // 半径小于目标的机动照常转换，逐条列出，最急的在前。其中 331 条是直行，目标按道路限速定。
+        // 半径小于目标的机动照常转换，逐条列出，最急的在前。其中 367 条是直行，目标按道路限速定。
         let tightest = &maneuvers.below_target_radius[0];
         let turns = (maneuvers.below_target_radius.iter())
             .filter(|row| row.target_radius_mm == 6_000)
@@ -2008,13 +2008,13 @@ mod tests {
                 tightest.min_radius_mm
             ),
             (
-                1_446,
-                1_115,
+                1_485,
+                1_118,
                 "sumo:-27536:-31496#7_0-to---31974_0::-27536_7_0",
                 1_406
             )
         );
-        // 取得连接的高速公路出入口渐变段中，三处的五条因车道不够长没有达到 80 m，最短的在前。
+        // 取得连接的高速公路出入口渐变段中，四处的七条因车道不够长没有达到 80 m，最短的在前。
         let short: Vec<_> = maneuvers
             .below_target_taper
             .iter()
@@ -2022,7 +2022,10 @@ mod tests {
             .collect();
         assert_eq!(
             (maneuvers.motorway_tapers, short.as_slice()),
-            (84, [42_758, 42_763, 53_360, 53_413, 74_383].as_slice())
+            (
+                85,
+                [42_758, 42_763, 53_360, 53_413, 55_542, 58_078, 74_383].as_slice()
+            )
         );
         // `-31622#4-AddedOnRampNode` 上两条并排的车道都达到 80 m。它们的限速是 130 km/h，目标半径约
         // 237 m，其中一条为此占用更长的车道。
@@ -2048,7 +2051,7 @@ mod tests {
         assert_eq!(maneuvers.source_control_findings.len(), findings.len());
         assert_eq!(
             (maneuvers.without_source_control_findings, maneuvers.clear),
-            (7_905, 7_852)
+            (7_905, 7_875)
         );
         assert_eq!(
             (
@@ -2056,7 +2059,7 @@ mod tests {
                 maneuvers.groups_without_source_control_findings,
                 maneuvers.clear_groups
             ),
-            (1_913, 183, 177)
+            (1_956, 183, 178)
         );
 
         // 逐组裁剪后的来源控制结论与不裁剪的逐条机动结论一致：没有任何发现的来源组，
@@ -2112,24 +2115,24 @@ mod tests {
                 report.summary.converted_groups,
                 report.summary.converted_maneuvers
             ),
-            (1_462, 10_076)
+            (1_489, 10_341)
         );
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 198),
-                (RejectionCode::LaneNotEmittable, 102),
+                (RejectionCode::ConflictPassage, 205),
+                (RejectionCode::LaneNotEmittable, 108),
                 (RejectionCode::SourceRequestAsymmetric, 52),
-                (RejectionCode::ConnectionWeave, 49),
-                (RejectionCode::LaneChangeWindowChanged, 44),
-                (RejectionCode::ConnectionMissing, 26),
+                (RejectionCode::LaneChangeWindowChanged, 47),
+                (RejectionCode::ConnectionMissing, 17),
+                (RejectionCode::ConnectionWeave, 17),
                 (RejectionCode::CompilerRejected, 11),
-                (RejectionCode::GateStorage, 9),
                 (RejectionCode::InteractionNewOverlap, 10),
-                (RejectionCode::InteriorGate, 9),
+                (RejectionCode::InteriorGate, 10),
+                (RejectionCode::GateStorage, 9),
                 (RejectionCode::InteractionUnproven, 9),
-                (RejectionCode::ConnectionNearLane, 5),
                 (RejectionCode::SourceContinuation, 3),
+                (RejectionCode::ConnectionNearLane, 2),
                 (RejectionCode::RoadEditingSource, 2),
                 // `-5428` 的让行关系成环。
                 (RejectionCode::SourceYieldWithoutPlan, 1),
@@ -2147,7 +2150,7 @@ mod tests {
                 GroupResult::Rejected { .. } => None,
             })
             .collect();
-        assert_eq!(setbacks.len(), 55);
+        assert_eq!(setbacks.len(), 59);
         assert!(setbacks.iter().all(|&&setback| setback <= MAX_SETBACK_MM));
         // 各有一条机动改在停止线等候的来源组。
         let waits: Vec<_> = report
@@ -2224,7 +2227,7 @@ mod tests {
                 report.kept_window_lanes,
                 report.without_connection["attachment"]
             ),
-            (14_098, 13_598, 1_680, 178, 6)
+            (14_098, 13_663, 1_704, 178, 6)
         );
     }
 
@@ -2657,7 +2660,7 @@ mod tests {
                 .flat_map(|handle| handle.join().unwrap())
                 .collect()
         });
-        assert_eq!(converted.len(), 127);
+        assert_eq!(converted.len(), 136);
         let levels = || converted.iter().map(|(_, levels)| levels);
         let permissive: Vec<_> = levels().flat_map(|row| &row.permissive).collect();
         assert_eq!(
@@ -2665,14 +2668,14 @@ mod tests {
                 permissive.len(),
                 permissive.iter().collect::<BTreeSet<_>>().len()
             ),
-            (216, 110)
+            (242, 118)
         );
         let phased: Vec<_> = levels().flat_map(|row| row.phased.values()).collect();
         assert_eq!(
             (phased.iter().map(|gates| gates.len()).sum(), phased.len()),
-            (244_usize, 116)
+            (277_usize, 125)
         );
-        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 1_917);
+        assert_eq!(levels().map(|row| row.ordered).sum::<usize>(), 2_142);
 
         // `-8584` 与 `-18262` 共用控制器 `joinedS_0`。它的请求 0、1、2 在相位 4 是 `g`，在相位 5
         // 是 `G`，相位 6 的黄灯沿用保护。

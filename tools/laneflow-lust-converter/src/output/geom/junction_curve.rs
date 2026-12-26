@@ -37,6 +37,9 @@ pub(crate) const STRAIGHT_DEGREES: f64 = 30.0;
 const LATERAL_ACCELERATION: f64 = 5.5;
 /// 来回拐的上限。
 pub(crate) const WEAVE_LIMIT_DEGREES: f64 = 10.0;
+/// 按 [`WEAVE_LIMIT_DEGREES`] 取不到连接的机动放宽到的上限，这时最小半径还须不小于
+/// [`TARGET_RADIUS_METERS`]。
+pub(crate) const RELAXED_WEAVE_LIMIT_DEGREES: f64 = 20.0;
 /// 高速公路出入口的渐变段连同路口内的部分至少应有的长度。
 pub(crate) const MOTORWAY_TAPER_METERS: f64 = 80.0;
 /// 弯道两端各三个控制点中，中间一个和内侧一个离接点的距离占切线长的比例。内侧一个随转角
@@ -290,6 +293,15 @@ impl ConnectionShape {
     /// 中的舍入影响。
     pub(crate) fn weave_millidegrees(&self) -> u32 {
         (self.weave_rad.to_degrees() * 1_000.0 - 1e-6).ceil() as u32
+    }
+
+    /// 来回拐是否在上限以内。`relaxed` 时上限放宽到 [`RELAXED_WEAVE_LIMIT_DEGREES`]，超过通常
+    /// 上限的还须达到 [`TARGET_RADIUS_METERS`]。
+    pub(crate) fn within_weave_limit(&self, relaxed: bool) -> bool {
+        self.weave_rad <= WEAVE_LIMIT_DEGREES.to_radians()
+            || relaxed
+                && self.weave_rad <= RELAXED_WEAVE_LIMIT_DEGREES.to_radians()
+                && self.min_radius_m >= TARGET_RADIUS_METERS
     }
 
     /// 限速 `limit` 的连接按本形状应取的限速：先取编译器发布的整毫米每秒值，转得最急处的侧向
@@ -1047,6 +1059,25 @@ mod tests {
             .collect();
         let ends = [[1.0, 0.0, 0.0], [libm::cos(turn), 0.0, libm::sin(turn)]];
         (points, ends.map(rotate))
+    }
+
+    #[test]
+    fn a_relaxed_weave_still_needs_the_turn_radius() {
+        let within = |degrees: f64, min_radius_m, relaxed| {
+            let weave_rad = degrees.to_radians();
+            let shape = ConnectionShape {
+                min_radius_m,
+                weave_rad,
+            };
+            shape.within_weave_limit(relaxed)
+        };
+        for relaxed in [false, true] {
+            assert!(within(10.0, 2.0, relaxed));
+            assert!(!within(20.1, 100.0, relaxed));
+        }
+        assert!(within(20.0, 6.0, true));
+        assert!(!within(20.0, 5.99, true));
+        assert!(!within(10.1, 100.0, false));
     }
 
     #[test]

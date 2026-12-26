@@ -271,6 +271,11 @@ impl<'a> LaneEnd<'a> {
         stations
     }
 
+    /// 逐个尝试的范围内占用最长的接点。可占用长度的末端不在各档位上时，比各档位都远。
+    pub(super) fn farthest_trial(&self) -> JunctionStation {
+        self.station_within(TRIAL_METERS[TRIAL_METERS.len() - 1])
+    }
+
     pub(super) fn anchor(&self, station: JunctionStation) -> Anchor {
         anchor(&self.points, station)
     }
