@@ -104,6 +104,8 @@ pub(crate) struct CandidateCounts {
 pub(crate) enum MissingConnection {
     /// 进出车道上的到达站位不给接点留位置。
     Attachment(String),
+    /// 候选都没有通过，按原因计数。只计按通常的来回拐上限规划整个路口时的候选，[`completion`] 单独
+    /// 补连接时的候选不计入。
     Candidates(CandidateCounts),
 }
 
@@ -2081,7 +2083,7 @@ mod tests {
     #[test]
     fn a_shift_too_short_for_the_weave_limit_is_relaxed() {
         // 进出车道都只有 6 m。横移 3 m 时来回拐做不到 10°，放宽后取得半径不小于 6 m 的连接；横移
-        // 5 m 时放宽后仍做不到，拒绝。
+        // 5 m 时放宽后仍没有补上，拒绝的原因取自按 10° 上限的规划。
         let network = offset_lanes(6.0, 3.0, "highway.secondary");
         let (_, outcome) = plan(&network);
         let (_, shape) = outcome.unwrap();
