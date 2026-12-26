@@ -181,7 +181,7 @@ const LOCKFILE_PINS: [LockfilePin; 6] = [
     LockfilePin {
         package: "rustix",
         version: PROBE_RUSTIX_VERSION,
-        checksum: "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa",
+        checksum: "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51",
         allow_other_versions: true,
     },
     LockfilePin {
@@ -194,7 +194,7 @@ const LOCKFILE_PINS: [LockfilePin; 6] = [
 
 /// os-probe 例外 crate 的依赖钉版（manifest 拼写与 resolved 记录共用）。
 const PROBE_WINDOWS_SYS_VERSION: &str = "0.61.2";
-const PROBE_RUSTIX_VERSION: &str = "1.1.6";
+const PROBE_RUSTIX_VERSION: &str = "1.1.7";
 const PROBE_STATS_ALLOC_VERSION: &str = "0.1.10";
 /// os-probe.md §2 登记的 windows-sys feature（按字典序）。
 const PROBE_WINDOWS_SYS_FEATURES: [&str; 4] = [
@@ -2156,8 +2156,12 @@ mod tests {
         // rustix 打开默认 feature。
         reject(
             manifest.replace(
-                "rustix = { version = \"=1.1.6\", default-features = false",
-                "rustix = { version = \"=1.1.6\", default-features = true",
+                &format!(
+                    "rustix = {{ version = \"={PROBE_RUSTIX_VERSION}\", default-features = false"
+                ),
+                &format!(
+                    "rustix = {{ version = \"={PROBE_RUSTIX_VERSION}\", default-features = true"
+                ),
             ),
             "rustix",
         );
