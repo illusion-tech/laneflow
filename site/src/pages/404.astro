@@ -2,13 +2,17 @@
 // GitHub Pages 全站只用这一个 404 页面，因此同时写两种语言。
 import Base from '../layouts/Base.astro';
 import Brand from '../layouts/Brand.astro';
+import ThemeButton from '../layouts/ThemeButton.astro';
 ---
 
 <Base lang="en" title="Page not found | LaneFlow" description="This page does not exist.">
-  <header class="top">
-    <div class="wrap"><Brand href="/" /></div>
-  </header>
-  <main class="missing wrap">
+  <div class="rail">
+    <header class="top">
+      <Brand href="/" />
+      <div class="side"><ThemeButton label="Switch between light and dark" /></div>
+    </header>
+  </div>
+  <main class="missing">
     <h1>Page not found</h1>
     <p>The link may be out of date, or the address may have a typo.</p>
     <p><a class="button" href="/">Back to the homepage</a></p>

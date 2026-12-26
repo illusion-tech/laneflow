@@ -1,5 +1,6 @@
 /** 首页的哈希核对：重新推进固定负载，与原生程序的结果比较（docs/design/website.md §5.4）。 */
 import native from '../../../target/site/demo/native-digests.json';
+import { onThemeChange } from '../scripts/theme';
 import { element, nextFrame, onChoice, onVisibility, press, prefersStill } from './page';
 import { Plot } from './plot';
 import { Simulation } from './simulation';
@@ -154,7 +155,7 @@ export class DigestCheck {
       this.#plot?.resize();
       this.#plot?.draw();
     }).observe(this.#canvas);
-    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.#plot?.draw());
+    onThemeChange(() => this.#plot?.draw());
   }
 }
 

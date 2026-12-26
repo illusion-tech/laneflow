@@ -1,8 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import starlight from '@astrojs/starlight';
 import { defineConfig, passthroughImageService } from 'astro/config';
+import { ownPreload } from './build/preload';
 import { provenance } from './build/provenance';
 import { pruneUnused } from './build/prune';
+import { trimThree } from './build/three';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
@@ -35,6 +37,7 @@ export default defineConfig({
     provenance(),
   ],
   vite: {
+    plugins: [ownPreload(), trimThree()],
     build: { assetsInlineLimit: 0 },
     // 演示模块与品牌标记在 site/ 之外。
     server: { fs: { allow: [repository] } },

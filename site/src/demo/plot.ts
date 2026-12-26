@@ -100,16 +100,16 @@ export class Plot {
     context.font = FONT;
     this.#drawAxes();
     context.lineJoin = 'round';
-    const line = this.#colour('--accent');
+    const line = this.#colour('--trace');
     for (const trace of this.#traces) this.#drawTrace(trace, line, 1.7);
     if (this.#hover) {
-      this.#drawTrace(this.#hover.trace, this.#colour('--background'), 6);
-      this.#drawTrace(this.#hover.trace, this.#colour('--link'), 3);
+      this.#drawTrace(this.#hover.trace, this.#colour('--panel'), 6);
+      this.#drawTrace(this.#hover.trace, this.#colour('--accent'), 3);
     }
     this.#stops.forEach(({ x, reds }, junction) => this.#drawReds(x, reds, junction));
     if (this.#hover) {
       const { time, x } = this.#hover.sample;
-      context.fillStyle = this.#colour('--link');
+      context.fillStyle = this.#colour('--accent');
       context.beginPath();
       context.arc(this.#left(time), this.#top(x), 5, 0, Math.PI * 2);
       context.fill();
@@ -206,7 +206,7 @@ export class Plot {
     const left = this.#left(labelled.from);
     context.textAlign = 'left';
     context.textBaseline = 'bottom';
-    context.fillStyle = this.#colour('--background');
+    context.fillStyle = this.#colour('--panel');
     context.fillRect(left + 2, y - 25, context.measureText(text).width + 8, 19);
     context.fillStyle = this.#colour('--ink');
     context.fillText(text, left + 6, y - 7);

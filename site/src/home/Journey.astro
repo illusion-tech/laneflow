@@ -1,0 +1,88 @@
+---
+// 首屏：滚动推动镜头，依次经过沙盘、街口与路网图。脚本不可用或演示失败时，三段文字顺序排列在
+// 静态画面之下。脚本要用到的元素见 street/stage.ts。
+import type { Language } from '../links';
+import type { HomeCopy } from './copy';
+import Lead from './Lead.astro';
+import Phrases from './Phrases.astro';
+
+interface Props {
+  language: Language;
+  text: HomeCopy['hero'];
+}
+
+const { language, text } = Astro.props;
+const spaced = language === 'en';
+const { model, street, plan, controls, readout } = text;
+---
+
+<section class="journey" data-demo="hero" data-state="still" aria-labelledby="title">
+  <div class="stage" data-part="stage">
+    <div class="picture"></div>
+    <canvas role="img" aria-label={text.scene}></canvas>
+    <div class="interface" data-part="interface">
+      <div class="copy model" data-part="model-copy">
+        <h1 id="title"><Phrases phrases={model.heading} spaced={spaced} /></h1>
+        <Lead language={language} text={model.text} />
+        <div class="actions">
+          <a data-glass="ink" href="#start">{model.start}</a>
+          <a data-glass="clear" href="#same">{model.verify}</a>
+        </div>
+      </div>
+      <div class="copy street" data-part="street-copy">
+        <h2><Phrases phrases={street.heading} spaced={spaced} /></h2>
+        <Lead language={language} text={street.text} />
+      </div>
+      <div class="copy plan" data-part="plan-copy">
+        <h2 data-part="plan-heading"><Phrases phrases={plan.heading} spaced={spaced} /></h2>
+        <Lead language={language} text={plan.text} part="plan-text" />
+        {/* 读数每帧都在变化，读屏软件不播报。 */}
+        <div class="readout" data-part="readout" data-glass="card" aria-hidden="true">
+          <p class="speed"><span data-part="readout-speed"></span><small>km/h</small></p>
+          <dl>
+            <dt>{readout.vehicle}</dt>
+            <dd data-part="readout-vehicle"></dd>
+            <dt>{readout.position}</dt>
+            <dd data-part="readout-position"></dd>
+            <dt>{readout.heading}</dt>
+            <dd data-part="readout-heading"></dd>
+          </dl>
+        </div>
+      </div>
+      <div class="tag" data-part="tag" aria-hidden="true">
+        <i data-print="stem"></i>
+        <div data-part="tag-card" data-glass="card"><b data-part="tag-speed"></b><span data-part="tag-heading"></span></div>
+      </div>
+      <p class="hint" data-part="hint" aria-hidden="true">{text.hint}</p>
+      <div class="dock" data-part="dock">
+        <div class="views" role="group" aria-label={controls.views} data-part="views" data-glass="bar">
+          {
+            controls.view.map((name, index) => (
+              <button type="button" aria-pressed={index === 0}>
+                {name}
+              </button>
+            ))
+          }
+        </div>
+        <div class="controls" role="group" aria-label={controls.label} data-glass="bar">
+          <button type="button" class="play" data-part="play">
+            <svg viewBox="0 0 14 14" aria-hidden="true">
+              <path class="pause" d="M2.5 1h3v12h-3zM8.5 1h3v12h-3z"></path>
+              <path class="resume" d="M3 1l9.5 6L3 13z"></path>
+            </svg>
+          </button>
+          <label>
+            <span>{controls.vehicles}</span>
+            <input type="range" min="50" max="200" step="10" value="100" data-part="vehicles" />
+            <output data-part="count">100</output>
+          </label>
+          <button type="button" class="rate" data-part="rate" aria-label={controls.fast} aria-pressed="false">4×</button>
+        </div>
+        <button type="button" class="next" data-part="next">{controls.next}</button>
+      </div>
+    </div>
+    {/* 只播报加载与失败。 */}
+    <p class="status" role="status" data-part="status">{text.still}</p>
+  </div>
+</section>
+<p class="scenery">{text.scenery}</p>
