@@ -15,6 +15,7 @@ mod schema_codegen;
 mod site;
 mod text_width;
 mod toolchain_pinning;
+mod vehicle_pack;
 mod web_demo;
 mod wire_audit;
 
@@ -76,11 +77,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("classify-digest-probe") => digest_probe::run(&args[1..]),
         Some("build-web-demo") => web_demo::build(&args[1..]),
         Some("check-web-demo") => web_demo::check(&args[1..]),
+        Some("pack-vehicles") => vehicle_pack::run(&args[1..]),
         Some("check-site") => site::check(&args[1..]),
         Some("release-site") => site::release(&args[1..]),
         Some(command) => Err(format!("未知 xtask 命令: {command}")),
         None => Err(
-            "缺少 xtask 命令。可用命令: ci-plan, codeql-receipt, run-workspace-tests, audit-workspace-test-reuse, prejudge-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, check-fuzz-lockfile, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe, build-web-demo, check-web-demo, check-site, release-site"
+            "缺少 xtask 命令。可用命令: ci-plan, codeql-receipt, run-workspace-tests, audit-workspace-test-reuse, prejudge-workspace-test-reuse, check-commit-messages, check-commit-message-file, check-docs, check-toolchain-pinning, check-fuzz-lockfile, generate-doc-indexes, generate-glossary, export-docs, format-derived, format-md-tables, check-road-editing-codegen, check-runtime-snapshot-codegen, check-wire-audit, check-runtime-architecture, build-measurement, check-binary-paths, classify-digest-probe, build-web-demo, check-web-demo, pack-vehicles, check-site, release-site"
                 .to_string(),
         ),
     }

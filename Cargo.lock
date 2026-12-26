@@ -6095,6 +6095,8 @@ dependencies = [
  "agent-run-registry",
  "flate2",
  "html5gum",
+ "libm",
+ "png",
  "proc-macro2",
  "pulldown-cmark",
  "serde",
