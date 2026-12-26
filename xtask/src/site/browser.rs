@@ -36,8 +36,16 @@ const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
 const PLAY: &str = "[data-part=\"play\"]";
-/// 首屏底部的控件。
-const DOCK: &str = "[data-part=\"dock\"]";
+/// 首屏底部的控件：三个视角、播放、车辆数与倍速。
+const CONTROLS: [&str; 6] = [
+    "[data-part=\"views\"] button:nth-child(1)",
+    "[data-part=\"views\"] button:nth-child(2)",
+    "[data-part=\"views\"] button:nth-child(3)",
+    PLAY,
+    "[data-part=\"vehicles\"]",
+    "[data-part=\"rate\"]",
+];
+const PAUSED: &str = "data-paused";
 /// 演示推进到的步数。旧首页写在控件旁的文字里。
 const TICK: &str = "data-tick";
 const PROGRESS: &str = "[data-part=\"progress\"]";
@@ -52,8 +60,8 @@ const WHOLE_PAGE: i32 = 20_000;
 const WINDOW: (u32, u32) = (1280, 1200);
 /// 核对时钟时用较小的窗口，在处理器上绘制得快一些，量出的可见时间更准。
 const CLOCK_WINDOW: (u32, u32) = (500, 600);
-/// 横放的手机与小屏手机。窗口的高度含浏览器自身的界面，页面可见的部分约少 200 像素。
-const SMALL_WINDOWS: [(u32, u32); 2] = [(844, 560), (500, 750)];
+/// 横放的手机、小屏手机，以及分屏后又窄又矮的窗口。这是页面可见部分的大小，不含浏览器自身的界面。
+const SMALL_VIEWPORTS: [(u32, u32); 4] = [(740, 390), (375, 553), (500, 450), (375, 400)];
 const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
@@ -182,28 +190,51 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
 /// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。
 fn check_controls(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     browser.open(&format!("http://127.0.0.1:{port}/"))?;
-    let (hero, dock) = (browser.find(HERO)?, browser.find(DOCK)?);
-    let page = browser.find("html")?;
+    let hero = browser.find(HERO)?;
     if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
         return Err("首页的演示没有开始播放".to_owned());
     }
-    for window in SMALL_WINDOWS {
-        browser.resize(window)?;
-        let rect = browser.command("GET", &format!("{dock}/rect"), &json!({}))?;
-        let visible = format!("{page}/property/clientHeight");
-        let visible = browser.command("GET", &visible, &json!({}))?;
-        let [top, height, visible] =
-            [&rect["y"], &rect["height"], &visible].map(|value| value.as_f64().unwrap_or(f64::NAN));
-        // 读不到数值时，比较的结果为假。
-        let is_inside = height > 0.0 && top >= 0.0 && top + height <= visible;
-        if !is_inside {
+    let controls = CONTROLS
+        .iter()
+        .map(|control| Ok((*control, browser.find(control)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let play = browser.find(PLAY)?;
+    for viewport in SMALL_VIEWPORTS {
+        browser.show_in(viewport)?;
+        for (name, control) in &controls {
+            let rect = browser.command("GET", &format!("{control}/rect"), &json!({}))?;
+            if !is_inside(&rect, viewport) {
+                return Err(format!(
+                    "页面可见部分为 {viewport:?} 时，控件 `{name}` 应在其中，实际位于 {rect}"
+                ));
+            }
+        }
+        // 控件被其他元素盖住时，点击命令报错。
+        let was_paused = browser.attribute(&play, PAUSED)?.is_some();
+        browser.click(&play).map_err(|error| {
+            format!("页面可见部分为 {viewport:?} 时，不能点击播放按钮: {error}")
+        })?;
+        if browser.attribute(&play, PAUSED)?.is_some() == was_paused {
             return Err(format!(
-                "窗口为 {window:?} 时，控件应在可见的 {visible} 像素以内，实际位于 {rect}"
+                "页面可见部分为 {viewport:?} 时，点击播放按钮没有作用"
             ));
         }
     }
-    println!("手机横放与小屏手机上，首屏的控件都在窗口内");
+    println!("手机横放、小屏手机与分屏的窗口中，首屏的控件都在窗口内，可以操作");
     Ok(())
+}
+
+/// 元素是否完整位于没有滚动的页面的可见部分中。
+fn is_inside(rect: &Value, (width, height): (u32, u32)) -> bool {
+    // 读不到数值时，比较的结果为假。
+    let [x, y, w, h] =
+        ["x", "y", "width", "height"].map(|side| rect[side].as_f64().unwrap_or(f64::NAN));
+    w > 0.0
+        && h > 0.0
+        && x >= 0.0
+        && y >= 0.0
+        && x + w <= f64::from(width)
+        && y + h <= f64::from(height)
 }
 
 /// 选过的主题在重新打开页面后仍然有效。
@@ -432,7 +463,7 @@ fn first_number(text: &str) -> Option<u64> {
         .ok()
 }
 
-/// 一个浏览器会话。只用选择器与标准的 WebDriver 命令，不向页面注入脚本。
+/// 一个浏览器会话。除指定页面可见部分的大小外，只用选择器与标准的 WebDriver 命令；不向页面注入脚本。
 struct Browser<'a> {
     driver: &'a Driver,
     session: String,
@@ -570,6 +601,19 @@ impl Browser<'_> {
     fn minimise(&self) -> Result<(), String> {
         self.command("POST", "/window/minimize", &json!({}))
             .map(|_| ())
+    }
+
+    /// 指定页面可见部分的大小。窗口有最小宽度，且含浏览器自身的界面，改变窗口做不到。
+    fn show_in(&self, (width, height): (u32, u32)) -> Result<(), String> {
+        let metrics = json!({
+            "width": width, "height": height, "deviceScaleFactor": 0.5, "mobile": false,
+        });
+        self.command(
+            "POST",
+            "/goog/cdp/execute",
+            &json!({ "cmd": "Emulation.setDeviceMetricsOverride", "params": metrics }),
+        )
+        .map(|_| ())
     }
 
     /// 改变窗口大小；最小化的窗口随之恢复。
@@ -742,6 +786,19 @@ mod tests {
         assert_eq!(first_number("Step 1,625, 100 cars on the road"), step);
         assert_eq!(first_number("第 1,625 步，路上 100 辆车"), step);
         assert_eq!(first_number(""), None);
+    }
+
+    #[test]
+    fn a_control_must_lie_completely_in_the_viewport() {
+        let rect = |x, y| json!({ "x": x, "y": y, "width": 100, "height": 48 });
+        assert!(is_inside(&rect(0, 352), (375, 400)));
+        assert!(!is_inside(&rect(0, 353), (375, 400)));
+        assert!(!is_inside(&rect(276, 0), (375, 400)));
+        assert!(!is_inside(&rect(-1, 0), (375, 400)));
+        // 没有显示的元素大小为零。
+        let hidden = json!({ "x": 0, "y": 0, "width": 0, "height": 0 });
+        assert!(!is_inside(&hidden, (375, 400)));
+        assert!(!is_inside(&Value::Null, (375, 400)));
     }
 
     #[test]
