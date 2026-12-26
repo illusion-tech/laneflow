@@ -23,8 +23,8 @@ const UNUSED_CHUNKS = [
 const chunk = (name: string): RegExp => new RegExp(`(?<=^var ${name} = ")(?:[^"\\\\]|\\\\.)+(?=";$)`, 'm');
 
 const UNUSED: Readonly<Record<string, readonly RegExp[]>> = {
-  // 射线到线段的距离，只在点选线条时使用。
-  [CORE]: [/^\tdistanceSqToSegment\([\s\S]*?^\t\}$/m],
+  // 射线到线段的距离只在点选线条时使用；三角形上离某点最近的位置没有使用。
+  [CORE]: [/^\tdistanceSqToSegment\([\s\S]*?^\t\}$/m, /^\tclosestPointToPoint\( p, target \) \{[\s\S]*?^\t\}$/m],
   // 面光源的计算与仍要使用的内容在同一个片段中，到下一段开头为止。
   [RENDERER]: [...UNUSED_CHUNKS.map(chunk), /vec2 LTC_Uv\(.*?(?=#if defined\( USE_SHEEN \)\\nfloat D_Charlie\()/],
 };

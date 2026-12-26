@@ -44,13 +44,34 @@ contents = """
 取自他处的代码逐项核对如下：
 
 - 已由 site/build/three.ts 在构建时删去，对应的功能都没有使用：面光源与 ACES 色调映射（selfshadow/ltc_code，
-  BSD-2-Clause 另加引用要求）、射线到线段的距离（GeometricTools，BSL-1.0）、抖动（Shadertoy，没有写明
-  许可证），以及散列透明度、凹凸与法线贴图、薄膜干涉、透射的着色器片段；
+  BSD-2-Clause 另加引用要求）、射线到线段的距离（GeometricTools，BSL-1.0）、三角形上的最近点（取自《Real-Time
+  Collision Detection》随书的代码，另有许可证）、抖动（Shadertoy，没有写明许可证），以及散列透明度、凹凸与
+  法线贴图、薄膜干涉、透射的着色器片段；
 - earcut（ISC）只被 ShapeGeometry 等几何体使用。网站不使用它们，打包时已去掉；
-- 保留的环境反射、材质参数与 BRDF 片段改写自 google/filament（Apache-2.0），四阶矩阵求逆改写自
-  toji/gl-matrix（MIT），都在允许范围内；
+- 保留的环境反射、材质参数与 BRDF 片段改写自 google/filament，四阶矩阵求逆改写自 toji/gl-matrix，登记在
+  下面，连同许可证原文写入第三方声明；
 - 其余注明出处的片段按公开的论文与讲义编写，由 three.js 的作者以 MIT 发布。
 """
+
+# 保留在制品中、取自他处的代码。three.js 只注明仓库与文件，没有写明取自哪个版本。
+[[embedded.fragments]]
+name = "google/filament"
+license = "Apache-2.0"
+# 取自标签 v1.70.0，与 main 相同。上游没有 NOTICE 文件。
+text = "xtask/data/licenses/filament-LICENSE.txt"
+sources = [
+    "https://github.com/google/filament/blob/main/shaders/src/surface_brdf.fs",
+    "https://github.com/google/filament/blob/main/shaders/src/surface_light_indirect.fs",
+    "https://github.com/google/filament/blob/main/shaders/src/surface_material.fs",
+    "https://google.github.io/filament/Filament.md.html",
+]
+
+[[embedded.fragments]]
+name = "toji/gl-matrix"
+license = "MIT"
+# 取自标签 v3.4.4，与 npm 包中的 LICENSE.md 相同。
+text = "xtask/data/licenses/gl-matrix-LICENSE.txt"
+sources = ["https://github.com/toji/gl-matrix"]
 
 # 随网站分发的字体子集。OFL-1.1 只允许用于字体，不加入 deny.toml。生成方法见 site/README.md。
 [[fonts]]

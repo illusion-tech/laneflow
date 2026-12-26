@@ -127,10 +127,11 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
     let packages = sources::check(&files, &provenance, &lockfile, &registry, &distributed)
         .or_else(|problems| report(problems).map(|()| BTreeSet::new()))?;
 
-    let mut components = packages
-        .iter()
-        .map(|package| notices::npm(&site, package))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut components = Vec::new();
+    for package in &packages {
+        components.push(notices::npm(&site, package)?);
+        components.extend(notices::fragments(&root, package, &registry, &distributed)?);
+    }
     components.extend(notices::crates(&root, &distributed)?);
     components.extend(notices::standard_library(&root, &registry)?);
     for font in &registry.fonts {

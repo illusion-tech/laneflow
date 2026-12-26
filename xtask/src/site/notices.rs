@@ -9,7 +9,7 @@ use std::process::Command;
 use html5gum::{Token, Tokenizer};
 
 use super::identity::sha256;
-use super::sources::{NpmPackage, Registry, check_embedded};
+use super::sources::{Fragment, NpmPackage, Registry, check_embedded};
 use super::{captured, license, unreadable};
 
 const DEMO_PACKAGE: &str = "laneflow-web-demo";
@@ -27,6 +27,8 @@ const ATTRIBUTIONS: [&str; 2] = ["COPYRIGHT", "NOTICE"];
 pub(super) struct Component {
     title: String,
     license: String,
+    /// 出处的网址。名称与版本已经说明来源的组件不另写。
+    sources: Vec<String>,
     /// 文件名与原文。
     texts: Vec<(String, String)>,
 }
@@ -36,6 +38,7 @@ impl Component {
         let component = Self {
             title: format!("{name} (font, subset)"),
             license: license.to_owned(),
+            sources: Vec::new(),
             texts: vec![("LICENSE".to_owned(), normalised(text))],
         };
         component.licensed()
@@ -61,9 +64,47 @@ pub(super) fn npm(site: &Path, package: &NpmPackage) -> Result<Component, String
     let component = Component {
         title,
         license: package.license.clone(),
+        sources: Vec::new(),
         texts: license_files(&site.join(&package.directory))?,
     };
     component.licensed()
+}
+
+/// 打包进脚本的 npm 包中，取自他处而保留下来的代码。包自己的许可证不能代替它们的许可证。
+pub(super) fn fragments(
+    root: &Path,
+    package: &NpmPackage,
+    registry: &Registry,
+    allowed: &BTreeSet<String>,
+) -> Result<Vec<Component>, String> {
+    registry
+        .embedded
+        .iter()
+        .filter(|record| record.component == package.name)
+        .flat_map(|record| &record.fragments)
+        .map(|fragment| {
+            let Fragment {
+                name,
+                license,
+                text,
+                sources,
+            } = fragment;
+            let title = format!("{name} (adapted in {} {})", package.name, package.version);
+            if !license::permitted(license, allowed)? {
+                return Err(format!("{title} 的许可证 {license} 不在允许范围内"));
+            }
+            if sources.is_empty() {
+                return Err(format!("{title} 没有写明出处"));
+            }
+            let component = Component {
+                title,
+                license: license.clone(),
+                sources: sources.clone(),
+                texts: vec![("LICENSE".to_owned(), read_text(&root.join(text))?)],
+            };
+            component.licensed()
+        })
+        .collect()
 }
 
 /// `.wasm` 所含的外部 crate：演示 crate 在 wasm32 上的普通依赖，不含只在编译时运行的过程宏。
@@ -103,6 +144,7 @@ pub(super) fn crates(root: &Path, allowed: &BTreeSet<String>) -> Result<Vec<Comp
         let mut component = Component {
             title,
             license: license.to_owned(),
+            sources: Vec::new(),
             texts: license_files(directory)?,
         };
         if !component.has_license() && license == "Apache-2.0" {
@@ -156,6 +198,7 @@ pub(super) fn standard_library(root: &Path, registry: &Registry) -> Result<Vec<C
     let mut components = vec![Component {
         title: format!("Rust standard library {version}"),
         license: "Apache-2.0 OR MIT, with the exceptions listed in its notice".to_owned(),
+        sources: Vec::new(),
         texts,
     }];
 
@@ -233,6 +276,7 @@ fn read_std_document(html: &[u8]) -> StdDocument {
                     (b"out-of-tree-dependencies", b"h3", _) => crates.push(Component {
                         title: line.trim_start_matches("📦 ").to_owned(),
                         license: String::new(),
+                        sources: Vec::new(),
                         texts: Vec::new(),
                     }),
                     (_, b"summary", _) => file = line,
@@ -316,13 +360,11 @@ pub(super) fn render(components: &[Component]) -> String {
             texts[index].1.push(format!("{}: {file}", component.title));
             numbers.push(format!("[{}]", index + 1));
         }
-        let _ = writeln!(
-            output,
-            "* {}\n  {}\n  {}",
-            component.title,
-            component.license,
-            numbers.join(" ")
-        );
+        let _ = writeln!(output, "* {}\n  {}", component.title, component.license);
+        for source in &component.sources {
+            let _ = writeln!(output, "  {source}");
+        }
+        let _ = writeln!(output, "  {}", numbers.join(" "));
     }
     for (index, (text, used_by)) in texts.iter().enumerate() {
         let rule = "=".repeat(78);
@@ -382,6 +424,53 @@ mod tests {
     }
 
     #[test]
+    fn kept_fragments_are_listed_with_their_own_license() {
+        let root =
+            std::env::temp_dir().join(format!("laneflow-site-fragments-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("应能创建目录");
+        let package = |name: &str| NpmPackage {
+            directory: format!("node_modules/{name}"),
+            name: name.to_owned(),
+            version: "1.0.0".to_owned(),
+            license: "MIT".to_owned(),
+        };
+        let registry = |license: &str, sources: &str| -> Registry {
+            toml::from_str(&format!(
+                "build_only_licenses = []\n[[embedded]]\ncomponent = \"a\"\nversion = \"1.0.0\"\n\
+                 digest = \"\"\ncontents = \"b\"\n[[embedded.fragments]]\nname = \"b\"\n\
+                 license = \"{license}\"\ntext = \"b.txt\"\nsources = [{sources}]\n"
+            ))
+            .expect("登记应能解析")
+        };
+        let source = "\"https://example.com/b\"";
+        let allowed = BTreeSet::from(["Apache-2.0".to_owned(), "MIT".to_owned()]);
+        let list =
+            |name: &str, registry: &Registry| fragments(&root, &package(name), registry, &allowed);
+        let complete = registry("Apache-2.0", source);
+        let title = "b (adapted in a 1.0.0)";
+
+        assert!(list("a", &complete).is_err(), "缺少许可证文件");
+        fs::write(root.join("b.txt"), "\n").expect("应能写入文件");
+        let empty = list("a", &complete).err();
+        assert_eq!(empty, Some(format!("{title} 没有附带许可证原文")));
+        fs::write(root.join("b.txt"), "Copyright B\n").expect("应能写入文件");
+        let listed = list("a", &complete);
+        let other = list("c", &complete);
+        let unsourced = list("a", &registry("MIT", "")).err();
+        let forbidden = list("a", &registry("GPL-3.0-only", source)).err();
+        let _ = fs::remove_dir_all(&root);
+        let output = render(&listed.expect("登记完整时应通过"));
+        let entry = format!("* {title}\n  Apache-2.0\n  https://example.com/b\n  [1]\n");
+        assert!(output.contains(&entry), "{output}");
+        assert!(output.contains(&format!("{title}: LICENSE\n")), "{output}");
+        assert!(output.contains("\n\nCopyright B\n"), "{output}");
+        assert!(other.expect("没有内嵌代码").is_empty());
+        assert_eq!(unsourced, Some(format!("{title} 没有写明出处")));
+        let forbidden = forbidden.unwrap_or_default();
+        assert!(forbidden.contains("GPL-3.0-only"), "{forbidden}");
+    }
+
+    #[test]
     fn std_crates_are_matched_by_name_and_version() {
         assert_eq!(
             linked_crate("libcfg_if-b873516b.rlib"),
@@ -429,6 +518,7 @@ mod tests {
         let component = |title: &str, text: &str| Component {
             title: title.to_owned(),
             license: "MIT".to_owned(),
+            sources: Vec::new(),
             texts: vec![("LICENSE".to_owned(), text.to_owned())],
         };
         let output = render(&[
