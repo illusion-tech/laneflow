@@ -215,6 +215,78 @@ fn boundary_exact_minus_one_and_plus_one_mm_for_next_gate_and_route_end() {
 }
 
 #[test]
+fn exact_clearance_preserves_each_gate_reservation_and_next_tick_after_restore() {
+    // 第一处净空恰好够整车通过。每一拍都从当前快照冷恢复，将下一拍与连续执行对照。
+    let revision = revision_with_clearance(13.0, true, (1, 8.5), false, false);
+    let mut world = install_fixture(Arc::clone(&revision), default_config()).expect("world");
+    let route = register_conflict_edges(&mut world, &["east-entry", "east-internal", "west-exit"]);
+    let vehicle = world
+        .spawn_vehicle(
+            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 0, 10_000, 0)
+                .with_open_entrance(),
+        )
+        .expect("exact clearance");
+    // 内部 claim_serial 不入档。分别核对各自世界内的持有者，再比较预约语义。
+    let reservation = |world: &TrafficWorld, handle| {
+        world.conflict_reservation(handle).map(|held| {
+            assert_eq!(held.owner(), handle);
+            assert_eq!(held.downstream_owner(), handle);
+            assert_eq!(held.route(), world.vehicle(handle).unwrap().route());
+            (
+                held.admission_gate_hop(),
+                held.maneuver_occurrence_index(),
+                held.passage_range().first_conflict_occurrence_index(),
+                held.passage_range().passage_count(),
+                held.downstream_claim_count(),
+                held.acquired_tick(),
+            )
+        })
+    };
+    let mut acquired = [false; 2];
+    for tick in 0..400 {
+        let mut restored = restore_lfrs(
+            &encode_lfrs(&world.capture_snapshot().unwrap()),
+            Arc::clone(&revision),
+            world.committed_source().clone(),
+            world.config(),
+            world.execution_config(),
+            SnapshotRestoreLimits::new(1_048_576, 1_024),
+        )
+        .expect("restore legal vehicle")
+        .into_world();
+        let restored_vehicle = restored.live_vehicles()[0];
+        assert_eq!(world_digest(&world), world_digest(&restored), "tick {tick}");
+        let held = reservation(&world, vehicle);
+        assert_eq!(
+            held,
+            reservation(&restored, restored_vehicle),
+            "tick {tick}"
+        );
+        if let Some((hop, ..)) = held {
+            acquired[hop as usize] = true;
+        }
+        if world.vehicle(vehicle).unwrap().status() == VehicleStatus::Completed {
+            assert_eq!(acquired, [true, true]);
+            assert!(held.is_none());
+            return;
+        }
+        world.step(TickInput::new(100)).expect("step");
+        restored.step(TickInput::new(100)).expect("restored step");
+        assert_eq!(
+            world.latest_conflict_decisions(),
+            restored.latest_conflict_decisions(),
+            "decisions after tick {tick}",
+        );
+        assert_eq!(
+            world_digest(&world),
+            world_digest(&restored),
+            "after tick {tick}"
+        );
+    }
+    panic!("vehicle did not complete both gates");
+}
+
+#[test]
 fn repeated_gate_on_loop_and_already_passed_gate() {
     // 环路重复经过同一道门：在两圈路线上，第 1 圈的 hop=0 已经由车尾清空，
     // 第 2 圈再次经过同一物理门（hop=3）时，距下一道门仅剩 4_499 mm（差 1 mm）必须拒绝。
@@ -710,7 +782,18 @@ fn revision_cutover_rejects_shortened_downstream_and_preserves_old_world() {
     };
     assert_eq!(
         cutover_err,
-        CutoverError::VehicleRevalidationFailed { vehicle: 0 }
+        CutoverError::ConflictDownstreamClearance {
+            vehicle: 0,
+            error: ConflictDownstreamClearanceError {
+                gate_hop: 0,
+                gate: world.route_gate(routes[0], 0).unwrap().gate(),
+                limit: DownstreamClearanceLimit::NextGate {
+                    hop: 1,
+                    gate: world.route_gate(routes[0], 1).unwrap().gate(),
+                },
+                deficit_mm: 1,
+            },
+        }
     );
     assert_eq!(world.world_generation(), before_generation);
     assert_eq!(world_digest(&world), before_digest);
@@ -875,9 +958,9 @@ fn permanent_downstream_error_precedes_retryable_overlap_on_replace_and_leave() 
 
 #[test]
 fn cutover_revalidates_later_unpassed_gate_even_while_holding_earlier_reservation() {
-    // 车辆正在 Clearing（已持有 hop=0 的冲突预约），但两圈环路后方还有未通过的 hop=3 冲突门。
-    // base 内部边 13 m、清空点 8.500 m（净空恰够 4.5 m），target 清空点移至 8.501 m（净空差 1 mm）。
-    let make_loop = |clearance_m: f64| {
+    // 保持已持有的 hop=0 及其清空点不变，只改 hop=1 后的出口长度。
+    // 第二道门的清空点为 4 m，基线出口恰能再容纳 4.5 m 的车身。
+    let make_module = |exit_length_mm| {
         conflict_road_editing_module_with_shape_and_speed(
             2,
             false,
@@ -885,73 +968,82 @@ fn cutover_revalidates_later_unpassed_gate_even_while_holding_earlier_reservatio
             false,
             13.0,
             ConflictPolicyFixture {
-                loop_east: true,
                 next_gate: true,
-                clearance: Some((1, clearance_m)),
+                clearance: Some((1, 6.0)),
+                entry_parking: true,
+                exit_length_mm: Some(exit_length_mm),
                 ..ConflictPolicyFixture::default()
             },
         )
     };
-    let (base, target, diff, binding) =
-        compile_conflict_cutover_pair(make_loop(8.500), make_loop(8.501));
+    let (base, shortened, short_diff, short_binding) =
+        compile_conflict_cutover_pair(make_module(8_500), make_module(8_499));
+    let (_, widened, wide_diff, wide_binding) =
+        compile_conflict_cutover_pair(make_module(8_500), make_module(8_501));
     let mut world = install_fixture(Arc::clone(&base), default_config()).expect("base world");
-    let two_laps = register_conflict_edges(
-        &mut world,
-        &[
-            "east-entry",
-            "east-internal",
-            "west-exit",
-            "east-entry",
-            "east-internal",
-            "west-exit",
-        ],
-    );
+    let route = register_conflict_edges(&mut world, &["east-entry", "east-internal", "west-exit"]);
     let vehicle = world
         .spawn_vehicle(
-            VehicleSpawnInput::new(
-                VehicleProfileOrdinal::from_raw(0),
-                two_laps,
-                0,
-                12_800,
-                4_000,
-            )
-            .with_open_entrance(),
+            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 0, 12_800, 4_000)
+                .with_open_entrance(),
         )
         .expect("spawn before first gate");
-    // 推进一拍让车辆越过 hop=0 并持有 hop=0 的冲突预约。
     world.step(TickInput::new(100)).expect("acquire hop 0");
-    assert!(
-        world.conflict_reservation(vehicle).is_some(),
-        "vehicle must hold hop=0 reservation before cutover"
-    );
+    let held = world
+        .conflict_reservation(vehicle)
+        .expect("first reservation");
+    assert_eq!(held.admission_gate_hop(), 0);
     let before_digest = world_digest(&world);
-    let descriptor = NetworkRevisionCutoverDescriptor::new(
-        LfcaOriginBinding::from_canonical_origin(*base.canonical_origin()),
-        LfcaOriginBinding::from_canonical_origin(*target.canonical_origin()),
-        Some(binding),
-        MigrationPolicyKind::CrossRevisionDirect,
-        world.world_binding(),
-    );
-    let cutover_err = match world.prepare_cross_revision_cutover(
-        Arc::clone(&target),
-        published_source(&target, "fixture://shortened-later-gate"),
-        &descriptor,
-        &diff,
+    let before_generation = world.world_generation();
+    let binding = world.world_binding();
+    let descriptor = |target: &SharedNetworkRevision, diff| {
+        NetworkRevisionCutoverDescriptor::new(
+            LfcaOriginBinding::from_canonical_origin(*base.canonical_origin()),
+            LfcaOriginBinding::from_canonical_origin(*target.canonical_origin()),
+            Some(diff),
+            MigrationPolicyKind::CrossRevisionDirect,
+            binding,
+        )
+    };
+    let error = match world.prepare_cross_revision_cutover(
+        Arc::clone(&shortened),
+        published_source(&shortened, "fixture://shortened-later-gate"),
+        &descriptor(&shortened, short_binding),
+        &short_diff,
         &CutoverPreflightLimits::new(1_048_576),
         &CutoverTransactionLimits::default(),
     ) {
-        Ok(_) => panic!(
-            "shortened later gate must reject cutover even while holding earlier reservation"
-        ),
+        Ok(_) => panic!("shortened exit must reject hop 1"),
         Err(error) => error,
     };
-    assert!(
-        matches!(
-            cutover_err,
-            CutoverError::VehicleRevalidationFailed { vehicle: 0 }
-                | CutoverError::ConflictRevalidationFailed
-        ),
-        "unexpected cutover error: {cutover_err:?}"
+    assert_eq!(
+        error,
+        CutoverError::ConflictDownstreamClearance {
+            vehicle: 0,
+            error: ConflictDownstreamClearanceError {
+                gate_hop: 1,
+                gate: world.route_gate(route, 1).expect("second gate").gate(),
+                limit: DownstreamClearanceLimit::RouteEnd,
+                deficit_mm: 1,
+            },
+        },
     );
+    assert_eq!(world.world_generation(), before_generation);
     assert_eq!(world_digest(&world), before_digest);
+    assert_eq!(world.conflict_reservation(vehicle), Some(held));
+
+    // 同一份预约可迁移到出口多 1 mm 的目标修订，排除预约重建先行失败。
+    let mut tx = world
+        .prepare_cross_revision_cutover(
+            Arc::clone(&widened),
+            published_source(&widened, "fixture://widened-later-gate"),
+            &descriptor(&widened, wide_binding),
+            &wide_diff,
+            &CutoverPreflightLimits::new(1_048_576),
+            &CutoverTransactionLimits::default(),
+        )
+        .expect("widened exit must allow hop 1");
+    assert!(tx.pump(&mut world).unwrap().caught_up);
+    let _ = tx.commit(&mut world).expect("commit widened exit");
+    assert_eq!(world.conflict_reservation(vehicle), Some(held));
 }

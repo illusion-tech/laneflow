@@ -9,6 +9,7 @@ use super::task_view::DownstreamEvalError;
 use super::{StagedPassages, covered, gate_boundary};
 use crate::kernel::conflict::{
     ClearingDuty, ConflictAcquireError, ConflictRead, ConflictReservation, downstream_claim_target,
+    leader_window_offset_mm,
 };
 use crate::kernel::diverging::Body;
 use crate::kernel::phase::StepReadView;
@@ -405,7 +406,7 @@ impl<'a> StepReadView<'a> {
         required_mm: i64,
         gap_mm: u32,
     ) -> Option<Ahead> {
-        let within_mm = required_mm - body.front_mm + i64::from(gap_mm) - 1;
+        let within_mm = required_mm - body.front_mm + leader_window_offset_mm(gap_mm);
         if within_mm < 0 {
             return Some(Ahead::Clear);
         }

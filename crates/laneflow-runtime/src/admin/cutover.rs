@@ -548,6 +548,15 @@ pub enum CutoverError {
         /// 违反不变量的车辆槽位序数。
         vehicle: u32,
     },
+    /// 目标修订上，活动车辆尚未通过的冲突门缺少整车清空所需的下游净空。
+    #[error("车辆迁移后下游净空不足（车辆序数 {vehicle}）：{error}")]
+    ConflictDownstreamClearance {
+        /// 受限车辆的槽位序数。
+        vehicle: u32,
+        /// 目标修订上的冲突门、最紧边界和缺少的毫米数。
+        #[source]
+        error: crate::ConflictDownstreamClearanceError,
+    },
     /// tagged parking binding、资源守恒或 semantic anchor 在 target 上无法闭合。
     #[error("停车 binding 在 target 修订无法闭合（车辆序数 {vehicle}）")]
     ParkingRevalidationFailed {
@@ -634,6 +643,19 @@ pub enum CutoverError {
         /// 事务所属的世界身份。
         expected_world: WorldId,
     },
+}
+
+impl CutoverError {
+    pub(super) fn from_conflict_check(vehicle: u32, error: ConflictCapabilityError) -> Self {
+        match error {
+            ConflictCapabilityError::DownstreamClearance(error) => {
+                Self::ConflictDownstreamClearance { vehicle, error }
+            }
+            ConflictCapabilityError::InvalidCursor | ConflictCapabilityError::AuthorityRequired => {
+                Self::VehicleRevalidationFailed { vehicle }
+            }
+        }
+    }
 }
 
 /// 切换事件（#302 切换合同 §6）：迁移函数生成、准备期不可见、只与新
@@ -926,7 +948,14 @@ impl TrafficWorld {
             let authorized_hop = self
                 .conflict_reservation(handle)
                 .map(|reservation| reservation.admission_gate_hop());
-            match check_conflict_capability_with_options(
+            let profile = target_revision
+                .traffic()
+                .relations()
+                .vehicle_profile(state.profile)
+                .ok_or(CutoverError::ProfileDerivationMismatch {
+                    vehicle: handle.index(),
+                })?;
+            check_conflict_capability_with_options(
                 &staged[staged_index].1,
                 target_lengths,
                 usize::try_from(state.route_edge_index).map_err(|_| {
@@ -936,23 +965,13 @@ impl TrafficWorld {
                 })?,
                 state.progress_mm,
                 state.carry_um,
-                state.length_mm,
+                profile,
                 ConflictCapabilityOptions {
                     authorized_hop,
                     defer_authority_required: false,
                 },
-            ) {
-                Ok(()) => {}
-                Err(
-                    ConflictCapabilityError::InvalidCursor
-                    | ConflictCapabilityError::AuthorityRequired
-                    | ConflictCapabilityError::DownstreamClearance(_),
-                ) => {
-                    return Err(CutoverError::VehicleRevalidationFailed {
-                        vehicle: handle.index(),
-                    });
-                }
-            }
+            )
+            .map_err(|error| CutoverError::from_conflict_check(handle.index(), error))?;
         }
         if !self.state.waiting_state_valid() || !self.state.waiting_snapshot_storage_valid() {
             return Err(CutoverError::WaitingRevalidationFailed);

@@ -14,6 +14,7 @@ use self::state::ConflictCellWorkspace;
 
 #[cfg(test)]
 pub(crate) use self::downstream::derive_downstream_claims_from_plan;
+pub(in crate::kernel) use self::downstream::leader_window_offset_mm;
 pub(crate) use self::downstream::{
     DownstreamClaimPlan, downstream_claim_plan, downstream_claim_target, visit_gap_span,
 };

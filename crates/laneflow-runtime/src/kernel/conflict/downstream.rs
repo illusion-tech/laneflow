@@ -6,6 +6,12 @@ use crate::kernel::vehicle_store::MotionPosition;
 use laneflow_static_contract::LaneEdgeOrdinal;
 use laneflow_static_network::{SharedTrafficNetwork, vehicle::HandoffBinding};
 
+/// 前车恰好留足最小间距时允许通行，闭区间查询只需查到该点前 1 mm。
+/// 最小间距为零时偏移为 -1，授权目标本身仍须落在有限距离内。
+pub(in crate::kernel) fn leader_window_offset_mm(min_gap_mm: u32) -> i64 {
+    i64::from(min_gap_mm) - 1
+}
+
 /// 下游物理 claim 的规范半开区间。
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct DownstreamInterval {
