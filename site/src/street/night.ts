@@ -24,6 +24,7 @@ import {
   type WebGLRenderer,
   WebGLRenderTarget,
 } from 'three';
+import { type Blocker, MAX_BLOCKERS } from './blockers';
 import { glsl } from './glsl';
 import { BUILDINGS, lampDefines, MAST_LAMPS, STREET_LAMPS } from './layout';
 import type { CityUniforms } from './materials';
@@ -47,12 +48,6 @@ const MAX_SIGNALS = 16;
 /** 店面的光照到墙外这么远，单位为米。 */
 const SHOP_REACH = 6.5;
 
-/** 车灯被前方的车挡住之前能照到的距离，以及挡住它的车偏右多少。 */
-export interface Blocked {
-  readonly gap: number;
-  readonly right: number;
-}
-
 export class NightLights {
   /** 正对镜头的车灯与路灯的光晕。 */
   readonly flares: readonly Mesh[];
@@ -69,7 +64,9 @@ export class NightLights {
   readonly #flares = new InstancedBufferGeometry();
   readonly #signals = instances();
   readonly #front: InstancedBufferAttribute;
-  readonly #reach: InstancedBufferAttribute;
+  readonly #body: InstancedBufferAttribute;
+  readonly #blockers: readonly InstancedBufferAttribute[];
+  readonly #blocking: InstancedBufferAttribute;
   readonly #faces: InstancedBufferAttribute;
   readonly #area: InstancedBufferAttribute;
   readonly #tone: InstancedBufferAttribute;
@@ -79,9 +76,15 @@ export class NightLights {
   constructor(uniforms: CityUniforms, maxCars: number) {
     this.#capacity = maxCars;
     this.#front = perInstance(maxCars, 4);
-    this.#reach = perInstance(maxCars, 4);
+    this.#body = perInstance(maxCars, 2);
+    this.#blockers = Array.from({ length: MAX_BLOCKERS }, () => perInstance(maxCars, 4));
+    this.#blocking = perInstance(maxCars, MAX_BLOCKERS);
     this.#faces = perInstance(maxCars, 4);
-    this.#cars.setAttribute('front', this.#front).setAttribute('reach', this.#reach);
+    this.#cars
+      .setAttribute('front', this.#front)
+      .setAttribute('body', this.#body)
+      .setAttribute('blocking', this.#blocking);
+    this.#blockers.forEach((attribute, index) => this.#cars.setAttribute(`blocker${index}`, attribute));
     this.#area = perInstance(MAX_SIGNALS, 4);
     this.#tone = perInstance(MAX_SIGNALS, 3);
     this.#signals.setAttribute('area', this.#area).setAttribute('tone', this.#tone);
@@ -104,11 +107,16 @@ export class NightLights {
     this.#count = 0;
   }
 
-  addCar(car: CarView, length: number, lamps: LampPlaces, { gap, right }: Blocked): void {
+  addCar(car: CarView, length: number, lamps: LampPlaces, blockers: readonly Blocker[]): void {
     if (this.#count >= this.#capacity) return;
     const index = this.#count;
     this.#front.setXYZW(index, car.x, car.z, car.dx, car.dz);
-    this.#reach.setXYZW(index, gap, right, length, car.brake);
+    this.#body.setXY(index, length, car.brake);
+    this.#blockers.forEach((attribute, order) => {
+      const blocker = blockers[order];
+      this.#blocking.setComponent(index, order, blocker?.share ?? 0);
+      if (blocker) attribute.setXYZW(index, blocker.ahead, blocker.right, blocker.towardsX, blocker.towardsY);
+    });
     this.#faces.setXYZW(index, lamps.front, lamps.height, lamps.side, lamps.tailHeight);
     this.#count += 1;
   }
@@ -123,9 +131,8 @@ export class NightLights {
     this.#cars.instanceCount = this.#count;
     this.#flares.instanceCount = this.#count;
     this.#signals.instanceCount = Math.min(signals.length, MAX_SIGNALS);
-    for (const attribute of [this.#front, this.#reach, this.#faces, this.#area, this.#tone]) {
-      attribute.needsUpdate = true;
-    }
+    const cars = [this.#front, this.#body, this.#faces, this.#blocking, ...this.#blockers];
+    for (const attribute of [...cars, this.#area, this.#tone]) attribute.needsUpdate = true;
   }
 
   draw(renderer: WebGLRenderer): void {
@@ -171,7 +178,7 @@ export class NightLights {
       .setAttribute('position', new Float32BufferAttribute(position, 3))
       .setAttribute('corner', new Float32BufferAttribute(corner, 2))
       .setAttribute('front', this.#front)
-      .setAttribute('reach', this.#reach)
+      .setAttribute('body', this.#body)
       .setAttribute('faces', this.#faces)
       .setIndex(index);
     this.#flares.instanceCount = 0;

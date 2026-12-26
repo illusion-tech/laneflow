@@ -49,16 +49,28 @@ if (cityNight > 0.5) {
   // 玻璃后面是一格格房间：把视线射进与窗同宽的盒子，看它落在顶灯、地面、后墙、柜子还是百叶窗上。
   if (abs(worldNormal.y) < 0.5) {
     Building b = building();
-    float side = abs(worldNormal.x) > abs(worldNormal.z) ? 1.0 : 0.0;
+    // 45° 的面归入其中一侧，不随误差摇摆。
+    float side = abs(worldNormal.x) > abs(worldNormal.z) * 1.01 ? 1.0 : 0.0;
     float face = side * 2.0 + (side < 0.5 ? step(0.0, worldNormal.z) : step(0.0, worldNormal.x));
     vec3 view = normalize(vPlace - cameraPosition);
     vec2 cell;
     vec2 place;
     float width = bay(b, vWall, side, cell, place);
-    vec3 far = vec3(width, 2.8, cell.y < 0.5 ? 7.0 : 4.6);
+    float depth = cell.y < 0.5 ? 7.0 : 4.6;
     vec3 ray = vec3(side < 0.5 ? view.x : view.z, view.y, abs(side < 0.5 ? view.z : view.x) + 1e-3);
-    ray += vec3(lessThan(abs(ray), vec3(1e-4))) * 1e-4;
     vec3 from = vec3(clamp(place.x, 0.0, width), clamp(place.y, 0.0, 2.8), 0.0);
+    vec2 turn;
+    bool isCorner = isCornerRoom(b, vWall.xz, turn);
+    if (isCorner) {
+      // 从转角的两面玻璃向里量，绕过圆角时连续。
+      face = cornerFace(turn);
+      cell.x = 0.0;
+      width = depth;
+      ray.xz = -view.xz * turn;
+      from.xz = max(b.halfSize - 0.9 - abs(vWall.xz - vCentre), 0.0);
+    }
+    vec3 far = vec3(width, 2.8, depth);
+    ray += vec3(lessThan(abs(ray), vec3(1e-4))) * 1e-4;
     vec3 reach = (mix(vec3(0.0), far, step(0.0, ray)) - from) / ray;
     float nearest = min(reach.x, min(reach.y, reach.z));
     vec3 hit = from + ray * nearest;
@@ -72,6 +84,8 @@ if (cityNight > 0.5) {
       glow = 0.62 + detail * 2.4 * across * along;
     } else if (nearest == reach.y) {
       glow = 0.16 + 0.10 * hit.z / far.z;
+    } else if (isCorner) {
+      glow = 0.62 - 0.24 * smoothstep(2.8, 0.4, hit.y);
     } else if (nearest == reach.z) {
       float unit = floor(hit.x / width * 3.0);
       float height = 1.0 + 1.1 * step(0.5, dice(vec2(unit, odd * 90.0)));
@@ -96,11 +110,17 @@ if (cityNight > 0.5) {
     float side = outside.x > outside.y ? 1.0 : 0.0;
     float face = side * 2.0 + (side < 0.5 ? step(vCentre.y, vWall.z) : step(vCentre.x, vWall.x));
     float roof = PLINTH + b.storeys * STOREY;
-    float recess = clamp(-max(outside.x, outside.y) / 0.9, 0.0, 1.0);
+    float radius = b.style == SLAB ? b.inset - 1.0 : 0.0;
+    float recess = clamp(-edgeOf(vWall.xz, vec4(vCentre, b.halfSize), radius) / 0.9, 0.0, 1.0);
     if (vWall.y < roof + 0.2) {
       vec2 cell;
       vec2 place;
       bay(b, vWall - vec3(0.0, worldNormal.y * 0.5, 0.0), side, cell, place);
+      vec2 turn;
+      if (isCornerRoom(b, vWall.xz, turn)) {
+        face = cornerFace(turn);
+        cell.x = 0.0;
+      }
       vec3 light = roomLight(b, face, cell.x, cell.y);
       float edge = max(abs(side < 0.5 ? worldNormal.x : worldNormal.z), abs(worldNormal.y));
       totalEmissiveRadiance += diffuseColor.rgb * light * (edge * (0.15 + 0.85 * recess) * 0.55 + 0.03) * cityLamps;

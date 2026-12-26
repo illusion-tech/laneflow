@@ -26,22 +26,20 @@ import {
   Vector3,
   type WebGLRenderer,
 } from 'three';
+import { blockersOf } from './blockers';
 import { buildings, CONTACT } from './buildings';
 import { Fleet, MAX_CARS } from './fleet';
 import { posts, SignalBulbs, Trees } from './furniture';
 import { drawn } from './geometry';
 import { DISTRICT, MODEL, MODEL_CORNER } from './layout';
 import { CityUniforms, GroundMaterial, plain, shadowOf, surface } from './materials';
-import { type Blocked, NightLights } from './night';
+import { NightLights } from './night';
 import { corners, kerbLines, markings, ModelSide, roadSurface } from './roads';
 import { beforeToneMapping, DAY, NIGHT, type Palette, SIGNALS } from './themes';
 import type { CarView, NearSignal } from './traffic';
 import { Trail } from './trail';
 import type { VehicleModels } from './vehicle-models';
 
-/** 模拟中每辆车同长；货车模型较长，缩小后绘制，前后车才不会相碰。 */
-const VAN = 4;
-const VAN_SCALE = 0.92;
 const MAX_NEAR_SIGNALS = 16;
 const UP = new Vector3(0, 1, 0);
 
@@ -116,7 +114,7 @@ export class City {
 
   constructor(vehicles: VehicleModels) {
     this.#vehicles = vehicles;
-    this.#lengths = vehicles.models.map(({ length }, model) => length * scaleOf(model));
+    this.#lengths = vehicles.models.map(({ length, scale }) => length * scale);
     const { cityModel, cityCarLight } = this.#uniforms;
     cityModel.value.set(
       (MODEL.west + MODEL.east) / 2,
@@ -302,7 +300,7 @@ export class City {
       position.set(car.x, 0, car.z);
       turn.setFromAxisAngle(UP, Math.atan2(-car.dz, car.dx));
       this.#carContact.setMatrixAt(index, place.compose(position, turn, scale.setScalar(1)));
-      place.compose(position, turn, scale.setScalar(scaleOf(car.model)));
+      place.compose(position, turn, scale.setScalar(this.#vehicles.models[car.model]?.scale ?? 1));
       const color = this.#carColors[Math.floor(car.tint * this.#carColors.length)] ?? this.#chosenColor;
       this.#fleet.add(car, place, car === chosen ? this.#chosenColor : color, isClose(car));
       if (isNight && Math.abs(car.x) < 140) this.#lightCar(car, all);
@@ -322,30 +320,14 @@ export class City {
   #lightCar(car: CarView, all: readonly CarView[]): void {
     const model = this.#vehicles.models[car.model];
     if (!model) return;
-    const size = scaleOf(car.model);
-    const { front, height, side, tailHeight } = model.lamps;
+    const { scale: size, lamps } = model;
+    const { front, height, side, tailHeight } = lamps;
     this.night.addCar(
       car,
       this.#lengths[car.model] ?? model.length,
       { front: front * size, height: height * size, side: side * size, tailHeight: tailHeight * size },
-      this.#blockedBy(car, all),
+      blockersOf(car, all, (other) => this.#lengths[other.model] ?? 0),
     );
-  }
-
-  /** 车灯前方最近的一辆车。 */
-  #blockedBy(car: CarView, all: readonly CarView[]): Blocked {
-    let nearest: Blocked = { gap: 99, right: 0 };
-    for (const other of all) {
-      if (other === car) continue;
-      const length = this.#lengths[other.model] ?? 0;
-      const x = other.x - other.dx * length - car.x;
-      const z = other.z - other.dz * length - car.z;
-      const gap = x * car.dx + z * car.dz;
-      if (gap < 0.1 || gap > nearest.gap || gap > 40) continue;
-      const right = z * car.dx - x * car.dz;
-      if (Math.abs(right) < 1.5 + gap * 0.08) nearest = { gap, right };
-    }
-    return nearest;
   }
 
   #showSignals(signals: readonly NearSignal[]): void {
@@ -405,10 +387,6 @@ export class City {
     this.scene.add(this.#sky, sun);
     this.scene.fog = this.#fog;
   }
-}
-
-function scaleOf(model: number): number {
-  return model === VAN ? VAN_SCALE : 1;
 }
 
 function onGround(width: number, depth: number): BufferGeometry {

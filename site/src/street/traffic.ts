@@ -1,5 +1,6 @@
 /** 画面上的车流：按固定步长推进模拟，并在最近两步之间插值，得到每一帧的车辆位姿与信号灯。 */
 import type { Car, Frame, Simulation, StopLine } from '../demo/simulation';
+import { type Axles, type Direction, follow, steerOf } from './axles';
 import { hash } from './hash';
 import { JUNCTION_X } from './layout';
 
@@ -10,11 +11,8 @@ const BRAKING = 0.7;
 const STANDING = 0.3;
 /** 每款车型的累计占比，顺序与模型文件相同：轿车、溜背轿车、旅行车、面包车、厢式货车。 */
 const MODEL_SHARES = [0.33, 0.58, 0.89, 0.95, 1] as const;
-/** 用来由转弯快慢推算前轮偏角的轴距，单位为米。 */
-const WHEELBASE = 2.95;
-const MAX_STEER = 0.6;
 
-/** 一辆车在画面中的样子。位置以路口为原点。 */
+/** 一辆车在画面中的样子。位置是前保险杠的中点，以路口为原点。 */
 export interface CarView {
   readonly id: number;
   /** 车型的序号。 */
@@ -23,8 +21,11 @@ export interface CarView {
   readonly tint: number;
   x: number;
   z: number;
+  /** 车身的朝向，由前保险杠走过的路径推算，见 axles.ts。 */
   dx: number;
   dz: number;
+  /** 模拟给出的朝向：前保险杠处车道的方向。 */
+  course: Direction;
   /** 米每秒。 */
   speed: number;
   /** 刹车灯的亮度，0 到 1。 */
@@ -43,17 +44,26 @@ export interface NearSignal {
 export class Traffic {
   readonly cars = new Map<number, CarView>();
   readonly #simulation: Simulation;
+  /** 每款车型的车轴位置。 */
+  readonly #axles: readonly Axles[];
   /** 首页展示的路口附近的停止线，以及它们在模拟中的序号。 */
   readonly #stops: readonly { readonly index: number; readonly stop: StopLine }[];
   #before: ReadonlyMap<number, Car>;
   #now: Frame;
   #pending = 0;
 
-  constructor(simulation: Simulation) {
+  /** `past` 是显示之前最近的几帧，由远到近，用来得到正在转弯的车此刻的朝向。 */
+  constructor(simulation: Simulation, past: readonly Frame[], axles: readonly Axles[]) {
     this.#simulation = simulation;
+    this.#axles = axles;
     this.#stops = simulation.scene.stopLines
       .map((stop, index) => ({ index, stop: { ...stop, x: stop.x - JUNCTION_X } }))
       .filter(({ stop }) => Math.abs(stop.x) < 40);
+    this.#before = new Map();
+    for (const frame of past) {
+      this.#now = frame;
+      this.#blend(0, 0);
+    }
     this.#now = simulation.frame();
     this.#before = byId(this.#now);
     this.#blend(0, 0);
@@ -97,39 +107,36 @@ export class Traffic {
       present.add(now.id);
       // 刚出现的车没有上一步的位姿，不插值。
       const before = this.#before.get(now.id) ?? now;
-      const view = this.#view(now.id);
       const mix = (from: number, to: number): number => from + (to - from) * share;
-      const [dx, dz] = [mix(before.dx, now.dx), mix(before.dz, now.dz)];
-      const length = Math.hypot(dx, dz) || 1;
-      view.x = mix(before.x, now.x) - JUNCTION_X;
-      view.z = mix(before.z, now.z);
-      view.dx = dx / length;
-      view.dz = dz / length;
-      view.speed = now.speed;
+      const [x, z] = [mix(before.x, now.x) - JUNCTION_X, mix(before.z, now.z)];
+      const course = unit(mix(before.dx, now.dx), mix(before.dz, now.dz));
+      const known = this.cars.get(now.id);
+      const view = known ?? create(now.id, x, z, course);
+      if (!known) this.cars.set(now.id, view);
 
+      const axles = this.#axles[view.model];
+      if (!axles) throw new Error(`没有第 ${view.model} 款车的车轴位置`);
+      Object.assign(view, follow(view, x - view.x, z - view.z, axles), { x, z, course, speed: now.speed });
       const braking = now.speed < STANDING || (before.speed - now.speed) / step > BRAKING;
       view.brake += (Number(braking) - view.brake) * Math.min(1, seconds * 14);
-      view.rolled += now.speed * seconds * rate;
-      if (now.speed > 0.4) {
-        const turning = (before.dx * now.dz - before.dz * now.dx) / step;
-        const steer = Math.atan((WHEELBASE * turning) / now.speed);
-        const wanted = Math.max(-MAX_STEER, Math.min(MAX_STEER, steer));
-        view.steer += (wanted - view.steer) * Math.min(1, seconds * 8);
-      }
+      // 车道是折线，它的方向逐段改变；方向盘转得平缓一些。
+      const steer = steerOf(view, course, axles);
+      view.steer += (steer - view.steer) * (seconds > 0 ? Math.min(1, seconds * rate * 8) : 1);
+      view.rolled += now.speed * (view.dx * course.dx + view.dz * course.dz) * seconds * rate;
     }
     for (const id of this.cars.keys()) if (!present.has(id)) this.cars.delete(id);
   }
+}
 
-  #view(id: number): CarView {
-    let view = this.cars.get(id);
-    if (!view) {
-      const share = hash(id, 3);
-      const model = MODEL_SHARES.findIndex((limit) => share < limit);
-      view = { id, model, tint: hash(id, 1), x: 0, z: 0, dx: 1, dz: 0, speed: 0, brake: 0, rolled: 0, steer: 0 };
-      this.cars.set(id, view);
-    }
-    return view;
-  }
+function create(id: number, x: number, z: number, course: Direction): CarView {
+  const share = hash(id, 3);
+  const model = MODEL_SHARES.findIndex((limit) => share < limit);
+  return { id, model, tint: hash(id, 1), x, z, ...course, course, speed: 0, brake: 0, rolled: 0, steer: 0 };
+}
+
+function unit(dx: number, dz: number): Direction {
+  const length = Math.hypot(dx, dz) || 1;
+  return { dx: dx / length, dz: dz / length };
 }
 
 function byId(frame: Frame): Map<number, Car> {

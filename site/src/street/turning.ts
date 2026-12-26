@@ -1,6 +1,6 @@
 /** 换主题的波浪：从按钮扩散开来，经过之处街景、玻璃与文字都被它的引力弯折。 */
 import { CanvasTexture, LinearFilter } from 'three';
-import { clamp, mix, smooth } from './camera';
+import { mix, smooth } from './camera';
 import { print, type PrintOptions } from './print';
 import type { Screen } from './screen';
 import type { Stage } from './stage';
@@ -89,11 +89,10 @@ export class ThemeTurn {
     const radius = mix(share, eased, 0.6) * (this.#farthest + this.#band * 1.2);
     wave.value.set(this.#x * ratio, (height - this.#y) * ratio, radius * ratio, this.#band * ratio);
     beat.value = share * 5;
-    // 引力开始时迅速聚起，波浪经过期间保持，过后回弹几次再消失。
-    const settling = clamp((share - 0.72) / 0.28);
+    // 引力开始时迅速聚起，之后随波浪远去一直减弱，中途不回弹。
     const strongest = Math.min(116, 0.075 * Math.hypot(width, height));
-    const swing = (1 - settling) ** 2 * Math.cos(settling * 4.4);
-    bend.uniforms.pull.value = strongest * smooth(0, 0.2, share) * swing * ratio;
+    const strength = smooth(0, 0.2, share) * (1 - smooth(0.45, 1, share));
+    bend.uniforms.pull.value = strongest * strength * ratio;
     bend.uniforms.reach.value = Math.max(120, height * 0.2) * ratio;
     this.#printLabel(label);
     return false;

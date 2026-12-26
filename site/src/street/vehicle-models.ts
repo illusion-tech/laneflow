@@ -9,6 +9,7 @@ import {
   Vector3,
 } from 'three';
 import packed from '../assets/vehicles.bin?url';
+import type { Axles } from './axles';
 
 interface PackedLevel {
   readonly vertices: number;
@@ -40,6 +41,8 @@ const TABLE_WIDTH = 256;
 const TABLE_HEIGHT = 128;
 /** 位置以 0.5 毫米为单位保存。 */
 const UNITS_PER_METRE = 2_000;
+/** 模拟中每辆车同长；货车模型较长，缩小后绘制，前后车才不会相碰。 */
+const SCALES: Readonly<Record<string, number>> = { 'porter-b6': 0.92 };
 
 /** 前灯的位置（以前保险杠为原点）与尾灯的高度，单位为米。 */
 export interface LampPlaces {
@@ -55,6 +58,10 @@ export interface VehicleModel {
   readonly length: number;
   /** 前左、前右、后左、后右。 */
   readonly hubs: readonly Vector3[];
+  /** 绘制时的缩放。 */
+  readonly scale: number;
+  /** 缩放之后的车轴位置。 */
+  readonly axles: Axles;
   /** 由精细到简略。 */
   readonly levels: readonly BufferGeometry[];
   readonly lamps: LampPlaces;
@@ -79,10 +86,14 @@ export async function loadVehicleModels(): Promise<VehicleModels> {
   return {
     models: header.vehicles.map(({ name, length, hubs, levels }, row) => {
       const geometries = levels.map((level) => readLevel(data, level, row, count));
+      const scale = SCALES[name] ?? 1;
+      const axle = (hub: number): number => -(hubs[hub]?.[0] ?? 0) * scale;
       return {
         name,
         length,
         hubs: hubs.map((hub) => new Vector3(...hub)),
+        scale,
+        axles: { front: axle(0), rear: axle(2) },
         levels: geometries,
         lamps: findLamps(geometries[0]),
       };
