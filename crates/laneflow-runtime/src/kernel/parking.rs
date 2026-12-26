@@ -1641,6 +1641,24 @@ impl crate::kernel::state::WorldState {
         let traversal = self
             .validate_waiting_bootstrap(route, occurrence, state.length_mm)
             .map_err(map_waiting_parking_error)?;
+        match self.check_active_conflict_downstream_clearance(
+            route,
+            occurrence,
+            exit_progress_mm,
+            0,
+            state.length_mm,
+        ) {
+            Ok(()) => {}
+            Err(ConflictCapabilityError::InvalidCursor) => {
+                return Err(ParkingError::InvariantViolation);
+            }
+            Err(ConflictCapabilityError::DownstreamClearance(error)) => {
+                return Err(ParkingError::ConflictDownstreamClearance(error));
+            }
+            Err(ConflictCapabilityError::AuthorityRequired) => {
+                unreachable!("downstream-only check does not return AuthorityRequired");
+            }
+        }
         let candidate = VehicleState {
             maneuver_traversal: traversal,
             waiting_membership: None,
@@ -1682,12 +1700,13 @@ impl crate::kernel::state::WorldState {
                     ParkingError::InvariantViolation
                 }
             })?;
-        match self.check_active_conflict_capability(
+        match self.check_active_conflict_authority_with_options(
             route,
             occurrence,
             exit_progress_mm,
             0,
             state.length_mm,
+            crate::kernel::tables::ConflictCapabilityOptions::default(),
         ) {
             Ok(()) => {}
             Err(ConflictCapabilityError::InvalidCursor) => {
