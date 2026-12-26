@@ -51,6 +51,8 @@ export class Trees {
 }
 
 const MAST_HEIGHT = 6.2;
+/** 信号灯杆立在路口对面：沿主路与支路行驶时到路口中心的距离，以及到路边的距离。 */
+const MAST = { main: 9.9, side: 13.4, inset: 2.2 } as const;
 
 /** 路口一个方向的一组红黄绿灯。 */
 interface SignalHead {
@@ -74,8 +76,8 @@ export function posts(): {
   const heads: SignalHead[] = [];
   for (const { dx, dz } of DIRECTIONS) {
     const lanes = dx ? [1.75, 5.25, 8.75] : [1.75, 5.25];
-    const along = dx ? 9.2 : 12.4;
-    const kerb = (dx ? MAIN_ROAD : SIDE_ROAD) + 1.1;
+    const along = dx ? MAST.main : MAST.side;
+    const kerb = (dx ? MAIN_ROAD : SIDE_ROAD) + MAST.inset;
     // forward 沿行驶方向，right 向右。
     const at = (forward: number, right: number): [number, number] => [
       dx * forward - dz * right,
@@ -111,7 +113,10 @@ export function posts(): {
   };
   for (const from of STREET_LAMPS) lamp(from, from.dz ? 1.7 : 2.1, from);
   for (const { x, z, east, south } of MAST_LAMPS) {
-    const [px, pz] = east * south > 0 ? [east * 9.2, south * 11.6] : [east * 8.1, south * 12.4];
+    const [px, pz] =
+      east * south > 0
+        ? [east * MAST.main, south * (MAIN_ROAD + MAST.inset)]
+        : [east * (SIDE_ROAD + MAST.inset), south * MAST.side];
     const reach = Math.hypot(px - x, pz - z);
     lamp({ x, z, dx: (px - x) / reach, dz: (pz - z) / reach }, reach, { x: 0, z: 0 });
   }

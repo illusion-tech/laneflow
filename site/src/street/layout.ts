@@ -11,8 +11,8 @@ export const MAIN_ROAD = 10.5;
 export const SIDE_ROAD = 7;
 export const LANE = 3.5;
 export const KERB = 0.16;
-/** 人行道转角的半径。 */
-export const KERB_RADIUS = 3.5;
+/** 人行道转角的半径。右转时后轮走在内侧，半径再小就会压上路缘。 */
+export const KERB_RADIUS = 6;
 
 /** 首屏的沙盘，与铺开后的整片街区。 */
 export const MODEL: Area = { west: -78, east: 78, north: -46, south: 38 };

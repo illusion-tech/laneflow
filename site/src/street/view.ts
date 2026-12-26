@@ -130,7 +130,7 @@ export class StreetView {
     this.#wear(this.#isNight);
     this.#scrolled = this.#readScroll();
     this.#sizes = new ResizeObserver(() => {
-      if (stage.stage.clientWidth !== this.#width || stage.stage.clientHeight !== this.#height) this.#resize();
+      if (stage.stage.clientWidth !== this.#width || stage.stage.clientHeight !== this.#height) this.#refit();
     });
     this.#connect();
   }
@@ -243,6 +243,12 @@ export class StreetView {
     this.#drawn = '';
   }
 
+  /** 改变画布的大小会清空它，因此立刻重画，不露出后面的静态画面。 */
+  #refit(): void {
+    this.#resize();
+    this.frame(0, 0);
+  }
+
   /** 按窗口大小与文字的位置安排三个机位。 */
   #layOut(): Poses {
     const { stage, dock, copies } = this.#stage;
@@ -351,7 +357,7 @@ export class StreetView {
     addEventListener('pointercancel', () => (this.#drag = undefined), { signal });
     this.#sizes.observe(stage);
     // 网页字体载入后，文字的高度可能改变。
-    void document.fonts.ready.then(() => signal.aborted || this.#resize());
+    void document.fonts.ready.then(() => signal.aborted || this.#refit());
   }
 
   /** 镜头随鼠标轻微转动；按住时左右拖动，转动的幅度更大。 */
@@ -499,7 +505,7 @@ export class StreetView {
     tag.card.style.left = `${left - x}px`;
     const speed = String(Math.round(car.speed * 3.6));
     // 正北为 0°，顺时针增加。
-    const heading = `${Math.round((Math.atan2(car.dx, -car.dz) * 180) / Math.PI + 360) % 360}°`;
+    const heading = `${Math.round((Math.atan2(car.course.dx, -car.course.dz) * 180) / Math.PI + 360) % 360}°`;
     write(tag.speed, `${speed} km/h`);
     write(tag.heading, `${this.#labels.heading} ${heading}`);
     write(readout.speed, speed);
@@ -606,7 +612,7 @@ export class StreetView {
       return;
     }
     this.#pace = 0;
-    this.#resize();
+    this.#refit();
   }
 }
 

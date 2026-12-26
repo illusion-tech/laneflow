@@ -117,7 +117,7 @@ const en: HomeCopy = {
     still: 'This is a still image. The live simulation needs JavaScript, WebAssembly and WebGL 2.',
     hint: 'Scroll to enter the junction',
     scenery:
-      'Vehicle motion and signals come from LaneFlow, running in your browser. The buildings, trees, lighting and vehicle models are drawn by this page and are not part of LaneFlow. The simulation treats every vehicle as 4.5 m long.',
+      'Vehicle motion and signals come from LaneFlow, running in your browser. The buildings, trees, lighting and vehicle models are drawn by this page and are not part of LaneFlow. The simulation treats every vehicle as 4.5 m long and gives the position of its front bumper. This page works out which way the body points in a turn.',
     controls: {
       label: 'Simulation controls',
       views: 'View',
@@ -234,7 +234,7 @@ const zh: HomeCopy = {
     still: '当前是静态画面。实时模拟需要 JavaScript、WebAssembly 与 WebGL 2。',
     hint: '向下滚动，进入路口',
     scenery:
-      '车辆的运动与信号灯由 LaneFlow 在你的浏览器中实时计算。楼房、树木、光照与车辆模型由本页面绘制，不属于 LaneFlow。模拟中每辆车统一按 4.5 米长计算。',
+      '车辆的运动与信号灯由 LaneFlow 在你的浏览器中实时计算。楼房、树木、光照与车辆模型由本页面绘制，不属于 LaneFlow。模拟中每辆车统一按 4.5 米长计算，给出前保险杠的位置；转弯时车身的朝向由本页面推算。',
     controls: {
       label: '模拟控制',
       views: '视角',

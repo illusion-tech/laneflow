@@ -5,18 +5,26 @@ import type { StreetView } from '../street/view';
 import { isDark, onThemeChange, setThemeTransition } from '../scripts/theme';
 import { FrameClock } from './clock';
 import { element, nextFrame, onVisibility, prefersStill } from './page';
-import { Simulation } from './simulation';
+import { type Frame, Simulation } from './simulation';
 import { strings } from './strings';
 
 /** 开始显示之前先推进这么多步，让画面里已经有车流。分批进行，不阻塞页面。 */
 const WARM_UP_TICKS = 1_600;
 const WARM_UP_BATCH = 100;
+/** 其中最后这么多步每隔几步记录一帧，正在转弯的车由此得到车身的朝向。 */
+const RECORDED_TICKS = 400;
+const RECORDED_STEP = 5;
 const SEED = 1;
 const FAST = 4;
 /** 每隔这么多步更新一次页面上记录的步数，供自动核对读取。 */
 const MARK_TICKS = 25;
 
 type State = 'live' | 'failed';
+
+interface Loaded {
+  readonly simulation: Simulation;
+  readonly past: readonly Frame[];
+}
 
 export class Hero {
   readonly #root: HTMLElement;
@@ -53,11 +61,11 @@ export class Hero {
       import('../street/traffic'),
       import('../street/vehicle-models'),
     ]);
-    const [models, traffic] = await Promise.all([
-      loadVehicleModels(),
-      this.#load().then((simulation) => simulation && new Traffic(simulation)),
-    ]);
-    if (!traffic) return;
+    const [models, loaded] = await Promise.all([loadVehicleModels(), this.#load()]);
+    if (!loaded) return;
+    const axles = models.models.map((model) => model.axles);
+    const toTraffic = ({ simulation, past }: Loaded): Traffic => new Traffic(simulation, past, axles);
+    const traffic = toTraffic(loaded);
     this.#traffic = traffic;
     this.#stage.canvas.addEventListener('webglcontextlost', () => this.fail(new Error('WebGL 上下文丢失')));
     this.#view = new StreetView(this.#stage, models, traffic, {
@@ -65,7 +73,7 @@ export class Hero {
       prefersStill,
       labels: { heading: strings.heading },
     });
-    this.#connect((simulation) => new Traffic(simulation));
+    this.#connect(toTraffic);
     this.#view.frame(0, 0);
     this.#mark();
     this.#show('live', '');
@@ -107,26 +115,33 @@ export class Hero {
   }
 
   /** 建立一场新的模拟。期间又开始了另一次装载时返回 `undefined`。 */
-  async #load(): Promise<Simulation | undefined> {
+  async #load(): Promise<Loaded | undefined> {
     this.#generation += 1;
     const generation = this.#generation;
     const simulation = await Simulation.create(Number(this.#stage.vehicles.value), SEED);
+    const past: Frame[] = [];
     try {
       for (let done = 0; done < WARM_UP_TICKS; done += WARM_UP_BATCH) {
         if (generation !== this.#generation) break;
-        simulation.advance(WARM_UP_BATCH);
+        if (done < WARM_UP_TICKS - RECORDED_TICKS) simulation.advance(WARM_UP_BATCH);
+        else {
+          for (let ticks = 0; ticks < WARM_UP_BATCH; ticks += RECORDED_STEP) {
+            simulation.advance(RECORDED_STEP);
+            past.push(simulation.frame());
+          }
+        }
         await nextFrame();
       }
     } catch (error) {
       simulation.dispose();
       throw error;
     }
-    if (generation === this.#generation) return simulation;
+    if (generation === this.#generation) return { simulation, past };
     simulation.dispose();
     return undefined;
   }
 
-  #connect(toTraffic: (simulation: Simulation) => Traffic): void {
+  #connect(toTraffic: (loaded: Loaded) => Traffic): void {
     const { vehicles, views, stage } = this.#stage;
     this.#setPlaying(this.#isPlaying);
     this.#play.addEventListener('click', () => this.#setPlaying(!this.#isPlaying));
@@ -141,7 +156,7 @@ export class Hero {
     vehicles.addEventListener('input', () => (this.#count.textContent = vehicles.value));
     vehicles.addEventListener('change', () => {
       this.#load().then(
-        (simulation) => simulation && this.#replace(toTraffic(simulation)),
+        (loaded) => loaded && this.#replace(toTraffic(loaded)),
         (error: unknown) => this.fail(error),
       );
     });

@@ -64,6 +64,7 @@ varying vec3 vWall;
 const float STOREY = 3.3;
 const float PLINTH = 0.26;
 const float GRID = 0.0;
+const float SLAB = 1.0;
 const float FIN = 2.0;
 
 // 楼体的参数，打包方式见 buildings.ts。
@@ -88,6 +89,18 @@ float dice(vec2 point) {
   vec3 q = fract(vec3(point.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);
+}
+
+// 圆角处的玻璃属于同一间转角房间：两面墙最边上的窗之外都是它。turn 是转角所在的方向。
+bool isCornerRoom(Building b, vec2 place, out vec2 turn) {
+  vec2 inside = place - vCentre;
+  turn = vec2(inside.x < 0.0 ? -1.0 : 1.0, inside.y < 0.0 ? -1.0 : 1.0);
+  return all(greaterThan(abs(inside), b.halfSize - b.inset));
+}
+
+// 转角房间的编号，接在四面墙之后。
+float cornerFace(vec2 turn) {
+  return 5.5 + turn.x + 0.5 * turn.y;
 }
 
 // 墙上一格房间的灯光，没有人的房间为黑。
