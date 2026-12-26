@@ -5,7 +5,7 @@ kind = "reference"
 status = "active"
 summary = "提供当前实现能力、条件与限制的阅读入口。"
 scope = "道路机动车特化的 TrafficWorld，以及按源码集成的宿主"
-revised_date = "2026-12-01"
+revised_date = "2026-12-26"
 applicability = "#applicability"
 +++
 
@@ -90,6 +90,8 @@ applicability = "#applicability"
 
 - **条件与边界**：恢复核对语义容量和完整性，容量不能缩小。登记窗口、已提交横移及组合预约随普通路口的逐车预约终点按快照 §2.1 保存与恢复。生产版本以
   `SNAPSHOT_FORMAT_VERSION`、`RUNTIME_STATE_VERSION` 和 `RUNTIME_STATE_DIGEST_VERSION` 为准，本页不另立版本表。
+- **已知缺口**：同路线的两车先后获准通过冲突区以后，另一辆车从没有声明的汇入点驶到它们前方时，保存可能失败，
+  返回 `ConflictInvariantViolation`，世界不受影响。修正设计已接受但未实现，见 [#1898][issue-1898]。
 - **依据**：[快照 §2][runtime-snapshot-versions]、
   [§5][runtime-snapshot-restore]、[§6][runtime-snapshot-replay]、
   [§9][runtime-snapshot-g2]。常量见
@@ -293,5 +295,6 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [issue-305-correction]: https://github.com/illusion-tech/laneflow/issues/305#issuecomment-6708446002
 [issue-306-review]: https://github.com/illusion-tech/laneflow/issues/306#issuecomment-6729858464
 [issue-1318]: https://github.com/illusion-tech/laneflow/issues/1318
+[issue-1898]: https://github.com/illusion-tech/laneflow/issues/1898
 [lane-change-related]: ../design/lane-change-minimal-contract.md
 [handoff-targets]: ../design/cross-section-stationing-and-lateral-geometry.md#handoff-targets

@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-revision-cutover"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-26"
 summary = "定义在线路网修订切换事务与失败原子性。"
 scope = "在线路网修订切换的设计原则、切换描述符、迁移策略、失败关闭语义与 G1 预算"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1898"]
 related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "design-parking-system", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-snapshot"]
 +++
 
@@ -205,6 +205,16 @@ StableId 序列、边长和终点坐标。随后依次验证目标单车净空�
 两侧派生物理并集、各车尚未兑现的腾让义务。仅凭相同物理并集不能替代精确出现
 的映射。路线重绑增量按路权实施合同 §6.2 在候选中原子迁移原预约，使用与源命令
 相同的逐车义务与锚点校验。
+
+腾让义务随预约保存以后（#1898，已接受，尚未实现，版本 9/7/10，见[快照 §2.2][runtime-snapshot]），冲突预约的
+新增或替换增量同时携带它的各项义务。候选原样采用，不按目标修订重算：
+
+- 兑现不写日志。候选应用同一拍的车辆位置以后，按同一规则结束已到达所需位置的义务；
+- 预约增量被替换或移除时，只处理以该预约为受益者的义务。负有义务的车辆自己的预约发生变化，不影响它对其他预约的
+  义务；只有车辆被移除时，两类义务才都结束；
+- 目标修订使某辆受保护的车辆叠放间距变大时，按联合设计 §6.11 核对。Prepare 和静默点使用同一规则。拒绝以后旧世界
+  不变，义务兑现、车辆驶离后可以再次尝试；
+- 静默点从源世界独立推导的期望状态包含各项义务，与候选的摘要对拍。
 普通路口冲突预约通过上述证明后可直移。任一步失败，旧世界、命令与事件游标原样保留，
 切换事件为零。
 
