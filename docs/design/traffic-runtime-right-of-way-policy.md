@@ -832,7 +832,8 @@ slot 寻址的 committed 批量视图，逐车迁移只读取对应的连续 cla
 reservation 重扫完整 ledger。视图还须在线性扫描中核验 owner、内部 serial、连续性与
 claim count，故来源读取为
 `O(vehicleCapacity + liveReservations + downstreamClaims)`，且不增加正常 tick 的常驻索引
-或维护成本。
+或维护成本。这一上界只指上述账本视图；逐项核对和迁移腾让义务另按实际项数 `D` 与所经路段计算，`D` 不受前三项的
+线性约束（#1898）。
 删掉仍影响 lag check 的基准会丢失 gap 语义。无 live 引用的 cell 只有在 NoHistory，
 或从 ActualClear/CutoverFloor 到静默点的 elapsed 已不小于源/目标所选策略所有 gap profile 的
 `minimumLagGapMs + clearanceBufferMs` 最大值时才可删除；空 profile 集的最大值为 0，
