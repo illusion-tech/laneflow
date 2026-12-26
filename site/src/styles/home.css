@@ -118,7 +118,7 @@
 
 /* 滚动的首屏 */
 :root[data-scripted]:not([data-street='failed']) {
-  --stage: max(100svh, 520px);
+  --stage: max(100svh, 300px);
   --journey: calc(var(--stage) * 5.6);
 
   /* 页首停留在画面上，到首屏结束时与画面一起离开。 */
@@ -142,9 +142,10 @@
     height: var(--journey);
   }
 
+  /* 窗口比首屏还矮时，滚动后停在首屏的下半部分，底部的控件仍可使用。 */
   .stage {
     position: sticky;
-    top: 0;
+    top: min(0px, 100svh - var(--stage));
     height: var(--stage);
     overflow: clip;
   }
@@ -879,8 +880,6 @@
   }
 
   :root[data-scripted]:not([data-street='failed']) {
-    --stage: max(100svh, 300px);
-
     .picture {
       --picture: min(64vw, 135svh);
 
@@ -940,6 +939,56 @@
   .views button {
     height: calc(100% - 10px);
     padding-inline: clamp(12px, 2.4vw, 22px);
+  }
+}
+
+/* 又窄又矮的窗口，例如分屏：控件排成一行。 */
+@media (max-height: 519.98px) and (max-width: 559.98px) {
+  .dock {
+    flex-direction: row;
+    gap: 8px;
+    bottom: 10px;
+    font-size: 13px;
+  }
+
+  .dock > [data-glass] {
+    height: 48px;
+  }
+
+  .views {
+    padding-inline: 5px;
+  }
+
+  .views button {
+    height: 38px;
+    padding-inline: clamp(8px, 2.7vw, 16px);
+  }
+
+  .controls {
+    gap: clamp(2px, 1.2vw, 10px);
+    padding-inline: 2px clamp(8px, 2.6vw, 16px);
+  }
+
+  .controls label {
+    gap: clamp(4px, 1.6vw, 12px);
+  }
+
+  .controls input {
+    width: clamp(52px, 17vw, 110px);
+  }
+}
+
+/* 更矮时不显示说明文字，为画面留出位置；读屏软件仍会读出。 */
+@media (max-height: 429.98px) and (max-width: 559.98px), (max-height: 479.98px) and (max-width: 419.98px) {
+  :root[data-scripted]:not([data-street='failed']) .copy .lead {
+    position: absolute;
+    opacity: 0;
+  }
+}
+
+@media (max-width: 359.98px) and (max-height: 519.98px) {
+  .controls output {
+    display: none;
   }
 }
 
