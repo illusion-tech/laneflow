@@ -183,6 +183,7 @@ export class StreetView {
       apply();
       // 文字的行数可能不同，沙盘随之移动。
       this.#poses = this.#compose();
+      this.#drawn = '';
     };
     if (this.#prefersStill.matches) {
       change();
