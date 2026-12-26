@@ -52,15 +52,18 @@ npm run preview
 
 ## 内容
 
-| 路径              | 内容                                                               |
-| ----------------- | ------------------------------------------------------------------ |
-| `src/home/`       | 首页模板与文案；两种语言写在同一个 `copy.ts` 中，须同时修改        |
-| `src/pages/`      | 网址入口；上手页的两种语言各写在自己的文件中，须同时修改           |
-| `src/layouts/`    | 各页共用的页首、页尾与命令块                                       |
-| `src/commands.ts` | 页面给出的命令                                                     |
-| `src/demo/`       | 演示：时钟、镜头、绘制、控件与哈希核对；交通状态全部来自演示 crate |
-| `src/assets/`     | 演示不可用时显示的静态图                                           |
-| `build/`          | 构建时记录每个输出文件的来源，并删除没有页面用到的文件             |
+| 路径              | 内容                                                            |
+| ----------------- | --------------------------------------------------------------- |
+| `src/home/`       | 首页模板与文案；两种语言写在同一个 `copy.ts` 中，须同时修改     |
+| `src/street/`     | 首页的街景：建筑、车辆、灯光、镜头、玻璃面板与主题切换的绘制    |
+| `src/pages/`      | 网址入口；上手页的两种语言各写在自己的文件中，须同时修改        |
+| `src/layouts/`    | 各页共用的页首、页尾与命令块                                    |
+| `src/commands.ts` | 页面给出的命令                                                  |
+| `src/demo/`       | 演示：装载、时钟、控件与哈希核对；交通状态全部来自演示 crate    |
+| `src/scripts/`    | 各页共用的脚本：明暗主题、复制按钮与预先下载                    |
+| `src/assets/`     | 静态画面、分享图与打包后的车辆模型                              |
+| `src/fonts/`      | 首页字体的子集与许可证原文                                      |
+| `build/`          | 构建插件：记录输出文件的来源、删除没有用到的文件、裁剪 three.js |
 
 - 页面用到的素材与脚本须经构建工具引用。放进 `public/` 的文件没有来源记录，核对会失败。
 - 网站链接到的仓库文件登记在 `src/documents.json` 中。移动这些文件时须同时更新，`check-docs` 会核对。
@@ -68,15 +71,62 @@ npm run preview
 - 从 npm 包引入会打包进页面的代码时，在 `xtask/data/site.toml` 中登记核对记录。
 - 品牌标记直接引用 `assets/brand/`，不复制。
 
-## 更新静态图
+## 着色器
 
-静态图是首页自己绘制的画面。修改场景的绘制后须重新截取，否则演示加载完成时画面会跳变。
+街景的光影着色器用 GLSL 写在 `src/street/shaders/` 中，只允许用于首页场景，见[对外网站设计][website]第 4 节。
+升级 three.js 时，`build/three.ts` 要删去的片段如果找不到，构建会失败，须重新核对其中取自他处的代码，再更新
+`xtask/data/site.toml` 中的记录。
+
+## 更新静态画面
+
+静态画面是首页自己绘制的一帧，在演示开始前和无法运行时显示。修改场景的绘制后须重新截取，否则演示开始时
+画面会跳变。
 
 1. 构建并预览网站，在 Chrome 开发者工具的 Rendering 面板中，把 `prefers-reduced-motion` 设为 `reduce`。
-   页面会停在与静态图相同的第 1600 步。
-2. 分别在浅色与深色下，对首屏的 `<canvas>` 节点截图。宽屏图的窗口为 1920×1030，设备像素比为 1；窄屏图的
-   窗口为 480×900，设备像素比为 2。
-3. 转为 WebP，替换 `src/assets/` 中的同名文件。每张不得超过 300 KB。
+   页面会停在与静态画面相同的第 1600 步。
+2. 按下表设定窗口、设备像素比与主题。
+3. 给 `.rail` 与 `.interface` 两个元素加上 `transform: translateX(-300vw)`，把文字与玻璃面板移出画面，再滚动一下
+   使画面重绘。
+4. 截取窗口画面，转为质量 88 的 WebP，替换 `src/assets/` 中的同名文件。
+
+| 文件                       | 窗口     | 设备像素比 | 主题 |
+| -------------------------- | -------- | ---------- | ---- |
+| `street-day.webp`          | 1440×900 | 1.5        | 浅色 |
+| `street-night.webp`        | 1440×900 | 1.5        | 深色 |
+| `street-day-narrow.webp`   | 390×844  | 2          | 浅色 |
+| `street-night-narrow.webp` | 390×844  | 2          | 深色 |
+| `social.webp`              | 1200×630 | 1          | 浅色 |
+
+`social.webp` 是链接分享时显示的图，截取前把视角切换到“街口”。
+
+## 更新字体
+
+首页的两款字体只保留用到的字。文案用了新的汉字时，`check-site` 会列出缺少的字，这时须重新生成中文子集：
+
+1. 从 `xtask/data/site.toml` 中写明的来源取得上游字体，核对它的 SHA-256。
+2. 把缺少的字加入该文件的 `characters`，用 fonttools（需要 `brotli`）生成子集：
+
+   ```powershell
+   fonttools varLib.instancer "NotoSansSC[wght].ttf" wght=400:700 -o sc.ttf
+   pyftsubset sc.ttf --text-file=characters.txt --flavor=woff2 --layout-features=kern,liga,locl --output-file=noto-sans-sc.woff2
+   ```
+
+3. 替换 `src/fonts/` 中的文件，并更新登记的摘要。
+
+Overpass 保留的范围固定，修改文案时不必重新生成。它的子集用下面的命令生成：
+
+```powershell
+pyftsubset "Overpass[wght].ttf" --unicodes=U+20-7E,U+A0-FF,U+2010-2027,U+2030-203A,U+2190-2193,U+2212 --flavor=woff2 --layout-features=kern,liga,locl,tnum --output-file=overpass.woff2
+```
+
+## 更新车辆模型
+
+五款车由维护者制作，仓库只保存打包后的 `src/assets/vehicles.bin`，不保存模型源文件。取得源文件后，
+在仓库根目录重新打包：
+
+```powershell
+cargo run --release --locked -p xtask -- pack-vehicles <车辆模型目录>
+```
 
 [website]: ../docs/design/website.md
 [dependency-security]: ../docs/governance/dependency-security.md
