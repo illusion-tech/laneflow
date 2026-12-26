@@ -1,19 +1,21 @@
 ---
 // 一段可以复制的命令。没有脚本时不显示按钮。
 import type { Language } from '../links';
+import Code from './Code.astro';
 
 interface Props {
   language: Language;
   /** 读屏软件读出的名称。 */
   label: string;
+  lang?: 'shellscript' | 'toml';
   text: string;
 }
 
-const { language, label, text } = Astro.props;
+const { language, label, lang = 'shellscript', text } = Astro.props;
 ---
 
 <div class="commands">
-  <pre class="code" tabindex="0" role="region" aria-label={label}><code>{text}</code></pre>
+  <Code lang={lang} aria-label={label} text={text} />
   <button type="button" class="button" data-part="copy" hidden>{language === 'en' ? 'Copy' : '复制'}</button>
 </div>
 <script>

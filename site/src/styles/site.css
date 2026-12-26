@@ -25,6 +25,10 @@
   --link: light-dark(#2160b5, #7db2f7);
   --stop: light-dark(#d43a2f, #ff6a5c);
   --shade: light-dark(#00000040, #000000a6);
+  /* 代码中的关键字、函数、字符串与常量；类型与 --trace 同色。 */
+  --keyword: light-dark(#8b3fc4, #c99cf5);
+  --function: light-dark(#1f5fc0, #7db2f7);
+  --literal: light-dark(#a8480c, #f0a470);
   /* 正文两侧的留白，宽屏时正文最宽 1280 像素。 */
   --side: max(24px, calc(50vw - 640px));
   --sans:
@@ -371,6 +375,26 @@ button {
 
 .code code {
   font: inherit;
+}
+
+.code .comment {
+  color: var(--soft);
+}
+
+.code .keyword {
+  color: var(--keyword);
+}
+
+.code .function {
+  color: var(--function);
+}
+
+.code .type {
+  color: var(--trace);
+}
+
+.code :is(.string, .constant) {
+  color: var(--literal);
 }
 
 /* 复制按钮与命令在同一块底色里。命令折行显示，窄屏时也能看到全部参数。 */

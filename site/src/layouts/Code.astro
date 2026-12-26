@@ -1,0 +1,15 @@
+---
+// 一段带语法高亮的代码。高亮在构建时完成，页面只含标记与类名，颜色见 styles/site.css。
+import { Code } from 'astro:components';
+import type { ComponentProps, HTMLAttributes } from 'astro/types';
+import { toClasses, tokens } from './highlight';
+
+interface Props extends Pick<HTMLAttributes<'pre'>, 'aria-label' | 'aria-labelledby'> {
+  lang: ComponentProps<typeof Code>['lang'];
+  text: string;
+}
+
+const { lang, text, ...name } = Astro.props;
+---
+
+<Code code={text} lang={lang} theme={tokens} transformers={[toClasses]} tabindex="0" role="region" {...name} />
