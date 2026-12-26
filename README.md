@@ -18,6 +18,8 @@
 
 LaneFlow 把受检静态路网转换为可共享修订，并在宿主控制下推进道路机动车交通。
 
+想先看效果，可以打开 [laneflow.dev][website]，首页有一个直接在浏览器中运行的路口。
+
 > [!IMPORTANT]
 > **LaneFlow 仍处于 1.0 前。** 当前工作区 crate 均为 `0.0.0` 且
 > `publish = false`，仅支持从源码集成；API 与格式可能直接调整。
@@ -135,6 +137,7 @@ flowchart TD
 LaneFlow 采用 [Apache License 2.0][license]。品牌名称与标记的使用边界见
 [品牌标记使用说明][brand-readme]。
 
+[website]: https://laneflow.dev/zh/
 [rustup]: https://rustup.rs/
 [laneflow-bevy-readme-examples]: crates/laneflow-bevy/README.md#示例与验证
 [source-integration]: docs/guides/source-integration.md
