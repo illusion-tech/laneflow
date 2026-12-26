@@ -19,8 +19,8 @@ related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-p
 快照绑定覆盖停车、路线冲突出现记录与等待区；精确状态和版本以正文合同为准。
 
 配置集标识和在用车型表由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时 LFRS、运行时状态和摘要三个
-版本联合提升，字段语义见[参与者配置集与设计车辆][participant-profile-set] §5.4。在此之前，本文其余各处
-的版本号仍指当前生产合同。
+版本联合提升。单次恢复和整段回放的条件分别见[参与者配置集与设计车辆][participant-profile-set] §5.4 和 §5.7。
+在此之前，本文其余各处的版本号仍指当前生产合同。
 
 关联文档：
 [`../adr/0020-compiler-owned-static-network-and-static-image.md`][adr-0020]（§12；static image / receipt 条款已被 ADR 0025 §8 取代，origin 以 LFCA 为准）、
