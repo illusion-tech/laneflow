@@ -8,7 +8,7 @@ summary = "定义在线路网修订切换事务与失败原子性。"
 scope = "在线路网修订切换的设计原则、切换描述符、迁移策略、失败关闭语义与 G1 预算"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "adr-0036", "design-parking-system", "design-participant-profile-set", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-snapshot"]
+related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-parking-system", "design-participant-profile-set", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-snapshot"]
 +++
 
 # 修订切换事务
@@ -20,6 +20,11 @@ related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "adr-0036", "design-p
 配置集。切换保留配置集，按目标修订重查全部类别引用和存量车辆，含停放和已完成但未移除的车辆。
 仍受尺寸约束的原机动路径须逐次对应，包括增量追赶期间发生停车路线重绑的情形，见
 [参与者配置集与设计车辆][participant-profile-set] §5.5。在此之前，本文仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §4.3、§5.3 和 §5.4 尚未实现。启用时，须在目标修订
+上重查跟车条件和配时。未清空预约的原窗口保持不变，有效期限只取更早者。这是 §3 额外
+允许的规范化。准备、增量追赶与静默提交均须处理这些记录，按最终源状态独立核对目标期限
+和摘要，计入日志及预留预算。失配时放弃候选，源世界不变。
 
 关联文档：
 [`../adr/0020-compiler-owned-static-network-and-static-image.md`][adr-0020]、
@@ -638,3 +643,4 @@ spawn/despawn 的增量追赶；任一失败保全旧 world/snapshot 且零发�
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

@@ -8,7 +8,7 @@ summary = "定义运行时快照、恢复、摘要与跨修订迁移。"
 scope = "版本化 Runtime Snapshot 的设计原则、绑定集、保存/恢复语义、回放、确定性状态摘要与跨修订迁移入口"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/283", "https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-parking-system", "design-participant-profile-set", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-revision-cutover"]
+related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-parking-system", "design-participant-profile-set", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-revision-cutover"]
 +++
 
 # 运行时快照
@@ -21,6 +21,11 @@ related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-p
 配置集标识和在用车型表由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时 LFRS、运行时状态和摘要三个
 版本联合提升。单次恢复和整段回放的条件分别见[参与者配置集与设计车辆][participant-profile-set] §5.4 和 §5.7。
 在此之前，本文其余各处的版本号仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §4.3、§5.3 和 §5.4 尚未实现。启用时，捕获和恢复要核对
+借道跟车的正净距与制动可行性。受配时约束的预约要保存原清空窗口及后来收紧期限的窗口。
+仅凭当前信号方案无法重建这些历史事实。它们进入预约的规范摘要，交付时同步提升 LFRS、
+运行时状态和摘要版本。验收用的外部证明不进入逐拍状态。
 
 关联文档：
 [`../adr/0020-compiler-owned-static-network-and-static-image.md`][adr-0020]（§12；static image / receipt 条款已被 ADR 0025 §8 取代，origin 以 LFCA 为准）、
@@ -687,3 +692,4 @@ Waiting traversal/membership/counter、Conflict eligibility/reservation/lag、di
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md
