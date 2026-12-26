@@ -34,6 +34,9 @@ export interface Stage {
   };
 }
 
+/** 数字一直在变化的两张标签：跟随车辆的与路网图上的读数。 */
+export const LIVE_LABELS = '[data-part="tag"], [data-part="readout"]';
+
 export function findStage(journey: HTMLElement): Stage {
   const part = (name: string): HTMLElement => element(journey, `[data-part="${name}"]`, HTMLElement);
   const buttons = (group: HTMLElement): HTMLButtonElement[] => [...group.querySelectorAll('button')];

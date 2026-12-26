@@ -18,9 +18,16 @@ const PAGES: [&str; 2] = ["/#same", "/zh/#same"];
 const GUIDES: [&str; 2] = ["/get-started/", "/zh/get-started/"];
 /// 不存在的地址。
 const MISSING: &str = "/missing/";
-/// 切换语言的链接，以及从 `PAGES` 的两个首页依次到达的地址。
+/// 切换语言的链接，以及每一页与它的译文。
 const LANGUAGE: &str = "header a[hreflang]";
-const TRANSLATED: [&str; 2] = ["/zh/", "/"];
+const TRANSLATIONS: [(&str, &str); 4] = [
+    ("/", "/zh/"),
+    ("/zh/", "/"),
+    ("/get-started/", "/zh/get-started/"),
+    ("/zh/get-started/", "/get-started/"),
+];
+/// 就地换语言后，与直接打开的译文比较文字的元素。不含演示的读数，它们不断变化。
+const TRANSLATED_TEXT: [&str; 4] = ["title", "header", "h1", "footer"];
 const NOT_FOUND: &str = "main.missing";
 const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
@@ -93,7 +100,8 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
                 .try_for_each(|page| check_guide(&browser, port, page))
         })
         .and_then(|()| check_theme(&browser, port))
-        .and_then(|()| check_navigation(&browser, port));
+        .and_then(|()| check_navigation(&browser, &gate, port))
+        .and_then(|()| check_live_language(&browser, &gate, port));
     // 关闭会话才会结束浏览器进程。
     let closed = browser.command("DELETE", "", &json!({}));
     result.and(closed.map(|_| ()))
@@ -109,7 +117,7 @@ fn check_page(
     // 演示下载完之前的位置。控件出现时推开下方内容，会让访客失去正在看的位置，也会把图表推出
     // 屏幕，使核对停下。
     let held = gate.lock().map_err(|error| error.to_string())?;
-    browser.command("POST", "/url", &json!({ "url": url }))?;
+    browser.open(&url)?;
     let hero = browser.find(HERO)?;
     let digest_check = browser.find(DIGEST_CHECK)?;
     let before = (browser.state(&hero)?, browser.top(&digest_check)?);
@@ -142,7 +150,7 @@ fn check_page(
 
 fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}{page}");
-    browser.command("POST", "/url", &json!({ "url": url }))?;
+    browser.open(&url)?;
     let copy = browser.find(COPY)?;
     let shown = browser.command("GET", &format!("{copy}/displayed"), &json!({}))?;
     let errors = browser.errors()?;
@@ -157,8 +165,8 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
 
 /// 选过的主题在重新打开页面后仍然有效。
 fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
-    let page = json!({ "url": format!("http://127.0.0.1:{port}{}", GUIDES[0]) });
-    browser.command("POST", "/url", &page)?;
+    let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
+    browser.open(&page)?;
     let Ok(button) = browser.find(THEME) else {
         println!("页面没有换主题的按钮，不核对主题");
         return Ok(());
@@ -167,7 +175,7 @@ fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     let before = chosen(browser)?;
     browser.press(&button)?;
     let after = chosen(browser)?;
-    browser.command("POST", "/url", &page)?;
+    browser.open(&page)?;
     let reopened = chosen(browser)?;
     if before.is_some() || after.is_none() || after != reopened {
         return Err(format!(
@@ -178,24 +186,24 @@ fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// 两个首页可以互相切换；不存在的地址显示 404 页面。
-fn check_navigation(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+/// 每页都可以打开另一种语言的页面；不存在的地址显示 404 页面。首页的演示还没有取到，不占用处理器。
+fn check_navigation(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<(), String> {
     let origin = format!("http://127.0.0.1:{port}");
-    for (page, translated) in PAGES.iter().zip(TRANSLATED) {
-        let url = format!("{origin}{page}");
-        browser.command("POST", "/url", &json!({ "url": url }))?;
-        let link = browser.find(LANGUAGE)?;
-        browser.click(&link)?;
-        let reached = browser.command("GET", "/url", &json!({}))?;
-        if reached != format!("{origin}{translated}") {
+    let held = gate.lock().map_err(|error| error.to_string())?;
+    for (page, translated) in TRANSLATIONS {
+        browser.open(&format!("{origin}{page}"))?;
+        browser.click(&browser.find(LANGUAGE)?)?;
+        let expected = format!("{origin}{translated}");
+        if !wait_until(|| Ok(browser.address()? == expected))? {
             return Err(format!(
-                "从 `{page}` 切换语言应到达 `{translated}`，实际为 {reached}"
+                "从 `{page}` 切换语言应到达 `{translated}`，实际为 {}",
+                browser.address()?
             ));
         }
     }
+    drop(held);
     let errors = browser.errors()?;
-    let url = format!("{origin}{MISSING}");
-    browser.command("POST", "/url", &json!({ "url": url }))?;
+    browser.open(&format!("{origin}{MISSING}"))?;
     browser.find(NOT_FOUND)?;
     // 浏览器把 404 应答本身也记为一条错误。
     let refused = browser.errors()?;
@@ -204,8 +212,67 @@ fn check_navigation(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             "语言切换或 404 页面有错误，或应答不是 404:\n{errors}\n{refused}"
         ));
     }
-    println!("两种语言的首页可以互相切换，不存在的地址显示 404 页面");
+    println!("每页都可以切换语言，不存在的地址显示 404 页面");
     Ok(())
+}
+
+/// 首页的演示正在播放时，就地换成另一种语言（docs/design/website.md §5.3）：不重新载入，模拟接着运行，
+/// 文字与地址和直接打开译文相同。
+fn check_live_language(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<(), String> {
+    let origin = format!("http://127.0.0.1:{port}");
+    let (page, translated) = TRANSLATIONS[0];
+    let address = format!("{origin}{translated}");
+    // 画面播放时，每个命令都要等一帧，因此在取到演示之前找出各元素。
+    let held = gate.lock().map_err(|error| error.to_string())?;
+    browser.open(&address)?;
+    let expected = browser.texts(&browser.find_translated()?)?;
+    browser.open(&format!("{origin}{page}"))?;
+    let (hero, link) = (browser.find(HERO)?, browser.find(LANGUAGE)?);
+    let elements = browser.find_translated()?;
+    drop(held);
+
+    if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
+        return Err(format!("`{page}` 的演示没有开始播放"));
+    }
+    let Some(before) = browser.attribute(&hero, TICK)? else {
+        println!("页面不就地换语言，不核对");
+        return Ok(());
+    };
+    browser.click(&link)?;
+    // 重新载入的页面中，原来的元素不再有效。
+    let shown = || {
+        browser
+            .texts(&elements)
+            .map_err(|error| format!("演示播放时换语言重新载入了页面: {error}"))
+    };
+    if !wait_until(|| Ok(shown()? == expected))? {
+        return Err(format!(
+            "就地换语言后，文字应为 {expected:?}，实际为 {:?}",
+            shown()?
+        ));
+    }
+    let (reached, state, after) = (browser.address()?, browser.state(&hero)?, browser.step()?);
+    let before = first_number(&before).unwrap_or(u64::MAX);
+    let errors = browser.errors()?;
+    if reached != address || state != "live" || after < before || !errors.is_empty() {
+        return Err(format!(
+            "就地换语言后，地址应为 {address}，实际为 {reached}；演示状态为 {state}，第 {before} 步变为第 {after} 步\n{errors}"
+        ));
+    }
+    println!("演示播放时就地换语言，模拟接着运行，由第 {before} 步到第 {after} 步");
+    Ok(())
+}
+
+/// 反复判断，直到成立或超过 `DEADLINE`。
+fn wait_until(mut is_met: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
+    let start = Instant::now();
+    while !is_met()? {
+        if start.elapsed() > DEADLINE {
+            return Ok(false);
+        }
+        thread::sleep(POLL);
+    }
+    Ok(true)
 }
 
 /// 演示只按访客看得见的时间推进（docs/design/website.md §5.3）。暂停时页面写出准确的步数，
@@ -321,6 +388,40 @@ impl Browser<'_> {
         Ok(value.as_str().map(str::to_owned))
     }
 
+    /// 元素显示出来的文字。
+    fn text(&self, element: &str) -> Result<String, String> {
+        let text = self.command("GET", &format!("{element}/text"), &json!({}))?;
+        Ok(text.as_str().unwrap_or_default().to_owned())
+    }
+
+    fn open(&self, url: &str) -> Result<(), String> {
+        self.command("POST", "/url", &json!({ "url": url }))
+            .map(|_| ())
+    }
+
+    fn address(&self) -> Result<String, String> {
+        let url = self.command("GET", "/url", &json!({}))?;
+        Ok(url.as_str().unwrap_or_default().to_owned())
+    }
+
+    fn find_translated(&self) -> Result<Vec<String>, String> {
+        TRANSLATED_TEXT.iter().map(|part| self.find(part)).collect()
+    }
+
+    /// 元素中的全部文字，不论是否显示。
+    fn texts(&self, elements: &[String]) -> Result<Vec<Value>, String> {
+        elements
+            .iter()
+            .map(|element| {
+                self.command(
+                    "GET",
+                    &format!("{element}/property/textContent"),
+                    &json!({}),
+                )
+            })
+            .collect()
+    }
+
     /// 元素上边缘在整个页面中的位置，与滚动无关。
     fn top(&self, element: &str) -> Result<Value, String> {
         let mut rect = self.command("GET", &format!("{element}/rect"), &json!({}))?;
@@ -379,11 +480,7 @@ impl Browser<'_> {
         let hero = self.find(HERO)?;
         let text = match self.attribute(&hero, TICK)? {
             Some(tick) => tick,
-            None => {
-                let progress = self.find(PROGRESS)?;
-                let text = self.command("GET", &format!("{progress}/text"), &json!({}))?;
-                text.as_str().unwrap_or_default().to_owned()
-            }
+            None => self.text(&self.find(PROGRESS)?)?,
         };
         first_number(&text).ok_or_else(|| format!("读不出演示的步数: {text}"))
     }

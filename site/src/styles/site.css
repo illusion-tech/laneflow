@@ -220,6 +220,11 @@ button {
   text-decoration: none;
 }
 
+/* 正在取另一种语言的页面。 */
+.language[aria-busy] {
+  opacity: 0.45;
+}
+
 .theme {
   display: grid;
   place-items: center;

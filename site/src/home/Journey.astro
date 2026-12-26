@@ -51,7 +51,7 @@ const { model, street, plan, controls, readout } = text;
       </div>
       <div class="tag" data-part="tag" aria-hidden="true">
         <i data-print="stem"></i>
-        <div data-part="tag-card" data-glass="card"><b data-part="tag-speed"></b><span data-part="tag-heading"></span></div>
+        <div data-part="tag-card" data-glass="card"><b data-part="tag-speed"></b><span>{readout.heading} <span data-part="tag-heading"></span></span></div>
       </div>
       <p class="hint" data-part="hint" aria-hidden="true">{text.hint}</p>
       <div class="dock" data-part="dock">

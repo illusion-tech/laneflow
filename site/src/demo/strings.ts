@@ -1,10 +1,11 @@
 /** 脚本运行中才会出现的文字；页面自带的文案在 src/home/copy.ts。 */
+import { isChinese } from '../scripts/language';
+
 interface DemoStrings {
   readonly loading: string;
   readonly failed: string;
   readonly pause: string;
   readonly play: string;
-  readonly heading: string;
   readonly running: string;
   readonly match: string;
   readonly mismatch: (seed: number) => string;
@@ -20,7 +21,6 @@ const en: DemoStrings = {
   failed: 'The live simulation is unavailable. This is a still image.',
   pause: 'Pause',
   play: 'Play',
-  heading: 'Heading',
   running: 'Running',
   match: '6,000 steps done. The hashes match.',
   mismatch: (seed) => `6,000 steps done. The hashes do not match for seed ${seed}.`,
@@ -36,7 +36,6 @@ const zh: DemoStrings = {
   failed: '实时模拟无法运行，当前是静态画面。',
   pause: '暂停',
   play: '播放',
-  heading: '朝向',
   running: '正在运行',
   match: '6000 步完成，哈希一致。',
   mismatch: (seed) => `6000 步完成，种子 ${seed} 的哈希不一致。`,
@@ -47,4 +46,5 @@ const zh: DemoStrings = {
   sample: (seconds, metres, speed) => `${seconds.toFixed(1)} 秒，${metres} 米，${speed} km/h`,
 };
 
-export const strings: DemoStrings = document.documentElement.lang.startsWith('zh') ? zh : en;
+/** 当前语言的文字。页面可以就地换语言，因此每次使用时再取。 */
+export const strings = (): DemoStrings => (isChinese() ? zh : en);

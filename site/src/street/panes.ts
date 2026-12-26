@@ -1,7 +1,7 @@
 /** 把页面上标有 `data-glass` 的元素逐帧交给玻璃着色器，并计算两片会移动的小透镜。 */
-import { Color } from 'three';
+import { Color, Vector4 } from 'three';
 import { clamp, mix } from './camera';
-import { MAX_PANES, type Screen } from './screen';
+import { type GlassLayout, MAX_PANES, type Screen } from './screen';
 import { Spring } from './spring';
 import type { Stage } from './stage';
 
@@ -44,6 +44,12 @@ export interface PaneState {
   readonly wasNight: boolean;
 }
 
+/** 换语言之前的玻璃。 */
+export interface FrozenGlass {
+  readonly layout: GlassLayout;
+  readonly tagIndex: number | undefined;
+}
+
 export class Panes {
   readonly #stage: Stage;
   readonly #screen: Screen;
@@ -51,6 +57,8 @@ export class Panes {
   readonly #marker = { x: new Spring(0, 210, 21), width: new Spring(0, 210, 23) };
   readonly #thumb = { x: new Spring(0, 700, 40), size: new Spring(1, 300, 17) };
   #isPlaced = false;
+  /** 标签的玻璃是第几块；没有显示时为 `undefined`。 */
+  #tagIndex: number | undefined;
 
   constructor(stage: Stage, screen: Screen) {
     this.#stage = stage;
@@ -88,6 +96,25 @@ export class Panes {
     this.#isPlaced = false;
   }
 
+  /** 记下此刻的排版。换语言后，波浪还没有经过的地方仍按它绘制。 */
+  freeze(): FrozenGlass {
+    const { layout } = this.#screen;
+    const copies = Object.entries(layout).map(([name, { value }]) => [name, { value: copyOf(value) }]);
+    return { layout: Object.fromEntries(copies) as GlassLayout, tagIndex: this.#tagIndex };
+  }
+
+  /** 标签仍随车移动。 */
+  moveTag({ layout, tagIndex }: FrozenGlass): void {
+    const { paneBox, paneLook } = this.#screen.layout;
+    if (tagIndex === undefined) return;
+    const now = this.#tagIndex;
+    if (now === undefined) layout.paneLook.value[tagIndex]?.setY(0);
+    else {
+      layout.paneBox.value[tagIndex]?.copy(paneBox.value[now] ?? new Vector4());
+      layout.paneLook.value[tagIndex]?.copy(paneLook.value[now] ?? new Vector4());
+    }
+  }
+
   /** 返回小透镜与按下的玻璃是否仍在移动。 */
   update(seconds: number, state: PaneState): boolean {
     const origin = this.#stage.stage.getBoundingClientRect();
@@ -102,32 +129,33 @@ export class Panes {
   }
 
   #updatePanes(seconds: number, state: PaneState, origin: DOMRect): void {
-    const { uniforms } = this.#screen.glass;
-    const { ratio } = this.#screen;
+    const { layout, ratio } = this.#screen;
     let count = 0;
+    this.#tagIndex = undefined;
     for (const { element, look, isInk, copy, isTag, press } of this.#panes) {
       const scale = press.step(seconds);
       const alpha = isTag ? state.tag : copy === undefined ? 1 : (state.copies[copy] ?? 0);
       if (alpha < 0.01 || !element.offsetWidth || count >= MAX_PANES) continue;
-      const box = uniforms.paneBox.value[count];
-      const appearance = uniforms.paneLook.value[count];
+      const box = layout.paneBox.value[count];
+      const appearance = layout.paneLook.value[count];
       if (!box || !appearance) continue;
+      if (isTag) this.#tagIndex = count;
       const { left, top, width, height } = element.getBoundingClientRect();
       const radius = Math.min(Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 99, height / 2);
       this.#screen.box(box, left - origin.left, top - origin.top, width, height, scale);
       const amount = (isNight: boolean): number => (isNight ? look.night : look.day);
       appearance.set(radius * ratio * scale, alpha, amount(state.wasNight), look.frost);
-      uniforms.paneNextAmount.value[count] = amount(state.isNight);
-      uniforms.paneTint.value[count]?.copy(tint(isInk, state.wasNight));
-      uniforms.paneNextTint.value[count]?.copy(tint(isInk, state.isNight));
+      layout.paneNextAmount.value[count] = amount(state.isNight);
+      layout.paneTint.value[count]?.copy(tint(isInk, state.wasNight));
+      layout.paneNextTint.value[count]?.copy(tint(isInk, state.isNight));
       count += 1;
     }
-    uniforms.paneCount.value = count;
+    layout.paneCount.value = count;
   }
 
   /** 标出当前视角的水滴，移动得越快拉得越长。 */
   #updateMarker(seconds: number, { view, isNight }: PaneState, origin: DOMRect): void {
-    const { lensBox, lensLook } = this.#screen.glass.uniforms;
+    const { lensBox, lensLook } = this.#screen.layout;
     const button = this.#stage.views[view];
     if (!button) return;
     const { left, top, width, height } = button.getBoundingClientRect();
@@ -149,7 +177,7 @@ export class Panes {
 
   /** 滑块平时是一粒不透明的按钮，按住后放大成透明的水滴。 */
   #updateThumb(seconds: number, { isNight }: PaneState, origin: DOMRect): void {
-    const { lensBox, lensLook, track, trackFill } = this.#screen.glass.uniforms;
+    const { lensBox, lensLook, track, trackFill } = this.#screen.layout;
     const { ratio, height: screenHeight } = this.#screen;
     const input = this.#stage.vehicles;
     const { left, top, width, height } = input.getBoundingClientRect();
@@ -179,6 +207,12 @@ export class Panes {
     );
     trackFill.value = centre * ratio;
   }
+}
+
+/** 复制着色器的一个参数：数、向量、颜色，或由它们组成的数组。 */
+function copyOf(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(copyOf);
+  return value instanceof Vector4 || value instanceof Color ? value.clone() : value;
 }
 
 function isLook(name: string): name is keyof typeof LOOKS {

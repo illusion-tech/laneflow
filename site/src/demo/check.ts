@@ -1,5 +1,6 @@
 /** 首页的哈希核对：重新推进固定负载，与原生程序的结果比较（docs/design/website.md §5.4）。 */
 import native from '../../../target/site/demo/native-digests.json';
+import { onLanguageChange } from '../scripts/language';
 import { onThemeChange } from '../scripts/theme';
 import { element, nextFrame, onChoice, onVisibility, press, prefersStill } from './page';
 import { Plot } from './plot';
@@ -14,6 +15,13 @@ const SHOWN_DIGITS = 16;
 
 type State = 'running' | 'match' | 'mismatch' | 'failed';
 
+const RESULTS: Readonly<Record<State, (seed: number) => string>> = {
+  running: () => strings().running,
+  match: () => strings().match,
+  mismatch: (seed) => strings().mismatch(seed),
+  failed: () => strings().checkFailed,
+};
+
 export class DigestCheck {
   readonly #root: HTMLElement;
   readonly #canvas: HTMLCanvasElement;
@@ -25,6 +33,7 @@ export class DigestCheck {
   readonly #again: HTMLButtonElement;
   #plot: Plot | undefined;
   #seed: number = native.runs[0]?.seed ?? 0;
+  #state: State | undefined;
   #visible = false;
   #resume: (() => void) | undefined;
   /** 每次重新运行加一，过时的运行据此停下。 */
@@ -69,7 +78,7 @@ export class DigestCheck {
     press(this.#seeds, seed);
     this.#showNative();
     this.#tooltip.hidden = true;
-    this.#show('running', strings.running);
+    this.#show('running');
     let simulation: Simulation | undefined;
     try {
       simulation = await Simulation.create(native.vehicles, seed);
@@ -90,11 +99,10 @@ export class DigestCheck {
       const digest = simulation.digest();
       this.#browser.textContent = shorten(digest);
       this.#browser.title = digest;
-      if (digest === this.#expected(seed)) this.#show('match', strings.match);
-      else this.#show('mismatch', strings.mismatch(seed));
+      this.#show(digest === this.#expected(seed) ? 'match' : 'mismatch');
     } catch (error) {
       console.error(error);
-      if (generation === this.#generation) this.#show('failed', strings.checkFailed);
+      if (generation === this.#generation) this.#show('failed');
     } finally {
       simulation?.dispose();
     }
@@ -131,9 +139,10 @@ export class DigestCheck {
     this.#native.title = digest;
   }
 
-  #show(state: State, text: string): void {
+  #show(state: State): void {
+    this.#state = state;
     this.#root.dataset['state'] = state;
-    this.#result.textContent = text;
+    this.#result.textContent = RESULTS[state](this.#seed);
   }
 
   #connectPlot(): void {
@@ -156,6 +165,11 @@ export class DigestCheck {
       this.#plot?.draw();
     }).observe(this.#canvas);
     onThemeChange(() => this.#plot?.draw());
+    onLanguageChange(() => {
+      this.#tooltip.hidden = true;
+      this.#plot?.clearHover();
+      if (this.#state) this.#show(this.#state);
+    });
   }
 }
 
