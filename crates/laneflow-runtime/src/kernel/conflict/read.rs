@@ -4,11 +4,11 @@ use super::model::{
     check_gap,
 };
 use super::state::{
-    CommittedConflictIndexEntry, ConflictAcquireError, ConflictCellWorkspace,
+    ClearingDuty, CommittedConflictIndexEntry, ConflictAcquireError, ConflictCellWorkspace,
     ConflictCommittedState, ConflictCrossingPreflight, ConflictDerivedIndexes, ConflictGrant,
     ConflictOwnerAuthority, ConflictPassageRange, ConflictPassageStage, ConflictPersistenceView,
     ConflictReservation, ConflictWorkspace, OwnedDownstreamClaim, PureWaitingGrantPreflight,
-    StagedConflictOwner, StagedGrant,
+    StagedConflictOwner, StagedGrant, duties_of,
 };
 #[cfg(test)]
 use super::*;
@@ -40,12 +40,8 @@ impl<'a> ConflictRead<'a> {
         mut visit: impl FnMut(VehicleHandle, DownstreamInterval, u32),
     ) {
         for claim in &self.committed.committed_downstream {
-            visit(claim.owner, claim.interval, claim.follower_min_gap_mm);
+            visit(claim.owner, claim.interval, claim.follower_gap_mm);
         }
-    }
-
-    pub(in crate::kernel) fn has_downstream_claims(self) -> bool {
-        !self.committed.committed_downstream.is_empty() || !self.staged_downstream().is_empty()
     }
 
     /// 已提交的下游声明是否挡住这段车身。索引未就绪时读取物理账本。
@@ -77,7 +73,7 @@ impl<'a> ConflictRead<'a> {
             #[cfg(test)]
             count_conflict_work(|work| work.downstream_interval_visits += 1);
             !exempt(claim.owner)
-                && intervals_conflict(interval, gap_mm, claim.interval, claim.follower_min_gap_mm)
+                && intervals_conflict(interval, gap_mm, claim.interval, claim.follower_gap_mm)
         })
     }
 
@@ -269,6 +265,7 @@ impl<'a> ConflictRead<'a> {
         }
         Some(ConflictPersistenceView {
             downstream: &self.committed.committed_downstream,
+            duties: &self.committed.duties,
             index,
         })
     }
@@ -325,6 +322,8 @@ impl<'a> ConflictRead<'a> {
             && self.committed.committed_cells.is_empty()
             && self.staged_downstream().is_empty()
             && self.committed.committed_downstream.is_empty()
+            && self.staged_duties().is_empty()
+            && self.committed.duties.is_empty()
             && self.staged_grants().is_empty()
             && self.owner_count() == 0
             && self.committed.cells.iter().all(|cell| {
@@ -391,6 +390,22 @@ impl<'a> ConflictRead<'a> {
 
     pub(crate) fn committed_reservations(self) -> &'a [ConflictReservation] {
         &self.committed.committed_owners
+    }
+
+    /// 已提交、尚未兑现的全部腾让义务；同一受益者连续、由近及远。
+    pub(crate) fn duties(self) -> &'a [ClearingDuty] {
+        &self.committed.duties
+    }
+
+    /// 以 `beneficiary` 的预约为受益者的各项，由近及远。
+    pub(crate) fn duties_to(self, beneficiary: VehicleHandle) -> &'a [ClearingDuty] {
+        duties_of(&self.committed.duties, beneficiary)
+    }
+
+    /// 本拍授予产生、还没有随过门提交的腾让义务。
+    pub(crate) fn staged_duties(self) -> &'a [ClearingDuty] {
+        self.workspace
+            .map_or(&[], |workspace| workspace.staged_duties.as_slice())
     }
 
     pub(crate) fn reservation_shares_cell(self, owner: VehicleHandle) -> bool {

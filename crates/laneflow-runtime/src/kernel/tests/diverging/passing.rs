@@ -379,7 +379,7 @@ fn a_leader_is_passed_only_after_its_rear_leaves_the_shared_edge() {
         let required = crate::DownstreamRoutePoint::new(1, THRU_CLEAR_MM + CAR_MM, 0).unwrap();
         let state = read.vehicle_state(subject).unwrap();
         assert_eq!(
-            read.branch_leaders_leave_room(&state, required, MIN_GAP_MM),
+            read.leaders_leave_room(&state, required, MIN_GAP_MM),
             Some(rear_mm >= 0),
             "{rear_mm}"
         );

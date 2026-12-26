@@ -8,11 +8,11 @@ use super::schedule::{
     PreparedConflictGrant, free_gate_decisions, passage_transitions, plan_resource_row,
     reservation_passage_total,
 };
-use super::{map_acquire_error, reserve};
+use super::{StackMember, map_acquire_error, reserve, stacking};
 use crate::kernel::conflict::{GrantResourceBundle, WaitingAdmissionEntitlement};
 use crate::{
-    ConflictPassageRange, ManeuverTraversalPhase, ManeuverTraversalState, StepError, VehicleState,
-    VehicleStatus,
+    ConflictPassageRange, ManeuverTraversalPhase, ManeuverTraversalState, StepError, VehicleHandle,
+    VehicleState, VehicleStatus,
 };
 use laneflow_static_network::BoundedDistance;
 
@@ -374,8 +374,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             } else {
                 None
             };
-            let shared_target = stacked.map(platoon::StackedStorage::target);
-            let claims = if shared_target.is_some() {
+            let end = stacked.map(|plan| plan.end()).or(candidate.end);
+            let claims = if stacked.is_some() {
                 scratch.claims.as_slice()
             } else {
                 &self.workspace.conflict_candidate_downstream
@@ -385,7 +385,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 Some(ConflictNoGrantReason::WaitingCycle)
             } else if truncation == Some(true) {
                 Some(ConflictNoGrantReason::PlatoonTruncated)
-            } else if shared_target.is_some() {
+            } else if stacked.is_some() {
                 self.platoon_admission_reason(candidate, cells)?
             } else if truncation == Some(false) {
                 Some(ConflictNoGrantReason::DownstreamStorageBoundary)
@@ -394,24 +394,48 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             } else {
                 candidate.preflight_no_grant
             };
-            let reason =
-                if reason.is_none() && self.handoffs_deny_candidate(candidate, stacked, claims)? {
-                    Some(ConflictNoGrantReason::DownstreamClaimConflict)
-                } else {
-                    reason
-                };
+            // 空间条件此前已经成立，再求一次时输入不变，所以一定有计划：没有跟入链时只读拍初已提交状态和静态
+            // 路网，不看本拍的授予。
+            let handoffs = !self.committed.handoffs.is_empty();
+            if stacked.is_none() {
+                scratch.members.clear();
+                if reason.is_none()
+                    && end.is_some_and(|end| end.stacked || handoffs)
+                    && self
+                        .candidate_storage(candidate, None, &mut scratch.members)?
+                        .is_none()
+                {
+                    return Err(StepError::ConflictInvariantViolation);
+                }
+            }
+            let reason = if reason.is_none()
+                && handoffs
+                && let Some(end) = end
+                && self.handoffs_deny_candidate(
+                    candidate.vehicle,
+                    end.gap_mm,
+                    claims,
+                    &scratch.members,
+                )? {
+                Some(ConflictNoGrantReason::DownstreamClaimConflict)
+            } else {
+                reason
+            };
             let outcome = if let Some(reason) = reason {
                 self.workspace.waiting_dependencies.rollback();
                 ConflictDecisionOutcome::NoGrant(reason)
             } else {
-                let reservation = match (
-                    candidate.passage_range,
-                    shared_target.or(candidate.downstream_target),
-                ) {
-                    (Some(range), Some(target)) => Some((range, target)),
+                let reservation = match (candidate.passage_range, end) {
+                    (Some(range), Some(end)) => Some((range, end.target)),
                     (None, None) => None,
                     _ => return Err(StepError::ConflictInvariantViolation),
                 };
+                scratch.duties.clear();
+                // 持有者自己不负义务，所以预留不少于实际写入的项数。
+                reserve(&mut scratch.duties, scratch.members.len())?;
+                scratch
+                    .duties
+                    .extend(stacking::duties_owed(&scratch.members));
                 let result = self
                     .committed
                     .prepare_conflict(&mut self.derived, &mut self.workspace.conflict)
@@ -419,13 +443,14 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         tick,
                         GrantResourceBundle {
                             owner: candidate.vehicle,
-                            follower_min_gap_mm: candidate.follower_min_gap_mm,
+                            follower_gap_mm: end.map_or(0, |end| end.gap_mm),
                             cells: &self.workspace.conflict_candidate_cells
                                 [candidate.cells_start..candidate.cells_end],
                             downstream: claims,
+                            duties: &scratch.duties,
                             waiting_entitlement: entitlement,
                         },
-                        if shared_target.is_some() {
+                        if stacked.is_some() {
                             &scratch.owners
                         } else {
                             &[]
@@ -482,34 +507,24 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         Ok(())
     }
 
-    /// 已获准的换道是否使候选不能获准。跟入时由链首的所需位置决定：其余各车所需位置之后的间距都在
-    /// 候选的声明以内。
+    /// 已获准的换道是否使候选不能获准：保护与声明重叠或间距不足，或者落在候选和叠放序列成员所需位置
+    /// 之后的间距以内（联合设计 §6.6）。
     fn handoffs_deny_candidate(
         &self,
-        candidate: super::ConflictCandidate,
-        stacked: Option<platoon::StackedStorage>,
+        candidate: VehicleHandle,
+        gap_mm: u32,
         claims: &[crate::DownstreamInterval],
+        members: &[StackMember],
     ) -> Result<bool, StepError> {
-        if self.committed.handoffs.is_empty() {
-            return Ok(false);
-        }
+        let invariant = StepError::ConflictInvariantViolation;
         let read = self.read_view();
-        let clearance = match (stacked, candidate.downstream_target) {
-            (Some(stacked), _) => (stacked.head, stacked.required),
-            (None, Some(target)) => (
-                read.vehicle_state(candidate.vehicle)
-                    .ok_or(StepError::ConflictInvariantViolation)?,
-                target,
-            ),
-            (None, None) => return Ok(false),
-        };
-        read.handoffs_deny_claims(
-            candidate.vehicle,
-            candidate.follower_min_gap_mm,
-            claims,
-            clearance,
-        )
-        .ok_or(StepError::ConflictInvariantViolation)
+        for &member in members {
+            if read.handoff_inside_gap(member).ok_or(invariant)? {
+                return Ok(true);
+            }
+        }
+        read.handoffs_deny_claims(candidate, gap_mm, claims)
+            .ok_or(invariant)
     }
 
     /// 资源仲裁完成后，以最终可达范围输出无资源 Gate 决定；同样覆盖本拍已有 reservation 的车辆。

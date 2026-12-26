@@ -33,7 +33,7 @@ pub(crate) use self::model::{
     interpret_gate_policy,
 };
 pub(crate) use self::state::{
-    CommittedConflictIndexEntry, ConflictAcquireError, ConflictClearOutcome,
+    ClearingDuty, CommittedConflictIndexEntry, ConflictAcquireError, ConflictClearOutcome,
     ConflictCommittedState, ConflictDerivedIndexes, ConflictGrant, ConflictInstallError,
     ConflictPassageStage, ConflictPersistenceView, ConflictWorkspace, GrantResourceBundle,
     RestoredConflictCell, RestoredConflictReservation, WaitingAdmissionEntitlement,

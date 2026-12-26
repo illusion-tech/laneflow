@@ -101,16 +101,18 @@ where
 
 impl CrossRevisionRebinding<'_> {
     /// 从机动入口到授权终点逐出现核对边身份与整条边长度，再核对最小跟车间隙和终点之后并入声明的
-    /// 间距段。重复边仍保留各自的位置。
+    /// 间距段。重复边仍保留各自的位置。`plan` 是目标修订中的声明计划，间距段按各修订自己的间距求。
     pub(crate) fn conflict_path_rebinds(
         &self,
         base: &SharedNetworkRevision,
-        target: &SharedNetworkRevision,
+        target_binding: &crate::kernel::state::WorldBindingState,
         target_route: &crate::kernel::tables::CompiledRoute,
         range: crate::ConflictPassageRange,
-        end: crate::DownstreamRoutePoint,
         profile: VehicleProfileOrdinal,
+        plan: crate::kernel::world::ReservationDownstreamClaimPlan,
     ) -> bool {
+        let target = &target_binding.revision;
+        let end = plan.target();
         let Some(maneuver) = target_route
             .maneuvers
             .get(range.maneuver_occurrence_index() as usize)
@@ -145,17 +147,31 @@ impl CrossRevisionRebinding<'_> {
             let profile = revision.traffic().relations().vehicle_profile(profile)?;
             Some(profile.min_gap_mm())
         };
-        let source_gap = target
+        let Some(source_profile) = target
             .identity()
             .stable_id(profile)
             .and_then(|stable| base.identity().ordinal(stable))
-            .and_then(|profile| gap(base, profile));
-        let Some(gap_mm) = gap(target, profile).filter(|gap| Some(*gap) == source_gap) else {
+        else {
+            return false;
+        };
+        let Some(min_gap_mm) = gap(base, source_profile) else {
+            return false;
+        };
+        if gap(target, profile) != Some(min_gap_mm) {
+            return false;
+        }
+        let source_gap_mm = if plan.stacked() {
+            crate::kernel::tick::stack_gap_mm(base, source_profile, target_binding.config)
+        } else {
+            Some(min_gap_mm)
+        };
+        let Some(source_gap_mm) = source_gap_mm else {
             return false;
         };
         let target_edge = |index: usize| target_route.edges.get(index).copied();
         let spans = |revision: &SharedNetworkRevision,
                      edge_at: &dyn Fn(usize) -> Option<LaneEdgeOrdinal>,
+                     gap_mm: u32,
                      visit: &mut dyn FnMut((usize, u32))| {
             crate::kernel::conflict::visit_gap_span(
                 revision.traffic(),
@@ -168,10 +184,12 @@ impl CrossRevisionRebinding<'_> {
         };
         let source_at = |index: usize| target_edge(index).and_then(source_edge);
         let (mut unmatched, mut same) = (0_usize, true);
-        spans(base, &source_at, &mut |_| unmatched += 1);
-        spans(target, &target_edge, &mut |span| {
+        spans(base, &source_at, source_gap_mm, &mut |_| unmatched += 1);
+        spans(target, &target_edge, plan.gap_mm(), &mut |span| {
             let mut found = false;
-            spans(base, &source_at, &mut |source| found |= source == span);
+            spans(base, &source_at, source_gap_mm, &mut |source| {
+                found |= source == span;
+            });
             same &= found;
             unmatched = unmatched.wrapping_sub(1);
         });

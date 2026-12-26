@@ -5,6 +5,7 @@ use laneflow_static_contract::{
 use crate::admin::migration_journal::{
     ParkingBindingDelta, VehicleDelta, WaitingMembershipReleaseDelta,
 };
+use crate::kernel::conflict::ConflictAcquireError;
 use crate::kernel::occupancy::{LeaderQueryHorizon, OccupancyIndex};
 use crate::kernel::placement::FreshAdmissionFailure;
 use crate::kernel::tables::{
@@ -1827,7 +1828,12 @@ impl crate::kernel::state::WorldState {
         }
         let conflict = self
             .rebound_conflict_reservation(state, new_route, input.new_current_route_occurrence())
-            .map_err(|_| ParkingError::ConflictTraversalActive)?;
+            .map_err(|error| match error {
+                ConflictAcquireError::Capacity | ConflictAcquireError::ScratchAllocFailed => {
+                    ParkingError::AllocationFailed
+                }
+                _ => ParkingError::ConflictTraversalActive,
+            })?;
         let (maneuver_traversal, waiting_membership) = if let Some(held) = conflict {
             if state.waiting_membership.is_some() {
                 return Err(ParkingError::ConflictTraversalActive);
@@ -1923,6 +1929,7 @@ impl crate::kernel::state::WorldState {
         if let Some(held) = conflict {
             self.install_rebound_conflict(held);
         }
+        self.rebase_clearing_duties(state, input.new_current_route_occurrence());
         self.committed
             .parking
             .replace_reservation(vehicle, reservation);
@@ -1989,7 +1996,6 @@ impl crate::kernel::state::WorldState {
         hop: u32,
         progress: u32,
     ) -> Result<(), ParkingError> {
-        use crate::kernel::conflict::ConflictAcquireError;
         match self.parking_preserves_conflict_storage(old, new, hop, progress) {
             Ok(true) => Ok(()),
             Ok(false) => Err(ParkingError::ConflictTraversalActive),

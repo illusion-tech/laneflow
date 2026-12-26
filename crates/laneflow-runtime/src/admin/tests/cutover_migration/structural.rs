@@ -39,7 +39,7 @@ fn each_structural_staging_reservation_fails_closed_and_can_retry() {
     // 前两次为 committed/next signal；随后覆盖 Waiting 裁决权、独立队列首尾
     // （含 R6-2 已占存储聚合）、成员行及 scratch；
     // Conflict eligibility、authority 与 fixed-step scratch 继续走同一受检分配轴。
-    for fail_after in 1..=26 {
+    for fail_after in 1..=27 {
         let result = with_staging_allocation_failure_after(fail_after, || {
             migrate_structural_clone(
                 &world.state,
@@ -55,7 +55,7 @@ fn each_structural_staging_reservation_fails_closed_and_can_retry() {
         );
         assert_eq!(world.capture_snapshot().expect("unchanged"), before);
     }
-    let candidate = with_staging_allocation_failure_after(27, || {
+    let candidate = with_staging_allocation_failure_after(28, || {
         migrate_structural_clone(
             &world.state,
             target,

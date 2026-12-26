@@ -206,6 +206,8 @@ pub(crate) struct WorldBindingState {
     pub(crate) world_generation: WorldGeneration,
     pub(crate) config: WorldConfig,
     pub(crate) policy_binding: crate::kernel::policy::WorldPolicyBinding,
+    /// 各车型的叠放间距（毫米），由车型和固定步长推导，不写入快照（联合设计 §6.11）。
+    pub(crate) stack_gaps_mm: Box<[u32]>,
 }
 
 /// 登记、资源裁决权、时钟游标及上次成功发布的批次。
@@ -346,6 +348,7 @@ impl ContenderRank {
         self.not_protected == 0
     }
 
+    #[cfg(feature = "placement-fixtures")]
     pub(crate) const fn update_sequence(self) -> u32 {
         self.update_sequence
     }
@@ -1086,8 +1089,11 @@ impl WorldBindingState {
             world_generation: _,
             config: _,
             policy_binding,
+            stack_gaps_mm,
         } = self;
-        source.retained_logical_bytes() + policy_binding.retained_logical_bytes()
+        source.retained_logical_bytes()
+            + policy_binding.retained_logical_bytes()
+            + slice_bytes(stack_gaps_mm)
     }
 }
 

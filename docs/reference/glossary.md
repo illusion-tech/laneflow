@@ -3177,7 +3177,7 @@ Active 工作集中的连续定位下标，必须映射到完整车辆句柄和�
 
 英文辅助名：clearance gap span。
 
-从授权终点起、沿车辆路线向前一个自身最小间距的路段；驶入另有来路的边时，在该边上的部分并入下游声明。
+从授权终点起、沿车辆路线向前一个自身最小间距的路段，按叠放取得的预约改为一个叠放间距；驶入另有来路的边时，在该边上的部分并入下游声明。
 
 依据：[WaitingZone、ConflictZone 与通行权分层][source-design-waiting-zone-conflict-right-of-way-436]。
 

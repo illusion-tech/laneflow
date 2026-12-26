@@ -1838,7 +1838,36 @@ pub(crate) fn occupancy_front_gap(
     leader_progress: u32,
     leader_length: u32,
 ) -> Option<i64> {
-    let mut gap: Option<i64> = None;
+    occupancy_front_contact(
+        lengths,
+        follower_edges,
+        follower_index,
+        follower_progress,
+        leader_edges,
+        leader_index,
+        leader_progress,
+        leader_length,
+    )
+    .map(|(gap_mm, _)| gap_mm)
+}
+
+/// 同 [`occupancy_front_gap`]，并给出从这一位置到前车车头的车身长度。
+///
+/// 前车从其他来路驶入、车尾还在原来的边上时，两者都只算到汇入点；它的路线从车身中段开始时，只算到
+/// 路线起点。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn occupancy_front_contact(
+    lengths: &[u32],
+    follower_edges: &[LaneEdgeOrdinal],
+    follower_index: usize,
+    follower_progress: u32,
+    leader_edges: &[LaneEdgeOrdinal],
+    leader_index: usize,
+    leader_progress: u32,
+    leader_length: u32,
+) -> Option<(i64, i64)> {
+    let mut nearest: Option<(i64, i64)> = None;
+    let mut body_mm = 0;
     for_each_admission_interval(
         lengths,
         leader_edges,
@@ -1846,6 +1875,8 @@ pub(crate) fn occupancy_front_gap(
         leader_progress,
         leader_length,
         |edge, lo, hi| {
+            // 占用从车头向车尾逐边给出。
+            body_mm += i64::from(hi) - i64::from(lo);
             for (found, candidate) in follower_edges.iter().enumerate().skip(follower_index) {
                 if *candidate != edge {
                     continue;
@@ -1868,11 +1899,13 @@ pub(crate) fn occupancy_front_gap(
                     };
                     front_to_rear
                 };
-                gap = Some(gap.map_or(bumper, |current| current.min(bumper)));
+                if nearest.is_none_or(|(gap_mm, _)| bumper < gap_mm) {
+                    nearest = Some((bumper, body_mm));
+                }
             }
         },
     )?;
-    gap
+    nearest
 }
 
 /// 占用/投影有符号间隙（ADR 0028）。`i64` 只服务空隙，不是把路线前缀加宽到 `u64` 的先例。

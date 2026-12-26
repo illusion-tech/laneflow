@@ -10,7 +10,7 @@ pub mod lane_flow {
 pub mod runtime_snapshot {
 
 #[allow(unused_imports, dead_code)]
-pub mod v8 {
+pub mod v9 {
 
 
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
@@ -1725,6 +1725,165 @@ impl<'a> ConflictDownstreamEnd {
       ::core::ptr::copy_nonoverlapping(
         &x_le as *const _ as *const u8,
         self.0[4..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+}
+
+// struct ClearingDuty, aligned to 8
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct ClearingDuty(pub [u8; 16]);
+impl Default for ClearingDuty { 
+  fn default() -> Self { 
+    Self([0; 16])
+  }
+}
+impl ::core::fmt::Debug for ClearingDuty {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    f.debug_struct("ClearingDuty")
+      .field("snapshot_vehicle_id", &self.snapshot_vehicle_id())
+      .field("occurrence_offset", &self.occurrence_offset())
+      .field("progress_mm", &self.progress_mm())
+      .finish()
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for ClearingDuty {}
+impl<'a> ::flatbuffers::Follow<'a> for ClearingDuty {
+  type Inner = &'a ClearingDuty;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { <&'a ClearingDuty>::follow(buf, loc) }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for &'a ClearingDuty {
+  type Inner = &'a ClearingDuty;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { ::flatbuffers::follow_cast_ref::<ClearingDuty>(buf, loc) }
+  }
+}
+impl<'b> ::flatbuffers::Push for ClearingDuty {
+    type Output = ClearingDuty;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        let src = unsafe { ::core::slice::from_raw_parts(self as *const ClearingDuty as *const u8, <Self as ::flatbuffers::Push>::size()) };
+        dst.copy_from_slice(src);
+    }
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(8)
+    }
+}
+
+impl<'a> ::flatbuffers::Verifiable for ClearingDuty {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.in_buffer::<Self>(pos)
+  }
+}
+
+impl<'a> ClearingDuty {
+  #[allow(clippy::too_many_arguments)]
+  pub fn new(
+    snapshot_vehicle_id: u64,
+    occurrence_offset: u32,
+    progress_mm: u32,
+  ) -> Self {
+    let mut s = Self([0; 16]);
+    s.set_snapshot_vehicle_id(snapshot_vehicle_id);
+    s.set_occurrence_offset(occurrence_offset);
+    s.set_progress_mm(progress_mm);
+    s
+  }
+
+  pub fn snapshot_vehicle_id(&self) -> u64 {
+    let mut mem = ::core::mem::MaybeUninit::<<u64 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[0..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_snapshot_vehicle_id(&mut self, x: u64) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[0..].as_mut_ptr(),
+        ::core::mem::size_of::<<u64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn occurrence_offset(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[8..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_occurrence_offset(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[8..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn progress_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[12..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_progress_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[12..].as_mut_ptr(),
         ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
       );
     }
@@ -4213,6 +4372,7 @@ impl<'a> ConflictReservationBinding<'a> {
   pub const VT_ADMISSION_GATE: ::flatbuffers::VOffsetT = 10;
   pub const VT_PASSAGES: ::flatbuffers::VOffsetT = 12;
   pub const VT_DOWNSTREAM_END: ::flatbuffers::VOffsetT = 14;
+  pub const VT_CLEARING_DUTIES: ::flatbuffers::VOffsetT = 16;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -4225,6 +4385,7 @@ impl<'a> ConflictReservationBinding<'a> {
   ) -> ::flatbuffers::WIPOffset<ConflictReservationBinding<'bldr>> {
     let mut builder = ConflictReservationBindingBuilder::new(_fbb);
     builder.add_acquired_tick(args.acquired_tick);
+    if let Some(x) = args.clearing_duties { builder.add_clearing_duties(x); }
     if let Some(x) = args.downstream_end { builder.add_downstream_end(x); }
     if let Some(x) = args.passages { builder.add_passages(x); }
     if let Some(x) = args.admission_gate { builder.add_admission_gate(x); }
@@ -4276,6 +4437,13 @@ impl<'a> ConflictReservationBinding<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<ConflictDownstreamEnd>(ConflictReservationBinding::VT_DOWNSTREAM_END, None).unwrap()}
   }
+  #[inline]
+  pub fn clearing_duties(&self) -> ::flatbuffers::Vector<'a, ClearingDuty> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ClearingDuty>>>(ConflictReservationBinding::VT_CLEARING_DUTIES, None).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for ConflictReservationBinding<'_> {
@@ -4290,6 +4458,7 @@ impl ::flatbuffers::Verifiable for ConflictReservationBinding<'_> {
      .visit_field::<StableId128>("admission_gate", Self::VT_ADMISSION_GATE, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<ConflictPassageBinding>>>>("passages", Self::VT_PASSAGES, true)?
      .visit_field::<ConflictDownstreamEnd>("downstream_end", Self::VT_DOWNSTREAM_END, true)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ClearingDuty>>>("clearing_duties", Self::VT_CLEARING_DUTIES, true)?
      .finish();
     Ok(())
   }
@@ -4301,6 +4470,7 @@ pub struct ConflictReservationBindingArgs<'a> {
     pub admission_gate: Option<&'a StableId128>,
     pub passages: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<ConflictPassageBinding<'a>>>>>,
     pub downstream_end: Option<&'a ConflictDownstreamEnd>,
+    pub clearing_duties: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ClearingDuty>>>,
 }
 impl<'a> Default for ConflictReservationBindingArgs<'a> {
   #[inline]
@@ -4312,6 +4482,7 @@ impl<'a> Default for ConflictReservationBindingArgs<'a> {
       admission_gate: None,
       passages: None, // required field
       downstream_end: None, // required field
+      clearing_duties: None, // required field
     }
   }
 }
@@ -4346,6 +4517,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ConflictReservationBindingBui
     self.fbb_.push_slot_always::<&ConflictDownstreamEnd>(ConflictReservationBinding::VT_DOWNSTREAM_END, downstream_end);
   }
   #[inline]
+  pub fn add_clearing_duties(&mut self, clearing_duties: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ClearingDuty>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(ConflictReservationBinding::VT_CLEARING_DUTIES, clearing_duties);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> ConflictReservationBindingBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     ConflictReservationBindingBuilder {
@@ -4358,6 +4533,7 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ConflictReservationBindingBui
     let o = self.fbb_.end_table(self.start_);
     self.fbb_.required(o, ConflictReservationBinding::VT_PASSAGES,"passages");
     self.fbb_.required(o, ConflictReservationBinding::VT_DOWNSTREAM_END,"downstream_end");
+    self.fbb_.required(o, ConflictReservationBinding::VT_CLEARING_DUTIES,"clearing_duties");
     ::flatbuffers::WIPOffset::new(o.value())
   }
 }
@@ -4371,6 +4547,7 @@ impl ::core::fmt::Debug for ConflictReservationBinding<'_> {
       ds.field("admission_gate", &self.admission_gate());
       ds.field("passages", &self.passages());
       ds.field("downstream_end", &self.downstream_end());
+      ds.field("clearing_duties", &self.clearing_duties());
       ds.finish()
   }
 }
@@ -5613,7 +5790,7 @@ pub fn finish_runtime_snapshot_buffer<'a, 'b, A: ::flatbuffers::Allocator + 'a>(
 pub fn finish_size_prefixed_runtime_snapshot_buffer<'a, 'b, A: ::flatbuffers::Allocator + 'a>(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, root: ::flatbuffers::WIPOffset<RuntimeSnapshot<'a>>) {
   fbb.finish_size_prefixed(root, Some(RUNTIME_SNAPSHOT_IDENTIFIER));
 }
-}  // pub mod V8
+}  // pub mod V9
 }  // pub mod RuntimeSnapshot
 }  // pub mod LaneFlow
 

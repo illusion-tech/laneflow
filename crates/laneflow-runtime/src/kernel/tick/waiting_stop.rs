@@ -1,135 +1,18 @@
 use super::kinematics::{MotionReach, nearer_induced};
 use super::{
     AdmissionPreview, ClaimRead, IncomingPressure, PlacementMotionError, WaitingGrant,
-    YieldAdmission, leader_query_horizon,
+    YieldAdmission,
 };
 #[cfg(any(test, feature = "placement-fixtures"))]
 use super::{EXCLUSION_CALLS, EXCLUSION_WORK};
+use crate::VehicleState;
 use crate::kernel::conflict::{ApproachEstimate, DownstreamInterval, intervals_conflict};
+use crate::kernel::phase::NewVehicle;
 use crate::kernel::state::ApproachNote;
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
-use crate::{ParkingBinding, VehicleState};
 use laneflow_static_network::BoundedDistance;
 
 impl<'a> crate::kernel::phase::StepReadView<'a> {
-    /// 下一拍排队阶段会写下的停车 hop。够不着的满区没有计划，也不成停车点。
-    /// 给得进并且预览越过下一处入口时，停车点在那一处。
-    pub(super) fn next_tick_waiting_stop_hop(
-        self,
-        state: &VehicleState,
-        compiled: &CompiledRoute,
-        update_sequence: u32,
-    ) -> Result<Option<u32>, AdmissionPreview> {
-        if compiled.waiting.is_empty() {
-            return Ok(None);
-        }
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-        else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
-        let Some(horizon) = leader_query_horizon(state.speed_mm_s, profile, delta_s) else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let cursor = state.route_edge_index as usize;
-        let gate_index = compiled.gate_hops.partition_point({
-            #[cfg(test)]
-            crate::kernel::route_query_research::note_search("tick:2994");
-            |gate| (*gate as usize) < cursor
-        });
-        let Some(gate_hop) = compiled.gate_hops.get(gate_index).copied() else {
-            return Ok(None);
-        };
-        let Some(gate_index) = usize::try_from(gate_hop)
-            .ok()
-            .and_then(|value| value.checked_add(1))
-        else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let gate_distance = distance_to_occurrence_start(
-            &compiled.occurrence_segments,
-            &compiled.occurrence_offsets,
-            &compiled.segment_totals,
-            cursor,
-            state.progress_mm,
-            gate_index,
-        );
-        let Some(BoundedDistance::Finite(gate_distance_mm)) = gate_distance else {
-            return Ok(None);
-        };
-        if gate_distance_mm > horizon.front_query_mm {
-            return Ok(None);
-        }
-        let Some(preview) =
-            self.preview_active_vehicle_with_waiting_stop(*state, delta_s, None, Some(horizon))
-        else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let first_pending = compiled.waiting.partition_point({
-            #[cfg(test)]
-            crate::kernel::route_query_research::note_search("tick:3025");
-            |occurrence| occurrence.entry_hop < state.route_edge_index
-        });
-        let Some((occurrence_index, occurrence)) = compiled
-            .waiting
-            .iter()
-            .copied()
-            .enumerate()
-            .skip(first_pending)
-            .find(|(_, occurrence)| {
-                let held = state.waiting_membership.is_some_and(|membership| {
-                    membership.waiting_zone == occurrence.zone
-                        && membership.release_hop == occurrence.release_hop
-                }) && state.maneuver_traversal.is_some_and(|traversal| {
-                    traversal.maneuver_occurrence_index == occurrence.maneuver_index
-                });
-                !held && state.route_edge_index <= occurrence.entry_hop
-            })
-        else {
-            return Ok(None);
-        };
-        if preview.next.route_edge_index <= occurrence.entry_hop {
-            return Ok(None);
-        }
-        let Some(entry_index) = usize::try_from(occurrence.entry_hop)
-            .ok()
-            .and_then(|value| value.checked_add(1))
-        else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let Some(BoundedDistance::Finite(approach_mm)) = distance_to_occurrence_start(
-            &compiled.occurrence_segments,
-            &compiled.occurrence_offsets,
-            &compiled.segment_totals,
-            cursor,
-            state.progress_mm,
-            entry_index,
-        ) else {
-            return Ok(None);
-        };
-        match self.waiting_grant(
-            state,
-            occurrence,
-            approach_mm,
-            update_sequence,
-            profile.min_gap_mm(),
-            None,
-        ) {
-            WaitingGrant::Denied => Ok(Some(occurrence.entry_hop)),
-            WaitingGrant::Granted => Ok(compiled
-                .waiting
-                .get(occurrence_index.saturating_add(1))
-                .filter(|next| preview.next.route_edge_index > next.entry_hop)
-                .map(|next| next.entry_hop)),
-            WaitingGrant::Unprovable => Err(AdmissionPreview::Unprovable),
-        }
-    }
-
     /// 格点到达去掉这辆车自己。只读这个格子留下的两名车，不随更后面的人变长。
     /// 格点不存在或按需求值不成立时返回 `None`，调用方按不可证明处理。
     pub(super) fn approach_excluding_subject(
@@ -149,60 +32,29 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .map(|slot| slot.value_excluding(subject))
     }
 
-    /// 已预约的停车入口在声明终点前面时，下一拍不会把这段下游占上。
-    pub(super) fn reserved_parking_blocks_claim(
-        self,
-        state: &VehicleState,
-        target: crate::DownstreamRoutePoint,
-    ) -> Result<bool, AdmissionPreview> {
-        let Some(ParkingBinding::Reserved(reservation)) =
-            self.committed.parking.binding(state.handle)
-        else {
-            return Ok(false);
-        };
-        if reservation.route() != state.route {
-            return Err(AdmissionPreview::Unprovable);
-        }
-        let Some((_, progress_mm)) = self.reservation_anchor(reservation) else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let Some(parking) =
-            crate::DownstreamRoutePoint::new(reservation.entry_route_occurrence(), progress_mm, 0)
-        else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        Ok(target > parking)
-    }
-
-    /// 新车这一拍自己的停车点和占得上的下游。整次生成只算一遍。
+    /// 新车这一拍自己的停车点、占得上的下游，以及其后须留出的间距。整次生成只算一遍。
     pub(crate) fn candidate_hold(
         self,
         candidate: &VehicleState,
         update_sequence: u32,
         first_hop: Option<u32>,
         incoming: &[ApproachNote],
-    ) -> Result<(Option<u32>, Vec<DownstreamInterval>), PlacementMotionError> {
+    ) -> Result<(Option<u32>, Vec<DownstreamInterval>, u32), PlacementMotionError> {
         let blocked = match self.admission_stop(candidate, update_sequence, incoming) {
             AdmissionPreview::Clear => None,
             AdmissionPreview::Stop(stop) | AdmissionPreview::Undecided(stop) => Some(stop.hop),
             AdmissionPreview::Unprovable => return Err(PlacementMotionError::Unprovable),
             AdmissionPreview::Alloc => return Err(PlacementMotionError::Alloc),
         };
-        let claims = if let Some(hop) = first_hop {
-            if blocked.is_none_or(|stop| hop < stop) {
-                match self.claim_intervals(candidate, hop, update_sequence, None) {
-                    Ok(ClaimRead::Open(claims)) => claims,
-                    Ok(ClaimRead::NoGrant) => Vec::new(),
-                    Err(AdmissionPreview::Alloc) => return Err(PlacementMotionError::Alloc),
-                    Err(_) => return Err(PlacementMotionError::Unprovable),
-                }
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
+        let Some(hop) = first_hop.filter(|hop| blocked.is_none_or(|stop| *hop < stop)) else {
+            return Ok((blocked, Vec::new(), 0));
         };
-        Ok((blocked, claims))
+        match self.claim_intervals(candidate, hop, None) {
+            Ok(ClaimRead::Open(claims, gap_mm)) => Ok((blocked, claims, gap_mm)),
+            Ok(ClaimRead::NoGrant) => Ok((blocked, Vec::new(), 0)),
+            Err(AdmissionPreview::Alloc) => Err(PlacementMotionError::Alloc),
+            Err(_) => Err(PlacementMotionError::Unprovable),
+        }
     }
 
     /// 新车的接近或更优先的名次，会不会在这一拍给这辆已有车多加一个停车点。
@@ -233,14 +85,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let candidate_blocked_at = pressure.candidate_blocked_at;
         let candidate_claims = pressure.candidate_claims;
-        let candidate_gap = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(pressure.candidate.profile)
-            .map(|profile| profile.min_gap_mm())
-            .unwrap_or(0);
+        let candidate_gap = pressure.candidate_gap_mm;
         let candidate_reaches =
             |gate: u32| candidate_blocked_at.is_none_or(|blocked| gate < blocked);
         let mut conflict_stop = None;
@@ -293,24 +138,26 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 conflict_stop = Some(stop);
                 break;
             }
-            match self.claim_intervals(existing, hop, existing_sequence, None) {
+            match self.claim_intervals(existing, hop, None) {
                 Ok(ClaimRead::NoGrant) => {}
-                Ok(ClaimRead::Open(old_claims)) => {
-                    match self.obstacle_blocks_claims(
-                        &old_claims,
-                        profile.min_gap_mm(),
-                        pressure.candidate,
-                    ) {
-                        Ok(true) => {
+                Ok(ClaimRead::Open(..)) => {
+                    // 新车占用的空间使它占不上，或者新车计入它的叠放序列，声明随之改变。
+                    let new = NewVehicle {
+                        state: pressure.candidate,
+                        update_sequence: pressure.candidate_sequence,
+                    };
+                    let (old_claims, gap_mm) = match self.claim_intervals(existing, hop, Some(new))
+                    {
+                        Ok(ClaimRead::Open(claims, gap_mm)) => (claims, gap_mm),
+                        Ok(ClaimRead::NoGrant) => {
                             conflict_stop = Some(stop);
                             break;
                         }
-                        Ok(false) => {}
                         Err(AdmissionPreview::Alloc) => {
                             return Err(PlacementMotionError::Alloc);
                         }
                         Err(_) => return Err(PlacementMotionError::Unprovable),
-                    }
+                    };
                     if let Some(old_rank) =
                         self.candidate_rank(compiled, hop, index, existing, existing_sequence)
                     {
@@ -324,7 +171,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                                 candidate_claims.iter().any(|candidate_interval| {
                                     intervals_conflict(
                                         *interval,
-                                        profile.min_gap_mm(),
+                                        gap_mm,
                                         *candidate_interval,
                                         candidate_gap,
                                     )

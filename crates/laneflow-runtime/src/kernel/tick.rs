@@ -16,6 +16,7 @@ use self::kinematics::trace_motion;
 use self::kinematics::*;
 pub(crate) use self::kinematics::{
     MotionCursorRow, MotionReach, follower_feasible, follower_safe_room_um, rests_behind_leader,
+    stack_gap_mm, stack_gaps_mm,
 };
 use self::kinematics::{
     committed_speed_limit, finite_meters, hard_room_mm, hold_target_mm, iidm_step, leader_gap_m,
@@ -226,7 +227,8 @@ struct StagedAcquire {
 }
 
 enum ClaimRead {
-    Open(Vec<DownstreamInterval>),
+    /// 占得上的声明，以及授权终点之后须留出的间距。
+    Open(Vec<DownstreamInterval>, u32),
     NoGrant,
 }
 
@@ -659,10 +661,14 @@ pub(crate) struct IncomingPressure<'a> {
     pub(crate) ranks: &'a [(usize, ContenderRank, u32)],
     pub(crate) waiting: Option<(usize, u32, crate::kernel::state::WaitingEntrant)>,
     pub(crate) candidate: &'a VehicleState,
+    /// 新车提交后将得到的更新次序。
+    pub(crate) candidate_sequence: u32,
     /// 新车这一拍自己的停车点。整次生成只算一遍。
     pub(crate) candidate_blocked_at: Option<u32>,
     /// 新车在自己第一处够得到的入口上占得上的下游。整次生成只算一遍。
     pub(crate) candidate_claims: &'a [DownstreamInterval],
+    /// 新车在这些声明之后须留出的间距。
+    pub(crate) candidate_gap_mm: u32,
 }
 
 /// 还没提交的新车在这一拍的申请和它的结果。
@@ -1217,6 +1223,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
             .recycle(retired, retired_plans);
         updates.publish(&mut self.committed.vehicles);
         self.commit_waiting_additions(&updates);
+        self.committed.settle_clearing_duties();
         self.commit_conflict_step();
         updates.clear();
         self.workspace.motion_next = updates;

@@ -299,7 +299,7 @@ RoadEditingState
   `SnapshotRestoreError::EditableSourceBindingMismatch`。
 - **`LFRS` 7**：`SourceKind::Editable = 2`；`EditableSourceBinding { state_digest,
   state_byte_length, module_count }` 作为根表末尾字段 `source_editable`；schema 位于
-  `schemas/runtime-snapshot/v8`，README 逐项绑定。
+  `schemas/runtime-snapshot/v9`，README 逐项绑定。
 - **宿主重编译辅助入口：不提供生产入口**。`laneflow-bevy` 只在开发依赖中使用编译器，
   生产依赖中也没有同时依赖编译器、`laneflow-format` 与 `laneflow-static-network` 的
   crate；为此让 Adapter 引入编译器生产依赖得不偿失。宿主用现有入口组合重编译路径

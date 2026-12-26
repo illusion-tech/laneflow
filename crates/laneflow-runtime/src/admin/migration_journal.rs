@@ -18,7 +18,7 @@ use laneflow_static_contract::{
 };
 use thiserror::Error;
 
-use crate::kernel::conflict::RelativeDownstreamEnd;
+use crate::kernel::conflict::{ClearingDuty, RelativeDownstreamEnd};
 use crate::kernel::tables::CompiledRoute;
 use crate::{
     ManeuverTraversalPhase, ParkingBinding, ParkingTarget, RouteHandle, VehicleHandle,
@@ -94,7 +94,11 @@ pub(crate) const CONFLICT_OCCURRENCE_JOURNAL_BYTES: usize = 9 * 4;
 pub(crate) const CONFLICT_ELIGIBILITY_DELTA_BYTES: usize =
     4 + 4 + 1 + CONFLICT_OCCURRENCE_JOURNAL_BYTES + 8;
 /// 单条 Conflict authority 增量记录头的固定字节宽度。
-pub(crate) const CONFLICT_AUTHORITY_HEADER_BYTES: usize = 4 + 4 + 1 + 8 + 4 + 4 + 4;
+pub(crate) const CONFLICT_AUTHORITY_HEADER_BYTES: usize = 4 + 4 + 1 + 8 + 4 + 4 + 4 + 4;
+/// 记录头中腾让义务项数的偏移。
+const CONFLICT_AUTHORITY_DUTY_COUNT_AT: usize = CONFLICT_AUTHORITY_HEADER_BYTES - 4;
+/// 单项腾让义务的固定字节宽度：车辆句柄和它自己路线上的所需位置。
+const CLEARING_DUTY_BYTES: usize = 4 * 4;
 /// 单个 Conflict authority 单元增量的固定字节宽度。
 pub(crate) const CONFLICT_AUTHORITY_CELL_BYTES: usize = CONFLICT_OCCURRENCE_JOURNAL_BYTES + 1;
 /// 单条 Conflict lag 增量的固定字节宽度。
@@ -129,6 +133,8 @@ pub(crate) struct ConflictAuthorityJournalDelta<'a> {
     pub(crate) acquired_tick: Option<u64>,
     pub(crate) downstream_end: Option<RelativeDownstreamEnd>,
     pub(crate) cells: &'a [u8],
+    /// 以这份预约为受益者、尚未按本拍位置结算的腾让义务，见 [`clearing_duty_delta_stream`]。
+    pub(crate) duties: &'a [u8],
 }
 
 /// 单个 Conflict authority 单元增量：occurrence 定位值及其阶段。
@@ -975,22 +981,27 @@ impl MigrationDeltaJournal {
         put_u32(&mut self.bytes, 0);
         put_u32(&mut self.bytes, 0);
         put_u32(&mut self.bytes, 0);
+        put_u32(&mut self.bytes, 0);
         self.open_tick_conflict_authorities = self.open_tick_conflict_authorities.saturating_add(1);
     }
 
-    /// 向打开的 TICK 记录追加一条 Conflict authority 增量（含逐单元阶段）。
+    /// 向打开的 TICK 记录追加一条 Conflict authority 增量（含逐单元阶段和以它为受益者的腾让义务）。
     pub(crate) fn tick_conflict_authority<I>(
         &mut self,
         owner: VehicleHandle,
         acquired_tick: u64,
         downstream_end: RelativeDownstreamEnd,
         cells: I,
+        duties: &[ClearingDuty],
     ) where
         I: ExactSizeIterator<Item = (ConflictOccurrenceJournalLocator, u8)>,
     {
         let cell_count = cells.len();
-        let Some(needed) = cell_count
-            .checked_mul(CONFLICT_AUTHORITY_CELL_BYTES)
+        let Some(needed) = duties
+            .len()
+            .checked_mul(CLEARING_DUTY_BYTES)
+            .zip(cell_count.checked_mul(CONFLICT_AUTHORITY_CELL_BYTES))
+            .and_then(|(duties, cells)| duties.checked_add(cells))
             .and_then(|bytes| bytes.checked_add(CONFLICT_AUTHORITY_HEADER_BYTES))
         else {
             self.overflowed = true;
@@ -1009,9 +1020,20 @@ impl MigrationDeltaJournal {
         );
         put_u32(&mut self.bytes, downstream_end.relative_hop_offset);
         put_u32(&mut self.bytes, downstream_end.progress_mm);
+        put_u32(
+            &mut self.bytes,
+            u32::try_from(duties.len()).unwrap_or(u32::MAX),
+        );
         for (locator, stage) in cells {
             locator.encode(&mut self.bytes);
             put_u8(&mut self.bytes, stage);
+        }
+        for duty in duties {
+            debug_assert_eq!(duty.beneficiary, owner);
+            put_u32(&mut self.bytes, duty.vehicle.index());
+            put_u32(&mut self.bytes, duty.vehicle.generation());
+            put_u32(&mut self.bytes, duty.required.route_edge_index());
+            put_u32(&mut self.bytes, duty.required.progress_mm());
         }
         self.open_tick_conflict_authorities = self.open_tick_conflict_authorities.saturating_add(1);
     }
@@ -1323,13 +1345,21 @@ impl<'a> Iterator for ConflictAuthorityJournalIter<'a> {
         let cells_len = cell_count
             .checked_mul(CONFLICT_AUTHORITY_CELL_BYTES)
             .expect("Conflict authority cell length");
+        let duties_len = (read_u32(header, CONFLICT_AUTHORITY_DUTY_COUNT_AT) as usize)
+            .checked_mul(CLEARING_DUTY_BYTES)
+            .expect("clearing duty length");
         let cells_start = self.at + CONFLICT_AUTHORITY_HEADER_BYTES;
+        let duties_start = cells_start + cells_len;
         let cells = self
             .bytes
-            .get(cells_start..cells_start + cells_len)
+            .get(cells_start..duties_start)
             .expect("Conflict authority cells within journal");
-        self.at = cells_start + cells_len;
-        debug_assert!(present || cell_count == 0);
+        let duties = self
+            .bytes
+            .get(duties_start..duties_start + duties_len)
+            .expect("clearing duties within journal");
+        self.at = duties_start + duties_len;
+        debug_assert!(present || (cell_count == 0 && duties.is_empty()));
         Some(ConflictAuthorityJournalDelta {
             owner,
             acquired_tick: present.then_some(acquired_tick),
@@ -1338,8 +1368,25 @@ impl<'a> Iterator for ConflictAuthorityJournalIter<'a> {
                 progress_mm: read_u32(header, 25),
             }),
             cells,
+            duties,
         })
     }
+}
+
+/// 一条 Conflict authority 增量携带的腾让义务，由近及远。所需位置无法表示时为空。
+pub(crate) fn clearing_duty_delta_stream(
+    beneficiary: VehicleHandle,
+    bytes: &[u8],
+) -> impl ExactSizeIterator<Item = Option<ClearingDuty>> + '_ {
+    let (chunks, remainder) = bytes.as_chunks::<CLEARING_DUTY_BYTES>();
+    debug_assert!(remainder.is_empty());
+    chunks.iter().map(move |chunk| {
+        Some(ClearingDuty {
+            beneficiary,
+            vehicle: VehicleHandle::new(read_u32(chunk, 0), read_u32(chunk, 4)),
+            required: crate::DownstreamRoutePoint::new(read_u32(chunk, 8), read_u32(chunk, 12), 0)?,
+        })
+    })
 }
 
 /// Conflict authority 单元增量段（固定宽度步长）的流迭代。
@@ -1466,8 +1513,10 @@ impl<'a> Iterator for RecordIter<'a> {
                 let authority_start = at;
                 for _ in 0..conflict_authority_count {
                     let cell_count = read_u32(rest, at + 4 + 4 + 1 + 8) as usize;
+                    let duty_count = read_u32(rest, at + CONFLICT_AUTHORITY_DUTY_COUNT_AT) as usize;
                     at += CONFLICT_AUTHORITY_HEADER_BYTES
-                        + cell_count * CONFLICT_AUTHORITY_CELL_BYTES;
+                        + cell_count * CONFLICT_AUTHORITY_CELL_BYTES
+                        + duty_count * CLEARING_DUTY_BYTES;
                 }
                 let conflict_authorities = rest
                     .get(authority_start..at)

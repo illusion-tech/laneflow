@@ -208,12 +208,13 @@ fn rear_authority_after_leader_clearance_or_removal_survives_trim_and_cold_comma
                 );
                 assert_eq!(published_state(live), before);
             }
-            // Gate 后内部边 240 m、出口 13 m。两车所需终点为出口起点后 16 m。
-            assert_eq!(rear_endpoint(live), (3, 3_000));
+            // Gate 后内部边 240 m、出口 13 m。两车与 2.006 m 的叠放间距使终点在
+            // 出口起点后 16.006 m。
+            assert_eq!(rear_endpoint(live), (3, 3_006));
             let old_cursor = live.vehicle(rear).unwrap().route_edge_index();
             let change = rebound(live, trim, old_cursor - 1, 3, "continue");
             live.rebind_parking_route(rear, change).unwrap();
-            assert_eq!(rear_endpoint(live), (3, 3_000));
+            assert_eq!(rear_endpoint(live), (3, 3_006));
             let mapped = live.conflict_reservation(rear).unwrap();
             assert_eq!(mapped.admission_gate_hop() + 1, held.admission_gate_hop());
             assert_eq!(
@@ -378,7 +379,7 @@ fn a_platoon_with_individual_parking_survives_revision_cutover_after_member_rele
             assert!(world.conflict_reservation(cars[0]).is_none());
         }
         assert!(world.conflict_reservation(rear).is_some());
-        assert_eq!(rear_endpoint(&world), (3, 9_500));
+        assert_eq!(rear_endpoint(&world), (3, 9_512));
         check_cutovers(&mut world, target.clone(), &diff, binding);
     }
 }

@@ -318,7 +318,7 @@ fn cleared_reservation_cells_require_actual_clear_history() {
         .restore_reservation(
             owner,
             RestoredConflictReservation {
-                follower_min_gap_mm: 5,
+                follower_gap_mm: 5,
                 acquired_tick: 10,
                 downstream_target: DownstreamRoutePoint::new(0, 10, 0).unwrap(),
                 passage_range: passage_range(0, 0, 0, 0, 2),
@@ -335,6 +335,7 @@ fn cleared_reservation_cells_require_actual_clear_history() {
                     },
                 ],
                 downstream: &downstream,
+                duties: &[],
             },
         )
         .expect("restore reservation");
@@ -387,7 +388,7 @@ fn persistence_view_indexes_each_reservation_without_rescanning_claims() {
         .restore_reservation(
             first_owner,
             RestoredConflictReservation {
-                follower_min_gap_mm: 5,
+                follower_gap_mm: 5,
                 acquired_tick: 1,
                 downstream_target: DownstreamRoutePoint::new(1, 10, 0).unwrap(),
                 passage_range: passage_range(0, 0, 0, 0, 1),
@@ -397,6 +398,7 @@ fn persistence_view_indexes_each_reservation_without_rescanning_claims() {
                     cleared: false,
                 }],
                 downstream: &first_claims,
+                duties: &[],
             },
         )
         .expect("first reservation");
@@ -404,7 +406,7 @@ fn persistence_view_indexes_each_reservation_without_rescanning_claims() {
         .restore_reservation(
             second_owner,
             RestoredConflictReservation {
-                follower_min_gap_mm: 7,
+                follower_gap_mm: 7,
                 acquired_tick: 2,
                 downstream_target: DownstreamRoutePoint::new(1, 10, 0).unwrap(),
                 passage_range: passage_range(1, 0, 0, 0, 1),
@@ -414,6 +416,7 @@ fn persistence_view_indexes_each_reservation_without_rescanning_claims() {
                     cleared: false,
                 }],
                 downstream: &second_claims,
+                duties: &[],
             },
         )
         .expect("second reservation");
@@ -813,9 +816,10 @@ fn exact_target_checks_occupied_lag_unprovable_and_lead_in_order() {
             1,
             GrantResourceBundle {
                 owner: vehicle(2),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[target],
                 downstream: &[DownstreamInterval::new(LaneEdgeOrdinal::from_raw(0), 0, 1).unwrap()],
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -861,9 +865,10 @@ fn bundle_is_all_or_nothing_and_release_waits_for_last_cell() {
             7,
             GrantResourceBundle {
                 owner: vehicle(1),
-                follower_min_gap_mm: 5,
+                follower_gap_mm: 5,
                 cells: &cells,
                 downstream: &downstream,
+                duties: &[],
                 waiting_entitlement: Some(WaitingAdmissionEntitlement::new(
                     vehicle(1),
                     WaitingZoneOrdinal::from_raw(0),
@@ -885,9 +890,10 @@ fn bundle_is_all_or_nothing_and_release_waits_for_last_cell() {
         7,
         GrantResourceBundle {
             owner: vehicle(2),
-            follower_min_gap_mm: 5,
+            follower_gap_mm: 5,
             cells: &[c],
             downstream: &[DownstreamInterval::new(LaneEdgeOrdinal::from_raw(3), 31, 40).unwrap()],
+            duties: &[],
             waiting_entitlement: None,
         },
     );
@@ -1084,9 +1090,10 @@ fn shared_ordinary_cells_keep_per_vehicle_claims_and_reject_an_outside_owner() {
     let claims = [DownstreamInterval::new(LaneEdgeOrdinal::from_raw(0), 0, 10).unwrap()];
     let resource = |owner| GrantResourceBundle {
         owner,
-        follower_min_gap_mm: 2,
+        follower_gap_mm: 2,
         cells: &cells,
         downstream: &claims,
+        duties: &[],
         waiting_entitlement: None,
     };
     let owners = [vehicle(0), vehicle(1), vehicle(2)];
@@ -1231,9 +1238,10 @@ fn crossing_retains_the_granted_occurrence_when_physical_claims_are_identical() 
                 1,
                 GrantResourceBundle {
                     owner,
-                    follower_min_gap_mm: 2_000,
+                    follower_gap_mm: 2_000,
                     cells: &[cell],
                     downstream: &claims,
+                    duties: &[],
                     waiting_entitlement: None,
                 },
             )
@@ -1350,9 +1358,10 @@ fn checked_failure_never_partially_stages_a_bundle_or_crossing() {
                 1,
                 GrantResourceBundle {
                     owner: vehicle(1),
-                    follower_min_gap_mm: 0,
+                    follower_gap_mm: 0,
                     cells: &[cell],
                     downstream: &[interval],
+                    duties: &[],
                     waiting_entitlement: None,
                 },
             )
@@ -1367,9 +1376,10 @@ fn checked_failure_never_partially_stages_a_bundle_or_crossing() {
             1,
             GrantResourceBundle {
                 owner: vehicle(1),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[cell],
                 downstream: &[DownstreamInterval::new(LaneEdgeOrdinal::from_raw(0), 0, 1).unwrap()],
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1400,9 +1410,10 @@ fn crossing_requires_nonempty_downstream_claim() {
                 1,
                 GrantResourceBundle {
                     owner: vehicle(1),
-                    follower_min_gap_mm: 0,
+                    follower_gap_mm: 0,
                     cells: &[cell],
                     downstream: &[],
+                    duties: &[],
                     waiting_entitlement: None,
                 },
             )
@@ -1424,9 +1435,10 @@ fn staged_crossings_pre_reserve_every_later_commit() {
             1,
             GrantResourceBundle {
                 owner: vehicle(1),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[a],
                 downstream: &downstream_a,
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1436,9 +1448,10 @@ fn staged_crossings_pre_reserve_every_later_commit() {
             1,
             GrantResourceBundle {
                 owner: vehicle(2),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[b],
                 downstream: &downstream_b,
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1486,9 +1499,10 @@ fn conflict_serial_rollback_keeps_committed_reservation_and_discards_old_grant()
             1,
             GrantResourceBundle {
                 owner: vehicle(1),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[a],
                 downstream: &downstream_a,
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1512,9 +1526,10 @@ fn conflict_serial_rollback_keeps_committed_reservation_and_discards_old_grant()
                 2,
                 GrantResourceBundle {
                     owner: vehicle(2),
-                    follower_min_gap_mm: 0,
+                    follower_gap_mm: 0,
                     cells: &[b],
                     downstream: &downstream_b,
+                    duties: &[],
                     waiting_entitlement: None,
                 },
             )
@@ -1557,9 +1572,10 @@ fn conflict_serial_rollback_keeps_committed_reservation_and_discards_old_grant()
             2,
             GrantResourceBundle {
                 owner: vehicle(2),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[b],
                 downstream: &downstream_b,
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1590,9 +1606,10 @@ fn conflict_serial_exhaustion_does_not_override_occupied_or_invalid_bundle() {
             1,
             GrantResourceBundle {
                 owner: vehicle(1),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[a],
                 downstream: &downstream,
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1610,9 +1627,10 @@ fn conflict_serial_exhaustion_does_not_override_occupied_or_invalid_bundle() {
                     1,
                     GrantResourceBundle {
                         owner,
-                        follower_min_gap_mm: 0,
+                        follower_gap_mm: 0,
                         cells: &[a],
                         downstream: &downstream,
+                        duties: &[],
                         waiting_entitlement: None,
                     }
                 )
@@ -1658,9 +1676,10 @@ fn unrelated_approach_queries_keep_the_prepared_index_after_staged_cleanup() {
                     1,
                     GrantResourceBundle {
                         owner: vehicle(i),
-                        follower_min_gap_mm: 2,
+                        follower_gap_mm: 2,
                         cells: &[cell],
                         downstream: &[interval(i)],
+                        duties: &[],
                         waiting_entitlement: None,
                     },
                 )
@@ -1716,7 +1735,7 @@ fn batch_commit_and_last_clear_visit_resources_linearly_and_reuse_owner_slots() 
                     1,
                     GrantResourceBundle {
                         owner: vehicle(index as u32),
-                        follower_min_gap_mm: 2,
+                        follower_gap_mm: 2,
                         cells: &[cell],
                         downstream: &[DownstreamInterval::new(
                             LaneEdgeOrdinal::from_raw(index as u32),
@@ -1724,6 +1743,7 @@ fn batch_commit_and_last_clear_visit_resources_linearly_and_reuse_owner_slots() 
                             10,
                         )
                         .unwrap()],
+                        duties: &[],
                         waiting_entitlement: None,
                     },
                 )
@@ -1781,9 +1801,10 @@ fn batch_commit_and_last_clear_visit_resources_linearly_and_reuse_owner_slots() 
             2,
             GrantResourceBundle {
                 owner: reused,
-                follower_min_gap_mm: 2,
+                follower_gap_mm: 2,
                 cells: &addresses[..1],
                 downstream: &interval,
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1803,9 +1824,10 @@ fn unused_grant_expires_without_committed_authority() {
             1,
             GrantResourceBundle {
                 owner: vehicle(1),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[cell],
                 downstream: &[DownstreamInterval::new(LaneEdgeOrdinal::from_raw(0), 0, 1).unwrap()],
+                duties: &[],
                 waiting_entitlement: None,
             },
         )
@@ -1829,9 +1851,10 @@ fn pure_waiting_grant_consumes_entitlement_without_empty_reservation() {
             9,
             GrantResourceBundle {
                 owner: vehicle(1),
-                follower_min_gap_mm: 0,
+                follower_gap_mm: 0,
                 cells: &[],
                 downstream: &[],
+                duties: &[],
                 waiting_entitlement: Some(WaitingAdmissionEntitlement::new(vehicle(1), zone, 9)),
             },
         )
@@ -1845,9 +1868,10 @@ fn pure_waiting_grant_consumes_entitlement_without_empty_reservation() {
                 9,
                 GrantResourceBundle {
                     owner: vehicle(1),
-                    follower_min_gap_mm: 0,
+                    follower_gap_mm: 0,
                     cells: &[],
                     downstream: &[],
+                    duties: &[],
                     waiting_entitlement: Some(WaitingAdmissionEntitlement::new(
                         vehicle(1),
                         zone,

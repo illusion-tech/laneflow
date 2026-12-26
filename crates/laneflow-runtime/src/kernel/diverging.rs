@@ -8,7 +8,7 @@ use laneflow_static_network::{SharedTrafficNetwork, vehicle::HandoffBinding};
 
 use super::occupancy::{LeaderContact, LeaderQueryHorizon};
 use super::phase::StepReadView;
-use super::tables::{CompiledRoute, occupancy_front_gap, try_route_vec};
+use super::tables::{CompiledRoute, occupancy_front_contact, occupancy_front_gap, try_route_vec};
 use super::vehicle_store::MotionPosition;
 use crate::{RouteError, RouteHandle, StepError, VehicleHandle, VehicleState};
 
@@ -154,7 +154,7 @@ fn comparable(left: &[LaneEdgeOrdinal], right: &[LaneEdgeOrdinal]) -> bool {
 pub(crate) struct Body<'a> {
     pub(crate) route: &'a CompiledRoute,
     pub(crate) cursor: usize,
-    progress_mm: u32,
+    pub(crate) progress_mm: u32,
     /// 车头的路线里程。
     pub(crate) front_mm: i64,
     pub(crate) length_mm: u32,
@@ -178,6 +178,31 @@ impl<'a> Body<'a> {
 
     fn rear_mm(self) -> i64 {
         self.front_mm - i64::from(self.length_mm)
+    }
+
+    /// 当前路段上的车身长度。路线从车身中段开始时，更靠后的车身不在路线上，前车间隙也只算到路线起点。
+    pub(crate) fn covered_mm(self) -> Option<i64> {
+        let leg = u32::try_from(self.route.ordinary_leg_start(self.cursor)).ok()?;
+        let start_mm = self.route.mileage_mm(leg, 0)?;
+        Some(i64::from(self.length_mm).min(self.front_mm - start_mm))
+    }
+
+    /// 同一路径上的前车 `leader`，从它在本车路线上的车尾到车头的长度。
+    ///
+    /// 前车从其他来路驶入、车尾还在原来的边上时，前车间隙只算到汇入点，这里也从汇入点算起。正在换道、
+    /// 路线还没有进入本车前方的前车没有共同的边，按 [`Self::covered_mm`]。
+    pub(crate) fn leader_covered_mm(self, leader: Body<'_>, lengths: &[u32]) -> Option<i64> {
+        let contact = occupancy_front_contact(
+            lengths,
+            &self.route.edges,
+            self.cursor,
+            self.progress_mm,
+            &leader.route.edges,
+            leader.cursor,
+            leader.progress_mm,
+            leader.length_mm,
+        );
+        contact.map_or_else(|| leader.covered_mm(), |(_, body_mm)| Some(body_mm))
     }
 
     /// 从车头所在边起，前方 `ahead_mm` 以内的各条边；路线更早结束时到终点为止。
@@ -860,7 +885,7 @@ impl<'a> StepReadView<'a> {
     }
 
     /// 同一路径上间隙不超过 `within_mm` 的最近前车；准入预检时把新车一并考虑。
-    fn nearest_ordinary_leader(
+    pub(crate) fn nearest_ordinary_leader(
         self,
         vehicle: VehicleHandle,
         follower: Body<'a>,

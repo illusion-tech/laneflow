@@ -15,10 +15,11 @@ use super::{
     sample::LocatedSample,
 };
 use crate::{
-    DownstreamInterval, DownstreamRoutePoint, RouteHandle, StepError, StepOutcome, TickInput,
-    TrafficWorld, VehicleHandle, VehicleState, VehicleStatus,
+    DownstreamInterval, RouteHandle, StepError, StepOutcome, TickInput, TrafficWorld,
+    VehicleHandle, VehicleState, VehicleStatus,
     kernel::{
         conflict::intervals_conflict,
+        conflict_tick::StackMember,
         motion_updates::MotionUpdates,
         phase::{StepReadView, StepWorkspace},
         tables::CompiledRoute,
@@ -659,21 +660,19 @@ impl<'a> StepReadView<'a> {
             .map(|(record, plan)| (record, Some(plan)))
     }
 
-    /// 已获准的换道是否使车辆不能取得 `claims`：保护与声明重叠或间距不足，或落在 `head` 所需位置之后的
-    /// 最小间距以内（联合设计 §6.6）。正式授权与新生成准入用它判断，拍初预览用同样的两项。
+    /// 已获准的换道是否与车辆的某段声明重叠或间距不足（联合设计 §6.6）。
     pub(in crate::kernel) fn handoffs_deny_claims(
         self,
         owner: VehicleHandle,
         gap_mm: u32,
         claims: &[DownstreamInterval],
-        (head, required): (VehicleState, DownstreamRoutePoint),
     ) -> Option<bool> {
         for &claim in claims {
             if self.handoff_hits_claim(owner, gap_mm, claim)? {
                 return Some(true);
             }
         }
-        self.handoff_inside_gap(head, required)
+        Some(false)
     }
 
     /// 换道保护是否与车辆的一段声明重叠或间距不足。自身的保护不计；运动阶段也计入本拍刚获准的换道。
@@ -715,15 +714,11 @@ impl<'a> StepReadView<'a> {
         Some(false)
     }
 
-    /// 换道保护是否落在车辆所需位置之后的一个最小间距以内（联合设计 §6.6）。自身的保护不计。
-    pub(in crate::kernel) fn handoff_inside_gap(
-        self,
-        vehicle: VehicleState,
-        required: DownstreamRoutePoint,
-    ) -> Option<bool> {
+    /// 换道保护是否落在车辆所需位置之后须留出的间距以内（联合设计 §6.6）。自身的保护不计。
+    pub(in crate::kernel) fn handoff_inside_gap(self, member: StackMember) -> Option<bool> {
         for held in self.handoff_reservations() {
-            if held.vehicle != vehicle.handle
-                && self.protection_inside_gap(vehicle, required, &held.protections)?
+            if held.vehicle != member.state.handle
+                && self.protection_inside_gap(member, &held.protections)?
             {
                 return Some(true);
             }
@@ -734,20 +729,14 @@ impl<'a> StepReadView<'a> {
     /// 不论下一条边有没有其他来路都计入，因为换道的车辆从相邻车道进入，不经过汇入点。
     pub(in crate::kernel) fn protection_inside_gap(
         self,
-        vehicle: VehicleState,
-        required: DownstreamRoutePoint,
+        member: StackMember,
         protections: &[HandoffProtection],
     ) -> Option<bool> {
-        let traffic = self.binding.revision.traffic();
-        let gap_mm = traffic
-            .relations()
-            .vehicle_profile(vehicle.profile)?
-            .min_gap_mm();
         let mut inside = false;
-        self.compiled_route(vehicle.route)?.visit_gap_ahead(
-            traffic,
-            required,
-            gap_mm,
+        self.compiled_route(member.state.route)?.visit_gap_ahead(
+            self.binding.revision.traffic(),
+            member.required,
+            member.gap_mm,
             |edge, start_mm, end_mm| {
                 inside |= protections
                     .iter()

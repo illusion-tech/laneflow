@@ -88,10 +88,8 @@ applicability = "#applicability"
 
 **已实现**：可以按固定步长、修订和来源绑定保存并恢复世界。执行配置由宿主另外提供。
 
-- **条件与边界**：恢复核对语义容量和完整性，容量不能缩小。登记窗口、已提交横移及组合预约随普通路口的逐车预约终点按快照 §2.1 保存与恢复。生产版本以
+- **条件与边界**：恢复核对语义容量和完整性，容量不能缩小。登记窗口、已提交横移及组合预约随普通路口的逐车预约终点按快照 §2.1 保存与恢复，腾让义务按 §2.2。生产版本以
   `SNAPSHOT_FORMAT_VERSION`、`RUNTIME_STATE_VERSION` 和 `RUNTIME_STATE_DIGEST_VERSION` 为准，本页不另立版本表。
-- **已知缺口**：同路线的两车先后获准通过冲突区以后，另一辆车从没有声明的汇入点驶到它们前方时，保存可能失败，
-  返回 `ConflictInvariantViolation`，世界不受影响。修正设计已接受但未实现，见 [#1898][issue-1898]。
 - **依据**：[快照 §2][runtime-snapshot-versions]、
   [§5][runtime-snapshot-restore]、[§6][runtime-snapshot-replay]、
   [§9][runtime-snapshot-g2]。常量见
@@ -245,7 +243,7 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [runtime-snapshot-restore]: ../design/traffic-runtime-snapshot.md#5-保存与恢复
 [runtime-snapshot-replay]: ../design/traffic-runtime-snapshot.md#6-回放与确定性状态摘要
 [route-system]: ../design/route-system.md
-[runtime-snapshot-g2]: ../design/traffic-runtime-snapshot.md#9-runtime-snapshot-v8-的-g2-边界与必测义务
+[runtime-snapshot-g2]: ../design/traffic-runtime-snapshot.md#9-runtime-snapshot-v9-的-g2-边界与必测义务
 [snapshot-rs]: ../../crates/laneflow-runtime/src/admin/snapshot.rs
 [revision-cutover-strategy]: ../design/traffic-runtime-revision-cutover.md#3-迁移策略封闭种类选择器
 [revision-cutover-state-machine]: ../design/traffic-runtime-revision-cutover.md#4-状态机
@@ -295,6 +293,5 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [issue-305-correction]: https://github.com/illusion-tech/laneflow/issues/305#issuecomment-6708446002
 [issue-306-review]: https://github.com/illusion-tech/laneflow/issues/306#issuecomment-6729858464
 [issue-1318]: https://github.com/illusion-tech/laneflow/issues/1318
-[issue-1898]: https://github.com/illusion-tech/laneflow/issues/1898
 [lane-change-related]: ../design/lane-change-minimal-contract.md
 [handoff-targets]: ../design/cross-section-stationing-and-lateral-geometry.md#handoff-targets

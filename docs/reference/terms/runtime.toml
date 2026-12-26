@@ -125,7 +125,7 @@ id = "clearance-gap-span"
 name = "间距段"
 english_aliases = ["clearance gap span"]
 domains = ["runtime"]
-definition = "从授权终点起、沿车辆路线向前一个自身最小间距的路段；驶入另有来路的边时，在该边上的部分并入下游声明。"
+definition = "从授权终点起、沿车辆路线向前一个自身最小间距的路段，按叠放取得的预约改为一个叠放间距；驶入另有来路的边时，在该边上的部分并入下游声明。"
 references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "gap-span" }]
 
 [[terms]]

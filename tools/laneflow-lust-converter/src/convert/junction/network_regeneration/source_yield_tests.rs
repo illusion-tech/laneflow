@@ -1102,7 +1102,7 @@ fn a_queue_of_left_turns_clears_when_only_one_side_holds_up_its_followers() {
         .iter()
         .map(|turn| converted.route(turn.from, turn.to))
         .collect();
-    // 两辆左转车和一辆直行车排在一侧，对向是三辆直行车。
+    // 两辆左转车和一辆直行车排在一侧，对向是四辆直行车。
     let starts: Vec<_> = [
         (0, 36_000),
         (0, 28_000),
@@ -1110,6 +1110,7 @@ fn a_queue_of_left_turns_clears_when_only_one_side_holds_up_its_followers() {
         (2, 36_000),
         (2, 28_000),
         (2, 20_000),
+        (2, 12_000),
     ]
     .into_iter()
     .map(|(turn, front_mm)| Start {

@@ -524,21 +524,6 @@ pub(crate) fn migrate_conflict_state(
         cells.sort_unstable_by_key(|cell| cell.address);
 
         let claim_count = source_reservation.downstream_claim_count() as usize;
-        let source_gap = source
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(source_state.profile)
-            .map(|profile| profile.min_gap_mm())
-            .ok_or(CutoverError::ConflictRevalidationFailed)?;
-        let mut source_downstream = try_staging_vec(claim_count)?;
-        for claim in source_authority.downstream_claims() {
-            if claim.follower_min_gap_mm != source_gap {
-                return Err(CutoverError::ConflictRevalidationFailed);
-            }
-            source_downstream.push(claim.interval);
-        }
         let source_downstream_plan = source
             .reservation_downstream_claim_plan_to(
                 source_range,
@@ -546,6 +531,13 @@ pub(crate) fn migrate_conflict_state(
                 source_reservation.downstream_target(),
             )
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+        let mut source_downstream = try_staging_vec(claim_count)?;
+        for claim in source_authority.downstream_claims() {
+            if claim.follower_gap_mm != source_downstream_plan.gap_mm() {
+                return Err(CutoverError::ConflictRevalidationFailed);
+            }
+            source_downstream.push(claim.interval);
+        }
         let mut expected_source = try_staging_vec(source_downstream_plan.raw_interval_capacity())?;
         source
             .derive_reservation_downstream_claims_from_plan(
@@ -582,11 +574,11 @@ pub(crate) fn migrate_conflict_state(
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         if !rebinding.conflict_path_rebinds(
             &source.binding.revision,
-            &target.binding.revision,
+            &target.binding,
             target_compiled,
             target_range,
-            target_downstream_plan.target(),
             target_state.profile,
+            target_downstream_plan,
         ) {
             return Err(CutoverError::ConflictRevalidationFailed);
         }
@@ -597,26 +589,19 @@ pub(crate) fn migrate_conflict_state(
         if downstream != mapped_source {
             return Err(CutoverError::ConflictRevalidationFailed);
         }
-        let follower_min_gap_mm = target
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(target_state.profile)
-            .map(|profile| profile.min_gap_mm())
-            .filter(|target_gap| *target_gap == source_gap)
-            .ok_or(CutoverError::ConflictRevalidationFailed)?;
         arbiter
             .write()
             .restore_reservation(
                 handle,
                 crate::kernel::conflict::RestoredConflictReservation {
-                    follower_min_gap_mm,
+                    follower_gap_mm: target_downstream_plan.gap_mm(),
                     acquired_tick: source_reservation.acquired_tick(),
                     downstream_target: target_downstream_plan.target(),
                     passage_range: target_range,
                     cells: &cells,
                     downstream: &downstream,
+                    // 义务原样带过，不按目标修订重算；车辆的路线出现下标不随修订改变。
+                    duties: source_authority.duties,
                 },
             )
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
@@ -720,7 +705,7 @@ pub(crate) fn migrate_conflict_state(
             .ok_or(CutoverError::ConflictRevalidationFailed)?
             .maneuver_traversal = Some(traversal);
     }
-    if !target.conflict_state_valid() || target.conflict_platoons_valid() != Ok(true) {
+    if !target.conflict_state_valid() {
         return Err(CutoverError::ConflictRevalidationFailed);
     }
     Ok(ConflictCutoverFinalizationPlan {
@@ -970,11 +955,11 @@ pub(crate) fn project_expected_conflict(
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         if !rebinding.conflict_path_rebinds(
             &source.binding.revision,
-            &target.binding.revision,
+            &target.binding,
             target_compiled,
             target_range,
-            downstream_plan.target(),
             target_state.profile,
+            downstream_plan,
         ) {
             return Err(CutoverError::ConflictRevalidationFailed);
         }

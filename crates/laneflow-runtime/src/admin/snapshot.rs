@@ -13,17 +13,18 @@ use thiserror::Error;
 
 pub(crate) mod handoff;
 
-use crate::kernel::conflict::RelativeDownstreamEnd;
+use crate::kernel::conflict::{ClearingDuty, RelativeDownstreamEnd};
 use crate::{
-    CommittedNetworkSource, ParkingBinding, ParkingTarget, TrafficWorld, VehicleStatus, WorldConfig,
+    CommittedNetworkSource, ParkingBinding, ParkingTarget, TrafficWorld, VehicleHandle,
+    VehicleStatus, WorldConfig,
 };
 #[cfg(test)]
 use crate::{WorldConfigInput, WorldId, WorldInstallInput};
 
 /// LFRS 容器格式版本（快照合同 §4）。
-pub const SNAPSHOT_FORMAT_VERSION: u32 = 8;
+pub const SNAPSHOT_FORMAT_VERSION: u32 = 9;
 /// Runtime 逻辑状态形状轴（快照合同 §2 版本轴分离）。
-pub const RUNTIME_STATE_VERSION: u16 = 6;
+pub const RUNTIME_STATE_VERSION: u16 = 7;
 
 /// 快照局部标识的起点（1..=N 分配，0 保留为非法）。
 pub(crate) const FIRST_SNAPSHOT_ID: u64 = 1;
@@ -292,7 +293,16 @@ pub struct CapturedConflictPassage {
     pub(crate) clearance_progress_mm: u32,
 }
 
-/// 快照中的冲突预约：获得刻度、机动锚点、通行段与下游区间集合。
+/// 快照中的一项腾让义务：负义务的车辆，以及它自己路线上的所需位置。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CapturedClearingDuty {
+    pub(crate) snapshot_vehicle_id: u64,
+    /// 从该车当前的 `route_edge_index` 起算。
+    pub(crate) occurrence_offset: u32,
+    pub(crate) progress_mm: u32,
+}
+
+/// 快照中的冲突预约：获得刻度、机动锚点、通行段、授权终点与尚未兑现的腾让义务。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CapturedConflictReservation {
     pub(crate) acquired_tick: u64,
@@ -301,6 +311,8 @@ pub struct CapturedConflictReservation {
     pub(crate) admission_gate: ContractStableId128,
     pub(crate) passages: Vec<CapturedConflictPassage>,
     pub(crate) downstream_end: RelativeDownstreamEnd,
+    /// 由近及远。
+    pub(crate) clearing_duties: Vec<CapturedClearingDuty>,
 }
 
 /// 快照中的冲突滞后状态：通行段定位值与滞后基准。
@@ -609,6 +621,14 @@ impl CapturedSnapshot {
 }
 
 impl crate::kernel::state::WorldState {
+    /// 所需位置的出现下标，从负义务车辆当前的 `route_edge_index` 起算。
+    pub(super) fn duty_occurrence_offset(&self, duty: &ClearingDuty) -> Option<u32> {
+        let vehicle = self.vehicle_state(duty.vehicle)?;
+        duty.required
+            .route_edge_index()
+            .checked_sub(vehicle.route_edge_index)
+    }
+
     pub(super) fn validate_snapshot_authority(&self) -> Result<(), SnapshotCaptureError> {
         let key = |h: &crate::kernel::handoff::execution::ActiveRouteHandoff| {
             (h.vehicle.index(), h.source_index)
@@ -728,6 +748,34 @@ impl crate::kernel::state::WorldState {
         capture_map_try_reserve(&mut vehicle_id_by_handle, vehicle_ids.len())?;
         for &(generation, index, snapshot_vehicle_id) in &vehicle_ids {
             vehicle_id_by_handle.insert((generation, index), snapshot_vehicle_id);
+        }
+        let vehicle_id_for = |handle: VehicleHandle| -> Result<u64, SnapshotCaptureError> {
+            vehicle_id_by_handle
+                .get(&(handle.generation(), handle.index()))
+                .copied()
+                .ok_or(SnapshotCaptureError::ConflictInvariantViolation)
+        };
+        for owed in self
+            .conflict_read()
+            .duties()
+            .chunk_by(|left, right| left.beneficiary == right.beneficiary)
+        {
+            let invalid = SnapshotCaptureError::ConflictInvariantViolation;
+            let mut clearing_duties = Vec::new();
+            capture_try_reserve_exact(&mut clearing_duties, owed.len())?;
+            for duty in owed {
+                clearing_duties.push(CapturedClearingDuty {
+                    snapshot_vehicle_id: vehicle_id_for(duty.vehicle)?,
+                    occurrence_offset: self.duty_occurrence_offset(duty).ok_or(invalid)?,
+                    progress_mm: duty.required.progress_mm(),
+                });
+            }
+            let index = vehicle_id_for(owed[0].beneficiary)? - FIRST_SNAPSHOT_ID;
+            vehicles
+                .get_mut(usize::try_from(index).map_err(|_| invalid)?)
+                .and_then(|vehicle| vehicle.conflict_reservation.as_mut())
+                .ok_or(invalid)?
+                .clearing_duties = clearing_duties;
         }
         let mut live_order = Vec::new();
         capture_try_reserve_exact(&mut live_order, self.committed.live_order.len())?;
@@ -1120,18 +1168,7 @@ impl crate::kernel::state::WorldState {
                     &mut committed_downstream,
                     reservation.downstream_claim_count() as usize,
                 )?;
-                let follower_min_gap_mm = self
-                    .binding
-                    .revision
-                    .traffic()
-                    .relations()
-                    .vehicle_profile(state.profile)
-                    .expect("committed vehicle profile resolves")
-                    .min_gap_mm();
                 for claim in authority.downstream_claims() {
-                    if claim.follower_min_gap_mm != follower_min_gap_mm {
-                        return Err(SnapshotCaptureError::ConflictInvariantViolation);
-                    }
                     committed_downstream.push(claim.interval);
                 }
                 let mut derived_downstream = Vec::new();
@@ -1157,7 +1194,11 @@ impl crate::kernel::state::WorldState {
                     &mut derived_downstream,
                 )
                 .map_err(|_| SnapshotCaptureError::ConflictInvariantViolation)?;
-                if committed_downstream != derived_downstream {
+                if committed_downstream != derived_downstream
+                    || authority
+                        .downstream_claims()
+                        .any(|claim| claim.follower_gap_mm != downstream_plan.gap_mm())
+                {
                     return Err(SnapshotCaptureError::ConflictInvariantViolation);
                 }
                 Some(CapturedConflictReservation {
@@ -1175,6 +1216,8 @@ impl crate::kernel::state::WorldState {
                         reservation.downstream_target(),
                     )
                     .ok_or(SnapshotCaptureError::ConflictInvariantViolation)?,
+                    // 引用其他车辆，由调用方在全部局部标识确定以后填写。
+                    clearing_duties: Vec::new(),
                 })
             }
         };
@@ -1232,7 +1275,7 @@ mod tests {
     use super::*;
     use crate::admin::cutover::tests::transaction_tests::world_with_vehicle;
     use crate::{ParkedVehicleSpawnInput, ParkingTarget, RouteRegisterInput, TickInput};
-    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v8 as wire;
+    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v9 as wire;
 
     #[test]
     fn capture_binds_cursors_config_and_origin() {

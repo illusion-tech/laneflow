@@ -30,30 +30,30 @@ impl RoadWindowBaseline {
     }
 }
 
-// 摘要 9 绑定 LFCA 9。以 f0dbb7ab 的运行时独立回放四个普通窗口，
-// 与当前实现取得相同的格式派生摘要。
+// 摘要 10 只在末尾增加腾让义务一段。以 0ee04ca16 的运行时按摘要 10 的编码独立回放四个
+// 普通窗口，与当前实现取得相同的格式派生摘要。
 // Journal 开关共用同一状态摘要基线（#1557）。
 const ROAD_1K_256: RoadWindowBaseline = RoadWindowBaseline {
     count: 1_000,
     edges: 256,
     expected_digest: ROAD_1K_256_DIGEST,
 };
-const ROAD_1K_256_DIGEST: &str = "4cbbcc115e9adfd0ee248fe687a5f26a811bda0f8d6d0ab1f9e1623f590afd50";
+const ROAD_1K_256_DIGEST: &str = "e2a2a930e13ef5ab5a13f1511eff713d6c3887377d04c278e350fe000d6cf0a7";
 const ROAD_10K_256: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 256,
     expected_digest: ROAD_10K_256_DIGEST,
 };
 const ROAD_10K_256_DIGEST: &str =
-    "cf82832bc81aa5e847611d72d99ea764bc524bd0c2a249c72aa88019132e64b5";
+    "cb2c14811cf0da5ab5e712cce3b0e07683c4cead292d2bd2b7620f05704595bc";
 const ROAD_10K_16: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 16,
     expected_digest: ROAD_10K_16_DIGEST,
 };
-const ROAD_10K_16_DIGEST: &str = "b48e5a979425c016dc9388a6164e56e2d2dd886fee0e24df8fadf1757cc7b984";
+const ROAD_10K_16_DIGEST: &str = "0e2c73440a2a83c38baab46b9a0486d43d91139fdc3529197fc4ca040e4c49a0";
 #[cfg(feature = "placement-fixtures")]
-const STATE_DIGEST: &str = "69d859a07710d0664131b6745f52d9c407e273984f8708bd039670d802d7307c";
+const STATE_DIGEST: &str = "4a348c54511387d5e34c21d9236632fbba6a4c6fd8a5f00028956d354321f2f3";
 
 #[test]
 fn road_1k_256_window_matches_frozen_digest() {

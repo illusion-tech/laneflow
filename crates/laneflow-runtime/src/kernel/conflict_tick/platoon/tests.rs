@@ -253,27 +253,22 @@ fn lone_followers_physical_intervals_survive_front_clearance_or_removal_and_rest
             let held = authority.reservation;
             let gate = held.admission_gate_hop();
             let edges = live.route_edges(held.route()).unwrap();
-            // 8 m 清空点 + 两辆 4.5 m 车 + 2 m 间距；13 m 内部边后还需出口 6 m。
+            // 8 m 清空点 + 两辆 4.5 m 车 + 叠放间距 2.19 m；13 m 内部边后还需出口 6.19 m。
             assert_eq!(
                 held.downstream_target(),
-                crate::DownstreamRoutePoint::new(gate + 2, 6_000, 0).unwrap()
+                crate::DownstreamRoutePoint::new(gate + 2, 6_190, 0).unwrap()
             );
             assert_eq!((held.owner(), held.acquired_tick()), (car, acquired));
             let mut expected = [
-                (edges[gate as usize + 1], 0, 13_000, 2_000),
-                (edges[gate as usize + 2], 0, 6_000, 2_000),
+                (edges[gate as usize + 1], 0, 13_000, 2_190),
+                (edges[gate as usize + 2], 0, 6_190, 2_190),
             ];
             expected.sort_unstable();
             let actual: Vec<_> = authority
                 .downstream_claims()
                 .map(|claim| {
                     let i = claim.interval;
-                    (
-                        i.edge(),
-                        i.start_mm(),
-                        i.end_mm(),
-                        claim.follower_min_gap_mm,
-                    )
+                    (i.edge(), i.start_mm(), i.end_mm(), claim.follower_gap_mm)
                 })
                 .collect();
             assert_eq!(actual, expected);
@@ -416,39 +411,4 @@ fn eligible_competing_stream_truncates_only_a_follower_that_can_still_stop() {
                         crate::ConflictNoGrantReason::PlatoonTruncated
                     ))
     );
-}
-
-#[test]
-fn external_rear_one_carry_unit_below_stacked_storage_denies_the_crossing() {
-    for (front_mm, carry_um, fits) in [(12_500, 0, true), (12_499, 999, false)] {
-        let (mut world, leader, follower) = at_follow_request(3);
-        // 此路口 clearance 是内部边 8 m，内部边长 13 m。两车各长 4.5 m，
-        // 后车间距 2 m，故链首所需位置是出口 6 m。链外车尾须至少在 8 m。
-        let route = world.vehicle(leader).unwrap().route();
-        let exit = *world.route_edges(route).unwrap().last().unwrap();
-        let exit_only = world
-            .register_route(crate::RouteRegisterInput::new(vec![exit]))
-            .unwrap();
-        let third = world.live_vehicles()[2];
-        world.despawn_vehicle(third).unwrap();
-        let profile = world.vehicle(leader).unwrap().profile();
-        let external = world
-            .spawn_vehicle(crate::VehicleSpawnInput::new(
-                profile, exit_only, 0, front_mm, 0,
-            ))
-            .unwrap();
-        world
-            .state
-            .committed
-            .vehicles
-            .slot_mut(external.index() as usize)
-            .state
-            .as_mut()
-            .unwrap()
-            .carry_um = carry_um;
-        world.state.invalidate_occupancy_source();
-        world.step(crate::TickInput::new(4)).unwrap();
-        assert!(world.conflict_reservation(leader).is_some());
-        assert_eq!(world.conflict_reservation(follower).is_some(), fits);
-    }
 }

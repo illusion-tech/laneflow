@@ -9,6 +9,7 @@ use super::*;
 use super::{gate_boundary, map_acquire_error, map_yield, no_grant_rank};
 use crate::kernel::conflict::{ConflictAcquireError, ConflictCandidateOrderKey};
 use crate::kernel::tables::distance_to_occurrence_progress;
+use crate::kernel::world::AuthorizedEnd;
 use crate::{
     ConflictPassageRange, ConflictResourceNoGrant, DownstreamRoutePoint, GateCandidateKind,
     ParkingBinding, StepError, VehicleHandle, VehicleState, VehicleStatus,
@@ -458,11 +459,11 @@ pub(super) enum DownstreamSegment {
     PreFailed(DownstreamEvalError),
     /// 前置计划检查全部成功：F4（downstream_work 真实预留）已是本候选
     /// 义务，raw_capacity 为真实需求；fill 为 F4 之后的填充结果（Ok 时
-    /// 值在随行 scratch.claims）——消费者必须先完成 F4 再消费 fill
+    /// 给出授权终点与其后的间距，区间在随行 scratch.claims）——消费者必须先完成 F4 再消费 fill
     /// （失败位置保真：F4 增长失败先于 F4 后填充检查失败公开）。
     Obligated {
         raw_capacity: usize,
-        fill: Result<DownstreamRoutePoint, DownstreamFillError>,
+        fill: Result<AuthorizedEnd, DownstreamFillError>,
     },
     /// 任务局部暂存不足 → 协调器同原语补算（不冒充领域分配失败）。
     Unmaterialized,
@@ -500,7 +501,6 @@ pub(super) struct ResourceShape {
 /// 按 `consume_candidate_resource` 的成功路径算出资源候选的追加形状；
 /// 检查失败、段失败、补算段或会公开错误的报告返回 `None`。
 pub(super) fn resource_shape(
-    binding: &crate::kernel::state::WorldBindingState,
     vehicle: VehicleHandle,
     update_sequence: u32,
     state: VehicleState,
@@ -526,8 +526,7 @@ pub(super) fn resource_shape(
                 cells_end: 0,
                 downstream_start: 0,
                 downstream_end: 0,
-                downstream_target: None,
-                follower_min_gap_mm: 0,
+                end: None,
                 waiting_zone: *waiting_zone,
                 preflight_no_grant: None,
             },
@@ -553,8 +552,7 @@ pub(super) fn resource_shape(
             if !matches!(cells, CellsSegment::Materialized) {
                 return None;
             }
-            let (preflight_no_grant, claims, downstream_work, downstream_target) = match downstream
-            {
+            let (preflight_no_grant, claims, downstream_work, downstream_end) = match downstream {
                 DownstreamSegment::SkippedPreflight => (*preflight_no_grant, 0, 0, None),
                 DownstreamSegment::PreFailed(DownstreamEvalError::NoGrant) => (
                     Some(
@@ -569,23 +567,17 @@ pub(super) fn resource_shape(
                 ),
                 DownstreamSegment::Obligated {
                     raw_capacity,
-                    fill: Ok(target),
+                    fill: Ok(end),
                 } => (
                     *preflight_no_grant,
                     scratch.claims.len(),
                     (*raw_capacity).max(scratch.claims.len()),
-                    Some(*target),
+                    Some(*end),
                 ),
                 DownstreamSegment::PreFailed(DownstreamEvalError::Invariant)
                 | DownstreamSegment::Obligated { fill: Err(_), .. }
                 | DownstreamSegment::Unmaterialized => return None,
             };
-            let follower_min_gap_mm = binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)?
-                .min_gap_mm();
             let cells = scratch.cells.len();
             Some(ResourceShape {
                 candidate: ConflictCandidate {
@@ -611,8 +603,7 @@ pub(super) fn resource_shape(
                     cells_end: cells,
                     downstream_start: 0,
                     downstream_end: claims,
-                    downstream_target,
-                    follower_min_gap_mm,
+                    end: downstream_end,
                     waiting_zone: *waiting_zone,
                     preflight_no_grant,
                 },
@@ -708,23 +699,20 @@ impl ConflictTaskView<'_> {
     }
 
     /// 共用领域段（#706 R3-3a）：downstream 前置计划检查（F4 之前）——
-    /// 计划派生、需求距离、profile、leader gap、后续 Gate 边界、waiting
-    /// 边界与停车锚点。Ok = F4 义务成立（调用方在原位兑现 F4）；Err(
+    /// 没有跟入链时的叠放空间与需求距离。等待区入口都有 Gate，由候选的
+    /// 下一道 Gate 一并限制。Ok = F4 义务成立（调用方在原位兑现 F4）；Err(
     /// NoGrant) 折入 preflight；Err(Invariant) 公开领域不变量错。融合与
     /// 分发同一实现。
     pub(super) fn downstream_plan_prechecks(
         self,
         state: VehicleState,
         range: ConflictPassageRange,
-        gate_hop: u32,
     ) -> Result<crate::kernel::world::ReservationDownstreamClaimPlan, DownstreamEvalError> {
         let plan = self
             .read
-            .reservation_downstream_claim_plan(range, state)
-            .map_err(|error| match error {
-                ConflictAcquireError::NoGrant(_) => DownstreamEvalError::NoGrant,
-                _ => DownstreamEvalError::Invariant,
-            })?;
+            .stacked_storage(state, range, None, |_| Ok(()))
+            .map_err(|_| DownstreamEvalError::Invariant)?
+            .ok_or(DownstreamEvalError::NoGrant)?;
         let compiled = self
             .read
             .compiled_route(state.route)
@@ -744,44 +732,7 @@ impl ConflictTaskView<'_> {
                 return Err(DownstreamEvalError::NoGrant);
             }
         }
-        let profile = self
-            .read
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .ok_or(DownstreamEvalError::Invariant)?;
-        if !self
-            .read
-            .leaders_leave_room(&state, target, profile.min_gap_mm())
-            .ok_or(DownstreamEvalError::Invariant)?
-        {
-            return Err(DownstreamEvalError::NoGrant);
-        }
-        self.downstream_hard_bounds_allow(state, gate_hop, target)?;
         Ok(plan)
-    }
-
-    pub(super) fn downstream_hard_bounds_allow(
-        self,
-        state: VehicleState,
-        gate_hop: u32,
-        target: DownstreamRoutePoint,
-    ) -> Result<(), DownstreamEvalError> {
-        if let Some(waiting) = self
-            .waiting_stop_for(&state)
-            .map_err(|_| DownstreamEvalError::Invariant)?
-            && waiting.hop > gate_hop
-        {
-            let boundary =
-                gate_boundary(waiting.hop).map_err(|_| DownstreamEvalError::Invariant)?;
-            if target > boundary {
-                return Err(DownstreamEvalError::NoGrant);
-            }
-        }
-        self.read
-            .committed_downstream_bounds_allow(state, gate_hop, target)
     }
 }
 
@@ -1291,13 +1242,7 @@ impl ConflictTaskView<'_> {
         let downstream = if preflight_no_grant.is_some() {
             DownstreamSegment::SkippedPreflight
         } else {
-            self.prepare_candidate_downstream_task(
-                state,
-                passage_range,
-                gate_hop,
-                workload_index,
-                scratch,
-            )
+            self.prepare_candidate_downstream_task(state, passage_range, workload_index, scratch)
         };
         CandidateReport::Resource {
             resource: CandidateResource {
@@ -1325,7 +1270,6 @@ impl ConflictTaskView<'_> {
         self,
         state: VehicleState,
         range: ConflictPassageRange,
-        gate_hop: u32,
         _workload_index: usize,
         scratch: &mut CandidateScratch,
     ) -> DownstreamSegment {
@@ -1337,7 +1281,7 @@ impl ConflictTaskView<'_> {
             return DownstreamSegment::PreFailed(DownstreamEvalError::Invariant);
         }
 
-        let plan = match self.downstream_plan_prechecks(state, range, gate_hop) {
+        let plan = match self.downstream_plan_prechecks(state, range) {
             Ok(plan) => plan,
             Err(error) => return DownstreamSegment::PreFailed(error),
         };
@@ -1351,7 +1295,7 @@ impl ConflictTaskView<'_> {
         }
         let fill = self
             .fill_downstream_claims(plan, claims)
-            .map(|()| plan.target());
+            .map(|()| plan.end());
         DownstreamSegment::Obligated { raw_capacity, fill }
     }
 }

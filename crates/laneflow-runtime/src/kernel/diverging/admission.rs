@@ -1,15 +1,14 @@
 //! 跟车设计 §6.6 与联合设计 §6.6：放入车辆、停车路线重绑和修订切换时对旁支关系的检查。
 
-use core::cell::Cell;
-
 use laneflow_static_contract::LaneEdgeOrdinal;
 
 use super::{Body, BranchPair, RouteDiverge, Standing, comparable, link, relate, stands};
 use crate::kernel::conflict::ConflictReservation;
+use crate::kernel::conflict_tick::StackMember;
 use crate::kernel::phase::StepReadView;
 use crate::kernel::tables::{CompiledRoute, occupancy_front_gap};
 use crate::kernel::tick::{follower_feasible, follower_safe_room_um, leader_query_horizon};
-use crate::{DownstreamRoutePoint, StepError, VehicleHandle, VehicleState, VehicleStatus};
+use crate::{DownstreamRoutePoint, VehicleHandle, VehicleState, VehicleStatus};
 
 /// 若干辆不能接受的车中，更新次序最小的一辆。
 #[derive(Clone, Copy, Default)]
@@ -149,56 +148,56 @@ impl<'a> StepReadView<'a> {
         }
     }
 
-    /// `holders` 和为它们腾让的车辆中，因 `new` 停在当前位置而到不了所需位置的第一辆。
+    /// `holders` 和为它们腾让的车辆中，因 `new` 停在当前位置而到不了所需位置的各辆。同一辆车可以给出多次。
     ///
     /// 只计 `new` 这一项限制：它们自己的前车由授权时的空间条件保证。
-    pub(crate) fn passage_blocked_by<'r>(
+    pub(crate) fn passages_blocked_by<'r>(
         self,
         new: &VehicleState,
         holders: impl IntoIterator<Item = &'r ConflictReservation>,
-    ) -> Result<Option<VehicleHandle>, StepError> {
-        let invariant = StepError::ConflictInvariantViolation;
-        let new_body = self.body_of(new).ok_or(invariant)?;
+        mut visit: impl FnMut(VehicleHandle),
+    ) -> Option<()> {
+        let new_body = self.body_of(new)?;
         for held in holders {
-            let blocked = Cell::new(Ok(None));
-            self.any_required_front(
-                held.owner(),
-                held.passage_range(),
-                held.downstream_target(),
-                |state, required| {
-                    let passes = self.passes_beyond(&state, required, new_body);
-                    blocked.set(match passes {
-                        Some(true) => return false,
-                        Some(false) => Ok(Some(state.handle)),
-                        None => Err(invariant),
-                    });
-                    true
-                },
-            )?;
-            if let Some(vehicle) = blocked.get()? {
-                return Ok(Some(vehicle));
+            for member in self.clearing_members(held) {
+                let member = member?;
+                if !self.passes_beyond(member, new_body)? {
+                    visit(member.state.handle);
+                }
             }
         }
-        Ok(None)
+        Some(())
     }
 
-    /// `ahead` 停在当前位置时，`state` 能否独立到达 `required`；只计这一项限制。
-    fn passes_beyond(
-        self,
-        state: &VehicleState,
-        required: DownstreamRoutePoint,
-        ahead: Body<'_>,
-    ) -> Option<bool> {
+    /// `ahead` 停在当前位置时，`member` 能否独立到达所需位置，并在其后留出它须留出的间距；只计这一项
+    /// 限制（[准入] §3.3）。
+    ///
+    /// 按单车取得的预约只须能到达。叠放间距不小于停稳判定的上限，留出它时一定能到达。
+    fn passes_beyond(self, member: StackMember, ahead: Body<'_>) -> Option<bool> {
+        let StackMember {
+            state,
+            required,
+            gap_mm,
+            stacked,
+            ..
+        } = member;
         let traffic = self.binding.revision.traffic();
-        let body = self.body_of(state)?;
+        let body = self.body_of(&state)?;
         let target_mm = body
             .route
             .mileage_mm(required.route_edge_index(), required.progress_mm())?;
-        let reach = self.reach_of(state, body, target_mm)?;
-        // 更远处的车尾不影响车辆起步，不必再往前找。
+        let reach = self.reach_of(&state, body, target_mm)?;
+        let clears = |rear_mm: i64| {
+            if stacked {
+                rear_mm - target_mm >= i64::from(gap_mm)
+            } else {
+                reach.arrives_behind(target_mm, rear_mm)
+            }
+        };
+        // 更远处的车尾没有影响，不必再往前找。
         let last = body
             .route
-            .cursor_before(target_mm + reach.window_mm + 1)
+            .cursor_before(target_mm + reach.window_mm.max(i64::from(gap_mm)) + 1)
             .max(body.cursor);
         let ordinary = occupancy_front_gap(
             traffic.lane_lengths_millimetres(),
@@ -210,27 +209,38 @@ impl<'a> StepReadView<'a> {
             ahead.progress_mm,
             ahead.length_mm,
         );
-        if ordinary.is_some_and(|gap_mm| !reach.arrives_behind(target_mm, body.front_mm + gap_mm)) {
+        if ordinary.is_some_and(|gap_mm| !clears(body.front_mm + gap_mm)) {
             return Some(false);
         }
-        Some(
-            link(traffic, body, ahead).is_none_or(|link| reach.arrives_past(target_mm, body, link)),
-        )
+        Some(link(traffic, body, ahead).is_none_or(|link| {
+            // 到达之前就对新车让开时，只须能到达让开的位置。
+            if body.front_mm + link.follower_release_mm < target_mm {
+                reach.arrives_past(target_mm, body, link)
+            } else {
+                clears(body.front_mm + link.gap_mm)
+            }
+        }))
     }
 
-    /// 停车路线重绑须保留的路段：从车头到 `required`，再加上车尾停在那里就会妨碍 `state` 到达的一段
-    /// （联合设计 §6.11）。
+    /// 停车路线重绑须保留的路段：从车头到 `required`，再加上车尾停在那里就会妨碍 `state` 到达的一段；
+    /// 按叠放取得时改为加上叠放间距，它不小于前者（联合设计 §6.11）。
     pub(crate) fn kept_path_mm(
         self,
         state: &VehicleState,
         required: DownstreamRoutePoint,
+        stacked: bool,
     ) -> Option<i64> {
         let body = self.body_of(state)?;
         let target_mm = body
             .route
             .mileage_mm(required.route_edge_index(), required.progress_mm())?;
-        let reach = self.reach_of(state, body, target_mm)?;
-        Some(target_mm - body.front_mm + reach.rest_gap_mm())
+        let clear_mm = if stacked {
+            // 车尾恰在叠放间距之外时已不妨碍。
+            i64::from(self.stack_gap_mm(state)?) - 1
+        } else {
+            self.reach_of(state, body, target_mm)?.rest_gap_mm()
+        };
+        Some(target_mm - body.front_mm + clear_mm)
     }
 
     /// 停车路线重绑：`old` 与 `new` 是同一车身在新旧路线上的位置。已经驶过的分流点和前方
@@ -355,33 +365,111 @@ impl<'a> StepReadView<'a> {
         Some(None)
     }
 
-    /// 预约持有者和负有腾让义务的车辆前方，是否都没有旁支前车会妨碍它们到达所需位置。
-    pub(crate) fn passages_clear_of_branches(self) -> Result<bool, StepError> {
-        let invariant = StepError::ConflictInvariantViolation;
-        let relations = self.binding.revision.traffic().relations();
-        let valid = Cell::new(true);
-        for held in self.conflict_read().committed_reservations() {
-            if self.any_required_front(
-                held.owner(),
-                held.passage_range(),
-                held.downstream_target(),
-                |state, required| {
-                    let clear = relations
-                        .vehicle_profile(state.profile)
-                        .and_then(|profile| {
-                            self.branch_leaders_leave_room(&state, required, profile.min_gap_mm())
-                        });
-                    valid.set(clear.is_some());
-                    clear != Some(true)
-                },
-            )? {
-                return if valid.get() {
-                    Ok(false)
-                } else {
-                    Err(invariant)
-                };
+    /// 修订切换：`self` 是目标修订，`source` 是切换之前，两边的车辆状态和预约相同。是否有车辆在切换以后才妨碍
+    /// 预约持有者或为它腾让的车辆（联合设计 §6.11）。
+    ///
+    /// `self` 的占用索引须是当前的，`source` 的不使用。`None` 表示引用不一致。
+    pub(crate) fn newly_obstructed(self, source: StepReadView<'_>) -> Option<bool> {
+        let [ledger, before] = [self.conflict_read(), source.conflict_read()];
+        for held in ledger.committed_reservations() {
+            let owner = held.owner();
+            let duties = ledger.duties_to(owner);
+            let member = |read: StepReadView<'_>, held: &ConflictReservation| {
+                read.holder_member(owner, held.passage_range(), held.downstream_target())
+            };
+            let holder = (
+                member(self, held)?,
+                member(source, &before.reservation(owner)?)?,
+            );
+            let obliged = duties.iter().zip(before.duties_to(owner));
+            let obliged = obliged.map(|(after, before)| {
+                Some((self.obliged_member(after)?, source.obliged_member(before)?))
+            });
+            for pair in core::iter::once(Some(holder)).chain(obliged) {
+                let (after, before) = pair?;
+                let mut obstructed = Some(false);
+                self.visit_vehicles_ahead(after, |vehicle| {
+                    // 仍为同一预约腾让的车辆还会前进，由“到位间距”核对。
+                    if obstructed != Some(false)
+                        || duties.iter().any(|duty| duty.vehicle == vehicle)
+                    {
+                        return;
+                    }
+                    obstructed = self
+                        .obstructs(after, vehicle)
+                        .and_then(|after| Some(after && !source.obstructs(before, vehicle)?));
+                })?;
+                if obstructed? {
+                    return Some(true);
+                }
             }
         }
-        Ok(true)
+        Some(false)
+    }
+
+    /// 车尾可能在 `member` 所需位置之后的间距以内的各辆车，包括旁支前车。同一辆车可以给出多次。
+    fn visit_vehicles_ahead(
+        self,
+        member: StackMember,
+        mut visit: impl FnMut(VehicleHandle),
+    ) -> Option<()> {
+        let StackMember {
+            state,
+            required,
+            gap_mm,
+            ..
+        } = member;
+        let body = self.body_of(&state)?;
+        let clear_mm = body
+            .route
+            .mileage_mm(required.route_edge_index(), required.progress_mm())?
+            + i64::from(gap_mm);
+        for edge in &body.route.edges[body.cursor..=body.route.cursor_before(clear_mm)] {
+            for vehicle in self.derived.occupancy.edge_vehicles(edge.index()) {
+                if vehicle != state.handle {
+                    visit(vehicle);
+                }
+            }
+        }
+        self.visit_branch_leaders(state.handle, body, clear_mm - body.front_mm - 1, |leader| {
+            visit(leader.vehicle);
+        });
+        Some(())
+    }
+
+    /// `vehicle` 是否在 `member` 前方，并且从所需位置到它的车尾不足 `member` 须留出的间距。
+    ///
+    /// 车尾按车身实际占用的路段计。可以略过的旁支前车除外（联合设计 §6.6）。
+    fn obstructs(self, member: StackMember, vehicle: VehicleHandle) -> Option<bool> {
+        let StackMember {
+            state,
+            required,
+            gap_mm,
+            ..
+        } = member;
+        let traffic = self.binding.revision.traffic();
+        let body = self.body_of(&state)?;
+        let other = self.body_of(&self.vehicle_state(vehicle)?)?;
+        let required_mm = body
+            .route
+            .mileage_mm(required.route_edge_index(), required.progress_mm())?;
+        let short = |ahead_mm: i64| body.front_mm + ahead_mm - required_mm < i64::from(gap_mm);
+        let ordinary = occupancy_front_gap(
+            traffic.lane_lengths_millimetres(),
+            &body.route.edges,
+            body.cursor,
+            body.progress_mm,
+            &other.route.edges,
+            other.cursor,
+            other.progress_mm,
+            other.length_mm,
+        );
+        if ordinary.is_some_and(short) {
+            return Some(true);
+        }
+        match link(traffic, body, other).filter(|link| short(link.gap_mm)) {
+            Some(link) => Some(!self.may_pass(&state, body, required_mm, vehicle, link)?),
+            None => Some(false),
+        }
     }
 }
