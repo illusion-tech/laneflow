@@ -9,6 +9,8 @@ use laneflow_static_contract::LaneEdgeOrdinal;
 
 #[path = "cross_edge_gap/lifecycle.rs"]
 pub(super) mod lifecycle;
+#[path = "cross_edge_gap/stacking.rs"]
+mod stacking;
 
 pub(super) type Route = &'static [&'static str];
 /// 一辆车：路线、车型、车头里程和速度。
@@ -378,6 +380,16 @@ pub(super) fn reload(
     scene: &Bench,
     snapshot: &crate::CapturedSnapshot,
 ) -> Result<Bench, crate::SnapshotRestoreError> {
+    let restored = restore(scene, snapshot)?;
+    assert_eq!(&restored.world.capture_snapshot().unwrap(), snapshot);
+    Ok(restored)
+}
+
+/// 从快照恢复。有车辆走完或停好时，恢复会重排快照中的车辆编号，只能比较摘要。
+fn restore(
+    scene: &Bench,
+    snapshot: &crate::CapturedSnapshot,
+) -> Result<Bench, crate::SnapshotRestoreError> {
     let image = crate::restore_lfrs(
         &crate::encode_lfrs(snapshot),
         scene.world.revision(),
@@ -386,10 +398,8 @@ pub(super) fn reload(
         ExecutionConfig::new(std::num::NonZeroU32::MIN),
         crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
     )?;
-    let world = image.into_world();
-    assert_eq!(&world.capture_snapshot().unwrap(), snapshot);
     Ok(Scene {
-        world,
+        world: image.into_world(),
         layout: (),
         cars: Vec::new(),
     })
@@ -690,7 +700,7 @@ impl Fork {
     }
 }
 
-/// 两辆车的跟入链。`exit_m` 为 6.5 m 时，间距都是 2 m 的后车授权终点在分叉之前 1 m。
+/// 两辆车的跟入链。`exit_m` 为 6.5 m 时，间距都是 2 m 的后车授权终点在分叉之前约 1 m。
 fn chain(side: bool, exit_m: f64) -> Network {
     Fork {
         own: (1, 14.5),
@@ -798,7 +808,7 @@ fn change_on(vehicle: VehicleHandle, edge: LaneEdgeOrdinal, start_mm: u32) -> Ac
     }
 }
 
-/// 换道保护恰在所需位置之后一个最小间距处时允许，少 1 mm 时拒绝。先授权后换道与先换道后授权
+/// 换道保护恰在所需位置之后须留出的间距处时允许，少 1 mm 时拒绝。先授权后换道与先换道后授权
 /// 用同一判断。
 fn check_protection(scene: &mut Bench, edge: &str, first_allowed_mm: u32) {
     assert!(scene.world.state.committed.handoffs.is_empty());
@@ -818,7 +828,7 @@ fn check_protection(scene: &mut Bench, edge: &str, first_allowed_mm: u32) {
 }
 
 #[test]
-fn a_lane_change_leaves_one_gap_beyond_the_required_position() {
+fn a_lane_change_leaves_the_gap_beyond_the_required_position() {
     let single = |own_m, side| {
         let network = Merge {
             own_m,
@@ -836,7 +846,7 @@ fn a_lane_change_leaves_one_gap_beyond_the_required_position() {
     check_protection(&mut single(14.5, true), "exit", 1_000);
     check_protection(&mut single(14.5, false), "exit", 1_000);
 
-    // 链首的间距 3 m，后车 2 m。所需位置在出口末端之前 1 m，链首随后驶入 left。
+    // 叠放间距：链首 3.01 m，后车 2.006 m。所需位置在出口末端之前 0.994 m，链首随后驶入 left。
     let cars = [
         (LEFT, 1, STOP_MM, 0),
         (RIGHT, 0, STOP_MM - CAR_MM - 3_000, 0),
@@ -847,17 +857,17 @@ fn a_lane_change_leaves_one_gap_beyond_the_required_position() {
             .until(10_000, |scene| scene.holds(0) && scene.holds(1))
             .is_some()
     );
-    check_protection(&mut scene, "left", 2_000);
+    check_protection(&mut scene, "left", 2_016);
     // 后车只须前进到单车的终点，它自己的间距不到分叉处。
     assert!(!scene.blocks("right", 0));
     // 链首释放自己的预约后，仍为后车负有义务。
     assert!(scene.until(10_000, |scene| !scene.holds(0)).is_some());
-    assert!(scene.holds(1) && scene.front_mm(0) < 85_500);
-    check_protection(&mut scene, "left", 2_000);
+    assert!(scene.holds(1) && scene.front_mm(0) < 85_506);
+    check_protection(&mut scene, "left", 2_016);
     // 链首越过所需位置后，不再限制 left 上的换道。
     assert!(
         scene
-            .until(10_000, |scene| scene.front_mm(0) > 85_500)
+            .until(10_000, |scene| scene.front_mm(0) > 85_506)
             .is_some()
     );
     assert!(scene.holds(1) && !scene.blocks("left", 0));
@@ -911,7 +921,7 @@ fn a_refused_follower_keeps_braking_after_the_cars_ahead_release() {
 
 #[test]
 fn a_follower_brakes_for_the_change_that_blocks_the_head_of_its_chain() {
-    // 链首的间距 3 m，所需位置在出口末端之前 1 m；后车正接近停止线，跟入后驶向另一分支。
+    // 链首的叠放间距 3.01 m，所需位置在出口末端之前 0.994 m；后车正接近停止线，跟入后驶向另一分支。
     for (front_mm, speed, may_change) in [(STOP_MM - 14_000, 8_000, false), (30_000, 8_000, true)] {
         let cars = [
             (LEFT, 1, STOP_MM, 0),
@@ -922,7 +932,7 @@ fn a_follower_brakes_for_the_change_that_blocks_the_head_of_its_chain() {
         assert!(scene.until(1_000, |scene| scene.holds(0)).is_some());
         let [follower, changer] = [1, 2].map(|car| scene.cars[car].vehicle);
         let left = scene.edge("left");
-        for (start_mm, blocked) in [(2_000, false), (1_999, true)] {
+        for (start_mm, blocked) in [(2_016, false), (2_015, true)] {
             let change = change_on(changer, left, start_mm);
             let state = &mut scene.world.state;
             state.ensure_current_occupancy().unwrap();

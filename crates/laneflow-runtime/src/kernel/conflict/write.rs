@@ -108,12 +108,13 @@ impl<'world> ConflictWrite<'world> {
         restored: RestoredConflictReservation<'_>,
     ) -> Result<ConflictReservation, ConflictAcquireError> {
         let RestoredConflictReservation {
-            follower_min_gap_mm,
+            follower_gap_mm,
             acquired_tick,
             downstream_target,
             passage_range,
             cells,
             downstream,
+            duties,
         } = restored;
         if downstream_target.carry_um() != 0
             || downstream_target.route_edge_index() < passage_range.admission_gate_hop()
@@ -153,9 +154,10 @@ impl<'world> ConflictWrite<'world> {
             acquired_tick,
             GrantResourceBundle {
                 owner,
-                follower_min_gap_mm,
+                follower_gap_mm,
                 cells: &addresses,
                 downstream,
+                duties,
                 waiting_entitlement: None,
             },
             &members,
@@ -265,6 +267,11 @@ impl<'world> ConflictWrite<'world> {
         if (bundle.cells.is_empty()
             && (bundle.waiting_entitlement.is_none() || !bundle.downstream.is_empty()))
             || (!bundle.cells.is_empty() && bundle.downstream.is_empty())
+            || (bundle.cells.is_empty() && !bundle.duties.is_empty())
+            || bundle
+                .duties
+                .iter()
+                .any(|duty| duty.beneficiary != bundle.owner)
             || self.owner_authority(bundle.owner).is_some()
         {
             return Err(ConflictAcquireError::InvalidBundle);
@@ -314,9 +321,9 @@ impl<'world> ConflictWrite<'world> {
             count_conflict_work(|counts| counts.downstream_claim_queries += 1);
             let conflicts = |index: &crate::kernel::downstream_index::DownstreamIndex| {
                 if members.is_empty() {
-                    index.conflicts(*interval, bundle.owner, bundle.follower_min_gap_mm)
+                    index.conflicts(*interval, bundle.owner, bundle.follower_gap_mm)
                 } else {
-                    index.conflicts_except(*interval, bundle.follower_min_gap_mm, |owner| {
+                    index.conflicts_except(*interval, bundle.follower_gap_mm, |owner| {
                         owner == bundle.owner
                             || members
                                 .binary_search_by_key(&owner.index(), |member| member.index())
@@ -348,6 +355,18 @@ impl<'world> ConflictWrite<'world> {
             .committed_downstream
             .len()
             .checked_add(staged_required)
+            .ok_or(ConflictAcquireError::Capacity)?;
+        let staged_duties_required = self
+            .workspace
+            .staged_duties
+            .len()
+            .checked_add(bundle.duties.len())
+            .ok_or(ConflictAcquireError::Capacity)?;
+        let committed_duties_required = self
+            .committed
+            .duties
+            .len()
+            .checked_add(staged_duties_required)
             .ok_or(ConflictAcquireError::Capacity)?;
         let staged_cell_required = self
             .workspace
@@ -383,6 +402,8 @@ impl<'world> ConflictWrite<'world> {
         reserve_for_len(&mut self.derived.owner_indexes, owner_authority_required)?;
         reserve_for_len(&mut self.workspace.staged_downstream, staged_required)?;
         reserve_for_len(&mut self.committed.committed_downstream, committed_required)?;
+        reserve_for_len(&mut self.workspace.staged_duties, staged_duties_required)?;
+        reserve_for_len(&mut self.committed.duties, committed_duties_required)?;
         reserve_for_len(
             &mut self.derived.owner_lookup,
             self.derived.vehicle_capacity,
@@ -435,15 +456,18 @@ impl<'world> ConflictWrite<'world> {
             self.workspace.staged_downstream_index.insert(
                 *interval,
                 bundle.owner,
-                bundle.follower_min_gap_mm,
+                bundle.follower_gap_mm,
             );
             self.workspace.staged_downstream.push(OwnedDownstreamClaim {
                 owner: bundle.owner,
-                follower_min_gap_mm: bundle.follower_min_gap_mm,
+                follower_gap_mm: bundle.follower_gap_mm,
                 interval: *interval,
                 serial,
             });
         }
+        self.workspace
+            .staged_duties
+            .extend_from_slice(bundle.duties);
         self.workspace.staged_grants.push(StagedGrant {
             owner: bundle.owner,
             serial,
@@ -672,6 +696,22 @@ impl<'world> ConflictWrite<'world> {
             self.workspace.reindex_retained_downstream();
             self.derived.downstream_index_dirty = true;
         }
+        let mut write = 0;
+        for read in 0..self.workspace.staged_duties.len() {
+            let duty = self.workspace.staged_duties[read];
+            let owner = self
+                .owner_authority(duty.beneficiary)
+                .expect("staged beneficiary");
+            if owner.pending_commit {
+                self.committed.insert_duty(duty);
+            } else {
+                self.workspace.staged_duties[write] = duty;
+                write += 1;
+            }
+            #[cfg(test)]
+            count_conflict_work(|work| work.commit_resource_visits += 1);
+        }
+        self.workspace.staged_duties.truncate(write);
         for authority in &mut self.workspace.staged_owners {
             authority.pending_commit = false;
         }
@@ -696,6 +736,7 @@ impl<'world> ConflictWrite<'world> {
         }
         self.workspace.staged_cells.clear();
         self.workspace.staged_downstream.clear();
+        self.workspace.staged_duties.clear();
         self.workspace.staged_grants.clear();
         for owner in &self.workspace.staged_owners {
             self.workspace.staged_owner_lookup[owner.owner.index() as usize] = None;
@@ -841,9 +882,15 @@ impl<'world> ConflictWrite<'world> {
             self.committed.committed_downstream.truncate(write);
             self.derived.downstream_index_dirty = true;
         }
+        // 预约释放后，以它为受益者的义务随之结束。
+        let owners = &self.derived.owner_lookup;
+        self.committed
+            .duties
+            .retain(|duty| owners[duty.beneficiary.index() as usize].is_some());
     }
 
-    /// 释放车辆持有的全部 staged 与 committed 冲突裁决权，并为未清 cell 补记清空时间。
+    /// 释放车辆持有的全部 staged 与 committed 冲突裁决权，并为未清 cell 补记清空时间。车辆自己的腾让义务
+    /// 同时结束。
     pub(crate) fn release_vehicle(&mut self, owner: VehicleHandle, post_step_time_ms: u64) {
         self.flush_crossings();
         if let Ok(index) = self.owner_authority_index(owner) {
@@ -860,6 +907,10 @@ impl<'world> ConflictWrite<'world> {
         if self.workspace.staged_downstream.len() != staged_before {
             self.workspace.reindex_retained_downstream();
         }
+        self.committed.duties.retain(|duty| duty.vehicle != owner);
+        self.workspace
+            .staged_duties
+            .retain(|duty| duty.vehicle != owner && duty.beneficiary != owner);
         self.workspace
             .staged_grants
             .retain(|grant| grant.owner != owner);

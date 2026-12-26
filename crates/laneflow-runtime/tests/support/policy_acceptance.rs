@@ -26,12 +26,7 @@ fn boundary_signal_module(
 fn blocked_at_green(world: &mut TrafficWorld) -> VehicleHandle {
     world.step(TickInput::new(100)).unwrap();
     let [route, _] = right_turn_routes(world);
-    world
-        .spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 1, 10_501, 0)
-                .with_open_entrance(),
-        )
-        .unwrap();
+    park_queue_to_route_end(world, route);
     at_gate(world, route)
 }
 
@@ -1337,12 +1332,7 @@ fn protected_green_still_requires_downstream_storage() {
         let mut world = alternating_signal_world(interpretation);
         world.step(TickInput::new(100)).unwrap();
         let [route, _] = right_turn_routes(&mut world);
-        world
-            .spawn_vehicle(
-                VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 1, 10_501, 0)
-                    .with_open_entrance(),
-            )
-            .unwrap();
+        park_queue_to_route_end(&mut world, route);
         let subject = at_gate(&mut world, route);
         world.step(TickInput::new(100)).unwrap();
         assert_eq!(

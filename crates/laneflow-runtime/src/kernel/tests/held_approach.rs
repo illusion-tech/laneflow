@@ -151,18 +151,20 @@ struct Network {
     curves: Vec<(&'static str, Curve)>,
 }
 
-/// 车长、车宽和最小间距（米）。
+/// 车长、车宽和最小间距（米），以及最大加速度（m/s²）。
 #[derive(Clone, Copy)]
 struct Profile {
     length_m: f64,
     width_m: f64,
     min_gap_m: f64,
+    max_accel: f64,
 }
 
 const CAR: Profile = Profile {
     length_m: 4.5,
     width_m: 1.9,
     min_gap_m: 2.0,
+    max_accel: 1.5,
 };
 
 fn with_gaps(min_gaps_m: &[f64]) -> Vec<Profile> {
@@ -704,7 +706,7 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
                     13.0,
                     profile.min_gap_m,
                     1.5,
-                    1.5,
+                    profile.max_accel,
                     2.0,
                     4.0,
                 )

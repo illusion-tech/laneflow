@@ -14,9 +14,10 @@ use super::task_view::{
 use super::*;
 use super::{map_acquire_error, reserve};
 use crate::kernel::conflict::{ConflictAcquireError, ConflictCandidateOrderKey};
+use crate::kernel::world::AuthorizedEnd;
 use crate::{
-    ConflictEligibilityState, ConflictPassageRange, ConflictResourceNoGrant, DownstreamRoutePoint,
-    StepError, VehicleState, VehicleStatus,
+    ConflictEligibilityState, ConflictPassageRange, ConflictResourceNoGrant, StepError,
+    VehicleState, VehicleStatus,
 };
 
 impl crate::kernel::phase::StepWorkspace<'_> {
@@ -651,8 +652,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 cells_end: self.workspace.conflict_candidate_cells.len(),
                 downstream_start: self.workspace.conflict_candidate_downstream.len(),
                 downstream_end: self.workspace.conflict_candidate_downstream.len(),
-                downstream_target: None,
-                follower_min_gap_mm: 0,
+                end: None,
                 waiting_zone,
                 preflight_no_grant: None,
             });
@@ -794,10 +794,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             .extend_from_slice(&self.workspace.conflict_cell_work);
 
         self.workspace.conflict_downstream_work.clear();
-        let mut downstream_target = None;
+        let mut claim_end = None;
         if preflight_no_grant.is_none() {
-            match self.prepare_candidate_downstream(state, passage_range, gate_hop) {
-                Ok(target) => downstream_target = Some(target),
+            match self.prepare_candidate_downstream(state, passage_range) {
+                Ok(end) => claim_end = Some(end),
                 Err(ConflictAcquireError::NoGrant(reason)) => {
                     preflight_no_grant =
                         Some(map_acquire_error(ConflictAcquireError::NoGrant(reason))?);
@@ -849,28 +849,19 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             cells_end: self.workspace.conflict_candidate_cells.len(),
             downstream_start,
             downstream_end: self.workspace.conflict_candidate_downstream.len(),
-            downstream_target,
-            follower_min_gap_mm: self
-                .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-                .ok_or(StepError::ConflictInvariantViolation)?
-                .min_gap_mm(),
+            end: claim_end,
             waiting_zone,
             preflight_no_grant,
         });
         Ok(())
     }
 
-    /// 为候选派生下游物理资源声明，并检查存储边界、前车间隙与停车锚点。
+    /// 为候选派生没有跟入链时的下游物理资源声明，返回授权终点。
     pub(crate) fn prepare_candidate_downstream(
         &mut self,
         state: VehicleState,
         range: ConflictPassageRange,
-        gate_hop: u32,
-    ) -> Result<DownstreamRoutePoint, ConflictAcquireError> {
+    ) -> Result<AuthorizedEnd, ConflictAcquireError> {
         // 共用领域段：F4 之前的前置计划检查与分发任务同一实现。
         let view = ConflictTaskView {
             read: crate::kernel::phase::StepReadView {
@@ -892,7 +883,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             motion_previews: &self.workspace.motion_previews,
         };
         let plan = view
-            .downstream_plan_prechecks(state, range, gate_hop)
+            .downstream_plan_prechecks(state, range)
             .map_err(|error| match error {
                 DownstreamEvalError::NoGrant => ConflictAcquireError::NoGrant(
                     ConflictResourceNoGrant::DownstreamStorageBoundary,
@@ -917,6 +908,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         // 共用领域段：F4 后的区间填充与分发任务同一实现。
         view.fill_downstream_claims(plan, &mut self.workspace.conflict_downstream_work)
             .map_err(|_| ConflictAcquireError::InvalidBundle)?;
-        Ok(plan.target())
+        Ok(plan.end())
     }
 }

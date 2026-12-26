@@ -81,7 +81,7 @@ use laneflow_static_network::{
     SpatialBuildOption, build_shared_network_revision,
 };
 
-use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v8 as snapshot_wire;
+use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v9 as snapshot_wire;
 
 fn install_fixture(
     revision: std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
@@ -2581,6 +2581,28 @@ fn conflict_tick_uses_stable_single_writer_winner_and_retries_the_loser() {
     );
 }
 
+/// 冲突段之后停着间距 2 m 的三辆车，返回最后一辆，它的车尾恰好清空冲突段。门后的内部边和出口各长 13 m，
+/// 三辆车都向前叠放也容不下再来一辆。
+fn park_queue_to_route_end(
+    world: &mut TrafficWorld,
+    route: laneflow_runtime::RouteHandle,
+) -> laneflow_runtime::VehicleHandle {
+    [(2, 10_501), (2, 4_001), (1, 10_501)].map(|(edge, progress_mm)| {
+        world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(
+                    VehicleProfileOrdinal::from_raw(0),
+                    route,
+                    edge,
+                    progress_mm,
+                    0,
+                )
+                .with_open_entrance(),
+            )
+            .expect("queued car")
+    })[2]
+}
+
 #[test]
 fn fresh_spawn_before_blocked_downstream_storage_must_stop() {
     let revision = compile_road_editing_revision(conflict_road_editing_module());
@@ -2640,12 +2662,7 @@ fn fresh_spawn_before_blocked_downstream_storage_must_stop() {
     let route = blocked
         .register_route(RouteRegisterInput::new(edges))
         .expect("route");
-    blocked
-        .spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 1, 10_501, 0)
-                .with_open_entrance(),
-        )
-        .expect("leader rear exactly clears passage");
+    park_queue_to_route_end(&mut blocked, route);
     let entry = blocked.route_edges(route).expect("route")[0];
     let gate = blocked.traffic().lane_lengths_millimetres()[entry.index()];
     assert_eq!(
@@ -2693,12 +2710,7 @@ fn conflict_tick_rejects_when_committed_downstream_storage_is_blocked() {
     let route = world
         .register_route(RouteRegisterInput::new(edges))
         .expect("route");
-    let leader = world
-        .spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 1, 10_501, 0)
-                .with_open_entrance(),
-        )
-        .expect("leader rear exactly clears passage");
+    let leader = park_queue_to_route_end(&mut world, route);
     let entry = world.route_edges(route).expect("route")[0];
     let gate = world.traffic().lane_lengths_millimetres()[entry.index()];
     let subject = world
@@ -4488,7 +4500,7 @@ fn unacquired_downstream_claim_does_not_block_the_other_exit() {
     let mut blocked = install_fixture(
         revision,
         WorldConfig::try_new(WorldConfigInput {
-            vehicle_capacity: 4,
+            vehicle_capacity: 6,
             route_capacity: 4,
             route_edge_occurrence_capacity: 64,
             route_conflict_occurrence_capacity: 4,
@@ -4500,12 +4512,7 @@ fn unacquired_downstream_claim_does_not_block_the_other_exit() {
     let blocked_held = blocked.revision();
     let routes = yield_routes(&mut blocked, blocked_held.as_ref());
     let east_edges = blocked.route_edges(routes[0]).expect("east").to_vec();
-    blocked
-        .place_existing_active_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), routes[0], 1, 10_501, 0)
-                .with_open_entrance(),
-        )
-        .expect("leader blocks east storage");
+    park_queue_to_route_end(&mut blocked, routes[0]);
     let east_length = blocked.traffic().lane_lengths_millimetres()[east_edges[0].index()];
     blocked
         .place_existing_active_vehicle(
@@ -5236,6 +5243,13 @@ fn an_exit_only_route_still_blocks_downstream_storage() {
             .with_open_entrance(),
         )
         .expect("downstream is free for the first vehicle");
+    let accepted = world
+        .spawn_vehicle(
+            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), exit_only, 0, 11_501, 0)
+                .with_open_entrance(),
+        )
+        .expect("a body past the stored downstream still fits");
+    // 前方已经停着一辆车，出口容不下这一辆再向前让开。
     let cursor = world.command_cursor();
     let blocked = world.spawn_vehicle(
         VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), exit_only, 0, 5_000, 0)
@@ -5256,12 +5270,6 @@ fn an_exit_only_route_still_blocks_downstream_storage() {
             .saturating_add(1),
         "body scratch follows the shortest legal edge, not one slot per millimetre"
     );
-    let accepted = world
-        .spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), exit_only, 0, 11_000, 0)
-                .with_open_entrance(),
-        )
-        .expect("a body past the stored downstream still fits");
     let before = world.vehicle(approacher).expect("approacher");
     let before_speed = before.speed_mm_s();
     world.step(TickInput::new(100)).expect("step");
@@ -5321,6 +5329,20 @@ fn an_exit_body_blocks_downstream_when_the_follower_cannot_stop() {
             .with_open_entrance(),
         )
         .expect("follower is already at the gate");
+    for progress_mm in [12_900, 7_000] {
+        world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(
+                    VehicleProfileOrdinal::from_raw(0),
+                    routes[0],
+                    2,
+                    progress_mm,
+                    0,
+                )
+                .with_open_entrance(),
+            )
+            .expect("cars past the required storage still fit");
+    }
     assert_eq!(
         world.spawn_vehicle(
             VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), routes[0], 2, 1_000, 0,)
@@ -7694,11 +7716,7 @@ fn conservative_gap_profile_calibration_matrix_uses_the_formal_solver() {
 
         let (mut world, routes) = calibration_world(Arc::clone(&revision));
         let subject_gate = calibration_gate(&world, routes[0]);
-        world
-            .spawn_vehicle(
-                VehicleSpawnInput::new(car, routes[0], 1, 10_501, 0).with_open_entrance(),
-            )
-            .expect("downstream blocker");
+        park_queue_to_route_end(&mut world, routes[0]);
         let subject = spawn_calibration_vehicle(&mut world, car, routes[0], subject_gate, 10_000);
         world
             .step(TickInput::new(100))
@@ -9571,7 +9589,7 @@ fn virtual_arrival_is_observed_once_then_park_is_pose_less_and_narrowly_idempote
 }
 
 #[test]
-fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v8() {
+fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v9() {
     let revision = compile_virtual_parking_revision(2);
     let mut world = install_fixture(
         Arc::clone(&revision),
@@ -9609,9 +9627,9 @@ fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v8() {
         .expect("spawn occupied virtual")
         .vehicle;
 
-    assert_eq!(laneflow_runtime::SNAPSHOT_FORMAT_VERSION, 8);
-    assert_eq!(laneflow_runtime::RUNTIME_STATE_VERSION, 6);
-    assert_eq!(laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION, 9);
+    assert_eq!(laneflow_runtime::SNAPSHOT_FORMAT_VERSION, 9);
+    assert_eq!(laneflow_runtime::RUNTIME_STATE_VERSION, 7);
+    assert_eq!(laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION, 10);
     let snapshot = world.capture_snapshot().expect("capture");
     let digest = deterministic_state_digest(&snapshot).expect("snapshot digest");
     let reserved_id = snapshot

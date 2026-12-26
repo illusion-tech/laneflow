@@ -2,7 +2,8 @@ use super::*;
 
 use crate::kernel::conflict_tick::ConflictMotionPlan;
 use crate::kernel::tables::{
-    ConflictPassageOccurrence, RoutePosition, WaitingOccurrence, compile_nearest_motion_barriers,
+    ConflictGateRange, ConflictPassageOccurrence, RoutePosition, WaitingOccurrence,
+    compile_nearest_motion_barriers,
 };
 use crate::kernel::waiting::WaitingMembership;
 use crate::{ConflictDecisionOutcome, TickInput, VehicleSpawnInput, VehicleStatus};
@@ -285,6 +286,11 @@ fn install_barriers(
         .iter()
         .map(|edge| lengths[edge.index()])
         .collect();
+    compiled.conflict_gate_ranges.fill(Default::default());
+    for (start, entry) in (0..).zip(&conflicts) {
+        compiled.conflict_gate_ranges[entry.admission_hop as usize] =
+            ConflictGateRange { start, len: 1 };
+    }
     compiled.conflicts = conflicts;
     compiled.waiting = waiting;
     compiled.nearest_motion_barriers =

@@ -2,6 +2,7 @@ use super::state::{ConflictAcquireError, ConflictResourceNoGrant};
 #[cfg(test)]
 use super::*;
 use crate::kernel::tables::CompiledRoute;
+use crate::kernel::vehicle_store::MotionPosition;
 use laneflow_static_contract::LaneEdgeOrdinal;
 use laneflow_static_network::{SharedTrafficNetwork, vehicle::HandoffBinding};
 
@@ -104,6 +105,11 @@ impl DownstreamRoutePoint {
             progress_mm,
             carry_um,
         })
+    }
+
+    /// 车头是否已到达这里；两者用同一条路线表示。
+    pub(crate) fn reached_by(self, front: MotionPosition) -> bool {
+        (front.route_edge_index, front.progress_mm) >= (self.route_edge_index, self.progress_mm)
     }
 
     /// 返回路线边下标。

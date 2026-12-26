@@ -98,12 +98,7 @@ fn check_owner(
         .downstream_claims()
         .map(|claim| {
             let i = claim.interval;
-            (
-                i.edge(),
-                i.start_mm(),
-                i.end_mm(),
-                claim.follower_min_gap_mm,
-            )
+            (i.edge(), i.start_mm(), i.end_mm(), claim.follower_gap_mm)
         })
         .collect();
     assert_eq!(

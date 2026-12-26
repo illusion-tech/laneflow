@@ -106,6 +106,7 @@ impl ConflictArbiter {
                 committed_cells,
                 committed_downstream,
                 committed_owners: Vec::new(),
+                duties: Vec::new(),
             },
             derived: ConflictDerivedIndexes {
                 addresses,
@@ -125,6 +126,7 @@ impl ConflictArbiter {
                 staged_cells,
                 scratch_cell_indices,
                 staged_downstream,
+                staged_duties: Vec::new(),
                 staged_grants,
                 staged_owners: Vec::new(),
                 staged_owner_count: 0,

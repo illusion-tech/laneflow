@@ -231,20 +231,13 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                         });
                     let blocked = overlay.conflict_denied_hop == Some(hop)
                         || match self.vehicle_state(state.handle()) {
-                            Some(vehicle) => {
-                                (occupied
-                                    || conflict_read.has_downstream_claims()
-                                    || self.handoff_reservations().next().is_some()
-                                    || compiled.next_handoff_hop(hop).is_some()
-                                    || self.leader_beyond_gate(vehicle, distance))
-                                    && self.conflict_storage_blocks_approach(
-                                        vehicle,
-                                        hop,
-                                        conflict_read,
-                                        occupied,
-                                        staged,
-                                    )?
-                            }
+                            Some(vehicle) => self.conflict_storage_blocks_approach(
+                                vehicle,
+                                hop,
+                                conflict_read,
+                                occupied,
+                                staged,
+                            )?,
                             None => occupied,
                         };
                     if blocked {

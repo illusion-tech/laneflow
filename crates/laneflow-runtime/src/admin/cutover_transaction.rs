@@ -29,9 +29,9 @@ use crate::admin::cutover_migration::{
 };
 use crate::admin::migration_journal::{
     DEFAULT_MIGRATION_DELTA_JOURNAL_BYTES, JournalRecord, ParkingBindingDelta, VEHICLE_DELTA_BYTES,
-    VehicleDelta, conflict_authority_cell_delta_stream, conflict_authority_delta_stream,
-    conflict_eligibility_delta_stream, conflict_lag_delta_stream, raw_u32_stream,
-    waiting_zone_delta_stream,
+    VehicleDelta, clearing_duty_delta_stream, conflict_authority_cell_delta_stream,
+    conflict_authority_delta_stream, conflict_eligibility_delta_stream, conflict_lag_delta_stream,
+    raw_u32_stream, waiting_zone_delta_stream,
 };
 use crate::admin::snapshot_digest::deterministic_state_digest;
 use crate::{
@@ -591,18 +591,20 @@ impl CutoverTransaction<'_> {
         candidate.plan = final_plan;
         // 不可失败原地晋升：逐字段交换（零分配），世代与观测序号同界写入。
         std::mem::swap(&mut world.execution.active_plan, &mut candidate.plan);
-        std::mem::swap(
-            &mut world.state.binding.revision,
-            &mut candidate.binding.revision,
-        );
-        std::mem::swap(
-            &mut world.state.binding.policy_binding,
-            &mut candidate.binding.policy_binding,
-        );
-        std::mem::swap(
-            &mut world.state.binding.source,
-            &mut candidate.binding.source,
-        );
+        // 逐项列出，增加随修订推导的绑定时不会漏换；世界身份、世代与配置不随修订改变。
+        let crate::kernel::state::WorldBindingState {
+            revision,
+            source,
+            policy_binding,
+            stack_gaps_mm,
+            world_id: _,
+            world_generation: _,
+            config: _,
+        } = &mut candidate.binding;
+        std::mem::swap(&mut world.state.binding.revision, revision);
+        std::mem::swap(&mut world.state.binding.policy_binding, policy_binding);
+        std::mem::swap(&mut world.state.binding.source, source);
+        std::mem::swap(&mut world.state.binding.stack_gaps_mm, stack_gaps_mm);
         std::mem::swap(
             &mut world.state.committed.conflict,
             &mut candidate.committed.conflict,
@@ -1296,7 +1298,7 @@ fn apply_conflict_tick_deltas(
         .remove_authority_for_replay(delta.owner)
         .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         let Some(acquired_tick) = delta.acquired_tick else {
-            if !mapped.is_empty() || delta.downstream_end.is_some() {
+            if !mapped.is_empty() || delta.downstream_end.is_some() || !delta.duties.is_empty() {
                 return Err(CutoverError::ConflictRevalidationFailed);
             }
             continue;
@@ -1345,21 +1347,21 @@ fn apply_conflict_tick_deltas(
             .downstream_end
             .and_then(|end| end.point(entry))
             .ok_or(CutoverError::ConflictRevalidationFailed)?;
+        let plan = candidate
+            .reservation_downstream_claim_plan_to(range, state, target)
+            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         if !rebinding.conflict_path_rebinds(
             base_revision,
-            &candidate.binding.revision,
+            &candidate.binding,
             candidate
                 .compiled_route(state.route)
                 .ok_or(CutoverError::ConflictRevalidationFailed)?,
             range,
-            target,
             state.profile,
+            plan,
         ) {
             return Err(CutoverError::ConflictRevalidationFailed);
         }
-        let plan = candidate
-            .reservation_downstream_claim_plan_to(range, state, target)
-            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         let mut downstream = Vec::new();
         downstream
             .try_reserve_exact(plan.raw_interval_capacity())
@@ -1367,20 +1369,20 @@ fn apply_conflict_tick_deltas(
         candidate
             .derive_reservation_downstream_claims_from_plan(plan, &mut downstream)
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
-        let follower_min_gap_mm = candidate
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .map(|profile| profile.min_gap_mm())
-            .ok_or(CutoverError::ConflictRevalidationFailed)?;
         let mut cells = Vec::new();
         cells
             .try_reserve_exact(mapped.len())
             .map_err(|_| CutoverError::StagingAllocFailed)?;
         cells.extend(mapped.into_iter().map(|(_, cell)| cell));
         cells.sort_unstable_by_key(|cell| cell.address);
+        let encoded = clearing_duty_delta_stream(delta.owner, delta.duties);
+        let mut duties = Vec::new();
+        duties
+            .try_reserve_exact(encoded.len())
+            .map_err(|_| CutoverError::StagingAllocFailed)?;
+        for duty in encoded {
+            duties.push(duty.ok_or(CutoverError::ConflictRevalidationFailed)?);
+        }
         crate::kernel::conflict::ConflictWrite::new(
             &mut candidate.committed.conflict,
             &mut candidate.derived.conflict,
@@ -1389,12 +1391,13 @@ fn apply_conflict_tick_deltas(
         .restore_reservation(
             delta.owner,
             crate::kernel::conflict::RestoredConflictReservation {
-                follower_min_gap_mm,
+                follower_gap_mm: plan.gap_mm(),
                 acquired_tick,
                 downstream_target: plan.target(),
                 passage_range: range,
                 cells: &cells,
                 downstream: &downstream,
+                duties: &duties,
             },
         )
         .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
@@ -1517,6 +1520,8 @@ fn apply_record(
                 conflict_authorities,
                 conflict_lags,
             )?;
+            // 预约增量携带结算以前的义务；车辆位置已是拍末的，按同一规则结束已兑现的各项。
+            candidate.committed.settle_clearing_duties();
             #[cfg(test)]
             REPLAY_REBUILD_COUNTS.with(|counts| {
                 let (active, waiting) = counts.get();
@@ -1856,7 +1861,7 @@ fn apply_record(
             if current.handle != handle {
                 return Err(CutoverError::ReplayInconsistent);
             }
-            let rebound = if vehicle.traversal_phase == 4 && next_state.route != current.route {
+            let rebound = if vehicle.traversal_phase == 4 {
                 candidate
                     .rebound_conflict_reservation(
                         current,
@@ -1889,6 +1894,7 @@ fn apply_record(
             if let Some(reservation) = rebound {
                 candidate.install_rebound_conflict(reservation);
             }
+            candidate.rebase_clearing_duties(current, next_state.route_edge_index);
             candidate.rebuild_active_order();
             revalidate_vehicle_on(candidate, handle)?;
             if overlap_was_current {

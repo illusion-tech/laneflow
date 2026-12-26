@@ -202,9 +202,9 @@ fn competing_stream_truncates_an_approaching_platoon_according_to_signal_priorit
 
 #[test]
 fn mixed_gap_platoon_compares_the_external_rear_with_the_leaders_stacked_front() {
-    // 在出口 12 m 的停车车长 4.5 m，链首自己的最小间距为 2 m，允许叠放至 5.5 m。
-    // 后车长 0.1 m，最小间距 0.2 m，链首长 4.5 m，叠放总需求为 4.8 m。
-    for (clearance_mm, allow) in [(700, true), (701, false)] {
+    // 在出口 12 m 的停车车长 4.5 m，链首自己的叠放间距为 2.006 m，允许叠放至 5.494 m。
+    // 后车长 0.1 m，叠放间距 0.202 m，链首长 4.5 m，叠放总需求为 4.802 m。
+    for (clearance_mm, allow) in [(692, true), (693, false)] {
         let (mut world, [route, _]) = scene(ConflictPolicyFixture {
             short_vehicle: true,
             close_internal_m: 240.,
@@ -239,7 +239,7 @@ fn mixed_gap_platoon_compares_the_external_rear_with_the_leaders_stacked_front()
                 let target = bound.downstream_end();
                 assert_eq!(
                     (target.relative_hop_offset(), target.progress_mm()),
-                    (2, 5_500)
+                    (2, 5_494)
                 );
                 break;
             }
@@ -284,14 +284,14 @@ fn reserve_exit(world: &mut TrafficWorld, car: VehicleHandle, hop: u32) {
 #[test]
 fn stacked_front_respects_each_members_parking_boundary_and_the_shared_route_prefix() {
     for (clearance_mm, parked_leader, parked_follower, fork, allow) in [
-        (7_200, true, false, false, true),
-        (7_201, true, false, false, false),
+        (7_198, true, false, false, true),
+        (7_199, true, false, false, false),
         // 后车仅需到达 F + 0.1 m；链首跨过后车的停车入口仍可通过。
         (7_201, false, true, false, true),
         (11_901, false, true, false, false),
         // 两条路线在出口 13 m 后分离。叠放终点位于接缝时仍共享整个必要区段。
-        (8_200, false, false, true, true),
-        (8_201, false, false, true, false),
+        (8_198, false, false, true, true),
+        (8_199, false, false, true, false),
     ] {
         let (mut world, [base, _]) = scene(ConflictPolicyFixture {
             short_vehicle: true,
@@ -471,7 +471,7 @@ fn follower_obeys_its_own_red_and_stoppable_yellow_while_the_leader_holds_the_pa
 
 #[test]
 fn a_middle_members_parking_stop_bounds_admission_of_the_third_vehicle() {
-    for (clearance, allowed) in [(7.2, true), (7.201, false)] {
+    for (clearance, allowed) in [(7.198, true), (7.199, false)] {
         let (mut world, [base, _]) = scene(ConflictPolicyFixture {
             short_vehicle: true,
             close_internal_m: 240.,

@@ -9,7 +9,7 @@ use super::{Body, BranchLink};
 use crate::kernel::held_approach::rest_window_mm;
 use crate::kernel::phase::StepReadView;
 use crate::kernel::tick::rests_behind_leader;
-use crate::{DownstreamRoutePoint, ParkingBinding, VehicleHandle, VehicleState};
+use crate::{ParkingBinding, VehicleHandle, VehicleState};
 
 /// 行程余数对起步最不利的取值。
 const WORST_CARRY_UM: u16 = 999;
@@ -62,57 +62,8 @@ impl Reach {
 }
 
 impl<'a> StepReadView<'a> {
-    /// 除可以略过的旁支前车以外，前车都让出了到 `required` 为止的路段和其后的 `gap_mm`。
-    ///
-    /// `None` 表示车辆、路线或车型不一致。
-    pub(crate) fn leaders_leave_room(
-        self,
-        state: &VehicleState,
-        required: DownstreamRoutePoint,
-        gap_mm: u32,
-    ) -> Option<bool> {
-        let body = self.body_of(state)?;
-        let required_mm = body
-            .route
-            .mileage_mm(required.route_edge_index(), required.progress_mm())?;
-        let within_mm = required_mm - body.front_mm + i64::from(gap_mm) - 1;
-        if within_mm < 0 {
-            return Some(true);
-        }
-        // 超出有限毫米窗口的空间无法证明，按没有让出处理，与所需位置本身超出窗口时相同。
-        let Ok(window_mm) = u32::try_from(within_mm) else {
-            return Some(false);
-        };
-        let ordinary = self.derived.occupancy.leader_gap(
-            state.handle,
-            &body.route.edges,
-            body.cursor,
-            body.progress_mm,
-            self.binding.revision.traffic().lane_lengths_millimetres(),
-            crate::kernel::occupancy::LeaderQueryHorizon::new(window_mm, window_mm),
-        );
-        if ordinary.is_some() {
-            return Some(false);
-        }
-        self.each_branch_leaves_room(state, body, required_mm, within_mm)
-    }
-
-    /// [`Self::leaders_leave_room`] 中只看旁支前车的部分。
-    pub(crate) fn branch_leaders_leave_room(
-        self,
-        state: &VehicleState,
-        required: DownstreamRoutePoint,
-        gap_mm: u32,
-    ) -> Option<bool> {
-        let body = self.body_of(state)?;
-        let required_mm = body
-            .route
-            .mileage_mm(required.route_edge_index(), required.progress_mm())?;
-        let within_mm = required_mm - body.front_mm + i64::from(gap_mm) - 1;
-        self.each_branch_leaves_room(state, body, required_mm, within_mm)
-    }
-
-    fn each_branch_leaves_room(
+    /// 间隙不超过 `within_mm` 的旁支前车是否都可以略过；`required_mm` 是所需位置的路线里程。
+    pub(crate) fn branch_leaders_passable(
         self,
         state: &VehicleState,
         body: Body<'a>,
@@ -130,7 +81,7 @@ impl<'a> StepReadView<'a> {
     }
 
     /// 旁支前车 `leader` 是否满足 §6.6 的四项略过条件。
-    fn may_pass(
+    pub(super) fn may_pass(
         self,
         subject: &VehicleState,
         subject_body: Body<'a>,

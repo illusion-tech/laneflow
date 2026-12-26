@@ -16,8 +16,8 @@ const APPROACH_MM: u32 = 4_000;
 const SOURCE: u32 = 2;
 /// 冲突段的长度（米），以及单车清空所需的距离：冲突段加车长 4.15 m。
 const SHORT: (f64, u32) = (0.4, 4_550);
-/// 前车离开冲突区之前，后车已经到达停止线。所需距离再加一个车长与 2 m 最小间距。
-const LONG: (f64, u32) = (10., 20_300);
+/// 前车离开冲突区之前，后车已经到达停止线。所需距离再加一个车长与 2.005 m 叠放间距。
+const LONG: (f64, u32) = (10., 20_305);
 
 struct Scene {
     world: TrafficWorld,
@@ -223,7 +223,14 @@ fn a_new_car_that_cannot_clear_must_be_able_to_stop_at_the_line() {
 #[test]
 fn a_follower_joins_only_if_the_leader_can_make_room_before_the_change() {
     let (clear_m, required_mm) = LONG;
-    for (source_mm, joins) in [(required_mm, true), (required_mm - 1, false)] {
+    // 前车停在源边末端以后不再计入叠放，后车只须留出 2 m 最小间距。
+    let single_mm = required_mm - 5;
+    for (source_mm, joins, follows) in [
+        (required_mm, true, true),
+        (required_mm - 1, false, true),
+        (single_mm, false, true),
+        (single_mm - 1, false, false),
+    ] {
         let mut scene = scene(clear_m, source_mm);
         let leader = scene.place((1, 2_000), 4_000).unwrap();
         let follower = scene.place((0, 4_200), 3_000).unwrap();
@@ -243,10 +250,12 @@ fn a_follower_joins_only_if_the_leader_can_make_room_before_the_change() {
         }
         assert!(!scene.holds(leader));
         assert_eq!(joined, joins, "源边 {source_mm}");
+        let mut granted = joins;
         for _ in 0..100 {
             scene.step(&[]);
-            assert!(joins || !scene.holds(follower));
+            granted |= scene.holds(follower);
         }
+        assert_eq!(granted, follows, "源边 {source_mm}");
         assert_eq!(scene.front(leader), (SOURCE, source_mm));
         // 前车离开后，后车能够清空。
         scene.world.despawn_vehicle(leader).unwrap();
@@ -255,6 +264,23 @@ fn a_follower_joins_only_if_the_leader_can_make_room_before_the_change() {
         }
         assert_eq!(scene.front(follower), (SOURCE, source_mm));
         assert!(!scene.holds(follower));
+    }
+}
+
+#[test]
+fn a_leader_without_a_reservation_is_bounded_by_the_change_too() {
+    // 前车从未持有过预约。所需距离：冲突段 0.4 m、两个车长 4.15 m 与叠放间距 2.005 m。
+    const STACKED_MM: u32 = 10_705;
+    for (source_mm, granted) in [(STACKED_MM, true), (STACKED_MM - 1, false)] {
+        let mut scene = scene(SHORT.0, source_mm);
+        let leader = scene.place((SOURCE, STACKED_MM - 3_000), 2_000).unwrap();
+        let car = scene.place((1, APPROACH_MM), 0).unwrap();
+        scene.step_gently(car);
+        assert_eq!(scene.holds(car), granted, "源边 {source_mm}");
+        if granted {
+            scene.until(|scene| !scene.holds(car));
+        }
+        assert_eq!(scene.front(leader).0, SOURCE);
     }
 }
 

@@ -1,9 +1,9 @@
-// LaneFlow 运行时快照容器 v8。联合保存动态路线窗口、横移、组合预约及路口下游授权终点。
+// LaneFlow 运行时快照容器 v9。联合保存动态路线窗口、横移、组合预约、路口下游授权终点及腾让义务。
 // 保存策略选择、Conflict 资格/reservation/lag history 与 Clearing；派生
 // queue link、occupancy index、frontier、latest decision/event batch 和 tick-local claim 不持久化。
 // 编辑来源只绑定道路编辑状态摘要、精确总长度与模块数，不内嵌 LFRE 字节。
 
-namespace LaneFlow.RuntimeSnapshot.V8;
+namespace LaneFlow.RuntimeSnapshot.V9;
 
 struct Digest256 { bytes:[ubyte:32]; }
 struct StableId128 { bytes:[ubyte:16]; }
@@ -154,6 +154,13 @@ struct ConflictDownstreamEnd {
   progress_mm:uint;
 }
 
+// 为预约持有者腾让的一辆车。occurrence_offset 从该车当前的 route_edge_index 起算。
+struct ClearingDuty {
+  snapshot_vehicle_id:ulong;
+  occurrence_offset:uint;
+  progress_mm:uint;
+}
+
 table ConflictReservationBinding {
   acquired_tick:ulong;
   maneuver_occurrence_index:uint;
@@ -161,6 +168,7 @@ table ConflictReservationBinding {
   admission_gate:StableId128;
   passages:[ConflictPassageBinding] (required);
   downstream_end:ConflictDownstreamEnd (required);
+  clearing_duties:[ClearingDuty] (required);
 }
 
 // 后轴起止站位按行驶方向保存。浮点速度存为已规范化的 binary64 位型。

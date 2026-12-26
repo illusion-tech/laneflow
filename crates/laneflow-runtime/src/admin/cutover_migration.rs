@@ -517,6 +517,12 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
     let waiting_queue_ends = try_staging_slice(waiting_zone_count)?;
     let waiting_links = try_staging_slice(vehicle_capacity)?;
     let waiting_occupied_storage_mm = try_staging_slice(waiting_zone_count)?;
+    let profiles = revision
+        .traffic()
+        .entity_counts()
+        .count(EntityKind::VehicleProfile) as usize;
+    let mut stack_gaps_mm = try_staging_vec(profiles)?;
+    stack_gaps_mm.extend(crate::kernel::tick::stack_gaps_mm(&revision, config));
     let waiting_member_rows = try_staging_vec(vehicle_capacity)?;
     let waiting_claims = try_staging_vec(vehicle_capacity)?;
     let waiting_plans = try_staging_vec(vehicle_capacity)?;
@@ -541,6 +547,7 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
             world_id,
             world_generation,
             config,
+            stack_gaps_mm: stack_gaps_mm.into_boxed_slice(),
         },
         committed: crate::kernel::state::CommittedWorldState {
             handoffs: Vec::new(),
@@ -677,6 +684,18 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
     let conflict_finalization =
         migrate_conflict_state(world, &mut candidate, rebinding, world.committed.time_ms)?;
     revalidate_migrated_vehicles(&mut candidate)?;
+    if !candidate
+        .conflict_read()
+        .committed_reservations()
+        .is_empty()
+    {
+        candidate
+            .rebuild_occupancy_index()
+            .map_err(CutoverError::OccupancyRebuild)?;
+        revalidate_clearance(world, &candidate)?;
+        // 此后重放直接改写车辆，这份索引不再是当前的；提交前重建。
+        candidate.invalidate_occupancy_source();
+    }
     Ok((candidate, conflict_finalization))
 }
 
@@ -718,10 +737,25 @@ pub(crate) fn revalidate_branch_relations(
             vehicle: vehicle.index(),
         });
     }
-    if read.passages_clear_of_branches() != Ok(true) {
-        return Err(CutoverError::ConflictRevalidationFailed);
+    revalidate_clearance(source, candidate)
+}
+
+/// 按目标修订核对预约和腾让义务，并拒绝由不妨碍变为妨碍的车辆（联合设计 §6.11）。Prepare 和提交使用同一规则，
+/// 各以当时的源世界为准。
+///
+/// 候选须已备好占用索引，车辆状态和预约与 `source` 相同。
+fn revalidate_clearance(source: &WorldState, candidate: &WorldState) -> Result<(), CutoverError> {
+    match candidate.conflict_platoons_valid() {
+        Ok(true) => {}
+        Err(crate::kernel::conflict::ConflictAcquireError::ScratchAllocFailed) => {
+            return Err(CutoverError::StagingAllocFailed);
+        }
+        _ => return Err(CutoverError::ConflictRevalidationFailed),
     }
-    Ok(())
+    match candidate.read_view().newly_obstructed(source.read_view()) {
+        Some(false) => Ok(()),
+        _ => Err(CutoverError::ConflictRevalidationFailed),
+    }
 }
 
 /// 单个车辆在候选上的重验证（C-3 部分 的增量重放复用同一入口）。

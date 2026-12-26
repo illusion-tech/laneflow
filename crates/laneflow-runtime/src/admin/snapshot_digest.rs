@@ -3,18 +3,20 @@
 use thiserror::Error;
 
 use crate::kernel::bytes32::bytes32_type;
-use crate::kernel::conflict::RelativeDownstreamEnd;
+use crate::kernel::conflict::{ClearingDuty, RelativeDownstreamEnd};
 use crate::{
     CapturedManeuverTraversalPhase, CapturedParkingBinding, CapturedParkingTarget, CapturedRoute,
     CapturedSnapshot, CapturedVehicle, VehicleStatus,
 };
 
-/// 确定性状态摘要规范化版本（9：加入路线窗口、横移预约与逐车下游终点）。
-pub const RUNTIME_STATE_DIGEST_VERSION: u16 = 9;
+/// 确定性状态摘要规范化版本（10：在 live 序列之后加入腾让义务）。
+pub const RUNTIME_STATE_DIGEST_VERSION: u16 = 10;
 /// 域分隔前缀；尾随 NUL 属于前缀字节。算法更换由原像内的摘要版本区分，前缀保持 v1。
 pub const RUNTIME_STATE_DIGEST_DOMAIN: &[u8] = b"laneflow:runtime-state-digest:v1\0";
 
 const DOWNSTREAM_END_PREIMAGE_BYTES: usize = 2 * size_of::<u32>();
+/// 一项腾让义务：受益者和负义务车辆在 live 序列中的位置、出现偏移和边内位置。
+const CLEARING_DUTY_PREIMAGE_BYTES: usize = 2 * size_of::<u64>() + 2 * size_of::<u32>();
 
 bytes32_type! {
     /// 32-byte 确定性状态摘要（BLAKE3-256）。
@@ -306,7 +308,72 @@ fn frozen_phase_preimage(
 
 /// 捕获路径的规范原像字节；摘要 = BLAKE3-256(原像)。
 fn canonical_state_preimage(snapshot: &CapturedSnapshot) -> Result<Vec<u8>, SnapshotDigestError> {
-    assemble_captured_preimage(snapshot, canonical_vehicle_record, canonical_route_record)
+    let mut canonical =
+        assemble_captured_preimage(snapshot, canonical_vehicle_record, canonical_route_record)?;
+    push_captured_duties(&mut canonical, snapshot)?;
+    Ok(canonical)
+}
+
+/// 腾让义务一段：总项数，再按受益者的更新次序、同一受益者由近及远逐项写入。车辆以 live 序列中的位置指认，
+/// 局部标识不进入原像。
+fn push_captured_duties(
+    canonical: &mut Vec<u8>,
+    snapshot: &CapturedSnapshot,
+) -> Result<(), SnapshotDigestError> {
+    let owed = |vehicle: &CapturedVehicle| {
+        vehicle
+            .conflict_reservation
+            .as_ref()
+            .map_or(0, |held| held.clearing_duties.len())
+    };
+    let count: usize = snapshot.vehicles.iter().map(owed).sum();
+    digest_try_reserve(canonical, 8 + count * CLEARING_DUTY_PREIMAGE_BYTES)?;
+    push_u64(canonical, count as u64);
+    if count == 0 {
+        return Ok(());
+    }
+    // （局部标识，live 序列中的位置），按标识排序后二分查找。
+    let mut positions: Vec<(u64, u64)> = Vec::new();
+    digest_try_reserve_exact(&mut positions, snapshot.live_order.len())?;
+    positions.extend(snapshot.live_order.iter().copied().zip(0..));
+    positions.sort_unstable();
+    let position_of = |snapshot_vehicle_id: u64| -> u64 {
+        let at = positions
+            .binary_search_by_key(&snapshot_vehicle_id, |entry| entry.0)
+            .expect("captured clearing duties close over captured vehicles");
+        positions[at].1
+    };
+    let mut rows: Vec<(u64, &CapturedVehicle)> = Vec::new();
+    digest_try_reserve_exact(&mut rows, snapshot.vehicles.len())?;
+    for vehicle in snapshot
+        .vehicles
+        .iter()
+        .filter(|vehicle| owed(vehicle) != 0)
+    {
+        rows.push((position_of(vehicle.snapshot_vehicle_id), vehicle));
+    }
+    rows.sort_unstable_by_key(|row| row.0);
+    for (beneficiary, vehicle) in rows {
+        let held = vehicle.conflict_reservation.iter();
+        for duty in held.flat_map(|held| &held.clearing_duties) {
+            push_clearing_duty(
+                canonical,
+                [beneficiary, position_of(duty.snapshot_vehicle_id)],
+                [duty.occurrence_offset, duty.progress_mm],
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 写入已经预留；`vehicles` 是受益者和负义务车辆在 live 序列中的位置。
+fn push_clearing_duty(canonical: &mut Vec<u8>, vehicles: [u64; 2], required: [u32; 2]) {
+    for position in vehicles {
+        push_u64(canonical, position);
+    }
+    for value in required {
+        push_u32(canonical, value);
+    }
 }
 
 fn assemble_captured_preimage(
@@ -845,7 +912,7 @@ impl crate::kernel::state::WorldState {
     /// 状态逐记录抽取并立即归一化（完整性设计 §4.3；#960）。
     ///
     /// 字节与现行 `deterministic_state_digest(&CapturedSnapshot)` 逐字节一致
-    ///（digest 9 / runtime state 6）；局部 ID 按 capture 语义由 live 槽位序
+    ///（digest 10 / runtime state 7）；局部 ID 按 capture 语义由 live 槽位序
     /// 分配。归一化 scratch 由 `limits` 约束；预留 / 限额失败无副作用可重试。
     /// 读取真实触达已提交字节，不给结论保留缓存。
     ///
@@ -1165,8 +1232,56 @@ impl crate::kernel::state::WorldState {
             try_push_record(&mut canonical, vehicle_records[index].1)?;
             try_push_record(&mut canonical, route_bytes)?;
         }
+        self.push_direct_duties(&mut canonical, &mut budget)?;
 
         Ok(canonical)
+    }
+}
+
+impl crate::kernel::state::WorldState {
+    /// 从已提交账本写入腾让义务一段，字节与 [`push_captured_duties`] 相同。
+    fn push_direct_duties(
+        &self,
+        canonical: &mut Vec<u8>,
+        budget: &mut NormalizationBudget,
+    ) -> Result<(), SnapshotDigestError> {
+        let duties = self.conflict_read().duties();
+        budget.charge(8)?;
+        budget.charge_bytes_for_reserve(CLEARING_DUTY_PREIMAGE_BYTES, duties.len())?;
+        digest_try_reserve(canonical, 8 + duties.len() * CLEARING_DUTY_PREIMAGE_BYTES)?;
+        push_u64(canonical, duties.len() as u64);
+        if duties.is_empty() {
+            return Ok(());
+        }
+        // 车辆槽位到 live 序列中的位置。
+        let live_order = &self.committed.live_order;
+        let slots = self.committed.vehicles.len();
+        budget.charge_elements::<u64>(slots)?;
+        let mut positions: Vec<u64> = Vec::new();
+        digest_try_reserve_exact(&mut positions, slots)?;
+        positions.resize(slots, 0);
+        for (handle, position) in live_order.iter().zip(0..) {
+            positions[handle.index() as usize] = position;
+        }
+        let owed = duties.chunk_by(|left, right| left.beneficiary == right.beneficiary);
+        budget.charge_elements::<&[ClearingDuty]>(owed.clone().count())?;
+        let mut rows: Vec<&[ClearingDuty]> = Vec::new();
+        digest_try_reserve_exact(&mut rows, owed.clone().count())?;
+        rows.extend(owed);
+        rows.sort_unstable_by_key(|owed| positions[owed[0].beneficiary.index() as usize]);
+        for duty in rows.into_iter().flatten() {
+            let offset = self.duty_occurrence_offset(duty).ok_or(
+                SnapshotDigestError::InvariantViolation(
+                    StateInvariantViolation::ConflictAuthorityMismatch,
+                ),
+            )?;
+            push_clearing_duty(
+                canonical,
+                [duty.beneficiary, duty.vehicle].map(|one| positions[one.index() as usize]),
+                [offset, duty.required.progress_mm()],
+            );
+        }
+        Ok(())
     }
 }
 
@@ -1531,7 +1646,7 @@ mod tests {
         );
     }
 
-    /// 直接与捕获共享完整摘要 9 原像，老阶段协议仍用独立冻结向量核验。
+    /// 直接与捕获共享完整摘要 10 原像，老阶段协议仍用独立冻结向量核验。
     #[test]
     fn current_and_historical_digests_use_their_registered_preimages() {
         use sha2::{Digest, Sha256};

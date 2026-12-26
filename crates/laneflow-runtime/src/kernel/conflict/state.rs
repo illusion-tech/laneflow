@@ -10,9 +10,28 @@ use laneflow_static_contract::WaitingZoneOrdinal;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct OwnedDownstreamClaim {
     pub(super) owner: VehicleHandle,
-    pub(super) follower_min_gap_mm: u32,
+    pub(super) follower_gap_mm: u32,
     pub(super) interval: DownstreamInterval,
     pub(super) serial: u64,
+}
+
+/// 一项尚未兑现的腾让义务：`vehicle` 须驶到 `required`，`beneficiary` 才能清空（联合设计 §6.11）。
+///
+/// 授权时确定，随受益者的预约提交和释放，此后只结束或随路线换算，不重算。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ClearingDuty {
+    pub(crate) beneficiary: VehicleHandle,
+    pub(crate) vehicle: VehicleHandle,
+    /// `vehicle` 的车头须到达的位置，以它自己的路线表示，余数为零。
+    pub(crate) required: DownstreamRoutePoint,
+}
+
+/// `duties` 中同一受益者的各项，由近及远。
+pub(super) fn duties_of(duties: &[ClearingDuty], beneficiary: VehicleHandle) -> &[ClearingDuty] {
+    let slot = |duty: &ClearingDuty| duty.beneficiary.index();
+    let start = duties.partition_point(|duty| slot(duty) < beneficiary.index());
+    let count = duties[start..].partition_point(|duty| slot(duty) == beneficiary.index());
+    &duties[start..start + count]
 }
 
 /// snapshot/cutover 边界只读取的已提交 downstream claim。
@@ -20,7 +39,7 @@ pub(super) struct OwnedDownstreamClaim {
 /// `serial` 是仲裁器内部连接值，不通过此类型离开进程。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PersistedDownstreamClaim {
-    pub(crate) follower_min_gap_mm: u32,
+    pub(crate) follower_gap_mm: u32,
     pub(crate) interval: DownstreamInterval,
 }
 
@@ -39,6 +58,8 @@ pub(crate) struct CommittedConflictIndexEntry {
 pub(crate) struct PersistedConflictAuthority<'a> {
     pub(crate) reservation: ConflictReservation,
     pub(super) downstream: &'a [OwnedDownstreamClaim],
+    /// 尚未兑现的腾让义务，由近及远。
+    pub(crate) duties: &'a [ClearingDuty],
 }
 
 impl PersistedConflictAuthority<'_> {
@@ -49,7 +70,7 @@ impl PersistedConflictAuthority<'_> {
         self.downstream
             .iter()
             .map(|claim| PersistedDownstreamClaim {
-                follower_min_gap_mm: claim.follower_min_gap_mm,
+                follower_gap_mm: claim.follower_gap_mm,
                 interval: claim.interval,
             })
     }
@@ -58,9 +79,10 @@ impl PersistedConflictAuthority<'_> {
 /// snapshot/cutover 共用的 committed Conflict 批量视图。
 ///
 /// 构建成本为 `O(vehicle_capacity + reservations + downstream_claims)`；随后按
-/// `VehicleHandle` 读取 reservation 与 claims 都是 `O(1 + owner_claims)`。
+/// `VehicleHandle` 读取 reservation 与 claims 都是 `O(1 + owner_claims)`，读取腾让义务另按总项数二分。
 pub(crate) struct ConflictPersistenceView<'a> {
     pub(super) downstream: &'a [OwnedDownstreamClaim],
+    pub(super) duties: &'a [ClearingDuty],
     pub(super) index: &'a [Option<CommittedConflictIndexEntry>],
 }
 
@@ -76,6 +98,7 @@ impl ConflictPersistenceView<'_> {
         Some(PersistedConflictAuthority {
             reservation: entry.reservation,
             downstream,
+            duties: duties_of(self.duties, owner),
         })
     }
 }
@@ -90,12 +113,14 @@ pub(crate) struct RestoredConflictCell {
 
 /// restore/cutover 在未发布 staging world 中重建的一份完整 reservation 输入。
 pub(crate) struct RestoredConflictReservation<'a> {
-    pub(crate) follower_min_gap_mm: u32,
+    pub(crate) follower_gap_mm: u32,
     pub(crate) acquired_tick: u64,
     pub(crate) downstream_target: DownstreamRoutePoint,
     pub(crate) passage_range: ConflictPassageRange,
     pub(crate) cells: &'a [RestoredConflictCell],
     pub(crate) downstream: &'a [DownstreamInterval],
+    /// 以这份预约为受益者的腾让义务，由近及远。
+    pub(crate) duties: &'a [ClearingDuty],
 }
 
 /// 组合资源 preflight 的 normal no-grant 原因。
@@ -548,9 +573,11 @@ impl WaitingAdmissionEntitlement {
 /// 候选所需的完整 Conflict/downstream 资源；声明顺序不承载 winner 语义。
 pub(crate) struct GrantResourceBundle<'a> {
     pub(crate) owner: VehicleHandle,
-    pub(crate) follower_min_gap_mm: u32,
+    pub(crate) follower_gap_mm: u32,
     pub(crate) cells: &'a [ConflictPassageAddress],
     pub(crate) downstream: &'a [DownstreamInterval],
+    /// 按叠放获准时，序列中还须前进的车辆对候选的腾让义务，由近及远。
+    pub(crate) duties: &'a [ClearingDuty],
     pub(crate) waiting_entitlement: Option<WaitingAdmissionEntitlement>,
 }
 
@@ -560,6 +587,50 @@ pub(crate) struct ConflictCommittedState {
     pub(super) committed_cells: Vec<ReservedPassage>,
     pub(super) committed_downstream: Vec<OwnedDownstreamClaim>,
     pub(super) committed_owners: Vec<ConflictReservation>,
+    /// 按受益者槽位升序，同一受益者由近及远，因此次序与授予、释放的先后无关。
+    pub(super) duties: Vec<ClearingDuty>,
+}
+
+impl ConflictCommittedState {
+    /// 车辆位置写回以后结束已兑现的义务：每份预约由近及远第一项已到位的，连同更前方的各项。
+    ///
+    /// 只比较位置，不分配内存，也没有错误出口。
+    pub(crate) fn settle_duties(&mut self, mut reached: impl FnMut(&ClearingDuty) -> bool) {
+        let mut settled = None;
+        self.duties.retain(|duty| {
+            if settled != Some(duty.beneficiary) && !reached(duty) {
+                return true;
+            }
+            settled = Some(duty.beneficiary);
+            false
+        });
+    }
+
+    /// 车辆改用另一条路线时，把它的各项义务换算到新路线上的同一次出现。
+    pub(crate) fn rebase_duties(
+        &mut self,
+        vehicle: VehicleHandle,
+        old_cursor: u32,
+        new_cursor: u32,
+    ) {
+        for duty in &mut self.duties {
+            if duty.vehicle == vehicle {
+                duty.required = duty
+                    .required
+                    .rebase(old_cursor, new_cursor)
+                    .expect("validated clearing duty follows its vehicle");
+            }
+        }
+    }
+
+    /// 接在同一受益者已有各项之后。容量在授予时已预留。
+    pub(super) fn insert_duty(&mut self, duty: ClearingDuty) {
+        let slot = duty.beneficiary.index();
+        let at = self
+            .duties
+            .partition_point(|held| held.beneficiary.index() <= slot);
+        self.duties.insert(at, duty);
+    }
 }
 
 #[cfg(any(test, feature = "execution-evidence"))]
@@ -571,11 +642,13 @@ impl ConflictCommittedState {
             committed_cells,
             committed_downstream,
             committed_owners,
+            duties,
         } = self;
         retained_vec_bytes(cells)
             + retained_vec_bytes(committed_cells)
             + retained_vec_bytes(committed_downstream)
             + retained_vec_bytes(committed_owners)
+            + retained_vec_bytes(duties)
     }
 }
 
@@ -742,7 +815,7 @@ impl ConflictDerivedIndexes {
             .reserve(committed.committed_downstream.len())?;
         for claim in &committed.committed_downstream {
             self.downstream_index
-                .insert(claim.interval, claim.owner, claim.follower_min_gap_mm);
+                .insert(claim.interval, claim.owner, claim.follower_gap_mm);
         }
         self.downstream_index_dirty = false;
         Ok(())
@@ -783,6 +856,8 @@ pub(crate) struct ConflictWorkspace {
     pub(super) staged_cells: Vec<(usize, VehicleHandle, u64)>,
     pub(super) scratch_cell_indices: Vec<usize>,
     pub(super) staged_downstream: Vec<OwnedDownstreamClaim>,
+    /// 本拍授予产生的腾让义务，同一受益者连续、由近及远。
+    pub(super) staged_duties: Vec<ClearingDuty>,
     pub(super) staged_grants: Vec<StagedGrant>,
     pub(super) staged_owners: Vec<StagedConflictOwner>,
     pub(super) staged_owner_count: usize,
@@ -799,11 +874,8 @@ impl ConflictWorkspace {
     pub(super) fn reindex_retained_downstream(&mut self) {
         self.staged_downstream_index.clear();
         for claim in &self.staged_downstream {
-            self.staged_downstream_index.insert(
-                claim.interval,
-                claim.owner,
-                claim.follower_min_gap_mm,
-            );
+            self.staged_downstream_index
+                .insert(claim.interval, claim.owner, claim.follower_gap_mm);
         }
     }
 
@@ -817,6 +889,7 @@ impl ConflictWorkspace {
         debug_assert!(self.staged_owners.is_empty());
         debug_assert!(self.staged_cells.is_empty());
         debug_assert!(self.staged_downstream.is_empty());
+        debug_assert!(self.staged_duties.is_empty());
         self.next_serial = checkpoint.0;
     }
 }
@@ -843,6 +916,7 @@ impl ConflictWorkspace {
             staged_cells,
             scratch_cell_indices,
             staged_downstream,
+            staged_duties,
             staged_grants,
             staged_owners,
             staged_owner_count: _,
@@ -855,6 +929,7 @@ impl ConflictWorkspace {
             + retained_vec_bytes(staged_cells)
             + retained_vec_bytes(scratch_cell_indices)
             + retained_vec_bytes(staged_downstream)
+            + retained_vec_bytes(staged_duties)
             + retained_vec_bytes(staged_grants)
             + retained_vec_bytes(staged_owners)
             + retained_vec_bytes(staged_owner_lookup)

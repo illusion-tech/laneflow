@@ -4,13 +4,13 @@
 //! 保持原有校验先后、共同运行时不变量和分配行为；不建立额外的全量解码副本。
 //! 只有所有检查成功才返回完整恢复结果，kernel 不接收 wire view。
 
-use crate::kernel::conflict::RelativeDownstreamEnd;
+use crate::kernel::conflict::{ClearingDuty, RelativeDownstreamEnd};
 use crate::kernel::state::WorldState;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v8 as wire;
+use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v9 as wire;
 use laneflow_runtime_snapshot_wire::runtime::VerifierOptions;
 use laneflow_static_contract::{
     ConflictZoneId, LaneEdgeId, ManeuverGateId, ManeuverPathId, ParkingFacilityId, ParkingSpaceId,
@@ -71,7 +71,7 @@ const CONFLICT_ELIGIBILITY_FIELDS: usize =
 const CONFLICT_PASSAGE_FIELDS: usize =
     vtable_field_count(wire::ConflictPassageBinding::VT_CLEARANCE_PROGRESS_MM);
 const CONFLICT_RESERVATION_FIELDS: usize =
-    vtable_field_count(wire::ConflictReservationBinding::VT_DOWNSTREAM_END);
+    vtable_field_count(wire::ConflictReservationBinding::VT_CLEARING_DUTIES);
 const CONFLICT_LAG_STATE_FIELDS: usize =
     vtable_field_count(wire::ConflictLagState::VT_REFERENCE_TIME_MS);
 
@@ -413,6 +413,18 @@ pub(super) fn encode_lfrs(snapshot: &CapturedSnapshot) -> Vec<u8> {
                 let end = reservation.downstream_end;
                 let downstream_end =
                     wire::ConflictDownstreamEnd::new(end.relative_hop_offset, end.progress_mm);
+                let duties: Vec<_> = reservation
+                    .clearing_duties
+                    .iter()
+                    .map(|duty| {
+                        wire::ClearingDuty::new(
+                            duty.snapshot_vehicle_id,
+                            duty.occurrence_offset,
+                            duty.progress_mm,
+                        )
+                    })
+                    .collect();
+                let clearing_duties = fbb.create_vector(&duties);
                 let admission_gate = wire::StableId128::new(reservation.admission_gate.as_bytes());
                 wire::ConflictReservationBinding::create(
                     &mut fbb,
@@ -424,6 +436,7 @@ pub(super) fn encode_lfrs(snapshot: &CapturedSnapshot) -> Vec<u8> {
                         admission_gate: Some(&admission_gate),
                         passages: Some(passages),
                         downstream_end: Some(&downstream_end),
+                        clearing_duties: Some(clearing_duties),
                     },
                 )
             });
@@ -1391,13 +1404,7 @@ fn restore_conflict_aggregate(
             .map_err(|_| SnapshotRestoreError::InvalidConflictAuthority {
                 snapshot_vehicle_id,
             })?;
-        let follower_min_gap_mm = world
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .map(|profile| profile.min_gap_mm())
+        let duties = decode_clearing_duties(world, handle, binding.clearing_duties(), vehicle_map)
             .ok_or(SnapshotRestoreError::InvalidConflictAuthority {
                 snapshot_vehicle_id,
             })?;
@@ -1409,12 +1416,13 @@ fn restore_conflict_aggregate(
         .restore_reservation(
             handle,
             crate::kernel::conflict::RestoredConflictReservation {
-                follower_min_gap_mm,
+                follower_gap_mm: plan.gap_mm(),
                 acquired_tick: binding.acquired_tick(),
                 passage_range,
                 downstream_target: point,
                 cells: &restored_cells,
                 downstream: &downstream,
+                duties: &duties,
             },
         )
         .map_err(|_| SnapshotRestoreError::InvalidConflictAuthority {
@@ -1472,6 +1480,34 @@ fn restore_conflict_aggregate(
         return Err(SnapshotRestoreError::InvalidConflictHistory);
     }
     Ok(())
+}
+
+/// 还原以 `beneficiary` 的预约为受益者的腾让义务。项数超过车辆数、引用不存在的车辆或下标溢出时为空；其余各款
+/// 由整组预约的有效性谓词核对。
+fn decode_clearing_duties(
+    world: &WorldState,
+    beneficiary: VehicleHandle,
+    rows: laneflow_runtime_snapshot_wire::runtime::Vector<'_, wire::ClearingDuty>,
+    vehicle_map: &BTreeMap<u64, VehicleHandle>,
+) -> Option<Vec<ClearingDuty>> {
+    if rows.len() > vehicle_map.len() {
+        return None;
+    }
+    let mut duties = Vec::new();
+    duties.try_reserve_exact(rows.len()).ok()?;
+    for row in rows {
+        let vehicle = *vehicle_map.get(&row.snapshot_vehicle_id())?;
+        let hop = world
+            .vehicle_state(vehicle)?
+            .route_edge_index
+            .checked_add(row.occurrence_offset())?;
+        duties.push(ClearingDuty {
+            beneficiary,
+            vehicle,
+            required: crate::DownstreamRoutePoint::new(hop, row.progress_mm(), 0)?,
+        });
+    }
+    Some(duties)
 }
 
 fn restore_waiting_aggregate(

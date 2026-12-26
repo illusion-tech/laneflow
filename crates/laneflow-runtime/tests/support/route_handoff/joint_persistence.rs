@@ -50,7 +50,7 @@ fn check_invalid_snapshots(world: &TrafficWorld, bytes: &[u8]) {
             root.runtime_state_version(),
             laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION
         ),
-        (8, 6, 9)
+        (9, 7, 10)
     );
     let format_slot = crate::wire_table_field_offset(
         root._tab,
@@ -60,7 +60,7 @@ fn check_invalid_snapshots(world: &TrafficWorld, bytes: &[u8]) {
         root._tab,
         crate::snapshot_wire::RuntimeSnapshot::VT_RUNTIME_STATE_VERSION,
     );
-    for (format, state) in [(7_u32, 5_u16), (7, 6), (8, 5)] {
+    for (format, state) in [(8_u32, 6_u16), (8, 7), (9, 6)] {
         let mut mixed = bytes.to_vec();
         mixed[format_slot..format_slot + 4].copy_from_slice(&format.to_le_bytes());
         mixed[state_slot..state_slot + 2].copy_from_slice(&state.to_le_bytes());
@@ -73,7 +73,7 @@ fn check_invalid_snapshots(world: &TrafficWorld, bytes: &[u8]) {
             SnapshotRestoreLimits::new(16 << 20, 4096),
         )
         .unwrap_err();
-        let expected = if format == 7 {
+        let expected = if format == 8 {
             SnapshotRestoreError::UnsupportedFormatVersion { actual: format }
         } else {
             SnapshotRestoreError::UnsupportedRuntimeStateVersion { actual: state }

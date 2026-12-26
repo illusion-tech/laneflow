@@ -5,8 +5,8 @@ use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use crate::kernel::units::{floor_mm, floor_um, round_mm, round_um};
 use crate::kernel::vehicle_store::MotionPosition;
 use laneflow_motion_kernel::{LimitHold, LimitState, limit_window_m, max_next_speed_for_stop};
-use laneflow_static_contract::LaneEdgeOrdinal;
-use laneflow_static_network::{BoundedDistance, VehicleProfileView};
+use laneflow_static_contract::{EntityKind, LaneEdgeOrdinal, VehicleProfileOrdinal};
+use laneflow_static_network::{BoundedDistance, SharedNetworkRevision, VehicleProfileView};
 
 pub(super) fn si_meters(mm: u32) -> f32 {
     mm as f32 / 1_000.0
@@ -539,9 +539,7 @@ pub(crate) fn rests_behind_leader(
     carry_um: u16,
     delta_s: f32,
 ) -> bool {
-    let min_gap_mm = profile.min_gap_mm();
-    let room_mm = snapshot_leader_room_mm(gap_mm, min_gap_mm);
-    if room_mm == 0 {
+    if snapshot_leader_room_mm(gap_mm, profile.min_gap_mm()) == 0 {
         return true;
     }
     // 查询窗之外的前车不参与本拍运动，后车照常起步。
@@ -550,7 +548,20 @@ pub(crate) fn rests_behind_leader(
     {
         return false;
     }
-    let proposal = iidm_step(&laneflow_motion_kernel::ProposalInput {
+    starts_from_rest(profile, speed_limit_mm_s, gap_mm, carry_um, delta_s) == Some((0, 0))
+}
+
+/// 静止车辆的前车不动时，本拍末速（mm/s）与位移（µm）。
+fn starts_from_rest(
+    profile: VehicleProfileView,
+    speed_limit_mm_s: u32,
+    gap_mm: i64,
+    carry_um: u16,
+    delta_s: f32,
+) -> Option<(u32, u64)> {
+    let min_gap_mm = profile.min_gap_mm();
+    let room_mm = snapshot_leader_room_mm(gap_mm, min_gap_mm);
+    let (_, proposed_m_s) = iidm_step(&laneflow_motion_kernel::ProposalInput {
         speed_m_s: 0.0,
         desired_m_s: si_speed(profile.desired_speed_mm_s().min(speed_limit_mm_s)),
         leader_m: leader_gap_m(Some(gap_mm)),
@@ -561,10 +572,7 @@ pub(crate) fn rests_behind_leader(
         comfort_decel: profile.comfort_decel(),
         emergency_decel: profile.emergency_decel(),
         delta_s,
-    });
-    let Some((_, proposed_m_s)) = proposal else {
-        return false;
-    };
+    })?;
     let room_m = safe_room_meters(follower_safe_room_um(gap_mm, min_gap_mm, carry_um));
     let next_m_s = proposed_m_s
         .min(laneflow_motion_kernel::safe_speed(
@@ -575,7 +583,61 @@ pub(crate) fn rests_behind_leader(
         ))
         .max(0.0);
     let travel_m = (next_m_s * 0.5 * delta_s).min(si_meters(room_mm));
-    quantize_mm(true, next_m_s) == Some(0) && quantize_um(true, travel_m) == Some(0)
+    Some((quantize_mm(true, next_m_s)?, quantize_um(true, travel_m)?))
+}
+
+/// 叠放间距：最小间距加停稳余量（联合设计 §6.11）。
+///
+/// 停稳余量只由跟车公式决定，不看查询窗；行程余数取最不利的值。静止后无论间隙多大都起不了步的
+/// 车型取 `u32::MAX`，任何空间都不够它叠放。
+fn stack_gap_of(profile: VehicleProfileView, delta_s: f32) -> u32 {
+    let min_gap_mm = profile.min_gap_mm();
+    let rests = |margin_mm: u32| {
+        let gap_mm = i64::from(min_gap_mm) + i64::from(margin_mm);
+        starts_from_rest(profile, u32::MAX, gap_mm, 999, delta_s)
+            .is_none_or(|(speed_mm_s, _)| speed_mm_s == 0)
+    };
+    // 余量越大越不会停稳，先成倍放宽找到会起步的一处，再二分。
+    let mut starts = 1_u32;
+    while rests(starts) {
+        let Some(wider) = starts.checked_mul(2) else {
+            return u32::MAX;
+        };
+        starts = wider;
+    }
+    let mut margin_mm = starts / 2;
+    while starts - margin_mm > 1 {
+        let middle = margin_mm + (starts - margin_mm) / 2;
+        if rests(middle) {
+            margin_mm = middle;
+        } else {
+            starts = middle;
+        }
+    }
+    min_gap_mm.saturating_add(margin_mm)
+}
+
+/// 车型 `profile` 的叠放间距；修订中没有这种车型时为空。
+pub(crate) fn stack_gap_mm(
+    revision: &SharedNetworkRevision,
+    profile: VehicleProfileOrdinal,
+    config: crate::WorldConfig,
+) -> Option<u32> {
+    let profile = revision.traffic().relations().vehicle_profile(profile)?;
+    let delta_s = config.fixed_delta_time_ms() as f32 / 1_000.0;
+    Some(stack_gap_of(profile, delta_s))
+}
+
+/// 按车型序号依次给出叠放间距。
+pub(crate) fn stack_gaps_mm(
+    revision: &SharedNetworkRevision,
+    config: crate::WorldConfig,
+) -> impl Iterator<Item = u32> + '_ {
+    let counts = revision.traffic().entity_counts();
+    (0..counts.count(EntityKind::VehicleProfile)).map(move |raw| {
+        stack_gap_mm(revision, VehicleProfileOrdinal::from_raw(raw), config)
+            .expect("vehicle profile ordinal in range")
+    })
 }
 
 /// vehicle-following §10.2 跟车可行：按已提交速度与档位的精确值比较停车界。

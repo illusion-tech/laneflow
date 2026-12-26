@@ -618,15 +618,36 @@ impl crate::kernel::state::WorldState {
         let holders = self.passage_holders_near(state)?;
         let read = self.read_view();
         let reservations = read.conflict_read().committed_reservations();
-        let blocked = read.passage_blocked_by(state, holders.iter().map(|at| &reservations[*at]));
+        let nearby = holders.iter().map(|at| &reservations[*at]);
+        let blocked = self.first_blocked_passage(state, nearby).ok_or(invalid)?;
         // 只查附近的预约，结论须与逐份检查相同。
         #[cfg(test)]
-        assert_eq!(blocked, read.passage_blocked_by(state, reservations));
+        assert_eq!(
+            Some(blocked),
+            self.first_blocked_passage(state, reservations)
+        );
         match blocked {
-            Ok(None) => Ok(()),
-            Ok(Some(holder)) => Err(FreshAdmissionFailure::UnsafeFollower(holder)),
-            Err(_) => Err(invalid),
+            None => Ok(()),
+            Some(vehicle) => Err(FreshAdmissionFailure::UnsafeFollower(vehicle)),
         }
+    }
+
+    /// `state` 停在当前位置会妨碍的预约持有者和为它们腾让的车辆中，更新次序最小的一辆。
+    fn first_blocked_passage<'r>(
+        &self,
+        state: &VehicleState,
+        holders: impl IntoIterator<Item = &'r crate::kernel::conflict::ConflictReservation>,
+    ) -> Option<Option<VehicleHandle>> {
+        let mut blocked = FirstRefused::default();
+        let mut known = Some(());
+        self.read_view()
+            .passages_blocked_by(state, holders, |vehicle| {
+                known = known.and_then(|()| {
+                    blocked.note(self.recorded_sequence(vehicle)?, vehicle);
+                    Some(())
+                });
+            })?;
+        known.map(|()| blocked.vehicle())
     }
 
     /// 停在此处的 `state` 可能妨碍哪些预约持有者，或者为它们腾让的车辆。返回各预约的下标，依次递增。
@@ -720,7 +741,7 @@ impl crate::kernel::state::WorldState {
         Ok(holders)
     }
 
-    /// 任一车型的车辆停稳时，车头到前方车尾的最远距离，另加取整的余量。
+    /// 任一车型的车辆停稳时车头到前方车尾的最远距离，或者它的叠放间距，取较大者，另加取整的余量。
     fn max_rest_reach_mm(&mut self) -> u32 {
         if let Some(reach) = self.workspace.occupancy_scratch.rest_reach_mm() {
             return reach;
@@ -737,6 +758,14 @@ impl crate::kernel::state::WorldState {
                     .vehicle_profile(VehicleProfileOrdinal::from_raw(raw))
             })
             .filter_map(|profile| held_approach::rest_window_mm(profile, delta_s))
+            // 起不了步的车型不能叠放。
+            .chain(
+                self.binding
+                    .stack_gaps_mm
+                    .iter()
+                    .filter(|gap| **gap != u32::MAX)
+                    .map(|gap| i64::from(*gap)),
+            )
             .max()
             .and_then(|window_mm| u32::try_from(window_mm + 2).ok())
             .unwrap_or(u32::MAX);
@@ -4137,8 +4166,9 @@ fn reject_existing_hard_stop(
     notes: &ContenderNotes,
 ) -> Result<(), FreshAdmissionFailure> {
     let candidate = &admission.state;
-    let gap_mm = admission.profile.min_gap_mm();
-    let (candidate_blocked_at, candidate_claims) = if world.route_needs_contender(candidate.route) {
+    let (candidate_blocked_at, candidate_claims, gap_mm) = if world
+        .route_needs_contender(candidate.route)
+    {
         match world.read_complete(|world| {
             admission.view(world).candidate_hold(
                 candidate,
@@ -4154,7 +4184,7 @@ fn reject_existing_hard_stop(
             }
         }
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), 0)
     };
     let targets = world.recheck_targets(candidate, notes, &candidate_claims, gap_mm)?;
     for (existing_sequence, handle) in targets {
@@ -4174,8 +4204,10 @@ fn reject_existing_hard_stop(
                     ranks: &notes.ranks,
                     waiting: notes.waiting,
                     candidate,
+                    candidate_sequence: admission.update_sequence,
                     candidate_blocked_at,
                     candidate_claims: &candidate_claims,
+                    candidate_gap_mm: gap_mm,
                 },
             )
         })? {

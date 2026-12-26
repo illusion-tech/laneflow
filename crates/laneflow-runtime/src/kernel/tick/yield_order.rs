@@ -5,8 +5,8 @@ use super::{
     note_body_reserve, sort_ranked_contenders,
 };
 use crate::kernel::conflict::{
-    ApproachEstimate, ConflictAcquireError, ConflictGapOutcome, ConflictLagReference,
-    DownstreamInterval, check_gap, intervals_conflict,
+    ApproachEstimate, ConflictGapOutcome, ConflictLagReference, DownstreamInterval, check_gap,
+    intervals_conflict,
 };
 use crate::kernel::phase::{NewVehicle, StepReadView};
 use crate::kernel::state::{ApproachNote, ContenderRank, ZoneContender};
@@ -87,43 +87,24 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 YieldAdmission::Unprovable => return AdmissionPreview::Unprovable,
             }
         }
-        match self.claim_intervals(
-            &state,
-            contender.hop,
-            contender.rank.update_sequence(),
-            overlay.obstacle,
-        ) {
+        match self.claim_intervals(&state, contender.hop, overlay.obstacle) {
             Ok(ClaimRead::NoGrant) => {
                 AdmissionPreview::Stop(crate::kernel::waiting::WaitingStopConstraint {
                     distance: BoundedDistance::Finite(0),
                     hop: contender.hop,
                 })
             }
-            Ok(ClaimRead::Open(intervals)) => {
-                let Some(profile) = self
-                    .binding
-                    .revision
-                    .traffic()
-                    .relations()
-                    .vehicle_profile(state.profile)
-                else {
-                    return AdmissionPreview::Unprovable;
-                };
+            Ok(ClaimRead::Open(intervals, gap_mm)) => {
                 if intervals.iter().any(|interval| {
                     self.conflict_read().committed_downstream_conflicts(
                         *interval,
                         state.handle,
-                        profile.min_gap_mm(),
+                        gap_mm,
                     ) || staged
                         .intervals
                         .iter()
                         .any(|(staged_interval, staged_gap)| {
-                            intervals_conflict(
-                                *interval,
-                                profile.min_gap_mm(),
-                                *staged_interval,
-                                *staged_gap,
-                            )
+                            intervals_conflict(*interval, gap_mm, *staged_interval, *staged_gap)
                         })
                 }) {
                     return AdmissionPreview::Stop(crate::kernel::waiting::WaitingStopConstraint {
@@ -237,35 +218,73 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             distance: gate_distance,
             hop,
         });
-        let Some(hop_index) = usize::try_from(hop).ok() else {
-            return AdmissionPreview::Unprovable;
+        let (claims, gap_mm) = match self.storage_claims(state, compiled, hop, |_| {}) {
+            Ok(ClaimRead::Open(claims, gap_mm)) => (claims, gap_mm),
+            Ok(ClaimRead::NoGrant) => return stop,
+            Err(preview) => return preview,
         };
-        let Some(range) = compiled.conflict_gate_ranges.get(hop_index).copied() else {
-            return AdmissionPreview::Unprovable;
-        };
-        if range.len == 0 {
+        if claims.is_empty() {
             return AdmissionPreview::Clear;
         }
-        let Ok(maneuver_index) = u32::try_from(compiled.maneuvers.partition_point({
+        match self.earlier_downstream_blocks(candidate_rank, &claims, gap_mm, stop, overlay) {
+            AdmissionPreview::Clear => {}
+            other => return other,
+        }
+        if claims.iter().any(|interval| {
+            self.conflict_read()
+                .committed_downstream_conflicts(*interval, state.handle, gap_mm)
+        }) {
+            return stop;
+        }
+        AdmissionPreview::Clear
+    }
+
+    /// `state` 在 `hop` 获准所需的声明，以及授权终点之后须留出的间距；空间条件、限时驶离条件不成立，或
+    /// 已获准的换道使它不能获准时为 [`ClaimRead::NoGrant`]。序列的每一辆车交给 `visit`。
+    ///
+    /// 与正式授权使用同一判断（联合设计 §6.6、§6.11）；其他车辆的声明由调用方核对。这道门不要求资源时
+    /// 声明为空。
+    fn storage_claims(
+        self,
+        state: &VehicleState,
+        compiled: &CompiledRoute,
+        hop: u32,
+        mut visit: impl FnMut(crate::VehicleHandle),
+    ) -> Result<ClaimRead, AdmissionPreview> {
+        let unprovable = AdmissionPreview::Unprovable;
+        let range = usize::try_from(hop)
+            .ok()
+            .and_then(|hop| compiled.conflict_gate_ranges.get(hop).copied())
+            .ok_or(unprovable)?;
+        if range.len == 0 {
+            return Ok(ClaimRead::Open(Vec::new(), 0));
+        }
+        let maneuver_index = u32::try_from(compiled.maneuvers.partition_point({
             #[cfg(test)]
             crate::kernel::route_query_research::note_search("tick:2436");
             |entry| entry.exit_route_edge_index <= hop
-        })) else {
-            return AdmissionPreview::Unprovable;
-        };
-        let Some(passage) = crate::ConflictPassageRange::new(
+        }))
+        .map_err(|_| unprovable)?;
+        let passage = crate::ConflictPassageRange::new(
             state.route,
             maneuver_index,
             hop,
             range.start,
             range.len,
-        ) else {
-            return AdmissionPreview::Unprovable;
-        };
-        let plan = match self.reservation_downstream_claim_plan(passage, *state) {
-            Ok(plan) => plan,
-            Err(ConflictAcquireError::NoGrant(_)) => return stop,
-            Err(_) => return AdmissionPreview::Unprovable,
+        )
+        .ok_or(unprovable)?;
+        let mut inside = false;
+        let plan = self
+            .stacked_storage(*state, passage, None, |member| {
+                inside |= self
+                    .handoff_inside_gap(member)
+                    .ok_or(crate::StepError::ConflictInvariantViolation)?;
+                visit(member.state.handle);
+                Ok(())
+            })
+            .map_err(|_| unprovable)?;
+        let Some(plan) = plan.filter(|_| !inside) else {
+            return Ok(ClaimRead::NoGrant);
         };
         let target = plan.target();
         match distance_to_occurrence_progress(
@@ -278,85 +297,22 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             target.progress_mm(),
         ) {
             Some(BoundedDistance::Finite(_)) => {}
-            Some(BoundedDistance::BeyondFinite) => return stop,
-            None => return AdmissionPreview::Unprovable,
+            Some(BoundedDistance::BeyondFinite) => return Ok(ClaimRead::NoGrant),
+            None => return Err(unprovable),
         }
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-        else {
-            return AdmissionPreview::Unprovable;
-        };
         let mut claims = Vec::new();
         if crate::kernel::placement::admission_reserve_denied(
             crate::kernel::placement::AdmissionReserve::Downstream,
         ) || claims.try_reserve(plan.raw_interval_capacity()).is_err()
         {
-            return AdmissionPreview::Alloc;
+            return Err(AdmissionPreview::Alloc);
         }
-        if self
-            .derive_reservation_downstream_claims_from_plan(plan, &mut claims)
-            .is_err()
-        {
-            return AdmissionPreview::Unprovable;
-        }
-        match self.earlier_downstream_blocks(
-            candidate_rank,
-            &claims,
-            profile.min_gap_mm(),
-            stop,
-            overlay,
-        ) {
-            AdmissionPreview::Clear => {}
-            other => return other,
-        }
-        if claims.iter().any(|interval| {
-            self.conflict_read().committed_downstream_conflicts(
-                *interval,
-                state.handle,
-                profile.min_gap_mm(),
-            )
-        }) {
-            return stop;
-        }
-        match self.handoffs_deny_claims(
-            state.handle,
-            profile.min_gap_mm(),
-            &claims,
-            (*state, target),
-        ) {
-            Some(false) => {}
-            Some(true) => return stop,
-            None => return AdmissionPreview::Unprovable,
-        }
-        match self.leaders_leave_room(state, target, profile.min_gap_mm()) {
-            Some(true) => {}
-            Some(false) => return stop,
-            None => return AdmissionPreview::Unprovable,
-        }
-        if let Some(next) = compiled.next_bound_hop(hop) {
-            let Some(boundary) = crate::DownstreamRoutePoint::new(next.saturating_add(1), 0, 0)
-            else {
-                return AdmissionPreview::Unprovable;
-            };
-            if plan.target() > boundary {
-                return stop;
-            }
-        }
-        match self.claim_blocked_by_parking_or_waiting(
-            state,
-            compiled,
-            hop,
-            candidate_rank.update_sequence(),
-            plan.target(),
-        ) {
-            Ok(true) => stop,
-            Ok(false) => AdmissionPreview::Clear,
-            Err(AdmissionPreview::Alloc) => AdmissionPreview::Alloc,
-            Err(_) => AdmissionPreview::Unprovable,
+        self.derive_reservation_downstream_claims_from_plan(plan, &mut claims)
+            .map_err(|_| unprovable)?;
+        match self.handoffs_deny_claims(state.handle, plan.gap_mm(), &claims) {
+            Some(false) => Ok(ClaimRead::Open(claims, plan.gap_mm())),
+            Some(true) => Ok(ClaimRead::NoGrant),
+            None => Err(unprovable),
         }
     }
 
@@ -529,21 +485,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             if state.status != VehicleStatus::Active {
                 continue;
             }
-            let Some(profile) = self
-                .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-            else {
-                return Err(AdmissionPreview::Unprovable);
-            };
-            let ClaimRead::Open(intervals) = self.claim_intervals(
-                &state,
-                contender.hop,
-                contender.rank.update_sequence(),
-                overlay.obstacle,
-            )?
+            let ClaimRead::Open(intervals, gap_mm) =
+                self.claim_intervals(&state, contender.hop, overlay.obstacle)?
             else {
                 continue;
             };
@@ -557,131 +500,38 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 return Err(AdmissionPreview::Alloc);
             }
             for interval in intervals {
-                staged.intervals.push((interval, profile.min_gap_mm()));
+                staged.intervals.push((interval, gap_mm));
             }
         }
         Ok(staged)
     }
 
+    /// 已有车辆在 `hop` 占得上的下游声明；`obstacle` 是假定已在路上的新车。
     pub(super) fn claim_intervals(
         self,
         state: &VehicleState,
         hop: u32,
-        update_sequence: u32,
         obstacle: Option<NewVehicle<'_>>,
     ) -> Result<ClaimRead, AdmissionPreview> {
         let Some(compiled) = self.compiled_route(state.route) else {
             return Err(AdmissionPreview::Unprovable);
         };
-        let Some(hop_index) = usize::try_from(hop).ok() else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let Some(range) = compiled.conflict_gate_ranges.get(hop_index).copied() else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        if range.len == 0 {
-            return Ok(ClaimRead::Open(Vec::new()));
-        }
-        let Ok(maneuver_index) = u32::try_from(compiled.maneuvers.partition_point({
-            #[cfg(test)]
-            crate::kernel::route_query_research::note_search("tick:2699");
-            |entry| entry.exit_route_edge_index <= hop
-        })) else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let Some(passage) = crate::ConflictPassageRange::new(
-            state.route,
-            maneuver_index,
-            hop,
-            range.start,
-            range.len,
-        ) else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        let plan = match self.reservation_downstream_claim_plan(passage, *state) {
-            Ok(plan) => plan,
-            Err(ConflictAcquireError::NoGrant(_)) => return Ok(ClaimRead::NoGrant),
-            Err(_) => return Err(AdmissionPreview::Unprovable),
-        };
-        let mut claims = Vec::new();
-        if crate::kernel::placement::admission_reserve_denied(
-            crate::kernel::placement::AdmissionReserve::Downstream,
-        ) || claims.try_reserve(plan.raw_interval_capacity()).is_err()
-        {
-            return Err(AdmissionPreview::Alloc);
-        }
-        if self
-            .derive_reservation_downstream_claims_from_plan(plan, &mut claims)
-            .is_err()
-        {
-            return Err(AdmissionPreview::Unprovable);
-        }
-        let target = plan.target();
-        match distance_to_occurrence_progress(
-            &compiled.occurrence_segments,
-            &compiled.occurrence_offsets,
-            &compiled.segment_totals,
-            state.route_edge_index as usize,
-            state.progress_mm,
-            target.route_edge_index() as usize,
-            target.progress_mm(),
-        ) {
-            Some(BoundedDistance::Finite(_)) => {}
-            Some(BoundedDistance::BeyondFinite) => return Ok(ClaimRead::NoGrant),
-            None => return Err(AdmissionPreview::Unprovable),
-        }
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-        else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        match self.handoffs_deny_claims(
-            state.handle,
-            profile.min_gap_mm(),
-            &claims,
-            (*state, target),
-        ) {
-            Some(false) => {}
-            Some(true) => return Ok(ClaimRead::NoGrant),
-            None => return Err(AdmissionPreview::Unprovable),
-        }
         let with_obstacle = StepReadView {
             new_vehicle: obstacle.or(self.new_vehicle),
             ..self
         };
-        match with_obstacle.leaders_leave_room(state, target, profile.min_gap_mm()) {
-            Some(true) => {}
-            Some(false) => return Ok(ClaimRead::NoGrant),
-            None => return Err(AdmissionPreview::Unprovable),
-        }
-        if let Some(next) = compiled.next_bound_hop(hop) {
-            let Some(boundary) = crate::DownstreamRoutePoint::new(next.saturating_add(1), 0, 0)
-            else {
-                return Err(AdmissionPreview::Unprovable);
-            };
-            if target > boundary {
-                return Ok(ClaimRead::NoGrant);
-            }
-        }
-        if self.claim_blocked_by_parking_or_waiting(
-            state,
-            compiled,
-            hop,
-            update_sequence,
-            target,
-        )? {
-            return Ok(ClaimRead::NoGrant);
-        }
-        if let Some(obstacle) = obstacle
-            && self.obstacle_blocks_claims(&claims, profile.min_gap_mm(), obstacle.state)?
+        let mut counted = false;
+        let read = with_obstacle.storage_claims(state, compiled, hop, |vehicle| {
+            counted |= obstacle.is_some_and(|new| new.state.handle == vehicle);
+        })?;
+        // 计入叠放序列的新车可以停在声明以内。
+        if let (ClaimRead::Open(claims, gap_mm), Some(obstacle)) = (&read, obstacle)
+            && !counted
+            && self.obstacle_blocks_claims(claims, *gap_mm, obstacle.state)?
         {
             return Ok(ClaimRead::NoGrant);
         }
-        Ok(ClaimRead::Open(claims))
+        Ok(read)
     }
 
     /// 这一拍会申请、且下游和候选声明重叠的车。算不清的跳过。分配失败往外传。
@@ -729,21 +579,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 if state.status != VehicleStatus::Active {
                     continue;
                 }
-                let gap = self
-                    .binding
-                    .revision
-                    .traffic()
-                    .relations()
-                    .vehicle_profile(state.profile)
-                    .map(|profile| profile.min_gap_mm())
-                    .unwrap_or(0);
-                match self.claim_intervals(
-                    &state,
-                    contender.hop,
-                    contender.rank.update_sequence(),
-                    None,
-                ) {
-                    Ok(ClaimRead::Open(theirs)) => {
+                match self.claim_intervals(&state, contender.hop, None) {
+                    Ok(ClaimRead::Open(theirs, gap)) => {
                         let overlaps = theirs.iter().any(|interval| {
                             claims.iter().any(|claim| {
                                 intervals_conflict(*claim, claim_gap_mm, *interval, gap)
@@ -827,32 +664,6 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             body.iter()
                 .any(|occupied| intervals_conflict(*claim, claim_gap_mm, *occupied, body_gap_mm))
         }))
-    }
-
-    /// 已预约车位，或下一拍预览真正会用上的排队停车点，挡住这段声明。
-    pub(super) fn claim_blocked_by_parking_or_waiting(
-        self,
-        state: &VehicleState,
-        compiled: &CompiledRoute,
-        hop: u32,
-        update_sequence: u32,
-        target: crate::DownstreamRoutePoint,
-    ) -> Result<bool, AdmissionPreview> {
-        if self.reserved_parking_blocks_claim(state, target)? {
-            return Ok(true);
-        }
-        let Some(stop_hop) = self.next_tick_waiting_stop_hop(state, compiled, update_sequence)?
-        else {
-            return Ok(false);
-        };
-        if stop_hop <= hop {
-            return Ok(false);
-        }
-        let Some(boundary) = crate::DownstreamRoutePoint::new(stop_hop.saturating_add(1), 0, 0)
-        else {
-            return Err(AdmissionPreview::Unprovable);
-        };
-        Ok(target > boundary)
     }
 }
 

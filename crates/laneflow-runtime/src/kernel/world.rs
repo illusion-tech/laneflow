@@ -151,22 +151,50 @@ pub(crate) struct ResolvedManeuverAnchor {
 pub(crate) struct ReservationDownstreamClaimPlan {
     route: RouteHandle,
     plan: crate::kernel::conflict::DownstreamClaimPlan,
-    /// 本车的最小间距，由此求授权终点之后的间距段。
-    gap_mm: u32,
+    min_gap_mm: u32,
+    stack_gap_mm: u32,
+    /// 是否按叠放取得，即终点在单车授权之后。
+    stacked: bool,
     /// 间距段并入声明的边数。
     gap_edges: usize,
 }
 
+/// 一次授权的终点。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AuthorizedEnd {
+    pub(crate) target: crate::DownstreamRoutePoint,
+    /// 其后须留出的间距。
+    pub(crate) gap_mm: u32,
+    /// 是否按叠放取得。
+    pub(crate) stacked: bool,
+}
+
 impl ReservationDownstreamClaimPlan {
+    pub(crate) const fn end(self) -> AuthorizedEnd {
+        AuthorizedEnd {
+            target: self.target(),
+            gap_mm: self.gap_mm(),
+            stacked: self.stacked,
+        }
+    }
+
     /// 派生物理区间所需的原始容量。
     #[must_use]
     pub(crate) const fn raw_interval_capacity(self) -> usize {
         self.plan.raw_interval_capacity() + self.gap_edges
     }
 
-    /// 本车的最小间距。
+    pub(crate) const fn stacked(self) -> bool {
+        self.stacked
+    }
+
+    /// 本车须在授权终点之后留出的间距：按叠放取得时是叠放间距，否则是最小间距。
     pub(crate) const fn gap_mm(self) -> u32 {
-        self.gap_mm
+        if self.stacked {
+            self.stack_gap_mm
+        } else {
+            self.min_gap_mm
+        }
     }
 
     /// 下游声明必须覆盖到的路线目标点。
@@ -393,6 +421,7 @@ impl crate::kernel::state::WorldState {
         let (occupancy, occupancy_scratch) = OccupancyIndex::with_capacity(0, 0);
         let migration_journal = None;
         let migration_epoch = 0;
+        let stack_gaps_mm = crate::kernel::tick::stack_gaps_mm(&revision, config).collect();
         let mut world = Self {
             binding: crate::kernel::state::WorldBindingState {
                 revision,
@@ -401,6 +430,7 @@ impl crate::kernel::state::WorldState {
                 world_generation,
                 config,
                 policy_binding,
+                stack_gaps_mm,
             },
             committed: crate::kernel::state::CommittedWorldState {
                 handoffs: Vec::new(),
@@ -3189,23 +3219,19 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         vehicle: VehicleState,
     ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
         let [gate, target] = self.reservation_clearance(range, vehicle.length_mm)?;
-        let gap_mm = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(vehicle.profile)
-            .ok_or(ConflictAcquireError::InvalidBundle)?
-            .min_gap_mm();
-        self.downstream_claim_plan_with_gap(
-            range.route(),
-            crate::kernel::conflict::downstream_claim_plan(gate, target)?,
-            gap_mm,
-        )
+        let invalid = ConflictAcquireError::InvalidBundle;
+        self.with_gap_edges(ReservationDownstreamClaimPlan {
+            route: range.route(),
+            plan: crate::kernel::conflict::downstream_claim_plan(gate, target)?,
+            min_gap_mm: self.min_gap_mm(&vehicle).ok_or(invalid)?,
+            stack_gap_mm: self.stack_gap_mm(&vehicle).ok_or(invalid)?,
+            stacked: false,
+            gap_edges: 0,
+        })
     }
 
-    /// 把单车计划的终点延长到 `target`，并按新终点重求间距段；不得越过下一未授权 Gate 或登记横移的源边
-    /// 末端。
+    /// 把单车计划的终点延长到 `target`，并按叠放间距重求间距段；不得越过下一未授权 Gate 或登记横移的源边
+    /// 末端。终点不变时仍是单车计划（联合设计 §6.11）。
     pub(crate) fn extend_downstream_claim_plan(
         self,
         single: ReservationDownstreamClaimPlan,
@@ -3221,30 +3247,46 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             compiled.next_bound_hop(gate_hop),
             target,
         )?;
-        self.downstream_claim_plan_with_gap(single.route, plan, single.gap_mm)
+        self.with_gap_edges(ReservationDownstreamClaimPlan {
+            plan,
+            stacked: target != single.target(),
+            ..single
+        })
     }
 
-    fn downstream_claim_plan_with_gap(
+    /// 车辆自身的最小间距。
+    pub(crate) fn min_gap_mm(self, state: &VehicleState) -> Option<u32> {
+        self.binding
+            .revision
+            .traffic()
+            .relations()
+            .vehicle_profile(state.profile)
+            .map(|profile| profile.min_gap_mm())
+    }
+
+    /// 车辆自身的叠放间距：最小间距加停稳余量（联合设计 §6.11）。
+    pub(crate) fn stack_gap_mm(self, state: &VehicleState) -> Option<u32> {
+        self.binding
+            .stack_gaps_mm
+            .get(state.profile.index())
+            .copied()
+    }
+
+    /// 按计划的终点和间距数出并入声明的间距段。
+    fn with_gap_edges(
         self,
-        route: RouteHandle,
-        plan: crate::kernel::conflict::DownstreamClaimPlan,
-        gap_mm: u32,
+        mut plan: ReservationDownstreamClaimPlan,
     ) -> Result<ReservationDownstreamClaimPlan, ConflictAcquireError> {
-        let mut gap_edges = 0;
-        self.compiled_route(route)
+        plan.gap_edges = 0;
+        self.compiled_route(plan.route)
             .ok_or(ConflictAcquireError::InvalidBundle)?
             .visit_gap_span(
                 self.binding.revision.traffic(),
                 plan.target(),
-                gap_mm,
-                |_| gap_edges += 1,
+                plan.gap_mm(),
+                |_| plan.gap_edges += 1,
             );
-        Ok(ReservationDownstreamClaimPlan {
-            route,
-            plan,
-            gap_mm,
-            gap_edges,
-        })
+        Ok(plan)
     }
 
     /// 逐条给出计划的物理区间，包括并入声明的间距段；同一物理边可能重复。
@@ -3264,7 +3306,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             &mut visit,
         )?;
         if plan.gap_edges != 0 {
-            compiled.visit_gap_span(traffic, plan.target(), plan.gap_mm, visit);
+            compiled.visit_gap_span(traffic, plan.target(), plan.gap_mm(), visit);
         }
         Ok(())
     }

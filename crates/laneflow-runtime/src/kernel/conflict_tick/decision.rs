@@ -2,9 +2,10 @@ use super::schedule::{ACQUIRE_PRECHECK_MAX_PARTS, ACQUIRE_PRECHECK_ROWS, StagedP
 #[cfg(test)]
 use super::*;
 use crate::kernel::conflict::ConflictCandidateOrderKey;
+use crate::kernel::world::AuthorizedEnd;
 use crate::{
-    ConflictPassageOccurrenceLocator, ConflictPassageRange, DownstreamRoutePoint,
-    GateCandidateKind, GatePolicyDecision, RouteHandle, StepError, VehicleHandle, VehicleState,
+    ConflictPassageOccurrenceLocator, ConflictPassageRange, GateCandidateKind, GatePolicyDecision,
+    RouteHandle, StepError, VehicleHandle, VehicleState,
 };
 use laneflow_static_contract::{VehicleProfileOrdinal, WaitingZoneOrdinal};
 use laneflow_static_network::BoundedDistance;
@@ -280,8 +281,8 @@ pub(crate) struct ConflictCandidate {
     pub(crate) cells_end: usize,
     pub(crate) downstream_start: usize,
     pub(crate) downstream_end: usize,
-    pub(crate) downstream_target: Option<DownstreamRoutePoint>,
-    pub(crate) follower_min_gap_mm: u32,
+    /// 没有跟入链时的授权终点；不需要冲突资源或已知不能获准时为空。
+    pub(crate) end: Option<AuthorizedEnd>,
     pub(crate) waiting_zone: Option<WaitingZoneOrdinal>,
     pub(crate) preflight_no_grant: Option<ConflictNoGrantReason>,
 }

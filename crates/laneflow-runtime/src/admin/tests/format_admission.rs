@@ -536,7 +536,7 @@ pub(crate) fn install_conflict_reservation(
         .derive_reservation_downstream_claims(passage_range, state, &mut downstream)
         .expect("derive downstream physical union");
     assert!(!downstream.is_empty());
-    let follower_min_gap_mm = world
+    let follower_gap_mm = world
         .state
         .binding
         .revision
@@ -553,12 +553,13 @@ pub(crate) fn install_conflict_reservation(
     .restore_reservation(
         vehicle,
         crate::kernel::conflict::RestoredConflictReservation {
-            follower_min_gap_mm,
+            follower_gap_mm,
             acquired_tick: 0,
             downstream_target,
             passage_range,
             cells: &cells,
             downstream: &downstream,
+            duties: &[],
         },
     )
     .expect("restore test reservation");

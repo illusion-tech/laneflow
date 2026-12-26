@@ -41,7 +41,7 @@ fn fixture(corner: &str) -> (TrafficWorld, VehicleProfileOrdinal, [(RouteHandle,
     let mut world = TrafficWorld::install(WorldInstallInput {
         revision,
         config: WorldConfig::try_new(WorldConfigInput {
-            vehicle_capacity: 8,
+            vehicle_capacity: 24,
             route_capacity: 32,
             route_edge_occurrence_capacity: 1_024,
             route_conflict_occurrence_capacity: 1_024,
@@ -141,13 +141,19 @@ fn simultaneous_incoming_branches_are_serialized_until_the_first_body_clears() {
 fn occupied_shared_edge_prevents_both_branches_from_entering_the_taper() {
     for corner in ["es", "wn"] {
         let (mut world, profile, routes) = fixture(corner);
-        // Rear at 3.5 m is outside the 2 m conflict exit but still intersects
-        // the declared downstream storage needed by a 4.5 m merging car.
-        world
-            .spawn_vehicle(
-                VehicleSpawnInput::new(profile, routes[0].0, 3, 8_000, 0).with_open_entrance(),
-            )
-            .unwrap();
+        // The shared edge is full back from its own gate. The last rear is 5 m along it: outside
+        // the 2 m conflict exit, but inside the storage needed by a 4.5 m merging car.
+        let route = routes[0].0;
+        let shared = world.route_edges(route).unwrap()[3];
+        let length = world.traffic().lane_lengths_millimetres()[shared.index()];
+        assert_eq!(length, 120_000);
+        for front in (9_000..=length).rev().step_by(6_500) {
+            world
+                .place_existing_active_vehicle(
+                    VehicleSpawnInput::new(profile, route, 3, front, 0).with_open_entrance(),
+                )
+                .unwrap();
+        }
         let vehicles = routes.map(|(route, hop)| at_admission(&mut world, profile, route, hop));
         for _ in 0..10 {
             world.step(TickInput::new(16)).unwrap();
@@ -159,6 +165,38 @@ fn occupied_shared_edge_prevents_both_branches_from_entering_the_taper() {
                 );
                 assert!(world.conflict_reservation(vehicle).is_none());
             }
+        }
+    }
+}
+
+#[test]
+fn a_leader_free_to_move_on_admits_one_branch_that_can_no_longer_stop() {
+    for corner in ["es", "wn"] {
+        let (mut world, profile, routes) = fixture(corner);
+        // The same rear position, but nothing keeps this car from making the room itself.
+        world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(profile, routes[0].0, 3, 8_000, 0).with_open_entrance(),
+            )
+            .unwrap();
+        let vehicles = routes.map(|(route, hop)| at_admission(&mut world, profile, route, hop));
+        world.step(TickInput::new(16)).unwrap();
+        let held = vehicles.map(|vehicle| world.conflict_reservation(vehicle).is_some());
+        assert!(held[0] != held[1], "{corner}: exactly one branch enters");
+        let winner = usize::from(held[1]);
+        let mut ticks = 0;
+        while world.conflict_reservation(vehicles[winner]).is_some() {
+            assert_eq!(
+                world
+                    .vehicle(vehicles[1 - winner])
+                    .unwrap()
+                    .route_edge_index(),
+                1,
+                "{corner}: the other branch waits"
+            );
+            world.step(TickInput::new(16)).unwrap();
+            ticks += 1;
+            assert!(ticks < 2_000, "{corner}: the first car must clear");
         }
     }
 }

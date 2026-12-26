@@ -138,8 +138,14 @@ fn rebinding_must_keep_every_edge_that_can_stop_the_vehicle_short() {
 
 #[test]
 fn a_leader_may_take_the_shared_branch_only_after_its_obligation_ends() {
-    // 后车所需的位置在 85.5 m；出口长 8 m 时，分叉处离它还有 2.5 m。
-    for (side, exit_m, allowed) in [(true, 6.5, false), (false, 6.5, false), (false, 8.0, true)] {
+    // 后车需要前车到达 85.506 m。分叉处离这里不到一个叠放间距（2.006 m）时，前车不能改走另一分支。
+    for (side, exit_m, allowed) in [
+        (true, 6.5, false),
+        (false, 6.5, false),
+        (false, 7.511, false),
+        (false, 7.512, true),
+        (false, 8.0, true),
+    ] {
         let cars = [
             (RIGHT, 0, STOP_MM, 0),
             (RIGHT, 0, STOP_MM - CAR_MM - 3_000, 0),
@@ -151,7 +157,7 @@ fn a_leader_may_take_the_shared_branch_only_after_its_obligation_ends() {
                 .until(20_000, |scene| scene.holds(1) && !scene.holds(0))
                 .is_some()
         );
-        assert!(scene.front_mm(0) < 85_500);
+        assert!(scene.front_mm(0) < 85_506);
         let result = scene.rebind(0, LEFT, "left");
         assert_eq!(result.is_ok(), allowed, "{result:?}");
         if !allowed {
@@ -159,7 +165,7 @@ fn a_leader_may_take_the_shared_branch_only_after_its_obligation_ends() {
             // 越过后车所需的位置后，即使后车仍持有预约也可以改绑。
             assert!(
                 scene
-                    .until(10_000, |scene| scene.front_mm(0) >= 85_500)
+                    .until(10_000, |scene| scene.front_mm(0) >= 85_506)
                     .is_some()
             );
             assert!(scene.holds(1) && scene.front_mm(0) < 86_500);
@@ -249,6 +255,14 @@ pub(in crate::kernel::held_approach::tests) struct Revision {
     binding: crate::SemanticDiffOriginBinding,
 }
 
+impl Revision {
+    /// 目标修订中各车型的叠放间距，步长 100 ms。
+    pub(in crate::kernel::held_approach::tests) fn stack_gaps_mm(&self) -> Vec<u32> {
+        let scene = Scene::install(Arc::clone(&self.target), (), 100, 1);
+        scene.world.state.binding.stack_gaps_mm.to_vec()
+    }
+}
+
 pub(in crate::kernel::held_approach::tests) fn revise(
     base: Network,
     target: Network,
@@ -275,6 +289,14 @@ impl Bench {
         &mut self,
         revision: &Revision,
     ) -> Result<crate::CutoverTransaction<'static>, CutoverError> {
+        self.prepare_within(revision, &CutoverTransactionLimits::default())
+    }
+
+    pub(in crate::kernel::held_approach::tests) fn prepare_within(
+        &mut self,
+        revision: &Revision,
+        limits: &CutoverTransactionLimits,
+    ) -> Result<crate::CutoverTransaction<'static>, CutoverError> {
         let origin = *revision.target.canonical_origin();
         let descriptor = NetworkRevisionCutoverDescriptor::new(
             LfcaOriginBinding::from_canonical_origin(*self.world.revision().canonical_origin()),
@@ -292,7 +314,7 @@ impl Bench {
             &descriptor,
             &revision.diff,
             &CutoverPreflightLimits::new(1_048_576),
-            &CutoverTransactionLimits::default(),
+            limits,
         )
     }
 

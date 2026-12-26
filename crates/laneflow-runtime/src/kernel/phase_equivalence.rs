@@ -334,6 +334,8 @@ fn exact_baseline_trace_and_retry_match() {
     // 运行时决策回放，六行随修订身份全部改变，拍数不变。
     // conflict-journal 的参考运行从旧账本逐车取下游终点，用两个小端 u32
     // 追加到预约日志头。逐拍决策和运动仍使用该提交的实现。
+    // #1898 在日志头之后追加腾让义务的项数（小端 u32）：用 0ee04ca16 上的实现，只在每条预约日志头末尾
+    // 写入 0，独立回放得出 conflict-journal 一行；参考世界没有叠放预约，其余五行不变。
     const EXPECTED: &str = include_str!("../../tests/fixtures/phase-protocol-e011745e.txt");
     assert_eq!(actual, EXPECTED.trim_end());
 }

@@ -289,11 +289,13 @@ fn allocation_ledgers_and_per_world_live_bytes() {
         );
         // 占用索引、compiled 路线表、Waiting scratch 与 W7 Conflict fixed-step
         // authority/scratch 在每世界上；Conflict cell/claim payload 按首次实际仲裁
-        // 延迟扩展。8 车空世界用独立的 16 KiB 预算约束动态表，避免用世界数量
+        // 延迟扩展。8 车空世界用独立的预算约束动态表，避免用世界数量
         // 乘共享静态路网大小来掩盖单世界增长。编译路线按游标另存一行运动输入
         // （每出现记录约 52 字节），预算由 15 KiB 放宽到 16 KiB。
-        // 稀疏活跃成员索引等每世界派生存储计入同一上界。
-        const EMPTY_WORLD_LIVE_BUDGET: usize = 17 * 1_024;
+        // 稀疏活跃成员索引等每世界派生存储计入同一上界。腾让义务的已提交表和本拍表、
+        // 候选求值的成员与义务缓冲、按车型的叠放间距表使空世界增加 120 字节，至 17,492，
+        // 预算由 17 KiB 放宽到 18 KiB（#1879）。
+        const EMPTY_WORLD_LIVE_BUDGET: usize = 18 * 1_024;
         assert!(
             live_per < EMPTY_WORLD_LIVE_BUDGET,
             "per-world live {live_per} must stay below {EMPTY_WORLD_LIVE_BUDGET} bytes ({count} worlds, static retained {static_retained})"

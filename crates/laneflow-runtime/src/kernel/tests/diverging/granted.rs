@@ -142,8 +142,9 @@ fn a_revision_may_not_add_a_merge_that_strands_a_passage() {
         let (mut scene, revision) = revise(network(None), network(Some(side)), &[FROM_STOP]);
         scene.granted_past(THRU);
         let before = scene.world.capture_snapshot().unwrap();
-        let transaction = scene.prepare(&revision).unwrap();
-        let result = transaction.commit(&mut scene.world).map(|_| ());
+        let result = scene
+            .prepare(&revision)
+            .and_then(|transaction| transaction.commit(&mut scene.world).map(|_| ()));
         let expected = if refused {
             Err(CutoverError::ConflictRevalidationFailed)
         } else {

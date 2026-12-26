@@ -2,6 +2,18 @@ use crate::RouteHandle;
 use crate::admin::migration_journal::{ConflictOccurrenceJournalLocator, MigrationDeltaJournal};
 use crate::kernel::conflict::RelativeDownstreamEnd;
 
+impl crate::kernel::state::CommittedWorldState {
+    /// 按已写回的车辆位置结束已兑现的腾让义务。不再行驶的车辆不需要继续腾让。
+    pub(crate) fn settle_clearing_duties(&mut self) {
+        let vehicles = &self.vehicles;
+        self.conflict.settle_duties(|duty| {
+            vehicles
+                .active_binding(duty.vehicle)
+                .is_none_or(|row| duty.required.reached_by(row.position()))
+        });
+    }
+}
+
 impl crate::kernel::phase::CommittedStateMut<'_> {
     /// mutation boundary：提交已验证的 grant 与冲突通行段转移。
     pub(crate) fn commit_conflict_transitions(
@@ -250,7 +262,14 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
                 reservation.downstream_target(),
             )
             .expect("committed downstream end follows its maneuver entry at integer millimetres");
-            journal.tick_conflict_authority(owner, reservation.acquired_tick(), end, cells);
+            // 整条替换原有的预约，所以每次都携带尚未兑现的各项义务。兑现另由车辆位置决定，不写日志。
+            journal.tick_conflict_authority(
+                owner,
+                reservation.acquired_tick(),
+                end,
+                cells,
+                self.conflict_read().duties_to(owner),
+            );
         }
 
         for transition in self

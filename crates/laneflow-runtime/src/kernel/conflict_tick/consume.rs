@@ -156,7 +156,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             resources: ResourcePartStat,
         }
         let inputs = &self.workspace.conflict_inputs;
-        let binding = self.binding;
         let mut resources = [ResourcePartStat::default(); CONSUME_MAX_PARTS];
         let found: [usize; CONSUME_MAX_PARTS] = {
             let mut work: [Option<PartOutput<'_>>; CONSUME_MAX_PARTS] =
@@ -265,7 +264,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                                 u32::try_from(index).expect("conflict input index fits u32");
                             out.found += 1;
                             out.resources
-                                .add(resource_shape(binding, vehicle, sequence, state, report));
+                                .add(resource_shape(vehicle, sequence, state, report));
                         }
                         _ => {
                             out.hits[out.found] =
@@ -324,7 +323,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             .map(|stat| stat.downstream_work)
             .max()
             .unwrap_or(0);
-        let binding = self.binding;
         let workspace = &mut *self.workspace;
         fn spare<T>(values: &Vec<T>) -> usize {
             values.capacity() - values.len()
@@ -410,8 +408,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         continue;
                     };
                     // 形状已在统计遍按同一纯函数验证过。
-                    let Some(shape) = resource_shape(binding, vehicle, sequence, state, report)
-                    else {
+                    let Some(shape) = resource_shape(vehicle, sequence, state, report) else {
                         continue;
                     };
                     let mut candidate = shape.candidate;
@@ -655,8 +652,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         cells_end: cells_len,
                         downstream_start: downstream_len,
                         downstream_end: downstream_len,
-                        downstream_target: None,
-                        follower_min_gap_mm: 0,
+                        end: None,
                         waiting_zone,
                         preflight_no_grant: None,
                     });
@@ -752,7 +748,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         // 跳过路径），与融合 prepare_resource_candidate 在进入 downstream
         // 前 clear 对齐——缓冲内容只属当前候选。
         self.workspace.conflict_downstream_work.clear();
-        let (downstream_start, downstream_end, downstream_target) = match downstream {
+        let (downstream_start, downstream_end, claim_end) = match downstream {
             DownstreamSegment::SkippedPreflight => {
                 let len = self.workspace.conflict_candidate_downstream.len();
                 (len, len, None)
@@ -774,7 +770,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 // 先于 F4 后填充检查错误公开；随后消费填充结果。
                 self.reserve_conflict_downstream_work(raw_capacity)?;
                 match fill {
-                    Ok(target) => {
+                    Ok(end) => {
                         self.workspace
                             .conflict_downstream_work
                             .extend_from_slice(&scratch.claims);
@@ -786,7 +782,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         (
                             downstream_start,
                             self.workspace.conflict_candidate_downstream.len(),
-                            Some(target),
+                            Some(end),
                         )
                     }
                     Err(DownstreamFillError::Invariant) => {
@@ -797,8 +793,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             DownstreamSegment::Unmaterialized => {
                 // 任务局部 claims 暂存不足：协调器同原语补算（F4 在内部；
                 // 工作区已在分支前清空），随后原位 F3b 预留与接纳。
-                match self.prepare_candidate_downstream(state, passage_range, gate_hop) {
-                    Ok(target) => {
+                match self.prepare_candidate_downstream(state, passage_range) {
+                    Ok(end) => {
                         let downstream_start = self.workspace.conflict_candidate_downstream.len();
                         reserve(
                             &mut self.workspace.conflict_candidate_downstream,
@@ -810,7 +806,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         (
                             downstream_start,
                             self.workspace.conflict_candidate_downstream.len(),
-                            Some(target),
+                            Some(end),
                         )
                     }
                     Err(ConflictAcquireError::NoGrant(reason)) => {
@@ -842,14 +838,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             maneuver_occurrence_index: passage_range.maneuver_occurrence_index(),
             hop: gate_hop,
         };
-        let follower_min_gap_mm = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .ok_or(StepError::ConflictInvariantViolation)?
-            .min_gap_mm();
         self.workspace.conflict_candidates.push(ConflictCandidate {
             vehicle,
             vehicle_update_sequence: update_sequence,
@@ -861,8 +849,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             cells_end,
             downstream_start,
             downstream_end,
-            downstream_target,
-            follower_min_gap_mm,
+            end: claim_end,
             waiting_zone,
             preflight_no_grant,
         });

@@ -20,15 +20,13 @@ related = ["adr-0019", "design-parking-system", "design-signal-system", "design-
 
 交付边界： WaitingZone 本地动态 authority 属于 #282；§6 的联合算法由 #235 接受，
 #284 已交付 policy、downstream/Conflict 组合仲裁、持久化、修订迁移与生产 fixed tick。
-§6.11 的叠放序列、叠放间距和限时驶离条件由 #1874 接受，尚未实现。在此之前只计入跟入链的成员，叠放间距
-等于最小间距，冲突区空闲时的拍初预览只核对门后的旁支前车，不核对同一路线上的前车。登记横移的硬边界
-（§6.6）同由 #1874 接受，运行时已实现（#1879），不依赖叠放序列。
+§6.11 的叠放序列、叠放间距和限时驶离条件，以及 §6.6 中登记横移的硬边界，由 #1874 接受，运行时已实现
+（#1879）。
 §6.4.1 由 #1838 接受，#1842 已交付运行时实现，并取消转换器对让行死锁的拒绝。
 旁支前车的规则由 #1790 接受，运行时已实现，涉及 §6.4.1 中旁支前车与“得不到下游空间”两处、§6.6 的
 略过条件和授权后的空间保障，以及 §6.11 的直接前车。它们与 `vehicle-following.md` §6.6 同时交付。
 间距段的规则由 #1859 接受，运行时已实现，涉及 §6.6、§6.9 和 §6.11。
-腾让义务随预约保存（§6.11）由 #1898 接受，尚未实现。在此之前，运行时由授权终点和车辆当前的位置推导义务，
-分不清授权时计入的车辆和后来驶入的来车；没有声明汇入点的来车驶入以后，合法状态也可能不能保存。
+腾让义务随预约保存（§6.11）由 #1898 接受，运行时已实现（#1879）。
 
 关联文档：
 
@@ -61,9 +59,9 @@ related = ["adr-0019", "design-parking-system", "design-signal-system", "design-
 - `ParkingBinding`、reserve/park/leave/rebind/despawn 生命周期已存在；
 - `ConflictPassageOccurrence`、`route_conflict_occurrence_capacity`、路线 conflict
   Gate ranges、正式组合仲裁及 lifecycle/restore/cutover authority 检查已存在；
-- 当前实现使用 LFRS 8、runtime state 6、deterministic digest 9。§6.11 的预约终点
-  与任意位置换道的登记窗口、已提交横移及组合预约一同入档，字段见 `traffic-runtime-snapshot.md` §2.1。
-  腾让义务入档时升至 9/7/10，见同文 §2.2。
+- 当前实现使用 LFRS 9、runtime state 7、deterministic digest 10。§6.11 的预约终点
+  与任意位置换道的登记窗口、已提交横移及组合预约一同入档，字段见 `traffic-runtime-snapshot.md` §2.1；
+  腾让义务见同文 §2.2。
 
 #282 只新增 WaitingZone 本地动态能力。#284 已将 Conflict/right-of-way 组合资源、
 持久状态和生产固定步进接入同一 `TrafficWorld`。
@@ -720,7 +718,7 @@ clearance。next Gate 当前即使 allow 也仍是 boundary；一个 grant 不�
 - 固定步进到达的状态都可以保存、恢复。
 
 拍初预览、正式授权和新生成准入使用同一取法。冲突区空闲时，预览同样核对旁支前车：不能略过的旁支前车没有
-让出空间时，车辆以 Gate 为停止目标。同一路线上的前车由 #1874 处理，见 §6.11.1。
+让出空间时，车辆以 Gate 为停止目标。同一路线上的前车按 §6.11.1 计入叠放序列。
 
 `clearanceSpan` 从本 Gate crossed side 贯穿全部 coverage 到
 `clearanceFrontTarget`，规范化成有序 physical edge/progress intervals；不能只 claim 最终

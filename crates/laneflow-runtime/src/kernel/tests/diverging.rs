@@ -237,7 +237,7 @@ impl Bench {
             .unwrap()
     }
 
-    fn state(&self, car: usize) -> VehicleState {
+    pub(super) fn state(&self, car: usize) -> VehicleState {
         let vehicle = self.cars[car].vehicle;
         self.world.state.vehicle_state(vehicle).unwrap()
     }
@@ -250,7 +250,10 @@ impl Bench {
         link(read.binding.revision.traffic(), follower, leader).map(|link| link.gap_mm)
     }
 
-    fn spawn(&mut self, (route, profile, front_mm, speed): Run) -> Result<usize, SpawnError> {
+    pub(super) fn spawn(
+        &mut self,
+        (route, profile, front_mm, speed): Run,
+    ) -> Result<usize, SpawnError> {
         let (input, stations) = self.input_on(route, profile, front_mm, speed);
         let vehicle = self.world.spawn_vehicle(input)?;
         self.cars.push(Placed { vehicle, stations });
@@ -258,7 +261,11 @@ impl Bench {
     }
 
     /// 从停车设施驶离，走 `route`，驶离后车头里程为 `front_mm`。
-    fn leaves_parking(&mut self, route: Route, front_mm: u32) -> Result<(), ParkingError> {
+    pub(super) fn leaves_parking(
+        &mut self,
+        route: Route,
+        front_mm: u32,
+    ) -> Result<(), ParkingError> {
         let (input, stations) = self.input_on(route, 0, front_mm, 0);
         let parked = ParkedVehicleSpawnInput::new(
             VehicleProfileOrdinal::from_raw(0),
@@ -306,7 +313,7 @@ impl Bench {
     }
 
     /// 让车辆停在路线第 `hop` 条边的里程 `station_mm` 处。
-    fn stop_at_on(&mut self, car: usize, hop: u32, station_mm: u32) {
+    pub(super) fn stop_at_on(&mut self, car: usize, hop: u32, station_mm: u32) {
         let revision = self.world.revision();
         let route = self.world.state.route_edges(self.state(car).route).unwrap();
         let edge = route[hop as usize];
@@ -465,10 +472,10 @@ impl Bench {
 }
 
 /// 按固定次序给出 0 到 `below` 之间的数。
-struct Draw(u64);
+pub(super) struct Draw(pub(super) u64);
 
 impl Draw {
-    fn next(&mut self, below: u32) -> u32 {
+    pub(super) fn next(&mut self, below: u32) -> u32 {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)

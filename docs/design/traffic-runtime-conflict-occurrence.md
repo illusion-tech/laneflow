@@ -300,7 +300,7 @@ Active 时必须经过上表入口。
 `SharedNetworkRevision` 确定，不进入 LFRS：
 
 - capture 保存路线边稳定标识序列及其已登记交接窗口；
-- 现行 LFRS 8 保存 `WorldConfig` 容量并把它纳入 deterministic digest 9；
+- 现行 LFRS 9 保存 `WorldConfig` 容量并把它纳入 deterministic digest 10；
 - restore 使用目标修订的唯一路线编译器重建出现记录，先核对 edge 与 conflict 两个总容量，
   再重建并验证 Active 车辆的 reservation、Gate side、物理 footprint 和历史，全部成功后
   才发布 world；

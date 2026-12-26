@@ -1,10 +1,11 @@
 use super::{
     ConflictAcquireError, ConflictPassageRange, ConflictReservation, DownstreamRoutePoint,
-    downstream_claim_target,
 };
+use crate::kernel::conflict_tick::{StackMember, covered};
+use crate::kernel::phase::StepReadView;
 use crate::kernel::state::WorldState;
 use crate::kernel::tables::CompiledRoute;
-use crate::{ParkingBinding, VehicleHandle, VehicleState, VehicleStatus};
+use crate::{VehicleHandle, VehicleState, VehicleStatus};
 
 type Proof<T> = Result<T, ConflictAcquireError>;
 const INVALID: ConflictAcquireError = ConflictAcquireError::InvalidBundle;
@@ -47,39 +48,9 @@ impl RelativeDownstreamEnd {
     }
 }
 
-/// 停车命令拟作的改动：车辆由 `old` 改为 `new`，并在 `stop` 停车。
-#[derive(Clone, Copy)]
-struct PlannedStop {
-    old: VehicleState,
-    new: VehicleState,
-    stop: DownstreamRoutePoint,
-}
-
 fn position(state: VehicleState) -> Proof<DownstreamRoutePoint> {
     DownstreamRoutePoint::new(state.route_edge_index, state.progress_mm, state.carry_um)
         .ok_or(INVALID)
-}
-
-/// 两个车头出现是同一物理位置；只要求到义务点的前向区段一致。
-pub(crate) fn remaining_prefix_matches(
-    source: &CompiledRoute,
-    source_front: u32,
-    target: &CompiledRoute,
-    target_front: u32,
-    required: DownstreamRoutePoint,
-) -> bool {
-    let Some(end) = required.rebase(source_front, target_front) else {
-        return false;
-    };
-    let prefix = |front: u32, end: DownstreamRoutePoint| {
-        front as usize
-            ..end.route_edge_index() as usize
-                + usize::from(end.progress_mm() != 0 || end.carry_um() != 0)
-    };
-    source
-        .edges
-        .get(prefix(source_front, required))
-        .is_some_and(|edges| target.edges.get(prefix(target_front, end)) == Some(edges))
 }
 
 impl WorldState {
@@ -186,12 +157,19 @@ impl WorldState {
             route_edge_index: new_cursor,
             ..old
         };
-        if !self.rebind_keeps_path(old, new, reservation.downstream_target)? {
+        // 终点在单车授权之后的，是按叠放取得的。
+        let [_, single] = self
+            .read_view()
+            .reservation_clearance(range, old.length_mm)?;
+        let stacked = single != reservation.downstream_target;
+        if !self.rebind_keeps_path(old, new, reservation.downstream_target, stacked)? {
             return Err(INVALID);
         }
         // 新路线可以在间距段以内分叉，此时车主的声明会改变，不得重绑。
         let plan = self.reservation_downstream_claim_plan_to(target_range, old, endpoint)?;
         let mut rebuilt = Vec::new();
+        #[cfg(test)]
+        super::check_allocation_failpoint()?;
         rebuilt
             .try_reserve_exact(plan.raw_interval_capacity())
             .map_err(|_| ConflictAcquireError::ScratchAllocFailed)?;
@@ -219,12 +197,187 @@ impl WorldState {
         self.committed.conflict.committed_owners[index] = reservation;
     }
 
-    /// 验证已提交的每车授权及其尚未兑现的腾让义务。空账本不访问车辆表。
-    pub(crate) fn conflict_platoons_valid(&self) -> Proof<bool> {
-        self.conflict_storage_requires(None)
+    /// 车辆 `old` 改到新路线的 `new_cursor` 以后，把它的各项腾让义务换算到新路线上。路段是否保留已在前置检查
+    /// 中证明。
+    pub(crate) fn rebase_clearing_duties(&mut self, old: VehicleState, new_cursor: u32) {
+        self.committed
+            .conflict
+            .rebase_duties(old.handle, old.route_edge_index, new_cursor);
     }
 
-    /// 生命周期命令在发布前按旧状态导出义务，用新路线和拟增停车位置核验。
+    /// 验证已提交的每份预约和它的各项腾让义务（联合设计 §6.11）。空账本不访问车辆表。
+    ///
+    /// 只核对记录，不寻找记录以外的车辆，也不因为它们挡在前方而判为非法。
+    pub(crate) fn conflict_platoons_valid(&self) -> Proof<bool> {
+        let ledger = self.conflict_read();
+        for held in ledger.committed_reservations() {
+            let Some(holder) = self.valid_holder(held)? else {
+                return Ok(false);
+            };
+            if !self.duties_valid(held, holder).unwrap_or(false) {
+                return Ok(false);
+            }
+        }
+        Ok(ledger
+            .duties()
+            .iter()
+            .all(|duty| ledger.reservation(duty.beneficiary).is_some()))
+    }
+
+    /// 预约持有者清空时须到达的位置。声明、同一冲突区内的先后、自身硬边界、间距段覆盖或换道保护不成立时为空。
+    fn valid_holder(&self, held: &ConflictReservation) -> Proof<Option<StackMember>> {
+        let read = self.read_view();
+        let (owner, range) = (held.owner(), held.passage_range());
+        let state = self.vehicle_state(owner).ok_or(INVALID)?;
+        if self
+            .reservation_downstream_claim_plan_to(range, state, held.downstream_target())
+            .is_err()
+            || !self.precedes_in_platoon(held, state)?
+        {
+            return Ok(None);
+        }
+        let holder = read
+            .holder_member(owner, range, held.downstream_target())
+            .ok_or(INVALID)?;
+        let clears = read
+            .own_bounds_allow(&state, Some(range.admission_gate_hop()), holder.required)
+            .ok_or(INVALID)?
+            && read.keeps_gap(owner, holder).ok_or(INVALID)?;
+        Ok(clears.then_some(holder))
+    }
+
+    /// 共用冲突区的各份预约是否属于同一跟入键，并且授予先后与物理先后一致。
+    fn precedes_in_platoon(&self, held: &ConflictReservation, state: VehicleState) -> Proof<bool> {
+        let ledger = self.conflict_read();
+        if !ledger.reservation_shares_cell(state.handle) {
+            return Ok(true);
+        }
+        let range = held.passage_range();
+        let route = self.compiled_route(range.route()).ok_or(INVALID)?;
+        let first = route
+            .conflicts
+            .get(range.first_conflict_occurrence_index() as usize)
+            .ok_or(INVALID)?
+            .address();
+        let front = position(state)?;
+        for other in ledger.committed_reservations() {
+            if other.owner() == state.handle || !ledger.reservation_has_cell(other.owner(), first) {
+                continue;
+            }
+            let vehicle = self.vehicle_state(other.owner()).ok_or(INVALID)?;
+            // 同一物理门在两条循环路线上的绝对 occurrence 可以不同。
+            let projected = position(vehicle)?
+                .rebase(other.admission_gate_hop(), range.admission_gate_hop())
+                .ok_or(INVALID)?;
+            let edges = &self.compiled_route(vehicle.route).ok_or(INVALID)?.edges;
+            if route.edges.get(projected.route_edge_index() as usize)
+                != edges.get(vehicle.route_edge_index as usize)
+                || projected == front
+                || (projected > front && other.acquired_tick() > held.acquired_tick())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// 以 `held` 为受益者的各项腾让义务是否成立。记录引用了不存在的车辆或路线位置时为空。
+    fn duties_valid(&self, held: &ConflictReservation, holder: StackMember) -> Option<bool> {
+        let read = self.read_view();
+        let ledger = self.conflict_read();
+        let duties = ledger.duties_to(held.owner());
+        if duties.is_empty() {
+            return Some(true);
+        }
+        let range = held.passage_range();
+        let gate_hop = range.admission_gate_hop();
+        let route = self.compiled_route(range.route())?;
+        let occurrences = covered(route, gate_hop)?;
+        let end = held.downstream_target();
+        let end_mm = route.mileage_mm(end.route_edge_index(), end.progress_mm())?;
+        let mut front_mm = read.body_of(&holder.state)?.front_mm;
+        let mut required_mm = route.mileage_mm(
+            holder.required.route_edge_index(),
+            holder.required.progress_mm(),
+        )?;
+        let mut gap_mm = holder.gap_mm;
+        for (index, duty) in duties.iter().enumerate() {
+            let member = read.obliged_member(duty)?;
+            let StackMember {
+                state, required, ..
+            } = member;
+            let body = read.body_of(&state)?;
+            let own_mm = body
+                .route
+                .mileage_mm(required.route_edge_index(), required.progress_mm())?;
+            // 归属、尚未兑现和坐标规范。
+            if !holder.stacked
+                || state.handle == held.owner()
+                || state.status != VehicleStatus::Active
+                || duties[..index]
+                    .iter()
+                    .any(|nearer| nearer.vehicle == duty.vehicle)
+                || member.arrived()
+                || read.point_at(body.route, own_mm) != Some(required)
+            {
+                return Some(false);
+            }
+            // 路线对应、终点以内、车序和到位间距。取满足各款的最近一次出现，后面各辆的余地因此最大。
+            let own = ledger.reservation(state.handle);
+            let ahead_mm = own_mm - body.front_mm;
+            let nearest_mm = required_mm + i64::from(gap_mm) + i64::from(state.length_mm);
+            let fits = |hop: u32| {
+                let mapped_mm = route.mileage_mm(hop, state.progress_mm)?;
+                Some(
+                    mapped_mm > front_mm
+                        && mapped_mm + ahead_mm >= nearest_mm
+                        && mapped_mm + ahead_mm <= end_mm
+                        && read.same_edges(
+                            (route, mapped_mm),
+                            (body.route, body.front_mm),
+                            ahead_mm,
+                        )?,
+                )
+            };
+            let hop = match own
+                .filter(|_| ledger.holds_ordinary_occurrences(state.handle, occurrences))
+            {
+                // 跟入键相同的两份预约经过的是同一次 Gate。
+                Some(own) => position(state)
+                    .ok()?
+                    .rebase(own.admission_gate_hop(), gate_hop)
+                    .map(|mapped| mapped.route_edge_index())
+                    .filter(|&hop| fits(hop) == Some(true)),
+                None => {
+                    let edge = body.route.edges[body.cursor];
+                    let mut from = holder.state.route_edge_index;
+                    loop {
+                        match route.first_edge_occurrence_at_or_after(edge, from) {
+                            Some(hop) if fits(hop) != Some(true) => from = hop + 1,
+                            hop => break hop,
+                        }
+                    }
+                }
+            };
+            let Some(hop) = hop else {
+                return Some(false);
+            };
+            front_mm = route.mileage_mm(hop, state.progress_mm)?;
+            required_mm = front_mm + ahead_mm;
+            gap_mm = member.gap_mm;
+            let own_gate = own.map(|own| own.admission_gate_hop());
+            if !read.own_bounds_allow(&state, own_gate, required)?
+                || !read.keeps_gap(held.owner(), member)?
+            {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// 停车命令以后，命令所针对的车辆是否仍满足它自己持有的预约和它负有的各项腾让义务。
+    ///
+    /// 其他车辆的预约和义务不受这一命令影响，不核对。
     pub(crate) fn parking_preserves_conflict_storage(
         &self,
         old: VehicleState,
@@ -233,52 +386,44 @@ impl WorldState {
         stop_progress: u32,
     ) -> Proof<bool> {
         let stop = DownstreamRoutePoint::new(stop_hop, stop_progress, 0).ok_or(INVALID)?;
-        self.conflict_storage_requires(Some(PlannedStop { old, new, stop }))
-    }
-
-    /// 车辆能走到为 `owner` 所需的位置，并且所需位置之后的最小间距不会被来车或换道的车辆占用
-    /// （联合设计 §6.6、§6.11）。`planned` 是命令拟对其中一辆车作的改动。
-    fn conflict_member_clears(
-        &self,
-        owner: VehicleHandle,
-        vehicle: VehicleState,
-        required: DownstreamRoutePoint,
-        planned: Option<PlannedStop>,
-    ) -> Proof<bool> {
-        if !self.conflict_member_can_reach(vehicle, required)? {
-            return Ok(false);
-        }
-        let (vehicle, required) = match planned.filter(|p| p.old.handle == vehicle.handle) {
-            None => (vehicle, required),
-            Some(PlannedStop { old, new, stop }) => {
-                let Some(local) = required.rebase(old.route_edge_index, new.route_edge_index)
-                else {
-                    return Ok(false);
-                };
-                if stop < local || !self.rebind_keeps_path(old, new, required)? {
-                    return Ok(false);
-                }
-                (new, local)
+        let ledger = self.conflict_read();
+        let read = self.read_view();
+        let own = ledger.reservation(old.handle);
+        let holder = own.map(|held| {
+            let member =
+                read.holder_member(old.handle, held.passage_range(), held.downstream_target());
+            (old.handle, member)
+        });
+        let obliged = ledger
+            .duties()
+            .iter()
+            .filter(|duty| duty.vehicle == old.handle)
+            .map(|duty| (duty.beneficiary, read.obliged_member(duty)));
+        let own_gate = own
+            .and_then(|held| DownstreamRoutePoint::new(held.admission_gate_hop(), 0, 0))
+            .and_then(|gate| gate.rebase(old.route_edge_index, new.route_edge_index))
+            .map(|gate| gate.route_edge_index());
+        for (beneficiary, member) in holder.into_iter().chain(obliged) {
+            let member = member.ok_or(INVALID)?;
+            let required = member
+                .required
+                .rebase(old.route_edge_index, new.route_edge_index)
+                .filter(|required| stop >= *required);
+            let Some(required) = required else {
+                return Ok(false);
+            };
+            // 须保留的路段相同，才能在新路线上解析所需位置。
+            if !self.rebind_keeps_path(old, new, member.required, member.stacked)? {
+                return Ok(false);
             }
-        };
-        let claims = self
-            .conflict_read()
-            .committed_claims(owner)
-            .ok_or(INVALID)?;
-        let gap_mm = self.conflict_minimum_gap(vehicle)?;
-        let mut covered = true;
-        self.compiled_route(vehicle.route)
-            .ok_or(INVALID)?
-            .visit_gap_span(self.binding.revision.traffic(), required, gap_mm, |span| {
-                covered &= claims
-                    .iter()
-                    .any(|held| held.interval.covers(held.follower_min_gap_mm, span));
-            });
-        Ok(covered
-            && !self
-                .read_view()
-                .handoff_inside_gap(vehicle, required)
-                .ok_or(INVALID)?)
+            let member = StackMember::new(new, required, member.gap_mm, member.stacked);
+            if !read.road_allows(&new, own_gate, required).ok_or(INVALID)?
+                || !read.keeps_gap(beneficiary, member).ok_or(INVALID)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// 停车路线重绑是否保留 `old` 从当前位置到 `required` 的路段，连同其后会影响它能否到达的一段，以及
@@ -288,6 +433,7 @@ impl WorldState {
         old: VehicleState,
         new: VehicleState,
         required: DownstreamRoutePoint,
+        stacked: bool,
     ) -> Proof<bool> {
         if old.route == new.route && old.route_edge_index == new.route_edge_index {
             return Ok(true);
@@ -295,230 +441,29 @@ impl WorldState {
         let read = self.read_view();
         let before = read.body_of(&old).ok_or(INVALID)?;
         let after = read.body_of(&new).ok_or(INVALID)?;
-        let kept_mm = read.kept_path_mm(&old, required).ok_or(INVALID)?;
+        let kept_mm = read.kept_path_mm(&old, required, stacked).ok_or(INVALID)?;
         Ok(before.edges_within(kept_mm) == after.edges_within(kept_mm)
             && read.branch_relations_kept(before, after, kept_mm))
     }
-
-    fn conflict_storage_requires(&self, planned: Option<PlannedStop>) -> Proof<bool> {
-        let ledger = self.conflict_read();
-        let mut ahead = Vec::new();
-        let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
-        for &reservation in ledger.committed_reservations() {
-            let state = self.vehicle_state(reservation.owner()).ok_or(INVALID)?;
-            let range = reservation.passage_range();
-            let [_, single] = self
-                .read_view()
-                .reservation_clearance(range, state.length_mm)?;
-            let endpoint = reservation.downstream_target();
-            if self
-                .reservation_downstream_claim_plan_to(range, state, endpoint)
-                .is_err()
-            {
-                return Ok(false);
-            }
-            let front = position(state)?;
-            if front <= single
-                && !self.conflict_member_clears(state.handle, state, single, planned)?
-            {
-                return Ok(false);
-            }
-            if single == endpoint && !ledger.reservation_shares_cell(state.handle) {
-                continue;
-            }
-            let route = self.compiled_route(state.route).ok_or(INVALID)?;
-            let first = route
-                .conflicts
-                .get(range.first_conflict_occurrence_index() as usize)
-                .ok_or(INVALID)?
-                .address();
-            ahead.clear();
-            for &vehicle in &self.committed.live_order {
-                if vehicle == state.handle {
-                    continue;
-                }
-                let other = self.vehicle_state(vehicle).ok_or(INVALID)?;
-                if other.status != VehicleStatus::Active {
-                    continue;
-                }
-                let other_route = self.compiled_route(other.route).ok_or(INVALID)?;
-                let other_position = if ledger.reservation_has_cell(vehicle, first) {
-                    // 同一物理门在两条循环路线上的绝对 occurrence 可以不同。
-                    let other_held = ledger.reservation(vehicle).ok_or(INVALID)?;
-                    let projected = position(other)?
-                        .rebase(
-                            other_held.admission_gate_hop(),
-                            reservation.admission_gate_hop(),
-                        )
-                        .ok_or(INVALID)?;
-                    if route.edges.get(projected.route_edge_index() as usize)
-                        != other_route.edges.get(other.route_edge_index as usize)
-                        || projected == front
-                    {
-                        return Ok(false);
-                    }
-                    if projected < front {
-                        continue;
-                    }
-                    if other_held.acquired_tick() > reservation.acquired_tick() {
-                        return Ok(false);
-                    }
-                    projected
-                } else {
-                    let Some(projected) = project_front(route, state, front, other_route, other)?
-                    else {
-                        continue;
-                    };
-                    projected
-                };
-                if other_position > endpoint {
-                    // 单车不能依赖前车腾让，即使前车车头已经越过本车终点。
-                    if single == endpoint {
-                        // 从其他来路驶来的前车，车尾可以还在它原来的边上，只算到汇入点。
-                        let gap = self.conflict_minimum_gap(state)?;
-                        let rear_mm = crate::kernel::tables::occupancy_front_gap(
-                            lengths,
-                            &route.edges,
-                            state.route_edge_index as usize,
-                            state.progress_mm,
-                            &other_route.edges,
-                            other.route_edge_index as usize,
-                            other.progress_mm,
-                            other.length_mm,
-                        )
-                        .ok_or(INVALID)?;
-                        let mileage = |index, mm| route.mileage_mm(index, mm).ok_or(INVALID);
-                        let end_mm = mileage(endpoint.route_edge_index(), endpoint.progress_mm())?
-                            - mileage(state.route_edge_index, state.progress_mm)?;
-                        if rear_mm < end_mm + i64::from(gap) {
-                            return Ok(false);
-                        }
-                    }
-                    continue;
-                }
-                if single == endpoint {
-                    return Ok(false);
-                }
-                ahead
-                    .try_reserve(1)
-                    .map_err(|_| ConflictAcquireError::ScratchAllocFailed)?;
-                ahead.push((other_position, other));
-            }
-            ahead.sort_unstable_by_key(|(point, vehicle)| (*point, vehicle.handle.index()));
-            let mut required = single;
-            let mut previous = state;
-            for &(actual, other) in &ahead {
-                let extension = self
-                    .conflict_minimum_gap(previous)?
-                    .checked_add(other.length_mm)
-                    .ok_or(INVALID)?;
-                required = downstream_claim_target(&route.edges, lengths, required, extension)?;
-                previous = other;
-                if actual > required {
-                    continue;
-                }
-                if required > endpoint {
-                    return Ok(false);
-                }
-                let other_route = self.compiled_route(other.route).ok_or(INVALID)?;
-                let local = required
-                    .rebase(actual.route_edge_index(), other.route_edge_index)
-                    .ok_or(INVALID)?;
-                if !remaining_prefix_matches(
-                    route,
-                    actual.route_edge_index(),
-                    other_route,
-                    other.route_edge_index,
-                    required,
-                ) || !self.conflict_member_clears(state.handle, other, local, planned)?
-                {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    fn conflict_minimum_gap(&self, state: VehicleState) -> Proof<u32> {
-        self.binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .map(|profile| profile.min_gap_mm())
-            .ok_or(INVALID)
-    }
-
-    fn conflict_member_can_reach(
-        &self,
-        state: VehicleState,
-        required: DownstreamRoutePoint,
-    ) -> Proof<bool> {
-        let route = self.compiled_route(state.route).ok_or(INVALID)?;
-        if route
-            .edges
-            .get(required.route_edge_index() as usize)
-            .is_none()
-        {
-            return Ok(false);
-        }
-        let first = route
-            .gate_hops
-            .partition_point(|hop| *hop < state.route_edge_index);
-        let owned = self
-            .conflict_reservation(state.handle)
-            .map(|r| r.admission_gate_hop());
-        let gate = route.gate_hops[first..]
-            .iter()
-            .copied()
-            .find(|hop| Some(*hop) != owned);
-        // 车头交接后游标已在目标边上，不再受这次横移限制。
-        let handoff = route.next_handoff_hop(state.route_edge_index);
-        if let Some(hop) = gate.into_iter().chain(handoff).min() {
-            let boundary = DownstreamRoutePoint::new(hop.checked_add(1).ok_or(INVALID)?, 0, 0)
-                .ok_or(INVALID)?;
-            if required > boundary {
-                return Ok(false);
-            }
-        }
-        if let Some(ParkingBinding::Reserved(stop)) = self.committed.parking.binding(state.handle) {
-            let (_, progress) = self.reservation_anchor(stop).ok_or(INVALID)?;
-            if required
-                > DownstreamRoutePoint::new(stop.entry_route_occurrence(), progress, 0)
-                    .ok_or(INVALID)?
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
 }
 
-fn project_front(
-    route: &CompiledRoute,
-    follower: VehicleState,
-    front: DownstreamRoutePoint,
-    other_route: &CompiledRoute,
-    other: VehicleState,
-) -> Proof<Option<DownstreamRoutePoint>> {
-    let current = position(other)?;
-    if follower.route == other.route {
-        return Ok((current > front).then_some(current));
+impl StepReadView<'_> {
+    /// `member` 所需位置之后的间距是否都在 `beneficiary` 已提交的声明以内，并且没有被换道的车辆占用。
+    fn keeps_gap(self, beneficiary: VehicleHandle, member: StackMember) -> Option<bool> {
+        let claims = self.conflict_read().committed_claims(beneficiary)?;
+        let mut covered = true;
+        self.compiled_route(member.state.route)?.visit_gap_span(
+            self.binding.revision.traffic(),
+            member.required,
+            member.gap_mm,
+            |span| {
+                covered &= claims
+                    .iter()
+                    .any(|held| held.interval.covers(held.follower_gap_mm, span));
+            },
+        );
+        Some(covered && !self.handoff_inside_gap(member)?)
     }
-    let edge = *other_route
-        .edges
-        .get(other.route_edge_index as usize)
-        .ok_or(INVALID)?;
-    let mut cursor = follower.route_edge_index;
-    while let Some(index) = route.first_edge_occurrence_at_or_after(edge, cursor) {
-        let p =
-            DownstreamRoutePoint::new(index, other.progress_mm, other.carry_um).ok_or(INVALID)?;
-        if p > front {
-            return Ok(Some(p));
-        }
-        cursor = index.checked_add(1).ok_or(INVALID)?;
-    }
-    Ok(None)
 }
 
 #[cfg(test)]

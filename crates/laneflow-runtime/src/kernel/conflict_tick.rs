@@ -12,6 +12,7 @@ mod finalize;
 mod injection;
 mod platoon;
 mod schedule;
+mod stacking;
 mod task_view;
 
 pub(crate) use self::decision::{CandidateOrderKey, ConflictCandidate, gate_hop_line_distance};
@@ -21,11 +22,13 @@ pub use self::decision::{
 pub(super) use self::decision::{application_stop_barrier, gate_may_be_reached_on_route};
 #[cfg(test)]
 pub(crate) use self::injection::*;
+pub(super) use self::platoon::covered;
 pub(super) use self::schedule::StagedPassages;
 pub(crate) use self::schedule::{
     ConflictMotionPlan, ConflictPassageTransition, ConflictSchedule, ConflictTableWrites,
     FinalizePart, PreparedConflictGrant,
 };
+pub(super) use self::stacking::StackMember;
 pub(crate) use self::task_view::CandidateReport;
 #[cfg(test)]
 use self::{decision::*, task_view::*};
