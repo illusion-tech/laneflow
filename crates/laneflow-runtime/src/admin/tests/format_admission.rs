@@ -451,6 +451,11 @@ fn world_with_conflict_reservation_config(config: WorldConfig) -> (TrafficWorld,
         )
         .expect("upstream vehicle");
     install_conflict_reservation(&mut world, route, vehicle);
+    // 直接调用迁移函数的测试不经过 Prepare，由这里备好来源的占用索引。
+    world
+        .state
+        .rebuild_occupancy_index()
+        .expect("占用索引重建成功");
     (world, vehicle)
 }
 
