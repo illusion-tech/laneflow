@@ -3,18 +3,22 @@ schema_version = 1
 id = "design-traffic-runtime-state-integrity"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-18"
+revised_date = "2026-12-27"
 summary = "定义状态完整性校验、失真恢复与宿主处置。"
 scope = "运行时状态完整性的检测范围与分期、可信期望值与原像、共享路网修订认证、失真 处置裁决权边界、结论与遥测、认证成本报告口径与 retained-memory 分类"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/955"]
-related = ["adr-0021", "adr-0030", "adr-0032", "design-portable-canonical-artifact", "design-shared-static-network", "design-traffic-runtime-snapshot", "reference-glossary", "reference-validation-matrix"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/955", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0021", "adr-0030", "adr-0032", "adr-0036", "design-participant-profile-set", "design-portable-canonical-artifact", "design-shared-static-network", "design-traffic-runtime-snapshot", "reference-glossary", "reference-validation-matrix"]
 +++
 
 # 运行时状态完整性校验与失真恢复
 
 <a id="applicability"></a>
 ## 适用边界与依据
+
+车辆配置移出共享路网修订由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。届时修订认证不再覆盖车辆配置，
+运行中的参与者配置集按同一方式另行认证，见[参与者配置集与设计车辆][participant-profile-set] §4.5。
+在此之前，本文仍指当前生产合同。
 
 设计入口： [#955][issue-955]
 关联决策： [ADR 0032][adr-0032]、
@@ -751,3 +755,6 @@ E 的软件验证范围及证据见[逐项验收记录][acceptance-evidence]。
 [acceptance-evidence]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-963-integrity-evidence/acceptance-evidence.md
 [issue-1063]: https://github.com/illusion-tech/laneflow/issues/1063
 [physical-injection-plan-start]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-963-integrity-evidence/physical-injection-plan.md#研究用途与启动条件
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

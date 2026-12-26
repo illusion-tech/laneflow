@@ -18,6 +18,15 @@ definition = "路口中指向入口方向的有向接近关系；中文交通工
 references = [{ document = "design-road-junction-model" }]
 
 [[terms]]
+id = "authoring-body"
+name = "编制车体"
+english_aliases = ["authoring body"]
+domains = ["static-network"]
+definition = "编制冲突通行段和核对车体尺寸时采用的俯视刚性矩形：后轴中点沿规范中心线行驶，纵轴取该处切向，向前伸出后轴到车头、向后伸出后悬、左右各伸出半个车宽；不是向宿主发布的规范位姿。"
+references = [{ document = "design-participant-profile-set", anchor = "authoring-body" }]
+related = ["body-dimension-range", "design-vehicle"]
+
+[[terms]]
 id = "authoring-lane"
 name = "编制车道"
 english_aliases = ["authoring lane"]
@@ -25,6 +34,15 @@ domains = ["static-network"]
 definition = "来源模块中具有稳定键、可展开为道路车道边的车道声明。"
 symbols = [{ value = "AuthoringLane", kind = "type" }]
 references = [{ document = "design-road-junction-model" }]
+
+[[terms]]
+id = "body-dimension-range"
+name = "车体尺寸范围"
+english_aliases = ["body dimension range"]
+domains = ["static-network"]
+definition = "一条车道边或机动路径接纳的车体尺寸：车宽、后轴到车头、后悬和总长四项上限，加上全网的后轴到车头与后悬两项下限；以整数毫米比较，取等号时通过。"
+references = [{ document = "design-participant-profile-set", anchor = "dimension-range" }]
+related = ["authoring-body", "design-vehicle"]
 
 [[terms]]
 id = "canonical-network-origin"
@@ -78,6 +96,15 @@ english_aliases = ["coverage"]
 domains = ["static-network"]
 definition = "门、等待区、冲突区或规则对路径/出现记录的适用范围。"
 references = [{ document = "design-road-junction-model" }]
+
+[[terms]]
+id = "design-vehicle"
+name = "设计车辆"
+english_aliases = ["design vehicle"]
+domains = ["static-network"]
+definition = "道路声明的一组车体尺寸上限：车宽、后轴到车头、后悬和总长；说明道路按多大的车体编制，不是车辆配置，也不带参与者类别条件。"
+references = [{ document = "design-participant-profile-set", anchor = "design-vehicle" }]
+related = ["body-dimension-range", "vehicle-profile"]
 
 [[terms]]
 id = "exit-approach"

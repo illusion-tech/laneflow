@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-shared-static-network"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-27"
 summary = "定义从受检制品构建共享静态路网修订。"
 scope = "laneflow-static-network、受检 LFCA admission、共享静态路网构建、Traffic/Identity/Spatial 内存数据、Runtime 访问、宿主静态选路的合法转移查询与资源/性能验收"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540", "https://github.com/illusion-tech/laneflow/issues/1790"]
-related = ["adr-0025", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-traffic-observation-and-routing-integration"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0025", "adr-0036", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-participant-profile-set", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-traffic-observation-and-routing-integration"]
 +++
 
 # 共享静态路网
@@ -24,6 +24,11 @@ related = ["adr-0025", "design-compiler-post-emission-check-and-minimal-publicat
 chunk 对 builder 透明，typed ordinal、StableId 与 CSR 覆盖完整逻辑表，不出现
 `(chunk,row)` 公共身份。交通热列以 `u32` mm 与 mm/s 为正本；有折线时边长从弧长 round
 并写回 IR，headless 使用准入毫米，不从 Spatial 反推。
+
+车辆配置移出共享路网修订由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时修订不再含有车辆配置
+的列和车型到类别的关系，策略表按路网声明的全部参与者类别建立，车辆配置由世界安装时绑定的参与者
+配置集提供，见[参与者配置集与设计车辆][participant-profile-set] §3.6、§4 和 §5.1。在此之前，本文仍指
+当前生产合同。
 
 ## 2. 职责与依赖
 
@@ -792,3 +797,6 @@ partition/worker 写入共享对象。提示算法升级不是本合同的隐含
 [station-bands]: cross-section-stationing-and-lateral-geometry.md#31-用变宽分隔带核对覆盖与邻接
 [committed-editing]: committed-road-editing-state.md
 [revision-cutover-promotion]: traffic-runtime-revision-cutover.md#7-原子晋升与共存
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

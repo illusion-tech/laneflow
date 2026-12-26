@@ -7,14 +7,18 @@ revised_date = "2026-12-27"
 summary = "定义在线路网修订切换事务与失败原子性。"
 scope = "在线路网修订切换的设计原则、切换描述符、迁移策略、失败关闭语义与 G1 预算"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903"]
-related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "design-parking-system", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-snapshot"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "adr-0036", "design-parking-system", "design-participant-profile-set", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-snapshot"]
 +++
 
 # 修订切换事务
 
 <a id="applicability"></a>
 ## 适用边界与依据
+
+切换时的车型核验由 [#1904][issue-1904] 接受修改（[ADR 0036][adr-0036]），尚未实现。届时车辆配置属于世界绑定的参与者
+配置集，切换不更换配置集，在途车辆按目标修订的车体尺寸范围重新检查，见
+[参与者配置集与设计车辆][participant-profile-set] §5.5。在此之前，本文仍指当前生产合同。
 
 关联文档：
 [`../adr/0020-compiler-owned-static-network-and-static-image.md`][adr-0020]、
@@ -630,3 +634,6 @@ spawn/despawn 的增量追赶；任一失败保全旧 world/snapshot 且零发�
 [execution-config]: traffic-runtime-execution-config.md
 [named-world-install]: traffic-runtime-execution-config.md#named-world-install
 [target-path-baseline]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-537-target-path-baseline/README.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

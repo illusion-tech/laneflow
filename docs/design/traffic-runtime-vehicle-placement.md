@@ -7,8 +7,8 @@ revised_date = "2026-12-27"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903"]
-related = ["adr-0021", "design-adapter-api", "design-parking-system", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0021", "adr-0036", "design-adapter-api", "design-parking-system", "design-participant-profile-set", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 新生成的运动安全准入
@@ -17,6 +17,10 @@ related = ["adr-0021", "design-adapter-api", "design-parking-system", "design-tr
 ## 适用边界与依据
 
 §3.1 黄灯新生成边界已随 #1272 实现交付（新鲜摆放按纯 aspect 解释拒绝不可停摆放）。
+
+按任一车型取值的搜索距离，由 [#1904][issue-1904] 接受规定为只作保守的搜索上界、不得改变结果（[ADR 0036][adr-0036]），
+尚未实现。届时它按世界绑定的参与者配置集取值，绑定路线时另做车体尺寸检查，见
+[参与者配置集与设计车辆][participant-profile-set] §5.3 和 §5.7。在此之前，本文仍指当前生产合同。
 
 关联文档：
 
@@ -412,3 +416,6 @@ Bevy 适配器只把当前停车约束、前车和后车映射成可重试。这
 [execution-config]: traffic-runtime-execution-config.md
 [command-occupancy-results]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-707-city-parallel/command-occupancy-results.md
 [overlap-yield-results]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-707-city-parallel/overlap-yield-results.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

@@ -274,6 +274,26 @@ domains = ["artifacts"]
 definition = "在被描述的内容之外添加层级或组帧信息的编码结构；例如限定 Bytes 只包含 RowV1 时，被排除的 TableV1 或其他外层结构。"
 
 [[terms]]
+id = "participant-profile-set"
+name = "参与者配置集"
+english_aliases = ["participant profile set"]
+domains = ["artifacts"]
+definition = "保存交通参与单元运行参数配置、由世界在安装时绑定且此后不变的制品对象；首版只含车辆配置，不进入规范发布描述符。"
+symbols = [{ value = "LFPS", kind = "acronym" }]
+scope_notes = ["不同于运行时的车辆目录（按句柄定位存储行的登记表）和制品的节目录。"]
+references = [{ document = "design-participant-profile-set", anchor = "profile-set" }]
+related = ["participant-profile-set-id", "vehicle-profile"]
+
+[[terms]]
+id = "participant-profile-set-id"
+name = "配置集标识"
+english_aliases = ["participant profile set ID"]
+domains = ["artifacts"]
+definition = "对参与者配置集的规范语义载荷计算、由格式检查重算的版本化不透明摘要；与分块无关，只支持相等比较。"
+references = [{ document = "design-participant-profile-set", anchor = "profile-set-id" }]
+related = ["network-revision-id", "participant-profile-set"]
+
+[[terms]]
 id = "portable-canonical-artifact"
 name = "可移植规范制品"
 english_aliases = ["portable canonical artifact"]

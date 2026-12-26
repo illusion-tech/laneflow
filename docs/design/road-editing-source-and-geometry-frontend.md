@@ -3,10 +3,10 @@ schema_version = 1
 id = "design-road-editing-source-and-geometry-frontend"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-26"
+revised_date = "2026-12-27"
 summary = "定义道路编辑来源与几何编制前端。"
 scope = "道路编辑状态、有类型道路编辑模型、几何编制前端、程序化生成器接入、 来源持久化编码与 topology/geometry MIR 降阶"
-related = ["adr-0020", "adr-0021", "adr-0023", "adr-0025", "design-compiler-foundation", "design-network-compiler", "design-shared-static-network"]
+related = ["adr-0020", "adr-0021", "adr-0023", "adr-0025", "adr-0036", "design-compiler-foundation", "design-network-compiler", "design-participant-profile-set", "design-shared-static-network"]
 +++
 
 # 道路编辑来源与几何编制前端
@@ -23,6 +23,10 @@ related = ["adr-0020", "adr-0021", "adr-0023", "adr-0025", "design-compiler-foun
 道路编辑来源按模块保存为 size-prefixed FlatBuffers，并通过同一有类型道路编辑模型进入
 编译器。该来源格式未发布，不建立旧 Geometry JSON、旧 FlatBuffers 版本、名称别名、
 迁移器或隐藏 fallback。
+
+车辆配置的声明由 [#1904][issue-1904] 接受移出道路编辑来源（[ADR 0036][adr-0036]），尚未实现。届时来源改为声明设计车辆、
+机动路径的收紧值和冲突通行段所针对的范围与来源，见[参与者配置集与设计车辆][participant-profile-set] §3。
+在此之前，本文仍指当前生产合同。
 
 ## 2. 产品使用路径
 
@@ -1276,3 +1280,6 @@ production 依赖或实现。
 [rkyv-compatibility]: https://docs.rs/rkyv/latest/rkyv/#compatibility
 [semantic-seed-json]: ../reference/road-editing-source-semantic-seed-v1.json
 [reference-machine-json]: ../reference/road-editing-source-reference-machine-v1.json
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

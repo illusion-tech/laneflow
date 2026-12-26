@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-signalized-corridor-population"
 kind = "design"
 status = "accepted"
-revised_date = "2026-10-23"
+revised_date = "2026-12-27"
 summary = "定义信号化走廊人口与车辆回流。"
 scope = "current v0.10 signalized-corridor catalog 0.4 人口/回流 policy； caller-owned authority 继续继承 ADR 0016。catalog 字符串在 prepare 绑到共享路网修订 （#472）；50–200 原子替换由 #475 交付。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/203", "https://github.com/illusion-tech/laneflow/issues/475"]
-related = ["adr-0016", "design-bevy-reference-adapter", "design-example-scenarios", "design-signalized-corridor-protected-turning", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/203", "https://github.com/illusion-tech/laneflow/issues/475", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0016", "adr-0036", "design-bevy-reference-adapter", "design-example-scenarios", "design-participant-profile-set", "design-signalized-corridor-protected-turning", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption"]
 +++
 
 # Signalized Corridor Population
@@ -17,6 +17,10 @@ related = ["adr-0016", "design-bevy-reference-adapter", "design-example-scenario
 ## 适用边界与依据
 
 本文包含 Runtime 完成路线后的回流设计。
+
+计划的绑定由 [#1904][issue-1904] 接受增加配置集标识（[ADR 0036][adr-0036]），尚未实现。届时计划保存路网修订标识、策略
+选择和配置集标识，三项都与世界一致才可使用，见[参与者配置集与设计车辆][participant-profile-set] §5.6。
+在此之前，本文仍指当前生产合同。
 
 关联文档：
 
@@ -266,3 +270,6 @@ retry authority 的前提下，已按 #196 clean-break 实现：
 [bevy-adapter]: bevy-reference-adapter.md
 [bevy-adapter-lifecycle]: bevy-reference-adapter.md#13-corridor_traffic-宿主生命周期
 [bevy-adapter-acceptance]: bevy-reference-adapter.md#15-corridor_traffic-验收矩阵
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

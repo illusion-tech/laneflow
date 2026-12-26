@@ -5,7 +5,7 @@ kind = "reference"
 status = "active"
 summary = "提供当前实现能力、条件与限制的阅读入口。"
 scope = "道路机动车特化的 TrafficWorld，以及按源码集成的宿主"
-revised_date = "2026-12-26"
+revised_date = "2026-12-27"
 applicability = "#applicability"
 +++
 
@@ -185,6 +185,9 @@ applicability = "#applicability"
   [横断面与准入 §6.2][cross-section-access-target]、
   [§6.5][cross-section-access-runtime] 和
   [`hir/access.rs`][access-rs]。
+- 车辆配置移出路网、道路声明设计车辆已接受但未实现。当前车辆配置仍编入路网，新增车型须重编路网并改变路网修订。见
+  [ADR 0036][adr-0036] 和[参与者配置集与设计车辆][participant-profile-set]。
+
 - 非机动车、行人、轨道执行域，感应或自适应信号，以及其他引擎的正式适配，都不是现行能力。`ParticipantClass` 只是准入分类，
   不表示这些执行域已经实现。
 - Routing 算法、出行需求、出发计划和最终表现由宿主拥有。LaneFlow 不提供专业交通工程分析。这是职责边界。
@@ -295,3 +298,5 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [issue-1318]: https://github.com/illusion-tech/laneflow/issues/1318
 [lane-change-related]: ../design/lane-change-minimal-contract.md
 [handoff-targets]: ../design/cross-section-stationing-and-lateral-geometry.md#handoff-targets
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: ../design/participant-profile-set.md

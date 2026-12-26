@@ -3,17 +3,23 @@ schema_version = 1
 id = "design-portable-canonical-artifact"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-27"
 summary = "定义可移植规范制品、分块和容量合同。"
 scope = "LFCA、LFSM、LFSD、LFCP 的规范格式、规范排序、跨对象绑定、 失败关闭与格式安全天花板"
 applicability = "#applicability"
-related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-parking-system", "design-shared-static-network"]
+related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "adr-0036", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-parking-system", "design-participant-profile-set", "design-shared-static-network"]
 +++
 
 # 可移植规范制品与辅助制品格式
 
 <a id="applicability"></a>
 ## 适用边界与依据
+
+车辆配置移出路网由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时对象集合增加参与者配置集 `LFPS`；
+LFCA 先增加车道边与机动路径的车体尺寸上限、全网下限和冲突通行段所针对的范围与来源，随后去掉
+`VehicleProfile` 实体及其到参与者类别的关系；分流邻接关系的判定间距改按分支的车宽上限取值。字段
+语义见[参与者配置集与设计车辆][participant-profile-set] §3、§4 和 §8。在此之前，本文的对象集合、版本号和
+字段仍指当前生产合同。
 
 关联决策与设计：
 
@@ -2317,3 +2323,6 @@ ConflictArbiter 或 Parking lifecycle。未定义或互相冲突的 wire 选择�
 [vehicle-profile-geometry]: vehicle-following.md#road-vehicle-profile-geometry
 [diverging-leader]: vehicle-following.md#diverging-leader
 [diverging-branch-format]: #diverging-branch-format
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

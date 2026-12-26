@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-network-compiler"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-27"
 summary = "定义静态路网编译架构、实体身份和规范化。"
 scope = "正本来源模块图（Authoritative Source Module Graph）、编译器中间表示 （Compiler IR）、静态路网编译裁决方、标识派生、可移植规范制品（Portable Canonical Artifact）、共享静态路网（Shared Static Network）、源映射（Source Map）、语义差异 （Semantic Diff）、compiler 后发射检查、交通运行时（Traffic Runtime）命名、 静态执行约束（Static Execution Constraints）、不可变路网修订 （Immutable Network Revision）"
 applicability = "#applicability"
-related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015", "adr-0017", "adr-0020", "adr-0021", "adr-0024", "adr-0025", "design-compiler-foundation", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-core-id-handles", "design-cross-section-access", "design-portable-canonical-artifact", "design-road-junction-model", "design-shared-static-network", "design-signal-system", "design-spatial-geometry", "design-waiting-zone-conflict-right-of-way", "reference-glossary"]
+related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015", "adr-0017", "adr-0020", "adr-0021", "adr-0024", "adr-0025", "adr-0036", "design-compiler-foundation", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-core-id-handles", "design-cross-section-access", "design-participant-profile-set", "design-portable-canonical-artifact", "design-road-junction-model", "design-shared-static-network", "design-signal-system", "design-spatial-geometry", "design-waiting-zone-conflict-right-of-way", "reference-glossary"]
 +++
 
 # 路网编译器与共享静态路网
@@ -19,6 +19,11 @@ related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015
 `laneflow-compiler`，经 Typed AST → HIR → MIR → Canonical LIR 发射 LFCA/LFSM/LFSD，
 再由受检 LFCA 构建 `SharedNetworkRevision` 并供 `TrafficWorld` 与可选
 `SharedSpatialNetwork` 消费
+
+车辆配置移出路网由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时道路编辑与合成来源不再声明
+车辆配置，改为声明设计车辆；编译器解析每条车道边和机动路径的车体尺寸上限，并核对冲突通行段所针对
+的范围和机动门之后的净空。§7.3 的 `VehicleProfile` 种类保留，由参与者配置集使用。见
+[参与者配置集与设计车辆][participant-profile-set] §3 和 §4。在此之前，本文仍指当前生产合同。
 
 关联决策与设计：
 
@@ -1248,3 +1253,6 @@ compiler/format 反向依赖动态运行时。
 [revision-cutover]: traffic-runtime-revision-cutover.md
 [runtime-snapshot]: traffic-runtime-snapshot.md
 [shared-static-network]: shared-static-network.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md
