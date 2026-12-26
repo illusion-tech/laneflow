@@ -8,7 +8,7 @@ summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1490", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1855", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036", "architecture", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-route-system", "design-traffic-runtime-integer-geometry", "roadmap"]
+related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036", "architecture", "design-borrowed-lane-turns", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-route-system", "design-traffic-runtime-integer-geometry", "roadmap"]
 +++
 
 # Vehicle Following 设计
@@ -24,6 +24,9 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036
 [#1904][issue-1904] 接受修改 §6.6 的判定间距（[ADR 0036][adr-0036]），尚未实现。实现后取两支沿合法连接
 可达的车道边车宽上限的最大值，见[参与者配置集与设计车辆][participant-profile-set] §3.5。
 在此之前，判定间距仍是制品内全部车型有效车宽的最大值。
+
+[借道转弯设计][borrowed-lane-turns] §3、§4 规定后轴过弯期间的限速和分流处的车身分离证明，
+尚未实现。
 
 关联文档：
 
@@ -923,3 +926,4 @@ Private：
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

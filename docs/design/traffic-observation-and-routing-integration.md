@@ -8,7 +8,7 @@ summary = "定义交通观测、动态成本与宿主候选路线接入。"
 scope = "宿主按车型静态选路、已提交交通观测的 full/delta/partition 导出、动态成本绑定、候选路线注册、过期语义、#302 切换/快照交互与独立性能验收"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/303", "https://github.com/illusion-tech/laneflow/issues/1288", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1532", "https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540", "https://github.com/illusion-tech/laneflow/issues/1637", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0020", "adr-0021", "adr-0029", "adr-0033", "adr-0036", "design-cross-section-stationing-and-lateral-geometry", "design-participant-profile-set", "design-shared-static-network", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot"]
+related = ["adr-0020", "adr-0021", "adr-0029", "adr-0033", "adr-0036", "design-borrowed-lane-turns", "design-cross-section-stationing-and-lateral-geometry", "design-participant-profile-set", "design-shared-static-network", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot"]
 +++
 
 # 交通观测与 Routing 接入
@@ -76,6 +76,8 @@ v1 选择**宿主自有 Routing 实现 + LaneFlow 纯契约边界**：
 选路查询由 [#1904][issue-1904] 接受增加可选的车体尺寸参数（[ADR 0036][adr-0036]），尚未实现。给出时按与绑定相同的判定
 过滤车道边和机动路径；车辆配置届时取自世界绑定的参与者配置集，见
 [参与者配置集与设计车辆][participant-profile-set] §5.2。在此之前，本节仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §7 规定优先普通走法时保留借道候选的条件，尚未实现。
 
 选择这一边界的原因是 `successors` 同时包含普通后继和机动的各跳。两条机动可以共用
 首跳和出口，而只有其中一条允许货车通过。按首跳合并候选会漏掉合法机动，只逐边检查
@@ -827,3 +829,4 @@ cutover/restore/replay 在重复边与 occurrence capacity max/max+1 上同义�
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

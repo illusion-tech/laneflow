@@ -71,6 +71,7 @@ ADR 回答“为什么这样定”，不替代详细设计。高影响、难回�
 - [0034 钉版编译缓存包装器信任与溯源检查契约][doc-adr-0034] — 已接受；无生效取代。规定钉版编译缓存包装器的信任与溯源检查。
 - [0035 编译资源合同分四类边界，规范路网容量由生产端与消费端共同约束，受控分配统一经资源账本][doc-adr-0035] — 已接受；无生效取代。规定编译资源合同的四类边界、由生产端与消费端共同约束的规范路网容量与受控分配资源账本。
 - [0036 车辆配置移出路网，道路声明设计车辆][doc-adr-0036] — 已接受；无生效取代。车辆配置移出路网，归世界安装的参与者配置集；道路声明设计车辆，依赖车体的静态结果按尺寸范围求出。
+- [0037 借道转弯采用经验证的机动路径与冲突预约][doc-adr-0037] — 已接受；无生效取代。借道转弯用已验证的机动路径表达。被借路段纳入路口，由停止线处的机动门一次申请冲突保护。
 
 [doc-adr-0001]: 0001-project-scope.md
 [doc-adr-0002]: 0002-dependency-and-licensing-constraints.md
@@ -108,5 +109,6 @@ ADR 回答“为什么这样定”，不替代详细设计。高影响、难回�
 [doc-adr-0034]: 0034-pinned-compiler-cache-wrapper-trust.md
 [doc-adr-0035]: 0035-compile-limits-and-resource-ledger.md
 [doc-adr-0036]: 0036-participant-profile-set-and-road-design-vehicle.md
+[doc-adr-0037]: 0037-borrowed-lane-turns.md
 
 <!-- generated-doc-index:end -->

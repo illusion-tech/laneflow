@@ -8,7 +8,7 @@ summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0019", "adr-0036", "design-parking-system", "design-participant-profile-set", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
+related = ["adr-0019", "adr-0036", "design-borrowed-lane-turns", "design-parking-system", "design-participant-profile-set", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
 +++
 
 # WaitingZone、ConflictZone 与通行权分层
@@ -33,6 +33,8 @@ related = ["adr-0019", "adr-0036", "design-parking-system", "design-participant-
 的车型和固定步长决定，纳入世界绑定的认证，单独切换路网不会改变它。停车路线重绑时，即使腾让义务
 允许改变来路，也须保留仍受尺寸约束的机动路径出现记录。见[参与者配置集与设计车辆][participant-profile-set]
 §3.4、§4.5、§5.3 和 §5.5。在此之前，本文仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §4 至 §6 规定借道路径的冲突保护、让行和排空条件，尚未实现。
 
 关联文档：
 
@@ -1811,3 +1813,4 @@ prevention；这些由 #284 的完整合同覆盖。
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

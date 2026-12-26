@@ -6,7 +6,7 @@ status = "accepted"
 revised_date = "2026-12-27"
 summary = "定义每世界路线、注册与车辆跟随。"
 scope = "route definition、route validation、route lifecycle 和 simple route following 边界"
-related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
+related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
 +++
 
 # Route System 设计
@@ -35,6 +35,8 @@ related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036
 车辆绑定时的车体尺寸检查由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。届时车型取自世界绑定的参与者
 配置集。类别准入之后，尺寸检查覆盖可达后缀、当前车身，以及尚未清空或仍有相关预约的机动路径，见
 [参与者配置集与设计车辆][participant-profile-set] §5.3。在此之前，本文仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §7 规定按完整机动和实际车型检查借道资格，尚未实现。
 
 ### 与停车的关系
 
@@ -418,3 +420,4 @@ definition 与 metadata。失败不得留下部分 occurrence 或可观察 alloc
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

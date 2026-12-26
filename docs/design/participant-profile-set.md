@@ -8,7 +8,7 @@ summary = "定义道路的设计车辆、车体尺寸范围与参与者配置集
 scope = "道路一侧的车体尺寸声明与解析、冲突通行段所针对的范围与来源、参与者配置集的内容、标识与摘要、世界安装输入、绑定路线时的尺寸检查、快照与回放的绑定、受影响的格式与接口、实施切分"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0024", "adr-0025", "adr-0032", "adr-0033", "adr-0036", "design-cross-section-access", "design-lust-passenger-vehicle-geometry", "design-network-compiler", "design-parking-system", "design-portable-canonical-artifact", "design-real-road-workloads", "design-road-junction-model", "design-route-system", "design-shared-static-network", "design-signalized-corridor-population", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-execution-config", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-snapshot", "design-traffic-runtime-state-integrity", "design-traffic-runtime-vehicle-placement", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
+related = ["adr-0024", "adr-0025", "adr-0032", "adr-0033", "adr-0036", "design-borrowed-lane-turns", "design-cross-section-access", "design-lust-passenger-vehicle-geometry", "design-network-compiler", "design-parking-system", "design-portable-canonical-artifact", "design-real-road-workloads", "design-road-junction-model", "design-route-system", "design-shared-static-network", "design-signalized-corridor-population", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-execution-config", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-snapshot", "design-traffic-runtime-state-integrity", "design-traffic-runtime-vehicle-placement", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 参与者配置集与设计车辆
@@ -277,8 +277,9 @@ P 的后悬上限       <= p 所针对的后悬上限
 车道边和机动路径上的尺寸上限是道路的物理属性。它说明这段道路按多大的车体编制，不带类别、时间或
 策略条件，不是准入叠加层的规则。绑定时的尺寸检查与类别准入各自独立，两者都通过才能绑定。
 
-- [路口模型][road-junction]：机动路径仍不保存中心线、世界坐标、转弯半径或车道宽度。它新增的是
-  车体尺寸上限和 §8 所列的字段。完整边序列相同的机动路径仍只能有一条，不得为不同尺寸复制路径。
+- [路口模型][road-junction]中的机动路径仍不保存中心线、世界坐标、圆弧几何或车道宽度。§8 中的
+  最小后轴半径是整条路径的转向检查下界，不能据此重建转弯几何。完整边序列相同的机动路径仍只能
+  有一条，不得为不同尺寸复制路径。
 - [横断面准入][cross-section-access]：§5.2 用子类别表达尺寸的做法不再需要。尺寸不是参与者分类的
   一个维度；§15 留待独立 G1 的多维度参与者分类不包含尺寸。
 
@@ -612,7 +613,8 @@ LaneFlow 自带的场景人口计划保存这三项，在准入初始计划和�
 | 借道标记                                                                     | 机动路径         | #1905     |
 | 经过验证的路径的转向条件：最小后轴半径、曲率沿路径变化率的上界、验证时的限速 | 机动路径         | #1905     |
 
-后两行的语义以 #1905 的[裁定][ruling-1905]和随后的设计为准。升版的实现任务在两份设计都接受后开始。
+后两行按 #1905 的[裁定][ruling-1905]和[借道转弯设计][borrowed-lane-turns] §3、§8 执行。
+升版的实现任务在两份设计都接受后开始。
 字段与能力分步交付。借道的编制、绑定和放行检查全部可用之前，只接受借道标记为否、转向条件缺席
 的普通路径。编译入口、发射后读回、外部读取和共享静态路网构建均不得接受启用借道或携带未支持
 条件的输入，不得忽略字段后按普通路径运行。能力启用后，借道路径必须经过工具验证，转向条件须
@@ -771,6 +773,7 @@ Alpha 的公共 API 审查范围。本文建议在首次 Alpha 之前完成 §11
 [issue-1329]: https://github.com/illusion-tech/laneflow/issues/1329
 [ruling-1904]: https://github.com/illusion-tech/laneflow/issues/1904#issuecomment-8100684439
 [ruling-1905]: https://github.com/illusion-tech/laneflow/issues/1905#issuecomment-8100685276
+[borrowed-lane-turns]: borrowed-lane-turns.md
 [adr-0024]: ../adr/0024-compiler-post-emission-check-and-minimal-publication-closure.md
 [adr-0025]: ../adr/0025-checked-canonical-network-and-shared-static-network.md
 [adr-0032]: ../adr/0032-runtime-state-integrity-and-distortion-disposition-authority.md
