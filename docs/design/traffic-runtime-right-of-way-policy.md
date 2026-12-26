@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-right-of-way-policy"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-26"
 summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1859"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898"]
 related = ["design-waiting-zone-conflict-right-of-way"]
 +++
 
@@ -769,7 +769,8 @@ restore 拒绝 future timestamp，并保留 CutoverFloor，不能把它降级为
 冲突 occupancy 从 reservation、车辆位置和 passages 重建。持久字段记录精确路线终点。capture 核验当前
 热账本，restore 自终点前向生成物理区间；同一 cell 的多个持有者须属于同一跟入键。
 成员陆续清空或移除后，每个存活预约仍保有各自的授权终点。逐车可达性、同链重叠
-和未兑现腾让义务的校验均采用联合设计 §6.11。
+和未兑现腾让义务的校验均采用联合设计 §6.11。腾让义务由历史决定，不能从上述状态还原；按 #1898（已接受，
+尚未实现）随预约保存，字段见快照合同 §2.2。
 reservation passages 必须精确覆盖重编译所得 Gate range，vehicle front 必须已在 Gate
 crossed side。已清 cell 必须同时有 `ActualClear` 且时间不早于
 `acquiredTick × fixedDeltaTimeMs`；缺行、过早时间或 `CutoverFloor` 都不能证明真实 tail-clear。
@@ -817,7 +818,7 @@ entry/exit anchor 改变则原子拒绝，失败的 Prepare 必须保持旧 worl
 后还须保留授权终点的精确经过次数。以目标机动入口定位相对 hop，核验源与目标对应
 边序列的稳定身份及边长，按目标重编译的 Gate、最远 clearance 与车长推导
 `E_single`，核对 `E_single ≤ E_f`，且 `E_f` 不越过下一未获准 Gate、登记横移的源边末端
-和路线终点（联合设计 §6.11），再应用同节的逐车谓词。
+和路线终点（联合设计 §6.11），再应用同节的逐车谓词。腾让义务与授权终点一样原样带过，不按目标修订重算（#1898）。
 源、目标各自从终点派生并集，再按稳定物理边逐项对照。现行直移还须将
 原 physical claims、passages/clearance、车辆全长和 Waiting 依赖精确映射到目标，验证
 源端 committed physical union 等于源 reservation 重建值，再将该 union 按稳定 edge
@@ -973,7 +974,8 @@ runtime state 5、digest 7 和上表其余轴保持；现行快照字段与拒�
 跟入预约与任意位置换道共用生产组合 8/6/9（LFRS / runtime state / deterministic digest）。
 §6 的冲突预约终点、路线登记的横向交接窗口、已提交横移及其组合预约须能一起写入、
 读回和同修订回放。两项分别验收，联合用例核对联用状态、旧版本拒绝及失败零发布。
-字段、摘要原像与跨修订边界见[快照合同 §2.1][runtime-snapshot]。
+字段、摘要原像与跨修订边界见[快照合同 §2.1][runtime-snapshot]。腾让义务入档时三轴升至 9/7/10（#1898，已接受，
+尚未实现），见同文 §2.2。
 
 #284 沿用了当时的几何语义。#1516 的原生曲线求值使用几何语义版本 2。
 

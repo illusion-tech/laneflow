@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-snapshot"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-26"
 summary = "定义运行时快照、恢复、摘要与跨修订迁移。"
 scope = "版本化 Runtime Snapshot 的设计原则、绑定集、保存/恢复语义、回放、确定性状态摘要与跨修订迁移入口"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/283", "https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1859"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/283", "https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898"]
 related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "design-parking-system", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-revision-cutover"]
 +++
 
@@ -45,6 +45,8 @@ related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "design-parking-syste
 > 非 `NoHistory` lag reference，occupancy 从整车位置和 passage 锚点重建；
 > 已登记的路线窗口、已提交横移、组合预约与逐车路口授权终点按 §2.1 保存。`WorldConfig` 保存世界驾驶配置及两类路线出现记录容量。旧 schema、reader 与
 > writer 不属于当前生产入口，不提供双读或自动迁移。
+> 腾让义务入档（§2.2）由 #1898 接受，尚未实现；实现时三个版本联合升至 9/7/10。在此之前，本文其余各处的
+> 版本号仍指当前生产合同。
 
 ## 1. 问题与设计立场
 
@@ -61,7 +63,8 @@ downstream authority 与 lag history 的持久化、同/跨修订迁移和生产
   （边上纵向位置见 ADR 0028，横向交接见 §2.1）；进程句柄、槽位、generation、密集序号、数组布局不持久，恢复
   时新分配句柄。
 - **派生即不存**：凡确定性派生的状态不入快照——信号灯色由 `time_ms` 与共享静态路网
-  program 派生，车道占用索引每 tick 从已提交状态重建。
+  program 派生，车道占用索引每 tick 从已提交状态重建。由历史决定、不能从已提交状态还原的事实须保存，例如
+  冲突预约的授权终点和腾让义务（§2.2）。
 - **单一时点**：保存在固定步进安全边界原子捕获一个快照点，编码只读该不可变
   捕获，世界随后可恢复步进；不存在跨提交状态的混合捕获。
 
@@ -239,9 +242,43 @@ capture 自 Gate 正向重建至终点的规范并集，与该车在当前冲突
 从该点重放登记、移除与已提交步进，核对每拍的状态、事件及游标。分别破坏任一类
 预约时，恢复整批失败。活动换道与可直移的路口预约并存时，跨修订接管整次拒绝。
 
+### 2.2 腾让义务入档（#1898）
+
+本节已接受，尚未实现。LFRS 9、runtime state 7、deterministic digest 10 是同一次交付的唯一组合，在 §2.1 的内容
+之上只增加腾让义务（联合设计 §6.11）。写入、读回、直接与捕获摘要、恢复、迁移日志和回放一起切换，不保留旧版
+读方，也不转换旧存档：LFRS 8 没有记录授权时计入了哪些车辆，不能补出。
+
+**快照。** 每份非空冲突预约在授权终点之后，必带一个义务向量，按受益者的路线由近及远排列，没有义务时为空。每项
+依次为：
+
+| 字段顺序     | 表示与恢复约束                                                                                                 |
+| ------------ | -------------------------------------------------------------------------------------------------------------- |
+| 负义务的车辆 | `snapshot_vehicle_id`。须存在且为 Active，不是预约持有者，同一向量内不重复。                                   |
+| 出现偏移     | `u32`，从该车当前的 `route_edge_index` 起算，以受检加法还原所需位置在该车路线上的出现下标。                    |
+| 边内位置     | `progress_mm:u32`。规范坐标与授权终点相同：非末边接缝编码为下一边的零进度，只有路线末端可用末边全长。          |
+
+车头须尚未到达所需位置。读方在分配以前核对数量，拒绝缺失的向量、悬空或重复的车辆、越界、溢出和不规范的坐标，再按
+联合设计 §6.11 的有效性谓词核对各项。任一项不符，整体拒绝，零发布，不删去单项后继续恢复。
+
+读方能证明保存的各项自洽，并且都在受益者的声明以内；不能证明没有漏记。快照与原世界是否一致，由可信的检查点摘要
+核对。
+
+**摘要。** 摘要 10 在 live 更新序列之后追加一段：先写 `u64` 总项数，再按受益者的更新次序、同一受益者由近及远，
+逐项写受益者和负义务车辆各自在 live 更新序列中的位置（各 `u64`）、出现偏移和边内位置（各 `u32`），整数用小端。
+以更新次序指认车辆，因此局部标识和句柄仍不进入原像。捕获与直接摘要使用同一原像。只有义务不同的两个世界，摘要
+不同。
+
+**回放与日志。** 义务只在授权并过门时产生，迁移日志随该份预约的取得携带它的各项义务。兑现由车辆位置决定，预约
+释放、车辆移除和停车路线重绑由已有的记录决定，都不另写日志；重放时按同一规则结束或换算。
+
+**验收。** 使用同一组位置、速度、路线与授权终点相同、只有义务不同的两个世界：各自保存、恢复，摘要彼此不同，恢复
+后对同一条停车命令给出各自原来的结论。`A → B → A` 上所需位置分别在第一次和第二次经过 A 时，恢复后仍能区分。读方
+拒绝 8/6/9 和混用版本，包括空路线、没有车辆或没有预约的世界。
+
 ## 3. 每世界可变状态
 
-下表列出 LFRS 8 的各类状态。路线窗口、活动横移与两类预约的字段次序见 §2.1。
+下表列出 LFRS 8 的各类状态。路线窗口、活动横移与两类预约的字段次序见 §2.1。Conflict 一行自 LFRS 9 起另有
+尚未兑现的腾让义务，见 §2.2。
 
 | 状态        | 快照表示                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -583,8 +620,8 @@ v8 的 schema 与版本轴到字段映射已在
 Completed 不经过瞬时 Active。捕获与摘要的预留失败注入须证明失败关闭（世界无感知）、清点后重试得到
 同一快照/摘要；save 路径的失败关闭由捕获侧承载（编码边界见 §5）。
 
-writer 从预约的 Gate 沿路线向前重建到逐车授权终点 `E_f`，将物理区间逐项与热账本核对后，保存相对机动入口的出现偏移与边内毫米进度。reader 从同一锚点独立重建各车物理区间，并逐车验证停车与腾让义务。预约终点、正向重建及负向验收见 §2.1 和
-`waiting-zone-conflict-right-of-way.md` §6.11 为准。
+writer 从预约的 Gate 沿路线向前重建到逐车授权终点 `E_f`，将物理区间逐项与热账本核对后，保存相对机动入口的出现偏移与边内毫米进度。reader 从同一锚点独立重建各车物理区间，并逐车验证停车与腾让义务。预约终点、正向重建及负向验收以 §2.1 和
+`waiting-zone-conflict-right-of-way.md` §6.11 为准；自 LFRS 9 起，腾让义务按保存的各项核对，见 §2.2。
 循环路线中同一物理边的重叠 occurrence 可以合并；合并区间没有唯一 route hop，禁止用
 “Gate 后第一个同边 occurrence”补造来源。wire owner 由所属车辆记录给出；恢复后完整
 reservation 只由 `ConflictArbiter` 持有，车辆 `Clearing` 只保存 Gate route anchor。

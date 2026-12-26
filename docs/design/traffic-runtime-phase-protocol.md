@@ -6,7 +6,7 @@ status = "active"
 summary = "定义串行阶段协议、状态分区与借用边界。"
 scope = "laneflow-runtime 的道路机动车固定步进、内部状态所有权与后续等价重构"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/580", "https://github.com/illusion-tech/laneflow/issues/581", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1874"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/580", "https://github.com/illusion-tech/laneflow/issues/581", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898"]
 related = ["adr-0003", "adr-0020", "adr-0021", "adr-0025"]
 +++
 
@@ -181,6 +181,9 @@ Conflict 的规则函数显式借用下列不同部分，而不是取得含全�
   committed 映射，并清除本拍暂存映射；失败清理撤销本拍暂存映射，保持 committed
   查询对应原基线。物理融合时分别约束只读基线与覆盖层的借用和清理；owner 行移动
   须修正对应定位，不要求复制整表或采用两张物理表。
+- 腾让义务（联合设计 §6.11，#1898，已接受，尚未实现）在授权时产生，属于 Committed Conflict authority，
+  与受益者的 reservation 由同一写者提交、释放。P4 产生的义务先属于 Workspace，本拍稍后的换道判断读取包含
+  暂存义务的视图；没有过门的授权，义务随暂存一起丢弃。
 - `downstream_index_dirty` 跟随它标记的索引部分；不能用一次 staged index rebuild
   冒充 committed 查询已更新。`next_serial` 由工作区的私有 capability bookkeeping
   持有，保留跨调用的现行生成规则；`pending_commit` 只在 P7 消费。
@@ -442,7 +445,7 @@ committed stores、resources、published batches、derived maintenance 和 journ
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | 车辆 next states 与最终 traversal | 原 handle/slot/route 有效，motion 有限且符合 hard constraints，Completed 不遗留资源裁决权                                  |
 | Waiting 变化                      | 实际 leave/enter、membership、物理队列顺序、计数与 admission sequence 一致；同拍空终态仍保留应消耗计数                     |
-| Conflict 变化                     | 精确 grant 的 crossing、passage enter/clear、reservation/downstream owner 的 acquire/release 和 lag history 闭合           |
+| Conflict 变化                     | 精确 grant 的 crossing、passage enter/clear、reservation/downstream owner 与腾让义务的 acquire/release 和 lag history 闭合 |
 | 拍后资格与信号                    | 共用完整资格谓词；运动依据拍初信号，资格依据拍末信号，信号缓冲与下一时钟配对                                               |
 | 观察与输出                        | Waiting/Conflict latest decisions、统一 transition events 和停车到达 observations 已形成且容量已足够；事件顺序来自真实转移 |
 | 时间和序号                        | 下一 tick/time/observation sequence 已 checked；其他游标按 §5.3 保持原值                                                   |
@@ -476,6 +479,9 @@ P7 内允许按现行依赖先提交 Conflict 转移、移除 Waiting 旧 member
 输出准备。P7 不返回新的 `StepError`，不调用用户 callback，不做 I/O 或需要回滚的
 控制面操作。内部 `expect`/断言只表达已经验证的实现不变量，不构成把可恢复失败
 推迟到提交的许可，也不新增 panic 后仍可继续使用半提交世界的保证。
+
+已兑现的腾让义务在 P7 写回车辆位置以后结束（#1898，已接受，尚未实现）。这一步只比较拍末位置与保存的所需位置，
+不分配内存，也没有错误出口。
 
 新的 latest decisions/events、时钟与信号在 P7 作为一个结果切换。P8 只交付该结果，
 不能再排序、分配、校验、重新计算事件或推进游标。现行 `StepOutcome` 的停车到达

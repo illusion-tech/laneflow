@@ -129,6 +129,14 @@ definition = "从授权终点起、沿车辆路线向前一个自身最小间距
 references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "gap-span" }]
 
 [[terms]]
+id = "clearance-obligation"
+name = "腾让义务"
+english_aliases = ["clearance obligation"]
+domains = ["runtime"]
+definition = "车辆为使某份预约的持有者清空冲突区，须驶到自己路线上指定位置的义务；授权时确定，车头到达该位置时兑现。"
+references = [{ document = "design-waiting-zone-conflict-right-of-way", anchor = "clearance-obligation" }]
+
+[[terms]]
 id = "committed-world-state"
 name = "已提交世界状态"
 english_aliases = ["committed world state"]
