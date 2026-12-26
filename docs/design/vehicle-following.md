@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-vehicle-following"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-27"
 summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1490", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1855"]
-related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "architecture", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-route-system", "design-traffic-runtime-integer-geometry", "roadmap"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1490", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1855", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036", "architecture", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-route-system", "design-traffic-runtime-integer-geometry", "roadmap"]
 +++
 
 # Vehicle Following 设计
@@ -20,6 +20,10 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "architec
 
 §6.6 的旁支前车由 #1790 接受并已实现：编译器求出分流邻接关系并写入制品，运行时在跟车、授权、放入车辆、
 停车路线重绑和修订切换中使用。
+
+§6.6 的判定间距由 [#1904][issue-1904] 接受改为按这一对分支的车宽上限取值（[ADR 0036][adr-0036]），尚未实现，见
+[参与者配置集与设计车辆][participant-profile-set] §3.5。在此之前，判定间距仍是制品内全部车型有效车宽
+的最大值。
 
 关联文档：
 
@@ -916,3 +920,6 @@ Private：
 [handoff]: cross-section-stationing-and-lateral-geometry.md#41-从换道意图到一次路线交接
 [parking-system]: parking-system.md
 [waiting-zone]: waiting-zone-conflict-right-of-way.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

@@ -7,8 +7,8 @@ revised_date = "2026-12-27"
 summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903"]
-related = ["adr-0019", "design-parking-system", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0019", "adr-0036", "design-parking-system", "design-participant-profile-set", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
 +++
 
 # WaitingZone、ConflictZone 与通行权分层
@@ -775,6 +775,9 @@ K2 的前 1 m。G 从另一来路驶来，要停在 K2 上，它的声明从 K2 
 已通过并清空的门、可取消的临时停车预约和临时排队不触发静态拒绝。其他车型的长度不影响准入。
 逐拍授权时，当前可用空间不足属于正常拒绝，操作数、身份或不变量损坏才报错。
 热路径使用路线索引和前车查询，不扫描整条路线、全部车辆或全部冲突条目。
+
+编译器以机动路径的总长上限核对这项检查中与具体路线无关的部分，由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），
+尚未实现，见[参与者配置集与设计车辆][participant-profile-set] §3.4。
 
 ### 6.7 single-writer 组合 ledger
 
@@ -1802,3 +1805,6 @@ prevention；这些由 #284 的完整合同覆盖。
 [yancheng-notice]: https://www.yancheng.gov.cn/art/2025/11/26/art_34214_4383922.html
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
 [placement]: traffic-runtime-vehicle-placement.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

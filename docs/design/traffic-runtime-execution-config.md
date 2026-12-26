@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-traffic-runtime-execution-config"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-27"
 summary = "定义交通世界的具名安装输入、执行资源与快照边界。"
 scope = "世界安装、fresh restore、同/跨修订切换、执行资源与 LFRS 版本轴"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/220", "https://github.com/illusion-tech/laneflow/issues/1568"]
-related = ["adr-0030", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-snapshot"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/220", "https://github.com/illusion-tech/laneflow/issues/1568", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0030", "adr-0036", "design-participant-profile-set", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-snapshot"]
 +++
 
 # TrafficWorld 执行配置、资源与快照边界
@@ -20,6 +20,9 @@ related = ["adr-0030", "design-traffic-runtime-parallel-execution", "design-traf
 关联决策： [ADR 0030（Accepted）][adr-0030]
 配套合同： [并行执行][parallel-execution]、
 [快照][runtime-snapshot]、[修订切换][revision-cutover]
+
+世界安装输入由 [#1904][issue-1904] 接受增加必填的受检参与者配置集（[ADR 0036][adr-0036]），尚未实现，见
+[参与者配置集与设计车辆][participant-profile-set] §5.1。在此之前，`WorldInstallInput` 仍是下文的六项。
 
 本文定义已接受的配置 API 与执行生命周期合同。当前配置已分离，LFRS 9 只保存
 交通配置，安装和恢复支持 worker 1–16（#705 开放）。活动世界独占执行资源，私有
@@ -435,3 +438,6 @@ wire pin、xtask schema 路径与 Rust/C++/C# 检查保持一致。不手改生�
 [vehicle-placement]: traffic-runtime-vehicle-placement.md
 [parallel-execution-join]: traffic-runtime-parallel-execution.md#43-join取消与失败清理
 [committed-editing]: committed-road-editing-state.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

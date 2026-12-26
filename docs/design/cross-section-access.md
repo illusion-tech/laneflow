@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-cross-section-access"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-08"
+revised_date = "2026-12-27"
 summary = "定义横断面、所有者与准入覆盖规则。"
 scope = "#234 冻结的多模式道路横断面 owner、RoadSection/LaneGroup/LaneEdge/设施带关系、FacilityKind/ParticipantClass/AccessRule 分层、时间/地区 overlay、identity、authority 与 validation"
 applicability = "#applicability"
-related = ["adr-0001", "adr-0005", "adr-0007", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0020", "architecture", "design-lane-graph", "design-network-compiler", "design-portable-canonical-artifact", "design-road-junction-model", "design-spatial-geometry", "reference-glossary", "roadmap"]
+related = ["adr-0001", "adr-0005", "adr-0007", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0020", "adr-0036", "architecture", "design-lane-graph", "design-network-compiler", "design-participant-profile-set", "design-portable-canonical-artifact", "design-road-junction-model", "design-spatial-geometry", "reference-glossary", "roadmap"]
 +++
 
 # 多模式横断面与准入分层
@@ -18,6 +18,10 @@ related = ["adr-0001", "adr-0005", "adr-0007", "adr-0008", "adr-0009", "adr-0013
 横断面所有者与准入分别分层；静态数据由编译器发射 LFCA，经受检共享路网修订安装。
 
 实现状态： 静态数据由编译器发射 LFCA，经受检共享路网修订安装 `TrafficWorld`。时变规则与 FacilityBand target 由能力保护拒绝。线格式见 `network-compiler.md` 与 `portable-canonical-artifact.md`。
+
+§5.2 中按主导维度用子类别表达尺寸的做法，由 [#1904][issue-1904] 接受改为道路声明设计车辆（[ADR 0036][adr-0036]），
+尚未实现。尺寸届时由车道边和机动路径上的车体尺寸上限表达，不属于参与者分类的维度，见
+[参与者配置集与设计车辆][participant-profile-set] §3.7。在此之前，§5.2 仍指当前生产合同。
 
 关联文档：
 
@@ -669,3 +673,6 @@ laneEdge 胜过 roadSection。在参与者轴先裁决的顺序下，给 `motorV
 [post-emission-order]: compiler-post-emission-check-and-minimal-publication-closure.md#5-检查顺序
 [network-compiler-post-emission]: network-compiler.md#10-后发射检查与后继信任边界
 [compiler-foundation-api]: compiler-foundation.md#31-生产公共面
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

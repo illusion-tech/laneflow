@@ -3,10 +3,10 @@ schema_version = 1
 id = "design-road-junction-model"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-24"
+revised_date = "2026-12-27"
 summary = "定义道路、路口、通行流向与机动路径模型。"
 scope = "长期 Road/Junction/Maneuver 分层、最小静态产品 profile、ManeuverGate、Route occurrence、确定性与性能边界"
-related = ["adr-0003", "adr-0005", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0018", "architecture", "design-cross-section-access", "design-example-scenarios", "design-lane-graph", "design-route-system", "design-signal-system", "design-signalized-corridor-protected-turning", "design-spatial-geometry", "design-vehicle-following", "roadmap"]
+related = ["adr-0003", "adr-0005", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0018", "adr-0036", "architecture", "design-cross-section-access", "design-example-scenarios", "design-lane-graph", "design-participant-profile-set", "design-route-system", "design-signal-system", "design-signalized-corridor-protected-turning", "design-spatial-geometry", "design-vehicle-following", "roadmap"]
 +++
 
 # Road / Junction / Maneuver 静态模型
@@ -203,6 +203,9 @@ ManeuverPathInput
 - exit edge 表示离开 Junction 后的第一条 boundary edge；
 - internal edge 表示由 Junction owner 管理的内部 traversal；
 - path 不保存 centerline、world position、turn radius 或 lane width。
+
+机动路径的车体尺寸上限由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。它是道路的物理属性，不是准入叠加层
+的规则；完整边序列相同的机动路径仍只能有一条，见[参与者配置集与设计车辆][participant-profile-set] §3.7。
 
 长期静态模型不全局禁止同一 Junction 内多个 path 共享 internal edge，也不禁止
 有限 repeated edge。v0.9 protected intersection profile 由 #196 进一步限制为简单、
@@ -819,3 +822,6 @@ G1 或拆 follow-up；不得通过 private implementation 静默偏离。
 [protected-turning]: signalized-corridor-protected-turning.md
 [diverging-leader]: vehicle-following.md#diverging-leader
 [waiting-zone]: waiting-zone-conflict-right-of-way.md
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

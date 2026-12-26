@@ -3,10 +3,10 @@ schema_version = 1
 id = "design-route-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-03"
+revised_date = "2026-12-27"
 summary = "定义每世界路线、注册与车辆跟随。"
 scope = "route definition、route validation、route lifecycle 和 simple route following 边界"
-related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
+related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
 +++
 
 # Route System 设计
@@ -31,6 +31,10 @@ related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "design-c
 路线注册期编译 ManeuverPath/Gate/WaitingZone occurrence。车辆绑定时，以当前路线下标为起点，
 按实际车型检查可达后缀的静态准入与可行性。直接注册与带来源绑定的候选注册共用
 同一个出现记录编译器（ADR 0029）。
+
+车辆绑定时的车体尺寸检查由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。届时车型取自世界绑定的参与者
+配置集，不再从修订读取；绑定在类别准入之后核对可达后缀上每条车道边和机动路径的车体尺寸范围，见
+[参与者配置集与设计车辆][participant-profile-set] §5.3。在此之前，本文仍指当前生产合同。
 
 ### 与停车的关系
 
@@ -411,3 +415,6 @@ definition 与 metadata。失败不得留下部分 occurrence 或可观察 alloc
 [lane-change-contract]: lane-change-minimal-contract.md
 [road-junction-model]: road-junction-model.md
 [host-static-routing]: traffic-observation-and-routing-integration.md#host-static-routing
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-26"
+revised_date = "2026-12-27"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/1830", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806"]
-related = ["design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-spatial-geometry", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way", "governance-dependency-security"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/1830", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0036", "design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-participant-profile-set", "design-spatial-geometry", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way", "governance-dependency-security"]
 +++
 
 # 真实路网 Workload
@@ -17,6 +17,11 @@ related = ["design-core-runtime-performance-baseline", "design-lust-passenger-ve
 ## 适用边界与依据
 
 本文冻结 v2 来源人口和 v3 到达位置、路线与工作负载契约；验收范围见 §3.6。
+
+按全部适用车型计算冲突通行段、停车空间和出口净空的条文，由 [#1904][issue-1904] 接受改为按机动路径的车体
+尺寸范围计算（[ADR 0036][adr-0036]），尚未实现。转换器届时先取现有六款车型各项尺寸的最小值和最大值作为范围，
+并同时交付路网与参与者配置集，见[参与者配置集与设计车辆][participant-profile-set] §3.3、§11 和 §12。
+在此之前，本文仍指当前生产合同。
 
 关联文档：
 
@@ -2348,3 +2353,6 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-geometry-census]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7600855931
 [lust-geometry-centerline]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7601703318
 [lust-geometry-borrow]: https://github.com/illusion-tech/laneflow/issues/790#issuecomment-7606908651
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

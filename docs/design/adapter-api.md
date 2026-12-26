@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-adapter-api"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-26"
+revised_date = "2026-12-27"
 summary = "定义引擎适配器与运行时、空间层的接口边界。"
 scope = "交通运行时（Traffic Runtime）、Spatial 与引擎适配器（Engine Adapter）之间的只读位姿与生命周期契约；具体 Bevy 0.20 specialization 见 bevy-reference-adapter.md"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/301"]
-related = ["adr-0001", "adr-0012", "adr-0013", "adr-0015", "adr-0016", "adr-0020", "adr-0024", "adr-0025", "architecture", "design-bevy-reference-adapter", "design-committed-pose-extraction", "design-example-scenarios", "design-junction-observation-and-validation", "design-parking-system", "design-spatial-geometry", "design-traffic-runtime-shared-consumption", "reference-glossary"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/301", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0001", "adr-0012", "adr-0013", "adr-0015", "adr-0016", "adr-0020", "adr-0024", "adr-0025", "adr-0036", "architecture", "design-bevy-reference-adapter", "design-committed-pose-extraction", "design-example-scenarios", "design-junction-observation-and-validation", "design-parking-system", "design-participant-profile-set", "design-spatial-geometry", "design-traffic-runtime-shared-consumption", "reference-glossary"]
 +++
 
 # 适配器应用程序接口（API）
@@ -17,6 +17,10 @@ related = ["adr-0001", "adr-0012", "adr-0013", "adr-0015", "adr-0016", "adr-0020
 ## 适用边界与依据
 
 现行运行时与空间层分别为 `TrafficWorld` 和 `SpatialSession`。
+
+世界安装输入和按车型选路的查询由 [#1904][issue-1904] 接受修改（[ADR 0036][adr-0036]），尚未实现：安装须提供受检参与者
+配置集，选路查询增加可选的车体尺寸参数，见[参与者配置集与设计车辆][participant-profile-set] §5.1 和
+§5.2。在此之前，本文仍指当前生产合同。
 
 停车生命周期通过有类型的适配器入口表达，具体合同见正文；修订依据见 #541。
 
@@ -365,3 +369,6 @@ LaneFlowSession::{consumption_context, consumption_context_is_current}
 [pose-source]: committed-pose-extraction.md#pose-source-ownership
 [junction-observation]: junction-observation-and-validation.md
 [issue-473]: https://github.com/illusion-tech/laneflow/issues/473
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

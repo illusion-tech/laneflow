@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-lust-passenger-vehicle-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-02"
+revised_date = "2026-12-27"
 summary = "定义固定 LuST 六款乘用车型的工程几何、材料绑定与具名机动的通行证据。"
 scope = "LuST Scenario v2.0 的六款乘用车型、刚性双轴参数和按车型核验的通行空间。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1676"]
-related = ["design-real-road-workloads"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1676", "https://github.com/illusion-tech/laneflow/issues/1904"]
+related = ["adr-0036", "design-participant-profile-set", "design-real-road-workloads"]
 +++
 
 # LuST 乘用车型的工程几何
@@ -19,6 +19,10 @@ related = ["design-real-road-workloads"]
 本文定义[真实路网工作负载设计][workload] §3.4 中六个乘用车型的补充材料和取证方法。
 固定 v2.0 原始文件提供车型身份、长度和动力学。工程车型用于可重复的仿真。
 生产转换器按 §3 导入材料。#1665、#252 与 #806 跟踪全城固定人口的同修订验收。
+
+六款车型由 [#1904][issue-1904] 接受改为随参与者配置集交付（[ADR 0036][adr-0036]），尚未实现。届时本文的材料编入
+配置集，不再进入路网的车型行，见[参与者配置集与设计车辆][participant-profile-set] §4。在此之前，
+§3 仍指当前生产合同。
 
 ## 1. 来源字段与工程车型
 
@@ -156,3 +160,6 @@ v3 交付使用本版材料。尺寸、限制、绑定或推导语义变化时�
 [lust-transit]: https://www.ford.co.uk/content/dam/guxeu/uk/documents/brochures/cars/BRO-transit_van_25.5MY.pdf
 [lust-transit-track]: https://content.fordpro.com/content/dam/fordpro/us/en-us/pdf/fleet-vehicles/police/24_FordPro_Police_guide.pdf#page=47
 [lust-steering-rate]: https://cps.pages.gitlab.lrz.de/commonroad-drivability-checker/api_feasibility.html
+[issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
+[participant-profile-set]: participant-profile-set.md

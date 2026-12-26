@@ -3,7 +3,7 @@ schema_version = 1
 id = "architecture"
 kind = "reference"
 status = "active"
-revised_date = "2026-11-28"
+revised_date = "2026-12-27"
 summary = "说明现行组件分层、数据流与宿主集成边界。"
 scope = "当前宿主分层、生产数据流、crate 依赖与所有权、交通世界生命周期、领域权威归属，以及已实现、已接受但未实现和长期方向的边界"
 applicability = "#applicability"
@@ -253,6 +253,7 @@ Waiting 资格、Conflict 出现记录、显式路权策略和预约由 `Traffic
 
 - 时变准入的运行时求值。
 - `FacilityBand` 作为 `AccessRule` 目标。编译器目前拒绝这一能力。
+- 车辆配置移出路网，归世界安装时绑定的参与者配置集；道路声明设计车辆。见 [ADR 0036][adr-0036]。
 
 v0.10 的五轴汇总是已验收且绑定基线 `c0045f8f` 的结论。其中 performance 与
 resource 为未认证，城市 Routing 为授权豁免，LuST 不在该基线内。该结论不是当前
@@ -310,3 +311,4 @@ resource 为未认证，城市 Routing 为授权豁免，LuST 不在该基线内
 [capabilities]: reference/capabilities.md
 [roadmap-v010]: roadmap.md#v010-验收结论
 [roadmap]: roadmap.md
+[adr-0036]: adr/0036-participant-profile-set-and-road-design-vehicle.md

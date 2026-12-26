@@ -63,6 +63,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 - [数值表示与精度][doc-design-numeric-representation] — 已接受；无生效取代。定义编制、交通与空间数值表示的分层。
 - [操作系统计数器读取][doc-design-os-probe] — 已接受；无生效取代。定义本进程与整机操作系统计数器读取。
 - [停车系统设计][doc-design-parking-system] — 已接受；无生效取代。定义停车资源、预留、停入、离场与车辆移除。
+- [参与者配置集与设计车辆][doc-design-participant-profile-set] — 已接受；无生效取代。定义道路的设计车辆、车体尺寸范围与参与者配置集，以及从编制到回放各时点的检查。
 - [可移植规范制品与辅助制品格式][doc-design-portable-canonical-artifact] — 已接受；无生效取代。定义可移植规范制品、分块和容量合同。
 - [真实路网 Workload][doc-design-real-road-workloads] — 已接受；无生效取代。定义 LuST 真实路网工作负载与验收范围。
 - [退役预编译静态路线][doc-design-retire-precompiled-static-route] — 已接受；无生效取代。定义移除静态路线后的场景目录与运行时接入。
@@ -128,6 +129,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 [doc-design-numeric-representation]: numeric-representation.md
 [doc-design-os-probe]: os-probe.md
 [doc-design-parking-system]: parking-system.md
+[doc-design-participant-profile-set]: participant-profile-set.md
 [doc-design-portable-canonical-artifact]: portable-canonical-artifact.md
 [doc-design-real-road-workloads]: real-road-workloads.md
 [doc-design-retire-precompiled-static-route]: retire-precompiled-static-route.md

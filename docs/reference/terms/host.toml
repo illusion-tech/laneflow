@@ -380,6 +380,15 @@ definition = "拥有出行需求、候选路线选择、收费/政策偏好和�
 references = [{ document = "design-traffic-observation-and-routing-integration" }]
 
 [[terms]]
+id = "vehicle-profile-content-digest"
+name = "车辆配置内容摘要"
+english_aliases = ["vehicle profile content digest"]
+domains = ["host"]
+definition = "对一款车辆配置的规范编码计算的内部完整性摘要；与它在配置集中的位置和其他车辆配置无关，恢复时用于核对在用的车辆配置没有改变。"
+references = [{ document = "design-participant-profile-set", anchor = "profile-content-digest" }]
+related = ["participant-profile-set", "runtime-snapshot"]
+
+[[terms]]
 id = "world"
 name = "世界"
 english_aliases = ["world"]
