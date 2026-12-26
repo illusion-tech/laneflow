@@ -34,6 +34,19 @@ const CAR_LENGTH = 5;
 const TAG = { height: 104, width: 112, inset: 22 };
 /** 不超过这个宽度时按手机排版，与样式中的断点相同。 */
 const PHONE = 760;
+/** 低于这个高度、又不窄于这个宽度时按横屏排版：文字在左，画面在右。与样式中的断点相同。 */
+const LOW = { height: 600, width: 560 };
+
+/** 标签不碰到文字的范围：在 `left` 右侧，且在 `top` 以下。 */
+interface Clearance {
+  readonly left: number;
+  readonly top: number;
+}
+
+/** 三个机位中不随窗口改变的部分。 */
+const MODEL = { x: 0, y: 0, z: -3, azimuth: -24, elevation: 34, fov: 13 };
+const STREET = { x: 9, y: 5, z: -4, azimuth: -37.8, elevation: 12.8, height: 46, fov: 34 };
+const PLAN = { x: 0, y: 0, z: 0, azimuth: 0, elevation: 89.9, fov: 9 };
 
 interface Drag {
   readonly x: number;
@@ -60,8 +73,11 @@ export class StreetView {
   #width = 1;
   #height = 1;
   #poses: Poses;
-  /** 沙盘与街口两个视角中，标签不会碰到文字的区域从这里开始，到底部控件为止。 */
-  #belowCopies: readonly [number, number] = [0, 0];
+  /** 沙盘与街口两个视角中，标签可以出现的范围；下方到底部控件为止。 */
+  #clear: readonly [Clearance, Clearance] = [
+    { left: 0, top: 0 },
+    { left: 0, top: 0 },
+  ];
   #dockTop = 0;
   #quality = 0;
   #slowness = 0;
@@ -242,10 +258,15 @@ export class StreetView {
     const { copies, plan, tag, hint } = this.#stage;
     for (const element of [...copies, ...Object.values(plan), tag.root, tag.card, hint]) element.removeAttribute('style');
     copies.forEach((copy) => copy.removeAttribute('data-faded'));
+    plan.readout.removeAttribute('data-compact');
   }
 
   get #isPhone(): boolean {
     return this.#width <= PHONE;
+  }
+
+  get #isLow(): boolean {
+    return this.#height < LOW.height && this.#width >= LOW.width;
   }
 
   /** 换主题的波浪还没有经过的地方是否为夜晚。 */
@@ -297,37 +318,40 @@ export class StreetView {
 
   /** 按窗口大小与文字的位置安排三个机位。 */
   #compose(): Poses {
-    const { dock, copies } = this.#stage;
+    this.#dockTop = this.#stage.dock.offsetTop;
+    return this.#isLow ? this.#composeLow() : this.#composeTall();
+  }
+
+  /** 文字在上，画面在下。 */
+  #composeTall(): Poses {
+    const { copies } = this.#stage;
     const [w, h, isPhone] = [this.#width, this.#height, this.#isPhone];
     // 沙盘放在首屏文字与底部控件之间。
     const bottomOf = (element: HTMLElement): number => element.offsetTop + element.offsetHeight;
     const copyBottom = bottomOf(copies[0]);
-    this.#belowCopies = [copyBottom + TAG.height + 20, bottomOf(copies[1]) + TAG.height];
-    this.#dockTop = dock.offsetTop;
+    this.#clear = [
+      { left: 0, top: Math.max(h * 0.42, copyBottom + TAG.height + 20) },
+      { left: 0, top: Math.max(h * 0.5, bottomOf(copies[1]) + TAG.height) },
+    ];
     const top = copyBottom + (isPhone ? 6 : -26);
-    const room = dock.offsetTop - 14 - top;
+    const room = this.#dockTop - 14 - top;
     const byWidth = (w * (isPhone ? 1.5 : 0.95)) / (isPhone ? 128 : 172);
     const byHeight = (room / (isPhone ? 106 : 104)) * 1.06;
     const pixelsPerMetre = Math.max(Math.min(byWidth, byHeight), 2.4);
     const model: Pose = {
-      x: 0,
-      y: 0,
-      z: -3,
+      ...MODEL,
       azimuth: isPhone ? -32 : -24,
       elevation: isPhone ? 40 : 34,
       height: h / pixelsPerMetre,
-      fov: 13,
       screenX: w / 2,
       screenY: top + room / 2 + 10,
     };
+    const { mistShape } = this.#screen.develop.uniforms;
+    if (w > h) mistShape.value.set(0.27, 0.46, 0.78);
+    else mistShape.value.set(0.06, 0.46, 0.66);
     const street: Pose = {
-      x: isPhone ? 1.5 : 9,
-      y: 5,
-      z: -4,
-      azimuth: isPhone ? -34 : -37.8,
-      elevation: isPhone ? 15 : 12.8,
-      height: isPhone ? 52 : 46,
-      fov: isPhone ? 46 : 34,
+      ...STREET,
+      ...(isPhone ? { x: 1.5, azimuth: -34, elevation: 15, height: 52, fov: 46 } : {}),
       screenX: w * (isPhone ? 0.5 : 0.55),
       screenY: h * (w > h ? 0.67 : 0.63),
     };
@@ -335,17 +359,50 @@ export class StreetView {
     const gutter = isPhone ? 20 : Math.max(24, w / 2 - 640);
     const scale = isPhone ? 5.6 : Math.max(6.8, Math.min(w / 150, h / 92));
     const plan: Pose = {
-      x: 0,
-      y: 0,
-      z: 0,
-      azimuth: 0,
-      elevation: 89.9,
+      ...PLAN,
       height: h / scale,
-      fov: 9,
       screenX: isPhone ? w * 0.8 : gutter + (w - 2 * gutter) * 0.69,
       screenY: h * (isPhone ? 0.56 : 0.53),
     };
     this.#placePlanCopy(plan, scale, gutter);
+    return [model, street, plan];
+  }
+
+  /** 手机横放等高度不足的窗口：文字在左，画面在右。 */
+  #composeLow(): Poses {
+    const { copies, header, plan: { heading, text, readout } } = this.#stage;
+    const [w, h] = [this.#width, this.#height];
+    const top = header.offsetHeight;
+    const beside = (element: HTMLElement): Clearance => ({
+      left: element.offsetLeft + element.offsetWidth + TAG.inset,
+      top: top + TAG.height,
+    });
+    this.#clear = [beside(copies[0]), beside(copies[1])];
+    const room = this.#dockTop - top;
+    const pixelsPerMetre = Math.min((w * 0.52) / 172, room / 98);
+    const model: Pose = {
+      ...MODEL,
+      height: h / pixelsPerMetre,
+      screenX: w * 0.73,
+      screenY: top + room / 2 + 6,
+    };
+    const street: Pose = { ...STREET, screenX: w * 0.72, screenY: h * 0.66 };
+    this.#screen.develop.uniforms.mistShape.value.set(0.62, 0.46, 0.78);
+    // 路网图中，路口靠近右下角，文字在它的左上方，读数在右上方。
+    const gutter = copies[0].offsetLeft;
+    const scale = h / 74;
+    readout.removeAttribute('data-compact');
+    place(readout, { left: 0, top: 0 });
+    const plan: Pose = {
+      ...PLAN,
+      height: h / scale,
+      screenX: w - gutter - Math.max(readout.offsetWidth, 180) - 14 - 7 * scale,
+      screenY: h * 0.72,
+    };
+    const width = plan.screenX - 7 * scale - gutter - 20;
+    place(heading, { left: gutter, top, width });
+    place(text, { left: gutter, top: top + heading.offsetHeight + 10, width });
+    place(readout, { left: plan.screenX + 7 * scale + 14, top });
     return [model, street, plan];
   }
 
@@ -356,10 +413,16 @@ export class StreetView {
     const north = screenY - 10.5 * scale;
     const south = screenY + 10.5 * scale;
     if (this.#isPhone) {
-      const top = 84;
+      const { offsetTop: top } = this.#stage.copies[0];
       place(heading, { left: gutter, top, width: west - gutter - 8 });
-      place(text, { left: gutter, top: top + heading.offsetHeight + 12, width: west - gutter - 12 });
-      place(readout, { left: gutter, top: south + 14 });
+      const textTop = top + heading.offsetHeight + 12;
+      place(text, { left: gutter, top: textTop, width: west - gutter - 12 });
+      // 读数排在正文与底部控件之间；小屏手机上放不下时只留车速。
+      const bottom = this.#dockTop - 12;
+      readout.removeAttribute('data-compact');
+      const isTight = textTop + text.offsetHeight + readout.offsetHeight > bottom;
+      readout.toggleAttribute('data-compact', isTight);
+      place(readout, { left: gutter, top: Math.min(south + 14, bottom - readout.offsetHeight) });
       return;
     }
     place(heading, { left: gutter, top: 90, width: west - gutter - 28, height: north - 120 });
@@ -517,13 +580,14 @@ export class StreetView {
   #isInView(car: CarView, isPicked: boolean): boolean {
     if (car.x < -76 || car.x > 76 || car.z < -44 || car.z > 36) return false;
     const { x, y, isAhead } = this.#camera.project(car);
-    const [w, h] = [this.#width, this.#height];
+    const w = this.#width;
     if (!isAhead || x < 14 || x > w - 14 || y > this.#dockTop) return false;
     if (this.#view === 2) return y > 10;
-    const [belowModel, belowStreet] = this.#belowCopies;
-    if (this.#view === 0) return y > Math.max(h * 0.42, belowModel) && (isPicked || (x > 24 && x < w - 130));
-    const isCentral = x > w * (this.#isPhone ? 0.07 : 0.3) && x < w - 150;
-    return y > Math.max(h * 0.5, belowStreet) && (isPicked || isCentral);
+    const isModel = this.#view === 0;
+    const { left, top } = this.#clear[isModel ? 0 : 1];
+    if (x < left || y <= top) return false;
+    if (isPicked) return true;
+    return isModel ? x > 24 && x < w - 130 : x > w * (this.#isPhone ? 0.07 : 0.3) && x < w - 150;
   }
 
   #showLabels(seconds: number): void {

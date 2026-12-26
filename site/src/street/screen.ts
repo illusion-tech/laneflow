@@ -12,6 +12,7 @@ import {
   ShaderMaterial,
   type Texture,
   Vector2,
+  Vector3,
   Vector4,
   type WebGLRenderer,
   WebGLRenderTarget,
@@ -118,7 +119,7 @@ export class Screen {
       glowFar: texture(this.#glows[2]?.main),
       page: { value: new Color() },
       mist: { value: 0 },
-      wide: { value: 1 },
+      mistShape: { value: new Vector3() },
       bloom: { value: 0 },
     },
     glsl(develop),
@@ -191,7 +192,6 @@ export class Screen {
     }
     this.#size.value.set(...pixels);
     this.glass.uniforms.ratio.value = ratio;
-    this.develop.uniforms.wide.value = width > height ? 1 : 0;
   }
 
   /** 把元素的位置写成着色器使用的中心与半宽、半高；`grow` 让它绕中心缩放。 */

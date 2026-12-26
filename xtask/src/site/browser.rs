@@ -33,6 +33,8 @@ const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
 const PLAY: &str = "[data-part=\"play\"]";
+/// 首屏底部的控件。2026-12-26 以前的制品没有这个元素。
+const DOCK: &str = "[data-part=\"dock\"]";
 /// 演示推进到的步数。2026-12-26 以前的制品没有这个属性，写在控件旁的文字里；回退到它们时也要核对。
 const TICK: &str = "data-tick";
 const PROGRESS: &str = "[data-part=\"progress\"]";
@@ -48,6 +50,8 @@ const WHOLE_PAGE: i32 = 20_000;
 const WINDOW: (u32, u32) = (1280, 1200);
 /// 核对时钟时用较小的窗口，在处理器上绘制得快一些，量出的可见时间更准。
 const CLOCK_WINDOW: (u32, u32) = (500, 600);
+/// 横放的手机与小屏手机。窗口的高度含浏览器自身的界面，页面可见的部分约少 200 像素。
+const SMALL_WINDOWS: [(u32, u32); 2] = [(844, 560), (500, 750)];
 const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
@@ -94,6 +98,7 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
         .iter()
         .try_for_each(|page| check_page(&browser, &gate, port, page))
         .and_then(|()| check_clock(&browser))
+        .and_then(|()| check_controls(&browser))
         .and_then(|()| {
             GUIDES
                 .iter()
@@ -160,6 +165,33 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
         ));
     }
     println!("`{page}`：复制按钮已显示，没有脚本错误");
+    Ok(())
+}
+
+/// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。接着 `check_clock` 使用同一页，此时
+/// 演示已暂停，页面在顶部。
+fn check_controls(browser: &Browser<'_>) -> Result<(), String> {
+    let Ok(dock) = browser.find(DOCK) else {
+        println!("页面的控件不在首屏底部，不核对位置");
+        return Ok(());
+    };
+    let page = browser.find("html")?;
+    for window in SMALL_WINDOWS {
+        browser.resize(window)?;
+        let rect = browser.command("GET", &format!("{dock}/rect"), &json!({}))?;
+        let visible = format!("{page}/property/clientHeight");
+        let visible = browser.command("GET", &visible, &json!({}))?;
+        let [top, height, visible] =
+            [&rect["y"], &rect["height"], &visible].map(|value| value.as_f64().unwrap_or(f64::NAN));
+        // 读不到数值时，比较的结果为假。
+        let is_inside = height > 0.0 && top >= 0.0 && top + height <= visible;
+        if !is_inside {
+            return Err(format!(
+                "窗口为 {window:?} 时，控件应在可见的 {visible} 像素以内，实际位于 {rect}"
+            ));
+        }
+    }
+    println!("手机横放与小屏手机上，首屏的控件都在窗口内");
     Ok(())
 }
 
