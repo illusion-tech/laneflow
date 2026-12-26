@@ -32,6 +32,15 @@ pub(super) struct Component {
 }
 
 impl Component {
+    pub(super) fn font(name: &str, license: &str, text: &str) -> Result<Self, String> {
+        let component = Self {
+            title: format!("{name} (font, subset)"),
+            license: license.to_owned(),
+            texts: vec![("LICENSE".to_owned(), normalised(text))],
+        };
+        component.licensed()
+    }
+
     fn has_license(&self) -> bool {
         self.texts
             .iter()

@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use super::fonts::Font;
 use super::{identity, license};
 
 /// 静态目录中的文件到它用到的源文件，路径都用 `/` 分隔。
@@ -31,6 +32,8 @@ pub(super) struct Registry {
     pub(super) generated: Vec<Generated>,
     #[serde(default)]
     pub(super) embedded: Vec<Embedded>,
+    #[serde(default)]
+    pub(super) fonts: Vec<Font>,
 }
 
 /// 构建工具直接写入静态目录、没有源文件可对应的文件。
