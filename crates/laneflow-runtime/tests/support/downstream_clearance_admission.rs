@@ -753,3 +753,205 @@ fn revision_cutover_rejects_shortened_downstream_and_preserves_old_world() {
         VehicleStatus::Completed
     );
 }
+
+#[test]
+fn permanent_downstream_error_precedes_retryable_overlap_on_replace_and_leave() {
+    // 1. replace_completed_vehicle：入口被他车临时占用时，仍先返回致命的 ConflictDownstreamClearance，
+    // 不被可重试的 ReplaceError::Blocked 遮蔽。
+    let revision =
+        compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
+            2,
+            false,
+            true,
+            false,
+            13.0,
+            ConflictPolicyFixture {
+                late_waiting: true,
+                late_claim_crosses: true,
+                short_vehicle: true,
+                ..ConflictPolicyFixture::default()
+            },
+        ));
+    let mut world = install_fixture(Arc::clone(&revision), default_config()).expect("world");
+    let routes = yield_routes(&mut world, revision.as_ref());
+    let east = routes[0];
+    let north = routes[1];
+    let dot = conflict_profile(&revision, "dot");
+    let car = conflict_profile(&revision, "car");
+    let old = world
+        .spawn_vehicle(VehicleSpawnInput::new(car, east, 3, 1_000, 0).with_open_entrance())
+        .expect("spawn at route end");
+    world.step(TickInput::new(100)).expect("complete");
+    // 在 north-entry 12 m 放一辆合法短车（dot，0.1 m）占位，使 car 的替换输入与其物理重叠。
+    world
+        .spawn_vehicle(VehicleSpawnInput::new(dot, north, 0, 12_000, 0).with_open_entrance())
+        .expect("occupy north-entry with valid short vehicle");
+    let gate0 = world.route_gate(north, 0).expect("gate 0").gate();
+    let gate1 = world.route_gate(north, 1).expect("gate 1").gate();
+    assert_eq!(
+        world.replace_completed_vehicle(
+            old,
+            VehicleSpawnInput::new(car, north, 0, 12_000, 0).with_open_entrance(),
+        ),
+        Err(ReplaceError::ConflictDownstreamClearance(
+            ConflictDownstreamClearanceError {
+                gate_hop: 0,
+                gate: gate0,
+                limit: DownstreamClearanceLimit::NextGate {
+                    hop: 1,
+                    gate: gate1,
+                },
+                deficit_mm: 2_500,
+            }
+        )),
+        "permanent downstream clearance failure must not be masked by retryable Blocked"
+    );
+
+    // 2. leave_parking：出口被他车临时占用时，仍先返回 ConflictDownstreamClearance，
+    // 不被可重试的 LeavePhysicalOverlap 遮蔽。
+    let parking_rev =
+        compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
+            2,
+            false,
+            true,
+            false,
+            13.0,
+            ConflictPolicyFixture {
+                fork_after_exit: true,
+                include_long_vehicle: true,
+                entry_parking: true,
+                clearance: Some((2, 5.0)),
+                ..ConflictPolicyFixture::default()
+            },
+        ));
+    let mut parking_world =
+        install_fixture(Arc::clone(&parking_rev), default_config()).expect("parking world");
+    let invalid_route = register_conflict_edges(
+        &mut parking_world,
+        &["east-entry", "east-internal", "west-exit"],
+    );
+    let safe_route = register_conflict_edges(
+        &mut parking_world,
+        &["east-entry", "east-internal", "west-exit", "continue"],
+    );
+    let entry_space = ParkingSpaceOrdinal::from_raw(0);
+    let car = conflict_profile(&parking_rev, "car");
+    let long = conflict_profile(&parking_rev, "long-vehicle");
+    let gate_p = parking_world
+        .route_gate(invalid_route, 0)
+        .expect("gate")
+        .gate();
+    // 在 east-entry 4 m 出口锚点放一辆合法车占位。
+    parking_world
+        .spawn_vehicle(VehicleSpawnInput::new(car, safe_route, 0, 4_000, 0).with_open_entrance())
+        .expect("occupy leave anchor");
+    let parked = parking_world
+        .spawn_parked_vehicle(
+            ParkedVehicleSpawnInput::new(long, safe_route, 0, 2_000),
+            ParkingTarget::ExplicitSpace(entry_space),
+        )
+        .expect("spawn parked")
+        .vehicle;
+    assert_eq!(
+        parking_world.leave_parking(
+            parked,
+            LeaveParkingTarget::ExplicitSpace {
+                space: entry_space,
+                route: invalid_route,
+                exit_route_occurrence: 0,
+            },
+        ),
+        Err(ParkingError::ConflictDownstreamClearance(
+            ConflictDownstreamClearanceError {
+                gate_hop: 0,
+                gate: gate_p,
+                limit: DownstreamClearanceLimit::RouteEnd,
+                deficit_mm: 4_000,
+            }
+        )),
+        "permanent downstream clearance failure must not be masked by LeavePhysicalOverlap"
+    );
+}
+
+#[test]
+fn cutover_revalidates_later_unpassed_gate_even_while_holding_earlier_reservation() {
+    // 车辆正在 Clearing（已持有 hop=0 的冲突预约），但两圈环路后方还有未通过的 hop=3 冲突门。
+    // base 内部边 13 m、清空点 8.500 m（净空恰够 4.5 m），target 清空点移至 8.501 m（净空差 1 mm）。
+    let make_loop = |clearance_m: f64| {
+        conflict_road_editing_module_with_shape_and_speed(
+            2,
+            false,
+            true,
+            false,
+            13.0,
+            ConflictPolicyFixture {
+                loop_east: true,
+                next_gate: true,
+                clearance: Some((1, clearance_m)),
+                ..ConflictPolicyFixture::default()
+            },
+        )
+    };
+    let (base, target, diff, binding) =
+        compile_conflict_cutover_pair(make_loop(8.500), make_loop(8.501));
+    let mut world = install_fixture(Arc::clone(&base), default_config()).expect("base world");
+    let two_laps = register_conflict_edges(
+        &mut world,
+        &[
+            "east-entry",
+            "east-internal",
+            "west-exit",
+            "east-entry",
+            "east-internal",
+            "west-exit",
+        ],
+    );
+    let vehicle = world
+        .spawn_vehicle(
+            VehicleSpawnInput::new(
+                VehicleProfileOrdinal::from_raw(0),
+                two_laps,
+                0,
+                12_800,
+                4_000,
+            )
+            .with_open_entrance(),
+        )
+        .expect("spawn before first gate");
+    // 推进一拍让车辆越过 hop=0 并持有 hop=0 的冲突预约。
+    world.step(TickInput::new(100)).expect("acquire hop 0");
+    assert!(
+        world.conflict_reservation(vehicle).is_some(),
+        "vehicle must hold hop=0 reservation before cutover"
+    );
+    let before_digest = world_digest(&world);
+    let descriptor = NetworkRevisionCutoverDescriptor::new(
+        LfcaOriginBinding::from_canonical_origin(*base.canonical_origin()),
+        LfcaOriginBinding::from_canonical_origin(*target.canonical_origin()),
+        Some(binding),
+        MigrationPolicyKind::CrossRevisionDirect,
+        world.world_binding(),
+    );
+    let cutover_err = match world.prepare_cross_revision_cutover(
+        Arc::clone(&target),
+        published_source(&target, "fixture://shortened-later-gate"),
+        &descriptor,
+        &diff,
+        &CutoverPreflightLimits::new(1_048_576),
+        &CutoverTransactionLimits::default(),
+    ) {
+        Ok(_) => panic!(
+            "shortened later gate must reject cutover even while holding earlier reservation"
+        ),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(
+            cutover_err,
+            CutoverError::VehicleRevalidationFailed { vehicle: 0 }
+                | CutoverError::ConflictRevalidationFailed
+        ),
+        "unexpected cutover error: {cutover_err:?}"
+    );
+    assert_eq!(world_digest(&world), before_digest);
+}

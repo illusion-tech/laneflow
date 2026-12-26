@@ -1562,6 +1562,63 @@ pub(crate) fn check_conflict_capability(
     )
 }
 
+/// 冷生命周期 Conflict 能力检查模式。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ConflictCheckScope {
+    /// 只核验剩余未通过冲突门的静态空下游净空与有限距离（不依赖当前交通或既有裁决权）。
+    DownstreamClearanceOnly,
+    /// 只核验已越过但未清空的冲突门是否缺失既有裁决权。
+    AuthorityOnly,
+    /// 同时核验既有裁决权与剩余未通过冲突门的空下游净空。
+    Both,
+}
+
+/// 核验剩余路线上每道未通过冲突门的空下游净空与有限距离（不随当前交通变化）。
+///
+/// 在 `spawn_vehicle`、`replace_completed_vehicle` 与 `leave_parking` 中排在等待区起步
+/// 之后、开放入口/出发声明与重叠检查之前，避免临时阻塞或重叠遮蔽永久路线错误。
+pub(crate) fn check_conflict_downstream_clearance(
+    compiled: &CompiledRoute,
+    lengths: &[u32],
+    route_edge_index: usize,
+    progress_mm: u32,
+    carry_um: u16,
+    vehicle_length_mm: u32,
+) -> Result<(), ConflictCapabilityError> {
+    check_conflict_capability_inner(
+        compiled,
+        lengths,
+        route_edge_index,
+        progress_mm,
+        carry_um,
+        vehicle_length_mm,
+        ConflictCapabilityOptions::default(),
+        ConflictCheckScope::DownstreamClearanceOnly,
+    )
+}
+
+/// 核验已越过但尚未清空的冲突门是否缺失既有 Conflict authority。
+pub(crate) fn check_conflict_authority_with_options(
+    compiled: &CompiledRoute,
+    lengths: &[u32],
+    route_edge_index: usize,
+    progress_mm: u32,
+    carry_um: u16,
+    vehicle_length_mm: u32,
+    options: ConflictCapabilityOptions,
+) -> Result<(), ConflictCapabilityError> {
+    check_conflict_capability_inner(
+        compiled,
+        lengths,
+        route_edge_index,
+        progress_mm,
+        carry_um,
+        vehicle_length_mm,
+        options,
+        ConflictCheckScope::AuthorityOnly,
+    )
+}
+
 /// 带可选既有授权跳的 Conflict 能力与空下游净空检查。
 ///
 /// 仅豁免已经重证的同一次普通准入，其他跨过但未清空的入口仍须拒绝；未通过的每道
@@ -1574,6 +1631,29 @@ pub(crate) fn check_conflict_capability_with_options(
     carry_um: u16,
     vehicle_length_mm: u32,
     options: ConflictCapabilityOptions,
+) -> Result<(), ConflictCapabilityError> {
+    check_conflict_capability_inner(
+        compiled,
+        lengths,
+        route_edge_index,
+        progress_mm,
+        carry_um,
+        vehicle_length_mm,
+        options,
+        ConflictCheckScope::Both,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_conflict_capability_inner(
+    compiled: &CompiledRoute,
+    lengths: &[u32],
+    route_edge_index: usize,
+    progress_mm: u32,
+    carry_um: u16,
+    vehicle_length_mm: u32,
+    options: ConflictCapabilityOptions,
+    scope: ConflictCheckScope,
 ) -> Result<(), ConflictCapabilityError> {
     if compiled.final_conflict_clearance.is_none() {
         return Ok(());
@@ -1659,7 +1739,9 @@ pub(crate) fn check_conflict_capability_with_options(
             (gate_hop_u32, gate_progress, 0)
         };
         if front > gate_crossed_side {
-            if options.authorized_hop == Some(gate_hop_u32) {
+            if scope == ConflictCheckScope::DownstreamClearanceOnly
+                || options.authorized_hop == Some(gate_hop_u32)
+            {
                 continue;
             }
             let cleared = match rear {
@@ -1670,6 +1752,9 @@ pub(crate) fn check_conflict_capability_with_options(
                 continue;
             }
             return Err(ConflictCapabilityError::AuthorityRequired);
+        }
+        if scope == ConflictCheckScope::AuthorityOnly {
+            return Ok(());
         }
 
         // 未通过的冲突门：核验最远清空点加实际车长能否在不越过硬边界的前提下到达。

@@ -15,8 +15,8 @@ use crate::kernel::occupancy::OccupancyIndex;
 use crate::kernel::parking::ParkingRuntimeState;
 use crate::kernel::tables::{
     CompiledRoute, ConflictCapabilityError, ConflictCapabilityOptions, RouteSlot, VehicleSlot,
-    check_conflict_capability_with_options, compile_route, occupancy_front_gap,
-    route_access_denied,
+    check_conflict_authority_with_options, check_conflict_capability_with_options,
+    check_conflict_downstream_clearance, compile_route, occupancy_front_gap, route_access_denied,
 };
 use crate::kernel::waiting::{WaitingQueueLink, WaitingZoneState};
 use crate::{
@@ -1446,8 +1446,8 @@ impl crate::kernel::state::WorldState {
         if input.initial_speed_mm_s() > speed_limit {
             return Err(SpawnError::SpeedExceedsLimit);
         }
-        // 后缀准入和等待区起步不随当前交通变化。有出发声明时先报告它们，
-        // 容量、重叠和当前冲突裁决权仍留在出发检查之后。
+        // 后缀准入、等待区起步与未通过冲突门的空下游净空不随当前交通变化。
+        // 有出发声明时先报告它们，容量、重叠和当前冲突裁决权仍留在出发检查之后。
         if self.route_suffix_denied(input.route(), class, cursor) {
             return Err(SpawnError::AccessDenied);
         }
@@ -1473,6 +1473,26 @@ impl crate::kernel::state::WorldState {
         } else {
             None
         };
+        if status == VehicleStatus::Active {
+            match self.check_active_conflict_downstream_clearance(
+                input.route(),
+                cursor,
+                input.progress_mm(),
+                carry_um,
+                vehicle_length,
+            ) {
+                Ok(()) => {}
+                Err(ConflictCapabilityError::InvalidCursor) => {
+                    return Err(SpawnError::InvalidProgress);
+                }
+                Err(ConflictCapabilityError::DownstreamClearance(error)) => {
+                    return Err(SpawnError::ConflictDownstreamClearance(error));
+                }
+                Err(ConflictCapabilityError::AuthorityRequired) => {
+                    unreachable!("downstream-only check does not return AuthorityRequired");
+                }
+            }
+        }
         if check_departure {
             self.admit_entrance_body(input, vehicle_length)?;
         }
@@ -1499,7 +1519,7 @@ impl crate::kernel::state::WorldState {
             {
                 return Err(SpawnError::Overlap);
             }
-            match self.check_active_conflict_capability_with_options(
+            match self.check_active_conflict_authority_with_options(
                 input.route(),
                 cursor,
                 input.progress_mm(),
@@ -1689,6 +1709,24 @@ impl crate::kernel::state::WorldState {
                     ReplaceError::InvalidProgress
                 }
             })?;
+        match self.check_active_conflict_downstream_clearance(
+            input.route(),
+            cursor,
+            input.progress_mm(),
+            0,
+            vehicle_length,
+        ) {
+            Ok(()) => {}
+            Err(ConflictCapabilityError::InvalidCursor) => {
+                return Err(ReplaceError::InvalidProgress);
+            }
+            Err(ConflictCapabilityError::DownstreamClearance(error)) => {
+                return Err(ReplaceError::ConflictDownstreamClearance(error));
+            }
+            Err(ConflictCapabilityError::AuthorityRequired) => {
+                unreachable!("downstream-only check does not return AuthorityRequired");
+            }
+        }
         if admit_motion {
             self.admit_entrance_body(input, vehicle_length)
                 .map_err(super::entrance::entrance_replace_error)?;
@@ -1717,12 +1755,13 @@ impl crate::kernel::state::WorldState {
                 bumper_gap,
             }));
         }
-        match self.check_active_conflict_capability(
+        match self.check_active_conflict_authority_with_options(
             input.route(),
             cursor,
             input.progress_mm(),
             0,
             vehicle_length,
+            ConflictCapabilityOptions::default(),
         ) {
             Ok(()) => {}
             Err(ConflictCapabilityError::InvalidCursor) => {
@@ -2162,8 +2201,8 @@ impl crate::kernel::state::WorldState {
         self.read_view().compiled_route(route)
     }
 
-    /// 校验活动车辆在给定路线位置具备通行冲突区所需的静态能力与空下游净空。
-    pub(crate) fn check_active_conflict_capability(
+    /// 仅校验剩余路线上未通过冲突门的静态空下游净空与有限距离。
+    pub(crate) fn check_active_conflict_downstream_clearance(
         &self,
         route: RouteHandle,
         cursor: usize,
@@ -2171,13 +2210,40 @@ impl crate::kernel::state::WorldState {
         carry_um: u16,
         vehicle_length_mm: u32,
     ) -> Result<(), ConflictCapabilityError> {
-        self.check_active_conflict_capability_with_options(
-            route,
+        let compiled = self
+            .compiled_route(route)
+            .ok_or(ConflictCapabilityError::InvalidCursor)?;
+        check_conflict_downstream_clearance(
+            compiled,
+            self.binding.revision.traffic().lane_lengths_millimetres(),
             cursor,
             progress_mm,
             carry_um,
             vehicle_length_mm,
-            ConflictCapabilityOptions::default(),
+        )
+    }
+
+    /// 仅校验已越过但未清空冲突门的既有 Conflict authority。
+    pub(crate) fn check_active_conflict_authority_with_options(
+        &self,
+        route: RouteHandle,
+        cursor: usize,
+        progress_mm: u32,
+        carry_um: u16,
+        vehicle_length_mm: u32,
+        options: ConflictCapabilityOptions,
+    ) -> Result<(), ConflictCapabilityError> {
+        let compiled = self
+            .compiled_route(route)
+            .ok_or(ConflictCapabilityError::InvalidCursor)?;
+        check_conflict_authority_with_options(
+            compiled,
+            self.binding.revision.traffic().lane_lengths_millimetres(),
+            cursor,
+            progress_mm,
+            carry_um,
+            vehicle_length_mm,
+            options,
         )
     }
 
